@@ -173,12 +173,45 @@ SID5="$("$BIN" new --cwd "$SANDBOX")"
 "$BIN" prompt "$SID5" "target.txt를 바꿔줘" --wait > "$TMP/perm3.txt" &
 P=$!
 wait_state "$SID5" awaiting_permission || fail "awaiting_permission이 되어야 한다"
-grep -q "허용 / 이번 세션 동안 허용 / 거절" "$TMP/perm3.txt" || fail "권한 요청에 답 세 가지가 보여야 한다: $(cat "$TMP/perm3.txt")"
+grep -q "허용 / 이번 세션 동안 편집은 묻지 않기 / 거절" "$TMP/perm3.txt" || fail "권한 요청에 답 세 가지가 보여야 한다: $(cat "$TMP/perm3.txt")"
 answer allow "$SID5" --for-session || fail "allow --for-session이 성공해야 한다"
 wait "$P"
 grep -q '"updatedPermissions":\[{"destination":"session"' "$TMP/state/sessions/$SID5/raw.jsonl" || grep -q '"updatedPermissions":\[{' "$TMP/state/sessions/$SID5/raw.jsonl" || fail "claude에 updatedPermissions를 보내야 한다"
 grep -q '"optionId":"allow_session"' "$TMP/state/sessions/$SID5/events.jsonl" || fail "고른 답이 이벤트에 남아야 한다"
-pass "이번 세션 동안 허용 → updatedPermissions로 전달 (실제로 묻지 않게 되는지는 단계 1에서 실제 claude로)"
+pass "이번 세션 동안 허용 → updatedPermissions로 전달"
+
+# 질문 (AskUserQuestion → elicitation_request): 아무 클라이언트나 답하고, claude에 answers로 간다
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/ask_user_question.jsonl"
+SID6="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$SID6" "좋아하는 색을 물어봐" --wait > "$TMP/ask.txt" &
+P=$!
+wait_state "$SID6" awaiting_permission || fail "질문을 기다리는 동안 awaiting_permission이어야 한다"
+LS="$("$BIN" ls)"; grep "$SID6" <<<"$LS" | grep -q "질문대기=1" || fail "ls에 기다리는 질문이 보여야 한다: $LS"
+grep "$SID6" <<<"$LS" | grep -q '"좋아하는 색을 물어봐"' || fail "ls에 세션 이름(첫 질문)이 보여야 한다: $LS"
+"$BIN" allow "$SID6" > /dev/null 2>&1 && fail "질문은 allow로 답하지 않는다"
+"$BIN" answer "$SID6" 빨강 파랑 > /dev/null 2>&1 && fail "질문보다 답이 많으면 거절해야 한다"
+answer answer "$SID6" 빨강 || fail "answer가 성공해야 한다"
+wait "$P"
+grep -q "\[질문\] q1: 좋아하는 색은 무엇인가요? (빨강 / 파랑)" "$TMP/ask.txt" || fail "질문이 보여야 한다: $(cat "$TMP/ask.txt")"
+grep -q "\[답\] accept (porchr-cli) q1=빨강" "$TMP/ask.txt" || fail "답이 이벤트로 보여야 한다: $(cat "$TMP/ask.txt")"
+grep -q '"answers":{"좋아하는 색은 무엇인가요?":"빨강"}' "$TMP/state/sessions/$SID6/raw.jsonl" || fail "claude에 answers를 보내야 한다"
+grep -q "^빨강" "$TMP/ask.txt" || fail "claude가 답을 받고 이어 가야 한다: $(cat "$TMP/ask.txt")"
+pass "질문 → awaiting_permission, 질문대기 → porchr answer → claude에 answers로 전달"
+
+# 계획 승인 (ExitPlanMode): 답 셋, "승인하고 편집은 묻지 않기"는 setMode acceptEdits로 간다
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/exit_plan_mode.jsonl"
+SID7="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$SID7" "계획을 세워" --wait > "$TMP/plan.txt" &
+P=$!
+answer allow "$SID7" --for-session || fail "계획 승인이 성공해야 한다"
+answer allow "$SID7" || fail "녹화의 Write 권한 요청에 답해야 한다"
+wait "$P"
+grep -q "\[권한 요청\] 계획 승인 (승인 (편집은 물어본다) / 승인하고 이번 세션 동안 편집은 묻지 않기 / 거절 (계획을 이어 간다))" "$TMP/plan.txt" || fail "계획 승인의 답 셋이 보여야 한다: $(cat "$TMP/plan.txt")"
+grep -q '"updatedPermissions":\[{"destination":"session","mode":"acceptEdits","type":"setMode"}\]' "$TMP/state/sessions/$SID7/raw.jsonl" || fail "승인 답에 setMode acceptEdits를 실어야 한다"
+grep -q "권한 모드 default" "$TMP/plan.txt" || fail "승인 뒤 권한 모드가 바뀐 것이 상태로 보여야 한다: $(cat "$TMP/plan.txt")"
+pass "계획 승인 → 답 셋, 편집은 묻지 않기 = setMode acceptEdits, 권한 모드 변화가 상태로"
 
 # 색인 (ADR-0013): 파일이 생기고, 코어가 돌 때는 reindex를 거절하고, 끄면 다시 만든다
 [ -s "$TMP/state/index.sqlite" ] || fail "색인 파일이 있어야 한다"

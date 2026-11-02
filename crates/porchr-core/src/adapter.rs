@@ -9,7 +9,8 @@
 //! 어댑터는 세션 상태(idle/running…)를 직접 바꾸지 않는다. 세션이 이벤트를 보고 바꾼다.
 
 use anyhow::Result;
-use porchr_proto::{EventBody, PendingPermission, PermissionOption, PermissionRequest};
+use porchr_proto::{ElicitationAction, ElicitationRequest, ElicitationValue, EventBody, PendingPermission, PermissionOption, PermissionRequest};
+use std::collections::BTreeMap;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -41,6 +42,9 @@ pub trait AgentProcess: Send + Sync {
     /// 권한 요청에 답한다
     fn respond_permission(&self, pending: &Pending, answer: &Answer) -> Result<()>;
 
+    /// 에이전트의 질문에 답한다
+    fn respond_elicitation(&self, pending: &Pending, answer: &ElicitationAnswer) -> Result<()>;
+
     /// 지금 턴을 멈춘다. 턴은 `stop_reason: cancelled`로 끝나야 한다
     fn interrupt(&self) -> Result<()>;
 
@@ -62,8 +66,11 @@ pub trait AgentSink: Send + Sync {
     /// 권한 요청. `agent_data`는 답할 때 어댑터에 그대로 돌려준다 (UI에는 보내지 않는다)
     fn permission_requested(&self, request: PermissionRequest, agent_data: Value);
 
-    /// 에이전트가 권한 요청을 거뒀다 (중단했을 때 등)
-    fn permission_withdrawn(&self, request_id: &str);
+    /// 에이전트의 질문. 권한 요청과 같이 다룬다 (`agent_data`는 답할 때 돌려준다)
+    fn elicitation_requested(&self, request: ElicitationRequest, agent_data: Value);
+
+    /// 에이전트가 권한 요청이나 질문을 거뒀다 (중단했을 때 등)
+    fn request_withdrawn(&self, request_id: &str);
 
     /// 프로세스가 끝났다
     fn exited(&self, code: Option<i32>);
@@ -89,11 +96,42 @@ impl RawDir {
     }
 }
 
-/// 답을 기다리는 권한 요청 (코어 안쪽). 공개되는 부분과 어댑터만 쓰는 부분을 나눠 든다
+/// 답을 기다리는 권한 요청이나 질문 (코어 안쪽). 공개되는 부분과 어댑터만 쓰는 부분을 나눠 든다
 #[derive(Debug, Clone)]
 pub struct Pending {
-    pub public: PendingPermission,
+    pub request_id: String,
+    pub kind: PendingKind,
     pub agent_data: Value,
+}
+
+#[derive(Debug, Clone)]
+pub enum PendingKind {
+    Permission(PendingPermission),
+    Elicitation(ElicitationRequest),
+}
+
+impl Pending {
+    pub fn permission(&self) -> Option<&PendingPermission> {
+        match &self.kind {
+            PendingKind::Permission(p) => Some(p),
+            PendingKind::Elicitation(_) => None,
+        }
+    }
+
+    pub fn elicitation(&self) -> Option<&ElicitationRequest> {
+        match &self.kind {
+            PendingKind::Elicitation(e) => Some(e),
+            PendingKind::Permission(_) => None,
+        }
+    }
+}
+
+/// 질문에 대한 답
+#[derive(Debug, Clone)]
+pub struct ElicitationAnswer {
+    pub action: ElicitationAction,
+    /// accept일 때: 속성 이름 → 값 (건너뛴 질문은 없다)
+    pub content: BTreeMap<String, ElicitationValue>,
 }
 
 /// 권한 요청에 대한 답

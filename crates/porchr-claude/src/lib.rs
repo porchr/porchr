@@ -7,6 +7,7 @@
 
 mod normalize;
 mod process;
+mod questions;
 mod tools;
 
 pub use normalize::{ClaudeNormalizer, Out};

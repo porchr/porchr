@@ -1,12 +1,12 @@
 //! 세션 하나: 저장, 상태, 기다리는 권한 요청, 에이전트 프로세스. [`AgentSink`]를 구현한다.
 
-use crate::adapter::{AgentProcess, AgentSink, Pending, RawDir};
+use crate::adapter::{AgentProcess, AgentSink, Pending, PendingKind, RawDir};
 use crate::index::{Index, SessionRow};
 use crate::store::{self, EventLog, EventReader, JsonlEventLog, SessionMeta};
 use anyhow::Result;
 use porchr_proto::{
-    ContentChunk, Decision, Event, EventBody, PermissionRequest, PermissionResolved, SessionInfo, SessionState,
-    SessionStatePatch, TurnEnded,
+    ContentChunk, Decision, ElicitationAction, ElicitationRequest, ElicitationResolved, Event, EventBody, PermissionRequest,
+    PermissionResolved, SessionInfo, SessionState, SessionStatePatch, TurnEnded,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -74,15 +74,9 @@ impl Session {
     }
 
     /// 지난 코어가 턴 도중에 죽었으면 그 턴을 닫는다. 붙어 있던 UI가 다시 붙으면 이 이벤트로 화면이 맞춰진다
-    fn close_interrupted(&self, last_state: Option<SessionState>, open_requests: Vec<String>) {
-        for request_id in open_requests {
-            self.emit(EventBody::PermissionResolved(PermissionResolved {
-                request_id,
-                decision: Decision::Cancelled,
-                option_id: None,
-                by: "core".into(),
-                message: Some("코어가 다시 떠서 닫았다".into()),
-            }));
+    fn close_interrupted(&self, last_state: Option<SessionState>, open_requests: Vec<(String, bool)>) {
+        for (request_id, is_elicitation) in open_requests {
+            self.emit(closed_event(request_id, is_elicitation, "core", "코어가 다시 떠서 닫았다"));
         }
         if last_state.is_some_and(|s| s.in_turn()) {
             plog!("세션 {}: 지난 코어가 턴 도중에 끝났다. 턴을 core_restarted로 닫는다", self.id);
@@ -121,7 +115,9 @@ impl Session {
             created_ts: self.created_ts,
             started: g.meta.started,
             permission_mode: self.permission_mode.clone(),
-            pending_permissions: g.pending.values().map(|p| p.public.clone()).collect(),
+            pending_permissions: g.pending.values().filter_map(|p| p.permission().cloned()).collect(),
+            pending_elicitations: g.pending.values().filter_map(|p| p.elicitation().map(ElicitationRequest::pending)).collect(),
+            title: g.meta.title.clone(),
         }
     }
 
@@ -171,33 +167,58 @@ impl Session {
     /// 사용자 글로 턴을 연다: 턴 번호를 올리고, 글을 이벤트로 남기고, running으로 둔다
     pub fn begin_turn(&self, text: &str) -> u64 {
         let ev = self.emit(EventBody::UserMessageChunk(ContentChunk::text(text, None)));
+        let first_title = self.inner.lock().unwrap().meta.title.is_none().then(|| title_of(text)).flatten();
+        let turn = self.mark_turn_start(ev.map(|e| e.seq), true, first_title);
+        self.set_state(SessionState::Running);
+        turn
+    }
+
+    /// 사용자가 보내지 않은 턴(에이전트가 스스로 시작한 턴. 백그라운드 작업이 끝났을 때 등)을 연다.
+    /// 상태를 running으로 두어서 사용자 글이 턴 중간에 끼어들지 않게 한다 (p0-prototype 9장)
+    fn begin_agent_turn(&self) {
+        let next_seq = self.last_seq() + 1;
+        self.mark_turn_start(Some(next_seq), false, None);
+        plog!("세션 {}: 에이전트가 스스로 턴을 시작했다", self.id);
+        self.set_state(SessionState::Running);
+    }
+
+    fn mark_turn_start(&self, seq: Option<u64>, count: bool, title: Option<String>) -> u64 {
         let (turn, meta) = {
             let mut g = self.inner.lock().unwrap();
-            g.meta.turns += 1;
-            if let Some(ev) = &ev {
-                g.meta.turn_start_seq = ev.seq;
+            if count {
+                g.meta.turns += 1;
+            }
+            if let Some(seq) = seq {
+                g.meta.turn_start_seq = seq;
+            }
+            if title.is_some() {
+                g.meta.title = title;
             }
             (g.meta.turns, g.meta.clone())
         };
         if let Err(e) = store::write_meta(&self.dir, &meta) {
             plog!("세션 {}: 메타를 저장하지 못했다: {e:#}", self.id);
         }
-        self.set_state(SessionState::Running);
         turn
     }
 
-    // ── 권한 요청 ───────────────────────────────────────────
+    // ── 권한 요청과 질문 ────────────────────────────────────
 
-    /// 꺼낸다. `request_id`가 없으면 기다리는 요청이 하나뿐일 때 그것. 실패하면 기다리는 요청 id 목록
-    pub fn take_pending(&self, request_id: Option<&str>) -> Result<Pending, Vec<String>> {
+    /// 꺼낸다. `request_id`가 없으면 그 종류(`want`)로 기다리는 것이 하나뿐일 때 그것.
+    /// 실패하면 그 종류로 기다리는 요청 id 목록
+    pub fn take_pending(&self, request_id: Option<&str>, want: Want) -> Result<Pending, Vec<String>> {
         let p = {
             let mut g = self.inner.lock().unwrap();
+            let ids: Vec<String> = g.pending.values().filter(|p| want.matches(p)).map(|p| p.request_id.clone()).collect();
             let key = match request_id {
                 Some(r) => r.to_string(),
-                None if g.pending.len() == 1 => g.pending.keys().next().cloned().expect("하나 있다"),
-                None => return Err(g.pending.keys().cloned().collect()),
+                None if ids.len() == 1 => ids[0].clone(),
+                None => return Err(ids),
             };
-            g.pending.remove(&key).ok_or_else(|| g.pending.keys().cloned().collect::<Vec<_>>())?
+            match g.pending.get(&key) {
+                Some(p) if want.matches(p) => g.pending.remove(&key).expect("있다"),
+                _ => return Err(ids),
+            }
         };
         self.notify_changed();
         Ok(p)
@@ -205,8 +226,19 @@ impl Session {
 
     /// 꺼냈다가 답하지 못했으면 되돌린다
     pub fn put_back_pending(&self, p: Pending) {
-        self.inner.lock().unwrap().pending.insert(p.public.request_id.clone(), p);
+        self.inner.lock().unwrap().pending.insert(p.request_id.clone(), p);
         self.notify_changed();
+    }
+
+    fn add_pending(&self, pending: Pending, event: EventBody) {
+        // 대기 목록에 먼저 넣고 나서 알린다. 빠른 UI가 이벤트를 보자마자 답해도 찾을 수 있게
+        if !self.state().in_turn() {
+            self.begin_agent_turn();
+        }
+        self.inner.lock().unwrap().pending.insert(pending.request_id.clone(), pending);
+        self.emit(event);
+        self.notify_changed();
+        self.set_state(SessionState::AwaitingPermission);
     }
 
     pub fn has_pending(&self) -> bool {
@@ -227,13 +259,8 @@ impl Session {
         }
         self.notify_changed();
         for p in drained {
-            self.emit(EventBody::PermissionResolved(PermissionResolved {
-                request_id: p.public.request_id,
-                decision: Decision::Cancelled,
-                option_id: None,
-                by: "core".into(),
-                message: Some(why.into()),
-            }));
+            let is_elicitation = p.elicitation().is_some();
+            self.emit(closed_event(p.request_id, is_elicitation, "core", why));
         }
     }
 
@@ -284,6 +311,10 @@ impl AgentSink for Session {
 
     fn event(&self, body: EventBody) {
         let ended = matches!(body, EventBody::TurnEnded(_));
+        // 턴 밖에서 에이전트의 출력이 오면 에이전트가 스스로 턴을 시작한 것이다
+        if opens_turn(&body) && self.state() == SessionState::Idle {
+            self.begin_agent_turn();
+        }
         self.emit(body);
         if ended {
             self.close_pending("턴이 끝나서 닫았다");
@@ -292,23 +323,19 @@ impl AgentSink for Session {
     }
 
     fn permission_requested(&self, request: PermissionRequest, agent_data: Value) {
-        // 대기 목록에 먼저 넣고 나서 알린다. 빠른 UI가 이벤트를 보자마자 답해도 찾을 수 있게
-        let pending = Pending { public: request.pending(), agent_data };
-        self.inner.lock().unwrap().pending.insert(pending.public.request_id.clone(), pending);
-        self.emit(EventBody::PermissionRequest(request));
-        self.notify_changed();
-        self.set_state(SessionState::AwaitingPermission);
+        let pending = Pending { request_id: request.request_id.clone(), kind: PendingKind::Permission(request.pending()), agent_data };
+        self.add_pending(pending, EventBody::PermissionRequest(request));
     }
 
-    fn permission_withdrawn(&self, request_id: &str) {
-        if self.take_pending(Some(request_id)).is_ok() {
-            self.emit(EventBody::PermissionResolved(PermissionResolved {
-                request_id: request_id.to_string(),
-                decision: Decision::Cancelled,
-                option_id: None,
-                by: "agent".into(),
-                message: Some("에이전트가 요청을 거뒀다".into()),
-            }));
+    fn elicitation_requested(&self, request: ElicitationRequest, agent_data: Value) {
+        let pending = Pending { request_id: request.request_id.clone(), kind: PendingKind::Elicitation(request.clone()), agent_data };
+        self.add_pending(pending, EventBody::ElicitationRequest(request));
+    }
+
+    fn request_withdrawn(&self, request_id: &str) {
+        if let Ok(p) = self.take_pending(Some(request_id), Want::Any) {
+            let is_elicitation = p.elicitation().is_some();
+            self.emit(closed_event(p.request_id, is_elicitation, "agent", "에이전트가 요청을 거뒀다"));
             self.resume_if_no_pending();
         }
     }
@@ -324,15 +351,78 @@ impl AgentSink for Session {
     }
 }
 
-/// 마지막 턴의 이벤트에서 마지막 상태와, 답을 못 받은 권한 요청을 찾는다
-fn scan_turn(events: &[Event]) -> (Option<SessionState>, Vec<String>) {
+/// `take_pending`이 찾는 종류
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Want {
+    Permission,
+    Elicitation,
+    Any,
+}
+
+impl Want {
+    fn matches(self, p: &Pending) -> bool {
+        match self {
+            Want::Permission => p.permission().is_some(),
+            Want::Elicitation => p.elicitation().is_some(),
+            Want::Any => true,
+        }
+    }
+}
+
+/// 답을 받기 전에 닫힌 권한 요청이나 질문
+fn closed_event(request_id: String, is_elicitation: bool, by: &str, why: &str) -> EventBody {
+    if is_elicitation {
+        EventBody::ElicitationResolved(ElicitationResolved {
+            request_id,
+            action: ElicitationAction::Cancel,
+            content: None,
+            by: by.into(),
+            message: Some(why.into()),
+        })
+    } else {
+        EventBody::PermissionResolved(PermissionResolved {
+            request_id,
+            decision: Decision::Cancelled,
+            option_id: None,
+            by: by.into(),
+            message: Some(why.into()),
+        })
+    }
+}
+
+/// 턴 밖에서 오면 에이전트가 턴을 시작했다고 보는 이벤트 (상태·사용량 같은 것은 턴 밖에서도 온다)
+fn opens_turn(body: &EventBody) -> bool {
+    matches!(
+        body,
+        EventBody::AgentMessageChunk(_)
+            | EventBody::AgentThoughtChunk(_)
+            | EventBody::ToolCall(_)
+            | EventBody::ToolCallUpdate(_)
+            | EventBody::Plan(_)
+    )
+}
+
+/// 세션 이름: 첫 줄의 앞 60글자
+fn title_of(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let mut t: String = line.chars().take(60).collect();
+    if line.chars().count() > 60 {
+        t.push('…');
+    }
+    Some(t)
+}
+
+/// 마지막 턴의 이벤트에서 마지막 상태와, 답을 못 받은 권한 요청·질문(id, 질문인가)을 찾는다
+fn scan_turn(events: &[Event]) -> (Option<SessionState>, Vec<(String, bool)>) {
     let mut last = None;
-    let mut open: Vec<String> = Vec::new();
+    let mut open: Vec<(String, bool)> = Vec::new();
     for ev in events {
         match &ev.body {
             EventBody::SessionState(SessionStatePatch { state: Some(s), .. }) => last = Some(*s),
-            EventBody::PermissionRequest(p) => open.push(p.request_id.clone()),
-            EventBody::PermissionResolved(p) => open.retain(|r| r != &p.request_id),
+            EventBody::PermissionRequest(p) => open.push((p.request_id.clone(), false)),
+            EventBody::ElicitationRequest(p) => open.push((p.request_id.clone(), true)),
+            EventBody::PermissionResolved(p) => open.retain(|(r, _)| r != &p.request_id),
+            EventBody::ElicitationResolved(p) => open.retain(|(r, _)| r != &p.request_id),
             _ => {}
         }
     }
@@ -343,7 +433,7 @@ fn scan_turn(events: &[Event]) -> (Option<SessionState>, Vec<String>) {
 mod tests {
     use super::*;
     use crate::index::NoIndex;
-    use porchr_proto::{ToolCallUpdate, PROTOCOL_VERSION};
+    use porchr_proto::{ElicitationMode, ElicitationSchema, ToolCallUpdate, PROTOCOL_VERSION};
 
     fn channels() -> Channels {
         Channels { events: broadcast::channel(64).0, changes: broadcast::channel(64).0 }
@@ -360,6 +450,7 @@ mod tests {
             permission_mode: None,
             turns: 0,
             turn_start_seq: 0,
+            title: None,
         }
     }
 
@@ -370,6 +461,60 @@ mod tests {
             options: vec![],
             meta: None,
         }
+    }
+
+    fn question(id: &str) -> ElicitationRequest {
+        ElicitationRequest {
+            request_id: id.into(),
+            mode: ElicitationMode::Form,
+            tool_call_id: None,
+            message: "?".into(),
+            requested_schema: ElicitationSchema { type_: Default::default(), title: None, description: None, properties: Default::default(), required: vec![] },
+            meta: None,
+        }
+    }
+
+    #[test]
+    fn agent_started_turn_is_running_and_closes_on_restart() {
+        let dir = std::env::temp_dir().join(format!("porchr-session-test-{}", uuid::Uuid::new_v4()));
+        let ch = channels();
+        {
+            let s = Session::open(meta(false), dir.clone(), &ch, Arc::new(NoIndex)).unwrap();
+            s.begin_turn("첫 질문");
+            AgentSink::event(&*s, EventBody::TurnEnded(TurnEnded::new("end_turn", false)));
+            assert_eq!(s.state(), SessionState::Idle);
+            // 백그라운드 작업이 끝나서 claude가 스스로 턴을 시작했다 (p0-prototype 9장)
+            AgentSink::event(&*s, EventBody::AgentMessageChunk(ContentChunk::text("작업이 끝났다", None)));
+            assert_eq!(s.state(), SessionState::Running, "사용자가 보내지 않은 턴도 running");
+            s.elicitation_requested(question("q1"), Value::Null);
+            assert_eq!(s.state(), SessionState::AwaitingPermission);
+            assert_eq!(s.info().pending_elicitations.len(), 1);
+            assert_eq!(s.info().title.as_deref(), Some("첫 질문"));
+        }
+        let m = store::read_meta(&dir).unwrap();
+        assert_eq!(m.turns, 1, "스스로 시작한 턴은 턴 번호를 올리지 않는다");
+        let s = Session::open(SessionMeta { started: true, ..m }, dir.clone(), &ch, Arc::new(NoIndex)).unwrap();
+        let tail = s.read_after(s.last_seq() - 3).unwrap();
+        let kinds: Vec<&str> = tail.iter().map(|e| e.body.kind()).collect();
+        assert_eq!(kinds, vec!["elicitation_resolved", "turn_ended", "session_state"], "지난 코어가 남긴 질문과 턴을 닫는다");
+        assert!(matches!(&tail[0].body, EventBody::ElicitationResolved(r) if r.action == ElicitationAction::Cancel && r.by == "core"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn questions_and_permissions_are_taken_by_kind() {
+        let dir = std::env::temp_dir().join(format!("porchr-session-test-{}", uuid::Uuid::new_v4()));
+        let s = Session::open(meta(false), dir.clone(), &channels(), Arc::new(NoIndex)).unwrap();
+        s.begin_turn("q");
+        s.permission_requested(request("p1"), Value::Null);
+        s.elicitation_requested(question("e1"), Value::Null);
+        assert_eq!(s.take_pending(None, Want::Elicitation).unwrap().request_id, "e1", "종류마다 하나면 고를 수 있다");
+        assert!(s.take_pending(Some("p1"), Want::Elicitation).is_err(), "권한 요청을 질문으로 꺼내지 않는다");
+        assert_eq!(s.state(), SessionState::AwaitingPermission);
+        assert_eq!(s.take_pending(None, Want::Permission).unwrap().request_id, "p1");
+        s.resume_if_no_pending();
+        assert_eq!(s.state(), SessionState::Running);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -408,8 +553,8 @@ mod tests {
         s.permission_requested(request("r1"), Value::Null);
         s.permission_requested(request("r2"), Value::Null);
         assert_eq!(s.info().pending_permissions.len(), 2);
-        assert!(s.take_pending(None).is_err(), "둘이면 하나를 고를 수 없다");
-        s.permission_withdrawn("r1");
+        assert!(s.take_pending(None, Want::Permission).is_err(), "둘이면 하나를 고를 수 없다");
+        s.request_withdrawn("r1");
         assert_eq!(s.state(), SessionState::AwaitingPermission);
         AgentSink::event(&*s, EventBody::TurnEnded(TurnEnded::new("end_turn", false)));
         assert_eq!(s.state(), SessionState::Idle);

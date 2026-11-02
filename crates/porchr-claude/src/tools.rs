@@ -64,7 +64,16 @@ pub fn describe(name: &str, input: &Value, cwd: &Path) -> ToolDesc {
         "WebSearch" => (format!("WebSearch {}", short(s(input, "query").unwrap_or(""))), ToolKind::Fetch, vec![], vec![]),
         "Task" | "Agent" => (format!("{name} {}", short(s(input, "description").unwrap_or(""))), ToolKind::Think, vec![], vec![]),
         "TodoWrite" => ("TodoWrite".into(), ToolKind::Think, vec![], vec![]),
-        "EnterPlanMode" | "ExitPlanMode" => (name.into(), ToolKind::SwitchMode, vec![], vec![]),
+        "ExitPlanMode" => {
+            // 계획 글(Markdown)을 내용으로 담는다. UI가 승인 창에 보여 준다
+            let plan = s(input, "plan").map(|p| vec![text_content(p.to_string())]).unwrap_or_default();
+            ("계획 승인".into(), ToolKind::SwitchMode, vec![], plan)
+        }
+        "EnterPlanMode" => (name.into(), ToolKind::SwitchMode, vec![], vec![]),
+        "AskUserQuestion" => {
+            let first = input["questions"].as_array().and_then(|q| q.first()).and_then(|q| s(q, "question")).unwrap_or("");
+            (format!("질문 {}", short(first)), ToolKind::Other, vec![], vec![])
+        }
         _ => (name.into(), ToolKind::Other, vec![], vec![]),
     };
     let locations = if path.is_empty() { vec![] } else { locations };

@@ -1,14 +1,17 @@
 //! 코어 전체 상태: 에이전트 어댑터, 세션 목록, 이벤트 버스.
 
-use crate::adapter::{AgentAdapter, Answer, SpawnSpec};
+use crate::adapter::{AgentAdapter, Answer, ElicitationAnswer, SpawnSpec};
 use crate::config;
 use crate::index::Index;
-use crate::session::{Channels, Session};
+use crate::session::{Channels, Session, Want};
 use crate::store::{self, SessionMeta, SESSION_FORMAT};
 use crate::log::now_ms;
 use porchr_client::paths::Paths;
-use porchr_proto::rpc::{code, PermissionRespondParams, RpcError};
-use porchr_proto::{Decision, Event, PermissionOption, PermissionOptionKind, PermissionResolved, SessionInfo, SessionState};
+use porchr_proto::rpc::{code, ElicitationRespondParams, PermissionRespondParams, RpcError};
+use porchr_proto::{
+    Decision, ElicitationAction, ElicitationProperty, ElicitationResolved, ElicitationSchema, ElicitationValue, Event,
+    PermissionOption, PermissionOptionKind, PermissionResolved, SessionInfo, SessionState,
+};
 use porchr_proto::EventBody;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -132,6 +135,7 @@ impl Hub {
             permission_mode,
             turns: 0,
             turn_start_seq: 0,
+            title: None,
         };
         let ch = Channels { events: self.events_tx.clone(), changes: self.changes_tx.clone() };
         let s = store::write_meta(&dir, &meta)
@@ -203,12 +207,13 @@ impl Hub {
         if !s.has_process() {
             return Err(rpc_err(code::NO_PROCESS, "에이전트 프로세스가 없다"));
         }
-        let pending = s.take_pending(p.request_id.as_deref()).map_err(|ids| match (&p.request_id, ids.len()) {
+        let pending = s.take_pending(p.request_id.as_deref(), Want::Permission).map_err(|ids| match (&p.request_id, ids.len()) {
             (Some(rid), _) => rpc_err(code::PERMISSION_NOT_FOUND, format!("기다리는 권한 요청이 아니다: {rid} (이미 답했거나 닫혔다)")),
             (None, 0) => rpc_err(code::PERMISSION_NOT_FOUND, "기다리는 권한 요청이 없다"),
             (None, _) => rpc_err(code::PERMISSION_NOT_FOUND, format!("기다리는 요청이 여러 개다. requestId를 고른다: {}", ids.join(", "))),
         })?;
-        let option = match choose_option(&pending.public.options, p.option_id.as_deref(), p.decision) {
+        let options = pending.permission().map(|x| x.options.clone()).unwrap_or_default();
+        let option = match choose_option(&options, p.option_id.as_deref(), p.decision) {
             Ok(o) => o,
             Err(e) => {
                 s.put_back_pending(pending);
@@ -224,13 +229,55 @@ impl Hub {
             }
             None => return Err(rpc_err(code::NO_PROCESS, "에이전트 프로세스가 없다")),
         }
-        let request_id = pending.public.request_id.clone();
+        let request_id = pending.request_id.clone();
         s.emit(EventBody::PermissionResolved(PermissionResolved {
             request_id: request_id.clone(),
             decision: if option.kind.is_allow() { Decision::Allow } else { Decision::Deny },
             option_id: Some(option.option_id),
             by: p.by.unwrap_or_else(|| "client".into()),
             message: p.message,
+        }));
+        s.resume_if_no_pending();
+        Ok(request_id)
+    }
+
+    /// 에이전트의 질문에 답한다. 여러 클라이언트가 붙어 있으면 먼저 답한 쪽이 이긴다
+    pub fn respond_elicitation(&self, s: &Arc<Session>, p: ElicitationRespondParams) -> Result<String, RpcError> {
+        if !s.has_process() {
+            return Err(rpc_err(code::NO_PROCESS, "에이전트 프로세스가 없다"));
+        }
+        if !matches!(p.action, ElicitationAction::Accept | ElicitationAction::Decline) {
+            return Err(rpc_err(code::INVALID_PARAMS, "action은 accept나 decline이다 (cancel은 코어만 쓴다)"));
+        }
+        let pending = s.take_pending(p.request_id.as_deref(), Want::Elicitation).map_err(|ids| match (&p.request_id, ids.len()) {
+            (Some(rid), _) => rpc_err(code::ELICITATION_NOT_FOUND, format!("기다리는 질문이 아니다: {rid} (이미 답했거나 닫혔다)")),
+            (None, 0) => rpc_err(code::ELICITATION_NOT_FOUND, "기다리는 질문이 없다"),
+            (None, _) => rpc_err(code::ELICITATION_NOT_FOUND, format!("기다리는 질문이 여러 개다. requestId를 고른다: {}", ids.join(", "))),
+        })?;
+        let content = p.content.clone().unwrap_or_default();
+        if p.action == ElicitationAction::Accept {
+            let schema = &pending.elicitation().expect("질문이다").requested_schema;
+            if let Err(e) = check_answers(schema, &content) {
+                s.put_back_pending(pending);
+                return Err(e);
+            }
+        }
+        let answer = ElicitationAnswer { action: p.action, content: content.clone() };
+        match s.with_process(|proc| proc.respond_elicitation(&pending, &answer)) {
+            Some(Ok(())) => {}
+            Some(Err(e)) => {
+                s.put_back_pending(pending);
+                return Err(rpc_err(code::INTERNAL, format!("{e:#}")));
+            }
+            None => return Err(rpc_err(code::NO_PROCESS, "에이전트 프로세스가 없다")),
+        }
+        let request_id = pending.request_id.clone();
+        s.emit(EventBody::ElicitationResolved(ElicitationResolved {
+            request_id: request_id.clone(),
+            action: p.action,
+            content: (p.action == ElicitationAction::Accept).then_some(content),
+            by: p.by.unwrap_or_else(|| "client".into()),
+            message: None,
         }));
         s.resume_if_no_pending();
         Ok(request_id)
@@ -315,6 +362,44 @@ fn choose_option(options: &[PermissionOption], option_id: Option<&str>, decision
         .unwrap_or_else(|| PermissionOption { option_id: fallback_id.into(), name: name.into(), kind }))
 }
 
+/// 답이 양식에 맞는지 본다: 있는 속성인가, 꼭 답할 것을 답했나, 고르기 칸이면 목록에 있는 값인가(직접 쓰기가 되면 아무 글이나)
+fn check_answers(schema: &ElicitationSchema, content: &std::collections::BTreeMap<String, ElicitationValue>) -> Result<(), RpcError> {
+    let bad = |m: String| Err(rpc_err(code::INVALID_PARAMS, m));
+    for key in &schema.required {
+        if !content.contains_key(key) {
+            return bad(format!("꼭 답해야 하는 질문이다: {key}"));
+        }
+    }
+    for (key, value) in content {
+        let Some(prop) = schema.properties.get(key) else { return bad(format!("없는 질문이다: {key}")) };
+        let known = |v: &str| prop.allows_other() || prop.options().iter().any(|o| o.value == v);
+        match (prop, value) {
+            (ElicitationProperty::String(p), ElicitationValue::String(v)) => {
+                if p.one_of.is_some() && !known(v) {
+                    return bad(format!("{key}: 목록에 없는 답이다: {v}"));
+                }
+            }
+            (ElicitationProperty::Number(p), ElicitationValue::Number(n)) => {
+                if p.minimum.is_some_and(|m| *n < m) || p.maximum.is_some_and(|m| *n > m) {
+                    return bad(format!("{key}: 범위 밖의 수다: {n}"));
+                }
+            }
+            (ElicitationProperty::Array(p), ElicitationValue::StringArray(vs)) => {
+                if let Some(v) = vs.iter().find(|v| !known(v)) {
+                    return bad(format!("{key}: 목록에 없는 답이다: {v}"));
+                }
+                if p.min_items.is_some_and(|m| (vs.len() as u64) < m) || p.max_items.is_some_and(|m| (vs.len() as u64) > m) {
+                    return bad(format!("{key}: 고른 수가 범위 밖이다: {}", vs.len()));
+                }
+            }
+            // 모르는 칸(더 새 에이전트)은 그대로 넘긴다
+            (ElicitationProperty::Unknown, _) => {}
+            _ => return bad(format!("{key}: 답의 모양이 칸과 맞지 않는다")),
+        }
+    }
+    Ok(())
+}
+
 /// 50ms 간격으로 `tries`번 본다
 async fn wait_no_process(s: &Session, tries: u32) -> bool {
     for _ in 0..tries {
@@ -332,6 +417,33 @@ mod tests {
 
     fn opt(id: &str, kind: PermissionOptionKind) -> PermissionOption {
         PermissionOption { option_id: id.into(), name: id.into(), kind }
+    }
+
+    #[test]
+    fn answers_are_checked_against_the_form() {
+        use porchr_proto::{EnumOption, MultiSelectProperty, NumberProperty, StringProperty, TitledMultiSelectItems};
+        use std::collections::BTreeMap;
+        let opt = |v: &str| EnumOption { value: v.into(), title: v.into(), description: None };
+        let mut props = BTreeMap::new();
+        props.insert("q1".into(), ElicitationProperty::String(StringProperty { one_of: Some(vec![opt("a"), opt("b")]), ..Default::default() }));
+        props.insert("q2".into(), ElicitationProperty::Array(MultiSelectProperty { items: TitledMultiSelectItems { any_of: vec![opt("x")] }, ..Default::default() }));
+        props.insert("q3".into(), ElicitationProperty::Number(NumberProperty { minimum: Some(1.0), maximum: Some(5.0), ..Default::default() }));
+        let schema = ElicitationSchema { type_: Default::default(), title: None, description: None, properties: props, required: vec!["q1".into()] };
+        let c = |pairs: Vec<(&str, ElicitationValue)>| pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect::<BTreeMap<_, _>>();
+        let s = |v: &str| ElicitationValue::String(v.into());
+        assert!(check_answers(&schema, &c(vec![("q1", s("a"))])).is_ok());
+        assert!(check_answers(&schema, &c(vec![])).is_err(), "q1은 꼭 답한다");
+        assert!(check_answers(&schema, &c(vec![("q1", s("z"))])).is_err(), "목록에 없는 답");
+        assert!(check_answers(&schema, &c(vec![("q1", s("a")), ("q9", s("a"))])).is_err(), "없는 질문");
+        assert!(check_answers(&schema, &c(vec![("q1", s("a")), ("q2", ElicitationValue::StringArray(vec!["y".into()]))])).is_err());
+        assert!(check_answers(&schema, &c(vec![("q1", s("a")), ("q3", ElicitationValue::Number(9.0))])).is_err(), "범위 밖");
+        assert!(check_answers(&schema, &c(vec![("q1", s("a")), ("q3", s("3"))])).is_err(), "모양이 다르다");
+        // 직접 쓰기가 되는 칸은 아무 글이나 받는다
+        let mut schema = schema;
+        if let Some(ElicitationProperty::String(p)) = schema.properties.get_mut("q1") {
+            p.meta = Some(serde_json::json!({"porchr": {"allowOther": true}}));
+        }
+        assert!(check_answers(&schema, &c(vec![("q1", s("내 답"))])).is_ok());
     }
 
     #[test]

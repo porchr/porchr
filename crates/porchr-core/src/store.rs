@@ -39,6 +39,9 @@ pub struct SessionMeta {
     /// 마지막 턴이 시작된 seq. 코어가 다시 뜰 때 이 턴만 읽어서 닫을지 본다
     #[serde(default)]
     pub turn_start_seq: u64,
+    /// 사람이 알아보는 이름: 첫 질문의 앞부분
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 pub fn write_meta(dir: &Path, meta: &SessionMeta) -> Result<()> {

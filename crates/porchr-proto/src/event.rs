@@ -3,8 +3,11 @@
 //! 봉투: `{seq, sessionId, ts, kind, payload}`. `kind`와 `payload`는 ACP v1 `session/update`를 따르고,
 //! ACP에 없는 것은 porchr 확장이다. 받는 쪽은 모르는 `kind`를 무시한다 ([`RawEvent::typed`]).
 
-use crate::acp::{AvailableCommandsUpdate, ContentChunk, Plan, ToolCall, ToolCallUpdate, UsageUpdate};
-use crate::session::{Decision, PendingPermission, RateLimit, SessionStatePatch};
+use crate::acp::{
+    AvailableCommandsUpdate, ContentChunk, ElicitationAction, ElicitationSchema, ElicitationValue, Plan, ToolCall, ToolCallUpdate,
+    UsageUpdate,
+};
+use crate::session::{Decision, PendingElicitation, PendingPermission, RateLimit, SessionStatePatch};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -62,6 +65,10 @@ pub enum EventBody {
     /// 권한 요청. 붙어 있는 UI가 모두 보고, 아무나 `session.permission.respond`로 답한다
     PermissionRequest(PermissionRequest),
     PermissionResolved(PermissionResolved),
+    /// 에이전트가 사용자에게 묻는다 (ACP `elicitation/create` form 모드를 이벤트로). 권한 요청처럼 아무 UI나
+    /// `session.elicitation.respond`로 답한다. 기다리는 동안 세션은 `awaiting_permission`이다
+    ElicitationRequest(ElicitationRequest),
+    ElicitationResolved(ElicitationResolved),
     TurnEnded(TurnEnded),
     /// 구독 사용률 (5시간·7일). ACP `usage_update`는 문맥 사용량이라 따로 둔다
     RateLimit(RateLimit),
@@ -82,6 +89,8 @@ impl EventBody {
             Self::SessionState(_) => "session_state",
             Self::PermissionRequest(_) => "permission_request",
             Self::PermissionResolved(_) => "permission_resolved",
+            Self::ElicitationRequest(_) => "elicitation_request",
+            Self::ElicitationResolved(_) => "elicitation_resolved",
             Self::TurnEnded(_) => "turn_ended",
             Self::RateLimit(_) => "rate_limit",
             Self::Error(_) => "error",
@@ -135,6 +144,52 @@ pub struct PermissionResolved {
     /// 고른 답 (있을 때)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub option_id: Option<String>,
+    /// 누가 답했나 (예: "porchr-ui", "porchr-cli", "core", "agent")
+    pub by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// 에이전트의 질문. 모양은 ACP `CreateElicitationRequest`(form 모드)에 porchr의 `requestId`를 더한 것이다
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitationRequest {
+    pub request_id: String,
+    pub mode: ElicitationMode,
+    /// 질문을 낸 도구 호출 (Claude: `AskUserQuestion`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    /// 무엇을 묻는지 한 줄로
+    pub message: String,
+    pub requested_schema: ElicitationSchema,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
+}
+
+impl ElicitationRequest {
+    pub fn pending(&self) -> PendingElicitation {
+        PendingElicitation { request_id: self.request_id.clone(), tool_call_id: self.tool_call_id.clone(), message: self.message.clone() }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ElicitationMode {
+    /// 양식 (`requestedSchema`)
+    Form,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitationResolved {
+    pub request_id: String,
+    pub action: ElicitationAction,
+    /// 답 (`accept`일 때). 속성 이름 → 값. 건너뛴 질문은 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<std::collections::BTreeMap<String, ElicitationValue>>,
     /// 누가 답했나 (예: "porchr-ui", "porchr-cli", "core", "agent")
     pub by: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

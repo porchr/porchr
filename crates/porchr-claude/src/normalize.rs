@@ -2,10 +2,11 @@
 //!
 //! 이 모듈은 상태가 거의 없는 변환만 한다. 제어 요청에 답하는 것은 `process.rs`가 한다.
 
-use crate::tools;
+use crate::{questions, tools};
 use porchr_proto::{
-    AvailableCommand, AvailableCommandsUpdate, ContentChunk, Cost, EventBody, McpServerStatus, PermissionOption, PermissionOptionKind,
-    PermissionRequest, RateLimit, SessionStatePatch, ToolCall, ToolCallStatus, ToolCallUpdate, TurnEnded, UsageUpdate,
+    AvailableCommand, AvailableCommandsUpdate, ContentChunk, Cost, ElicitationRequest, EventBody, McpServerStatus,
+    PermissionOption, PermissionOptionKind, PermissionRequest, RateLimit, SessionStatePatch, ToolCall, ToolCallStatus, ToolCallUpdate,
+    TurnEnded, UsageUpdate,
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -21,7 +22,10 @@ pub enum Out {
     Event(EventBody),
     /// 권한 요청. 두 번째 값은 답할 때 돌려받는 어댑터 자료 (원래 입력, 제안)
     PermissionRequested(PermissionRequest, Value),
-    PermissionWithdrawn(String),
+    /// 질문 (`AskUserQuestion`). 두 번째 값은 답할 때 돌려받는 어댑터 자료 (원래 입력, 속성 이름 → 질문 글)
+    ElicitationRequested(ElicitationRequest, Value),
+    /// 권한 요청이나 질문을 거뒀다
+    Withdrawn(String),
     /// 모르는 제어 요청: 오류로 답한다
     Unsupported { request_id: Value, subtype: String },
 }
@@ -62,10 +66,15 @@ impl ClaudeNormalizer {
         match (str_of(v, "type"), str_of(v, "subtype")) {
             (Some("control_request"), _) => self.control_request(v),
             (Some("control_cancel_request"), _) => match str_of(v, "request_id") {
-                Some(r) => vec![Out::PermissionWithdrawn(r.to_string())],
+                Some(r) => vec![Out::Withdrawn(r.to_string())],
                 None => vec![],
             },
             (Some("system"), Some("init")) => self.init(v).into_iter().map(Out::Event).collect(),
+            // 권한 모드가 바뀌었다 (세션 동안 허용, 계획 승인 뒤 등)
+            (Some("system"), Some("status")) => match str_of(v, "permissionMode") {
+                Some(mode) => self.mode_changed(mode).map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect(),
+                None => vec![],
+            },
             (Some("system"), Some("permission_denied")) => ev(EventBody::ToolCallUpdate(ToolCallUpdate {
                 tool_call_id: str_of(v, "tool_use_id").unwrap_or_default().to_string(),
                 status: Some(ToolCallStatus::Failed),
@@ -91,19 +100,39 @@ impl ClaudeNormalizer {
         }
         let name = str_of(req, "tool_name").unwrap_or_default();
         let input = req.get("input").cloned().unwrap_or(Value::Null);
-        let suggestions = req.get("permission_suggestions").cloned().unwrap_or(Value::Null);
-        let has_suggestions = suggestions.as_array().is_some_and(|a| !a.is_empty());
-        let desc = tools::describe(name, &input, &self.cwd);
-        let mut options = vec![PermissionOption { option_id: "allow".into(), name: "허용".into(), kind: PermissionOptionKind::AllowOnce }];
-        if has_suggestions {
-            // 실제로 세션 동안 묻지 않게 되는지는 P1 단계 1에서 확인한다 [미확인]
-            options.push(PermissionOption { option_id: "allow_session".into(), name: "이번 세션 동안 허용".into(), kind: PermissionOptionKind::AllowAlways });
+        let request_id = rid.as_str().unwrap_or_default().to_string();
+        let tool_call_id = str_of(req, "tool_use_id").map(String::from).unwrap_or_else(|| request_id.clone());
+        if name == "AskUserQuestion" {
+            if let Some((request, data)) = questions::elicitation(&request_id, &tool_call_id, &input) {
+                return vec![Out::ElicitationRequested(request, data)];
+            }
+            // 모르는 모양이면 권한 요청으로 보여 준다 (거절하면 claude가 알아서 넘어간다)
         }
-        options.push(PermissionOption { option_id: "reject".into(), name: "거절".into(), kind: PermissionOptionKind::RejectOnce });
+        let original = req.get("permission_suggestions").cloned().unwrap_or(Value::Null);
+        let desc = tools::describe(name, &input, &self.cwd);
+        // "이번 세션 동안" 답마다 claude에 돌려줄 제안 (답 id → updatedPermissions)
+        let mut by_option = serde_json::Map::new();
+        let options = if name == "ExitPlanMode" {
+            // 계획 승인: 승인하면 claude가 default 모드로 돌아간다. "편집은 묻지 않기"는 acceptEdits로 바꾼다
+            by_option.insert("allow_session".into(), json!([{"type": "setMode", "mode": "acceptEdits", "destination": "session"}]));
+            vec![
+                option("allow", "승인 (편집은 물어본다)", PermissionOptionKind::AllowOnce),
+                option("allow_session", "승인하고 이번 세션 동안 편집은 묻지 않기", PermissionOptionKind::AllowAlways),
+                option("reject", "거절 (계획을 이어 간다)", PermissionOptionKind::RejectOnce),
+            ]
+        } else {
+            let mut options = vec![option("allow", "허용", PermissionOptionKind::AllowOnce)];
+            for (id, label, suggestions) in session_options(&original) {
+                options.push(option(id, &label, PermissionOptionKind::AllowAlways));
+                by_option.insert(id.into(), suggestions);
+            }
+            options.push(option("reject", "거절", PermissionOptionKind::RejectOnce));
+            options
+        };
         let request = PermissionRequest {
-            request_id: rid.as_str().unwrap_or_default().to_string(),
+            request_id,
             tool_call: ToolCallUpdate {
-                tool_call_id: str_of(req, "tool_use_id").map(String::from).unwrap_or_else(|| rid.as_str().unwrap_or_default().to_string()),
+                tool_call_id,
                 title: Some(desc.title),
                 name: Some(name.to_string()),
                 kind: Some(desc.kind),
@@ -116,10 +145,20 @@ impl ClaudeNormalizer {
             meta: Some(json!({"claude": {
                 "description": req.get("description"),
                 "displayName": req.get("display_name"),
-                "permissionSuggestions": suggestions,
+                "permissionSuggestions": original,
             }})),
         };
-        vec![Out::PermissionRequested(request, json!({"input": input, "suggestions": suggestions}))]
+        vec![Out::PermissionRequested(request, json!({"input": input, "suggestions": by_option}))]
+    }
+
+    /// `status`의 권한 모드. 바뀌었을 때만 낸다
+    fn mode_changed(&mut self, mode: &str) -> Option<SessionStatePatch> {
+        let init = self.last_init.get_or_insert_with(InitSummary::default);
+        if init.permission_mode.as_deref() == Some(mode) {
+            return None;
+        }
+        init.permission_mode = Some(mode.to_string());
+        Some(SessionStatePatch { permission_mode: Some(mode.to_string()), ..Default::default() })
     }
 
     /// init은 턴마다 온다 (P0 보고서). 바뀐 필드만 낸다. 슬래시 명령 목록이 바뀌면 그것도 낸다
@@ -243,6 +282,66 @@ impl ClaudeNormalizer {
         let cost = v["total_cost_usd"].as_f64().map(|amount| Cost { amount, currency: "USD".into() });
         Some(UsageUpdate { used, size, cost })
     }
+}
+
+fn option(id: &str, name: &str, kind: PermissionOptionKind) -> PermissionOption {
+    PermissionOption { option_id: id.into(), name: name.into(), kind }
+}
+
+/// claude가 준 제안(`permission_suggestions`)을 "이번 세션 동안" 답으로 나눈다: (답 id, 이름, claude에 돌려줄 제안).
+///
+/// - **세션 범위로 바꾼다.** 제안의 `destination`이 설정 파일(localSettings 등)이어도 porchr는 Claude 설정 파일에 쓰지 않는다
+///   (E3: 이번 세션 동안 묻지 않기)
+/// - **규칙과 모드를 나눈다.** Bash 하나를 허용하는 제안에 `setMode acceptEdits`가 같이 올 때가 있다 (2.1.316, `touch`).
+///   하나로 묶으면 세션 전체가 편집 자동 허용으로 바뀐다. 그래서 "묻지 않기: Bash(...)"(규칙·폴더)와
+///   "편집은 묻지 않기"(모드)를 다른 답으로 낸다 (Claude Code 화면과 같다)
+fn session_options(suggestions: &Value) -> Vec<(&'static str, String, Value)> {
+    let Some(items) = suggestions.as_array() else { return vec![] };
+    let session = |s: &Value| {
+        let mut s = s.clone();
+        if let Some(o) = s.as_object_mut() {
+            o.insert("destination".into(), json!("session"));
+        }
+        s
+    };
+    let (modes, rest): (Vec<&Value>, Vec<&Value>) = items.iter().partition(|s| str_of(s, "type") == Some("setMode"));
+    let mut out = vec![];
+    let rules: Vec<String> = rest
+        .iter()
+        .filter(|s| str_of(s, "type") == Some("addRules") && str_of(s, "behavior").is_none_or(|b| b == "allow"))
+        .flat_map(|s| s["rules"].as_array().cloned().unwrap_or_default())
+        .map(|r| match (str_of(&r, "toolName"), str_of(&r, "ruleContent")) {
+            (Some(t), Some(c)) => format!("{t}({c})"),
+            (Some(t), None) => t.to_string(),
+            _ => "?".to_string(),
+        })
+        .collect();
+    let dirs: Vec<String> = rest
+        .iter()
+        .filter(|s| str_of(s, "type") == Some("addDirectories"))
+        .flat_map(|s| s["directories"].as_array().cloned().unwrap_or_default())
+        .filter_map(|d| d.as_str().map(String::from))
+        .collect();
+    if !rest.is_empty() {
+        let label = if !rules.is_empty() {
+            format!("이번 세션 동안 묻지 않기: {}", rules.join(", "))
+        } else if !dirs.is_empty() {
+            format!("이번 세션 동안 폴더 허용: {}", dirs.join(", "))
+        } else {
+            "이번 세션 동안 허용".to_string()
+        };
+        out.push(("allow_session", label, Value::Array(rest.into_iter().map(session).collect())));
+    }
+    if !modes.is_empty() {
+        let what: Vec<String> = modes
+            .iter()
+            .filter_map(|s| str_of(s, "mode"))
+            .map(|m| if m == "acceptEdits" { "편집은 묻지 않기".to_string() } else { format!("{m} 모드로") })
+            .collect();
+        let id = if out.is_empty() { "allow_session" } else { "allow_session_mode" };
+        out.push((id, format!("이번 세션 동안 {}", what.join(", ")), Value::Array(modes.into_iter().map(session).collect())));
+    }
+    out
 }
 
 fn stream_event(v: &Value) -> Vec<EventBody> {
@@ -450,6 +549,85 @@ mod tests {
         assert!(r.five_hour.is_some() && r.seven_day.is_some(), "{r:?}");
     }
 
+    #[test]
+    fn recorded_bash_suggestions_split_into_rule_and_mode_answers() {
+        let outs = run("allow_session_bash");
+        let (r, data) = outs.iter().find_map(|o| if let Out::PermissionRequested(r, d) = o { Some((r, d)) } else { None }).unwrap();
+        let ids: Vec<&str> = r.options.iter().map(|o| o.option_id.as_str()).collect();
+        assert_eq!(ids, vec!["allow", "allow_session", "allow_session_mode", "reject"]);
+        assert_eq!(r.options[1].name, "이번 세션 동안 묻지 않기: Bash(touch porchr-a.txt)");
+        assert!(data["suggestions"]["allow_session"].as_array().unwrap().iter().all(|s| s["type"] != "setMode"));
+        let reqs = outs.iter().filter(|o| matches!(o, Out::PermissionRequested(..))).count();
+        assert_eq!(reqs, 1, "둘째 touch는 묻지 않았다");
+    }
+
+    #[test]
+    fn recorded_two_questions_single_and_multi() {
+        let outs = run("ask_two_questions");
+        let q = outs.iter().find_map(|o| if let Out::ElicitationRequested(r, _) = o { Some(r) } else { None }).unwrap();
+        let p = &q.requested_schema.properties;
+        assert!(matches!(p["q1"], porchr_proto::ElicitationProperty::String(_)));
+        assert!(matches!(p["q2"], porchr_proto::ElicitationProperty::Array(_)));
+        assert_eq!(p["q2"].options().len(), 3);
+    }
+
+    #[test]
+    fn ask_user_question_becomes_elicitation() {
+        let outs = run("ask_user_question");
+        let qs: Vec<&ElicitationRequest> = outs.iter().filter_map(|o| if let Out::ElicitationRequested(r, _) = o { Some(r) } else { None }).collect();
+        assert_eq!(qs.len(), 1);
+        let q = qs[0];
+        assert_eq!(q.message, "좋아하는 색은 무엇인가요?");
+        assert_eq!(q.tool_call_id.as_deref(), Some("toolu_01JnjzdK5fpsfuQv7oaRdtBe"));
+        let p = &q.requested_schema.properties["q1"];
+        assert_eq!(p.title(), Some("색상"));
+        let labels: Vec<&str> = p.options().iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(labels, vec!["빨강", "파랑"]);
+        assert!(!outs.iter().any(|o| matches!(o, Out::PermissionRequested(..))), "권한 요청으로 내지 않는다");
+    }
+
+    #[test]
+    fn exit_plan_mode_is_plan_approval_and_mode_changes_are_state() {
+        let outs = run("exit_plan_mode");
+        let reqs: Vec<(&PermissionRequest, &Value)> = outs.iter().filter_map(|o| if let Out::PermissionRequested(r, d) = o { Some((r, d)) } else { None }).collect();
+        let (plan, data) = reqs.iter().find(|(r, _)| r.tool_call.name.as_deref() == Some("ExitPlanMode")).expect("계획 승인 요청");
+        assert_eq!(plan.tool_call.title.as_deref(), Some("계획 승인"));
+        let text = match plan.tool_call.content.as_deref() {
+            Some([porchr_proto::ToolCallContent::Content { content: porchr_proto::ContentBlock::Text(t) }]) => t.text.clone(),
+            other => panic!("계획 글이 내용에 있어야 한다: {other:?}"),
+        };
+        assert!(text.starts_with("# Plan: hello.txt"), "{text}");
+        let ids: Vec<&str> = plan.options.iter().map(|o| o.option_id.as_str()).collect();
+        assert_eq!(ids, vec!["allow", "allow_session", "reject"]);
+        assert_eq!(data["suggestions"]["allow_session"][0]["mode"], "acceptEdits");
+        // 승인 뒤 claude가 default 모드로 돌아간 것이 상태로 온다
+        let modes: Vec<String> = events(&outs).iter().filter_map(|e| if let B::SessionState(p) = e { p.permission_mode.clone() } else { None }).collect();
+        assert_eq!(modes, vec!["plan", "default"], "init의 plan, 승인 뒤 status의 default");
+    }
+
+    #[test]
+    fn session_option_names_what_is_skipped_and_stays_in_session() {
+        let outs = run("allow_session");
+        let (r, data) = outs.iter().find_map(|o| if let Out::PermissionRequested(r, d) = o { Some((r, d)) } else { None }).unwrap();
+        assert_eq!(r.options[1].name, "이번 세션 동안 편집은 묻지 않기");
+        assert_eq!(data["suggestions"]["allow_session"][0]["mode"], "acceptEdits");
+        // 실제 claude 2.1.316이 `touch`에 준 제안 (2026-11-02): 규칙(localSettings) + 폴더 + 모드
+        let bash = json!([
+            {"behavior": "allow", "destination": "localSettings", "rules": [{"ruleContent": "touch a.txt", "toolName": "Bash"}], "type": "addRules"},
+            {"destination": "session", "directories": ["/w"], "type": "addDirectories"},
+            {"destination": "session", "mode": "acceptEdits", "type": "setMode"}
+        ]);
+        let opts = session_options(&bash);
+        assert_eq!(opts.len(), 2, "규칙과 모드는 다른 답이다");
+        assert_eq!((opts[0].0, opts[0].1.as_str()), ("allow_session", "이번 세션 동안 묻지 않기: Bash(touch a.txt)"));
+        assert_eq!(opts[0].2.as_array().map(Vec::len), Some(2), "규칙과 폴더");
+        assert!(opts[0].2.as_array().unwrap().iter().all(|s| s["destination"] == "session"), "설정 파일에 쓰지 않는다");
+        assert_eq!((opts[1].0, opts[1].1.as_str()), ("allow_session_mode", "이번 세션 동안 편집은 묻지 않기"));
+        assert!(session_options(&Value::Null).is_empty());
+        let modes: Vec<String> = events(&outs).iter().filter_map(|e| if let B::SessionState(p) = e { p.permission_mode.clone() } else { None }).collect();
+        assert!(modes.ends_with(&["acceptEdits".to_string()]), "세션 동안 허용 뒤 acceptEdits: {modes:?}");
+    }
+
     /// 녹화에서 나온 ACP 종류 이벤트를 모두 ACP SDK로 읽고 다시 써서 같은지 본다 (ADR-0014)
     #[test]
     fn all_recorded_acp_events_match_acp_v1() {
@@ -467,10 +645,21 @@ mod tests {
             }
         }
         let mut checked = 0;
-        for name in ["multiturn", "interrupt", "permission_stdio", "permission_host_only", "resume"] {
+        for name in ["multiturn", "interrupt", "permission_stdio", "permission_host_only", "resume", "ask_user_question", "exit_plan_mode", "allow_session", "allow_session_bash", "ask_two_questions"] {
             for out in run(name) {
                 let body = match out {
                     Out::Event(b) if b.is_acp() => b,
+                    Out::ElicitationRequested(q, _) => {
+                        // 질문은 ACP `elicitation/create`(form 모드, 세션 범위)와 같은 모양이어야 한다. requestId는 porchr 것이라 뺀다
+                        let mut mine = serde_json::to_value(&q).unwrap();
+                        let o = mine.as_object_mut().unwrap();
+                        o.remove("requestId");
+                        o.insert("sessionId".into(), json!("s"));
+                        let parsed: acp::CreateElicitationRequest = serde_json::from_value(mine.clone()).expect("ACP가 못 읽는 질문");
+                        assert_eq!(strip(serde_json::to_value(&parsed).unwrap()), strip(mine));
+                        checked += 1;
+                        continue;
+                    }
                     Out::PermissionRequested(r, _) => {
                         let mine = json!({"sessionId": "s", "toolCall": r.tool_call, "options": r.options});
                         let parsed: acp::RequestPermissionRequest = serde_json::from_value(mine.clone()).expect("ACP가 못 읽는 권한 요청");
@@ -483,8 +672,12 @@ mod tests {
                 let ours = serde_json::to_value(&body).unwrap();
                 let mut update = ours["payload"].as_object().unwrap().clone();
                 update.insert("sessionUpdate".into(), ours["kind"].clone());
+                // ACP SDK는 기본값(status pending, kind other)을 쓰지 않는다. 뜻은 같다
                 if body.kind() == "tool_call" && update.get("status") == Some(&json!("pending")) {
                     update.remove("status");
+                }
+                if body.kind() == "tool_call" && update.get("kind") == Some(&json!("other")) {
+                    update.remove("kind");
                 }
                 let n = json!({"sessionId": "s", "update": update});
                 let parsed: acp::SessionNotification = serde_json::from_value(n.clone()).unwrap_or_else(|e| panic!("{name}: ACP가 못 읽는다: {e}\n{n}"));

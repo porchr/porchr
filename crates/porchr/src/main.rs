@@ -11,10 +11,14 @@ use porchr_core::adapter::AgentAdapter;
 use porchr_core::index::{Index, NoIndex};
 use porchr_core::{hub, plog, rpc};
 use porchr_proto::rpc::{
-    method, notify, CreateParams, CreateResult, PermissionRespondParams, PermissionRespondResult, PromptParams, PromptResult,
-    SessionRef, SubscribeParams, SubscribeResult,
+    method, notify, CreateParams, CreateResult, ElicitationRespondParams, ElicitationRespondResult, PermissionRespondParams,
+    PermissionRespondResult, PromptParams, PromptResult, SessionRef, SubscribeParams, SubscribeResult,
 };
-use porchr_proto::{Decision, Event, EventBody, RawEvent, SessionInfo, SessionState};
+use porchr_proto::{
+    Decision, ElicitationAction, ElicitationProperty, ElicitationRequest, ElicitationValue, Event, EventBody, RawEvent, SessionInfo,
+    SessionState,
+};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::io::IsTerminal;
 use serde_json::json;
@@ -98,6 +102,17 @@ enum Cmd {
         #[arg(long)]
         message: Option<String>,
     },
+    /// 에이전트의 질문에 답한다. 답은 질문 순서대로 쓴다 (여러 개 고르기는 "a,b", 건너뛰려면 "-")
+    Answer {
+        session: String,
+        answers: Vec<String>,
+        /// 질문 id. 기다리는 질문이 하나면 안 써도 된다
+        #[arg(long)]
+        request: Option<String>,
+        /// 답하지 않는다
+        #[arg(long, conflicts_with = "answers")]
+        decline: bool,
+    },
     /// 지금 도는 턴을 멈춘다 (에이전트 프로세스는 살아 있다)
     Cancel { session: String },
     /// 세션의 에이전트 프로세스를 끝낸다 (세션 기록은 남는다)
@@ -150,6 +165,7 @@ async fn run(cli: Cli) -> Result<()> {
             cmd_respond(&paths, session, request, Decision::Allow, option, None).await
         }
         Cmd::Deny { session, request, message } => cmd_respond(&paths, session, request, Decision::Deny, None, message).await,
+        Cmd::Answer { session, answers, request, decline } => cmd_answer(&paths, session, answers, request, decline).await,
         Cmd::Cancel { session } => {
             let mut c = Client::connect(&paths, false).await?;
             c.call(method::SESSION_CANCEL, SessionRef { session_id: session }).await?;
@@ -267,8 +283,12 @@ async fn cmd_ls(paths: &Paths) -> Result<()> {
     }
     for i in list {
         let mode = i.permission_mode.as_deref().unwrap_or("CLI설정");
-        let pending = if i.pending_permissions.is_empty() { String::new() } else { format!(" 권한대기={}", i.pending_permissions.len()) };
-        println!("{}  {:<19} {:<6} 권한모드={:<17} seq={:<5} {}{}", i.session_id, i.state.name(), i.agent, mode, i.last_seq, i.cwd, pending);
+        let mut pending = if i.pending_permissions.is_empty() { String::new() } else { format!(" 권한대기={}", i.pending_permissions.len()) };
+        if !i.pending_elicitations.is_empty() {
+            pending.push_str(&format!(" 질문대기={}", i.pending_elicitations.len()));
+        }
+        let title = i.title.as_deref().map(|t| format!("  \"{t}\"")).unwrap_or_default();
+        println!("{}  {:<19} {:<6} 권한모드={:<17} seq={:<5} {}{}{}", i.session_id, i.state.name(), i.agent, mode, i.last_seq, i.cwd, pending, title);
     }
     Ok(())
 }
@@ -337,6 +357,9 @@ async fn cmd_prompt(paths: &Paths, session: String, text: String, wait: bool, js
                             println!("  → 다른 터미널에서 `porchr allow {0}` 또는 `porchr deny {0}`", &sid[..8]);
                         }
                     }
+                    EventBody::ElicitationRequest(_) if !json_out => {
+                        println!("  → 다른 터미널에서 `porchr answer {0} <답>...` 또는 `porchr answer {0} --decline` (porchr ui에서도 답한다)", &sid[..8]);
+                    }
                     EventBody::PermissionResolved(p) if asking.as_deref() == Some(p.request_id.as_str()) => {
                         asking = None;
                     }
@@ -387,6 +410,71 @@ async fn cmd_respond(
     let r: PermissionRespondResult = c.call_as(method::SESSION_PERMISSION_RESPOND, params).await?;
     println!("{} 했다 ({})", decision.name(), r.request_id);
     Ok(())
+}
+
+/// 질문에 답한다. 질문의 양식(속성 순서와 종류)은 세션 기록에서 찾는다
+async fn cmd_answer(paths: &Paths, session: String, answers: Vec<String>, request: Option<String>, decline: bool) -> Result<()> {
+    let mut c = Client::connect(paths, false).await?;
+    let content = if decline {
+        None
+    } else {
+        let req = find_elicitation(&mut c, &session, request.as_deref()).await?;
+        let props: Vec<(&String, &ElicitationProperty)> = req.requested_schema.properties.iter().collect();
+        if answers.len() > props.len() {
+            bail!("질문은 {}개인데 답이 {}개다", props.len(), answers.len());
+        }
+        let mut content = BTreeMap::new();
+        for ((key, prop), answer) in props.iter().zip(&answers) {
+            if answer == "-" {
+                continue;
+            }
+            let value = match prop {
+                ElicitationProperty::Array(_) => {
+                    ElicitationValue::StringArray(answer.split(',').map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect())
+                }
+                ElicitationProperty::Number(_) => ElicitationValue::Number(answer.trim().parse().with_context(|| format!("{key}: 수가 아니다: {answer}"))?),
+                _ => ElicitationValue::String(answer.clone()),
+            };
+            content.insert((*key).clone(), value);
+        }
+        Some(content)
+    };
+    let action = if decline { ElicitationAction::Decline } else { ElicitationAction::Accept };
+    let params = ElicitationRespondParams { session_id: session, request_id: request, action, content, by: Some("porchr-cli".into()) };
+    let r: ElicitationRespondResult = c.call_as(method::SESSION_ELICITATION_RESPOND, params).await?;
+    println!("{} 했다 ({})", action.name(), r.request_id);
+    Ok(())
+}
+
+/// 세션 기록에서 아직 답하지 않은 질문을 찾는다 (`request`가 있으면 그것)
+async fn find_elicitation(c: &mut Client, session: &str, request: Option<&str>) -> Result<ElicitationRequest> {
+    let r: SubscribeResult = c.call_as(method::EVENTS_SUBSCRIBE, SubscribeParams { session_id: session.into(), after_seq: Some(0) }).await?;
+    let mut open: Vec<ElicitationRequest> = vec![];
+    loop {
+        if r.last_seq == 0 {
+            break;
+        }
+        let Some(n) = c.next_notification().await? else { break };
+        if n.method != notify::EVENT {
+            continue;
+        }
+        let Ok(raw) = serde_json::from_value::<RawEvent>(n.params) else { continue };
+        match raw.typed().map(|e| e.body) {
+            Some(EventBody::ElicitationRequest(q)) => open.push(q),
+            Some(EventBody::ElicitationResolved(x)) => open.retain(|q| q.request_id != x.request_id),
+            _ => {}
+        }
+        if raw.seq >= r.last_seq {
+            break;
+        }
+    }
+    let _ = c.call(method::EVENTS_UNSUBSCRIBE, SessionRef { session_id: r.session_id }).await;
+    match request {
+        Some(id) => open.into_iter().find(|q| q.request_id == id).with_context(|| format!("기다리는 질문이 아니다: {id}")),
+        None if open.len() == 1 => Ok(open.remove(0)),
+        None if open.is_empty() => bail!("기다리는 질문이 없다"),
+        None => bail!("기다리는 질문이 여러 개다. --request로 고른다: {}", open.iter().map(|q| q.request_id.as_str()).collect::<Vec<_>>().join(", ")),
+    }
 }
 
 async fn cmd_events(paths: &Paths, session: String, after: u64, follow: bool, text_out: bool) -> Result<()> {

@@ -39,6 +39,12 @@
     "PermissionRespondResult": {
       "$ref": "#/$defs/PermissionRespondResult"
     },
+    "ElicitationRespondParams": {
+      "$ref": "#/$defs/ElicitationRespondParams"
+    },
+    "ElicitationRespondResult": {
+      "$ref": "#/$defs/ElicitationRespondResult"
+    },
     "SubscribeParams": {
       "$ref": "#/$defs/SubscribeParams"
     },
@@ -243,6 +249,39 @@
             },
             "payload": {
               "$ref": "#/$defs/PermissionResolved"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "elicitation_request"
+            },
+            "payload": {
+              "$ref": "#/$defs/ElicitationRequest"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ],
+          "description": "에이전트가 사용자에게 묻는다 (ACP `elicitation/create` form 모드를 이벤트로). 권한 요청처럼 아무 UI나\n`session.elicitation.respond`로 답한다. 기다리는 동안 세션은 `awaiting_permission`이다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "elicitation_resolved"
+            },
+            "payload": {
+              "$ref": "#/$defs/ElicitationResolved"
             }
           },
           "required": [
@@ -925,7 +964,7 @@
         {
           "type": "string",
           "const": "awaiting_permission",
-          "description": "턴이 권한 응답을 기다리는 중"
+          "description": "턴이 사용자의 답(권한 요청이나 에이전트의 질문)을 기다리는 중"
         },
         {
           "type": "string",
@@ -1075,6 +1114,397 @@
         }
       ]
     },
+    "ElicitationRequest": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/ElicitationMode"
+        },
+        "toolCallId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "질문을 낸 도구 호출 (Claude: `AskUserQuestion`)"
+        },
+        "message": {
+          "type": "string",
+          "description": "무엇을 묻는지 한 줄로"
+        },
+        "requestedSchema": {
+          "$ref": "#/$defs/ElicitationSchema"
+        },
+        "_meta": true
+      },
+      "required": [
+        "requestId",
+        "mode",
+        "message",
+        "requestedSchema"
+      ],
+      "description": "에이전트의 질문. 모양은 ACP `CreateElicitationRequest`(form 모드)에 porchr의 `requestId`를 더한 것이다"
+    },
+    "ElicitationMode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "form",
+          "description": "양식 (`requestedSchema`)"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+        }
+      ]
+    },
+    "ElicitationSchema": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/ElicitationSchemaType",
+          "default": "object"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "properties": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ElicitationProperty"
+          },
+          "description": "속성 이름 → 입력 칸. 이름 순서가 묻는 순서다 (porchr는 `q1`, `q2`…로 짓는다)"
+        },
+        "required": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "꼭 답해야 하는 속성"
+        }
+      },
+      "required": [
+        "properties"
+      ],
+      "description": "묻는 양식. ACP `ElicitationSchema` (평평한 object, 속성마다 입력 칸 하나)"
+    },
+    "ElicitationSchemaType": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "object"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+        }
+      ]
+    },
+    "ElicitationProperty": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/StringProperty",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "글. `oneOf`가 있으면 하나 고르기"
+        },
+        {
+          "$ref": "#/$defs/NumberProperty",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "number"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/MultiSelectProperty",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "array"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "여러 개 고르기"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+        }
+      ],
+      "description": "입력 칸 하나. ACP `ElicitationPropertySchema`. 지금 쓰는 것만 옮겼다 (string, number, array)"
+    },
+    "EnumOption": {
+      "type": "object",
+      "properties": {
+        "const": {
+          "type": "string",
+          "description": "답으로 돌려보낼 값"
+        },
+        "title": {
+          "type": "string",
+          "description": "사람이 읽는 이름"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "const",
+        "title"
+      ],
+      "description": "고를 수 있는 답 하나. ACP `EnumOption`"
+    },
+    "StringProperty": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "oneOf": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/EnumOption"
+          },
+          "description": "하나 고르기의 답 목록"
+        },
+        "default": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "_meta": true
+      }
+    },
+    "NumberProperty": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "minimum": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "maximum": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "default": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "_meta": true
+      }
+    },
+    "TitledMultiSelectItems": {
+      "type": "object",
+      "properties": {
+        "anyOf": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EnumOption"
+          }
+        }
+      },
+      "required": [
+        "anyOf"
+      ],
+      "description": "여러 개 고르기의 답 목록. ACP의 \"titled\" 모양 (`type` 없이 `anyOf`)"
+    },
+    "MultiSelectProperty": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "items": {
+          "$ref": "#/$defs/TitledMultiSelectItems"
+        },
+        "minItems": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "maxItems": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "_meta": true
+      },
+      "required": [
+        "items"
+      ]
+    },
+    "ElicitationResolved": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "action": {
+          "$ref": "#/$defs/ElicitationAction"
+        },
+        "content": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "$ref": "#/$defs/ElicitationValue"
+          },
+          "description": "답 (`accept`일 때). 속성 이름 → 값. 건너뛴 질문은 없다"
+        },
+        "by": {
+          "type": "string",
+          "description": "누가 답했나 (예: \"porchr-ui\", \"porchr-cli\", \"core\", \"agent\")"
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "requestId",
+        "action",
+        "by"
+      ]
+    },
+    "ElicitationAction": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "accept",
+          "description": "답했다 (`content`에 답)"
+        },
+        {
+          "type": "string",
+          "const": "decline",
+          "description": "답하지 않기로 했다"
+        },
+        {
+          "type": "string",
+          "const": "cancel",
+          "description": "닫혔다 (답하기 전에 턴이 끝났거나 에이전트가 거뒀다)"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+        }
+      ],
+      "description": "답한 방법. ACP `ElicitationAction`"
+    },
+    "ElicitationValue": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ],
+      "description": "답 하나. ACP `ElicitationContentValue`"
+    },
     "TurnEnded": {
       "type": "object",
       "properties": {
@@ -1194,6 +1624,20 @@
           "items": {
             "$ref": "#/$defs/PendingPermission"
           }
+        },
+        "pendingElicitations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PendingElicitation"
+          },
+          "description": "답을 기다리는 에이전트의 질문"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "사람이 알아보는 이름: 첫 질문의 앞부분 (없으면 아직 묻지 않은 세션)"
         }
       },
       "required": [
@@ -1229,6 +1673,28 @@
         "options"
       ],
       "description": "답을 기다리는 권한 요청"
+    },
+    "PendingElicitation": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "toolCallId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "message"
+      ],
+      "description": "답을 기다리는 질문 (세션 목록용 요약)"
     },
     "RpcError": {
       "type": "object",
@@ -1421,6 +1887,58 @@
       "description": "권한 요청에 답한다. `optionId`를 주면 그 답을, 아니면 `decision`을 쓴다.\n여러 클라이언트가 붙어 있으면 먼저 답한 쪽이 이긴다"
     },
     "PermissionRespondResult": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId"
+      ]
+    },
+    "ElicitationRespondParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "없으면 기다리는 질문이 하나일 때 그것에 답한다"
+        },
+        "action": {
+          "$ref": "#/$defs/ElicitationAction",
+          "description": "accept(답한다) 또는 decline(답하지 않는다). cancel은 코어만 쓴다"
+        },
+        "content": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "$ref": "#/$defs/ElicitationValue"
+          },
+          "description": "accept일 때의 답: 속성 이름 → 값. 건너뛴 질문은 빼면 된다"
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "누가 답했나 (이벤트에 남는다). 없으면 \"client\""
+        }
+      },
+      "required": [
+        "sessionId",
+        "action"
+      ],
+      "description": "에이전트의 질문에 답한다. 여러 클라이언트가 붙어 있으면 먼저 답한 쪽이 이긴다"
+    },
+    "ElicitationRespondResult": {
       "type": "object",
       "properties": {
         "requestId": {

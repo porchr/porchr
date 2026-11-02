@@ -129,6 +129,24 @@ fn summary(b: &EventBody) -> String {
         EventBody::PermissionResolved(p) => {
             format!("[권한] {} ({}) {}", p.decision.name(), p.by, p.message.as_deref().map(|m| short(m, 80)).unwrap_or_default())
         }
+        EventBody::ElicitationRequest(r) => {
+            let qs: Vec<String> = r
+                .requested_schema
+                .properties
+                .iter()
+                .map(|(k, p)| {
+                    let opts: Vec<&str> = p.options().iter().map(|o| o.title.as_str()).collect();
+                    let q = p.description().unwrap_or(k);
+                    if opts.is_empty() { format!("{k}: {q}") } else { format!("{k}: {q} ({})", opts.join(" / ")) }
+                })
+                .collect();
+            format!("[질문] {}", qs.join(" · "))
+        }
+        EventBody::ElicitationResolved(r) => {
+            let answers: Vec<String> = r.content.iter().flatten().map(|(k, v)| format!("{k}={}", v.display())).collect();
+            let tail = if answers.is_empty() { r.message.as_deref().map(|m| short(m, 80)).unwrap_or_default() } else { answers.join(", ") };
+            format!("[답] {} ({}) {tail}", r.action.name(), r.by)
+        }
         EventBody::RateLimit(u) => format!("[사용률] 5시간 {} · 7일 {}", pct(u.five_hour), pct(u.seven_day)),
         EventBody::TurnEnded(t) => match t.cost_estimate_usd {
             Some(c) => format!("[턴 끝] {} (프로세스를 띄운 뒤 누적 API 가격 환산 ${c:.3}, 구독이면 청구액 아님)", t.stop_reason),

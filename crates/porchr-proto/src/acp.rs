@@ -280,3 +280,211 @@ impl PermissionOptionKind {
         matches!(self, Self::AllowOnce | Self::AllowAlways)
     }
 }
+
+// ── 사용자에게 묻기: ACP v1 `elicitation/create` (form 모드) ─────────────────────
+// ACP는 클라이언트 요청이지만, porchr는 권한 요청처럼 이벤트로 낸다 (붙어 있는 UI가 모두 보고 아무나 답한다).
+// 이벤트 봉투와 답은 `event.rs`의 `ElicitationRequest`·`ElicitationResolved`
+
+/// 묻는 양식. ACP `ElicitationSchema` (평평한 object, 속성마다 입력 칸 하나)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitationSchema {
+    #[serde(rename = "type", default)]
+    pub type_: ElicitationSchemaType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 속성 이름 → 입력 칸. 이름 순서가 묻는 순서다 (porchr는 `q1`, `q2`…로 짓는다)
+    pub properties: std::collections::BTreeMap<String, ElicitationProperty>,
+    /// 꼭 답해야 하는 속성
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ElicitationSchemaType {
+    #[default]
+    Object,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    #[serde(other)]
+    Unknown,
+}
+
+/// 입력 칸 하나. ACP `ElicitationPropertySchema`. 지금 쓰는 것만 옮겼다 (string, number, array)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ElicitationProperty {
+    /// 글. `oneOf`가 있으면 하나 고르기
+    String(StringProperty),
+    Number(NumberProperty),
+    /// 여러 개 고르기
+    Array(MultiSelectProperty),
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    #[serde(other)]
+    Unknown,
+}
+
+impl ElicitationProperty {
+    pub fn title(&self) -> Option<&str> {
+        match self {
+            Self::String(p) => p.title.as_deref(),
+            Self::Number(p) => p.title.as_deref(),
+            Self::Array(p) => p.title.as_deref(),
+            Self::Unknown => None,
+        }
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        match self {
+            Self::String(p) => p.description.as_deref(),
+            Self::Number(p) => p.description.as_deref(),
+            Self::Array(p) => p.description.as_deref(),
+            Self::Unknown => None,
+        }
+    }
+
+    pub fn meta(&self) -> Option<&Value> {
+        match self {
+            Self::String(p) => p.meta.as_ref(),
+            Self::Number(p) => p.meta.as_ref(),
+            Self::Array(p) => p.meta.as_ref(),
+            Self::Unknown => None,
+        }
+    }
+
+    /// 고를 수 있는 답 (하나 고르기·여러 개 고르기). 글·숫자 칸이면 비어 있다
+    pub fn options(&self) -> &[EnumOption] {
+        match self {
+            Self::String(p) => p.one_of.as_deref().unwrap_or_default(),
+            Self::Array(p) => &p.items.any_of,
+            _ => &[],
+        }
+    }
+
+    /// 고르기 칸에서 목록에 없는 답을 직접 써도 되나 (porchr 확장: `_meta.porchr.allowOther`)
+    pub fn allows_other(&self) -> bool {
+        self.meta().and_then(|m| m.pointer("/porchr/allowOther")).and_then(Value::as_bool).unwrap_or(false)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StringProperty {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 하나 고르기의 답 목록
+    #[serde(rename = "oneOf", default, skip_serializing_if = "Option::is_none")]
+    pub one_of: Option<Vec<EnumOption>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NumberProperty {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<f64>,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MultiSelectProperty {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub items: TitledMultiSelectItems,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_items: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_items: Option<u64>,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
+}
+
+/// 여러 개 고르기의 답 목록. ACP의 "titled" 모양 (`type` 없이 `anyOf`)
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TitledMultiSelectItems {
+    #[serde(rename = "anyOf")]
+    pub any_of: Vec<EnumOption>,
+}
+
+/// 고를 수 있는 답 하나. ACP `EnumOption`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EnumOption {
+    /// 답으로 돌려보낼 값
+    #[serde(rename = "const")]
+    pub value: String,
+    /// 사람이 읽는 이름
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// 답한 방법. ACP `ElicitationAction`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ElicitationAction {
+    /// 답했다 (`content`에 답)
+    Accept,
+    /// 답하지 않기로 했다
+    Decline,
+    /// 닫혔다 (답하기 전에 턴이 끝났거나 에이전트가 거뒀다)
+    Cancel,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    #[serde(other)]
+    Unknown,
+}
+
+impl ElicitationAction {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Accept => "accept",
+            Self::Decline => "decline",
+            Self::Cancel => "cancel",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// 답 하나. ACP `ElicitationContentValue`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ElicitationValue {
+    String(String),
+    Number(f64),
+    StringArray(Vec<String>),
+}
+
+impl ElicitationValue {
+    /// 사람이 읽는 글 (여러 개면 ", "로 잇는다)
+    pub fn display(&self) -> String {
+        match self {
+            Self::String(s) => s.clone(),
+            Self::Number(n) => {
+                if n.fract() == 0.0 && n.abs() < 1e15 {
+                    format!("{}", *n as i64)
+                } else {
+                    n.to_string()
+                }
+            }
+            Self::StringArray(a) => a.join(", "),
+        }
+    }
+}

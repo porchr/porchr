@@ -2,7 +2,9 @@
 //!
 //! 이름은 메서드 `영역.동작`, 필드는 camelCase다.
 
+use crate::acp::{ElicitationAction, ElicitationValue};
 use crate::session::Decision;
+use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,6 +19,7 @@ pub mod method {
     pub const SESSION_PROMPT: &str = "session.prompt";
     pub const SESSION_CLOSE: &str = "session.close";
     pub const SESSION_PERMISSION_RESPOND: &str = "session.permission.respond";
+    pub const SESSION_ELICITATION_RESPOND: &str = "session.elicitation.respond";
     pub const SESSION_CANCEL: &str = "session.cancel";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const EVENTS_UNSUBSCRIBE: &str = "events.unsubscribe";
@@ -43,6 +46,7 @@ pub mod code {
     pub const NOT_IN_TURN: i64 = 1007;
     pub const BAD_PERMISSION_MODE: i64 = 1008;
     pub const NO_PROCESS: i64 = 1009;
+    pub const ELICITATION_NOT_FOUND: i64 = 1010;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,6 +166,30 @@ pub struct PermissionRespondParams {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionRespondResult {
+    pub request_id: String,
+}
+
+/// 에이전트의 질문에 답한다. 여러 클라이언트가 붙어 있으면 먼저 답한 쪽이 이긴다
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitationRespondParams {
+    pub session_id: String,
+    /// 없으면 기다리는 질문이 하나일 때 그것에 답한다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// accept(답한다) 또는 decline(답하지 않는다). cancel은 코어만 쓴다
+    pub action: ElicitationAction,
+    /// accept일 때의 답: 속성 이름 → 값. 건너뛴 질문은 빼면 된다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<BTreeMap<String, ElicitationValue>>,
+    /// 누가 답했나 (이벤트에 남는다). 없으면 "client"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitationRespondResult {
     pub request_id: String,
 }
 

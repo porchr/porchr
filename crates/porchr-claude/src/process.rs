@@ -2,8 +2,8 @@
 
 use crate::normalize::{ClaudeNormalizer, Out};
 use anyhow::{Context, Result};
-use porchr_core::adapter::{AgentProcess, AgentSink, Answer, Pending, RawDir};
-use porchr_proto::PermissionOptionKind;
+use porchr_core::adapter::{AgentProcess, AgentSink, Answer, ElicitationAnswer, Pending, RawDir};
+use porchr_proto::{ElicitationAction, PermissionOptionKind};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -43,9 +43,10 @@ impl AgentProcess for ClaudeProcess {
         let input = pending.agent_data.get("input").cloned().unwrap_or(Value::Null);
         let resp = match answer.option.kind {
             PermissionOptionKind::AllowOnce => json!({"behavior": "allow", "updatedInput": input}),
-            // 이번 세션 동안 허용: claude가 준 제안을 그대로 돌려준다 (실제 효과는 P1 단계 1에서 확인 [미확인])
+            // 이번 세션 동안 허용: claude가 준 제안을 세션 범위로 바꿔 돌려준다 (normalize.rs `session_only`).
+            // setMode acceptEdits는 실제로 먹는 것을 확인했다 (fixtures/claude/allow_session.jsonl)
             PermissionOptionKind::AllowAlways => {
-                let suggestions = pending.agent_data.get("suggestions").cloned().unwrap_or(Value::Null);
+                let suggestions = pending.agent_data["suggestions"].get(&answer.option.option_id).cloned().unwrap_or(Value::Null);
                 json!({"behavior": "allow", "updatedInput": input, "updatedPermissions": suggestions})
             }
             // 모르는 답 종류는 안전한 쪽(거절)으로 다룬다
@@ -53,7 +54,15 @@ impl AgentProcess for ClaudeProcess {
                 json!({"behavior": "deny", "message": answer.message.as_deref().unwrap_or(DEFAULT_DENY_MESSAGE)})
             }
         };
-        self.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": pending.public.request_id, "response": resp}}))
+        self.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": pending.request_id, "response": resp}}))
+    }
+
+    fn respond_elicitation(&self, pending: &Pending, answer: &ElicitationAnswer) -> Result<()> {
+        let resp = match answer.action {
+            ElicitationAction::Accept => crate::questions::allow_with_answers(&pending.agent_data, &answer.content),
+            _ => json!({"behavior": "deny", "message": "사용자가 질문에 답하지 않았다 (porchr)"}),
+        };
+        self.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": pending.request_id, "response": resp}}))
     }
 
     fn interrupt(&self) -> Result<()> {
@@ -115,7 +124,8 @@ pub async fn reader_loop(
             match out {
                 Out::Event(body) => sink.event(body),
                 Out::PermissionRequested(req, data) => sink.permission_requested(req, data),
-                Out::PermissionWithdrawn(rid) => sink.permission_withdrawn(&rid),
+                Out::ElicitationRequested(req, data) => sink.elicitation_requested(req, data),
+                Out::Withdrawn(rid) => sink.request_withdrawn(&rid),
                 Out::Unsupported { request_id, subtype } => {
                     let msg = json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id, "error": format!("porchr: {subtype} 미지원")}});
                     sink.raw(RawDir::In, &msg);

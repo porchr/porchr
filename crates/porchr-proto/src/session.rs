@@ -11,7 +11,7 @@ pub enum SessionState {
     Idle,
     /// 턴이 도는 중
     Running,
-    /// 턴이 권한 응답을 기다리는 중
+    /// 턴이 사용자의 답(권한 요청이나 에이전트의 질문)을 기다리는 중
     AwaitingPermission,
     /// 프로세스가 끝났다. 다음 질문 때 이어가기로 다시 띄운다
     Exited,
@@ -143,4 +143,27 @@ pub struct SessionInfo {
     pub permission_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_permissions: Vec<PendingPermission>,
+    /// 답을 기다리는 에이전트의 질문
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_elicitations: Vec<PendingElicitation>,
+    /// 사람이 알아보는 이름: 첫 질문의 앞부분 (없으면 아직 묻지 않은 세션)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+impl SessionInfo {
+    /// 사용자의 답을 기다리는 수 (권한 요청 + 질문)
+    pub fn waiting(&self) -> usize {
+        self.pending_permissions.len() + self.pending_elicitations.len()
+    }
+}
+
+/// 답을 기다리는 질문 (세션 목록용 요약)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingElicitation {
+    pub request_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    pub message: String,
 }

@@ -43,6 +43,8 @@ pub fn protocol_schema() -> serde_json::Value {
         rpc::PromptResult,
         rpc::PermissionRespondParams,
         rpc::PermissionRespondResult,
+        rpc::ElicitationRespondParams,
+        rpc::ElicitationRespondResult,
         rpc::SubscribeParams,
         rpc::SubscribeResult,
     );

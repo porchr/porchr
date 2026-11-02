@@ -7,7 +7,7 @@ use crate::hub::{rpc_err, Hub};
 use crate::session::Session;
 use anyhow::Result;
 use porchr_proto::rpc::{
-    code, method, notify, CreateParams, CreateResult, HelloResult, Notification, PermissionRespondParams,
+    code, method, notify, CreateParams, CreateResult, ElicitationRespondParams, ElicitationRespondResult, HelloResult, Notification, PermissionRespondParams,
     PermissionRespondResult, PromptParams, PromptResult, Request, Response, RpcError, SessionRef, SubscribeParams,
     SubscribeResult, JSONRPC,
 };
@@ -166,6 +166,12 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value) -> Result<Value, RpcEr
             let s = hub.resolve(&p.session_id)?;
             let request_id = hub.respond_permission(&s, p)?;
             to_value(PermissionRespondResult { request_id })
+        }
+        method::SESSION_ELICITATION_RESPOND => {
+            let p: ElicitationRespondParams = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            let request_id = hub.respond_elicitation(&s, p)?;
+            to_value(ElicitationRespondResult { request_id })
         }
         method::SESSION_CANCEL => {
             let p: SessionRef = parse(params)?;

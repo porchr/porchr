@@ -36,6 +36,8 @@ struct Inner {
     state: SessionState,
     meta: SessionMeta,
     pending: BTreeMap<String, Pending>,
+    /// 마지막 이벤트 시각 (밀리초). 열 때는 이벤트 파일의 수정 시각
+    updated_ts: u64,
 }
 
 pub struct Channels {
@@ -46,6 +48,12 @@ pub struct Channels {
 impl Session {
     pub fn open(meta: SessionMeta, dir: PathBuf, ch: &Channels, index: Arc<dyn Index>) -> Result<Arc<Self>> {
         let (log, reader) = JsonlEventLog::open(&dir, &meta.session_id, index.clone())?;
+        let updated_ts = std::fs::metadata(dir.join("events.jsonl"))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(meta.created_ts);
         // 코어가 다시 떴을 때 프로세스는 없다. 한 번이라도 띄웠으면 exited로 둔다
         let state = if meta.started { SessionState::Exited } else { SessionState::Idle };
         let started = meta.started;
@@ -58,7 +66,7 @@ impl Session {
             created_ts: meta.created_ts,
             permission_mode: meta.permission_mode.clone(),
             dir,
-            inner: Mutex::new(Inner { log: Box::new(log), state, meta, pending: BTreeMap::new() }),
+            inner: Mutex::new(Inner { log: Box::new(log), state, meta, pending: BTreeMap::new(), updated_ts }),
             reader,
             process: Mutex::new(None),
             events_tx: ch.events.clone(),
@@ -118,6 +126,7 @@ impl Session {
             pending_permissions: g.pending.values().filter_map(|p| p.permission().cloned()).collect(),
             pending_elicitations: g.pending.values().filter_map(|p| p.elicitation().map(ElicitationRequest::pending)).collect(),
             title: g.meta.title.clone(),
+            updated_ts: Some(g.updated_ts),
         }
     }
 
@@ -278,7 +287,10 @@ impl Session {
                 }
             }
             match g.log.append(body) {
-                Ok(ev) => (Some(ev), changed),
+                Ok(ev) => {
+                    g.updated_ts = ev.ts;
+                    (Some(ev), changed)
+                }
                 Err(e) => {
                     plog!("세션 {}: 이벤트를 저장하지 못했다: {e:#}", self.id);
                     (None, changed)

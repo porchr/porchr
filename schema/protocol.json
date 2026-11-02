@@ -1638,6 +1638,15 @@
             "null"
           ],
           "description": "사람이 알아보는 이름: 첫 질문의 앞부분 (없으면 아직 묻지 않은 세션)"
+        },
+        "updatedTs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "마지막 활동 시각 (유닉스 밀리초): 마지막 이벤트. 옛 코어는 보내지 않는다"
         }
       },
       "required": [

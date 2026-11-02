@@ -149,6 +149,9 @@ pub struct SessionInfo {
     /// 사람이 알아보는 이름: 첫 질문의 앞부분 (없으면 아직 묻지 않은 세션)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// 마지막 활동 시각 (유닉스 밀리초): 마지막 이벤트. 옛 코어는 보내지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_ts: Option<u64>,
 }
 
 impl SessionInfo {

@@ -1,0 +1,63 @@
+//! 줄 위의 모양: 봉투는 평평하고, 필드는 camelCase이고, 모르는 종류는 무시한다.
+
+mod samples;
+use porchr_proto::*;
+
+#[test]
+fn envelope_is_flat_camel_case() {
+    let ev = samples::event(EventBody::AgentMessageChunk(ContentChunk::text("안녕", Some("m".into()))));
+    let s = serde_json::to_string(&ev).unwrap();
+    assert_eq!(
+        s,
+        r#"{"seq":1,"sessionId":"7bb9427d-d7a9-444c-a556-3013df2a249c","ts":1,"kind":"agent_message_chunk","payload":{"content":{"type":"text","text":"안녕"},"messageId":"m"}}"#
+    );
+}
+
+#[test]
+fn every_kind_roundtrips_and_names_match() {
+    let bodies = samples::bodies();
+    let mut kinds: Vec<&str> = bodies.iter().map(|b| b.kind()).collect();
+    kinds.sort();
+    kinds.dedup();
+    assert_eq!(kinds.len(), 14, "종류마다 견본이 있어야 한다: {kinds:?}");
+    for body in bodies {
+        let ev = samples::event(body);
+        let s = serde_json::to_string(&ev).unwrap();
+        assert_eq!(serde_json::from_str::<Event>(&s).unwrap(), ev, "{s}");
+        assert!(s.contains(&format!(r#""kind":"{}""#, ev.body.kind())), "{s}");
+        // 클라이언트 쪽 길: RawEvent로 받고 typed()로 푼다
+        let raw: RawEvent = serde_json::from_str(&s).unwrap();
+        assert_eq!(raw.typed().as_ref(), Some(&ev));
+    }
+}
+
+#[test]
+fn unknown_kind_is_ignored_not_an_error() {
+    let s = r#"{"seq":9,"sessionId":"s","ts":1,"kind":"from_the_future","payload":{"x":1}}"#;
+    let raw: RawEvent = serde_json::from_str(s).unwrap();
+    assert_eq!(raw.kind, "from_the_future");
+    assert!(raw.typed().is_none());
+}
+
+#[test]
+fn unknown_fields_are_ignored() {
+    // 더 새 코어가 선택 필드를 더해도 옛 클라이언트가 읽는다 (ADR-0012)
+    let s = r#"{"seq":2,"sessionId":"s","ts":1,"kind":"turn_ended","payload":{"stopReason":"end_turn","isError":false,"newField":true}}"#;
+    let raw: RawEvent = serde_json::from_str(s).unwrap();
+    assert!(matches!(raw.typed().unwrap().body, EventBody::TurnEnded(_)));
+}
+
+#[test]
+fn unknown_enum_values_keep_the_event() {
+    // 더 새 코어가 새 도구 종류·상태·내용 종류를 보내도 이벤트를 통째로 버리지 않는다 (ADR-0012)
+    let s = r#"{"seq":3,"sessionId":"s","ts":1,"kind":"tool_call","payload":{"toolCallId":"t","title":"x","kind":"teleport","status":"paused","content":[{"type":"hologram","x":1},{"type":"content","content":{"type":"audio","data":"","mimeType":"audio/wav"}}]}}"#;
+    let raw: RawEvent = serde_json::from_str(s).unwrap();
+    let Some(Event { body: EventBody::ToolCall(t), .. }) = raw.typed() else { panic!("이벤트가 살아 있어야 한다") };
+    assert_eq!(t.kind, Some(ToolKind::Unknown));
+    assert_eq!(t.status, Some(ToolCallStatus::Unknown));
+    assert_eq!(t.content[0], ToolCallContent::Unknown);
+    assert_eq!(t.content[1], ToolCallContent::Content { content: ContentBlock::Unknown });
+    let s = r#"{"seq":4,"sessionId":"s","ts":1,"kind":"session_state","payload":{"state":"hibernating"}}"#;
+    let raw: RawEvent = serde_json::from_str(s).unwrap();
+    assert!(matches!(raw.typed().unwrap().body, EventBody::SessionState(SessionStatePatch { state: Some(SessionState::Unknown), .. })));
+}

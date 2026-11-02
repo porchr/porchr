@@ -1,0 +1,497 @@
+//! Claude stream-json 출력 → 공통 이벤트 (ADR-0014). 표: `porchr-meta/docs/p0-prototype.md` 6장을 ACP 모양으로 옮겼다.
+//!
+//! 이 모듈은 상태가 거의 없는 변환만 한다. 제어 요청에 답하는 것은 `process.rs`가 한다.
+
+use crate::tools;
+use porchr_proto::{
+    AvailableCommand, AvailableCommandsUpdate, ContentChunk, Cost, EventBody, McpServerStatus, PermissionOption, PermissionOptionKind,
+    PermissionRequest, RateLimit, SessionStatePatch, ToolCall, ToolCallStatus, ToolCallUpdate, TurnEnded, UsageUpdate,
+};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// 도구 결과 글을 이벤트에 담을 때의 최대 글자 수. 전체는 raw.jsonl에 있다
+const MAX_OUTPUT_CHARS: usize = 2000;
+
+/// 변환 결과
+#[derive(Debug, Clone, PartialEq)]
+pub enum Out {
+    Event(EventBody),
+    /// 권한 요청. 두 번째 값은 답할 때 돌려받는 어댑터 자료 (원래 입력, 제안)
+    PermissionRequested(PermissionRequest, Value),
+    PermissionWithdrawn(String),
+    /// 모르는 제어 요청: 오류로 답한다
+    Unsupported { request_id: Value, subtype: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+struct InitSummary {
+    model: Option<String>,
+    permission_mode: Option<String>,
+    login: Option<String>,
+    tools: u32,
+    mcp_servers: Vec<McpServerStatus>,
+    agent_version: Option<String>,
+}
+
+pub struct ClaudeNormalizer {
+    cwd: PathBuf,
+    last_init: Option<InitSummary>,
+    last_commands: Option<Vec<String>>,
+    /// 코어가 interrupt를 보냈으면 true. 다음 result를 cancelled로 바꾸고 내린다
+    interrupt_sent: Arc<AtomicBool>,
+}
+
+fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str)
+}
+
+impl ClaudeNormalizer {
+    pub fn new(cwd: PathBuf, interrupt_sent: Arc<AtomicBool>) -> Self {
+        Self { cwd, last_init: None, last_commands: None, interrupt_sent }
+    }
+
+    pub fn on_out(&mut self, v: &Value) -> Vec<Out> {
+        // 서브에이전트 안쪽 출력은 아직 본문에 섞지 않는다 (원본에는 남는다)
+        if v.get("parent_tool_use_id").and_then(Value::as_str).is_some() {
+            return vec![];
+        }
+        let ev = |b: EventBody| vec![Out::Event(b)];
+        match (str_of(v, "type"), str_of(v, "subtype")) {
+            (Some("control_request"), _) => self.control_request(v),
+            (Some("control_cancel_request"), _) => match str_of(v, "request_id") {
+                Some(r) => vec![Out::PermissionWithdrawn(r.to_string())],
+                None => vec![],
+            },
+            (Some("system"), Some("init")) => self.init(v).into_iter().map(Out::Event).collect(),
+            (Some("system"), Some("permission_denied")) => ev(EventBody::ToolCallUpdate(ToolCallUpdate {
+                tool_call_id: str_of(v, "tool_use_id").unwrap_or_default().to_string(),
+                status: Some(ToolCallStatus::Failed),
+                content: str_of(v, "message").map(|m| vec![tools::text_content(m.to_string())]),
+                ..Default::default()
+            })),
+            (Some("stream_event"), _) => stream_event(v).into_iter().map(Out::Event).collect(),
+            (Some("assistant"), _) => self.tool_uses(v).into_iter().map(Out::Event).collect(),
+            (Some("user"), _) => tool_results(v).into_iter().map(Out::Event).collect(),
+            (Some("rate_limit_event"), _) => ev(rate_limit(v)),
+            (Some("result"), _) => self.result(v).into_iter().map(Out::Event).collect(),
+            // control_response(우리 interrupt에 대한 답), hook_*, status, thinking_tokens 등은 원본만 남긴다
+            _ => vec![],
+        }
+    }
+
+    fn control_request(&self, v: &Value) -> Vec<Out> {
+        let rid = v["request_id"].clone();
+        let req = &v["request"];
+        let subtype = str_of(req, "subtype").unwrap_or("");
+        if subtype != "can_use_tool" {
+            return vec![Out::Unsupported { request_id: rid, subtype: subtype.to_string() }];
+        }
+        let name = str_of(req, "tool_name").unwrap_or_default();
+        let input = req.get("input").cloned().unwrap_or(Value::Null);
+        let suggestions = req.get("permission_suggestions").cloned().unwrap_or(Value::Null);
+        let has_suggestions = suggestions.as_array().is_some_and(|a| !a.is_empty());
+        let desc = tools::describe(name, &input, &self.cwd);
+        let mut options = vec![PermissionOption { option_id: "allow".into(), name: "허용".into(), kind: PermissionOptionKind::AllowOnce }];
+        if has_suggestions {
+            // 실제로 세션 동안 묻지 않게 되는지는 P1 단계 1에서 확인한다 [미확인]
+            options.push(PermissionOption { option_id: "allow_session".into(), name: "이번 세션 동안 허용".into(), kind: PermissionOptionKind::AllowAlways });
+        }
+        options.push(PermissionOption { option_id: "reject".into(), name: "거절".into(), kind: PermissionOptionKind::RejectOnce });
+        let request = PermissionRequest {
+            request_id: rid.as_str().unwrap_or_default().to_string(),
+            tool_call: ToolCallUpdate {
+                tool_call_id: str_of(req, "tool_use_id").map(String::from).unwrap_or_else(|| rid.as_str().unwrap_or_default().to_string()),
+                title: Some(desc.title),
+                name: Some(name.to_string()),
+                kind: Some(desc.kind),
+                content: (!desc.content.is_empty()).then_some(desc.content),
+                locations: (!desc.locations.is_empty()).then_some(desc.locations),
+                raw_input: Some(input.clone()),
+                ..Default::default()
+            },
+            options,
+            meta: Some(json!({"claude": {
+                "description": req.get("description"),
+                "displayName": req.get("display_name"),
+                "permissionSuggestions": suggestions,
+            }})),
+        };
+        vec![Out::PermissionRequested(request, json!({"input": input, "suggestions": suggestions}))]
+    }
+
+    /// init은 턴마다 온다 (P0 보고서). 바뀐 필드만 낸다. 슬래시 명령 목록이 바뀌면 그것도 낸다
+    fn init(&mut self, v: &Value) -> Vec<EventBody> {
+        let mut mcp: Vec<McpServerStatus> = v["mcp_servers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|s| McpServerStatus { name: str_of(s, "name").unwrap_or("?").into(), status: str_of(s, "status").unwrap_or("?").into() })
+            .collect();
+        mcp.sort();
+        let now = InitSummary {
+            model: str_of(v, "model").map(String::from),
+            permission_mode: str_of(v, "permissionMode").map(String::from),
+            login: str_of(v, "apiKeySource").map(|s| if s == "none" { "subscription".to_string() } else { format!("api_key:{s}") }),
+            tools: v["tools"].as_array().map(|a| a.len() as u32).unwrap_or(0),
+            mcp_servers: mcp,
+            agent_version: str_of(v, "claude_code_version").map(String::from),
+        };
+        let prev = self.last_init.replace(now.clone());
+        let first = prev.is_none();
+        let o = prev.unwrap_or_default();
+        let mut p = SessionStatePatch::default();
+        if first || o.model != now.model {
+            p.model = now.model.clone();
+        }
+        if first || o.permission_mode != now.permission_mode {
+            p.permission_mode = now.permission_mode.clone();
+        }
+        if first || o.login != now.login {
+            p.login = now.login.clone();
+        }
+        if first || o.tools != now.tools {
+            p.tools = Some(now.tools);
+        }
+        if first || o.mcp_servers != now.mcp_servers {
+            p.mcp_servers = Some(now.mcp_servers.clone());
+        }
+        if first || o.agent_version != now.agent_version {
+            p.agent_version = now.agent_version.clone();
+        }
+        let mut out = vec![];
+        if !p.is_empty() {
+            out.push(EventBody::SessionState(p));
+        }
+        let commands: Vec<String> = v["slash_commands"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+        if self.last_commands.as_ref() != Some(&commands) {
+            out.push(EventBody::AvailableCommandsUpdate(AvailableCommandsUpdate {
+                available_commands: commands.iter().map(|n| AvailableCommand { name: n.clone(), description: String::new() }).collect(),
+            }));
+            self.last_commands = Some(commands);
+        }
+        out
+    }
+
+    fn tool_uses(&self, v: &Value) -> Vec<EventBody> {
+        let mut out = vec![];
+        for b in content_blocks(v).filter(|b| str_of(b, "type") == Some("tool_use")) {
+            let name = str_of(b, "name").unwrap_or_default();
+            let input = b.get("input").cloned().unwrap_or(Value::Null);
+            let d = tools::describe(name, &input, &self.cwd);
+            out.push(EventBody::ToolCall(ToolCall {
+                tool_call_id: str_of(b, "id").unwrap_or_default().to_string(),
+                title: d.title,
+                name: Some(name.to_string()),
+                kind: Some(d.kind),
+                status: Some(ToolCallStatus::Pending),
+                content: d.content,
+                locations: d.locations,
+                raw_input: Some(input.clone()),
+                raw_output: None,
+                meta: None,
+            }));
+            if name == "TodoWrite" {
+                if let Some(plan) = tools::todo_plan(&input) {
+                    out.push(EventBody::Plan(plan));
+                }
+            }
+        }
+        out
+    }
+
+    fn result(&mut self, v: &Value) -> Vec<EventBody> {
+        let mut out = vec![];
+        if let Some(u) = self.usage(v) {
+            out.push(EventBody::UsageUpdate(u));
+        }
+        let subtype = str_of(v, "subtype").unwrap_or("unknown");
+        let interrupted = self.interrupt_sent.swap(false, Ordering::SeqCst);
+        let stop_reason = if interrupted && subtype == "error_during_execution" {
+            "cancelled"
+        } else {
+            match (str_of(v, "stop_reason"), subtype) {
+                (Some(r @ ("end_turn" | "max_tokens" | "refusal")), _) => r,
+                (_, "success") => "end_turn",
+                (_, "error_max_turns") => "max_turn_requests",
+                _ => "error",
+            }
+        };
+        out.push(EventBody::TurnEnded(TurnEnded {
+            stop_reason: stop_reason.to_string(),
+            is_error: v["is_error"].as_bool().unwrap_or(false) && stop_reason != "cancelled",
+            num_turns: v["num_turns"].as_u64(),
+            cost_estimate_usd: v["total_cost_usd"].as_f64(),
+        }));
+        out
+    }
+
+    /// 문맥 사용량: 마지막 API 호출의 입력(캐시 포함)+출력 토큰 / 문맥 창 크기
+    fn usage(&self, v: &Value) -> Option<UsageUpdate> {
+        let models = v["modelUsage"].as_object()?;
+        let main = self.last_init.as_ref().and_then(|i| i.model.as_deref());
+        let m = main.and_then(|name| models.get(name)).or_else(|| models.values().next())?;
+        let size = m["contextWindow"].as_u64()?;
+        let usage = &v["usage"];
+        let last = usage["iterations"].as_array().and_then(|a| a.last()).unwrap_or(usage);
+        let used = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"]
+            .iter()
+            .filter_map(|k| last[*k].as_u64())
+            .sum();
+        let cost = v["total_cost_usd"].as_f64().map(|amount| Cost { amount, currency: "USD".into() });
+        Some(UsageUpdate { used, size, cost })
+    }
+}
+
+fn stream_event(v: &Value) -> Vec<EventBody> {
+    let ev = &v["event"];
+    if str_of(ev, "type") != Some("content_block_delta") {
+        return vec![];
+    }
+    let message_id = str_of(v, "api_message_id").map(String::from);
+    let delta = &ev["delta"];
+    match (str_of(delta, "type"), str_of(delta, "text"), str_of(delta, "thinking")) {
+        (Some("text_delta"), Some(t), _) if !t.is_empty() => vec![EventBody::AgentMessageChunk(ContentChunk::text(t, message_id))],
+        (Some("thinking_delta"), _, Some(t)) if !t.is_empty() => vec![EventBody::AgentThoughtChunk(ContentChunk::text(t, message_id))],
+        _ => vec![],
+    }
+}
+
+fn content_blocks(v: &Value) -> impl Iterator<Item = &Value> {
+    v["message"]["content"].as_array().into_iter().flatten()
+}
+
+fn tool_results(v: &Value) -> Vec<EventBody> {
+    let meta = v.get("tool_result_meta").and_then(Value::as_array);
+    content_blocks(v)
+        .filter(|b| str_of(b, "type") == Some("tool_result"))
+        .map(|b| {
+            let id = str_of(b, "tool_use_id").unwrap_or_default().to_string();
+            let decision = meta.and_then(|m| m.iter().find(|x| str_of(x, "id") == Some(id.as_str()))).and_then(|x| x.get("permission_decision").cloned());
+            let failed = b["is_error"].as_bool().unwrap_or(false);
+            let text = truncate(&text_of(&b["content"]));
+            EventBody::ToolCallUpdate(ToolCallUpdate {
+                tool_call_id: id,
+                status: Some(if failed { ToolCallStatus::Failed } else { ToolCallStatus::Completed }),
+                content: (!text.is_empty()).then(|| vec![tools::text_content(text)]),
+                meta: decision.map(|d| json!({"claude": {"permissionDecision": d}})),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
+fn text_of(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items.iter().filter_map(|i| str_of(i, "text")).collect::<Vec<_>>().join("\n"),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn truncate(s: &str) -> String {
+    if s.chars().count() <= MAX_OUTPUT_CHARS {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(MAX_OUTPUT_CHARS).collect();
+    out.push_str("…(잘림)");
+    out
+}
+
+fn rate_limit(v: &Value) -> EventBody {
+    let info = &v["rate_limit_info"];
+    let windows = &info["unifiedWindows"];
+    EventBody::RateLimit(RateLimit {
+        status: str_of(info, "status").map(String::from),
+        five_hour: windows["five_hour"]["utilization"].as_f64(),
+        seven_day: windows["seven_day"]["utilization"].as_f64(),
+        resets_at: info["resetsAt"].as_u64(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use porchr_proto::EventBody as B;
+
+    /// P0 0단계 녹화를 그대로 흘려 넣는다. 녹화의 "in" interrupt는 코어가 보낸 것으로 친다.
+    pub(crate) fn run(name: &str) -> Vec<Out> {
+        let path = format!("{}/../../fixtures/claude/{name}.jsonl", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut n = ClaudeNormalizer::new(PathBuf::from("/work/sandbox"), flag.clone());
+        let mut out = vec![];
+        for line in text.lines() {
+            let r: Value = serde_json::from_str(line).unwrap();
+            match r["dir"].as_str() {
+                Some("out") => out.extend(n.on_out(&r["msg"])),
+                Some("in") if r["msg"]["request"]["subtype"] == "interrupt" => flag.store(true, Ordering::SeqCst),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn events(outs: &[Out]) -> Vec<&EventBody> {
+        outs.iter().filter_map(|o| if let Out::Event(e) = o { Some(e) } else { None }).collect()
+    }
+
+    fn turn_texts(evs: &[&EventBody]) -> Vec<String> {
+        let mut turns = vec![String::new()];
+        for e in evs {
+            match e {
+                B::AgentMessageChunk(c) => turns.last_mut().unwrap().push_str(c.as_text().unwrap_or("")),
+                B::TurnEnded(_) => turns.push(String::new()),
+                _ => {}
+            }
+        }
+        turns.pop();
+        turns
+    }
+
+    fn stop_reasons(evs: &[&EventBody]) -> Vec<String> {
+        evs.iter().filter_map(|e| if let B::TurnEnded(t) = e { Some(t.stop_reason.clone()) } else { None }).collect()
+    }
+
+    #[test]
+    fn multiturn_text_message_ids_and_turn_ends() {
+        let outs = run("multiturn");
+        let evs = events(&outs);
+        let texts = turn_texts(&evs);
+        assert_eq!(texts.len(), 2);
+        assert_eq!(texts[0].trim(), "ok");
+        assert!(texts[1].contains("바나나"), "{texts:?}");
+        assert_eq!(stop_reasons(&evs), vec!["end_turn", "end_turn"]);
+        let ids: Vec<_> = evs.iter().filter_map(|e| if let B::AgentMessageChunk(c) = e { c.message_id.clone() } else { None }).collect();
+        assert!(!ids.is_empty() && ids.iter().all(|i| i.starts_with("msg_")), "{ids:?}");
+    }
+
+    #[test]
+    fn init_emits_full_state_then_only_changes_and_commands_once() {
+        let outs = run("multiturn");
+        let evs = events(&outs);
+        let states: Vec<&SessionStatePatch> = evs.iter().filter_map(|e| if let B::SessionState(p) = e { Some(p) } else { None }).collect();
+        assert_eq!(states.len(), 2, "{states:?}");
+        assert_eq!(states[0].login.as_deref(), Some("subscription"));
+        assert_eq!(states[0].permission_mode.as_deref(), Some("default"));
+        assert_eq!(states[0].tools, Some(27));
+        assert!(states[0].agent_version.is_some());
+        // 턴 2: MCP가 늦게 붙어 tools와 mcp_servers만 바뀐다 (post-p0-review 8-1)
+        assert_eq!(states[1].model, None);
+        assert_eq!(states[1].tools, Some(49));
+        assert_eq!(states[1].mcp_servers.as_ref().map(Vec::len), Some(4));
+        let cmds: Vec<_> = evs.iter().filter(|e| matches!(e, B::AvailableCommandsUpdate(_))).collect();
+        assert_eq!(cmds.len(), 1, "슬래시 명령 목록은 바뀔 때만 낸다");
+    }
+
+    #[test]
+    fn interrupted_turn_becomes_cancelled_and_not_an_error() {
+        let outs = run("interrupt");
+        let evs = events(&outs);
+        assert_eq!(stop_reasons(&evs), vec!["cancelled", "end_turn"]);
+        assert!(evs.iter().all(|e| !matches!(e, B::TurnEnded(t) if t.stop_reason == "cancelled" && t.is_error)));
+    }
+
+    #[test]
+    fn usage_update_comes_before_turn_end() {
+        let outs = run("multiturn");
+        let evs = events(&outs);
+        let i_usage = evs.iter().position(|e| matches!(e, B::UsageUpdate(_))).expect("usage_update가 있어야 한다");
+        let i_end = evs.iter().position(|e| matches!(e, B::TurnEnded(_))).unwrap();
+        assert!(i_usage < i_end);
+        let B::UsageUpdate(u) = evs[i_usage] else { unreachable!() };
+        assert_eq!(u.size, 1_000_000);
+        assert!(u.used > 20_000, "{u:?}");
+        assert_eq!(u.cost.as_ref().map(|c| c.currency.as_str()), Some("USD"));
+    }
+
+    #[test]
+    fn permission_requests_have_options_and_diff() {
+        let outs = run("permission_stdio");
+        let reqs: Vec<&PermissionRequest> = outs.iter().filter_map(|o| if let Out::PermissionRequested(r, _) = o { Some(r) } else { None }).collect();
+        assert_eq!(reqs.len(), 2);
+        let r = reqs[0];
+        assert_eq!(r.tool_call.name.as_deref(), Some("Write"));
+        assert_eq!(r.tool_call.title.as_deref().map(|t| t.starts_with("Write ")), Some(true));
+        assert!(matches!(r.tool_call.content.as_deref(), Some([porchr_proto::ToolCallContent::Diff(_)])));
+        let kinds: Vec<PermissionOptionKind> = r.options.iter().map(|o| o.kind).collect();
+        assert_eq!(kinds, vec![PermissionOptionKind::AllowOnce, PermissionOptionKind::AllowAlways, PermissionOptionKind::RejectOnce]);
+        // 결정은 도구 결과의 _meta에 남는다
+        let evs = events(&outs);
+        let decisions: Vec<String> = evs
+            .iter()
+            .filter_map(|e| if let B::ToolCallUpdate(u) = e { u.meta.as_ref()?.pointer("/claude/permissionDecision/source")?.as_str().map(String::from) } else { None })
+            .collect();
+        assert!(decisions.contains(&"user_temporary".to_string()), "{decisions:?}");
+        assert!(decisions.contains(&"user_reject".to_string()), "{decisions:?}");
+    }
+
+    #[test]
+    fn config_denials_become_failed_tool_updates() {
+        let outs = run("permission_host_only");
+        let evs = events(&outs);
+        let failed: Vec<String> = evs
+            .iter()
+            .filter_map(|e| match e {
+                B::ToolCallUpdate(ToolCallUpdate { status: Some(ToolCallStatus::Failed), content: Some(c), .. }) => Some(format!("{c:?}")),
+                _ => None,
+            })
+            .collect();
+        assert!(failed.iter().any(|r| r.contains("haven't granted")), "{failed:?}");
+    }
+
+    #[test]
+    fn rate_limit_event_becomes_rate_limit() {
+        let outs = run("multiturn");
+        let r = events(&outs).into_iter().find_map(|e| if let B::RateLimit(r) = e { Some(r.clone()) } else { None }).expect("rate_limit 이벤트");
+        assert!(r.five_hour.is_some() && r.seven_day.is_some(), "{r:?}");
+    }
+
+    /// 녹화에서 나온 ACP 종류 이벤트를 모두 ACP SDK로 읽고 다시 써서 같은지 본다 (ADR-0014)
+    #[test]
+    fn all_recorded_acp_events_match_acp_v1() {
+        use agent_client_protocol_schema::v1 as acp;
+        fn strip(v: Value) -> Value {
+            match v {
+                Value::Object(m) => Value::Object(
+                    m.into_iter()
+                        .filter(|(_, v)| !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty()))
+                        .map(|(k, v)| (k, strip(v)))
+                        .collect(),
+                ),
+                Value::Array(a) => Value::Array(a.into_iter().map(strip).collect()),
+                other => other,
+            }
+        }
+        let mut checked = 0;
+        for name in ["multiturn", "interrupt", "permission_stdio", "permission_host_only", "resume"] {
+            for out in run(name) {
+                let body = match out {
+                    Out::Event(b) if b.is_acp() => b,
+                    Out::PermissionRequested(r, _) => {
+                        let mine = json!({"sessionId": "s", "toolCall": r.tool_call, "options": r.options});
+                        let parsed: acp::RequestPermissionRequest = serde_json::from_value(mine.clone()).expect("ACP가 못 읽는 권한 요청");
+                        assert_eq!(strip(serde_json::to_value(&parsed).unwrap()), strip(mine));
+                        checked += 1;
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let ours = serde_json::to_value(&body).unwrap();
+                let mut update = ours["payload"].as_object().unwrap().clone();
+                update.insert("sessionUpdate".into(), ours["kind"].clone());
+                if body.kind() == "tool_call" && update.get("status") == Some(&json!("pending")) {
+                    update.remove("status");
+                }
+                let n = json!({"sessionId": "s", "update": update});
+                let parsed: acp::SessionNotification = serde_json::from_value(n.clone()).unwrap_or_else(|e| panic!("{name}: ACP가 못 읽는다: {e}\n{n}"));
+                assert_eq!(strip(serde_json::to_value(&parsed).unwrap()), strip(n), "{name}: {}", body.kind());
+                checked += 1;
+            }
+        }
+        assert!(checked > 50, "{checked}");
+    }
+}

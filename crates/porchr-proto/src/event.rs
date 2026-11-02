@@ -1,0 +1,167 @@
+//! 이벤트 봉투와 종류 (ADR-0014).
+//!
+//! 봉투: `{seq, sessionId, ts, kind, payload}`. `kind`와 `payload`는 ACP v1 `session/update`를 따르고,
+//! ACP에 없는 것은 porchr 확장이다. 받는 쪽은 모르는 `kind`를 무시한다 ([`RawEvent::typed`]).
+
+use crate::acp::{AvailableCommandsUpdate, ContentChunk, Plan, ToolCall, ToolCallUpdate, UsageUpdate};
+use crate::session::{Decision, PendingPermission, RateLimit, SessionStatePatch};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// 이벤트 봉투. `seq`는 세션마다 1부터 늘어나는 정수이고 2^53을 넘지 않는다 (JavaScript 정밀도).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Event {
+    pub seq: u64,
+    pub session_id: String,
+    /// 유닉스 시각 (밀리초)
+    pub ts: u64,
+    #[serde(flatten)]
+    pub body: EventBody,
+}
+
+/// 종류를 아직 풀지 않은 이벤트. 클라이언트는 이것으로 받고 [`RawEvent::typed`]로 푼다.
+/// 모르는 종류(더 새 코어가 보낸 것)는 `None`이라 무시하면 된다 (ADR-0012 버전 규칙).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawEvent {
+    pub seq: u64,
+    pub session_id: String,
+    pub ts: u64,
+    pub kind: String,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+impl RawEvent {
+    pub fn typed(&self) -> Option<Event> {
+        let body = serde_json::from_value::<EventBody>(serde_json::json!({ "kind": self.kind, "payload": self.payload })).ok()?;
+        Some(Event { seq: self.seq, session_id: self.session_id.clone(), ts: self.ts, body })
+    }
+}
+
+/// 이벤트 종류. 이름(`kind`)은 snake_case이고, ACP에 있는 것은 ACP 이름 그대로다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
+pub enum EventBody {
+    // ── ACP v1 session/update ──────────────────────────────
+    /// 사용자가 보낸 글
+    UserMessageChunk(ContentChunk),
+    AgentMessageChunk(ContentChunk),
+    AgentThoughtChunk(ContentChunk),
+    ToolCall(ToolCall),
+    ToolCallUpdate(ToolCallUpdate),
+    Plan(Plan),
+    AvailableCommandsUpdate(AvailableCommandsUpdate),
+    UsageUpdate(UsageUpdate),
+
+    // ── porchr 확장 ────────────────────────────────────────
+    /// 세션 상태. 바뀐 필드만 담는다
+    SessionState(SessionStatePatch),
+    /// 권한 요청. 붙어 있는 UI가 모두 보고, 아무나 `session.permission.respond`로 답한다
+    PermissionRequest(PermissionRequest),
+    PermissionResolved(PermissionResolved),
+    TurnEnded(TurnEnded),
+    /// 구독 사용률 (5시간·7일). ACP `usage_update`는 문맥 사용량이라 따로 둔다
+    RateLimit(RateLimit),
+    Error(ErrorEvent),
+}
+
+impl EventBody {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::UserMessageChunk(_) => "user_message_chunk",
+            Self::AgentMessageChunk(_) => "agent_message_chunk",
+            Self::AgentThoughtChunk(_) => "agent_thought_chunk",
+            Self::ToolCall(_) => "tool_call",
+            Self::ToolCallUpdate(_) => "tool_call_update",
+            Self::Plan(_) => "plan",
+            Self::AvailableCommandsUpdate(_) => "available_commands_update",
+            Self::UsageUpdate(_) => "usage_update",
+            Self::SessionState(_) => "session_state",
+            Self::PermissionRequest(_) => "permission_request",
+            Self::PermissionResolved(_) => "permission_resolved",
+            Self::TurnEnded(_) => "turn_ended",
+            Self::RateLimit(_) => "rate_limit",
+            Self::Error(_) => "error",
+        }
+    }
+
+    /// ACP v1 `session/update`에 있는 종류인가 (아니면 porchr 확장)
+    pub fn is_acp(&self) -> bool {
+        matches!(
+            self,
+            Self::UserMessageChunk(_)
+                | Self::AgentMessageChunk(_)
+                | Self::AgentThoughtChunk(_)
+                | Self::ToolCall(_)
+                | Self::ToolCallUpdate(_)
+                | Self::Plan(_)
+                | Self::AvailableCommandsUpdate(_)
+                | Self::UsageUpdate(_)
+        )
+    }
+
+    pub fn error(message: impl Into<String>) -> Self {
+        Self::Error(ErrorEvent { message: message.into() })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionRequest {
+    pub request_id: String,
+    /// 무엇을 하려는가 (ACP `RequestPermissionRequest.toolCall`)
+    pub tool_call: ToolCallUpdate,
+    /// 고를 수 있는 답
+    pub options: Vec<crate::acp::PermissionOption>,
+    /// 에이전트에만 있는 정보 (Claude: `permission_suggestions` 등)
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
+}
+
+impl PermissionRequest {
+    pub fn pending(&self) -> PendingPermission {
+        PendingPermission { request_id: self.request_id.clone(), tool_call: self.tool_call.clone(), options: self.options.clone() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionResolved {
+    pub request_id: String,
+    pub decision: Decision,
+    /// 고른 답 (있을 때)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_id: Option<String>,
+    /// 누가 답했나 (예: "porchr-ui", "porchr-cli", "core", "agent")
+    pub by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnEnded {
+    /// ACP `StopReason`(end_turn, max_tokens, max_turn_requests, refusal, cancelled)과
+    /// porchr 값(process_exited, core_restarted, error)
+    pub stop_reason: String,
+    pub is_error: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub num_turns: Option<u64>,
+    /// API 가격으로 환산한 참고값. 구독이면 청구액이 아니다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_estimate_usd: Option<f64>,
+}
+
+impl TurnEnded {
+    pub fn new(stop_reason: impl Into<String>, is_error: bool) -> Self {
+        Self { stop_reason: stop_reason.into(), is_error, num_turns: None, cost_estimate_usd: None }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ErrorEvent {
+    pub message: String,
+}

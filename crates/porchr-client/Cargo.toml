@@ -1,0 +1,14 @@
+[package]
+name = "porchr-client"
+description = "porchr 코어에 붙는 JSON-RPC 클라이언트 (porchr CLI와 porchr-ui가 같이 쓴다)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+porchr-proto.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

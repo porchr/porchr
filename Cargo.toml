@@ -1,0 +1,36 @@
+# porchr 코어 워크스페이스 (ADR-0011: 코어 소스만 둔다. UI는 porchr-ui 저장소)
+[workspace]
+resolver = "2"
+members = [
+    "crates/porchr-proto",
+    "crates/porchr-client",
+    "crates/porchr-core",
+    "crates/porchr-claude",
+    "crates/porchr-index-sqlite",
+    "crates/porchr",
+]
+
+[workspace.package]
+version = "0.1.0-dev.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/porchr/porchr"
+rust-version = "1.85"
+
+[workspace.dependencies]
+porchr-proto = { path = "crates/porchr-proto" }
+porchr-client = { path = "crates/porchr-client" }
+porchr-core = { path = "crates/porchr-core" }
+porchr-claude = { path = "crates/porchr-claude" }
+porchr-index-sqlite = { path = "crates/porchr-index-sqlite" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+libc = "0.2"
+rusqlite = { version = "0.41", features = ["bundled"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "io-util", "sync", "time", "signal"] }
+toml = "0.8"
+uuid = { version = "1", features = ["v4"] }
+agent-client-protocol-schema = "1.15"

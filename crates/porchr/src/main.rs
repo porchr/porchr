@@ -1,0 +1,446 @@
+//! porchr 바이너리: 코어 데몬(`porchr daemon`)과 CLI. 설계: porchr-meta/docs (ADR-0001, 0010~0015)
+
+mod text;
+
+use anyhow::{bail, Context, Result};
+use clap::{Parser, Subcommand};
+use porchr_client::client::Client;
+use porchr_client::paths::Paths;
+use porchr_client::Compat;
+use porchr_core::adapter::AgentAdapter;
+use porchr_core::index::{Index, NoIndex};
+use porchr_core::{hub, plog, rpc};
+use porchr_proto::rpc::{
+    method, notify, CreateParams, CreateResult, PermissionRespondParams, PermissionRespondResult, PromptParams, PromptResult,
+    SessionRef, SubscribeParams, SubscribeResult,
+};
+use porchr_proto::{Decision, Event, EventBody, RawEvent, SessionInfo, SessionState};
+use std::sync::Arc;
+use std::io::IsTerminal;
+use serde_json::json;
+use std::fs::{self, OpenOptions};
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::time::Duration;
+
+#[derive(Parser)]
+#[command(name = "porchr", version, about = "porchr: 코딩 에이전트 CLI를 UI와 떼어 부린다")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// 코어 데몬을 포그라운드로 띄운다 (다른 명령은 코어가 없으면 알아서 띄운다)
+    Daemon,
+    /// 코어가 돌고 있는지 본다
+    Status,
+    /// 코어를 끈다. 돌고 있던 에이전트 프로세스도 끝난다
+    Stop,
+    /// 새 세션을 만들고 세션 id를 출력한다
+    New {
+        /// 에이전트가 일할 폴더
+        #[arg(long, default_value = ".")]
+        cwd: PathBuf,
+        #[arg(long, default_value = "claude")]
+        agent: String,
+        /// claude에 넘길 권한 모드 (acceptEdits, auto, bypassPermissions, manual, dontAsk, plan).
+        /// 안 주면 porchr 설정의 default_permission_mode, 그것도 없으면 Claude settings.json을 따른다
+        #[arg(long)]
+        permission_mode: Option<String>,
+    },
+    /// 세션 목록
+    Ls,
+    /// 세션에 질문을 보낸다
+    Prompt {
+        /// 세션 id (겹치지 않으면 앞 4글자 이상만 써도 된다)
+        session: String,
+        /// 질문
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+        /// 턴이 끝날 때까지 이벤트를 보여 준다
+        #[arg(long)]
+        wait: bool,
+        /// --wait일 때 사람이 읽는 글 대신 JSON 줄로 보여 준다
+        #[arg(long)]
+        json: bool,
+    },
+    /// 세션 이벤트를 출력한다 (기본: JSON 줄)
+    Events {
+        session: String,
+        /// 이 seq 다음부터 (기본 0 = 처음부터)
+        #[arg(long, default_value_t = 0)]
+        after: u64,
+        /// 끝나지 않고 새 이벤트를 계속 받는다
+        #[arg(short, long)]
+        follow: bool,
+        /// 사람이 읽는 글로 보여 준다
+        #[arg(long)]
+        text: bool,
+    },
+    /// 기다리는 권한 요청을 허용한다
+    Allow {
+        session: String,
+        /// 요청 id. 기다리는 요청이 하나면 안 써도 된다
+        #[arg(long)]
+        request: Option<String>,
+        /// "이번 세션 동안 허용"을 고른다 (에이전트가 그 답을 줬을 때만)
+        #[arg(long)]
+        for_session: bool,
+    },
+    /// 기다리는 권한 요청을 거절한다
+    Deny {
+        session: String,
+        #[arg(long)]
+        request: Option<String>,
+        /// 에이전트에게 보여 줄 거절 이유
+        #[arg(long)]
+        message: Option<String>,
+    },
+    /// 지금 도는 턴을 멈춘다 (에이전트 프로세스는 살아 있다)
+    Cancel { session: String },
+    /// 세션의 에이전트 프로세스를 끝낸다 (세션 기록은 남는다)
+    Close { session: String },
+    /// 색인을 지우고 세션 기록(원본)에서 다시 만든다. 코어가 꺼져 있어야 한다
+    Reindex,
+    /// UI를 띄운다 (porchr-ui를 실행한다. 인자는 그대로 넘긴다: `porchr ui [세션] [--cwd] [--permission-mode]`)
+    Ui {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+}
+
+#[tokio::main]
+async fn main() {
+    let cli = Cli::parse();
+    if !matches!(cli.cmd, Cmd::Daemon) {
+        // CLI 명령은 `| head`, `| grep -q`처럼 파이프가 먼저 닫혀도 panic 없이 조용히 끝난다.
+        // 데몬은 그대로 둔다 (Rust 기본값: SIGPIPE 무시). 소켓 쓰기 오류로 죽으면 안 된다
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        }
+    }
+    if let Err(e) = run(cli).await {
+        eprintln!("porchr: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+async fn run(cli: Cli) -> Result<()> {
+    let paths = Paths::from_env()?;
+    match cli.cmd {
+        Cmd::Daemon => run_daemon(paths).await,
+        Cmd::Status => cmd_status(&paths).await,
+        Cmd::Stop => cmd_stop(&paths).await,
+        Cmd::New { cwd, agent, permission_mode } => {
+            let cwd = fs::canonicalize(&cwd).with_context(|| format!("폴더가 없다: {}", cwd.display()))?;
+            let mut c = Client::connect(&paths, true).await?;
+            let r: CreateResult = c
+                .call_as(method::SESSION_CREATE, CreateParams { agent, cwd: cwd.to_string_lossy().into_owned(), permission_mode })
+                .await?;
+            println!("{}", r.session_id);
+            Ok(())
+        }
+        Cmd::Ls => cmd_ls(&paths).await,
+        Cmd::Prompt { session, text, wait, json } => cmd_prompt(&paths, session, text.join(" "), wait, json).await,
+        Cmd::Events { session, after, follow, text } => cmd_events(&paths, session, after, follow, text).await,
+        Cmd::Allow { session, request, for_session } => {
+            let option = for_session.then(|| "allow_session".to_string());
+            cmd_respond(&paths, session, request, Decision::Allow, option, None).await
+        }
+        Cmd::Deny { session, request, message } => cmd_respond(&paths, session, request, Decision::Deny, None, message).await,
+        Cmd::Cancel { session } => {
+            let mut c = Client::connect(&paths, false).await?;
+            c.call(method::SESSION_CANCEL, SessionRef { session_id: session }).await?;
+            println!("멈추라고 보냈다");
+            Ok(())
+        }
+        Cmd::Close { session } => {
+            let mut c = Client::connect(&paths, false).await?;
+            c.call(method::SESSION_CLOSE, SessionRef { session_id: session }).await?;
+            Ok(())
+        }
+        Cmd::Reindex => cmd_reindex(&paths).await,
+        Cmd::Ui { args } => {
+            use std::os::unix::process::CommandExt;
+            let bin = porchr_client::porchr_ui_bin();
+            let err = std::process::Command::new(&bin).args(args).exec();
+            if err.kind() == std::io::ErrorKind::NotFound {
+                bail!("porchr-ui가 없다. 설치 스크립트로 설치하면 같이 깔린다 (cargo install porchr는 코어만 깐다)");
+            }
+            bail!("{} 를 실행하지 못했다: {err}", bin.display())
+        }
+    }
+}
+
+/// 색인을 연다. 열지 못하면 색인 없이 돈다 (느려질 뿐이다, ADR-0013)
+fn open_index(paths: &Paths) -> Arc<dyn Index> {
+    match porchr_index_sqlite::SqliteIndex::open(&paths.index_db()) {
+        Ok(i) => Arc::new(i),
+        Err(e) => {
+            plog!("색인을 열지 못해서 색인 없이 돈다 ({}): {e:#}", paths.index_db().display());
+            Arc::new(NoIndex)
+        }
+    }
+}
+
+async fn run_daemon(paths: Paths) -> Result<()> {
+    paths.ensure_dirs()?;
+    let lock = OpenOptions::new().create(true).truncate(false).write(true).open(paths.lock_file())?;
+    if lock.try_lock().is_err() {
+        bail!("다른 코어가 이미 돌고 있다 (잠금: {})", paths.lock_file().display());
+    }
+    // 잠금을 쥐었으니 남아 있는 소켓은 죽은 코어의 것이다
+    if paths.socket.exists() {
+        fs::remove_file(&paths.socket)?;
+    }
+    let listener = tokio::net::UnixListener::bind(&paths.socket)
+        .with_context(|| format!("소켓을 열 수 없다: {}", paths.socket.display()))?;
+    fs::set_permissions(&paths.socket, fs::Permissions::from_mode(0o600))?;
+    let claude = porchr_claude::ClaudeAdapter::from_env();
+    let claude_bin = claude.bin().to_string();
+    let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(claude)];
+    let hub = hub::Hub::load(paths.clone(), adapters, open_index(&paths))?;
+    plog!(
+        "코어 시작 (버전 {}, 프로토콜 {}, pid {}, 소켓 {}, 세션 {}개, claude: {claude_bin})",
+        env!("CARGO_PKG_VERSION"),
+        porchr_proto::PROTOCOL_VERSION,
+        std::process::id(),
+        paths.socket.display(),
+        hub.session_count()
+    );
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::select! {
+        r = rpc::serve(hub.clone(), listener) => r?,
+        _ = tokio::signal::ctrl_c() => plog!("Ctrl+C를 받았다"),
+        _ = term.recv() => plog!("SIGTERM을 받았다"),
+    }
+    hub.shutdown_all().await;
+    let _ = fs::remove_file(&paths.socket);
+    plog!("코어 종료");
+    drop(lock);
+    Ok(())
+}
+
+async fn cmd_status(paths: &Paths) -> Result<()> {
+    match Client::connect(paths, false).await {
+        Ok(mut c) => {
+            let h = c.hello("porchr-cli").await?;
+            let list: Vec<SessionInfo> = c.call_as(method::SESSION_LIST, json!({})).await?;
+            let running = list.iter().filter(|i| i.state.in_turn()).count();
+            println!("코어: 실행 중 (버전 {}, 프로토콜 {}, 에이전트 {})", h.core_version, h.protocol, h.agents.join(", "));
+            if let Some(m) = Compat::of(&h).message() {
+                println!("주의: {m}");
+            }
+            println!("세션: {}개 (턴 도는 중 {}개)", list.len(), running);
+        }
+        Err(_) => println!("코어: 꺼져 있음"),
+    }
+    println!("소켓: {}", paths.socket.display());
+    println!("상태 폴더: {}", paths.state.display());
+    println!("색인: {} (지워도 된다: porchr reindex)", paths.index_db().display());
+    Ok(())
+}
+
+async fn cmd_stop(paths: &Paths) -> Result<()> {
+    let Ok(mut c) = Client::connect(paths, false).await else {
+        println!("코어가 이미 꺼져 있다");
+        return Ok(());
+    };
+    c.call(method::SHUTDOWN, json!({})).await?;
+    for _ in 0..200 {
+        if !paths.socket.exists() {
+            println!("코어를 껐다");
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    bail!("코어가 10초 안에 꺼지지 않았다")
+}
+
+async fn cmd_ls(paths: &Paths) -> Result<()> {
+    let mut c = Client::connect(paths, true).await?;
+    let list: Vec<SessionInfo> = c.call_as(method::SESSION_LIST, json!({})).await?;
+    if list.is_empty() {
+        println!("세션 없음");
+    }
+    for i in list {
+        let mode = i.permission_mode.as_deref().unwrap_or("CLI설정");
+        let pending = if i.pending_permissions.is_empty() { String::new() } else { format!(" 권한대기={}", i.pending_permissions.len()) };
+        println!("{}  {:<19} {:<6} 권한모드={:<17} seq={:<5} {}{}", i.session_id, i.state.name(), i.agent, mode, i.last_seq, i.cwd, pending);
+    }
+    Ok(())
+}
+
+async fn cmd_prompt(paths: &Paths, session: String, text: String, wait: bool, json_out: bool) -> Result<()> {
+    let mut c = Client::connect(paths, true).await?;
+    let mut sid = session;
+    if wait {
+        // 질문을 보내기 전에 "지금부터" 구독해야 첫 이벤트를 놓치지 않는다
+        let r: SubscribeResult =
+            c.call_as(method::EVENTS_SUBSCRIBE, SubscribeParams { session_id: sid.clone(), after_seq: None }).await?;
+        sid = r.session_id;
+    }
+    let r: PromptResult = c.call_as(method::SESSION_PROMPT, PromptParams { session_id: sid.clone(), text }).await?;
+    if !wait {
+        println!("turn {}", r.turn_id);
+        return Ok(());
+    }
+    // 터미널이면 권한 요청을 이 자리에서 묻는다. 아니면 다른 터미널에서 `porchr allow/deny`로 답한다
+    let interactive = !json_out && std::io::stdin().is_terminal();
+    let (line_tx, mut line_rx) = tokio::sync::mpsc::channel::<String>(4);
+    if interactive {
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                if line_tx.blocking_send(line).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    enum Next {
+        Note(Option<porchr_proto::rpc::Notification>),
+        Line(String),
+    }
+    let mut printer = text::Printer::default();
+    let mut asking: Option<String> = None;
+    loop {
+        let next = tokio::select! {
+            n = c.next_notification() => Next::Note(n?),
+            Some(line) = line_rx.recv(), if asking.is_some() => Next::Line(line),
+        };
+        match next {
+            Next::Note(None) => break,
+            Next::Note(Some(n)) => {
+                if n.method != notify::EVENT {
+                    continue;
+                }
+                let Some(ev) = typed_event(n.params) else { continue };
+                if ev.session_id != sid {
+                    continue;
+                }
+                if json_out {
+                    println!("{}", serde_json::to_string(&ev)?);
+                } else {
+                    printer.print(&ev);
+                }
+                match &ev.body {
+                    EventBody::PermissionRequest(p) if asking.is_none() => {
+                        let request_id = &p.request_id;
+                        if interactive {
+                            text::ask("허용할까요? [y/N] (Ctrl+C로 나가도 에이전트는 기다린다) ");
+                            asking = Some(request_id.clone());
+                        } else if !json_out {
+                            println!("  → 다른 터미널에서 `porchr allow {0}` 또는 `porchr deny {0}`", &sid[..8]);
+                        }
+                    }
+                    EventBody::PermissionResolved(p) if asking.as_deref() == Some(p.request_id.as_str()) => {
+                        asking = None;
+                    }
+                    EventBody::TurnEnded(_) => break,
+                    EventBody::SessionState(p) if p.state == Some(SessionState::Exited) => break,
+                    _ => {}
+                }
+            }
+            Next::Line(line) => {
+                let Some(rid) = asking.take() else { continue };
+                // 한글 입력 상태에서 y는 ㅛ로 들어온다
+                let allow = matches!(line.trim(), "y" | "Y" | "yes" | "ㅛ");
+                let params = PermissionRespondParams {
+                    session_id: sid.clone(),
+                    request_id: Some(rid),
+                    option_id: None,
+                    decision: Some(if allow { Decision::Allow } else { Decision::Deny }),
+                    message: None,
+                    by: Some("porchr-cli".into()),
+                };
+                if let Err(e) = c.call(method::SESSION_PERMISSION_RESPOND, params).await {
+                    println!("  (답하지 못했다: {e:#})");
+                }
+            }
+        }
+    }
+    printer.finish();
+    Ok(())
+}
+
+async fn cmd_respond(
+    paths: &Paths,
+    session: String,
+    request: Option<String>,
+    decision: Decision,
+    option_id: Option<String>,
+    message: Option<String>,
+) -> Result<()> {
+    let mut c = Client::connect(paths, false).await?;
+    let params = PermissionRespondParams {
+        session_id: session,
+        request_id: request,
+        option_id,
+        decision: Some(decision),
+        message,
+        by: Some("porchr-cli".into()),
+    };
+    let r: PermissionRespondResult = c.call_as(method::SESSION_PERMISSION_RESPOND, params).await?;
+    println!("{} 했다 ({})", decision.name(), r.request_id);
+    Ok(())
+}
+
+async fn cmd_events(paths: &Paths, session: String, after: u64, follow: bool, text_out: bool) -> Result<()> {
+    let mut c = Client::connect(paths, true).await?;
+    let r: SubscribeResult =
+        c.call_as(method::EVENTS_SUBSCRIBE, SubscribeParams { session_id: session, after_seq: Some(after) }).await?;
+    if !follow && r.last_seq <= after {
+        return Ok(());
+    }
+    let mut printer = text::Printer::default();
+    while let Some(n) = c.next_notification().await? {
+        if n.method != notify::EVENT {
+            continue;
+        }
+        let raw: RawEvent = serde_json::from_value(n.params)?;
+        if raw.session_id != r.session_id {
+            continue;
+        }
+        let done = !follow && raw.seq >= r.last_seq;
+        let Some(ev) = raw.typed() else {
+            // 이 CLI가 모르는 종류(더 새 코어): JSON 줄은 그대로 내고, 글로는 건너뛴다
+            if !text_out {
+                println!("{}", serde_json::to_string(&raw)?);
+            }
+            if done {
+                break;
+            }
+            continue;
+        };
+        if text_out {
+            printer.print(&ev);
+        } else {
+            println!("{}", serde_json::to_string(&ev)?);
+        }
+        if done {
+            break;
+        }
+    }
+    printer.finish();
+    Ok(())
+}
+
+/// 알림의 이벤트를 푼다. 모르는 종류(더 새 코어)는 None (ADR-0012)
+fn typed_event(params: serde_json::Value) -> Option<Event> {
+    serde_json::from_value::<RawEvent>(params).ok()?.typed()
+}
+
+async fn cmd_reindex(paths: &Paths) -> Result<()> {
+    if Client::connect(paths, false).await.is_ok() {
+        bail!("코어가 돌고 있다. 먼저 끈다: porchr stop");
+    }
+    paths.ensure_dirs()?;
+    let index = porchr_index_sqlite::SqliteIndex::open(&paths.index_db())?;
+    let n = hub::reindex(paths, Arc::new(index))?;
+    println!("색인을 다시 만들었다: 세션 {n}개 ({})", paths.index_db().display());
+    Ok(())
+}

@@ -1,0 +1,131 @@
+//! 띄운 claude 프로세스 하나: 보내기, 권한 답, 중단, 끝내기. 읽는 쪽은 출력을 [`AgentSink`]로 넘긴다.
+
+use crate::normalize::{ClaudeNormalizer, Out};
+use anyhow::{Context, Result};
+use porchr_core::adapter::{AgentProcess, AgentSink, Answer, Pending, RawDir};
+use porchr_proto::PermissionOptionKind;
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout};
+use tokio::sync::{mpsc, Notify};
+
+const DEFAULT_DENY_MESSAGE: &str = "사용자가 거절했다 (porchr)";
+
+pub struct ClaudeProcess {
+    /// close_input이 비운다. 비면 표준 입력이 닫힌다
+    tx: Mutex<Option<mpsc::UnboundedSender<String>>>,
+    sink: Arc<dyn AgentSink>,
+    interrupt_sent: Arc<AtomicBool>,
+    kill: Arc<Notify>,
+}
+
+impl ClaudeProcess {
+    pub fn new(tx: mpsc::UnboundedSender<String>, sink: Arc<dyn AgentSink>, interrupt_sent: Arc<AtomicBool>, kill: Arc<Notify>) -> Self {
+        Self { tx: Mutex::new(Some(tx)), sink, interrupt_sent, kill }
+    }
+
+    fn send(&self, msg: Value) -> Result<()> {
+        self.sink.raw(RawDir::In, &msg);
+        let g = self.tx.lock().unwrap();
+        let tx = g.as_ref().context("표준 입력이 이미 닫혔다")?;
+        tx.send(msg.to_string()).ok().context("에이전트 표준 입력이 닫혔다")
+    }
+}
+
+impl AgentProcess for ClaudeProcess {
+    fn prompt(&self, text: &str) -> Result<()> {
+        self.send(json!({"type": "user", "message": {"role": "user", "content": text}}))
+    }
+
+    fn respond_permission(&self, pending: &Pending, answer: &Answer) -> Result<()> {
+        let input = pending.agent_data.get("input").cloned().unwrap_or(Value::Null);
+        let resp = match answer.option.kind {
+            PermissionOptionKind::AllowOnce => json!({"behavior": "allow", "updatedInput": input}),
+            // 이번 세션 동안 허용: claude가 준 제안을 그대로 돌려준다 (실제 효과는 P1 단계 1에서 확인 [미확인])
+            PermissionOptionKind::AllowAlways => {
+                let suggestions = pending.agent_data.get("suggestions").cloned().unwrap_or(Value::Null);
+                json!({"behavior": "allow", "updatedInput": input, "updatedPermissions": suggestions})
+            }
+            // 모르는 답 종류는 안전한 쪽(거절)으로 다룬다
+            PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways | PermissionOptionKind::Unknown => {
+                json!({"behavior": "deny", "message": answer.message.as_deref().unwrap_or(DEFAULT_DENY_MESSAGE)})
+            }
+        };
+        self.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": pending.public.request_id, "response": resp}}))
+    }
+
+    fn interrupt(&self) -> Result<()> {
+        self.interrupt_sent.store(true, Ordering::SeqCst);
+        let rid = format!("porchr-int-{}", uuid::Uuid::new_v4().simple());
+        self.send(json!({"type": "control_request", "request_id": rid, "request": {"subtype": "interrupt"}}))
+    }
+
+    fn close_input(&self) {
+        self.tx.lock().unwrap().take();
+    }
+
+    fn kill(&self) {
+        self.kill.notify_one();
+    }
+}
+
+/// 받은 줄을 표준 입력에 쓴다. 보내는 쪽이 모두 사라지면 끝나고, 표준 입력이 닫힌다 → claude가 EOF를 보고 끝난다
+pub async fn writer_loop(mut stdin: ChildStdin, mut rx: mpsc::UnboundedReceiver<String>) {
+    while let Some(mut line) = rx.recv().await {
+        line.push('\n');
+        if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+            break;
+        }
+    }
+}
+
+pub async fn reader_loop(
+    sink: Arc<dyn AgentSink>,
+    mut child: Child,
+    stdout: ChildStdout,
+    weak: mpsc::WeakUnboundedSender<String>,
+    mut norm: ClaudeNormalizer,
+    kill: Arc<Notify>,
+) {
+    let mut lines = BufReader::new(stdout).lines();
+    loop {
+        let line = tokio::select! {
+            r = lines.next_line() => r,
+            _ = kill.notified() => {
+                let _ = child.start_kill();
+                continue;
+            }
+        };
+        let line = match line {
+            Ok(Some(l)) => l,
+            Ok(None) => break,
+            Err(e) => {
+                porchr_core::plog!("claude stdout 읽기 오류: {e}");
+                break;
+            }
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let v: Value = serde_json::from_str(&line).unwrap_or_else(|_| json!({ "_raw": line }));
+        sink.raw(RawDir::Out, &v);
+        for out in norm.on_out(&v) {
+            match out {
+                Out::Event(body) => sink.event(body),
+                Out::PermissionRequested(req, data) => sink.permission_requested(req, data),
+                Out::PermissionWithdrawn(rid) => sink.permission_withdrawn(&rid),
+                Out::Unsupported { request_id, subtype } => {
+                    let msg = json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id, "error": format!("porchr: {subtype} 미지원")}});
+                    sink.raw(RawDir::In, &msg);
+                    if let Some(tx) = weak.upgrade() {
+                        let _ = tx.send(msg.to_string());
+                    }
+                }
+            }
+        }
+    }
+    let status = child.wait().await;
+    sink.exited(status.ok().and_then(|s| s.code()));
+}

@@ -1,0 +1,1474 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "porchr protocol",
+  "protocolVersion": 1,
+  "roots": {
+    "Event": {
+      "$ref": "#/$defs/Event"
+    },
+    "SessionInfo": {
+      "$ref": "#/$defs/SessionInfo"
+    },
+    "RpcError": {
+      "$ref": "#/$defs/RpcError"
+    },
+    "HelloParams": {
+      "$ref": "#/$defs/HelloParams"
+    },
+    "HelloResult": {
+      "$ref": "#/$defs/HelloResult"
+    },
+    "CreateParams": {
+      "$ref": "#/$defs/CreateParams"
+    },
+    "CreateResult": {
+      "$ref": "#/$defs/CreateResult"
+    },
+    "SessionRef": {
+      "$ref": "#/$defs/SessionRef"
+    },
+    "PromptParams": {
+      "$ref": "#/$defs/PromptParams"
+    },
+    "PromptResult": {
+      "$ref": "#/$defs/PromptResult"
+    },
+    "PermissionRespondParams": {
+      "$ref": "#/$defs/PermissionRespondParams"
+    },
+    "PermissionRespondResult": {
+      "$ref": "#/$defs/PermissionRespondResult"
+    },
+    "SubscribeParams": {
+      "$ref": "#/$defs/SubscribeParams"
+    },
+    "SubscribeResult": {
+      "$ref": "#/$defs/SubscribeResult"
+    }
+  },
+  "$defs": {
+    "Event": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "ts": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "유닉스 시각 (밀리초)"
+        }
+      },
+      "required": [
+        "seq",
+        "sessionId",
+        "ts"
+      ],
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "user_message_chunk"
+            },
+            "payload": {
+              "$ref": "#/$defs/ContentChunk"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ],
+          "description": "사용자가 보낸 글"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "agent_message_chunk"
+            },
+            "payload": {
+              "$ref": "#/$defs/ContentChunk"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "agent_thought_chunk"
+            },
+            "payload": {
+              "$ref": "#/$defs/ContentChunk"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "tool_call"
+            },
+            "payload": {
+              "$ref": "#/$defs/ToolCall"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "tool_call_update"
+            },
+            "payload": {
+              "$ref": "#/$defs/ToolCallUpdate"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "plan"
+            },
+            "payload": {
+              "$ref": "#/$defs/Plan"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "available_commands_update"
+            },
+            "payload": {
+              "$ref": "#/$defs/AvailableCommandsUpdate"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "usage_update"
+            },
+            "payload": {
+              "$ref": "#/$defs/UsageUpdate"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "session_state"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionStatePatch"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ],
+          "description": "세션 상태. 바뀐 필드만 담는다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "permission_request"
+            },
+            "payload": {
+              "$ref": "#/$defs/PermissionRequest"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ],
+          "description": "권한 요청. 붙어 있는 UI가 모두 보고, 아무나 `session.permission.respond`로 답한다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "permission_resolved"
+            },
+            "payload": {
+              "$ref": "#/$defs/PermissionResolved"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "turn_ended"
+            },
+            "payload": {
+              "$ref": "#/$defs/TurnEnded"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "rate_limit"
+            },
+            "payload": {
+              "$ref": "#/$defs/RateLimit"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ],
+          "description": "구독 사용률 (5시간·7일). ACP `usage_update`는 문맥 사용량이라 따로 둔다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "error"
+            },
+            "payload": {
+              "$ref": "#/$defs/ErrorEvent"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ]
+        }
+      ],
+      "description": "이벤트 봉투. `seq`는 세션마다 1부터 늘어나는 정수이고 2^53을 넘지 않는다 (JavaScript 정밀도)."
+    },
+    "ContentChunk": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "$ref": "#/$defs/ContentBlock"
+        },
+        "messageId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "content"
+      ],
+      "description": "메시지 조각. `messageId`가 같은 조각은 한 메시지다."
+    },
+    "ContentBlock": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/TextContent",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "text"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ImageContent",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "image"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ResourceLink",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "resource_link"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+        }
+      ]
+    },
+    "TextContent": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "ImageContent": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "string",
+          "description": "base64"
+        },
+        "mimeType": {
+          "type": "string"
+        },
+        "uri": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "data",
+        "mimeType"
+      ]
+    },
+    "ResourceLink": {
+      "type": "object",
+      "properties": {
+        "uri": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "mimeType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "uri",
+        "name"
+      ]
+    },
+    "ToolCall": {
+      "type": "object",
+      "properties": {
+        "toolCallId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string",
+          "description": "사람이 읽는 제목 (예: \"Read src/main.rs\")"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "도구 이름 (예: \"Read\"). ACP \"Tool Call Names\""
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolCallStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolCallContent"
+          }
+        },
+        "locations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolCallLocation"
+          }
+        },
+        "rawInput": true,
+        "rawOutput": true,
+        "_meta": {
+          "description": "에이전트에만 있는 정보 (ACP `_meta`)"
+        }
+      },
+      "required": [
+        "toolCallId",
+        "title"
+      ],
+      "description": "도구 호출의 시작. ACP `ToolCall`"
+    },
+    "ToolKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "read",
+            "edit",
+            "delete",
+            "move",
+            "search",
+            "execute",
+            "think",
+            "fetch",
+            "switch_mode",
+            "other"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+        }
+      ]
+    },
+    "ToolCallStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "pending",
+            "in_progress",
+            "completed",
+            "failed"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+        }
+      ]
+    },
+    "ToolCallContent": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "content"
+            },
+            "content": {
+              "$ref": "#/$defs/ContentBlock"
+            }
+          },
+          "required": [
+            "type",
+            "content"
+          ]
+        },
+        {
+          "$ref": "#/$defs/Diff",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "diff"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "terminal"
+            },
+            "terminalId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "terminalId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+        }
+      ]
+    },
+    "Diff": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "절대 경로"
+        },
+        "oldText": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "새 파일이면 없다"
+        },
+        "newText": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "newText"
+      ]
+    },
+    "ToolCallLocation": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "ToolCallUpdate": {
+      "type": "object",
+      "properties": {
+        "toolCallId": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolCallStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "content": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/ToolCallContent"
+          }
+        },
+        "locations": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/ToolCallLocation"
+          }
+        },
+        "rawInput": true,
+        "rawOutput": true,
+        "_meta": true
+      },
+      "required": [
+        "toolCallId"
+      ],
+      "description": "도구 호출의 바뀐 부분. ACP `ToolCallUpdate`. `toolCallId` 말고는 모두 바뀐 것만 담는다"
+    },
+    "Plan": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanEntry"
+          }
+        }
+      },
+      "required": [
+        "entries"
+      ],
+      "description": "에이전트의 할 일 목록. 보낼 때마다 전체를 보낸다"
+    },
+    "PlanEntry": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "priority": {
+          "$ref": "#/$defs/PlanEntryPriority"
+        },
+        "status": {
+          "$ref": "#/$defs/PlanEntryStatus"
+        }
+      },
+      "required": [
+        "content",
+        "priority",
+        "status"
+      ]
+    },
+    "PlanEntryPriority": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+        }
+      ]
+    },
+    "PlanEntryStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "pending",
+            "in_progress",
+            "completed"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+        }
+      ]
+    },
+    "AvailableCommandsUpdate": {
+      "type": "object",
+      "properties": {
+        "availableCommands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AvailableCommand"
+          }
+        }
+      },
+      "required": [
+        "availableCommands"
+      ],
+      "description": "쓸 수 있는 슬래시 명령 목록 (전체)"
+    },
+    "AvailableCommand": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ]
+    },
+    "UsageUpdate": {
+      "type": "object",
+      "properties": {
+        "used": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "지금 문맥에 든 토큰 수"
+        },
+        "size": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "문맥 창 크기 (토큰)"
+        },
+        "cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Cost"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "used",
+        "size"
+      ],
+      "description": "문맥 창 사용량"
+    },
+    "Cost": {
+      "type": "object",
+      "properties": {
+        "amount": {
+          "type": "number",
+          "format": "double"
+        },
+        "currency": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "amount",
+        "currency"
+      ],
+      "description": "누적 비용. 구독이면 API 가격으로 환산한 참고값이고 청구액이 아니다"
+    },
+    "SessionStatePatch": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permissionMode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "login": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "\"subscription\" 또는 \"api_key:<출처>\""
+        },
+        "tools": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "에이전트가 쓸 수 있는 도구 수"
+        },
+        "mcpServers": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/McpServerStatus"
+          },
+          "description": "MCP 서버와 연결 상태. 첫 턴에는 `pending`일 수 있다 (post-p0-review 8-1)"
+        },
+        "agentVersion": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "에이전트 CLI 버전 (예: Claude Code 2.1.316)"
+        }
+      },
+      "description": "세션 상태 이벤트. 바뀐 필드만 담는다"
+    },
+    "SessionState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "idle",
+          "description": "프로세스가 없거나, 있지만 턴을 기다리는 중"
+        },
+        {
+          "type": "string",
+          "const": "running",
+          "description": "턴이 도는 중"
+        },
+        {
+          "type": "string",
+          "const": "awaiting_permission",
+          "description": "턴이 권한 응답을 기다리는 중"
+        },
+        {
+          "type": "string",
+          "const": "exited",
+          "description": "프로세스가 끝났다. 다음 질문 때 이어가기로 다시 띄운다"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+        }
+      ]
+    },
+    "McpServerStatus": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "description": "에이전트가 준 값 그대로 (Claude: pending, connected, needs-auth, failed 등)"
+        }
+      },
+      "required": [
+        "name",
+        "status"
+      ]
+    },
+    "PermissionRequest": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "toolCall": {
+          "$ref": "#/$defs/ToolCallUpdate",
+          "description": "무엇을 하려는가 (ACP `RequestPermissionRequest.toolCall`)"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PermissionOption"
+          },
+          "description": "고를 수 있는 답"
+        },
+        "_meta": {
+          "description": "에이전트에만 있는 정보 (Claude: `permission_suggestions` 등)"
+        }
+      },
+      "required": [
+        "requestId",
+        "toolCall",
+        "options"
+      ]
+    },
+    "PermissionOption": {
+      "type": "object",
+      "properties": {
+        "optionId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "description": "사람이 읽는 이름 (예: \"허용\")"
+        },
+        "kind": {
+          "$ref": "#/$defs/PermissionOptionKind"
+        }
+      },
+      "required": [
+        "optionId",
+        "name",
+        "kind"
+      ],
+      "description": "권한 요청에서 고를 수 있는 답. ACP `PermissionOption`"
+    },
+    "PermissionOptionKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "allow_once",
+            "allow_always",
+            "reject_once",
+            "reject_always"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+        }
+      ]
+    },
+    "PermissionResolved": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "decision": {
+          "$ref": "#/$defs/Decision"
+        },
+        "optionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "고른 답 (있을 때)"
+        },
+        "by": {
+          "type": "string",
+          "description": "누가 답했나 (예: \"porchr-ui\", \"porchr-cli\", \"core\", \"agent\")"
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "requestId",
+        "decision",
+        "by"
+      ]
+    },
+    "Decision": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "allow",
+            "deny"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "cancelled",
+          "description": "답하기 전에 요청이 없어졌다 (에이전트가 거뒀거나 턴이 끝났다). 클라이언트가 보낼 수는 없다"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+        }
+      ]
+    },
+    "TurnEnded": {
+      "type": "object",
+      "properties": {
+        "stopReason": {
+          "type": "string",
+          "description": "ACP `StopReason`(end_turn, max_tokens, max_turn_requests, refusal, cancelled)과\nporchr 값(process_exited, core_restarted, error)"
+        },
+        "isError": {
+          "type": "boolean"
+        },
+        "numTurns": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "costEstimateUsd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "API 가격으로 환산한 참고값. 구독이면 청구액이 아니다"
+        }
+      },
+      "required": [
+        "stopReason",
+        "isError"
+      ]
+    },
+    "RateLimit": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fiveHour": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "sevenDay": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "resetsAt": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "유닉스 시각 (초)"
+        }
+      },
+      "description": "구독 사용률. 값은 0~1 비율이다"
+    },
+    "ErrorEvent": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message"
+      ]
+    },
+    "SessionInfo": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SessionState"
+        },
+        "lastSeq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "createdTs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "started": {
+          "type": "boolean",
+          "description": "에이전트 프로세스를 한 번이라도 띄웠나 (그렇다면 다음엔 이어가기로 띄운다)"
+        },
+        "permissionMode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "porchr가 CLI에 넘기는 권한 모드. 없으면 CLI 자기 설정(Claude settings.json)을 따른다 (ADR-0009)"
+        },
+        "pendingPermissions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PendingPermission"
+          }
+        }
+      },
+      "required": [
+        "sessionId",
+        "agent",
+        "cwd",
+        "state",
+        "lastSeq",
+        "createdTs",
+        "started"
+      ],
+      "description": "세션 목록의 한 줄"
+    },
+    "PendingPermission": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "toolCall": {
+          "$ref": "#/$defs/ToolCallUpdate"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PermissionOption"
+          }
+        }
+      },
+      "required": [
+        "requestId",
+        "toolCall",
+        "options"
+      ],
+      "description": "답을 기다리는 권한 요청"
+    },
+    "RpcError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "HelloParams": {
+      "type": "object",
+      "properties": {
+        "client": {
+          "type": "string",
+          "description": "예: \"porchr-ui\", \"porchr-cli\""
+        },
+        "version": {
+          "type": "string"
+        },
+        "protocol": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "클라이언트가 아는 프로토콜 버전"
+        }
+      },
+      "required": [
+        "client",
+        "version",
+        "protocol"
+      ],
+      "description": "`core.hello`. 클라이언트는 붙자마자 보내고, 프로토콜 버전이 다르면 사용자에게 알린다 (ADR-0012)"
+    },
+    "HelloResult": {
+      "type": "object",
+      "properties": {
+        "coreVersion": {
+          "type": "string"
+        },
+        "protocol": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "이 코어가 띄울 수 있는 에이전트"
+        }
+      },
+      "required": [
+        "coreVersion",
+        "protocol",
+        "agents"
+      ]
+    },
+    "CreateParams": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string",
+          "description": "절대 경로"
+        },
+        "permissionMode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "없으면 porchr 설정의 기본값, 그것도 없으면 CLI 자기 설정을 따른다 (ADR-0009)"
+        }
+      },
+      "required": [
+        "agent",
+        "cwd"
+      ]
+    },
+    "CreateResult": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ]
+    },
+    "SessionRef": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "description": "세션 id 하나만 받는 메서드용. 앞 4글자 이상이 겹치지 않으면 줄여 써도 된다"
+    },
+    "PromptParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "text"
+      ]
+    },
+    "PromptResult": {
+      "type": "object",
+      "properties": {
+        "turnId": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "turnId"
+      ]
+    },
+    "PermissionRespondParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "없으면 기다리는 요청이 하나일 때 그것에 답한다"
+        },
+        "optionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "권한 요청의 `options` 중 하나"
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`optionId`가 없을 때: allow(한 번 허용) 또는 deny(한 번 거절)"
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "거절할 때 에이전트에게 보여 줄 말"
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "누가 답했나 (이벤트에 남는다). 없으면 \"client\""
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "description": "권한 요청에 답한다. `optionId`를 주면 그 답을, 아니면 `decision`을 쓴다.\n여러 클라이언트가 붙어 있으면 먼저 답한 쪽이 이긴다"
+    },
+    "PermissionRespondResult": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId"
+      ]
+    },
+    "SubscribeParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "afterSeq": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "이 seq 다음부터 받는다. 없으면 \"지금부터\" (지난 이벤트 없이)"
+        }
+      },
+      "required": [
+        "sessionId"
+      ]
+    },
+    "SubscribeResult": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "줄여 쓴 id를 풀어 준 전체 id"
+        },
+        "lastSeq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "구독한 시점의 마지막 seq"
+        }
+      },
+      "required": [
+        "sessionId",
+        "lastSeq"
+      ]
+    }
+  }
+}

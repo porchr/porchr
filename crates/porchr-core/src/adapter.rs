@@ -1,0 +1,105 @@
+//! 에이전트 경계 (p1-plan 3장). 에이전트 CLI마다 [`AgentAdapter`]를 하나 구현한다 (`porchr-claude`).
+//!
+//! 흐름:
+//! - 코어가 [`AgentAdapter::spawn`]으로 프로세스를 띄우고 [`AgentProcess`]를 받는다 (보내기, 권한 답, 중단, 강제 종료)
+//! - 어댑터는 CLI 출력을 공통 이벤트로 바꿔 [`AgentSink`]에 넘긴다. 세션이 sink를 구현한다
+//! - 끝낼 때는 [`AgentProcess::close_input`]으로 표준 입력을 닫는다. CLI가 스스로 끝나면 sink에 `exited`가 온다.
+//!   안 끝나면 [`AgentProcess::kill`]
+//!
+//! 어댑터는 세션 상태(idle/running…)를 직접 바꾸지 않는다. 세션이 이벤트를 보고 바꾼다.
+
+use anyhow::Result;
+use porchr_proto::{EventBody, PendingPermission, PermissionOption, PermissionRequest};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+pub trait AgentAdapter: Send + Sync {
+    /// 세션을 만들 때 쓰는 이름 (예: "claude")
+    fn name(&self) -> &'static str;
+
+    /// CLI에 넘길 수 있는 권한 모드 (ADR-0009). 모르는 값은 세션을 만들 때 거절한다
+    fn permission_modes(&self) -> &'static [&'static str];
+
+    fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>>;
+}
+
+#[derive(Debug, Clone)]
+pub struct SpawnSpec {
+    pub session_id: String,
+    pub cwd: PathBuf,
+    /// 전에 띄운 적이 있으면 이어가기로 띄운다
+    pub resume: bool,
+    /// 사용자가 켰을 때만 있다. 없으면 CLI 자기 설정을 따른다 (ADR-0009)
+    pub permission_mode: Option<String>,
+}
+
+pub trait AgentProcess: Send + Sync {
+    /// 사용자 글을 보낸다. 턴이 끝나면 sink에 `turn_ended`가 온다
+    fn prompt(&self, text: &str) -> Result<()>;
+
+    /// 권한 요청에 답한다
+    fn respond_permission(&self, pending: &Pending, answer: &Answer) -> Result<()>;
+
+    /// 지금 턴을 멈춘다. 턴은 `stop_reason: cancelled`로 끝나야 한다
+    fn interrupt(&self) -> Result<()>;
+
+    /// 표준 입력을 닫는다. CLI는 스스로 끝나야 한다
+    fn close_input(&self);
+
+    /// 바로 끝낸다 (표준 입력을 닫아도 안 끝날 때)
+    fn kill(&self);
+}
+
+/// 어댑터가 세션에 넘기는 것. 세션([`crate::session::Session`])이 구현한다
+pub trait AgentSink: Send + Sync {
+    /// CLI와 주고받은 원본 (ADR-0013: raw.jsonl)
+    fn raw(&self, dir: RawDir, msg: &Value);
+
+    /// 공통 이벤트. `turn_ended`를 받으면 세션이 남은 권한 요청을 닫고 idle로 둔다
+    fn event(&self, body: EventBody);
+
+    /// 권한 요청. `agent_data`는 답할 때 어댑터에 그대로 돌려준다 (UI에는 보내지 않는다)
+    fn permission_requested(&self, request: PermissionRequest, agent_data: Value);
+
+    /// 에이전트가 권한 요청을 거뒀다 (중단했을 때 등)
+    fn permission_withdrawn(&self, request_id: &str);
+
+    /// 프로세스가 끝났다
+    fn exited(&self, code: Option<i32>);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RawDir {
+    /// 코어 → CLI
+    In,
+    /// CLI → 코어
+    Out,
+    /// CLI 표준 에러
+    Err,
+}
+
+impl RawDir {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::In => "in",
+            Self::Out => "out",
+            Self::Err => "err",
+        }
+    }
+}
+
+/// 답을 기다리는 권한 요청 (코어 안쪽). 공개되는 부분과 어댑터만 쓰는 부분을 나눠 든다
+#[derive(Debug, Clone)]
+pub struct Pending {
+    pub public: PendingPermission,
+    pub agent_data: Value,
+}
+
+/// 권한 요청에 대한 답
+#[derive(Debug, Clone)]
+pub struct Answer {
+    pub option: PermissionOption,
+    /// 거절할 때 에이전트에게 보여 줄 말
+    pub message: Option<String>,
+}

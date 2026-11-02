@@ -1,0 +1,267 @@
+//! 코어 ⇄ 클라이언트: Unix 소켓 + 줄 단위 JSON-RPC 2.0 (ADR-0012).
+//! 한 연결에서 여러 요청을 받고, 구독한 세션의 이벤트는 알림으로 밀어 준다.
+//! 유실은 seq로 메운다: 구독자가 밀리거나 번호가 비면 저장소에서 다시 읽는다.
+//! 느린 클라이언트: 그 연결의 전달만 기다린다(연결마다 보낼 줄 1024개). 그동안 버스에서 밀리면 저장소에서 다시 채운다.
+
+use crate::hub::{rpc_err, Hub};
+use crate::session::Session;
+use anyhow::Result;
+use porchr_proto::rpc::{
+    code, method, notify, CreateParams, CreateResult, HelloResult, Notification, PermissionRespondParams,
+    PermissionRespondResult, PromptParams, PromptResult, Request, Response, RpcError, SessionRef, SubscribeParams,
+    SubscribeResult, JSONRPC,
+};
+use porchr_proto::{Event, PROTOCOL_VERSION};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{broadcast, mpsc};
+use tokio::task::JoinHandle;
+
+pub async fn serve(hub: Arc<Hub>, listener: UnixListener) -> Result<()> {
+    loop {
+        tokio::select! {
+            r = listener.accept() => match r {
+                Ok((stream, _)) => {
+                    let h = hub.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = handle_conn(h, stream).await {
+                            plog!("연결 오류: {e:#}");
+                        }
+                    });
+                }
+                Err(e) => plog!("accept 오류: {e}"),
+            },
+            _ = hub.shutdown.notified() => {
+                plog!("core.shutdown 요청을 받았다");
+                return Ok(());
+            }
+        }
+    }
+}
+
+fn to_line<T: Serialize>(v: &T) -> String {
+    serde_json::to_string(v).unwrap_or_else(|e| format!(r#"{{"jsonrpc":"2.0","error":{{"code":-32603,"message":"직렬화 실패: {e}"}}}}"#))
+}
+
+fn ok_line(id: Value, result: Value) -> String {
+    to_line(&Response { jsonrpc: JSONRPC.into(), id, result: Some(result), error: None })
+}
+
+fn err_line(id: Value, e: RpcError) -> String {
+    to_line(&Response { jsonrpc: JSONRPC.into(), id, result: None, error: Some(e) })
+}
+
+fn notification<T: Serialize>(method: &str, params: &T) -> String {
+    to_line(&Notification { jsonrpc: JSONRPC.into(), method: method.into(), params: serde_json::to_value(params).unwrap_or(Value::Null) })
+}
+
+fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
+    serde_json::from_value(params).map_err(|e| rpc_err(code::INVALID_PARAMS, format!("인자가 잘못됐다: {e}")))
+}
+
+fn to_value<T: Serialize>(v: T) -> Result<Value, RpcError> {
+    serde_json::to_value(v).map_err(|e| rpc_err(code::INTERNAL, e.to_string()))
+}
+
+async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
+    let (rd, mut wr) = stream.into_split();
+    let (tx, mut rx) = mpsc::channel::<String>(1024);
+    let writer = tokio::spawn(async move {
+        while let Some(mut line) = rx.recv().await {
+            line.push('\n');
+            if wr.write_all(line.as_bytes()).await.is_err() {
+                break;
+            }
+        }
+    });
+    // 세션 목록이 바뀌면 모든 연결에 알린다
+    let changes = {
+        let tx = tx.clone();
+        let mut crx = hub.changes_tx.subscribe();
+        tokio::spawn(async move {
+            loop {
+                match crx.recv().await {
+                    Ok(info) => {
+                        if tx.send(notification(notify::SESSIONS_CHANGED, &info)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                }
+            }
+        })
+    };
+    let mut subs: HashMap<String, JoinHandle<()>> = HashMap::new();
+    let mut lines = BufReader::new(rd).lines();
+    while let Some(line) = lines.next_line().await? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let req: Request = match serde_json::from_str(&line) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = tx.send(err_line(Value::Null, rpc_err(code::PARSE_ERROR, e.to_string()))).await;
+                continue;
+            }
+        };
+        let id = req.id.clone();
+        match req.method.as_str() {
+            method::EVENTS_SUBSCRIBE => match subscribe(&hub, req.params) {
+                Ok((session, rx_events, after, last_seq)) => {
+                    // 응답을 먼저 보내고, 그다음에 지난 이벤트와 새 이벤트를 보낸다
+                    let result = to_value(SubscribeResult { session_id: session.id.clone(), last_seq }).unwrap_or(Value::Null);
+                    let _ = tx.send(ok_line(id, result)).await;
+                    if let Some(old) = subs.remove(&session.id) {
+                        old.abort();
+                    }
+                    let key = session.id.clone();
+                    subs.insert(key, spawn_forwarder(session, rx_events, after, tx.clone()));
+                }
+                Err(e) => {
+                    let _ = tx.send(err_line(id, e)).await;
+                }
+            },
+            method::EVENTS_UNSUBSCRIBE => {
+                let reply = parse::<SessionRef>(req.params).and_then(|p| hub.resolve(&p.session_id)).map(|s| {
+                    if let Some(h) = subs.remove(&s.id) {
+                        h.abort();
+                    }
+                    json!({})
+                });
+                let _ = tx.send(match reply { Ok(v) => ok_line(id, v), Err(e) => err_line(id, e) }).await;
+            }
+            m => {
+                let reply = dispatch(&hub, m, req.params).await;
+                let _ = tx.send(match reply { Ok(v) => ok_line(id, v), Err(e) => err_line(id, e) }).await;
+            }
+        }
+    }
+    for (_, h) in subs {
+        h.abort();
+    }
+    changes.abort();
+    drop(tx);
+    let _ = writer.await;
+    Ok(())
+}
+
+async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value) -> Result<Value, RpcError> {
+    match m {
+        method::HELLO => to_value(HelloResult { core_version: env!("CARGO_PKG_VERSION").into(), protocol: PROTOCOL_VERSION, agents: hub.agents() }),
+        method::SESSION_CREATE => {
+            let p: CreateParams = parse(params)?;
+            let s = hub.create(&p.agent, &p.cwd, p.permission_mode)?;
+            to_value(CreateResult { session_id: s.id.clone() })
+        }
+        method::SESSION_PERMISSION_RESPOND => {
+            let p: PermissionRespondParams = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            let request_id = hub.respond_permission(&s, p)?;
+            to_value(PermissionRespondResult { request_id })
+        }
+        method::SESSION_CANCEL => {
+            let p: SessionRef = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            hub.cancel(&s)?;
+            Ok(json!({}))
+        }
+        method::SESSION_LIST => to_value(hub.list()),
+        method::SESSION_PROMPT => {
+            let p: PromptParams = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            let turn_id = hub.prompt(&s, p.text)?;
+            to_value(PromptResult { turn_id })
+        }
+        method::SESSION_CLOSE => {
+            let p: SessionRef = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            hub.close(&s).await;
+            Ok(json!({}))
+        }
+        method::SHUTDOWN => {
+            // 응답이 먼저 나가도록 조금 뒤에 끈다
+            let hub = hub.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                hub.shutdown.notify_one();
+            });
+            Ok(json!({}))
+        }
+        other => Err(rpc_err(code::METHOD_NOT_FOUND, format!("모르는 메서드: {other}"))),
+    }
+}
+
+type Subscription = (Arc<Session>, broadcast::Receiver<Event>, u64, u64);
+
+/// 버스를 먼저 구독하고 나서 마지막 seq를 읽는다. 그래야 그 사이에 생긴 이벤트를 놓치지 않는다
+fn subscribe(hub: &Hub, params: Value) -> Result<Subscription, RpcError> {
+    let p: SubscribeParams = parse(params)?;
+    let session = hub.resolve(&p.session_id)?;
+    let rx = hub.events_tx.subscribe();
+    let last_seq = session.last_seq();
+    let after = p.after_seq.unwrap_or(last_seq);
+    Ok((session, rx, after, last_seq))
+}
+
+/// 저장소에서 `after` 다음 것을 먼저 보내고, 이어서 실시간 이벤트를 보낸다.
+/// 버스에서 밀리거나(lagged) 번호가 비면 저장소에서 다시 채운다 (ADR-0004: 유실은 seq로 메운다)
+fn spawn_forwarder(session: Arc<Session>, mut rx: broadcast::Receiver<Event>, after: u64, tx: mpsc::Sender<String>) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut sent = after;
+        if !send_backlog(&session, &mut sent, &tx).await {
+            return;
+        }
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    if ev.session_id != session.id || ev.seq <= sent {
+                        continue;
+                    }
+                    if ev.seq > sent + 1 && !send_backlog(&session, &mut sent, &tx).await {
+                        return;
+                    }
+                    if ev.seq <= sent {
+                        continue;
+                    }
+                    if tx.send(notification(notify::EVENT, &ev)).await.is_err() {
+                        return;
+                    }
+                    sent = ev.seq;
+                }
+                Err(RecvError::Lagged(n)) => {
+                    plog!("세션 {}: 구독자가 {n}개 밀렸다. 저장소에서 다시 채운다", session.id);
+                    if !send_backlog(&session, &mut sent, &tx).await {
+                        return;
+                    }
+                }
+                Err(RecvError::Closed) => return,
+            }
+        }
+    })
+}
+
+async fn send_backlog(session: &Session, sent: &mut u64, tx: &mpsc::Sender<String>) -> bool {
+    match session.read_after(*sent) {
+        Ok(evs) => {
+            for ev in evs {
+                if tx.send(notification(notify::EVENT, &ev)).await.is_err() {
+                    return false;
+                }
+                *sent = ev.seq;
+            }
+            true
+        }
+        Err(e) => {
+            plog!("세션 {}: 저장소를 읽지 못했다: {e:#}", session.id);
+            true
+        }
+    }
+}

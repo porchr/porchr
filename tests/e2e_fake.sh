@@ -1,0 +1,203 @@
+#!/bin/bash
+# 가짜 claude로 코어를 끝까지 돌려 본다. 사용량이 들지 않는다.
+# 확인: S1(CLI로), S2, S3, S4, S6, S7 일부, 권한 모드 옵션(ADR-0009), 환경 변수 정리
+# 실행: bash tests/e2e_fake.sh   (먼저 cargo build)
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BIN="$ROOT/target/debug/porchr"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/porchr-e2e.XXXXXX")"
+SANDBOX="$TMP/sandbox"; mkdir -p "$SANDBOX"
+export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$TMP/state" PORCHR_DATA_DIR="$TMP/data"
+export PORCHR_CLAUDE_BIN="$ROOT/tests/fake_claude.py"
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
+export PORCHR_FAKE_ARGV_LOG="$TMP/argv.log" PORCHR_FAKE_ENV_LOG="$TMP/env.log"
+# 사용자의 실제 설정(~/.config/porchr/config.toml)이 시험에 끼어들지 않게 한다
+export PORCHR_CONFIG="$TMP/config.toml"
+# 코어가 자식에게 넘기면 안 되는 변수를 일부러 심는다
+export CLAUDECODE=1 ANTHROPIC_API_KEY=fake-key HERDR_PANE_ID=fake ORCA_PANE_KEY=fake TMUX=/tmp/fake,1,0 TMUX_PANE=%9
+
+pass() { echo "  ok  $*"; }
+fail() {
+  echo "FAIL: $*"
+  echo "--- core.log (끝 20줄)"; tail -20 "$TMP/state/logs/core.log" 2>/dev/null || true
+  exit 1
+}
+cleanup() { "$BIN" stop >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+
+echo "임시 폴더: $TMP"
+STATUS="$("$BIN" status)"; grep -q "꺼져 있음" <<<"$STATUS" || fail "처음엔 코어가 꺼져 있어야 한다"
+SID="$("$BIN" new --cwd "$SANDBOX")"
+STATUS="$("$BIN" status)"; grep -q "실행 중" <<<"$STATUS" || fail "new가 코어를 자동으로 띄워야 한다"
+pass "new가 코어를 자동으로 띄움 (세션 ${SID:0:8})"
+
+# S6: 옆 클라이언트가 같은 이벤트를 받는다
+"$BIN" events "$SID" --follow --text > "$TMP/follow.txt" &
+FOLLOW=$!
+sleep 0.3
+"$BIN" prompt "$SID" "암호는 '바나나'야. 'ok'라고만 답해." --wait > "$TMP/turn1.txt"
+"$BIN" prompt "${SID:0:8}" "암호가 뭐였지? 단어 하나로만 답해." --wait > "$TMP/turn2.txt"
+sleep 0.3
+kill "$FOLLOW" 2>/dev/null || true
+wait "$FOLLOW" 2>/dev/null || true
+
+grep -q "^ok" "$TMP/turn1.txt" || fail "턴 1 답에 ok가 없다: $(cat "$TMP/turn1.txt")"
+grep -q "구독 로그인" "$TMP/turn1.txt" || fail "턴 1에 구독 로그인 상태가 보여야 한다"
+pass "S1 질문 → 글이 흘러나오고 구독 로그인이 보임"
+grep -q "바나나" "$TMP/turn2.txt" || fail "턴 2 답에 바나나가 없다"
+pass "S2 두 번째 턴 (세션 id 앞 8글자로 보냄)"
+grep -q "바나나" "$TMP/follow.txt" || fail "follow 클라이언트가 턴 2를 못 받았다"
+[ "$(grep -c '\[턴 끝\]' "$TMP/follow.txt")" = 2 ] || fail "follow 클라이언트의 턴 끝이 2개가 아니다"
+pass "S6 옆 클라이언트도 같은 이벤트를 받음"
+
+# 저장소에서 다시 읽기
+"$BIN" events "$SID" > "$TMP/all.jsonl"
+[ "$(grep -c '"kind":"turn_ended"' "$TMP/all.jsonl")" = 2 ] || fail "저장된 turn_ended가 2개가 아니다"
+SEQS="$(python3 -I -c 'import json,sys; s=[json.loads(l)["seq"] for l in open(sys.argv[1])]; print("ok" if s==list(range(1,len(s)+1)) else s)' "$TMP/all.jsonl")"
+[ "$SEQS" = ok ] || fail "seq가 1부터 빈틈없이 늘어나야 한다: $SEQS"
+LAST="$(wc -l < "$TMP/all.jsonl" | tr -d ' ')"
+"$BIN" events "$SID" --after "$((LAST - 2))" > "$TMP/tail.jsonl"
+[ "$(wc -l < "$TMP/tail.jsonl" | tr -d ' ')" = 2 ] || fail "--after 뒤의 이벤트가 2개가 아니다"
+pass "저장소: seq 1~$LAST 빈틈없음, --after로 이어받기"
+
+# 환경 변수
+[ -s "$TMP/env.log" ] || fail "가짜 claude가 환경 변수 기록을 남기지 않았다"
+grep -qv '^\[\]$' "$TMP/env.log" && fail "막아야 할 환경 변수가 새어 들어갔다: $(cat "$TMP/env.log")"
+pass "CLAUDE*·ANTHROPIC*·HERDR_*·ORCA_*·TMUX가 자식에게 안 넘어감"
+
+# S7 일부: 코어를 다시 띄우면 세션이 돌아오고, 다음 질문은 --resume으로 띄운다
+"$BIN" stop > /dev/null
+LS="$("$BIN" ls)"; grep "$SID" <<<"$LS" | grep -q exited || fail "재시작 뒤 세션이 exited로 돌아와야 한다: $LS"
+"$BIN" prompt "$SID" "다시 왔어" --wait > "$TMP/turn3.txt"
+head -1 "$TMP/argv.log" | grep -q -- '"--session-id"' || fail "첫 프로세스는 --session-id로 떠야 한다"
+sed -n 2p "$TMP/argv.log" | grep -q -- '"--resume"' || fail "재시작 뒤 프로세스는 --resume으로 떠야 한다"
+grep -q -- '"--permission-prompt-tool", "stdio"' "$TMP/argv.log" || fail "--permission-prompt-tool stdio가 없다"
+grep -q -- '--permission-mode' "$TMP/argv.log" && fail "--permission-mode를 넘기면 안 된다 (settings.json이 정한다)"
+pass "S7 코어 재시작 → 세션 복원 → --resume으로 이어감"
+
+# 도우미: 권한 요청이 올 때까지 기다렸다가 답한다 / 상태가 될 때까지 기다린다 (최대 5초)
+answer() {
+  local what="$1" sid="$2"; shift 2
+  for _ in $(seq 1 100); do
+    "$BIN" "$what" "$sid" "$@" > /dev/null 2>&1 && return 0
+    sleep 0.05
+  done
+  return 1
+}
+wait_state() {
+  for _ in $(seq 1 100); do
+    LS="$("$BIN" ls)"; grep "$1" <<<"$LS" | grep -q " $2 " && return 0
+    sleep 0.05
+  done
+  return 1
+}
+
+# S3: 권한 요청 → 다른 클라이언트가 허용/거절 → claude에 그대로 간다
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/permission_stdio.jsonl"
+SID2="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$SID2" "target.txt를 allowed로 바꿔줘" --wait > "$TMP/perm1.txt" &
+P=$!
+wait_state "$SID2" awaiting_permission || fail "awaiting_permission 상태가 되어야 한다"
+LS="$("$BIN" ls)"; grep "$SID2" <<<"$LS" | grep -q "권한대기=1" || fail "ls에 기다리는 요청이 보여야 한다: $LS"
+answer allow "$SID2" || fail "allow가 성공해야 한다"
+wait "$P"
+grep -q "\[권한 요청\] Write" "$TMP/perm1.txt" || fail "권한 요청이 보여야 한다"
+grep -q "\[권한\] allow (porchr-cli)" "$TMP/perm1.txt" || fail "허용이 이벤트로 보여야 한다: $(cat "$TMP/perm1.txt")"
+grep -q '"behavior":"allow"' "$TMP/state/sessions/$SID2/raw.jsonl" || fail "claude에 allow를 보내야 한다"
+"$BIN" allow "$SID2" > /dev/null 2>&1 && fail "기다리는 요청이 없으면 allow가 실패해야 한다"
+"$BIN" prompt "$SID2" "이번엔 denied로 바꿔줘" --wait > "$TMP/perm2.txt" &
+P=$!
+answer deny "$SID2" --message "그건 안 돼" || fail "deny가 성공해야 한다"
+wait "$P"
+grep -q "\[권한\] deny (porchr-cli) 그건 안 돼" "$TMP/perm2.txt" || fail "거절이 이유와 함께 보여야 한다: $(cat "$TMP/perm2.txt")"
+grep -q '"behavior":"deny","message":"그건 안 돼"' "$TMP/state/sessions/$SID2/raw.jsonl" || fail "claude에 deny와 이유를 보내야 한다"
+pass "S3 권한 요청 → awaiting_permission → 다른 클라이언트가 allow/deny → claude에 전달"
+
+# S4: 턴 도중 중단 → cancelled, 같은 프로세스로 다음 턴
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/interrupt.jsonl" PORCHR_FAKE_DELAY=0.05
+SID3="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" cancel "$SID3" > /dev/null 2>&1 && fail "턴이 없으면 cancel이 실패해야 한다"
+"$BIN" prompt "$SID3" "1부터 400까지 써줘" --wait > "$TMP/cancel1.txt" &
+P=$!
+sleep 1
+"$BIN" cancel "$SID3" > /dev/null || fail "cancel이 성공해야 한다"
+wait "$P"
+grep -q "\[턴 끝\] cancelled" "$TMP/cancel1.txt" || fail "중단된 턴은 cancelled로 끝나야 한다: $(tail -3 "$TMP/cancel1.txt")"
+"$BIN" prompt "$SID3" "'ok'라고만 답해." --wait > "$TMP/cancel2.txt"
+grep -q "^ok" "$TMP/cancel2.txt" || fail "중단 뒤 다음 턴이 돌아야 한다: $(cat "$TMP/cancel2.txt")"
+[ "$(grep -c "세션 $SID3: claude 시작" "$TMP/state/logs/core.log")" = 1 ] || fail "중단 뒤에도 같은 프로세스여야 한다"
+pass "S4 턴 도중 cancel → cancelled, 같은 프로세스로 다음 턴"
+
+# 권한을 기다리는 중에 중단 → 에이전트가 요청을 거두고(control_cancel_request) 턴이 cancelled로 끝난다
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/permission_stdio.jsonl" PORCHR_FAKE_DELAY=0.002
+SID4="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$SID4" "target.txt를 바꿔줘" --wait > "$TMP/cancel3.txt" &
+P=$!
+wait_state "$SID4" awaiting_permission || fail "awaiting_permission이 되어야 한다"
+"$BIN" cancel "$SID4" > /dev/null || fail "권한 대기 중에도 cancel이 되어야 한다"
+wait "$P"
+grep -q "\[권한\] cancelled (agent)" "$TMP/cancel3.txt" || fail "에이전트가 거둔 요청은 cancelled로 닫혀야 한다: $(cat "$TMP/cancel3.txt")"
+grep -q "\[턴 끝\] cancelled" "$TMP/cancel3.txt" || fail "턴이 cancelled로 끝나야 한다"
+LS="$("$BIN" ls)"; grep "$SID4" <<<"$LS" | grep -q "권한대기" && fail "남은 권한 요청이 없어야 한다"
+pass "권한 대기 중 cancel → 요청이 cancelled로 닫히고 턴도 cancelled"
+
+# 권한 모드 옵션 (ADR-0009): 세션 옵션 > porchr 설정 > 없음(settings.json)
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_ARGV_LOG="$TMP/argv-mode.log"
+printf '[claude]\ndefault_permission_mode = "plan"\n' > "$PORCHR_CONFIG"
+SID_CFG="$("$BIN" new --cwd "$SANDBOX")"
+SID_OPT="$("$BIN" new --cwd "$SANDBOX" --permission-mode auto)"
+"$BIN" new --cwd "$SANDBOX" --permission-mode yolo > /dev/null 2>&1 && fail "모르는 권한 모드는 거절해야 한다"
+"$BIN" prompt "$SID_CFG" "hi" --wait > /dev/null
+"$BIN" prompt "$SID_OPT" "hi" --wait > /dev/null
+grep -q -- '"--permission-mode", "plan"' "$TMP/argv-mode.log" || fail "설정의 기본값(plan)이 넘어가야 한다: $(cat "$TMP/argv-mode.log")"
+grep -q -- '"--permission-mode", "auto"' "$TMP/argv-mode.log" || fail "세션 옵션(auto)이 설정보다 먼저다"
+LS="$("$BIN" ls)"; grep "$SID_OPT" <<<"$LS" | grep -q "권한모드=auto" || fail "ls에 권한 모드가 보여야 한다: $LS"
+printf '[claude]\ndefault_permision_mode = "plan"\n' > "$PORCHR_CONFIG"
+"$BIN" new --cwd "$SANDBOX" > /dev/null 2>&1 && fail "설정 파일의 오타는 오류로 알려야 한다"
+rm "$PORCHR_CONFIG"
+pass "권한 모드: 세션 옵션 > porchr 설정 > settings.json, 모르는 값과 설정 오타는 거절"
+"$BIN" stop > /dev/null
+"$BIN" prompt "$SID_OPT" "hi" --wait > /dev/null
+tail -1 "$TMP/argv-mode.log" | grep -q -- '"--resume"' || fail "이어가기여야 한다"
+tail -1 "$TMP/argv-mode.log" | grep -q -- '"--permission-mode", "auto"' || fail "이어가기도 같은 권한 모드로 떠야 한다"
+pass "이어가기도 같은 권한 모드"
+
+# "이번 세션 동안 허용" (allow_session): 권한 요청의 답 목록에 있고, 고르면 claude에 updatedPermissions로 간다
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/permission_stdio.jsonl" PORCHR_FAKE_DELAY=0.002
+SID5="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$SID5" "target.txt를 바꿔줘" --wait > "$TMP/perm3.txt" &
+P=$!
+wait_state "$SID5" awaiting_permission || fail "awaiting_permission이 되어야 한다"
+grep -q "허용 / 이번 세션 동안 허용 / 거절" "$TMP/perm3.txt" || fail "권한 요청에 답 세 가지가 보여야 한다: $(cat "$TMP/perm3.txt")"
+answer allow "$SID5" --for-session || fail "allow --for-session이 성공해야 한다"
+wait "$P"
+grep -q '"updatedPermissions":\[{"destination":"session"' "$TMP/state/sessions/$SID5/raw.jsonl" || grep -q '"updatedPermissions":\[{' "$TMP/state/sessions/$SID5/raw.jsonl" || fail "claude에 updatedPermissions를 보내야 한다"
+grep -q '"optionId":"allow_session"' "$TMP/state/sessions/$SID5/events.jsonl" || fail "고른 답이 이벤트에 남아야 한다"
+pass "이번 세션 동안 허용 → updatedPermissions로 전달 (실제로 묻지 않게 되는지는 단계 1에서 실제 claude로)"
+
+# 색인 (ADR-0013): 파일이 생기고, 코어가 돌 때는 reindex를 거절하고, 끄면 다시 만든다
+[ -s "$TMP/state/index.sqlite" ] || fail "색인 파일이 있어야 한다"
+"$BIN" reindex > /dev/null 2>&1 && fail "코어가 돌 때는 reindex를 거절해야 한다"
+"$BIN" stop > /dev/null
+rm -f "$TMP/state/index.sqlite"*
+"$BIN" reindex | grep -q "세션 [0-9]*개" || fail "reindex가 세션을 다시 넣어야 한다"
+LS="$("$BIN" ls)"; grep -q "$SID5" <<<"$LS" || fail "색인을 지우고 다시 만들어도 세션이 그대로여야 한다"
+"$BIN" events "$SID5" --after 3 > "$TMP/after3.jsonl"
+head -1 "$TMP/after3.jsonl" | grep -q '"seq":4' || fail "색인을 다시 만든 뒤에도 --after가 맞아야 한다"
+pass "색인: 파일 생성, 코어가 돌 때 reindex 거절, 지우고 다시 만들어도 세션·이어받기 그대로"
+
+# P0 형식(format 없음) 세션은 건너뛰고 폴더는 그대로 둔다
+"$BIN" stop > /dev/null
+mkdir -p "$TMP/state/sessions/p0-old"
+printf '{"session_id":"p0-old","agent":"claude","cwd":"/","created_ts":0,"started":true}' > "$TMP/state/sessions/p0-old/session.json"
+LS="$("$BIN" ls)"; grep -q "p0-old" <<<"$LS" && fail "P0 형식 세션은 목록에 없어야 한다"
+[ -f "$TMP/state/sessions/p0-old/session.json" ] || fail "P0 폴더는 그대로 둬야 한다"
+grep -q "옛 형식(P0) 세션 1개는 건너뛴다" "$TMP/state/logs/core.log" || fail "건너뛴 것을 로그에 남겨야 한다"
+pass "P0 형식 세션은 건너뛰고 폴더는 그대로"
+
+echo "PASS"

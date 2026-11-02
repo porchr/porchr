@@ -1,0 +1,17 @@
+[package]
+name = "porchr-core"
+description = "porchr 코어: 세션, 허브(구독·seq), RPC 서버, 이벤트 저장, 에이전트·색인 경계(trait)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+porchr-proto.workspace = true
+porchr-client.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+toml.workspace = true
+uuid.workspace = true

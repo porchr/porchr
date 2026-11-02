@@ -1,0 +1,23 @@
+[package]
+name = "porchr"
+description = "porchr: 코딩 에이전트 CLI를 UI와 떼어 부리는 코어 데몬과 CLI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "porchr"
+path = "src/main.rs"
+
+[dependencies]
+porchr-proto.workspace = true
+porchr-client.workspace = true
+porchr-core.workspace = true
+porchr-claude.workspace = true
+porchr-index-sqlite.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+libc.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

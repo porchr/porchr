@@ -1,0 +1,130 @@
+//! Claude 도구 호출 → ACP 도구 호출의 제목·종류·위치·diff (ADR-0014).
+
+use porchr_proto::{ContentBlock, Diff, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, ToolCallContent, ToolCallLocation, ToolKind};
+use serde_json::Value;
+use std::path::Path;
+
+const MAX_TITLE: usize = 120;
+
+pub struct ToolDesc {
+    pub title: String,
+    pub kind: ToolKind,
+    pub locations: Vec<ToolCallLocation>,
+    pub content: Vec<ToolCallContent>,
+}
+
+fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v.get(k).and_then(Value::as_str)
+}
+
+fn short(text: &str) -> String {
+    let one = text.lines().next().unwrap_or("").trim();
+    if one.chars().count() <= MAX_TITLE {
+        return one.to_string();
+    }
+    format!("{}…", one.chars().take(MAX_TITLE).collect::<String>())
+}
+
+/// 작업 폴더 안이면 상대 경로로 보여 준다
+fn rel(path: &str, cwd: &Path) -> String {
+    Path::new(path).strip_prefix(cwd).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string())
+}
+
+fn loc(path: &str) -> Vec<ToolCallLocation> {
+    vec![ToolCallLocation { path: path.to_string(), line: None }]
+}
+
+pub fn describe(name: &str, input: &Value, cwd: &Path) -> ToolDesc {
+    let path = s(input, "file_path").or_else(|| s(input, "notebook_path")).unwrap_or("");
+    let titled = |verb: &str| if path.is_empty() { verb.to_string() } else { format!("{verb} {}", rel(path, cwd)) };
+    let (title, kind, locations, content) = match name {
+        "Read" => (titled("Read"), ToolKind::Read, loc(path), vec![]),
+        "Edit" => {
+            let diff = Diff { path: path.into(), old_text: s(input, "old_string").map(String::from), new_text: s(input, "new_string").unwrap_or("").into() };
+            (titled("Edit"), ToolKind::Edit, loc(path), vec![ToolCallContent::Diff(diff)])
+        }
+        "MultiEdit" => {
+            let diffs = input["edits"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|e| ToolCallContent::Diff(Diff { path: path.into(), old_text: s(e, "old_string").map(String::from), new_text: s(e, "new_string").unwrap_or("").into() }))
+                .collect();
+            (titled("Edit"), ToolKind::Edit, loc(path), diffs)
+        }
+        "Write" => {
+            let diff = Diff { path: path.into(), old_text: None, new_text: s(input, "content").unwrap_or("").into() };
+            (titled("Write"), ToolKind::Edit, loc(path), vec![ToolCallContent::Diff(diff)])
+        }
+        "NotebookEdit" => (titled("Edit"), ToolKind::Edit, loc(path), vec![]),
+        "Bash" => (format!("Bash {}", short(s(input, "command").unwrap_or(""))), ToolKind::Execute, vec![], vec![]),
+        "Grep" => (format!("Grep {}", short(s(input, "pattern").unwrap_or(""))), ToolKind::Search, vec![], vec![]),
+        "Glob" => (format!("Glob {}", short(s(input, "pattern").unwrap_or(""))), ToolKind::Search, vec![], vec![]),
+        "WebFetch" => (format!("WebFetch {}", short(s(input, "url").unwrap_or(""))), ToolKind::Fetch, vec![], vec![]),
+        "WebSearch" => (format!("WebSearch {}", short(s(input, "query").unwrap_or(""))), ToolKind::Fetch, vec![], vec![]),
+        "Task" | "Agent" => (format!("{name} {}", short(s(input, "description").unwrap_or(""))), ToolKind::Think, vec![], vec![]),
+        "TodoWrite" => ("TodoWrite".into(), ToolKind::Think, vec![], vec![]),
+        "EnterPlanMode" | "ExitPlanMode" => (name.into(), ToolKind::SwitchMode, vec![], vec![]),
+        _ => (name.into(), ToolKind::Other, vec![], vec![]),
+    };
+    let locations = if path.is_empty() { vec![] } else { locations };
+    ToolDesc { title: short(&title), kind, locations, content }
+}
+
+/// TodoWrite의 할 일 목록 → ACP plan
+pub fn todo_plan(input: &Value) -> Option<Plan> {
+    let todos = input["todos"].as_array()?;
+    let entries = todos
+        .iter()
+        .map(|t| PlanEntry {
+            content: s(t, "content").unwrap_or("").to_string(),
+            priority: match s(t, "priority") {
+                Some("high") => PlanEntryPriority::High,
+                Some("low") => PlanEntryPriority::Low,
+                _ => PlanEntryPriority::Medium,
+            },
+            status: match s(t, "status") {
+                Some("in_progress") => PlanEntryStatus::InProgress,
+                Some("completed") => PlanEntryStatus::Completed,
+                _ => PlanEntryStatus::Pending,
+            },
+        })
+        .collect();
+    Some(Plan { entries })
+}
+
+pub fn text_content(text: String) -> ToolCallContent {
+    ToolCallContent::Content { content: ContentBlock::text(text) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn edit_has_diff_and_relative_title() {
+        let d = describe("Edit", &json!({"file_path": "/w/src/a.rs", "old_string": "x", "new_string": "y"}), Path::new("/w"));
+        assert_eq!(d.title, "Edit src/a.rs");
+        assert_eq!(d.kind, ToolKind::Edit);
+        assert_eq!(d.locations[0].path, "/w/src/a.rs");
+        assert!(matches!(&d.content[0], ToolCallContent::Diff(Diff { old_text: Some(o), new_text, .. }) if o == "x" && new_text == "y"));
+    }
+
+    #[test]
+    fn bash_title_is_first_line_and_short() {
+        let long = format!("echo {}\nsecond", "a".repeat(300));
+        let d = describe("Bash", &json!({"command": long}), Path::new("/w"));
+        assert!(d.title.starts_with("Bash echo aaa") && d.title.ends_with('…'));
+        assert!(d.title.chars().count() <= MAX_TITLE + 1);
+        assert_eq!(d.kind, ToolKind::Execute);
+    }
+
+    #[test]
+    fn todo_write_becomes_plan() {
+        let p = todo_plan(&json!({"todos": [{"content": "a", "status": "completed"}, {"content": "b", "status": "in_progress", "priority": "high"}]})).unwrap();
+        assert_eq!(p.entries.len(), 2);
+        assert_eq!(p.entries[1].status, PlanEntryStatus::InProgress);
+        assert_eq!(p.entries[1].priority, PlanEntryPriority::High);
+    }
+}

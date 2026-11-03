@@ -306,12 +306,17 @@ impl Hub {
         wait_no_process(s, 40).await;
     }
 
-    /// 세션을 지운다: 목록에서 빼고, 에이전트 프로세스를 끝내고, 세션 폴더를 휴지통으로 옮기고, 색인에서 지운다.
+    /// 세션을 지운다: 목록에서 빼고, (턴이 돌면 멈추고) 에이전트 프로세스를 끝내고, 세션 폴더를 휴지통으로 옮기고, 색인에서 지운다.
     /// 옮기지 못하면 목록에 되돌린다. 돌려주는 값: 옮긴 곳. Claude Code 자신의 기록(`~/.claude/projects`)은 건드리지 않는다
     pub async fn delete(&self, s: &Arc<Session>) -> Result<PathBuf, RpcError> {
         // 먼저 목록에서 뺀다: 지우는 동안 새 요청(질문 등)이 이 세션을 찾지 못하게
         if self.sessions.lock().unwrap().remove(&s.id).is_none() {
             return Err(rpc_err(code::SESSION_NOT_FOUND, format!("세션이 없다: {} (이미 지웠다)", s.id)));
+        }
+        // 턴이 돌고 있으면 먼저 멈춘다. 입력만 닫으면 claude는 지금 턴을 끝까지 마친 뒤에야 끝난다
+        // (실제 claude로 잼: 4초 넘게 걸리고 그동안 사용량도 쓴다, 2026-11-03)
+        if s.state().in_turn() && s.with_process(|p| p.interrupt()).is_some_and(|r| r.is_ok()) {
+            wait_turn_end(s, 60).await;
         }
         self.close(s).await;
         let trash = self.paths.trash_dir();
@@ -422,6 +427,16 @@ fn check_answers(schema: &ElicitationSchema, content: &std::collections::BTreeMa
         }
     }
     Ok(())
+}
+
+/// 턴이 끝나거나 프로세스가 없어질 때까지 50ms 간격으로 `tries`번 본다
+async fn wait_turn_end(s: &Session, tries: u32) {
+    for _ in 0..tries {
+        if !s.state().in_turn() || !s.has_process() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// 50ms 간격으로 `tries`번 본다

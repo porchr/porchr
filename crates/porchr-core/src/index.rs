@@ -35,6 +35,8 @@ pub trait Index: Send + Sync {
     fn checkpoint_at_or_before(&self, session_id: &str, seq: u64) -> Result<Option<Checkpoint>>;
     /// 이 세션의 마지막 체크포인트 (따라잡기용)
     fn last_checkpoint(&self, session_id: &str) -> Result<Option<Checkpoint>>;
+    /// 세션 하나의 줄과 체크포인트를 지운다 (`session.delete`)
+    fn remove_session(&self, session_id: &str) -> Result<()>;
     /// 모두 지운다 (`porchr reindex`)
     fn clear(&self) -> Result<()>;
 }
@@ -54,6 +56,9 @@ impl Index for NoIndex {
     }
     fn last_checkpoint(&self, _: &str) -> Result<Option<Checkpoint>> {
         Ok(None)
+    }
+    fn remove_session(&self, _: &str) -> Result<()> {
+        Ok(())
     }
     fn clear(&self) -> Result<()> {
         Ok(())
@@ -88,6 +93,10 @@ pub mod contract {
         };
         index.put_session(&row).unwrap();
         index.put_session(&SessionRow { state: "running".into(), ..row }).unwrap();
+        // 세션 하나를 지우면 그 세션의 체크포인트만 없어진다
+        index.remove_session("s").unwrap();
+        assert_eq!(index.last_checkpoint("s").unwrap(), None);
+        assert_eq!(index.last_checkpoint("other").unwrap(), Some(Checkpoint { seq: 1, offset: 0 }));
         index.clear().unwrap();
         assert_eq!(index.last_checkpoint("s").unwrap(), None);
     }

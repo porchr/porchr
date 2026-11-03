@@ -1,6 +1,6 @@
 #!/bin/bash
 # 가짜 claude로 코어를 끝까지 돌려 본다. 사용량이 들지 않는다.
-# 확인: S1(CLI로), S2, S3, S4, S6, S7 일부, 권한 모드 옵션(ADR-0009), 환경 변수 정리
+# 확인: S1(CLI로), S2, S3, S4, S6, S7 일부, 권한 모드 옵션(ADR-0009), 환경 변수 정리, 세션 지우기(session.delete)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -232,5 +232,56 @@ LS="$("$BIN" ls)"; grep -q "p0-old" <<<"$LS" && fail "P0 형식 세션은 목록
 [ -f "$TMP/state/sessions/p0-old/session.json" ] || fail "P0 폴더는 그대로 둬야 한다"
 grep -q "옛 형식(P0) 세션 1개는 건너뛴다" "$TMP/state/logs/core.log" || fail "건너뛴 것을 로그에 남겨야 한다"
 pass "P0 형식 세션은 건너뛰고 폴더는 그대로"
+
+# 세션 지우기 (session.delete): 도는 에이전트를 멈추고, 목록·색인에서 빼고, 세션 폴더를 휴지통으로. 모든 연결에 sessions.removed
+"$BIN" stop > /dev/null
+rm -rf "$TMP/state/sessions/p0-old"
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/permission_stdio.jsonl" PORCHR_FAKE_DELAY=0.002
+SID8="$("$BIN" new --cwd "$SANDBOX")"
+SID9="$("$BIN" new --cwd "$SANDBOX")"
+index_rows() {
+  python3 -I -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); q="select (select count(*) from checkpoints where session_id=?)+(select count(*) from sessions where session_id=?)"; print(c.execute(q,(sys.argv[2],sys.argv[2])).fetchone()[0])' "$TMP/state/index.sqlite" "$1"
+}
+# 다른 연결: 아무것도 구독하지 않아도 세션 목록 알림은 받는다
+python3 -I - "$PORCHR_SOCKET" "$SID8" > "$TMP/removed.txt" <<'PY' &
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(15)
+buf = b""
+while True:
+    chunk = s.recv(65536)
+    if not chunk:
+        sys.exit(1)
+    buf += chunk
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        m = json.loads(line)
+        if m.get("method") == "sessions.removed":
+            print(m["params"]["sessionId"], flush=True)
+            if m["params"]["sessionId"] == sys.argv[2]:
+                sys.exit(0)
+PY
+LISTEN=$!
+sleep 0.3
+"$BIN" prompt "$SID8" "target.txt를 바꿔줘" --wait > /dev/null 2>&1 &
+P=$!
+wait_state "$SID8" awaiting_permission || fail "지우기 전에 권한 대기여야 한다"
+[ "$(index_rows "$SID8")" -gt 0 ] || fail "지우기 전에는 색인에 세션이 있어야 한다"
+"$BIN" rm "${SID8:0:8}" > "$TMP/rm.txt" || fail "rm이 성공해야 한다 (id 앞 8글자)"
+wait "$P" 2>/dev/null || true
+wait "$LISTEN" || fail "다른 연결이 sessions.removed를 받아야 한다: $(cat "$TMP/removed.txt")"
+grep -q "^지움: $SID8 → .*/state/trash/$SID8$" "$TMP/rm.txt" || fail "rm이 옮긴 곳을 알려야 한다: $(cat "$TMP/rm.txt")"
+[ -d "$TMP/state/sessions/$SID8" ] && fail "세션 폴더가 남으면 안 된다"
+[ -f "$TMP/state/trash/$SID8/events.jsonl" ] && [ -f "$TMP/state/trash/$SID8/deleted.json" ] || fail "휴지통에 세션 기록과 deleted.json이 있어야 한다"
+grep -q "세션 $SID8: 에이전트 끝남" "$TMP/state/logs/core.log" || fail "도는 에이전트를 멈춰야 한다"
+LS="$("$BIN" ls)"; grep -q "$SID8" <<<"$LS" && fail "ls에서 빠져야 한다: $LS"
+grep -q "$SID9" <<<"$LS" || fail "다른 세션은 남아야 한다"
+[ "$(index_rows "$SID8")" = 0 ] || fail "색인에서 지워야 한다"
+"$BIN" rm "$SID8" > /dev/null 2>&1 && fail "지운 세션을 또 지우면 실패해야 한다"
+"$BIN" rm "$SID9" nope-nope > /dev/null 2>&1 && fail "하나라도 못 지우면 실패로 끝나야 한다"
+[ -d "$TMP/state/trash/$SID9" ] || fail "여러 개 중 지울 수 있는 것은 지운다 (돌지 않는 세션)"
+"$BIN" stop > /dev/null
+LS="$("$BIN" ls)"; grep -qE "$SID8|$SID9" <<<"$LS" && fail "코어를 다시 띄워도 지운 세션은 돌아오지 않는다"
+[ -d "$TMP/state/sessions/$SID8" ] && fail "늦게 온 상태 변화가 옛 폴더를 다시 만들면 안 된다"
+pass "세션 지우기: 도는 에이전트 멈춤, 휴지통으로, 목록·색인에서 뺌, sessions.removed, 재시작해도 안 돌아옴"
 
 echo "PASS"

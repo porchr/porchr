@@ -301,6 +301,10 @@ mod tests {
         fn last_checkpoint(&self, s: &str) -> Result<Option<Checkpoint>> {
             Ok(self.0.lock().unwrap().iter().filter(|(id, _)| id == s).map(|(_, c)| *c).max_by_key(|c| c.seq))
         }
+        fn remove_session(&self, s: &str) -> Result<()> {
+            self.0.lock().unwrap().retain(|(id, _)| id != s);
+            Ok(())
+        }
         fn clear(&self) -> Result<()> {
             self.0.lock().unwrap().clear();
             Ok(())

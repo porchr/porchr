@@ -10,9 +10,16 @@ use porchr_proto::{
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
+
+/// 세션 목록의 변화. 모든 연결에 알린다 (`sessions.changed`, `sessions.removed`). 한 채널로 보내서 순서가 지켜진다
+#[derive(Debug, Clone)]
+pub enum SessionChange {
+    Updated(SessionInfo),
+    Removed(String),
+}
 
 pub struct Session {
     pub id: String,
@@ -27,8 +34,11 @@ pub struct Session {
     /// 세션마다 에이전트 프로세스는 하나만 (ADR-0002)
     process: Mutex<Option<Box<dyn AgentProcess>>>,
     events_tx: broadcast::Sender<Event>,
-    changes_tx: broadcast::Sender<SessionInfo>,
+    changes_tx: broadcast::Sender<SessionChange>,
     index: Arc<dyn Index>,
+    /// 지웠나 (`session.delete`). 이 잠금 안에서 목록 알림·메타 저장·휴지통 옮기기를 해서,
+    /// 지운 뒤 늦게 오는 상태 변화(프로세스가 끝나는 이벤트 등)가 세션을 되살리지 않게 한다
+    removed: Mutex<bool>,
 }
 
 struct Inner {
@@ -42,7 +52,7 @@ struct Inner {
 
 pub struct Channels {
     pub events: broadcast::Sender<Event>,
-    pub changes: broadcast::Sender<SessionInfo>,
+    pub changes: broadcast::Sender<SessionChange>,
 }
 
 impl Session {
@@ -72,6 +82,7 @@ impl Session {
             events_tx: ch.events.clone(),
             changes_tx: ch.changes.clone(),
             index,
+            removed: Mutex::new(false),
         });
         if started {
             let (last_state, open_requests) = scan_turn(&last_turn);
@@ -96,6 +107,9 @@ impl Session {
     }
 
     fn put_index_row(&self) {
+        if *self.removed.lock().unwrap() {
+            return;
+        }
         let row = {
             let g = self.inner.lock().unwrap();
             SessionRow {
@@ -131,7 +145,36 @@ impl Session {
     }
 
     fn notify_changed(&self) {
-        let _ = self.changes_tx.send(self.info());
+        let removed = self.removed.lock().unwrap();
+        if !*removed {
+            let _ = self.changes_tx.send(SessionChange::Updated(self.info()));
+        }
+    }
+
+    /// 메타를 저장한다. 지운 세션이면 저장하지 않는다 (옛 폴더를 다시 만들지 않게)
+    fn save_meta(&self, meta: &SessionMeta) -> Result<()> {
+        let removed = self.removed.lock().unwrap();
+        if *removed {
+            return Ok(());
+        }
+        store::write_meta(&self.dir, meta)
+    }
+
+    /// 세션 폴더를 `dest`로 옮기고 지운 세션으로 표시한다. 옮기고 나서 `sessions.removed`를 알린다.
+    /// 열린 파일은 옮긴 뒤에도 그 파일에 쓴다 (같은 파일 시스템 안의 rename)
+    pub fn move_to_trash(&self, dest: &Path) -> Result<()> {
+        let mut removed = self.removed.lock().unwrap();
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::rename(&self.dir, dest)?;
+        *removed = true;
+        let note = serde_json::json!({"sessionId": self.id, "deletedTs": crate::log::now_ms(), "from": self.dir});
+        if let Err(e) = std::fs::write(dest.join("deleted.json"), note.to_string()) {
+            plog!("세션 {}: deleted.json을 쓰지 못했다 (지우기는 됐다): {e}", self.id);
+        }
+        let _ = self.changes_tx.send(SessionChange::Removed(self.id.clone()));
+        Ok(())
     }
 
     pub fn state(&self) -> SessionState {
@@ -163,7 +206,7 @@ impl Session {
             g.meta.started = true;
             g.meta.clone()
         };
-        store::write_meta(&self.dir, &meta)
+        self.save_meta(&meta)
     }
 
     /// 프로세스가 있으면 `f`를 부른다
@@ -205,7 +248,7 @@ impl Session {
             }
             (g.meta.turns, g.meta.clone())
         };
-        if let Err(e) = store::write_meta(&self.dir, &meta) {
+        if let Err(e) = self.save_meta(&meta) {
             plog!("세션 {}: 메타를 저장하지 못했다: {e:#}", self.id);
         }
         turn
@@ -555,6 +598,29 @@ mod tests {
         let s = Session::open(m, dir.clone(), &ch, Arc::new(NoIndex)).unwrap();
         assert_eq!(s.last_seq(), last);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn moved_to_trash_stops_list_updates_and_meta_writes() {
+        let root = std::env::temp_dir().join(format!("porchr-session-test-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("sessions/s");
+        let ch = channels();
+        let mut changes = ch.changes.subscribe();
+        let s = Session::open(meta(false), dir.clone(), &ch, Arc::new(NoIndex)).unwrap();
+        s.begin_turn("q");
+        while changes.try_recv().is_ok() {}
+        let dest = root.join("trash/s");
+        s.move_to_trash(&dest).unwrap();
+        assert!(!dir.exists() && dest.join("events.jsonl").exists() && dest.join("deleted.json").exists());
+        assert!(matches!(changes.try_recv(), Ok(SessionChange::Removed(id)) if id == "s"));
+        // 지운 뒤에 프로세스가 끝나는 이벤트가 늦게 와도: 목록 알림은 없고, 옛 폴더를 다시 만들지 않고, 옮긴 파일에 쓴다
+        s.exited(Some(0));
+        assert!(changes.try_recv().is_err(), "지운 세션의 상태 변화는 알리지 않는다");
+        s.begin_turn("또");
+        assert!(!dir.exists(), "메타 저장이 옛 폴더를 다시 만들지 않는다");
+        let lines = std::fs::read_to_string(dest.join("events.jsonl")).unwrap().lines().count() as u64;
+        assert_eq!(lines, s.last_seq());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

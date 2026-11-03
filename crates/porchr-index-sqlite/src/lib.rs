@@ -98,6 +98,13 @@ impl Index for SqliteIndex {
         self.checkpoint_at_or_before(session_id, u64::MAX >> 1)
     }
 
+    fn remove_session(&self, session_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM sessions WHERE session_id = ?1", params![session_id])?;
+        conn.execute("DELETE FROM checkpoints WHERE session_id = ?1", params![session_id])?;
+        Ok(())
+    }
+
     fn clear(&self) -> Result<()> {
         self.conn.lock().unwrap().execute_batch("DELETE FROM sessions; DELETE FROM checkpoints;")?;
         Ok(())

@@ -11,7 +11,7 @@ use porchr_core::adapter::AgentAdapter;
 use porchr_core::index::{Index, NoIndex};
 use porchr_core::{hub, plog, rpc};
 use porchr_proto::rpc::{
-    method, notify, CreateParams, CreateResult, ElicitationRespondParams, ElicitationRespondResult, PermissionRespondParams,
+    method, notify, CreateParams, CreateResult, DeleteResult, ElicitationRespondParams, ElicitationRespondResult, PermissionRespondParams,
     PermissionRespondResult, PromptParams, PromptResult, SessionRef, SubscribeParams, SubscribeResult,
 };
 use porchr_proto::{
@@ -117,6 +117,12 @@ enum Cmd {
     Cancel { session: String },
     /// 세션의 에이전트 프로세스를 끝낸다 (세션 기록은 남는다)
     Close { session: String },
+    /// 세션을 지운다: 에이전트를 멈추고 세션 기록을 휴지통(상태 폴더의 trash/)으로 옮긴다.
+    /// 되살리려면 코어를 끄고 trash/<id>를 sessions/로 되돌린다. Claude Code 자신의 기록은 건드리지 않는다
+    Rm {
+        #[arg(required = true)]
+        sessions: Vec<String>,
+    },
     /// 색인을 지우고 세션 기록(원본)에서 다시 만든다. 코어가 꺼져 있어야 한다
     Reindex,
     /// UI를 띄운다 (porchr-ui를 실행한다. 인자는 그대로 넘긴다: `porchr ui [세션] [--cwd] [--permission-mode]`)
@@ -175,6 +181,23 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Close { session } => {
             let mut c = Client::connect(&paths, false).await?;
             c.call(method::SESSION_CLOSE, SessionRef { session_id: session }).await?;
+            Ok(())
+        }
+        Cmd::Rm { sessions } => {
+            let mut c = Client::connect(&paths, false).await?;
+            let mut failed = 0;
+            for session in sessions {
+                match c.call_as::<_, DeleteResult>(method::SESSION_DELETE, SessionRef { session_id: session.clone() }).await {
+                    Ok(r) => println!("지움: {} → {}", r.session_id, r.trash_path),
+                    Err(e) => {
+                        eprintln!("porchr: {session}: {e:#}");
+                        failed += 1;
+                    }
+                }
+            }
+            if failed > 0 {
+                bail!("{failed}개를 지우지 못했다");
+            }
             Ok(())
         }
         Cmd::Reindex => cmd_reindex(&paths).await,

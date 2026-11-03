@@ -3,7 +3,7 @@
 //! | 종류 | 기본 위치 | 바꾸는 환경 변수 |
 //! |---|---|---|
 //! | 소켓 | `$TMPDIR/porchr/core.sock` | `PORCHR_SOCKET` |
-//! | 상태 (세션·이벤트·색인·로그) | `~/.local/state/porchr` | `PORCHR_STATE_DIR` |
+//! | 상태 (세션·이벤트·색인·로그·휴지통) | `~/.local/state/porchr` | `PORCHR_STATE_DIR` |
 //! | 설정 (읽기만) | `~/.config/porchr/config.toml` | `PORCHR_CONFIG`, `XDG_CONFIG_HOME` |
 //! | 데이터 (플러그인) | `~/.local/share/porchr` | `PORCHR_DATA_DIR`, `XDG_DATA_HOME` |
 
@@ -56,6 +56,11 @@ impl Paths {
 
     pub fn sessions_dir(&self) -> PathBuf {
         self.state.join("sessions")
+    }
+
+    /// 지운 세션 (`session.delete`). 세션 폴더를 통째로 옮겨 둔다. 되살리려면 코어를 끄고 `sessions/`로 되돌린다
+    pub fn trash_dir(&self) -> PathBuf {
+        self.state.join("trash")
     }
 
     /// 다시 만들 수 있는 색인 (ADR-0013). 지워도 된다

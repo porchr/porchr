@@ -3,7 +3,7 @@
 use crate::adapter::{AgentAdapter, Answer, ElicitationAnswer, SpawnSpec};
 use crate::config;
 use crate::index::Index;
-use crate::session::{Channels, Session, Want};
+use crate::session::{Channels, Session, SessionChange, Want};
 use crate::store::{self, SessionMeta, SESSION_FORMAT};
 use crate::log::now_ms;
 use porchr_client::paths::Paths;
@@ -22,7 +22,7 @@ use tokio::sync::{broadcast, Notify};
 pub struct Hub {
     pub paths: Paths,
     pub events_tx: broadcast::Sender<Event>,
-    pub changes_tx: broadcast::Sender<SessionInfo>,
+    pub changes_tx: broadcast::Sender<SessionChange>,
     pub shutdown: Notify,
     adapters: BTreeMap<&'static str, Arc<dyn AgentAdapter>>,
     index: Arc<dyn Index>,
@@ -142,7 +142,7 @@ impl Hub {
             .and_then(|_| Session::open(meta, dir, &ch, self.index.clone()))
             .map_err(|e| rpc_err(code::INTERNAL, format!("세션을 만들지 못했다: {e:#}")))?;
         self.sessions.lock().unwrap().insert(id, s.clone());
-        let _ = self.changes_tx.send(s.info());
+        let _ = self.changes_tx.send(SessionChange::Updated(s.info()));
         plog!("세션 {} 생성 ({}, {}, 권한 모드 {})", s.id, s.agent, s.cwd.display(), s.permission_mode.as_deref().unwrap_or("CLI 설정"));
         Ok(s)
     }
@@ -304,6 +304,30 @@ impl Hub {
         }
         s.with_process(|p| p.kill());
         wait_no_process(s, 40).await;
+    }
+
+    /// 세션을 지운다: 목록에서 빼고, 에이전트 프로세스를 끝내고, 세션 폴더를 휴지통으로 옮기고, 색인에서 지운다.
+    /// 옮기지 못하면 목록에 되돌린다. 돌려주는 값: 옮긴 곳. Claude Code 자신의 기록(`~/.claude/projects`)은 건드리지 않는다
+    pub async fn delete(&self, s: &Arc<Session>) -> Result<PathBuf, RpcError> {
+        // 먼저 목록에서 뺀다: 지우는 동안 새 요청(질문 등)이 이 세션을 찾지 못하게
+        if self.sessions.lock().unwrap().remove(&s.id).is_none() {
+            return Err(rpc_err(code::SESSION_NOT_FOUND, format!("세션이 없다: {} (이미 지웠다)", s.id)));
+        }
+        self.close(s).await;
+        let trash = self.paths.trash_dir();
+        let mut dest = trash.join(&s.id);
+        if dest.exists() {
+            dest = trash.join(format!("{}-{}", s.id, now_ms()));
+        }
+        if let Err(e) = s.move_to_trash(&dest) {
+            self.sessions.lock().unwrap().insert(s.id.clone(), s.clone());
+            return Err(rpc_err(code::TRASH_FAILED, format!("세션 폴더를 휴지통으로 옮기지 못했다: {e:#}")));
+        }
+        if let Err(e) = self.index.remove_session(&s.id) {
+            plog!("세션 {}: 색인에서 지우지 못했다 (원본은 휴지통에 있다): {e:#}", s.id);
+        }
+        plog!("세션 {} 지움 → {}", s.id, dest.display());
+        Ok(dest)
     }
 
     pub async fn shutdown_all(&self) {

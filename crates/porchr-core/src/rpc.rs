@@ -4,11 +4,11 @@
 //! 느린 클라이언트: 그 연결의 전달만 기다린다(연결마다 보낼 줄 1024개). 그동안 버스에서 밀리면 저장소에서 다시 채운다.
 
 use crate::hub::{rpc_err, Hub};
-use crate::session::Session;
+use crate::session::{Session, SessionChange};
 use anyhow::Result;
 use porchr_proto::rpc::{
-    code, method, notify, CreateParams, CreateResult, ElicitationRespondParams, ElicitationRespondResult, HelloResult, Notification, PermissionRespondParams,
-    PermissionRespondResult, PromptParams, PromptResult, Request, Response, RpcError, SessionRef, SubscribeParams,
+    code, method, notify, CreateParams, CreateResult, DeleteResult, ElicitationRespondParams, ElicitationRespondResult, HelloResult, Notification, PermissionRespondParams,
+    PermissionRespondResult, PromptParams, PromptResult, Request, Response, RpcError, SessionRef, SessionRemoved, SubscribeParams,
     SubscribeResult, JSONRPC,
 };
 use porchr_proto::{Event, PROTOCOL_VERSION};
@@ -88,8 +88,12 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
         tokio::spawn(async move {
             loop {
                 match crx.recv().await {
-                    Ok(info) => {
-                        if tx.send(notification(notify::SESSIONS_CHANGED, &info)).await.is_err() {
+                    Ok(change) => {
+                        let line = match change {
+                            SessionChange::Updated(info) => notification(notify::SESSIONS_CHANGED, &info),
+                            SessionChange::Removed(session_id) => notification(notify::SESSIONS_REMOVED, &SessionRemoved { session_id }),
+                        };
+                        if tx.send(line).await.is_err() {
                             break;
                         }
                     }
@@ -191,6 +195,12 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value) -> Result<Value, RpcEr
             let s = hub.resolve(&p.session_id)?;
             hub.close(&s).await;
             Ok(json!({}))
+        }
+        method::SESSION_DELETE => {
+            let p: SessionRef = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            let trash = hub.delete(&s).await?;
+            to_value(DeleteResult { session_id: s.id.clone(), trash_path: trash.display().to_string() })
         }
         method::SHUTDOWN => {
             // 응답이 먼저 나가도록 조금 뒤에 끈다

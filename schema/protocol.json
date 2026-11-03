@@ -50,6 +50,12 @@
     },
     "SubscribeResult": {
       "$ref": "#/$defs/SubscribeResult"
+    },
+    "DeleteResult": {
+      "$ref": "#/$defs/DeleteResult"
+    },
+    "SessionRemoved": {
+      "$ref": "#/$defs/SessionRemoved"
     }
   },
   "$defs": {
@@ -1996,6 +2002,36 @@
         "sessionId",
         "lastSeq"
       ]
+    },
+    "DeleteResult": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "줄여 쓴 id를 풀어 준 전체 id"
+        },
+        "trashPath": {
+          "type": "string",
+          "description": "세션 폴더를 옮긴 곳 (되살리려면 코어를 끄고 세션 폴더로 되돌린다)"
+        }
+      },
+      "required": [
+        "sessionId",
+        "trashPath"
+      ],
+      "description": "`session.delete`의 결과"
+    },
+    "SessionRemoved": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "description": "`sessions.removed` 알림"
     }
   }
 }

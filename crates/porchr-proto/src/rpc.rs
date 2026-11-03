@@ -18,6 +18,8 @@ pub mod method {
     pub const SESSION_LIST: &str = "session.list";
     pub const SESSION_PROMPT: &str = "session.prompt";
     pub const SESSION_CLOSE: &str = "session.close";
+    /// 세션을 지운다: 에이전트를 멈추고, 목록·색인에서 빼고, 세션 폴더를 휴지통으로 옮긴다. params: [`SessionRef`]
+    pub const SESSION_DELETE: &str = "session.delete";
     pub const SESSION_PERMISSION_RESPOND: &str = "session.permission.respond";
     pub const SESSION_ELICITATION_RESPOND: &str = "session.elicitation.respond";
     pub const SESSION_CANCEL: &str = "session.cancel";
@@ -30,6 +32,8 @@ pub mod notify {
     pub const EVENT: &str = "event";
     /// 세션이 생기거나 상태가 바뀜. params: [`crate::SessionInfo`]
     pub const SESSIONS_CHANGED: &str = "sessions.changed";
+    /// 세션이 지워졌다. params: [`SessionRemoved`](crate::rpc::SessionRemoved)
+    pub const SESSIONS_REMOVED: &str = "sessions.removed";
 }
 
 pub mod code {
@@ -47,6 +51,8 @@ pub mod code {
     pub const BAD_PERMISSION_MODE: i64 = 1008;
     pub const NO_PROCESS: i64 = 1009;
     pub const ELICITATION_NOT_FOUND: i64 = 1010;
+    /// 세션 폴더를 휴지통으로 옮기지 못했다 (세션은 목록에 남는다)
+    pub const TRASH_FAILED: i64 = 1011;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -209,4 +215,21 @@ pub struct SubscribeResult {
     pub session_id: String,
     /// 구독한 시점의 마지막 seq
     pub last_seq: u64,
+}
+
+/// `session.delete`의 결과
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteResult {
+    /// 줄여 쓴 id를 풀어 준 전체 id
+    pub session_id: String,
+    /// 세션 폴더를 옮긴 곳 (되살리려면 코어를 끄고 세션 폴더로 되돌린다)
+    pub trash_path: String,
+}
+
+/// `sessions.removed` 알림
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRemoved {
+    pub session_id: String,
 }

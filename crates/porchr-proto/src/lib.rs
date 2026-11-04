@@ -57,6 +57,10 @@ pub fn protocol_schema() -> serde_json::Value {
         rpc::BoardRemoveParams,
         rpc::BoardItemResult,
         rpc::BoardChanged,
+        rpc::BoardSectionAddParams,
+        rpc::BoardSectionUpdateParams,
+        rpc::BoardSectionRemoveParams,
+        rpc::BoardSectionResult,
     );
     let defs: serde_json::Map<String, serde_json::Value> = generator.take_definitions(true).into_iter().collect();
     serde_json::json!({

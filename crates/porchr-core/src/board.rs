@@ -15,14 +15,94 @@
 //! ```
 //!
 //! - 칸은 `## 제목`(결정·정할 것·할 일·메모, 또는 decision·question·todo·note), 항목은 `- `(또는 `* `, `1. `) 줄
+//! - **사용자 칸 (ADR-0021):** 기본 넷이 아닌 `## 제목`은 그 세션의 칸이다 (설명은 제목 바로 아래 `<!-- 설명: … -->`).
+//!   설정 파일 `[board] sections`의 칸은 `## 요구사항 <!-- 설정 -->`으로 쓴다. 설정에서 빠진 칸은 항목이 있으면 그 세션의 칸으로 남고,
+//!   비어 있으면 사라진다. 칸 순서는 기본 넷 → 설정 칸 → 세션 칸
 //! - 줄 끝 `<!-- b3 seq:120 -->`: 항목 id와 원래 메시지(이벤트 seq). Markdown으로 그리면 안 보이고 nvim에서는 보인다
-//! - 너그럽게 읽는다: id 표시가 없는 줄은 새 항목, 모르는 칸 제목과 그 아래 항목·형식을 벗어난 줄은 메모로 둔다.
+//! - 너그럽게 읽는다: id 표시가 없는 줄은 새 항목, 형식을 벗어난 줄은 메모로 둔다.
 //!   새 id를 붙였으면 파일을 다시 쓴다 (id가 바뀌지 않게)
 
 use anyhow::{Context, Result};
-use porchr_proto::{Board, BoardItem, BoardKind};
+use porchr_proto::{Board, BoardItem, BoardKind, BoardSection, SectionSource};
+use serde::Deserialize;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
+
+/// 설정 파일의 칸 하나 (`[board] sections = [{ name = "요구사항", desc = "…" }]`, ADR-0021)
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SectionDef {
+    pub name: String,
+    #[serde(default)]
+    pub desc: Option<String>,
+}
+
+/// 모든 세션이 같이 보는 설정 칸. 코어가 설정 파일이 바뀌면 고치고, 세대(번호)가 바뀌면 보드마다 칸을 다시 맞춘다
+#[derive(Debug, Clone, Default)]
+pub struct Sections(Arc<RwLock<(u64, Vec<SectionDef>)>>);
+
+impl Sections {
+    pub fn new(defs: Vec<SectionDef>) -> Self {
+        Self(Arc::new(RwLock::new((0, defs))))
+    }
+
+    /// (세대, 칸들)
+    pub fn get(&self) -> (u64, Vec<SectionDef>) {
+        self.0.read().unwrap().clone()
+    }
+
+    /// 바꾼다. 달라졌으면 세대를 올리고 true
+    pub fn set(&self, defs: Vec<SectionDef>) -> bool {
+        let mut g = self.0.write().unwrap();
+        if g.1 == defs {
+            return false;
+        }
+        g.0 += 1;
+        g.1 = defs;
+        true
+    }
+}
+
+/// 칸 이름 글자 수 한도
+const NAME_MAX: usize = 40;
+
+/// 같은 칸 이름인가 (앞뒤 빈칸·대소문자 무시)
+fn same_name(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// 사용자 칸 이름으로 쓸 수 있나: 한 줄, 40자까지, 기본 넷의 이름·제목이 아니고, `#`·`<!--`가 없다. 다듬은 이름을 돌려준다
+pub fn check_name(name: &str) -> Result<String, String> {
+    let n = one_line(name);
+    if n.is_empty() {
+        return Err("칸 이름이 비어 있다".into());
+    }
+    if n.chars().count() > NAME_MAX {
+        return Err(format!("칸 이름은 {NAME_MAX}자까지다"));
+    }
+    if n.starts_with('#') || n.contains("<!--") || n.contains("-->") {
+        return Err("칸 이름에 #·<!-- -->는 쓸 수 없다".into());
+    }
+    if BoardKind::ALL.iter().any(|k| same_name(k.name(), &n) || same_name(k.title(), &n)) {
+        return Err(format!("기본 칸과 같은 이름이다: {n}"));
+    }
+    Ok(n)
+}
+
+/// 설정 칸을 다듬는다: 잘못된 이름·겹친 이름은 빼고 그 까닭을 돌려준다
+pub fn clean_defs(defs: Vec<SectionDef>) -> (Vec<SectionDef>, Vec<String>) {
+    let mut out: Vec<SectionDef> = vec![];
+    let mut warns = vec![];
+    for d in defs {
+        match check_name(&d.name) {
+            Ok(n) if out.iter().any(|o| same_name(&o.name, &n)) => warns.push(format!("[board] sections: 겹친 칸 이름 {n}")),
+            Ok(n) => out.push(SectionDef { name: n, desc: d.desc.as_deref().map(one_line).filter(|x| !x.is_empty()) }),
+            Err(e) => warns.push(format!("[board] sections: {e} ({})", d.name)),
+        }
+    }
+    (out, warns)
+}
 
 pub const FILE_NAME: &str = "board.md";
 
@@ -100,14 +180,57 @@ pub struct Parsed {
     pub rewrite: bool,
 }
 
-pub fn parse(md: &str) -> Parsed {
+/// 파일에 있던 사용자 칸 제목
+struct FileSection {
+    kind: BoardKind,
+    desc: Option<String>,
+    /// `<!-- 설정 -->` 표시 (설정 칸으로 썼던 것)
+    config: bool,
+}
+
+/// `## 요구사항 <!-- 설정 -->` → (이름, 설정 표시가 있나)
+fn split_heading(h: &str) -> (&str, bool) {
+    let t = h.trim();
+    if let Some(body) = t.strip_suffix("-->") {
+        if let Some(start) = body.rfind("<!--") {
+            return (t[..start].trim(), body[start + 4..].trim() == "설정");
+        }
+    }
+    (t, false)
+}
+
+/// 칸 목록: 기본 넷 → 설정 칸(설명은 설정, 없으면 파일) → 설정에 없는 파일의 칸 (설정 표시가 있고 비어 있으면 뺀다)
+fn assemble(file: &[FileSection], defs: &[SectionDef], items: &[BoardItem]) -> Vec<BoardSection> {
+    let mut secs: Vec<BoardSection> = BoardKind::ALL.into_iter().map(BoardSection::builtin).collect();
+    for d in defs {
+        let kind = BoardKind::Custom(d.name.clone());
+        let desc = d.desc.clone().or_else(|| file.iter().find(|f| f.kind == kind).and_then(|f| f.desc.clone()));
+        secs.push(BoardSection { title: d.name.clone(), kind, desc, source: SectionSource::Config });
+    }
+    for f in file {
+        if secs.iter().any(|s| s.kind == f.kind) {
+            continue;
+        }
+        if f.config && !items.iter().any(|i| i.kind == f.kind) {
+            continue;
+        }
+        secs.push(BoardSection { title: f.kind.title().to_string(), kind: f.kind.clone(), desc: f.desc.clone(), source: SectionSource::Session });
+    }
+    secs
+}
+
+/// 읽는다. `defs`: 설정 칸
+pub fn parse(md: &str, defs: &[SectionDef]) -> Parsed {
     struct Raw {
         item: BoardItem,
         details: Vec<String>,
     }
     let mut raws: Vec<Raw> = Vec::new();
+    let mut files: Vec<FileSection> = Vec::new();
     let mut kind = BoardKind::Note;
     let mut in_item = false;
+    // 지금 사용자 칸 제목 바로 아래인가 (설명 주석을 받는 자리)
+    let mut after_heading = false;
     let note = |text: String| Raw {
         item: BoardItem { id: String::new(), kind: BoardKind::Note, text, detail: None, done: false, seq: None },
         details: vec![],
@@ -124,18 +247,30 @@ pub fn parse(md: &str) -> Parsed {
             }
             continue;
         }
-        // HTML 주석만 있는 줄(머리 안내 등)은 건너뛴다
-        if trimmed.starts_with("<!--") && trimmed.ends_with("-->") {
+        // HTML 주석만 있는 줄(머리 안내 등)은 건너뛴다. 사용자 칸 제목 바로 아래의 `<!-- 설명: … -->`는 그 칸의 설명
+        if trimmed.starts_with("<!--") && trimmed.ends_with("-->") && trimmed.len() >= 7 {
+            if let (true, Some(d)) = (after_heading, trimmed[4..trimmed.len() - 3].trim().strip_prefix("설명:")) {
+                if let Some(f) = files.last_mut().filter(|f| f.kind == kind) {
+                    f.desc = Some(one_line(d)).filter(|x| !x.is_empty());
+                }
+            }
             continue;
         }
+        after_heading = false;
         if let Some(h) = trimmed.strip_prefix("## ") {
             in_item = false;
-            match BoardKind::parse(h) {
-                Some(k) => kind = k,
-                None => {
-                    // 모르는 칸: 제목도 그 아래 항목도 메모로
+            let (name, config) = split_heading(h);
+            let name = one_line(name);
+            kind = BoardKind::from_name(&name);
+            if kind.is_custom() {
+                if name.is_empty() {
                     kind = BoardKind::Note;
-                    raws.push(note(one_line(h)));
+                } else {
+                    // 같은 이름의 칸이 또 있으면 하나로 모은다
+                    if !files.iter().any(|f| f.kind == kind) {
+                        files.push(FileSection { kind: kind.clone(), desc: None, config });
+                    }
+                    after_heading = true;
                 }
             }
             continue;
@@ -149,7 +284,7 @@ pub fn parse(md: &str) -> Parsed {
             Some((done, rest)) => {
                 let (text, id, seq) = split_marker(rest);
                 raws.push(Raw {
-                    item: BoardItem { id: id.unwrap_or_default(), kind, text: one_line(text), detail: None, done: done.unwrap_or(false), seq },
+                    item: BoardItem { id: id.unwrap_or_default(), kind: kind.clone(), text: one_line(text), detail: None, done: done.unwrap_or(false), seq },
                     details: vec![],
                 });
                 in_item = true;
@@ -185,20 +320,41 @@ pub fn parse(md: &str) -> Parsed {
             rewrite = true;
         }
     }
-    items.sort_by_key(|i| kind_order(i.kind));
-    Parsed { board: Board { items }, rewrite }
+    let sections = assemble(&files, defs, &items);
+    items.sort_by_key(|i| kind_order(&i.kind, &sections));
+    Parsed { board: Board { items, sections }, rewrite }
 }
 
-fn kind_order(k: BoardKind) -> usize {
-    BoardKind::ALL.iter().position(|x| *x == k).unwrap_or(BoardKind::ALL.len())
+/// 칸 순서 (없는 칸은 맨 뒤)
+fn kind_order(k: &BoardKind, sections: &[BoardSection]) -> usize {
+    sections.iter().position(|s| &s.kind == k).unwrap_or(sections.len())
+}
+
+/// 칸 목록. 항목이 있는데 칸이 없으면(있어서는 안 된다) 그 칸을 세션 칸으로 더한다 (잃지 않게)
+fn sections_with_orphans(board: &Board) -> Vec<BoardSection> {
+    let mut secs = board.sections();
+    for it in &board.items {
+        if !secs.iter().any(|s| s.kind == it.kind) {
+            secs.push(BoardSection { title: it.kind.title().to_string(), kind: it.kind.clone(), desc: None, source: SectionSource::Session });
+        }
+    }
+    secs
 }
 
 pub fn render(board: &Board) -> String {
     let mut out = String::from(HEADER);
-    for kind in BoardKind::ALL {
-        out.push_str(&format!("\n## {}\n", kind.title()));
+    for sec in sections_with_orphans(board) {
+        let kind = &sec.kind;
+        match sec.source {
+            SectionSource::Config => out.push_str(&format!("\n## {} <!-- 설정 -->\n", sec.title)),
+            _ => out.push_str(&format!("\n## {}\n", sec.title)),
+        }
+        // 세션 칸의 설명 (설정 칸의 설명은 설정 파일에 있다)
+        if let (SectionSource::Session, Some(d)) = (sec.source, &sec.desc) {
+            out.push_str(&format!("\n<!-- 설명: {d} -->\n"));
+        }
         let mut first = true;
-        for it in board.items.iter().filter(|i| i.kind == kind || (kind == BoardKind::Note && i.kind == BoardKind::Unknown)) {
+        for it in board.items.iter().filter(|i| &i.kind == kind) {
             if first {
                 out.push('\n');
                 first = false;
@@ -227,16 +383,37 @@ pub fn render(board: &Board) -> String {
 
 /// 사람·모델이 읽는 목록 (MCP `board_read`, `porchr board`). `with_seq`면 원래 메시지 seq도 보인다
 pub fn text(board: &Board, with_seq: bool) -> String {
-    if board.items.is_empty() {
-        return "(보드가 비어 있다)\n".into();
-    }
+    let secs = sections_with_orphans(board);
+    let custom: Vec<&BoardSection> = secs.iter().filter(|s| s.kind.is_custom()).collect();
     let mut out = String::new();
-    for kind in BoardKind::ALL {
+    if !custom.is_empty() {
+        // 사용자 칸이 있으면 칸 목록부터 (모델이 kind로 쓸 이름)
+        let names: Vec<String> = custom
+            .iter()
+            .map(|s| match &s.desc {
+                Some(d) => format!("{} ({d})", s.title),
+                None => s.title.clone(),
+            })
+            .collect();
+        out.push_str(&format!("사용자 칸: {}\n", names.join(" · ")));
+    }
+    if board.items.is_empty() {
+        out.push_str("(보드가 비어 있다)\n");
+        return out;
+    }
+    if !custom.is_empty() {
+        out.push('\n');
+    }
+    for sec in &secs {
+        let kind = &sec.kind;
         let items: Vec<&BoardItem> = board.of_kind(kind).collect();
         if items.is_empty() {
             continue;
         }
-        out.push_str(&format!("{} ({})\n", kind.title(), kind.name()));
+        match kind.is_custom() {
+            true => out.push_str(&format!("{} (사용자 칸)\n", kind.title())),
+            false => out.push_str(&format!("{} ({})\n", kind.title(), kind.name())),
+        }
         for it in items {
             let check = if it.done {
                 " [x]"
@@ -272,23 +449,111 @@ pub enum Op {
 #[derive(Debug, Clone, PartialEq)]
 pub enum OpError {
     NotFound(String),
+    /// 그 칸이 없다
+    SectionNotFound(String),
     Invalid(String),
+}
+
+/// 칸을 고치는 일 하나 (이 세션의 칸, ADR-0021)
+#[derive(Debug, Clone)]
+pub enum SectionOp {
+    Add { name: String, desc: Option<String> },
+    /// `desc`의 빈 글은 설명 지우기
+    Update { name: String, new_name: Option<String>, desc: Option<String> },
+    /// 항목은 메모로 옮긴다
+    Remove { name: String },
 }
 
 impl std::fmt::Display for OpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotFound(id) => write!(f, "보드에 그 항목이 없다: {id}"),
+            Self::SectionNotFound(n) => write!(f, "보드에 그 칸이 없다: {n}"),
             Self::Invalid(m) => f.write_str(m),
         }
     }
 }
 
-fn valid_kind(k: BoardKind) -> Result<BoardKind, OpError> {
-    if k == BoardKind::Unknown {
-        return Err(OpError::Invalid("kind는 decision·question·todo·note 중 하나다".into()));
+/// 칸 이름들 (오류 글에 보인다): "decision·question·todo·note·요구사항"
+pub fn section_names(board: &Board) -> String {
+    board.sections().iter().map(|s| s.kind.name().to_string()).collect::<Vec<_>>().join("·")
+}
+
+/// 보드에 있는 칸인가. 사용자 칸은 이름의 대소문자·빈칸을 무시하고 찾아 그 칸의 이름으로 맞춘다
+fn valid_kind(board: &Board, k: BoardKind) -> Result<BoardKind, OpError> {
+    let secs = board.sections();
+    if let Some(s) = secs.iter().find(|s| s.kind == k || (k.is_custom() && same_name(s.kind.name(), k.name()))) {
+        return Ok(s.kind.clone());
     }
-    Ok(k)
+    Err(OpError::Invalid(format!("그런 칸이 없다: {} (칸: {})", k.name(), section_names(board))))
+}
+
+/// 이 세션의 칸을 찾는다 (기본·설정 칸이면 고칠 수 없다는 오류)
+fn session_section(board: &Board, name: &str) -> Result<usize, OpError> {
+    let at = board
+        .sections
+        .iter()
+        .position(|s| same_name(s.kind.name(), name) || same_name(&s.title, name))
+        .ok_or_else(|| OpError::SectionNotFound(name.to_string()))?;
+    match board.sections[at].source {
+        SectionSource::Builtin => Err(OpError::Invalid(format!("기본 칸은 바꾸거나 지우지 않는다: {name}"))),
+        SectionSource::Config => Err(OpError::Invalid(format!("설정 파일의 칸이다 (설정 파일 [board] sections에서 고친다): {name}"))),
+        _ => Ok(at),
+    }
+}
+
+/// 칸을 고친다. 돌려주는 값: (그 칸, 지울 때 메모로 옮긴 항목 수)
+pub fn apply_section(board: &mut Board, op: SectionOp) -> Result<(BoardSection, Option<usize>), OpError> {
+    if board.sections.is_empty() {
+        board.sections = board.sections();
+    }
+    let taken = |board: &Board, n: &str, except: Option<usize>| {
+        board.sections.iter().enumerate().any(|(i, s)| Some(i) != except && (same_name(s.kind.name(), n) || same_name(&s.title, n)))
+    };
+    let clean_desc = |d: &str| Some(one_line(d)).filter(|x| !x.is_empty());
+    match op {
+        SectionOp::Add { name, desc } => {
+            let n = check_name(&name).map_err(OpError::Invalid)?;
+            if taken(board, &n, None) {
+                return Err(OpError::Invalid(format!("그 칸이 이미 있다: {n}")));
+            }
+            let sec = BoardSection { kind: BoardKind::Custom(n.clone()), title: n, desc: desc.as_deref().and_then(clean_desc), source: SectionSource::Session };
+            board.sections.push(sec.clone());
+            Ok((sec, None))
+        }
+        SectionOp::Update { name, new_name, desc } => {
+            let at = session_section(board, &name)?;
+            if let Some(nn) = new_name {
+                let n = check_name(&nn).map_err(OpError::Invalid)?;
+                if taken(board, &n, Some(at)) {
+                    return Err(OpError::Invalid(format!("그 칸이 이미 있다: {n}")));
+                }
+                let old = board.sections[at].kind.clone();
+                let new = BoardKind::Custom(n.clone());
+                for it in board.items.iter_mut().filter(|i| i.kind == old) {
+                    it.kind = new.clone();
+                }
+                board.sections[at].kind = new;
+                board.sections[at].title = n;
+            }
+            if let Some(d) = desc {
+                board.sections[at].desc = clean_desc(&d);
+            }
+            Ok((board.sections[at].clone(), None))
+        }
+        SectionOp::Remove { name } => {
+            let at = session_section(board, &name)?;
+            let sec = board.sections.remove(at);
+            let mut moved = 0;
+            for it in board.items.iter_mut().filter(|i| i.kind == sec.kind) {
+                it.kind = BoardKind::Note;
+                moved += 1;
+            }
+            let secs = board.sections.clone();
+            board.items.sort_by_key(|i| kind_order(&i.kind, &secs));
+            Ok((sec, Some(moved)))
+        }
+    }
 }
 
 /// 보드에 `op`를 한다. 돌려주는 값: 더하거나 고치거나 지운 항목. `next_id`는 이 보드에서 쓴 가장 큰 id 번호
@@ -297,14 +562,16 @@ pub fn apply(board: &mut Board, next_id: &mut u64, op: Op) -> Result<BoardItem, 
     *next_id = (*next_id).max(max);
     match op {
         Op::Add { kind, text, detail, seq } => {
-            let kind = valid_kind(kind)?;
+            let kind = valid_kind(board, kind)?;
             let text = one_line(&text);
             if text.is_empty() {
                 return Err(OpError::Invalid("text가 비어 있다".into()));
             }
             *next_id += 1;
+            let secs = board.sections();
+            let order = kind_order(&kind, &secs);
             let item = BoardItem { id: format!("b{next_id}"), kind, text, detail: detail.as_deref().and_then(clean_detail), done: false, seq };
-            let at = board.items.iter().rposition(|i| kind_order(i.kind) <= kind_order(kind)).map(|p| p + 1).unwrap_or(0);
+            let at = board.items.iter().rposition(|i| kind_order(&i.kind, &secs) <= order).map(|p| p + 1).unwrap_or(0);
             board.items.insert(at, item.clone());
             Ok(item)
         }
@@ -327,12 +594,14 @@ pub fn apply(board: &mut Board, next_id: &mut u64, op: Op) -> Result<BoardItem, 
             if seq.is_some() {
                 it.seq = seq;
             }
-            match kind.map(valid_kind).transpose()? {
+            match kind.map(|k| valid_kind(board, k)).transpose()? {
                 // 칸을 옮기면 새 칸의 끝으로 간다
                 Some(k) if k != it.kind => {
+                    let secs = board.sections();
+                    let order = kind_order(&k, &secs);
                     it.kind = k;
                     board.items.remove(pos);
-                    let at = board.items.iter().rposition(|i| kind_order(i.kind) <= kind_order(k)).map(|p| p + 1).unwrap_or(0);
+                    let at = board.items.iter().rposition(|i| kind_order(&i.kind, &secs) <= order).map(|p| p + 1).unwrap_or(0);
                     board.items.insert(at, it.clone());
                 }
                 _ => board.items[pos] = it.clone(),
@@ -361,11 +630,14 @@ pub struct BoardFile {
     stamp: Option<Stamp>,
     loaded: bool,
     next_id: u64,
+    /// 설정 칸과, 마지막으로 맞춘 세대
+    sections: Sections,
+    generation: u64,
 }
 
 impl BoardFile {
-    pub fn new(path: PathBuf) -> Self {
-        Self { path, board: Board::default(), stamp: None, loaded: false, next_id: 0 }
+    pub fn new(path: PathBuf, sections: Sections) -> Self {
+        Self { path, board: Board::default(), stamp: None, loaded: false, next_id: 0, sections, generation: 0 }
     }
 
     pub fn path(&self) -> &Path {
@@ -382,17 +654,20 @@ impl BoardFile {
 
     /// 파일이 바뀌었으면(또는 처음이면) 다시 읽는다. 보드가 달라졌으면 true.
     /// 새 id를 붙였으면 파일을 다시 쓴다 (밖에서 더한 줄의 id가 다음에 읽을 때 바뀌지 않게)
+    /// 설정 칸이 바뀌었으면(세대) 파일이 그대로여도 칸을 다시 맞춘다
     pub fn refresh(&mut self) -> Result<bool> {
         let now = stamp_of(&self.path);
-        if self.loaded && now == self.stamp {
+        let (generation, defs) = self.sections.get();
+        if self.loaded && now == self.stamp && generation == self.generation {
             return Ok(false);
         }
+        self.generation = generation;
         let parsed = match now {
             Some(_) => {
                 let md = std::fs::read_to_string(&self.path).with_context(|| format!("{} 를 읽지 못했다", self.path.display()))?;
-                parse(&md)
+                parse(&md, &defs)
             }
-            None => Parsed { board: Board::default(), rewrite: false },
+            None => parse("", &defs),
         };
         let first = !self.loaded;
         self.loaded = true;
@@ -403,6 +678,18 @@ impl BoardFile {
             self.write()?;
         }
         Ok(changed && !(first && self.board.items.is_empty()))
+    }
+
+    /// 다시 읽고, 칸을 고치고, 쓴다
+    pub fn apply_section(&mut self, op: SectionOp) -> Result<Result<(BoardSection, Option<usize>), OpError>> {
+        self.refresh()?;
+        let mut board = self.board.clone();
+        let r = apply_section(&mut board, op);
+        if r.is_ok() {
+            self.board = board;
+            self.write()?;
+        }
+        Ok(r)
     }
 
     /// 다시 읽고, `op`를 하고, 쓴다
@@ -435,6 +722,23 @@ mod tests {
         BoardItem { id: id.into(), kind, text: text.into(), detail: None, done: false, seq: None }
     }
 
+    /// 기본 칸 넷만 있는 보드
+    fn plain(items: Vec<BoardItem>) -> Board {
+        Board { items, sections: BoardKind::ALL.into_iter().map(BoardSection::builtin).collect() }
+    }
+
+    fn custom(n: &str) -> BoardKind {
+        BoardKind::Custom(n.into())
+    }
+
+    fn def(n: &str, d: Option<&str>) -> SectionDef {
+        SectionDef { name: n.into(), desc: d.map(String::from) }
+    }
+
+    fn names(b: &Board) -> Vec<(String, SectionSource, Option<String>)> {
+        b.sections.iter().map(|s| (s.title.clone(), s.source, s.desc.clone())).collect()
+    }
+
     #[test]
     fn render_then_parse_is_the_same_board() {
         let mut d = item("b1", BoardKind::Decision, "권한 모드는 settings.json을 따른다");
@@ -445,13 +749,13 @@ mod tests {
         let t = item("b3", BoardKind::Todo, "MCP 서버 붙이기");
         let mut n = item("b4", BoardKind::Note, "로컬 MCP는 첫 턴에 붙는다");
         n.done = true;
-        let board = Board { items: vec![d, q, t, n] };
+        let board = plain(vec![d, q, t, n]);
         let md = render(&board);
         assert!(md.contains("## 결정\n\n- 권한 모드는 settings.json을 따른다 <!-- b1 seq:120 -->\n  ADR-0009\n  사용자 결정\n"), "{md}");
         assert!(md.contains("- [x] 보드를 프로젝트마다 둘지 <!-- b2 -->"), "{md}");
         assert!(md.contains("- [ ] MCP 서버 붙이기 <!-- b3 -->"), "{md}");
         assert!(md.contains("- [x] 로컬 MCP는 첫 턴에 붙는다 <!-- b4 -->"), "메모도 끝 표시는 남긴다: {md}");
-        let p = parse(&md);
+        let p = parse(&md, &[]);
         assert_eq!(p.board, board);
         assert!(!p.rewrite);
         // 빈 보드도 칸 제목 넷은 쓴다 (nvim에서 어디에 쓸지 보이게)
@@ -459,13 +763,13 @@ mod tests {
         for k in BoardKind::ALL {
             assert!(empty.contains(&format!("## {}\n", k.title())));
         }
-        assert_eq!(parse(&empty).board, Board::default());
+        assert_eq!(parse(&empty, &[]).board, plain(vec![]));
     }
 
     #[test]
     fn hand_edits_are_read_leniently() {
         let md = "# 맥락 보드\n\n## 할 일\n- [ ] 첫째 <!-- b2 -->\n- 둘째 (id 없음)\n* [x] 셋째 <!-- b2 -->\n1. 넷째\n아무 형식도 아닌 줄\n\n## decision\n- 영어 제목도 된다 <!-- b9 seq:5 -->\n\n## 기타\n- 모르는 칸의 항목\n  들여 쓴 자세히\n\t탭도 자세히\n- 글 <!-- 그냥 주석 -->\n";
-        let p = parse(md);
+        let p = parse(md, &[]);
         assert!(p.rewrite, "새 id를 붙였다");
         let b = &p.board;
         let get = |t: &str| b.items.iter().find(|i| i.text == t).unwrap_or_else(|| panic!("{t}: {b:?}"));
@@ -479,18 +783,19 @@ mod tests {
         assert_eq!(third.id, "b11", "겹친 id는 뒤의 것을 바꾼다");
         assert_eq!(get("넷째").kind, BoardKind::Todo);
         assert_eq!(get("아무 형식도 아닌 줄").kind, BoardKind::Note);
-        assert_eq!(get("기타").kind, BoardKind::Note, "모르는 칸 제목은 메모로");
+        assert!(b.items.iter().all(|i| i.text != "기타"), "모르는 칸 제목은 이제 그 세션의 칸이다 (ADR-0021)");
+        assert_eq!(names(b).last().unwrap(), &("기타".to_string(), SectionSource::Session, None));
         let unk = get("모르는 칸의 항목");
-        assert_eq!(unk.kind, BoardKind::Note);
+        assert_eq!(unk.kind, custom("기타"));
         assert_eq!(unk.detail.as_deref(), Some("들여 쓴 자세히\n탭도 자세히"));
-        assert_eq!(get("글 <!-- 그냥 주석 -->").kind, BoardKind::Note, "표시가 아닌 주석은 글로 둔다");
+        assert_eq!(get("글 <!-- 그냥 주석 -->").kind, custom("기타"), "표시가 아닌 주석은 글로 둔다");
         // 칸 순서대로 놓인다
-        let kinds: Vec<BoardKind> = b.items.iter().map(|i| i.kind).collect();
+        let kinds: Vec<BoardKind> = b.items.iter().map(|i| i.kind.clone()).collect();
         let mut sorted = kinds.clone();
-        sorted.sort_by_key(|k| kind_order(*k));
+        sorted.sort_by_key(|k| kind_order(k, &b.sections));
         assert_eq!(kinds, sorted);
         // 다시 쓰고 읽으면 id가 그대로다
-        let again = parse(&render(b));
+        let again = parse(&render(b), &[]);
         assert_eq!(&again.board, b);
         assert!(!again.rewrite);
     }
@@ -515,7 +820,10 @@ mod tests {
         assert_eq!(u.seq, Some(7), "seq를 주지 않으면 원래 메시지는 그대로");
         assert_eq!(apply(&mut b, &mut next, Op::Remove { id: "b9".into() }), Err(OpError::NotFound("b9".into())));
         assert!(matches!(apply(&mut b, &mut next, Op::Add { kind: BoardKind::Note, text: " \n ".into(), detail: None, seq: None }), Err(OpError::Invalid(_))));
-        assert!(matches!(apply(&mut b, &mut next, Op::Add { kind: BoardKind::Unknown, text: "x".into(), detail: None, seq: None }), Err(OpError::Invalid(_))));
+        assert!(
+            matches!(apply(&mut b, &mut next, Op::Add { kind: custom("없는 칸"), text: "x".into(), detail: None, seq: None }), Err(OpError::Invalid(m)) if m.contains("decision·question·todo·note")),
+            "없는 칸이면 칸 목록과 함께 오류"
+        );
         let r = apply(&mut b, &mut next, Op::Remove { id: "b3".into() }).unwrap();
         assert_eq!(r.id, "b3");
         // 지운 id는 다시 쓰지 않는다 (이 코어가 도는 동안)
@@ -528,7 +836,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("porchr-board-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(FILE_NAME);
-        let mut f = BoardFile::new(path.clone());
+        let mut f = BoardFile::new(path.clone(), Sections::default());
         assert!(!f.loaded());
         assert!(!f.refresh().unwrap(), "파일이 없으면 빈 보드, 바뀐 것 아님");
         assert!(f.loaded());
@@ -550,6 +858,90 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert!(f.refresh().unwrap());
         assert!(f.board().items.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn user_sections_session_and_config() {
+        // 세션 칸(설명 있음), 설정 칸(표시), 설정에서 빠진 칸(항목 있음 / 없음)
+        let md = "# 맥락 보드\n\n## 결정\n\n## 위험\n\n<!-- 설명: 깨질 수 있는 것 -->\n\n- 소켓 경로 길이 <!-- b1 -->\n\n## 요구사항 <!-- 설정 -->\n\n- [x] 한글 입력 <!-- b2 -->\n\n## 옛 설정 칸 <!-- 설정 -->\n\n- 남는 항목 <!-- b3 -->\n\n## 빈 옛 설정 칸 <!-- 설정 -->\n";
+        let defs = vec![def("요구사항", Some("사용자가 요구한 것")), def("일정", None)];
+        let b = parse(md, &defs).board;
+        assert_eq!(
+            names(&b)[4..],
+            [
+                ("요구사항".to_string(), SectionSource::Config, Some("사용자가 요구한 것".to_string())),
+                ("일정".to_string(), SectionSource::Config, None),
+                ("위험".to_string(), SectionSource::Session, Some("깨질 수 있는 것".to_string())),
+                ("옛 설정 칸".to_string(), SectionSource::Session, None),
+            ],
+            "기본 넷 → 설정 칸 → 세션 칸. 설정에서 빠진 칸은 항목이 있으면 세션 칸, 비어 있으면 사라진다"
+        );
+        assert_eq!(b.get("b2").map(|i| (i.kind.clone(), i.done)), Some((custom("요구사항"), true)));
+        assert_eq!(b.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["b2", "b1", "b3"], "칸 순서대로");
+        let md2 = render(&b);
+        assert!(md2.contains("## 요구사항 <!-- 설정 -->\n\n- [x] 한글 입력 <!-- b2 -->\n"), "{md2}");
+        assert!(md2.contains("## 일정 <!-- 설정 -->\n"), "빈 설정 칸도 쓴다\n{md2}");
+        assert!(md2.contains("## 위험\n\n<!-- 설명: 깨질 수 있는 것 -->\n\n- 소켓 경로 길이 <!-- b1 -->"), "{md2}");
+        assert!(md2.contains("## 옛 설정 칸\n"), "세션 칸이 된 것은 설정 표시 없이\n{md2}");
+        assert!(!md2.contains("빈 옛 설정 칸"), "{md2}");
+        assert!(!md2.contains("사용자가 요구한 것"), "설정 칸의 설명은 설정 파일에 있다");
+        assert_eq!(parse(&md2, &defs).board, b, "다시 읽어도 같다");
+        // 사람·모델이 읽는 목록: 사용자 칸 목록부터
+        let t = text(&b, false);
+        assert!(t.starts_with("사용자 칸: 요구사항 (사용자가 요구한 것) · 일정 · 위험 (깨질 수 있는 것) · 옛 설정 칸\n"), "{t}");
+        assert!(t.contains("요구사항 (사용자 칸)\n- b2 [x] 한글 입력\n"), "{t}");
+        assert!(text(&parse("", &defs).board, false).contains("(보드가 비어 있다)"));
+    }
+
+    #[test]
+    fn section_ops_and_custom_kinds() {
+        let mut b = parse("", &[def("요구사항", None)]).board;
+        let mut next = 0;
+        // 사용자 칸에 더한다 (이름의 대소문자·빈칸을 맞춘다)
+        let (sec, _) = apply_section(&mut b, SectionOp::Add { name: " Risk ".into(), desc: Some("깨질 것".into()) }).unwrap();
+        assert_eq!((sec.title.as_str(), sec.source), ("Risk", SectionSource::Session));
+        let a = apply(&mut b, &mut next, Op::Add { kind: custom("risk"), text: "위험 하나".into(), detail: None, seq: None }).unwrap();
+        assert_eq!(a.kind, custom("Risk"));
+        apply(&mut b, &mut next, Op::Add { kind: custom("요구사항"), text: "요구 하나".into(), detail: None, seq: None }).unwrap();
+        apply(&mut b, &mut next, Op::Add { kind: BoardKind::Note, text: "메모 하나".into(), detail: None, seq: None }).unwrap();
+        assert_eq!(b.items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["메모 하나", "요구 하나", "위험 하나"], "칸 순서");
+        // 이름이 겹치거나 기본 칸이면 안 된다
+        for bad in ["risk", "결정", "Decision", "요구사항", "", "# 제목", &"가".repeat(41)] {
+            assert!(apply_section(&mut b, SectionOp::Add { name: bad.into(), desc: None }).is_err(), "{bad}");
+        }
+        // 이름 바꾸기: 항목이 따라간다. 설명 지우기
+        apply_section(&mut b, SectionOp::Update { name: "risk".into(), new_name: Some("위험".into()), desc: Some(String::new()) }).unwrap();
+        assert_eq!(b.get("b1").unwrap().kind, custom("위험"));
+        assert_eq!(b.section(&custom("위험")).unwrap().desc, None);
+        // 기본·설정 칸은 바꾸거나 지우지 않는다. 없는 칸
+        assert!(matches!(apply_section(&mut b, SectionOp::Remove { name: "결정".into() }), Err(OpError::Invalid(_))));
+        assert!(matches!(apply_section(&mut b, SectionOp::Remove { name: "요구사항".into() }), Err(OpError::Invalid(m)) if m.contains("설정 파일")));
+        assert_eq!(apply_section(&mut b, SectionOp::Remove { name: "없음".into() }), Err(OpError::SectionNotFound("없음".into())));
+        // 지우면 항목은 메모로 (메모 끝에)
+        let (_, moved) = apply_section(&mut b, SectionOp::Remove { name: "위험".into() }).unwrap();
+        assert_eq!(moved, Some(1));
+        assert_eq!(b.get("b1").unwrap().kind, BoardKind::Note);
+        assert_eq!(b.items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["메모 하나", "위험 하나", "요구 하나"]);
+        assert!(b.section(&custom("위험")).is_none());
+    }
+
+    #[test]
+    fn config_change_reaches_loaded_boards() {
+        let dir = std::env::temp_dir().join(format!("porchr-board-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sections = Sections::default();
+        let mut f = BoardFile::new(dir.join(FILE_NAME), sections.clone());
+        f.refresh().unwrap();
+        assert_eq!(f.board().sections.len(), 4);
+        assert!(sections.set(vec![def("요구사항", Some("요구"))]));
+        assert!(!sections.set(vec![def("요구사항", Some("요구"))]), "같으면 세대를 올리지 않는다");
+        assert!(f.refresh().unwrap(), "파일이 그대로여도 설정 칸이 바뀌면 다시 맞춘다");
+        assert_eq!(f.board().section(&custom("요구사항")).map(|s| s.source), Some(SectionSource::Config));
+        assert!(!f.refresh().unwrap());
+        let (defs, warns) = clean_defs(vec![def(" 위험 ", None), def("위험", None), def("메모", None), def("", None)]);
+        assert_eq!(defs, vec![def("위험", None)]);
+        assert_eq!(warns.len(), 3);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

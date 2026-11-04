@@ -1,7 +1,7 @@
 //! 코어 전체 상태: 에이전트 어댑터, 세션 목록, 이벤트 버스.
 
 use crate::adapter::{AgentAdapter, Answer, ElicitationAnswer, McpServerSpec, SpawnSpec};
-use crate::board::{Op, OpError};
+use crate::board::{Op, OpError, SectionOp};
 use crate::commands::CommandCache;
 use crate::config;
 use crate::index::Index;
@@ -9,7 +9,10 @@ use crate::session::{Channels, Session, SessionChange, Want};
 use crate::store::{self, SessionMeta, SESSION_FORMAT};
 use crate::log::now_ms;
 use porchr_client::paths::Paths;
-use porchr_proto::rpc::{code, BoardAddParams, BoardChanged, BoardRemoveParams, BoardUpdateParams, ElicitationRespondParams, PermissionRespondParams, RpcError};
+use porchr_proto::rpc::{
+    code, BoardAddParams, BoardChanged, BoardRemoveParams, BoardSectionAddParams, BoardSectionRemoveParams, BoardSectionUpdateParams,
+    BoardUpdateParams, ElicitationRespondParams, PermissionRespondParams, RpcError,
+};
 use porchr_proto::{
     Board, BoardItem, Decision, ElicitationAction, ElicitationProperty, ElicitationResolved, ElicitationSchema, ElicitationValue, Event,
     PermissionOption, PermissionOptionKind, PermissionResolved, SessionInfo, SessionState,
@@ -32,10 +35,38 @@ pub struct Hub {
     sessions: Mutex<BTreeMap<String, Arc<Session>>>,
     /// porchr 바이너리. 있으면 에이전트에 porchr MCP 서버(`porchr mcp`, 맥락 보드 도구)를 붙인다 (ADR-0020)
     mcp_bin: OnceLock<PathBuf>,
+    /// 설정 파일의 맥락 보드 칸 (ADR-0021). 보드 감시가 설정 파일이 바뀌면 고친다
+    board_sections: crate::board::Sections,
+}
+
+/// 설정 파일의 맥락 보드 칸 (읽지 못하면 없음). 알릴 것은 코어 기록에
+fn load_board_sections(config: &std::path::Path) -> Vec<crate::board::SectionDef> {
+    match config::load(config) {
+        Ok(c) => {
+            let (defs, warns) = crate::board::clean_defs(c.board.sections);
+            for w in warns {
+                plog!("설정: {w}");
+            }
+            defs
+        }
+        Err(e) => {
+            plog!("설정 파일을 읽지 못해 맥락 보드 설정 칸 없이 간다: {e:#}");
+            vec![]
+        }
+    }
 }
 
 pub fn rpc_err(code: i64, message: impl Into<String>) -> RpcError {
     RpcError { code, message: message.into() }
+}
+
+/// 보드 고치기 오류 → RPC 오류
+fn op_err(e: OpError) -> RpcError {
+    match e {
+        OpError::NotFound(id) => rpc_err(code::BOARD_ITEM_NOT_FOUND, format!("보드에 그 항목이 없다: {id}")),
+        OpError::SectionNotFound(n) => rpc_err(code::BOARD_SECTION_NOT_FOUND, format!("보드에 그 칸이 없다: {n}")),
+        OpError::Invalid(m) => rpc_err(code::INVALID_PARAMS, m),
+    }
 }
 
 impl Hub {
@@ -44,7 +75,8 @@ impl Hub {
         let (events_tx, _) = broadcast::channel(1024);
         let (changes_tx, _) = broadcast::channel(64);
         let commands = Arc::new(CommandCache::open(paths.state.join("commands.json")));
-        let ch = Channels { events: events_tx.clone(), changes: changes_tx.clone(), commands: commands.clone() };
+        let board_sections = crate::board::Sections::new(load_board_sections(&paths.config));
+        let ch = Channels { events: events_tx.clone(), changes: changes_tx.clone(), commands: commands.clone(), board_sections: board_sections.clone() };
         let mut sessions = BTreeMap::new();
         let mut skipped_old = 0;
         if let Ok(rd) = std::fs::read_dir(paths.sessions_dir()) {
@@ -89,6 +121,7 @@ impl Hub {
             commands,
             sessions: Mutex::new(sessions),
             mcp_bin: OnceLock::new(),
+            board_sections,
         }))
     }
 
@@ -160,7 +193,12 @@ impl Hub {
             turn_start_seq: 0,
             title: None,
         };
-        let ch = Channels { events: self.events_tx.clone(), changes: self.changes_tx.clone(), commands: self.commands.clone() };
+        let ch = Channels {
+            events: self.events_tx.clone(),
+            changes: self.changes_tx.clone(),
+            commands: self.commands.clone(),
+            board_sections: self.board_sections.clone(),
+        };
         let s = store::write_meta(&dir, &meta)
             .and_then(|_| Session::open(meta, dir, &ch, self.index.clone()))
             .map_err(|e| rpc_err(code::INTERNAL, format!("세션을 만들지 못했다: {e:#}")))?;
@@ -390,10 +428,13 @@ impl Hub {
         self.board_op(s, Op::Add { kind: p.kind, text: p.text, detail: p.detail, seq }, p.by)
     }
 
-    /// 고친다. 도구 호출에서 칸이나 글을 바꾸면 원래 메시지를 그 도구 호출로 옮긴다 (정할 것 → 결정: 정한 자리)
+    /// 고친다. 도구 호출에서 글을 바꾸거나 정할 것을 정하면(정할 것 → 다른 칸) 원래 메시지를 그 도구 호출로 옮긴다 (정한 자리).
+    /// 칸만 옮기는 것(메모 → 사용자 칸 등, ADR-0021)은 그 말을 한 자리가 그대로라 옮기지 않는다
     pub async fn board_update(&self, s: &Arc<Session>, p: BoardUpdateParams) -> Result<BoardItem, RpcError> {
+        let was_question = s.board_get().ok().and_then(|b| b.get(&p.id).map(|i| i.kind == porchr_proto::BoardKind::Question)).unwrap_or(false);
+        let resolves = was_question && p.kind.as_ref().is_some_and(|k| *k != porchr_proto::BoardKind::Question);
         let seq = match p.tool_call_id.as_deref() {
-            Some(id) if p.kind.is_some() || p.text.is_some() => Some(tool_seq_or_last(s, id).await),
+            Some(id) if p.text.is_some() || resolves => Some(tool_seq_or_last(s, id).await),
             _ => None,
         };
         self.board_op(s, Op::Update { id: p.id, kind: p.kind, text: p.text, detail: p.detail, done: p.done, seq }, p.by)
@@ -406,27 +447,63 @@ impl Hub {
     fn board_op(&self, s: &Arc<Session>, op: Op, by: Option<String>) -> Result<BoardItem, RpcError> {
         let (item, board) = match s.board_apply(op) {
             Ok(Ok(x)) => x,
-            Ok(Err(OpError::NotFound(id))) => return Err(rpc_err(code::BOARD_ITEM_NOT_FOUND, format!("보드에 그 항목이 없다: {id}"))),
-            Ok(Err(OpError::Invalid(m))) => return Err(rpc_err(code::INVALID_PARAMS, m)),
+            Ok(Err(e)) => return Err(op_err(e)),
             Err(e) => return Err(rpc_err(code::INTERNAL, format!("보드를 쓰지 못했다: {e:#}"))),
         };
         let _ = self.changes_tx.send(SessionChange::Board(BoardChanged { session_id: s.id.clone(), board, by: by.unwrap_or_else(|| "client".into()) }));
         Ok(item)
     }
 
-    /// 1초마다 한 번이라도 읽은 보드 파일을 보고, 누가 고쳤으면(nvim 등) 다시 읽어 모든 연결에 알린다
+    /// 이 세션의 칸을 더하거나 고치거나 지운다 (ADR-0021). 돌려주는 값: (칸, 지울 때 메모로 옮긴 수)
+    pub fn board_section(&self, s: &Arc<Session>, op: SectionOp, by: Option<String>) -> Result<(porchr_proto::BoardSection, Option<usize>), RpcError> {
+        let (sec, moved, board) = match s.board_apply_section(op) {
+            Ok(Ok(x)) => x,
+            Ok(Err(e)) => return Err(op_err(e)),
+            Err(e) => return Err(rpc_err(code::INTERNAL, format!("보드를 쓰지 못했다: {e:#}"))),
+        };
+        let _ = self.changes_tx.send(SessionChange::Board(BoardChanged { session_id: s.id.clone(), board, by: by.unwrap_or_else(|| "client".into()) }));
+        Ok((sec, moved))
+    }
+
+    pub fn board_section_add(&self, s: &Arc<Session>, p: BoardSectionAddParams) -> Result<(porchr_proto::BoardSection, Option<usize>), RpcError> {
+        self.board_section(s, SectionOp::Add { name: p.name, desc: p.desc }, p.by)
+    }
+
+    pub fn board_section_update(&self, s: &Arc<Session>, p: BoardSectionUpdateParams) -> Result<(porchr_proto::BoardSection, Option<usize>), RpcError> {
+        self.board_section(s, SectionOp::Update { name: p.name, new_name: p.new_name, desc: p.desc }, p.by)
+    }
+
+    pub fn board_section_remove(&self, s: &Arc<Session>, p: BoardSectionRemoveParams) -> Result<(porchr_proto::BoardSection, Option<usize>), RpcError> {
+        self.board_section(s, SectionOp::Remove { name: p.name }, p.by)
+    }
+
+    /// 1초마다 한 번이라도 읽은 보드 파일을 보고, 누가 고쳤으면(nvim 등) 다시 읽어 모든 연결에 알린다.
+    /// 설정 파일도 본다: `[board] sections`가 바뀌면 열린 보드마다 칸을 다시 맞춰 알린다 (`by = "config"`, ADR-0021)
     pub fn spawn_board_watch(self: &Arc<Self>) {
         let hub = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(1));
+            let stamp = |p: &std::path::Path| std::fs::metadata(p).ok().map(|m| (m.modified().ok(), m.len()));
+            let mut config_stamp = None;
+            let mut first = true;
             loop {
                 tick.tick().await;
                 let Some(hub) = hub.upgrade() else { return };
+                let now = stamp(&hub.paths.config);
+                let mut by = "file";
+                if first || now != config_stamp {
+                    config_stamp = now;
+                    let was_first = std::mem::take(&mut first);
+                    if hub.board_sections.set(load_board_sections(&hub.paths.config)) && !was_first {
+                        plog!("설정 파일의 맥락 보드 칸이 바뀌었다");
+                        by = "config";
+                    }
+                }
                 let all: Vec<Arc<Session>> = hub.sessions.lock().unwrap().values().cloned().collect();
                 for s in all {
                     if let Some(board) = s.refresh_board_if_loaded() {
-                        plog!("세션 {}: 보드 파일이 바뀌어 다시 읽었다 (항목 {}개)", s.id, board.items.len());
-                        let _ = hub.changes_tx.send(SessionChange::Board(BoardChanged { session_id: s.id.clone(), board, by: "file".into() }));
+                        plog!("세션 {}: 보드를 다시 읽었다 (항목 {}개, {by})", s.id, board.items.len());
+                        let _ = hub.changes_tx.send(SessionChange::Board(BoardChanged { session_id: s.id.clone(), board, by: by.into() }));
                     }
                 }
             }

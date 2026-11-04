@@ -74,6 +74,18 @@
     },
     "BoardChanged": {
       "$ref": "#/$defs/BoardChanged"
+    },
+    "BoardSectionAddParams": {
+      "$ref": "#/$defs/BoardSectionAddParams"
+    },
+    "BoardSectionUpdateParams": {
+      "$ref": "#/$defs/BoardSectionUpdateParams"
+    },
+    "BoardSectionRemoveParams": {
+      "$ref": "#/$defs/BoardSectionRemoveParams"
+    },
+    "BoardSectionResult": {
+      "$ref": "#/$defs/BoardSectionResult"
     }
   },
   "$defs": {
@@ -2137,12 +2149,19 @@
           "items": {
             "$ref": "#/$defs/BoardItem"
           }
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BoardSection"
+          },
+          "description": "칸 (기본 넷 → 설정 칸 → 세션 칸, ADR-0021). 비어 있으면(옛 코어) 기본 넷"
         }
       },
       "required": [
         "items"
       ],
-      "description": "보드 전체. 항목은 칸 순서([`BoardKind::ALL`]), 칸 안에서는 파일 순서다"
+      "description": "보드 전체. 항목은 칸 순서(`sections`), 칸 안에서는 파일 순서다"
     },
     "BoardItem": {
       "type": "object",
@@ -2186,34 +2205,75 @@
       ]
     },
     "BoardKind": {
+      "description": "칸: decision·question·todo·note(기본 넷), 그 밖의 글은 사용자 칸 이름 (ADR-0021). unknown은 옛 받는 쪽이 모르는 값을 부르던 이름이라 보내지 않는다",
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "decision",
+            "question",
+            "todo",
+            "note",
+            "unknown"
+          ]
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "BoardSection": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/BoardKind"
+        },
+        "title": {
+          "type": "string",
+          "description": "칸 제목 (기본 넷은 \"결정\" 등, 사용자 칸은 이름)"
+        },
+        "desc": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "언제 쓰는 칸인가 (사용자 칸. Claude 안내 글에 들어간다)"
+        },
+        "source": {
+          "$ref": "#/$defs/SectionSource"
+        }
+      },
+      "required": [
+        "kind",
+        "title",
+        "source"
+      ],
+      "description": "보드의 칸 하나"
+    },
+    "SectionSource": {
       "oneOf": [
         {
           "type": "string",
-          "const": "decision",
-          "description": "결정 (정한 것)"
+          "const": "builtin",
+          "description": "기본 넷"
         },
         {
           "type": "string",
-          "const": "question",
-          "description": "정할 것 (사용자에게 물을 것). 정해지면 결정으로 옮긴다"
+          "const": "config",
+          "description": "설정 파일 `[board] sections` (모든 세션)"
         },
         {
           "type": "string",
-          "const": "todo",
-          "description": "할 일"
-        },
-        {
-          "type": "string",
-          "const": "note",
-          "description": "메모 (알게 된 것). 형식을 벗어난 줄도 여기로 온다"
+          "const": "session",
+          "description": "이 세션의 board.md 제목 (이 세션만)"
         },
         {
           "type": "string",
           "const": "unknown",
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (ADR-0012)"
         }
       ],
-      "description": "보드 항목의 칸"
+      "description": "칸이 어디서 왔나"
     },
     "BoardAddParams": {
       "type": "object",
@@ -2381,6 +2441,119 @@
         "by"
       ],
       "description": "`board.changed` 알림"
+    },
+    "BoardSectionAddParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "description": "칸 이름 (기본 넷의 이름·제목, 있는 칸과 겹치면 안 된다)"
+        },
+        "desc": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "name"
+      ],
+      "description": "`board.section_add`"
+    },
+    "BoardSectionUpdateParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "newName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "새 이름 (그 칸의 항목도 따라간다)"
+        },
+        "desc": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "빈 글이면 설명을 지운다"
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "name"
+      ],
+      "description": "`board.section_update`. 준 필드만 바꾼다 (이 세션의 칸만)"
+    },
+    "BoardSectionRemoveParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "name"
+      ],
+      "description": "`board.section_remove` (이 세션의 칸만. 항목은 메모로 옮긴다)"
+    },
+    "BoardSectionResult": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "section": {
+          "$ref": "#/$defs/BoardSection",
+          "description": "더하거나 고치거나 지운 칸"
+        },
+        "moved": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0,
+          "description": "지울 때 메모로 옮긴 항목 수"
+        }
+      },
+      "required": [
+        "sessionId",
+        "section"
+      ],
+      "description": "`board.section_*`의 결과"
     }
   }
 }

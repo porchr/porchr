@@ -7,6 +7,11 @@
 //! # 턴이 끝나면 다음 질문을 짐작해 입력창에 흐리게 보인다 (claude --prompt-suggestions). 같은 모델로 만들어 사용량이
 //! # 조금 더 든다. 기본 true (사용자 결정 2026-11-04, ui-overhaul.md 17장)
 //! # prompt_suggestions = false
+//!
+//! [board]
+//! # 모든 세션의 맥락 보드에 더하는 칸 (기본 넷 뒤에, ADR-0021). desc는 Claude에게 언제 쓰는 칸인지 알려 준다.
+//! # 고치면 코어를 다시 띄우지 않아도 1초쯤 뒤 열린 보드에 보인다
+//! # sections = [{ name = "요구사항", desc = "사용자가 요구한 기능·조건" }, { name = "위험" }]
 //! ```
 
 use anyhow::{Context, Result};
@@ -18,6 +23,8 @@ use std::path::Path;
 pub struct Config {
     #[serde(default)]
     pub claude: ClaudeConfig,
+    #[serde(default)]
+    pub board: BoardConfig,
     /// porchr-ui의 설정 (플러그인 등). 코어는 읽지 않는다
     #[serde(default)]
     #[allow(dead_code)]
@@ -29,6 +36,13 @@ pub struct Config {
 pub struct ClaudeConfig {
     pub default_permission_mode: Option<String>,
     pub prompt_suggestions: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoardConfig {
+    #[serde(default)]
+    pub sections: Vec<crate::board::SectionDef>,
 }
 
 impl ClaudeConfig {
@@ -64,5 +78,8 @@ mod tests {
         let c: Config = toml::from_str("[claude]\ndefault_permission_mode = \"auto\"\n").unwrap();
         assert_eq!(c.claude.default_permission_mode.as_deref(), Some("auto"));
         assert!(toml::from_str::<Config>("[claude]\ndefault_permision_mode = \"auto\"\n").is_err());
+        let c: Config = toml::from_str("[board]\nsections = [{ name = \"요구사항\", desc = \"요구한 것\" }, { name = \"위험\" }]\n").unwrap();
+        assert_eq!(c.board.sections.len(), 2);
+        assert_eq!(c.board.sections[0].desc.as_deref(), Some("요구한 것"));
     }
 }

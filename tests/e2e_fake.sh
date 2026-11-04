@@ -377,4 +377,59 @@ pass "MCP 상태: 띄운 뒤 mcp_status로 고친다"
 "$BIN" board "$SIDB" > /dev/null 2>&1 && fail "지운 세션의 보드는 없다"
 pass "맥락 보드: 세션을 지우면 board.md도 휴지통으로"
 
+# 맥락 보드 사용자 칸 (ADR-0021): 설정 칸(코어를 다시 띄우지 않아도), 에이전트가 사용자 칸에 적기, 없는 칸은 도구 오류,
+# 세션 칸 RPC(더하기·이름 바꾸기·지우기 → 메모로), 설정에서 빼면 항목이 있는 칸은 세션 칸으로 남는다
+rpc() {
+  python3 -I - "$PORCHR_SOCKET" "$1" "$2" <<'PY'
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(10)
+s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": sys.argv[2], "params": json.loads(sys.argv[3])}) + "\n").encode())
+buf = b""
+while True:
+    buf += s.recv(65536)
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        m = json.loads(line)
+        if m.get("id") == 1:
+            print(json.dumps(m.get("result", m.get("error")), ensure_ascii=False))
+            sys.exit(0 if "result" in m else 1)
+PY
+}
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_MCP_CALLS='[{"name":"board_add","arguments":{"kind":"요구사항","text":"한글 입력이 돼야 한다"}},{"name":"board_add","arguments":{"kind":"없는칸","text":"x"}},{"name":"board_add","arguments":{"kind":"note","text":"옮길 메모"}},{"name":"board_update","arguments":{"id":"b2","kind":"요구사항"}}]'
+SIDU="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" board "$SIDU" | grep -q "사용자 칸" && fail "설정 칸이 없으면 사용자 칸도 없다"
+printf '[board]\nsections = [{ name = "요구사항", desc = "사용자가 요구한 기능" }]\n' > "$PORCHR_CONFIG"
+for _ in $(seq 1 40); do "$BIN" board "$SIDU" | grep -q "사용자 칸: 요구사항 (사용자가 요구한 기능)" && break; sleep 0.1; done
+"$BIN" board "$SIDU" | grep -q "사용자 칸: 요구사항 (사용자가 요구한 기능)" || fail "설정 칸은 코어를 다시 띄우지 않아도 보인다: $("$BIN" board "$SIDU")"
+"$BIN" prompt "$SIDU" "사용자 칸 시험" --wait > "$TMP/board-u.txt"
+unset PORCHR_FAKE_MCP_CALLS
+grep -q "\[도구\] 보드 + 요구사항: 한글 입력이 돼야 한다" "$TMP/board-u.txt" || fail "에이전트가 사용자 칸에 적는다: $(cat "$TMP/board-u.txt")"
+grep -q "그런 칸이 없다: 없는칸" "$TMP/board-u.txt" || fail "없는 칸은 도구 오류 (칸 목록과 함께): $(cat "$TMP/board-u.txt")"
+BOARD_U="$("$BIN" board "$SIDU" --path)"
+grep -q "^## 요구사항 <!-- 설정 -->$" "$BOARD_U" || fail "설정 칸은 설정 표시와 함께 쓴다: $(cat "$BOARD_U")"
+grep -q "^- 한글 입력이 돼야 한다 <!-- b1 seq:[0-9]* -->$" "$BOARD_U" || fail "사용자 칸 항목: $(cat "$BOARD_U")"
+# 칸만 옮기면(메모 → 사용자 칸) 원래 메시지는 그 말을 적은 자리 그대로다
+ADD_SEQ="$("$BIN" events "$SIDU" | python3 -I -c 'import json,sys; print([e["seq"] for e in map(json.loads, sys.stdin) if e["kind"]=="tool_call" and e["payload"].get("title")=="보드 + 메모: 옮길 메모"][0])')"
+grep -q "^- 옮길 메모 <!-- b2 seq:$ADD_SEQ -->$" "$BOARD_U" || fail "칸만 옮기면 원래 메시지는 그대로 (seq $ADD_SEQ): $(cat "$BOARD_U")"
+pass "맥락 보드 사용자 칸: 설정 칸은 바로 보이고, 에이전트가 사용자 칸에 적고, 없는 칸은 도구 오류"
+rpc board.section_add "{\"sessionId\":\"$SIDU\",\"name\":\"위험\",\"desc\":\"깨질 수 있는 것\",\"by\":\"e2e\"}" > /dev/null || fail "세션 칸 더하기"
+grep -q "^## 위험$" "$BOARD_U" && grep -q "^<!-- 설명: 깨질 수 있는 것 -->$" "$BOARD_U" || fail "세션 칸은 board.md 제목과 설명 줄: $(cat "$BOARD_U")"
+rpc board.section_add "{\"sessionId\":\"$SIDU\",\"name\":\"결정\"}" > /dev/null && fail "기본 칸 이름은 받지 않는다"
+R="$(rpc board.section_update "{\"sessionId\":\"$SIDU\",\"name\":\"요구사항\",\"newName\":\"x\"}" || true)"
+grep -q "설정 파일" <<<"$R" || fail "설정 칸은 RPC로 고치지 않는다: $R"
+rpc board.add "{\"sessionId\":\"$SIDU\",\"kind\":\"위험\",\"text\":\"소켓 경로 길이\"}" > /dev/null || fail "세션 칸에 더하기"
+rpc board.section_update "{\"sessionId\":\"$SIDU\",\"name\":\"위험\",\"newName\":\"리스크\"}" > /dev/null || fail "세션 칸 이름 바꾸기"
+grep -q "^## 리스크$" "$BOARD_U" || fail "이름을 바꾸면 제목도: $(cat "$BOARD_U")"
+R="$(rpc board.section_remove "{\"sessionId\":\"$SIDU\",\"name\":\"리스크\"}")" || fail "세션 칸 지우기"
+grep -q '"moved": 1' <<<"$R" || fail "지우면 항목은 메모로 옮긴다: $R"
+"$BIN" board "$SIDU" | grep -A3 "^메모 (note)" | grep -q "소켓 경로 길이" || fail "옮긴 항목은 메모에: $("$BIN" board "$SIDU")"
+pass "맥락 보드 세션 칸: 더하기(제목·설명 줄), 기본 이름·설정 칸은 거절, 이름 바꾸기, 지우면 항목은 메모로"
+# 설정에서 칸을 빼면: 항목이 있으면 그 세션의 칸으로 남는다
+: > "$PORCHR_CONFIG"
+for _ in $(seq 1 40); do "$BIN" board "$SIDU" --json | grep -q '"source": *"session"' && break; sleep 0.1; done
+"$BIN" board "$SIDU" --json | python3 -I -c 'import json,sys; s=[x for x in json.load(sys.stdin)["board"]["sections"] if x["title"]=="요구사항"]; sys.exit(0 if s and s[0]["source"]=="session" else 1)' || fail "설정에서 뺀 칸은 항목이 있으면 세션 칸: $("$BIN" board "$SIDU" --json)"
+pass "맥락 보드: 설정에서 칸을 빼도 항목이 있는 세션에서는 세션 칸으로 남는다"
+rm -f "$PORCHR_CONFIG"
+
 echo "PASS"

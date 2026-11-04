@@ -3,9 +3,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// 보드 항목의 칸
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+/// 보드 항목의 칸. 기본 넷(결정·정할 것·할 일·메모)과 사용자 칸(ADR-0021: 설정 파일 `[board] sections`, 세션의 board.md 제목).
+/// 통신에서는 글 하나다: 기본 넷은 영어 이름(`decision` …), 사용자 칸은 그 이름(`요구사항`). 받는 쪽은 모르는 이름도 사용자 칸으로 받는다
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BoardKind {
     /// 결정 (정한 것)
     Decision,
@@ -15,46 +15,126 @@ pub enum BoardKind {
     Todo,
     /// 메모 (알게 된 것). 형식을 벗어난 줄도 여기로 온다
     Note,
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
-    #[serde(other)]
-    Unknown,
+    /// 사용자 칸 (이름 그대로)
+    Custom(String),
 }
 
 impl BoardKind {
-    /// 보드에 보이는 순서
+    /// 기본 칸, 보드에 보이는 순서
     pub const ALL: [BoardKind; 4] = [BoardKind::Decision, BoardKind::Question, BoardKind::Todo, BoardKind::Note];
 
-    /// 줄 위의 이름 (snake_case)
-    pub fn name(self) -> &'static str {
+    /// 통신·도구에서 쓰는 이름: 기본 넷은 snake_case 영어, 사용자 칸은 그 이름
+    pub fn name(&self) -> &str {
         match self {
             Self::Decision => "decision",
             Self::Question => "question",
             Self::Todo => "todo",
             Self::Note => "note",
-            Self::Unknown => "unknown",
+            Self::Custom(n) => n,
         }
     }
 
-    /// `board.md`의 칸 제목
-    pub fn title(self) -> &'static str {
+    /// `board.md`의 칸 제목 (사용자 칸은 이름)
+    pub fn title(&self) -> &str {
         match self {
             Self::Decision => "결정",
             Self::Question => "정할 것",
             Self::Todo => "할 일",
             Self::Note => "메모",
-            Self::Unknown => "메모",
+            Self::Custom(n) => n,
         }
     }
 
-    /// 줄 위의 이름 또는 칸 제목으로 찾는다 (대소문자 무시)
+    /// 기본 칸을 영어 이름이나 칸 제목으로 찾는다 (대소문자 무시). 사용자 칸이면 None
     pub fn parse(s: &str) -> Option<Self> {
         let t = s.trim();
         Self::ALL.into_iter().find(|k| k.name().eq_ignore_ascii_case(t) || k.title() == t)
     }
 
-    /// 끝 표시(`[ ]`·`[x]`)를 늘 쓰는 칸
-    pub fn has_checkbox(self) -> bool {
+    /// 기본 칸이면 그것, 아니면 사용자 칸 (앞뒤 빈칸은 뺀다)
+    pub fn from_name(s: &str) -> Self {
+        Self::parse(s).unwrap_or_else(|| Self::Custom(s.trim().to_string()))
+    }
+
+    pub fn is_custom(&self) -> bool {
+        matches!(self, Self::Custom(_))
+    }
+
+    /// 끝 표시(`[ ]`·`[x]`)를 늘 쓰는 칸. 사용자 칸은 끝난 항목만 `[x]`를 쓴다 (끝 표시는 늘 할 수 있다)
+    pub fn has_checkbox(&self) -> bool {
         matches!(self, Self::Question | Self::Todo)
+    }
+}
+
+impl Serialize for BoardKind {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for BoardKind {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        // 기본 넷은 영어 이름으로만 온다 (칸 제목 "결정"은 사용자 칸 이름과 겹치지 않게 막아 두었다)
+        Ok(match s.as_str() {
+            "decision" => Self::Decision,
+            "question" => Self::Question,
+            "todo" => Self::Todo,
+            "note" => Self::Note,
+            _ => Self::Custom(s),
+        })
+    }
+}
+
+impl JsonSchema for BoardKind {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "BoardKind".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        // 기본 넷(과 옛 받는 쪽만 쓰던 unknown)을 적어 두고, 그 밖의 글(사용자 칸 이름)도 받는다.
+        // 열거에서 값을 지우지 않았으니 더하기만 한 변경이다 (ADR-0012)
+        schemars::json_schema!({
+            "description": "칸: decision·question·todo·note(기본 넷), 그 밖의 글은 사용자 칸 이름 (ADR-0021). unknown은 옛 받는 쪽이 모르는 값을 부르던 이름이라 보내지 않는다",
+            "anyOf": [
+                {"type": "string", "enum": ["decision", "question", "todo", "note", "unknown"]},
+                {"type": "string"}
+            ]
+        })
+    }
+}
+
+/// 칸이 어디서 왔나
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SectionSource {
+    /// 기본 넷
+    Builtin,
+    /// 설정 파일 `[board] sections` (모든 세션)
+    Config,
+    /// 이 세션의 board.md 제목 (이 세션만)
+    Session,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (ADR-0012)
+    #[serde(other)]
+    Unknown,
+}
+
+/// 보드의 칸 하나
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardSection {
+    pub kind: BoardKind,
+    /// 칸 제목 (기본 넷은 "결정" 등, 사용자 칸은 이름)
+    pub title: String,
+    /// 언제 쓰는 칸인가 (사용자 칸. Claude 안내 글에 들어간다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desc: Option<String>,
+    pub source: SectionSource,
+}
+
+impl BoardSection {
+    pub fn builtin(kind: BoardKind) -> Self {
+        Self { title: kind.title().to_string(), kind, desc: None, source: SectionSource::Builtin }
     }
 }
 
@@ -77,11 +157,14 @@ pub struct BoardItem {
     pub seq: Option<u64>,
 }
 
-/// 보드 전체. 항목은 칸 순서([`BoardKind::ALL`]), 칸 안에서는 파일 순서다
+/// 보드 전체. 항목은 칸 순서(`sections`), 칸 안에서는 파일 순서다
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Board {
     pub items: Vec<BoardItem>,
+    /// 칸 (기본 넷 → 설정 칸 → 세션 칸, ADR-0021). 비어 있으면(옛 코어) 기본 넷
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<BoardSection>,
 }
 
 impl Board {
@@ -89,7 +172,21 @@ impl Board {
         self.items.iter().find(|i| i.id == id)
     }
 
-    pub fn of_kind(&self, kind: BoardKind) -> impl Iterator<Item = &BoardItem> {
-        self.items.iter().filter(move |i| i.kind == kind)
+    pub fn of_kind<'a>(&'a self, kind: &'a BoardKind) -> impl Iterator<Item = &'a BoardItem> + 'a {
+        self.items.iter().filter(move |i| &i.kind == kind)
+    }
+
+    /// 칸 목록 (옛 코어처럼 비어 있으면 기본 넷)
+    pub fn sections(&self) -> Vec<BoardSection> {
+        if self.sections.is_empty() {
+            BoardKind::ALL.into_iter().map(BoardSection::builtin).collect()
+        } else {
+            self.sections.clone()
+        }
+    }
+
+    /// 이 칸이 있나
+    pub fn section(&self, kind: &BoardKind) -> Option<BoardSection> {
+        self.sections().into_iter().find(|s| &s.kind == kind)
     }
 }

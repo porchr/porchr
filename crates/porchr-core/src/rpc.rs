@@ -7,7 +7,7 @@ use crate::hub::{rpc_err, Hub};
 use crate::session::{Session, SessionChange};
 use anyhow::Result;
 use porchr_proto::rpc::{
-    code, method, notify, BoardAddParams, BoardItemResult, BoardRemoveParams, BoardResult, BoardUpdateParams, CreateParams, CreateResult, DeleteResult, ElicitationRespondParams, ElicitationRespondResult, HelloResult, Notification, PermissionRespondParams,
+    code, method, notify, BoardAddParams, BoardItemResult, BoardRemoveParams, BoardResult, BoardSectionAddParams, BoardSectionRemoveParams, BoardSectionResult, BoardSectionUpdateParams, BoardUpdateParams, CreateParams, CreateResult, DeleteResult, ElicitationRespondParams, ElicitationRespondResult, HelloResult, Notification, PermissionRespondParams,
     PermissionRespondResult, PromptParams, PromptResult, Request, Response, RpcError, SessionRef, SessionRemoved, SubscribeParams,
     SubscribeResult, JSONRPC,
 };
@@ -226,6 +226,24 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value) -> Result<Value, RpcEr
             let s = hub.resolve(&p.session_id)?;
             let item = hub.board_remove(&s, p)?;
             to_value(BoardItemResult { session_id: s.id.clone(), item })
+        }
+        method::BOARD_SECTION_ADD => {
+            let p: BoardSectionAddParams = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            let (section, moved) = hub.board_section_add(&s, p)?;
+            to_value(BoardSectionResult { session_id: s.id.clone(), section, moved })
+        }
+        method::BOARD_SECTION_UPDATE => {
+            let p: BoardSectionUpdateParams = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            let (section, moved) = hub.board_section_update(&s, p)?;
+            to_value(BoardSectionResult { session_id: s.id.clone(), section, moved })
+        }
+        method::BOARD_SECTION_REMOVE => {
+            let p: BoardSectionRemoveParams = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            let (section, moved) = hub.board_section_remove(&s, p)?;
+            to_value(BoardSectionResult { session_id: s.id.clone(), section, moved })
         }
         method::SHUTDOWN => {
             // 응답이 먼저 나가도록 조금 뒤에 끈다

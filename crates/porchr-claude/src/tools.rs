@@ -83,11 +83,12 @@ pub fn describe(name: &str, input: &Value, cwd: &Path) -> ToolDesc {
 
 /// porchr 맥락 보드 도구의 제목 (ADR-0020): `보드 + 결정: 글`, `보드 b3 → 결정: 글`, `보드 b3 끝`, `보드 - b3`, `보드 읽기`
 fn board_title(tool: &str, input: &Value) -> String {
-    let kind = |v: &Value| s(v, "kind").and_then(porchr_proto::BoardKind::parse).map(|k| k.title());
+    // 기본 넷은 칸 제목(결정 …), 사용자 칸은 그 이름 (ADR-0021)
+    let kind = |v: &Value| s(v, "kind").filter(|k| !k.trim().is_empty()).map(|k| porchr_proto::BoardKind::from_name(k).title().to_string());
     let id = s(input, "id").unwrap_or("?");
     match tool {
         "board_read" => "보드 읽기".into(),
-        "board_add" => format!("보드 + {}: {}", kind(input).unwrap_or("?"), short(s(input, "text").unwrap_or(""))),
+        "board_add" => format!("보드 + {}: {}", kind(input).unwrap_or_else(|| "?".into()), short(s(input, "text").unwrap_or(""))),
         "board_update" => {
             let mut t = format!("보드 {id}");
             if let Some(k) = kind(input) {

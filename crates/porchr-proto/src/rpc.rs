@@ -3,7 +3,7 @@
 //! 이름은 메서드 `영역.동작`, 필드는 camelCase다.
 
 use crate::acp::{ElicitationAction, ElicitationValue};
-use crate::board::{Board, BoardItem, BoardKind};
+use crate::board::{Board, BoardItem, BoardKind, BoardSection};
 use crate::session::Decision;
 use std::collections::BTreeMap;
 use schemars::JsonSchema;
@@ -34,6 +34,12 @@ pub mod method {
     pub const BOARD_UPDATE: &str = "board.update";
     /// 항목을 지운다. params: [`BoardRemoveParams`](crate::rpc::BoardRemoveParams), result: [`BoardItemResult`](crate::rpc::BoardItemResult) (지운 항목)
     pub const BOARD_REMOVE: &str = "board.remove";
+    /// 이 세션에 칸을 더한다 (ADR-0021). params: [`BoardSectionAddParams`](crate::rpc::BoardSectionAddParams), result: [`BoardSectionResult`](crate::rpc::BoardSectionResult)
+    pub const BOARD_SECTION_ADD: &str = "board.section_add";
+    /// 이 세션의 칸 이름·설명을 바꾼다 (세션 칸만). params: [`BoardSectionUpdateParams`](crate::rpc::BoardSectionUpdateParams), result: [`BoardSectionResult`](crate::rpc::BoardSectionResult)
+    pub const BOARD_SECTION_UPDATE: &str = "board.section_update";
+    /// 이 세션의 칸을 지운다 (세션 칸만, 항목은 메모로 옮긴다). params: [`BoardSectionRemoveParams`](crate::rpc::BoardSectionRemoveParams), result: [`BoardSectionResult`](crate::rpc::BoardSectionResult)
+    pub const BOARD_SECTION_REMOVE: &str = "board.section_remove";
 }
 
 pub mod notify {
@@ -67,6 +73,8 @@ pub mod code {
     pub const TRASH_FAILED: i64 = 1011;
     /// 보드에 그 id의 항목이 없다
     pub const BOARD_ITEM_NOT_FOUND: i64 = 1012;
+    /// 맥락 보드에 그 칸이 없다
+    pub const BOARD_SECTION_NOT_FOUND: i64 = 1013;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -319,6 +327,57 @@ pub struct BoardRemoveParams {
 pub struct BoardItemResult {
     pub session_id: String,
     pub item: BoardItem,
+}
+
+/// `board.section_add`
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardSectionAddParams {
+    pub session_id: String,
+    /// 칸 이름 (기본 넷의 이름·제목, 있는 칸과 겹치면 안 된다)
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// `board.section_update`. 준 필드만 바꾼다 (이 세션의 칸만)
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardSectionUpdateParams {
+    pub session_id: String,
+    pub name: String,
+    /// 새 이름 (그 칸의 항목도 따라간다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_name: Option<String>,
+    /// 빈 글이면 설명을 지운다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// `board.section_remove` (이 세션의 칸만. 항목은 메모로 옮긴다)
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardSectionRemoveParams {
+    pub session_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// `board.section_*`의 결과
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardSectionResult {
+    pub session_id: String,
+    /// 더하거나 고치거나 지운 칸
+    pub section: BoardSection,
+    /// 지울 때 메모로 옮긴 항목 수
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<usize>,
 }
 
 /// `board.changed` 알림

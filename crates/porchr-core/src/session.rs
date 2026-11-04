@@ -69,6 +69,8 @@ pub struct Channels {
     pub changes: broadcast::Sender<SessionChange>,
     /// 에이전트가 낸 슬래시 명령 목록을 기억한다 (commands.rs)
     pub commands: Arc<CommandCache>,
+    /// 설정 파일의 맥락 보드 칸 (모든 세션, ADR-0021)
+    pub board_sections: board::Sections,
 }
 
 impl Session {
@@ -102,7 +104,7 @@ impl Session {
             commands: ch.commands.clone(),
             last_commands: Mutex::new(None),
             removed: Mutex::new(false),
-            board: Mutex::new(BoardFile::new(board_path)),
+            board: Mutex::new(BoardFile::new(board_path, ch.board_sections.clone())),
             tool_seqs: Mutex::new(HashMap::new()),
         });
         if started {
@@ -411,6 +413,17 @@ impl Session {
         Ok(b.apply(op)?.map(|item| (item, b.board().clone())))
     }
 
+    /// 칸을 고친다. 돌려주는 값: (칸, 메모로 옮긴 수, 고친 뒤 보드)
+    #[allow(clippy::type_complexity)]
+    pub fn board_apply_section(
+        &self,
+        op: board::SectionOp,
+    ) -> Result<Result<(porchr_proto::BoardSection, Option<usize>, porchr_proto::Board), OpError>> {
+        self.check_not_removed()?;
+        let mut b = self.board.lock().unwrap();
+        Ok(b.apply_section(op)?.map(|(sec, moved)| (sec, moved, b.board().clone())))
+    }
+
     /// 한 번이라도 읽은 보드만: 누가 파일을 고쳤으면 다시 읽고 새 보드를 돌려준다 (코어가 1초마다 부른다)
     pub fn refresh_board_if_loaded(&self) -> Option<porchr_proto::Board> {
         if *self.removed.lock().unwrap() {
@@ -588,7 +601,7 @@ mod tests {
     use porchr_proto::{ElicitationMode, ElicitationSchema, ToolCallUpdate, PROTOCOL_VERSION};
 
     fn channels() -> Channels {
-        Channels { events: broadcast::channel(64).0, changes: broadcast::channel(64).0, commands: Arc::new(CommandCache::memory()) }
+        Channels { events: broadcast::channel(64).0, changes: broadcast::channel(64).0, commands: Arc::new(CommandCache::memory()), board_sections: Default::default() }
     }
 
     fn meta(started: bool) -> SessionMeta {

@@ -236,8 +236,9 @@ pub struct AvailableCommand {
     /// 인자를 받는 명령이면 인자 힌트 (ACP v1 `input`, 모양 없는 입력 하나)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<AvailableCommandInput>,
-    /// 에이전트·porchr에만 있는 정보 (ACP `_meta`). porchr 확장 `_meta.porchr.aliases`: 같은 명령의 다른 이름
-    /// (`clear` → `reset`, `new`). 자동완성이 이 이름으로도 찾는다
+    /// 에이전트·porchr에만 있는 정보 (ACP `_meta`). porchr 확장:
+    /// - `_meta.porchr.aliases`: 같은 명령의 다른 이름 (`clear` → `reset`, `new`). 자동완성이 이 이름으로도 찾는다
+    /// - `_meta.porchr.skill`: 스킬이다 (true). 스킬은 글 가운데 `/이름`으로 써도 모델이 쓴다. 다른 명령은 글 맨 앞에서만 돈다
     #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<Value>,
 }
@@ -250,8 +251,34 @@ impl AvailableCommand {
 
     /// 다른 이름을 `_meta.porchr.aliases`에 둔다 (빈 목록이면 두지 않는다)
     pub fn with_aliases(mut self, aliases: Vec<String>) -> Self {
-        self.meta = (!aliases.is_empty()).then(|| serde_json::json!({"porchr": {"aliases": aliases}}));
+        if !aliases.is_empty() {
+            self.set_porchr("aliases", serde_json::json!(aliases));
+        }
         self
+    }
+
+    /// 스킬 표시 (`_meta.porchr.skill`, false면 지운다)
+    pub fn with_skill(mut self, skill: bool) -> Self {
+        if skill {
+            self.set_porchr("skill", Value::Bool(true));
+        } else if let Some(p) = self.meta.as_mut().and_then(|m| m.get_mut("porchr")).and_then(Value::as_object_mut) {
+            p.remove("skill");
+        }
+        self
+    }
+
+    pub fn is_skill(&self) -> bool {
+        self.meta.as_ref().and_then(|m| m.pointer("/porchr/skill")).and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    fn set_porchr(&mut self, key: &str, v: Value) {
+        let meta = self.meta.get_or_insert_with(|| serde_json::json!({}));
+        if let Some(m) = meta.as_object_mut() {
+            let p = m.entry("porchr").or_insert_with(|| serde_json::json!({}));
+            if let Some(p) = p.as_object_mut() {
+                p.insert(key.to_string(), v);
+            }
+        }
     }
 
     pub fn hint(&self) -> Option<&str> {

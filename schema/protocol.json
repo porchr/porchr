@@ -851,7 +851,7 @@
           "description": "인자를 받는 명령이면 인자 힌트 (ACP v1 `input`, 모양 없는 입력 하나)"
         },
         "_meta": {
-          "description": "에이전트·porchr에만 있는 정보 (ACP `_meta`). porchr 확장 `_meta.porchr.aliases`: 같은 명령의 다른 이름\n(`clear` → `reset`, `new`). 자동완성이 이 이름으로도 찾는다"
+          "description": "에이전트·porchr에만 있는 정보 (ACP `_meta`). porchr 확장:\n- `_meta.porchr.aliases`: 같은 명령의 다른 이름 (`clear` → `reset`, `new`). 자동완성이 이 이름으로도 찾는다\n- `_meta.porchr.skill`: 스킬이다 (true). 스킬은 글 가운데 `/이름`으로 써도 모델이 쓴다. 다른 명령은 글 맨 앞에서만 돈다"
         }
       },
       "required": [

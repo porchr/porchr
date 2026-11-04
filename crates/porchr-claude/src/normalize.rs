@@ -45,8 +45,10 @@ pub struct ClaudeNormalizer {
     last_init: Option<InitSummary>,
     /// `initialize` 답의 슬래시 명령 (설명·인자 힌트·별칭). 없으면 `init`의 이름만 쓴다
     init_commands: Option<Vec<AvailableCommand>>,
-    /// 마지막 `init`의 슬래시 명령 이름
+    /// 마지막 `init`의 슬래시 명령 이름과 스킬 이름. `init`을 보기 전에는 목록을 내지 않는다
+    /// (띄우는 것은 질문을 보낼 때라 `init`이 곧 온다. 스킬 표시가 없는 목록을 한 번 더 쓰지 않게)
     init_names: Option<Vec<String>>,
+    init_skills: Vec<String>,
     /// 마지막으로 낸 목록 (바뀔 때만 낸다)
     last_commands: Option<Vec<AvailableCommand>>,
     /// 코어가 interrupt를 보냈으면 true. 다음 result를 cancelled로 바꾸고 내린다
@@ -59,7 +61,7 @@ fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 
 impl ClaudeNormalizer {
     pub fn new(cwd: PathBuf, interrupt_sent: Arc<AtomicBool>) -> Self {
-        Self { cwd, last_init: None, init_commands: None, init_names: None, last_commands: None, interrupt_sent }
+        Self { cwd, last_init: None, init_commands: None, init_names: None, init_skills: vec![], last_commands: None, interrupt_sent }
     }
 
     pub fn on_out(&mut self, v: &Value) -> Vec<Out> {
@@ -75,6 +77,11 @@ impl ClaudeNormalizer {
                 None => vec![],
             },
             (Some("system"), Some("init")) => self.init(v).into_iter().map(Out::Event).collect(),
+            // 스킬을 다시 읽는 등으로 명령 목록이 바뀌었다 (initialize 답과 같은 모양)
+            (Some("system"), Some("commands_changed")) if v["commands"].is_array() => {
+                self.init_commands = Some(initialize_commands(&v["commands"]));
+                self.commands_event().map(Out::Event).into_iter().collect()
+            }
             // 권한 모드가 바뀌었다 (세션 동안 허용, 계획 승인 뒤 등)
             (Some("system"), Some("status")) => match str_of(v, "permissionMode") {
                 Some(mode) => self.mode_changed(mode).map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect(),
@@ -217,12 +224,14 @@ impl ClaudeNormalizer {
             out.push(EventBody::SessionState(p));
         }
         self.init_names = Some(v["slash_commands"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect());
+        self.init_skills = v["skills"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
         out.extend(self.commands_event());
         out
     }
 
     /// `initialize`의 목록에 `init`에만 있는 이름(그 뒤 생긴 스킬 등)을 더한다. 바뀌었을 때만 낸다
     fn commands_event(&mut self) -> Option<EventBody> {
+        self.init_names.as_ref()?;
         let mut list: Vec<AvailableCommand> = self.init_commands.clone().unwrap_or_default();
         for name in self.init_names.iter().flatten() {
             if !list.iter().any(|c| &c.name == name || c.aliases().contains(&name.as_str())) {
@@ -231,6 +240,15 @@ impl ClaudeNormalizer {
         }
         // `__remote-workflow` 같은 안쪽 명령은 사람이 고를 것이 아니다
         list.retain(|c| !c.name.starts_with("__"));
+        // 스킬 표시: init의 skills에 이름이나 별칭이 있으면 (글 가운데 /이름은 스킬만 모델이 쓴다. 실제 claude로 확인 2026-11-04)
+        let skills = &self.init_skills;
+        list = list
+            .into_iter()
+            .map(|c| {
+                let skill = skills.contains(&c.name) || c.aliases().iter().any(|a| skills.iter().any(|s| s == a));
+                c.with_skill(skill)
+            })
+            .collect();
         if self.last_commands.as_ref() == Some(&list) {
             return None;
         }
@@ -550,8 +568,22 @@ mod tests {
 
     #[test]
     fn initialize_fills_descriptions_hints_and_aliases() {
-        let lists = command_lists(&run("control_initialize"));
-        assert_eq!(lists.len(), 1, "{lists:?}");
+        assert!(command_lists(&run("control_initialize")).is_empty(), "init을 보기 전에는 내지 않는다");
+        // initialize 답 뒤에 multiturn 녹화의 init (스킬 52개)
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut n = ClaudeNormalizer::new(PathBuf::from("/work/sandbox"), flag);
+        let mut outs = vec![];
+        for name in ["control_initialize", "multiturn"] {
+            let path = format!("{}/../../fixtures/claude/{name}.jsonl", env!("CARGO_MANIFEST_DIR"));
+            for line in std::fs::read_to_string(&path).unwrap().lines() {
+                let r: Value = serde_json::from_str(line).unwrap();
+                if r["dir"] == "out" && (r["msg"]["type"] == "control_response" || r["msg"]["subtype"] == "init") {
+                    outs.extend(n.on_out(&r["msg"]));
+                }
+            }
+        }
+        let lists = command_lists(&outs);
+        assert_eq!(lists.len(), 1, "같은 목록은 한 번만");
         let l = &lists[0];
         let find = |n: &str| l.iter().find(|c| c.name == n).unwrap_or_else(|| panic!("{n}"));
         assert!(find("compact").description.starts_with("Free up context"));
@@ -560,6 +592,10 @@ mod tests {
         assert_eq!(find("clear").aliases(), vec!["reset", "new"]);
         assert!(!l.iter().any(|c| c.name.starts_with("__")), "안쪽 명령은 뺀다");
         assert_eq!(l.len(), 87);
+        assert!(find("code-review").is_skill() && find("caveman").is_skill());
+        assert!(find("pdf").is_skill(), "별칭(anthropic-skills:pdf)이 스킬이면 스킬");
+        assert!(!find("compact").is_skill() && !find("context").is_skill(), "로컬 명령은 스킬이 아니다");
+        assert_eq!(l.iter().filter(|c| c.is_skill()).count(), 52);
     }
 
     #[test]
@@ -592,6 +628,10 @@ mod tests {
         let lists = command_lists(&n.on_out(&init(&["compact", "anthropic-skills:pdf", "new-skill", "__remote-workflow"])));
         assert_eq!(lists[0].last(), Some(&AvailableCommand::named("new-skill")), "init에만 있는 이름은 이름만");
         assert_eq!(lists[0].len(), 3);
+        // commands_changed: 같은 모양의 새 목록
+        let changed = json!({"type": "system", "subtype": "commands_changed", "commands": [{"name": "compact", "description": "새 설명"}]});
+        let lists = command_lists(&n.on_out(&changed));
+        assert_eq!(lists[0].iter().find(|c| c.name == "compact").map(|c| c.description.as_str()), Some("새 설명"));
         // 오류 답(명령 목록 없음)은 무시한다
         let err = json!({"type": "control_response", "response": {"subtype": "error", "request_id": "porchr-init-2", "error": "x"}});
         assert!(n.on_out(&err).is_empty());

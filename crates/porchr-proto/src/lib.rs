@@ -9,11 +9,13 @@
 //! 지우거나 뜻을 바꾸면 버전을 올린다. `tests/schema.rs`가 스키마 변화를 잡는다.
 
 pub mod acp;
+mod board;
 mod event;
 pub mod rpc;
 mod session;
 
 pub use acp::*;
+pub use board::*;
 pub use event::*;
 pub use session::*;
 
@@ -49,6 +51,12 @@ pub fn protocol_schema() -> serde_json::Value {
         rpc::SubscribeResult,
         rpc::DeleteResult,
         rpc::SessionRemoved,
+        rpc::BoardResult,
+        rpc::BoardAddParams,
+        rpc::BoardUpdateParams,
+        rpc::BoardRemoveParams,
+        rpc::BoardItemResult,
+        rpc::BoardChanged,
     );
     let defs: serde_json::Map<String, serde_json::Value> = generator.take_definitions(true).into_iter().collect();
     serde_json::json!({

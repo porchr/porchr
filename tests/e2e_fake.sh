@@ -302,4 +302,79 @@ LS="$("$BIN" ls)"; grep -qE "$SID8|$SID9" <<<"$LS" && fail "코어를 다시 띄
 [ -d "$TMP/state/sessions/$SID8" ] && fail "늦게 온 상태 변화가 옛 폴더를 다시 만들면 안 된다"
 pass "세션 지우기: 도는 에이전트 멈춤, 휴지통으로, 목록·색인에서 뺌, sessions.removed, 재시작해도 안 돌아옴"
 
+# 맥락 보드 (ADR-0020): 코어가 porchr MCP 서버를 붙여 띄우고, 에이전트의 도구 호출이 board.md에 들어가고,
+# 원래 메시지는 그 도구 호출 자리다. 밖에서 고친 것도 다시 읽어 알린다. MCP 상태는 mcp_status로 고친다
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_ARGV_LOG="$TMP/argv-board.log"
+export PORCHR_FAKE_MCP_CALLS='[{"name":"board_add","arguments":{"kind":"question","text":"시험 도구를 무엇으로 할지"}},{"name":"board_add","arguments":{"kind":"todo","text":"CI 붙이기","detail":"GitHub에 올린 뒤"}},{"name":"board_update","arguments":{"id":"b1","kind":"decision","text":"시험은 pytest로"}},{"name":"board_remove","arguments":{"id":"b9"}}]'
+SIDB="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" board "$SIDB" | grep -q "보드가 비어 있다" || fail "새 세션의 보드는 비어 있다"
+[ -f "$TMP/state/sessions/$SIDB/board.md" ] && fail "읽기만 해서는 board.md를 만들지 않는다"
+# 다른 연결: 보드 알림을 받는다 (에이전트가 고친 것 3번, 그다음 파일을 직접 고친 것)
+python3 -I - "$PORCHR_SOCKET" "$SIDB" > "$TMP/board-notes.txt" <<'PY' &
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(20)
+buf = b""
+while True:
+    chunk = s.recv(65536)
+    if not chunk:
+        sys.exit(1)
+    buf += chunk
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        m = json.loads(line)
+        if m.get("method") == "board.changed" and m["params"]["sessionId"] == sys.argv[2]:
+            p = m["params"]
+            print(p["by"], len(p["board"]["items"]), flush=True)
+            if p["by"] == "file":
+                sys.exit(0)
+PY
+LISTEN=$!
+sleep 0.3
+"$BIN" prompt "$SIDB" "보드 시험" --wait > "$TMP/board1.txt"
+unset PORCHR_FAKE_MCP_CALLS
+grep -q -- '"--mcp-config", "{\\"mcpServers\\":{\\"porchr\\":{\\"args\\":\[\\"mcp\\",\\"--session\\",\\"'"$SIDB"'\\",\\"--socket\\"' "$TMP/argv-board.log" || fail "porchr MCP 서버를 --mcp-config로 붙여야 한다: $(cat "$TMP/argv-board.log")"
+grep -q -- '"--allowedTools", "mcp__porchr__board_read,mcp__porchr__board_add,mcp__porchr__board_update,mcp__porchr__board_remove"' "$TMP/argv-board.log" || fail "보드 도구는 묻지 않게 넘겨야 한다"
+grep -q "\[도구\] 보드 + 정할 것: 시험 도구를 무엇으로 할지" "$TMP/board1.txt" || fail "보드 도구 호출이 짧은 제목으로 보여야 한다: $(cat "$TMP/board1.txt")"
+grep -q "\[도구\] 보드 b1 → 결정: 시험은 pytest로" "$TMP/board1.txt" || fail "보드 고치기 제목: $(cat "$TMP/board1.txt")"
+"$BIN" board "$SIDB" --json > "$TMP/board.json"
+"$BIN" events "$SIDB" > "$TMP/board-events.jsonl"
+python3 -I - "$TMP/board.json" "$TMP/board-events.jsonl" <<'PY' || fail "보드 항목·원래 메시지가 맞지 않다: $(cat "$TMP/board.json")"
+import json, sys
+b = json.load(open(sys.argv[1]))["board"]["items"]
+evs = [json.loads(l) for l in open(sys.argv[2])]
+seq_of = {e["payload"]["toolCallId"]: e["seq"] for e in evs if e["kind"] == "tool_call"}
+assert [(i["id"], i["kind"], i["text"]) for i in b] == [("b1", "decision", "시험은 pytest로"), ("b2", "todo", "CI 붙이기")], b
+assert b[0]["seq"] == seq_of["toolu_fake_0_2"], ("정할 것을 결정으로 옮기면 원래 메시지는 정한 자리", b[0], seq_of)
+assert b[1]["seq"] == seq_of["toolu_fake_0_1"] and b[1]["detail"] == "GitHub에 올린 뒤", b[1]
+# 없는 항목을 지우려 하면 도구 오류가 에이전트에 간다
+r = [e for e in evs if e["kind"] == "tool_call_update" and e["payload"]["toolCallId"] == "toolu_fake_0_3"]
+assert r and r[0]["payload"]["status"] == "failed" and "b9" in json.dumps(r[0], ensure_ascii=False), r
+PY
+BOARD_MD="$("$BIN" board "$SIDB" --path)"
+[ "$BOARD_MD" = "$TMP/state/sessions/$SIDB/board.md" ] || fail "--path는 세션 폴더의 board.md다: $BOARD_MD"
+grep -q "^- 시험은 pytest로 <!-- b1 seq:[0-9]* -->$" "$BOARD_MD" || fail "board.md에 항목·id·seq가 있어야 한다: $(cat "$BOARD_MD")"
+grep -q "^  GitHub에 올린 뒤$" "$BOARD_MD" || fail "자세히는 두 칸 들여 쓴 줄이다"
+"$BIN" board "$SIDB" | grep -q "^- b2 \[ \] CI 붙이기  (seq [0-9]*)$" || fail "porchr board가 항목을 보여 줘야 한다: $("$BIN" board "$SIDB")"
+pass "맥락 보드: --mcp-config·--allowedTools로 띄움, 도구 호출 → board.md, 원래 메시지 = 도구 호출 seq, 없는 id는 도구 오류"
+# nvim에서 고친 것처럼: 메모 칸에 id 없는 줄을 더한다 → 코어가 다시 읽고 id를 붙여 알린다
+python3 -I -c 'import sys; p=sys.argv[1]; s=open(p).read().replace("## 메모\n", "## 메모\n\n- 손으로 더한 메모\n"); open(p,"w").write(s)' "$BOARD_MD"
+wait "$LISTEN" || fail "파일을 고치면 board.changed(by=file)가 와야 한다: $(cat "$TMP/board-notes.txt")"
+[ "$(grep -c '^agent ' "$TMP/board-notes.txt")" = 3 ] || fail "에이전트가 고친 것 3번을 알려야 한다: $(cat "$TMP/board-notes.txt")"
+grep -q "^file 3$" "$TMP/board-notes.txt" || fail "파일을 고친 뒤 항목은 3개다: $(cat "$TMP/board-notes.txt")"
+grep -q "^- 손으로 더한 메모 <!-- b3 -->$" "$BOARD_MD" || fail "밖에서 더한 줄에 새 id를 붙여 써야 한다: $(cat "$BOARD_MD")"
+pass "맥락 보드: 파일을 직접 고치면 다시 읽고 새 줄에 id를 붙여 board.changed(by=file)"
+# MCP 상태: 띄운 뒤 mcp_status로 고친다 (가짜는 porchr를 connected로 답한다)
+for _ in $(seq 1 60); do
+  "$BIN" events "$SIDB" | grep -q '"mcpServers":\[{"name":"porchr","status":"connected"}\]' && break
+  sleep 0.1
+done
+"$BIN" events "$SIDB" | grep -q '"mcpServers":\[{"name":"porchr","status":"connected"}\]' || fail "mcp_status 답으로 MCP 상태를 고쳐야 한다"
+grep -q '"subtype":"mcp_status"' "$TMP/state/sessions/$SIDB/raw.jsonl" || fail "mcp_status를 물어야 한다"
+pass "MCP 상태: 띄운 뒤 mcp_status로 고친다"
+"$BIN" rm "$SIDB" > /dev/null
+[ -f "$TMP/state/trash/$SIDB/board.md" ] || fail "세션을 지우면 보드도 휴지통으로 간다"
+"$BIN" board "$SIDB" > /dev/null 2>&1 && fail "지운 세션의 보드는 없다"
+pass "맥락 보드: 세션을 지우면 board.md도 휴지통으로"
+
 echo "PASS"

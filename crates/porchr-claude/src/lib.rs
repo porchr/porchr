@@ -5,6 +5,9 @@
 //! - 권한 모드는 사용자가 켰을 때만 넘긴다. 아니면 Claude settings.json이 정한다 (ADR-0009)
 //! - `--prompt-suggestions true` (설정 `[claude] prompt_suggestions`, 기본 켬): 턴 끝에 `prompt_suggestion`(다음 질문 짐작)이 온다
 //! - 띄우자마자 제어 요청 `initialize`를 보내 슬래시 명령의 설명·인자 힌트·별칭을 받는다 (`init`에는 이름만 온다)
+//! - porchr MCP 서버(맥락 보드, ADR-0020): `--mcp-config <인라인 JSON>`으로 붙이고 그 도구는 `--allowedTools`로 묻지 않게 한다.
+//!   로컬 stdio 서버라 claude가 첫 턴 전에 기다려 붙인다 (`context-board.md` 2장)
+//! - 띄운 뒤 1·3·8초에 제어 요청 `mcp_status`를 보내 MCP 연결 상태를 고친다 (`init`은 턴을 시작할 때만 와서 첫 턴의 pending이 남는다)
 //! - 쓰지 않는 것: `--bare` (OAuth를 안 읽는다)
 
 mod normalize;
@@ -15,7 +18,7 @@ mod tools;
 pub use normalize::{ClaudeNormalizer, Out};
 
 use anyhow::{Context, Result};
-use porchr_core::adapter::{AgentAdapter, AgentProcess, AgentSink, RawDir, SpawnSpec};
+use porchr_core::adapter::{AgentAdapter, AgentProcess, AgentSink, McpServerSpec, RawDir, SpawnSpec};
 use process::ClaudeProcess;
 use std::ffi::OsString;
 use std::process::Stdio;
@@ -52,6 +55,23 @@ pub fn is_blocked_env(key: &str) -> bool {
     key.starts_with("CLAUDE") || key.starts_with("ANTHROPIC") || key.starts_with("HERDR_") || key.starts_with("ORCA_") || key == "TMUX" || key == "TMUX_PANE"
 }
 
+/// MCP 상태를 묻는 때 (띄운 뒤 초)
+const MCP_STATUS_AT: [u64; 3] = [1, 3, 8];
+
+/// `--mcp-config`와 `--allowedTools` 인자
+fn mcp_args(m: &McpServerSpec) -> Vec<String> {
+    let server = serde_json::json!({"type": "stdio", "command": m.command, "args": m.args});
+    let mut servers = serde_json::Map::new();
+    servers.insert(m.name.clone(), server);
+    let mut args = vec!["--mcp-config".to_string(), serde_json::json!({ "mcpServers": servers }).to_string()];
+    if !m.allowed_tools.is_empty() {
+        let tools: Vec<String> = m.allowed_tools.iter().map(|t| format!("mcp__{}__{t}", m.name)).collect();
+        args.push("--allowedTools".into());
+        args.push(tools.join(","));
+    }
+    args
+}
+
 fn child_env() -> Vec<(OsString, OsString)> {
     std::env::vars_os().filter(|(k, _)| !is_blocked_env(&k.to_string_lossy())).collect()
 }
@@ -83,6 +103,9 @@ impl AgentAdapter for ClaudeAdapter {
         }
         if spec.prompt_suggestions {
             cmd.args(["--prompt-suggestions", "true"]);
+        }
+        if let Some(m) = &spec.mcp {
+            cmd.args(mcp_args(m));
         }
         if spec.resume {
             cmd.args(["--resume", &spec.session_id]);
@@ -130,13 +153,30 @@ impl AgentAdapter for ClaudeAdapter {
         if let Err(e) = process.request_initialize() {
             porchr_core::plog!("세션 {}: initialize를 보내지 못했다: {e:#}", spec.session_id);
         }
+        process.spawn_mcp_status(&MCP_STATUS_AT);
         Ok(Box::new(process))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_blocked_env;
+    use super::{is_blocked_env, mcp_args};
+    use porchr_core::adapter::McpServerSpec;
+
+    #[test]
+    fn mcp_args_are_inline_config_and_allowed_tools() {
+        let m = McpServerSpec {
+            name: "porchr".into(),
+            command: "/bin/porchr".into(),
+            args: vec!["mcp".into(), "--session".into(), "s1".into()],
+            allowed_tools: vec!["board_read".into(), "board_add".into()],
+        };
+        let a = mcp_args(&m);
+        assert_eq!(a[0], "--mcp-config");
+        let cfg: serde_json::Value = serde_json::from_str(&a[1]).unwrap();
+        assert_eq!(cfg, serde_json::json!({"mcpServers": {"porchr": {"type": "stdio", "command": "/bin/porchr", "args": ["mcp", "--session", "s1"]}}}));
+        assert_eq!(a[2..], ["--allowedTools", "mcp__porchr__board_read,mcp__porchr__board_add"]);
+    }
 
     #[test]
     fn blocks_pane_and_credential_env() {

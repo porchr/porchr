@@ -35,6 +35,19 @@ pub struct SpawnSpec {
     pub permission_mode: Option<String>,
     /// 턴이 끝나면 다음 질문을 짐작해 낸다 (`prompt_suggestion` 이벤트, 설정 `[claude] prompt_suggestions`)
     pub prompt_suggestions: bool,
+    /// porchr MCP 서버 (맥락 보드 도구, ADR-0020). 있으면 띄울 때 붙이고, 그 도구는 권한을 묻지 않게 한다
+    pub mcp: Option<McpServerSpec>,
+}
+
+/// 에이전트에 붙일 stdio MCP 서버
+#[derive(Debug, Clone)]
+pub struct McpServerSpec {
+    /// 서버 이름 (Claude: 도구 이름이 `mcp__<이름>__<도구>`가 된다)
+    pub name: String,
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    /// 권한을 묻지 않고 쓰게 할 도구 (서버 안의 이름)
+    pub allowed_tools: Vec<String>,
 }
 
 pub trait AgentProcess: Send + Sync {

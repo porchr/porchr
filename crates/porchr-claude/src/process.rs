@@ -33,6 +33,27 @@ impl ClaudeProcess {
         self.send(json!({"type": "control_request", "request_id": rid, "request": {"subtype": "initialize"}}))
     }
 
+    /// 띄운 뒤 `at`초마다 MCP 연결 상태를 묻는다 (답은 normalize.rs가 `session_state`로 낸다). 프로세스가 끝나면 그만둔다
+    pub fn spawn_mcp_status(&self, at: &[u64]) {
+        let Some(weak) = self.tx.lock().unwrap().as_ref().map(|t| t.downgrade()) else { return };
+        let sink = self.sink.clone();
+        let at = at.to_vec();
+        tokio::spawn(async move {
+            let mut waited = 0;
+            for secs in at {
+                tokio::time::sleep(std::time::Duration::from_secs(secs.saturating_sub(waited))).await;
+                waited = secs;
+                let Some(tx) = weak.upgrade() else { return };
+                let rid = format!("porchr-mcp-{}", uuid::Uuid::new_v4().simple());
+                let msg = json!({"type": "control_request", "request_id": rid, "request": {"subtype": "mcp_status"}});
+                sink.raw(RawDir::In, &msg);
+                if tx.send(msg.to_string()).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
     fn send(&self, msg: Value) -> Result<()> {
         self.sink.raw(RawDir::In, &msg);
         let g = self.tx.lock().unwrap();

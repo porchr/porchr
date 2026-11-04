@@ -3,6 +3,7 @@
 //! 이름은 메서드 `영역.동작`, 필드는 camelCase다.
 
 use crate::acp::{ElicitationAction, ElicitationValue};
+use crate::board::{Board, BoardItem, BoardKind};
 use crate::session::Decision;
 use std::collections::BTreeMap;
 use schemars::JsonSchema;
@@ -25,6 +26,14 @@ pub mod method {
     pub const SESSION_CANCEL: &str = "session.cancel";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const EVENTS_UNSUBSCRIBE: &str = "events.unsubscribe";
+    /// 맥락 보드를 읽는다 (ADR-0020). params: [`SessionRef`](crate::rpc::SessionRef), result: [`BoardResult`](crate::rpc::BoardResult)
+    pub const BOARD_GET: &str = "board.get";
+    /// 항목을 더한다. params: [`BoardAddParams`](crate::rpc::BoardAddParams), result: [`BoardItemResult`](crate::rpc::BoardItemResult)
+    pub const BOARD_ADD: &str = "board.add";
+    /// 항목을 고친다. params: [`BoardUpdateParams`](crate::rpc::BoardUpdateParams), result: [`BoardItemResult`](crate::rpc::BoardItemResult)
+    pub const BOARD_UPDATE: &str = "board.update";
+    /// 항목을 지운다. params: [`BoardRemoveParams`](crate::rpc::BoardRemoveParams), result: [`BoardItemResult`](crate::rpc::BoardItemResult) (지운 항목)
+    pub const BOARD_REMOVE: &str = "board.remove";
 }
 
 pub mod notify {
@@ -34,6 +43,9 @@ pub mod notify {
     pub const SESSIONS_CHANGED: &str = "sessions.changed";
     /// 세션이 지워졌다. params: [`SessionRemoved`](crate::rpc::SessionRemoved)
     pub const SESSIONS_REMOVED: &str = "sessions.removed";
+    /// 맥락 보드가 바뀌었다 (RPC로, 또는 누가 `board.md`를 직접 고쳐서). 모든 연결에 보낸다.
+    /// params: [`BoardChanged`](crate::rpc::BoardChanged)
+    pub const BOARD_CHANGED: &str = "board.changed";
 }
 
 pub mod code {
@@ -53,6 +65,8 @@ pub mod code {
     pub const ELICITATION_NOT_FOUND: i64 = 1010;
     /// 세션 폴더를 휴지통으로 옮기지 못했다 (세션은 목록에 남는다)
     pub const TRASH_FAILED: i64 = 1011;
+    /// 보드에 그 id의 항목이 없다
+    pub const BOARD_ITEM_NOT_FOUND: i64 = 1012;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -232,4 +246,87 @@ pub struct DeleteResult {
 #[serde(rename_all = "camelCase")]
 pub struct SessionRemoved {
     pub session_id: String,
+}
+
+/// `board.get`의 결과
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardResult {
+    /// 줄여 쓴 id를 풀어 준 전체 id
+    pub session_id: String,
+    /// 원본 파일 (`board.md`). 아직 없을 수 있다 (항목을 처음 더할 때 생긴다)
+    pub path: String,
+    pub board: Board,
+}
+
+/// `board.add`
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardAddParams {
+    pub session_id: String,
+    pub kind: BoardKind,
+    /// 한 줄 (줄바꿈은 빈칸으로 바꾼다)
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// 원래 메시지의 seq (대화 창에서 블록을 더할 때)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    /// 이 도구 호출에서 더한다 (porchr MCP 서버가 준다). 코어가 그 도구 호출 이벤트의 seq를 원래 메시지로 붙인다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    /// 누가 고쳤나 (예: "agent", "porchr-ui", "porchr-cli"). 없으면 "client"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// `board.update`. 준 필드만 바꾼다
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardUpdateParams {
+    pub session_id: String,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<BoardKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// 빈 글이면 자세히를 지운다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<bool>,
+    /// 이 도구 호출에서 고친다 (porchr MCP 서버가 준다). 칸이나 글을 바꾸면 원래 메시지를 그 도구 호출 자리로 옮긴다
+    /// (정할 것이 정해진 자리). 끝 표시만 바꾸면 그대로 둔다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// `board.remove`
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardRemoveParams {
+    pub session_id: String,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// `board.add`·`board.update`·`board.remove`의 결과
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardItemResult {
+    pub session_id: String,
+    pub item: BoardItem,
+}
+
+/// `board.changed` 알림
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardChanged {
+    pub session_id: String,
+    pub board: Board,
+    /// 누가 고쳤나: RPC의 `by`, 파일을 직접 고쳤으면 "file"
+    pub by: String,
 }

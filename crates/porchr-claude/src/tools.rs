@@ -74,10 +74,38 @@ pub fn describe(name: &str, input: &Value, cwd: &Path) -> ToolDesc {
             let first = input["questions"].as_array().and_then(|q| q.first()).and_then(|q| s(q, "question")).unwrap_or("");
             (format!("질문 {}", short(first)), ToolKind::Other, vec![], vec![])
         }
+        n if n.starts_with("mcp__porchr__board_") => (board_title(&n["mcp__porchr__".len()..], input), ToolKind::Think, vec![], vec![]),
         _ => (name.into(), ToolKind::Other, vec![], vec![]),
     };
     let locations = if path.is_empty() { vec![] } else { locations };
     ToolDesc { title: short(&title), kind, locations, content }
+}
+
+/// porchr 맥락 보드 도구의 제목 (ADR-0020): `보드 + 결정: 글`, `보드 b3 → 결정: 글`, `보드 b3 끝`, `보드 - b3`, `보드 읽기`
+fn board_title(tool: &str, input: &Value) -> String {
+    let kind = |v: &Value| s(v, "kind").and_then(porchr_proto::BoardKind::parse).map(|k| k.title());
+    let id = s(input, "id").unwrap_or("?");
+    match tool {
+        "board_read" => "보드 읽기".into(),
+        "board_add" => format!("보드 + {}: {}", kind(input).unwrap_or("?"), short(s(input, "text").unwrap_or(""))),
+        "board_update" => {
+            let mut t = format!("보드 {id}");
+            if let Some(k) = kind(input) {
+                t.push_str(&format!(" → {k}"));
+            }
+            match input.get("done").and_then(Value::as_bool) {
+                Some(true) => t.push_str(" 끝"),
+                Some(false) => t.push_str(" 다시 열기"),
+                None => {}
+            }
+            if let Some(text) = s(input, "text") {
+                t.push_str(&format!(": {}", short(text)));
+            }
+            t
+        }
+        "board_remove" => format!("보드 - {id}"),
+        other => format!("보드 {other}"),
+    }
 }
 
 /// TodoWrite의 할 일 목록 → ACP plan
@@ -127,6 +155,18 @@ mod tests {
         assert!(d.title.starts_with("Bash echo aaa") && d.title.ends_with('…'));
         assert!(d.title.chars().count() <= MAX_TITLE + 1);
         assert_eq!(d.kind, ToolKind::Execute);
+    }
+
+    #[test]
+    fn board_tools_have_short_titles() {
+        let d = |n: &str, i: Value| describe(n, &i, Path::new("/w"));
+        assert_eq!(d("mcp__porchr__board_add", json!({"kind": "decision", "text": "시험은 pytest로"})).title, "보드 + 결정: 시험은 pytest로");
+        assert_eq!(d("mcp__porchr__board_update", json!({"id": "b2", "kind": "decision", "text": "정했다"})).title, "보드 b2 → 결정: 정했다");
+        assert_eq!(d("mcp__porchr__board_update", json!({"id": "b3", "done": true})).title, "보드 b3 끝");
+        assert_eq!(d("mcp__porchr__board_remove", json!({"id": "b3"})).title, "보드 - b3");
+        assert_eq!(d("mcp__porchr__board_read", json!({})).title, "보드 읽기");
+        assert_eq!(d("mcp__porchr__board_read", json!({})).kind, ToolKind::Think);
+        assert_eq!(d("mcp__other__x", json!({})).title, "mcp__other__x");
     }
 
     #[test]

@@ -7,12 +7,16 @@
   control_response와 result(error_during_execution, aborted_streaming)를 낸다
 - `--prompt-suggestions true`로 띄웠고 PORCHR_FAKE_SUGGESTION이 있으면 턴마다 끝에 그 글로 prompt_suggestion을 낸다
 - 제어 요청 initialize에는 같은 폴더의 `control_initialize.jsonl`에 녹화된 답(슬래시 명령 목록)으로 답한다
+- `--mcp-config`의 stdio 서버(porchr MCP)를 진짜 claude처럼 띄워 initialize·tools/list를 한다. 제어 요청 mcp_status에는
+  그 서버를 connected로 답한다. PORCHR_FAKE_MCP_CALLS(JSON 목록 `[{"name": "board_add", "arguments": {...}}]`)가 있으면
+  첫 턴 앞에 차례로 부른다: assistant tool_use를 내고, 곧바로 tools/call(`_meta."claudecode/toolUseId"`)을 하고, tool_result를 낸다
 - 줄 사이 간격: PORCHR_FAKE_DELAY (초, 기본 0.002)
 - 받은 argv를 PORCHR_FAKE_ARGV_LOG에, 막혀야 할 환경 변수가 새어 들어왔으면 PORCHR_FAKE_ENV_LOG에 남긴다
 """
 import json
 import os
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -106,6 +110,56 @@ def play(turn):
     return True
 
 
+class Mcp:
+    """--mcp-config의 stdio 서버 하나 (진짜 claude처럼 initialize → initialized → tools/list)"""
+
+    def __init__(self, name, cfg):
+        self.name = name
+        self.proc = subprocess.Popen([cfg["command"], *cfg.get("args", [])], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.next_id = 0
+        self.request("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "fake-claude", "version": "0"}})
+        self.notify("notifications/initialized")
+        self.tools = [t["name"] for t in self.request("tools/list", {})["result"]["tools"]]
+
+    def notify(self, method):
+        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": method}) + "\n")
+        self.proc.stdin.flush()
+
+    def request(self, method, params):
+        self.next_id += 1
+        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}, ensure_ascii=False) + "\n")
+        self.proc.stdin.flush()
+        return json.loads(self.proc.stdout.readline())
+
+
+def start_mcp():
+    """argv의 --mcp-config(인라인 JSON)에 든 서버를 띄운다"""
+    if "--mcp-config" not in sys.argv:
+        return []
+    cfg = json.loads(sys.argv[sys.argv.index("--mcp-config") + 1])
+    return [Mcp(name, c) for name, c in cfg.get("mcpServers", {}).items()]
+
+
+def mcp_calls(servers, turn_no):
+    """PORCHR_FAKE_MCP_CALLS를 진짜 claude처럼 부른다: tool_use를 내자마자 tools/call (코어가 둘이 엇갈려 닿아도 맞춰야 한다)"""
+    calls = json.loads(os.environ.get("PORCHR_FAKE_MCP_CALLS") or "[]")
+    by_name = {s.name: s for s in servers}
+    for i, c in enumerate(calls):
+        server_name = c.get("server", "porchr")
+        s = by_name.get(server_name)
+        if s is None:
+            continue
+        tid = f"toolu_fake_{turn_no}_{i}"
+        out({"type": "assistant", "message": {"id": f"msg_fake_{turn_no}_{i}", "role": "assistant", "model": "fake",
+             "content": [{"type": "tool_use", "id": tid, "name": f"mcp__{server_name}__{c['name']}", "input": c["arguments"]}]},
+             "parent_tool_use_id": None, "session_id": "fake"})
+        r = s.request("tools/call", {"name": c["name"], "arguments": c["arguments"], "_meta": {"claudecode/toolUseId": tid}})
+        res = r.get("result") or {}
+        out({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid,
+             "content": res.get("content", []), "is_error": bool(res.get("isError"))}]}, "parent_tool_use_id": None, "session_id": "fake"})
+        time.sleep(DELAY)
+
+
 def initialize_response(fixture):
     """녹화된 initialize 답. 없으면 빈 목록"""
     path = os.path.join(os.path.dirname(fixture), "control_initialize.jsonl")
@@ -125,6 +179,7 @@ def main():
     log_start()
     fixture = os.environ["PORCHR_FAKE_FIXTURE"]
     turns = load_turns(fixture)
+    servers = start_mcp()
     threading.Thread(target=stdin_reader, daemon=True).start()
     k = 0
     while True:
@@ -136,6 +191,8 @@ def main():
                 out({"type": "result", "subtype": "error_during_execution", "is_error": True,
                      "result": "가짜 claude: 녹화에 턴이 더 없다"})
                 continue
+            if k == 0:
+                mcp_calls(servers, k)
             if not play(turns[k]):
                 return
             k += 1
@@ -145,6 +202,9 @@ def main():
         elif is_interrupt(m):
             out({"type": "control_response",
                  "response": {"subtype": "success", "request_id": m.get("request_id"), "response": {"still_queued": []}}})
+        elif m.get("type") == "control_request" and (m.get("request") or {}).get("subtype") == "mcp_status":
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": m.get("request_id"),
+                 "response": {"mcpServers": [{"name": s.name, "status": "connected"} for s in servers]}}})
         elif m.get("type") == "control_request" and (m.get("request") or {}).get("subtype") == "initialize":
             out({"type": "control_response",
                  "response": {"subtype": "success", "request_id": m.get("request_id"), "response": initialize_response(fixture)}})

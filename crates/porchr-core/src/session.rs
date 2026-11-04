@@ -1,6 +1,7 @@
 //! 세션 하나: 저장, 상태, 기다리는 권한 요청, 에이전트 프로세스. [`AgentSink`]를 구현한다.
 
 use crate::adapter::{AgentProcess, AgentSink, Pending, PendingKind, RawDir};
+use crate::board::{self, BoardFile, Op, OpError};
 use crate::commands::CommandCache;
 use crate::index::{Index, SessionRow};
 use crate::store::{self, EventLog, EventReader, JsonlEventLog, SessionMeta};
@@ -10,7 +11,7 @@ use porchr_proto::{
     PermissionResolved, SessionInfo, SessionState, SessionStatePatch, TurnEnded,
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
@@ -20,6 +21,8 @@ use tokio::sync::broadcast;
 pub enum SessionChange {
     Updated(SessionInfo),
     Removed(String),
+    /// 맥락 보드가 바뀌었다 (`board.changed`)
+    Board(porchr_proto::rpc::BoardChanged),
 }
 
 pub struct Session {
@@ -43,7 +46,14 @@ pub struct Session {
     /// 지웠나 (`session.delete`). 이 잠금 안에서 목록 알림·메타 저장·휴지통 옮기기를 해서,
     /// 지운 뒤 늦게 오는 상태 변화(프로세스가 끝나는 이벤트 등)가 세션을 되살리지 않게 한다
     removed: Mutex<bool>,
+    /// 맥락 보드 (`board.md`, ADR-0020). 처음 읽을 때까지는 비어 있다
+    board: Mutex<BoardFile>,
+    /// 도구 호출 id → 그 `tool_call` 이벤트의 seq (보드 항목의 원래 메시지를 찾는다). 너무 커지면 비운다
+    tool_seqs: Mutex<HashMap<String, u64>>,
 }
+
+/// 기억하는 도구 호출 수 (넘으면 비운다)
+const TOOL_SEQS_MAX: usize = 512;
 
 struct Inner {
     log: Box<dyn EventLog>,
@@ -75,6 +85,7 @@ impl Session {
         let started = meta.started;
         // 지난 코어가 턴 도중에 죽었는지는 마지막 턴만 읽어서 본다 (권한 요청은 턴을 넘어가지 않는다)
         let last_turn = if started { reader.read_after(meta.turn_start_seq.saturating_sub(1))? } else { vec![] };
+        let board_path = dir.join(board::FILE_NAME);
         let s = Arc::new(Self {
             id: meta.session_id.clone(),
             agent: meta.agent.clone(),
@@ -91,6 +102,8 @@ impl Session {
             commands: ch.commands.clone(),
             last_commands: Mutex::new(None),
             removed: Mutex::new(false),
+            board: Mutex::new(BoardFile::new(board_path)),
+            tool_seqs: Mutex::new(HashMap::new()),
         });
         if started {
             let (last_state, open_requests) = scan_turn(&last_turn);
@@ -349,6 +362,13 @@ impl Session {
             }
         };
         if let Some(ev) = &ev {
+            if let EventBody::ToolCall(t) = &ev.body {
+                let mut m = self.tool_seqs.lock().unwrap();
+                if m.len() >= TOOL_SEQS_MAX {
+                    m.clear();
+                }
+                m.entry(t.tool_call_id.clone()).or_insert(ev.seq);
+            }
             let _ = self.events_tx.send(ev.clone());
         }
         if state_changed {
@@ -356,6 +376,58 @@ impl Session {
             self.put_index_row();
         }
         ev
+    }
+
+    // ── 맥락 보드 ──────────────────────────────────────────
+
+    /// 그 도구 호출의 `tool_call` 이벤트 seq (아직 안 왔으면 None)
+    pub fn tool_call_seq(&self, tool_call_id: &str) -> Option<u64> {
+        self.tool_seqs.lock().unwrap().get(tool_call_id).copied()
+    }
+
+    pub fn board_path(&self) -> PathBuf {
+        self.board.lock().unwrap().path().to_path_buf()
+    }
+
+    fn check_not_removed(&self) -> Result<()> {
+        if *self.removed.lock().unwrap() {
+            anyhow::bail!("지운 세션이다");
+        }
+        Ok(())
+    }
+
+    /// 보드를 읽는다 (파일이 바뀌었으면 다시 읽는다)
+    pub fn board_get(&self) -> Result<porchr_proto::Board> {
+        self.check_not_removed()?;
+        let mut b = self.board.lock().unwrap();
+        b.refresh()?;
+        Ok(b.board().clone())
+    }
+
+    /// 보드를 고친다. 돌려주는 값: (고친 항목, 고친 뒤 보드)
+    pub fn board_apply(&self, op: Op) -> Result<Result<(porchr_proto::BoardItem, porchr_proto::Board), OpError>> {
+        self.check_not_removed()?;
+        let mut b = self.board.lock().unwrap();
+        Ok(b.apply(op)?.map(|item| (item, b.board().clone())))
+    }
+
+    /// 한 번이라도 읽은 보드만: 누가 파일을 고쳤으면 다시 읽고 새 보드를 돌려준다 (코어가 1초마다 부른다)
+    pub fn refresh_board_if_loaded(&self) -> Option<porchr_proto::Board> {
+        if *self.removed.lock().unwrap() {
+            return None;
+        }
+        let mut b = self.board.lock().unwrap();
+        if !b.loaded() {
+            return None;
+        }
+        match b.refresh() {
+            Ok(true) => Some(b.board().clone()),
+            Ok(false) => None,
+            Err(e) => {
+                plog!("세션 {}: 보드를 다시 읽지 못했다: {e:#}", self.id);
+                None
+            }
+        }
     }
 
     /// 이 세션이 마지막으로 낸 슬래시 명령 목록을 바꾼다. 같으면 false

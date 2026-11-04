@@ -56,6 +56,24 @@
     },
     "SessionRemoved": {
       "$ref": "#/$defs/SessionRemoved"
+    },
+    "BoardResult": {
+      "$ref": "#/$defs/BoardResult"
+    },
+    "BoardAddParams": {
+      "$ref": "#/$defs/BoardAddParams"
+    },
+    "BoardUpdateParams": {
+      "$ref": "#/$defs/BoardUpdateParams"
+    },
+    "BoardRemoveParams": {
+      "$ref": "#/$defs/BoardRemoveParams"
+    },
+    "BoardItemResult": {
+      "$ref": "#/$defs/BoardItemResult"
+    },
+    "BoardChanged": {
+      "$ref": "#/$defs/BoardChanged"
     }
   },
   "$defs": {
@@ -2088,6 +2106,281 @@
         "sessionId"
       ],
       "description": "`sessions.removed` 알림"
+    },
+    "BoardResult": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "줄여 쓴 id를 풀어 준 전체 id"
+        },
+        "path": {
+          "type": "string",
+          "description": "원본 파일 (`board.md`). 아직 없을 수 있다 (항목을 처음 더할 때 생긴다)"
+        },
+        "board": {
+          "$ref": "#/$defs/Board"
+        }
+      },
+      "required": [
+        "sessionId",
+        "path",
+        "board"
+      ],
+      "description": "`board.get`의 결과"
+    },
+    "Board": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BoardItem"
+          }
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "description": "보드 전체. 항목은 칸 순서([`BoardKind::ALL`]), 칸 안에서는 파일 순서다"
+    },
+    "BoardItem": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "보드 안에서 겹치지 않는 id (예: `b3`)"
+        },
+        "kind": {
+          "$ref": "#/$defs/BoardKind"
+        },
+        "text": {
+          "type": "string",
+          "description": "한 줄"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "자세히 (여러 줄일 수 있다)"
+        },
+        "done": {
+          "type": "boolean",
+          "description": "끝났다 (할 일), 정해졌다 (정할 것)"
+        },
+        "seq": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "원래 메시지: 이 세션 이벤트의 seq. 사용자가 손으로 더한 항목에는 없다"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "text"
+      ]
+    },
+    "BoardKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "decision",
+          "description": "결정 (정한 것)"
+        },
+        {
+          "type": "string",
+          "const": "question",
+          "description": "정할 것 (사용자에게 물을 것). 정해지면 결정으로 옮긴다"
+        },
+        {
+          "type": "string",
+          "const": "todo",
+          "description": "할 일"
+        },
+        {
+          "type": "string",
+          "const": "note",
+          "description": "메모 (알게 된 것). 형식을 벗어난 줄도 여기로 온다"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+        }
+      ],
+      "description": "보드 항목의 칸"
+    },
+    "BoardAddParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/BoardKind"
+        },
+        "text": {
+          "type": "string",
+          "description": "한 줄 (줄바꿈은 빈칸으로 바꾼다)"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seq": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "원래 메시지의 seq (대화 창에서 블록을 더할 때)"
+        },
+        "toolCallId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이 도구 호출에서 더한다 (porchr MCP 서버가 준다). 코어가 그 도구 호출 이벤트의 seq를 원래 메시지로 붙인다"
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "누가 고쳤나 (예: \"agent\", \"porchr-ui\", \"porchr-cli\"). 없으면 \"client\""
+        }
+      },
+      "required": [
+        "sessionId",
+        "kind",
+        "text"
+      ],
+      "description": "`board.add`"
+    },
+    "BoardUpdateParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "빈 글이면 자세히를 지운다"
+        },
+        "done": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "toolCallId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이 도구 호출에서 고친다 (porchr MCP 서버가 준다). 칸이나 글을 바꾸면 원래 메시지를 그 도구 호출 자리로 옮긴다\n(정할 것이 정해진 자리). 끝 표시만 바꾸면 그대로 둔다"
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "id"
+      ],
+      "description": "`board.update`. 준 필드만 바꾼다"
+    },
+    "BoardRemoveParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "id"
+      ],
+      "description": "`board.remove`"
+    },
+    "BoardItemResult": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "item": {
+          "$ref": "#/$defs/BoardItem"
+        }
+      },
+      "required": [
+        "sessionId",
+        "item"
+      ],
+      "description": "`board.add`·`board.update`·`board.remove`의 결과"
+    },
+    "BoardChanged": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "board": {
+          "$ref": "#/$defs/Board"
+        },
+        "by": {
+          "type": "string",
+          "description": "누가 고쳤나: RPC의 `by`, 파일을 직접 고쳤으면 \"file\""
+        }
+      },
+      "required": [
+        "sessionId",
+        "board",
+        "by"
+      ],
+      "description": "`board.changed` 알림"
     }
   }
 }

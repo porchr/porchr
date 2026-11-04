@@ -8,10 +8,12 @@
 #[macro_use]
 pub mod log;
 pub mod adapter;
+pub mod board;
 pub mod commands;
 pub mod config;
 pub mod hub;
 pub mod index;
+pub mod mcp;
 pub mod rpc;
 pub mod session;
 pub mod store;

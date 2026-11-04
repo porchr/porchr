@@ -11,7 +11,7 @@ use porchr_core::adapter::AgentAdapter;
 use porchr_core::index::{Index, NoIndex};
 use porchr_core::{hub, plog, rpc};
 use porchr_proto::rpc::{
-    method, notify, CreateParams, CreateResult, DeleteResult, ElicitationRespondParams, ElicitationRespondResult, PermissionRespondParams,
+    method, notify, BoardResult, CreateParams, CreateResult, DeleteResult, ElicitationRespondParams, ElicitationRespondResult, PermissionRespondParams,
     PermissionRespondResult, PromptParams, PromptResult, SessionRef, SubscribeParams, SubscribeResult,
 };
 use porchr_proto::{
@@ -123,8 +123,27 @@ enum Cmd {
         #[arg(required = true)]
         sessions: Vec<String>,
     },
+    /// 세션의 맥락 보드를 보여 준다 (원본: 상태 폴더의 sessions/<id>/board.md, nvim에서 고쳐도 된다)
+    Board {
+        session: String,
+        /// 보드 파일 경로만 출력한다 (예: `nvim "$(porchr board <id> --path)"`)
+        #[arg(long, conflicts_with = "json")]
+        path: bool,
+        /// JSON으로 출력한다
+        #[arg(long)]
+        json: bool,
+    },
     /// 색인을 지우고 세션 기록(원본)에서 다시 만든다. 코어가 꺼져 있어야 한다
     Reindex,
+    /// porchr MCP 서버 (맥락 보드 도구). 코어가 에이전트를 띄울 때 붙인다. 사람이 부르는 명령이 아니다
+    #[command(hide = true)]
+    Mcp {
+        #[arg(long)]
+        session: String,
+        /// 코어 소켓
+        #[arg(long)]
+        socket: PathBuf,
+    },
     /// UI를 띄운다 (porchr-ui를 실행한다. 인자는 그대로 넘긴다: `porchr ui [세션] [--cwd] [--permission-mode]`)
     Ui {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -135,7 +154,7 @@ enum Cmd {
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
-    if !matches!(cli.cmd, Cmd::Daemon) {
+    if !matches!(cli.cmd, Cmd::Daemon | Cmd::Mcp { .. }) {
         // CLI 명령은 `| head`, `| grep -q`처럼 파이프가 먼저 닫혀도 panic 없이 조용히 끝난다.
         // 데몬은 그대로 둔다 (Rust 기본값: SIGPIPE 무시). 소켓 쓰기 오류로 죽으면 안 된다
         unsafe {
@@ -149,8 +168,13 @@ async fn main() {
 }
 
 async fn run(cli: Cli) -> Result<()> {
+    // MCP 서버는 코어 소켓만 쓴다 (에이전트가 띄우므로 환경 변수가 적을 수 있다)
+    if let Cmd::Mcp { session, socket } = cli.cmd {
+        return porchr_core::mcp::serve_stdio(session, socket).await;
+    }
     let paths = Paths::from_env()?;
     match cli.cmd {
+        Cmd::Mcp { .. } => unreachable!("위에서 다뤘다"),
         Cmd::Daemon => run_daemon(paths).await,
         Cmd::Status => cmd_status(&paths).await,
         Cmd::Stop => cmd_stop(&paths).await,
@@ -201,6 +225,19 @@ async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Cmd::Reindex => cmd_reindex(&paths).await,
+        Cmd::Board { session, path, json } => {
+            let mut c = Client::connect(&paths, true).await?;
+            let r: BoardResult = c.call_as(method::BOARD_GET, SessionRef { session_id: session }).await?;
+            if path {
+                println!("{}", r.path);
+            } else if json {
+                println!("{}", serde_json::to_string(&r)?);
+            } else {
+                print!("{}", porchr_core::board::text(&r.board, true));
+                println!("(파일: {})", r.path);
+            }
+            Ok(())
+        }
         Cmd::Ui { args } => {
             use std::os::unix::process::CommandExt;
             let bin = porchr_client::porchr_ui_bin();
@@ -241,6 +278,12 @@ async fn run_daemon(paths: Paths) -> Result<()> {
     let claude_bin = claude.bin().to_string();
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(claude)];
     let hub = hub::Hub::load(paths.clone(), adapters, open_index(&paths))?;
+    // 에이전트에 porchr MCP 서버(맥락 보드 도구)를 붙인다: 이 바이너리의 `porchr mcp` (ADR-0020)
+    match std::env::current_exe() {
+        Ok(exe) => hub.enable_mcp(exe),
+        Err(e) => plog!("이 바이너리 경로를 몰라서 맥락 보드 MCP를 붙이지 않는다: {e}"),
+    }
+    hub.spawn_board_watch();
     plog!(
         "코어 시작 (버전 {}, 프로토콜 {}, pid {}, 소켓 {}, 세션 {}개, claude: {claude_bin})",
         env!("CARGO_PKG_VERSION"),

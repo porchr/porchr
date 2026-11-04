@@ -109,6 +109,10 @@ impl ClaudeNormalizer {
                 self.init_commands = Some(initialize_commands(&v["response"]["response"]["commands"]));
                 self.commands_event().map(Out::Event).into_iter().collect()
             }
+            // 우리가 보낸 mcp_status의 답
+            (Some("control_response"), _) if v["response"]["response"]["mcpServers"].is_array() => {
+                self.mcp_status(&v["response"]["response"]["mcpServers"]).map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect()
+            }
             (Some("result"), _) => self.result(v).into_iter().map(Out::Event).collect(),
             // control_response(우리 interrupt에 대한 답), hook_*, status, thinking_tokens 등은 원본만 남긴다
             _ => vec![],
@@ -183,6 +187,23 @@ impl ClaudeNormalizer {
         }
         init.permission_mode = Some(mode.to_string());
         Some(SessionStatePatch { permission_mode: Some(mode.to_string()), ..Default::default() })
+    }
+
+    /// MCP 연결 상태가 바뀌었으면 낸다 (`mcp_status` 답, init과 같은 모양 `{name, status}`)
+    fn mcp_status(&mut self, servers: &Value) -> Option<SessionStatePatch> {
+        let mut now: Vec<McpServerStatus> = servers
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|s| McpServerStatus { name: str_of(s, "name").unwrap_or("?").into(), status: str_of(s, "status").unwrap_or("?").into() })
+            .collect();
+        now.sort();
+        let init = self.last_init.get_or_insert_with(InitSummary::default);
+        if init.mcp_servers == now {
+            return None;
+        }
+        init.mcp_servers = now.clone();
+        Some(SessionStatePatch { mcp_servers: Some(now), ..Default::default() })
     }
 
     /// init은 턴마다 온다 (P0 보고서). 바뀐 필드만 낸다. 슬래시 명령 목록이 바뀌면 그것도 낸다
@@ -649,6 +670,30 @@ mod tests {
         // 오류 답(명령 목록 없음)은 무시한다
         let err = json!({"type": "control_response", "response": {"subtype": "error", "request_id": "porchr-init-2", "error": "x"}});
         assert!(n.on_out(&err).is_empty());
+    }
+
+    #[test]
+    fn mcp_status_answers_update_mcp_servers() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut n = ClaudeNormalizer::new(PathBuf::from("/w"), flag);
+        let status = |list: Value| json!({"type": "control_response", "response": {"subtype": "success", "request_id": "porchr-mcp-1", "response": {"mcpServers": list}}});
+        let patch = |outs: Vec<Out>| match outs.as_slice() {
+            [Out::Event(B::SessionState(p))] => p.mcp_servers.clone(),
+            [] => None,
+            other => panic!("{other:?}"),
+        };
+        let pending = json!([{"name": "porchr", "status": "connected", "config": {}}, {"name": "claude.ai Drive", "status": "pending"}]);
+        let got = patch(n.on_out(&status(pending.clone()))).expect("처음 답은 낸다");
+        assert_eq!(got.iter().map(|s| (s.name.as_str(), s.status.as_str())).collect::<Vec<_>>(), [("claude.ai Drive", "pending"), ("porchr", "connected")]);
+        assert!(patch(n.on_out(&status(pending))).is_none(), "같으면 내지 않는다");
+        let connected = json!([{"name": "porchr", "status": "connected"}, {"name": "claude.ai Drive", "status": "connected"}]);
+        assert!(patch(n.on_out(&status(connected))).is_some(), "pending이 풀리면 낸다");
+        // 첫 init: mcp_servers가 이미 같으면 그 필드는 다시 내지 않는다 (다른 필드는 낸다)
+        let init = json!({"type": "system", "subtype": "init", "model": "m", "tools": [], "mcp_servers": [{"name": "porchr", "status": "connected"}, {"name": "claude.ai Drive", "status": "connected"}]});
+        let outs = n.on_out(&init);
+        let Some(Out::Event(B::SessionState(p))) = outs.first() else { panic!("{outs:?}") };
+        assert_eq!(p.model.as_deref(), Some("m"));
+        assert!(p.mcp_servers.is_none());
     }
 
     #[test]

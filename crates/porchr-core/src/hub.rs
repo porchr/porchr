@@ -1,6 +1,7 @@
 //! 코어 전체 상태: 에이전트 어댑터, 세션 목록, 이벤트 버스.
 
-use crate::adapter::{AgentAdapter, Answer, ElicitationAnswer, SpawnSpec};
+use crate::adapter::{AgentAdapter, Answer, ElicitationAnswer, McpServerSpec, SpawnSpec};
+use crate::board::{Op, OpError};
 use crate::commands::CommandCache;
 use crate::config;
 use crate::index::Index;
@@ -8,15 +9,15 @@ use crate::session::{Channels, Session, SessionChange, Want};
 use crate::store::{self, SessionMeta, SESSION_FORMAT};
 use crate::log::now_ms;
 use porchr_client::paths::Paths;
-use porchr_proto::rpc::{code, ElicitationRespondParams, PermissionRespondParams, RpcError};
+use porchr_proto::rpc::{code, BoardAddParams, BoardChanged, BoardRemoveParams, BoardUpdateParams, ElicitationRespondParams, PermissionRespondParams, RpcError};
 use porchr_proto::{
-    Decision, ElicitationAction, ElicitationProperty, ElicitationResolved, ElicitationSchema, ElicitationValue, Event,
+    Board, BoardItem, Decision, ElicitationAction, ElicitationProperty, ElicitationResolved, ElicitationSchema, ElicitationValue, Event,
     PermissionOption, PermissionOptionKind, PermissionResolved, SessionInfo, SessionState,
 };
 use porchr_proto::EventBody;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::{broadcast, Notify};
 
@@ -29,6 +30,8 @@ pub struct Hub {
     index: Arc<dyn Index>,
     commands: Arc<CommandCache>,
     sessions: Mutex<BTreeMap<String, Arc<Session>>>,
+    /// porchr 바이너리. 있으면 에이전트에 porchr MCP 서버(`porchr mcp`, 맥락 보드 도구)를 붙인다 (ADR-0020)
+    mcp_bin: OnceLock<PathBuf>,
 }
 
 pub fn rpc_err(code: i64, message: impl Into<String>) -> RpcError {
@@ -85,7 +88,23 @@ impl Hub {
             index,
             commands,
             sessions: Mutex::new(sessions),
+            mcp_bin: OnceLock::new(),
         }))
+    }
+
+    /// 에이전트를 띄울 때 porchr MCP 서버(`<bin> mcp`)를 붙인다. 데몬이 자기 바이너리로 부른다
+    pub fn enable_mcp(&self, bin: PathBuf) {
+        let _ = self.mcp_bin.set(bin);
+    }
+
+    fn mcp_spec(&self, s: &Session) -> Option<McpServerSpec> {
+        let bin = self.mcp_bin.get()?;
+        Some(McpServerSpec {
+            name: crate::mcp::SERVER_NAME.into(),
+            command: bin.clone(),
+            args: vec!["mcp".into(), "--session".into(), s.id.clone(), "--socket".into(), self.paths.socket.to_string_lossy().into_owned()],
+            allowed_tools: crate::mcp::TOOLS.iter().map(|t| t.to_string()).collect(),
+        })
     }
 
     pub fn agents(&self) -> Vec<String> {
@@ -194,6 +213,7 @@ impl Hub {
                 resume: s.started(),
                 permission_mode: s.permission_mode.clone(),
                 prompt_suggestions,
+                mcp: self.mcp_spec(s),
             };
             let p = adapter.spawn(spec, s.clone()).map_err(|e| {
                 let msg = format!("에이전트를 띄우지 못했다: {e:#}");
@@ -352,6 +372,67 @@ impl Hub {
         Ok(dest)
     }
 
+    // ── 맥락 보드 (ADR-0020) ───────────────────────────────
+
+    pub fn board_get(&self, s: &Arc<Session>) -> Result<(PathBuf, Board), RpcError> {
+        let board = s.board_get().map_err(|e| rpc_err(code::INTERNAL, format!("보드를 읽지 못했다: {e:#}")))?;
+        Ok((s.board_path(), board))
+    }
+
+    /// 항목을 더한다. 원래 메시지: `seq`를 주면 그것, 도구 호출에서 더하면 그 `tool_call` 이벤트
+    /// (MCP 호출이 에이전트 출력보다 먼저 닿을 수 있어서 1초까지 기다린다), 그것도 없으면 지금 마지막 seq
+    pub async fn board_add(&self, s: &Arc<Session>, p: BoardAddParams) -> Result<BoardItem, RpcError> {
+        let seq = match (p.seq, p.tool_call_id.as_deref()) {
+            (Some(seq), _) => Some(seq),
+            (None, Some(id)) => Some(tool_seq_or_last(s, id).await),
+            (None, None) => None,
+        };
+        self.board_op(s, Op::Add { kind: p.kind, text: p.text, detail: p.detail, seq }, p.by)
+    }
+
+    /// 고친다. 도구 호출에서 칸이나 글을 바꾸면 원래 메시지를 그 도구 호출로 옮긴다 (정할 것 → 결정: 정한 자리)
+    pub async fn board_update(&self, s: &Arc<Session>, p: BoardUpdateParams) -> Result<BoardItem, RpcError> {
+        let seq = match p.tool_call_id.as_deref() {
+            Some(id) if p.kind.is_some() || p.text.is_some() => Some(tool_seq_or_last(s, id).await),
+            _ => None,
+        };
+        self.board_op(s, Op::Update { id: p.id, kind: p.kind, text: p.text, detail: p.detail, done: p.done, seq }, p.by)
+    }
+
+    pub fn board_remove(&self, s: &Arc<Session>, p: BoardRemoveParams) -> Result<BoardItem, RpcError> {
+        self.board_op(s, Op::Remove { id: p.id }, p.by)
+    }
+
+    fn board_op(&self, s: &Arc<Session>, op: Op, by: Option<String>) -> Result<BoardItem, RpcError> {
+        let (item, board) = match s.board_apply(op) {
+            Ok(Ok(x)) => x,
+            Ok(Err(OpError::NotFound(id))) => return Err(rpc_err(code::BOARD_ITEM_NOT_FOUND, format!("보드에 그 항목이 없다: {id}"))),
+            Ok(Err(OpError::Invalid(m))) => return Err(rpc_err(code::INVALID_PARAMS, m)),
+            Err(e) => return Err(rpc_err(code::INTERNAL, format!("보드를 쓰지 못했다: {e:#}"))),
+        };
+        let _ = self.changes_tx.send(SessionChange::Board(BoardChanged { session_id: s.id.clone(), board, by: by.unwrap_or_else(|| "client".into()) }));
+        Ok(item)
+    }
+
+    /// 1초마다 한 번이라도 읽은 보드 파일을 보고, 누가 고쳤으면(nvim 등) 다시 읽어 모든 연결에 알린다
+    pub fn spawn_board_watch(self: &Arc<Self>) {
+        let hub = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tick.tick().await;
+                let Some(hub) = hub.upgrade() else { return };
+                let all: Vec<Arc<Session>> = hub.sessions.lock().unwrap().values().cloned().collect();
+                for s in all {
+                    if let Some(board) = s.refresh_board_if_loaded() {
+                        plog!("세션 {}: 보드 파일이 바뀌어 다시 읽었다 (항목 {}개)", s.id, board.items.len());
+                        let _ = hub.changes_tx.send(SessionChange::Board(BoardChanged { session_id: s.id.clone(), board, by: "file".into() }));
+                    }
+                }
+            }
+        });
+    }
+
     pub async fn shutdown_all(&self) {
         let all: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
         for s in all {
@@ -444,6 +525,28 @@ fn check_answers(schema: &ElicitationSchema, content: &std::collections::BTreeMa
         }
     }
     Ok(())
+}
+
+/// 그 도구 호출의 seq. 1초 안에 안 오면 지금 마지막 seq
+async fn tool_seq_or_last(s: &Session, tool_call_id: &str) -> u64 {
+    match wait_tool_seq(s, tool_call_id).await {
+        Some(seq) => seq,
+        None => {
+            plog!("세션 {}: 보드 항목의 도구 호출 {tool_call_id}을 찾지 못해 마지막 seq로 둔다", s.id);
+            s.last_seq()
+        }
+    }
+}
+
+/// 그 도구 호출의 `tool_call` 이벤트가 올 때까지 25ms 간격으로 1초까지 기다린다
+async fn wait_tool_seq(s: &Session, tool_call_id: &str) -> Option<u64> {
+    for _ in 0..40 {
+        if let Some(seq) = s.tool_call_seq(tool_call_id) {
+            return Some(seq);
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    s.tool_call_seq(tool_call_id)
 }
 
 /// 턴이 끝나거나 프로세스가 없어질 때까지 50ms 간격으로 `tries`번 본다

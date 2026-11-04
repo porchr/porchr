@@ -7,7 +7,7 @@ use crate::hub::{rpc_err, Hub};
 use crate::session::{Session, SessionChange};
 use anyhow::Result;
 use porchr_proto::rpc::{
-    code, method, notify, CreateParams, CreateResult, DeleteResult, ElicitationRespondParams, ElicitationRespondResult, HelloResult, Notification, PermissionRespondParams,
+    code, method, notify, BoardAddParams, BoardItemResult, BoardRemoveParams, BoardResult, BoardUpdateParams, CreateParams, CreateResult, DeleteResult, ElicitationRespondParams, ElicitationRespondResult, HelloResult, Notification, PermissionRespondParams,
     PermissionRespondResult, PromptParams, PromptResult, Request, Response, RpcError, SessionRef, SessionRemoved, SubscribeParams,
     SubscribeResult, JSONRPC,
 };
@@ -92,6 +92,7 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                         let line = match change {
                             SessionChange::Updated(info) => notification(notify::SESSIONS_CHANGED, &info),
                             SessionChange::Removed(session_id) => notification(notify::SESSIONS_REMOVED, &SessionRemoved { session_id }),
+                            SessionChange::Board(changed) => notification(notify::BOARD_CHANGED, &changed),
                         };
                         if tx.send(line).await.is_err() {
                             break;
@@ -201,6 +202,30 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value) -> Result<Value, RpcEr
             let s = hub.resolve(&p.session_id)?;
             let trash = hub.delete(&s).await?;
             to_value(DeleteResult { session_id: s.id.clone(), trash_path: trash.display().to_string() })
+        }
+        method::BOARD_GET => {
+            let p: SessionRef = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            let (path, board) = hub.board_get(&s)?;
+            to_value(BoardResult { session_id: s.id.clone(), path: path.display().to_string(), board })
+        }
+        method::BOARD_ADD => {
+            let p: BoardAddParams = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            let item = hub.board_add(&s, p).await?;
+            to_value(BoardItemResult { session_id: s.id.clone(), item })
+        }
+        method::BOARD_UPDATE => {
+            let p: BoardUpdateParams = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            let item = hub.board_update(&s, p).await?;
+            to_value(BoardItemResult { session_id: s.id.clone(), item })
+        }
+        method::BOARD_REMOVE => {
+            let p: BoardRemoveParams = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            let item = hub.board_remove(&s, p)?;
+            to_value(BoardItemResult { session_id: s.id.clone(), item })
         }
         method::SHUTDOWN => {
             // 응답이 먼저 나가도록 조금 뒤에 끈다

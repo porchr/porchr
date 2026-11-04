@@ -1,6 +1,7 @@
 //! 코어 전체 상태: 에이전트 어댑터, 세션 목록, 이벤트 버스.
 
 use crate::adapter::{AgentAdapter, Answer, ElicitationAnswer, SpawnSpec};
+use crate::commands::CommandCache;
 use crate::config;
 use crate::index::Index;
 use crate::session::{Channels, Session, SessionChange, Want};
@@ -26,6 +27,7 @@ pub struct Hub {
     pub shutdown: Notify,
     adapters: BTreeMap<&'static str, Arc<dyn AgentAdapter>>,
     index: Arc<dyn Index>,
+    commands: Arc<CommandCache>,
     sessions: Mutex<BTreeMap<String, Arc<Session>>>,
 }
 
@@ -38,7 +40,8 @@ impl Hub {
     pub fn load(paths: Paths, adapters: Vec<Arc<dyn AgentAdapter>>, index: Arc<dyn Index>) -> anyhow::Result<Arc<Self>> {
         let (events_tx, _) = broadcast::channel(1024);
         let (changes_tx, _) = broadcast::channel(64);
-        let ch = Channels { events: events_tx.clone(), changes: changes_tx.clone() };
+        let commands = Arc::new(CommandCache::open(paths.state.join("commands.json")));
+        let ch = Channels { events: events_tx.clone(), changes: changes_tx.clone(), commands: commands.clone() };
         let mut sessions = BTreeMap::new();
         let mut skipped_old = 0;
         if let Ok(rd) = std::fs::read_dir(paths.sessions_dir()) {
@@ -80,6 +83,7 @@ impl Hub {
             shutdown: Notify::new(),
             adapters: adapters.into_iter().map(|a| (a.name(), a)).collect(),
             index,
+            commands,
             sessions: Mutex::new(sessions),
         }))
     }
@@ -137,10 +141,15 @@ impl Hub {
             turn_start_seq: 0,
             title: None,
         };
-        let ch = Channels { events: self.events_tx.clone(), changes: self.changes_tx.clone() };
+        let ch = Channels { events: self.events_tx.clone(), changes: self.changes_tx.clone(), commands: self.commands.clone() };
         let s = store::write_meta(&dir, &meta)
             .and_then(|_| Session::open(meta, dir, &ch, self.index.clone()))
             .map_err(|e| rpc_err(code::INTERNAL, format!("세션을 만들지 못했다: {e:#}")))?;
+        // 첫 질문 전에도 슬래시 명령을 고를 수 있게 기억한 목록을 낸다. 프로세스가 뜨면 에이전트가 새 목록을 낸다
+        if let Some(available_commands) = self.commands.get(&s.agent, &s.cwd) {
+            s.note_commands(&available_commands);
+            s.emit(EventBody::AvailableCommandsUpdate(porchr_proto::AvailableCommandsUpdate { available_commands }));
+        }
         self.sessions.lock().unwrap().insert(id, s.clone());
         let _ = self.changes_tx.send(SessionChange::Updated(s.info()));
         plog!("세션 {} 생성 ({}, {}, 권한 모드 {})", s.id, s.agent, s.cwd.display(), s.permission_mode.as_deref().unwrap_or("CLI 설정"));

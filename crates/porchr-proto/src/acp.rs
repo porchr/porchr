@@ -233,6 +233,41 @@ pub struct AvailableCommandsUpdate {
 pub struct AvailableCommand {
     pub name: String,
     pub description: String,
+    /// 인자를 받는 명령이면 인자 힌트 (ACP v1 `input`, 모양 없는 입력 하나)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<AvailableCommandInput>,
+    /// 에이전트·porchr에만 있는 정보 (ACP `_meta`). porchr 확장 `_meta.porchr.aliases`: 같은 명령의 다른 이름
+    /// (`clear` → `reset`, `new`). 자동완성이 이 이름으로도 찾는다
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
+}
+
+impl AvailableCommand {
+    /// 이름만 아는 명령 (설명 없음)
+    pub fn named(name: impl Into<String>) -> Self {
+        Self { name: name.into(), description: String::new(), input: None, meta: None }
+    }
+
+    /// 다른 이름을 `_meta.porchr.aliases`에 둔다 (빈 목록이면 두지 않는다)
+    pub fn with_aliases(mut self, aliases: Vec<String>) -> Self {
+        self.meta = (!aliases.is_empty()).then(|| serde_json::json!({"porchr": {"aliases": aliases}}));
+        self
+    }
+
+    pub fn hint(&self) -> Option<&str> {
+        self.input.as_ref().map(|i| i.hint.as_str()).filter(|h| !h.is_empty())
+    }
+
+    pub fn aliases(&self) -> Vec<&str> {
+        self.meta.as_ref().and_then(|m| m.pointer("/porchr/aliases")).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect()
+    }
+}
+
+/// 명령 인자 (ACP v1 `UnstructuredCommandInput`)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AvailableCommandInput {
+    /// 인자 자리에 흐리게 보이는 글 (`<optional custom summarization instructions>`)
+    pub hint: String,
 }
 
 /// 문맥 창 사용량

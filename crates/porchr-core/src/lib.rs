@@ -8,6 +8,7 @@
 #[macro_use]
 pub mod log;
 pub mod adapter;
+pub mod commands;
 pub mod config;
 pub mod hub;
 pub mod index;

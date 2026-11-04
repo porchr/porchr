@@ -60,6 +60,23 @@ LAST="$(wc -l < "$TMP/all.jsonl" | tr -d ' ')"
 [ "$(wc -l < "$TMP/tail.jsonl" | tr -d ' ')" = 2 ] || fail "--after 뒤의 이벤트가 2개가 아니다"
 pass "저장소: seq 1~$LAST 빈틈없음, --after로 이어받기"
 
+# 슬래시 명령 (ui-overhaul 17장): initialize의 설명·인자 힌트, 새 세션은 첫 질문 전에 기억한 목록을 받는다
+python3 -I -c '
+import json,sys
+ls=[json.loads(l) for l in open(sys.argv[1]) if "\"available_commands_update\"" in l]
+c={x["name"]:x for x in ls[-1]["payload"]["availableCommands"]}
+assert c["compact"]["input"]["hint"].startswith("<optional"), c["compact"]
+assert c["clear"]["_meta"]["porchr"]["aliases"]==["reset","new"]
+assert c["compact"]["description"].startswith("Free up context")
+' "$TMP/all.jsonl" || fail "슬래시 명령 목록에 설명·인자 힌트·별칭이 없다"
+SID2="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" events "$SID2" > "$TMP/new2.jsonl"
+head -1 "$TMP/new2.jsonl" | grep -q '"kind":"available_commands_update"' || fail "새 세션은 기억한 명령 목록을 바로 받아야 한다"
+grep -q '"name":"compact"' "$TMP/new2.jsonl" || fail "기억한 목록에 compact가 없다"
+[ -s "$TMP/state/commands.json" ] || fail "명령 목록 기억 파일이 없다"
+"$BIN" rm "$SID2" > /dev/null
+pass "슬래시 명령: 설명·인자 힌트·별칭, 새 세션은 첫 질문 전에 기억한 목록"
+
 # 환경 변수
 [ -s "$TMP/env.log" ] || fail "가짜 claude가 환경 변수 기록을 남기지 않았다"
 grep -qv '^\[\]$' "$TMP/env.log" && fail "막아야 할 환경 변수가 새어 들어갔다: $(cat "$TMP/env.log")"

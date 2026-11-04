@@ -838,12 +838,39 @@
         },
         "description": {
           "type": "string"
+        },
+        "input": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AvailableCommandInput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "인자를 받는 명령이면 인자 힌트 (ACP v1 `input`, 모양 없는 입력 하나)"
+        },
+        "_meta": {
+          "description": "에이전트·porchr에만 있는 정보 (ACP `_meta`). porchr 확장 `_meta.porchr.aliases`: 같은 명령의 다른 이름\n(`clear` → `reset`, `new`). 자동완성이 이 이름으로도 찾는다"
         }
       },
       "required": [
         "name",
         "description"
       ]
+    },
+    "AvailableCommandInput": {
+      "type": "object",
+      "properties": {
+        "hint": {
+          "type": "string",
+          "description": "인자 자리에 흐리게 보이는 글 (`<optional custom summarization instructions>`)"
+        }
+      },
+      "required": [
+        "hint"
+      ],
+      "description": "명령 인자 (ACP v1 `UnstructuredCommandInput`)"
     },
     "UsageUpdate": {
       "type": "object",

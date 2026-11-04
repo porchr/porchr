@@ -3,6 +3,7 @@
 //! - 실행 명령: `claude -p --input-format stream-json --output-format stream-json --verbose
 //!   --include-partial-messages --permission-prompt-tool stdio [--permission-mode M] (--session-id ID | --resume ID)`
 //! - 권한 모드는 사용자가 켰을 때만 넘긴다. 아니면 Claude settings.json이 정한다 (ADR-0009)
+//! - 띄우자마자 제어 요청 `initialize`를 보내 슬래시 명령의 설명·인자 힌트·별칭을 받는다 (`init`에는 이름만 온다)
 //! - 쓰지 않는 것: `--bare` (OAuth를 안 읽는다)
 
 mod normalize;
@@ -121,7 +122,11 @@ impl AgentAdapter for ClaudeAdapter {
         let normalizer = ClaudeNormalizer::new(spec.cwd.clone(), interrupt_sent.clone());
         // 읽는 쪽은 약한 핸들만 쥔다. 그래야 close_input으로 표준 입력이 닫힌다
         tokio::spawn(process::reader_loop(sink.clone(), child, stdout, tx.downgrade(), normalizer, kill.clone()));
-        Ok(Box::new(ClaudeProcess::new(tx, sink, interrupt_sent, kill)))
+        let process = ClaudeProcess::new(tx, sink, interrupt_sent, kill);
+        if let Err(e) = process.request_initialize() {
+            porchr_core::plog!("세션 {}: initialize를 보내지 못했다: {e:#}", spec.session_id);
+        }
+        Ok(Box::new(process))
     }
 }
 

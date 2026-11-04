@@ -1,6 +1,7 @@
 //! 세션 하나: 저장, 상태, 기다리는 권한 요청, 에이전트 프로세스. [`AgentSink`]를 구현한다.
 
 use crate::adapter::{AgentProcess, AgentSink, Pending, PendingKind, RawDir};
+use crate::commands::CommandCache;
 use crate::index::{Index, SessionRow};
 use crate::store::{self, EventLog, EventReader, JsonlEventLog, SessionMeta};
 use anyhow::Result;
@@ -36,6 +37,9 @@ pub struct Session {
     events_tx: broadcast::Sender<Event>,
     changes_tx: broadcast::Sender<SessionChange>,
     index: Arc<dyn Index>,
+    commands: Arc<CommandCache>,
+    /// 이 세션이 마지막으로 낸 슬래시 명령 목록 (같은 목록을 또 쓰지 않는다. 코어가 다시 뜨면 비어 있다)
+    last_commands: Mutex<Option<Vec<porchr_proto::AvailableCommand>>>,
     /// 지웠나 (`session.delete`). 이 잠금 안에서 목록 알림·메타 저장·휴지통 옮기기를 해서,
     /// 지운 뒤 늦게 오는 상태 변화(프로세스가 끝나는 이벤트 등)가 세션을 되살리지 않게 한다
     removed: Mutex<bool>,
@@ -53,6 +57,8 @@ struct Inner {
 pub struct Channels {
     pub events: broadcast::Sender<Event>,
     pub changes: broadcast::Sender<SessionChange>,
+    /// 에이전트가 낸 슬래시 명령 목록을 기억한다 (commands.rs)
+    pub commands: Arc<CommandCache>,
 }
 
 impl Session {
@@ -82,6 +88,8 @@ impl Session {
             events_tx: ch.events.clone(),
             changes_tx: ch.changes.clone(),
             index,
+            commands: ch.commands.clone(),
+            last_commands: Mutex::new(None),
             removed: Mutex::new(false),
         });
         if started {
@@ -350,6 +358,16 @@ impl Session {
         ev
     }
 
+    /// 이 세션이 마지막으로 낸 슬래시 명령 목록을 바꾼다. 같으면 false
+    pub fn note_commands(&self, commands: &[porchr_proto::AvailableCommand]) -> bool {
+        let mut g = self.last_commands.lock().unwrap();
+        if g.as_deref() == Some(commands) {
+            return false;
+        }
+        *g = Some(commands.to_vec());
+        true
+    }
+
     pub fn set_state(&self, state: SessionState) {
         if self.state() != state {
             self.emit(EventBody::SessionState(SessionStatePatch::state(state)));
@@ -366,6 +384,13 @@ impl AgentSink for Session {
 
     fn event(&self, body: EventBody) {
         let ended = matches!(body, EventBody::TurnEnded(_));
+        if let EventBody::AvailableCommandsUpdate(c) = &body {
+            self.commands.put(&self.agent, &self.cwd, &c.available_commands);
+            // 이 세션이 이미 같은 목록을 냈으면(새 세션에 낸 기억한 목록 등) 또 쓰지 않는다 (목록이 25KB쯤이다)
+            if !self.note_commands(&c.available_commands) {
+                return;
+            }
+        }
         // 턴 밖에서 에이전트의 출력이 오면 에이전트가 스스로 턴을 시작한 것이다
         if opens_turn(&body) && self.state() == SessionState::Idle {
             self.begin_agent_turn();
@@ -491,7 +516,7 @@ mod tests {
     use porchr_proto::{ElicitationMode, ElicitationSchema, ToolCallUpdate, PROTOCOL_VERSION};
 
     fn channels() -> Channels {
-        Channels { events: broadcast::channel(64).0, changes: broadcast::channel(64).0 }
+        Channels { events: broadcast::channel(64).0, changes: broadcast::channel(64).0, commands: Arc::new(CommandCache::memory()) }
     }
 
     fn meta(started: bool) -> SessionMeta {

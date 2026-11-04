@@ -5,6 +5,7 @@
 - 녹화에 control_request가 있으면, 그 뒤는 control_response를 받은 다음에 낸다
 - 턴 도중 interrupt를 받으면 진짜 claude처럼 끝낸다: 기다리던 권한 요청은 control_cancel_request로 거두고,
   control_response와 result(error_during_execution, aborted_streaming)를 낸다
+- 제어 요청 initialize에는 같은 폴더의 `control_initialize.jsonl`에 녹화된 답(슬래시 명령 목록)으로 답한다
 - 줄 사이 간격: PORCHR_FAKE_DELAY (초, 기본 0.002)
 - 받은 argv를 PORCHR_FAKE_ARGV_LOG에, 막혀야 할 환경 변수가 새어 들어왔으면 PORCHR_FAKE_ENV_LOG에 남긴다
 """
@@ -104,9 +105,25 @@ def play(turn):
     return True
 
 
+def initialize_response(fixture):
+    """녹화된 initialize 답. 없으면 빈 목록"""
+    path = os.path.join(os.path.dirname(fixture), "control_initialize.jsonl")
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                m = json.loads(line).get("msg") or {}
+                r = (m.get("response") or {}).get("response")
+                if m.get("type") == "control_response" and isinstance(r, dict) and "commands" in r:
+                    return r
+    except OSError:
+        pass
+    return {"commands": []}
+
+
 def main():
     log_start()
-    turns = load_turns(os.environ["PORCHR_FAKE_FIXTURE"])
+    fixture = os.environ["PORCHR_FAKE_FIXTURE"]
+    turns = load_turns(fixture)
     threading.Thread(target=stdin_reader, daemon=True).start()
     k = 0
     while True:
@@ -124,6 +141,9 @@ def main():
         elif is_interrupt(m):
             out({"type": "control_response",
                  "response": {"subtype": "success", "request_id": m.get("request_id"), "response": {"still_queued": []}}})
+        elif m.get("type") == "control_request" and (m.get("request") or {}).get("subtype") == "initialize":
+            out({"type": "control_response",
+                 "response": {"subtype": "success", "request_id": m.get("request_id"), "response": initialize_response(fixture)}})
 
 
 main()

@@ -30,7 +30,15 @@ pub fn bodies() -> Vec<EventBody> {
             entries: vec![PlanEntry { content: "시험 쓰기".into(), priority: PlanEntryPriority::Medium, status: PlanEntryStatus::InProgress }],
         }),
         EventBody::AvailableCommandsUpdate(AvailableCommandsUpdate {
-            available_commands: vec![AvailableCommand { name: "compact".into(), description: "".into() }],
+            available_commands: vec![
+                AvailableCommand {
+                    name: "compact".into(),
+                    description: "Free up context".into(),
+                    input: Some(AvailableCommandInput { hint: "<optional custom summarization instructions>".into() }),
+                    meta: None,
+                },
+                AvailableCommand::named("clear").with_aliases(vec!["reset".into(), "new".into()]),
+            ],
         }),
         EventBody::UsageUpdate(UsageUpdate { used: 24038, size: 1_000_000, cost: Some(Cost { amount: 0.08, currency: "USD".into() }) }),
         EventBody::SessionState(SessionStatePatch {

@@ -43,7 +43,12 @@ struct InitSummary {
 pub struct ClaudeNormalizer {
     cwd: PathBuf,
     last_init: Option<InitSummary>,
-    last_commands: Option<Vec<String>>,
+    /// `initialize` 답의 슬래시 명령 (설명·인자 힌트·별칭). 없으면 `init`의 이름만 쓴다
+    init_commands: Option<Vec<AvailableCommand>>,
+    /// 마지막 `init`의 슬래시 명령 이름
+    init_names: Option<Vec<String>>,
+    /// 마지막으로 낸 목록 (바뀔 때만 낸다)
+    last_commands: Option<Vec<AvailableCommand>>,
     /// 코어가 interrupt를 보냈으면 true. 다음 result를 cancelled로 바꾸고 내린다
     interrupt_sent: Arc<AtomicBool>,
 }
@@ -54,7 +59,7 @@ fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 
 impl ClaudeNormalizer {
     pub fn new(cwd: PathBuf, interrupt_sent: Arc<AtomicBool>) -> Self {
-        Self { cwd, last_init: None, last_commands: None, interrupt_sent }
+        Self { cwd, last_init: None, init_commands: None, init_names: None, last_commands: None, interrupt_sent }
     }
 
     pub fn on_out(&mut self, v: &Value) -> Vec<Out> {
@@ -82,9 +87,16 @@ impl ClaudeNormalizer {
                 ..Default::default()
             })),
             (Some("stream_event"), _) => stream_event(v).into_iter().map(Out::Event).collect(),
+            // 로컬 슬래시 명령(`/context` 등)의 출력은 모델을 부르지 않아 스트리밍 조각 없이 `<synthetic>` 메시지로만 온다
+            (Some("assistant"), _) if v["message"]["model"] == "<synthetic>" => synthetic_text(v).into_iter().map(Out::Event).collect(),
             (Some("assistant"), _) => self.tool_uses(v).into_iter().map(Out::Event).collect(),
             (Some("user"), _) => tool_results(v).into_iter().map(Out::Event).collect(),
             (Some("rate_limit_event"), _) => ev(rate_limit(v)),
+            // 우리가 보낸 initialize의 답 (명령 목록이 든 답은 이것뿐이다)
+            (Some("control_response"), _) if v["response"]["response"]["commands"].is_array() => {
+                self.init_commands = Some(initialize_commands(&v["response"]["response"]["commands"]));
+                self.commands_event().map(Out::Event).into_iter().collect()
+            }
             (Some("result"), _) => self.result(v).into_iter().map(Out::Event).collect(),
             // control_response(우리 interrupt에 대한 답), hook_*, status, thinking_tokens 등은 원본만 남긴다
             _ => vec![],
@@ -204,14 +216,26 @@ impl ClaudeNormalizer {
         if !p.is_empty() {
             out.push(EventBody::SessionState(p));
         }
-        let commands: Vec<String> = v["slash_commands"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
-        if self.last_commands.as_ref() != Some(&commands) {
-            out.push(EventBody::AvailableCommandsUpdate(AvailableCommandsUpdate {
-                available_commands: commands.iter().map(|n| AvailableCommand { name: n.clone(), description: String::new() }).collect(),
-            }));
-            self.last_commands = Some(commands);
-        }
+        self.init_names = Some(v["slash_commands"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect());
+        out.extend(self.commands_event());
         out
+    }
+
+    /// `initialize`의 목록에 `init`에만 있는 이름(그 뒤 생긴 스킬 등)을 더한다. 바뀌었을 때만 낸다
+    fn commands_event(&mut self) -> Option<EventBody> {
+        let mut list: Vec<AvailableCommand> = self.init_commands.clone().unwrap_or_default();
+        for name in self.init_names.iter().flatten() {
+            if !list.iter().any(|c| &c.name == name || c.aliases().contains(&name.as_str())) {
+                list.push(AvailableCommand::named(name.clone()));
+            }
+        }
+        // `__remote-workflow` 같은 안쪽 명령은 사람이 고를 것이 아니다
+        list.retain(|c| !c.name.starts_with("__"));
+        if self.last_commands.as_ref() == Some(&list) {
+            return None;
+        }
+        self.last_commands = Some(list.clone());
+        Some(EventBody::AvailableCommandsUpdate(AvailableCommandsUpdate { available_commands: list }))
     }
 
     fn tool_uses(&self, v: &Value) -> Vec<EventBody> {
@@ -344,6 +368,30 @@ fn session_options(suggestions: &Value) -> Vec<(&'static str, String, Value)> {
     out
 }
 
+/// `initialize` 답의 `commands[{name, description, argumentHint, aliases}]`
+fn initialize_commands(v: &Value) -> Vec<AvailableCommand> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let name = str_of(c, "name").filter(|n| !n.is_empty())?;
+            let aliases = c["aliases"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+            Some(
+                AvailableCommand {
+                    name: name.to_string(),
+                    description: str_of(c, "description").unwrap_or_default().to_string(),
+                    input: str_of(c, "argumentHint")
+                        .map(str::trim)
+                        .filter(|h| !h.is_empty())
+                        .map(|h| porchr_proto::AvailableCommandInput { hint: h.to_string() }),
+                    meta: None,
+                }
+                .with_aliases(aliases),
+            )
+        })
+        .collect()
+}
+
 fn stream_event(v: &Value) -> Vec<EventBody> {
     let ev = &v["event"];
     if str_of(ev, "type") != Some("content_block_delta") {
@@ -356,6 +404,16 @@ fn stream_event(v: &Value) -> Vec<EventBody> {
         (Some("thinking_delta"), _, Some(t)) if !t.is_empty() => vec![EventBody::AgentThoughtChunk(ContentChunk::text(t, message_id))],
         _ => vec![],
     }
+}
+
+/// 스트리밍 없이 온 에이전트 글 (`<synthetic>`: 로컬 명령 출력, API 오류 안내 등). 글 조각 하나로 낸다
+fn synthetic_text(v: &Value) -> Vec<EventBody> {
+    let message_id = str_of(&v["message"], "id").map(String::from);
+    content_blocks(v)
+        .filter(|b| str_of(b, "type") == Some("text"))
+        .filter_map(|b| str_of(b, "text").filter(|t| !t.is_empty()))
+        .map(|t| EventBody::AgentMessageChunk(ContentChunk::text(t, message_id.clone())))
+        .collect()
 }
 
 fn content_blocks(v: &Value) -> impl Iterator<Item = &Value> {
@@ -484,6 +542,59 @@ mod tests {
         assert_eq!(states[1].mcp_servers.as_ref().map(Vec::len), Some(4));
         let cmds: Vec<_> = evs.iter().filter(|e| matches!(e, B::AvailableCommandsUpdate(_))).collect();
         assert_eq!(cmds.len(), 1, "슬래시 명령 목록은 바뀔 때만 낸다");
+    }
+
+    fn command_lists(outs: &[Out]) -> Vec<Vec<AvailableCommand>> {
+        events(outs).into_iter().filter_map(|e| if let B::AvailableCommandsUpdate(c) = e { Some(c.available_commands.clone()) } else { None }).collect()
+    }
+
+    #[test]
+    fn initialize_fills_descriptions_hints_and_aliases() {
+        let lists = command_lists(&run("control_initialize"));
+        assert_eq!(lists.len(), 1, "{lists:?}");
+        let l = &lists[0];
+        let find = |n: &str| l.iter().find(|c| c.name == n).unwrap_or_else(|| panic!("{n}"));
+        assert!(find("compact").description.starts_with("Free up context"));
+        assert_eq!(find("compact").hint(), Some("<optional custom summarization instructions>"));
+        assert_eq!(find("context").hint(), None, "빈 argumentHint는 힌트 없음");
+        assert_eq!(find("clear").aliases(), vec!["reset", "new"]);
+        assert!(!l.iter().any(|c| c.name.starts_with("__")), "안쪽 명령은 뺀다");
+        assert_eq!(l.len(), 87);
+    }
+
+    #[test]
+    fn local_command_output_becomes_agent_text() {
+        let evs_owned = run("slash_commands");
+        let evs = events(&evs_owned);
+        let texts = turn_texts(&evs);
+        assert!(texts.iter().any(|t| t.starts_with("## Context Usage")), "{texts:?}");
+        // 모델이 답한 턴(스트리밍)은 assistant 메시지로 한 번 더 내지 않는다
+        assert!(texts.iter().any(|t| t.trim() == "ok"), "{texts:?}");
+    }
+
+    #[test]
+    fn init_names_add_only_unknown_commands() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut n = ClaudeNormalizer::new(PathBuf::from("/w"), flag);
+        let init = |names: &[&str]| json!({"type": "system", "subtype": "init", "slash_commands": names, "tools": []});
+        // initialize보다 init이 먼저 와도 된다: 이름만 낸다
+        let lists = command_lists(&n.on_out(&init(&["compact", "anthropic-skills:pdf"])));
+        assert_eq!(lists, vec![vec![AvailableCommand::named("compact"), AvailableCommand::named("anthropic-skills:pdf")]]);
+        let resp = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "porchr-init-1", "response": {"commands": [
+            {"name": "compact", "description": "Free up context", "argumentHint": "<지시>"},
+            {"name": "pdf", "description": "PDF", "argumentHint": "", "aliases": ["anthropic-skills:pdf"]},
+        ]}}});
+        let lists = command_lists(&n.on_out(&resp));
+        assert_eq!(lists.len(), 1);
+        assert_eq!(lists[0].iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["compact", "pdf"], "별칭으로 온 이름은 합친다");
+        assert_eq!(lists[0][0].hint(), Some("<지시>"));
+        assert!(command_lists(&n.on_out(&init(&["compact", "anthropic-skills:pdf"]))).is_empty(), "같으면 내지 않는다");
+        let lists = command_lists(&n.on_out(&init(&["compact", "anthropic-skills:pdf", "new-skill", "__remote-workflow"])));
+        assert_eq!(lists[0].last(), Some(&AvailableCommand::named("new-skill")), "init에만 있는 이름은 이름만");
+        assert_eq!(lists[0].len(), 3);
+        // 오류 답(명령 목록 없음)은 무시한다
+        let err = json!({"type": "control_response", "response": {"subtype": "error", "request_id": "porchr-init-2", "error": "x"}});
+        assert!(n.on_out(&err).is_empty());
     }
 
     #[test]

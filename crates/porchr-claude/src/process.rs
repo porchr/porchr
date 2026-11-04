@@ -26,6 +26,13 @@ impl ClaudeProcess {
         Self { tx: Mutex::new(Some(tx)), sink, interrupt_sent, kill }
     }
 
+    /// 띄우자마자 `initialize`를 묻는다. 답의 슬래시 명령 목록(설명·인자 힌트·별칭)은 normalize.rs가 받는다.
+    /// 첫 질문보다 먼저 표준 입력에 쓴다. claude는 질문 없이 답한다 (p1-plan 10장 ②)
+    pub fn request_initialize(&self) -> Result<()> {
+        let rid = format!("porchr-init-{}", uuid::Uuid::new_v4().simple());
+        self.send(json!({"type": "control_request", "request_id": rid, "request": {"subtype": "initialize"}}))
+    }
+
     fn send(&self, msg: Value) -> Result<()> {
         self.sink.raw(RawDir::In, &msg);
         let g = self.tx.lock().unwrap();

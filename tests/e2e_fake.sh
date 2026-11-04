@@ -89,6 +89,7 @@ LS="$("$BIN" ls)"; grep "$SID" <<<"$LS" | grep -q exited || fail "재시작 뒤 
 head -1 "$TMP/argv.log" | grep -q -- '"--session-id"' || fail "첫 프로세스는 --session-id로 떠야 한다"
 sed -n 2p "$TMP/argv.log" | grep -q -- '"--resume"' || fail "재시작 뒤 프로세스는 --resume으로 떠야 한다"
 grep -q -- '"--permission-prompt-tool", "stdio"' "$TMP/argv.log" || fail "--permission-prompt-tool stdio가 없다"
+grep -q -- '"--prompt-suggestions", "true"' "$TMP/argv.log" || fail "다음 질문 추천(--prompt-suggestions)은 기본으로 켠다"
 grep -q -- '--permission-mode' "$TMP/argv.log" && fail "--permission-mode를 넘기면 안 된다 (settings.json이 정한다)"
 pass "S7 코어 재시작 → 세션 복원 → --resume으로 이어감"
 

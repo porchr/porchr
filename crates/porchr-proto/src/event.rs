@@ -73,6 +73,9 @@ pub enum EventBody {
     /// 구독 사용률 (5시간·7일). ACP `usage_update`는 문맥 사용량이라 따로 둔다
     RateLimit(RateLimit),
     Error(ErrorEvent),
+    /// 에이전트가 짐작한 사용자의 다음 질문 (Claude `--prompt-suggestions`). 턴이 끝난 뒤에 올 때가 있다.
+    /// UI는 입력창이 비었을 때 흐리게 보인다. 다음 턴이 시작되면 낡은 것이다
+    PromptSuggestion(PromptSuggestion),
 }
 
 impl EventBody {
@@ -94,6 +97,7 @@ impl EventBody {
             Self::TurnEnded(_) => "turn_ended",
             Self::RateLimit(_) => "rate_limit",
             Self::Error(_) => "error",
+            Self::PromptSuggestion(_) => "prompt_suggestion",
         }
     }
 
@@ -219,4 +223,10 @@ impl TurnEnded {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ErrorEvent {
     pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PromptSuggestion {
+    /// 다음 질문 글 (예: `/color blue`)
+    pub suggestion: String,
 }

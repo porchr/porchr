@@ -33,6 +33,8 @@ pub struct SpawnSpec {
     pub resume: bool,
     /// 사용자가 켰을 때만 있다. 없으면 CLI 자기 설정을 따른다 (ADR-0009)
     pub permission_mode: Option<String>,
+    /// 턴이 끝나면 다음 질문을 짐작해 낸다 (`prompt_suggestion` 이벤트, 설정 `[claude] prompt_suggestions`)
+    pub prompt_suggestions: bool,
 }
 
 pub trait AgentProcess: Send + Sync {

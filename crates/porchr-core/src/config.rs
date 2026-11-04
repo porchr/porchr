@@ -4,6 +4,9 @@
 //! [claude]
 //! # 비워 두면 Claude settings.json을 따른다 (기본, ADR-0009)
 //! # default_permission_mode = "auto"   # acceptEdits | auto | bypassPermissions | manual | dontAsk | plan
+//! # 턴이 끝나면 다음 질문을 짐작해 입력창에 흐리게 보인다 (claude --prompt-suggestions). 같은 모델로 만들어 사용량이
+//! # 조금 더 든다. 기본 true (사용자 결정 2026-11-04, ui-overhaul.md 17장)
+//! # prompt_suggestions = false
 //! ```
 
 use anyhow::{Context, Result};
@@ -25,6 +28,14 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct ClaudeConfig {
     pub default_permission_mode: Option<String>,
+    pub prompt_suggestions: Option<bool>,
+}
+
+impl ClaudeConfig {
+    /// 다음 질문 추천을 켜나 (기본 켬)
+    pub fn prompt_suggestions(&self) -> bool {
+        self.prompt_suggestions.unwrap_or(true)
+    }
 }
 
 pub fn load(path: &Path) -> Result<Config> {
@@ -43,6 +54,9 @@ mod tests {
     fn missing_file_is_default() {
         let c = load(Path::new("/nonexistent/porchr/config.toml")).unwrap();
         assert!(c.claude.default_permission_mode.is_none());
+        assert!(c.claude.prompt_suggestions(), "다음 질문 추천은 기본 켬");
+        let c: Config = toml::from_str("[claude]\nprompt_suggestions = false\n").unwrap();
+        assert!(!c.claude.prompt_suggestions());
     }
 
     #[test]

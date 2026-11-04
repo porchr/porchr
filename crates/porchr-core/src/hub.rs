@@ -186,7 +186,15 @@ impl Hub {
         }
         if !s.has_process() {
             let adapter = self.adapter(&s.agent)?;
-            let spec = SpawnSpec { session_id: s.id.clone(), cwd: s.cwd.clone(), resume: s.started(), permission_mode: s.permission_mode.clone() };
+            // 설정은 띄울 때마다 읽는다 (고치면 다음에 띄우는 프로세스부터). 읽지 못하면 기본값
+            let prompt_suggestions = config::load(&self.paths.config).map(|c| c.claude.prompt_suggestions()).unwrap_or(true);
+            let spec = SpawnSpec {
+                session_id: s.id.clone(),
+                cwd: s.cwd.clone(),
+                resume: s.started(),
+                permission_mode: s.permission_mode.clone(),
+                prompt_suggestions,
+            };
             let p = adapter.spawn(spec, s.clone()).map_err(|e| {
                 let msg = format!("에이전트를 띄우지 못했다: {e:#}");
                 s.emit(EventBody::error(msg.clone()));

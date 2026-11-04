@@ -343,6 +343,23 @@
             "kind",
             "payload"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "prompt_suggestion"
+            },
+            "payload": {
+              "$ref": "#/$defs/PromptSuggestion"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ],
+          "description": "에이전트가 짐작한 사용자의 다음 질문 (Claude `--prompt-suggestions`). 턴이 끝난 뒤에 올 때가 있다.\nUI는 입력창이 비었을 때 흐리게 보인다. 다음 턴이 시작되면 낡은 것이다"
         }
       ],
       "description": "이벤트 봉투. `seq`는 세션마다 1부터 늘어나는 정수이고 2^53을 넘지 않는다 (JavaScript 정밀도)."
@@ -1614,6 +1631,18 @@
       },
       "required": [
         "message"
+      ]
+    },
+    "PromptSuggestion": {
+      "type": "object",
+      "properties": {
+        "suggestion": {
+          "type": "string",
+          "description": "다음 질문 글 (예: `/color blue`)"
+        }
+      },
+      "required": [
+        "suggestion"
       ]
     },
     "SessionInfo": {

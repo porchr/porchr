@@ -5,6 +5,7 @@
 - 녹화에 control_request가 있으면, 그 뒤는 control_response를 받은 다음에 낸다
 - 턴 도중 interrupt를 받으면 진짜 claude처럼 끝낸다: 기다리던 권한 요청은 control_cancel_request로 거두고,
   control_response와 result(error_during_execution, aborted_streaming)를 낸다
+- `--prompt-suggestions true`로 띄웠고 PORCHR_FAKE_SUGGESTION이 있으면 턴마다 끝에 그 글로 prompt_suggestion을 낸다
 - 제어 요청 initialize에는 같은 폴더의 `control_initialize.jsonl`에 녹화된 답(슬래시 명령 목록)으로 답한다
 - 줄 사이 간격: PORCHR_FAKE_DELAY (초, 기본 0.002)
 - 받은 argv를 PORCHR_FAKE_ARGV_LOG에, 막혀야 할 환경 변수가 새어 들어왔으면 PORCHR_FAKE_ENV_LOG에 남긴다
@@ -138,6 +139,9 @@ def main():
             if not play(turns[k]):
                 return
             k += 1
+            sug = os.environ.get("PORCHR_FAKE_SUGGESTION")
+            if sug and "--prompt-suggestions" in sys.argv:
+                out({"type": "prompt_suggestion", "suggestion": sug, "uuid": "fake", "session_id": "fake"})
         elif is_interrupt(m):
             out({"type": "control_response",
                  "response": {"subtype": "success", "request_id": m.get("request_id"), "response": {"still_queued": []}}})

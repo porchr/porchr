@@ -3,6 +3,7 @@
 //! - 실행 명령: `claude -p --input-format stream-json --output-format stream-json --verbose
 //!   --include-partial-messages --permission-prompt-tool stdio [--permission-mode M] (--session-id ID | --resume ID)`
 //! - 권한 모드는 사용자가 켰을 때만 넘긴다. 아니면 Claude settings.json이 정한다 (ADR-0009)
+//! - `--prompt-suggestions true` (설정 `[claude] prompt_suggestions`, 기본 켬): 턴 끝에 `prompt_suggestion`(다음 질문 짐작)이 온다
 //! - 띄우자마자 제어 요청 `initialize`를 보내 슬래시 명령의 설명·인자 힌트·별칭을 받는다 (`init`에는 이름만 온다)
 //! - 쓰지 않는 것: `--bare` (OAuth를 안 읽는다)
 
@@ -79,6 +80,9 @@ impl AgentAdapter for ClaudeAdapter {
         ]);
         if let Some(mode) = &spec.permission_mode {
             cmd.args(["--permission-mode", mode]);
+        }
+        if spec.prompt_suggestions {
+            cmd.args(["--prompt-suggestions", "true"]);
         }
         if spec.resume {
             cmd.args(["--resume", &spec.session_id]);

@@ -153,6 +153,7 @@ fn summary(b: &EventBody) -> String {
             None => format!("[턴 끝] {}", t.stop_reason),
         },
         EventBody::Error(e) => format!("[오류] {}", e.message),
+        EventBody::PromptSuggestion(p) => format!("[다음 질문 추천] {}", p.suggestion),
         EventBody::AgentMessageChunk(_) | EventBody::AgentThoughtChunk(_) => unreachable!(),
     }
 }

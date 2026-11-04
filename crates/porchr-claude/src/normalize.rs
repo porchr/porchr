@@ -99,6 +99,11 @@ impl ClaudeNormalizer {
             (Some("assistant"), _) => self.tool_uses(v).into_iter().map(Out::Event).collect(),
             (Some("user"), _) => tool_results(v).into_iter().map(Out::Event).collect(),
             (Some("rate_limit_event"), _) => ev(rate_limit(v)),
+            // 다음 질문 짐작 (`--prompt-suggestions`). 턴이 끝난 뒤에 온다
+            (Some("prompt_suggestion"), _) => match str_of(v, "suggestion").map(str::trim).filter(|s| !s.is_empty()) {
+                Some(s) => ev(EventBody::PromptSuggestion(porchr_proto::PromptSuggestion { suggestion: s.to_string() })),
+                None => vec![],
+            },
             // 우리가 보낸 initialize의 답 (명령 목록이 든 답은 이것뿐이다)
             (Some("control_response"), _) if v["response"]["response"]["commands"].is_array() => {
                 self.init_commands = Some(initialize_commands(&v["response"]["response"]["commands"]));
@@ -596,6 +601,15 @@ mod tests {
         assert!(find("pdf").is_skill(), "별칭(anthropic-skills:pdf)이 스킬이면 스킬");
         assert!(!find("compact").is_skill() && !find("context").is_skill(), "로컬 명령은 스킬이 아니다");
         assert_eq!(l.iter().filter(|c| c.is_skill()).count(), 52);
+    }
+
+    #[test]
+    fn prompt_suggestion_becomes_event() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut n = ClaudeNormalizer::new(PathBuf::from("/w"), flag);
+        let outs = n.on_out(&json!({"type": "prompt_suggestion", "suggestion": "/color blue", "uuid": "u", "session_id": "s"}));
+        assert_eq!(events(&outs), vec![&B::PromptSuggestion(porchr_proto::PromptSuggestion { suggestion: "/color blue".into() })]);
+        assert!(n.on_out(&json!({"type": "prompt_suggestion", "suggestion": "  "})).is_empty());
     }
 
     #[test]

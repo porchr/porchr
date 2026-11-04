@@ -19,7 +19,7 @@ fn every_kind_roundtrips_and_names_match() {
     let mut kinds: Vec<&str> = bodies.iter().map(|b| b.kind()).collect();
     kinds.sort();
     kinds.dedup();
-    assert_eq!(kinds.len(), 14, "종류마다 견본이 있어야 한다: {kinds:?}");
+    assert_eq!(kinds.len(), 15, "종류마다 견본이 있어야 한다: {kinds:?}");
     for body in bodies {
         let ev = samples::event(body);
         let s = serde_json::to_string(&ev).unwrap();

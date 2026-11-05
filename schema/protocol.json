@@ -423,7 +423,7 @@
             "kind",
             "payload"
           ],
-          "description": "porchr가 에이전트 CLI를 띄우며 더한 것 (ADR-0023, PHILOSOPHY.md 3번): 인자, 뺀 환경 변수 이름, MCP 서버와 안내 글.\n띄울 때마다 남긴다. UI는 세션 처음과 지난번과 달라졌을 때만 보인다"
+          "description": "porchr가 에이전트 CLI를 띄우며 더한 것 (ADR-0023, PHILOSOPHY.md 3번): 인자, 뺀 환경 변수 이름, MCP 서버와 안내 글.\n띄울 때마다 남긴다. porchr-ui는 대화에 그리지 않는다 (사용자는 기록과 코어 README로 확인한다, ADR-0025)"
         }
       ],
       "description": "이벤트 봉투. `seq`는 세션마다 1부터 늘어나는 정수이고 2^53을 넘지 않는다 (JavaScript 정밀도)."
@@ -1788,7 +1788,7 @@
         {
           "type": "string",
           "const": "interrupted",
-          "description": "에이전트 CLI가 넣은 중단 글 (`[Request interrupted by user]`). UI는 porchr 중단 표시로 그린다 (ADR-0023 예외 5)"
+          "description": "에이전트 CLI가 넣은 중단 글 (`[Request interrupted by user]`). 받은 그대로 보인다 (ADR-0025)"
         },
         {
           "type": "string",

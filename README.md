@@ -23,7 +23,7 @@ UI 없이 돌아가는 서버. 여러 회사의 코딩 에이전트 CLI를 실�
 
 ## porchr가 claude에 더하는 것
 
-PHILOSOPHY.md 3번: porchr가 에이전트 입력에 더하는 것도 사용자에게 보인다. 띄울 때마다 `agent_launch` 이벤트에 그대로 남는다 (인자 전부, 뺀 환경 변수 이름, MCP 서버와 안내 글 전문). **여기를 바꾸면 이 표도 같이 고친다.** 코드는 `crates/porchr-claude/src/lib.rs`(인자·환경 변수), `process.rs`(보내는 글), `crates/porchr-core/src/mcp.rs`(안내 글·도구 설명).
+PHILOSOPHY.md 3번: porchr가 에이전트 입력에 더하는 것(인자, 안내 글, 빼는 환경 변수)에 대해 사용자가 확인할 수 있다. 띄울 때마다 `agent_launch` 이벤트에 그대로 남는다 (인자 전부, 뺀 환경 변수 이름, MCP 서버와 안내 글 전문). **여기를 바꾸면 이 표도 같이 고친다.** 코드는 `crates/porchr-claude/src/lib.rs`(인자·환경 변수), `process.rs`(보내는 글), `crates/porchr-core/src/mcp.rs`(안내 글·도구 설명).
 
 | 갈래 (`agent_launch.args[].group`) | 무엇 | 언제 |
 |---|---|---|

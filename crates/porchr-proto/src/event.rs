@@ -80,7 +80,7 @@ pub enum EventBody {
     /// 사용자 쪽 글, 표준 에러, porchr가 모르는 출력 전부. UI는 흐린 한 줄로 그리고 펴면 전부 보인다
     AgentOutput(AgentOutput),
     /// porchr가 에이전트 CLI를 띄우며 더한 것 (ADR-0023, PHILOSOPHY.md 3번): 인자, 뺀 환경 변수 이름, MCP 서버와 안내 글.
-    /// 띄울 때마다 남긴다. UI는 세션 처음과 지난번과 달라졌을 때만 보인다
+    /// 띄울 때마다 남긴다. porchr-ui는 대화에 그리지 않는다 (사용자는 기록과 코어 README로 확인한다, ADR-0025)
     AgentLaunch(AgentLaunch),
 }
 
@@ -266,7 +266,7 @@ pub enum AgentOutputKind {
     Hook,
     /// 에이전트 CLI가 넣은 사용자 쪽 글 (스킬 본문, 압축 요약 등)
     CliText,
-    /// 에이전트 CLI가 넣은 중단 글 (`[Request interrupted by user]`). UI는 porchr 중단 표시로 그린다 (ADR-0023 예외 5)
+    /// 에이전트 CLI가 넣은 중단 글 (`[Request interrupted by user]`). 받은 그대로 보인다 (ADR-0025)
     Interrupted,
     /// 에이전트 CLI의 표준 에러 한 줄
     Stderr,

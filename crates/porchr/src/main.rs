@@ -66,7 +66,7 @@ enum Cmd {
         /// 턴이 끝날 때까지 이벤트를 보여 준다
         #[arg(long)]
         wait: bool,
-        /// --wait일 때 사람이 읽는 글 대신 JSON 줄로 보여 준다
+        /// --wait일 때 사람이 읽는 글(요약) 대신 JSON 줄(받은 것 전부)로 보여 준다
         #[arg(long)]
         json: bool,
     },
@@ -79,7 +79,7 @@ enum Cmd {
         /// 끝나지 않고 새 이벤트를 계속 받는다
         #[arg(short, long)]
         follow: bool,
-        /// 사람이 읽는 글로 보여 준다
+        /// 사람이 읽는 글로 보여 준다. 요약이다 (생각은 한 줄, 도구 결과는 80자). 전부는 --text 없이 JSON 줄로 본다
         #[arg(long)]
         text: bool,
     },

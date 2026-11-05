@@ -137,6 +137,9 @@ impl Hub {
             command: bin.clone(),
             args: vec!["mcp".into(), "--session".into(), s.id.clone(), "--socket".into(), self.paths.socket.to_string_lossy().into_owned()],
             allowed_tools: crate::mcp::TOOLS.iter().map(|t| t.to_string()).collect(),
+            // MCP 서버는 initialize 때 같은 방법으로 안내 글을 만든다 (그사이 칸이 바뀌면 다를 수 있다)
+            instructions: Some(crate::mcp::instructions(&s.board_get().map(|b| b.sections()).unwrap_or_default())),
+            tools: crate::mcp::launch_tools(),
         })
     }
 
@@ -244,14 +247,15 @@ impl Hub {
         if !s.has_process() {
             let adapter = self.adapter(&s.agent)?;
             // 설정은 띄울 때마다 읽는다 (고치면 다음에 띄우는 프로세스부터). 읽지 못하면 기본값
-            let prompt_suggestions = config::load(&self.paths.config).map(|c| c.claude.prompt_suggestions()).unwrap_or(true);
+            let claude = config::load(&self.paths.config).map(|c| c.claude).unwrap_or_default();
             let spec = SpawnSpec {
                 session_id: s.id.clone(),
                 cwd: s.cwd.clone(),
                 resume: s.started(),
                 permission_mode: s.permission_mode.clone(),
-                prompt_suggestions,
+                prompt_suggestions: claude.prompt_suggestions(),
                 mcp: self.mcp_spec(s),
+                pass_env: claude.pass_env,
             };
             let p = adapter.spawn(spec, s.clone()).map_err(|e| {
                 let msg = format!("에이전트를 띄우지 못했다: {e:#}");
@@ -296,14 +300,14 @@ impl Hub {
             }
         };
         let answer = Answer { option: option.clone(), message: p.message.clone() };
-        match s.with_process(|proc| proc.respond_permission(&pending, &answer)) {
-            Some(Ok(())) => {}
+        let sent_message = match s.with_process(|proc| proc.respond_permission(&pending, &answer)) {
+            Some(Ok(sent)) => sent,
             Some(Err(e)) => {
                 s.put_back_pending(pending);
                 return Err(rpc_err(code::INTERNAL, format!("{e:#}")));
             }
             None => return Err(rpc_err(code::NO_PROCESS, "에이전트 프로세스가 없다")),
-        }
+        };
         let request_id = pending.request_id.clone();
         s.emit(EventBody::PermissionResolved(PermissionResolved {
             request_id: request_id.clone(),
@@ -311,6 +315,7 @@ impl Hub {
             option_id: Some(option.option_id),
             by: p.by.unwrap_or_else(|| "client".into()),
             message: p.message,
+            sent_message,
         }));
         s.resume_if_no_pending();
         Ok(request_id)
@@ -338,14 +343,14 @@ impl Hub {
             }
         }
         let answer = ElicitationAnswer { action: p.action, content: content.clone() };
-        match s.with_process(|proc| proc.respond_elicitation(&pending, &answer)) {
-            Some(Ok(())) => {}
+        let sent_message = match s.with_process(|proc| proc.respond_elicitation(&pending, &answer)) {
+            Some(Ok(sent)) => sent,
             Some(Err(e)) => {
                 s.put_back_pending(pending);
                 return Err(rpc_err(code::INTERNAL, format!("{e:#}")));
             }
             None => return Err(rpc_err(code::NO_PROCESS, "에이전트 프로세스가 없다")),
-        }
+        };
         let request_id = pending.request_id.clone();
         s.emit(EventBody::ElicitationResolved(ElicitationResolved {
             request_id: request_id.clone(),
@@ -353,6 +358,7 @@ impl Hub {
             content: (p.action == ElicitationAction::Accept).then_some(content),
             by: p.by.unwrap_or_else(|| "client".into()),
             message: None,
+            sent_message,
         }));
         s.resume_if_no_pending();
         Ok(request_id)

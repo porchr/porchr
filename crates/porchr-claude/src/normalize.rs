@@ -1,20 +1,47 @@
 //! Claude stream-json 출력 → 공통 이벤트 (ADR-0014). 표: `porchr-meta/docs/p0-prototype.md` 6장을 ACP 모양으로 옮겼다.
 //!
 //! 이 모듈은 상태가 거의 없는 변환만 한다. 제어 요청에 답하는 것은 `process.rs`가 한다.
+//!
+//! **빠짐없이 (ADR-0023):** 받은 줄은 이벤트가 되거나, [`is_listed`]의 목록(상태 신호·같은 내용·제어)에 든다.
+//! 목록에 없는데 이벤트가 되지 않은 줄은 `agent_output`(unlisted)으로 낸다. 자르지 않는다.
+//! 서브에이전트 안쪽 출력(`parent_tool_use_id`)도 같은 길로 내고 `_meta.porchr.parentToolCallId`를 붙인다.
 
 use crate::{questions, tools};
 use porchr_proto::{
-    AvailableCommand, AvailableCommandsUpdate, ContentChunk, Cost, ElicitationRequest, EventBody, McpServerStatus,
-    PermissionOption, PermissionOptionKind, PermissionRequest, RateLimit, SessionStatePatch, ToolCall, ToolCallStatus, ToolCallUpdate,
-    TurnEnded, UsageUpdate,
+    AgentOutput, AgentOutputKind, AvailableCommand, AvailableCommandsUpdate, ContentBlock, ContentChunk, Cost, ElicitationRequest, EventBody,
+    ImageContent, McpServerStatus, PermissionOption, PermissionOptionKind, PermissionRequest, RateLimit, SessionStatePatch, ToolCall,
+    ToolCallContent, ToolCallStatus, ToolCallUpdate, TurnEnded, UsageUpdate,
 };
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-/// 도구 결과 글을 이벤트에 담을 때의 최대 글자 수. 전체는 raw.jsonl에 있다
-const MAX_OUTPUT_CHARS: usize = 2000;
+/// 상태 신호인 `system` 줄 (ADR-0023 예외 4 "상태"). 글로 보이지 않고 화면 상태로만 쓴다
+const STATUS_SYSTEM: &[&str] = &[
+    "status",
+    "init",
+    "thinking_tokens",
+    "permission_check_status",
+    "task_started",
+    "task_updated",
+    // 2.1.318: 서브에이전트 진행 (도구 수·토큰). 안쪽 도구 호출은 따로 온다 (2026-11-06 더함)
+    "task_progress",
+    "background_tasks_changed",
+    "commands_changed",
+    "hook_started",
+];
+
+/// 상태 신호인 줄 종류 (`type`)
+const STATUS_TYPES: &[&str] = &["tool_progress", "rate_limit_event", "conversation_reset"];
+
+/// 같은 내용인 스트리밍 줄 (ADR-0023 예외 4 "같은 내용"): 글·생각 조각 말고는 메시지 틀이고, 도구 입력은 마지막 `tool_use`에 전부 온다
+const STREAM_FRAMES: &[&str] = &["message_start", "message_delta", "message_stop", "content_block_start", "content_block_stop"];
+const STREAM_DELTAS: &[&str] = &["text_delta", "thinking_delta", "signature_delta", "input_json_delta"];
+
+/// Claude Code가 넣는 중단 글의 앞 (`[Request interrupted by user]`, `… for tool use]`)
+const INTERRUPT_TEXT: &str = "[Request interrupted by user";
 
 /// 변환 결과
 #[derive(Debug, Clone, PartialEq)]
@@ -26,7 +53,7 @@ pub enum Out {
     ElicitationRequested(ElicitationRequest, Value),
     /// 권한 요청이나 질문을 거뒀다
     Withdrawn(String),
-    /// 모르는 제어 요청: 오류로 답한다
+    /// 모르는 제어 요청: 오류로 답한다 ([`unsupported_reply`]). 같이 `agent_output`이 나간다
     Unsupported { request_id: Value, subtype: String },
 }
 
@@ -53,6 +80,11 @@ pub struct ClaudeNormalizer {
     last_commands: Option<Vec<AvailableCommand>>,
     /// 코어가 interrupt를 보냈으면 true. 다음 result를 cancelled로 바꾸고 내린다
     interrupt_sent: Arc<AtomicBool>,
+    /// 이번 턴에 조각으로 흘려 받은 `<메시지 id>/text`·`<메시지 id>/thinking`. 그 메시지의 같은 종류 블록은
+    /// 조각을 이은 것과 같아서 다시 내지 않는다 (ADR-0023 예외 4). 흘려 받지 않은 블록(로컬 명령 출력, 서브에이전트)은 낸다
+    streamed: HashSet<String>,
+    /// 흘려 받는 중인 메시지 id (`message_start`). 조각에 `api_message_id`가 없을 때 쓴다
+    streaming_id: Option<String>,
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -61,15 +93,40 @@ fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 
 impl ClaudeNormalizer {
     pub fn new(cwd: PathBuf, interrupt_sent: Arc<AtomicBool>) -> Self {
-        Self { cwd, last_init: None, init_commands: None, init_names: None, init_skills: vec![], last_commands: None, interrupt_sent }
+        Self {
+            cwd,
+            last_init: None,
+            init_commands: None,
+            init_names: None,
+            init_skills: vec![],
+            last_commands: None,
+            interrupt_sent,
+            streamed: HashSet::new(),
+            streaming_id: None,
+        }
     }
 
     pub fn on_out(&mut self, v: &Value) -> Vec<Out> {
-        // 서브에이전트 안쪽 출력은 아직 본문에 섞지 않는다 (원본에는 남는다)
-        if v.get("parent_tool_use_id").and_then(Value::as_str).is_some() {
-            return vec![];
+        let parent = str_of(v, "parent_tool_use_id").map(String::from);
+        let mut outs = self.dispatch(v, parent.is_some());
+        // 모르면 보인다 (ADR-0023)
+        if outs.is_empty() && !is_listed(v) {
+            outs.push(Out::Event(agent_output(AgentOutputKind::Unlisted, source_of(v), None, v.clone())));
         }
+        if let Some(p) = parent {
+            for o in &mut outs {
+                set_parent(o, &p);
+            }
+        }
+        outs
+    }
+
+    fn dispatch(&mut self, v: &Value, sub: bool) -> Vec<Out> {
         let ev = |b: EventBody| vec![Out::Event(b)];
+        // stdout의 JSON 아닌 줄 (process.rs가 `{"_raw": 줄}`로 넘긴다)
+        if let Some(line) = str_of(v, "_raw") {
+            return ev(agent_output(AgentOutputKind::Unlisted, "stdout".into(), Some(line.to_string()), Value::String(line.to_string())));
+        }
         match (str_of(v, "type"), str_of(v, "subtype")) {
             (Some("control_request"), _) => self.control_request(v),
             (Some("control_cancel_request"), _) => match str_of(v, "request_id") {
@@ -93,11 +150,16 @@ impl ClaudeNormalizer {
                 content: str_of(v, "message").map(|m| vec![tools::text_content(m.to_string())]),
                 ..Default::default()
             })),
-            (Some("stream_event"), _) => stream_event(v).into_iter().map(Out::Event).collect(),
-            // 로컬 슬래시 명령(`/context` 등)의 출력은 모델을 부르지 않아 스트리밍 조각 없이 `<synthetic>` 메시지로만 온다
-            (Some("assistant"), _) if v["message"]["model"] == "<synthetic>" => synthetic_text(v).into_iter().map(Out::Event).collect(),
-            (Some("assistant"), _) => self.tool_uses(v).into_iter().map(Out::Event).collect(),
-            (Some("user"), _) => tool_results(v).into_iter().map(Out::Event).collect(),
+            // 백그라운드 작업(명령·서브에이전트)이 끝났다. 글은 Claude Code가 쓴 요약 그대로
+            (Some("system"), Some("task_notification")) => {
+                ev(agent_output(AgentOutputKind::TaskNotification, source_of(v), str_of(v, "summary").map(String::from), v.clone()))
+            }
+            (Some("system"), Some("hook_response")) if !hook_is_empty(v) => {
+                ev(agent_output(AgentOutputKind::Hook, source_of(v), hook_text(v), v.clone()))
+            }
+            (Some("stream_event"), _) => self.stream_event(v).into_iter().map(Out::Event).collect(),
+            (Some("assistant"), _) => self.assistant(v, sub).into_iter().map(Out::Event).collect(),
+            (Some("user"), _) => user_message(v).into_iter().map(Out::Event).collect(),
             (Some("rate_limit_event"), _) => ev(rate_limit(v)),
             // 다음 질문 짐작 (`--prompt-suggestions`). 턴이 끝난 뒤에 온다
             (Some("prompt_suggestion"), _) => match str_of(v, "suggestion").map(str::trim).filter(|s| !s.is_empty()) {
@@ -114,7 +176,7 @@ impl ClaudeNormalizer {
                 self.mcp_status(&v["response"]["response"]["mcpServers"]).map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect()
             }
             (Some("result"), _) => self.result(v).into_iter().map(Out::Event).collect(),
-            // control_response(우리 interrupt에 대한 답), hook_*, status, thinking_tokens 등은 원본만 남긴다
+            // 그 밖은 is_listed가 정한다 (목록에 없으면 on_out이 agent_output으로 낸다)
             _ => vec![],
         }
     }
@@ -124,7 +186,12 @@ impl ClaudeNormalizer {
         let req = &v["request"];
         let subtype = str_of(req, "subtype").unwrap_or("");
         if subtype != "can_use_tool" {
-            return vec![Out::Unsupported { request_id: rid, subtype: subtype.to_string() }];
+            // 무엇을 물었고 porchr가 무엇이라 답했는지 보이게 한다 (ADR-0023)
+            let mut shown = agent_output(AgentOutputKind::UnsupportedRequest, format!("control_request/{subtype}"), Some(subtype.to_string()), v.clone());
+            if let EventBody::AgentOutput(a) = &mut shown {
+                a.meta = Some(json!({"porchr": {"reply": unsupported_reply(&rid, subtype)}}));
+            }
+            return vec![Out::Unsupported { request_id: rid, subtype: subtype.to_string() }, Out::Event(shown)];
         }
         let name = str_of(req, "tool_name").unwrap_or_default();
         let input = req.get("input").cloned().unwrap_or(Value::Null);
@@ -282,28 +349,81 @@ impl ClaudeNormalizer {
         Some(EventBody::AvailableCommandsUpdate(AvailableCommandsUpdate { available_commands: list }))
     }
 
-    fn tool_uses(&self, v: &Value) -> Vec<EventBody> {
-        let mut out = vec![];
-        for b in content_blocks(v).filter(|b| str_of(b, "type") == Some("tool_use")) {
-            let name = str_of(b, "name").unwrap_or_default();
-            let input = b.get("input").cloned().unwrap_or(Value::Null);
-            let d = tools::describe(name, &input, &self.cwd);
-            out.push(EventBody::ToolCall(ToolCall {
-                tool_call_id: str_of(b, "id").unwrap_or_default().to_string(),
-                title: d.title,
-                name: Some(name.to_string()),
-                kind: Some(d.kind),
-                status: Some(ToolCallStatus::Pending),
-                content: d.content,
-                locations: d.locations,
-                raw_input: Some(input.clone()),
-                raw_output: None,
-                meta: None,
-            }));
-            if name == "TodoWrite" {
-                if let Some(plan) = tools::todo_plan(&input) {
-                    out.push(EventBody::Plan(plan));
+    #[cfg(test)]
+    fn clone_streamed_contains(&self, key: &str) -> bool {
+        self.streamed.contains(key)
+    }
+
+    /// 글·생각 조각 (흘려 받은 메시지 id를 기억한다)
+    fn stream_event(&mut self, v: &Value) -> Vec<EventBody> {
+        let ev = &v["event"];
+        match str_of(ev, "type") {
+            Some("message_start") => {
+                self.streaming_id = str_of(&ev["message"], "id").map(String::from);
+                vec![]
+            }
+            Some("content_block_delta") => {
+                let message_id = str_of(v, "api_message_id").map(String::from).or_else(|| self.streaming_id.clone());
+                let delta = &ev["delta"];
+                let (kind, text) = match str_of(delta, "type") {
+                    Some("text_delta") => ("text", str_of(delta, "text")),
+                    Some("thinking_delta") => ("thinking", str_of(delta, "thinking")),
+                    _ => return vec![],
+                };
+                if let Some(id) = &message_id {
+                    self.streamed.insert(format!("{id}/{kind}"));
                 }
+                match text.filter(|t| !t.is_empty()) {
+                    Some(t) if kind == "text" => vec![EventBody::AgentMessageChunk(ContentChunk::text(t, message_id))],
+                    Some(t) => vec![EventBody::AgentThoughtChunk(ContentChunk::text(t, message_id))],
+                    None => vec![],
+                }
+            }
+            _ => vec![],
+        }
+    }
+
+    /// assistant 메시지: 도구 호출, 흘려 받지 않은 글·생각 (로컬 명령 출력 `<synthetic>`, 서브에이전트), 그 밖의 블록
+    fn assistant(&self, v: &Value, sub: bool) -> Vec<EventBody> {
+        let message_id = str_of(&v["message"], "id").map(String::from);
+        let mut out = vec![];
+        for b in content_blocks(v) {
+            match str_of(b, "type") {
+                Some(kind @ ("text" | "thinking")) => {
+                    if message_id.as_ref().is_some_and(|id| self.streamed.contains(&format!("{id}/{kind}"))) {
+                        continue;
+                    }
+                    let Some(t) = str_of(b, kind).filter(|t| !t.is_empty()) else { continue };
+                    let chunk = ContentChunk::text(t, message_id.clone());
+                    out.push(if kind == "text" { EventBody::AgentMessageChunk(chunk) } else { EventBody::AgentThoughtChunk(chunk) });
+                }
+                Some("tool_use") => out.extend(self.tool_use(b, sub)),
+                other => out.push(agent_output(AgentOutputKind::Unlisted, format!("assistant/{}", other.unwrap_or("?")), None, b.clone())),
+            }
+        }
+        out
+    }
+
+    fn tool_use(&self, b: &Value, sub: bool) -> Vec<EventBody> {
+        let name = str_of(b, "name").unwrap_or_default();
+        let input = b.get("input").cloned().unwrap_or(Value::Null);
+        let d = tools::describe(name, &input, &self.cwd);
+        let mut out = vec![EventBody::ToolCall(ToolCall {
+            tool_call_id: str_of(b, "id").unwrap_or_default().to_string(),
+            title: d.title,
+            name: Some(name.to_string()),
+            kind: Some(d.kind),
+            status: Some(ToolCallStatus::Pending),
+            content: d.content,
+            locations: d.locations,
+            raw_input: Some(input.clone()),
+            raw_output: None,
+            meta: None,
+        })];
+        // 서브에이전트의 할 일 목록은 본 에이전트 목록(plan)을 덮지 않는다. 도구 호출에 원래 입력이 남는다
+        if name == "TodoWrite" && !sub {
+            if let Some(plan) = tools::todo_plan(&input) {
+                out.push(EventBody::Plan(plan));
             }
         }
         out
@@ -326,12 +446,18 @@ impl ClaudeNormalizer {
                 _ => "error",
             }
         };
+        // 오류 글은 받은 그대로 (문자열이 아닌 것은 JSON 글로)
+        let errors: Vec<String> =
+            v["errors"].as_array().into_iter().flatten().map(|e| e.as_str().map(String::from).unwrap_or_else(|| e.to_string())).collect();
         out.push(EventBody::TurnEnded(TurnEnded {
             stop_reason: stop_reason.to_string(),
             is_error: v["is_error"].as_bool().unwrap_or(false) && stop_reason != "cancelled",
             num_turns: v["num_turns"].as_u64(),
             cost_estimate_usd: v["total_cost_usd"].as_f64(),
+            errors: (!errors.is_empty()).then_some(errors),
         }));
+        self.streamed.clear();
+        self.streaming_id = None;
         out
     }
 
@@ -436,70 +562,150 @@ fn initialize_commands(v: &Value) -> Vec<AvailableCommand> {
         .collect()
 }
 
-fn stream_event(v: &Value) -> Vec<EventBody> {
-    let ev = &v["event"];
-    if str_of(ev, "type") != Some("content_block_delta") {
-        return vec![];
-    }
-    let message_id = str_of(v, "api_message_id").map(String::from);
-    let delta = &ev["delta"];
-    match (str_of(delta, "type"), str_of(delta, "text"), str_of(delta, "thinking")) {
-        (Some("text_delta"), Some(t), _) if !t.is_empty() => vec![EventBody::AgentMessageChunk(ContentChunk::text(t, message_id))],
-        (Some("thinking_delta"), _, Some(t)) if !t.is_empty() => vec![EventBody::AgentThoughtChunk(ContentChunk::text(t, message_id))],
-        _ => vec![],
-    }
-}
-
-/// 스트리밍 없이 온 에이전트 글 (`<synthetic>`: 로컬 명령 출력, API 오류 안내 등). 글 조각 하나로 낸다
-fn synthetic_text(v: &Value) -> Vec<EventBody> {
-    let message_id = str_of(&v["message"], "id").map(String::from);
-    content_blocks(v)
-        .filter(|b| str_of(b, "type") == Some("text"))
-        .filter_map(|b| str_of(b, "text").filter(|t| !t.is_empty()))
-        .map(|t| EventBody::AgentMessageChunk(ContentChunk::text(t, message_id.clone())))
-        .collect()
-}
-
 fn content_blocks(v: &Value) -> impl Iterator<Item = &Value> {
     v["message"]["content"].as_array().into_iter().flatten()
 }
 
-fn tool_results(v: &Value) -> Vec<EventBody> {
-    let meta = v.get("tool_result_meta").and_then(Value::as_array);
-    content_blocks(v)
-        .filter(|b| str_of(b, "type") == Some("tool_result"))
-        .map(|b| {
-            let id = str_of(b, "tool_use_id").unwrap_or_default().to_string();
-            let decision = meta.and_then(|m| m.iter().find(|x| str_of(x, "id") == Some(id.as_str()))).and_then(|x| x.get("permission_decision").cloned());
-            let failed = b["is_error"].as_bool().unwrap_or(false);
-            let text = truncate(&text_of(&b["content"]));
-            EventBody::ToolCallUpdate(ToolCallUpdate {
-                tool_call_id: id,
-                status: Some(if failed { ToolCallStatus::Failed } else { ToolCallStatus::Completed }),
-                content: (!text.is_empty()).then(|| vec![tools::text_content(text)]),
-                meta: decision.map(|d| json!({"claude": {"permissionDecision": d}})),
-                ..Default::default()
-            })
-        })
-        .collect()
+/// 이벤트가 되지 않아도 되는 줄인가: ADR-0023 예외 4 목록 (상태 신호·같은 내용·제어).
+/// 여기 없는 줄이 이벤트가 되지 않으면 [`ClaudeNormalizer::on_out`]이 `agent_output`(unlisted)으로 낸다
+pub fn is_listed(v: &Value) -> bool {
+    match (str_of(v, "type"), str_of(v, "subtype")) {
+        // 상태
+        (Some("system"), Some(s)) if STATUS_SYSTEM.contains(&s) => true,
+        (Some("system"), Some("hook_response")) => hook_is_empty(v),
+        (Some(t), _) if STATUS_TYPES.contains(&t) => true,
+        // 같은 내용: 메시지 틀과 도구 입력 조각, 빈 글 조각. 글·생각 블록만 든 assistant 메시지 (흘려 받은 조각을 이은 것과 같다)
+        (Some("stream_event"), _) => {
+            let e = &v["event"];
+            match str_of(e, "type") {
+                Some("content_block_delta") => str_of(&e["delta"], "type").is_some_and(|d| STREAM_DELTAS.contains(&d)),
+                Some(t) => STREAM_FRAMES.contains(&t),
+                None => false,
+            }
+        }
+        (Some("assistant"), _) => content_blocks(v).all(|b| matches!(str_of(b, "type"), Some("text" | "thinking"))),
+        // 제어: 권한·질문 창, 명령 목록, MCP 상태, 턴 끝, 흐린 추천으로 쓴다
+        (Some("control_request" | "control_response" | "control_cancel_request" | "result" | "prompt_suggestion"), _) => true,
+        _ => false,
+    }
 }
 
-fn text_of(content: &Value) -> String {
+/// 원래 종류 이름: `type/subtype` 또는 `type`
+fn source_of(v: &Value) -> String {
+    match (str_of(v, "type"), str_of(v, "subtype")) {
+        (Some(t), Some(s)) => format!("{t}/{s}"),
+        (Some(t), None) => t.to_string(),
+        _ => "?".into(),
+    }
+}
+
+fn agent_output(kind: AgentOutputKind, source: String, text: Option<String>, raw: Value) -> EventBody {
+    EventBody::AgentOutput(AgentOutput { kind, source, text, raw, meta: None })
+}
+
+/// 모르는 제어 요청에 보내는 오류 답 (process.rs가 보낸다)
+pub fn unsupported_reply(request_id: &Value, subtype: &str) -> Value {
+    json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id, "error": format!("porchr: {subtype} 미지원")}})
+}
+
+/// 훅이 글을 내지 않았고 성공했다 (`{}`는 훅이 Claude Code에 주는 빈 JSON 답이다)
+fn hook_is_empty(v: &Value) -> bool {
+    let quiet = |k: &str| str_of(v, k).is_none_or(|s| matches!(s.trim(), "" | "{}"));
+    quiet("stdout") && quiet("output") && str_of(v, "stderr").is_none_or(|s| s.trim().is_empty())
+        && str_of(v, "outcome").is_none_or(|o| o == "success")
+        && v["exit_code"].as_i64().is_none_or(|c| c == 0)
+}
+
+/// 훅의 글: Claude Code가 모은 `output`, 없으면 `stdout`, 그것도 비면 `stderr` (받은 그대로)
+fn hook_text(v: &Value) -> Option<String> {
+    ["output", "stdout", "stderr"].iter().filter_map(|k| str_of(v, k)).find(|s| !matches!(s.trim(), "" | "{}")).map(String::from)
+}
+
+/// 서브에이전트 안쪽에서 나온 것에 부모 도구 호출 id를 붙인다 (`_meta.porchr.parentToolCallId`)
+fn set_parent(o: &mut Out, parent: &str) {
+    let meta = match o {
+        Out::Event(EventBody::AgentMessageChunk(c) | EventBody::AgentThoughtChunk(c)) => &mut c.meta,
+        Out::Event(EventBody::ToolCall(t)) => &mut t.meta,
+        Out::Event(EventBody::ToolCallUpdate(u)) => &mut u.meta,
+        Out::Event(EventBody::AgentOutput(a)) => &mut a.meta,
+        _ => return,
+    };
+    let m = meta.get_or_insert_with(|| json!({}));
+    if let Some(m) = m.as_object_mut() {
+        let p = m.entry("porchr").or_insert_with(|| json!({}));
+        if let Some(p) = p.as_object_mut() {
+            p.insert("parentToolCallId".into(), json!(parent));
+        }
+    }
+}
+
+/// user 메시지: 도구 결과, Claude Code가 넣은 글 (중단 글, 스킬 본문, 압축 요약), 그 밖의 블록
+fn user_message(v: &Value) -> Vec<EventBody> {
+    let cli_text = |t: &str, raw: Value| {
+        let kind = if t.starts_with(INTERRUPT_TEXT) { AgentOutputKind::Interrupted } else { AgentOutputKind::CliText };
+        agent_output(kind, "user/text".into(), Some(t.to_string()), raw)
+    };
+    match &v["message"]["content"] {
+        Value::String(t) if !t.is_empty() => vec![cli_text(t, v.clone())],
+        Value::Array(blocks) => {
+            let meta = v.get("tool_result_meta").and_then(Value::as_array);
+            blocks
+                .iter()
+                .filter_map(|b| match str_of(b, "type") {
+                    Some("tool_result") => Some(tool_result(b, meta)),
+                    Some("text") => str_of(b, "text").filter(|t| !t.is_empty()).map(|t| cli_text(t, b.clone())),
+                    other => Some(agent_output(AgentOutputKind::Unlisted, format!("user/{}", other.unwrap_or("?")), None, b.clone())),
+                })
+                .collect()
+        }
+        _ => vec![],
+    }
+}
+
+/// 도구 결과 하나. 자르지 않는다. 조각마다 내용 하나 (글, 그림). 그 밖의 조각이 있으면 원래 내용 전부를 `rawOutput`에 둔다
+fn tool_result(b: &Value, meta: Option<&Vec<Value>>) -> EventBody {
+    let id = str_of(b, "tool_use_id").unwrap_or_default().to_string();
+    let decision = meta.and_then(|m| m.iter().find(|x| str_of(x, "id") == Some(id.as_str()))).and_then(|x| x.get("permission_decision").cloned());
+    let failed = b["is_error"].as_bool().unwrap_or(false);
+    let (content, raw_output) = result_content(&b["content"]);
+    EventBody::ToolCallUpdate(ToolCallUpdate {
+        tool_call_id: id,
+        status: Some(if failed { ToolCallStatus::Failed } else { ToolCallStatus::Completed }),
+        content: (!content.is_empty()).then_some(content),
+        raw_output,
+        meta: decision.map(|d| json!({"claude": {"permissionDecision": d}})),
+        ..Default::default()
+    })
+}
+
+fn result_content(content: &Value) -> (Vec<ToolCallContent>, Option<Value>) {
     match content {
-        Value::String(s) => s.clone(),
-        Value::Array(items) => items.iter().filter_map(|i| str_of(i, "text")).collect::<Vec<_>>().join("\n"),
-        Value::Null => String::new(),
-        other => other.to_string(),
+        Value::Null => (vec![], None),
+        Value::String(s) if s.is_empty() => (vec![], None),
+        Value::String(s) => (vec![tools::text_content(s.clone())], None),
+        Value::Array(items) => {
+            let mut out = vec![];
+            let mut other = false;
+            for i in items {
+                match (str_of(i, "type"), str_of(&i["source"], "type")) {
+                    (Some("text"), _) => match str_of(i, "text") {
+                        Some(t) if !t.is_empty() => out.push(tools::text_content(t.to_string())),
+                        Some(_) => {}
+                        None => other = true,
+                    },
+                    (Some("image"), Some("base64")) => match (str_of(&i["source"], "data"), str_of(&i["source"], "media_type")) {
+                        (Some(data), Some(mime)) => out.push(ToolCallContent::Content {
+                            content: ContentBlock::Image(ImageContent { data: data.into(), mime_type: mime.into(), uri: None }),
+                        }),
+                        _ => other = true,
+                    },
+                    _ => other = true,
+                }
+            }
+            (out, other.then(|| content.clone()))
+        }
+        other => (vec![], Some(other.clone())),
     }
-}
-
-fn truncate(s: &str) -> String {
-    if s.chars().count() <= MAX_OUTPUT_CHARS {
-        return s.to_string();
-    }
-    let mut out: String = s.chars().take(MAX_OUTPUT_CHARS).collect();
-    out.push_str("…(잘림)");
-    out
 }
 
 fn rate_limit(v: &Value) -> EventBody {
@@ -838,6 +1044,203 @@ mod tests {
         assert!(modes.ends_with(&["acceptEdits".to_string()]), "세션 동안 허용 뒤 acceptEdits: {modes:?}");
     }
 
+    fn fixture_paths() -> Vec<PathBuf> {
+        let dir = PathBuf::from(format!("{}/../../fixtures/claude", env!("CARGO_MANIFEST_DIR")));
+        let mut v: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "jsonl")).collect();
+        v.sort();
+        v
+    }
+
+    /// 사용자 기록도 돌릴 때: `PORCHR_TEST_SESSIONS_DIR=~/.local/state/porchr/sessions` (세션 폴더마다 raw.jsonl)
+    fn user_raw_paths() -> Vec<PathBuf> {
+        let Ok(dir) = std::env::var("PORCHR_TEST_SESSIONS_DIR") else { return vec![] };
+        let mut v: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok().map(|e| e.path().join("raw.jsonl"))).filter(|p| p.is_file()).collect();
+        v.sort();
+        v
+    }
+
+    /// ADR-0023 시험: 녹음해 둔 claude 출력 전부를 돌려, 모든 줄이 이벤트가 되거나 예외 목록(is_listed)에 드는지 본다.
+    /// 흘려 받은 글·생각 조각을 이은 것이 최종 메시지의 블록과 같은지도 본다 (예외 4 "같은 내용"의 근거)
+    #[test]
+    fn every_recorded_line_is_an_event_or_listed() {
+        use std::collections::BTreeMap;
+        let mut dropped = vec![];
+        let mut unlisted: BTreeMap<String, usize> = BTreeMap::new();
+        let (mut lines, mut same, mut differ) = (0, 0, vec![]);
+        for path in fixture_paths().into_iter().chain(user_raw_paths()) {
+            let flag = Arc::new(AtomicBool::new(false));
+            let mut n = ClaudeNormalizer::new(PathBuf::from("/work/sandbox"), flag.clone());
+            let mut chunks: BTreeMap<String, String> = BTreeMap::new();
+            for (i, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+                let r: Value = serde_json::from_str(line).unwrap();
+                match r["dir"].as_str() {
+                    Some("in") if r["msg"]["request"]["subtype"] == "interrupt" => flag.store(true, Ordering::SeqCst),
+                    Some("out") => {}
+                    _ => continue,
+                }
+                let v = &r["msg"];
+                lines += 1;
+                // 최종 메시지의 글·생각 블록 == 그때까지 낸 조각을 이은 것 (본 에이전트만, 서브에이전트는 블록으로 낸다)
+                if v["type"] == "assistant" && v["parent_tool_use_id"].is_null() {
+                    let id = v["message"]["id"].as_str().unwrap_or("");
+                    for b in content_blocks(v) {
+                        for kind in ["text", "thinking"] {
+                            if b["type"] == kind {
+                                let key = format!("{id}/{kind}");
+                                let before = chunks.get(&key).cloned().unwrap_or_default();
+                                let outs = n.clone_streamed_contains(&key);
+                                // 흘려 받은 메시지만 비교한다 (흘려 받지 않은 것은 on_out이 블록을 낸다)
+                                if outs {
+                                    if before == b[kind].as_str().unwrap_or("") { same += 1 } else { differ.push(format!("{}:{} {key}", path.display(), i + 1)) }
+                                }
+                            }
+                        }
+                    }
+                }
+                let outs = n.on_out(v);
+                for o in &outs {
+                    match o {
+                        Out::Event(B::AgentMessageChunk(c)) if c.parent_tool_call_id().is_none() => {
+                            chunks.entry(format!("{}/text", c.message_id.as_deref().unwrap_or(""))).or_default().push_str(c.as_text().unwrap_or(""))
+                        }
+                        Out::Event(B::AgentThoughtChunk(c)) if c.parent_tool_call_id().is_none() => {
+                            chunks.entry(format!("{}/thinking", c.message_id.as_deref().unwrap_or(""))).or_default().push_str(c.as_text().unwrap_or(""))
+                        }
+                        Out::Event(B::AgentOutput(a)) if a.kind == porchr_proto::AgentOutputKind::Unlisted => *unlisted.entry(a.source.clone()).or_default() += 1,
+                        _ => {}
+                    }
+                }
+                if outs.is_empty() && !is_listed(v) {
+                    dropped.push(format!("{}:{} {}", path.display(), i + 1, source_of(v)));
+                }
+            }
+        }
+        eprintln!("줄 {lines}, 같은 블록 {same}, 목록에 없어 agent_output으로 보인 것: {unlisted:?}");
+        assert!(dropped.is_empty(), "이벤트도 아니고 목록에도 없는 줄: {dropped:#?}");
+        assert!(differ.is_empty(), "조각을 이은 것과 최종 블록이 다르다: {differ:#?}");
+        assert!(same > 30, "{same}");
+    }
+
+    #[test]
+    fn subagent_output_has_parent_and_image_result_is_kept() {
+        let outs = run("subagent_image");
+        let evs = events(&outs);
+        const PARENT: &str = "toolu_01J46hwhPFSSxzo1WuE2HVQF";
+        // 서브에이전트(Explore) 안쪽 도구 호출 둘 (Bash, SubagentHandback)과 그 결과에 부모 표시
+        let inner: Vec<&ToolCall> = evs.iter().filter_map(|e| if let B::ToolCall(t) = e { Some(t) } else { None }).filter(|t| t.parent_tool_call_id() == Some(PARENT)).collect();
+        assert_eq!(inner.iter().map(|t| t.name.as_deref().unwrap()).collect::<Vec<_>>(), ["Bash", "SubagentHandback"]);
+        let results: Vec<&ToolCallUpdate> =
+            evs.iter().filter_map(|e| if let B::ToolCallUpdate(u) = e { Some(u) } else { None }).filter(|u| u.parent_tool_call_id() == Some(PARENT)).collect();
+        assert_eq!(results.len(), 2);
+        assert!(format!("{:?}", results[0].content).contains("alpha.txt: alpha line one"));
+        // 부모(Agent)와 본 에이전트 도구는 부모 표시가 없다
+        let top: Vec<&str> = evs.iter().filter_map(|e| if let B::ToolCall(t) = e { (t.parent_tool_call_id().is_none()).then(|| t.name.as_deref().unwrap()) } else { None }).collect();
+        assert_eq!(top, ["Agent", "Read"]);
+        // 서브에이전트 글은 섞이지 않는다: 본 에이전트 글에는 서브에이전트 보고가 없다
+        let main_text: String = evs.iter().filter_map(|e| if let B::AgentMessageChunk(c) = e { (c.parent_tool_call_id().is_none()).then(|| c.as_text().unwrap_or("")) } else { None }).collect();
+        assert!(main_text.starts_with("I opened dot.png"), "{main_text}");
+        // 그림 결과: image 조각 그대로
+        let img = evs.iter().find_map(|e| match e {
+            B::ToolCallUpdate(ToolCallUpdate { content: Some(c), .. }) => c.iter().find_map(|x| match x {
+                porchr_proto::ToolCallContent::Content { content: porchr_proto::ContentBlock::Image(i) } => Some(i.clone()),
+                _ => None,
+            }),
+            _ => None,
+        });
+        let img = img.expect("그림 결과");
+        assert_eq!(img.mime_type, "image/png");
+        assert!(img.data.starts_with("iVBORw0KGgo"));
+        // 백그라운드 서브에이전트가 끝났다는 알림
+        let note = evs.iter().find_map(|e| if let B::AgentOutput(a) = e { (a.kind == porchr_proto::AgentOutputKind::TaskNotification).then_some(a) } else { None });
+        assert!(note.expect("작업 알림").text.as_deref().unwrap().contains("SubagentHandback"));
+        assert!(!evs.iter().any(|e| matches!(e, B::AgentOutput(a) if a.kind == porchr_proto::AgentOutputKind::Unlisted)), "2.1.318 녹음은 모두 아는 줄");
+    }
+
+    fn one(n: &mut ClaudeNormalizer, v: Value) -> Vec<EventBody> {
+        n.on_out(&v).into_iter().filter_map(|o| if let Out::Event(e) = o { Some(e) } else { None }).collect()
+    }
+
+    fn norm() -> ClaudeNormalizer {
+        ClaudeNormalizer::new(PathBuf::from("/w"), Arc::new(AtomicBool::new(false)))
+    }
+
+    #[test]
+    fn tool_results_are_whole_and_keep_unknown_pieces() {
+        let mut n = norm();
+        let long = "가".repeat(26_053);
+        let evs = one(&mut n, json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": long.clone()}]}}));
+        let [B::ToolCallUpdate(u)] = evs.as_slice() else { panic!("{evs:?}") };
+        assert_eq!(u.content.as_ref().unwrap()[0], tools::text_content(long), "자르지 않는다");
+        assert!(u.raw_output.is_none());
+        // ToolSearch: tool_reference 조각 → 원래 내용 전부를 rawOutput에 (기록 3번, 전에는 빈 결과로 보였다)
+        let content = json!([{"type": "tool_reference", "tool_name": "WebFetch"}, {"type": "text", "text": "불러왔다"}]);
+        let evs = one(&mut n, json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t2", "content": content.clone()}]}}));
+        let [B::ToolCallUpdate(u)] = evs.as_slice() else { panic!("{evs:?}") };
+        assert_eq!(u.raw_output.as_ref(), Some(&content));
+        assert_eq!(u.content.as_ref().unwrap().len(), 1, "글 조각은 내용으로");
+    }
+
+    #[test]
+    fn non_message_outputs_become_agent_output() {
+        use porchr_proto::AgentOutputKind as K;
+        let mut n = norm();
+        let kind = |evs: &[EventBody]| match evs {
+            [B::AgentOutput(a)] => (a.kind, a.text.clone()),
+            other => panic!("{other:?}"),
+        };
+        // 훅: 빈 글({})이고 성공이면 상태 신호, 글이 있거나 실패하면 보인다
+        let hook = |out: &str, code: i64| json!({"type": "system", "subtype": "hook_response", "hook_name": "SessionStart:startup", "output": out, "stdout": out, "stderr": "", "exit_code": code, "outcome": if code == 0 { "success" } else { "error" }});
+        assert!(one(&mut n, hook("{}\n", 0)).is_empty());
+        assert_eq!(kind(&one(&mut n, hook("오늘의 할 일: 시험\n", 0))), (K::Hook, Some("오늘의 할 일: 시험\n".into())));
+        assert_eq!(kind(&one(&mut n, hook("", 2))).0, K::Hook, "실패한 훅은 글이 없어도 보인다");
+        // 백그라운드 명령 알림 (기록의 모양)
+        let note = json!({"type": "system", "subtype": "task_notification", "task_id": "b1", "status": "completed", "summary": "Background command \"Wait 5 seconds\" completed (exit code 0)", "output_file": "/tmp/x.output"});
+        assert_eq!(kind(&one(&mut n, note)), (K::TaskNotification, Some("Background command \"Wait 5 seconds\" completed (exit code 0)".into())));
+        // Claude Code가 넣은 사용자 쪽 글: 중단 글, 스킬 본문, 압축 요약(문자열)
+        let user_text = |t: &str| json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": t}]}});
+        assert_eq!(kind(&one(&mut n, user_text("[Request interrupted by user for tool use]"))).0, K::Interrupted);
+        assert_eq!(kind(&one(&mut n, user_text("Base directory for this skill: /x"))).0, K::CliText);
+        let summary = json!({"type": "user", "message": {"role": "user", "content": "This session is being continued from a previous conversation"}});
+        assert_eq!(kind(&one(&mut n, summary)).0, K::CliText);
+        // 목록에 없는 것: compact_boundary, 새 system 종류, 새 스트리밍 조각, JSON 아닌 줄
+        let compact = json!({"type": "system", "subtype": "compact_boundary", "compact_metadata": {"trigger": "manual", "pre_tokens": 24514}});
+        let evs = one(&mut n, compact.clone());
+        let [B::AgentOutput(a)] = evs.as_slice() else { panic!("{evs:?}") };
+        assert_eq!((a.kind, a.source.as_str(), &a.raw), (K::Unlisted, "system/compact_boundary", &compact));
+        assert_eq!(kind(&one(&mut n, json!({"type": "system", "subtype": "api_retry", "attempt": 1}))).0, K::Unlisted);
+        let citations = json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "citations_delta", "citation": {}}}});
+        assert_eq!(kind(&one(&mut n, citations)).0, K::Unlisted);
+        assert_eq!(kind(&one(&mut n, json!({"_raw": "Warning: 무엇"}))), (K::Unlisted, Some("Warning: 무엇".into())));
+        // 모르는 assistant 블록
+        let evs = one(&mut n, json!({"type": "assistant", "message": {"id": "m9", "content": [{"type": "server_tool_use", "id": "s1", "name": "web_search"}]}}));
+        assert!(matches!(evs.as_slice(), [B::AgentOutput(a)] if a.source == "assistant/server_tool_use"));
+        // 상태 신호는 그대로 조용하다
+        for v in [json!({"type": "system", "subtype": "task_progress"}), json!({"type": "tool_progress"}), json!({"type": "stream_event", "event": {"type": "message_stop"}})] {
+            assert!(one(&mut n, v).is_empty());
+        }
+    }
+
+    #[test]
+    fn unknown_control_request_is_answered_and_shown() {
+        let mut n = norm();
+        let req = json!({"type": "control_request", "request_id": "r9", "request": {"subtype": "hook_callback", "callback_id": "c"}});
+        let outs = n.on_out(&req);
+        assert!(matches!(&outs[0], Out::Unsupported { subtype, .. } if subtype == "hook_callback"));
+        let Out::Event(B::AgentOutput(a)) = &outs[1] else { panic!("{outs:?}") };
+        assert_eq!(a.kind, porchr_proto::AgentOutputKind::UnsupportedRequest);
+        assert_eq!(a.meta.as_ref().unwrap()["porchr"]["reply"]["response"]["error"], "porchr: hook_callback 미지원", "porchr가 보낸 답도 보인다");
+    }
+
+    #[test]
+    fn turn_errors_are_kept_as_received() {
+        let mut n = norm();
+        let evs = one(&mut n, json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "errors": ["[ede_diagnostic] 무엇", {"code": 1}]}));
+        let Some(B::TurnEnded(t)) = evs.last() else { panic!("{evs:?}") };
+        assert_eq!(t.errors.as_deref(), Some(&["[ede_diagnostic] 무엇".to_string(), "{\"code\":1}".to_string()][..]));
+        let evs = one(&mut n, json!({"type": "result", "subtype": "success", "errors": []}));
+        assert!(matches!(evs.last(), Some(B::TurnEnded(t)) if t.errors.is_none()));
+    }
+
     /// 녹화에서 나온 ACP 종류 이벤트를 모두 ACP SDK로 읽고 다시 써서 같은지 본다 (ADR-0014)
     #[test]
     fn all_recorded_acp_events_match_acp_v1() {
@@ -855,7 +1258,7 @@ mod tests {
             }
         }
         let mut checked = 0;
-        for name in ["multiturn", "interrupt", "permission_stdio", "permission_host_only", "resume", "ask_user_question", "exit_plan_mode", "allow_session", "allow_session_bash", "ask_two_questions"] {
+        for name in ["multiturn", "interrupt", "permission_stdio", "permission_host_only", "resume", "ask_user_question", "exit_plan_mode", "allow_session", "allow_session_bash", "ask_two_questions", "subagent_image"] {
             for out in run(name) {
                 let body = match out {
                     Out::Event(b) if b.is_acp() => b,

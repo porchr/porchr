@@ -1,6 +1,7 @@
 #!/bin/bash
 # 가짜 claude로 코어를 끝까지 돌려 본다. 사용량이 들지 않는다.
-# 확인: S1(CLI로), S2, S3, S4, S6, S7 일부, 권한 모드 옵션(ADR-0009), 환경 변수 정리, 세션 지우기(session.delete)
+# 확인: S1(CLI로), S2, S3, S4, S6, S7 일부, 권한 모드 옵션(ADR-0009), 환경 변수 정리, 세션 지우기(session.delete),
+#       에이전트 입출력 그대로(ADR-0023: agent_launch, pass_env, agent_output, 서브에이전트, 그림 결과, 거절 글)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -430,6 +431,62 @@ pass "맥락 보드 세션 칸: 더하기(제목·설명 줄), 기본 이름·�
 for _ in $(seq 1 40); do "$BIN" board "$SIDU" --json | grep -q '"source": *"session"' && break; sleep 0.1; done
 "$BIN" board "$SIDU" --json | python3 -I -c 'import json,sys; s=[x for x in json.load(sys.stdin)["board"]["sections"] if x["title"]=="요구사항"]; sys.exit(0 if s and s[0]["source"]=="session" else 1)' || fail "설정에서 뺀 칸은 항목이 있으면 세션 칸: $("$BIN" board "$SIDU" --json)"
 pass "맥락 보드: 설정에서 칸을 빼도 항목이 있는 세션에서는 세션 칸으로 남는다"
+rm -f "$PORCHR_CONFIG"
+
+# 에이전트 입출력 그대로 (ADR-0023): porchr가 더한 것(agent_launch), [claude] pass_env, 표준 에러·작업 알림(agent_output),
+# 서브에이전트 안쪽 출력(부모 표시), 그림 결과, 이유 없이 거절하면 보낸 글(sentMessage)
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/subagent_image.jsonl" PORCHR_FAKE_ENV_LOG="$TMP/env-pass.log" PORCHR_FAKE_STDERR="가짜 경고: 무엇"
+export ANTHROPIC_BASE_URL=http://proxy.example
+printf '[claude]\npass_env = ["ANTHROPIC_BASE_URL"]\n' > "$PORCHR_CONFIG"
+SIDA="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$SIDA" "서브에이전트와 그림" --wait > "$TMP/io.txt"
+"$BIN" events "$SIDA" > "$TMP/io.jsonl"
+python3 -I - "$TMP/io.jsonl" <<'PY' || fail "agent_launch·agent_output·서브에이전트·그림 결과: $(head -c 3000 "$TMP/io.jsonl")"
+import json, sys
+evs = [json.loads(l) for l in open(sys.argv[1])]
+kinds = [e["kind"] for e in evs]
+launch = [e["payload"] for e in evs if e["kind"] == "agent_launch"]
+assert len(launch) == 1, kinds
+l = launch[0]
+assert kinds.index("agent_launch") < kinds.index("user_message_chunk"), "띄울 때 남긴다"
+groups = [g["group"] for g in l["args"]]
+assert groups == ["run", "prompt_suggestions", "mcp_config", "allowed_tools", "session"], groups
+assert l["args"][0]["args"][:3] == ["-p", "--input-format", "stream-json"], l["args"][0]
+assert not l["resume"]
+for k in ["ANTHROPIC_API_KEY", "CLAUDECODE", "HERDR_PANE_ID", "ORCA_PANE_KEY", "TMUX", "TMUX_PANE"]:
+    assert k in l["envRemoved"], (k, l["envRemoved"])
+assert l["envPassed"] == ["ANTHROPIC_BASE_URL"], l["envPassed"]
+m = l["mcpServers"][0]
+assert m["name"] == "porchr" and "porchr 맥락 보드" in m["instructions"], m
+assert [t["name"] for t in m["tools"]] == ["board_read", "board_add", "board_update", "board_remove"]
+assert l["controlRequests"] == ["initialize", "mcp_status"]
+outs = [e["payload"] for e in evs if e["kind"] == "agent_output"]
+assert any(o["kind"] == "stderr" and o["text"] == "가짜 경고: 무엇" for o in outs), outs
+assert any(o["kind"] == "task_notification" for o in outs), outs
+inner = [e["payload"]["name"] for e in evs if e["kind"] == "tool_call" and e["payload"].get("_meta", {}).get("porchr", {}).get("parentToolCallId")]
+assert inner == ["Bash", "SubagentHandback"], inner
+imgs = [c for e in evs if e["kind"] == "tool_call_update" for c in e["payload"].get("content", []) if c.get("content", {}).get("type") == "image"]
+assert imgs and imgs[0]["content"]["mimeType"] == "image/png", imgs
+PY
+grep -q "fake-key" "$TMP/io.jsonl" && fail "환경 변수 값은 남기지 않는다"
+[ "$(tail -1 "$TMP/env-pass.log")" = '["ANTHROPIC_BASE_URL"]' ] || fail "pass_env로 고른 이름만 넘어가야 한다: $(cat "$TMP/env-pass.log")"
+grep -q "\[porchr가 claude에 더한 것\] .*환경 변수 뺌: .*ANTHROPIC_API_KEY.* · 넘김: ANTHROPIC_BASE_URL" "$TMP/io.txt" || fail "글 모드에도 porchr가 더한 것이 보인다: $(cat "$TMP/io.txt")"
+grep -q "\[서브에이전트 도구\] " "$TMP/io.txt" || fail "글 모드: 서브에이전트 도구는 따로 보인다: $(cat "$TMP/io.txt")"
+grep -q "\[에이전트 출력 stderr\] 가짜 경고: 무엇" "$TMP/io.txt" || fail "글 모드: 표준 에러가 보인다: $(cat "$TMP/io.txt")"
+pass "porchr가 더한 것(agent_launch: 인자 갈래·뺀 이름·MCP 안내 글), pass_env, 표준 에러·작업 알림, 서브에이전트 부모 표시, 그림 결과"
+"$BIN" stop > /dev/null
+unset ANTHROPIC_BASE_URL PORCHR_FAKE_STDERR
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/permission_stdio.jsonl" PORCHR_FAKE_DELAY=0.002
+SIDB="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$SIDB" "target.txt를 allowed로 바꿔줘" --wait > "$TMP/deny0.txt" &
+P=$!
+answer deny "$SIDB" || fail "이유 없는 deny가 성공해야 한다"
+wait "$P"
+grep -q '"behavior":"deny","message":"사용자가 거절했다 (porchr)"' "$TMP/state/sessions/$SIDB/raw.jsonl" || fail "이유가 없으면 porchr 기본 글을 보낸다"
+"$BIN" events "$SIDB" | grep '"kind":"permission_resolved"' | grep -q '"sentMessage":"사용자가 거절했다 (porchr)"' || fail "보낸 글이 이벤트에 남아야 한다"
+grep -q "\[권한\] deny (porchr-cli) .*→ 에이전트에 보낸 글: 사용자가 거절했다 (porchr)" "$TMP/deny0.txt" || fail "보낸 글이 보여야 한다: $(cat "$TMP/deny0.txt")"
+pass "이유 없이 거절하면 porchr 기본 글을 보내고 그 글이 permission_resolved.sentMessage로 보인다"
 rm -f "$PORCHR_CONFIG"
 
 echo "PASS"

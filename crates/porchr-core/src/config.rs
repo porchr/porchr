@@ -7,6 +7,9 @@
 //! # 턴이 끝나면 다음 질문을 짐작해 입력창에 흐리게 보인다 (claude --prompt-suggestions). 같은 모델로 만들어 사용량이
 //! # 조금 더 든다. 기본 true (사용자 결정 2026-11-04, ui-overhaul.md 17장)
 //! # prompt_suggestions = false
+//! # porchr는 claude에 CLAUDE*·ANTHROPIC*·HERDR_*·ORCA_*·TMUX·TMUX_PANE을 넘기지 않는다 (코어를 띄운 곳의 것이 물려 들어가지
+//! # 않게, API 키로 돌지 않게). 그래도 넘길 이름을 적는다 (ADR-0023). 뺀 이름과 넘긴 이름은 대화의 "porchr가 더한 것"에 보인다
+//! # pass_env = ["ANTHROPIC_BASE_URL", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"]
 //!
 //! [board]
 //! # 모든 세션의 맥락 보드에 더하는 칸 (기본 넷 뒤에, ADR-0021). desc는 Claude에게 언제 쓰는 칸인지 알려 준다.
@@ -36,6 +39,9 @@ pub struct Config {
 pub struct ClaudeConfig {
     pub default_permission_mode: Option<String>,
     pub prompt_suggestions: Option<bool>,
+    /// 빼는 환경 변수라도 claude에 넘길 이름 (ADR-0023)
+    #[serde(default)]
+    pub pass_env: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -71,6 +77,9 @@ mod tests {
         assert!(c.claude.prompt_suggestions(), "다음 질문 추천은 기본 켬");
         let c: Config = toml::from_str("[claude]\nprompt_suggestions = false\n").unwrap();
         assert!(!c.claude.prompt_suggestions());
+        assert!(c.claude.pass_env.is_empty());
+        let c: Config = toml::from_str("[claude]\npass_env = [\"ANTHROPIC_BASE_URL\"]\n").unwrap();
+        assert_eq!(c.claude.pass_env, vec!["ANTHROPIC_BASE_URL"]);
     }
 
     #[test]

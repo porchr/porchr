@@ -38,7 +38,7 @@ fn acp_kinds_match_acp_v1_session_update() {
         assert_eq!(strip(back), strip(notification), "{}: ACP 모양과 다르다", body.kind());
         checked += 1;
     }
-    assert_eq!(checked, 8);
+    assert_eq!(checked, 10);
 }
 
 #[test]

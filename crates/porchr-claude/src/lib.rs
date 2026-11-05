@@ -8,6 +8,8 @@
 //! - porchr MCP 서버(맥락 보드, ADR-0020): `--mcp-config <인라인 JSON>`으로 붙이고 그 도구는 `--allowedTools`로 묻지 않게 한다.
 //!   로컬 stdio 서버라 claude가 첫 턴 전에 기다려 붙인다 (`context-board.md` 2장)
 //! - 띄운 뒤 1·3·8초에 제어 요청 `mcp_status`를 보내 MCP 연결 상태를 고친다 (`init`은 턴을 시작할 때만 와서 첫 턴의 pending이 남는다)
+//! - 띄울 때마다 porchr가 더한 것(인자 갈래, 뺀 환경 변수 이름, MCP 서버·안내 글)을 `agent_launch`로 남긴다 (ADR-0023)
+//! - 표준 에러 줄은 `agent_output`(stderr)으로 낸다
 //! - 쓰지 않는 것: `--bare` (OAuth를 안 읽는다)
 
 mod normalize;
@@ -19,6 +21,7 @@ pub use normalize::{ClaudeNormalizer, Out};
 
 use anyhow::{Context, Result};
 use porchr_core::adapter::{AgentAdapter, AgentProcess, AgentSink, McpServerSpec, RawDir, SpawnSpec};
+use porchr_proto::{AgentLaunch, AgentOutput, AgentOutputKind, EventBody, LaunchArgs, LaunchMcpServer};
 use process::ClaudeProcess;
 use std::ffi::OsString;
 use std::process::Stdio;
@@ -58,22 +61,92 @@ pub fn is_blocked_env(key: &str) -> bool {
 /// MCP 상태를 묻는 때 (띄운 뒤 초)
 const MCP_STATUS_AT: [u64; 3] = [1, 3, 8];
 
-/// `--mcp-config`와 `--allowedTools` 인자
-fn mcp_args(m: &McpServerSpec) -> Vec<String> {
+/// 돌리는 데 필요한 인자 (늘 넘긴다)
+const RUN_ARGS: [&str; 9] =
+    ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"];
+
+/// `--mcp-config`와 `--allowedTools` 인자 (갈래 둘)
+fn mcp_args(m: &McpServerSpec) -> Vec<LaunchArgs> {
     let server = serde_json::json!({"type": "stdio", "command": m.command, "args": m.args});
     let mut servers = serde_json::Map::new();
     servers.insert(m.name.clone(), server);
-    let mut args = vec!["--mcp-config".to_string(), serde_json::json!({ "mcpServers": servers }).to_string()];
+    let mut groups = vec![group("mcp_config", ["--mcp-config".to_string(), serde_json::json!({ "mcpServers": servers }).to_string()])];
     if !m.allowed_tools.is_empty() {
         let tools: Vec<String> = m.allowed_tools.iter().map(|t| format!("mcp__{}__{t}", m.name)).collect();
-        args.push("--allowedTools".into());
-        args.push(tools.join(","));
+        groups.push(group("allowed_tools", ["--allowedTools".to_string(), tools.join(",")]));
     }
-    args
+    groups
 }
 
-fn child_env() -> Vec<(OsString, OsString)> {
-    std::env::vars_os().filter(|(k, _)| !is_blocked_env(&k.to_string_lossy())).collect()
+fn group<S: Into<String>>(name: &str, args: impl IntoIterator<Item = S>) -> LaunchArgs {
+    LaunchArgs { group: name.into(), args: args.into_iter().map(Into::into).collect() }
+}
+
+/// 넘길 인자 전부, 갈래마다 (넘기는 차례 그대로)
+fn launch_args(spec: &SpawnSpec) -> Vec<LaunchArgs> {
+    let mut groups = vec![group("run", RUN_ARGS)];
+    if let Some(mode) = &spec.permission_mode {
+        groups.push(group("permission_mode", ["--permission-mode", mode]));
+    }
+    if spec.prompt_suggestions {
+        groups.push(group("prompt_suggestions", ["--prompt-suggestions", "true"]));
+    }
+    if let Some(m) = &spec.mcp {
+        groups.extend(mcp_args(m));
+    }
+    let session = if spec.resume { "--resume" } else { "--session-id" };
+    groups.push(group("session", [session, &spec.session_id]));
+    groups
+}
+
+/// 자식에게 줄 환경 변수, 뺀 이름, 빼는 이름이지만 `pass_env`로 넘긴 이름 (이름은 정렬)
+struct ChildEnv {
+    vars: Vec<(OsString, OsString)>,
+    removed: Vec<String>,
+    passed: Vec<String>,
+}
+
+fn child_env(from: impl Iterator<Item = (OsString, OsString)>, pass_env: &[String]) -> ChildEnv {
+    let (mut vars, mut removed, mut passed) = (vec![], vec![], vec![]);
+    for (k, v) in from {
+        let name = k.to_string_lossy().into_owned();
+        if !is_blocked_env(&name) {
+            vars.push((k, v));
+        } else if pass_env.iter().any(|p| p == &name) {
+            passed.push(name);
+            vars.push((k, v));
+        } else {
+            removed.push(name);
+        }
+    }
+    removed.sort();
+    passed.sort();
+    ChildEnv { vars, removed, passed }
+}
+
+/// `agent_launch` 이벤트 (ADR-0023)
+fn launch_record(bin: &str, spec: &SpawnSpec, args: Vec<LaunchArgs>, env: &ChildEnv) -> AgentLaunch {
+    AgentLaunch {
+        agent: "claude".into(),
+        command: bin.into(),
+        resume: spec.resume,
+        args,
+        env_removed: env.removed.clone(),
+        env_passed: env.passed.clone(),
+        mcp_servers: spec
+            .mcp
+            .iter()
+            .map(|m| LaunchMcpServer {
+                name: m.name.clone(),
+                command: m.command.to_string_lossy().into_owned(),
+                args: m.args.clone(),
+                instructions: m.instructions.clone(),
+                tools: m.tools.clone(),
+                allowed_tools: m.allowed_tools.clone(),
+            })
+            .collect(),
+        control_requests: vec!["initialize".into(), "mcp_status".into()],
+    }
 }
 
 impl AgentAdapter for ClaudeAdapter {
@@ -86,35 +159,13 @@ impl AgentAdapter for ClaudeAdapter {
     }
 
     fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>> {
+        let args = launch_args(&spec);
+        let env = child_env(std::env::vars_os(), &spec.pass_env);
         let mut cmd = Command::new(&self.bin);
-        cmd.args([
-            "-p",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--include-partial-messages",
-            "--permission-prompt-tool",
-            "stdio",
-        ]);
-        if let Some(mode) = &spec.permission_mode {
-            cmd.args(["--permission-mode", mode]);
-        }
-        if spec.prompt_suggestions {
-            cmd.args(["--prompt-suggestions", "true"]);
-        }
-        if let Some(m) = &spec.mcp {
-            cmd.args(mcp_args(m));
-        }
-        if spec.resume {
-            cmd.args(["--resume", &spec.session_id]);
-        } else {
-            cmd.args(["--session-id", &spec.session_id]);
-        }
+        cmd.args(args.iter().flat_map(|g| g.args.iter()));
         cmd.current_dir(&spec.cwd)
             .env_clear()
-            .envs(child_env())
+            .envs(env.vars.iter().cloned())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -122,6 +173,8 @@ impl AgentAdapter for ClaudeAdapter {
             .process_group(0)
             .kill_on_drop(true);
         let mut child = cmd.spawn().with_context(|| format!("{} 를 실행하지 못했다", self.bin))?;
+        // 읽기를 시작하기 전에 남겨서 에이전트의 첫 출력보다 앞에 온다
+        sink.event(EventBody::AgentLaunch(launch_record(&self.bin, &spec, args, &env)));
         let stdin = child.stdin.take().context("stdin 없음")?;
         let stdout = child.stdout.take().context("stdout 없음")?;
         let stderr = child.stderr.take().context("stderr 없음")?;
@@ -140,7 +193,9 @@ impl AgentAdapter for ClaudeAdapter {
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
-                    sink.raw(RawDir::Err, &serde_json::Value::String(line));
+                    let raw = serde_json::Value::String(line.clone());
+                    sink.raw(RawDir::Err, &raw);
+                    sink.event(EventBody::AgentOutput(AgentOutput { kind: AgentOutputKind::Stderr, source: "stderr".into(), text: Some(line), raw, meta: None }));
                 }
             });
         }
@@ -160,22 +215,60 @@ impl AgentAdapter for ClaudeAdapter {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_blocked_env, mcp_args};
-    use porchr_core::adapter::McpServerSpec;
+    use super::{child_env, is_blocked_env, launch_args, launch_record, mcp_args};
+    use porchr_core::adapter::{McpServerSpec, SpawnSpec};
+    use std::ffi::OsString;
 
-    #[test]
-    fn mcp_args_are_inline_config_and_allowed_tools() {
-        let m = McpServerSpec {
+    fn mcp() -> McpServerSpec {
+        McpServerSpec {
             name: "porchr".into(),
             command: "/bin/porchr".into(),
             args: vec!["mcp".into(), "--session".into(), "s1".into()],
             allowed_tools: vec!["board_read".into(), "board_add".into()],
-        };
-        let a = mcp_args(&m);
-        assert_eq!(a[0], "--mcp-config");
-        let cfg: serde_json::Value = serde_json::from_str(&a[1]).unwrap();
+            instructions: Some("안내 글".into()),
+            tools: vec![porchr_proto::LaunchMcpTool { name: "board_read".into(), description: "읽는다".into(), input_schema: None }],
+        }
+    }
+
+    #[test]
+    fn mcp_args_are_inline_config_and_allowed_tools() {
+        let g = mcp_args(&mcp());
+        assert_eq!((g[0].group.as_str(), g[0].args[0].as_str()), ("mcp_config", "--mcp-config"));
+        let cfg: serde_json::Value = serde_json::from_str(&g[0].args[1]).unwrap();
         assert_eq!(cfg, serde_json::json!({"mcpServers": {"porchr": {"type": "stdio", "command": "/bin/porchr", "args": ["mcp", "--session", "s1"]}}}));
-        assert_eq!(a[2..], ["--allowedTools", "mcp__porchr__board_read,mcp__porchr__board_add"]);
+        assert_eq!(g[1].group, "allowed_tools");
+        assert_eq!(g[1].args, ["--allowedTools", "mcp__porchr__board_read,mcp__porchr__board_add"]);
+    }
+
+    #[test]
+    fn launch_args_are_grouped_in_order_and_recorded() {
+        let spec = SpawnSpec {
+            session_id: "s1".into(),
+            cwd: "/w".into(),
+            resume: true,
+            permission_mode: Some("manual".into()),
+            prompt_suggestions: true,
+            mcp: Some(mcp()),
+            pass_env: vec!["ANTHROPIC_BASE_URL".into()],
+        };
+        let groups = launch_args(&spec);
+        let names: Vec<&str> = groups.iter().map(|g| g.group.as_str()).collect();
+        assert_eq!(names, ["run", "permission_mode", "prompt_suggestions", "mcp_config", "allowed_tools", "session"]);
+        assert_eq!(groups[0].args[0], "-p");
+        assert_eq!(groups.last().unwrap().args, ["--resume", "s1"]);
+        let vars = [("PATH", "/bin"), ("ANTHROPIC_API_KEY", "비밀"), ("ANTHROPIC_BASE_URL", "http://proxy"), ("CLAUDECODE", "1")]
+            .into_iter()
+            .map(|(k, v)| (OsString::from(k), OsString::from(v)));
+        let env = child_env(vars, &spec.pass_env);
+        let names: Vec<String> = env.vars.iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["PATH", "ANTHROPIC_BASE_URL"], "사용자 설정으로 넘긴 이름은 넘긴다");
+        assert_eq!(env.removed, ["ANTHROPIC_API_KEY", "CLAUDECODE"]);
+        assert_eq!(env.passed, ["ANTHROPIC_BASE_URL"]);
+        let rec = launch_record("claude", &spec, groups, &env);
+        assert!(rec.resume);
+        assert_eq!(rec.mcp_servers[0].instructions.as_deref(), Some("안내 글"));
+        assert_eq!(rec.mcp_servers[0].tools.len(), 1);
+        assert!(!serde_json::to_string(&rec).unwrap().contains("비밀"), "값은 남기지 않는다");
     }
 
     #[test]

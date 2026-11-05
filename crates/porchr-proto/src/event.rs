@@ -76,6 +76,12 @@ pub enum EventBody {
     /// 에이전트가 짐작한 사용자의 다음 질문 (Claude `--prompt-suggestions`). 턴이 끝난 뒤에 올 때가 있다.
     /// UI는 입력창이 비었을 때 흐리게 보인다. 다음 턴이 시작되면 낡은 것이다
     PromptSuggestion(PromptSuggestion),
+    /// 에이전트 CLI가 낸 것 가운데 메시지 모양이 아닌 것 (ADR-0023). 백그라운드 작업 알림, 훅 출력, CLI가 넣은
+    /// 사용자 쪽 글, 표준 에러, porchr가 모르는 출력 전부. UI는 흐린 한 줄로 그리고 펴면 전부 보인다
+    AgentOutput(AgentOutput),
+    /// porchr가 에이전트 CLI를 띄우며 더한 것 (ADR-0023, PHILOSOPHY.md 3번): 인자, 뺀 환경 변수 이름, MCP 서버와 안내 글.
+    /// 띄울 때마다 남긴다. UI는 세션 처음과 지난번과 달라졌을 때만 보인다
+    AgentLaunch(AgentLaunch),
 }
 
 impl EventBody {
@@ -98,6 +104,8 @@ impl EventBody {
             Self::RateLimit(_) => "rate_limit",
             Self::Error(_) => "error",
             Self::PromptSuggestion(_) => "prompt_suggestion",
+            Self::AgentOutput(_) => "agent_output",
+            Self::AgentLaunch(_) => "agent_launch",
         }
     }
 
@@ -150,8 +158,12 @@ pub struct PermissionResolved {
     pub option_id: Option<String>,
     /// 누가 답했나 (예: "porchr-ui", "porchr-cli", "core", "agent")
     pub by: String,
+    /// 답한 쪽이 쓴 말 (거절 이유 등)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// 에이전트에 실제로 보낸 글 (거절할 때). 답한 쪽이 말을 쓰지 않았으면 porchr 기본 글이다 (ADR-0023, PHILOSOPHY.md 3번)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_message: Option<String>,
 }
 
 /// 에이전트의 질문. 모양은 ACP `CreateElicitationRequest`(form 모드)에 porchr의 `requestId`를 더한 것이다
@@ -198,6 +210,9 @@ pub struct ElicitationResolved {
     pub by: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// 에이전트에 실제로 보낸 글 (답하지 않을 때). porchr 기본 글이다 (ADR-0023, PHILOSOPHY.md 3번)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -212,12 +227,120 @@ pub struct TurnEnded {
     /// API 가격으로 환산한 참고값. 구독이면 청구액이 아니다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_estimate_usd: Option<f64>,
+    /// 에이전트가 턴 끝에 낸 오류 글 (Claude `result.errors`). 받은 그대로다 (ADR-0023)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub errors: Option<Vec<String>>,
 }
 
 impl TurnEnded {
     pub fn new(stop_reason: impl Into<String>, is_error: bool) -> Self {
-        Self { stop_reason: stop_reason.into(), is_error, num_turns: None, cost_estimate_usd: None }
+        Self { stop_reason: stop_reason.into(), is_error, num_turns: None, cost_estimate_usd: None, errors: None }
     }
+}
+
+/// 에이전트 CLI가 낸 것 가운데 메시지 모양이 아닌 것 (ADR-0023)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentOutput {
+    pub kind: AgentOutputKind,
+    /// 원래 종류 (예: `system/task_notification`, `stderr`). 화면의 이름표로 쓴다
+    pub source: String,
+    /// 사람이 읽는 글이 있으면 그 글. 받은 그대로다 (가공하지 않는다). 없으면 `raw`를 보인다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// 원래 JSON (표준 에러는 그 줄)
+    pub raw: Value,
+    /// porchr 확장:
+    /// - `_meta.porchr.parentToolCallId`: 서브에이전트 안쪽에서 나왔으면 부모 도구 호출 id
+    /// - `_meta.porchr.reply`: porchr가 대신 보낸 답 (`unsupported_request`)
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentOutputKind {
+    /// 백그라운드 작업(명령·서브에이전트)이 끝났다는 알림
+    TaskNotification,
+    /// 글이 있거나 실패한 훅 출력
+    Hook,
+    /// 에이전트 CLI가 넣은 사용자 쪽 글 (스킬 본문, 압축 요약 등)
+    CliText,
+    /// 에이전트 CLI가 넣은 중단 글 (`[Request interrupted by user]`). UI는 porchr 중단 표시로 그린다 (ADR-0023 예외 5)
+    Interrupted,
+    /// 에이전트 CLI의 표준 에러 한 줄
+    Stderr,
+    /// porchr가 답하지 못한 제어 요청. porchr가 보낸 답은 `_meta.porchr.reply`
+    UnsupportedRequest,
+    /// porchr 목록에 없는 출력 (새 종류 등). 상태 신호 목록(ADR-0023 예외 4)에 올릴 때까지 이것으로 보인다
+    Unlisted,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    #[serde(other)]
+    Unknown,
+}
+
+/// porchr가 에이전트 CLI를 띄우며 더한 것 (ADR-0023)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentLaunch {
+    /// 에이전트 (예: "claude")
+    pub agent: String,
+    /// 띄운 명령 (예: "claude" 또는 그 경로)
+    pub command: String,
+    /// 이어가기로 띄웠나
+    pub resume: bool,
+    /// 넘긴 인자 전부를 갈래로 나눠 넘긴 차례대로
+    pub args: Vec<LaunchArgs>,
+    /// porchr가 뺀 환경 변수 이름 (값은 남기지 않는다)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_removed: Vec<String>,
+    /// 빼는 이름이지만 사용자 설정(`[claude] pass_env`)으로 넘긴 이름
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_passed: Vec<String>,
+    /// 붙인 MCP 서버
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<LaunchMcpServer>,
+    /// 띄운 뒤 porchr가 보내는 제어 요청 (모델이 읽는 글은 아니다. 예: `initialize`, `mcp_status`)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub control_requests: Vec<String>,
+}
+
+/// 인자 한 갈래
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LaunchArgs {
+    /// 갈래 이름: `run`(돌리는 데 필요한 것), `session`(세션 id·이어가기), `permission_mode`, `prompt_suggestions`,
+    /// `mcp_config`, `allowed_tools`. 에이전트마다 더할 수 있다
+    pub group: String,
+    pub args: Vec<String>,
+}
+
+/// 붙인 MCP 서버 하나
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchMcpServer {
+    pub name: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// 서버 안내 글 전문 (에이전트의 맥락에 들어간다). 띄울 때 코어가 만든 것이다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// 도구 이름과 설명 (에이전트의 맥락에 들어간다)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<LaunchMcpTool>,
+    /// 권한을 묻지 않게 넘긴 도구 (서버 안의 이름)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_tools: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchMcpTool {
+    pub name: String,
+    pub description: String,
+    /// 입력 모양 (속성 설명도 에이전트의 맥락에 들어간다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_schema: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

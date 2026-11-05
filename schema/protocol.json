@@ -390,6 +390,40 @@
             "payload"
           ],
           "description": "에이전트가 짐작한 사용자의 다음 질문 (Claude `--prompt-suggestions`). 턴이 끝난 뒤에 올 때가 있다.\nUI는 입력창이 비었을 때 흐리게 보인다. 다음 턴이 시작되면 낡은 것이다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "agent_output"
+            },
+            "payload": {
+              "$ref": "#/$defs/AgentOutput"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ],
+          "description": "에이전트 CLI가 낸 것 가운데 메시지 모양이 아닌 것 (ADR-0023). 백그라운드 작업 알림, 훅 출력, CLI가 넣은\n사용자 쪽 글, 표준 에러, porchr가 모르는 출력 전부. UI는 흐린 한 줄로 그리고 펴면 전부 보인다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "agent_launch"
+            },
+            "payload": {
+              "$ref": "#/$defs/AgentLaunch"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ],
+          "description": "porchr가 에이전트 CLI를 띄우며 더한 것 (ADR-0023, PHILOSOPHY.md 3번): 인자, 뺀 환경 변수 이름, MCP 서버와 안내 글.\n띄울 때마다 남긴다. UI는 세션 처음과 지난번과 달라졌을 때만 보인다"
         }
       ],
       "description": "이벤트 봉투. `seq`는 세션마다 1부터 늘어나는 정수이고 2^53을 넘지 않는다 (JavaScript 정밀도)."
@@ -405,6 +439,9 @@
             "string",
             "null"
           ]
+        },
+        "_meta": {
+          "description": "ACP `_meta`. porchr 확장: `_meta.porchr.parentToolCallId` = 서브에이전트 안쪽 글이면 부모 도구 호출 id (ADR-0023)"
         }
       },
       "required": [
@@ -1164,7 +1201,15 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "답한 쪽이 쓴 말 (거절 이유 등)"
+        },
+        "sentMessage": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "에이전트에 실제로 보낸 글 (거절할 때). 답한 쪽이 말을 쓰지 않았으면 porchr 기본 글이다 (ADR-0023, PHILOSOPHY.md 3번)"
         }
       },
       "required": [
@@ -1534,6 +1579,13 @@
             "string",
             "null"
           ]
+        },
+        "sentMessage": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "에이전트에 실제로 보낸 글 (답하지 않을 때). porchr 기본 글이다 (ADR-0023, PHILOSOPHY.md 3번)"
         }
       },
       "required": [
@@ -1610,6 +1662,16 @@
           ],
           "format": "double",
           "description": "API 가격으로 환산한 참고값. 구독이면 청구액이 아니다"
+        },
+        "errors": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "에이전트가 턴 끝에 낸 오류 글 (Claude `result.errors`). 받은 그대로다 (ADR-0023)"
         }
       },
       "required": [
@@ -1673,6 +1735,221 @@
       },
       "required": [
         "suggestion"
+      ]
+    },
+    "AgentOutput": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AgentOutputKind"
+        },
+        "source": {
+          "type": "string",
+          "description": "원래 종류 (예: `system/task_notification`, `stderr`). 화면의 이름표로 쓴다"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "사람이 읽는 글이 있으면 그 글. 받은 그대로다 (가공하지 않는다). 없으면 `raw`를 보인다"
+        },
+        "raw": {
+          "description": "원래 JSON (표준 에러는 그 줄)"
+        },
+        "_meta": {
+          "description": "porchr 확장:\n- `_meta.porchr.parentToolCallId`: 서브에이전트 안쪽에서 나왔으면 부모 도구 호출 id\n- `_meta.porchr.reply`: porchr가 대신 보낸 답 (`unsupported_request`)"
+        }
+      },
+      "required": [
+        "kind",
+        "source",
+        "raw"
+      ],
+      "description": "에이전트 CLI가 낸 것 가운데 메시지 모양이 아닌 것 (ADR-0023)"
+    },
+    "AgentOutputKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "task_notification",
+          "description": "백그라운드 작업(명령·서브에이전트)이 끝났다는 알림"
+        },
+        {
+          "type": "string",
+          "const": "hook",
+          "description": "글이 있거나 실패한 훅 출력"
+        },
+        {
+          "type": "string",
+          "const": "cli_text",
+          "description": "에이전트 CLI가 넣은 사용자 쪽 글 (스킬 본문, 압축 요약 등)"
+        },
+        {
+          "type": "string",
+          "const": "interrupted",
+          "description": "에이전트 CLI가 넣은 중단 글 (`[Request interrupted by user]`). UI는 porchr 중단 표시로 그린다 (ADR-0023 예외 5)"
+        },
+        {
+          "type": "string",
+          "const": "stderr",
+          "description": "에이전트 CLI의 표준 에러 한 줄"
+        },
+        {
+          "type": "string",
+          "const": "unsupported_request",
+          "description": "porchr가 답하지 못한 제어 요청. porchr가 보낸 답은 `_meta.porchr.reply`"
+        },
+        {
+          "type": "string",
+          "const": "unlisted",
+          "description": "porchr 목록에 없는 출력 (새 종류 등). 상태 신호 목록(ADR-0023 예외 4)에 올릴 때까지 이것으로 보인다"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+        }
+      ]
+    },
+    "AgentLaunch": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "에이전트 (예: \"claude\")"
+        },
+        "command": {
+          "type": "string",
+          "description": "띄운 명령 (예: \"claude\" 또는 그 경로)"
+        },
+        "resume": {
+          "type": "boolean",
+          "description": "이어가기로 띄웠나"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LaunchArgs"
+          },
+          "description": "넘긴 인자 전부를 갈래로 나눠 넘긴 차례대로"
+        },
+        "envRemoved": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "porchr가 뺀 환경 변수 이름 (값은 남기지 않는다)"
+        },
+        "envPassed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "빼는 이름이지만 사용자 설정(`[claude] pass_env`)으로 넘긴 이름"
+        },
+        "mcpServers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LaunchMcpServer"
+          },
+          "description": "붙인 MCP 서버"
+        },
+        "controlRequests": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "띄운 뒤 porchr가 보내는 제어 요청 (모델이 읽는 글은 아니다. 예: `initialize`, `mcp_status`)"
+        }
+      },
+      "required": [
+        "agent",
+        "command",
+        "resume",
+        "args"
+      ],
+      "description": "porchr가 에이전트 CLI를 띄우며 더한 것 (ADR-0023)"
+    },
+    "LaunchArgs": {
+      "type": "object",
+      "properties": {
+        "group": {
+          "type": "string",
+          "description": "갈래 이름: `run`(돌리는 데 필요한 것), `session`(세션 id·이어가기), `permission_mode`, `prompt_suggestions`,\n`mcp_config`, `allowed_tools`. 에이전트마다 더할 수 있다"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "group",
+        "args"
+      ],
+      "description": "인자 한 갈래"
+    },
+    "LaunchMcpServer": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "instructions": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "서버 안내 글 전문 (에이전트의 맥락에 들어간다). 띄울 때 코어가 만든 것이다"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LaunchMcpTool"
+          },
+          "description": "도구 이름과 설명 (에이전트의 맥락에 들어간다)"
+        },
+        "allowedTools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "권한을 묻지 않게 넘긴 도구 (서버 안의 이름)"
+        }
+      },
+      "required": [
+        "name",
+        "command"
+      ],
+      "description": "붙인 MCP 서버 하나"
+    },
+    "LaunchMcpTool": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "inputSchema": {
+          "description": "입력 모양 (속성 설명도 에이전트의 맥락에 들어간다)"
+        }
+      },
+      "required": [
+        "name",
+        "description"
       ]
     },
     "SessionInfo": {

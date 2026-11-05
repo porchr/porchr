@@ -22,6 +22,17 @@
 | `allow_session_bash.jsonl` | Bash `touch`의 제안이 셋(규칙 localSettings, 폴더, setMode acceptEdits). 규칙·폴더만 세션 범위로 답하면 둘째 `touch`는 묻지 않고 권한 모드는 default 그대로 (2026-11-02, P1 단계 1) |
 | `ask_two_questions.jsonl` | `AskUserQuestion` 질문 둘(하나 고르기 + 여러 개 고르기). 여러 개 고른 답은 `"사과, 귤"`로 보냈고 claude가 "Your questions have been answered"로 받았다 (2026-11-02, P1 단계 1) |
 | `markdown.jsonl` | 도구 없이 Markdown 답 하나 (제목, 굵게·인라인 코드, 목록, 번호 목록, rust 코드 블록, 표, 인용). 스트리밍 조각 경계 그대로 (2026-11-02, P1 단계 2) |
+| `subagent_image.jsonl` | **Claude Code 2.1.318** (2026-11-06, 철학 갭 고치기-1). Agent 도구(Explore)가 비동기로 돈다: 서브에이전트의 assistant·user 메시지는 흘려 보내지 않고 `parent_tool_use_id`·`agent_id`를 붙여 완성된 메시지로만 온다. 끝나면 `task_notification`(handback). 같은 턴에 `Read dot.png` → 도구 결과에 `image` 조각(base64) |
 | `control_initialize.jsonl` | 질문 없이 제어 요청만: `initialize`(명령·모델 목록), `mcp_status`(0.5초엔 비어 있고 2.6초엔 다 붙음). **계정 정보는 가렸다** (2026-11-02). 가짜 claude는 `initialize`에 이 녹화의 답(명령 88개)으로 답한다 (2026-11-04, F5) |
 
 2026-11-02 녹화는 Claude Code 2.1.316이고 (P1 단계 1의 두 녹화는 porchr 코어의 `raw.jsonl`을 가린 것), 경로·계정·이메일을 가렸고, 스트리밍 도구 입력 조각(`input_json_delta`)은 비웠다 (완성된 입력은 `assistant` 메시지에 있다).
+
+2026-11-06 녹화(`subagent_image.jsonl`)는 Claude Code 2.1.318이고, 같은 방법으로 가렸다 (작업 폴더 → `/work/sandbox`, 임시 폴더 → `/tmp/claude/…`, 홈 → `/Users/user`). 녹음 하나만 새로 했고 옛 녹화는 다시 하지 않았다.
+
+## 녹음 전부 돌리기 (ADR-0023)
+
+`porchr-claude`의 `every_recorded_line_is_an_event_or_listed`가 이 폴더의 녹화를 모두 돌려, claude가 낸 줄이 모두 이벤트가 되거나 예외 목록(`normalize.rs` `is_listed`)에 드는지 본다. 사용자 기록도 돌리려면:
+
+```
+PORCHR_TEST_SESSIONS_DIR=~/.local/state/porchr/sessions cargo test -p porchr-claude every_recorded_line -- --nocapture
+```

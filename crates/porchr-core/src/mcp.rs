@@ -112,6 +112,20 @@ pub fn tool_defs() -> Value {
     ])
 }
 
+/// `agent_launch`에 남길 도구 이름·설명·입력 모양 (`tools/list`와 같은 것, ADR-0023)
+pub fn launch_tools() -> Vec<porchr_proto::LaunchMcpTool> {
+    tool_defs()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| porchr_proto::LaunchMcpTool {
+            name: t["name"].as_str().unwrap_or_default().to_string(),
+            description: t["description"].as_str().unwrap_or_default().to_string(),
+            input_schema: t.get("inputSchema").cloned(),
+        })
+        .collect()
+}
+
 /// 코어 RPC를 부르는 쪽 (시험에서는 가짜를 쓴다)
 pub trait CoreCall {
     fn call(&mut self, method: &str, params: Value) -> impl std::future::Future<Output = Result<Value>>;

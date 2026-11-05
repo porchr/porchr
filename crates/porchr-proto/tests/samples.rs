@@ -8,6 +8,12 @@ pub fn bodies() -> Vec<EventBody> {
         EventBody::UserMessageChunk(ContentChunk::text("README를 요약해줘", None)),
         EventBody::AgentMessageChunk(ContentChunk::text("안녕", Some("msg_1".into()))),
         EventBody::AgentThoughtChunk(ContentChunk::text("생각", Some("msg_1".into()))),
+        // 서브에이전트 안쪽 글 (ADR-0023): 부모 도구 호출 id
+        EventBody::AgentMessageChunk(ContentChunk {
+            content: ContentBlock::text("두 파일이 있다"),
+            message_id: Some("msg_2".into()),
+            meta: Some(json!({"porchr": {"parentToolCallId": "toolu_9"}})),
+        }),
         EventBody::ToolCall(ToolCall {
             tool_call_id: "toolu_1".into(),
             title: "Edit src/main.rs".into(),
@@ -24,6 +30,16 @@ pub fn bodies() -> Vec<EventBody> {
             tool_call_id: "toolu_1".into(),
             status: Some(ToolCallStatus::Completed),
             content: Some(vec![ToolCallContent::Content { content: ContentBlock::text("ok") }]),
+            ..Default::default()
+        }),
+        // 그림 결과와 모르는 조각(원래 JSON은 rawOutput, ADR-0023)
+        EventBody::ToolCallUpdate(ToolCallUpdate {
+            tool_call_id: "toolu_3".into(),
+            status: Some(ToolCallStatus::Completed),
+            content: Some(vec![ToolCallContent::Content {
+                content: ContentBlock::Image(ImageContent { data: "iVBORw0KGgo=".into(), mime_type: "image/png".into(), uri: None }),
+            }]),
+            raw_output: Some(json!([{"type": "image", "source": {"type": "base64", "data": "iVBORw0KGgo=", "media_type": "image/png"}}, {"type": "tool_reference", "tool_name": "WebFetch"}])),
             ..Default::default()
         }),
         EventBody::Plan(Plan {
@@ -69,8 +85,62 @@ pub fn bodies() -> Vec<EventBody> {
             option_id: Some("allow".into()),
             by: "porchr-ui".into(),
             message: None,
+            sent_message: None,
         }),
-        EventBody::TurnEnded(TurnEnded { stop_reason: "end_turn".into(), is_error: false, num_turns: Some(1), cost_estimate_usd: Some(0.05) }),
+        EventBody::PermissionResolved(PermissionResolved {
+            request_id: "r2".into(),
+            decision: Decision::Deny,
+            option_id: Some("reject".into()),
+            by: "porchr-ui".into(),
+            message: None,
+            sent_message: Some("사용자가 거절했다 (porchr)".into()),
+        }),
+        EventBody::ElicitationResolved(ElicitationResolved {
+            request_id: "q1".into(),
+            action: ElicitationAction::Decline,
+            content: None,
+            by: "porchr-ui".into(),
+            message: None,
+            sent_message: Some("사용자가 질문에 답하지 않았다 (porchr)".into()),
+        }),
+        EventBody::TurnEnded(TurnEnded {
+            stop_reason: "end_turn".into(),
+            is_error: false,
+            num_turns: Some(1),
+            cost_estimate_usd: Some(0.05),
+            errors: Some(vec!["[ede_diagnostic] 예".into()]),
+        }),
+        EventBody::AgentOutput(AgentOutput {
+            kind: AgentOutputKind::TaskNotification,
+            source: "system/task_notification".into(),
+            text: Some("Background command \"Wait 5 seconds\" completed (exit code 0)".into()),
+            raw: json!({"type": "system", "subtype": "task_notification", "status": "completed"}),
+            meta: None,
+        }),
+        EventBody::AgentLaunch(AgentLaunch {
+            agent: "claude".into(),
+            command: "claude".into(),
+            resume: false,
+            args: vec![
+                LaunchArgs { group: "run".into(), args: vec!["-p".into(), "--verbose".into()] },
+                LaunchArgs { group: "session".into(), args: vec!["--session-id".into(), "7bb9427d".into()] },
+            ],
+            env_removed: vec!["ANTHROPIC_API_KEY".into(), "CLAUDECODE".into()],
+            env_passed: vec!["ANTHROPIC_BASE_URL".into()],
+            mcp_servers: vec![LaunchMcpServer {
+                name: "porchr".into(),
+                command: "/usr/local/bin/porchr".into(),
+                args: vec!["mcp".into()],
+                instructions: Some("porchr 맥락 보드: …".into()),
+                tools: vec![LaunchMcpTool {
+                    name: "board_read".into(),
+                    description: "맥락 보드 전체를 읽는다".into(),
+                    input_schema: Some(json!({"type": "object", "properties": {}})),
+                }],
+                allowed_tools: vec!["board_read".into()],
+            }],
+            control_requests: vec!["initialize".into(), "mcp_status".into()],
+        }),
         EventBody::PromptSuggestion(PromptSuggestion { suggestion: "시험도 돌려 줘".into() }),
         EventBody::RateLimit(RateLimit { status: Some("allowed".into()), five_hour: Some(0.04), seven_day: Some(0.09), resets_at: Some(1793457600) }),
         EventBody::error("에이전트를 띄우지 못했다"),

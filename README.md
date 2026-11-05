@@ -16,9 +16,35 @@ UI 없이 돌아가는 서버. 여러 회사의 코딩 에이전트 CLI를 실�
 - **이벤트 저장소:** 세션마다 공통 형식의 이벤트를 저장한다. 대화 검색, 자동완성 사전, 세션 복원이 이 위에서 동작한다
 - **맥락 보드 (ADR-0020):** 세션마다 `board.md` 하나 (결정·정할 것·할 일·메모). 에이전트는 porchr MCP 도구로 고치고, 사람은 UI나 nvim으로 고친다. `porchr board <세션>`
   - **사용자 칸 (ADR-0021):** 기본 넷 뒤에 칸을 더한다. 이 세션만이면 board.md에 `## 위험` 제목(보드 창 `A`, RPC `board.section_add`), 모든 세션이면 설정 파일 `[board] sections = [{ name = "요구사항", desc = "사용자가 요구한 기능·조건" }]` (코어를 다시 띄우지 않아도 1초쯤 뒤 보인다). `desc`가 Claude에게 언제 쓰는 칸인지 알려 준다. Claude는 사용자 칸에 적지만 칸을 만들지는 않는다
+- **에이전트 입출력 그대로 (ADR-0023, PHILOSOPHY.md 1~3번):** 에이전트 CLI가 낸 것은 자르지도 버리지도 않는다. 메시지 모양이 아닌 것(작업 알림, 훅 출력, 표준 에러, 모르는 종류)은 `agent_output` 이벤트로 낸다. 손대는 예외는 ADR-0023의 목록뿐이다. porchr가 입력에 더한 것은 띄울 때마다 `agent_launch` 이벤트로 남기고 아래 표에 둔다
 - **에이전트 간 전달:** 코어의 도구를 MCP 서버로 에이전트에게 노출한다
 - **상태 감지:** 훅 보고, OSC 7501, 화면 규칙, PTY 활동을 합쳐서 판단한다
 - **UI에 보내기:** 제어는 JSON, 화면 프레임은 바이너리, 한 연결에서 여러 요청, 이벤트는 순번으로 이어받는다
+
+## porchr가 claude에 더하는 것
+
+PHILOSOPHY.md 3번: porchr가 에이전트 입력에 더하는 것도 사용자에게 보인다. 띄울 때마다 `agent_launch` 이벤트에 그대로 남는다 (인자 전부, 뺀 환경 변수 이름, MCP 서버와 안내 글 전문). **여기를 바꾸면 이 표도 같이 고친다.** 코드는 `crates/porchr-claude/src/lib.rs`(인자·환경 변수), `process.rs`(보내는 글), `crates/porchr-core/src/mcp.rs`(안내 글·도구 설명).
+
+| 갈래 (`agent_launch.args[].group`) | 무엇 | 언제 |
+|---|---|---|
+| `run` | `-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` | 늘 |
+| `permission_mode` | `--permission-mode <모드>` | 사용자가 켰을 때만 (설정 `default_permission_mode`, `porchr new --permission-mode`, ADR-0009) |
+| `prompt_suggestions` | `--prompt-suggestions true` | 기본 켬. `[claude] prompt_suggestions = false`로 끈다 |
+| `mcp_config` | `--mcp-config {"mcpServers":{"porchr":{"type":"stdio","command":<porchr>,"args":["mcp","--session",<id>,"--socket",<소켓>]}}}` | 늘 (맥락 보드, ADR-0020) |
+| `allowed_tools` | `--allowedTools mcp__porchr__board_read,…board_add,…board_update,…board_remove` (보드 도구는 묻지 않는다) | 늘 (ADR-0020) |
+| `session` | `--session-id <id>` 또는 `--resume <id>` | 늘 |
+
+| 그 밖의 것 | 무엇 | 언제 | 보이는 곳 |
+|---|---|---|---|
+| MCP 안내 글·도구 설명 | `porchr-core/src/mcp.rs`의 `INSTRUCTIONS` + 사용자 칸 목록, 도구 넷의 설명과 입력 모양. Claude의 맥락에 들어간다 | 늘 | `agent_launch.mcpServers[]` |
+| 환경 변수 빼기 | `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`. 넘길 이름은 `[claude] pass_env = ["ANTHROPIC_BASE_URL"]` (ADR-0023) | 늘 | `agent_launch.envRemoved`·`envPassed` (이름만, 값은 남기지 않는다) |
+| 제어 요청 | `initialize`(띄우자마자), `mcp_status`(띄운 뒤 1·3·8초). 모델이 읽는 글은 아니다 | 늘 | `agent_launch.controlRequests`, `raw.jsonl` |
+| 거절할 때 보내는 글 | 사용자가 이유를 쓰지 않으면 `사용자가 거절했다 (porchr)` | 권한 요청을 거절할 때 | `permission_resolved.sentMessage` |
+| 질문에 답하지 않을 때 보내는 글 | `사용자가 질문에 답하지 않았다 (porchr)` | 질문을 거절할 때 | `elicitation_resolved.sentMessage` |
+| 모르는 제어 요청의 답 | 오류 `porchr: <종류> 미지원` | claude가 porchr가 모르는 제어 요청을 보낼 때 | `agent_output`(`unsupported_request`)의 `_meta.porchr.reply` |
+| "이번 세션 동안" 답 | claude가 준 제안의 `destination`을 `session`으로 바꿔 돌려준다 (Claude 설정 파일에 쓰지 않는다, PHILOSOPHY.md 9번) | 그 답을 고를 때 | 권한 창의 답 이름 |
+
+사용자 글과 질문의 답은 받은 그대로 보낸다.
 
 ## 하지 않는 것
 

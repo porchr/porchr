@@ -16,11 +16,19 @@ pub struct ContentChunk {
     pub content: ContentBlock,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
+    /// ACP `_meta`. porchr 확장: `_meta.porchr.parentToolCallId` = 서브에이전트 안쪽 글이면 부모 도구 호출 id (ADR-0023)
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
 }
 
 impl ContentChunk {
     pub fn text(text: impl Into<String>, message_id: Option<String>) -> Self {
-        Self { content: ContentBlock::text(text), message_id }
+        Self { content: ContentBlock::text(text), message_id, meta: None }
+    }
+
+    /// 서브에이전트 안쪽에서 나왔으면 부모 도구 호출 id (`_meta.porchr.parentToolCallId`)
+    pub fn parent_tool_call_id(&self) -> Option<&str> {
+        parent_of(self.meta.as_ref())
     }
 
     /// 글 조각이면 그 글
@@ -123,6 +131,25 @@ pub struct ToolCallUpdate {
     pub raw_output: Option<Value>,
     #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<Value>,
+}
+
+/// `_meta.porchr.parentToolCallId` (서브에이전트 안쪽에서 나온 것의 부모 도구 호출 id, ADR-0023)
+pub fn parent_of(meta: Option<&Value>) -> Option<&str> {
+    meta?.pointer("/porchr/parentToolCallId")?.as_str()
+}
+
+impl ToolCall {
+    /// 서브에이전트 안쪽 도구 호출이면 부모 도구 호출 id
+    pub fn parent_tool_call_id(&self) -> Option<&str> {
+        parent_of(self.meta.as_ref())
+    }
+}
+
+impl ToolCallUpdate {
+    /// 서브에이전트 안쪽 도구 결과면 부모 도구 호출 id
+    pub fn parent_tool_call_id(&self) -> Option<&str> {
+        parent_of(self.meta.as_ref())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

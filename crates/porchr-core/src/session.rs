@@ -543,6 +543,7 @@ fn closed_event(request_id: String, is_elicitation: bool, by: &str, why: &str) -
             content: None,
             by: by.into(),
             message: Some(why.into()),
+            sent_message: None,
         })
     } else {
         EventBody::PermissionResolved(PermissionResolved {
@@ -551,6 +552,7 @@ fn closed_event(request_id: String, is_elicitation: bool, by: &str, why: &str) -
             option_id: None,
             by: by.into(),
             message: Some(why.into()),
+            sent_message: None,
         })
     }
 }

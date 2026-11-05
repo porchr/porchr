@@ -37,6 +37,8 @@ pub struct SpawnSpec {
     pub prompt_suggestions: bool,
     /// porchr MCP 서버 (맥락 보드 도구, ADR-0020). 있으면 띄울 때 붙이고, 그 도구는 권한을 묻지 않게 한다
     pub mcp: Option<McpServerSpec>,
+    /// 어댑터가 빼는 환경 변수라도 넘길 이름 (설정 `[claude] pass_env`, ADR-0023). 사용자 설정이 이긴다 (ADR-0022)
+    pub pass_env: Vec<String>,
 }
 
 /// 에이전트에 붙일 stdio MCP 서버
@@ -48,17 +50,21 @@ pub struct McpServerSpec {
     pub args: Vec<String>,
     /// 권한을 묻지 않고 쓰게 할 도구 (서버 안의 이름)
     pub allowed_tools: Vec<String>,
+    /// 기록용 (`agent_launch`, ADR-0023): 서버가 에이전트에 줄 안내 글 전문 (띄울 때 코어가 만든 것)
+    pub instructions: Option<String>,
+    /// 기록용: 도구 이름·설명·입력 모양
+    pub tools: Vec<porchr_proto::LaunchMcpTool>,
 }
 
 pub trait AgentProcess: Send + Sync {
     /// 사용자 글을 보낸다. 턴이 끝나면 sink에 `turn_ended`가 온다
     fn prompt(&self, text: &str) -> Result<()>;
 
-    /// 권한 요청에 답한다
-    fn respond_permission(&self, pending: &Pending, answer: &Answer) -> Result<()>;
+    /// 권한 요청에 답한다. 에이전트에 글(거절 이유 등)을 보냈으면 그 글을 돌려준다 (이벤트에 남는다, ADR-0023)
+    fn respond_permission(&self, pending: &Pending, answer: &Answer) -> Result<Option<String>>;
 
-    /// 에이전트의 질문에 답한다
-    fn respond_elicitation(&self, pending: &Pending, answer: &ElicitationAnswer) -> Result<()>;
+    /// 에이전트의 질문에 답한다. 에이전트에 글을 보냈으면 그 글을 돌려준다
+    fn respond_elicitation(&self, pending: &Pending, answer: &ElicitationAnswer) -> Result<Option<String>>;
 
     /// 지금 턴을 멈춘다. 턴은 `stop_reason: cancelled`로 끝나야 한다
     fn interrupt(&self) -> Result<()>;

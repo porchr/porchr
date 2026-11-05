@@ -1,6 +1,7 @@
-//! 이벤트를 사람이 읽는 글로 찍는다 (`--text`, `prompt --wait`).
+//! 이벤트를 사람이 읽는 글로 찍는다 (`--text`, `prompt --wait`). **요약이다**: 생각은 한 줄, 도구 결과·에이전트 출력은 80자.
+//! 받은 것 전부는 JSON 줄(`events`, `prompt --wait --json`)로 본다 (ADR-0023 예외 1 "앞부분만 보이기", 원문은 JSON 모드).
 
-use porchr_proto::{Event, EventBody, PlanEntryStatus, ToolCallContent, ContentBlock};
+use porchr_proto::{AgentOutputKind, ContentBlock, Event, EventBody, PlanEntryStatus, ToolCallContent};
 use std::io::Write;
 
 #[derive(Default)]
@@ -12,6 +13,12 @@ pub struct Printer {
 impl Printer {
     pub fn print(&mut self, ev: &Event) {
         match &ev.body {
+            // 서브에이전트 안쪽 글은 본 에이전트 글에 섞지 않고 한 줄로
+            EventBody::AgentMessageChunk(c) if c.parent_tool_call_id().is_some() => {
+                self.in_thought = false;
+                self.line(format!("[서브에이전트 글] {}", short(c.as_text().unwrap_or(""), 80)));
+            }
+            EventBody::AgentThoughtChunk(c) if c.parent_tool_call_id().is_some() => {}
             EventBody::AgentMessageChunk(c) => {
                 self.in_thought = false;
                 let text = c.as_text().unwrap_or("");
@@ -107,6 +114,7 @@ fn summary(b: &EventBody) -> String {
             format!("[상태] {}", parts.join(", "))
         }
         EventBody::UserMessageChunk(c) => format!("> {}", c.as_text().unwrap_or("")),
+        EventBody::ToolCall(t) if t.parent_tool_call_id().is_some() => format!("[서브에이전트 도구] {}", t.title),
         EventBody::ToolCall(t) => format!("[도구] {}", t.title),
         EventBody::ToolCallUpdate(u) => {
             let st = u.status.map(|s| format!("{s:?}").to_lowercase()).unwrap_or_else(|| "update".into());
@@ -127,7 +135,8 @@ fn summary(b: &EventBody) -> String {
             format!("[권한 요청] {title} ({})", opts.join(" / "))
         }
         EventBody::PermissionResolved(p) => {
-            format!("[권한] {} ({}) {}", p.decision.name(), p.by, p.message.as_deref().map(|m| short(m, 80)).unwrap_or_default())
+            let sent = p.sent_message.as_deref().filter(|s| Some(*s) != p.message.as_deref()).map(|s| format!(" → 에이전트에 보낸 글: {}", short(s, 80)));
+            format!("[권한] {} ({}) {}{}", p.decision.name(), p.by, p.message.as_deref().map(|m| short(m, 80)).unwrap_or_default(), sent.unwrap_or_default())
         }
         EventBody::ElicitationRequest(r) => {
             let qs: Vec<String> = r
@@ -145,13 +154,39 @@ fn summary(b: &EventBody) -> String {
         EventBody::ElicitationResolved(r) => {
             let answers: Vec<String> = r.content.iter().flatten().map(|(k, v)| format!("{k}={}", v.display())).collect();
             let tail = if answers.is_empty() { r.message.as_deref().map(|m| short(m, 80)).unwrap_or_default() } else { answers.join(", ") };
-            format!("[답] {} ({}) {tail}", r.action.name(), r.by)
+            let sent = r.sent_message.as_deref().map(|s| format!(" → 에이전트에 보낸 글: {}", short(s, 80))).unwrap_or_default();
+            format!("[답] {} ({}) {tail}{sent}", r.action.name(), r.by)
         }
         EventBody::RateLimit(u) => format!("[사용률] 5시간 {} · 7일 {}", pct(u.five_hour), pct(u.seven_day)),
-        EventBody::TurnEnded(t) => match t.cost_estimate_usd {
-            Some(c) => format!("[턴 끝] {} (프로세스를 띄운 뒤 누적 API 가격 환산 ${c:.3}, 구독이면 청구액 아님)", t.stop_reason),
-            None => format!("[턴 끝] {}", t.stop_reason),
-        },
+        EventBody::TurnEnded(t) => {
+            let errors = t.errors.as_ref().map(|e| format!(" · 오류 글: {}", short(&e.join(" / "), 80))).unwrap_or_default();
+            match t.cost_estimate_usd {
+                Some(c) => format!("[턴 끝] {}{errors} (프로세스를 띄운 뒤 누적 API 가격 환산 ${c:.3}, 구독이면 청구액 아님)", t.stop_reason),
+                None => format!("[턴 끝] {}{errors}", t.stop_reason),
+            }
+        }
+        EventBody::AgentOutput(o) => {
+            let body = o.text.clone().unwrap_or_else(|| o.raw.to_string());
+            let label = match o.kind {
+                AgentOutputKind::Interrupted => "중단 글".to_string(),
+                _ => format!("에이전트 출력 {}", o.source),
+            };
+            format!("[{label}] {}", short(&body, 80))
+        }
+        EventBody::AgentLaunch(l) => {
+            let args: usize = l.args.iter().map(|g| g.args.len()).sum();
+            let mut parts = vec![format!("{} {}", l.command, if l.resume { "이어가기" } else { "새로" }), format!("인자 {args}개")];
+            for m in &l.mcp_servers {
+                parts.push(format!("MCP {} (도구 {}개, 안내 글 {}자)", m.name, m.tools.len(), m.instructions.as_deref().map_or(0, |i| i.chars().count())));
+            }
+            if !l.env_removed.is_empty() {
+                parts.push(format!("환경 변수 뺌: {}", l.env_removed.join(" ")));
+            }
+            if !l.env_passed.is_empty() {
+                parts.push(format!("넘김: {}", l.env_passed.join(" ")));
+            }
+            format!("[porchr가 {}에 더한 것] {}", l.agent, parts.join(" · "))
+        }
         EventBody::Error(e) => format!("[오류] {}", e.message),
         EventBody::PromptSuggestion(p) => format!("[다음 질문 추천] {}", p.suggestion),
         EventBody::AgentMessageChunk(_) | EventBody::AgentThoughtChunk(_) => unreachable!(),

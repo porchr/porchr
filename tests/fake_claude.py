@@ -11,6 +11,7 @@
   그 서버를 connected로 답한다. PORCHR_FAKE_MCP_CALLS(JSON 목록 `[{"name": "board_add", "arguments": {...}}]`)가 있으면
   첫 턴 앞에 차례로 부른다: assistant tool_use를 내고, 곧바로 tools/call(`_meta."claudecode/toolUseId"`)을 하고, tool_result를 낸다
 - 줄 사이 간격: PORCHR_FAKE_DELAY (초, 기본 0.002)
+- PORCHR_FAKE_STDERR가 있으면 띄우자마자 그 글을 표준 에러에 한 줄 쓴다 (코어가 agent_output으로 보이는지, ADR-0023)
 - 받은 argv를 PORCHR_FAKE_ARGV_LOG에, 막혀야 할 환경 변수가 새어 들어왔으면 PORCHR_FAKE_ENV_LOG에 남긴다
 """
 import json
@@ -177,6 +178,9 @@ def initialize_response(fixture):
 
 def main():
     log_start()
+    if os.environ.get("PORCHR_FAKE_STDERR"):
+        sys.stderr.write(os.environ["PORCHR_FAKE_STDERR"] + "\n")
+        sys.stderr.flush()
     fixture = os.environ["PORCHR_FAKE_FIXTURE"]
     turns = load_turns(fixture)
     servers = start_mcp()

@@ -11,7 +11,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, Notify};
 
-const DEFAULT_DENY_MESSAGE: &str = "사용자가 거절했다 (porchr)";
+/// 사용자가 이유를 쓰지 않고 거절했을 때 claude에 보내는 글. 모델이 읽으므로 `permission_resolved.sentMessage`에 남긴다 (ADR-0023)
+pub const DEFAULT_DENY_MESSAGE: &str = "사용자가 거절했다 (porchr)";
+/// 질문에 답하지 않았을 때 claude에 보내는 글 (`elicitation_resolved.sentMessage`)
+pub const DECLINE_MESSAGE: &str = "사용자가 질문에 답하지 않았다 (porchr)";
 
 pub struct ClaudeProcess {
     /// close_input이 비운다. 비면 표준 입력이 닫힌다
@@ -67,8 +70,9 @@ impl AgentProcess for ClaudeProcess {
         self.send(json!({"type": "user", "message": {"role": "user", "content": text}}))
     }
 
-    fn respond_permission(&self, pending: &Pending, answer: &Answer) -> Result<()> {
+    fn respond_permission(&self, pending: &Pending, answer: &Answer) -> Result<Option<String>> {
         let input = pending.agent_data.get("input").cloned().unwrap_or(Value::Null);
+        let mut sent = None;
         let resp = match answer.option.kind {
             PermissionOptionKind::AllowOnce => json!({"behavior": "allow", "updatedInput": input}),
             // 이번 세션 동안 허용: claude가 준 제안을 세션 범위로 바꿔 돌려준다 (normalize.rs `session_only`).
@@ -79,18 +83,22 @@ impl AgentProcess for ClaudeProcess {
             }
             // 모르는 답 종류는 안전한 쪽(거절)으로 다룬다
             PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways | PermissionOptionKind::Unknown => {
-                json!({"behavior": "deny", "message": answer.message.as_deref().unwrap_or(DEFAULT_DENY_MESSAGE)})
+                let message = answer.message.as_deref().unwrap_or(DEFAULT_DENY_MESSAGE);
+                sent = Some(message.to_string());
+                json!({"behavior": "deny", "message": message})
             }
         };
-        self.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": pending.request_id, "response": resp}}))
+        self.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": pending.request_id, "response": resp}}))?;
+        Ok(sent)
     }
 
-    fn respond_elicitation(&self, pending: &Pending, answer: &ElicitationAnswer) -> Result<()> {
-        let resp = match answer.action {
-            ElicitationAction::Accept => crate::questions::allow_with_answers(&pending.agent_data, &answer.content),
-            _ => json!({"behavior": "deny", "message": "사용자가 질문에 답하지 않았다 (porchr)"}),
+    fn respond_elicitation(&self, pending: &Pending, answer: &ElicitationAnswer) -> Result<Option<String>> {
+        let (resp, sent) = match answer.action {
+            ElicitationAction::Accept => (crate::questions::allow_with_answers(&pending.agent_data, &answer.content), None),
+            _ => (json!({"behavior": "deny", "message": DECLINE_MESSAGE}), Some(DECLINE_MESSAGE.to_string())),
         };
-        self.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": pending.request_id, "response": resp}}))
+        self.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": pending.request_id, "response": resp}}))?;
+        Ok(sent)
     }
 
     fn interrupt(&self) -> Result<()> {
@@ -154,8 +162,9 @@ pub async fn reader_loop(
                 Out::PermissionRequested(req, data) => sink.permission_requested(req, data),
                 Out::ElicitationRequested(req, data) => sink.elicitation_requested(req, data),
                 Out::Withdrawn(rid) => sink.request_withdrawn(&rid),
+                // 모르는 제어 요청: 오류로 답한다. 무엇을 물었고 무엇이라 답했는지는 normalize가 agent_output으로 낸다 (ADR-0023)
                 Out::Unsupported { request_id, subtype } => {
-                    let msg = json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id, "error": format!("porchr: {subtype} 미지원")}});
+                    let msg = crate::normalize::unsupported_reply(&request_id, &subtype);
                     sink.raw(RawDir::In, &msg);
                     if let Some(tx) = weak.upgrade() {
                         let _ = tx.send(msg.to_string());

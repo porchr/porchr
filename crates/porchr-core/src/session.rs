@@ -52,6 +52,15 @@ pub struct Session {
     tool_seqs: Mutex<HashMap<String, u64>>,
     /// 검색 색인에 넣는 일은 한 번에 하나 (턴 끝과 코어 시작 따라잡기가 겹치지 않게, 지우기와도)
     search_lock: Mutex<()>,
+    /// 검색 색인에 보드를 넣을 때의 `board.md` 표시 (수정 시각, 크기). 아직 넣지 않았으면 None
+    board_search_stamp: Mutex<Option<FileStamp>>,
+}
+
+/// 파일 표시 (수정 시각, 크기). 파일이 없으면 None
+type FileStamp = Option<(Option<std::time::SystemTime>, u64)>;
+
+fn file_stamp(path: &Path) -> FileStamp {
+    std::fs::metadata(path).ok().map(|m| (m.modified().ok(), m.len()))
 }
 
 /// 기억하는 도구 호출 수 (넘으면 비운다)
@@ -109,6 +118,7 @@ impl Session {
             board: Mutex::new(BoardFile::new(board_path, ch.board_sections.clone())),
             tool_seqs: Mutex::new(HashMap::new()),
             search_lock: Mutex::new(()),
+            board_search_stamp: Mutex::new(None),
         });
         if started {
             let (last_state, open_requests) = scan_turn(&last_turn);
@@ -431,20 +441,42 @@ impl Session {
         }
     }
 
-    /// 이 보드로 검색 색인의 보드 문서를 바꾼다 (보드가 바뀔 때)
-    pub fn index_board(&self, board: &porchr_proto::Board) -> Result<()> {
+    /// 검색 색인의 보드 문서를 **지금의** 보드로 바꾼다 (보드가 바뀔 때, 코어가 시작할 때).
+    /// 한 번이라도 읽은 보드는 메모리의 것, 아니면 `board.md`를 읽기만 한다 (새 id를 쓰지 않는다).
+    /// 넣는 일은 한 번에 하나라, 늦게 닿은 부름도 옛 보드로 덮지 않는다
+    pub fn index_board(&self) -> Result<()> {
         let _one = self.search_lock.lock().unwrap();
         if *self.removed.lock().unwrap() {
             return Ok(());
         }
-        let ts = modified_ms(&self.board_path()).unwrap_or_else(crate::log::now_ms);
-        self.index.search().put_board(&self.id, &crate::search::board_docs(&self.id, board, ts))
+        let path = self.board_path();
+        let stamp = file_stamp(&path);
+        let loaded = {
+            let b = self.board.lock().unwrap();
+            b.loaded().then(|| b.board().clone())
+        };
+        let board = match loaded {
+            Some(b) => b,
+            None => read_board_file(&path)?,
+        };
+        let ts = modified_ms(&path).unwrap_or_else(crate::log::now_ms);
+        self.index.search().put_board(&self.id, &crate::search::board_docs(&self.id, &board, ts))?;
+        *self.board_search_stamp.lock().unwrap() = Some(stamp);
+        Ok(())
     }
 
-    /// `board.md`를 읽기만 해서(새 id를 쓰지 않는다) 검색 색인의 보드 문서를 바꾼다 (코어가 시작할 때)
-    pub fn index_board_file(&self) -> Result<()> {
-        let board = read_board_file(&self.board_path())?;
-        self.index_board(&board)
+    /// 아직 읽지 않은 보드: 누가 `board.md`를 고쳤으면 검색 색인에 넣는다 (보드 감시가 1초마다 부른다.
+    /// 읽은 보드는 [`Self::refresh_board_if_loaded`]가 맡는다). 넣었으면 true
+    pub fn index_board_if_file_changed(&self) -> Result<bool> {
+        if self.board.lock().unwrap().loaded() {
+            return Ok(false);
+        }
+        let now = file_stamp(&self.board_path());
+        if *self.board_search_stamp.lock().unwrap() == Some(now) {
+            return Ok(false);
+        }
+        self.index_board()?;
+        Ok(true)
     }
 
     /// 검색 색인에서 이 세션을 뺀다 (`session.delete`). 넣는 중이면 끝난 뒤에 뺀다
@@ -937,16 +969,18 @@ mod tests {
         s.begin_turn("지울 세션의 글");
         end_turn(&s);
         assert_eq!(found(&idx, "지울").len(), 1);
+        // 보드에 항목이 있지만 아직 색인에 넣지 않았다
+        let op = board::Op::Add { kind: porchr_proto::BoardKind::Note, text: "지울 보드 글".into(), detail: None, seq: None };
+        s.board_apply(op).unwrap().unwrap();
         s.move_to_trash(&root.join("trash/s")).unwrap();
         s.remove_search_docs().unwrap();
         assert!(found(&idx, "지울").is_empty());
-        // 지운 뒤에 늦게 오는 턴 끝도 다시 넣지 않는다
+        // 지운 뒤에 늦게 오는 턴 끝도, 보드 넣기도 다시 넣지 않는다
         s.begin_turn("늦은 글");
         end_turn(&s);
         assert_eq!(s.index_search().unwrap(), 0);
-        let item = porchr_proto::BoardItem { id: "b1".into(), kind: porchr_proto::BoardKind::Note, text: "늦은 보드 글".into(), detail: None, done: false, seq: None };
-        s.index_board(&porchr_proto::Board { items: vec![item], sections: vec![] }).unwrap();
-        assert!(found(&idx, "글").is_empty(), "보드도");
+        s.index_board().unwrap();
+        assert!(found(&idx, "글").is_empty(), "{:?}", found(&idx, "글"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -464,7 +464,8 @@ impl Hub {
 
     /// 보드가 바뀌었다: 검색 색인의 보드 문서를 바꾸고 모든 연결에 알린다 (`board.changed`)
     pub fn board_changed(&self, s: &Arc<Session>, board: Board, by: &str) {
-        if let Err(e) = s.index_board(&board) {
+        // 색인은 알림에 실린 보드가 아니라 지금의 보드로 (늦게 닿은 옛 보드가 덮지 않게)
+        if let Err(e) = s.index_board() {
             plog!("세션 {}: 보드를 검색 색인에 넣지 못했다 (원본은 괜찮다): {e:#}", s.id);
         }
         let _ = self.changes_tx.send(SessionChange::Board(BoardChanged { session_id: s.id.clone(), board, by: by.into() }));
@@ -525,15 +526,24 @@ impl Hub {
                         by = "config";
                     }
                 }
-                let all: Vec<Arc<Session>> = hub.sessions.lock().unwrap().values().cloned().collect();
-                for s in all {
-                    if let Some(board) = s.refresh_board_if_loaded() {
-                        plog!("세션 {}: 보드를 다시 읽었다 (항목 {}개, {by})", s.id, board.items.len());
-                        hub.board_changed(&s, board, by);
-                    }
-                }
+                hub.refresh_boards(by);
             }
         });
+    }
+
+    /// 보드 감시가 1초마다 하는 일: 한 번이라도 읽은 보드는 파일이 바뀌었으면 다시 읽어 알린다.
+    /// 아직 읽지 않은 보드는 `board.md`가 바뀌었으면 검색 색인만 맞춘다
+    pub fn refresh_boards(&self, by: &str) {
+        let all: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+        for s in all {
+            if let Some(board) = s.refresh_board_if_loaded() {
+                plog!("세션 {}: 보드를 다시 읽었다 (항목 {}개, {by})", s.id, board.items.len());
+                self.board_changed(&s, board, by);
+            } else if let Err(e) = s.index_board_if_file_changed() {
+                // 아직 읽지 않은 보드는 알리지 않고(보는 UI가 없다) 검색 색인만 맞춘다
+                plog!("세션 {}: 보드를 검색 색인에 넣지 못했다 (원본은 괜찮다): {e:#}", s.id);
+            }
+        }
     }
 
     // ── 검색 (ADR-0026) ────────────────────────────────────
@@ -548,7 +558,7 @@ impl Hub {
                 Ok(n) => docs += n,
                 Err(e) => plog!("세션 {}: 검색 색인을 따라잡지 못했다 (원본은 괜찮다): {e:#}", s.id),
             }
-            if let Err(e) = s.index_board_file() {
+            if let Err(e) = s.index_board() {
                 plog!("세션 {}: 보드를 검색 색인에 넣지 못했다 (원본은 괜찮다): {e:#}", s.id);
             }
         }
@@ -1043,6 +1053,47 @@ mod tests {
         let board = s.refresh_board_if_loaded().expect("다시 읽었다");
         hub.board_changed(&s, board, "file");
         assert_eq!(found(&idx, "까닭"), ["aaaa1111"]);
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn board_index_follows_the_board_now_not_an_older_snapshot() {
+        let paths = temp_paths();
+        session_with_turn(&paths, "aaaa1111", "질문");
+        let idx = Arc::new(MemIndex::default());
+        let hub = Hub::load(paths.clone(), vec![], idx.clone()).unwrap();
+        let s = hub.resolve("aaaa1111").unwrap();
+        let add = |text: &str| BoardAddParams {
+            session_id: s.id.clone(),
+            kind: porchr_proto::BoardKind::Note,
+            text: text.into(),
+            detail: None,
+            seq: None,
+            tool_call_id: None,
+            by: None,
+        };
+        hub.board_add(&s, add("먼저 더한 항목")).await.unwrap();
+        let older = s.board_get().unwrap();
+        hub.board_add(&s, add("나중 더한 항목")).await.unwrap();
+        // 두 보드 고치기가 고친 차례와 다르게 색인에 닿았다 (먼저 고친 쪽이 늦게 닿음)
+        hub.board_changed(&s, older, "client");
+        assert_eq!(found(&idx, "나중"), ["aaaa1111"], "늦게 닿은 옛 보드가 새 항목을 덮지 않는다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn editing_a_board_that_was_never_opened_is_searchable() {
+        let paths = temp_paths();
+        session_with_turn(&paths, "aaaa1111", "질문");
+        let idx = Arc::new(MemIndex::default());
+        let hub = Hub::load(paths.clone(), vec![], idx.clone()).unwrap();
+        hub.catch_up_search();
+        // 코어가 뜬 뒤 아무도 열지 않은 보드를 nvim으로 고쳤다
+        let board = paths.sessions_dir().join("aaaa1111").join(crate::board::FILE_NAME);
+        std::fs::write(&board, BOARD_MD).unwrap();
+        hub.refresh_boards("file");
+        assert_eq!(found(&idx, "까닭"), ["aaaa1111"]);
+        assert_eq!(std::fs::read_to_string(&board).unwrap(), BOARD_MD, "읽기만 한다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

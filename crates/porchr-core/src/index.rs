@@ -62,7 +62,7 @@ pub struct SearchQuery {
 ///
 /// 찾는 뜻은 [`crate::search::matches_all`]과 같아야 한다: 글을 [`crate::search::fold`]로 접은 것에 말이 모두
 /// 글자 그대로 들어 있으면 찾는다 (낱말 가운데도, 한 글자 말도). 순서는 최신 순: 시각 내림차순, 같으면 세션 id
-/// 오름차순, seq 내림차순, 보드 항목 id 오름차순
+/// 오름차순, seq 내림차순(없으면 뒤), 보드 항목 id 오름차순(메시지는 뒤)
 pub trait SearchIndex: Send + Sync {
     /// 이 세션의 메시지 문서를 넣고, 색인에 넣은 마지막 seq를 `upto`로 둔다 (한 번에). 같은 seq의 문서는 바꾼다
     fn put_messages(&self, session_id: &str, docs: &[SearchDoc], upto: u64) -> Result<()>;

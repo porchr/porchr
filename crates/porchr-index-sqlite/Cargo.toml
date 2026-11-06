@@ -8,8 +8,11 @@ publish = false
 
 [dependencies]
 porchr-core.workspace = true
+porchr-proto.workspace = true
 anyhow.workspace = true
 rusqlite.workspace = true
 
 [dev-dependencies]
 uuid.workspace = true
+porchr-claude.workspace = true
+serde_json.workspace = true

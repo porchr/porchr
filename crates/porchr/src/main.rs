@@ -12,7 +12,7 @@ use porchr_core::index::{Index, NoIndex};
 use porchr_core::{hub, plog, rpc};
 use porchr_proto::rpc::{
     method, notify, BoardResult, CreateParams, CreateResult, DeleteResult, ElicitationRespondParams, ElicitationRespondResult, PermissionRespondParams,
-    PermissionRespondResult, PromptParams, PromptResult, SessionRef, SubscribeParams, SubscribeResult,
+    PermissionRespondResult, PromptParams, PromptResult, SearchKind, SearchParams, SearchResult, SessionRef, SubscribeParams, SubscribeResult,
 };
 use porchr_proto::{
     Decision, ElicitationAction, ElicitationProperty, ElicitationRequest, ElicitationValue, Event, EventBody, RawEvent, SessionInfo,
@@ -133,6 +133,31 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// 세션을 넘어 찾는다 (질문·답·생각·도구 제목·질문 창·보드·에이전트 출력). 글자 그대로, 대소문자는 가리지 않는다.
+    /// 띄어 쓴 말은 모두 든 것, '"오른쪽 창"'처럼 따옴표로 묶으면 띄어쓰기까지 한 말. 최신 순
+    Search {
+        /// 찾을 말
+        #[arg(required = true, num_args = 1..)]
+        words: Vec<String>,
+        /// 지금 폴더와 그 아래에서 일한 세션만
+        #[arg(long, conflicts_with = "cwd")]
+        here: bool,
+        /// 이 폴더와 그 아래에서 일한 세션만
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        /// 이 세션만 (앞 4글자 이상)
+        #[arg(long)]
+        session: Option<String>,
+        /// 이 종류만 (여럿은 쉼표로): user, agent, thought, tool, ask, board, output
+        #[arg(long, value_delimiter = ',')]
+        kind: Vec<String>,
+        /// 최대 결과 수 (기본 200)
+        #[arg(long)]
+        limit: Option<usize>,
+        /// 결과마다 JSON 한 줄 (fzf·jq로 잇는다)
+        #[arg(long)]
+        json: bool,
+    },
     /// 색인을 지우고 세션 기록(원본)에서 다시 만든다. 코어가 꺼져 있어야 한다
     Reindex,
     /// porchr MCP 서버 (맥락 보드 도구). 코어가 에이전트를 띄울 때 붙인다. 사람이 부르는 명령이 아니다
@@ -224,6 +249,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Cmd::Search { words, here, cwd, session, kind, limit, json } => cmd_search(&paths, words, here, cwd, session, kind, limit, json).await,
         Cmd::Reindex => cmd_reindex(&paths).await,
         Cmd::Board { session, path, json } => {
             let mut c = Client::connect(&paths, true).await?;
@@ -588,6 +614,55 @@ async fn cmd_events(paths: &Paths, session: String, after: u64, follow: bool, te
 /// 알림의 이벤트를 푼다. 모르는 종류(더 새 코어)는 None (ADR-0012)
 fn typed_event(params: serde_json::Value) -> Option<Event> {
     serde_json::from_value::<RawEvent>(params).ok()?.typed()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn cmd_search(
+    paths: &Paths,
+    words: Vec<String>,
+    here: bool,
+    cwd: Option<PathBuf>,
+    session: Option<String>,
+    kind: Vec<String>,
+    limit: Option<usize>,
+    json_out: bool,
+) -> Result<()> {
+    let folder = match (here, cwd) {
+        (true, _) => Some(std::env::current_dir()?),
+        (false, Some(c)) => Some(c),
+        (false, None) => None,
+    };
+    let cwd = match folder {
+        Some(f) => Some(fs::canonicalize(&f).with_context(|| format!("폴더가 없다: {}", f.display()))?.to_string_lossy().into_owned()),
+        None => None,
+    };
+    let mut kinds = Vec::new();
+    for k in kind.iter().map(|k| k.trim()).filter(|k| !k.is_empty()) {
+        match SearchKind::parse(k) {
+            Some(k) => kinds.push(k),
+            None => bail!("모르는 종류: {k} (쓸 수 있는 것: {})", SearchKind::ALL.map(|k| k.name()).join(", ")),
+        }
+    }
+    let mut c = Client::connect(paths, true).await?;
+    let r: SearchResult = c.call_as(method::SEARCH_QUERY, SearchParams { query: words.join(" "), cwd, session_id: session, kinds, limit }).await?;
+    if r.indexing {
+        eprintln!("porchr: 코어가 아직 색인을 따라잡는 중이라 덜 찾았을 수 있다");
+    }
+    let color = !json_out && std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    for h in &r.hits {
+        if json_out {
+            println!("{}", serde_json::to_string(h)?);
+        } else {
+            println!("{}", text::search_line(h, &text::local_time(h.ts), color));
+        }
+    }
+    if r.hits.is_empty() && !json_out {
+        println!("찾은 것 없음");
+    }
+    if r.more {
+        eprintln!("porchr: {}개보다 더 있다 (--limit을 늘리거나 말을 더한다)", r.hits.len());
+    }
+    Ok(())
 }
 
 async fn cmd_reindex(paths: &Paths) -> Result<()> {

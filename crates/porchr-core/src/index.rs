@@ -1,11 +1,13 @@
 //! 색인 경계 (ADR-0013). **원본은 JSONL이고, 색인은 지우고 다시 만들 수 있다.**
 //!
 //! - [`Index`]: 세션 목록과 seq → 파일 위치 체크포인트. 구현은 `porchr-index-sqlite`
-//! - 검색 색인(`SearchIndex`)은 P1 단계 6에서 더한다
+//! - [`SearchIndex`]: 세션을 넘는 검색 (ADR-0026). [`Index::search`]로 얻는다
 //!
 //! 색인이 없거나 깨져도 코어는 돈다. 느려질 뿐이다 ([`NoIndex`]).
 
+use crate::search::SearchDoc;
 use anyhow::Result;
+use porchr_proto::rpc::SearchKind;
 
 /// 몇 개 이벤트마다 위치를 적어 두나. "N번 이후 읽기"는 가장 가까운 체크포인트부터 읽는다
 pub const CHECKPOINT_EVERY: u64 = 64;
@@ -39,6 +41,41 @@ pub trait Index: Send + Sync {
     fn remove_session(&self, session_id: &str) -> Result<()>;
     /// 모두 지운다 (`porchr reindex`)
     fn clear(&self) -> Result<()>;
+    /// 검색 색인 (같은 저장소를 쓴다)
+    fn search(&self) -> &dyn SearchIndex;
+}
+
+/// 찾는 조건
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SearchQuery {
+    /// 찾을 말 (접은 글, [`crate::search::parse_query`]). 모두 든 문서를 찾는다. 비어 있으면 아무것도 찾지 않는다
+    pub terms: Vec<String>,
+    /// 이 세션들만. None이면 모든 세션
+    pub sessions: Option<Vec<String>>,
+    /// 이 종류만. 비어 있으면 모두
+    pub kinds: Vec<SearchKind>,
+    /// 최대 수
+    pub limit: usize,
+}
+
+/// 검색 색인 (ADR-0026). **원본이 아니다:** 지우면 코어가 JSONL과 `board.md`에서 다시 채운다.
+///
+/// 찾는 뜻은 [`crate::search::matches_all`]과 같아야 한다: 글을 [`crate::search::fold`]로 접은 것에 말이 모두
+/// 글자 그대로 들어 있으면 찾는다 (낱말 가운데도, 한 글자 말도). 순서는 최신 순: 시각 내림차순, 같으면 세션 id
+/// 오름차순, seq 내림차순, 보드 항목 id 오름차순
+pub trait SearchIndex: Send + Sync {
+    /// 이 세션의 메시지 문서를 넣고, 색인에 넣은 마지막 seq를 `upto`로 둔다 (한 번에). 같은 seq의 문서는 바꾼다
+    fn put_messages(&self, session_id: &str, docs: &[SearchDoc], upto: u64) -> Result<()>;
+    /// 이 세션에서 색인에 넣은 마지막 seq. 아직 없으면 0
+    fn indexed_seq(&self, session_id: &str) -> Result<u64>;
+    /// 이 세션의 보드 문서를 통째로 바꾼다
+    fn put_board(&self, session_id: &str, docs: &[SearchDoc]) -> Result<()>;
+    /// 이 세션의 문서와 넣은 seq를 지운다 (`session.delete`)
+    fn remove_docs(&self, session_id: &str) -> Result<()>;
+    /// 모두 지운다 (`porchr reindex`)
+    fn clear_docs(&self) -> Result<()>;
+    /// 찾는다. 최대 `limit`개
+    fn query(&self, q: &SearchQuery) -> Result<Vec<SearchDoc>>;
 }
 
 /// 색인 없이 돈다. 시험용이고, SQLite를 열지 못했을 때도 쓴다
@@ -62,6 +99,31 @@ impl Index for NoIndex {
     }
     fn clear(&self) -> Result<()> {
         Ok(())
+    }
+    fn search(&self) -> &dyn SearchIndex {
+        self
+    }
+}
+
+/// 색인이 없으면 넣을 것도 없다: 넣은 seq는 늘 끝이라 코어가 이벤트를 다시 읽지 않는다. 찾으면 오류다
+impl SearchIndex for NoIndex {
+    fn put_messages(&self, _: &str, _: &[SearchDoc], _: u64) -> Result<()> {
+        Ok(())
+    }
+    fn indexed_seq(&self, _: &str) -> Result<u64> {
+        Ok(u64::MAX)
+    }
+    fn put_board(&self, _: &str, _: &[SearchDoc]) -> Result<()> {
+        Ok(())
+    }
+    fn remove_docs(&self, _: &str) -> Result<()> {
+        Ok(())
+    }
+    fn clear_docs(&self) -> Result<()> {
+        Ok(())
+    }
+    fn query(&self, _: &SearchQuery) -> Result<Vec<SearchDoc>> {
+        anyhow::bail!("검색 색인이 없다 (코어가 색인을 열지 못했다. 코어 기록을 본다)")
     }
 }
 
@@ -99,5 +161,167 @@ pub mod contract {
         assert_eq!(index.last_checkpoint("other").unwrap(), Some(Checkpoint { seq: 1, offset: 0 }));
         index.clear().unwrap();
         assert_eq!(index.last_checkpoint("s").unwrap(), None);
+    }
+}
+
+/// [`SearchIndex`] 구현마다 돌리는 시험 묶음 (계약). 구현 crate의 시험에서 부른다
+pub mod search_contract {
+    use super::*;
+    use crate::search::parse_query;
+
+    fn msg(session: &str, seq: u64, ts: u64, kind: SearchKind, text: &str) -> SearchDoc {
+        SearchDoc { session_id: session.into(), kind, seq: Some(seq), board_item_id: None, ts, parent_tool_call_id: None, text: text.into() }
+    }
+
+    fn board(session: &str, id: &str, seq: Option<u64>, ts: u64, text: &str) -> SearchDoc {
+        SearchDoc { session_id: session.into(), kind: SearchKind::Board, seq, board_item_id: Some(id.into()), ts, parent_tool_call_id: None, text: text.into() }
+    }
+
+    fn q(text: &str) -> SearchQuery {
+        SearchQuery { terms: parse_query(text), sessions: None, kinds: vec![], limit: 200 }
+    }
+
+    /// 찾은 것의 (세션, seq 또는 보드 항목 id)
+    fn found(idx: &dyn SearchIndex, query: &SearchQuery) -> Vec<String> {
+        idx.query(query)
+            .unwrap()
+            .into_iter()
+            .map(|d| format!("{}:{}", d.session_id, d.board_item_id.clone().or(d.seq.map(|s| s.to_string())).unwrap_or_default()))
+            .collect()
+    }
+
+    pub fn run(idx: &dyn SearchIndex) {
+        empty_index(idx);
+        finds_text_as_written(idx);
+        newest_first_and_limit(idx);
+        filters_by_session_and_kind(idx);
+        same_seq_replaces_and_progress_is_kept(idx);
+        board_docs_are_replaced_per_session(idx);
+        remove_and_clear(idx);
+        keeps_the_whole_doc(idx);
+    }
+
+    fn empty_index(idx: &dyn SearchIndex) {
+        idx.clear_docs().unwrap();
+        assert_eq!(idx.indexed_seq("s").unwrap(), 0);
+        assert!(idx.query(&q("보드")).unwrap().is_empty());
+    }
+
+    /// 글자 그대로: 낱말 가운데, 조사가 붙은 말, 한두 글자 말, 묶은 말, 대소문자 (search.md 2장 표)
+    fn finds_text_as_written(idx: &dyn SearchIndex) {
+        idx.clear_docs().unwrap();
+        let docs = [
+            msg("s", 1, 10, SearchKind::User, "맥락 보드를 오른쪽 창에 둔다"),
+            msg("s", 2, 20, SearchKind::Agent, "확인작업 항목을 SessionInfo.updatedTs로 본다"),
+            msg("s", 3, 30, SearchKind::Agent, "오른쪽에 있는 창"),
+            msg("s", 4, 40, SearchKind::Tool, "Bash grep -n 'a*b(' 50% x_y"),
+            msg("s", 5, 50, SearchKind::Agent, "ÉCOLE 글"),
+        ];
+        idx.put_messages("s", &docs, 5).unwrap();
+        assert_eq!(found(idx, &q("보드")), ["s:1"], "두 글자, 조사가 붙은 말");
+        assert_eq!(found(idx, &q("작업")), ["s:2"], "낱말 가운데 (두 글자)");
+        assert_eq!(found(idx, &q("인작업")), ["s:2"], "낱말 가운데 (세 글자)");
+        assert_eq!(found(idx, &q("UPDATEDTS")), ["s:2"], "대소문자를 가리지 않는다");
+        assert_eq!(found(idx, &q(r#""오른쪽 창""#)), ["s:1"], "묶은 말은 띄어쓰기까지");
+        assert_eq!(found(idx, &q("오른쪽 창")), ["s:3", "s:1"], "띄어 쓴 말은 모두 든 것");
+        assert_eq!(found(idx, &q("오른쪽 둔다")), ["s:1"]);
+        assert_eq!(found(idx, &q("창 둔다 없는말")), Vec::<String>::new());
+        assert_eq!(found(idx, &q("%")), ["s:4"], "LIKE 기호도 글자 그대로");
+        assert_eq!(found(idx, &q("_")), ["s:4"]);
+        assert_eq!(found(idx, &q("'a*b('")), ["s:4"], "FTS5 문법 기호도 글자 그대로");
+        assert_eq!(found(idx, &q("éc")), ["s:5"], "ASCII 밖 대소문자 (두 글자)");
+        assert_eq!(found(idx, &q("éco")), ["s:5"], "ASCII 밖 대소문자 (세 글자)");
+        assert!(idx.query(&SearchQuery { terms: vec![], ..q("") }).unwrap().is_empty(), "찾을 말이 없으면 아무것도");
+    }
+
+    fn newest_first_and_limit(idx: &dyn SearchIndex) {
+        idx.clear_docs().unwrap();
+        idx.put_messages("b", &[msg("b", 7, 100, SearchKind::Agent, "같은 말"), msg("b", 9, 100, SearchKind::Agent, "같은 말")], 9).unwrap();
+        idx.put_messages("a", &[msg("a", 1, 100, SearchKind::Agent, "같은 말"), msg("a", 2, 300, SearchKind::Agent, "같은 말")], 2).unwrap();
+        idx.put_board("a", &[board("a", "b2", None, 100, "같은 말"), board("a", "b1", Some(1), 100, "같은 말")]).unwrap();
+        // 시각 내림차순 → 세션 id → seq 내림차순 (보드 항목은 seq가 없으면 뒤) → 보드 항목 id
+        assert_eq!(found(idx, &q("같은")), ["a:2", "a:b1", "a:1", "a:b2", "b:9", "b:7"]);
+        assert_eq!(found(idx, &SearchQuery { limit: 2, ..q("같은") }), ["a:2", "a:b1"]);
+    }
+
+    fn filters_by_session_and_kind(idx: &dyn SearchIndex) {
+        idx.clear_docs().unwrap();
+        idx.put_messages("a", &[msg("a", 1, 10, SearchKind::User, "보드 질문"), msg("a", 2, 20, SearchKind::Thought, "보드 생각")], 2).unwrap();
+        idx.put_messages("b", &[msg("b", 1, 30, SearchKind::Agent, "보드 답")], 1).unwrap();
+        idx.put_board("b", &[board("b", "b1", None, 40, "보드 항목")]).unwrap();
+        let only = |sessions: Option<&[&str]>, kinds: &[SearchKind]| SearchQuery {
+            sessions: sessions.map(|s| s.iter().map(|x| x.to_string()).collect()),
+            kinds: kinds.to_vec(),
+            ..q("보드")
+        };
+        assert_eq!(found(idx, &only(Some(&["a"]), &[])), ["a:2", "a:1"]);
+        assert_eq!(found(idx, &only(Some(&[]), &[])), Vec::<String>::new(), "빈 세션 목록이면 아무것도");
+        assert_eq!(found(idx, &only(None, &[SearchKind::Board, SearchKind::User])), ["b:b1", "a:1"]);
+        assert_eq!(found(idx, &only(Some(&["b"]), &[SearchKind::Agent])), ["b:1"]);
+    }
+
+    fn same_seq_replaces_and_progress_is_kept(idx: &dyn SearchIndex) {
+        idx.clear_docs().unwrap();
+        idx.put_messages("s", &[msg("s", 3, 10, SearchKind::Agent, "옛 글")], 5).unwrap();
+        idx.put_messages("s", &[msg("s", 3, 10, SearchKind::Agent, "새 글")], 8).unwrap();
+        assert_eq!(idx.indexed_seq("s").unwrap(), 8);
+        assert_eq!(idx.indexed_seq("other").unwrap(), 0);
+        assert!(found(idx, &q("옛")).is_empty());
+        assert_eq!(found(idx, &q("새 글")), ["s:3"], "같은 seq는 한 줄");
+        idx.put_messages("s", &[], 12).unwrap();
+        assert_eq!(idx.indexed_seq("s").unwrap(), 12, "넣을 문서가 없어도 넣은 seq는 간다");
+    }
+
+    fn board_docs_are_replaced_per_session(idx: &dyn SearchIndex) {
+        idx.clear_docs().unwrap();
+        idx.put_messages("a", &[msg("a", 1, 10, SearchKind::Agent, "결정 이야기")], 1).unwrap();
+        idx.put_board("a", &[board("a", "b1", Some(1), 20, "결정: trigram")]).unwrap();
+        idx.put_board("b", &[board("b", "b1", None, 20, "결정: 다른 세션")]).unwrap();
+        idx.put_board("a", &[board("a", "b2", None, 30, "결정: 새 항목")]).unwrap();
+        assert_eq!(found(idx, &q("결정")), ["a:b2", "b:b1", "a:1"], "a의 옛 보드 항목만 빠진다");
+        idx.put_board("a", &[]).unwrap();
+        assert_eq!(found(idx, &q("결정")), ["b:b1", "a:1"]);
+        assert_eq!(idx.indexed_seq("a").unwrap(), 1, "보드는 넣은 seq를 바꾸지 않는다");
+    }
+
+    fn remove_and_clear(idx: &dyn SearchIndex) {
+        idx.clear_docs().unwrap();
+        idx.put_messages("a", &[msg("a", 1, 10, SearchKind::Agent, "지울 글")], 4).unwrap();
+        idx.put_board("a", &[board("a", "b1", None, 10, "지울 항목")]).unwrap();
+        idx.put_messages("b", &[msg("b", 1, 10, SearchKind::Agent, "남을 글")], 1).unwrap();
+        idx.remove_docs("a").unwrap();
+        assert_eq!(found(idx, &q("글")), ["b:1"]);
+        assert!(found(idx, &q("항목")).is_empty());
+        assert_eq!(idx.indexed_seq("a").unwrap(), 0);
+        idx.clear_docs().unwrap();
+        assert!(found(idx, &q("글")).is_empty());
+        assert_eq!(idx.indexed_seq("b").unwrap(), 0);
+    }
+
+    fn keeps_the_whole_doc(idx: &dyn SearchIndex) {
+        idx.clear_docs().unwrap();
+        let d = SearchDoc {
+            session_id: "s".into(),
+            kind: SearchKind::Thought,
+            seq: Some(42),
+            board_item_id: None,
+            ts: 1_762_400_000_000,
+            parent_tool_call_id: Some("toolu_9".into()),
+            text: "여러 줄\n글 그대로".into(),
+        };
+        idx.put_messages("s", std::slice::from_ref(&d), 42).unwrap();
+        assert_eq!(idx.query(&q("그대로")).unwrap(), vec![d], "넣은 문서를 그대로 돌려준다");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_index_has_nothing_to_put_and_cannot_search() {
+        let idx = NoIndex;
+        assert_eq!(idx.search().indexed_seq("s").unwrap(), u64::MAX, "코어가 이벤트를 다시 읽지 않게");
+        assert!(idx.search().query(&SearchQuery { terms: vec!["보드".into()], limit: 10, ..Default::default() }).is_err());
     }
 }

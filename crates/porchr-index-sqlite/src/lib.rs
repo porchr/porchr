@@ -109,6 +109,10 @@ impl Index for SqliteIndex {
         self.conn.lock().unwrap().execute_batch("DELETE FROM sessions; DELETE FROM checkpoints;")?;
         Ok(())
     }
+
+    fn search(&self) -> &dyn porchr_core::index::SearchIndex {
+        &porchr_core::index::NoIndex
+    }
 }
 
 #[cfg(test)]

@@ -309,6 +309,9 @@ mod tests {
             self.0.lock().unwrap().clear();
             Ok(())
         }
+        fn search(&self) -> &dyn crate::index::SearchIndex {
+            &NoIndex
+        }
     }
 
     #[test]

@@ -3,7 +3,9 @@
 //! - 글자 그대로 찾는다 (낱말 가운데도). 대소문자는 [`fold`]로 접어서 가리지 않는다 (porchr-ui `/` 찾기와 같은 접기)
 //! - 저장·찾기는 [`crate::index::SearchIndex`]가 한다. 이 모듈은 색인 구현과 상관없는 순수 함수다
 
-use porchr_proto::rpc::SearchSpan;
+use porchr_proto::rpc::{SearchKind, SearchSpan};
+use porchr_proto::{ElicitationRequest, ElicitationValue, Event, EventBody};
+use std::collections::{BTreeMap, HashMap};
 
 /// 대소문자 접기: 글자 하나를 글자 하나로 (자리가 바뀌지 않는다). 소문자가 여러 글자인 것(`İ`)은 그대로 둔다
 pub fn fold(c: char) -> char {
@@ -113,6 +115,158 @@ pub fn snippet(text: &str, terms: &[String]) -> (String, Vec<SearchSpan>) {
     (out.into_iter().collect(), spans)
 }
 
+/// 색인에 넣는 한 줄: 메시지 하나(화면의 블록 하나), 또는 보드 항목 하나
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchDoc {
+    pub session_id: String,
+    pub kind: SearchKind,
+    /// 그 블록의 첫 이벤트 seq. 보드 항목은 원래 메시지의 seq (없을 수 있다)
+    pub seq: Option<u64>,
+    /// 보드 항목이면 그 id
+    pub board_item_id: Option<String>,
+    /// 첫 이벤트의 시각 (밀리초)
+    pub ts: u64,
+    /// 서브에이전트 안쪽이면 부모 도구 호출 id
+    pub parent_tool_call_id: Option<String>,
+    /// 찾는 글 (받은 그대로)
+    pub text: String,
+}
+
+/// 이벤트를 메시지마다 검색 문서로 묶는다 (ADR-0026 2번). 넣는 것: 질문, 답, 생각, 도구 제목(마지막 제목),
+/// 질문 창(물음 + 고른 답), 서브에이전트 안쪽 글·생각·도구 제목, `agent_output`, 턴 오류 글.
+/// 넣지 않는 것: 도구 결과, `agent_launch`, porchr가 보낸 글(`sentMessage`), 그림.
+/// 묶는 법은 porchr-ui 대화 화면과 같다: 같은 `messageId`의 조각은 한 블록, `messageId`가 없으면 이어진 조각끼리
+pub fn message_docs(events: &[Event]) -> Vec<SearchDoc> {
+    let mut docs: Vec<SearchDoc> = Vec::new();
+    // (종류, 부모, messageId) → 문서
+    let mut by_id: HashMap<(SearchKind, Option<String>, String), usize> = HashMap::new();
+    // messageId 없이 흘러 들어오는 중인 문서 (다른 블록이 끼면 닫힌다)
+    let mut open: Option<usize> = None;
+    let mut tools: HashMap<String, usize> = HashMap::new();
+    let mut asks: HashMap<String, (usize, &ElicitationRequest)> = HashMap::new();
+    let new_doc = |ev: &Event, kind: SearchKind, parent: Option<&str>, text: String| SearchDoc {
+        session_id: ev.session_id.clone(),
+        kind,
+        seq: Some(ev.seq),
+        board_item_id: None,
+        ts: ev.ts,
+        parent_tool_call_id: parent.map(String::from),
+        text,
+    };
+    for ev in events {
+        match &ev.body {
+            EventBody::UserMessageChunk(c) | EventBody::AgentMessageChunk(c) | EventBody::AgentThoughtChunk(c) => {
+                let Some(text) = c.as_text() else { continue };
+                let kind = match &ev.body {
+                    EventBody::UserMessageChunk(_) => SearchKind::User,
+                    EventBody::AgentMessageChunk(_) => SearchKind::Agent,
+                    _ => SearchKind::Thought,
+                };
+                let parent = c.parent_tool_call_id();
+                let found = match &c.message_id {
+                    Some(id) => by_id.get(&(kind, parent.map(String::from), id.clone())).copied(),
+                    None => open.filter(|&i| {
+                        let d: &SearchDoc = &docs[i];
+                        d.kind == kind && d.parent_tool_call_id.as_deref() == parent && kind != SearchKind::User
+                    }),
+                };
+                let i = match found {
+                    Some(i) => {
+                        docs[i].text.push_str(text);
+                        i
+                    }
+                    None => {
+                        docs.push(new_doc(ev, kind, parent, text.to_string()));
+                        if let Some(id) = &c.message_id {
+                            by_id.insert((kind, parent.map(String::from), id.clone()), docs.len() - 1);
+                        }
+                        docs.len() - 1
+                    }
+                };
+                open = c.message_id.is_none().then_some(i);
+            }
+            EventBody::ToolCall(t) => {
+                open = None;
+                match tools.get(&t.tool_call_id) {
+                    Some(&i) => docs[i].text = t.title.clone(),
+                    None => {
+                        docs.push(new_doc(ev, SearchKind::Tool, t.parent_tool_call_id(), t.title.clone()));
+                        tools.insert(t.tool_call_id.clone(), docs.len() - 1);
+                    }
+                }
+            }
+            EventBody::ToolCallUpdate(u) => {
+                open = None;
+                if let (Some(title), Some(&i)) = (&u.title, tools.get(&u.tool_call_id)) {
+                    docs[i].text = title.clone();
+                }
+            }
+            EventBody::ElicitationRequest(q) => {
+                open = None;
+                docs.push(new_doc(ev, SearchKind::Ask, None, ask_text(q, None)));
+                asks.insert(q.request_id.clone(), (docs.len() - 1, q));
+            }
+            EventBody::ElicitationResolved(r) => {
+                open = None;
+                if let (Some(content), Some(&(i, q))) = (&r.content, asks.get(&r.request_id)) {
+                    docs[i].text = ask_text(q, Some(content));
+                }
+            }
+            EventBody::AgentOutput(o) => {
+                open = None;
+                let text = match (&o.text, &o.raw) {
+                    (Some(t), _) => t.clone(),
+                    (None, serde_json::Value::String(s)) => s.clone(),
+                    (None, raw) => raw.to_string(),
+                };
+                docs.push(new_doc(ev, SearchKind::Output, porchr_proto::parent_of(o.meta.as_ref()), text));
+            }
+            EventBody::TurnEnded(t) => {
+                open = None;
+                if let Some(errors) = t.errors.as_ref().filter(|e| !e.is_empty()) {
+                    docs.push(new_doc(ev, SearchKind::Output, None, errors.join("\n")));
+                }
+            }
+            // 상태 신호와 porchr가 더한 것: 흘러 들어오던 글을 끊지 않는다 (porchr-ui와 같다)
+            EventBody::SessionState(_)
+            | EventBody::RateLimit(_)
+            | EventBody::UsageUpdate(_)
+            | EventBody::AvailableCommandsUpdate(_)
+            | EventBody::PromptSuggestion(_)
+            | EventBody::AgentLaunch(_) => {}
+            _ => open = None,
+        }
+    }
+    docs.retain(|d| !d.text.trim().is_empty());
+    docs
+}
+
+/// 질문 창의 글: 질문마다 한 줄 (`머리: 질문 → 고른 답`). 질문 글이 없으면 질문 창의 한 줄
+fn ask_text(q: &ElicitationRequest, answers: Option<&BTreeMap<String, ElicitationValue>>) -> String {
+    let mut lines = Vec::new();
+    for (key, p) in &q.requested_schema.properties {
+        let mut line = match (p.title(), p.description()) {
+            (Some(t), Some(d)) => format!("{t}: {d}"),
+            (Some(x), None) | (None, Some(x)) => x.to_string(),
+            (None, None) => String::new(),
+        };
+        if let Some(v) = answers.and_then(|a| a.get(key)) {
+            if !line.is_empty() {
+                line.push_str(" → ");
+            }
+            line.push_str(&v.display());
+        }
+        if !line.is_empty() {
+            lines.push(line);
+        }
+    }
+    if lines.is_empty() {
+        q.message.clone()
+    } else {
+        lines.join("\n")
+    }
+}
+
 /// 앞뒤 글에서 처음 찾은 곳 앞에 둘 글자 수
 pub const SNIPPET_BEFORE: usize = 20;
 /// 앞뒤 글의 글자 수 (`…` 빼고)
@@ -128,6 +282,229 @@ mod tests {
 
     fn span(start: usize, end: usize) -> SearchSpan {
         SearchSpan { start, end }
+    }
+
+    // ── 메시지 묶기 ─────────────────────────────────────────
+
+    use porchr_proto::*;
+    use serde_json::json;
+
+    fn evs(bodies: Vec<EventBody>) -> Vec<Event> {
+        bodies.into_iter().enumerate().map(|(i, body)| Event { seq: i as u64 + 1, session_id: "s".into(), ts: 1000 + i as u64, body }).collect()
+    }
+
+    fn agent(t: &str, id: Option<&str>) -> EventBody {
+        EventBody::AgentMessageChunk(ContentChunk::text(t, id.map(String::from)))
+    }
+
+    fn thought(t: &str, id: Option<&str>) -> EventBody {
+        EventBody::AgentThoughtChunk(ContentChunk::text(t, id.map(String::from)))
+    }
+
+    fn inside(body: EventBody, parent: &str) -> EventBody {
+        let meta = Some(json!({"porchr": {"parentToolCallId": parent}}));
+        match body {
+            EventBody::AgentMessageChunk(c) => EventBody::AgentMessageChunk(ContentChunk { meta, ..c }),
+            EventBody::AgentThoughtChunk(c) => EventBody::AgentThoughtChunk(ContentChunk { meta, ..c }),
+            EventBody::ToolCall(t) => EventBody::ToolCall(ToolCall { meta, ..t }),
+            other => other,
+        }
+    }
+
+    fn tool(id: &str, title: &str) -> EventBody {
+        EventBody::ToolCall(ToolCall {
+            tool_call_id: id.into(),
+            title: title.into(),
+            name: None,
+            kind: None,
+            status: Some(ToolCallStatus::Pending),
+            content: vec![],
+            locations: vec![],
+            raw_input: None,
+            raw_output: None,
+            meta: None,
+        })
+    }
+
+    fn tool_result(id: &str, out: &str) -> EventBody {
+        EventBody::ToolCallUpdate(ToolCallUpdate {
+            tool_call_id: id.into(),
+            status: Some(ToolCallStatus::Completed),
+            content: Some(vec![ToolCallContent::Content { content: ContentBlock::text(out) }]),
+            raw_output: Some(json!(out)),
+            ..Default::default()
+        })
+    }
+
+    fn turn_end(errors: Option<Vec<&str>>) -> EventBody {
+        EventBody::TurnEnded(TurnEnded { errors: errors.map(|e| e.into_iter().map(String::from).collect()), ..TurnEnded::new("end_turn", false) })
+    }
+
+    /// (종류, seq, 부모, 글)
+    fn rows(docs: &[SearchDoc]) -> Vec<(SearchKind, Option<u64>, Option<&str>, &str)> {
+        docs.iter().map(|d| (d.kind, d.seq, d.parent_tool_call_id.as_deref(), d.text.as_str())).collect()
+    }
+
+    #[test]
+    fn chunks_of_one_message_become_one_doc_at_its_first_event() {
+        let docs = message_docs(&evs(vec![
+            EventBody::UserMessageChunk(ContentChunk::text("보드를 만들어줘", None)),
+            agent("맥락 ", Some("m1")),
+            agent("보드를 ", Some("m1")),
+            agent("만들었다", Some("m1")),
+        ]));
+        assert_eq!(rows(&docs), vec![(SearchKind::User, Some(1), None, "보드를 만들어줘"), (SearchKind::Agent, Some(2), None, "맥락 보드를 만들었다")]);
+        assert_eq!(docs[1].ts, 1001, "블록의 시각은 첫 조각의 시각");
+        assert!(docs.iter().all(|d| d.session_id == "s" && d.board_item_id.is_none()));
+    }
+
+    #[test]
+    fn same_message_id_after_a_tool_call_joins_the_same_doc() {
+        // porchr-ui도 같은 messageId면 지금 턴의 그 블록에 잇는다
+        let docs = message_docs(&evs(vec![agent("앞", Some("m1")), tool("t1", "Read a.rs"), agent("뒤", Some("m1"))]));
+        assert_eq!(rows(&docs), vec![(SearchKind::Agent, Some(1), None, "앞뒤"), (SearchKind::Tool, Some(2), None, "Read a.rs")]);
+    }
+
+    #[test]
+    fn chunks_without_message_id_join_only_while_unbroken() {
+        let docs = message_docs(&evs(vec![agent("하나", None), agent("둘", None), tool("t1", "Bash ls"), agent("셋", None)]));
+        assert_eq!(
+            rows(&docs),
+            vec![(SearchKind::Agent, Some(1), None, "하나둘"), (SearchKind::Tool, Some(3), None, "Bash ls"), (SearchKind::Agent, Some(4), None, "셋")]
+        );
+    }
+
+    #[test]
+    fn thoughts_are_their_own_docs() {
+        let docs = message_docs(&evs(vec![thought("확인하겠다", Some("m1")), agent("확인했다", Some("m1"))]));
+        assert_eq!(rows(&docs), vec![(SearchKind::Thought, Some(1), None, "확인하겠다"), (SearchKind::Agent, Some(2), None, "확인했다")]);
+    }
+
+    #[test]
+    fn tool_doc_keeps_the_last_title_and_never_the_result() {
+        let retitled = EventBody::ToolCallUpdate(ToolCallUpdate { tool_call_id: "t1".into(), title: Some("Bash cargo test -p core".into()), ..Default::default() });
+        let docs = message_docs(&evs(vec![tool("t1", "Bash"), retitled, tool_result("t1", "test result: ok 결과글")]));
+        assert_eq!(rows(&docs), vec![(SearchKind::Tool, Some(1), None, "Bash cargo test -p core")]);
+        // 같은 id로 다시 오면 (ACP 다시 보내기) 새 줄이 아니라 바꾼다
+        let docs = message_docs(&evs(vec![tool("t1", "Read"), tool("t1", "Read src/main.rs")]));
+        assert_eq!(rows(&docs), vec![(SearchKind::Tool, Some(1), None, "Read src/main.rs")]);
+    }
+
+    #[test]
+    fn ask_doc_has_the_questions_and_the_chosen_answers() {
+        let prop = |header: &str, question: &str, labels: &[&str]| {
+            ElicitationProperty::String(StringProperty {
+                title: Some(header.into()),
+                description: Some(question.into()),
+                one_of: Some(labels.iter().map(|l| EnumOption { value: l.to_string(), title: l.to_string(), description: None }).collect()),
+                ..Default::default()
+            })
+        };
+        let request = EventBody::ElicitationRequest(ElicitationRequest {
+            request_id: "r1".into(),
+            mode: ElicitationMode::Form,
+            tool_call_id: Some("t9".into()),
+            message: "검색 방식은? (외 질문 1개)".into(),
+            requested_schema: ElicitationSchema {
+                type_: ElicitationSchemaType::Object,
+                title: None,
+                description: None,
+                properties: [("q1".to_string(), prop("방식", "검색 방식은?", &["trigram", "unicode61"])), ("q2".to_string(), prop("범위", "어디까지?", &["모두", "폴더"]))]
+                    .into_iter()
+                    .collect(),
+                required: vec![],
+            },
+            meta: None,
+        });
+        let resolved = EventBody::ElicitationResolved(ElicitationResolved {
+            request_id: "r1".into(),
+            action: ElicitationAction::Accept,
+            content: Some([("q1".to_string(), ElicitationValue::String("trigram".into()))].into_iter().collect()),
+            by: "porchr-ui".into(),
+            message: None,
+            sent_message: None,
+        });
+        let docs = message_docs(&evs(vec![agent("묻는다", Some("m1")), request, resolved]));
+        assert_eq!(rows(&docs)[1], (SearchKind::Ask, Some(2), None, "방식: 검색 방식은? → trigram\n범위: 어디까지?"), "고르지 않은 답 목록은 넣지 않는다");
+    }
+
+    #[test]
+    fn agent_output_and_turn_errors_are_output_docs() {
+        let out = |text: Option<&str>, raw: serde_json::Value| {
+            EventBody::AgentOutput(AgentOutput { kind: AgentOutputKind::Stderr, source: "stderr".into(), text: text.map(String::from), raw, meta: None })
+        };
+        let docs = message_docs(&evs(vec![
+            out(Some("warning: 경고 줄"), json!("warning: 경고 줄")),
+            out(None, json!({"type": "system", "subtype": "new_thing"})),
+            turn_end(Some(vec!["첫 오류", "둘째 오류"])),
+            turn_end(None),
+        ]));
+        assert_eq!(
+            rows(&docs),
+            vec![
+                (SearchKind::Output, Some(1), None, "warning: 경고 줄"),
+                (SearchKind::Output, Some(2), None, r#"{"subtype":"new_thing","type":"system"}"#),
+                (SearchKind::Output, Some(3), None, "첫 오류\n둘째 오류"),
+            ],
+            "글이 없으면 화면처럼 원래 JSON"
+        );
+    }
+
+    #[test]
+    fn subagent_inside_is_kept_apart_with_its_parent() {
+        let docs = message_docs(&evs(vec![
+            tool("agent1", "Agent 찾아라"),
+            inside(agent("안쪽 답", Some("m9")), "agent1"),
+            inside(thought("안쪽 생각", Some("m9")), "agent1"),
+            inside(tool("t2", "Grep 보드"), "agent1"),
+            agent("바깥 답", Some("m1")),
+        ]));
+        assert_eq!(
+            rows(&docs),
+            vec![
+                (SearchKind::Tool, Some(1), None, "Agent 찾아라"),
+                (SearchKind::Agent, Some(2), Some("agent1"), "안쪽 답"),
+                (SearchKind::Thought, Some(3), Some("agent1"), "안쪽 생각"),
+                (SearchKind::Tool, Some(4), Some("agent1"), "Grep 보드"),
+                (SearchKind::Agent, Some(5), None, "바깥 답"),
+            ]
+        );
+    }
+
+    #[test]
+    fn porchr_additions_images_and_empty_text_are_left_out() {
+        let launch = EventBody::AgentLaunch(AgentLaunch {
+            agent: "claude".into(),
+            command: "claude".into(),
+            resume: false,
+            args: vec![LaunchArgs { group: "run".into(), args: vec!["-p".into()] }],
+            env_removed: vec![],
+            env_passed: vec![],
+            mcp_servers: vec![],
+            control_requests: vec![],
+        });
+        let denied = EventBody::PermissionResolved(PermissionResolved {
+            request_id: "p1".into(),
+            decision: Decision::Deny,
+            option_id: None,
+            by: "porchr-ui".into(),
+            message: None,
+            sent_message: Some("porchr가 보낸 거절 글".into()),
+        });
+        let image = EventBody::UserMessageChunk(ContentChunk {
+            content: ContentBlock::Image(ImageContent { data: "iVBORw0KGgo=".into(), mime_type: "image/png".into(), uri: None }),
+            message_id: None,
+            meta: None,
+        });
+        let docs = message_docs(&evs(vec![
+            launch,
+            denied,
+            image,
+            agent("  \n", Some("m1")),
+            EventBody::PromptSuggestion(PromptSuggestion { suggestion: "다음 질문".into() }),
+            EventBody::error("porchr 오류"),
+        ]));
+        assert!(docs.is_empty(), "{docs:?}");
     }
 
     #[test]

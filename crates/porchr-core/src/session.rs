@@ -374,6 +374,10 @@ impl Session {
                 }
                 m.entry(t.tool_call_id.clone()).or_insert(ev.seq);
             }
+            // 턴 끝을 알리기 전에 그 턴을 검색 색인에 넣는다: turn_ended를 본 클라이언트가 바로 찾아도 찾힌다
+            if matches!(ev.body, EventBody::TurnEnded(_)) {
+                self.index_search_or_log();
+            }
             let _ = self.events_tx.send(ev.clone());
         }
         if state_changed {
@@ -553,6 +557,7 @@ impl AgentSink for Session {
         if ended {
             self.close_pending("턴이 끝나서 닫았다");
             self.set_state(SessionState::Idle);
+            // 턴 끝 뒤의 상태 이벤트까지 넣은 것으로 친다 (다음에 다시 읽지 않게)
             self.index_search_or_log();
         }
     }

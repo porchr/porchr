@@ -417,8 +417,12 @@ impl Hub {
             self.sessions.lock().unwrap().insert(s.id.clone(), s.clone());
             return Err(rpc_err(code::TRASH_FAILED, format!("세션 폴더를 휴지통으로 옮기지 못했다: {e:#}")));
         }
-        if let Err(e) = self.index.remove_session(&s.id).and_then(|_| s.remove_search_docs()) {
+        // 둘은 따로 한다 (하나가 실패해도 다른 하나는 뺀다)
+        if let Err(e) = self.index.remove_session(&s.id) {
             plog!("세션 {}: 색인에서 지우지 못했다 (원본은 휴지통에 있다): {e:#}", s.id);
+        }
+        if let Err(e) = s.remove_search_docs() {
+            plog!("세션 {}: 검색 색인에서 지우지 못했다 (원본은 휴지통에 있다. 결과에는 나오지 않는다): {e:#}", s.id);
         }
         plog!("세션 {} 지움 → {}", s.id, dest.display());
         Ok(dest)
@@ -596,14 +600,9 @@ impl Hub {
             return Ok(SearchResult { indexing: self.search_catching_up(), ..Default::default() });
         }
         let limit = p.limit.unwrap_or(SEARCH_LIMIT).clamp(1, SEARCH_LIMIT_MAX);
-        let q = SearchQuery {
-            terms,
-            sessions: (cwd.is_some() || only.is_some()).then(|| sessions.keys().cloned().collect()),
-            kinds,
-            limit: limit + 1,
-        };
+        // 늘 지금 목록의 세션으로 거른다: 색인에 남은 지운 세션의 문서가 limit을 먹지 않게
+        let q = SearchQuery { terms, sessions: Some(sessions.keys().cloned().collect()), kinds, limit: limit + 1 };
         let mut docs = self.index.search().query(&q).map_err(|e| rpc_err(code::INTERNAL, format!("찾지 못했다: {e:#}")))?;
-        docs.retain(|d| sessions.contains_key(&d.session_id));
         let more = docs.len() > limit;
         docs.truncate(limit);
         let hits = docs
@@ -922,6 +921,31 @@ mod tests {
         assert_eq!(hub.search(SearchParams { session_id: Some("zzzz".into()), ..query("보드") }).unwrap_err().code, code::SESSION_NOT_FOUND);
         let unknown = hub.search(SearchParams { kinds: vec![porchr_proto::rpc::SearchKind::Unknown], ..query("보드") }).unwrap();
         assert!(unknown.hits.is_empty(), "모르는 종류만 골랐으면 아무것도 (모두가 아니다)");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn docs_of_sessions_not_in_the_list_do_not_eat_the_limit() {
+        // 지운 세션의 문서가 남았다 (지울 때 색인 쓰기가 실패했거나, 코어가 꺼진 동안 세션 폴더를 지웠다)
+        let paths = temp_paths();
+        session_in(&paths, "aaaa1111", "/w", "살아 있는 보드", &[]);
+        let idx = Arc::new(MemIndex::default());
+        let hub = Hub::load(paths.clone(), vec![], idx.clone()).unwrap();
+        hub.catch_up_search();
+        let orphans: Vec<crate::search::SearchDoc> = (1..=5)
+            .map(|i| crate::search::SearchDoc {
+                session_id: "gone".into(),
+                kind: SearchKind::Agent,
+                seq: Some(i),
+                board_item_id: None,
+                ts: u64::MAX / 2,
+                parent_tool_call_id: None,
+                text: "지운 세션의 보드".into(),
+            })
+            .collect();
+        idx.put_messages("gone", &orphans, 5).unwrap();
+        let r = hub.search(SearchParams { limit: Some(2), ..query("보드") }).unwrap();
+        assert_eq!((r.hits.iter().map(|h| h.session_id.as_str()).collect::<Vec<_>>(), r.more), (vec!["aaaa1111"], false));
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

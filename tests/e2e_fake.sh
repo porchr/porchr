@@ -510,6 +510,8 @@ PY
 pass "검색: 결과 줄·--json·--kind, 질문과 답, 최신 순"
 has "암호" "$(search 암호 --kind user)" || fail "두 글자 말도 찾는다"
 has "단어 하나로만" "$(search '"단어 하나로만"')" || fail "묶은 말 (띄어쓰기까지)"
+has "단어 하나로만" "$(search "단어 하나로만")" || fail "셸 따옴표로 묶은 말도 한 말"
+has "^찾은 것 없음$" "$(search "하나로만 단어")" || fail "셸 따옴표로 묶은 말은 차례까지 같아야 한다"
 has "^찾은 것 없음$" "$(search 단어 없는말없는말)" || fail "띄어 쓴 말은 모두 든 것"
 has "^찾은 것 없음$" "$(search 바나나 --cwd "$TMP/state")" || fail "--cwd 밖의 세션은 찾지 않는다"
 R="$(cd "$SANDBOX" && search 바나나 --here)"; has "${SID:0:8}" "$R" || fail "--here: 지금 폴더 아래 세션: $R"

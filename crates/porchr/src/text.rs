@@ -245,6 +245,16 @@ pub fn search_line(h: &SearchHit, time: &str, color: bool) -> String {
     format!("{time}  {}  {}  {snippet}", pad(&format!("{id}:{at}"), 14), pad(&kind, 7))
 }
 
+/// 명령줄 인자 → 검색어. 셸 따옴표로 묶어 빈칸이 든 인자(`porchr search "오른쪽 창"`)는 한 말로 (`"…"`로 감싼다).
+/// `"`가 든 인자는 사용자가 쓴 그대로 둔다
+pub fn query_from_args(words: &[String]) -> String {
+    words
+        .iter()
+        .map(|w| if w.chars().any(char::is_whitespace) && !w.contains('"') { format!("\"{w}\"") } else { w.clone() })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// 유닉스 밀리초 → 이 컴퓨터 시간대의 `MM-DD HH:MM`
 pub fn local_time(ms: u64) -> String {
     let secs = (ms / 1000) as libc::time_t;
@@ -297,6 +307,15 @@ mod tests {
         let mut t = hit(SearchKind::Tool, Some(9), "Grep 보드", vec![]);
         t.parent_tool_call_id = Some("toolu_1".into());
         assert_eq!(search_line(&t, "t", false), "t  b4cac0f4:9      ↳도구    Grep 보드");
+    }
+
+    #[test]
+    fn shell_quoted_words_stay_one_term() {
+        let q = |w: &[&str]| query_from_args(&w.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        assert_eq!(q(&["오른쪽 창", "보드"]), r#""오른쪽 창" 보드"#, "porchr search \"오른쪽 창\" 보드");
+        assert_eq!(q(&["보드", "작업"]), "보드 작업", "따로 쓴 말은 따로");
+        assert_eq!(q(&[r#""오른쪽 창""#]), r#""오른쪽 창""#, "따옴표를 직접 쓰면 그대로");
+        assert_eq!(q(&["a\tb"]), "\"a\tb\"");
     }
 
     #[test]

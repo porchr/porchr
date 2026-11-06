@@ -134,7 +134,7 @@ enum Cmd {
         json: bool,
     },
     /// 세션을 넘어 찾는다 (질문·답·생각·도구 제목·질문 창·보드·에이전트 출력). 글자 그대로, 대소문자는 가리지 않는다.
-    /// 띄어 쓴 말은 모두 든 것, '"오른쪽 창"'처럼 따옴표로 묶으면 띄어쓰기까지 한 말. 최신 순
+    /// 띄어 쓴 말은 모두 든 것, "오른쪽 창"처럼 따옴표로 묶으면 띄어쓰기까지 한 말. 최신 순
     Search {
         /// 찾을 말
         #[arg(required = true, num_args = 1..)]
@@ -644,7 +644,7 @@ async fn cmd_search(
         }
     }
     let mut c = Client::connect(paths, true).await?;
-    let r: SearchResult = c.call_as(method::SEARCH_QUERY, SearchParams { query: words.join(" "), cwd, session_id: session, kinds, limit }).await?;
+    let r: SearchResult = c.call_as(method::SEARCH_QUERY, SearchParams { query: text::query_from_args(&words), cwd, session_id: session, kinds, limit }).await?;
     if r.indexing {
         eprintln!("porchr: 코어가 아직 색인을 따라잡는 중이라 덜 찾았을 수 있다");
     }

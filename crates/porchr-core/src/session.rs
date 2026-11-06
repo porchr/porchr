@@ -427,6 +427,22 @@ impl Session {
         }
     }
 
+    /// 이 보드로 검색 색인의 보드 문서를 바꾼다 (보드가 바뀔 때)
+    pub fn index_board(&self, board: &porchr_proto::Board) -> Result<()> {
+        let _one = self.search_lock.lock().unwrap();
+        if *self.removed.lock().unwrap() {
+            return Ok(());
+        }
+        let ts = modified_ms(&self.board_path()).unwrap_or_else(crate::log::now_ms);
+        self.index.search().put_board(&self.id, &crate::search::board_docs(&self.id, board, ts))
+    }
+
+    /// `board.md`를 읽기만 해서(새 id를 쓰지 않는다) 검색 색인의 보드 문서를 바꾼다 (코어가 시작할 때)
+    pub fn index_board_file(&self) -> Result<()> {
+        let board = read_board_file(&self.board_path())?;
+        self.index_board(&board)
+    }
+
     /// 검색 색인에서 이 세션을 뺀다 (`session.delete`). 넣는 중이면 끝난 뒤에 뺀다
     pub fn remove_search_docs(&self) -> Result<()> {
         let _one = self.search_lock.lock().unwrap();
@@ -622,6 +638,21 @@ fn opens_turn(body: &EventBody) -> bool {
             | EventBody::ToolCallUpdate(_)
             | EventBody::Plan(_)
     )
+}
+
+/// 파일을 고친 시각 (밀리초)
+pub(crate) fn modified_ms(path: &Path) -> Option<u64> {
+    let t = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64)
+}
+
+/// `board.md`를 읽기만 한다 (없으면 빈 보드). 칸 설정은 보지 않는다 (항목의 글만 쓴다)
+pub(crate) fn read_board_file(path: &Path) -> Result<porchr_proto::Board> {
+    match std::fs::read_to_string(path) {
+        Ok(md) => Ok(board::parse(&md, &[]).board),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(porchr_proto::Board::default()),
+        Err(e) => Err(anyhow::Error::new(e).context(format!("{} 를 읽지 못했다", path.display()))),
+    }
 }
 
 /// 세션 이름: 첫 줄의 앞 60글자
@@ -908,7 +939,9 @@ mod tests {
         s.begin_turn("늦은 글");
         end_turn(&s);
         assert_eq!(s.index_search().unwrap(), 0);
-        assert!(found(&idx, "글").is_empty());
+        let item = porchr_proto::BoardItem { id: "b1".into(), kind: porchr_proto::BoardKind::Note, text: "늦은 보드 글".into(), detail: None, done: false, seq: None };
+        s.index_board(&porchr_proto::Board { items: vec![item], sections: vec![] }).unwrap();
+        assert!(found(&idx, "글").is_empty(), "보드도");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

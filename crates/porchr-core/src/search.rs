@@ -259,6 +259,27 @@ pub fn message_docs(events: &[Event]) -> Vec<SearchDoc> {
     docs
 }
 
+/// 보드 항목마다 검색 문서 하나 (한 줄 + 자세히). `ts`는 `board.md`를 고친 시각
+pub fn board_docs(session_id: &str, board: &porchr_proto::Board, ts: u64) -> Vec<SearchDoc> {
+    board
+        .items
+        .iter()
+        .map(|i| SearchDoc {
+            session_id: session_id.into(),
+            kind: SearchKind::Board,
+            seq: i.seq,
+            board_item_id: Some(i.id.clone()),
+            ts,
+            parent_tool_call_id: None,
+            text: match &i.detail {
+                Some(d) => format!("{}\n{d}", i.text),
+                None => i.text.clone(),
+            },
+        })
+        .filter(|d| !d.text.trim().is_empty())
+        .collect()
+}
+
 /// 질문 창의 글: 질문마다 한 줄 (`머리: 질문 → 고른 답`). 질문 글이 없으면 질문 창의 한 줄
 fn ask_text(q: &ElicitationRequest, answers: Option<&BTreeMap<String, ElicitationValue>>) -> String {
     let mut lines = Vec::new();
@@ -526,6 +547,28 @@ mod tests {
             EventBody::error("porchr 오류"),
         ]));
         assert!(docs.is_empty(), "{docs:?}");
+    }
+
+    #[test]
+    fn board_items_are_one_doc_each_with_their_detail() {
+        let item = |id: &str, text: &str, detail: Option<&str>, seq: Option<u64>| BoardItem {
+            id: id.into(),
+            kind: BoardKind::Decision,
+            text: text.into(),
+            detail: detail.map(String::from),
+            done: false,
+            seq,
+        };
+        let board = Board { items: vec![item("b1", "trigram으로 찾는다", Some("unicode61은 낱말 가운데를 놓친다"), Some(12)), item("b2", "메모", None, None)], sections: vec![] };
+        let docs = board_docs("s", &board, 777);
+        assert_eq!(
+            docs.iter().map(|d| (d.kind, d.seq, d.board_item_id.as_deref(), d.ts, d.text.as_str())).collect::<Vec<_>>(),
+            vec![
+                (SearchKind::Board, Some(12), Some("b1"), 777, "trigram으로 찾는다\nunicode61은 낱말 가운데를 놓친다"),
+                (SearchKind::Board, None, Some("b2"), 777, "메모"),
+            ]
+        );
+        assert!(docs.iter().all(|d| d.session_id == "s" && d.parent_tool_call_id.is_none()));
     }
 
     #[test]

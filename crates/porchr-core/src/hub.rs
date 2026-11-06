@@ -453,13 +453,21 @@ impl Hub {
         self.board_op(s, Op::Remove { id: p.id }, p.by)
     }
 
+    /// 보드가 바뀌었다: 검색 색인의 보드 문서를 바꾸고 모든 연결에 알린다 (`board.changed`)
+    pub fn board_changed(&self, s: &Arc<Session>, board: Board, by: &str) {
+        if let Err(e) = s.index_board(&board) {
+            plog!("세션 {}: 보드를 검색 색인에 넣지 못했다 (원본은 괜찮다): {e:#}", s.id);
+        }
+        let _ = self.changes_tx.send(SessionChange::Board(BoardChanged { session_id: s.id.clone(), board, by: by.into() }));
+    }
+
     fn board_op(&self, s: &Arc<Session>, op: Op, by: Option<String>) -> Result<BoardItem, RpcError> {
         let (item, board) = match s.board_apply(op) {
             Ok(Ok(x)) => x,
             Ok(Err(e)) => return Err(op_err(e)),
             Err(e) => return Err(rpc_err(code::INTERNAL, format!("보드를 쓰지 못했다: {e:#}"))),
         };
-        let _ = self.changes_tx.send(SessionChange::Board(BoardChanged { session_id: s.id.clone(), board, by: by.unwrap_or_else(|| "client".into()) }));
+        self.board_changed(s, board, by.as_deref().unwrap_or("client"));
         Ok(item)
     }
 
@@ -470,7 +478,7 @@ impl Hub {
             Ok(Err(e)) => return Err(op_err(e)),
             Err(e) => return Err(rpc_err(code::INTERNAL, format!("보드를 쓰지 못했다: {e:#}"))),
         };
-        let _ = self.changes_tx.send(SessionChange::Board(BoardChanged { session_id: s.id.clone(), board, by: by.unwrap_or_else(|| "client".into()) }));
+        self.board_changed(s, board, by.as_deref().unwrap_or("client"));
         Ok((sec, moved))
     }
 
@@ -512,7 +520,7 @@ impl Hub {
                 for s in all {
                     if let Some(board) = s.refresh_board_if_loaded() {
                         plog!("세션 {}: 보드를 다시 읽었다 (항목 {}개, {by})", s.id, board.items.len());
-                        let _ = hub.changes_tx.send(SessionChange::Board(BoardChanged { session_id: s.id.clone(), board, by: by.into() }));
+                        hub.board_changed(&s, board, by);
                     }
                 }
             }
@@ -530,6 +538,9 @@ impl Hub {
             match s.index_search() {
                 Ok(n) => docs += n,
                 Err(e) => plog!("세션 {}: 검색 색인을 따라잡지 못했다 (원본은 괜찮다): {e:#}", s.id),
+            }
+            if let Err(e) = s.index_board_file() {
+                plog!("세션 {}: 보드를 검색 색인에 넣지 못했다 (원본은 괜찮다): {e:#}", s.id);
             }
         }
         (all.len(), docs)
@@ -580,6 +591,10 @@ pub fn reindex(paths: &Paths, index: Arc<dyn Index>) -> anyhow::Result<usize> {
         // 검색: 원본의 이벤트 전부 (코어가 꺼져 있으니 도는 턴이 없다)
         let events = reader.read_after(0)?;
         index.search().put_messages(&meta.session_id, &crate::search::message_docs(&events), log.last_seq())?;
+        let board_path = dir.join(crate::board::FILE_NAME);
+        let board = crate::session::read_board_file(&board_path)?;
+        let ts = crate::session::modified_ms(&board_path).unwrap_or_else(now_ms);
+        index.search().put_board(&meta.session_id, &crate::search::board_docs(&meta.session_id, &board, ts))?;
         index.put_session(&crate::index::SessionRow {
             session_id: meta.session_id.clone(),
             agent: meta.agent.clone(),
@@ -801,6 +816,54 @@ mod tests {
         idx.put_messages("gone", &[stale], 1).unwrap();
         assert_eq!(reindex(&paths, idx.clone()).unwrap(), 1);
         assert_eq!(found(&idx, "다시"), ["aaaa1111"], "옛 문서는 지우고 원본에서 다시 넣는다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    const BOARD_MD: &str = "# 맥락 보드\n\n## 결정\n\n- 손으로 쓴 결정 <!-- b1 seq:1 -->\n  자세히 쓴 까닭\n";
+
+    #[test]
+    fn core_start_reads_boards_into_the_search_index() {
+        let paths = temp_paths();
+        session_with_turn(&paths, "aaaa1111", "질문");
+        let board = paths.sessions_dir().join("aaaa1111").join(crate::board::FILE_NAME);
+        std::fs::write(&board, BOARD_MD).unwrap();
+        let idx = Arc::new(MemIndex::default());
+        let hub = Hub::load(paths.clone(), vec![], idx.clone()).unwrap();
+        hub.catch_up_search();
+        assert_eq!(found(&idx, "까닭"), ["aaaa1111"]);
+        assert_eq!(std::fs::read_to_string(&board).unwrap(), BOARD_MD, "색인에 넣으려고 board.md를 고쳐 쓰지 않는다");
+        // reindex도 보드를 넣는다
+        idx.clear_docs().unwrap();
+        reindex(&paths, idx.clone()).unwrap();
+        assert_eq!(found(&idx, "손으로"), ["aaaa1111"]);
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn board_changes_are_searchable_at_once() {
+        let paths = temp_paths();
+        session_with_turn(&paths, "aaaa1111", "질문");
+        let idx = Arc::new(MemIndex::default());
+        let hub = Hub::load(paths.clone(), vec![], idx.clone()).unwrap();
+        let s = hub.resolve("aaaa1111").unwrap();
+        let add = BoardAddParams {
+            session_id: s.id.clone(),
+            kind: porchr_proto::BoardKind::Decision,
+            text: "검색은 trigram".into(),
+            detail: None,
+            seq: None,
+            tool_call_id: None,
+            by: None,
+        };
+        let item = hub.board_add(&s, add).await.unwrap();
+        assert_eq!(found(&idx, "trigram"), ["aaaa1111"]);
+        hub.board_remove(&s, BoardRemoveParams { session_id: s.id.clone(), id: item.id, by: None }).unwrap();
+        assert!(found(&idx, "trigram").is_empty(), "지운 항목은 찾지 않는다");
+        // 밖에서 board.md를 고치면 보드 감시가 다시 읽는다: 그 길도 같은 곳을 지난다
+        std::fs::write(s.board_path(), BOARD_MD).unwrap();
+        let board = s.refresh_board_if_loaded().expect("다시 읽었다");
+        hub.board_changed(&s, board, "file");
+        assert_eq!(found(&idx, "까닭"), ["aaaa1111"]);
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

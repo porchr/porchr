@@ -86,6 +86,12 @@
     },
     "BoardSectionResult": {
       "$ref": "#/$defs/BoardSectionResult"
+    },
+    "SearchParams": {
+      "$ref": "#/$defs/SearchParams"
+    },
+    "SearchResult": {
+      "$ref": "#/$defs/SearchResult"
     }
   },
   "$defs": {
@@ -2831,6 +2837,208 @@
         "section"
       ],
       "description": "`board.section_*`의 결과"
+    },
+    "SearchParams": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "찾는 말. 글자 그대로 찾는다 (낱말 가운데도, 대소문자는 가리지 않는다). 띄어 쓴 말은 모두 들어 있는 것(AND),\n`\"…\"`로 묶으면 띄어쓰기까지 한 말이다. 정규식·OR는 없다"
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이 폴더와 그 아래에서 일한 세션만 (절대 경로). 없으면 모든 세션"
+        },
+        "sessionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이 세션만 (앞 4글자 이상이 겹치지 않으면 줄여 써도 된다)"
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SearchKind"
+          },
+          "description": "이 종류만. 비어 있으면 모두"
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0,
+          "description": "최대 결과 수. 없으면 200"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "description": "`search.query`"
+    },
+    "SearchKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "user",
+          "description": "사용자가 보낸 글"
+        },
+        {
+          "type": "string",
+          "const": "agent",
+          "description": "에이전트의 답"
+        },
+        {
+          "type": "string",
+          "const": "thought",
+          "description": "에이전트의 생각"
+        },
+        {
+          "type": "string",
+          "const": "tool",
+          "description": "도구 제목 (대화의 도구 카드 머리와 같은 글)"
+        },
+        {
+          "type": "string",
+          "const": "ask",
+          "description": "질문 창 (물음 + 고른 답)"
+        },
+        {
+          "type": "string",
+          "const": "board",
+          "description": "맥락 보드 항목 (한 줄 + 자세히)"
+        },
+        {
+          "type": "string",
+          "const": "output",
+          "description": "에이전트 CLI의 출력(`agent_output`)과 턴 오류 글(`turn_ended.errors`)"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+        }
+      ],
+      "description": "검색 결과의 종류 (ADR-0026). `porchr search --kind`의 값도 이 이름이다"
+    },
+    "SearchResult": {
+      "type": "object",
+      "properties": {
+        "hits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SearchHit"
+          },
+          "description": "최신 순 (메시지 하나에 한 줄)"
+        },
+        "more": {
+          "type": "boolean",
+          "description": "`limit`보다 더 있다"
+        },
+        "indexing": {
+          "type": "boolean",
+          "description": "코어가 아직 색인을 따라잡는 중이라 덜 찾았을 수 있다 (색인을 처음 만들거나 다시 만들 때)"
+        }
+      },
+      "required": [
+        "hits"
+      ],
+      "description": "`search.query`의 결과"
+    },
+    "SearchHit": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "seq": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "그 메시지 블록의 첫 이벤트 seq (UI는 이 seq로 블록을 찾는다). 보드 항목은 원래 메시지의 seq이고, 없으면 없다"
+        },
+        "kind": {
+          "$ref": "#/$defs/SearchKind"
+        },
+        "ts": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "그 메시지 첫 이벤트의 시각 (유닉스 밀리초). 보드 항목은 `board.md`를 고친 시각"
+        },
+        "cwd": {
+          "type": "string",
+          "description": "그 세션이 일한 폴더"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "세션 이름 ([`SessionInfo`](crate::SessionInfo)의 `title`)"
+        },
+        "parentToolCallId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "서브에이전트 안쪽에서 나왔으면 부모 도구 호출 id (ADR-0023). 결과 줄에 `↳`"
+        },
+        "boardItemId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "보드 항목이면 그 id"
+        },
+        "snippet": {
+          "type": "string",
+          "description": "찾은 곳 앞뒤 글. porchr가 자른 요약이다 (ADR-0023 예외 3번, 원문은 그 메시지로 가서 본다). 줄바꿈은 빈칸으로 바꾼다"
+        },
+        "matches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SearchSpan"
+          },
+          "description": "`snippet` 안에서 찾은 말의 자리 (칠할 곳)"
+        }
+      },
+      "required": [
+        "sessionId",
+        "kind",
+        "ts",
+        "cwd",
+        "snippet"
+      ],
+      "description": "찾은 것 하나 (메시지 하나, 또는 보드 항목 하나)"
+    },
+    "SearchSpan": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "end": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "description": "글 안의 자리: `[start, end)`. 글자(유니코드 스칼라 값) 단위다 (바이트가 아니다)"
     }
   }
 }

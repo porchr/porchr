@@ -135,6 +135,8 @@ enum Cmd {
     },
     /// 세션을 넘어 찾는다 (질문·답·생각·도구 제목·질문 창·보드·에이전트 출력). 글자 그대로, 대소문자는 가리지 않는다.
     /// 띄어 쓴 말은 모두 든 것, "오른쪽 창"처럼 따옴표로 묶으면 띄어쓰기까지 한 말. 최신 순
+    ///
+    /// 결과의 `id:seq`는 `porchr ui <id> --seq <n>`으로 그 메시지에서 연다 (porchr-ui 안에서는 세션 찾기 창, porchr-nvim은 Space sg)
     Search {
         /// 찾을 말
         #[arg(required = true, num_args = 1..)]
@@ -169,7 +171,7 @@ enum Cmd {
         #[arg(long)]
         socket: PathBuf,
     },
-    /// UI를 띄운다 (porchr-ui를 실행한다. 인자는 그대로 넘긴다: `porchr ui [세션] [--cwd] [--permission-mode]`)
+    /// UI를 띄운다 (porchr-ui를 실행한다. 인자는 그대로 넘긴다: `porchr ui [세션] [--seq <n>] [--cwd] [--permission-mode]`)
     Ui {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,

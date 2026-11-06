@@ -8,7 +8,7 @@ use crate::session::{Session, SessionChange};
 use anyhow::Result;
 use porchr_proto::rpc::{
     code, method, notify, BoardAddParams, BoardItemResult, BoardRemoveParams, BoardResult, BoardSectionAddParams, BoardSectionRemoveParams, BoardSectionResult, BoardSectionUpdateParams, BoardUpdateParams, CreateParams, CreateResult, DeleteResult, ElicitationRespondParams, ElicitationRespondResult, HelloResult, Notification, PermissionRespondParams,
-    PermissionRespondResult, PromptParams, PromptResult, Request, Response, RpcError, SessionRef, SessionRemoved, SubscribeParams,
+    PermissionRespondResult, PromptParams, PromptResult, Request, Response, RpcError, SearchParams, SessionRef, SessionRemoved, SubscribeParams,
     SubscribeResult, JSONRPC,
 };
 use porchr_proto::{Event, PROTOCOL_VERSION};
@@ -244,6 +244,12 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value) -> Result<Value, RpcEr
             let s = hub.resolve(&p.session_id)?;
             let (section, moved) = hub.board_section_remove(&s, p)?;
             to_value(BoardSectionResult { session_id: s.id.clone(), section, moved })
+        }
+        method::SEARCH_QUERY => {
+            let p: SearchParams = parse(params)?;
+            let hub = hub.clone();
+            // 색인을 읽는 동안 다른 요청을 막지 않게
+            tokio::task::spawn_blocking(move || hub.search(p)).await.map_err(|e| crate::hub::rpc_err(code::INTERNAL, e.to_string()))?.and_then(to_value)
         }
         method::SHUTDOWN => {
             // 응답이 먼저 나가도록 조금 뒤에 끈다

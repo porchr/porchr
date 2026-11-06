@@ -8,9 +8,9 @@
 |---|---|
 | `porchr-proto` | 공개 계약: 메시지·이벤트 타입 (ACP v1 모양 + porchr 확장), 프로토콜 버전 |
 | `porchr-client` | JSON-RPC 클라이언트, 파일 위치, 버전 확인 (`Compat`). porchr CLI와 porchr-ui가 같이 쓴다 |
-| `porchr-core` | 세션, 허브, RPC 서버, JSONL 이벤트 저장, 경계 trait (`AgentAdapter`, `Index`), 맥락 보드(`board.rs`, `board.md` 읽기·쓰기)와 porchr MCP 서버(`mcp.rs`, `porchr mcp`) |
+| `porchr-core` | 세션, 허브, RPC 서버, JSONL 이벤트 저장, 경계 trait (`AgentAdapter`, `Index`·`SearchIndex`), 맥락 보드(`board.rs`, `board.md` 읽기·쓰기)와 porchr MCP 서버(`mcp.rs`, `porchr mcp`), 검색(`search.rs`: 검색어 풀기, 메시지로 묶기, 앞뒤 글) |
 | `porchr-claude` | Claude Code 어댑터 (stream-json) |
-| `porchr-index-sqlite` | 다시 만들 수 있는 색인 (SQLite) |
+| `porchr-index-sqlite` | 다시 만들 수 있는 색인 (SQLite): 세션 목록·체크포인트, 검색(FTS5 `trigram`) |
 | `porchr` | 바이너리: `porchr daemon`과 CLI |
 
 ## 시험
@@ -24,6 +24,8 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - **공개 계약을 바꿨으면** `PORCHR_UPDATE_SCHEMA=1 cargo test -p porchr-proto --test schema`로 `schema/protocol.json`을 다시 쓴다. 무언가를 지웠으면 `PROTOCOL_VERSION`을 올려야 시험이 통과한다 (ADR-0012)
 - 실제 claude 시험은 필요할 때만 하고 횟수를 적는다 (`porchr-meta/docs/p1-plan.md` 5장)
 - 녹화(`fixtures/claude/`)를 새로 넣을 때는 경로·계정·이메일을 가린다 (`fixtures/README.md`)
+- 녹음 전부·검색 차분 시험은 사용자 기록으로도 돌릴 수 있다 (커밋하지 않는다): `PORCHR_TEST_SESSIONS_DIR=~/.local/state/porchr/sessions cargo test -p porchr-claude every_recorded` (raw.jsonl), `… cargo test -p porchr-index-sqlite --test differential -- --nocapture` (events.jsonl)
+- `PORCHR_BIN=<다른 porchr> bash tests/e2e_fake.sh`로 다른 바이너리를 돌린다 (새 장면이 옛 빌드에서 실패하는지 볼 때)
 - 가짜 claude는 `--mcp-config`의 서버(`porchr mcp`)를 진짜처럼 띄운다. `PORCHR_FAKE_MCP_CALLS`로 첫 턴에 보드 도구를 부르게 한다 (`tests/fake_claude.py` 머리 주석)
 
 ## 맥락 보드 (ADR-0020)
@@ -31,3 +33,10 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - 원본은 세션 폴더의 `board.md` (`porchr board <세션> --path`). nvim에서 고쳐도 코어가 1초 안에 다시 읽고 `board.changed`를 알린다
 - 코어가 claude를 띄울 때 `--mcp-config`로 `porchr mcp --session <id> --socket <소켓>`을 붙이고, 보드 도구 넷은 `--allowedTools`로 묻지 않게 한다
 - RPC: `board.get` `board.add` `board.update` `board.remove`, 알림 `board.changed` (`porchr-proto/src/rpc.rs`)
+
+## 검색 (ADR-0026)
+
+- 색인에 넣는 곳은 `Session::index_search` 하나다: 넣은 마지막 seq 뒤를 JSONL에서 읽어 `search::message_docs`로 묶는다. 턴 끝(`turn_ended`를 알리기 전), 프로세스가 끝날 때, 코어 시작(`Hub::spawn_search_catch_up`, 뒤에서)에 부른다. 턴이 도는 중이면 마지막으로 끝난 턴까지만
+- 보드는 `Hub::board_changed` 하나를 지난다 (RPC로 고칠 때, 밖에서 `board.md`를 고칠 때). 코어 시작·`reindex`는 `board.md`를 읽기만 한다
+- 찾는 뜻은 `search::matches_all`이 원본이다: 글을 `search::fold`(porchr-ui `/` 찾기와 같다)로 접어 글자 그대로 찾는다. SQLite는 접은 글을 trigram으로 색인하고, 한두 글자는 `instr`로 찾는다. 계약 시험(`index::search_contract`)과 차분 시험(`porchr-index-sqlite/tests/differential.rs`)이 같은 뜻인지 본다
+- 색인 스키마를 바꾸면 `porchr-index-sqlite`의 `INDEX_SCHEMA`를 올린다 (옛 색인은 지우고 새로 만든다)

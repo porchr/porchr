@@ -50,6 +50,17 @@ pub struct Session {
     board: Mutex<BoardFile>,
     /// 도구 호출 id → 그 `tool_call` 이벤트의 seq (보드 항목의 원래 메시지를 찾는다). 너무 커지면 비운다
     tool_seqs: Mutex<HashMap<String, u64>>,
+    /// 검색 색인에 넣는 일은 한 번에 하나 (턴 끝과 코어 시작 따라잡기가 겹치지 않게, 지우기와도)
+    search_lock: Mutex<()>,
+    /// 검색 색인에 보드를 넣을 때의 `board.md` 표시 (수정 시각, 크기). 아직 넣지 않았으면 None
+    board_search_stamp: Mutex<Option<FileStamp>>,
+}
+
+/// 파일 표시 (수정 시각, 크기). 파일이 없으면 None
+type FileStamp = Option<(Option<std::time::SystemTime>, u64)>;
+
+fn file_stamp(path: &Path) -> FileStamp {
+    std::fs::metadata(path).ok().map(|m| (m.modified().ok(), m.len()))
 }
 
 /// 기억하는 도구 호출 수 (넘으면 비운다)
@@ -106,6 +117,8 @@ impl Session {
             removed: Mutex::new(false),
             board: Mutex::new(BoardFile::new(board_path, ch.board_sections.clone())),
             tool_seqs: Mutex::new(HashMap::new()),
+            search_lock: Mutex::new(()),
+            board_search_stamp: Mutex::new(None),
         });
         if started {
             let (last_state, open_requests) = scan_turn(&last_turn);
@@ -371,6 +384,10 @@ impl Session {
                 }
                 m.entry(t.tool_call_id.clone()).or_insert(ev.seq);
             }
+            // 턴 끝을 알리기 전에 그 턴을 검색 색인에 넣는다: turn_ended를 본 클라이언트가 바로 찾아도 찾힌다
+            if matches!(ev.body, EventBody::TurnEnded(_)) {
+                self.index_search_or_log();
+            }
             let _ = self.events_tx.send(ev.clone());
         }
         if state_changed {
@@ -378,6 +395,94 @@ impl Session {
             self.put_index_row();
         }
         ev
+    }
+
+    // ── 검색 색인 (ADR-0026) ───────────────────────────────
+
+    /// 검색 색인에 넣은 마지막 seq 뒤를 넣는다. 턴이 끝날 때, 코어가 시작할 때 부른다 (같은 함수).
+    /// 턴이 도는 중이면 마지막으로 끝난 턴까지만 (도는 턴의 글은 그 턴이 끝나야 찾힌다). 돌려주는 값: 넣은 문서 수
+    pub fn index_search(&self) -> Result<usize> {
+        let _one = self.search_lock.lock().unwrap();
+        if *self.removed.lock().unwrap() {
+            return Ok(0);
+        }
+        let search = self.index.search();
+        let from = search.indexed_seq(&self.id)?;
+        // 상태와 마지막 seq를 한 번에 본다: 턴 밖이었다면 그 seq까지의 메시지는 다 닫혔다
+        let (last, in_turn) = {
+            let g = self.inner.lock().unwrap();
+            (g.log.last_seq(), g.state.in_turn())
+        };
+        if from >= last {
+            return Ok(0);
+        }
+        let mut events = self.reader.read_after(from)?;
+        events.retain(|e| e.seq <= last);
+        let upto = if in_turn {
+            match events.iter().rposition(|e| matches!(e.body, EventBody::TurnEnded(_))) {
+                Some(i) => {
+                    events.truncate(i + 1);
+                    events[i].seq
+                }
+                None => return Ok(0),
+            }
+        } else {
+            last
+        };
+        let docs = crate::search::message_docs(&events);
+        search.put_messages(&self.id, &docs, upto)?;
+        Ok(docs.len())
+    }
+
+    /// [`Self::index_search`]를 하고, 못 하면 코어 기록에 남긴다 (원본은 괜찮다)
+    fn index_search_or_log(&self) {
+        if let Err(e) = self.index_search() {
+            plog!("세션 {}: 검색 색인에 넣지 못했다 (원본은 괜찮다): {e:#}", self.id);
+        }
+    }
+
+    /// 검색 색인의 보드 문서를 **지금의** 보드로 바꾼다 (보드가 바뀔 때, 코어가 시작할 때).
+    /// 한 번이라도 읽은 보드는 메모리의 것, 아니면 `board.md`를 읽기만 한다 (새 id를 쓰지 않는다).
+    /// 넣는 일은 한 번에 하나라, 늦게 닿은 부름도 옛 보드로 덮지 않는다
+    pub fn index_board(&self) -> Result<()> {
+        let _one = self.search_lock.lock().unwrap();
+        if *self.removed.lock().unwrap() {
+            return Ok(());
+        }
+        let path = self.board_path();
+        let stamp = file_stamp(&path);
+        let loaded = {
+            let b = self.board.lock().unwrap();
+            b.loaded().then(|| b.board().clone())
+        };
+        let board = match loaded {
+            Some(b) => b,
+            None => read_board_file(&path)?,
+        };
+        let ts = modified_ms(&path).unwrap_or_else(crate::log::now_ms);
+        self.index.search().put_board(&self.id, &crate::search::board_docs(&self.id, &board, ts))?;
+        *self.board_search_stamp.lock().unwrap() = Some(stamp);
+        Ok(())
+    }
+
+    /// 아직 읽지 않은 보드: 누가 `board.md`를 고쳤으면 검색 색인에 넣는다 (보드 감시가 1초마다 부른다.
+    /// 읽은 보드는 [`Self::refresh_board_if_loaded`]가 맡는다). 넣었으면 true
+    pub fn index_board_if_file_changed(&self) -> Result<bool> {
+        if self.board.lock().unwrap().loaded() {
+            return Ok(false);
+        }
+        let now = file_stamp(&self.board_path());
+        if *self.board_search_stamp.lock().unwrap() == Some(now) {
+            return Ok(false);
+        }
+        self.index_board()?;
+        Ok(true)
+    }
+
+    /// 검색 색인에서 이 세션을 뺀다 (`session.delete`). 넣는 중이면 끝난 뒤에 뺀다
+    pub fn remove_search_docs(&self) -> Result<()> {
+        let _one = self.search_lock.lock().unwrap();
+        self.index.search().remove_docs(&self.id)
     }
 
     // ── 맥락 보드 ──────────────────────────────────────────
@@ -484,6 +589,8 @@ impl AgentSink for Session {
         if ended {
             self.close_pending("턴이 끝나서 닫았다");
             self.set_state(SessionState::Idle);
+            // 턴 끝 뒤의 상태 이벤트까지 넣은 것으로 친다 (다음에 다시 읽지 않게)
+            self.index_search_or_log();
         }
     }
 
@@ -512,6 +619,7 @@ impl AgentSink for Session {
             self.emit(EventBody::TurnEnded(TurnEnded::new("process_exited", true)));
         }
         self.set_state(SessionState::Exited);
+        self.index_search_or_log();
         plog!("세션 {}: 에이전트 끝남 (코드 {code:?})", self.id);
     }
 }
@@ -567,6 +675,21 @@ fn opens_turn(body: &EventBody) -> bool {
             | EventBody::ToolCallUpdate(_)
             | EventBody::Plan(_)
     )
+}
+
+/// 파일을 고친 시각 (밀리초)
+pub(crate) fn modified_ms(path: &Path) -> Option<u64> {
+    let t = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64)
+}
+
+/// `board.md`를 읽기만 한다 (없으면 빈 보드). 칸 설정은 보지 않는다 (항목의 글만 쓴다)
+pub(crate) fn read_board_file(path: &Path) -> Result<porchr_proto::Board> {
+    match std::fs::read_to_string(path) {
+        Ok(md) => Ok(board::parse(&md, &[]).board),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(porchr_proto::Board::default()),
+        Err(e) => Err(anyhow::Error::new(e).context(format!("{} 를 읽지 못했다", path.display()))),
+    }
 }
 
 /// 세션 이름: 첫 줄의 앞 60글자
@@ -732,6 +855,132 @@ mod tests {
         assert!(!dir.exists(), "메타 저장이 옛 폴더를 다시 만들지 않는다");
         let lines = std::fs::read_to_string(dest.join("events.jsonl")).unwrap().lines().count() as u64;
         assert_eq!(lines, s.last_seq());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    // ── 검색 색인 ──────────────────────────────────────────
+
+    use crate::index::mem::MemIndex;
+    use crate::index::{SearchIndex, SearchQuery};
+    use porchr_proto::rpc::SearchKind;
+
+    /// 찾은 것의 (종류, seq, 글)
+    fn found(idx: &MemIndex, q: &str) -> Vec<(SearchKind, u64, String)> {
+        let q = SearchQuery { terms: crate::search::parse_query(q), sessions: None, kinds: vec![], limit: 100 };
+        idx.query(&q).unwrap().into_iter().map(|d| (d.kind, d.seq.unwrap_or(0), d.text)).collect()
+    }
+
+    fn temp_dir() -> PathBuf {
+        std::env::temp_dir().join(format!("porchr-session-test-{}", uuid::Uuid::new_v4()))
+    }
+
+    fn agent(text: &str, id: &str) -> EventBody {
+        EventBody::AgentMessageChunk(ContentChunk::text(text, Some(id.into())))
+    }
+
+    fn end_turn(s: &Session) {
+        AgentSink::event(s, EventBody::TurnEnded(TurnEnded::new("end_turn", false)));
+    }
+
+    #[test]
+    fn a_turn_is_searchable_once_it_ends() {
+        let dir = temp_dir();
+        let idx = Arc::new(MemIndex::default());
+        let s = Session::open(meta(false), dir.clone(), &channels(), idx.clone()).unwrap();
+        s.begin_turn("맥락 보드를 만들어줘");
+        AgentSink::event(&*s, agent("보드를 ", "m1"));
+        AgentSink::event(&*s, agent("만들었다", "m1"));
+        assert!(found(&idx, "보드").is_empty(), "도는 턴의 글은 그 턴이 끝나야 찾힌다");
+        end_turn(&s);
+        assert_eq!(
+            found(&idx, "보드"),
+            vec![(SearchKind::Agent, 3, "보드를 만들었다".into()), (SearchKind::User, 1, "맥락 보드를 만들어줘".into())]
+        );
+        assert_eq!(idx.indexed_seq("s").unwrap(), s.last_seq(), "끝난 턴 뒤의 상태 이벤트까지 넣은 것으로 친다");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn catching_up_puts_what_was_left_and_nothing_twice() {
+        let dir = temp_dir();
+        {
+            // 색인 없이 돈 코어 (색인을 지웠거나 스키마가 바뀌었다)
+            let s = Session::open(meta(false), dir.clone(), &channels(), Arc::new(NoIndex)).unwrap();
+            for q in ["첫 질문", "둘째 질문"] {
+                s.begin_turn(q);
+                end_turn(&s);
+            }
+        }
+        let idx = Arc::new(MemIndex::default());
+        let s = Session::open(meta(false), dir.clone(), &channels(), idx.clone()).unwrap();
+        assert_eq!(s.index_search().unwrap(), 2);
+        assert_eq!(found(&idx, "질문").len(), 2);
+        assert_eq!(s.index_search().unwrap(), 0, "넣은 것은 다시 읽지 않는다");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn catching_up_during_a_turn_stops_at_the_last_turn_end() {
+        let dir = temp_dir();
+        let idx = Arc::new(MemIndex::default());
+        let s = Session::open(meta(false), dir.clone(), &channels(), Arc::new(NoIndex)).unwrap();
+        s.begin_turn("끝난 턴");
+        end_turn(&s);
+        s.begin_turn("도는 턴");
+        AgentSink::event(&*s, agent("반쯤 ", "m2"));
+        // 같은 세션 폴더를 색인이 있는 쪽에서 따라잡는다 (코어 시작 따라잡기가 도는 턴과 겹친 것과 같다)
+        let s2 = Session::open(SessionMeta { started: false, ..store::read_meta(&dir).unwrap() }, dir.clone(), &channels(), idx.clone()).unwrap();
+        s2.set_state(SessionState::Running);
+        s2.index_search().unwrap();
+        assert_eq!(found(&idx, "턴"), vec![(SearchKind::User, 1, "끝난 턴".into())], "도는 턴은 넣지 않는다");
+        AgentSink::event(&*s2, agent("끝났다", "m2"));
+        end_turn(&s2);
+        assert_eq!(found(&idx, "반쯤"), vec![(SearchKind::Agent, 7, "반쯤 끝났다".into())], "메시지가 둘로 쪼개지지 않는다 (seq 6은 running 상태)");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn exit_puts_output_that_came_after_the_last_turn() {
+        let dir = temp_dir();
+        let idx = Arc::new(MemIndex::default());
+        let s = Session::open(meta(false), dir.clone(), &channels(), idx.clone()).unwrap();
+        s.begin_turn("q");
+        end_turn(&s);
+        let out = porchr_proto::AgentOutput {
+            kind: porchr_proto::AgentOutputKind::Stderr,
+            source: "stderr".into(),
+            text: Some("panic: 끝에 남긴 줄".into()),
+            raw: serde_json::json!("panic: 끝에 남긴 줄"),
+            meta: None,
+        };
+        AgentSink::event(&*s, EventBody::AgentOutput(out));
+        assert!(found(&idx, "남긴").is_empty());
+        s.exited(Some(1));
+        assert_eq!(found(&idx, "남긴").len(), 1, "프로세스가 끝나면 남은 것을 넣는다");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn removed_session_leaves_the_search_index_for_good() {
+        let root = temp_dir();
+        let dir = root.join("sessions/s");
+        let idx = Arc::new(MemIndex::default());
+        let s = Session::open(meta(false), dir.clone(), &channels(), idx.clone()).unwrap();
+        s.begin_turn("지울 세션의 글");
+        end_turn(&s);
+        assert_eq!(found(&idx, "지울").len(), 1);
+        // 보드에 항목이 있지만 아직 색인에 넣지 않았다
+        let op = board::Op::Add { kind: porchr_proto::BoardKind::Note, text: "지울 보드 글".into(), detail: None, seq: None };
+        s.board_apply(op).unwrap().unwrap();
+        s.move_to_trash(&root.join("trash/s")).unwrap();
+        s.remove_search_docs().unwrap();
+        assert!(found(&idx, "지울").is_empty());
+        // 지운 뒤에 늦게 오는 턴 끝도, 보드 넣기도 다시 넣지 않는다
+        s.begin_turn("늦은 글");
+        end_turn(&s);
+        assert_eq!(s.index_search().unwrap(), 0);
+        s.index_board().unwrap();
+        assert!(found(&idx, "글").is_empty(), "{:?}", found(&idx, "글"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

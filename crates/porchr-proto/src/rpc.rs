@@ -40,6 +40,8 @@ pub mod method {
     pub const BOARD_SECTION_UPDATE: &str = "board.section_update";
     /// 이 세션의 칸을 지운다 (세션 칸만, 항목은 메모로 옮긴다). params: [`BoardSectionRemoveParams`](crate::rpc::BoardSectionRemoveParams), result: [`BoardSectionResult`](crate::rpc::BoardSectionResult)
     pub const BOARD_SECTION_REMOVE: &str = "board.section_remove";
+    /// 세션을 넘어 찾는다 (ADR-0026). params: [`SearchParams`](crate::rpc::SearchParams), result: [`SearchResult`](crate::rpc::SearchResult)
+    pub const SEARCH_QUERY: &str = "search.query";
 }
 
 pub mod notify {
@@ -388,4 +390,174 @@ pub struct BoardChanged {
     pub board: Board,
     /// 누가 고쳤나: RPC의 `by`, 파일을 직접 고쳤으면 "file"
     pub by: String,
+}
+
+/// 검색 결과의 종류 (ADR-0026). `porchr search --kind`의 값도 이 이름이다
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchKind {
+    /// 사용자가 보낸 글
+    User,
+    /// 에이전트의 답
+    Agent,
+    /// 에이전트의 생각
+    Thought,
+    /// 도구 제목 (대화의 도구 카드 머리와 같은 글)
+    Tool,
+    /// 질문 창 (물음 + 고른 답)
+    Ask,
+    /// 맥락 보드 항목 (한 줄 + 자세히)
+    Board,
+    /// 에이전트 CLI의 출력(`agent_output`)과 턴 오류 글(`turn_ended.errors`)
+    Output,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    #[serde(other)]
+    Unknown,
+}
+
+impl SearchKind {
+    /// 보내는 쪽이 쓰는 값 전부
+    pub const ALL: [SearchKind; 7] =
+        [SearchKind::User, SearchKind::Agent, SearchKind::Thought, SearchKind::Tool, SearchKind::Ask, SearchKind::Board, SearchKind::Output];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Agent => "agent",
+            Self::Thought => "thought",
+            Self::Tool => "tool",
+            Self::Ask => "ask",
+            Self::Board => "board",
+            Self::Output => "output",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// 이름으로 찾는다 (보내는 쪽이 쓰는 값만)
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.name() == s)
+    }
+}
+
+/// `search.query`
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchParams {
+    /// 찾는 말. 글자 그대로 찾는다 (낱말 가운데도, 대소문자는 가리지 않는다). 띄어 쓴 말은 모두 들어 있는 것(AND),
+    /// `"…"`로 묶으면 띄어쓰기까지 한 말이다. 정규식·OR는 없다
+    pub query: String,
+    /// 이 폴더와 그 아래에서 일한 세션만 (절대 경로). 없으면 모든 세션
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// 이 세션만 (앞 4글자 이상이 겹치지 않으면 줄여 써도 된다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// 이 종류만. 비어 있으면 모두
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<SearchKind>,
+    /// 최대 결과 수. 없으면 200
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+/// `search.query`의 결과
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResult {
+    /// 최신 순 (메시지 하나에 한 줄)
+    pub hits: Vec<SearchHit>,
+    /// `limit`보다 더 있다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
+    /// 코어가 아직 색인을 따라잡는 중이라 덜 찾았을 수 있다 (색인을 처음 만들거나 다시 만들 때)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub indexing: bool,
+}
+
+/// 찾은 것 하나 (메시지 하나, 또는 보드 항목 하나)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub session_id: String,
+    /// 그 메시지 블록의 첫 이벤트 seq (UI는 이 seq로 블록을 찾는다). 보드 항목은 원래 메시지의 seq이고, 없으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    pub kind: SearchKind,
+    /// 그 메시지 첫 이벤트의 시각 (유닉스 밀리초). 보드 항목은 `board.md`를 고친 시각
+    pub ts: u64,
+    /// 그 세션이 일한 폴더
+    pub cwd: String,
+    /// 세션 이름 ([`SessionInfo`](crate::SessionInfo)의 `title`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// 서브에이전트 안쪽에서 나왔으면 부모 도구 호출 id (ADR-0023). 결과 줄에 `↳`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_tool_call_id: Option<String>,
+    /// 보드 항목이면 그 id
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_item_id: Option<String>,
+    /// 찾은 곳 앞뒤 글. porchr가 자른 요약이다 (ADR-0023 예외 3번, 원문은 그 메시지로 가서 본다). 줄바꿈은 빈칸으로 바꾼다
+    pub snippet: String,
+    /// `snippet` 안에서 찾은 말의 자리 (칠할 곳)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matches: Vec<SearchSpan>,
+}
+
+/// 글 안의 자리: `[start, end)`. 글자(유니코드 스칼라 값) 단위다 (바이트가 아니다)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SearchSpan {
+    pub start: usize,
+    pub end: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn search_params_read_camel_case_and_unknown_kinds() {
+        let p: SearchParams = serde_json::from_value(json!({
+            "query": "보드 \"오른쪽 창\"",
+            "cwd": "/w",
+            "sessionId": "b4ca",
+            "kinds": ["agent", "board", "새종류"],
+            "limit": 10
+        }))
+        .unwrap();
+        assert_eq!(p.kinds, vec![SearchKind::Agent, SearchKind::Board, SearchKind::Unknown], "모르는 종류는 Unknown으로 받는다 (ADR-0012)");
+        assert_eq!((p.cwd.as_deref(), p.session_id.as_deref(), p.limit), (Some("/w"), Some("b4ca"), Some(10)));
+        let p: SearchParams = serde_json::from_value(json!({"query": "x"})).unwrap();
+        assert!(p.kinds.is_empty() && p.limit.is_none());
+    }
+
+    #[test]
+    fn search_kind_names_round_trip() {
+        for k in SearchKind::ALL {
+            assert_eq!(SearchKind::parse(k.name()), Some(k));
+            assert_eq!(serde_json::to_value(k).unwrap(), json!(k.name()));
+        }
+        assert_eq!(SearchKind::parse("unknown"), None, "unknown은 보내지 않는다");
+    }
+
+    #[test]
+    fn search_hit_leaves_out_empty_fields() {
+        let hit = SearchHit {
+            session_id: "s".into(),
+            seq: None,
+            kind: SearchKind::Board,
+            ts: 1,
+            cwd: "/w".into(),
+            title: None,
+            parent_tool_call_id: None,
+            board_item_id: Some("b3".into()),
+            snippet: "결정".into(),
+            matches: vec![SearchSpan { start: 0, end: 2 }],
+        };
+        let v = serde_json::to_value(SearchResult { hits: vec![hit], more: false, indexing: false }).unwrap();
+        assert_eq!(
+            v,
+            json!({"hits": [{"sessionId": "s", "kind": "board", "ts": 1, "cwd": "/w", "boardItemId": "b3", "snippet": "결정", "matches": [{"start": 0, "end": 2}]}]})
+        );
+    }
 }

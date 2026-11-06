@@ -15,6 +15,7 @@ pub mod hub;
 pub mod index;
 pub mod mcp;
 pub mod rpc;
+pub mod search;
 pub mod session;
 pub mod store;
 

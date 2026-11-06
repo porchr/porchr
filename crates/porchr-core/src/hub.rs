@@ -11,8 +11,9 @@ use crate::log::now_ms;
 use porchr_client::paths::Paths;
 use porchr_proto::rpc::{
     code, BoardAddParams, BoardChanged, BoardRemoveParams, BoardSectionAddParams, BoardSectionRemoveParams, BoardSectionUpdateParams,
-    BoardUpdateParams, ElicitationRespondParams, PermissionRespondParams, RpcError,
+    BoardUpdateParams, ElicitationRespondParams, PermissionRespondParams, RpcError, SearchHit, SearchKind, SearchParams, SearchResult,
 };
+use crate::index::SearchQuery;
 use porchr_proto::{
     Board, BoardItem, Decision, ElicitationAction, ElicitationProperty, ElicitationResolved, ElicitationSchema, ElicitationValue, Event,
     PermissionOption, PermissionOptionKind, PermissionResolved, SessionInfo, SessionState,
@@ -37,6 +38,8 @@ pub struct Hub {
     mcp_bin: OnceLock<PathBuf>,
     /// 설정 파일의 맥락 보드 칸 (ADR-0021). 보드 감시가 설정 파일이 바뀌면 고친다
     board_sections: crate::board::Sections,
+    /// 코어가 시작하며 검색 색인을 따라잡는 중 (`search.query` 결과의 `indexing`)
+    search_catching_up: std::sync::atomic::AtomicBool,
 }
 
 /// 설정 파일의 맥락 보드 칸 (읽지 못하면 없음). 알릴 것은 코어 기록에
@@ -55,6 +58,10 @@ fn load_board_sections(config: &std::path::Path) -> Vec<crate::board::SectionDef
         }
     }
 }
+
+/// `search.query`의 결과 수: 기본과 가장 많이 (ADR-0026 4번)
+pub const SEARCH_LIMIT: usize = 200;
+pub const SEARCH_LIMIT_MAX: usize = 1000;
 
 pub fn rpc_err(code: i64, message: impl Into<String>) -> RpcError {
     RpcError { code, message: message.into() }
@@ -122,6 +129,7 @@ impl Hub {
             sessions: Mutex::new(sessions),
             mcp_bin: OnceLock::new(),
             board_sections,
+            search_catching_up: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 
@@ -409,8 +417,12 @@ impl Hub {
             self.sessions.lock().unwrap().insert(s.id.clone(), s.clone());
             return Err(rpc_err(code::TRASH_FAILED, format!("세션 폴더를 휴지통으로 옮기지 못했다: {e:#}")));
         }
+        // 둘은 따로 한다 (하나가 실패해도 다른 하나는 뺀다)
         if let Err(e) = self.index.remove_session(&s.id) {
             plog!("세션 {}: 색인에서 지우지 못했다 (원본은 휴지통에 있다): {e:#}", s.id);
+        }
+        if let Err(e) = s.remove_search_docs() {
+            plog!("세션 {}: 검색 색인에서 지우지 못했다 (원본은 휴지통에 있다. 결과에는 나오지 않는다): {e:#}", s.id);
         }
         plog!("세션 {} 지움 → {}", s.id, dest.display());
         Ok(dest)
@@ -450,13 +462,22 @@ impl Hub {
         self.board_op(s, Op::Remove { id: p.id }, p.by)
     }
 
+    /// 보드가 바뀌었다: 검색 색인의 보드 문서를 바꾸고 모든 연결에 알린다 (`board.changed`)
+    pub fn board_changed(&self, s: &Arc<Session>, board: Board, by: &str) {
+        // 색인은 알림에 실린 보드가 아니라 지금의 보드로 (늦게 닿은 옛 보드가 덮지 않게)
+        if let Err(e) = s.index_board() {
+            plog!("세션 {}: 보드를 검색 색인에 넣지 못했다 (원본은 괜찮다): {e:#}", s.id);
+        }
+        let _ = self.changes_tx.send(SessionChange::Board(BoardChanged { session_id: s.id.clone(), board, by: by.into() }));
+    }
+
     fn board_op(&self, s: &Arc<Session>, op: Op, by: Option<String>) -> Result<BoardItem, RpcError> {
         let (item, board) = match s.board_apply(op) {
             Ok(Ok(x)) => x,
             Ok(Err(e)) => return Err(op_err(e)),
             Err(e) => return Err(rpc_err(code::INTERNAL, format!("보드를 쓰지 못했다: {e:#}"))),
         };
-        let _ = self.changes_tx.send(SessionChange::Board(BoardChanged { session_id: s.id.clone(), board, by: by.unwrap_or_else(|| "client".into()) }));
+        self.board_changed(s, board, by.as_deref().unwrap_or("client"));
         Ok(item)
     }
 
@@ -467,7 +488,7 @@ impl Hub {
             Ok(Err(e)) => return Err(op_err(e)),
             Err(e) => return Err(rpc_err(code::INTERNAL, format!("보드를 쓰지 못했다: {e:#}"))),
         };
-        let _ = self.changes_tx.send(SessionChange::Board(BoardChanged { session_id: s.id.clone(), board, by: by.unwrap_or_else(|| "client".into()) }));
+        self.board_changed(s, board, by.as_deref().unwrap_or("client"));
         Ok((sec, moved))
     }
 
@@ -505,15 +526,119 @@ impl Hub {
                         by = "config";
                     }
                 }
-                let all: Vec<Arc<Session>> = hub.sessions.lock().unwrap().values().cloned().collect();
-                for s in all {
-                    if let Some(board) = s.refresh_board_if_loaded() {
-                        plog!("세션 {}: 보드를 다시 읽었다 (항목 {}개, {by})", s.id, board.items.len());
-                        let _ = hub.changes_tx.send(SessionChange::Board(BoardChanged { session_id: s.id.clone(), board, by: by.into() }));
-                    }
-                }
+                hub.refresh_boards(by);
             }
         });
+    }
+
+    /// 보드 감시가 1초마다 하는 일: 한 번이라도 읽은 보드는 파일이 바뀌었으면 다시 읽어 알린다.
+    /// 아직 읽지 않은 보드는 `board.md`가 바뀌었으면 검색 색인만 맞춘다
+    pub fn refresh_boards(&self, by: &str) {
+        let all: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+        for s in all {
+            if let Some(board) = s.refresh_board_if_loaded() {
+                plog!("세션 {}: 보드를 다시 읽었다 (항목 {}개, {by})", s.id, board.items.len());
+                self.board_changed(&s, board, by);
+            } else if let Err(e) = s.index_board_if_file_changed() {
+                // 아직 읽지 않은 보드는 알리지 않고(보는 UI가 없다) 검색 색인만 맞춘다
+                plog!("세션 {}: 보드를 검색 색인에 넣지 못했다 (원본은 괜찮다): {e:#}", s.id);
+            }
+        }
+    }
+
+    // ── 검색 (ADR-0026) ────────────────────────────────────
+
+    /// 세션마다 검색 색인에 넣은 마지막 seq 뒤를 넣는다 (코어가 시작할 때. 색인을 처음 만들거나 스키마가 바뀌었으면 전부).
+    /// 돌려주는 값: (세션 수, 넣은 문서 수)
+    pub fn catch_up_search(&self) -> (usize, usize) {
+        let all: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+        let mut docs = 0;
+        for s in &all {
+            match s.index_search() {
+                Ok(n) => docs += n,
+                Err(e) => plog!("세션 {}: 검색 색인을 따라잡지 못했다 (원본은 괜찮다): {e:#}", s.id),
+            }
+            if let Err(e) = s.index_board() {
+                plog!("세션 {}: 보드를 검색 색인에 넣지 못했다 (원본은 괜찮다): {e:#}", s.id);
+            }
+        }
+        (all.len(), docs)
+    }
+
+    /// [`Self::catch_up_search`]를 뒤에서 돌린다 (코어를 막지 않게). 그동안 `search.query`는 `indexing`을 알린다
+    pub fn spawn_search_catch_up(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering;
+        self.search_catching_up.store(true, Ordering::SeqCst);
+        let hub = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let t = std::time::Instant::now();
+            let (sessions, docs) = hub.catch_up_search();
+            hub.search_catching_up.store(false, Ordering::SeqCst);
+            if docs > 0 {
+                plog!("검색 색인을 따라잡았다: 세션 {sessions}개, 문서 {docs}개 ({}ms)", t.elapsed().as_millis());
+            }
+        });
+    }
+
+    /// `search.query` (ADR-0026 4·6번): 최신 순, 메시지 하나에 한 줄, 앞뒤 글과 칠할 자리
+    pub fn search(&self, p: SearchParams) -> Result<SearchResult, RpcError> {
+        let terms = crate::search::parse_query(&p.query);
+        if terms.is_empty() {
+            return Err(rpc_err(code::INVALID_PARAMS, "찾을 말이 없다"));
+        }
+        let cwd = match &p.cwd {
+            Some(c) if !std::path::Path::new(c).is_absolute() => return Err(rpc_err(code::BAD_CWD, format!("절대 경로여야 한다: {c}"))),
+            Some(c) => Some(PathBuf::from(c)),
+            None => None,
+        };
+        let only = match &p.session_id {
+            Some(key) => Some(self.resolve(key)?.id.clone()),
+            None => None,
+        };
+        // 세션 이름·폴더는 지금 목록에서 (목록에 없는 세션의 문서는 내지 않는다)
+        let sessions: BTreeMap<String, (String, Option<String>)> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|s| cwd.as_ref().is_none_or(|c| s.cwd.starts_with(c)))
+            .filter(|s| only.as_ref().is_none_or(|id| *id == s.id))
+            .map(|s| (s.id.clone(), (s.cwd.to_string_lossy().into_owned(), s.info().title)))
+            .collect();
+        let kinds: Vec<SearchKind> = p.kinds.iter().copied().filter(|k| *k != SearchKind::Unknown).collect();
+        if !p.kinds.is_empty() && kinds.is_empty() {
+            return Ok(SearchResult { indexing: self.search_catching_up(), ..Default::default() });
+        }
+        let limit = p.limit.unwrap_or(SEARCH_LIMIT).clamp(1, SEARCH_LIMIT_MAX);
+        // 늘 지금 목록의 세션으로 거른다: 색인에 남은 지운 세션의 문서가 limit을 먹지 않게
+        let q = SearchQuery { terms, sessions: Some(sessions.keys().cloned().collect()), kinds, limit: limit + 1 };
+        let mut docs = self.index.search().query(&q).map_err(|e| rpc_err(code::INTERNAL, format!("찾지 못했다: {e:#}")))?;
+        let more = docs.len() > limit;
+        docs.truncate(limit);
+        let hits = docs
+            .into_iter()
+            .map(|d| {
+                let (cwd, title) = sessions[&d.session_id].clone();
+                let (snippet, matches) = crate::search::snippet(&d.text, &q.terms);
+                SearchHit {
+                    session_id: d.session_id,
+                    seq: d.seq,
+                    kind: d.kind,
+                    ts: d.ts,
+                    cwd,
+                    title,
+                    parent_tool_call_id: d.parent_tool_call_id,
+                    board_item_id: d.board_item_id,
+                    snippet,
+                    matches,
+                }
+            })
+            .collect();
+        Ok(SearchResult { hits, more, indexing: self.search_catching_up() })
+    }
+
+    pub fn search_catching_up(&self) -> bool {
+        self.search_catching_up.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub async fn shutdown_all(&self) {
@@ -528,6 +653,7 @@ impl Hub {
 /// 원본(JSONL)은 고치지 않는다. 돌려주는 값: 다시 넣은 세션 수
 pub fn reindex(paths: &Paths, index: Arc<dyn Index>) -> anyhow::Result<usize> {
     index.clear()?;
+    index.search().clear_docs()?;
     let mut n = 0;
     let Ok(rd) = std::fs::read_dir(paths.sessions_dir()) else { return Ok(0) };
     for ent in rd.flatten() {
@@ -536,8 +662,27 @@ pub fn reindex(paths: &Paths, index: Arc<dyn Index>) -> anyhow::Result<usize> {
         if meta.format != SESSION_FORMAT {
             continue;
         }
-        let (log, _reader) = store::JsonlEventLog::open(&dir, &meta.session_id, index.clone())?;
-        use crate::store::EventLog;
+        let (log, reader) = store::JsonlEventLog::open(&dir, &meta.session_id, index.clone())?;
+        use crate::store::{EventLog, EventReader};
+        // 검색: 원본의 이벤트 전부 (코어가 꺼져 있으니 도는 턴이 없다). 세션 하나가 실패해도 다른 세션은 이어 간다
+        let search = || -> anyhow::Result<()> {
+            let events = reader.read_after(0)?;
+            index.search().put_messages(&meta.session_id, &crate::search::message_docs(&events), log.last_seq())?;
+            Ok(())
+        };
+        if let Err(e) = search() {
+            plog!("세션 {}: 메시지를 검색 색인에 넣지 못했다: {e:#}", meta.session_id);
+        }
+        let board = || -> anyhow::Result<()> {
+            let board_path = dir.join(crate::board::FILE_NAME);
+            let board = crate::session::read_board_file(&board_path)?;
+            let ts = crate::session::modified_ms(&board_path).unwrap_or_else(now_ms);
+            index.search().put_board(&meta.session_id, &crate::search::board_docs(&meta.session_id, &board, ts))?;
+            Ok(())
+        };
+        if let Err(e) = board() {
+            plog!("세션 {}: 보드를 검색 색인에 넣지 못했다: {e:#}", meta.session_id);
+        }
         index.put_session(&crate::index::SessionRow {
             session_id: meta.session_id.clone(),
             agent: meta.agent.clone(),
@@ -686,6 +831,301 @@ mod tests {
             p.meta = Some(serde_json::json!({"porchr": {"allowOther": true}}));
         }
         assert!(check_answers(&schema, &c(vec![("q1", s("내 답"))])).is_ok());
+    }
+
+    // ── 검색 색인 ──────────────────────────────────────────
+
+    use crate::index::mem::MemIndex;
+    use crate::index::{SearchIndex, SearchQuery};
+    use crate::adapter::AgentSink;
+
+    fn temp_paths() -> Paths {
+        let root = std::env::temp_dir().join(format!("porchr-hub-test-{}", uuid::Uuid::new_v4()));
+        Paths { socket: root.join("core.sock"), state: root.join("state"), config: root.join("config.toml"), data: root.join("data") }
+    }
+
+    /// 세션 폴더 하나에 끝난 턴 하나를 남긴다 (색인 없이)
+    fn session_with_turn(paths: &Paths, id: &str, question: &str) {
+        session_in(paths, id, "/", question, &[]);
+    }
+
+    /// 폴더 `cwd`에서 일한 세션: 질문 하나와 답들
+    fn session_in(paths: &Paths, id: &str, cwd: &str, question: &str, answers: &[&str]) {
+        let dir = paths.sessions_dir().join(id);
+        let meta = SessionMeta {
+            format: SESSION_FORMAT,
+            session_id: id.into(),
+            agent: "claude".into(),
+            cwd: cwd.into(),
+            created_ts: 0,
+            started: false,
+            permission_mode: None,
+            turns: 0,
+            turn_start_seq: 0,
+            title: None,
+        };
+        store::write_meta(&dir, &meta).unwrap();
+        let ch = Channels { events: broadcast::channel(8).0, changes: broadcast::channel(8).0, commands: Arc::new(CommandCache::memory()), board_sections: Default::default() };
+        let s = Session::open(meta, dir, &ch, Arc::new(crate::index::NoIndex)).unwrap();
+        s.begin_turn(question);
+        for (i, a) in answers.iter().enumerate() {
+            AgentSink::event(&*s, EventBody::AgentMessageChunk(porchr_proto::ContentChunk::text(*a, Some(format!("m{i}")))));
+        }
+        AgentSink::event(&*s, EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+    }
+
+    /// 찾기 시험용 코어: 폴더 둘에 세션 셋
+    fn search_hub() -> (Paths, Arc<Hub>) {
+        let paths = temp_paths();
+        session_in(&paths, "aaaa1111", "/w", "맥락 보드를 만들어줘", &["보드를 오른쪽 창에\n두었다"]);
+        session_in(&paths, "bbbb2222", "/w/sub", "검색 보드 질문", &[]);
+        session_in(&paths, "cccc3333", "/wx", "다른 폴더의 보드", &[]);
+        let hub = Hub::load(paths.clone(), vec![], Arc::new(MemIndex::default())).unwrap();
+        hub.catch_up_search();
+        (paths, hub)
+    }
+
+    fn query(q: &str) -> SearchParams {
+        SearchParams { query: q.into(), ..Default::default() }
+    }
+
+    /// (세션 앞 4글자, 종류)
+    fn hits(r: &SearchResult) -> Vec<(String, porchr_proto::rpc::SearchKind)> {
+        let mut v: Vec<_> = r.hits.iter().map(|h| (h.session_id[..4].to_string(), h.kind)).collect();
+        // 같은 밀리초에 만든 세션은 순서가 정해지지 않는다: 세션, 종류 이름 순으로 줄 세워 견준다
+        v.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name().cmp(b.1.name())));
+        v
+    }
+
+    #[test]
+    fn search_hit_carries_the_session_and_the_snippet() {
+        use porchr_proto::rpc::{SearchKind, SearchSpan};
+        let (paths, hub) = search_hub();
+        let r = hub.search(SearchParams { session_id: Some("aaaa".into()), ..query("오른쪽 창") }).unwrap();
+        assert_eq!(r.hits.len(), 1);
+        let h = &r.hits[0];
+        assert_eq!((h.session_id.as_str(), h.kind, h.seq, h.cwd.as_str()), ("aaaa1111", SearchKind::Agent, Some(3), "/w"));
+        assert_eq!(h.title.as_deref(), Some("맥락 보드를 만들어줘"), "세션 이름");
+        assert_eq!(h.snippet, "보드를 오른쪽 창에 두었다", "줄바꿈은 빈칸");
+        assert_eq!(h.matches, vec![SearchSpan { start: 4, end: 7 }, SearchSpan { start: 8, end: 9 }]);
+        assert!(!r.more && !r.indexing);
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn search_scope_is_all_sessions_or_a_folder_and_below() {
+        use porchr_proto::rpc::SearchKind::{Agent, User};
+        let (paths, hub) = search_hub();
+        let all = hub.search(query("보드")).unwrap();
+        assert_eq!(hits(&all), [("aaaa".into(), Agent), ("aaaa".into(), User), ("bbbb".into(), User), ("cccc".into(), User)]);
+        let here = hub.search(SearchParams { cwd: Some("/w".into()), ..query("보드") }).unwrap();
+        assert_eq!(hits(&here), [("aaaa".into(), Agent), ("aaaa".into(), User), ("bbbb".into(), User)], "/wx는 /w 아래가 아니다");
+        let kinds = hub.search(SearchParams { kinds: vec![Agent], ..query("보드") }).unwrap();
+        assert_eq!(hits(&kinds), [("aaaa".into(), Agent)]);
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn search_says_when_there_is_more_than_the_limit() {
+        let (paths, hub) = search_hub();
+        let r = hub.search(SearchParams { limit: Some(3), ..query("보드") }).unwrap();
+        assert_eq!((r.hits.len(), r.more), (3, true));
+        let r = hub.search(SearchParams { limit: Some(4), ..query("보드") }).unwrap();
+        assert_eq!((r.hits.len(), r.more), (4, false));
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn search_rejects_what_it_cannot_search() {
+        let (paths, hub) = search_hub();
+        assert_eq!(hub.search(query("  \"\" ")).unwrap_err().code, code::INVALID_PARAMS, "찾을 말이 없다");
+        assert_eq!(hub.search(SearchParams { cwd: Some("w".into()), ..query("보드") }).unwrap_err().code, code::BAD_CWD);
+        assert_eq!(hub.search(SearchParams { session_id: Some("zzzz".into()), ..query("보드") }).unwrap_err().code, code::SESSION_NOT_FOUND);
+        let unknown = hub.search(SearchParams { kinds: vec![porchr_proto::rpc::SearchKind::Unknown], ..query("보드") }).unwrap();
+        assert!(unknown.hits.is_empty(), "모르는 종류만 골랐으면 아무것도 (모두가 아니다)");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn docs_of_sessions_not_in_the_list_do_not_eat_the_limit() {
+        // 지운 세션의 문서가 남았다 (지울 때 색인 쓰기가 실패했거나, 코어가 꺼진 동안 세션 폴더를 지웠다)
+        let paths = temp_paths();
+        session_in(&paths, "aaaa1111", "/w", "살아 있는 보드", &[]);
+        let idx = Arc::new(MemIndex::default());
+        let hub = Hub::load(paths.clone(), vec![], idx.clone()).unwrap();
+        hub.catch_up_search();
+        let orphans: Vec<crate::search::SearchDoc> = (1..=5)
+            .map(|i| crate::search::SearchDoc {
+                session_id: "gone".into(),
+                kind: SearchKind::Agent,
+                seq: Some(i),
+                board_item_id: None,
+                ts: u64::MAX / 2,
+                parent_tool_call_id: None,
+                text: "지운 세션의 보드".into(),
+            })
+            .collect();
+        idx.put_messages("gone", &orphans, 5).unwrap();
+        let r = hub.search(SearchParams { limit: Some(2), ..query("보드") }).unwrap();
+        assert_eq!((r.hits.iter().map(|h| h.session_id.as_str()).collect::<Vec<_>>(), r.more), (vec!["aaaa1111"], false));
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn search_tells_it_is_still_catching_up() {
+        let (paths, hub) = search_hub();
+        hub.search_catching_up.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(hub.search(query("보드")).unwrap().indexing);
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    fn found(idx: &MemIndex, q: &str) -> Vec<String> {
+        let q = SearchQuery { terms: crate::search::parse_query(q), sessions: None, kinds: vec![], limit: 100 };
+        idx.query(&q).unwrap().into_iter().map(|d| d.session_id).collect()
+    }
+
+    #[test]
+    fn core_start_catches_up_every_session() {
+        let paths = temp_paths();
+        session_with_turn(&paths, "aaaa1111", "첫 세션 질문");
+        session_with_turn(&paths, "bbbb2222", "둘째 세션 질문");
+        let idx = Arc::new(MemIndex::default());
+        let hub = Hub::load(paths.clone(), vec![], idx.clone()).unwrap();
+        assert!(found(&idx, "질문").is_empty());
+        assert_eq!(hub.catch_up_search(), (2, 2));
+        let mut sessions = found(&idx, "질문");
+        sessions.sort(); // 순서는 최신 순이라 만든 시각(같은 밀리초일 수 있다)에 달렸다
+        assert_eq!(sessions, ["aaaa1111", "bbbb2222"]);
+        assert_eq!(hub.catch_up_search(), (2, 0), "다시 해도 넣을 것이 없다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn reindex_rebuilds_the_search_index_too() {
+        let paths = temp_paths();
+        session_with_turn(&paths, "aaaa1111", "다시 만들 글");
+        let idx = Arc::new(MemIndex::default());
+        let stale = crate::search::SearchDoc {
+            session_id: "gone".into(),
+            kind: porchr_proto::rpc::SearchKind::Agent,
+            seq: Some(1),
+            board_item_id: None,
+            ts: 0,
+            parent_tool_call_id: None,
+            text: "다시 만들기 전의 글".into(),
+        };
+        idx.put_messages("gone", &[stale], 1).unwrap();
+        assert_eq!(reindex(&paths, idx.clone()).unwrap(), 1);
+        assert_eq!(found(&idx, "다시"), ["aaaa1111"], "옛 문서는 지우고 원본에서 다시 넣는다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    const BOARD_MD: &str = "# 맥락 보드\n\n## 결정\n\n- 손으로 쓴 결정 <!-- b1 seq:1 -->\n  자세히 쓴 까닭\n";
+
+    #[test]
+    fn core_start_reads_boards_into_the_search_index() {
+        let paths = temp_paths();
+        session_with_turn(&paths, "aaaa1111", "질문");
+        let board = paths.sessions_dir().join("aaaa1111").join(crate::board::FILE_NAME);
+        std::fs::write(&board, BOARD_MD).unwrap();
+        let idx = Arc::new(MemIndex::default());
+        let hub = Hub::load(paths.clone(), vec![], idx.clone()).unwrap();
+        hub.catch_up_search();
+        assert_eq!(found(&idx, "까닭"), ["aaaa1111"]);
+        assert_eq!(std::fs::read_to_string(&board).unwrap(), BOARD_MD, "색인에 넣으려고 board.md를 고쳐 쓰지 않는다");
+        // reindex도 보드를 넣는다
+        idx.clear_docs().unwrap();
+        reindex(&paths, idx.clone()).unwrap();
+        assert_eq!(found(&idx, "손으로"), ["aaaa1111"]);
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn board_changes_are_searchable_at_once() {
+        let paths = temp_paths();
+        session_with_turn(&paths, "aaaa1111", "질문");
+        let idx = Arc::new(MemIndex::default());
+        let hub = Hub::load(paths.clone(), vec![], idx.clone()).unwrap();
+        let s = hub.resolve("aaaa1111").unwrap();
+        let add = BoardAddParams {
+            session_id: s.id.clone(),
+            kind: porchr_proto::BoardKind::Decision,
+            text: "검색은 trigram".into(),
+            detail: None,
+            seq: None,
+            tool_call_id: None,
+            by: None,
+        };
+        let item = hub.board_add(&s, add).await.unwrap();
+        assert_eq!(found(&idx, "trigram"), ["aaaa1111"]);
+        hub.board_remove(&s, BoardRemoveParams { session_id: s.id.clone(), id: item.id, by: None }).unwrap();
+        assert!(found(&idx, "trigram").is_empty(), "지운 항목은 찾지 않는다");
+        // 밖에서 board.md를 고치면 보드 감시가 다시 읽는다: 그 길도 같은 곳을 지난다
+        std::fs::write(s.board_path(), BOARD_MD).unwrap();
+        let board = s.refresh_board_if_loaded().expect("다시 읽었다");
+        hub.board_changed(&s, board, "file");
+        assert_eq!(found(&idx, "까닭"), ["aaaa1111"]);
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn board_index_follows_the_board_now_not_an_older_snapshot() {
+        let paths = temp_paths();
+        session_with_turn(&paths, "aaaa1111", "질문");
+        let idx = Arc::new(MemIndex::default());
+        let hub = Hub::load(paths.clone(), vec![], idx.clone()).unwrap();
+        let s = hub.resolve("aaaa1111").unwrap();
+        let add = |text: &str| BoardAddParams {
+            session_id: s.id.clone(),
+            kind: porchr_proto::BoardKind::Note,
+            text: text.into(),
+            detail: None,
+            seq: None,
+            tool_call_id: None,
+            by: None,
+        };
+        hub.board_add(&s, add("먼저 더한 항목")).await.unwrap();
+        let older = s.board_get().unwrap();
+        hub.board_add(&s, add("나중 더한 항목")).await.unwrap();
+        // 두 보드 고치기가 고친 차례와 다르게 색인에 닿았다 (먼저 고친 쪽이 늦게 닿음)
+        hub.board_changed(&s, older, "client");
+        assert_eq!(found(&idx, "나중"), ["aaaa1111"], "늦게 닿은 옛 보드가 새 항목을 덮지 않는다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn editing_a_board_that_was_never_opened_is_searchable() {
+        let paths = temp_paths();
+        session_with_turn(&paths, "aaaa1111", "질문");
+        let idx = Arc::new(MemIndex::default());
+        let hub = Hub::load(paths.clone(), vec![], idx.clone()).unwrap();
+        hub.catch_up_search();
+        // 코어가 뜬 뒤 아무도 열지 않은 보드를 nvim으로 고쳤다
+        let board = paths.sessions_dir().join("aaaa1111").join(crate::board::FILE_NAME);
+        std::fs::write(&board, BOARD_MD).unwrap();
+        hub.refresh_boards("file");
+        assert_eq!(found(&idx, "까닭"), ["aaaa1111"]);
+        assert_eq!(std::fs::read_to_string(&board).unwrap(), BOARD_MD, "읽기만 한다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn reindex_goes_on_when_one_board_cannot_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let paths = temp_paths();
+        session_with_turn(&paths, "aaaa1111", "첫 세션 글");
+        session_with_turn(&paths, "bbbb2222", "둘째 세션 글");
+        let bad = paths.sessions_dir().join("aaaa1111").join(crate::board::FILE_NAME);
+        std::fs::write(&bad, BOARD_MD).unwrap();
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let idx = Arc::new(MemIndex::default());
+        let n = reindex(&paths, idx.clone());
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(n.unwrap(), 2, "읽지 못한 보드가 있어도 끝까지 간다");
+        let mut sessions = found(&idx, "세션 글");
+        sessions.sort();
+        assert_eq!(sessions, ["aaaa1111", "bbbb2222"], "그 세션의 메시지도 넣는다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
     #[test]

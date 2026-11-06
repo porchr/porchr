@@ -2,10 +2,11 @@
 # 가짜 claude로 코어를 끝까지 돌려 본다. 사용량이 들지 않는다.
 # 확인: S1(CLI로), S2, S3, S4, S6, S7 일부, 권한 모드 옵션(ADR-0009), 환경 변수 정리, 세션 지우기(session.delete),
 #       에이전트 입출력 그대로(ADR-0023: agent_launch, pass_env, agent_output, 서브에이전트, 그림 결과, 거절 글)
-# 실행: bash tests/e2e_fake.sh   (먼저 cargo build)
+#       세션을 넘는 검색(ADR-0026: 턴이 끝나면 바로 찾힌다, 종류·범위, 보드, 서브에이전트, 에이전트 출력, 지우면 빠진다, reindex)
+# 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="$ROOT/target/debug/porchr"
+BIN="${PORCHR_BIN:-$ROOT/target/debug/porchr}"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/porchr-e2e.XXXXXX")"
 SANDBOX="$TMP/sandbox"; mkdir -p "$SANDBOX"
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$TMP/state" PORCHR_DATA_DIR="$TMP/data"
@@ -488,5 +489,54 @@ grep -q '"behavior":"deny","message":"사용자가 거절했다 (porchr)"' "$TMP
 grep -q "\[권한\] deny (porchr-cli) .*→ 에이전트에 보낸 글: 사용자가 거절했다 (porchr)" "$TMP/deny0.txt" || fail "보낸 글이 보여야 한다: $(cat "$TMP/deny0.txt")"
 pass "이유 없이 거절하면 porchr 기본 글을 보내고 그 글이 permission_resolved.sentMessage로 보인다"
 rm -f "$PORCHR_CONFIG"
+
+# 세션을 넘는 검색 (ADR-0026). 위에서 만든 세션들: SID(바나나 두 턴), SIDA(서브에이전트·표준 에러), SIDU(보드)
+# 결과가 여러 줄이면 `| grep -q`가 먼저 닫혀 porchr가 SIGPIPE로 끝나고 pipefail에 걸린다: 출력을 받아 두고 본다
+search() { "$BIN" search "$@" 2>&1 || true; }
+has() { grep -q -- "$1" <<<"$2"; }
+R="$(search 바나나)"
+has "^[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]  ${SID:0:8}:[0-9]*  *질문  *암호는 '바나나'야" "$R" || fail "결과 줄 (시각 id:seq 종류 앞뒤 글): $R"
+has "  답  .*바나나" "$R" || fail "답도 찾는다: $R"
+"$BIN" search 바나나 --kind user,agent --json > "$TMP/s1.jsonl"
+python3 -I - "$TMP/s1.jsonl" "$SID" <<'PY' || fail "--json·--kind: $(cat "$TMP/s1.jsonl")"
+import json, sys
+hits = [json.loads(l) for l in open(sys.argv[1])]
+# 턴 1 질문에 바나나, 턴 2 답에 바나나 (턴 2 질문 "암호가 뭐였지?"에는 없다)
+assert [h["kind"] for h in hits] == ["agent", "user"] and all(h["sessionId"] == sys.argv[2] for h in hits), hits
+assert hits[0]["seq"] > hits[1]["seq"], "최신 순"
+assert hits[0]["cwd"].endswith("/sandbox") and hits[1]["title"].startswith("암호는"), hits
+assert all(h["snippet"][m["start"]:m["end"]] == "바나나" for h in hits for m in h["matches"]), "칠할 자리는 글자 단위"
+PY
+pass "검색: 결과 줄·--json·--kind, 질문과 답, 최신 순"
+has "암호" "$(search 암호 --kind user)" || fail "두 글자 말도 찾는다"
+has "단어 하나로만" "$(search '"단어 하나로만"')" || fail "묶은 말 (띄어쓰기까지)"
+has "단어 하나로만" "$(search "단어 하나로만")" || fail "셸 따옴표로 묶은 말도 한 말"
+has "^찾은 것 없음$" "$(search "하나로만 단어")" || fail "셸 따옴표로 묶은 말은 차례까지 같아야 한다"
+has "^찾은 것 없음$" "$(search 단어 없는말없는말)" || fail "띄어 쓴 말은 모두 든 것"
+has "^찾은 것 없음$" "$(search 바나나 --cwd "$TMP/state")" || fail "--cwd 밖의 세션은 찾지 않는다"
+R="$(cd "$SANDBOX" && search 바나나 --here)"; has "${SID:0:8}" "$R" || fail "--here: 지금 폴더 아래 세션: $R"
+"$BIN" search 바나나 --kind 없는종류 > /dev/null 2>&1 && fail "모르는 종류는 오류로 끝난다"
+R="$(search 바나나 --kind 없는종류)"; has "모르는 종류: 없는종류" "$R" || fail "모르는 종류는 오류: $R"
+pass "검색: 두 글자, 묶은 말, AND, --cwd·--here 범위, 모르는 종류"
+R="$(search "가짜 경고" --kind output)"; has "${SIDA:0:8}:[0-9]*  *출력  *가짜 경고: 무엇" "$R" || fail "표준 에러(agent_output)를 찾는다: $R"
+INNER="$(python3 -I -c '
+import json,sys
+for e in map(json.loads, open(sys.argv[1])):
+    p = e["payload"]
+    if e["kind"] == "tool_call" and p.get("_meta", {}).get("porchr", {}).get("parentToolCallId"):
+        print(p["title"].replace("\"", " ").split()[-1][:12]); break
+' "$TMP/io.jsonl")"
+[ -n "$INNER" ] || fail "서브에이전트 안쪽 도구가 없다"
+R="$(search "$INNER" --session "${SIDA:0:8}" --kind tool --json)"; has '"parentToolCallId"' "$R" || fail "서브에이전트 안쪽 도구 제목 ($INNER): $R"
+R="$(search "$INNER" --session "${SIDA:0:8}" --kind tool)"; has "↳도구" "$R" || fail "결과 줄에 ↳: $R"
+R="$(search "소켓 경로")"; has "${SIDU:0:8}:.*보드  *소켓 경로 길이" "$R" || fail "보드 항목을 찾는다: $R"
+pass "검색: 에이전트 출력, 서브에이전트 안쪽(↳), 보드 항목"
+"$BIN" rm "$SIDU" > /dev/null
+has "^찾은 것 없음$" "$(search "소켓 경로")" || fail "지운 세션은 찾지 않는다"
+"$BIN" stop > /dev/null
+rm -f "$TMP/state/index.sqlite"*
+has "다시 만들었다" "$("$BIN" reindex)" || fail "reindex"
+R="$(search 바나나 --kind user,agent)"; [ "$(grep -c "${SID:0:8}" <<<"$R")" = 2 ] || fail "reindex 뒤에도 찾는다: $R"
+pass "검색: 지우면 빠지고, 색인 파일을 지워도 reindex로 다시 만든다"
 
 echo "PASS"

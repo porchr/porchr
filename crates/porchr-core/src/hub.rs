@@ -664,13 +664,25 @@ pub fn reindex(paths: &Paths, index: Arc<dyn Index>) -> anyhow::Result<usize> {
         }
         let (log, reader) = store::JsonlEventLog::open(&dir, &meta.session_id, index.clone())?;
         use crate::store::{EventLog, EventReader};
-        // 검색: 원본의 이벤트 전부 (코어가 꺼져 있으니 도는 턴이 없다)
-        let events = reader.read_after(0)?;
-        index.search().put_messages(&meta.session_id, &crate::search::message_docs(&events), log.last_seq())?;
-        let board_path = dir.join(crate::board::FILE_NAME);
-        let board = crate::session::read_board_file(&board_path)?;
-        let ts = crate::session::modified_ms(&board_path).unwrap_or_else(now_ms);
-        index.search().put_board(&meta.session_id, &crate::search::board_docs(&meta.session_id, &board, ts))?;
+        // 검색: 원본의 이벤트 전부 (코어가 꺼져 있으니 도는 턴이 없다). 세션 하나가 실패해도 다른 세션은 이어 간다
+        let search = || -> anyhow::Result<()> {
+            let events = reader.read_after(0)?;
+            index.search().put_messages(&meta.session_id, &crate::search::message_docs(&events), log.last_seq())?;
+            Ok(())
+        };
+        if let Err(e) = search() {
+            plog!("세션 {}: 메시지를 검색 색인에 넣지 못했다: {e:#}", meta.session_id);
+        }
+        let board = || -> anyhow::Result<()> {
+            let board_path = dir.join(crate::board::FILE_NAME);
+            let board = crate::session::read_board_file(&board_path)?;
+            let ts = crate::session::modified_ms(&board_path).unwrap_or_else(now_ms);
+            index.search().put_board(&meta.session_id, &crate::search::board_docs(&meta.session_id, &board, ts))?;
+            Ok(())
+        };
+        if let Err(e) = board() {
+            plog!("세션 {}: 보드를 검색 색인에 넣지 못했다: {e:#}", meta.session_id);
+        }
         index.put_session(&crate::index::SessionRow {
             session_id: meta.session_id.clone(),
             agent: meta.agent.clone(),
@@ -1094,6 +1106,25 @@ mod tests {
         hub.refresh_boards("file");
         assert_eq!(found(&idx, "까닭"), ["aaaa1111"]);
         assert_eq!(std::fs::read_to_string(&board).unwrap(), BOARD_MD, "읽기만 한다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn reindex_goes_on_when_one_board_cannot_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let paths = temp_paths();
+        session_with_turn(&paths, "aaaa1111", "첫 세션 글");
+        session_with_turn(&paths, "bbbb2222", "둘째 세션 글");
+        let bad = paths.sessions_dir().join("aaaa1111").join(crate::board::FILE_NAME);
+        std::fs::write(&bad, BOARD_MD).unwrap();
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let idx = Arc::new(MemIndex::default());
+        let n = reindex(&paths, idx.clone());
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(n.unwrap(), 2, "읽지 못한 보드가 있어도 끝까지 간다");
+        let mut sessions = found(&idx, "세션 글");
+        sessions.sort();
+        assert_eq!(sessions, ["aaaa1111", "bbbb2222"], "그 세션의 메시지도 넣는다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

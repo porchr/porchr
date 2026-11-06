@@ -20,6 +20,7 @@ UI 없이 돌아가는 서버. 여러 회사의 코딩 에이전트 CLI를 실�
   - 글자 그대로 찾는다 (낱말 가운데도, 대소문자는 가리지 않는다). 띄어 쓴 말은 모두 든 것, `"오른쪽 창"`처럼 따옴표로 묶으면 띄어쓰기까지 한 말. 최신 순, 기본 200개
   - 턴이 끝나면 바로 찾힌다 (도는 턴의 글은 그 턴이 끝난 뒤에). 코어가 시작하면 빠진 것을 뒤에서 따라잡는다
   - `porchr search 보드 --here`, `porchr search "오른쪽 창" --kind agent,board --json` (셸 따옴표로 묶은 말도 한 말이다). 결과 줄은 `시각  세션id:seq  종류  앞뒤 글`이고, 앞뒤 글은 porchr가 자른 요약이다 (ADR-0023 예외 3번, 원문은 그 메시지에서 본다). RPC `search.query`
+  - 그 메시지에서 열기: `porchr ui <id> --seq <n>` (결과의 `id:seq`). porchr-ui 안에서는 세션 찾기 창(내장 Ctrl+F, porchr-nvim `Space sg`)에서 Enter
   - 색인(`index.sqlite`)은 지워도 된다: `porchr stop` 뒤 `porchr reindex`로 원본(세션 기록, `board.md`)에서 다시 만든다
 - **에이전트 입출력 그대로 (ADR-0023, PHILOSOPHY.md 1~3번):** 에이전트 CLI가 낸 것은 자르지도 버리지도 않는다. 메시지 모양이 아닌 것(작업 알림, 훅 출력, 표준 에러, 모르는 종류)은 `agent_output` 이벤트로 낸다. 손대는 예외는 ADR-0023의 목록뿐이다. porchr가 입력에 더한 것은 띄울 때마다 `agent_launch` 이벤트로 남기고 아래 표에 둔다
 - **에이전트 간 전달:** 코어의 도구를 MCP 서버로 에이전트에게 노출한다

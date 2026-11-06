@@ -433,17 +433,20 @@ mod tests {
         let out = |text: Option<&str>, raw: serde_json::Value| {
             EventBody::AgentOutput(AgentOutput { kind: AgentOutputKind::Stderr, source: "stderr".into(), text: text.map(String::from), raw, meta: None })
         };
+        let raw = json!({"type": "system", "subtype": "new_thing"});
         let docs = message_docs(&evs(vec![
             out(Some("warning: 경고 줄"), json!("warning: 경고 줄")),
-            out(None, json!({"type": "system", "subtype": "new_thing"})),
+            out(None, raw.clone()),
             turn_end(Some(vec!["첫 오류", "둘째 오류"])),
             turn_end(None),
         ]));
+        // 원래 JSON의 키 순서는 serde_json 기능(preserve_order)에 따라 다르니 글 그대로 비교하지 않는다
+        let raw_text = raw.to_string();
         assert_eq!(
             rows(&docs),
             vec![
                 (SearchKind::Output, Some(1), None, "warning: 경고 줄"),
-                (SearchKind::Output, Some(2), None, r#"{"subtype":"new_thing","type":"system"}"#),
+                (SearchKind::Output, Some(2), None, raw_text.as_str()),
                 (SearchKind::Output, Some(3), None, "첫 오류\n둘째 오류"),
             ],
             "글이 없으면 화면처럼 원래 JSON"

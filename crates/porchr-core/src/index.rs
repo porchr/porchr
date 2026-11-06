@@ -314,9 +314,98 @@ pub mod search_contract {
     }
 }
 
+/// 메모리 색인 (코어 시험용). 검색은 [`crate::search::matches_all`]로 모두 훑는다
+#[cfg(test)]
+pub(crate) mod mem {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    pub struct MemIndex {
+        docs: Mutex<Vec<SearchDoc>>,
+        progress: Mutex<HashMap<String, u64>>,
+    }
+
+    impl Index for MemIndex {
+        fn put_session(&self, _: &SessionRow) -> Result<()> {
+            Ok(())
+        }
+        fn put_checkpoint(&self, _: &str, _: Checkpoint) -> Result<()> {
+            Ok(())
+        }
+        fn checkpoint_at_or_before(&self, _: &str, _: u64) -> Result<Option<Checkpoint>> {
+            Ok(None)
+        }
+        fn last_checkpoint(&self, _: &str) -> Result<Option<Checkpoint>> {
+            Ok(None)
+        }
+        fn remove_session(&self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn clear(&self) -> Result<()> {
+            Ok(())
+        }
+        fn search(&self) -> &dyn SearchIndex {
+            self
+        }
+    }
+
+    impl SearchIndex for MemIndex {
+        fn put_messages(&self, session_id: &str, docs: &[SearchDoc], upto: u64) -> Result<()> {
+            let mut g = self.docs.lock().unwrap();
+            for d in docs {
+                g.retain(|x| !(x.session_id == session_id && x.board_item_id.is_none() && x.seq == d.seq));
+                g.push(d.clone());
+            }
+            self.progress.lock().unwrap().insert(session_id.into(), upto);
+            Ok(())
+        }
+        fn indexed_seq(&self, session_id: &str) -> Result<u64> {
+            Ok(self.progress.lock().unwrap().get(session_id).copied().unwrap_or(0))
+        }
+        fn put_board(&self, session_id: &str, docs: &[SearchDoc]) -> Result<()> {
+            let mut g = self.docs.lock().unwrap();
+            g.retain(|x| !(x.session_id == session_id && x.board_item_id.is_some()));
+            g.extend(docs.iter().cloned());
+            Ok(())
+        }
+        fn remove_docs(&self, session_id: &str) -> Result<()> {
+            self.docs.lock().unwrap().retain(|x| x.session_id != session_id);
+            self.progress.lock().unwrap().remove(session_id);
+            Ok(())
+        }
+        fn clear_docs(&self) -> Result<()> {
+            self.docs.lock().unwrap().clear();
+            self.progress.lock().unwrap().clear();
+            Ok(())
+        }
+        fn query(&self, q: &SearchQuery) -> Result<Vec<SearchDoc>> {
+            let mut v: Vec<SearchDoc> = self
+                .docs
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|d| q.sessions.as_ref().is_none_or(|s| s.contains(&d.session_id)))
+                .filter(|d| q.kinds.is_empty() || q.kinds.contains(&d.kind))
+                .filter(|d| crate::search::matches_all(&d.text, &q.terms))
+                .cloned()
+                .collect();
+            v.sort_by(crate::search::newest_first);
+            v.truncate(q.limit);
+            Ok(v)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_index_keeps_the_search_contract() {
+        search_contract::run(mem::MemIndex::default().search());
+    }
 
     #[test]
     fn no_index_has_nothing_to_put_and_cannot_search() {

@@ -5,8 +5,8 @@
 //! - 사용자 기록도 돌릴 때: `PORCHR_TEST_SESSIONS_DIR=~/.local/state/porchr/sessions` (세션 폴더마다 events.jsonl)
 
 use porchr_claude::{ClaudeNormalizer, Out};
-use porchr_core::index::{Index, SearchIndex, SearchQuery};
-use porchr_core::search::{matches_all, message_docs, parse_query, SearchDoc};
+use porchr_core::index::{Index, SearchQuery};
+use porchr_core::search::{matches_all, message_docs, newest_first, parse_query, SearchDoc};
 use porchr_index_sqlite::SqliteIndex;
 use porchr_proto::rpc::SearchKind;
 use porchr_proto::{ContentChunk, Event, EventBody, RawEvent};
@@ -87,7 +87,7 @@ fn corpus() -> Vec<(String, Vec<SearchDoc>, Vec<SearchDoc>)> {
         .collect()
 }
 
-/// 단순 구현: 모든 문서를 훑어 matches_all, 최신 순 (SearchIndex의 순서 규칙)
+/// 단순 구현: 모든 문서를 훑어 matches_all, 최신 순 (`search::newest_first`)
 fn reference(all: &[SearchDoc], q: &SearchQuery) -> Vec<SearchDoc> {
     let mut v: Vec<SearchDoc> = all
         .iter()
@@ -96,24 +96,7 @@ fn reference(all: &[SearchDoc], q: &SearchQuery) -> Vec<SearchDoc> {
         .filter(|d| matches_all(&d.text, &q.terms))
         .cloned()
         .collect();
-    v.sort_by(|a, b| {
-        b.ts.cmp(&a.ts)
-            .then_with(|| a.session_id.cmp(&b.session_id))
-            // seq 내림차순, 없으면 뒤
-            .then_with(|| match (a.seq, b.seq) {
-                (Some(x), Some(y)) => y.cmp(&x),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => std::cmp::Ordering::Equal,
-            })
-            // 보드 항목 id 오름차순, 메시지는 뒤
-            .then_with(|| match (&a.board_item_id, &b.board_item_id) {
-                (Some(x), Some(y)) => x.cmp(y),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => std::cmp::Ordering::Equal,
-            })
-    });
+    v.sort_by(newest_first);
     v.truncate(q.limit);
     v
 }

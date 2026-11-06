@@ -37,6 +37,8 @@ pub struct Hub {
     mcp_bin: OnceLock<PathBuf>,
     /// 설정 파일의 맥락 보드 칸 (ADR-0021). 보드 감시가 설정 파일이 바뀌면 고친다
     board_sections: crate::board::Sections,
+    /// 코어가 시작하며 검색 색인을 따라잡는 중 (`search.query` 결과의 `indexing`)
+    search_catching_up: std::sync::atomic::AtomicBool,
 }
 
 /// 설정 파일의 맥락 보드 칸 (읽지 못하면 없음). 알릴 것은 코어 기록에
@@ -122,6 +124,7 @@ impl Hub {
             sessions: Mutex::new(sessions),
             mcp_bin: OnceLock::new(),
             board_sections,
+            search_catching_up: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 
@@ -409,7 +412,7 @@ impl Hub {
             self.sessions.lock().unwrap().insert(s.id.clone(), s.clone());
             return Err(rpc_err(code::TRASH_FAILED, format!("세션 폴더를 휴지통으로 옮기지 못했다: {e:#}")));
         }
-        if let Err(e) = self.index.remove_session(&s.id) {
+        if let Err(e) = self.index.remove_session(&s.id).and_then(|_| s.remove_search_docs()) {
             plog!("세션 {}: 색인에서 지우지 못했다 (원본은 휴지통에 있다): {e:#}", s.id);
         }
         plog!("세션 {} 지움 → {}", s.id, dest.display());
@@ -516,6 +519,41 @@ impl Hub {
         });
     }
 
+    // ── 검색 (ADR-0026) ────────────────────────────────────
+
+    /// 세션마다 검색 색인에 넣은 마지막 seq 뒤를 넣는다 (코어가 시작할 때. 색인을 처음 만들거나 스키마가 바뀌었으면 전부).
+    /// 돌려주는 값: (세션 수, 넣은 문서 수)
+    pub fn catch_up_search(&self) -> (usize, usize) {
+        let all: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+        let mut docs = 0;
+        for s in &all {
+            match s.index_search() {
+                Ok(n) => docs += n,
+                Err(e) => plog!("세션 {}: 검색 색인을 따라잡지 못했다 (원본은 괜찮다): {e:#}", s.id),
+            }
+        }
+        (all.len(), docs)
+    }
+
+    /// [`Self::catch_up_search`]를 뒤에서 돌린다 (코어를 막지 않게). 그동안 `search.query`는 `indexing`을 알린다
+    pub fn spawn_search_catch_up(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering;
+        self.search_catching_up.store(true, Ordering::SeqCst);
+        let hub = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let t = std::time::Instant::now();
+            let (sessions, docs) = hub.catch_up_search();
+            hub.search_catching_up.store(false, Ordering::SeqCst);
+            if docs > 0 {
+                plog!("검색 색인을 따라잡았다: 세션 {sessions}개, 문서 {docs}개 ({}ms)", t.elapsed().as_millis());
+            }
+        });
+    }
+
+    pub fn search_catching_up(&self) -> bool {
+        self.search_catching_up.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub async fn shutdown_all(&self) {
         let all: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
         for s in all {
@@ -528,6 +566,7 @@ impl Hub {
 /// 원본(JSONL)은 고치지 않는다. 돌려주는 값: 다시 넣은 세션 수
 pub fn reindex(paths: &Paths, index: Arc<dyn Index>) -> anyhow::Result<usize> {
     index.clear()?;
+    index.search().clear_docs()?;
     let mut n = 0;
     let Ok(rd) = std::fs::read_dir(paths.sessions_dir()) else { return Ok(0) };
     for ent in rd.flatten() {
@@ -536,8 +575,11 @@ pub fn reindex(paths: &Paths, index: Arc<dyn Index>) -> anyhow::Result<usize> {
         if meta.format != SESSION_FORMAT {
             continue;
         }
-        let (log, _reader) = store::JsonlEventLog::open(&dir, &meta.session_id, index.clone())?;
-        use crate::store::EventLog;
+        let (log, reader) = store::JsonlEventLog::open(&dir, &meta.session_id, index.clone())?;
+        use crate::store::{EventLog, EventReader};
+        // 검색: 원본의 이벤트 전부 (코어가 꺼져 있으니 도는 턴이 없다)
+        let events = reader.read_after(0)?;
+        index.search().put_messages(&meta.session_id, &crate::search::message_docs(&events), log.last_seq())?;
         index.put_session(&crate::index::SessionRow {
             session_id: meta.session_id.clone(),
             agent: meta.agent.clone(),
@@ -686,6 +728,80 @@ mod tests {
             p.meta = Some(serde_json::json!({"porchr": {"allowOther": true}}));
         }
         assert!(check_answers(&schema, &c(vec![("q1", s("내 답"))])).is_ok());
+    }
+
+    // ── 검색 색인 ──────────────────────────────────────────
+
+    use crate::index::mem::MemIndex;
+    use crate::index::{SearchIndex, SearchQuery};
+    use crate::adapter::AgentSink;
+
+    fn temp_paths() -> Paths {
+        let root = std::env::temp_dir().join(format!("porchr-hub-test-{}", uuid::Uuid::new_v4()));
+        Paths { socket: root.join("core.sock"), state: root.join("state"), config: root.join("config.toml"), data: root.join("data") }
+    }
+
+    /// 세션 폴더 하나에 끝난 턴 하나를 남긴다 (색인 없이)
+    fn session_with_turn(paths: &Paths, id: &str, question: &str) {
+        let dir = paths.sessions_dir().join(id);
+        let meta = SessionMeta {
+            format: SESSION_FORMAT,
+            session_id: id.into(),
+            agent: "claude".into(),
+            cwd: "/".into(),
+            created_ts: 0,
+            started: false,
+            permission_mode: None,
+            turns: 0,
+            turn_start_seq: 0,
+            title: None,
+        };
+        store::write_meta(&dir, &meta).unwrap();
+        let ch = Channels { events: broadcast::channel(8).0, changes: broadcast::channel(8).0, commands: Arc::new(CommandCache::memory()), board_sections: Default::default() };
+        let s = Session::open(meta, dir, &ch, Arc::new(crate::index::NoIndex)).unwrap();
+        s.begin_turn(question);
+        AgentSink::event(&*s, EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+    }
+
+    fn found(idx: &MemIndex, q: &str) -> Vec<String> {
+        let q = SearchQuery { terms: crate::search::parse_query(q), sessions: None, kinds: vec![], limit: 100 };
+        idx.query(&q).unwrap().into_iter().map(|d| d.session_id).collect()
+    }
+
+    #[test]
+    fn core_start_catches_up_every_session() {
+        let paths = temp_paths();
+        session_with_turn(&paths, "aaaa1111", "첫 세션 질문");
+        session_with_turn(&paths, "bbbb2222", "둘째 세션 질문");
+        let idx = Arc::new(MemIndex::default());
+        let hub = Hub::load(paths.clone(), vec![], idx.clone()).unwrap();
+        assert!(found(&idx, "질문").is_empty());
+        assert_eq!(hub.catch_up_search(), (2, 2));
+        let mut sessions = found(&idx, "질문");
+        sessions.sort(); // 순서는 최신 순이라 만든 시각(같은 밀리초일 수 있다)에 달렸다
+        assert_eq!(sessions, ["aaaa1111", "bbbb2222"]);
+        assert_eq!(hub.catch_up_search(), (2, 0), "다시 해도 넣을 것이 없다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn reindex_rebuilds_the_search_index_too() {
+        let paths = temp_paths();
+        session_with_turn(&paths, "aaaa1111", "다시 만들 글");
+        let idx = Arc::new(MemIndex::default());
+        let stale = crate::search::SearchDoc {
+            session_id: "gone".into(),
+            kind: porchr_proto::rpc::SearchKind::Agent,
+            seq: Some(1),
+            board_item_id: None,
+            ts: 0,
+            parent_tool_call_id: None,
+            text: "다시 만들기 전의 글".into(),
+        };
+        idx.put_messages("gone", &[stale], 1).unwrap();
+        assert_eq!(reindex(&paths, idx.clone()).unwrap(), 1);
+        assert_eq!(found(&idx, "다시"), ["aaaa1111"], "옛 문서는 지우고 원본에서 다시 넣는다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
     #[test]

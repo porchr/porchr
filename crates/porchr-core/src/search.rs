@@ -132,6 +132,24 @@ pub struct SearchDoc {
     pub text: String,
 }
 
+/// 검색 결과의 순서 (최신 순): 시각 내림차순, 같으면 세션 id 오름차순, seq 내림차순(없으면 뒤),
+/// 보드 항목 id 오름차순(메시지는 뒤). [`crate::index::SearchIndex`] 구현은 이 순서로 돌려준다
+pub fn newest_first(a: &SearchDoc, b: &SearchDoc) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    fn some_first<T: Ord>(a: &Option<T>, b: &Option<T>, inner: impl Fn(&T, &T) -> Ordering) -> Ordering {
+        match (a, b) {
+            (Some(x), Some(y)) => inner(x, y),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        }
+    }
+    b.ts.cmp(&a.ts)
+        .then_with(|| a.session_id.cmp(&b.session_id))
+        .then_with(|| some_first(&a.seq, &b.seq, |x, y| y.cmp(x)))
+        .then_with(|| some_first(&a.board_item_id, &b.board_item_id, |x, y| x.cmp(y)))
+}
+
 /// 이벤트를 메시지마다 검색 문서로 묶는다 (ADR-0026 2번). 넣는 것: 질문, 답, 생각, 도구 제목(마지막 제목),
 /// 질문 창(물음 + 고른 답), 서브에이전트 안쪽 글·생각·도구 제목, `agent_output`, 턴 오류 글.
 /// 넣지 않는 것: 도구 결과, `agent_launch`, porchr가 보낸 글(`sentMessage`), 그림.

@@ -19,6 +19,12 @@ use std::sync::Arc;
 /// 지금 쓰는 조각
 pub const ACTIVE: &str = "raw.jsonl";
 
+/// 이만큼 쓰지 않은 지금 조각을 닫고 압축한다 (ADR-0030 "하루 넘게 쓰지 않은 원본")
+pub const SEAL_AFTER: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// zstd 단계. 19: 이 Mac의 가장 큰 원본 5.7MB가 0.9초에 8.8배 (2026-11-07). 하루에 한 번 뒤에서 돈다
+pub const ZSTD_LEVEL: i32 = 19;
+
 /// 겉봉 (msg 앞까지)
 #[derive(Serialize)]
 struct Head<'a> {
@@ -86,6 +92,20 @@ impl RawWriter {
         let line = encode(ts, io);
         self.file()?.write_all(line.as_bytes())?;
         Ok(())
+    }
+
+    /// 지금 조각을 닫는다: `raw.jsonl` → `raw.NNNN.jsonl` (다음 번호). 다음 쓰기는 새 `raw.jsonl`에 (실행 머리줄부터).
+    /// 비어 있거나 없으면 아무것도 안 한다. 닫은 파일
+    pub fn seal(&mut self) -> Result<Option<PathBuf>> {
+        let active = self.dir.join(ACTIVE);
+        if !std::fs::metadata(&active).is_ok_and(|m| m.len() > 0) {
+            return Ok(None);
+        }
+        self.file = None;
+        let n = sealed(&self.dir)?.keys().next_back().map_or(1, |n| n + 1);
+        let dest = sealed_path(&self.dir, n, false);
+        std::fs::rename(&active, &dest)?;
+        Ok(Some(dest))
     }
 
     /// 실행 머리줄 (Q2): CLI를 띄우기 바로 전에 한 줄. 다음 머리줄까지의 줄은 이 실행의 것이다
@@ -235,6 +255,104 @@ pub fn read_segments(segs: &[PathBuf], mut f: impl FnMut(Record)) -> Result<Read
 /// 세션 폴더의 원본 전부
 pub fn read(dir: &Path, f: impl FnMut(Record)) -> Result<ReadReport> {
     read_segments(&segments(dir)?, f)
+}
+
+/// 지금 조각을 마지막으로 쓴 때 (없으면 None)
+pub fn active_modified(dir: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(dir.join(ACTIVE)).and_then(|m| m.modified()).ok()
+}
+
+/// 압축 조각을 풀면 원래 파일과 바이트가 같은가
+fn same_bytes(plain: &Path, zst: &Path) -> Result<bool> {
+    let mut a = BufReader::new(File::open(plain)?);
+    let mut b = BufReader::new(zstd::stream::read::Decoder::new(File::open(zst)?)?);
+    let (mut x, mut y) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    loop {
+        let n = read_full(&mut a, &mut x)?;
+        let m = read_full(&mut b, &mut y)?;
+        if n != m || x[..n] != y[..m] {
+            return Ok(false);
+        }
+        if n == 0 {
+            return Ok(true);
+        }
+    }
+}
+
+fn read_full(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..])? {
+            0 => break,
+            k => n += k,
+        }
+    }
+    Ok(n)
+}
+
+/// 닫은 조각 하나를 압축한다: 임시 파일에 쓰고, 풀어서 바이트가 같은지 보고, 시각을 원래 파일의 것으로 하고, 이름을 바꾼 뒤에야
+/// 원래 파일을 지운다. 중간에 멈춰도 원래 파일은 남는다
+fn compress_one(src: &Path, dst: &Path) -> Result<()> {
+    let tmp = dst.with_extension("zst.tmp");
+    let wrote = std::fs::metadata(src)?.modified()?;
+    {
+        let out = File::create(&tmp)?;
+        zstd::stream::copy_encode(File::open(src)?, &out, ZSTD_LEVEL)?;
+        out.sync_all()?;
+    }
+    if !same_bytes(src, &tmp)? {
+        let _ = std::fs::remove_file(&tmp);
+        anyhow::bail!("{}: 압축을 풀었더니 바이트가 다르다 (원래 파일은 그대로 둔다)", src.display());
+    }
+    OpenOptions::new().write(true).open(&tmp)?.set_modified(wrote)?;
+    std::fs::rename(&tmp, dst)?;
+    std::fs::remove_file(src)?;
+    Ok(())
+}
+
+/// 닫았지만 아직 압축하지 않은 조각을 모두 압축한다. 압축한 조각과, 압축하지 못한 조각의 오류 (하나가 막혀도 나머지는 한다)
+pub fn compress_sealed(dir: &Path) -> (Vec<PathBuf>, Vec<anyhow::Error>) {
+    let (mut done, mut errors) = (vec![], vec![]);
+    let segs = match sealed(dir) {
+        Ok(s) => s,
+        Err(e) => return (done, vec![e]),
+    };
+    for (n, (zst, plain)) in segs {
+        if !plain {
+            continue;
+        }
+        let (src, dst) = (sealed_path(dir, n, false), sealed_path(dir, n, true));
+        // 압축 조각이 이미 있다 = 이름을 바꾼 뒤 원래 파일을 지우기 전에 멈췄다. 다시 맞대어 보고 같으면 원래 파일만 지운다.
+        // 다르거나 풀리지 않으면 원래 파일로 다시 만든다
+        let r = if zst && same_bytes(&src, &dst).unwrap_or(false) {
+            std::fs::remove_file(&src).map_err(Into::into)
+        } else {
+            compress_one(&src, &dst).map(|_| done.push(dst))
+        };
+        if let Err(e) = r {
+            errors.push(e);
+        }
+    }
+    (done, errors)
+}
+
+/// 마지막으로 쓴 지 `keep_days`일이 지난 압축 조각을 지운다 (`[store] raw_keep_days`, ADR-0030. 기본은 지우지 않는다).
+/// 지금 조각과 압축 중인 조각은 지우지 않는다. 지운 조각
+pub fn prune(dir: &Path, keep_days: u32, now: std::time::SystemTime) -> Result<Vec<PathBuf>> {
+    let keep = std::time::Duration::from_secs(u64::from(keep_days) * 24 * 3600);
+    let mut gone = vec![];
+    for (n, (zst, plain)) in sealed(dir)? {
+        if !zst || plain {
+            continue;
+        }
+        let p = sealed_path(dir, n, true);
+        let wrote = std::fs::metadata(&p)?.modified()?;
+        if now.duration_since(wrote).is_ok_and(|age| age > keep) {
+            std::fs::remove_file(&p)?;
+            gone.push(p);
+        }
+    }
+    Ok(gone)
 }
 
 /// 마지막 줄이 줄바꿈 없이 끊겨 있으면 줄바꿈을 붙인다. 그래야 다음 줄이 이어 붙지 않는다.
@@ -455,6 +573,89 @@ mod tests {
         }
         eprintln!("원본 {sessions}개, {lines}줄을 옛 방식과 같게 읽었다");
         assert!(sessions >= 8, "녹음 {sessions}개");
+    }
+
+    fn set_age(p: &Path, days: f64) -> std::time::SystemTime {
+        let t = std::time::SystemTime::now() - std::time::Duration::from_secs_f64(days * 86400.0);
+        OpenOptions::new().write(true).open(p).unwrap().set_modified(t).unwrap();
+        t
+    }
+
+    /// ADR-0030: 닫고 압축하면 풀었을 때 바이트가 같고 시각은 마지막으로 쓴 때. 다시 쓰면 새 조각, 읽는 차례는 그대로
+    #[test]
+    fn seal_compress_then_write_a_new_segment() {
+        let dir = tmp();
+        let mut w = RawWriter::new(&dir);
+        assert_eq!(w.seal().unwrap(), None, "없으면 닫을 것도 없다");
+        w.append_run(&RunHeader::new(1, "0.1.0", "claude", "0.1.0")).unwrap();
+        for i in 0..2000 {
+            w.append(2 + i, &RawIo::Out(r#"{"type": "stream_event", "event": {"delta": {"text": "한글 조각"}}}"#)).unwrap();
+        }
+        let before = std::fs::read(dir.join(ACTIVE)).unwrap();
+        let wrote = set_age(&dir.join(ACTIVE), 2.0);
+        assert_eq!(w.seal().unwrap(), Some(sealed_path(&dir, 1, false)));
+        assert!(!dir.join(ACTIVE).exists());
+        let (done, errors) = compress_sealed(&dir);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(done, vec![sealed_path(&dir, 1, true)]);
+        let z = sealed_path(&dir, 1, true);
+        assert_eq!(zstd::decode_all(File::open(&z).unwrap()).unwrap(), before, "풀면 바이트가 같다");
+        assert_eq!(std::fs::metadata(&z).unwrap().modified().unwrap(), wrote, "시각은 원본을 마지막으로 쓴 때");
+        assert!(std::fs::metadata(&z).unwrap().len() * 10 < before.len() as u64, "작아진다");
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("raw.0001.jsonl.zst")], "임시 파일·원래 파일은 없다");
+        // 다시 쓰면 새 raw.jsonl, 다음에 닫으면 2번
+        w.append_run(&RunHeader::new(9, "0.1.0", "claude", "0.1.0")).unwrap();
+        w.append(10, &RawIo::Err("e")).unwrap();
+        assert_eq!(w.seal().unwrap(), Some(sealed_path(&dir, 2, false)));
+        assert!(compress_sealed(&dir).1.is_empty());
+        let (v, _) = collect(&dir);
+        assert_eq!(v.len(), 2003);
+        assert_eq!(v.last(), Some(&(10, Some("0.1.0".to_string()))));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn interrupted_compression_is_finished_safely() {
+        let dir = tmp();
+        std::fs::write(sealed_path(&dir, 1, false), b"{\"ts\":1,\"dir\":\"out\",\"msg\":{}}\n").unwrap();
+        // 이름을 바꾼 뒤 원래 파일을 지우기 전에 멈췄다
+        std::fs::write(sealed_path(&dir, 1, true), zstd::encode_all(&b"{\"ts\":1,\"dir\":\"out\",\"msg\":{}}\n"[..], 3).unwrap()).unwrap();
+        // 압축 중에 멈췄다 (임시 파일만)
+        std::fs::write(sealed_path(&dir, 2, false), b"{\"ts\":2,\"dir\":\"out\",\"msg\":{}}\n").unwrap();
+        std::fs::write(sealed_path(&dir, 2, true).with_extension("zst.tmp"), b"half").unwrap();
+        // 압축 조각이 망가졌다 (원래 파일이 있으니 다시 만든다)
+        std::fs::write(sealed_path(&dir, 3, false), b"{\"ts\":3,\"dir\":\"out\",\"msg\":{}}\n").unwrap();
+        std::fs::write(sealed_path(&dir, 3, true), b"not zstd").unwrap();
+        let (done, errors) = compress_sealed(&dir);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(done, vec![sealed_path(&dir, 2, true), sealed_path(&dir, 3, true)], "1은 원래 파일만 지운다");
+        let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["raw.0001.jsonl.zst", "raw.0002.jsonl.zst", "raw.0003.jsonl.zst"]);
+        let (v, rep) = collect(&dir);
+        assert_eq!(v.iter().map(|x| x.0).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(rep, ReadReport::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn prune_removes_only_old_compressed_segments() {
+        let dir = tmp();
+        for n in 1..=3 {
+            std::fs::write(sealed_path(&dir, n, true), zstd::encode_all(&b"x\n"[..], 3).unwrap()).unwrap();
+        }
+        std::fs::write(sealed_path(&dir, 4, false), b"x\n").unwrap(); // 압축 중
+        std::fs::write(dir.join(ACTIVE), b"x\n").unwrap();
+        set_age(&sealed_path(&dir, 1, true), 10.0);
+        set_age(&sealed_path(&dir, 2, true), 2.5);
+        set_age(&sealed_path(&dir, 4, false), 10.0);
+        set_age(&dir.join(ACTIVE), 10.0);
+        let now = std::time::SystemTime::now();
+        assert_eq!(prune(&dir, 3, now).unwrap(), vec![sealed_path(&dir, 1, true)]);
+        assert_eq!(prune(&dir, 2, now).unwrap(), vec![sealed_path(&dir, 2, true)]);
+        assert!(sealed_path(&dir, 3, true).exists() && sealed_path(&dir, 4, false).exists() && dir.join(ACTIVE).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

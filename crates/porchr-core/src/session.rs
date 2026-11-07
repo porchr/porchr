@@ -247,6 +247,31 @@ impl Session {
         self.process.lock().unwrap().is_some()
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// 원본의 지금 조각을 `after`보다 오래 쓰지 않았으면 닫는다 (ADR-0030). CLI 프로세스가 있으면 닫지 않는다: 그래야 조각이 늘
+    /// 실행 머리줄로 시작한다 (다음 쓰기는 다음에 띄울 때의 머리줄). 닫은 파일
+    pub fn seal_raw_if_idle(&self, now: std::time::SystemTime, after: std::time::Duration) -> Option<PathBuf> {
+        let process = self.process.lock().unwrap();
+        if process.is_some() {
+            return None;
+        }
+        let mut g = self.inner.lock().unwrap();
+        let wrote = crate::raw::active_modified(&self.dir)?;
+        if now.duration_since(wrote).map_or(true, |age| age <= after) {
+            return None;
+        }
+        match g.log.seal_raw() {
+            Ok(p) => p,
+            Err(e) => {
+                plog!("세션 {}: 원본 조각을 닫지 못했다 (그대로 쓴다): {e:#}", self.id);
+                None
+            }
+        }
+    }
+
     /// 원본에 실행 머리줄을 쓴다 (ADR-0031 Q2). CLI를 띄우기 바로 전에 부른다: 띄우지 못해도 띄우려 한 사실이 남는다
     pub fn begin_run(&self, adapter: &str, adapter_version: &str) {
         let header = porchr_proto::store::RunHeader::new(crate::now_ms(), crate::PORCHR_VERSION, adapter, adapter_version);

@@ -12,6 +12,11 @@
 //! # 않게, API 키로 돌지 않게). 그래도 넘길 이름을 적는다 (ADR-0023). 뺀 이름과 넘긴 이름은 대화의 "porchr가 더한 것"에 보인다
 //! # pass_env = ["ANTHROPIC_BASE_URL", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"]
 //!
+//! [store]
+//! # 원본(CLI와 주고받은 줄, 세션 폴더의 raw.*)을 마지막으로 쓴 지 N일이 지나면 지운다 (ADR-0030). 기본은 지우지 않는다.
+//! # 하루 넘게 쓰지 않은 원본은 늘 압축한다 (raw.NNNN.jsonl.zst). events.jsonl·session.json은 지우지 않는다
+//! # raw_keep_days = 90
+//!
 //! [board]
 //! # 모든 세션의 맥락 보드에 더하는 칸 (기본 넷 뒤에, ADR-0021). desc는 Claude에게 언제 쓰는 칸인지 알려 준다.
 //! # 고치면 코어를 다시 띄우지 않아도 1초쯤 뒤 열린 보드에 보인다
@@ -29,6 +34,8 @@ pub struct Config {
     pub claude: ClaudeConfig,
     #[serde(default)]
     pub board: BoardConfig,
+    #[serde(default)]
+    pub store: StoreConfig,
     /// porchr-ui의 설정 (플러그인 등). 코어는 읽지 않는다
     #[serde(default)]
     #[allow(dead_code)]
@@ -50,6 +57,13 @@ pub struct ClaudeConfig {
 pub struct BoardConfig {
     #[serde(default)]
     pub sections: Vec<crate::board::SectionDef>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoreConfig {
+    /// 마지막으로 쓴 지 이 날수가 지난 압축 원본 조각을 지운다. 없으면 지우지 않는다 (ADR-0030)
+    pub raw_keep_days: Option<u32>,
 }
 
 impl ClaudeConfig {
@@ -91,5 +105,8 @@ mod tests {
         let c: Config = toml::from_str("[board]\nsections = [{ name = \"요구사항\", desc = \"요구한 것\" }, { name = \"위험\" }]\n").unwrap();
         assert_eq!(c.board.sections.len(), 2);
         assert_eq!(c.board.sections[0].desc.as_deref(), Some("요구한 것"));
+        assert_eq!(toml::from_str::<Config>("").unwrap().store.raw_keep_days, None, "기본은 지우지 않는다");
+        assert_eq!(toml::from_str::<Config>("[store]\nraw_keep_days = 90\n").unwrap().store.raw_keep_days, Some(90));
+        assert!(toml::from_str::<Config>("[store]\nraw_keep_day = 90\n").is_err());
     }
 }

@@ -330,6 +330,7 @@ async fn run_daemon(paths: Paths) -> Result<()> {
     hub.spawn_board_watch();
     // 검색 색인: 지난번 뒤에 쌓인 것(색인을 지웠거나 스키마가 바뀌었으면 전부)을 뒤에서 넣는다 (ADR-0026)
     hub.spawn_search_catch_up();
+    hub.spawn_raw_maintenance();
     plog!(
         "코어 시작 (버전 {}, 프로토콜 {}, pid {}, 소켓 {}, 세션 {}개, claude: {claude_bin})",
         env!("CARGO_PKG_VERSION"),

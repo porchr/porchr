@@ -642,6 +642,58 @@ impl Hub {
     }
 
     /// [`Self::catch_up_search`]를 뒤에서 돌린다 (코어를 막지 않게). 그동안 `search.query`는 `indexing`을 알린다
+    /// 원본 정리 (ADR-0030): 하루 넘게 쓰지 않은 지금 조각을 닫고 압축하고, `[store] raw_keep_days`가 있으면 마지막으로 쓴 지 그보다
+    /// 오래된 압축 조각을 지운다. 목록에 있는 세션만 (읽지 못하는 형식의 세션은 손대지 않는다)
+    pub fn maintain_raw(&self, now: std::time::SystemTime) {
+        let keep = match config::load(&self.paths.config) {
+            Ok(c) => match c.store.raw_keep_days {
+                Some(0) => {
+                    plog!("설정: [store] raw_keep_days는 1 이상이어야 한다. 원본을 지우지 않는다");
+                    None
+                }
+                d => d,
+            },
+            Err(e) => {
+                plog!("설정 파일을 읽지 못해 원본을 지우지 않는다 (압축은 한다): {e:#}");
+                None
+            }
+        };
+        let sessions: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+        let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        for s in sessions {
+            s.seal_raw_if_idle(now, crate::raw::SEAL_AFTER);
+            let (done, errors) = crate::raw::compress_sealed(s.dir());
+            for d in done {
+                plog!("세션 {}: 원본 조각을 압축했다 ({})", s.id, name(&d));
+            }
+            for e in errors {
+                plog!("세션 {}: 원본 조각을 압축하지 못했다 (원래 파일은 그대로 둔다): {e:#}", s.id);
+            }
+            if let Some(days) = keep {
+                match crate::raw::prune(s.dir(), days, now) {
+                    Ok(gone) => {
+                        for g in gone {
+                            plog!("세션 {}: [store] raw_keep_days = {days}: 원본 조각 {}을 지웠다", s.id, name(&g));
+                        }
+                    }
+                    Err(e) => plog!("세션 {}: 오래된 원본 조각을 지우지 못했다: {e:#}", s.id),
+                }
+            }
+        }
+    }
+
+    /// 코어가 뜰 때와 그 뒤 한 시간마다 [`Self::maintain_raw`]
+    pub fn spawn_raw_maintenance(self: &Arc<Self>) {
+        let hub = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let h = hub.clone();
+                let _ = tokio::task::spawn_blocking(move || h.maintain_raw(std::time::SystemTime::now())).await;
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            }
+        });
+    }
+
     pub fn spawn_search_catch_up(self: &Arc<Self>) {
         use std::sync::atomic::Ordering;
         self.search_catching_up.store(true, Ordering::SeqCst);
@@ -1003,6 +1055,43 @@ mod tests {
             assert_eq!((h.dir, h.format, h.porchr.as_str(), h.adapter.as_str(), h.adapter_version.as_str()), (RawDir::Run, RAW_FORMAT, crate::PORCHR_VERSION, "claude", "7.7.7"));
             assert!(pair[1].ends_with(r#","msg":{"type": "probe"}}"#), "그 실행의 줄은 머리줄 뒤: {}", pair[1]);
         }
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// ADR-0030: 하루 넘게 쓰지 않은 원본은 닫고 압축한다. raw_keep_days는 고를 때만, 그보다 오래된 압축 조각만 지운다
+    #[test]
+    fn raw_maintenance_compresses_idle_segments_and_prunes_only_when_asked() {
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(WritesThenFails)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let s = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+        assert!(hub.prompt(&s, "하나".into(), &Author::user(None)).is_err());
+        let dir = s.dir().to_path_buf();
+        let age = |p: &std::path::Path, days: u64| {
+            let t = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86400);
+            std::fs::OpenOptions::new().write(true).open(p).unwrap().set_modified(t).unwrap();
+        };
+        hub.maintain_raw(std::time::SystemTime::now());
+        assert!(dir.join("raw.jsonl").exists(), "방금 쓴 원본은 그대로");
+        age(&dir.join("raw.jsonl"), 2);
+        hub.maintain_raw(std::time::SystemTime::now());
+        let z = dir.join("raw.0001.jsonl.zst");
+        assert!(z.exists() && !dir.join("raw.jsonl").exists(), "하루 넘게 쓰지 않으면 압축");
+        age(&z, 30);
+        hub.maintain_raw(std::time::SystemTime::now());
+        assert!(z.exists(), "raw_keep_days가 없으면 지우지 않는다");
+        std::fs::write(&paths.config, "[store]\nraw_keep_days = 0\n").unwrap();
+        hub.maintain_raw(std::time::SystemTime::now());
+        assert!(z.exists(), "0은 받지 않는다 (지우지 않는다)");
+        std::fs::write(&paths.config, "[store]\nraw_keep_days = 29\n").unwrap();
+        hub.maintain_raw(std::time::SystemTime::now());
+        assert!(!z.exists(), "29일보다 오래된 압축 조각은 지운다");
+        assert!(dir.join("events.jsonl").exists() && dir.join("session.json").exists());
+        // 다시 띄우면 새 지금 조각, 실행 머리줄부터
+        assert!(hub.prompt(&s, "둘".into(), &Author::user(None)).is_err());
+        assert!(std::fs::read_to_string(dir.join("raw.jsonl")).unwrap().starts_with(r#"{"ts":"#));
+        assert!(std::fs::read_to_string(dir.join("raw.jsonl")).unwrap().lines().next().unwrap().contains(r#""dir":"run""#));
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

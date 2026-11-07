@@ -49,6 +49,8 @@ pub trait EventLog: Send {
     fn append_raw(&mut self, io: RawIo<'_>) -> Result<()>;
     /// 원본의 실행 머리줄 (CLI를 띄울 때마다)
     fn append_run(&mut self, header: &porchr_proto::store::RunHeader) -> Result<()>;
+    /// 원본의 지금 조각을 닫는다 (ADR-0030). 닫은 파일
+    fn seal_raw(&mut self) -> Result<Option<PathBuf>>;
 }
 
 /// 읽는 쪽. 쓰는 쪽과 따로 돌아서, 긴 기록을 읽는 동안 이벤트 쓰기를 막지 않는다
@@ -110,6 +112,10 @@ impl EventLog for JsonlEventLog {
 
     fn append_run(&mut self, header: &porchr_proto::store::RunHeader) -> Result<()> {
         self.raw.append_run(header)
+    }
+
+    fn seal_raw(&mut self) -> Result<Option<PathBuf>> {
+        self.raw.seal()
     }
 }
 

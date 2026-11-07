@@ -1,0 +1,170 @@
+//! 저장 형식 (ADR-0013·0030·0031). 세션 폴더(`<state>/sessions/<id>/`) 파일의 모양. **사용자가 `jq`·`grep`으로 보는 계약이다.**
+//!
+//! - `session.json`: [`SessionMeta`]. 형식 [`SESSION_FORMAT`]
+//! - 원본 `raw.jsonl`(지금 쓰는 조각)과 `raw.NNNN.jsonl.zst`(하루 넘게 쓰지 않아 압축한 조각, ADR-0030): 줄마다 [`RawLine`].
+//!   CLI를 띄울 때마다 실행 머리줄 [`RunHeader`]가 먼저 오고, 다음 머리줄까지(또는 조각 끝까지)의 줄은 그 실행의 것이다.
+//!   머리줄 없는 줄은 형식 1이다 (2026-11-07 전 porchr. 쓴 porchr 버전은 모른다)
+//! - `events.jsonl`: 줄마다 [`crate::Event`]. 형식은 [`crate::PROTOCOL_VERSION`]을 따른다
+//!
+//! **버전 규칙 (프로토콜과 같다, ADR-0031):** 더하기만 한 변경(새 선택 필드, 열거형의 새 값)은 번호를 그대로 둔다. 읽는 쪽은
+//! 모르는 필드를 무시한다. 지우거나 뜻을 바꾸면 번호를 올리고, 옛 파일은 다시 쓰지 않고 읽을 때 옮긴다.
+//! `tests/schema.rs`가 `schema/raw.json`·`schema/session.json`으로 잡는다.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use std::path::PathBuf;
+
+/// 원본(`raw.*`)의 형식. 1 = 실행 머리줄이 없고 `msg`를 읽었다가 다시 쓴 옛 형식, 2 = 실행 머리줄 + `msg`는 주고받은 줄 그대로
+pub const RAW_FORMAT: u32 = 2;
+
+/// `session.json`의 형식. P0 세션은 이 필드가 없다(0) → 코어가 건너뛴다
+pub const SESSION_FORMAT: u32 = 1;
+
+/// 원본 한 줄의 방향
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RawDir {
+    /// 실행 머리줄 ([`RunHeader`])
+    Run,
+    /// porchr → CLI 표준 입력
+    In,
+    /// CLI 표준 출력 → porchr
+    Out,
+    /// CLI 표준 에러
+    Err,
+    /// 읽는 쪽만 쓴다: 이 버전이 모르는 값
+    #[serde(other)]
+    Unknown,
+}
+
+/// 입력 줄(`in`)을 보낸 주체
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InputBy {
+    /// 사용자가 한 것 (보낸 글, 권한·질문 답, 턴 멈추기). 어느 클라이언트로 했는지는 `client`
+    User,
+    /// porchr가 스스로 보낸 것 (`initialize`, `mcp_status`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기)
+    Porchr,
+    /// 읽는 쪽만 쓴다: 이 버전이 모르는 값
+    #[serde(other)]
+    Unknown,
+}
+
+/// 원본의 `in`·`out`·`err` 한 줄
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RawLine {
+    /// porchr가 주고받은 시각 (ms)
+    pub ts: u64,
+    pub dir: RawDir,
+    /// `in` 줄만: 보낸 주체
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<InputBy>,
+    /// `by: user`인 줄만: 그 일을 한 클라이언트가 `core.hello`에서 알린 이름 그대로 (예: `porchr-ui`, `porchr-cli`).
+    /// hello를 하지 않은 연결이면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+    /// 주고받은 줄 그대로 (바이트까지 같다). stdout의 JSON 아닌 줄은 `{"_raw": 줄}`, stderr 줄은 JSON 문자열
+    #[schemars(with = "serde_json::Value")]
+    pub msg: Box<RawValue>,
+}
+
+/// 실행 머리줄 (`dir: "run"`). CLI를 띄울 때마다 그 실행의 줄보다 먼저 한 줄
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RunHeader {
+    pub ts: u64,
+    /// 늘 [`RawDir::Run`]
+    pub dir: RawDir,
+    /// 이 실행의 줄의 형식 ([`RAW_FORMAT`])
+    pub format: u32,
+    /// 쓴 porchr의 버전
+    pub porchr: String,
+    /// 띄운 어댑터 이름 (`session.json`의 `agent`와 같다)
+    pub adapter: String,
+    /// 어댑터 버전
+    pub adapter_version: String,
+}
+
+impl RunHeader {
+    pub fn new(ts: u64, porchr: &str, adapter: &str, adapter_version: &str) -> Self {
+        Self { ts, dir: RawDir::Run, format: RAW_FORMAT, porchr: porchr.into(), adapter: adapter.into(), adapter_version: adapter_version.into() }
+    }
+}
+
+/// `session.json`
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMeta {
+    /// [`SESSION_FORMAT`]. 더 큰 값이면 더 새 porchr가 쓴 세션이라 건너뛴다
+    #[serde(default)]
+    pub format: u32,
+    pub session_id: String,
+    pub agent: String,
+    pub cwd: PathBuf,
+    pub created_ts: u64,
+    pub started: bool,
+    /// CLI에 넘길 권한 모드 (ADR-0009). 세션 옵션이면 만들 때, 아니면 claude를 처음 띄울 때 정한다 (ADR-0024,
+    /// first-run.md 3장 4번). 이어가기로 다시 띄울 때도 같은 값을 쓴다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    /// 그 값을 정한 곳. 이 칸이 생기기 전(2026-11-07) 세션은 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_origin: Option<crate::ValueOrigin>,
+    /// 보낸 질문 수 (턴 번호)
+    #[serde(default)]
+    pub turns: u64,
+    /// 마지막 턴이 시작된 seq. 코어가 다시 뜰 때 이 턴만 읽어서 닫을지 본다
+    #[serde(default)]
+    pub turn_start_seq: u64,
+    /// 사람이 알아보는 이름: 첫 질문의 앞부분
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+fn schema_of(title: &str, version_key: &str, version: u32, roots: Vec<(&str, serde_json::Value)>, mut generator: schemars::SchemaGenerator) -> serde_json::Value {
+    let defs: serde_json::Map<String, serde_json::Value> = generator.take_definitions(true).into_iter().collect();
+    let roots: serde_json::Map<String, serde_json::Value> = roots.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+    serde_json::json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": title,
+        version_key: version,
+        "roots": roots,
+        "$defs": defs,
+    })
+}
+
+/// 원본 줄의 JSON Schema. `schema/raw.json`에 커밋하고 시험이 비교한다
+pub fn raw_schema() -> serde_json::Value {
+    let mut g = schemars::generate::SchemaSettings::draft2020_12().into_generator();
+    let roots = vec![("RunHeader", g.subschema_for::<RunHeader>().to_value()), ("RawLine", g.subschema_for::<RawLine>().to_value())];
+    schema_of("porchr raw log line", "rawFormat", RAW_FORMAT, roots, g)
+}
+
+/// `session.json`의 JSON Schema. `schema/session.json`
+pub fn session_schema() -> serde_json::Value {
+    let mut g = schemars::generate::SchemaSettings::draft2020_12().into_generator();
+    let roots = vec![("SessionMeta", g.subschema_for::<SessionMeta>().to_value())];
+    schema_of("porchr session.json", "sessionFormat", SESSION_FORMAT, roots, g)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_header_keys_in_order() {
+        let h = RunHeader::new(5, "0.1.0", "claude", "0.1.0");
+        assert_eq!(serde_json::to_string(&h).unwrap(), r#"{"ts":5,"dir":"run","format":2,"porchr":"0.1.0","adapter":"claude","adapterVersion":"0.1.0"}"#);
+    }
+
+    #[test]
+    fn raw_line_keeps_msg_bytes_and_reads_unknown_values() {
+        let line = r#"{"ts":1,"dir":"out","msg":{"b": 1,  "a":"é", "n":1.0e3}}"#;
+        let r: RawLine = serde_json::from_str(line).unwrap();
+        assert_eq!(r.msg.get(), r#"{"b": 1,  "a":"é", "n":1.0e3}"#, "msg는 읽어도 글 그대로");
+        let r: RawLine = serde_json::from_str(r#"{"ts":1,"dir":"later","by":"robot","msg":1,"extra":true}"#).unwrap();
+        assert_eq!((r.dir, r.by), (RawDir::Unknown, Some(InputBy::Unknown)), "모르는 값·필드는 받는다");
+    }
+}

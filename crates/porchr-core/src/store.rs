@@ -10,43 +10,14 @@ use crate::index::{Checkpoint, Index, CHECKPOINT_EVERY};
 use crate::log::now_ms;
 use anyhow::{Context, Result};
 use porchr_proto::{Event, EventBody};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// `session.json`의 형식. P0 세션은 이 필드가 없다(0) → 코어가 건너뛴다
-pub const SESSION_FORMAT: u32 = 1;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionMeta {
-    #[serde(default)]
-    pub format: u32,
-    pub session_id: String,
-    pub agent: String,
-    pub cwd: PathBuf,
-    pub created_ts: u64,
-    pub started: bool,
-    /// CLI에 넘길 권한 모드 (ADR-0009). 세션 옵션이면 만들 때, 아니면 claude를 처음 띄울 때 정한다 (ADR-0024,
-    /// first-run.md 3장 4번). 이어가기로 다시 띄울 때도 같은 값을 쓴다
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission_mode: Option<String>,
-    /// 그 값을 정한 곳. 이 칸이 생기기 전(2026-11-07) 세션은 없다
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission_origin: Option<porchr_proto::ValueOrigin>,
-    /// 보낸 질문 수 (턴 번호)
-    #[serde(default)]
-    pub turns: u64,
-    /// 마지막 턴이 시작된 seq. 코어가 다시 뜰 때 이 턴만 읽어서 닫을지 본다
-    #[serde(default)]
-    pub turn_start_seq: u64,
-    /// 사람이 알아보는 이름: 첫 질문의 앞부분
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-}
+/// `session.json`의 모양과 형식은 저장 형식 계약(porchr-proto `store`, ADR-0031)에 있다
+pub use porchr_proto::store::{SessionMeta, SESSION_FORMAT};
 
 pub fn write_meta(dir: &Path, meta: &SessionMeta) -> Result<()> {
     fs::create_dir_all(dir)?;

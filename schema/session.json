@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "porchr session.json",
+  "sessionFormat": 1,
+  "roots": {
+    "SessionMeta": {
+      "$ref": "#/$defs/SessionMeta"
+    }
+  },
+  "$defs": {
+    "SessionMeta": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "[`SESSION_FORMAT`]. 더 큰 값이면 더 새 porchr가 쓴 세션이라 건너뛴다",
+          "default": 0
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "createdTs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "started": {
+          "type": "boolean"
+        },
+        "permissionMode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "CLI에 넘길 권한 모드 (ADR-0009). 세션 옵션이면 만들 때, 아니면 claude를 처음 띄울 때 정한다 (ADR-0024,\nfirst-run.md 3장 4번). 이어가기로 다시 띄울 때도 같은 값을 쓴다"
+        },
+        "permissionOrigin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValueOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "그 값을 정한 곳. 이 칸이 생기기 전(2026-11-07) 세션은 없다"
+        },
+        "turns": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "보낸 질문 수 (턴 번호)",
+          "default": 0
+        },
+        "turnStartSeq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "마지막 턴이 시작된 seq. 코어가 다시 뜰 때 이 턴만 읽어서 닫을지 본다",
+          "default": 0
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "사람이 알아보는 이름: 첫 질문의 앞부분"
+        }
+      },
+      "required": [
+        "sessionId",
+        "agent",
+        "cwd",
+        "createdTs",
+        "started"
+      ],
+      "description": "`session.json`"
+    },
+    "ValueOrigin": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "session",
+          "description": "세션 옵션 (`porchr new --permission-mode`, `session.create`의 `permissionMode`)"
+        },
+        {
+          "type": "string",
+          "const": "config",
+          "description": "설정 파일 (`[claude] default_permission_mode`)"
+        },
+        {
+          "type": "string",
+          "const": "setup",
+          "description": "처음 실행 창의 답 (state 폴더)"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (ADR-0012)"
+        }
+      ],
+      "description": "값을 정한 곳 (ADR-0024 정하는 순서)"
+    }
+  }
+}

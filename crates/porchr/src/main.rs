@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use porchr_client::client::Client;
 use porchr_client::paths::Paths;
-use porchr_client::Compat;
+use porchr_client::{Compat, VersionGap};
 use porchr_core::adapter::AgentAdapter;
 use porchr_core::index::{Index, NoIndex};
 use porchr_core::{hub, plog, rpc};
@@ -406,6 +406,9 @@ async fn cmd_status(paths: &Paths) -> Result<()> {
             println!("코어: 실행 중 (버전 {}, 프로토콜 {}, 에이전트 {})", h.core_version, h.protocol, h.agents.join(", "));
             if let Some(m) = Compat::of(&h).message() {
                 println!("주의: {m}");
+            }
+            if let Some(g) = VersionGap::of(&h.core_version, env!("CARGO_PKG_VERSION")) {
+                println!("주의: {}", g.message());
             }
             println!("세션: {}개 (턴 도는 중 {}개)", list.len(), running);
         }

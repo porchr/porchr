@@ -49,9 +49,56 @@ impl Compat {
     }
 }
 
+/// 도는 코어와 깐 porchr 바이너리의 버전이 다르다 (ADR-0029: 업그레이드는 도는 코어를 건드리지 않는다).
+/// 프로토콜이 같으면 같이 돈다. 알리기만 하고, 코어를 끌지는 사용자가 정한다 (끄면 도는 턴이 끊긴다)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionGap {
+    /// 도는 코어 (`core.hello`의 `core_version`)
+    pub running: String,
+    /// 깐 porchr 바이너리
+    pub installed: String,
+}
+
+impl VersionGap {
+    pub fn of(running: &str, installed: &str) -> Option<Self> {
+        (running != installed).then(|| Self { running: running.into(), installed: installed.into() })
+    }
+
+    pub fn message(&self) -> String {
+        format!(
+            "도는 코어 {}, 깐 porchr {}: 도는 턴이 없을 때 porchr stop 하면 다음 porchr ui가 새 코어를 띄운다",
+            self.running, self.installed
+        )
+    }
+}
+
+/// 깐 porchr 바이너리([`porchr_bin`])의 버전. `porchr --version`의 `porchr <버전>`에서 읽는다. 실행하지 못하면 None
+pub async fn installed_porchr_version() -> Option<String> {
+    let out = tokio::process::Command::new(porchr_bin()).arg("--version").stdin(std::process::Stdio::null()).output().await.ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_version(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_version(out: &str) -> Option<String> {
+    let v = out.trim().strip_prefix("porchr ")?.trim();
+    (!v.is_empty() && !v.contains(char::is_whitespace)).then(|| v.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_gap_only_when_versions_differ() {
+        assert_eq!(VersionGap::of("0.1.0", "0.1.0"), None);
+        let g = VersionGap::of("0.1.0", "0.1.1").unwrap();
+        assert!(g.message().starts_with("도는 코어 0.1.0, 깐 porchr 0.1.1: "), "{}", g.message());
+        assert_eq!(parse_version("porchr 0.1.0-dev.0\n").as_deref(), Some("0.1.0-dev.0"));
+        assert_eq!(parse_version("porchr-ui 0.1.0\n"), None, "다른 바이너리의 답은 버전이 아니다");
+        assert_eq!(parse_version(""), None);
+    }
 
     fn hello(protocol: u32) -> HelloResult {
         HelloResult { core_version: "x".into(), protocol, agents: vec![] }

@@ -14,6 +14,7 @@ pub mod config;
 pub mod hub;
 pub mod index;
 pub mod mcp;
+pub mod raw;
 pub mod rpc;
 pub mod search;
 pub mod session;
@@ -21,3 +22,6 @@ pub mod setup;
 pub mod store;
 
 pub use log::now_ms;
+
+/// 이 porchr의 버전 (원본의 실행 머리줄, `agent_launch.porchrVersion`, ADR-0031)
+pub const PORCHR_VERSION: &str = env!("CARGO_PKG_VERSION");

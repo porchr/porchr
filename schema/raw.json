@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "porchr raw log line",
+  "rawFormat": 2,
+  "roots": {
+    "RunHeader": {
+      "$ref": "#/$defs/RunHeader"
+    },
+    "RawLine": {
+      "$ref": "#/$defs/RawLine"
+    }
+  },
+  "$defs": {
+    "RunHeader": {
+      "type": "object",
+      "properties": {
+        "ts": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "dir": {
+          "$ref": "#/$defs/RawDir",
+          "description": "늘 [`RawDir::Run`]"
+        },
+        "format": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "이 실행의 줄의 형식 ([`RAW_FORMAT`])"
+        },
+        "porchr": {
+          "type": "string",
+          "description": "쓴 porchr의 버전"
+        },
+        "adapter": {
+          "type": "string",
+          "description": "띄운 어댑터 이름 (`session.json`의 `agent`와 같다)"
+        },
+        "adapterVersion": {
+          "type": "string",
+          "description": "어댑터 버전"
+        }
+      },
+      "required": [
+        "ts",
+        "dir",
+        "format",
+        "porchr",
+        "adapter",
+        "adapterVersion"
+      ],
+      "description": "실행 머리줄 (`dir: \"run\"`). CLI를 띄울 때마다 그 실행의 줄보다 먼저 한 줄"
+    },
+    "RawDir": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "run",
+          "description": "실행 머리줄 ([`RunHeader`])"
+        },
+        {
+          "type": "string",
+          "const": "in",
+          "description": "porchr → CLI 표준 입력"
+        },
+        {
+          "type": "string",
+          "const": "out",
+          "description": "CLI 표준 출력 → porchr"
+        },
+        {
+          "type": "string",
+          "const": "err",
+          "description": "CLI 표준 에러"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "읽는 쪽만 쓴다: 이 버전이 모르는 값"
+        }
+      ],
+      "description": "원본 한 줄의 방향"
+    },
+    "RawLine": {
+      "type": "object",
+      "properties": {
+        "ts": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "porchr가 주고받은 시각 (ms)"
+        },
+        "dir": {
+          "$ref": "#/$defs/RawDir"
+        },
+        "by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputBy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`in` 줄만: 보낸 주체"
+        },
+        "client": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`by: user`인 줄만: 그 일을 한 클라이언트가 `core.hello`에서 알린 이름 그대로 (예: `porchr-ui`, `porchr-cli`).\nhello를 하지 않은 연결이면 없다"
+        },
+        "msg": {
+          "description": "주고받은 줄 그대로 (바이트까지 같다). stdout의 JSON 아닌 줄은 `{\"_raw\": 줄}`, stderr 줄은 JSON 문자열"
+        }
+      },
+      "required": [
+        "ts",
+        "dir",
+        "msg"
+      ],
+      "description": "원본의 `in`·`out`·`err` 한 줄"
+    },
+    "InputBy": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "user",
+          "description": "사용자가 한 것 (보낸 글, 권한·질문 답, 턴 멈추기). 어느 클라이언트로 했는지는 `client`"
+        },
+        {
+          "type": "string",
+          "const": "porchr",
+          "description": "porchr가 스스로 보낸 것 (`initialize`, `mcp_status`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기)"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "읽는 쪽만 쓴다: 이 버전이 모르는 값"
+        }
+      ],
+      "description": "입력 줄(`in`)을 보낸 주체"
+    }
+  }
+}

@@ -303,6 +303,9 @@ pub struct AgentLaunch {
     /// 띄운 뒤 porchr가 보내는 제어 요청 (모델이 읽는 글은 아니다. 예: `initialize`, `mcp_status`)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub control_requests: Vec<String>,
+    /// 띄운 porchr의 버전 (ADR-0031). 2026-11-07 전 기록에는 없다 (모름)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub porchr_version: Option<String>,
 }
 
 /// 인자 한 갈래

@@ -83,6 +83,11 @@ enum Cmd {
         #[arg(long)]
         text: bool,
     },
+    /// CLI와 주고받은 원본을 저장된 줄 그대로 출력한다. 압축한 조각도 풀어서 차례대로 (ADR-0030·0031). 코어 없이 파일을 읽는다
+    Raw {
+        /// 세션 id 또는 앞부분 (4글자 이상)
+        session: String,
+    },
     /// 기다리는 권한 요청을 허용한다
     Allow {
         session: String,
@@ -227,6 +232,7 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Setup { agent, permission_mode } => cmd_setup(&paths, agent, permission_mode).await,
         Cmd::Prompt { session, text, wait, json } => cmd_prompt(&paths, session, text.join(" "), wait, json).await,
         Cmd::Events { session, after, follow, text } => cmd_events(&paths, session, after, follow, text).await,
+        Cmd::Raw { session } => cmd_raw(&paths, &session),
         Cmd::Allow { session, request, for_session } => {
             let option = for_session.then(|| "allow_session".to_string());
             cmd_respond(&paths, session, request, Decision::Allow, option, None).await
@@ -234,7 +240,7 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Deny { session, request, message } => cmd_respond(&paths, session, request, Decision::Deny, None, message).await,
         Cmd::Answer { session, answers, request, decline } => cmd_answer(&paths, session, answers, request, decline).await,
         Cmd::Cancel { session } => {
-            let mut c = Client::connect(&paths, false).await?;
+            let mut c = connect_named(&paths, false).await?;
             c.call(method::SESSION_CANCEL, SessionRef { session_id: session }).await?;
             println!("멈추라고 보냈다");
             Ok(())
@@ -324,6 +330,7 @@ async fn run_daemon(paths: Paths) -> Result<()> {
     hub.spawn_board_watch();
     // 검색 색인: 지난번 뒤에 쌓인 것(색인을 지웠거나 스키마가 바뀌었으면 전부)을 뒤에서 넣는다 (ADR-0026)
     hub.spawn_search_catch_up();
+    let raw_maintenance = hub.spawn_raw_maintenance();
     plog!(
         "코어 시작 (버전 {}, 프로토콜 {}, pid {}, 소켓 {}, 세션 {}개, claude: {claude_bin})",
         env!("CARGO_PKG_VERSION"),
@@ -339,10 +346,55 @@ async fn run_daemon(paths: Paths) -> Result<()> {
         _ = term.recv() => plog!("SIGTERM을 받았다"),
     }
     hub.shutdown_all().await;
+    // 원본 정리가 끝난 뒤에야 소켓을 지우고 잠금을 놓는다 (다음 코어와 같이 압축하지 않게, ADR-0030)
+    hub.stop_raw_maintenance(raw_maintenance).await;
     let _ = fs::remove_file(&paths.socket);
     plog!("코어 종료");
     drop(lock);
     Ok(())
+}
+
+/// 원본을 저장된 줄 그대로 (조각 차례대로). 세션은 세션 폴더 이름(id)이나 겹치지 않는 앞부분으로 찾는다
+fn cmd_raw(paths: &Paths, key: &str) -> Result<()> {
+    use std::io::Write;
+    // 세션 폴더 이름만 받는다 (`../x`·절대 경로로 세션 폴더 밖을 읽지 않게, 검토 R9)
+    if key.is_empty() || key.starts_with('.') || key.contains('/') {
+        bail!("세션 id나 앞부분을 쓴다: {key}");
+    }
+    let dir = paths.sessions_dir();
+    let exact = dir.join(key);
+    let found = if key.len() >= 4 && exact.is_dir() {
+        exact
+    } else {
+        let mut hits: Vec<std::path::PathBuf> = match fs::read_dir(&dir) {
+            Ok(rd) => rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && key.len() >= 4 && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(key))).collect(),
+            Err(_) => vec![],
+        };
+        match hits.len() {
+            1 => hits.remove(0),
+            0 => bail!("세션이 없다: {key} (앞 4글자 이상을 쓴다)"),
+            _ => bail!("{key} 로 시작하는 세션이 여러 개다"),
+        }
+    };
+    let out = std::io::stdout();
+    let mut out = std::io::BufWriter::new(out.lock());
+    let r = porchr_core::raw::for_each_line(&found, |line| {
+        out.write_all(line)?;
+        out.write_all(b"\n")?;
+        Ok(())
+    });
+    match r.and_then(|_| out.flush().map_err(Into::into)) {
+        // `| head`로 끊으면 조용히 끝낸다
+        Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) => Ok(()),
+        r => r,
+    }
+}
+
+/// 입력을 보내는 명령(질문, 답, 멈추기)의 연결: hello로 이름을 알린다. 원본 입력 줄의 `client`가 된다 (ADR-0031 Q3)
+async fn connect_named(paths: &Paths, autostart: bool) -> Result<Client> {
+    let mut c = Client::connect(paths, autostart).await?;
+    c.hello("porchr-cli").await?;
+    Ok(c)
 }
 
 async fn cmd_status(paths: &Paths) -> Result<()> {
@@ -431,7 +483,7 @@ async fn cmd_setup(paths: &Paths, agent: String, choice: Option<String>) -> Resu
 }
 
 async fn cmd_prompt(paths: &Paths, session: String, text: String, wait: bool, json_out: bool) -> Result<()> {
-    let mut c = Client::connect(paths, true).await?;
+    let mut c = connect_named(paths, true).await?;
     let mut sid = session;
     if wait {
         // 질문을 보내기 전에 "지금부터" 구독해야 첫 이벤트를 놓치지 않는다
@@ -535,7 +587,7 @@ async fn cmd_respond(
     option_id: Option<String>,
     message: Option<String>,
 ) -> Result<()> {
-    let mut c = Client::connect(paths, false).await?;
+    let mut c = connect_named(paths, false).await?;
     let params = PermissionRespondParams {
         session_id: session,
         request_id: request,
@@ -551,7 +603,7 @@ async fn cmd_respond(
 
 /// 질문에 답한다. 질문의 양식(속성 순서와 종류)은 세션 기록에서 찾는다
 async fn cmd_answer(paths: &Paths, session: String, answers: Vec<String>, request: Option<String>, decline: bool) -> Result<()> {
-    let mut c = Client::connect(paths, false).await?;
+    let mut c = connect_named(paths, false).await?;
     let content = if decline {
         None
     } else {

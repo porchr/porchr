@@ -524,6 +524,7 @@ mod tests {
             env_passed: vec![],
             mcp_servers: vec![],
             control_requests: vec![],
+            porchr_version: None,
         });
         let denied = EventBody::PermissionResolved(PermissionResolved {
             request_id: "p1".into(),

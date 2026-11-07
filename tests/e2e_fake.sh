@@ -4,6 +4,8 @@
 #       환경 변수 정리, 세션 지우기(session.delete),
 #       에이전트 입출력 그대로(ADR-0023: agent_launch, pass_env, agent_output, 서브에이전트, 그림 결과, 거절 글)
 #       세션을 넘는 검색(ADR-0026: 턴이 끝나면 바로 찾힌다, 종류·범위, 보드, 서브에이전트, 에이전트 출력, 지우면 빠진다, reindex)
+#       저장 형식(ADR-0031: 실행 머리줄, 바이트 그대로, by·client, 계정 정보, 압축·raw_keep_days(ADR-0030), 모르는 형식, 섞인 세션)
+# 섞인 세션(옛 porchr로 쓰고 새 porchr로 이어가기)은 PORCHR_OLD_BIN=<이 묶음 전 porchr 바이너리>일 때만 (이름이 porchr여야 데몬을 띄운다)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -581,5 +583,147 @@ rm -f "$TMP/state/index.sqlite"*
 has "다시 만들었다" "$("$BIN" reindex)" || fail "reindex"
 R="$(search 바나나 --kind user,agent)"; [ "$(grep -c "${SID:0:8}" <<<"$R")" = 2 ] || fail "reindex 뒤에도 찾는다: $R"
 pass "검색: 지우면 빠지고, 색인 파일을 지워도 reindex로 다시 만든다"
+
+# 저장 형식 (ADR-0031, store-format.md): 실행마다 머리줄, CLI 줄은 바이트 그대로, 입력 줄을 보낸 주체(by·client),
+# 계정 정보는 라벨·색인에 없다, 하루 넘게 쓰지 않은 원본은 압축(ADR-0030), [store] raw_keep_days, 더 새 형식의 세션은 건너뛴다.
+# PORCHR_OLD_BIN(이 묶음 전 porchr)이 있으면 옛 porchr로 쓰고 새 porchr로 이어간 세션도 본다
+mtime_ago() { python3 -I -c 'import os,sys,time; t=time.time()-float(sys.argv[2])*86400; os.utime(sys.argv[1],(t,t))' "$1" "$2"; }
+mtime_of() { python3 -I -c 'import os,sys; print(int(os.stat(sys.argv[1]).st_mtime))' "$1"; }
+wait_for() { for _ in $(seq 100); do eval "$1" && return 0; sleep 0.1; done; return 1; }
+"$BIN" stop > /dev/null   # 앞 장면의 search가 띄운 코어는 앞 녹화 환경이다 (가짜 claude는 코어의 환경을 물려받는다)
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
+export PORCHR_FAKE_OUT_LOG="$TMP/fake-out.log" PORCHR_FAKE_ACCOUNT_EMAIL="fake-user@example.com"
+VER="$("$BIN" --version | awk '{print $2}')"
+SIDF="$("$BIN" new --cwd "$SANDBOX")"
+D="$TMP/state/sessions/$SIDF"
+"$BIN" prompt "$SIDF" "하나" --wait > /dev/null
+"$BIN" stop > /dev/null
+"$BIN" prompt "${SIDF:0:8}" "둘" --wait > /dev/null
+"$BIN" stop > /dev/null
+"$BIN" raw "${SIDF:0:8}" > "$TMP/raw-f.jsonl" || fail "porchr raw (코어 없이 파일을 읽는다)"
+"$BIN" raw "../sessions/$SIDF" > /dev/null 2>&1 && fail "porchr raw는 경로 글자를 받지 않는다"
+python3 -I - "$TMP/raw-f.jsonl" "$TMP/fake-out.log" "$VER" <<'PY' || fail "원본 형식 (위 오류)"
+import json, sys
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+outs = open(sys.argv[2], encoding="utf-8").read().splitlines()
+ver = sys.argv[3]
+recs = [json.loads(l) for l in lines]
+runs = [r for r in recs if r["dir"] == "run"]
+assert recs[0]["dir"] == "run", f"첫 줄은 실행 머리줄: {lines[0][:120]}"
+assert len(runs) == 2, f"실행 머리줄 둘 (처음 + 이어가기): {len(runs)}"
+for r in runs:
+    assert set(r) == {"ts", "dir", "format", "porchr", "adapter", "adapterVersion"}, r
+    assert (r["format"], r["porchr"], r["adapter"]) == (2, ver, "claude") and r["adapterVersion"], r
+# CLI가 낸 줄은 바이트 그대로 (가짜는 ", "·": "로 띄어 쓴다. 읽었다가 다시 쓰면 띄어쓰기가 사라진다)
+got = [l for l, r in zip(lines, recs) if r["dir"] == "out"]
+assert len(got) == len(outs), f"out 줄 수: 저장 {len(got)}, 가짜가 쓴 것 {len(outs)}"
+for l, o in zip(got, outs):
+    assert l.endswith(',"msg":' + o + "}"), f"바이트가 다르다:\n저장 {l[:160]}\n원래 {o[:160]}"
+ins = [r for r in recs if r["dir"] == "in"]
+users = [r for r in ins if r["msg"].get("type") == "user"]
+assert len(users) == 2 and all((r.get("by"), r.get("client")) == ("user", "porchr-cli") for r in users), users
+own = [r for r in ins if r["msg"].get("request", {}).get("subtype") in ("initialize", "mcp_status")]
+assert own and all(r.get("by") == "porchr" and "client" not in r for r in own), own
+assert all(r.get("by") in ("user", "porchr") for r in ins), "입력 줄마다 by"
+assert all("by" not in r and "client" not in r for r in recs if r["dir"] in ("out", "err")), "CLI가 낸 줄에는 by가 없다"
+PY
+pass "원본: 실행마다 머리줄(형식·porchr·어댑터 버전), CLI 줄은 바이트 그대로, 입력 줄은 by·client"
+"$BIN" events "$SIDF" | grep '"kind":"agent_launch"' | grep -q "\"porchrVersion\":\"$VER\"" || fail "agent_launch에 porchr 버전"
+grep -q "fake-user@example.com" "$TMP/raw-f.jsonl" || fail "원본에는 계정 이메일이 그대로 있다 (원본 안은 손대지 않는다)"
+grep '"dir":"run"' "$TMP/raw-f.jsonl" | grep -q "fake-user" && fail "실행 머리줄에 계정 정보"
+LEAK="$(grep -rla "fake-user@example.com" "$TMP/state" | grep -v '/raw\.' || true)"
+[ -z "$LEAK" ] || fail "계정 이메일을 원본 밖(라벨·이벤트·색인·로그)에 베꼈다: $LEAK"
+pass "agent_launch에 porchr 버전, 계정 이메일은 원본 안에만"
+
+# 압축 (ADR-0030): 하루 넘게 쓰지 않은 원본은 코어가 뜰 때 zstd 조각으로. 풀면 바이트가 같고, 시각은 마지막으로 쓴 때
+"$BIN" stop > /dev/null   # 위 events가 띄운 코어의 뜰 때 정리는 이미 지났다
+cp "$D/raw.jsonl" "$TMP/raw-before.jsonl"
+mtime_ago "$D/raw.jsonl" 2
+WROTE="$(mtime_of "$D/raw.jsonl")"
+"$BIN" ls > /dev/null
+wait_for '[ -f "$D/raw.0001.jsonl.zst" ] && [ ! -e "$D/raw.0001.jsonl" ]' || fail "하루 넘게 쓰지 않은 원본은 압축한다: $(ls "$D")"
+[ -e "$D/raw.jsonl" ] && fail "압축한 원본은 지운다: $(ls "$D")"
+ls "$D" | grep -q 'tmp' && fail "임시 파일이 남았다: $(ls "$D")"
+cmp -s <(zstdcat -q "$D/raw.0001.jsonl.zst") "$TMP/raw-before.jsonl" || fail "압축을 풀면 바이트가 같다"
+[ "$(mtime_of "$D/raw.0001.jsonl.zst")" = "$WROTE" ] || fail "압축 조각의 시각은 원본을 마지막으로 쓴 때"
+"$BIN" raw "$SIDF" | cmp -s - "$TMP/raw-f.jsonl" || fail "porchr raw는 압축 조각도 읽는다"
+"$BIN" prompt "$SIDF" "셋" --wait > /dev/null
+head -1 "$D/raw.jsonl" | grep -q '"dir":"run"' || fail "다시 쓰면 새 조각이고 실행 머리줄로 시작한다"
+"$BIN" stop > /dev/null
+"$BIN" raw "$SIDF" > "$TMP/raw-f2.jsonl"
+head -n "$(wc -l < "$TMP/raw-f.jsonl")" "$TMP/raw-f2.jsonl" | cmp -s - "$TMP/raw-f.jsonl" || fail "porchr raw는 앞 조각부터"
+[ "$(grep -c '"dir":"run"' "$TMP/raw-f2.jsonl")" = 3 ] || fail "실행 머리줄 셋"
+pass "원본 압축: 하루 넘게 쓰지 않으면 raw.0001.jsonl.zst, 풀면 같다, 다시 쓰면 새 조각, porchr raw는 차례로"
+
+# [store] raw_keep_days: 마지막으로 쓴 지 N일이 지난 압축 조각만 지운다. 지금 쓰는 조각·events·session.json은 그대로
+mtime_ago "$D/raw.0001.jsonl.zst" 3
+"$BIN" ls > /dev/null
+sleep 1
+[ -f "$D/raw.0001.jsonl.zst" ] || fail "raw_keep_days가 없으면 지우지 않는다 (기본)"
+"$BIN" stop > /dev/null
+printf '[store]\nraw_keep_days = 2\n' > "$PORCHR_CONFIG"
+"$BIN" ls > /dev/null
+wait_for '[ ! -e "$D/raw.0001.jsonl.zst" ]' || fail "raw_keep_days = 2: 사흘 전 조각을 지운다"
+[ -f "$D/raw.jsonl" ] && [ -f "$D/events.jsonl" ] && [ -f "$D/session.json" ] || fail "지금 조각·events·session.json은 그대로: $(ls "$D")"
+grep -q "raw_keep_days" "$TMP/state/logs/core.log" || fail "지운 것을 로그에 남긴다"
+"$BIN" stop > /dev/null
+rm -f "$PORCHR_CONFIG"
+pass "raw_keep_days: 기본은 지우지 않고, 고르면 N일 지난 압축 조각만"
+
+# 더 새 porchr가 쓴 세션(모르는 형식)은 건너뛰고 알린다 (L6)
+mkdir -p "$TMP/state/sessions/future-1"
+# 모양도 바뀌었다 (지금 칸을 지웠다): 그래도 "더 새 형식"으로 알린다 (검토 R5)
+printf '{"format":99,"id":"future-1","agentName":"claude"}' > "$TMP/state/sessions/future-1/session.json"
+LS="$("$BIN" ls)"; grep -q "future-1" <<<"$LS" && fail "모르는 형식 세션은 목록에 없다"
+grep -q "future-1.*더 새 porchr" "$TMP/state/logs/core.log" || fail "모르는 형식을 건너뛴 것을 로그에: $(tail -3 "$TMP/state/logs/core.log")"
+"$BIN" stop > /dev/null
+pass "모르는 형식(더 새 porchr)의 세션은 건너뛰고 알린다"
+
+# CLI의 이상한 줄 (검토 R8): UTF-8이 아닌 줄에도 읽기를 멈추지 않고, 빈 줄·CRLF의 \r까지 원본에 남는다
+unset PORCHR_FAKE_OUT_LOG
+export PORCHR_FAKE_ODD_LINES=1
+SIDO="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$SIDO" "하나" --wait > "$TMP/odd.txt" || fail "UTF-8이 아닌 줄 뒤에도 턴이 끝난다"
+grep -q "^ok" "$TMP/odd.txt" || fail "이상한 줄 뒤의 답도 온다: $(cat "$TMP/odd.txt")"
+"$BIN" stop > /dev/null
+unset PORCHR_FAKE_ODD_LINES
+"$BIN" raw "$SIDO" > "$TMP/raw-o.jsonl"
+python3 -I - "$TMP/raw-o.jsonl" <<'PY' || fail "이상한 줄의 원본 (위 오류)"
+import json, sys
+lines = open(sys.argv[1], "rb").read().split(b"\n")[:-1]
+recs = [json.loads(l) for l in lines]
+outs = [r["msg"] for r in recs if r["dir"] == "out"]
+assert {"_raw": "\ufffd\ufffd broken", "_rawHex": "fffe2062726f6b656e"} in outs, outs[:3]
+assert {"_raw": ""} in outs, "빈 줄도 원본에"
+assert any(l.endswith(b'"msg":{"type":"x_crlf"}\r}') for l in lines), "CRLF의 \\r까지 그대로"
+errs = [r["msg"] for r in recs if r["dir"] == "err"]
+assert {"_raw": "\ufffd", "_rawHex": "c3"} in errs, errs
+PY
+pass "CLI의 UTF-8 아닌 줄·빈 줄·CRLF: 멈추지 않고 원본에 (UTF-8이 아니면 고친 글과 16진 바이트)"
+
+if [ -n "${PORCHR_OLD_BIN:-}" ]; then
+  SIDM="$("$PORCHR_OLD_BIN" new --cwd "$SANDBOX")"
+  "$PORCHR_OLD_BIN" prompt "$SIDM" "옛 porchr" --wait > /dev/null
+  "$PORCHR_OLD_BIN" stop > /dev/null
+  "$BIN" prompt "$SIDM" "새 porchr" --wait > /dev/null
+  "$BIN" stop > /dev/null
+  "$BIN" raw "$SIDM" > "$TMP/raw-m.jsonl"
+  python3 -I - "$TMP/raw-m.jsonl" <<'PY' || fail "섞인 세션 (위 오류)"
+import json, sys
+recs = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8")]
+first = next(i for i, r in enumerate(recs) if r["dir"] == "run")
+assert first > 0, "옛 porchr가 쓴 줄(머리줄 없음)이 먼저"
+assert all("by" not in r for r in recs[:first]), "옛 줄에는 by가 없다"
+assert any(r["dir"] == "in" and r.get("by") == "user" for r in recs[first:]), "새 줄에는 by"
+PY
+  "$PORCHR_OLD_BIN" events "$SIDM" > "$TMP/ev-m.jsonl"
+  [ "$(grep -c '"kind":"turn_ended"' "$TMP/ev-m.jsonl")" = 2 ] || fail "옛 porchr도 새 porchr가 쓴 이벤트를 읽는다"
+  [ "$(grep -c '"kind":"agent_launch"' "$TMP/ev-m.jsonl")" = 2 ] || fail "옛 porchr도 porchrVersion이 든 agent_launch를 읽는다"
+  "$PORCHR_OLD_BIN" stop > /dev/null
+  pass "섞인 세션: 옛 porchr 줄(형식 1) 뒤에 실행 머리줄, 옛 porchr도 새 이벤트를 읽는다"
+else
+  echo "  --  섞인 세션은 건너뜀 (PORCHR_OLD_BIN이 없다)"
+fi
+unset PORCHR_FAKE_OUT_LOG PORCHR_FAKE_ACCOUNT_EMAIL
 
 echo "PASS"

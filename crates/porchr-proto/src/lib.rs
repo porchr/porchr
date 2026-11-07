@@ -2,6 +2,7 @@
 //!
 //! - 통신: ADR-0012 (JSON-RPC, 이 crate의 Rust 타입이 원본, JSON Schema는 `schema/`에 커밋)
 //! - 이벤트: ADR-0014 (ACP v1 `session/update` 모양 + porchr 확장)
+//! - 저장 형식: ADR-0031 ([`store`]: `session.json`, 원본 줄. 형식 번호는 따로 있다)
 //!
 //! **버전 규칙 (ADR-0012):** 더하기만 한 변경(새 메서드, 새 선택 필드, 새 이벤트 종류, 열거형의 새 값)은
 //! [`PROTOCOL_VERSION`]을 그대로 둔다. 받는 쪽은 모르는 필드와 종류를 무시하고, 모르는 열거형 값은
@@ -14,6 +15,7 @@ mod event;
 pub mod rpc;
 mod session;
 mod setup;
+pub mod store;
 
 pub use acp::*;
 pub use board::*;

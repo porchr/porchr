@@ -141,6 +141,7 @@ pub fn bodies() -> Vec<EventBody> {
                 allowed_tools: vec!["board_read".into()],
             }],
             control_requests: vec!["initialize".into(), "mcp_status".into()],
+            porchr_version: Some("0.1.0".into()),
         }),
         EventBody::PromptSuggestion(PromptSuggestion { suggestion: "시험도 돌려 줘".into() }),
         EventBody::RateLimit(RateLimit { status: Some("allowed".into()), five_hour: Some(0.04), seven_day: Some(0.09), resets_at: Some(1793457600) }),

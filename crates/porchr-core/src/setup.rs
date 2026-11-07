@@ -113,6 +113,9 @@ mod tests {
         fn name(&self) -> &'static str {
             "fake"
         }
+        fn version(&self) -> &'static str {
+            "0"
+        }
         fn permission_modes(&self) -> &'static [&'static str] {
             &["ask", "yolo", "smart"]
         }

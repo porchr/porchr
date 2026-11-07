@@ -1051,12 +1051,27 @@ mod tests {
         v
     }
 
-    /// 사용자 기록도 돌릴 때: `PORCHR_TEST_SESSIONS_DIR=~/.local/state/porchr/sessions` (세션 폴더마다 raw.jsonl)
+    /// 사용자 기록도 돌릴 때: `PORCHR_TEST_SESSIONS_DIR=~/.local/state/porchr/sessions` (세션 폴더마다 원본 조각, 압축 조각도)
     fn user_raw_paths() -> Vec<PathBuf> {
         let Ok(dir) = std::env::var("PORCHR_TEST_SESSIONS_DIR") else { return vec![] };
-        let mut v: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok().map(|e| e.path().join("raw.jsonl"))).filter(|p| p.is_file()).collect();
+        let mut v: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| porchr_core::raw::segments(p).is_ok_and(|s| !s.is_empty())).collect();
         v.sort();
         v
+    }
+
+    /// 녹음 파일의 줄, 또는 세션 폴더의 원본 조각 전부의 줄 (실행 머리줄 `dir: run`도 든다)
+    fn recorded_lines(path: &std::path::Path) -> Vec<String> {
+        if path.is_dir() {
+            let mut v = vec![];
+            porchr_core::raw::for_each_line(path, |l| {
+                v.push(String::from_utf8(l.to_vec()).expect("녹음은 UTF-8"));
+                Ok(())
+            })
+            .unwrap();
+            v
+        } else {
+            std::fs::read_to_string(path).unwrap().lines().map(String::from).collect()
+        }
     }
 
     /// ADR-0023 시험: 녹음해 둔 claude 출력 전부를 돌려, 모든 줄이 이벤트가 되거나 예외 목록(is_listed)에 드는지 본다.
@@ -1071,7 +1086,7 @@ mod tests {
             let flag = Arc::new(AtomicBool::new(false));
             let mut n = ClaudeNormalizer::new(PathBuf::from("/work/sandbox"), flag.clone());
             let mut chunks: BTreeMap<String, String> = BTreeMap::new();
-            for (i, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+            for (i, line) in recorded_lines(&path).iter().enumerate() {
                 let r: Value = serde_json::from_str(line).unwrap();
                 match r["dir"].as_str() {
                     Some("in") if r["msg"]["request"]["subtype"] == "interrupt" => flag.store(true, Ordering::SeqCst),

@@ -1,6 +1,6 @@
 //! 세션 하나: 저장, 상태, 기다리는 권한 요청, 에이전트 프로세스. [`AgentSink`]를 구현한다.
 
-use crate::adapter::{AgentProcess, AgentSink, Pending, PendingKind, RawDir};
+use crate::adapter::{AgentProcess, AgentSink, Pending, PendingKind, RawIo};
 use crate::board::{self, BoardFile, Op, OpError};
 use crate::commands::CommandCache;
 use crate::index::{Index, SessionRow};
@@ -37,6 +37,8 @@ pub struct Session {
     reader: Arc<dyn EventReader>,
     /// 세션마다 에이전트 프로세스는 하나만 (ADR-0002)
     process: Mutex<Option<Box<dyn AgentProcess>>>,
+    /// 질문 하나씩 (`Hub::prompt`): 두 연결이 같이 보내도 CLI를 두 번 띄우지 않는다 (검토 R7b)
+    pub(crate) prompt_lock: Mutex<()>,
     events_tx: broadcast::Sender<Event>,
     changes_tx: broadcast::Sender<SessionChange>,
     index: Arc<dyn Index>,
@@ -108,6 +110,7 @@ impl Session {
             inner: Mutex::new(Inner { log: Box::new(log), state, meta, pending: BTreeMap::new(), updated_ts }),
             reader,
             process: Mutex::new(None),
+            prompt_lock: Mutex::new(()),
             events_tx: ch.events.clone(),
             changes_tx: ch.changes.clone(),
             index,
@@ -245,6 +248,39 @@ impl Session {
 
     pub fn has_process(&self) -> bool {
         self.process.lock().unwrap().is_some()
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// 원본의 지금 조각을 `after`보다 오래 쓰지 않았으면 닫는다 (ADR-0030). CLI 프로세스가 있으면 닫지 않는다: 그래야 조각이 늘
+    /// 실행 머리줄로 시작한다 (다음 쓰기는 다음에 띄울 때의 머리줄). 닫은 파일
+    pub fn seal_raw_if_idle(&self, now: std::time::SystemTime, after: std::time::Duration) -> Option<PathBuf> {
+        let process = self.process.lock().unwrap();
+        if process.is_some() {
+            return None;
+        }
+        let mut g = self.inner.lock().unwrap();
+        let wrote = crate::raw::active_modified(&self.dir)?;
+        if now.duration_since(wrote).map_or(true, |age| age <= after) {
+            return None;
+        }
+        match g.log.seal_raw() {
+            Ok(p) => p,
+            Err(e) => {
+                plog!("세션 {}: 원본 조각을 닫지 못했다 (그대로 쓴다): {e:#}", self.id);
+                None
+            }
+        }
+    }
+
+    /// 원본에 실행 머리줄을 쓴다 (ADR-0031 Q2). CLI를 띄우기 바로 전에 부른다: 띄우지 못해도 띄우려 한 사실이 남는다
+    pub fn begin_run(&self, adapter: &str, adapter_version: &str) {
+        let header = porchr_proto::store::RunHeader::new(crate::now_ms(), crate::PORCHR_VERSION, adapter, adapter_version);
+        if let Err(e) = self.inner.lock().unwrap().log.append_run(&header) {
+            plog!("세션 {}: 원본에 실행 머리줄을 쓰지 못했다: {e:#}", self.id);
+        }
     }
 
     /// 띄운 프로세스를 둔다. `decided`: 처음 띄울 때 정한 권한 모드 (띄운 뒤에야 세션에 남긴다)
@@ -583,13 +619,17 @@ impl Session {
 }
 
 impl AgentSink for Session {
-    fn raw(&self, dir: RawDir, msg: &Value) {
-        if let Err(e) = self.inner.lock().unwrap().log.append_raw(dir, msg) {
+    fn raw(&self, io: RawIo<'_>) {
+        if let Err(e) = self.inner.lock().unwrap().log.append_raw(io) {
             plog!("세션 {}: 원본을 저장하지 못했다: {e:#}", self.id);
         }
     }
 
-    fn event(&self, body: EventBody) {
+    fn event(&self, mut body: EventBody) {
+        // porchr 버전은 코어가 채운다 (어댑터마다 잊지 않게, ADR-0031 C)
+        if let EventBody::AgentLaunch(l) = &mut body {
+            l.porchr_version.get_or_insert_with(|| crate::PORCHR_VERSION.to_string());
+        }
         let ended = matches!(body, EventBody::TurnEnded(_));
         if let EventBody::AvailableCommandsUpdate(c) = &body {
             self.commands.put(&self.agent, &self.cwd, &c.available_commands);

@@ -3,6 +3,7 @@
 //! 유실은 seq로 메운다: 구독자가 밀리거나 번호가 비면 저장소에서 다시 읽는다.
 //! 느린 클라이언트: 그 연결의 전달만 기다린다(연결마다 보낼 줄 1024개). 그동안 버스에서 밀리면 저장소에서 다시 채운다.
 
+use crate::adapter::Author;
 use crate::hub::{rpc_err, Hub};
 use crate::session::{Session, SessionChange};
 use anyhow::Result;
@@ -106,6 +107,8 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
         })
     };
     let mut subs: HashMap<String, JoinHandle<()>> = HashMap::new();
+    // 이 연결이 hello에서 알린 이름. 이 연결로 온 입력(질문, 답, 멈추기)은 원본에 by: user, client: 이 이름 (ADR-0031 Q3)
+    let mut client: Option<String> = None;
     let mut lines = BufReader::new(rd).lines();
     while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
@@ -145,7 +148,12 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                 let _ = tx.send(match reply { Ok(v) => ok_line(id, v), Err(e) => err_line(id, e) }).await;
             }
             m => {
-                let reply = dispatch(&hub, m, req.params).await;
+                if m == method::HELLO {
+                    if let Ok(p) = serde_json::from_value::<porchr_proto::rpc::HelloParams>(req.params.clone()) {
+                        client = Some(p.client);
+                    }
+                }
+                let reply = dispatch(&hub, m, req.params, &Author::user(client.clone())).await;
                 let _ = tx.send(match reply { Ok(v) => ok_line(id, v), Err(e) => err_line(id, e) }).await;
             }
         }
@@ -159,7 +167,8 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
     Ok(())
 }
 
-async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value) -> Result<Value, RpcError> {
+/// `user`: 이 연결로 온 입력을 보낸 주체 (사용자, 이 연결의 클라이언트 이름)
+async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Result<Value, RpcError> {
     match m {
         method::HELLO => to_value(HelloResult { core_version: env!("CARGO_PKG_VERSION").into(), protocol: PROTOCOL_VERSION, agents: hub.agents() }),
         method::SESSION_CREATE => {
@@ -170,26 +179,26 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value) -> Result<Value, RpcEr
         method::SESSION_PERMISSION_RESPOND => {
             let p: PermissionRespondParams = parse(params)?;
             let s = hub.resolve(&p.session_id)?;
-            let request_id = hub.respond_permission(&s, p)?;
+            let request_id = hub.respond_permission(&s, p, user)?;
             to_value(PermissionRespondResult { request_id })
         }
         method::SESSION_ELICITATION_RESPOND => {
             let p: ElicitationRespondParams = parse(params)?;
             let s = hub.resolve(&p.session_id)?;
-            let request_id = hub.respond_elicitation(&s, p)?;
+            let request_id = hub.respond_elicitation(&s, p, user)?;
             to_value(ElicitationRespondResult { request_id })
         }
         method::SESSION_CANCEL => {
             let p: SessionRef = parse(params)?;
             let s = hub.resolve(&p.session_id)?;
-            hub.cancel(&s)?;
+            hub.cancel(&s, user)?;
             Ok(json!({}))
         }
         method::SESSION_LIST => to_value(hub.list()),
         method::SESSION_PROMPT => {
             let p: PromptParams = parse(params)?;
             let s = hub.resolve(&p.session_id)?;
-            let turn_id = hub.prompt(&s, p.text)?;
+            let turn_id = hub.prompt(&s, p.text, user)?;
             to_value(PromptResult { turn_id })
         }
         method::SESSION_CLOSE => {

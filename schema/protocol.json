@@ -1873,6 +1873,13 @@
             "type": "string"
           },
           "description": "띄운 뒤 porchr가 보내는 제어 요청 (모델이 읽는 글은 아니다. 예: `initialize`, `mcp_status`)"
+        },
+        "porchrVersion": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "띄운 porchr의 버전 (ADR-0031). 2026-11-07 전 기록에는 없다 (모름)"
         }
       },
       "required": [

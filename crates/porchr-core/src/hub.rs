@@ -1,6 +1,6 @@
 //! 코어 전체 상태: 에이전트 어댑터, 세션 목록, 이벤트 버스.
 
-use crate::adapter::{AgentAdapter, Answer, ElicitationAnswer, McpServerSpec, SpawnSpec};
+use crate::adapter::{AgentAdapter, Answer, Author, ElicitationAnswer, McpServerSpec, SpawnSpec};
 use crate::board::{Op, OpError, SectionOp};
 use crate::commands::CommandCache;
 use crate::config;
@@ -40,6 +40,9 @@ pub struct Hub {
     board_sections: crate::board::Sections,
     /// 코어가 시작하며 검색 색인을 따라잡는 중 (`search.query` 결과의 `indexing`)
     search_catching_up: std::sync::atomic::AtomicBool,
+    /// 원본 정리를 멈췄다 (코어를 끌 때. 그 뒤로는 정리하지 않는다)
+    raw_stop: std::sync::atomic::AtomicBool,
+    raw_wake: Notify,
 }
 
 /// 설정 파일의 맥락 보드 칸 (읽지 못하면 없음). 알릴 것은 코어 기록에
@@ -92,6 +95,14 @@ impl Hub {
                 if !dir.is_dir() {
                     continue;
                 }
+                // 형식부터 본다: 더 새 형식이면 나머지 모양이 달라도(칸을 지웠어도) 그렇다고 알린다 (L6, 검토 R5)
+                if let Some(format) = store::meta_format(&dir).filter(|&f| f > SESSION_FORMAT) {
+                    plog!(
+                        "세션 {}는 더 새 porchr의 형식({format})이라 건너뛴다 (이 porchr는 {SESSION_FORMAT}까지 읽는다. 폴더는 그대로 둔다)",
+                        dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                    );
+                    continue;
+                }
                 let meta = match store::read_meta(&dir) {
                     Ok(m) => m,
                     Err(_) if store::is_p0_meta(&dir) => {
@@ -130,6 +141,8 @@ impl Hub {
             mcp_bin: OnceLock::new(),
             board_sections,
             search_catching_up: std::sync::atomic::AtomicBool::new(false),
+            raw_stop: std::sync::atomic::AtomicBool::new(false),
+            raw_wake: Notify::new(),
         }))
     }
 
@@ -306,7 +319,9 @@ impl Hub {
     }
 
     /// 질문을 보낸다. 프로세스가 없으면 띄운다 (한 번 띄운 적이 있으면 이어가기로).
-    pub fn prompt(&self, s: &Arc<Session>, text: String) -> Result<u64, RpcError> {
+    pub fn prompt(&self, s: &Arc<Session>, text: String, by: &Author) -> Result<u64, RpcError> {
+        // "턴이 도는 중인가 → 없으면 띄운다 → 턴을 연다"를 한 번에 (같이 오면 둘 다 띄우던 것, 검토 R7b)
+        let _one_at_a_time = s.prompt_lock.lock().unwrap();
         if s.state().in_turn() {
             return Err(rpc_err(code::SESSION_BUSY, "턴이 도는 중이다. 끝난 뒤에 보낸다"));
         }
@@ -339,6 +354,7 @@ impl Hub {
                 mcp: self.mcp_spec(s),
                 pass_env: claude.pass_env,
             };
+            s.begin_run(adapter.name(), adapter.version());
             let p = adapter.spawn(spec, s.clone()).map_err(|e| {
                 let msg = format!("에이전트를 띄우지 못했다: {e:#}");
                 s.emit(EventBody::error(msg.clone()));
@@ -349,7 +365,7 @@ impl Hub {
             }
         }
         let turn = s.begin_turn(&text);
-        let sent = s.with_process(|p| p.prompt(&text));
+        let sent = s.with_process(|p| p.prompt(&text, by));
         match sent {
             Some(Ok(())) => Ok(turn),
             Some(Err(e)) => {
@@ -364,7 +380,7 @@ impl Hub {
     }
 
     /// 권한 요청에 답한다. 여러 클라이언트가 붙어 있으면 먼저 답한 쪽이 이긴다
-    pub fn respond_permission(&self, s: &Arc<Session>, p: PermissionRespondParams) -> Result<String, RpcError> {
+    pub fn respond_permission(&self, s: &Arc<Session>, p: PermissionRespondParams, by: &Author) -> Result<String, RpcError> {
         if !s.has_process() {
             return Err(rpc_err(code::NO_PROCESS, "에이전트 프로세스가 없다"));
         }
@@ -382,7 +398,7 @@ impl Hub {
             }
         };
         let answer = Answer { option: option.clone(), message: p.message.clone() };
-        let sent_message = match s.with_process(|proc| proc.respond_permission(&pending, &answer)) {
+        let sent_message = match s.with_process(|proc| proc.respond_permission(&pending, &answer, by)) {
             Some(Ok(sent)) => sent,
             Some(Err(e)) => {
                 s.put_back_pending(pending);
@@ -404,7 +420,7 @@ impl Hub {
     }
 
     /// 에이전트의 질문에 답한다. 여러 클라이언트가 붙어 있으면 먼저 답한 쪽이 이긴다
-    pub fn respond_elicitation(&self, s: &Arc<Session>, p: ElicitationRespondParams) -> Result<String, RpcError> {
+    pub fn respond_elicitation(&self, s: &Arc<Session>, p: ElicitationRespondParams, by: &Author) -> Result<String, RpcError> {
         if !s.has_process() {
             return Err(rpc_err(code::NO_PROCESS, "에이전트 프로세스가 없다"));
         }
@@ -425,7 +441,7 @@ impl Hub {
             }
         }
         let answer = ElicitationAnswer { action: p.action, content: content.clone() };
-        let sent_message = match s.with_process(|proc| proc.respond_elicitation(&pending, &answer)) {
+        let sent_message = match s.with_process(|proc| proc.respond_elicitation(&pending, &answer, by)) {
             Some(Ok(sent)) => sent,
             Some(Err(e)) => {
                 s.put_back_pending(pending);
@@ -447,11 +463,11 @@ impl Hub {
     }
 
     /// 지금 턴을 멈춘다. 기다리던 권한 요청은 에이전트가 거두거나 턴이 끝날 때 닫힌다
-    pub fn cancel(&self, s: &Arc<Session>) -> Result<(), RpcError> {
+    pub fn cancel(&self, s: &Arc<Session>, by: &Author) -> Result<(), RpcError> {
         if !s.state().in_turn() {
             return Err(rpc_err(code::NOT_IN_TURN, format!("멈출 턴이 없다 (상태: {})", s.state().name())));
         }
-        match s.with_process(|p| p.interrupt()) {
+        match s.with_process(|p| p.interrupt(by)) {
             Some(r) => r.map_err(|e| rpc_err(code::INTERNAL, format!("{e:#}"))),
             None => Err(rpc_err(code::NO_PROCESS, "에이전트 프로세스가 없다")),
         }
@@ -478,7 +494,8 @@ impl Hub {
         }
         // 턴이 돌고 있으면 먼저 멈춘다. 입력만 닫으면 claude는 지금 턴을 끝까지 마친 뒤에야 끝난다
         // (실제 claude로 잼: 4초 넘게 걸리고 그동안 사용량도 쓴다, 2026-11-03)
-        if s.state().in_turn() && s.with_process(|p| p.interrupt()).is_some_and(|r| r.is_ok()) {
+        // 사용자는 지우라고 했고, 멈추는 것은 porchr가 정한 것이다 (원본 by: porchr)
+        if s.state().in_turn() && s.with_process(|p| p.interrupt(&Author::porchr())).is_some_and(|r| r.is_ok()) {
             wait_turn_end(s, 60).await;
         }
         self.close(s).await;
@@ -640,6 +657,83 @@ impl Hub {
     }
 
     /// [`Self::catch_up_search`]를 뒤에서 돌린다 (코어를 막지 않게). 그동안 `search.query`는 `indexing`을 알린다
+    /// 원본 정리 (ADR-0030): 하루 넘게 쓰지 않은 지금 조각을 닫고 압축하고, `[store] raw_keep_days`가 있으면 마지막으로 쓴 지 그보다
+    /// 오래된 압축 조각을 지운다. 목록에 있는 세션만 (읽지 못하는 형식의 세션은 손대지 않는다)
+    pub fn maintain_raw(&self, now: std::time::SystemTime) {
+        let keep = match config::load(&self.paths.config) {
+            Ok(c) => match c.store.raw_keep_days {
+                Some(0) => {
+                    plog!("설정: [store] raw_keep_days는 1 이상이어야 한다. 원본을 지우지 않는다");
+                    None
+                }
+                d => d,
+            },
+            Err(e) => {
+                plog!("설정 파일을 읽지 못해 원본을 지우지 않는다 (압축은 한다): {e:#}");
+                None
+            }
+        };
+        let sessions: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+        let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        for s in sessions {
+            // 코어를 끄는 중이면 세션 사이에서 멈춘다 (도는 조각 하나는 마친다)
+            if self.raw_stop.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            s.seal_raw_if_idle(now, crate::raw::SEAL_AFTER);
+            let stopping = || self.raw_stop.load(std::sync::atomic::Ordering::SeqCst);
+            let (done, errors) = crate::raw::compress_sealed(s.dir(), &stopping);
+            for d in done {
+                plog!("세션 {}: 원본 조각을 압축했다 ({})", s.id, name(&d));
+            }
+            if stopping() {
+                if !errors.is_empty() {
+                    plog!("세션 {}: 코어를 끄느라 원본 압축을 멈췄다 (원래 파일은 그대로, 다음에 마저 한다)", s.id);
+                }
+                return;
+            }
+            for e in errors {
+                plog!("세션 {}: 원본 조각을 압축하지 못했다 (원래 파일은 그대로 둔다): {e:#}", s.id);
+            }
+            if let Some(days) = keep {
+                match crate::raw::prune(s.dir(), days, now) {
+                    Ok(gone) => {
+                        for g in gone {
+                            plog!("세션 {}: [store] raw_keep_days = {days}: 원본 조각 {}을 지웠다", s.id, name(&g));
+                        }
+                    }
+                    Err(e) => plog!("세션 {}: 오래된 원본 조각을 지우지 못했다: {e:#}", s.id),
+                }
+            }
+        }
+    }
+
+    /// 코어가 뜰 때와 그 뒤 한 시간마다 [`Self::maintain_raw`]. 코어를 끌 때는 [`Self::stop_raw_maintenance`]로 멈추고 기다린다
+    pub fn spawn_raw_maintenance(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let hub = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let h = hub.clone();
+                let _ = tokio::task::spawn_blocking(move || h.maintain_raw(std::time::SystemTime::now())).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(3600)) => {}
+                    _ = hub.raw_wake.notified() => {}
+                }
+                if hub.raw_stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+            }
+        })
+    }
+
+    /// 원본 정리를 멈추고, 도는 정리(조각 하나)가 끝날 때까지 기다린다. 코어 잠금을 놓기 전에 부른다:
+    /// 그래야 꺼진 코어의 정리가 새 코어와 같은 폴더를 같이 압축하지 않는다 (검토 R1)
+    pub async fn stop_raw_maintenance(&self, task: tokio::task::JoinHandle<()>) {
+        self.raw_stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.raw_wake.notify_one();
+        let _ = task.await;
+    }
+
     pub fn spawn_search_catch_up(self: &Arc<Self>) {
         use std::sync::atomic::Ordering;
         self.search_catching_up.store(true, Ordering::SeqCst);
@@ -915,6 +1009,9 @@ mod tests {
         fn name(&self) -> &'static str {
             "claude"
         }
+        fn version(&self) -> &'static str {
+            "9.9.9"
+        }
         fn permission_modes(&self) -> &'static [&'static str] {
             &["manual", "auto", "bypassPermissions", "plan"]
         }
@@ -958,6 +1055,206 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
+    /// 띄우면서 원본에 한 줄 쓰고 실패한다 (실행 머리줄이 그 줄보다 먼저인지 본다)
+    struct WritesThenFails;
+    impl AgentAdapter for WritesThenFails {
+        fn name(&self) -> &'static str {
+            "claude"
+        }
+        fn version(&self) -> &'static str {
+            "7.7.7"
+        }
+        fn permission_modes(&self) -> &'static [&'static str] {
+            &["manual"]
+        }
+        fn setup_choices(&self) -> Vec<porchr_proto::PermissionChoice> {
+            vec![]
+        }
+        fn spawn(&self, _: SpawnSpec, sink: Arc<dyn crate::adapter::AgentSink>) -> anyhow::Result<Box<dyn crate::adapter::AgentProcess>> {
+            sink.raw(crate::adapter::RawIo::Out(br#"{"type": "probe"}"#));
+            anyhow::bail!("띄우지 않는다")
+        }
+    }
+
+    /// ADR-0031 Q2: CLI를 띄울 때마다 원본에 실행 머리줄 하나가 그 실행의 줄보다 먼저 (띄우지 못해도 띄우려 한 사실은 남는다)
+    #[test]
+    fn every_launch_writes_a_run_header_first() {
+        use porchr_proto::store::{RawDir, RunHeader, RAW_FORMAT};
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(WritesThenFails)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let s = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+        assert!(hub.prompt(&s, "하나".into(), &Author::user(None)).is_err());
+        assert!(hub.prompt(&s, "둘".into(), &Author::user(None)).is_err());
+        let text = std::fs::read_to_string(paths.sessions_dir().join(&s.id).join("raw.jsonl")).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4, "{text}");
+        for pair in lines.chunks(2) {
+            let h: RunHeader = serde_json::from_str(pair[0]).unwrap();
+            assert_eq!((h.dir, h.format, h.porchr.as_str(), h.adapter.as_str(), h.adapter_version.as_str()), (RawDir::Run, RAW_FORMAT, crate::PORCHR_VERSION, "claude", "7.7.7"));
+            assert!(pair[1].ends_with(r#","msg":{"type": "probe"}}"#), "그 실행의 줄은 머리줄 뒤: {}", pair[1]);
+        }
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// ADR-0030: 하루 넘게 쓰지 않은 원본은 닫고 압축한다. raw_keep_days는 고를 때만, 그보다 오래된 압축 조각만 지운다
+    #[test]
+    fn raw_maintenance_compresses_idle_segments_and_prunes_only_when_asked() {
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(WritesThenFails)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let s = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+        assert!(hub.prompt(&s, "하나".into(), &Author::user(None)).is_err());
+        let dir = s.dir().to_path_buf();
+        let age = |p: &std::path::Path, days: u64| {
+            let t = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86400);
+            std::fs::OpenOptions::new().write(true).open(p).unwrap().set_modified(t).unwrap();
+        };
+        hub.maintain_raw(std::time::SystemTime::now());
+        assert!(dir.join("raw.jsonl").exists(), "방금 쓴 원본은 그대로");
+        age(&dir.join("raw.jsonl"), 2);
+        hub.maintain_raw(std::time::SystemTime::now());
+        let z = dir.join("raw.0001.jsonl.zst");
+        assert!(z.exists() && !dir.join("raw.jsonl").exists(), "하루 넘게 쓰지 않으면 압축");
+        age(&z, 30);
+        hub.maintain_raw(std::time::SystemTime::now());
+        assert!(z.exists(), "raw_keep_days가 없으면 지우지 않는다");
+        std::fs::write(&paths.config, "[store]\nraw_keep_days = 0\n").unwrap();
+        hub.maintain_raw(std::time::SystemTime::now());
+        assert!(z.exists(), "0은 받지 않는다 (지우지 않는다)");
+        std::fs::write(&paths.config, "[store]\nraw_keep_days = 29\n").unwrap();
+        hub.maintain_raw(std::time::SystemTime::now());
+        assert!(!z.exists(), "29일보다 오래된 압축 조각은 지운다");
+        assert!(dir.join("events.jsonl").exists() && dir.join("session.json").exists());
+        // 다시 띄우면 새 지금 조각, 실행 머리줄부터
+        assert!(hub.prompt(&s, "둘".into(), &Author::user(None)).is_err());
+        assert!(std::fs::read_to_string(dir.join("raw.jsonl")).unwrap().starts_with(r#"{"ts":"#));
+        assert!(std::fs::read_to_string(dir.join("raw.jsonl")).unwrap().lines().next().unwrap().contains(r#""dir":"run""#));
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 검토 R1: 원본 정리를 멈추면 도는 정리가 끝난 뒤에야 돌아오고, 그 뒤로는 돌지 않는다
+    /// (코어가 잠금을 놓은 뒤 남은 정리가 새 코어와 같은 폴더를 압축하지 않게)
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stopping_raw_maintenance_waits_for_the_running_pass() {
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(WritesThenFails)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let age = |p: &std::path::Path| {
+            let t = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86400);
+            std::fs::OpenOptions::new().write(true).open(p).unwrap().set_modified(t).unwrap();
+        };
+        let mut dirs = vec![];
+        let count = |d: &std::path::Path| {
+            let mut n = 0;
+            crate::raw::for_each_line(d, |_| {
+                n += 1;
+                Ok(())
+            })
+            .unwrap();
+            n
+        };
+        for _ in 0..2 {
+            let s = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+            assert!(hub.prompt(&s, "하나".into(), &Author::user(None)).is_err());
+            // 압축에 시간이 들게 크게 (서로 다른 글이라 잘 줄지 않는다)
+            let mut big = String::new();
+            for i in 0..60_000u32 {
+                big.push_str(&format!("{{\"ts\":{i},\"dir\":\"out\",\"msg\":{{\"n\":\"{}\"}}}}\n", uuid::Uuid::new_v4()));
+            }
+            std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(s.dir().join("raw.jsonl")).unwrap(), big.as_bytes()).unwrap();
+            age(&s.dir().join("raw.jsonl"));
+            dirs.push(s.dir().to_path_buf());
+        }
+        let task = hub.spawn_raw_maintenance();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let t = std::time::Instant::now();
+        hub.stop_raw_maintenance(task).await;
+        // 압축 도중에도 멈춘다 (큰 원본이어도 porchr stop의 10초 안에 꺼지게)
+        assert!(t.elapsed() < std::time::Duration::from_secs(3), "멈추는 데 {:?}", t.elapsed());
+        let names = |d: &std::path::Path| std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        for d in &dirs {
+            let n = names(d);
+            assert!(!n.iter().any(|x| x.ends_with(".tmp")), "멈춘 뒤 임시 파일이 남지 않는다: {n:?}");
+            // 압축을 마쳤거나, 닫았지만 압축 전(raw.0001.jsonl, 다음 코어가 마저 한다)이거나, 그대로다. 원본 줄은 그대로
+            assert_eq!(count(d), 60_002, "{n:?}");
+        }
+        // 멈춘 뒤에는 정리하지 않는다
+        let before: Vec<Vec<String>> = dirs.iter().map(|d| names(d)).collect();
+        hub.maintain_raw(std::time::SystemTime::now());
+        assert_eq!(before, dirs.iter().map(|d| names(d)).collect::<Vec<_>>());
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 늦게 띄우고(띄우는 데 시간이 든다) 무엇이든 받는 에이전트
+    #[derive(Default)]
+    struct SlowSpawn {
+        spawns: std::sync::atomic::AtomicUsize,
+    }
+    struct NullProcess;
+    impl crate::adapter::AgentProcess for NullProcess {
+        fn prompt(&self, _: &str, _: &Author) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn respond_permission(&self, _: &crate::adapter::Pending, _: &Answer, _: &Author) -> anyhow::Result<Option<String>> {
+            Ok(None)
+        }
+        fn respond_elicitation(&self, _: &crate::adapter::Pending, _: &ElicitationAnswer, _: &Author) -> anyhow::Result<Option<String>> {
+            Ok(None)
+        }
+        fn interrupt(&self, _: &Author) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn close_input(&self) {}
+        fn kill(&self) {}
+    }
+    impl AgentAdapter for SlowSpawn {
+        fn name(&self) -> &'static str {
+            "claude"
+        }
+        fn version(&self) -> &'static str {
+            "1"
+        }
+        fn permission_modes(&self) -> &'static [&'static str] {
+            &["manual"]
+        }
+        fn setup_choices(&self) -> Vec<porchr_proto::PermissionChoice> {
+            vec![]
+        }
+        fn spawn(&self, _: SpawnSpec, _: Arc<dyn crate::adapter::AgentSink>) -> anyhow::Result<Box<dyn crate::adapter::AgentProcess>> {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            self.spawns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Box::new(NullProcess))
+        }
+    }
+
+    /// 검토 R7b: 두 연결이 같은 세션에 동시에 질문해도 CLI는 한 번만 띄운다 (실행 머리줄도 하나, 나중 질문은 "턴이 도는 중")
+    #[test]
+    fn concurrent_prompts_spawn_once() {
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(SlowSpawn::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let s = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+        let threads: Vec<_> = (0..2)
+            .map(|i| {
+                let (hub, s) = (hub.clone(), s.clone());
+                std::thread::spawn(move || hub.prompt(&s, format!("질문 {i}"), &Author::user(None)).map_err(|e| e.code))
+            })
+            .collect();
+        let mut results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        results.sort_by_key(|r| r.is_err());
+        assert!(results[0].is_ok() && results[1] == Err(code::SESSION_BUSY), "{results:?}");
+        assert_eq!(adapter.spawns.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let raw = std::fs::read_to_string(s.dir().join("raw.jsonl")).unwrap();
+        assert_eq!(raw.matches(r#""dir":"run""#).count(), 1);
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
     #[test]
     fn a_failed_launch_does_not_keep_the_decided_mode() {
         use porchr_proto::SetupSetParams;
@@ -967,7 +1264,7 @@ mod tests {
         let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
         let s = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         hub.setup_set(SetupSetParams { agent: "claude".into(), choice: "bypass".into() }).unwrap();
-        assert!(hub.prompt(&s, "hi".into()).is_err(), "ModesOnly는 띄우지 못한다");
+        assert!(hub.prompt(&s, "hi".into(), &Author::user(None)).is_err(), "ModesOnly는 띄우지 못한다");
         assert_eq!(s.permission_mode(), (None, None), "띄우지 못하면 정한 모드를 남기지 않는다 (검토 R1)");
         assert!(s.permission_undecided(), "다음에 띄울 때 다시 정한다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();

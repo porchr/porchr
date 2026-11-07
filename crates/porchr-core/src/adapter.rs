@@ -9,6 +9,7 @@
 //! 어댑터는 세션 상태(idle/running…)를 직접 바꾸지 않는다. 세션이 이벤트를 보고 바꾼다.
 
 use anyhow::Result;
+use porchr_proto::store::InputBy;
 use porchr_proto::{ElicitationAction, ElicitationRequest, ElicitationValue, EventBody, PendingPermission, PermissionOption, PermissionRequest};
 use std::collections::BTreeMap;
 use serde_json::Value;
@@ -18,6 +19,9 @@ use std::sync::Arc;
 pub trait AgentAdapter: Send + Sync {
     /// 세션을 만들 때 쓰는 이름 (예: "claude")
     fn name(&self) -> &'static str;
+
+    /// 어댑터 버전 (원본의 실행 머리줄 `adapterVersion`, ADR-0031)
+    fn version(&self) -> &'static str;
 
     /// CLI에 넘길 수 있는 권한 모드 (ADR-0009). 모르는 값은 세션을 만들 때 거절한다
     fn permission_modes(&self) -> &'static [&'static str];
@@ -62,17 +66,19 @@ pub struct McpServerSpec {
 }
 
 pub trait AgentProcess: Send + Sync {
+    // `by`: 그 입력을 보낸 주체. 표준 입력에 쓴 줄과 같이 원본에 남긴다 (`RawIo::In`, ADR-0031 Q3)
+
     /// 사용자 글을 보낸다. 턴이 끝나면 sink에 `turn_ended`가 온다
-    fn prompt(&self, text: &str) -> Result<()>;
+    fn prompt(&self, text: &str, by: &Author) -> Result<()>;
 
     /// 권한 요청에 답한다. 에이전트에 글(거절 이유 등)을 보냈으면 그 글을 돌려준다 (이벤트에 남는다, ADR-0023)
-    fn respond_permission(&self, pending: &Pending, answer: &Answer) -> Result<Option<String>>;
+    fn respond_permission(&self, pending: &Pending, answer: &Answer, by: &Author) -> Result<Option<String>>;
 
     /// 에이전트의 질문에 답한다. 에이전트에 글을 보냈으면 그 글을 돌려준다
-    fn respond_elicitation(&self, pending: &Pending, answer: &ElicitationAnswer) -> Result<Option<String>>;
+    fn respond_elicitation(&self, pending: &Pending, answer: &ElicitationAnswer, by: &Author) -> Result<Option<String>>;
 
     /// 지금 턴을 멈춘다. 턴은 `stop_reason: cancelled`로 끝나야 한다
-    fn interrupt(&self) -> Result<()>;
+    fn interrupt(&self, by: &Author) -> Result<()>;
 
     /// 표준 입력을 닫는다. CLI는 스스로 끝나야 한다
     fn close_input(&self);
@@ -83,8 +89,8 @@ pub trait AgentProcess: Send + Sync {
 
 /// 어댑터가 세션에 넘기는 것. 세션([`crate::session::Session`])이 구현한다
 pub trait AgentSink: Send + Sync {
-    /// CLI와 주고받은 원본 (ADR-0013: raw.jsonl)
-    fn raw(&self, dir: RawDir, msg: &Value);
+    /// CLI와 주고받은 줄 (ADR-0013·0031: 원본). 주고받은 글 그대로 넘긴다
+    fn raw(&self, io: RawIo<'_>);
 
     /// 공통 이벤트. `turn_ended`를 받으면 세션이 남은 권한 요청을 닫고 idle로 둔다
     fn event(&self, body: EventBody);
@@ -102,23 +108,33 @@ pub trait AgentSink: Send + Sync {
     fn exited(&self, code: Option<i32>);
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RawDir {
-    /// 코어 → CLI
-    In,
-    /// CLI → 코어
-    Out,
-    /// CLI 표준 에러
-    Err,
+/// CLI와 주고받은 줄 하나 (줄바꿈 없이, 주고받은 글 그대로)
+#[derive(Debug, Clone, Copy)]
+pub enum RawIo<'a> {
+    /// porchr가 CLI 표준 입력에 쓴 줄과 그 입력을 보낸 주체
+    In { line: &'a str, by: &'a Author },
+    /// CLI 표준 출력 줄 (받은 바이트, 끝의 `\n`만 뺀다. UTF-8이 아니어도)
+    Out(&'a [u8]),
+    /// CLI 표준 에러 줄 (받은 바이트)
+    Err(&'a [u8]),
 }
 
-impl RawDir {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::In => "in",
-            Self::Out => "out",
-            Self::Err => "err",
-        }
+/// 입력을 보낸 주체 (ADR-0031 Q3): 사용자(어느 클라이언트로) 또는 porchr 자신
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Author {
+    pub by: InputBy,
+    /// 사용자일 때: 그 클라이언트가 `core.hello`에서 알린 이름 그대로. hello를 하지 않은 연결이면 없다
+    pub client: Option<String>,
+}
+
+impl Author {
+    pub fn user(client: Option<String>) -> Self {
+        Self { by: InputBy::User, client }
+    }
+
+    /// porchr가 스스로 보낸 것 (`initialize`, `mcp_status`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기)
+    pub fn porchr() -> Self {
+        Self { by: InputBy::Porchr, client: None }
     }
 }
 

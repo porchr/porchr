@@ -20,7 +20,7 @@ mod tools;
 pub use normalize::{ClaudeNormalizer, Out};
 
 use anyhow::{Context, Result};
-use porchr_core::adapter::{AgentAdapter, AgentProcess, AgentSink, McpServerSpec, RawDir, SpawnSpec};
+use porchr_core::adapter::{AgentAdapter, AgentProcess, AgentSink, McpServerSpec, RawIo, SpawnSpec};
 use porchr_proto::{AgentLaunch, AgentOutput, AgentOutputKind, AgentWarning, EventBody, LaunchArgs, LaunchMcpServer, PermissionChoice};
 use process::ClaudeProcess;
 use std::ffi::OsString;
@@ -181,12 +181,18 @@ fn launch_record(bin: &str, spec: &SpawnSpec, args: Vec<LaunchArgs>, env: &Child
             })
             .collect(),
         control_requests: vec!["initialize".into(), "mcp_status".into()],
+        // 코어가 채운다 (session.rs)
+        porchr_version: None,
     }
 }
 
 impl AgentAdapter for ClaudeAdapter {
     fn name(&self) -> &'static str {
         "claude"
+    }
+
+    fn version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
     }
 
     fn permission_modes(&self) -> &'static [&'static str] {
@@ -225,25 +231,34 @@ impl AgentAdapter for ClaudeAdapter {
             spec.permission_mode.as_deref().unwrap_or("settings.json")
         );
 
-        let (tx, rx) = mpsc::unbounded_channel::<String>();
-        tokio::spawn(process::writer_loop(stdin, rx));
-        {
+        let (tx, rx) = mpsc::unbounded_channel::<process::Outgoing>();
+        tokio::spawn(process::writer_loop(stdin, rx, sink.clone()));
+        // 표준 에러: 바이트로 읽는다 (UTF-8이 아니어도 멈추지 않는다). 원본에는 받은 그대로, 이벤트 글은 고친 글에서 끝의 \r만 뺀다
+        let stderr_done = {
             let sink = sink.clone();
             tokio::spawn(async move {
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
+                let mut rd = BufReader::new(stderr);
+                let mut buf = Vec::new();
+                loop {
+                    buf.clear();
+                    match rd.read_until(b'\n', &mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    let bytes = buf.strip_suffix(b"\n").unwrap_or(&buf);
+                    sink.raw(RawIo::Err(bytes));
+                    let line = String::from_utf8_lossy(bytes.strip_suffix(b"\r").unwrap_or(bytes)).into_owned();
                     let raw = serde_json::Value::String(line.clone());
-                    sink.raw(RawDir::Err, &raw);
                     sink.event(EventBody::AgentOutput(AgentOutput { kind: AgentOutputKind::Stderr, source: "stderr".into(), text: Some(line), raw, meta: None }));
                 }
-            });
-        }
+            })
+        };
         let interrupt_sent = Arc::new(AtomicBool::new(false));
         let kill = Arc::new(Notify::new());
         let normalizer = ClaudeNormalizer::new(spec.cwd.clone(), interrupt_sent.clone());
         // 읽는 쪽은 약한 핸들만 쥔다. 그래야 close_input으로 표준 입력이 닫힌다
-        tokio::spawn(process::reader_loop(sink.clone(), child, stdout, tx.downgrade(), normalizer, kill.clone()));
-        let process = ClaudeProcess::new(tx, sink, interrupt_sent, kill);
+        tokio::spawn(process::reader_loop(sink.clone(), child, stdout, tx.downgrade(), normalizer, kill.clone(), stderr_done));
+        let process = ClaudeProcess::new(tx, interrupt_sent, kill);
         if let Err(e) = process.request_initialize() {
             porchr_core::plog!("세션 {}: initialize를 보내지 못했다: {e:#}", spec.session_id);
         }

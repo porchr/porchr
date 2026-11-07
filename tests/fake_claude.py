@@ -13,6 +13,9 @@
 - 줄 사이 간격: PORCHR_FAKE_DELAY (초, 기본 0.002)
 - PORCHR_FAKE_STDERR가 있으면 띄우자마자 그 글을 표준 에러에 한 줄 쓴다 (코어가 agent_output으로 보이는지, ADR-0023)
 - 받은 argv를 PORCHR_FAKE_ARGV_LOG에, 막혀야 할 환경 변수가 새어 들어왔으면 PORCHR_FAKE_ENV_LOG에 남긴다
+- 표준 출력에 쓴 줄을 PORCHR_FAKE_OUT_LOG에 그대로 남긴다 (원본이 바이트까지 같은지, ADR-0031)
+- PORCHR_FAKE_ACCOUNT_EMAIL이 있으면 initialize 답의 계정 이메일을 그것으로 (라벨·색인에 베끼지 않는지, ADR-0031)
+- PORCHR_FAKE_ODD_LINES가 있으면 띄우자마자 표준 출력에 UTF-8이 아닌 줄·빈 줄·CRLF 줄, 표준 에러에 UTF-8이 아닌 줄을 쓴다 (검토 R8)
 """
 import json
 import os
@@ -65,8 +68,15 @@ def stdin_reader():
     inbox.put(None)
 
 
+OUT_LOG = os.environ.get("PORCHR_FAKE_OUT_LOG")
+
+
 def out(m):
-    sys.stdout.write(json.dumps(m, ensure_ascii=False) + "\n")
+    line = json.dumps(m, ensure_ascii=False)
+    if OUT_LOG:
+        with open(OUT_LOG, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    sys.stdout.write(line + "\n")
     sys.stdout.flush()
 
 
@@ -170,6 +180,9 @@ def initialize_response(fixture):
                 m = json.loads(line).get("msg") or {}
                 r = (m.get("response") or {}).get("response")
                 if m.get("type") == "control_response" and isinstance(r, dict) and "commands" in r:
+                    email = os.environ.get("PORCHR_FAKE_ACCOUNT_EMAIL")
+                    if email and isinstance(r.get("account"), dict):
+                        r["account"]["email"] = email
                     return r
     except OSError:
         pass
@@ -178,6 +191,12 @@ def initialize_response(fixture):
 
 def main():
     log_start()
+    if os.environ.get("PORCHR_FAKE_ODD_LINES"):
+        sys.stdout.flush()
+        sys.stdout.buffer.write(b'\xff\xfe broken\n\n{"type":"x_crlf"}\r\n')
+        sys.stdout.buffer.flush()
+        sys.stderr.buffer.write(b"\xc3\n")
+        sys.stderr.buffer.flush()
     if os.environ.get("PORCHR_FAKE_STDERR"):
         sys.stderr.write(os.environ["PORCHR_FAKE_STDERR"] + "\n")
         sys.stderr.flush()

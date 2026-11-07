@@ -47,6 +47,8 @@ pub trait EventLog: Send {
     fn last_seq(&self) -> u64;
     fn append(&mut self, body: EventBody) -> Result<Event>;
     fn append_raw(&mut self, io: RawIo<'_>) -> Result<()>;
+    /// 원본의 실행 머리줄 (CLI를 띄울 때마다)
+    fn append_run(&mut self, header: &porchr_proto::store::RunHeader) -> Result<()>;
 }
 
 /// 읽는 쪽. 쓰는 쪽과 따로 돌아서, 긴 기록을 읽는 동안 이벤트 쓰기를 막지 않는다
@@ -104,6 +106,10 @@ impl EventLog for JsonlEventLog {
 
     fn append_raw(&mut self, io: RawIo<'_>) -> Result<()> {
         self.raw.append(now_ms(), &io)
+    }
+
+    fn append_run(&mut self, header: &porchr_proto::store::RunHeader) -> Result<()> {
+        self.raw.append_run(header)
     }
 }
 

@@ -247,6 +247,14 @@ impl Session {
         self.process.lock().unwrap().is_some()
     }
 
+    /// 원본에 실행 머리줄을 쓴다 (ADR-0031 Q2). CLI를 띄우기 바로 전에 부른다: 띄우지 못해도 띄우려 한 사실이 남는다
+    pub fn begin_run(&self, adapter: &str, adapter_version: &str) {
+        let header = porchr_proto::store::RunHeader::new(crate::now_ms(), crate::PORCHR_VERSION, adapter, adapter_version);
+        if let Err(e) = self.inner.lock().unwrap().log.append_run(&header) {
+            plog!("세션 {}: 원본에 실행 머리줄을 쓰지 못했다: {e:#}", self.id);
+        }
+    }
+
     /// 띄운 프로세스를 둔다. `decided`: 처음 띄울 때 정한 권한 모드 (띄운 뒤에야 세션에 남긴다)
     pub fn set_process(&self, p: Box<dyn AgentProcess>, decided: Option<porchr_proto::EffectiveMode>) -> Result<()> {
         *self.process.lock().unwrap() = Some(p);
@@ -589,7 +597,11 @@ impl AgentSink for Session {
         }
     }
 
-    fn event(&self, body: EventBody) {
+    fn event(&self, mut body: EventBody) {
+        // porchr 버전은 코어가 채운다 (어댑터마다 잊지 않게, ADR-0031 C)
+        if let EventBody::AgentLaunch(l) = &mut body {
+            l.porchr_version.get_or_insert_with(|| crate::PORCHR_VERSION.to_string());
+        }
         let ended = matches!(body, EventBody::TurnEnded(_));
         if let EventBody::AvailableCommandsUpdate(c) = &body {
             self.commands.put(&self.agent, &self.cwd, &c.available_commands);

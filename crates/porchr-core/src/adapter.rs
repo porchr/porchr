@@ -19,6 +19,9 @@ pub trait AgentAdapter: Send + Sync {
     /// 세션을 만들 때 쓰는 이름 (예: "claude")
     fn name(&self) -> &'static str;
 
+    /// 어댑터 버전 (원본의 실행 머리줄 `adapterVersion`, ADR-0031)
+    fn version(&self) -> &'static str;
+
     /// CLI에 넘길 수 있는 권한 모드 (ADR-0009). 모르는 값은 세션을 만들 때 거절한다
     fn permission_modes(&self) -> &'static [&'static str];
 

@@ -6,7 +6,7 @@
 
 use crate::adapter::RawIo;
 use anyhow::Result;
-use porchr_proto::store::{InputBy, RawDir};
+use porchr_proto::store::{InputBy, RawDir, RunHeader};
 use serde::Serialize;
 use std::borrow::Cow;
 use std::fs::{File, OpenOptions};
@@ -77,6 +77,14 @@ impl RawWriter {
 
     pub fn append(&mut self, ts: u64, io: &RawIo<'_>) -> Result<()> {
         let line = encode(ts, io);
+        self.file()?.write_all(line.as_bytes())?;
+        Ok(())
+    }
+
+    /// 실행 머리줄 (Q2): CLI를 띄우기 바로 전에 한 줄. 다음 머리줄까지의 줄은 이 실행의 것이다
+    pub fn append_run(&mut self, header: &RunHeader) -> Result<()> {
+        let mut line = serde_json::to_string(header)?;
+        line.push('\n');
         self.file()?.write_all(line.as_bytes())?;
         Ok(())
     }

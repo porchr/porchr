@@ -181,12 +181,18 @@ fn launch_record(bin: &str, spec: &SpawnSpec, args: Vec<LaunchArgs>, env: &Child
             })
             .collect(),
         control_requests: vec!["initialize".into(), "mcp_status".into()],
+        // 코어가 채운다 (session.rs)
+        porchr_version: None,
     }
 }
 
 impl AgentAdapter for ClaudeAdapter {
     fn name(&self) -> &'static str {
         "claude"
+    }
+
+    fn version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
     }
 
     fn permission_modes(&self) -> &'static [&'static str] {

@@ -339,6 +339,7 @@ impl Hub {
                 mcp: self.mcp_spec(s),
                 pass_env: claude.pass_env,
             };
+            s.begin_run(adapter.name(), adapter.version());
             let p = adapter.spawn(spec, s.clone()).map_err(|e| {
                 let msg = format!("에이전트를 띄우지 못했다: {e:#}");
                 s.emit(EventBody::error(msg.clone()));
@@ -915,6 +916,9 @@ mod tests {
         fn name(&self) -> &'static str {
             "claude"
         }
+        fn version(&self) -> &'static str {
+            "9.9.9"
+        }
         fn permission_modes(&self) -> &'static [&'static str] {
             &["manual", "auto", "bypassPermissions", "plan"]
         }
@@ -955,6 +959,49 @@ mod tests {
         std::fs::write(&paths.config, "[claude]\ndefault_permision_mode = \"plan\"\n").unwrap();
         assert!(hub.setup_info().agents[0].errors.iter().any(|e| e.contains("설정 파일")), "setup.get은 돌고 설정 파일 오류를 알린다 (검토 R3로 바꿈)");
         assert_eq!(hub.default_permission_mode(&ModesOnly).unwrap_err().code, code::BAD_CONFIG, "설정 파일을 읽지 못하면 띄우지 않는다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 띄우면서 원본에 한 줄 쓰고 실패한다 (실행 머리줄이 그 줄보다 먼저인지 본다)
+    struct WritesThenFails;
+    impl AgentAdapter for WritesThenFails {
+        fn name(&self) -> &'static str {
+            "claude"
+        }
+        fn version(&self) -> &'static str {
+            "7.7.7"
+        }
+        fn permission_modes(&self) -> &'static [&'static str] {
+            &["manual"]
+        }
+        fn setup_choices(&self) -> Vec<porchr_proto::PermissionChoice> {
+            vec![]
+        }
+        fn spawn(&self, _: SpawnSpec, sink: Arc<dyn crate::adapter::AgentSink>) -> anyhow::Result<Box<dyn crate::adapter::AgentProcess>> {
+            sink.raw(crate::adapter::RawIo::Out(r#"{"type": "probe"}"#));
+            anyhow::bail!("띄우지 않는다")
+        }
+    }
+
+    /// ADR-0031 Q2: CLI를 띄울 때마다 원본에 실행 머리줄 하나가 그 실행의 줄보다 먼저 (띄우지 못해도 띄우려 한 사실은 남는다)
+    #[test]
+    fn every_launch_writes_a_run_header_first() {
+        use porchr_proto::store::{RawDir, RunHeader, RAW_FORMAT};
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(WritesThenFails)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let s = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+        assert!(hub.prompt(&s, "하나".into()).is_err());
+        assert!(hub.prompt(&s, "둘".into()).is_err());
+        let text = std::fs::read_to_string(paths.sessions_dir().join(&s.id).join("raw.jsonl")).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4, "{text}");
+        for pair in lines.chunks(2) {
+            let h: RunHeader = serde_json::from_str(pair[0]).unwrap();
+            assert_eq!((h.dir, h.format, h.porchr.as_str(), h.adapter.as_str(), h.adapter_version.as_str()), (RawDir::Run, RAW_FORMAT, crate::PORCHR_VERSION, "claude", "7.7.7"));
+            assert!(pair[1].ends_with(r#","msg":{"type": "probe"}}"#), "그 실행의 줄은 머리줄 뒤: {}", pair[1]);
+        }
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

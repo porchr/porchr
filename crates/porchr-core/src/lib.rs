@@ -22,3 +22,6 @@ pub mod setup;
 pub mod store;
 
 pub use log::now_ms;
+
+/// 이 porchr의 버전 (원본의 실행 머리줄, `agent_launch.porchrVersion`, ADR-0031)
+pub const PORCHR_VERSION: &str = env!("CARGO_PKG_VERSION");

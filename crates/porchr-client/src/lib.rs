@@ -72,9 +72,26 @@ impl VersionGap {
     }
 }
 
-/// 깐 porchr 바이너리([`porchr_bin`])의 버전. `porchr --version`의 `porchr <버전>`에서 읽는다. 실행하지 못하면 None
+/// `porchr --version`을 기다리는 시간. 넘으면 모르는 것으로 한다 (porchr-ui의 켜기·다시 붙기를 막지 않게, 검토 U2)
+const VERSION_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// 깐 porchr 바이너리([`porchr_bin`])의 버전. `porchr --version`의 `porchr <버전>`에서 읽는다. 실행하지 못하거나 늦으면 None
 pub async fn installed_porchr_version() -> Option<String> {
-    let out = tokio::process::Command::new(porchr_bin()).arg("--version").stdin(std::process::Stdio::null()).output().await.ok()?;
+    version_of(&porchr_bin(), VERSION_WAIT).await
+}
+
+async fn version_of(bin: &std::path::Path, wait: std::time::Duration) -> Option<String> {
+    use std::process::Stdio;
+    let child = tokio::process::Command::new(bin)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    // 늦으면 future를 버린다: kill_on_drop이 그 프로세스를 끈다
+    let out = tokio::time::timeout(wait, child.wait_with_output()).await.ok()?.ok()?;
     if !out.status.success() {
         return None;
     }
@@ -89,6 +106,29 @@ fn parse_version(out: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn installed_version_gives_up_on_a_slow_binary() {
+        let dir = std::env::temp_dir().join(format!("porchr-version-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = |name: &str, body: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            let p = dir.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let ok = script("ok", "echo 'porchr 1.2.3'");
+        assert_eq!(version_of(&ok, std::time::Duration::from_secs(5)).await.as_deref(), Some("1.2.3"));
+        let slow = script("slow", "exec sleep 30");
+        let t = std::time::Instant::now();
+        assert_eq!(version_of(&slow, std::time::Duration::from_millis(200)).await, None, "늦으면 모른다");
+        assert!(t.elapsed() < std::time::Duration::from_secs(3), "기다리지 않는다: {:?}", t.elapsed());
+        let fails = script("fails", "echo 'porchr 1'; exit 3");
+        assert_eq!(version_of(&fails, std::time::Duration::from_secs(5)).await, None);
+        assert_eq!(version_of(&dir.join("없음"), std::time::Duration::from_secs(5)).await, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn version_gap_only_when_versions_differ() {

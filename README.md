@@ -22,6 +22,10 @@ UI 없이 돌아가는 서버. 여러 회사의 코딩 에이전트 CLI를 실�
   - `porchr search 보드 --here`, `porchr search "오른쪽 창" --kind agent,board --json` (셸 따옴표로 묶은 말도 한 말이다). 결과 줄은 `시각  세션id:seq  종류  앞뒤 글`이고, 앞뒤 글은 porchr가 자른 요약이다 (ADR-0023 예외 3번, 원문은 그 메시지에서 본다). RPC `search.query`
   - 그 메시지에서 열기: `porchr ui <id> --seq <n>` (결과의 `id:seq`). porchr-ui 안에서는 세션 찾기 창(내장 Ctrl+F, porchr-nvim `Space sg`)에서 Enter
   - 색인(`index.sqlite`)은 지워도 된다: `porchr stop` 뒤 `porchr reindex`로 원본(세션 기록, `board.md`)에서 다시 만든다
+- **세션 폴더 (ADR-0013·0030·0031):** `~/.local/state/porchr/sessions/<id>/`에 `session.json`(메타), `events.jsonl`(공통 이벤트), 원본(CLI와 주고받은 줄), `board.md`. 원본은 지금 쓰는 `raw.jsonl`과, 하루 넘게 쓰지 않아 닫고 zstd로 압축한 `raw.0001.jsonl.zst`, `raw.0002…` 조각이다
+  - 원본 보기: `porchr raw <세션>` (압축 조각도 풀어서 차례대로, 코어 없이). 직접 보려면 `zstdcat raw.*.jsonl.zst; cat raw.jsonl`, 찾기는 `zstdgrep`. 한 줄에 JSON 하나라 `jq`가 그대로 된다
+  - 원본은 기본으로 지우지 않는다. 디스크를 아끼려면 설정 파일 `[store] raw_keep_days = 90`: 마지막으로 쓴 지 그 날수가 지난 압축 조각만 지운다 (`events.jsonl`·`session.json`은 지우지 않는다. 한 일은 `logs/core.log`에)
+  - 형식은 프로토콜처럼 더하기만 한다 (`schema/raw.json`·`schema/session.json`, 형식 번호는 `porchr-proto` `store`). 더 새 porchr가 쓴 세션은 건너뛰고 core.log에 알린다
 - **처음 실행 답 (ADR-0024, 7-1a):** 새 세션을 어떤 권한 모드로 띄울지. 셋(manual·auto·bypass)에서 고르고, 답은 `~/.local/state/porchr/setup.json`에 둔다 (`~/.config`에는 쓰지 않는다). `porchr setup`(번호로 고르기, `--permission-mode manual|auto|bypass`로 바로), porchr-ui 처음 실행 창(답도 설정 파일 값도 없으면 켤 때 뜬다), porchr-nvim `Space ap`이 같은 답을 쓴다. RPC `setup.get`·`setup.set`, 알림 `setup.changed`
   - 순서: 세션 옵션 > 설정 파일 `[claude] default_permission_mode` > 처음 실행 답 > 없음(claude 자기 설정. `claude -p`의 내장 기본값은 manual). 창에 없는 모드(acceptEdits, plan, dontAsk)는 설정 파일이나 세션 옵션으로
   - bypass 줄에는 Claude Code가 대화형으로 bypass를 켤 때 띄우는 경고 창의 글을 그대로 옮긴다 (`-p`에서는 그 창이 뜨지 않는다. 2.1.319에서 옮겼다, `crates/porchr-claude/src/lib.rs`)
@@ -47,7 +51,7 @@ PHILOSOPHY.md 3번: porchr가 에이전트 입력에 더하는 것(인자, 안�
 |---|---|---|---|
 | MCP 안내 글·도구 설명 | `porchr-core/src/mcp.rs`의 `INSTRUCTIONS` + 사용자 칸 목록, 도구 넷의 설명과 입력 모양. Claude의 맥락에 들어간다 | 늘 | `agent_launch.mcpServers[]` |
 | 환경 변수 빼기 | `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`. 넘길 이름은 `[claude] pass_env = ["ANTHROPIC_BASE_URL"]` (ADR-0023) | 늘 | `agent_launch.envRemoved`·`envPassed` (이름만, 값은 남기지 않는다) |
-| 제어 요청 | `initialize`(띄우자마자), `mcp_status`(띄운 뒤 1·3·8초). 모델이 읽는 글은 아니다 | 늘 | `agent_launch.controlRequests`, `raw.jsonl` |
+| 제어 요청 | `initialize`(띄우자마자), `mcp_status`(띄운 뒤 1·3·8초). 모델이 읽는 글은 아니다 | 늘 | `agent_launch.controlRequests`, 원본(`porchr raw`, `by: porchr`) |
 | 거절할 때 보내는 글 | 사용자가 이유를 쓰지 않으면 `사용자가 거절했다 (porchr)` | 권한 요청을 거절할 때 | `permission_resolved.sentMessage` |
 | 질문에 답하지 않을 때 보내는 글 | `사용자가 질문에 답하지 않았다 (porchr)` | 질문을 거절할 때 | `elicitation_resolved.sentMessage` |
 | 모르는 제어 요청의 답 | 오류 `porchr: <종류> 미지원` | claude가 porchr가 모르는 제어 요청을 보낼 때 | `agent_output`(`unsupported_request`)의 `_meta.porchr.reply` |
@@ -56,6 +60,22 @@ PHILOSOPHY.md 3번: porchr가 에이전트 입력에 더하는 것(인자, 안�
 사용자 글과 질문의 답은 받은 그대로 보낸다.
 
 porchr-ui 대화 화면에는 이것을 두지 않는다 (가독성, 사용자 결정 2026-11-06, ADR-0025). `porchr events <세션>`(JSON 줄, 또는 `--text`)과 이 표로 본다.
+
+## porchr가 기록에 더하는 것
+
+PHILOSOPHY.md 3번과 같은 방식 (ADR-0031 L3): CLI가 보낸 줄(`msg`)은 바꾸지 않는다. **바이트까지 받은 그대로다** (키 순서·띄어쓰기·이스케이프·숫자 표기). porchr가 더하는 것은 겉봉과 따로 둔 줄뿐이고 아래가 전부다. **여기를 바꾸면 이 표도 같이 고친다.** 코드는 `crates/porchr-core/src/raw.rs`, 모양은 `crates/porchr-proto/src/store.rs`.
+
+| 어디 | 무엇 | 값 |
+|---|---|---|
+| 원본 줄마다 | `ts`, `dir` | porchr가 주고받은 시각(ms), `in`(porchr → CLI 표준 입력)·`out`(CLI 표준 출력)·`err`(CLI 표준 에러) |
+| 원본 `in` 줄 | `by` | `user`(사용자가 한 것: 보낸 글, 권한·질문 답, 턴 멈추기) 또는 `porchr`(porchr가 스스로: `initialize`, `mcp_status`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기) |
+| 원본 `in` 줄 (`by: user`) | `client` | 그 일을 한 클라이언트가 `core.hello`에서 알린 이름 그대로 (`porchr-ui`, `porchr-cli`). hello를 하지 않은 연결이면 없다 |
+| 원본, CLI를 띄울 때마다 한 줄 | 실행 머리줄 `{"ts","dir":"run","format","porchr","adapter","adapterVersion"}` | 원본 형식(2), porchr 버전, 어댑터 이름·버전. 다음 머리줄까지의 줄은 그 실행의 것이다. 머리줄 없는 줄은 2026-11-07 전 porchr가 쓴 것(형식 1, 버전 모름) |
+| 원본, JSON 아닌 줄 | `msg` 자리에 `{"_raw": 줄}`(표준 출력), JSON 문자열(표준 에러) | 줄 글은 그대로 |
+| `events.jsonl`의 `agent_launch` | `porchrVersion` | 띄운 porchr 버전 (위 표의 `agent_launch`에 더해서) |
+
+- 계정 정보(이메일 등)는 원본 안(`initialize` 답)에만 있고, 라벨·이벤트·색인·로그로 베끼지 않는다 (e2e 시험이 본다)
+- 모델 이름, CLI 버전처럼 원본에서 다시 알 수 있는 것은 라벨로 베끼지 않는다 (두 곳이면 어긋날 때 어느 쪽이 맞는지 모른다)
 
 ## 하지 않는 것
 

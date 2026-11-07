@@ -24,7 +24,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - **공개 계약을 바꿨으면** `PORCHR_UPDATE_SCHEMA=1 cargo test -p porchr-proto --test schema`로 `schema/protocol.json`을 다시 쓴다. 무언가를 지웠으면 `PROTOCOL_VERSION`을 올려야 시험이 통과한다 (ADR-0012)
 - 실제 claude 시험은 필요할 때만 하고 횟수를 적는다 (`porchr-meta/docs/p1-plan.md` 5장)
 - 녹화(`fixtures/claude/`)를 새로 넣을 때는 경로·계정·이메일을 가린다 (`fixtures/README.md`)
-- 녹음 전부·검색 차분 시험은 사용자 기록으로도 돌릴 수 있다 (커밋하지 않는다): `PORCHR_TEST_SESSIONS_DIR=~/.local/state/porchr/sessions cargo test -p porchr-claude every_recorded` (raw.jsonl), `… cargo test -p porchr-index-sqlite --test differential -- --nocapture` (events.jsonl)
+- 녹음 전부·검색 차분 시험은 사용자 기록으로도 돌릴 수 있다 (커밋하지 않는다): `PORCHR_TEST_SESSIONS_DIR=~/.local/state/porchr/sessions cargo test -p porchr-claude every_recorded` (원본 조각 전부, 압축 조각도), `… cargo test -p porchr-core recorded_raw -- --nocapture` (원본을 옛 방식과 같게 읽는지, ADR-0031), `… cargo test -p porchr-index-sqlite --test differential -- --nocapture` (events.jsonl)
 - `PORCHR_BIN=<다른 porchr> bash tests/e2e_fake.sh`로 다른 바이너리를 돌린다 (새 장면이 옛 빌드에서 실패하는지 볼 때)
 - 가짜 claude는 `--mcp-config`의 서버(`porchr mcp`)를 진짜처럼 띄운다. `PORCHR_FAKE_MCP_CALLS`로 첫 턴에 보드 도구를 부르게 한다 (`tests/fake_claude.py` 머리 주석)
 
@@ -40,3 +40,4 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - 보드는 `Hub::board_changed` 하나를 지난다 (RPC로 고칠 때, 밖에서 `board.md`를 고칠 때). 코어 시작·`reindex`는 `board.md`를 읽기만 한다
 - 찾는 뜻은 `search::matches_all`이 원본이다: 글을 `search::fold`(porchr-ui `/` 찾기와 같다)로 접어 글자 그대로 찾는다. SQLite는 접은 글을 trigram으로 색인하고, 한두 글자는 `instr`로 찾는다. 계약 시험(`index::search_contract`)과 차분 시험(`porchr-index-sqlite/tests/differential.rs`)이 같은 뜻인지 본다
 - 색인 스키마를 바꾸면 `porchr-index-sqlite`의 `INDEX_SCHEMA`를 올린다 (옛 색인은 지우고 새로 만든다)
+- 저장 형식 (ADR-0031): `session.json`·원본 줄의 모양은 `porchr-proto` `store`가 원본이고 `schema/raw.json`·`schema/session.json`에 스냅샷이 있다 (`PORCHR_UPDATE_SCHEMA=1 cargo test -p porchr-proto --test schema`). 지우거나 뜻을 바꾸면 `RAW_FORMAT`·`SESSION_FORMAT`을 올리고 옛 파일은 다시 쓰지 않고 읽을 때 옮긴다. e2e의 섞인 세션 장면은 `PORCHR_OLD_BIN=<그 전 porchr>`일 때만 돈다

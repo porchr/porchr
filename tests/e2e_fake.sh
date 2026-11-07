@@ -186,6 +186,48 @@ tail -1 "$TMP/argv-mode.log" | grep -q -- '"--resume"' || fail "이어가기여�
 tail -1 "$TMP/argv-mode.log" | grep -q -- '"--permission-mode", "auto"' || fail "이어가기도 같은 권한 모드로 떠야 한다"
 pass "이어가기도 같은 권한 모드"
 
+# 처음 실행 답 (ADR-0024, first-run.md 3장): 세션 옵션 > 설정 파일 > 처음 실행 답 > 없음. 모드는 claude를 처음 띄울 때 정한다
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_ARGV_LOG="$TMP/argv-setup.log"
+SID_EARLY="$("$BIN" new --cwd "$SANDBOX")"
+R="$("$BIN" setup < /dev/null)"
+grep -q "처음 실행 답: 아직 고르지 않았다" <<<"$R" || fail "답이 없으면 그렇게 보인다: $R"
+grep -q "새 세션: 넘기지 않는다" <<<"$R" || fail "답도 설정도 없으면 넘기지 않는다: $R"
+grep -q "1\. manual" <<<"$R" && grep -q "2\. auto" <<<"$R" && grep -q "3\. bypass" <<<"$R" || fail "셋을 manual → auto → bypass로: $R"
+grep -q "sandboxed container/VM" <<<"$R" || fail "bypass 줄에 Claude Code의 경고: $R"
+[ -e "$TMP/state/setup.json" ] && fail "입력 없이 끝나면 아무것도 기억하지 않는다"
+"$BIN" setup --permission-mode plan > /dev/null 2>&1 && fail "창에 없는 모드는 setup으로 고르지 않는다 (설정 파일·세션 옵션으로)"
+"$BIN" setup --permission-mode bypass > /dev/null || fail "setup --permission-mode bypass"
+grep -q '"bypass"' "$TMP/state/setup.json" || fail "답은 state 폴더에: $(cat "$TMP/state/setup.json")"
+R="$("$BIN" setup < /dev/null)"; grep -q "새 세션: bypassPermissions (처음 실행 답)" <<<"$R" || fail "답이 새 세션의 모드: $R"
+"$BIN" prompt "$SID_EARLY" "hi" --wait > /dev/null
+tail -1 "$TMP/argv-setup.log" | grep -q -- '"--permission-mode", "bypassPermissions"' || fail "답하기 전에 만든 세션도 처음 띄울 때 답을 쓴다: $(tail -1 "$TMP/argv-setup.log")"
+"$BIN" events "$SID_EARLY" > "$TMP/early.jsonl"
+python3 -I - "$TMP/early.jsonl" <<'PY' || fail "agent_launch의 권한 모드 갈래에 출처(setup): $(grep agent_launch "$TMP/early.jsonl")"
+import json, sys
+launch = [json.loads(l)["payload"] for l in open(sys.argv[1]) if '"kind":"agent_launch"' in l]
+g = [a for a in launch[-1]["args"] if a["group"] == "permission_mode"]
+assert g == [{"group": "permission_mode", "args": ["--permission-mode", "bypassPermissions"], "origin": "setup"}], g
+PY
+LS="$("$BIN" ls)"; grep "$SID_EARLY" <<<"$LS" | grep -q "권한모드=bypassPermissions" || fail "ls에 정한 모드: $LS"
+"$BIN" prompt "$SID" "hi" --wait > /dev/null
+tail -1 "$TMP/argv-setup.log" | grep -q -- '--permission-mode' && fail "답하기 전에 띄운 세션은 그대로 (모드 없음): $(tail -1 "$TMP/argv-setup.log")"
+printf '[claude]\ndefault_permission_mode = "plan"\n' > "$PORCHR_CONFIG"
+R="$("$BIN" setup < /dev/null)"; grep -q "새 세션: plan (설정 파일)" <<<"$R" || fail "설정 파일이 답보다 먼저다: $R"
+SID_C="$("$BIN" new --cwd "$SANDBOX")"; "$BIN" prompt "$SID_C" "hi" --wait > /dev/null
+tail -1 "$TMP/argv-setup.log" | grep -q -- '"--permission-mode", "plan"' || fail "설정 파일이 답보다 먼저다 (띄울 때)"
+SID_S="$("$BIN" new --cwd "$SANDBOX" --permission-mode acceptEdits)"; "$BIN" prompt "$SID_S" "hi" --wait > /dev/null
+tail -1 "$TMP/argv-setup.log" | grep -q -- '"--permission-mode", "acceptEdits"' || fail "세션 옵션이 가장 먼저다"
+rm "$PORCHR_CONFIG"
+"$BIN" setup --permission-mode manual > /dev/null
+"$BIN" stop > /dev/null
+"$BIN" prompt "$SID_EARLY" "again" --wait > /dev/null
+tail -1 "$TMP/argv-setup.log" | grep -q -- '"--resume"' || fail "이어가기여야 한다"
+tail -1 "$TMP/argv-setup.log" | grep -q -- '"--permission-mode", "bypassPermissions"' || fail "처음 띄울 때 정한 모드가 세션에 남는다 (답을 바꿔도): $(tail -1 "$TMP/argv-setup.log")"
+rm "$TMP/state/setup.json"
+"$BIN" rm "$SID_EARLY" > /dev/null; "$BIN" rm "$SID_C" > /dev/null; "$BIN" rm "$SID_S" > /dev/null
+pass "처음 실행 답: porchr setup, 세션 옵션 > 설정 파일 > 답 > 없음, 모드는 처음 띄울 때 정하고 남긴다, 출처는 agent_launch에"
+
 # "이번 세션 동안 허용" (allow_session): 권한 요청의 답 목록에 있고, 고르면 claude에 updatedPermissions로 간다
 "$BIN" stop > /dev/null
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/permission_stdio.jsonl" PORCHR_FAKE_DELAY=0.002

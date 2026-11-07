@@ -34,6 +34,16 @@ pub fn read_meta(dir: &Path) -> Result<SessionMeta> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+/// `session.json`의 `format`만 (모양이 이 porchr와 달라도 읽힌다). 읽을 수 없으면 None
+pub fn meta_format(dir: &Path) -> Option<u32> {
+    #[derive(serde::Deserialize)]
+    struct FormatOnly {
+        format: Option<u32>,
+    }
+    let bytes = fs::read(dir.join("session.json")).ok()?;
+    serde_json::from_slice::<FormatOnly>(&bytes).ok()?.format
+}
+
 /// P0의 `session.json`인가 (필드가 snake_case다: `session_id`)
 pub fn is_p0_meta(dir: &Path) -> bool {
     fs::read(dir.join("session.json"))

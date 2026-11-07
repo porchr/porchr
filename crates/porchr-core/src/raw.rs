@@ -98,10 +98,12 @@ impl RawWriter {
     /// 비어 있거나 없으면 아무것도 안 한다. 닫은 파일
     pub fn seal(&mut self) -> Result<Option<PathBuf>> {
         let active = self.dir.join(ACTIVE);
+        self.file = None;
         if !std::fs::metadata(&active).is_ok_and(|m| m.len() > 0) {
             return Ok(None);
         }
-        self.file = None;
+        // 끝 줄이 끊긴 채로 닫지 않는다 (쓰는 쪽이 열 때 하는 것과 같다, 검토 R4)
+        ensure_trailing_newline(&mut OpenOptions::new().read(true).append(true).open(&active)?)?;
         let n = sealed(&self.dir)?.keys().next_back().map_or(1, |n| n + 1);
         let dest = sealed_path(&self.dir, n, false);
         std::fs::rename(&active, &dest)?;
@@ -158,28 +160,63 @@ pub fn segments(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(v)
 }
 
-/// 조각 하나의 줄을 차례로 (압축 조각은 풀면서). 줄바꿈 없이 끝난 마지막 줄(쓰는 중)은 뺀다
-fn for_each_line_in(path: &Path, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
-    let file = File::open(path)?;
-    let mut rd: Box<dyn BufRead> = if path.extension().is_some_and(|x| x == "zst") {
-        Box::new(BufReader::new(zstd::stream::read::Decoder::new(file)?))
+/// 연 조각 하나. `active`: 지금 쓰는 조각 (끝 줄에 줄바꿈이 없으면 쓰는 중이다)
+struct Opened {
+    path: PathBuf,
+    file: File,
+    active: bool,
+}
+
+fn open_listed(paths: &[PathBuf]) -> std::io::Result<Vec<Opened>> {
+    paths.iter().map(|p| Ok(Opened { path: p.clone(), file: File::open(p)?, active: p.file_name().is_some_and(|n| n == ACTIVE) })).collect()
+}
+
+/// 세션 폴더의 조각을 연다. 고르고 여는 사이에 코어가 조각을 닫거나 압축하면(이름이 바뀐다) 다시 고른다 (검토 R6):
+/// 연 파일은 이름이 바뀌어도 그대로 읽히니, 열고 나서 다시 고른 목록이 같으면 그 목록이 맞다
+fn open_segments(dir: &Path) -> Result<Vec<Opened>> {
+    let mut last_err = None;
+    for _ in 0..10 {
+        let listed = segments(dir)?;
+        match open_listed(&listed) {
+            Ok(opened) if segments(dir)? == listed => return Ok(opened),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => last_err = Some(e),
+            Err(e) => return Err(e.into()),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Err(last_err.map(Into::into).unwrap_or_else(|| anyhow::anyhow!("{}: 원본 조각이 계속 바뀐다", dir.display())))
+}
+
+/// 조각 하나의 줄을 차례로 (압축 조각은 풀면서). 줄은 바이트 그대로 (UTF-8이 아니어도, 검토 R2).
+/// 지금 쓰는 조각의 줄바꿈 없는 끝 줄(쓰는 중)은 뺀다. 닫은 조각은 끝 줄도 낸다 (검토 R4)
+fn for_each_line_in(seg: Opened, f: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+    let mut rd: Box<dyn BufRead> = if seg.path.extension().is_some_and(|x| x == "zst") {
+        Box::new(BufReader::new(zstd::stream::read::Decoder::new(seg.file)?))
     } else {
-        Box::new(BufReader::new(file))
+        Box::new(BufReader::new(seg.file))
     };
-    let mut buf = String::new();
+    let mut buf = Vec::new();
     loop {
         buf.clear();
-        if rd.read_line(&mut buf)? == 0 || !buf.ends_with('\n') {
+        if rd.read_until(b'\n', &mut buf)? == 0 {
             return Ok(());
         }
-        f(&buf[..buf.len() - 1])?;
+        match buf.strip_suffix(b"\n") {
+            Some(line) => f(line)?,
+            None if seg.active => return Ok(()),
+            None => {
+                f(&buf)?;
+                return Ok(());
+            }
+        }
     }
 }
 
-/// 저장된 줄 그대로, 조각 차례대로 (`porchr raw`)
-pub fn for_each_line(dir: &Path, mut f: impl FnMut(&str) -> Result<()>) -> Result<()> {
-    for seg in segments(dir)? {
-        for_each_line_in(&seg, &mut f)?;
+/// 저장된 줄 그대로(바이트), 조각 차례대로 (`porchr raw`)
+pub fn for_each_line(dir: &Path, mut f: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+    for seg in open_segments(dir)? {
+        for_each_line_in(seg, &mut f)?;
     }
     Ok(())
 }
@@ -203,31 +240,43 @@ pub struct ReadReport {
     pub bad_lines: usize,
 }
 
+/// 먼저 보는 칸: 방향과 (머리줄이면) 형식. 더 새 형식이면 나머지 모양이 달라도 모르는 형식으로 알린다 (검토 R5)
 #[derive(Deserialize)]
 struct DirOnly {
     dir: RawDir,
+    #[serde(default)]
+    format: Option<u32>,
 }
 
 /// 조각들을 차례로 읽어 줄마다 그 줄을 쓴 실행과 같이 `f`에 준다
-pub fn read_segments(segs: &[PathBuf], mut f: impl FnMut(Record)) -> Result<ReadReport> {
+pub fn read_segments(segs: &[PathBuf], f: impl FnMut(Record)) -> Result<ReadReport> {
+    read_opened(open_listed(segs)?, f)
+}
+
+fn read_opened(segs: Vec<Opened>, mut f: impl FnMut(Record)) -> Result<ReadReport> {
     let mut report = ReadReport::default();
     for seg in segs {
         // 머리줄은 조각마다 다시 본다
         let mut run: Option<Arc<RunHeader>> = None;
         let mut unknown = false;
-        for_each_line_in(seg, &mut |text| {
+        for_each_line_in(seg, &mut |bytes| {
+            let Ok(text) = std::str::from_utf8(bytes) else {
+                report.bad_lines += 1;
+                return Ok(());
+            };
             let Ok(d) = serde_json::from_str::<DirOnly>(text) else {
                 report.bad_lines += 1;
                 return Ok(());
             };
             if d.dir == RawDir::Run {
-                match serde_json::from_str::<RunHeader>(text) {
-                    Ok(h) if h.format > RAW_FORMAT => {
-                        unknown = true;
-                        if !report.unknown_formats.contains(&h.format) {
-                            report.unknown_formats.push(h.format);
-                        }
+                if let Some(fmt) = d.format.filter(|&f| f > RAW_FORMAT) {
+                    unknown = true;
+                    if !report.unknown_formats.contains(&fmt) {
+                        report.unknown_formats.push(fmt);
                     }
+                    return Ok(());
+                }
+                match serde_json::from_str::<RunHeader>(text) {
                     Ok(h) => {
                         unknown = false;
                         let h = Arc::new(h);
@@ -254,7 +303,7 @@ pub fn read_segments(segs: &[PathBuf], mut f: impl FnMut(Record)) -> Result<Read
 
 /// 세션 폴더의 원본 전부
 pub fn read(dir: &Path, f: impl FnMut(Record)) -> Result<ReadReport> {
-    read_segments(&segments(dir)?, f)
+    read_opened(open_segments(dir)?, f)
 }
 
 /// 지금 조각을 마지막으로 쓴 때 (없으면 None)
@@ -502,6 +551,66 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// 검토 R2: UTF-8이 아닌 줄(끊긴 한글 등) 하나가 그 뒤 줄·조각을 막지 않는다
+    #[test]
+    fn a_non_utf8_line_does_not_stop_reading() {
+        let dir = tmp();
+        let mut text = (serde_json::to_string(&RunHeader::new(1, "0.1.0", "claude", "0.1.0")).unwrap() + "\n").into_bytes();
+        text.extend_from_slice(b"{\"ts\":2,\"dir\":\"out\",\"msg\":{\"a\":\"\xed\x95\n");
+        text.extend_from_slice(b"{\"ts\":3,\"dir\":\"out\",\"msg\":{}}\n");
+        std::fs::write(dir.join(ACTIVE), &text).unwrap();
+        let mut got = vec![];
+        for_each_line(&dir, |l| {
+            got.push(l.to_vec());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(got.len(), 3, "porchr raw는 줄을 바이트 그대로 낸다");
+        assert_eq!(got[1], b"{\"ts\":2,\"dir\":\"out\",\"msg\":{\"a\":\"\xed\x95");
+        let (v, rep) = collect(&dir);
+        assert_eq!(v, vec![(1, Some("run 0.1.0".into())), (3, Some("0.1.0".into()))]);
+        assert_eq!(rep.bad_lines, 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 검토 R4: 닫은 조각의 끝 줄은 줄바꿈이 없어도 쓰는 중이 아니다 (빠뜨리지 않고 알린다). 닫을 때 줄바꿈을 붙인다
+    #[test]
+    fn a_cut_last_line_in_a_sealed_segment_is_not_dropped() {
+        let dir = tmp();
+        let cut = b"{\"ts\":1,\"dir\":\"out\",\"msg\":{}}\n{\"ts\":2,\"dir\":\"out\",\"msg\":{\"text\":\"crash";
+        std::fs::write(sealed_path(&dir, 1, true), zstd::encode_all(&cut[..], 3).unwrap()).unwrap();
+        let mut n = 0;
+        for_each_line(&dir, |_| {
+            n += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(n, 2, "닫은 조각의 끝 줄도 낸다");
+        let (_, rep) = collect(&dir);
+        assert_eq!(rep.bad_lines, 1, "읽을 수 없으면 알린다");
+        // 지금 조각: 끝 줄이 끊긴 채로 닫으면 줄바꿈을 붙여 닫는다 (쓰는 쪽이 열 때 하는 것과 같다)
+        std::fs::write(dir.join(ACTIVE), &cut[..]).unwrap();
+        let mut w = RawWriter::new(&dir);
+        let sealed = w.seal().unwrap().unwrap();
+        assert!(std::fs::read(&sealed).unwrap().ends_with(b"crash\n"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 검토 R5: 더 새 형식이면 머리줄의 나머지 모양이 달라도(칸을 지웠어도) 모르는 형식으로 알린다
+    #[test]
+    fn a_newer_header_with_a_different_shape_is_still_unknown_format() {
+        let dir = tmp();
+        let mut text = serde_json::to_string(&RunHeader::new(1, "0.1.0", "claude", "0.1.0")).unwrap() + "\n";
+        text += "{\"ts\":2,\"dir\":\"out\",\"msg\":{}}\n";
+        text += "{\"ts\":3,\"dir\":\"run\",\"format\":3,\"porchr\":\"0.3.0\",\"adapter\":\"claude\"}\n";
+        text += "{\"ts\":4,\"dir\":\"out\",\"msg\":{}}\n";
+        std::fs::write(dir.join(ACTIVE), text).unwrap();
+        let (v, rep) = collect(&dir);
+        assert_eq!(v, vec![(1, Some("run 0.1.0".into())), (2, Some("0.1.0".into()))], "새 실행의 줄을 앞 실행 것으로 읽지 않는다");
+        assert_eq!(rep, ReadReport { unknown_format_lines: 1, unknown_formats: vec![3], bad_lines: 0 });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn segments_are_in_number_order_then_the_active_file() {
         let dir = tmp();
@@ -530,8 +639,8 @@ mod tests {
         // P0 녹음기 파일(`{"t","dir":"meta"…}`)은 porchr가 저장한 원본이 아니다
         let first_has_ts = |segs: &Vec<PathBuf>| {
             let mut ok = None;
-            let _ = for_each_line_in(&segs[0], &mut |t| {
-                ok.get_or_insert_with(|| serde_json::from_str::<serde_json::Value>(t).is_ok_and(|v| v["ts"].is_u64()));
+            let _ = for_each_line_in(open_listed(&segs[..1]).unwrap().remove(0), &mut |t| {
+                ok.get_or_insert_with(|| serde_json::from_slice::<serde_json::Value>(t).is_ok_and(|v| v["ts"].is_u64()));
                 Ok(())
             });
             ok.unwrap_or(false)
@@ -540,9 +649,9 @@ mod tests {
         let (mut lines, mut sessions) = (0, 0);
         for segs in &files {
             let mut old: Vec<(u64, String, serde_json::Value)> = vec![];
-            for seg in segs {
+            for seg in open_listed(segs).unwrap() {
                 for_each_line_in(seg, &mut |t| {
-                    let v: serde_json::Value = serde_json::from_str(t).unwrap();
+                    let v: serde_json::Value = serde_json::from_slice(t).unwrap();
                     // in·out·err만 (녹음기의 `meta` 줄은 porchr 방향이 아니다. 새 읽기는 Unknown으로 받는다)
                     if matches!(v["dir"].as_str(), Some("in" | "out" | "err")) {
                         old.push((v["ts"].as_u64().unwrap(), v["dir"].as_str().unwrap().to_string(), v["msg"].clone()));

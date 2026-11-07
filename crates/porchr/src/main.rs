@@ -375,7 +375,7 @@ fn cmd_raw(paths: &Paths, key: &str) -> Result<()> {
     let out = std::io::stdout();
     let mut out = std::io::BufWriter::new(out.lock());
     let r = porchr_core::raw::for_each_line(&found, |line| {
-        out.write_all(line.as_bytes())?;
+        out.write_all(line)?;
         out.write_all(b"\n")?;
         Ok(())
     });

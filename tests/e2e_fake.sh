@@ -671,7 +671,8 @@ pass "raw_keep_days: 기본은 지우지 않고, 고르면 N일 지난 압축 �
 
 # 더 새 porchr가 쓴 세션(모르는 형식)은 건너뛰고 알린다 (L6)
 mkdir -p "$TMP/state/sessions/future-1"
-printf '{"format":99,"sessionId":"future-1","agent":"claude","cwd":"/","createdTs":0,"started":true}' > "$TMP/state/sessions/future-1/session.json"
+# 모양도 바뀌었다 (지금 칸을 지웠다): 그래도 "더 새 형식"으로 알린다 (검토 R5)
+printf '{"format":99,"id":"future-1","agentName":"claude"}' > "$TMP/state/sessions/future-1/session.json"
 LS="$("$BIN" ls)"; grep -q "future-1" <<<"$LS" && fail "모르는 형식 세션은 목록에 없다"
 grep -q "future-1.*더 새 porchr" "$TMP/state/logs/core.log" || fail "모르는 형식을 건너뛴 것을 로그에: $(tail -3 "$TMP/state/logs/core.log")"
 "$BIN" stop > /dev/null

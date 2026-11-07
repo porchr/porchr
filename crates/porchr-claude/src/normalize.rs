@@ -1064,7 +1064,7 @@ mod tests {
         if path.is_dir() {
             let mut v = vec![];
             porchr_core::raw::for_each_line(path, |l| {
-                v.push(l.to_string());
+                v.push(String::from_utf8(l.to_vec()).expect("녹음은 UTF-8"));
                 Ok(())
             })
             .unwrap();

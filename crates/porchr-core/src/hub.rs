@@ -95,6 +95,14 @@ impl Hub {
                 if !dir.is_dir() {
                     continue;
                 }
+                // 형식부터 본다: 더 새 형식이면 나머지 모양이 달라도(칸을 지웠어도) 그렇다고 알린다 (L6, 검토 R5)
+                if let Some(format) = store::meta_format(&dir).filter(|&f| f > SESSION_FORMAT) {
+                    plog!(
+                        "세션 {}는 더 새 porchr의 형식({format})이라 건너뛴다 (이 porchr는 {SESSION_FORMAT}까지 읽는다. 폴더는 그대로 둔다)",
+                        dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                    );
+                    continue;
+                }
                 let meta = match store::read_meta(&dir) {
                     Ok(m) => m,
                     Err(_) if store::is_p0_meta(&dir) => {
@@ -106,11 +114,6 @@ impl Hub {
                         continue;
                     }
                 };
-                if meta.format > SESSION_FORMAT {
-                    // 더 새 porchr가 쓴 세션: 모르는 형식을 짐작해 읽지 않는다 (L6, ADR-0031). 그 porchr로 돌아가면 다시 보인다
-                    plog!("세션 {}는 더 새 porchr의 형식({})이라 건너뛴다 (이 porchr는 {SESSION_FORMAT}까지 읽는다. 폴더는 그대로 둔다)", meta.session_id, meta.format);
-                    continue;
-                }
                 if meta.format != SESSION_FORMAT {
                     skipped_old += 1;
                     continue;

@@ -294,25 +294,45 @@ fn read_full(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
 /// 원래 파일을 지운다. 중간에 멈춰도 원래 파일은 남는다
 fn compress_one(src: &Path, dst: &Path) -> Result<()> {
     let tmp = dst.with_extension("zst.tmp");
-    let wrote = std::fs::metadata(src)?.modified()?;
-    {
-        let out = File::create(&tmp)?;
-        zstd::stream::copy_encode(File::open(src)?, &out, ZSTD_LEVEL)?;
-        out.sync_all()?;
-    }
-    if !same_bytes(src, &tmp)? {
+    let r = (|| -> Result<()> {
+        let wrote = std::fs::metadata(src)?.modified()?;
+        {
+            let out = File::create(&tmp)?;
+            zstd::stream::copy_encode(File::open(src)?, &out, ZSTD_LEVEL)?;
+            out.sync_all()?;
+        }
+        if !same_bytes(src, &tmp)? {
+            anyhow::bail!("{}: 압축을 풀었더니 바이트가 다르다 (원래 파일은 그대로 둔다)", src.display());
+        }
+        OpenOptions::new().write(true).open(&tmp)?.set_modified(wrote)?;
+        std::fs::rename(&tmp, dst)?;
+        Ok(())
+    })();
+    if r.is_err() {
+        // 어느 단계에서 실패해도 임시 파일은 남기지 않는다 (검토 R3: 디스크가 거의 찼을 때 자리를 잡아먹지 않게)
         let _ = std::fs::remove_file(&tmp);
-        anyhow::bail!("{}: 압축을 풀었더니 바이트가 다르다 (원래 파일은 그대로 둔다)", src.display());
+        return r;
     }
-    OpenOptions::new().write(true).open(&tmp)?.set_modified(wrote)?;
-    std::fs::rename(&tmp, dst)?;
     std::fs::remove_file(src)?;
     Ok(())
+}
+
+/// 압축하다 멈춘 프로세스가 남긴 임시 파일을 지운다. 원본 정리는 코어(잠금을 쥔 프로세스 하나)만 하므로 남은 것은 모두 죽은 것이다
+fn remove_stale_temp(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for ent in rd.flatten() {
+        let name = ent.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("raw.") && name.ends_with(".jsonl.zst.tmp") {
+            let _ = std::fs::remove_file(ent.path());
+        }
+    }
 }
 
 /// 닫았지만 아직 압축하지 않은 조각을 모두 압축한다. 압축한 조각과, 압축하지 못한 조각의 오류 (하나가 막혀도 나머지는 한다)
 pub fn compress_sealed(dir: &Path) -> (Vec<PathBuf>, Vec<anyhow::Error>) {
     let (mut done, mut errors) = (vec![], vec![]);
+    remove_stale_temp(dir);
     let segs = match sealed(dir) {
         Ok(s) => s,
         Err(e) => return (done, vec![e]),
@@ -624,6 +644,8 @@ mod tests {
         // 압축 중에 멈췄다 (임시 파일만)
         std::fs::write(sealed_path(&dir, 2, false), b"{\"ts\":2,\"dir\":\"out\",\"msg\":{}}\n").unwrap();
         std::fs::write(sealed_path(&dir, 2, true).with_extension("zst.tmp"), b"half").unwrap();
+        // 압축하다 죽은 프로세스가 남긴 임시 파일 (원래 파일은 없다)
+        std::fs::write(sealed_path(&dir, 7, true).with_extension("zst.tmp"), b"stale").unwrap();
         // 압축 조각이 망가졌다 (원래 파일이 있으니 다시 만든다)
         std::fs::write(sealed_path(&dir, 3, false), b"{\"ts\":3,\"dir\":\"out\",\"msg\":{}}\n").unwrap();
         std::fs::write(sealed_path(&dir, 3, true), b"not zstd").unwrap();
@@ -636,6 +658,20 @@ mod tests {
         let (v, rep) = collect(&dir);
         assert_eq!(v.iter().map(|x| x.0).collect::<Vec<_>>(), [1, 2, 3]);
         assert_eq!(rep, ReadReport::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 검토 R3: 압축이 어느 단계에서 실패해도 임시 파일을 남기지 않는다 (디스크가 거의 찼을 때 남은 자리를 잡아먹지 않게)
+    #[test]
+    fn failed_compression_leaves_no_temp_file() {
+        let dir = tmp();
+        std::fs::write(sealed_path(&dir, 1, false), b"{}\n").unwrap();
+        std::fs::create_dir(sealed_path(&dir, 1, true)).unwrap(); // 이름을 바꿀 수 없다
+        let (done, errors) = compress_sealed(&dir);
+        assert!(done.is_empty() && errors.len() == 1, "{errors:?}");
+        let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["raw.0001.jsonl", "raw.0001.jsonl.zst"], "원래 파일은 그대로, 임시 파일은 없다");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

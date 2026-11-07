@@ -40,6 +40,9 @@ pub struct Hub {
     board_sections: crate::board::Sections,
     /// 코어가 시작하며 검색 색인을 따라잡는 중 (`search.query` 결과의 `indexing`)
     search_catching_up: std::sync::atomic::AtomicBool,
+    /// 원본 정리를 멈췄다 (코어를 끌 때. 그 뒤로는 정리하지 않는다)
+    raw_stop: std::sync::atomic::AtomicBool,
+    raw_wake: Notify,
 }
 
 /// 설정 파일의 맥락 보드 칸 (읽지 못하면 없음). 알릴 것은 코어 기록에
@@ -135,6 +138,8 @@ impl Hub {
             mcp_bin: OnceLock::new(),
             board_sections,
             search_catching_up: std::sync::atomic::AtomicBool::new(false),
+            raw_stop: std::sync::atomic::AtomicBool::new(false),
+            raw_wake: Notify::new(),
         }))
     }
 
@@ -666,6 +671,10 @@ impl Hub {
         let sessions: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
         let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         for s in sessions {
+            // 코어를 끄는 중이면 세션 사이에서 멈춘다 (도는 조각 하나는 마친다)
+            if self.raw_stop.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
             s.seal_raw_if_idle(now, crate::raw::SEAL_AFTER);
             let (done, errors) = crate::raw::compress_sealed(s.dir());
             for d in done {
@@ -687,16 +696,30 @@ impl Hub {
         }
     }
 
-    /// 코어가 뜰 때와 그 뒤 한 시간마다 [`Self::maintain_raw`]
-    pub fn spawn_raw_maintenance(self: &Arc<Self>) {
+    /// 코어가 뜰 때와 그 뒤 한 시간마다 [`Self::maintain_raw`]. 코어를 끌 때는 [`Self::stop_raw_maintenance`]로 멈추고 기다린다
+    pub fn spawn_raw_maintenance(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let hub = self.clone();
         tokio::spawn(async move {
             loop {
                 let h = hub.clone();
                 let _ = tokio::task::spawn_blocking(move || h.maintain_raw(std::time::SystemTime::now())).await;
-                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(3600)) => {}
+                    _ = hub.raw_wake.notified() => {}
+                }
+                if hub.raw_stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
             }
-        });
+        })
+    }
+
+    /// 원본 정리를 멈추고, 도는 정리(조각 하나)가 끝날 때까지 기다린다. 코어 잠금을 놓기 전에 부른다:
+    /// 그래야 꺼진 코어의 정리가 새 코어와 같은 폴더를 같이 압축하지 않는다 (검토 R1)
+    pub async fn stop_raw_maintenance(&self, task: tokio::task::JoinHandle<()>) {
+        self.raw_stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.raw_wake.notify_one();
+        let _ = task.await;
     }
 
     pub fn spawn_search_catch_up(self: &Arc<Self>) {
@@ -1097,6 +1120,46 @@ mod tests {
         assert!(hub.prompt(&s, "둘".into(), &Author::user(None)).is_err());
         assert!(std::fs::read_to_string(dir.join("raw.jsonl")).unwrap().starts_with(r#"{"ts":"#));
         assert!(std::fs::read_to_string(dir.join("raw.jsonl")).unwrap().lines().next().unwrap().contains(r#""dir":"run""#));
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 검토 R1: 원본 정리를 멈추면 도는 정리가 끝난 뒤에야 돌아오고, 그 뒤로는 돌지 않는다
+    /// (코어가 잠금을 놓은 뒤 남은 정리가 새 코어와 같은 폴더를 압축하지 않게)
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stopping_raw_maintenance_waits_for_the_running_pass() {
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(WritesThenFails)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let age = |p: &std::path::Path| {
+            let t = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86400);
+            std::fs::OpenOptions::new().write(true).open(p).unwrap().set_modified(t).unwrap();
+        };
+        let mut dirs = vec![];
+        for _ in 0..2 {
+            let s = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+            assert!(hub.prompt(&s, "하나".into(), &Author::user(None)).is_err());
+            // 압축에 시간이 들게 크게 (서로 다른 글이라 잘 줄지 않는다)
+            let mut big = String::new();
+            for i in 0..60_000u32 {
+                big.push_str(&format!("{{\"ts\":{i},\"dir\":\"out\",\"msg\":{{\"n\":\"{}\"}}}}\n", uuid::Uuid::new_v4()));
+            }
+            std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(s.dir().join("raw.jsonl")).unwrap(), big.as_bytes()).unwrap();
+            age(&s.dir().join("raw.jsonl"));
+            dirs.push(s.dir().to_path_buf());
+        }
+        let task = hub.spawn_raw_maintenance();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        hub.stop_raw_maintenance(task).await;
+        let names = |d: &std::path::Path| std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        for d in &dirs {
+            let n = names(d);
+            assert!(!n.iter().any(|x| x.ends_with(".tmp") || x == "raw.0001.jsonl"), "멈춘 뒤 압축 중인 것이 남지 않는다: {n:?}");
+        }
+        // 멈춘 뒤에는 정리하지 않는다
+        let before: Vec<Vec<String>> = dirs.iter().map(|d| names(d)).collect();
+        hub.maintain_raw(std::time::SystemTime::now());
+        assert_eq!(before, dirs.iter().map(|d| names(d)).collect::<Vec<_>>());
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

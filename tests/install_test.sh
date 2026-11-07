@@ -151,4 +151,57 @@ grep -q "^from = \"source:$BUNDLE\"" "$RECEIPT" || fail "깐 곳: $(cat "$RECEIP
 run --uninstall || fail "지우기"
 pass "--from-source --source-dir (cargo build --release --locked)"
 
+# --- 합치기 전 검토 R1~R8: 깔 자리에 남의 것이 있을 때, 지우기, 안내 명령, 묶기 ---
+# R1: 바이너리 자리가 폴더면(묶음 폴더에서 PORCHR_BIN_DIR=. 같은 실수) 아무것도 바꾸지 않고 멈춘다
+B2="$TMP/bundle"; mkdir -p "$B2/porchr/.git" "$B2/porchr-ui/src"; echo keep > "$B2/porchr/.git/HEAD"
+(cd "$B2" && PORCHR_BIN_DIR=. PORCHR_RELEASE_URL="file://$DIST" sh "$DIST/install.sh" > "$TMP/out" 2>&1) && fail "바이너리 자리가 폴더면 멈춰야 한다"
+out_has "파일이 아니다" || fail "R1 까닭: $(cat "$TMP/out")"
+[ -f "$B2/porchr/.git/HEAD" ] && [ -d "$B2/porchr-ui/src" ] || fail "R1 그 폴더를 건드리면 안 된다"
+[ ! -e "$PLUG" ] && [ ! -e "$RECEIPT" ] || fail "R1 멈췄으면 하나도 깔지 않는다"
+# R2: 플러그인 자리의 남의 폴더(깐 것 목록에 없거나 .git이 있는 것)는 건드리지 않는다
+mkdir -p "$PLUG/.git"; echo "-- 고치는 중" > "$PLUG/wip.lua"
+run || fail "R2 깔기"
+[ -f "$PLUG/wip.lua" ] && [ -d "$PLUG/.git" ] || fail "R2 남의 플러그인 폴더를 지우면 안 된다"
+out_has "건너뜀 ~/.local/share/porchr/plugins/porchr-nvim: 이 스크립트가 깐 것이 아니다" || fail "R2 건너뛴 것을 알린다"
+grep -qF "\"$PLUG\"," "$RECEIPT" && fail "R2 건너뛴 플러그인은 깐 것 목록에 없다"
+[ -x "$BIN/porchr" ] || fail "R2 바이너리는 깐다"
+# 깐 뒤에 .git이 생긴 것(그 자리에서 고치기 시작)도 다시 깔기·지우기가 건드리지 않는다
+rm -rf "$PLUG"; run || fail "깔기"; mkdir -p "$PLUG/.git"
+run || fail "다시 깔기"; [ -d "$PLUG/.git" ] || fail "R2 .git이 생긴 플러그인 폴더는 바꾸지 않는다"
+out_has "고치는 중인 폴더(.git)라 건드리지 않는다" || fail "R2 까닭"
+grep -qF "\"$PLUG\"," "$RECEIPT" && fail "R2 건너뛰면 그 폴더는 이제 사용자 것이라 깐 것 목록에서 빠진다"
+run --uninstall || fail "지우기"; [ -d "$PLUG/.git" ] || fail "R2 .git이 있으면 지우지 않는다"
+rm -rf "$PLUG"
+# 깐 것 목록이 없으면 이름만 보고 지우지 않는다 (ADR-0029: 깐 것만)
+run || fail "깔기"; rm "$RECEIPT"
+run --uninstall || fail "목록 없이 지우기"
+[ -x "$BIN/porchr" ] && [ -d "$PLUG" ] || fail "R2 목록이 없으면 아무것도 지우지 않는다"
+out_has "깐 것 목록이 없다" || fail "R2 손으로 지우는 법을 알린다"
+rm -rf "$BIN/porchr" "$BIN/porchr-ui" "$PLUG"
+# R3: 다 지우는 명령: PORCHR_CONFIG(파일)의 폴더를 지우라고 하지 않는다, 띄어쓰기가 든 경로는 따옴표
+run || fail "깔기"
+PORCHR_CONFIG="$H/.config/porchr.toml" PORCHR_STATE_DIR="$TMP/my state" run --uninstall || fail "R3 지우기"
+grep -q "rm -rf" "$TMP/out" || fail "R3 명령을 보여 준다"
+grep "rm -rf" "$TMP/out" | grep -qE "~/\.config( |$)" && fail "R3 ~/.config 전체를 지우라고 하면 안 된다: $(grep 'rm -rf' "$TMP/out")"
+grep "rm -rf" "$TMP/out" | grep -qF "'$TMP/my state'" || fail "R3 띄어쓰기가 든 경로는 따옴표로: $(grep 'rm -rf' "$TMP/out")"
+out_has "$H/.config/porchr.toml" || out_has "~/.config/porchr.toml" || fail "R3 설정 파일 자리를 알린다"
+# R4: 다른 bin 폴더에 깐 코어가 돌면, 환경 변수 없이 지워도 멈춘다 (깐 것 목록의 porchr로 묻는다)
+PORCHR_BIN_DIR="$H/opt/bin" run || fail "R4 깔기"
+"$H/opt/bin/porchr" new --cwd "$TMP/sandbox" > /dev/null
+run --uninstall && fail "R4 도는 코어가 있으면 멈춰야 한다"
+[ -x "$H/opt/bin/porchr" ] || fail "R4 도는 코어의 바이너리를 지우면 안 된다"
+"$H/opt/bin/porchr" stop > /dev/null
+run --uninstall || fail "R4 지우기"; [ ! -e "$H/opt/bin/porchr" ] || fail "R4 코어를 끈 뒤에는 지운다"
+# R8: 인자 충돌, 받다가 끊긴 스크립트
+run --uninstall --from-source && fail "R8 --uninstall과 --from-source는 같이 쓰지 않는다"
+# 마지막 줄(main 부르기)만 빠진 것: 본문이 함수 안에 있어야 아무것도 하지 않는다
+sed '$d' "$DIST/install.sh" | PORCHR_RELEASE_URL="file://$DIST" sh > "$TMP/out" 2>&1 || true
+[ ! -e "$BIN/porchr" ] && [ ! -e "$RECEIPT" ] || fail "R8 받다가 끊긴 스크립트는 아무것도 하지 않는다"
+# R7·R5: 묶기는 빈 폴더에만, 태그 판과 소스 판이 다르면 멈춘다
+mkdir -p "$TMP/notempty/zz"
+bash "$ROOT/install/package.sh" --out "$TMP/notempty" --prebuilt > "$TMP/out" 2>&1 && fail "R7 비어 있지 않은 --out이면 멈춘다"
+bash "$ROOT/install/package.sh" --out "$TMP/dist-x" --prebuilt --expect-version 9.9.9 > "$TMP/out" 2>&1 && fail "R5 태그 판이 소스 판과 다르면 멈춘다"
+out_has "9.9.9" || fail "R5 까닭"
+pass "검토 R1~R8: 바이너리 자리가 폴더면 멈춤, 남의 플러그인 폴더·.git은 그대로, 목록 없으면 지우지 않음, 다 지우는 명령, 다른 bin 폴더의 도는 코어, 인자 충돌, 끊긴 스크립트, 묶기"
+
 echo PASS

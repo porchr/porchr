@@ -14,6 +14,7 @@ pub mod config;
 pub mod hub;
 pub mod index;
 pub mod mcp;
+pub mod raw;
 pub mod rpc;
 pub mod search;
 pub mod session;

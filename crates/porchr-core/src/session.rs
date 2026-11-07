@@ -1,6 +1,6 @@
 //! 세션 하나: 저장, 상태, 기다리는 권한 요청, 에이전트 프로세스. [`AgentSink`]를 구현한다.
 
-use crate::adapter::{AgentProcess, AgentSink, Pending, PendingKind, RawDir};
+use crate::adapter::{AgentProcess, AgentSink, Pending, PendingKind, RawIo};
 use crate::board::{self, BoardFile, Op, OpError};
 use crate::commands::CommandCache;
 use crate::index::{Index, SessionRow};
@@ -583,8 +583,8 @@ impl Session {
 }
 
 impl AgentSink for Session {
-    fn raw(&self, dir: RawDir, msg: &Value) {
-        if let Err(e) = self.inner.lock().unwrap().log.append_raw(dir, msg) {
+    fn raw(&self, io: RawIo<'_>) {
+        if let Err(e) = self.inner.lock().unwrap().log.append_raw(io) {
             plog!("세션 {}: 원본을 저장하지 못했다: {e:#}", self.id);
         }
     }

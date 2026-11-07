@@ -1,16 +1,17 @@
 //! 이벤트 저장 (ADR-0013). 세션 폴더(`~/.local/state/porchr/sessions/<id>/`)마다:
 //! - `events.jsonl`: 공통 이벤트 (seq가 붙은 봉투). **원본이다.** 붙여 쓰기만 한다
-//! - `raw.jsonl`: CLI와 주고받은 원본 전부 (`{"ts","dir","msg"}`)
+//! - `raw.jsonl`: CLI와 주고받은 원본 전부 (`crate::raw`, ADR-0031)
 //! - `session.json`: 세션 메타
 //!
 //! "N번 이후 읽기"는 색인의 체크포인트에서 시작한다. 색인이 없으면 처음부터 읽는다.
 
-use crate::adapter::RawDir;
+use crate::adapter::RawIo;
+use crate::raw::RawWriter;
 use crate::index::{Checkpoint, Index, CHECKPOINT_EVERY};
 use crate::log::now_ms;
 use anyhow::{Context, Result};
 use porchr_proto::{Event, EventBody};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -45,7 +46,7 @@ pub fn is_p0_meta(dir: &Path) -> bool {
 pub trait EventLog: Send {
     fn last_seq(&self) -> u64;
     fn append(&mut self, body: EventBody) -> Result<Event>;
-    fn append_raw(&mut self, dir: RawDir, msg: &Value) -> Result<()>;
+    fn append_raw(&mut self, io: RawIo<'_>) -> Result<()>;
 }
 
 /// 읽는 쪽. 쓰는 쪽과 따로 돌아서, 긴 기록을 읽는 동안 이벤트 쓰기를 막지 않는다
@@ -57,7 +58,7 @@ pub trait EventReader: Send + Sync {
 pub struct JsonlEventLog {
     session_id: String,
     events: File,
-    raw: File,
+    raw: RawWriter,
     last_seq: u64,
     /// events.jsonl의 길이 (다음 줄이 시작할 위치)
     len: u64,
@@ -70,9 +71,8 @@ impl JsonlEventLog {
         fs::create_dir_all(dir)?;
         let path = dir.join("events.jsonl");
         let mut events = OpenOptions::new().create(true).read(true).append(true).open(&path)?;
-        ensure_trailing_newline(&mut events)?;
-        let mut raw = OpenOptions::new().create(true).read(true).append(true).open(dir.join("raw.jsonl"))?;
-        ensure_trailing_newline(&mut raw)?;
+        crate::raw::ensure_trailing_newline(&mut events)?;
+        let raw = RawWriter::new(dir);
         let len = events.metadata()?.len();
         let last_seq = last_seq_from_tail(&path)?;
         let reader = Arc::new(JsonlReader { path, session_id: session_id.to_string(), index: index.clone() });
@@ -102,11 +102,8 @@ impl EventLog for JsonlEventLog {
         Ok(ev)
     }
 
-    fn append_raw(&mut self, dir: RawDir, msg: &Value) -> Result<()> {
-        let mut line = serde_json::to_string(&json!({"ts": now_ms(), "dir": dir.name(), "msg": msg}))?;
-        line.push('\n');
-        self.raw.write_all(line.as_bytes())?;
-        Ok(())
+    fn append_raw(&mut self, io: RawIo<'_>) -> Result<()> {
+        self.raw.append(now_ms(), &io)
     }
 }
 
@@ -224,21 +221,6 @@ fn last_seq_from_tail(path: &Path) -> Result<u64> {
         }
     }
     Ok(last)
-}
-
-/// 마지막 줄이 줄바꿈 없이 끊겨 있으면 줄바꿈을 붙인다. 그래야 다음 줄이 이어 붙지 않는다.
-fn ensure_trailing_newline(f: &mut File) -> Result<()> {
-    let len = f.metadata()?.len();
-    if len == 0 {
-        return Ok(());
-    }
-    f.seek(SeekFrom::Start(len - 1))?;
-    let mut b = [0u8; 1];
-    f.read_exact(&mut b)?;
-    if b[0] != b'\n' {
-        f.write_all(b"\n")?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 
 use crate::normalize::{ClaudeNormalizer, Out};
 use anyhow::{Context, Result};
-use porchr_core::adapter::{AgentProcess, AgentSink, Answer, ElicitationAnswer, Pending, RawDir};
+use porchr_core::adapter::{AgentProcess, AgentSink, Answer, ElicitationAnswer, Pending, RawIo};
 use porchr_proto::{ElicitationAction, PermissionOptionKind};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,20 +48,22 @@ impl ClaudeProcess {
                 waited = secs;
                 let Some(tx) = weak.upgrade() else { return };
                 let rid = format!("porchr-mcp-{}", uuid::Uuid::new_v4().simple());
-                let msg = json!({"type": "control_request", "request_id": rid, "request": {"subtype": "mcp_status"}});
-                sink.raw(RawDir::In, &msg);
-                if tx.send(msg.to_string()).is_err() {
+                let line = json!({"type": "control_request", "request_id": rid, "request": {"subtype": "mcp_status"}}).to_string();
+                sink.raw(RawIo::In(&line));
+                if tx.send(line).is_err() {
                     return;
                 }
             }
         });
     }
 
+    /// 표준 입력에 한 줄 쓴다. 원본에는 쓰는 글 그대로 남긴다
     fn send(&self, msg: Value) -> Result<()> {
-        self.sink.raw(RawDir::In, &msg);
+        let line = msg.to_string();
+        self.sink.raw(RawIo::In(&line));
         let g = self.tx.lock().unwrap();
         let tx = g.as_ref().context("표준 입력이 이미 닫혔다")?;
-        tx.send(msg.to_string()).ok().context("에이전트 표준 입력이 닫혔다")
+        tx.send(line).ok().context("에이전트 표준 입력이 닫혔다")
     }
 }
 
@@ -154,8 +156,9 @@ pub async fn reader_loop(
         if line.trim().is_empty() {
             continue;
         }
+        // 원본에는 받은 줄 그대로, 이벤트는 읽은 값으로 (JSON이 아니면 `{"_raw": 줄}`, 원본도 같은 모양)
+        sink.raw(RawIo::Out(&line));
         let v: Value = serde_json::from_str(&line).unwrap_or_else(|_| json!({ "_raw": line }));
-        sink.raw(RawDir::Out, &v);
         for out in norm.on_out(&v) {
             match out {
                 Out::Event(body) => sink.event(body),
@@ -164,10 +167,10 @@ pub async fn reader_loop(
                 Out::Withdrawn(rid) => sink.request_withdrawn(&rid),
                 // 모르는 제어 요청: 오류로 답한다. 무엇을 물었고 무엇이라 답했는지는 normalize가 agent_output으로 낸다 (ADR-0023)
                 Out::Unsupported { request_id, subtype } => {
-                    let msg = crate::normalize::unsupported_reply(&request_id, &subtype);
-                    sink.raw(RawDir::In, &msg);
+                    let line = crate::normalize::unsupported_reply(&request_id, &subtype).to_string();
+                    sink.raw(RawIo::In(&line));
                     if let Some(tx) = weak.upgrade() {
-                        let _ = tx.send(msg.to_string());
+                        let _ = tx.send(line);
                     }
                 }
             }

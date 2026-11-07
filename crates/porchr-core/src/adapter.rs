@@ -83,8 +83,8 @@ pub trait AgentProcess: Send + Sync {
 
 /// 어댑터가 세션에 넘기는 것. 세션([`crate::session::Session`])이 구현한다
 pub trait AgentSink: Send + Sync {
-    /// CLI와 주고받은 원본 (ADR-0013: raw.jsonl)
-    fn raw(&self, dir: RawDir, msg: &Value);
+    /// CLI와 주고받은 줄 (ADR-0013·0031: 원본). 주고받은 글 그대로 넘긴다
+    fn raw(&self, io: RawIo<'_>);
 
     /// 공통 이벤트. `turn_ended`를 받으면 세션이 남은 권한 요청을 닫고 idle로 둔다
     fn event(&self, body: EventBody);
@@ -102,24 +102,15 @@ pub trait AgentSink: Send + Sync {
     fn exited(&self, code: Option<i32>);
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RawDir {
-    /// 코어 → CLI
-    In,
-    /// CLI → 코어
-    Out,
-    /// CLI 표준 에러
-    Err,
-}
-
-impl RawDir {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::In => "in",
-            Self::Out => "out",
-            Self::Err => "err",
-        }
-    }
+/// CLI와 주고받은 줄 하나 (줄바꿈 없이, 주고받은 글 그대로)
+#[derive(Debug, Clone, Copy)]
+pub enum RawIo<'a> {
+    /// porchr가 CLI 표준 입력에 쓴 줄
+    In(&'a str),
+    /// CLI 표준 출력 줄
+    Out(&'a str),
+    /// CLI 표준 에러 줄
+    Err(&'a str),
 }
 
 /// 답을 기다리는 권한 요청이나 질문 (코어 안쪽). 공개되는 부분과 어댑터만 쓰는 부분을 나눠 든다

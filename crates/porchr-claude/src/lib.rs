@@ -20,7 +20,7 @@ mod tools;
 pub use normalize::{ClaudeNormalizer, Out};
 
 use anyhow::{Context, Result};
-use porchr_core::adapter::{AgentAdapter, AgentProcess, AgentSink, McpServerSpec, RawDir, SpawnSpec};
+use porchr_core::adapter::{AgentAdapter, AgentProcess, AgentSink, McpServerSpec, RawIo, SpawnSpec};
 use porchr_proto::{AgentLaunch, AgentOutput, AgentOutputKind, AgentWarning, EventBody, LaunchArgs, LaunchMcpServer, PermissionChoice};
 use process::ClaudeProcess;
 use std::ffi::OsString;
@@ -232,8 +232,8 @@ impl AgentAdapter for ClaudeAdapter {
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
+                    sink.raw(RawIo::Err(&line));
                     let raw = serde_json::Value::String(line.clone());
-                    sink.raw(RawDir::Err, &raw);
                     sink.event(EventBody::AgentOutput(AgentOutput { kind: AgentOutputKind::Stderr, source: "stderr".into(), text: Some(line), raw, meta: None }));
                 }
             });

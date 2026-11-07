@@ -232,14 +232,6 @@ impl Session {
         !g.meta.started && g.meta.permission_mode.is_none() && g.meta.permission_origin.is_none()
     }
 
-    /// 처음 띄울 때 정한 모드를 남긴다. 저장은 `set_process`가 같이 한다 (띄우지 못하면 다음에 다시 정한다)
-    pub fn decide_permission_mode(&self, mode: Option<porchr_proto::EffectiveMode>) {
-        let mut g = self.inner.lock().unwrap();
-        if let Some(m) = mode {
-            g.meta.permission_mode = Some(m.mode);
-            g.meta.permission_origin = Some(m.origin);
-        }
-    }
 
     pub fn last_seq(&self) -> u64 {
         self.inner.lock().unwrap().log.last_seq()
@@ -255,11 +247,16 @@ impl Session {
         self.process.lock().unwrap().is_some()
     }
 
-    pub fn set_process(&self, p: Box<dyn AgentProcess>) -> Result<()> {
+    /// 띄운 프로세스를 둔다. `decided`: 처음 띄울 때 정한 권한 모드 (띄운 뒤에야 세션에 남긴다)
+    pub fn set_process(&self, p: Box<dyn AgentProcess>, decided: Option<porchr_proto::EffectiveMode>) -> Result<()> {
         *self.process.lock().unwrap() = Some(p);
         let meta = {
             let mut g = self.inner.lock().unwrap();
             g.meta.started = true;
+            if let Some(m) = decided {
+                g.meta.permission_mode = Some(m.mode);
+                g.meta.permission_origin = Some(m.origin);
+            }
             g.meta.clone()
         };
         self.save_meta(&meta)

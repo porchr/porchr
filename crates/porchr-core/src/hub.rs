@@ -313,18 +313,22 @@ impl Hub {
         if !s.has_process() {
             let adapter = self.adapter(&s.agent)?;
             // 처음 띄우는 세션은 여기서 모드를 정한다 (설정 파일 → 처음 실행 답 → 없음). 읽지 못하면 띄우지 않는다:
-            // 사용자가 적은 모드를 모른 채 다른 모드로 띄우지 않게
-            if s.permission_undecided() {
-                let m = self.default_permission_mode(adapter.as_ref()).map_err(|e| {
+            // 사용자가 적은 모드를 모른 채 다른 모드로 띄우지 않게. 정한 것은 띄운 뒤에야 세션에 남긴다 (못 띄우면 다음에 다시 정한다)
+            let decided = if s.permission_undecided() {
+                self.default_permission_mode(adapter.as_ref()).map_err(|e| {
                     let msg = format!("권한 모드를 정하지 못해 띄우지 않았다: {}", e.message);
                     s.emit(EventBody::error(msg.clone()));
                     rpc_err(e.code, msg)
-                })?;
-                s.decide_permission_mode(m);
-            }
+                })?
+            } else {
+                None
+            };
             // 설정은 띄울 때마다 읽는다 (고치면 다음에 띄우는 프로세스부터). 읽지 못하면 기본값
             let claude = config::load(&self.paths.config).map(|c| c.claude).unwrap_or_default();
-            let (permission_mode, permission_origin) = s.permission_mode();
+            let (permission_mode, permission_origin) = match &decided {
+                Some(m) => (Some(m.mode.clone()), Some(m.origin)),
+                None => s.permission_mode(),
+            };
             let spec = SpawnSpec {
                 session_id: s.id.clone(),
                 cwd: s.cwd.clone(),
@@ -340,7 +344,7 @@ impl Hub {
                 s.emit(EventBody::error(msg.clone()));
                 rpc_err(code::INTERNAL, msg)
             })?;
-            if let Err(e) = s.set_process(p) {
+            if let Err(e) = s.set_process(p, decided) {
                 plog!("세션 {}: 메타를 저장하지 못했다: {e:#}", s.id);
             }
         }
@@ -951,6 +955,21 @@ mod tests {
         std::fs::write(&paths.config, "[claude]\ndefault_permision_mode = \"plan\"\n").unwrap();
         assert!(hub.setup_info().agents[0].errors.iter().any(|e| e.contains("설정 파일")), "setup.get은 돌고 설정 파일 오류를 알린다 (검토 R3로 바꿈)");
         assert_eq!(hub.default_permission_mode(&ModesOnly).unwrap_err().code, code::BAD_CONFIG, "설정 파일을 읽지 못하면 띄우지 않는다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_failed_launch_does_not_keep_the_decided_mode() {
+        use porchr_proto::SetupSetParams;
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let s = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        hub.setup_set(SetupSetParams { agent: "claude".into(), choice: "bypass".into() }).unwrap();
+        assert!(hub.prompt(&s, "hi".into()).is_err(), "ModesOnly는 띄우지 못한다");
+        assert_eq!(s.permission_mode(), (None, None), "띄우지 못하면 정한 모드를 남기지 않는다 (검토 R1)");
+        assert!(s.permission_undecided(), "다음에 띄울 때 다시 정한다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

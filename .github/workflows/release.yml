@@ -48,7 +48,7 @@ jobs:
           rustup default stable
 
       - name: 빌드하고 묶기
-        run: porchr/install/package.sh --out dist --target aarch64-apple-darwin --target x86_64-apple-darwin
+        run: porchr/install/package.sh --out dist --expect-version "${GITHUB_REF_NAME#v}" --target aarch64-apple-darwin --target x86_64-apple-darwin
 
       - name: 릴리스 초안
         env:

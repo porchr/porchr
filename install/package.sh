@@ -4,6 +4,8 @@
 #   install/package.sh --out dist --target aarch64-apple-darwin --target x86_64-apple-darwin   # 빌드해서 묶기 (release workflow)
 #   install/package.sh --out dist --prebuilt     # 이미 빌드한 target/release(이 컴퓨터의 target)를 묶기 (설치 시험)
 #   install/package.sh --print-refs 0.1.0        # 릴리스 목록에서 porchr-ui·porchr-nvim 버전 (workflow가 받을 태그)
+#   --expect-version V: 소스의 porchr 판이 V가 아니면 묶지 않는다 (workflow가 태그 판을 준다)
+#   --out 폴더는 없거나 비어 있어야 한다 (남은 옛 묶음이 SHA256SUMS·formula에 섞이지 않게)
 #
 # 옆 저장소: PORCHR_UI_DIR (기본 ../porchr-ui), PORCHR_NVIM_DIR (기본 ../porchr-nvim). 묶음 폴더처럼 나란히 둔다
 # formula의 내려받기 주소: PORCHR_FORMULA_URL (기본 https://github.com/porchr/porchr/releases/download/v<porchr>)
@@ -23,13 +25,14 @@ NVIM="${PORCHR_NVIM_DIR:-$ROOT/../porchr-nvim}"
 LIST="$ROOT/install/releases.toml"
 die() { echo "package.sh: $*" >&2; exit 1; }
 
-OUT="" PREBUILT=0 REFS="" TARGETS=()
+OUT="" PREBUILT=0 REFS="" EXPECT="" TARGETS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT="$2"; shift 2 ;;
     --target) TARGETS+=("$2"); shift 2 ;;
     --prebuilt) PREBUILT=1; shift ;;
     --print-refs) REFS="${2#v}"; shift 2 ;;
+    --expect-version) EXPECT="${2#v}"; shift 2 ;;
     -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) die "모르는 인자: $1" ;;
   esac
@@ -68,6 +71,8 @@ UAPI="$(sed -n 's/^pub const PLUGIN_API: u32 = \([0-9][0-9]*\);.*/\1/p' "$UI/src
 PROTO="$(sed -n 's/^pub const PROTOCOL_VERSION: u32 = \([0-9][0-9]*\);.*/\1/p' "$ROOT/crates/porchr-proto/src/lib.rs")"
 for v in PV UV NV NAPI UAPI PROTO; do [ -n "${!v}" ] || die "소스에서 $v를 읽지 못했다"; done
 [ "$NAPI" = "$UAPI" ] || die "porchr-nvim의 플러그인 API($NAPI)가 porchr-ui($UAPI)와 다르다"
+[ -z "$EXPECT" ] || [ "$EXPECT" = "$PV" ] || die "태그 판 $EXPECT 이 소스의 porchr 판 $PV 와 다르다 (Cargo.toml을 올렸나)"
+if [ -e "$OUT" ] && [ -n "$(ls -A "$OUT")" ]; then die "--out 폴더가 비어 있지 않다: $OUT"; fi
 
 CLAUDE_CODE=""
 E="$(entry "$PV")"
@@ -84,8 +89,13 @@ fi
 
 # 바이너리: target마다 porchr, porchr-ui 경로 (macOS의 /bin/bash 3.2에는 연관 배열이 없어서 함수로)
 HOST="$(rustc -vV | sed -n 's/^host: //p')"
-# CARGO_TARGET_DIR를 주면 두 저장소가 그 폴더에 빌드한다
-TD_CORE="${CARGO_TARGET_DIR:-$ROOT/target}" TD_UI="${CARGO_TARGET_DIR:-$UI/target}"
+# cargo가 쓰는 빌드 폴더 (CARGO_TARGET_DIR, cargo 설정의 build.target-dir까지 따른다)
+target_dir() {
+  local d
+  d="$(cd "$1" && cargo metadata --format-version 1 --no-deps 2>/dev/null | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
+  echo "${d:-$1/target}"
+}
+TD_CORE="$(target_dir "$ROOT")" TD_UI="$(target_dir "$UI")"
 core_bin() { if [ "$PREBUILT" = 1 ]; then echo "$TD_CORE/release/porchr"; else echo "$TD_CORE/$1/release/porchr"; fi; }
 ui_bin() { if [ "$PREBUILT" = 1 ]; then echo "$TD_UI/release/porchr-ui"; else echo "$TD_UI/$1/release/porchr-ui"; fi; }
 if [ "$PREBUILT" = 1 ]; then

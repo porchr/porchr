@@ -103,6 +103,11 @@ impl Hub {
                         continue;
                     }
                 };
+                if meta.format > SESSION_FORMAT {
+                    // 더 새 porchr가 쓴 세션: 모르는 형식을 짐작해 읽지 않는다 (L6, ADR-0031). 그 porchr로 돌아가면 다시 보인다
+                    plog!("세션 {}는 더 새 porchr의 형식({})이라 건너뛴다 (이 porchr는 {SESSION_FORMAT}까지 읽는다. 폴더는 그대로 둔다)", meta.session_id, meta.format);
+                    continue;
+                }
                 if meta.format != SESSION_FORMAT {
                     skipped_old += 1;
                     continue;

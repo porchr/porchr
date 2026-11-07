@@ -84,8 +84,10 @@ fi
 
 # 바이너리: target마다 porchr, porchr-ui 경로 (macOS의 /bin/bash 3.2에는 연관 배열이 없어서 함수로)
 HOST="$(rustc -vV | sed -n 's/^host: //p')"
-core_bin() { if [ "$PREBUILT" = 1 ]; then echo "$ROOT/target/release/porchr"; else echo "$ROOT/target/$1/release/porchr"; fi; }
-ui_bin() { if [ "$PREBUILT" = 1 ]; then echo "$UI/target/release/porchr-ui"; else echo "$UI/target/$1/release/porchr-ui"; fi; }
+# CARGO_TARGET_DIR를 주면 두 저장소가 그 폴더에 빌드한다
+TD_CORE="${CARGO_TARGET_DIR:-$ROOT/target}" TD_UI="${CARGO_TARGET_DIR:-$UI/target}"
+core_bin() { if [ "$PREBUILT" = 1 ]; then echo "$TD_CORE/release/porchr"; else echo "$TD_CORE/$1/release/porchr"; fi; }
+ui_bin() { if [ "$PREBUILT" = 1 ]; then echo "$TD_UI/release/porchr-ui"; else echo "$TD_UI/$1/release/porchr-ui"; fi; }
 if [ "$PREBUILT" = 1 ]; then
   [ ${#TARGETS[@]} -eq 0 ] || die "--prebuilt는 이 컴퓨터 target($HOST)만 묶는다 (--target과 같이 쓰지 않는다)"
   TARGETS=("$HOST")

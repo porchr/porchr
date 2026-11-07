@@ -360,13 +360,27 @@ fn read_full(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
 
 /// 닫은 조각 하나를 압축한다: 임시 파일에 쓰고, 풀어서 바이트가 같은지 보고, 시각을 원래 파일의 것으로 하고, 이름을 바꾼 뒤에야
 /// 원래 파일을 지운다. 중간에 멈춰도 원래 파일은 남는다
-fn compress_one(src: &Path, dst: &Path) -> Result<()> {
+fn compress_one(src: &Path, dst: &Path, stop: &dyn Fn() -> bool) -> Result<()> {
     let tmp = dst.with_extension("zst.tmp");
     let r = (|| -> Result<()> {
         let wrote = std::fs::metadata(src)?.modified()?;
         {
             let out = File::create(&tmp)?;
-            zstd::stream::copy_encode(File::open(src)?, &out, ZSTD_LEVEL)?;
+            let mut enc = zstd::stream::write::Encoder::new(&out, ZSTD_LEVEL)?;
+            let mut inp = File::open(src)?;
+            let mut buf = vec![0u8; 1 << 20];
+            loop {
+                // 1MB마다 멈춤을 본다: 코어를 끌 때 큰 원본이어도 곧 멈춘다 (원래 파일은 그대로, 다음에 다시 한다)
+                if stop() {
+                    anyhow::bail!("{}: 코어를 꺼서 압축을 멈췄다 (다음에 다시 한다)", src.display());
+                }
+                let n = inp.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                enc.write_all(&buf[..n])?;
+            }
+            enc.finish()?;
             out.sync_all()?;
         }
         if !same_bytes(src, &tmp)? {
@@ -397,8 +411,9 @@ fn remove_stale_temp(dir: &Path) {
     }
 }
 
-/// 닫았지만 아직 압축하지 않은 조각을 모두 압축한다. 압축한 조각과, 압축하지 못한 조각의 오류 (하나가 막혀도 나머지는 한다)
-pub fn compress_sealed(dir: &Path) -> (Vec<PathBuf>, Vec<anyhow::Error>) {
+/// 닫았지만 아직 압축하지 않은 조각을 모두 압축한다. 압축한 조각과, 압축하지 못한 조각의 오류 (하나가 막혀도 나머지는 한다).
+/// `stop()`이 참이 되면 도는 조각을 그만두고 돌아온다
+pub fn compress_sealed(dir: &Path, stop: &dyn Fn() -> bool) -> (Vec<PathBuf>, Vec<anyhow::Error>) {
     let (mut done, mut errors) = (vec![], vec![]);
     remove_stale_temp(dir);
     let segs = match sealed(dir) {
@@ -409,13 +424,16 @@ pub fn compress_sealed(dir: &Path) -> (Vec<PathBuf>, Vec<anyhow::Error>) {
         if !plain {
             continue;
         }
+        if stop() {
+            break;
+        }
         let (src, dst) = (sealed_path(dir, n, false), sealed_path(dir, n, true));
         // 압축 조각이 이미 있다 = 이름을 바꾼 뒤 원래 파일을 지우기 전에 멈췄다. 다시 맞대어 보고 같으면 원래 파일만 지운다.
         // 다르거나 풀리지 않으면 원래 파일로 다시 만든다
         let r = if zst && same_bytes(&src, &dst).unwrap_or(false) {
             std::fs::remove_file(&src).map_err(Into::into)
         } else {
-            compress_one(&src, &dst).map(|_| done.push(dst))
+            compress_one(&src, &dst, stop).map(|_| done.push(dst))
         };
         if let Err(e) = r {
             errors.push(e);
@@ -743,7 +761,7 @@ mod tests {
         let wrote = set_age(&dir.join(ACTIVE), 2.0);
         assert_eq!(w.seal().unwrap(), Some(sealed_path(&dir, 1, false)));
         assert!(!dir.join(ACTIVE).exists());
-        let (done, errors) = compress_sealed(&dir);
+        let (done, errors) = compress_sealed(&dir, &|| false);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(done, vec![sealed_path(&dir, 1, true)]);
         let z = sealed_path(&dir, 1, true);
@@ -756,7 +774,7 @@ mod tests {
         w.append_run(&RunHeader::new(9, "0.1.0", "claude", "0.1.0")).unwrap();
         w.append(10, &RawIo::Err(b"e")).unwrap();
         assert_eq!(w.seal().unwrap(), Some(sealed_path(&dir, 2, false)));
-        assert!(compress_sealed(&dir).1.is_empty());
+        assert!(compress_sealed(&dir, &|| false).1.is_empty());
         let (v, _) = collect(&dir);
         assert_eq!(v.len(), 2003);
         assert_eq!(v.last(), Some(&(10, Some("0.1.0".to_string()))));
@@ -777,7 +795,7 @@ mod tests {
         // 압축 조각이 망가졌다 (원래 파일이 있으니 다시 만든다)
         std::fs::write(sealed_path(&dir, 3, false), b"{\"ts\":3,\"dir\":\"out\",\"msg\":{}}\n").unwrap();
         std::fs::write(sealed_path(&dir, 3, true), b"not zstd").unwrap();
-        let (done, errors) = compress_sealed(&dir);
+        let (done, errors) = compress_sealed(&dir, &|| false);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(done, vec![sealed_path(&dir, 2, true), sealed_path(&dir, 3, true)], "1은 원래 파일만 지운다");
         let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
@@ -795,7 +813,7 @@ mod tests {
         let dir = tmp();
         std::fs::write(sealed_path(&dir, 1, false), b"{}\n").unwrap();
         std::fs::create_dir(sealed_path(&dir, 1, true)).unwrap(); // 이름을 바꿀 수 없다
-        let (done, errors) = compress_sealed(&dir);
+        let (done, errors) = compress_sealed(&dir, &|| false);
         assert!(done.is_empty() && errors.len() == 1, "{errors:?}");
         let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         names.sort();

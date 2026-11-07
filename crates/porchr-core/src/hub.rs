@@ -681,9 +681,16 @@ impl Hub {
                 return;
             }
             s.seal_raw_if_idle(now, crate::raw::SEAL_AFTER);
-            let (done, errors) = crate::raw::compress_sealed(s.dir());
+            let stopping = || self.raw_stop.load(std::sync::atomic::Ordering::SeqCst);
+            let (done, errors) = crate::raw::compress_sealed(s.dir(), &stopping);
             for d in done {
                 plog!("세션 {}: 원본 조각을 압축했다 ({})", s.id, name(&d));
+            }
+            if stopping() {
+                if !errors.is_empty() {
+                    plog!("세션 {}: 코어를 끄느라 원본 압축을 멈췄다 (원래 파일은 그대로, 다음에 마저 한다)", s.id);
+                }
+                return;
             }
             for e in errors {
                 plog!("세션 {}: 원본 조각을 압축하지 못했다 (원래 파일은 그대로 둔다): {e:#}", s.id);
@@ -1141,6 +1148,15 @@ mod tests {
             std::fs::OpenOptions::new().write(true).open(p).unwrap().set_modified(t).unwrap();
         };
         let mut dirs = vec![];
+        let count = |d: &std::path::Path| {
+            let mut n = 0;
+            crate::raw::for_each_line(d, |_| {
+                n += 1;
+                Ok(())
+            })
+            .unwrap();
+            n
+        };
         for _ in 0..2 {
             let s = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
             assert!(hub.prompt(&s, "하나".into(), &Author::user(None)).is_err());
@@ -1155,11 +1171,16 @@ mod tests {
         }
         let task = hub.spawn_raw_maintenance();
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let t = std::time::Instant::now();
         hub.stop_raw_maintenance(task).await;
+        // 압축 도중에도 멈춘다 (큰 원본이어도 porchr stop의 10초 안에 꺼지게)
+        assert!(t.elapsed() < std::time::Duration::from_secs(3), "멈추는 데 {:?}", t.elapsed());
         let names = |d: &std::path::Path| std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
         for d in &dirs {
             let n = names(d);
-            assert!(!n.iter().any(|x| x.ends_with(".tmp") || x == "raw.0001.jsonl"), "멈춘 뒤 압축 중인 것이 남지 않는다: {n:?}");
+            assert!(!n.iter().any(|x| x.ends_with(".tmp")), "멈춘 뒤 임시 파일이 남지 않는다: {n:?}");
+            // 압축을 마쳤거나, 닫았지만 압축 전(raw.0001.jsonl, 다음 코어가 마저 한다)이거나, 그대로다. 원본 줄은 그대로
+            assert_eq!(count(d), 60_002, "{n:?}");
         }
         // 멈춘 뒤에는 정리하지 않는다
         let before: Vec<Vec<String>> = dirs.iter().map(|d| names(d)).collect();

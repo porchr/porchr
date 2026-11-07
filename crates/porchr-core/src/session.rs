@@ -37,6 +37,8 @@ pub struct Session {
     reader: Arc<dyn EventReader>,
     /// 세션마다 에이전트 프로세스는 하나만 (ADR-0002)
     process: Mutex<Option<Box<dyn AgentProcess>>>,
+    /// 질문 하나씩 (`Hub::prompt`): 두 연결이 같이 보내도 CLI를 두 번 띄우지 않는다 (검토 R7b)
+    pub(crate) prompt_lock: Mutex<()>,
     events_tx: broadcast::Sender<Event>,
     changes_tx: broadcast::Sender<SessionChange>,
     index: Arc<dyn Index>,
@@ -108,6 +110,7 @@ impl Session {
             inner: Mutex::new(Inner { log: Box::new(log), state, meta, pending: BTreeMap::new(), updated_ts }),
             reader,
             process: Mutex::new(None),
+            prompt_lock: Mutex::new(()),
             events_tx: ch.events.clone(),
             changes_tx: ch.changes.clone(),
             index,

@@ -7,8 +7,8 @@ use porchr_proto::{ElicitationAction, PermissionOptionKind};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout};
+use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdout};
 use tokio::sync::{mpsc, Notify};
 
 /// 사용자가 이유를 쓰지 않고 거절했을 때 claude에 보내는 글. 모델이 읽으므로 `permission_resolved.sentMessage`에 남긴다 (ADR-0023)
@@ -16,17 +16,19 @@ pub const DEFAULT_DENY_MESSAGE: &str = "사용자가 거절했다 (porchr)";
 /// 질문에 답하지 않았을 때 claude에 보내는 글 (`elicitation_resolved.sentMessage`)
 pub const DECLINE_MESSAGE: &str = "사용자가 질문에 답하지 않았다 (porchr)";
 
+/// 표준 입력에 쓸 줄과 그 입력을 보낸 주체. 원본에는 쓰는 쪽([`writer_loop`])이 쓸 때 남긴다
+pub type Outgoing = (String, Author);
+
 pub struct ClaudeProcess {
     /// close_input이 비운다. 비면 표준 입력이 닫힌다
-    tx: Mutex<Option<mpsc::UnboundedSender<String>>>,
-    sink: Arc<dyn AgentSink>,
+    tx: Mutex<Option<mpsc::UnboundedSender<Outgoing>>>,
     interrupt_sent: Arc<AtomicBool>,
     kill: Arc<Notify>,
 }
 
 impl ClaudeProcess {
-    pub fn new(tx: mpsc::UnboundedSender<String>, sink: Arc<dyn AgentSink>, interrupt_sent: Arc<AtomicBool>, kill: Arc<Notify>) -> Self {
-        Self { tx: Mutex::new(Some(tx)), sink, interrupt_sent, kill }
+    pub fn new(tx: mpsc::UnboundedSender<Outgoing>, interrupt_sent: Arc<AtomicBool>, kill: Arc<Notify>) -> Self {
+        Self { tx: Mutex::new(Some(tx)), interrupt_sent, kill }
     }
 
     /// 띄우자마자 `initialize`를 묻는다. 답의 슬래시 명령 목록(설명·인자 힌트·별칭)은 normalize.rs가 받는다.
@@ -39,7 +41,6 @@ impl ClaudeProcess {
     /// 띄운 뒤 `at`초마다 MCP 연결 상태를 묻는다 (답은 normalize.rs가 `session_state`로 낸다). 프로세스가 끝나면 그만둔다
     pub fn spawn_mcp_status(&self, at: &[u64]) {
         let Some(weak) = self.tx.lock().unwrap().as_ref().map(|t| t.downgrade()) else { return };
-        let sink = self.sink.clone();
         let at = at.to_vec();
         tokio::spawn(async move {
             let mut waited = 0;
@@ -49,21 +50,18 @@ impl ClaudeProcess {
                 let Some(tx) = weak.upgrade() else { return };
                 let rid = format!("porchr-mcp-{}", uuid::Uuid::new_v4().simple());
                 let line = json!({"type": "control_request", "request_id": rid, "request": {"subtype": "mcp_status"}}).to_string();
-                sink.raw(RawIo::In { line: &line, by: &Author::porchr() });
-                if tx.send(line).is_err() {
+                if tx.send((line, Author::porchr())).is_err() {
                     return;
                 }
             }
         });
     }
 
-    /// 표준 입력에 한 줄 쓴다. 원본에는 쓰는 글 그대로 남긴다
+    /// 표준 입력에 한 줄 보낸다. 원본에는 쓰는 쪽이 표준 입력에 쓸 때 글 그대로 남긴다 (닫혀서 못 보낸 것은 남지 않는다, 검토 R8b)
     fn send(&self, msg: Value, by: &Author) -> Result<()> {
-        let line = msg.to_string();
-        self.sink.raw(RawIo::In { line: &line, by });
         let g = self.tx.lock().unwrap();
         let tx = g.as_ref().context("표준 입력이 이미 닫혔다")?;
-        tx.send(line).ok().context("에이전트 표준 입력이 닫혔다")
+        tx.send((msg.to_string(), by.clone())).ok().context("에이전트 표준 입력이 닫혔다")
     }
 }
 
@@ -118,9 +116,11 @@ impl AgentProcess for ClaudeProcess {
     }
 }
 
-/// 받은 줄을 표준 입력에 쓴다. 보내는 쪽이 모두 사라지면 끝나고, 표준 입력이 닫힌다 → claude가 EOF를 보고 끝난다
-pub async fn writer_loop(mut stdin: ChildStdin, mut rx: mpsc::UnboundedReceiver<String>) {
-    while let Some(mut line) = rx.recv().await {
+/// 받은 줄을 표준 입력에 쓴다. 보내는 쪽이 모두 사라지면 끝나고, 표준 입력이 닫힌다 → claude가 EOF를 보고 끝난다.
+/// 원본에는 쓰기 바로 전에 남긴다 (claude가 답하기 전이라 원본의 차례가 맞다)
+pub async fn writer_loop<W: AsyncWrite + Unpin>(mut stdin: W, mut rx: mpsc::UnboundedReceiver<Outgoing>, sink: Arc<dyn AgentSink>) {
+    while let Some((mut line, by)) = rx.recv().await {
+        sink.raw(RawIo::In { line: &line, by: &by });
         line.push('\n');
         if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
             break;
@@ -128,38 +128,18 @@ pub async fn writer_loop(mut stdin: ChildStdin, mut rx: mpsc::UnboundedReceiver<
     }
 }
 
-pub async fn reader_loop(
-    sink: Arc<dyn AgentSink>,
-    mut child: Child,
-    stdout: ChildStdout,
-    weak: mpsc::WeakUnboundedSender<String>,
-    mut norm: ClaudeNormalizer,
-    kill: Arc<Notify>,
-) {
-    let mut lines = BufReader::new(stdout).lines();
-    loop {
-        let line = tokio::select! {
-            r = lines.next_line() => r,
-            _ = kill.notified() => {
-                let _ = child.start_kill();
-                continue;
-            }
-        };
-        let line = match line {
-            Ok(Some(l)) => l,
-            Ok(None) => break,
-            Err(e) => {
-                porchr_core::plog!("claude stdout 읽기 오류: {e}");
-                break;
-            }
-        };
-        if line.trim().is_empty() {
-            continue;
-        }
-        // 원본에는 받은 줄 그대로, 이벤트는 읽은 값으로 (JSON이 아니면 `{"_raw": 줄}`, 원본도 같은 모양)
-        sink.raw(RawIo::Out(&line));
-        let v: Value = serde_json::from_str(&line).unwrap_or_else(|_| json!({ "_raw": line }));
-        for out in norm.on_out(&v) {
+/// 받은 줄 하나: 원본에는 받은 바이트 그대로, 이벤트는 읽은 값으로 (JSON이 아니면 `{"_raw": 줄}`, UTF-8이 아니면 고친 글).
+/// 빈 줄은 원본에만 남긴다
+fn on_line(line: &[u8], sink: &Arc<dyn AgentSink>, weak: &mpsc::WeakUnboundedSender<Outgoing>, norm: &mut ClaudeNormalizer) {
+    sink.raw(RawIo::Out(line));
+    if line.iter().all(u8::is_ascii_whitespace) {
+        return;
+    }
+    let v: Value = match std::str::from_utf8(line) {
+        Ok(t) => serde_json::from_str(t).unwrap_or_else(|_| json!({ "_raw": t })),
+        Err(_) => json!({ "_raw": String::from_utf8_lossy(line) }),
+    };
+    for out in norm.on_out(&v) {
             match out {
                 Out::Event(body) => sink.event(body),
                 Out::PermissionRequested(req, data) => sink.permission_requested(req, data),
@@ -168,14 +148,99 @@ pub async fn reader_loop(
                 // 모르는 제어 요청: 오류로 답한다. 무엇을 물었고 무엇이라 답했는지는 normalize가 agent_output으로 낸다 (ADR-0023)
                 Out::Unsupported { request_id, subtype } => {
                     let line = crate::normalize::unsupported_reply(&request_id, &subtype).to_string();
-                    sink.raw(RawIo::In { line: &line, by: &Author::porchr() });
                     if let Some(tx) = weak.upgrade() {
-                        let _ = tx.send(line);
+                        let _ = tx.send((line, Author::porchr()));
                     }
                 }
             }
         }
+}
+
+/// 표준 출력을 줄마다 읽는다. 바이트로 읽어서 UTF-8이 아닌 줄에도 멈추지 않는다 (멈추면 파이프가 차서 claude가 막힌다, 검토 R8).
+/// 끝나면 표준 에러를 다 읽을 때까지(2초까지) 기다린 뒤 `exited`: 늦은 표준 에러 줄이 다음 실행의 머리줄 뒤로 가지 않게 (검토 R7a)
+pub async fn reader_loop(
+    sink: Arc<dyn AgentSink>,
+    mut child: Child,
+    stdout: ChildStdout,
+    weak: mpsc::WeakUnboundedSender<Outgoing>,
+    mut norm: ClaudeNormalizer,
+    kill: Arc<Notify>,
+    stderr_done: tokio::task::JoinHandle<()>,
+) {
+    let mut rd = BufReader::new(stdout);
+    // read_until은 select에서 끊겨도 읽은 것을 buf에 둔다: 줄을 다 다룬 뒤에만 비운다
+    let mut buf = Vec::new();
+    loop {
+        let r = tokio::select! {
+            r = rd.read_until(b'\n', &mut buf) => r,
+            _ = kill.notified() => {
+                let _ = child.start_kill();
+                continue;
+            }
+        };
+        match r {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => {
+                porchr_core::plog!("claude stdout 읽기 오류: {e}");
+                break;
+            }
+        }
+        on_line(buf.strip_suffix(b"\n").unwrap_or(&buf), &sink, &weak, &mut norm);
+        buf.clear();
+    }
+    if !buf.is_empty() {
+        on_line(&buf, &sink, &weak, &mut norm);
     }
     let status = child.wait().await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), stderr_done).await;
     sink.exited(status.ok().and_then(|s| s.code()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use porchr_core::adapter::RawIo;
+    use porchr_proto::{ElicitationRequest, EventBody, PermissionRequest};
+    use tokio::io::AsyncBufReadExt;
+
+    /// 원본 입력 줄만 모은다
+    #[derive(Default)]
+    struct Rec(Mutex<Vec<String>>);
+    impl Rec {
+        fn lines(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+    impl AgentSink for Rec {
+        fn raw(&self, io: RawIo<'_>) {
+            if let RawIo::In { line, by } = io {
+                self.0.lock().unwrap().push(format!("{:?} {:?} {line}", by.by, by.client));
+            }
+        }
+        fn event(&self, _: EventBody) {}
+        fn permission_requested(&self, _: PermissionRequest, _: Value) {}
+        fn elicitation_requested(&self, _: ElicitationRequest, _: Value) {}
+        fn request_withdrawn(&self, _: &str) {}
+        fn exited(&self, _: Option<i32>) {}
+    }
+
+    /// 검토 R8b: 입력 줄은 표준 입력에 쓸 때 원본에 남긴다. 표준 입력이 닫힌 뒤 보내려 한 것은 남기지 않는다
+    #[tokio::test]
+    async fn input_lines_are_recorded_when_written_to_stdin() {
+        let sink = Arc::new(Rec::default());
+        let (tx, rx) = mpsc::unbounded_channel();
+        let p = ClaudeProcess::new(tx, Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()));
+        p.prompt("하나", &Author::user(Some("porchr-ui".into()))).unwrap();
+        assert!(sink.lines().is_empty(), "아직 표준 입력에 쓰지 않았다");
+        let (w, r) = tokio::io::duplex(1 << 16);
+        let writer = tokio::spawn(writer_loop(w, rx, sink.clone()));
+        let mut r = tokio::io::BufReader::new(r).lines();
+        let sent = r.next_line().await.unwrap().unwrap();
+        assert_eq!(sink.lines(), [format!("User Some(\"porchr-ui\") {sent}")], "쓴 줄 그대로, 보낸 주체와 같이");
+        p.close_input();
+        writer.await.unwrap();
+        assert!(p.prompt("둘", &Author::user(None)).is_err());
+        assert_eq!(sink.lines().len(), 1, "닫힌 뒤에는 남기지 않는다");
+    }
 }

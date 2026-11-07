@@ -678,6 +678,28 @@ grep -q "future-1.*더 새 porchr" "$TMP/state/logs/core.log" || fail "모르는
 "$BIN" stop > /dev/null
 pass "모르는 형식(더 새 porchr)의 세션은 건너뛰고 알린다"
 
+# CLI의 이상한 줄 (검토 R8): UTF-8이 아닌 줄에도 읽기를 멈추지 않고, 빈 줄·CRLF의 \r까지 원본에 남는다
+unset PORCHR_FAKE_OUT_LOG
+export PORCHR_FAKE_ODD_LINES=1
+SIDO="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$SIDO" "하나" --wait > "$TMP/odd.txt" || fail "UTF-8이 아닌 줄 뒤에도 턴이 끝난다"
+grep -q "^ok" "$TMP/odd.txt" || fail "이상한 줄 뒤의 답도 온다: $(cat "$TMP/odd.txt")"
+"$BIN" stop > /dev/null
+unset PORCHR_FAKE_ODD_LINES
+"$BIN" raw "$SIDO" > "$TMP/raw-o.jsonl"
+python3 -I - "$TMP/raw-o.jsonl" <<'PY' || fail "이상한 줄의 원본 (위 오류)"
+import json, sys
+lines = open(sys.argv[1], "rb").read().split(b"\n")[:-1]
+recs = [json.loads(l) for l in lines]
+outs = [r["msg"] for r in recs if r["dir"] == "out"]
+assert {"_raw": "\ufffd\ufffd broken", "_rawHex": "fffe2062726f6b656e"} in outs, outs[:3]
+assert {"_raw": ""} in outs, "빈 줄도 원본에"
+assert any(l.endswith(b'"msg":{"type":"x_crlf"}\r}') for l in lines), "CRLF의 \\r까지 그대로"
+errs = [r["msg"] for r in recs if r["dir"] == "err"]
+assert {"_raw": "\ufffd", "_rawHex": "c3"} in errs, errs
+PY
+pass "CLI의 UTF-8 아닌 줄·빈 줄·CRLF: 멈추지 않고 원본에 (UTF-8이 아니면 고친 글과 16진 바이트)"
+
 if [ -n "${PORCHR_OLD_BIN:-}" ]; then
   SIDM="$("$PORCHR_OLD_BIN" new --cwd "$SANDBOX")"
   "$PORCHR_OLD_BIN" prompt "$SIDM" "옛 porchr" --wait > /dev/null

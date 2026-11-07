@@ -2,7 +2,7 @@
 //!
 //! - 줄마다 `{"ts","dir","by"?,"client"?,"msg"}`. **`msg`는 주고받은 줄 그대로다** (읽었다가 다시 쓰지 않는다. 키 순서·띄어쓰기·
 //!   이스케이프·숫자 표기까지 같다). 겉봉은 타입으로 만들고 `msg` 자리에 줄을 끼운다
-//! - stdout의 JSON 아닌 줄은 `{"_raw": 줄}`, stderr 줄은 JSON 문자열로 든다
+//! - stdout의 JSON 아닌 줄은 `{"_raw": 줄}`, stderr 줄은 JSON 문자열로 든다. UTF-8이 아닌 줄은 `{"_raw": 고친 글, "_rawHex": 바이트}`
 //! - 조각 (ADR-0030): 지금 쓰는 `raw.jsonl`과, 하루 넘게 쓰지 않아 닫고 압축한 `raw.NNNN.jsonl.zst`. 읽는 차례는 번호 순서,
 //!   마지막에 `raw.jsonl`. 실행 머리줄은 조각마다 다시 본다 (조각은 늘 머리줄로 시작한다. 머리줄 없이 시작한 조각은 옛 porchr의 것)
 
@@ -36,9 +36,16 @@ struct Head<'a> {
     client: Option<&'a str>,
 }
 
-/// 한 줄이 JSON 값 하나인가 (그래야 겉봉에 그대로 끼워도 겉봉이 JSON이다). 줄바꿈이 들어 있으면 한 줄이 아니다
+/// 한 줄이 JSON 값 하나인가 (그래야 겉봉에 그대로 끼워도 겉봉이 JSON이다). 줄바꿈이 들어 있으면 한 줄이 아니다.
+/// 이벤트 쪽(어댑터가 `serde_json::Value`로 읽는다)과 같은 뜻으로 본다: 짝 없는 서로게이트·너무 깊은 것은 JSON이 아니다 (검토 R8)
 fn is_json_line(s: &str) -> bool {
-    !s.contains('\n') && serde_json::from_str::<serde::de::IgnoredAny>(s).is_ok()
+    !s.contains('\n') && serde_json::from_str::<serde_json::Value>(s).is_ok()
+}
+
+/// UTF-8이 아닌 줄: 고친 글(`\u{fffd}`)과 원래 바이트(16진)를 같이 둔다. JSON에는 바이트를 그대로 넣을 수 없다 (검토 R8)
+fn not_utf8(bytes: &[u8]) -> Cow<'static, str> {
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    Cow::Owned(serde_json::json!({ "_raw": String::from_utf8_lossy(bytes), "_rawHex": hex }).to_string())
 }
 
 fn json_or_raw(line: &str) -> Cow<'_, str> {
@@ -57,8 +64,20 @@ pub fn encode(ts: u64, io: &RawIo<'_>) -> String {
             let client = if by.by == InputBy::User { by.client.as_deref() } else { None };
             (Head { ts, dir: RawDir::In, by: Some(by.by), client }, json_or_raw(line))
         }
-        RawIo::Out(line) => (Head { ts, dir: RawDir::Out, by: None, client: None }, json_or_raw(line)),
-        RawIo::Err(line) => (Head { ts, dir: RawDir::Err, by: None, client: None }, Cow::Owned(serde_json::Value::String(line.to_string()).to_string())),
+        RawIo::Out(bytes) => {
+            let msg = match std::str::from_utf8(bytes) {
+                Ok(line) => json_or_raw(line),
+                Err(_) => not_utf8(bytes),
+            };
+            (Head { ts, dir: RawDir::Out, by: None, client: None }, msg)
+        }
+        RawIo::Err(bytes) => {
+            let msg = match std::str::from_utf8(bytes) {
+                Ok(line) => Cow::Owned(serde_json::Value::String(line.to_string()).to_string()),
+                Err(_) => not_utf8(bytes),
+            };
+            (Head { ts, dir: RawDir::Err, by: None, client: None }, msg)
+        }
     };
     let mut s = serde_json::to_string(&head).expect("겉봉은 늘 직렬화된다");
     s.pop(); // 닫는 }
@@ -462,7 +481,7 @@ mod tests {
             "42",
         ];
         for l in lines {
-            let enc = encode(7, &RawIo::Out(l));
+            let enc = encode(7, &RawIo::Out(l.as_bytes()));
             assert!(enc.ends_with(&format!(",\"msg\":{l}}}\n")), "{enc}");
             assert_eq!(enc.matches('\n').count(), 1, "한 줄");
             let r: RawLine = serde_json::from_str(&enc).unwrap();
@@ -473,9 +492,9 @@ mod tests {
 
     #[test]
     fn non_json_stdout_and_stderr_lines() {
-        let enc = encode(1, &RawIo::Out("Warning: 무엇 {"));
+        let enc = encode(1, &RawIo::Out("Warning: 무엇 {".as_bytes()));
         assert_eq!(enc, "{\"ts\":1,\"dir\":\"out\",\"msg\":{\"_raw\":\"Warning: 무엇 {\"}}\n");
-        let enc = encode(2, &RawIo::Err("panic: \"x\"\tat y"));
+        let enc = encode(2, &RawIo::Err(b"panic: \"x\"\tat y"));
         assert_eq!(enc, "{\"ts\":2,\"dir\":\"err\",\"msg\":\"panic: \\\"x\\\"\\tat y\"}\n");
         let user = crate::adapter::Author::user(Some("porchr-ui".into()));
         let enc = encode(3, &RawIo::In { line: r#"{"type":"user"}"#, by: &user });
@@ -512,13 +531,13 @@ mod tests {
         std::fs::write(sealed_path(&dir, 1, true), zstd::encode_all(old1.as_bytes(), 3).unwrap()).unwrap();
         // 조각 2: 새 porchr 실행 하나
         let mut seg2 = serde_json::to_string(&RunHeader::new(3, "0.1.0", "claude", "0.1.0")).unwrap() + "\n";
-        seg2 += &encode(4, &RawIo::Out("{}"));
+        seg2 += &encode(4, &RawIo::Out(b"{}"));
         std::fs::write(sealed_path(&dir, 2, true), zstd::encode_all(seg2.as_bytes(), 3).unwrap()).unwrap();
         // 지금 조각: 옛 porchr가 새로 만든 파일에 쓴 줄(머리줄 없이 시작) → 이어서 새 porchr
         std::fs::write(dir.join(ACTIVE), old_line(5, "out", "{}")).unwrap();
         let mut w = RawWriter::new(&dir);
         w.append_run(&RunHeader::new(6, "0.2.0", "claude", "0.2.0")).unwrap();
-        w.append(7, &RawIo::Err("경고")).unwrap();
+        w.append(7, &RawIo::Err("경고".as_bytes())).unwrap();
         let (v, rep) = collect(&dir);
         let want: Vec<(u64, Option<String>)> = vec![
             (1, None),
@@ -682,8 +701,8 @@ mod tests {
                 let text = if d == "err" { msg.as_str().unwrap_or_default().to_string() } else { msg.to_string() };
                 let io = match d.as_str() {
                     "in" => RawIo::In { line: &text, by: &me },
-                    "out" => RawIo::Out(&text),
-                    _ => RawIo::Err(&text),
+                    "out" => RawIo::Out(text.as_bytes()),
+                    _ => RawIo::Err(text.as_bytes()),
                 };
                 w.append(*ts, &io).unwrap();
             }
@@ -718,7 +737,7 @@ mod tests {
         assert_eq!(w.seal().unwrap(), None, "없으면 닫을 것도 없다");
         w.append_run(&RunHeader::new(1, "0.1.0", "claude", "0.1.0")).unwrap();
         for i in 0..2000 {
-            w.append(2 + i, &RawIo::Out(r#"{"type": "stream_event", "event": {"delta": {"text": "한글 조각"}}}"#)).unwrap();
+            w.append(2 + i, &RawIo::Out(r#"{"type": "stream_event", "event": {"delta": {"text": "한글 조각"}}}"#.as_bytes())).unwrap();
         }
         let before = std::fs::read(dir.join(ACTIVE)).unwrap();
         let wrote = set_age(&dir.join(ACTIVE), 2.0);
@@ -735,7 +754,7 @@ mod tests {
         assert_eq!(names, vec![std::ffi::OsString::from("raw.0001.jsonl.zst")], "임시 파일·원래 파일은 없다");
         // 다시 쓰면 새 raw.jsonl, 다음에 닫으면 2번
         w.append_run(&RunHeader::new(9, "0.1.0", "claude", "0.1.0")).unwrap();
-        w.append(10, &RawIo::Err("e")).unwrap();
+        w.append(10, &RawIo::Err(b"e")).unwrap();
         assert_eq!(w.seal().unwrap(), Some(sealed_path(&dir, 2, false)));
         assert!(compress_sealed(&dir).1.is_empty());
         let (v, _) = collect(&dir);
@@ -803,13 +822,33 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// 검토 R8: 받은 줄은 바이트로. UTF-8이 아니면 고친 글과 원래 바이트(16진)를 같이, \r·빈 줄도 그대로 남긴다.
+    /// JSON인지는 이벤트 쪽(serde_json::Value)과 같은 뜻으로 본다 (짝 없는 서로게이트 등은 `_raw`)
+    #[test]
+    fn odd_cli_lines_are_kept() {
+        let enc = encode(1, &RawIo::Out(b"\xff\xfe \xed\x95 x"));
+        assert_eq!(enc, "{\"ts\":1,\"dir\":\"out\",\"msg\":{\"_raw\":\"\u{fffd}\u{fffd} \u{fffd} x\",\"_rawHex\":\"fffe20ed952078\"}}\n");
+        let enc = encode(2, &RawIo::Err(b"\xc3"));
+        assert_eq!(enc, "{\"ts\":2,\"dir\":\"err\",\"msg\":{\"_raw\":\"\u{fffd}\",\"_rawHex\":\"c3\"}}\n");
+        let enc = encode(3, &RawIo::Out(b"{\"a\":1}\r"));
+        assert_eq!(enc, "{\"ts\":3,\"dir\":\"out\",\"msg\":{\"a\":1}\r}\n", "\\r도 그대로 (JSON 공백)");
+        assert_eq!(encode(4, &RawIo::Out(b"")), "{\"ts\":4,\"dir\":\"out\",\"msg\":{\"_raw\":\"\"}}\n");
+        assert_eq!(encode(5, &RawIo::Out(b"  ")), "{\"ts\":5,\"dir\":\"out\",\"msg\":{\"_raw\":\"  \"}}\n");
+        let lone = br#"{"s":"\ud83d"}"#;
+        assert!(serde_json::from_slice::<serde_json::Value>(lone).is_err());
+        assert_eq!(encode(6, &RawIo::Out(lone)), "{\"ts\":6,\"dir\":\"out\",\"msg\":{\"_raw\":\"{\\\"s\\\":\\\"\\\\ud83d\\\"}\"}}\n");
+        for l in [encode(1, &RawIo::Out(b"\xff")), encode(3, &RawIo::Out(b"{\"a\":1}\r")), encode(6, &RawIo::Out(lone))] {
+            serde_json::from_str::<serde_json::Value>(&l).expect("겉봉은 늘 JSON 한 줄");
+        }
+    }
+
     #[test]
     fn opens_lazily_and_fixes_a_cut_last_line() {
         let dir = tmp();
         let mut w = RawWriter::new(&dir);
         assert!(!dir.join(ACTIVE).exists(), "쓰기 전에는 파일이 없다");
         std::fs::write(dir.join(ACTIVE), b"{\"ts\":0,\"dir\":\"out\",\"msg\":{\"cut").unwrap();
-        w.append(1, &RawIo::Out("{}")).unwrap();
+        w.append(1, &RawIo::Out(b"{}")).unwrap();
         let text = std::fs::read_to_string(dir.join(ACTIVE)).unwrap();
         assert!(text.ends_with("\n{\"ts\":1,\"dir\":\"out\",\"msg\":{}}\n"), "{text}");
         std::fs::remove_dir_all(&dir).unwrap();

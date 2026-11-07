@@ -113,10 +113,10 @@ pub trait AgentSink: Send + Sync {
 pub enum RawIo<'a> {
     /// porchr가 CLI 표준 입력에 쓴 줄과 그 입력을 보낸 주체
     In { line: &'a str, by: &'a Author },
-    /// CLI 표준 출력 줄
-    Out(&'a str),
-    /// CLI 표준 에러 줄
-    Err(&'a str),
+    /// CLI 표준 출력 줄 (받은 바이트, 끝의 `\n`만 뺀다. UTF-8이 아니어도)
+    Out(&'a [u8]),
+    /// CLI 표준 에러 줄 (받은 바이트)
+    Err(&'a [u8]),
 }
 
 /// 입력을 보낸 주체 (ADR-0031 Q3): 사용자(어느 클라이언트로) 또는 porchr 자신

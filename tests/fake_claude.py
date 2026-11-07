@@ -15,6 +15,7 @@
 - 받은 argv를 PORCHR_FAKE_ARGV_LOG에, 막혀야 할 환경 변수가 새어 들어왔으면 PORCHR_FAKE_ENV_LOG에 남긴다
 - 표준 출력에 쓴 줄을 PORCHR_FAKE_OUT_LOG에 그대로 남긴다 (원본이 바이트까지 같은지, ADR-0031)
 - PORCHR_FAKE_ACCOUNT_EMAIL이 있으면 initialize 답의 계정 이메일을 그것으로 (라벨·색인에 베끼지 않는지, ADR-0031)
+- PORCHR_FAKE_ODD_LINES가 있으면 띄우자마자 표준 출력에 UTF-8이 아닌 줄·빈 줄·CRLF 줄, 표준 에러에 UTF-8이 아닌 줄을 쓴다 (검토 R8)
 """
 import json
 import os
@@ -190,6 +191,12 @@ def initialize_response(fixture):
 
 def main():
     log_start()
+    if os.environ.get("PORCHR_FAKE_ODD_LINES"):
+        sys.stdout.flush()
+        sys.stdout.buffer.write(b'\xff\xfe broken\n\n{"type":"x_crlf"}\r\n')
+        sys.stdout.buffer.flush()
+        sys.stderr.buffer.write(b"\xc3\n")
+        sys.stderr.buffer.flush()
     if os.environ.get("PORCHR_FAKE_STDERR"):
         sys.stderr.write(os.environ["PORCHR_FAKE_STDERR"] + "\n")
         sys.stderr.flush()

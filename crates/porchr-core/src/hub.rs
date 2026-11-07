@@ -320,6 +320,8 @@ impl Hub {
 
     /// 질문을 보낸다. 프로세스가 없으면 띄운다 (한 번 띄운 적이 있으면 이어가기로).
     pub fn prompt(&self, s: &Arc<Session>, text: String, by: &Author) -> Result<u64, RpcError> {
+        // "턴이 도는 중인가 → 없으면 띄운다 → 턴을 연다"를 한 번에 (같이 오면 둘 다 띄우던 것, 검토 R7b)
+        let _one_at_a_time = s.prompt_lock.lock().unwrap();
         if s.state().in_turn() {
             return Err(rpc_err(code::SESSION_BUSY, "턴이 도는 중이다. 끝난 뒤에 보낸다"));
         }
@@ -1062,7 +1064,7 @@ mod tests {
             vec![]
         }
         fn spawn(&self, _: SpawnSpec, sink: Arc<dyn crate::adapter::AgentSink>) -> anyhow::Result<Box<dyn crate::adapter::AgentProcess>> {
-            sink.raw(crate::adapter::RawIo::Out(r#"{"type": "probe"}"#));
+            sink.raw(crate::adapter::RawIo::Out(br#"{"type": "probe"}"#));
             anyhow::bail!("띄우지 않는다")
         }
     }
@@ -1163,6 +1165,72 @@ mod tests {
         let before: Vec<Vec<String>> = dirs.iter().map(|d| names(d)).collect();
         hub.maintain_raw(std::time::SystemTime::now());
         assert_eq!(before, dirs.iter().map(|d| names(d)).collect::<Vec<_>>());
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 늦게 띄우고(띄우는 데 시간이 든다) 무엇이든 받는 에이전트
+    #[derive(Default)]
+    struct SlowSpawn {
+        spawns: std::sync::atomic::AtomicUsize,
+    }
+    struct NullProcess;
+    impl crate::adapter::AgentProcess for NullProcess {
+        fn prompt(&self, _: &str, _: &Author) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn respond_permission(&self, _: &crate::adapter::Pending, _: &Answer, _: &Author) -> anyhow::Result<Option<String>> {
+            Ok(None)
+        }
+        fn respond_elicitation(&self, _: &crate::adapter::Pending, _: &ElicitationAnswer, _: &Author) -> anyhow::Result<Option<String>> {
+            Ok(None)
+        }
+        fn interrupt(&self, _: &Author) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn close_input(&self) {}
+        fn kill(&self) {}
+    }
+    impl AgentAdapter for SlowSpawn {
+        fn name(&self) -> &'static str {
+            "claude"
+        }
+        fn version(&self) -> &'static str {
+            "1"
+        }
+        fn permission_modes(&self) -> &'static [&'static str] {
+            &["manual"]
+        }
+        fn setup_choices(&self) -> Vec<porchr_proto::PermissionChoice> {
+            vec![]
+        }
+        fn spawn(&self, _: SpawnSpec, _: Arc<dyn crate::adapter::AgentSink>) -> anyhow::Result<Box<dyn crate::adapter::AgentProcess>> {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            self.spawns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Box::new(NullProcess))
+        }
+    }
+
+    /// 검토 R7b: 두 연결이 같은 세션에 동시에 질문해도 CLI는 한 번만 띄운다 (실행 머리줄도 하나, 나중 질문은 "턴이 도는 중")
+    #[test]
+    fn concurrent_prompts_spawn_once() {
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(SlowSpawn::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let s = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+        let threads: Vec<_> = (0..2)
+            .map(|i| {
+                let (hub, s) = (hub.clone(), s.clone());
+                std::thread::spawn(move || hub.prompt(&s, format!("질문 {i}"), &Author::user(None)).map_err(|e| e.code))
+            })
+            .collect();
+        let mut results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        results.sort_by_key(|r| r.is_err());
+        assert!(results[0].is_ok() && results[1] == Err(code::SESSION_BUSY), "{results:?}");
+        assert_eq!(adapter.spawns.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let raw = std::fs::read_to_string(s.dir().join("raw.jsonl")).unwrap();
+        assert_eq!(raw.matches(r#""dir":"run""#).count(), 1);
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

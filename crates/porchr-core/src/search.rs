@@ -519,7 +519,7 @@ mod tests {
             agent: "claude".into(),
             command: "claude".into(),
             resume: false,
-            args: vec![LaunchArgs { group: "run".into(), args: vec!["-p".into()] }],
+            args: vec![LaunchArgs { group: "run".into(), args: vec!["-p".into()], origin: None }],
             env_removed: vec![],
             env_passed: vec![],
             mcp_servers: vec![],

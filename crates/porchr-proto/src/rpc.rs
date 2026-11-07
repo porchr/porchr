@@ -42,6 +42,10 @@ pub mod method {
     pub const BOARD_SECTION_REMOVE: &str = "board.section_remove";
     /// 세션을 넘어 찾는다 (ADR-0026). params: [`SearchParams`](crate::rpc::SearchParams), result: [`SearchResult`](crate::rpc::SearchResult)
     pub const SEARCH_QUERY: &str = "search.query";
+    /// 처음 실행 창의 답과 새 세션에 넘길 권한 모드 (ADR-0024). 인자 없음, 결과 `SetupResult`
+    pub const SETUP_GET: &str = "setup.get";
+    /// 처음 실행 창의 답을 남긴다. 인자 `SetupSetParams`, 결과 `SetupResult`
+    pub const SETUP_SET: &str = "setup.set";
 }
 
 pub mod notify {
@@ -54,6 +58,8 @@ pub mod notify {
     /// 맥락 보드가 바뀌었다 (RPC로, 또는 누가 `board.md`를 직접 고쳐서). 모든 연결에 보낸다.
     /// params: [`BoardChanged`](crate::rpc::BoardChanged)
     pub const BOARD_CHANGED: &str = "board.changed";
+    /// 처음 실행 창의 답이 바뀌었다 (모든 연결에, 인자 `SetupResult`). 다른 UI에 떠 있던 창을 닫는다
+    pub const SETUP_CHANGED: &str = "setup.changed";
 }
 
 pub mod code {
@@ -77,6 +83,10 @@ pub mod code {
     pub const BOARD_ITEM_NOT_FOUND: i64 = 1012;
     /// 맥락 보드에 그 칸이 없다
     pub const BOARD_SECTION_NOT_FOUND: i64 = 1013;
+    /// 처음 실행 창에 없는 답 (manual·auto·bypass만)
+    pub const BAD_SETUP_CHOICE: i64 = 1014;
+    /// 설정 파일을 읽지 못했다
+    pub const BAD_CONFIG: i64 = 1015;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

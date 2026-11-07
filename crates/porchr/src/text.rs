@@ -266,6 +266,48 @@ pub fn local_time(ms: u64) -> String {
     format!("{:02}-{:02} {:02}:{:02}", tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
 }
 
+/// `porchr setup`: 처음 실행 창과 같은 것을 글로 (ADR-0024). 셋은 manual → auto → bypass, bypass에는 Claude Code의 경고 원문
+pub fn setup_text(a: &porchr_proto::AgentSetup) -> String {
+    use porchr_proto::ValueOrigin;
+    let mut out = format!("{} 권한 모드\n", a.agent);
+    for e in &a.errors {
+        out.push_str(&format!("  ! {e}\n"));
+    }
+    out.push_str(&format!("  처음 실행 답: {}\n", a.answer.as_deref().unwrap_or("아직 고르지 않았다")));
+    out.push_str(&format!("  설정 파일 [{}] default_permission_mode: {}\n", a.agent, a.config_value.as_deref().unwrap_or("없음")));
+    let effective = match &a.effective {
+        None => format!("넘기지 않는다 ({} 자기 설정을 따른다)", a.agent),
+        Some(e) => {
+            let from = match e.origin {
+                ValueOrigin::Session => "세션 옵션",
+                ValueOrigin::Config => "설정 파일",
+                ValueOrigin::Setup => "처음 실행 답",
+                ValueOrigin::Unknown => "모르는 곳",
+            };
+            format!("{} ({from})", e.mode)
+        }
+    };
+    out.push_str(&format!("  새 세션: {effective}\n"));
+    if a.config_value.is_some() {
+        out.push_str("  설정 파일에 값이 있으면 그것이 이긴다. 여기서 고른 답은 설정 파일 값을 지운 뒤에 쓰인다\n");
+    }
+    out.push('\n');
+    for (i, c) in a.choices.iter().enumerate() {
+        let now = if a.answer.as_deref() == Some(c.choice.as_str()) { " (지금)" } else { "" };
+        out.push_str(&format!("  {}. {}{now}  {}\n", i + 1, c.choice, c.description));
+        if let Some(w) = &c.agent_warning {
+            out.push_str(&format!("     {}:\n     {}\n", w.source, w.title));
+            for l in &w.lines {
+                out.push_str(&format!("     {l}\n"));
+            }
+            if let Some(u) = &w.url {
+                out.push_str(&format!("     {u}\n"));
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,5 +371,40 @@ mod tests {
         let t = local_time(1_762_400_000_000);
         assert_eq!(t.len(), "11-06 12:33".len(), "{t}");
         assert_eq!((&t[2..3], &t[5..6], &t[8..9]), ("-", " ", ":"));
+    }
+
+    #[test]
+    fn setup_text_shows_answer_config_effective_and_the_warning() {
+        use porchr_proto::{AgentSetup, AgentWarning, EffectiveMode, PermissionChoice, ValueOrigin};
+        let c = |choice: &str, mode: &str| PermissionChoice { choice: choice.into(), mode: mode.into(), description: format!("{choice} 설명"), agent_warning: None };
+        let mut a = AgentSetup {
+            agent: "claude".into(),
+            choices: vec![
+                c("manual", "manual"),
+                c("auto", "auto"),
+                PermissionChoice {
+                    agent_warning: Some(AgentWarning { source: "Claude Code 9".into(), title: "WARNING".into(), lines: vec!["only in a sandboxed container/VM".into()], url: None }),
+                    ..c("bypass", "bypassPermissions")
+                },
+            ],
+            answer: None,
+            config_value: None,
+            effective: None,
+            needs_choice: true,
+            errors: vec![],
+        };
+        let t = setup_text(&a);
+        assert!(t.contains("처음 실행 답: 아직 고르지 않았다") && t.contains("새 세션: 넘기지 않는다"), "{t}");
+        assert!(t.contains("  1. manual  manual 설명\n  2. auto  auto 설명\n  3. bypass  bypass 설명\n     Claude Code 9:\n     WARNING\n     only in a sandboxed container/VM\n"), "{t}");
+        a.answer = Some("auto".into());
+        a.effective = Some(EffectiveMode { mode: "auto".into(), origin: ValueOrigin::Setup });
+        let t = setup_text(&a);
+        assert!(t.contains("2. auto (지금)") && t.contains("새 세션: auto (처음 실행 답)") && !t.contains("이긴다"), "{t}");
+        a.config_value = Some("plan".into());
+        a.effective = Some(EffectiveMode { mode: "plan".into(), origin: ValueOrigin::Config });
+        let t = setup_text(&a);
+        assert!(t.contains("새 세션: plan (설정 파일)") && t.contains("그것이 이긴다"), "{t}");
+        a.errors = vec!["답 파일을 읽지 못했다".into()];
+        assert!(setup_text(&a).starts_with("claude 권한 모드\n  ! 답 파일을 읽지 못했다\n"), "읽지 못한 것을 먼저 알린다");
     }
 }

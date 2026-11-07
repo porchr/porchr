@@ -165,22 +165,74 @@ impl Hub {
         })
     }
 
-    /// 권한 모드: 세션 옵션 → porchr 설정의 기본값 → 없음(CLI 자기 설정) 순서로 정한다 (ADR-0009)
-    fn resolve_permission_mode(&self, adapter: &dyn AgentAdapter, requested: Option<String>) -> Result<Option<String>, RpcError> {
-        let mode = match requested {
-            Some(m) => Some(m),
-            None => config::load(&self.paths.config)
-                .map_err(|e| rpc_err(code::INTERNAL, format!("{e:#}")))?
-                .claude
-                .default_permission_mode,
-        };
-        if let Some(m) = &mode {
-            let modes = adapter.permission_modes();
-            if !modes.contains(&m.as_str()) {
-                return Err(rpc_err(code::BAD_PERMISSION_MODE, format!("모르는 권한 모드: {m} (쓸 수 있는 값: {})", modes.join(", "))));
-            }
+    /// 이 CLI가 받는 권한 모드인가
+    fn check_mode(adapter: &dyn AgentAdapter, m: &str) -> Result<(), RpcError> {
+        let modes = adapter.permission_modes();
+        if modes.contains(&m) {
+            Ok(())
+        } else {
+            Err(rpc_err(code::BAD_PERMISSION_MODE, format!("모르는 권한 모드: {m} (쓸 수 있는 값: {})", modes.join(", "))))
         }
-        Ok(mode)
+    }
+
+    fn config(&self) -> Result<config::Config, RpcError> {
+        config::load(&self.paths.config).map_err(|e| rpc_err(code::BAD_CONFIG, format!("{e:#}")))
+    }
+
+    fn setup_path(&self) -> PathBuf {
+        self.paths.state.join(crate::setup::FILE_NAME)
+    }
+
+    /// 세션 옵션이 없을 때 넘길 모드: 설정 파일 → 처음 실행 답 → 없음 (ADR-0024). claude를 처음 띄울 때 부른다.
+    /// 설정 파일 값이 있으면 답 파일은 읽지 않는다 (망가져 있어도 띄운다)
+    fn default_permission_mode(&self, adapter: &dyn AgentAdapter) -> Result<Option<porchr_proto::EffectiveMode>, RpcError> {
+        let cfg = self.config()?;
+        if let Some(m) = crate::setup::config_value(&cfg, adapter.name()) {
+            Self::check_mode(adapter, &m)?;
+            return Ok(crate::setup::effective(adapter, Some(&m), None));
+        }
+        let answer = crate::setup::answer(&self.setup_path(), adapter.name())
+            .map_err(|e| rpc_err(code::BAD_CONFIG, format!("{e:#} (porchr setup이나 처음 실행 창에서 다시 고르면 새로 쓴다)")))?;
+        Ok(crate::setup::effective(adapter, None, answer.as_deref()))
+    }
+
+    /// `setup.get`: 에이전트마다 처음 실행 창의 셋·답·설정 파일 값·새 세션에 넘길 모드. 설정 파일이나 답 파일을 읽지
+    /// 못해도 돈다 (까닭은 `errors`에): 그래야 창·`porchr setup`에서 다시 골라 고칠 수 있다
+    pub fn setup_info(&self) -> porchr_proto::SetupResult {
+        let (cfg, cfg_err) = match config::load(&self.paths.config) {
+            Ok(c) => (Some(c), None),
+            Err(e) => (None, Some(format!("설정 파일을 읽지 못했다: {e:#}"))),
+        };
+        let mut agents = vec![];
+        for name in self.agents() {
+            let Ok(adapter) = self.adapter(&name) else { continue };
+            let mut errors: Vec<String> = cfg_err.iter().cloned().collect();
+            let answer = crate::setup::answer(&self.setup_path(), &name).unwrap_or_else(|e| {
+                errors.push(format!("{e:#} (다시 고르면 새로 쓴다)"));
+                None
+            });
+            let config_value = cfg.as_ref().and_then(|c| crate::setup::config_value(c, &name));
+            let mut a = crate::setup::agent_setup(adapter.as_ref(), config_value, answer);
+            a.errors = errors;
+            agents.push(a);
+        }
+        porchr_proto::SetupResult { agents }
+    }
+
+    /// `setup.set`: 처음 실행 창의 답을 남기고 모든 연결에 알린다 (`setup.changed`)
+    pub fn setup_set(&self, p: porchr_proto::SetupSetParams) -> Result<porchr_proto::SetupResult, RpcError> {
+        self.adapter(&p.agent)?;
+        if !porchr_proto::SETUP_CHOICES.contains(&p.choice.as_str()) {
+            return Err(rpc_err(
+                code::BAD_SETUP_CHOICE,
+                format!("처음 실행 창에 없는 답: {} (manual·auto·bypass. 다른 모드는 설정 파일이나 세션 옵션으로)", p.choice),
+            ));
+        }
+        crate::setup::save(&self.setup_path(), &p.agent, &p.choice, now_ms()).map_err(|e| rpc_err(code::INTERNAL, format!("처음 실행 답을 쓰지 못했다: {e:#}")))?;
+        plog!("처음 실행 답: {} = {}", p.agent, p.choice);
+        let info = self.setup_info();
+        let _ = self.changes_tx.send(SessionChange::Setup(info.clone()));
+        Ok(info)
     }
 
     pub fn create(&self, agent: &str, cwd: &str, permission_mode: Option<String>) -> Result<Arc<Session>, RpcError> {
@@ -189,7 +241,12 @@ impl Hub {
         if !cwd.is_absolute() || !cwd.is_dir() {
             return Err(rpc_err(code::BAD_CWD, format!("절대 경로의 폴더여야 한다: {}", cwd.display())));
         }
-        let permission_mode = self.resolve_permission_mode(adapter.as_ref(), permission_mode)?;
+        // 설정 파일이 망가졌으면 만들 때 알린다 (모드는 세션 옵션이 없으면 처음 띄울 때 정한다, first-run.md 3장 4번)
+        self.config()?;
+        if let Some(m) = &permission_mode {
+            Self::check_mode(adapter.as_ref(), m)?;
+        }
+        let permission_origin = permission_mode.as_ref().map(|_| porchr_proto::ValueOrigin::Session);
         let id = uuid::Uuid::new_v4().to_string();
         let dir = self.paths.sessions_dir().join(&id);
         let meta = SessionMeta {
@@ -200,6 +257,7 @@ impl Hub {
             created_ts: now_ms(),
             started: false,
             permission_mode,
+            permission_origin,
             turns: 0,
             turn_start_seq: 0,
             title: None,
@@ -220,7 +278,7 @@ impl Hub {
         }
         self.sessions.lock().unwrap().insert(id, s.clone());
         let _ = self.changes_tx.send(SessionChange::Updated(s.info()));
-        plog!("세션 {} 생성 ({}, {}, 권한 모드 {})", s.id, s.agent, s.cwd.display(), s.permission_mode.as_deref().unwrap_or("CLI 설정"));
+        plog!("세션 {} 생성 ({}, {}, 권한 모드 {})", s.id, s.agent, s.cwd.display(), s.permission_mode().0.as_deref().unwrap_or("처음 띄울 때 정한다"));
         Ok(s)
     }
 
@@ -254,13 +312,29 @@ impl Hub {
         }
         if !s.has_process() {
             let adapter = self.adapter(&s.agent)?;
+            // 처음 띄우는 세션은 여기서 모드를 정한다 (설정 파일 → 처음 실행 답 → 없음). 읽지 못하면 띄우지 않는다:
+            // 사용자가 적은 모드를 모른 채 다른 모드로 띄우지 않게. 정한 것은 띄운 뒤에야 세션에 남긴다 (못 띄우면 다음에 다시 정한다)
+            let decided = if s.permission_undecided() {
+                self.default_permission_mode(adapter.as_ref()).map_err(|e| {
+                    let msg = format!("권한 모드를 정하지 못해 띄우지 않았다: {}", e.message);
+                    s.emit(EventBody::error(msg.clone()));
+                    rpc_err(e.code, msg)
+                })?
+            } else {
+                None
+            };
             // 설정은 띄울 때마다 읽는다 (고치면 다음에 띄우는 프로세스부터). 읽지 못하면 기본값
             let claude = config::load(&self.paths.config).map(|c| c.claude).unwrap_or_default();
+            let (permission_mode, permission_origin) = match &decided {
+                Some(m) => (Some(m.mode.clone()), Some(m.origin)),
+                None => s.permission_mode(),
+            };
             let spec = SpawnSpec {
                 session_id: s.id.clone(),
                 cwd: s.cwd.clone(),
                 resume: s.started(),
-                permission_mode: s.permission_mode.clone(),
+                permission_mode,
+                permission_origin,
                 prompt_suggestions: claude.prompt_suggestions(),
                 mcp: self.mcp_spec(s),
                 pass_env: claude.pass_env,
@@ -270,7 +344,7 @@ impl Hub {
                 s.emit(EventBody::error(msg.clone()));
                 rpc_err(code::INTERNAL, msg)
             })?;
-            if let Err(e) = s.set_process(p) {
+            if let Err(e) = s.set_process(p, decided) {
                 plog!("세션 {}: 메타를 저장하지 못했다: {e:#}", s.id);
             }
         }
@@ -833,6 +907,127 @@ mod tests {
         assert!(check_answers(&schema, &c(vec![("q1", s("내 답"))])).is_ok());
     }
 
+    // ── 처음 실행 답 (ADR-0024) ─────────────────────────────
+
+    /// 띄우지는 않는 claude 흉내 (처음 실행 셋과 모드만)
+    struct ModesOnly;
+    impl AgentAdapter for ModesOnly {
+        fn name(&self) -> &'static str {
+            "claude"
+        }
+        fn permission_modes(&self) -> &'static [&'static str] {
+            &["manual", "auto", "bypassPermissions", "plan"]
+        }
+        fn setup_choices(&self) -> Vec<porchr_proto::PermissionChoice> {
+            [("manual", "manual"), ("auto", "auto"), ("bypass", "bypassPermissions")]
+                .into_iter()
+                .map(|(c, m)| porchr_proto::PermissionChoice { choice: c.into(), mode: m.into(), description: String::new(), agent_warning: None })
+                .collect()
+        }
+        fn spawn(&self, _: SpawnSpec, _: Arc<dyn crate::adapter::AgentSink>) -> anyhow::Result<Box<dyn crate::adapter::AgentProcess>> {
+            anyhow::bail!("띄우지 않는다")
+        }
+    }
+
+    #[test]
+    fn setup_answer_then_config_decide_the_mode_for_new_sessions() {
+        use porchr_proto::{EffectiveMode, SetupSetParams, ValueOrigin};
+        let paths = temp_paths();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let mut changes = hub.changes_tx.subscribe();
+        let a = hub.setup_info().agents.remove(0);
+        assert!(a.needs_choice && a.answer.is_none() && a.effective.is_none(), "답도 설정도 없으면 창을 띄우고, 넘기지 않는다: {a:?}");
+        assert_eq!(a.choices.len(), 3);
+        let set = |c: &str| hub.setup_set(SetupSetParams { agent: "claude".into(), choice: c.into() });
+        assert_eq!(set("plan").unwrap_err().code, code::BAD_SETUP_CHOICE, "창에 없는 답");
+        assert_eq!(hub.setup_set(SetupSetParams { agent: "codex".into(), choice: "auto".into() }).unwrap_err().code, code::UNSUPPORTED_AGENT);
+        let a = set("bypass").unwrap().agents.remove(0);
+        assert_eq!((a.answer.as_deref(), a.needs_choice), (Some("bypass"), false));
+        assert_eq!(a.effective, Some(EffectiveMode { mode: "bypassPermissions".into(), origin: ValueOrigin::Setup }));
+        assert!(matches!(changes.try_recv(), Ok(SessionChange::Setup(_))), "모든 연결에 알린다 (setup.changed)");
+        std::fs::write(&paths.config, "[claude]\ndefault_permission_mode = \"plan\"\n").unwrap();
+        let a = hub.setup_info().agents.remove(0);
+        assert_eq!(a.effective, Some(EffectiveMode { mode: "plan".into(), origin: ValueOrigin::Config }), "설정 파일이 답보다 먼저다");
+        assert_eq!(a.config_value.as_deref(), Some("plan"));
+        assert_eq!(hub.default_permission_mode(&ModesOnly).unwrap().unwrap().origin, ValueOrigin::Config);
+        std::fs::write(&paths.config, "[claude]\ndefault_permission_mode = \"yolo\"\n").unwrap();
+        assert_eq!(hub.default_permission_mode(&ModesOnly).unwrap_err().code, code::BAD_PERMISSION_MODE, "설정 파일의 모르는 모드는 띄울 때 거절");
+        std::fs::write(&paths.config, "[claude]\ndefault_permision_mode = \"plan\"\n").unwrap();
+        assert!(hub.setup_info().agents[0].errors.iter().any(|e| e.contains("설정 파일")), "setup.get은 돌고 설정 파일 오류를 알린다 (검토 R3로 바꿈)");
+        assert_eq!(hub.default_permission_mode(&ModesOnly).unwrap_err().code, code::BAD_CONFIG, "설정 파일을 읽지 못하면 띄우지 않는다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_failed_launch_does_not_keep_the_decided_mode() {
+        use porchr_proto::SetupSetParams;
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let s = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        hub.setup_set(SetupSetParams { agent: "claude".into(), choice: "bypass".into() }).unwrap();
+        assert!(hub.prompt(&s, "hi".into()).is_err(), "ModesOnly는 띄우지 못한다");
+        assert_eq!(s.permission_mode(), (None, None), "띄우지 못하면 정한 모드를 남기지 않는다 (검토 R1)");
+        assert!(s.permission_undecided(), "다음에 띄울 때 다시 정한다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_broken_answer_file_does_not_block_the_config_or_the_repair() {
+        use porchr_proto::{SetupSetParams, ValueOrigin};
+        let paths = temp_paths();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        std::fs::create_dir_all(&paths.state).unwrap();
+        let answer_file = paths.state.join(crate::setup::FILE_NAME);
+        std::fs::write(&answer_file, r#"{"agents":{"claude":{"permissionMode":"auto"}}}"#).unwrap();
+        assert_eq!(hub.setup_info().agents[0].answer.as_deref(), Some("auto"), "손으로 쓴 파일에 ts가 없어도 읽는다 (검토 R2)");
+        std::fs::write(&answer_file, "{망가짐").unwrap();
+        std::fs::write(&paths.config, "[claude]\ndefault_permission_mode = \"plan\"\n").unwrap();
+        assert_eq!(hub.default_permission_mode(&ModesOnly).unwrap().unwrap().origin, ValueOrigin::Config, "설정 파일이 이기면 답 파일은 읽지 않는다 (검토 R2)");
+        std::fs::remove_file(&paths.config).unwrap();
+        assert_eq!(hub.default_permission_mode(&ModesOnly).unwrap_err().code, code::BAD_CONFIG, "설정 파일 값이 없으면 망가진 답으로 띄우지 않는다");
+        let a = hub.setup_info().agents.remove(0);
+        assert!(a.needs_choice && a.answer.is_none() && a.errors.iter().any(|e| e.contains(crate::setup::FILE_NAME)), "setup.get은 돌고 까닭을 알린다 (창에서 다시 고를 수 있게): {a:?}");
+        hub.setup_set(SetupSetParams { agent: "claude".into(), choice: "manual".into() }).unwrap();
+        assert!(hub.setup_info().agents[0].errors.is_empty(), "다시 고르면 새로 쓴다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_broken_config_still_lets_setup_set_save_report_and_broadcast() {
+        use porchr_proto::SetupSetParams;
+        let paths = temp_paths();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let mut changes = hub.changes_tx.subscribe();
+        std::fs::create_dir_all(paths.config.parent().unwrap()).unwrap();
+        std::fs::write(&paths.config, "[claude]\nnope = 1\n").unwrap();
+        let r = hub.setup_set(SetupSetParams { agent: "claude".into(), choice: "auto".into() }).expect("답은 남았으니 성공이다 (검토 R3)");
+        assert_eq!(r.agents[0].answer.as_deref(), Some("auto"));
+        assert!(r.agents[0].errors.iter().any(|e| e.contains("설정 파일")), "설정 파일 오류는 알린다: {:?}", r.agents[0].errors);
+        assert!(matches!(changes.try_recv(), Ok(SessionChange::Setup(_))), "다른 연결에도 알린다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn session_option_is_decided_at_create_and_the_rest_at_first_launch() {
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let cwd = cwd.to_str().unwrap();
+        let s = hub.create("claude", cwd, Some("plan".into())).unwrap();
+        assert_eq!(s.permission_mode(), (Some("plan".into()), Some(porchr_proto::ValueOrigin::Session)));
+        assert!(!s.permission_undecided());
+        let s = hub.create("claude", cwd, None).unwrap();
+        assert_eq!(s.permission_mode(), (None, None), "세션 옵션이 없으면 만들 때는 정하지 않는다");
+        assert!(s.permission_undecided());
+        assert_eq!(hub.create("claude", cwd, Some("yolo".into())).err().map(|e| e.code), Some(code::BAD_PERMISSION_MODE));
+        std::fs::write(&paths.config, "[claude]\nnope = 1\n").unwrap();
+        assert_eq!(hub.create("claude", cwd, None).err().map(|e| e.code), Some(code::BAD_CONFIG), "설정 파일 오류는 만들 때 알린다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
     // ── 검색 색인 ──────────────────────────────────────────
 
     use crate::index::mem::MemIndex;
@@ -860,6 +1055,7 @@ mod tests {
             created_ts: 0,
             started: false,
             permission_mode: None,
+            permission_origin: None,
             turns: 0,
             turn_start_seq: 0,
             title: None,

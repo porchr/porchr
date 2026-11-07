@@ -22,6 +22,9 @@ pub trait AgentAdapter: Send + Sync {
     /// CLI에 넘길 수 있는 권한 모드 (ADR-0009). 모르는 값은 세션을 만들 때 거절한다
     fn permission_modes(&self) -> &'static [&'static str];
 
+    /// 처음 실행 창의 셋(manual → auto → bypass)을 이 CLI의 모드로 (ADR-0024). 하는 일 한 줄과 에이전트 자신의 경고를 같이
+    fn setup_choices(&self) -> Vec<porchr_proto::PermissionChoice>;
+
     fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>>;
 }
 
@@ -31,8 +34,10 @@ pub struct SpawnSpec {
     pub cwd: PathBuf,
     /// 전에 띄운 적이 있으면 이어가기로 띄운다
     pub resume: bool,
-    /// 사용자가 켰을 때만 있다. 없으면 CLI 자기 설정을 따른다 (ADR-0009)
+    /// 없으면 CLI 자기 설정을 따른다 (ADR-0009). 세션 옵션 → 설정 파일 → 처음 실행 답 순서로 정한다 (ADR-0024)
     pub permission_mode: Option<String>,
+    /// 그 값을 정한 곳 (`agent_launch` 기록용). 옛 세션은 모른다
+    pub permission_origin: Option<porchr_proto::ValueOrigin>,
     /// 턴이 끝나면 다음 질문을 짐작해 낸다 (`prompt_suggestion` 이벤트, 설정 `[claude] prompt_suggestions`)
     pub prompt_suggestions: bool,
     /// porchr MCP 서버 (맥락 보드 도구, ADR-0020). 있으면 띄울 때 붙이고, 그 도구는 권한을 묻지 않게 한다

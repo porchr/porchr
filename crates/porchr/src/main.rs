@@ -50,7 +50,7 @@ enum Cmd {
         #[arg(long, default_value = "claude")]
         agent: String,
         /// claude에 넘길 권한 모드 (acceptEdits, auto, bypassPermissions, manual, dontAsk, plan).
-        /// 안 주면 porchr 설정의 default_permission_mode, 그것도 없으면 Claude settings.json을 따른다
+        /// 안 주면 claude를 처음 띄울 때 설정 파일의 default_permission_mode → `porchr setup`의 답 → 없음(Claude 설정) 순서로 정한다
         #[arg(long)]
         permission_mode: Option<String>,
     },
@@ -160,6 +160,15 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// 새 세션을 어떤 권한 모드로 띄울지 고른다 (처음 실행 창, ADR-0024. porchr-ui의 창·porchr-nvim Space ap와 같은 답).
+    /// 순서: 세션 옵션(new --permission-mode) > 설정 파일 [claude] default_permission_mode > 이 답 > 없음(claude 자기 설정)
+    Setup {
+        #[arg(long, default_value = "claude")]
+        agent: String,
+        /// 묻지 않고 바로 고른다: manual | auto | bypass (다른 모드는 설정 파일이나 new --permission-mode로)
+        #[arg(long)]
+        permission_mode: Option<String>,
+    },
     /// 색인을 지우고 세션 기록(원본)에서 다시 만든다. 코어가 꺼져 있어야 한다
     Reindex,
     /// porchr MCP 서버 (맥락 보드 도구). 코어가 에이전트를 띄울 때 붙인다. 사람이 부르는 명령이 아니다
@@ -215,6 +224,7 @@ async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Cmd::Ls => cmd_ls(&paths).await,
+        Cmd::Setup { agent, permission_mode } => cmd_setup(&paths, agent, permission_mode).await,
         Cmd::Prompt { session, text, wait, json } => cmd_prompt(&paths, session, text.join(" "), wait, json).await,
         Cmd::Events { session, after, follow, text } => cmd_events(&paths, session, after, follow, text).await,
         Cmd::Allow { session, request, for_session } => {
@@ -378,7 +388,12 @@ async fn cmd_ls(paths: &Paths) -> Result<()> {
         println!("세션 없음");
     }
     for i in list {
-        let mode = i.permission_mode.as_deref().unwrap_or("CLI설정");
+        let mode = match i.permission_mode.as_deref() {
+            Some(m) => m,
+            // 세션 옵션이 없으면 claude를 처음 띄울 때 정한다 (ADR-0024)
+            None if !i.started => "띄울때정함",
+            None => "CLI설정",
+        };
         let mut pending = if i.pending_permissions.is_empty() { String::new() } else { format!(" 권한대기={}", i.pending_permissions.len()) };
         if !i.pending_elicitations.is_empty() {
             pending.push_str(&format!(" 질문대기={}", i.pending_elicitations.len()));
@@ -386,6 +401,32 @@ async fn cmd_ls(paths: &Paths) -> Result<()> {
         let title = i.title.as_deref().map(|t| format!("  \"{t}\"")).unwrap_or_default();
         println!("{}  {:<19} {:<6} 권한모드={:<17} seq={:<5} {}{}{}", i.session_id, i.state.name(), i.agent, mode, i.last_seq, i.cwd, pending, title);
     }
+    Ok(())
+}
+
+async fn cmd_setup(paths: &Paths, agent: String, choice: Option<String>) -> Result<()> {
+    use porchr_proto::{SetupResult, SetupSetParams};
+    let mut c = Client::connect(paths, true).await?;
+    if let Some(choice) = choice {
+        let r: SetupResult = c.call_as(method::SETUP_SET, SetupSetParams { agent: agent.clone(), choice }).await?;
+        let a = r.agent(&agent).context("코어가 그 에이전트를 모른다")?;
+        print!("{}", text::setup_text(a));
+        return Ok(());
+    }
+    let r: SetupResult = c.call_as(method::SETUP_GET, json!({})).await?;
+    let a = r.agent(&agent).with_context(|| format!("모르는 에이전트: {agent}"))?;
+    print!("{}", text::setup_text(a));
+    print!("\n고를 번호 (Enter는 그대로): ");
+    std::io::Write::flush(&mut std::io::stdout())?;
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line)? == 0 || line.trim().is_empty() {
+        println!("\n그대로 둔다");
+        return Ok(());
+    }
+    let n: usize = line.trim().parse().ok().filter(|n| (1..=a.choices.len()).contains(n)).with_context(|| format!("1~{} 중 하나를 쓴다: {}", a.choices.len(), line.trim()))?;
+    let choice = a.choices[n - 1].choice.clone();
+    let _: SetupResult = c.call_as(method::SETUP_SET, SetupSetParams { agent, choice: choice.clone() }).await?;
+    println!("{choice}(으)로 남겼다. 새 세션부터 쓴다 (이미 띄운 세션은 그대로)");
     Ok(())
 }
 

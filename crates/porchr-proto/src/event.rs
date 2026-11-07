@@ -312,6 +312,9 @@ pub struct LaunchArgs {
     /// `mcp_config`, `allowed_tools`. 에이전트마다 더할 수 있다
     pub group: String,
     pub args: Vec<String>,
+    /// 이 갈래의 값을 정한 곳 (`permission_mode`: 세션 옵션·설정 파일·처음 실행 답, ADR-0024)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<crate::ValueOrigin>,
 }
 
 /// 붙인 MCP 서버 하나

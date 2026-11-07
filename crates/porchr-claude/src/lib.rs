@@ -21,7 +21,7 @@ pub use normalize::{ClaudeNormalizer, Out};
 
 use anyhow::{Context, Result};
 use porchr_core::adapter::{AgentAdapter, AgentProcess, AgentSink, McpServerSpec, RawDir, SpawnSpec};
-use porchr_proto::{AgentLaunch, AgentOutput, AgentOutputKind, EventBody, LaunchArgs, LaunchMcpServer};
+use porchr_proto::{AgentLaunch, AgentOutput, AgentOutputKind, AgentWarning, EventBody, LaunchArgs, LaunchMcpServer, PermissionChoice};
 use process::ClaudeProcess;
 use std::ffi::OsString;
 use std::process::Stdio;
@@ -33,6 +33,41 @@ use tokio::sync::{mpsc, Notify};
 
 /// `claude --permission-mode`가 받는 값 (Claude Code 2.1.316 `--help`). settings.json의 "default"는 여기 없다
 pub const PERMISSION_MODES: &[&str] = &["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"];
+
+/// bypass 경고 (ADR-0024 P4): Claude Code가 대화형으로 bypass를 켤 때 띄우는 창의 글 그대로. `-p`에서는 이 창이 뜨지 않아
+/// porchr의 처음 실행 창이 대신 전한다. Claude Code 2.1.319 실행 파일의 `BypassPermissionsModeDialog`에서 옮겼다
+/// (2026-11-07). 버전이 바뀌면 다시 본다
+const BYPASS_WARNING_SOURCE: &str = "Claude Code 2.1.319 bypass 경고 창";
+const BYPASS_WARNING_TITLE: &str = "WARNING: Claude Code running in Bypass Permissions mode";
+const BYPASS_WARNING: [&str; 3] = [
+    "In Bypass Permissions mode, Claude Code will not ask for your approval before running potentially dangerous commands.",
+    "This mode should only be used in a sandboxed container/VM that has restricted internet access and can easily be restored if damaged.",
+    "By proceeding, you accept all responsibility for actions taken while running in Bypass Permissions mode.",
+];
+const BYPASS_WARNING_URL: &str = "https://code.claude.com/docs/en/security";
+
+/// 처음 실행 창의 셋 → `claude --permission-mode` 값과 하는 일 한 줄 (Claude Code 문서 permission-modes의 뜻을 짧게)
+fn setup_choices() -> Vec<PermissionChoice> {
+    let choice = |choice: &str, mode: &str, description: &str| PermissionChoice {
+        choice: choice.into(),
+        mode: mode.into(),
+        description: description.into(),
+        agent_warning: None,
+    };
+    vec![
+        choice("manual", "manual", "파일 고치기·명령 실행처럼 허락이 필요한 도구를 쓰기 전마다 묻는다"),
+        choice("auto", "auto", "Claude Code가 동작마다 위험한지 따져서 안전한 것은 묻지 않고 하고, 위험한 것은 막는다 (쓸 수 없는 계정이면 manual로 시작한다)"),
+        PermissionChoice {
+            agent_warning: Some(AgentWarning {
+                source: BYPASS_WARNING_SOURCE.into(),
+                title: BYPASS_WARNING_TITLE.into(),
+                lines: BYPASS_WARNING.iter().map(|l| l.to_string()).collect(),
+                url: Some(BYPASS_WARNING_URL.into()),
+            }),
+            ..choice("bypass", "bypassPermissions", "아무것도 묻지 않고 한다")
+        },
+    ]
+}
 
 pub struct ClaudeAdapter {
     bin: String,
@@ -79,14 +114,14 @@ fn mcp_args(m: &McpServerSpec) -> Vec<LaunchArgs> {
 }
 
 fn group<S: Into<String>>(name: &str, args: impl IntoIterator<Item = S>) -> LaunchArgs {
-    LaunchArgs { group: name.into(), args: args.into_iter().map(Into::into).collect() }
+    LaunchArgs { group: name.into(), args: args.into_iter().map(Into::into).collect(), origin: None }
 }
 
 /// 넘길 인자 전부, 갈래마다 (넘기는 차례 그대로)
 fn launch_args(spec: &SpawnSpec) -> Vec<LaunchArgs> {
     let mut groups = vec![group("run", RUN_ARGS)];
     if let Some(mode) = &spec.permission_mode {
-        groups.push(group("permission_mode", ["--permission-mode", mode]));
+        groups.push(LaunchArgs { origin: spec.permission_origin, ..group("permission_mode", ["--permission-mode", mode]) });
     }
     if spec.prompt_suggestions {
         groups.push(group("prompt_suggestions", ["--prompt-suggestions", "true"]));
@@ -156,6 +191,10 @@ impl AgentAdapter for ClaudeAdapter {
 
     fn permission_modes(&self) -> &'static [&'static str] {
         PERMISSION_MODES
+    }
+
+    fn setup_choices(&self) -> Vec<PermissionChoice> {
+        setup_choices()
     }
 
     fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>> {
@@ -247,6 +286,7 @@ mod tests {
             cwd: "/w".into(),
             resume: true,
             permission_mode: Some("manual".into()),
+            permission_origin: Some(porchr_proto::ValueOrigin::Setup),
             prompt_suggestions: true,
             mcp: Some(mcp()),
             pass_env: vec!["ANTHROPIC_BASE_URL".into()],
@@ -255,6 +295,8 @@ mod tests {
         let names: Vec<&str> = groups.iter().map(|g| g.group.as_str()).collect();
         assert_eq!(names, ["run", "permission_mode", "prompt_suggestions", "mcp_config", "allowed_tools", "session"]);
         assert_eq!(groups[0].args[0], "-p");
+        assert_eq!(groups[1].origin, Some(porchr_proto::ValueOrigin::Setup), "권한 모드 갈래에 정한 곳");
+        assert!(groups.iter().filter(|g| g.group != "permission_mode").all(|g| g.origin.is_none()));
         assert_eq!(groups.last().unwrap().args, ["--resume", "s1"]);
         let vars = [("PATH", "/bin"), ("ANTHROPIC_API_KEY", "비밀"), ("ANTHROPIC_BASE_URL", "http://proxy"), ("CLAUDECODE", "1")]
             .into_iter()
@@ -269,6 +311,17 @@ mod tests {
         assert_eq!(rec.mcp_servers[0].instructions.as_deref(), Some("안내 글"));
         assert_eq!(rec.mcp_servers[0].tools.len(), 1);
         assert!(!serde_json::to_string(&rec).unwrap().contains("비밀"), "값은 남기지 않는다");
+    }
+
+    #[test]
+    fn setup_choices_are_manual_auto_bypass_and_known_modes() {
+        let c = super::setup_choices();
+        assert_eq!(c.iter().map(|c| c.choice.as_str()).collect::<Vec<_>>(), porchr_proto::SETUP_CHOICES, "manual → auto → bypass");
+        assert!(c.iter().all(|c| super::PERMISSION_MODES.contains(&c.mode.as_str())), "claude가 받는 값");
+        assert_eq!(c[2].mode, "bypassPermissions");
+        let w = c[2].agent_warning.as_ref().expect("bypass 줄에 Claude Code의 경고");
+        assert!(w.lines.iter().any(|l| l.contains("sandboxed container/VM")));
+        assert!(c[..2].iter().all(|c| c.agent_warning.is_none()));
     }
 
     #[test]

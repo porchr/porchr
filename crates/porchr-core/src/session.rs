@@ -23,6 +23,8 @@ pub enum SessionChange {
     Removed(String),
     /// 맥락 보드가 바뀌었다 (`board.changed`)
     Board(porchr_proto::rpc::BoardChanged),
+    /// 처음 실행 창의 답이 바뀌었다 (`setup.changed`)
+    Setup(porchr_proto::SetupResult),
 }
 
 pub struct Session {
@@ -30,8 +32,6 @@ pub struct Session {
     pub agent: String,
     pub cwd: PathBuf,
     pub created_ts: u64,
-    /// CLI에 넘길 권한 모드. 없으면 CLI 자기 설정을 따른다 (ADR-0009)
-    pub permission_mode: Option<String>,
     dir: PathBuf,
     inner: Mutex<Inner>,
     reader: Arc<dyn EventReader>,
@@ -104,7 +104,6 @@ impl Session {
             agent: meta.agent.clone(),
             cwd: meta.cwd.clone(),
             created_ts: meta.created_ts,
-            permission_mode: meta.permission_mode.clone(),
             dir,
             inner: Mutex::new(Inner { log: Box::new(log), state, meta, pending: BTreeMap::new(), updated_ts }),
             reader,
@@ -172,7 +171,7 @@ impl Session {
             last_seq: g.log.last_seq(),
             created_ts: self.created_ts,
             started: g.meta.started,
-            permission_mode: self.permission_mode.clone(),
+            permission_mode: g.meta.permission_mode.clone(),
             pending_permissions: g.pending.values().filter_map(|p| p.permission().cloned()).collect(),
             pending_elicitations: g.pending.values().filter_map(|p| p.elicitation().map(ElicitationRequest::pending)).collect(),
             title: g.meta.title.clone(),
@@ -221,6 +220,19 @@ impl Session {
         self.inner.lock().unwrap().meta.started
     }
 
+    /// CLI에 넘길 권한 모드와 그 값을 정한 곳. 없으면 넘기지 않는다
+    pub fn permission_mode(&self) -> (Option<String>, Option<porchr_proto::ValueOrigin>) {
+        let g = self.inner.lock().unwrap();
+        (g.meta.permission_mode.clone(), g.meta.permission_origin)
+    }
+
+    /// 아직 띄우지 않았고 모드도 정하지 않은 세션인가 (claude를 처음 띄울 때 설정 파일·처음 실행 답으로 정한다)
+    pub fn permission_undecided(&self) -> bool {
+        let g = self.inner.lock().unwrap();
+        !g.meta.started && g.meta.permission_mode.is_none() && g.meta.permission_origin.is_none()
+    }
+
+
     pub fn last_seq(&self) -> u64 {
         self.inner.lock().unwrap().log.last_seq()
     }
@@ -235,11 +247,16 @@ impl Session {
         self.process.lock().unwrap().is_some()
     }
 
-    pub fn set_process(&self, p: Box<dyn AgentProcess>) -> Result<()> {
+    /// 띄운 프로세스를 둔다. `decided`: 처음 띄울 때 정한 권한 모드 (띄운 뒤에야 세션에 남긴다)
+    pub fn set_process(&self, p: Box<dyn AgentProcess>, decided: Option<porchr_proto::EffectiveMode>) -> Result<()> {
         *self.process.lock().unwrap() = Some(p);
         let meta = {
             let mut g = self.inner.lock().unwrap();
             g.meta.started = true;
+            if let Some(m) = decided {
+                g.meta.permission_mode = Some(m.mode);
+                g.meta.permission_origin = Some(m.origin);
+            }
             g.meta.clone()
         };
         self.save_meta(&meta)
@@ -738,6 +755,7 @@ mod tests {
             created_ts: 0,
             started,
             permission_mode: None,
+            permission_origin: None,
             turns: 0,
             turn_start_seq: 0,
             title: None,

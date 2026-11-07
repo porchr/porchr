@@ -92,6 +92,12 @@
     },
     "SearchResult": {
       "$ref": "#/$defs/SearchResult"
+    },
+    "SetupResult": {
+      "$ref": "#/$defs/SetupResult"
+    },
+    "SetupSetParams": {
+      "$ref": "#/$defs/SetupSetParams"
     }
   },
   "$defs": {
@@ -1889,6 +1895,17 @@
           "items": {
             "type": "string"
           }
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValueOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "이 갈래의 값을 정한 곳 (`permission_mode`: 세션 옵션·설정 파일·처음 실행 답, ADR-0024)"
         }
       },
       "required": [
@@ -1896,6 +1913,31 @@
         "args"
       ],
       "description": "인자 한 갈래"
+    },
+    "ValueOrigin": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "session",
+          "description": "세션 옵션 (`porchr new --permission-mode`, `session.create`의 `permissionMode`)"
+        },
+        {
+          "type": "string",
+          "const": "config",
+          "description": "설정 파일 (`[claude] default_permission_mode`)"
+        },
+        {
+          "type": "string",
+          "const": "setup",
+          "description": "처음 실행 창의 답 (state 폴더)"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (ADR-0012)"
+        }
+      ],
+      "description": "값을 정한 곳 (ADR-0024 정하는 순서)"
     },
     "LaunchMcpServer": {
       "type": "object",
@@ -3039,6 +3081,178 @@
         "end"
       ],
       "description": "글 안의 자리: `[start, end)`. 글자(유니코드 스칼라 값) 단위다 (바이트가 아니다)"
+    },
+    "SetupResult": {
+      "type": "object",
+      "properties": {
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentSetup"
+          },
+          "description": "에이전트마다 (0.1.0은 claude 하나)"
+        }
+      },
+      "required": [
+        "agents"
+      ],
+      "description": "`setup.get`·`setup.set`의 결과, `setup.changed` 알림"
+    },
+    "AgentSetup": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "에이전트 (예: \"claude\")"
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PermissionChoice"
+          },
+          "description": "고를 것 셋 (manual → auto → bypass)"
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "처음 실행 창의 답 (`choice` 이름). 없으면 아직 고르지 않았다"
+        },
+        "configValue": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "설정 파일의 기본 모드 (`[claude] default_permission_mode`). 있으면 답보다 먼저다"
+        },
+        "effective": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EffectiveMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "새 세션에 넘길 모드와 그 출처. 없으면 넘기지 않는다 (CLI 자기 설정)"
+        },
+        "needsChoice": {
+          "type": "boolean",
+          "description": "처음 실행 창을 띄워야 하나 (설정 파일 값도 답도 없다)"
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "읽지 못한 것 (설정 파일, 답 파일). 답 파일은 다시 고르면 새로 쓴다. 이것이 있어도 고를 수는 있다"
+        }
+      },
+      "required": [
+        "agent",
+        "choices",
+        "needsChoice"
+      ]
+    },
+    "PermissionChoice": {
+      "type": "object",
+      "properties": {
+        "choice": {
+          "type": "string",
+          "description": "`manual` | `auto` | `bypass` ([`SETUP_CHOICES`])"
+        },
+        "mode": {
+          "type": "string",
+          "description": "에이전트 CLI에 넘기는 값 (claude: `manual`, `auto`, `bypassPermissions`)"
+        },
+        "description": {
+          "type": "string",
+          "description": "그 모드가 하는 일 한 줄 (porchr의 말)"
+        },
+        "agentWarning": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentWarning"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "에이전트 자신의 경고 (bypass. `-p`에서는 에이전트의 경고 창이 뜨지 않아 이 창이 전한다, ADR-0024 P4)"
+        }
+      },
+      "required": [
+        "choice",
+        "mode",
+        "description"
+      ],
+      "description": "고를 것 하나"
+    },
+    "AgentWarning": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "어디서 옮겼나 (예: \"Claude Code 2.1.319 bypass 경고 창\")"
+        },
+        "title": {
+          "type": "string"
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "문단마다"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "source",
+        "title",
+        "lines"
+      ],
+      "description": "에이전트가 자기 화면에 띄우는 글 그대로 (영어 원문, 번역하지 않는다)"
+    },
+    "EffectiveMode": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "description": "에이전트 CLI에 넘기는 값"
+        },
+        "origin": {
+          "$ref": "#/$defs/ValueOrigin"
+        }
+      },
+      "required": [
+        "mode",
+        "origin"
+      ],
+      "description": "넘길 모드와 그 값을 정한 곳"
+    },
+    "SetupSetParams": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "choice": {
+          "type": "string",
+          "description": "`manual` | `auto` | `bypass`"
+        }
+      },
+      "required": [
+        "agent",
+        "choice"
+      ],
+      "description": "`setup.set`"
     }
   }
 }

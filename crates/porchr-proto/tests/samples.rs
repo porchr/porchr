@@ -122,8 +122,9 @@ pub fn bodies() -> Vec<EventBody> {
             command: "claude".into(),
             resume: false,
             args: vec![
-                LaunchArgs { group: "run".into(), args: vec!["-p".into(), "--verbose".into()] },
-                LaunchArgs { group: "session".into(), args: vec!["--session-id".into(), "7bb9427d".into()] },
+                LaunchArgs { group: "run".into(), args: vec!["-p".into(), "--verbose".into()], origin: None },
+                LaunchArgs { group: "permission_mode".into(), args: vec!["--permission-mode".into(), "auto".into()], origin: Some(ValueOrigin::Setup) },
+                LaunchArgs { group: "session".into(), args: vec!["--session-id".into(), "7bb9427d".into()], origin: None },
             ],
             env_removed: vec!["ANTHROPIC_API_KEY".into(), "CLAUDECODE".into()],
             env_passed: vec!["ANTHROPIC_BASE_URL".into()],

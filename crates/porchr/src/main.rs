@@ -435,12 +435,25 @@ async fn cmd_status_json(paths: &Paths) -> Result<()> {
         "socket": paths.socket,
         "state": paths.state,
     });
+    // 붙었으면 돌고 있다. 말이 통하지 않아도(판이 다른 코어 등) running이고 까닭은 error에 (설치 스크립트가 지우기를 멈추게)
     if let Ok(mut c) = Client::connect(paths, false).await {
-        let h = c.hello("porchr-cli").await?;
-        let list: Vec<SessionInfo> = c.call_as(method::SESSION_LIST, json!({})).await?;
-        out["core"] = json!({ "running": true, "version": h.core_version, "protocol": h.protocol, "agents": h.agents });
-        out["sessions"] = json!(list.len());
-        out["inTurn"] = json!(list.iter().filter(|i| i.state.in_turn()).count());
+        out["core"] = json!({ "running": true });
+        match c.hello("porchr-cli").await {
+            Ok(h) => {
+                out["core"]["version"] = json!(h.core_version);
+                out["core"]["protocol"] = json!(h.protocol);
+                out["core"]["agents"] = json!(h.agents);
+                let list: Result<Vec<SessionInfo>> = c.call_as(method::SESSION_LIST, json!({})).await;
+                match list {
+                    Ok(list) => {
+                        out["sessions"] = json!(list.len());
+                        out["inTurn"] = json!(list.iter().filter(|i| i.state.in_turn()).count());
+                    }
+                    Err(e) => out["core"]["error"] = json!(format!("{e:#}")),
+                }
+            }
+            Err(e) => out["core"]["error"] = json!(format!("{e:#}")),
+        }
     }
     println!("{out}");
     Ok(())

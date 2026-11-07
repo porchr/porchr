@@ -93,6 +93,7 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                             SessionChange::Updated(info) => notification(notify::SESSIONS_CHANGED, &info),
                             SessionChange::Removed(session_id) => notification(notify::SESSIONS_REMOVED, &SessionRemoved { session_id }),
                             SessionChange::Board(changed) => notification(notify::BOARD_CHANGED, &changed),
+                            SessionChange::Setup(info) => notification(notify::SETUP_CHANGED, &info),
                         };
                         if tx.send(line).await.is_err() {
                             break;
@@ -250,6 +251,11 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value) -> Result<Value, RpcEr
             let hub = hub.clone();
             // 색인을 읽는 동안 다른 요청을 막지 않게
             tokio::task::spawn_blocking(move || hub.search(p)).await.map_err(|e| crate::hub::rpc_err(code::INTERNAL, e.to_string()))?.and_then(to_value)
+        }
+        method::SETUP_GET => to_value(hub.setup_info()?),
+        method::SETUP_SET => {
+            let p: porchr_proto::SetupSetParams = parse(params)?;
+            to_value(hub.setup_set(p)?)
         }
         method::SHUTDOWN => {
             // 응답이 먼저 나가도록 조금 뒤에 끈다

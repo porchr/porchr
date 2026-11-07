@@ -30,9 +30,13 @@ pub struct SessionMeta {
     pub cwd: PathBuf,
     pub created_ts: u64,
     pub started: bool,
-    /// CLI에 넘길 권한 모드 (ADR-0009). 이어가기로 다시 띄울 때도 같은 값을 쓴다
+    /// CLI에 넘길 권한 모드 (ADR-0009). 세션 옵션이면 만들 때, 아니면 claude를 처음 띄울 때 정한다 (ADR-0024,
+    /// first-run.md 3장 4번). 이어가기로 다시 띄울 때도 같은 값을 쓴다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
+    /// 그 값을 정한 곳. 이 칸이 생기기 전(2026-11-07) 세션은 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_origin: Option<porchr_proto::ValueOrigin>,
     /// 보낸 질문 수 (턴 번호)
     #[serde(default)]
     pub turns: u64,

@@ -23,7 +23,7 @@ UI 없이 돌아가는 서버. 여러 회사의 코딩 에이전트 CLI를 실�
   - 그 메시지에서 열기: `porchr ui <id> --seq <n>` (결과의 `id:seq`). porchr-ui 안에서는 세션 찾기 창(내장 Ctrl+F, porchr-nvim `Space sg`)에서 Enter
   - 색인(`index.sqlite`)은 지워도 된다: `porchr stop` 뒤 `porchr reindex`로 원본(세션 기록, `board.md`)에서 다시 만든다
 - **세션 폴더 (ADR-0013·0030·0031):** `~/.local/state/porchr/sessions/<id>/`에 `session.json`(메타), `events.jsonl`(공통 이벤트), 원본(CLI와 주고받은 줄), `board.md`. 원본은 지금 쓰는 `raw.jsonl`과, 하루 넘게 쓰지 않아 닫고 zstd로 압축한 `raw.0001.jsonl.zst`, `raw.0002…` 조각이다
-  - 원본 보기: `porchr raw <세션>` (압축 조각도 풀어서 차례대로, 코어 없이). 직접 보려면 `zstdcat raw.*.jsonl.zst; cat raw.jsonl`, 찾기는 `zstdgrep`. 한 줄에 JSON 하나라 `jq`가 그대로 된다
+  - 원본 보기: `porchr raw <세션>` (압축 조각도 풀어서 차례대로, 코어 없이. `porchr raw <세션> | jq -c 'select(.dir=="in")'`). 파일을 직접 볼 때는 `zstdcat raw.*.jsonl.zst`, 찾기는 `zstdgrep`. 압축하는 동안에는 `raw.NNNN.jsonl`(압축 전)도 잠깐 있다. 한 줄에 JSON 하나라 `jq`가 그대로 된다
   - 원본은 기본으로 지우지 않는다. 디스크를 아끼려면 설정 파일 `[store] raw_keep_days = 90`: 마지막으로 쓴 지 그 날수가 지난 압축 조각만 지운다 (`events.jsonl`·`session.json`은 지우지 않는다. 한 일은 `logs/core.log`에)
   - 형식은 프로토콜처럼 더하기만 한다 (`schema/raw.json`·`schema/session.json`, 형식 번호는 `porchr-proto` `store`). 더 새 porchr가 쓴 세션은 건너뛰고 core.log에 알린다
 - **처음 실행 답 (ADR-0024, 7-1a):** 새 세션을 어떤 권한 모드로 띄울지. 셋(manual·auto·bypass)에서 고르고, 답은 `~/.local/state/porchr/setup.json`에 둔다 (`~/.config`에는 쓰지 않는다). `porchr setup`(번호로 고르기, `--permission-mode manual|auto|bypass`로 바로), porchr-ui 처음 실행 창(답도 설정 파일 값도 없으면 켤 때 뜬다), porchr-nvim `Space ap`이 같은 답을 쓴다. RPC `setup.get`·`setup.set`, 알림 `setup.changed`
@@ -71,7 +71,8 @@ PHILOSOPHY.md 3번과 같은 방식 (ADR-0031 L3): CLI가 보낸 줄(`msg`)은 �
 | 원본 `in` 줄 | `by` | `user`(사용자가 한 것: 보낸 글, 권한·질문 답, 턴 멈추기) 또는 `porchr`(porchr가 스스로: `initialize`, `mcp_status`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기) |
 | 원본 `in` 줄 (`by: user`) | `client` | 그 일을 한 클라이언트가 `core.hello`에서 알린 이름 그대로 (`porchr-ui`, `porchr-cli`). hello를 하지 않은 연결이면 없다 |
 | 원본, CLI를 띄울 때마다 한 줄 | 실행 머리줄 `{"ts","dir":"run","format","porchr","adapter","adapterVersion"}` | 원본 형식(2), porchr 버전, 어댑터 이름·버전. 다음 머리줄까지의 줄은 그 실행의 것이다. 머리줄 없는 줄은 2026-11-07 전 porchr가 쓴 것(형식 1, 버전 모름) |
-| 원본, JSON 아닌 줄 | `msg` 자리에 `{"_raw": 줄}`(표준 출력), JSON 문자열(표준 에러) | 줄 글은 그대로 |
+| 원본, JSON 아닌 줄 | `msg` 자리에 `{"_raw": 줄}`(표준 출력), JSON 문자열(표준 에러) | 줄 글은 그대로 (빈 줄, CRLF의 `\r`도) |
+| 원본, UTF-8이 아닌 줄 | `msg` 자리에 `{"_raw": 고친 글, "_rawHex": 받은 바이트}` | JSON에는 바이트를 그대로 넣을 수 없어서 16진으로 (고친 글은 읽을 수 없는 바이트를 `�`로) |
 | `events.jsonl`의 `agent_launch` | `porchrVersion` | 띄운 porchr 버전 (위 표의 `agent_launch`에 더해서) |
 
 - 계정 정보(이메일 등)는 원본 안(`initialize` 답)에만 있고, 라벨·이벤트·색인·로그로 베끼지 않는다 (e2e 시험이 본다)

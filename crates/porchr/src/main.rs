@@ -357,6 +357,10 @@ async fn run_daemon(paths: Paths) -> Result<()> {
 /// 원본을 저장된 줄 그대로 (조각 차례대로). 세션은 세션 폴더 이름(id)이나 겹치지 않는 앞부분으로 찾는다
 fn cmd_raw(paths: &Paths, key: &str) -> Result<()> {
     use std::io::Write;
+    // 세션 폴더 이름만 받는다 (`../x`·절대 경로로 세션 폴더 밖을 읽지 않게, 검토 R9)
+    if key.is_empty() || key.starts_with('.') || key.contains('/') {
+        bail!("세션 id나 앞부분을 쓴다: {key}");
+    }
     let dir = paths.sessions_dir();
     let exact = dir.join(key);
     let found = if key.len() >= 4 && exact.is_dir() {

@@ -601,6 +601,7 @@ D="$TMP/state/sessions/$SIDF"
 "$BIN" prompt "${SIDF:0:8}" "둘" --wait > /dev/null
 "$BIN" stop > /dev/null
 "$BIN" raw "${SIDF:0:8}" > "$TMP/raw-f.jsonl" || fail "porchr raw (코어 없이 파일을 읽는다)"
+"$BIN" raw "../sessions/$SIDF" > /dev/null 2>&1 && fail "porchr raw는 경로 글자를 받지 않는다"
 python3 -I - "$TMP/raw-f.jsonl" "$TMP/fake-out.log" "$VER" <<'PY' || fail "원본 형식 (위 오류)"
 import json, sys
 lines = open(sys.argv[1], encoding="utf-8").read().splitlines()

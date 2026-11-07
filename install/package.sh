@@ -6,6 +6,7 @@
 #   install/package.sh --print-refs 0.1.0        # 릴리스 목록에서 porchr-ui·porchr-nvim 버전 (workflow가 받을 태그)
 #
 # 옆 저장소: PORCHR_UI_DIR (기본 ../porchr-ui), PORCHR_NVIM_DIR (기본 ../porchr-nvim). 묶음 폴더처럼 나란히 둔다
+# formula의 내려받기 주소: PORCHR_FORMULA_URL (기본 https://github.com/porchr/porchr/releases/download/v<porchr>)
 #
 # 만드는 것 (--out 폴더):
 #   porchr-<v>-<target>.tar.gz      bin/porchr
@@ -13,6 +14,7 @@
 #   porchr-nvim-<v>.tar.gz          porchr-nvim 저장소의 파일 (git이 추적하는 것)
 #   install.sh                      설치 스크립트 (릴리스 자산 주소로 내려받는다, ADR-0029 N3)
 #   release.toml                    이 릴리스의 버전 묶음·프로토콜·플러그인 API·시험한 Claude Code·target (설치 스크립트가 읽는다)
+#   porchr.rb, porchr-ui.rb         tap(porchr/homebrew-tap)에 넣을 Homebrew formula (macOS target 둘이 다 있을 때 완전하다)
 #   SHA256SUMS
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -147,6 +149,24 @@ plugin_api = $UAPI
 claude_code = "$CLAUDE_CODE"
 targets = [${targets_toml%, }]
 EOF
+
+# Homebrew formula (tap에 넣는다). 없는 target은 비워 둔다 (release workflow는 둘 다 만든다)
+sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+URL="${PORCHR_FORMULA_URL:-https://github.com/porchr/porchr/releases/download/v$PV}"
+sha_or_none() { [ -f "$OUT/$1" ] && sha "$OUT/$1" || echo "MISSING-$1"; }
+render() { # 틀 → 파일
+  sed -e "s|@URL@|$URL|g" \
+      -e "s|@PORCHR_VERSION@|$PV|g" -e "s|@UI_VERSION@|$UV|g" -e "s|@NVIM_VERSION@|$NV|g" \
+      -e "s|@PORCHR_ARM_SHA@|$(sha_or_none "porchr-$PV-aarch64-apple-darwin.tar.gz")|g" \
+      -e "s|@PORCHR_INTEL_SHA@|$(sha_or_none "porchr-$PV-x86_64-apple-darwin.tar.gz")|g" \
+      -e "s|@UI_ARM_SHA@|$(sha_or_none "porchr-ui-$UV-aarch64-apple-darwin.tar.gz")|g" \
+      -e "s|@UI_INTEL_SHA@|$(sha_or_none "porchr-ui-$UV-x86_64-apple-darwin.tar.gz")|g" \
+      -e "s|@NVIM_SHA@|$(sha_or_none "porchr-nvim-$NV.tar.gz")|g" \
+      "$1" > "$2"
+}
+render "$ROOT/install/homebrew/porchr.rb.in" "$OUT/porchr.rb"
+render "$ROOT/install/homebrew/porchr-ui.rb.in" "$OUT/porchr-ui.rb"
+grep -q MISSING "$OUT/porchr.rb" "$OUT/porchr-ui.rb" && echo "주의: macOS target 둘이 다 있지 않아 formula가 완전하지 않다 (tap에 넣지 않는다)"
 
 (cd "$OUT" && rm -f SHA256SUMS && for f in *; do [ -f "$f" ] && shasum -a 256 "$f"; done > "$WORK/sums" && mv "$WORK/sums" SHA256SUMS)
 echo "묶었다: porchr $PV, porchr-ui $UV, porchr-nvim $NV (프로토콜 $PROTO, 플러그인 API $UAPI), target ${TARGETS[*]} → $OUT"

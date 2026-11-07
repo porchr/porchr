@@ -1,0 +1,39 @@
+# porchr (코어·CLI). install/package.sh가 이 틀로 porchr.rb를 만든다 (ADR-0029). porchr-ui(porchr-nvim과 같이)에 기댄다.
+# brew upgrade는 도는 코어를 건드리지 않는다. brew uninstall은 기록과 설정을 남긴다
+class Porchr < Formula
+  desc "Run coding agent CLIs apart from their UI"
+  homepage "https://github.com/porchr/porchr"
+  version "@PORCHR_VERSION@"
+  license "Apache-2.0"
+
+  depends_on "porchr/tap/porchr-ui"
+
+  on_macos do
+    on_arm do
+      url "@URL@/porchr-@PORCHR_VERSION@-aarch64-apple-darwin.tar.gz"
+      sha256 "@PORCHR_ARM_SHA@"
+    end
+    on_intel do
+      url "@URL@/porchr-@PORCHR_VERSION@-x86_64-apple-darwin.tar.gz"
+      sha256 "@PORCHR_INTEL_SHA@"
+    end
+  end
+
+  def install
+    bin.install "bin/porchr"
+  end
+
+  def caveats
+    <<~EOS
+      porchr는 깔린 Claude Code(claude)를 쓴다. 없으면 https://claude.com/claude-code 에서 깔고 로그인한다.
+      시작: porchr ui (처음 켜면 새 세션의 권한 모드를 묻는다)
+
+      brew upgrade는 도는 코어를 건드리지 않는다. 새 코어는 도는 턴이 없을 때 porchr stop 한 뒤 다음 porchr ui부터.
+      brew uninstall은 기록(~/.local/state/porchr)과 설정(~/.config/porchr)을 남긴다.
+    EOS
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/porchr --version")
+  end
+end

@@ -32,9 +32,19 @@ trap cleanup EXIT
 
 echo "임시 폴더: $TMP"
 STATUS="$("$BIN" status)"; grep -q "꺼져 있음" <<<"$STATUS" || fail "처음엔 코어가 꺼져 있어야 한다"
+"$BIN" status --json | grep -q '"core":{"running":false}' || fail "꺼진 코어의 status --json"
 SID="$("$BIN" new --cwd "$SANDBOX")"
 STATUS="$("$BIN" status)"; grep -q "실행 중" <<<"$STATUS" || fail "new가 코어를 자동으로 띄워야 한다"
 pass "new가 코어를 자동으로 띄움 (세션 ${SID:0:8})"
+# 설치 스크립트가 읽는 모양 (ADR-0029)
+python3 - "$("$BIN" status --json)" "$("$BIN" --version)" "$PORCHR_SOCKET" <<'PY' || fail "porchr status --json"
+import json, sys
+s, ver, sock = json.loads(sys.argv[1]), sys.argv[2].split()[1], sys.argv[3]
+assert s["porchr"] == ver and s["core"]["running"] and s["core"]["version"] == ver, s
+assert s["core"]["protocol"] >= 1 and s["core"]["agents"] == ["claude"] and s["sessions"] == 1 and s["inTurn"] == 0, s
+assert s["socket"] == sock, s
+PY
+pass "porchr status --json (설치 스크립트가 읽는다)"
 
 # S6: 옆 클라이언트가 같은 이벤트를 받는다
 "$BIN" events "$SID" --follow --text > "$TMP/follow.txt" &

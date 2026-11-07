@@ -83,6 +83,11 @@ enum Cmd {
         #[arg(long)]
         text: bool,
     },
+    /// CLI와 주고받은 원본을 저장된 줄 그대로 출력한다. 압축한 조각도 풀어서 차례대로 (ADR-0030·0031). 코어 없이 파일을 읽는다
+    Raw {
+        /// 세션 id 또는 앞부분 (4글자 이상)
+        session: String,
+    },
     /// 기다리는 권한 요청을 허용한다
     Allow {
         session: String,
@@ -227,6 +232,7 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Setup { agent, permission_mode } => cmd_setup(&paths, agent, permission_mode).await,
         Cmd::Prompt { session, text, wait, json } => cmd_prompt(&paths, session, text.join(" "), wait, json).await,
         Cmd::Events { session, after, follow, text } => cmd_events(&paths, session, after, follow, text).await,
+        Cmd::Raw { session } => cmd_raw(&paths, &session),
         Cmd::Allow { session, request, for_session } => {
             let option = for_session.then(|| "allow_session".to_string());
             cmd_respond(&paths, session, request, Decision::Allow, option, None).await
@@ -343,6 +349,38 @@ async fn run_daemon(paths: Paths) -> Result<()> {
     plog!("코어 종료");
     drop(lock);
     Ok(())
+}
+
+/// 원본을 저장된 줄 그대로 (조각 차례대로). 세션은 세션 폴더 이름(id)이나 겹치지 않는 앞부분으로 찾는다
+fn cmd_raw(paths: &Paths, key: &str) -> Result<()> {
+    use std::io::Write;
+    let dir = paths.sessions_dir();
+    let exact = dir.join(key);
+    let found = if key.len() >= 4 && exact.is_dir() {
+        exact
+    } else {
+        let mut hits: Vec<std::path::PathBuf> = match fs::read_dir(&dir) {
+            Ok(rd) => rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && key.len() >= 4 && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(key))).collect(),
+            Err(_) => vec![],
+        };
+        match hits.len() {
+            1 => hits.remove(0),
+            0 => bail!("세션이 없다: {key} (앞 4글자 이상을 쓴다)"),
+            _ => bail!("{key} 로 시작하는 세션이 여러 개다"),
+        }
+    };
+    let out = std::io::stdout();
+    let mut out = std::io::BufWriter::new(out.lock());
+    let r = porchr_core::raw::for_each_line(&found, |line| {
+        out.write_all(line.as_bytes())?;
+        out.write_all(b"\n")?;
+        Ok(())
+    });
+    match r.and_then(|_| out.flush().map_err(Into::into)) {
+        // `| head`로 끊으면 조용히 끝낸다
+        Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) => Ok(()),
+        r => r,
+    }
 }
 
 /// 입력을 보내는 명령(질문, 답, 멈추기)의 연결: hello로 이름을 알린다. 원본 입력 줄의 `client`가 된다 (ADR-0031 Q3)

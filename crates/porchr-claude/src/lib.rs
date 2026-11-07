@@ -79,7 +79,7 @@ fn mcp_args(m: &McpServerSpec) -> Vec<LaunchArgs> {
 }
 
 fn group<S: Into<String>>(name: &str, args: impl IntoIterator<Item = S>) -> LaunchArgs {
-    LaunchArgs { group: name.into(), args: args.into_iter().map(Into::into).collect() }
+    LaunchArgs { group: name.into(), args: args.into_iter().map(Into::into).collect(), origin: None }
 }
 
 /// 넘길 인자 전부, 갈래마다 (넘기는 차례 그대로)

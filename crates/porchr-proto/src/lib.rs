@@ -13,11 +13,13 @@ mod board;
 mod event;
 pub mod rpc;
 mod session;
+mod setup;
 
 pub use acp::*;
 pub use board::*;
 pub use event::*;
 pub use session::*;
+pub use setup::*;
 
 /// 프로토콜 버전. P0는 0이었다 (ADR-0004).
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -63,6 +65,8 @@ pub fn protocol_schema() -> serde_json::Value {
         rpc::BoardSectionResult,
         rpc::SearchParams,
         rpc::SearchResult,
+        SetupResult,
+        SetupSetParams,
     );
     let defs: serde_json::Map<String, serde_json::Value> = generator.take_definitions(true).into_iter().collect();
     serde_json::json!({

@@ -43,7 +43,11 @@ fn json_or_raw(line: &str) -> Cow<'_, str> {
 /// 원본 한 줄 (줄바꿈까지)
 pub fn encode(ts: u64, io: &RawIo<'_>) -> String {
     let (head, msg) = match io {
-        RawIo::In(line) => (Head { ts, dir: RawDir::In, by: None, client: None }, json_or_raw(line)),
+        RawIo::In { line, by } => {
+            // client는 사용자 줄에만 (porchr 줄에 클라이언트 이름이 있으면 그 클라이언트가 보낸 것처럼 읽힌다)
+            let client = if by.by == InputBy::User { by.client.as_deref() } else { None };
+            (Head { ts, dir: RawDir::In, by: Some(by.by), client }, json_or_raw(line))
+        }
         RawIo::Out(line) => (Head { ts, dir: RawDir::Out, by: None, client: None }, json_or_raw(line)),
         RawIo::Err(line) => (Head { ts, dir: RawDir::Err, by: None, client: None }, Cow::Owned(serde_json::Value::String(line.to_string()).to_string())),
     };
@@ -143,8 +147,14 @@ mod tests {
         assert_eq!(enc, "{\"ts\":1,\"dir\":\"out\",\"msg\":{\"_raw\":\"Warning: 무엇 {\"}}\n");
         let enc = encode(2, &RawIo::Err("panic: \"x\"\tat y"));
         assert_eq!(enc, "{\"ts\":2,\"dir\":\"err\",\"msg\":\"panic: \\\"x\\\"\\tat y\"}\n");
-        let enc = encode(3, &RawIo::In(r#"{"type":"user"}"#));
-        assert_eq!(enc, "{\"ts\":3,\"dir\":\"in\",\"msg\":{\"type\":\"user\"}}\n");
+        let user = crate::adapter::Author::user(Some("porchr-ui".into()));
+        let enc = encode(3, &RawIo::In { line: r#"{"type":"user"}"#, by: &user });
+        assert_eq!(enc, "{\"ts\":3,\"dir\":\"in\",\"by\":\"user\",\"client\":\"porchr-ui\",\"msg\":{\"type\":\"user\"}}\n");
+        let enc = encode(4, &RawIo::In { line: "{}", by: &crate::adapter::Author::user(None) });
+        assert_eq!(enc, "{\"ts\":4,\"dir\":\"in\",\"by\":\"user\",\"msg\":{}}\n", "hello를 하지 않은 연결은 client 없이");
+        let odd = crate::adapter::Author { by: InputBy::Porchr, client: Some("x".into()) };
+        let enc = encode(5, &RawIo::In { line: "{}", by: &odd });
+        assert_eq!(enc, "{\"ts\":5,\"dir\":\"in\",\"by\":\"porchr\",\"msg\":{}}\n", "porchr 줄에는 client가 없다");
         assert!(!is_json_line("{\"a\":\n1}"), "줄바꿈이 든 글은 한 줄로 끼우지 않는다");
     }
 

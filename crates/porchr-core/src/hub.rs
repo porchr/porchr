@@ -1,6 +1,6 @@
 //! 코어 전체 상태: 에이전트 어댑터, 세션 목록, 이벤트 버스.
 
-use crate::adapter::{AgentAdapter, Answer, ElicitationAnswer, McpServerSpec, SpawnSpec};
+use crate::adapter::{AgentAdapter, Answer, Author, ElicitationAnswer, McpServerSpec, SpawnSpec};
 use crate::board::{Op, OpError, SectionOp};
 use crate::commands::CommandCache;
 use crate::config;
@@ -306,7 +306,7 @@ impl Hub {
     }
 
     /// 질문을 보낸다. 프로세스가 없으면 띄운다 (한 번 띄운 적이 있으면 이어가기로).
-    pub fn prompt(&self, s: &Arc<Session>, text: String) -> Result<u64, RpcError> {
+    pub fn prompt(&self, s: &Arc<Session>, text: String, by: &Author) -> Result<u64, RpcError> {
         if s.state().in_turn() {
             return Err(rpc_err(code::SESSION_BUSY, "턴이 도는 중이다. 끝난 뒤에 보낸다"));
         }
@@ -350,7 +350,7 @@ impl Hub {
             }
         }
         let turn = s.begin_turn(&text);
-        let sent = s.with_process(|p| p.prompt(&text));
+        let sent = s.with_process(|p| p.prompt(&text, by));
         match sent {
             Some(Ok(())) => Ok(turn),
             Some(Err(e)) => {
@@ -365,7 +365,7 @@ impl Hub {
     }
 
     /// 권한 요청에 답한다. 여러 클라이언트가 붙어 있으면 먼저 답한 쪽이 이긴다
-    pub fn respond_permission(&self, s: &Arc<Session>, p: PermissionRespondParams) -> Result<String, RpcError> {
+    pub fn respond_permission(&self, s: &Arc<Session>, p: PermissionRespondParams, by: &Author) -> Result<String, RpcError> {
         if !s.has_process() {
             return Err(rpc_err(code::NO_PROCESS, "에이전트 프로세스가 없다"));
         }
@@ -383,7 +383,7 @@ impl Hub {
             }
         };
         let answer = Answer { option: option.clone(), message: p.message.clone() };
-        let sent_message = match s.with_process(|proc| proc.respond_permission(&pending, &answer)) {
+        let sent_message = match s.with_process(|proc| proc.respond_permission(&pending, &answer, by)) {
             Some(Ok(sent)) => sent,
             Some(Err(e)) => {
                 s.put_back_pending(pending);
@@ -405,7 +405,7 @@ impl Hub {
     }
 
     /// 에이전트의 질문에 답한다. 여러 클라이언트가 붙어 있으면 먼저 답한 쪽이 이긴다
-    pub fn respond_elicitation(&self, s: &Arc<Session>, p: ElicitationRespondParams) -> Result<String, RpcError> {
+    pub fn respond_elicitation(&self, s: &Arc<Session>, p: ElicitationRespondParams, by: &Author) -> Result<String, RpcError> {
         if !s.has_process() {
             return Err(rpc_err(code::NO_PROCESS, "에이전트 프로세스가 없다"));
         }
@@ -426,7 +426,7 @@ impl Hub {
             }
         }
         let answer = ElicitationAnswer { action: p.action, content: content.clone() };
-        let sent_message = match s.with_process(|proc| proc.respond_elicitation(&pending, &answer)) {
+        let sent_message = match s.with_process(|proc| proc.respond_elicitation(&pending, &answer, by)) {
             Some(Ok(sent)) => sent,
             Some(Err(e)) => {
                 s.put_back_pending(pending);
@@ -448,11 +448,11 @@ impl Hub {
     }
 
     /// 지금 턴을 멈춘다. 기다리던 권한 요청은 에이전트가 거두거나 턴이 끝날 때 닫힌다
-    pub fn cancel(&self, s: &Arc<Session>) -> Result<(), RpcError> {
+    pub fn cancel(&self, s: &Arc<Session>, by: &Author) -> Result<(), RpcError> {
         if !s.state().in_turn() {
             return Err(rpc_err(code::NOT_IN_TURN, format!("멈출 턴이 없다 (상태: {})", s.state().name())));
         }
-        match s.with_process(|p| p.interrupt()) {
+        match s.with_process(|p| p.interrupt(by)) {
             Some(r) => r.map_err(|e| rpc_err(code::INTERNAL, format!("{e:#}"))),
             None => Err(rpc_err(code::NO_PROCESS, "에이전트 프로세스가 없다")),
         }
@@ -479,7 +479,8 @@ impl Hub {
         }
         // 턴이 돌고 있으면 먼저 멈춘다. 입력만 닫으면 claude는 지금 턴을 끝까지 마친 뒤에야 끝난다
         // (실제 claude로 잼: 4초 넘게 걸리고 그동안 사용량도 쓴다, 2026-11-03)
-        if s.state().in_turn() && s.with_process(|p| p.interrupt()).is_some_and(|r| r.is_ok()) {
+        // 사용자는 지우라고 했고, 멈추는 것은 porchr가 정한 것이다 (원본 by: porchr)
+        if s.state().in_turn() && s.with_process(|p| p.interrupt(&Author::porchr())).is_some_and(|r| r.is_ok()) {
             wait_turn_end(s, 60).await;
         }
         self.close(s).await;
@@ -992,8 +993,8 @@ mod tests {
         std::fs::create_dir_all(&cwd).unwrap();
         let hub = Hub::load(paths.clone(), vec![Arc::new(WritesThenFails)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
         let s = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
-        assert!(hub.prompt(&s, "하나".into()).is_err());
-        assert!(hub.prompt(&s, "둘".into()).is_err());
+        assert!(hub.prompt(&s, "하나".into(), &Author::user(None)).is_err());
+        assert!(hub.prompt(&s, "둘".into(), &Author::user(None)).is_err());
         let text = std::fs::read_to_string(paths.sessions_dir().join(&s.id).join("raw.jsonl")).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 4, "{text}");
@@ -1014,7 +1015,7 @@ mod tests {
         let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
         let s = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         hub.setup_set(SetupSetParams { agent: "claude".into(), choice: "bypass".into() }).unwrap();
-        assert!(hub.prompt(&s, "hi".into()).is_err(), "ModesOnly는 띄우지 못한다");
+        assert!(hub.prompt(&s, "hi".into(), &Author::user(None)).is_err(), "ModesOnly는 띄우지 못한다");
         assert_eq!(s.permission_mode(), (None, None), "띄우지 못하면 정한 모드를 남기지 않는다 (검토 R1)");
         assert!(s.permission_undecided(), "다음에 띄울 때 다시 정한다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();

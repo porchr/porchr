@@ -2,7 +2,7 @@
 
 use crate::normalize::{ClaudeNormalizer, Out};
 use anyhow::{Context, Result};
-use porchr_core::adapter::{AgentProcess, AgentSink, Answer, ElicitationAnswer, Pending, RawIo};
+use porchr_core::adapter::{AgentProcess, AgentSink, Answer, Author, ElicitationAnswer, Pending, RawIo};
 use porchr_proto::{ElicitationAction, PermissionOptionKind};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,7 +33,7 @@ impl ClaudeProcess {
     /// 첫 질문보다 먼저 표준 입력에 쓴다. claude는 질문 없이 답한다 (p1-plan 10장 ②)
     pub fn request_initialize(&self) -> Result<()> {
         let rid = format!("porchr-init-{}", uuid::Uuid::new_v4().simple());
-        self.send(json!({"type": "control_request", "request_id": rid, "request": {"subtype": "initialize"}}))
+        self.send(json!({"type": "control_request", "request_id": rid, "request": {"subtype": "initialize"}}), &Author::porchr())
     }
 
     /// 띄운 뒤 `at`초마다 MCP 연결 상태를 묻는다 (답은 normalize.rs가 `session_state`로 낸다). 프로세스가 끝나면 그만둔다
@@ -49,7 +49,7 @@ impl ClaudeProcess {
                 let Some(tx) = weak.upgrade() else { return };
                 let rid = format!("porchr-mcp-{}", uuid::Uuid::new_v4().simple());
                 let line = json!({"type": "control_request", "request_id": rid, "request": {"subtype": "mcp_status"}}).to_string();
-                sink.raw(RawIo::In(&line));
+                sink.raw(RawIo::In { line: &line, by: &Author::porchr() });
                 if tx.send(line).is_err() {
                     return;
                 }
@@ -58,9 +58,9 @@ impl ClaudeProcess {
     }
 
     /// 표준 입력에 한 줄 쓴다. 원본에는 쓰는 글 그대로 남긴다
-    fn send(&self, msg: Value) -> Result<()> {
+    fn send(&self, msg: Value, by: &Author) -> Result<()> {
         let line = msg.to_string();
-        self.sink.raw(RawIo::In(&line));
+        self.sink.raw(RawIo::In { line: &line, by });
         let g = self.tx.lock().unwrap();
         let tx = g.as_ref().context("표준 입력이 이미 닫혔다")?;
         tx.send(line).ok().context("에이전트 표준 입력이 닫혔다")
@@ -68,11 +68,11 @@ impl ClaudeProcess {
 }
 
 impl AgentProcess for ClaudeProcess {
-    fn prompt(&self, text: &str) -> Result<()> {
-        self.send(json!({"type": "user", "message": {"role": "user", "content": text}}))
+    fn prompt(&self, text: &str, by: &Author) -> Result<()> {
+        self.send(json!({"type": "user", "message": {"role": "user", "content": text}}), by)
     }
 
-    fn respond_permission(&self, pending: &Pending, answer: &Answer) -> Result<Option<String>> {
+    fn respond_permission(&self, pending: &Pending, answer: &Answer, by: &Author) -> Result<Option<String>> {
         let input = pending.agent_data.get("input").cloned().unwrap_or(Value::Null);
         let mut sent = None;
         let resp = match answer.option.kind {
@@ -90,23 +90,23 @@ impl AgentProcess for ClaudeProcess {
                 json!({"behavior": "deny", "message": message})
             }
         };
-        self.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": pending.request_id, "response": resp}}))?;
+        self.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": pending.request_id, "response": resp}}), by)?;
         Ok(sent)
     }
 
-    fn respond_elicitation(&self, pending: &Pending, answer: &ElicitationAnswer) -> Result<Option<String>> {
+    fn respond_elicitation(&self, pending: &Pending, answer: &ElicitationAnswer, by: &Author) -> Result<Option<String>> {
         let (resp, sent) = match answer.action {
             ElicitationAction::Accept => (crate::questions::allow_with_answers(&pending.agent_data, &answer.content), None),
             _ => (json!({"behavior": "deny", "message": DECLINE_MESSAGE}), Some(DECLINE_MESSAGE.to_string())),
         };
-        self.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": pending.request_id, "response": resp}}))?;
+        self.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": pending.request_id, "response": resp}}), by)?;
         Ok(sent)
     }
 
-    fn interrupt(&self) -> Result<()> {
+    fn interrupt(&self, by: &Author) -> Result<()> {
         self.interrupt_sent.store(true, Ordering::SeqCst);
         let rid = format!("porchr-int-{}", uuid::Uuid::new_v4().simple());
-        self.send(json!({"type": "control_request", "request_id": rid, "request": {"subtype": "interrupt"}}))
+        self.send(json!({"type": "control_request", "request_id": rid, "request": {"subtype": "interrupt"}}), by)
     }
 
     fn close_input(&self) {
@@ -168,7 +168,7 @@ pub async fn reader_loop(
                 // 모르는 제어 요청: 오류로 답한다. 무엇을 물었고 무엇이라 답했는지는 normalize가 agent_output으로 낸다 (ADR-0023)
                 Out::Unsupported { request_id, subtype } => {
                     let line = crate::normalize::unsupported_reply(&request_id, &subtype).to_string();
-                    sink.raw(RawIo::In(&line));
+                    sink.raw(RawIo::In { line: &line, by: &Author::porchr() });
                     if let Some(tx) = weak.upgrade() {
                         let _ = tx.send(line);
                     }

@@ -234,7 +234,7 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Deny { session, request, message } => cmd_respond(&paths, session, request, Decision::Deny, None, message).await,
         Cmd::Answer { session, answers, request, decline } => cmd_answer(&paths, session, answers, request, decline).await,
         Cmd::Cancel { session } => {
-            let mut c = Client::connect(&paths, false).await?;
+            let mut c = connect_named(&paths, false).await?;
             c.call(method::SESSION_CANCEL, SessionRef { session_id: session }).await?;
             println!("멈추라고 보냈다");
             Ok(())
@@ -345,6 +345,13 @@ async fn run_daemon(paths: Paths) -> Result<()> {
     Ok(())
 }
 
+/// 입력을 보내는 명령(질문, 답, 멈추기)의 연결: hello로 이름을 알린다. 원본 입력 줄의 `client`가 된다 (ADR-0031 Q3)
+async fn connect_named(paths: &Paths, autostart: bool) -> Result<Client> {
+    let mut c = Client::connect(paths, autostart).await?;
+    c.hello("porchr-cli").await?;
+    Ok(c)
+}
+
 async fn cmd_status(paths: &Paths) -> Result<()> {
     match Client::connect(paths, false).await {
         Ok(mut c) => {
@@ -431,7 +438,7 @@ async fn cmd_setup(paths: &Paths, agent: String, choice: Option<String>) -> Resu
 }
 
 async fn cmd_prompt(paths: &Paths, session: String, text: String, wait: bool, json_out: bool) -> Result<()> {
-    let mut c = Client::connect(paths, true).await?;
+    let mut c = connect_named(paths, true).await?;
     let mut sid = session;
     if wait {
         // 질문을 보내기 전에 "지금부터" 구독해야 첫 이벤트를 놓치지 않는다
@@ -535,7 +542,7 @@ async fn cmd_respond(
     option_id: Option<String>,
     message: Option<String>,
 ) -> Result<()> {
-    let mut c = Client::connect(paths, false).await?;
+    let mut c = connect_named(paths, false).await?;
     let params = PermissionRespondParams {
         session_id: session,
         request_id: request,
@@ -551,7 +558,7 @@ async fn cmd_respond(
 
 /// 질문에 답한다. 질문의 양식(속성 순서와 종류)은 세션 기록에서 찾는다
 async fn cmd_answer(paths: &Paths, session: String, answers: Vec<String>, request: Option<String>, decline: bool) -> Result<()> {
-    let mut c = Client::connect(paths, false).await?;
+    let mut c = connect_named(paths, false).await?;
     let content = if decline {
         None
     } else {

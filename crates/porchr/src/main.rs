@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use porchr_client::client::Client;
 use porchr_client::paths::Paths;
-use porchr_client::Compat;
+use porchr_client::{Compat, VersionGap};
 use porchr_core::adapter::AgentAdapter;
 use porchr_core::index::{Index, NoIndex};
 use porchr_core::{hub, plog, rpc};
@@ -39,7 +39,11 @@ enum Cmd {
     /// 코어 데몬을 포그라운드로 띄운다 (다른 명령은 코어가 없으면 알아서 띄운다)
     Daemon,
     /// 코어가 돌고 있는지 본다
-    Status,
+    Status {
+        /// 기계가 읽는 JSON 한 줄 (설치 스크립트가 쓴다): {porchr, core: {running, version?, protocol?, agents?}, sessions?, inTurn?, socket, state}
+        #[arg(long)]
+        json: bool,
+    },
     /// 코어를 끈다. 돌고 있던 에이전트 프로세스도 끝난다
     Stop,
     /// 새 세션을 만들고 세션 id를 출력한다
@@ -217,7 +221,7 @@ async fn run(cli: Cli) -> Result<()> {
     match cli.cmd {
         Cmd::Mcp { .. } => unreachable!("위에서 다뤘다"),
         Cmd::Daemon => run_daemon(paths).await,
-        Cmd::Status => cmd_status(&paths).await,
+        Cmd::Status { json } => cmd_status(&paths, json).await,
         Cmd::Stop => cmd_stop(&paths).await,
         Cmd::New { cwd, agent, permission_mode } => {
             let cwd = fs::canonicalize(&cwd).with_context(|| format!("폴더가 없다: {}", cwd.display()))?;
@@ -397,7 +401,10 @@ async fn connect_named(paths: &Paths, autostart: bool) -> Result<Client> {
     Ok(c)
 }
 
-async fn cmd_status(paths: &Paths) -> Result<()> {
+async fn cmd_status(paths: &Paths, json: bool) -> Result<()> {
+    if json {
+        return cmd_status_json(paths).await;
+    }
     match Client::connect(paths, false).await {
         Ok(mut c) => {
             let h = c.hello("porchr-cli").await?;
@@ -407,6 +414,9 @@ async fn cmd_status(paths: &Paths) -> Result<()> {
             if let Some(m) = Compat::of(&h).message() {
                 println!("주의: {m}");
             }
+            if let Some(g) = VersionGap::of(&h.core_version, env!("CARGO_PKG_VERSION")) {
+                println!("주의: {}", g.message());
+            }
             println!("세션: {}개 (턴 도는 중 {}개)", list.len(), running);
         }
         Err(_) => println!("코어: 꺼져 있음"),
@@ -414,6 +424,38 @@ async fn cmd_status(paths: &Paths) -> Result<()> {
     println!("소켓: {}", paths.socket.display());
     println!("상태 폴더: {}", paths.state.display());
     println!("색인: {} (지워도 된다: porchr reindex)", paths.index_db().display());
+    Ok(())
+}
+
+/// `porchr status --json`. 글 모양(다국어화로 바뀐다)에 기대지 않고 읽게 한다. 이름은 더하기만 한다
+async fn cmd_status_json(paths: &Paths) -> Result<()> {
+    let mut out = json!({
+        "porchr": env!("CARGO_PKG_VERSION"),
+        "core": { "running": false },
+        "socket": paths.socket,
+        "state": paths.state,
+    });
+    // 붙었으면 돌고 있다. 말이 통하지 않아도(판이 다른 코어 등) running이고 까닭은 error에 (설치 스크립트가 지우기를 멈추게)
+    if let Ok(mut c) = Client::connect(paths, false).await {
+        out["core"] = json!({ "running": true });
+        match c.hello("porchr-cli").await {
+            Ok(h) => {
+                out["core"]["version"] = json!(h.core_version);
+                out["core"]["protocol"] = json!(h.protocol);
+                out["core"]["agents"] = json!(h.agents);
+                let list: Result<Vec<SessionInfo>> = c.call_as(method::SESSION_LIST, json!({})).await;
+                match list {
+                    Ok(list) => {
+                        out["sessions"] = json!(list.len());
+                        out["inTurn"] = json!(list.iter().filter(|i| i.state.in_turn()).count());
+                    }
+                    Err(e) => out["core"]["error"] = json!(format!("{e:#}")),
+                }
+            }
+            Err(e) => out["core"]["error"] = json!(format!("{e:#}")),
+        }
+    }
+    println!("{out}");
     Ok(())
 }
 

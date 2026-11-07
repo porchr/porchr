@@ -41,3 +41,13 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - 찾는 뜻은 `search::matches_all`이 원본이다: 글을 `search::fold`(porchr-ui `/` 찾기와 같다)로 접어 글자 그대로 찾는다. SQLite는 접은 글을 trigram으로 색인하고, 한두 글자는 `instr`로 찾는다. 계약 시험(`index::search_contract`)과 차분 시험(`porchr-index-sqlite/tests/differential.rs`)이 같은 뜻인지 본다
 - 색인 스키마를 바꾸면 `porchr-index-sqlite`의 `INDEX_SCHEMA`를 올린다 (옛 색인은 지우고 새로 만든다)
 - 저장 형식 (ADR-0031): `session.json`·원본 줄의 모양은 `porchr-proto` `store`가 원본이고 `schema/raw.json`·`schema/session.json`에 스냅샷이 있다 (`PORCHR_UPDATE_SCHEMA=1 cargo test -p porchr-proto --test schema`). 지우거나 뜻을 바꾸면 `RAW_FORMAT`·`SESSION_FORMAT`을 올리고 옛 파일은 다시 쓰지 않고 읽을 때 옮긴다. e2e의 섞인 세션 장면은 `PORCHR_OLD_BIN=<그 전 porchr>`일 때만 돈다
+
+## 릴리스 (ADR-0029)
+
+- **묶기·설치 시험:** 이 저장소와 `../porchr-ui`에서 `cargo build --release` → `bash tests/install_test.sh` (빈 HOME에서 `file://` 릴리스로 깔기·업그레이드·지우기·`--from-source`. 사용자 HOME·코어에는 닿지 않는다)
+- **손으로 묶기:** `install/package.sh --out dist --prebuilt` (이 컴퓨터 target만), 두 target은 `--target aarch64-apple-darwin --target x86_64-apple-darwin` (rustup으로 두 target의 표준 라이브러리가 있어야 한다. Homebrew rust에는 x86_64가 없다). 버전·프로토콜·플러그인 API를 소스와 `install/releases.toml`에 맞춰 보고, 맞지 않으면 묶지 않는다. 판 번호에 `-`가 든 개발 판은 목록에 없어도 묶는다
+- **내는 순서:** ① 세 저장소의 판을 올린다 (이 workspace, porchr-ui `Cargo.toml`, porchr-nvim 매니페스트) ② `install/releases.toml` 맨 위에 줄을 더한다 (시험한 Claude Code) ③ porchr-ui·porchr-nvim에 태그 `v<판>`을 push ④ 이 저장소에 태그 `v<판>`을 push하면 `.github/workflows/release.yml`이 macOS 두 target을 묶어 GitHub Release 초안을 만든다 ⑤ 릴리스 노트(시험한 Claude Code, 바뀐 기본값)를 적고 낸다 ⑥ 자산의 `porchr.rb`·`porchr-ui.rb`를 tap 저장소(`porchr/homebrew-tap`)의 `Formula/`에 넣는다
+- private인 동안 workflow는 secret `PORCHR_CHECKOUT_TOKEN`(세 저장소 읽기)이 있어야 옆 저장소를 받는다. public 뒤에는 필요 없다. private 저장소의 macOS 러너는 분 값이 비싸다 (GitHub 문서, macOS $0.062/분). public 저장소는 세지 않는다
+- 업그레이드 때 도는 코어의 바이너리는 바꾸지 않는다: 설치 스크립트는 새 파일을 옆에 쓰고 이름을 바꾼다. 코어가 띄우는 `porchr mcp`는 코어가 뜰 때의 경로(링크를 풀지 않은 `current_exe`)라 brew가 옛 판 폴더를 지워도 깨지지 않는다 (2026-11-07 확인). 대신 그 경로에는 이제 새 바이너리가 있어서, 프로토콜을 바꾼 판으로 올린 뒤 옛 코어가 새로 띄운 claude에서는 보드 도구가 안 될 수 있다 (`porchr stop` 뒤 새 코어부터 된다. 판 차이 알림이 그것을 권한다)
+- porchr-ui가 코어 crate를 경로로 가져오는 동안은 porchr 판을 올리면 porchr-ui도 lock 파일만 고친 새 판으로 같이 태그한다 (`--locked`, `install/releases.toml` 머리 주석)
+- 설치 스크립트가 지키는 것 (검토 R1~R4, `tests/install_test.sh` 끝 장면): 바이너리 자리가 파일이 아니면 아무것도 바꾸지 않고 멈춘다, 플러그인 폴더는 깐 것 목록에 있고 `.git`이 없을 때만 바꾼다, 깐 것 목록이 없으면 지우지 않는다, 도는 코어는 목록에 있는 porchr로 묻는다, 본문은 끝 줄의 `main`이 불러서 받다가 끊겨도 반쯤 돌지 않는다

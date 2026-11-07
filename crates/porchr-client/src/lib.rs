@@ -49,9 +49,96 @@ impl Compat {
     }
 }
 
+/// 도는 코어와 깐 porchr 바이너리의 버전이 다르다 (ADR-0029: 업그레이드는 도는 코어를 건드리지 않는다).
+/// 프로토콜이 같으면 같이 돈다. 알리기만 하고, 코어를 끌지는 사용자가 정한다 (끄면 도는 턴이 끊긴다)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionGap {
+    /// 도는 코어 (`core.hello`의 `core_version`)
+    pub running: String,
+    /// 깐 porchr 바이너리
+    pub installed: String,
+}
+
+impl VersionGap {
+    pub fn of(running: &str, installed: &str) -> Option<Self> {
+        (running != installed).then(|| Self { running: running.into(), installed: installed.into() })
+    }
+
+    pub fn message(&self) -> String {
+        format!(
+            "도는 코어 {}, 깐 porchr {}: 도는 턴이 없을 때 porchr stop 하면 다음 porchr ui가 새 코어를 띄운다",
+            self.running, self.installed
+        )
+    }
+}
+
+/// `porchr --version`을 기다리는 시간. 넘으면 모르는 것으로 한다 (porchr-ui의 켜기·다시 붙기를 막지 않게, 검토 U2)
+const VERSION_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// 깐 porchr 바이너리([`porchr_bin`])의 버전. `porchr --version`의 `porchr <버전>`에서 읽는다. 실행하지 못하거나 늦으면 None
+pub async fn installed_porchr_version() -> Option<String> {
+    version_of(&porchr_bin(), VERSION_WAIT).await
+}
+
+async fn version_of(bin: &std::path::Path, wait: std::time::Duration) -> Option<String> {
+    use std::process::Stdio;
+    let child = tokio::process::Command::new(bin)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    // 늦으면 future를 버린다: kill_on_drop이 그 프로세스를 끈다
+    let out = tokio::time::timeout(wait, child.wait_with_output()).await.ok()?.ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_version(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_version(out: &str) -> Option<String> {
+    let v = out.trim().strip_prefix("porchr ")?.trim();
+    (!v.is_empty() && !v.contains(char::is_whitespace)).then(|| v.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn installed_version_gives_up_on_a_slow_binary() {
+        let dir = std::env::temp_dir().join(format!("porchr-version-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = |name: &str, body: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            let p = dir.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let ok = script("ok", "echo 'porchr 1.2.3'");
+        assert_eq!(version_of(&ok, std::time::Duration::from_secs(5)).await.as_deref(), Some("1.2.3"));
+        let slow = script("slow", "exec sleep 30");
+        let t = std::time::Instant::now();
+        assert_eq!(version_of(&slow, std::time::Duration::from_millis(200)).await, None, "늦으면 모른다");
+        assert!(t.elapsed() < std::time::Duration::from_secs(3), "기다리지 않는다: {:?}", t.elapsed());
+        let fails = script("fails", "echo 'porchr 1'; exit 3");
+        assert_eq!(version_of(&fails, std::time::Duration::from_secs(5)).await, None);
+        assert_eq!(version_of(&dir.join("없음"), std::time::Duration::from_secs(5)).await, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn version_gap_only_when_versions_differ() {
+        assert_eq!(VersionGap::of("0.1.0", "0.1.0"), None);
+        let g = VersionGap::of("0.1.0", "0.1.1").unwrap();
+        assert!(g.message().starts_with("도는 코어 0.1.0, 깐 porchr 0.1.1: "), "{}", g.message());
+        assert_eq!(parse_version("porchr 0.1.0-dev.0\n").as_deref(), Some("0.1.0-dev.0"));
+        assert_eq!(parse_version("porchr-ui 0.1.0\n"), None, "다른 바이너리의 답은 버전이 아니다");
+        assert_eq!(parse_version(""), None);
+    }
 
     fn hello(protocol: u32) -> HelloResult {
         HelloResult { core_version: "x".into(), protocol, agents: vec![] }

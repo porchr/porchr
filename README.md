@@ -6,6 +6,23 @@ UI 없이 돌아가는 서버. 여러 회사의 코딩 에이전트 CLI를 실�
 
 **저장소 구성 (2026-11-02, ADR-0011):** 이 저장소에는 코어 소스(`proto`·`client` crate 포함)만 둔다. 설치는 `porchr` 하나로 하고, 이 저장소의 설치 스크립트가 `porchr-ui`와 기본 플러그인(`porchr-nvim`)까지 깐다.
 
+## 설치 (ADR-0029)
+
+> 0.1.0 전에는 저장소가 private이라 아래 주소에서 받을 수 없다. 지금은 `sh install/install.sh --from-source --source-dir <묶음 폴더>`로 깔거나 `install/package.sh`로 만든 묶음을 쓴다 (`README.dev.md` "릴리스")
+
+- **설치 스크립트 (macOS arm64·x86_64):** `curl -fsSL https://github.com/porchr/porchr/releases/latest/download/install.sh | sh` (판을 고르려면 `| sh -s -- --version 0.1.0`)
+  - `~/.local/bin/porchr`, `~/.local/bin/porchr-ui`, `~/.local/share/porchr/plugins/porchr-nvim/`에 깐다 (체크섬을 본다). 깐 것 목록은 `~/.local/share/porchr/install.toml`
+  - 셸 설정 파일, `~/.config`, 기록은 건드리지 않는다. `~/.local/bin`이 PATH에 없으면 더할 줄을 보여 준다. 링크로 둔 것(개발 빌드를 이어 둔 `~/.local/bin/porchr` 등)은 건너뛴다
+  - claude(Claude Code)는 깔지 않는다. 없으면 알린다 (PHILOSOPHY.md 7번)
+  - **업그레이드:** 다시 돌린다. **돌고 있는 코어는 건드리지 않는다** (끄면 도는 턴이 끊긴다). 판이 다르면 설치 스크립트, `porchr status`, porchr-ui 에이전트 줄이 알린다. 도는 턴이 없을 때 `porchr stop` 하면 다음 `porchr ui`가 새 코어를 띄운다
+  - **지우기:** `sh install.sh --uninstall` (`curl … | sh -s -- --uninstall`). 깐 것만 지운다. 기록(`~/.local/state/porchr`)과 설정(`~/.config/porchr`)은 남기고 그것까지 지우는 명령을 보여 준다. 코어가 돌고 있으면 지우지 않고 멈춘다
+  - **소스에서 (Linux는 이것만):** `sh install.sh --from-source` (cargo·git, 세 저장소의 그 판 태그를 받아 `cargo build --release --locked`). `--source-dir <폴더>`는 나란히 둔 세 저장소를 그대로 빌드한다
+  - Gatekeeper: curl·brew로 받은 파일에는 격리 표시(`com.apple.quarantine`)가 붙지 않아 서명 없이 돈다 (2026-11-07 이 Mac에서 확인. 새 계정 확인은 끝 점검). 브라우저로 받은 묶음은 격리 표시가 붙어 막힌다. 설치 스크립트를 쓴다
+- **Homebrew:** `brew install porchr/tap/porchr-ui porchr/tap/porchr`. Homebrew 6부터 다른 사람의 tap은 이름을 대고 깐 formula만 믿어서, `porchr`가 기대는 `porchr-ui`도 이름을 댄다 (한 줄로 줄이는 것은 정할 것). porchr-nvim은 porchr-ui와 같이 깔린다. `brew upgrade`도 도는 코어를 건드리지 않고, `brew uninstall`도 기록과 설정을 남긴다
+- **시험한 Claude Code (ADR-0029 8번):** 2.1.319 (2026-11-07). 실행 중에는 버전을 검사하지 않는다. 릴리스마다 `install/releases.toml`의 `claude_code`와 릴리스 노트에 적는다
+- 처음 켜면 새 세션의 권한 모드를 묻는다 (아래 "처음 실행 답")
+- 기계가 읽는 상태: `porchr status --json` (`{porchr, core: {running, version, protocol, agents}, sessions, inTurn, socket, state}`, 설치 스크립트가 쓴다)
+
 ## 하는 것
 
 - **에이전트 실행 (세션마다 모드 선택)**

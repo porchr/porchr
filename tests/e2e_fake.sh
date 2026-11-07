@@ -32,9 +32,35 @@ trap cleanup EXIT
 
 echo "임시 폴더: $TMP"
 STATUS="$("$BIN" status)"; grep -q "꺼져 있음" <<<"$STATUS" || fail "처음엔 코어가 꺼져 있어야 한다"
+"$BIN" status --json | grep -q '"core":{"running":false}' || fail "꺼진 코어의 status --json"
 SID="$("$BIN" new --cwd "$SANDBOX")"
 STATUS="$("$BIN" status)"; grep -q "실행 중" <<<"$STATUS" || fail "new가 코어를 자동으로 띄워야 한다"
 pass "new가 코어를 자동으로 띄움 (세션 ${SID:0:8})"
+# 설치 스크립트가 읽는 모양 (ADR-0029)
+python3 - "$("$BIN" status --json)" "$("$BIN" --version)" "$PORCHR_SOCKET" <<'PY' || fail "porchr status --json"
+import json, sys
+s, ver, sock = json.loads(sys.argv[1]), sys.argv[2].split()[1], sys.argv[3]
+assert s["porchr"] == ver and s["core"]["running"] and s["core"]["version"] == ver, s
+assert s["core"]["protocol"] >= 1 and s["core"]["agents"] == ["claude"] and s["sessions"] == 1 and s["inTurn"] == 0, s
+assert s["socket"] == sock, s
+PY
+# 붙기만 하고 말이 통하지 않는 코어(판이 다른 코어 등)도 돌고 있는 것으로 (설치 스크립트가 지우기를 멈추게, 검토 R4)
+python3 -I -c '
+import os, socket, sys
+p = sys.argv[1]
+s = socket.socket(socket.AF_UNIX); s.bind(p); s.listen(4)
+print("ready", flush=True)
+for _ in range(4):
+    c, _ = s.accept(); c.close()
+' "$TMP/mute.sock" > "$TMP/mute.out" 2>&1 < /dev/null &
+MUTE=$!
+trap 'kill "$MUTE" 2>/dev/null || true; cleanup' EXIT
+for _ in $(seq 1 50); do [ -S "$TMP/mute.sock" ] && break; sleep 0.05; done
+MJ="$(PORCHR_SOCKET="$TMP/mute.sock" "$BIN" status --json)" || fail "말이 통하지 않는 코어에도 status --json은 JSON을 낸다"
+kill "$MUTE" 2>/dev/null || true
+trap cleanup EXIT
+grep -q '"running":true' <<<"$MJ" && grep -q '"error":' <<<"$MJ" || fail "붙었으면 running, 까닭은 error: $MJ"
+pass "porchr status --json (설치 스크립트가 읽는다, 말이 통하지 않는 코어도 running)"
 
 # S6: 옆 클라이언트가 같은 이벤트를 받는다
 "$BIN" events "$SID" --follow --text > "$TMP/follow.txt" &

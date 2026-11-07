@@ -2,7 +2,8 @@
 //!
 //! ```toml
 //! [claude]
-//! # 비워 두면 Claude settings.json을 따른다 (기본, ADR-0009)
+//! # 새 세션의 권한 모드. 적으면 처음 실행 답(`porchr setup`, porchr-ui 처음 실행 창)보다 먼저다 (ADR-0024).
+//! # 둘 다 없으면 넘기지 않는다 (Claude settings.json, ADR-0009)
 //! # default_permission_mode = "auto"   # acceptEdits | auto | bypassPermissions | manual | dontAsk | plan
 //! # 턴이 끝나면 다음 질문을 짐작해 입력창에 흐리게 보인다 (claude --prompt-suggestions). 같은 모델로 만들어 사용량이
 //! # 조금 더 든다. 기본 true (사용자 결정 2026-11-04, ui-overhaul.md 17장)

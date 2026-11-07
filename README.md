@@ -22,6 +22,9 @@ UI 없이 돌아가는 서버. 여러 회사의 코딩 에이전트 CLI를 실�
   - `porchr search 보드 --here`, `porchr search "오른쪽 창" --kind agent,board --json` (셸 따옴표로 묶은 말도 한 말이다). 결과 줄은 `시각  세션id:seq  종류  앞뒤 글`이고, 앞뒤 글은 porchr가 자른 요약이다 (ADR-0023 예외 3번, 원문은 그 메시지에서 본다). RPC `search.query`
   - 그 메시지에서 열기: `porchr ui <id> --seq <n>` (결과의 `id:seq`). porchr-ui 안에서는 세션 찾기 창(내장 Ctrl+F, porchr-nvim `Space sg`)에서 Enter
   - 색인(`index.sqlite`)은 지워도 된다: `porchr stop` 뒤 `porchr reindex`로 원본(세션 기록, `board.md`)에서 다시 만든다
+- **처음 실행 답 (ADR-0024, 7-1a):** 새 세션을 어떤 권한 모드로 띄울지. 셋(manual·auto·bypass)에서 고르고, 답은 `~/.local/state/porchr/setup.json`에 둔다 (`~/.config`에는 쓰지 않는다). `porchr setup`(번호로 고르기, `--permission-mode manual|auto|bypass`로 바로), porchr-ui 처음 실행 창(답도 설정 파일 값도 없으면 켤 때 뜬다), porchr-nvim `Space ap`이 같은 답을 쓴다. RPC `setup.get`·`setup.set`, 알림 `setup.changed`
+  - 순서: 세션 옵션 > 설정 파일 `[claude] default_permission_mode` > 처음 실행 답 > 없음(claude 자기 설정. `claude -p`의 내장 기본값은 manual). 창에 없는 모드(acceptEdits, plan, dontAsk)는 설정 파일이나 세션 옵션으로
+  - bypass 줄에는 Claude Code가 대화형으로 bypass를 켤 때 띄우는 경고 창의 글을 그대로 옮긴다 (`-p`에서는 그 창이 뜨지 않는다. 2.1.319에서 옮겼다, `crates/porchr-claude/src/lib.rs`)
 - **에이전트 입출력 그대로 (ADR-0023, PHILOSOPHY.md 1~3번):** 에이전트 CLI가 낸 것은 자르지도 버리지도 않는다. 메시지 모양이 아닌 것(작업 알림, 훅 출력, 표준 에러, 모르는 종류)은 `agent_output` 이벤트로 낸다. 손대는 예외는 ADR-0023의 목록뿐이다. porchr가 입력에 더한 것은 띄울 때마다 `agent_launch` 이벤트로 남기고 아래 표에 둔다
 - **에이전트 간 전달:** 코어의 도구를 MCP 서버로 에이전트에게 노출한다
 - **상태 감지:** 훅 보고, OSC 7501, 화면 규칙, PTY 활동을 합쳐서 판단한다
@@ -34,7 +37,7 @@ PHILOSOPHY.md 3번: porchr가 에이전트 입력에 더하는 것(인자, 안�
 | 갈래 (`agent_launch.args[].group`) | 무엇 | 언제 |
 |---|---|---|
 | `run` | `-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` | 늘 |
-| `permission_mode` | `--permission-mode <모드>` | 사용자가 켰을 때만 (설정 `default_permission_mode`, `porchr new --permission-mode`, ADR-0009) |
+| `permission_mode` | `--permission-mode <모드>` | 정한 모드가 있을 때. 세션 옵션(`porchr new --permission-mode`) → 설정 파일(`[claude] default_permission_mode`) → 처음 실행 답(`porchr setup`, porchr-ui 처음 실행 창) 순서, 셋 다 없으면 넘기지 않는다 (ADR-0009·0024). 세션 옵션이 없으면 claude를 처음 띄울 때 정해 세션에 남긴다 (이어가기도 같은 모드). 갈래의 `origin`에 정한 곳(`session`·`config`·`setup`) |
 | `prompt_suggestions` | `--prompt-suggestions true` | 기본 켬. `[claude] prompt_suggestions = false`로 끈다 |
 | `mcp_config` | `--mcp-config {"mcpServers":{"porchr":{"type":"stdio","command":<porchr>,"args":["mcp","--session",<id>,"--socket",<소켓>]}}}` | 늘 (맥락 보드, ADR-0020) |
 | `allowed_tools` | `--allowedTools mcp__porchr__board_read,…board_add,…board_update,…board_remove` (보드 도구는 묻지 않는다) | 늘 (ADR-0020) |

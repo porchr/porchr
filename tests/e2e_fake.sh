@@ -1,6 +1,7 @@
 #!/bin/bash
 # 가짜 claude로 코어를 끝까지 돌려 본다. 사용량이 들지 않는다.
-# 확인: S1(CLI로), S2, S3, S4, S6, S7 일부, 권한 모드 옵션(ADR-0009), 환경 변수 정리, 세션 지우기(session.delete),
+# 확인: S1(CLI로), S2, S3, S4, S6, S7 일부, 권한 모드 옵션(ADR-0009), 처음 실행 답(ADR-0024: porchr setup, 정하는 순서, 처음 띄울 때 정하기),
+#       환경 변수 정리, 세션 지우기(session.delete),
 #       에이전트 입출력 그대로(ADR-0023: agent_launch, pass_env, agent_output, 서브에이전트, 그림 결과, 거절 글)
 #       세션을 넘는 검색(ADR-0026: 턴이 끝나면 바로 찾힌다, 종류·범위, 보드, 서브에이전트, 에이전트 출력, 지우면 빠진다, reindex)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)

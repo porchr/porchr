@@ -270,6 +270,9 @@ pub fn local_time(ms: u64) -> String {
 pub fn setup_text(a: &porchr_proto::AgentSetup) -> String {
     use porchr_proto::ValueOrigin;
     let mut out = format!("{} 권한 모드\n", a.agent);
+    for e in &a.errors {
+        out.push_str(&format!("  ! {e}\n"));
+    }
     out.push_str(&format!("  처음 실행 답: {}\n", a.answer.as_deref().unwrap_or("아직 고르지 않았다")));
     out.push_str(&format!("  설정 파일 [{}] default_permission_mode: {}\n", a.agent, a.config_value.as_deref().unwrap_or("없음")));
     let effective = match &a.effective {
@@ -388,6 +391,7 @@ mod tests {
             config_value: None,
             effective: None,
             needs_choice: true,
+            errors: vec![],
         };
         let t = setup_text(&a);
         assert!(t.contains("처음 실행 답: 아직 고르지 않았다") && t.contains("새 세션: 넘기지 않는다"), "{t}");
@@ -400,5 +404,7 @@ mod tests {
         a.effective = Some(EffectiveMode { mode: "plan".into(), origin: ValueOrigin::Config });
         let t = setup_text(&a);
         assert!(t.contains("새 세션: plan (설정 파일)") && t.contains("그것이 이긴다"), "{t}");
+        a.errors = vec!["답 파일을 읽지 못했다".into()];
+        assert!(setup_text(&a).starts_with("claude 권한 모드\n  ! 답 파일을 읽지 못했다\n"), "읽지 못한 것을 먼저 알린다");
     }
 }

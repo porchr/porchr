@@ -39,6 +39,9 @@ pub struct AgentSetup {
     pub effective: Option<EffectiveMode>,
     /// 처음 실행 창을 띄워야 하나 (설정 파일 값도 답도 없다)
     pub needs_choice: bool,
+    /// 읽지 못한 것 (설정 파일, 답 파일). 답 파일은 다시 고르면 새로 쓴다. 이것이 있어도 고를 수는 있다
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
 }
 
 /// 고를 것 하나

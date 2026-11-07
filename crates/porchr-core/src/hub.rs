@@ -183,27 +183,40 @@ impl Hub {
         self.paths.state.join(crate::setup::FILE_NAME)
     }
 
-    /// 세션 옵션이 없을 때 넘길 모드: 설정 파일 → 처음 실행 답 → 없음 (ADR-0024). claude를 처음 띄울 때 부른다
+    /// 세션 옵션이 없을 때 넘길 모드: 설정 파일 → 처음 실행 답 → 없음 (ADR-0024). claude를 처음 띄울 때 부른다.
+    /// 설정 파일 값이 있으면 답 파일은 읽지 않는다 (망가져 있어도 띄운다)
     fn default_permission_mode(&self, adapter: &dyn AgentAdapter) -> Result<Option<porchr_proto::EffectiveMode>, RpcError> {
         let cfg = self.config()?;
-        let config_value = crate::setup::config_value(&cfg, adapter.name());
-        if let Some(m) = &config_value {
-            Self::check_mode(adapter, m)?;
+        if let Some(m) = crate::setup::config_value(&cfg, adapter.name()) {
+            Self::check_mode(adapter, &m)?;
+            return Ok(crate::setup::effective(adapter, Some(&m), None));
         }
-        let answer = crate::setup::answer(&self.setup_path(), adapter.name()).map_err(|e| rpc_err(code::BAD_CONFIG, format!("{e:#}")))?;
-        Ok(crate::setup::effective(adapter, config_value.as_deref(), answer.as_deref()))
+        let answer = crate::setup::answer(&self.setup_path(), adapter.name())
+            .map_err(|e| rpc_err(code::BAD_CONFIG, format!("{e:#} (porchr setup이나 처음 실행 창에서 다시 고르면 새로 쓴다)")))?;
+        Ok(crate::setup::effective(adapter, None, answer.as_deref()))
     }
 
-    /// `setup.get`: 에이전트마다 처음 실행 창의 셋·답·설정 파일 값·새 세션에 넘길 모드
-    pub fn setup_info(&self) -> Result<porchr_proto::SetupResult, RpcError> {
-        let cfg = self.config()?;
+    /// `setup.get`: 에이전트마다 처음 실행 창의 셋·답·설정 파일 값·새 세션에 넘길 모드. 설정 파일이나 답 파일을 읽지
+    /// 못해도 돈다 (까닭은 `errors`에): 그래야 창·`porchr setup`에서 다시 골라 고칠 수 있다
+    pub fn setup_info(&self) -> porchr_proto::SetupResult {
+        let (cfg, cfg_err) = match config::load(&self.paths.config) {
+            Ok(c) => (Some(c), None),
+            Err(e) => (None, Some(format!("설정 파일을 읽지 못했다: {e:#}"))),
+        };
         let mut agents = vec![];
         for name in self.agents() {
-            let adapter = self.adapter(&name)?;
-            let answer = crate::setup::answer(&self.setup_path(), &name).map_err(|e| rpc_err(code::BAD_CONFIG, format!("{e:#}")))?;
-            agents.push(crate::setup::agent_setup(adapter.as_ref(), crate::setup::config_value(&cfg, &name), answer));
+            let Ok(adapter) = self.adapter(&name) else { continue };
+            let mut errors: Vec<String> = cfg_err.iter().cloned().collect();
+            let answer = crate::setup::answer(&self.setup_path(), &name).unwrap_or_else(|e| {
+                errors.push(format!("{e:#} (다시 고르면 새로 쓴다)"));
+                None
+            });
+            let config_value = cfg.as_ref().and_then(|c| crate::setup::config_value(c, &name));
+            let mut a = crate::setup::agent_setup(adapter.as_ref(), config_value, answer);
+            a.errors = errors;
+            agents.push(a);
         }
-        Ok(porchr_proto::SetupResult { agents })
+        porchr_proto::SetupResult { agents }
     }
 
     /// `setup.set`: 처음 실행 창의 답을 남기고 모든 연결에 알린다 (`setup.changed`)
@@ -217,7 +230,7 @@ impl Hub {
         }
         crate::setup::save(&self.setup_path(), &p.agent, &p.choice, now_ms()).map_err(|e| rpc_err(code::INTERNAL, format!("처음 실행 답을 쓰지 못했다: {e:#}")))?;
         plog!("처음 실행 답: {} = {}", p.agent, p.choice);
-        let info = self.setup_info()?;
+        let info = self.setup_info();
         let _ = self.changes_tx.send(SessionChange::Setup(info.clone()));
         Ok(info)
     }
@@ -918,7 +931,7 @@ mod tests {
         let paths = temp_paths();
         let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
         let mut changes = hub.changes_tx.subscribe();
-        let a = hub.setup_info().unwrap().agents.remove(0);
+        let a = hub.setup_info().agents.remove(0);
         assert!(a.needs_choice && a.answer.is_none() && a.effective.is_none(), "답도 설정도 없으면 창을 띄우고, 넘기지 않는다: {a:?}");
         assert_eq!(a.choices.len(), 3);
         let set = |c: &str| hub.setup_set(SetupSetParams { agent: "claude".into(), choice: c.into() });
@@ -929,15 +942,51 @@ mod tests {
         assert_eq!(a.effective, Some(EffectiveMode { mode: "bypassPermissions".into(), origin: ValueOrigin::Setup }));
         assert!(matches!(changes.try_recv(), Ok(SessionChange::Setup(_))), "모든 연결에 알린다 (setup.changed)");
         std::fs::write(&paths.config, "[claude]\ndefault_permission_mode = \"plan\"\n").unwrap();
-        let a = hub.setup_info().unwrap().agents.remove(0);
+        let a = hub.setup_info().agents.remove(0);
         assert_eq!(a.effective, Some(EffectiveMode { mode: "plan".into(), origin: ValueOrigin::Config }), "설정 파일이 답보다 먼저다");
         assert_eq!(a.config_value.as_deref(), Some("plan"));
         assert_eq!(hub.default_permission_mode(&ModesOnly).unwrap().unwrap().origin, ValueOrigin::Config);
         std::fs::write(&paths.config, "[claude]\ndefault_permission_mode = \"yolo\"\n").unwrap();
         assert_eq!(hub.default_permission_mode(&ModesOnly).unwrap_err().code, code::BAD_PERMISSION_MODE, "설정 파일의 모르는 모드는 띄울 때 거절");
         std::fs::write(&paths.config, "[claude]\ndefault_permision_mode = \"plan\"\n").unwrap();
-        assert_eq!(hub.setup_info().unwrap_err().code, code::BAD_CONFIG);
+        assert!(hub.setup_info().agents[0].errors.iter().any(|e| e.contains("설정 파일")), "setup.get은 돌고 설정 파일 오류를 알린다 (검토 R3로 바꿈)");
         assert_eq!(hub.default_permission_mode(&ModesOnly).unwrap_err().code, code::BAD_CONFIG, "설정 파일을 읽지 못하면 띄우지 않는다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_broken_answer_file_does_not_block_the_config_or_the_repair() {
+        use porchr_proto::{SetupSetParams, ValueOrigin};
+        let paths = temp_paths();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        std::fs::create_dir_all(&paths.state).unwrap();
+        let answer_file = paths.state.join(crate::setup::FILE_NAME);
+        std::fs::write(&answer_file, r#"{"agents":{"claude":{"permissionMode":"auto"}}}"#).unwrap();
+        assert_eq!(hub.setup_info().agents[0].answer.as_deref(), Some("auto"), "손으로 쓴 파일에 ts가 없어도 읽는다 (검토 R2)");
+        std::fs::write(&answer_file, "{망가짐").unwrap();
+        std::fs::write(&paths.config, "[claude]\ndefault_permission_mode = \"plan\"\n").unwrap();
+        assert_eq!(hub.default_permission_mode(&ModesOnly).unwrap().unwrap().origin, ValueOrigin::Config, "설정 파일이 이기면 답 파일은 읽지 않는다 (검토 R2)");
+        std::fs::remove_file(&paths.config).unwrap();
+        assert_eq!(hub.default_permission_mode(&ModesOnly).unwrap_err().code, code::BAD_CONFIG, "설정 파일 값이 없으면 망가진 답으로 띄우지 않는다");
+        let a = hub.setup_info().agents.remove(0);
+        assert!(a.needs_choice && a.answer.is_none() && a.errors.iter().any(|e| e.contains(crate::setup::FILE_NAME)), "setup.get은 돌고 까닭을 알린다 (창에서 다시 고를 수 있게): {a:?}");
+        hub.setup_set(SetupSetParams { agent: "claude".into(), choice: "manual".into() }).unwrap();
+        assert!(hub.setup_info().agents[0].errors.is_empty(), "다시 고르면 새로 쓴다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_broken_config_still_lets_setup_set_save_report_and_broadcast() {
+        use porchr_proto::SetupSetParams;
+        let paths = temp_paths();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let mut changes = hub.changes_tx.subscribe();
+        std::fs::create_dir_all(paths.config.parent().unwrap()).unwrap();
+        std::fs::write(&paths.config, "[claude]\nnope = 1\n").unwrap();
+        let r = hub.setup_set(SetupSetParams { agent: "claude".into(), choice: "auto".into() }).expect("답은 남았으니 성공이다 (검토 R3)");
+        assert_eq!(r.agents[0].answer.as_deref(), Some("auto"));
+        assert!(r.agents[0].errors.iter().any(|e| e.contains("설정 파일")), "설정 파일 오류는 알린다: {:?}", r.agents[0].errors);
+        assert!(matches!(changes.try_recv(), Ok(SessionChange::Setup(_))), "다른 연결에도 알린다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

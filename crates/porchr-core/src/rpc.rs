@@ -252,7 +252,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value) -> Result<Value, RpcEr
             // 색인을 읽는 동안 다른 요청을 막지 않게
             tokio::task::spawn_blocking(move || hub.search(p)).await.map_err(|e| crate::hub::rpc_err(code::INTERNAL, e.to_string()))?.and_then(to_value)
         }
-        method::SETUP_GET => to_value(hub.setup_info()?),
+        method::SETUP_GET => to_value(hub.setup_info()),
         method::SETUP_SET => {
             let p: porchr_proto::SetupSetParams = parse(params)?;
             to_value(hub.setup_set(p)?)

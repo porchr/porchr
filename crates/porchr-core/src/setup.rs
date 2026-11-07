@@ -30,7 +30,8 @@ struct SetupFile {
 struct Answer {
     /// `manual` | `auto` | `bypass` (창의 답 이름. CLI 값은 어댑터가 바꾼다)
     permission_mode: String,
-    /// 답한 시각 (유닉스 밀리초)
+    /// 답한 시각 (유닉스 밀리초). 손으로 쓴 파일에는 없을 수 있다
+    #[serde(default)]
     ts: u64,
 }
 
@@ -55,7 +56,7 @@ pub fn answer(path: &Path, agent: &str) -> Result<Option<String>> {
     }))
 }
 
-/// 답을 남긴다. 읽지 못하는 파일이면 새로 쓴다 (`porchr setup`으로 고칠 수 있게)
+/// 답을 남긴다. 읽지 못하는 파일이면 새로 쓴다 (`porchr setup`·처음 실행 창에서 다시 고르면 고쳐진다)
 pub fn save(path: &Path, agent: &str, choice: &str, ts: u64) -> Result<()> {
     let mut f = read(path).unwrap_or_default();
     f.format = FORMAT;
@@ -96,6 +97,7 @@ pub fn agent_setup(adapter: &dyn AgentAdapter, config_value: Option<String>, ans
         answer,
         config_value,
         effective,
+        errors: vec![],
     }
 }
 

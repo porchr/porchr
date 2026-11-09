@@ -7,12 +7,17 @@ use std::path::Path;
 
 pub use porchr_proto::Lang;
 
-/// 시험이 언어를 못 박았다 ([`pin`])
-static PINNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 시험이 언어를 못 박았나 ([`pin`]). 묻기와 바꾸기를 한 잠금 안에서 해서, 다른 스레드의 `set`이 `pin` 사이에 끼지 않는다 (검토 R6)
+static PINNED: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+
+fn pinned() -> std::sync::MutexGuard<'static, bool> {
+    PINNED.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// 이 프로세스의 글 언어를 바꾼다
 pub fn set(l: Lang) {
-    if !PINNED.load(std::sync::atomic::Ordering::Relaxed) {
+    let pinned = pinned();
+    if !*pinned {
         rust_i18n::set_locale(l.code());
     }
 }
@@ -21,8 +26,9 @@ pub fn set(l: Lang) {
 /// 코어를 띄우는 시험은 설정 파일(`lang` 없음 → 영어)을 읽는다. 글을 맞대는 시험은 모두 `pin(Lang::Ko)`를 부른다
 #[doc(hidden)]
 pub fn pin(l: Lang) {
+    let mut pinned = pinned();
     rust_i18n::set_locale(l.code());
-    PINNED.store(true, std::sync::atomic::Ordering::Relaxed);
+    *pinned = true;
 }
 
 /// 지금 글 언어

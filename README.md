@@ -66,12 +66,12 @@ PHILOSOPHY.md 3번: porchr가 에이전트 입력에 더하는 것(인자, 안�
 
 | 그 밖의 것 | 무엇 | 언제 | 보이는 곳 |
 |---|---|---|---|
-| MCP 안내 글·도구 설명 | `porchr-core/src/mcp.rs`의 `INSTRUCTIONS` + 사용자 칸 목록, 도구 넷의 설명과 입력 모양. Claude의 맥락에 들어간다 | 늘 | `agent_launch.mcpServers[]` |
+| MCP 안내 글·도구 설명 | `porchr-core/src/mcp.rs`의 `INSTRUCTIONS` + 사용자 칸 목록, 도구 넷의 설명과 입력 모양. Claude의 맥락에 들어간다. **영어 하나** (글 언어 `lang`과 상관없이, ADR-0028 결정 4). 안내 글에 "Write items in the language of the conversation with the user"가 있다. 보드 도구의 결과·오류 글도 영어 | 늘 | `agent_launch.mcpServers[]` |
 | 환경 변수 빼기 | `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`. 넘길 이름은 `[claude] pass_env = ["ANTHROPIC_BASE_URL"]` (ADR-0023) | 늘 | `agent_launch.envRemoved`·`envPassed` (이름만, 값은 남기지 않는다) |
 | 제어 요청 | `initialize`(띄우자마자), `mcp_status`(띄운 뒤 1·3·8초). 모델이 읽는 글은 아니다 | 늘 | `agent_launch.controlRequests`, 원본(`porchr raw`, `by: porchr`) |
-| 거절할 때 보내는 글 | 사용자가 이유를 쓰지 않으면 `사용자가 거절했다 (porchr)` | 권한 요청을 거절할 때 | `permission_resolved.sentMessage` |
-| 질문에 답하지 않을 때 보내는 글 | `사용자가 질문에 답하지 않았다 (porchr)` | 질문을 거절할 때 | `elicitation_resolved.sentMessage` |
-| 모르는 제어 요청의 답 | 오류 `porchr: <종류> 미지원` | claude가 porchr가 모르는 제어 요청을 보낼 때 | `agent_output`(`unsupported_request`)의 `_meta.porchr.reply` |
+| 거절할 때 보내는 글 | 사용자가 이유를 쓰지 않으면 `The user declined (porchr)` (영어 하나, 2026-11-09 전에는 `사용자가 거절했다 (porchr)`) | 권한 요청을 거절할 때 | `permission_resolved.sentMessage` |
+| 질문에 답하지 않을 때 보내는 글 | `The user did not answer the question (porchr)` (영어 하나, 2026-11-09 전에는 `사용자가 질문에 답하지 않았다 (porchr)`) | 질문을 거절할 때 | `elicitation_resolved.sentMessage` |
+| 모르는 제어 요청의 답 | 오류 `porchr: <종류> is not supported` (영어 하나, 2026-11-09 전에는 `porchr: <종류> 미지원`) | claude가 porchr가 모르는 제어 요청을 보낼 때 | `agent_output`(`unsupported_request`)의 `_meta.porchr.reply` |
 | "이번 세션 동안" 답 | claude가 준 제안의 `destination`을 `session`으로 바꿔 돌려준다 (Claude 설정 파일에 쓰지 않는다, PHILOSOPHY.md 9번) | 그 답을 고를 때 | 권한 창의 답 이름 |
 
 사용자 글과 질문의 답은 받은 그대로 보낸다.

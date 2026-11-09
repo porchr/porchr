@@ -84,7 +84,7 @@ pub fn describe(name: &str, input: &Value, cwd: &Path) -> ToolDesc {
 /// porchr 맥락 보드 도구의 제목 (ADR-0020): `보드 + 결정: 글`, `보드 b3 → 결정: 글`, `보드 b3 끝`, `보드 - b3`, `보드 읽기`
 fn board_title(tool: &str, input: &Value) -> String {
     // 기본 넷은 칸 제목(결정 …), 사용자 칸은 그 이름 (ADR-0021)
-    let kind = |v: &Value| s(v, "kind").filter(|k| !k.trim().is_empty()).map(|k| porchr_proto::BoardKind::from_name(k).title().to_string());
+    let kind = |v: &Value| s(v, "kind").filter(|k| !k.trim().is_empty()).map(|k| porchr_proto::BoardKind::from_name(k).title(porchr_core::lang::current()).to_string());
     let id = s(input, "id").unwrap_or("?");
     match tool {
         "board_read" => "보드 읽기".into(),
@@ -160,6 +160,7 @@ mod tests {
 
     #[test]
     fn board_tools_have_short_titles() {
+        porchr_core::lang::pin(porchr_core::lang::Lang::Ko);
         let d = |n: &str, i: Value| describe(n, &i, Path::new("/w"));
         assert_eq!(d("mcp__porchr__board_add", json!({"kind": "decision", "text": "시험은 pytest로"})).title, "보드 + 결정: 시험은 pytest로");
         assert_eq!(d("mcp__porchr__board_update", json!({"id": "b2", "kind": "decision", "text": "정했다"})).title, "보드 b2 → 결정: 정했다");

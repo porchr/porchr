@@ -605,7 +605,7 @@ fn agent_output(kind: AgentOutputKind, source: String, text: Option<String>, raw
 
 /// 모르는 제어 요청에 보내는 오류 답 (process.rs가 보낸다)
 pub fn unsupported_reply(request_id: &Value, subtype: &str) -> Value {
-    json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id, "error": format!("porchr: {subtype} 미지원")}})
+    json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id, "error": format!("porchr: {subtype} is not supported")}})
 }
 
 /// 훅이 글을 내지 않았고 성공했다 (`{}`는 훅이 Claude Code에 주는 빈 JSON 답이다)
@@ -1243,7 +1243,7 @@ mod tests {
         assert!(matches!(&outs[0], Out::Unsupported { subtype, .. } if subtype == "hook_callback"));
         let Out::Event(B::AgentOutput(a)) = &outs[1] else { panic!("{outs:?}") };
         assert_eq!(a.kind, porchr_proto::AgentOutputKind::UnsupportedRequest);
-        assert_eq!(a.meta.as_ref().unwrap()["porchr"]["reply"]["response"]["error"], "porchr: hook_callback 미지원", "porchr가 보낸 답도 보인다");
+        assert_eq!(a.meta.as_ref().unwrap()["porchr"]["reply"]["response"]["error"], "porchr: hook_callback is not supported", "porchr가 보낸 답도 보인다");
     }
 
     #[test]

@@ -12,9 +12,9 @@ use tokio::process::{Child, ChildStdout};
 use tokio::sync::{mpsc, Notify};
 
 /// 사용자가 이유를 쓰지 않고 거절했을 때 claude에 보내는 글. 모델이 읽으므로 `permission_resolved.sentMessage`에 남긴다 (ADR-0023)
-pub const DEFAULT_DENY_MESSAGE: &str = "사용자가 거절했다 (porchr)";
+pub const DEFAULT_DENY_MESSAGE: &str = "The user declined (porchr)";
 /// 질문에 답하지 않았을 때 claude에 보내는 글 (`elicitation_resolved.sentMessage`)
-pub const DECLINE_MESSAGE: &str = "사용자가 질문에 답하지 않았다 (porchr)";
+pub const DECLINE_MESSAGE: &str = "The user did not answer the question (porchr)";
 
 /// 표준 입력에 쓸 줄과 그 입력을 보낸 주체. 원본에는 쓰는 쪽([`writer_loop`])이 쓸 때 남긴다
 pub type Outgoing = (String, Author);

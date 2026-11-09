@@ -28,6 +28,8 @@ pub mod setup;
 pub mod store;
 
 pub use log::now_ms;
+/// 글 언어 (어댑터 crate가 쓴다)
+pub use porchr_client::lang;
 
 /// 이 porchr의 버전 (원본의 실행 머리줄, `agent_launch.porchrVersion`, ADR-0031)
 pub const PORCHR_VERSION: &str = env!("CARGO_PKG_VERSION");

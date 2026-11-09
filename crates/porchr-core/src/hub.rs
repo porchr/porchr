@@ -81,6 +81,15 @@ pub(crate) fn board_lang(by: Option<&str>) -> porchr_proto::Lang {
     }
 }
 
+/// 보드 읽기·쓰기 오류의 안쪽 글. 안쪽 문맥(경로 등)은 글 언어로 만들어져 있어서, 다른 언어로 줄 때(Claude에게 영어)는
+/// 맨 아래의 OS 오류만 싣는다 (OS 오류가 아니면 싣지 않는다)
+fn board_cause(e: &anyhow::Error, lang: porchr_proto::Lang) -> String {
+    if lang == porchr_client::lang::current() {
+        return format!("{e:#}");
+    }
+    e.root_cause().downcast_ref::<std::io::Error>().map(|io| io.to_string()).unwrap_or_default()
+}
+
 /// 보드 고치기 오류 → RPC 오류
 fn op_err(e: OpError, by: Option<&str>) -> RpcError {
     let code = match e {
@@ -535,8 +544,9 @@ impl Hub {
 
     // ── 맥락 보드 (ADR-0020) ───────────────────────────────
 
-    pub fn board_get(&self, s: &Arc<Session>) -> Result<(PathBuf, Board), RpcError> {
-        let board = s.board_get().map_err(|e| rpc_err(code::INTERNAL, t!("board.get_failed", error = format!("{e:#}"))))?;
+    /// `lang`: 오류 글의 언어 (Claude가 부르면 영어, `board_lang`)
+    pub fn board_get(&self, s: &Arc<Session>, lang: porchr_proto::Lang) -> Result<(PathBuf, Board), RpcError> {
+        let board = s.board_get().map_err(|e| rpc_err(code::INTERNAL, t!("board.get_failed", locale = lang.code(), error = board_cause(&e, lang))))?;
         Ok((s.board_path(), board))
     }
 
@@ -580,7 +590,10 @@ impl Hub {
         let (item, board) = match s.board_apply(op) {
             Ok(Ok(x)) => x,
             Ok(Err(e)) => return Err(op_err(e, by.as_deref())),
-            Err(e) => return Err(rpc_err(code::INTERNAL, t!("board.apply_failed", locale = board_lang(by.as_deref()).code(), error = format!("{e:#}")))),
+            Err(e) => {
+                let lang = board_lang(by.as_deref());
+                return Err(rpc_err(code::INTERNAL, t!("board.apply_failed", locale = lang.code(), error = board_cause(&e, lang))));
+            }
         };
         self.board_changed(s, board, by.as_deref().unwrap_or("client"));
         Ok(item)
@@ -591,7 +604,10 @@ impl Hub {
         let (sec, moved, board) = match s.board_apply_section(op) {
             Ok(Ok(x)) => x,
             Ok(Err(e)) => return Err(op_err(e, by.as_deref())),
-            Err(e) => return Err(rpc_err(code::INTERNAL, t!("board.apply_failed", locale = board_lang(by.as_deref()).code(), error = format!("{e:#}")))),
+            Err(e) => {
+                let lang = board_lang(by.as_deref());
+                return Err(rpc_err(code::INTERNAL, t!("board.apply_failed", locale = lang.code(), error = board_cause(&e, lang))));
+            }
         };
         self.board_changed(s, board, by.as_deref().unwrap_or("client"));
         Ok((sec, moved))
@@ -1038,6 +1054,18 @@ mod tests {
         fn spawn(&self, _: SpawnSpec, _: Arc<dyn crate::adapter::AgentSink>) -> anyhow::Result<Box<dyn crate::adapter::AgentProcess>> {
             anyhow::bail!("띄우지 않는다")
         }
+    }
+
+    #[test]
+    fn board_io_errors_for_claude_have_no_korean_inside() {
+        // 검토 R3: 바깥 글만 영어이고 안쪽 글(경로 문맥 등)은 글 언어로 만들어져 있었다
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        let io = std::io::Error::new(std::io::ErrorKind::IsADirectory, "Is a directory (os error 21)");
+        let e = anyhow::Error::new(io).context("/s/board.md 를 읽지 못했다");
+        assert_eq!(board_cause(&e, porchr_proto::Lang::En), "Is a directory (os error 21)");
+        assert_eq!(board_cause(&e, porchr_proto::Lang::Ko), "/s/board.md 를 읽지 못했다: Is a directory (os error 21)", "사람에게는 문맥까지");
+        let e = anyhow::anyhow!("지운 세션이다");
+        assert_eq!(board_cause(&e, porchr_proto::Lang::En), "", "OS 오류가 아니면 안쪽 글을 싣지 않는다");
     }
 
     #[test]

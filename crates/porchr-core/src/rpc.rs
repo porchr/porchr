@@ -226,7 +226,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             let lang = board_lang_of(&params);
             let p: SessionRef = parse_in(params, lang)?;
             let s = hub.resolve_in(&p.session_id, lang)?;
-            let (path, board) = hub.board_get(&s)?;
+            let (path, board) = hub.board_get(&s, lang)?;
             to_value(BoardResult { session_id: s.id.clone(), path: path.display().to_string(), board })
         }
         method::BOARD_ADD => {

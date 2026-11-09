@@ -18,7 +18,7 @@ UI 없이 돌아가는 서버. 여러 회사의 코딩 에이전트 CLI를 실�
   - **지우기:** `sh install.sh --uninstall` (`curl … | sh -s -- --uninstall`). 깐 것만 지운다. 기록(`~/.local/state/porchr`)과 설정(`~/.config/porchr`)은 남기고 그것까지 지우는 명령을 보여 준다. 코어가 돌고 있으면 지우지 않고 멈춘다
   - **소스에서 (Linux는 이것만):** `sh install.sh --from-source` (cargo·git, 세 저장소의 그 판 태그를 받아 `cargo build --release --locked`). `--source-dir <폴더>`는 나란히 둔 세 저장소를 그대로 빌드한다
   - Gatekeeper: curl·brew로 받은 파일에는 격리 표시(`com.apple.quarantine`)가 붙지 않아 서명 없이 돈다 (2026-11-07 이 Mac에서 확인. 새 계정 확인은 끝 점검). 브라우저로 받은 묶음은 격리 표시가 붙어 막힌다. 설치 스크립트를 쓴다
-- **Homebrew:** `brew install porchr/tap/porchr-ui porchr/tap/porchr`. Homebrew 6부터 다른 사람의 tap은 이름을 대고 깐 formula만 믿어서, `porchr`가 기대는 `porchr-ui`도 이름을 댄다 (한 줄로 줄이는 것은 정할 것). porchr-nvim은 porchr-ui와 같이 깔린다. `brew upgrade`도 도는 코어를 건드리지 않고, `brew uninstall`도 기록과 설정을 남긴다
+- **Homebrew:** `brew install porchr/tap/porchr`. formula 하나가 porchr·porchr-ui·porchr-nvim을 같이 깐다 (Homebrew 6부터 다른 사람의 tap은 이름을 대고 깐 formula만 믿어서, 기대는 formula를 두지 않았다. 2026-11-09). `brew upgrade porchr`도 도는 코어를 건드리지 않고, `brew uninstall porchr`도 기록과 설정을 남긴다. 짧은 이름 `brew install porchr`는 homebrew-core에 들어간 뒤다
 - **시험한 Claude Code (ADR-0029 8번):** 2.1.319 (2026-11-07). 실행 중에는 버전을 검사하지 않는다. 릴리스마다 `install/releases.toml`의 `claude_code`와 릴리스 노트에 적는다
 - 처음 켜면 새 세션의 권한 모드를 묻는다 (아래 "처음 실행 답")
 - 기계가 읽는 상태: `porchr status --json` (`{porchr, core: {running, version, protocol, agents}, sessions, inTurn, socket, state}`, 설치 스크립트가 쓴다)

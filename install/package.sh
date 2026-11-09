@@ -16,7 +16,7 @@
 #   porchr-nvim-<v>.tar.gz          porchr-nvim 저장소의 파일 (git이 추적하는 것)
 #   install.sh                      설치 스크립트 (릴리스 자산 주소로 내려받는다, ADR-0029 N3)
 #   release.toml                    이 릴리스의 버전 묶음·프로토콜·플러그인 API·시험한 Claude Code·target (설치 스크립트가 읽는다)
-#   porchr.rb, porchr-ui.rb         tap(porchr/homebrew-tap)에 넣을 Homebrew formula (macOS target 둘이 다 있을 때 완전하다)
+#   porchr.rb                       tap(porchr/homebrew-tap)에 넣을 Homebrew formula 하나 (porchr·porchr-ui·porchr-nvim. macOS target 둘이 다 있을 때 완전하다)
 #   SHA256SUMS
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -177,8 +177,7 @@ render() { # 틀 → 파일
       "$1" > "$2"
 }
 render "$ROOT/install/homebrew/porchr.rb.in" "$OUT/porchr.rb"
-render "$ROOT/install/homebrew/porchr-ui.rb.in" "$OUT/porchr-ui.rb"
-grep -q MISSING "$OUT/porchr.rb" "$OUT/porchr-ui.rb" && echo "주의: macOS target 둘이 다 있지 않아 formula가 완전하지 않다 (tap에 넣지 않는다)"
+grep -q MISSING "$OUT/porchr.rb" && echo "주의: macOS target 둘이 다 있지 않아 formula가 완전하지 않다 (tap에 넣지 않는다)"
 
 (cd "$OUT" && rm -f SHA256SUMS && for f in *; do [ -f "$f" ] && shasum -a 256 "$f"; done > "$WORK/sums" && mv "$WORK/sums" SHA256SUMS)
 echo "묶었다: porchr $PV, porchr-ui $UV, porchr-nvim $NV (프로토콜 $PROTO, 플러그인 API $UAPI), target ${TARGETS[*]} → $OUT"

@@ -317,3 +317,11 @@ setup.open_failed:
 setup.unknown_answer:
   en: "unknown first-run answer for %{agent}: %{value} (treated as unanswered; it asks again)"
   ko: "처음 실행 답의 %{agent} 값을 모른다: %{value} (없는 것으로 보고 다시 묻는다)"
+
+# ── config.rs: 설정 파일 ──
+config.read_failed:
+  en: "could not read the config file: %{path}"
+  ko: "설정 파일을 읽을 수 없다: %{path}"
+config.open_failed:
+  en: "could not open the config file: %{path}"
+  ko: "설정 파일을 열 수 없다: %{path}"

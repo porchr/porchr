@@ -83,9 +83,9 @@ impl ClaudeConfig {
 
 pub fn load(path: &Path) -> Result<Config> {
     match std::fs::read_to_string(path) {
-        Ok(s) => toml::from_str(&s).with_context(|| format!("설정 파일을 읽을 수 없다: {}", path.display())),
+        Ok(s) => toml::from_str(&s).with_context(|| t!("config.read_failed", path = path.display()).into_owned()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
-        Err(e) => Err(e).with_context(|| format!("설정 파일을 열 수 없다: {}", path.display())),
+        Err(e) => Err(e).with_context(|| t!("config.open_failed", path = path.display()).into_owned()),
     }
 }
 

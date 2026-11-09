@@ -2,7 +2,7 @@
 # 설치 스크립트를 빈 HOME에서 돌려 본다 (ADR-0029 9번). 내려받기는 file:// 주소의 릴리스 자산으로 한다 (공개 주소는 0.1.0 날에 다시).
 # 확인: 처음 깔기(curl … | sh), 깔린 곳·버전·깐 것 목록, 셸 설정·~/.config·기록을 건드리지 않음, PATH·claude 안내,
 #       업그레이드 때 도는 코어와 도는 턴을 건드리지 않음, 링크는 건드리지 않음, 체크섬, Linux·버전 안내,
-#       도는 코어가 있으면 지우지 않음, 지우기는 깐 것만, --from-source --source-dir
+#       도는 코어가 있으면 지우지 않음, 지우기는 깐 것만, --from-source --source-dir, Homebrew formula 하나(porchr.rb)
 # 사용자의 HOME·코어·tmux에는 닿지 않는다 (HOME, 소켓, 상태 폴더를 임시 폴더로).
 # 실행: bash tests/install_test.sh   (먼저 이 저장소와 ../porchr-ui에서 cargo build --release)
 set -euo pipefail
@@ -39,6 +39,17 @@ run() { # 설치 스크립트를 돌린다. 출력은 $TMP/out
 }
 out_has() { grep -qF -- "$1" "$TMP/out"; }
 inode() { stat -f %i "$1"; }
+
+# --- Homebrew formula (점검 A 2026-11-09): 하나가 셋을 같이 깐다. 같은 tap의 formula에 기대면 Homebrew 6 Tap Trust가 한 줄 설치를 막는다
+[ -f "$DIST/porchr.rb" ] && [ ! -e "$DIST/porchr-ui.rb" ] || fail "formula는 porchr.rb 하나"
+grep -q 'depends_on' "$DIST/porchr.rb" && fail "formula는 다른 formula에 기대지 않는다"
+grep -q 'resource "porchr-ui"' "$DIST/porchr.rb" && grep -q 'resource "porchr-nvim"' "$DIST/porchr.rb" || fail "porchr-ui·porchr-nvim은 resource로"
+grep -q 'bin.install "bin/porchr-ui"' "$DIST/porchr.rb" || fail "porchr-ui도 bin에"
+HOST_TARGET="$(sed -n 's/^targets = \["\(.*\)"\]/\1/p' "$DIST/release.toml")"
+grep -qF "porchr-ui-$UV-$HOST_TARGET.tar.gz" "$DIST/porchr.rb" || fail "이 컴퓨터 target의 porchr-ui 묶음 주소"
+grep -A1 "porchr-ui-$UV-$HOST_TARGET.tar.gz" "$DIST/porchr.rb" | grep -q "sha256 \"$(shasum -a 256 "$DIST/porchr-ui-$UV-$HOST_TARGET.tar.gz" | cut -d' ' -f1)\"" || fail "porchr-ui 묶음의 체크섬"
+grep -q '@[A-Z_]*@' "$DIST/porchr.rb" && fail "틀의 자리가 남지 않는다"
+pass "Homebrew formula 하나 (porchr.rb: porchr-ui·porchr-nvim resource, depends_on 없음, 이 target의 체크섬)"
 
 # --- 처음 깔기: 파이프로 (curl … | sh)
 cat "$DIST/install.sh" | sh -s -- --help > "$TMP/out" 2>&1 || fail "--help"

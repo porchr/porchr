@@ -384,7 +384,7 @@ mod tests {
         assert!(r["result"]["instructions"].as_str().unwrap().contains("mcp__porchr__board_add"));
         assert!(!r["result"]["instructions"].as_str().unwrap().contains("- 사용자 칸 (kind"), "사용자 칸이 없으면 기본 안내 글");
         // 사용자 칸이 있으면 안내 글에 이름과 설명 (initialize 때 코어에 묻는다)
-        let mut b = Board { sections: BoardKind::ALL.into_iter().map(BoardSection::builtin).collect(), ..Default::default() };
+        let mut b = Board { sections: BoardKind::ALL.into_iter().map(|k| BoardSection::builtin(k, porchr_proto::Lang::Ko)).collect(), ..Default::default() };
         b.sections.push(BoardSection { kind: BoardKind::Custom("요구사항".into()), title: "요구사항".into(), desc: Some("사용자가 요구한 것".into()), source: porchr_proto::SectionSource::Config });
         let mut s2 = McpServer::new("s1".into(), FakeCore { calls: vec![], board: b });
         let r = s2.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})).await.unwrap();

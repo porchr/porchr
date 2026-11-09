@@ -54,12 +54,12 @@ fn load_board_sections(config: &std::path::Path) -> Vec<crate::board::SectionDef
         Ok(c) => {
             let (defs, warns) = crate::board::clean_defs(c.board.sections);
             for w in warns {
-                plog!("설정: {w}");
+                plog!("{}", t!("board.config_warning", warning = w));
             }
             defs
         }
         Err(e) => {
-            plog!("설정 파일을 읽지 못해 맥락 보드 설정 칸 없이 간다: {e:#}");
+            plog!("{}", t!("board.config_unreadable", error = format!("{e:#}")));
             vec![]
         }
     }
@@ -73,13 +73,22 @@ pub fn rpc_err(code: i64, message: impl Into<String>) -> RpcError {
     RpcError { code, message: message.into() }
 }
 
-/// 보드 고치기 오류 → RPC 오류
-fn op_err(e: OpError) -> RpcError {
-    match e {
-        OpError::NotFound(id) => rpc_err(code::BOARD_ITEM_NOT_FOUND, format!("보드에 그 항목이 없다: {id}")),
-        OpError::SectionNotFound(n) => rpc_err(code::BOARD_SECTION_NOT_FOUND, format!("보드에 그 칸이 없다: {n}")),
-        OpError::Invalid(m) => rpc_err(code::INVALID_PARAMS, m),
+/// 보드 요청의 글 언어: Claude(MCP 서버, `by = "agent"`)에게는 영어 하나, 그 밖에는 설정의 글 언어 (ADR-0028 결정 4)
+fn board_lang(by: Option<&str>) -> porchr_proto::Lang {
+    match by {
+        Some("agent") => porchr_proto::Lang::En,
+        _ => porchr_client::lang::current(),
     }
+}
+
+/// 보드 고치기 오류 → RPC 오류
+fn op_err(e: OpError, by: Option<&str>) -> RpcError {
+    let code = match e {
+        OpError::NotFound(_) => code::BOARD_ITEM_NOT_FOUND,
+        OpError::SectionNotFound(_) => code::BOARD_SECTION_NOT_FOUND,
+        _ => code::INVALID_PARAMS,
+    };
+    rpc_err(code, e.message(board_lang(by)))
 }
 
 impl Hub {
@@ -525,7 +534,7 @@ impl Hub {
     // ── 맥락 보드 (ADR-0020) ───────────────────────────────
 
     pub fn board_get(&self, s: &Arc<Session>) -> Result<(PathBuf, Board), RpcError> {
-        let board = s.board_get().map_err(|e| rpc_err(code::INTERNAL, format!("보드를 읽지 못했다: {e:#}")))?;
+        let board = s.board_get().map_err(|e| rpc_err(code::INTERNAL, t!("board.get_failed", error = format!("{e:#}"))))?;
         Ok((s.board_path(), board))
     }
 
@@ -560,7 +569,7 @@ impl Hub {
     pub fn board_changed(&self, s: &Arc<Session>, board: Board, by: &str) {
         // 색인은 알림에 실린 보드가 아니라 지금의 보드로 (늦게 닿은 옛 보드가 덮지 않게)
         if let Err(e) = s.index_board() {
-            plog!("세션 {}: 보드를 검색 색인에 넣지 못했다 (원본은 괜찮다): {e:#}", s.id);
+            plog!("{}", t!("board.index_failed", id = s.id, error = format!("{e:#}")));
         }
         let _ = self.changes_tx.send(SessionChange::Board(BoardChanged { session_id: s.id.clone(), board, by: by.into() }));
     }
@@ -568,8 +577,8 @@ impl Hub {
     fn board_op(&self, s: &Arc<Session>, op: Op, by: Option<String>) -> Result<BoardItem, RpcError> {
         let (item, board) = match s.board_apply(op) {
             Ok(Ok(x)) => x,
-            Ok(Err(e)) => return Err(op_err(e)),
-            Err(e) => return Err(rpc_err(code::INTERNAL, format!("보드를 쓰지 못했다: {e:#}"))),
+            Ok(Err(e)) => return Err(op_err(e, by.as_deref())),
+            Err(e) => return Err(rpc_err(code::INTERNAL, t!("board.apply_failed", locale = board_lang(by.as_deref()).code(), error = format!("{e:#}")))),
         };
         self.board_changed(s, board, by.as_deref().unwrap_or("client"));
         Ok(item)
@@ -579,8 +588,8 @@ impl Hub {
     pub fn board_section(&self, s: &Arc<Session>, op: SectionOp, by: Option<String>) -> Result<(porchr_proto::BoardSection, Option<usize>), RpcError> {
         let (sec, moved, board) = match s.board_apply_section(op) {
             Ok(Ok(x)) => x,
-            Ok(Err(e)) => return Err(op_err(e)),
-            Err(e) => return Err(rpc_err(code::INTERNAL, format!("보드를 쓰지 못했다: {e:#}"))),
+            Ok(Err(e)) => return Err(op_err(e, by.as_deref())),
+            Err(e) => return Err(rpc_err(code::INTERNAL, t!("board.apply_failed", locale = board_lang(by.as_deref()).code(), error = format!("{e:#}")))),
         };
         self.board_changed(s, board, by.as_deref().unwrap_or("client"));
         Ok((sec, moved))
@@ -616,7 +625,7 @@ impl Hub {
                     config_stamp = now;
                     let was_first = std::mem::take(&mut first);
                     if hub.board_sections.set(load_board_sections(&hub.paths.config)) && !was_first {
-                        plog!("설정 파일의 맥락 보드 칸이 바뀌었다");
+                        plog!("{}", t!("board.config_changed"));
                         by = "config";
                     }
                 }
@@ -631,11 +640,11 @@ impl Hub {
         let all: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
         for s in all {
             if let Some(board) = s.refresh_board_if_loaded() {
-                plog!("세션 {}: 보드를 다시 읽었다 (항목 {}개, {by})", s.id, board.items.len());
+                plog!("{}", t!("board.reloaded", id = s.id, count = board.items.len(), by = by));
                 self.board_changed(&s, board, by);
             } else if let Err(e) = s.index_board_if_file_changed() {
                 // 아직 읽지 않은 보드는 알리지 않고(보는 UI가 없다) 검색 색인만 맞춘다
-                plog!("세션 {}: 보드를 검색 색인에 넣지 못했다 (원본은 괜찮다): {e:#}", s.id);
+                plog!("{}", t!("board.index_failed", id = s.id, error = format!("{e:#}")));
             }
         }
     }

@@ -1,5 +1,6 @@
 //! 맥락 보드 (porchr 확장, ADR-0020). 세션마다 하나. 원본은 세션 폴더의 `board.md`이고, 이 타입은 그것을 읽은 모양이다.
 
+use crate::Lang;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -34,21 +35,31 @@ impl BoardKind {
         }
     }
 
-    /// `board.md`의 칸 제목 (사용자 칸은 이름)
-    pub fn title(&self) -> &str {
-        match self {
-            Self::Decision => "결정",
-            Self::Question => "정할 것",
-            Self::Todo => "할 일",
-            Self::Note => "메모",
-            Self::Custom(n) => n,
+    /// `board.md`의 칸 제목 (사용자 칸은 이름). 보드 파일은 처음 만들 때의 언어로 쓴다 (ADR-0028 결정 4)
+    pub fn title(&self, lang: Lang) -> &str {
+        match (self, lang) {
+            (Self::Decision, Lang::Ko) => "결정",
+            (Self::Question, Lang::Ko) => "정할 것",
+            (Self::Todo, Lang::Ko) => "할 일",
+            (Self::Note, Lang::Ko) => "메모",
+            (Self::Decision, Lang::En) => "Decisions",
+            (Self::Question, Lang::En) => "Open questions",
+            (Self::Todo, Lang::En) => "To do",
+            (Self::Note, Lang::En) => "Notes",
+            (Self::Custom(n), _) => n,
         }
     }
 
-    /// 기본 칸을 영어 이름이나 칸 제목으로 찾는다 (대소문자 무시). 사용자 칸이면 None
+    /// 기본 칸을 영어 이름이나 칸 제목(어느 언어든)으로 찾는다 (대소문자 무시). 사용자 칸이면 None
     pub fn parse(s: &str) -> Option<Self> {
         let t = s.trim();
-        Self::ALL.into_iter().find(|k| k.name().eq_ignore_ascii_case(t) || k.title() == t)
+        Self::ALL.into_iter().find(|k| k.name().eq_ignore_ascii_case(t) || Lang::ALL.iter().any(|l| k.title(*l).eq_ignore_ascii_case(t)))
+    }
+
+    /// 기본 칸 제목이 어느 언어인가 (보드 파일의 언어를 알아볼 때). 사용자 칸·영어 이름이면 None
+    pub fn title_lang(s: &str) -> Option<Lang> {
+        let t = s.trim();
+        Lang::ALL.into_iter().find(|l| Self::ALL.iter().any(|k| k.title(*l).eq_ignore_ascii_case(t)))
     }
 
     /// 기본 칸이면 그것, 아니면 사용자 칸 (앞뒤 빈칸은 뺀다)
@@ -133,8 +144,8 @@ pub struct BoardSection {
 }
 
 impl BoardSection {
-    pub fn builtin(kind: BoardKind) -> Self {
-        Self { title: kind.title().to_string(), kind, desc: None, source: SectionSource::Builtin }
+    pub fn builtin(kind: BoardKind, lang: Lang) -> Self {
+        Self { title: kind.title(lang).to_string(), kind, desc: None, source: SectionSource::Builtin }
     }
 }
 
@@ -176,10 +187,10 @@ impl Board {
         self.items.iter().filter(move |i| &i.kind == kind)
     }
 
-    /// 칸 목록 (옛 코어처럼 비어 있으면 기본 넷)
+    /// 칸 목록 (옛 코어처럼 비어 있으면 기본 넷. 다국어화 전 코어라 한국어 제목)
     pub fn sections(&self) -> Vec<BoardSection> {
         if self.sections.is_empty() {
-            BoardKind::ALL.into_iter().map(BoardSection::builtin).collect()
+            BoardKind::ALL.into_iter().map(|k| BoardSection::builtin(k, Lang::Ko)).collect()
         } else {
             self.sections.clone()
         }
@@ -188,5 +199,26 @@ impl Board {
     /// 이 칸이 있나
     pub fn section(&self, kind: &BoardKind) -> Option<BoardSection> {
         self.sections().into_iter().find(|s| &s.kind == kind)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_in_both_languages_read_as_builtin() {
+        for k in BoardKind::ALL {
+            assert_eq!(BoardKind::parse(k.name()), Some(k.clone()));
+            for l in Lang::ALL {
+                assert_eq!(BoardKind::parse(k.title(l)), Some(k.clone()), "{l:?}");
+                assert_eq!(BoardKind::title_lang(k.title(l)), Some(l));
+            }
+        }
+        assert_eq!(BoardKind::parse(" open QUESTIONS "), Some(BoardKind::Question), "영어 제목은 대소문자 무시");
+        assert_eq!(BoardKind::parse("요구사항"), None);
+        assert_eq!(BoardKind::title_lang("todo"), None, "영어 이름은 언어가 아니다");
+        assert_eq!(BoardKind::title_lang("To do"), Some(Lang::En));
+        assert_eq!(BoardKind::Custom("위험".into()).title(Lang::En), "위험");
     }
 }

@@ -14,16 +14,18 @@
 //! - [ ] 보드를 프로젝트마다 둘지 <!-- b2 seq:130 -->
 //! ```
 //!
-//! - 칸은 `## 제목`(결정·정할 것·할 일·메모, 또는 decision·question·todo·note), 항목은 `- `(또는 `* `, `1. `) 줄
+//! - 칸은 `## 제목`(결정·정할 것·할 일·메모, Decisions·Open questions·To do·Notes, 또는 decision·question·todo·note), 항목은 `- `(또는 `* `, `1. `) 줄
+//! - **언어 (ADR-0028 결정 4):** 보드는 처음 쓸 때의 글 언어(설정 `lang`)로 쓰고, 그 뒤로는 그 언어를 지킨다 (맨 위 `# 맥락 보드`·`# Context board`로 알아본다).
+//!   읽을 때는 두 언어의 제목·표시를 다 안다
 //! - **사용자 칸 (ADR-0021):** 기본 넷이 아닌 `## 제목`은 그 세션의 칸이다 (설명은 제목 바로 아래 `<!-- 설명: … -->`).
-//!   설정 파일 `[board] sections`의 칸은 `## 요구사항 <!-- 설정 -->`으로 쓴다. 설정에서 빠진 칸은 항목이 있으면 그 세션의 칸으로 남고,
+//!   설정 파일 `[board] sections`의 칸은 `## 요구사항 <!-- 설정 -->`(영어 보드는 `<!-- config -->`, 설명은 `<!-- desc: … -->`)으로 쓴다. 설정에서 빠진 칸은 항목이 있으면 그 세션의 칸으로 남고,
 //!   비어 있으면 사라진다. 칸 순서는 기본 넷 → 설정 칸 → 세션 칸
 //! - 줄 끝 `<!-- b3 seq:120 -->`: 항목 id와 원래 메시지(이벤트 seq). Markdown으로 그리면 안 보이고 nvim에서는 보인다
 //! - 너그럽게 읽는다: id 표시가 없는 줄은 새 항목, 형식을 벗어난 줄은 메모로 둔다.
 //!   새 id를 붙였으면 파일을 다시 쓴다 (id가 바뀌지 않게)
 
 use anyhow::{Context, Result};
-use porchr_proto::{Board, BoardItem, BoardKind, BoardSection, SectionSource};
+use porchr_proto::{Board, BoardItem, BoardKind, BoardSection, Lang, SectionSource};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -76,16 +78,16 @@ fn same_name(a: &str, b: &str) -> bool {
 pub fn check_name(name: &str) -> Result<String, String> {
     let n = one_line(name);
     if n.is_empty() {
-        return Err("칸 이름이 비어 있다".into());
+        return Err(t!("board.name_empty").into_owned());
     }
     if n.chars().count() > NAME_MAX {
-        return Err(format!("칸 이름은 {NAME_MAX}자까지다"));
+        return Err(t!("board.name_too_long", max = NAME_MAX).into_owned());
     }
     if n.starts_with('#') || n.contains("<!--") || n.contains("-->") {
-        return Err("칸 이름에 #·<!-- -->는 쓸 수 없다".into());
+        return Err(t!("board.name_bad_chars").into_owned());
     }
-    if BoardKind::ALL.iter().any(|k| same_name(k.name(), &n) || same_name(k.title(), &n)) {
-        return Err(format!("기본 칸과 같은 이름이다: {n}"));
+    if BoardKind::parse(&n).is_some() {
+        return Err(t!("board.name_builtin", name = n).into_owned());
     }
     Ok(n)
 }
@@ -98,7 +100,7 @@ pub fn clean_defs(defs: Vec<SectionDef>) -> (Vec<SectionDef>, Vec<String>) {
         match check_name(&d.name) {
             Ok(n) if out.iter().any(|o| same_name(&o.name, &n)) => warns.push(t!("board.config_duplicate", name = n).into_owned()),
             Ok(n) => out.push(SectionDef { name: n, desc: d.desc.as_deref().map(one_line).filter(|x| !x.is_empty()) }),
-            Err(e) => warns.push(format!("[board] sections: {e} ({})", d.name)),
+            Err(e) => warns.push(t!("board.config_invalid", error = e, name = d.name).into_owned()),
         }
     }
     (out, warns)
@@ -106,7 +108,48 @@ pub fn clean_defs(defs: Vec<SectionDef>) -> (Vec<SectionDef>, Vec<String>) {
 
 pub const FILE_NAME: &str = "board.md";
 
-const HEADER: &str = "# 맥락 보드\n\n<!-- porchr 맥락 보드 (ADR-0020). 고쳐도 된다: 칸은 \"## 제목\", 항목은 \"- \" 줄, 자세히는 두 칸 들여 쓴 줄. 줄 끝의 표시(b1 seq:120)는 지우지 않는다 -->\n";
+/// 보드 파일 맨 위 제목 (파일의 언어를 이것으로 알아본다)
+fn board_title(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Ko => "맥락 보드",
+        Lang::En => "Context board",
+    }
+}
+
+/// 설정 칸 표시 `## 요구사항 <!-- 설정 -->`
+fn config_mark(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Ko => "설정",
+        Lang::En => "config",
+    }
+}
+
+/// 세션 칸 설명 `<!-- 설명: … -->`
+fn desc_mark(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Ko => "설명:",
+        Lang::En => "desc:",
+    }
+}
+
+fn header(lang: Lang) -> String {
+    format!("# {}\n\n<!-- {} -->\n", board_title(lang), t!("board.header_note", locale = lang.code()))
+}
+
+/// 보드 파일의 언어: 맨 위 제목, 없으면 기본 칸 제목으로. 알 수 없으면(빈 파일, 사용자 칸만) None
+pub fn detect_lang(md: &str) -> Option<Lang> {
+    let mut by_section = None;
+    for line in md.lines().map(str::trim) {
+        if let Some(t) = line.strip_prefix("# ") {
+            if let Some(l) = Lang::ALL.into_iter().find(|l| board_title(*l).eq_ignore_ascii_case(t.trim())) {
+                return Some(l);
+            }
+        } else if let Some(h) = line.strip_prefix("## ") {
+            by_section = by_section.or_else(|| BoardKind::title_lang(split_heading(h).0));
+        }
+    }
+    by_section
+}
 
 /// 한 줄 글로 다듬는다: 줄바꿈은 빈칸으로, 앞뒤 빈칸은 뺀다
 pub fn one_line(s: &str) -> String {
@@ -173,11 +216,13 @@ fn list_item(line: &str) -> Option<(Option<bool>, &str)> {
     Some((done, rest))
 }
 
-/// 읽은 결과. `rewrite`: 새 id를 붙였거나 겹친 id를 바꿨다 (파일을 다시 써야 id가 굳는다)
+/// 읽은 결과. `rewrite`: 새 id를 붙였거나 겹친 id를 바꿨다 (파일을 다시 써야 id가 굳는다).
+/// `lang`: 파일에서 알아본 언어 (모르면 None: 기본 칸 제목은 `parse`에 준 언어로 했다)
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parsed {
     pub board: Board,
     pub rewrite: bool,
+    pub lang: Option<Lang>,
 }
 
 /// 파일에 있던 사용자 칸 제목
@@ -188,20 +233,21 @@ struct FileSection {
     config: bool,
 }
 
-/// `## 요구사항 <!-- 설정 -->` → (이름, 설정 표시가 있나)
+/// `## 요구사항 <!-- 설정 -->` → (이름, 설정 표시가 있나). 표시는 두 언어 다 안다
 fn split_heading(h: &str) -> (&str, bool) {
     let t = h.trim();
     if let Some(body) = t.strip_suffix("-->") {
         if let Some(start) = body.rfind("<!--") {
-            return (t[..start].trim(), body[start + 4..].trim() == "설정");
+            let mark = body[start + 4..].trim();
+            return (t[..start].trim(), Lang::ALL.iter().any(|l| config_mark(*l) == mark));
         }
     }
     (t, false)
 }
 
 /// 칸 목록: 기본 넷 → 설정 칸(설명은 설정, 없으면 파일) → 설정에 없는 파일의 칸 (설정 표시가 있고 비어 있으면 뺀다)
-fn assemble(file: &[FileSection], defs: &[SectionDef], items: &[BoardItem]) -> Vec<BoardSection> {
-    let mut secs: Vec<BoardSection> = BoardKind::ALL.into_iter().map(BoardSection::builtin).collect();
+fn assemble(file: &[FileSection], defs: &[SectionDef], items: &[BoardItem], lang: Lang) -> Vec<BoardSection> {
+    let mut secs: Vec<BoardSection> = BoardKind::ALL.into_iter().map(|k| BoardSection::builtin(k, lang)).collect();
     for d in defs {
         let kind = BoardKind::Custom(d.name.clone());
         let desc = d.desc.clone().or_else(|| file.iter().find(|f| f.kind == kind).and_then(|f| f.desc.clone()));
@@ -214,13 +260,18 @@ fn assemble(file: &[FileSection], defs: &[SectionDef], items: &[BoardItem]) -> V
         if f.config && !items.iter().any(|i| i.kind == f.kind) {
             continue;
         }
-        secs.push(BoardSection { title: f.kind.title().to_string(), kind: f.kind.clone(), desc: f.desc.clone(), source: SectionSource::Session });
+        secs.push(BoardSection { title: f.kind.title(lang).to_string(), kind: f.kind.clone(), desc: f.desc.clone(), source: SectionSource::Session });
     }
     secs
 }
 
-/// 읽는다. `defs`: 설정 칸
+/// 읽는다. `defs`: 설정 칸. 파일에서 언어를 알아보지 못하면 기본 칸 제목은 지금 글 언어로
 pub fn parse(md: &str, defs: &[SectionDef]) -> Parsed {
+    parse_in(md, defs, porchr_client::lang::current())
+}
+
+/// 읽는다. `lang`: 파일에서 언어를 알아보지 못할 때 기본 칸 제목의 언어
+pub fn parse_in(md: &str, defs: &[SectionDef], lang: Lang) -> Parsed {
     struct Raw {
         item: BoardItem,
         details: Vec<String>,
@@ -249,7 +300,8 @@ pub fn parse(md: &str, defs: &[SectionDef]) -> Parsed {
         }
         // HTML 주석만 있는 줄(머리 안내 등)은 건너뛴다. 사용자 칸 제목 바로 아래의 `<!-- 설명: … -->`는 그 칸의 설명
         if trimmed.starts_with("<!--") && trimmed.ends_with("-->") && trimmed.len() >= 7 {
-            if let (true, Some(d)) = (after_heading, trimmed[4..trimmed.len() - 3].trim().strip_prefix("설명:")) {
+            let body = trimmed[4..trimmed.len() - 3].trim();
+            if let (true, Some(d)) = (after_heading, Lang::ALL.iter().find_map(|l| body.strip_prefix(desc_mark(*l)))) {
                 if let Some(f) = files.last_mut().filter(|f| f.kind == kind) {
                     f.desc = Some(one_line(d)).filter(|x| !x.is_empty());
                 }
@@ -320,9 +372,10 @@ pub fn parse(md: &str, defs: &[SectionDef]) -> Parsed {
             rewrite = true;
         }
     }
-    let sections = assemble(&files, defs, &items);
+    let found = detect_lang(md);
+    let sections = assemble(&files, defs, &items, found.unwrap_or(lang));
     items.sort_by_key(|i| kind_order(&i.kind, &sections));
-    Parsed { board: Board { items, sections }, rewrite }
+    Parsed { board: Board { items, sections }, rewrite, lang: found }
 }
 
 /// 칸 순서 (없는 칸은 맨 뒤)
@@ -331,27 +384,32 @@ fn kind_order(k: &BoardKind, sections: &[BoardSection]) -> usize {
 }
 
 /// 칸 목록. 항목이 있는데 칸이 없으면(있어서는 안 된다) 그 칸을 세션 칸으로 더한다 (잃지 않게)
-fn sections_with_orphans(board: &Board) -> Vec<BoardSection> {
+fn sections_with_orphans(board: &Board, lang: Lang) -> Vec<BoardSection> {
     let mut secs = board.sections();
     for it in &board.items {
         if !secs.iter().any(|s| s.kind == it.kind) {
-            secs.push(BoardSection { title: it.kind.title().to_string(), kind: it.kind.clone(), desc: None, source: SectionSource::Session });
+            secs.push(BoardSection { title: it.kind.title(lang).to_string(), kind: it.kind.clone(), desc: None, source: SectionSource::Session });
         }
     }
     secs
 }
 
-pub fn render(board: &Board) -> String {
-    let mut out = String::from(HEADER);
-    for sec in sections_with_orphans(board) {
+/// 쓴다. 기본 칸 제목은 `lang`으로 (보드 파일의 언어, [`BoardFile`]이 지킨다)
+pub fn render(board: &Board, lang: Lang) -> String {
+    let mut out = header(lang);
+    for sec in sections_with_orphans(board, lang) {
         let kind = &sec.kind;
+        let title = match sec.source {
+            SectionSource::Builtin => kind.title(lang),
+            _ => &sec.title,
+        };
         match sec.source {
-            SectionSource::Config => out.push_str(&format!("\n## {} <!-- 설정 -->\n", sec.title)),
-            _ => out.push_str(&format!("\n## {}\n", sec.title)),
+            SectionSource::Config => out.push_str(&format!("\n## {title} <!-- {} -->\n", config_mark(lang))),
+            _ => out.push_str(&format!("\n## {title}\n")),
         }
         // 세션 칸의 설명 (설정 칸의 설명은 설정 파일에 있다)
         if let (SectionSource::Session, Some(d)) = (sec.source, &sec.desc) {
-            out.push_str(&format!("\n<!-- 설명: {d} -->\n"));
+            out.push_str(&format!("\n<!-- {} {d} -->\n", desc_mark(lang)));
         }
         let mut first = true;
         for it in board.items.iter().filter(|i| &i.kind == kind) {
@@ -381,9 +439,15 @@ pub fn render(board: &Board) -> String {
     out
 }
 
-/// 사람·모델이 읽는 목록 (MCP `board_read`, `porchr board`). `with_seq`면 원래 메시지 seq도 보인다
+/// 사람이 읽는 목록 (`porchr board`): 지금 글 언어로. `with_seq`면 원래 메시지 seq도 보인다
 pub fn text(board: &Board, with_seq: bool) -> String {
-    let secs = sections_with_orphans(board);
+    text_in(board, with_seq, porchr_client::lang::current())
+}
+
+/// 사람·모델이 읽는 목록 (MCP `board_read`는 영어, `porchr board`는 글 언어). `with_seq`면 원래 메시지 seq도 보인다.
+/// 기본 칸은 `lang`의 제목으로 (보드 파일의 언어와 상관없이)
+pub fn text_in(board: &Board, with_seq: bool, lang: Lang) -> String {
+    let secs = sections_with_orphans(board, lang);
     let custom: Vec<&BoardSection> = secs.iter().filter(|s| s.kind.is_custom()).collect();
     let mut out = String::new();
     if !custom.is_empty() {
@@ -395,10 +459,10 @@ pub fn text(board: &Board, with_seq: bool) -> String {
                 None => s.title.clone(),
             })
             .collect();
-        out.push_str(&format!("사용자 칸: {}\n", names.join(" · ")));
+        out.push_str(&format!("{}\n", t!("board.text_custom", locale = lang.code(), names = names.join(" · "))));
     }
     if board.items.is_empty() {
-        out.push_str("(보드가 비어 있다)\n");
+        out.push_str(&format!("{}\n", t!("board.text_empty", locale = lang.code())));
         return out;
     }
     if !custom.is_empty() {
@@ -411,8 +475,8 @@ pub fn text(board: &Board, with_seq: bool) -> String {
             continue;
         }
         match kind.is_custom() {
-            true => out.push_str(&format!("{} (사용자 칸)\n", kind.title())),
-            false => out.push_str(&format!("{} ({})\n", kind.title(), kind.name())),
+            true => out.push_str(&format!("{}\n", t!("board.text_custom_heading", locale = lang.code(), title = kind.title(lang)))),
+            false => out.push_str(&format!("{} ({})\n", kind.title(lang), kind.name())),
         }
         for it in items {
             let check = if it.done {
@@ -446,12 +510,46 @@ pub enum Op {
     Remove { id: String },
 }
 
+/// 보드를 고치지 못한 까닭. 글은 [`OpError::message`]로 언어를 골라 만든다 (Claude에게는 영어, ADR-0028 결정 4)
 #[derive(Debug, Clone, PartialEq)]
 pub enum OpError {
     NotFound(String),
-    /// 그 칸이 없다
+    /// 그 칸이 없다 (칸 고치기)
     SectionNotFound(String),
-    Invalid(String),
+    /// 항목의 칸이 보드에 없다 (이름, 있는 칸 이름들)
+    NoSuchKind { name: String, sections: String },
+    /// 기본 칸은 바꾸거나 지우지 않는다
+    BuiltinSection(String),
+    /// 설정 파일의 칸이다
+    ConfigSection(String),
+    /// 그 칸이 이미 있다
+    SectionExists(String),
+    /// text가 비어 있다
+    EmptyText,
+    /// 칸 이름을 쓸 수 없다 ([`check_name`]의 글, 지금 글 언어. 칸 고치기는 UI만 한다)
+    BadName(String),
+}
+
+impl OpError {
+    /// 잘못된 요청인가 (코드 INVALID_PARAMS). 아니면 없는 것 (NOT_FOUND 갈래)
+    pub fn is_invalid(&self) -> bool {
+        !matches!(self, Self::NotFound(_) | Self::SectionNotFound(_))
+    }
+
+    pub fn message(&self, lang: Lang) -> String {
+        let l = lang.code();
+        match self {
+            Self::NotFound(id) => t!("board.err_not_found", locale = l, id = id),
+            Self::SectionNotFound(n) => t!("board.err_section_not_found", locale = l, name = n),
+            Self::NoSuchKind { name, sections } => t!("board.err_no_kind", locale = l, name = name, sections = sections),
+            Self::BuiltinSection(n) => t!("board.err_builtin", locale = l, name = n),
+            Self::ConfigSection(n) => t!("board.err_config_section", locale = l, name = n),
+            Self::SectionExists(n) => t!("board.err_exists", locale = l, name = n),
+            Self::EmptyText => t!("board.err_empty_text", locale = l),
+            Self::BadName(m) => m.clone().into(),
+        }
+        .into_owned()
+    }
 }
 
 /// 칸을 고치는 일 하나 (이 세션의 칸, ADR-0021)
@@ -466,11 +564,7 @@ pub enum SectionOp {
 
 impl std::fmt::Display for OpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotFound(id) => write!(f, "보드에 그 항목이 없다: {id}"),
-            Self::SectionNotFound(n) => write!(f, "보드에 그 칸이 없다: {n}"),
-            Self::Invalid(m) => f.write_str(m),
-        }
+        f.write_str(&self.message(porchr_client::lang::current()))
     }
 }
 
@@ -485,7 +579,7 @@ fn valid_kind(board: &Board, k: BoardKind) -> Result<BoardKind, OpError> {
     if let Some(s) = secs.iter().find(|s| s.kind == k || (k.is_custom() && same_name(s.kind.name(), k.name()))) {
         return Ok(s.kind.clone());
     }
-    Err(OpError::Invalid(format!("그런 칸이 없다: {} (칸: {})", k.name(), section_names(board))))
+    Err(OpError::NoSuchKind { name: k.name().to_string(), sections: section_names(board) })
 }
 
 /// 이 세션의 칸을 찾는다 (기본·설정 칸이면 고칠 수 없다는 오류)
@@ -496,8 +590,8 @@ fn session_section(board: &Board, name: &str) -> Result<usize, OpError> {
         .position(|s| same_name(s.kind.name(), name) || same_name(&s.title, name))
         .ok_or_else(|| OpError::SectionNotFound(name.to_string()))?;
     match board.sections[at].source {
-        SectionSource::Builtin => Err(OpError::Invalid(format!("기본 칸은 바꾸거나 지우지 않는다: {name}"))),
-        SectionSource::Config => Err(OpError::Invalid(format!("설정 파일의 칸이다 (설정 파일 [board] sections에서 고친다): {name}"))),
+        SectionSource::Builtin => Err(OpError::BuiltinSection(name.to_string())),
+        SectionSource::Config => Err(OpError::ConfigSection(name.to_string())),
         _ => Ok(at),
     }
 }
@@ -513,9 +607,9 @@ pub fn apply_section(board: &mut Board, op: SectionOp) -> Result<(BoardSection, 
     let clean_desc = |d: &str| Some(one_line(d)).filter(|x| !x.is_empty());
     match op {
         SectionOp::Add { name, desc } => {
-            let n = check_name(&name).map_err(OpError::Invalid)?;
+            let n = check_name(&name).map_err(OpError::BadName)?;
             if taken(board, &n, None) {
-                return Err(OpError::Invalid(format!("그 칸이 이미 있다: {n}")));
+                return Err(OpError::SectionExists(n));
             }
             let sec = BoardSection { kind: BoardKind::Custom(n.clone()), title: n, desc: desc.as_deref().and_then(clean_desc), source: SectionSource::Session };
             board.sections.push(sec.clone());
@@ -524,9 +618,9 @@ pub fn apply_section(board: &mut Board, op: SectionOp) -> Result<(BoardSection, 
         SectionOp::Update { name, new_name, desc } => {
             let at = session_section(board, &name)?;
             if let Some(nn) = new_name {
-                let n = check_name(&nn).map_err(OpError::Invalid)?;
+                let n = check_name(&nn).map_err(OpError::BadName)?;
                 if taken(board, &n, Some(at)) {
-                    return Err(OpError::Invalid(format!("그 칸이 이미 있다: {n}")));
+                    return Err(OpError::SectionExists(n));
                 }
                 let old = board.sections[at].kind.clone();
                 let new = BoardKind::Custom(n.clone());
@@ -565,7 +659,7 @@ pub fn apply(board: &mut Board, next_id: &mut u64, op: Op) -> Result<BoardItem, 
             let kind = valid_kind(board, kind)?;
             let text = one_line(&text);
             if text.is_empty() {
-                return Err(OpError::Invalid("text가 비어 있다".into()));
+                return Err(OpError::EmptyText);
             }
             *next_id += 1;
             let secs = board.sections();
@@ -581,7 +675,7 @@ pub fn apply(board: &mut Board, next_id: &mut u64, op: Op) -> Result<BoardItem, 
             if let Some(t) = text {
                 let t = one_line(&t);
                 if t.is_empty() {
-                    return Err(OpError::Invalid("text가 비어 있다".into()));
+                    return Err(OpError::EmptyText);
                 }
                 it.text = t;
             }
@@ -633,11 +727,13 @@ pub struct BoardFile {
     /// 설정 칸과, 마지막으로 맞춘 세대
     sections: Sections,
     generation: u64,
+    /// 파일의 언어. 모르면(아직 없는 파일 등) 쓸 때의 글 언어로 쓰고 그 언어를 지킨다
+    lang: Option<Lang>,
 }
 
 impl BoardFile {
     pub fn new(path: PathBuf, sections: Sections) -> Self {
-        Self { path, board: Board::default(), stamp: None, loaded: false, next_id: 0, sections, generation: 0 }
+        Self { path, board: Board::default(), stamp: None, loaded: false, next_id: 0, sections, generation: 0, lang: None }
     }
 
     pub fn path(&self) -> &Path {
@@ -664,11 +760,12 @@ impl BoardFile {
         self.generation = generation;
         let parsed = match now {
             Some(_) => {
-                let md = std::fs::read_to_string(&self.path).with_context(|| format!("{} 를 읽지 못했다", self.path.display()))?;
-                parse(&md, &defs)
+                let md = std::fs::read_to_string(&self.path).with_context(|| t!("board.read_failed", path = self.path.display()))?;
+                parse_in(&md, &defs, self.lang())
             }
-            None => parse("", &defs),
+            None => parse_in("", &defs, self.lang()),
         };
+        self.lang = parsed.lang.or(self.lang);
         let first = !self.loaded;
         self.loaded = true;
         self.stamp = now;
@@ -704,11 +801,18 @@ impl BoardFile {
         Ok(r)
     }
 
+    /// 보드 파일의 언어 (모르면 지금 글 언어)
+    fn lang(&self) -> Lang {
+        self.lang.unwrap_or_else(porchr_client::lang::current)
+    }
+
     /// 임시 파일에 쓰고 바꿔 넣는다 (쓰다 만 파일을 nvim이 읽지 않게)
     fn write(&mut self) -> Result<()> {
+        let lang = self.lang();
         let tmp = self.path.with_extension("md.tmp");
-        std::fs::write(&tmp, render(&self.board)).with_context(|| format!("{} 를 쓰지 못했다", tmp.display()))?;
-        std::fs::rename(&tmp, &self.path).with_context(|| format!("{} 를 쓰지 못했다", self.path.display()))?;
+        std::fs::write(&tmp, render(&self.board, lang)).with_context(|| t!("board.write_failed", path = tmp.display()))?;
+        std::fs::rename(&tmp, &self.path).with_context(|| t!("board.write_failed", path = self.path.display()))?;
+        self.lang = Some(lang);
         self.stamp = stamp_of(&self.path);
         Ok(())
     }
@@ -718,13 +822,18 @@ impl BoardFile {
 mod tests {
     use super::*;
 
+    /// 글을 맞대는 시험은 한국어로 (porchr_client::lang::pin)
+    fn ko() {
+        porchr_client::lang::pin(Lang::Ko);
+    }
+
     fn item(id: &str, kind: BoardKind, text: &str) -> BoardItem {
         BoardItem { id: id.into(), kind, text: text.into(), detail: None, done: false, seq: None }
     }
 
     /// 기본 칸 넷만 있는 보드
     fn plain(items: Vec<BoardItem>) -> Board {
-        Board { items, sections: BoardKind::ALL.into_iter().map(BoardSection::builtin).collect() }
+        Board { items, sections: BoardKind::ALL.into_iter().map(|k| BoardSection::builtin(k, porchr_proto::Lang::Ko)).collect() }
     }
 
     fn custom(n: &str) -> BoardKind {
@@ -741,6 +850,7 @@ mod tests {
 
     #[test]
     fn render_then_parse_is_the_same_board() {
+        ko();
         let mut d = item("b1", BoardKind::Decision, "권한 모드는 settings.json을 따른다");
         d.seq = Some(120);
         d.detail = Some("ADR-0009\n사용자 결정".into());
@@ -750,7 +860,7 @@ mod tests {
         let mut n = item("b4", BoardKind::Note, "로컬 MCP는 첫 턴에 붙는다");
         n.done = true;
         let board = plain(vec![d, q, t, n]);
-        let md = render(&board);
+        let md = render(&board, Lang::Ko);
         assert!(md.contains("## 결정\n\n- 권한 모드는 settings.json을 따른다 <!-- b1 seq:120 -->\n  ADR-0009\n  사용자 결정\n"), "{md}");
         assert!(md.contains("- [x] 보드를 프로젝트마다 둘지 <!-- b2 -->"), "{md}");
         assert!(md.contains("- [ ] MCP 서버 붙이기 <!-- b3 -->"), "{md}");
@@ -759,15 +869,16 @@ mod tests {
         assert_eq!(p.board, board);
         assert!(!p.rewrite);
         // 빈 보드도 칸 제목 넷은 쓴다 (nvim에서 어디에 쓸지 보이게)
-        let empty = render(&Board::default());
+        let empty = render(&Board::default(), Lang::Ko);
         for k in BoardKind::ALL {
-            assert!(empty.contains(&format!("## {}\n", k.title())));
+            assert!(empty.contains(&format!("## {}\n", k.title(Lang::Ko))));
         }
         assert_eq!(parse(&empty, &[]).board, plain(vec![]));
     }
 
     #[test]
     fn hand_edits_are_read_leniently() {
+        ko();
         let md = "# 맥락 보드\n\n## 할 일\n- [ ] 첫째 <!-- b2 -->\n- 둘째 (id 없음)\n* [x] 셋째 <!-- b2 -->\n1. 넷째\n아무 형식도 아닌 줄\n\n## decision\n- 영어 제목도 된다 <!-- b9 seq:5 -->\n\n## 기타\n- 모르는 칸의 항목\n  들여 쓴 자세히\n\t탭도 자세히\n- 글 <!-- 그냥 주석 -->\n";
         let p = parse(md, &[]);
         assert!(p.rewrite, "새 id를 붙였다");
@@ -795,13 +906,14 @@ mod tests {
         sorted.sort_by_key(|k| kind_order(k, &b.sections));
         assert_eq!(kinds, sorted);
         // 다시 쓰고 읽으면 id가 그대로다
-        let again = parse(&render(b), &[]);
+        let again = parse(&render(b, Lang::Ko), &[]);
         assert_eq!(&again.board, b);
         assert!(!again.rewrite);
     }
 
     #[test]
     fn ops_add_update_remove() {
+        ko();
         let mut b = Board::default();
         let mut next = 0;
         let a = apply(&mut b, &mut next, Op::Add { kind: BoardKind::Todo, text: "  할 일\n하나 ".into(), detail: Some("\n자세히\n\n".into()), seq: Some(7) }).unwrap();
@@ -819,9 +931,9 @@ mod tests {
         assert!(u.done && u.detail.is_none(), "빈 자세히는 지운다");
         assert_eq!(u.seq, Some(7), "seq를 주지 않으면 원래 메시지는 그대로");
         assert_eq!(apply(&mut b, &mut next, Op::Remove { id: "b9".into() }), Err(OpError::NotFound("b9".into())));
-        assert!(matches!(apply(&mut b, &mut next, Op::Add { kind: BoardKind::Note, text: " \n ".into(), detail: None, seq: None }), Err(OpError::Invalid(_))));
+        assert!(matches!(apply(&mut b, &mut next, Op::Add { kind: BoardKind::Note, text: " \n ".into(), detail: None, seq: None }), Err(OpError::EmptyText)));
         assert!(
-            matches!(apply(&mut b, &mut next, Op::Add { kind: custom("없는 칸"), text: "x".into(), detail: None, seq: None }), Err(OpError::Invalid(m)) if m.contains("decision·question·todo·note")),
+            matches!(apply(&mut b, &mut next, Op::Add { kind: custom("없는 칸"), text: "x".into(), detail: None, seq: None }), Err(OpError::NoSuchKind { sections, .. }) if sections.contains("decision·question·todo·note")),
             "없는 칸이면 칸 목록과 함께 오류"
         );
         let r = apply(&mut b, &mut next, Op::Remove { id: "b3".into() }).unwrap();
@@ -833,6 +945,7 @@ mod tests {
 
     #[test]
     fn file_refresh_sees_outside_edits() {
+        ko();
         let dir = std::env::temp_dir().join(format!("porchr-board-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(FILE_NAME);
@@ -863,6 +976,7 @@ mod tests {
 
     #[test]
     fn user_sections_session_and_config() {
+        ko();
         // 세션 칸(설명 있음), 설정 칸(표시), 설정에서 빠진 칸(항목 있음 / 없음)
         let md = "# 맥락 보드\n\n## 결정\n\n## 위험\n\n<!-- 설명: 깨질 수 있는 것 -->\n\n- 소켓 경로 길이 <!-- b1 -->\n\n## 요구사항 <!-- 설정 -->\n\n- [x] 한글 입력 <!-- b2 -->\n\n## 옛 설정 칸 <!-- 설정 -->\n\n- 남는 항목 <!-- b3 -->\n\n## 빈 옛 설정 칸 <!-- 설정 -->\n";
         let defs = vec![def("요구사항", Some("사용자가 요구한 것")), def("일정", None)];
@@ -879,7 +993,7 @@ mod tests {
         );
         assert_eq!(b.get("b2").map(|i| (i.kind.clone(), i.done)), Some((custom("요구사항"), true)));
         assert_eq!(b.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["b2", "b1", "b3"], "칸 순서대로");
-        let md2 = render(&b);
+        let md2 = render(&b, Lang::Ko);
         assert!(md2.contains("## 요구사항 <!-- 설정 -->\n\n- [x] 한글 입력 <!-- b2 -->\n"), "{md2}");
         assert!(md2.contains("## 일정 <!-- 설정 -->\n"), "빈 설정 칸도 쓴다\n{md2}");
         assert!(md2.contains("## 위험\n\n<!-- 설명: 깨질 수 있는 것 -->\n\n- 소켓 경로 길이 <!-- b1 -->"), "{md2}");
@@ -896,6 +1010,7 @@ mod tests {
 
     #[test]
     fn section_ops_and_custom_kinds() {
+        ko();
         let mut b = parse("", &[def("요구사항", None)]).board;
         let mut next = 0;
         // 사용자 칸에 더한다 (이름의 대소문자·빈칸을 맞춘다)
@@ -915,8 +1030,8 @@ mod tests {
         assert_eq!(b.get("b1").unwrap().kind, custom("위험"));
         assert_eq!(b.section(&custom("위험")).unwrap().desc, None);
         // 기본·설정 칸은 바꾸거나 지우지 않는다. 없는 칸
-        assert!(matches!(apply_section(&mut b, SectionOp::Remove { name: "결정".into() }), Err(OpError::Invalid(_))));
-        assert!(matches!(apply_section(&mut b, SectionOp::Remove { name: "요구사항".into() }), Err(OpError::Invalid(m)) if m.contains("설정 파일")));
+        assert!(matches!(apply_section(&mut b, SectionOp::Remove { name: "결정".into() }), Err(OpError::BuiltinSection(_))));
+        assert!(matches!(apply_section(&mut b, SectionOp::Remove { name: "요구사항".into() }), Err(OpError::ConfigSection(_))));
         assert_eq!(apply_section(&mut b, SectionOp::Remove { name: "없음".into() }), Err(OpError::SectionNotFound("없음".into())));
         // 지우면 항목은 메모로 (메모 끝에)
         let (_, moved) = apply_section(&mut b, SectionOp::Remove { name: "위험".into() }).unwrap();
@@ -928,6 +1043,7 @@ mod tests {
 
     #[test]
     fn config_change_reaches_loaded_boards() {
+        ko();
         let dir = std::env::temp_dir().join(format!("porchr-board-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let sections = Sections::default();
@@ -943,5 +1059,90 @@ mod tests {
         assert_eq!(defs, vec![def("위험", None)]);
         assert_eq!(warns.len(), 3);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn english_board_round_trip_and_both_languages_read() {
+        ko();
+        let defs = vec![def("요구사항", Some("요구한 것"))];
+        let mut b = parse_in("", &defs, Lang::En).board;
+        let mut next = 0;
+        apply(&mut b, &mut next, Op::Add { kind: BoardKind::Question, text: "where to keep it".into(), detail: None, seq: Some(3) }).unwrap();
+        apply_section(&mut b, SectionOp::Add { name: "Risks".into(), desc: Some("what may break".into()) }).unwrap();
+        let md = render(&b, Lang::En);
+        assert!(md.starts_with("# Context board\n\n<!-- porchr context board (ADR-0020). You may edit it"), "{md}");
+        for want in ["\n## Decisions\n", "\n## Open questions\n\n- [ ] where to keep it <!-- b1 seq:3 -->\n", "\n## To do\n", "\n## Notes\n", "\n## 요구사항 <!-- config -->\n", "\n## Risks\n\n<!-- desc: what may break -->\n"] {
+            assert!(md.contains(want), "{want:?} in {md}");
+        }
+        let p = parse_in(&md, &defs, Lang::Ko);
+        assert_eq!(p.lang, Some(Lang::En), "맨 위 제목으로 알아본다");
+        assert_eq!(p.board, b, "영어 보드는 지금 언어가 한국어여도 영어 제목 그대로");
+        // 한국어 표시로 쓴 설정·설명도 영어 보드에서 읽는다 (손으로 섞어 쓴 파일)
+        let mixed = "# Context board\n\n## 요구사항 <!-- 설정 -->\n\n## 위험\n\n<!-- 설명: 깨질 것 -->\n- x <!-- b1 -->\n";
+        let p = parse_in(mixed, &defs, Lang::Ko);
+        assert_eq!(p.lang, Some(Lang::En));
+        let risk = p.board.sections.iter().find(|s| s.title == "위험").unwrap();
+        assert_eq!(risk.desc.as_deref(), Some("깨질 것"));
+        assert_eq!(p.board.sections[0].title, "Decisions");
+    }
+
+    #[test]
+    fn file_language_detection() {
+        ko();
+        assert_eq!(detect_lang("# 맥락 보드\n\n## Decisions\n"), Some(Lang::Ko), "맨 위 제목이 먼저");
+        assert_eq!(detect_lang("## To do\n- x\n"), Some(Lang::En), "제목이 없으면 기본 칸 제목");
+        assert_eq!(detect_lang("## 할 일\n- x\n"), Some(Lang::Ko));
+        assert_eq!(detect_lang("## todo\n## 위험\n"), None, "영어 이름·사용자 칸만이면 모른다");
+        assert_eq!(detect_lang(""), None);
+        // 모르면 준 언어로 기본 칸 제목
+        assert_eq!(parse_in("## todo\n- x <!-- b1 -->\n", &[], Lang::En).board.sections[2].title, "To do");
+        assert_eq!(parse_in("## todo\n- x <!-- b1 -->\n", &[], Lang::Ko).board.sections[2].title, "할 일");
+        // 기본 칸 이름은 어느 언어의 제목으로도 사용자 칸이 되지 못한다
+        for bad in ["Decisions", "open questions", "TO DO", "Notes"] {
+            assert!(check_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn board_file_keeps_its_language() {
+        ko();
+        let dir = std::env::temp_dir().join(format!("porchr-board-lang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+        // 영어로 만든 보드: 지금 글 언어(시험은 한국어)와 상관없이 영어로 다시 쓴다
+        std::fs::write(&path, "# Context board\n\n## To do\n\n- [ ] first <!-- b1 -->\n").unwrap();
+        let mut f = BoardFile::new(path.clone(), Sections::default());
+        f.apply(Op::Add { kind: BoardKind::Note, text: "second".into(), detail: None, seq: None }).unwrap().unwrap();
+        let md = std::fs::read_to_string(&path).unwrap();
+        assert!(md.starts_with("# Context board\n") && md.contains("\n## Notes\n\n- second <!-- b2 -->\n") && !md.contains("메모"), "{md}");
+        assert_eq!(f.board().sections[3].title, "Notes");
+        // 없는 파일은 지금 글 언어로 만든다
+        std::fs::remove_file(&path).unwrap();
+        let mut f = BoardFile::new(path.clone(), Sections::default());
+        f.apply(Op::Add { kind: BoardKind::Todo, text: "셋째".into(), detail: None, seq: None }).unwrap().unwrap();
+        let md = std::fs::read_to_string(&path).unwrap();
+        assert!(md.starts_with("# 맥락 보드\n") && md.contains("\n## 할 일\n\n- [ ] 셋째 <!-- b1 -->\n"), "{md}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn errors_and_read_text_in_english_for_claude() {
+        ko();
+        let mut b = parse_in("", &[], Lang::Ko).board;
+        let mut next = 0;
+        let e = apply(&mut b, &mut next, Op::Add { kind: custom("없는 칸"), text: "x".into(), detail: None, seq: None }).unwrap_err();
+        assert_eq!(e.message(Lang::En), "no such section: 없는 칸 (sections: decision·question·todo·note)");
+        assert_eq!(e.to_string(), "그런 칸이 없다: 없는 칸 (칸: decision·question·todo·note)", "Display는 지금 글 언어");
+        assert_eq!(OpError::NotFound("b9".into()).message(Lang::En), "no such item on the board: b9");
+        assert_eq!(OpError::EmptyText.message(Lang::En), "text is empty");
+        assert_eq!(apply_section(&mut b, SectionOp::Remove { name: "결정".into() }).unwrap_err().message(Lang::En), "built-in sections cannot be changed or removed: 결정");
+        assert!(OpError::EmptyText.is_invalid() && !OpError::NotFound("b1".into()).is_invalid());
+        // board_read (Claude): 한국어 보드라도 기본 칸은 영어 제목
+        assert_eq!(text_in(&b, false, Lang::En), "(the board is empty)\n");
+        apply(&mut b, &mut next, Op::Add { kind: BoardKind::Decision, text: "pytest로".into(), detail: None, seq: None }).unwrap();
+        apply_section(&mut b, SectionOp::Add { name: "위험".into(), desc: Some("깨질 것".into()) }).unwrap();
+        apply(&mut b, &mut next, Op::Add { kind: custom("위험"), text: "느림".into(), detail: None, seq: None }).unwrap();
+        assert_eq!(text_in(&b, false, Lang::En), "User sections: 위험 (깨질 것)\n\nDecisions (decision)\n- b1 pytest로\n위험 (user section)\n- b2 느림\n");
+        assert_eq!(text(&b, false), "사용자 칸: 위험 (깨질 것)\n\n결정 (decision)\n- b1 pytest로\n위험 (사용자 칸)\n- b2 느림\n", "porchr board는 글 언어");
     }
 }

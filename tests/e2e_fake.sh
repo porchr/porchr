@@ -730,6 +730,29 @@ assert {"_raw": "\ufffd", "_rawHex": "c3"} in errs, errs
 PY
 pass "CLI의 UTF-8 아닌 줄·빈 줄·CRLF: 멈추지 않고 원본에 (UTF-8이 아니면 고친 글과 16진 바이트)"
 
+# 글 언어 (ADR-0028·0032): lang이 없으면 로케일이 ko여도 영어. 고친 lang은 코어를 다시 띄우지 않아도 따르고,
+# 보드는 처음 쓸 때의 언어를 지킨다
+"$BIN" stop > /dev/null
+: > "$PORCHR_CONFIG"
+LANG=ko_KR.UTF-8 LC_ALL=ko_KR.UTF-8 "$BIN" --help > "$TMP/help-en.txt"
+grep -q "^porchr: run coding agent CLIs separately from their UI" "$TMP/help-en.txt" || fail "lang이 없으면 영어 도움말 (로케일이 ko여도): $(head -3 "$TMP/help-en.txt")"
+SIDE="$(LANG=ko_KR.UTF-8 LC_ALL=ko_KR.UTF-8 "$BIN" new --cwd "$SANDBOX")"
+rpc board.add "{\"sessionId\":\"$SIDE\",\"kind\":\"decision\",\"text\":\"first in English\"}" > /dev/null || fail "영어 보드에 더하기"
+R="$(rpc board.add "{\"sessionId\":\"$SIDE\",\"kind\":\"없는칸\",\"text\":\"x\"}" || true)"
+grep -q "no such section" <<<"$R" || fail "lang이 없으면 코어 글도 영어 (코어를 띄운 곳의 로케일이 ko여도): $R"
+BOARD_E="$("$BIN" board "$SIDE" --path)"
+head -1 "$BOARD_E" | grep -q "^# Context board$" || fail "lang이 없으면 보드는 영어로 시작한다: $(cat "$BOARD_E")"
+grep -q "^## Decisions$" "$BOARD_E" || fail "영어 칸 제목: $(cat "$BOARD_E")"
+printf "$KO" > "$PORCHR_CONFIG"
+for _ in $(seq 1 40); do rpc board.add "{\"sessionId\":\"$SIDE\",\"kind\":\"없는칸\",\"text\":\"x\"}" | grep -q "그런 칸이 없다" && break; sleep 0.1; done
+R="$(rpc board.add "{\"sessionId\":\"$SIDE\",\"kind\":\"없는칸\",\"text\":\"x\"}" || true)"
+grep -q "그런 칸이 없다" <<<"$R" || fail "고친 lang은 코어를 다시 띄우지 않아도 따른다: $R"
+rpc board.add "{\"sessionId\":\"$SIDE\",\"kind\":\"decision\",\"text\":\"한국어로 둘째\"}" > /dev/null || fail "한국어로 바꾼 뒤 더하기"
+{ grep -q "^## Decisions$" "$BOARD_E" && grep -q "^- 한국어로 둘째" "$BOARD_E" && ! grep -q "^## 결정" "$BOARD_E"; } || fail "보드는 처음 쓸 때의 언어를 지킨다: $(cat "$BOARD_E")"
+"$BIN" --help | grep -q "^porchr: 코딩 에이전트 CLI를 UI와 떼어 부린다" || fail "lang = ko면 한국어 도움말"
+"$BIN" stop > /dev/null
+pass "글 언어: lang이 없으면 로케일이 ko여도 영어 (CLI·코어·보드), 고친 lang은 코어를 다시 띄우지 않아도, 보드는 처음 쓸 때의 언어를 지킨다"
+
 if [ -n "${PORCHR_OLD_BIN:-}" ]; then
   SIDM="$("$PORCHR_OLD_BIN" new --cwd "$SANDBOX")"
   "$PORCHR_OLD_BIN" prompt "$SIDM" "옛 porchr" --wait > /dev/null

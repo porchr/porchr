@@ -384,7 +384,7 @@ pass "세션 지우기: 도는 에이전트 멈춤, 휴지통으로, 목록·색
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_ARGV_LOG="$TMP/argv-board.log"
 export PORCHR_FAKE_MCP_CALLS='[{"name":"board_add","arguments":{"kind":"question","text":"시험 도구를 무엇으로 할지"}},{"name":"board_add","arguments":{"kind":"todo","text":"CI 붙이기","detail":"GitHub에 올린 뒤"}},{"name":"board_update","arguments":{"id":"b1","kind":"decision","text":"시험은 pytest로"}},{"name":"board_remove","arguments":{"id":"b9"}}]'
 SIDB="$("$BIN" new --cwd "$SANDBOX")"
-"$BIN" board "$SIDB" | grep -q "보드가 비어 있다" || fail "새 세션의 보드는 비어 있다"
+B0="$("$BIN" board "$SIDB" 2>&1 || true)"; grep -q "보드가 비어 있다" <<<"$B0" || fail "새 세션의 보드는 비어 있다: $B0"
 [ -f "$TMP/state/sessions/$SIDB/board.md" ] && fail "읽기만 해서는 board.md를 만들지 않는다"
 # 다른 연결: 보드 알림을 받는다 (에이전트가 고친 것 3번, 그다음 파일을 직접 고친 것)
 python3 -I - "$PORCHR_SOCKET" "$SIDB" > "$TMP/board-notes.txt" <<'PY' &
@@ -431,7 +431,7 @@ BOARD_MD="$("$BIN" board "$SIDB" --path)"
 [ "$BOARD_MD" = "$TMP/state/sessions/$SIDB/board.md" ] || fail "--path는 세션 폴더의 board.md다: $BOARD_MD"
 grep -q "^- 시험은 pytest로 <!-- b1 seq:[0-9]* -->$" "$BOARD_MD" || fail "board.md에 항목·id·seq가 있어야 한다: $(cat "$BOARD_MD")"
 grep -q "^  GitHub에 올린 뒤$" "$BOARD_MD" || fail "자세히는 두 칸 들여 쓴 줄이다"
-"$BIN" board "$SIDB" | grep -q "^- b2 \[ \] CI 붙이기  (seq [0-9]*)$" || fail "porchr board가 항목을 보여 줘야 한다: $("$BIN" board "$SIDB")"
+grep -q "^- b2 \[ \] CI 붙이기  (seq [0-9]*)$" <<<"$("$BIN" board "$SIDB")" || fail "porchr board가 항목을 보여 줘야 한다: $("$BIN" board "$SIDB")"
 pass "맥락 보드: --mcp-config·--allowedTools로 띄움, 도구 호출 → board.md, 원래 메시지 = 도구 호출 seq, 없는 id는 도구 오류"
 # nvim에서 고친 것처럼: 메모 칸에 id 없는 줄을 더한다 → 코어가 다시 읽고 id를 붙여 알린다
 python3 -I -c 'import sys; p=sys.argv[1]; s=open(p).read().replace("## 메모\n", "## 메모\n\n- 손으로 더한 메모\n"); open(p,"w").write(s)' "$BOARD_MD"
@@ -442,10 +442,10 @@ grep -q "^- 손으로 더한 메모 <!-- b3 -->$" "$BOARD_MD" || fail "밖에서
 pass "맥락 보드: 파일을 직접 고치면 다시 읽고 새 줄에 id를 붙여 board.changed(by=file)"
 # MCP 상태: 띄운 뒤 mcp_status로 고친다 (가짜는 porchr를 connected로 답한다)
 for _ in $(seq 1 60); do
-  "$BIN" events "$SIDB" | grep -q '"mcpServers":\[{"name":"porchr","status":"connected"}\]' && break
+  grep -q '"mcpServers":\[{"name":"porchr","status":"connected"}\]' <<<"$("$BIN" events "$SIDB")" && break
   sleep 0.1
 done
-"$BIN" events "$SIDB" | grep -q '"mcpServers":\[{"name":"porchr","status":"connected"}\]' || fail "mcp_status 답으로 MCP 상태를 고쳐야 한다"
+grep -q '"mcpServers":\[{"name":"porchr","status":"connected"}\]' <<<"$("$BIN" events "$SIDB")" || fail "mcp_status 답으로 MCP 상태를 고쳐야 한다"
 grep -q '"subtype":"mcp_status"' "$TMP/state/sessions/$SIDB/raw.jsonl" || fail "mcp_status를 물어야 한다"
 pass "MCP 상태: 띄운 뒤 mcp_status로 고친다"
 "$BIN" rm "$SIDB" > /dev/null
@@ -474,10 +474,10 @@ PY
 "$BIN" stop > /dev/null
 export PORCHR_FAKE_MCP_CALLS='[{"name":"board_add","arguments":{"kind":"요구사항","text":"한글 입력이 돼야 한다"}},{"name":"board_add","arguments":{"kind":"없는칸","text":"x"}},{"name":"board_add","arguments":{"kind":"note","text":"옮길 메모"}},{"name":"board_update","arguments":{"id":"b2","kind":"요구사항"}}]'
 SIDU="$("$BIN" new --cwd "$SANDBOX")"
-"$BIN" board "$SIDU" | grep -q "사용자 칸" && fail "설정 칸이 없으면 사용자 칸도 없다"
+grep -q "사용자 칸" <<<"$("$BIN" board "$SIDU")" && fail "설정 칸이 없으면 사용자 칸도 없다"
 printf "$KO"'[board]\nsections = [{ name = "요구사항", desc = "사용자가 요구한 기능" }]\n' > "$PORCHR_CONFIG"
-for _ in $(seq 1 40); do "$BIN" board "$SIDU" | grep -q "사용자 칸: 요구사항 (사용자가 요구한 기능)" && break; sleep 0.1; done
-"$BIN" board "$SIDU" | grep -q "사용자 칸: 요구사항 (사용자가 요구한 기능)" || fail "설정 칸은 코어를 다시 띄우지 않아도 보인다: $("$BIN" board "$SIDU")"
+for _ in $(seq 1 40); do grep -q "사용자 칸: 요구사항 (사용자가 요구한 기능)" <<<"$("$BIN" board "$SIDU")" && break; sleep 0.1; done
+grep -q "사용자 칸: 요구사항 (사용자가 요구한 기능)" <<<"$("$BIN" board "$SIDU")" || fail "설정 칸은 코어를 다시 띄우지 않아도 보인다: $("$BIN" board "$SIDU")"
 "$BIN" prompt "$SIDU" "사용자 칸 시험" --wait > "$TMP/board-u.txt"
 unset PORCHR_FAKE_MCP_CALLS
 grep -q "\[도구\] 보드 + 요구사항: 한글 입력이 돼야 한다" "$TMP/board-u.txt" || fail "에이전트가 사용자 칸에 적는다: $(cat "$TMP/board-u.txt")"
@@ -499,7 +499,7 @@ rpc board.section_update "{\"sessionId\":\"$SIDU\",\"name\":\"위험\",\"newName
 grep -q "^## 리스크$" "$BOARD_U" || fail "이름을 바꾸면 제목도: $(cat "$BOARD_U")"
 R="$(rpc board.section_remove "{\"sessionId\":\"$SIDU\",\"name\":\"리스크\"}")" || fail "세션 칸 지우기"
 grep -q '"moved": 1' <<<"$R" || fail "지우면 항목은 메모로 옮긴다: $R"
-"$BIN" board "$SIDU" | grep -A3 "^메모 (note)" | grep -q "소켓 경로 길이" || fail "옮긴 항목은 메모에: $("$BIN" board "$SIDU")"
+M3="$(grep -A3 "^메모 (note)" <<<"$("$BIN" board "$SIDU")" || true)"; grep -q "소켓 경로 길이" <<<"$M3" || fail "옮긴 항목은 메모에: $("$BIN" board "$SIDU")"
 pass "맥락 보드 세션 칸: 더하기(제목·설명 줄), 기본 이름·설정 칸은 거절, 이름 바꾸기, 지우면 항목은 메모로"
 # 설정에서 칸을 빼면: 항목이 있으면 그 세션의 칸으로 남는다
 printf "$KO" > "$PORCHR_CONFIG"
@@ -749,7 +749,7 @@ R="$(rpc board.add "{\"sessionId\":\"$SIDE\",\"kind\":\"없는칸\",\"text\":\"x
 grep -q "그런 칸이 없다" <<<"$R" || fail "고친 lang은 코어를 다시 띄우지 않아도 따른다: $R"
 rpc board.add "{\"sessionId\":\"$SIDE\",\"kind\":\"decision\",\"text\":\"한국어로 둘째\"}" > /dev/null || fail "한국어로 바꾼 뒤 더하기"
 { grep -q "^## Decisions$" "$BOARD_E" && grep -q "^- 한국어로 둘째" "$BOARD_E" && ! grep -q "^## 결정" "$BOARD_E"; } || fail "보드는 처음 쓸 때의 언어를 지킨다: $(cat "$BOARD_E")"
-"$BIN" --help | grep -q "^porchr: 코딩 에이전트 CLI를 UI와 떼어 부린다" || fail "lang = ko면 한국어 도움말"
+grep -q "^porchr: 코딩 에이전트 CLI를 UI와 떼어 부린다" <<<"$("$BIN" --help)" || fail "lang = ko면 한국어 도움말"
 "$BIN" stop > /dev/null
 pass "글 언어: lang이 없으면 로케일이 ko여도 영어 (CLI·코어·보드), 고친 lang은 코어를 다시 띄우지 않아도, 보드는 처음 쓸 때의 언어를 지킨다"
 

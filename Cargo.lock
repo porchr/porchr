@@ -909,9 +909,11 @@ version = "0.1.0-dev.0"
 dependencies = [
  "anyhow",
  "porchr-claude",
+ "porchr-client",
  "porchr-core",
  "porchr-proto",
  "rusqlite",
+ "rust-i18n",
  "serde_json",
  "uuid",
 ]

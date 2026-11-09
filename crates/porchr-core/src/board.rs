@@ -136,16 +136,21 @@ fn header(lang: Lang) -> String {
     format!("# {}\n\n<!-- {} -->\n", board_title(lang), t!("board.header_note", locale = lang.code()))
 }
 
-/// 보드 파일의 언어: 맨 위 제목, 없으면 기본 칸 제목으로. 알 수 없으면(빈 파일, 사용자 칸만) None
+/// 보드 파일의 언어: 맨 위 제목, 없으면 기본 칸 제목으로 (한국어 제목이 하나라도 있으면 한국어: 맨 위 제목이 없는 옛 보드는
+/// 한국어였다). 알 수 없으면(빈 파일, 사용자 칸만) None
 pub fn detect_lang(md: &str) -> Option<Lang> {
-    let mut by_section = None;
+    let mut by_section: Option<Lang> = None;
     for line in md.lines().map(str::trim) {
         if let Some(t) = line.strip_prefix("# ") {
             if let Some(l) = Lang::ALL.into_iter().find(|l| board_title(*l).eq_ignore_ascii_case(t.trim())) {
                 return Some(l);
             }
         } else if let Some(h) = line.strip_prefix("## ") {
-            by_section = by_section.or_else(|| BoardKind::title_lang(split_heading(h).0));
+            match BoardKind::title_lang(split_heading(h).0) {
+                Some(Lang::Ko) => by_section = Some(Lang::Ko),
+                Some(l) => by_section = by_section.or(Some(l)),
+                None => {}
+            }
         }
     }
     by_section
@@ -286,6 +291,9 @@ pub fn parse_in(md: &str, defs: &[SectionDef], lang: Lang) -> Parsed {
         item: BoardItem { id: String::new(), kind: BoardKind::Note, text, detail: None, done: false, seq: None },
         details: vec![],
     };
+    // 칸 제목은 그 파일의 언어로 읽는다 (다른 언어의 제목은 사용자 칸, 검토 R1)
+    let found = detect_lang(md);
+    let file_lang = found.unwrap_or(lang);
     for line in md.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -313,7 +321,7 @@ pub fn parse_in(md: &str, defs: &[SectionDef], lang: Lang) -> Parsed {
             in_item = false;
             let (name, config) = split_heading(h);
             let name = one_line(name);
-            kind = BoardKind::from_name(&name);
+            kind = BoardKind::from_heading(&name, file_lang);
             if kind.is_custom() {
                 if name.is_empty() {
                     kind = BoardKind::Note;
@@ -372,7 +380,6 @@ pub fn parse_in(md: &str, defs: &[SectionDef], lang: Lang) -> Parsed {
             rewrite = true;
         }
     }
-    let found = detect_lang(md);
     let sections = assemble(&files, defs, &items, found.unwrap_or(lang));
     items.sort_by_key(|i| kind_order(&i.kind, &sections));
     Parsed { board: Board { items, sections }, rewrite, lang: found }
@@ -813,6 +820,10 @@ impl BoardFile {
         std::fs::write(&tmp, render(&self.board, lang)).with_context(|| t!("board.write_failed", path = tmp.display()))?;
         std::fs::rename(&tmp, &self.path).with_context(|| t!("board.write_failed", path = self.path.display()))?;
         self.lang = Some(lang);
+        // 처음 쓸 때 언어가 정해진다: 읽을 때 다른 언어로 만든 기본 칸 제목을 파일과 맞춘다 (검토 R4)
+        for sec in self.board.sections.iter_mut().filter(|sec| !sec.kind.is_custom()) {
+            sec.title = sec.kind.title(lang).to_string();
+        }
         self.stamp = stamp_of(&self.path);
         Ok(())
     }
@@ -1101,6 +1112,45 @@ mod tests {
         for bad in ["Decisions", "open questions", "TO DO", "Notes"] {
             assert!(check_name(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn heading_titles_are_read_in_the_board_file_language() {
+        // 검토 R1: main에서는 "Notes"·"To do"를 한국어 보드의 사용자 칸 이름으로 쓸 수 있었다.
+        // 영어 제목을 어느 보드에서나 기본 칸으로 읽으면 그 칸이 기본 칸에 섞이고 다시 쓸 때 제목·설명이 사라진다
+        ko();
+        let md = "# 맥락 보드\n\n## 메모\n- 기본 메모 <!-- b1 -->\n\n## Notes\n<!-- 설명: 회의 메모 -->\n- 회의 <!-- b2 -->\n\n## To do <!-- 설정 -->\n- 설정 칸 항목 <!-- b3 -->\n";
+        let p = parse_in(md, &[], Lang::Ko);
+        let kind_of = |id: &str| p.board.items.iter().find(|i| i.id == id).unwrap().kind.clone();
+        assert_eq!(kind_of("b1"), BoardKind::Note);
+        assert_eq!(kind_of("b2"), custom("Notes"));
+        assert_eq!(kind_of("b3"), custom("To do"));
+        let out = render(&p.board, Lang::Ko);
+        assert!(out.contains("## Notes\n") && out.contains("회의 메모") && out.contains("- 회의 <!-- b2 -->"), "{out}");
+        assert!(out.contains("- 설정 칸 항목 <!-- b3 -->") && !out.contains("[ ] 설정 칸 항목"), "{out}");
+        // 영어 보드는 거꾸로 한국어 제목이 사용자 칸. 영어 이름(decision …)은 어느 보드에서나 기본 칸
+        let p = parse_in("# Context board\n\n## 메모\n- x <!-- b1 -->\n\n## todo\n- [ ] y <!-- b2 -->\n", &[], Lang::En);
+        let kind_of = |id: &str| p.board.items.iter().find(|i| i.id == id).unwrap().kind.clone();
+        assert_eq!(kind_of("b1"), custom("메모"));
+        assert_eq!(kind_of("b2"), BoardKind::Todo);
+    }
+
+    #[test]
+    fn first_write_in_another_language_retitles_the_sections() {
+        // 검토 R4: 없는 보드를 한 언어로 읽은 뒤 다른 언어로 처음 쓰면, 파일과 메모리의 기본 칸 제목이 어긋났다
+        ko();
+        let dir = std::env::temp_dir().join(format!("porchr-board-relang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+        std::fs::remove_file(&path).ok();
+        let mut f = BoardFile::new(path.clone(), Sections::default());
+        f.refresh().unwrap();
+        assert_eq!(f.board().sections[0].title, "결정");
+        f.lang = Some(Lang::En); // 그 사이에 글 언어가 영어로 바뀌었다 (시험은 한국어로 못 박혀 있다)
+        f.apply(Op::Add { kind: BoardKind::Decision, text: "x".into(), detail: None, seq: None }).unwrap().unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("## Decisions"));
+        assert_eq!(f.board().sections[0].title, "Decisions", "메모리의 칸 제목도 파일 언어로");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

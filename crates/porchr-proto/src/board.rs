@@ -67,6 +67,16 @@ impl BoardKind {
         Self::parse(s).unwrap_or_else(|| Self::Custom(s.trim().to_string()))
     }
 
+    /// 한 언어의 보드 파일에서 칸 제목을 읽는다: 영어 이름(decision …)이나 그 언어의 칸 제목이면 기본 칸, 아니면 사용자 칸.
+    /// 다른 언어의 제목은 사용자 칸이다 (옛 한국어 보드에는 `Notes` 같은 사용자 칸이 있을 수 있다)
+    pub fn from_heading(s: &str, lang: Lang) -> Self {
+        let t = s.trim();
+        Self::ALL
+            .into_iter()
+            .find(|k| k.name().eq_ignore_ascii_case(t) || k.title(lang).eq_ignore_ascii_case(t))
+            .unwrap_or_else(|| Self::Custom(t.to_string()))
+    }
+
     pub fn is_custom(&self) -> bool {
         matches!(self, Self::Custom(_))
     }

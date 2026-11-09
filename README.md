@@ -46,6 +46,9 @@ UI 없이 돌아가는 서버. 여러 회사의 코딩 에이전트 CLI를 실�
 - **처음 실행 답 (ADR-0024, 7-1a):** 새 세션을 어떤 권한 모드로 띄울지. 셋(manual·auto·bypass)에서 고르고, 답은 `~/.local/state/porchr/setup.json`에 둔다 (`~/.config`에는 쓰지 않는다). `porchr setup`(번호로 고르기, `--permission-mode manual|auto|bypass`로 바로), porchr-ui 처음 실행 창(답도 설정 파일 값도 없으면 켤 때 뜬다), porchr-nvim `Space ap`이 같은 답을 쓴다. RPC `setup.get`·`setup.set`, 알림 `setup.changed`
   - 순서: 세션 옵션 > 설정 파일 `[claude] default_permission_mode` > 처음 실행 답 > 없음(claude 자기 설정. `claude -p`의 내장 기본값은 manual). 창에 없는 모드(acceptEdits, plan, dontAsk)는 설정 파일이나 세션 옵션으로
   - bypass 줄에는 Claude Code가 대화형으로 bypass를 켤 때 띄우는 경고 창의 글을 그대로 옮긴다 (`-p`에서는 그 창이 뜨지 않는다. 2.1.319에서 옮겼다, `crates/porchr-claude/src/lib.rs`)
+- **글 언어 (ADR-0028·0032):** 설정 파일 맨 위 `lang = "ko"` 또는 `"en"`. 없으면 영어다 (셸 로케일은 보지 않는다). 코어 기록·오류, CLI 글·도움말, 보드 기본 칸 이름이 따른다. 고치면 코어는 1초쯤 뒤 새 글부터 그 언어로 쓴다 (기록에 이미 남은 글은 그대로). 모르는 값이면 영어로 돌고 알린다
+  - board.md의 칸 제목은 그 보드를 처음 쓸 때의 언어로 쓰고, 읽을 때는 두 언어 제목을 다 기본 칸으로 안다
+  - 에이전트 출력은 번역하지 않는다. Claude에게 가는 글(MCP 안내 글·도구 설명·거절 글)은 `lang`과 상관없이 영어 하나다 (아래 표)
 - **에이전트 입출력 그대로 (ADR-0023, PHILOSOPHY.md 1~3번):** 에이전트 CLI가 낸 것은 자르지도 버리지도 않는다. 메시지 모양이 아닌 것(작업 알림, 훅 출력, 표준 에러, 모르는 종류)은 `agent_output` 이벤트로 낸다. 손대는 예외는 ADR-0023의 목록뿐이다. porchr가 입력에 더한 것은 띄울 때마다 `agent_launch` 이벤트로 남기고 아래 표에 둔다
 - **에이전트 간 전달:** 코어의 도구를 MCP 서버로 에이전트에게 노출한다
 - **상태 감지:** 훅 보고, OSC 7501, 화면 규칙, PTY 활동을 합쳐서 판단한다

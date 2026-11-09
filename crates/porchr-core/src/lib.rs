@@ -33,3 +33,9 @@ pub use porchr_client::lang;
 
 /// 이 porchr의 버전 (원본의 실행 머리줄, `agent_launch.porchrVersion`, ADR-0031)
 pub const PORCHR_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(test)]
+mod i18n_tests {
+    // 번역 파일 검사: 두 언어·같은 %{이름}·쓰는 키가 다 있다·쓰지 않는 키 없음 (ADR-0028)
+    porchr_client::i18n_check_tests!();
+}

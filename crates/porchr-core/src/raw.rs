@@ -204,7 +204,7 @@ fn open_segments(dir: &Path) -> Result<Vec<Opened>> {
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    Err(last_err.map(Into::into).unwrap_or_else(|| anyhow::anyhow!("{}: 원본 조각이 계속 바뀐다", dir.display())))
+    Err(last_err.map(Into::into).unwrap_or_else(|| anyhow::anyhow!("{}", t!("raw.keeps_changing", path = dir.display()))))
 }
 
 /// 조각 하나의 줄을 차례로 (압축 조각은 풀면서). 줄은 바이트 그대로 (UTF-8이 아니어도, 검토 R2).
@@ -372,7 +372,7 @@ fn compress_one(src: &Path, dst: &Path, stop: &dyn Fn() -> bool) -> Result<()> {
             loop {
                 // 1MB마다 멈춤을 본다: 코어를 끌 때 큰 원본이어도 곧 멈춘다 (원래 파일은 그대로, 다음에 다시 한다)
                 if stop() {
-                    anyhow::bail!("{}: 코어를 꺼서 압축을 멈췄다 (다음에 다시 한다)", src.display());
+                    anyhow::bail!("{}", t!("raw.compress_stopped", path = src.display()));
                 }
                 let n = inp.read(&mut buf)?;
                 if n == 0 {
@@ -384,7 +384,7 @@ fn compress_one(src: &Path, dst: &Path, stop: &dyn Fn() -> bool) -> Result<()> {
             out.sync_all()?;
         }
         if !same_bytes(src, &tmp)? {
-            anyhow::bail!("{}: 압축을 풀었더니 바이트가 다르다 (원래 파일은 그대로 둔다)", src.display());
+            anyhow::bail!("{}", t!("raw.compress_mismatch", path = src.display()));
         }
         OpenOptions::new().write(true).open(&tmp)?.set_modified(wrote)?;
         std::fs::rename(&tmp, dst)?;

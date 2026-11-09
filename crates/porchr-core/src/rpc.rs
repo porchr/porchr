@@ -33,14 +33,14 @@ pub async fn serve(hub: Arc<Hub>, listener: UnixListener) -> Result<()> {
                     let h = hub.clone();
                     tokio::spawn(async move {
                         if let Err(e) = handle_conn(h, stream).await {
-                            plog!("연결 오류: {e:#}");
+                            plog!("{}", t!("rpc.conn_error", error = format!("{e:#}")));
                         }
                     });
                 }
-                Err(e) => plog!("accept 오류: {e}"),
+                Err(e) => plog!("{}", t!("rpc.accept_error", error = e)),
             },
             _ = hub.shutdown.notified() => {
-                plog!("core.shutdown 요청을 받았다");
+                plog!("{}", t!("rpc.shutdown_requested"));
                 return Ok(());
             }
         }
@@ -48,7 +48,7 @@ pub async fn serve(hub: Arc<Hub>, listener: UnixListener) -> Result<()> {
 }
 
 fn to_line<T: Serialize>(v: &T) -> String {
-    serde_json::to_string(v).unwrap_or_else(|e| format!(r#"{{"jsonrpc":"2.0","error":{{"code":-32603,"message":"직렬화 실패: {e}"}}}}"#))
+    serde_json::to_string(v).unwrap_or_else(|e| format!(r#"{{"jsonrpc":"2.0","error":{{"code":-32603,"message":"{}"}}}}"#, t!("rpc.serialize_failed", error = e)))
 }
 
 fn ok_line(id: Value, result: Value) -> String {
@@ -64,7 +64,7 @@ fn notification<T: Serialize>(method: &str, params: &T) -> String {
 }
 
 fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
-    serde_json::from_value(params).map_err(|e| rpc_err(code::INVALID_PARAMS, format!("인자가 잘못됐다: {e}")))
+    serde_json::from_value(params).map_err(|e| rpc_err(code::INVALID_PARAMS, t!("rpc.bad_params", error = e)))
 }
 
 fn to_value<T: Serialize>(v: T) -> Result<Value, RpcError> {
@@ -275,7 +275,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             });
             Ok(json!({}))
         }
-        other => Err(rpc_err(code::METHOD_NOT_FOUND, format!("모르는 메서드: {other}"))),
+        other => Err(rpc_err(code::METHOD_NOT_FOUND, t!("rpc.unknown_method", method = other))),
     }
 }
 
@@ -317,7 +317,7 @@ fn spawn_forwarder(session: Arc<Session>, mut rx: broadcast::Receiver<Event>, af
                     sent = ev.seq;
                 }
                 Err(RecvError::Lagged(n)) => {
-                    plog!("세션 {}: 구독자가 {n}개 밀렸다. 저장소에서 다시 채운다", session.id);
+                    plog!("{}", t!("rpc.subscriber_lagged", id = session.id, n = n));
                     if !send_backlog(&session, &mut sent, &tx).await {
                         return;
                     }
@@ -340,7 +340,7 @@ async fn send_backlog(session: &Session, sent: &mut u64, tx: &mpsc::Sender<Strin
             true
         }
         Err(e) => {
-            plog!("세션 {}: 저장소를 읽지 못했다: {e:#}", session.id);
+            plog!("{}", t!("rpc.store_read_failed", id = session.id, error = format!("{e:#}")));
             true
         }
     }

@@ -1,0 +1,5 @@
+_version: 2
+# 맥락 보드 글 (ADR-0020·0021·0028). Claude에게 가는 글은 여기 두지 않는다 (mcp.rs의 영어 상수)
+board.config_duplicate:
+  en: "[board] sections: duplicate section name %{name}"
+  ko: "[board] sections: 겹친 칸 이름 %{name}"

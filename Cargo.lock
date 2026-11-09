@@ -891,6 +891,7 @@ dependencies = [
  "anyhow",
  "porchr-client",
  "porchr-proto",
+ "rust-i18n",
  "serde",
  "serde_json",
  "tokio",

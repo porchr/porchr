@@ -5,6 +5,12 @@
 //! - 저장: [`store::EventLog`](JSONL 원본, 이 crate)와 [`index::Index`](다시 만들 수 있는 색인, `porchr-index-sqlite`)
 //! - UI 통신: [`rpc`] 모듈과 `porchr-client` 안에만 JSON-RPC 틀이 있다
 
+// 글 두 언어 (ADR-0028·0032): locales/*.yml, 고르는 것은 porchr_client::lang
+rust_i18n::i18n!("locales", fallback = "en");
+
+#[macro_use]
+extern crate rust_i18n;
+
 #[macro_use]
 pub mod log;
 pub mod adapter;

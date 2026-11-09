@@ -7,9 +7,22 @@ use std::path::Path;
 
 pub use porchr_proto::Lang;
 
+/// 시험이 언어를 못 박았다 ([`pin`])
+static PINNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// 이 프로세스의 글 언어를 바꾼다
 pub fn set(l: Lang) {
+    if !PINNED.load(std::sync::atomic::Ordering::Relaxed) {
+        rust_i18n::set_locale(l.code());
+    }
+}
+
+/// 시험용: 언어를 정하고 그 뒤로는 [`set`]·[`apply`]가 바꾸지 않는다. 시험은 한 프로세스에서 같이 돌고,
+/// 코어를 띄우는 시험은 설정 파일(`lang` 없음 → 영어)을 읽는다. 글을 맞대는 시험은 모두 `pin(Lang::Ko)`를 부른다
+#[doc(hidden)]
+pub fn pin(l: Lang) {
     rust_i18n::set_locale(l.code());
+    PINNED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// 지금 글 언어

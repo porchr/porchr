@@ -45,8 +45,11 @@ pub struct Hub {
     raw_wake: Notify,
 }
 
-/// 설정 파일의 맥락 보드 칸 (읽지 못하면 없음). 알릴 것은 코어 기록에
+/// 설정 파일을 (다시) 읽었을 때: 글 언어를 맞추고 맥락 보드 칸을 돌려준다 (읽지 못하면 없음). 알릴 것은 코어 기록에
 fn load_board_sections(config: &std::path::Path) -> Vec<crate::board::SectionDef> {
+    if let Some(w) = porchr_client::lang::apply(config) {
+        plog!("{w}");
+    }
     match config::load(config) {
         Ok(c) => {
             let (defs, warns) = crate::board::clean_defs(c.board.sections);

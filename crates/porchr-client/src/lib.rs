@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn version_gap_only_when_versions_differ() {
-        crate::lang::set(crate::lang::Lang::Ko);
+        crate::lang::pin(crate::lang::Lang::Ko);
         assert_eq!(VersionGap::of("0.1.0", "0.1.0"), None);
         let g = VersionGap::of("0.1.0", "0.1.1").unwrap();
         assert!(g.message().starts_with("도는 코어 0.1.0, 깐 porchr 0.1.1: "), "{}", g.message());

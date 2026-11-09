@@ -96,7 +96,7 @@ pub fn clean_defs(defs: Vec<SectionDef>) -> (Vec<SectionDef>, Vec<String>) {
     let mut warns = vec![];
     for d in defs {
         match check_name(&d.name) {
-            Ok(n) if out.iter().any(|o| same_name(&o.name, &n)) => warns.push(format!("[board] sections: 겹친 칸 이름 {n}")),
+            Ok(n) if out.iter().any(|o| same_name(&o.name, &n)) => warns.push(t!("board.config_duplicate", name = n).into_owned()),
             Ok(n) => out.push(SectionDef { name: n, desc: d.desc.as_deref().map(one_line).filter(|x| !x.is_empty()) }),
             Err(e) => warns.push(format!("[board] sections: {e} ({})", d.name)),
         }

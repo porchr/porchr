@@ -36,3 +36,5 @@ uuid = { version = "1", features = ["v4"] }
 # 원본 압축 (ADR-0030). zstdcat으로 그대로 풀린다
 zstd = "0.13"
 agent-client-protocol-schema = "1.15"
+# 화면·CLI 글 두 언어 (ADR-0028·0032). 언어마다 YAML이 아니라 한 파일에 en·ko를 같이 둔다 (_version: 2)
+rust-i18n = "4.2"

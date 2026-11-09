@@ -5,8 +5,14 @@
 //!
 //! JSON-RPC 틀은 이 crate와 코어의 RPC 모듈 안에만 둔다. 전송을 바꾸면 여기만 고친다 (ADR-0012).
 
+rust_i18n::i18n!("locales", fallback = "en");
+
+#[macro_use]
+extern crate rust_i18n;
+
 pub mod client;
 mod conn;
+pub mod lang;
 pub mod mux;
 pub mod paths;
 
@@ -40,10 +46,10 @@ impl Compat {
         match self {
             Self::Ok => None,
             Self::CoreNewer { core, client } => {
-                Some(format!("코어의 프로토콜({core})이 이 클라이언트({client})보다 새것이다. porchr-ui를 올린다"))
+                Some(t!("compat.core_newer", core = core, client = client).into_owned())
             }
             Self::CoreOlder { core, client } => {
-                Some(format!("코어의 프로토콜({core})이 이 클라이언트({client})보다 옛것이다. porchr를 올리고 코어를 다시 띄운다 (porchr stop)"))
+                Some(t!("compat.core_older", core = core, client = client).into_owned())
             }
         }
     }
@@ -65,10 +71,7 @@ impl VersionGap {
     }
 
     pub fn message(&self) -> String {
-        format!(
-            "도는 코어 {}, 깐 porchr {}: 도는 턴이 없을 때 porchr stop 하면 다음 porchr ui가 새 코어를 띄운다",
-            self.running, self.installed
-        )
+        t!("version.gap", running = self.running, installed = self.installed).into_owned()
     }
 }
 
@@ -132,6 +135,7 @@ mod tests {
 
     #[test]
     fn version_gap_only_when_versions_differ() {
+        crate::lang::set(crate::lang::Lang::Ko);
         assert_eq!(VersionGap::of("0.1.0", "0.1.0"), None);
         let g = VersionGap::of("0.1.0", "0.1.1").unwrap();
         assert!(g.message().starts_with("도는 코어 0.1.0, 깐 porchr 0.1.1: "), "{}", g.message());

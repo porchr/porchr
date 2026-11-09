@@ -1,0 +1,44 @@
+_version: 2
+# porchr-client 글 (ADR-0028·0032). 키 하나에 en·ko를 같이 둔다. 값은 늘 큰따옴표로 쓴다
+lang.unknown:
+  en: "lang must be \"ko\" or \"en\": %{value} (using en)"
+  ko: "lang은 \"ko\"나 \"en\"이다: %{value} (en으로 간다)"
+conn.core_off:
+  en: "the core is not running (%{socket}: %{error})"
+  ko: "코어가 꺼져 있다 (%{socket}: %{error})"
+conn.no_socket:
+  en: "started the core, but its socket did not open within 5 seconds. Log: %{log}"
+  ko: "코어를 띄웠지만 5초 안에 소켓이 열리지 않았다. 로그: %{log}"
+conn.spawn_failed:
+  en: "could not start the core (porchr daemon)"
+  ko: "코어(porchr daemon)를 띄우지 못했다"
+compat.core_newer:
+  en: "the core's protocol (%{core}) is newer than this client's (%{client}). Upgrade porchr-ui"
+  ko: "코어의 프로토콜(%{core})이 이 클라이언트(%{client})보다 새것이다. porchr-ui를 올린다"
+compat.core_older:
+  en: "the core's protocol (%{core}) is older than this client's (%{client}). Upgrade porchr and restart the core (porchr stop)"
+  ko: "코어의 프로토콜(%{core})이 이 클라이언트(%{client})보다 옛것이다. porchr를 올리고 코어를 다시 띄운다 (porchr stop)"
+version.gap:
+  en: "running core %{running}, installed porchr %{installed}: run porchr stop when no turn is running, and the next porchr ui starts the new core"
+  ko: "도는 코어 %{running}, 깐 porchr %{installed}: 도는 턴이 없을 때 porchr stop 하면 다음 porchr ui가 새 코어를 띄운다"
+paths.no_home:
+  en: "the HOME environment variable is not set"
+  ko: "HOME 환경 변수가 없다"
+paths.socket_too_long:
+  en: "socket path is too long (%{len} bytes, limit %{max}): %{path}"
+  ko: "소켓 경로가 너무 길다 (%{len}바이트, 한도 %{max}): %{path}"
+paths.mkdir_failed:
+  en: "cannot create %{path}"
+  ko: "%{path} 를 만들 수 없다"
+rpc.disconnected:
+  en: "the core closed the connection"
+  ko: "코어가 연결을 끊었다"
+rpc.error:
+  en: "%{message} (code %{code})"
+  ko: "%{message} (코드 %{code})"
+rpc.bad_response:
+  en: "the response has an unexpected shape"
+  ko: "응답 모양이 다르다"
+rpc.send_failed:
+  en: "could not send to the core: %{error}"
+  ko: "코어에 보내지 못했다: %{error}"

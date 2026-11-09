@@ -28,7 +28,7 @@ pub struct Paths {
 impl Paths {
     pub fn from_env() -> Result<Self> {
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        let need_home = || home.clone().context("HOME 환경 변수가 없다");
+        let need_home = || home.clone().with_context(|| t!("paths.no_home"));
         let config = match (std::env::var_os("PORCHR_CONFIG"), std::env::var_os("XDG_CONFIG_HOME")) {
             (Some(p), _) => PathBuf::from(p),
             (None, Some(x)) => PathBuf::from(x).join("porchr/config.toml"),
@@ -49,7 +49,7 @@ impl Paths {
         };
         let len = socket.as_os_str().len();
         if len > MAX_SOCKET_PATH {
-            bail!("소켓 경로가 너무 길다 ({len}바이트, 한도 {MAX_SOCKET_PATH}): {}", socket.display());
+            bail!("{}", t!("paths.socket_too_long", len = len, max = MAX_SOCKET_PATH, path = socket.display()));
         }
         Ok(Self { socket, state, config, data })
     }
@@ -87,7 +87,7 @@ impl Paths {
 
     pub fn ensure_dirs(&self) -> Result<()> {
         if let Some(dir) = self.socket.parent() {
-            fs::create_dir_all(dir).with_context(|| format!("{} 를 만들 수 없다", dir.display()))?;
+            fs::create_dir_all(dir).with_context(|| t!("paths.mkdir_failed", path = dir.display()))?;
             fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
         }
         fs::create_dir_all(self.sessions_dir())?;

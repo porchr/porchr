@@ -30,7 +30,7 @@ pub struct CallError(pub RpcError);
 
 impl std::fmt::Display for CallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} (코드 {})", self.0.message, self.0.code)
+        write!(f, "{}", t!("rpc.error", message = self.0.message, code = self.0.code))
     }
 }
 
@@ -77,9 +77,9 @@ impl MuxClient {
         line.push('\n');
         if let Err(e) = self.wr.lock().await.write_all(line.as_bytes()).await {
             self.pending.lock().unwrap().remove(&id);
-            bail!("코어에 보내지 못했다: {e}");
+            bail!("{}", t!("rpc.send_failed", error = e));
         }
-        let resp = rx.await.map_err(|_| anyhow!("코어가 연결을 끊었다"))?;
+        let resp = rx.await.map_err(|_| anyhow!("{}", t!("rpc.disconnected")))?;
         if let Some(e) = resp.error {
             return Err(CallError(e).into());
         }
@@ -88,7 +88,7 @@ impl MuxClient {
 
     pub async fn call_as<P: Serialize, R: DeserializeOwned>(&self, method: &str, params: P) -> Result<R> {
         let v = self.call(method, params).await?;
-        serde_json::from_value(v).context("응답 모양이 다르다")
+        serde_json::from_value(v).with_context(|| t!("rpc.bad_response"))
     }
 
     /// `core.hello`. 프로토콜 버전은 [`crate::Compat::of`]로 본다

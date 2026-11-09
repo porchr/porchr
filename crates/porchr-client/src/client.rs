@@ -34,7 +34,7 @@ impl Client {
         line.push('\n');
         self.wr.write_all(line.as_bytes()).await?;
         loop {
-            let Some(line) = self.lines.next_line().await? else { bail!("코어가 연결을 끊었다") };
+            let Some(line) = self.lines.next_line().await? else { bail!("{}", t!("rpc.disconnected")) };
             let v: Value = serde_json::from_str(&line)?;
             if v.get("method").is_some() {
                 self.queued.push_back(serde_json::from_value(v)?);
@@ -45,7 +45,7 @@ impl Client {
                 continue;
             }
             if let Some(e) = resp.error {
-                bail!("{} (코드 {})", e.message, e.code);
+                bail!("{}", t!("rpc.error", message = e.message, code = e.code));
             }
             return Ok(resp.result.unwrap_or(Value::Null));
         }
@@ -53,7 +53,7 @@ impl Client {
 
     pub async fn call_as<P: Serialize, R: DeserializeOwned>(&mut self, method: &str, params: P) -> Result<R> {
         let v = self.call(method, params).await?;
-        serde_json::from_value(v).context("응답 모양이 다르다")
+        serde_json::from_value(v).with_context(|| t!("rpc.bad_response"))
     }
 
     /// `core.hello`. 프로토콜 버전은 [`crate::Compat::of`]로 본다

@@ -1,7 +1,6 @@
 _version: 2
 # porchr-claude 글 (ADR-0028·0032): 처음 실행 고르기, 권한 답 이름, 도구 제목, 어댑터 기록. 키 하나에 en·ko를 같이 둔다. 값은 늘 큰따옴표로 쓴다
 # Claude에게 가는 글(거절 글·모르는 제어 요청의 답)과 Claude Code가 낸 글(bypass 경고 원문)은 여기 두지 않는다
-# 맥락 보드 도구 제목(tools.rs board_title)은 보드 작업 몫이라 여기 없다
 
 # ── lib.rs: 처음 실행 창 ──
 claude.choice_manual:
@@ -91,3 +90,23 @@ claude.tool_question:
 claude.more_questions:
   en: "%{first} (and %{n} more)"
   ko: "%{first} (외 질문 %{n}개)"
+
+# ── tools.rs: 맥락 보드 도구 제목 (ADR-0020) ──
+claude.board_read:
+  en: "Read board"
+  ko: "보드 읽기"
+claude.board_add:
+  en: "Board + %{kind}: %{text}"
+  ko: "보드 + %{kind}: %{text}"
+claude.board_item:
+  en: "Board %{id}"
+  ko: "보드 %{id}"
+claude.board_done:
+  en: " done"
+  ko: " 끝"
+claude.board_reopen:
+  en: " reopened"
+  ko: " 다시 열기"
+claude.board_remove:
+  en: "Board - %{id}"
+  ko: "보드 - %{id}"

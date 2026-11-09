@@ -74,7 +74,7 @@ pub fn rpc_err(code: i64, message: impl Into<String>) -> RpcError {
 }
 
 /// 보드 요청의 글 언어: Claude(MCP 서버, `by = "agent"`)에게는 영어 하나, 그 밖에는 설정의 글 언어 (ADR-0028 결정 4)
-fn board_lang(by: Option<&str>) -> porchr_proto::Lang {
+pub(crate) fn board_lang(by: Option<&str>) -> porchr_proto::Lang {
     match by {
         Some("agent") => porchr_proto::Lang::En,
         _ => porchr_client::lang::current(),
@@ -311,18 +311,24 @@ impl Hub {
 
     /// 전체 id, 또는 겹치지 않는 앞부분(4글자 이상)으로 찾는다
     pub fn resolve(&self, key: &str) -> Result<Arc<Session>, RpcError> {
+        self.resolve_in(key, porchr_client::lang::current())
+    }
+
+    /// `resolve`, 오류 글은 그 언어로 (Claude가 부른 보드 요청은 영어: `board_lang`)
+    pub fn resolve_in(&self, key: &str, lang: porchr_proto::Lang) -> Result<Arc<Session>, RpcError> {
+        let loc = lang.code();
         let sessions = self.sessions.lock().unwrap();
         if let Some(s) = sessions.get(key) {
             return Ok(s.clone());
         }
         if key.len() < 4 {
-            return Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.session_not_found_short", key = key)));
+            return Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.session_not_found_short", locale = loc, key = key)));
         }
         let found: Vec<&Arc<Session>> = sessions.iter().filter(|(id, _)| id.starts_with(key)).map(|(_, s)| s).collect();
         match found.as_slice() {
             [one] => Ok((*one).clone()),
-            [] => Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.session_not_found", key = key))),
-            _ => Err(rpc_err(code::SESSION_AMBIGUOUS, t!("hub.session_ambiguous", key = key))),
+            [] => Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.session_not_found", locale = loc, key = key))),
+            _ => Err(rpc_err(code::SESSION_AMBIGUOUS, t!("hub.session_ambiguous", locale = loc, key = key))),
         }
     }
 
@@ -1032,6 +1038,18 @@ mod tests {
         fn spawn(&self, _: SpawnSpec, _: Arc<dyn crate::adapter::AgentSink>) -> anyhow::Result<Box<dyn crate::adapter::AgentProcess>> {
             anyhow::bail!("띄우지 않는다")
         }
+    }
+
+    #[test]
+    fn claude_board_requests_get_english_lookup_errors() {
+        // 글 언어가 ko여도 Claude(MCP, by = agent)가 부른 보드 요청의 오류는 영어 하나 (ADR-0028 결정 4)
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        let hub = Hub::load(temp_paths(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let err = |r: Result<Arc<Session>, RpcError>| r.err().expect("없는 세션").message;
+        assert_eq!(err(hub.resolve_in("zzzzzzzz", board_lang(Some("agent")))), "no such session: zzzzzzzz");
+        assert_eq!(err(hub.resolve_in("zz", board_lang(Some("agent")))), "no such session: zz (use at least the first 4 characters)");
+        assert_eq!(err(hub.resolve("zzzzzzzz")), "세션이 없다: zzzzzzzz", "사람(UI·CLI)에게는 글 언어");
+        assert_eq!(err(hub.resolve_in("zzzzzzzz", board_lang(Some("ui")))), "세션이 없다: zzzzzzzz");
     }
 
     #[test]

@@ -235,7 +235,7 @@ impl<C: CoreCall> McpServer<C> {
         let item_of = |v: Value| serde_json::from_value::<BoardItemResult>(v).map(|r| r.item).map_err(|e| format!("unexpected answer from the porchr core: {e}"));
         match name {
             "board_read" => {
-                let v = self.rpc(method::BOARD_GET, json!({"sessionId": sid})).await?;
+                let v = self.rpc(method::BOARD_GET, json!({"sessionId": sid, "by": "agent"})).await?;
                 let r: BoardResult = serde_json::from_value(v).map_err(|e| format!("unexpected answer from the porchr core: {e}"))?;
                 // board_read는 칸 목록을 보여 준다
                 self.announced = custom_names(&r.board.sections());

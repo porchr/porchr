@@ -64,7 +64,16 @@ fn notification<T: Serialize>(method: &str, params: &T) -> String {
 }
 
 fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
-    serde_json::from_value(params).map_err(|e| rpc_err(code::INVALID_PARAMS, t!("rpc.bad_params", error = e)))
+    parse_in(params, porchr_client::lang::current())
+}
+
+fn parse_in<T: DeserializeOwned>(params: Value, lang: porchr_proto::Lang) -> Result<T, RpcError> {
+    serde_json::from_value(params).map_err(|e| rpc_err(code::INVALID_PARAMS, t!("rpc.bad_params", locale = lang.code(), error = e)))
+}
+
+/// 보드 요청의 글 언어 (`by = "agent"`면 영어, ADR-0028 결정 4). 인자를 읽기 전에 정해서 인자 오류·세션 찾기 오류도 같은 언어다
+fn board_lang_of(params: &Value) -> porchr_proto::Lang {
+    crate::hub::board_lang(params.get("by").and_then(Value::as_str))
 }
 
 fn to_value<T: Serialize>(v: T) -> Result<Value, RpcError> {
@@ -214,44 +223,51 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             to_value(DeleteResult { session_id: s.id.clone(), trash_path: trash.display().to_string() })
         }
         method::BOARD_GET => {
-            let p: SessionRef = parse(params)?;
-            let s = hub.resolve(&p.session_id)?;
+            let lang = board_lang_of(&params);
+            let p: SessionRef = parse_in(params, lang)?;
+            let s = hub.resolve_in(&p.session_id, lang)?;
             let (path, board) = hub.board_get(&s)?;
             to_value(BoardResult { session_id: s.id.clone(), path: path.display().to_string(), board })
         }
         method::BOARD_ADD => {
-            let p: BoardAddParams = parse(params)?;
-            let s = hub.resolve(&p.session_id)?;
+            let lang = board_lang_of(&params);
+            let p: BoardAddParams = parse_in(params, lang)?;
+            let s = hub.resolve_in(&p.session_id, lang)?;
             let item = hub.board_add(&s, p).await?;
             to_value(BoardItemResult { session_id: s.id.clone(), item })
         }
         method::BOARD_UPDATE => {
-            let p: BoardUpdateParams = parse(params)?;
-            let s = hub.resolve(&p.session_id)?;
+            let lang = board_lang_of(&params);
+            let p: BoardUpdateParams = parse_in(params, lang)?;
+            let s = hub.resolve_in(&p.session_id, lang)?;
             let item = hub.board_update(&s, p).await?;
             to_value(BoardItemResult { session_id: s.id.clone(), item })
         }
         method::BOARD_REMOVE => {
-            let p: BoardRemoveParams = parse(params)?;
-            let s = hub.resolve(&p.session_id)?;
+            let lang = board_lang_of(&params);
+            let p: BoardRemoveParams = parse_in(params, lang)?;
+            let s = hub.resolve_in(&p.session_id, lang)?;
             let item = hub.board_remove(&s, p)?;
             to_value(BoardItemResult { session_id: s.id.clone(), item })
         }
         method::BOARD_SECTION_ADD => {
-            let p: BoardSectionAddParams = parse(params)?;
-            let s = hub.resolve(&p.session_id)?;
+            let lang = board_lang_of(&params);
+            let p: BoardSectionAddParams = parse_in(params, lang)?;
+            let s = hub.resolve_in(&p.session_id, lang)?;
             let (section, moved) = hub.board_section_add(&s, p)?;
             to_value(BoardSectionResult { session_id: s.id.clone(), section, moved })
         }
         method::BOARD_SECTION_UPDATE => {
-            let p: BoardSectionUpdateParams = parse(params)?;
-            let s = hub.resolve(&p.session_id)?;
+            let lang = board_lang_of(&params);
+            let p: BoardSectionUpdateParams = parse_in(params, lang)?;
+            let s = hub.resolve_in(&p.session_id, lang)?;
             let (section, moved) = hub.board_section_update(&s, p)?;
             to_value(BoardSectionResult { session_id: s.id.clone(), section, moved })
         }
         method::BOARD_SECTION_REMOVE => {
-            let p: BoardSectionRemoveParams = parse(params)?;
-            let s = hub.resolve(&p.session_id)?;
+            let lang = board_lang_of(&params);
+            let p: BoardSectionRemoveParams = parse_in(params, lang)?;
+            let s = hub.resolve_in(&p.session_id, lang)?;
             let (section, moved) = hub.board_section_remove(&s, p)?;
             to_value(BoardSectionResult { session_id: s.id.clone(), section, moved })
         }
@@ -343,5 +359,21 @@ async fn send_backlog(session: &Session, sent: &mut u64, tx: &mpsc::Sender<Strin
             plog!("{}", t!("rpc.store_read_failed", id = session.id, error = format!("{e:#}")));
             true
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn board_params_errors_follow_who_asked() {
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        let bad = json!({"sessionId": 3, "by": "agent"});
+        let e = parse_in::<porchr_proto::rpc::SessionRef>(bad.clone(), board_lang_of(&bad)).unwrap_err();
+        assert!(e.message.starts_with("invalid params: "), "Claude에게는 영어: {}", e.message);
+        let bad = json!({"sessionId": 3});
+        let e = parse_in::<porchr_proto::rpc::SessionRef>(bad.clone(), board_lang_of(&bad)).unwrap_err();
+        assert!(e.message.starts_with("인자가 잘못됐다: "), "그 밖에는 글 언어: {}", e.message);
     }
 }

@@ -12,6 +12,7 @@
 pub mod acp;
 mod board;
 mod event;
+mod lang;
 pub mod rpc;
 mod session;
 mod setup;
@@ -20,6 +21,7 @@ pub mod store;
 pub use acp::*;
 pub use board::*;
 pub use event::*;
+pub use lang::Lang;
 pub use session::*;
 pub use setup::*;
 

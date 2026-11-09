@@ -1,0 +1,327 @@
+_version: 2
+# porchr-core 글 (ADR-0028·0032): RPC 오류, 코어 기록, 코어가 이벤트에 쓰는 글. 맥락 보드 글은 board.yml
+# 키 하나에 en·ko를 같이 둔다. 값은 늘 큰따옴표로 쓴다
+
+# ── rpc.rs ──
+rpc.conn_error:
+  en: "connection error: %{error}"
+  ko: "연결 오류: %{error}"
+rpc.accept_error:
+  en: "accept error: %{error}"
+  ko: "accept 오류: %{error}"
+rpc.shutdown_requested:
+  en: "received core.shutdown"
+  ko: "core.shutdown 요청을 받았다"
+rpc.serialize_failed:
+  en: "serialization failed: %{error}"
+  ko: "직렬화 실패: %{error}"
+rpc.bad_params:
+  en: "invalid params: %{error}"
+  ko: "인자가 잘못됐다: %{error}"
+rpc.unknown_method:
+  en: "unknown method: %{method}"
+  ko: "모르는 메서드: %{method}"
+rpc.subscriber_lagged:
+  en: "session %{id}: a subscriber fell %{n} behind, refilling from the store"
+  ko: "세션 %{id}: 구독자가 %{n}개 밀렸다. 저장소에서 다시 채운다"
+rpc.store_read_failed:
+  en: "session %{id}: could not read the store: %{error}"
+  ko: "세션 %{id}: 저장소를 읽지 못했다: %{error}"
+
+# ── hub.rs ──
+hub.newer_format:
+  en: "skipping session %{id}: it uses a newer porchr format (%{format}); this porchr reads up to %{max} (the folder is kept)"
+  ko: "세션 %{id}는 더 새 porchr의 형식(%{format})이라 건너뛴다 (이 porchr는 %{max}까지 읽는다. 폴더는 그대로 둔다)"
+hub.meta_read_failed:
+  en: "could not read the session metadata %{path}: %{error}"
+  ko: "세션 메타를 읽지 못했다 %{path}: %{error}"
+hub.restore_failed:
+  en: "could not restore the session %{path}: %{error}"
+  ko: "세션을 복원하지 못했다 %{path}: %{error}"
+hub.skipped_p0:
+  en: "skipping %{n} sessions in the old (P0) format (the folders are kept)"
+  ko: "옛 형식(P0) 세션 %{n}개는 건너뛴다 (폴더는 그대로 둔다)"
+hub.unknown_agent:
+  en: "unknown agent: %{name} (available: %{agents})"
+  ko: "모르는 에이전트: %{name} (쓸 수 있는 것: %{agents})"
+hub.unknown_mode:
+  en: "unknown permission mode: %{mode} (valid values: %{modes})"
+  ko: "모르는 권한 모드: %{mode} (쓸 수 있는 값: %{modes})"
+hub.setup_answer_bad:
+  en: "%{error} (choosing again in porchr setup or the first-run dialog rewrites it)"
+  ko: "%{error} (porchr setup이나 처음 실행 창에서 다시 고르면 새로 쓴다)"
+hub.config_read_failed:
+  en: "could not read the config file: %{error}"
+  ko: "설정 파일을 읽지 못했다: %{error}"
+hub.setup_answer_retry:
+  en: "%{error} (choosing again rewrites it)"
+  ko: "%{error} (다시 고르면 새로 쓴다)"
+hub.bad_setup_choice:
+  en: "not a first-run choice: %{choice} (manual, auto or bypass; set other modes in the config file or as a session option)"
+  ko: "처음 실행 창에 없는 답: %{choice} (manual·auto·bypass. 다른 모드는 설정 파일이나 세션 옵션으로)"
+hub.setup_write_failed:
+  en: "could not write the first-run answer: %{error}"
+  ko: "처음 실행 답을 쓰지 못했다: %{error}"
+hub.setup_saved:
+  en: "first-run answer: %{agent} = %{choice}"
+  ko: "처음 실행 답: %{agent} = %{choice}"
+hub.cwd_not_dir:
+  en: "must be a folder with an absolute path: %{path}"
+  ko: "절대 경로의 폴더여야 한다: %{path}"
+hub.create_failed:
+  en: "could not create the session: %{error}"
+  ko: "세션을 만들지 못했다: %{error}"
+hub.created:
+  en: "session %{id} created (%{agent}, %{cwd}, permission mode %{mode})"
+  ko: "세션 %{id} 생성 (%{agent}, %{cwd}, 권한 모드 %{mode})"
+hub.mode_at_first_launch:
+  en: "decided at first launch"
+  ko: "처음 띄울 때 정한다"
+hub.session_not_found_short:
+  en: "no such session: %{key} (use at least the first 4 characters)"
+  ko: "세션이 없다: %{key} (앞 4글자 이상을 쓴다)"
+hub.session_not_found:
+  en: "no such session: %{key}"
+  ko: "세션이 없다: %{key}"
+hub.session_ambiguous:
+  en: "more than one session starts with %{key}"
+  ko: "%{key} 로 시작하는 세션이 여러 개다"
+hub.busy:
+  en: "a turn is running; send after it ends"
+  ko: "턴이 도는 중이다. 끝난 뒤에 보낸다"
+hub.mode_undecided:
+  en: "did not start the agent because the permission mode could not be decided: %{error}"
+  ko: "권한 모드를 정하지 못해 띄우지 않았다: %{error}"
+hub.spawn_failed:
+  en: "could not start the agent: %{error}"
+  ko: "에이전트를 띄우지 못했다: %{error}"
+hub.exited_at_once:
+  en: "the agent process exited right away"
+  ko: "에이전트 프로세스가 바로 끝났다"
+hub.no_process:
+  en: "there is no agent process"
+  ko: "에이전트 프로세스가 없다"
+hub.permission_not_pending:
+  en: "not a pending permission request: %{id} (already answered or closed)"
+  ko: "기다리는 권한 요청이 아니다: %{id} (이미 답했거나 닫혔다)"
+hub.no_permission_pending:
+  en: "no permission request is pending"
+  ko: "기다리는 권한 요청이 없다"
+hub.many_pending:
+  en: "several requests are pending; choose a requestId: %{ids}"
+  ko: "기다리는 요청이 여러 개다. requestId를 고른다: %{ids}"
+hub.bad_action:
+  en: "action must be accept or decline (only the core uses cancel)"
+  ko: "action은 accept나 decline이다 (cancel은 코어만 쓴다)"
+hub.question_not_pending:
+  en: "not a pending question: %{id} (already answered or closed)"
+  ko: "기다리는 질문이 아니다: %{id} (이미 답했거나 닫혔다)"
+hub.no_question_pending:
+  en: "no question is pending"
+  ko: "기다리는 질문이 없다"
+hub.many_questions:
+  en: "several questions are pending; choose a requestId: %{ids}"
+  ko: "기다리는 질문이 여러 개다. requestId를 고른다: %{ids}"
+hub.not_in_turn:
+  en: "no turn to stop (state: %{state})"
+  ko: "멈출 턴이 없다 (상태: %{state})"
+hub.already_deleted:
+  en: "no such session: %{id} (already deleted)"
+  ko: "세션이 없다: %{id} (이미 지웠다)"
+hub.trash_failed:
+  en: "could not move the session folder to the trash: %{error}"
+  ko: "세션 폴더를 휴지통으로 옮기지 못했다: %{error}"
+hub.index_remove_failed:
+  en: "session %{id}: could not remove it from the index (the original is in the trash): %{error}"
+  ko: "세션 %{id}: 색인에서 지우지 못했다 (원본은 휴지통에 있다): %{error}"
+hub.search_remove_failed:
+  en: "session %{id}: could not remove it from the search index (the original is in the trash; it will not show up in results): %{error}"
+  ko: "세션 %{id}: 검색 색인에서 지우지 못했다 (원본은 휴지통에 있다. 결과에는 나오지 않는다): %{error}"
+hub.deleted:
+  en: "session %{id} deleted → %{path}"
+  ko: "세션 %{id} 지움 → %{path}"
+hub.search_catch_up_failed:
+  en: "session %{id}: could not catch up the search index (the original is fine): %{error}"
+  ko: "세션 %{id}: 검색 색인을 따라잡지 못했다 (원본은 괜찮다): %{error}"
+hub.raw_keep_days_zero:
+  en: "config: [store] raw_keep_days must be 1 or more; not deleting raw logs"
+  ko: "설정: [store] raw_keep_days는 1 이상이어야 한다. 원본을 지우지 않는다"
+hub.raw_config_failed:
+  en: "could not read the config file, so raw logs are not deleted (still compressing): %{error}"
+  ko: "설정 파일을 읽지 못해 원본을 지우지 않는다 (압축은 한다): %{error}"
+hub.raw_compressed:
+  en: "session %{id}: compressed a raw chunk (%{file})"
+  ko: "세션 %{id}: 원본 조각을 압축했다 (%{file})"
+hub.raw_compress_stopped:
+  en: "session %{id}: stopped compressing raw logs because the core is shutting down (the original files are kept; it finishes next time)"
+  ko: "세션 %{id}: 코어를 끄느라 원본 압축을 멈췄다 (원래 파일은 그대로, 다음에 마저 한다)"
+hub.raw_compress_failed:
+  en: "session %{id}: could not compress a raw chunk (the original file is kept): %{error}"
+  ko: "세션 %{id}: 원본 조각을 압축하지 못했다 (원래 파일은 그대로 둔다): %{error}"
+hub.raw_pruned:
+  en: "session %{id}: [store] raw_keep_days = %{days}: deleted the raw chunk %{file}"
+  ko: "세션 %{id}: [store] raw_keep_days = %{days}: 원본 조각 %{file}을 지웠다"
+hub.raw_prune_failed:
+  en: "session %{id}: could not delete old raw chunks: %{error}"
+  ko: "세션 %{id}: 오래된 원본 조각을 지우지 못했다: %{error}"
+hub.search_caught_up:
+  en: "search index caught up: %{sessions} sessions, %{docs} documents (%{ms}ms)"
+  ko: "검색 색인을 따라잡았다: 세션 %{sessions}개, 문서 %{docs}개 (%{ms}ms)"
+hub.empty_query:
+  en: "nothing to search for"
+  ko: "찾을 말이 없다"
+hub.cwd_not_absolute:
+  en: "must be an absolute path: %{path}"
+  ko: "절대 경로여야 한다: %{path}"
+hub.search_failed:
+  en: "search failed: %{error}"
+  ko: "찾지 못했다: %{error}"
+hub.reindex_messages_failed:
+  en: "session %{id}: could not add the messages to the search index: %{error}"
+  ko: "세션 %{id}: 메시지를 검색 색인에 넣지 못했다: %{error}"
+hub.reindex_board_failed:
+  en: "session %{id}: could not add the board to the search index: %{error}"
+  ko: "세션 %{id}: 보드를 검색 색인에 넣지 못했다: %{error}"
+hub.unknown_option:
+  en: "this request has no such option: %{id}"
+  ko: "이 요청에 없는 답이다: %{id}"
+hub.option_allow:
+  en: "allow"
+  ko: "허용"
+hub.option_reject:
+  en: "reject"
+  ko: "거절"
+hub.no_option:
+  en: "give optionId or decision (allow/deny)"
+  ko: "optionId나 decision(allow/deny)을 준다"
+hub.answer_required:
+  en: "this question must be answered: %{key}"
+  ko: "꼭 답해야 하는 질문이다: %{key}"
+hub.no_such_question:
+  en: "no such question: %{key}"
+  ko: "없는 질문이다: %{key}"
+hub.answer_not_listed:
+  en: "%{key}: the answer is not in the list: %{value}"
+  ko: "%{key}: 목록에 없는 답이다: %{value}"
+hub.number_out_of_range:
+  en: "%{key}: the number is out of range: %{value}"
+  ko: "%{key}: 범위 밖의 수다: %{value}"
+hub.count_out_of_range:
+  en: "%{key}: the number of choices is out of range: %{n}"
+  ko: "%{key}: 고른 수가 범위 밖이다: %{n}"
+hub.answer_shape:
+  en: "%{key}: the answer does not fit the field"
+  ko: "%{key}: 답의 모양이 칸과 맞지 않는다"
+hub.tool_call_not_found:
+  en: "session %{id}: could not find the tool call %{tool} for the board item, using the last seq"
+  ko: "세션 %{id}: 보드 항목의 도구 호출 %{tool}을 찾지 못해 마지막 seq로 둔다"
+
+# ── session.rs ──
+session.closed_core_restarted:
+  en: "closed because the core restarted"
+  ko: "코어가 다시 떠서 닫았다"
+session.closed_turn_ended:
+  en: "closed because the turn ended"
+  ko: "턴이 끝나서 닫았다"
+session.closed_withdrawn:
+  en: "the agent withdrew the request"
+  ko: "에이전트가 요청을 거뒀다"
+session.closed_process_exited:
+  en: "closed because the agent process exited"
+  ko: "에이전트 프로세스가 끝나서 닫았다"
+session.turn_interrupted:
+  en: "session %{id}: the previous core stopped mid-turn; closing the turn as core_restarted"
+  ko: "세션 %{id}: 지난 코어가 턴 도중에 끝났다. 턴을 core_restarted로 닫는다"
+session.deleted_json_failed:
+  en: "session %{id}: could not write deleted.json (the deletion went through): %{error}"
+  ko: "세션 %{id}: deleted.json을 쓰지 못했다 (지우기는 됐다): %{error}"
+session.raw_seal_failed:
+  en: "session %{id}: could not seal the raw chunk (keeps writing to it): %{error}"
+  ko: "세션 %{id}: 원본 조각을 닫지 못했다 (그대로 쓴다): %{error}"
+session.run_header_failed:
+  en: "session %{id}: could not write the run header to the raw log: %{error}"
+  ko: "세션 %{id}: 원본에 실행 머리줄을 쓰지 못했다: %{error}"
+session.agent_started_turn:
+  en: "session %{id}: the agent started a turn on its own"
+  ko: "세션 %{id}: 에이전트가 스스로 턴을 시작했다"
+session.meta_save_failed:
+  en: "session %{id}: could not save the metadata: %{error}"
+  ko: "세션 %{id}: 메타를 저장하지 못했다: %{error}"
+session.event_save_failed:
+  en: "session %{id}: could not save an event: %{error}"
+  ko: "세션 %{id}: 이벤트를 저장하지 못했다: %{error}"
+session.search_index_failed:
+  en: "session %{id}: could not add to the search index (the original is fine): %{error}"
+  ko: "세션 %{id}: 검색 색인에 넣지 못했다 (원본은 괜찮다): %{error}"
+session.removed:
+  en: "the session was deleted"
+  ko: "지운 세션이다"
+session.board_reload_failed:
+  en: "session %{id}: could not reload the board: %{error}"
+  ko: "세션 %{id}: 보드를 다시 읽지 못했다: %{error}"
+session.raw_save_failed:
+  en: "session %{id}: could not save the raw log: %{error}"
+  ko: "세션 %{id}: 원본을 저장하지 못했다: %{error}"
+session.agent_exited:
+  en: "session %{id}: the agent exited (code %{code})"
+  ko: "세션 %{id}: 에이전트 끝남 (코드 %{code})"
+
+# ── store.rs ──
+store.read_failed:
+  en: "cannot read %{path}"
+  ko: "%{path} 를 읽을 수 없다"
+store.index_write_failed:
+  en: "session %{id}: could not write to the index (the original is fine): %{error}"
+  ko: "세션 %{id}: 색인에 쓰지 못했다 (원본은 괜찮다): %{error}"
+store.skip_bad_line:
+  en: "%{path}: skipping an unreadable line (offset %{offset}): %{error}"
+  ko: "%{path}: 읽을 수 없는 줄을 건너뛴다 (위치 %{offset}): %{error}"
+store.index_catch_up_failed:
+  en: "session %{id}: could not catch up the index: %{error}"
+  ko: "세션 %{id}: 색인을 따라잡지 못했다: %{error}"
+store.index_checkpoints_added:
+  en: "session %{id}: filled in %{n} index checkpoints"
+  ko: "세션 %{id}: 색인 체크포인트 %{n}개를 채웠다"
+
+# ── index.rs ──
+index.no_search_index:
+  en: "there is no search index (the core could not open it; see the core log)"
+  ko: "검색 색인이 없다 (코어가 색인을 열지 못했다. 코어 기록을 본다)"
+
+# ── raw.rs ──
+raw.keeps_changing:
+  en: "%{path}: the raw chunk keeps changing"
+  ko: "%{path}: 원본 조각이 계속 바뀐다"
+raw.compress_stopped:
+  en: "%{path}: stopped compressing because the core is shutting down (it retries next time)"
+  ko: "%{path}: 코어를 꺼서 압축을 멈췄다 (다음에 다시 한다)"
+raw.compress_mismatch:
+  en: "%{path}: the decompressed bytes differ (the original file is kept)"
+  ko: "%{path}: 압축을 풀었더니 바이트가 다르다 (원래 파일은 그대로 둔다)"
+
+# ── commands.rs ──
+commands.read_failed:
+  en: "could not read the slash command cache, starting empty %{path}: %{error}"
+  ko: "슬래시 명령 기억 파일을 읽지 못해 비운다 %{path}: %{error}"
+commands.write_failed:
+  en: "could not write the slash command cache %{path}: %{error}"
+  ko: "슬래시 명령 기억 파일을 쓰지 못했다 %{path}: %{error}"
+
+# ── setup.rs ──
+setup.read_failed:
+  en: "cannot read the first-run answers: %{path}"
+  ko: "처음 실행 답을 읽을 수 없다: %{path}"
+setup.open_failed:
+  en: "cannot open the first-run answers: %{path}"
+  ko: "처음 실행 답을 열 수 없다: %{path}"
+setup.unknown_answer:
+  en: "unknown first-run answer for %{agent}: %{value} (treated as unanswered; it asks again)"
+  ko: "처음 실행 답의 %{agent} 값을 모른다: %{value} (없는 것으로 보고 다시 묻는다)"
+
+# ── config.rs: 설정 파일 ──
+config.read_failed:
+  en: "could not read the config file: %{path}"
+  ko: "설정 파일을 읽을 수 없다: %{path}"
+config.open_failed:
+  en: "could not open the config file: %{path}"
+  ko: "설정 파일을 열 수 없다: %{path}"

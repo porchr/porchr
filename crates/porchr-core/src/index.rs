@@ -123,7 +123,7 @@ impl SearchIndex for NoIndex {
         Ok(())
     }
     fn query(&self, _: &SearchQuery) -> Result<Vec<SearchDoc>> {
-        anyhow::bail!("검색 색인이 없다 (코어가 색인을 열지 못했다. 코어 기록을 본다)")
+        anyhow::bail!("{}", t!("index.no_search_index"))
     }
 }
 

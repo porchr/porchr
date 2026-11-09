@@ -13,7 +13,7 @@ use tokio::net::UnixStream;
 pub async fn connect_stream(paths: &Paths, autostart: bool) -> Result<UnixStream> {
     match UnixStream::connect(&paths.socket).await {
         Ok(s) => return Ok(s),
-        Err(e) if !autostart => bail!("코어가 꺼져 있다 ({}: {e})", paths.socket.display()),
+        Err(e) if !autostart => bail!("{}", t!("conn.core_off", socket = paths.socket.display(), error = e)),
         Err(_) => {}
     }
     start_daemon(paths)?;
@@ -23,7 +23,7 @@ pub async fn connect_stream(paths: &Paths, autostart: bool) -> Result<UnixStream
             return Ok(s);
         }
     }
-    bail!("코어를 띄웠지만 5초 안에 소켓이 열리지 않았다. 로그: {}", paths.log_file().display())
+    bail!("{}", t!("conn.no_socket", log = paths.log_file().display()))
 }
 
 /// 코어 바이너리: `PORCHR_BIN`이 있으면 그것 (개발·시험용), 없으면 같은 폴더의 `porchr`, 없으면 PATH
@@ -58,6 +58,6 @@ fn start_daemon(paths: &Paths) -> Result<()> {
         .stderr(log)
         .process_group(0)
         .spawn()
-        .context("코어(porchr daemon)를 띄우지 못했다")?;
+        .with_context(|| t!("conn.spawn_failed"))?;
     Ok(())
 }

@@ -30,7 +30,7 @@ pub fn write_meta(dir: &Path, meta: &SessionMeta) -> Result<()> {
 
 pub fn read_meta(dir: &Path) -> Result<SessionMeta> {
     let path = dir.join("session.json");
-    let bytes = fs::read(&path).with_context(|| format!("{} 를 읽을 수 없다", path.display()))?;
+    let bytes = fs::read(&path).with_context(|| t!("store.read_failed", path = path.display()))?;
     Ok(serde_json::from_slice(&bytes)?)
 }
 
@@ -110,7 +110,7 @@ impl EventLog for JsonlEventLog {
         self.last_seq = ev.seq;
         if ev.seq % CHECKPOINT_EVERY == 1 {
             if let Err(e) = self.index.put_checkpoint(&self.session_id, Checkpoint { seq: ev.seq, offset }) {
-                plog!("세션 {}: 색인에 쓰지 못했다 (원본은 괜찮다): {e:#}", self.session_id);
+                plog!("{}", t!("store.index_write_failed", id = self.session_id, error = format!("{e:#}")));
             }
         }
         Ok(ev)
@@ -164,7 +164,7 @@ impl JsonlReader {
             }
             match serde_json::from_str::<Event>(line) {
                 Ok(ev) => f(start, ev),
-                Err(e) => plog!("{}: 읽을 수 없는 줄을 건너뛴다 (위치 {start}): {e}", self.path.display()),
+                Err(e) => plog!("{}", t!("store.skip_bad_line", path = self.path.display(), offset = start, error = e)),
             }
         }
         Ok(())
@@ -191,9 +191,9 @@ impl JsonlReader {
             }
         });
         if let Err(e) = r {
-            plog!("세션 {}: 색인을 따라잡지 못했다: {e:#}", self.session_id);
+            plog!("{}", t!("store.index_catch_up_failed", id = self.session_id, error = format!("{e:#}")));
         } else if added > 0 {
-            plog!("세션 {}: 색인 체크포인트 {added}개를 채웠다", self.session_id);
+            plog!("{}", t!("store.index_checkpoints_added", id = self.session_id, n = added));
         }
     }
 }

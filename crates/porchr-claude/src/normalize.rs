@@ -211,17 +211,17 @@ impl ClaudeNormalizer {
             // 계획 승인: 승인하면 claude가 default 모드로 돌아간다. "편집은 묻지 않기"는 acceptEdits로 바꾼다
             by_option.insert("allow_session".into(), json!([{"type": "setMode", "mode": "acceptEdits", "destination": "session"}]));
             vec![
-                option("allow", "승인 (편집은 물어본다)", PermissionOptionKind::AllowOnce),
-                option("allow_session", "승인하고 이번 세션 동안 편집은 묻지 않기", PermissionOptionKind::AllowAlways),
-                option("reject", "거절 (계획을 이어 간다)", PermissionOptionKind::RejectOnce),
+                option("allow", &t!("claude.plan_allow"), PermissionOptionKind::AllowOnce),
+                option("allow_session", &t!("claude.plan_allow_session"), PermissionOptionKind::AllowAlways),
+                option("reject", &t!("claude.plan_reject"), PermissionOptionKind::RejectOnce),
             ]
         } else {
-            let mut options = vec![option("allow", "허용", PermissionOptionKind::AllowOnce)];
+            let mut options = vec![option("allow", &t!("claude.option_allow"), PermissionOptionKind::AllowOnce)];
             for (id, label, suggestions) in session_options(&original) {
                 options.push(option(id, &label, PermissionOptionKind::AllowAlways));
                 by_option.insert(id.into(), suggestions);
             }
-            options.push(option("reject", "거절", PermissionOptionKind::RejectOnce));
+            options.push(option("reject", &t!("claude.option_reject"), PermissionOptionKind::RejectOnce));
             options
         };
         let request = PermissionRequest {
@@ -518,11 +518,11 @@ fn session_options(suggestions: &Value) -> Vec<(&'static str, String, Value)> {
         .collect();
     if !rest.is_empty() {
         let label = if !rules.is_empty() {
-            format!("이번 세션 동안 묻지 않기: {}", rules.join(", "))
+            t!("claude.session_rules", rules = rules.join(", ")).into_owned()
         } else if !dirs.is_empty() {
-            format!("이번 세션 동안 폴더 허용: {}", dirs.join(", "))
+            t!("claude.session_dirs", dirs = dirs.join(", ")).into_owned()
         } else {
-            "이번 세션 동안 허용".to_string()
+            t!("claude.session_allow").into_owned()
         };
         out.push(("allow_session", label, Value::Array(rest.into_iter().map(session).collect())));
     }
@@ -530,10 +530,10 @@ fn session_options(suggestions: &Value) -> Vec<(&'static str, String, Value)> {
         let what: Vec<String> = modes
             .iter()
             .filter_map(|s| str_of(s, "mode"))
-            .map(|m| if m == "acceptEdits" { "편집은 묻지 않기".to_string() } else { format!("{m} 모드로") })
+            .map(|m| if m == "acceptEdits" { t!("claude.mode_accept_edits").into_owned() } else { t!("claude.mode_switch", mode = m).into_owned() })
             .collect();
         let id = if out.is_empty() { "allow_session" } else { "allow_session_mode" };
-        out.push((id, format!("이번 세션 동안 {}", what.join(", ")), Value::Array(modes.into_iter().map(session).collect())));
+        out.push((id, t!("claude.session_modes", what = what.join(", ")).into_owned(), Value::Array(modes.into_iter().map(session).collect())));
     }
     out
 }
@@ -605,7 +605,7 @@ fn agent_output(kind: AgentOutputKind, source: String, text: Option<String>, raw
 
 /// 모르는 제어 요청에 보내는 오류 답 (process.rs가 보낸다)
 pub fn unsupported_reply(request_id: &Value, subtype: &str) -> Value {
-    json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id, "error": format!("porchr: {subtype} 미지원")}})
+    json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id, "error": format!("porchr: {subtype} is not supported")}})
 }
 
 /// 훅이 글을 내지 않았고 성공했다 (`{}`는 훅이 Claude Code에 주는 빈 JSON 답이다)
@@ -967,6 +967,7 @@ mod tests {
 
     #[test]
     fn recorded_bash_suggestions_split_into_rule_and_mode_answers() {
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
         let outs = run("allow_session_bash");
         let (r, data) = outs.iter().find_map(|o| if let Out::PermissionRequested(r, d) = o { Some((r, d)) } else { None }).unwrap();
         let ids: Vec<&str> = r.options.iter().map(|o| o.option_id.as_str()).collect();
@@ -1004,6 +1005,7 @@ mod tests {
 
     #[test]
     fn exit_plan_mode_is_plan_approval_and_mode_changes_are_state() {
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
         let outs = run("exit_plan_mode");
         let reqs: Vec<(&PermissionRequest, &Value)> = outs.iter().filter_map(|o| if let Out::PermissionRequested(r, d) = o { Some((r, d)) } else { None }).collect();
         let (plan, data) = reqs.iter().find(|(r, _)| r.tool_call.name.as_deref() == Some("ExitPlanMode")).expect("계획 승인 요청");
@@ -1023,6 +1025,7 @@ mod tests {
 
     #[test]
     fn session_option_names_what_is_skipped_and_stays_in_session() {
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
         let outs = run("allow_session");
         let (r, data) = outs.iter().find_map(|o| if let Out::PermissionRequested(r, d) = o { Some((r, d)) } else { None }).unwrap();
         assert_eq!(r.options[1].name, "이번 세션 동안 편집은 묻지 않기");
@@ -1243,7 +1246,7 @@ mod tests {
         assert!(matches!(&outs[0], Out::Unsupported { subtype, .. } if subtype == "hook_callback"));
         let Out::Event(B::AgentOutput(a)) = &outs[1] else { panic!("{outs:?}") };
         assert_eq!(a.kind, porchr_proto::AgentOutputKind::UnsupportedRequest);
-        assert_eq!(a.meta.as_ref().unwrap()["porchr"]["reply"]["response"]["error"], "porchr: hook_callback 미지원", "porchr가 보낸 답도 보인다");
+        assert_eq!(a.meta.as_ref().unwrap()["porchr"]["reply"]["response"]["error"], "porchr: hook_callback is not supported", "porchr가 보낸 답도 보인다");
     }
 
     #[test]

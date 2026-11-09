@@ -8,6 +8,12 @@
 //! (trigram은 세 글자보다 짧은 말을 색인으로 못 찾는다). 접기는 Rust가 해서 SQLite의 대소문자 규칙
 //! (`LIKE`는 ASCII만 가린다)과 상관없이 [`porchr_core::search::matches_all`]과 같은 뜻으로 찾는다.
 
+// 글 두 언어 (ADR-0028·0032): locales/*.yml, 고르는 것은 porchr_core::lang (코어와 같은 프로세스의 값)
+rust_i18n::i18n!("locales", fallback = "en");
+
+#[macro_use]
+extern crate rust_i18n;
+
 use anyhow::{Context, Result};
 use porchr_core::index::{Checkpoint, Index, SearchIndex, SearchQuery, SessionRow};
 use porchr_core::search::{fold_str, SearchDoc};
@@ -64,7 +70,7 @@ impl SqliteIndex {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let conn = Connection::open(path).with_context(|| format!("색인을 열 수 없다: {}", path.display()))?;
+        let conn = Connection::open(path).with_context(|| t!("index.open_failed", path = path.display()))?;
         Self::init(conn)
     }
 
@@ -266,6 +272,12 @@ impl SearchIndex for SqliteIndex {
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
+}
+
+#[cfg(test)]
+mod i18n_tests {
+    // 번역 파일 검사: 두 언어·같은 %{이름}·쓰는 키가 다 있다·쓰지 않는 키 없음 (ADR-0028)
+    porchr_client::i18n_check_tests!();
 }
 
 #[cfg(test)]

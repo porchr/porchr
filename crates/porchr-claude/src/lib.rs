@@ -12,6 +12,12 @@
 //! - 표준 에러 줄은 `agent_output`(stderr)으로 낸다
 //! - 쓰지 않는 것: `--bare` (OAuth를 안 읽는다)
 
+// 글 두 언어 (ADR-0028·0032): locales/*.yml, 고르는 것은 porchr_core::lang (코어와 같은 프로세스의 값)
+rust_i18n::i18n!("locales", fallback = "en");
+
+#[macro_use]
+extern crate rust_i18n;
+
 mod normalize;
 mod process;
 mod questions;
@@ -37,7 +43,7 @@ pub const PERMISSION_MODES: &[&str] = &["acceptEdits", "auto", "bypassPermission
 /// bypass 경고 (ADR-0024 P4): Claude Code가 대화형으로 bypass를 켤 때 띄우는 창의 글 그대로. `-p`에서는 이 창이 뜨지 않아
 /// porchr의 처음 실행 창이 대신 전한다. Claude Code 2.1.319 실행 파일의 `BypassPermissionsModeDialog`에서 옮겼다
 /// (2026-11-07). 버전이 바뀌면 다시 본다
-const BYPASS_WARNING_SOURCE: &str = "Claude Code 2.1.319 bypass 경고 창";
+const BYPASS_WARNING_FROM: &str = "Claude Code 2.1.319";
 const BYPASS_WARNING_TITLE: &str = "WARNING: Claude Code running in Bypass Permissions mode";
 const BYPASS_WARNING: [&str; 3] = [
     "In Bypass Permissions mode, Claude Code will not ask for your approval before running potentially dangerous commands.",
@@ -55,16 +61,16 @@ fn setup_choices() -> Vec<PermissionChoice> {
         agent_warning: None,
     };
     vec![
-        choice("manual", "manual", "파일 고치기·명령 실행처럼 허락이 필요한 도구를 쓰기 전마다 묻는다"),
-        choice("auto", "auto", "Claude Code가 동작마다 위험한지 따져서 안전한 것은 묻지 않고 하고, 위험한 것은 막는다 (쓸 수 없는 계정이면 manual로 시작한다)"),
+        choice("manual", "manual", &t!("claude.choice_manual")),
+        choice("auto", "auto", &t!("claude.choice_auto")),
         PermissionChoice {
             agent_warning: Some(AgentWarning {
-                source: BYPASS_WARNING_SOURCE.into(),
+                source: t!("claude.bypass_warning_source", from = BYPASS_WARNING_FROM).into(),
                 title: BYPASS_WARNING_TITLE.into(),
                 lines: BYPASS_WARNING.iter().map(|l| l.to_string()).collect(),
                 url: Some(BYPASS_WARNING_URL.into()),
             }),
-            ..choice("bypass", "bypassPermissions", "아무것도 묻지 않고 한다")
+            ..choice("bypass", "bypassPermissions", &t!("claude.choice_bypass"))
         },
     ]
 }
@@ -217,19 +223,15 @@ impl AgentAdapter for ClaudeAdapter {
             // 코어를 띄운 터미널의 Ctrl+C가 자식에게 바로 가지 않게 따로 프로세스 그룹을 준다
             .process_group(0)
             .kill_on_drop(true);
-        let mut child = cmd.spawn().with_context(|| format!("{} 를 실행하지 못했다", self.bin))?;
+        let mut child = cmd.spawn().with_context(|| t!("claude.spawn_failed", bin = self.bin))?;
         // 읽기를 시작하기 전에 남겨서 에이전트의 첫 출력보다 앞에 온다
         sink.event(EventBody::AgentLaunch(launch_record(&self.bin, &spec, args, &env)));
-        let stdin = child.stdin.take().context("stdin 없음")?;
-        let stdout = child.stdout.take().context("stdout 없음")?;
-        let stderr = child.stderr.take().context("stderr 없음")?;
-        porchr_core::plog!(
-            "세션 {}: claude 시작 (pid {:?}, {}, 권한 모드 {})",
-            spec.session_id,
-            child.id(),
-            if spec.resume { "이어가기" } else { "새로" },
-            spec.permission_mode.as_deref().unwrap_or("settings.json")
-        );
+        let stdin = child.stdin.take().with_context(|| t!("claude.no_pipe", name = "stdin"))?;
+        let stdout = child.stdout.take().with_context(|| t!("claude.no_pipe", name = "stdout"))?;
+        let stderr = child.stderr.take().with_context(|| t!("claude.no_pipe", name = "stderr"))?;
+        let how = if spec.resume { t!("claude.start_resume") } else { t!("claude.start_new") };
+        let mode = spec.permission_mode.as_deref().unwrap_or("settings.json");
+        porchr_core::plog!("{}", t!("claude.started", id = spec.session_id, pid = format!("{:?}", child.id()), how = how, mode = mode));
 
         let (tx, rx) = mpsc::unbounded_channel::<process::Outgoing>();
         tokio::spawn(process::writer_loop(stdin, rx, sink.clone()));
@@ -260,11 +262,17 @@ impl AgentAdapter for ClaudeAdapter {
         tokio::spawn(process::reader_loop(sink.clone(), child, stdout, tx.downgrade(), normalizer, kill.clone(), stderr_done));
         let process = ClaudeProcess::new(tx, interrupt_sent, kill);
         if let Err(e) = process.request_initialize() {
-            porchr_core::plog!("세션 {}: initialize를 보내지 못했다: {e:#}", spec.session_id);
+            porchr_core::plog!("{}", t!("claude.initialize_failed", id = spec.session_id, error = format!("{e:#}")));
         }
         process.spawn_mcp_status(&MCP_STATUS_AT);
         Ok(Box::new(process))
     }
+}
+
+#[cfg(test)]
+mod i18n_tests {
+    // 번역 파일 검사: 두 언어·같은 %{이름}·쓰는 키가 다 있다·쓰지 않는 키 없음 (ADR-0028)
+    porchr_client::i18n_check_tests!();
 }
 
 #[cfg(test)]

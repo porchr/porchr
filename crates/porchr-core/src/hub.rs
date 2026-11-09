@@ -45,18 +45,21 @@ pub struct Hub {
     raw_wake: Notify,
 }
 
-/// 설정 파일의 맥락 보드 칸 (읽지 못하면 없음). 알릴 것은 코어 기록에
+/// 설정 파일을 (다시) 읽었을 때: 글 언어를 맞추고 맥락 보드 칸을 돌려준다 (읽지 못하면 없음). 알릴 것은 코어 기록에
 fn load_board_sections(config: &std::path::Path) -> Vec<crate::board::SectionDef> {
+    if let Some(w) = porchr_client::lang::apply(config) {
+        plog!("{w}");
+    }
     match config::load(config) {
         Ok(c) => {
             let (defs, warns) = crate::board::clean_defs(c.board.sections);
             for w in warns {
-                plog!("설정: {w}");
+                plog!("{}", t!("board.config_warning", warning = w));
             }
             defs
         }
         Err(e) => {
-            plog!("설정 파일을 읽지 못해 맥락 보드 설정 칸 없이 간다: {e:#}");
+            plog!("{}", t!("board.config_unreadable", error = format!("{e:#}")));
             vec![]
         }
     }
@@ -70,13 +73,31 @@ pub fn rpc_err(code: i64, message: impl Into<String>) -> RpcError {
     RpcError { code, message: message.into() }
 }
 
-/// 보드 고치기 오류 → RPC 오류
-fn op_err(e: OpError) -> RpcError {
-    match e {
-        OpError::NotFound(id) => rpc_err(code::BOARD_ITEM_NOT_FOUND, format!("보드에 그 항목이 없다: {id}")),
-        OpError::SectionNotFound(n) => rpc_err(code::BOARD_SECTION_NOT_FOUND, format!("보드에 그 칸이 없다: {n}")),
-        OpError::Invalid(m) => rpc_err(code::INVALID_PARAMS, m),
+/// 보드 요청의 글 언어: Claude(MCP 서버, `by = "agent"`)에게는 영어 하나, 그 밖에는 설정의 글 언어 (ADR-0028 결정 4)
+pub(crate) fn board_lang(by: Option<&str>) -> porchr_proto::Lang {
+    match by {
+        Some("agent") => porchr_proto::Lang::En,
+        _ => porchr_client::lang::current(),
     }
+}
+
+/// 보드 읽기·쓰기 오류의 안쪽 글. 안쪽 문맥(경로 등)은 글 언어로 만들어져 있어서, 다른 언어로 줄 때(Claude에게 영어)는
+/// 맨 아래의 OS 오류만 싣는다 (OS 오류가 아니면 싣지 않는다)
+fn board_cause(e: &anyhow::Error, lang: porchr_proto::Lang) -> String {
+    if lang == porchr_client::lang::current() {
+        return format!("{e:#}");
+    }
+    e.root_cause().downcast_ref::<std::io::Error>().map(|io| io.to_string()).unwrap_or_default()
+}
+
+/// 보드 고치기 오류 → RPC 오류
+fn op_err(e: OpError, by: Option<&str>) -> RpcError {
+    let code = match e {
+        OpError::NotFound(_) => code::BOARD_ITEM_NOT_FOUND,
+        OpError::SectionNotFound(_) => code::BOARD_SECTION_NOT_FOUND,
+        _ => code::INVALID_PARAMS,
+    };
+    rpc_err(code, e.message(board_lang(by)))
 }
 
 impl Hub {
@@ -97,10 +118,8 @@ impl Hub {
                 }
                 // 형식부터 본다: 더 새 형식이면 나머지 모양이 달라도(칸을 지웠어도) 그렇다고 알린다 (L6, 검토 R5)
                 if let Some(format) = store::meta_format(&dir).filter(|&f| f > SESSION_FORMAT) {
-                    plog!(
-                        "세션 {}는 더 새 porchr의 형식({format})이라 건너뛴다 (이 porchr는 {SESSION_FORMAT}까지 읽는다. 폴더는 그대로 둔다)",
-                        dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-                    );
+                    let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    plog!("{}", t!("hub.newer_format", id = id, format = format, max = SESSION_FORMAT));
                     continue;
                 }
                 let meta = match store::read_meta(&dir) {
@@ -110,7 +129,7 @@ impl Hub {
                         continue;
                     }
                     Err(e) => {
-                        plog!("세션 메타를 읽지 못했다 {}: {e:#}", dir.display());
+                        plog!("{}", t!("hub.meta_read_failed", path = dir.display(), error = format!("{e:#}")));
                         continue;
                     }
                 };
@@ -122,12 +141,12 @@ impl Hub {
                     Ok(s) => {
                         sessions.insert(s.id.clone(), s);
                     }
-                    Err(e) => plog!("세션을 복원하지 못했다 {}: {e:#}", dir.display()),
+                    Err(e) => plog!("{}", t!("hub.restore_failed", path = dir.display(), error = format!("{e:#}"))),
                 }
             }
         }
         if skipped_old > 0 {
-            plog!("옛 형식(P0) 세션 {skipped_old}개는 건너뛴다 (폴더는 그대로 둔다)");
+            plog!("{}", t!("hub.skipped_p0", n = skipped_old));
         }
         Ok(Arc::new(Self {
             paths,
@@ -174,7 +193,7 @@ impl Hub {
 
     fn adapter(&self, name: &str) -> Result<&Arc<dyn AgentAdapter>, RpcError> {
         self.adapters.get(name).ok_or_else(|| {
-            rpc_err(code::UNSUPPORTED_AGENT, format!("모르는 에이전트: {name} (쓸 수 있는 것: {})", self.agents().join(", ")))
+            rpc_err(code::UNSUPPORTED_AGENT, t!("hub.unknown_agent", name = name, agents = self.agents().join(", ")))
         })
     }
 
@@ -184,7 +203,7 @@ impl Hub {
         if modes.contains(&m) {
             Ok(())
         } else {
-            Err(rpc_err(code::BAD_PERMISSION_MODE, format!("모르는 권한 모드: {m} (쓸 수 있는 값: {})", modes.join(", "))))
+            Err(rpc_err(code::BAD_PERMISSION_MODE, t!("hub.unknown_mode", mode = m, modes = modes.join(", "))))
         }
     }
 
@@ -205,7 +224,7 @@ impl Hub {
             return Ok(crate::setup::effective(adapter, Some(&m), None));
         }
         let answer = crate::setup::answer(&self.setup_path(), adapter.name())
-            .map_err(|e| rpc_err(code::BAD_CONFIG, format!("{e:#} (porchr setup이나 처음 실행 창에서 다시 고르면 새로 쓴다)")))?;
+            .map_err(|e| rpc_err(code::BAD_CONFIG, t!("hub.setup_answer_bad", error = format!("{e:#}"))))?;
         Ok(crate::setup::effective(adapter, None, answer.as_deref()))
     }
 
@@ -214,14 +233,14 @@ impl Hub {
     pub fn setup_info(&self) -> porchr_proto::SetupResult {
         let (cfg, cfg_err) = match config::load(&self.paths.config) {
             Ok(c) => (Some(c), None),
-            Err(e) => (None, Some(format!("설정 파일을 읽지 못했다: {e:#}"))),
+            Err(e) => (None, Some(t!("hub.config_read_failed", error = format!("{e:#}")).into_owned())),
         };
         let mut agents = vec![];
         for name in self.agents() {
             let Ok(adapter) = self.adapter(&name) else { continue };
             let mut errors: Vec<String> = cfg_err.iter().cloned().collect();
             let answer = crate::setup::answer(&self.setup_path(), &name).unwrap_or_else(|e| {
-                errors.push(format!("{e:#} (다시 고르면 새로 쓴다)"));
+                errors.push(t!("hub.setup_answer_retry", error = format!("{e:#}")).into_owned());
                 None
             });
             let config_value = cfg.as_ref().and_then(|c| crate::setup::config_value(c, &name));
@@ -236,13 +255,10 @@ impl Hub {
     pub fn setup_set(&self, p: porchr_proto::SetupSetParams) -> Result<porchr_proto::SetupResult, RpcError> {
         self.adapter(&p.agent)?;
         if !porchr_proto::SETUP_CHOICES.contains(&p.choice.as_str()) {
-            return Err(rpc_err(
-                code::BAD_SETUP_CHOICE,
-                format!("처음 실행 창에 없는 답: {} (manual·auto·bypass. 다른 모드는 설정 파일이나 세션 옵션으로)", p.choice),
-            ));
+            return Err(rpc_err(code::BAD_SETUP_CHOICE, t!("hub.bad_setup_choice", choice = p.choice)));
         }
-        crate::setup::save(&self.setup_path(), &p.agent, &p.choice, now_ms()).map_err(|e| rpc_err(code::INTERNAL, format!("처음 실행 답을 쓰지 못했다: {e:#}")))?;
-        plog!("처음 실행 답: {} = {}", p.agent, p.choice);
+        crate::setup::save(&self.setup_path(), &p.agent, &p.choice, now_ms()).map_err(|e| rpc_err(code::INTERNAL, t!("hub.setup_write_failed", error = format!("{e:#}"))))?;
+        plog!("{}", t!("hub.setup_saved", agent = p.agent, choice = p.choice));
         let info = self.setup_info();
         let _ = self.changes_tx.send(SessionChange::Setup(info.clone()));
         Ok(info)
@@ -252,7 +268,7 @@ impl Hub {
         let adapter = self.adapter(agent)?.clone();
         let cwd = PathBuf::from(cwd);
         if !cwd.is_absolute() || !cwd.is_dir() {
-            return Err(rpc_err(code::BAD_CWD, format!("절대 경로의 폴더여야 한다: {}", cwd.display())));
+            return Err(rpc_err(code::BAD_CWD, t!("hub.cwd_not_dir", path = cwd.display())));
         }
         // 설정 파일이 망가졌으면 만들 때 알린다 (모드는 세션 옵션이 없으면 처음 띄울 때 정한다, first-run.md 3장 4번)
         self.config()?;
@@ -283,7 +299,7 @@ impl Hub {
         };
         let s = store::write_meta(&dir, &meta)
             .and_then(|_| Session::open(meta, dir, &ch, self.index.clone()))
-            .map_err(|e| rpc_err(code::INTERNAL, format!("세션을 만들지 못했다: {e:#}")))?;
+            .map_err(|e| rpc_err(code::INTERNAL, t!("hub.create_failed", error = format!("{e:#}"))))?;
         // 첫 질문 전에도 슬래시 명령을 고를 수 있게 기억한 목록을 낸다. 프로세스가 뜨면 에이전트가 새 목록을 낸다
         if let Some(available_commands) = self.commands.get(&s.agent, &s.cwd) {
             s.note_commands(&available_commands);
@@ -291,7 +307,8 @@ impl Hub {
         }
         self.sessions.lock().unwrap().insert(id, s.clone());
         let _ = self.changes_tx.send(SessionChange::Updated(s.info()));
-        plog!("세션 {} 생성 ({}, {}, 권한 모드 {})", s.id, s.agent, s.cwd.display(), s.permission_mode().0.as_deref().unwrap_or("처음 띄울 때 정한다"));
+        let mode = s.permission_mode().0.map(std::borrow::Cow::Owned).unwrap_or_else(|| t!("hub.mode_at_first_launch"));
+        plog!("{}", t!("hub.created", id = s.id, agent = s.agent, cwd = s.cwd.display(), mode = mode));
         Ok(s)
     }
 
@@ -303,18 +320,24 @@ impl Hub {
 
     /// 전체 id, 또는 겹치지 않는 앞부분(4글자 이상)으로 찾는다
     pub fn resolve(&self, key: &str) -> Result<Arc<Session>, RpcError> {
+        self.resolve_in(key, porchr_client::lang::current())
+    }
+
+    /// `resolve`, 오류 글은 그 언어로 (Claude가 부른 보드 요청은 영어: `board_lang`)
+    pub fn resolve_in(&self, key: &str, lang: porchr_proto::Lang) -> Result<Arc<Session>, RpcError> {
+        let loc = lang.code();
         let sessions = self.sessions.lock().unwrap();
         if let Some(s) = sessions.get(key) {
             return Ok(s.clone());
         }
         if key.len() < 4 {
-            return Err(rpc_err(code::SESSION_NOT_FOUND, format!("세션이 없다: {key} (앞 4글자 이상을 쓴다)")));
+            return Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.session_not_found_short", locale = loc, key = key)));
         }
         let found: Vec<&Arc<Session>> = sessions.iter().filter(|(id, _)| id.starts_with(key)).map(|(_, s)| s).collect();
         match found.as_slice() {
             [one] => Ok((*one).clone()),
-            [] => Err(rpc_err(code::SESSION_NOT_FOUND, format!("세션이 없다: {key}"))),
-            _ => Err(rpc_err(code::SESSION_AMBIGUOUS, format!("{key} 로 시작하는 세션이 여러 개다"))),
+            [] => Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.session_not_found", locale = loc, key = key))),
+            _ => Err(rpc_err(code::SESSION_AMBIGUOUS, t!("hub.session_ambiguous", locale = loc, key = key))),
         }
     }
 
@@ -323,7 +346,7 @@ impl Hub {
         // "턴이 도는 중인가 → 없으면 띄운다 → 턴을 연다"를 한 번에 (같이 오면 둘 다 띄우던 것, 검토 R7b)
         let _one_at_a_time = s.prompt_lock.lock().unwrap();
         if s.state().in_turn() {
-            return Err(rpc_err(code::SESSION_BUSY, "턴이 도는 중이다. 끝난 뒤에 보낸다"));
+            return Err(rpc_err(code::SESSION_BUSY, t!("hub.busy")));
         }
         if !s.has_process() {
             let adapter = self.adapter(&s.agent)?;
@@ -331,7 +354,7 @@ impl Hub {
             // 사용자가 적은 모드를 모른 채 다른 모드로 띄우지 않게. 정한 것은 띄운 뒤에야 세션에 남긴다 (못 띄우면 다음에 다시 정한다)
             let decided = if s.permission_undecided() {
                 self.default_permission_mode(adapter.as_ref()).map_err(|e| {
-                    let msg = format!("권한 모드를 정하지 못해 띄우지 않았다: {}", e.message);
+                    let msg = t!("hub.mode_undecided", error = e.message).into_owned();
                     s.emit(EventBody::error(msg.clone()));
                     rpc_err(e.code, msg)
                 })?
@@ -356,12 +379,12 @@ impl Hub {
             };
             s.begin_run(adapter.name(), adapter.version());
             let p = adapter.spawn(spec, s.clone()).map_err(|e| {
-                let msg = format!("에이전트를 띄우지 못했다: {e:#}");
+                let msg = t!("hub.spawn_failed", error = format!("{e:#}")).into_owned();
                 s.emit(EventBody::error(msg.clone()));
                 rpc_err(code::INTERNAL, msg)
             })?;
             if let Err(e) = s.set_process(p, decided) {
-                plog!("세션 {}: 메타를 저장하지 못했다: {e:#}", s.id);
+                plog!("{}", t!("session.meta_save_failed", id = s.id, error = format!("{e:#}")));
             }
         }
         let turn = s.begin_turn(&text);
@@ -374,7 +397,7 @@ impl Hub {
             }
             None => {
                 s.set_state(SessionState::Exited);
-                Err(rpc_err(code::NO_PROCESS, "에이전트 프로세스가 바로 끝났다"))
+                Err(rpc_err(code::NO_PROCESS, t!("hub.exited_at_once")))
             }
         }
     }
@@ -382,12 +405,12 @@ impl Hub {
     /// 권한 요청에 답한다. 여러 클라이언트가 붙어 있으면 먼저 답한 쪽이 이긴다
     pub fn respond_permission(&self, s: &Arc<Session>, p: PermissionRespondParams, by: &Author) -> Result<String, RpcError> {
         if !s.has_process() {
-            return Err(rpc_err(code::NO_PROCESS, "에이전트 프로세스가 없다"));
+            return Err(rpc_err(code::NO_PROCESS, t!("hub.no_process")));
         }
         let pending = s.take_pending(p.request_id.as_deref(), Want::Permission).map_err(|ids| match (&p.request_id, ids.len()) {
-            (Some(rid), _) => rpc_err(code::PERMISSION_NOT_FOUND, format!("기다리는 권한 요청이 아니다: {rid} (이미 답했거나 닫혔다)")),
-            (None, 0) => rpc_err(code::PERMISSION_NOT_FOUND, "기다리는 권한 요청이 없다"),
-            (None, _) => rpc_err(code::PERMISSION_NOT_FOUND, format!("기다리는 요청이 여러 개다. requestId를 고른다: {}", ids.join(", "))),
+            (Some(rid), _) => rpc_err(code::PERMISSION_NOT_FOUND, t!("hub.permission_not_pending", id = rid)),
+            (None, 0) => rpc_err(code::PERMISSION_NOT_FOUND, t!("hub.no_permission_pending")),
+            (None, _) => rpc_err(code::PERMISSION_NOT_FOUND, t!("hub.many_pending", ids = ids.join(", "))),
         })?;
         let options = pending.permission().map(|x| x.options.clone()).unwrap_or_default();
         let option = match choose_option(&options, p.option_id.as_deref(), p.decision) {
@@ -404,7 +427,7 @@ impl Hub {
                 s.put_back_pending(pending);
                 return Err(rpc_err(code::INTERNAL, format!("{e:#}")));
             }
-            None => return Err(rpc_err(code::NO_PROCESS, "에이전트 프로세스가 없다")),
+            None => return Err(rpc_err(code::NO_PROCESS, t!("hub.no_process"))),
         };
         let request_id = pending.request_id.clone();
         s.emit(EventBody::PermissionResolved(PermissionResolved {
@@ -422,15 +445,15 @@ impl Hub {
     /// 에이전트의 질문에 답한다. 여러 클라이언트가 붙어 있으면 먼저 답한 쪽이 이긴다
     pub fn respond_elicitation(&self, s: &Arc<Session>, p: ElicitationRespondParams, by: &Author) -> Result<String, RpcError> {
         if !s.has_process() {
-            return Err(rpc_err(code::NO_PROCESS, "에이전트 프로세스가 없다"));
+            return Err(rpc_err(code::NO_PROCESS, t!("hub.no_process")));
         }
         if !matches!(p.action, ElicitationAction::Accept | ElicitationAction::Decline) {
-            return Err(rpc_err(code::INVALID_PARAMS, "action은 accept나 decline이다 (cancel은 코어만 쓴다)"));
+            return Err(rpc_err(code::INVALID_PARAMS, t!("hub.bad_action")));
         }
         let pending = s.take_pending(p.request_id.as_deref(), Want::Elicitation).map_err(|ids| match (&p.request_id, ids.len()) {
-            (Some(rid), _) => rpc_err(code::ELICITATION_NOT_FOUND, format!("기다리는 질문이 아니다: {rid} (이미 답했거나 닫혔다)")),
-            (None, 0) => rpc_err(code::ELICITATION_NOT_FOUND, "기다리는 질문이 없다"),
-            (None, _) => rpc_err(code::ELICITATION_NOT_FOUND, format!("기다리는 질문이 여러 개다. requestId를 고른다: {}", ids.join(", "))),
+            (Some(rid), _) => rpc_err(code::ELICITATION_NOT_FOUND, t!("hub.question_not_pending", id = rid)),
+            (None, 0) => rpc_err(code::ELICITATION_NOT_FOUND, t!("hub.no_question_pending")),
+            (None, _) => rpc_err(code::ELICITATION_NOT_FOUND, t!("hub.many_questions", ids = ids.join(", "))),
         })?;
         let content = p.content.clone().unwrap_or_default();
         if p.action == ElicitationAction::Accept {
@@ -447,7 +470,7 @@ impl Hub {
                 s.put_back_pending(pending);
                 return Err(rpc_err(code::INTERNAL, format!("{e:#}")));
             }
-            None => return Err(rpc_err(code::NO_PROCESS, "에이전트 프로세스가 없다")),
+            None => return Err(rpc_err(code::NO_PROCESS, t!("hub.no_process"))),
         };
         let request_id = pending.request_id.clone();
         s.emit(EventBody::ElicitationResolved(ElicitationResolved {
@@ -465,11 +488,11 @@ impl Hub {
     /// 지금 턴을 멈춘다. 기다리던 권한 요청은 에이전트가 거두거나 턴이 끝날 때 닫힌다
     pub fn cancel(&self, s: &Arc<Session>, by: &Author) -> Result<(), RpcError> {
         if !s.state().in_turn() {
-            return Err(rpc_err(code::NOT_IN_TURN, format!("멈출 턴이 없다 (상태: {})", s.state().name())));
+            return Err(rpc_err(code::NOT_IN_TURN, t!("hub.not_in_turn", state = s.state().name())));
         }
         match s.with_process(|p| p.interrupt(by)) {
             Some(r) => r.map_err(|e| rpc_err(code::INTERNAL, format!("{e:#}"))),
-            None => Err(rpc_err(code::NO_PROCESS, "에이전트 프로세스가 없다")),
+            None => Err(rpc_err(code::NO_PROCESS, t!("hub.no_process"))),
         }
     }
 
@@ -490,7 +513,7 @@ impl Hub {
     pub async fn delete(&self, s: &Arc<Session>) -> Result<PathBuf, RpcError> {
         // 먼저 목록에서 뺀다: 지우는 동안 새 요청(질문 등)이 이 세션을 찾지 못하게
         if self.sessions.lock().unwrap().remove(&s.id).is_none() {
-            return Err(rpc_err(code::SESSION_NOT_FOUND, format!("세션이 없다: {} (이미 지웠다)", s.id)));
+            return Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.already_deleted", id = s.id)));
         }
         // 턴이 돌고 있으면 먼저 멈춘다. 입력만 닫으면 claude는 지금 턴을 끝까지 마친 뒤에야 끝난다
         // (실제 claude로 잼: 4초 넘게 걸리고 그동안 사용량도 쓴다, 2026-11-03)
@@ -506,23 +529,24 @@ impl Hub {
         }
         if let Err(e) = s.move_to_trash(&dest) {
             self.sessions.lock().unwrap().insert(s.id.clone(), s.clone());
-            return Err(rpc_err(code::TRASH_FAILED, format!("세션 폴더를 휴지통으로 옮기지 못했다: {e:#}")));
+            return Err(rpc_err(code::TRASH_FAILED, t!("hub.trash_failed", error = format!("{e:#}"))));
         }
         // 둘은 따로 한다 (하나가 실패해도 다른 하나는 뺀다)
         if let Err(e) = self.index.remove_session(&s.id) {
-            plog!("세션 {}: 색인에서 지우지 못했다 (원본은 휴지통에 있다): {e:#}", s.id);
+            plog!("{}", t!("hub.index_remove_failed", id = s.id, error = format!("{e:#}")));
         }
         if let Err(e) = s.remove_search_docs() {
-            plog!("세션 {}: 검색 색인에서 지우지 못했다 (원본은 휴지통에 있다. 결과에는 나오지 않는다): {e:#}", s.id);
+            plog!("{}", t!("hub.search_remove_failed", id = s.id, error = format!("{e:#}")));
         }
-        plog!("세션 {} 지움 → {}", s.id, dest.display());
+        plog!("{}", t!("hub.deleted", id = s.id, path = dest.display()));
         Ok(dest)
     }
 
     // ── 맥락 보드 (ADR-0020) ───────────────────────────────
 
-    pub fn board_get(&self, s: &Arc<Session>) -> Result<(PathBuf, Board), RpcError> {
-        let board = s.board_get().map_err(|e| rpc_err(code::INTERNAL, format!("보드를 읽지 못했다: {e:#}")))?;
+    /// `lang`: 오류 글의 언어 (Claude가 부르면 영어, `board_lang`)
+    pub fn board_get(&self, s: &Arc<Session>, lang: porchr_proto::Lang) -> Result<(PathBuf, Board), RpcError> {
+        let board = s.board_get().map_err(|e| rpc_err(code::INTERNAL, t!("board.get_failed", locale = lang.code(), error = board_cause(&e, lang))))?;
         Ok((s.board_path(), board))
     }
 
@@ -557,7 +581,7 @@ impl Hub {
     pub fn board_changed(&self, s: &Arc<Session>, board: Board, by: &str) {
         // 색인은 알림에 실린 보드가 아니라 지금의 보드로 (늦게 닿은 옛 보드가 덮지 않게)
         if let Err(e) = s.index_board() {
-            plog!("세션 {}: 보드를 검색 색인에 넣지 못했다 (원본은 괜찮다): {e:#}", s.id);
+            plog!("{}", t!("board.index_failed", id = s.id, error = format!("{e:#}")));
         }
         let _ = self.changes_tx.send(SessionChange::Board(BoardChanged { session_id: s.id.clone(), board, by: by.into() }));
     }
@@ -565,8 +589,11 @@ impl Hub {
     fn board_op(&self, s: &Arc<Session>, op: Op, by: Option<String>) -> Result<BoardItem, RpcError> {
         let (item, board) = match s.board_apply(op) {
             Ok(Ok(x)) => x,
-            Ok(Err(e)) => return Err(op_err(e)),
-            Err(e) => return Err(rpc_err(code::INTERNAL, format!("보드를 쓰지 못했다: {e:#}"))),
+            Ok(Err(e)) => return Err(op_err(e, by.as_deref())),
+            Err(e) => {
+                let lang = board_lang(by.as_deref());
+                return Err(rpc_err(code::INTERNAL, t!("board.apply_failed", locale = lang.code(), error = board_cause(&e, lang))));
+            }
         };
         self.board_changed(s, board, by.as_deref().unwrap_or("client"));
         Ok(item)
@@ -576,8 +603,11 @@ impl Hub {
     pub fn board_section(&self, s: &Arc<Session>, op: SectionOp, by: Option<String>) -> Result<(porchr_proto::BoardSection, Option<usize>), RpcError> {
         let (sec, moved, board) = match s.board_apply_section(op) {
             Ok(Ok(x)) => x,
-            Ok(Err(e)) => return Err(op_err(e)),
-            Err(e) => return Err(rpc_err(code::INTERNAL, format!("보드를 쓰지 못했다: {e:#}"))),
+            Ok(Err(e)) => return Err(op_err(e, by.as_deref())),
+            Err(e) => {
+                let lang = board_lang(by.as_deref());
+                return Err(rpc_err(code::INTERNAL, t!("board.apply_failed", locale = lang.code(), error = board_cause(&e, lang))));
+            }
         };
         self.board_changed(s, board, by.as_deref().unwrap_or("client"));
         Ok((sec, moved))
@@ -613,7 +643,7 @@ impl Hub {
                     config_stamp = now;
                     let was_first = std::mem::take(&mut first);
                     if hub.board_sections.set(load_board_sections(&hub.paths.config)) && !was_first {
-                        plog!("설정 파일의 맥락 보드 칸이 바뀌었다");
+                        plog!("{}", t!("board.config_changed"));
                         by = "config";
                     }
                 }
@@ -628,11 +658,11 @@ impl Hub {
         let all: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
         for s in all {
             if let Some(board) = s.refresh_board_if_loaded() {
-                plog!("세션 {}: 보드를 다시 읽었다 (항목 {}개, {by})", s.id, board.items.len());
+                plog!("{}", t!("board.reloaded", id = s.id, count = board.items.len(), by = by));
                 self.board_changed(&s, board, by);
             } else if let Err(e) = s.index_board_if_file_changed() {
                 // 아직 읽지 않은 보드는 알리지 않고(보는 UI가 없다) 검색 색인만 맞춘다
-                plog!("세션 {}: 보드를 검색 색인에 넣지 못했다 (원본은 괜찮다): {e:#}", s.id);
+                plog!("{}", t!("board.index_failed", id = s.id, error = format!("{e:#}")));
             }
         }
     }
@@ -647,10 +677,10 @@ impl Hub {
         for s in &all {
             match s.index_search() {
                 Ok(n) => docs += n,
-                Err(e) => plog!("세션 {}: 검색 색인을 따라잡지 못했다 (원본은 괜찮다): {e:#}", s.id),
+                Err(e) => plog!("{}", t!("hub.search_catch_up_failed", id = s.id, error = format!("{e:#}"))),
             }
             if let Err(e) = s.index_board() {
-                plog!("세션 {}: 보드를 검색 색인에 넣지 못했다 (원본은 괜찮다): {e:#}", s.id);
+                plog!("{}", t!("board.index_failed", id = s.id, error = format!("{e:#}")));
             }
         }
         (all.len(), docs)
@@ -663,13 +693,13 @@ impl Hub {
         let keep = match config::load(&self.paths.config) {
             Ok(c) => match c.store.raw_keep_days {
                 Some(0) => {
-                    plog!("설정: [store] raw_keep_days는 1 이상이어야 한다. 원본을 지우지 않는다");
+                    plog!("{}", t!("hub.raw_keep_days_zero"));
                     None
                 }
                 d => d,
             },
             Err(e) => {
-                plog!("설정 파일을 읽지 못해 원본을 지우지 않는다 (압축은 한다): {e:#}");
+                plog!("{}", t!("hub.raw_config_failed", error = format!("{e:#}")));
                 None
             }
         };
@@ -684,25 +714,25 @@ impl Hub {
             let stopping = || self.raw_stop.load(std::sync::atomic::Ordering::SeqCst);
             let (done, errors) = crate::raw::compress_sealed(s.dir(), &stopping);
             for d in done {
-                plog!("세션 {}: 원본 조각을 압축했다 ({})", s.id, name(&d));
+                plog!("{}", t!("hub.raw_compressed", id = s.id, file = name(&d)));
             }
             if stopping() {
                 if !errors.is_empty() {
-                    plog!("세션 {}: 코어를 끄느라 원본 압축을 멈췄다 (원래 파일은 그대로, 다음에 마저 한다)", s.id);
+                    plog!("{}", t!("hub.raw_compress_stopped", id = s.id));
                 }
                 return;
             }
             for e in errors {
-                plog!("세션 {}: 원본 조각을 압축하지 못했다 (원래 파일은 그대로 둔다): {e:#}", s.id);
+                plog!("{}", t!("hub.raw_compress_failed", id = s.id, error = format!("{e:#}")));
             }
             if let Some(days) = keep {
                 match crate::raw::prune(s.dir(), days, now) {
                     Ok(gone) => {
                         for g in gone {
-                            plog!("세션 {}: [store] raw_keep_days = {days}: 원본 조각 {}을 지웠다", s.id, name(&g));
+                            plog!("{}", t!("hub.raw_pruned", id = s.id, days = days, file = name(&g)));
                         }
                     }
-                    Err(e) => plog!("세션 {}: 오래된 원본 조각을 지우지 못했다: {e:#}", s.id),
+                    Err(e) => plog!("{}", t!("hub.raw_prune_failed", id = s.id, error = format!("{e:#}"))),
                 }
             }
         }
@@ -743,7 +773,7 @@ impl Hub {
             let (sessions, docs) = hub.catch_up_search();
             hub.search_catching_up.store(false, Ordering::SeqCst);
             if docs > 0 {
-                plog!("검색 색인을 따라잡았다: 세션 {sessions}개, 문서 {docs}개 ({}ms)", t.elapsed().as_millis());
+                plog!("{}", t!("hub.search_caught_up", sessions = sessions, docs = docs, ms = t.elapsed().as_millis()));
             }
         });
     }
@@ -752,10 +782,10 @@ impl Hub {
     pub fn search(&self, p: SearchParams) -> Result<SearchResult, RpcError> {
         let terms = crate::search::parse_query(&p.query);
         if terms.is_empty() {
-            return Err(rpc_err(code::INVALID_PARAMS, "찾을 말이 없다"));
+            return Err(rpc_err(code::INVALID_PARAMS, t!("hub.empty_query")));
         }
         let cwd = match &p.cwd {
-            Some(c) if !std::path::Path::new(c).is_absolute() => return Err(rpc_err(code::BAD_CWD, format!("절대 경로여야 한다: {c}"))),
+            Some(c) if !std::path::Path::new(c).is_absolute() => return Err(rpc_err(code::BAD_CWD, t!("hub.cwd_not_absolute", path = c))),
             Some(c) => Some(PathBuf::from(c)),
             None => None,
         };
@@ -780,7 +810,7 @@ impl Hub {
         let limit = p.limit.unwrap_or(SEARCH_LIMIT).clamp(1, SEARCH_LIMIT_MAX);
         // 늘 지금 목록의 세션으로 거른다: 색인에 남은 지운 세션의 문서가 limit을 먹지 않게
         let q = SearchQuery { terms, sessions: Some(sessions.keys().cloned().collect()), kinds, limit: limit + 1 };
-        let mut docs = self.index.search().query(&q).map_err(|e| rpc_err(code::INTERNAL, format!("찾지 못했다: {e:#}")))?;
+        let mut docs = self.index.search().query(&q).map_err(|e| rpc_err(code::INTERNAL, t!("hub.search_failed", error = format!("{e:#}"))))?;
         let more = docs.len() > limit;
         docs.truncate(limit);
         let hits = docs
@@ -839,7 +869,7 @@ pub fn reindex(paths: &Paths, index: Arc<dyn Index>) -> anyhow::Result<usize> {
             Ok(())
         };
         if let Err(e) = search() {
-            plog!("세션 {}: 메시지를 검색 색인에 넣지 못했다: {e:#}", meta.session_id);
+            plog!("{}", t!("hub.reindex_messages_failed", id = meta.session_id, error = format!("{e:#}")));
         }
         let board = || -> anyhow::Result<()> {
             let board_path = dir.join(crate::board::FILE_NAME);
@@ -849,7 +879,7 @@ pub fn reindex(paths: &Paths, index: Arc<dyn Index>) -> anyhow::Result<usize> {
             Ok(())
         };
         if let Err(e) = board() {
-            plog!("세션 {}: 보드를 검색 색인에 넣지 못했다: {e:#}", meta.session_id);
+            plog!("{}", t!("hub.reindex_board_failed", id = meta.session_id, error = format!("{e:#}")));
         }
         index.put_session(&crate::index::SessionRow {
             session_id: meta.session_id.clone(),
@@ -871,12 +901,12 @@ fn choose_option(options: &[PermissionOption], option_id: Option<&str>, decision
             .iter()
             .find(|o| o.option_id == id)
             .cloned()
-            .ok_or_else(|| rpc_err(code::INVALID_PARAMS, format!("이 요청에 없는 답이다: {id}")));
+            .ok_or_else(|| rpc_err(code::INVALID_PARAMS, t!("hub.unknown_option", id = id)));
     }
     let (kind, fallback_id, name) = match decision {
-        Some(Decision::Allow) => (PermissionOptionKind::AllowOnce, "allow", "허용"),
-        Some(Decision::Deny) => (PermissionOptionKind::RejectOnce, "reject", "거절"),
-        _ => return Err(rpc_err(code::INVALID_PARAMS, "optionId나 decision(allow/deny)을 준다")),
+        Some(Decision::Allow) => (PermissionOptionKind::AllowOnce, "allow", t!("hub.option_allow")),
+        Some(Decision::Deny) => (PermissionOptionKind::RejectOnce, "reject", t!("hub.option_reject")),
+        _ => return Err(rpc_err(code::INVALID_PARAMS, t!("hub.no_option"))),
     };
     Ok(options
         .iter()
@@ -890,34 +920,34 @@ fn check_answers(schema: &ElicitationSchema, content: &std::collections::BTreeMa
     let bad = |m: String| Err(rpc_err(code::INVALID_PARAMS, m));
     for key in &schema.required {
         if !content.contains_key(key) {
-            return bad(format!("꼭 답해야 하는 질문이다: {key}"));
+            return bad(t!("hub.answer_required", key = key).into());
         }
     }
     for (key, value) in content {
-        let Some(prop) = schema.properties.get(key) else { return bad(format!("없는 질문이다: {key}")) };
+        let Some(prop) = schema.properties.get(key) else { return bad(t!("hub.no_such_question", key = key).into()) };
         let known = |v: &str| prop.allows_other() || prop.options().iter().any(|o| o.value == v);
         match (prop, value) {
             (ElicitationProperty::String(p), ElicitationValue::String(v)) => {
                 if p.one_of.is_some() && !known(v) {
-                    return bad(format!("{key}: 목록에 없는 답이다: {v}"));
+                    return bad(t!("hub.answer_not_listed", key = key, value = v).into());
                 }
             }
             (ElicitationProperty::Number(p), ElicitationValue::Number(n)) => {
                 if p.minimum.is_some_and(|m| *n < m) || p.maximum.is_some_and(|m| *n > m) {
-                    return bad(format!("{key}: 범위 밖의 수다: {n}"));
+                    return bad(t!("hub.number_out_of_range", key = key, value = n).into());
                 }
             }
             (ElicitationProperty::Array(p), ElicitationValue::StringArray(vs)) => {
                 if let Some(v) = vs.iter().find(|v| !known(v)) {
-                    return bad(format!("{key}: 목록에 없는 답이다: {v}"));
+                    return bad(t!("hub.answer_not_listed", key = key, value = v).into());
                 }
                 if p.min_items.is_some_and(|m| (vs.len() as u64) < m) || p.max_items.is_some_and(|m| (vs.len() as u64) > m) {
-                    return bad(format!("{key}: 고른 수가 범위 밖이다: {}", vs.len()));
+                    return bad(t!("hub.count_out_of_range", key = key, n = vs.len()).into());
                 }
             }
             // 모르는 칸(더 새 에이전트)은 그대로 넘긴다
             (ElicitationProperty::Unknown, _) => {}
-            _ => return bad(format!("{key}: 답의 모양이 칸과 맞지 않는다")),
+            _ => return bad(t!("hub.answer_shape", key = key).into()),
         }
     }
     Ok(())
@@ -928,7 +958,7 @@ async fn tool_seq_or_last(s: &Session, tool_call_id: &str) -> u64 {
     match wait_tool_seq(s, tool_call_id).await {
         Some(seq) => seq,
         None => {
-            plog!("세션 {}: 보드 항목의 도구 호출 {tool_call_id}을 찾지 못해 마지막 seq로 둔다", s.id);
+            plog!("{}", t!("hub.tool_call_not_found", id = s.id, tool = tool_call_id));
             s.last_seq()
         }
     }
@@ -1027,8 +1057,33 @@ mod tests {
     }
 
     #[test]
+    fn board_io_errors_for_claude_have_no_korean_inside() {
+        // 검토 R3: 바깥 글만 영어이고 안쪽 글(경로 문맥 등)은 글 언어로 만들어져 있었다
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        let io = std::io::Error::new(std::io::ErrorKind::IsADirectory, "Is a directory (os error 21)");
+        let e = anyhow::Error::new(io).context("/s/board.md 를 읽지 못했다");
+        assert_eq!(board_cause(&e, porchr_proto::Lang::En), "Is a directory (os error 21)");
+        assert_eq!(board_cause(&e, porchr_proto::Lang::Ko), "/s/board.md 를 읽지 못했다: Is a directory (os error 21)", "사람에게는 문맥까지");
+        let e = anyhow::anyhow!("지운 세션이다");
+        assert_eq!(board_cause(&e, porchr_proto::Lang::En), "", "OS 오류가 아니면 안쪽 글을 싣지 않는다");
+    }
+
+    #[test]
+    fn claude_board_requests_get_english_lookup_errors() {
+        // 글 언어가 ko여도 Claude(MCP, by = agent)가 부른 보드 요청의 오류는 영어 하나 (ADR-0028 결정 4)
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        let hub = Hub::load(temp_paths(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let err = |r: Result<Arc<Session>, RpcError>| r.err().expect("없는 세션").message;
+        assert_eq!(err(hub.resolve_in("zzzzzzzz", board_lang(Some("agent")))), "no such session: zzzzzzzz");
+        assert_eq!(err(hub.resolve_in("zz", board_lang(Some("agent")))), "no such session: zz (use at least the first 4 characters)");
+        assert_eq!(err(hub.resolve("zzzzzzzz")), "세션이 없다: zzzzzzzz", "사람(UI·CLI)에게는 글 언어");
+        assert_eq!(err(hub.resolve_in("zzzzzzzz", board_lang(Some("ui")))), "세션이 없다: zzzzzzzz");
+    }
+
+    #[test]
     fn setup_answer_then_config_decide_the_mode_for_new_sessions() {
         use porchr_proto::{EffectiveMode, SetupSetParams, ValueOrigin};
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
         let paths = temp_paths();
         let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
         let mut changes = hub.changes_tx.subscribe();
@@ -1294,6 +1349,7 @@ mod tests {
     #[test]
     fn a_broken_config_still_lets_setup_set_save_report_and_broadcast() {
         use porchr_proto::SetupSetParams;
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
         let paths = temp_paths();
         let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
         let mut changes = hub.changes_tx.subscribe();

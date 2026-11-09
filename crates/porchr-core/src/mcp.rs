@@ -21,21 +21,26 @@ pub const TOOLS: [&str; 4] = ["board_read", "board_add", "board_update", "board_
 /// 아는 MCP 프로토콜 버전. 에이전트가 이 중 하나를 달라고 하면 그것으로, 아니면 맨 앞 것으로 답한다
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-/// 서버 안내 (에이전트의 맥락에 들어간다. `context-board.md` 2장 조사 A)
-pub const INSTRUCTIONS: &str = "porchr 맥락 보드: 이 세션의 핵심 맥락(정한 것, 사용자가 정할 것, 할 일, 알게 된 것)을 모아 두는 곳이다. \
-사용자는 대화 옆 창에서 보드를 보고, 항목을 고르면 그 항목을 적은 대화 자리로 간다. 대화가 길어져도 보드만 보면 되게 한다.
-- 칸(kind): decision = 사용자와 정한 것, question = 사용자가 정해야 할 것(물었거나 물을 것), todo = 남은 일, note = 다음에도 알아야 할 사실. \
-사용자가 칸을 더할 수 있다 (아래 \"사용자 칸\", 그 뒤에 더한 칸은 board_read가 보여 준다). 사용자 칸은 kind에 그 이름을 쓴다. 칸을 새로 만들지는 않는다
-- 적는 때: 무엇을 정하면 decision, 사용자에게 정해 달라고 하면 question, 일이 남으면 todo, 중요한 사실을 알게 되면 note. \
-정할 것이 정해지면 board_update로 kind를 decision으로 바꾸고 글을 정한 내용으로 고친다. 끝난 todo는 done=true
-- 중요한 것만 한 줄로 짧게, 사용자와 쓰는 말로 적는다. 길면 detail에. 사소한 진행 상황은 적지 않는다 (턴 안의 작업 목록은 TodoWrite를 쓴다)
-- 이어가기나 compact 뒤, 또는 보드가 어떤지 모르면 board_read로 먼저 읽는다. 사용자도 보드를 고친다
-- 도구: mcp__porchr__board_read, mcp__porchr__board_add, mcp__porchr__board_update, mcp__porchr__board_remove (권한을 묻지 않는다)";
+/// 서버 안내 (에이전트의 맥락에 들어간다. `context-board.md` 2장 조사 A).
+/// Claude에게 가는 글은 번역하지 않고 영어 하나다 (ADR-0028 결정 4). 항목은 대화의 언어로 적게 한다
+pub const INSTRUCTIONS: &str = "porchr context board: the place that collects this session's key context (what was decided, what the user has to decide, \
+what is left to do, what was learned). The user sees the board in a pane next to the conversation, and choosing an item jumps to the place in the \
+conversation where it was written. However long the conversation gets, the board alone should be enough.
+- Sections (kind): decision = decided with the user, question = for the user to decide (asked or to be asked), todo = remaining work, \
+note = a fact worth knowing later. The user can add sections (\"user sections\" below; sections added later show up in board_read). \
+For a user section, put its name in kind. Do not create new sections
+- When to write: when something is decided, decision; when you ask the user to decide something, question; when work remains, todo; \
+when you learn an important fact, note. When a question is decided, change its kind to decision with board_update and rewrite the text as what was decided. \
+Mark finished todos done=true
+- Only important things, one short line each. Write items in the language of the conversation with the user. Put longer text in detail. \
+Do not record minor progress (use TodoWrite for task lists within a turn)
+- After resuming or compacting, or whenever you are unsure what the board holds, read it first with board_read. The user edits the board too
+- Tools: mcp__porchr__board_read, mcp__porchr__board_add, mcp__porchr__board_update, mcp__porchr__board_remove (they never ask for permission)";
 
 fn kind_schema() -> Value {
     json!({
         "type": "string",
-        "description": "decision = 정한 것, question = 사용자가 정할 것, todo = 할 일, note = 알게 된 것, 또는 사용자 칸의 이름 (board_read에 보인다)"
+        "description": "decision = decided, question = for the user to decide, todo = to do, note = learned, or the name of a user section (shown by board_read)"
     })
 }
 
@@ -58,7 +63,7 @@ pub fn instructions(sections: &[BoardSection]) -> String {
         return INSTRUCTIONS.to_string();
     }
     format!(
-        "{INSTRUCTIONS}\n- 사용자 칸 (kind에 이름 그대로). 사용자 칸에 맞는 것은 note·decision보다 그 칸에 적는다 (전에 note에 적었던 것도 board_update로 옮긴다):\n{}",
+        "{INSTRUCTIONS}\n- User sections (put the name in kind as is). Write things that fit a user section there rather than in note or decision (move earlier note items there with board_update too):\n{}",
         custom.join("\n")
     )
 }
@@ -68,33 +73,33 @@ pub fn tool_defs() -> Value {
     json!([
         {
             "name": "board_read",
-            "description": "맥락 보드 전체를 읽는다 (항목 id, 칸, 끝 표시, 자세히).",
+            "description": "Read the whole context board (item ids, sections, done marks, details).",
             "inputSchema": {"type": "object", "properties": {}},
             "annotations": {"readOnlyHint": true}
         },
         {
             "name": "board_add",
-            "description": "맥락 보드에 항목을 하나 더한다. 지금 대화 자리가 그 항목의 원래 메시지가 된다. 돌려주는 값: 새 항목 id.",
+            "description": "Add one item to the context board. The current place in the conversation becomes the item's original message. Returns the new item id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "kind": kind_schema(),
-                    "text": {"type": "string", "description": "한 줄로 짧게"},
-                    "detail": {"type": "string", "description": "자세히 (선택, 여러 줄 가능)"}
+                    "text": {"type": "string", "description": "one short line, in the language of the conversation"},
+                    "detail": {"type": "string", "description": "details (optional, may span several lines)"}
                 },
                 "required": ["kind", "text"]
             }
         },
         {
             "name": "board_update",
-            "description": "맥락 보드 항목을 고친다. 준 필드만 바꾼다. 정할 것이 정해지면 kind를 decision으로 바꾸고 text를 정한 내용으로, 끝난 할 일은 done=true.",
+            "description": "Change a context board item. Only the given fields change. When a question is decided, set kind to decision and text to what was decided; mark finished todos done=true.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": {"type": "string", "description": "항목 id (예: b3)"},
+                    "id": {"type": "string", "description": "item id (e.g. b3)"},
                     "kind": kind_schema(),
                     "text": {"type": "string"},
-                    "detail": {"type": "string", "description": "빈 글이면 자세히를 지운다"},
+                    "detail": {"type": "string", "description": "an empty string removes the details"},
                     "done": {"type": "boolean"}
                 },
                 "required": ["id"]
@@ -102,10 +107,10 @@ pub fn tool_defs() -> Value {
         },
         {
             "name": "board_remove",
-            "description": "맥락 보드 항목을 지운다 (잘못 적었거나 더는 맞지 않을 때).",
+            "description": "Remove a context board item (written by mistake or no longer true).",
             "inputSchema": {
                 "type": "object",
-                "properties": {"id": {"type": "string", "description": "항목 id (예: b3)"}},
+                "properties": {"id": {"type": "string", "description": "item id (e.g. b3)"}},
                 "required": ["id"]
             }
         }
@@ -172,7 +177,7 @@ fn tool_text(text: impl Into<String>, is_error: bool) -> Value {
 fn kind_arg(args: &Value) -> Result<Option<BoardKind>, String> {
     match args.get("kind").and_then(Value::as_str) {
         None => Ok(None),
-        Some(k) if k.trim().is_empty() => Err("kind가 비어 있다 (decision·question·todo·note 또는 사용자 칸)".into()),
+        Some(k) if k.trim().is_empty() => Err("kind is empty (decision, question, todo, note, or the name of a user section)".into()),
         Some(k) => Ok(Some(BoardKind::from_name(k))),
     }
 }
@@ -227,19 +232,19 @@ impl<C: CoreCall> McpServer<C> {
 
     async fn run_tool(&mut self, name: &str, args: &Value, tool_call_id: Option<String>) -> Result<String, String> {
         let sid = self.session.clone();
-        let item_of = |v: Value| serde_json::from_value::<BoardItemResult>(v).map(|r| r.item).map_err(|e| format!("코어 답의 모양이 다르다: {e}"));
+        let item_of = |v: Value| serde_json::from_value::<BoardItemResult>(v).map(|r| r.item).map_err(|e| format!("unexpected answer from the porchr core: {e}"));
         match name {
             "board_read" => {
-                let v = self.rpc(method::BOARD_GET, json!({"sessionId": sid})).await?;
-                let r: BoardResult = serde_json::from_value(v).map_err(|e| format!("코어 답의 모양이 다르다: {e}"))?;
+                let v = self.rpc(method::BOARD_GET, json!({"sessionId": sid, "by": "agent"})).await?;
+                let r: BoardResult = serde_json::from_value(v).map_err(|e| format!("unexpected answer from the porchr core: {e}"))?;
                 // board_read는 칸 목록을 보여 준다
                 self.announced = custom_names(&r.board.sections());
                 self.told = true;
-                Ok(crate::board::text(&r.board, false))
+                Ok(crate::board::text_in(&r.board, false, porchr_proto::Lang::En))
             }
             "board_add" => {
-                let kind = kind_arg(args)?.ok_or("kind가 없다 (decision·question·todo·note 또는 사용자 칸)")?;
-                let text = str_arg(args, "text").ok_or("text가 없다")?;
+                let kind = kind_arg(args)?.ok_or("kind is missing (decision, question, todo, note, or the name of a user section)")?;
+                let text = str_arg(args, "text").ok_or("text is missing")?;
                 let mut p = json!({"sessionId": sid, "kind": kind.name(), "text": text, "by": "agent"});
                 if let Some(d) = str_arg(args, "detail") {
                     p["detail"] = json!(d);
@@ -248,10 +253,10 @@ impl<C: CoreCall> McpServer<C> {
                     p["toolCallId"] = json!(t);
                 }
                 let item = item_of(self.rpc(method::BOARD_ADD, p).await?)?;
-                Ok(format!("더했다: {} ({})", item.id, item.kind.name()))
+                Ok(format!("added: {} ({})", item.id, item.kind.name()))
             }
             "board_update" => {
-                let id = str_arg(args, "id").ok_or("id가 없다")?;
+                let id = str_arg(args, "id").ok_or("id is missing")?;
                 let mut p = json!({"sessionId": sid, "id": id, "by": "agent"});
                 if let Some(k) = kind_arg(args)? {
                     p["kind"] = json!(k.name());
@@ -268,14 +273,14 @@ impl<C: CoreCall> McpServer<C> {
                     p["toolCallId"] = json!(t);
                 }
                 let item = item_of(self.rpc(method::BOARD_UPDATE, p).await?)?;
-                Ok(format!("고쳤다: {} ({}{})", item.id, item.kind.name(), if item.done { ", done" } else { "" }))
+                Ok(format!("updated: {} ({}{})", item.id, item.kind.name(), if item.done { ", done" } else { "" }))
             }
             "board_remove" => {
-                let id = str_arg(args, "id").ok_or("id가 없다")?;
+                let id = str_arg(args, "id").ok_or("id is missing")?;
                 let item = item_of(self.rpc(method::BOARD_REMOVE, json!({"sessionId": sid, "id": id, "by": "agent"})).await?)?;
-                Ok(format!("지웠다: {}", item.id))
+                Ok(format!("removed: {}", item.id))
             }
-            other => Err(format!("모르는 도구: {other}")),
+            other => Err(format!("unknown tool: {other}")),
         }
     }
 
@@ -298,13 +303,13 @@ impl<C: CoreCall> McpServer<C> {
             .collect();
         self.announced = custom_names(&sections);
         Some(match first {
-            true => format!("(보드의 사용자 칸: {}. 맞는 것은 note·decision 대신 kind에 그 이름을 쓰고, 이미 적은 항목도 맞으면 board_update로 옮긴다)", list.join(", ")),
-            false => format!("(사용자가 보드에 칸을 더했다: {}. kind에 그 이름을 쓴다. 맞는 항목은 board_update로 옮긴다)", list.join(", ")),
+            true => format!("(User sections on the board: {}. For things that fit, put that name in kind instead of note or decision, and move items already written that fit with board_update)", list.join(", ")),
+            false => format!("(The user added sections to the board: {}. Put that name in kind. Move items that fit with board_update)", list.join(", ")),
         })
     }
 
     async fn rpc(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        self.core.call(method, params).await.map_err(|e| format!("porchr 코어: {e:#}"))
+        self.core.call(method, params).await.map_err(|e| format!("porchr core: {e:#}"))
     }
 }
 
@@ -322,6 +327,8 @@ fn initialize(params: &Value, instructions: &str) -> Value {
 /// 표준 입력·출력으로 MCP를 한다. 표준 입력이 닫히면 끝난다 (에이전트가 끝났다)
 pub async fn serve_stdio(session: String, socket: PathBuf) -> Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    // 이 프로세스가 내는 글은 모두 Claude에게 간다: 영어 하나 (코어 연결 오류 글까지)
+    porchr_client::lang::set(porchr_proto::Lang::En);
     let mut server = McpServer::new(session, SocketCore::new(socket));
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut out = tokio::io::stdout();
@@ -360,7 +367,7 @@ mod tests {
             let item = BoardItem { id: "b7".into(), kind: BoardKind::Decision, text: "x".into(), detail: None, done: params["done"] == json!(true), seq: None };
             match method {
                 method::BOARD_GET => Ok(json!({"sessionId": "s1", "path": "/p/board.md", "board": self.board})),
-                method::BOARD_REMOVE if params["id"] == "b9" => anyhow::bail!("보드에 그 항목이 없다: b9 (코드 1012)"),
+                method::BOARD_REMOVE if params["id"] == "b9" => anyhow::bail!("no such item on the board: b9 (code 1012)"),
                 _ => Ok(json!({"sessionId": "s1", "item": item})),
             }
         }
@@ -382,28 +389,28 @@ mod tests {
         assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(r["result"]["serverInfo"]["name"], "porchr");
         assert!(r["result"]["instructions"].as_str().unwrap().contains("mcp__porchr__board_add"));
-        assert!(!r["result"]["instructions"].as_str().unwrap().contains("- 사용자 칸 (kind"), "사용자 칸이 없으면 기본 안내 글");
+        assert!(!r["result"]["instructions"].as_str().unwrap().contains("- User sections (put"), "사용자 칸이 없으면 기본 안내 글");
         // 사용자 칸이 있으면 안내 글에 이름과 설명 (initialize 때 코어에 묻는다)
-        let mut b = Board { sections: BoardKind::ALL.into_iter().map(BoardSection::builtin).collect(), ..Default::default() };
+        let mut b = Board { sections: BoardKind::ALL.into_iter().map(|k| BoardSection::builtin(k, porchr_proto::Lang::Ko)).collect(), ..Default::default() };
         b.sections.push(BoardSection { kind: BoardKind::Custom("요구사항".into()), title: "요구사항".into(), desc: Some("사용자가 요구한 것".into()), source: porchr_proto::SectionSource::Config });
         let mut s2 = McpServer::new("s1".into(), FakeCore { calls: vec![], board: b });
         let r = s2.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})).await.unwrap();
-        assert!(r["result"]["instructions"].as_str().unwrap().ends_with("옮긴다):\n  - 요구사항 = 사용자가 요구한 것"), "{r}");
+        assert!(r["result"]["instructions"].as_str().unwrap().ends_with("with board_update too):\n  - 요구사항 = 사용자가 요구한 것"), "{r}");
         assert_eq!(s2.core.calls[0].0, method::BOARD_GET);
         // 세션 중에 칸이 생기면 다음 보드 도구 결과에 한 번 덧붙인다
         let r = call(&mut s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
         assert_eq!(
             r["content"][0]["text"],
-            "더했다: b7 (decision)\n(보드의 사용자 칸: 요구사항 = 사용자가 요구한 것. 맞는 것은 note·decision 대신 kind에 그 이름을 쓰고, 이미 적은 항목도 맞으면 board_update로 옮긴다)",
+            "added: b7 (decision)\n(User sections on the board: 요구사항 = 사용자가 요구한 것. For things that fit, put that name in kind instead of note or decision, and move items already written that fit with board_update)",
             "처음 보드 도구 결과에 사용자 칸을 다 알린다 (이어가기면 안내 글이 옛것이다)"
         );
         let r = call(&mut s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
-        assert_eq!(r["content"][0]["text"], "더했다: b7 (decision)", "알린 칸은 다시 알리지 않는다");
+        assert_eq!(r["content"][0]["text"], "added: b7 (decision)", "알린 칸은 다시 알리지 않는다");
         s2.core.board.sections.push(BoardSection { kind: BoardKind::Custom("위험".into()), title: "위험".into(), desc: Some("깨질 것".into()), source: porchr_proto::SectionSource::Session });
         let r = call(&mut s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
-        assert_eq!(r["content"][0]["text"], "더했다: b7 (decision)\n(사용자가 보드에 칸을 더했다: 위험 = 깨질 것. kind에 그 이름을 쓴다. 맞는 항목은 board_update로 옮긴다)");
+        assert_eq!(r["content"][0]["text"], "added: b7 (decision)\n(The user added sections to the board: 위험 = 깨질 것. Put that name in kind. Move items that fit with board_update)");
         let r = call(&mut s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
-        assert_eq!(r["content"][0]["text"], "더했다: b7 (decision)", "한 번만");
+        assert_eq!(r["content"][0]["text"], "added: b7 (decision)", "한 번만");
         let r = s.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2099-01-01"}})).await.unwrap();
         assert_eq!(r["result"]["protocolVersion"], PROTOCOL_VERSIONS[0], "모르는 버전이면 아는 가장 새 버전");
         assert!(s.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await.is_none(), "알림에는 답하지 않는다");
@@ -421,16 +428,16 @@ mod tests {
         let mut s = server();
         let r = call(&mut s, "board_add", json!({"kind": "decision", "text": "시험은 pytest로", "detail": "왜"}), json!({"claudecode/toolUseId": "toolu_1"})).await;
         assert!(r.get("isError").is_none(), "{r}");
-        assert_eq!(r["content"][0]["text"], "더했다: b7 (decision)");
+        assert_eq!(r["content"][0]["text"], "added: b7 (decision)");
         let (m, p) = &s.core.calls[0];
         assert_eq!(m, method::BOARD_ADD);
         assert_eq!(p, &json!({"sessionId": "s1", "kind": "decision", "text": "시험은 pytest로", "detail": "왜", "toolCallId": "toolu_1", "by": "agent"}));
         let r = call(&mut s, "board_update", json!({"id": "b7", "done": true, "kind": "todo"}), json!({"claudecode/toolUseId": "toolu_2"})).await;
-        assert_eq!(r["content"][0]["text"], "고쳤다: b7 (decision, done)");
+        assert_eq!(r["content"][0]["text"], "updated: b7 (decision, done)");
         let update = s.core.calls.iter().rev().find(|(m, _)| m == method::BOARD_UPDATE).unwrap();
         assert_eq!(update.1, json!({"sessionId": "s1", "id": "b7", "kind": "todo", "done": true, "toolCallId": "toolu_2", "by": "agent"}));
         let r = call(&mut s, "board_read", json!({}), json!({})).await;
-        assert_eq!(r["content"][0]["text"], "(보드가 비어 있다)\n");
+        assert_eq!(r["content"][0]["text"], "(the board is empty)\n");
         // 사용자 칸 이름은 그대로 코어에 넘긴다 (있는 칸인지는 코어가 본다). 칸 제목은 영어 이름으로
         let last_add = |s: &McpServer<FakeCore>| s.core.calls.iter().rev().find(|(m, _)| m == method::BOARD_ADD).unwrap().1.clone();
         call(&mut s, "board_add", json!({"kind": "요구사항", "text": "x"}), json!({})).await;
@@ -447,5 +454,17 @@ mod tests {
         assert!(r["content"][0]["text"].as_str().unwrap().contains("b9"));
         let r = call(&mut s, "nope", json!({}), json!({})).await;
         assert_eq!(r["isError"], true);
+    }
+
+    #[test]
+    fn everything_claude_reads_is_english() {
+        // 안내 글·도구 설명·입력 설명은 영어 하나 (ADR-0028 결정 4). 사용자 칸 이름·설명만 사용자 글 그대로
+        let hangul = |s: &str| s.chars().any(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c) || ('\u{3131}'..='\u{318e}').contains(&c));
+        assert!(!hangul(INSTRUCTIONS));
+        assert!(!hangul(&tool_defs().to_string()));
+        assert!(INSTRUCTIONS.contains("Write items in the language of the conversation"), "항목은 대화의 언어로");
+        for t in launch_tools() {
+            assert!(!hangul(&t.description), "{}", t.name);
+        }
     }
 }

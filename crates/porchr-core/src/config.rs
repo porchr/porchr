@@ -1,6 +1,10 @@
 //! porchr 사용자 설정 (`~/.config/porchr/config.toml`). 파일이 없으면 기본값이다. 코어는 이 파일을 만들지 않는다.
 //!
 //! ```toml
+//! # 글 언어: "ko" | "en". 없으면 영어 (로케일은 보지 않는다, ADR-0032). 코어·CLI·porchr-ui가 같이 읽는다.
+//! # 고치면 코어는 1초쯤 뒤 새 글부터 그 언어로 쓴다 (이미 기록에 남은 글은 그대로)
+//! # lang = "ko"
+//!
 //! [claude]
 //! # 새 세션의 권한 모드. 적으면 처음 실행 답(`porchr setup`, porchr-ui 처음 실행 창)보다 먼저다 (ADR-0024).
 //! # 둘 다 없으면 넘기지 않는다 (Claude settings.json, ADR-0009)
@@ -30,6 +34,10 @@ use std::path::Path;
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// 글 언어. 값은 `porchr_client::lang`이 읽는다 (모르는 값이어도 다른 칸은 읽게 모양을 묻지 않는다)
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub lang: Option<toml::Value>,
     #[serde(default)]
     pub claude: ClaudeConfig,
     #[serde(default)]
@@ -75,9 +83,9 @@ impl ClaudeConfig {
 
 pub fn load(path: &Path) -> Result<Config> {
     match std::fs::read_to_string(path) {
-        Ok(s) => toml::from_str(&s).with_context(|| format!("설정 파일을 읽을 수 없다: {}", path.display())),
+        Ok(s) => toml::from_str(&s).with_context(|| t!("config.read_failed", path = path.display()).into_owned()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
-        Err(e) => Err(e).with_context(|| format!("설정 파일을 열 수 없다: {}", path.display())),
+        Err(e) => Err(e).with_context(|| t!("config.open_failed", path = path.display()).into_owned()),
     }
 }
 

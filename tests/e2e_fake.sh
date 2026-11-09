@@ -18,6 +18,9 @@ export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
 export PORCHR_FAKE_ARGV_LOG="$TMP/argv.log" PORCHR_FAKE_ENV_LOG="$TMP/env.log"
 # 사용자의 실제 설정(~/.config/porchr/config.toml)이 시험에 끼어들지 않게 한다
 export PORCHR_CONFIG="$TMP/config.toml"
+# 글을 맞대는 시험은 한국어로 (ADR-0032: lang이 없으면 영어). 설정을 쓸 때마다 맨 위에 둔다
+KO='lang = "ko"\n'
+printf "$KO" > "$PORCHR_CONFIG"
 # 코어가 자식에게 넘기면 안 되는 변수를 일부러 심는다
 export CLAUDECODE=1 ANTHROPIC_API_KEY=fake-key HERDR_PANE_ID=fake ORCA_PANE_KEY=fake TMUX=/tmp/fake,1,0 TMUX_PANE=%9
 
@@ -196,7 +199,7 @@ pass "권한 대기 중 cancel → 요청이 cancelled로 닫히고 턴도 cance
 # 권한 모드 옵션 (ADR-0009): 세션 옵션 > porchr 설정 > 없음(settings.json)
 "$BIN" stop > /dev/null
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_ARGV_LOG="$TMP/argv-mode.log"
-printf '[claude]\ndefault_permission_mode = "plan"\n' > "$PORCHR_CONFIG"
+printf "$KO"'[claude]\ndefault_permission_mode = "plan"\n' > "$PORCHR_CONFIG"
 SID_CFG="$("$BIN" new --cwd "$SANDBOX")"
 SID_OPT="$("$BIN" new --cwd "$SANDBOX" --permission-mode auto)"
 "$BIN" new --cwd "$SANDBOX" --permission-mode yolo > /dev/null 2>&1 && fail "모르는 권한 모드는 거절해야 한다"
@@ -205,9 +208,9 @@ SID_OPT="$("$BIN" new --cwd "$SANDBOX" --permission-mode auto)"
 grep -q -- '"--permission-mode", "plan"' "$TMP/argv-mode.log" || fail "설정의 기본값(plan)이 넘어가야 한다: $(cat "$TMP/argv-mode.log")"
 grep -q -- '"--permission-mode", "auto"' "$TMP/argv-mode.log" || fail "세션 옵션(auto)이 설정보다 먼저다"
 LS="$("$BIN" ls)"; grep "$SID_OPT" <<<"$LS" | grep -q "권한모드=auto" || fail "ls에 권한 모드가 보여야 한다: $LS"
-printf '[claude]\ndefault_permision_mode = "plan"\n' > "$PORCHR_CONFIG"
+printf "$KO"'[claude]\ndefault_permision_mode = "plan"\n' > "$PORCHR_CONFIG"
 "$BIN" new --cwd "$SANDBOX" > /dev/null 2>&1 && fail "설정 파일의 오타는 오류로 알려야 한다"
-rm "$PORCHR_CONFIG"
+printf "$KO" > "$PORCHR_CONFIG"
 pass "권한 모드: 세션 옵션 > porchr 설정 > settings.json, 모르는 값과 설정 오타는 거절"
 "$BIN" stop > /dev/null
 "$BIN" prompt "$SID_OPT" "hi" --wait > /dev/null
@@ -241,13 +244,13 @@ PY
 LS="$("$BIN" ls)"; grep "$SID_EARLY" <<<"$LS" | grep -q "권한모드=bypassPermissions" || fail "ls에 정한 모드: $LS"
 "$BIN" prompt "$SID" "hi" --wait > /dev/null
 tail -1 "$TMP/argv-setup.log" | grep -q -- '--permission-mode' && fail "답하기 전에 띄운 세션은 그대로 (모드 없음): $(tail -1 "$TMP/argv-setup.log")"
-printf '[claude]\ndefault_permission_mode = "plan"\n' > "$PORCHR_CONFIG"
+printf "$KO"'[claude]\ndefault_permission_mode = "plan"\n' > "$PORCHR_CONFIG"
 R="$("$BIN" setup < /dev/null)"; grep -q "새 세션: plan (설정 파일)" <<<"$R" || fail "설정 파일이 답보다 먼저다: $R"
 SID_C="$("$BIN" new --cwd "$SANDBOX")"; "$BIN" prompt "$SID_C" "hi" --wait > /dev/null
 tail -1 "$TMP/argv-setup.log" | grep -q -- '"--permission-mode", "plan"' || fail "설정 파일이 답보다 먼저다 (띄울 때)"
 SID_S="$("$BIN" new --cwd "$SANDBOX" --permission-mode acceptEdits)"; "$BIN" prompt "$SID_S" "hi" --wait > /dev/null
 tail -1 "$TMP/argv-setup.log" | grep -q -- '"--permission-mode", "acceptEdits"' || fail "세션 옵션이 가장 먼저다"
-rm "$PORCHR_CONFIG"
+printf "$KO" > "$PORCHR_CONFIG"
 "$BIN" setup --permission-mode manual > /dev/null
 "$BIN" stop > /dev/null
 "$BIN" prompt "$SID_EARLY" "again" --wait > /dev/null
@@ -381,7 +384,7 @@ pass "세션 지우기: 도는 에이전트 멈춤, 휴지통으로, 목록·색
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_ARGV_LOG="$TMP/argv-board.log"
 export PORCHR_FAKE_MCP_CALLS='[{"name":"board_add","arguments":{"kind":"question","text":"시험 도구를 무엇으로 할지"}},{"name":"board_add","arguments":{"kind":"todo","text":"CI 붙이기","detail":"GitHub에 올린 뒤"}},{"name":"board_update","arguments":{"id":"b1","kind":"decision","text":"시험은 pytest로"}},{"name":"board_remove","arguments":{"id":"b9"}}]'
 SIDB="$("$BIN" new --cwd "$SANDBOX")"
-"$BIN" board "$SIDB" | grep -q "보드가 비어 있다" || fail "새 세션의 보드는 비어 있다"
+B0="$("$BIN" board "$SIDB" 2>&1 || true)"; grep -q "보드가 비어 있다" <<<"$B0" || fail "새 세션의 보드는 비어 있다: $B0"
 [ -f "$TMP/state/sessions/$SIDB/board.md" ] && fail "읽기만 해서는 board.md를 만들지 않는다"
 # 다른 연결: 보드 알림을 받는다 (에이전트가 고친 것 3번, 그다음 파일을 직접 고친 것)
 python3 -I - "$PORCHR_SOCKET" "$SIDB" > "$TMP/board-notes.txt" <<'PY' &
@@ -428,7 +431,7 @@ BOARD_MD="$("$BIN" board "$SIDB" --path)"
 [ "$BOARD_MD" = "$TMP/state/sessions/$SIDB/board.md" ] || fail "--path는 세션 폴더의 board.md다: $BOARD_MD"
 grep -q "^- 시험은 pytest로 <!-- b1 seq:[0-9]* -->$" "$BOARD_MD" || fail "board.md에 항목·id·seq가 있어야 한다: $(cat "$BOARD_MD")"
 grep -q "^  GitHub에 올린 뒤$" "$BOARD_MD" || fail "자세히는 두 칸 들여 쓴 줄이다"
-"$BIN" board "$SIDB" | grep -q "^- b2 \[ \] CI 붙이기  (seq [0-9]*)$" || fail "porchr board가 항목을 보여 줘야 한다: $("$BIN" board "$SIDB")"
+grep -q "^- b2 \[ \] CI 붙이기  (seq [0-9]*)$" <<<"$("$BIN" board "$SIDB")" || fail "porchr board가 항목을 보여 줘야 한다: $("$BIN" board "$SIDB")"
 pass "맥락 보드: --mcp-config·--allowedTools로 띄움, 도구 호출 → board.md, 원래 메시지 = 도구 호출 seq, 없는 id는 도구 오류"
 # nvim에서 고친 것처럼: 메모 칸에 id 없는 줄을 더한다 → 코어가 다시 읽고 id를 붙여 알린다
 python3 -I -c 'import sys; p=sys.argv[1]; s=open(p).read().replace("## 메모\n", "## 메모\n\n- 손으로 더한 메모\n"); open(p,"w").write(s)' "$BOARD_MD"
@@ -439,10 +442,10 @@ grep -q "^- 손으로 더한 메모 <!-- b3 -->$" "$BOARD_MD" || fail "밖에서
 pass "맥락 보드: 파일을 직접 고치면 다시 읽고 새 줄에 id를 붙여 board.changed(by=file)"
 # MCP 상태: 띄운 뒤 mcp_status로 고친다 (가짜는 porchr를 connected로 답한다)
 for _ in $(seq 1 60); do
-  "$BIN" events "$SIDB" | grep -q '"mcpServers":\[{"name":"porchr","status":"connected"}\]' && break
+  grep -q '"mcpServers":\[{"name":"porchr","status":"connected"}\]' <<<"$("$BIN" events "$SIDB")" && break
   sleep 0.1
 done
-"$BIN" events "$SIDB" | grep -q '"mcpServers":\[{"name":"porchr","status":"connected"}\]' || fail "mcp_status 답으로 MCP 상태를 고쳐야 한다"
+grep -q '"mcpServers":\[{"name":"porchr","status":"connected"}\]' <<<"$("$BIN" events "$SIDB")" || fail "mcp_status 답으로 MCP 상태를 고쳐야 한다"
 grep -q '"subtype":"mcp_status"' "$TMP/state/sessions/$SIDB/raw.jsonl" || fail "mcp_status를 물어야 한다"
 pass "MCP 상태: 띄운 뒤 mcp_status로 고친다"
 "$BIN" rm "$SIDB" > /dev/null
@@ -471,14 +474,14 @@ PY
 "$BIN" stop > /dev/null
 export PORCHR_FAKE_MCP_CALLS='[{"name":"board_add","arguments":{"kind":"요구사항","text":"한글 입력이 돼야 한다"}},{"name":"board_add","arguments":{"kind":"없는칸","text":"x"}},{"name":"board_add","arguments":{"kind":"note","text":"옮길 메모"}},{"name":"board_update","arguments":{"id":"b2","kind":"요구사항"}}]'
 SIDU="$("$BIN" new --cwd "$SANDBOX")"
-"$BIN" board "$SIDU" | grep -q "사용자 칸" && fail "설정 칸이 없으면 사용자 칸도 없다"
-printf '[board]\nsections = [{ name = "요구사항", desc = "사용자가 요구한 기능" }]\n' > "$PORCHR_CONFIG"
-for _ in $(seq 1 40); do "$BIN" board "$SIDU" | grep -q "사용자 칸: 요구사항 (사용자가 요구한 기능)" && break; sleep 0.1; done
-"$BIN" board "$SIDU" | grep -q "사용자 칸: 요구사항 (사용자가 요구한 기능)" || fail "설정 칸은 코어를 다시 띄우지 않아도 보인다: $("$BIN" board "$SIDU")"
+grep -q "사용자 칸" <<<"$("$BIN" board "$SIDU")" && fail "설정 칸이 없으면 사용자 칸도 없다"
+printf "$KO"'[board]\nsections = [{ name = "요구사항", desc = "사용자가 요구한 기능" }]\n' > "$PORCHR_CONFIG"
+for _ in $(seq 1 40); do grep -q "사용자 칸: 요구사항 (사용자가 요구한 기능)" <<<"$("$BIN" board "$SIDU")" && break; sleep 0.1; done
+grep -q "사용자 칸: 요구사항 (사용자가 요구한 기능)" <<<"$("$BIN" board "$SIDU")" || fail "설정 칸은 코어를 다시 띄우지 않아도 보인다: $("$BIN" board "$SIDU")"
 "$BIN" prompt "$SIDU" "사용자 칸 시험" --wait > "$TMP/board-u.txt"
 unset PORCHR_FAKE_MCP_CALLS
 grep -q "\[도구\] 보드 + 요구사항: 한글 입력이 돼야 한다" "$TMP/board-u.txt" || fail "에이전트가 사용자 칸에 적는다: $(cat "$TMP/board-u.txt")"
-grep -q "그런 칸이 없다: 없는칸" "$TMP/board-u.txt" || fail "없는 칸은 도구 오류 (칸 목록과 함께): $(cat "$TMP/board-u.txt")"
+grep -q "no such section: 없는칸 (sections: decision·question·todo·note·요구사항)" "$TMP/board-u.txt" || fail "없는 칸은 도구 오류 (칸 목록과 함께, Claude에게 가는 글은 영어 하나): $(cat "$TMP/board-u.txt")"
 BOARD_U="$("$BIN" board "$SIDU" --path)"
 grep -q "^## 요구사항 <!-- 설정 -->$" "$BOARD_U" || fail "설정 칸은 설정 표시와 함께 쓴다: $(cat "$BOARD_U")"
 grep -q "^- 한글 입력이 돼야 한다 <!-- b1 seq:[0-9]* -->$" "$BOARD_U" || fail "사용자 칸 항목: $(cat "$BOARD_U")"
@@ -496,21 +499,21 @@ rpc board.section_update "{\"sessionId\":\"$SIDU\",\"name\":\"위험\",\"newName
 grep -q "^## 리스크$" "$BOARD_U" || fail "이름을 바꾸면 제목도: $(cat "$BOARD_U")"
 R="$(rpc board.section_remove "{\"sessionId\":\"$SIDU\",\"name\":\"리스크\"}")" || fail "세션 칸 지우기"
 grep -q '"moved": 1' <<<"$R" || fail "지우면 항목은 메모로 옮긴다: $R"
-"$BIN" board "$SIDU" | grep -A3 "^메모 (note)" | grep -q "소켓 경로 길이" || fail "옮긴 항목은 메모에: $("$BIN" board "$SIDU")"
+M3="$(grep -A3 "^메모 (note)" <<<"$("$BIN" board "$SIDU")" || true)"; grep -q "소켓 경로 길이" <<<"$M3" || fail "옮긴 항목은 메모에: $("$BIN" board "$SIDU")"
 pass "맥락 보드 세션 칸: 더하기(제목·설명 줄), 기본 이름·설정 칸은 거절, 이름 바꾸기, 지우면 항목은 메모로"
 # 설정에서 칸을 빼면: 항목이 있으면 그 세션의 칸으로 남는다
-: > "$PORCHR_CONFIG"
+printf "$KO" > "$PORCHR_CONFIG"
 for _ in $(seq 1 40); do "$BIN" board "$SIDU" --json | grep -q '"source": *"session"' && break; sleep 0.1; done
 "$BIN" board "$SIDU" --json | python3 -I -c 'import json,sys; s=[x for x in json.load(sys.stdin)["board"]["sections"] if x["title"]=="요구사항"]; sys.exit(0 if s and s[0]["source"]=="session" else 1)' || fail "설정에서 뺀 칸은 항목이 있으면 세션 칸: $("$BIN" board "$SIDU" --json)"
 pass "맥락 보드: 설정에서 칸을 빼도 항목이 있는 세션에서는 세션 칸으로 남는다"
-rm -f "$PORCHR_CONFIG"
+printf "$KO" > "$PORCHR_CONFIG"
 
 # 에이전트 입출력 그대로 (ADR-0023): porchr가 더한 것(agent_launch), [claude] pass_env, 표준 에러·작업 알림(agent_output),
 # 서브에이전트 안쪽 출력(부모 표시), 그림 결과, 이유 없이 거절하면 보낸 글(sentMessage)
 "$BIN" stop > /dev/null
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/subagent_image.jsonl" PORCHR_FAKE_ENV_LOG="$TMP/env-pass.log" PORCHR_FAKE_STDERR="가짜 경고: 무엇"
 export ANTHROPIC_BASE_URL=http://proxy.example
-printf '[claude]\npass_env = ["ANTHROPIC_BASE_URL"]\n' > "$PORCHR_CONFIG"
+printf "$KO"'[claude]\npass_env = ["ANTHROPIC_BASE_URL"]\n' > "$PORCHR_CONFIG"
 SIDA="$("$BIN" new --cwd "$SANDBOX")"
 "$BIN" prompt "$SIDA" "서브에이전트와 그림" --wait > "$TMP/io.txt"
 "$BIN" events "$SIDA" > "$TMP/io.jsonl"
@@ -530,7 +533,7 @@ for k in ["ANTHROPIC_API_KEY", "CLAUDECODE", "HERDR_PANE_ID", "ORCA_PANE_KEY", "
     assert k in l["envRemoved"], (k, l["envRemoved"])
 assert l["envPassed"] == ["ANTHROPIC_BASE_URL"], l["envPassed"]
 m = l["mcpServers"][0]
-assert m["name"] == "porchr" and "porchr 맥락 보드" in m["instructions"], m
+assert m["name"] == "porchr" and m["instructions"].startswith("porchr context board:") and "language of the conversation" in m["instructions"], m
 assert [t["name"] for t in m["tools"]] == ["board_read", "board_add", "board_update", "board_remove"]
 assert l["controlRequests"] == ["initialize", "mcp_status"]
 outs = [e["payload"] for e in evs if e["kind"] == "agent_output"]
@@ -555,11 +558,11 @@ SIDB="$("$BIN" new --cwd "$SANDBOX")"
 P=$!
 answer deny "$SIDB" || fail "이유 없는 deny가 성공해야 한다"
 wait "$P"
-grep -q '"behavior":"deny","message":"사용자가 거절했다 (porchr)"' "$TMP/state/sessions/$SIDB/raw.jsonl" || fail "이유가 없으면 porchr 기본 글을 보낸다"
-"$BIN" events "$SIDB" | grep '"kind":"permission_resolved"' | grep -q '"sentMessage":"사용자가 거절했다 (porchr)"' || fail "보낸 글이 이벤트에 남아야 한다"
-grep -q "\[권한\] deny (porchr-cli) .*→ 에이전트에 보낸 글: 사용자가 거절했다 (porchr)" "$TMP/deny0.txt" || fail "보낸 글이 보여야 한다: $(cat "$TMP/deny0.txt")"
+grep -q '"behavior":"deny","message":"The user declined (porchr)"' "$TMP/state/sessions/$SIDB/raw.jsonl" || fail "이유가 없으면 porchr 기본 글을 보낸다"
+"$BIN" events "$SIDB" | grep '"kind":"permission_resolved"' | grep -q '"sentMessage":"The user declined (porchr)"' || fail "보낸 글이 이벤트에 남아야 한다"
+grep -q "\[권한\] deny (porchr-cli) .*→ 에이전트에 보낸 글: The user declined (porchr)" "$TMP/deny0.txt" || fail "보낸 글이 보여야 한다: $(cat "$TMP/deny0.txt")"
 pass "이유 없이 거절하면 porchr 기본 글을 보내고 그 글이 permission_resolved.sentMessage로 보인다"
-rm -f "$PORCHR_CONFIG"
+printf "$KO" > "$PORCHR_CONFIG"
 
 # 세션을 넘는 검색 (ADR-0026). 위에서 만든 세션들: SID(바나나 두 턴), SIDA(서브에이전트·표준 에러), SIDU(보드)
 # 결과가 여러 줄이면 `| grep -q`가 먼저 닫혀 porchr가 SIGPIPE로 끝나고 pipefail에 걸린다: 출력을 받아 두고 본다
@@ -687,13 +690,13 @@ mtime_ago "$D/raw.0001.jsonl.zst" 3
 sleep 1
 [ -f "$D/raw.0001.jsonl.zst" ] || fail "raw_keep_days가 없으면 지우지 않는다 (기본)"
 "$BIN" stop > /dev/null
-printf '[store]\nraw_keep_days = 2\n' > "$PORCHR_CONFIG"
+printf "$KO"'[store]\nraw_keep_days = 2\n' > "$PORCHR_CONFIG"
 "$BIN" ls > /dev/null
 wait_for '[ ! -e "$D/raw.0001.jsonl.zst" ]' || fail "raw_keep_days = 2: 사흘 전 조각을 지운다"
 [ -f "$D/raw.jsonl" ] && [ -f "$D/events.jsonl" ] && [ -f "$D/session.json" ] || fail "지금 조각·events·session.json은 그대로: $(ls "$D")"
 grep -q "raw_keep_days" "$TMP/state/logs/core.log" || fail "지운 것을 로그에 남긴다"
 "$BIN" stop > /dev/null
-rm -f "$PORCHR_CONFIG"
+printf "$KO" > "$PORCHR_CONFIG"
 pass "raw_keep_days: 기본은 지우지 않고, 고르면 N일 지난 압축 조각만"
 
 # 더 새 porchr가 쓴 세션(모르는 형식)은 건너뛰고 알린다 (L6)
@@ -726,6 +729,29 @@ errs = [r["msg"] for r in recs if r["dir"] == "err"]
 assert {"_raw": "\ufffd", "_rawHex": "c3"} in errs, errs
 PY
 pass "CLI의 UTF-8 아닌 줄·빈 줄·CRLF: 멈추지 않고 원본에 (UTF-8이 아니면 고친 글과 16진 바이트)"
+
+# 글 언어 (ADR-0028·0032): lang이 없으면 로케일이 ko여도 영어. 고친 lang은 코어를 다시 띄우지 않아도 따르고,
+# 보드는 처음 쓸 때의 언어를 지킨다
+"$BIN" stop > /dev/null
+: > "$PORCHR_CONFIG"
+LANG=ko_KR.UTF-8 LC_ALL=ko_KR.UTF-8 "$BIN" --help > "$TMP/help-en.txt"
+grep -q "^porchr: run coding agent CLIs separately from their UI" "$TMP/help-en.txt" || fail "lang이 없으면 영어 도움말 (로케일이 ko여도): $(head -3 "$TMP/help-en.txt")"
+SIDE="$(LANG=ko_KR.UTF-8 LC_ALL=ko_KR.UTF-8 "$BIN" new --cwd "$SANDBOX")"
+rpc board.add "{\"sessionId\":\"$SIDE\",\"kind\":\"decision\",\"text\":\"first in English\"}" > /dev/null || fail "영어 보드에 더하기"
+R="$(rpc board.add "{\"sessionId\":\"$SIDE\",\"kind\":\"없는칸\",\"text\":\"x\"}" || true)"
+grep -q "no such section" <<<"$R" || fail "lang이 없으면 코어 글도 영어 (코어를 띄운 곳의 로케일이 ko여도): $R"
+BOARD_E="$("$BIN" board "$SIDE" --path)"
+head -1 "$BOARD_E" | grep -q "^# Context board$" || fail "lang이 없으면 보드는 영어로 시작한다: $(cat "$BOARD_E")"
+grep -q "^## Decisions$" "$BOARD_E" || fail "영어 칸 제목: $(cat "$BOARD_E")"
+printf "$KO" > "$PORCHR_CONFIG"
+for _ in $(seq 1 40); do rpc board.add "{\"sessionId\":\"$SIDE\",\"kind\":\"없는칸\",\"text\":\"x\"}" | grep -q "그런 칸이 없다" && break; sleep 0.1; done
+R="$(rpc board.add "{\"sessionId\":\"$SIDE\",\"kind\":\"없는칸\",\"text\":\"x\"}" || true)"
+grep -q "그런 칸이 없다" <<<"$R" || fail "고친 lang은 코어를 다시 띄우지 않아도 따른다: $R"
+rpc board.add "{\"sessionId\":\"$SIDE\",\"kind\":\"decision\",\"text\":\"한국어로 둘째\"}" > /dev/null || fail "한국어로 바꾼 뒤 더하기"
+{ grep -q "^## Decisions$" "$BOARD_E" && grep -q "^- 한국어로 둘째" "$BOARD_E" && ! grep -q "^## 결정" "$BOARD_E"; } || fail "보드는 처음 쓸 때의 언어를 지킨다: $(cat "$BOARD_E")"
+grep -q "^porchr: 코딩 에이전트 CLI를 UI와 떼어 부린다" <<<"$("$BIN" --help)" || fail "lang = ko면 한국어 도움말"
+"$BIN" stop > /dev/null
+pass "글 언어: lang이 없으면 로케일이 ko여도 영어 (CLI·코어·보드), 고친 lang은 코어를 다시 띄우지 않아도, 보드는 처음 쓸 때의 언어를 지킨다"
 
 if [ -n "${PORCHR_OLD_BIN:-}" ]; then
   SIDM="$("$PORCHR_OLD_BIN" new --cwd "$SANDBOX")"

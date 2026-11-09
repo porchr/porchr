@@ -12,9 +12,9 @@ use tokio::process::{Child, ChildStdout};
 use tokio::sync::{mpsc, Notify};
 
 /// 사용자가 이유를 쓰지 않고 거절했을 때 claude에 보내는 글. 모델이 읽으므로 `permission_resolved.sentMessage`에 남긴다 (ADR-0023)
-pub const DEFAULT_DENY_MESSAGE: &str = "사용자가 거절했다 (porchr)";
+pub const DEFAULT_DENY_MESSAGE: &str = "The user declined (porchr)";
 /// 질문에 답하지 않았을 때 claude에 보내는 글 (`elicitation_resolved.sentMessage`)
-pub const DECLINE_MESSAGE: &str = "사용자가 질문에 답하지 않았다 (porchr)";
+pub const DECLINE_MESSAGE: &str = "The user did not answer the question (porchr)";
 
 /// 표준 입력에 쓸 줄과 그 입력을 보낸 주체. 원본에는 쓰는 쪽([`writer_loop`])이 쓸 때 남긴다
 pub type Outgoing = (String, Author);
@@ -60,8 +60,8 @@ impl ClaudeProcess {
     /// 표준 입력에 한 줄 보낸다. 원본에는 쓰는 쪽이 표준 입력에 쓸 때 글 그대로 남긴다 (닫혀서 못 보낸 것은 남지 않는다, 검토 R8b)
     fn send(&self, msg: Value, by: &Author) -> Result<()> {
         let g = self.tx.lock().unwrap();
-        let tx = g.as_ref().context("표준 입력이 이미 닫혔다")?;
-        tx.send((msg.to_string(), by.clone())).ok().context("에이전트 표준 입력이 닫혔다")
+        let tx = g.as_ref().with_context(|| t!("claude.stdin_already_closed"))?;
+        tx.send((msg.to_string(), by.clone())).ok().with_context(|| t!("claude.stdin_closed"))
     }
 }
 
@@ -182,7 +182,7 @@ pub async fn reader_loop(
             Ok(0) => break,
             Ok(_) => {}
             Err(e) => {
-                porchr_core::plog!("claude stdout 읽기 오류: {e}");
+                porchr_core::plog!("{}", t!("claude.stdout_read_error", error = e));
                 break;
             }
         }

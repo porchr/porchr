@@ -133,10 +133,10 @@ impl Session {
     /// 지난 코어가 턴 도중에 죽었으면 그 턴을 닫는다. 붙어 있던 UI가 다시 붙으면 이 이벤트로 화면이 맞춰진다
     fn close_interrupted(&self, last_state: Option<SessionState>, open_requests: Vec<(String, bool)>) {
         for (request_id, is_elicitation) in open_requests {
-            self.emit(closed_event(request_id, is_elicitation, "core", "코어가 다시 떠서 닫았다"));
+            self.emit(closed_event(request_id, is_elicitation, "core", &t!("session.closed_core_restarted")));
         }
         if last_state.is_some_and(|s| s.in_turn()) {
-            plog!("세션 {}: 지난 코어가 턴 도중에 끝났다. 턴을 core_restarted로 닫는다", self.id);
+            plog!("{}", t!("session.turn_interrupted", id = self.id));
             self.emit(EventBody::TurnEnded(TurnEnded::new("core_restarted", true)));
         }
         if last_state.is_some() && last_state != Some(SessionState::Exited) {
@@ -160,7 +160,7 @@ impl Session {
             }
         };
         if let Err(e) = self.index.put_session(&row) {
-            plog!("세션 {}: 색인에 쓰지 못했다 (원본은 괜찮다): {e:#}", self.id);
+            plog!("{}", t!("store.index_write_failed", id = self.id, error = format!("{e:#}")));
         }
     }
 
@@ -209,7 +209,7 @@ impl Session {
         *removed = true;
         let note = serde_json::json!({"sessionId": self.id, "deletedTs": crate::log::now_ms(), "from": self.dir});
         if let Err(e) = std::fs::write(dest.join("deleted.json"), note.to_string()) {
-            plog!("세션 {}: deleted.json을 쓰지 못했다 (지우기는 됐다): {e}", self.id);
+            plog!("{}", t!("session.deleted_json_failed", id = self.id, error = e));
         }
         let _ = self.changes_tx.send(SessionChange::Removed(self.id.clone()));
         Ok(())
@@ -269,7 +269,7 @@ impl Session {
         match g.log.seal_raw() {
             Ok(p) => p,
             Err(e) => {
-                plog!("세션 {}: 원본 조각을 닫지 못했다 (그대로 쓴다): {e:#}", self.id);
+                plog!("{}", t!("session.raw_seal_failed", id = self.id, error = format!("{e:#}")));
                 None
             }
         }
@@ -279,7 +279,7 @@ impl Session {
     pub fn begin_run(&self, adapter: &str, adapter_version: &str) {
         let header = porchr_proto::store::RunHeader::new(crate::now_ms(), crate::PORCHR_VERSION, adapter, adapter_version);
         if let Err(e) = self.inner.lock().unwrap().log.append_run(&header) {
-            plog!("세션 {}: 원본에 실행 머리줄을 쓰지 못했다: {e:#}", self.id);
+            plog!("{}", t!("session.run_header_failed", id = self.id, error = format!("{e:#}")));
         }
     }
 
@@ -319,7 +319,7 @@ impl Session {
     fn begin_agent_turn(&self) {
         let next_seq = self.last_seq() + 1;
         self.mark_turn_start(Some(next_seq), false, None);
-        plog!("세션 {}: 에이전트가 스스로 턴을 시작했다", self.id);
+        plog!("{}", t!("session.agent_started_turn", id = self.id));
         self.set_state(SessionState::Running);
     }
 
@@ -338,7 +338,7 @@ impl Session {
             (g.meta.turns, g.meta.clone())
         };
         if let Err(e) = self.save_meta(&meta) {
-            plog!("세션 {}: 메타를 저장하지 못했다: {e:#}", self.id);
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
         }
         turn
     }
@@ -424,7 +424,7 @@ impl Session {
                     (Some(ev), changed)
                 }
                 Err(e) => {
-                    plog!("세션 {}: 이벤트를 저장하지 못했다: {e:#}", self.id);
+                    plog!("{}", t!("session.event_save_failed", id = self.id, error = format!("{e:#}")));
                     (None, changed)
                 }
             }
@@ -490,7 +490,7 @@ impl Session {
     /// [`Self::index_search`]를 하고, 못 하면 코어 기록에 남긴다 (원본은 괜찮다)
     fn index_search_or_log(&self) {
         if let Err(e) = self.index_search() {
-            plog!("세션 {}: 검색 색인에 넣지 못했다 (원본은 괜찮다): {e:#}", self.id);
+            plog!("{}", t!("session.search_index_failed", id = self.id, error = format!("{e:#}")));
         }
     }
 
@@ -551,7 +551,7 @@ impl Session {
 
     fn check_not_removed(&self) -> Result<()> {
         if *self.removed.lock().unwrap() {
-            anyhow::bail!("지운 세션이다");
+            anyhow::bail!("{}", t!("session.removed"));
         }
         Ok(())
     }
@@ -595,7 +595,7 @@ impl Session {
             Ok(true) => Some(b.board().clone()),
             Ok(false) => None,
             Err(e) => {
-                plog!("세션 {}: 보드를 다시 읽지 못했다: {e:#}", self.id);
+                plog!("{}", t!("session.board_reload_failed", id = self.id, error = format!("{e:#}")));
                 None
             }
         }
@@ -621,7 +621,7 @@ impl Session {
 impl AgentSink for Session {
     fn raw(&self, io: RawIo<'_>) {
         if let Err(e) = self.inner.lock().unwrap().log.append_raw(io) {
-            plog!("세션 {}: 원본을 저장하지 못했다: {e:#}", self.id);
+            plog!("{}", t!("session.raw_save_failed", id = self.id, error = format!("{e:#}")));
         }
     }
 
@@ -644,7 +644,7 @@ impl AgentSink for Session {
         }
         self.emit(body);
         if ended {
-            self.close_pending("턴이 끝나서 닫았다");
+            self.close_pending(&t!("session.closed_turn_ended"));
             self.set_state(SessionState::Idle);
             // 턴 끝 뒤의 상태 이벤트까지 넣은 것으로 친다 (다음에 다시 읽지 않게)
             self.index_search_or_log();
@@ -664,20 +664,20 @@ impl AgentSink for Session {
     fn request_withdrawn(&self, request_id: &str) {
         if let Ok(p) = self.take_pending(Some(request_id), Want::Any) {
             let is_elicitation = p.elicitation().is_some();
-            self.emit(closed_event(p.request_id, is_elicitation, "agent", "에이전트가 요청을 거뒀다"));
+            self.emit(closed_event(p.request_id, is_elicitation, "agent", &t!("session.closed_withdrawn")));
             self.resume_if_no_pending();
         }
     }
 
     fn exited(&self, code: Option<i32>) {
         self.process.lock().unwrap().take();
-        self.close_pending("에이전트 프로세스가 끝나서 닫았다");
+        self.close_pending(&t!("session.closed_process_exited"));
         if self.state().in_turn() {
             self.emit(EventBody::TurnEnded(TurnEnded::new("process_exited", true)));
         }
         self.set_state(SessionState::Exited);
         self.index_search_or_log();
-        plog!("세션 {}: 에이전트 끝남 (코드 {code:?})", self.id);
+        plog!("{}", t!("session.agent_exited", id = self.id, code = format!("{code:?}")));
     }
 }
 
@@ -745,7 +745,7 @@ pub(crate) fn read_board_file(path: &Path) -> Result<porchr_proto::Board> {
     match std::fs::read_to_string(path) {
         Ok(md) => Ok(board::parse(&md, &[]).board),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(porchr_proto::Board::default()),
-        Err(e) => Err(anyhow::Error::new(e).context(format!("{} 를 읽지 못했다", path.display()))),
+        Err(e) => Err(anyhow::Error::new(e).context(t!("board.read_failed", path = path.display()))),
     }
 }
 

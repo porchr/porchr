@@ -16,7 +16,7 @@ impl Printer {
             // 서브에이전트 안쪽 글은 본 에이전트 글에 섞지 않고 한 줄로
             EventBody::AgentMessageChunk(c) if c.parent_tool_call_id().is_some() => {
                 self.in_thought = false;
-                self.line(format!("[서브에이전트 글] {}", short(c.as_text().unwrap_or(""), 80)));
+                self.line(t!("text.subagent_message", text = short(c.as_text().unwrap_or(""), 80)).into_owned());
             }
             EventBody::AgentThoughtChunk(c) if c.parent_tool_call_id().is_some() => {}
             EventBody::AgentMessageChunk(c) => {
@@ -27,7 +27,7 @@ impl Printer {
             }
             EventBody::AgentThoughtChunk(_) => {
                 if !self.in_thought {
-                    self.line("[생각 중…]".into());
+                    self.line(t!("text.thinking").into_owned());
                     self.in_thought = true;
                 }
             }
@@ -93,50 +93,51 @@ fn summary(b: &EventBody) -> String {
                 parts.push(s.name().into());
             }
             if let Some(m) = &p.model {
-                parts.push(format!("모델 {m}"));
+                parts.push(t!("text.state.model", model = m).into_owned());
             }
             if let Some(l) = &p.login {
-                parts.push(if l == "subscription" { "구독 로그인".into() } else { format!("로그인 {l}") });
+                parts.push(if l == "subscription" { t!("text.state.login_subscription") } else { t!("text.state.login", login = l) }.into_owned());
             }
             if let Some(m) = &p.permission_mode {
-                parts.push(if m == "bypassPermissions" { format!("권한 모드 {m} (확인 없이 실행한다)") } else { format!("권한 모드 {m}") });
+                parts.push(if m == "bypassPermissions" { t!("text.state.permission_mode_bypass", mode = m) } else { t!("text.state.permission_mode", mode = m) }.into_owned());
             }
             if let Some(t) = p.tools {
-                parts.push(format!("도구 {t}개"));
+                parts.push(t!("text.state.tools", n = t).into_owned());
             }
             if let Some(m) = &p.mcp_servers {
                 let waiting = m.iter().filter(|s| s.status == "pending").count();
-                parts.push(if waiting > 0 { format!("MCP {}개 (연결 중 {waiting})", m.len()) } else { format!("MCP {}개", m.len()) });
+                parts.push(if waiting > 0 { t!("text.state.mcp_connecting", n = m.len(), connecting = waiting) } else { t!("text.state.mcp", n = m.len()) }.into_owned());
             }
             if let Some(v) = &p.agent_version {
                 parts.push(format!("CLI {v}"));
             }
-            format!("[상태] {}", parts.join(", "))
+            t!("text.state", parts = parts.join(", ")).into_owned()
         }
         EventBody::UserMessageChunk(c) => format!("> {}", c.as_text().unwrap_or("")),
-        EventBody::ToolCall(t) if t.parent_tool_call_id().is_some() => format!("[서브에이전트 도구] {}", t.title),
-        EventBody::ToolCall(t) => format!("[도구] {}", t.title),
+        EventBody::ToolCall(t) if t.parent_tool_call_id().is_some() => t!("text.subagent_tool", title = t.title).into_owned(),
+        EventBody::ToolCall(t) => t!("text.tool", title = t.title).into_owned(),
         EventBody::ToolCallUpdate(u) => {
             let st = u.status.map(|s| format!("{s:?}").to_lowercase()).unwrap_or_else(|| "update".into());
-            format!("[도구 결과] {st} {}", short(&first_text(u.content.as_ref()), 80))
+            t!("text.tool_result", status = st, text = short(&first_text(u.content.as_ref()), 80)).into_owned()
         }
         EventBody::Plan(p) => {
             let done = p.entries.iter().filter(|e| e.status == PlanEntryStatus::Completed).count();
-            format!("[계획] {}개 중 {done}개 끝", p.entries.len())
+            t!("text.plan", n = p.entries.len(), done = done).into_owned()
         }
-        EventBody::AvailableCommandsUpdate(c) => format!("[명령] 슬래시 명령 {}개", c.available_commands.len()),
+        EventBody::AvailableCommandsUpdate(c) => t!("text.commands", n = c.available_commands.len()).into_owned(),
         EventBody::UsageUpdate(u) => {
             let ratio = if u.size > 0 { u.used as f64 / u.size as f64 } else { 0.0 };
-            format!("[문맥] {}k / {}k 토큰 ({})", u.used / 1000, u.size / 1000, pct(Some(ratio)))
+            t!("text.context", used = u.used / 1000, size = u.size / 1000, pct = pct(Some(ratio))).into_owned()
         }
         EventBody::PermissionRequest(p) => {
             let title = p.tool_call.title.as_deref().unwrap_or("?");
             let opts: Vec<&str> = p.options.iter().map(|o| o.name.as_str()).collect();
-            format!("[권한 요청] {title} ({})", opts.join(" / "))
+            t!("text.permission_request", title = title, options = opts.join(" / ")).into_owned()
         }
         EventBody::PermissionResolved(p) => {
-            let sent = p.sent_message.as_deref().filter(|s| Some(*s) != p.message.as_deref()).map(|s| format!(" → 에이전트에 보낸 글: {}", short(s, 80)));
-            format!("[권한] {} ({}) {}{}", p.decision.name(), p.by, p.message.as_deref().map(|m| short(m, 80)).unwrap_or_default(), sent.unwrap_or_default())
+            let sent = p.sent_message.as_deref().filter(|s| Some(*s) != p.message.as_deref()).map(|s| format!(" {}", t!("text.sent_to_agent", text = short(s, 80))));
+            let message = p.message.as_deref().map(|m| short(m, 80)).unwrap_or_default();
+            t!("text.permission_resolved", decision = p.decision.name(), by = p.by, message = message, sent = sent.unwrap_or_default()).into_owned()
         }
         EventBody::ElicitationRequest(r) => {
             let qs: Vec<String> = r
@@ -149,46 +150,48 @@ fn summary(b: &EventBody) -> String {
                     if opts.is_empty() { format!("{k}: {q}") } else { format!("{k}: {q} ({})", opts.join(" / ")) }
                 })
                 .collect();
-            format!("[질문] {}", qs.join(" · "))
+            t!("text.question", questions = qs.join(" · ")).into_owned()
         }
         EventBody::ElicitationResolved(r) => {
             let answers: Vec<String> = r.content.iter().flatten().map(|(k, v)| format!("{k}={}", v.display())).collect();
             let tail = if answers.is_empty() { r.message.as_deref().map(|m| short(m, 80)).unwrap_or_default() } else { answers.join(", ") };
-            let sent = r.sent_message.as_deref().map(|s| format!(" → 에이전트에 보낸 글: {}", short(s, 80))).unwrap_or_default();
-            format!("[답] {} ({}) {tail}{sent}", r.action.name(), r.by)
+            let sent = r.sent_message.as_deref().map(|s| format!(" {}", t!("text.sent_to_agent", text = short(s, 80)))).unwrap_or_default();
+            t!("text.answer", action = r.action.name(), by = r.by, tail = tail, sent = sent).into_owned()
         }
-        EventBody::RateLimit(u) => format!("[사용률] 5시간 {} · 7일 {}", pct(u.five_hour), pct(u.seven_day)),
+        EventBody::RateLimit(u) => t!("text.rate_limit", five_hour = pct(u.five_hour), seven_day = pct(u.seven_day)).into_owned(),
         EventBody::TurnEnded(t) => {
-            let errors = t.errors.as_ref().map(|e| format!(" · 오류 글: {}", short(&e.join(" / "), 80))).unwrap_or_default();
+            let errors = t.errors.as_ref().map(|e| format!(" · {}", t!("text.turn_errors", text = short(&e.join(" / "), 80)))).unwrap_or_default();
             match t.cost_estimate_usd {
-                Some(c) => format!("[턴 끝] {}{errors} (프로세스를 띄운 뒤 누적 API 가격 환산 ${c:.3}, 구독이면 청구액 아님)", t.stop_reason),
-                None => format!("[턴 끝] {}{errors}", t.stop_reason),
+                Some(c) => t!("text.turn_ended_cost", reason = t.stop_reason, errors = errors, cost = format!("{c:.3}")).into_owned(),
+                None => t!("text.turn_ended", reason = t.stop_reason, errors = errors).into_owned(),
             }
         }
         EventBody::AgentOutput(o) => {
             let body = o.text.clone().unwrap_or_else(|| o.raw.to_string());
             let label = match o.kind {
-                AgentOutputKind::Interrupted => "중단 글".to_string(),
-                _ => format!("에이전트 출력 {}", o.source),
+                AgentOutputKind::Interrupted => t!("text.interrupted").into_owned(),
+                _ => t!("text.agent_output", source = o.source).into_owned(),
             };
             format!("[{label}] {}", short(&body, 80))
         }
         EventBody::AgentLaunch(l) => {
             let args: usize = l.args.iter().map(|g| g.args.len()).sum();
-            let mut parts = vec![format!("{} {}", l.command, if l.resume { "이어가기" } else { "새로" }), format!("인자 {args}개")];
+            let how = if l.resume { t!("text.launch.resume") } else { t!("text.launch.new") };
+            let mut parts = vec![format!("{} {how}", l.command), t!("text.launch.args", n = args).into_owned()];
             for m in &l.mcp_servers {
-                parts.push(format!("MCP {} (도구 {}개, 안내 글 {}자)", m.name, m.tools.len(), m.instructions.as_deref().map_or(0, |i| i.chars().count())));
+                let chars = m.instructions.as_deref().map_or(0, |i| i.chars().count());
+                parts.push(t!("text.launch.mcp", name = m.name, tools = m.tools.len(), chars = chars).into_owned());
             }
             if !l.env_removed.is_empty() {
-                parts.push(format!("환경 변수 뺌: {}", l.env_removed.join(" ")));
+                parts.push(t!("text.launch.env_removed", names = l.env_removed.join(" ")).into_owned());
             }
             if !l.env_passed.is_empty() {
-                parts.push(format!("넘김: {}", l.env_passed.join(" ")));
+                parts.push(t!("text.launch.env_passed", names = l.env_passed.join(" ")).into_owned());
             }
-            format!("[porchr가 {}에 더한 것] {}", l.agent, parts.join(" · "))
+            t!("text.launch", agent = l.agent, parts = parts.join(" · ")).into_owned()
         }
-        EventBody::Error(e) => format!("[오류] {}", e.message),
-        EventBody::PromptSuggestion(p) => format!("[다음 질문 추천] {}", p.suggestion),
+        EventBody::Error(e) => t!("text.error", message = e.message).into_owned(),
+        EventBody::PromptSuggestion(p) => t!("text.prompt_suggestion", text = p.suggestion).into_owned(),
         EventBody::AgentMessageChunk(_) | EventBody::AgentThoughtChunk(_) => unreachable!(),
     }
 }
@@ -197,18 +200,19 @@ fn summary(b: &EventBody) -> String {
 
 use porchr_proto::rpc::{SearchHit, SearchKind};
 
-/// 결과 줄의 종류 이름
-pub fn kind_label(k: SearchKind) -> &'static str {
+/// 결과 줄의 종류 이름 (영어는 `--kind`에 쓰는 이름과 같다)
+pub fn kind_label(k: SearchKind) -> String {
     match k {
-        SearchKind::User => "질문",
-        SearchKind::Agent => "답",
-        SearchKind::Thought => "생각",
-        SearchKind::Tool => "도구",
-        SearchKind::Ask => "질문 창",
-        SearchKind::Board => "보드",
-        SearchKind::Output => "출력",
-        SearchKind::Unknown => "?",
+        SearchKind::User => t!("text.kind.user"),
+        SearchKind::Agent => t!("text.kind.agent"),
+        SearchKind::Thought => t!("text.kind.thought"),
+        SearchKind::Tool => t!("text.kind.tool"),
+        SearchKind::Ask => t!("text.kind.ask"),
+        SearchKind::Board => t!("text.kind.board"),
+        SearchKind::Output => t!("text.kind.output"),
+        SearchKind::Unknown => "?".into(),
     }
+    .into_owned()
 }
 
 /// 터미널 칸 수 (한글은 두 칸)
@@ -269,31 +273,33 @@ pub fn local_time(ms: u64) -> String {
 /// `porchr setup`: 처음 실행 창과 같은 것을 글로 (ADR-0024). 셋은 manual → auto → bypass, bypass에는 Claude Code의 경고 원문
 pub fn setup_text(a: &porchr_proto::AgentSetup) -> String {
     use porchr_proto::ValueOrigin;
-    let mut out = format!("{} 권한 모드\n", a.agent);
+    let mut out = format!("{}\n", t!("text.setup.title", agent = a.agent));
     for e in &a.errors {
         out.push_str(&format!("  ! {e}\n"));
     }
-    out.push_str(&format!("  처음 실행 답: {}\n", a.answer.as_deref().unwrap_or("아직 고르지 않았다")));
-    out.push_str(&format!("  설정 파일 [{}] default_permission_mode: {}\n", a.agent, a.config_value.as_deref().unwrap_or("없음")));
+    let answer = a.answer.clone().unwrap_or_else(|| t!("text.setup.not_chosen").into_owned());
+    out.push_str(&format!("  {}\n", t!("text.setup.answer", answer = answer)));
+    let value = a.config_value.clone().unwrap_or_else(|| t!("text.setup.none").into_owned());
+    out.push_str(&format!("  {}\n", t!("text.setup.config", agent = a.agent, value = value)));
     let effective = match &a.effective {
-        None => format!("넘기지 않는다 ({} 자기 설정을 따른다)", a.agent),
+        None => t!("text.setup.not_passed", agent = a.agent).into_owned(),
         Some(e) => {
             let from = match e.origin {
-                ValueOrigin::Session => "세션 옵션",
-                ValueOrigin::Config => "설정 파일",
-                ValueOrigin::Setup => "처음 실행 답",
-                ValueOrigin::Unknown => "모르는 곳",
+                ValueOrigin::Session => t!("text.setup.origin.session"),
+                ValueOrigin::Config => t!("text.setup.origin.config"),
+                ValueOrigin::Setup => t!("text.setup.origin.setup"),
+                ValueOrigin::Unknown => t!("text.setup.origin.unknown"),
             };
             format!("{} ({from})", e.mode)
         }
     };
-    out.push_str(&format!("  새 세션: {effective}\n"));
+    out.push_str(&format!("  {}\n", t!("text.setup.new_session", mode = effective)));
     if a.config_value.is_some() {
-        out.push_str("  설정 파일에 값이 있으면 그것이 이긴다. 여기서 고른 답은 설정 파일 값을 지운 뒤에 쓰인다\n");
+        out.push_str(&format!("  {}\n", t!("text.setup.config_wins")));
     }
     out.push('\n');
     for (i, c) in a.choices.iter().enumerate() {
-        let now = if a.answer.as_deref() == Some(c.choice.as_str()) { " (지금)" } else { "" };
+        let now = if a.answer.as_deref() == Some(c.choice.as_str()) { format!(" {}", t!("text.setup.current")) } else { String::new() };
         out.push_str(&format!("  {}. {}{now}  {}\n", i + 1, c.choice, c.description));
         if let Some(w) = &c.agent_warning {
             out.push_str(&format!("     {}:\n     {}\n", w.source, w.title));
@@ -328,8 +334,13 @@ mod tests {
         }
     }
 
+    fn ko() {
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+    }
+
     #[test]
     fn search_line_has_time_place_kind_and_snippet() {
+        ko();
         let h = hit(SearchKind::Agent, Some(123), "보드를 오른쪽 창에", vec![SearchSpan { start: 4, end: 7 }]);
         assert_eq!(search_line(&h, "11-05 13:20", false), "11-05 13:20  b4cac0f4:123    답       보드를 오른쪽 창에");
     }
@@ -343,6 +354,7 @@ mod tests {
 
     #[test]
     fn board_item_without_a_message_shows_its_id_and_subagent_has_an_arrow() {
+        ko();
         let mut b = hit(SearchKind::Board, None, "결정", vec![]);
         b.board_item_id = Some("b3".into());
         assert_eq!(search_line(&b, "t", false), "t  b4cac0f4:b3     보드     결정");
@@ -362,8 +374,26 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_korean_label() {
-        let labels: Vec<&str> = SearchKind::ALL.iter().map(|k| kind_label(*k)).collect();
+        ko();
+        let labels: Vec<String> = SearchKind::ALL.iter().map(|k| kind_label(*k)).collect();
         assert_eq!(labels, ["질문", "답", "생각", "도구", "질문 창", "보드", "출력"]);
+    }
+
+    #[test]
+    fn english_kind_labels_are_the_kind_names() {
+        // `--kind`에 쓰는 이름과 같게 (영어 결과 줄에서 바로 --kind로 좁힌다)
+        let en = [
+            t!("text.kind.user", locale = "en"),
+            t!("text.kind.agent", locale = "en"),
+            t!("text.kind.thought", locale = "en"),
+            t!("text.kind.tool", locale = "en"),
+            t!("text.kind.ask", locale = "en"),
+            t!("text.kind.board", locale = "en"),
+            t!("text.kind.output", locale = "en"),
+        ];
+        let names: Vec<&str> = SearchKind::ALL.iter().map(|k| k.name()).collect();
+        assert_eq!(en.iter().map(|s| s.as_ref()).collect::<Vec<_>>(), names);
+        assert!(en.iter().all(|s| s.chars().count() <= 7), "결과 줄의 종류 칸은 7칸");
     }
 
     #[test]
@@ -375,6 +405,7 @@ mod tests {
 
     #[test]
     fn setup_text_shows_answer_config_effective_and_the_warning() {
+        ko();
         use porchr_proto::{AgentSetup, AgentWarning, EffectiveMode, PermissionChoice, ValueOrigin};
         let c = |choice: &str, mode: &str| PermissionChoice { choice: choice.into(), mode: mode.into(), description: format!("{choice} 설명"), agent_warning: None };
         let mut a = AgentSetup {

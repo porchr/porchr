@@ -46,6 +46,9 @@ UI 없이 돌아가는 서버. 여러 회사의 코딩 에이전트 CLI를 실�
 - **처음 실행 답 (ADR-0024, 7-1a):** 새 세션을 어떤 권한 모드로 띄울지. 셋(manual·auto·bypass)에서 고르고, 답은 `~/.local/state/porchr/setup.json`에 둔다 (`~/.config`에는 쓰지 않는다). `porchr setup`(번호로 고르기, `--permission-mode manual|auto|bypass`로 바로), porchr-ui 처음 실행 창(답도 설정 파일 값도 없으면 켤 때 뜬다), porchr-nvim `Space ap`이 같은 답을 쓴다. RPC `setup.get`·`setup.set`, 알림 `setup.changed`
   - 순서: 세션 옵션 > 설정 파일 `[claude] default_permission_mode` > 처음 실행 답 > 없음(claude 자기 설정. `claude -p`의 내장 기본값은 manual). 창에 없는 모드(acceptEdits, plan, dontAsk)는 설정 파일이나 세션 옵션으로
   - bypass 줄에는 Claude Code가 대화형으로 bypass를 켤 때 띄우는 경고 창의 글을 그대로 옮긴다 (`-p`에서는 그 창이 뜨지 않는다. 2.1.319에서 옮겼다, `crates/porchr-claude/src/lib.rs`)
+- **글 언어 (ADR-0028·0032):** 설정 파일 맨 위 `lang = "ko"` 또는 `"en"`. 없으면 영어다 (셸 로케일은 보지 않는다). 코어 기록·오류, CLI 글·도움말, 보드 기본 칸 이름이 따른다. 고치면 코어는 1초쯤 뒤 새 글부터 그 언어로 쓴다 (기록에 이미 남은 글은 그대로). 모르는 값이면 영어로 돌고 알린다
+  - board.md의 칸 제목은 그 보드를 처음 쓸 때의 언어로 쓰고, 읽을 때는 두 언어 제목을 다 기본 칸으로 안다
+  - 에이전트 출력은 번역하지 않는다. Claude에게 가는 글(MCP 안내 글·도구 설명·거절 글)은 `lang`과 상관없이 영어 하나다 (아래 표)
 - **에이전트 입출력 그대로 (ADR-0023, PHILOSOPHY.md 1~3번):** 에이전트 CLI가 낸 것은 자르지도 버리지도 않는다. 메시지 모양이 아닌 것(작업 알림, 훅 출력, 표준 에러, 모르는 종류)은 `agent_output` 이벤트로 낸다. 손대는 예외는 ADR-0023의 목록뿐이다. porchr가 입력에 더한 것은 띄울 때마다 `agent_launch` 이벤트로 남기고 아래 표에 둔다
 - **에이전트 간 전달:** 코어의 도구를 MCP 서버로 에이전트에게 노출한다
 - **상태 감지:** 훅 보고, OSC 7501, 화면 규칙, PTY 활동을 합쳐서 판단한다
@@ -66,12 +69,12 @@ PHILOSOPHY.md 3번: porchr가 에이전트 입력에 더하는 것(인자, 안�
 
 | 그 밖의 것 | 무엇 | 언제 | 보이는 곳 |
 |---|---|---|---|
-| MCP 안내 글·도구 설명 | `porchr-core/src/mcp.rs`의 `INSTRUCTIONS` + 사용자 칸 목록, 도구 넷의 설명과 입력 모양. Claude의 맥락에 들어간다 | 늘 | `agent_launch.mcpServers[]` |
+| MCP 안내 글·도구 설명 | `porchr-core/src/mcp.rs`의 `INSTRUCTIONS` + 사용자 칸 목록, 도구 넷의 설명과 입력 모양. Claude의 맥락에 들어간다. **영어 하나** (글 언어 `lang`과 상관없이, ADR-0028 결정 4). 안내 글에 "Write items in the language of the conversation with the user"가 있다. 보드 도구의 결과·오류 글도 영어 | 늘 | `agent_launch.mcpServers[]` |
 | 환경 변수 빼기 | `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`. 넘길 이름은 `[claude] pass_env = ["ANTHROPIC_BASE_URL"]` (ADR-0023) | 늘 | `agent_launch.envRemoved`·`envPassed` (이름만, 값은 남기지 않는다) |
 | 제어 요청 | `initialize`(띄우자마자), `mcp_status`(띄운 뒤 1·3·8초). 모델이 읽는 글은 아니다 | 늘 | `agent_launch.controlRequests`, 원본(`porchr raw`, `by: porchr`) |
-| 거절할 때 보내는 글 | 사용자가 이유를 쓰지 않으면 `사용자가 거절했다 (porchr)` | 권한 요청을 거절할 때 | `permission_resolved.sentMessage` |
-| 질문에 답하지 않을 때 보내는 글 | `사용자가 질문에 답하지 않았다 (porchr)` | 질문을 거절할 때 | `elicitation_resolved.sentMessage` |
-| 모르는 제어 요청의 답 | 오류 `porchr: <종류> 미지원` | claude가 porchr가 모르는 제어 요청을 보낼 때 | `agent_output`(`unsupported_request`)의 `_meta.porchr.reply` |
+| 거절할 때 보내는 글 | 사용자가 이유를 쓰지 않으면 `The user declined (porchr)` (영어 하나, 2026-11-09 전에는 `사용자가 거절했다 (porchr)`) | 권한 요청을 거절할 때 | `permission_resolved.sentMessage` |
+| 질문에 답하지 않을 때 보내는 글 | `The user did not answer the question (porchr)` (영어 하나, 2026-11-09 전에는 `사용자가 질문에 답하지 않았다 (porchr)`) | 질문을 거절할 때 | `elicitation_resolved.sentMessage` |
+| 모르는 제어 요청의 답 | 오류 `porchr: <종류> is not supported` (영어 하나, 2026-11-09 전에는 `porchr: <종류> 미지원`) | claude가 porchr가 모르는 제어 요청을 보낼 때 | `agent_output`(`unsupported_request`)의 `_meta.porchr.reply` |
 | "이번 세션 동안" 답 | claude가 준 제안의 `destination`을 `session`으로 바꿔 돌려준다 (Claude 설정 파일에 쓰지 않는다, PHILOSOPHY.md 9번) | 그 답을 고를 때 | 권한 창의 답 이름 |
 
 사용자 글과 질문의 답은 받은 그대로 보낸다.

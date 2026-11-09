@@ -38,7 +38,7 @@ impl CommandCache {
     pub fn open(path: PathBuf) -> Self {
         let file = match std::fs::read(&path) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-                plog!("슬래시 명령 기억 파일을 읽지 못해 비운다 {}: {e}", path.display());
+                plog!("{}", t!("commands.read_failed", path = path.display(), error = e));
                 CacheFile::default()
             }),
             Err(_) => CacheFile::default(),
@@ -72,7 +72,7 @@ impl CommandCache {
         entries.truncate(MAX_CWDS);
         if let Some(path) = &self.path {
             if let Err(e) = write_atomic(path, &serde_json::to_vec(&*g).unwrap_or_default()) {
-                plog!("슬래시 명령 기억 파일을 쓰지 못했다 {}: {e:#}", path.display());
+                plog!("{}", t!("commands.write_failed", path = path.display(), error = format!("{e:#}")));
             }
         }
     }

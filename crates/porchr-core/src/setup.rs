@@ -37,9 +37,9 @@ struct Answer {
 
 fn read(path: &Path) -> Result<SetupFile> {
     match std::fs::read(path) {
-        Ok(b) => serde_json::from_slice(&b).with_context(|| format!("처음 실행 답을 읽을 수 없다: {}", path.display())),
+        Ok(b) => serde_json::from_slice(&b).with_context(|| t!("setup.read_failed", path = path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SetupFile::default()),
-        Err(e) => Err(e).with_context(|| format!("처음 실행 답을 열 수 없다: {}", path.display())),
+        Err(e) => Err(e).with_context(|| t!("setup.open_failed", path = path.display())),
     }
 }
 
@@ -50,7 +50,7 @@ pub fn answer(path: &Path, agent: &str) -> Result<Option<String>> {
         if SETUP_CHOICES.contains(&a.permission_mode.as_str()) {
             Some(a.permission_mode.clone())
         } else {
-            plog!("처음 실행 답의 {agent} 값을 모른다: {} (없는 것으로 보고 다시 묻는다)", a.permission_mode);
+            plog!("{}", t!("setup.unknown_answer", agent = agent, value = a.permission_mode));
             None
         }
     }))

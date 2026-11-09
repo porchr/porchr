@@ -865,8 +865,10 @@ version = "0.1.0-dev.0"
 dependencies = [
  "agent-client-protocol-schema",
  "anyhow",
+ "porchr-client",
  "porchr-core",
  "porchr-proto",
+ "rust-i18n",
  "serde_json",
  "tokio",
  "uuid",

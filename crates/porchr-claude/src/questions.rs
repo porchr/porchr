@@ -82,7 +82,7 @@ pub fn elicitation(request_id: &str, tool_call_id: &str, input: &Value) -> Optio
         properties.insert(key, prop);
     }
     let first = s(&questions[0], "question").unwrap_or("").to_string();
-    let message = if questions.len() == 1 { first } else { format!("{first} (외 질문 {}개)", questions.len() - 1) };
+    let message = if questions.len() == 1 { first } else { t!("claude.more_questions", first = first, n = questions.len() - 1).into_owned() };
     let request = ElicitationRequest {
         request_id: request_id.to_string(),
         mode: ElicitationMode::Form,
@@ -128,6 +128,7 @@ mod tests {
 
     #[test]
     fn questions_become_form_properties_in_order() {
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
         let (r, data) = elicitation("r1", "t1", &input()).unwrap();
         let p = &r.requested_schema.properties;
         assert_eq!(p.keys().collect::<Vec<_>>(), vec!["q1", "q2", "q3", "q4"]);

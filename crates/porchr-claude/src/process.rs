@@ -60,8 +60,8 @@ impl ClaudeProcess {
     /// 표준 입력에 한 줄 보낸다. 원본에는 쓰는 쪽이 표준 입력에 쓸 때 글 그대로 남긴다 (닫혀서 못 보낸 것은 남지 않는다, 검토 R8b)
     fn send(&self, msg: Value, by: &Author) -> Result<()> {
         let g = self.tx.lock().unwrap();
-        let tx = g.as_ref().context("표준 입력이 이미 닫혔다")?;
-        tx.send((msg.to_string(), by.clone())).ok().context("에이전트 표준 입력이 닫혔다")
+        let tx = g.as_ref().with_context(|| t!("claude.stdin_already_closed"))?;
+        tx.send((msg.to_string(), by.clone())).ok().with_context(|| t!("claude.stdin_closed"))
     }
 }
 
@@ -182,7 +182,7 @@ pub async fn reader_loop(
             Ok(0) => break,
             Ok(_) => {}
             Err(e) => {
-                porchr_core::plog!("claude stdout 읽기 오류: {e}");
+                porchr_core::plog!("{}", t!("claude.stdout_read_error", error = e));
                 break;
             }
         }

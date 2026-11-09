@@ -1,0 +1,93 @@
+_version: 2
+# porchr-claude 글 (ADR-0028·0032): 처음 실행 고르기, 권한 답 이름, 도구 제목, 어댑터 기록. 키 하나에 en·ko를 같이 둔다. 값은 늘 큰따옴표로 쓴다
+# Claude에게 가는 글(거절 글·모르는 제어 요청의 답)과 Claude Code가 낸 글(bypass 경고 원문)은 여기 두지 않는다
+# 맥락 보드 도구 제목(tools.rs board_title)은 보드 작업 몫이라 여기 없다
+
+# ── lib.rs: 처음 실행 창 ──
+claude.choice_manual:
+  en: "asks before each use of a tool that needs permission, such as editing files or running commands"
+  ko: "파일 고치기·명령 실행처럼 허락이 필요한 도구를 쓰기 전마다 묻는다"
+claude.choice_auto:
+  en: "Claude Code judges each action for risk: it does safe ones without asking and blocks risky ones (starts in manual if the account cannot use it)"
+  ko: "Claude Code가 동작마다 위험한지 따져서 안전한 것은 묻지 않고 하고, 위험한 것은 막는다 (쓸 수 없는 계정이면 manual로 시작한다)"
+claude.choice_bypass:
+  en: "does everything without asking"
+  ko: "아무것도 묻지 않고 한다"
+claude.bypass_warning_source:
+  en: "%{from} bypass warning dialog"
+  ko: "%{from} bypass 경고 창"
+
+# ── lib.rs·process.rs: 띄우기와 기록 ──
+claude.spawn_failed:
+  en: "could not run %{bin}"
+  ko: "%{bin} 를 실행하지 못했다"
+claude.no_pipe:
+  en: "no %{name}"
+  ko: "%{name} 없음"
+claude.started:
+  en: "session %{id}: claude started (pid %{pid}, %{how}, permission mode %{mode})"
+  ko: "세션 %{id}: claude 시작 (pid %{pid}, %{how}, 권한 모드 %{mode})"
+claude.start_resume:
+  en: "resume"
+  ko: "이어가기"
+claude.start_new:
+  en: "new"
+  ko: "새로"
+claude.initialize_failed:
+  en: "session %{id}: could not send initialize: %{error}"
+  ko: "세션 %{id}: initialize를 보내지 못했다: %{error}"
+claude.stdin_already_closed:
+  en: "stdin is already closed"
+  ko: "표준 입력이 이미 닫혔다"
+claude.stdin_closed:
+  en: "the agent's stdin is closed"
+  ko: "에이전트 표준 입력이 닫혔다"
+claude.stdout_read_error:
+  en: "claude stdout read error: %{error}"
+  ko: "claude stdout 읽기 오류: %{error}"
+
+# ── normalize.rs: 권한 답 이름 ──
+claude.option_allow:
+  en: "allow"
+  ko: "허용"
+claude.option_reject:
+  en: "reject"
+  ko: "거절"
+claude.plan_allow:
+  en: "approve (ask before edits)"
+  ko: "승인 (편집은 물어본다)"
+claude.plan_allow_session:
+  en: "approve and don't ask before edits for this session"
+  ko: "승인하고 이번 세션 동안 편집은 묻지 않기"
+claude.plan_reject:
+  en: "reject (keep planning)"
+  ko: "거절 (계획을 이어 간다)"
+claude.session_rules:
+  en: "don't ask again for this session: %{rules}"
+  ko: "이번 세션 동안 묻지 않기: %{rules}"
+claude.session_dirs:
+  en: "allow folders for this session: %{dirs}"
+  ko: "이번 세션 동안 폴더 허용: %{dirs}"
+claude.session_allow:
+  en: "allow for this session"
+  ko: "이번 세션 동안 허용"
+claude.session_modes:
+  en: "%{what} for this session"
+  ko: "이번 세션 동안 %{what}"
+claude.mode_accept_edits:
+  en: "don't ask before edits"
+  ko: "편집은 묻지 않기"
+claude.mode_switch:
+  en: "switch to %{mode} mode"
+  ko: "%{mode} 모드로"
+
+# ── tools.rs·questions.rs: 도구 제목, 질문 창 ──
+claude.tool_plan:
+  en: "Approve plan"
+  ko: "계획 승인"
+claude.tool_question:
+  en: "Question: %{question}"
+  ko: "질문 %{question}"
+claude.more_questions:
+  en: "%{first} (and %{n} more)"
+  ko: "%{first} (외 질문 %{n}개)"

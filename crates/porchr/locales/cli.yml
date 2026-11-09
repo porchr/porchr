@@ -1,0 +1,496 @@
+_version: 2
+# porchr CLI 글 (ADR-0028·0032). 키 하나에 en·ko를 같이 둔다. 값은 늘 큰따옴표로 쓴다
+# help.* = clap 도움말, cli.* = main.rs의 글, text.* = text.rs(이벤트 요약·검색 줄·setup)
+# 기계가 읽는 출력(JSON, 세션 id, 원본 줄)과 에이전트가 보낸 글은 여기 두지 않는다
+
+# ── 도움말 (clap) ──────────────────────────────
+help.about:
+  en: "porchr: run coding agent CLIs separately from their UI"
+  ko: "porchr: 코딩 에이전트 CLI를 UI와 떼어 부린다"
+help.daemon:
+  en: "Run the core daemon in the foreground (other commands start the core themselves when it is not running)"
+  ko: "코어 데몬을 포그라운드로 띄운다 (다른 명령은 코어가 없으면 알아서 띄운다)"
+help.status:
+  en: "Show whether the core is running"
+  ko: "코어가 돌고 있는지 본다"
+help.status.json:
+  en: "One line of machine-readable JSON (used by the install script): {porchr, core: {running, version?, protocol?, agents?}, sessions?, inTurn?, socket, state}"
+  ko: "기계가 읽는 JSON 한 줄 (설치 스크립트가 쓴다): {porchr, core: {running, version?, protocol?, agents?}, sessions?, inTurn?, socket, state}"
+help.stop:
+  en: "Stop the core. Running agent processes end too"
+  ko: "코어를 끈다. 돌고 있던 에이전트 프로세스도 끝난다"
+help.new:
+  en: "Create a new session and print its id"
+  ko: "새 세션을 만들고 세션 id를 출력한다"
+help.new.cwd:
+  en: "Folder the agent works in"
+  ko: "에이전트가 일할 폴더"
+help.new.permission_mode:
+  en: "Permission mode to pass to claude (acceptEdits, auto, bypassPermissions, manual, dontAsk, plan). If omitted, it is decided when claude first starts, in this order: default_permission_mode in the config file → the answer from `porchr setup` → none (Claude's own settings)"
+  ko: "claude에 넘길 권한 모드 (acceptEdits, auto, bypassPermissions, manual, dontAsk, plan). 안 주면 claude를 처음 띄울 때 설정 파일의 default_permission_mode → `porchr setup`의 답 → 없음(Claude 설정) 순서로 정한다"
+help.ls:
+  en: "List sessions"
+  ko: "세션 목록"
+help.prompt:
+  en: "Send a prompt to a session"
+  ko: "세션에 질문을 보낸다"
+help.prompt.session:
+  en: "Session id (the first 4 or more characters are enough when they are unique)"
+  ko: "세션 id (겹치지 않으면 앞 4글자 이상만 써도 된다)"
+help.prompt.text:
+  en: "The prompt"
+  ko: "질문"
+help.prompt.wait:
+  en: "Show events until the turn ends"
+  ko: "턴이 끝날 때까지 이벤트를 보여 준다"
+help.prompt.json:
+  en: "With --wait, show JSON lines (everything received) instead of human-readable text (a summary)"
+  ko: "--wait일 때 사람이 읽는 글(요약) 대신 JSON 줄(받은 것 전부)로 보여 준다"
+help.events:
+  en: "Print session events (default: JSON lines)"
+  ko: "세션 이벤트를 출력한다 (기본: JSON 줄)"
+help.events.after:
+  en: "Start after this seq (default 0 = from the beginning)"
+  ko: "이 seq 다음부터 (기본 0 = 처음부터)"
+help.events.follow:
+  en: "Keep receiving new events instead of exiting"
+  ko: "끝나지 않고 새 이벤트를 계속 받는다"
+help.events.text:
+  en: "Show human-readable text. It is a summary (a thought is one line, tool results are cut at 80 characters). For everything, use JSON lines (without --text)"
+  ko: "사람이 읽는 글로 보여 준다. 요약이다 (생각은 한 줄, 도구 결과는 80자). 전부는 --text 없이 JSON 줄로 본다"
+help.raw:
+  en: "Print what was exchanged with the CLI, exactly as the stored lines. Compressed chunks are unpacked too, in order (ADR-0030, 0031). Reads the files without the core"
+  ko: "CLI와 주고받은 원본을 저장된 줄 그대로 출력한다. 압축한 조각도 풀어서 차례대로 (ADR-0030·0031). 코어 없이 파일을 읽는다"
+help.raw.session:
+  en: "Session id or its beginning (4 or more characters)"
+  ko: "세션 id 또는 앞부분 (4글자 이상)"
+help.allow:
+  en: "Allow a pending permission request"
+  ko: "기다리는 권한 요청을 허용한다"
+help.allow.request:
+  en: "Request id. Not needed when only one request is pending"
+  ko: "요청 id. 기다리는 요청이 하나면 안 써도 된다"
+help.allow.for_session:
+  en: "Choose \"allow for this session\" (only when the agent offered that answer)"
+  ko: "\"이번 세션 동안 허용\"을 고른다 (에이전트가 그 답을 줬을 때만)"
+help.deny:
+  en: "Deny a pending permission request"
+  ko: "기다리는 권한 요청을 거절한다"
+help.deny.message:
+  en: "Reason for the denial, shown to the agent"
+  ko: "에이전트에게 보여 줄 거절 이유"
+help.answer:
+  en: "Answer the agent's questions. Give the answers in question order (\"a,b\" to choose several, \"-\" to skip one)"
+  ko: "에이전트의 질문에 답한다. 답은 질문 순서대로 쓴다 (여러 개 고르기는 \"a,b\", 건너뛰려면 \"-\")"
+help.answer.request:
+  en: "Question id. Not needed when only one question is pending"
+  ko: "질문 id. 기다리는 질문이 하나면 안 써도 된다"
+help.answer.decline:
+  en: "Decline to answer"
+  ko: "답하지 않는다"
+help.cancel:
+  en: "Stop the running turn (the agent process stays alive)"
+  ko: "지금 도는 턴을 멈춘다 (에이전트 프로세스는 살아 있다)"
+help.close:
+  en: "End the session's agent process (the session record stays)"
+  ko: "세션의 에이전트 프로세스를 끝낸다 (세션 기록은 남는다)"
+help.rm:
+  en: "Delete sessions: stop the agent and move the session record to the trash (trash/ in the state folder). To restore one, stop the core and move trash/<id> back to sessions/. Claude Code's own records are not touched"
+  ko: "세션을 지운다: 에이전트를 멈추고 세션 기록을 휴지통(상태 폴더의 trash/)으로 옮긴다. 되살리려면 코어를 끄고 trash/<id>를 sessions/로 되돌린다. Claude Code 자신의 기록은 건드리지 않는다"
+help.board:
+  en: "Show the session's context board (source: sessions/<id>/board.md in the state folder; editing it in nvim is fine)"
+  ko: "세션의 맥락 보드를 보여 준다 (원본: 상태 폴더의 sessions/<id>/board.md, nvim에서 고쳐도 된다)"
+help.board.path:
+  en: "Print only the board file path (e.g. `nvim \"$(porchr board <id> --path)\"`)"
+  ko: "보드 파일 경로만 출력한다 (예: `nvim \"$(porchr board <id> --path)\"`)"
+help.board.json:
+  en: "Print as JSON"
+  ko: "JSON으로 출력한다"
+help.search:
+  en: "Search across sessions (prompts, answers, thoughts, tool titles, question dialogs, boards, agent output). Literal text, case-insensitive. Space-separated words must all appear; words in quotes like \"right pane\" must appear as one phrase, spaces included. Newest first"
+  ko: "세션을 넘어 찾는다 (질문·답·생각·도구 제목·질문 창·보드·에이전트 출력). 글자 그대로, 대소문자는 가리지 않는다. 띄어 쓴 말은 모두 든 것, \"오른쪽 창\"처럼 따옴표로 묶으면 띄어쓰기까지 한 말. 최신 순"
+help.search.more:
+  en: "Open the message of a result's `id:seq` with `porchr ui <id> --seq <n>` (inside porchr-ui, use the session finder; in porchr-nvim, Space sg)"
+  ko: "결과의 `id:seq`는 `porchr ui <id> --seq <n>`으로 그 메시지에서 연다 (porchr-ui 안에서는 세션 찾기 창, porchr-nvim은 Space sg)"
+help.search.words:
+  en: "Words to find"
+  ko: "찾을 말"
+help.search.here:
+  en: "Only sessions that worked in the current folder or below it"
+  ko: "지금 폴더와 그 아래에서 일한 세션만"
+help.search.cwd:
+  en: "Only sessions that worked in this folder or below it"
+  ko: "이 폴더와 그 아래에서 일한 세션만"
+help.search.session:
+  en: "Only this session (first 4 or more characters)"
+  ko: "이 세션만 (앞 4글자 이상)"
+help.search.kind:
+  en: "Only these kinds (comma-separated): user, agent, thought, tool, ask, board, output"
+  ko: "이 종류만 (여럿은 쉼표로): user, agent, thought, tool, ask, board, output"
+help.search.limit:
+  en: "Maximum number of results (default 200)"
+  ko: "최대 결과 수 (기본 200)"
+help.search.json:
+  en: "One JSON line per result (to pipe into fzf or jq)"
+  ko: "결과마다 JSON 한 줄 (fzf·jq로 잇는다)"
+help.setup:
+  en: "Choose the permission mode new sessions start with (the first-run dialog, ADR-0024; the same answer as the porchr-ui dialog and porchr-nvim Space ap). Order: session option (new --permission-mode) > config file [claude] default_permission_mode > this answer > none (claude's own settings)"
+  ko: "새 세션을 어떤 권한 모드로 띄울지 고른다 (처음 실행 창, ADR-0024. porchr-ui의 창·porchr-nvim Space ap와 같은 답). 순서: 세션 옵션(new --permission-mode) > 설정 파일 [claude] default_permission_mode > 이 답 > 없음(claude 자기 설정)"
+help.setup.permission_mode:
+  en: "Choose right away without asking: manual | auto | bypass (for other modes, use the config file or new --permission-mode)"
+  ko: "묻지 않고 바로 고른다: manual | auto | bypass (다른 모드는 설정 파일이나 new --permission-mode로)"
+help.reindex:
+  en: "Delete the index and rebuild it from the session records (the source). The core must be stopped"
+  ko: "색인을 지우고 세션 기록(원본)에서 다시 만든다. 코어가 꺼져 있어야 한다"
+help.mcp:
+  en: "porchr MCP server (context board tools). The core attaches it when it starts an agent. Not a command for people to run"
+  ko: "porchr MCP 서버 (맥락 보드 도구). 코어가 에이전트를 띄울 때 붙인다. 사람이 부르는 명령이 아니다"
+help.mcp.socket:
+  en: "Core socket"
+  ko: "코어 소켓"
+help.ui:
+  en: "Start the UI (runs porchr-ui and passes the arguments through: `porchr ui [session] [--seq <n>] [--cwd] [--permission-mode]`)"
+  ko: "UI를 띄운다 (porchr-ui를 실행한다. 인자는 그대로 넘긴다: `porchr ui [세션] [--seq <n>] [--cwd] [--permission-mode]`)"
+
+# ── CLI 글 (main.rs) ───────────────────────────
+cli.no_folder:
+  en: "no such folder: %{path}"
+  ko: "폴더가 없다: %{path}"
+cli.cancel.sent:
+  en: "asked the turn to stop"
+  ko: "멈추라고 보냈다"
+cli.rm.done:
+  en: "removed: %{session} → %{trash}"
+  ko: "지움: %{session} → %{trash}"
+cli.rm.failed:
+  en: "could not remove %{n}"
+  ko: "%{n}개를 지우지 못했다"
+cli.board.file:
+  en: "(file: %{path})"
+  ko: "(파일: %{path})"
+cli.ui.missing:
+  en: "porchr-ui is not installed. The install script installs it too (cargo install porchr installs only the core)"
+  ko: "porchr-ui가 없다. 설치 스크립트로 설치하면 같이 깔린다 (cargo install porchr는 코어만 깐다)"
+cli.ui.exec_failed:
+  en: "could not run %{bin}: %{error}"
+  ko: "%{bin} 를 실행하지 못했다: %{error}"
+cli.index_open_failed:
+  en: "could not open the index, running without one (%{path}): %{error}"
+  ko: "색인을 열지 못해서 색인 없이 돈다 (%{path}): %{error}"
+cli.daemon.locked:
+  en: "another core is already running (lock: %{path})"
+  ko: "다른 코어가 이미 돌고 있다 (잠금: %{path})"
+cli.daemon.socket_failed:
+  en: "cannot open the socket: %{path}"
+  ko: "소켓을 열 수 없다: %{path}"
+cli.daemon.no_exe:
+  en: "not attaching the context board MCP, because the path of this binary is unknown: %{error}"
+  ko: "이 바이너리 경로를 몰라서 맥락 보드 MCP를 붙이지 않는다: %{error}"
+cli.daemon.started:
+  en: "core started (version %{version}, protocol %{protocol}, pid %{pid}, socket %{socket}, %{sessions} sessions, claude: %{claude})"
+  ko: "코어 시작 (버전 %{version}, 프로토콜 %{protocol}, pid %{pid}, 소켓 %{socket}, 세션 %{sessions}개, claude: %{claude})"
+cli.daemon.ctrl_c:
+  en: "received Ctrl+C"
+  ko: "Ctrl+C를 받았다"
+cli.daemon.sigterm:
+  en: "received SIGTERM"
+  ko: "SIGTERM을 받았다"
+cli.daemon.stopped:
+  en: "core stopped"
+  ko: "코어 종료"
+cli.raw.bad_key:
+  en: "give a session id or its beginning: %{key}"
+  ko: "세션 id나 앞부분을 쓴다: %{key}"
+cli.raw.not_found:
+  en: "no such session: %{key} (use the first 4 or more characters)"
+  ko: "세션이 없다: %{key} (앞 4글자 이상을 쓴다)"
+cli.raw.ambiguous:
+  en: "more than one session starts with %{key}"
+  ko: "%{key} 로 시작하는 세션이 여러 개다"
+cli.status.running:
+  en: "core: running (version %{version}, protocol %{protocol}, agents %{agents})"
+  ko: "코어: 실행 중 (버전 %{version}, 프로토콜 %{protocol}, 에이전트 %{agents})"
+cli.status.warning:
+  en: "warning: %{message}"
+  ko: "주의: %{message}"
+cli.status.sessions:
+  en: "sessions: %{n} (%{running} in a turn)"
+  ko: "세션: %{n}개 (턴 도는 중 %{running}개)"
+cli.status.off:
+  en: "core: not running"
+  ko: "코어: 꺼져 있음"
+cli.status.socket:
+  en: "socket: %{path}"
+  ko: "소켓: %{path}"
+cli.status.state:
+  en: "state folder: %{path}"
+  ko: "상태 폴더: %{path}"
+cli.status.index:
+  en: "index: %{path} (safe to delete: porchr reindex)"
+  ko: "색인: %{path} (지워도 된다: porchr reindex)"
+cli.stop.already:
+  en: "the core is already stopped"
+  ko: "코어가 이미 꺼져 있다"
+cli.stop.done:
+  en: "stopped the core"
+  ko: "코어를 껐다"
+cli.stop.timeout:
+  en: "the core did not stop within 10 seconds"
+  ko: "코어가 10초 안에 꺼지지 않았다"
+cli.ls.empty:
+  en: "no sessions"
+  ko: "세션 없음"
+cli.ls.mode:
+  en: "mode"
+  ko: "권한모드"
+cli.ls.mode_at_launch:
+  en: "at_launch"
+  ko: "띄울때정함"
+cli.ls.mode_cli:
+  en: "cli_settings"
+  ko: "CLI설정"
+cli.ls.pending_permissions:
+  en: "pending_permissions=%{n}"
+  ko: "권한대기=%{n}"
+cli.ls.pending_questions:
+  en: "pending_questions=%{n}"
+  ko: "질문대기=%{n}"
+cli.setup.agent_unknown_to_core:
+  en: "the core does not know that agent"
+  ko: "코어가 그 에이전트를 모른다"
+cli.setup.unknown_agent:
+  en: "unknown agent: %{agent}"
+  ko: "모르는 에이전트: %{agent}"
+cli.setup.ask:
+  en: "Number to choose (Enter keeps it as is):"
+  ko: "고를 번호 (Enter는 그대로):"
+cli.setup.kept:
+  en: "left as is"
+  ko: "그대로 둔다"
+cli.setup.bad_number:
+  en: "enter one of 1-%{max}: %{input}"
+  ko: "1~%{max} 중 하나를 쓴다: %{input}"
+cli.setup.saved:
+  en: "saved %{choice}. New sessions use it (sessions already started stay as they are)"
+  ko: "%{choice}(으)로 남겼다. 새 세션부터 쓴다 (이미 띄운 세션은 그대로)"
+cli.prompt.ask_permission:
+  en: "Allow? [y/N] (the agent keeps waiting even if you leave with Ctrl+C)"
+  ko: "허용할까요? [y/N] (Ctrl+C로 나가도 에이전트는 기다린다)"
+cli.prompt.permission_hint:
+  en: "→ in another terminal: `porchr allow %{id}` or `porchr deny %{id}`"
+  ko: "→ 다른 터미널에서 `porchr allow %{id}` 또는 `porchr deny %{id}`"
+cli.prompt.answer_hint:
+  en: "→ in another terminal: `porchr answer %{id} <answer>...` or `porchr answer %{id} --decline` (porchr ui can answer too)"
+  ko: "→ 다른 터미널에서 `porchr answer %{id} <답>...` 또는 `porchr answer %{id} --decline` (porchr ui에서도 답한다)"
+cli.prompt.respond_failed:
+  en: "(could not answer: %{error})"
+  ko: "(답하지 못했다: %{error})"
+cli.respond.done:
+  en: "sent %{decision} (%{request})"
+  ko: "%{decision} 했다 (%{request})"
+cli.answer.too_many:
+  en: "%{questions} questions but %{answers} answers"
+  ko: "질문은 %{questions}개인데 답이 %{answers}개다"
+cli.answer.not_number:
+  en: "%{key}: not a number: %{answer}"
+  ko: "%{key}: 수가 아니다: %{answer}"
+cli.answer.not_pending:
+  en: "not a pending question: %{id}"
+  ko: "기다리는 질문이 아니다: %{id}"
+cli.answer.none_pending:
+  en: "no question is pending"
+  ko: "기다리는 질문이 없다"
+cli.answer.many_pending:
+  en: "more than one question is pending. Pick one with --request: %{ids}"
+  ko: "기다리는 질문이 여러 개다. --request로 고른다: %{ids}"
+cli.search.unknown_kind:
+  en: "unknown kind: %{kind} (available: %{kinds})"
+  ko: "모르는 종류: %{kind} (쓸 수 있는 것: %{kinds})"
+cli.search.indexing:
+  en: "the core is still catching up on the index, so some results may be missing"
+  ko: "코어가 아직 색인을 따라잡는 중이라 덜 찾았을 수 있다"
+cli.search.nothing:
+  en: "nothing found"
+  ko: "찾은 것 없음"
+cli.search.more:
+  en: "there are more than %{n} (raise --limit or add words)"
+  ko: "%{n}개보다 더 있다 (--limit을 늘리거나 말을 더한다)"
+cli.reindex.core_running:
+  en: "the core is running. Stop it first: porchr stop"
+  ko: "코어가 돌고 있다. 먼저 끈다: porchr stop"
+cli.reindex.done:
+  en: "rebuilt the index: %{n} sessions (%{path})"
+  ko: "색인을 다시 만들었다: 세션 %{n}개 (%{path})"
+
+# ── 이벤트 요약·검색 줄·setup (text.rs) ─────────
+text.subagent_message:
+  en: "[subagent message] %{text}"
+  ko: "[서브에이전트 글] %{text}"
+text.thinking:
+  en: "[thinking…]"
+  ko: "[생각 중…]"
+text.state:
+  en: "[state] %{parts}"
+  ko: "[상태] %{parts}"
+text.state.model:
+  en: "model %{model}"
+  ko: "모델 %{model}"
+text.state.login_subscription:
+  en: "subscription login"
+  ko: "구독 로그인"
+text.state.login:
+  en: "login %{login}"
+  ko: "로그인 %{login}"
+text.state.permission_mode:
+  en: "permission mode %{mode}"
+  ko: "권한 모드 %{mode}"
+text.state.permission_mode_bypass:
+  en: "permission mode %{mode} (runs without asking)"
+  ko: "권한 모드 %{mode} (확인 없이 실행한다)"
+text.state.tools:
+  en: "%{n} tools"
+  ko: "도구 %{n}개"
+text.state.mcp:
+  en: "%{n} MCP servers"
+  ko: "MCP %{n}개"
+text.state.mcp_connecting:
+  en: "%{n} MCP servers (%{connecting} connecting)"
+  ko: "MCP %{n}개 (연결 중 %{connecting})"
+text.subagent_tool:
+  en: "[subagent tool] %{title}"
+  ko: "[서브에이전트 도구] %{title}"
+text.tool:
+  en: "[tool] %{title}"
+  ko: "[도구] %{title}"
+text.tool_result:
+  en: "[tool result] %{status} %{text}"
+  ko: "[도구 결과] %{status} %{text}"
+text.plan:
+  en: "[plan] %{done} of %{n} done"
+  ko: "[계획] %{n}개 중 %{done}개 끝"
+text.commands:
+  en: "[commands] %{n} slash commands"
+  ko: "[명령] 슬래시 명령 %{n}개"
+text.context:
+  en: "[context] %{used}k / %{size}k tokens (%{pct})"
+  ko: "[문맥] %{used}k / %{size}k 토큰 (%{pct})"
+text.permission_request:
+  en: "[permission request] %{title} (%{options})"
+  ko: "[권한 요청] %{title} (%{options})"
+text.sent_to_agent:
+  en: "→ sent to the agent: %{text}"
+  ko: "→ 에이전트에 보낸 글: %{text}"
+text.permission_resolved:
+  en: "[permission] %{decision} (%{by}) %{message}%{sent}"
+  ko: "[권한] %{decision} (%{by}) %{message}%{sent}"
+text.question:
+  en: "[question] %{questions}"
+  ko: "[질문] %{questions}"
+text.answer:
+  en: "[answer] %{action} (%{by}) %{tail}%{sent}"
+  ko: "[답] %{action} (%{by}) %{tail}%{sent}"
+text.rate_limit:
+  en: "[usage] 5 hours %{five_hour} · 7 days %{seven_day}"
+  ko: "[사용률] 5시간 %{five_hour} · 7일 %{seven_day}"
+text.turn_errors:
+  en: "error text: %{text}"
+  ko: "오류 글: %{text}"
+text.turn_ended:
+  en: "[turn ended] %{reason}%{errors}"
+  ko: "[턴 끝] %{reason}%{errors}"
+text.turn_ended_cost:
+  en: "[turn ended] %{reason}%{errors} (API-price estimate accumulated since the process started: $%{cost}; not a charge on a subscription)"
+  ko: "[턴 끝] %{reason}%{errors} (프로세스를 띄운 뒤 누적 API 가격 환산 $%{cost}, 구독이면 청구액 아님)"
+text.interrupted:
+  en: "interrupted"
+  ko: "중단 글"
+text.agent_output:
+  en: "agent output %{source}"
+  ko: "에이전트 출력 %{source}"
+text.launch:
+  en: "[porchr added to %{agent}] %{parts}"
+  ko: "[porchr가 %{agent}에 더한 것] %{parts}"
+text.launch.resume:
+  en: "resume"
+  ko: "이어가기"
+text.launch.new:
+  en: "new"
+  ko: "새로"
+text.launch.args:
+  en: "%{n} args"
+  ko: "인자 %{n}개"
+text.launch.mcp:
+  en: "MCP %{name} (%{tools} tools, instructions %{chars} chars)"
+  ko: "MCP %{name} (도구 %{tools}개, 안내 글 %{chars}자)"
+text.launch.env_removed:
+  en: "env vars removed: %{names}"
+  ko: "환경 변수 뺌: %{names}"
+text.launch.env_passed:
+  en: "passed: %{names}"
+  ko: "넘김: %{names}"
+text.error:
+  en: "[error] %{message}"
+  ko: "[오류] %{message}"
+text.prompt_suggestion:
+  en: "[suggested prompt] %{text}"
+  ko: "[다음 질문 추천] %{text}"
+text.kind.user:
+  en: "user"
+  ko: "질문"
+text.kind.agent:
+  en: "agent"
+  ko: "답"
+text.kind.thought:
+  en: "thought"
+  ko: "생각"
+text.kind.tool:
+  en: "tool"
+  ko: "도구"
+text.kind.ask:
+  en: "ask"
+  ko: "질문 창"
+text.kind.board:
+  en: "board"
+  ko: "보드"
+text.kind.output:
+  en: "output"
+  ko: "출력"
+text.setup.title:
+  en: "%{agent} permission mode"
+  ko: "%{agent} 권한 모드"
+text.setup.answer:
+  en: "first-run answer: %{answer}"
+  ko: "처음 실행 답: %{answer}"
+text.setup.not_chosen:
+  en: "not chosen yet"
+  ko: "아직 고르지 않았다"
+text.setup.config:
+  en: "config file [%{agent}] default_permission_mode: %{value}"
+  ko: "설정 파일 [%{agent}] default_permission_mode: %{value}"
+text.setup.none:
+  en: "none"
+  ko: "없음"
+text.setup.not_passed:
+  en: "not passed (%{agent} follows its own settings)"
+  ko: "넘기지 않는다 (%{agent} 자기 설정을 따른다)"
+text.setup.origin.session:
+  en: "session option"
+  ko: "세션 옵션"
+text.setup.origin.config:
+  en: "config file"
+  ko: "설정 파일"
+text.setup.origin.setup:
+  en: "first-run answer"
+  ko: "처음 실행 답"
+text.setup.origin.unknown:
+  en: "unknown source"
+  ko: "모르는 곳"
+text.setup.new_session:
+  en: "new sessions: %{mode}"
+  ko: "새 세션: %{mode}"
+text.setup.config_wins:
+  en: "A value in the config file wins. The answer chosen here is used after that value is removed"
+  ko: "설정 파일에 값이 있으면 그것이 이긴다. 여기서 고른 답은 설정 파일 값을 지운 뒤에 쓰인다"
+text.setup.current:
+  en: "(current)"
+  ko: "(지금)"

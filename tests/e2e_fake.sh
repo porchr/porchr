@@ -448,6 +448,20 @@ done
 grep -q '"mcpServers":\[{"name":"porchr","status":"connected"}\]' <<<"$("$BIN" events "$SIDB")" || fail "mcp_status 답으로 MCP 상태를 고쳐야 한다"
 grep -q '"subtype":"mcp_status"' "$TMP/state/sessions/$SIDB/raw.jsonl" || fail "mcp_status를 물어야 한다"
 pass "MCP 상태: 띄운 뒤 mcp_status로 고친다"
+# effort (로드맵 8b3): 띄울 때 get_settings, `/effort`의 턴이 끝나면 다시 묻는다. 그 밖의 턴에는 묻지 않는다
+for _ in $(seq 1 60); do
+  grep -q '"effort":{"level":"high"}' <<<"$("$BIN" events "$SIDB")" && break
+  sleep 0.1
+done
+grep -q '"effort":{"level":"high"}' <<<"$("$BIN" events "$SIDB")" || fail "띄울 때 get_settings로 effort를 받아야 한다"
+"$BIN" prompt "$SIDB" "/effort low" --wait > "$TMP/effort.txt"
+for _ in $(seq 1 60); do
+  grep -q '"effort":{"level":"low"}' <<<"$("$BIN" events "$SIDB")" && break
+  sleep 0.1
+done
+grep -q '"effort":{"level":"low"}' <<<"$("$BIN" events "$SIDB")" || fail "/effort의 턴 뒤 effort를 다시 받아야 한다: $(cat "$TMP/effort.txt")"
+[ "$(grep -c '"subtype":"get_settings"' "$TMP/state/sessions/$SIDB/raw.jsonl")" = 2 ] || fail "get_settings는 띄울 때와 /effort 뒤 턴 끝에서 (아직 다음 턴이 없으니 두 번): $(grep -c get_settings "$TMP/state/sessions/$SIDB/raw.jsonl")"
+pass "effort: 띄울 때 get_settings, /effort 뒤 턴 끝에서 다시 묻는다"
 "$BIN" rm "$SIDB" > /dev/null
 [ -f "$TMP/state/trash/$SIDB/board.md" ] || fail "세션을 지우면 보드도 휴지통으로 간다"
 "$BIN" board "$SIDB" > /dev/null 2>&1 && fail "지운 세션의 보드는 없다"
@@ -535,7 +549,7 @@ assert l["envPassed"] == ["ANTHROPIC_BASE_URL"], l["envPassed"]
 m = l["mcpServers"][0]
 assert m["name"] == "porchr" and m["instructions"].startswith("porchr context board:") and "language of the conversation" in m["instructions"], m
 assert [t["name"] for t in m["tools"]] == ["board_read", "board_add", "board_update", "board_remove"]
-assert l["controlRequests"] == ["initialize", "mcp_status"]
+assert l["controlRequests"] == ["initialize", "mcp_status", "get_settings"]
 outs = [e["payload"] for e in evs if e["kind"] == "agent_output"]
 assert any(o["kind"] == "stderr" and o["text"] == "가짜 경고: 무엇" for o in outs), outs
 assert any(o["kind"] == "task_notification" for o in outs), outs
@@ -651,7 +665,7 @@ for l, o in zip(got, outs):
 ins = [r for r in recs if r["dir"] == "in"]
 users = [r for r in ins if r["msg"].get("type") == "user"]
 assert len(users) == 2 and all((r.get("by"), r.get("client")) == ("user", "porchr-cli") for r in users), users
-own = [r for r in ins if r["msg"].get("request", {}).get("subtype") in ("initialize", "mcp_status")]
+own = [r for r in ins if r["msg"].get("request", {}).get("subtype") in ("initialize", "mcp_status", "get_settings")]
 assert own and all(r.get("by") == "porchr" and "client" not in r for r in own), own
 assert all(r.get("by") in ("user", "porchr") for r in ins), "입력 줄마다 by"
 assert all("by" not in r and "client" not in r for r in recs if r["dir"] in ("out", "err")), "CLI가 낸 줄에는 by가 없다"

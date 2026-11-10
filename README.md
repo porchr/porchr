@@ -71,7 +71,7 @@ PHILOSOPHY.md 3번: porchr가 에이전트 입력에 더하는 것(인자, 안�
 |---|---|---|---|
 | MCP 안내 글·도구 설명 | `porchr-core/src/mcp.rs`의 `INSTRUCTIONS` + 사용자 칸 목록, 도구 넷의 설명과 입력 모양. Claude의 맥락에 들어간다. **영어 하나** (글 언어 `lang`과 상관없이, ADR-0028 결정 4). 안내 글에 "Write items in the language of the conversation with the user"가 있다. 보드 도구의 결과·오류 글도 영어 | 늘 | `agent_launch.mcpServers[]` |
 | 환경 변수 빼기 | `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`. 넘길 이름은 `[claude] pass_env = ["ANTHROPIC_BASE_URL"]` (ADR-0023) | 늘 | `agent_launch.envRemoved`·`envPassed` (이름만, 값은 남기지 않는다) |
-| 제어 요청 | `initialize`(띄우자마자), `mcp_status`(띄운 뒤 1·3·8초). 모델이 읽는 글은 아니다 | 늘 | `agent_launch.controlRequests`, 원본(`porchr raw`, `by: porchr`) |
+| 제어 요청 | `initialize`(띄우자마자), `mcp_status`(띄운 뒤 1·3·8초), `get_settings`(띄우자마자, `/effort`·`/model` 질문 뒤 턴 끝 둘(먼저 끝나는 것이 Claude Code가 스스로 연 턴일 수 있다), 모델이 바뀐 턴: 머리줄의 effort). 모델이 읽는 글은 아니다 | 늘 | `agent_launch.controlRequests`, 원본(`porchr raw`, `by: porchr`) |
 | 거절할 때 보내는 글 | 사용자가 이유를 쓰지 않으면 `The user declined (porchr)` (영어 하나, 2026-11-09 전에는 `사용자가 거절했다 (porchr)`) | 권한 요청을 거절할 때 | `permission_resolved.sentMessage` |
 | 질문에 답하지 않을 때 보내는 글 | `The user did not answer the question (porchr)` (영어 하나, 2026-11-09 전에는 `사용자가 질문에 답하지 않았다 (porchr)`) | 질문을 거절할 때 | `elicitation_resolved.sentMessage` |
 | 모르는 제어 요청의 답 | 오류 `porchr: <종류> is not supported` (영어 하나, 2026-11-09 전에는 `porchr: <종류> 미지원`) | claude가 porchr가 모르는 제어 요청을 보낼 때 | `agent_output`(`unsupported_request`)의 `_meta.porchr.reply` |
@@ -88,7 +88,7 @@ PHILOSOPHY.md 3번과 같은 방식 (ADR-0031 L3): CLI가 보낸 줄(`msg`)은 �
 | 어디 | 무엇 | 값 |
 |---|---|---|
 | 원본 줄마다 | `ts`, `dir` | porchr가 주고받은 시각(ms), `in`(porchr → CLI 표준 입력)·`out`(CLI 표준 출력)·`err`(CLI 표준 에러) |
-| 원본 `in` 줄 | `by` | `user`(사용자가 한 것: 보낸 글, 권한·질문 답, 턴 멈추기) 또는 `porchr`(porchr가 스스로: `initialize`, `mcp_status`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기) |
+| 원본 `in` 줄 | `by` | `user`(사용자가 한 것: 보낸 글, 권한·질문 답, 턴 멈추기) 또는 `porchr`(porchr가 스스로: `initialize`, `mcp_status`, `get_settings`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기) |
 | 원본 `in` 줄 (`by: user`) | `client` | 그 일을 한 클라이언트가 `core.hello`에서 알린 이름 그대로 (`porchr-ui`, `porchr-cli`). hello를 하지 않은 연결이면 없다 |
 | 원본, CLI를 띄울 때마다 한 줄 | 실행 머리줄 `{"ts","dir":"run","format","porchr","adapter","adapterVersion"}` | 원본 형식(2), porchr 버전, 어댑터 이름·버전. 다음 머리줄까지의 줄은 그 실행의 것이다. 머리줄 없는 줄은 2026-11-07 전 porchr가 쓴 것(형식 1, 버전 모름) |
 | 원본, JSON 아닌 줄 | `msg` 자리에 `{"_raw": 줄}`(표준 출력), JSON 문자열(표준 에러) | 줄 글은 그대로 (빈 줄, CRLF의 `\r`도) |
@@ -96,6 +96,7 @@ PHILOSOPHY.md 3번과 같은 방식 (ADR-0031 L3): CLI가 보낸 줄(`msg`)은 �
 | `events.jsonl`의 `agent_launch` | `porchrVersion` | 띄운 porchr 버전 (위 표의 `agent_launch`에 더해서) |
 
 - 계정 정보(이메일 등)는 원본 안(`initialize` 답)에만 있고, 라벨·이벤트·색인·로그로 베끼지 않는다 (e2e 시험이 본다)
+- `get_settings` 답에는 Claude Code가 합친 설정 전부(설정 파일의 `env`도)가 온다. 원본에는 받은 그대로 남고(이 Mac에서 한 번에 56KB쯤이라 띄울 때와 effort가 바뀔 수 있을 때만 묻는다), 이벤트에는 `applied.effort` 값만 옮긴다
 - 모델 이름, CLI 버전처럼 원본에서 다시 알 수 있는 것은 라벨로 베끼지 않는다 (두 곳이면 어긋날 때 어느 쪽이 맞는지 모른다)
 
 ## 하지 않는 것

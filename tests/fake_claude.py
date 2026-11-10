@@ -15,6 +15,8 @@
 - 받은 argv를 PORCHR_FAKE_ARGV_LOG에, 막혀야 할 환경 변수가 새어 들어왔으면 PORCHR_FAKE_ENV_LOG에 남긴다
 - 표준 출력에 쓴 줄을 PORCHR_FAKE_OUT_LOG에 그대로 남긴다 (원본이 바이트까지 같은지, ADR-0031)
 - PORCHR_FAKE_ACCOUNT_EMAIL이 있으면 initialize 답의 계정 이메일을 그것으로 (라벨·색인에 베끼지 않는지, ADR-0031)
+- 제어 요청 get_settings에는 진짜처럼 `applied.effort`가 든 답을 한다 (값은 PORCHR_FAKE_EFFORT, 기본 high).
+  user 메시지가 `/effort 값`이면 녹화의 턴을 쓰지 않고 진짜처럼 effort를 바꾸고 로컬 명령 답·result를 낸다 (로드맵 8b3)
 - PORCHR_FAKE_ODD_LINES가 있으면 띄우자마자 표준 출력에 UTF-8이 아닌 줄·빈 줄·CRLF 줄, 표준 에러에 UTF-8이 아닌 줄을 쓴다 (검토 R8)
 """
 import json
@@ -204,12 +206,17 @@ def main():
     turns = load_turns(fixture)
     servers = start_mcp()
     threading.Thread(target=stdin_reader, daemon=True).start()
+    effort = [os.environ.get("PORCHR_FAKE_EFFORT", "high")]
     k = 0
     while True:
         m = inbox.get()
         if m is None:
             return
-        if m.get("type") == "user":
+        if m.get("type") == "user" and str((m.get("message") or {}).get("content", "")).startswith("/effort "):
+            effort[0] = m["message"]["content"].split()[1]
+            out({"type": "assistant", "message": {"id": "fake-effort", "role": "assistant", "content": [{"type": "text", "text": f"Set effort level to {effort[0]} (this session only)"}]}})
+            out({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "result": f"Set effort level to {effort[0]} (this session only)"})
+        elif m.get("type") == "user":
             if k >= len(turns):
                 out({"type": "result", "subtype": "error_during_execution", "is_error": True,
                      "result": "가짜 claude: 녹화에 턴이 더 없다"})
@@ -228,6 +235,10 @@ def main():
         elif m.get("type") == "control_request" and (m.get("request") or {}).get("subtype") == "mcp_status":
             out({"type": "control_response", "response": {"subtype": "success", "request_id": m.get("request_id"),
                  "response": {"mcpServers": [{"name": s.name, "status": "connected"} for s in servers]}}})
+        elif m.get("type") == "control_request" and (m.get("request") or {}).get("subtype") == "get_settings":
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": m.get("request_id"), "response": {
+                "effective": {"model": "opus"}, "sources": [{"source": "userSettings", "settings": {"model": "opus"}}],
+                "applied": {"model": "claude-opus-fake", "effort": effort[0], "advisor": None}}}})
         elif m.get("type") == "control_request" and (m.get("request") or {}).get("subtype") == "initialize":
             out({"type": "control_response",
                  "response": {"subtype": "success", "request_id": m.get("request_id"), "response": initialize_response(fixture)}})

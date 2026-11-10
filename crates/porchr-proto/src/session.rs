@@ -60,6 +60,63 @@ pub struct SessionStatePatch {
     /// 에이전트 CLI 버전 (예: Claude Code 2.1.316)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_version: Option<String>,
+    /// 지금 도는 백그라운드 작업 전부 (로드맵 8b3). 바뀔 때마다 통째로 온다. 빈 목록이면 없다.
+    /// 프로세스가 끝나면(`state: exited`) 받는 쪽은 빈 목록으로 본다 (코어가 다시 뜬 때처럼 빈 목록이 오지 않을 수 있다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_tasks: Option<Vec<BackgroundTask>>,
+    /// 다음 메시지가 쓸 effort (로드맵 8b3). 에이전트가 알려 준 값만 싣는다 (짐작하지 않는다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<AppliedEffort>,
+}
+
+/// 백그라운드 작업 하나. 값은 에이전트가 준 그대로 (Claude Code `system/background_tasks_changed`의 한 줄)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundTask {
+    pub task_id: String,
+    /// 에이전트가 준 종류 그대로 (Claude: `local_agent` 서브에이전트, `local_bash` 백그라운드 명령 등)
+    pub task_type: String,
+    /// 에이전트가 준 설명 그대로
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 서브에이전트 종류 (Claude: `general-purpose`, `Explore` 등)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_type: Option<String>,
+    /// 이 작업을 띄운 작업 (백그라운드 서브에이전트가 띄운 명령 등)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_task_id: Option<String>,
+    /// 이 작업을 띄운 도구 호출. 대화의 그 블록으로 갈 때 쓴다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    /// 마지막 진행 (서브에이전트만 온다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<TaskProgress>,
+}
+
+/// 백그라운드 작업의 진행 (Claude Code `system/task_progress`). 값은 받은 그대로
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskProgress {
+    /// 지금 하는 일 (Claude: "Running …" 등, 에이전트가 쓴 글 그대로)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_uses: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_tool_name: Option<String>,
+}
+
+/// 다음 메시지가 쓸 effort. `level`이 없으면 effort를 보내지 않는다 (effort가 없는 모델 등).
+/// Claude: 제어 요청 `get_settings`의 `applied.effort` (실행 인자·환경 변수·세션 안 `/effort`·모델 기본값을 다 따진 값)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AppliedEffort {
+    #[serde(default)]
+    pub level: Option<String>,
 }
 
 impl SessionStatePatch {

@@ -356,6 +356,18 @@ text.state.mcp:
 text.state.mcp_connecting:
   en: "%{n} MCP servers (%{connecting} connecting)"
   ko: "MCP %{n}개 (연결 중 %{connecting})"
+text.state.effort:
+  en: "effort %{level}"
+  ko: "effort %{level}"
+text.state.effort_none:
+  en: "no effort"
+  ko: "effort 없음"
+text.state.background:
+  en: "%{n} background tasks: %{tasks}"
+  ko: "백그라운드 작업 %{n}개: %{tasks}"
+text.state.background_none:
+  en: "no background tasks"
+  ko: "백그라운드 작업 없음"
 text.subagent_tool:
   en: "[subagent tool] %{title}"
   ko: "[서브에이전트 도구] %{title}"

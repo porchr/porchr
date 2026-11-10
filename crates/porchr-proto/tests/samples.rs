@@ -62,6 +62,39 @@ pub fn bodies() -> Vec<EventBody> {
             mcp_servers: Some(vec![McpServerStatus { name: "claude.ai Google Drive".into(), status: "pending".into() }]),
             ..Default::default()
         }),
+        // 백그라운드 작업·effort (로드맵 8b3): Claude Code 2.1.319 기록의 모양
+        EventBody::SessionState(SessionStatePatch {
+            background_tasks: Some(vec![
+                BackgroundTask {
+                    task_id: "a0887eaf14ffcf937".into(),
+                    task_type: "local_agent".into(),
+                    description: Some("Pre-merge review of i18n branch".into()),
+                    subagent_type: Some("general-purpose".into()),
+                    parent_task_id: None,
+                    tool_call_id: Some("toolu_01BvgmKvSzQpqa5KyoxWB9dS".into()),
+                    progress: Some(TaskProgress {
+                        description: Some("Running Show the previous commit's i18n setup".into()),
+                        tool_uses: Some(2),
+                        total_tokens: Some(44866),
+                        duration_ms: Some(12158),
+                        last_tool_name: Some("Bash".into()),
+                    }),
+                },
+                BackgroundTask {
+                    task_id: "bi0af82bv".into(),
+                    task_type: "local_bash".into(),
+                    description: Some("Build core and run fake-claude end-to-end test".into()),
+                    subagent_type: None,
+                    parent_task_id: Some("a0887eaf14ffcf937".into()),
+                    tool_call_id: None,
+                    progress: None,
+                },
+            ]),
+            effort: Some(AppliedEffort { level: Some("xhigh".into()) }),
+            ..Default::default()
+        }),
+        // effort를 보내지 않는다 (effort가 없는 모델 등): level이 null
+        EventBody::SessionState(SessionStatePatch { background_tasks: Some(vec![]), effort: Some(AppliedEffort { level: None }), ..Default::default() }),
         EventBody::PermissionRequest(PermissionRequest {
             request_id: "r1".into(),
             tool_call: ToolCallUpdate {

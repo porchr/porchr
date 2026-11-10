@@ -150,9 +150,10 @@ pack "$d"
 cp "$ROOT/install/install.sh" "$OUT/install.sh"
 chmod 755 "$OUT/install.sh"
 
+# release.toml은 릴리스 자산이고 release workflow가 릴리스 노트로도 쓴다: 영어로 (로드맵 8c 검토 R1)
 targets_toml="$(printf '"%s", ' "${TARGETS[@]}")"
 cat > "$OUT/release.toml" <<EOF
-# 이 릴리스의 버전 묶음 (install/package.sh가 만든다. install.sh가 읽는다, ADR-0029)
+# Versions in this release (written by install/package.sh, read by install.sh)
 porchr = "$PV"
 porchr_ui = "$UV"
 porchr_nvim = "$NV"

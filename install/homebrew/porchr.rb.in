@@ -41,13 +41,15 @@ class Porchr < Formula
     resource("porchr-nvim").stage { (share/"porchr/plugins/porchr-nvim").install Dir["*"] }
   end
 
+  # brew가 그대로 보이는 글이라 설정 파일의 lang을 따르지 못한다: 영어 하나 (로드맵 8c. brew 자신의 글도 영어다)
   def caveats
     <<~EOS
-      porchr는 깔린 Claude Code(claude)를 쓴다. 없으면 https://claude.com/claude-code 에서 깔고 로그인한다.
-      시작: porchr ui (처음 켜면 새 세션의 권한 모드를 묻는다)
+      porchr uses an installed Claude Code (claude). If it's missing, install it from https://claude.com/claude-code and log in.
+      Start: porchr ui (the first time, it asks which permission mode new sessions use)
+      For Korean, put lang = "ko" at the top of ~/.config/porchr/config.toml.
 
-      brew upgrade는 도는 코어를 건드리지 않는다. 새 코어는 도는 턴이 없을 때 porchr stop 한 뒤 다음 porchr ui부터.
-      brew uninstall은 기록(~/.local/state/porchr)과 설정(~/.config/porchr)을 남긴다.
+      brew upgrade leaves a running core alone. The new core starts with the next porchr ui after porchr stop (when no turn is running).
+      brew uninstall keeps history (~/.local/state/porchr) and settings (~/.config/porchr).
     EOS
   end
 

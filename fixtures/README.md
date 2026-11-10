@@ -3,7 +3,7 @@
 ## `claude/`: Claude Code stream-json 녹화
 
 - 무엇: 코어가 `claude`와 주고받은 줄 전부. 한 줄에 `{"ts", "dir", "msg"}` 하나 (`dir`: `meta` 실행 명령, `in` 코어 → claude, `out` claude → 코어)
-- 언제·무엇으로: 2026-10-31, Claude Code 2.1.316, 구독 로그인 (P0 0단계 스파이크, `porchr-meta/p0/fixtures/claude`)
+- 언제·무엇으로: 2026-10-31, Claude Code 2.1.316, 구독 로그인 (P0 0단계 스파이크, 비공개 프로토타입의 `p0/fixtures/claude`)
 - **가린 것:** 로컬 경로를 `/work/sandbox`(작업 폴더), `/Users/user`(홈)로 바꿨다. 세션 id는 무작위 UUID라 그대로 뒀다
 - 쓰는 곳: `porchr-claude`의 변환 시험, 가짜 claude(녹화를 다시 내는 시험용 CLI)
 - **Claude Code가 새 버전으로 바뀌면 다시 녹화하고 시험을 돌린다** (출력 형식이 바뀌면 어댑터가 깨진다, 계획 11장 위험 1)

@@ -1,6 +1,6 @@
 # 개발 안내 (porchr 코어)
 
-> 설계: `../porchr-meta/docs/` (P1 계획 `p1-plan.md`, ADR-0010~0015)
+> 설계: 사용자·플러그인 제작자가 기대는 결정은 [`docs/adr/`](docs/adr/README.md), 나머지는 비공개 설계 기록(`p1-plan.md` 등, ADR-0010·0011·0013·0015)
 
 ## crate
 
@@ -22,7 +22,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 ```
 
 - **공개 계약을 바꿨으면** `PORCHR_UPDATE_SCHEMA=1 cargo test -p porchr-proto --test schema`로 `schema/protocol.json`을 다시 쓴다. 무언가를 지웠으면 `PROTOCOL_VERSION`을 올려야 시험이 통과한다 (ADR-0012)
-- 실제 claude 시험은 필요할 때만 하고 횟수를 적는다 (`porchr-meta/docs/p1-plan.md` 5장)
+- 실제 claude 시험은 필요할 때만 하고 횟수를 적는다 (비공개 설계 기록 `p1-plan.md` 5장)
 - 녹화(`fixtures/claude/`)를 새로 넣을 때는 경로·계정·이메일을 가린다 (`fixtures/README.md`)
 - 녹음 전부·검색 차분 시험은 사용자 기록으로도 돌릴 수 있다 (커밋하지 않는다): `PORCHR_TEST_SESSIONS_DIR=~/.local/state/porchr/sessions cargo test -p porchr-claude every_recorded` (원본 조각 전부, 압축 조각도), `… cargo test -p porchr-core recorded_raw -- --nocapture` (원본을 옛 방식과 같게 읽는지, ADR-0031), `… cargo test -p porchr-index-sqlite --test differential -- --nocapture` (events.jsonl)
 - `PORCHR_BIN=<다른 porchr> bash tests/e2e_fake.sh`로 다른 바이너리를 돌린다 (새 장면이 옛 빌드에서 실패하는지 볼 때)

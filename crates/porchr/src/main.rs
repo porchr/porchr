@@ -1,4 +1,4 @@
-//! porchr 바이너리: 코어 데몬(`porchr daemon`)과 CLI. 설계: porchr-meta/docs (ADR-0001, 0010~0015)
+//! porchr 바이너리: 코어 데몬(`porchr daemon`)과 CLI. 설계: `docs/adr/`와 비공개 설계 기록 (ADR-0001, 0010~0015)
 
 // 글 두 언어 (ADR-0028·0032): locales/cli.yml, 고르는 것은 porchr_client::lang (설정 파일 맨 위 lang > 영어)
 rust_i18n::i18n!("locales", fallback = "en");

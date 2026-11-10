@@ -1,6 +1,6 @@
 [package]
 name = "porchr-index-sqlite"
-description = "porchr 색인의 SQLite 구현 (ADR-0013: 다시 만들 수 있는 색인)"
+description = "SQLite implementation of the porchr index (rebuildable from the event log)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

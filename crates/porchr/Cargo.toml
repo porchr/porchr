@@ -1,6 +1,6 @@
 [package]
 name = "porchr"
-description = "porchr: 코딩 에이전트 CLI를 UI와 떼어 부리는 코어 데몬과 CLI"
+description = "porchr: core daemon and CLI that run coding agent CLIs apart from their UI"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

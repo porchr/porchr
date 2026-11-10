@@ -1,6 +1,6 @@
 [package]
 name = "porchr-core"
-description = "porchr 코어: 세션, 허브(구독·seq), RPC 서버, 이벤트 저장, 에이전트·색인 경계(trait)"
+description = "porchr core: sessions, hub (subscriptions, seq), RPC server, event store, agent and index traits"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

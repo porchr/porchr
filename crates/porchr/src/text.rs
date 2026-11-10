@@ -8,6 +8,8 @@ use std::io::Write;
 pub struct Printer {
     mid_line: bool,
     in_thought: bool,
+    /// 마지막으로 찍은 상태 줄. 같은 글이면 다시 찍지 않는다 (백그라운드 작업의 도구 호출 id·진행 수만 바뀐 것 등, 로드맵 8b3)
+    last_state: Option<String>,
 }
 
 impl Printer {
@@ -29,6 +31,14 @@ impl Printer {
                 if !self.in_thought {
                     self.line(t!("text.thinking").into_owned());
                     self.in_thought = true;
+                }
+            }
+            EventBody::SessionState(_) => {
+                let s = summary(&ev.body);
+                if self.last_state.as_deref() != Some(s.as_str()) {
+                    self.in_thought = false;
+                    self.last_state = Some(s.clone());
+                    self.line(s);
                 }
             }
             other => {

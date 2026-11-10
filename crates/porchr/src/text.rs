@@ -111,6 +111,24 @@ fn summary(b: &EventBody) -> String {
             if let Some(v) = &p.agent_version {
                 parts.push(format!("CLI {v}"));
             }
+            if let Some(e) = &p.effort {
+                parts.push(match &e.level {
+                    Some(l) => t!("text.state.effort", level = l),
+                    None => t!("text.state.effort_none"),
+                }.into_owned());
+            }
+            // 작업마다 종류(서브에이전트면 그 종류)와 설명, 받은 그대로 (로드맵 8b3)
+            if let Some(b) = &p.background_tasks {
+                parts.push(if b.is_empty() {
+                    t!("text.state.background_none").into_owned()
+                } else {
+                    let tasks: Vec<String> = b
+                        .iter()
+                        .map(|t| format!("{} {}", t.subagent_type.as_deref().unwrap_or(&t.task_type), t.description.as_deref().unwrap_or("")).trim_end().to_string())
+                        .collect();
+                    t!("text.state.background", n = b.len(), tasks = tasks.join(" · ")).into_owned()
+                });
+            }
             t!("text.state", parts = parts.join(", ")).into_owned()
         }
         EventBody::UserMessageChunk(c) => format!("> {}", c.as_text().unwrap_or("")),
@@ -336,6 +354,29 @@ mod tests {
 
     fn ko() {
         porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+    }
+
+    #[test]
+    fn state_line_shows_effort_and_background_tasks() {
+        ko();
+        use porchr_proto::{AppliedEffort, BackgroundTask, SessionStatePatch};
+        let task = |ty: &str, sub: Option<&str>, d: &str| BackgroundTask {
+            task_id: "t".into(),
+            task_type: ty.into(),
+            description: Some(d.into()),
+            subagent_type: sub.map(String::from),
+            parent_task_id: None,
+            tool_call_id: None,
+            progress: None,
+        };
+        let p = SessionStatePatch {
+            effort: Some(AppliedEffort { level: Some("xhigh".into()) }),
+            background_tasks: Some(vec![task("local_agent", Some("general-purpose"), "번역"), task("local_bash", None, "Build core")]),
+            ..Default::default()
+        };
+        assert_eq!(summary(&EventBody::SessionState(p)), "[상태] effort xhigh, 백그라운드 작업 2개: general-purpose 번역 · local_bash Build core");
+        let p = SessionStatePatch { effort: Some(AppliedEffort { level: None }), background_tasks: Some(vec![]), ..Default::default() };
+        assert_eq!(summary(&EventBody::SessionState(p)), "[상태] effort 없음, 백그라운드 작업 없음");
     }
 
     #[test]

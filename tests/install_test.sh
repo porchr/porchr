@@ -38,6 +38,14 @@ run() { # 설치 스크립트를 돌린다. 출력은 $TMP/out
   PORCHR_RELEASE_URL="file://$DIST" sh "$DIST/install.sh" "$@" > "$TMP/out" 2>&1
 }
 out_has() { grep -qF -- "$1" "$TMP/out"; }
+
+# 묶음에 라이선스 파일: porchr는 LICENSE, porchr-ui는 LICENSE와 THIRD-PARTY-NOTICES.md (Neovim·Vim에서 옮긴 코드, 로드맵 9)
+for a in "$DIST"/porchr-ui-*.tar.gz; do
+  tar -tzf "$a" | grep -q '/THIRD-PARTY-NOTICES.md$' || fail "porchr-ui 묶음에 THIRD-PARTY-NOTICES.md가 없다: $a"
+  tar -tzf "$a" | grep -q '/LICENSE$' || fail "porchr-ui 묶음에 LICENSE가 없다: $a"
+done
+for a in "$DIST"/porchr-[0-9]*.tar.gz; do tar -tzf "$a" | grep -q '/LICENSE$' || fail "porchr 묶음에 LICENSE가 없다: $a"; done
+pass "묶음의 라이선스 파일 (porchr LICENSE, porchr-ui LICENSE·THIRD-PARTY-NOTICES.md)"
 # 한글 음절(UTF-8 첫 바이트 0xEA~0xED)이 없다: 영어로 도는 장면에서 m 없이 더한 한국어 글을 잡는다 (로드맵 8c 검토 R4)
 out_no_hangul() { ! LC_ALL=C grep -q "$(printf '[\352-\355]')" "$TMP/out"; }
 inode() { stat -f %i "$1"; }

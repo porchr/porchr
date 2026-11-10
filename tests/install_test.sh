@@ -38,6 +38,8 @@ run() { # 설치 스크립트를 돌린다. 출력은 $TMP/out
   PORCHR_RELEASE_URL="file://$DIST" sh "$DIST/install.sh" "$@" > "$TMP/out" 2>&1
 }
 out_has() { grep -qF -- "$1" "$TMP/out"; }
+# 한글 음절(UTF-8 첫 바이트 0xEA~0xED)이 없다: 영어로 도는 장면에서 m 없이 더한 한국어 글을 잡는다 (로드맵 8c 검토 R4)
+out_no_hangul() { ! LC_ALL=C grep -q "$(printf '[\352-\355]')" "$TMP/out"; }
 inode() { stat -f %i "$1"; }
 
 # --- Homebrew formula (점검 A 2026-11-09): 하나가 셋을 같이 깐다. 같은 tap의 formula에 기대면 Homebrew 6 Tap Trust가 한 줄 설치를 막는다
@@ -64,6 +66,7 @@ out_has "Installed: porchr $PV, porchr-ui $UV" || fail "깐 버전을 알린다"
 out_has 'export PATH="$HOME/.local/bin:$PATH"' || fail "PATH에 없으면 더할 줄을 보여 준다"
 out_has "claude (Claude Code) not found" || fail "claude가 없으면 알린다 (깔지 않는다)"
 out_has "Start: porchr ui" || fail "다음에 할 것"
+out_no_hangul || fail "영어 출력에 한글이 없다 (처음 깔기): $(cat "$TMP/out")"
 [ ! -e "$H/.zshrc" ] && [ ! -e "$H/.bashrc" ] && [ ! -e "$H/.profile" ] || fail "셸 설정 파일을 만들거나 고치면 안 된다"
 [ ! -e "$H/.config" ] || fail "~/.config에 쓰면 안 된다"
 [ ! -e "$H/.local/state" ] || fail "깔기만으로는 기록 폴더가 생기지 않는다"
@@ -74,6 +77,7 @@ pass "처음 깔기 (curl … | sh): ~/.local/bin, 기본 플러그인, 깐 것 
 # porchr와 같은 설정 파일의 맨 위 lang = "ko"면 한국어, [표] 안의 lang은 보지 않는다
 LC_ALL=ko_KR.UTF-8 LANG=ko_KR.UTF-8 sh "$DIST/install.sh" --help > "$TMP/out" 2>&1 || fail "--help (로케일 ko)"
 out_has "porchr installer:" || fail "설정 파일이 없으면 영어 (로케일은 보지 않는다)"
+out_no_hangul || fail "영어 출력에 한글이 없다 (--help (로케일 ko)): $(cat "$TMP/out")"
 printf '# 한국어\nlang = "ko"\n[ui]\ntheme = "terminal"\n' > "$TMP/ko.toml"
 PORCHR_CONFIG="$TMP/ko.toml" sh "$DIST/install.sh" --help > "$TMP/out" 2>&1 || fail "--help (lang = ko)"
 out_has "porchr 설치 스크립트:" || fail "lang = ko면 한국어 도움말"
@@ -84,11 +88,18 @@ out_has "porchr 설치: 모르는 인자: --bogus" || fail "lang = ko면 한국�
 printf '[ui]\nlang = "ko"\n' > "$TMP/ko-table.toml"
 PORCHR_CONFIG="$TMP/ko-table.toml" sh "$DIST/install.sh" --help > "$TMP/out" 2>&1 || fail "--help ([ui] 안의 lang)"
 out_has "porchr installer:" || fail "[표] 안의 lang은 맨 위 lang이 아니다"
+printf '\357\273\277"lang" = "ko"\n' > "$TMP/ko-bom.toml"
+PORCHR_CONFIG="$TMP/ko-bom.toml" sh "$DIST/install.sh" --help > "$TMP/out" 2>&1 || fail "--help (BOM·따옴표 키)"
+out_has "porchr 설치 스크립트:" || fail "맨 앞 BOM과 따옴표 친 키도 porchr처럼 읽는다 (검토 R3)"
+mkdir -p "$H/.config/porchr"; printf 'lang = "ko"\n' > "$H/.config/porchr/config.toml"
+PORCHR_CONFIG= sh "$DIST/install.sh" --help > "$TMP/out" 2>&1 || fail "--help (빈 PORCHR_CONFIG)"
+out_has "porchr installer:" || fail "빈 PORCHR_CONFIG는 porchr처럼 없는 파일이다 (~/.config로 가지 않는다, 검토 R3)"
+rm -rf "$H/.config"
 mkdir -p "$TMP/xdg/porchr"; printf 'lang = "ko"\n' > "$TMP/xdg/porchr/config.toml"
 XDG_CONFIG_HOME="$TMP/xdg" sh "$DIST/install.sh" --help > "$TMP/out" 2>&1 || fail "--help (XDG_CONFIG_HOME)"
 out_has "porchr 설치 스크립트:" || fail "설정 파일 자리는 porchr와 같다 (XDG_CONFIG_HOME/porchr/config.toml)"
 [ ! -e "$H/.config" ] || fail "글 언어를 보려고 ~/.config에 쓰면 안 된다"
-pass "글 언어: 설정 파일이 없으면 영어(로케일 ko여도), 맨 위 lang = ko면 한국어(도움말·안내·오류), [표] 안의 lang은 아니다, XDG_CONFIG_HOME"
+pass "글 언어: 설정 파일이 없으면 영어(로케일 ko여도, 한글 없음), 맨 위 lang = ko면 한국어(도움말·안내·오류), [표] 안의 lang은 아니다, BOM·따옴표 키, 빈 PORCHR_CONFIG, XDG_CONFIG_HOME"
 
 # --- PATH에 있고 claude도 있으면 안내가 없다
 printf '#!/bin/sh\necho fake\n' > "$TMP/fakebin/claude"; chmod +x "$TMP/fakebin/claude"
@@ -96,6 +107,7 @@ PATH="$BIN:$TMP/fakebin:$BASE_PATH" run || fail "다시 깔기"
 out_has "is not on PATH" && fail "PATH에 있으면 안내하지 않는다"
 out_has "claude (Claude Code) not found" && fail "claude가 있으면 안내하지 않는다"
 out_has "The running core" && fail "코어가 없으면 그 말도 없다"
+out_no_hangul || fail "영어 출력에 한글이 없다 (다시 깔기): $(cat "$TMP/out")"
 pass "PATH에 있고 claude가 있으면 안내 없이"
 
 # --- 업그레이드: 도는 코어와 도는 턴은 그대로 (ADR-0029 N1)

@@ -27,12 +27,16 @@ has() { command -v "$1" >/dev/null 2>&1; }
 # 설정 파일 자리는 porchr와 같다 (PORCHR_CONFIG > XDG_CONFIG_HOME/porchr > ~/.config/porchr). 첫 [표] 앞의 lang 줄만 본다
 KO=0
 pick_lang() {
-  if [ -n "${PORCHR_CONFIG:-}" ]; then f=$PORCHR_CONFIG
+  # 빈 PORCHR_CONFIG도 porchr처럼 그 자리(없는 파일)로 본다 → 영어
+  if [ "${PORCHR_CONFIG+set}" = set ]; then f=$PORCHR_CONFIG
   elif [ -n "${XDG_CONFIG_HOME:-}" ]; then f=$XDG_CONFIG_HOME/porchr/config.toml
   elif [ -n "${HOME:-}" ]; then f=$HOME/.config/porchr/config.toml
   else return 0; fi
   [ -f "$f" ] || return 0
-  v=$(sed -n -e '/^[[:space:]]*\[/q' -e "s/^[[:space:]]*lang[[:space:]]*=[[:space:]]*[\"']\([A-Za-z-]*\)[\"'].*/\\1/p" "$f" 2>/dev/null | head -n 1)
+  # 맨 앞 BOM은 떼고(TOML 읽기와 같다), 따옴표 친 키("lang")도 본다
+  bom=$(printf '\357\273\277')
+  v=$(sed -n -e "1s/^$bom//" -e '/^[[:space:]]*\[/q' \
+    -e "s/^[[:space:]]*[\"']\{0,1\}lang[\"']\{0,1\}[[:space:]]*=[[:space:]]*[\"']\([A-Za-z-]*\)[\"'].*/\\1/p" "$f" 2>/dev/null | head -n 1)
   if [ "$v" = ko ]; then KO=1; fi
 }
 # 두 언어 글: m "한국어" "English"

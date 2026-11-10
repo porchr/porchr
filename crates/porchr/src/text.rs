@@ -204,7 +204,12 @@ fn summary(b: &EventBody) -> String {
         }
         EventBody::AgentLaunch(l) => {
             let args: usize = l.args.iter().map(|g| g.args.len()).sum();
-            let how = if l.resume { t!("text.launch.resume") } else { t!("text.launch.new") };
+            let how = match (&l.cleared_from, l.resume) {
+                // 새로 띄운 것이 아니라 /clear로 넘어온 프로세스 (ADR-0033)
+                (Some(from), _) => t!("text.launch.cleared_from", id = short_id(from)),
+                (None, true) => t!("text.launch.resume"),
+                (None, false) => t!("text.launch.new"),
+            };
             let mut parts = vec![format!("{} {how}", l.command), t!("text.launch.args", n = args).into_owned()];
             for m in &l.mcp_servers {
                 let chars = m.instructions.as_deref().map_or(0, |i| i.chars().count());
@@ -219,6 +224,11 @@ fn summary(b: &EventBody) -> String {
             t!("text.launch", agent = l.agent, parts = parts.join(" · ")).into_owned()
         }
         EventBody::Error(e) => t!("text.error", message = e.message).into_owned(),
+        EventBody::SessionCleared(c) => match (&c.cleared_from, &c.cleared_to) {
+            (Some(from), _) => t!("text.cleared_from", id = short_id(from), trigger = c.trigger.as_deref().unwrap_or("-")).into_owned(),
+            (None, Some(to)) => t!("text.cleared_to", id = short_id(to), trigger = c.trigger.as_deref().unwrap_or("-")).into_owned(),
+            (None, None) => t!("text.cleared", trigger = c.trigger.as_deref().unwrap_or("-")).into_owned(),
+        },
         EventBody::PromptSuggestion(p) => t!("text.prompt_suggestion", text = p.suggestion).into_owned(),
         EventBody::AgentMessageChunk(_) | EventBody::AgentThoughtChunk(_) => unreachable!(),
     }
@@ -340,6 +350,11 @@ pub fn setup_text(a: &porchr_proto::AgentSetup) -> String {
         }
     }
     out
+}
+
+/// 세션 id 앞 8글자
+fn short_id(id: &str) -> String {
+    id.chars().take(8).collect()
 }
 
 #[cfg(test)]

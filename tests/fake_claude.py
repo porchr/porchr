@@ -18,10 +18,15 @@
 - 제어 요청 get_settings에는 진짜처럼 `applied.effort`가 든 답을 한다 (값은 PORCHR_FAKE_EFFORT, 기본 high).
   user 메시지가 `/effort 값`이면 녹화의 턴을 쓰지 않고 진짜처럼 effort를 바꾸고 로컬 명령 답·result를 낸다 (로드맵 8b3)
 - PORCHR_FAKE_ODD_LINES가 있으면 띄우자마자 표준 출력에 UTF-8이 아닌 줄·빈 줄·CRLF 줄, 표준 에러에 UTF-8이 아닌 줄을 쓴다 (검토 R8)
+- 진짜처럼 내는 줄의 `session_id`는 argv의 대화 id(`--session-id`·`--resume`)다 (녹화의 id가 아니라)
+- user 메시지가 `/clear`(`/reset`·`/new`)이면 녹화의 턴을 쓰지 않고 진짜처럼 새 대화를 연다 (ADR-0033, Claude Code 2.1.319 녹화 모양):
+  `conversation_reset`(앞 id) → `background_tasks_changed`(앞 id) → `SessionStart:clear` 훅·`init`·`result`(새 id). 그 뒤 줄은 새 id.
+  그 뒤 첫 턴 앞에 PORCHR_FAKE_MCP_CALLS_AFTER_CLEAR(모양은 PORCHR_FAKE_MCP_CALLS와 같다)를 부른다
 """
 import json
 import os
 import queue
+import uuid
 import subprocess
 import sys
 import threading
@@ -73,7 +78,20 @@ def stdin_reader():
 OUT_LOG = os.environ.get("PORCHR_FAKE_OUT_LOG")
 
 
+def argv_session():
+    for flag in ("--session-id", "--resume"):
+        if flag in sys.argv:
+            return sys.argv[sys.argv.index(flag) + 1]
+    return "fake"
+
+
+# 지금 대화 id (진짜 claude는 /clear 뒤 같은 프로세스에서 새 id를 쓴다)
+SESSION = [argv_session()]
+
+
 def out(m):
+    if "session_id" in m:
+        m = {**m, "session_id": SESSION[0]}
     line = json.dumps(m, ensure_ascii=False)
     if OUT_LOG:
         with open(OUT_LOG, "a", encoding="utf-8") as f:
@@ -153,9 +171,22 @@ def start_mcp():
     return [Mcp(name, c) for name, c in cfg.get("mcpServers", {}).items()]
 
 
-def mcp_calls(servers, turn_no):
+def clear_conversation(m):
+    """/clear: 진짜 Claude Code 2.1.319처럼 새 대화를 연다 (같은 프로세스, 새 id)"""
+    old, new = SESSION[0], str(uuid.uuid4())
+    reset = str(uuid.uuid4())
+    out({"type": "conversation_reset", "new_conversation_id": reset, "uuid": reset, "trigger": "clear", "session_id": old})
+    out({"type": "system", "subtype": "background_tasks_changed", "tasks": [], "uuid": str(uuid.uuid4()), "session_id": old})
+    SESSION[0] = new
+    out({"type": "system", "subtype": "hook_started", "hook_id": "h1", "hook_name": "SessionStart:clear", "hook_event": "SessionStart", "uuid": str(uuid.uuid4()), "session_id": new})
+    out({"type": "system", "subtype": "hook_response", "hook_id": "h1", "hook_name": "SessionStart:clear", "hook_event": "SessionStart", "output": "", "stdout": "", "stderr": "", "exit_code": 0, "outcome": "success", "uuid": str(uuid.uuid4()), "session_id": new})
+    out({"type": "system", "subtype": "init", "cwd": os.getcwd(), "session_id": new, "tools": [], "mcp_servers": [], "model": "claude-fake", "permissionMode": "default", "slash_commands": [], "apiKeySource": "none", "claude_code_version": "fake"})
+    out({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 1, "num_turns": 0, "result": "", "stop_reason": None, "session_id": new, "total_cost_usd": 0, "usage": {"input_tokens": 0, "output_tokens": 0}})
+
+
+def mcp_calls(servers, turn_no, env="PORCHR_FAKE_MCP_CALLS"):
     """PORCHR_FAKE_MCP_CALLS를 진짜 claude처럼 부른다: tool_use를 내자마자 tools/call (코어가 둘이 엇갈려 닿아도 맞춰야 한다)"""
-    calls = json.loads(os.environ.get("PORCHR_FAKE_MCP_CALLS") or "[]")
+    calls = json.loads(os.environ.get(env) or "[]")
     by_name = {s.name: s for s in servers}
     for i, c in enumerate(calls):
         server_name = c.get("server", "porchr")
@@ -208,11 +239,16 @@ def main():
     threading.Thread(target=stdin_reader, daemon=True).start()
     effort = [os.environ.get("PORCHR_FAKE_EFFORT", "high")]
     k = 0
+    after_clear = False
     while True:
         m = inbox.get()
         if m is None:
             return
-        if m.get("type") == "user" and str((m.get("message") or {}).get("content", "")).startswith("/effort "):
+        text = str((m.get("message") or {}).get("content", "")) if m.get("type") == "user" else ""
+        if text.split()[:1] in (["/clear"], ["/reset"], ["/new"]):
+            clear_conversation(m)
+            after_clear = True
+        elif m.get("type") == "user" and text.startswith("/effort "):
             effort[0] = m["message"]["content"].split()[1]
             out({"type": "assistant", "message": {"id": "fake-effort", "role": "assistant", "content": [{"type": "text", "text": f"Set effort level to {effort[0]} (this session only)"}]}})
             out({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "result": f"Set effort level to {effort[0]} (this session only)"})
@@ -223,6 +259,9 @@ def main():
                 continue
             if k == 0:
                 mcp_calls(servers, k)
+            if after_clear:
+                after_clear = False
+                mcp_calls(servers, 100 + k, "PORCHR_FAKE_MCP_CALLS_AFTER_CLEAR")
             if not play(turns[k]):
                 return
             k += 1

@@ -26,7 +26,8 @@ pub mod method {
     pub const SESSION_CANCEL: &str = "session.cancel";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const EVENTS_UNSUBSCRIBE: &str = "events.unsubscribe";
-    /// 맥락 보드를 읽는다 (ADR-0020). params: [`SessionRef`](crate::rpc::SessionRef), result: [`BoardResult`](crate::rpc::BoardResult)
+    /// 맥락 보드를 읽는다 (ADR-0020). params: [`BoardGetParams`](crate::rpc::BoardGetParams) ([`SessionRef`](crate::rpc::SessionRef)에
+    /// 칸을 더한 것), result: [`BoardResult`](crate::rpc::BoardResult)
     pub const BOARD_GET: &str = "board.get";
     /// 항목을 더한다. params: [`BoardAddParams`](crate::rpc::BoardAddParams), result: [`BoardItemResult`](crate::rpc::BoardItemResult)
     pub const BOARD_ADD: &str = "board.add";
@@ -298,6 +299,10 @@ pub struct BoardAddParams {
     /// 누가 고쳤나 (예: "agent", "porchr-ui", "porchr-cli"). 없으면 "client"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가
+    /// 지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때, ADR-0033). 없으면 `sessionId` 그대로
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_id: Option<String>,
 }
 
 /// `board.update`. 준 필드만 바꾼다
@@ -321,6 +326,10 @@ pub struct BoardUpdateParams {
     pub tool_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가
+    /// 지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때, ADR-0033). 없으면 `sessionId` 그대로
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_id: Option<String>,
 }
 
 /// `board.remove`
@@ -331,6 +340,23 @@ pub struct BoardRemoveParams {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가
+    /// 지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때, ADR-0033). 없으면 `sessionId` 그대로
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_id: Option<String>,
+}
+
+/// `board.get`
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardGetParams {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가
+    /// 지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때, ADR-0033). 없으면 `sessionId` 그대로
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_id: Option<String>,
 }
 
 /// `board.add`·`board.update`·`board.remove`의 결과

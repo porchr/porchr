@@ -69,6 +69,9 @@
     "BoardRemoveParams": {
       "$ref": "#/$defs/BoardRemoveParams"
     },
+    "BoardGetParams": {
+      "$ref": "#/$defs/BoardGetParams"
+    },
     "BoardItemResult": {
       "$ref": "#/$defs/BoardItemResult"
     },
@@ -436,6 +439,23 @@
             "payload"
           ],
           "description": "porchr가 에이전트 CLI를 띄우며 더한 것 (ADR-0023, PHILOSOPHY.md 3번): 인자, 뺀 환경 변수 이름, MCP 서버와 안내 글.\n띄울 때마다 남긴다. porchr-ui는 대화에 그리지 않는다 (사용자는 기록과 코어 README로 확인한다, ADR-0025)"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "session_cleared"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionCleared"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ],
+          "description": "에이전트가 새 대화를 열어(Claude `/clear`) porchr 세션이 갈렸다 (ADR-0033). 앞 세션 끝(`clearedTo`)과 새 세션 맨 앞\n(`clearedFrom`)에 하나씩. UI는 서로를 가리키는 한 줄로 그린다"
         }
       ],
       "description": "이벤트 봉투. `seq`는 세션마다 1부터 늘어나는 정수이고 2^53을 넘지 않는다 (JavaScript 정밀도)."
@@ -2013,6 +2033,20 @@
             "null"
           ],
           "description": "띄운 porchr의 버전 (ADR-0031). 2026-11-07 전 기록에는 없다 (모름)"
+        },
+        "launchId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이 실행(띄운 프로세스 하나)의 id. 원본 실행 머리줄의 `launchId`와 같다 (ADR-0033). 2026-11-10 전 기록에는 없다"
+        },
+        "clearedFrom": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "새로 띄운 것이 아니라 이 세션에서 `/clear`로 넘어온 프로세스다 (ADR-0033). 그 세션에서 띄울 때의 기록을 그대로 옮긴 것"
         }
       },
       "required": [
@@ -2140,6 +2174,33 @@
         "description"
       ]
     },
+    "SessionCleared": {
+      "type": "object",
+      "properties": {
+        "clearedFrom": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "앞 세션 (새 세션 맨 앞의 이벤트)"
+        },
+        "clearedTo": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "새 세션 (앞 세션 끝의 이벤트)"
+        },
+        "trigger": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "에이전트가 알린 까닭 그대로 (Claude `conversation_reset.trigger`: `clear`). 알리지 않았으면 없다"
+        }
+      },
+      "description": "`/clear`로 갈린 두 세션을 잇는다 (ADR-0033). 앞 세션 쪽에는 `clearedTo`, 새 세션 쪽에는 `clearedFrom`만 있다"
+    },
     "SessionInfo": {
       "type": "object",
       "properties": {
@@ -2204,6 +2265,20 @@
           "format": "uint64",
           "minimum": 0,
           "description": "마지막 활동 시각 (유닉스 밀리초): 마지막 이벤트. 옛 코어는 보내지 않는다"
+        },
+        "clearedFrom": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이 세션을 `/clear`로 연 앞 세션 (ADR-0033)"
+        },
+        "clearedTo": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "이 세션에서 `/clear`로 연 세션들 (연 차례)"
         }
       },
       "required": [
@@ -2781,6 +2856,13 @@
             "null"
           ],
           "description": "누가 고쳤나 (예: \"agent\", \"porchr-ui\", \"porchr-cli\"). 없으면 \"client\""
+        },
+        "launchId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가\n지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때, ADR-0033). 없으면 `sessionId` 그대로"
         }
       },
       "required": [
@@ -2840,6 +2922,13 @@
             "string",
             "null"
           ]
+        },
+        "launchId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가\n지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때, ADR-0033). 없으면 `sessionId` 그대로"
         }
       },
       "required": [
@@ -2862,6 +2951,13 @@
             "string",
             "null"
           ]
+        },
+        "launchId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가\n지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때, ADR-0033). 없으면 `sessionId` 그대로"
         }
       },
       "required": [
@@ -2869,6 +2965,31 @@
         "id"
       ],
       "description": "`board.remove`"
+    },
+    "BoardGetParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "launchId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가\n지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때, ADR-0033). 없으면 `sessionId` 그대로"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "description": "`board.get`"
     },
     "BoardItemResult": {
       "type": "object",

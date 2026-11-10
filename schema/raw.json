@@ -40,6 +40,20 @@
         "adapterVersion": {
           "type": "string",
           "description": "어댑터 버전"
+        },
+        "launchId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이 실행(띄운 CLI 프로세스 하나)의 id. 같은 프로세스의 `agent_launch` 이벤트(`launchId`)와 같다 (ADR-0033).\n이 칸이 생기기 전(2026-11-10) 머리줄에는 없다"
+        },
+        "clearedFrom": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "새로 띄운 것이 아니라 이 세션에서 `/clear`로 넘어온 실행이다 (ADR-0033). 이 머리줄 뒤의 줄은 그 세션 원본의\n같은 `launchId` 실행에 이어진다"
         }
       },
       "required": [

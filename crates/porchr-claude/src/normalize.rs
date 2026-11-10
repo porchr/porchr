@@ -59,6 +59,8 @@ pub enum Out {
     Unsupported { request_id: Value, subtype: String },
     /// porchr가 묻는 제어 요청 (이 subtype, [`porchr_request`]): 표준 입력에 보낸다. 답은 다시 이 모듈이 받는다
     Request(&'static str),
+    /// 턴 끝의 대화 id (`result.session_id`)와 그 턴의 `conversation_reset.trigger`. 그 턴의 `turn_ended` 바로 앞에 온다 (ADR-0033)
+    Conversation { agent_session_id: String, trigger: Option<String> },
 }
 
 /// effort를 묻는 제어 요청 (로드맵 8b3). 답의 `applied.effort`가 다음 메시지가 쓸 값이다
@@ -203,6 +205,8 @@ pub struct ClaudeNormalizer {
     effort: Option<AppliedEffort>,
     /// effort를 다시 물을 턴 끝 수: `/effort`·`/model` 질문을 보내면 `process.rs`가 [`SETTINGS_ASKS`]로 둔다. 턴 끝마다 하나씩 쓴다
     settings_asks: Arc<AtomicU8>,
+    /// 이번 턴의 `conversation_reset.trigger` (`/clear` 등, ADR-0033). 턴 끝에 대화 id와 같이 알리고 비운다
+    reset_trigger: Option<String>,
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -224,6 +228,7 @@ impl ClaudeNormalizer {
             tasks: Tasks::default(),
             effort: None,
             settings_asks: Arc::new(AtomicU8::new(0)),
+            reset_trigger: None,
         }
     }
 
@@ -326,8 +331,21 @@ impl ClaudeNormalizer {
             (Some("control_response"), _) if v["response"]["response"]["applied"].is_object() => {
                 self.applied_effort(&v["response"]["response"]["applied"]).map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect()
             }
+            // 새 대화를 열었다 (`/clear`). 글이 없는 상태 신호: 까닭만 기억해 턴 끝에 대화 id와 같이 알린다 (ADR-0033)
+            (Some("conversation_reset"), _) => {
+                self.reset_trigger = str_of(v, "trigger").map(String::from);
+                vec![]
+            }
             (Some("result"), _) => {
-                let mut outs: Vec<Out> = self.result(v).into_iter().map(Out::Event).collect();
+                let trigger = self.reset_trigger.take();
+                let mut outs: Vec<Out> = vec![];
+                for e in self.result(v) {
+                    // 대화 id는 턴 끝 바로 앞에: 코어가 그 턴 끝을 앞 세션에 남기고 가른다
+                    if let (EventBody::TurnEnded(_), Some(id)) = (&e, str_of(v, "session_id")) {
+                        outs.push(Out::Conversation { agent_session_id: id.to_string(), trigger: trigger.clone() });
+                    }
+                    outs.push(Out::Event(e));
+                }
                 // `/effort`·`/model` 뒤의 턴이 끝났다: effort를 다시 묻는다
                 if self.settings_asks.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
                     outs.push(Out::Request(GET_SETTINGS));
@@ -934,6 +952,25 @@ mod tests {
 
     fn stop_reasons(evs: &[&EventBody]) -> Vec<String> {
         evs.iter().filter_map(|e| if let B::TurnEnded(t) = e { Some(t.stop_reason.clone()) } else { None }).collect()
+    }
+
+    /// `/clear` (ADR-0033): `conversation_reset`은 글 없는 신호, 턴 끝에 그 턴의 대화 id와 까닭을 `turn_ended` 바로 앞에 알린다
+    #[test]
+    fn turn_end_reports_the_conversation_id_with_the_reset_trigger() {
+        let mut n = ClaudeNormalizer::new("/w".into(), Arc::new(AtomicBool::new(false)));
+        let reset = json!({"type": "conversation_reset", "new_conversation_id": "u1", "uuid": "u1", "trigger": "clear", "session_id": "old"});
+        assert!(n.on_out(&reset).is_empty(), "상태 신호: 이벤트도 agent_output도 아니다");
+        let result = json!({"type": "result", "subtype": "success", "is_error": false, "num_turns": 0, "session_id": "new"});
+        let outs = n.on_out(&result);
+        assert_eq!(outs.len(), 2, "{outs:?}");
+        assert_eq!(outs[0], Out::Conversation { agent_session_id: "new".into(), trigger: Some("clear".into()) });
+        assert!(matches!(&outs[1], Out::Event(EventBody::TurnEnded(_))));
+        // 다음 턴: 까닭은 그 턴의 것만
+        let outs = n.on_out(&json!({"type": "result", "subtype": "success", "session_id": "new"}));
+        assert_eq!(outs[0], Out::Conversation { agent_session_id: "new".into(), trigger: None });
+        // 대화 id가 없으면(가짜·옛 출력) 알리지 않는다
+        let outs = n.on_out(&json!({"type": "result", "subtype": "success"}));
+        assert!(outs.iter().all(|o| !matches!(o, Out::Conversation { .. })));
     }
 
     #[test]

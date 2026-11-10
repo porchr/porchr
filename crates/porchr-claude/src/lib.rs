@@ -11,6 +11,9 @@
 //! - 띄우자마자, 그리고 `/effort`·`/model` 질문 뒤 턴 끝 둘(먼저 끝나는 것이 Claude Code가 스스로 연 턴일 수 있다)과 `init`의 모델이 바뀌면 제어 요청 `get_settings`를 보내
 //!   다음 메시지가 쓸 effort(`applied.effort`)를 받는다. `init`에는 effort가 없다 (로드맵 8b3)
 //! - 띄울 때마다 porchr가 더한 것(인자 갈래, 뺀 환경 변수 이름, MCP 서버·안내 글)을 `agent_launch`로 남긴다 (ADR-0023)
+//! - 턴 끝(`result`)마다 그 턴의 `session_id`를 코어에 알린다 (`conversation`). `/clear`(별칭 `/reset`·`/new`) 뒤에는 Claude가 같은
+//!   프로세스에서 새 id로 새 대화를 열어 그 턴의 `result`부터 새 id가 온다: 코어가 그 턴 끝에서 새 세션으로 가른다 (ADR-0033).
+//!   그 턴의 `conversation_reset.trigger`도 같이 알린다
 //! - 표준 에러 줄은 `agent_output`(stderr)으로 낸다
 //! - 쓰지 않는 것: `--bare` (OAuth를 안 읽는다)
 
@@ -137,8 +140,9 @@ fn launch_args(spec: &SpawnSpec) -> Vec<LaunchArgs> {
     if let Some(m) = &spec.mcp {
         groups.extend(mcp_args(m));
     }
+    // 세션 id와 같다. 다른 것은 `/clear`가 섞인 옛 세션의 마지막 대화뿐이다 (ADR-0033)
     let session = if spec.resume { "--resume" } else { "--session-id" };
-    groups.push(group("session", [session, &spec.session_id]));
+    groups.push(group("session", [session, &spec.agent_session_id]));
     groups
 }
 
@@ -191,6 +195,8 @@ fn launch_record(bin: &str, spec: &SpawnSpec, args: Vec<LaunchArgs>, env: &Child
         control_requests: vec!["initialize".into(), "mcp_status".into(), normalize::GET_SETTINGS.into()],
         // 코어가 채운다 (session.rs)
         porchr_version: None,
+        launch_id: Some(spec.launch_id.clone()),
+        cleared_from: None,
     }
 }
 
@@ -311,6 +317,8 @@ mod tests {
     fn launch_args_are_grouped_in_order_and_recorded() {
         let spec = SpawnSpec {
             session_id: "s1".into(),
+            agent_session_id: "c2".into(),
+            launch_id: "L1".into(),
             cwd: "/w".into(),
             resume: true,
             permission_mode: Some("manual".into()),
@@ -325,7 +333,7 @@ mod tests {
         assert_eq!(groups[0].args[0], "-p");
         assert_eq!(groups[1].origin, Some(porchr_proto::ValueOrigin::Setup), "권한 모드 갈래에 정한 곳");
         assert!(groups.iter().filter(|g| g.group != "permission_mode").all(|g| g.origin.is_none()));
-        assert_eq!(groups.last().unwrap().args, ["--resume", "s1"]);
+        assert_eq!(groups.last().unwrap().args, ["--resume", "c2"], "이어갈 대화는 세션의 대화 id (ADR-0033)");
         let vars = [("PATH", "/bin"), ("ANTHROPIC_API_KEY", "비밀"), ("ANTHROPIC_BASE_URL", "http://proxy"), ("CLAUDECODE", "1")]
             .into_iter()
             .map(|(k, v)| (OsString::from(k), OsString::from(v)));
@@ -336,6 +344,7 @@ mod tests {
         assert_eq!(env.passed, ["ANTHROPIC_BASE_URL"]);
         let rec = launch_record("claude", &spec, groups, &env);
         assert!(rec.resume);
+        assert_eq!(rec.launch_id.as_deref(), Some("L1"));
         assert_eq!(rec.mcp_servers[0].instructions.as_deref(), Some("안내 글"));
         assert_eq!(rec.mcp_servers[0].tools.len(), 1);
         assert!(!serde_json::to_string(&rec).unwrap().contains("비밀"), "값은 남기지 않는다");

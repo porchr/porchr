@@ -140,6 +140,18 @@ hub.search_remove_failed:
 hub.deleted:
   en: "session %{id} deleted → %{path}"
   ko: "세션 %{id} 지움 → %{path}"
+hub.split:
+  en: "session %{old}: the agent opened a new conversation (%{trigger}) → new session %{new} in the same folder"
+  ko: "세션 %{old}: 에이전트가 새 대화를 열었다 (%{trigger}) → 같은 폴더의 새 세션 %{new}"
+hub.split_skipped:
+  en: "session %{id}: the agent opened a new conversation %{agent_id}, but it was not split into a new session (%{why}). The next launch resumes that conversation"
+  ko: "세션 %{id}: 에이전트가 새 대화 %{agent_id}를 열었지만 새 세션으로 가르지 않았다 (%{why}). 다음에 띄우면 그 대화로 이어간다"
+hub.split_bad_id:
+  en: "the id cannot be a session id"
+  ko: "세션 id로 쓸 수 없는 글"
+hub.split_exists:
+  en: "a session with that id already exists"
+  ko: "그 id의 세션이 이미 있다"
 hub.search_catch_up_failed:
   en: "session %{id}: could not catch up the search index (the original is fine): %{error}"
   ko: "세션 %{id}: 검색 색인을 따라잡지 못했다 (원본은 괜찮다): %{error}"
@@ -265,6 +277,12 @@ session.raw_save_failed:
 session.agent_exited:
   en: "session %{id}: the agent exited (code %{code})"
   ko: "세션 %{id}: 에이전트 끝남 (코드 %{code})"
+session.resume_last_conversation:
+  en: "session %{id}: resuming the agent's last conversation %{agent_id} (the session was cleared before porchr split /clear into new sessions)"
+  ko: "세션 %{id}: 에이전트의 마지막 대화 %{agent_id}로 이어간다 (porchr가 /clear를 새 세션으로 가르기 전에 섞인 세션)"
+session.last_conversation_failed:
+  en: "session %{id}: could not find the agent's last conversation in the raw log, resuming with the session id: %{error}"
+  ko: "세션 %{id}: 원본에서 에이전트의 마지막 대화를 찾지 못해 세션 id로 이어간다: %{error}"
 
 # ── store.rs ──
 store.read_failed:

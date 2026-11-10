@@ -525,6 +525,8 @@ mod tests {
             mcp_servers: vec![],
             control_requests: vec![],
             porchr_version: None,
+            launch_id: None,
+            cleared_from: None,
         });
         let denied = EventBody::PermissionResolved(PermissionResolved {
             request_id: "p1".into(),

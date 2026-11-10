@@ -61,6 +61,7 @@ pub fn protocol_schema() -> serde_json::Value {
         rpc::BoardAddParams,
         rpc::BoardUpdateParams,
         rpc::BoardRemoveParams,
+        rpc::BoardGetParams,
         rpc::BoardItemResult,
         rpc::BoardChanged,
         rpc::BoardSectionAddParams,

@@ -85,11 +85,28 @@ pub struct RunHeader {
     pub adapter: String,
     /// 어댑터 버전
     pub adapter_version: String,
+    /// 이 실행(띄운 CLI 프로세스 하나)의 id. 같은 프로세스의 `agent_launch` 이벤트(`launchId`)와 같다 (ADR-0033).
+    /// 이 칸이 생기기 전(2026-11-10) 머리줄에는 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_id: Option<String>,
+    /// 새로 띄운 것이 아니라 이 세션에서 `/clear`로 넘어온 실행이다 (ADR-0033). 이 머리줄 뒤의 줄은 그 세션 원본의
+    /// 같은 `launchId` 실행에 이어진다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleared_from: Option<String>,
 }
 
 impl RunHeader {
     pub fn new(ts: u64, porchr: &str, adapter: &str, adapter_version: &str) -> Self {
-        Self { ts, dir: RawDir::Run, format: RAW_FORMAT, porchr: porchr.into(), adapter: adapter.into(), adapter_version: adapter_version.into() }
+        Self {
+            ts,
+            dir: RawDir::Run,
+            format: RAW_FORMAT,
+            porchr: porchr.into(),
+            adapter: adapter.into(),
+            adapter_version: adapter_version.into(),
+            launch_id: None,
+            cleared_from: None,
+        }
     }
 }
 
@@ -121,6 +138,17 @@ pub struct SessionMeta {
     /// 사람이 알아보는 이름: 첫 질문의 앞부분
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// 에이전트가 이 세션에 쓰는 대화 id (Claude session id). 다시 띄울 때 이것으로 이어간다 (ADR-0033).
+    /// 처음 띄울 때 적는다 (세션 id와 같다). 세션 id와 다른 것은 이 칸이 생기기 전(2026-11-10)에 `/clear`가 섞인 세션뿐이다
+    /// (마지막 대화 id). 없으면(그전 세션) 다시 띄울 때 원본에서 찾아 적는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session_id: Option<String>,
+    /// 이 세션을 `/clear`로 연 앞 세션 (ADR-0033)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleared_from: Option<String>,
+    /// 이 세션에서 `/clear`로 연 세션들 (연 차례). 앞 세션으로 돌아가 이어가다 또 `/clear`하면 늘어난다
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cleared_to: Vec<String>,
 }
 
 fn schema_of(title: &str, version_key: &str, version: u32, roots: Vec<(&str, serde_json::Value)>, mut generator: schemars::SchemaGenerator) -> serde_json::Value {

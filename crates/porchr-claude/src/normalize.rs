@@ -15,7 +15,7 @@ use porchr_proto::{
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
 /// 상태 신호인 `system` 줄 (ADR-0023 예외 4 "상태"). 글로 보이지 않고 화면 상태로만 쓴다
@@ -70,7 +70,11 @@ pub fn porchr_request(subtype: &str) -> Value {
     json!({"type": "control_request", "request_id": rid, "request": {"subtype": subtype}})
 }
 
-/// effort가 바뀔 수 있는 슬래시 명령 (`/effort`, `/model`)인가. 이 질문의 턴이 끝나면 effort를 다시 묻는다
+/// `/effort`·`/model` 질문 뒤 effort를 다시 묻는 턴 끝 수. 둘이다: 백그라운드 작업이 끝나 Claude Code가 스스로 연 턴의
+/// `result`가 그 질문의 `result`보다 먼저 올 수 있다 (검토 R1). 둘째는 다음 턴 끝에 한 번 더 묻는다
+pub const SETTINGS_ASKS: u8 = 2;
+
+/// effort가 바뀔 수 있는 슬래시 명령 (`/effort`, `/model`)인가. 이 질문 뒤 턴이 끝나면 effort를 다시 묻는다
 pub fn changes_effort(text: &str) -> bool {
     matches!(text.split_whitespace().next(), Some("/effort" | "/model"))
 }
@@ -197,8 +201,8 @@ pub struct ClaudeNormalizer {
     tasks: Tasks,
     /// 마지막으로 낸 effort (`get_settings` 답, 로드맵 8b3)
     effort: Option<AppliedEffort>,
-    /// effort를 다시 물을 때인가: `/effort`·`/model` 질문을 보냈다 (`process.rs`가 켠다). 다음 턴 끝에 묻고 끈다
-    settings_stale: Arc<AtomicBool>,
+    /// effort를 다시 물을 턴 끝 수: `/effort`·`/model` 질문을 보내면 `process.rs`가 [`SETTINGS_ASKS`]로 둔다. 턴 끝마다 하나씩 쓴다
+    settings_asks: Arc<AtomicU8>,
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -219,13 +223,13 @@ impl ClaudeNormalizer {
             streaming_id: None,
             tasks: Tasks::default(),
             effort: None,
-            settings_stale: Arc::new(AtomicBool::new(false)),
+            settings_asks: Arc::new(AtomicU8::new(0)),
         }
     }
 
-    /// `/effort`·`/model` 질문을 보냈을 때 켜는 깃발 (`process.rs`와 같이 쥔다)
-    pub fn with_settings_flag(mut self, flag: Arc<AtomicBool>) -> Self {
-        self.settings_stale = flag;
+    /// `/effort`·`/model` 질문을 보냈을 때 채우는 수 (`process.rs`와 같이 쥔다)
+    pub fn with_settings_asks(mut self, asks: Arc<AtomicU8>) -> Self {
+        self.settings_asks = asks;
         self
     }
 
@@ -324,8 +328,8 @@ impl ClaudeNormalizer {
             }
             (Some("result"), _) => {
                 let mut outs: Vec<Out> = self.result(v).into_iter().map(Out::Event).collect();
-                // `/effort`·`/model`의 턴이 끝났다: effort를 다시 묻는다
-                if self.settings_stale.swap(false, Ordering::SeqCst) {
+                // `/effort`·`/model` 뒤의 턴이 끝났다: effort를 다시 묻는다
+                if self.settings_asks.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
                     outs.push(Out::Request(GET_SETTINGS));
                 }
                 outs
@@ -1575,8 +1579,8 @@ mod tests {
     /// effort (로드맵 8b3): `get_settings` 답의 `applied.effort`만 믿는다. 답 모양은 실제 claude 2.1.319로 확인했다 (2026-11-10)
     #[test]
     fn effort_comes_from_get_settings_answer() {
-        let flag = Arc::new(AtomicBool::new(false));
-        let mut n = norm().with_settings_flag(flag.clone());
+        let asks = Arc::new(AtomicU8::new(0));
+        let mut n = norm().with_settings_asks(asks.clone());
         let effort = |v: &[Out]| patches(v).into_iter().map(|p| p.effort.expect("effort")).collect::<Vec<_>>();
         let answer = |applied: Value| json!({"type": "control_response", "response": {"subtype": "success", "request_id": "porchr-get-settings-1", "response": {"effective": {"model": "opus"}, "sources": [{"source": "userSettings", "settings": {}}], "applied": applied}}});
         let e = effort(&n.on_out(&answer(json!({"model": "claude-opus-5-5", "effort": "xhigh", "advisor": null}))));
@@ -1586,12 +1590,13 @@ mod tests {
         assert!(n.on_out(&answer(json!({"model": "m"}))).is_empty(), "effort 칸을 모르는 CLI는 모르는 것");
         // 이 CLI가 get_settings를 모르면 오류 답: 조용하다 (제어 줄)
         assert!(n.on_out(&json!({"type": "control_response", "response": {"subtype": "error", "request_id": "porchr-get-settings-2", "error": "get_settings is not available on this connection"}})).is_empty());
-        // `/effort`·`/model` 질문의 턴이 끝나면 다시 묻는다 (한 번)
+        // `/effort`·`/model` 질문 뒤 턴 끝 둘에서 다시 묻는다 (먼저 온 것이 Claude Code가 스스로 연 턴일 수 있다, 검토 R1)
         let result = json!({"type": "result", "subtype": "success", "is_error": false, "num_turns": 0, "result": "Set effort level to medium (this session only)"});
         assert!(!n.on_out(&result).iter().any(|o| matches!(o, Out::Request(_))));
-        flag.store(true, Ordering::SeqCst);
+        asks.store(SETTINGS_ASKS, Ordering::SeqCst);
         assert!(n.on_out(&result).iter().any(|o| matches!(o, Out::Request(GET_SETTINGS))));
-        assert!(!n.on_out(&result).iter().any(|o| matches!(o, Out::Request(_))), "묻고 나면 끈다");
+        assert!(n.on_out(&result).iter().any(|o| matches!(o, Out::Request(GET_SETTINGS))), "둘째 턴 끝에도");
+        assert!(!n.on_out(&result).iter().any(|o| matches!(o, Out::Request(_))), "그다음은 묻지 않는다");
         // init의 모델이 바뀌면 묻는다. 처음 init은 띄울 때 이미 물었다
         let init = |m: &str| json!({"type": "system", "subtype": "init", "model": m, "tools": [], "mcp_servers": []});
         let mut n = norm();

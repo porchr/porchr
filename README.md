@@ -71,7 +71,7 @@ PHILOSOPHY.md 3번: porchr가 에이전트 입력에 더하는 것(인자, 안�
 |---|---|---|---|
 | MCP 안내 글·도구 설명 | `porchr-core/src/mcp.rs`의 `INSTRUCTIONS` + 사용자 칸 목록, 도구 넷의 설명과 입력 모양. Claude의 맥락에 들어간다. **영어 하나** (글 언어 `lang`과 상관없이, ADR-0028 결정 4). 안내 글에 "Write items in the language of the conversation with the user"가 있다. 보드 도구의 결과·오류 글도 영어 | 늘 | `agent_launch.mcpServers[]` |
 | 환경 변수 빼기 | `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`. 넘길 이름은 `[claude] pass_env = ["ANTHROPIC_BASE_URL"]` (ADR-0023) | 늘 | `agent_launch.envRemoved`·`envPassed` (이름만, 값은 남기지 않는다) |
-| 제어 요청 | `initialize`(띄우자마자), `mcp_status`(띄운 뒤 1·3·8초), `get_settings`(띄우자마자, `/effort`·`/model` 질문의 턴이 끝난 뒤, 모델이 바뀐 턴: 머리줄의 effort). 모델이 읽는 글은 아니다 | 늘 | `agent_launch.controlRequests`, 원본(`porchr raw`, `by: porchr`) |
+| 제어 요청 | `initialize`(띄우자마자), `mcp_status`(띄운 뒤 1·3·8초), `get_settings`(띄우자마자, `/effort`·`/model` 질문 뒤 턴 끝 둘(먼저 끝나는 것이 Claude Code가 스스로 연 턴일 수 있다), 모델이 바뀐 턴: 머리줄의 effort). 모델이 읽는 글은 아니다 | 늘 | `agent_launch.controlRequests`, 원본(`porchr raw`, `by: porchr`) |
 | 거절할 때 보내는 글 | 사용자가 이유를 쓰지 않으면 `The user declined (porchr)` (영어 하나, 2026-11-09 전에는 `사용자가 거절했다 (porchr)`) | 권한 요청을 거절할 때 | `permission_resolved.sentMessage` |
 | 질문에 답하지 않을 때 보내는 글 | `The user did not answer the question (porchr)` (영어 하나, 2026-11-09 전에는 `사용자가 질문에 답하지 않았다 (porchr)`) | 질문을 거절할 때 | `elicitation_resolved.sentMessage` |
 | 모르는 제어 요청의 답 | 오류 `porchr: <종류> is not supported` (영어 하나, 2026-11-09 전에는 `porchr: <종류> 미지원`) | claude가 porchr가 모르는 제어 요청을 보낼 때 | `agent_output`(`unsupported_request`)의 `_meta.porchr.reply` |

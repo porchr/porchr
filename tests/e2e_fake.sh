@@ -460,8 +460,8 @@ for _ in $(seq 1 60); do
   sleep 0.1
 done
 grep -q '"effort":{"level":"low"}' <<<"$("$BIN" events "$SIDB")" || fail "/effort의 턴 뒤 effort를 다시 받아야 한다: $(cat "$TMP/effort.txt")"
-[ "$(grep -c '"subtype":"get_settings"' "$TMP/state/sessions/$SIDB/raw.jsonl")" = 2 ] || fail "get_settings는 띄울 때와 /effort 뒤 두 번만: $(grep -c get_settings "$TMP/state/sessions/$SIDB/raw.jsonl")"
-pass "effort: 띄울 때 get_settings, /effort의 턴 뒤에 다시 묻는다 (그 밖의 턴에는 묻지 않는다)"
+[ "$(grep -c '"subtype":"get_settings"' "$TMP/state/sessions/$SIDB/raw.jsonl")" = 2 ] || fail "get_settings는 띄울 때와 /effort 뒤 턴 끝에서 (아직 다음 턴이 없으니 두 번): $(grep -c get_settings "$TMP/state/sessions/$SIDB/raw.jsonl")"
+pass "effort: 띄울 때 get_settings, /effort 뒤 턴 끝에서 다시 묻는다"
 "$BIN" rm "$SIDB" > /dev/null
 [ -f "$TMP/state/trash/$SIDB/board.md" ] || fail "세션을 지우면 보드도 휴지통으로 간다"
 "$BIN" board "$SIDB" > /dev/null 2>&1 && fail "지운 세션의 보드는 없다"

@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use porchr_core::adapter::{AgentProcess, AgentSink, Answer, Author, ElicitationAnswer, Pending, RawIo};
 use porchr_proto::{ElicitationAction, PermissionOptionKind};
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdout};
@@ -24,18 +24,18 @@ pub struct ClaudeProcess {
     tx: Mutex<Option<mpsc::UnboundedSender<Outgoing>>>,
     interrupt_sent: Arc<AtomicBool>,
     kill: Arc<Notify>,
-    /// `/effort`·`/model` 질문을 보냈다: 그 턴이 끝나면 normalize.rs가 effort를 다시 묻는다 (로드맵 8b3)
-    settings_stale: Arc<AtomicBool>,
+    /// `/effort`·`/model` 질문을 보냈다: 뒤의 턴 끝에서 normalize.rs가 effort를 다시 묻는다 (로드맵 8b3, [`crate::normalize::SETTINGS_ASKS`])
+    settings_asks: Arc<AtomicU8>,
 }
 
 impl ClaudeProcess {
     pub fn new(tx: mpsc::UnboundedSender<Outgoing>, interrupt_sent: Arc<AtomicBool>, kill: Arc<Notify>) -> Self {
-        Self { tx: Mutex::new(Some(tx)), interrupt_sent, kill, settings_stale: Arc::new(AtomicBool::new(false)) }
+        Self { tx: Mutex::new(Some(tx)), interrupt_sent, kill, settings_asks: Arc::new(AtomicU8::new(0)) }
     }
 
-    /// normalize.rs와 같이 쥘 깃발 ([`ClaudeNormalizer::with_settings_flag`])
-    pub fn with_settings_flag(mut self, flag: Arc<AtomicBool>) -> Self {
-        self.settings_stale = flag;
+    /// normalize.rs와 같이 쥘 수 ([`crate::ClaudeNormalizer::with_settings_asks`])
+    pub fn with_settings_asks(mut self, asks: Arc<AtomicU8>) -> Self {
+        self.settings_asks = asks;
         self
     }
 
@@ -81,11 +81,11 @@ impl ClaudeProcess {
 
 impl AgentProcess for ClaudeProcess {
     fn prompt(&self, text: &str, by: &Author) -> Result<()> {
-        self.send(json!({"type": "user", "message": {"role": "user", "content": text}}), by)?;
+        // 보내기 전에 둔다: 보낸 뒤에 두면 그 턴의 result를 먼저 읽을 수 있다 (검토 R1)
         if crate::normalize::changes_effort(text) {
-            self.settings_stale.store(true, Ordering::SeqCst);
+            self.settings_asks.store(crate::normalize::SETTINGS_ASKS, Ordering::SeqCst);
         }
-        Ok(())
+        self.send(json!({"type": "user", "message": {"role": "user", "content": text}}), by)
     }
 
     fn respond_permission(&self, pending: &Pending, answer: &Answer, by: &Author) -> Result<Option<String>> {
@@ -254,16 +254,16 @@ mod tests {
         fn exited(&self, _: Option<i32>) {}
     }
 
-    /// `/effort`·`/model` 질문을 보내면 깃발을 켠다 (그 턴이 끝나면 normalize.rs가 effort를 다시 묻는다, 로드맵 8b3)
+    /// `/effort`·`/model` 질문을 보내면 다시 물을 턴 끝 수를 채운다 (normalize.rs가 쓴다, 로드맵 8b3)
     #[test]
-    fn effort_commands_raise_the_settings_flag() {
+    fn effort_commands_fill_the_settings_asks() {
         let (tx, _rx) = mpsc::unbounded_channel();
-        let flag = Arc::new(AtomicBool::new(false));
-        let p = ClaudeProcess::new(tx, Arc::new(AtomicBool::new(false)), Arc::new(Notify::new())).with_settings_flag(flag.clone());
+        let asks = Arc::new(AtomicU8::new(0));
+        let p = ClaudeProcess::new(tx, Arc::new(AtomicBool::new(false)), Arc::new(Notify::new())).with_settings_asks(asks.clone());
         p.prompt("README 요약해줘", &Author::user(None)).unwrap();
-        assert!(!flag.load(Ordering::SeqCst));
+        assert_eq!(asks.load(Ordering::SeqCst), 0);
         p.prompt("/effort medium", &Author::user(None)).unwrap();
-        assert!(flag.load(Ordering::SeqCst));
+        assert_eq!(asks.load(Ordering::SeqCst), crate::normalize::SETTINGS_ASKS);
     }
 
     /// 검토 R8b: 입력 줄은 표준 입력에 쓸 때 원본에 남긴다. 표준 입력이 닫힌 뒤 보내려 한 것은 남기지 않는다

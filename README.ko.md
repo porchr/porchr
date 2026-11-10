@@ -30,7 +30,7 @@
   - 셸 설정 파일, `~/.config`, 기록은 건드리지 않는다. `~/.local/bin`이 `PATH`에 없으면 더할 줄을 보여 준다. 이미 링크로 둔 것(개발 빌드 등)은 건너뛴다
   - **업그레이드:** 다시 돌린다. **돌고 있는 코어는 건드리지 않는다** (끄면 도는 턴이 끊긴다). 깐 판과 도는 판이 다르면 설치 스크립트, `porchr status`, porchr-ui 에이전트 줄이 알린다. 도는 턴이 없을 때 `porchr stop` 하면 다음 `porchr ui`가 새 코어를 띄운다
   - **지우기:** `curl -fsSL …/install.sh | sh -s -- --uninstall`. 깐 것만 지운다. 기록(`~/.local/state/porchr`)과 설정(`~/.config/porchr`)은 남기고 그것까지 지우는 명령을 보여 준다. 코어가 돌고 있으면 지우지 않고 멈춘다
-  - **소스에서 (Linux는 이것만):** `sh install.sh --from-source`는 세 저장소를 그 판의 태그로 받아 `cargo build --release --locked` 한다 (cargo·git이 있어야 한다). `--source-dir <폴더>`는 그 폴더에 나란히 받아 둔 세 저장소를 그대로 빌드한다
+  - **소스에서 (Linux는 이것만):** `curl -fsSL https://github.com/porchr/porchr/releases/latest/download/install.sh | sh -s -- --from-source`는 세 저장소를 그 판의 태그로 받아 `cargo build --release --locked` 한다 (cargo·git이 있어야 한다). `--source-dir <폴더>`는 그 폴더에 나란히 받아 둔 세 저장소를 그대로 빌드한다
   - Gatekeeper: curl·brew로 받은 파일에는 격리 표시가 붙지 않아 서명 없는 바이너리가 그대로 돈다. 브라우저로 받은 묶음은 격리 표시가 붙어 막힌다. 설치 스크립트를 쓴다
 - **Homebrew:**
   ```sh
@@ -50,7 +50,7 @@ porchr ui
 
 처음에는 porchr-ui가 새 세션을 어떤 권한 모드로 띄울지 묻는다: manual, auto, bypass (bypass 줄에는 Claude Code 자신의 경고가 있다). 추천 표시는 없다. 사용자가 고른다. 나중에 `porchr setup`이나 porchr-nvim `Space ap`으로 바꾼다. Esc는 아무것도 기억하지 않고 다음에 다시 묻는다. 그동안은 claude 자기 설정대로 돈다.
 
-그다음 입력창에 질문을 쓰고 Enter. porchr-nvim(기본)에서는 `Space`를 누르고 잠깐 기다리면 다음 키가 뜨고, `Space sk`로 모든 키를 본다. porchr-ui 안내는 [그 README](https://github.com/porchr/porchr-ui), 키는 [porchr-nvim README](https://github.com/porchr/porchr-nvim)에 있다.
+그다음 입력창에 질문을 쓰고 Enter. porchr-nvim(기본)에서는 `Space`를 누르고 잠깐 기다리면 다음 키가 뜨고, `Space sk`로 모든 키를 본다. porchr-ui 안내는 [그 README](https://github.com/porchr/porchr-ui/blob/main/README.ko.md), 키는 [porchr-nvim README](https://github.com/porchr/porchr-nvim/blob/main/README.ko.md)에 있다.
 
 셸에서도 같은 세션을 다룬다:
 
@@ -63,7 +63,7 @@ porchr search "맥락 보드" --here                    # 이 폴더 아래 세�
 porchr board "$id"                                 # 그 세션의 맥락 보드
 ```
 
-`porchr --help`에 모든 명령이 있다 (`status`, `stop`, `events`, `raw`, `allow`, `deny`, `answer`, `cancel`, `close`, `rm`, `setup`, `reindex`, …). 다른 명령은 코어가 돌지 않으면 스스로 띄운다.
+`porchr --help`에 모든 명령이 있다 (`status`, `stop`, `events`, `raw`, `allow`, `deny`, `answer`, `cancel`, `close`, `rm`, `setup`, `reindex`, …). 코어가 있어야 하는 명령은 코어가 돌지 않으면 스스로 띄운다 (`raw`는 코어 없이 파일을 읽고, `reindex`는 코어가 꺼져 있어야 한다).
 
 ## 설정
 
@@ -91,7 +91,7 @@ porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 기본 플�
   - 원본은 기본으로 지우지 않는다. 디스크를 아끼려면 `[store] raw_keep_days = 90`: 마지막으로 쓴 지 그 날수가 지난 압축 조각만 지운다 (`events.jsonl`·`session.json`은 남는다)
   - 형식은 더하기만 한다 (`schema/raw.json`, `schema/session.json`). 더 새 porchr가 쓴 세션은 건너뛰고 코어 기록에 알린다
 - **맥락 보드:** 세션마다 `board.md` 하나, 칸 넷 (결정·정할 것·할 일·메모). Claude는 porchr MCP 도구로 적는다 (묻지 않는다: "porchr는 대신 승인하지 않는다"의 유일한 예외). 사람은 porchr-ui, `porchr board`, 아무 편집기로 고친다 (`nvim "$(porchr board <id> --path)"`, 코어가 1초 안에 다시 읽는다)
-  - **사용자 칸:** 보드 하나에 `## 위험` 제목을 더하거나 (porchr-ui 보드 `A`), 모든 세션의 칸을 설정 파일에: `[board] sections = [{ name = "요구사항", desc = "사용자가 요구한 기능·조건" }]`. `desc`가 Claude에게 언제 쓰는 칸인지 알려 준다. Claude는 사용자 칸에 적지만 칸을 만들지는 않는다
+  - **사용자 칸:** 보드 하나에 `## 위험` 제목을 더하거나 (porchr-nvim: 보드에서 `A`), 모든 세션의 칸을 설정 파일에: `[board] sections = [{ name = "요구사항", desc = "사용자가 요구한 기능·조건" }]`. `desc`가 Claude에게 언제 쓰는 칸인지 알려 준다. Claude는 사용자 칸에 적지만 칸을 만들지는 않는다
 - **세션을 넘는 검색:** 질문·답·생각·도구 제목·질문 창(고른 답까지)·보드 항목·에이전트 출력을 찾는다. 서브에이전트 안쪽도 찾는다. 도구 결과, porchr가 더한 것, 그림은 찾지 않는다
   - 글자 그대로 찾는다 (낱말 가운데도, 대소문자는 가리지 않는다). 띄어 쓴 말은 모두 든 것, `"오른쪽 창"`처럼 따옴표로 묶으면 한 말. 최신 순, 기본 200개. 턴의 글은 그 턴이 끝나면 찾힌다. 빠진 것은 코어가 시작할 때 따라잡는다
   - `porchr search 보드 --here`, `porchr search "오른쪽 창" --kind agent,board --json`. 결과 줄은 `시각  id:seq  종류  앞뒤 글`이고 앞뒤 글은 porchr가 자른 요약이다 (원문은 그 메시지에서 본다). `porchr ui <id> --seq <n>`으로 열거나 porchr-ui 세션 찾기 창에서 Enter

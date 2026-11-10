@@ -24,7 +24,7 @@ A new behavior in porchr-ui usually needs an action in porchr-ui and a key in po
 
 ## Building and testing
 
-Clone the three repositories side by side; porchr-ui builds against `../porchr`.
+Clone the three repositories side by side; porchr-ui builds against `../porchr`. You need Rust (1.85 or later) and, for the end-to-end and screen tests, `python3` (the fake claude) and `tmux`; the nvim parity tests need `nvim`.
 
 ```sh
 git clone https://github.com/porchr/porchr
@@ -80,7 +80,7 @@ porchr-ui에 새 동작을 넣으면 보통 porchr-ui에 동작 하나, porchr-n
 
 ### 빌드와 시험
 
-세 저장소를 나란히 받는다. porchr-ui는 `../porchr`를 가져와 빌드한다. 명령은 위 영어 쪽과 같다. 자세한 것(스키마 스냅샷, 녹화, 설치 시험, 릴리스 순서)은 [README.dev.md](README.dev.md).
+세 저장소를 나란히 받는다. porchr-ui는 `../porchr`를 가져와 빌드한다. Rust(1.85 이상)가 있어야 하고, e2e·화면 시험에는 `python3`(가짜 claude)과 `tmux`, nvim 맞대기 시험에는 `nvim`이 있어야 한다. 명령은 위 영어 쪽과 같다. 자세한 것(스키마 스냅샷, 녹화, 설치 시험, 릴리스 순서)은 [README.dev.md](README.dev.md).
 
 - 공개 프로토콜을 바꾸면 `PORCHR_UPDATE_SCHEMA=1 cargo test -p porchr-proto --test schema`로 `schema/protocol.json`을 다시 쓴다. 무언가를 지우면 `PROTOCOL_VERSION`을 올린다 ([ADR-0012](docs/adr/0012-core-ui-protocol.md))
 - `fixtures/claude/`에 녹화를 넣을 때는 경로·계정·이메일을 가린다 (`fixtures/README.md`)

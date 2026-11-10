@@ -30,7 +30,7 @@ You need [Claude Code](https://code.claude.com/docs) installed and logged in. po
   - It doesn't touch your shell config, `~/.config`, or your records. If `~/.local/bin` isn't on your `PATH`, it shows the line to add. Symlinks already in place (for example a development build) are skipped.
   - **Upgrade:** run it again. **A running core is never touched** (stopping it would cut off running turns). If the installed and the running versions differ, the install script, `porchr status`, and porchr-ui's agent line say so. Run `porchr stop` when no turn is running, and the next `porchr ui` starts the new core.
   - **Uninstall:** `curl -fsSL …/install.sh | sh -s -- --uninstall`. It removes only what it installed. Your records (`~/.local/state/porchr`) and settings (`~/.config/porchr`) stay, and it shows the commands to remove those too. It refuses while the core is running.
-  - **From source (the only way on Linux):** `sh install.sh --from-source` clones the three repositories at that version's tags and runs `cargo build --release --locked` (needs cargo and git). `--source-dir <folder>` builds the three repositories already cloned side by side in that folder.
+  - **From source (the only way on Linux):** `curl -fsSL https://github.com/porchr/porchr/releases/latest/download/install.sh | sh -s -- --from-source` clones the three repositories at that version's tags and runs `cargo build --release --locked` (needs cargo and git). `--source-dir <folder>` builds the three repositories already cloned side by side in that folder.
   - Gatekeeper: files downloaded with curl or brew get no quarantine flag, so the unsigned binaries run. An archive downloaded with a browser is quarantined and blocked; use the install script.
 - **Homebrew:**
   ```sh
@@ -63,7 +63,7 @@ porchr search "context board" --here                 # search sessions under thi
 porchr board "$id"                                   # the session's context board
 ```
 
-`porchr --help` lists every command (`status`, `stop`, `events`, `raw`, `allow`, `deny`, `answer`, `cancel`, `close`, `rm`, `setup`, `reindex`, …). Other commands start the core when it isn't running.
+`porchr --help` lists every command (`status`, `stop`, `events`, `raw`, `allow`, `deny`, `answer`, `cancel`, `close`, `rm`, `setup`, `reindex`, …). Commands that need the core start it when it isn't running (`raw` reads the files without the core; `reindex` needs it stopped).
 
 ## Settings
 
@@ -91,7 +91,7 @@ Keys and options of porchr-ui go in `~/.config/porchr/init.lua`, read after the 
   - The original is never deleted by default. To save disk, `[store] raw_keep_days = 90` deletes compressed chunks last written that many days ago (`events.jsonl` and `session.json` are kept).
   - Formats only grow (`schema/raw.json`, `schema/session.json`). A session written by a newer porchr is skipped and reported in the core log.
 - **Context board:** one `board.md` per session with four sections (decisions, open questions, to-dos, notes). Claude writes to it with porchr's MCP tools (they don't ask for permission: the one exception to "porchr never approves for you"); you edit it in porchr-ui, with `porchr board`, or in any editor (`nvim "$(porchr board <id> --path)"`; the core rereads it within a second).
-  - **Your own sections:** add a `## Risks` heading to one board (porchr-ui board `A`), or sections for every session in the config file: `[board] sections = [{ name = "Requirements", desc = "What the user asked for" }]`. `desc` tells Claude when to use it. Claude writes in your sections but never creates sections.
+  - **Your own sections:** add a `## Risks` heading to one board (porchr-nvim: `A` in the board), or sections for every session in the config file: `[board] sections = [{ name = "Requirements", desc = "What the user asked for" }]`. `desc` tells Claude when to use it. Claude writes in your sections but never creates sections.
 - **Search across sessions:** prompts, answers, thoughts, tool titles, question dialogs with their answers, board items, and agent output, subagents included. Tool results, what porchr added, and images are not searched.
   - Literal text, inside words too, case-insensitive. Space-separated words must all appear; `"right pane"` in quotes must appear as one phrase. Newest first, 200 by default. A turn's text is searchable when the turn ends; the core catches up on anything missed when it starts.
   - `porchr search pane --here`, `porchr search "right pane" --kind agent,board --json`. A result line is `time  id:seq  kind  context`; the context is a short excerpt cut by porchr (the original is in the message). Open it with `porchr ui <id> --seq <n>`, or press Enter in porchr-ui's Search sessions window.

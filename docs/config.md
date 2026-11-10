@@ -179,7 +179,7 @@ porchr-ui loads, in this order:
 - porchr never creates it. Create it yourself when you need it.
 - If it fails (a Lua error), porchr-ui shows a warning and runs without it. The plugins still load.
 - `--no-plugins` skips it. With `[ui] plugins = []` it is still read.
-- It uses the same `porchr` Lua API (Lua 5.4) as plugins: the top comment of [`src/plugin.rs`](https://github.com/porchr/porchr-ui/blob/main/src/plugin.rs). The API can change until it is published as stable.
+- It uses the same `porchr` Lua API (Lua 5.4) as plugins: the top comment of [`src/plugin.rs`](https://github.com/porchr/porchr-ui/blob/main/src/plugin.rs) (in Korean). The API can change until it is published as stable.
 - Mode names such as `"normal"` come from the plugin. porchr-nvim defines `normal`, `insert`, `replace`, `visual`, `vline`, `vblock`.
 
 ```lua
@@ -194,7 +194,7 @@ porchr.opt.normal_after_submit = false
 ```
 
 - `porchr.keymap.set(mode, keys, action, desc)`: keys in vim notation (`"gg"`, `"<leader>c"`, `"<C-d>"`). The action is an action name, `"mode.<name>"`, or a Lua function. The fourth argument can also be a table `{ desc = "…", win = "tree", hidden = true }`.
-- See every key and its action with `Space sk` (porchr-nvim). Action names are in the top comment of `src/plugin.rs` and in `Action::name` in [`src/keymap.rs`](https://github.com/porchr/porchr-ui/blob/main/src/keymap.rs).
+- See every key and its action with `Space sk` (porchr-nvim). Action names are in the top comment of `src/plugin.rs` (in Korean) and in `Action::name` in [`src/keymap.rs`](https://github.com/porchr/porchr-ui/blob/main/src/keymap.rs).
 - The [porchr-nvim README](https://github.com/porchr/porchr-nvim) ("CJK input methods") has an `init.lua` example that switches the macOS input source when you leave INSERT.
 
 ## porchr.opt
@@ -205,7 +205,7 @@ Set them in a plugin or `init.lua`. porchr-ui reads them once, after the plugins
 |---|---|---|---|
 | `leader` | `" "` | `" "` | The key `<leader>` stands for in keymaps |
 | `hangul_keys` | `false` | `true` | In modes that don't take text, a Korean (Dubeolsik) jamo works as the QWERTY key in the same place (`ㅓ` = `j`) |
-| `builtin_keys` | `true` | `false` | `false` turns off porchr-ui's built-in global keys (Ctrl+Q etc., Tab) and the conversation pane's default keys. Unbound keys do nothing. The input box editing keys (Enter to send, BS, arrows, …) stay |
+| `builtin_keys` | `true` | `false` | `false` turns off porchr-ui's built-in global keys (Ctrl+Q etc., Tab) and the default keys of the conversation pane, session tree, and context board. Unbound keys do nothing. The input box editing keys (Enter to send, BS, arrows, …) stay |
 | `timeoutlen` | `300` | `300` | Milliseconds after the first key of a multi-key binding until the which-key window opens |
 | `hintline` | `true` | `false` | The bottom hint line |
 | `tree_width` | `32` (16–80) | — | Session tree width in columns |
@@ -236,7 +236,7 @@ A number outside the range in parentheses is clamped to it.
 - To keep a theme, write `[ui] theme = "<name>"`. `Space uC` (porchr-nvim, action `theme.pick`) previews each theme as you move the cursor; Enter picks, Esc goes back. The pick lasts only until porchr-ui closes, because porchr doesn't write to `~/.config`.
 - A theme name that doesn't exist gives a warning, and porchr-ui uses `terminal`.
 
-The full format and the list of highlight names are in the top comment of [`src/theme.rs`](https://github.com/porchr/porchr-ui/blob/main/src/theme.rs). The built-in files in [`themes/`](https://github.com/porchr/porchr-ui/tree/main/themes) are a good start to copy; a copy with the same name replaces the built-in one.
+The full format and the list of highlight names are in the top comment of [`src/theme.rs`](https://github.com/porchr/porchr-ui/blob/main/src/theme.rs) (in Korean). The built-in files in [`themes/`](https://github.com/porchr/porchr-ui/tree/main/themes) are a good start to copy; a copy with the same name replaces the built-in one.
 
 ```toml
 name = "my-theme"           # without it, the file name

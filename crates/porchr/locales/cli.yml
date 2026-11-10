@@ -110,7 +110,7 @@ help.search:
   en: "Search across sessions (prompts, answers, thoughts, tool titles, question dialogs, boards, agent output). Literal text, case-insensitive. Space-separated words must all appear; words in quotes like \"right pane\" must appear as one phrase, spaces included. Newest first"
   ko: "세션을 넘어 찾는다 (질문·답·생각·도구 제목·질문 창·보드·에이전트 출력). 글자 그대로, 대소문자는 가리지 않는다. 띄어 쓴 말은 모두 든 것, \"오른쪽 창\"처럼 따옴표로 묶으면 띄어쓰기까지 한 말. 최신 순"
 help.search.more:
-  en: "Open the message of a result's `id:seq` with `porchr ui <id> --seq <n>` (inside porchr-ui, use the session finder; in porchr-nvim, Space sg)"
+  en: "Open the message of a result's `id:seq` with `porchr ui <id> --seq <n>` (inside porchr-ui, the Search sessions window; in porchr-nvim, Space sg)"
   ko: "결과의 `id:seq`는 `porchr ui <id> --seq <n>`으로 그 메시지에서 연다 (porchr-ui 안에서는 세션 찾기 창, porchr-nvim은 Space sg)"
 help.search.words:
   en: "Words to find"

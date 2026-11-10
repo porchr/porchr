@@ -20,3 +20,5 @@ English · [한국어](PHILOSOPHY.ko.md)
     3. **How things are split.** What several UIs must see together (sessions, records, the board, answers) lives in the core. What only means something on one screen (the cursor, folded blocks, marks, search highlights, the theme picked in that run) lives in the UI.
     4. **A UI cannot change the original.** UIs and plugins decide only how things look. There is one copy of the original, in the core, so every UI reaches the same original text (1 and 5).
     5. **The protocol only grows.** Fields, methods, and event kinds can be added; existing ones are never removed or given a new meaning. A receiver keeps working while ignoring what it doesn't know. If something must break, the protocol version goes up, and a UI that doesn't match says so ([ADR-0012](docs/adr/0012-core-ui-protocol.md)).
+
+> `porchr attach` in 10.2 comes with native mode, after 0.1.0 ([README.md](README.md) "Not yet").

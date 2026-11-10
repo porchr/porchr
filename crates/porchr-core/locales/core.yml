@@ -152,6 +152,9 @@ hub.split_bad_id:
 hub.split_exists:
   en: "a session with that id already exists"
   ko: "그 id의 세션이 이미 있다"
+hub.split_old_gone:
+  en: "the session was deleted meanwhile"
+  ko: "그사이 세션을 지웠다"
 hub.copy_same_session:
   en: "cannot copy board items into the same session"
   ko: "같은 세션으로는 보드 항목을 복사하지 않는다"

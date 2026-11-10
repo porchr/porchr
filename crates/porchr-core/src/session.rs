@@ -378,6 +378,31 @@ impl Session {
         (g.agent_state.clone(), g.rate.clone(), g.launch.clone())
     }
 
+    /// `/clear`로 가른 앞 세션: 그 `/clear`가 이 세션의 첫 글이었으면(앞 세션에서 연 세션도 아니고, 옛 섞인 대화도 아니다) 에이전트가
+    /// 이 세션의 대화를 남기지 않았다 (Claude Code는 첫 글이 `/clear`면 그 대화 파일을 쓰지 않는다, 2.1.322로 확인). 띄운 적 없는 세션으로
+    /// 되돌려 다음에는 이어가지 않고 그 id로 새로 연다. 되돌렸으면 true
+    pub fn forget_unsaved_conversation(&self) -> bool {
+        let meta = {
+            let mut g = self.inner.lock().unwrap();
+            let m = &g.meta;
+            let first_prompt = m.turns <= 1 && m.cleared_from.is_none() && m.agent_session_id.as_deref().is_none_or(|a| a == self.id);
+            if !first_prompt || !m.started {
+                return false;
+            }
+            g.meta.started = false;
+            g.meta.clone()
+        };
+        if let Err(e) = self.save_meta(&meta) {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+        true
+    }
+
+    /// 목록에 넣지 못하고 버리는 세션 (`/clear`로 가르다 그만둔 새 세션): 뒤늦은 알림·저장을 하지 않는다
+    pub fn mark_removed(&self) {
+        *self.removed.lock().unwrap() = true;
+    }
+
     /// 프로세스를 꺼낸다 (`/clear`로 새 세션에 넘길 때). 이 세션은 프로세스가 없는 세션이 된다
     pub fn take_process(&self) -> Option<Box<dyn AgentProcess>> {
         self.process.lock().unwrap().take()

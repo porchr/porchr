@@ -167,6 +167,8 @@ pub struct McpServer<C> {
     announced: Vec<String>,
     /// 처음 알리기를 했나
     told: bool,
+    /// 코어가 답에 실어 준 세션 (보드가 있는 세션). `/clear`로 바뀌면 새 대화다: 사용자 칸 알리기를 처음부터 (검토 R5, ADR-0033)
+    seen_session: Option<String>,
 }
 
 fn tool_text(text: impl Into<String>, is_error: bool) -> Value {
@@ -192,7 +194,7 @@ fn str_arg(args: &Value, key: &str) -> Option<String> {
 
 impl<C: CoreCall> McpServer<C> {
     pub fn new(session: String, core: C) -> Self {
-        Self { session, launch: None, core, announced: vec![], told: false }
+        Self { session, launch: None, core, announced: vec![], told: false, seen_session: None }
     }
 
     pub fn with_launch(mut self, launch: Option<String>) -> Self {
@@ -200,12 +202,22 @@ impl<C: CoreCall> McpServer<C> {
         self
     }
 
-    /// 코어에 묻는다: 실행 id를 싣는다
+    /// 코어에 묻는다: 실행 id를 싣는다. 답의 세션이 바뀌었으면(`/clear` 뒤 새 대화) 알린 사용자 칸을 잊는다
     async fn core_call(&mut self, method: &str, mut params: Value) -> Result<Value> {
         if let Some(l) = &self.launch {
             params["launchId"] = json!(l);
         }
-        self.core.call(method, params).await
+        let v = self.core.call(method, params).await?;
+        if let Some(sid) = v.get("sessionId").and_then(Value::as_str) {
+            if self.seen_session.as_deref() != Some(sid) {
+                if self.seen_session.is_some() {
+                    self.announced.clear();
+                    self.told = false;
+                }
+                self.seen_session = Some(sid.to_string());
+            }
+        }
+        Ok(v)
     }
 
     /// 받은 메시지 하나를 다룬다. 답할 것이 있으면 답 (알림·응답에는 답하지 않는다)
@@ -376,6 +388,8 @@ mod tests {
     struct FakeCore {
         calls: Vec<(String, Value)>,
         board: Board,
+        /// 답에 싣는 세션 (`/clear`로 바뀌는 것을 흉내 낸다)
+        sid: String,
     }
 
     impl CoreCall for FakeCore {
@@ -383,15 +397,15 @@ mod tests {
             self.calls.push((method.to_string(), params.clone()));
             let item = BoardItem { id: "b7".into(), kind: BoardKind::Decision, text: "x".into(), detail: None, done: params["done"] == json!(true), seq: None, seq_session: None };
             match method {
-                method::BOARD_GET => Ok(json!({"sessionId": "s1", "path": "/p/board.md", "board": self.board})),
+                method::BOARD_GET => Ok(json!({"sessionId": self.sid, "path": "/p/board.md", "board": self.board})),
                 method::BOARD_REMOVE if params["id"] == "b9" => anyhow::bail!("no such item on the board: b9 (code 1012)"),
-                _ => Ok(json!({"sessionId": "s1", "item": item})),
+                _ => Ok(json!({"sessionId": self.sid, "item": item})),
             }
         }
     }
 
     fn server() -> McpServer<FakeCore> {
-        McpServer::new("s1".into(), FakeCore { calls: vec![], board: Board::default() })
+        McpServer::new("s1".into(), FakeCore { calls: vec![], board: Board::default(), sid: "s1".into() })
     }
 
     async fn call(s: &mut McpServer<FakeCore>, name: &str, args: Value, meta: Value) -> Value {
@@ -410,7 +424,7 @@ mod tests {
         // 사용자 칸이 있으면 안내 글에 이름과 설명 (initialize 때 코어에 묻는다)
         let mut b = Board { sections: BoardKind::ALL.into_iter().map(|k| BoardSection::builtin(k, porchr_proto::Lang::Ko)).collect(), ..Default::default() };
         b.sections.push(BoardSection { kind: BoardKind::Custom("요구사항".into()), title: "요구사항".into(), desc: Some("사용자가 요구한 것".into()), source: porchr_proto::SectionSource::Config });
-        let mut s2 = McpServer::new("s1".into(), FakeCore { calls: vec![], board: b });
+        let mut s2 = McpServer::new("s1".into(), FakeCore { calls: vec![], board: b, sid: "s1".into() });
         let r = s2.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})).await.unwrap();
         assert!(r["result"]["instructions"].as_str().unwrap().ends_with("with board_update too):\n  - 요구사항 = 사용자가 요구한 것"), "{r}");
         assert_eq!(s2.core.calls[0].0, method::BOARD_GET);
@@ -428,6 +442,10 @@ mod tests {
         assert_eq!(r["content"][0]["text"], "added: b7 (decision)\n(The user added sections to the board: 위험 = 깨질 것. Put that name in kind. Move items that fit with board_update)");
         let r = call(&mut s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
         assert_eq!(r["content"][0]["text"], "added: b7 (decision)", "한 번만");
+        // `/clear` 뒤: 코어가 다른 세션(새 대화)의 답을 준다 → 그 대화에는 사용자 칸을 처음부터 다시 알린다 (검토 R5)
+        s2.core.sid = "s2".into();
+        let r = call(&mut s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
+        assert!(r["content"][0]["text"].as_str().unwrap().contains("(User sections on the board: 요구사항 = 사용자가 요구한 것, 위험 = 깨질 것."), "{r}");
         let r = s.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2099-01-01"}})).await.unwrap();
         assert_eq!(r["result"]["protocolVersion"], PROTOCOL_VERSIONS[0], "모르는 버전이면 아는 가장 새 버전");
         assert!(s.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await.is_none(), "알림에는 답하지 않는다");

@@ -430,11 +430,13 @@ impl Hub {
     }
 
     /// 보드 요청이 갈 세션 (ADR-0033). porchr MCP 서버가 준 실행 id가 있으면 그 프로세스가 지금 붙은 세션, 아니면 `key`
+    /// 그 프로세스가 지금 붙은 세션이 지워졌으면(지우는 중이면) 없는 세션이다: 띄울 때의 세션(`key`)으로 보내지 않는다 (검토 R1)
     pub fn board_target(&self, key: &str, launch_id: Option<&str>, lang: porchr_proto::Lang) -> Result<Arc<Session>, RpcError> {
         if let Some(target) = launch_id.and_then(|l| self.routes.lock().unwrap().get(l).and_then(Weak::upgrade)).map(|r| r.target()) {
             if self.sessions.lock().unwrap().get(&target.id).is_some_and(|s| Arc::ptr_eq(s, &target)) {
                 return Ok(target);
             }
+            return Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.session_not_found", locale = lang.code(), key = target.id)));
         }
         self.resolve_in(key, lang)
     }
@@ -471,9 +473,17 @@ impl Hub {
             cleared_from: Some(old.id.clone()),
             cleared_to: vec![],
         };
-        let new = match store::write_meta(&dir, &meta).and_then(|_| Session::open(meta, dir, &self.channels(), self.index.clone())) {
+        // 만들다 만 새 세션은 남기지 않는다 (다음 코어가 읽으면 같은 대화를 잇는 세션이 둘이 된다, 검토 R3)
+        let discard = |dir: &std::path::Path| {
+            let _ = std::fs::remove_dir_all(dir);
+            let _ = self.index.remove_session(new_id);
+        };
+        let new = match store::write_meta(&dir, &meta).and_then(|_| Session::open(meta, dir.clone(), &self.channels(), self.index.clone())) {
             Ok(s) => s,
-            Err(e) => return keep(format!("{e:#}")),
+            Err(e) => {
+                discard(&dir);
+                return keep(format!("{e:#}"));
+            }
         };
         // 새 세션 맨 앞: 이어짐, 넘어온 프로세스의 실행 기록, 에이전트 상태(모델·권한 모드·effort·백그라운드 작업 …), 사용률, 명령 목록
         if let Ok(adapter) = self.adapter(&old.agent) {
@@ -497,17 +507,38 @@ impl Hub {
             new.note_commands(&available_commands);
             new.emit(EventBody::AvailableCommandsUpdate(porchr_proto::AvailableCommandsUpdate { available_commands }));
         }
-        match old.take_process() {
+        // 앞 세션이 아직 목록에 있을 때만 프로세스를 넘기고 새 세션을 목록에 넣는다 (한 잠금 안에서). 그사이 앞 세션을 지웠으면
+        // 가르지 않는다: 프로세스는 앞 세션에 남아 지우기가 끝낸다 (검토 R2)
+        let moved = {
+            let mut sessions = self.sessions.lock().unwrap();
+            if !sessions.get(&old.id).is_some_and(|s| Arc::ptr_eq(s, old)) {
+                None
+            } else {
+                // 목록에 먼저 넣는다: 앞 세션의 이어짐 이벤트를 본 UI가 바로 새 세션을 찾을 수 있게
+                sessions.insert(new.id.clone(), new.clone());
+                Some(old.take_process())
+            }
+        };
+        let Some(process) = moved else {
+            new.mark_removed();
+            discard(new.dir());
+            return keep(t!("hub.split_old_gone").into_owned());
+        };
+        match process {
             Some(p) => new.adopt_process(p),
             None => new.set_state(SessionState::Exited),
         }
         sink.set_target(new.clone());
-        // 목록에 먼저 넣는다: 앞 세션의 이어짐 이벤트를 본 UI가 바로 새 세션을 찾을 수 있게
-        self.sessions.lock().unwrap().insert(new.id.clone(), new.clone());
         let _ = self.changes_tx.send(SessionChange::Updated(new.info()));
         old.note_cleared_to(&new.id);
         old.emit(cleared(None, Some(&new.id)));
-        old.set_state(SessionState::Exited);
+        // 첫 글이 `/clear`였으면 Claude는 앞 대화를 남기지 않았다 (이어가면 "No conversation found", 실제 claude 2.1.322, 검토 R7):
+        // 다음에 띄울 때 이어가지 않고 그 id로 새로 연다
+        if old.forget_unsaved_conversation() {
+            old.set_state(SessionState::Idle);
+        } else {
+            old.set_state(SessionState::Exited);
+        }
         plog!("{}", t!("hub.split", old = old.id, new = new.id, trigger = trigger.unwrap_or("-")));
     }
 
@@ -703,37 +734,47 @@ impl Hub {
             .collect::<Result<_, _>>()?;
         let mut board = read(s)?;
         let (mut items, mut skipped) = (vec![], vec![]);
-        for it in picked {
+        // 하다가 멈춰도 이미 고친 것(더한 항목·만든 칸)은 알린다 (검토 R4)
+        let mut changed = false;
+        let copy_all = || -> Result<(), RpcError> {
+            for it in picked {
             let src_id = it.id.clone();
             // 원래 메시지가 있는 세션: 그 항목이 이미 다른 세션을 가리키면 그대로, 아니면 앞 세션. 이 세션이면 표시하지 않는다
             let origin = it.seq.map(|_| it.seq_session.clone().unwrap_or_else(|| from.id.clone())).filter(|o| *o != s.id);
             let it = BoardItem { seq_session: origin, ..it };
-            if board.items.iter().any(|b| b.text == crate::board::one_line(&it.text) && b.seq == it.seq && b.seq_session == it.seq_session) {
-                skipped.push(src_id);
-                continue;
-            }
-            // 앞 세션의 세션 칸이 이 세션에 없으면 만든다 (사용자가 고른 것이다. Claude는 칸을 만들지 않는다, ADR-0021)
-            if it.kind.is_custom() && board.section(&it.kind).is_none() {
-                let desc = src.section(&it.kind).and_then(|sec| sec.desc);
-                match s.board_apply_section(SectionOp::Add { name: it.kind.name().to_string(), desc }) {
-                    Ok(Ok(_)) => {}
+                if board.items.iter().any(|b| b.text == crate::board::one_line(&it.text) && b.seq == it.seq && b.seq_session == it.seq_session) {
+                    skipped.push(src_id);
+                    continue;
+                }
+                // 앞 세션의 세션 칸이 이 세션에 없으면 만든다 (사용자가 고른 것이다. Claude는 칸을 만들지 않는다, ADR-0021)
+                if it.kind.is_custom() && board.section(&it.kind).is_none() {
+                    let desc = src.section(&it.kind).and_then(|sec| sec.desc);
+                    match s.board_apply_section(SectionOp::Add { name: it.kind.name().to_string(), desc }) {
+                        Ok(Ok((_, _, b))) => {
+                            board = b;
+                            changed = true;
+                        }
+                        Ok(Err(e)) => return Err(op_err(e, p.by.as_deref())),
+                        Err(e) => return Err(rpc_err(code::INTERNAL, t!("board.apply_failed", error = board_cause(&e, lang)))),
+                    }
+                }
+                match s.board_apply(Op::Copy(it)) {
+                    Ok(Ok((item, b))) => {
+                        items.push(item);
+                        board = b;
+                        changed = true;
+                    }
                     Ok(Err(e)) => return Err(op_err(e, p.by.as_deref())),
                     Err(e) => return Err(rpc_err(code::INTERNAL, t!("board.apply_failed", error = board_cause(&e, lang)))),
                 }
             }
-            match s.board_apply(Op::Copy(it)) {
-                Ok(Ok((item, b))) => {
-                    items.push(item);
-                    board = b;
-                }
-                Ok(Err(e)) => return Err(op_err(e, p.by.as_deref())),
-                Err(e) => return Err(rpc_err(code::INTERNAL, t!("board.apply_failed", error = board_cause(&e, lang)))),
-            }
-        }
-        if !items.is_empty() {
+            Ok(())
+        };
+        let done = copy_all();
+        if changed {
             self.board_changed(s, board, p.by.as_deref().unwrap_or("client"));
         }
-        Ok(porchr_proto::rpc::BoardCopyResult { session_id: s.id.clone(), items, skipped })
+        done.map(|()| porchr_proto::rpc::BoardCopyResult { session_id: s.id.clone(), items, skipped })
     }
 
     /// 보드가 바뀌었다: 검색 색인의 보드 문서를 바꾸고 모든 연결에 알린다 (`board.changed`)
@@ -1512,11 +1553,13 @@ mod tests {
         let adapter = Arc::new(Captured::default());
         let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
         let mut changes = hub.changes_tx.subscribe();
+        hub.enable_mcp("/bin/porchr".into());
         let a = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
         hub.prompt(&a, "첫 질문".into(), &Author::user(None)).unwrap();
         let spec = adapter.spec(0);
         assert_eq!((spec.agent_session_id.as_str(), spec.resume), (a.id.as_str(), false), "처음은 세션 id로 새 대화");
-        assert!(spec.mcp.is_none() || spec.mcp.as_ref().unwrap().args.contains(&spec.launch_id));
+        let mcp_args = &spec.mcp.as_ref().expect("porchr MCP 서버").args;
+        assert!(mcp_args.windows(2).any(|w| w[0] == "--launch" && w[1] == spec.launch_id), "MCP 서버에 실행 id: {mcp_args:?}");
         let sink = adapter.sink(0);
         sink.event(EventBody::SessionState(SessionStatePatch { model: Some("opus".into()), tools: Some(9), ..Default::default() }));
         turn_end(&sink, &a.id, None);
@@ -1569,6 +1612,10 @@ mod tests {
         assert_eq!(hub.board_target(&a.id, Some(&spec.launch_id), en).unwrap().id, b.id);
         assert_eq!(hub.board_target(&a.id, None, en).unwrap().id, a.id);
         assert_eq!(hub.board_target(&a.id, Some("모르는 실행"), en).unwrap().id, a.id);
+        // 그 프로세스의 세션을 지우는 중이면 없는 세션이다: 띄울 때의 세션(앞 세션)에 적지 않는다 (검토 R1)
+        let listed = hub.sessions.lock().unwrap().remove(&b.id).unwrap();
+        assert_eq!(hub.board_target(&a.id, Some(&spec.launch_id), en).err().map(|e| e.code), Some(code::SESSION_NOT_FOUND));
+        hub.sessions.lock().unwrap().insert(b.id.clone(), listed);
 
         // 새 세션의 질문은 넘어온 프로세스로 (다시 띄우지 않는다)
         hub.prompt(&b, "새 대화의 첫 질문".into(), &Author::user(None)).unwrap();
@@ -1612,6 +1659,50 @@ mod tests {
         turn_end(&adapter.sink(0), "../밖", None);
         assert_eq!(hub.list().len(), 2, "세션 id로 쓸 수 없는 글");
         assert!(!paths.sessions_dir().join("../밖").exists());
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 첫 글이 `/clear`면 Claude는 앞 대화를 남기지 않는다 (실제 claude 2.1.322): 앞 세션은 다음에 이어가지 않고 그 id로 새로 연다 (검토 R7)
+    #[test]
+    fn a_session_whose_first_prompt_was_clear_starts_fresh_next_time() {
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let a = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+        hub.prompt(&a, "/clear".into(), &Author::user(None)).unwrap();
+        let new_id = uuid::Uuid::new_v4().to_string();
+        turn_end(&adapter.sink(0), &new_id, Some("clear"));
+        let b = hub.resolve(&new_id).unwrap();
+        assert!(b.started(), "새 세션의 대화는 Claude가 /clear 때 남긴다: 이어간다");
+        assert!(!a.started() && a.state() == SessionState::Idle, "앞 세션은 띄운 적 없는 세션으로");
+        assert_eq!(a.permission_mode().0.as_deref(), Some("manual"), "정한 모드는 그대로");
+        hub.prompt(&a, "다시".into(), &Author::user(None)).unwrap();
+        let again = adapter.spec(1);
+        assert_eq!((again.agent_session_id.as_str(), again.resume), (a.id.as_str(), false), "그 id로 새로 연다 (--session-id)");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 가르는 사이 앞 세션을 지웠으면 가르지 않는다: 프로세스는 앞 세션에 남아 지우기가 끝낸다 (검토 R2)
+    #[test]
+    fn no_split_when_the_old_session_is_being_deleted() {
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        hub.prompt(&a, "질문".into(), &Author::user(None)).unwrap();
+        turn_end(&adapter.sink(0), &a.id, None);
+        hub.prompt(&a, "/clear".into(), &Author::user(None)).unwrap();
+        // 지우기는 목록에서 먼저 뺀다 (Hub::delete)
+        hub.sessions.lock().unwrap().remove(&a.id);
+        let new_id = uuid::Uuid::new_v4().to_string();
+        turn_end(&adapter.sink(0), &new_id, Some("clear"));
+        assert!(hub.list().is_empty(), "새 세션이 목록에 없다");
+        assert!(!paths.sessions_dir().join(&new_id).exists(), "만들다 만 폴더도 남기지 않는다");
+        assert!(a.has_process(), "프로세스는 앞 세션에 남는다 (지우기가 끝낸다)");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

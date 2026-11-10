@@ -1,0 +1,27 @@
+# Design records (ADR) · 설계 결정 기록
+
+One decision per file. A decision is not edited in place: changes come as a new ADR, or as an "추가 (date)" (addition) section at the end of the file. **The records are written in Korean.**
+
+결정 하나에 파일 하나. 결정을 바꿀 때는 새 ADR을 만들거나 파일 끝에 "추가 (날짜)"를 붙인다. **기록은 한국어로 쓴다.**
+
+These are the records that users and plugin authors rely on. Numbers are shared with porchr's private design notes, so numbers missing here (and names like `roadmap-review.md`, `sessions/…` inside the records) refer to notes that are not published.
+
+사용자와 플러그인 제작자가 기대는 결정만 여기에 둔다. 번호는 비공개 설계 기록과 하나로 이어 가서, 여기에 없는 번호(와 기록 안의 `roadmap-review.md`, `sessions/…` 같은 이름)는 공개하지 않은 기록이다.
+
+| No. | Decision | 결정 |
+|---|---|---|
+| [0009](0009-permission-mode-option.md) | Permission mode: claude's own settings by default; porchr passes a mode only when the user picks one (changed by 0024) | 권한 모드: 기본은 CLI 설정, 사용자가 켰을 때만 porchr가 넘긴다 (0024로 바뀜) |
+| [0012](0012-core-ui-protocol.md) | Core ⇄ UI: JSON-RPC, JSON Schema generated from the Rust types, versioning rules | 코어 ⇄ UI: JSON-RPC, Rust 타입에서 JSON Schema, 버전 규칙 |
+| [0014](0014-normalized-events-acp.md) | Common events: ACP v1 `session/update` shape, types owned by porchr, original kept alongside | 공통 이벤트: ACP v1 모양, 타입은 porchr가 가짐, 원본 같이 저장 |
+| [0016](0016-ui-plugin-boundary.md) | porchr-ui provides the features, plugins decide how to use them | porchr-ui는 기능, 플러그인은 쓰는 법 |
+| [0022](0022-defaults-and-user-layers.md) | Defaults and user layers: defaults first, user settings on top always win, "later wins" | 기본값과 사용자 설정의 층: 사용자 설정이 늘 이긴다, "뒤가 이긴다" |
+| [0023](0023-agent-io-as-is.md) | Agent input and output as they are: nothing trimmed or dropped, a closed list of exceptions, what porchr adds is visible | 에이전트 입출력 그대로: 자르지도 버리지도 않는다, 예외는 목록으로, porchr가 더한 입력은 보이게 |
+| [0024](0024-first-run-permission-mode.md) | First-run permission mode choice: manual · auto · bypass, no recommendation, the config file wins | 처음 실행 때 권한 모드 고르기: manual·auto·bypass, 추천 없음, 설정 파일이 이긴다 |
+| [0027](0027-user-lua-and-options.md) | User Lua file `~/.config/porchr/init.lua` is always read; `porchr.opt.*` only from Lua | 사용자 Lua 파일을 늘 읽는다, `porchr.opt.*`는 Lua로만 |
+| [0028](0028-i18n.md) | Languages: Korean and English, agent output is never translated, text sent to Claude is English only (how to choose: 0032) | 다국어화: 한국어·영어, 에이전트 출력은 번역하지 않는다, Claude에게 가는 글은 영어 하나 (고르는 법은 0032) |
+| [0029](0029-install-and-release.md) | Install and release: prebuilt binaries, install script, own Homebrew tap, a running core is never touched | 설치와 배포: 미리 빌드한 바이너리, 설치 스크립트, 자체 Homebrew tap, 도는 코어는 건드리지 않는다 |
+| [0030](0030-raw-log-retention.md) | Original log (`raw.jsonl`): never deleted by default, only zstd-compressed; retention only if the user sets it | 원본 보관: 기본은 지우지 않고 압축만, 보관 기간은 사용자가 고를 때만 |
+| [0031](0031-store-format.md) | Store format: original bytes as received, a header line per run, who sent each input line, format numbers that only grow | 저장 형식: 원본은 바이트 그대로, 실행마다 머리줄, 입력 줄의 주체, 더하기만 하는 형식 번호 |
+| [0032](0032-i18n-no-locale.md) | Choosing the language: only `lang` in the config file, English otherwise (the locale is not read) | 언어 고르기: 설정 파일 `lang`만 보고 없으면 영어 (로케일은 보지 않는다) |
+
+The project's philosophy is [PHILOSOPHY.md](../../PHILOSOPHY.md) ([한국어](../../PHILOSOPHY.ko.md)).

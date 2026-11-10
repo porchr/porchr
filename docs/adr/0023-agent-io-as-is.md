@@ -1,0 +1,82 @@
+# 0023. 에이전트 입출력 그대로: 출력은 빠짐없이 담고, 손대는 예외는 목록으로 닫고, porchr가 더한 입력은 보이게 한다
+
+- 상태: **확정** (2026-11-05 사용자 결정 "추천대로", `philosophy-gaps.md` 3장 G1~G8). **화면 쪽 G3(중단 글)·G5(펴기 키)·G6("porchr가 더한 것" 줄)과 보낸 글 보이기는 ADR-0025로 바뀜 (2026-11-06). 예외 3번에 "검색 결과의 앞뒤 글"을 더함 (ADR-0026, 2026-11-06).** [`PHILOSOPHY.md`](../../PHILOSOPHY.ko.md) 1번을 코드에서 지키는 규칙이다. ADR-0014(공통 이벤트, 원본 같이 저장)에 더한다
+
+## 맥락
+- PHILOSOPHY.md 1번 (2026-11-05): agent CLI의 출력 메시지는 편집하지 않고 모두 보여 준다. 바꿀 수 있는 것은 표현(UI)뿐이다
+- 조사 (`philosophy-gaps.md` 1장, 사용자 기록 23세션):
+  - 코어가 도구 결과를 2000자에서 잘랐다 (343개 중 80개)
+  - 도구 결과의 글 아닌 조각, 백그라운드 작업 알림, 훅 출력, 턴 오류 글, Claude Code가 넣은 사용자 쪽 글을 버렸다
+  - 펼친 도구 블록은 30줄 뒤를 화면에서 볼 길이 없었다
+- porchr가 claude에 더하는 것(인자, MCP 안내 글, 환경 변수 빼기)이 화면에 보이지 않았다. 환경 변수 빼기는 사용자가 셸에 일부러 둔 설정도 막았다
+
+## 결정
+
+### 출력
+- **자르지 않는다.** 도구 결과는 전체를 이벤트에 담는다. 이미 잘려 저장된 옛 결과는 그대로 둔다. 원문은 `raw.jsonl`에 있다 (G1)
+- **버리지 않는다.**
+  - 도구 결과의 그림은 ACP `image` 조각으로 담는다. 그 밖의 모르는 조각(`tool_reference` 등)은 원래 JSON 그대로 담는다
+  - `result.errors`는 `TurnEnded.errors`(선택 칸)에 담는다
+  - 메시지 모양이 아닌 CLI 출력은 porchr 확장 이벤트 **`agent_output`**(`kind`, 글, 원래 JSON)으로 낸다. 백그라운드 작업 알림, 글이 있거나 실패한 훅 출력, Claude Code가 넣은 사용자 쪽 글, **그리고 모르는 종류 전부**가 여기 든다 (G2)
+  - **서브에이전트 안쪽 출력도 버리지 않는다 (2026-11-06 사용자 결정, 고치기-1 S1):** 안쪽 도구 호출·결과·글을 보통 이벤트로 내고 `_meta.porchr.parentToolCallId`(부모 도구 호출 id)를 붙인다. 화면에서는 부모 블록 안에 접는다 (고치기-2)
+  - **표준 에러와 stdout의 JSON 아닌 줄, porchr가 모르는 제어 요청도 `agent_output`으로 낸다 (2026-11-06, S3·S4).** 모르는 제어 요청에는 porchr가 보낸 오류 답도 같이 남긴다
+- **손대는 예외는 이 목록으로 닫는다.** 이 밖은 모두 받은 그대로 보인다
+  1. **화면 모양:** Markdown 그리기, 줄 감싸기, 색, 접기·펴기, 앞부분만 보이기. 원문은 펴거나 복사하면 다 나온다
+  2. **조각 잇기:** 흘려 받은 글·생각 조각을 메시지마다 잇는다
+  3. **porchr가 만든 요약:** 도구 제목(입력 첫 줄, 120자), 세션 이름(첫 질문 60자), 권한 창 선택지 이름, 검색 결과 줄의 앞뒤 글(처음 찾은 곳 앞 20글자부터 80글자, 줄바꿈은 빈칸, ADR-0026). 원래 입력은 늘 남고 보인다 (검색은 Enter로 그 메시지에 가서 본다)
+  4. **상태 신호와 겹치는 줄** (글로 보이지 않고 화면 상태로만 쓰거나, 다른 줄과 내용이 같다) (G4)
+     - 상태: `system/status`, `system/init`, `thinking_tokens`, `permission_check_status`, `task_started`, `task_updated`, `task_progress`(2.1.318 서브에이전트 진행, 2026-11-06 더함), `background_tasks_changed`, `commands_changed`, `hook_started`, `vcs_state_changed`(2.1.319 git 상태 바뀜, 2026-11-10 더함, 사용자 결정), 빈 `hook_response`(글이 없거나 `{}`이고 성공), `tool_progress`, `rate_limit_event`, `conversation_reset`
+     - 같은 내용: `stream_event` 중 글·생각 조각이 아닌 것(`message_start`·`message_delta`·`message_stop`, `content_block_start`·`content_block_stop`, `signature_delta`, `input_json_delta`. 도구 입력은 마지막 `tool_use`에 전부 온다), `assistant` 메시지의 `text`·`thinking` 블록(조각을 이은 것과 같다. 흘려 받지 않은 메시지의 블록은 낸다: 로컬 명령 출력, 서브에이전트), 도구 결과 줄의 `tool_use_result`(Claude Code 화면용으로 같은 결과를 다시 담은 것, 2026-11-06 더함)
+     - 제어: `control_request`·`control_response`·`control_cancel_request`(권한·질문 창, 명령 목록, MCP 상태로 쓴다), `result`(턴 끝), `prompt_suggestion`(흐린 추천으로 보인다)
+  5. ~~**중단 글:** Claude Code의 `[Request interrupted by user]`·`[Request interrupted by user for tool use]`는 porchr 중단 표시로 그린다. 원래 글은 `agent_output`에 남긴다 (G3)~~ → **없어졌다 (ADR-0025, 2026-11-06): 중단 글도 받은 그대로 따로 흐린 한 줄로 보인다**
+- **시험:** 녹음해 둔 claude 출력 전부를 돌려, 모든 줄이 이벤트가 되거나 위 목록에 드는지 본다. 글 조각을 이은 것이 최종 메시지와 같은지도 본다
+
+### 원문 보기 (UI)
+- 펼친 도구 블록을 한 번 더 펴면 명령·입력 전체·결과 전체가 보인다 (접힘 → 30줄 → 전부, G5). 본문 버퍼 안이라 `/` 찾기와 `y` 복사가 그대로 된다
+- 원문 보기는 porchr-ui 동작으로 두고 키는 porchr-nvim이 묶는다. 플러그인 없이(`--no-plugins`)도 쓸 수 있다
+- `agent_output`은 흐린 한 줄로 그리고, 펴면 전부 보인다. 그림은 종류·크기 한 줄로 보인다
+
+### 입력
+- **claude를 띄울 때마다 porchr가 더한 것을 확장 이벤트 `agent_launch`로 남긴다:** 넘긴 인자 전부(갈래 이름과 같이), 뺀 환경 변수 이름(값은 남기지 않는다), MCP 서버(이름·명령·안내 글 전문·도구 이름과 설명), 새로 띄웠나·이어가기인가 (G2)
+- 대화에는 흐린 접힌 줄 하나를 둔다 (`▸ porchr가 claude에 더한 것 · …`). 세션 처음과 지난번과 달라졌을 때만 보인다. 이벤트는 매번 남긴다 (G6)
+- **환경 변수는 지금처럼 뺀다** (`CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`). 넘길 이름은 사용자가 설정 `[claude] pass_env = [...]`로 고른다. 사용자 설정이 이긴다 (ADR-0022, G7)
+- **porchr가 claude에 보낸 글도 남긴다 (2026-11-06, S2):** 사용자가 이유를 쓰지 않고 거절하면 보내는 porchr 기본 글은 `permission_resolved.sentMessage`·`elicitation_resolved.sentMessage`에 남는다. 띄운 뒤 보내는 제어 요청 이름(`initialize`, `mcp_status`)은 `agent_launch.controlRequests`에 (S5)
+- 코어 저장소 README에 "porchr가 claude에 더하는 것" 표를 둔다. 바꿀 때 같이 고친다
+
+### 프로토콜
+- 새 이벤트 종류 둘(`agent_output`, `agent_launch`)과 선택 칸 하나(`TurnEnded.errors`)를 더하기만 한다. 그래서 프로토콜 1 그대로다 (ADR-0012). 옛 UI는 새 종류를 무시한다
+- 고치기-1에서 더 더한 선택 칸 (2026-11-06): `ContentChunk._meta`(ACP에 있다), `permission_resolved.sentMessage`, `elicitation_resolved.sentMessage`. 도구 결과에 모르는 조각이 있으면 원래 내용 전부를 `rawOutput`(ACP 칸)에 둔다
+
+### 순서
+- 단계 6 검색 앞에, 새 세션에서 두 묶음으로 한다: 고치기-1 코어 → 고치기-2 화면 (G8)
+
+## 근거
+- 1번을 지키려면 "무엇에 손대는가"가 열려 있으면 안 된다. Arch가 upstream 패치 예외를 목록으로 닫은 것과 같다 (`philosophy-research.md` 2-3)
+- 모르는 출력을 내보내면 Claude Code가 새 종류를 더해도 조용히 빠지지 않는다
+- 도구 결과 전체를 담으면 이 기록에서 이벤트가 12%쯤 는다. Claude Code가 이미 결과 길이를 줄여서 준다 [추정]
+- 입력에 더한 것을 이벤트로 남기면, 안내 글이 나중에 바뀌어도 그 세션이 그때 무엇을 받았는지 남는다
+
+## 버린 대안
+- **옛 잘린 결과를 펼 때 `raw.jsonl`에서 원문 가져오기 (G1 나):** 옮겨 가는 동안에만 쓰는 코드다
+- **확장 이벤트 하나로 합치기 (G2 나):** 에이전트가 낸 것과 porchr가 넣은 것은 갈래가 다르다
+- **Claude Code 중단 글을 따로 한 줄 더 보이기 (G3 나):** 같은 뜻이 두 번 보인다
+- **원문을 `$PAGER`로 열기 (G5 나):** 화면이 바뀐다. 아주 긴 결과가 불편하면 더한다
+- **claude를 띄울 때마다 줄 보이기 (G6 가):** 이어가기마다 같은 줄이 쌓인다
+- **빼는 환경 변수를 좁히기 (G7 나):** Claude Code 세션이 물려주는 이름이 버전마다 바뀔 수 있어 계속 따라가야 한다
+
+## 결과
+- `events.jsonl`이 커진다 (이 기록으로는 12%쯤)
+- normalize의 "모르면 버린다"가 "모르면 보인다"가 된다. 새 상태 신호가 생기면 목록에 올릴 때까지 흐린 줄로 보인다
+- porchr-ui의 펴기에 단계가 하나 는다. 그리기·찾기·복사가 새 단계를 따른다
+- 설정 파일에 `[claude] pass_env`가 생긴다
+
+## 다시 볼 때
+- `events.jsonl`이 너무 커지면 (그때도 자르지 않고, 나눠 담기·압축을 본다)
+- 다른 에이전트 CLI 어댑터를 만들 때 (그 CLI의 상태 신호 목록을 따로 둔다)
+- 터미널에 그림을 그리게 되면
+
+## 추가 (2026-11-10): 백그라운드 작업 목록·effort (로드맵 8b3, 사용자 결정 "넣는다, 8c 앞")
+- 예외 4 "상태"의 `background_tasks_changed`·`task_started`·`task_progress`는 **목록에 그대로 둔다**: 여전히 글로 보이지 않고 화면 상태로만 쓴다(그 뜻 그대로). 다만 이제 버리지 않고 세션 상태 `backgroundTasks`로 낸다: `background_tasks_changed`의 목록 전부(작업 id·종류·설명·서브에이전트 종류·띄운 작업, 받은 값 그대로)에 `task_started`의 띄운 도구 호출과 `task_progress`의 진행(도구 수·토큰·걸린 시간·마지막 도구·지금 하는 일)을 붙인다. 보이는 목록이 바뀔 때만 내고, 프로세스가 끝나면 빈 목록을 낸다. 로드맵 줄의 "상태 신호에서 빼서"는 이 뜻이다 (`system/status`·`init`이 머리줄이 되는 것과 같다)
+- **porchr가 claude에 묻는 제어 요청에 `get_settings`를 더한다:** 띄우자마자, `/effort`·`/model` 질문의 턴이 끝난 뒤, `init`의 모델이 바뀐 턴. 답의 `applied.effort`(다음 메시지가 쓸 값, Claude Code가 실행 인자·환경 변수·세션 안 `/effort`·모델 기본값을 다 따진 것)만 세션 상태 `effort`로 옮긴다. `init`에는 effort가 없다 (2.1.319, 실제 claude로 확인). `agent_launch.controlRequests`와 코어 README 표에 있다 (PHILOSOPHY 3번)
+- 답에는 Claude Code가 합친 설정 전부(설정 파일의 `env`도)가 온다. 원본(`raw.jsonl`)에는 받은 그대로 남는다 (ADR-0031). 그래서 턴마다 묻지 않는다 (이 Mac에서 한 번에 56KB). 놓치는 것: 도는 동안 밖에서 설정 파일을 고친 effort는 다음에 띄울 때 맞는다
+- porchr가 설정 파일을 읽어 effort를 짐작하지 않는다 (실행 인자·환경 변수·`/effort`·모델 기본값을 놓쳐 틀린 값을 보인다)

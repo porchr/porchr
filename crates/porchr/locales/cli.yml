@@ -149,8 +149,8 @@ help.mcp.socket:
   en: "Core socket"
   ko: "코어 소켓"
 help.ui:
-  en: "Start the UI (runs porchr-ui and passes the arguments through: `porchr ui [session] [--seq <n>] [--cwd] [--permission-mode]`)"
-  ko: "UI를 띄운다 (porchr-ui를 실행한다. 인자는 그대로 넘긴다: `porchr ui [세션] [--seq <n>] [--cwd] [--permission-mode]`)"
+  en: "Start the UI (runs porchr-ui and passes every argument through: `porchr ui [session] [--seq <n>] [--cwd <folder>] [--permission-mode <mode>] [--input show|hide] [--plugin <path>] [--no-plugins]`, see `porchr-ui --help`)"
+  ko: "UI를 띄운다 (porchr-ui를 실행한다. 인자는 모두 그대로 넘긴다: `porchr ui [세션] [--seq <n>] [--cwd <폴더>] [--permission-mode <모드>] [--input show|hide] [--plugin <경로>] [--no-plugins]`, `porchr-ui --help`)"
 
 # ── CLI 글 (main.rs) ───────────────────────────
 cli.no_folder:

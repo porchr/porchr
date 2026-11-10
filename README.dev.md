@@ -1,6 +1,6 @@
 # 개발 안내 (porchr 코어)
 
-> 설계: `../porchr-meta/docs/` (P1 계획 `p1-plan.md`, ADR-0010~0015)
+> 설계: 사용자·플러그인 제작자가 기대는 결정은 [`docs/adr/`](docs/adr/README.md), 나머지는 비공개 설계 기록(`p1-plan.md` 등, ADR-0010·0011·0013·0015)
 
 ## crate
 
@@ -22,7 +22,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 ```
 
 - **공개 계약을 바꿨으면** `PORCHR_UPDATE_SCHEMA=1 cargo test -p porchr-proto --test schema`로 `schema/protocol.json`을 다시 쓴다. 무언가를 지웠으면 `PROTOCOL_VERSION`을 올려야 시험이 통과한다 (ADR-0012)
-- 실제 claude 시험은 필요할 때만 하고 횟수를 적는다 (`porchr-meta/docs/p1-plan.md` 5장)
+- 실제 claude 시험은 필요할 때만 하고 횟수를 적는다 (비공개 설계 기록 `p1-plan.md` 5장)
 - 녹화(`fixtures/claude/`)를 새로 넣을 때는 경로·계정·이메일을 가린다 (`fixtures/README.md`)
 - 녹음 전부·검색 차분 시험은 사용자 기록으로도 돌릴 수 있다 (커밋하지 않는다): `PORCHR_TEST_SESSIONS_DIR=~/.local/state/porchr/sessions cargo test -p porchr-claude every_recorded` (원본 조각 전부, 압축 조각도), `… cargo test -p porchr-core recorded_raw -- --nocapture` (원본을 옛 방식과 같게 읽는지, ADR-0031), `… cargo test -p porchr-index-sqlite --test differential -- --nocapture` (events.jsonl)
 - `PORCHR_BIN=<다른 porchr> bash tests/e2e_fake.sh`로 다른 바이너리를 돌린다 (새 장면이 옛 빌드에서 실패하는지 볼 때)
@@ -47,6 +47,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - **묶기·설치 시험:** 이 저장소와 `../porchr-ui`에서 `cargo build --release` → `bash tests/install_test.sh` (빈 HOME에서 `file://` 릴리스로 깔기·업그레이드·지우기·`--from-source`. 사용자 HOME·코어에는 닿지 않는다)
 - **손으로 묶기:** `install/package.sh --out dist --prebuilt` (이 컴퓨터 target만), 두 target은 `--target aarch64-apple-darwin --target x86_64-apple-darwin` (rustup으로 두 target의 표준 라이브러리가 있어야 한다. Homebrew rust에는 x86_64가 없다). 버전·프로토콜·플러그인 API를 소스와 `install/releases.toml`에 맞춰 보고, 맞지 않으면 묶지 않는다. 판 번호에 `-`가 든 개발 판은 목록에 없어도 묶는다
 - **내는 순서:** ① 세 저장소의 판을 올린다 (이 workspace, porchr-ui `Cargo.toml`, porchr-nvim 매니페스트) ② `install/releases.toml` 맨 위에 줄을 더한다 (시험한 Claude Code) ③ porchr-ui·porchr-nvim에 태그 `v<판>`을 push ④ 이 저장소에 태그 `v<판>`을 push하면 `.github/workflows/release.yml`이 macOS 두 target을 묶어 GitHub Release 초안을 만든다 ⑤ 릴리스 노트(시험한 Claude Code, 바뀐 기본값)를 적고 낸다 ⑥ 자산의 `porchr.rb`(porchr·porchr-ui·porchr-nvim을 같이 까는 formula 하나)를 tap 저장소(`porchr/homebrew-tap`)의 `Formula/`에 넣는다
+- **비밀값 훑기:** 내기 전에 세 저장소에서 `gitleaks git . --log-opts=--all` (2026-11-10 이력 전체 0건). 아는 오탐(녹화의 `api_message_id` 등)은 저장소마다 `.gitleaks.toml`에서 뺀다. 녹화에는 claude.ai 커넥터·스킬 이름 목록(`init`)이 남는다: 값이 아니라 이름이다
 - private인 동안 workflow는 secret `PORCHR_CHECKOUT_TOKEN`(세 저장소 읽기)이 있어야 옆 저장소를 받는다. public 뒤에는 필요 없다. private 저장소의 macOS 러너는 분 값이 비싸다 (GitHub 문서, macOS $0.062/분). public 저장소는 세지 않는다
 - 업그레이드 때 도는 코어의 바이너리는 바꾸지 않는다: 설치 스크립트는 새 파일을 옆에 쓰고 이름을 바꾼다. 코어가 띄우는 `porchr mcp`는 코어가 뜰 때의 경로(링크를 풀지 않은 `current_exe`)라 brew가 옛 판 폴더를 지워도 깨지지 않는다 (2026-11-07 확인). 대신 그 경로에는 이제 새 바이너리가 있어서, 프로토콜을 바꾼 판으로 올린 뒤 옛 코어가 새로 띄운 claude에서는 보드 도구가 안 될 수 있다 (`porchr stop` 뒤 새 코어부터 된다. 판 차이 알림이 그것을 권한다)
 - porchr-ui가 코어 crate를 경로로 가져오는 동안은 porchr 판을 올리면 porchr-ui도 lock 파일만 고친 새 판으로 같이 태그한다 (`--locked`, `install/releases.toml` 머리 주석)

@@ -1,0 +1,335 @@
+English · [한국어](config.ko.md)
+
+# Configuring porchr
+
+porchr reads two files that you write yourself:
+
+- **`config.toml`**: settings for the core, the `porchr` CLI, and porchr-ui (TOML)
+- **`init.lua`**: keys and options for porchr-ui (Lua, the same API as plugins)
+
+porchr only reads them. It never creates or rewrites them, and neither does the install script ([PHILOSOPHY.md](../PHILOSOPHY.md) 9). What you choose inside porchr, such as the first-run permission mode, is kept in the state folder instead. Without these files, porchr runs with its defaults.
+
+The design records (ADR) linked below are in Korean.
+
+## Where files live
+
+| What | Default | Changed by |
+|---|---|---|
+| Config file | `~/.config/porchr/config.toml` | `PORCHR_CONFIG` (path of the file), otherwise `$XDG_CONFIG_HOME/porchr/config.toml` |
+| User Lua file | `init.lua` next to the config file | moves with the config file |
+| User themes | `themes/*.toml` next to the config file | moves with the config file |
+| State folder | `~/.local/state/porchr/` | `PORCHR_STATE_DIR` |
+| Data folder (installed plugins in `plugins/<name>/`, the install script's list `install.toml`) | `~/.local/share/porchr/` | `PORCHR_DATA_DIR`, otherwise `$XDG_DATA_HOME/porchr` |
+| Core socket | `$TMPDIR/porchr/core.sock` | `PORCHR_SOCKET` (103 bytes at most) |
+
+- `XDG_STATE_HOME` is not read.
+- The core runs in the background. The first porchr command that needs it (`porchr ui`, `porchr new`, …) starts it, and the core keeps that command's environment. Use the same variables for every porchr command. After changing them, run `porchr stop` (when no turn is running) and start again.
+
+In the state folder:
+
+| Path | What |
+|---|---|
+| `sessions/<id>/` | One session: `session.json`, `events.jsonl` (common events), `raw.jsonl` and compressed `raw.NNNN.jsonl.zst` (the raw log: lines exchanged with the agent CLI), `board.md` (context board) |
+| `logs/core.log` | Core log. Config file problems the core finds are written here too |
+| `setup.json` | First-run answer (the permission mode for new sessions) |
+| `trash/<id>/` | Deleted sessions (`porchr rm`, deleting in the session tree). To restore one, stop the core and move it back to `sessions/` |
+| `index.sqlite` | Search index. It can be deleted: `porchr stop`, then `porchr reindex` rebuilds it from the sessions |
+| `commands.json` | Slash command lists remembered per agent and folder (for completion before the first prompt) |
+
+Other variables, for development and diagnosis:
+
+| Variable | What |
+|---|---|
+| `PORCHR_CLAUDE_BIN` | The claude executable the core runs (default: `claude` on `PATH`) |
+| `PORCHR_BIN`, `PORCHR_UI_BIN` | The `porchr` and `porchr-ui` to run (default: the one next to the running program, otherwise `PATH`) |
+| `PORCHR_UI_KEYLOG=<file>` | porchr-ui writes every terminal key event it receives to that file. It records what you type, so turn it on only to diagnose keys |
+| `PORCHR_UI_CLIPBOARD=off` | porchr-ui doesn't touch the system clipboard (the screen tests use it) |
+
+The install script has its own variables (`PORCHR_BIN_DIR`, `PORCHR_RELEASE_URL`, `PORCHR_GIT_URL`), listed at the top of [`install/install.sh`](../install/install.sh).
+
+## config.toml
+
+If the file doesn't exist, every value is its default. The file has one top-level key (`lang`) and four tables. Each part is read by a different program:
+
+| Part | Read by | A change applies |
+|---|---|---|
+| `lang` | core, CLI, porchr-ui, install script | Core: about a second later, for new text. CLI and install script: the next run. porchr-ui: the next start |
+| `[claude] default_permission_mode` | core | When a session's claude starts for the first time |
+| `[claude] prompt_suggestions`, `pass_env` | core | The next time the core starts a claude process. A running process keeps what it started with (`porchr close <session>` ends it; the next prompt starts a new one) |
+| `[board] sections` | core | About a second later, in open boards too |
+| `[store] raw_keep_days` | core | When the core starts, then every hour |
+| `[ui]` | porchr-ui | The next porchr-ui start |
+
+None of these needs a core restart.
+
+**Mistakes.** Keys are checked:
+
+- **Core** (the top level, `[claude]`, `[board]`, `[store]`): an unknown key (a typo, or a porchr-ui key outside `[ui]`) or a value of the wrong type means the core can't read the file. Until you fix it, new sessions can't be created (`porchr new`, and `porchr ui` without a session id, stop with the error), a session whose permission mode isn't decided yet doesn't start claude, and other sessions start claude with the `[claude]` defaults. Config board sections are left out and raw logs aren't deleted; these two are noted only in `logs/core.log`.
+- **porchr-ui** (`[ui]`): an unknown key or a value of the wrong type in `[ui]` means porchr-ui can't read `[ui]`. It shows a warning and uses the defaults for all of `[ui]`. A value it doesn't know (for example `notify = "loud"`) gives a warning, and that setting uses its defaults (the three `notify*` keys count as one setting).
+- **`lang`**: a value other than `"en"` or `"ko"` runs in English with a warning (the CLI prints it, porchr-ui shows it, the core writes it in `logs/core.log`).
+
+### lang
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `lang` | `"en"`, `"ko"` | English | Language of porchr's own text. See [Language](#language) |
+
+Put it at the top of the file, before any `[table]`: in TOML, a key after a table header belongs to that table. The install script, too, reads only a `lang` line before the first table.
+
+### [claude]
+
+For Claude Code sessions.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `default_permission_mode` | `"manual"`, `"auto"`, `"acceptEdits"`, `"plan"`, `"dontAsk"`, `"bypassPermissions"` | none | Permission mode for new sessions, passed as `claude --permission-mode`. It wins over the first-run answer, and while it is set the first-run window doesn't open. Any other value stops the session's claude from starting, with an error. See [What wins](#what-wins) |
+| `prompt_suggestions` | bool | `true` | Passes `--prompt-suggestions true`: at the end of a turn claude suggests the next prompt, and porchr-ui shows it dimmed in an empty input box (Tab takes it). The same model makes the suggestion, so it uses a little more of your usage. `false` turns it off |
+| `pass_env` | list of names | `[]` | Environment variables to pass to claude although porchr removes them. porchr removes `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`, so that variables from wherever the core was started don't leak in and an API key doesn't replace your subscription login. Exact names, no patterns. Other variables are passed anyway. The values come from the core's environment |
+
+The names removed and passed (never the values) are recorded every time claude starts, in the session's `agent_launch` event (`porchr events <session>`). Everything porchr adds to claude's input is in the core README: [What porchr adds to claude](../README.md#what-porchr-adds-to-claude) ([ADR-0023](adr/0023-agent-io-as-is.md)).
+
+### [ui]
+
+Read only by porchr-ui (the core accepts the table without looking inside).
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `plugins` | list of strings | (no key) the installed porchr-nvim | Plugins to load, in order. An entry is the name of an installed plugin, or a path (it contains `/`, starts with `~` or `.`, or ends in `.lua`): a plugin folder with `porchr-plugin.toml`, or a `.lua` file. Relative paths start from the config file's folder. `[]` loads no plugins (the built-in keymap; `init.lua` is still read). Once you write the list, porchr-nvim isn't added by itself: include `"porchr-nvim"` to keep it |
+| `notify` | `"bell"`, `"osc9"`, `"osc777"`, `"off"` | `"bell"` | How porchr-ui tells you about a new permission request, question, or plan approval, and the end of a turn. `bell` rings the terminal bell (tmux marks the window in its window list). `osc9` (Ghostty, iTerm2, …) and `osc777` (Ghostty, rxvt-style terminals) ask the terminal for a desktop notification; inside tmux they need `set -g allow-passthrough on` |
+| `notify_scope` | `"this"`, `"all"` | `"this"` | `this`: only the session this porchr-ui shows. `all`: every session |
+| `notify_turn_end` | bool | `true` | `false`: no notification at the end of a turn. In the session you are looking at, a turn you stopped isn't notified. In other sessions (`notify_scope = "all"`), a turn ends when the session goes from running to idle |
+| `input` | `"show"`, `"hide"` | `"show"` | Whether the input box is shown at start. `porchr ui --input show\|hide` wins. A hidden input box comes back with `input.toggle` (porchr-nvim `Space ui`) |
+| `theme` | string | `"terminal"` | Theme name. See [Themes](#themes) |
+| `icons` | `"plain"`, `"nerd"` | `"plain"` | `nerd` uses Nerd Font glyphs (session states, tree folders, tools, block markers, the agent line). The terminal decides the font |
+
+### [board]
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `sections` | list of `{ name, desc }` | `[]` | Sections added to every session's context board, after the four default ones (Decisions, Open questions, To do, Notes). `desc` (optional) tells Claude when to use the section. Claude writes in these sections but doesn't create sections |
+
+- `name`: not empty, up to 40 characters, not starting with `#`, no `<!--` or `-->`, and not the name of a default section (in either language, or `decision` `question` `todo` `note`). A bad entry or a repeated name is skipped and noted in `logs/core.log`.
+- An entry takes only `name` and `desc`. Any other key is an unknown key (see Mistakes above).
+- A section for one session only is added from the board itself (porchr-nvim: `A` in the board).
+
+### [store]
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `raw_keep_days` | integer, 1 or more | none (never delete) | Delete compressed raw log chunks (`raw.NNNN.jsonl.zst`) last written more than this many days ago |
+
+- The raw log is every line exchanged with the agent CLI. A part unused for a day is always compressed, whatever this setting says.
+- `events.jsonl` and `session.json` are never deleted. `0` deletes nothing (noted in `logs/core.log`). What was deleted is written in `logs/core.log`.
+- Read a raw log with `porchr raw <session>` ([ADR-0030](adr/0030-raw-log-retention.md), [ADR-0031](adr/0031-store-format.md)).
+
+## What wins
+
+One rule for everything ([ADR-0022](adr/0022-defaults-and-user-layers.md)): defaults come first and your settings go on top, so yours always win. When two places set the same thing, the one read later wins. The layers, in reading order:
+
+1. porchr built-ins (core defaults, porchr-ui's built-in keymap, option defaults, built-in themes)
+2. the default plugin (porchr-nvim)
+3. plugins you chose (`[ui] plugins` in order, then `--plugin`)
+4. your settings (the config file, `init.lua`, your themes folder)
+5. what you give at launch or choose while running (`--permission-mode`, `--input`, a theme picked with `Space uC`)
+
+### Permission mode
+
+The first one found wins:
+
+1. Session option: `porchr new --permission-mode <mode>`, or `porchr ui --permission-mode <mode>` for the sessions that porchr-ui creates
+2. `[claude] default_permission_mode`
+3. First-run answer: `manual`, `auto`, or `bypass` (= `bypassPermissions`), kept in `setup.json`. It is chosen in porchr-ui's first-run window (it opens at start when there is neither an answer nor a config value), with `porchr setup` (a numbered choice, or `porchr setup --permission-mode manual|auto|bypass`), or with porchr-nvim `Space ap`
+4. None: porchr passes no `--permission-mode` and claude uses its own settings. Without a `defaultMode` there, `claude -p` (which porchr runs) starts in manual mode, unlike claude in a terminal ([ADR-0024](adr/0024-first-run-permission-mode.md))
+
+- Without a session option, the mode is decided when the session's claude starts for the first time and kept in the session; resuming it later uses the same mode. A change to the config file or the answer applies to sessions whose claude hasn't started yet.
+- Esc in the first-run window saves nothing: porchr-ui asks again at the next start, and until then claude's own settings apply.
+- The window offers three modes. For `acceptEdits`, `plan`, or `dontAsk`, use the config file or the session option.
+- The mode porchr passed and where it came from (`session`, `config`, `setup`) are in the `agent_launch` event.
+- porchr never turns on auto or bypass by itself ([ADR-0009](adr/0009-permission-mode-option.md), [PHILOSOPHY.md](../PHILOSOPHY.md) 8).
+
+### Plugins
+
+porchr-ui loads, in this order:
+
+1. With `porchr ui --no-plugins`: nothing (only the built-in keymap; `init.lua` isn't read either)
+2. `[ui] plugins` if the key is there; otherwise the installed porchr-nvim, unless `--plugin` is given
+3. `--plugin <folder|file.lua>` (may be repeated)
+4. `init.lua` next to the config file
+
+- A name is looked up first in `plugins/<name>/` in the data folder (the install script puts it there), then in `../share/porchr/plugins/<name>/` next to the porchr-ui executable (Homebrew; both the path it was started from and the path with links resolved). If both have it, the first one that loads wins; if that one has an older plugin API or a broken manifest, porchr-ui says so and uses the next.
+- A plugin whose manifest `api` isn't the one porchr-ui knows (now `2`) is skipped with a warning. The same start file is loaded only once.
+- Everything loads into one Lua state. If a plugin fails, porchr-ui drops all plugins and runs with the built-in keymap. If only `init.lua` fails, see [init.lua](#initlua).
+- Plugins and the plugin API are described in [porchr-ui](https://github.com/porchr/porchr-ui) ([ADR-0016](adr/0016-ui-plugin-boundary.md)).
+
+### Theme, icons, and the rest
+
+| Setting | Order (left wins) |
+|---|---|
+| Theme | `Space uC` (until porchr-ui closes) > `[ui] theme` > `porchr.opt.theme` (plugins, `init.lua`) > `terminal` |
+| Theme files with the same name | your `themes/` > a plugin's `themes/` > built-in |
+| Icons | `[ui] icons` > `porchr.opt.icons` > `plain` |
+| Input box at start | `--input` > `[ui] input` > `show` |
+| `porchr.opt.*` | `init.lua` > plugins (a later one wins) > porchr-ui defaults |
+| Keymaps (same mode, keys, and window) | `init.lua` > plugins (a later one wins) > built-in keymap |
+
+## init.lua
+
+- `init.lua` next to the config file (default `~/.config/porchr/init.lua`).
+- porchr-ui reads it every time it starts, after the default plugin and the plugins you chose, so what it sets wins ([ADR-0027](adr/0027-user-lua-and-options.md)). You don't need to write `[ui] plugins` to change one key.
+- porchr never creates it. Create it yourself when you need it.
+- If it fails (a Lua error), porchr-ui shows a warning and runs without it. The plugins still load.
+- `--no-plugins` skips it. With `[ui] plugins = []` it is still read.
+- It uses the same `porchr` Lua API (Lua 5.4) as plugins: the top comment of [`src/plugin.rs`](https://github.com/porchr/porchr-ui/blob/main/src/plugin.rs) (in Korean). The API can change until it is published as stable.
+- Mode names such as `"normal"` come from the plugin. porchr-nvim defines `normal`, `insert`, `replace`, `visual`, `vline`, `vblock`.
+
+```lua
+-- Q in NORMAL stops the running turn (porchr-nvim also has Space ac)
+porchr.keymap.set("normal", "Q", "agent.cancel", "Stop turn")
+
+-- The session tree shows every session at start, not only those under the folder porchr-ui was started in
+porchr.opt.tree_scope = "all"
+
+-- Stay in INSERT after sending (porchr-nvim turns this on)
+porchr.opt.normal_after_submit = false
+```
+
+- `porchr.keymap.set(mode, keys, action, desc)`: keys in vim notation (`"gg"`, `"<leader>c"`, `"<C-d>"`). The action is an action name, `"mode.<name>"`, or a Lua function. The fourth argument can also be a table `{ desc = "…", win = "tree", hidden = true }`.
+- See every key and its action with `Space sk` (porchr-nvim). Action names are in the top comment of `src/plugin.rs` (in Korean) and in `Action::name` in [`src/keymap.rs`](https://github.com/porchr/porchr-ui/blob/main/src/keymap.rs).
+- The [porchr-nvim README](https://github.com/porchr/porchr-nvim) ("CJK input methods") has an `init.lua` example that switches the macOS input source when you leave INSERT.
+
+## porchr.opt
+
+Set them in a plugin or `init.lua`. porchr-ui reads them once, after the plugins and `init.lua` have loaded; a later change has no effect until the next start. The porchr-nvim column is what porchr-nvim sets (— means it keeps the porchr-ui default), so with the default plugin that is the value in effect.
+
+| Option | porchr-ui default | porchr-nvim | What it does |
+|---|---|---|---|
+| `leader` | `" "` | `" "` | The key `<leader>` stands for in keymaps |
+| `hangul_keys` | `false` | `true` | In modes that don't take text, a Korean (Dubeolsik) jamo works as the QWERTY key in the same place (`ㅓ` = `j`) |
+| `builtin_keys` | `true` | `false` | `false` turns off porchr-ui's built-in global keys (Ctrl+Q etc., Tab) and the default keys of the conversation pane, session tree, and context board. Unbound keys do nothing. The input box editing keys (Enter to send, BS, arrows, …) stay |
+| `timeoutlen` | `300` | `300` | Milliseconds after the first key of a multi-key binding until the which-key window opens |
+| `hintline` | `true` | `false` | The bottom hint line |
+| `tree_width` | `32` (16–80) | — | Session tree width in columns |
+| `tree_open` | `false` | — | Open the session tree at start (focus doesn't move to it) |
+| `tree_scope` | `"under"` | — | What the session tree shows at start: `"under"` the folder porchr-ui was started in (`--cwd`) and the folders under it, `"all"` every session. `tree.scope` (porchr-nvim: `H` in the tree) switches it until porchr-ui closes. Another value gives a warning |
+| `board_width` | `36` (24–80) | — | Context board width in columns |
+| `board_open` | `false` | — | Open the context board at start |
+| `clipboard` | `""` | `"unnamedplus"` | `"unnamedplus"`: `y` `d` `c` `x` also go to the system clipboard and `p` takes from it (pbcopy·pbpaste on this computer; over SSH, OSC 52 to the terminal, which can't be read back) |
+| `autoindent` | `false` | `true` | New lines (`o` `O`, a line break in INSERT) follow the indentation of the line above. A line left with only indentation is cleared, `cc` `S` keep the indentation, and BS in leading spaces deletes `shiftwidth` spaces |
+| `shiftwidth` | `2` (1–16) | `2` | Spaces for `>>` `<<`, indenting in INSERT, and BS in leading spaces. Indentation is always spaces |
+| `normal_after_submit` | `false` | `true` | After sending from INSERT, go to normal mode once the core accepts it. If it couldn't send because a turn is running, stay in INSERT |
+| `ignorecase` | `false` | `true` | `/` search ignores case |
+| `smartcase` | `false` | `true` | With `ignorecase`, a search with an uppercase letter matches case |
+| `hlsearch` | `true` | — | Highlight matches |
+| `incsearch` | `true` | — | Move to matches while typing |
+| `wrapscan` | `true` | — | Searches wrap around the end |
+| `completion` | `{ ghost = true, auto_show = false, min_length = 2, docs = true }` | — | `ghost`: show the rest of the first word candidate dimmed (Tab takes it). `auto_show`: open the word menu while typing (by default only when you open it). `min_length` (1–10): from how many characters. `docs`: the slash command description window. Fields you leave out keep their defaults |
+| `theme` | `"terminal"` | — | A plugin's default theme. `[ui] theme` wins |
+| `icons` | `"plain"` | — | A plugin's default icons. `[ui] icons` wins |
+
+A number outside the range in parentheses is clamped to it.
+
+## Themes
+
+- Built in: `terminal` (default; the terminal's 16 ANSI colors, so it follows your terminal's theme), `catppuccin-mocha`, `catppuccin-latte` (24-bit colors; they paint the whole screen with their background).
+- Your theme files: `themes/*.toml` next to the config file (`~/.config/porchr/themes/`). porchr-ui also reads `themes/*.toml` in each plugin folder. A theme's name is its `name`, otherwise the file name.
+- Theme files are read when porchr-ui starts.
+- To keep a theme, write `[ui] theme = "<name>"`. `Space uC` (porchr-nvim, action `theme.pick`) previews each theme as you move the cursor; Enter picks, Esc goes back. The pick lasts only until porchr-ui closes, because porchr doesn't write to `~/.config`.
+- A theme name that doesn't exist gives a warning, and porchr-ui uses `terminal`.
+
+The full format and the list of highlight names are in the top comment of [`src/theme.rs`](https://github.com/porchr/porchr-ui/blob/main/src/theme.rs) (in Korean). The built-in files in [`themes/`](https://github.com/porchr/porchr-ui/tree/main/themes) are a good start to copy; a copy with the same name replaces the built-in one.
+
+```toml
+name = "my-theme"           # without it, the file name
+background = "dark"         # "dark" | "light" (shown in the picker)
+
+[palette]                   # optional color names, used in [hl]
+base = "#1e1e2e"
+text = "#cdd6f4"
+
+[hl]
+Normal = { fg = "text", bg = "base" }
+CurSearch = { fg = "base", bg = "red", bold = true }
+TreeFolder = { link = "Info" }               # follow another name
+AgentBusy = { link = "Warn", bold = false }  # follow it, with a change
+```
+
+- Highlight names work like nvim highlight groups. The basic names (`Normal`, `NormalFloat`, `Dim`, `Accent`, `Attention`, `Ok`, `Warn`, `Error`, `Info`, `Visual`, `Search`, `CurSearch`, `Yank`) are the base, and the other names (`TreeFolder`, `MdCode`, `AgentBusy`, `BoardSection`, …) follow them by default. A theme can set only the basic names.
+- Colors: `#rrggbb`, ANSI names (`red`, `bright-red`, `dark-gray`, …), 0–255, palette names, `none` (the terminal's default color). Styles: `bold` `italic` `underline` `strikethrough` `reverse` (`false` removes one that came through `link`).
+- A name you write replaces its default entirely (like nvim's `nvim_set_hl`). An unknown name or color skips that entry with a warning; a file that can't be read is skipped with a warning.
+- If `Normal` has a background, the whole screen is painted with it. Floating windows use `NormalFloat`.
+
+Icons: `[ui] icons = "nerd"` in a terminal with a Nerd Font, otherwise the default `plain`.
+
+## Language
+
+`lang = "ko"` (Korean) or `lang = "en"` (English), at the top of the config file. Without it, English. The shell locale (`LANG`, `LC_ALL`) is not read. Only these two exact values; anything else runs in English with a warning.
+
+Follows `lang`:
+
+- the `porchr` CLI: its text and `--help`
+- the core: its log and error messages
+- the context board's default section titles, when a board file is first written (Decisions · Open questions · To do · Notes, or 결정 · 정할 것 · 할 일 · 메모)
+- porchr-ui: screen text, notifications, the first-run window, desktop notifications, `--help`
+- porchr-nvim: key descriptions (the which-key window, `Space sk`), group names, its notifications. Plugins read the language with `porchr.lang()`
+- the install script (`install.sh`). It reads the same config file; without one it is English
+
+Never follows `lang`:
+
+- Agent output. It is never translated. porchr doesn't change the `LANG` it passes to claude, and Claude answers in whatever language it does
+- Text sent to Claude: the MCP instructions, tool descriptions, the board tools' results and errors, and the text porchr sends when you decline a permission request or a question. These are English only. The instructions ask Claude to write board items in the language of the conversation
+- Homebrew's messages (brew shows them as they are)
+
+When you change it, the core uses the new language about a second after you save, for new text (text already in the records stays). The CLI and the install script use it from their next run, porchr-ui and porchr-nvim from the next porchr-ui start.
+
+A `board.md` keeps the language it was first written in. When reading one, porchr knows the titles in that file's language and the English names `decision` `question` `todo` `note`, so changing `lang` doesn't break old boards.
+
+Design records: [ADR-0028](adr/0028-i18n.md), [ADR-0032](adr/0032-i18n-no-locale.md).
+
+## Complete example
+
+`~/.config/porchr/config.toml`:
+
+```toml
+# Language of porchr's text: "en" | "ko". Keep it above every [table]
+lang = "en"
+
+[claude]
+# Permission mode for new sessions. Wins over the first-run answer (porchr setup)
+default_permission_mode = "auto"
+# No next-prompt suggestions at the end of a turn
+prompt_suggestions = false
+# Pass this to claude although porchr removes ANTHROPIC*
+pass_env = ["ANTHROPIC_BASE_URL"]
+
+[ui]
+# Without this key, the installed porchr-nvim. Writing the list replaces it
+plugins = ["porchr-nvim"]
+# Desktop notification (inside tmux: set -g allow-passthrough on)
+notify = "osc9"
+# Every session, not only the one on screen
+notify_scope = "all"
+notify_turn_end = true
+input = "show"
+theme = "catppuccin-mocha"
+# Only in a terminal with a Nerd Font
+icons = "nerd"
+
+[board]
+# Added to every session's context board, after the four default sections
+sections = [
+  { name = "Requirements", desc = "Features and conditions the user asked for" },
+  { name = "Risks" },
+]
+
+[store]
+# Delete compressed raw log chunks last written more than 90 days ago (default: never)
+raw_keep_days = 90
+```
+
+`~/.config/porchr/init.lua`:
+
+```lua
+porchr.keymap.set("normal", "Q", "agent.cancel", "Stop turn")
+porchr.opt.tree_scope = "all"
+porchr.opt.normal_after_submit = false
+```

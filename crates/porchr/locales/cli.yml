@@ -110,7 +110,7 @@ help.search:
   en: "Search across sessions (prompts, answers, thoughts, tool titles, question dialogs, boards, agent output). Literal text, case-insensitive. Space-separated words must all appear; words in quotes like \"right pane\" must appear as one phrase, spaces included. Newest first"
   ko: "세션을 넘어 찾는다 (질문·답·생각·도구 제목·질문 창·보드·에이전트 출력). 글자 그대로, 대소문자는 가리지 않는다. 띄어 쓴 말은 모두 든 것, \"오른쪽 창\"처럼 따옴표로 묶으면 띄어쓰기까지 한 말. 최신 순"
 help.search.more:
-  en: "Open the message of a result's `id:seq` with `porchr ui <id> --seq <n>` (inside porchr-ui, use the session finder; in porchr-nvim, Space sg)"
+  en: "Open the message of a result's `id:seq` with `porchr ui <id> --seq <n>` (inside porchr-ui, the Search sessions window; in porchr-nvim, Space sg)"
   ko: "결과의 `id:seq`는 `porchr ui <id> --seq <n>`으로 그 메시지에서 연다 (porchr-ui 안에서는 세션 찾기 창, porchr-nvim은 Space sg)"
 help.search.words:
   en: "Words to find"
@@ -149,8 +149,8 @@ help.mcp.socket:
   en: "Core socket"
   ko: "코어 소켓"
 help.ui:
-  en: "Start the UI (runs porchr-ui and passes the arguments through: `porchr ui [session] [--seq <n>] [--cwd] [--permission-mode]`)"
-  ko: "UI를 띄운다 (porchr-ui를 실행한다. 인자는 그대로 넘긴다: `porchr ui [세션] [--seq <n>] [--cwd] [--permission-mode]`)"
+  en: "Start the UI (runs porchr-ui and passes every argument through: `porchr ui [session] [--seq <n>] [--cwd <folder>] [--permission-mode <mode>] [--input show|hide] [--plugin <path>] [--no-plugins]`, see `porchr-ui --help`)"
+  ko: "UI를 띄운다 (porchr-ui를 실행한다. 인자는 모두 그대로 넘긴다: `porchr ui [세션] [--seq <n>] [--cwd <폴더>] [--permission-mode <모드>] [--input show|hide] [--plugin <경로>] [--no-plugins]`, `porchr-ui --help`)"
 
 # ── CLI 글 (main.rs) ───────────────────────────
 cli.no_folder:

@@ -1,4 +1,4 @@
-//! 처음 실행 창의 답 (ADR-0024, `porchr-meta/docs/first-run.md` 3장).
+//! 처음 실행 창의 답 (ADR-0024, 비공개 설계 기록 `first-run.md` 3장).
 //!
 //! - 답은 `<state>/setup.json`에 둔다. 코어만 읽고 쓴다 (`setup.get`·`setup.set`). `~/.config`에는 쓰지 않는다 (ADR-0009)
 //! - 매번 읽는다 (설정 파일과 같다): 손으로 고치거나 지워도 다음 세션부터 바로 맞는다

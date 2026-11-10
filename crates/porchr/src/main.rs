@@ -1,4 +1,4 @@
-//! porchr 바이너리: 코어 데몬(`porchr daemon`)과 CLI. 설계: porchr-meta/docs (ADR-0001, 0010~0015)
+//! porchr 바이너리: 코어 데몬(`porchr daemon`)과 CLI. 설계: `docs/adr/`와 비공개 설계 기록 (ADR-0001, 0010~0015)
 
 // 글 두 언어 (ADR-0028·0032): locales/cli.yml, 고르는 것은 porchr_client::lang (설정 파일 맨 위 lang > 영어)
 rust_i18n::i18n!("locales", fallback = "en");
@@ -218,7 +218,7 @@ enum Cmd {
         #[arg(long, help = t!("help.mcp.socket").into_owned())]
         socket: PathBuf,
     },
-    // UI를 띄운다 (porchr-ui를 실행한다. 인자는 그대로 넘긴다: `porchr ui [세션] [--seq <n>] [--cwd] [--permission-mode]`)
+    // UI를 띄운다 (porchr-ui를 실행한다. 인자는 모두 그대로 넘긴다: help.ui)
     #[command(about = t!("help.ui").into_owned())]
     Ui {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]

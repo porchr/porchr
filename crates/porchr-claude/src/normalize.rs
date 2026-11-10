@@ -1,4 +1,4 @@
-//! Claude stream-json 출력 → 공통 이벤트 (ADR-0014). 표: `porchr-meta/docs/p0-prototype.md` 6장을 ACP 모양으로 옮겼다.
+//! Claude stream-json 출력 → 공통 이벤트 (ADR-0014). 표: 비공개 설계 기록 `p0-prototype.md` 6장을 ACP 모양으로 옮겼다.
 //!
 //! 이 모듈은 상태가 거의 없는 변환만 한다. 제어 요청에 답하는 것은 `process.rs`가 한다.
 //!

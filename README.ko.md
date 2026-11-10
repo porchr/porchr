@@ -1,0 +1,182 @@
+[English](README.md) · 한국어
+
+# porchr
+
+코딩 에이전트 CLI를 UI와 떼어서 부린다. porchr는 이미 쓰는 에이전트 CLI(지금은 Claude Code)를 헤드리스 데이터 모드로 띄우고, 모든 세션을 코어 데몬에 두고, 어느 UI든 거기에 붙게 한다. 기본 UI인 [porchr-ui](https://github.com/porchr/porchr-ui)가 터미널에 대화를 그리고, 기본 플러그인 [porchr-nvim](https://github.com/porchr/porchr-nvim)이 nvim식 키를 준다.
+
+- **UI를 꺼도 에이전트는 계속 돈다.** 다시 켜거나 다른 UI로 붙어서 하던 데서 잇는다. 여러 세션이 같이 돌고, 세션 트리·세션 고르기 창·알림이 어느 세션이 답을 기다리는지 알려 준다.
+- **에이전트가 낸 것은 고치지도 빼지도 않는다.** porchr가 바꾸는 것은 메시지가 보이는 모양뿐이다. porchr가 에이전트 입력에 더하는 것은 [아래 표](#porchr가-claude에-더하는-것)에 있고 띄울 때마다 기록에 남는다 ([PHILOSOPHY.ko.md](PHILOSOPHY.ko.md)).
+- **세션을 넘는 검색**, 세션마다 **맥락 보드** (결정·정할 것·할 일·메모). 보드는 Claude가 porchr MCP 도구로 채우고 사람도 고친다.
+- **사용자와 에이전트 회사 사이에 끼지 않는다.** 로그인·과금·자격 증명은 CLI가 다룬다. porchr는 사용자 대신 승인하지 않고 권한 우회를 스스로 켜지 않는다.
+
+**지금 상태: 0.1.0, 초기.** macOS(arm64, x86_64)에서 확인했다. Linux는 소스에서 빌드되지만 확인하지 않았다. 에이전트는 Claude Code 하나다 (2.1.319로 시험했다. 실행 중에는 버전을 검사하지 않는다). 글은 영어나 한국어.
+
+| 저장소 | 무엇 |
+|---|---|
+| **porchr** (여기) | 코어 데몬과 `porchr` CLI, 설치 스크립트, 설계 기록 |
+| [porchr-ui](https://github.com/porchr/porchr-ui) | 터미널 UI이자 플러그인 플랫폼 (`porchr ui`) |
+| [porchr-nvim](https://github.com/porchr/porchr-nvim) | 기본 플러그인: porchr-ui를 nvim/LazyVim식 키로 |
+
+## 설치
+
+[Claude Code](https://code.claude.com/docs)가 깔려 있고 로그인돼 있어야 한다. porchr는 그것을 깔지 않는다. `claude`가 없으면 알린다.
+
+- **설치 스크립트 (macOS arm64·x86_64):**
+  ```sh
+  curl -fsSL https://github.com/porchr/porchr/releases/latest/download/install.sh | sh
+  ```
+  판을 고르려면 `| sh -s -- --version 0.1.0`.
+  - `~/.local/bin/porchr`, `~/.local/bin/porchr-ui`, `~/.local/share/porchr/plugins/porchr-nvim/`에 깐다 (체크섬을 본다). 깐 것 목록은 `~/.local/share/porchr/install.toml`
+  - 셸 설정 파일, `~/.config`, 기록은 건드리지 않는다. `~/.local/bin`이 `PATH`에 없으면 더할 줄을 보여 준다. 이미 링크로 둔 것(개발 빌드 등)은 건너뛴다
+  - **업그레이드:** 다시 돌린다. **돌고 있는 코어는 건드리지 않는다** (끄면 도는 턴이 끊긴다). 깐 판과 도는 판이 다르면 설치 스크립트, `porchr status`, porchr-ui 에이전트 줄이 알린다. 도는 턴이 없을 때 `porchr stop` 하면 다음 `porchr ui`가 새 코어를 띄운다
+  - **지우기:** `curl -fsSL …/install.sh | sh -s -- --uninstall`. 깐 것만 지운다. 기록(`~/.local/state/porchr`)과 설정(`~/.config/porchr`)은 남기고 그것까지 지우는 명령을 보여 준다. 코어가 돌고 있으면 지우지 않고 멈춘다
+  - **소스에서 (Linux는 이것만):** `curl -fsSL https://github.com/porchr/porchr/releases/latest/download/install.sh | sh -s -- --from-source`는 세 저장소를 그 판의 태그로 받아 `cargo build --release --locked` 한다 (cargo·git이 있어야 한다). `--source-dir <폴더>`는 그 폴더에 나란히 받아 둔 세 저장소를 그대로 빌드한다
+  - Gatekeeper: curl·brew로 받은 파일에는 격리 표시가 붙지 않아 서명 없는 바이너리가 그대로 돈다. 브라우저로 받은 묶음은 격리 표시가 붙어 막힌다. 설치 스크립트를 쓴다
+- **Homebrew:**
+  ```sh
+  brew install porchr/tap/porchr
+  ```
+  formula 하나가 porchr·porchr-ui·porchr-nvim을 같이 깐다. `brew upgrade porchr`도 도는 코어를 건드리지 않고, `brew uninstall porchr`도 기록과 설정을 남긴다. (짧은 이름 `brew install porchr`는 homebrew-core에 들어간 뒤다)
+- 기계가 읽는 상태: `porchr status --json` (`{porchr, core: {running, version, protocol, agents}, sessions, inTurn, socket, state}`)
+
+더 자세히: [ADR-0029](docs/adr/0029-install-and-release.md)
+
+## 처음 써 보기
+
+```sh
+cd ~/my-project
+porchr ui
+```
+
+처음에는 porchr-ui가 새 세션을 어떤 권한 모드로 띄울지 묻는다: manual, auto, bypass (bypass 줄에는 Claude Code 자신의 경고가 있다). 추천 표시는 없다. 사용자가 고른다. 나중에 `porchr setup`이나 porchr-nvim `Space ap`으로 바꾼다. Esc는 아무것도 기억하지 않고 다음에 다시 묻는다. 그동안은 claude 자기 설정대로 돈다.
+
+그다음 입력창에 질문을 쓰고 Enter. porchr-nvim(기본)에서는 `Space`를 누르고 잠깐 기다리면 다음 키가 뜨고, `Space sk`로 모든 키를 본다. porchr-ui 안내는 [그 README](https://github.com/porchr/porchr-ui/blob/main/README.ko.md), 키는 [porchr-nvim README](https://github.com/porchr/porchr-nvim/blob/main/README.ko.md)에 있다.
+
+셸에서도 같은 세션을 다룬다:
+
+```sh
+id=$(porchr new --cwd ~/my-project)
+porchr prompt "$id" --wait "README를 요약해 줘"      # 턴이 끝날 때까지 보여 준다
+porchr ls                                          # 세션 목록
+porchr ui "$id"                                    # porchr-ui로 열기 (세션 id는 앞 4글자 이상이면 된다)
+porchr search "맥락 보드" --here                    # 이 폴더 아래 세션에서 찾기
+porchr board "$id"                                 # 그 세션의 맥락 보드
+```
+
+`porchr --help`에 모든 명령이 있다 (`status`, `stop`, `events`, `raw`, `allow`, `deny`, `answer`, `cancel`, `close`, `rm`, `setup`, `reindex`, …). 코어가 있어야 하는 명령은 코어가 돌지 않으면 스스로 띄운다 (`raw`는 코어 없이 파일을 읽고, `reindex`는 코어가 꺼져 있어야 한다).
+
+## 설정
+
+설정 파일은 `~/.config/porchr/config.toml`이다 (porchr는 읽기만 하고 쓰지 않는다). 전체 안내는 [docs/config.ko.md](docs/config.ko.md). 많이 쓸 만한 것:
+
+```toml
+lang = "ko"                          # "en" 또는 "ko". 없으면 영어 (셸 로케일은 보지 않는다)
+
+[claude]
+default_permission_mode = "auto"     # 처음 실행 답보다 이긴다
+
+[ui]
+theme = "catppuccin-mocha"           # terminal(기본) · catppuccin-mocha · catppuccin-latte · 내 테마
+notify = "osc9"                      # bell(기본) · osc9 · osc777 · off
+```
+
+porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 기본 플러그인 뒤에 읽는다 ([ADR-0027](docs/adr/0027-user-lua-and-options.md)).
+
+## 코어가 하는 것
+
+- **세션:** 세션마다 에이전트 프로세스 하나를 코어가 쥔다. UI와 CLI는 Unix 소켓에 JSON-RPC로 붙는다 ([ADR-0012](docs/adr/0012-core-ui-protocol.md)). 프로토콜은 더하기만 하고 JSON Schema는 `schema/`에 있다. 클라이언트는 모두 같은 자격이다: porchr-ui, CLI, `porchr mcp`가 같은 프로토콜을 쓴다
+- **공통 이벤트:** Claude Code 어댑터가 stream-json을 ACP v1 `session/update` 모양의 이벤트로 바꾼다 ([ADR-0014](docs/adr/0014-normalized-events-acp.md)). 메시지 모양이 아닌 것(작업 알림, 훅 출력, 표준 에러, 모르는 종류)은 `agent_output` 이벤트로 낸다. 버리는 것은 없다. porchr가 손대는 곳은 목록으로 닫았다 ([ADR-0023](docs/adr/0023-agent-io-as-is.md))
+- **세션 폴더:** `~/.local/state/porchr/sessions/<id>/`에 `session.json`, `events.jsonl`(공통 이벤트), CLI와 주고받은 원본 줄, `board.md`. 원본은 `raw.jsonl`과, 하루 넘게 쓰지 않아 zstd로 압축한 조각 `raw.0001.jsonl.zst`, …이다 ([ADR-0030](docs/adr/0030-raw-log-retention.md), [ADR-0031](docs/adr/0031-store-format.md))
+  - `porchr raw <세션>`은 압축 조각까지 풀어서 원본을 차례대로 보여 준다. 코어 없이 된다 (`porchr raw <id> | jq -c 'select(.dir=="in")'`). 파일에는 `zstdcat`·`zstdgrep`이 된다
+  - 원본은 기본으로 지우지 않는다. 디스크를 아끼려면 `[store] raw_keep_days = 90`: 마지막으로 쓴 지 그 날수가 지난 압축 조각만 지운다 (`events.jsonl`·`session.json`은 남는다)
+  - 형식은 더하기만 한다 (`schema/raw.json`, `schema/session.json`). 더 새 porchr가 쓴 세션은 건너뛰고 코어 기록에 알린다
+- **맥락 보드:** 세션마다 `board.md` 하나, 칸 넷 (결정·정할 것·할 일·메모). Claude는 porchr MCP 도구로 적는다 (묻지 않는다: "porchr는 대신 승인하지 않는다"의 유일한 예외). 사람은 porchr-ui, `porchr board`, 아무 편집기로 고친다 (`nvim "$(porchr board <id> --path)"`, 코어가 1초 안에 다시 읽는다)
+  - **사용자 칸:** 보드 하나에 `## 위험` 제목을 더하거나 (porchr-nvim: 보드에서 `A`), 모든 세션의 칸을 설정 파일에: `[board] sections = [{ name = "요구사항", desc = "사용자가 요구한 기능·조건" }]`. `desc`가 Claude에게 언제 쓰는 칸인지 알려 준다. Claude는 사용자 칸에 적지만 칸을 만들지는 않는다
+- **세션을 넘는 검색:** 질문·답·생각·도구 제목·질문 창(고른 답까지)·보드 항목·에이전트 출력을 찾는다. 서브에이전트 안쪽도 찾는다. 도구 결과, porchr가 더한 것, 그림은 찾지 않는다
+  - 글자 그대로 찾는다 (낱말 가운데도, 대소문자는 가리지 않는다). 띄어 쓴 말은 모두 든 것, `"오른쪽 창"`처럼 따옴표로 묶으면 한 말. 최신 순, 기본 200개. 턴의 글은 그 턴이 끝나면 찾힌다. 빠진 것은 코어가 시작할 때 따라잡는다
+  - `porchr search 보드 --here`, `porchr search "오른쪽 창" --kind agent,board --json`. 결과 줄은 `시각  id:seq  종류  앞뒤 글`이고 앞뒤 글은 porchr가 자른 요약이다 (원문은 그 메시지에서 본다). `porchr ui <id> --seq <n>`으로 열거나 porchr-ui 세션 찾기 창에서 Enter
+  - 색인(`index.sqlite`)은 지워도 된다: `porchr stop` 뒤 `porchr reindex`가 세션 기록에서 다시 만든다
+- **처음 실행 답:** 새 세션의 권한 모드. `~/.local/state/porchr/setup.json`에 둔다 (`~/.config`에 쓰지 않는다, [ADR-0024](docs/adr/0024-first-run-permission-mode.md)). 순서는 세션 옵션 > `[claude] default_permission_mode` > 처음 실행 답 > 없음(claude 자기 설정. `claude -p`만으로는 manual이다). 창에 없는 모드(acceptEdits, plan, dontAsk)는 설정 파일이나 세션 옵션으로
+- **글 언어:** 설정 파일 맨 위 `lang`을 CLI 글·도움말, 코어 기록·오류, 보드 기본 칸 제목(그 보드를 처음 쓸 때의 언어로), porchr-ui, porchr-nvim, 설치 스크립트가 따른다. 에이전트 출력은 번역하지 않는다. Claude에게 가는 글(MCP 안내 글·도구 설명·거절 글)은 영어 하나다 ([ADR-0028](docs/adr/0028-i18n.md), [ADR-0032](docs/adr/0032-i18n-no-locale.md))
+
+## porchr가 claude에 더하는 것
+
+PHILOSOPHY.ko.md 3번: porchr가 에이전트 입력에 더하는 것(인자, 안내 글, 빼는 환경 변수)에 대해 사용자가 확인할 수 있다. 띄울 때마다 `agent_launch` 이벤트에 그대로 남는다 (인자 전부, 뺀 환경 변수 이름, MCP 서버와 안내 글 전문). **여기를 바꾸면 이 표도 같이 고친다.** 코드는 `crates/porchr-claude/src/lib.rs`(인자·환경 변수), `process.rs`(보내는 글), `crates/porchr-core/src/mcp.rs`(안내 글·도구 설명).
+
+| 갈래 (`agent_launch.args[].group`) | 무엇 | 언제 |
+|---|---|---|
+| `run` | `-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` | 늘 |
+| `permission_mode` | `--permission-mode <모드>` | 정한 모드가 있을 때. 세션 옵션(`porchr new --permission-mode`) → 설정 파일(`[claude] default_permission_mode`) → 처음 실행 답(`porchr setup`, porchr-ui 처음 실행 창) 순서, 셋 다 없으면 넘기지 않는다 ([ADR-0009](docs/adr/0009-permission-mode-option.md), [ADR-0024](docs/adr/0024-first-run-permission-mode.md)). 세션 옵션이 없으면 claude를 처음 띄울 때 정해 세션에 남긴다 (이어가기도 같은 모드). 갈래의 `origin`에 정한 곳(`session`·`config`·`setup`) |
+| `prompt_suggestions` | `--prompt-suggestions true` | 기본 켬. `[claude] prompt_suggestions = false`로 끈다 |
+| `mcp_config` | `--mcp-config {"mcpServers":{"porchr":{"type":"stdio","command":<porchr>,"args":["mcp","--session",<id>,"--socket",<소켓>]}}}` | 늘 (맥락 보드) |
+| `allowed_tools` | `--allowedTools mcp__porchr__board_read,…board_add,…board_update,…board_remove` (보드 도구는 묻지 않는다) | 늘 |
+| `session` | `--session-id <id>` 또는 `--resume <id>` | 늘 |
+
+| 그 밖의 것 | 무엇 | 언제 | 보이는 곳 |
+|---|---|---|---|
+| MCP 안내 글·도구 설명 | `porchr-core/src/mcp.rs`의 `INSTRUCTIONS` + 사용자 칸 목록, 도구 넷의 설명과 입력 모양. Claude의 맥락에 들어간다. **영어 하나** (`lang`과 상관없이). 안내 글에 "Write items in the language of the conversation with the user"가 있다. 보드 도구의 결과·오류 글도 영어 | 늘 | `agent_launch.mcpServers[]` |
+| 환경 변수 빼기 | `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`. 넘길 이름은 `[claude] pass_env = ["ANTHROPIC_BASE_URL"]` | 늘 | `agent_launch.envRemoved`·`envPassed` (이름만, 값은 남기지 않는다) |
+| 제어 요청 | `initialize`(띄우자마자), `mcp_status`(띄운 뒤 1·3·8초), `get_settings`(띄우자마자, `/effort`·`/model` 질문 뒤 턴 끝 둘(먼저 끝나는 것이 Claude Code가 스스로 연 턴일 수 있다), 모델이 바뀐 턴: 머리줄의 effort). 모델이 읽는 글은 아니다 | 늘 | `agent_launch.controlRequests`, 원본(`porchr raw`, `by: porchr`) |
+| 거절할 때 보내는 글 | 사용자가 이유를 쓰지 않으면 `The user declined (porchr)` | 권한 요청을 거절할 때 | `permission_resolved.sentMessage` |
+| 질문에 답하지 않을 때 보내는 글 | `The user did not answer the question (porchr)` | 질문을 거절할 때 | `elicitation_resolved.sentMessage` |
+| 모르는 제어 요청의 답 | 오류 `porchr: <종류> is not supported` | claude가 porchr가 모르는 제어 요청을 보낼 때 | `agent_output`(`unsupported_request`)의 `_meta.porchr.reply` |
+| "이번 세션 동안" 답 | claude가 준 제안의 `destination`을 `session`으로 바꿔 돌려준다 (Claude 설정 파일에 쓰지 않는다, PHILOSOPHY.ko.md 9번) | 그 답을 고를 때 | 답 창의 답 이름 |
+
+사용자 글과 질문의 답은 받은 그대로 보낸다.
+
+porchr-ui 대화 화면에는 이것을 두지 않는다 (가독성). `porchr events <세션>`(JSON 줄, 또는 `--text`)과 이 표로 본다.
+
+## porchr가 기록에 더하는 것
+
+저장하는 원본도 같은 방식이다 ([ADR-0031](docs/adr/0031-store-format.md)): CLI가 보낸 줄(`msg`)은 바꾸지 않는다. **바이트까지 받은 그대로다** (키 순서·띄어쓰기·이스케이프·숫자 표기). porchr가 더하는 것은 겉봉과 따로 둔 줄뿐이고 아래가 전부다. **여기를 바꾸면 이 표도 같이 고친다.** 코드는 `crates/porchr-core/src/raw.rs`, 모양은 `crates/porchr-proto/src/store.rs`.
+
+| 어디 | 무엇 | 값 |
+|---|---|---|
+| 원본 줄마다 | `ts`, `dir` | porchr가 주고받은 시각(ms), `in`(porchr → CLI 표준 입력)·`out`(CLI 표준 출력)·`err`(CLI 표준 에러) |
+| 원본 `in` 줄 | `by` | `user`(사용자가 한 것: 보낸 글, 권한·질문 답, 턴 멈추기) 또는 `porchr`(porchr가 스스로: `initialize`, `mcp_status`, `get_settings`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기) |
+| 원본 `in` 줄 (`by: user`) | `client` | 그 일을 한 클라이언트가 `core.hello`에서 알린 이름 그대로 (`porchr-ui`, `porchr-cli`). hello를 하지 않은 연결이면 없다 |
+| 원본, CLI를 띄울 때마다 한 줄 | 실행 머리줄 `{"ts","dir":"run","format","porchr","adapter","adapterVersion"}` | 원본 형식(2), porchr 버전, 어댑터 이름·버전. 다음 머리줄까지의 줄은 그 실행의 것이다 |
+| 원본, JSON 아닌 줄 | `msg` 자리에 `{"_raw": 줄}`(표준 출력), JSON 문자열(표준 에러) | 줄 글은 그대로 (빈 줄, CRLF의 `\r`도) |
+| 원본, UTF-8이 아닌 줄 | `msg` 자리에 `{"_raw": 고친 글, "_rawHex": 받은 바이트}` | JSON에는 바이트를 그대로 넣을 수 없어서 16진으로 (고친 글은 읽을 수 없는 바이트를 `�`로) |
+| `events.jsonl`의 `agent_launch` | `porchrVersion` | 띄운 porchr 버전 |
+
+- 계정 정보(이메일 등)는 원본 안(`initialize` 답)에만 있고, 라벨·이벤트·색인·로그로 베끼지 않는다 (e2e 시험이 본다)
+- `get_settings` 답에는 Claude Code가 합친 설정 전부(설정 파일의 `env`도)가 온다. 원본에는 받은 그대로 남고(한 번에 56KB쯤이라 띄울 때와 effort가 바뀔 수 있을 때만 묻는다), 이벤트에는 `applied.effort` 값만 옮긴다
+- 모델 이름, CLI 버전처럼 원본에서 다시 알 수 있는 것은 라벨로 베끼지 않는다 (두 곳이면 어긋날 때 어느 쪽이 맞는지 모른다)
+
+## 하지 않는 것
+
+- 화면 그리기 (porchr-ui와 다른 UI가 한다)
+- LLM API 직접 호출, 로그인 토큰 다루기
+- Claude Code 깔기·업데이트·설정
+- 사용자 대신 권한 요청 승인
+
+## 아직 없는 것
+
+0.1.0 뒤에 할 것이고 0.1.0에는 없다:
+
+- **native 모드:** 코어가 쥔 PTY에서 에이전트의 원래 TUI를 돌리고 `porchr attach`로 본다
+- 다른 에이전트 CLI (Codex, Grok, …) 어댑터
+- 에이전트끼리 일 넘기기, 세션을 넘는 오케스트레이션
+- porchr-ui의 안정된 플러그인 API (그때까지는 바뀔 수 있다)
+
+## 철학과 설계 기록
+
+- [PHILOSOPHY.ko.md](PHILOSOPHY.ko.md): 모든 설계를 맞춰 보는 열 가지
+- [docs/adr/](docs/adr/README.md): 사용자와 플러그인 제작자가 기대는 설계 결정
+
+## 개발
+
+- [README.dev.md](README.dev.md): crate, 시험, 릴리스 순서
+- [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md)
+
+## 참고
+
+- [herdr](https://github.com/herdrdev/herdr) (Apache-2.0): 서버가 PTY 소유, 상태 감지 규칙, 공개 JSON Schema API
+- [Orca](https://github.com/stablyai/orca) (MIT): run/task/dispatch/메시지/게이트 데이터 모델
+- [ACP](https://agentclientprotocol.com) (Agent Client Protocol, Apache-2.0): 공통 이벤트의 모양
+- [Toad](https://github.com/batrachianai/toad) (AGPL-3.0): 통합 화면 설계만 참고. 코드는 가져오지 않는다
+
+## 라이선스
+
+[Apache-2.0](LICENSE). 이름은 [TRADEMARKS.md](TRADEMARKS.md).

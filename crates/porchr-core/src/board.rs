@@ -20,7 +20,8 @@
 //! - **사용자 칸 (ADR-0021):** 기본 넷이 아닌 `## 제목`은 그 세션의 칸이다 (설명은 제목 바로 아래 `<!-- 설명: … -->`).
 //!   설정 파일 `[board] sections`의 칸은 `## 요구사항 <!-- 설정 -->`(영어 보드는 `<!-- config -->`, 설명은 `<!-- desc: … -->`)으로 쓴다. 설정에서 빠진 칸은 항목이 있으면 그 세션의 칸으로 남고,
 //!   비어 있으면 사라진다. 칸 순서는 기본 넷 → 설정 칸 → 세션 칸
-//! - 줄 끝 `<!-- b3 seq:120 -->`: 항목 id와 원래 메시지(이벤트 seq). Markdown으로 그리면 안 보이고 nvim에서는 보인다
+//! - 줄 끝 `<!-- b3 seq:120 -->`: 항목 id와 원래 메시지(이벤트 seq). Markdown으로 그리면 안 보이고 nvim에서는 보인다.
+//!   원래 메시지가 다른 세션에 있으면(`/clear` 앞 세션에서 복사한 항목, ADR-0033) `<!-- b3 seq:120 session:<그 세션 id> -->`
 //! - 너그럽게 읽는다: id 표시가 없는 줄은 새 항목, 형식을 벗어난 줄은 메모로 둔다.
 //!   새 id를 붙였으면 파일을 다시 쓴다 (id가 바뀌지 않게)
 
@@ -167,26 +168,45 @@ pub fn clean_detail(s: &str) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
-/// 줄 끝의 `<!-- b3 seq:120 -->`를 떼어 낸다. 표시가 아니면(다른 주석이면) 글 그대로
-fn split_marker(text: &str) -> (&str, Option<String>, Option<u64>) {
+/// 줄 끝 표시에서 읽은 것
+#[derive(Debug, Default)]
+struct Marker {
+    id: Option<String>,
+    seq: Option<u64>,
+    /// `session:<id>`: 원래 메시지가 있는 다른 세션
+    session: Option<String>,
+}
+
+/// 세션 id로 쓸 수 있는 글 (uuid 모양: 영문·숫자·`-`)
+pub fn is_session_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// 줄 끝의 `<!-- b3 seq:120 -->`(`session:<id>`까지)를 떼어 낸다. 표시가 아니면(다른 주석이면) 글 그대로
+fn split_marker(text: &str) -> (&str, Marker) {
     let t = text.trim_end();
-    let Some(body) = t.strip_suffix("-->") else { return (text, None, None) };
-    let Some(start) = body.rfind("<!--") else { return (text, None, None) };
-    let mut id = None;
-    let mut seq = None;
+    let Some(body) = t.strip_suffix("-->") else { return (text, Marker::default()) };
+    let Some(start) = body.rfind("<!--") else { return (text, Marker::default()) };
+    let mut m = Marker::default();
     for tok in body[start + 4..].split_whitespace() {
         if let Some(n) = tok.strip_prefix("seq:").and_then(|n| n.parse::<u64>().ok()) {
-            seq = Some(n);
+            m.seq = Some(n);
+        } else if let Some(sid) = tok.strip_prefix("session:").filter(|s| is_session_id(s)) {
+            m.session = Some(sid.to_string());
         } else if is_id(tok) {
-            id = Some(tok.to_string());
+            m.id = Some(tok.to_string());
         } else {
-            return (text, None, None);
+            return (text, Marker::default());
         }
     }
-    if id.is_none() && seq.is_none() {
-        return (text, None, None);
+    if m.id.is_none() && m.seq.is_none() {
+        return (text, Marker::default());
     }
-    (&t[..start], id, seq)
+    // 다른 세션은 원래 메시지(seq)와 같이일 때만 뜻이 있다
+    if m.seq.is_none() {
+        m.session = None;
+    }
+    (&t[..start], m)
 }
 
 fn is_id(tok: &str) -> bool {
@@ -288,7 +308,7 @@ pub fn parse_in(md: &str, defs: &[SectionDef], lang: Lang) -> Parsed {
     // 지금 사용자 칸 제목 바로 아래인가 (설명 주석을 받는 자리)
     let mut after_heading = false;
     let note = |text: String| Raw {
-        item: BoardItem { id: String::new(), kind: BoardKind::Note, text, detail: None, done: false, seq: None },
+        item: BoardItem { id: String::new(), kind: BoardKind::Note, text, detail: None, done: false, seq: None, seq_session: None },
         details: vec![],
     };
     // 칸 제목은 그 파일의 언어로 읽는다 (다른 언어의 제목은 사용자 칸, 검토 R1)
@@ -342,19 +362,28 @@ pub fn parse_in(md: &str, defs: &[SectionDef], lang: Lang) -> Parsed {
         }
         match list_item(trimmed) {
             Some((done, rest)) => {
-                let (text, id, seq) = split_marker(rest);
+                let (text, m) = split_marker(rest);
                 raws.push(Raw {
-                    item: BoardItem { id: id.unwrap_or_default(), kind: kind.clone(), text: one_line(text), detail: None, done: done.unwrap_or(false), seq },
+                    item: BoardItem {
+                        id: m.id.unwrap_or_default(),
+                        kind: kind.clone(),
+                        text: one_line(text),
+                        detail: None,
+                        done: done.unwrap_or(false),
+                        seq: m.seq,
+                        seq_session: m.session,
+                    },
                     details: vec![],
                 });
                 in_item = true;
             }
             None => {
                 // 형식을 벗어난 줄은 메모로
-                let (text, id, seq) = split_marker(trimmed);
+                let (text, m) = split_marker(trimmed);
                 let mut r = note(one_line(text));
-                r.item.id = id.unwrap_or_default();
-                r.item.seq = seq;
+                r.item.id = m.id.unwrap_or_default();
+                r.item.seq = m.seq;
+                r.item.seq_session = m.session;
                 raws.push(r);
                 in_item = true;
             }
@@ -431,9 +460,10 @@ pub fn render(board: &Board, lang: Lang) -> String {
             } else {
                 ""
             };
-            let marker = match it.seq {
-                Some(s) => format!("<!-- {} seq:{s} -->", it.id),
-                None => format!("<!-- {} -->", it.id),
+            let marker = match (it.seq, &it.seq_session) {
+                (Some(s), Some(sid)) => format!("<!-- {} seq:{s} session:{sid} -->", it.id),
+                (Some(s), None) => format!("<!-- {} seq:{s} -->", it.id),
+                (None, _) => format!("<!-- {} -->", it.id),
             };
             out.push_str(&format!("- {check}{} {marker}\n", it.text));
             if let Some(d) = &it.detail {
@@ -493,8 +523,9 @@ pub fn text_in(board: &Board, with_seq: bool, lang: Lang) -> String {
             } else {
                 ""
             };
-            let seq = match (with_seq, it.seq) {
-                (true, Some(s)) => format!("  (seq {s})"),
+            let seq = match (with_seq, it.seq, &it.seq_session) {
+                (true, Some(s), Some(sid)) => format!("  (seq {s} · {})", sid.chars().take(8).collect::<String>()),
+                (true, Some(s), None) => format!("  (seq {s})"),
                 _ => String::new(),
             };
             out.push_str(&format!("- {}{check} {}{seq}\n", it.id, it.text));
@@ -512,7 +543,9 @@ pub fn text_in(board: &Board, with_seq: bool, lang: Lang) -> String {
 #[derive(Debug, Clone)]
 pub enum Op {
     Add { kind: BoardKind, text: String, detail: Option<String>, seq: Option<u64> },
-    /// `seq`: 있으면 원래 메시지를 바꾼다
+    /// 다른 세션의 항목을 그대로 더한다 (`board.copy`, ADR-0033): 칸·글·자세히·끝 표시·원래 메시지(`seq`·`seq_session`). id는 새로
+    Copy(BoardItem),
+    /// `seq`: 있으면 원래 메시지를 바꾼다 (이 세션의 이벤트로)
     Update { id: String, kind: Option<BoardKind>, text: Option<String>, detail: Option<String>, done: Option<bool>, seq: Option<u64> },
     Remove { id: String },
 }
@@ -671,7 +704,22 @@ pub fn apply(board: &mut Board, next_id: &mut u64, op: Op) -> Result<BoardItem, 
             *next_id += 1;
             let secs = board.sections();
             let order = kind_order(&kind, &secs);
-            let item = BoardItem { id: format!("b{next_id}"), kind, text, detail: detail.as_deref().and_then(clean_detail), done: false, seq };
+            let item = BoardItem { id: format!("b{next_id}"), kind, text, detail: detail.as_deref().and_then(clean_detail), done: false, seq, seq_session: None };
+            let at = board.items.iter().rposition(|i| kind_order(&i.kind, &secs) <= order).map(|p| p + 1).unwrap_or(0);
+            board.items.insert(at, item.clone());
+            Ok(item)
+        }
+        Op::Copy(from) => {
+            let kind = valid_kind(board, from.kind)?;
+            let text = one_line(&from.text);
+            if text.is_empty() {
+                return Err(OpError::EmptyText);
+            }
+            *next_id += 1;
+            let secs = board.sections();
+            let order = kind_order(&kind, &secs);
+            let detail = from.detail.as_deref().and_then(clean_detail);
+            let item = BoardItem { id: format!("b{next_id}"), kind, text, detail, done: from.done, seq: from.seq, seq_session: from.seq.and(from.seq_session) };
             let at = board.items.iter().rposition(|i| kind_order(&i.kind, &secs) <= order).map(|p| p + 1).unwrap_or(0);
             board.items.insert(at, item.clone());
             Ok(item)
@@ -694,6 +742,8 @@ pub fn apply(board: &mut Board, next_id: &mut u64, op: Op) -> Result<BoardItem, 
             }
             if seq.is_some() {
                 it.seq = seq;
+                // 이 세션의 이벤트다 (복사한 항목도 정한 자리는 이 세션)
+                it.seq_session = None;
             }
             match kind.map(|k| valid_kind(board, k)).transpose()? {
                 // 칸을 옮기면 새 칸의 끝으로 간다
@@ -839,7 +889,7 @@ mod tests {
     }
 
     fn item(id: &str, kind: BoardKind, text: &str) -> BoardItem {
-        BoardItem { id: id.into(), kind, text: text.into(), detail: None, done: false, seq: None }
+        BoardItem { id: id.into(), kind, text: text.into(), detail: None, done: false, seq: None, seq_session: None }
     }
 
     /// 기본 칸 넷만 있는 보드
@@ -857,6 +907,32 @@ mod tests {
 
     fn names(b: &Board) -> Vec<(String, SectionSource, Option<String>)> {
         b.sections.iter().map(|s| (s.title.clone(), s.source, s.desc.clone())).collect()
+    }
+
+    /// 앞 세션에서 복사한 항목: 원래 메시지가 있는 세션도 줄 끝 표시에 (ADR-0033)
+    #[test]
+    fn items_can_point_at_a_message_in_another_session() {
+        let sid = "0195a2ae-4af5-4544-8295-dd4f2c97f8a8";
+        let mut d = item("b1", BoardKind::Decision, "앞 세션에서 정한 것");
+        d.seq = Some(120);
+        d.seq_session = Some(sid.into());
+        let board = Board { items: vec![d.clone(), item("b2", BoardKind::Note, "여기서 쓴 것")], sections: vec![] };
+        let md = render(&board, Lang::Ko);
+        assert!(md.contains(&format!("- 앞 세션에서 정한 것 <!-- b1 seq:120 session:{sid} -->\n")), "{md}");
+        let back = parse(&md, &[]).board;
+        assert_eq!(back.get("b1"), Some(&d));
+        assert_eq!(back.get("b2").unwrap().seq_session, None);
+        // seq 없는 session은 뜻이 없다. 세션 id로 쓸 수 없는 글이면 표시가 아니다
+        let p = parse("## 결정\n- 하나 <!-- b1 session:abc -->\n- 둘 <!-- b2 seq:3 session:a/b -->\n", &[]).board;
+        assert_eq!(p.get("b1").map(|i| (i.seq, i.seq_session.clone())), Some((None, None)));
+        assert!(p.items.iter().any(|i| i.text == "둘 <!-- b2 seq:3 session:a/b -->"), "{:?}", p.items);
+        // 복사: 끝 표시·원래 메시지까지, id는 새로. 이 세션에서 정한 자리로 옮기면(update seq) 다른 세션 표시는 빠진다
+        let mut b = Board::default();
+        let mut next = 0;
+        let c = apply(&mut b, &mut next, Op::Copy(BoardItem { done: true, kind: BoardKind::Todo, ..d.clone() })).unwrap();
+        assert_eq!((c.id.as_str(), c.done, c.seq, c.seq_session.as_deref()), ("b1", true, Some(120), Some(sid)));
+        let u = apply(&mut b, &mut next, Op::Update { id: "b1".into(), kind: None, text: Some("고쳤다".into()), detail: None, done: None, seq: Some(7) }).unwrap();
+        assert_eq!((u.seq, u.seq_session), (Some(7), None));
     }
 
     #[test]

@@ -148,6 +148,9 @@ help.mcp:
 help.mcp.socket:
   en: "Core socket"
   ko: "코어 소켓"
+help.mcp.launch:
+  en: "Launch id of the agent process that started this server (board requests go to the session that process is in now)"
+  ko: "이 서버를 띄운 에이전트 프로세스의 실행 id (보드 요청이 그 프로세스가 지금 붙은 세션으로 간다)"
 help.ui:
   en: "Start the UI (runs porchr-ui and passes every argument through: `porchr ui [session] [--seq <n>] [--cwd <folder>] [--permission-mode <mode>] [--input show|hide] [--plugin <path>] [--no-plugins]`, see `porchr-ui --help`)"
   ko: "UI를 띄운다 (porchr-ui를 실행한다. 인자는 모두 그대로 넘긴다: `porchr ui [세션] [--seq <n>] [--cwd <폴더>] [--permission-mode <모드>] [--input show|hide] [--plugin <경로>] [--no-plugins]`, `porchr-ui --help`)"
@@ -428,6 +431,18 @@ text.launch.resume:
 text.launch.new:
   en: "new"
   ko: "새로"
+text.launch.cleared_from:
+  en: "came over from session %{id} with /clear (not a new launch)"
+  ko: "세션 %{id}에서 /clear로 넘어옴 (새로 띄운 것이 아니다)"
+text.cleared_from:
+  en: "[/clear] continued from session %{id} (%{trigger})"
+  ko: "[/clear] 세션 %{id}에서 이어짐 (%{trigger})"
+text.cleared_to:
+  en: "[/clear] the agent opened a new conversation → session %{id} (%{trigger})"
+  ko: "[/clear] 에이전트가 새 대화를 열었다 → 세션 %{id} (%{trigger})"
+text.cleared:
+  en: "[/clear] (%{trigger})"
+  ko: "[/clear] (%{trigger})"
 text.launch.args:
   en: "%{n} args"
   ko: "인자 %{n}개"

@@ -92,6 +92,8 @@ porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 기본 플�
   - 형식은 더하기만 한다 (`schema/raw.json`, `schema/session.json`). 더 새 porchr가 쓴 세션은 건너뛰고 코어 기록에 알린다
 - **맥락 보드:** 세션마다 `board.md` 하나, 칸 넷 (결정·정할 것·할 일·메모). Claude는 porchr MCP 도구로 적는다 (묻지 않는다: "porchr는 대신 승인하지 않는다"의 유일한 예외). 사람은 porchr-ui, `porchr board`, 아무 편집기로 고친다 (`nvim "$(porchr board <id> --path)"`, 코어가 1초 안에 다시 읽는다)
   - **사용자 칸:** 보드 하나에 `## 위험` 제목을 더하거나 (porchr-nvim: 보드에서 `A`), 모든 세션의 칸을 설정 파일에: `[board] sections = [{ name = "요구사항", desc = "사용자가 요구한 기능·조건" }]`. `desc`가 Claude에게 언제 쓰는 칸인지 알려 준다. Claude는 사용자 칸에 적지만 칸을 만들지는 않는다
+- **`/clear`는 새 세션:** porchr는 `/clear`(`/reset`·`/new`)를 가로채지 않는다. Claude가 같은 프로세스에서 새 id로 새 대화를 연다. 코어는 그 턴 끝에서 같은 폴더의 porchr 새 세션으로 가른다: id는 Claude의 새 session id, 폴더·에이전트·권한 모드를 이어받고, 도는 프로세스가 새 세션으로 넘어간다 ([ADR-0033](docs/adr/0033-clear-new-session.md)). `/clear` 턴은 앞 세션 끝에 남고, 앞 세션의 보드·기록은 앞 세션에 있다. 앞 세션을 나중에 이어가면 `/clear` 앞 대화를 잇는다. `session.json`의 `clearedFrom`·`clearedTo`와, 앞 세션 끝·새 세션 맨 앞의 `session_cleared` 이벤트가 둘을 잇는다. porchr-ui는 새 세션으로 옮겨 가고, 보드 항목은 앞 세션 보드에서 골라 복사한다 (`board.copy`, porchr-nvim: 보드에서 `P`). 검색·트리는 더하는 것이 없다: 검색은 기본으로 모든 세션이다
+  - 이것 전의 세션(porchr 세션 하나에 Claude 대화가 여럿 섞인 것)은 나누지 않는다. 이어갈 때 원본에서 Claude의 마지막 대화 id를 한 번 찾아 `agentSessionId`에 적고 그것으로 이어간다
 - **세션을 넘는 검색:** 질문·답·생각·도구 제목·질문 창(고른 답까지)·보드 항목·에이전트 출력을 찾는다. 서브에이전트 안쪽도 찾는다. 도구 결과, porchr가 더한 것, 그림은 찾지 않는다
   - 글자 그대로 찾는다 (낱말 가운데도, 대소문자는 가리지 않는다). 띄어 쓴 말은 모두 든 것, `"오른쪽 창"`처럼 따옴표로 묶으면 한 말. 최신 순, 기본 200개. 턴의 글은 그 턴이 끝나면 찾힌다. 빠진 것은 코어가 시작할 때 따라잡는다
   - `porchr search 보드 --here`, `porchr search "오른쪽 창" --kind agent,board --json`. 결과 줄은 `시각  id:seq  종류  앞뒤 글`이고 앞뒤 글은 porchr가 자른 요약이다 (원문은 그 메시지에서 본다). `porchr ui <id> --seq <n>`으로 열거나 porchr-ui 세션 찾기 창에서 Enter
@@ -108,9 +110,9 @@ PHILOSOPHY.ko.md 3번: porchr가 에이전트 입력에 더하는 것(인자, �
 | `run` | `-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` | 늘 |
 | `permission_mode` | `--permission-mode <모드>` | 정한 모드가 있을 때. 세션 옵션(`porchr new --permission-mode`) → 설정 파일(`[claude] default_permission_mode`) → 처음 실행 답(`porchr setup`, porchr-ui 처음 실행 창) 순서, 셋 다 없으면 넘기지 않는다 ([ADR-0009](docs/adr/0009-permission-mode-option.md), [ADR-0024](docs/adr/0024-first-run-permission-mode.md)). 세션 옵션이 없으면 claude를 처음 띄울 때 정해 세션에 남긴다 (이어가기도 같은 모드). 갈래의 `origin`에 정한 곳(`session`·`config`·`setup`) |
 | `prompt_suggestions` | `--prompt-suggestions true` | 기본 켬. `[claude] prompt_suggestions = false`로 끈다 |
-| `mcp_config` | `--mcp-config {"mcpServers":{"porchr":{"type":"stdio","command":<porchr>,"args":["mcp","--session",<id>,"--socket",<소켓>]}}}` | 늘 (맥락 보드) |
+| `mcp_config` | `--mcp-config {"mcpServers":{"porchr":{"type":"stdio","command":<porchr>,"args":["mcp","--session",<id>,"--socket",<소켓>,"--launch",<실행 id>]}}}` | 늘 (맥락 보드). `--launch`는 이 실행의 id: `/clear` 뒤에도 보드 도구가 그 프로세스가 지금 붙은 세션에 적는다 |
 | `allowed_tools` | `--allowedTools mcp__porchr__board_read,…board_add,…board_update,…board_remove` (보드 도구는 묻지 않는다) | 늘 |
-| `session` | `--session-id <id>` 또는 `--resume <id>` | 늘 |
+| `session` | `--session-id <id>` 또는 `--resume <id>` | 늘. id는 세션 id다 (`/clear`를 가르기 전의 섞인 세션: Claude의 마지막 대화, `agentSessionId`) |
 
 | 그 밖의 것 | 무엇 | 언제 | 보이는 곳 |
 |---|---|---|---|
@@ -135,10 +137,12 @@ porchr-ui 대화 화면에는 이것을 두지 않는다 (가독성). `porchr ev
 | 원본 줄마다 | `ts`, `dir` | porchr가 주고받은 시각(ms), `in`(porchr → CLI 표준 입력)·`out`(CLI 표준 출력)·`err`(CLI 표준 에러) |
 | 원본 `in` 줄 | `by` | `user`(사용자가 한 것: 보낸 글, 권한·질문 답, 턴 멈추기) 또는 `porchr`(porchr가 스스로: `initialize`, `mcp_status`, `get_settings`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기) |
 | 원본 `in` 줄 (`by: user`) | `client` | 그 일을 한 클라이언트가 `core.hello`에서 알린 이름 그대로 (`porchr-ui`, `porchr-cli`). hello를 하지 않은 연결이면 없다 |
-| 원본, CLI를 띄울 때마다 한 줄 | 실행 머리줄 `{"ts","dir":"run","format","porchr","adapter","adapterVersion"}` | 원본 형식(2), porchr 버전, 어댑터 이름·버전. 다음 머리줄까지의 줄은 그 실행의 것이다 |
+| 원본, CLI를 띄울 때마다 한 줄 | 실행 머리줄 `{"ts","dir":"run","format","porchr","adapter","adapterVersion","launchId"}` | 원본 형식(2), porchr 버전, 어댑터 이름·버전, 실행 id. 다음 머리줄까지의 줄은 그 실행의 것이다 |
+| 원본, `/clear`로 연 세션의 맨 앞 | `clearedFrom`이 든 실행 머리줄 | 새로 띄운 것이 아니라 그 세션에서 넘어온 프로세스다 (같은 `launchId`). 뒤의 줄은 그 세션 원본의 그 실행에 이어진다 ([ADR-0033](docs/adr/0033-clear-new-session.md)) |
 | 원본, JSON 아닌 줄 | `msg` 자리에 `{"_raw": 줄}`(표준 출력), JSON 문자열(표준 에러) | 줄 글은 그대로 (빈 줄, CRLF의 `\r`도) |
 | 원본, UTF-8이 아닌 줄 | `msg` 자리에 `{"_raw": 고친 글, "_rawHex": 받은 바이트}` | JSON에는 바이트를 그대로 넣을 수 없어서 16진으로 (고친 글은 읽을 수 없는 바이트를 `�`로) |
-| `events.jsonl`의 `agent_launch` | `porchrVersion` | 띄운 porchr 버전 |
+| `events.jsonl`의 `agent_launch` | `porchrVersion`, `launchId` | 띄운 porchr 버전, 실행 id. `/clear`로 연 세션은 앞 세션의 `agent_launch`를 옮겨 `clearedFrom`을 더한 것으로 시작한다 |
+| `events.jsonl`의 `session_cleared` | `clearedTo`(앞 세션 끝)·`clearedFrom`(새 세션 맨 앞), `trigger` | `/clear`로 갈린 두 세션. `trigger`는 Claude의 `conversation_reset.trigger` 그대로 |
 
 - 계정 정보(이메일 등)는 원본 안(`initialize` 답)에만 있고, 라벨·이벤트·색인·로그로 베끼지 않는다 (e2e 시험이 본다)
 - `get_settings` 답에는 Claude Code가 합친 설정 전부(설정 파일의 `env`도)가 온다. 원본에는 받은 그대로 남고(한 번에 56KB쯤이라 띄울 때와 effort가 바뀔 수 있을 때만 묻는다), 이벤트에는 `applied.effort` 값만 옮긴다

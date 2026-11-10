@@ -1,4 +1,6 @@
-//! porchr MCP 서버 (ADR-0020): `porchr mcp --session <id> --socket <코어 소켓>`.
+//! porchr MCP 서버 (ADR-0020): `porchr mcp --session <id> --socket <코어 소켓> [--launch <실행 id>]`.
+//! 보드 요청마다 `launchId`(이 서버를 띄운 에이전트 프로세스의 실행 id)를 싣는다: `/clear`로 그 프로세스가 새 세션에 넘어가면 코어가
+//! 그 세션의 보드로 보낸다 (ADR-0033)
 //!
 //! 코어가 에이전트를 띄울 때 `--mcp-config`로 붙인다 (stdio, 한 줄에 JSON-RPC 메시지 하나). 맥락 보드 도구 넷을 내놓고,
 //! 도구를 부르면 코어 소켓의 RPC(`board.*`)로 보드를 고친다. 포트를 열지 않는다.
@@ -156,6 +158,8 @@ impl CoreCall for SocketCore {
 
 pub struct McpServer<C> {
     session: String,
+    /// 이 서버를 띄운 에이전트 프로세스의 실행 id (`--launch`). 보드 요청마다 싣는다
+    launch: Option<String>,
     core: C,
     /// 이 프로세스가 도구 결과로 알린 사용자 칸 (board_read·도구 결과의 덧붙임). 처음 보드 도구 결과에 사용자 칸을 다 알리고,
     /// 그 뒤에 생긴 칸은 다음 결과에 한 번 덧붙인다. 안내 글은 믿지 않는다: `--resume`이면 Claude는 대화를 처음 시작할 때의
@@ -163,6 +167,8 @@ pub struct McpServer<C> {
     announced: Vec<String>,
     /// 처음 알리기를 했나
     told: bool,
+    /// 코어가 답에 실어 준 세션 (보드가 있는 세션). `/clear`로 바뀌면 새 대화다: 사용자 칸 알리기를 처음부터 (검토 R5, ADR-0033)
+    seen_session: Option<String>,
 }
 
 fn tool_text(text: impl Into<String>, is_error: bool) -> Value {
@@ -188,7 +194,30 @@ fn str_arg(args: &Value, key: &str) -> Option<String> {
 
 impl<C: CoreCall> McpServer<C> {
     pub fn new(session: String, core: C) -> Self {
-        Self { session, core, announced: vec![], told: false }
+        Self { session, launch: None, core, announced: vec![], told: false, seen_session: None }
+    }
+
+    pub fn with_launch(mut self, launch: Option<String>) -> Self {
+        self.launch = launch;
+        self
+    }
+
+    /// 코어에 묻는다: 실행 id를 싣는다. 답의 세션이 바뀌었으면(`/clear` 뒤 새 대화) 알린 사용자 칸을 잊는다
+    async fn core_call(&mut self, method: &str, mut params: Value) -> Result<Value> {
+        if let Some(l) = &self.launch {
+            params["launchId"] = json!(l);
+        }
+        let v = self.core.call(method, params).await?;
+        if let Some(sid) = v.get("sessionId").and_then(Value::as_str) {
+            if self.seen_session.as_deref() != Some(sid) {
+                if self.seen_session.is_some() {
+                    self.announced.clear();
+                    self.told = false;
+                }
+                self.seen_session = Some(sid.to_string());
+            }
+        }
+        Ok(v)
     }
 
     /// 받은 메시지 하나를 다룬다. 답할 것이 있으면 답 (알림·응답에는 답하지 않는다)
@@ -199,7 +228,7 @@ impl<C: CoreCall> McpServer<C> {
             "initialize" => {
                 // 안내 글에 사용자 칸을 넣는다. 코어에 묻지 못하면 기본 안내 글
                 let sid = self.session.clone();
-                let sections = match self.core.call(method::BOARD_GET, json!({"sessionId": sid})).await {
+                let sections = match self.core_call(method::BOARD_GET, json!({"sessionId": sid})).await {
                     Ok(v) => serde_json::from_value::<BoardResult>(v).map(|r| r.board.sections()).unwrap_or_default(),
                     Err(_) => vec![],
                 };
@@ -287,7 +316,7 @@ impl<C: CoreCall> McpServer<C> {
     /// 알리지 않은 사용자 칸이 생겼으면 덧붙일 글 (알린 것으로 적는다)
     async fn new_sections_note(&mut self) -> Option<String> {
         let sid = self.session.clone();
-        let v = self.core.call(method::BOARD_GET, json!({"sessionId": sid})).await.ok()?;
+        let v = self.core_call(method::BOARD_GET, json!({"sessionId": sid})).await.ok()?;
         let sections = serde_json::from_value::<BoardResult>(v).ok()?.board.sections();
         let fresh: Vec<&BoardSection> = sections.iter().filter(|s| s.kind.is_custom() && !self.announced.iter().any(|a| a == s.kind.name())).collect();
         let first = !std::mem::replace(&mut self.told, true);
@@ -309,7 +338,7 @@ impl<C: CoreCall> McpServer<C> {
     }
 
     async fn rpc(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        self.core.call(method, params).await.map_err(|e| format!("porchr core: {e:#}"))
+        self.core_call(method, params).await.map_err(|e| format!("porchr core: {e:#}"))
     }
 }
 
@@ -325,11 +354,11 @@ fn initialize(params: &Value, instructions: &str) -> Value {
 }
 
 /// 표준 입력·출력으로 MCP를 한다. 표준 입력이 닫히면 끝난다 (에이전트가 끝났다)
-pub async fn serve_stdio(session: String, socket: PathBuf) -> Result<()> {
+pub async fn serve_stdio(session: String, socket: PathBuf, launch: Option<String>) -> Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     // 이 프로세스가 내는 글은 모두 Claude에게 간다: 영어 하나 (코어 연결 오류 글까지)
     porchr_client::lang::set(porchr_proto::Lang::En);
-    let mut server = McpServer::new(session, SocketCore::new(socket));
+    let mut server = McpServer::new(session, SocketCore::new(socket)).with_launch(launch);
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut out = tokio::io::stdout();
     while let Some(line) = lines.next_line().await? {
@@ -359,22 +388,24 @@ mod tests {
     struct FakeCore {
         calls: Vec<(String, Value)>,
         board: Board,
+        /// 답에 싣는 세션 (`/clear`로 바뀌는 것을 흉내 낸다)
+        sid: String,
     }
 
     impl CoreCall for FakeCore {
         async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
             self.calls.push((method.to_string(), params.clone()));
-            let item = BoardItem { id: "b7".into(), kind: BoardKind::Decision, text: "x".into(), detail: None, done: params["done"] == json!(true), seq: None };
+            let item = BoardItem { id: "b7".into(), kind: BoardKind::Decision, text: "x".into(), detail: None, done: params["done"] == json!(true), seq: None, seq_session: None };
             match method {
-                method::BOARD_GET => Ok(json!({"sessionId": "s1", "path": "/p/board.md", "board": self.board})),
+                method::BOARD_GET => Ok(json!({"sessionId": self.sid, "path": "/p/board.md", "board": self.board})),
                 method::BOARD_REMOVE if params["id"] == "b9" => anyhow::bail!("no such item on the board: b9 (code 1012)"),
-                _ => Ok(json!({"sessionId": "s1", "item": item})),
+                _ => Ok(json!({"sessionId": self.sid, "item": item})),
             }
         }
     }
 
     fn server() -> McpServer<FakeCore> {
-        McpServer::new("s1".into(), FakeCore { calls: vec![], board: Board::default() })
+        McpServer::new("s1".into(), FakeCore { calls: vec![], board: Board::default(), sid: "s1".into() })
     }
 
     async fn call(s: &mut McpServer<FakeCore>, name: &str, args: Value, meta: Value) -> Value {
@@ -393,7 +424,7 @@ mod tests {
         // 사용자 칸이 있으면 안내 글에 이름과 설명 (initialize 때 코어에 묻는다)
         let mut b = Board { sections: BoardKind::ALL.into_iter().map(|k| BoardSection::builtin(k, porchr_proto::Lang::Ko)).collect(), ..Default::default() };
         b.sections.push(BoardSection { kind: BoardKind::Custom("요구사항".into()), title: "요구사항".into(), desc: Some("사용자가 요구한 것".into()), source: porchr_proto::SectionSource::Config });
-        let mut s2 = McpServer::new("s1".into(), FakeCore { calls: vec![], board: b });
+        let mut s2 = McpServer::new("s1".into(), FakeCore { calls: vec![], board: b, sid: "s1".into() });
         let r = s2.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})).await.unwrap();
         assert!(r["result"]["instructions"].as_str().unwrap().ends_with("with board_update too):\n  - 요구사항 = 사용자가 요구한 것"), "{r}");
         assert_eq!(s2.core.calls[0].0, method::BOARD_GET);
@@ -411,6 +442,10 @@ mod tests {
         assert_eq!(r["content"][0]["text"], "added: b7 (decision)\n(The user added sections to the board: 위험 = 깨질 것. Put that name in kind. Move items that fit with board_update)");
         let r = call(&mut s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
         assert_eq!(r["content"][0]["text"], "added: b7 (decision)", "한 번만");
+        // `/clear` 뒤: 코어가 다른 세션(새 대화)의 답을 준다 → 그 대화에는 사용자 칸을 처음부터 다시 알린다 (검토 R5)
+        s2.core.sid = "s2".into();
+        let r = call(&mut s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
+        assert!(r["content"][0]["text"].as_str().unwrap().contains("(User sections on the board: 요구사항 = 사용자가 요구한 것, 위험 = 깨질 것."), "{r}");
         let r = s.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2099-01-01"}})).await.unwrap();
         assert_eq!(r["result"]["protocolVersion"], PROTOCOL_VERSIONS[0], "모르는 버전이면 아는 가장 새 버전");
         assert!(s.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await.is_none(), "알림에는 답하지 않는다");
@@ -421,6 +456,23 @@ mod tests {
         let r = s.handle(&json!({"jsonrpc": "2.0", "id": "probe", "method": "server/discover", "params": {}})).await.unwrap();
         assert_eq!(r["error"]["code"], -32601);
         assert_eq!(r["id"], "probe");
+    }
+
+    /// `--launch`로 띄우면 모든 코어 요청에 실행 id를 싣는다: `/clear`로 프로세스가 새 세션에 넘어가면 코어가 그 세션으로 보낸다 (ADR-0033)
+    #[tokio::test]
+    async fn every_core_call_carries_the_launch_id() {
+        let mut s = server().with_launch(Some("L1".into()));
+        s.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})).await.unwrap();
+        call(&mut s, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
+        call(&mut s, "board_read", json!({}), json!({})).await;
+        call(&mut s, "board_remove", json!({"id": "b7"}), json!({})).await;
+        assert!(s.core.calls.len() >= 4);
+        for (m, p) in &s.core.calls {
+            assert_eq!((p["sessionId"].as_str(), p["launchId"].as_str()), (Some("s1"), Some("L1")), "{m}: {p}");
+        }
+        let mut plain = server();
+        call(&mut plain, "board_read", json!({}), json!({})).await;
+        assert!(plain.core.calls[0].1.get("launchId").is_none(), "없으면 싣지 않는다");
     }
 
     #[tokio::test]

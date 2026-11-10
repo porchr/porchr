@@ -325,6 +325,38 @@ pub fn read(dir: &Path, f: impl FnMut(Record)) -> Result<ReadReport> {
     read_opened(open_segments(dir)?, f)
 }
 
+/// 원본에서 에이전트가 마지막으로 쓴 대화 id (Claude `session_id`, ADR-0033): 마지막 턴 끝(`result`)의 것, 턴 끝이 없으면 마지막
+/// `system/init`의 것. 표준 출력 줄만 본다. 이 칸이 생기기 전 세션을 처음 다시 띄울 때 한 번 부른다 (`/clear`가 섞인 세션은 마지막 대화로)
+pub fn last_agent_session_id(dir: &Path) -> Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct Msg {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+        subtype: Option<String>,
+        session_id: Option<String>,
+    }
+    let (mut result, mut init) = (None, None);
+    for_each_line(dir, |bytes| {
+        // 거의 모든 줄을 건너뛴다: 읽어 볼 것은 대화 id가 든 턴 끝과 init 줄뿐이다
+        let has = |pat: &[u8]| bytes.windows(pat.len()).any(|w| w == pat);
+        if !has(b"\"session_id\"") || !(has(b"\"result\"") || has(b"\"init\"")) {
+            return Ok(());
+        }
+        let Ok(line) = serde_json::from_slice::<RawLine>(bytes) else { return Ok(()) };
+        if line.dir != RawDir::Out {
+            return Ok(());
+        }
+        let Ok(m) = serde_json::from_str::<Msg>(line.msg.get()) else { return Ok(()) };
+        match (m.kind.as_deref(), m.subtype.as_deref(), m.session_id) {
+            (Some("result"), _, Some(id)) => result = Some(id),
+            (Some("system"), Some("init"), Some(id)) => init = Some(id),
+            _ => {}
+        }
+        Ok(())
+    })?;
+    Ok(result.or(init))
+}
+
 /// 지금 조각을 마지막으로 쓴 때 (없으면 None)
 pub fn active_modified(dir: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(dir.join(ACTIVE)).and_then(|m| m.modified()).ok()

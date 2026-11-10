@@ -82,6 +82,9 @@ pub enum EventBody {
     /// porchr가 에이전트 CLI를 띄우며 더한 것 (ADR-0023, PHILOSOPHY.md 3번): 인자, 뺀 환경 변수 이름, MCP 서버와 안내 글.
     /// 띄울 때마다 남긴다. porchr-ui는 대화에 그리지 않는다 (사용자는 기록과 코어 README로 확인한다, ADR-0025)
     AgentLaunch(AgentLaunch),
+    /// 에이전트가 새 대화를 열어(Claude `/clear`) porchr 세션이 갈렸다 (ADR-0033). 앞 세션 끝(`clearedTo`)과 새 세션 맨 앞
+    /// (`clearedFrom`)에 하나씩. UI는 서로를 가리키는 한 줄로 그린다
+    SessionCleared(SessionCleared),
 }
 
 impl EventBody {
@@ -106,6 +109,7 @@ impl EventBody {
             Self::PromptSuggestion(_) => "prompt_suggestion",
             Self::AgentOutput(_) => "agent_output",
             Self::AgentLaunch(_) => "agent_launch",
+            Self::SessionCleared(_) => "session_cleared",
         }
     }
 
@@ -306,6 +310,27 @@ pub struct AgentLaunch {
     /// 띄운 porchr의 버전 (ADR-0031). 2026-11-07 전 기록에는 없다 (모름)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub porchr_version: Option<String>,
+    /// 이 실행(띄운 프로세스 하나)의 id. 원본 실행 머리줄의 `launchId`와 같다 (ADR-0033). 2026-11-10 전 기록에는 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_id: Option<String>,
+    /// 새로 띄운 것이 아니라 이 세션에서 `/clear`로 넘어온 프로세스다 (ADR-0033). 그 세션에서 띄울 때의 기록을 그대로 옮긴 것
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleared_from: Option<String>,
+}
+
+/// `/clear`로 갈린 두 세션을 잇는다 (ADR-0033). 앞 세션 쪽에는 `clearedTo`, 새 세션 쪽에는 `clearedFrom`만 있다
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCleared {
+    /// 앞 세션 (새 세션 맨 앞의 이벤트)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleared_from: Option<String>,
+    /// 새 세션 (앞 세션 끝의 이벤트)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleared_to: Option<String>,
+    /// 에이전트가 알린 까닭 그대로 (Claude `conversation_reset.trigger`: `clear`). 알리지 않았으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
 }
 
 /// 인자 한 갈래

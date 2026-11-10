@@ -7,6 +7,9 @@
 //!   안 끝나면 [`AgentProcess::kill`]
 //!
 //! 어댑터는 세션 상태(idle/running…)를 직접 바꾸지 않는다. 세션이 이벤트를 보고 바꾼다.
+//!
+//! sink는 세션이 아니라 그 프로세스의 중계([`crate::route::ProcessSink`])다: 에이전트가 새 대화를 열면(`/clear`) 코어가
+//! 세션을 가르고 중계가 새 세션을 가리킨다 (ADR-0033). 어댑터는 턴 끝마다 그 턴의 대화 id를 [`AgentSink::conversation`]으로 알린다
 
 use anyhow::Result;
 use porchr_proto::store::InputBy;
@@ -35,6 +38,11 @@ pub trait AgentAdapter: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct SpawnSpec {
     pub session_id: String,
+    /// 에이전트에 넘길 대화 id (ADR-0033): 처음이면 이 id로 새 대화를 열고, 이어가기면 이 대화를 잇는다.
+    /// 세션 id와 같다. 다른 것은 `/clear`가 섞인 옛 세션뿐이다 (그 마지막 대화)
+    pub agent_session_id: String,
+    /// 이 실행의 id (`agent_launch.launchId`, 원본 실행 머리줄). MCP 서버에도 넘긴다: 보드 요청을 그 프로세스가 지금 붙은 세션으로
+    pub launch_id: String,
     pub cwd: PathBuf,
     /// 전에 띄운 적이 있으면 이어가기로 띄운다
     pub resume: bool,
@@ -106,6 +114,13 @@ pub trait AgentSink: Send + Sync {
 
     /// 프로세스가 끝났다
     fn exited(&self, code: Option<i32>);
+
+    /// 턴 끝: 에이전트가 그 턴에 쓴 대화 id (Claude `result.session_id`)와, 그 턴에 새 대화를 열었다면 그 까닭
+    /// (Claude `conversation_reset.trigger`). 그 턴의 `turn_ended`보다 **먼저** 부른다. 지금 세션의 대화 id와 다르면 코어가
+    /// 그 턴 끝에서 세션을 가른다 (ADR-0033). 대화 id를 모르면 부르지 않는다
+    fn conversation(&self, agent_session_id: &str, trigger: Option<&str>) {
+        let _ = (agent_session_id, trigger);
+    }
 }
 
 /// CLI와 주고받은 줄 하나 (줄바꿈 없이, 주고받은 글 그대로)

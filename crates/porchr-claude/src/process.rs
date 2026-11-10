@@ -163,6 +163,7 @@ fn on_line(line: &[u8], sink: &Arc<dyn AgentSink>, weak: &mpsc::WeakUnboundedSen
                 Out::PermissionRequested(req, data) => sink.permission_requested(req, data),
                 Out::ElicitationRequested(req, data) => sink.elicitation_requested(req, data),
                 Out::Withdrawn(rid) => sink.request_withdrawn(&rid),
+                Out::Conversation { agent_session_id, trigger } => sink.conversation(&agent_session_id, trigger.as_deref()),
                 // 모르는 제어 요청: 오류로 답한다. 무엇을 물었고 무엇이라 답했는지는 normalize가 agent_output으로 낸다 (ADR-0023)
                 Out::Unsupported { request_id, subtype } => {
                     let line = crate::normalize::unsupported_reply(&request_id, &subtype).to_string();

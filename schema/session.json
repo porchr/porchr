@@ -73,6 +73,27 @@
             "null"
           ],
           "description": "사람이 알아보는 이름: 첫 질문의 앞부분"
+        },
+        "agentSessionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "에이전트가 이 세션에 쓰는 대화 id (Claude session id). 다시 띄울 때 이것으로 이어간다 (ADR-0033).\n처음 띄울 때 적는다 (세션 id와 같다). 세션 id와 다른 것은 이 칸이 생기기 전(2026-11-10)에 `/clear`가 섞인 세션뿐이다\n(마지막 대화 id). 없으면(그전 세션) 다시 띄울 때 원본에서 찾아 적는다"
+        },
+        "clearedFrom": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이 세션을 `/clear`로 연 앞 세션 (ADR-0033)"
+        },
+        "clearedTo": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "이 세션에서 `/clear`로 연 세션들 (연 차례). 앞 세션으로 돌아가 이어가다 또 `/clear`하면 늘어난다"
         }
       },
       "required": [

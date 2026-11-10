@@ -224,31 +224,36 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
         }
         method::BOARD_GET => {
             let lang = board_lang_of(&params);
-            let p: SessionRef = parse_in(params, lang)?;
-            let s = hub.resolve_in(&p.session_id, lang)?;
+            let p: porchr_proto::rpc::BoardGetParams = parse_in(params, lang)?;
+            let s = hub.board_target(&p.session_id, p.launch_id.as_deref(), lang)?;
             let (path, board) = hub.board_get(&s, lang)?;
             to_value(BoardResult { session_id: s.id.clone(), path: path.display().to_string(), board })
         }
         method::BOARD_ADD => {
             let lang = board_lang_of(&params);
             let p: BoardAddParams = parse_in(params, lang)?;
-            let s = hub.resolve_in(&p.session_id, lang)?;
+            let s = hub.board_target(&p.session_id, p.launch_id.as_deref(), lang)?;
             let item = hub.board_add(&s, p).await?;
             to_value(BoardItemResult { session_id: s.id.clone(), item })
         }
         method::BOARD_UPDATE => {
             let lang = board_lang_of(&params);
             let p: BoardUpdateParams = parse_in(params, lang)?;
-            let s = hub.resolve_in(&p.session_id, lang)?;
+            let s = hub.board_target(&p.session_id, p.launch_id.as_deref(), lang)?;
             let item = hub.board_update(&s, p).await?;
             to_value(BoardItemResult { session_id: s.id.clone(), item })
         }
         method::BOARD_REMOVE => {
             let lang = board_lang_of(&params);
             let p: BoardRemoveParams = parse_in(params, lang)?;
-            let s = hub.resolve_in(&p.session_id, lang)?;
+            let s = hub.board_target(&p.session_id, p.launch_id.as_deref(), lang)?;
             let item = hub.board_remove(&s, p)?;
             to_value(BoardItemResult { session_id: s.id.clone(), item })
+        }
+        method::BOARD_COPY => {
+            let p: porchr_proto::rpc::BoardCopyParams = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            to_value(hub.board_copy(&s, p)?)
         }
         method::BOARD_SECTION_ADD => {
             let lang = board_lang_of(&params);

@@ -209,6 +209,12 @@ pub struct SessionInfo {
     /// 마지막 활동 시각 (유닉스 밀리초): 마지막 이벤트. 옛 코어는 보내지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_ts: Option<u64>,
+    /// 이 세션을 `/clear`로 연 앞 세션 (ADR-0033)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleared_from: Option<String>,
+    /// 이 세션에서 `/clear`로 연 세션들 (연 차례)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cleared_to: Vec<String>,
 }
 
 impl SessionInfo {

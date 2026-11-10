@@ -5,6 +5,7 @@
 #       에이전트 입출력 그대로(ADR-0023: agent_launch, pass_env, agent_output, 서브에이전트, 그림 결과, 거절 글)
 #       세션을 넘는 검색(ADR-0026: 턴이 끝나면 바로 찾힌다, 종류·범위, 보드, 서브에이전트, 에이전트 출력, 지우면 빠진다, reindex)
 #       저장 형식(ADR-0031: 실행 머리줄, 바이트 그대로, by·client, 계정 정보, 압축·raw_keep_days(ADR-0030), 모르는 형식, 섞인 세션)
+#       /clear 새 세션(ADR-0033: 턴 끝에서 가르기, 프로세스·MCP 보드 요청 넘기기, 다시 띄우면 세션마다 자기 대화)
 # 섞인 세션(옛 porchr로 쓰고 새 porchr로 이어가기)은 PORCHR_OLD_BIN=<이 묶음 전 porchr 바이너리>일 때만 (이름이 porchr여야 데몬을 띄운다)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
 set -euo pipefail
@@ -655,7 +656,7 @@ runs = [r for r in recs if r["dir"] == "run"]
 assert recs[0]["dir"] == "run", f"첫 줄은 실행 머리줄: {lines[0][:120]}"
 assert len(runs) == 2, f"실행 머리줄 둘 (처음 + 이어가기): {len(runs)}"
 for r in runs:
-    assert set(r) == {"ts", "dir", "format", "porchr", "adapter", "adapterVersion"}, r
+    assert set(r) == {"ts", "dir", "format", "porchr", "adapter", "adapterVersion", "launchId"}, r
     assert (r["format"], r["porchr"], r["adapter"]) == (2, ver, "claude") and r["adapterVersion"], r
 # CLI가 낸 줄은 바이트 그대로 (가짜는 ", "·": "로 띄어 쓴다. 읽었다가 다시 쓰면 띄어쓰기가 사라진다)
 got = [l for l, r in zip(lines, recs) if r["dir"] == "out"]
@@ -791,5 +792,46 @@ else
   echo "  --  섞인 세션은 건너뜀 (PORCHR_OLD_BIN이 없다)"
 fi
 unset PORCHR_FAKE_OUT_LOG PORCHR_FAKE_ACCOUNT_EMAIL
+
+# /clear 새 세션 (ADR-0033): 가짜 claude가 /clear에 진짜처럼 같은 프로세스에서 새 대화 id를 연다 → 코어가 그 턴 끝에서 같은 폴더의
+# 새 세션(id = 새 대화 id)으로 가른다. 도는 프로세스가 넘어가고(다시 띄우지 않는다), MCP 보드 요청은 새 세션의 보드로,
+# 다시 띄우면 세션마다 자기 대화를 잇는다
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_ARGV_LOG="$TMP/argv-clear.log"
+export PORCHR_FAKE_MCP_CALLS_AFTER_CLEAR='[{"name":"board_add","arguments":{"kind":"note","text":"clear 뒤에 적은 메모"}}]'
+SIDC="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$SIDC" "암호는 '바나나'야. 'ok'라고만 답해." --wait > /dev/null
+"$BIN" prompt "$SIDC" "/clear" --wait > "$TMP/clear.txt"
+NEWC="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["clearedTo"][0])' "$TMP/state/sessions/$SIDC/session.json")" || fail "앞 세션 session.json에 clearedTo가 없다"
+[ "$NEWC" != "$SIDC" ] || fail "새 세션은 다른 id다"
+python3 -I - "$TMP/state/sessions/$NEWC/session.json" "$SIDC" "$SANDBOX" <<'PY' || fail "새 세션 session.json (위 오류)"
+import json, os, sys
+m = json.load(open(sys.argv[1]))
+assert m["clearedFrom"] == sys.argv[2] and m["agentSessionId"] == m["sessionId"] and m["started"] is True, m
+assert os.path.realpath(m["cwd"]) == os.path.realpath(sys.argv[3]), m
+assert "title" not in m, "제목은 새 세션의 첫 글"
+PY
+grep -q '"session_id": *"'"$NEWC"'"' "$TMP/state/sessions/$SIDC/raw.jsonl" || fail "/clear 턴(새 id의 init·result)은 앞 세션 원본에"
+head -1 "$TMP/state/sessions/$NEWC/raw.jsonl" | grep -q '"dir":"run".*"clearedFrom":"'"$SIDC"'"' || fail "새 세션 원본은 넘어온 실행의 머리줄부터: $(head -1 "$TMP/state/sessions/$NEWC/raw.jsonl")"
+"$BIN" events "$SIDC" > "$TMP/ev-clear-a.jsonl"
+"$BIN" events "$NEWC" > "$TMP/ev-clear-b.jsonl"
+tail -2 "$TMP/ev-clear-a.jsonl" | head -1 | grep -q '"kind":"session_cleared".*"clearedTo":"'"$NEWC"'".*"trigger":"clear"' || fail "앞 세션 끝에 이어짐: $(tail -3 "$TMP/ev-clear-a.jsonl")"
+head -1 "$TMP/ev-clear-b.jsonl" | grep -q '"kind":"session_cleared".*"clearedFrom":"'"$SIDC"'"' || fail "새 세션 맨 앞에 이어짐: $(head -3 "$TMP/ev-clear-b.jsonl")"
+grep -q '"kind":"agent_launch".*"clearedFrom":"'"$SIDC"'"' "$TMP/ev-clear-b.jsonl" || fail "새 세션에도 넘어온 프로세스의 실행 기록"
+grep -q "$NEWC" <<<"$("$BIN" ls)" || fail "porchr ls에 새 세션"
+"$BIN" prompt "$NEWC" "암호가 뭐였지? 단어 하나로만 답해." --wait > "$TMP/clear2.txt"
+[ "$(wc -l < "$TMP/argv-clear.log" | tr -d ' ')" = 1 ] || fail "새 세션은 넘어온 프로세스로 (다시 띄우지 않는다): $(cat "$TMP/argv-clear.log")"
+grep -q -- '\\"--launch\\"' "$TMP/argv-clear.log" || fail "porchr MCP 서버에 실행 id를 넘긴다"
+grep -q "clear 뒤에 적은 메모" <<<"$("$BIN" board "$NEWC")" || fail "MCP 보드 요청(--session 앞 세션)은 프로세스가 지금 붙은 새 세션 보드로: $("$BIN" board "$NEWC" 2>&1)"
+grep -q "clear 뒤에 적은 메모" <<<"$("$BIN" board "$SIDC" 2>&1 || true)" && fail "앞 세션 보드에 들어가면 안 된다"
+grep -q '"by":"user"' "$TMP/state/sessions/$NEWC/raw.jsonl" || fail "새 세션에 보낸 질문은 새 세션 원본에"
+pass "/clear: 그 턴 끝에서 같은 폴더의 새 세션(id = 새 대화 id)으로 가른다, 프로세스·MCP 보드 요청이 넘어간다, 앞뒤 이어짐 이벤트"
+"$BIN" stop > /dev/null
+"$BIN" prompt "$SIDC" "앞 대화로" --wait > /dev/null
+"$BIN" prompt "$NEWC" "새 대화로" --wait > /dev/null
+sed -n 2p "$TMP/argv-clear.log" | grep -q -- '"--resume", "'"$SIDC"'"' || fail "앞 세션은 앞 대화를 잇는다: $(sed -n 2p "$TMP/argv-clear.log")"
+sed -n 3p "$TMP/argv-clear.log" | grep -q -- '"--resume", "'"$NEWC"'"' || fail "새 세션은 새 대화를 잇는다: $(sed -n 3p "$TMP/argv-clear.log")"
+"$BIN" stop > /dev/null
+unset PORCHR_FAKE_MCP_CALLS_AFTER_CLEAR
+pass "/clear: 다시 띄우면 세션마다 자기 대화를 잇는다 (앞 세션이 /clear 앞으로 돌아가지 않는다)"
 
 echo "PASS"

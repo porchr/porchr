@@ -267,7 +267,8 @@ pub fn board_docs(session_id: &str, board: &porchr_proto::Board, ts: u64) -> Vec
         .map(|i| SearchDoc {
             session_id: session_id.into(),
             kind: SearchKind::Board,
-            seq: i.seq,
+            // 원래 메시지가 다른 세션에 있는 항목(복사한 것, ADR-0033)은 이 세션의 seq가 아니다: 보드 항목으로만 찾는다
+            seq: i.seq.filter(|_| i.seq_session.is_none()),
             board_item_id: Some(i.id.clone()),
             ts,
             parent_tool_call_id: None,
@@ -525,6 +526,8 @@ mod tests {
             mcp_servers: vec![],
             control_requests: vec![],
             porchr_version: None,
+            launch_id: None,
+            cleared_from: None,
         });
         let denied = EventBody::PermissionResolved(PermissionResolved {
             request_id: "p1".into(),
@@ -559,6 +562,7 @@ mod tests {
             detail: detail.map(String::from),
             done: false,
             seq,
+            seq_session: None,
         };
         let board = Board { items: vec![item("b1", "trigram으로 찾는다", Some("unicode61은 낱말 가운데를 놓친다"), Some(12)), item("b2", "메모", None, None)], sections: vec![] };
         let docs = board_docs("s", &board, 777);

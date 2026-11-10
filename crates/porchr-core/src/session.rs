@@ -7,8 +7,8 @@ use crate::index::{Index, SessionRow};
 use crate::store::{self, EventLog, EventReader, JsonlEventLog, SessionMeta};
 use anyhow::Result;
 use porchr_proto::{
-    ContentChunk, Decision, ElicitationAction, ElicitationRequest, ElicitationResolved, Event, EventBody, PermissionRequest,
-    PermissionResolved, SessionInfo, SessionState, SessionStatePatch, TurnEnded,
+    AgentLaunch, ContentChunk, Decision, ElicitationAction, ElicitationRequest, ElicitationResolved, Event, EventBody, PermissionRequest,
+    PermissionResolved, RateLimit, SessionInfo, SessionState, SessionStatePatch, TurnEnded,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -75,6 +75,11 @@ struct Inner {
     pending: BTreeMap<String, Pending>,
     /// 마지막 이벤트 시각 (밀리초). 열 때는 이벤트 파일의 수정 시각
     updated_ts: u64,
+    /// 이 코어에서 낸 에이전트 상태(`session_state`의 `state` 밖의 칸)를 합친 것, 마지막 사용률, 마지막 실행 기록.
+    /// `/clear`로 가른 새 세션의 머리줄·에이전트 줄을 채운다 (ADR-0033). 코어가 다시 뜨면 비어 있다 (그때는 프로세스도 없다)
+    agent_state: SessionStatePatch,
+    rate: Option<RateLimit>,
+    launch: Option<AgentLaunch>,
 }
 
 pub struct Channels {
@@ -107,7 +112,16 @@ impl Session {
             cwd: meta.cwd.clone(),
             created_ts: meta.created_ts,
             dir,
-            inner: Mutex::new(Inner { log: Box::new(log), state, meta, pending: BTreeMap::new(), updated_ts }),
+            inner: Mutex::new(Inner {
+                log: Box::new(log),
+                state,
+                meta,
+                pending: BTreeMap::new(),
+                updated_ts,
+                agent_state: SessionStatePatch::default(),
+                rate: None,
+                launch: None,
+            }),
             reader,
             process: Mutex::new(None),
             prompt_lock: Mutex::new(()),
@@ -179,6 +193,8 @@ impl Session {
             pending_elicitations: g.pending.values().filter_map(|p| p.elicitation().map(ElicitationRequest::pending)).collect(),
             title: g.meta.title.clone(),
             updated_ts: Some(g.updated_ts),
+            cleared_from: g.meta.cleared_from.clone(),
+            cleared_to: g.meta.cleared_to.clone(),
         }
     }
 
@@ -275,12 +291,127 @@ impl Session {
         }
     }
 
-    /// 원본에 실행 머리줄을 쓴다 (ADR-0031 Q2). CLI를 띄우기 바로 전에 부른다: 띄우지 못해도 띄우려 한 사실이 남는다
-    pub fn begin_run(&self, adapter: &str, adapter_version: &str) {
-        let header = porchr_proto::store::RunHeader::new(crate::now_ms(), crate::PORCHR_VERSION, adapter, adapter_version);
+    /// 원본에 실행 머리줄을 쓴다 (ADR-0031 Q2). CLI를 띄우기 바로 전에 부른다: 띄우지 못해도 띄우려 한 사실이 남는다.
+    /// `cleared_from`: 새로 띄운 것이 아니라 그 세션에서 `/clear`로 넘어온 실행 (ADR-0033)
+    pub fn begin_run(&self, adapter: &str, adapter_version: &str, launch_id: &str, cleared_from: Option<&str>) {
+        let header = porchr_proto::store::RunHeader {
+            launch_id: Some(launch_id.to_string()),
+            cleared_from: cleared_from.map(String::from),
+            ..porchr_proto::store::RunHeader::new(crate::now_ms(), crate::PORCHR_VERSION, adapter, adapter_version)
+        };
         if let Err(e) = self.inner.lock().unwrap().log.append_run(&header) {
             plog!("{}", t!("session.run_header_failed", id = self.id, error = format!("{e:#}")));
         }
+    }
+
+    /// 에이전트가 이 세션에 쓰는 대화 id (ADR-0033). 적지 않았으면 세션 id
+    pub fn agent_session_id(&self) -> String {
+        self.inner.lock().unwrap().meta.agent_session_id.clone().unwrap_or_else(|| self.id.clone())
+    }
+
+    /// 띄울 때 넘길 대화 id (ADR-0033). 처음 띄우는 세션은 세션 id. 이 칸이 없는 옛 세션은 원본에서 에이전트의 마지막 대화 id를
+    /// 한 번 찾아 적는다 (`/clear`가 섞인 세션은 마지막 대화로 이어간다. 못 찾으면 세션 id)
+    pub fn agent_session_for_launch(&self) -> String {
+        let (known, started) = {
+            let g = self.inner.lock().unwrap();
+            (g.meta.agent_session_id.clone(), g.meta.started)
+        };
+        if let Some(id) = known {
+            return id;
+        }
+        let id = if started {
+            match crate::raw::last_agent_session_id(&self.dir) {
+                Ok(Some(found)) => {
+                    if found != self.id {
+                        plog!("{}", t!("session.resume_last_conversation", id = self.id, agent_id = found));
+                    }
+                    found
+                }
+                Ok(None) => self.id.clone(),
+                Err(e) => {
+                    plog!("{}", t!("session.last_conversation_failed", id = self.id, error = format!("{e:#}")));
+                    self.id.clone()
+                }
+            }
+        } else {
+            self.id.clone()
+        };
+        let meta = {
+            let mut g = self.inner.lock().unwrap();
+            g.meta.agent_session_id = Some(id.clone());
+            g.meta.clone()
+        };
+        if let Err(e) = self.save_meta(&meta) {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+        id
+    }
+
+    /// 에이전트가 이 세션의 대화 id를 바꿨다 (새 세션으로 가르지 못할 때만, ADR-0033). 다음에 띄우면 이것으로 이어간다
+    pub fn set_agent_session_id(&self, id: &str) {
+        let meta = {
+            let mut g = self.inner.lock().unwrap();
+            g.meta.agent_session_id = Some(id.to_string());
+            g.meta.clone()
+        };
+        if let Err(e) = self.save_meta(&meta) {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+    }
+
+    /// `/clear`로 새 세션을 열었다: `cleared_to`에 더하고 목록에 알린다 (ADR-0033)
+    pub fn note_cleared_to(&self, id: &str) {
+        let meta = {
+            let mut g = self.inner.lock().unwrap();
+            g.meta.cleared_to.push(id.to_string());
+            g.meta.clone()
+        };
+        if let Err(e) = self.save_meta(&meta) {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+        self.notify_changed();
+    }
+
+    /// 새 세션에 옮길 에이전트 상태: 합친 `session_state`(state 밖), 마지막 사용률, 마지막 실행 기록 (ADR-0033)
+    pub fn agent_snapshot(&self) -> (SessionStatePatch, Option<RateLimit>, Option<AgentLaunch>) {
+        let g = self.inner.lock().unwrap();
+        (g.agent_state.clone(), g.rate.clone(), g.launch.clone())
+    }
+
+    /// `/clear`로 가른 앞 세션: 그 `/clear`가 이 세션의 첫 글이었으면(앞 세션에서 연 세션도 아니고, 옛 섞인 대화도 아니다) 에이전트가
+    /// 이 세션의 대화를 남기지 않았다 (Claude Code는 첫 글이 `/clear`면 그 대화 파일을 쓰지 않는다, 2.1.322로 확인). 띄운 적 없는 세션으로
+    /// 되돌려 다음에는 이어가지 않고 그 id로 새로 연다. 되돌렸으면 true
+    pub fn forget_unsaved_conversation(&self) -> bool {
+        let meta = {
+            let mut g = self.inner.lock().unwrap();
+            let m = &g.meta;
+            let first_prompt = m.turns <= 1 && m.cleared_from.is_none() && m.agent_session_id.as_deref().is_none_or(|a| a == self.id);
+            if !first_prompt || !m.started {
+                return false;
+            }
+            g.meta.started = false;
+            g.meta.clone()
+        };
+        if let Err(e) = self.save_meta(&meta) {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+        true
+    }
+
+    /// 목록에 넣지 못하고 버리는 세션 (`/clear`로 가르다 그만둔 새 세션): 뒤늦은 알림·저장을 하지 않는다
+    pub fn mark_removed(&self) {
+        *self.removed.lock().unwrap() = true;
+    }
+
+    /// 프로세스를 꺼낸다 (`/clear`로 새 세션에 넘길 때). 이 세션은 프로세스가 없는 세션이 된다
+    pub fn take_process(&self) -> Option<Box<dyn AgentProcess>> {
+        self.process.lock().unwrap().take()
+    }
+
+    /// 다른 세션에서 넘어온 프로세스를 둔다 (ADR-0033). 턴 밖이다
+    pub fn adopt_process(&self, p: Box<dyn AgentProcess>) {
+        *self.process.lock().unwrap() = Some(p);
+        self.set_state(SessionState::Idle);
     }
 
     /// 띄운 프로세스를 둔다. `decided`: 처음 띄울 때 정한 권한 모드 (띄운 뒤에야 세션에 남긴다)
@@ -417,6 +548,12 @@ impl Session {
                     g.state = *s;
                     changed = true;
                 }
+            }
+            match &body {
+                EventBody::SessionState(p) => merge_agent_state(&mut g.agent_state, p),
+                EventBody::RateLimit(r) => g.rate = Some(r.clone()),
+                EventBody::AgentLaunch(l) => g.launch = Some(l.clone()),
+                _ => {}
             }
             match g.log.append(body) {
                 Ok(ev) => {
@@ -699,6 +836,24 @@ impl Want {
     }
 }
 
+/// `session_state`의 `state` 밖의 칸을 합친다 (온 칸만 바꾼다). 칸을 빠짐없이 풀어서, 칸이 늘면 여기서 컴파일이 멈춘다
+fn merge_agent_state(into: &mut SessionStatePatch, p: &SessionStatePatch) {
+    let SessionStatePatch { state: _, model, permission_mode, login, tools, mcp_servers, agent_version, background_tasks, effort } = p;
+    fn take<T: Clone>(into: &mut Option<T>, from: &Option<T>) {
+        if from.is_some() {
+            into.clone_from(from);
+        }
+    }
+    take(&mut into.model, model);
+    take(&mut into.permission_mode, permission_mode);
+    take(&mut into.login, login);
+    take(&mut into.tools, tools);
+    take(&mut into.mcp_servers, mcp_servers);
+    take(&mut into.agent_version, agent_version);
+    take(&mut into.background_tasks, background_tasks);
+    take(&mut into.effort, effort);
+}
+
 /// 답을 받기 전에 닫힌 권한 요청이나 질문
 fn closed_event(request_id: String, is_elicitation: bool, by: &str, why: &str) -> EventBody {
     if is_elicitation {
@@ -799,6 +954,9 @@ mod tests {
             turns: 0,
             turn_start_seq: 0,
             title: None,
+            agent_session_id: None,
+            cleared_from: None,
+            cleared_to: vec![],
         }
     }
 

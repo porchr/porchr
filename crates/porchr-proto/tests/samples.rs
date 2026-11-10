@@ -175,7 +175,12 @@ pub fn bodies() -> Vec<EventBody> {
             }],
             control_requests: vec!["initialize".into(), "mcp_status".into()],
             porchr_version: Some("0.1.0".into()),
+            launch_id: Some("5d1c0b8e-6f3a-4c2d-9e7b-1a2b3c4d5e6f".into()),
+            cleared_from: None,
         }),
+        // `/clear`로 갈린 세션 (ADR-0033): 앞 세션 끝과 새 세션 맨 앞
+        EventBody::SessionCleared(SessionCleared { cleared_from: None, cleared_to: Some("5cc15978-2144-4a8d-bf4f-51561fa43bf9".into()), trigger: Some("clear".into()) }),
+        EventBody::SessionCleared(SessionCleared { cleared_from: Some("0195a2ae-4af5-4544-8295-dd4f2c97f8a8".into()), cleared_to: None, trigger: Some("clear".into()) }),
         EventBody::PromptSuggestion(PromptSuggestion { suggestion: "시험도 돌려 줘".into() }),
         EventBody::RateLimit(RateLimit { status: Some("allowed".into()), five_hour: Some(0.04), seven_day: Some(0.09), resets_at: Some(1793457600) }),
         EventBody::error("에이전트를 띄우지 못했다"),

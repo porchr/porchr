@@ -1,6 +1,6 @@
 [package]
 name = "porchr-claude"
-description = "porchr 에이전트 어댑터: 설치된 Claude Code CLI를 stream-json으로 띄운다 (ADR-0002)"
+description = "porchr agent adapter: runs the installed Claude Code CLI over stream-json"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

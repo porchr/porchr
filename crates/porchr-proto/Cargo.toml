@@ -1,6 +1,6 @@
 [package]
 name = "porchr-proto"
-description = "porchr 코어와 클라이언트가 같이 쓰는 메시지·이벤트 타입 (공개 계약, ADR-0012·0014)"
+description = "Message and event types shared by the porchr core and clients (the public protocol)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

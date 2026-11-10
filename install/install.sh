@@ -20,12 +20,32 @@
 set -eu
 
 say() { printf '%s\n' "$*"; }
-die() { printf 'porchr 설치: %s\n' "$*" >&2; exit 1; }
+die() { printf '%s: %s\n' "$(m 'porchr 설치' 'porchr install')" "$*" >&2; exit 1; }
 has() { command -v "$1" >/dev/null 2>&1; }
+
+# 글 언어 (로드맵 8c, ADR-0028·0032): porchr와 같은 설정 파일의 맨 위 lang = "ko"면 한국어, 아니면 영어. 로케일은 보지 않는다.
+# 설정 파일 자리는 porchr와 같다 (PORCHR_CONFIG > XDG_CONFIG_HOME/porchr > ~/.config/porchr). 첫 [표] 앞의 lang 줄만 본다
+KO=0
+pick_lang() {
+  # 빈 PORCHR_CONFIG도 porchr처럼 그 자리(없는 파일)로 본다 → 영어
+  if [ "${PORCHR_CONFIG+set}" = set ]; then f=$PORCHR_CONFIG
+  elif [ -n "${XDG_CONFIG_HOME:-}" ]; then f=$XDG_CONFIG_HOME/porchr/config.toml
+  elif [ -n "${HOME:-}" ]; then f=$HOME/.config/porchr/config.toml
+  else return 0; fi
+  [ -f "$f" ] || return 0
+  # 맨 앞 BOM은 떼고(TOML 읽기와 같다), 따옴표 친 키("lang")도 본다
+  bom=$(printf '\357\273\277')
+  v=$(sed -n -e "1s/^$bom//" -e '/^[[:space:]]*\[/q' \
+    -e "s/^[[:space:]]*[\"']\{0,1\}lang[\"']\{0,1\}[[:space:]]*=[[:space:]]*[\"']\([A-Za-z-]*\)[\"'].*/\\1/p" "$f" 2>/dev/null | head -n 1)
+  if [ "$v" = ko ]; then KO=1; fi
+}
+# 두 언어 글: m "한국어" "English"
+m() { if [ "$KO" = 1 ]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
 
 # curl … | sh 로 돌면 $0이 파일이 아니라서 글을 여기에 둔다
 usage() {
-  cat <<'EOF'
+  if [ "$KO" = 1 ]; then
+    cat <<'EOF'
 porchr 설치 스크립트: porchr, porchr-ui, porchr-nvim을 서로 맞는 버전으로 깐다
 
   sh install.sh                      최신 릴리스 (macOS arm64·x86_64)
@@ -36,6 +56,22 @@ porchr 설치 스크립트: porchr, porchr-ui, porchr-nvim을 서로 맞는 버�
 깔리는 곳: ~/.local/bin/{porchr,porchr-ui}, ~/.local/share/porchr/plugins/porchr-nvim/
 다시 돌리면 업그레이드다. 돌고 있는 코어는 건드리지 않는다 (도는 턴이 없을 때 porchr stop).
 셸 설정 파일, ~/.config, 기록은 건드리지 않고 claude(Claude Code)는 깔지 않는다.
+설치 스크립트의 글은 설정 파일(~/.config/porchr/config.toml) 맨 위 lang을 따른다.
+EOF
+    return 0
+  fi
+  cat <<'EOF'
+porchr installer: installs porchr, porchr-ui and porchr-nvim at matching versions
+
+  sh install.sh                      latest release (macOS arm64·x86_64)
+  sh install.sh --version 0.1.0      that release
+  sh install.sh --from-source        build with cargo (the only way on Linux). --source-dir DIR: use porchr·porchr-ui·porchr-nvim in DIR
+  sh install.sh --uninstall          remove only what this script installed (keeps history and settings)
+
+Installs to: ~/.local/bin/{porchr,porchr-ui}, ~/.local/share/porchr/plugins/porchr-nvim/
+Run it again to upgrade. A running core is left alone (run porchr stop when no turn is running).
+Doesn't touch shell config files, ~/.config or history, and doesn't install claude (Claude Code).
+Messages follow lang at the top of the settings file (~/.config/porchr/config.toml): lang = "ko" for Korean.
 EOF
 }
 
@@ -54,7 +90,7 @@ core_status() {
   CORE_VERSION=$(printf '%s' "$j" | sed -n 's/.*"core":{[^}]*"version":"\([^"]*\)".*/\1/p')
   CORE_IN_TURN=$(printf '%s' "$j" | sed -n 's/.*"inTurn":\([0-9]*\).*/\1/p')
   CORE_SESSIONS=$(printf '%s' "$j" | sed -n 's/.*"sessions":\([0-9]*\).*/\1/p')
-  : "${CORE_VERSION:=모름}" "${CORE_IN_TURN:=?}" "${CORE_SESSIONS:=?}"
+  : "${CORE_VERSION:=$(m 모름 unknown)}" "${CORE_IN_TURN:=?}" "${CORE_SESSIONS:=?}"
 }
 
 # ~/… 로 보여 준다
@@ -73,7 +109,8 @@ plugin_ours() { [ -f "$RECEIPT" ] && receipt_files "$RECEIPT" | grep -qxF "$1" &
 # ---------------------------------------------------------------- 지우기
 uninstall() {
   if [ ! -f "$RECEIPT" ]; then
-    say "깐 것 목록이 없다 ($(show "$RECEIPT")). 이 스크립트가 깐 것인지 알 수 없어서 아무것도 지우지 않는다. 지우려면 손으로:"
+    say "$(m "깐 것 목록이 없다 ($(show "$RECEIPT")). 이 스크립트가 깐 것인지 알 수 없어서 아무것도 지우지 않는다. 지우려면 손으로:" \
+      "No install record ($(show "$RECEIPT")). Can't tell whether this script installed these, so nothing was removed. To remove them by hand:")"
     for f in "$BIN_DIR/porchr" "$BIN_DIR/porchr-ui" "$PLUGINS_DIR/porchr-nvim"; do
       if [ -e "$f" ] || [ -L "$f" ]; then say "  rm -rf $(shq "$f")"; fi
     done
@@ -85,52 +122,55 @@ uninstall() {
   core_bin=$(printf '%s\n' "$LIST" | grep '/porchr$' | head -n 1 || true)
   core_status "${core_bin:-$BIN_DIR/porchr}"
   if [ "$CORE_RUNNING" = 1 ]; then
-    die "코어가 돌고 있다 (버전 $CORE_VERSION, 세션 ${CORE_SESSIONS}개, 도는 턴 ${CORE_IN_TURN}개). 도는 턴이 없을 때 porchr stop 한 뒤 다시 돌린다"
+    die "$(m "코어가 돌고 있다 (버전 $CORE_VERSION, 세션 ${CORE_SESSIONS}개, 도는 턴 ${CORE_IN_TURN}개). 도는 턴이 없을 때 porchr stop 한 뒤 다시 돌린다" \
+      "The core is running (version $CORE_VERSION, sessions: $CORE_SESSIONS, turns running: $CORE_IN_TURN). Run porchr stop when no turn is running, then run this again")"
   fi
   printf '%s\n' "$LIST" | while IFS= read -r f; do
     [ -n "$f" ] || continue
-    if [ -L "$f" ]; then say "  건너뜀 $(show "$f"): 링크라 건드리지 않는다"; continue; fi
+    if [ -L "$f" ]; then say "  $(m 건너뜀 skipped) $(show "$f"): $(m "링크라 건드리지 않는다" "a symlink, left alone")"; continue; fi
     [ -e "$f" ] || continue
     case "$f" in
       */porchr|*/porchr-ui)
-        if [ ! -f "$f" ]; then say "  건너뜀 $(show "$f"): 파일이 아니다"; continue; fi
+        if [ ! -f "$f" ]; then say "  $(m 건너뜀 skipped) $(show "$f"): $(m "파일이 아니다" "not a file")"; continue; fi
         rm -f "$f" ;;
       */porchr-nvim)
-        if [ ! -d "$f" ] || [ -e "$f/.git" ]; then say "  건너뜀 $(show "$f"): 고치는 중인 폴더(.git)이거나 폴더가 아니다"; continue; fi
+        if [ ! -d "$f" ] || [ -e "$f/.git" ]; then say "  $(m 건너뜀 skipped) $(show "$f"): $(m "고치는 중인 폴더(.git)이거나 폴더가 아니다" "a working copy (.git) or not a folder")"; continue; fi
         rm -rf "$f" ;;
-      *) say "  건너뜀 $(show "$f"): 이 스크립트가 까는 이름이 아니다"; continue ;;
+      *) say "  $(m 건너뜀 skipped) $(show "$f"): $(m "이 스크립트가 까는 이름이 아니다" "not a name this script installs")"; continue ;;
     esac
-    say "  지웠다 $(show "$f")"
+    say "  $(m 지웠다 removed) $(show "$f")"
   done
   rm -f "$RECEIPT"
   rmdir "$PLUGINS_DIR" "$DATA_DIR" 2>/dev/null || true
   if [ -n "${PORCHR_CONFIG:-}" ]; then
-    say "porchr를 지웠다. 기록($(show "$STATE_DIR"))과 설정 파일($(show "$PORCHR_CONFIG"), 옆의 init.lua·themes/도)은 남겼다. 기록까지 지우려면:"
+    say "$(m "porchr를 지웠다. 기록($(show "$STATE_DIR"))과 설정 파일($(show "$PORCHR_CONFIG"), 옆의 init.lua·themes/도)은 남겼다. 기록까지 지우려면:" \
+      "Removed porchr. Kept history ($(show "$STATE_DIR")) and the settings file ($(show "$PORCHR_CONFIG"), and init.lua·themes/ next to it). To remove history too:")"
     say "  rm -rf $(shq "$STATE_DIR")"
   else
-    say "porchr를 지웠다. 기록($(show "$STATE_DIR"))과 설정($(show "$CONFIG_DIR"))은 남겼다. 그것까지 지우려면:"
+    say "$(m "porchr를 지웠다. 기록($(show "$STATE_DIR"))과 설정($(show "$CONFIG_DIR"))은 남겼다. 그것까지 지우려면:" \
+      "Removed porchr. Kept history ($(show "$STATE_DIR")) and settings ($(show "$CONFIG_DIR")). To remove them too:")"
     say "  rm -rf $(shq "$STATE_DIR") $(shq "$CONFIG_DIR")"
   fi
 }
 
 # ---------------------------------------------------------------- 받기 (바이너리)
-fetch() { curl -fsSL --retry 3 --proto '=https,file' -o "$2" "$1" || die "받지 못했다: $1"; }
+fetch() { curl -fsSL --retry 3 --proto '=https,file' -o "$2" "$1" || die "$(m "받지 못했다" "Couldn't download"): $1"; }
 sha256() { if has shasum; then shasum -a 256 "$1" | cut -d' ' -f1; else sha256sum "$1" | cut -d' ' -f1; fi; }
 verify() { # 파일 이름 (SHA256SUMS에 있는 것)
   want=$(awk -v f="$1" '$2 == f || $2 == "*" f { print $1; exit }' "$TMP/SHA256SUMS")
-  [ -n "$want" ] || die "SHA256SUMS에 $1 이 없다"
-  [ "$(sha256 "$TMP/$1")" = "$want" ] || die "$1 의 체크섬이 맞지 않는다 (받은 파일이 깨졌다. 다시 돌린다)"
+  [ -n "$want" ] || die "$(m "SHA256SUMS에 $1 이 없다" "$1 is not in SHA256SUMS")"
+  [ "$(sha256 "$TMP/$1")" = "$want" ] || die "$(m "$1 의 체크섬이 맞지 않는다 (받은 파일이 깨졌다. 다시 돌린다)" "Checksum mismatch for $1 (the download is broken. Run again)")"
 }
 
 read_release() {
-  has curl || die "curl이 없다"
+  has curl || die "$(m "curl이 없다" "curl not found")"
   fetch "$BASE/release.toml" "$TMP/release.toml"
   PV=$(toml_get "$TMP/release.toml" porchr)
   UV=$(toml_get "$TMP/release.toml" porchr_ui)
   NV=$(toml_get "$TMP/release.toml" porchr_nvim)
   CLAUDE_CODE=$(toml_get "$TMP/release.toml" claude_code)
-  [ -n "$PV" ] && [ -n "$UV" ] && [ -n "$NV" ] || die "릴리스 목록(release.toml)을 읽지 못했다: $BASE"
-  [ -z "$VERSION" ] || [ "$VERSION" = "$PV" ] || die "$BASE 는 porchr $PV 릴리스다 (--version $VERSION)"
+  [ -n "$PV" ] && [ -n "$UV" ] && [ -n "$NV" ] || die "$(m "릴리스 목록(release.toml)을 읽지 못했다" "Couldn't read the release list (release.toml)"): $BASE"
+  [ -z "$VERSION" ] || [ "$VERSION" = "$PV" ] || die "$(m "$BASE 는 porchr $PV 릴리스다" "$BASE is the porchr $PV release") (--version $VERSION)"
   # latest로 판을 알았으면 나머지는 그 판 주소로 받는다 (받는 사이에 새 릴리스가 나와도 섞이지 않게)
   if [ "$BASE" = "$LATEST" ]; then BASE=https://github.com/porchr/porchr/releases/download/v$PV; fi
 }
@@ -138,7 +178,8 @@ read_release() {
 fetch_binary() {
   case "$(uname -s)" in
     Darwin) ;;
-    *) die "$(uname -s) 바이너리는 없다 (0.1.0은 macOS만 확인한다). cargo가 있으면 --from-source로 빌드해서 깐다" ;;
+    *) die "$(m "$(uname -s) 바이너리는 없다 (0.1.0은 macOS만 확인한다). cargo가 있으면 --from-source로 빌드해서 깐다" \
+      "No $(uname -s) binaries (0.1.0 is tested on macOS only). With cargo, build and install with --from-source")" ;;
   esac
   ARCH=$(uname -m)
   # Rosetta로 돈 셸이어도 이 Mac이 Apple 칩이면 arm64를 깐다
@@ -146,11 +187,11 @@ fetch_binary() {
   case "$ARCH" in
     arm64|aarch64) TARGET=aarch64-apple-darwin ;;
     x86_64) TARGET=x86_64-apple-darwin ;;
-    *) die "이 칩($ARCH)의 바이너리는 없다" ;;
+    *) die "$(m "이 칩($ARCH)의 바이너리는 없다" "No binaries for this CPU ($ARCH)")" ;;
   esac
   read_release
-  grep -q "\"$TARGET\"" "$TMP/release.toml" || die "porchr $PV 릴리스에 $TARGET 바이너리가 없다"
-  say "porchr $PV 를 받는다 ($TARGET, $BASE)"
+  grep -q "\"$TARGET\"" "$TMP/release.toml" || die "$(m "porchr $PV 릴리스에 $TARGET 바이너리가 없다" "The porchr $PV release has no $TARGET binaries")"
+  say "$(m "porchr $PV 를 받는다" "Downloading porchr $PV") ($TARGET, $BASE)"
   fetch "$BASE/SHA256SUMS" "$TMP/SHA256SUMS"
   for f in "porchr-$PV-$TARGET.tar.gz" "porchr-ui-$UV-$TARGET.tar.gz" "porchr-nvim-$NV.tar.gz"; do
     fetch "$BASE/$f" "$TMP/$f"
@@ -171,30 +212,30 @@ target_dir() {
 }
 
 build_source() {
-  has cargo || die "cargo가 없다 (https://rustup.rs)"
+  has cargo || die "$(m "cargo가 없다" "cargo not found") (https://rustup.rs)"
   if [ -n "$SOURCE_DIR" ]; then
-    SRC=$(cd "$SOURCE_DIR" && pwd) || die "폴더가 없다: $SOURCE_DIR"
+    SRC=$(cd "$SOURCE_DIR" && pwd) || die "$(m "폴더가 없다" "No such folder"): $SOURCE_DIR"
   else
-    has git || die "git이 없다"
+    has git || die "$(m "git이 없다" "git not found")"
     read_release
     SRC=$TMP/src
     GIT=${PORCHR_GIT_URL:-https://github.com/porchr}
     for pair in "porchr:$PV" "porchr-ui:$UV" "porchr-nvim:$NV"; do
       repo=${pair%%:*} ver=${pair#*:}
-      say "받는다: $repo v$ver ($GIT/$repo)"
+      say "$(m 받는다 Cloning): $repo v$ver ($GIT/$repo)"
       git clone -q --depth 1 --branch "v$ver" "$GIT/$repo.git" "$SRC/$repo" 2>/dev/null \
-        || git clone -q --depth 1 --branch "v$ver" "$GIT/$repo" "$SRC/$repo" || die "받지 못했다: $GIT/$repo v$ver"
+        || git clone -q --depth 1 --branch "v$ver" "$GIT/$repo" "$SRC/$repo" || die "$(m "받지 못했다" "Couldn't clone"): $GIT/$repo v$ver"
     done
   fi
   for f in porchr/Cargo.toml porchr-ui/Cargo.toml porchr-nvim/porchr-plugin.toml; do
-    [ -f "$SRC/$f" ] || die "$SRC 에 $f 가 없다 (porchr·porchr-ui·porchr-nvim을 나란히 둔다)"
+    [ -f "$SRC/$f" ] || die "$(m "$SRC 에 $f 가 없다 (porchr·porchr-ui·porchr-nvim을 나란히 둔다)" "$f not found in $SRC (put porchr·porchr-ui·porchr-nvim side by side)")"
   done
-  say "빌드한다: $(show "$SRC") (cargo build --release, 몇 분 걸린다)"
-  (cd "$SRC/porchr" && cargo build --release --locked -p porchr) || die "porchr를 빌드하지 못했다"
-  (cd "$SRC/porchr-ui" && cargo build --release --locked) || die "porchr-ui를 빌드하지 못했다"
+  say "$(m 빌드한다 Building): $(show "$SRC") (cargo build --release, $(m "몇 분 걸린다" "takes a few minutes"))"
+  (cd "$SRC/porchr" && cargo build --release --locked -p porchr) || die "$(m "porchr를 빌드하지 못했다" "Couldn't build porchr")"
+  (cd "$SRC/porchr-ui" && cargo build --release --locked) || die "$(m "porchr-ui를 빌드하지 못했다" "Couldn't build porchr-ui")"
   for pair in "porchr:$SRC/porchr" "porchr-ui:$SRC/porchr-ui"; do
     name=${pair%%:*} b=$(target_dir "${pair#*:}")/release/${pair%%:*}
-    [ -x "$b" ] || die "빌드한 $name 이 $b 에 없다 (cargo 설정의 build.target을 쓰면 그것을 빼고 다시)"
+    [ -x "$b" ] || die "$(m "빌드한 $name 이 $b 에 없다 (cargo 설정의 build.target을 쓰면 그것을 빼고 다시)" "Built $name not found at $b (if your cargo config sets build.target, remove it and retry)")"
     cp "$b" "$STAGE/bin/$name"
   done
   mkdir -p "$STAGE/plugins/porchr-nvim"
@@ -211,38 +252,39 @@ build_source() {
 preflight() {
   for f in "$BIN_DIR/porchr" "$BIN_DIR/porchr-ui"; do
     if [ ! -L "$f" ] && [ -e "$f" ] && [ ! -f "$f" ]; then
-      die "$(show "$f") 가 파일이 아니다 (폴더 등). 거기에는 깔 수 없어서 아무것도 바꾸지 않았다. 그것을 옮기거나 PORCHR_BIN_DIR을 바꾼다"
+      die "$(m "$(show "$f") 가 파일이 아니다 (폴더 등). 거기에는 깔 수 없어서 아무것도 바꾸지 않았다. 그것을 옮기거나 PORCHR_BIN_DIR을 바꾼다" \
+        "$(show "$f") is not a file (a folder etc.). Can't install there, so nothing was changed. Move it or change PORCHR_BIN_DIR")"
     fi
   done
 }
 
 # 새 것을 옆에 쓰고 이름을 바꾼다: 도는 프로세스는 옛 파일을 계속 쓰고, 덮어쓴 바이너리의 서명 문제도 없다
 put_bin() { # 원본 대상
-  if [ -L "$2" ]; then say "  건너뜀 $(show "$2"): 링크라 건드리지 않는다 (→ $(readlink "$2"))"; return 0; fi
+  if [ -L "$2" ]; then say "  $(m 건너뜀 skipped) $(show "$2"): $(m "링크라 건드리지 않는다" "a symlink, left alone") (→ $(readlink "$2"))"; return 0; fi
   tmp=$(dirname "$2")/.$(basename "$2").new.$$
   rm -f "$tmp"
-  cp "$1" "$tmp" && chmod 755 "$tmp" || die "$(show "$tmp") 에 쓰지 못했다"
-  mv -f "$tmp" "$2" || { rm -f "$tmp"; die "$(show "$2") 를 바꾸지 못했다"; }
+  cp "$1" "$tmp" && chmod 755 "$tmp" || die "$(m "$(show "$tmp") 에 쓰지 못했다" "Couldn't write $(show "$tmp")")"
+  mv -f "$tmp" "$2" || { rm -f "$tmp"; die "$(m "$(show "$2") 를 바꾸지 못했다" "Couldn't replace $(show "$2")")"; }
   INSTALLED="$INSTALLED
   \"$2\","
 }
 
 put_plugin() { # 원본 대상
-  if [ -L "$2" ]; then say "  건너뜀 $(show "$2"): 링크라 건드리지 않는다 (→ $(readlink "$2"))"; return 0; fi
+  if [ -L "$2" ]; then say "  $(m 건너뜀 skipped) $(show "$2"): $(m "링크라 건드리지 않는다" "a symlink, left alone") (→ $(readlink "$2"))"; return 0; fi
   if [ -e "$2" ] && ! plugin_ours "$2"; then
-    if [ -f "$RECEIPT" ] && receipt_files "$RECEIPT" | grep -qxF "$2"; then why="고치는 중인 폴더(.git)라 건드리지 않는다"; else why="이 스크립트가 깐 것이 아니다"; fi
-    say "  건너뜀 $(show "$2"): $why. 새 판을 쓰려면 그 폴더를 옮기고 다시 돌린다"
+    if [ -f "$RECEIPT" ] && receipt_files "$RECEIPT" | grep -qxF "$2"; then why=$(m "고치는 중인 폴더(.git)라 건드리지 않는다" "a working copy (.git), left alone"); else why=$(m "이 스크립트가 깐 것이 아니다" "not installed by this script"); fi
+    say "  $(m 건너뜀 skipped) $(show "$2"): $why. $(m "새 판을 쓰려면 그 폴더를 옮기고 다시 돌린다" "To use the new version, move that folder and run again")"
     return 0
   fi
   tmp=$(dirname "$2")/.$(basename "$2").new.$$
   old=$(dirname "$2")/.$(basename "$2").old.$$
   rm -rf "$tmp" "$old"
-  cp -R "$1" "$tmp" || die "$(show "$tmp") 에 쓰지 못했다"
-  if [ -e "$2" ]; then mv "$2" "$old" || { rm -rf "$tmp"; die "$(show "$2") 를 바꾸지 못했다"; }; fi
+  cp -R "$1" "$tmp" || die "$(m "$(show "$tmp") 에 쓰지 못했다" "Couldn't write $(show "$tmp")")"
+  if [ -e "$2" ]; then mv "$2" "$old" || { rm -rf "$tmp"; die "$(m "$(show "$2") 를 바꾸지 못했다" "Couldn't replace $(show "$2")")"; }; fi
   if ! mv "$tmp" "$2"; then
     [ ! -e "$old" ] || mv "$old" "$2"
     rm -rf "$tmp"
-    die "$(show "$2") 를 바꾸지 못했다 (옛것으로 되돌렸다)"
+    die "$(m "$(show "$2") 를 바꾸지 못했다 (옛것으로 되돌렸다)" "Couldn't replace $(show "$2") (restored the old one)")"
   fi
   rm -rf "$old"
   INSTALLED="$INSTALLED
@@ -250,7 +292,7 @@ put_plugin() { # 원본 대상
 }
 
 install_staged() {
-  "$STAGE/bin/porchr" --version >/dev/null 2>&1 || die "받은 porchr가 이 컴퓨터에서 돌지 않는다"
+  "$STAGE/bin/porchr" --version >/dev/null 2>&1 || die "$(m "받은 porchr가 이 컴퓨터에서 돌지 않는다" "The downloaded porchr doesn't run on this computer")"
   preflight
   # 새 바이너리로 묻는다: 새 바이너리도 도는 옛 코어와 말이 통한다 (core.hello)
   core_status "$STAGE/bin/porchr"
@@ -261,7 +303,7 @@ install_staged() {
   put_plugin "$STAGE/plugins/porchr-nvim" "$PLUGINS_DIR/porchr-nvim"
 
   cat > "$RECEIPT.new.$$" <<EOF
-# porchr 설치 스크립트가 깐 것 (install.sh --uninstall이 읽는다)
+# $(m "porchr 설치 스크립트가 깐 것 (install.sh --uninstall이 읽는다)" "What the porchr installer installed (install.sh --uninstall reads this)")
 porchr = "$PV"
 porchr_ui = "$UV"
 porchr_nvim = "$NV"
@@ -272,19 +314,21 @@ files = [$INSTALLED
 EOF
   mv -f "$RECEIPT.new.$$" "$RECEIPT"
 
-  say "깔았다: porchr $PV, porchr-ui $UV, porchr-nvim $NV"
+  say "$(m 깔았다 Installed): porchr $PV, porchr-ui $UV, porchr-nvim $NV"
   say "  $(show "$BIN_DIR")/porchr, $(show "$BIN_DIR")/porchr-ui, $(show "$PLUGINS_DIR")/porchr-nvim/"
-  [ -z "$CLAUDE_CODE" ] || say "  시험한 Claude Code: $CLAUDE_CODE"
+  [ -z "$CLAUDE_CODE" ] || say "  $(m "시험한 Claude Code" "Tested with Claude Code"): $CLAUDE_CODE"
 
   if [ "$CORE_RUNNING" = 1 ]; then
     if [ "$CORE_VERSION" != "$PV" ] || [ "$MODE" = source ]; then
-      say "도는 코어(버전 $CORE_VERSION, 도는 턴 ${CORE_IN_TURN}개)는 그대로 둔다. 도는 턴이 없을 때 porchr stop 하면 다음 porchr ui가 새 코어를 띄운다"
+      say "$(m "도는 코어(버전 $CORE_VERSION, 도는 턴 ${CORE_IN_TURN}개)는 그대로 둔다. 도는 턴이 없을 때 porchr stop 하면 다음 porchr ui가 새 코어를 띄운다" \
+        "The running core (version $CORE_VERSION, turns running: $CORE_IN_TURN) is left alone. Run porchr stop when no turn is running, and the next porchr ui starts the new core")"
     fi
   fi
   case ":${PATH:-}:" in
     *":$BIN_DIR:"*) ;;
     *)
-      say "$(show "$BIN_DIR") 가 PATH에 없다. 셸 설정 파일(zsh면 ~/.zshrc)에 이 줄을 더한다 (이 스크립트는 고치지 않는다):"
+      say "$(m "$(show "$BIN_DIR") 가 PATH에 없다. 셸 설정 파일(zsh면 ~/.zshrc)에 이 줄을 더한다 (이 스크립트는 고치지 않는다):" \
+        "$(show "$BIN_DIR") is not on PATH. Add this line to your shell config file (~/.zshrc for zsh; this script doesn't edit it):")"
       case "$BIN_DIR" in
         "$HOME"/*) say "  export PATH=\"\$HOME${BIN_DIR#"$HOME"}:\$PATH\"" ;;
         *) say "  export PATH=\"$BIN_DIR:\$PATH\"" ;;
@@ -293,33 +337,36 @@ EOF
   esac
   found=$(command -v porchr 2>/dev/null || true)
   if [ -n "$found" ] && [ "$found" != "$BIN_DIR/porchr" ]; then
-    say "주의: PATH에서 먼저 찾히는 porchr는 $(show "$found") 다 (이번에 깐 것은 $(show "$BIN_DIR")/porchr)"
+    say "$(m "주의: PATH에서 먼저 찾히는 porchr는 $(show "$found") 다 (이번에 깐 것은 $(show "$BIN_DIR")/porchr)" \
+      "Note: the porchr found first on PATH is $(show "$found") (the one just installed is $(show "$BIN_DIR")/porchr)")"
   fi
   if ! has claude; then
-    say "claude(Claude Code)가 없다. porchr는 깔린 Claude Code를 쓴다: https://claude.com/claude-code 에서 깔고 로그인한다"
+    say "$(m "claude(Claude Code)가 없다. porchr는 깔린 Claude Code를 쓴다: https://claude.com/claude-code 에서 깔고 로그인한다" \
+      "claude (Claude Code) not found. porchr uses an installed Claude Code: install it from https://claude.com/claude-code and log in")"
   fi
-  say "시작: porchr ui  (처음 켜면 새 세션의 권한 모드를 묻는다)"
+  say "$(m "시작: porchr ui  (처음 켜면 새 세션의 권한 모드를 묻는다)" "Start: porchr ui  (the first time, it asks which permission mode new sessions use)")"
 }
 
 main() {
+  pick_lang
   MODE=binary VERSION="" SOURCE_DIR="" UNINSTALL=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --version) [ $# -ge 2 ] || die "--version 뒤에 버전을 준다"; VERSION=${2#v}; shift 2 ;;
+      --version) [ $# -ge 2 ] || die "$(m "--version 뒤에 버전을 준다" "--version needs a version")"; VERSION=${2#v}; shift 2 ;;
       --version=*) VERSION=${1#--version=}; VERSION=${VERSION#v}; shift ;;
       --from-source) MODE=source; shift ;;
-      --source-dir) [ $# -ge 2 ] || die "--source-dir 뒤에 폴더를 준다"; SOURCE_DIR=$2; MODE=source; shift 2 ;;
+      --source-dir) [ $# -ge 2 ] || die "$(m "--source-dir 뒤에 폴더를 준다" "--source-dir needs a folder")"; SOURCE_DIR=$2; MODE=source; shift 2 ;;
       --uninstall) UNINSTALL=1; shift ;;
       -h|--help) usage; exit 0 ;;
-      *) die "모르는 인자: $1 (--help)" ;;
+      *) die "$(m "모르는 인자" "Unknown argument"): $1 (--help)" ;;
     esac
   done
   if [ "$UNINSTALL" = 1 ]; then
-    [ "$MODE" = binary ] && [ -z "$VERSION" ] || die "--uninstall은 --version·--from-source·--source-dir과 같이 쓰지 않는다"
+    [ "$MODE" = binary ] && [ -z "$VERSION" ] || die "$(m "--uninstall은 --version·--from-source·--source-dir과 같이 쓰지 않는다" "--uninstall can't be used with --version·--from-source·--source-dir")"
     MODE=uninstall
   fi
 
-  [ -n "${HOME:-}" ] || die "HOME 환경 변수가 없다"
+  [ -n "${HOME:-}" ] || die "$(m "HOME 환경 변수가 없다" "HOME is not set")"
   BIN_DIR=${PORCHR_BIN_DIR:-$HOME/.local/bin}
   case "$BIN_DIR" in /*) ;; *) BIN_DIR=$PWD/$BIN_DIR ;; esac
   while :; do case "$BIN_DIR" in */.) BIN_DIR=${BIN_DIR%/.} ;; */) BIN_DIR=${BIN_DIR%/} ;; *) break ;; esac; done

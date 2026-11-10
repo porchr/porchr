@@ -1,6 +1,6 @@
 [package]
 name = "porchr-client"
-description = "porchr 코어에 붙는 JSON-RPC 클라이언트 (porchr CLI와 porchr-ui가 같이 쓴다)"
+description = "JSON-RPC client for the porchr core (shared by the porchr CLI and porchr-ui)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

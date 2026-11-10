@@ -2,7 +2,7 @@
 # 설치 스크립트를 빈 HOME에서 돌려 본다 (ADR-0029 9번). 내려받기는 file:// 주소의 릴리스 자산으로 한다 (공개 주소는 0.1.0 날에 다시).
 # 확인: 처음 깔기(curl … | sh), 깔린 곳·버전·깐 것 목록, 셸 설정·~/.config·기록을 건드리지 않음, PATH·claude 안내,
 #       업그레이드 때 도는 코어와 도는 턴을 건드리지 않음, 링크는 건드리지 않음, 체크섬, Linux·버전 안내,
-#       도는 코어가 있으면 지우지 않음, 지우기는 깐 것만, --from-source --source-dir, Homebrew formula 하나(porchr.rb)
+#       도는 코어가 있으면 지우지 않음, 지우기는 깐 것만, --from-source --source-dir, Homebrew formula 하나(porchr.rb), 글 언어(설정 lang)
 # 사용자의 HOME·코어·tmux에는 닿지 않는다 (HOME, 소켓, 상태 폴더를 임시 폴더로).
 # 실행: bash tests/install_test.sh   (먼저 이 저장소와 ../porchr-ui에서 cargo build --release)
 set -euo pipefail
@@ -38,6 +38,8 @@ run() { # 설치 스크립트를 돌린다. 출력은 $TMP/out
   PORCHR_RELEASE_URL="file://$DIST" sh "$DIST/install.sh" "$@" > "$TMP/out" 2>&1
 }
 out_has() { grep -qF -- "$1" "$TMP/out"; }
+# 한글 음절(UTF-8 첫 바이트 0xEA~0xED)이 없다: 영어로 도는 장면에서 m 없이 더한 한국어 글을 잡는다 (로드맵 8c 검토 R4)
+out_no_hangul() { ! LC_ALL=C grep -q "$(printf '[\352-\355]')" "$TMP/out"; }
 inode() { stat -f %i "$1"; }
 
 # --- Homebrew formula (점검 A 2026-11-09): 하나가 셋을 같이 깐다. 같은 tap의 formula에 기대면 Homebrew 6 Tap Trust가 한 줄 설치를 막는다
@@ -60,22 +62,52 @@ curl -fsSL "file://$DIST/install.sh" | PORCHR_RELEASE_URL="file://$DIST" sh > "$
 [ -f "$PLUG/porchr-plugin.toml" ] && [ -f "$PLUG/init.lua" ] || fail "기본 플러그인이 porchr-ui가 찾는 곳에 깔려야 한다"
 [ "$("$BIN/porchr" ui --version)" = "porchr-ui $UV" ] || fail "porchr ui는 옆에 깐 porchr-ui를 띄운다"
 grep -q "^porchr = \"$PV\"" "$RECEIPT" && grep -qF "\"$BIN/porchr-ui\"," "$RECEIPT" && grep -qF "\"$PLUG\"," "$RECEIPT" || fail "깐 것 목록: $(cat "$RECEIPT")"
-out_has "깔았다: porchr $PV, porchr-ui $UV" || fail "깐 버전을 알린다"
+out_has "Installed: porchr $PV, porchr-ui $UV" || fail "깐 버전을 알린다"
 out_has 'export PATH="$HOME/.local/bin:$PATH"' || fail "PATH에 없으면 더할 줄을 보여 준다"
-out_has "claude(Claude Code)가 없다" || fail "claude가 없으면 알린다 (깔지 않는다)"
-out_has "시작: porchr ui" || fail "다음에 할 것"
+out_has "claude (Claude Code) not found" || fail "claude가 없으면 알린다 (깔지 않는다)"
+out_has "Start: porchr ui" || fail "다음에 할 것"
+out_no_hangul || fail "영어 출력에 한글이 없다 (처음 깔기): $(cat "$TMP/out")"
 [ ! -e "$H/.zshrc" ] && [ ! -e "$H/.bashrc" ] && [ ! -e "$H/.profile" ] || fail "셸 설정 파일을 만들거나 고치면 안 된다"
 [ ! -e "$H/.config" ] || fail "~/.config에 쓰면 안 된다"
 [ ! -e "$H/.local/state" ] || fail "깔기만으로는 기록 폴더가 생기지 않는다"
 [ -z "$(find "$H" -name '.*.new.*' -o -name '.*.old.*')" ] || fail "임시 파일이 남으면 안 된다"
 pass "처음 깔기 (curl … | sh): ~/.local/bin, 기본 플러그인, 깐 것 목록, PATH·claude 안내, 셸 설정·~/.config·기록은 그대로"
 
+# --- 글 언어 (로드맵 8c, ADR-0028·0032): 설정 파일이 없으면 영어 (로케일이 ko여도). 위 장면들도 영어로 본다.
+# porchr와 같은 설정 파일의 맨 위 lang = "ko"면 한국어, [표] 안의 lang은 보지 않는다
+LC_ALL=ko_KR.UTF-8 LANG=ko_KR.UTF-8 sh "$DIST/install.sh" --help > "$TMP/out" 2>&1 || fail "--help (로케일 ko)"
+out_has "porchr installer:" || fail "설정 파일이 없으면 영어 (로케일은 보지 않는다)"
+out_no_hangul || fail "영어 출력에 한글이 없다 (--help (로케일 ko)): $(cat "$TMP/out")"
+printf '# 한국어\nlang = "ko"\n[ui]\ntheme = "terminal"\n' > "$TMP/ko.toml"
+PORCHR_CONFIG="$TMP/ko.toml" sh "$DIST/install.sh" --help > "$TMP/out" 2>&1 || fail "--help (lang = ko)"
+out_has "porchr 설치 스크립트:" || fail "lang = ko면 한국어 도움말"
+PORCHR_CONFIG="$TMP/ko.toml" run || fail "한국어로 다시 깔기"
+out_has "깔았다: porchr $PV, porchr-ui $UV" && out_has "claude(Claude Code)가 없다" && out_has "시작: porchr ui" || fail "lang = ko면 한국어 안내"
+PORCHR_CONFIG="$TMP/ko.toml" run --bogus && fail "모르는 인자"
+out_has "porchr 설치: 모르는 인자: --bogus" || fail "lang = ko면 한국어 오류"
+printf '[ui]\nlang = "ko"\n' > "$TMP/ko-table.toml"
+PORCHR_CONFIG="$TMP/ko-table.toml" sh "$DIST/install.sh" --help > "$TMP/out" 2>&1 || fail "--help ([ui] 안의 lang)"
+out_has "porchr installer:" || fail "[표] 안의 lang은 맨 위 lang이 아니다"
+printf '\357\273\277"lang" = "ko"\n' > "$TMP/ko-bom.toml"
+PORCHR_CONFIG="$TMP/ko-bom.toml" sh "$DIST/install.sh" --help > "$TMP/out" 2>&1 || fail "--help (BOM·따옴표 키)"
+out_has "porchr 설치 스크립트:" || fail "맨 앞 BOM과 따옴표 친 키도 porchr처럼 읽는다 (검토 R3)"
+mkdir -p "$H/.config/porchr"; printf 'lang = "ko"\n' > "$H/.config/porchr/config.toml"
+PORCHR_CONFIG= sh "$DIST/install.sh" --help > "$TMP/out" 2>&1 || fail "--help (빈 PORCHR_CONFIG)"
+out_has "porchr installer:" || fail "빈 PORCHR_CONFIG는 porchr처럼 없는 파일이다 (~/.config로 가지 않는다, 검토 R3)"
+rm -rf "$H/.config"
+mkdir -p "$TMP/xdg/porchr"; printf 'lang = "ko"\n' > "$TMP/xdg/porchr/config.toml"
+XDG_CONFIG_HOME="$TMP/xdg" sh "$DIST/install.sh" --help > "$TMP/out" 2>&1 || fail "--help (XDG_CONFIG_HOME)"
+out_has "porchr 설치 스크립트:" || fail "설정 파일 자리는 porchr와 같다 (XDG_CONFIG_HOME/porchr/config.toml)"
+[ ! -e "$H/.config" ] || fail "글 언어를 보려고 ~/.config에 쓰면 안 된다"
+pass "글 언어: 설정 파일이 없으면 영어(로케일 ko여도, 한글 없음), 맨 위 lang = ko면 한국어(도움말·안내·오류), [표] 안의 lang은 아니다, BOM·따옴표 키, 빈 PORCHR_CONFIG, XDG_CONFIG_HOME"
+
 # --- PATH에 있고 claude도 있으면 안내가 없다
 printf '#!/bin/sh\necho fake\n' > "$TMP/fakebin/claude"; chmod +x "$TMP/fakebin/claude"
 PATH="$BIN:$TMP/fakebin:$BASE_PATH" run || fail "다시 깔기"
-out_has "PATH에 없다" && fail "PATH에 있으면 안내하지 않는다"
-out_has "claude(Claude Code)가 없다" && fail "claude가 있으면 안내하지 않는다"
-out_has "도는 코어" && fail "코어가 없으면 그 말도 없다"
+out_has "is not on PATH" && fail "PATH에 있으면 안내하지 않는다"
+out_has "claude (Claude Code) not found" && fail "claude가 있으면 안내하지 않는다"
+out_has "The running core" && fail "코어가 없으면 그 말도 없다"
+out_no_hangul || fail "영어 출력에 한글이 없다 (다시 깔기): $(cat "$TMP/out")"
 pass "PATH에 있고 claude가 있으면 안내 없이"
 
 # --- 업그레이드: 도는 코어와 도는 턴은 그대로 (ADR-0029 N1)
@@ -100,7 +132,7 @@ OLD_INODE="$(inode "$BIN/porchr")"
 PORCHR_RELEASE_URL="file://$NEXT" sh "$NEXT/install.sh" > "$TMP/out" 2>&1 || fail "업그레이드"
 [ "$(inode "$BIN/porchr")" != "$OLD_INODE" ] || fail "새 파일로 바꿔야 한다 (도는 바이너리를 덮어쓰지 않는다)"
 kill -0 "$PID" 2>/dev/null || fail "도는 코어를 끄면 안 된다"
-out_has "도는 코어(버전 $PV, 도는 턴 1개)는 그대로 둔다" || fail "도는 코어와 버전이 다르면 알린다"
+out_has "The running core (version $PV, turns running: 1) is left alone" || fail "도는 코어와 버전이 다르면 알린다"
 grep -q "^porchr = \"$NPV\"" "$RECEIPT" || fail "깐 것 목록의 판"
 wait "$TURN" || fail "도는 턴은 끝까지 가야 한다: $(cat "$TMP/turn.out")"
 [ "$(pgrep -f "^$BIN/porchr daemon" | head -1)" = "$PID" ] || fail "코어는 같은 프로세스 그대로"
@@ -109,7 +141,7 @@ pass "업그레이드: 도는 코어·도는 턴은 그대로, 새 파일로 바
 
 # --- 도는 코어가 있으면 지우지 않는다
 run --uninstall && fail "코어가 돌면 지우기를 멈춰야 한다"
-out_has "코어가 돌고 있다" && out_has "porchr stop" || fail "그 까닭과 할 일을 알린다"
+out_has "The core is running" && out_has "porchr stop" || fail "그 까닭과 할 일을 알린다"
 [ -x "$BIN/porchr" ] || fail "멈췄으면 아무것도 지우지 않는다"
 "$BIN/porchr" stop > /dev/null
 pass "도는 코어가 있으면 지우지 않는다"
@@ -129,7 +161,7 @@ pass "지우기: 깐 것만 (기록·설정·다른 파일은 남김), 다 지�
 ln -s "$ROOT/target/release/porchr" "$BIN/porchr"
 run || fail "링크가 있을 때 깔기"
 [ -L "$BIN/porchr" ] && [ "$(readlink "$BIN/porchr")" = "$ROOT/target/release/porchr" ] || fail "링크는 그대로 둔다"
-out_has "건너뜀 ~/.local/bin/porchr: 링크라 건드리지 않는다" || fail "건너뛴 것을 알린다"
+out_has "skipped ~/.local/bin/porchr: a symlink, left alone" || fail "건너뛴 것을 알린다"
 grep -qF "\"$BIN/porchr\"," "$RECEIPT" && fail "건너뛴 것은 깐 것 목록에 없다"
 run --uninstall || fail "지우기"
 [ -L "$BIN/porchr" ] || fail "지우기도 링크는 건드리지 않는다"
@@ -140,17 +172,17 @@ pass "링크(개발 빌드)는 깔기도 지우기도 건드리지 않는다"
 BAD="$TMP/dist-bad"; cp -R "$DIST" "$BAD"
 printf 'x' >> "$BAD/porchr-ui-$UV-$T.tar.gz"
 PORCHR_RELEASE_URL="file://$BAD" sh "$BAD/install.sh" > "$TMP/out" 2>&1 && fail "깨진 파일이면 멈춰야 한다"
-out_has "체크섬이 맞지 않는다" || fail "체크섬 안내"
+out_has "Checksum mismatch" || fail "체크섬 안내"
 [ ! -e "$BIN/porchr" ] || fail "깨졌으면 하나도 깔지 않는다"
 pass "체크섬이 맞지 않으면 아무것도 깔지 않는다"
 
 # --- Linux는 바이너리가 없다, 버전이 다른 릴리스
 printf '#!/bin/sh\n[ "$1" = -s ] && echo Linux || echo x86_64\n' > "$TMP/fakebin/uname"; chmod +x "$TMP/fakebin/uname"
 PATH="$TMP/fakebin:$BASE_PATH" run && fail "Linux에서 바이너리로 깔면 안 된다"
-out_has "Linux 바이너리는 없다" && out_has "--from-source" || fail "Linux 안내"
+out_has "No Linux binaries" && out_has "--from-source" || fail "Linux 안내"
 rm "$TMP/fakebin/uname"
 run --version 9.9.9 && fail "주소의 릴리스와 --version이 다르면 멈춘다"
-out_has "porchr $PV 릴리스다 (--version 9.9.9)" || fail "--version 안내"
+out_has "is the porchr $PV release (--version 9.9.9)" || fail "--version 안내"
 run --bogus && fail "모르는 인자"
 pass "Linux는 --from-source 안내, --version이 다르면 멈춤, 모르는 인자"
 
@@ -166,20 +198,20 @@ pass "--from-source --source-dir (cargo build --release --locked)"
 # R1: 바이너리 자리가 폴더면(묶음 폴더에서 PORCHR_BIN_DIR=. 같은 실수) 아무것도 바꾸지 않고 멈춘다
 B2="$TMP/bundle"; mkdir -p "$B2/porchr/.git" "$B2/porchr-ui/src"; echo keep > "$B2/porchr/.git/HEAD"
 (cd "$B2" && PORCHR_BIN_DIR=. PORCHR_RELEASE_URL="file://$DIST" sh "$DIST/install.sh" > "$TMP/out" 2>&1) && fail "바이너리 자리가 폴더면 멈춰야 한다"
-out_has "파일이 아니다" || fail "R1 까닭: $(cat "$TMP/out")"
+out_has "is not a file" || fail "R1 까닭: $(cat "$TMP/out")"
 [ -f "$B2/porchr/.git/HEAD" ] && [ -d "$B2/porchr-ui/src" ] || fail "R1 그 폴더를 건드리면 안 된다"
 [ ! -e "$PLUG" ] && [ ! -e "$RECEIPT" ] || fail "R1 멈췄으면 하나도 깔지 않는다"
 # R2: 플러그인 자리의 남의 폴더(깐 것 목록에 없거나 .git이 있는 것)는 건드리지 않는다
 mkdir -p "$PLUG/.git"; echo "-- 고치는 중" > "$PLUG/wip.lua"
 run || fail "R2 깔기"
 [ -f "$PLUG/wip.lua" ] && [ -d "$PLUG/.git" ] || fail "R2 남의 플러그인 폴더를 지우면 안 된다"
-out_has "건너뜀 ~/.local/share/porchr/plugins/porchr-nvim: 이 스크립트가 깐 것이 아니다" || fail "R2 건너뛴 것을 알린다"
+out_has "skipped ~/.local/share/porchr/plugins/porchr-nvim: not installed by this script" || fail "R2 건너뛴 것을 알린다"
 grep -qF "\"$PLUG\"," "$RECEIPT" && fail "R2 건너뛴 플러그인은 깐 것 목록에 없다"
 [ -x "$BIN/porchr" ] || fail "R2 바이너리는 깐다"
 # 깐 뒤에 .git이 생긴 것(그 자리에서 고치기 시작)도 다시 깔기·지우기가 건드리지 않는다
 rm -rf "$PLUG"; run || fail "깔기"; mkdir -p "$PLUG/.git"
 run || fail "다시 깔기"; [ -d "$PLUG/.git" ] || fail "R2 .git이 생긴 플러그인 폴더는 바꾸지 않는다"
-out_has "고치는 중인 폴더(.git)라 건드리지 않는다" || fail "R2 까닭"
+out_has "a working copy (.git), left alone" || fail "R2 까닭"
 grep -qF "\"$PLUG\"," "$RECEIPT" && fail "R2 건너뛰면 그 폴더는 이제 사용자 것이라 깐 것 목록에서 빠진다"
 run --uninstall || fail "지우기"; [ -d "$PLUG/.git" ] || fail "R2 .git이 있으면 지우지 않는다"
 rm -rf "$PLUG"
@@ -187,7 +219,7 @@ rm -rf "$PLUG"
 run || fail "깔기"; rm "$RECEIPT"
 run --uninstall || fail "목록 없이 지우기"
 [ -x "$BIN/porchr" ] && [ -d "$PLUG" ] || fail "R2 목록이 없으면 아무것도 지우지 않는다"
-out_has "깐 것 목록이 없다" || fail "R2 손으로 지우는 법을 알린다"
+out_has "No install record" || fail "R2 손으로 지우는 법을 알린다"
 rm -rf "$BIN/porchr" "$BIN/porchr-ui" "$PLUG"
 # R3: 다 지우는 명령: PORCHR_CONFIG(파일)의 폴더를 지우라고 하지 않는다, 띄어쓰기가 든 경로는 따옴표
 run || fail "깔기"

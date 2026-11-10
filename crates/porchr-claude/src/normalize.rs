@@ -31,6 +31,8 @@ const STATUS_SYSTEM: &[&str] = &[
     "background_tasks_changed",
     "commands_changed",
     "hook_started",
+    // 2.1.319: git 상태가 바뀌었다 (`kind`: push·rebase …, `cwd`). 글이 없는 신호 (2026-11-10 더함, 사용자 결정)
+    "vcs_state_changed",
 ];
 
 /// 상태 신호인 줄 종류 (`type`)
@@ -1232,8 +1234,9 @@ mod tests {
         // 모르는 assistant 블록
         let evs = one(&mut n, json!({"type": "assistant", "message": {"id": "m9", "content": [{"type": "server_tool_use", "id": "s1", "name": "web_search"}]}}));
         assert!(matches!(evs.as_slice(), [B::AgentOutput(a)] if a.source == "assistant/server_tool_use"));
-        // 상태 신호는 그대로 조용하다
-        for v in [json!({"type": "system", "subtype": "task_progress"}), json!({"type": "tool_progress"}), json!({"type": "stream_event", "event": {"type": "message_stop"}})] {
+        // 상태 신호는 그대로 조용하다. vcs_state_changed는 2.1.319 기록의 모양 (git push·rebase 뒤)
+        let vcs = json!({"type": "system", "subtype": "vcs_state_changed", "kind": "push", "cwd": "/w", "uuid": "u", "session_id": "s"});
+        for v in [json!({"type": "system", "subtype": "task_progress"}), json!({"type": "tool_progress"}), json!({"type": "stream_event", "event": {"type": "message_stop"}}), vcs] {
             assert!(one(&mut n, v).is_empty());
         }
     }

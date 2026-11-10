@@ -381,7 +381,7 @@ mod tests {
     impl CoreCall for FakeCore {
         async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
             self.calls.push((method.to_string(), params.clone()));
-            let item = BoardItem { id: "b7".into(), kind: BoardKind::Decision, text: "x".into(), detail: None, done: params["done"] == json!(true), seq: None };
+            let item = BoardItem { id: "b7".into(), kind: BoardKind::Decision, text: "x".into(), detail: None, done: params["done"] == json!(true), seq: None, seq_session: None };
             match method {
                 method::BOARD_GET => Ok(json!({"sessionId": "s1", "path": "/p/board.md", "board": self.board})),
                 method::BOARD_REMOVE if params["id"] == "b9" => anyhow::bail!("no such item on the board: b9 (code 1012)"),

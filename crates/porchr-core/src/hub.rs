@@ -686,6 +686,56 @@ impl Hub {
         self.board_op(s, Op::Remove { id: p.id }, p.by)
     }
 
+    /// 다른 세션(`/clear` 앞 세션)의 보드 항목을 `s`에 복사한다 (ADR-0033). 원래 메시지는 그 세션의 그 메시지 그대로 (`seqSession`).
+    /// 이 세션에 없는 칸(앞 세션의 세션 칸)은 같은 이름·설명으로 만든다. 같은 글·같은 원래 메시지의 항목이 이미 있으면 건너뛴다
+    pub fn board_copy(&self, s: &Arc<Session>, p: porchr_proto::rpc::BoardCopyParams) -> Result<porchr_proto::rpc::BoardCopyResult, RpcError> {
+        let lang = board_lang(p.by.as_deref());
+        let from = self.resolve(&p.from_session_id)?;
+        if from.id == s.id {
+            return Err(rpc_err(code::INVALID_PARAMS, t!("hub.copy_same_session")));
+        }
+        let read = |x: &Session| x.board_get().map_err(|e| rpc_err(code::INTERNAL, t!("board.get_failed", error = board_cause(&e, lang))));
+        let src = read(&from)?;
+        let picked: Vec<BoardItem> = p
+            .ids
+            .iter()
+            .map(|id| src.get(id).cloned().ok_or_else(|| rpc_err(code::BOARD_ITEM_NOT_FOUND, OpError::NotFound(id.clone()).message(lang))))
+            .collect::<Result<_, _>>()?;
+        let mut board = read(s)?;
+        let (mut items, mut skipped) = (vec![], vec![]);
+        for it in picked {
+            let src_id = it.id.clone();
+            // 원래 메시지가 있는 세션: 그 항목이 이미 다른 세션을 가리키면 그대로, 아니면 앞 세션. 이 세션이면 표시하지 않는다
+            let origin = it.seq.map(|_| it.seq_session.clone().unwrap_or_else(|| from.id.clone())).filter(|o| *o != s.id);
+            let it = BoardItem { seq_session: origin, ..it };
+            if board.items.iter().any(|b| b.text == crate::board::one_line(&it.text) && b.seq == it.seq && b.seq_session == it.seq_session) {
+                skipped.push(src_id);
+                continue;
+            }
+            // 앞 세션의 세션 칸이 이 세션에 없으면 만든다 (사용자가 고른 것이다. Claude는 칸을 만들지 않는다, ADR-0021)
+            if it.kind.is_custom() && board.section(&it.kind).is_none() {
+                let desc = src.section(&it.kind).and_then(|sec| sec.desc);
+                match s.board_apply_section(SectionOp::Add { name: it.kind.name().to_string(), desc }) {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => return Err(op_err(e, p.by.as_deref())),
+                    Err(e) => return Err(rpc_err(code::INTERNAL, t!("board.apply_failed", error = board_cause(&e, lang)))),
+                }
+            }
+            match s.board_apply(Op::Copy(it)) {
+                Ok(Ok((item, b))) => {
+                    items.push(item);
+                    board = b;
+                }
+                Ok(Err(e)) => return Err(op_err(e, p.by.as_deref())),
+                Err(e) => return Err(rpc_err(code::INTERNAL, t!("board.apply_failed", error = board_cause(&e, lang)))),
+            }
+        }
+        if !items.is_empty() {
+            self.board_changed(s, board, p.by.as_deref().unwrap_or("client"));
+        }
+        Ok(porchr_proto::rpc::BoardCopyResult { session_id: s.id.clone(), items, skipped })
+    }
+
     /// 보드가 바뀌었다: 검색 색인의 보드 문서를 바꾸고 모든 연결에 알린다 (`board.changed`)
     pub fn board_changed(&self, s: &Arc<Session>, board: Board, by: &str) {
         // 색인은 알림에 실린 보드가 아니라 지금의 보드로 (늦게 닿은 옛 보드가 덮지 않게)
@@ -1615,6 +1665,49 @@ mod tests {
         let plain = hub.resolve("bbbb2222").unwrap();
         hub.prompt(&plain, "이어서".into(), &Author::user(None)).unwrap();
         assert_eq!(adapter.spec(1).agent_session_id, plain.id, "원본에 대화 id가 없으면 세션 id");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn board_items_are_copied_from_the_session_before_clear() {
+        use porchr_proto::rpc::BoardCopyParams;
+        use porchr_proto::BoardKind;
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        let b = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        hub.board_section_add(&a, porchr_proto::rpc::BoardSectionAddParams { session_id: a.id.clone(), name: "위험".into(), desc: Some("깨질 것".into()), by: None }).unwrap();
+        let op = |kind: BoardKind, text: &str, seq: Option<u64>| a.board_apply(Op::Add { kind, text: text.into(), detail: Some("까닭".into()), seq }).unwrap().unwrap().0;
+        let d = op(BoardKind::Decision, "검색은 trigram", Some(12));
+        let r = op(BoardKind::Custom("위험".into()), "느릴 수 있다", None);
+        let t = op(BoardKind::Todo, "시험 더하기", Some(30));
+        a.board_apply(Op::Update { id: t.id.clone(), kind: None, text: None, detail: None, done: Some(true), seq: None }).unwrap().unwrap();
+        let copy = |ids: Vec<String>| hub.board_copy(&b, BoardCopyParams { session_id: b.id.clone(), from_session_id: a.id.clone(), ids, by: Some("porchr-ui".into()) });
+        let res = copy(vec![d.id.clone(), r.id.clone(), t.id.clone()]).unwrap();
+        assert_eq!(res.items.len(), 3);
+        let got = b.board_get().unwrap();
+        let find = |text: &str| got.items.iter().find(|i| i.text == text).cloned().unwrap();
+        let dd = find("검색은 trigram");
+        assert_eq!((dd.kind, dd.seq, dd.seq_session.as_deref(), dd.detail.as_deref()), (BoardKind::Decision, Some(12), Some(a.id.as_str()), Some("까닭")));
+        let rr = find("느릴 수 있다");
+        assert_eq!((rr.seq, rr.seq_session.clone()), (None, None), "원래 메시지가 없으면 세션도 없다");
+        assert_eq!(got.section(&BoardKind::Custom("위험".into())).and_then(|s| s.desc).as_deref(), Some("깨질 것"), "앞 세션의 세션 칸을 만든다");
+        assert!(find("시험 더하기").done, "끝 표시도 옮긴다");
+        assert!(std::fs::read_to_string(b.board_path()).unwrap().contains(&format!("seq:12 session:{}", a.id)));
+        // 다시 복사하면 건너뛴다
+        let again = copy(vec![d.id.clone()]).unwrap();
+        assert_eq!((again.items.len(), again.skipped), (0, vec![d.id.clone()]));
+        // 이미 다른 세션을 가리키는 항목은 그 세션 그대로 (b → c)
+        let c = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        let res = hub.board_copy(&c, BoardCopyParams { session_id: c.id.clone(), from_session_id: b.id.clone(), ids: vec![dd.id.clone()], by: None }).unwrap();
+        assert_eq!(res.items[0].seq_session.as_deref(), Some(a.id.as_str()));
+        // 되돌려 a로 복사하면 a 자신의 메시지다: 다른 세션 표시가 없다
+        let res = hub.board_copy(&a, BoardCopyParams { session_id: a.id.clone(), from_session_id: c.id.clone(), ids: vec![res.items[0].id.clone()], by: None }).unwrap();
+        assert_eq!(res.skipped.len(), 1, "a에 이미 같은 항목이 있다");
+        assert_eq!(copy(vec!["b99".into()]).unwrap_err().code, code::BOARD_ITEM_NOT_FOUND);
+        assert_eq!(hub.board_copy(&a, BoardCopyParams { session_id: a.id.clone(), from_session_id: a.id.clone(), ids: vec![], by: None }).unwrap_err().code, code::INVALID_PARAMS);
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

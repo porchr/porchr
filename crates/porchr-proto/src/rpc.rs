@@ -29,6 +29,9 @@ pub mod method {
     /// 맥락 보드를 읽는다 (ADR-0020). params: [`BoardGetParams`](crate::rpc::BoardGetParams) ([`SessionRef`](crate::rpc::SessionRef)에
     /// 칸을 더한 것), result: [`BoardResult`](crate::rpc::BoardResult)
     pub const BOARD_GET: &str = "board.get";
+    /// 다른 세션(`/clear` 앞 세션)의 보드 항목을 이 세션에 복사한다 (ADR-0033). params: [`BoardCopyParams`](crate::rpc::BoardCopyParams),
+    /// result: [`BoardCopyResult`](crate::rpc::BoardCopyResult)
+    pub const BOARD_COPY: &str = "board.copy";
     /// 항목을 더한다. params: [`BoardAddParams`](crate::rpc::BoardAddParams), result: [`BoardItemResult`](crate::rpc::BoardItemResult)
     pub const BOARD_ADD: &str = "board.add";
     /// 항목을 고친다. params: [`BoardUpdateParams`](crate::rpc::BoardUpdateParams), result: [`BoardItemResult`](crate::rpc::BoardItemResult)
@@ -357,6 +360,32 @@ pub struct BoardGetParams {
     /// 지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때, ADR-0033). 없으면 `sessionId` 그대로
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<String>,
+}
+
+/// `board.copy`: `fromSessionId` 보드의 항목을 `sessionId` 보드에 복사한다. 원래 메시지는 그 세션의 그 메시지 그대로다
+/// (`seqSession`). 칸이 이 세션에 없으면(앞 세션의 세션 칸) 같은 이름·설명으로 만든다. 끝 표시도 옮긴다.
+/// 이미 같은 항목(같은 글·같은 원래 메시지)이 있으면 건너뛴다
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardCopyParams {
+    pub session_id: String,
+    pub from_session_id: String,
+    /// 복사할 항목 id (`fromSessionId` 보드의). 준 차례대로 더한다
+    pub ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// `board.copy`의 결과
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardCopyResult {
+    pub session_id: String,
+    /// 더한 항목 (이 세션의 새 id)
+    pub items: Vec<BoardItem>,
+    /// 이미 있어서 건너뛴 항목 id (`fromSessionId` 보드의)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
 }
 
 /// `board.add`·`board.update`·`board.remove`의 결과

@@ -176,6 +176,10 @@ pub struct BoardItem {
     /// 원래 메시지: 이 세션 이벤트의 seq. 사용자가 손으로 더한 항목에는 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
+    /// 원래 메시지가 다른 세션에 있으면 그 세션 id (`seq`는 그 세션의 이벤트). 앞 세션에서 복사한 항목 (`board.copy`, ADR-0033).
+    /// 없으면 이 세션
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq_session: Option<String>,
 }
 
 /// 보드 전체. 항목은 칸 순서(`sections`), 칸 안에서는 파일 순서다

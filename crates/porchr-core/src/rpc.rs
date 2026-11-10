@@ -250,6 +250,11 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             let item = hub.board_remove(&s, p)?;
             to_value(BoardItemResult { session_id: s.id.clone(), item })
         }
+        method::BOARD_COPY => {
+            let p: porchr_proto::rpc::BoardCopyParams = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            to_value(hub.board_copy(&s, p)?)
+        }
         method::BOARD_SECTION_ADD => {
             let lang = board_lang_of(&params);
             let p: BoardSectionAddParams = parse_in(params, lang)?;

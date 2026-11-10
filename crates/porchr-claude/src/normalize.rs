@@ -8,12 +8,12 @@
 
 use crate::{questions, tools};
 use porchr_proto::{
-    AgentOutput, AgentOutputKind, AvailableCommand, AvailableCommandsUpdate, ContentBlock, ContentChunk, Cost, ElicitationRequest, EventBody,
-    ImageContent, McpServerStatus, PermissionOption, PermissionOptionKind, PermissionRequest, RateLimit, SessionStatePatch, ToolCall,
-    ToolCallContent, ToolCallStatus, ToolCallUpdate, TurnEnded, UsageUpdate,
+    AgentOutput, AgentOutputKind, AppliedEffort, AvailableCommand, AvailableCommandsUpdate, BackgroundTask, ContentBlock, ContentChunk, Cost,
+    ElicitationRequest, EventBody, ImageContent, McpServerStatus, PermissionOption, PermissionOptionKind, PermissionRequest, RateLimit,
+    SessionStatePatch, TaskProgress, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate, TurnEnded, UsageUpdate,
 };
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -57,6 +57,112 @@ pub enum Out {
     Withdrawn(String),
     /// 모르는 제어 요청: 오류로 답한다 ([`unsupported_reply`]). 같이 `agent_output`이 나간다
     Unsupported { request_id: Value, subtype: String },
+    /// porchr가 묻는 제어 요청 (이 subtype, [`porchr_request`]): 표준 입력에 보낸다. 답은 다시 이 모듈이 받는다
+    Request(&'static str),
+}
+
+/// effort를 묻는 제어 요청 (로드맵 8b3). 답의 `applied.effort`가 다음 메시지가 쓸 값이다
+pub const GET_SETTINGS: &str = "get_settings";
+
+/// porchr가 묻는 제어 요청 한 줄. 요청 id는 `porchr-<subtype>-<uuid>`
+pub fn porchr_request(subtype: &str) -> Value {
+    let rid = format!("porchr-{}-{}", subtype.replace('_', "-"), uuid::Uuid::new_v4().simple());
+    json!({"type": "control_request", "request_id": rid, "request": {"subtype": subtype}})
+}
+
+/// effort가 바뀔 수 있는 슬래시 명령 (`/effort`, `/model`)인가. 이 질문의 턴이 끝나면 effort를 다시 묻는다
+pub fn changes_effort(text: &str) -> bool {
+    matches!(text.split_whitespace().next(), Some("/effort" | "/model"))
+}
+
+/// 백그라운드 작업 목록 (로드맵 8b3). `background_tasks_changed`가 지금 목록 전부를 주고, 띄운 도구 호출은 `task_started`,
+/// 진행은 `task_progress`에서 붙인다. 바뀔 때만 세션 상태로 낸다
+#[derive(Debug, Default)]
+struct Tasks {
+    /// 마지막 `background_tasks_changed`의 목록 (받은 차례, 받은 값 그대로)
+    listed: Vec<BackgroundTask>,
+    /// 작업 id → 띄운 도구 호출 (`task_started`·`task_progress`의 `tool_use_id`). 작업이 끝나면(`task_notification`) 지운다
+    tool_of: HashMap<String, String>,
+    /// 목록에 든 작업의 마지막 진행
+    progress: HashMap<String, TaskProgress>,
+    /// 마지막으로 낸 목록. 프로세스는 빈 목록부터다 (Claude Code도 띄우면 빈 목록부터 낸다)
+    shown: Vec<BackgroundTask>,
+}
+
+impl Tasks {
+    fn listed(&self, id: &str) -> bool {
+        self.listed.iter().any(|t| t.task_id == id)
+    }
+
+    /// 지금 목록이 낸 것과 다르면 낸다
+    fn changed(&mut self) -> Option<SessionStatePatch> {
+        let now: Vec<BackgroundTask> = self
+            .listed
+            .iter()
+            .map(|t| BackgroundTask {
+                tool_call_id: t.tool_call_id.clone().or_else(|| self.tool_of.get(&t.task_id).cloned()),
+                progress: self.progress.get(&t.task_id).cloned(),
+                ..t.clone()
+            })
+            .collect();
+        if now == self.shown {
+            return None;
+        }
+        self.shown = now.clone();
+        Some(SessionStatePatch { background_tasks: Some(now), ..Default::default() })
+    }
+
+    /// `background_tasks_changed`: 목록을 통째로 바꾼다
+    fn set(&mut self, tasks: &Value) -> Option<SessionStatePatch> {
+        self.listed = tasks
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| {
+                Some(BackgroundTask {
+                    task_id: str_of(t, "task_id")?.to_string(),
+                    task_type: str_of(t, "task_type").unwrap_or("?").to_string(),
+                    description: str_of(t, "description").map(String::from),
+                    subagent_type: str_of(t, "subagent_type").map(String::from),
+                    parent_task_id: str_of(t, "parent_task_id").map(String::from),
+                    tool_call_id: str_of(t, "tool_use_id").map(String::from),
+                    progress: None,
+                })
+            })
+            .collect();
+        let ids: HashSet<&str> = self.listed.iter().map(|t| t.task_id.as_str()).collect();
+        self.progress.retain(|id, _| ids.contains(id.as_str()));
+        self.changed()
+    }
+
+    /// `task_started`·`task_progress`: 띄운 도구 호출을 기억하고, 목록에 든 작업이면 진행을 붙인다
+    fn note(&mut self, v: &Value, progress: bool) -> Option<SessionStatePatch> {
+        let id = str_of(v, "task_id")?;
+        if let Some(tool) = str_of(v, "tool_use_id") {
+            self.tool_of.insert(id.to_string(), tool.to_string());
+        }
+        if progress && self.listed(id) {
+            let u = &v["usage"];
+            self.progress.insert(
+                id.to_string(),
+                TaskProgress {
+                    description: str_of(v, "description").map(String::from),
+                    tool_uses: u["tool_uses"].as_u64(),
+                    total_tokens: u["total_tokens"].as_u64(),
+                    duration_ms: u["duration_ms"].as_u64(),
+                    last_tool_name: str_of(v, "last_tool_name").map(String::from),
+                },
+            );
+        }
+        self.listed(id).then(|| self.changed()).flatten()
+    }
+
+    /// 작업이 끝났다 (`task_notification`). 목록에서 빼는 것은 `background_tasks_changed`가 한다
+    fn ended(&mut self, v: &Value) {
+        if let Some(id) = str_of(v, "task_id") {
+            self.tool_of.remove(id);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -87,6 +193,12 @@ pub struct ClaudeNormalizer {
     streamed: HashSet<String>,
     /// 흘려 받는 중인 메시지 id (`message_start`). 조각에 `api_message_id`가 없을 때 쓴다
     streaming_id: Option<String>,
+    /// 백그라운드 작업 목록 (로드맵 8b3)
+    tasks: Tasks,
+    /// 마지막으로 낸 effort (`get_settings` 답, 로드맵 8b3)
+    effort: Option<AppliedEffort>,
+    /// effort를 다시 물을 때인가: `/effort`·`/model` 질문을 보냈다 (`process.rs`가 켠다). 다음 턴 끝에 묻고 끈다
+    settings_stale: Arc<AtomicBool>,
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -105,7 +217,22 @@ impl ClaudeNormalizer {
             interrupt_sent,
             streamed: HashSet::new(),
             streaming_id: None,
+            tasks: Tasks::default(),
+            effort: None,
+            settings_stale: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// `/effort`·`/model` 질문을 보냈을 때 켜는 깃발 (`process.rs`와 같이 쥔다)
+    pub fn with_settings_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.settings_stale = flag;
+        self
+    }
+
+    /// 프로세스가 끝났다: 도는 백그라운드 작업이 없어진다 (보인 목록이 있었으면 빈 목록을 낸다)
+    pub fn on_exit(&mut self) -> Vec<Out> {
+        self.tasks.listed.clear();
+        self.tasks.changed().map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect()
     }
 
     pub fn on_out(&mut self, v: &Value) -> Vec<Out> {
@@ -135,7 +262,20 @@ impl ClaudeNormalizer {
                 Some(r) => vec![Out::Withdrawn(r.to_string())],
                 None => vec![],
             },
-            (Some("system"), Some("init")) => self.init(v).into_iter().map(Out::Event).collect(),
+            (Some("system"), Some("init")) => {
+                // 모델이 바뀌면 effort도 바뀔 수 있다 (모델마다 기본값·지원이 다르다)
+                let before = self.last_init.as_ref().and_then(|i| i.model.clone());
+                let mut outs: Vec<Out> = self.init(v).into_iter().map(Out::Event).collect();
+                if before.is_some() && before.as_deref() != str_of(v, "model") {
+                    outs.push(Out::Request(GET_SETTINGS));
+                }
+                outs
+            }
+            // 백그라운드 작업 (로드맵 8b3): 목록은 통째로, 띄운 도구 호출·진행은 붙인다
+            (Some("system"), Some("background_tasks_changed")) => self.tasks.set(&v["tasks"]).map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect(),
+            (Some("system"), Some(s @ ("task_started" | "task_progress"))) => {
+                self.tasks.note(v, s == "task_progress").map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect()
+            }
             // 스킬을 다시 읽는 등으로 명령 목록이 바뀌었다 (initialize 답과 같은 모양)
             (Some("system"), Some("commands_changed")) if v["commands"].is_array() => {
                 self.init_commands = Some(initialize_commands(&v["commands"]));
@@ -154,6 +294,7 @@ impl ClaudeNormalizer {
             })),
             // 백그라운드 작업(명령·서브에이전트)이 끝났다. 글은 Claude Code가 쓴 요약 그대로
             (Some("system"), Some("task_notification")) => {
+                self.tasks.ended(v);
                 ev(agent_output(AgentOutputKind::TaskNotification, source_of(v), str_of(v, "summary").map(String::from), v.clone()))
             }
             (Some("system"), Some("hook_response")) if !hook_is_empty(v) => {
@@ -177,7 +318,18 @@ impl ClaudeNormalizer {
             (Some("control_response"), _) if v["response"]["response"]["mcpServers"].is_array() => {
                 self.mcp_status(&v["response"]["response"]["mcpServers"]).map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect()
             }
-            (Some("result"), _) => self.result(v).into_iter().map(Out::Event).collect(),
+            // 우리가 보낸 get_settings의 답: 다음 메시지가 쓸 effort (로드맵 8b3)
+            (Some("control_response"), _) if v["response"]["response"]["applied"].is_object() => {
+                self.applied_effort(&v["response"]["response"]["applied"]).map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect()
+            }
+            (Some("result"), _) => {
+                let mut outs: Vec<Out> = self.result(v).into_iter().map(Out::Event).collect();
+                // `/effort`·`/model`의 턴이 끝났다: effort를 다시 묻는다
+                if self.settings_stale.swap(false, Ordering::SeqCst) {
+                    outs.push(Out::Request(GET_SETTINGS));
+                }
+                outs
+            }
             // 그 밖은 is_listed가 정한다 (목록에 없으면 on_out이 agent_output으로 낸다)
             _ => vec![],
         }
@@ -256,6 +408,21 @@ impl ClaudeNormalizer {
         }
         init.permission_mode = Some(mode.to_string());
         Some(SessionStatePatch { permission_mode: Some(mode.to_string()), ..Default::default() })
+    }
+
+    /// `get_settings` 답의 effort. 바뀌었을 때만 낸다. `effort` 칸이 없으면(그 칸을 모르는 CLI) 모르는 것이라 내지 않는다
+    fn applied_effort(&mut self, applied: &Value) -> Option<SessionStatePatch> {
+        let level = match applied.get("effort")? {
+            Value::Null => None,
+            Value::String(s) => Some(s.clone()),
+            _ => return None,
+        };
+        let now = AppliedEffort { level };
+        if self.effort.as_ref() == Some(&now) {
+            return None;
+        }
+        self.effort = Some(now.clone());
+        Some(SessionStatePatch { effort: Some(now), ..Default::default() })
     }
 
     /// MCP 연결 상태가 바뀌었으면 낸다 (`mcp_status` 답, init과 같은 모양 `{name, status}`)
@@ -1320,5 +1487,129 @@ mod tests {
             }
         }
         assert!(checked > 50, "{checked}");
+    }
+
+    /// 세션 상태 패치만 모은다
+    fn patches(outs: &[Out]) -> Vec<SessionStatePatch> {
+        outs.iter().filter_map(|o| if let Out::Event(B::SessionState(p)) = o { Some(p.clone()) } else { None }).collect()
+    }
+
+    /// 백그라운드 작업 목록 (로드맵 8b3). 줄 모양은 이 Mac 기록(Claude Code 2.1.319)에서 옮겼다
+    #[test]
+    fn background_tasks_follow_the_list_with_tool_and_progress() {
+        let mut n = norm();
+        let list = |v: &[Out]| patches(v).into_iter().map(|p| p.background_tasks.expect("목록")).collect::<Vec<_>>();
+        // 띄우면 빈 목록부터 온다: 낸 것이 없으니 조용하다
+        let changed = |tasks: Value| json!({"type": "system", "subtype": "background_tasks_changed", "tasks": tasks, "uuid": "u", "session_id": "s"});
+        assert!(n.on_out(&changed(json!([]))).is_empty());
+        let started = json!({"type": "system", "subtype": "task_started", "task_id": "a0887", "run_id": "r", "tool_use_id": "toolu_A", "description": "Pre-merge review", "subagent_type": "general-purpose", "is_backgrounded": true, "spawn_depth": 1, "task_type": "local_agent", "prompt": "검토", "uuid": "u", "session_id": "s"});
+        assert!(n.on_out(&started).is_empty(), "목록에 들기 전에는 기억만");
+        let agent = json!({"task_id": "a0887", "run_id": "r", "task_type": "local_agent", "subagent_type": "general-purpose", "description": "Pre-merge review"});
+        let l = list(&n.on_out(&changed(json!([agent]))));
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0][0].task_type, "local_agent");
+        assert_eq!(l[0][0].subagent_type.as_deref(), Some("general-purpose"));
+        assert_eq!(l[0][0].description.as_deref(), Some("Pre-merge review"), "받은 설명 그대로");
+        assert_eq!(l[0][0].tool_call_id.as_deref(), Some("toolu_A"), "task_started의 도구 호출");
+        // 진행: 목록에 든 작업만
+        let progress = |id: &str, tools: u64| json!({"type": "system", "subtype": "task_progress", "task_id": id, "run_id": "r", "tool_use_id": "toolu_A", "description": "Running Show the previous commit", "subagent_type": "general-purpose", "usage": {"total_tokens": 44866, "tool_uses": tools, "duration_ms": 12158}, "last_tool_name": "Bash", "uuid": "u", "session_id": "s"});
+        let l = list(&n.on_out(&progress("a0887", 2)));
+        let p = l[0][0].progress.as_ref().unwrap();
+        assert_eq!((p.tool_uses, p.total_tokens, p.duration_ms), (Some(2), Some(44866), Some(12158)));
+        assert_eq!((p.description.as_deref(), p.last_tool_name.as_deref()), (Some("Running Show the previous commit"), Some("Bash")));
+        assert!(n.on_out(&progress("a0887", 2)).is_empty(), "같으면 내지 않는다");
+        assert!(n.on_out(&progress("foreground", 1)).is_empty(), "목록에 없는 작업(앞에서 도는 서브에이전트)은 조용하다");
+        // 서브에이전트가 띄운 명령: 목록 통째로, 진행은 남는다
+        let bash = json!({"task_id": "bi0af", "run_id": "r2", "task_type": "local_bash", "description": "Build core", "parent_task_id": "a0887"});
+        let l = list(&n.on_out(&changed(json!([agent, bash]))));
+        assert_eq!(l[0].iter().map(|t| t.task_id.as_str()).collect::<Vec<_>>(), ["a0887", "bi0af"]);
+        assert_eq!(l[0][1].parent_task_id.as_deref(), Some("a0887"));
+        assert!(l[0][0].progress.is_some() && l[0][1].progress.is_none());
+        assert!(n.on_out(&changed(json!([agent, bash]))).is_empty(), "같은 목록은 내지 않는다");
+        // 끝: 알림은 그대로 보이고, 목록에서 빠진다
+        let note = json!({"type": "system", "subtype": "task_notification", "task_id": "bi0af", "status": "completed", "summary": "Background command \"Build core\" completed (exit code 0)"});
+        assert!(matches!(n.on_out(&note).as_slice(), [Out::Event(B::AgentOutput(_))]));
+        let l = list(&n.on_out(&changed(json!([agent]))));
+        assert_eq!(l[0].len(), 1);
+        // 프로세스가 끝나면 빈 목록 (한 번만)
+        assert_eq!(list(&n.on_exit()), vec![vec![]]);
+        assert!(n.on_exit().is_empty());
+        assert!(n.on_out(&changed(json!([]))).is_empty());
+    }
+
+    /// 녹음에서 낸 백그라운드 작업 목록들: 작업마다 (id, 띄운 도구 호출, 진행이 있나)
+    fn recorded_task_lists(name: &str) -> Vec<Vec<(String, Option<String>, bool)>> {
+        let path = PathBuf::from(format!("{}/../../fixtures/claude/{name}.jsonl", env!("CARGO_MANIFEST_DIR")));
+        let mut n = norm();
+        let mut out = vec![];
+        for line in recorded_lines(&path) {
+            let r: Value = serde_json::from_str(&line).unwrap();
+            if r["dir"] != "out" {
+                continue;
+            }
+            for p in patches(&n.on_out(&r["msg"])) {
+                if let Some(b) = p.background_tasks {
+                    out.push(b.iter().map(|t| (t.task_id.clone(), t.tool_call_id.clone(), t.progress.is_some())).collect());
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn background_task_lists_from_recordings() {
+        let task = |id: &str, tool: Option<&str>, progress: bool| (id.to_string(), tool.map(String::from), progress);
+        // 실제 녹화 (2.1.319, 백그라운드 Explore): 목록이 task_started보다 먼저 와도 도구 호출을 뒤에 붙인다
+        let explore = "aa73de32b39c39422";
+        let tool = Some("toolu_01J46hwhPFSSxzo1WuE2HVQF");
+        assert_eq!(
+            recorded_task_lists("subagent_image"),
+            vec![vec![task(explore, None, false)], vec![task(explore, tool, false)], vec![task(explore, tool, true)], vec![task(explore, tool, true)], vec![]]
+        );
+        // 화면 시험용 녹화: 첫 턴이 끝나도 둘이 남고, 둘째 턴에서 하나씩 빠진다
+        let (b, a) = (task("bbuild01", Some("toolu_bg_bash"), false), task("a1review0", Some("toolu_bg_agent"), false));
+        let a2 = task("a1review0", Some("toolu_bg_agent"), true);
+        assert_eq!(recorded_task_lists("background_tasks"), vec![vec![b.clone()], vec![b.clone(), a], vec![b, a2.clone()], vec![a2], vec![]]);
+    }
+
+    /// effort (로드맵 8b3): `get_settings` 답의 `applied.effort`만 믿는다. 답 모양은 실제 claude 2.1.319로 확인했다 (2026-11-10)
+    #[test]
+    fn effort_comes_from_get_settings_answer() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut n = norm().with_settings_flag(flag.clone());
+        let effort = |v: &[Out]| patches(v).into_iter().map(|p| p.effort.expect("effort")).collect::<Vec<_>>();
+        let answer = |applied: Value| json!({"type": "control_response", "response": {"subtype": "success", "request_id": "porchr-get-settings-1", "response": {"effective": {"model": "opus"}, "sources": [{"source": "userSettings", "settings": {}}], "applied": applied}}});
+        let e = effort(&n.on_out(&answer(json!({"model": "claude-opus-5-5", "effort": "xhigh", "advisor": null}))));
+        assert_eq!(e, vec![AppliedEffort { level: Some("xhigh".into()) }]);
+        assert!(n.on_out(&answer(json!({"model": "claude-opus-5-5", "effort": "xhigh"}))).is_empty(), "같으면 내지 않는다");
+        assert_eq!(effort(&n.on_out(&answer(json!({"model": "claude-haiku-4-5", "effort": null})))), vec![AppliedEffort { level: None }], "null = effort를 보내지 않는다");
+        assert!(n.on_out(&answer(json!({"model": "m"}))).is_empty(), "effort 칸을 모르는 CLI는 모르는 것");
+        // 이 CLI가 get_settings를 모르면 오류 답: 조용하다 (제어 줄)
+        assert!(n.on_out(&json!({"type": "control_response", "response": {"subtype": "error", "request_id": "porchr-get-settings-2", "error": "get_settings is not available on this connection"}})).is_empty());
+        // `/effort`·`/model` 질문의 턴이 끝나면 다시 묻는다 (한 번)
+        let result = json!({"type": "result", "subtype": "success", "is_error": false, "num_turns": 0, "result": "Set effort level to medium (this session only)"});
+        assert!(!n.on_out(&result).iter().any(|o| matches!(o, Out::Request(_))));
+        flag.store(true, Ordering::SeqCst);
+        assert!(n.on_out(&result).iter().any(|o| matches!(o, Out::Request(GET_SETTINGS))));
+        assert!(!n.on_out(&result).iter().any(|o| matches!(o, Out::Request(_))), "묻고 나면 끈다");
+        // init의 모델이 바뀌면 묻는다. 처음 init은 띄울 때 이미 물었다
+        let init = |m: &str| json!({"type": "system", "subtype": "init", "model": m, "tools": [], "mcp_servers": []});
+        let mut n = norm();
+        assert!(!n.on_out(&init("claude-opus-5-5")).iter().any(|o| matches!(o, Out::Request(_))));
+        assert!(!n.on_out(&init("claude-opus-5-5")).iter().any(|o| matches!(o, Out::Request(_))));
+        assert!(n.on_out(&init("claude-sonnet-5-5")).iter().any(|o| matches!(o, Out::Request(GET_SETTINGS))));
+    }
+
+    #[test]
+    fn effort_commands_and_request_line() {
+        for t in ["/effort", "/effort medium", "  /model sonnet", "/model\n"] {
+            assert!(changes_effort(t), "{t}");
+        }
+        for t in ["/effortless", "effort high", "/models", "글 /effort", ""] {
+            assert!(!changes_effort(t), "{t}");
+        }
+        let r = porchr_request(GET_SETTINGS);
+        assert_eq!(r["request"], json!({"subtype": "get_settings"}));
+        assert!(r["request_id"].as_str().unwrap().starts_with("porchr-get-settings-"));
     }
 }

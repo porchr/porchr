@@ -8,6 +8,8 @@
 //! - porchr MCP 서버(맥락 보드, ADR-0020): `--mcp-config <인라인 JSON>`으로 붙이고 그 도구는 `--allowedTools`로 묻지 않게 한다.
 //!   로컬 stdio 서버라 claude가 첫 턴 전에 기다려 붙인다 (`context-board.md` 2장)
 //! - 띄운 뒤 1·3·8초에 제어 요청 `mcp_status`를 보내 MCP 연결 상태를 고친다 (`init`은 턴을 시작할 때만 와서 첫 턴의 pending이 남는다)
+//! - 띄우자마자, 그리고 `/effort`·`/model` 질문의 턴이 끝나거나 `init`의 모델이 바뀌면 제어 요청 `get_settings`를 보내
+//!   다음 메시지가 쓸 effort(`applied.effort`)를 받는다. `init`에는 effort가 없다 (로드맵 8b3)
 //! - 띄울 때마다 porchr가 더한 것(인자 갈래, 뺀 환경 변수 이름, MCP 서버·안내 글)을 `agent_launch`로 남긴다 (ADR-0023)
 //! - 표준 에러 줄은 `agent_output`(stderr)으로 낸다
 //! - 쓰지 않는 것: `--bare` (OAuth를 안 읽는다)
@@ -186,7 +188,7 @@ fn launch_record(bin: &str, spec: &SpawnSpec, args: Vec<LaunchArgs>, env: &Child
                 allowed_tools: m.allowed_tools.clone(),
             })
             .collect(),
-        control_requests: vec!["initialize".into(), "mcp_status".into()],
+        control_requests: vec!["initialize".into(), "mcp_status".into(), normalize::GET_SETTINGS.into()],
         // 코어가 채운다 (session.rs)
         porchr_version: None,
     }
@@ -257,13 +259,16 @@ impl AgentAdapter for ClaudeAdapter {
         };
         let interrupt_sent = Arc::new(AtomicBool::new(false));
         let kill = Arc::new(Notify::new());
-        let normalizer = ClaudeNormalizer::new(spec.cwd.clone(), interrupt_sent.clone());
+        let settings_stale = Arc::new(AtomicBool::new(false));
+        let normalizer = ClaudeNormalizer::new(spec.cwd.clone(), interrupt_sent.clone()).with_settings_flag(settings_stale.clone());
         // 읽는 쪽은 약한 핸들만 쥔다. 그래야 close_input으로 표준 입력이 닫힌다
         tokio::spawn(process::reader_loop(sink.clone(), child, stdout, tx.downgrade(), normalizer, kill.clone(), stderr_done));
-        let process = ClaudeProcess::new(tx, interrupt_sent, kill);
+        let process = ClaudeProcess::new(tx, interrupt_sent, kill).with_settings_flag(settings_stale);
         if let Err(e) = process.request_initialize() {
             porchr_core::plog!("{}", t!("claude.initialize_failed", id = spec.session_id, error = format!("{e:#}")));
         }
+        // effort (로드맵 8b3). 못 보냈으면 initialize도 못 보낸 것이라 위에서 남겼다
+        let _ = process.request_settings();
         process.spawn_mcp_status(&MCP_STATUS_AT);
         Ok(Box::new(process))
     }

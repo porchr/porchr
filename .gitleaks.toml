@@ -1,0 +1,9 @@
+# gitleaks 설정 (공개 전 점검 R3①, 로드맵 9): 기본 규칙 + 아는 오탐만 뺀다.
+# 돌리기: gitleaks git . --log-opts=--all
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Claude Code 녹화의 메시지 id (비밀값이 아니다)"
+regexTarget = "match"
+regexes = ['''api_message_id":\s*"msg_[0-9A-Za-z]+"''']

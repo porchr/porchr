@@ -31,7 +31,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 ## 맥락 보드 (ADR-0020)
 
 - 원본은 세션 폴더의 `board.md` (`porchr board <세션> --path`). nvim에서 고쳐도 코어가 1초 안에 다시 읽고 `board.changed`를 알린다
-- 코어가 claude를 띄울 때 `--mcp-config`로 `porchr mcp --session <id> --socket <소켓>`을 붙이고, 보드 도구 넷은 `--allowedTools`로 묻지 않게 한다
+- 코어가 claude를 띄울 때 `--mcp-config`로 `porchr mcp --session <id> --socket <소켓> --launch <실행 id>`를 붙이고, 보드 도구 넷은 `--allowedTools`로 묻지 않게 한다. 보드 요청마다 `launchId`가 실려서, `/clear`로 프로세스가 새 세션에 넘어가면 코어가 그 세션의 보드로 보낸다 (ADR-0033, `crates/porchr-core/src/route.rs`)
 - RPC: `board.get` `board.add` `board.update` `board.remove`, 알림 `board.changed` (`porchr-proto/src/rpc.rs`)
 
 ## 검색 (ADR-0026)

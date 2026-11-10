@@ -10,10 +10,13 @@ These are the records that users and plugin authors rely on. Numbers are shared 
 
 | No. | Decision | 결정 |
 |---|---|---|
+| [0007](0007-lua-plugins.md) | Plugins: Lua embedded in the UI | 플러그인: UI 안에 Lua를 내장한다 |
 | [0009](0009-permission-mode-option.md) | Permission mode: claude's own settings by default; porchr passes a mode only when the user picks one (changed by 0024) | 권한 모드: 기본은 CLI 설정, 사용자가 켰을 때만 porchr가 넘긴다 (0024로 바뀜) |
 | [0012](0012-core-ui-protocol.md) | Core ⇄ UI: JSON-RPC, JSON Schema generated from the Rust types, versioning rules | 코어 ⇄ UI: JSON-RPC, Rust 타입에서 JSON Schema, 버전 규칙 |
 | [0014](0014-normalized-events-acp.md) | Common events: ACP v1 `session/update` shape, types owned by porchr, original kept alongside | 공통 이벤트: ACP v1 모양, 타입은 porchr가 가짐, 원본 같이 저장 |
 | [0016](0016-ui-plugin-boundary.md) | porchr-ui provides the features, plugins decide how to use them | porchr-ui는 기능, 플러그인은 쓰는 법 |
+| [0020](0020-context-board.md) | Context board: one Markdown file per session, Claude writes through porchr's MCP tools (they don't ask), a pane on the right (sections changed by 0021) | 맥락 보드: 세션마다 Markdown 파일, Claude는 porchr MCP 도구로(묻지 않는다), 오른쪽 창 (칸은 0021로 바뀜) |
+| [0021](0021-board-custom-sections.md) | Your own board sections: per-session sections are headings in board.md, sections for every session go in the config file, only added after the four defaults | 맥락 보드 사용자 칸: 세션 칸은 board.md 제목, 모든 세션 칸은 설정 파일, 기본 넷 뒤에 더하기만 |
 | [0022](0022-defaults-and-user-layers.md) | Defaults and user layers: defaults first, user settings on top always win, "later wins" | 기본값과 사용자 설정의 층: 사용자 설정이 늘 이긴다, "뒤가 이긴다" |
 | [0023](0023-agent-io-as-is.md) | Agent input and output as they are: nothing trimmed or dropped, a closed list of exceptions, what porchr adds is visible | 에이전트 입출력 그대로: 자르지도 버리지도 않는다, 예외는 목록으로, porchr가 더한 입력은 보이게 |
 | [0024](0024-first-run-permission-mode.md) | First-run permission mode choice: manual · auto · bypass, no recommendation, the config file wins | 처음 실행 때 권한 모드 고르기: manual·auto·bypass, 추천 없음, 설정 파일이 이긴다 |

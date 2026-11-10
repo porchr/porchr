@@ -26,5 +26,6 @@ These are the records that users and plugin authors rely on. Numbers are shared 
 | [0030](0030-raw-log-retention.md) | Original log (`raw.jsonl`): never deleted by default, only zstd-compressed; retention only if the user sets it | 원본 보관: 기본은 지우지 않고 압축만, 보관 기간은 사용자가 고를 때만 |
 | [0031](0031-store-format.md) | Store format: original bytes as received, a header line per run, who sent each input line, format numbers that only grow | 저장 형식: 원본은 바이트 그대로, 실행마다 머리줄, 입력 줄의 주체, 더하기만 하는 형식 번호 |
 | [0032](0032-i18n-no-locale.md) | Choosing the language: only `lang` in the config file, English otherwise (the locale is not read) | 언어 고르기: 설정 파일 `lang`만 보고 없으면 영어 (로케일은 보지 않는다) |
+| [0033](0033-clear-new-session.md) | `/clear` starts a new porchr session in the same folder (the old session keeps its board and history; board items can be copied over) | `/clear`는 같은 폴더의 porchr 새 세션으로 가른다 (보드·기록은 앞 세션에, 보드 항목은 골라 가져온다) |
 
 The project's philosophy is [PHILOSOPHY.md](../../PHILOSOPHY.md) ([한국어](../../PHILOSOPHY.ko.md)).

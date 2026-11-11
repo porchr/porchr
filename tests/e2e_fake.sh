@@ -834,4 +834,72 @@ sed -n 3p "$TMP/argv-clear.log" | grep -q -- '"--resume", "'"$NEWC"'"' || fail "
 unset PORCHR_FAKE_MCP_CALLS_AFTER_CLEAR
 pass "/clear: 다시 띄우면 세션마다 자기 대화를 잇는다 (앞 세션이 /clear 앞으로 돌아가지 않는다)"
 
+# main·sub 세션 (ADR-0018·ADR-0035 결정 1): 사용자가 main 아래 sub를 만든다. 규칙 셋(부모가 있다 · 부모가 sub가 아니다 ·
+# 폴더가 부모 폴더이거나 그 아래), sub는 부모의 권한 모드를 이어받고 다른 모드로 만들 수 없다, 코어를 다시 띄워도 그대로,
+# sub에서 /clear로 갈린 새 세션도 같은 main의 sub, main 지우기는 같이(기본) / main만(sub는 main으로 올린다)
+export PORCHR_FAKE_ARGV_LOG="$TMP/argv-sub.log"
+meta_of() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' "$TMP/state/sessions/$1/session.json" "$2"; }
+mkdir -p "$SANDBOX/sub/deeper" "$TMP/elsewhere"
+MAIN="$("$BIN" new --cwd "$SANDBOX" --permission-mode plan)"
+SUB1="$("$BIN" new --cwd "$SANDBOX" --parent "${MAIN:0:8}")" || fail "main 아래 sub를 만든다 (부모 id 앞 8글자)"
+SUB2="$("$BIN" new --cwd "$SANDBOX/sub/deeper" --parent "$MAIN")" || fail "sub의 폴더는 부모 폴더 아래여도 된다"
+[ "$(meta_of "$SUB1" parentSessionId)" = "$MAIN" ] || fail "session.json에 부모: $(cat "$TMP/state/sessions/$SUB1/session.json")"
+[ -z "$(meta_of "$MAIN" parentSessionId)" ] || fail "main에는 부모가 없다"
+[ "$(meta_of "$SUB2" permissionMode)" = plan ] || fail "sub는 부모의 권한 모드를 이어받는다: $(cat "$TMP/state/sessions/$SUB2/session.json")"
+OUT="$("$BIN" new --cwd "$SANDBOX" --parent nope-nope 2>&1)" && fail "없는 부모는 거절한다"
+grep -q "부모 세션" <<<"$OUT" || fail "없는 부모의 오류 글: $OUT"
+OUT="$("$BIN" new --cwd "$SANDBOX" --parent "$SUB1" 2>&1)" && fail "sub 아래에는 sub를 만들 수 없다 (깊이 한 단계)"
+grep -q "한 단계" <<<"$OUT" || fail "깊이의 오류 글: $OUT"
+OUT="$("$BIN" new --cwd "$TMP/elsewhere" --parent "$MAIN" 2>&1)" && fail "부모 폴더 밖의 sub는 거절한다"
+grep -q "부모 세션의 폴더" <<<"$OUT" || fail "폴더의 오류 글: $OUT"
+OUT="$("$BIN" new --cwd "$SANDBOX" --parent "$MAIN" --permission-mode auto 2>&1)" && fail "sub는 부모와 다른 권한 모드로 만들 수 없다"
+grep -q "부모 세션의 권한 모드" <<<"$OUT" || fail "권한 모드의 오류 글: $OUT"
+python3 -I - "$(rpc session.list '{}')" "$MAIN" "$SUB1" "$SUB2" <<'PY' || fail "session.list의 parentSessionId (위 오류)"
+import json, sys
+by = {i["sessionId"]: i for i in json.loads(sys.argv[1])}
+main, sub1, sub2 = sys.argv[2:5]
+assert "parentSessionId" not in by[main], by[main]
+assert by[sub1]["parentSessionId"] == main and by[sub2]["parentSessionId"] == main, (by[sub1], by[sub2])
+PY
+LS="$("$BIN" ls)"
+grep "^$SUB1 " <<<"$LS" | grep -q "부모=${MAIN:0:8}" || fail "ls에 sub의 부모: $LS"
+grep "^$MAIN " <<<"$LS" | grep -q "부모=" && fail "main 줄에는 부모가 없다: $LS"
+"$BIN" stop > /dev/null
+LS="$("$BIN" ls)"
+grep "^$SUB2 " <<<"$LS" | grep -q "부모=${MAIN:0:8}" || fail "코어를 다시 띄워도 부모가 그대로: $LS"
+pass "main·sub: main 아래 sub 만들기, 규칙 셋(없는 부모·sub 아래·폴더 밖)과 다른 권한 모드 거절, 부모 모드 이어받기, 다시 띄워도 그대로"
+
+"$BIN" prompt "$SUB1" "암호는 '바나나'야. 'ok'라고만 답해." --wait > /dev/null
+grep -q -- '"--permission-mode", "plan"' "$TMP/argv-sub.log" || fail "sub는 부모의 권한 모드로 뜬다: $(cat "$TMP/argv-sub.log")"
+"$BIN" prompt "$SUB1" "/clear" --wait > /dev/null
+SUB1C="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["clearedTo"][0])' "$TMP/state/sessions/$SUB1/session.json")" || fail "sub에서 /clear: 새 세션이 없다"
+[ "$(meta_of "$SUB1C" parentSessionId)" = "$MAIN" ] || fail "sub에서 /clear로 갈린 새 세션도 같은 main의 sub: $(cat "$TMP/state/sessions/$SUB1C/session.json")"
+pass "main·sub: sub는 부모의 권한 모드로 뜬다, sub에서 /clear로 갈린 새 세션도 같은 main의 sub"
+
+# 지우기 같이(기본): main과 그 sub 모두 휴지통으로, 결과에 같이 지운 sub
+"$BIN" rm "$MAIN" > "$TMP/rm-main.txt" || fail "main 지우기: $(cat "$TMP/rm-main.txt")"
+for s in "$MAIN" "$SUB1" "$SUB2" "$SUB1C"; do
+  [ -d "$TMP/state/trash/$s" ] || fail "main을 지우면 sub도 같이 휴지통으로 ($s): $(cat "$TMP/rm-main.txt")"
+  grep -q "$s" <<<"$("$BIN" ls)" && fail "지운 세션이 목록에 남았다 ($s)"
+done
+grep -q "^지움: $MAIN → " "$TMP/rm-main.txt" && grep -q "sub도 지움: $SUB2 → " "$TMP/rm-main.txt" || fail "rm이 같이 지운 sub를 알린다: $(cat "$TMP/rm-main.txt")"
+# 지우기 main만: sub는 부모를 지워 main으로 올린다 (기록은 그대로)
+MAIN2="$("$BIN" new --cwd "$SANDBOX")"
+SUB3="$("$BIN" new --cwd "$SANDBOX/sub" --parent "$MAIN2")"
+"$BIN" rm --keep-subs "$MAIN2" > "$TMP/rm-main2.txt" || fail "main만 지우기: $(cat "$TMP/rm-main2.txt")"
+[ -d "$TMP/state/trash/$MAIN2" ] && [ -d "$TMP/state/sessions/$SUB3" ] || fail "main만 지우면 sub는 남는다"
+[ -z "$(meta_of "$SUB3" parentSessionId)" ] || fail "남은 sub는 main으로 올라간다 (부모를 지운다): $(cat "$TMP/state/sessions/$SUB3/session.json")"
+grep -q "main으로 올림: $SUB3" "$TMP/rm-main2.txt" || fail "rm이 main으로 올린 sub를 알린다: $(cat "$TMP/rm-main2.txt")"
+grep "^$SUB3 " <<<"$("$BIN" ls)" | grep -q "부모=" && fail "올린 sub는 ls에서도 main이다"
+# sub만 지우면 main은 그대로
+MAIN3="$("$BIN" new --cwd "$SANDBOX")"
+SUB4="$("$BIN" new --cwd "$SANDBOX" --parent "$MAIN3")"
+"$BIN" rm "$SUB4" > /dev/null || fail "sub 지우기"
+grep -q "^$MAIN3 " <<<"$("$BIN" ls)" || fail "sub를 지워도 main은 남는다"
+"$BIN" stop > /dev/null
+grep -qE "$MAIN2|$SUB4" <<<"$("$BIN" ls)" && fail "다시 띄워도 지운 세션은 돌아오지 않는다"
+grep "^$SUB3 " <<<"$("$BIN" ls)" | grep -q "부모=" && fail "다시 띄워도 올린 sub는 main이다"
+"$BIN" stop > /dev/null
+pass "main·sub 지우기: 같이(기본) sub까지 휴지통으로 / main만(--keep-subs) sub는 main으로 올린다 / sub만 지우면 main은 그대로"
+
 echo "PASS"

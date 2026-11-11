@@ -1211,14 +1211,25 @@ pub(crate) fn read_board_file(path: &Path) -> Result<porchr_proto::Board> {
     }
 }
 
-/// 세션 이름: 첫 줄의 앞 60글자
+/// 세션 이름: 첫 줄의 앞 60글자. Markdown 제목 표시(`## `)는 뺀다 (흐름 보고·받은 글의 첫 줄이 제목인 때가 많다, 로드맵 P4-3b)
 fn title_of(text: &str) -> Option<String> {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let line = text.lines().map(|l| strip_heading(l.trim())).find(|l| !l.is_empty())?;
     let mut t: String = line.chars().take(60).collect();
     if line.chars().count() > 60 {
         t.push('…');
     }
     Some(t)
+}
+
+/// `# `~`###### `로 시작하는 Markdown 제목 줄이면 그 글만 (`#` 뒤에 띄어쓰기가 없으면 그대로: `#123` 같은 글)
+fn strip_heading(line: &str) -> &str {
+    let rest = line.trim_start_matches('#');
+    let marks = line.len() - rest.len();
+    if (1..=6).contains(&marks) && (rest.is_empty() || rest.starts_with([' ', '\t'])) {
+        rest.trim()
+    } else {
+        line
+    }
 }
 
 /// 기록에서 마지막으로 끝난 턴 (그 턴의 첫 이벤트부터 `turn_ended`까지). 앞이 잘린 턴은 그 안의 글만 본다
@@ -1288,6 +1299,16 @@ fn scan_turn(events: &[Event]) -> (Option<SessionState>, Vec<(String, bool)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 세션 이름은 첫 줄, Markdown 제목 표시는 뺀다 (로드맵 P4-3b: 흐름 다음 단계 이름이 `## 요청 파악 결과`로 보였다)
+    #[test]
+    fn titles_drop_markdown_heading_marks() {
+        assert_eq!(title_of("## 요청 파악 결과\n본문").as_deref(), Some("요청 파악 결과"));
+        assert_eq!(title_of("#\n\n# 제목").as_deref(), Some("제목"), "빈 제목 줄은 건너뛴다");
+        assert_eq!(title_of("#123 고치기").as_deref(), Some("#123 고치기"), "띄어쓰기가 없으면 제목이 아니다");
+        assert_eq!(title_of("####### 일곱").as_deref(), Some("####### 일곱"), "일곱 개는 Markdown 제목이 아니다");
+        assert_eq!(title_of("  첫 질문  ").as_deref(), Some("첫 질문"));
+    }
     use crate::index::NoIndex;
     use porchr_proto::{ElicitationMode, ElicitationSchema, ToolCallUpdate, PROTOCOL_VERSION};
 

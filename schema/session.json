@@ -94,6 +94,13 @@
             "type": "string"
           },
           "description": "이 세션에서 `/clear`로 연 세션들 (연 차례). 앞 세션으로 돌아가 이어가다 또 `/clear`하면 늘어난다"
+        },
+        "parentSessionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "부모 세션 (ADR-0018·0035 결정 1). 있으면 sub. main을 \"main만\" 지우면 sub에서 이 칸을 지운다"
         }
       },
       "required": [

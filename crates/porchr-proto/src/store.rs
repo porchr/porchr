@@ -149,6 +149,9 @@ pub struct SessionMeta {
     /// 이 세션에서 `/clear`로 연 세션들 (연 차례). 앞 세션으로 돌아가 이어가다 또 `/clear`하면 늘어난다
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cleared_to: Vec<String>,
+    /// 부모 세션 (ADR-0018·0035 결정 1). 있으면 sub. main을 "main만" 지우면 sub에서 이 칸을 지운다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
 }
 
 fn schema_of(title: &str, version_key: &str, version: u32, roots: Vec<(&str, serde_json::Value)>, mut generator: schemars::SchemaGenerator) -> serde_json::Value {

@@ -302,6 +302,7 @@ impl Hub {
             agent_session_id: None,
             cleared_from: None,
             cleared_to: vec![],
+            parent_session_id: None,
         };
         let s = store::write_meta(&dir, &meta)
             .and_then(|_| Session::open(meta, dir, &self.channels(), self.index.clone()))
@@ -472,6 +473,7 @@ impl Hub {
             agent_session_id: Some(new_id.to_string()),
             cleared_from: Some(old.id.clone()),
             cleared_to: vec![],
+            parent_session_id: None,
         };
         // 만들다 만 새 세션은 남기지 않는다 (다음 코어가 읽으면 같은 대화를 잇는 세션이 둘이 된다, 검토 R3)
         let discard = |dir: &std::path::Path| {
@@ -1868,6 +1870,7 @@ mod tests {
                 agent_session_id: None,
                 cleared_from: None,
                 cleared_to: vec![],
+                parent_session_id: None,
             };
             store::write_meta(&dir, &meta).unwrap();
             let mut text = String::new();
@@ -2067,6 +2070,7 @@ mod tests {
             agent_session_id: None,
             cleared_from: None,
             cleared_to: vec![],
+            parent_session_id: None,
         };
         store::write_meta(&dir, &meta).unwrap();
         let ch = Channels { events: broadcast::channel(8).0, changes: broadcast::channel(8).0, commands: Arc::new(CommandCache::memory()), board_sections: Default::default() };

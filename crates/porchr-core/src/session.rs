@@ -195,6 +195,7 @@ impl Session {
             updated_ts: Some(g.updated_ts),
             cleared_from: g.meta.cleared_from.clone(),
             cleared_to: g.meta.cleared_to.clone(),
+            parent_session_id: g.meta.parent_session_id.clone(),
         }
     }
 
@@ -957,6 +958,7 @@ mod tests {
             agent_session_id: None,
             cleared_from: None,
             cleared_to: vec![],
+            parent_session_id: None,
         }
     }
 

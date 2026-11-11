@@ -278,7 +278,7 @@ async fn run(cli: Cli) -> Result<()> {
             let cwd = fs::canonicalize(&cwd).with_context(|| t!("cli.no_folder", path = cwd.display()))?;
             let mut c = Client::connect(&paths, true).await?;
             let r: CreateResult = c
-                .call_as(method::SESSION_CREATE, CreateParams { agent, cwd: cwd.to_string_lossy().into_owned(), permission_mode })
+                .call_as(method::SESSION_CREATE, CreateParams { agent, cwd: cwd.to_string_lossy().into_owned(), permission_mode, parent_session_id: None })
                 .await?;
             println!("{}", r.session_id);
             Ok(())

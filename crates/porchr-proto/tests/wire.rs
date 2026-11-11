@@ -61,3 +61,15 @@ fn unknown_enum_values_keep_the_event() {
     let raw: RawEvent = serde_json::from_str(s).unwrap();
     assert!(matches!(raw.typed().unwrap().body, EventBody::SessionState(SessionStatePatch { state: Some(SessionState::Unknown), .. })));
 }
+
+/// `session.delete`: 옛 클라이언트의 `{sessionId}`는 "같이 지우기"로, `children`은 snake_case (ADR-0018 규칙 3)
+#[test]
+fn delete_params_read_old_session_ref() {
+    let p: rpc::DeleteParams = serde_json::from_str(r#"{"sessionId":"abcd"}"#).unwrap();
+    assert_eq!((p.session_id.as_str(), p.children.unwrap_or_default()), ("abcd", rpc::DeleteChildren::With));
+    let p: rpc::DeleteParams = serde_json::from_str(r#"{"sessionId":"abcd","children":"orphan"}"#).unwrap();
+    assert_eq!(p.children, Some(rpc::DeleteChildren::Orphan));
+    assert!(serde_json::from_str::<rpc::DeleteParams>(r#"{"sessionId":"abcd","children":"later"}"#).is_err(), "모르는 값은 지우지 않는다");
+    let r = rpc::DeleteResult { session_id: "a".into(), trash_path: "/t/a".into(), deleted_subs: vec![], promoted_subs: vec![] };
+    assert_eq!(serde_json::to_string(&r).unwrap(), r#"{"sessionId":"a","trashPath":"/t/a"}"#, "sub가 없으면 옛 모양 그대로");
+}

@@ -215,6 +215,9 @@ pub struct SessionInfo {
     /// 이 세션에서 `/clear`로 연 세션들 (연 차례)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cleared_to: Vec<String>,
+    /// 부모 세션 (ADR-0018·0035 결정 1). 있으면 sub, 없으면 main. 깊이는 한 단계라 부모는 늘 main이다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
 }
 
 impl SessionInfo {

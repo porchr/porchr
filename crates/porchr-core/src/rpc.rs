@@ -220,7 +220,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             let p: SessionRef = parse(params)?;
             let s = hub.resolve(&p.session_id)?;
             let trash = hub.delete(&s).await?;
-            to_value(DeleteResult { session_id: s.id.clone(), trash_path: trash.display().to_string() })
+            to_value(DeleteResult { session_id: s.id.clone(), trash_path: trash.display().to_string(), deleted_subs: vec![], promoted_subs: vec![] })
         }
         method::BOARD_GET => {
             let lang = board_lang_of(&params);

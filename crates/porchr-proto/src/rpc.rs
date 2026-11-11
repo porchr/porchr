@@ -91,6 +91,8 @@ pub mod code {
     pub const BAD_SETUP_CHOICE: i64 = 1014;
     /// 설정 파일을 읽지 못했다
     pub const BAD_CONFIG: i64 = 1015;
+    /// sub 세션의 부모로 쓸 수 없다: 없는 세션 · 부모가 sub다(깊이 한 단계) · 폴더가 부모 폴더 밖이다 (ADR-0018)
+    pub const BAD_PARENT: i64 = 1016;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,9 +155,14 @@ pub struct CreateParams {
     pub agent: String,
     /// 절대 경로
     pub cwd: String,
-    /// 없으면 porchr 설정의 기본값, 그것도 없으면 CLI 자기 설정을 따른다 (ADR-0009)
+    /// 없으면 porchr 설정의 기본값, 그것도 없으면 CLI 자기 설정을 따른다 (ADR-0009).
+    /// sub는 부모의 권한 모드를 이어받는다: 주려면 부모와 같은 값이어야 한다 (ADR-0035 결정 1)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
+    /// 이 세션을 부모로 sub를 만든다 (ADR-0018). 앞 4글자 이상이 겹치지 않으면 줄여 써도 된다.
+    /// 부모는 main이어야 하고, `cwd`는 부모의 폴더이거나 그 아래여야 한다 (아니면 `BAD_PARENT`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -255,6 +262,28 @@ pub struct SubscribeResult {
     pub last_seq: u64,
 }
 
+/// `session.delete`. 옛 클라이언트의 `{sessionId}`(SessionRef)도 그대로 읽힌다 (`children`이 없으면 같이 지운다)
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteParams {
+    /// 앞 4글자 이상이 겹치지 않으면 줄여 써도 된다
+    pub session_id: String,
+    /// main을 지울 때 그 sub를 어떻게 하나 (ADR-0018 규칙 3). 없으면 `with`. sub를 지울 때는 보지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub children: Option<DeleteChildren>,
+}
+
+/// main을 지울 때 그 sub
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeleteChildren {
+    /// 같이 지운다 (sub도 휴지통으로)
+    #[default]
+    With,
+    /// main만 지운다: sub는 부모를 지워 main으로 올린다
+    Orphan,
+}
+
 /// `session.delete`의 결과
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -263,6 +292,12 @@ pub struct DeleteResult {
     pub session_id: String,
     /// 세션 폴더를 옮긴 곳 (되살리려면 코어를 끄고 세션 폴더로 되돌린다)
     pub trash_path: String,
+    /// 같이 지운 sub (`children: with`)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted_subs: Vec<DeleteResult>,
+    /// main으로 올린 sub (`children: orphan`)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub promoted_subs: Vec<String>,
 }
 
 /// `sessions.removed` 알림

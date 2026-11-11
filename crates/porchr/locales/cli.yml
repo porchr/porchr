@@ -461,6 +461,12 @@ text.cleared_to:
 text.cleared:
   en: "[/clear] (%{trigger})"
   ko: "[/clear] (%{trigger})"
+text.session_message:
+  en: "[message from session %{id}] %{text}"
+  ko: "[세션 %{id}가 보낸 글] %{text}"
+text.session_result:
+  en: "[result of sub %{id} (%{stop_reason})] %{text}"
+  ko: "[sub %{id}의 끝 보고 (%{stop_reason})] %{text}"
 text.launch.args:
   en: "%{n} args"
   ko: "인자 %{n}개"
@@ -500,6 +506,9 @@ text.kind.board:
 text.kind.output:
   en: "output"
   ko: "출력"
+text.kind.message:
+  en: "message"
+  ko: "받은 글"
 text.setup.title:
   en: "%{agent} permission mode"
   ko: "%{agent} 권한 모드"

@@ -101,6 +101,13 @@
             "null"
           ],
           "description": "부모 세션 (ADR-0018·0035 결정 1). 있으면 sub. main을 \"main만\" 지우면 sub에서 이 칸을 지운다"
+        },
+        "spawnedBy": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "에이전트가 조율 도구(`session_spawn`)로 띄운 sub면 띄운 세션 (ADR-0035 결정 4). 부모가 보낸 글로 시작한 턴이 끝나면 그 마지막 글을\n이 세션의 우편함에 넣는다. `/clear`로 갈린 새 세션도 이어받는다"
         }
       },
       "required": [

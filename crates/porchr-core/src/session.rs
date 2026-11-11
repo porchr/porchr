@@ -19,7 +19,7 @@ use tokio::sync::broadcast;
 /// 세션 목록의 변화. 모든 연결에 알린다 (`sessions.changed`, `sessions.removed`). 한 채널로 보내서 순서가 지켜진다
 #[derive(Debug, Clone)]
 pub enum SessionChange {
-    Updated(SessionInfo),
+    Updated(Box<SessionInfo>),
     Removed(String),
     /// 맥락 보드가 바뀌었다 (`board.changed`)
     Board(porchr_proto::rpc::BoardChanged),
@@ -196,13 +196,15 @@ impl Session {
             cleared_from: g.meta.cleared_from.clone(),
             cleared_to: g.meta.cleared_to.clone(),
             parent_session_id: g.meta.parent_session_id.clone(),
+            spawned_by: g.meta.spawned_by.clone(),
+            queued_messages: 0,
         }
     }
 
     fn notify_changed(&self) {
         let removed = self.removed.lock().unwrap();
         if !*removed {
-            let _ = self.changes_tx.send(SessionChange::Updated(self.info()));
+            let _ = self.changes_tx.send(SessionChange::Updated(Box::new(self.info())));
         }
     }
 
@@ -995,6 +997,7 @@ mod tests {
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: None,
+            spawned_by: None,
         }
     }
 

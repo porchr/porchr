@@ -24,6 +24,17 @@ pub mod method {
     pub const SESSION_PERMISSION_RESPOND: &str = "session.permission.respond";
     pub const SESSION_ELICITATION_RESPOND: &str = "session.elicitation.respond";
     pub const SESSION_CANCEL: &str = "session.cancel";
+    /// 다른 세션에 글을 보낸다 (세션 우편함, ADR-0035 결정 2). 받는 세션이 쉬면 그 글로 턴을 시작하고, 턴 중이면 그 턴 뒤에 전한다.
+    /// params: [`MessageSendParams`], result: [`MessageSendResult`]
+    pub const SESSION_MESSAGE_SEND: &str = "session.message.send";
+    /// 에이전트가 sub를 띄운다 (`session_spawn`, ADR-0035 결정 3): main 아래 sub를 만들고 첫 글을 우편함으로 보낸다.
+    /// params: [`SpawnParams`], result: [`SpawnResult`]
+    pub const SESSION_SPAWN: &str = "session.spawn";
+    /// 세션의 마지막 턴 결과 (끝 까닭과 마지막 글 그대로)와 지금 상태. params: [`SessionRef`], result: [`SessionResult`]
+    pub const SESSION_RESULT: &str = "session.result";
+    /// 세션들의 턴이 끝날 때까지 기다린다 (`session_wait`). 시간 제한까지 기다리고 그때의 결과를 준다.
+    /// params: [`WaitParams`], result: [`WaitResult`]
+    pub const SESSION_WAIT: &str = "session.wait";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const EVENTS_UNSUBSCRIBE: &str = "events.unsubscribe";
     /// 맥락 보드를 읽는다 (ADR-0020). params: [`BoardGetParams`](crate::rpc::BoardGetParams) ([`SessionRef`](crate::rpc::SessionRef)에
@@ -93,6 +104,16 @@ pub mod code {
     pub const BAD_CONFIG: i64 = 1015;
     /// sub 세션의 부모로 쓸 수 없다: 없는 세션 · 부모가 sub다(깊이 한 단계) · 폴더가 부모 폴더 밖이다 (ADR-0018)
     pub const BAD_PARENT: i64 = 1016;
+    /// 받는 세션이 다른 세션의 글을 받지 않는다 (설정 `[orchestration] inbound = "refuse"`, ADR-0035 결정 6)
+    pub const INBOUND_REFUSED: i64 = 1017;
+    /// 보낸 세션이 짧은 사이에 글을 너무 많이 보냈다 (고리 막기)
+    pub const RATE_LIMITED: i64 = 1018;
+    /// 아직 전하지 않은 같은 글이 받는 세션의 우편함에 있다 (같은 글 되풀이)
+    pub const DUPLICATE_MESSAGE: i64 = 1019;
+    /// 받는 세션의 우편함이 찼다
+    pub const INBOX_FULL: i64 = 1020;
+    /// main 하나에 같이 도는 sub가 상한만큼 있다 (설정 `[orchestration] max_running_subs`, ADR-0035 결정 8)
+    pub const SUB_LIMIT: i64 = 1021;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -189,6 +210,149 @@ pub struct PromptParams {
 #[serde(rename_all = "camelCase")]
 pub struct PromptResult {
     pub turn_id: u64,
+}
+
+/// `session.message.send`. 보낸 이: `fromSessionId`가 있으면 그 세션의 에이전트(porchr가 틀을 붙여 전한다), 없으면 이 연결의 사용자
+/// (틀 없이 그대로, 받는 세션이 바쁘면 턴 뒤에)
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageSendParams {
+    /// 받는 세션 (앞 4글자 이상이 겹치지 않으면 줄여 써도 된다)
+    pub session_id: String,
+    pub text: String,
+    /// 보낸 세션 (porchr MCP 서버가 준다. MCP를 붙이지 못하는 에이전트는 `porchr send --from`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_session_id: Option<String>,
+    /// porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id. 코어는 보낸 세션을 그 프로세스가 지금 붙은 세션으로 본다
+    /// (`/clear`로 넘어갔을 때, ADR-0033)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_id: Option<String>,
+}
+
+/// 보낸 글이 어떻게 됐나
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageStatus {
+    /// 받는 세션이 쉬고 있어서 그 글로 턴을 시작했다
+    Delivered,
+    /// 받는 세션이 턴 중이라 우편함에서 기다린다 (그 턴이 끝나면 전한다)
+    Queued,
+    /// 받는 세션이 우회(bypass) 모드라 사용자의 허락을 기다린다 (받는 세션의 권한 요청, ADR-0035 결정 6)
+    Held,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값
+    #[serde(other)]
+    Unknown,
+}
+
+/// `session.message.send`의 결과
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageSendResult {
+    /// 받는 세션 (전체 id)
+    pub session_id: String,
+    pub message_id: String,
+    pub status: MessageStatus,
+    /// `queued`일 때: 앞에서 기다리는 글 수
+    #[serde(default)]
+    pub ahead: u32,
+}
+
+/// `session.spawn`: `parentSessionId` 아래 sub를 만들고 `text`를 첫 글로 보낸다. 폴더는 부모 폴더이거나 그 아래(상대 경로는 부모 폴더에서),
+/// 권한 모드는 부모 것 그대로 (ADR-0035 결정 1). 부모가 sub면 `BAD_PARENT`, 같이 도는 sub가 상한이면 `SUB_LIMIT`
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SpawnParams {
+    pub parent_session_id: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// porchr MCP 서버가 준다 ([`MessageSendParams::launch_id`]와 같다: 부모를 그 프로세스가 지금 붙은 세션으로 본다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_id: Option<String>,
+}
+
+/// `session.spawn`의 결과
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SpawnResult {
+    /// 만든 sub
+    pub session: crate::SessionInfo,
+    /// 첫 글
+    pub message: MessageSendResult,
+}
+
+/// 끝난 턴 하나의 결과
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnResult {
+    /// 그 턴이 시작된 seq
+    pub turn_start_seq: u64,
+    /// 그 턴의 `turn_ended` seq
+    pub seq: u64,
+    pub stop_reason: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_error: bool,
+    /// 에이전트가 그 턴에 낸 마지막 글 그대로 (서브에이전트 안쪽 글은 빼고). 글 없이 끝났으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// `session.result`의 결과 (`session.wait`의 세션마다)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionResult {
+    pub session_id: String,
+    pub state: crate::SessionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    /// 마지막으로 끝난 턴 (아직 끝난 턴이 없으면 없다). 지금 턴이 도는 중이면 그 앞 턴이다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn: Option<TurnResult>,
+    /// 우편함에서 전하기를 기다리는 글 수
+    #[serde(default)]
+    pub queued_messages: u32,
+    /// 사용자의 답을 기다리는 수 (권한 요청 + 질문 + 잡아 둔 글)
+    #[serde(default)]
+    pub waiting: u32,
+}
+
+impl SessionResult {
+    /// 기다리기가 끝난 세션인가: 턴 밖이고 우편함에 전할 글도 없다
+    pub fn settled(&self) -> bool {
+        !self.state.in_turn() && self.queued_messages == 0
+    }
+}
+
+/// `session.wait`
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitParams {
+    /// 기다릴 세션들 (앞 4글자 이상)
+    pub session_ids: Vec<String>,
+    /// 이만큼까지 기다린다 (밀리초). 없으면 기다리지 않고 지금 결과
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    /// 하나만 끝나도 돌아온다 (없으면 모두 끝날 때까지)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub any: bool,
+    /// 기다리는 세션 (porchr MCP 서버가 준다). 돌려준 sub의 끝 보고가 이 세션의 우편함에서 아직 기다리면 뺀다 (두 번 받지 않게, ADR-0035 결정 4)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_id: Option<String>,
+}
+
+/// `session.wait`의 결과
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitResult {
+    /// 기다린 것이 끝났다 (`any`면 하나라도, 아니면 모두). false면 시간 제한
+    pub done: bool,
+    /// 준 차례대로
+    pub results: Vec<SessionResult>,
 }
 
 /// 권한 요청에 답한다. `optionId`를 주면 그 답을, 아니면 `decision`을 쓴다.
@@ -510,6 +674,8 @@ pub enum SearchKind {
     Board,
     /// 에이전트 CLI의 출력(`agent_output`)과 턴 오류 글(`turn_ended.errors`)
     Output,
+    /// 다른 세션이 보낸 글 (세션 우편함의 받은 글·끝 보고, `session_message`)
+    Message,
     /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
     #[serde(other)]
     Unknown,
@@ -517,8 +683,16 @@ pub enum SearchKind {
 
 impl SearchKind {
     /// 보내는 쪽이 쓰는 값 전부
-    pub const ALL: [SearchKind; 7] =
-        [SearchKind::User, SearchKind::Agent, SearchKind::Thought, SearchKind::Tool, SearchKind::Ask, SearchKind::Board, SearchKind::Output];
+    pub const ALL: [SearchKind; 8] = [
+        SearchKind::User,
+        SearchKind::Agent,
+        SearchKind::Thought,
+        SearchKind::Tool,
+        SearchKind::Ask,
+        SearchKind::Board,
+        SearchKind::Output,
+        SearchKind::Message,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -529,6 +703,7 @@ impl SearchKind {
             Self::Ask => "ask",
             Self::Board => "board",
             Self::Output => "output",
+            Self::Message => "message",
             Self::Unknown => "unknown",
         }
     }

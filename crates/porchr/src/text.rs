@@ -230,6 +230,13 @@ fn summary(b: &EventBody) -> String {
             (None, None) => t!("text.cleared", trigger = c.trigger.as_deref().unwrap_or("-")).into_owned(),
         },
         EventBody::PromptSuggestion(p) => t!("text.prompt_suggestion", text = p.suggestion).into_owned(),
+        EventBody::SessionMessage(m) => match m.kind {
+            porchr_proto::SessionMessageKind::Result => {
+                let stop_reason = m.stop_reason.as_deref().unwrap_or("-");
+                t!("text.session_result", id = short_id(&m.from_session_id), stop_reason = stop_reason, text = m.text).into_owned()
+            }
+            _ => t!("text.session_message", id = short_id(&m.from_session_id), text = m.text).into_owned(),
+        },
         EventBody::AgentMessageChunk(_) | EventBody::AgentThoughtChunk(_) => unreachable!(),
     }
 }
@@ -248,6 +255,7 @@ pub fn kind_label(k: SearchKind) -> String {
         SearchKind::Ask => t!("text.kind.ask"),
         SearchKind::Board => t!("text.kind.board"),
         SearchKind::Output => t!("text.kind.output"),
+        SearchKind::Message => t!("text.kind.message"),
         SearchKind::Unknown => "?".into(),
     }
     .into_owned()
@@ -442,7 +450,7 @@ mod tests {
     fn every_kind_has_a_korean_label() {
         ko();
         let labels: Vec<String> = SearchKind::ALL.iter().map(|k| kind_label(*k)).collect();
-        assert_eq!(labels, ["질문", "답", "생각", "도구", "질문 창", "보드", "출력"]);
+        assert_eq!(labels, ["질문", "답", "생각", "도구", "질문 창", "보드", "출력", "받은 글"]);
     }
 
     #[test]
@@ -456,6 +464,7 @@ mod tests {
             t!("text.kind.ask", locale = "en"),
             t!("text.kind.board", locale = "en"),
             t!("text.kind.output", locale = "en"),
+            t!("text.kind.message", locale = "en"),
         ];
         let names: Vec<&str> = SearchKind::ALL.iter().map(|k| k.name()).collect();
         assert_eq!(en.iter().map(|s| s.as_ref()).collect::<Vec<_>>(), names);

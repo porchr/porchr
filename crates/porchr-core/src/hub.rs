@@ -353,6 +353,7 @@ impl Hub {
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: parent.as_ref().map(|p| p.id.clone()),
+            spawned_by: None,
         };
         let s = store::write_meta(&dir, &meta)
             .and_then(|_| Session::open(meta, dir, &self.channels(), self.index.clone()))
@@ -377,7 +378,7 @@ impl Hub {
             }
             sessions.insert(id, s.clone());
         }
-        let _ = self.changes_tx.send(SessionChange::Updated(s.info()));
+        let _ = self.changes_tx.send(SessionChange::Updated(Box::new(s.info())));
         let mode = s.permission_mode().0.map(std::borrow::Cow::Owned).unwrap_or_else(|| t!("hub.mode_at_first_launch"));
         match &parent {
             Some(p) => plog!("{}", t!("hub.created_sub", id = s.id, agent = s.agent, cwd = s.cwd.display(), mode = mode, parent = p.id)),
@@ -577,6 +578,7 @@ impl Hub {
             cleared_to: vec![],
             // 앞 세션이 sub면 새 세션도 같은 main의 sub (ADR-0018 "추가 (2026-11-11)"). 아래에서 그 main이 목록에 있는지 본다
             parent_session_id: old.parent_id(),
+            spawned_by: None,
         };
         // 만들다 만 새 세션은 남기지 않는다 (다음 코어가 읽으면 같은 대화를 잇는 세션이 둘이 된다, 검토 R3)
         let discard = |dir: &std::path::Path| {
@@ -639,7 +641,7 @@ impl Hub {
             None => new.set_state(SessionState::Exited),
         }
         sink.set_target(new.clone());
-        let _ = self.changes_tx.send(SessionChange::Updated(new.info()));
+        let _ = self.changes_tx.send(SessionChange::Updated(Box::new(new.info())));
         old.note_cleared_to(&new.id);
         old.emit(cleared(None, Some(&new.id)));
         // 첫 글이 `/clear`였으면 Claude는 앞 대화를 남기지 않았다 (이어가면 "No conversation found", 실제 claude 2.1.322, 검토 R7):
@@ -2118,6 +2120,7 @@ mod tests {
                 cleared_from: None,
                 cleared_to: vec![],
                 parent_session_id: None,
+                spawned_by: None,
             };
             store::write_meta(&dir, &meta).unwrap();
             let mut text = String::new();
@@ -2408,6 +2411,7 @@ mod tests {
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: None,
+            spawned_by: None,
         };
         store::write_meta(&dir, &meta).unwrap();
         let ch = Channels { events: broadcast::channel(8).0, changes: broadcast::channel(8).0, commands: Arc::new(CommandCache::memory()), board_sections: Default::default() };

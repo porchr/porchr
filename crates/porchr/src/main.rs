@@ -1005,6 +1005,8 @@ mod ls_tests {
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: parent.map(String::from),
+            spawned_by: None,
+            queued_messages: 0,
         }
     }
 

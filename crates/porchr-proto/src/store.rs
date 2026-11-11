@@ -46,6 +46,8 @@ pub enum InputBy {
     User,
     /// porchr가 스스로 보낸 것 (`initialize`, `mcp_status`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기)
     Porchr,
+    /// 다른 porchr 세션의 에이전트가 보낸 것 (세션 우편함: 받은 글, sub의 끝 보고, ADR-0035). 보낸 세션은 `fromSession`
+    Agent,
     /// 읽는 쪽만 쓴다: 이 버전이 모르는 값
     #[serde(other)]
     Unknown,
@@ -65,6 +67,9 @@ pub struct RawLine {
     /// hello를 하지 않은 연결이면 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
+    /// `by: agent`인 줄만: 보낸 세션 (ADR-0035). 이 칸이 생기기 전(2026-11-11) 줄에는 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_session: Option<String>,
     /// 주고받은 줄 그대로 (바이트까지 같다). stdout의 JSON 아닌 줄은 `{"_raw": 줄}`, stderr 줄은 JSON 문자열
     #[schemars(with = "serde_json::Value")]
     pub msg: Box<RawValue>,
@@ -152,6 +157,10 @@ pub struct SessionMeta {
     /// 부모 세션 (ADR-0018·0035 결정 1). 있으면 sub. main을 "main만" 지우면 sub에서 이 칸을 지운다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// 에이전트가 조율 도구(`session_spawn`)로 띄운 sub면 띄운 세션 (ADR-0035 결정 4). 부모가 보낸 글로 시작한 턴이 끝나면 그 마지막 글을
+    /// 이 세션의 우편함에 넣는다. `/clear`로 갈린 새 세션도 이어받는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawned_by: Option<String>,
 }
 
 fn schema_of(title: &str, version_key: &str, version: u32, roots: Vec<(&str, serde_json::Value)>, mut generator: schemars::SchemaGenerator) -> serde_json::Value {

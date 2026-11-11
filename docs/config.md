@@ -143,7 +143,7 @@ Flows: hand off a step to the next main session with a fresh context ([ADR-0036]
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
-| `gate` | bool | `true` | When a step's main agent hands off with `flow_handoff`, ask you (as that session's permission request: approve · edit the report, then approve · reject). `false`: hand off without asking, and `flow_handoff` follows your permission mode (while the gate is on it is one of the tools that don't ask: your approval is the answer). A handoff you make yourself with `porchr handoff` never asks |
+| `gate` | bool | `true` | When a step's main agent hands off with `flow_handoff`, ask you (as that session's permission request: approve · edit the report, then approve · reject). `false`: hand off without asking (an agent then stays inside the flow template), and `flow_handoff` follows your permission mode (while the gate is on it is one of the tools that don't ask: your approval is the answer; a claude started with the gate on still asks after you turn it off). A handoff you make yourself with `porchr handoff` never asks |
 | `steps` | list of `{ name, desc }` | the default template | The flow template: step names and order. A handoff without a next step name gets the name after the current one (then "Step N" past the end). `desc` goes into that step main's first message as "This step: …". Setting it replaces the default template entirely |
 
 - The default template has six steps: Understand the request → Analysis → Research → Review the approach → Orchestration plan → Start the work (names follow `lang`; what each does is English, since it goes to Claude). The template suggests names and an order; it doesn't enforce the order.

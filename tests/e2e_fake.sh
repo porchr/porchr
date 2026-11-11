@@ -891,6 +891,11 @@ SUB3="$("$BIN" new --cwd "$SANDBOX/sub" --parent "$MAIN2")"
 [ -z "$(meta_of "$SUB3" parentSessionId)" ] || fail "남은 sub는 main으로 올라간다 (부모를 지운다): $(cat "$TMP/state/sessions/$SUB3/session.json")"
 grep -q "main으로 올림: $SUB3" "$TMP/rm-main2.txt" || fail "rm이 main으로 올린 sub를 알린다: $(cat "$TMP/rm-main2.txt")"
 grep "^$SUB3 " <<<"$("$BIN" ls)" | grep -q "부모=" && fail "올린 sub는 ls에서도 main이다"
+# main과 그 sub를 같이 주어도 (sub는 main과 같이 지워졌다) 성공으로 끝난다 (검토 R4)
+MAIN4="$("$BIN" new --cwd "$SANDBOX")"
+SUB5="$("$BIN" new --cwd "$SANDBOX" --parent "$MAIN4")"
+"$BIN" rm "$MAIN4" "${SUB5:0:8}" > "$TMP/rm-main4.txt" 2>&1 || fail "rm <main> <그 sub>는 성공: $(cat "$TMP/rm-main4.txt")"
+grep -q "sub도 지움: $SUB5" "$TMP/rm-main4.txt" || fail "sub는 main과 같이 지웠다고 알린다: $(cat "$TMP/rm-main4.txt")"
 # sub만 지우면 main은 그대로
 MAIN3="$("$BIN" new --cwd "$SANDBOX")"
 SUB4="$("$BIN" new --cwd "$SANDBOX" --parent "$MAIN3")"

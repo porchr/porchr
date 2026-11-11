@@ -316,12 +316,19 @@ async fn run(cli: Cli) -> Result<()> {
             let mut c = Client::connect(&paths, false).await?;
             let mut failed = 0;
             let children = Some(if keep_subs { DeleteChildren::Orphan } else { DeleteChildren::With });
+            // 앞에서 main과 같이 지운 sub를 또 주었으면 건너뛴다 (`porchr rm <main> <sub>`, 검토 R4). 앞 4글자 이상이면 앞부분도
+            let mut gone: Vec<String> = vec![];
             for session in sessions {
+                if gone.iter().any(|g| *g == session || (session.len() >= 4 && g.starts_with(session.as_str()))) {
+                    continue;
+                }
                 match c.call_as::<_, DeleteResult>(method::SESSION_DELETE, DeleteParams { session_id: session.clone(), children }).await {
                     Ok(r) => {
                         println!("{}", t!("cli.rm.done", session = r.session_id, trash = r.trash_path));
+                        gone.push(r.session_id.clone());
                         for sub in r.deleted_subs {
                             println!("{}", t!("cli.rm.done_sub", session = sub.session_id, trash = sub.trash_path));
+                            gone.push(sub.session_id);
                         }
                         for sub in r.promoted_subs {
                             println!("{}", t!("cli.rm.promoted", session = sub));

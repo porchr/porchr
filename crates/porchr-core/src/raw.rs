@@ -34,6 +34,8 @@ struct Head<'a> {
     by: Option<InputBy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     client: Option<&'a str>,
+    #[serde(rename = "fromSession", skip_serializing_if = "Option::is_none")]
+    from_session: Option<&'a str>,
 }
 
 /// 한 줄이 JSON 값 하나인가 (그래야 겉봉에 그대로 끼워도 겉봉이 JSON이다). 줄바꿈이 들어 있으면 한 줄이 아니다.
@@ -62,21 +64,23 @@ pub fn encode(ts: u64, io: &RawIo<'_>) -> String {
         RawIo::In { line, by } => {
             // client는 사용자 줄에만 (porchr 줄에 클라이언트 이름이 있으면 그 클라이언트가 보낸 것처럼 읽힌다)
             let client = if by.by == InputBy::User { by.client.as_deref() } else { None };
-            (Head { ts, dir: RawDir::In, by: Some(by.by), client }, json_or_raw(line))
+            // 보낸 세션은 에이전트 줄에만
+            let from_session = if by.by == InputBy::Agent { by.session.as_deref() } else { None };
+            (Head { ts, dir: RawDir::In, by: Some(by.by), client, from_session }, json_or_raw(line))
         }
         RawIo::Out(bytes) => {
             let msg = match std::str::from_utf8(bytes) {
                 Ok(line) => json_or_raw(line),
                 Err(_) => not_utf8(bytes),
             };
-            (Head { ts, dir: RawDir::Out, by: None, client: None }, msg)
+            (Head { ts, dir: RawDir::Out, by: None, client: None, from_session: None }, msg)
         }
         RawIo::Err(bytes) => {
             let msg = match std::str::from_utf8(bytes) {
                 Ok(line) => Cow::Owned(serde_json::Value::String(line.to_string()).to_string()),
                 Err(_) => not_utf8(bytes),
             };
-            (Head { ts, dir: RawDir::Err, by: None, client: None }, msg)
+            (Head { ts, dir: RawDir::Err, by: None, client: None, from_session: None }, msg)
         }
     };
     let mut s = serde_json::to_string(&head).expect("겉봉은 늘 직렬화된다");
@@ -551,9 +555,11 @@ mod tests {
         assert_eq!(enc, "{\"ts\":3,\"dir\":\"in\",\"by\":\"user\",\"client\":\"porchr-ui\",\"msg\":{\"type\":\"user\"}}\n");
         let enc = encode(4, &RawIo::In { line: "{}", by: &crate::adapter::Author::user(None) });
         assert_eq!(enc, "{\"ts\":4,\"dir\":\"in\",\"by\":\"user\",\"msg\":{}}\n", "hello를 하지 않은 연결은 client 없이");
-        let odd = crate::adapter::Author { by: InputBy::Porchr, client: Some("x".into()) };
+        let odd = crate::adapter::Author { by: InputBy::Porchr, client: Some("x".into()), session: Some("s".into()) };
         let enc = encode(5, &RawIo::In { line: "{}", by: &odd });
-        assert_eq!(enc, "{\"ts\":5,\"dir\":\"in\",\"by\":\"porchr\",\"msg\":{}}\n", "porchr 줄에는 client가 없다");
+        assert_eq!(enc, "{\"ts\":5,\"dir\":\"in\",\"by\":\"porchr\",\"msg\":{}}\n", "porchr 줄에는 client·보낸 세션이 없다");
+        let enc = encode(6, &RawIo::In { line: "{}", by: &crate::adapter::Author::agent("main-1") });
+        assert_eq!(enc, "{\"ts\":6,\"dir\":\"in\",\"by\":\"agent\",\"fromSession\":\"main-1\",\"msg\":{}}\n", "에이전트 줄에는 보낸 세션");
         assert!(!is_json_line("{\"a\":\n1}"), "줄바꿈이 든 글은 한 줄로 끼우지 않는다");
     }
 

@@ -134,22 +134,29 @@ pub enum RawIo<'a> {
     Err(&'a [u8]),
 }
 
-/// 입력을 보낸 주체 (ADR-0031 Q3): 사용자(어느 클라이언트로) 또는 porchr 자신
+/// 입력을 보낸 주체 (ADR-0031 Q3): 사용자(어느 클라이언트로), porchr 자신, 다른 세션의 에이전트(세션 우편함, ADR-0035)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Author {
     pub by: InputBy,
     /// 사용자일 때: 그 클라이언트가 `core.hello`에서 알린 이름 그대로. hello를 하지 않은 연결이면 없다
     pub client: Option<String>,
+    /// 다른 세션의 에이전트일 때: 보낸 세션 (여러 세션의 글을 한 턴에 묶었으면 맨 앞 글의 세션)
+    pub session: Option<String>,
 }
 
 impl Author {
     pub fn user(client: Option<String>) -> Self {
-        Self { by: InputBy::User, client }
+        Self { by: InputBy::User, client, session: None }
     }
 
     /// porchr가 스스로 보낸 것 (`initialize`, `mcp_status`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기)
     pub fn porchr() -> Self {
-        Self { by: InputBy::Porchr, client: None }
+        Self { by: InputBy::Porchr, client: None, session: None }
+    }
+
+    /// 다른 세션의 에이전트가 보낸 것 (우편함의 글을 porchr가 전한다)
+    pub fn agent(session: impl Into<String>) -> Self {
+        Self { by: InputBy::Agent, client: None, session: Some(session.into()) }
     }
 }
 

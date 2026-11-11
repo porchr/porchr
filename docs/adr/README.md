@@ -11,11 +11,11 @@ These are the records that users and plugin authors rely on. Numbers are shared 
 | No. | Decision | 결정 |
 |---|---|---|
 | [0007](0007-lua-plugins.md) | Plugins: Lua embedded in the UI | 플러그인: UI 안에 Lua를 내장한다 |
-| [0009](0009-permission-mode-option.md) | Permission mode: claude's own settings by default; porchr passes a mode only when the user picks one (changed by 0024) | 권한 모드: 기본은 CLI 설정, 사용자가 켰을 때만 porchr가 넘긴다 (0024로 바뀜) |
+| [0009](0009-permission-mode-option.md) | Permission mode: claude's own settings by default; porchr passes a mode only when the user picks one (changed by 0024; orchestration tools: 0035) | 권한 모드: 기본은 CLI 설정, 사용자가 켰을 때만 porchr가 넘긴다 (0024로 바뀜, 조율 도구의 권한은 0035) |
 | [0012](0012-core-ui-protocol.md) | Core ⇄ UI: JSON-RPC, JSON Schema generated from the Rust types, versioning rules | 코어 ⇄ UI: JSON-RPC, Rust 타입에서 JSON Schema, 버전 규칙 |
 | [0014](0014-normalized-events-acp.md) | Common events: ACP v1 `session/update` shape, types owned by porchr, original kept alongside | 공통 이벤트: ACP v1 모양, 타입은 porchr가 가짐, 원본 같이 저장 |
 | [0016](0016-ui-plugin-boundary.md) | porchr-ui provides the features, plugins decide how to use them | porchr-ui는 기능, 플러그인은 쓰는 법 |
-| [0020](0020-context-board.md) | Context board: one Markdown file per session, Claude writes through porchr's MCP tools (they don't ask), a pane on the right (sections changed by 0021) | 맥락 보드: 세션마다 Markdown 파일, Claude는 porchr MCP 도구로(묻지 않는다), 오른쪽 창 (칸은 0021로 바뀜) |
+| [0020](0020-context-board.md) | Context board: one Markdown file per session, Claude writes through porchr's MCP tools (they don't ask), a pane on the right (sections changed by 0021; sub sessions keep their own board: 0035) | 맥락 보드: 세션마다 Markdown 파일, Claude는 porchr MCP 도구로(묻지 않는다), 오른쪽 창 (칸은 0021로 바뀜, sub 세션도 자기 보드: 0035) |
 | [0021](0021-board-custom-sections.md) | Your own board sections: per-session sections are headings in board.md, sections for every session go in the config file, only added after the four defaults | 맥락 보드 사용자 칸: 세션 칸은 board.md 제목, 모든 세션 칸은 설정 파일, 기본 넷 뒤에 더하기만 |
 | [0022](0022-defaults-and-user-layers.md) | Defaults and user layers: defaults first, user settings on top always win, "later wins" | 기본값과 사용자 설정의 층: 사용자 설정이 늘 이긴다, "뒤가 이긴다" |
 | [0023](0023-agent-io-as-is.md) | Agent input and output as they are: nothing trimmed or dropped, a closed list of exceptions, what porchr adds is visible | 에이전트 입출력 그대로: 자르지도 버리지도 않는다, 예외는 목록으로, porchr가 더한 입력은 보이게 |
@@ -27,5 +27,7 @@ These are the records that users and plugin authors rely on. Numbers are shared 
 | [0031](0031-store-format.md) | Store format: original bytes as received, a header line per run, who sent each input line, format numbers that only grow | 저장 형식: 원본은 바이트 그대로, 실행마다 머리줄, 입력 줄의 주체, 더하기만 하는 형식 번호 |
 | [0032](0032-i18n-no-locale.md) | Choosing the language: only `lang` in the config file, English otherwise (the locale is not read) | 언어 고르기: 설정 파일 `lang`만 보고 없으면 영어 (로케일은 보지 않는다) |
 | [0033](0033-clear-new-session.md) | `/clear` starts a new porchr session in the same folder (the old session keeps its board and history; board items can be copied over) | `/clear`는 같은 폴더의 porchr 새 세션으로 가른다 (보드·기록은 앞 세션에, 보드 항목은 골라 가져온다) |
+| [0035](0035-session-orchestration.md) | Orchestration across sessions belongs to the core, not to any one agent CLI: main and sub sessions, a session mailbox, and tools to spawn a sub, send, wait and list (planned for 0.1.0, not built yet) | 세션 사이의 조율은 코어가 직접 가진다 (어느 에이전트 CLI에도 기대지 않는다): main·sub 세션, 세션 우편함, 조율 도구 넷 (0.1.0에 넣는다, 아직 구현 전) |
+| [0036](0036-flow-handoff.md) | Flows: hand a stage over to the next main session with a fresh context; the report is a file and the user approves the handoff by default (planned for 0.1.0, not built yet) | 흐름: 단계를 새 맥락의 다음 main 세션으로 이어받는다. 보고는 파일, 넘기기는 사용자 승인이 기본 (0.1.0에 넣는다, 아직 구현 전) |
 
 The project's philosophy is [PHILOSOPHY.md](../../PHILOSOPHY.md) ([한국어](../../PHILOSOPHY.ko.md)).

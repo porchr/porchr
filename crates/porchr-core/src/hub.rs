@@ -1544,6 +1544,137 @@ mod tests {
         sink.event(EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
     }
 
+    /// 로드맵 9c (2026-11-11 07:48 끝 점검 중 코어 기록이 끊긴 것): 에이전트 출력(원본 줄·도구 호출·도구 결과·턴 끝, 가운데 `/clear`
+    /// 가르기 하나)과 MCP 보드 요청(실행 id로 세션 찾기 → 도구 호출 seq 기다리기)·보드 감시·목록·검색 색인이 한꺼번에 와도 잠금이
+    /// 서로 막지 않는다. 30초 안에 모두 끝나지 않으면 교착이다
+    #[test]
+    fn agent_output_and_board_requests_at_once_do_not_lock_up() {
+        use std::sync::mpsc;
+        const CALLS: usize = 300;
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(MemIndex::default())).unwrap();
+        hub.enable_mcp("/bin/porchr".into());
+        let a = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        hub.prompt(&a, "첫 질문".into(), &Author::user(None)).unwrap();
+        let (sink, launch) = (adapter.sink(0), adapter.spec(0).launch_id);
+        let new_id = uuid::Uuid::new_v4().to_string();
+        let tool = |i: usize| format!("toolu_{i:04}");
+        let (done_tx, done_rx) = mpsc::channel::<&'static str>();
+        // 실제 claude처럼: MCP 요청은 그 도구 호출이 나온 뒤에 오고(`emitted`), 보드 도구의 결과는 MCP 답(`answered`) 뒤에 나온다.
+        // 답을 기다리는 동안에도 원본 줄과 다른 도구의 결과는 계속 나온다 (07:48에 Bash 결과 둘과 보드 요청이 같이 왔다)
+        let emitted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let answered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        // 에이전트 출력: 도구 호출마다 원본 줄 둘, tool_call, 결과. 30번마다 턴 끝과 다음 질문, 가운데에서 `/clear`로 가른다
+        let (h, s0, k, nid, tx, n, ans) = (hub.clone(), a.clone(), sink.clone(), new_id.clone(), done_tx.clone(), emitted.clone(), answered.clone());
+        std::thread::spawn(move || {
+            let mut cur = s0;
+            for i in 0..CALLS {
+                let id = tool(i);
+                k.raw(crate::adapter::RawIo::Out(format!(r#"{{"type":"assistant","tool":"{id}"}}"#).as_bytes()));
+                k.event(EventBody::ToolCall(porchr_proto::ToolCall {
+                    tool_call_id: id.clone(),
+                    title: "mcp__porchr__board_add".into(),
+                    name: Some("mcp__porchr__board_add".into()),
+                    kind: None,
+                    status: None,
+                    content: vec![],
+                    locations: vec![],
+                    raw_input: None,
+                    raw_output: None,
+                    meta: None,
+                }));
+                n.store(i + 1, std::sync::atomic::Ordering::SeqCst);
+                while i % 5 == 0 && ans.load(std::sync::atomic::Ordering::SeqCst) <= i {
+                    k.raw(crate::adapter::RawIo::Out(br#"{"type":"stream_event","event":{"type":"content_block_delta"}}"#));
+                    k.event(EventBody::ToolCallUpdate(porchr_proto::ToolCallUpdate { tool_call_id: tool(i.saturating_sub(1)), ..Default::default() }));
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+                k.raw(crate::adapter::RawIo::Out(format!(r#"{{"type":"user","tool_result":"{id}"}}"#).as_bytes()));
+                k.event(EventBody::ToolCallUpdate(porchr_proto::ToolCallUpdate {
+                    tool_call_id: id,
+                    status: Some(porchr_proto::ToolCallStatus::Completed),
+                    ..Default::default()
+                }));
+                if i % 30 == 29 {
+                    if i == CALLS / 2 - 1 {
+                        turn_end(&k, &nid, Some("clear"));
+                        cur = h.resolve(&nid).expect("가른 새 세션");
+                    } else {
+                        turn_end(&k, &cur.agent_session_id(), None);
+                    }
+                    h.prompt(&cur, format!("질문 {i}"), &Author::user(None)).unwrap();
+                }
+            }
+            tx.send("agent").unwrap();
+        });
+
+        // MCP 보드 요청: rpc.rs와 같이 실행 id로 지금 세션을 찾고, 도구 호출 자리에 더한다
+        let (h, key, tx, ans) = (hub.clone(), a.id.clone(), done_tx.clone(), answered);
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+            for i in (0..CALLS).step_by(5) {
+                while emitted.load(std::sync::atomic::Ordering::SeqCst) <= i {
+                    std::thread::yield_now();
+                }
+                let s = h.board_target(&key, Some(&launch), porchr_proto::Lang::En).unwrap();
+                let add = BoardAddParams {
+                    session_id: key.clone(),
+                    kind: porchr_proto::BoardKind::Note,
+                    text: format!("항목 {i}"),
+                    detail: None,
+                    seq: None,
+                    tool_call_id: Some(tool(i)),
+                    by: Some("agent".into()),
+                    launch_id: Some(launch.clone()),
+                };
+                rt.block_on(h.board_add(&s, add)).unwrap();
+                ans.store(i + 1, std::sync::atomic::Ordering::SeqCst);
+            }
+            tx.send("mcp").unwrap();
+        });
+
+        // 보드 감시(1초마다 하는 일)와 UI 쪽 요청
+        let (h, s0, tx) = (hub.clone(), a.clone(), done_tx.clone());
+        std::thread::spawn(move || {
+            for _ in 0..CALLS {
+                h.refresh_boards("file");
+                let _ = h.list();
+                let _ = s0.info();
+                let _ = h.board_get(&s0, porchr_proto::Lang::En);
+            }
+            tx.send("watch").unwrap();
+        });
+
+        // 검색 색인과 찾기
+        let (h, s0, tx) = (hub.clone(), a.clone(), done_tx);
+        std::thread::spawn(move || {
+            for _ in 0..CALLS / 3 {
+                let _ = s0.index_search();
+                let _ = h.search(serde_json::from_value(serde_json::json!({"query": "질문"})).unwrap());
+            }
+            tx.send("search").unwrap();
+        });
+
+        let mut left = vec!["agent", "mcp", "watch", "search"];
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while !left.is_empty() {
+            let wait = until.saturating_duration_since(std::time::Instant::now());
+            match done_rx.recv_timeout(wait) {
+                Ok(name) => left.retain(|n| *n != name),
+                Err(_) => panic!("교착: 30초 안에 끝나지 않았다 {left:?}"),
+            }
+        }
+        // MCP 요청은 모두 들어갔다 (`/clear` 앞 세션과 새 세션의 보드에 나뉜다)
+        let b = hub.resolve(&new_id).unwrap();
+        let items = a.board_get().unwrap().items.len() + b.board_get().unwrap().items.len();
+        assert_eq!(items, CALLS / 5);
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
     #[test]
     fn clear_splits_at_the_turn_end_into_a_new_session_that_gets_the_process() {
         use porchr_proto::{SessionStatePatch, ValueOrigin};

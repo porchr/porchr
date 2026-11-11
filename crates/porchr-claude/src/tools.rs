@@ -76,6 +76,7 @@ pub fn describe(name: &str, input: &Value, cwd: &Path) -> ToolDesc {
         }
         n if n.starts_with("mcp__porchr__board_") => (board_title(&n["mcp__porchr__".len()..], input), ToolKind::Think, vec![], vec![]),
         n if n.starts_with("mcp__porchr__session_") => (session_title(&n["mcp__porchr__".len()..], input, porchr_core::lang::current()), ToolKind::Other, vec![], vec![]),
+        "mcp__porchr__flow_handoff" => (flow_title(input, porchr_core::lang::current()), ToolKind::Other, vec![], vec![]),
         _ => (name.into(), ToolKind::Other, vec![], vec![]),
     };
     let locations = if path.is_empty() { vec![] } else { locations };
@@ -136,6 +137,16 @@ fn session_title(tool: &str, input: &Value, lang: porchr_core::lang::Lang) -> St
             }
         }
         other => other.to_string(),
+    }
+}
+
+/// 흐름 넘기기 도구의 제목 (ADR-0036): `흐름 넘기기 → 다음 단계: 보고 첫 줄`. 보고 전부는 도구 입력(rawInput)에 그대로 있다
+fn flow_title(input: &Value, lang: porchr_core::lang::Lang) -> String {
+    let loc = lang.code();
+    let text = short(s(input, "report").unwrap_or("").lines().find(|l| !l.trim().is_empty()).unwrap_or(""));
+    match s(input, "next_step").map(str::trim).filter(|n| !n.is_empty()) {
+        Some(next) => t!("claude.flow_handoff_to", locale = loc, next = short(next), text = text).into_owned(),
+        None => t!("claude.flow_handoff", locale = loc, text = text).into_owned(),
     }
 }
 
@@ -211,6 +222,9 @@ mod tests {
         assert_eq!(t("session_wait", json!({"session_ids": ["a", "b"]}), Lang::En), "Wait for 2 sessions");
         assert_eq!(t("session_list", json!({}), Lang::En), "List porchr sessions");
         assert_eq!(t("session_spawn", json!({"message": "x"}), Lang::En), "Spawn sub: x");
+        assert_eq!(flow_title(&json!({"report": "\n# 요청 파악 보고\n- 목표"}), Lang::Ko), "흐름 넘기기: # 요청 파악 보고");
+        assert_eq!(flow_title(&json!({"report": "보고", "next_step": "설계"}), Lang::Ko), "흐름 넘기기 → 설계: 보고");
+        assert_eq!(flow_title(&json!({"report": "report"}), Lang::En), "Hand off flow step: report");
     }
 
     #[test]

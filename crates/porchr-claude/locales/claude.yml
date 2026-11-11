@@ -115,6 +115,12 @@ claude.board_remove:
 claude.session_list:
   en: "List porchr sessions"
   ko: "세션 목록"
+claude.flow_handoff:
+  en: "Hand off flow step: %{text}"
+  ko: "흐름 넘기기: %{text}"
+claude.flow_handoff_to:
+  en: "Hand off to %{next}: %{text}"
+  ko: "흐름 넘기기 → %{next}: %{text}"
 claude.session_spawn:
   en: "Spawn sub: %{text}"
   ko: "sub 띄우기: %{text}"

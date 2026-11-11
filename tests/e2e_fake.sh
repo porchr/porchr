@@ -411,7 +411,7 @@ sleep 0.3
 "$BIN" prompt "$SIDB" "보드 시험" --wait > "$TMP/board1.txt"
 unset PORCHR_FAKE_MCP_CALLS
 grep -q -- '"--mcp-config", "{\\"mcpServers\\":{\\"porchr\\":{\\"args\\":\[\\"mcp\\",\\"--session\\",\\"'"$SIDB"'\\",\\"--socket\\"' "$TMP/argv-board.log" || fail "porchr MCP 서버를 --mcp-config로 붙여야 한다: $(cat "$TMP/argv-board.log")"
-grep -q -- '"--allowedTools", "mcp__porchr__board_read,mcp__porchr__board_add,mcp__porchr__board_update,mcp__porchr__board_remove,mcp__porchr__session_list,mcp__porchr__session_wait"' "$TMP/argv-board.log" || fail "보드 도구와 세션 목록·기다리기는 묻지 않게 넘겨야 한다 (띄우기·보내기는 사용자의 권한 모드, ADR-0035 결정 5)"
+grep -q -- '"--allowedTools", "mcp__porchr__board_read,mcp__porchr__board_add,mcp__porchr__board_update,mcp__porchr__board_remove,mcp__porchr__session_list,mcp__porchr__session_wait,mcp__porchr__flow_handoff"' "$TMP/argv-board.log" || fail "보드 도구와 세션 목록·기다리기, 문이 켜져 있으면 main의 흐름 넘기기는 묻지 않게 넘겨야 한다 (띄우기·보내기는 사용자의 권한 모드, ADR-0035 결정 5·ADR-0036 결정 8)"
 grep -q "\[도구\] 보드 + 정할 것: 시험 도구를 무엇으로 할지" "$TMP/board1.txt" || fail "보드 도구 호출이 짧은 제목으로 보여야 한다: $(cat "$TMP/board1.txt")"
 grep -q "\[도구\] 보드 b1 → 결정: 시험은 pytest로" "$TMP/board1.txt" || fail "보드 고치기 제목: $(cat "$TMP/board1.txt")"
 "$BIN" board "$SIDB" --json > "$TMP/board.json"
@@ -549,8 +549,8 @@ for k in ["ANTHROPIC_API_KEY", "CLAUDECODE", "HERDR_PANE_ID", "ORCA_PANE_KEY", "
 assert l["envPassed"] == ["ANTHROPIC_BASE_URL"], l["envPassed"]
 m = l["mcpServers"][0]
 assert m["name"] == "porchr" and m["instructions"].startswith("porchr context board:") and "language of the conversation" in m["instructions"], m
-assert [t["name"] for t in m["tools"]] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_spawn", "session_send", "session_wait"], "main에는 세션 조율 도구 넷도 (ADR-0035)"
-assert m["allowedTools"] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_wait"], m["allowedTools"]
+assert [t["name"] for t in m["tools"]] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"], "main에는 세션 조율 도구 넷과 흐름 넘기기도 (ADR-0035·0036)"
+assert m["allowedTools"] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_wait", "flow_handoff"], m["allowedTools"]
 assert l["controlRequests"] == ["initialize", "mcp_status", "get_settings"]
 outs = [e["payload"] for e in evs if e["kind"] == "agent_output"]
 assert any(o["kind"] == "stderr" and o["text"] == "가짜 경고: 무엇" for o in outs), outs
@@ -1073,12 +1073,13 @@ prompts_of flow | sed -n 2p | grep -q 'Flow handoff' || fail "다음 main이 받
 prompts_of flow | sed -n 2p | grep -qF '# 요청 파악 보고\n- 목표: 흐름 시험\n- 남은 것: 분석' || fail "다음 main이 받은 첫 글에 보고 그대로: $(prompts_of flow)"
 prompts_of flow | sed -n 2p | grep -q 'step 2 \\"분석\\"' || fail "틀에 이 단계의 번호·이름: $(prompts_of flow)"
 [ "$(events_kinds "$F2" | cut -d' ' -f1)" = flow_handoff ] || fail "다음 세션 맨 앞에 이어짐 이벤트: $(events_kinds "$F2")"
-events_kinds "$F1" | grep -q 'turn_ended flow_handoff' || fail "앞 세션은 턴 끝 뒤에 이어짐 이벤트: $(events_kinds "$F1")"
+python3 -I -c 'import sys; k=sys.argv[1].split(); assert k[-1] == "flow_handoff" and max(i for i,x in enumerate(k) if x == "turn_ended") < k.index("flow_handoff"), k' "$(events_kinds "$F1")" || fail "앞 세션은 턴 끝 뒤에 이어짐 이벤트: $(events_kinds "$F1")"
 "$BIN" events "$F2" | grep '"kind":"session_message"' | grep -q '"fromSessionId":"'"$F1"'","kind":"handoff"' || fail "다음 main 기록에 받은 보고 이벤트: $("$BIN" events "$F2" | grep session_message)"
 grep '"dir":"in"' "$TMP/state/sessions/$F2/raw.jsonl" | grep '"type":"user"' | head -1 | grep -q '"by":"agent","fromSession":"'"$F1"'"' || fail "원본의 보낸 이는 앞 단계의 에이전트"
-grep "^$F2 " <<<"$("$BIN" ls)" | grep -q "단계=2" || fail "ls에 흐름의 단계: $("$BIN" ls)"
-"$BIN" flow ls | grep -q "분석" || fail "porchr flow ls: $("$BIN" flow ls)"
-"$BIN" events "$F1" --text | grep -q "흐름" || fail "events --text에 넘김 줄: $("$BIN" events "$F1" --text | tail -3)"
+grep "^$F2 " <<<"$("$BIN" ls)" | grep -q "단계=2(분석)" || fail "ls에 흐름의 단계: $("$BIN" ls)"
+OUT="$("$BIN" flow ls)"; grep -q "2\. 분석" <<<"$OUT" || fail "porchr flow ls: $OUT"
+# 출력을 받아 두고 본다 (pipefail에서 grep -q가 먼저 닫으면 porchr가 SIGPIPE로 끝난다)
+OUT="$("$BIN" events "$F1" --text)"; grep -q '\[흐름\] 단계 1 "요청 파악"' <<<"$OUT" || fail "events --text에 넘김 줄: $(tail -3 <<<"$OUT")"
 pass "흐름: flow_handoff → 승인(코어가 내는 질문) → 턴 끝 뒤 같은 폴더의 다음 main, 첫 글은 틀 + 보고 그대로, 흐름 파일·보고 파일"
 
 # ② 거절하면 그 턴이 이어진다 (도구 결과로 거절과 까닭), 다음 단계는 생기지 않는다
@@ -1115,9 +1116,9 @@ pass "흐름: 보고 파일을 고쳐서 승인하면 다음 main은 고친 보�
 
 # ④ 코어를 다시 띄워도 흐름이 남는다
 "$BIN" stop > /dev/null
-"$BIN" flow ls | grep -q "리서치" || fail "다시 띄워도 흐름이 남는다: $("$BIN" flow ls)"
+OUT="$("$BIN" flow ls)"; grep -q "3\. 리서치" <<<"$OUT" || fail "다시 띄워도 흐름이 남는다: $OUT"
 grep "^$F3 " <<<"$("$BIN" ls)" | grep -q "단계=3" || fail "다시 띄워도 세션의 단계: $("$BIN" ls)"
-"$BIN" flow show "$F2" | grep -q "02-분석.md" || fail "porchr flow show (세션으로 찾기)에 보고 파일: $("$BIN" flow show "$F2")"
+OUT="$("$BIN" flow show "$F2")"; grep -q "02-분석.md" <<<"$OUT" || fail "porchr flow show (세션으로 찾기)에 보고 파일: $OUT"
 pass "흐름: 흐름 파일이 원본이라 코어를 다시 띄워도 남는다 (flow ls·show, ls의 단계)"
 
 # ⑤ sub는 넘기지 못한다 (도구가 없고, 코어도 거절한다)

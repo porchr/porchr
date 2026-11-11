@@ -239,6 +239,11 @@ pub fn message_docs(events: &[Event]) -> Vec<SearchDoc> {
                 };
                 docs.push(new_doc(ev, SearchKind::Output, porchr_proto::parent_of(o.meta.as_ref()), text));
             }
+            // 다른 세션이 보낸 글 (세션 우편함, ADR-0035): 글 그대로, 글마다 한 문서
+            EventBody::SessionMessage(m) => {
+                open = None;
+                docs.push(new_doc(ev, SearchKind::Message, None, m.text.clone()));
+            }
             EventBody::TurnEnded(t) => {
                 open = None;
                 if let Some(errors) = t.errors.as_ref().filter(|e| !e.is_empty()) {
@@ -411,6 +416,26 @@ mod tests {
         assert_eq!(
             rows(&docs),
             vec![(SearchKind::Agent, Some(1), None, "하나둘"), (SearchKind::Tool, Some(3), None, "Bash ls"), (SearchKind::Agent, Some(4), None, "셋")]
+        );
+    }
+
+    #[test]
+    fn mail_from_other_sessions_is_its_own_kind() {
+        let m = |text: &str| {
+            EventBody::SessionMessage(porchr_proto::SessionMessage {
+                message_id: "m1".into(),
+                from_session_id: "main-1".into(),
+                kind: porchr_proto::SessionMessageKind::Message,
+                text: text.into(),
+                sent_ts: 1,
+                stop_reason: None,
+                is_error: false,
+            })
+        };
+        let docs = message_docs(&evs(vec![m("첫 일"), m("둘째 일"), agent("받았다", Some("a1"))]));
+        assert_eq!(
+            rows(&docs),
+            vec![(SearchKind::Message, Some(1), None, "첫 일"), (SearchKind::Message, Some(2), None, "둘째 일"), (SearchKind::Agent, Some(3), None, "받았다")]
         );
     }
 

@@ -70,6 +70,9 @@ enum Cmd {
         // 안 주면 claude를 처음 띄울 때 설정 파일의 default_permission_mode → `porchr setup`의 답 → 없음(Claude 설정) 순서로 정한다
         #[arg(long, help = t!("help.new.permission_mode").into_owned())]
         permission_mode: Option<String>,
+        // 이 세션(main)의 sub로 만든다 (ADR-0018)
+        #[arg(long, value_name = "SESSION", help = t!("help.new.parent").into_owned())]
+        parent: Option<String>,
     },
     // 세션 목록
     #[command(about = t!("help.ls").into_owned())]
@@ -156,6 +159,9 @@ enum Cmd {
     Rm {
         #[arg(required = true)]
         sessions: Vec<String>,
+        // main을 지울 때 그 sub는 남기고 main으로 올린다 (기본은 같이 지운다)
+        #[arg(long, help = t!("help.rm.keep_subs").into_owned())]
+        keep_subs: bool,
     },
     // 세션의 맥락 보드를 보여 준다 (원본: 상태 폴더의 sessions/<id>/board.md, nvim에서 고쳐도 된다)
     #[command(about = t!("help.board").into_owned())]
@@ -274,11 +280,11 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Daemon => run_daemon(paths).await,
         Cmd::Status { json } => cmd_status(&paths, json).await,
         Cmd::Stop => cmd_stop(&paths).await,
-        Cmd::New { cwd, agent, permission_mode } => {
+        Cmd::New { cwd, agent, permission_mode, parent } => {
             let cwd = fs::canonicalize(&cwd).with_context(|| t!("cli.no_folder", path = cwd.display()))?;
             let mut c = Client::connect(&paths, true).await?;
             let r: CreateResult = c
-                .call_as(method::SESSION_CREATE, CreateParams { agent, cwd: cwd.to_string_lossy().into_owned(), permission_mode, parent_session_id: None })
+                .call_as(method::SESSION_CREATE, CreateParams { agent, cwd: cwd.to_string_lossy().into_owned(), permission_mode, parent_session_id: parent })
                 .await?;
             println!("{}", r.session_id);
             Ok(())
@@ -305,12 +311,22 @@ async fn run(cli: Cli) -> Result<()> {
             c.call(method::SESSION_CLOSE, SessionRef { session_id: session }).await?;
             Ok(())
         }
-        Cmd::Rm { sessions } => {
+        Cmd::Rm { sessions, keep_subs } => {
+            use porchr_proto::rpc::{DeleteChildren, DeleteParams};
             let mut c = Client::connect(&paths, false).await?;
             let mut failed = 0;
+            let children = Some(if keep_subs { DeleteChildren::Orphan } else { DeleteChildren::With });
             for session in sessions {
-                match c.call_as::<_, DeleteResult>(method::SESSION_DELETE, SessionRef { session_id: session.clone() }).await {
-                    Ok(r) => println!("{}", t!("cli.rm.done", session = r.session_id, trash = r.trash_path)),
+                match c.call_as::<_, DeleteResult>(method::SESSION_DELETE, DeleteParams { session_id: session.clone(), children }).await {
+                    Ok(r) => {
+                        println!("{}", t!("cli.rm.done", session = r.session_id, trash = r.trash_path));
+                        for sub in r.deleted_subs {
+                            println!("{}", t!("cli.rm.done_sub", session = sub.session_id, trash = sub.trash_path));
+                        }
+                        for sub in r.promoted_subs {
+                            println!("{}", t!("cli.rm.promoted", session = sub));
+                        }
+                    }
                     Err(e) => {
                         eprintln!("porchr: {session}: {e:#}");
                         failed += 1;
@@ -560,7 +576,7 @@ async fn cmd_ls(paths: &Paths) -> Result<()> {
     if list.is_empty() {
         println!("{}", t!("cli.ls.empty"));
     }
-    for i in list {
+    for i in main_then_subs(list) {
         let mode = match i.permission_mode.as_deref() {
             Some(m) => m.to_string(),
             // 세션 옵션이 없으면 claude를 처음 띄울 때 정한다 (ADR-0024)
@@ -575,10 +591,26 @@ async fn cmd_ls(paths: &Paths) -> Result<()> {
             pending.push_str(&format!(" {}", t!("cli.ls.pending_questions", n = i.pending_elicitations.len())));
         }
         let title = i.title.as_deref().map(|t| format!("  \"{t}\"")).unwrap_or_default();
+        let parent = i.parent_session_id.as_deref().map(|p| format!(" {}", t!("cli.ls.parent", id = p.get(..8).unwrap_or(p)))).unwrap_or_default();
         let mode_label = t!("cli.ls.mode");
-        println!("{}  {:<19} {:<6} {mode_label}={:<17} seq={:<5} {}{}{}", i.session_id, i.state.name(), i.agent, mode, i.last_seq, i.cwd, pending, title);
+        println!("{}  {:<19} {:<6} {mode_label}={:<17} seq={:<5} {}{}{}{}", i.session_id, i.state.name(), i.agent, mode, i.last_seq, i.cwd, parent, pending, title);
     }
     Ok(())
+}
+
+/// 목록 차례: main은 만든 차례, 그 sub는 main 바로 뒤에 만든 차례로 (ADR-0018). 목록에 없는 부모를 가리키는 sub는 main처럼
+fn main_then_subs(mut list: Vec<SessionInfo>) -> Vec<SessionInfo> {
+    list.sort_by_key(|i| i.created_ts);
+    let ids: std::collections::HashSet<String> = list.iter().map(|i| i.session_id.clone()).collect();
+    let parent_of = |i: &SessionInfo| i.parent_session_id.clone().filter(|p| ids.contains(p));
+    let (subs, mains): (Vec<SessionInfo>, Vec<SessionInfo>) = list.into_iter().partition(|i| parent_of(i).is_some());
+    let mut out = Vec::with_capacity(mains.len() + subs.len());
+    for m in mains {
+        let id = m.session_id.clone();
+        out.push(m);
+        out.extend(subs.iter().filter(|s| parent_of(s).as_deref() == Some(id.as_str())).cloned());
+    }
+    out
 }
 
 async fn cmd_setup(paths: &Paths, agent: String, choice: Option<String>) -> Result<()> {
@@ -942,5 +974,38 @@ mod i18n_tests {
         let long = search.get_long_about().unwrap().to_string();
         assert!(long.starts_with(&*t!("help.search")) && long.ends_with(&*t!("help.search.more")), "{long}");
         assert_ne!(t!("help.about", locale = "en"), t!("help.about", locale = "ko"));
+    }
+}
+
+#[cfg(test)]
+mod ls_tests {
+    use porchr_proto::{SessionInfo, SessionState};
+
+    fn info(id: &str, created_ts: u64, parent: Option<&str>) -> SessionInfo {
+        SessionInfo {
+            session_id: id.into(),
+            agent: "claude".into(),
+            cwd: "/".into(),
+            state: SessionState::Idle,
+            last_seq: 0,
+            created_ts,
+            started: false,
+            permission_mode: None,
+            pending_permissions: vec![],
+            pending_elicitations: vec![],
+            title: None,
+            updated_ts: None,
+            cleared_from: None,
+            cleared_to: vec![],
+            parent_session_id: parent.map(String::from),
+        }
+    }
+
+    /// main은 만든 차례, 그 sub는 main 바로 뒤 (ADR-0018). 없는 부모를 가리키는 sub는 main처럼
+    #[test]
+    fn subs_follow_their_main() {
+        let list = vec![info("a1", 3, Some("a")), info("b", 2, None), info("a", 1, None), info("x1", 4, Some("gone")), info("a2", 5, Some("a")), info("b1", 6, Some("b"))];
+        let ids: Vec<String> = super::main_then_subs(list).into_iter().map(|i| i.session_id).collect();
+        assert_eq!(ids, ["a", "a1", "a2", "b", "b1", "x1"]);
     }
 }

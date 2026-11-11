@@ -2135,7 +2135,10 @@ mod tests {
         let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
         let cwd = cwd.to_str().unwrap();
         let main = hub.create("claude", cwd, None).unwrap();
-        let (a, b) = (hub.create_in("claude", cwd, None, Some(&main.id)).unwrap(), hub.create_in("claude", cwd, None, Some(&main.id)).unwrap());
+        let a = hub.create_in("claude", cwd, None, Some(&main.id)).unwrap();
+        // 만든 차례는 만든 시각(밀리초)으로 센다: 같은 밀리초에 만들면 차례가 없다
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let b = hub.create_in("claude", cwd, None, Some(&main.id)).unwrap();
         hub.prompt(&b, "/clear".into(), &Author::user(None)).unwrap();
         let subs = hub.take_out(&main, DeleteChildren::With).unwrap();
         assert_eq!(subs.iter().map(|c| c.id.clone()).collect::<Vec<_>>(), vec![a.id.clone(), b.id.clone()], "만든 차례");
@@ -2433,9 +2436,16 @@ mod tests {
         let mut changes = hub.changes_tx.subscribe();
         let ids = |hub: &Hub| hub.list().into_iter().map(|i| (i.session_id, i.parent_session_id)).collect::<Vec<_>>();
         // 같이 (기본): sub 먼저, 그다음 main. 다른 main의 sub는 그대로
+        // 만든 차례는 만든 시각(밀리초)으로 센다: 같은 밀리초에 만들면 차례가 없다
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(3));
         let a = hub.create("claude", cwd, None).unwrap();
-        let (a1, a2) = (hub.create_in("claude", cwd, None, Some(&a.id)).unwrap(), hub.create_in("claude", cwd, None, Some(&a.id)).unwrap());
+        tick();
+        let a1 = hub.create_in("claude", cwd, None, Some(&a.id)).unwrap();
+        tick();
+        let a2 = hub.create_in("claude", cwd, None, Some(&a.id)).unwrap();
+        tick();
         let b = hub.create("claude", cwd, None).unwrap();
+        tick();
         let b1 = hub.create_in("claude", cwd, None, Some(&b.id)).unwrap();
         while changes.try_recv().is_ok() {}
         let d = hub.delete(&a, DeleteChildren::With).await.unwrap();

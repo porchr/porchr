@@ -2,7 +2,8 @@
 //!
 //! 데몬은 [`use_background_writer`]로 줄을 뒤 스레드에 넘긴다 (로드맵 9c): 표준 에러가 터미널이면 그 터미널이 받지 않을 때
 //! (tmux 패인에서 Ctrl+S, 멈춘 터미널 등) `eprintln!`이 막히고, 기록을 남기던 스레드가 쥔 잠금째 코어가 멈춘다.
-//! 뒤 스레드가 막혀 줄이 쌓이면 새 줄은 버리고 센다. 다시 받기 시작하면 버린 줄 수를 한 줄로 남긴다
+//! 뒤 스레드가 막혀 줄이 쌓이면 새 줄은 버리고 센다. 버린 수는 그다음에 넘기는 줄과 같이, 버린 자리에 한 줄로 남긴다 (끝낼 때
+//! 남은 수도). panic 글도 같은 길로 간다 (기본 hook은 그 자리에서 써서 잠금을 쥔 채 막힐 수 있다, 검토 R1)
 
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -98,9 +99,30 @@ static BACKGROUND: OnceLock<Logger> = OnceLock::new();
 /// 쓰지 못한 줄을 이만큼까지 쌓는다 (코어 기록은 한 줄이 짧다)
 const BACKGROUND_LINES: usize = 4096;
 
-/// 이 프로세스의 기록을 뒤 스레드가 표준 에러에 쓰게 한다 (데몬이 시작할 때 한 번). 부르지 않으면 그 자리에서 쓴다 (CLI 명령)
+/// 이 프로세스의 기록과 panic 글을 뒤 스레드가 표준 에러에 쓰게 한다 (데몬이 시작할 때 한 번). 부르지 않으면 그 자리에서 쓴다 (CLI 명령)
 pub fn use_background_writer() {
-    BACKGROUND.get_or_init(|| Logger::spawn(std::io::stderr(), BACKGROUND_LINES));
+    BACKGROUND.get_or_init(|| {
+        std::panic::set_hook(Box::new(panic_hook));
+        Logger::spawn(std::io::stderr(), BACKGROUND_LINES)
+    });
+}
+
+/// 기본 hook과 같은 글(스레드·자리·메시지, `RUST_BACKTRACE`면 스택)을 뒤 스레드로. main 스레드면 프로세스가 끝나니 잠깐 비운다
+fn panic_hook(info: &std::panic::PanicHookInfo<'_>) {
+    let thread = std::thread::current();
+    let name = thread.name().unwrap_or("<unnamed>");
+    let payload = info.payload();
+    let msg = payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str)).unwrap_or("Box<dyn Any>");
+    let at = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_default();
+    let mut text = format!("[porchr {}] thread '{name}' panicked at {at}:\n{msg}", now_ms());
+    let trace = std::backtrace::Backtrace::capture();
+    if trace.status() == std::backtrace::BacktraceStatus::Captured {
+        text.push_str(&format!("\nstack backtrace:\n{trace}"));
+    }
+    emit(text);
+    if name == "main" {
+        flush(Duration::from_secs(1));
+    }
 }
 
 /// 뒤 스레드가 쌓인 줄을 다 쓸 때까지 기다린다 (길어도 `timeout`). 데몬이 끝날 때

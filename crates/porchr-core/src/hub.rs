@@ -447,8 +447,10 @@ impl Hub {
             let adapter = self.adapter(&s.agent)?;
             // 처음 띄우는 세션은 여기서 모드를 정한다 (설정 파일 → 처음 실행 답 → 없음). 읽지 못하면 띄우지 않는다:
             // 사용자가 적은 모드를 모른 채 다른 모드로 띄우지 않게. 정한 것은 띄운 뒤에야 세션에 남긴다 (못 띄우면 다음에 다시 정한다)
-            // sub는 부모가 정한 모드를 따른다 (ADR-0035 결정 1). 부모도 아직 정하지 않았으면 같은 순서로 정한다
+            // sub는 부모가 정한 모드를 따른다 (ADR-0035 결정 1). 부모도 아직 정하지 않았으면 같은 순서로 정하고, 띄운 뒤 부모에게도
+            // 적는다: 그 사이 설정이 바뀌어도 부모가 다른 모드로 뜨지 않게 (검토 R3)
             let parent_decided = if s.permission_undecided() { self.parent_mode(s) } else { None };
+            let share_with_parent = parent_decided.is_none() && s.permission_undecided() && s.parent_id().is_some();
             let decided = if let Some(m) = parent_decided {
                 m
             } else if s.permission_undecided() {
@@ -489,8 +491,14 @@ impl Hub {
                 s.emit(EventBody::error(msg.clone()));
                 rpc_err(code::INTERNAL, msg)
             })?;
+            let shared = decided.clone().filter(|_| share_with_parent);
             if let Err(e) = s.set_process(p, decided) {
                 plog!("{}", t!("session.meta_save_failed", id = s.id, error = format!("{e:#}")));
+            }
+            if let Some(m) = shared {
+                if let Some(parent) = s.parent_id().and_then(|p| self.sessions.lock().unwrap().get(&p).cloned()) {
+                    parent.decide_mode_if_undecided(&m);
+                }
             }
         }
         let turn = s.begin_turn(&text);
@@ -756,27 +764,19 @@ impl Hub {
     /// 같이 지우다 sub 하나를 옮기지 못하면 거기서 멈추고 main을 목록에 되돌린다 (남은 sub는 그 main 아래 그대로)
     pub async fn delete(&self, s: &Arc<Session>, children: porchr_proto::rpc::DeleteChildren) -> Result<Deleted, RpcError> {
         use porchr_proto::rpc::DeleteChildren;
-        // 먼저 목록에서 뺀다: 지우는 동안 새 요청(질문 등)이 이 세션을 찾지 못하게. 그 sub도 같은 잠금 안에서 모은다
-        // (그 뒤로는 이 세션 아래에 sub가 생기지 않는다: `create_in`·`split`이 부모가 목록에 있는지 같은 잠금으로 본다)
-        let mut subs: Vec<Arc<Session>> = {
-            let mut sessions = self.sessions.lock().unwrap();
-            if sessions.remove(&s.id).is_none() {
-                return Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.already_deleted", id = s.id)));
-            }
-            sessions.values().filter(|c| c.parent_id().as_deref() == Some(s.id.as_str())).cloned().collect()
-        };
-        subs.sort_by_key(|c| c.created_ts);
+        let subs = self.take_out(s, children)?;
         let mut deleted_subs = vec![];
         if children == DeleteChildren::With {
-            for c in &subs {
-                // 그사이 따로 지운 sub는 건너뛴다
-                if self.sessions.lock().unwrap().remove(&c.id).is_none() {
-                    continue;
-                }
+            for (n, c) in subs.iter().enumerate() {
                 match self.delete_removed(c).await {
                     Ok(dest) => deleted_subs.push((c.id.clone(), dest)),
                     Err(e) => {
-                        self.sessions.lock().unwrap().insert(s.id.clone(), s.clone());
+                        // 못 옮긴 sub는 `delete_removed`가 되돌렸다. 남은 sub와 main도 되돌린다
+                        let mut sessions = self.sessions.lock().unwrap();
+                        for rest in &subs[n + 1..] {
+                            sessions.insert(rest.id.clone(), rest.clone());
+                        }
+                        sessions.insert(s.id.clone(), s.clone());
                         return Err(rpc_err(e.code, t!("hub.sub_delete_failed", id = c.id, error = e.message)));
                     }
                 }
@@ -795,6 +795,24 @@ impl Hub {
             }
         }
         Ok(Deleted { trash, deleted_subs, promoted })
+    }
+
+    /// 지우기의 첫걸음: 목록에서 main을 빼면서 그 sub를 같은 잠금 안에서 모은다 (만든 차례). 같이 지우면 sub도 그 잠금 안에서 뺀다:
+    /// 차례를 기다리는 sub가 그사이 `/clear`로 갈려 새 main이 남거나 새 질문을 받지 않게 (검토 R2). 그 뒤로는 이 세션 아래에
+    /// sub가 생기지 않는다 (`create_in`·`split`이 부모가 목록에 있는지 같은 잠금으로 본다)
+    fn take_out(&self, s: &Arc<Session>, children: porchr_proto::rpc::DeleteChildren) -> Result<Vec<Arc<Session>>, RpcError> {
+        let mut sessions = self.sessions.lock().unwrap();
+        if sessions.remove(&s.id).is_none() {
+            return Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.already_deleted", id = s.id)));
+        }
+        let mut subs: Vec<Arc<Session>> = sessions.values().filter(|c| c.parent_id().as_deref() == Some(s.id.as_str())).cloned().collect();
+        subs.sort_by_key(|c| c.created_ts);
+        if children == porchr_proto::rpc::DeleteChildren::With {
+            for c in &subs {
+                sessions.remove(&c.id);
+            }
+        }
+        Ok(subs)
     }
 
     /// 목록에서 이미 뺀 세션을 지운다. 옮기지 못하면 목록에 되돌린다. 돌려주는 값: 옮긴 곳
@@ -2013,6 +2031,63 @@ mod tests {
         assert_eq!(c.parent_id(), None, "main이 없으면 새 세션은 main");
         assert_eq!(store::read_meta(c.dir()).unwrap().parent_session_id, None);
         assert_eq!(hub.create("claude", cwd, None).unwrap().parent_id(), None, "/clear 밖의 새 세션은 main");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 검토 R2: 같이 지우기는 main과 sub를 한 잠금 안에서 목록에서 뺀다. 차례를 기다리는 sub가 그사이 `/clear`로 갈려도
+    /// 새 세션(새 main)이 생기지 않는다. main만 지우기는 sub를 목록에 둔다
+    #[test]
+    fn deleting_with_subs_takes_them_out_at_once_so_clear_cannot_split_one() {
+        use porchr_proto::rpc::DeleteChildren;
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let cwd = cwd.to_str().unwrap();
+        let main = hub.create("claude", cwd, None).unwrap();
+        let (a, b) = (hub.create_in("claude", cwd, None, Some(&main.id)).unwrap(), hub.create_in("claude", cwd, None, Some(&main.id)).unwrap());
+        hub.prompt(&b, "/clear".into(), &Author::user(None)).unwrap();
+        let subs = hub.take_out(&main, DeleteChildren::With).unwrap();
+        assert_eq!(subs.iter().map(|c| c.id.clone()).collect::<Vec<_>>(), vec![a.id.clone(), b.id.clone()], "만든 차례");
+        assert!(hub.list().is_empty(), "main과 sub 모두 목록에서 빠졌다");
+        let new_id = uuid::Uuid::new_v4().to_string();
+        turn_end(&adapter.sink(0), &new_id, Some("clear"));
+        assert!(hub.list().is_empty() && hub.resolve(&new_id).is_err(), "지우는 중인 sub는 가르지 않는다");
+        assert!(b.has_process(), "프로세스는 그 sub에 남는다 (지우기가 끝낸다)");
+        // main만: sub는 목록에 남는다 (main을 지운 뒤 부모를 지운다)
+        let main2 = hub.create("claude", cwd, None).unwrap();
+        let c = hub.create_in("claude", cwd, None, Some(&main2.id)).unwrap();
+        assert_eq!(hub.take_out(&main2, DeleteChildren::Orphan).unwrap().len(), 1);
+        assert!(hub.list().iter().any(|i| i.session_id == c.id));
+        assert_eq!(hub.take_out(&main2, DeleteChildren::With).err().map(|e| e.code), Some(code::SESSION_NOT_FOUND), "두 번 지우지 않는다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 검토 R3: 부모가 모드를 정하기 전에 sub가 먼저 뜨면, sub가 정한 모드를 부모에게도 적는다. 그 뒤 설정이 바뀌어도 부모는 같은 모드로
+    #[test]
+    fn a_sub_that_launches_first_decides_the_mode_for_its_parent_too() {
+        use porchr_proto::ValueOrigin;
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let cwd = cwd.to_str().unwrap();
+        let main = hub.create("claude", cwd, None).unwrap();
+        let sub = hub.create_in("claude", cwd, None, Some(&main.id)).unwrap();
+        let other = hub.create("claude", cwd, None).unwrap();
+        std::fs::write(&paths.config, "[claude]\ndefault_permission_mode = \"auto\"\n").unwrap();
+        hub.prompt(&sub, "먼저".into(), &Author::user(None)).unwrap();
+        assert_eq!(adapter.spec(0).permission_mode.as_deref(), Some("auto"));
+        assert_eq!(main.permission_mode(), (Some("auto".into()), Some(ValueOrigin::Config)), "부모에게도 적었다");
+        assert!(!main.started() && !main.permission_undecided());
+        assert_eq!(store::read_meta(main.dir()).unwrap().permission_mode.as_deref(), Some("auto"), "session.json에도");
+        std::fs::write(&paths.config, "[claude]\ndefault_permission_mode = \"manual\"\n").unwrap();
+        hub.prompt(&main, "나중".into(), &Author::user(None)).unwrap();
+        assert_eq!(adapter.spec(1).permission_mode.as_deref(), Some("auto"), "설정이 바뀌어도 부모는 sub와 같은 모드로");
+        hub.prompt(&other, "다른 main".into(), &Author::user(None)).unwrap();
+        assert_eq!(adapter.spec(2).permission_mode.as_deref(), Some("manual"), "가족 밖의 main은 그때의 설정");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

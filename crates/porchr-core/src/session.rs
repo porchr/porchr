@@ -360,6 +360,24 @@ impl Session {
         }
     }
 
+    /// 아직 띄우지 않았고 모드도 정하지 않았으면 이 모드로 정해 둔다 (sub가 먼저 떠서 정한 것을 부모에게, 검토 R3). 정했으면 true
+    pub fn decide_mode_if_undecided(&self, m: &porchr_proto::EffectiveMode) -> bool {
+        let meta = {
+            let mut g = self.inner.lock().unwrap();
+            if g.meta.started || g.meta.permission_mode.is_some() || g.meta.permission_origin.is_some() {
+                return false;
+            }
+            g.meta.permission_mode = Some(m.mode.clone());
+            g.meta.permission_origin = Some(m.origin);
+            g.meta.clone()
+        };
+        if let Err(e) = self.save_meta(&meta) {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+        self.notify_changed();
+        true
+    }
+
     /// 부모 세션 (ADR-0018). 있으면 sub
     pub fn parent_id(&self) -> Option<String> {
         self.inner.lock().unwrap().meta.parent_session_id.clone()

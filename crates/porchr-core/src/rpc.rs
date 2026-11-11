@@ -182,7 +182,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
         method::HELLO => to_value(HelloResult { core_version: env!("CARGO_PKG_VERSION").into(), protocol: PROTOCOL_VERSION, agents: hub.agents() }),
         method::SESSION_CREATE => {
             let p: CreateParams = parse(params)?;
-            let s = hub.create(&p.agent, &p.cwd, p.permission_mode)?;
+            let s = hub.create_in(&p.agent, &p.cwd, p.permission_mode, p.parent_session_id.as_deref())?;
             to_value(CreateResult { session_id: s.id.clone() })
         }
         method::SESSION_PERMISSION_RESPOND => {

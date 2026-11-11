@@ -360,6 +360,24 @@ impl Session {
         }
     }
 
+    /// 부모 세션 (ADR-0018). 있으면 sub
+    pub fn parent_id(&self) -> Option<String> {
+        self.inner.lock().unwrap().meta.parent_session_id.clone()
+    }
+
+    /// 부모를 바꾼다 (main만 지울 때 sub를 main으로 올린다: None). 저장하고 목록에 알린다
+    pub fn set_parent(&self, parent: Option<String>) {
+        let meta = {
+            let mut g = self.inner.lock().unwrap();
+            g.meta.parent_session_id = parent;
+            g.meta.clone()
+        };
+        if let Err(e) = self.save_meta(&meta) {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+        self.notify_changed();
+    }
+
     /// `/clear`로 새 세션을 열었다: `cleared_to`에 더하고 목록에 알린다 (ADR-0033)
     pub fn note_cleared_to(&self, id: &str) {
         let meta = {

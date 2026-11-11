@@ -77,6 +77,13 @@ pub fn rpc_err(code: i64, message: impl Into<String>) -> RpcError {
     RpcError { code, message: message.into() }
 }
 
+/// `dir`가 `base`이거나 그 아래 폴더인가. 둘 다 실제 경로로 풀어서 본다 (`/tmp`와 `/private/tmp`처럼 같은 폴더의 다른 이름).
+/// 풀지 못하면 적힌 그대로. 경로 조각 단위로 본다 (`/a/bc`는 `/a/b` 아래가 아니다)
+pub(crate) fn is_same_or_under(dir: &std::path::Path, base: &std::path::Path) -> bool {
+    let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    real(dir).starts_with(real(base))
+}
+
 /// 보드 요청의 글 언어: Claude(MCP 서버, `by = "agent"`)에게는 영어 하나, 그 밖에는 설정의 글 언어 (ADR-0028 결정 4)
 pub(crate) fn board_lang(by: Option<&str>) -> porchr_proto::Lang {
     match by {
@@ -151,6 +158,15 @@ impl Hub {
         }
         if skipped_old > 0 {
             plog!("{}", t!("hub.skipped_p0", n = skipped_old));
+        }
+        // 부모가 없거나 부모가 sub인 세션은 main으로 올린다 (휴지통에서 sub만 되돌렸을 때 등). 트리가 없는 부모를 그리지 않게
+        let lost: Vec<(Arc<Session>, String)> = sessions
+            .values()
+            .filter_map(|s| s.parent_id().filter(|p| sessions.get(p).is_none_or(|ps| ps.parent_id().is_some())).map(|p| (s.clone(), p)))
+            .collect();
+        for (s, parent) in lost {
+            plog!("{}", t!("hub.parent_lost", id = s.id, parent = parent));
+            s.set_parent(None);
         }
         Ok(Arc::new_cyclic(|me| Self {
             paths,
@@ -273,6 +289,12 @@ impl Hub {
     }
 
     pub fn create(&self, agent: &str, cwd: &str, permission_mode: Option<String>) -> Result<Arc<Session>, RpcError> {
+        self.create_in(agent, cwd, permission_mode, None)
+    }
+
+    /// `parent`(세션 id나 겹치지 않는 앞부분)가 있으면 그 세션의 sub로 만든다 (ADR-0018·0035 결정 1): 부모는 main이어야 하고,
+    /// 폴더는 부모 폴더이거나 그 아래, 권한 모드는 부모 것 그대로 (다른 모드를 주면 거절한다)
+    pub fn create_in(&self, agent: &str, cwd: &str, permission_mode: Option<String>, parent: Option<&str>) -> Result<Arc<Session>, RpcError> {
         let adapter = self.adapter(agent)?.clone();
         let cwd = PathBuf::from(cwd);
         if !cwd.is_absolute() || !cwd.is_dir() {
@@ -280,10 +302,28 @@ impl Hub {
         }
         // 설정 파일이 망가졌으면 만들 때 알린다 (모드는 세션 옵션이 없으면 처음 띄울 때 정한다, first-run.md 3장 4번)
         self.config()?;
-        if let Some(m) = &permission_mode {
-            Self::check_mode(adapter.as_ref(), m)?;
-        }
-        let permission_origin = permission_mode.as_ref().map(|_| porchr_proto::ValueOrigin::Session);
+        let parent = parent.map(|key| self.check_parent(key, &cwd)).transpose()?;
+        let (permission_mode, permission_origin) = match &parent {
+            // sub는 부모의 모드를 이어받는다. 부모가 아직 정하지 않았으면 sub도 처음 띄울 때 정한다 (그때 부모 것이 있으면 그것)
+            Some(p) => {
+                let (mode, origin) = p.permission_mode();
+                if permission_mode.as_ref().is_some_and(|m| Some(m) != mode.as_ref()) {
+                    let shown = mode.clone().map(std::borrow::Cow::Owned).unwrap_or_else(|| t!("hub.mode_at_first_launch"));
+                    return Err(rpc_err(code::BAD_PERMISSION_MODE, t!("hub.sub_mode_fixed", mode = shown)));
+                }
+                if let Some(m) = &mode {
+                    Self::check_mode(adapter.as_ref(), m)?;
+                }
+                (mode, origin)
+            }
+            None => {
+                if let Some(m) = &permission_mode {
+                    Self::check_mode(adapter.as_ref(), m)?;
+                }
+                let origin = permission_mode.as_ref().map(|_| porchr_proto::ValueOrigin::Session);
+                (permission_mode, origin)
+            }
+        };
         let id = uuid::Uuid::new_v4().to_string();
         let dir = self.paths.sessions_dir().join(&id);
         let meta = SessionMeta {
@@ -302,7 +342,7 @@ impl Hub {
             agent_session_id: None,
             cleared_from: None,
             cleared_to: vec![],
-            parent_session_id: None,
+            parent_session_id: parent.as_ref().map(|p| p.id.clone()),
         };
         let s = store::write_meta(&dir, &meta)
             .and_then(|_| Session::open(meta, dir, &self.channels(), self.index.clone()))
@@ -312,11 +352,40 @@ impl Hub {
             s.note_commands(&available_commands);
             s.emit(EventBody::AvailableCommandsUpdate(porchr_proto::AvailableCommandsUpdate { available_commands }));
         }
-        self.sessions.lock().unwrap().insert(id, s.clone());
+        {
+            // 부모가 아직 목록에 있을 때만 넣는다 (한 잠금 안에서). 그사이 부모를 지웠으면 만들지 않는다: 지우기가 sub를 다 모은 뒤라
+            // 넣으면 없는 부모를 가리키는 sub가 남는다
+            let mut sessions = self.sessions.lock().unwrap();
+            if let Some(p) = &parent {
+                if !sessions.get(&p.id).is_some_and(|x| Arc::ptr_eq(x, p)) {
+                    drop(sessions);
+                    s.mark_removed();
+                    let _ = std::fs::remove_dir_all(s.dir());
+                    let _ = self.index.remove_session(&s.id);
+                    return Err(rpc_err(code::BAD_PARENT, t!("hub.parent_gone", id = p.id)));
+                }
+            }
+            sessions.insert(id, s.clone());
+        }
         let _ = self.changes_tx.send(SessionChange::Updated(s.info()));
         let mode = s.permission_mode().0.map(std::borrow::Cow::Owned).unwrap_or_else(|| t!("hub.mode_at_first_launch"));
-        plog!("{}", t!("hub.created", id = s.id, agent = s.agent, cwd = s.cwd.display(), mode = mode));
+        match &parent {
+            Some(p) => plog!("{}", t!("hub.created_sub", id = s.id, agent = s.agent, cwd = s.cwd.display(), mode = mode, parent = p.id)),
+            None => plog!("{}", t!("hub.created", id = s.id, agent = s.agent, cwd = s.cwd.display(), mode = mode)),
+        }
         Ok(s)
+    }
+
+    /// sub의 부모로 쓸 수 있나 (ADR-0018 규칙 1·2): 있는 세션 · main(깊이 한 단계) · `cwd`가 그 폴더이거나 그 아래
+    fn check_parent(&self, key: &str, cwd: &std::path::Path) -> Result<Arc<Session>, RpcError> {
+        let p = self.resolve(key).map_err(|e| rpc_err(code::BAD_PARENT, t!("hub.parent_not_found", error = e.message)))?;
+        if let Some(main) = p.parent_id() {
+            return Err(rpc_err(code::BAD_PARENT, t!("hub.parent_is_sub", id = p.id, main = main)));
+        }
+        if !is_same_or_under(cwd, &p.cwd) {
+            return Err(rpc_err(code::BAD_PARENT, t!("hub.sub_cwd_outside", cwd = cwd.display(), parent = p.cwd.display())));
+        }
+        Ok(p)
     }
 
     fn channels(&self) -> Channels {
@@ -368,7 +437,11 @@ impl Hub {
             let adapter = self.adapter(&s.agent)?;
             // 처음 띄우는 세션은 여기서 모드를 정한다 (설정 파일 → 처음 실행 답 → 없음). 읽지 못하면 띄우지 않는다:
             // 사용자가 적은 모드를 모른 채 다른 모드로 띄우지 않게. 정한 것은 띄운 뒤에야 세션에 남긴다 (못 띄우면 다음에 다시 정한다)
-            let decided = if s.permission_undecided() {
+            // sub는 부모가 정한 모드를 따른다 (ADR-0035 결정 1). 부모도 아직 정하지 않았으면 같은 순서로 정한다
+            let parent_decided = if s.permission_undecided() { self.parent_mode(s) } else { None };
+            let decided = if let Some(m) = parent_decided {
+                m
+            } else if s.permission_undecided() {
                 self.default_permission_mode(adapter.as_ref()).map_err(|e| {
                     let msg = t!("hub.mode_undecided", error = e.message).into_owned();
                     s.emit(EventBody::error(msg.clone()));
@@ -423,6 +496,17 @@ impl Hub {
                 Err(rpc_err(code::NO_PROCESS, t!("hub.exited_at_once")))
             }
         }
+    }
+
+    /// sub를 처음 띄울 때: 부모가 정한 권한 모드 (부모가 없거나 아직 정하지 않았으면 None).
+    /// 안쪽 None = 부모는 모드 없이 떴다 (CLI 자기 설정): sub도 넘기지 않는다
+    fn parent_mode(&self, s: &Session) -> Option<Option<porchr_proto::EffectiveMode>> {
+        let parent = s.parent_id().and_then(|p| self.sessions.lock().unwrap().get(&p).cloned())?;
+        if parent.permission_undecided() {
+            return None;
+        }
+        let (mode, origin) = parent.permission_mode();
+        Some(mode.map(|mode| porchr_proto::EffectiveMode { mode, origin: origin.unwrap_or(porchr_proto::ValueOrigin::Session) }))
     }
 
     /// 프로세스가 끝났다: 그 실행의 중계를 잊는다
@@ -2034,6 +2118,54 @@ mod tests {
         std::fs::write(&paths.config, "[claude]\nnope = 1\n").unwrap();
         assert_eq!(hub.create("claude", cwd, None).err().map(|e| e.code), Some(code::BAD_CONFIG), "설정 파일 오류는 만들 때 알린다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    // ── main·sub (ADR-0018·0035 결정 1) ─────────────────────
+
+    #[test]
+    fn sub_rules_parent_mode_and_reload() {
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        let paths = temp_paths();
+        let root = paths.state.parent().unwrap().to_path_buf();
+        let (main_dir, under, outside) = (root.join("w"), root.join("w/a/b"), root.join("wx"));
+        for d in [&under, &outside] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let load = || Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(MemIndex::default())).unwrap();
+        let hub = load();
+        let p = |d: &PathBuf| d.to_str().unwrap().to_string();
+        let main = hub.create("claude", &p(&main_dir), Some("plan".into())).unwrap();
+        let sub = hub.create_in("claude", &p(&under), None, Some(&main.id[..8])).expect("부모 폴더 아래, 앞 8글자");
+        assert_eq!(sub.parent_id().as_deref(), Some(main.id.as_str()));
+        assert_eq!(sub.permission_mode(), (Some("plan".into()), Some(porchr_proto::ValueOrigin::Session)), "부모의 모드와 그 출처");
+        assert_eq!(hub.list().iter().find(|i| i.session_id == sub.id).unwrap().parent_session_id.as_deref(), Some(main.id.as_str()));
+        let code_of = |r: Result<Arc<Session>, RpcError>| r.err().map(|e| (e.code, e.message));
+        let (c, m) = code_of(hub.create_in("claude", &p(&main_dir), None, Some("zzzzzzzz"))).unwrap();
+        assert_eq!((c, m.as_str()), (code::BAD_PARENT, "부모 세션: 세션이 없다: zzzzzzzz"));
+        let (c, m) = code_of(hub.create_in("claude", &p(&under), None, Some(&sub.id))).unwrap();
+        assert!(c == code::BAD_PARENT && m.contains("한 단계"), "sub 아래 sub: {m}");
+        let (c, m) = code_of(hub.create_in("claude", &p(&outside), None, Some(&main.id))).unwrap();
+        assert!(c == code::BAD_PARENT && m.contains("부모 세션의 폴더"), "이름이 앞부분만 같은 옆 폴더(w → wx)는 밖이다: {m}");
+        let (c, m) = code_of(hub.create_in("claude", &p(&main_dir), Some("auto".into()), Some(&main.id))).unwrap();
+        assert_eq!((c, m.as_str()), (code::BAD_PERMISSION_MODE, "sub는 부모 세션의 권한 모드(plan)를 따른다"));
+        hub.create_in("claude", &p(&main_dir), Some("plan".into()), Some(&main.id)).expect("부모와 같은 모드는 받는다");
+        // 부모가 아직 정하지 않았으면 sub도 정하지 않는다 (처음 띄울 때 부모 것을 따른다)
+        let undecided = hub.create("claude", &p(&main_dir), None).unwrap();
+        let sub2 = hub.create_in("claude", &p(&main_dir), None, Some(&undecided.id)).unwrap();
+        assert!(sub2.permission_undecided() && hub.parent_mode(&sub2).is_none(), "부모도 아직이면 정하는 순서대로");
+        undecided.set_process(Box::new(NullProcess), Some(porchr_proto::EffectiveMode { mode: "auto".into(), origin: porchr_proto::ValueOrigin::Setup })).unwrap();
+        assert_eq!(hub.parent_mode(&sub2), Some(Some(porchr_proto::EffectiveMode { mode: "auto".into(), origin: porchr_proto::ValueOrigin::Setup })), "부모가 정한 모드");
+        assert_eq!(hub.parent_mode(&main), None, "main은 부모가 없다");
+        // 다시 읽어도 그대로. 부모가 없어진 sub(휴지통에서 sub만 되돌린 것 등)는 main으로 올린다
+        drop(hub);
+        let gone = undecided.dir().to_path_buf();
+        std::fs::remove_dir_all(&gone).unwrap();
+        let hub = load();
+        let info = |id: &str| hub.list().into_iter().find(|i| i.session_id == id).unwrap();
+        assert_eq!(info(&sub.id).parent_session_id.as_deref(), Some(main.id.as_str()), "다시 읽어도 부모 그대로");
+        assert_eq!(info(&sub2.id).parent_session_id, None, "부모가 없어진 sub는 main으로");
+        assert_eq!(store::read_meta(&paths.sessions_dir().join(&sub2.id)).unwrap().parent_session_id, None, "session.json에도");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     // ── 검색 색인 ──────────────────────────────────────────

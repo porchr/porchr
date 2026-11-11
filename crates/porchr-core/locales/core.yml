@@ -74,6 +74,27 @@ hub.create_failed:
 hub.created:
   en: "session %{id} created (%{agent}, %{cwd}, permission mode %{mode})"
   ko: "세션 %{id} 생성 (%{agent}, %{cwd}, 권한 모드 %{mode})"
+hub.created_sub:
+  en: "session %{id} created (%{agent}, %{cwd}, permission mode %{mode}, sub of %{parent})"
+  ko: "세션 %{id} 생성 (%{agent}, %{cwd}, 권한 모드 %{mode}, %{parent}의 sub)"
+hub.parent_not_found:
+  en: "parent session: %{error}"
+  ko: "부모 세션: %{error}"
+hub.parent_is_sub:
+  en: "cannot make a sub under a sub session (subs are one level deep, ADR-0018): %{id} is a sub of %{main}"
+  ko: "sub 세션 아래에는 sub를 만들 수 없다 (깊이는 한 단계, ADR-0018): %{id}는 %{main}의 sub다"
+hub.sub_cwd_outside:
+  en: "a sub's folder must be the parent session's folder (%{parent}) or under it: %{cwd}"
+  ko: "sub의 폴더는 부모 세션의 폴더(%{parent})이거나 그 아래여야 한다: %{cwd}"
+hub.sub_mode_fixed:
+  en: "a sub follows the parent session's permission mode (%{mode})"
+  ko: "sub는 부모 세션의 권한 모드(%{mode})를 따른다"
+hub.parent_gone:
+  en: "parent session %{id} was deleted while the sub was being created"
+  ko: "sub를 만드는 사이 부모 세션 %{id}가 지워졌다"
+hub.parent_lost:
+  en: "session %{id}: parent %{parent} is missing or is itself a sub, so this session becomes a main"
+  ko: "세션 %{id}: 부모 %{parent}가 없거나 sub라서 main으로 올린다"
 hub.mode_at_first_launch:
   en: "decided at first launch"
   ko: "처음 띄울 때 정한다"

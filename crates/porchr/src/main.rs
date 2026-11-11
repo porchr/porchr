@@ -373,6 +373,8 @@ async fn run_daemon(paths: Paths) -> Result<()> {
     let listener = tokio::net::UnixListener::bind(&paths.socket)
         .with_context(|| t!("cli.daemon.socket_failed", path = paths.socket.display()))?;
     fs::set_permissions(&paths.socket, fs::Permissions::from_mode(0o600))?;
+    // 여기부터 코어 기록은 뒤 스레드가 쓴다: 띄운 터미널이 받지 않아도 코어가 멈추지 않는다 (로드맵 9c)
+    porchr_core::log::use_background_writer();
     let claude = porchr_claude::ClaudeAdapter::from_env();
     let claude_bin = claude.bin().to_string();
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(claude)];
@@ -400,6 +402,7 @@ async fn run_daemon(paths: Paths) -> Result<()> {
     hub.stop_raw_maintenance(raw_maintenance).await;
     let _ = fs::remove_file(&paths.socket);
     plog!("{}", t!("cli.daemon.stopped"));
+    porchr_core::log::flush(std::time::Duration::from_secs(2));
     drop(lock);
     Ok(())
 }

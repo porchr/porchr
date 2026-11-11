@@ -1,0 +1,385 @@
+//! 흐름 파일 (ADR-0036 결정 5): 흐름마다 상태 폴더의 `flows/<id>/`에 흐름 파일(`flow.json`)과 단계마다 보고 Markdown(`NN-이름.md`).
+//! 이것이 원본이다 (UI가 없어도 읽고 고칠 수 있다). 코어는 뜰 때 읽고, 바뀔 때마다 통째로 다시 쓴다 (임시 파일 → 이름 바꾸기).
+//!
+//! - 단계 하나 = main 세션 하나. 단계 이름은 넘길 때 붙인다: 흐름 틀(설정 `[flow] steps`, 없으면 기본 틀)의 차례, 또는 넘기는 쪽이 준 이름
+//! - 보고 파일은 넘기기를 청할 때 쓴다 (사용자가 승인 전에 고칠 수 있다). 다음 단계를 띄울 때 다시 읽어 그 글을 첫 글로 넣는다
+//! - 사용자의 문은 그 세션의 권한 요청(id [`GATE_PREFIX`] + 넘기기 id)이다: 답 창을 그대로 쓴다
+
+use anyhow::{Context, Result};
+use porchr_proto::{FlowHandoffInfo, FlowInfo, FlowStepInfo, FlowTemplateStep, HandoffBy, HandoffState, PermissionRequest};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub const FILE_NAME: &str = "flow.json";
+
+/// 흐름 파일 형식 번호
+pub const FORMAT: u32 = 1;
+
+/// 사용자의 문(권한 요청) id 앞부분 (뒤는 넘기기 id). 에이전트가 낸 권한 요청 id와 겹치지 않는다
+pub const GATE_PREFIX: &str = "porchr-flow-";
+
+/// 사용자의 문이면 넘기기 id
+pub fn gate_handoff(request_id: &str) -> Option<&str> {
+    request_id.strip_prefix(GATE_PREFIX)
+}
+
+/// 흐름 파일 (`flow.json`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowFile {
+    pub format: u32,
+    pub flow_id: String,
+    pub cwd: PathBuf,
+    pub created_ts: u64,
+    pub steps: Vec<StepRec>,
+}
+
+/// 단계 하나
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepRec {
+    pub index: u32,
+    pub name: String,
+    pub session_id: String,
+    pub started_ts: u64,
+    /// 이 단계의 보고 파일 이름 (흐름 폴더 안)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<HandoffRec>,
+}
+
+/// 넘기기 하나 (거절하면 지운다: 청한 보고는 그 세션의 도구 호출 기록에 남는다)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffRec {
+    pub id: String,
+    pub state: HandoffState,
+    pub by: HandoffBy,
+    /// 사용자가 넘겼으면 그 클라이언트 (원본의 `client`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+    /// 사용자의 문을 거쳤나 (에이전트가 넘겼고 문이 켜져 있었다)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gated: bool,
+    pub requested_ts: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_ts: Option<u64>,
+    pub next_step: String,
+    /// 다음 단계가 할 일 (흐름 틀의 desc)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_desc: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
+}
+
+/// 흐름 하나 (파일과 폴더)
+#[derive(Debug, Clone)]
+pub struct Flow {
+    pub dir: PathBuf,
+    pub file: FlowFile,
+}
+
+impl Flow {
+    pub fn new(root: &Path, cwd: PathBuf, now: u64) -> Self {
+        let flow_id = uuid::Uuid::new_v4().to_string();
+        Self { dir: root.join(&flow_id), file: FlowFile { format: FORMAT, flow_id, cwd, created_ts: now, steps: vec![] } }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.file.flow_id
+    }
+
+    /// 다시 쓴다 (폴더가 없으면 만든다)
+    pub fn save(&self) -> Result<()> {
+        std::fs::create_dir_all(&self.dir).with_context(|| t!("flow.write_failed", path = self.dir.display()).into_owned())?;
+        let path = self.dir.join(FILE_NAME);
+        let tmp = path.with_extension("json.tmp");
+        let text = serde_json::to_string_pretty(&self.file)?;
+        std::fs::write(&tmp, text + "\n").and_then(|_| std::fs::rename(&tmp, &path)).with_context(|| t!("flow.write_failed", path = path.display()).into_owned())
+    }
+
+    pub fn step_of(&self, session_id: &str) -> Option<&StepRec> {
+        self.file.steps.iter().find(|s| s.session_id == session_id)
+    }
+
+    pub fn step_of_mut(&mut self, session_id: &str) -> Option<&mut StepRec> {
+        self.file.steps.iter_mut().find(|s| s.session_id == session_id)
+    }
+
+    pub fn last(&self) -> Option<&StepRec> {
+        self.file.steps.last()
+    }
+
+    /// 보고 파일의 경로
+    pub fn report_path(&self, step: &StepRec) -> Option<PathBuf> {
+        step.report.as_ref().map(|r| self.dir.join(r))
+    }
+
+    pub fn info(&self) -> FlowInfo {
+        FlowInfo {
+            flow_id: self.file.flow_id.clone(),
+            cwd: self.file.cwd.to_string_lossy().into_owned(),
+            created_ts: self.file.created_ts,
+            path: self.dir.to_string_lossy().into_owned(),
+            steps: self
+                .file
+                .steps
+                .iter()
+                .map(|s| FlowStepInfo {
+                    index: s.index,
+                    name: s.name.clone(),
+                    session_id: s.session_id.clone(),
+                    started_ts: s.started_ts,
+                    report_path: self.report_path(s).map(|p| p.to_string_lossy().into_owned()),
+                    handoff: s.handoff.as_ref().map(|h| FlowHandoffInfo {
+                        handoff_id: h.id.clone(),
+                        state: h.state,
+                        by: h.by,
+                        requested_ts: h.requested_ts,
+                        approved_ts: h.approved_ts,
+                        next_step: h.next_step.clone(),
+                        edited: h.edited,
+                    }),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// 상태 폴더의 흐름들 (`flows/`)
+#[derive(Debug, Default)]
+pub struct Flows {
+    pub root: PathBuf,
+    pub map: BTreeMap<String, Flow>,
+}
+
+impl Flows {
+    /// 읽는다. 읽지 못한 흐름은 건너뛰고 코어 기록에 남긴다 (폴더는 그대로 둔다)
+    pub fn load(root: PathBuf) -> Self {
+        let mut map = BTreeMap::new();
+        if let Ok(rd) = std::fs::read_dir(&root) {
+            for ent in rd.flatten() {
+                let dir = ent.path();
+                let path = dir.join(FILE_NAME);
+                if !path.is_file() {
+                    continue;
+                }
+                let read = std::fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|t| Ok(serde_json::from_str::<FlowFile>(&t)?));
+                match read {
+                    Ok(f) if f.format > FORMAT => plog!("{}", t!("flow.newer_format", path = path.display(), format = f.format, max = FORMAT)),
+                    Ok(f) => {
+                        map.insert(f.flow_id.clone(), Flow { dir, file: f });
+                    }
+                    Err(e) => plog!("{}", t!("flow.read_failed", path = path.display(), error = format!("{e:#}"))),
+                }
+            }
+        }
+        Self { root, map }
+    }
+
+    /// 그 세션이 단계인 흐름
+    pub fn of_session(&self, session_id: &str) -> Option<&Flow> {
+        self.map.values().find(|f| f.step_of(session_id).is_some())
+    }
+
+    pub fn of_session_mut(&mut self, session_id: &str) -> Option<&mut Flow> {
+        self.map.values_mut().find(|f| f.step_of(session_id).is_some())
+    }
+
+    /// 그 넘기기가 든 흐름과 그 단계의 세션
+    pub fn of_handoff(&self, handoff_id: &str) -> Option<(&Flow, &StepRec)> {
+        self.map.values().find_map(|f| f.file.steps.iter().find(|s| s.handoff.as_ref().is_some_and(|h| h.id == handoff_id)).map(|s| (f, s)))
+    }
+
+    /// 흐름 id나 겹치지 않는 앞부분(4글자 이상)으로 찾는다
+    pub fn find(&self, key: &str) -> Option<&Flow> {
+        if let Some(f) = self.map.get(key) {
+            return Some(f);
+        }
+        if key.len() < 4 {
+            return None;
+        }
+        let found: Vec<&Flow> = self.map.values().filter(|f| f.id().starts_with(key)).collect();
+        match found.as_slice() {
+            [one] => Some(one),
+            _ => None,
+        }
+    }
+
+    /// 만든 차례
+    pub fn infos(&self) -> Vec<FlowInfo> {
+        let mut v: Vec<FlowInfo> = self.map.values().map(Flow::info).collect();
+        v.sort_by_key(|f| f.created_ts);
+        v
+    }
+}
+
+/// 기본 틀: 사용자의 여섯 단계 (ADR-0036 결정 6). 이름은 글 언어, 할 일(desc)은 에이전트에게 가는 글이라 영어 하나 (ADR-0028 결정 4)
+pub fn default_template(lang: porchr_proto::Lang) -> Vec<FlowTemplateStep> {
+    let loc = lang.code();
+    let step = |name: std::borrow::Cow<str>, desc: &str| FlowTemplateStep { name: name.into_owned(), desc: Some(desc.to_string()) };
+    vec![
+        step(t!("flow.step.request", locale = loc), "Pin down what the user wants: the goal, the constraints, what done looks like and what is out of scope."),
+        step(t!("flow.step.analysis", locale = loc), "Study the code and the context the request touches: what exists, how it works, what the change would affect."),
+        step(t!("flow.step.research", locale = loc), "Look up what the work depends on outside the code (docs, versions, prior art) and note the sources."),
+        step(t!("flow.step.approach", locale = loc), "Weigh ways to do it and settle one with the user: the choice, why, and what was rejected."),
+        step(t!("flow.step.plan", locale = loc), "Split the work into parts and an order (steps, sub sessions), with what each part needs."),
+        step(t!("flow.step.work", locale = loc), "Carry out the plan, test it, and report what was done and what is left."),
+    ]
+}
+
+/// 흐름 틀: 설정 `[flow] steps`(빈 이름은 뺀다), 없으면 기본 틀
+pub fn template(config: &crate::config::FlowConfig, lang: porchr_proto::Lang) -> Vec<FlowTemplateStep> {
+    let steps: Vec<FlowTemplateStep> = config
+        .steps
+        .iter()
+        .filter(|s| !s.name.trim().is_empty())
+        .map(|s| FlowTemplateStep { name: s.name.trim().to_string(), desc: s.desc.clone().filter(|d| !d.trim().is_empty()) })
+        .collect();
+    if steps.is_empty() {
+        default_template(lang)
+    } else {
+        steps
+    }
+}
+
+/// 이름 없는 단계의 이름 (틀 밖)
+pub fn numbered(index: u32, lang: porchr_proto::Lang) -> String {
+    t!("flow.step_n", locale = lang.code(), n = index).into_owned()
+}
+
+/// 첫 단계(아직 흐름에 없는 세션)의 이름: 준 이름 > 틀의 첫 단계 > "단계 1"
+pub fn first_name(template: &[FlowTemplateStep], given: Option<&str>, lang: porchr_proto::Lang) -> String {
+    given.map(str::trim).filter(|g| !g.is_empty()).map(String::from).or_else(|| template.first().map(|s| s.name.clone())).unwrap_or_else(|| numbered(1, lang))
+}
+
+/// 다음 단계의 이름과 할 일. 준 이름이 있으면 그것(틀에 같은 이름이 있으면 그 할 일). 없으면 틀에서 지금 단계 다음:
+/// 지금 단계 이름이 틀에 있으면 그 다음, 없으면 번호 차례(단계 n → 틀의 n+1째), 틀이 끝났으면 "단계 n+1"
+pub fn next_step(template: &[FlowTemplateStep], current_name: &str, current_index: u32, given: Option<&str>, lang: porchr_proto::Lang) -> (String, Option<String>) {
+    let desc_of = |name: &str| template.iter().find(|s| s.name == name).and_then(|s| s.desc.clone());
+    if let Some(g) = given.map(str::trim).filter(|g| !g.is_empty()) {
+        return (g.to_string(), desc_of(g));
+    }
+    let pos = template.iter().position(|s| s.name == current_name).map(|p| p + 1).unwrap_or(current_index as usize);
+    match template.get(pos) {
+        Some(s) => (s.name.clone(), s.desc.clone()),
+        None => (numbered(current_index + 1, lang), None),
+    }
+}
+
+/// 보고 파일 이름: `NN-이름.md` (이름의 띄어쓰기는 `-`, 경로·파일 시스템에 쓸 수 없는 글자는 뺀다, 길면 자른다)
+pub fn report_file_name(index: u32, name: &str) -> String {
+    let mut slug = String::new();
+    for c in name.trim().chars() {
+        if c.is_whitespace() || c == '-' || c == '_' {
+            if !slug.ends_with('-') && !slug.is_empty() {
+                slug.push('-');
+            }
+        } else if c.is_alphanumeric() {
+            slug.push(c);
+        }
+        if slug.chars().count() >= 40 {
+            break;
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    let slug = if slug.is_empty() { "step" } else { slug };
+    format!("{index:02}-{slug}.md")
+}
+
+/// 사용자의 문: 그 세션의 권한 요청 (답 창을 그대로 쓴다, ADR-0036 결정 3). 제목·답 이름은 사용자 글 언어, 보고는 그대로 보인다
+pub fn gate_request(flow: &Flow, step: &StepRec, h: &HandoffRec, report: &str, next_index: u32) -> PermissionRequest {
+    use porchr_proto::{ContentBlock, PermissionOption, PermissionOptionKind, ToolCallContent, ToolCallUpdate, ToolKind};
+    let request_id = format!("{GATE_PREFIX}{}", h.id);
+    let path = flow.report_path(step).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let title = t!("flow.gate_title", from = step.index, from_name = step.name, to = next_index, to_name = h.next_step).into_owned();
+    let about = serde_json::json!({
+        "flowId": flow.id(),
+        "handoffId": h.id,
+        "reportPath": path,
+        "from": {"index": step.index, "name": step.name, "sessionId": step.session_id},
+        "next": {"index": next_index, "name": h.next_step},
+    });
+    PermissionRequest {
+        request_id: request_id.clone(),
+        tool_call: ToolCallUpdate {
+            tool_call_id: request_id,
+            kind: Some(ToolKind::Other),
+            title: Some(title),
+            content: Some(vec![ToolCallContent::Content { content: ContentBlock::text(report.to_string()) }]),
+            raw_input: Some(serde_json::json!({"flowId": flow.id(), "handoffId": h.id, "reportPath": path, "nextStep": h.next_step, "report": report})),
+            ..Default::default()
+        },
+        options: vec![
+            PermissionOption { option_id: "approve".into(), name: t!("flow.gate_approve").into_owned(), kind: PermissionOptionKind::AllowOnce },
+            PermissionOption { option_id: "edit".into(), name: t!("flow.gate_edit").into_owned(), kind: PermissionOptionKind::AllowOnce },
+            PermissionOption { option_id: "reject".into(), name: t!("flow.gate_reject").into_owned(), kind: PermissionOptionKind::RejectOnce },
+        ],
+        meta: Some(serde_json::json!({"porchr": {"flowHandoff": about}})),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use porchr_proto::Lang;
+
+    fn tpl(names: &[(&str, Option<&str>)]) -> Vec<FlowTemplateStep> {
+        names.iter().map(|(n, d)| FlowTemplateStep { name: n.to_string(), desc: d.map(String::from) }).collect()
+    }
+
+    #[test]
+    fn default_template_is_the_users_six_steps_in_both_languages() {
+        let ko: Vec<String> = default_template(Lang::Ko).into_iter().map(|s| s.name).collect();
+        assert_eq!(ko, ["요청 파악", "분석", "리서치", "처리 방향 검토", "오케스트레이션 계획", "작업 시작"], "사용자의 여섯 단계 이름 그대로");
+        let en = default_template(Lang::En);
+        assert_eq!(en.len(), 6);
+        assert_eq!(en[0].name, "Understand the request");
+        let hangul = |s: &str| s.chars().any(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c));
+        assert!(default_template(Lang::Ko).iter().all(|s| s.desc.as_deref().is_some_and(|d| !hangul(d))), "할 일은 에이전트에게 가는 글이라 영어 하나");
+    }
+
+    #[test]
+    fn steps_are_named_from_the_template_or_given() {
+        let t = tpl(&[("조사", Some("찾기")), ("설계", None), ("구현", Some("만들기"))]);
+        assert_eq!(first_name(&t, None, Lang::Ko), "조사");
+        assert_eq!(first_name(&t, Some(" 따로 "), Lang::Ko), "따로");
+        assert_eq!(first_name(&[], None, Lang::Ko), "단계 1");
+        assert_eq!(next_step(&t, "조사", 1, None, Lang::Ko), ("설계".to_string(), None), "틀에서 다음");
+        assert_eq!(next_step(&t, "설계", 2, None, Lang::Ko), ("구현".to_string(), Some("만들기".to_string())));
+        assert_eq!(next_step(&t, "구현", 3, None, Lang::Ko), ("단계 4".to_string(), None), "틀이 끝나면 번호");
+        assert_eq!(next_step(&t, "엉뚱한 이름", 1, None, Lang::Ko), ("설계".to_string(), None), "틀에 없는 이름이면 번호 차례");
+        assert_eq!(next_step(&t, "조사", 1, Some("구현"), Lang::Ko), ("구현".to_string(), Some("만들기".to_string())), "준 이름이 틀에 있으면 그 할 일");
+        assert_eq!(next_step(&t, "조사", 1, Some("마무리"), Lang::En), ("마무리".to_string(), None));
+        assert_eq!(next_step(&t, "구현", 3, None, Lang::En).0, "Step 4");
+    }
+
+    #[test]
+    fn report_file_names_are_safe() {
+        assert_eq!(report_file_name(1, "요청 파악"), "01-요청-파악.md");
+        assert_eq!(report_file_name(12, "a/b: c?"), "12-ab-c.md");
+        assert_eq!(report_file_name(3, " ../.. "), "03-step.md");
+        assert_eq!(report_file_name(2, "Orchestration plan"), "02-Orchestration-plan.md");
+        assert!(report_file_name(4, &"가".repeat(100)).chars().count() < 50);
+    }
+
+    #[test]
+    fn the_flow_file_is_the_source() {
+        let root = std::env::temp_dir().join(format!("porchr-flow-test-{}", uuid::Uuid::new_v4()));
+        let mut f = Flow::new(&root, PathBuf::from("/w"), 1);
+        f.file.steps.push(StepRec { index: 1, name: "요청 파악".into(), session_id: "s1".into(), started_ts: 1, report: Some("01-요청-파악.md".into()), handoff: None });
+        f.save().unwrap();
+        std::fs::create_dir_all(root.join("broken")).unwrap();
+        std::fs::write(root.join("broken").join(FILE_NAME), "{망가짐").unwrap();
+        let flows = Flows::load(root.clone());
+        assert_eq!(flows.map.len(), 1, "읽지 못한 흐름은 건너뛴다");
+        let again = flows.of_session("s1").unwrap();
+        assert_eq!(again.file, f.file);
+        assert_eq!(flows.find(&f.id()[..6]).map(Flow::id), Some(f.id()), "앞부분으로 찾는다");
+        let info = again.info();
+        assert_eq!(info.steps[0].report_path.as_deref(), Some(root.join(f.id()).join("01-요청-파악.md").to_str().unwrap()));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

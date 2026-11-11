@@ -476,3 +476,47 @@ mail.spawned:
 mail.report_taken:
   en: "the result of %{id} was taken by session_wait of %{by} (not delivered again)"
   ko: "%{id}의 끝 보고는 %{by}의 기다리기가 받아 갔다 (다시 전하지 않는다)"
+
+# ── flow.rs·hub/flow.rs (흐름, ADR-0036) ──
+flow.write_failed:
+  en: "could not write %{path}"
+  ko: "%{path} 를 쓰지 못했다"
+flow.newer_format:
+  en: "skipping flow %{path}: written by a newer porchr (format %{format}, this porchr reads up to %{max})"
+  ko: "흐름 %{path} 를 건너뛴다: 더 새 porchr가 쓴 것이다 (형식 %{format}, 이 porchr는 %{max}까지 읽는다)"
+flow.read_failed:
+  en: "could not read flow %{path}: %{error}"
+  ko: "흐름 %{path} 를 읽지 못했다: %{error}"
+flow.step.request:
+  en: "Understand the request"
+  ko: "요청 파악"
+flow.step.analysis:
+  en: "Analysis"
+  ko: "분석"
+flow.step.research:
+  en: "Research"
+  ko: "리서치"
+flow.step.approach:
+  en: "Review the approach"
+  ko: "처리 방향 검토"
+flow.step.plan:
+  en: "Orchestration plan"
+  ko: "오케스트레이션 계획"
+flow.step.work:
+  en: "Start the work"
+  ko: "작업 시작"
+flow.step_n:
+  en: "Step %{n}"
+  ko: "단계 %{n}"
+flow.gate_title:
+  en: "Flow handoff: step %{from} \"%{from_name}\" → step %{to} \"%{to_name}\""
+  ko: "흐름 넘기기: 단계 %{from} \"%{from_name}\" → 단계 %{to} \"%{to_name}\""
+flow.gate_approve:
+  en: "Approve"
+  ko: "승인"
+flow.gate_edit:
+  en: "Edit the report, then approve"
+  ko: "보고를 고쳐서 승인"
+flow.gate_reject:
+  en: "Reject"
+  ko: "거절"

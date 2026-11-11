@@ -49,7 +49,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 
 ## config.toml
 
-파일이 없으면 모든 값이 기본값이다. 파일에는 맨 위 키 하나(`lang`)와 표 넷이 있다. 부분마다 읽는 프로그램이 다르다:
+파일이 없으면 모든 값이 기본값이다. 파일에는 맨 위 키 하나(`lang`)와 표 다섯이 있다. 부분마다 읽는 프로그램이 다르다:
 
 | 부분 | 읽는 쪽 | 고치면 |
 |---|---|---|
@@ -58,13 +58,14 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 | `[claude] prompt_suggestions`, `pass_env` | 코어 | 코어가 claude 프로세스를 다음에 띄울 때. 도는 프로세스는 띄울 때 받은 것 그대로다 (`porchr close <세션>`으로 끝내면 다음 질문 때 새로 띄운다) |
 | `[board] sections` | 코어 | 1초쯤 뒤, 열린 보드에도 |
 | `[store] raw_keep_days` | 코어 | 코어가 뜰 때, 그 뒤 한 시간마다 |
+| `[orchestration]` | 코어 | 다음 요청부터 (보내기·띄우기, sub의 턴 끝) |
 | `[ui]` | porchr-ui | 다음에 porchr-ui를 띄울 때 |
 
 어느 것도 코어를 다시 띄우지 않아도 된다.
 
 **잘못 썼을 때.** 키를 검사한다:
 
-- **코어** (맨 위, `[claude]`, `[board]`, `[store]`): 모르는 키(오타, `[ui]` 밖에 쓴 porchr-ui 키)나 모양이 틀린 값이 있으면 코어는 파일을 읽지 못한다. 고칠 때까지 새 세션을 만들지 못하고(`porchr new`, 세션 id 없는 `porchr ui`가 그 오류로 멈춘다), 권한 모드를 아직 정하지 않은 세션은 claude를 띄우지 않고, 다른 세션은 `[claude]` 기본값으로 claude를 띄운다. 설정 파일의 보드 칸은 빠지고 원본은 지우지 않는다. 이 둘은 `logs/core.log`에만 적는다.
+- **코어** (맨 위, `[claude]`, `[board]`, `[store]`, `[orchestration]`): 모르는 키(오타, `[ui]` 밖에 쓴 porchr-ui 키)나 모양이 틀린 값이 있으면 코어는 파일을 읽지 못한다. 고칠 때까지 새 세션을 만들지 못하고(`porchr new`, 세션 id 없는 `porchr ui`가 그 오류로 멈춘다), 권한 모드를 아직 정하지 않은 세션은 claude를 띄우지 않고, 다른 세션은 `[claude]` 기본값으로 claude를 띄운다. 설정 파일의 보드 칸은 빠지고 원본은 지우지 않는다. 이 둘은 `logs/core.log`에만 적는다.
 - **porchr-ui** (`[ui]`): `[ui]`에 모르는 키나 모양이 틀린 값이 있으면 porchr-ui는 `[ui]`를 읽지 못한다. 알리고 `[ui]` 전체를 기본값으로 돈다. 모르는 값(예: `notify = "loud"`)은 알리고 그 설정을 기본값으로 돈다 (`notify*` 키 셋은 한 설정으로 친다).
 - **`lang`**: `"en"`·`"ko"`가 아닌 값이면 영어로 돌고 알린다 (CLI는 출력하고, porchr-ui는 알림으로 보이고, 코어는 `logs/core.log`에 적는다).
 
@@ -121,6 +122,19 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 - 원본은 에이전트 CLI와 주고받은 줄 전부다. 하루 넘게 쓰지 않은 부분은 이 설정과 상관없이 늘 압축한다.
 - `events.jsonl`과 `session.json`은 지우지 않는다. `0`이면 아무것도 지우지 않는다 (`logs/core.log`에 적는다). 지운 것은 `logs/core.log`에 적는다.
 - 원본은 `porchr raw <세션>`으로 본다 ([ADR-0030](adr/0030-raw-log-retention.md), [ADR-0031](adr/0031-store-format.md)).
+
+### [orchestration]
+
+세션 사이의 조율: sub 세션과 세션 우편함 ([ADR-0035](adr/0035-session-orchestration.md)).
+
+| 키 | 모양 | 기본값 | 하는 일 |
+|---|---|---|---|
+| `inbound` | `"accept"`, `"refuse"` | `"accept"` | `"refuse"`면 다른 세션의 에이전트가 `session_send`(또는 `porchr send --from`)로 보낸 글을 받지 않는다 (모든 세션). 보낸 쪽에는 도구 오류로 간다. 사용자의 `porchr send`, sub를 띄울 때의 첫 글, sub의 끝 보고는 이것과 상관없다 |
+| `notify_parent` | bool | `true` | 에이전트가 `session_spawn`으로 띄운 sub의 턴(그 main이 보낸 글로 연 턴)이 끝나면 마지막 글 그대로를 main 우편함에 넣는다. main이 쉬고 있으면 그 글로 턴을 시작한다. `false`면 넣지 않는다 (main은 `session_wait`로만 받는다) |
+| `max_running_subs` | 정수 | `4` | main 하나에 같이 도는 sub 수 (턴 중이거나 우편함에 전할 글이 있는 sub). 넘으면 `session_spawn`이 도구 오류로 답하고 sub를 만들지 않는다 |
+
+- 받는 세션만 우회(bypass) 모드면 다른 세션이 보낸 글은 잡아 두고 그 세션의 권한 요청으로 묻는다 (`porchr allow <세션>`이면 전하고, `deny`면 버린다). 설정으로 바꾸지 않는다.
+- 보낸 세션마다 10분에 20개까지, 아직 전하지 않은 같은 글은 버리고, 한 우편함에 50개까지다. 설정으로 바꾸지 않는다.
 
 ## 무엇이 이기나
 
@@ -324,6 +338,12 @@ sections = [
 [store]
 # 마지막으로 쓴 지 90일이 지난 압축 원본 조각을 지운다 (기본: 지우지 않는다)
 raw_keep_days = 90
+
+[orchestration]
+# 다른 세션의 에이전트가 보낸 글을 받지 않는다 (기본 "accept")
+inbound = "refuse"
+# main 하나에 같이 도는 sub 수 (기본 4)
+max_running_subs = 2
 ```
 
 `~/.config/porchr/init.lua`:

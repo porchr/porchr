@@ -49,7 +49,7 @@ The install script has its own variables (`PORCHR_BIN_DIR`, `PORCHR_RELEASE_URL`
 
 ## config.toml
 
-If the file doesn't exist, every value is its default. The file has one top-level key (`lang`) and four tables. Each part is read by a different program:
+If the file doesn't exist, every value is its default. The file has one top-level key (`lang`) and five tables. Each part is read by a different program:
 
 | Part | Read by | A change applies |
 |---|---|---|
@@ -58,13 +58,14 @@ If the file doesn't exist, every value is its default. The file has one top-leve
 | `[claude] prompt_suggestions`, `pass_env` | core | The next time the core starts a claude process. A running process keeps what it started with (`porchr close <session>` ends it; the next prompt starts a new one) |
 | `[board] sections` | core | About a second later, in open boards too |
 | `[store] raw_keep_days` | core | When the core starts, then every hour |
+| `[orchestration]` | core | The next request (send, spawn, a sub's turn end) |
 | `[ui]` | porchr-ui | The next porchr-ui start |
 
 None of these needs a core restart.
 
 **Mistakes.** Keys are checked:
 
-- **Core** (the top level, `[claude]`, `[board]`, `[store]`): an unknown key (a typo, or a porchr-ui key outside `[ui]`) or a value of the wrong type means the core can't read the file. Until you fix it, new sessions can't be created (`porchr new`, and `porchr ui` without a session id, stop with the error), a session whose permission mode isn't decided yet doesn't start claude, and other sessions start claude with the `[claude]` defaults. Config board sections are left out and raw logs aren't deleted; these two are noted only in `logs/core.log`.
+- **Core** (the top level, `[claude]`, `[board]`, `[store]`, `[orchestration]`): an unknown key (a typo, or a porchr-ui key outside `[ui]`) or a value of the wrong type means the core can't read the file. Until you fix it, new sessions can't be created (`porchr new`, and `porchr ui` without a session id, stop with the error), a session whose permission mode isn't decided yet doesn't start claude, and other sessions start claude with the `[claude]` defaults. Config board sections are left out and raw logs aren't deleted; these two are noted only in `logs/core.log`.
 - **porchr-ui** (`[ui]`): an unknown key or a value of the wrong type in `[ui]` means porchr-ui can't read `[ui]`. It shows a warning and uses the defaults for all of `[ui]`. A value it doesn't know (for example `notify = "loud"`) gives a warning, and that setting uses its defaults (the three `notify*` keys count as one setting).
 - **`lang`**: a value other than `"en"` or `"ko"` runs in English with a warning (the CLI prints it, porchr-ui shows it, the core writes it in `logs/core.log`).
 
@@ -121,6 +122,19 @@ Read only by porchr-ui (the core accepts the table without looking inside).
 - The raw log is every line exchanged with the agent CLI. A part unused for a day is always compressed, whatever this setting says.
 - `events.jsonl` and `session.json` are never deleted. `0` deletes nothing (noted in `logs/core.log`). What was deleted is written in `logs/core.log`.
 - Read a raw log with `porchr raw <session>` ([ADR-0030](adr/0030-raw-log-retention.md), [ADR-0031](adr/0031-store-format.md)).
+
+### [orchestration]
+
+Coordination between sessions: sub sessions and the session mailbox ([ADR-0035](adr/0035-session-orchestration.md)).
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `inbound` | `"accept"`, `"refuse"` | `"accept"` | `"refuse"`: no session accepts messages that another session's agent sends with `session_send` (or `porchr send --from`). The sender gets a tool error. Your own `porchr send`, a sub's first message at spawn, and a sub's result report are not affected |
+| `notify_parent` | bool | `true` | When a turn of a sub spawned with `session_spawn` ends (a turn opened by a message from its main), its last message, as is, goes to the main's inbox; an idle main starts a turn with it. `false`: don't (the main gets results only with `session_wait`) |
+| `max_running_subs` | integer | `4` | How many subs of one main run at once (in a turn, or with messages waiting in their inbox). Above it, `session_spawn` answers with a tool error and creates nothing |
+
+- When only the receiving session runs in bypass mode, a message from another session is held and asked as that session's permission request (`porchr allow <session>` delivers it, `deny` drops it). Not configurable.
+- Each sending session can send 20 messages in 10 minutes, an identical message that is still waiting is dropped, and an inbox holds at most 50. Not configurable.
 
 ## What wins
 
@@ -324,6 +338,12 @@ sections = [
 [store]
 # Delete compressed raw log chunks last written more than 90 days ago (default: never)
 raw_keep_days = 90
+
+[orchestration]
+# Don't accept messages sent by other sessions' agents (default "accept")
+inbound = "refuse"
+# How many subs of one main run at once (default 4)
+max_running_subs = 2
 ```
 
 `~/.config/porchr/init.lua`:

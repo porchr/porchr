@@ -27,6 +27,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - 녹음 전부·검색 차분 시험은 사용자 기록으로도 돌릴 수 있다 (커밋하지 않는다): `PORCHR_TEST_SESSIONS_DIR=~/.local/state/porchr/sessions cargo test -p porchr-claude every_recorded` (원본 조각 전부, 압축 조각도), `… cargo test -p porchr-core recorded_raw -- --nocapture` (원본을 옛 방식과 같게 읽는지, ADR-0031), `… cargo test -p porchr-index-sqlite --test differential -- --nocapture` (events.jsonl)
 - `PORCHR_BIN=<다른 porchr> bash tests/e2e_fake.sh`로 다른 바이너리를 돌린다 (새 장면이 옛 빌드에서 실패하는지 볼 때)
 - 가짜 claude는 `--mcp-config`의 서버(`porchr mcp`)를 진짜처럼 띄운다. `PORCHR_FAKE_MCP_CALLS`로 첫 턴에 보드 도구를 부르게 한다 (`tests/fake_claude.py` 머리 주석)
+- 세션 여럿이 서로 다른 일을 하게 할 때(세션 우편함): `PORCHR_FAKE_SCRIPT_DIR`의 `<폴더 이름>.<n>.json` 각본이 그 폴더 세션의 n번째 user 메시지 차례를 정한다 (MCP 도구 호출·기다림·마지막 글). `PORCHR_FAKE_PROMPT_LOG`·`PORCHR_FAKE_MCP_LOG`가 받은 글·도구 결과를 남긴다
 
 ## 맥락 보드 (ADR-0020)
 

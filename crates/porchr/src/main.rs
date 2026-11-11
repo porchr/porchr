@@ -349,6 +349,19 @@ async fn run(cli: Cli) -> Result<()> {
     }
 }
 
+/// 잠금을 쥔 뒤 소켓 자리를 비운다. 남은 소켓이 받으면 상태 폴더가 다른 코어가 쓰는 것이다: 지우지 않고 그만둔다 (지우면 그
+/// 코어는 돌면서도 UI·MCP 누구도 닿지 못한다, 로드맵 9c). 받지 않으면 죽은 코어가 남긴 것이라 지운다
+fn claim_socket(path: &std::path::Path) -> Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    if std::os::unix::net::UnixStream::connect(path).is_ok() {
+        bail!("{}", t!("cli.daemon.socket_in_use", path = path.display()));
+    }
+    fs::remove_file(path)?;
+    Ok(())
+}
+
 /// 색인을 연다. 열지 못하면 색인 없이 돈다 (느려질 뿐이다, ADR-0013)
 fn open_index(paths: &Paths) -> Arc<dyn Index> {
     match porchr_index_sqlite::SqliteIndex::open(&paths.index_db()) {
@@ -366,10 +379,7 @@ async fn run_daemon(paths: Paths) -> Result<()> {
     if lock.try_lock().is_err() {
         bail!("{}", t!("cli.daemon.locked", path = paths.lock_file().display()));
     }
-    // 잠금을 쥐었으니 남아 있는 소켓은 죽은 코어의 것이다
-    if paths.socket.exists() {
-        fs::remove_file(&paths.socket)?;
-    }
+    claim_socket(&paths.socket)?;
     let listener = tokio::net::UnixListener::bind(&paths.socket)
         .with_context(|| t!("cli.daemon.socket_failed", path = paths.socket.display()))?;
     fs::set_permissions(&paths.socket, fs::Permissions::from_mode(0o600))?;
@@ -864,6 +874,28 @@ async fn cmd_reindex(paths: &Paths) -> Result<()> {
     let n = hub::reindex(paths, Arc::new(index))?;
     println!("{}", t!("cli.reindex.done", n = n, path = paths.index_db().display()));
     Ok(())
+}
+
+#[cfg(test)]
+mod daemon_tests {
+    use super::claim_socket;
+
+    /// 로드맵 9c: 다른 상태 폴더로 띄운 코어(`PORCHR_STATE_DIR`만 바꾼 것)가 기본 소켓을 쓰면, 그 상태 폴더의 잠금은 쥐어도
+    /// 소켓은 살아 있는 다른 코어의 것이다. 지우면 그 코어는 돌면서도 아무도 닿지 못한다
+    #[test]
+    fn a_socket_that_a_live_core_answers_is_not_taken_over() {
+        let dir = std::env::temp_dir().join(format!("porchr-sock-{}-{}", std::process::id(), porchr_core::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("core.sock");
+        let live = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        assert!(claim_socket(&sock).is_err(), "받는 코어가 있으면 띄우지 않는다");
+        assert!(sock.exists(), "그 코어의 소켓은 그대로");
+        drop(live);
+        claim_socket(&sock).unwrap();
+        assert!(!sock.exists(), "받지 않는 소켓은 죽은 코어가 남긴 것이라 지운다");
+        claim_socket(&sock).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[cfg(test)]

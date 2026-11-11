@@ -186,6 +186,9 @@ cli.daemon.locked:
 cli.daemon.socket_failed:
   en: "cannot open the socket: %{path}"
   ko: "소켓을 열 수 없다: %{path}"
+cli.daemon.socket_in_use:
+  en: "another core (with a different state folder) is answering on this socket: %{path}. Set PORCHR_SOCKET to run a second core"
+  ko: "상태 폴더가 다른 코어가 이 소켓에서 받고 있다: %{path}. 코어를 하나 더 띄우려면 PORCHR_SOCKET을 따로 둔다"
 cli.daemon.no_exe:
   en: "not attaching the context board MCP, because the path of this binary is unknown: %{error}"
   ko: "이 바이너리 경로를 몰라서 맥락 보드 MCP를 붙이지 않는다: %{error}"

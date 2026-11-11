@@ -349,6 +349,23 @@ async fn run(cli: Cli) -> Result<()> {
     }
 }
 
+/// 소켓 자리를 쥔다 (로드맵 9c). 소켓 옆 잠금 파일(`core.sock.lock`)을 코어가 사는 동안 쥔다: 상태 폴더가 달라도 같은 소켓을
+/// 쓰려는 코어는 여기서 그만둔다 (소켓을 지우면 도는 코어에 UI·MCP 누구도 닿지 못한다). 쥐었으면 남은 소켓(깨진 symlink도)은 죽은
+/// 코어가 남긴 것이라 지운다. 붙어 보지 않는다: 동시에 뜬 두 코어·받지 못하는 멈춘 코어·Linux에서 끝없이 기다리는 connect를
+/// 잘못 다루지 않게 (검토 R4)
+fn claim_socket(path: &std::path::Path) -> Result<std::fs::File> {
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let lock = OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path)?;
+    if lock.try_lock().is_err() {
+        bail!("{}", t!("cli.daemon.socket_in_use", path = path.display()));
+    }
+    if fs::symlink_metadata(path).is_ok() {
+        fs::remove_file(path)?;
+    }
+    Ok(lock)
+}
+
 /// 색인을 연다. 열지 못하면 색인 없이 돈다 (느려질 뿐이다, ADR-0013)
 fn open_index(paths: &Paths) -> Arc<dyn Index> {
     match porchr_index_sqlite::SqliteIndex::open(&paths.index_db()) {
@@ -366,17 +383,35 @@ async fn run_daemon(paths: Paths) -> Result<()> {
     if lock.try_lock().is_err() {
         bail!("{}", t!("cli.daemon.locked", path = paths.lock_file().display()));
     }
-    // 잠금을 쥐었으니 남아 있는 소켓은 죽은 코어의 것이다
-    if paths.socket.exists() {
-        fs::remove_file(&paths.socket)?;
-    }
+    let socket_lock = claim_socket(&paths.socket)?;
     let listener = tokio::net::UnixListener::bind(&paths.socket)
         .with_context(|| t!("cli.daemon.socket_failed", path = paths.socket.display()))?;
     fs::set_permissions(&paths.socket, fs::Permissions::from_mode(0o600))?;
+    // 여기부터 코어 기록(panic 글도)은 뒤 스레드가 쓴다: 띄운 터미널이 받지 않아도 코어가 멈추지 않는다 (로드맵 9c)
+    porchr_core::log::use_background_writer();
+    let served = serve_daemon(&paths, listener).await;
+    // 끝내는 차례 (검토 R2·R3): 기록을 비우고 → 소켓을 지우고 → 바로 잠금을 놓는다 (`porchr stop`은 소켓이 없어지면 끝난 것으로
+    // 보고, 곧이어 뜨는 코어가 잠금에 막히지 않게). 오류로 끝나도 같은 차례로, 오류 글도 뒤 스레드로 (그 자리에서 쓰면 막힌 터미널에
+    // 잠금을 쥔 채 멈출 수 있다)
+    if let Err(e) = &served {
+        plog!("porchr: {e:#}");
+    }
+    porchr_core::log::flush(std::time::Duration::from_secs(2));
+    let _ = fs::remove_file(&paths.socket);
+    drop(socket_lock);
+    drop(lock);
+    if served.is_err() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// 소켓을 연 코어가 하는 일: 허브를 띄우고, 끝 신호까지 받고, 에이전트와 원본 정리를 끝낸다
+async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Result<()> {
     let claude = porchr_claude::ClaudeAdapter::from_env();
     let claude_bin = claude.bin().to_string();
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(claude)];
-    let hub = hub::Hub::load(paths.clone(), adapters, open_index(&paths))?;
+    let hub = hub::Hub::load(paths.clone(), adapters, open_index(paths))?;
     // 에이전트에 porchr MCP 서버(맥락 보드 도구)를 붙인다: 이 바이너리의 `porchr mcp` (ADR-0020)
     match std::env::current_exe() {
         Ok(exe) => hub.enable_mcp(exe),
@@ -396,11 +431,9 @@ async fn run_daemon(paths: Paths) -> Result<()> {
         _ = term.recv() => plog!("{}", t!("cli.daemon.sigterm")),
     }
     hub.shutdown_all().await;
-    // 원본 정리가 끝난 뒤에야 소켓을 지우고 잠금을 놓는다 (다음 코어와 같이 압축하지 않게, ADR-0030)
+    // 원본 정리가 끝난 뒤에야 (돌아가서) 소켓을 지우고 잠금을 놓는다 (다음 코어와 같이 압축하지 않게, ADR-0030)
     hub.stop_raw_maintenance(raw_maintenance).await;
-    let _ = fs::remove_file(&paths.socket);
     plog!("{}", t!("cli.daemon.stopped"));
-    drop(lock);
     Ok(())
 }
 
@@ -861,6 +894,36 @@ async fn cmd_reindex(paths: &Paths) -> Result<()> {
     let n = hub::reindex(paths, Arc::new(index))?;
     println!("{}", t!("cli.reindex.done", n = n, path = paths.index_db().display()));
     Ok(())
+}
+
+#[cfg(test)]
+mod daemon_tests {
+    use super::claim_socket;
+
+    /// 로드맵 9c: 다른 상태 폴더로 띄운 코어(`PORCHR_STATE_DIR`만 바꾼 것)가 기본 소켓을 쓰면, 그 상태 폴더의 잠금은 쥐어도
+    /// 소켓은 도는 다른 코어의 것이다. 지우면 그 코어는 돌면서도 아무도 닿지 못한다. 소켓 옆 잠금 파일로 가른다 (검토 R4:
+    /// 붙어 보면 동시에 뜬 두 코어, 받지 못하는 멈춘 코어, Linux에서 끝없이 기다리는 connect를 잘못 다룬다)
+    #[test]
+    fn a_socket_that_a_running_core_holds_is_not_taken_over() {
+        let dir = std::env::temp_dir().join(format!("porchr-sock-{}-{}", std::process::id(), porchr_core::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("core.sock");
+        // 도는 코어: 자리를 쥐고 소켓을 열었다
+        let running = claim_socket(&sock).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        assert!(claim_socket(&sock).is_err(), "도는 코어가 있으면 띄우지 않는다");
+        assert!(sock.exists(), "그 코어의 소켓은 그대로");
+        // 죽은 코어: 잠금은 풀리고 소켓 파일만 남는다
+        drop((running, listener));
+        let again = claim_socket(&sock).unwrap();
+        assert!(std::fs::symlink_metadata(&sock).is_err(), "죽은 코어가 남긴 소켓은 지운다");
+        drop(again);
+        // 깨진 symlink도 지운다 (exists()는 false라 전에는 bind가 실패했다)
+        std::os::unix::fs::symlink(dir.join("없는 곳"), &sock).unwrap();
+        let _held = claim_socket(&sock).unwrap();
+        assert!(std::fs::symlink_metadata(&sock).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[cfg(test)]

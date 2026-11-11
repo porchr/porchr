@@ -290,6 +290,11 @@ session.last_conversation_failed:
   en: "session %{id}: could not find the agent's last conversation in the raw log, resuming with the session id: %{error}"
   ko: "세션 %{id}: 원본에서 에이전트의 마지막 대화를 찾지 못해 세션 id로 이어간다: %{error}"
 
+# ── log.rs ──
+log.dropped:
+  en: "%{n} log lines dropped: the terminal was not reading"
+  ko: "기록 %{n}줄을 버렸다: 터미널이 받지 않았다"
+
 # ── store.rs ──
 store.read_failed:
   en: "cannot read %{path}"

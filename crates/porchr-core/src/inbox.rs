@@ -190,6 +190,44 @@ impl Inbox {
         Ok(out)
     }
 
+    /// 전하지 못한 글을 맨 앞에 꺼낸 차례 그대로 되돌린다 (검토 R2)
+    pub fn put_back(&mut self, batch: Vec<Letter>) -> Result<()> {
+        let n = batch.len();
+        self.letters.splice(0..0, batch);
+        if let Err(e) = self.save() {
+            self.letters.drain(0..n);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// 잡아 두지 않은 글을 모두 꺼낸다 (`/clear`로 갈린 세션의 글을 이어진 세션으로 넘길 때, 검토 R6)
+    pub fn take_queued(&mut self) -> Result<Vec<Letter>> {
+        let before = self.letters.clone();
+        let (held, queued): (Vec<Letter>, Vec<Letter>) = std::mem::take(&mut self.letters).into_iter().partition(|l| l.held);
+        self.letters = held;
+        if let Err(e) = self.save() {
+            self.letters = before;
+            return Err(e);
+        }
+        Ok(queued)
+    }
+
+    /// 여러 글을 뒤에 넣는다
+    pub fn push_all(&mut self, v: Vec<Letter>) -> Result<()> {
+        let n = self.letters.len();
+        self.letters.extend(v);
+        if let Err(e) = self.save() {
+            self.letters.truncate(n);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.letters.iter().any(|l| l.id == id)
+    }
+
     /// 잡아 둔 글을 풀어 다른 글처럼 기다리게 한다. 그 글이 있었으면 true
     pub fn release(&mut self, id: &str) -> Result<bool> {
         let Some(l) = self.letters.iter_mut().find(|l| l.id == id && l.held) else { return Ok(false) };
@@ -291,6 +329,14 @@ mod tests {
         assert_eq!(texts(&ib.take_batch().unwrap()), ["사용자 글"], "사용자 글은 하나씩");
         assert_eq!(texts(&ib.take_batch().unwrap()), ["셋"]);
         assert!(ib.take_batch().unwrap().is_empty(), "잡아 둔 글만 남았다");
+        // 전하지 못한 글은 맨 앞에 그대로 되돌린다
+        ib.push(letter(Some("d"), "넷")).unwrap();
+        let back = ib.take_batch().unwrap();
+        ib.push(letter(Some("e"), "다섯")).unwrap();
+        ib.put_back(back).unwrap();
+        assert_eq!(texts(ib.letters()), ["넷", "잡아 둔 글", "다섯"], "되돌린 글은 맨 앞 (잡아 둔 글은 전할 때 건너뛴다)");
+        assert_eq!(texts(&ib.take_queued().unwrap()), ["넷", "다섯"], "넘길 때는 잡아 두지 않은 글만");
+        assert_eq!(Inbox::load(&dir).letters().len(), 1);
         let held = ib.letters()[0].id.clone();
         assert!(ib.release(&held).unwrap());
         assert_eq!(texts(&ib.take_batch().unwrap()), ["잡아 둔 글"]);

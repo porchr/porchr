@@ -27,6 +27,9 @@ rpc.subscriber_lagged:
 rpc.wait_nothing:
   en: "give at least one session to wait for"
   ko: "기다릴 세션을 하나 이상 준다"
+rpc.wait_self:
+  en: "a session cannot wait for itself (its own turn does not end while it waits)"
+  ko: "자기 세션은 기다릴 수 없다 (기다리는 동안 자기 턴이 끝나지 않는다)"
 rpc.store_read_failed:
   en: "session %{id}: could not read the store: %{error}"
   ko: "세션 %{id}: 저장소를 읽지 못했다: %{error}"
@@ -432,8 +435,17 @@ mail.write_failed:
   en: "cannot write the inbox: %{error}"
   ko: "우편함에 쓰지 못했다: %{error}"
 mail.launch_failed:
-  en: "porchr could not start the agent for that session (code %{code}); the user can see why in that session"
-  ko: "그 세션의 에이전트를 띄우지 못했다 (코드 %{code})"
+  en: "porchr could not deliver to that session (code %{code}); the user can see why in that session"
+  ko: "그 세션에 전하지 못했다 (코드 %{code})"
+mail.forwarded:
+  en: "moved %{n} inbox message(s) of %{from} to %{to} (the session after /clear)"
+  ko: "%{from}의 우편함 글 %{n}개를 %{to}(/clear 뒤 세션)로 넘겼다"
+mail.returned:
+  en: "could not deliver %{n} inbox message(s), put them back in the inbox: %{error}"
+  ko: "우편함 글 %{n}개를 전하지 못해 우편함에 되돌렸다: %{error}"
+mail.put_back_failed:
+  en: "session %{id}: cannot put undelivered messages back into the inbox: %{error}"
+  ko: "세션 %{id}: 전하지 못한 글을 우편함에 되돌리지 못했다: %{error}"
 mail.held:
   en: "message %{id} from %{from} to %{to} is held until the user allows it (bypass mode session)"
   ko: "%{from}이 %{to}에 보낸 글 %{id}를 사용자가 허락할 때까지 잡아 둔다 (우회 모드 세션)"

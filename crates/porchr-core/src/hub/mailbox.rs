@@ -51,6 +51,31 @@ impl Hub {
         cur
     }
 
+    /// 그 세션과 `/clear`로 그 뒤를 잇는 세션들 (끝 보고를 열 부모의 글인지 볼 때, 검토 R6)
+    fn family(&self, id: &str) -> Vec<String> {
+        let mut out = vec![id.to_string()];
+        let mut i = 0;
+        while i < out.len() && out.len() < 64 {
+            if let Some(s) = self.get(&out[i]) {
+                for next in s.info().cleared_to {
+                    if !out.contains(&next) {
+                        out.push(next);
+                    }
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
+    /// 조율 요청의 오류를 그 언어로: 다른 언어(MCP가 부르면 영어)면 코드만 싣는다 (안쪽 글은 사용자 글 언어라서, ADR-0028 결정 4)
+    fn foreign(e: RpcError, lang: Lang) -> RpcError {
+        if lang == porchr_client::lang::current() {
+            return e;
+        }
+        rpc_err(e.code, t!("mail.launch_failed", locale = lang.code(), code = e.code))
+    }
+
     /// 잦기 제한 (ADR-0035 결정 6 ③): 보낸 세션마다 [`RATE_WINDOW_MS`] 안에 [`RATE_MAX`]개까지
     fn check_rate(&self, from: &str, lang: Lang) -> Result<(), RpcError> {
         let now = crate::now_ms();
@@ -85,6 +110,8 @@ impl Hub {
             }
             self.check_rate(&f.id, lang)?;
         }
+        // `/clear`로 갈린 세션에 보낸 글은 프로세스가 넘어간 세션으로 (끝 보고와 같다, 검토 R6)
+        let to = &self.latest(to.clone());
         let held = from.is_some_and(|f| self.is_bypass(to) && !self.is_bypass(f));
         let letter = Letter { held, ..Letter::new(from.map(|f| f.id.clone()), user.client.clone().filter(|_| from.is_none()), SessionMessageKind::Message, text) };
         self.post(to, letter, from, lang)
@@ -102,7 +129,7 @@ impl Hub {
             if ib.letters().len() >= inbox::MAX_QUEUED {
                 return Err(rpc_err(code::INBOX_FULL, t!("mail.inbox_full", locale = loc, n = inbox::MAX_QUEUED)));
             }
-            ib.push(letter.clone()).map_err(|e| rpc_err(code::INTERNAL, t!("mail.write_failed", locale = loc, error = format!("{e:#}"))))
+            ib.push(letter.clone()).map_err(|e| rpc_err(code::INTERNAL, t!("mail.write_failed", locale = loc, error = super::board_cause(&e, lang))))
         });
         pushed?;
         if let Some(f) = from {
@@ -116,6 +143,8 @@ impl Hub {
         }
         match self.deliver_in(to, lang) {
             Ok(ids) if ids.contains(&letter.id) => Ok(result(MessageStatus::Delivered, 0)),
+            // 같이 온 다른 글의 전하기가 이 글까지 꺼내 갔다 (검토 R4)
+            Ok(_) if !to.with_inbox(|ib| ib.contains(&letter.id)) => Ok(result(MessageStatus::Delivered, 0)),
             Ok(_) => {
                 let ahead = to.with_inbox(|ib| ib.letters().iter().filter(|l| !l.held).take_while(|l| l.id != letter.id).count());
                 Ok(result(MessageStatus::Queued, ahead as u32))
@@ -135,21 +164,40 @@ impl Hub {
     }
 
     fn deliver_in(&self, s: &Arc<Session>, lang: Lang) -> Result<Vec<String>, RpcError> {
-        if self.stopping.load(Ordering::SeqCst) || !self.listed(s) {
+        // 끄는 중, 지운 세션, 사용자가 닫는 중인 세션에는 전하지 않는다 (닫은 세션을 바로 다시 띄우지 않게, 검토 R2)
+        if self.stopping.load(Ordering::SeqCst) || !self.listed(s) || s.closing.load(Ordering::SeqCst) {
             return Ok(vec![]);
+        }
+        // `/clear`로 갈린 세션: 기다리던 글은 프로세스가 넘어간 세션으로 넘긴다 (앞 대화를 잇는 claude를 하나 더 띄우지 않게, 검토 R6)
+        let latest = self.latest(s.clone());
+        if !Arc::ptr_eq(&latest, s) {
+            let moved = s.with_inbox(|ib| ib.take_queued()).map_err(|e| rpc_err(code::INTERNAL, t!("mail.write_failed", locale = lang.code(), error = super::board_cause(&e, lang))))?;
+            if !moved.is_empty() {
+                plog!("{}", t!("mail.forwarded", n = moved.len(), from = s.id, to = latest.id));
+                if let Err(e) = latest.with_inbox(|ib| ib.push_all(moved.clone())) {
+                    let _ = s.with_inbox(|ib| ib.put_back(moved));
+                    return Err(rpc_err(code::INTERNAL, t!("mail.write_failed", locale = lang.code(), error = super::board_cause(&e, lang))));
+                }
+            }
+            return self.deliver_in(&latest, lang);
         }
         let _one = s.prompt_lock.lock().unwrap();
-        if s.state().in_turn() || s.info().queued_messages == 0 {
+        // 잠금을 잡는 사이에 지웠을 수 있다 (검토 R8)
+        if !self.listed(s) || s.state().in_turn() || s.info().queued_messages == 0 {
             return Ok(vec![]);
         }
-        self.ensure_process(s).map_err(|e| match lang == porchr_client::lang::current() {
-            true => e,
-            false => rpc_err(e.code, t!("mail.launch_failed", locale = lang.code(), code = e.code)),
-        })?;
+        self.ensure_process(s).map_err(|e| Self::foreign(e, lang))?;
+        if !self.listed(s) {
+            // 띄우는 사이에 지웠다: 지우기는 프로세스가 없어 그냥 지나갔다. 띄운 것을 닫는다 (검토 R8)
+            s.with_process(|p| p.close_input());
+            return Ok(vec![]);
+        }
+        // 이 sub를 띄운 세션(과 `/clear`로 그 뒤를 잇는 세션)의 글로 여는 턴이면 끝 보고를 한다
         let report_to = s.spawned_by();
+        let parents = report_to.as_deref().map(|p| self.family(p)).unwrap_or_default();
         let batch = s
-            .open_mail_turn(|letters| report_to.clone().filter(|p| letters.iter().any(|l| l.kind == SessionMessageKind::Message && l.from.as_deref() == Some(p.as_str()))))
-            .map_err(|e| rpc_err(code::INTERNAL, t!("mail.write_failed", locale = lang.code(), error = format!("{e:#}"))))?;
+            .open_mail_turn(|letters| report_to.clone().filter(|_| letters.iter().any(|l| l.kind == SessionMessageKind::Message && l.from.as_ref().is_some_and(|f| parents.contains(f)))))
+            .map_err(|e| rpc_err(code::INTERNAL, t!("mail.write_failed", locale = lang.code(), error = super::board_cause(&e, lang))))?;
         let Some(batch) = batch else { return Ok(vec![]) };
         let (text, by) = match &batch[0].from {
             None => (batch[0].text.clone(), Author::user(batch[0].client.clone())),
@@ -160,7 +208,15 @@ impl Hub {
         };
         let ids: Vec<String> = batch.iter().map(|l| l.id.clone()).collect();
         plog!("{}", t!("mail.delivered", id = s.id, n = ids.len()));
-        self.send_prompt(s, &text, &by)?;
+        if let Err(e) = self.send_prompt(s, &text, &by) {
+            // 보내지 못했다 (닫힌 표준 입력 등): 꺼낸 글을 맨 앞에 되돌린다 (검토 R2). 기록에는 그렇다고 남긴다
+            let n = batch.len();
+            if let Err(w) = s.with_inbox(|ib| ib.put_back(batch)) {
+                plog!("{}", t!("mail.put_back_failed", id = s.id, error = format!("{w:#}")));
+            }
+            s.emit(EventBody::error(t!("mail.returned", n = n, error = e.message.clone()).into_owned()));
+            return Err(Self::foreign(e, lang));
+        }
         Ok(ids)
     }
 
@@ -173,11 +229,15 @@ impl Hub {
         }
     }
 
-    /// 코어가 떴다: 우편함에 글이 남은 세션마다 전한다 (지난 코어가 끝날 때 기다리던 글)
+    /// 코어가 떴다: 지난 코어가 끝날 때 부모의 글로 연 sub 턴이 도중에 끊겼으면 `core_restarted`로 보고하고 (검토 R7), 우편함에 글이
+    /// 남은 세션마다 전한다 (지난 코어가 끝날 때 기다리던 글)
     pub fn deliver_waiting(&self) {
-        let all: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().filter(|s| s.info().queued_messages > 0).cloned().collect();
-        for s in all {
-            self.deliver_logged(&s);
+        let all: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+        for s in &all {
+            let _ = self.report_turn_end(s, &TurnEnded::new("core_restarted", true));
+        }
+        for s in all.iter().filter(|s| s.info().queued_messages > 0) {
+            self.deliver_logged(s);
         }
     }
 
@@ -185,7 +245,8 @@ impl Hub {
     /// (`/clear`로 갈렸으면 이어진 세션) 우편함에 넣는다. 전할 세션을 돌려준다 (턴 끝을 남긴 뒤 [`Self::deliver_logged`])
     pub(crate) fn report_turn_end(&self, s: &Arc<Session>, t: &TurnEnded) -> Option<Arc<Session>> {
         let parent = s.take_report_to()?;
-        if !self.config().map(|c| c.orchestration.notify_parent()).unwrap_or(true) {
+        // 지운 sub(지우며 멈춘 턴)는 보고하지 않는다: 사용자가 방금 지운 일로 부모가 턴을 열지 않게 (검토 R3)
+        if !self.listed(s) || !self.config().map(|c| c.orchestration.notify_parent()).unwrap_or(true) {
             return None;
         }
         let parent = self.latest(self.get(&parent)?);
@@ -300,16 +361,20 @@ impl Hub {
 
     /// `session.wait`: 세션들이 끝날 때까지(턴 밖이고 우편함에 전할 글이 없다, `any`면 하나라도) `timeout`까지 기다린다.
     /// `from`(기다리는 세션)의 우편함에 돌려준 sub 턴의 끝 보고가 아직 있으면 뺀다: 기다림이 받아 갔다 (ADR-0035 결정 4)
-    pub async fn wait(&self, targets: &[Arc<Session>], timeout: Duration, any: bool, from: Option<&Arc<Session>>) -> WaitResult {
+    /// 빼는 것은 끝났거나(`done`) `consume`(에이전트에게 돌려주는 마지막 조각)일 때, 그리고 기다리는 세션이 기다리기를 시작한 그 턴 안일
+    /// 때만이다: 중간 조각이나 취소된 기다리기가 에이전트에게 주지 않은 보고를 빼지 않게 (검토 R1)
+    pub async fn wait(&self, targets: &[Arc<Session>], timeout: Duration, any: bool, from: Option<&Arc<Session>>, consume: bool) -> WaitResult {
         // 먼저 구독하고 본다 (그 사이의 변화를 놓치지 않게)
         let mut rx = self.events_tx.subscribe();
+        let from_turn = from.map(|f| f.turn_start_seq());
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let settled: Vec<bool> = targets.iter().map(|s| s.settled()).collect();
             let done = if any { settled.iter().any(|&b| b) } else { settled.iter().all(|&b| b) };
             if done || tokio::time::Instant::now() >= deadline {
                 let results: Vec<SessionResult> = targets.iter().map(|s| self.result(s)).collect();
-                if let Some(f) = from {
+                let same_turn = from.is_some_and(|f| f.state().in_turn() && Some(f.turn_start_seq()) == from_turn);
+                if let Some(f) = from.filter(|_| (done || consume) && same_turn) {
                     for (r, ok) in results.iter().zip(&settled) {
                         if let (true, Some(t)) = (ok, &r.last_turn) {
                             if let Ok(true) = f.with_inbox(|ib| ib.remove_result(&r.session_id, t.turn_start_seq)) {
@@ -358,13 +423,19 @@ mod tests {
     struct Mailer {
         sinks: Mutex<Vec<(String, Arc<dyn AgentSink>)>>,
         sent: Sent,
+        /// 켜면 보내기가 실패한다 (닫힌 표준 입력처럼)
+        fail: Arc<std::sync::atomic::AtomicBool>,
     }
     struct Proc {
         session: String,
         sent: Sent,
+        fail: Arc<std::sync::atomic::AtomicBool>,
     }
     impl AgentProcess for Proc {
         fn prompt(&self, text: &str, by: &Author) -> anyhow::Result<()> {
+            if self.fail.load(Ordering::SeqCst) {
+                anyhow::bail!("stdin closed");
+            }
             self.sent.lock().unwrap().push((self.session.clone(), text.to_string(), by.clone()));
             Ok(())
         }
@@ -396,7 +467,7 @@ mod tests {
         }
         fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> anyhow::Result<Box<dyn AgentProcess>> {
             self.sinks.lock().unwrap().push((spec.session_id.clone(), sink));
-            Ok(Box::new(Proc { session: spec.session_id, sent: self.sent.clone() }))
+            Ok(Box::new(Proc { session: spec.session_id, sent: self.sent.clone(), fail: self.fail.clone() }))
         }
     }
     impl Mailer {
@@ -496,11 +567,11 @@ mod tests {
         hub.prompt(&main, "다시 맡기고 기다려".into(), &user()).unwrap();
         let r = hub.message_send(&sub, "하나 더".into(), Some(&main), &user(), KO).unwrap();
         assert_eq!(r.status, MessageStatus::Delivered);
-        let w = hub.wait(std::slice::from_ref(&sub), Duration::from_millis(50), false, Some(&main)).await;
+        let w = hub.wait(std::slice::from_ref(&sub), Duration::from_millis(50), false, Some(&main), false).await;
         assert!(!w.done, "sub가 도는 중이면 시간 제한까지");
         ad.reply(&sub.id, "둘째 결과");
         assert_eq!(main.info().queued_messages, 1, "main이 턴 중이라 끝 보고는 기다린다");
-        let w = hub.wait(std::slice::from_ref(&sub), Duration::from_secs(5), false, Some(&main)).await;
+        let w = hub.wait(std::slice::from_ref(&sub), Duration::from_secs(5), false, Some(&main), false).await;
         assert!(w.done);
         assert_eq!(w.results[0].last_turn.as_ref().and_then(|t| t.text.as_deref()), Some("둘째 결과"));
         assert_eq!(main.info().queued_messages, 0, "기다림이 받아 간 보고는 우편함에서 뺀다");
@@ -522,7 +593,7 @@ mod tests {
         hub.message_send(&b, "다음 일".into(), Some(&a), &user(), KO).unwrap();
         let hub2 = hub.clone();
         let (b2, c2) = (b.clone(), c.clone());
-        let waiting = tokio::spawn(async move { hub2.wait(&[b2, c2], Duration::from_secs(5), false, None).await });
+        let waiting = tokio::spawn(async move { hub2.wait(&[b2, c2], Duration::from_secs(5), false, None, false).await });
         tokio::time::sleep(Duration::from_millis(50)).await;
         // 턴이 끝나면 기다리던 글로 바로 다음 턴: 기다림은 그 사이를 끝난 것으로 보지 않는다
         ad.reply(&b.id, "첫 턴 끝");
@@ -533,7 +604,7 @@ mod tests {
         assert!(r.done && r.results[0].last_turn.as_ref().unwrap().text.as_deref() == Some("다음 일 끝"), "{r:?}");
         assert!(r.results[1].last_turn.is_none(), "턴이 없던 세션은 결과 없이 끝난 것");
         hub.prompt(&b, "또".into(), &user()).unwrap();
-        let r = hub.wait(&[b.clone(), c.clone()], Duration::from_secs(5), true, None).await;
+        let r = hub.wait(&[b.clone(), c.clone()], Duration::from_secs(5), true, None, false).await;
         assert!(r.done, "하나라도 끝나면 (any)");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
@@ -568,6 +639,115 @@ mod tests {
         hub.message_send(&byp, "버릴 글".into(), Some(&a), &user(), KO).unwrap();
         hub.respond_permission(&byp, respond(Decision::Deny), &user()).unwrap();
         assert!(byp.settled() && byp.info().waiting() == 0 && !ad.sent_to(&byp.id).iter().any(|(t, _)| t.contains("버릴 글")), "거절하면 버린다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 검토 R1: 기다리기는 끝났거나 마지막 조각일 때, 그리고 기다리는 세션이 그 턴 안일 때만 끝 보고를 뺀다
+    #[tokio::test]
+    async fn wait_takes_a_report_only_when_it_returns_it_in_the_same_turn() {
+        let (paths, cwd, ad, hub) = setup();
+        let main = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        hub.prompt(&main, "맡기고 기다려".into(), &user()).unwrap();
+        let (a, _) = hub.spawn(&main, None, "a".into(), KO).await.unwrap();
+        let (b, _) = hub.spawn(&main, None, "b".into(), KO).await.unwrap();
+        ad.reply(&a.id, "a 끝");
+        assert_eq!(main.info().queued_messages, 1);
+        let both = [a.clone(), b.clone()];
+        let w = hub.wait(&both, Duration::from_millis(20), false, Some(&main), false).await;
+        assert!(!w.done);
+        assert_eq!(main.info().queued_messages, 1, "중간 조각(끝나지 않았고 마지막도 아니다)은 빼지 않는다");
+        let w = hub.wait(&both, Duration::from_millis(20), false, Some(&main), true).await;
+        assert!(!w.done && w.results[0].last_turn.is_some());
+        assert_eq!(main.info().queued_messages, 0, "마지막 조각은 끝난 세션의 보고를 뺀다 (에이전트에게 돌려준다)");
+        // 기다리는 세션의 턴이 끝났으면 (취소된 기다리기) 빼지 않는다
+        ad.reply(&main.id, "main 끝");
+        hub.prompt(&main, "다시".into(), &user()).unwrap();
+        let hub2 = hub.clone();
+        let (b2, main2) = (b.clone(), main.clone());
+        let waiting = tokio::spawn(async move { hub2.wait(&[b2], Duration::from_secs(5), false, Some(&main2), false).await });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        ad.reply(&main.id, "사용자가 멈춘 턴");
+        hub.prompt(&main, "새 턴".into(), &user()).unwrap();
+        ad.reply(&b.id, "b 끝");
+        assert!(waiting.await.unwrap().done);
+        assert_eq!(main.info().queued_messages, 1, "기다리기를 시작한 턴이 아니면 보고는 우편함에 남는다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 검토 R2: 보내지 못하면 꺼낸 글을 되돌린다. 사용자가 닫는 중인 세션에는 전하지 않고, 닫혀 끝나도 다시 띄우지 않는다
+    #[test]
+    fn undelivered_mail_goes_back_and_a_closed_session_is_not_relaunched() {
+        let (paths, cwd, ad, hub) = setup();
+        let w = cwd.to_str().unwrap();
+        let (a, b) = (hub.create("claude", w, None).unwrap(), hub.create("claude", w, None).unwrap());
+        hub.prompt(&b, "도는 턴".into(), &user()).unwrap();
+        hub.message_send(&b, "기다리는 글".into(), Some(&a), &user(), KO).unwrap();
+        ad.fail.store(true, Ordering::SeqCst);
+        ad.reply(&b.id, "끝");
+        assert_eq!(b.info().queued_messages, 1, "보내지 못한 글은 우편함에 되돌린다");
+        assert!(b.read_after(0).unwrap().iter().any(|e| matches!(&e.body, EventBody::Error(x) if x.message.contains("되돌렸다"))));
+        ad.fail.store(false, Ordering::SeqCst);
+        // 닫는 중: 턴이 끝나도 전하지 않고, 프로세스가 끝나도 다시 띄우지 않는다
+        hub.prompt(&b, "또 도는 턴".into(), &user()).unwrap();
+        b.closing.store(true, Ordering::SeqCst);
+        let spawned = ad.sinks.lock().unwrap().len();
+        ad.reply(&b.id, "끝");
+        ad.sink(&b.id).exited(Some(0));
+        assert_eq!((ad.sinks.lock().unwrap().len(), b.info().queued_messages), (spawned, 1), "닫은 세션은 다시 띄우지 않고 글은 남는다");
+        assert!(!b.closing.load(Ordering::SeqCst), "끝나면 표시를 지운다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 검토 R6: `/clear`로 갈린 세션에 보낸 글은 이어진 세션으로, `/clear` 뒤의 main이 보낸 글로 연 sub 턴도 보고한다.
+    /// 검토 R3: 지운 sub는 보고하지 않는다
+    #[tokio::test]
+    async fn mail_follows_clear_and_deleted_subs_do_not_report() {
+        let (paths, cwd, ad, hub) = setup();
+        let w = cwd.to_str().unwrap();
+        let (old, new, x) = (hub.create("claude", w, None).unwrap(), hub.create("claude", w, None).unwrap(), hub.create("claude", w, None).unwrap());
+        old.note_cleared_to(&new.id);
+        let r = hub.message_send(&old, "갈린 뒤의 글".into(), Some(&x), &user(), KO).unwrap();
+        assert_eq!((r.session_id.as_str(), r.status), (new.id.as_str(), MessageStatus::Delivered), "이어진 세션으로");
+        ad.reply(&new.id, "끝");
+        // main이 /clear로 갈렸다: 새 main이 보낸 글로 연 sub 턴의 끝 보고는 새 main으로
+        let main = hub.create("claude", w, None).unwrap();
+        let (sub, _) = hub.spawn(&main, None, "일".into(), KO).await.unwrap();
+        ad.reply(&sub.id, "첫 일 끝");
+        ad.reply(&main.id, "보고 받음");
+        let main2 = hub.create("claude", w, None).unwrap();
+        main.note_cleared_to(&main2.id);
+        hub.message_send(&sub, "새 main의 일".into(), Some(&main2), &user(), KO).unwrap();
+        ad.reply(&sub.id, "새 일 끝");
+        assert!(ad.sent_to(&main2.id).iter().any(|(t, _)| t.contains("새 일 끝")), "새 main으로 보고: {:?}", ad.sent_to(&main2.id));
+        ad.reply(&main2.id, "끝");
+        // 지운 sub (지우며 멈춘 턴)
+        hub.message_send(&sub, "하나 더".into(), Some(&main2), &user(), KO).unwrap();
+        hub.sessions.lock().unwrap().remove(&sub.id);
+        assert!(hub.report_turn_end(&sub, &TurnEnded::new("cancelled", false)).is_none(), "목록에서 뺀 sub는 보고하지 않는다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 검토 R7·R10: 부모의 글로 연 sub 턴이 코어가 죽어 끊기면 다시 뜬 뒤 `core_restarted`로 그때까지의 글을 보고한다.
+    /// 다시 뜬 뒤 새 턴이 돌아도 마지막 결과는 그 앞 턴
+    #[tokio::test]
+    async fn a_sub_turn_cut_by_a_core_crash_is_reported_after_restart() {
+        let (paths, cwd, ad, hub) = setup();
+        let main = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        let (sub, _) = hub.spawn(&main, None, "긴 일".into(), KO).await.unwrap();
+        ad.sink(&sub.id).event(EventBody::AgentMessageChunk(ContentChunk::text("반쯤 했다", Some("m1".into()))));
+        let (main_id, sub_id) = (main.id.clone(), sub.id.clone());
+        drop((main, sub, hub));
+        let hub = Hub::load(paths.clone(), vec![ad.clone()], Arc::new(crate::index::NoIndex)).unwrap();
+        hub.deliver_waiting();
+        let to_main = ad.sent_to(&main_id);
+        assert!(to_main.last().is_some_and(|(t, _)| t.contains("core_restarted") && t.contains("반쯤 했다")), "{to_main:?}");
+        let sub = hub.resolve(&sub_id).unwrap();
+        assert_eq!(sub.last_result().and_then(|r| r.text).as_deref(), Some("반쯤 했다"), "끊긴 턴의 글이 결과에 남는다");
+        drop(hub);
+        let hub = Hub::load(paths.clone(), vec![ad.clone()], Arc::new(crate::index::NoIndex)).unwrap();
+        let sub = hub.resolve(&sub_id).unwrap();
+        hub.prompt(&sub, "새 턴".into(), &user()).unwrap();
+        assert_eq!(sub.last_result().map(|r| r.stop_reason).as_deref(), Some("core_restarted"), "다시 뜬 뒤 도는 턴이 있어도 앞 턴의 결과");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

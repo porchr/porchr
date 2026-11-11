@@ -95,7 +95,11 @@ pub trait AgentProcess: Send + Sync {
     fn kill(&self);
 }
 
-/// 어댑터가 세션에 넘기는 것. 세션([`crate::session::Session`])이 구현한다
+/// 어댑터가 세션에 넘기는 것. 세션([`crate::session::Session`])이 구현한다.
+///
+/// **sink의 메서드를 [`AgentAdapter::spawn`]이나 [`AgentProcess`]의 메서드 안에서 (같은 호출 안에서 바로) 부르지 않는다.** 코어는 그 세션의
+/// 질문 잠금을 쥔 채 띄우고 보내며, 턴 끝(`turn_ended`)을 받으면 그 잠금으로 우편함 글을 전한다 (ADR-0035): 같은 호출 안에서 알리면
+/// 막힌다. 출력을 읽는 쪽(따로 도는 작업)에서 알린다 (검토 R9)
 pub trait AgentSink: Send + Sync {
     /// CLI와 주고받은 줄 (ADR-0013·0031: 원본). 주고받은 글 그대로 넘긴다
     fn raw(&self, io: RawIo<'_>);

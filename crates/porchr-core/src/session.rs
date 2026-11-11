@@ -65,8 +65,11 @@ pub struct Session {
     turn_text: Mutex<TurnText>,
     /// 마지막으로 끝난 턴. 코어가 다시 뜨면 비어 있고, 처음 물을 때 기록에서 찾는다
     last_result: Mutex<Option<porchr_proto::rpc::TurnResult>>,
-    /// 이번 턴을 연 부모(이 sub를 띄운 세션)의 글이 있었다: 턴이 끝나면 마지막 글을 그 세션 우편함에 넣는다 (ADR-0035 결정 4)
+    /// 이번 턴을 연 부모(이 sub를 띄운 세션)의 글이 있었다: 턴이 끝나면 마지막 글을 그 세션 우편함에 넣는다 (ADR-0035 결정 4).
+    /// 코어가 다시 뜰 때 그런 턴이 도중에 끊겼으면 여기에 남겨 코어가 `core_restarted`로 보고한다 (검토 R7)
     report_to: Mutex<Option<String>>,
+    /// 사용자가 프로세스를 닫았다 (`session.close`): 그 프로세스가 끝날 때까지 우편함 글을 전하지 않고, 끝나도 다시 띄우지 않는다 (검토 R2)
+    pub(crate) closing: std::sync::atomic::AtomicBool,
 }
 
 /// 이번 턴에 에이전트가 낸 마지막 글: 같은 메시지 id의 조각을 잇는다 (id가 없으면 이어 온 조각끼리)
@@ -79,6 +82,15 @@ struct TurnText {
 }
 
 impl TurnText {
+    /// 이벤트 하나를 본다: 에이전트 글 조각(서브에이전트 안쪽은 빼고)은 잇고, 다른 이벤트는 id 없는 조각의 이음을 끊는다
+    fn feed(&mut self, body: &EventBody) {
+        match body {
+            EventBody::AgentMessageChunk(c) if c.parent_tool_call_id().is_none() => self.add(c),
+            EventBody::AgentMessageChunk(_) => {}
+            _ => self.open = false,
+        }
+    }
+
     fn add(&mut self, c: &ContentChunk) {
         let Some(t) = c.as_text() else { return };
         let same = match (&self.message_id, &c.message_id) {
@@ -178,11 +190,27 @@ impl Session {
             turn_text: Mutex::new(TurnText::default()),
             last_result: Mutex::new(None),
             report_to: Mutex::new(None),
+            closing: std::sync::atomic::AtomicBool::new(false),
         });
         s.restore_holds();
         s.queued.store(s.inbox.lock().unwrap().queued() as u32, Ordering::SeqCst);
         if started {
             let (last_state, open_requests) = scan_turn(&last_turn);
+            if last_state.is_some_and(|x| x.in_turn()) {
+                // 끊긴 턴: 그 턴의 마지막 글을 결과로 (검토 R10), 부모의 글로 연 sub 턴이면 코어가 뜬 뒤 보고한다 (검토 R7)
+                let mut text = TurnText::default();
+                for e in &last_turn {
+                    text.feed(&e.body);
+                }
+                *s.turn_text.lock().unwrap() = text;
+                let parent = s.inner.lock().unwrap().meta.spawned_by.clone();
+                let opened_by_parent = parent.as_ref().is_some_and(|p| {
+                    last_turn.iter().any(|e| matches!(&e.body, EventBody::SessionMessage(m) if m.kind == porchr_proto::SessionMessageKind::Message && &m.from_session_id == p))
+                });
+                if opened_by_parent {
+                    *s.report_to.lock().unwrap() = parent;
+                }
+            }
             s.close_interrupted(last_state, open_requests);
         }
         s.put_index_row();
@@ -587,9 +615,9 @@ impl Session {
         if let Some(r) = self.last_result.lock().unwrap().clone() {
             return Some(r);
         }
+        // 지금 턴부터 보고, 없으면(코어가 다시 뜬 뒤 첫 턴이 도는 중) 기록 전부에서 (한 번만, 검토 R10)
         let from = self.turn_start_seq().saturating_sub(1);
-        let events = self.reader.read_after(from).ok()?;
-        let found = result_in(&events);
+        let found = self.reader.read_after(from).ok().and_then(|evs| result_in(&evs)).or_else(|| self.reader.read_after(0).ok().and_then(|evs| result_in(&evs)));
         if found.is_some() {
             let mut g = self.last_result.lock().unwrap();
             if g.is_none() {
@@ -778,15 +806,13 @@ impl Session {
         };
         if let Some(ev) = &ev {
             match &ev.body {
-                EventBody::AgentMessageChunk(c) if c.parent_tool_call_id().is_none() => self.turn_text.lock().unwrap().add(c),
-                EventBody::AgentMessageChunk(_) => {}
                 EventBody::TurnEnded(t) => {
                     let text = self.turn_text();
                     let turn_start_seq = self.turn_start_seq();
                     *self.last_result.lock().unwrap() =
                         Some(porchr_proto::rpc::TurnResult { turn_start_seq, seq: ev.seq, stop_reason: t.stop_reason.clone(), is_error: t.is_error, text });
                 }
-                _ => self.turn_text.lock().unwrap().open = false,
+                body => self.turn_text.lock().unwrap().feed(body),
             }
             if let EventBody::ToolCall(t) = &ev.body {
                 let mut m = self.tool_seqs.lock().unwrap();
@@ -1139,16 +1165,14 @@ fn title_of(text: &str) -> Option<String> {
 fn result_in(events: &[Event]) -> Option<porchr_proto::rpc::TurnResult> {
     let end = events.iter().rposition(|e| matches!(e.body, EventBody::TurnEnded(_)))?;
     let EventBody::TurnEnded(t) = &events[end].body else { return None };
+    // 그 턴은 앞 턴 끝 다음부터 (없으면 처음부터)
+    let start = events[..end].iter().rposition(|e| matches!(e.body, EventBody::TurnEnded(_))).map_or(0, |i| i + 1);
     let mut text = TurnText::default();
-    for e in &events[..end] {
-        match &e.body {
-            EventBody::AgentMessageChunk(c) if c.parent_tool_call_id().is_none() => text.add(c),
-            EventBody::AgentMessageChunk(_) => {}
-            _ => text.open = false,
-        }
+    for e in &events[start..end] {
+        text.feed(&e.body);
     }
     Some(porchr_proto::rpc::TurnResult {
-        turn_start_seq: events.first().map(|e| e.seq).unwrap_or(0),
+        turn_start_seq: events.get(start).map(|e| e.seq).unwrap_or(0),
         seq: events[end].seq,
         stop_reason: t.stop_reason.clone(),
         is_error: t.is_error,

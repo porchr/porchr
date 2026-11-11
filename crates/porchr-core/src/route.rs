@@ -100,10 +100,14 @@ impl AgentSink for ProcessSink {
             _ => None,
         };
         target.exited(code);
+        // 사용자가 닫은 프로세스면 다시 띄우지 않는다 (글은 우편함에 남는다, 검토 R2)
+        let closed_by_user = target.closing.swap(false, std::sync::atomic::Ordering::SeqCst);
         if let Some(hub) = hub {
             hub.forget_route(&self.launch_id);
             // 도는 턴에 쌓인 우편함 글은 그 턴이 끝난 것이니 전한다 (프로세스를 다시 띄운다)
-            hub.deliver_logged(&target);
+            if !closed_by_user {
+                hub.deliver_logged(&target);
+            }
             if let Some(p) = parent {
                 hub.deliver_logged(&p);
             }

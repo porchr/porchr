@@ -252,11 +252,15 @@ impl Hub {
 
     /// 이 CLI가 받는 권한 모드인가
     fn check_mode(adapter: &dyn AgentAdapter, m: &str) -> Result<(), RpcError> {
+        Self::check_mode_in(adapter, m, porchr_client::lang::current())
+    }
+
+    fn check_mode_in(adapter: &dyn AgentAdapter, m: &str, lang: porchr_proto::Lang) -> Result<(), RpcError> {
         let modes = adapter.permission_modes();
         if modes.contains(&m) {
             Ok(())
         } else {
-            Err(rpc_err(code::BAD_PERMISSION_MODE, t!("hub.unknown_mode", mode = m, modes = modes.join(", "))))
+            Err(rpc_err(code::BAD_PERMISSION_MODE, t!("hub.unknown_mode", locale = lang.code(), mode = m, modes = modes.join(", "))))
         }
     }
 
@@ -356,13 +360,13 @@ impl Hub {
                     return Err(rpc_err(code::BAD_PERMISSION_MODE, t!("hub.sub_mode_fixed", locale = loc, mode = shown)));
                 }
                 if let Some(m) = &mode {
-                    Self::check_mode(adapter.as_ref(), m)?;
+                    Self::check_mode_in(adapter.as_ref(), m, lang)?;
                 }
                 (mode, origin)
             }
             None => {
                 if let Some(m) = &permission_mode {
-                    Self::check_mode(adapter.as_ref(), m)?;
+                    Self::check_mode_in(adapter.as_ref(), m, lang)?;
                 }
                 let origin = permission_mode.as_ref().map(|_| porchr_proto::ValueOrigin::Session);
                 (permission_mode, origin)
@@ -391,7 +395,7 @@ impl Hub {
         };
         let s = store::write_meta(&dir, &meta)
             .and_then(|_| Session::open(meta, dir, &self.channels(), self.index.clone()))
-            .map_err(|e| rpc_err(code::INTERNAL, t!("hub.create_failed", locale = loc, error = format!("{e:#}"))))?;
+            .map_err(|e| rpc_err(code::INTERNAL, t!("hub.create_failed", locale = loc, error = board_cause(&e, lang))))?;
         // 첫 질문 전에도 슬래시 명령을 고를 수 있게 기억한 목록을 낸다. 프로세스가 뜨면 에이전트가 새 목록을 낸다
         if let Some(available_commands) = self.commands.get(&s.agent, &s.cwd) {
             s.note_commands(&available_commands);
@@ -801,7 +805,10 @@ impl Hub {
 
     /// 에이전트 프로세스를 끝낸다. 표준 입력을 닫고 기다렸다가, 안 끝나면 강제로 끝낸다
     pub async fn close(&self, s: &Arc<Session>) {
+        // 그 프로세스가 끝날 때까지 우편함 글을 전하지 않고, 끝나도 다시 띄우지 않는다 (검토 R2. 끝나면 표시를 지운다)
+        s.closing.store(true, std::sync::atomic::Ordering::SeqCst);
         if s.with_process(|p| p.close_input()).is_none() {
+            s.closing.store(false, std::sync::atomic::Ordering::SeqCst);
             return;
         }
         if wait_no_process(s, 100).await {

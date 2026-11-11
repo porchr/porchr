@@ -564,9 +564,11 @@ impl<C: CoreCall> McpServer<C> {
         loop {
             let left = total.saturating_sub(start.elapsed());
             let chunk = left.min(self.inner.wait_chunk);
-            let p = json!({"sessionIds": ids, "timeoutMs": chunk.as_millis() as u64, "any": any, "fromSessionId": self.inner.session});
+            // 마지막 조각이면 끝나지 않았어도 결과를 돌려준다: 그때만 끝난 세션의 보고를 우편함에서 빼게 한다 (검토 R1)
+            let last = left <= chunk;
+            let p = json!({"sessionIds": ids, "timeoutMs": chunk.as_millis() as u64, "any": any, "fromSessionId": self.inner.session, "consume": last});
             let r: WaitResult = serde_json::from_value(self.rpc(method::SESSION_WAIT, p).await?).map_err(unexpected)?;
-            if r.done || left <= chunk {
+            if r.done || last {
                 return Ok(wait_text(&r, total));
             }
             if let Some(token) = &progress {

@@ -226,6 +226,9 @@ enum Cmd {
         // 이 서버를 띄운 에이전트 프로세스의 실행 id. 보드 요청에 실어 코어가 그 프로세스가 지금 붙은 세션으로 보낸다 (ADR-0033)
         #[arg(long, help = t!("help.mcp.launch").into_owned())]
         launch: Option<String>,
+        // sub 세션의 서버: session_spawn을 내놓지 않는다 (ADR-0035)
+        #[arg(long, help = t!("help.mcp.sub").into_owned())]
+        sub: bool,
     },
     // UI를 띄운다 (porchr-ui를 실행한다. 인자는 모두 그대로 넘긴다: help.ui)
     #[command(about = t!("help.ui").into_owned())]
@@ -269,10 +272,10 @@ async fn main() {
 
 async fn run(cli: Cli) -> Result<()> {
     // MCP 서버는 코어 소켓만 쓴다 (에이전트가 띄우므로 환경 변수가 적을 수 있다)
-    if let Cmd::Mcp { session, socket, launch } = cli.cmd {
+    if let Cmd::Mcp { session, socket, launch, sub } = cli.cmd {
         // MCP 서버가 하는 말(안내 글·도구 설명·결과·오류)은 모두 Claude에게 간다: 늘 영어 (ADR-0028 결정 4)
         porchr_client::lang::set(porchr_client::lang::Lang::En);
-        return porchr_core::mcp::serve_stdio(session, socket, launch).await;
+        return porchr_core::mcp::serve_stdio(session, socket, launch, sub).await;
     }
     let paths = Paths::from_env()?;
     match cli.cmd {

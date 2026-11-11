@@ -217,15 +217,22 @@ impl Hub {
     fn mcp_spec(&self, s: &Session, launch_id: &str) -> Option<McpServerSpec> {
         let bin = self.mcp_bin.get()?;
         let socket = self.paths.socket.to_string_lossy().into_owned();
+        // sub의 서버는 session_spawn을 내놓지 않는다 (깊이 한 단계, ADR-0035 결정 3)
+        let sub = s.parent_id().is_some();
+        // --launch: `/clear`로 프로세스가 새 세션에 넘어가도 보드·조율 요청이 지금 세션으로 가게 (ADR-0033)
+        let mut args = vec!["mcp".into(), "--session".into(), s.id.clone(), "--socket".into(), socket, "--launch".into(), launch_id.into()];
+        if sub {
+            args.push("--sub".into());
+        }
         Some(McpServerSpec {
             name: crate::mcp::SERVER_NAME.into(),
             command: bin.clone(),
-            // --launch: `/clear`로 프로세스가 새 세션에 넘어가도 보드 요청이 지금 세션으로 가게 (ADR-0033)
-            args: vec!["mcp".into(), "--session".into(), s.id.clone(), "--socket".into(), socket, "--launch".into(), launch_id.into()],
-            allowed_tools: crate::mcp::TOOLS.iter().map(|t| t.to_string()).collect(),
+            args,
+            // 보드 넷과 목록·기다리기만 묻지 않는다. 띄우기·보내기는 사용자의 권한 모드가 정한다 (ADR-0035 결정 5)
+            allowed_tools: crate::mcp::ALLOWED_TOOLS.iter().map(|t| t.to_string()).collect(),
             // MCP 서버는 initialize 때 같은 방법으로 안내 글을 만든다 (그사이 칸이 바뀌면 다를 수 있다)
-            instructions: Some(crate::mcp::instructions(&s.board_get().map(|b| b.sections()).unwrap_or_default())),
-            tools: crate::mcp::launch_tools(),
+            instructions: Some(crate::mcp::instructions(&s.board_get().map(|b| b.sections()).unwrap_or_default(), sub)),
+            tools: crate::mcp::launch_tools(sub),
         })
     }
 

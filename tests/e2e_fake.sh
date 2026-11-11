@@ -411,7 +411,7 @@ sleep 0.3
 "$BIN" prompt "$SIDB" "보드 시험" --wait > "$TMP/board1.txt"
 unset PORCHR_FAKE_MCP_CALLS
 grep -q -- '"--mcp-config", "{\\"mcpServers\\":{\\"porchr\\":{\\"args\\":\[\\"mcp\\",\\"--session\\",\\"'"$SIDB"'\\",\\"--socket\\"' "$TMP/argv-board.log" || fail "porchr MCP 서버를 --mcp-config로 붙여야 한다: $(cat "$TMP/argv-board.log")"
-grep -q -- '"--allowedTools", "mcp__porchr__board_read,mcp__porchr__board_add,mcp__porchr__board_update,mcp__porchr__board_remove"' "$TMP/argv-board.log" || fail "보드 도구는 묻지 않게 넘겨야 한다"
+grep -q -- '"--allowedTools", "mcp__porchr__board_read,mcp__porchr__board_add,mcp__porchr__board_update,mcp__porchr__board_remove,mcp__porchr__session_list,mcp__porchr__session_wait"' "$TMP/argv-board.log" || fail "보드 도구와 세션 목록·기다리기는 묻지 않게 넘겨야 한다 (띄우기·보내기는 사용자의 권한 모드, ADR-0035 결정 5)"
 grep -q "\[도구\] 보드 + 정할 것: 시험 도구를 무엇으로 할지" "$TMP/board1.txt" || fail "보드 도구 호출이 짧은 제목으로 보여야 한다: $(cat "$TMP/board1.txt")"
 grep -q "\[도구\] 보드 b1 → 결정: 시험은 pytest로" "$TMP/board1.txt" || fail "보드 고치기 제목: $(cat "$TMP/board1.txt")"
 "$BIN" board "$SIDB" --json > "$TMP/board.json"
@@ -549,7 +549,8 @@ for k in ["ANTHROPIC_API_KEY", "CLAUDECODE", "HERDR_PANE_ID", "ORCA_PANE_KEY", "
 assert l["envPassed"] == ["ANTHROPIC_BASE_URL"], l["envPassed"]
 m = l["mcpServers"][0]
 assert m["name"] == "porchr" and m["instructions"].startswith("porchr context board:") and "language of the conversation" in m["instructions"], m
-assert [t["name"] for t in m["tools"]] == ["board_read", "board_add", "board_update", "board_remove"]
+assert [t["name"] for t in m["tools"]] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_spawn", "session_send", "session_wait"], "main에는 세션 조율 도구 넷도 (ADR-0035)"
+assert m["allowedTools"] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_wait"], m["allowedTools"]
 assert l["controlRequests"] == ["initialize", "mcp_status", "get_settings"]
 outs = [e["payload"] for e in evs if e["kind"] == "agent_output"]
 assert any(o["kind"] == "stderr" and o["text"] == "가짜 경고: 무엇" for o in outs), outs
@@ -672,7 +673,8 @@ assert all(r.get("by") in ("user", "porchr") for r in ins), "입력 줄마다 by
 assert all("by" not in r and "client" not in r for r in recs if r["dir"] in ("out", "err")), "CLI가 낸 줄에는 by가 없다"
 PY
 pass "원본: 실행마다 머리줄(형식·porchr·어댑터 버전), CLI 줄은 바이트 그대로, 입력 줄은 by·client"
-"$BIN" events "$SIDF" | grep '"kind":"agent_launch"' | grep -q "\"porchrVersion\":\"$VER\"" || fail "agent_launch에 porchr 버전"
+# grep -c로 다 읽는다 (agent_launch 줄이 커서 grep -q가 먼저 닫으면 앞 grep이 SIGPIPE로 끝나 pipefail이 실패로 본다)
+[ "$(grep '"kind":"agent_launch"' <<<"$("$BIN" events "$SIDF")" | grep -c "\"porchrVersion\":\"$VER\"")" -ge 1 ] || fail "agent_launch에 porchr 버전"
 grep -q "fake-user@example.com" "$TMP/raw-f.jsonl" || fail "원본에는 계정 이메일이 그대로 있다 (원본 안은 손대지 않는다)"
 grep '"dir":"run"' "$TMP/raw-f.jsonl" | grep -q "fake-user" && fail "실행 머리줄에 계정 정보"
 LEAK="$(grep -rla "fake-user@example.com" "$TMP/state" | grep -v '/raw\.' || true)"

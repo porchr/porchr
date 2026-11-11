@@ -25,6 +25,9 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::{broadcast, Notify};
 
+mod mailbox;
+pub use mailbox::{MAX_RUNNING_SUBS, RATE_MAX, RATE_WINDOW_MS};
+
 pub struct Hub {
     pub paths: Paths,
     pub events_tx: broadcast::Sender<Event>,
@@ -47,6 +50,12 @@ pub struct Hub {
     me: Weak<Hub>,
     /// 도는 에이전트 프로세스의 중계, 실행 id(`launchId`)마다. MCP 보드 요청을 그 프로세스가 지금 붙은 세션으로 보낸다 (ADR-0033)
     routes: Mutex<HashMap<String, Weak<crate::route::ProcessSink>>>,
+    /// 코어를 끄는 중 (우편함 글을 전하지 않는다: 끄며 끝나는 프로세스가 새 턴을 띄우지 않게)
+    stopping: std::sync::atomic::AtomicBool,
+    /// 보낸 세션마다 최근에 보낸 시각 (잦기 제한, ADR-0035 결정 6)
+    sends: Mutex<HashMap<String, std::collections::VecDeque<u64>>>,
+    /// sub 띄우기는 하나씩 (같이 도는 sub 상한을 세고 만들기까지)
+    spawn_lock: tokio::sync::Mutex<()>,
 }
 
 /// 설정 파일을 (다시) 읽었을 때: 글 언어를 맞추고 맥락 보드 칸을 돌려준다 (읽지 못하면 없음). 알릴 것은 코어 기록에
@@ -194,6 +203,9 @@ impl Hub {
             raw_wake: Notify::new(),
             me: me.clone(),
             routes: Mutex::new(HashMap::new()),
+            stopping: std::sync::atomic::AtomicBool::new(false),
+            sends: Mutex::new(HashMap::new()),
+            spawn_lock: tokio::sync::Mutex::new(()),
         }))
     }
 
@@ -205,15 +217,22 @@ impl Hub {
     fn mcp_spec(&self, s: &Session, launch_id: &str) -> Option<McpServerSpec> {
         let bin = self.mcp_bin.get()?;
         let socket = self.paths.socket.to_string_lossy().into_owned();
+        // sub의 서버는 session_spawn을 내놓지 않는다 (깊이 한 단계, ADR-0035 결정 3)
+        let sub = s.parent_id().is_some();
+        // --launch: `/clear`로 프로세스가 새 세션에 넘어가도 보드·조율 요청이 지금 세션으로 가게 (ADR-0033)
+        let mut args = vec!["mcp".into(), "--session".into(), s.id.clone(), "--socket".into(), socket, "--launch".into(), launch_id.into()];
+        if sub {
+            args.push("--sub".into());
+        }
         Some(McpServerSpec {
             name: crate::mcp::SERVER_NAME.into(),
             command: bin.clone(),
-            // --launch: `/clear`로 프로세스가 새 세션에 넘어가도 보드 요청이 지금 세션으로 가게 (ADR-0033)
-            args: vec!["mcp".into(), "--session".into(), s.id.clone(), "--socket".into(), socket, "--launch".into(), launch_id.into()],
-            allowed_tools: crate::mcp::TOOLS.iter().map(|t| t.to_string()).collect(),
+            args,
+            // 보드 넷과 목록·기다리기만 묻지 않는다. 띄우기·보내기는 사용자의 권한 모드가 정한다 (ADR-0035 결정 5)
+            allowed_tools: crate::mcp::ALLOWED_TOOLS.iter().map(|t| t.to_string()).collect(),
             // MCP 서버는 initialize 때 같은 방법으로 안내 글을 만든다 (그사이 칸이 바뀌면 다를 수 있다)
-            instructions: Some(crate::mcp::instructions(&s.board_get().map(|b| b.sections()).unwrap_or_default())),
-            tools: crate::mcp::launch_tools(),
+            instructions: Some(crate::mcp::instructions(&s.board_get().map(|b| b.sections()).unwrap_or_default(), sub)),
+            tools: crate::mcp::launch_tools(sub),
         })
     }
 
@@ -233,16 +252,28 @@ impl Hub {
 
     /// 이 CLI가 받는 권한 모드인가
     fn check_mode(adapter: &dyn AgentAdapter, m: &str) -> Result<(), RpcError> {
+        Self::check_mode_in(adapter, m, porchr_client::lang::current())
+    }
+
+    fn check_mode_in(adapter: &dyn AgentAdapter, m: &str, lang: porchr_proto::Lang) -> Result<(), RpcError> {
         let modes = adapter.permission_modes();
         if modes.contains(&m) {
             Ok(())
         } else {
-            Err(rpc_err(code::BAD_PERMISSION_MODE, t!("hub.unknown_mode", mode = m, modes = modes.join(", "))))
+            Err(rpc_err(code::BAD_PERMISSION_MODE, t!("hub.unknown_mode", locale = lang.code(), mode = m, modes = modes.join(", "))))
         }
     }
 
     fn config(&self) -> Result<config::Config, RpcError> {
         config::load(&self.paths.config).map_err(|e| rpc_err(code::BAD_CONFIG, format!("{e:#}")))
+    }
+
+    /// [`Self::config`], 오류 글은 그 언어로 (Claude에게는 영어: 설정 파일의 어디가 틀렸는지는 사용자 글 언어라 싣지 않는다)
+    fn config_in(&self, lang: porchr_proto::Lang) -> Result<config::Config, RpcError> {
+        if lang == porchr_client::lang::current() {
+            return self.config();
+        }
+        config::load(&self.paths.config).map_err(|_| rpc_err(code::BAD_CONFIG, t!("hub.config_unreadable", locale = lang.code(), path = self.paths.config.display())))
     }
 
     fn setup_path(&self) -> PathBuf {
@@ -305,30 +336,37 @@ impl Hub {
     /// `parent`(세션 id나 겹치지 않는 앞부분)가 있으면 그 세션의 sub로 만든다 (ADR-0018·0035 결정 1): 부모는 main이어야 하고,
     /// 폴더는 부모 폴더이거나 그 아래, 권한 모드는 부모 것 그대로 (다른 모드를 주면 거절한다)
     pub fn create_in(&self, agent: &str, cwd: &str, permission_mode: Option<String>, parent: Option<&str>) -> Result<Arc<Session>, RpcError> {
+        self.create_session(agent, cwd, permission_mode, parent, false, porchr_client::lang::current())
+    }
+
+    /// `spawned`: 에이전트가 조율 도구로 띄운 sub (`spawnedBy` = 부모, ADR-0035 결정 4)
+    /// `lang`: 오류 글의 언어 (porchr MCP 서버가 부르면 영어, ADR-0028 결정 4)
+    fn create_session(&self, agent: &str, cwd: &str, permission_mode: Option<String>, parent: Option<&str>, spawned: bool, lang: porchr_proto::Lang) -> Result<Arc<Session>, RpcError> {
+        let loc = lang.code();
         let adapter = self.adapter(agent)?.clone();
         let cwd = PathBuf::from(cwd);
         if !cwd.is_absolute() || !cwd.is_dir() {
-            return Err(rpc_err(code::BAD_CWD, t!("hub.cwd_not_dir", path = cwd.display())));
+            return Err(rpc_err(code::BAD_CWD, t!("hub.cwd_not_dir", locale = loc, path = cwd.display())));
         }
         // 설정 파일이 망가졌으면 만들 때 알린다 (모드는 세션 옵션이 없으면 처음 띄울 때 정한다, first-run.md 3장 4번)
-        self.config()?;
-        let parent = parent.map(|key| self.check_parent(key, &cwd)).transpose()?;
+        self.config_in(lang)?;
+        let parent = parent.map(|key| self.check_parent(key, &cwd, lang)).transpose()?;
         let (permission_mode, permission_origin) = match &parent {
             // sub는 부모의 모드를 이어받는다. 부모가 아직 정하지 않았으면 sub도 처음 띄울 때 정한다 (그때 부모 것이 있으면 그것)
             Some(p) => {
                 let (mode, origin) = p.permission_mode();
                 if permission_mode.as_ref().is_some_and(|m| Some(m) != mode.as_ref()) {
-                    let shown = mode.clone().map(std::borrow::Cow::Owned).unwrap_or_else(|| t!("hub.mode_at_first_launch"));
-                    return Err(rpc_err(code::BAD_PERMISSION_MODE, t!("hub.sub_mode_fixed", mode = shown)));
+                    let shown = mode.clone().map(std::borrow::Cow::Owned).unwrap_or_else(|| t!("hub.mode_at_first_launch", locale = loc));
+                    return Err(rpc_err(code::BAD_PERMISSION_MODE, t!("hub.sub_mode_fixed", locale = loc, mode = shown)));
                 }
                 if let Some(m) = &mode {
-                    Self::check_mode(adapter.as_ref(), m)?;
+                    Self::check_mode_in(adapter.as_ref(), m, lang)?;
                 }
                 (mode, origin)
             }
             None => {
                 if let Some(m) = &permission_mode {
-                    Self::check_mode(adapter.as_ref(), m)?;
+                    Self::check_mode_in(adapter.as_ref(), m, lang)?;
                 }
                 let origin = permission_mode.as_ref().map(|_| porchr_proto::ValueOrigin::Session);
                 (permission_mode, origin)
@@ -353,10 +391,11 @@ impl Hub {
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: parent.as_ref().map(|p| p.id.clone()),
+            spawned_by: parent.as_ref().filter(|_| spawned).map(|p| p.id.clone()),
         };
         let s = store::write_meta(&dir, &meta)
             .and_then(|_| Session::open(meta, dir, &self.channels(), self.index.clone()))
-            .map_err(|e| rpc_err(code::INTERNAL, t!("hub.create_failed", error = format!("{e:#}"))))?;
+            .map_err(|e| rpc_err(code::INTERNAL, t!("hub.create_failed", locale = loc, error = board_cause(&e, lang))))?;
         // 첫 질문 전에도 슬래시 명령을 고를 수 있게 기억한 목록을 낸다. 프로세스가 뜨면 에이전트가 새 목록을 낸다
         if let Some(available_commands) = self.commands.get(&s.agent, &s.cwd) {
             s.note_commands(&available_commands);
@@ -372,12 +411,12 @@ impl Hub {
                     s.mark_removed();
                     let _ = std::fs::remove_dir_all(s.dir());
                     let _ = self.index.remove_session(&s.id);
-                    return Err(rpc_err(code::BAD_PARENT, t!("hub.parent_gone", id = p.id)));
+                    return Err(rpc_err(code::BAD_PARENT, t!("hub.parent_gone", locale = loc, id = p.id)));
                 }
             }
             sessions.insert(id, s.clone());
         }
-        let _ = self.changes_tx.send(SessionChange::Updated(s.info()));
+        let _ = self.changes_tx.send(SessionChange::Updated(Box::new(s.info())));
         let mode = s.permission_mode().0.map(std::borrow::Cow::Owned).unwrap_or_else(|| t!("hub.mode_at_first_launch"));
         match &parent {
             Some(p) => plog!("{}", t!("hub.created_sub", id = s.id, agent = s.agent, cwd = s.cwd.display(), mode = mode, parent = p.id)),
@@ -387,13 +426,14 @@ impl Hub {
     }
 
     /// sub의 부모로 쓸 수 있나 (ADR-0018 규칙 1·2): 있는 세션 · main(깊이 한 단계) · `cwd`가 그 폴더이거나 그 아래
-    fn check_parent(&self, key: &str, cwd: &std::path::Path) -> Result<Arc<Session>, RpcError> {
-        let p = self.resolve(key).map_err(|e| rpc_err(code::BAD_PARENT, t!("hub.parent_not_found", error = e.message)))?;
+    fn check_parent(&self, key: &str, cwd: &std::path::Path, lang: porchr_proto::Lang) -> Result<Arc<Session>, RpcError> {
+        let loc = lang.code();
+        let p = self.resolve_in(key, lang).map_err(|e| rpc_err(code::BAD_PARENT, t!("hub.parent_not_found", locale = loc, error = e.message)))?;
         if let Some(main) = p.parent_id() {
-            return Err(rpc_err(code::BAD_PARENT, t!("hub.parent_is_sub", id = p.id, main = main)));
+            return Err(rpc_err(code::BAD_PARENT, t!("hub.parent_is_sub", locale = loc, id = p.id, main = main)));
         }
         if !is_same_or_under(cwd, &p.cwd) {
-            return Err(rpc_err(code::BAD_PARENT, t!("hub.sub_cwd_outside", cwd = cwd.display(), parent = p.cwd.display())));
+            return Err(rpc_err(code::BAD_PARENT, t!("hub.sub_cwd_outside", locale = loc, cwd = cwd.display(), parent = p.cwd.display())));
         }
         Ok(p)
     }
@@ -443,6 +483,28 @@ impl Hub {
         if s.state().in_turn() {
             return Err(rpc_err(code::SESSION_BUSY, t!("hub.busy")));
         }
+        self.ensure_process(s)?;
+        let turn = s.begin_turn(&text);
+        self.send_prompt(s, &text, by).map(|()| turn)
+    }
+
+    /// 턴을 연 뒤 글을 보낸다. 못 보내면 턴을 닫는다 (보내지 못했으면 idle, 프로세스가 없으면 exited)
+    fn send_prompt(&self, s: &Arc<Session>, text: &str, by: &Author) -> Result<(), RpcError> {
+        match s.with_process(|p| p.prompt(text, by)) {
+            Some(Ok(())) => Ok(()),
+            Some(Err(e)) => {
+                s.set_state(SessionState::Idle);
+                Err(rpc_err(code::INTERNAL, format!("{e:#}")))
+            }
+            None => {
+                s.set_state(SessionState::Exited);
+                Err(rpc_err(code::NO_PROCESS, t!("hub.exited_at_once")))
+            }
+        }
+    }
+
+    /// 프로세스가 없으면 띄운다 (한 번 띄운 적이 있으면 이어가기로). `prompt_lock`을 쥔 채 부른다
+    fn ensure_process(&self, s: &Arc<Session>) -> Result<(), RpcError> {
         if !s.has_process() {
             let adapter = self.adapter(&s.agent)?;
             // 처음 띄우는 세션은 여기서 모드를 정한다 (설정 파일 → 처음 실행 답 → 없음). 읽지 못하면 띄우지 않는다:
@@ -501,19 +563,7 @@ impl Hub {
                 }
             }
         }
-        let turn = s.begin_turn(&text);
-        let sent = s.with_process(|p| p.prompt(&text, by));
-        match sent {
-            Some(Ok(())) => Ok(turn),
-            Some(Err(e)) => {
-                s.set_state(SessionState::Idle);
-                Err(rpc_err(code::INTERNAL, format!("{e:#}")))
-            }
-            None => {
-                s.set_state(SessionState::Exited);
-                Err(rpc_err(code::NO_PROCESS, t!("hub.exited_at_once")))
-            }
-        }
+        Ok(())
     }
 
     /// sub를 처음 띄울 때: 부모가 정한 권한 모드 (부모가 없거나 아직 정하지 않았으면 None).
@@ -577,6 +627,8 @@ impl Hub {
             cleared_to: vec![],
             // 앞 세션이 sub면 새 세션도 같은 main의 sub (ADR-0018 "추가 (2026-11-11)"). 아래에서 그 main이 목록에 있는지 본다
             parent_session_id: old.parent_id(),
+            // 에이전트가 띄운 sub면 끝 보고도 이어 간다 (부모 우편함으로)
+            spawned_by: old.spawned_by(),
         };
         // 만들다 만 새 세션은 남기지 않는다 (다음 코어가 읽으면 같은 대화를 잇는 세션이 둘이 된다, 검토 R3)
         let discard = |dir: &std::path::Path| {
@@ -639,7 +691,7 @@ impl Hub {
             None => new.set_state(SessionState::Exited),
         }
         sink.set_target(new.clone());
-        let _ = self.changes_tx.send(SessionChange::Updated(new.info()));
+        let _ = self.changes_tx.send(SessionChange::Updated(Box::new(new.info())));
         old.note_cleared_to(&new.id);
         old.emit(cleared(None, Some(&new.id)));
         // 첫 글이 `/clear`였으면 Claude는 앞 대화를 남기지 않았다 (이어가면 "No conversation found", 실제 claude 2.1.322, 검토 R7):
@@ -654,14 +706,19 @@ impl Hub {
 
     /// 권한 요청에 답한다. 여러 클라이언트가 붙어 있으면 먼저 답한 쪽이 이긴다
     pub fn respond_permission(&self, s: &Arc<Session>, p: PermissionRespondParams, by: &Author) -> Result<String, RpcError> {
-        if !s.has_process() {
-            return Err(rpc_err(code::NO_PROCESS, t!("hub.no_process")));
-        }
         let pending = s.take_pending(p.request_id.as_deref(), Want::Permission).map_err(|ids| match (&p.request_id, ids.len()) {
             (Some(rid), _) => rpc_err(code::PERMISSION_NOT_FOUND, t!("hub.permission_not_pending", id = rid)),
             (None, 0) => rpc_err(code::PERMISSION_NOT_FOUND, t!("hub.no_permission_pending")),
             (None, _) => rpc_err(code::PERMISSION_NOT_FOUND, t!("hub.many_pending", ids = ids.join(", "))),
         })?;
+        // 잡아 둔 우편함 글은 코어가 답한다 (에이전트 프로세스가 없어도 된다, ADR-0035 결정 6)
+        if crate::inbox::hold_letter(&pending.request_id).is_some() {
+            return self.answer_hold(s, pending, p);
+        }
+        if !s.has_process() {
+            s.put_back_pending(pending);
+            return Err(rpc_err(code::NO_PROCESS, t!("hub.no_process")));
+        }
         let options = pending.permission().map(|x| x.options.clone()).unwrap_or_default();
         let option = match choose_option(&options, p.option_id.as_deref(), p.decision) {
             Ok(o) => o,
@@ -748,7 +805,10 @@ impl Hub {
 
     /// 에이전트 프로세스를 끝낸다. 표준 입력을 닫고 기다렸다가, 안 끝나면 강제로 끝낸다
     pub async fn close(&self, s: &Arc<Session>) {
+        // 그 프로세스가 끝날 때까지 우편함 글을 전하지 않고, 끝나도 다시 띄우지 않는다 (검토 R2. 끝나면 표시를 지운다)
+        s.closing.store(true, std::sync::atomic::Ordering::SeqCst);
         if s.with_process(|p| p.close_input()).is_none() {
+            s.closing.store(false, std::sync::atomic::Ordering::SeqCst);
             return;
         }
         if wait_no_process(s, 100).await {
@@ -1202,6 +1262,8 @@ impl Hub {
     }
 
     pub async fn shutdown_all(&self) {
+        // 끄며 끝나는 프로세스의 턴 끝이 우편함 글로 새 턴을 띄우지 않게 먼저
+        self.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
         let all: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
         for s in all {
             self.close(&s).await;
@@ -2118,6 +2180,7 @@ mod tests {
                 cleared_from: None,
                 cleared_to: vec![],
                 parent_session_id: None,
+                spawned_by: None,
             };
             store::write_meta(&dir, &meta).unwrap();
             let mut text = String::new();
@@ -2408,6 +2471,7 @@ mod tests {
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: None,
+            spawned_by: None,
         };
         store::write_meta(&dir, &meta).unwrap();
         let ch = Channels { events: broadcast::channel(8).0, changes: broadcast::channel(8).0, commands: Arc::new(CommandCache::memory()), board_sections: Default::default() };

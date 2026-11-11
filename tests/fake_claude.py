@@ -22,10 +22,16 @@
 - user 메시지가 `/clear`(`/reset`·`/new`)이면 녹화의 턴을 쓰지 않고 진짜처럼 새 대화를 연다 (ADR-0033, Claude Code 2.1.319 녹화 모양):
   `conversation_reset`(앞 id) → `background_tasks_changed`(앞 id) → `SessionStart:clear` 훅·`init`·`result`(새 id). 그 뒤 줄은 새 id.
   그 뒤 첫 턴 앞에 PORCHR_FAKE_MCP_CALLS_AFTER_CLEAR(모양은 PORCHR_FAKE_MCP_CALLS와 같다)를 부른다
+- 세션마다 다른 턴 (로드맵 P4-2a, 세션 우편함): PORCHR_FAKE_SCRIPT_DIR가 있으면 user 메시지마다 `<폴더 이름>.<n>.json`
+  (n = 이 프로세스가 받은 user 메시지 차례, 0부터)을 찾는다. 있으면 녹화의 턴 대신 그 각본으로 한 턴:
+  `{"calls": [MCP 호출 …], "sleep": 초, "reply": "마지막 글"}`. 호출 인자의 "$spawned"는 앞 session_spawn이 띄운 세션 id
+- PORCHR_FAKE_PROMPT_LOG: 받은 user 메시지를 `{"cwd": 폴더 이름, "text": 글}`로 남긴다 (porchr가 전한 글 그대로인지)
+- PORCHR_FAKE_MCP_LOG: MCP 서버의 도구 목록(`{"cwd", "tools"}`)과 도구 결과(`{"cwd", "name", "text", "isError"}`)를 남긴다
 """
 import json
 import os
 import queue
+import re
 import uuid
 import subprocess
 import sys
@@ -151,6 +157,7 @@ class Mcp:
         self.request("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "fake-claude", "version": "0"}})
         self.notify("notifications/initialized")
         self.tools = [t["name"] for t in self.request("tools/list", {})["result"]["tools"]]
+        log_mcp({"tools": self.tools})
 
     def notify(self, method):
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": method}) + "\n")
@@ -160,7 +167,11 @@ class Mcp:
         self.next_id += 1
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}, ensure_ascii=False) + "\n")
         self.proc.stdin.flush()
-        return json.loads(self.proc.stdout.readline())
+        # 서버가 알림(진행 알림 등)을 먼저 보낼 수 있다: 이 요청의 답까지 읽는다
+        while True:
+            m = json.loads(self.proc.stdout.readline())
+            if m.get("id") == self.next_id:
+                return m
 
 
 def start_mcp():
@@ -184,24 +195,85 @@ def clear_conversation(m):
     out({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 1, "num_turns": 0, "result": "", "stop_reason": None, "session_id": new, "total_cost_usd": 0, "usage": {"input_tokens": 0, "output_tokens": 0}})
 
 
-def mcp_calls(servers, turn_no, env="PORCHR_FAKE_MCP_CALLS"):
-    """PORCHR_FAKE_MCP_CALLS를 진짜 claude처럼 부른다: tool_use를 내자마자 tools/call (코어가 둘이 엇갈려 닿아도 맞춰야 한다)"""
-    calls = json.loads(os.environ.get(env) or "[]")
+CWD_NAME = os.path.basename(os.getcwd())
+# 앞 session_spawn이 띄운 세션 id (각본 인자의 "$spawned")
+SPAWNED = [None]
+UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def log_line(env, rec):
+    path = os.environ.get(env)
+    if path:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"cwd": CWD_NAME, **rec}, ensure_ascii=False) + "\n")
+
+
+def log_mcp(rec):
+    log_line("PORCHR_FAKE_MCP_LOG", rec)
+
+
+def fill(v):
+    """각본 인자의 "$spawned"를 앞 session_spawn이 띄운 세션 id로"""
+    if v == "$spawned":
+        return SPAWNED[0]
+    if isinstance(v, list):
+        return [fill(x) for x in v]
+    if isinstance(v, dict):
+        return {k: fill(x) for k, x in v.items()}
+    return v
+
+
+def call_tools(servers, turn_no, calls):
+    """MCP 도구를 진짜 claude처럼 부른다: tool_use를 내자마자 tools/call (코어가 둘이 엇갈려 닿아도 맞춰야 한다)"""
     by_name = {s.name: s for s in servers}
     for i, c in enumerate(calls):
         server_name = c.get("server", "porchr")
         s = by_name.get(server_name)
         if s is None:
             continue
+        args = fill(c["arguments"])
         tid = f"toolu_fake_{turn_no}_{i}"
         out({"type": "assistant", "message": {"id": f"msg_fake_{turn_no}_{i}", "role": "assistant", "model": "fake",
-             "content": [{"type": "tool_use", "id": tid, "name": f"mcp__{server_name}__{c['name']}", "input": c["arguments"]}]},
+             "content": [{"type": "tool_use", "id": tid, "name": f"mcp__{server_name}__{c['name']}", "input": args}]},
              "parent_tool_use_id": None, "session_id": "fake"})
-        r = s.request("tools/call", {"name": c["name"], "arguments": c["arguments"], "_meta": {"claudecode/toolUseId": tid}})
+        r = s.request("tools/call", {"name": c["name"], "arguments": args, "_meta": {"claudecode/toolUseId": tid}})
         res = r.get("result") or {}
+        text = "".join(x.get("text", "") for x in res.get("content", []))
+        log_mcp({"name": c["name"], "text": text, "isError": bool(res.get("isError"))})
+        if c["name"] == "session_spawn" and not res.get("isError"):
+            m = UUID_RE.search(text)
+            SPAWNED[0] = m.group(0) if m else None
         out({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid,
              "content": res.get("content", []), "is_error": bool(res.get("isError"))}]}, "parent_tool_use_id": None, "session_id": "fake"})
         time.sleep(DELAY)
+
+
+def mcp_calls(servers, turn_no, env="PORCHR_FAKE_MCP_CALLS"):
+    call_tools(servers, turn_no, json.loads(os.environ.get(env) or "[]"))
+
+
+def script_turn(n):
+    """PORCHR_FAKE_SCRIPT_DIR의 `<폴더 이름>.<n>.json` (없으면 None)"""
+    d = os.environ.get("PORCHR_FAKE_SCRIPT_DIR")
+    if not d:
+        return None
+    try:
+        with open(os.path.join(d, f"{CWD_NAME}.{n}.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except OSError:
+        return None
+
+
+def play_script(servers, n, script):
+    """각본의 한 턴: 도구 호출 → 기다림 → 마지막 글 → result"""
+    call_tools(servers, 200 + n, script.get("calls", []))
+    time.sleep(float(script.get("sleep", 0)))
+    reply = script.get("reply", "")
+    if reply:
+        out({"type": "assistant", "message": {"id": f"msg_script_{n}", "role": "assistant", "model": "fake",
+             "content": [{"type": "text", "text": reply}]}, "parent_tool_use_id": None, "session_id": "fake"})
+    out({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 1, "num_turns": 1, "result": reply,
+         "stop_reason": "end_turn", "session_id": "fake", "total_cost_usd": 0, "usage": {"input_tokens": 0, "output_tokens": 0}})
 
 
 def initialize_response(fixture):
@@ -239,13 +311,21 @@ def main():
     threading.Thread(target=stdin_reader, daemon=True).start()
     effort = [os.environ.get("PORCHR_FAKE_EFFORT", "high")]
     k = 0
+    n = 0
     after_clear = False
     while True:
         m = inbox.get()
         if m is None:
             return
         text = str((m.get("message") or {}).get("content", "")) if m.get("type") == "user" else ""
-        if text.split()[:1] in (["/clear"], ["/reset"], ["/new"]):
+        script = None
+        if m.get("type") == "user":
+            log_line("PORCHR_FAKE_PROMPT_LOG", {"text": text})
+            script = script_turn(n)
+            n += 1
+        if script is not None:
+            play_script(servers, n - 1, script)
+        elif text.split()[:1] in (["/clear"], ["/reset"], ["/new"]):
             clear_conversation(m)
             after_clear = True
         elif m.get("type") == "user" and text.startswith("/effort "):

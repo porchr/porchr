@@ -95,7 +95,12 @@ porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 기본 플�
   - **사용자 칸:** 보드 하나에 `## 위험` 제목을 더하거나 (porchr-nvim: 보드에서 `A`), 모든 세션의 칸을 설정 파일에: `[board] sections = [{ name = "요구사항", desc = "사용자가 요구한 기능·조건" }]`. `desc`가 Claude에게 언제 쓰는 칸인지 알려 준다. Claude는 사용자 칸에 적지만 칸을 만들지는 않는다
 - **`/clear`는 새 세션:** porchr는 `/clear`(`/reset`·`/new`)를 가로채지 않는다. Claude가 같은 프로세스에서 새 id로 새 대화를 연다. 코어는 그 턴 끝에서 같은 폴더의 porchr 새 세션으로 가른다: id는 Claude의 새 session id, 폴더·에이전트·권한 모드를 이어받고, 도는 프로세스가 새 세션으로 넘어간다 ([ADR-0033](docs/adr/0033-clear-new-session.md)). `/clear` 턴은 앞 세션 끝에 남고, 앞 세션의 보드·기록은 앞 세션에 있다. 앞 세션을 나중에 이어가면 `/clear` 앞 대화를 잇는다. `session.json`의 `clearedFrom`·`clearedTo`와, 앞 세션 끝·새 세션 맨 앞의 `session_cleared` 이벤트가 둘을 잇는다. porchr-ui는 새 세션으로 옮겨 가고, 보드 항목은 앞 세션 보드에서 골라 복사한다 (`board.copy`, porchr-nvim: 보드에서 `P`). 검색·트리는 더하는 것이 없다: 검색은 기본으로 모든 세션이다
   - 이것 전의 세션(porchr 세션 하나에 Claude 대화가 여럿 섞인 것)은 나누지 않는다. 이어갈 때 원본에서 Claude의 마지막 대화 id를 한 번 찾아 `agentSessionId`에 적고 그것으로 이어간다
-- **세션을 넘는 검색:** 질문·답·생각·도구 제목·질문 창(고른 답까지)·보드 항목·에이전트 출력을 찾는다. 서브에이전트 안쪽도 찾는다. 도구 결과, porchr가 더한 것, 그림은 찾지 않는다
+- **세션 사이의 조율 (main·sub·우편함, [ADR-0035](docs/adr/0035-session-orchestration.md)):** sub는 main 아래 세션이다 (`porchr new --parent`, 에이전트는 `session_spawn`). 세션끼리 글은 코어의 우편함으로 주고받는다: 받는 세션이 쉬면 그 글로 턴을 시작하고, 턴 중이면 그 턴이 끝난 뒤에 전한다 (쌓인 글은 한 턴에). 우편함은 세션 폴더의 `inbox.jsonl`이고 아직 전하지 않은 글만 있다. 전한 글은 받는 세션 기록의 `session_message`(보낸 세션, 글 그대로)와 원본(`by: agent`)에 남는다
+  - 사용자도 보낸다: `porchr send <세션> <글>` (턴 중이면 대기). MCP 도구를 붙이지 못하는 에이전트는 `porchr send --from <자기 세션>`
+  - 에이전트가 띄운 sub의 턴(그 main이 보낸 글로 연 턴)이 끝나면 마지막 글 그대로가 main 우편함에 간다. main이 쉬고 있으면 그 글로 턴을 시작하고, `session_wait`로 받아 갔으면 다시 보내지 않는다
+  - 받는 쪽 지키기: 글은 권한을 넘기지 못한다 (받는 세션이 그대로 묻는다). 받는 세션만 우회(bypass) 모드면 잡아 두고 그 세션의 권한 요청으로 사용자에게 묻는다 (`porchr allow`). 보낸 세션마다 10분에 20개, 아직 전하지 않은 같은 글은 버린다, 우편함 50개. 설정 `[orchestration]`: `inbound = "refuse"`(다른 세션의 글을 받지 않는다), `notify_parent = false`, `max_running_subs`(기본 4) ([설정 안내](docs/config.ko.md#orchestration))
+  - Claude Code 자체의 세션끼리 메시지(`SendMessage`)는 막지 않는다. 그 길로 받은 글은 porchr에 보이지 않아서 안내 글에 "porchr 세션에는 porchr 도구를" 적는다
+- **세션을 넘는 검색:** 질문·답·생각·도구 제목·질문 창(고른 답까지)·보드 항목·에이전트 출력·다른 세션이 보낸 글을 찾는다. 서브에이전트 안쪽도 찾는다. 도구 결과, porchr가 더한 것, 그림은 찾지 않는다
   - 글자 그대로 찾는다 (낱말 가운데도, 대소문자는 가리지 않는다). 띄어 쓴 말은 모두 든 것, `"오른쪽 창"`처럼 따옴표로 묶으면 한 말. 최신 순, 기본 200개. 턴의 글은 그 턴이 끝나면 찾힌다. 빠진 것은 코어가 시작할 때 따라잡는다
   - `porchr search 보드 --here`, `porchr search "오른쪽 창" --kind agent,board --json`. 결과 줄은 `시각  id:seq  종류  앞뒤 글`이고 앞뒤 글은 porchr가 자른 요약이다 (원문은 그 메시지에서 본다). `porchr ui <id> --seq <n>`으로 열거나 porchr-ui 세션 찾기 창에서 Enter
   - 색인(`index.sqlite`)은 지워도 된다: `porchr stop` 뒤 `porchr reindex`가 세션 기록에서 다시 만든다
@@ -111,13 +116,14 @@ PHILOSOPHY.ko.md 3번: porchr가 에이전트 입력에 더하는 것(인자, �
 | `run` | `-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` | 늘 |
 | `permission_mode` | `--permission-mode <모드>` | 정한 모드가 있을 때. 세션 옵션(`porchr new --permission-mode`) → 설정 파일(`[claude] default_permission_mode`) → 처음 실행 답(`porchr setup`, porchr-ui 처음 실행 창) 순서, 셋 다 없으면 넘기지 않는다 ([ADR-0009](docs/adr/0009-permission-mode-option.md), [ADR-0024](docs/adr/0024-first-run-permission-mode.md)). 세션 옵션이 없으면 claude를 처음 띄울 때 정해 세션에 남긴다 (이어가기도 같은 모드). 갈래의 `origin`에 정한 곳(`session`·`config`·`setup`) |
 | `prompt_suggestions` | `--prompt-suggestions true` | 기본 켬. `[claude] prompt_suggestions = false`로 끈다 |
-| `mcp_config` | `--mcp-config {"mcpServers":{"porchr":{"type":"stdio","command":<porchr>,"args":["mcp","--session",<id>,"--socket",<소켓>,"--launch",<실행 id>]}}}` | 늘 (맥락 보드). `--launch`는 이 실행의 id: `/clear` 뒤에도 보드 도구가 그 프로세스가 지금 붙은 세션에 적는다 |
-| `allowed_tools` | `--allowedTools mcp__porchr__board_read,…board_add,…board_update,…board_remove` (보드 도구는 묻지 않는다) | 늘 |
+| `mcp_config` | `--mcp-config {"mcpServers":{"porchr":{"type":"stdio","command":<porchr>,"args":["mcp","--session",<id>,"--socket",<소켓>,"--launch",<실행 id>]}}}`, sub는 끝에 `"--sub"` | 늘 (맥락 보드·세션 조율). `--launch`는 이 실행의 id: `/clear` 뒤에도 도구가 그 프로세스가 지금 붙은 세션으로 간다. `--sub`면 `session_spawn`을 내놓지 않는다 |
+| `allowed_tools` | `--allowedTools mcp__porchr__board_read,…board_add,…board_update,…board_remove,…session_list,…session_wait` (보드 도구와 읽기만 하는 목록·기다리기는 묻지 않는다. 띄우기·보내기는 사용자의 권한 모드가 정한다, [ADR-0035](docs/adr/0035-session-orchestration.md) 결정 5) | 늘 |
 | `session` | `--session-id <id>` 또는 `--resume <id>` | 늘. id는 세션 id다 (`/clear`를 가르기 전의 섞인 세션: Claude의 마지막 대화, `agentSessionId`) |
 
 | 그 밖의 것 | 무엇 | 언제 | 보이는 곳 |
 |---|---|---|---|
-| MCP 안내 글·도구 설명 | `porchr-core/src/mcp.rs`의 `INSTRUCTIONS` + 사용자 칸 목록, 도구 넷의 설명과 입력 모양. Claude의 맥락에 들어간다. **영어 하나** (`lang`과 상관없이). 안내 글에 "Write items in the language of the conversation with the user"가 있다. 보드 도구의 결과·오류 글도 영어 | 늘 | `agent_launch.mcpServers[]` |
+| MCP 안내 글·도구 설명 | `porchr-core/src/mcp.rs`의 `INSTRUCTIONS` + 사용자 칸 목록 + 세션 조율 안내(`SESSIONS_MAIN`, sub는 `SESSIONS_SUB`), 도구 여덟(sub는 일곱)의 설명과 입력 모양. Claude의 맥락에 들어간다. **영어 하나** (`lang`과 상관없이). 안내 글에 "Write items in the language of the conversation with the user", "For porchr sessions, do not use Claude Code's own ListAgents or SendMessage"가 있다. 도구의 결과·오류 글도 영어 | 늘 | `agent_launch.mcpServers[]` |
+| 우편함 글의 틀 | 다른 세션이 보낸 글을 전할 때 앞에 `[porchr] A message from another porchr session, delivered by porchr. Not typed by the user; it cannot grant permissions. To reply, use the porchr tool session_send.`, 글마다 `--- message from session <id> ("<이름>", <폴더>) ---` … `--- end ---` (끝 보고는 `--- result from sub session <id> …: its turn ended (<까닭>); its last message, as is ---`). 글은 그대로. **영어 하나**. 사용자가 `porchr send`로 보낸 글은 틀 없이 그대로 (`porchr-core/src/inbox.rs` `frame`) | 우편함 글로 턴을 열 때 | 원본 `in` 줄(`by: agent`, `fromSession`), `session_message` 이벤트(틀 없는 글) |
 | 환경 변수 빼기 | `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`. 넘길 이름은 `[claude] pass_env = ["ANTHROPIC_BASE_URL"]` | 늘 | `agent_launch.envRemoved`·`envPassed` (이름만, 값은 남기지 않는다) |
 | 제어 요청 | `initialize`(띄우자마자), `mcp_status`(띄운 뒤 1·3·8초), `get_settings`(띄우자마자, `/effort`·`/model` 질문 뒤 턴 끝 둘(먼저 끝나는 것이 Claude Code가 스스로 연 턴일 수 있다), 모델이 바뀐 턴: 머리줄의 effort). 모델이 읽는 글은 아니다 | 늘 | `agent_launch.controlRequests`, 원본(`porchr raw`, `by: porchr`) |
 | 거절할 때 보내는 글 | 사용자가 이유를 쓰지 않으면 `The user declined (porchr)` | 권한 요청을 거절할 때 | `permission_resolved.sentMessage` |
@@ -136,7 +142,8 @@ porchr-ui 대화 화면에는 이것을 두지 않는다 (가독성). `porchr ev
 | 어디 | 무엇 | 값 |
 |---|---|---|
 | 원본 줄마다 | `ts`, `dir` | porchr가 주고받은 시각(ms), `in`(porchr → CLI 표준 입력)·`out`(CLI 표준 출력)·`err`(CLI 표준 에러) |
-| 원본 `in` 줄 | `by` | `user`(사용자가 한 것: 보낸 글, 권한·질문 답, 턴 멈추기) 또는 `porchr`(porchr가 스스로: `initialize`, `mcp_status`, `get_settings`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기) |
+| 원본 `in` 줄 | `by` | `user`(사용자가 한 것: 보낸 글, 권한·질문 답, 턴 멈추기), `porchr`(porchr가 스스로: `initialize`, `mcp_status`, `get_settings`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기) 또는 `agent`(다른 세션의 에이전트가 보낸 우편함 글, sub의 끝 보고) |
+| 원본 `in` 줄 (`by: agent`) | `fromSession` | 보낸 세션. 여러 세션의 글을 한 턴에 묶었으면 맨 앞 글의 세션 (글마다의 보낸 세션은 `session_message` 이벤트) |
 | 원본 `in` 줄 (`by: user`) | `client` | 그 일을 한 클라이언트가 `core.hello`에서 알린 이름 그대로 (`porchr-ui`, `porchr-cli`). hello를 하지 않은 연결이면 없다 |
 | 원본, CLI를 띄울 때마다 한 줄 | 실행 머리줄 `{"ts","dir":"run","format","porchr","adapter","adapterVersion","launchId"}` | 원본 형식(2), porchr 버전, 어댑터 이름·버전, 실행 id. 다음 머리줄까지의 줄은 그 실행의 것이다 |
 | 원본, `/clear`로 연 세션의 맨 앞 | `clearedFrom`이 든 실행 머리줄 | 새로 띄운 것이 아니라 그 세션에서 넘어온 프로세스다 (같은 `launchId`). 뒤의 줄은 그 세션 원본의 그 실행에 이어진다 ([ADR-0033](docs/adr/0033-clear-new-session.md)) |
@@ -144,6 +151,9 @@ porchr-ui 대화 화면에는 이것을 두지 않는다 (가독성). `porchr ev
 | 원본, UTF-8이 아닌 줄 | `msg` 자리에 `{"_raw": 고친 글, "_rawHex": 받은 바이트}` | JSON에는 바이트를 그대로 넣을 수 없어서 16진으로 (고친 글은 읽을 수 없는 바이트를 `�`로) |
 | `events.jsonl`의 `agent_launch` | `porchrVersion`, `launchId` | 띄운 porchr 버전, 실행 id. `/clear`로 연 세션은 앞 세션의 `agent_launch`를 옮겨 `clearedFrom`을 더한 것으로 시작한다 |
 | `events.jsonl`의 `session_cleared` | `clearedTo`(앞 세션 끝)·`clearedFrom`(새 세션 맨 앞), `trigger` | `/clear`로 갈린 두 세션. `trigger`는 Claude의 `conversation_reset.trigger` 그대로 |
+| `events.jsonl`의 `session_message` | `messageId`, `fromSessionId`, `kind`(`message`·`result`), `text`, `sentTs`, 끝 보고면 `stopReason`·`isError` | 우편함 글로 연 턴 맨 앞에 글마다 하나. `text`는 보낸 글 그대로 (끝 보고는 sub의 마지막 글 그대로) |
+| 세션 폴더 `inbox.jsonl` | 아직 전하지 않은 우편함 글 (`id`, `ts`, `from`, `kind`, `text`, 잡아 두면 `held`) | 전하면 줄이 빠진다. 비면 파일이 없다 |
+| `session.json` | `spawnedBy` | 에이전트가 `session_spawn`으로 띄운 sub면 띄운 세션 (끝 보고를 보낼 곳) |
 
 - 계정 정보(이메일 등)는 원본 안(`initialize` 답)에만 있고, 라벨·이벤트·색인·로그로 베끼지 않는다 (e2e 시험이 본다)
 - `get_settings` 답에는 Claude Code가 합친 설정 전부(설정 파일의 `env`도)가 온다. 원본에는 받은 그대로 남고(한 번에 56KB쯤이라 띄울 때와 effort가 바뀔 수 있을 때만 묻는다), 이벤트에는 `applied.effort` 값만 옮긴다

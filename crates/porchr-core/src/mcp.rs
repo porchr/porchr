@@ -1,24 +1,47 @@
-//! porchr MCP 서버 (ADR-0020): `porchr mcp --session <id> --socket <코어 소켓> [--launch <실행 id>]`.
-//! 보드 요청마다 `launchId`(이 서버를 띄운 에이전트 프로세스의 실행 id)를 싣는다: `/clear`로 그 프로세스가 새 세션에 넘어가면 코어가
-//! 그 세션의 보드로 보낸다 (ADR-0033)
+//! porchr MCP 서버 (ADR-0020·0035): `porchr mcp --session <id> --socket <코어 소켓> [--launch <실행 id>] [--sub]`.
+//! 요청마다 `launchId`(이 서버를 띄운 에이전트 프로세스의 실행 id)를 싣는다: `/clear`로 그 프로세스가 새 세션에 넘어가면 코어가
+//! 그 세션으로 본다 (ADR-0033)
 //!
-//! 코어가 에이전트를 띄울 때 `--mcp-config`로 붙인다 (stdio, 한 줄에 JSON-RPC 메시지 하나). 맥락 보드 도구 넷을 내놓고,
-//! 도구를 부르면 코어 소켓의 RPC(`board.*`)로 보드를 고친다. 포트를 열지 않는다.
-//! 도구 호출 id(`_meta."claudecode/toolUseId"`)를 코어에 넘겨서, 코어가 그 도구 호출 자리를 항목의 원래 메시지로 붙인다.
+//! 코어가 에이전트를 띄울 때 `--mcp-config`로 붙인다 (stdio, 한 줄에 JSON-RPC 메시지 하나). 도구는 둘로 나뉜다:
+//! - 맥락 보드 넷 (`board_*`, ADR-0020): 코어 소켓의 `board.*`로 보드를 고친다. 도구 호출 id(`_meta."claudecode/toolUseId"`)를
+//!   넘겨서 코어가 그 도구 호출 자리를 항목의 원래 메시지로 붙인다
+//! - 세션 조율 넷 (`session_*`, ADR-0035 결정 3): 목록 · sub 띄우기(main만, sub에는 내놓지 않는다: `--sub`) · 보내기 · 기다리기
+//!
+//! 요청은 같이 다룬다: 오래 기다리는 `session_wait`가 보드 도구를 막지 않는다. `notifications/cancelled`가 오면 그 요청을 멈추고
+//! 답하지 않는다. `session_wait`는 코어에 짧게 나눠 묻고, 그 사이 요청에 `progressToken`이 있으면 진행 알림을 보낸다 (Claude Code는
+//! stdio 서버가 30분 동안 답도 진행 알림도 없으면 끊는다. 2.1.322는 tools/call에 progressToken을 넣고 진행 알림마다 그 감시를 다시 건다).
+//! 포트를 열지 않는다.
 
 use anyhow::Result;
 use porchr_client::client::Client;
 use porchr_client::paths::Paths;
-use porchr_proto::rpc::{method, BoardItemResult, BoardResult};
-use porchr_proto::{BoardKind, BoardSection};
+use porchr_proto::rpc::{method, BoardItemResult, BoardResult, MessageSendResult, MessageStatus, SessionResult, SpawnResult, WaitResult};
+use porchr_proto::{BoardKind, BoardSection, SessionInfo};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::mpsc;
 
 /// MCP 서버 이름. Claude에서 도구 이름은 `mcp__porchr__board_add` 같은 모양이 된다
 pub const SERVER_NAME: &str = "porchr";
 
-/// 도구 이름 (권한을 묻지 않게 넘긴다)
+/// 맥락 보드 도구 (권한을 묻지 않게 넘긴다, ADR-0009 예외)
 pub const TOOLS: [&str; 4] = ["board_read", "board_add", "board_update", "board_remove"];
+
+/// 세션 조율 도구 (ADR-0035 결정 3). sub에는 `session_spawn`이 없다
+pub const SESSION_TOOLS: [&str; 4] = ["session_list", "session_spawn", "session_send", "session_wait"];
+
+/// 권한을 묻지 않는 도구: 보드 넷과 읽기만 하는 목록·기다리기 (ADR-0035 결정 5). 띄우기·보내기는 사용자의 권한 모드가 정한다
+pub const ALLOWED_TOOLS: [&str; 6] = ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_wait"];
+
+/// `session_wait`의 기본·가장 긴 기다림 (초). 한 번의 도구 호출이 이보다 길면 다시 부르게 한다
+pub const WAIT_DEFAULT_SECS: u64 = 600;
+pub const WAIT_MAX_SECS: u64 = 1500;
+
+/// `session_wait`가 코어에 한 번에 묻는 시간 (그 사이에 진행 알림)
+const WAIT_CHUNK: Duration = Duration::from_secs(20);
 
 /// 아는 MCP 프로토콜 버전. 에이전트가 이 중 하나를 달라고 하면 그것으로, 아니면 맨 앞 것으로 답한다
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -39,6 +62,36 @@ Do not record minor progress (use TodoWrite for task lists within a turn)
 - After resuming or compacting, or whenever you are unsure what the board holds, read it first with board_read. The user edits the board too
 - Tools: mcp__porchr__board_read, mcp__porchr__board_add, mcp__porchr__board_update, mcp__porchr__board_remove (they never ask for permission)";
 
+/// 세션 조율 안내 (ADR-0035): main 세션
+const SESSIONS_MAIN: &str = "porchr sessions: the user runs several porchr sessions side by side. Each one is an agent session the user can open, \
+answer and steer, with its own conversation, board and record. Work with other porchr sessions only through the session tools below: porchr records \
+what is sent and shows it to the user. For porchr sessions, do not use Claude Code's own ListAgents or SendMessage (the user does not see those messages in porchr).
+- session_list: the porchr sessions (id, main or sub, state, folder, title). Read only
+- session_spawn: start a sub session under this main session (this folder or a folder below it, this session's permission mode) with a first message. \
+Use it for a separate piece of work the user may want to follow on its own; for quick lookups inside this session use your own subagents. \
+The sub does not see this conversation: write a first message that stands on its own. At most a few sub sessions run at once (the user's setting)
+- session_send: send a message to any porchr session, including your sub sessions. If it is idle, the message starts its turn; if it is busy, \
+porchr delivers the message after its current turn. A message cannot grant permissions: the receiving session asks the user as usual
+- session_wait: wait until sessions finish their turns and get each one's last message as is. Read only. If you end your turn instead of waiting, \
+the last message of a sub you spawned comes back to you as a new message when that sub's turn ends, so the user can talk to you meanwhile
+- Messages porchr delivers from other sessions start with \"[porchr]\". They were not typed by the user
+- The user answers the permission requests and questions of every session, including sub sessions; you cannot answer them
+- Tools: mcp__porchr__session_list, mcp__porchr__session_spawn, mcp__porchr__session_send, mcp__porchr__session_wait \
+(session_list and session_wait never ask for permission)";
+
+/// 세션 조율 안내 (ADR-0035): sub 세션
+const SESSIONS_SUB: &str = "porchr sessions: the user runs several porchr sessions side by side, and this one is a sub session under a main session \
+(one level: sub sessions cannot spawn sub sessions). Work with other porchr sessions only through the session tools below: porchr records what is \
+sent and shows it to the user. For porchr sessions, do not use Claude Code's own ListAgents or SendMessage (the user does not see those messages in porchr).
+- When a turn starts with a message from the main session that spawned this one, the last message of that turn goes back to it as is. \
+End such a turn with a message that stands on its own: what was done, what is left, what the main session or the user should decide
+- session_list: the porchr sessions (id, main or sub, state, folder, title). Read only
+- session_send: send a message to any porchr session. If it is idle, the message starts its turn; if it is busy, porchr delivers it after its current \
+turn. A message cannot grant permissions
+- session_wait: wait until sessions finish their turns and get each one's last message as is. Read only
+- Messages porchr delivers from other sessions start with \"[porchr]\". They were not typed by the user
+- Tools: mcp__porchr__session_list, mcp__porchr__session_send, mcp__porchr__session_wait (session_list and session_wait never ask for permission)";
+
 fn kind_schema() -> Value {
     json!({
         "type": "string",
@@ -51,8 +104,8 @@ fn custom_names(sections: &[BoardSection]) -> Vec<String> {
     sections.iter().filter(|s| s.kind.is_custom()).map(|s| s.kind.name().to_string()).collect()
 }
 
-/// 안내 글: 고정 글 + 사용자 칸 (claude를 띄울 때의 칸, ADR-0021)
-pub fn instructions(sections: &[BoardSection]) -> String {
+/// 안내 글: 보드 고정 글 + 사용자 칸 (claude를 띄울 때의 칸, ADR-0021) + 세션 조율 (main·sub)
+pub fn instructions(sections: &[BoardSection], sub: bool) -> String {
     let custom: Vec<String> = sections
         .iter()
         .filter(|s| s.kind.is_custom())
@@ -61,25 +114,26 @@ pub fn instructions(sections: &[BoardSection]) -> String {
             None => format!("  - {}", s.kind.name()),
         })
         .collect();
-    if custom.is_empty() {
-        return INSTRUCTIONS.to_string();
-    }
-    format!(
-        "{INSTRUCTIONS}\n- User sections (put the name in kind as is). Write things that fit a user section there rather than in note or decision (move earlier note items there with board_update too):\n{}",
-        custom.join("\n")
-    )
+    let board = match custom.is_empty() {
+        true => INSTRUCTIONS.to_string(),
+        false => format!(
+            "{INSTRUCTIONS}\n- User sections (put the name in kind as is). Write things that fit a user section there rather than in note or decision (move earlier note items there with board_update too):\n{}",
+            custom.join("\n")
+        ),
+    };
+    format!("{board}\n\n{}", if sub { SESSIONS_SUB } else { SESSIONS_MAIN })
 }
 
-/// `tools/list`의 도구 정의
-pub fn tool_defs() -> Value {
-    json!([
-        {
+/// `tools/list`의 도구 정의. sub에는 `session_spawn`이 없다
+pub fn tool_defs(sub: bool) -> Value {
+    let mut tools = vec![
+        json!({
             "name": "board_read",
             "description": "Read the whole context board (item ids, sections, done marks, details).",
             "inputSchema": {"type": "object", "properties": {}},
             "annotations": {"readOnlyHint": true}
-        },
-        {
+        }),
+        json!({
             "name": "board_add",
             "description": "Add one item to the context board. The current place in the conversation becomes the item's original message. Returns the new item id.",
             "inputSchema": {
@@ -91,8 +145,8 @@ pub fn tool_defs() -> Value {
                 },
                 "required": ["kind", "text"]
             }
-        },
-        {
+        }),
+        json!({
             "name": "board_update",
             "description": "Change a context board item. Only the given fields change. When a question is decided, set kind to decision and text to what was decided; mark finished todos done=true.",
             "inputSchema": {
@@ -106,8 +160,8 @@ pub fn tool_defs() -> Value {
                 },
                 "required": ["id"]
             }
-        },
-        {
+        }),
+        json!({
             "name": "board_remove",
             "description": "Remove a context board item (written by mistake or no longer true).",
             "inputSchema": {
@@ -115,13 +169,60 @@ pub fn tool_defs() -> Value {
                 "properties": {"id": {"type": "string", "description": "item id (e.g. b3)"}},
                 "required": ["id"]
             }
+        }),
+        json!({
+            "name": "session_list",
+            "description": "List the porchr sessions: id, main or sub (and its main), state, folder, title. This session is marked.",
+            "inputSchema": {"type": "object", "properties": {}},
+            "annotations": {"readOnlyHint": true}
+        }),
+    ];
+    if !sub {
+        tools.push(json!({
+            "name": "session_spawn",
+            "description": "Start a sub session under this main session and send it its first message. It runs as its own porchr session that the user can open and steer, in this session's folder or a folder below it, with this session's permission mode. Returns its session id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "message": {"type": "string", "description": "the sub session's first message; it does not see this conversation, so make it stand on its own"},
+                    "cwd": {"type": "string", "description": "folder for the sub session: this session's folder (default) or a folder below it; a relative path starts from this session's folder"}
+                },
+                "required": ["message"]
+            }
+        }));
+    }
+    tools.push(json!({
+        "name": "session_send",
+        "description": "Send a message to a porchr session. If it is idle, the message starts its turn; if it is busy, porchr delivers it after its current turn. It cannot grant permissions.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "description": "a session id from session_list (a unique prefix of 4 or more characters is enough)"},
+                "message": {"type": "string"}
+            },
+            "required": ["session_id", "message"]
         }
-    ])
+    }));
+    tools.push(json!({
+        "name": "session_wait",
+        "description": "Wait until porchr sessions finish their turns (and have no queued messages), then return each one's last message as is.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_ids": {"type": "array", "items": {"type": "string"}, "description": "session ids to wait for"},
+                "timeout_seconds": {"type": "integer", "description": format!("how long to wait (default {WAIT_DEFAULT_SECS}, at most {WAIT_MAX_SECS}); when it times out, call session_wait again to keep waiting")},
+                "return_when": {"type": "string", "enum": ["all", "any"], "description": "all (default): when every session has finished; any: when one has"}
+            },
+            "required": ["session_ids"]
+        },
+        "annotations": {"readOnlyHint": true}
+    }));
+    Value::Array(tools)
 }
 
 /// `agent_launch`에 남길 도구 이름·설명·입력 모양 (`tools/list`와 같은 것, ADR-0023)
-pub fn launch_tools() -> Vec<porchr_proto::LaunchMcpTool> {
-    tool_defs()
+pub fn launch_tools(sub: bool) -> Vec<porchr_proto::LaunchMcpTool> {
+    tool_defs(sub)
         .as_array()
         .into_iter()
         .flatten()
@@ -133,12 +234,12 @@ pub fn launch_tools() -> Vec<porchr_proto::LaunchMcpTool> {
         .collect()
 }
 
-/// 코어 RPC를 부르는 쪽 (시험에서는 가짜를 쓴다)
-pub trait CoreCall {
-    fn call(&mut self, method: &str, params: Value) -> impl std::future::Future<Output = Result<Value>>;
+/// 코어 RPC를 부르는 쪽 (시험에서는 가짜를 쓴다). 같이 부를 수 있다
+pub trait CoreCall: Send + Sync + 'static {
+    fn call(&self, method: &str, params: Value) -> impl std::future::Future<Output = Result<Value>> + Send;
 }
 
-/// 코어 소켓. 부를 때마다 붙는다 (보드 도구는 드물게 불리고, 코어가 다시 떠도 그대로 된다)
+/// 코어 소켓. 부를 때마다 붙는다 (요청마다 연결이 따로라 오래 기다리는 요청이 다른 요청을 막지 않는다. 코어가 다시 떠도 그대로 된다)
 pub struct SocketCore {
     paths: Paths,
 }
@@ -150,26 +251,48 @@ impl SocketCore {
 }
 
 impl CoreCall for SocketCore {
-    async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+    async fn call(&self, method: &str, params: Value) -> Result<Value> {
         let mut c = Client::connect(&self.paths, false).await?;
         c.call(method, params).await
     }
 }
 
-pub struct McpServer<C> {
-    session: String,
-    /// 이 서버를 띄운 에이전트 프로세스의 실행 id (`--launch`). 보드 요청마다 싣는다
-    launch: Option<String>,
-    core: C,
-    /// 이 프로세스가 도구 결과로 알린 사용자 칸 (board_read·도구 결과의 덧붙임). 처음 보드 도구 결과에 사용자 칸을 다 알리고,
-    /// 그 뒤에 생긴 칸은 다음 결과에 한 번 덧붙인다. 안내 글은 믿지 않는다: `--resume`이면 Claude는 대화를 처음 시작할 때의
-    /// 안내 글을 본다 (코어를 다시 띄워 새 안내 글을 줘도, 실제 claude 2.1.318로 확인 2026-11-05)
+/// 이 프로세스가 도구 결과로 알린 사용자 칸 (board_read·도구 결과의 덧붙임). 처음 보드 도구 결과에 사용자 칸을 다 알리고, 그 뒤에 생긴 칸은
+/// 다음 결과에 한 번 덧붙인다. 안내 글은 믿지 않는다: `--resume`이면 Claude는 대화를 처음 시작할 때의 안내 글을 본다 (코어를 다시 띄워
+/// 새 안내 글을 줘도, 실제 claude 2.1.318로 확인 2026-11-05)
+#[derive(Default)]
+struct Announce {
     announced: Vec<String>,
     /// 처음 알리기를 했나
     told: bool,
     /// 코어가 답에 실어 준 세션 (보드가 있는 세션). `/clear`로 바뀌면 새 대화다: 사용자 칸 알리기를 처음부터 (검토 R5, ADR-0033)
     seen_session: Option<String>,
 }
+
+struct Inner<C> {
+    session: String,
+    /// 이 서버를 띄운 에이전트 프로세스의 실행 id (`--launch`). 코어 요청마다 싣는다
+    launch: Option<String>,
+    /// sub 세션의 서버 (`--sub`): `session_spawn`을 내놓지 않는다
+    sub: bool,
+    core: C,
+    announce: Mutex<Announce>,
+    wait_chunk: Duration,
+}
+
+/// 같이 다루려고 복사해 쓴다 (안은 하나)
+pub struct McpServer<C> {
+    inner: Arc<Inner<C>>,
+}
+
+impl<C> Clone for McpServer<C> {
+    fn clone(&self) -> Self {
+        Self { inner: self.inner.clone() }
+    }
+}
+
+/// 서버가 먼저 보내는 알림 (진행 알림)
+pub type Notify = mpsc::UnboundedSender<Value>;
 
 fn tool_text(text: impl Into<String>, is_error: bool) -> Value {
     let mut v = json!({"content": [{"type": "text", "text": text.into()}]});
@@ -192,51 +315,69 @@ fn str_arg(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(Value::as_str).map(String::from)
 }
 
+fn unexpected(e: serde_json::Error) -> String {
+    format!("unexpected answer from the porchr core: {e}")
+}
+
 impl<C: CoreCall> McpServer<C> {
     pub fn new(session: String, core: C) -> Self {
-        Self { session, launch: None, core, announced: vec![], told: false, seen_session: None }
+        Self::build(session, None, false, core)
     }
 
-    pub fn with_launch(mut self, launch: Option<String>) -> Self {
-        self.launch = launch;
-        self
+    pub fn build(session: String, launch: Option<String>, sub: bool, core: C) -> Self {
+        Self { inner: Arc::new(Inner { session, launch, sub, core, announce: Mutex::new(Announce::default()), wait_chunk: WAIT_CHUNK }) }
+    }
+
+    #[cfg(test)]
+    fn with_wait_chunk(self, d: Duration) -> Self {
+        let i = Arc::try_unwrap(self.inner).ok().expect("아직 나누지 않았다");
+        Self { inner: Arc::new(Inner { wait_chunk: d, ..i }) }
+    }
+
+    pub fn core(&self) -> &C {
+        &self.inner.core
     }
 
     /// 코어에 묻는다: 실행 id를 싣는다. 답의 세션이 바뀌었으면(`/clear` 뒤 새 대화) 알린 사용자 칸을 잊는다
-    async fn core_call(&mut self, method: &str, mut params: Value) -> Result<Value> {
-        if let Some(l) = &self.launch {
+    async fn core_call(&self, method: &str, mut params: Value) -> Result<Value> {
+        if let Some(l) = &self.inner.launch {
             params["launchId"] = json!(l);
         }
-        let v = self.core.call(method, params).await?;
-        if let Some(sid) = v.get("sessionId").and_then(Value::as_str) {
-            if self.seen_session.as_deref() != Some(sid) {
-                if self.seen_session.is_some() {
-                    self.announced.clear();
-                    self.told = false;
+        let v = self.inner.core.call(method, params).await?;
+        if let Some(sid) = v.get("sessionId").and_then(Value::as_str).filter(|_| method.starts_with("board.")) {
+            let mut a = self.inner.announce.lock().unwrap();
+            if a.seen_session.as_deref() != Some(sid) {
+                if a.seen_session.is_some() {
+                    a.announced.clear();
+                    a.told = false;
                 }
-                self.seen_session = Some(sid.to_string());
+                a.seen_session = Some(sid.to_string());
             }
         }
         Ok(v)
     }
 
-    /// 받은 메시지 하나를 다룬다. 답할 것이 있으면 답 (알림·응답에는 답하지 않는다)
-    pub async fn handle(&mut self, msg: &Value) -> Option<Value> {
+    async fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.core_call(method, params).await.map_err(|e| format!("porchr core: {e:#}"))
+    }
+
+    /// 받은 메시지 하나를 다룬다. 답할 것이 있으면 답 (알림·응답에는 답하지 않는다). `notify`: 진행 알림을 보낼 곳
+    pub async fn handle(&self, msg: &Value, notify: &Notify) -> Option<Value> {
         let id = msg.get("id").cloned()?;
         let method = msg.get("method").and_then(Value::as_str)?;
         let result = match method {
             "initialize" => {
                 // 안내 글에 사용자 칸을 넣는다. 코어에 묻지 못하면 기본 안내 글
-                let sid = self.session.clone();
+                let sid = self.inner.session.clone();
                 let sections = match self.core_call(method::BOARD_GET, json!({"sessionId": sid})).await {
                     Ok(v) => serde_json::from_value::<BoardResult>(v).map(|r| r.board.sections()).unwrap_or_default(),
                     Err(_) => vec![],
                 };
-                Ok(initialize(&msg["params"], &instructions(&sections)))
+                Ok(initialize(&msg["params"], &instructions(&sections, self.inner.sub)))
             }
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tool_defs()})),
-            "tools/call" => Ok(self.call_tool(&msg["params"]).await),
+            "tools/list" => Ok(json!({"tools": tool_defs(self.inner.sub)})),
+            "tools/call" => Ok(self.call_tool(&msg["params"], notify).await),
             other => Err(json!({"code": -32601, "message": format!("Method not found: {other}")})),
         };
         Some(match result {
@@ -245,10 +386,17 @@ impl<C: CoreCall> McpServer<C> {
         })
     }
 
-    async fn call_tool(&mut self, params: &Value) -> Value {
+    async fn call_tool(&self, params: &Value, notify: &Notify) -> Value {
         let name = params.get("name").and_then(Value::as_str).unwrap_or("");
         let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
         let tool_call_id = params["_meta"].get("claudecode/toolUseId").and_then(Value::as_str).map(String::from);
+        if name.starts_with("session_") {
+            let progress = params["_meta"].get("progressToken").cloned();
+            return match self.run_session_tool(name, &args, progress, notify).await {
+                Ok(text) => tool_text(text, false),
+                Err(e) => tool_text(e, true),
+            };
+        }
         match self.run_tool(name, &args, tool_call_id).await {
             Ok(text) => {
                 // 세션 중에 더한 칸은 안내 글에 없다 (claude를 띄울 때 정해진다, ADR-0021). 다음 보드 도구 결과에 한 번 알린다
@@ -259,16 +407,19 @@ impl<C: CoreCall> McpServer<C> {
         }
     }
 
-    async fn run_tool(&mut self, name: &str, args: &Value, tool_call_id: Option<String>) -> Result<String, String> {
-        let sid = self.session.clone();
-        let item_of = |v: Value| serde_json::from_value::<BoardItemResult>(v).map(|r| r.item).map_err(|e| format!("unexpected answer from the porchr core: {e}"));
+    async fn run_tool(&self, name: &str, args: &Value, tool_call_id: Option<String>) -> Result<String, String> {
+        let sid = self.inner.session.clone();
+        let item_of = |v: Value| serde_json::from_value::<BoardItemResult>(v).map(|r| r.item).map_err(unexpected);
         match name {
             "board_read" => {
                 let v = self.rpc(method::BOARD_GET, json!({"sessionId": sid, "by": "agent"})).await?;
-                let r: BoardResult = serde_json::from_value(v).map_err(|e| format!("unexpected answer from the porchr core: {e}"))?;
+                let r: BoardResult = serde_json::from_value(v).map_err(unexpected)?;
                 // board_read는 칸 목록을 보여 준다
-                self.announced = custom_names(&r.board.sections());
-                self.told = true;
+                {
+                    let mut a = self.inner.announce.lock().unwrap();
+                    a.announced = custom_names(&r.board.sections());
+                    a.told = true;
+                }
                 Ok(crate::board::text_in(&r.board, false, porchr_proto::Lang::En))
             }
             "board_add" => {
@@ -314,12 +465,13 @@ impl<C: CoreCall> McpServer<C> {
     }
 
     /// 알리지 않은 사용자 칸이 생겼으면 덧붙일 글 (알린 것으로 적는다)
-    async fn new_sections_note(&mut self) -> Option<String> {
-        let sid = self.session.clone();
+    async fn new_sections_note(&self) -> Option<String> {
+        let sid = self.inner.session.clone();
         let v = self.core_call(method::BOARD_GET, json!({"sessionId": sid})).await.ok()?;
         let sections = serde_json::from_value::<BoardResult>(v).ok()?.board.sections();
-        let fresh: Vec<&BoardSection> = sections.iter().filter(|s| s.kind.is_custom() && !self.announced.iter().any(|a| a == s.kind.name())).collect();
-        let first = !std::mem::replace(&mut self.told, true);
+        let mut a = self.inner.announce.lock().unwrap();
+        let fresh: Vec<&BoardSection> = sections.iter().filter(|s| s.kind.is_custom() && !a.announced.iter().any(|x| x == s.kind.name())).collect();
+        let first = !std::mem::replace(&mut a.told, true);
         if fresh.is_empty() {
             return None;
         }
@@ -330,15 +482,180 @@ impl<C: CoreCall> McpServer<C> {
                 None => s.kind.name().to_string(),
             })
             .collect();
-        self.announced = custom_names(&sections);
+        a.announced = custom_names(&sections);
         Some(match first {
             true => format!("(User sections on the board: {}. For things that fit, put that name in kind instead of note or decision, and move items already written that fit with board_update)", list.join(", ")),
             false => format!("(The user added sections to the board: {}. Put that name in kind. Move items that fit with board_update)", list.join(", ")),
         })
     }
 
-    async fn rpc(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        self.core_call(method, params).await.map_err(|e| format!("porchr core: {e:#}"))
+    // ── 세션 조율 (ADR-0035) ───────────────────────────────
+
+    async fn run_session_tool(&self, name: &str, args: &Value, progress: Option<Value>, notify: &Notify) -> Result<String, String> {
+        let sid = self.inner.session.clone();
+        match name {
+            "session_list" => {
+                let me = self.whoami().await;
+                let list: Vec<SessionInfo> = serde_json::from_value(self.rpc(method::SESSION_LIST, json!({})).await?).map_err(unexpected)?;
+                Ok(list_text(&list, me.as_deref().unwrap_or(&sid)))
+            }
+            "session_spawn" if self.inner.sub => Err("this is a sub session: only main sessions can spawn sub sessions (one level)".into()),
+            "session_spawn" => {
+                let message = str_arg(args, "message").filter(|m| !m.trim().is_empty()).ok_or("message is missing")?;
+                let mut p = json!({"parentSessionId": sid, "text": message});
+                if let Some(c) = str_arg(args, "cwd") {
+                    p["cwd"] = json!(c);
+                }
+                let r: SpawnResult = serde_json::from_value(self.rpc(method::SESSION_SPAWN, p).await?).map_err(unexpected)?;
+                let mode = r.session.permission_mode.as_deref().unwrap_or("the agent's own settings");
+                let how = match r.message.status {
+                    MessageStatus::Delivered => "It started working on your message.",
+                    _ => "Your message is waiting in its inbox.",
+                };
+                Ok(format!(
+                    "spawned sub session {} in {} (permission mode: {mode}). {how} Get its result with session_wait, or end your turn: its last message comes to you when its turn ends.",
+                    r.session.session_id, r.session.cwd
+                ))
+            }
+            "session_send" => {
+                let to = str_arg(args, "session_id").filter(|s| !s.trim().is_empty()).ok_or("session_id is missing")?;
+                let message = str_arg(args, "message").filter(|m| !m.trim().is_empty()).ok_or("message is missing")?;
+                let r: MessageSendResult =
+                    serde_json::from_value(self.rpc(method::SESSION_MESSAGE_SEND, json!({"sessionId": to, "text": message, "fromSessionId": sid})).await?).map_err(unexpected)?;
+                Ok(match r.status {
+                    MessageStatus::Delivered => format!("delivered to session {}: it started a turn with your message.", r.session_id),
+                    MessageStatus::Queued => format!(
+                        "queued for session {}: it is in a turn, porchr delivers your message after it ({} message(s) ahead).",
+                        r.session_id, r.ahead
+                    ),
+                    MessageStatus::Held => format!(
+                        "held for session {}: it runs in bypass mode, so porchr delivers your message only after the user allows it.",
+                        r.session_id
+                    ),
+                    MessageStatus::Unknown => format!("sent to session {}.", r.session_id),
+                })
+            }
+            "session_wait" => {
+                let ids: Vec<String> = args.get("session_ids").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+                if ids.is_empty() {
+                    return Err("session_ids is missing (an array of session ids)".into());
+                }
+                let any = match args.get("return_when").and_then(Value::as_str) {
+                    None | Some("all") => false,
+                    Some("any") => true,
+                    Some(other) => return Err(format!("return_when must be all or any, not {other}")),
+                };
+                let secs = args.get("timeout_seconds").and_then(Value::as_u64).unwrap_or(WAIT_DEFAULT_SECS).min(WAIT_MAX_SECS);
+                self.wait(&ids, Duration::from_secs(secs), any, progress, notify).await
+            }
+            other => Err(format!("unknown tool: {other}")),
+        }
+    }
+
+    /// 이 서버의 에이전트 프로세스가 지금 붙은 세션 (`/clear`로 바뀌었을 수 있다). 보드 읽기의 답에 실린 세션
+    async fn whoami(&self) -> Option<String> {
+        let v = self.core_call(method::BOARD_GET, json!({"sessionId": self.inner.session, "by": "agent"})).await.ok()?;
+        v.get("sessionId").and_then(Value::as_str).map(String::from)
+    }
+
+    /// 코어에 짧게 나눠 기다리고, 그 사이 진행 알림을 보낸다 (요청에 progressToken이 있을 때)
+    async fn wait(&self, ids: &[String], total: Duration, any: bool, progress: Option<Value>, notify: &Notify) -> Result<String, String> {
+        let start = tokio::time::Instant::now();
+        loop {
+            let left = total.saturating_sub(start.elapsed());
+            let chunk = left.min(self.inner.wait_chunk);
+            // 마지막 조각이면 끝나지 않았어도 결과를 돌려준다: 그때만 끝난 세션의 보고를 우편함에서 빼게 한다 (검토 R1)
+            let last = left <= chunk;
+            let p = json!({"sessionIds": ids, "timeoutMs": chunk.as_millis() as u64, "any": any, "fromSessionId": self.inner.session, "consume": last});
+            let r: WaitResult = serde_json::from_value(self.rpc(method::SESSION_WAIT, p).await?).map_err(unexpected)?;
+            if r.done || last {
+                return Ok(wait_text(&r, total));
+            }
+            if let Some(token) = &progress {
+                let running = r.results.iter().filter(|x| !x.settled()).count();
+                let msg = format!("waiting for {running} of {} porchr session(s)", r.results.len());
+                let _ = notify.send(json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": token, "progress": start.elapsed().as_secs(), "message": msg}}));
+            }
+        }
+    }
+}
+
+/// `session_list`의 글: main 다음에 그 sub (만든 차례)
+fn list_text(list: &[SessionInfo], me: &str) -> String {
+    let line = |i: &SessionInfo, indent: &str| {
+        let role = match &i.parent_session_id {
+            Some(p) => format!("sub of {}", &p[..p.len().min(8)]),
+            None => "main".into(),
+        };
+        let mut extra = vec![];
+        if i.queued_messages > 0 {
+            extra.push(format!("{} queued", i.queued_messages));
+        }
+        if i.waiting() > 0 {
+            extra.push(format!("{} waiting for the user", i.waiting()));
+        }
+        if i.session_id == me {
+            extra.push("this session".into());
+        }
+        let title = i.title.as_deref().map(|t| format!(" \"{t}\"")).unwrap_or_default();
+        let extra = if extra.is_empty() { String::new() } else { format!(" ({})", extra.join(", ")) };
+        format!("{indent}- {} {role}, {}, {}{title}{extra}", i.session_id, i.state.name(), i.cwd)
+    };
+    let mut sorted: Vec<&SessionInfo> = list.iter().collect();
+    sorted.sort_by_key(|i| i.created_ts);
+    let mains: Vec<&SessionInfo> = sorted.iter().copied().filter(|i| i.parent_session_id.as_ref().is_none_or(|p| !list.iter().any(|x| &x.session_id == p))).collect();
+    let mut out = format!("porchr sessions ({}). This session: {me}.\n", list.len());
+    for m in mains {
+        out.push_str(&line(m, ""));
+        out.push('\n');
+        for s in sorted.iter().filter(|s| s.parent_session_id.as_deref() == Some(m.session_id.as_str())) {
+            out.push_str(&line(s, "  "));
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// `session_wait`의 글: 세션마다 지금 상태와 마지막 턴 (마지막 글은 그대로)
+fn wait_text(r: &WaitResult, total: Duration) -> String {
+    let settled = r.results.iter().filter(|x| x.settled()).count();
+    let mut out = match r.done {
+        true => format!("{settled} of {} session(s) finished their turns.\n", r.results.len()),
+        false => format!(
+            "timed out after {}s: {settled} of {} session(s) finished their turns. Call session_wait again to keep waiting.\n",
+            total.as_secs(),
+            r.results.len()
+        ),
+    };
+    for x in &r.results {
+        out.push('\n');
+        out.push_str(&result_text(x));
+    }
+    out
+}
+
+fn result_text(x: &SessionResult) -> String {
+    let role = if x.parent_session_id.is_some() { "sub" } else { "main" };
+    let title = x.title.as_deref().map(|t| format!(", \"{t}\"")).unwrap_or_default();
+    let mut now = vec![];
+    if x.state.in_turn() {
+        now.push(format!("still in a turn ({})", x.state.name()));
+    }
+    if x.queued_messages > 0 {
+        now.push(format!("{} message(s) waiting in its inbox", x.queued_messages));
+    }
+    if x.waiting > 0 {
+        now.push(format!("waiting for the user's answer ({})", x.waiting));
+    }
+    let now = if now.is_empty() { String::new() } else { format!(" Now: {}.", now.join(", ")) };
+    match &x.last_turn {
+        None => format!("session {} ({role}{title}): no turn has ended yet.{now}\n", x.session_id),
+        Some(t) => {
+            let error = if t.is_error { ", with an error" } else { "" };
+            let text = t.text.as_deref().unwrap_or("(it ended without a message)");
+            let which = if x.settled() { "its turn ended" } else { "its previous turn ended" };
+            format!("session {} ({role}{title}): {which} ({}{error}).{now} Its last message, as is:\n{text}\n", x.session_id, t.stop_reason)
+        }
     }
 }
 
@@ -353,30 +670,76 @@ fn initialize(params: &Value, instructions: &str) -> Value {
     })
 }
 
-/// 표준 입력·출력으로 MCP를 한다. 표준 입력이 닫히면 끝난다 (에이전트가 끝났다)
-pub async fn serve_stdio(session: String, socket: PathBuf, launch: Option<String>) -> Result<()> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    // 이 프로세스가 내는 글은 모두 Claude에게 간다: 영어 하나 (코어 연결 오류 글까지)
-    porchr_client::lang::set(porchr_proto::Lang::En);
-    let mut server = McpServer::new(session, SocketCore::new(socket)).with_launch(launch);
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut out = tokio::io::stdout();
+/// 줄 단위 MCP: 요청마다 따로 다루고(같이 돈다), 답과 진행 알림은 한 곳에서 쓴다. `notifications/cancelled`면 그 요청을 멈추고 답하지
+/// 않는다. 읽는 쪽이 닫히면(에이전트가 끝났다) 도는 요청을 멈추고 끝난다
+pub async fn serve<C, R, W>(server: McpServer<C>, rd: R, mut wr: W) -> Result<()>
+where
+    C: CoreCall,
+    R: tokio::io::AsyncBufRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+    let writer = tokio::spawn(async move {
+        while let Some(v) = rx.recv().await {
+            let mut s = v.to_string();
+            s.push('\n');
+            if wr.write_all(s.as_bytes()).await.is_err() || wr.flush().await.is_err() {
+                break;
+            }
+        }
+    });
+    let running: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>> = Arc::default();
+    let mut lines = rd.lines();
     while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
             continue;
         }
-        let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => server.handle(&msg).await,
-            Err(e) => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("Parse error: {e}")}})),
+        let msg = match serde_json::from_str::<Value>(&line) {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = tx.send(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("Parse error: {e}")}}));
+                continue;
+            }
         };
-        if let Some(r) = reply {
-            let mut s = r.to_string();
-            s.push('\n');
-            out.write_all(s.as_bytes()).await?;
-            out.flush().await?;
+        if msg.get("method").and_then(Value::as_str) == Some("notifications/cancelled") {
+            let key = msg["params"]["requestId"].to_string();
+            if let Some(h) = running.lock().unwrap().remove(&key) {
+                h.abort();
+            }
+            continue;
         }
+        let Some(id) = msg.get("id").filter(|_| msg.get("method").is_some()).cloned() else { continue };
+        let key = id.to_string();
+        let (server, tx2, running2, key2) = (server.clone(), tx.clone(), running.clone(), key.clone());
+        // 띄우고 적기까지 잠금을 쥔다: 바로 끝난 요청도 적힌 뒤에야 답한다 (답하기 전에 목록에서 지운다)
+        let mut r = running.lock().unwrap();
+        let task = tokio::spawn(async move {
+            let reply = server.handle(&msg, &tx2).await;
+            // 멈춘 요청에는 답하지 않는다 (지우기와 보내기를 같은 잠금 안에서)
+            let mut r = running2.lock().unwrap();
+            if r.remove(&key2).is_some() {
+                if let Some(reply) = reply {
+                    let _ = tx2.send(reply);
+                }
+            }
+        });
+        r.insert(key, task.abort_handle());
     }
+    for (_, h) in running.lock().unwrap().drain() {
+        h.abort();
+    }
+    drop(tx);
+    let _ = writer.await;
     Ok(())
+}
+
+/// 표준 입력·출력으로 MCP를 한다. 표준 입력이 닫히면 끝난다 (에이전트가 끝났다)
+pub async fn serve_stdio(session: String, socket: PathBuf, launch: Option<String>, sub: bool) -> Result<()> {
+    // 이 프로세스가 내는 글은 모두 Claude에게 간다: 영어 하나 (코어 연결 오류 글까지)
+    porchr_client::lang::set(porchr_proto::Lang::En);
+    let server = McpServer::build(session, launch, sub, SocketCore::new(socket));
+    serve(server, tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await
 }
 
 #[cfg(test)]
@@ -386,74 +749,151 @@ mod tests {
 
     /// 받은 RPC를 적어 두고, 정해 둔 답을 낸다
     struct FakeCore {
-        calls: Vec<(String, Value)>,
-        board: Board,
+        calls: Mutex<Vec<(String, Value)>>,
+        board: Mutex<Board>,
         /// 답에 싣는 세션 (`/clear`로 바뀌는 것을 흉내 낸다)
-        sid: String,
+        sid: Mutex<String>,
+        /// `session.wait`의 답 차례 (비면 끝난 답). 열려 있으면 그 Notify가 올 때까지 막는다
+        waits: Mutex<Vec<WaitResult>>,
+        gate: Option<Arc<tokio::sync::Notify>>,
+    }
+
+    impl FakeCore {
+        fn new(board: Board) -> Self {
+            Self { calls: Mutex::default(), board: Mutex::new(board), sid: Mutex::new("s1".into()), waits: Mutex::default(), gate: None }
+        }
+        fn calls(&self) -> Vec<(String, Value)> {
+            self.calls.lock().unwrap().clone()
+        }
+        fn last(&self, m: &str) -> Value {
+            self.calls().into_iter().rev().find(|(x, _)| x == m).unwrap().1
+        }
+    }
+
+    fn result(id: &str, state: porchr_proto::SessionState, text: Option<&str>) -> SessionResult {
+        SessionResult {
+            session_id: id.into(),
+            state,
+            title: Some("sub 하나".into()),
+            cwd: "/w/a".into(),
+            parent_session_id: Some("s1".into()),
+            last_turn: text.map(|t| porchr_proto::rpc::TurnResult { turn_start_seq: 3, seq: 9, stop_reason: "end_turn".into(), is_error: false, text: Some(t.into()) }),
+            queued_messages: 0,
+            waiting: 0,
+        }
     }
 
     impl CoreCall for FakeCore {
-        async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-            self.calls.push((method.to_string(), params.clone()));
+        async fn call(&self, method: &str, params: Value) -> Result<Value> {
+            self.calls.lock().unwrap().push((method.to_string(), params.clone()));
+            let sid = self.sid.lock().unwrap().clone();
             let item = BoardItem { id: "b7".into(), kind: BoardKind::Decision, text: "x".into(), detail: None, done: params["done"] == json!(true), seq: None, seq_session: None };
             match method {
-                method::BOARD_GET => Ok(json!({"sessionId": self.sid, "path": "/p/board.md", "board": self.board})),
+                method::BOARD_GET => Ok(json!({"sessionId": sid, "path": "/p/board.md", "board": *self.board.lock().unwrap()})),
                 method::BOARD_REMOVE if params["id"] == "b9" => anyhow::bail!("no such item on the board: b9 (code 1012)"),
-                _ => Ok(json!({"sessionId": self.sid, "item": item})),
+                method::SESSION_LIST => {
+                    let info = |id: &str, parent: Option<&str>, created: u64| {
+                        json!({"sessionId": id, "agent": "claude", "cwd": "/w", "state": "idle", "lastSeq": 0, "createdTs": created, "started": true, "parentSessionId": parent, "queuedMessages": if parent.is_some() { 1 } else { 0 }})
+                    };
+                    Ok(json!([info("sub-1", Some("s1"), 2), info("s1", None, 1), info("other", None, 3)]))
+                }
+                method::SESSION_MESSAGE_SEND => {
+                    if params["sessionId"] == "nope" {
+                        anyhow::bail!("porchr sessions do not accept messages from other sessions (code 1017)");
+                    }
+                    Ok(json!({"sessionId": "sub-1-full", "messageId": "m1", "status": params["text"].as_str().unwrap_or("delivered"), "ahead": 2}))
+                }
+                method::SESSION_SPAWN => Ok(json!({
+                    "session": {"sessionId": "11111111-2222-3333-4444-555555555555", "agent": "claude", "cwd": "/w/a", "state": "running", "lastSeq": 1, "createdTs": 1, "started": true, "permissionMode": "auto", "parentSessionId": "s1"},
+                    "message": {"sessionId": "11111111-2222-3333-4444-555555555555", "messageId": "m1", "status": "delivered", "ahead": 0}
+                })),
+                method::SESSION_WAIT => {
+                    if let Some(g) = &self.gate {
+                        g.notified().await;
+                    }
+                    let next = { let mut w = self.waits.lock().unwrap(); (!w.is_empty()).then(|| w.remove(0)) };
+                    let r = next.unwrap_or(WaitResult { done: true, results: vec![result("sub-1", porchr_proto::SessionState::Idle, Some("결과: 42\n그대로"))] });
+                    Ok(serde_json::to_value(r).unwrap())
+                }
+                _ => Ok(json!({"sessionId": sid, "item": item})),
             }
         }
     }
 
     fn server() -> McpServer<FakeCore> {
-        McpServer::new("s1".into(), FakeCore { calls: vec![], board: Board::default(), sid: "s1".into() })
+        McpServer::new("s1".into(), FakeCore::new(Board::default()))
     }
 
-    async fn call(s: &mut McpServer<FakeCore>, name: &str, args: Value, meta: Value) -> Value {
+    fn quiet() -> Notify {
+        mpsc::unbounded_channel().0
+    }
+
+    async fn call(s: &McpServer<FakeCore>, name: &str, args: Value, meta: Value) -> Value {
         let msg = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": name, "arguments": args, "_meta": meta}});
-        s.handle(&msg).await.unwrap()["result"].clone()
+        s.handle(&msg, &quiet()).await.unwrap()["result"].clone()
+    }
+
+    fn text(r: &Value) -> &str {
+        r["content"][0]["text"].as_str().unwrap()
     }
 
     #[tokio::test]
     async fn initialize_list_and_unknown() {
-        let mut s = server();
-        let r = s.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})).await.unwrap();
+        let s = server();
+        let q = quiet();
+        let r = s.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}), &q).await.unwrap();
         assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(r["result"]["serverInfo"]["name"], "porchr");
-        assert!(r["result"]["instructions"].as_str().unwrap().contains("mcp__porchr__board_add"));
-        assert!(!r["result"]["instructions"].as_str().unwrap().contains("- User sections (put"), "사용자 칸이 없으면 기본 안내 글");
+        let ins = r["result"]["instructions"].as_str().unwrap();
+        assert!(ins.contains("mcp__porchr__board_add") && ins.contains("mcp__porchr__session_spawn"), "보드와 세션 조율 안내");
+        assert!(!ins.contains("- User sections (put"), "사용자 칸이 없으면 기본 안내 글");
         // 사용자 칸이 있으면 안내 글에 이름과 설명 (initialize 때 코어에 묻는다)
         let mut b = Board { sections: BoardKind::ALL.into_iter().map(|k| BoardSection::builtin(k, porchr_proto::Lang::Ko)).collect(), ..Default::default() };
         b.sections.push(BoardSection { kind: BoardKind::Custom("요구사항".into()), title: "요구사항".into(), desc: Some("사용자가 요구한 것".into()), source: porchr_proto::SectionSource::Config });
-        let mut s2 = McpServer::new("s1".into(), FakeCore { calls: vec![], board: b, sid: "s1".into() });
-        let r = s2.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})).await.unwrap();
-        assert!(r["result"]["instructions"].as_str().unwrap().ends_with("with board_update too):\n  - 요구사항 = 사용자가 요구한 것"), "{r}");
-        assert_eq!(s2.core.calls[0].0, method::BOARD_GET);
+        let s2 = McpServer::new("s1".into(), FakeCore::new(b));
+        let r = s2.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}), &q).await.unwrap();
+        assert!(r["result"]["instructions"].as_str().unwrap().contains("with board_update too):\n  - 요구사항 = 사용자가 요구한 것\n\nporchr sessions:"), "{r}");
+        assert_eq!(s2.core().calls()[0].0, method::BOARD_GET);
         // 세션 중에 칸이 생기면 다음 보드 도구 결과에 한 번 덧붙인다
-        let r = call(&mut s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
+        let r = call(&s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
         assert_eq!(
-            r["content"][0]["text"],
+            text(&r),
             "added: b7 (decision)\n(User sections on the board: 요구사항 = 사용자가 요구한 것. For things that fit, put that name in kind instead of note or decision, and move items already written that fit with board_update)",
             "처음 보드 도구 결과에 사용자 칸을 다 알린다 (이어가기면 안내 글이 옛것이다)"
         );
-        let r = call(&mut s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
-        assert_eq!(r["content"][0]["text"], "added: b7 (decision)", "알린 칸은 다시 알리지 않는다");
-        s2.core.board.sections.push(BoardSection { kind: BoardKind::Custom("위험".into()), title: "위험".into(), desc: Some("깨질 것".into()), source: porchr_proto::SectionSource::Session });
-        let r = call(&mut s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
-        assert_eq!(r["content"][0]["text"], "added: b7 (decision)\n(The user added sections to the board: 위험 = 깨질 것. Put that name in kind. Move items that fit with board_update)");
-        let r = call(&mut s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
-        assert_eq!(r["content"][0]["text"], "added: b7 (decision)", "한 번만");
+        let r = call(&s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
+        assert_eq!(text(&r), "added: b7 (decision)", "알린 칸은 다시 알리지 않는다");
+        s2.core().board.lock().unwrap().sections.push(BoardSection { kind: BoardKind::Custom("위험".into()), title: "위험".into(), desc: Some("깨질 것".into()), source: porchr_proto::SectionSource::Session });
+        let r = call(&s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
+        assert_eq!(text(&r), "added: b7 (decision)\n(The user added sections to the board: 위험 = 깨질 것. Put that name in kind. Move items that fit with board_update)");
+        let r = call(&s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
+        assert_eq!(text(&r), "added: b7 (decision)", "한 번만");
         // `/clear` 뒤: 코어가 다른 세션(새 대화)의 답을 준다 → 그 대화에는 사용자 칸을 처음부터 다시 알린다 (검토 R5)
-        s2.core.sid = "s2".into();
-        let r = call(&mut s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
-        assert!(r["content"][0]["text"].as_str().unwrap().contains("(User sections on the board: 요구사항 = 사용자가 요구한 것, 위험 = 깨질 것."), "{r}");
-        let r = s.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2099-01-01"}})).await.unwrap();
+        *s2.core().sid.lock().unwrap() = "s2".into();
+        let r = call(&s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
+        assert!(text(&r).contains("(User sections on the board: 요구사항 = 사용자가 요구한 것, 위험 = 깨질 것."), "{r}");
+        let r = s.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2099-01-01"}}), &q).await.unwrap();
         assert_eq!(r["result"]["protocolVersion"], PROTOCOL_VERSIONS[0], "모르는 버전이면 아는 가장 새 버전");
-        assert!(s.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await.is_none(), "알림에는 답하지 않는다");
-        let r = s.handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await.unwrap();
-        let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, TOOLS);
+        assert!(s.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), &q).await.is_none(), "알림에는 답하지 않는다");
+        let names = |s: &McpServer<FakeCore>| {
+            let s = s.clone();
+            async move {
+                let r = s.handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), &quiet()).await.unwrap();
+                r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(names(&s).await, [&TOOLS[..], &SESSION_TOOLS[..]].concat());
+        // sub의 서버는 session_spawn을 내놓지 않고, 안내 글도 sub 것
+        let sub = McpServer::build("s1".into(), None, true, FakeCore::new(Board::default()));
+        assert_eq!(names(&sub).await, ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_send", "session_wait"]);
+        let r = sub.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}), &q).await.unwrap();
+        let ins = r["result"]["instructions"].as_str().unwrap();
+        assert!(ins.contains("this one is a sub session") && !ins.contains("session_spawn:"), "{ins}");
+        let r = call(&sub, "session_spawn", json!({"message": "x"}), json!({})).await;
+        assert_eq!(r["isError"], true, "sub에서 불러도 띄우지 않는다");
+        assert!(!sub.core().calls().iter().any(|(m, _)| m == method::SESSION_SPAWN));
         // Claude Code는 initialize 전에 server/discover를 떠본다. 모른다고 답하면 initialize로 넘어간다
-        let r = s.handle(&json!({"jsonrpc": "2.0", "id": "probe", "method": "server/discover", "params": {}})).await.unwrap();
+        let r = s.handle(&json!({"jsonrpc": "2.0", "id": "probe", "method": "server/discover", "params": {}}), &q).await.unwrap();
         assert_eq!(r["error"]["code"], -32601);
         assert_eq!(r["id"], "probe");
     }
@@ -461,62 +901,152 @@ mod tests {
     /// `--launch`로 띄우면 모든 코어 요청에 실행 id를 싣는다: `/clear`로 프로세스가 새 세션에 넘어가면 코어가 그 세션으로 보낸다 (ADR-0033)
     #[tokio::test]
     async fn every_core_call_carries_the_launch_id() {
-        let mut s = server().with_launch(Some("L1".into()));
-        s.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})).await.unwrap();
-        call(&mut s, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
-        call(&mut s, "board_read", json!({}), json!({})).await;
-        call(&mut s, "board_remove", json!({"id": "b7"}), json!({})).await;
-        assert!(s.core.calls.len() >= 4);
-        for (m, p) in &s.core.calls {
-            assert_eq!((p["sessionId"].as_str(), p["launchId"].as_str()), (Some("s1"), Some("L1")), "{m}: {p}");
+        let s = McpServer::build("s1".into(), Some("L1".into()), false, FakeCore::new(Board::default()));
+        s.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}), &quiet()).await.unwrap();
+        call(&s, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
+        call(&s, "board_read", json!({}), json!({})).await;
+        call(&s, "board_remove", json!({"id": "b7"}), json!({})).await;
+        call(&s, "session_send", json!({"session_id": "sub-1", "message": "delivered"}), json!({})).await;
+        call(&s, "session_wait", json!({"session_ids": ["sub-1"]}), json!({})).await;
+        call(&s, "session_spawn", json!({"message": "일"}), json!({})).await;
+        let calls = s.core().calls();
+        assert!(calls.len() >= 7);
+        for (m, p) in &calls {
+            assert_eq!(p["launchId"].as_str(), Some("L1"), "{m}: {p}");
         }
-        let mut plain = server();
-        call(&mut plain, "board_read", json!({}), json!({})).await;
-        assert!(plain.core.calls[0].1.get("launchId").is_none(), "없으면 싣지 않는다");
+        assert_eq!(s.core().last(method::SESSION_MESSAGE_SEND)["fromSessionId"], "s1", "보낸 세션은 이 서버의 세션 (코어가 실행 id로 지금 세션을 찾는다)");
+        assert_eq!(s.core().last(method::SESSION_SPAWN)["parentSessionId"], "s1");
+        assert_eq!(s.core().last(method::SESSION_WAIT)["fromSessionId"], "s1");
+        let plain = server();
+        call(&plain, "board_read", json!({}), json!({})).await;
+        assert!(plain.core().calls()[0].1.get("launchId").is_none(), "없으면 싣지 않는다");
     }
 
     #[tokio::test]
     async fn tools_call_the_core() {
-        let mut s = server();
-        let r = call(&mut s, "board_add", json!({"kind": "decision", "text": "시험은 pytest로", "detail": "왜"}), json!({"claudecode/toolUseId": "toolu_1"})).await;
+        let s = server();
+        let r = call(&s, "board_add", json!({"kind": "decision", "text": "시험은 pytest로", "detail": "왜"}), json!({"claudecode/toolUseId": "toolu_1"})).await;
         assert!(r.get("isError").is_none(), "{r}");
-        assert_eq!(r["content"][0]["text"], "added: b7 (decision)");
-        let (m, p) = &s.core.calls[0];
+        assert_eq!(text(&r), "added: b7 (decision)");
+        let (m, p) = &s.core().calls()[0];
         assert_eq!(m, method::BOARD_ADD);
         assert_eq!(p, &json!({"sessionId": "s1", "kind": "decision", "text": "시험은 pytest로", "detail": "왜", "toolCallId": "toolu_1", "by": "agent"}));
-        let r = call(&mut s, "board_update", json!({"id": "b7", "done": true, "kind": "todo"}), json!({"claudecode/toolUseId": "toolu_2"})).await;
-        assert_eq!(r["content"][0]["text"], "updated: b7 (decision, done)");
-        let update = s.core.calls.iter().rev().find(|(m, _)| m == method::BOARD_UPDATE).unwrap();
-        assert_eq!(update.1, json!({"sessionId": "s1", "id": "b7", "kind": "todo", "done": true, "toolCallId": "toolu_2", "by": "agent"}));
-        let r = call(&mut s, "board_read", json!({}), json!({})).await;
-        assert_eq!(r["content"][0]["text"], "(the board is empty)\n");
+        let r = call(&s, "board_update", json!({"id": "b7", "done": true, "kind": "todo"}), json!({"claudecode/toolUseId": "toolu_2"})).await;
+        assert_eq!(text(&r), "updated: b7 (decision, done)");
+        assert_eq!(s.core().last(method::BOARD_UPDATE), json!({"sessionId": "s1", "id": "b7", "kind": "todo", "done": true, "toolCallId": "toolu_2", "by": "agent"}));
+        let r = call(&s, "board_read", json!({}), json!({})).await;
+        assert_eq!(text(&r), "(the board is empty)\n");
         // 사용자 칸 이름은 그대로 코어에 넘긴다 (있는 칸인지는 코어가 본다). 칸 제목은 영어 이름으로
-        let last_add = |s: &McpServer<FakeCore>| s.core.calls.iter().rev().find(|(m, _)| m == method::BOARD_ADD).unwrap().1.clone();
-        call(&mut s, "board_add", json!({"kind": "요구사항", "text": "x"}), json!({})).await;
-        assert_eq!(last_add(&s)["kind"], "요구사항");
-        call(&mut s, "board_add", json!({"kind": "결정", "text": "x"}), json!({})).await;
-        assert_eq!(last_add(&s)["kind"], "decision");
+        call(&s, "board_add", json!({"kind": "요구사항", "text": "x"}), json!({})).await;
+        assert_eq!(s.core().last(method::BOARD_ADD)["kind"], "요구사항");
+        call(&s, "board_add", json!({"kind": "결정", "text": "x"}), json!({})).await;
+        assert_eq!(s.core().last(method::BOARD_ADD)["kind"], "decision");
         // 잘못된 인자와 코어 오류는 도구 오류로
-        let r = call(&mut s, "board_add", json!({"kind": " ", "text": "x"}), json!({})).await;
+        for (name, args) in [("board_add", json!({"kind": " ", "text": "x"})), ("board_add", json!({"kind": "note"})), ("nope", json!({}))] {
+            assert_eq!(call(&s, name, args, json!({})).await["isError"], true, "{name}");
+        }
+        let r = call(&s, "board_remove", json!({"id": "b9"}), json!({})).await;
         assert_eq!(r["isError"], true);
-        let r = call(&mut s, "board_add", json!({"kind": "note"}), json!({})).await;
-        assert_eq!(r["isError"], true);
-        let r = call(&mut s, "board_remove", json!({"id": "b9"}), json!({})).await;
-        assert_eq!(r["isError"], true);
-        assert!(r["content"][0]["text"].as_str().unwrap().contains("b9"));
-        let r = call(&mut s, "nope", json!({}), json!({})).await;
-        assert_eq!(r["isError"], true);
+        assert!(text(&r).contains("b9"));
+    }
+
+    #[tokio::test]
+    async fn session_tools_say_what_happened() {
+        let s = server();
+        let r = call(&s, "session_list", json!({}), json!({})).await;
+        assert_eq!(
+            text(&r),
+            "porchr sessions (3). This session: s1.\n- s1 main, idle, /w (this session)\n  - sub-1 sub of s1, idle, /w (1 queued)\n- other main, idle, /w\n",
+            "main 다음에 그 sub"
+        );
+        let r = call(&s, "session_spawn", json!({"message": "a를 맡아 줘", "cwd": "a"}), json!({})).await;
+        assert!(text(&r).starts_with("spawned sub session 11111111-2222-3333-4444-555555555555 in /w/a (permission mode: auto). It started working"), "{r}");
+        assert_eq!(s.core().last(method::SESSION_SPAWN), json!({"parentSessionId": "s1", "text": "a를 맡아 줘", "cwd": "a"}));
+        // 가짜 코어는 보낸 글을 상태로 돌려준다
+        assert!(text(&call(&s, "session_send", json!({"session_id": "sub-1", "message": "delivered"}), json!({})).await).starts_with("delivered to session sub-1-full"));
+        assert!(text(&call(&s, "session_send", json!({"session_id": "sub-1", "message": "queued"}), json!({})).await).contains("after it (2 message(s) ahead)"));
+        assert!(text(&call(&s, "session_send", json!({"session_id": "sub-1", "message": "held"}), json!({})).await).contains("only after the user allows it"));
+        let r = call(&s, "session_send", json!({"session_id": "nope", "message": "x"}), json!({})).await;
+        assert!(r["isError"] == true && text(&r).contains("do not accept messages"), "{r}");
+        for args in [json!({"message": "x"}), json!({"session_id": "a"}), json!({"session_id": "a", "message": " "})] {
+            assert_eq!(call(&s, "session_send", args, json!({})).await["isError"], true);
+        }
+        let r = call(&s, "session_wait", json!({"session_ids": ["sub-1"]}), json!({})).await;
+        assert_eq!(
+            text(&r),
+            "1 of 1 session(s) finished their turns.\n\nsession sub-1 (sub, \"sub 하나\"): its turn ended (end_turn). Its last message, as is:\n결과: 42\n그대로\n",
+            "마지막 글 그대로"
+        );
+        assert_eq!(call(&s, "session_wait", json!({"session_ids": []}), json!({})).await["isError"], true);
+        assert_eq!(call(&s, "session_wait", json!({"session_ids": ["a"], "return_when": "some"}), json!({})).await["isError"], true);
+        call(&s, "session_wait", json!({"session_ids": ["a"], "return_when": "any", "timeout_seconds": 99999}), json!({})).await;
+        assert_eq!(s.core().last(method::SESSION_WAIT)["any"], true);
+        assert!(s.core().last(method::SESSION_WAIT)["timeoutMs"].as_u64().unwrap() <= WAIT_CHUNK.as_millis() as u64, "코어에는 짧게 나눠 묻는다");
+    }
+
+    /// 오래 기다리면 코어에 나눠 묻고, 그 사이 진행 알림 (요청의 progressToken으로). 시간 제한이면 그렇다고 말하고 다시 부르게 한다
+    #[tokio::test]
+    async fn wait_sends_progress_between_chunks_and_times_out() {
+        let core = FakeCore::new(Board::default());
+        let running = || WaitResult { done: false, results: vec![result("sub-1", porchr_proto::SessionState::Running, None)] };
+        core.waits.lock().unwrap().extend([running(), running()]);
+        let s = McpServer::new("s1".into(), core).with_wait_chunk(Duration::from_millis(10));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let msg = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "session_wait", "arguments": {"session_ids": ["sub-1"], "timeout_seconds": 60}, "_meta": {"progressToken": 7}}});
+        let r = s.handle(&msg, &tx).await.unwrap();
+        assert!(text(&r["result"]).starts_with("1 of 1 session(s) finished"), "{r}");
+        let notes: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert_eq!(notes.len(), 2, "덜 끝난 답마다 진행 알림 하나: {notes:?}");
+        assert_eq!((notes[0]["method"].as_str(), notes[0]["params"]["progressToken"].as_i64()), (Some("notifications/progress"), Some(7)));
+        assert_eq!(notes[0]["params"]["message"], "waiting for 1 of 1 porchr session(s)");
+        // 시간 제한
+        let core = FakeCore::new(Board::default());
+        core.waits.lock().unwrap().extend((0..10).map(|_| running()));
+        let s = McpServer::new("s1".into(), core).with_wait_chunk(Duration::from_millis(400));
+        let r = call(&s, "session_wait", json!({"session_ids": ["sub-1"], "timeout_seconds": 0}), json!({})).await;
+        assert!(text(&r).starts_with("timed out after 0s: 0 of 1 session(s) finished their turns. Call session_wait again") && text(&r).contains("no turn has ended yet. Now: still in a turn (running)."), "{r}");
+    }
+
+    /// 요청은 같이 다룬다: 막힌 session_wait 동안에도 보드 도구가 답한다. 취소 알림이 오면 그 요청에는 답하지 않는다
+    #[tokio::test]
+    async fn requests_run_together_and_cancelled_ones_get_no_answer() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let core = FakeCore { gate: Some(gate.clone()), ..FakeCore::new(Board::default()) };
+        let (client, server_io) = tokio::io::duplex(1 << 16);
+        let (srd, swr) = tokio::io::split(server_io);
+        let task = tokio::spawn(serve(McpServer::new("s1".into(), core), tokio::io::BufReader::new(srd), swr));
+        let (crd, mut cwr) = tokio::io::split(client);
+        let mut lines = tokio::io::BufReader::new(crd).lines();
+        let send = |v: Value| format!("{v}\n");
+        let wait = |id: i64| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "session_wait", "arguments": {"session_ids": ["sub-1"]}}});
+        cwr.write_all(send(wait(1)).as_bytes()).await.unwrap();
+        cwr.write_all(send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "board_read", "arguments": {}}})).as_bytes()).await.unwrap();
+        let first: Value = serde_json::from_str(&tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await.unwrap().unwrap().unwrap()).unwrap();
+        assert_eq!(first["id"], 2, "막힌 기다리기보다 보드 읽기가 먼저 답한다: {first}");
+        // 기다리기 1을 취소하고 2번째 기다리기를 연다 → 문을 열면 3만 답한다
+        cwr.write_all(send(json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1, "reason": "user"}})).as_bytes()).await.unwrap();
+        cwr.write_all(send(wait(3)).as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        gate.notify_waiters();
+        let next: Value = serde_json::from_str(&tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await.unwrap().unwrap().unwrap()).unwrap();
+        assert_eq!(next["id"], 3, "{next}");
+        cwr.shutdown().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap().unwrap();
+        assert!(lines.next_line().await.unwrap().is_none(), "취소한 요청에는 답이 없다");
     }
 
     #[test]
     fn everything_claude_reads_is_english() {
         // 안내 글·도구 설명·입력 설명은 영어 하나 (ADR-0028 결정 4). 사용자 칸 이름·설명만 사용자 글 그대로
         let hangul = |s: &str| s.chars().any(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c) || ('\u{3131}'..='\u{318e}').contains(&c));
-        assert!(!hangul(INSTRUCTIONS));
-        assert!(!hangul(&tool_defs().to_string()));
-        assert!(INSTRUCTIONS.contains("Write items in the language of the conversation"), "항목은 대화의 언어로");
-        for t in launch_tools() {
-            assert!(!hangul(&t.description), "{}", t.name);
+        assert!(!hangul(&instructions(&[], false)) && !hangul(&instructions(&[], true)));
+        for sub in [false, true] {
+            assert!(!hangul(&tool_defs(sub).to_string()));
+            for t in launch_tools(sub) {
+                assert!(!hangul(&t.description), "{}", t.name);
+            }
         }
+        assert!(INSTRUCTIONS.contains("Write items in the language of the conversation"), "항목은 대화의 언어로");
     }
 }

@@ -105,6 +105,27 @@
     "SearchResult": {
       "$ref": "#/$defs/SearchResult"
     },
+    "MessageSendParams": {
+      "$ref": "#/$defs/MessageSendParams"
+    },
+    "MessageSendResult": {
+      "$ref": "#/$defs/MessageSendResult"
+    },
+    "SpawnParams": {
+      "$ref": "#/$defs/SpawnParams"
+    },
+    "SpawnResult": {
+      "$ref": "#/$defs/SpawnResult"
+    },
+    "SessionResult": {
+      "$ref": "#/$defs/SessionResult"
+    },
+    "WaitParams": {
+      "$ref": "#/$defs/WaitParams"
+    },
+    "WaitResult": {
+      "$ref": "#/$defs/WaitResult"
+    },
     "SetupResult": {
       "$ref": "#/$defs/SetupResult"
     },
@@ -465,6 +486,23 @@
             "payload"
           ],
           "description": "에이전트가 새 대화를 열어(Claude `/clear`) porchr 세션이 갈렸다 (ADR-0033). 앞 세션 끝(`clearedTo`)과 새 세션 맨 앞\n(`clearedFrom`)에 하나씩. UI는 서로를 가리키는 한 줄로 그린다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "session_message"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionMessage"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ],
+          "description": "다른 porchr 세션이 보낸 글이 이 세션에 닿았다 (세션 우편함, ADR-0035 결정 2). 그 글로 턴을 시작할 때 턴 맨 앞에 글마다 하나\n(쌓인 글은 한 턴에 묶는다). 에이전트에는 porchr가 붙인 틀과 같이 간다 (틀은 README \"porchr가 claude에 더하는 것\", 보낸 줄은 원본에)"
         }
       ],
       "description": "이벤트 봉투. `seq`는 세션마다 1부터 늘어나는 정수이고 2^53을 넘지 않는다 (JavaScript 정밀도)."
@@ -2210,6 +2248,71 @@
       },
       "description": "`/clear`로 갈린 두 세션을 잇는다 (ADR-0033). 앞 세션 쪽에는 `clearedTo`, 새 세션 쪽에는 `clearedFrom`만 있다"
     },
+    "SessionMessage": {
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "description": "우편함의 글 id (`inbox.jsonl`의 그 줄)"
+        },
+        "fromSessionId": {
+          "type": "string",
+          "description": "보낸 세션"
+        },
+        "kind": {
+          "$ref": "#/$defs/SessionMessageKind"
+        },
+        "text": {
+          "type": "string",
+          "description": "보낸 글 그대로. 끝 보고면 sub가 그 턴에 낸 마지막 글 그대로 (줄이거나 고쳐 쓰지 않는다, PHILOSOPHY 1번)"
+        },
+        "sentTs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "보낸 시각 (유닉스 밀리초). 받는 세션이 바빴으면 이 이벤트보다 앞이다"
+        },
+        "stopReason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "끝 보고만: 그 sub 턴의 끝 까닭 (`turn_ended.stopReason`)"
+        },
+        "isError": {
+          "type": "boolean",
+          "description": "끝 보고만: 그 sub 턴이 오류로 끝났다"
+        }
+      },
+      "required": [
+        "messageId",
+        "fromSessionId",
+        "kind",
+        "text",
+        "sentTs"
+      ],
+      "description": "세션 우편함에서 닿은 글 하나 (ADR-0035)"
+    },
+    "SessionMessageKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "message",
+          "description": "보낸 글 (`session_spawn`의 첫 글, `session_send`)"
+        },
+        {
+          "type": "string",
+          "const": "result",
+          "description": "sub의 끝 보고: 부모가 보낸 글로 시작한 sub의 턴이 끝났고, 그 마지막 글이다 (ADR-0035 결정 4)"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+        }
+      ],
+      "description": "우편함 글의 종류"
+    },
     "SessionInfo": {
       "type": "object",
       "properties": {
@@ -2295,6 +2398,19 @@
             "null"
           ],
           "description": "부모 세션 (ADR-0018·0035 결정 1). 있으면 sub, 없으면 main. 깊이는 한 단계라 부모는 늘 main이다"
+        },
+        "spawnedBy": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "에이전트가 조율 도구로 띄운 sub면 띄운 세션 (ADR-0035 결정 4)"
+        },
+        "queuedMessages": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "우편함에서 전하기를 기다리는 글 수 (턴이 끝나면 전한다, ADR-0035 결정 2). 사용자의 허락을 기다리며 잡아 둔 글은 빼고 센다\n(그것은 `pendingPermissions`에 있다)"
         }
       },
       "required": [
@@ -3363,6 +3479,11 @@
         },
         {
           "type": "string",
+          "const": "message",
+          "description": "다른 세션이 보낸 글 (세션 우편함의 받은 글·끝 보고, `session_message`)"
+        },
+        {
+          "type": "string",
           "const": "unknown",
           "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
         }
@@ -3482,6 +3603,297 @@
         "end"
       ],
       "description": "글 안의 자리: `[start, end)`. 글자(유니코드 스칼라 값) 단위다 (바이트가 아니다)"
+    },
+    "MessageSendParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "받는 세션 (앞 4글자 이상이 겹치지 않으면 줄여 써도 된다)"
+        },
+        "text": {
+          "type": "string"
+        },
+        "fromSessionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "보낸 세션 (porchr MCP 서버가 준다. MCP를 붙이지 못하는 에이전트는 `porchr send --from`)"
+        },
+        "launchId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id. 코어는 보낸 세션을 그 프로세스가 지금 붙은 세션으로 본다\n(`/clear`로 넘어갔을 때, ADR-0033)"
+        }
+      },
+      "required": [
+        "sessionId",
+        "text"
+      ],
+      "description": "`session.message.send`. 보낸 이: `fromSessionId`가 있으면 그 세션의 에이전트(porchr가 틀을 붙여 전한다), 없으면 이 연결의 사용자\n(틀 없이 그대로, 받는 세션이 바쁘면 턴 뒤에)"
+    },
+    "MessageSendResult": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "받는 세션 (전체 id)"
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/MessageStatus"
+        },
+        "ahead": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "`queued`일 때: 앞에서 기다리는 글 수",
+          "default": 0
+        }
+      },
+      "required": [
+        "sessionId",
+        "messageId",
+        "status"
+      ],
+      "description": "`session.message.send`의 결과"
+    },
+    "MessageStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "delivered",
+          "description": "받는 세션이 쉬고 있어서 그 글로 턴을 시작했다"
+        },
+        {
+          "type": "string",
+          "const": "queued",
+          "description": "받는 세션이 턴 중이라 우편함에서 기다린다 (그 턴이 끝나면 전한다)"
+        },
+        {
+          "type": "string",
+          "const": "held",
+          "description": "받는 세션이 우회(bypass) 모드라 사용자의 허락을 기다린다 (받는 세션의 권한 요청, ADR-0035 결정 6)"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
+        }
+      ],
+      "description": "보낸 글이 어떻게 됐나"
+    },
+    "SpawnParams": {
+      "type": "object",
+      "properties": {
+        "parentSessionId": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "launchId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "porchr MCP 서버가 준다 ([`MessageSendParams::launch_id`]와 같다: 부모를 그 프로세스가 지금 붙은 세션으로 본다)"
+        }
+      },
+      "required": [
+        "parentSessionId",
+        "text"
+      ],
+      "description": "`session.spawn`: `parentSessionId` 아래 sub를 만들고 `text`를 첫 글로 보낸다. 폴더는 부모 폴더이거나 그 아래(상대 경로는 부모 폴더에서),\n권한 모드는 부모 것 그대로 (ADR-0035 결정 1). 부모가 sub면 `BAD_PARENT`, 같이 도는 sub가 상한이면 `SUB_LIMIT`"
+    },
+    "SpawnResult": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionInfo",
+          "description": "만든 sub"
+        },
+        "message": {
+          "$ref": "#/$defs/MessageSendResult",
+          "description": "첫 글"
+        }
+      },
+      "required": [
+        "session",
+        "message"
+      ],
+      "description": "`session.spawn`의 결과"
+    },
+    "SessionResult": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SessionState"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "parentSessionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastTurn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "마지막으로 끝난 턴 (아직 끝난 턴이 없으면 없다). 지금 턴이 도는 중이면 그 앞 턴이다"
+        },
+        "queuedMessages": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "우편함에서 전하기를 기다리는 글 수",
+          "default": 0
+        },
+        "waiting": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "사용자의 답을 기다리는 수 (권한 요청 + 질문 + 잡아 둔 글)",
+          "default": 0
+        }
+      },
+      "required": [
+        "sessionId",
+        "state",
+        "cwd"
+      ],
+      "description": "`session.result`의 결과 (`session.wait`의 세션마다)"
+    },
+    "TurnResult": {
+      "type": "object",
+      "properties": {
+        "turnStartSeq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "그 턴이 시작된 seq"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "그 턴의 `turn_ended` seq"
+        },
+        "stopReason": {
+          "type": "string"
+        },
+        "isError": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "에이전트가 그 턴에 낸 마지막 글 그대로 (서브에이전트 안쪽 글은 빼고). 글 없이 끝났으면 없다"
+        }
+      },
+      "required": [
+        "turnStartSeq",
+        "seq",
+        "stopReason"
+      ],
+      "description": "끝난 턴 하나의 결과"
+    },
+    "WaitParams": {
+      "type": "object",
+      "properties": {
+        "sessionIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "기다릴 세션들 (앞 4글자 이상)"
+        },
+        "timeoutMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "이만큼까지 기다린다 (밀리초). 없으면 기다리지 않고 지금 결과"
+        },
+        "any": {
+          "type": "boolean",
+          "description": "하나만 끝나도 돌아온다 (없으면 모두 끝날 때까지)"
+        },
+        "fromSessionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "기다리는 세션 (porchr MCP 서버가 준다). 돌려준 sub의 끝 보고가 이 세션의 우편함에서 아직 기다리면 뺀다 (두 번 받지 않게, ADR-0035 결정 4).\n빼는 것은 기다린 것이 끝났거나(`done`) `consume`일 때, 그리고 기다리는 세션이 기다리기를 시작한 그 턴 안일 때만이다"
+        },
+        "consume": {
+          "type": "boolean",
+          "description": "이 결과를 에이전트에게 돌려준다 (나눠 묻는 기다리기의 마지막 조각): 끝나지 않았어도 끝난 세션의 보고를 뺀다"
+        },
+        "launchId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sessionIds"
+      ],
+      "description": "`session.wait`"
+    },
+    "WaitResult": {
+      "type": "object",
+      "properties": {
+        "done": {
+          "type": "boolean",
+          "description": "기다린 것이 끝났다 (`any`면 하나라도, 아니면 모두). false면 시간 제한"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionResult"
+          },
+          "description": "준 차례대로"
+        }
+      },
+      "required": [
+        "done",
+        "results"
+      ],
+      "description": "`session.wait`의 결과"
     },
     "SetupResult": {
       "type": "object",

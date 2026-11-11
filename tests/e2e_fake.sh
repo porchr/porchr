@@ -411,7 +411,7 @@ sleep 0.3
 "$BIN" prompt "$SIDB" "보드 시험" --wait > "$TMP/board1.txt"
 unset PORCHR_FAKE_MCP_CALLS
 grep -q -- '"--mcp-config", "{\\"mcpServers\\":{\\"porchr\\":{\\"args\\":\[\\"mcp\\",\\"--session\\",\\"'"$SIDB"'\\",\\"--socket\\"' "$TMP/argv-board.log" || fail "porchr MCP 서버를 --mcp-config로 붙여야 한다: $(cat "$TMP/argv-board.log")"
-grep -q -- '"--allowedTools", "mcp__porchr__board_read,mcp__porchr__board_add,mcp__porchr__board_update,mcp__porchr__board_remove"' "$TMP/argv-board.log" || fail "보드 도구는 묻지 않게 넘겨야 한다"
+grep -q -- '"--allowedTools", "mcp__porchr__board_read,mcp__porchr__board_add,mcp__porchr__board_update,mcp__porchr__board_remove,mcp__porchr__session_list,mcp__porchr__session_wait"' "$TMP/argv-board.log" || fail "보드 도구와 세션 목록·기다리기는 묻지 않게 넘겨야 한다 (띄우기·보내기는 사용자의 권한 모드, ADR-0035 결정 5)"
 grep -q "\[도구\] 보드 + 정할 것: 시험 도구를 무엇으로 할지" "$TMP/board1.txt" || fail "보드 도구 호출이 짧은 제목으로 보여야 한다: $(cat "$TMP/board1.txt")"
 grep -q "\[도구\] 보드 b1 → 결정: 시험은 pytest로" "$TMP/board1.txt" || fail "보드 고치기 제목: $(cat "$TMP/board1.txt")"
 "$BIN" board "$SIDB" --json > "$TMP/board.json"
@@ -549,7 +549,8 @@ for k in ["ANTHROPIC_API_KEY", "CLAUDECODE", "HERDR_PANE_ID", "ORCA_PANE_KEY", "
 assert l["envPassed"] == ["ANTHROPIC_BASE_URL"], l["envPassed"]
 m = l["mcpServers"][0]
 assert m["name"] == "porchr" and m["instructions"].startswith("porchr context board:") and "language of the conversation" in m["instructions"], m
-assert [t["name"] for t in m["tools"]] == ["board_read", "board_add", "board_update", "board_remove"]
+assert [t["name"] for t in m["tools"]] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_spawn", "session_send", "session_wait"], "main에는 세션 조율 도구 넷도 (ADR-0035)"
+assert m["allowedTools"] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_wait"], m["allowedTools"]
 assert l["controlRequests"] == ["initialize", "mcp_status", "get_settings"]
 outs = [e["payload"] for e in evs if e["kind"] == "agent_output"]
 assert any(o["kind"] == "stderr" and o["text"] == "가짜 경고: 무엇" for o in outs), outs
@@ -672,7 +673,8 @@ assert all(r.get("by") in ("user", "porchr") for r in ins), "입력 줄마다 by
 assert all("by" not in r and "client" not in r for r in recs if r["dir"] in ("out", "err")), "CLI가 낸 줄에는 by가 없다"
 PY
 pass "원본: 실행마다 머리줄(형식·porchr·어댑터 버전), CLI 줄은 바이트 그대로, 입력 줄은 by·client"
-"$BIN" events "$SIDF" | grep '"kind":"agent_launch"' | grep -q "\"porchrVersion\":\"$VER\"" || fail "agent_launch에 porchr 버전"
+# grep -c로 다 읽는다 (agent_launch 줄이 커서 grep -q가 먼저 닫으면 앞 grep이 SIGPIPE로 끝나 pipefail이 실패로 본다)
+[ "$(grep '"kind":"agent_launch"' <<<"$("$BIN" events "$SIDF")" | grep -c "\"porchrVersion\":\"$VER\"")" -ge 1 ] || fail "agent_launch에 porchr 버전"
 grep -q "fake-user@example.com" "$TMP/raw-f.jsonl" || fail "원본에는 계정 이메일이 그대로 있다 (원본 안은 손대지 않는다)"
 grep '"dir":"run"' "$TMP/raw-f.jsonl" | grep -q "fake-user" && fail "실행 머리줄에 계정 정보"
 LEAK="$(grep -rla "fake-user@example.com" "$TMP/state" | grep -v '/raw\.' || true)"
@@ -906,5 +908,133 @@ grep -qE "$MAIN2|$SUB4" <<<"$("$BIN" ls)" && fail "다시 띄워도 지운 세�
 grep "^$SUB3 " <<<"$("$BIN" ls)" | grep -q "부모=" && fail "다시 띄워도 올린 sub는 main이다"
 "$BIN" stop > /dev/null
 pass "main·sub 지우기: 같이(기본) sub까지 휴지통으로 / main만(--keep-subs) sub는 main으로 올린다 / sub만 지우면 main은 그대로"
+
+# 세션 우편함·조율 도구 (ADR-0035 결정 2~11, 로드맵 P4-2a): 가짜 claude가 폴더마다 각본대로 porchr MCP 도구를 부른다.
+# main이 session_spawn → sub가 한 턴 → session_wait가 sub의 마지막 글을 그대로 / 기다리지 않고 끝낸 main은 sub가 끝나면 그 글로
+# 스스로 턴을 시작한다 / 도는 세션에 보낸 글은 그 턴 뒤에 / sub에는 session_spawn이 없다 / 같이 도는 sub 상한 / 받기 끔 /
+# 같은 글 되풀이 / 우회 모드 세션은 잡아 두고 사용자가 허락하면 전한다 / 코어를 다시 띄워도 우편함의 글이 남는다
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_ARGV_LOG="$TMP/argv-mail.log"
+export PORCHR_FAKE_SCRIPT_DIR="$TMP/script" PORCHR_FAKE_PROMPT_LOG="$TMP/prompts.log" PORCHR_FAKE_MCP_LOG="$TMP/mcp.log"
+mkdir -p "$PORCHR_FAKE_SCRIPT_DIR"
+script() { printf '%s' "$2" > "$PORCHR_FAKE_SCRIPT_DIR/$1.json"; }
+turns_of() { "$BIN" events "$1" | grep -c '"kind":"turn_ended"' || true; }
+prompts_of() { python3 -I -c 'import json,sys; [print(json.dumps(r["text"],ensure_ascii=False)) for r in map(json.loads,open(sys.argv[1])) if r["cwd"]==sys.argv[2]]' "$TMP/prompts.log" "$1"; }
+mcp_of() { python3 -I -c 'import json,sys; [print(json.dumps(r,ensure_ascii=False)) for r in map(json.loads,open(sys.argv[1])) if r["cwd"]==sys.argv[2] and r.get("name")==sys.argv[3]]' "$TMP/mcp.log" "$1" "$2"; }
+sub_in() { python3 -I - "$TMP/state/sessions" "$1" "$2" <<'PY'
+import json, os, sys
+for d in os.listdir(sys.argv[1]):
+    p = os.path.join(sys.argv[1], d, "session.json")
+    if os.path.exists(p):
+        m = json.load(open(p))
+        if m.get("parentSessionId") == sys.argv[2] and os.path.basename(m["cwd"]) == sys.argv[3]:
+            print(m["sessionId"])
+PY
+}
+mkdir -p "$SANDBOX/orch/a" "$SANDBOX/orch2/b" "$SANDBOX/orch3/c" "$SANDBOX/orch3/d" "$SANDBOX/peer"
+: > "$TMP/prompts.log"; : > "$TMP/mcp.log"
+
+# ① 띄우고 기다리기: sub의 마지막 글이 그대로 돌아온다. 기다림이 받아 간 끝 보고는 main 우편함에 다시 넣지 않는다
+script orch.0 '{"calls":[{"name":"session_spawn","arguments":{"message":"a를 맡아 줘: 답은 42","cwd":"a"}},{"name":"session_wait","arguments":{"session_ids":["$spawned"]}}],"reply":"main 끝"}'
+script a.0 '{"sleep":0.4,"reply":"a 결과: 42\n두 줄째 그대로"}'
+ORCH="$("$BIN" new --cwd "$SANDBOX/orch")"
+"$BIN" prompt "$ORCH" "a에게 일을 맡겨" --wait > "$TMP/orch.txt"
+SUBA="$(sub_in "$ORCH" a)"
+[ -n "$SUBA" ] || fail "session_spawn이 main 아래 sub를 만든다: $(cat "$TMP/mcp.log")"
+[ "$(meta_of "$SUBA" spawnedBy)" = "$ORCH" ] || fail "에이전트가 띄운 sub는 session.json에 spawnedBy: $(cat "$TMP/state/sessions/$SUBA/session.json")"
+mcp_of orch session_spawn | grep -q '"isError": false' || fail "session_spawn 결과: $(mcp_of orch session_spawn)"
+W="$(mcp_of orch session_wait)"
+python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); assert not r["isError"] and "a 결과: 42\n두 줄째 그대로" in r["text"], r' "$W" || fail "session_wait가 sub의 마지막 글을 그대로 돌려준다: $W"
+prompts_of a | head -1 | grep -q 'Not typed by the user' || fail "sub가 받은 첫 글에 porchr의 틀: $(prompts_of a)"
+prompts_of a | head -1 | grep -q 'a를 맡아 줘: 답은 42' || fail "sub가 받은 첫 글에 main이 보낸 글 그대로: $(prompts_of a)"
+grep '"dir":"in"' "$TMP/state/sessions/$SUBA/raw.jsonl" | grep '"type":"user"' | head -1 | grep -q '"by":"agent","fromSession":"'"$ORCH"'"' || fail "sub 원본의 입력 줄에 보낸 이 agent·보낸 세션: $(grep '"dir":"in"' "$TMP/state/sessions/$SUBA/raw.jsonl" | head -3)"
+"$BIN" events "$SUBA" | grep '"kind":"session_message"' | grep -q '"fromSessionId":"'"$ORCH"'".*"text":"a를 맡아 줘: 답은 42"' || fail "sub 기록에 받은 글 이벤트: $("$BIN" events "$SUBA" | head -5)"
+grep "^$SUBA " <<<"$("$BIN" ls)" | grep -q "부모=${ORCH:0:8}" || fail "띄운 sub는 ls에서 main 아래"
+sleep 0.5
+[ "$(turns_of "$ORCH")" = 1 ] || fail "기다림이 받아 간 끝 보고로 main이 턴을 또 시작하지 않는다: $(turns_of "$ORCH")"
+[ ! -s "$TMP/state/sessions/$ORCH/inbox.jsonl" ] || fail "받아 간 끝 보고는 main 우편함에 남지 않는다: $(cat "$TMP/state/sessions/$ORCH/inbox.jsonl")"
+grep -q '"tools": \[.*"session_spawn"' <<<"$(grep '"cwd": "orch"' "$TMP/mcp.log" | grep '"tools"')" || fail "main의 MCP 도구에 session_spawn"
+grep '"cwd": "a"' "$TMP/mcp.log" | grep '"tools"' | grep -q session_spawn && fail "sub에는 session_spawn이 없다 (깊이 한 단계)"
+grep '"cwd": "a"' "$TMP/mcp.log" | grep '"tools"' | grep -q '"session_wait"' || fail "sub에도 목록·보내기·기다리기는 있다"
+"$BIN" events "$SUBA" | grep '"kind":"agent_launch"' | python3 -I -c '
+import json, sys
+l = json.loads(sys.stdin.readline())["payload"]
+allowed = [a for g in l["args"] if g["group"] == "allowed_tools" for a in g["args"]][1]
+assert "mcp__porchr__session_list" in allowed and "mcp__porchr__session_wait" in allowed, allowed
+assert "session_send" not in allowed and "session_spawn" not in allowed, "띄우기·보내기는 사용자의 권한 모드가 정한다"
+tools = [t["name"] for t in l["mcpServers"][0]["tools"]]
+assert "session_spawn" not in tools and "session_send" in tools, tools
+assert "session_send" in l["mcpServers"][0]["instructions"], "안내 글에 조율 부분"
+' || fail "sub의 agent_launch: 묻지 않는 도구는 목록·기다리기만, 도구 목록·안내 글"
+pass "우편함: session_spawn → sub 한 턴 → session_wait가 마지막 글을 그대로, 틀·보낸 이(agent·세션)·받은 글 이벤트, sub에는 띄우기가 없다"
+
+# ② 기다리지 않고 끝낸 main: sub가 끝나면 그 마지막 글이 main 우편함으로 가서 main이 스스로 턴을 시작한다
+# ③ 도는 세션에 보낸 글(사용자 porchr send)은 그 턴 뒤에 전한다 (사용자가 보낸 글이라 틀이 없다, 끝 보고도 하지 않는다)
+script orch2.0 '{"calls":[{"name":"session_spawn","arguments":{"message":"b를 맡아 줘","cwd":"b"}}],"reply":"기다리지 않고 쉰다"}'
+script orch2.1 '{"reply":"보고 받음"}'
+script b.0 '{"sleep":1.2,"reply":"b 결과"}'
+script b.1 '{"reply":"추가 일 끝"}'
+ORCH2="$("$BIN" new --cwd "$SANDBOX/orch2")"
+"$BIN" prompt "$ORCH2" "b에게 맡기고 쉬어" --wait > /dev/null
+SUBB="$(sub_in "$ORCH2" b)"
+[ -n "$SUBB" ] || fail "orch2가 sub b를 띄운다"
+wait_state "$SUBB" running || fail "sub b가 돈다"
+OUT="$("$BIN" send "$SUBB" "추가 일도 해 줘")" || fail "porchr send: $OUT"
+grep -q "대기" <<<"$OUT" || fail "도는 세션에 보낸 글은 대기: $OUT"
+grep -q "^$SUBB .*우편함=1" <<<"$("$BIN" ls)" || fail "ls에 우편함에 기다리는 글 수: $("$BIN" ls)"
+wait_for '[ "$(turns_of "$ORCH2")" = 2 ]' || fail "main은 sub의 끝 보고로 스스로 턴을 시작한다: $(turns_of "$ORCH2")"
+prompts_of orch2 | sed -n 2p | grep -q 'b 결과' || fail "main이 받은 끝 보고에 sub의 마지막 글 그대로: $(prompts_of orch2)"
+"$BIN" events "$ORCH2" | grep '"kind":"session_message"' | grep -q '"fromSessionId":"'"$SUBB"'","kind":"result"' || fail "main 기록에 끝 보고 이벤트: $("$BIN" events "$ORCH2" | grep session_message)"
+wait_for '[ "$(turns_of "$SUBB")" = 2 ]' || fail "대기한 글은 sub의 턴이 끝난 뒤에 전한다"
+[ "$(prompts_of b | sed -n 2p)" = '"추가 일도 해 줘"' ] || fail "사용자가 보낸 글은 틀 없이 그대로: $(prompts_of b)"
+grep '"dir":"in"' "$TMP/state/sessions/$SUBB/raw.jsonl" | grep '"type":"user"' | sed -n 2p | grep -q '"by":"user","client":"porchr-cli"' || fail "porchr send는 보낸 이가 사용자"
+sleep 0.5
+[ "$(turns_of "$ORCH2")" = 2 ] || fail "사용자가 연 sub 턴의 끝은 main에 보고하지 않는다: $(turns_of "$ORCH2")"
+pass "우편함: 기다리지 않은 main은 sub의 끝 보고로 턴을 시작한다, 도는 세션에 보낸 글은 턴 뒤에 (porchr send)"
+
+# ④ 같이 도는 sub 상한 (설정 max_running_subs), ⑤ 같은 글 되풀이는 버린다
+printf "$KO"'[orchestration]\nmax_running_subs = 1\n' > "$PORCHR_CONFIG"
+script orch3.0 '{"calls":[{"name":"session_spawn","arguments":{"message":"c를 맡아 줘","cwd":"c"}},{"name":"session_spawn","arguments":{"message":"d를 맡아 줘","cwd":"d"}},{"name":"session_send","arguments":{"session_id":"$spawned","message":"덧붙임"}},{"name":"session_send","arguments":{"session_id":"$spawned","message":"덧붙임"}}],"reply":"main3 끝"}'
+script c.0 '{"sleep":1.0,"reply":"c 결과"}'
+ORCH3="$("$BIN" new --cwd "$SANDBOX/orch3")"
+"$BIN" prompt "$ORCH3" "둘에게 맡겨" --wait > /dev/null
+mcp_of orch3 session_spawn | sed -n 2p | grep -q '"isError": true' || fail "상한을 넘는 띄우기는 도구 오류: $(mcp_of orch3 session_spawn)"
+mcp_of orch3 session_spawn | sed -n 2p | grep -q 'max_running_subs' || fail "상한 오류 글에 설정 이름: $(mcp_of orch3 session_spawn)"
+[ -z "$(sub_in "$ORCH3" d)" ] || fail "상한을 넘으면 sub를 만들지 않는다"
+mcp_of orch3 session_send | sed -n 1p | grep -q '"isError": false' || fail "도는 sub에 보내기: $(mcp_of orch3 session_send)"
+mcp_of orch3 session_send | sed -n 2p | grep -q '"isError": true' || fail "아직 전하지 않은 같은 글은 버린다: $(mcp_of orch3 session_send)"
+pass "우편함: 같이 도는 sub 상한(도구 오류, 만들지 않는다), 같은 글 되풀이는 버린다"
+
+# ⑥ 받기 끔 (설정 inbound = "refuse"): 다른 세션의 글은 받지 않는다. 사용자의 porchr send는 받는다
+printf "$KO"'[orchestration]\ninbound = "refuse"\n' > "$PORCHR_CONFIG"
+PEER="$("$BIN" new --cwd "$SANDBOX/peer")"
+script orch.1 '{"calls":[{"name":"session_send","arguments":{"session_id":"'"$PEER"'","message":"받기 끔 시험"}}],"reply":"x"}'
+"$BIN" prompt "$ORCH" "peer에게" --wait > /dev/null
+mcp_of orch session_send | tail -1 | grep -q '"isError": true' || fail "받기를 끄면 보내기는 도구 오류: $(mcp_of orch session_send)"
+mcp_of orch session_send | tail -1 | grep -q 'inbound' || fail "받기 끔 오류 글에 설정 이름: $(mcp_of orch session_send)"
+OUT="$("$BIN" send "$PEER" "사용자는 보낸다")" || fail "받기를 꺼도 사용자의 porchr send는 받는다: $OUT"
+wait_for '[ "$(turns_of "$PEER")" = 1 ]' || fail "쉬던 세션은 사용자가 보낸 글로 턴을 시작한다"
+printf "$KO" > "$PORCHR_CONFIG"
+pass "우편함: 받기 끔이면 다른 세션의 글은 도구 오류, 사용자의 porchr send는 받는다"
+
+# ⑦ 우회 모드 세션: 보낸 세션이 우회 모드가 아니면 잡아 두고 사용자가 허락하면 전한다 (권한 요청 창을 다시 쓴다)
+# ⑧ 코어를 다시 띄워도 우편함의 글(잡아 둔 글)이 남는다
+BYP="$("$BIN" new --cwd "$SANDBOX/peer" --permission-mode bypassPermissions)"
+script orch.2 '{"calls":[{"name":"session_send","arguments":{"session_id":"'"$BYP"'","message":"우회 세션에 보낸 글"}}],"reply":"x"}'
+"$BIN" prompt "$ORCH" "우회 세션에" --wait > /dev/null
+mcp_of orch session_send | tail -1 | grep -q '"isError": false' || fail "잡아 둔 것도 보내기는 성공: $(mcp_of orch session_send)"
+mcp_of orch session_send | tail -1 | grep -q 'held' || fail "보낸 쪽에 잡아 뒀다고 알린다: $(mcp_of orch session_send)"
+grep "^$BYP " <<<"$("$BIN" ls)" | grep -q "권한대기=1" || fail "잡아 둔 글은 받는 세션의 답 대기: $("$BIN" ls)"
+"$BIN" events "$BYP" | grep -q '"kind":"permission_request"' || fail "받는 세션에 권한 요청 이벤트"
+[ "$(turns_of "$BYP")" = 0 ] || fail "허락 전에는 전하지 않는다"
+"$BIN" stop > /dev/null
+grep -q "우회 세션에 보낸 글" "$TMP/state/sessions/$BYP/inbox.jsonl" || fail "우편함 파일이 원본: $(cat "$TMP/state/sessions/$BYP/inbox.jsonl" 2>&1)"
+grep "^$BYP " <<<"$("$BIN" ls)" | grep -q "권한대기=1" || fail "코어를 다시 띄워도 잡아 둔 글이 남는다: $("$BIN" ls)"
+"$BIN" allow "$BYP" > /dev/null || fail "잡아 둔 글을 허락한다"
+wait_for '[ "$(turns_of "$BYP")" = 1 ]' || fail "허락하면 전한다"
+prompts_of peer | tail -1 | grep -q "우회 세션에 보낸 글" || fail "우회 세션이 받은 글: $(prompts_of peer)"
+grep -q -- '"--permission-mode", "bypassPermissions"' "$TMP/argv-mail.log" || fail "우회 세션은 우회 모드로 뜬다"
+"$BIN" stop > /dev/null
+unset PORCHR_FAKE_SCRIPT_DIR PORCHR_FAKE_PROMPT_LOG PORCHR_FAKE_MCP_LOG
+pass "우편함: 우회 모드 세션은 잡아 두고(답 대기) 허락하면 전한다, 우편함 파일이 원본이라 코어를 다시 띄워도 남는다"
 
 echo "PASS"

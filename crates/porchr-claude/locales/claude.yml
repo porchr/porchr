@@ -110,3 +110,20 @@ claude.board_reopen:
 claude.board_remove:
   en: "Board - %{id}"
   ko: "보드 - %{id}"
+
+# ── tools.rs: 세션 조율 도구 제목 (ADR-0035) ──
+claude.session_list:
+  en: "List porchr sessions"
+  ko: "세션 목록"
+claude.session_spawn:
+  en: "Spawn sub: %{text}"
+  ko: "sub 띄우기: %{text}"
+claude.session_send:
+  en: "Send to session %{id}: %{text}"
+  ko: "세션 %{id}에 보내기: %{text}"
+claude.session_wait_one:
+  en: "Wait for session %{id}"
+  ko: "세션 %{id} 기다리기"
+claude.session_wait:
+  en: "Wait for %{n} sessions"
+  ko: "세션 %{n}개 기다리기"

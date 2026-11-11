@@ -75,6 +75,7 @@ pub fn describe(name: &str, input: &Value, cwd: &Path) -> ToolDesc {
             (t!("claude.tool_question", question = short(first)).into_owned(), ToolKind::Other, vec![], vec![])
         }
         n if n.starts_with("mcp__porchr__board_") => (board_title(&n["mcp__porchr__".len()..], input), ToolKind::Think, vec![], vec![]),
+        n if n.starts_with("mcp__porchr__session_") => (session_title(&n["mcp__porchr__".len()..], input, porchr_core::lang::current()), ToolKind::Other, vec![], vec![]),
         _ => (name.into(), ToolKind::Other, vec![], vec![]),
     };
     let locations = if path.is_empty() { vec![] } else { locations };
@@ -112,6 +113,29 @@ fn board_title_in(tool: &str, input: &Value, lang: porchr_core::lang::Lang) -> S
         }
         "board_remove" => t!("claude.board_remove", locale = loc, id = id).into_owned(),
         other => t!("claude.board_item", locale = loc, id = other).into_owned(),
+    }
+}
+
+/// porchr 세션 조율 도구의 제목 (ADR-0035): `sub 띄우기: 글`, `세션 1a2b3c4d에 보내기: 글`, `세션 2개 기다리기`, `세션 목록`.
+/// 글 언어로 쓴다 (사람이 보는 도구 제목이다). 보낸 글 전부는 도구 입력(rawInput)에 그대로 있다
+fn session_title(tool: &str, input: &Value, lang: porchr_core::lang::Lang) -> String {
+    let loc = lang.code();
+    let msg = || short(s(input, "message").unwrap_or("").lines().next().unwrap_or(""));
+    match tool {
+        "session_list" => t!("claude.session_list", locale = loc).into_owned(),
+        "session_spawn" => t!("claude.session_spawn", locale = loc, text = msg()).into_owned(),
+        "session_send" => {
+            let id: String = s(input, "session_id").unwrap_or("?").chars().take(8).collect();
+            t!("claude.session_send", locale = loc, id = id, text = msg()).into_owned()
+        }
+        "session_wait" => {
+            let ids: Vec<String> = input["session_ids"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).map(|v| v.chars().take(8).collect()).collect();
+            match ids.as_slice() {
+                [one] => t!("claude.session_wait_one", locale = loc, id = one).into_owned(),
+                _ => t!("claude.session_wait", locale = loc, n = ids.len()).into_owned(),
+            }
+        }
+        other => other.to_string(),
     }
 }
 
@@ -175,6 +199,18 @@ mod tests {
         assert_eq!(d("mcp__porchr__board_read", json!({})).title, "보드 읽기");
         assert_eq!(d("mcp__porchr__board_read", json!({})).kind, ToolKind::Think);
         assert_eq!(d("mcp__other__x", json!({})).title, "mcp__other__x");
+    }
+
+    #[test]
+    fn session_tools_have_short_titles_in_both_languages() {
+        use porchr_core::lang::Lang;
+        let t = |n: &str, i: Value, l| session_title(n, &i, l);
+        assert_eq!(t("session_spawn", json!({"message": "a를 맡아 줘\n자세히"}), Lang::Ko), "sub 띄우기: a를 맡아 줘");
+        assert_eq!(t("session_send", json!({"session_id": "1a2b3c4d-5e6f", "message": "더"}), Lang::Ko), "세션 1a2b3c4d에 보내기: 더");
+        assert_eq!(t("session_wait", json!({"session_ids": ["1a2b3c4d-5e6f"]}), Lang::Ko), "세션 1a2b3c4d 기다리기");
+        assert_eq!(t("session_wait", json!({"session_ids": ["a", "b"]}), Lang::En), "Wait for 2 sessions");
+        assert_eq!(t("session_list", json!({}), Lang::En), "List porchr sessions");
+        assert_eq!(t("session_spawn", json!({"message": "x"}), Lang::En), "Spawn sub: x");
     }
 
     #[test]

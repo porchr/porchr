@@ -71,6 +71,17 @@ fn parse_in<T: DeserializeOwned>(params: Value, lang: porchr_proto::Lang) -> Res
     serde_json::from_value(params).map_err(|e| rpc_err(code::INVALID_PARAMS, t!("rpc.bad_params", locale = lang.code(), error = e)))
 }
 
+/// `session.wait` 한 번에 기다리는 가장 긴 시간 (porchr MCP 서버는 이보다 짧게 나눠 부르며 진행 알림을 보낸다)
+const WAIT_MAX_MS: u64 = 30 * 60 * 1000;
+
+/// 조율 요청의 글 언어: porchr MCP 서버가 부르면(실행 id가 있다) Claude에게 가는 글이라 영어 하나, 아니면 설정의 글 언어 (ADR-0028 결정 4)
+fn mcp_lang(launch_id: Option<&str>) -> porchr_proto::Lang {
+    match launch_id {
+        Some(_) => porchr_proto::Lang::En,
+        None => porchr_client::lang::current(),
+    }
+}
+
 /// 보드 요청의 글 언어 (`by = "agent"`면 영어, ADR-0028 결정 4). 인자를 읽기 전에 정해서 인자 오류·세션 찾기 오류도 같은 언어다
 fn board_lang_of(params: &Value) -> porchr_proto::Lang {
     crate::hub::board_lang(params.get("by").and_then(Value::as_str))
@@ -162,7 +173,17 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                         client = Some(p.client);
                     }
                 }
-                let reply = dispatch(&hub, m, req.params, &Author::user(client.clone())).await;
+                let author = Author::user(client.clone());
+                let reply = if m == method::SESSION_WAIT {
+                    // 오래 기다리는 요청: 부른 쪽이 연결을 닫으면(MCP 서버가 취소했다) 그만둔다. 그래야 취소된 기다리기가 끝 보고를 빼지
+                    // 않는다 (검토 R1). 다음 요청이 와 있으면 읽지 않고 그대로 둔다
+                    tokio::select! {
+                        r = dispatch(&hub, m, req.params, &author) => r,
+                        _ = closed(lines.get_mut()) => break,
+                    }
+                } else {
+                    dispatch(&hub, m, req.params, &author).await
+                };
                 let _ = tx.send(match reply { Ok(v) => ok_line(id, v), Err(e) => err_line(id, e) }).await;
             }
         }
@@ -174,6 +195,16 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
     drop(tx);
     let _ = writer.await;
     Ok(())
+}
+
+/// 읽는 쪽이 닫힐 때까지 기다린다 (읽은 것은 버퍼에 그대로 둔다). 다음 줄이 와 있으면 끝나지 않는다
+async fn closed<R: tokio::io::AsyncRead + Unpin>(rd: &mut BufReader<R>) {
+    loop {
+        match rd.fill_buf().await {
+            Ok([]) | Err(_) => return,
+            Ok(_) => std::future::pending::<()>().await,
+        }
+    }
 }
 
 /// `user`: 이 연결로 온 입력을 보낸 주체 (사용자, 이 연결의 클라이언트 이름)
@@ -226,6 +257,40 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
                 promoted_subs: d.promoted,
                 ..result(s.id.clone(), d.trash)
             })
+        }
+        method::SESSION_MESSAGE_SEND => {
+            let p: porchr_proto::rpc::MessageSendParams = parse(params)?;
+            let lang = mcp_lang(p.launch_id.as_deref());
+            let to = hub.resolve_in(&p.session_id, lang)?;
+            let from = p.from_session_id.as_deref().map(|f| hub.board_target(f, p.launch_id.as_deref(), lang)).transpose()?;
+            to_value(hub.message_send(&to, p.text, from.as_ref(), user, lang)?)
+        }
+        method::SESSION_SPAWN => {
+            let p: porchr_proto::rpc::SpawnParams = parse(params)?;
+            let lang = mcp_lang(p.launch_id.as_deref());
+            let parent = hub.board_target(&p.parent_session_id, p.launch_id.as_deref(), lang)?;
+            let (sub, message) = hub.spawn(&parent, p.cwd.as_deref(), p.text, lang).await?;
+            to_value(porchr_proto::rpc::SpawnResult { session: sub.info(), message })
+        }
+        method::SESSION_RESULT => {
+            let p: SessionRef = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            to_value(hub.result(&s))
+        }
+        method::SESSION_WAIT => {
+            let p: porchr_proto::rpc::WaitParams = parse(params)?;
+            let lang = mcp_lang(p.launch_id.as_deref());
+            let targets = p.session_ids.iter().map(|id| hub.resolve_in(id, lang)).collect::<Result<Vec<_>, _>>()?;
+            if targets.is_empty() {
+                return Err(rpc_err(code::INVALID_PARAMS, t!("rpc.wait_nothing", locale = lang.code())));
+            }
+            let from = p.from_session_id.as_deref().map(|f| hub.board_target(f, p.launch_id.as_deref(), lang)).transpose()?;
+            // 자기 턴은 기다리는 동안 끝나지 않는다 (검토 R10)
+            if from.as_ref().is_some_and(|f| targets.iter().any(|t| t.id == f.id)) {
+                return Err(rpc_err(code::INVALID_PARAMS, t!("rpc.wait_self", locale = lang.code())));
+            }
+            let timeout = Duration::from_millis(p.timeout_ms.unwrap_or(0).min(WAIT_MAX_MS));
+            to_value(hub.wait(&targets, timeout, p.any, from.as_ref(), p.consume).await)
         }
         method::BOARD_GET => {
             let lang = board_lang_of(&params);

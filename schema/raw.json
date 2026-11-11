@@ -126,6 +126,13 @@
           ],
           "description": "`by: user`인 줄만: 그 일을 한 클라이언트가 `core.hello`에서 알린 이름 그대로 (예: `porchr-ui`, `porchr-cli`).\nhello를 하지 않은 연결이면 없다"
         },
+        "fromSession": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`by: agent`인 줄만: 보낸 세션 (ADR-0035). 이 칸이 생기기 전(2026-11-11) 줄에는 없다"
+        },
         "msg": {
           "description": "주고받은 줄 그대로 (바이트까지 같다). stdout의 JSON 아닌 줄은 `{\"_raw\": 줄}`, stderr 줄은 JSON 문자열"
         }
@@ -148,6 +155,11 @@
           "type": "string",
           "const": "porchr",
           "description": "porchr가 스스로 보낸 것 (`initialize`, `mcp_status`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기)"
+        },
+        {
+          "type": "string",
+          "const": "agent",
+          "description": "다른 porchr 세션의 에이전트가 보낸 것 (세션 우편함: 받은 글, sub의 끝 보고, ADR-0035). 보낸 세션은 `fromSession`"
         },
         {
           "type": "string",

@@ -85,6 +85,9 @@ pub enum EventBody {
     /// 에이전트가 새 대화를 열어(Claude `/clear`) porchr 세션이 갈렸다 (ADR-0033). 앞 세션 끝(`clearedTo`)과 새 세션 맨 앞
     /// (`clearedFrom`)에 하나씩. UI는 서로를 가리키는 한 줄로 그린다
     SessionCleared(SessionCleared),
+    /// 다른 porchr 세션이 보낸 글이 이 세션에 닿았다 (세션 우편함, ADR-0035 결정 2). 그 글로 턴을 시작할 때 턴 맨 앞에 글마다 하나
+    /// (쌓인 글은 한 턴에 묶는다). 에이전트에는 porchr가 붙인 틀과 같이 간다 (틀은 README "porchr가 claude에 더하는 것", 보낸 줄은 원본에)
+    SessionMessage(SessionMessage),
 }
 
 impl EventBody {
@@ -110,6 +113,7 @@ impl EventBody {
             Self::AgentOutput(_) => "agent_output",
             Self::AgentLaunch(_) => "agent_launch",
             Self::SessionCleared(_) => "session_cleared",
+            Self::SessionMessage(_) => "session_message",
         }
     }
 
@@ -331,6 +335,50 @@ pub struct SessionCleared {
     /// 에이전트가 알린 까닭 그대로 (Claude `conversation_reset.trigger`: `clear`). 알리지 않았으면 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<String>,
+}
+
+/// 세션 우편함에서 닿은 글 하나 (ADR-0035)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMessage {
+    /// 우편함의 글 id (`inbox.jsonl`의 그 줄)
+    pub message_id: String,
+    /// 보낸 세션
+    pub from_session_id: String,
+    pub kind: SessionMessageKind,
+    /// 보낸 글 그대로. 끝 보고면 sub가 그 턴에 낸 마지막 글 그대로 (줄이거나 고쳐 쓰지 않는다, PHILOSOPHY 1번)
+    pub text: String,
+    /// 보낸 시각 (유닉스 밀리초). 받는 세션이 바빴으면 이 이벤트보다 앞이다
+    pub sent_ts: u64,
+    /// 끝 보고만: 그 sub 턴의 끝 까닭 (`turn_ended.stopReason`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+    /// 끝 보고만: 그 sub 턴이 오류로 끝났다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_error: bool,
+}
+
+/// 우편함 글의 종류
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionMessageKind {
+    /// 보낸 글 (`session_spawn`의 첫 글, `session_send`)
+    Message,
+    /// sub의 끝 보고: 부모가 보낸 글로 시작한 sub의 턴이 끝났고, 그 마지막 글이다 (ADR-0035 결정 4)
+    Result,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    #[serde(other)]
+    Unknown,
+}
+
+impl SessionMessageKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Message => "message",
+            Self::Result => "result",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 /// 인자 한 갈래

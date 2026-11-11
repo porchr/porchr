@@ -218,6 +218,17 @@ pub struct SessionInfo {
     /// 부모 세션 (ADR-0018·0035 결정 1). 있으면 sub, 없으면 main. 깊이는 한 단계라 부모는 늘 main이다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// 에이전트가 조율 도구로 띄운 sub면 띄운 세션 (ADR-0035 결정 4)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawned_by: Option<String>,
+    /// 우편함에서 전하기를 기다리는 글 수 (턴이 끝나면 전한다, ADR-0035 결정 2). 사용자의 허락을 기다리며 잡아 둔 글은 빼고 센다
+    /// (그것은 `pendingPermissions`에 있다)
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub queued_messages: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl SessionInfo {

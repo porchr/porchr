@@ -18,6 +18,7 @@ pub mod board;
 pub mod commands;
 pub mod config;
 pub mod hub;
+pub mod inbox;
 pub mod index;
 pub mod mcp;
 pub mod raw;

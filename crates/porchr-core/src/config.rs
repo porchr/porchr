@@ -25,6 +25,16 @@
 //! # 모든 세션의 맥락 보드에 더하는 칸 (기본 넷 뒤에, ADR-0021). desc는 Claude에게 언제 쓰는 칸인지 알려 준다.
 //! # 고치면 코어를 다시 띄우지 않아도 1초쯤 뒤 열린 보드에 보인다
 //! # sections = [{ name = "요구사항", desc = "사용자가 요구한 기능·조건" }, { name = "위험" }]
+//!
+//! [orchestration]
+//! # 세션 사이의 조율 (ADR-0035). 고치면 다음 요청부터 따른다 (코어를 다시 띄우지 않아도 된다)
+//! # 다른 세션의 에이전트가 session_send로 보낸 글을 받나: "accept"(기본) | "refuse" (모든 세션). 사용자의 porchr send,
+//! # sub를 띄울 때의 첫 글, sub의 끝 보고는 이것과 상관없다
+//! # inbound = "refuse"
+//! # 에이전트가 띄운 sub가 부모의 글로 시작한 턴을 끝내면 그 마지막 글을 부모 우편함에 넣는다 (부모가 쉬고 있으면 그 글로 턴을 시작한다). 기본 true
+//! # notify_parent = false
+//! # main 하나에 같이 도는 sub 수 (넘으면 session_spawn이 도구 오류로 답한다). 기본 4
+//! # max_running_subs = 4
 //! ```
 
 use anyhow::{Context, Result};
@@ -44,6 +54,8 @@ pub struct Config {
     pub board: BoardConfig,
     #[serde(default)]
     pub store: StoreConfig,
+    #[serde(default)]
+    pub orchestration: OrchestrationConfig,
     /// porchr-ui의 설정 (플러그인 등). 코어는 읽지 않는다
     #[serde(default)]
     #[allow(dead_code)]
@@ -72,6 +84,38 @@ pub struct BoardConfig {
 pub struct StoreConfig {
     /// 마지막으로 쓴 지 이 날수가 지난 압축 원본 조각을 지운다. 없으면 지우지 않는다 (ADR-0030)
     pub raw_keep_days: Option<u32>,
+}
+
+/// `[orchestration]` (ADR-0035 결정 11)
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestrationConfig {
+    pub inbound: Option<Inbound>,
+    pub notify_parent: Option<bool>,
+    pub max_running_subs: Option<u32>,
+}
+
+/// 다른 세션의 에이전트가 보낸 글을 받나
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Inbound {
+    #[default]
+    Accept,
+    Refuse,
+}
+
+impl OrchestrationConfig {
+    pub fn refuses_inbound(&self) -> bool {
+        self.inbound == Some(Inbound::Refuse)
+    }
+
+    pub fn notify_parent(&self) -> bool {
+        self.notify_parent.unwrap_or(true)
+    }
+
+    pub fn max_running_subs(&self) -> u32 {
+        self.max_running_subs.unwrap_or(crate::hub::MAX_RUNNING_SUBS)
+    }
 }
 
 impl ClaudeConfig {
@@ -116,5 +160,17 @@ mod tests {
         assert_eq!(toml::from_str::<Config>("").unwrap().store.raw_keep_days, None, "기본은 지우지 않는다");
         assert_eq!(toml::from_str::<Config>("[store]\nraw_keep_days = 90\n").unwrap().store.raw_keep_days, Some(90));
         assert!(toml::from_str::<Config>("[store]\nraw_keep_day = 90\n").is_err());
+    }
+
+    #[test]
+    fn orchestration_defaults_and_values() {
+        let c: Config = toml::from_str("").unwrap();
+        assert!(!c.orchestration.refuses_inbound() && c.orchestration.notify_parent());
+        assert_eq!(c.orchestration.max_running_subs(), 4);
+        let c: Config = toml::from_str("[orchestration]\ninbound = \"refuse\"\nnotify_parent = false\nmax_running_subs = 2\n").unwrap();
+        assert!(c.orchestration.refuses_inbound() && !c.orchestration.notify_parent());
+        assert_eq!(c.orchestration.max_running_subs(), 2);
+        assert!(toml::from_str::<Config>("[orchestration]\ninbound = \"maybe\"\n").is_err(), "모르는 값은 설정 오류");
+        assert!(toml::from_str::<Config>("[orchestration]\nmax_subs = 2\n").is_err());
     }
 }

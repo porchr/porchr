@@ -93,6 +93,18 @@ enum Cmd {
         #[arg(long, help = t!("help.prompt.json").into_owned())]
         json: bool,
     },
+    // 세션에 글을 보낸다 (세션 우편함, ADR-0035): 세션이 쉬면 그 글로 턴을 시작하고, 턴 중이면 그 턴이 끝난 뒤에 전한다
+    #[command(about = t!("help.send").into_owned())]
+    Send {
+        // 받는 세션 (앞 4글자 이상)
+        #[arg(help = t!("help.send.session").into_owned())]
+        session: String,
+        #[arg(required = true, num_args = 1.., help = t!("help.send.text").into_owned())]
+        text: Vec<String>,
+        // 이 세션의 에이전트가 보낸 글로 (MCP 도구를 붙이지 못하는 에이전트가 셸에서 부를 때). 없으면 보낸 이는 사용자
+        #[arg(long, value_name = "SESSION", help = t!("help.send.from").into_owned())]
+        from: Option<String>,
+    },
     // 세션 이벤트를 출력한다 (기본: JSON 줄)
     #[command(about = t!("help.events").into_owned())]
     Events {
@@ -192,7 +204,7 @@ enum Cmd {
         // 이 세션만 (앞 4글자 이상)
         #[arg(long, help = t!("help.search.session").into_owned())]
         session: Option<String>,
-        // 이 종류만 (여럿은 쉼표로): user, agent, thought, tool, ask, board, output
+        // 이 종류만 (여럿은 쉼표로): user, agent, thought, tool, ask, board, output, message
         #[arg(long, value_delimiter = ',', help = t!("help.search.kind").into_owned())]
         kind: Vec<String>,
         // 최대 결과 수 (기본 200)
@@ -226,6 +238,9 @@ enum Cmd {
         // 이 서버를 띄운 에이전트 프로세스의 실행 id. 보드 요청에 실어 코어가 그 프로세스가 지금 붙은 세션으로 보낸다 (ADR-0033)
         #[arg(long, help = t!("help.mcp.launch").into_owned())]
         launch: Option<String>,
+        // sub 세션의 서버: session_spawn을 내놓지 않는다 (ADR-0035)
+        #[arg(long, help = t!("help.mcp.sub").into_owned())]
+        sub: bool,
     },
     // UI를 띄운다 (porchr-ui를 실행한다. 인자는 모두 그대로 넘긴다: help.ui)
     #[command(about = t!("help.ui").into_owned())]
@@ -269,10 +284,10 @@ async fn main() {
 
 async fn run(cli: Cli) -> Result<()> {
     // MCP 서버는 코어 소켓만 쓴다 (에이전트가 띄우므로 환경 변수가 적을 수 있다)
-    if let Cmd::Mcp { session, socket, launch } = cli.cmd {
+    if let Cmd::Mcp { session, socket, launch, sub } = cli.cmd {
         // MCP 서버가 하는 말(안내 글·도구 설명·결과·오류)은 모두 Claude에게 간다: 늘 영어 (ADR-0028 결정 4)
         porchr_client::lang::set(porchr_client::lang::Lang::En);
-        return porchr_core::mcp::serve_stdio(session, socket, launch).await;
+        return porchr_core::mcp::serve_stdio(session, socket, launch, sub).await;
     }
     let paths = Paths::from_env()?;
     match cli.cmd {
@@ -293,6 +308,7 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Setup { agent, permission_mode } => cmd_setup(&paths, agent, permission_mode).await,
         Cmd::Prompt { session, text, wait, json } => cmd_prompt(&paths, session, text.join(" "), wait, json).await,
         Cmd::Events { session, after, follow, text } => cmd_events(&paths, session, after, follow, text).await,
+        Cmd::Send { session, text, from } => cmd_send(&paths, session, text.join(" "), from).await,
         Cmd::Raw { session } => cmd_raw(&paths, &session),
         Cmd::Allow { session, request, for_session } => {
             let option = for_session.then(|| "allow_session".to_string());
@@ -441,6 +457,8 @@ async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Resu
         Err(e) => plog!("{}", t!("cli.daemon.no_exe", error = e)),
     }
     hub.spawn_board_watch();
+    // 지난 코어가 끝날 때 우편함에서 기다리던 글을 전한다 (ADR-0035 결정 2). MCP 서버를 붙인 뒤에 (띄우는 claude에 붙도록)
+    hub.deliver_waiting();
     // 검색 색인: 지난번 뒤에 쌓인 것(색인을 지웠거나 스키마가 바뀌었으면 전부)을 뒤에서 넣는다 (ADR-0026)
     hub.spawn_search_catch_up();
     let raw_maintenance = hub.spawn_raw_maintenance();
@@ -597,6 +615,9 @@ async fn cmd_ls(paths: &Paths) -> Result<()> {
         if !i.pending_elicitations.is_empty() {
             pending.push_str(&format!(" {}", t!("cli.ls.pending_questions", n = i.pending_elicitations.len())));
         }
+        if i.queued_messages > 0 {
+            pending.push_str(&format!(" {}", t!("cli.ls.queued", n = i.queued_messages)));
+        }
         let title = i.title.as_deref().map(|t| format!("  \"{t}\"")).unwrap_or_default();
         let parent = i.parent_session_id.as_deref().map(|p| format!(" {}", t!("cli.ls.parent", id = p.get(..8).unwrap_or(p)))).unwrap_or_default();
         let mode_label = t!("cli.ls.mode");
@@ -740,6 +761,24 @@ async fn cmd_prompt(paths: &Paths, session: String, text: String, wait: bool, js
         }
     }
     printer.finish();
+    Ok(())
+}
+
+/// `porchr send`: 보낸 이는 사용자(이 CLI), `--from`이면 그 세션의 에이전트 (porchr가 틀을 붙여 전한다)
+async fn cmd_send(paths: &Paths, session: String, text: String, from: Option<String>) -> Result<()> {
+    use porchr_proto::rpc::{MessageSendParams, MessageSendResult, MessageStatus};
+    let mut c = connect_named(paths, true).await?;
+    let r: MessageSendResult = c.call_as(method::SESSION_MESSAGE_SEND, MessageSendParams { session_id: session, text, from_session_id: from, launch_id: None }).await?;
+    let short = r.session_id.get(..8).unwrap_or(&r.session_id);
+    println!(
+        "{}",
+        match r.status {
+            MessageStatus::Delivered => t!("cli.send.delivered", id = short),
+            MessageStatus::Queued => t!("cli.send.queued", id = short, n = r.ahead),
+            MessageStatus::Held => t!("cli.send.held", id = short),
+            MessageStatus::Unknown => t!("cli.send.sent", id = short),
+        }
+    );
     Ok(())
 }
 
@@ -1005,6 +1044,8 @@ mod ls_tests {
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: parent.map(String::from),
+            spawned_by: None,
+            queued_messages: 0,
         }
     }
 

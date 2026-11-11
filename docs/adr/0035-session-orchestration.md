@@ -69,6 +69,20 @@
 - CLI: `porchr new --parent <세션>`, `porchr ls`의 `parent=`, `porchr rm --keep-subs`. porchr-ui 동작: `session.new_sub`, `tree.new_sub`, `tree.scope_main`. Lua `porchr.sessions()`에 `parent_session_id`
 - 에이전트 쪽(조율 도구)은 아직 없다: 로드맵 P4-2a
 
+## 추가 (2026-11-11, 로드맵 P4-2a: 세션 우편함·조율 도구)
+- 결정 2~9·11을 코어에 넣었다. 화면(받은 글 줄, 조율 도구 블록, 도는 sub 줄)은 P4-2b
+- **우편함:** 세션 폴더의 `inbox.jsonl`이 원본이고 아직 전하지 않은 글만 있다 (바뀔 때마다 통째로 다시 쓴다). 받는 세션이 턴 밖이면 그 글로 턴을 연다: 턴 맨 앞에 글마다 `session_message` 이벤트, 에이전트에는 porchr의 틀(영어)과 글 그대로, 원본 `in` 줄은 `by: agent`·`fromSession`. 쌓인 에이전트 글은 한 턴에 묶고(원본의 `fromSession`은 맨 앞 글의 세션), 사용자가 `porchr send`로 보낸 글은 틀 없이 하나씩 보통 질문처럼 간다 (`user_message_chunk`, `by: user`). 턴 끝 뒤, 턴 도중 프로세스가 끝난 뒤, 코어가 뜰 때 전한다. 코어를 끄는 중에는 전하지 않는다. 글을 꺼내고 턴을 여는 동안 우편함 잠금을 쥐어서 기다리기가 그 사이를 끝난 것으로 보지 않는다
+- **프로토콜:** RPC `session.message.send`(`fromSessionId`가 없으면 보낸 이는 그 연결의 사용자)·`session.spawn`·`session.result`·`session.wait`, 이벤트 `session_message`(`kind`: `message`·`result`), `SessionInfo.queuedMessages`·`spawnedBy`, `session.json` `spawnedBy`, 검색 종류 `message`, 오류 코드 `INBOUND_REFUSED`(1017)·`RATE_LIMITED`(1018)·`DUPLICATE_MESSAGE`(1019)·`INBOX_FULL`(1020)·`SUB_LIMIT`(1021). 모두 더하기만 (프로토콜 1 그대로). 띄우기를 `session.create` + 보내기로 나누지 않고 RPC 하나로 둔 것은 상한 세기·`spawnedBy`·첫 글을 한 번에 하려고다 (첫 글을 전하지 못하면 만든 sub를 지운다)
+- **도구** (`porchr mcp`, 영어): `session_list` · `session_spawn`(`message`, `cwd`: 상대 경로는 부모 폴더에서) · `session_send`(`session_id`, `message`) · `session_wait`(`session_ids`, `timeout_seconds` 기본 600·가장 길게 1500, `return_when` `all`·`any`). sub의 서버는 `--sub`로 띄워 `session_spawn`을 내놓지 않고, 코어도 sub가 부르면 `BAD_PARENT`. 묻지 않는 도구는 보드 넷 + `session_list`·`session_wait`. 요청은 같이 다루고(기다리기가 보드 도구를 막지 않는다) `notifications/cancelled`면 그 요청에 답하지 않는다. 기다리기는 코어에 20초씩 나눠 묻고 그 사이 요청의 `progressToken`으로 진행 알림을 보낸다 [조사: Claude Code 2.1.322 실행 파일은 tools/call에 progressToken을 넣고 진행 알림마다 30분 감시를 다시 건다. 30분 넘는 기다림은 시험하지 않았다]. 실제 claude는 기다리는 동안 30초마다 `tool_progress`(heartbeat)를 stream-json에 낸다 [조사]
+- **끝 보고(결정 4):** 에이전트가 띄운 sub(`spawnedBy`)의 턴 가운데 **그 부모가 보낸 글로 연 턴만** 보고한다 (사용자가 sub에 들어가 연 턴은 보고하지 않는다: 사용자의 대화가 main의 턴을 열지 않게). `turn_ended`를 남기기 전에 마지막 글(서브에이전트 안쪽 글은 빼고, 같은 메시지 id의 조각을 이은 것) 그대로를 부모 우편함에 넣는다(`/clear`로 갈린 부모면 이어진 마지막 세션). 턴 도중 프로세스가 끝나도 `process_exited`로 보고한다. "기다리기가 이미 받아 갔으면 넣지 않는다"는 **늘 넣고, 기다리기가 돌려준 sub 턴의 보고가 기다리는 세션 우편함에 아직 있으면 뺀다**로 했다: 부모는 기다리는 동안 턴 안이라 보고는 전해지지 않으므로 결과가 같고, 취소된 기다리기가 보고를 삼키지 않는다
+- **지키기(결정 6):** 우회 모드는 그 에이전트의 처음 실행 셋 가운데 `bypass`의 모드(Claude `bypassPermissions`)를 porchr가 넘겼거나 에이전트가 알린 세션이다. 받는 세션만 우회 모드면 잡아 두고 그 세션에 권한 요청(id `porchr-hold-<글 id>`, 답 `전한다`·`버린다`)을 낸다. 이 요청은 턴과 상관없다: 상태를 바꾸지 않고, 턴이 끝나도 닫히지 않고, 코어가 다시 뜨면 우편함에서 되살린다 (이벤트는 다시 내지 않는다). 잦기 제한은 보낸 세션마다 10분에 20개(보내기·띄우기), 같은 글 되풀이는 아직 전하지 않은 같은 글, 우편함은 50개. 이 셋은 설정으로 바꾸지 않는다
+- **설정 `[orchestration]`(결정 11):** `inbound = "accept" | "refuse"`(`session_send`로 받는 글만: 사용자의 `porchr send`, 띄울 때의 첫 글, 끝 보고는 상관없다), `notify_parent = true`, `max_running_subs = 4`(턴 중이거나 우편함에 전할 글이 있는 sub를 센다)
+- **잃지 않기 (합치기 전 검토 R1~R10):** 기다리기가 보고를 빼는 것은 끝났거나 마지막 조각(`session.wait`의 `consume`)일 때, 그리고 기다리는 세션이 기다리기를 시작한 그 턴 안일 때만이고, 부른 쪽이 연결을 닫으면 코어의 기다리기도 그만둔다. 보내지 못하면 꺼낸 글을 우편함 맨 앞에 되돌린다. `porchr close` 중인 세션에는 전하지 않고 닫혀 끝난 프로세스는 다시 띄우지 않는다 (글은 남는다). 지운 sub는 보고하지 않는다. `/clear`로 갈린 세션에 온 글·기다리던 글은 프로세스가 넘어간 세션으로 넘기고, `/clear` 뒤의 main이 보낸 글로 연 sub 턴도 보고한다. 코어가 죽어 끊긴 sub 턴(부모의 글로 연 턴)은 다시 뜬 뒤 `core_restarted`로 그때까지의 마지막 글을 보고한다. 자기 세션은 기다리지 못한다
+- **어댑터 규약:** sink를 `spawn`·`AgentProcess` 호출 안에서 바로 부르지 않는다 (코어가 질문 잠금을 쥔 채 띄우고 보내며, 턴 끝에 그 잠금으로 전한다)
+- **CLI:** `porchr send <세션> <글> [--from <세션>]`(결정 9의 셸 길), `porchr ls`의 `우편함=n`
+- MCP 서버가 부른 조율 요청(실행 id가 있다)의 오류 글은 영어다 (세션 만들기 오류까지, ADR-0028 결정 4)
+- 실제 claude 2.1.322로 확인 (2026-11-11, 시험용 코어, manual 모드): 띄우기 → 2분 넘게 기다리기 → 마지막 글 그대로, sub 둘 같이, 띄우기마다 사용자에게 권한 요청, sub의 파일 쓰기 권한 요청이 사용자에게 간다, 기다리지 않고 쉰 main이 끝 보고마다 턴을 시작한다, 안내 글만으로 도구를 알맞게 썼다 (`SendMessage`를 쓰지 않았다)
+
 ## 다시 볼 때
 - 다른 에이전트 CLI 어댑터를 붙일 때 (MCP 서버를 붙일 수 있는지, 턴 도중 전달을 할 수 있는지)
 - sub가 sub를 만들어야 하는 쓸 일이 생길 때 (깊이를 설정값으로)

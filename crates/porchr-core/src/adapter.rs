@@ -95,7 +95,11 @@ pub trait AgentProcess: Send + Sync {
     fn kill(&self);
 }
 
-/// 어댑터가 세션에 넘기는 것. 세션([`crate::session::Session`])이 구현한다
+/// 어댑터가 세션에 넘기는 것. 세션([`crate::session::Session`])이 구현한다.
+///
+/// **sink의 메서드를 [`AgentAdapter::spawn`]이나 [`AgentProcess`]의 메서드 안에서 (같은 호출 안에서 바로) 부르지 않는다.** 코어는 그 세션의
+/// 질문 잠금을 쥔 채 띄우고 보내며, 턴 끝(`turn_ended`)을 받으면 그 잠금으로 우편함 글을 전한다 (ADR-0035): 같은 호출 안에서 알리면
+/// 막힌다. 출력을 읽는 쪽(따로 도는 작업)에서 알린다 (검토 R9)
 pub trait AgentSink: Send + Sync {
     /// CLI와 주고받은 줄 (ADR-0013·0031: 원본). 주고받은 글 그대로 넘긴다
     fn raw(&self, io: RawIo<'_>);
@@ -134,22 +138,29 @@ pub enum RawIo<'a> {
     Err(&'a [u8]),
 }
 
-/// 입력을 보낸 주체 (ADR-0031 Q3): 사용자(어느 클라이언트로) 또는 porchr 자신
+/// 입력을 보낸 주체 (ADR-0031 Q3): 사용자(어느 클라이언트로), porchr 자신, 다른 세션의 에이전트(세션 우편함, ADR-0035)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Author {
     pub by: InputBy,
     /// 사용자일 때: 그 클라이언트가 `core.hello`에서 알린 이름 그대로. hello를 하지 않은 연결이면 없다
     pub client: Option<String>,
+    /// 다른 세션의 에이전트일 때: 보낸 세션 (여러 세션의 글을 한 턴에 묶었으면 맨 앞 글의 세션)
+    pub session: Option<String>,
 }
 
 impl Author {
     pub fn user(client: Option<String>) -> Self {
-        Self { by: InputBy::User, client }
+        Self { by: InputBy::User, client, session: None }
     }
 
     /// porchr가 스스로 보낸 것 (`initialize`, `mcp_status`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기)
     pub fn porchr() -> Self {
-        Self { by: InputBy::Porchr, client: None }
+        Self { by: InputBy::Porchr, client: None, session: None }
+    }
+
+    /// 다른 세션의 에이전트가 보낸 것 (우편함의 글을 porchr가 전한다)
+    pub fn agent(session: impl Into<String>) -> Self {
+        Self { by: InputBy::Agent, client: None, session: Some(session.into()) }
     }
 }
 

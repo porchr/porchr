@@ -195,6 +195,7 @@ impl Session {
             updated_ts: Some(g.updated_ts),
             cleared_from: g.meta.cleared_from.clone(),
             cleared_to: g.meta.cleared_to.clone(),
+            parent_session_id: g.meta.parent_session_id.clone(),
         }
     }
 
@@ -357,6 +358,42 @@ impl Session {
         if let Err(e) = self.save_meta(&meta) {
             plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
         }
+    }
+
+    /// 아직 띄우지 않았고 모드도 정하지 않았으면 이 모드로 정해 둔다 (sub가 먼저 떠서 정한 것을 부모에게, 검토 R3). 정했으면 true
+    pub fn decide_mode_if_undecided(&self, m: &porchr_proto::EffectiveMode) -> bool {
+        let meta = {
+            let mut g = self.inner.lock().unwrap();
+            if g.meta.started || g.meta.permission_mode.is_some() || g.meta.permission_origin.is_some() {
+                return false;
+            }
+            g.meta.permission_mode = Some(m.mode.clone());
+            g.meta.permission_origin = Some(m.origin);
+            g.meta.clone()
+        };
+        if let Err(e) = self.save_meta(&meta) {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+        self.notify_changed();
+        true
+    }
+
+    /// 부모 세션 (ADR-0018). 있으면 sub
+    pub fn parent_id(&self) -> Option<String> {
+        self.inner.lock().unwrap().meta.parent_session_id.clone()
+    }
+
+    /// 부모를 바꾼다 (main만 지울 때 sub를 main으로 올린다: None). 저장하고 목록에 알린다
+    pub fn set_parent(&self, parent: Option<String>) {
+        let meta = {
+            let mut g = self.inner.lock().unwrap();
+            g.meta.parent_session_id = parent;
+            g.meta.clone()
+        };
+        if let Err(e) = self.save_meta(&meta) {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+        self.notify_changed();
     }
 
     /// `/clear`로 새 세션을 열었다: `cleared_to`에 더하고 목록에 알린다 (ADR-0033)
@@ -957,6 +994,7 @@ mod tests {
             agent_session_id: None,
             cleared_from: None,
             cleared_to: vec![],
+            parent_session_id: None,
         }
     }
 

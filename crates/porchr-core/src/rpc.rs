@@ -182,7 +182,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
         method::HELLO => to_value(HelloResult { core_version: env!("CARGO_PKG_VERSION").into(), protocol: PROTOCOL_VERSION, agents: hub.agents() }),
         method::SESSION_CREATE => {
             let p: CreateParams = parse(params)?;
-            let s = hub.create(&p.agent, &p.cwd, p.permission_mode)?;
+            let s = hub.create_in(&p.agent, &p.cwd, p.permission_mode, p.parent_session_id.as_deref())?;
             to_value(CreateResult { session_id: s.id.clone() })
         }
         method::SESSION_PERMISSION_RESPOND => {
@@ -217,10 +217,15 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             Ok(json!({}))
         }
         method::SESSION_DELETE => {
-            let p: SessionRef = parse(params)?;
+            let p: porchr_proto::rpc::DeleteParams = parse(params)?;
             let s = hub.resolve(&p.session_id)?;
-            let trash = hub.delete(&s).await?;
-            to_value(DeleteResult { session_id: s.id.clone(), trash_path: trash.display().to_string() })
+            let d = hub.delete(&s, p.children.unwrap_or_default()).await?;
+            let result = |id: String, trash: std::path::PathBuf| DeleteResult { session_id: id, trash_path: trash.display().to_string(), deleted_subs: vec![], promoted_subs: vec![] };
+            to_value(DeleteResult {
+                deleted_subs: d.deleted_subs.into_iter().map(|(id, t)| result(id, t)).collect(),
+                promoted_subs: d.promoted,
+                ..result(s.id.clone(), d.trash)
+            })
         }
         method::BOARD_GET => {
             let lang = board_lang_of(&params);

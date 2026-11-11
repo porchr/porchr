@@ -57,13 +57,14 @@ The same sessions from the shell:
 ```sh
 id=$(porchr new --cwd ~/my-project)
 porchr prompt "$id" --wait "Summarize the README"   # shows the turn until it ends
-porchr ls                                            # sessions
+porchr ls                                            # sessions (a sub right after its main, parent=)
+porchr new --cwd ~/my-project --parent "$id"         # a sub session under that session (a main): its folder or below, the main's permission mode
 porchr ui "$id"                                      # open it in porchr-ui (the first 4+ characters of an id are enough)
 porchr search "context board" --here                 # search sessions under this folder
 porchr board "$id"                                   # the session's context board
 ```
 
-`porchr --help` lists every command (`status`, `stop`, `events`, `raw`, `allow`, `deny`, `answer`, `cancel`, `close`, `rm`, `setup`, `reindex`, …). Commands that need the core start it when it isn't running (`raw` reads the files without the core; `reindex` needs it stopped).
+`porchr --help` lists every command (`status`, `stop`, `events`, `raw`, `allow`, `deny`, `answer`, `cancel`, `close`, `rm`, `setup`, `reindex`, …). `porchr rm` on a main deletes its subs too; with `--keep-subs` it deletes only the main and makes the subs mains. Commands that need the core start it when it isn't running (`raw` reads the files without the core; `reindex` needs it stopped).
 
 ## Settings
 

@@ -28,6 +28,9 @@ help.new.cwd:
 help.new.permission_mode:
   en: "Permission mode to pass to claude (acceptEdits, auto, bypassPermissions, manual, dontAsk, plan). If omitted, it is decided when claude first starts, in this order: default_permission_mode in the config file → the answer from `porchr setup` → none (Claude's own settings)"
   ko: "claude에 넘길 권한 모드 (acceptEdits, auto, bypassPermissions, manual, dontAsk, plan). 안 주면 claude를 처음 띄울 때 설정 파일의 default_permission_mode → `porchr setup`의 답 → 없음(Claude 설정) 순서로 정한다"
+help.new.parent:
+  en: "Create it as a sub of this session (a main; the first 4+ characters of its id are enough). The folder must be the parent's folder or under it, and the sub follows the parent's permission mode"
+  ko: "이 세션(main)의 sub로 만든다 (id 앞 4글자 이상이면 된다). 폴더는 부모 폴더이거나 그 아래여야 하고, 권한 모드는 부모 것을 따른다"
 help.ls:
   en: "List sessions"
   ko: "세션 목록"
@@ -95,8 +98,11 @@ help.close:
   en: "End the session's agent process (the session record stays)"
   ko: "세션의 에이전트 프로세스를 끝낸다 (세션 기록은 남는다)"
 help.rm:
-  en: "Delete sessions: stop the agent and move the session record to the trash (trash/ in the state folder). To restore one, stop the core and move trash/<id> back to sessions/. Claude Code's own records are not touched"
-  ko: "세션을 지운다: 에이전트를 멈추고 세션 기록을 휴지통(상태 폴더의 trash/)으로 옮긴다. 되살리려면 코어를 끄고 trash/<id>를 sessions/로 되돌린다. Claude Code 자신의 기록은 건드리지 않는다"
+  en: "Delete sessions: stop the agent and move the session record to the trash (trash/ in the state folder). Deleting a main deletes its subs too. To restore one, stop the core and move trash/<id> back to sessions/. Claude Code's own records are not touched"
+  ko: "세션을 지운다: 에이전트를 멈추고 세션 기록을 휴지통(상태 폴더의 trash/)으로 옮긴다. main을 지우면 그 sub도 같이 지운다. 되살리려면 코어를 끄고 trash/<id>를 sessions/로 되돌린다. Claude Code 자신의 기록은 건드리지 않는다"
+help.rm.keep_subs:
+  en: "When deleting a main, keep its subs and make them mains"
+  ko: "main을 지울 때 그 sub는 남겨 main으로 올린다"
 help.board:
   en: "Show the session's context board (source: sessions/<id>/board.md in the state folder; editing it in nvim is fine)"
   ko: "세션의 맥락 보드를 보여 준다 (원본: 상태 폴더의 sessions/<id>/board.md, nvim에서 고쳐도 된다)"
@@ -165,6 +171,12 @@ cli.cancel.sent:
 cli.rm.done:
   en: "removed: %{session} → %{trash}"
   ko: "지움: %{session} → %{trash}"
+cli.rm.done_sub:
+  en: "  sub removed too: %{session} → %{trash}"
+  ko: "  sub도 지움: %{session} → %{trash}"
+cli.rm.promoted:
+  en: "  made a main: %{session}"
+  ko: "  main으로 올림: %{session}"
 cli.rm.failed:
   en: "could not remove %{n}"
   ko: "%{n}개를 지우지 못했다"
@@ -255,6 +267,9 @@ cli.ls.mode_at_launch:
 cli.ls.mode_cli:
   en: "cli_settings"
   ko: "CLI설정"
+cli.ls.parent:
+  en: "parent=%{id}"
+  ko: "부모=%{id}"
 cli.ls.pending_permissions:
   en: "pending_permissions=%{n}"
   ko: "권한대기=%{n}"

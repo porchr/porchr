@@ -497,6 +497,12 @@ impl Hub {
             let mut flows = self.flows.lock().unwrap();
             flows.of_session_mut(&old.id).and_then(|f| {
                 let flow_id = f.file.flow_id.clone();
+                // 이미 넘긴 단계(다음 단계가 있다)는 끝났다: 그 세션의 `/clear`는 단계를 옮기지 않고 흐름 밖의 새 세션이 된다
+                // (옮기면 흐름 보기·앞 단계 보드 가져오기가 빈 새 세션으로 간다, 로드맵 P4-3b 검토)
+                let index = f.step_of(&old.id).map(|st| st.index)?;
+                if f.file.steps.iter().any(|x| x.index == index + 1) {
+                    return None;
+                }
                 let st = f.step_of_mut(&old.id).filter(|st| st.session_id == old.id)?;
                 st.earlier_sessions.push(old.id.clone());
                 st.session_id = new.id.clone();
@@ -1011,6 +1017,15 @@ mod tests {
         assert!(handoff(&hub, &b, "옛 세션에서", false).unwrap_err().message.contains(&new_id), "앞 세션은 넘기지 못한다");
         let r = handoff(&hub, &c, "갈린 세션에서", false).unwrap();
         assert_eq!((r.flow_id.as_str(), r.from.index), (f.flow_id.as_str(), 2), "같은 흐름의 단계 2에서 넘긴다");
+        // 넘긴 앞 단계 세션의 /clear: 단계는 그 세션에 남고, 갈린 새 세션은 흐름 밖이다 (로드맵 P4-3b 검토)
+        hub.prompt(&a, "/clear".into(), &user()).unwrap();
+        let after = uuid::Uuid::new_v4().to_string();
+        ad.sink(&a.id).conversation(&after, Some("clear"));
+        ad.end_turn(&a.id, "");
+        let a2 = hub.resolve(&after).unwrap();
+        assert_eq!(a2.info().flow_step, None, "넘긴 단계의 /clear 새 세션은 흐름 밖");
+        let f = hub.flow_list().remove(0);
+        assert_eq!((f.steps[0].session_id.as_str(), f.steps[0].earlier_session_ids.is_empty()), (a.id.as_str(), true), "단계 1은 그대로 앞 세션");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

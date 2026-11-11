@@ -24,7 +24,9 @@
   그 뒤 첫 턴 앞에 PORCHR_FAKE_MCP_CALLS_AFTER_CLEAR(모양은 PORCHR_FAKE_MCP_CALLS와 같다)를 부른다
 - 세션마다 다른 턴 (로드맵 P4-2a, 세션 우편함): PORCHR_FAKE_SCRIPT_DIR가 있으면 user 메시지마다 `<폴더 이름>.<n>.json`
   (n = 이 프로세스가 받은 user 메시지 차례, 0부터)을 찾는다. 있으면 녹화의 턴 대신 그 각본으로 한 턴:
-  `{"calls": [MCP 호출 …], "sleep": 초, "reply": "마지막 글"}`. 호출 인자의 "$spawned"는 앞 session_spawn이 띄운 세션 id
+  `{"calls": [MCP 호출 …], "sleep": 초, "reply": "마지막 글"}`. 호출 인자의 "$spawned"는 앞 session_spawn이 띄운 세션 id.
+  같은 폴더에 프로세스가 여럿 뜨면(흐름의 단계마다 새 main, 로드맵 P4-3a) `<폴더 이름>.g<k>.<n>.json`을 먼저 찾는다
+  (k = 그 폴더에서 이 프로세스가 몇째로 떴나, 0부터. 각본 폴더의 `<폴더 이름>.proc.<k>` 파일로 센다)
 - PORCHR_FAKE_PROMPT_LOG: 받은 user 메시지를 `{"cwd": 폴더 이름, "text": 글}`로 남긴다 (porchr가 전한 글 그대로인지)
 - PORCHR_FAKE_MCP_LOG: MCP 서버의 도구 목록(`{"cwd", "tools"}`)과 도구 결과(`{"cwd", "name", "text", "isError"}`)를 남긴다
 """
@@ -252,16 +254,38 @@ def mcp_calls(servers, turn_no, env="PORCHR_FAKE_MCP_CALLS"):
     call_tools(servers, turn_no, json.loads(os.environ.get(env) or "[]"))
 
 
-def script_turn(n):
-    """PORCHR_FAKE_SCRIPT_DIR의 `<폴더 이름>.<n>.json` (없으면 None)"""
+def proc_generation():
+    """이 폴더에서 이 프로세스가 몇째로 떴나 (각본 폴더에 `<폴더 이름>.proc.<k>`를 처음 만든 k). 각본 폴더가 없으면 None"""
     d = os.environ.get("PORCHR_FAKE_SCRIPT_DIR")
     if not d:
         return None
-    try:
-        with open(os.path.join(d, f"{CWD_NAME}.{n}.json"), encoding="utf-8") as f:
-            return json.load(f)
-    except OSError:
+    for k in range(1000):
+        try:
+            os.close(os.open(os.path.join(d, f"{CWD_NAME}.proc.{k}"), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            return k
+        except FileExistsError:
+            continue
+    return None
+
+
+GENERATION = [None]
+
+
+def script_turn(n):
+    """PORCHR_FAKE_SCRIPT_DIR의 `<폴더 이름>.g<k>.<n>.json`, 없으면 `<폴더 이름>.<n>.json` (둘 다 없으면 None)"""
+    d = os.environ.get("PORCHR_FAKE_SCRIPT_DIR")
+    if not d:
         return None
+    names = [f"{CWD_NAME}.{n}.json"]
+    if GENERATION[0] is not None:
+        names.insert(0, f"{CWD_NAME}.g{GENERATION[0]}.{n}.json")
+    for name in names:
+        try:
+            with open(os.path.join(d, name), encoding="utf-8") as f:
+                return json.load(f)
+        except OSError:
+            continue
+    return None
 
 
 def play_script(servers, n, script):
@@ -296,6 +320,7 @@ def initialize_response(fixture):
 
 def main():
     log_start()
+    GENERATION[0] = proc_generation()
     if os.environ.get("PORCHR_FAKE_ODD_LINES"):
         sys.stdout.flush()
         sys.stdout.buffer.write(b'\xff\xfe broken\n\n{"type":"x_crlf"}\r\n')

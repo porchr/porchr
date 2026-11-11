@@ -126,6 +126,30 @@
     "WaitResult": {
       "$ref": "#/$defs/WaitResult"
     },
+    "FlowRemoved": {
+      "$ref": "#/$defs/FlowRemoved"
+    },
+    "FlowListResult": {
+      "$ref": "#/$defs/FlowListResult"
+    },
+    "FlowGetParams": {
+      "$ref": "#/$defs/FlowGetParams"
+    },
+    "FlowGetResult": {
+      "$ref": "#/$defs/FlowGetResult"
+    },
+    "FlowHandoffParams": {
+      "$ref": "#/$defs/FlowHandoffParams"
+    },
+    "FlowWaitParams": {
+      "$ref": "#/$defs/FlowWaitParams"
+    },
+    "FlowHandoffResult": {
+      "$ref": "#/$defs/FlowHandoffResult"
+    },
+    "FlowInfo": {
+      "$ref": "#/$defs/FlowInfo"
+    },
     "SetupResult": {
       "$ref": "#/$defs/SetupResult"
     },
@@ -503,6 +527,23 @@
             "payload"
           ],
           "description": "다른 porchr 세션이 보낸 글이 이 세션에 닿았다 (세션 우편함, ADR-0035 결정 2). 그 글로 턴을 시작할 때 턴 맨 앞에 글마다 하나\n(쌓인 글은 한 턴에 묶는다). 에이전트에는 porchr가 붙인 틀과 같이 간다 (틀은 README \"porchr가 claude에 더하는 것\", 보낸 줄은 원본에)"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "flow_handoff"
+            },
+            "payload": {
+              "$ref": "#/$defs/FlowHandoff"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ],
+          "description": "흐름의 단계가 다음 단계로 넘어갔다 (ADR-0036 결정 7). 앞 단계 세션 끝(넘긴 턴이 끝난 뒤)과 다음 단계 세션 맨 앞에 하나씩"
         }
       ],
       "description": "이벤트 봉투. `seq`는 세션마다 1부터 늘어나는 정수이고 2^53을 넘지 않는다 (JavaScript 정밀도)."
@@ -2307,11 +2348,91 @@
         },
         {
           "type": "string",
+          "const": "handoff",
+          "description": "흐름의 앞 단계 보고: 다음 단계 main의 첫 글 (ADR-0036 결정 4). 보낸 세션은 앞 단계 세션"
+        },
+        {
+          "type": "string",
           "const": "unknown",
           "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
         }
       ],
       "description": "우편함 글의 종류"
+    },
+    "FlowHandoff": {
+      "type": "object",
+      "properties": {
+        "flowId": {
+          "type": "string"
+        },
+        "from": {
+          "$ref": "#/$defs/FlowStepRef"
+        },
+        "to": {
+          "$ref": "#/$defs/FlowStepRef"
+        },
+        "by": {
+          "$ref": "#/$defs/HandoffBy"
+        },
+        "edited": {
+          "type": "boolean",
+          "description": "사용자가 보고를 고쳐서 승인했다"
+        },
+        "reportPath": {
+          "type": "string",
+          "description": "앞 단계의 보고 파일 (절대 경로)"
+        }
+      },
+      "required": [
+        "flowId",
+        "from",
+        "to",
+        "by",
+        "reportPath"
+      ],
+      "description": "이벤트 `flow_handoff` (ADR-0036 결정 7): 앞 단계 세션 끝(넘긴 턴이 끝난 뒤)과 다음 단계 세션 맨 앞에 하나씩, 내용은 같다.\n어느 쪽인지는 이벤트가 든 세션이 `from`인지 `to`인지로 안다. UI는 서로를 가리키는 한 줄로 그린다"
+    },
+    "FlowStepRef": {
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "name": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "name",
+        "sessionId"
+      ],
+      "description": "이벤트의 단계 가리킴"
+    },
+    "HandoffBy": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "agent",
+          "description": "단계 main의 에이전트가 `flow_handoff` 도구로"
+        },
+        {
+          "type": "string",
+          "const": "user",
+          "description": "사용자가 직접 (`flow.handoff`, `porchr handoff`)"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
+        }
+      ],
+      "description": "누가 넘겼나"
     },
     "SessionInfo": {
       "type": "object",
@@ -2411,6 +2532,29 @@
           "format": "uint32",
           "minimum": 0,
           "description": "우편함에서 전하기를 기다리는 글 수 (턴이 끝나면 전한다, ADR-0035 결정 2). 사용자의 허락을 기다리며 잡아 둔 글은 빼고 센다\n(그것은 `pendingPermissions`에 있다)"
+        },
+        "flowId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이 세션이 단계인 흐름 (ADR-0036). 원본은 흐름 파일이다 (`flow.get`)"
+        },
+        "flowStep": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "흐름 안의 단계 번호 (1부터)"
+        },
+        "flowStepName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "흐름 안의 단계 이름"
         }
       },
       "required": [
@@ -3894,6 +4038,454 @@
         "results"
       ],
       "description": "`session.wait`의 결과"
+    },
+    "FlowRemoved": {
+      "type": "object",
+      "properties": {
+        "flowId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "flowId"
+      ],
+      "description": "`flows.removed` 알림"
+    },
+    "FlowListResult": {
+      "type": "object",
+      "properties": {
+        "flows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FlowInfo"
+          }
+        }
+      },
+      "required": [
+        "flows"
+      ],
+      "description": "`flow.list`의 결과 (만든 차례)"
+    },
+    "FlowInfo": {
+      "type": "object",
+      "properties": {
+        "flowId": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string",
+          "description": "단계 세션들의 폴더 (모든 단계가 같은 폴더다)"
+        },
+        "createdTs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "path": {
+          "type": "string",
+          "description": "흐름 폴더 (흐름 파일과 보고 파일이 있다)"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FlowStepInfo"
+          },
+          "description": "단계 차례대로 (1부터)"
+        }
+      },
+      "required": [
+        "flowId",
+        "cwd",
+        "createdTs",
+        "path",
+        "steps"
+      ],
+      "description": "흐름 하나"
+    },
+    "FlowStepInfo": {
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "단계 번호 (1부터)"
+        },
+        "name": {
+          "type": "string",
+          "description": "단계 이름 (넘길 때 붙인다: 기본 틀이나 `[flow] steps`의 이름, 또는 넘기는 쪽이 준 이름)"
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "이 단계의 main 세션 (지웠으면 목록에 없다)"
+        },
+        "earlierSessionIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "이 단계가 `/clear` 앞에 쓰던 세션들 (갈린 새 세션이 `sessionId`로 단계를 잇는다, 오래된 차례)"
+        },
+        "startedTs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "이 단계 세션을 흐름에 넣은 시각"
+        },
+        "reportPath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이 단계의 보고 파일 (절대 경로). 넘기기를 청하면 생긴다"
+        },
+        "handoff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FlowHandoffInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "이 단계의 넘기기 (청했으나 아직 다음 단계가 없거나, 넘긴 것). 거절하면 없어진다"
+        }
+      },
+      "required": [
+        "index",
+        "name",
+        "sessionId",
+        "startedTs"
+      ],
+      "description": "흐름의 단계 하나"
+    },
+    "FlowHandoffInfo": {
+      "type": "object",
+      "properties": {
+        "handoffId": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/HandoffState"
+        },
+        "by": {
+          "$ref": "#/$defs/HandoffBy"
+        },
+        "requestedTs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "approvedTs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "승인한(사용자가 넘긴) 시각"
+        },
+        "nextStep": {
+          "type": "string",
+          "description": "다음 단계 이름"
+        },
+        "edited": {
+          "type": "boolean",
+          "description": "사용자가 보고를 고쳐서 승인했다"
+        }
+      },
+      "required": [
+        "handoffId",
+        "state",
+        "by",
+        "requestedTs",
+        "nextStep"
+      ],
+      "description": "넘기기 하나의 상태"
+    },
+    "HandoffState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "awaiting",
+          "description": "사용자의 승인을 기다린다 (그 세션의 권한 요청 `porchr-flow-<id>`)"
+        },
+        {
+          "type": "string",
+          "const": "approved",
+          "description": "승인했다 (또는 묻지 않았다). 그 단계의 턴이 끝나면 다음 단계를 띄운다"
+        },
+        {
+          "type": "string",
+          "const": "done",
+          "description": "다음 단계 세션이 생겼다"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
+        }
+      ],
+      "description": "넘기기의 상태"
+    },
+    "FlowGetParams": {
+      "type": "object",
+      "properties": {
+        "flowId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "흐름 id (앞 4글자 이상이 겹치지 않으면 줄여 써도 된다)"
+        },
+        "sessionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "단계 세션 (앞 4글자 이상)"
+        },
+        "launchId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "porchr MCP 서버가 준다 ([`MessageSendParams::launch_id`]와 같다)"
+        }
+      },
+      "description": "`flow.get`: 흐름 id나 그 단계 세션 (둘 다 없으면 흐름 틀과 문만)"
+    },
+    "FlowGetResult": {
+      "type": "object",
+      "properties": {
+        "flow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FlowInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "찾은 흐름. 세션으로 물었는데 그 세션이 흐름에 없으면 없다"
+        },
+        "template": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FlowTemplateStep"
+          },
+          "description": "흐름 틀 (설정 `[flow] steps`, 없으면 기본 틀). 단계 이름을 붙일 때 쓴다"
+        },
+        "gate": {
+          "type": "boolean",
+          "description": "사용자의 문 (설정 `[flow] gate`, 기본 켬): 에이전트가 넘기면 사용자에게 묻는다"
+        }
+      },
+      "required": [
+        "template",
+        "gate"
+      ],
+      "description": "`flow.get`의 결과"
+    },
+    "FlowTemplateStep": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "desc": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이 단계가 할 일 (다음 단계 첫 글의 틀에 들어간다)"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "흐름 틀의 단계 하나 (기본 틀이나 설정 `[flow] steps`)"
+    },
+    "FlowHandoffParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "넘기는 단계 main 세션 (앞 4글자 이상)"
+        },
+        "report": {
+          "type": "string",
+          "description": "보고 (Markdown). 그대로 보고 파일이 되고 다음 main의 첫 글에 들어간다"
+        },
+        "nextStep": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "다음 단계 이름. 없으면 흐름 틀에서 이 단계 다음"
+        },
+        "step": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이 세션이 아직 흐름에 없을 때 이 단계(1단계)의 이름. 없으면 흐름 틀의 첫 단계"
+        },
+        "agent": {
+          "type": "boolean",
+          "description": "에이전트가 넘긴다 (사용자의 문을 거친다). porchr MCP 서버가 부르면(`launchId`) 늘 에이전트다. MCP를 붙이지 못하는 에이전트는\n`porchr handoff --agent`"
+        },
+        "launchId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "porchr MCP 서버가 준다 ([`MessageSendParams::launch_id`]와 같다: 세션을 그 프로세스가 지금 붙은 세션으로 본다)"
+        }
+      },
+      "required": [
+        "sessionId",
+        "report"
+      ],
+      "description": "`flow.handoff`"
+    },
+    "FlowWaitParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "넘기는 단계 세션 (앞 4글자 이상)"
+        },
+        "handoffId": {
+          "type": "string"
+        },
+        "timeoutMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "이만큼까지 기다린다 (밀리초). 없으면 기다리지 않고 지금 상태"
+        },
+        "launchId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "handoffId"
+      ],
+      "description": "`flow.wait`"
+    },
+    "FlowHandoffResult": {
+      "type": "object",
+      "properties": {
+        "handoffId": {
+          "type": "string"
+        },
+        "flowId": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/HandoffStatus"
+        },
+        "from": {
+          "$ref": "#/$defs/FlowStepRef",
+          "description": "넘기는 단계"
+        },
+        "next": {
+          "$ref": "#/$defs/FlowStepName",
+          "description": "다음 단계"
+        },
+        "reportPath": {
+          "type": "string",
+          "description": "보고 파일 (절대 경로)"
+        },
+        "nextSessionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "다음 단계 세션 (`done`)"
+        },
+        "edited": {
+          "type": "boolean",
+          "description": "사용자가 보고를 고쳐서 승인했다"
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "거절할 때 사용자가 쓴 말"
+        }
+      },
+      "required": [
+        "handoffId",
+        "flowId",
+        "status",
+        "from",
+        "next",
+        "reportPath"
+      ],
+      "description": "`flow.handoff`·`flow.wait`의 결과"
+    },
+    "HandoffStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "awaiting",
+          "description": "사용자의 승인을 기다린다"
+        },
+        {
+          "type": "string",
+          "const": "approved",
+          "description": "승인했다 (또는 묻지 않았다): 이 단계의 턴이 끝나면 다음 단계를 띄운다"
+        },
+        {
+          "type": "string",
+          "const": "done",
+          "description": "다음 단계 세션이 생겼다"
+        },
+        {
+          "type": "string",
+          "const": "rejected",
+          "description": "사용자가 거절했다 (`message`에 까닭)"
+        },
+        {
+          "type": "string",
+          "const": "withdrawn",
+          "description": "답하기 전에 닫혔다 (그 턴이 끝났거나 코어가 다시 떴다, 세션을 지웠다)"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
+        }
+      ],
+      "description": "넘기기가 어떻게 됐나"
+    },
+    "FlowStepName": {
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "name"
+      ],
+      "description": "다음 단계 (번호와 이름)"
     },
     "SetupResult": {
       "type": "object",

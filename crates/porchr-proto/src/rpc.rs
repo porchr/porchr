@@ -35,6 +35,16 @@ pub mod method {
     /// 세션들의 턴이 끝날 때까지 기다린다 (`session_wait`). 시간 제한까지 기다리고 그때의 결과를 준다.
     /// params: [`WaitParams`], result: [`WaitResult`]
     pub const SESSION_WAIT: &str = "session.wait";
+    /// 흐름 목록 (ADR-0036). 인자 없음, result: [`FlowListResult`]
+    pub const FLOW_LIST: &str = "flow.list";
+    /// 흐름 하나 (흐름 id나 그 단계 세션으로)와 흐름 틀·사용자의 문. params: [`FlowGetParams`], result: [`FlowGetResult`]
+    pub const FLOW_GET: &str = "flow.get";
+    /// 단계를 넘긴다 (ADR-0036 결정 2~4): 보고를 흐름 폴더에 쓰고, 에이전트가 넘기면 사용자에게 묻는다(문이 켜져 있으면), 사용자가
+    /// 넘기면 묻지 않는다. 승인하면 그 단계의 턴이 끝난 뒤 같은 폴더에 다음 main을 만들고 첫 글로 보고를 넣는다.
+    /// params: [`FlowHandoffParams`], result: [`FlowHandoffResult`]
+    pub const FLOW_HANDOFF: &str = "flow.handoff";
+    /// 넘기기의 답을 기다린다 (`flow_handoff` 도구가 짧게 나눠 부른다). params: [`FlowWaitParams`], result: [`FlowHandoffResult`]
+    pub const FLOW_WAIT: &str = "flow.wait";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const EVENTS_UNSUBSCRIBE: &str = "events.unsubscribe";
     /// 맥락 보드를 읽는다 (ADR-0020). params: [`BoardGetParams`](crate::rpc::BoardGetParams) ([`SessionRef`](crate::rpc::SessionRef)에
@@ -75,6 +85,10 @@ pub mod notify {
     pub const BOARD_CHANGED: &str = "board.changed";
     /// 처음 실행 창의 답이 바뀌었다 (모든 연결에, 인자 `SetupResult`). 다른 UI에 떠 있던 창을 닫는다
     pub const SETUP_CHANGED: &str = "setup.changed";
+    /// 흐름이 생기거나 바뀌었다 (단계, 넘기기 상태). 모든 연결에. params: [`crate::FlowInfo`]
+    pub const FLOWS_CHANGED: &str = "flows.changed";
+    /// 흐름이 없어졌다 (첫 단계의 넘기기를 거절했다). params: [`FlowRemoved`](crate::rpc::FlowRemoved)
+    pub const FLOWS_REMOVED: &str = "flows.removed";
 }
 
 pub mod code {
@@ -114,6 +128,10 @@ pub mod code {
     pub const INBOX_FULL: i64 = 1020;
     /// main 하나에 같이 도는 sub가 상한만큼 있다 (설정 `[orchestration] max_running_subs`, ADR-0035 결정 8)
     pub const SUB_LIMIT: i64 = 1021;
+    /// 넘길 수 없다 (ADR-0036 결정 2): sub, 이미 넘긴 단계, 넘기기가 이미 걸려 있다, 빈 보고
+    pub const HANDOFF_NOT_ALLOWED: i64 = 1022;
+    /// 그런 흐름이나 넘기기가 없다
+    pub const FLOW_NOT_FOUND: i64 = 1023;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -473,6 +491,136 @@ pub struct DeleteResult {
 #[serde(rename_all = "camelCase")]
 pub struct SessionRemoved {
     pub session_id: String,
+}
+
+/// `flows.removed` 알림
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowRemoved {
+    pub flow_id: String,
+}
+
+/// `flow.list`의 결과 (만든 차례)
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowListResult {
+    pub flows: Vec<crate::FlowInfo>,
+}
+
+/// `flow.get`: 흐름 id나 그 단계 세션 (둘 다 없으면 흐름 틀과 문만)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowGetParams {
+    /// 흐름 id (앞 4글자 이상이 겹치지 않으면 줄여 써도 된다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_id: Option<String>,
+    /// 단계 세션 (앞 4글자 이상)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// porchr MCP 서버가 준다 ([`MessageSendParams::launch_id`]와 같다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_id: Option<String>,
+}
+
+/// `flow.get`의 결과
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowGetResult {
+    /// 찾은 흐름. 세션으로 물었는데 그 세션이 흐름에 없으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<crate::FlowInfo>,
+    /// 흐름 틀 (설정 `[flow] steps`, 없으면 기본 틀). 단계 이름을 붙일 때 쓴다
+    pub template: Vec<crate::FlowTemplateStep>,
+    /// 사용자의 문 (설정 `[flow] gate`, 기본 켬): 에이전트가 넘기면 사용자에게 묻는다
+    pub gate: bool,
+}
+
+/// `flow.handoff`
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowHandoffParams {
+    /// 넘기는 단계 main 세션 (앞 4글자 이상)
+    pub session_id: String,
+    /// 보고 (Markdown). 그대로 보고 파일이 되고 다음 main의 첫 글에 들어간다
+    pub report: String,
+    /// 다음 단계 이름. 없으면 흐름 틀에서 이 단계 다음
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<String>,
+    /// 이 세션이 아직 흐름에 없을 때 이 단계(1단계)의 이름. 없으면 흐름 틀의 첫 단계
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    /// 에이전트가 넘긴다 (사용자의 문을 거친다). porchr MCP 서버가 부르면(`launchId`) 늘 에이전트다. MCP를 붙이지 못하는 에이전트는
+    /// `porchr handoff --agent`
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent: bool,
+    /// porchr MCP 서버가 준다 ([`MessageSendParams::launch_id`]와 같다: 세션을 그 프로세스가 지금 붙은 세션으로 본다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_id: Option<String>,
+}
+
+/// `flow.wait`
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowWaitParams {
+    /// 넘기는 단계 세션 (앞 4글자 이상)
+    pub session_id: String,
+    pub handoff_id: String,
+    /// 이만큼까지 기다린다 (밀리초). 없으면 기다리지 않고 지금 상태
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_id: Option<String>,
+}
+
+/// 넘기기가 어떻게 됐나
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffStatus {
+    /// 사용자의 승인을 기다린다
+    Awaiting,
+    /// 승인했다 (또는 묻지 않았다): 이 단계의 턴이 끝나면 다음 단계를 띄운다
+    Approved,
+    /// 다음 단계 세션이 생겼다
+    Done,
+    /// 사용자가 거절했다 (`message`에 까닭)
+    Rejected,
+    /// 답하기 전에 닫혔다 (그 턴이 끝났거나 코어가 다시 떴다, 세션을 지웠다)
+    Withdrawn,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값
+    #[serde(other)]
+    Unknown,
+}
+
+/// 다음 단계 (번호와 이름)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowStepName {
+    pub index: u32,
+    pub name: String,
+}
+
+/// `flow.handoff`·`flow.wait`의 결과
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowHandoffResult {
+    pub handoff_id: String,
+    pub flow_id: String,
+    pub status: HandoffStatus,
+    /// 넘기는 단계
+    pub from: crate::FlowStepRef,
+    /// 다음 단계
+    pub next: FlowStepName,
+    /// 보고 파일 (절대 경로)
+    pub report_path: String,
+    /// 다음 단계 세션 (`done`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_session_id: Option<String>,
+    /// 사용자가 보고를 고쳐서 승인했다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
+    /// 거절할 때 사용자가 쓴 말
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// `board.get`의 결과

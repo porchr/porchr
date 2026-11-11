@@ -35,6 +35,15 @@
 //! # notify_parent = false
 //! # main 하나에 같이 도는 sub 수 (넘으면 session_spawn이 도구 오류로 답한다). 기본 4
 //! # max_running_subs = 4
+//!
+//! [flow]
+//! # 흐름 (ADR-0036): 단계를 새 맥락의 다음 main 세션으로 넘긴다. 고치면 다음 요청부터 따른다
+//! # 에이전트가 flow_handoff로 넘기려 하면 사용자에게 묻는다 (승인 · 고쳐서 승인 · 거절). 기본 true.
+//! # 끄면 묻지 않고 넘기고, flow_handoff는 사용자의 권한 모드를 따른다 (다음에 띄우는 claude부터)
+//! # gate = false
+//! # 흐름 틀: 단계 이름과 차례 (넘길 때 다음 단계 이름을 따로 주지 않으면 이 차례로 붙인다). desc는 그 단계 main의 첫 글에 들어간다.
+//! # 적으면 기본 틀(요청 파악 → 분석 → 리서치 → 처리 방향 검토 → 오케스트레이션 계획 → 작업 시작)을 통째로 바꾼다
+//! # steps = [{ name = "조사", desc = "무엇이 있는지 찾아 정리한다" }, { name = "구현" }]
 //! ```
 
 use anyhow::{Context, Result};
@@ -56,6 +65,8 @@ pub struct Config {
     pub store: StoreConfig,
     #[serde(default)]
     pub orchestration: OrchestrationConfig,
+    #[serde(default)]
+    pub flow: FlowConfig,
     /// porchr-ui의 설정 (플러그인 등). 코어는 읽지 않는다
     #[serde(default)]
     #[allow(dead_code)]
@@ -93,6 +104,30 @@ pub struct OrchestrationConfig {
     pub inbound: Option<Inbound>,
     pub notify_parent: Option<bool>,
     pub max_running_subs: Option<u32>,
+}
+
+/// `[flow]` (ADR-0036 결정 3·6)
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowConfig {
+    pub gate: Option<bool>,
+    #[serde(default)]
+    pub steps: Vec<FlowStepDef>,
+}
+
+/// 흐름 틀의 단계 하나
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowStepDef {
+    pub name: String,
+    pub desc: Option<String>,
+}
+
+impl FlowConfig {
+    /// 사용자의 문 (기본 켬)
+    pub fn gate(&self) -> bool {
+        self.gate.unwrap_or(true)
+    }
 }
 
 /// 다른 세션의 에이전트가 보낸 글을 받나
@@ -172,5 +207,16 @@ mod tests {
         assert_eq!(c.orchestration.max_running_subs(), 2);
         assert!(toml::from_str::<Config>("[orchestration]\ninbound = \"maybe\"\n").is_err(), "모르는 값은 설정 오류");
         assert!(toml::from_str::<Config>("[orchestration]\nmax_subs = 2\n").is_err());
+    }
+
+    #[test]
+    fn flow_defaults_and_values() {
+        let c: Config = toml::from_str("").unwrap();
+        assert!(c.flow.gate() && c.flow.steps.is_empty(), "문은 기본 켬, 틀은 기본 틀");
+        let c: Config = toml::from_str("[flow]\ngate = false\nsteps = [{ name = \"조사\", desc = \"찾아 정리\" }, { name = \"구현\" }]\n").unwrap();
+        assert!(!c.flow.gate());
+        assert_eq!(c.flow.steps.iter().map(|s| (s.name.as_str(), s.desc.as_deref())).collect::<Vec<_>>(), [("조사", Some("찾아 정리")), ("구현", None)]);
+        assert!(toml::from_str::<Config>("[flow]\ngates = false\n").is_err());
+        assert!(toml::from_str::<Config>("[flow]\nsteps = [{ nme = \"x\" }]\n").is_err());
     }
 }

@@ -66,8 +66,9 @@ impl AgentSink for ProcessSink {
                 }
             }
         }
-        // 턴 끝 뒤 (잠금을 놓은 뒤): 이 세션의 우편함 글을 전하고, 끝 보고를 넣은 부모에게도
+        // 턴 끝 뒤 (잠금을 놓은 뒤): 흐름의 넘기기(승인했으면 다음 단계를 띄운다, ADR-0036), 이 세션의 우편함 글을 전하고, 끝 보고를 넣은 부모에게도
         if let Some(hub) = hub {
+            hub.flow_after_turn(&target);
             hub.deliver_logged(&target);
             let now = self.target();
             if !Arc::ptr_eq(&now, &target) {
@@ -104,6 +105,8 @@ impl AgentSink for ProcessSink {
         let closed_by_user = target.closing.swap(false, std::sync::atomic::Ordering::SeqCst);
         if let Some(hub) = hub {
             hub.forget_route(&self.launch_id);
+            // 턴 도중에 끝났어도 넘기기는 그 턴의 끝으로 본다
+            hub.flow_after_turn(&target);
             // 도는 턴에 쌓인 우편함 글은 그 턴이 끝난 것이니 전한다 (프로세스를 다시 띄운다)
             if !closed_by_user {
                 hub.deliver_logged(&target);

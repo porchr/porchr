@@ -6,6 +6,7 @@
 //! - 맥락 보드 넷 (`board_*`, ADR-0020): 코어 소켓의 `board.*`로 보드를 고친다. 도구 호출 id(`_meta."claudecode/toolUseId"`)를
 //!   넘겨서 코어가 그 도구 호출 자리를 항목의 원래 메시지로 붙인다
 //! - 세션 조율 넷 (`session_*`, ADR-0035 결정 3): 목록 · sub 띄우기(main만, sub에는 내놓지 않는다: `--sub`) · 보내기 · 기다리기
+//! - 흐름 넘기기 (`flow_handoff`, ADR-0036): main만. 사용자의 문이 켜져 있으면 답이 올 때까지 코어에 짧게 나눠 묻고 진행 알림을 보낸다
 //!
 //! 요청은 같이 다룬다: 오래 기다리는 `session_wait`가 보드 도구를 막지 않는다. `notifications/cancelled`가 오면 그 요청을 멈추고
 //! 답하지 않는다. `session_wait`는 코어에 짧게 나눠 묻고, 그 사이 요청에 `progressToken`이 있으면 진행 알림을 보낸다 (Claude Code는
@@ -15,8 +16,8 @@
 use anyhow::Result;
 use porchr_client::client::Client;
 use porchr_client::paths::Paths;
-use porchr_proto::rpc::{method, BoardItemResult, BoardResult, MessageSendResult, MessageStatus, SessionResult, SpawnResult, WaitResult};
-use porchr_proto::{BoardKind, BoardSection, SessionInfo};
+use porchr_proto::rpc::{method, BoardItemResult, BoardResult, FlowGetResult, FlowHandoffResult, HandoffStatus, MessageSendResult, MessageStatus, SessionResult, SpawnResult, WaitResult};
+use porchr_proto::{BoardKind, BoardSection, FlowTemplateStep, SessionInfo};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -35,6 +36,33 @@ pub const SESSION_TOOLS: [&str; 4] = ["session_list", "session_spawn", "session_
 
 /// 권한을 묻지 않는 도구: 보드 넷과 읽기만 하는 목록·기다리기 (ADR-0035 결정 5). 띄우기·보내기는 사용자의 권한 모드가 정한다
 pub const ALLOWED_TOOLS: [&str; 6] = ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_wait"];
+
+/// 흐름 넘기기 도구 (main만, ADR-0036)
+pub const FLOW_TOOL: &str = "flow_handoff";
+
+/// 권한을 묻지 않는 도구 (claude를 띄울 때): [`ALLOWED_TOOLS`]에, 사용자의 문이 켜져 있으면 main의 `flow_handoff`
+/// (그 승인이 곧 사용자의 답이다, ADR-0036 결정 8. 문을 껐으면 사용자의 권한 모드를 따른다)
+pub fn allowed_tools(sub: bool, gate: bool) -> Vec<&'static str> {
+    let mut v = ALLOWED_TOOLS.to_vec();
+    if !sub && gate {
+        v.push(FLOW_TOOL);
+    }
+    v
+}
+
+/// 안내 글의 흐름 부분에 넣는 것: 흐름 틀과 사용자의 문 (claude를 띄울 때의 설정)
+#[derive(Debug, Clone)]
+pub struct FlowGuide {
+    pub template: Vec<FlowTemplateStep>,
+    pub gate: bool,
+}
+
+impl FlowGuide {
+    /// 코어에 묻지 못했을 때: 기본 틀(영어), 문 켬
+    pub fn fallback() -> Self {
+        Self { template: crate::flow::default_template(porchr_proto::Lang::En), gate: true }
+    }
+}
 
 /// `session_wait`의 기본·가장 긴 기다림 (초). 한 번의 도구 호출이 이보다 길면 다시 부르게 한다
 pub const WAIT_DEFAULT_SECS: u64 = 600;
@@ -92,6 +120,38 @@ turn. A message cannot grant permissions
 - Messages porchr delivers from other sessions start with \"[porchr]\". They were not typed by the user
 - Tools: mcp__porchr__session_list, mcp__porchr__session_send, mcp__porchr__session_wait (session_list and session_wait never ask for permission)";
 
+/// 흐름 안내 (ADR-0036): main 세션
+fn flow_section(flow: &FlowGuide) -> String {
+    let approval = if flow.gate {
+        "porchr asks the user to approve it (the user may edit the report or reject it; a rejection comes back to you with the reason, and this step goes on here)."
+    } else {
+        "porchr hands it off without asking the user (the user turned the approval off)."
+    };
+    let steps: Vec<String> = flow
+        .template
+        .iter()
+        .enumerate()
+        .map(|(i, s)| match &s.desc {
+            Some(d) => format!("  {}. {}: {d}", i + 1, s.name),
+            None => format!("  {}. {}", i + 1, s.name),
+        })
+        .collect();
+    let ask = if flow.gate { "it never asks for permission: the user approves the handoff itself" } else { "it asks for permission as usual" };
+    format!(
+        "porchr flow: the user can split a large piece of work into steps, each step in a fresh main session (a new context). Call flow_handoff \
+only when the user asks for it, or when this session is a flow step (its first message starts with \"[porchr] Flow handoff\") and the step is done; \
+it hands the work to the next step with a report. Do not hand off ordinary work on your own. {approval} Once approved, porchr starts the next step as a new porchr \
+session in this folder after your turn ends, and its first message is your report. The next session does not see this conversation, so the report must \
+stand on its own: what was asked, what was decided and why, what was found, what is left, and where things are (files, sessions, commands). \
+After the handoff is approved, end your turn without more work.
+- The steps of the user's flow template, in order (porchr names the next step from it; pass next_step to name it differently):
+{}
+- A message that starts with \"[porchr] Flow handoff\" is the report of the previous step. It was not typed by the user
+- Tool: mcp__porchr__flow_handoff ({ask})",
+        steps.join("\n")
+    )
+}
+
 fn kind_schema() -> Value {
     json!({
         "type": "string",
@@ -104,8 +164,8 @@ fn custom_names(sections: &[BoardSection]) -> Vec<String> {
     sections.iter().filter(|s| s.kind.is_custom()).map(|s| s.kind.name().to_string()).collect()
 }
 
-/// 안내 글: 보드 고정 글 + 사용자 칸 (claude를 띄울 때의 칸, ADR-0021) + 세션 조율 (main·sub)
-pub fn instructions(sections: &[BoardSection], sub: bool) -> String {
+/// 안내 글: 보드 고정 글 + 사용자 칸 (claude를 띄울 때의 칸, ADR-0021) + 세션 조율 (main·sub) + 흐름 (main만)
+pub fn instructions(sections: &[BoardSection], sub: bool, flow: &FlowGuide) -> String {
     let custom: Vec<String> = sections
         .iter()
         .filter(|s| s.kind.is_custom())
@@ -121,7 +181,10 @@ pub fn instructions(sections: &[BoardSection], sub: bool) -> String {
             custom.join("\n")
         ),
     };
-    format!("{board}\n\n{}", if sub { SESSIONS_SUB } else { SESSIONS_MAIN })
+    match sub {
+        true => format!("{board}\n\n{SESSIONS_SUB}"),
+        false => format!("{board}\n\n{SESSIONS_MAIN}\n\n{}", flow_section(flow)),
+    }
 }
 
 /// `tools/list`의 도구 정의. sub에는 `session_spawn`이 없다
@@ -217,6 +280,21 @@ pub fn tool_defs(sub: bool) -> Value {
         },
         "annotations": {"readOnlyHint": true}
     }));
+    if !sub {
+        tools.push(json!({
+            "name": FLOW_TOOL,
+            "description": "Hand off this flow step to the next one: give a report for the next step. porchr writes it to the flow folder and, unless the user turned the approval off, asks the user to approve it (the user may edit or reject it). Once approved, porchr starts the next step after this turn ends, as a new main porchr session in this folder whose first message is the report. Main sessions only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "report": {"type": "string", "description": "the report for the next step, in Markdown; the next session does not see this conversation, so make it stand on its own"},
+                    "next_step": {"type": "string", "description": "name of the next step (default: the step after this one in the user's flow template)"},
+                    "step": {"type": "string", "description": "name of this step, only when this session is not in a flow yet (default: the first step of the template)"}
+                },
+                "required": ["report"]
+            }
+        }));
+    }
     Value::Array(tools)
 }
 
@@ -373,7 +451,15 @@ impl<C: CoreCall> McpServer<C> {
                     Ok(v) => serde_json::from_value::<BoardResult>(v).map(|r| r.board.sections()).unwrap_or_default(),
                     Err(_) => vec![],
                 };
-                Ok(initialize(&msg["params"], &instructions(&sections, self.inner.sub)))
+                // 흐름 틀과 사용자의 문도 (main만 쓴다)
+                let flow = match self.inner.sub {
+                    true => FlowGuide::fallback(),
+                    false => match self.core_call(method::FLOW_GET, json!({})).await.ok().and_then(|v| serde_json::from_value::<FlowGetResult>(v).ok()) {
+                        Some(r) => FlowGuide { template: r.template, gate: r.gate },
+                        None => FlowGuide::fallback(),
+                    },
+                };
+                Ok(initialize(&msg["params"], &instructions(&sections, self.inner.sub, &flow)))
             }
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": tool_defs(self.inner.sub)})),
@@ -390,6 +476,13 @@ impl<C: CoreCall> McpServer<C> {
         let name = params.get("name").and_then(Value::as_str).unwrap_or("");
         let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
         let tool_call_id = params["_meta"].get("claudecode/toolUseId").and_then(Value::as_str).map(String::from);
+        if name == FLOW_TOOL {
+            let progress = params["_meta"].get("progressToken").cloned();
+            return match self.handoff(&args, progress, notify).await {
+                Ok(text) => tool_text(text, false),
+                Err(e) => tool_text(e, true),
+            };
+        }
         if name.starts_with("session_") {
             let progress = params["_meta"].get("progressToken").cloned();
             return match self.run_session_tool(name, &args, progress, notify).await {
@@ -552,6 +645,33 @@ impl<C: CoreCall> McpServer<C> {
         }
     }
 
+    // ── 흐름 (ADR-0036) ────────────────────────────────────
+
+    /// `flow_handoff`: 넘기기를 청하고, 사용자의 답을 기다리는 동안 코어에 짧게 나눠 묻고 진행 알림을 보낸다 (답이 올 때까지)
+    async fn handoff(&self, args: &Value, progress: Option<Value>, notify: &Notify) -> Result<String, String> {
+        if self.inner.sub {
+            return Err("this is a sub session: only main sessions hand off flow steps".into());
+        }
+        let report = str_arg(args, "report").filter(|r| !r.trim().is_empty()).ok_or("report is missing")?;
+        let mut p = json!({"sessionId": self.inner.session, "report": report, "agent": true});
+        for (arg, key) in [("next_step", "nextStep"), ("step", "step")] {
+            if let Some(v) = str_arg(args, arg).filter(|v| !v.trim().is_empty()) {
+                p[key] = json!(v);
+            }
+        }
+        let mut r: FlowHandoffResult = serde_json::from_value(self.rpc(method::FLOW_HANDOFF, p).await?).map_err(unexpected)?;
+        let gated = r.status == HandoffStatus::Awaiting;
+        let start = tokio::time::Instant::now();
+        while r.status == HandoffStatus::Awaiting {
+            if let Some(token) = &progress {
+                let _ = notify.send(json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": token, "progress": start.elapsed().as_secs(), "message": "waiting for the user to approve the handoff"}}));
+            }
+            let p = json!({"sessionId": self.inner.session, "handoffId": r.handoff_id, "timeoutMs": self.inner.wait_chunk.as_millis() as u64});
+            r = serde_json::from_value(self.rpc(method::FLOW_WAIT, p).await?).map_err(unexpected)?;
+        }
+        Ok(handoff_text(&r, gated))
+    }
+
     /// 이 서버의 에이전트 프로세스가 지금 붙은 세션 (`/clear`로 바뀌었을 수 있다). 보드 읽기의 답에 실린 세션
     async fn whoami(&self) -> Option<String> {
         let v = self.core_call(method::BOARD_GET, json!({"sessionId": self.inner.session, "by": "agent"})).await.ok()?;
@@ -659,6 +779,31 @@ fn result_text(x: &SessionResult) -> String {
     }
 }
 
+/// `flow_handoff`의 글 (영어). `gated`: 사용자의 답을 기다렸다
+fn handoff_text(r: &FlowHandoffResult, gated: bool) -> String {
+    let next = format!("step {} \"{}\"", r.next.index, r.next.name);
+    match r.status {
+        HandoffStatus::Approved | HandoffStatus::Done => {
+            let who = match (gated, r.edited) {
+                (true, true) => "The user edited your report and approved the handoff.",
+                (true, false) => "The user approved the handoff.",
+                (false, _) => "Handed off (the user turned the approval off).",
+            };
+            let when = match &r.next_session_id {
+                Some(id) => format!("porchr started {next} in a new porchr session {id} in this folder"),
+                None => format!("When this turn ends, porchr starts {next} in a new porchr session in this folder"),
+            };
+            format!("{who} {when}, with the report as its first message (saved at {}). Do not continue the work here: end your turn now with a short note to the user.", r.report_path)
+        }
+        HandoffStatus::Rejected => {
+            let why = r.message.as_deref().map(|m| format!(" The user said: {m}")).unwrap_or_default();
+            format!("The user rejected the handoff to {next}.{why} This step goes on in this session: carry on with the user (hand off again only when the step is done, or when the user asks).")
+        }
+        HandoffStatus::Withdrawn => "The handoff was closed before the user answered (the turn ended, or porchr restarted). Nothing was handed off.".into(),
+        HandoffStatus::Awaiting | HandoffStatus::Unknown => format!("The handoff to {next} is {:?}.", r.status),
+    }
+}
+
 fn initialize(params: &Value, instructions: &str) -> Value {
     let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
     let version = PROTOCOL_VERSIONS.iter().find(|v| **v == asked).copied().unwrap_or(PROTOCOL_VERSIONS[0]);
@@ -756,11 +901,13 @@ mod tests {
         /// `session.wait`의 답 차례 (비면 끝난 답). 열려 있으면 그 Notify가 올 때까지 막는다
         waits: Mutex<Vec<WaitResult>>,
         gate: Option<Arc<tokio::sync::Notify>>,
+        /// `flow.handoff`·`flow.wait`의 답 차례 (비면 승인)
+        flow: Mutex<Vec<Value>>,
     }
 
     impl FakeCore {
         fn new(board: Board) -> Self {
-            Self { calls: Mutex::default(), board: Mutex::new(board), sid: Mutex::new("s1".into()), waits: Mutex::default(), gate: None }
+            Self { calls: Mutex::default(), board: Mutex::new(board), sid: Mutex::new("s1".into()), waits: Mutex::default(), gate: None, flow: Mutex::default() }
         }
         fn calls(&self) -> Vec<(String, Value)> {
             self.calls.lock().unwrap().clone()
@@ -768,6 +915,13 @@ mod tests {
         fn last(&self, m: &str) -> Value {
             self.calls().into_iter().rev().find(|(x, _)| x == m).unwrap().1
         }
+    }
+
+    fn handoff(status: &str, message: Option<&str>) -> Value {
+        json!({
+            "handoffId": "h1", "flowId": "f1", "status": status, "from": {"index": 1, "name": "요청 파악", "sessionId": "s1"},
+            "next": {"index": 2, "name": "분석"}, "reportPath": "/f/01-요청-파악.md", "message": message
+        })
     }
 
     fn result(id: &str, state: porchr_proto::SessionState, text: Option<&str>) -> SessionResult {
@@ -814,6 +968,10 @@ mod tests {
                     let next = { let mut w = self.waits.lock().unwrap(); (!w.is_empty()).then(|| w.remove(0)) };
                     let r = next.unwrap_or(WaitResult { done: true, results: vec![result("sub-1", porchr_proto::SessionState::Idle, Some("결과: 42\n그대로"))] });
                     Ok(serde_json::to_value(r).unwrap())
+                }
+                method::FLOW_HANDOFF | method::FLOW_WAIT => {
+                    let next = { let mut f = self.flow.lock().unwrap(); (!f.is_empty()).then(|| f.remove(0)) };
+                    Ok(next.unwrap_or_else(|| handoff("approved", None)))
                 }
                 _ => Ok(json!({"sessionId": sid, "item": item})),
             }
@@ -882,13 +1040,15 @@ mod tests {
                 r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>()
             }
         };
-        assert_eq!(names(&s).await, [&TOOLS[..], &SESSION_TOOLS[..]].concat());
-        // sub의 서버는 session_spawn을 내놓지 않고, 안내 글도 sub 것
+        assert_eq!(names(&s).await, [&TOOLS[..], &SESSION_TOOLS[..], &[FLOW_TOOL]].concat());
+        assert!(ins.contains("porchr flow:") && ins.contains("mcp__porchr__flow_handoff (it never asks for permission"), "main 안내 글에 흐름 (코어에 묻지 못하면 기본 틀, 문 켬)");
+        assert!(ins.contains("  1. Understand the request: Pin down") && ins.contains("  6. Start the work:"), "{ins}");
+        // sub의 서버는 session_spawn·flow_handoff를 내놓지 않고, 안내 글도 sub 것
         let sub = McpServer::build("s1".into(), None, true, FakeCore::new(Board::default()));
         assert_eq!(names(&sub).await, ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_send", "session_wait"]);
         let r = sub.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}), &q).await.unwrap();
         let ins = r["result"]["instructions"].as_str().unwrap();
-        assert!(ins.contains("this one is a sub session") && !ins.contains("session_spawn:"), "{ins}");
+        assert!(ins.contains("this one is a sub session") && !ins.contains("session_spawn:") && !ins.contains("porchr flow:"), "{ins}");
         let r = call(&sub, "session_spawn", json!({"message": "x"}), json!({})).await;
         assert_eq!(r["isError"], true, "sub에서 불러도 띄우지 않는다");
         assert!(!sub.core().calls().iter().any(|(m, _)| m == method::SESSION_SPAWN));
@@ -984,6 +1144,50 @@ mod tests {
         assert!(s.core().last(method::SESSION_WAIT)["timeoutMs"].as_u64().unwrap() <= WAIT_CHUNK.as_millis() as u64, "코어에는 짧게 나눠 묻는다");
     }
 
+    /// 흐름 넘기기: 사용자의 답을 기다리는 동안 코어에 짧게 나눠 묻고 진행 알림, 결과를 영어 글로 (ADR-0036)
+    #[tokio::test]
+    async fn flow_handoff_waits_for_the_user_with_progress_and_says_what_happened() {
+        let core = FakeCore::new(Board::default());
+        core.flow.lock().unwrap().extend([handoff("awaiting", None), handoff("awaiting", None), handoff("approved", None)]);
+        let s = McpServer::build("s1".into(), Some("L1".into()), false, core).with_wait_chunk(Duration::from_millis(10));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let msg = json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "flow_handoff", "arguments": {"report": "# 보고", "next_step": "설계"}, "_meta": {"progressToken": 9}}});
+        let r = s.handle(&msg, &tx).await.unwrap();
+        assert_eq!(r["result"]["isError"], Value::Null);
+        assert!(text(&r["result"]).starts_with("The user approved the handoff. When this turn ends, porchr starts step 2 \"분석\" in a new porchr session in this folder"), "{r}");
+        assert!(text(&r["result"]).contains("end your turn now"), "{r}");
+        let notes: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert_eq!(notes.len(), 2, "기다리는 동안 묻기마다 진행 알림: {notes:?}");
+        assert_eq!(notes[0]["params"]["message"], "waiting for the user to approve the handoff");
+        let p = s.core().last(method::FLOW_HANDOFF);
+        assert_eq!((p["sessionId"].as_str(), p["report"].as_str(), p["nextStep"].as_str(), p["agent"].as_bool(), p["launchId"].as_str()), (Some("s1"), Some("# 보고"), Some("설계"), Some(true), Some("L1")));
+        let w = s.core().last(method::FLOW_WAIT);
+        assert_eq!(w["handoffId"], "h1");
+        assert!(w["timeoutMs"].as_u64().unwrap() <= 10, "코어에는 짧게 나눠 묻는다");
+        // 거절: 까닭과 함께, 이 단계가 이어진다
+        let core = FakeCore::new(Board::default());
+        core.flow.lock().unwrap().extend([handoff("awaiting", None), handoff("rejected", Some("더 조사해"))]);
+        let s = McpServer::new("s1".into(), core).with_wait_chunk(Duration::from_millis(10));
+        let r = call(&s, "flow_handoff", json!({"report": "x"}), json!({})).await;
+        assert!(text(&r).starts_with("The user rejected the handoff to step 2 \"분석\". The user said: 더 조사해 This step goes on in this session"), "{r}");
+        // 문이 꺼져 있으면 바로 승인, 닫히면 그렇다고
+        let core = FakeCore::new(Board::default());
+        core.flow.lock().unwrap().push(handoff("approved", None));
+        let s = McpServer::new("s1".into(), core);
+        assert!(text(&call(&s, "flow_handoff", json!({"report": "x"}), json!({})).await).starts_with("Handed off (the user turned the approval off)."));
+        let core = FakeCore::new(Board::default());
+        core.flow.lock().unwrap().extend([handoff("awaiting", None), handoff("withdrawn", None)]);
+        let s = McpServer::new("s1".into(), core).with_wait_chunk(Duration::from_millis(10));
+        assert!(text(&call(&s, "flow_handoff", json!({"report": "x"}), json!({})).await).starts_with("The handoff was closed before the user answered"));
+        // 빈 보고, sub는 코어에 묻지도 않는다
+        assert_eq!(call(&s, "flow_handoff", json!({"report": " "}), json!({})).await["isError"], true);
+        let sub = McpServer::build("s1".into(), None, true, FakeCore::new(Board::default()));
+        assert_eq!(call(&sub, "flow_handoff", json!({"report": "x"}), json!({})).await["isError"], true);
+        assert!(sub.core().calls().is_empty());
+        // 묻지 않는 도구: 문이 켜져 있을 때 main만
+        assert!(allowed_tools(false, true).contains(&FLOW_TOOL) && !allowed_tools(false, false).contains(&FLOW_TOOL) && !allowed_tools(true, true).contains(&FLOW_TOOL));
+    }
+
     /// 오래 기다리면 코어에 나눠 묻고, 그 사이 진행 알림 (요청의 progressToken으로). 시간 제한이면 그렇다고 말하고 다시 부르게 한다
     #[tokio::test]
     async fn wait_sends_progress_between_chunks_and_times_out() {
@@ -1040,7 +1244,8 @@ mod tests {
     fn everything_claude_reads_is_english() {
         // 안내 글·도구 설명·입력 설명은 영어 하나 (ADR-0028 결정 4). 사용자 칸 이름·설명만 사용자 글 그대로
         let hangul = |s: &str| s.chars().any(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c) || ('\u{3131}'..='\u{318e}').contains(&c));
-        assert!(!hangul(&instructions(&[], false)) && !hangul(&instructions(&[], true)));
+        let en = FlowGuide::fallback();
+        assert!(!hangul(&instructions(&[], false, &en)) && !hangul(&instructions(&[], true, &en)));
         for sub in [false, true] {
             assert!(!hangul(&tool_defs(sub).to_string()));
             for t in launch_tools(sub) {

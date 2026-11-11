@@ -49,7 +49,7 @@ The install script has its own variables (`PORCHR_BIN_DIR`, `PORCHR_RELEASE_URL`
 
 ## config.toml
 
-If the file doesn't exist, every value is its default. The file has one top-level key (`lang`) and five tables. Each part is read by a different program:
+If the file doesn't exist, every value is its default. The file has one top-level key (`lang`) and six tables. Each part is read by a different program:
 
 | Part | Read by | A change applies |
 |---|---|---|
@@ -59,13 +59,14 @@ If the file doesn't exist, every value is its default. The file has one top-leve
 | `[board] sections` | core | About a second later, in open boards too |
 | `[store] raw_keep_days` | core | When the core starts, then every hour |
 | `[orchestration]` | core | The next request (send, spawn, a sub's turn end) |
+| `[flow]` | core | The next handoff. The "tools that don't ask" set by `gate` and the flow template in the instructions: the next time the core starts a claude process |
 | `[ui]` | porchr-ui | The next porchr-ui start |
 
 None of these needs a core restart.
 
 **Mistakes.** Keys are checked:
 
-- **Core** (the top level, `[claude]`, `[board]`, `[store]`, `[orchestration]`): an unknown key (a typo, or a porchr-ui key outside `[ui]`) or a value of the wrong type means the core can't read the file. Until you fix it, new sessions can't be created (`porchr new`, and `porchr ui` without a session id, stop with the error), a session whose permission mode isn't decided yet doesn't start claude, and other sessions start claude with the `[claude]` defaults. Config board sections are left out and raw logs aren't deleted; these two are noted only in `logs/core.log`.
+- **Core** (the top level, `[claude]`, `[board]`, `[store]`, `[orchestration]`, `[flow]`): an unknown key (a typo, or a porchr-ui key outside `[ui]`) or a value of the wrong type means the core can't read the file. Until you fix it, new sessions can't be created (`porchr new`, and `porchr ui` without a session id, stop with the error), a session whose permission mode isn't decided yet doesn't start claude, and other sessions start claude with the `[claude]` defaults. Config board sections are left out and raw logs aren't deleted; these two are noted only in `logs/core.log`.
 - **porchr-ui** (`[ui]`): an unknown key or a value of the wrong type in `[ui]` means porchr-ui can't read `[ui]`. It shows a warning and uses the defaults for all of `[ui]`. A value it doesn't know (for example `notify = "loud"`) gives a warning, and that setting uses its defaults (the three `notify*` keys count as one setting).
 - **`lang`**: a value other than `"en"` or `"ko"` runs in English with a warning (the CLI prints it, porchr-ui shows it, the core writes it in `logs/core.log`).
 
@@ -135,6 +136,18 @@ Coordination between sessions: sub sessions and the session mailbox ([ADR-0035](
 
 - When only the receiving session runs in bypass mode, a message from another session is held and asked as that session's permission request (`porchr allow <session>` delivers it, `deny` drops it). Not configurable.
 - Each sending session can send 20 messages in 10 minutes, an identical message that is still waiting is dropped, and an inbox holds at most 50. Not configurable.
+
+### [flow]
+
+Flows: hand off a step to the next main session with a fresh context ([ADR-0036](adr/0036-flow-handoff.md)).
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `gate` | bool | `true` | When a step's main agent hands off with `flow_handoff`, ask you (as that session's permission request: approve · edit the report, then approve · reject). `false`: hand off without asking (an agent then stays inside the flow template), and `flow_handoff` follows your permission mode (while the gate is on it is one of the tools that don't ask: your approval is the answer; a claude started with the gate on still asks after you turn it off). A handoff you make yourself with `porchr handoff` never asks |
+| `steps` | list of `{ name, desc }` | the default template | The flow template: step names and order. A handoff without a next step name gets the name after the current one (then "Step N" past the end). `desc` goes into that step main's first message as "This step: …". Setting it replaces the default template entirely |
+
+- The default template has six steps: Understand the request → Analysis → Research → Review the approach → Orchestration plan → Start the work (names follow `lang`; what each does is English, since it goes to Claude). The template suggests names and an order; it doesn't enforce the order.
+- A flow's source is `flows/<id>/` in the state folder (`flow.json`, one report `NN-name.md` per step). Edit the report file before approving and the edited text goes to the next step.
 
 ## What wins
 
@@ -344,6 +357,10 @@ raw_keep_days = 90
 inbound = "refuse"
 # How many subs of one main run at once (default 4)
 max_running_subs = 2
+
+[flow]
+# The flow template (default: Understand the request → Analysis → Research → Review the approach → Orchestration plan → Start the work)
+steps = [{ name = "Survey", desc = "Find what exists and write it down." }, { name = "Build" }, { name = "Review" }]
 ```
 
 `~/.config/porchr/init.lua`:

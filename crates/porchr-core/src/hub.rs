@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::{broadcast, Notify};
 
+mod flow;
 mod mailbox;
 pub use mailbox::{MAX_RUNNING_SUBS, RATE_MAX, RATE_WINDOW_MS};
 
@@ -56,6 +57,18 @@ pub struct Hub {
     sends: Mutex<HashMap<String, std::collections::VecDeque<u64>>>,
     /// sub 띄우기는 하나씩 (같이 도는 sub 상한을 세고 만들기까지)
     spawn_lock: tokio::sync::Mutex<()>,
+    /// 흐름들 (`flows/<id>/flow.json`이 원본, ADR-0036). 짧게 쥔다: 쥔 채 세션의 `prompt_lock`·우편함을 잡지 않는다
+    flows: Mutex<crate::flow::Flows>,
+    /// 넘기기가 바뀌었다 (`flow.wait`를 깨운다)
+    flow_wake: Notify,
+    /// 에이전트가 낸 넘기기 → 그때의 보고 (넘길 때 고쳤는지 맞대 본다)
+    flow_proposed: Mutex<HashMap<String, String>>,
+    /// 흐름 파일에 남지 않는 끝난 넘기기 (거절·닫힘)
+    flow_settled: Mutex<HashMap<String, porchr_proto::rpc::FlowHandoffResult>>,
+    /// 다음 단계를 띄우는 중인 넘기기 (턴 끝과 프로세스 끝이 같이 불러도 한 번만)
+    flow_starting: Mutex<std::collections::HashSet<String>>,
+    /// 띄울 때 사용자의 문이 켜져 있던 실행 id (그 프로세스는 `flow_handoff`를 묻지 않고 부른다: 그 뒤 문을 꺼도 사용자에게 묻는다)
+    launch_gates: Mutex<std::collections::HashSet<String>>,
 }
 
 /// 설정 파일을 (다시) 읽었을 때: 글 언어를 맞추고 맥락 보드 칸을 돌려준다 (읽지 못하면 없음). 알릴 것은 코어 기록에
@@ -187,7 +200,8 @@ impl Hub {
             plog!("{}", t!("hub.parent_lost", id = s.id, parent = parent));
             s.set_parent(None);
         }
-        Ok(Arc::new_cyclic(|me| Self {
+        let flows = crate::flow::Flows::load(paths.state.join("flows"));
+        let hub = Arc::new_cyclic(|me| Self {
             paths,
             events_tx,
             changes_tx,
@@ -206,7 +220,15 @@ impl Hub {
             stopping: std::sync::atomic::AtomicBool::new(false),
             sends: Mutex::new(HashMap::new()),
             spawn_lock: tokio::sync::Mutex::new(()),
-        }))
+            flows: Mutex::new(flows),
+            flow_wake: Notify::new(),
+            flow_proposed: Mutex::new(HashMap::new()),
+            flow_settled: Mutex::new(HashMap::new()),
+            flow_starting: Mutex::new(std::collections::HashSet::new()),
+            launch_gates: Mutex::new(std::collections::HashSet::new()),
+        });
+        hub.tag_flow_sessions();
+        Ok(hub)
     }
 
     /// 에이전트를 띄울 때 porchr MCP 서버(`<bin> mcp`)를 붙인다. 데몬이 자기 바이너리로 부른다
@@ -224,14 +246,21 @@ impl Hub {
         if sub {
             args.push("--sub".into());
         }
+        // 흐름 틀과 사용자의 문: 설정을 띄울 때마다 읽는다 (읽지 못하면 기본 틀·문 켬)
+        let cfg = config::load(&self.paths.config).map(|c| c.flow).unwrap_or_default();
+        let flow = crate::mcp::FlowGuide { template: crate::flow::template(&cfg, porchr_client::lang::current()), gate: cfg.gate() };
+        if !sub && flow.gate {
+            self.launch_gates.lock().unwrap().insert(launch_id.to_string());
+        }
         Some(McpServerSpec {
             name: crate::mcp::SERVER_NAME.into(),
             command: bin.clone(),
             args,
-            // 보드 넷과 목록·기다리기만 묻지 않는다. 띄우기·보내기는 사용자의 권한 모드가 정한다 (ADR-0035 결정 5)
-            allowed_tools: crate::mcp::ALLOWED_TOOLS.iter().map(|t| t.to_string()).collect(),
-            // MCP 서버는 initialize 때 같은 방법으로 안내 글을 만든다 (그사이 칸이 바뀌면 다를 수 있다)
-            instructions: Some(crate::mcp::instructions(&s.board_get().map(|b| b.sections()).unwrap_or_default(), sub)),
+            // 보드 넷과 목록·기다리기만 묻지 않는다. 띄우기·보내기는 사용자의 권한 모드가 정한다 (ADR-0035 결정 5).
+            // 사용자의 문이 켜져 있으면 main의 흐름 넘기기도 (그 승인이 곧 사용자의 답이다, ADR-0036 결정 8)
+            allowed_tools: crate::mcp::allowed_tools(sub, flow.gate).into_iter().map(String::from).collect(),
+            // MCP 서버는 initialize 때 같은 방법으로 안내 글을 만든다 (그사이 칸·설정이 바뀌면 다를 수 있다)
+            instructions: Some(crate::mcp::instructions(&s.board_get().map(|b| b.sections()).unwrap_or_default(), sub, &flow)),
             tools: crate::mcp::launch_tools(sub),
         })
     }
@@ -580,6 +609,7 @@ impl Hub {
     /// 프로세스가 끝났다: 그 실행의 중계를 잊는다
     pub(crate) fn forget_route(&self, launch_id: &str) {
         self.routes.lock().unwrap().remove(launch_id);
+        self.launch_gates.lock().unwrap().remove(launch_id);
     }
 
     /// 보드 요청이 갈 세션 (ADR-0033). porchr MCP 서버가 준 실행 id가 있으면 그 프로세스가 지금 붙은 세션, 아니면 `key`
@@ -694,6 +724,8 @@ impl Hub {
         let _ = self.changes_tx.send(SessionChange::Updated(Box::new(new.info())));
         old.note_cleared_to(&new.id);
         old.emit(cleared(None, Some(&new.id)));
+        // 흐름의 단계면 새 세션이 그 단계를 잇는다 (ADR-0036 "추가")
+        self.flow_follow_clear(old, &new);
         // 첫 글이 `/clear`였으면 Claude는 앞 대화를 남기지 않았다 (이어가면 "No conversation found", 실제 claude 2.1.322, 검토 R7):
         // 다음에 띄울 때 이어가지 않고 그 id로 새로 연다
         if old.forget_unsaved_conversation() {
@@ -714,6 +746,10 @@ impl Hub {
         // 잡아 둔 우편함 글은 코어가 답한다 (에이전트 프로세스가 없어도 된다, ADR-0035 결정 6)
         if crate::inbox::hold_letter(&pending.request_id).is_some() {
             return self.answer_hold(s, pending, p);
+        }
+        // 흐름 넘기기의 사용자의 문도 코어가 답한다 (ADR-0036 결정 3)
+        if crate::flow::gate_handoff(&pending.request_id).is_some() {
+            return self.answer_flow_gate(s, pending, p);
         }
         if !s.has_process() {
             s.put_back_pending(pending);
@@ -2108,7 +2144,10 @@ mod tests {
         let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
         let cwd = cwd.to_str().unwrap();
         let main = hub.create("claude", cwd, None).unwrap();
-        let (a, b) = (hub.create_in("claude", cwd, None, Some(&main.id)).unwrap(), hub.create_in("claude", cwd, None, Some(&main.id)).unwrap());
+        let a = hub.create_in("claude", cwd, None, Some(&main.id)).unwrap();
+        // 만든 차례는 만든 시각(밀리초)으로 센다: 같은 밀리초에 만들면 차례가 없다
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let b = hub.create_in("claude", cwd, None, Some(&main.id)).unwrap();
         hub.prompt(&b, "/clear".into(), &Author::user(None)).unwrap();
         let subs = hub.take_out(&main, DeleteChildren::With).unwrap();
         assert_eq!(subs.iter().map(|c| c.id.clone()).collect::<Vec<_>>(), vec![a.id.clone(), b.id.clone()], "만든 차례");
@@ -2406,9 +2445,16 @@ mod tests {
         let mut changes = hub.changes_tx.subscribe();
         let ids = |hub: &Hub| hub.list().into_iter().map(|i| (i.session_id, i.parent_session_id)).collect::<Vec<_>>();
         // 같이 (기본): sub 먼저, 그다음 main. 다른 main의 sub는 그대로
+        // 만든 차례는 만든 시각(밀리초)으로 센다: 같은 밀리초에 만들면 차례가 없다
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(3));
         let a = hub.create("claude", cwd, None).unwrap();
-        let (a1, a2) = (hub.create_in("claude", cwd, None, Some(&a.id)).unwrap(), hub.create_in("claude", cwd, None, Some(&a.id)).unwrap());
+        tick();
+        let a1 = hub.create_in("claude", cwd, None, Some(&a.id)).unwrap();
+        tick();
+        let a2 = hub.create_in("claude", cwd, None, Some(&a.id)).unwrap();
+        tick();
         let b = hub.create("claude", cwd, None).unwrap();
+        tick();
         let b1 = hub.create_in("claude", cwd, None, Some(&b.id)).unwrap();
         while changes.try_recv().is_ok() {}
         let d = hub.delete(&a, DeleteChildren::With).await.unwrap();

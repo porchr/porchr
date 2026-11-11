@@ -27,13 +27,20 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - 녹음 전부·검색 차분 시험은 사용자 기록으로도 돌릴 수 있다 (커밋하지 않는다): `PORCHR_TEST_SESSIONS_DIR=~/.local/state/porchr/sessions cargo test -p porchr-claude every_recorded` (원본 조각 전부, 압축 조각도), `… cargo test -p porchr-core recorded_raw -- --nocapture` (원본을 옛 방식과 같게 읽는지, ADR-0031), `… cargo test -p porchr-index-sqlite --test differential -- --nocapture` (events.jsonl)
 - `PORCHR_BIN=<다른 porchr> bash tests/e2e_fake.sh`로 다른 바이너리를 돌린다 (새 장면이 옛 빌드에서 실패하는지 볼 때)
 - 가짜 claude는 `--mcp-config`의 서버(`porchr mcp`)를 진짜처럼 띄운다. `PORCHR_FAKE_MCP_CALLS`로 첫 턴에 보드 도구를 부르게 한다 (`tests/fake_claude.py` 머리 주석)
-- 세션 여럿이 서로 다른 일을 하게 할 때(세션 우편함): `PORCHR_FAKE_SCRIPT_DIR`의 `<폴더 이름>.<n>.json` 각본이 그 폴더 세션의 n번째 user 메시지 차례를 정한다 (MCP 도구 호출·기다림·마지막 글). `PORCHR_FAKE_PROMPT_LOG`·`PORCHR_FAKE_MCP_LOG`가 받은 글·도구 결과를 남긴다
+- 세션 여럿이 서로 다른 일을 하게 할 때(세션 우편함): `PORCHR_FAKE_SCRIPT_DIR`의 `<폴더 이름>.<n>.json` 각본이 그 폴더 세션의 n번째 user 메시지 차례를 정한다 (MCP 도구 호출·기다림·마지막 글). 같은 폴더에 프로세스가 여럿 뜨면(흐름의 단계마다 새 main) `<폴더 이름>.g<k>.<n>.json`(k = 그 폴더의 몇째 프로세스)을 먼저 찾는다. `PORCHR_FAKE_PROMPT_LOG`·`PORCHR_FAKE_MCP_LOG`가 받은 글·도구 결과를 남긴다
 
 ## 맥락 보드 (ADR-0020)
 
 - 원본은 세션 폴더의 `board.md` (`porchr board <세션> --path`). nvim에서 고쳐도 코어가 1초 안에 다시 읽고 `board.changed`를 알린다
 - 코어가 claude를 띄울 때 `--mcp-config`로 `porchr mcp --session <id> --socket <소켓> --launch <실행 id>`를 붙이고, 보드 도구 넷은 `--allowedTools`로 묻지 않게 한다. 보드 요청마다 `launchId`가 실려서, `/clear`로 프로세스가 새 세션에 넘어가면 코어가 그 세션의 보드로 보낸다 (ADR-0033, `crates/porchr-core/src/route.rs`)
 - RPC: `board.get` `board.add` `board.update` `board.remove`, 알림 `board.changed` (`porchr-proto/src/rpc.rs`)
+
+## 흐름 (ADR-0036)
+
+- 원본은 상태 폴더의 `flows/<id>/flow.json`과 단계마다 보고 `NN-이름.md` (`crates/porchr-core/src/flow.rs`). 넘기기·사용자의 문·다음 단계 띄우기는 `crates/porchr-core/src/hub/flow.rs`
+- 사용자의 문은 그 세션의 권한 요청(id `porchr-flow-<넘기기 id>`)이고 `Hub::respond_permission`이 코어에서 답한다 (잡아 둔 우편함 글 `porchr-hold-`와 같은 식). 그 턴이 끝나면 닫히고 넘기기도 지운다
+- 승인한 넘기기는 `route.rs`의 턴 끝(과 프로세스 끝)에서 `Hub::flow_after_turn`이 다음 단계를 띄운다. 첫 글은 우편함의 전달 길로 (종류 `handoff`, 틀은 `inbox::handoff_frame`). 코어가 뜰 때는 `Hub::resume_flows`가 우편함 전하기보다 먼저
+- RPC: `flow.list` `flow.get` `flow.handoff` `flow.wait`, 알림 `flows.changed` `flows.removed`
 
 ## 검색 (ADR-0026)
 

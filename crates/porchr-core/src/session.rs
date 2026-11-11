@@ -26,6 +26,10 @@ pub enum SessionChange {
     Board(porchr_proto::rpc::BoardChanged),
     /// 처음 실행 창의 답이 바뀌었다 (`setup.changed`)
     Setup(porchr_proto::SetupResult),
+    /// 흐름이 생기거나 바뀌었다 (`flows.changed`, ADR-0036)
+    Flow(Box<porchr_proto::FlowInfo>),
+    /// 흐름이 없어졌다 (`flows.removed`)
+    FlowRemoved(String),
 }
 
 pub struct Session {
@@ -70,6 +74,8 @@ pub struct Session {
     report_to: Mutex<Option<String>>,
     /// 사용자가 프로세스를 닫았다 (`session.close`): 그 프로세스가 끝날 때까지 우편함 글을 전하지 않고, 끝나도 다시 띄우지 않는다 (검토 R2)
     pub(crate) closing: std::sync::atomic::AtomicBool,
+    /// 이 세션이 단계인 흐름 (흐름 id, 단계 번호, 단계 이름, ADR-0036). 원본은 흐름 파일이고 코어가 붙인다
+    flow: Mutex<Option<(String, u32, String)>>,
 }
 
 /// 이번 턴에 에이전트가 낸 마지막 글: 같은 메시지 id의 조각을 잇는다 (id가 없으면 이어 온 조각끼리)
@@ -191,6 +197,7 @@ impl Session {
             last_result: Mutex::new(None),
             report_to: Mutex::new(None),
             closing: std::sync::atomic::AtomicBool::new(false),
+            flow: Mutex::new(None),
         });
         s.restore_holds();
         s.queued.store(s.inbox.lock().unwrap().queued() as u32, Ordering::SeqCst);
@@ -252,6 +259,7 @@ impl Session {
     }
 
     pub fn info(&self) -> SessionInfo {
+        let flow = self.flow.lock().unwrap().clone();
         let g = self.inner.lock().unwrap();
         SessionInfo {
             session_id: self.id.clone(),
@@ -271,6 +279,22 @@ impl Session {
             parent_session_id: g.meta.parent_session_id.clone(),
             spawned_by: g.meta.spawned_by.clone(),
             queued_messages: self.queued.load(Ordering::SeqCst),
+            flow_id: flow.as_ref().map(|f| f.0.clone()),
+            flow_step: flow.as_ref().map(|f| f.1),
+            flow_step_name: flow.map(|f| f.2),
+        }
+    }
+
+    /// 흐름의 단계로 붙인다 (없으면 뗀다). 바뀌었으면 목록에 알린다
+    pub fn set_flow(&self, tag: Option<(String, u32, String)>) {
+        let changed = {
+            let mut g = self.flow.lock().unwrap();
+            let changed = *g != tag;
+            *g = tag;
+            changed
+        };
+        if changed {
+            self.notify_changed();
         }
     }
 
@@ -741,6 +765,42 @@ impl Session {
         self.emit(event);
         self.notify_changed();
         self.set_state(SessionState::AwaitingPermission);
+    }
+
+    /// 코어가 이 턴에 내는 권한 요청 (흐름의 사용자의 문, ADR-0036): 턴 안일 때만 넣고 답 대기로 둔다 (턴을 열지 않는다).
+    /// 넣은 뒤 그 사이에 턴이 끝났으면(턴 끝이 대기 목록을 비웠다) false
+    pub fn add_turn_request(&self, request: PermissionRequest) -> bool {
+        let id = request.request_id.clone();
+        {
+            let mut g = self.inner.lock().unwrap();
+            if !g.state.in_turn() {
+                return false;
+            }
+            let pending = Pending { request_id: id.clone(), kind: PendingKind::Permission(request.pending()), agent_data: Value::Null };
+            g.pending.insert(id.clone(), pending);
+        }
+        self.emit(EventBody::PermissionRequest(request));
+        self.notify_changed();
+        let still = {
+            let g = self.inner.lock().unwrap();
+            g.pending.contains_key(&id) && g.state.in_turn()
+        };
+        if still {
+            self.set_state(SessionState::AwaitingPermission);
+        }
+        still
+    }
+
+    /// 코어가 낸 권한 요청을 거둔다 (답하기 전에 그 일이 없어졌다): 닫힌 이벤트를 남기고 답 대기에서 돌린다. 있었으면 true
+    pub fn withdraw_request(&self, request_id: &str, why: &str) -> bool {
+        match self.take_pending(Some(request_id), Want::Permission) {
+            Ok(p) => {
+                self.emit(closed_event(p.request_id, false, "core", why));
+                self.resume_if_no_pending();
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     /// 에이전트가 낸 권한 요청·질문이 남았나 (잡아 둔 우편함 글은 턴과 상관없어 세지 않는다)

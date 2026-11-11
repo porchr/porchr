@@ -476,3 +476,113 @@ mail.spawned:
 mail.report_taken:
   en: "the result of %{id} was taken by session_wait of %{by} (not delivered again)"
   ko: "%{id}의 끝 보고는 %{by}의 기다리기가 받아 갔다 (다시 전하지 않는다)"
+
+# ── flow.rs·hub/flow.rs (흐름, ADR-0036) ──
+flow.write_failed:
+  en: "could not write %{path}"
+  ko: "%{path} 를 쓰지 못했다"
+flow.newer_format:
+  en: "skipping flow %{path}: written by a newer porchr (format %{format}, this porchr reads up to %{max})"
+  ko: "흐름 %{path} 를 건너뛴다: 더 새 porchr가 쓴 것이다 (형식 %{format}, 이 porchr는 %{max}까지 읽는다)"
+flow.read_failed:
+  en: "could not read flow %{path}: %{error}"
+  ko: "흐름 %{path} 를 읽지 못했다: %{error}"
+flow.step.request:
+  en: "Understand the request"
+  ko: "요청 파악"
+flow.step.analysis:
+  en: "Analysis"
+  ko: "분석"
+flow.step.research:
+  en: "Research"
+  ko: "리서치"
+flow.step.approach:
+  en: "Review the approach"
+  ko: "처리 방향 검토"
+flow.step.plan:
+  en: "Orchestration plan"
+  ko: "오케스트레이션 계획"
+flow.step.work:
+  en: "Start the work"
+  ko: "작업 시작"
+flow.step_n:
+  en: "Step %{n}"
+  ko: "단계 %{n}"
+flow.gate_title:
+  en: "Flow handoff: step %{from} \"%{from_name}\" → step %{to} \"%{to_name}\""
+  ko: "흐름 넘기기: 단계 %{from} \"%{from_name}\" → 단계 %{to} \"%{to_name}\""
+flow.gate_approve:
+  en: "Approve"
+  ko: "승인"
+flow.gate_edit:
+  en: "Edit the report, then approve"
+  ko: "보고를 고쳐서 승인"
+flow.gate_reject:
+  en: "Reject"
+  ko: "거절"
+flow.not_found:
+  en: "no flow %{key}"
+  ko: "흐름 %{key} 가 없다"
+flow.handoff_not_found:
+  en: "no handoff %{id}"
+  ko: "넘기기 %{id} 가 없다"
+flow.sub_cannot:
+  en: "session %{id} is a sub session (of %{main}): only main sessions hand off flow steps"
+  ko: "세션 %{id} 는 sub다 (%{main} 아래): 흐름의 단계는 main만 넘긴다"
+flow.empty_report:
+  en: "the report is empty: write what the next step needs"
+  ko: "보고가 비었다: 다음 단계에 필요한 것을 적는다"
+flow.not_in_turn:
+  en: "an agent hands off from within its turn (the user approves it during the turn)"
+  ko: "에이전트는 자기 턴 안에서 넘긴다 (사용자가 그 턴 동안 승인한다)"
+flow.already_handed_off:
+  en: "this step already handed off: step %{index} \"%{name}\" goes on in session %{id}"
+  ko: "이 단계는 이미 넘겼다: 단계 %{index} \"%{name}\" 은 세션 %{id} 에서 이어진다"
+flow.pending:
+  en: "a handoff of this step is already pending (%{id})"
+  ko: "이 단계의 넘기기가 이미 걸려 있다 (%{id})"
+flow.report_write_failed:
+  en: "could not write the report %{path}: %{error}"
+  ko: "보고 %{path} 를 쓰지 못했다: %{error}"
+flow.report_read_failed:
+  en: "could not read the report %{path}: %{error}"
+  ko: "보고 %{path} 를 읽지 못했다: %{error}"
+flow.report_empty:
+  en: "the report %{path} is empty"
+  ko: "보고 %{path} 가 비었다"
+flow.save_failed:
+  en: "could not save the flow: %{error}"
+  ko: "흐름을 저장하지 못했다: %{error}"
+flow.requested:
+  en: "session %{session}: handoff %{id} requested (flow %{flow}, next step \"%{next}\", asking the user: %{gated})"
+  ko: "세션 %{session}: 넘기기 %{id} 를 청했다 (흐름 %{flow}, 다음 단계 \"%{next}\", 사용자에게 묻기: %{gated})"
+flow.approved:
+  en: "handoff %{id} approved (report edited: %{edited})"
+  ko: "넘기기 %{id} 승인 (보고 고침: %{edited})"
+flow.dropped:
+  en: "handoff %{id} dropped (%{status})"
+  ko: "넘기기 %{id} 를 지웠다 (%{status})"
+flow.start_failed:
+  en: "could not start the next flow step of handoff %{id}: %{error} (porchr tries again after the next turn or when the core starts)"
+  ko: "넘기기 %{id} 의 다음 단계를 띄우지 못했다: %{error} (다음 턴이 끝나거나 코어가 뜰 때 다시 한다)"
+flow.started:
+  en: "flow %{flow}: session %{prev} handed off to step %{step} \"%{name}\" (session %{next})"
+  ko: "흐름 %{flow}: 세션 %{prev} 가 단계 %{step} \"%{name}\" (세션 %{next})로 넘겼다"
+flow.busy:
+  en: "this step still has work going on (%{subs} running sub session(s), %{queued} message(s) waiting in its inbox): wait for it (session_wait) or let it finish before handing off, so that nothing reopens this session's turn after the next step starts"
+  ko: "이 단계에 아직 도는 일이 있다 (도는 sub %{subs}개, 우편함에 기다리는 글 %{queued}개): 기다리거나(session_wait) 끝낸 뒤에 넘긴다. 다음 단계가 시작된 뒤 이 세션의 턴이 다시 열리지 않게"
+flow.cleared_away:
+  en: "this step goes on in session %{id} (after /clear): hand off from there"
+  ko: "이 단계는 세션 %{id} 에서 이어진다 (/clear 뒤): 거기서 넘긴다"
+flow.past_template:
+  en: "the flow template has %{n} step(s) and this is the last or past it: without the user's approval ([flow] gate = false) an agent does not hand off further; report to the user instead (the user can hand off with porchr handoff)"
+  ko: "흐름 틀은 단계 %{n}개이고 이 단계는 그 마지막이거나 그 뒤다: 사용자의 승인 없이([flow] gate = false) 에이전트는 더 넘기지 않는다. 대신 사용자에게 보고한다 (사용자는 porchr handoff로 넘긴다)"
+flow.gate_closed:
+  en: "the handoff was already closed (its turn ended)"
+  ko: "넘기기가 이미 닫혔다 (그 턴이 끝났다)"
+flow.gate_withdrawn:
+  en: "the handoff was withdrawn"
+  ko: "넘기기를 거뒀다"
+flow.report_gone:
+  en: "could not hand off: the report %{path} cannot be read (%{error}). The handoff is closed; hand off again"
+  ko: "넘기지 못했다: 보고 %{path} 를 읽을 수 없다 (%{error}). 넘기기를 닫았다. 다시 넘긴다"

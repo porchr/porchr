@@ -34,6 +34,25 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 // clap 도움말은 번역 파일의 help.* (ADR-0028). 글 언어는 Cli::parse 앞에서 고른다 (main)
+#[derive(Subcommand)]
+enum FlowCmd {
+    // 흐름 목록 (만든 차례): 단계마다 이름·세션·상태
+    #[command(about = t!("help.flow.ls").into_owned())]
+    Ls {
+        #[arg(long, help = t!("help.flow.json").into_owned())]
+        json: bool,
+    },
+    // 흐름 하나: 단계마다 세션·보고 파일·넘김 상태
+    #[command(about = t!("help.flow.show").into_owned())]
+    Show {
+        // 흐름 id나 그 단계 세션 id (앞 4글자 이상)
+        #[arg(help = t!("help.flow.show.key").into_owned())]
+        key: String,
+        #[arg(long, help = t!("help.flow.json").into_owned())]
+        json: bool,
+    },
+}
+
 #[derive(Parser)]
 #[command(name = "porchr", version, about = t!("help.about").into_owned())]
 struct Cli {
@@ -104,6 +123,38 @@ enum Cmd {
         // 이 세션의 에이전트가 보낸 글로 (MCP 도구를 붙이지 못하는 에이전트가 셸에서 부를 때). 없으면 보낸 이는 사용자
         #[arg(long, value_name = "SESSION", help = t!("help.send.from").into_owned())]
         from: Option<String>,
+    },
+    // 흐름의 이 단계를 다음 단계로 넘긴다 (ADR-0036): 사용자가 넘기면 묻지 않는다. 쉬는 세션이면 바로, 턴 중이면 그 턴이 끝난 뒤에
+    // 같은 폴더에 새 main을 만들고 첫 글로 보고를 넣는다
+    #[command(about = t!("help.handoff").into_owned())]
+    Handoff {
+        // 넘기는 단계 main 세션 (앞 4글자 이상)
+        #[arg(help = t!("help.handoff.session").into_owned())]
+        session: String,
+        // 보고 (없으면 --file이나 --last)
+        #[arg(num_args = 0.., help = t!("help.handoff.report").into_owned())]
+        report: Vec<String>,
+        // 보고를 이 파일에서 읽는다
+        #[arg(long, conflicts_with_all = ["report", "last"], help = t!("help.handoff.file").into_owned())]
+        file: Option<PathBuf>,
+        // 보고 = 그 세션의 마지막 턴의 마지막 글 그대로
+        #[arg(long, conflicts_with = "report", help = t!("help.handoff.last").into_owned())]
+        last: bool,
+        // 다음 단계 이름 (없으면 흐름 틀에서 다음)
+        #[arg(long, value_name = "NAME", help = t!("help.handoff.next").into_owned())]
+        next: Option<String>,
+        // 이 세션이 아직 흐름에 없을 때 이 단계의 이름 (없으면 흐름 틀의 첫 단계)
+        #[arg(long, value_name = "NAME", help = t!("help.handoff.step").into_owned())]
+        step: Option<String>,
+        // 그 세션의 에이전트가 넘긴 것으로 (사용자에게 묻는다. porchr MCP 도구를 쓰지 못하는 에이전트가 자기 턴 안에서)
+        #[arg(long, help = t!("help.handoff.agent").into_owned())]
+        agent: bool,
+    },
+    // 흐름 (ADR-0036): 목록, 흐름 하나의 단계
+    #[command(about = t!("help.flow").into_owned())]
+    Flow {
+        #[command(subcommand)]
+        cmd: FlowCmd,
     },
     // 세션 이벤트를 출력한다 (기본: JSON 줄)
     #[command(about = t!("help.events").into_owned())]
@@ -309,6 +360,9 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Prompt { session, text, wait, json } => cmd_prompt(&paths, session, text.join(" "), wait, json).await,
         Cmd::Events { session, after, follow, text } => cmd_events(&paths, session, after, follow, text).await,
         Cmd::Send { session, text, from } => cmd_send(&paths, session, text.join(" "), from).await,
+        Cmd::Handoff { session, report, file, last, next, step, agent } => cmd_handoff(&paths, session, report, file, last, next, step, agent).await,
+        Cmd::Flow { cmd: FlowCmd::Ls { json } } => cmd_flow_ls(&paths, json).await,
+        Cmd::Flow { cmd: FlowCmd::Show { key, json } } => cmd_flow_show(&paths, key, json).await,
         Cmd::Raw { session } => cmd_raw(&paths, &session),
         Cmd::Allow { session, request, for_session } => {
             let option = for_session.then(|| "allow_session".to_string());
@@ -458,6 +512,8 @@ async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Resu
     }
     hub.spawn_board_watch();
     // 지난 코어가 끝날 때 우편함에서 기다리던 글을 전한다 (ADR-0035 결정 2). MCP 서버를 붙인 뒤에 (띄우는 claude에 붙도록)
+    // 지난 코어가 끝날 때 승인한 흐름 넘기기의 다음 단계를 먼저 띄운다 (그 첫 글은 우편함으로 간다, ADR-0036)
+    hub.resume_flows();
     hub.deliver_waiting();
     // 검색 색인: 지난번 뒤에 쌓인 것(색인을 지웠거나 스키마가 바뀌었으면 전부)을 뒤에서 넣는다 (ADR-0026)
     hub.spawn_search_catch_up();
@@ -620,8 +676,12 @@ async fn cmd_ls(paths: &Paths) -> Result<()> {
         }
         let title = i.title.as_deref().map(|t| format!("  \"{t}\"")).unwrap_or_default();
         let parent = i.parent_session_id.as_deref().map(|p| format!(" {}", t!("cli.ls.parent", id = p.get(..8).unwrap_or(p)))).unwrap_or_default();
+        let flow = match (i.flow_step, i.flow_step_name.as_deref()) {
+            (Some(n), Some(name)) => format!(" {}", t!("cli.ls.flow_step", n = n, name = name)),
+            _ => String::new(),
+        };
         let mode_label = t!("cli.ls.mode");
-        println!("{}  {:<19} {:<6} {mode_label}={:<17} seq={:<5} {}{}{}{}", i.session_id, i.state.name(), i.agent, mode, i.last_seq, i.cwd, parent, pending, title);
+        println!("{}  {:<19} {:<6} {mode_label}={:<17} seq={:<5} {}{}{}{}{}", i.session_id, i.state.name(), i.agent, mode, i.last_seq, i.cwd, parent, flow, pending, title);
     }
     Ok(())
 }
@@ -779,6 +839,120 @@ async fn cmd_send(paths: &Paths, session: String, text: String, from: Option<Str
             MessageStatus::Unknown => t!("cli.send.sent", id = short),
         }
     );
+    Ok(())
+}
+
+// ── 흐름 (ADR-0036) ────────────────────────────────────
+
+#[allow(clippy::too_many_arguments)]
+async fn cmd_handoff(paths: &Paths, session: String, report: Vec<String>, file: Option<PathBuf>, last: bool, next: Option<String>, step: Option<String>, agent: bool) -> Result<()> {
+    use porchr_proto::rpc::{FlowHandoffParams, FlowHandoffResult, FlowWaitParams, HandoffStatus, SessionResult};
+    let mut c = connect_named(paths, true).await?;
+    let report = match (file, last) {
+        (Some(f), _) => fs::read_to_string(&f).with_context(|| t!("cli.handoff.file_failed", path = f.display()).into_owned())?,
+        (None, true) => {
+            let r: SessionResult = c.call_as(method::SESSION_RESULT, SessionRef { session_id: session.clone() }).await?;
+            r.last_turn.and_then(|t| t.text).filter(|t| !t.trim().is_empty()).with_context(|| t!("cli.handoff.no_last"))?
+        }
+        (None, false) => report.join(" "),
+    };
+    if report.trim().is_empty() {
+        bail!("{}", t!("cli.handoff.no_report"));
+    }
+    let params = FlowHandoffParams { session_id: session.clone(), report, next_step: next, step, agent, launch_id: None };
+    let mut r: FlowHandoffResult = c.call_as(method::FLOW_HANDOFF, params).await?;
+    if r.status == HandoffStatus::Awaiting {
+        eprintln!("{}", t!("cli.handoff.awaiting"));
+    }
+    while r.status == HandoffStatus::Awaiting {
+        r = c.call_as(method::FLOW_WAIT, FlowWaitParams { session_id: session.clone(), handoff_id: r.handoff_id.clone(), timeout_ms: Some(20_000), launch_id: None }).await?;
+    }
+    let next = format!("{} \"{}\"", r.next.index, r.next.name);
+    match r.status {
+        HandoffStatus::Done => println!("{}", t!("cli.handoff.done", next = next, id = r.next_session_id.as_deref().map(short_id).unwrap_or("?"), report = r.report_path)),
+        HandoffStatus::Approved => println!("{}", t!("cli.handoff.approved", next = next, report = r.report_path)),
+        HandoffStatus::Rejected => bail!("{}", t!("cli.handoff.rejected", message = r.message.as_deref().unwrap_or("-"))),
+        _ => bail!("{}", t!("cli.handoff.withdrawn")),
+    }
+    Ok(())
+}
+
+fn short_id(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
+}
+
+/// 넘김 상태 글 (흐름 목록·보기)
+fn handoff_state(h: &porchr_proto::FlowHandoffInfo) -> String {
+    use porchr_proto::{HandoffBy, HandoffState};
+    let mut s = match h.state {
+        HandoffState::Awaiting => t!("cli.flow.awaiting", next = h.next_step),
+        HandoffState::Approved => t!("cli.flow.approved", next = h.next_step),
+        HandoffState::Done => t!("cli.flow.done", next = h.next_step),
+        HandoffState::Unknown => t!("cli.flow.unknown"),
+    }
+    .into_owned();
+    if h.by == HandoffBy::User {
+        s.push_str(&format!(" · {}", t!("cli.flow.by_user")));
+    }
+    if h.edited {
+        s.push_str(&format!(" · {}", t!("cli.flow.edited")));
+    }
+    s
+}
+
+async fn cmd_flow_ls(paths: &Paths, json: bool) -> Result<()> {
+    use porchr_proto::rpc::FlowListResult;
+    let mut c = Client::connect(paths, true).await?;
+    let r: FlowListResult = c.call_as(method::FLOW_LIST, json!({})).await?;
+    if json {
+        for f in &r.flows {
+            println!("{}", serde_json::to_string(f)?);
+        }
+        return Ok(());
+    }
+    if r.flows.is_empty() {
+        println!("{}", t!("cli.flow.empty"));
+        return Ok(());
+    }
+    let list: Vec<SessionInfo> = c.call_as(method::SESSION_LIST, json!({})).await?;
+    let state = |id: &str| list.iter().find(|i| i.session_id == id).map(|i| i.state.name().to_string()).unwrap_or_else(|| t!("cli.flow.gone").into_owned());
+    for f in &r.flows {
+        println!("{}  {}  {}", f.flow_id, f.cwd, t!("cli.flow.steps", n = f.steps.len()));
+        for st in &f.steps {
+            let handoff = st.handoff.as_ref().map(|h| format!("  {}", handoff_state(h))).unwrap_or_default();
+            println!("  {}. {}  {} ({}){handoff}", st.index, st.name, short_id(&st.session_id), state(&st.session_id));
+        }
+    }
+    Ok(())
+}
+
+async fn cmd_flow_show(paths: &Paths, key: String, json: bool) -> Result<()> {
+    use porchr_proto::rpc::{code, FlowGetParams, FlowGetResult};
+    let mut c = Client::connect(paths, true).await?;
+    // 흐름 id로 찾고, 없으면 그 단계 세션으로
+    let r: FlowGetResult = match c.call_as(method::FLOW_GET, FlowGetParams { flow_id: Some(key.clone()), ..Default::default() }).await {
+        Ok(r) => r,
+        Err(e) if e.to_string().ends_with(&format!(" {})", code::FLOW_NOT_FOUND)) => c.call_as(method::FLOW_GET, FlowGetParams { session_id: Some(key.clone()), ..Default::default() }).await?,
+        Err(e) => return Err(e),
+    };
+    let f = r.flow.with_context(|| t!("cli.flow.not_in_flow", key = key))?;
+    if json {
+        println!("{}", serde_json::to_string(&f)?);
+        return Ok(());
+    }
+    let list: Vec<SessionInfo> = c.call_as(method::SESSION_LIST, json!({})).await?;
+    println!("{}", t!("cli.flow.head", id = f.flow_id, cwd = f.cwd));
+    println!("{}", t!("cli.flow.path", path = f.path));
+    for st in &f.steps {
+        let state = list.iter().find(|i| i.session_id == st.session_id).map(|i| i.state.name().to_string()).unwrap_or_else(|| t!("cli.flow.gone").into_owned());
+        println!("{}. {}  {} ({state})", st.index, st.name, st.session_id);
+        if let Some(p) = &st.report_path {
+            println!("   {}", t!("cli.flow.report", path = p));
+        }
+        if let Some(h) = &st.handoff {
+            println!("   {}", handoff_state(h));
+        }
+    }
     Ok(())
 }
 
@@ -1046,6 +1220,9 @@ mod ls_tests {
             parent_session_id: parent.map(String::from),
             spawned_by: None,
             queued_messages: 0,
+            flow_id: None,
+            flow_step: None,
+            flow_step_name: None,
         }
     }
 

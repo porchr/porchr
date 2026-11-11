@@ -57,13 +57,14 @@ porchr ui
 ```sh
 id=$(porchr new --cwd ~/my-project)
 porchr prompt "$id" --wait "README를 요약해 줘"      # 턴이 끝날 때까지 보여 준다
-porchr ls                                          # 세션 목록
+porchr ls                                          # 세션 목록 (sub는 그 main 바로 뒤, 부모=)
+porchr new --cwd ~/my-project --parent "$id"       # 그 세션(main) 아래 sub 세션 (폴더는 main 폴더이거나 그 아래, 권한 모드는 main 것)
 porchr ui "$id"                                    # porchr-ui로 열기 (세션 id는 앞 4글자 이상이면 된다)
 porchr search "맥락 보드" --here                    # 이 폴더 아래 세션에서 찾기
 porchr board "$id"                                 # 그 세션의 맥락 보드
 ```
 
-`porchr --help`에 모든 명령이 있다 (`status`, `stop`, `events`, `raw`, `allow`, `deny`, `answer`, `cancel`, `close`, `rm`, `setup`, `reindex`, …). 코어가 있어야 하는 명령은 코어가 돌지 않으면 스스로 띄운다 (`raw`는 코어 없이 파일을 읽고, `reindex`는 코어가 꺼져 있어야 한다).
+`porchr --help`에 모든 명령이 있다 (`status`, `stop`, `events`, `raw`, `allow`, `deny`, `answer`, `cancel`, `close`, `rm`, `setup`, `reindex`, …). `porchr rm`은 main을 지우면 그 sub도 같이 지우고, `--keep-subs`면 main만 지우고 sub를 main으로 올린다. 코어가 있어야 하는 명령은 코어가 돌지 않으면 스스로 띄운다 (`raw`는 코어 없이 파일을 읽고, `reindex`는 코어가 꺼져 있어야 한다).
 
 ## 설정
 

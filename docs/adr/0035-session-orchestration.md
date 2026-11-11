@@ -61,6 +61,14 @@
 - MCP 서버가 요청을 같이 다뤄야 한다 (기다리기가 보드 도구를 막지 않게)
 - 트리가 경로 > main > sub가 되고 "지금 main만 보기"가 생긴다. 지우기 확인 창에 "같이 / main만"이 생긴다
 
+## 추가 (2026-11-11, 로드맵 P4-1: main·sub 바탕)
+- 결정 1을 넣었다. 프로토콜: `SessionInfo.parentSessionId`, `session.create`의 `parentSessionId`(앞 4글자 이상이면 된다), `session.delete`의 `children`(`"with"` 기본 · `"orphan"`)과 결과의 `deletedSubs`·`promotedSubs`, 오류 코드 `BAD_PARENT`(1016: 없는 부모 · 부모가 sub · 폴더가 부모 폴더 밖). 부모와 다른 권한 모드는 `BAD_PERMISSION_MODE`. 모두 더하기만이라 프로토콜 1 그대로이고, 옛 `{sessionId}`만 보낸 `session.delete`는 같이 지운다
+- sub의 권한 모드: 만들 때 부모가 정한 모드와 그 출처를 이어받는다. 부모가 아직 정하지 않았으면 sub를 처음 띄울 때 부모가 정한 것을 쓰고, 부모도 아직이면 main과 같은 차례로 정해 부모에게도 적는다 (가족이 한 모드로 뜬다)
+- main을 같이 지울 때 main과 sub를 한 번에 목록에서 뺀 뒤 sub부터 지운다 (지우는 사이 sub가 `/clear`로 갈리지 않게)
+- 코어가 뜰 때 부모가 없거나 부모가 sub인 세션은 main으로 올린다. `/clear`로 갈린 새 세션은 앞 세션의 부모를 이어받는다 (그 main을 지우는 중이면 main)
+- CLI: `porchr new --parent <세션>`, `porchr ls`의 `parent=`, `porchr rm --keep-subs`. porchr-ui 동작: `session.new_sub`, `tree.new_sub`, `tree.scope_main`. Lua `porchr.sessions()`에 `parent_session_id`
+- 에이전트 쪽(조율 도구)은 아직 없다: 로드맵 P4-2a
+
 ## 다시 볼 때
 - 다른 에이전트 CLI 어댑터를 붙일 때 (MCP 서버를 붙일 수 있는지, 턴 도중 전달을 할 수 있는지)
 - sub가 sub를 만들어야 하는 쓸 일이 생길 때 (깊이를 설정값으로)

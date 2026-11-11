@@ -88,6 +88,8 @@ pub enum EventBody {
     /// 다른 porchr 세션이 보낸 글이 이 세션에 닿았다 (세션 우편함, ADR-0035 결정 2). 그 글로 턴을 시작할 때 턴 맨 앞에 글마다 하나
     /// (쌓인 글은 한 턴에 묶는다). 에이전트에는 porchr가 붙인 틀과 같이 간다 (틀은 README "porchr가 claude에 더하는 것", 보낸 줄은 원본에)
     SessionMessage(SessionMessage),
+    /// 흐름의 단계가 다음 단계로 넘어갔다 (ADR-0036 결정 7). 앞 단계 세션 끝(넘긴 턴이 끝난 뒤)과 다음 단계 세션 맨 앞에 하나씩
+    FlowHandoff(crate::FlowHandoff),
 }
 
 impl EventBody {
@@ -114,6 +116,7 @@ impl EventBody {
             Self::AgentLaunch(_) => "agent_launch",
             Self::SessionCleared(_) => "session_cleared",
             Self::SessionMessage(_) => "session_message",
+            Self::FlowHandoff(_) => "flow_handoff",
         }
     }
 
@@ -366,6 +369,8 @@ pub enum SessionMessageKind {
     Message,
     /// sub의 끝 보고: 부모가 보낸 글로 시작한 sub의 턴이 끝났고, 그 마지막 글이다 (ADR-0035 결정 4)
     Result,
+    /// 흐름의 앞 단계 보고: 다음 단계 main의 첫 글 (ADR-0036 결정 4). 보낸 세션은 앞 단계 세션
+    Handoff,
     /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
     #[serde(other)]
     Unknown,
@@ -376,6 +381,7 @@ impl SessionMessageKind {
         match self {
             Self::Message => "message",
             Self::Result => "result",
+            Self::Handoff => "handoff",
             Self::Unknown => "unknown",
         }
     }

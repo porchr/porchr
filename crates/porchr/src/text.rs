@@ -235,8 +235,22 @@ fn summary(b: &EventBody) -> String {
                 let stop_reason = m.stop_reason.as_deref().unwrap_or("-");
                 t!("text.session_result", id = short_id(&m.from_session_id), stop_reason = stop_reason, text = m.text).into_owned()
             }
+            porchr_proto::SessionMessageKind::Handoff => t!("text.session_handoff", id = short_id(&m.from_session_id), text = m.text).into_owned(),
             _ => t!("text.session_message", id = short_id(&m.from_session_id), text = m.text).into_owned(),
         },
+        EventBody::FlowHandoff(h) => {
+            let mut notes = vec![];
+            if h.by == porchr_proto::HandoffBy::User {
+                notes.push(t!("text.flow_handoff.by_user").into_owned());
+            }
+            if h.edited {
+                notes.push(t!("text.flow_handoff.edited").into_owned());
+            }
+            let notes = if notes.is_empty() { String::new() } else { format!(" · {}", notes.join(" · ")) };
+            let (from, to) = (&h.from, &h.to);
+            let (from_id, to_id) = (short_id(&from.session_id), short_id(&to.session_id));
+            t!("text.flow_handoff", from = from.index, from_name = from.name, from_id = from_id, to = to.index, to_name = to.name, to_id = to_id, notes = notes).into_owned()
+        }
         EventBody::AgentMessageChunk(_) | EventBody::AgentThoughtChunk(_) => unreachable!(),
     }
 }

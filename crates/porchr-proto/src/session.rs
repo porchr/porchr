@@ -225,6 +225,15 @@ pub struct SessionInfo {
     /// (그것은 `pendingPermissions`에 있다)
     #[serde(default, skip_serializing_if = "is_zero")]
     pub queued_messages: u32,
+    /// 이 세션이 단계인 흐름 (ADR-0036). 원본은 흐름 파일이다 (`flow.get`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_id: Option<String>,
+    /// 흐름 안의 단계 번호 (1부터)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_step: Option<u32>,
+    /// 흐름 안의 단계 이름
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_step_name: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {

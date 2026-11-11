@@ -12,6 +12,7 @@
 pub mod acp;
 mod board;
 mod event;
+mod flow;
 mod lang;
 pub mod rpc;
 mod session;
@@ -21,6 +22,7 @@ pub mod store;
 pub use acp::*;
 pub use board::*;
 pub use event::*;
+pub use flow::*;
 pub use lang::Lang;
 pub use session::*;
 pub use setup::*;
@@ -80,6 +82,14 @@ pub fn protocol_schema() -> serde_json::Value {
         rpc::SessionResult,
         rpc::WaitParams,
         rpc::WaitResult,
+        rpc::FlowRemoved,
+        rpc::FlowListResult,
+        rpc::FlowGetParams,
+        rpc::FlowGetResult,
+        rpc::FlowHandoffParams,
+        rpc::FlowWaitParams,
+        rpc::FlowHandoffResult,
+        FlowInfo,
         SetupResult,
         SetupSetParams,
     );

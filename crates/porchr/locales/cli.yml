@@ -497,6 +497,18 @@ text.session_message:
 text.session_result:
   en: "[result of sub %{id} (%{stop_reason})] %{text}"
   ko: "[sub %{id}의 끝 보고 (%{stop_reason})] %{text}"
+text.session_handoff:
+  en: "[flow: report handed off by session %{id}] %{text}"
+  ko: "[흐름: 세션 %{id}가 넘긴 보고] %{text}"
+text.flow_handoff:
+  en: "[flow] step %{from} \"%{from_name}\" (session %{from_id}) → step %{to} \"%{to_name}\" (session %{to_id})%{notes}"
+  ko: "[흐름] 단계 %{from} \"%{from_name}\"(세션 %{from_id}) → 단계 %{to} \"%{to_name}\"(세션 %{to_id})%{notes}"
+text.flow_handoff.by_user:
+  en: "handed off by the user"
+  ko: "사용자가 넘김"
+text.flow_handoff.edited:
+  en: "the user edited the report"
+  ko: "사용자가 보고를 고침"
 text.launch.args:
   en: "%{n} args"
   ko: "인자 %{n}개"

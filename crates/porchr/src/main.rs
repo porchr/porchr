@@ -1046,6 +1046,9 @@ mod ls_tests {
             parent_session_id: parent.map(String::from),
             spawned_by: None,
             queued_messages: 0,
+            flow_id: None,
+            flow_step: None,
+            flow_step_name: None,
         }
     }
 

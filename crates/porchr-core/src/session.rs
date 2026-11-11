@@ -271,6 +271,9 @@ impl Session {
             parent_session_id: g.meta.parent_session_id.clone(),
             spawned_by: g.meta.spawned_by.clone(),
             queued_messages: self.queued.load(Ordering::SeqCst),
+            flow_id: None,
+            flow_step: None,
+            flow_step_name: None,
         }
     }
 

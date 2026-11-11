@@ -243,14 +243,18 @@ impl Hub {
         if sub {
             args.push("--sub".into());
         }
+        // 흐름 틀과 사용자의 문: 설정을 띄울 때마다 읽는다 (읽지 못하면 기본 틀·문 켬)
+        let cfg = config::load(&self.paths.config).map(|c| c.flow).unwrap_or_default();
+        let flow = crate::mcp::FlowGuide { template: crate::flow::template(&cfg, porchr_client::lang::current()), gate: cfg.gate() };
         Some(McpServerSpec {
             name: crate::mcp::SERVER_NAME.into(),
             command: bin.clone(),
             args,
-            // 보드 넷과 목록·기다리기만 묻지 않는다. 띄우기·보내기는 사용자의 권한 모드가 정한다 (ADR-0035 결정 5)
-            allowed_tools: crate::mcp::ALLOWED_TOOLS.iter().map(|t| t.to_string()).collect(),
-            // MCP 서버는 initialize 때 같은 방법으로 안내 글을 만든다 (그사이 칸이 바뀌면 다를 수 있다)
-            instructions: Some(crate::mcp::instructions(&s.board_get().map(|b| b.sections()).unwrap_or_default(), sub)),
+            // 보드 넷과 목록·기다리기만 묻지 않는다. 띄우기·보내기는 사용자의 권한 모드가 정한다 (ADR-0035 결정 5).
+            // 사용자의 문이 켜져 있으면 main의 흐름 넘기기도 (그 승인이 곧 사용자의 답이다, ADR-0036 결정 8)
+            allowed_tools: crate::mcp::allowed_tools(sub, flow.gate).into_iter().map(String::from).collect(),
+            // MCP 서버는 initialize 때 같은 방법으로 안내 글을 만든다 (그사이 칸·설정이 바뀌면 다를 수 있다)
+            instructions: Some(crate::mcp::instructions(&s.board_get().map(|b| b.sections()).unwrap_or_default(), sub, &flow)),
             tools: crate::mcp::launch_tools(sub),
         })
     }

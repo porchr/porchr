@@ -441,6 +441,8 @@ async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Resu
         Err(e) => plog!("{}", t!("cli.daemon.no_exe", error = e)),
     }
     hub.spawn_board_watch();
+    // 지난 코어가 끝날 때 우편함에서 기다리던 글을 전한다 (ADR-0035 결정 2). MCP 서버를 붙인 뒤에 (띄우는 claude에 붙도록)
+    hub.deliver_waiting();
     // 검색 색인: 지난번 뒤에 쌓인 것(색인을 지웠거나 스키마가 바뀌었으면 전부)을 뒤에서 넣는다 (ADR-0026)
     hub.spawn_search_catch_up();
     let raw_maintenance = hub.spawn_raw_maintenance();

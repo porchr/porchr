@@ -46,17 +46,36 @@ impl AgentSink for ProcessSink {
             l.launch_id.get_or_insert_with(|| self.launch_id.clone());
         }
         let target = self.target();
-        let change = if matches!(body, EventBody::TurnEnded(_)) { self.pending.lock().unwrap().take() } else { None };
-        let Some((new_id, trigger)) = change.filter(|(id, _)| *id != target.agent_session_id()) else {
+        let EventBody::TurnEnded(ended) = &body else {
             target.event(body);
             return;
         };
-        // 턴 끝을 앞 세션에 남기고 바로 가른다. 그사이 앞 세션에 온 질문은 가른 뒤에 받는다 (그때는 앞 세션에 프로세스가 없어 새로 띄운다)
-        let _one = target.prompt_lock.lock().unwrap();
-        target.event(body);
-        match self.hub.upgrade() {
-            Some(hub) => hub.split(self, &target, &new_id, trigger.as_deref()),
-            None => target.set_agent_session_id(&new_id),
+        // 턴 끝 앞: 부모의 글로 연 sub 턴이면 마지막 글을 부모 우편함에 (ADR-0035 결정 4). 기다리는 쪽이 이 턴이 끝난 것을 볼 때는 이미 있다
+        let hub = self.hub.upgrade();
+        let parent = hub.as_ref().and_then(|h| h.report_turn_end(&target, ended));
+        let change = self.pending.lock().unwrap().take();
+        match change.filter(|(id, _)| *id != target.agent_session_id()) {
+            None => target.event(body),
+            Some((new_id, trigger)) => {
+                // 턴 끝을 앞 세션에 남기고 바로 가른다. 그사이 앞 세션에 온 질문은 가른 뒤에 받는다 (그때는 앞 세션에 프로세스가 없어 새로 띄운다)
+                let _one = target.prompt_lock.lock().unwrap();
+                target.event(body);
+                match &hub {
+                    Some(hub) => hub.split(self, &target, &new_id, trigger.as_deref()),
+                    None => target.set_agent_session_id(&new_id),
+                }
+            }
+        }
+        // 턴 끝 뒤 (잠금을 놓은 뒤): 이 세션의 우편함 글을 전하고, 끝 보고를 넣은 부모에게도
+        if let Some(hub) = hub {
+            hub.deliver_logged(&target);
+            let now = self.target();
+            if !Arc::ptr_eq(&now, &target) {
+                hub.deliver_logged(&now);
+            }
+            if let Some(p) = parent {
+                hub.deliver_logged(&p);
+            }
         }
     }
 
@@ -73,9 +92,21 @@ impl AgentSink for ProcessSink {
     }
 
     fn exited(&self, code: Option<i32>) {
-        self.target().exited(code);
-        if let Some(hub) = self.hub.upgrade() {
+        let target = self.target();
+        let hub = self.hub.upgrade();
+        // 턴 도중에 끝났으면 그 턴의 끝도 부모에게 보고한다 (process_exited)
+        let parent = match &hub {
+            Some(h) if target.state().in_turn() => h.report_turn_end(&target, &porchr_proto::TurnEnded::new("process_exited", true)),
+            _ => None,
+        };
+        target.exited(code);
+        if let Some(hub) = hub {
             hub.forget_route(&self.launch_id);
+            // 도는 턴에 쌓인 우편함 글은 그 턴이 끝난 것이니 전한다 (프로세스를 다시 띄운다)
+            hub.deliver_logged(&target);
+            if let Some(p) = parent {
+                hub.deliver_logged(&p);
+            }
         }
     }
 

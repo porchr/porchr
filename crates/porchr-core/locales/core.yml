@@ -24,6 +24,9 @@ rpc.unknown_method:
 rpc.subscriber_lagged:
   en: "session %{id}: a subscriber fell %{n} behind, refilling from the store"
   ko: "세션 %{id}: 구독자가 %{n}개 밀렸다. 저장소에서 다시 채운다"
+rpc.wait_nothing:
+  en: "give at least one session to wait for"
+  ko: "기다릴 세션을 하나 이상 준다"
 rpc.store_read_failed:
   en: "session %{id}: could not read the store: %{error}"
   ko: "세션 %{id}: 저장소를 읽지 못했다: %{error}"
@@ -381,3 +384,83 @@ config.read_failed:
 config.open_failed:
   en: "could not open the config file: %{path}"
   ko: "설정 파일을 열 수 없다: %{path}"
+
+# ── inbox.rs, hub/mailbox.rs: 세션 우편함 (ADR-0035) ──
+inbox.bad_line:
+  en: "inbox %{path} line %{line} cannot be read, skipped: %{error}"
+  ko: "우편함 %{path} %{line}번째 줄을 읽지 못해 건너뛴다: %{error}"
+inbox.read_failed:
+  en: "cannot read inbox %{path}: %{error}"
+  ko: "우편함 %{path}를 읽지 못했다: %{error}"
+inbox.write_failed:
+  en: "cannot write inbox %{path}"
+  ko: "우편함 %{path}에 쓰지 못했다"
+session.hold_title:
+  en: "Message from session %{id} (held: this session is in bypass mode)"
+  ko: "세션 %{id}가 보낸 글 (잡아 둠: 이 세션은 우회 모드다)"
+session.hold_title_named:
+  en: "Message from session %{id} \"%{title}\" (held: this session is in bypass mode)"
+  ko: "세션 %{id} \"%{title}\"가 보낸 글 (잡아 둠: 이 세션은 우회 모드다)"
+session.hold_deliver:
+  en: "Deliver"
+  ko: "전한다"
+session.hold_drop:
+  en: "Drop"
+  ko: "버린다"
+hub.config_unreadable:
+  en: "cannot read the porchr settings file %{path} (ask the user to check it)"
+  ko: "porchr 설정 파일 %{path}를 읽지 못했다"
+mail.empty:
+  en: "the message is empty"
+  ko: "보낼 글이 비었다"
+mail.to_self:
+  en: "a session cannot send a message to itself"
+  ko: "자기 세션에는 보낼 수 없다"
+mail.inbound_refused:
+  en: "porchr sessions do not accept messages from other sessions (the user's setting [orchestration] inbound = \"refuse\")"
+  ko: "porchr 세션이 다른 세션의 글을 받지 않는다 (설정 [orchestration] inbound = \"refuse\")"
+mail.rate_limited:
+  en: "this session sent too many messages (%{n} in %{minutes} minutes); wait before sending more"
+  ko: "이 세션이 글을 너무 자주 보냈다 (%{minutes}분에 %{n}개). 조금 뒤에 보낸다"
+mail.duplicate:
+  en: "the same message from this session is already waiting in that session's inbox"
+  ko: "이 세션이 보낸 같은 글이 그 세션 우편함에서 아직 기다린다"
+mail.inbox_full:
+  en: "that session's inbox is full (%{n} messages waiting)"
+  ko: "그 세션 우편함이 찼다 (%{n}개가 기다린다)"
+mail.write_failed:
+  en: "cannot write the inbox: %{error}"
+  ko: "우편함에 쓰지 못했다: %{error}"
+mail.launch_failed:
+  en: "porchr could not start the agent for that session (code %{code}); the user can see why in that session"
+  ko: "그 세션의 에이전트를 띄우지 못했다 (코드 %{code})"
+mail.held:
+  en: "message %{id} from %{from} to %{to} is held until the user allows it (bypass mode session)"
+  ko: "%{from}이 %{to}에 보낸 글 %{id}를 사용자가 허락할 때까지 잡아 둔다 (우회 모드 세션)"
+mail.delivered:
+  en: "session %{id}: started a turn with %{n} inbox message(s)"
+  ko: "세션 %{id}: 우편함 글 %{n}개로 턴을 시작"
+mail.deliver_failed:
+  en: "could not deliver inbox messages: %{error}"
+  ko: "우편함 글을 전하지 못했다: %{error}"
+mail.report_dropped_full:
+  en: "sub %{id}: the inbox of %{parent} is full, the result is not reported"
+  ko: "sub %{id}: %{parent}의 우편함이 차서 끝 보고를 넣지 않는다"
+mail.report_failed:
+  en: "sub %{id}: cannot put the result into the inbox of %{parent}: %{error}"
+  ko: "sub %{id}: %{parent}의 우편함에 끝 보고를 넣지 못했다: %{error}"
+mail.hold_answered:
+  en: "held message %{id} to %{to}: allowed = %{allow}"
+  ko: "%{to}에 잡아 둔 글 %{id}: 허락 = %{allow}"
+mail.sub_cannot_spawn:
+  en: "session %{id} is a sub session of %{main}; only main sessions can spawn sub sessions (one level)"
+  ko: "세션 %{id}는 %{main}의 sub다. sub는 main만 띄운다 (한 단계)"
+mail.sub_limit:
+  en: "%{n} sub sessions of this main session are already running (the user's setting [orchestration] max_running_subs = %{max}); wait for one with session_wait or give more work to one with session_send"
+  ko: "이 main의 sub가 이미 %{n}개 돈다 (설정 [orchestration] max_running_subs = %{max})"
+mail.spawned:
+  en: "spawned sub %{id} of %{parent}"
+  ko: "%{parent} 아래 sub %{id}를 띄웠다"
+mail.report_taken:
+  en: "the result of %{id} was taken by session_wait of %{by} (not delivered again)"
+  ko: "%{id}의 끝 보고는 %{by}의 기다리기가 받아 갔다 (다시 전하지 않는다)"

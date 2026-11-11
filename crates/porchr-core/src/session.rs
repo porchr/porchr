@@ -13,6 +13,7 @@ use porchr_proto::{
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
@@ -56,6 +57,42 @@ pub struct Session {
     search_lock: Mutex<()>,
     /// 검색 색인에 보드를 넣을 때의 `board.md` 표시 (수정 시각, 크기). 아직 넣지 않았으면 None
     board_search_stamp: Mutex<Option<FileStamp>>,
+    /// 세션 우편함 (`inbox.jsonl`, ADR-0035). 잠금 차례: `prompt_lock` → `inbox` → `inner`
+    inbox: Mutex<crate::inbox::Inbox>,
+    /// 우편함에서 전하기를 기다리는 글 수 (`info()`가 우편함 잠금 없이 읽는다)
+    queued: AtomicU32,
+    /// 이번 턴에 에이전트가 낸 마지막 글 (서브에이전트 안쪽은 빼고)
+    turn_text: Mutex<TurnText>,
+    /// 마지막으로 끝난 턴. 코어가 다시 뜨면 비어 있고, 처음 물을 때 기록에서 찾는다
+    last_result: Mutex<Option<porchr_proto::rpc::TurnResult>>,
+    /// 이번 턴을 연 부모(이 sub를 띄운 세션)의 글이 있었다: 턴이 끝나면 마지막 글을 그 세션 우편함에 넣는다 (ADR-0035 결정 4)
+    report_to: Mutex<Option<String>>,
+}
+
+/// 이번 턴에 에이전트가 낸 마지막 글: 같은 메시지 id의 조각을 잇는다 (id가 없으면 이어 온 조각끼리)
+#[derive(Default)]
+struct TurnText {
+    message_id: Option<String>,
+    text: String,
+    /// 바로 앞 이벤트가 글 조각이었다 (id 없는 조각을 이을 때)
+    open: bool,
+}
+
+impl TurnText {
+    fn add(&mut self, c: &ContentChunk) {
+        let Some(t) = c.as_text() else { return };
+        let same = match (&self.message_id, &c.message_id) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => self.open,
+            _ => false,
+        };
+        if !same {
+            self.text.clear();
+            self.message_id = c.message_id.clone();
+        }
+        self.text.push_str(t);
+        self.open = true;
+    }
 }
 
 /// 파일 표시 (수정 시각, 크기). 파일이 없으면 None
@@ -106,6 +143,7 @@ impl Session {
         // 지난 코어가 턴 도중에 죽었는지는 마지막 턴만 읽어서 본다 (권한 요청은 턴을 넘어가지 않는다)
         let last_turn = if started { reader.read_after(meta.turn_start_seq.saturating_sub(1))? } else { vec![] };
         let board_path = dir.join(board::FILE_NAME);
+        let inbox_dir = dir.clone();
         let s = Arc::new(Self {
             id: meta.session_id.clone(),
             agent: meta.agent.clone(),
@@ -135,7 +173,14 @@ impl Session {
             tool_seqs: Mutex::new(HashMap::new()),
             search_lock: Mutex::new(()),
             board_search_stamp: Mutex::new(None),
+            inbox: Mutex::new(crate::inbox::Inbox::load(&inbox_dir)),
+            queued: AtomicU32::new(0),
+            turn_text: Mutex::new(TurnText::default()),
+            last_result: Mutex::new(None),
+            report_to: Mutex::new(None),
         });
+        s.restore_holds();
+        s.queued.store(s.inbox.lock().unwrap().queued() as u32, Ordering::SeqCst);
         if started {
             let (last_state, open_requests) = scan_turn(&last_turn);
             s.close_interrupted(last_state, open_requests);
@@ -197,7 +242,7 @@ impl Session {
             cleared_to: g.meta.cleared_to.clone(),
             parent_session_id: g.meta.parent_session_id.clone(),
             spawned_by: g.meta.spawned_by.clone(),
-            queued_messages: 0,
+            queued_messages: self.queued.load(Ordering::SeqCst),
         }
     }
 
@@ -477,6 +522,7 @@ impl Session {
 
     /// 사용자 글로 턴을 연다: 턴 번호를 올리고, 글을 이벤트로 남기고, running으로 둔다
     pub fn begin_turn(&self, text: &str) -> u64 {
+        self.reset_turn(None);
         let ev = self.emit(EventBody::UserMessageChunk(ContentChunk::text(text, None)));
         let first_title = self.inner.lock().unwrap().meta.title.is_none().then(|| title_of(text)).flatten();
         let turn = self.mark_turn_start(ev.map(|e| e.seq), true, first_title);
@@ -487,10 +533,127 @@ impl Session {
     /// 사용자가 보내지 않은 턴(에이전트가 스스로 시작한 턴. 백그라운드 작업이 끝났을 때 등)을 연다.
     /// 상태를 running으로 두어서 사용자 글이 턴 중간에 끼어들지 않게 한다 (p0-prototype 9장)
     fn begin_agent_turn(&self) {
+        self.reset_turn(None);
         let next_seq = self.last_seq() + 1;
         self.mark_turn_start(Some(next_seq), false, None);
         plog!("{}", t!("session.agent_started_turn", id = self.id));
         self.set_state(SessionState::Running);
+    }
+
+    /// 우편함의 글로 턴을 연다 (ADR-0035 결정 2): 글마다 `session_message`를 남기고 running으로 둔다. 이름이 없으면 첫 글의 앞부분.
+    /// `report_to`: 이 턴이 끝나면 마지막 글을 보고할 세션 (이 sub를 띄운 세션의 글로 연 턴)
+    pub fn begin_mail_turn(&self, letters: &[crate::inbox::Letter], report_to: Option<String>) -> u64 {
+        self.reset_turn(report_to);
+        let mut first = None;
+        for l in letters {
+            let ev = self.emit(EventBody::SessionMessage(l.event()));
+            first = first.or(ev.map(|e| e.seq));
+        }
+        let first_title = self.inner.lock().unwrap().meta.title.is_none().then(|| letters.first().and_then(|l| title_of(&l.text))).flatten();
+        let turn = self.mark_turn_start(first, true, first_title);
+        self.set_state(SessionState::Running);
+        turn
+    }
+
+    /// 새 턴: 마지막 글을 비우고 끝 보고할 곳을 둔다
+    fn reset_turn(&self, report_to: Option<String>) {
+        *self.turn_text.lock().unwrap() = TurnText::default();
+        *self.report_to.lock().unwrap() = report_to;
+    }
+
+    /// 이번 턴을 연 부모의 글이 있었으면 그 세션 (한 번만 준다)
+    pub fn take_report_to(&self) -> Option<String> {
+        self.report_to.lock().unwrap().take()
+    }
+
+    /// 이번 턴에 에이전트가 지금까지 낸 마지막 글 (없으면 None)
+    pub fn turn_text(&self) -> Option<String> {
+        let t = self.turn_text.lock().unwrap();
+        (!t.text.is_empty()).then(|| t.text.clone())
+    }
+
+    /// 지금 턴이 시작된 seq
+    pub fn turn_start_seq(&self) -> u64 {
+        self.inner.lock().unwrap().meta.turn_start_seq
+    }
+
+    /// 에이전트가 조율 도구로 띄운 sub면 띄운 세션
+    pub fn spawned_by(&self) -> Option<String> {
+        self.inner.lock().unwrap().meta.spawned_by.clone()
+    }
+
+    /// 마지막으로 끝난 턴. 이 코어에서 끝난 턴이 없으면(코어가 다시 떴다) 기록의 마지막 턴에서 찾는다
+    pub fn last_result(&self) -> Option<porchr_proto::rpc::TurnResult> {
+        if let Some(r) = self.last_result.lock().unwrap().clone() {
+            return Some(r);
+        }
+        let from = self.turn_start_seq().saturating_sub(1);
+        let events = self.reader.read_after(from).ok()?;
+        let found = result_in(&events);
+        if found.is_some() {
+            let mut g = self.last_result.lock().unwrap();
+            if g.is_none() {
+                g.clone_from(&found);
+            }
+        }
+        found
+    }
+
+    // ── 우편함 (ADR-0035) ──────────────────────────────────
+
+    /// 우편함을 다룬다. 다룬 뒤 기다리는 글 수를 맞추고, 바뀌었으면 목록에 알린다
+    pub fn with_inbox<T>(&self, f: impl FnOnce(&mut crate::inbox::Inbox) -> T) -> T {
+        let (out, changed) = {
+            let mut ib = self.inbox.lock().unwrap();
+            let out = f(&mut ib);
+            let n = ib.queued() as u32;
+            (out, self.queued.swap(n, Ordering::SeqCst) != n)
+        };
+        if changed {
+            self.notify_changed();
+        }
+        out
+    }
+
+    /// 기다리기가 끝난 세션인가: 턴 밖이고 우편함에 전할 글이 없다. 우편함 잠금으로 본다: 전하는 쪽이 글을 꺼내고 턴을 열 때까지
+    /// 그 잠금을 쥐어서, 그 사이(글은 없고 아직 턴 밖)를 끝난 것으로 보지 않는다
+    pub fn settled(&self) -> bool {
+        let ib = self.inbox.lock().unwrap();
+        !self.state().in_turn() && ib.queued() == 0
+    }
+
+    /// 우편함에서 글을 꺼내 그 글로 턴을 연다 (꺼내기와 턴 열기를 우편함 잠금 안에서, [`Self::settled`]). 꺼낸 글이 없으면 None
+    pub fn open_mail_turn(&self, report_to: impl Fn(&[crate::inbox::Letter]) -> Option<String>) -> Result<Option<Vec<crate::inbox::Letter>>> {
+        let mut ib = self.inbox.lock().unwrap();
+        let batch = ib.take_batch()?;
+        self.queued.store(ib.queued() as u32, Ordering::SeqCst);
+        if batch.is_empty() {
+            return Ok(None);
+        }
+        if batch[0].from.is_some() {
+            self.begin_mail_turn(&batch, report_to(&batch));
+        } else {
+            self.begin_turn(&batch[0].text);
+        }
+        Ok(Some(batch))
+    }
+
+    /// 잡아 둔 글의 권한 요청을 낸다 (턴과 상관없이: 상태를 바꾸지 않고, 턴이 끝나도 닫히지 않는다)
+    pub fn add_hold(&self, request: PermissionRequest) {
+        let pending = Pending { request_id: request.request_id.clone(), kind: PendingKind::Permission(request.pending()), agent_data: Value::Null };
+        self.inner.lock().unwrap().pending.insert(pending.request_id.clone(), pending);
+        self.emit(EventBody::PermissionRequest(request));
+        self.notify_changed();
+    }
+
+    /// 코어가 다시 떴다: 우편함에 잡아 둔 글의 권한 요청을 되살린다. 이벤트는 다시 내지 않는다 (그 요청 이벤트는 기록에 답 없이 남아 있다)
+    fn restore_holds(&self) {
+        let held: Vec<crate::inbox::Letter> = self.inbox.lock().unwrap().letters().iter().filter(|l| l.held).cloned().collect();
+        let mut g = self.inner.lock().unwrap();
+        for l in held {
+            let request = hold_request(&l, None);
+            g.pending.insert(request.request_id.clone(), Pending { request_id: request.request_id.clone(), kind: PendingKind::Permission(request.pending()), agent_data: Value::Null });
+        }
     }
 
     fn mark_turn_start(&self, seq: Option<u64>, count: bool, title: Option<String>) -> u64 {
@@ -552,8 +715,9 @@ impl Session {
         self.set_state(SessionState::AwaitingPermission);
     }
 
+    /// 에이전트가 낸 권한 요청·질문이 남았나 (잡아 둔 우편함 글은 턴과 상관없어 세지 않는다)
     pub fn has_pending(&self) -> bool {
-        !self.inner.lock().unwrap().pending.is_empty()
+        self.inner.lock().unwrap().pending.keys().any(|id| crate::inbox::hold_letter(id).is_none())
     }
 
     /// 답이 끝났으면 권한 대기에서 running으로 돌린다
@@ -564,7 +728,14 @@ impl Session {
     }
 
     fn close_pending(&self, why: &str) {
-        let drained: Vec<Pending> = std::mem::take(&mut self.inner.lock().unwrap().pending).into_values().collect();
+        // 잡아 둔 우편함 글의 요청은 턴이 끝나도, 프로세스가 끝나도 남는다
+        let drained: Vec<Pending> = {
+            let mut g = self.inner.lock().unwrap();
+            let (holds, rest): (BTreeMap<_, _>, BTreeMap<_, _>) =
+                std::mem::take(&mut g.pending).into_iter().partition(|(id, _)| crate::inbox::hold_letter(id).is_some());
+            g.pending = holds;
+            rest.into_values().collect()
+        };
         if drained.is_empty() {
             return;
         }
@@ -606,6 +777,17 @@ impl Session {
             }
         };
         if let Some(ev) = &ev {
+            match &ev.body {
+                EventBody::AgentMessageChunk(c) if c.parent_tool_call_id().is_none() => self.turn_text.lock().unwrap().add(c),
+                EventBody::AgentMessageChunk(_) => {}
+                EventBody::TurnEnded(t) => {
+                    let text = self.turn_text();
+                    let turn_start_seq = self.turn_start_seq();
+                    *self.last_result.lock().unwrap() =
+                        Some(porchr_proto::rpc::TurnResult { turn_start_seq, seq: ev.seq, stop_reason: t.stop_reason.clone(), is_error: t.is_error, text });
+                }
+                _ => self.turn_text.lock().unwrap().open = false,
+            }
             if let EventBody::ToolCall(t) = &ev.body {
                 let mut m = self.tool_seqs.lock().unwrap();
                 if m.len() >= TOOL_SEQS_MAX {
@@ -953,6 +1135,54 @@ fn title_of(text: &str) -> Option<String> {
     Some(t)
 }
 
+/// 기록에서 마지막으로 끝난 턴 (그 턴의 첫 이벤트부터 `turn_ended`까지). 앞이 잘린 턴은 그 안의 글만 본다
+fn result_in(events: &[Event]) -> Option<porchr_proto::rpc::TurnResult> {
+    let end = events.iter().rposition(|e| matches!(e.body, EventBody::TurnEnded(_)))?;
+    let EventBody::TurnEnded(t) = &events[end].body else { return None };
+    let mut text = TurnText::default();
+    for e in &events[..end] {
+        match &e.body {
+            EventBody::AgentMessageChunk(c) if c.parent_tool_call_id().is_none() => text.add(c),
+            EventBody::AgentMessageChunk(_) => {}
+            _ => text.open = false,
+        }
+    }
+    Some(porchr_proto::rpc::TurnResult {
+        turn_start_seq: events.first().map(|e| e.seq).unwrap_or(0),
+        seq: events[end].seq,
+        stop_reason: t.stop_reason.clone(),
+        is_error: t.is_error,
+        text: (!text.text.is_empty()).then_some(text.text),
+    })
+}
+
+/// 잡아 둔 우편함 글의 권한 요청 (받는 세션이 우회 모드, ADR-0035 결정 6). 제목·답 이름은 사용자 글 언어, 글은 보낸 그대로 보인다
+pub fn hold_request(l: &crate::inbox::Letter, sender_title: Option<&str>) -> PermissionRequest {
+    use porchr_proto::{ContentBlock, PermissionOption, PermissionOptionKind, ToolCallContent, ToolCallUpdate, ToolKind};
+    let from = l.from.as_deref().unwrap_or("?");
+    let short: String = from.chars().take(8).collect();
+    let title = match sender_title {
+        Some(t) => t!("session.hold_title_named", id = short, title = t).into_owned(),
+        None => t!("session.hold_title", id = short).into_owned(),
+    };
+    PermissionRequest {
+        request_id: l.hold_request_id(),
+        tool_call: ToolCallUpdate {
+            tool_call_id: l.hold_request_id(),
+            kind: Some(ToolKind::Other),
+            title: Some(title),
+            content: Some(vec![ToolCallContent::Content { content: ContentBlock::text(l.text.clone()) }]),
+            raw_input: Some(serde_json::json!({"fromSessionId": from, "messageId": l.id, "text": l.text})),
+            ..Default::default()
+        },
+        options: vec![
+            PermissionOption { option_id: "deliver".into(), name: t!("session.hold_deliver").into_owned(), kind: PermissionOptionKind::AllowOnce },
+            PermissionOption { option_id: "drop".into(), name: t!("session.hold_drop").into_owned(), kind: PermissionOptionKind::RejectOnce },
+        ],
+        meta: Some(serde_json::json!({"porchr": {"held": {"messageId": l.id, "fromSessionId": from}}})),
+    }
+}
+
 /// 마지막 턴의 이벤트에서 마지막 상태와, 답을 못 받은 권한 요청·질문(id, 질문인가)을 찾는다
 fn scan_turn(events: &[Event]) -> (Option<SessionState>, Vec<(String, bool)>) {
     let mut last = None;
@@ -960,7 +1190,8 @@ fn scan_turn(events: &[Event]) -> (Option<SessionState>, Vec<(String, bool)>) {
     for ev in events {
         match &ev.body {
             EventBody::SessionState(SessionStatePatch { state: Some(s), .. }) => last = Some(*s),
-            EventBody::PermissionRequest(p) => open.push((p.request_id.clone(), false)),
+            // 잡아 둔 우편함 글의 요청은 턴과 상관없다 (코어가 다시 뜨면 우편함에서 되살린다)
+            EventBody::PermissionRequest(p) if crate::inbox::hold_letter(&p.request_id).is_none() => open.push((p.request_id.clone(), false)),
             EventBody::ElicitationRequest(p) => open.push((p.request_id.clone(), true)),
             EventBody::PermissionResolved(p) => open.retain(|(r, _)| r != &p.request_id),
             EventBody::ElicitationResolved(p) => open.retain(|(r, _)| r != &p.request_id),

@@ -61,12 +61,14 @@ pub struct Hub {
     flows: Mutex<crate::flow::Flows>,
     /// 넘기기가 바뀌었다 (`flow.wait`를 깨운다)
     flow_wake: Notify,
-    /// 사용자의 답을 기다리는 넘기기 → 에이전트가 낸 보고 (고쳐서 승인했는지 본다)
-    flow_gates: Mutex<HashMap<String, String>>,
+    /// 에이전트가 낸 넘기기 → 그때의 보고 (넘길 때 고쳤는지 맞대 본다)
+    flow_proposed: Mutex<HashMap<String, String>>,
     /// 흐름 파일에 남지 않는 끝난 넘기기 (거절·닫힘)
     flow_settled: Mutex<HashMap<String, porchr_proto::rpc::FlowHandoffResult>>,
     /// 다음 단계를 띄우는 중인 넘기기 (턴 끝과 프로세스 끝이 같이 불러도 한 번만)
     flow_starting: Mutex<std::collections::HashSet<String>>,
+    /// 띄울 때 사용자의 문이 켜져 있던 실행 id (그 프로세스는 `flow_handoff`를 묻지 않고 부른다: 그 뒤 문을 꺼도 사용자에게 묻는다)
+    launch_gates: Mutex<std::collections::HashSet<String>>,
 }
 
 /// 설정 파일을 (다시) 읽었을 때: 글 언어를 맞추고 맥락 보드 칸을 돌려준다 (읽지 못하면 없음). 알릴 것은 코어 기록에
@@ -220,9 +222,10 @@ impl Hub {
             spawn_lock: tokio::sync::Mutex::new(()),
             flows: Mutex::new(flows),
             flow_wake: Notify::new(),
-            flow_gates: Mutex::new(HashMap::new()),
+            flow_proposed: Mutex::new(HashMap::new()),
             flow_settled: Mutex::new(HashMap::new()),
             flow_starting: Mutex::new(std::collections::HashSet::new()),
+            launch_gates: Mutex::new(std::collections::HashSet::new()),
         });
         hub.tag_flow_sessions();
         Ok(hub)
@@ -246,6 +249,9 @@ impl Hub {
         // 흐름 틀과 사용자의 문: 설정을 띄울 때마다 읽는다 (읽지 못하면 기본 틀·문 켬)
         let cfg = config::load(&self.paths.config).map(|c| c.flow).unwrap_or_default();
         let flow = crate::mcp::FlowGuide { template: crate::flow::template(&cfg, porchr_client::lang::current()), gate: cfg.gate() };
+        if !sub && flow.gate {
+            self.launch_gates.lock().unwrap().insert(launch_id.to_string());
+        }
         Some(McpServerSpec {
             name: crate::mcp::SERVER_NAME.into(),
             command: bin.clone(),
@@ -603,6 +609,7 @@ impl Hub {
     /// 프로세스가 끝났다: 그 실행의 중계를 잊는다
     pub(crate) fn forget_route(&self, launch_id: &str) {
         self.routes.lock().unwrap().remove(launch_id);
+        self.launch_gates.lock().unwrap().remove(launch_id);
     }
 
     /// 보드 요청이 갈 세션 (ADR-0033). porchr MCP 서버가 준 실행 id가 있으면 그 프로세스가 지금 붙은 세션, 아니면 `key`
@@ -717,6 +724,8 @@ impl Hub {
         let _ = self.changes_tx.send(SessionChange::Updated(Box::new(new.info())));
         old.note_cleared_to(&new.id);
         old.emit(cleared(None, Some(&new.id)));
+        // 흐름의 단계면 새 세션이 그 단계를 잇는다 (ADR-0036 "추가")
+        self.flow_follow_clear(old, &new);
         // 첫 글이 `/clear`였으면 Claude는 앞 대화를 남기지 않았다 (이어가면 "No conversation found", 실제 claude 2.1.322, 검토 R7):
         // 다음에 띄울 때 이어가지 않고 그 id로 새로 연다
         if old.forget_unsaved_conversation() {

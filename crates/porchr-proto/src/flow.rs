@@ -37,6 +37,9 @@ pub struct FlowStepInfo {
     pub name: String,
     /// 이 단계의 main 세션 (지웠으면 목록에 없다)
     pub session_id: String,
+    /// 이 단계가 `/clear` 앞에 쓰던 세션들 (갈린 새 세션이 `sessionId`로 단계를 잇는다, 오래된 차례)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_session_ids: Vec<String>,
     /// 이 단계 세션을 흐름에 넣은 시각
     pub started_ts: u64,
     /// 이 단계의 보고 파일 (절대 경로). 넘기기를 청하면 생긴다

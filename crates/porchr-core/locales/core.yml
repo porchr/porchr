@@ -565,9 +565,24 @@ flow.dropped:
 flow.start_failed:
   en: "could not start the next flow step of handoff %{id}: %{error} (porchr tries again after the next turn or when the core starts)"
   ko: "넘기기 %{id} 의 다음 단계를 띄우지 못했다: %{error} (다음 턴이 끝나거나 코어가 뜰 때 다시 한다)"
-flow.letter_failed:
-  en: "could not put the handed-off report in the inbox: %{error}"
-  ko: "넘겨받은 보고를 우편함에 넣지 못했다: %{error}"
 flow.started:
   en: "flow %{flow}: session %{prev} handed off to step %{step} \"%{name}\" (session %{next})"
   ko: "흐름 %{flow}: 세션 %{prev} 가 단계 %{step} \"%{name}\" (세션 %{next})로 넘겼다"
+flow.busy:
+  en: "this step still has work going on (%{subs} running sub session(s), %{queued} message(s) waiting in its inbox): wait for it (session_wait) or let it finish before handing off, so that nothing reopens this session's turn after the next step starts"
+  ko: "이 단계에 아직 도는 일이 있다 (도는 sub %{subs}개, 우편함에 기다리는 글 %{queued}개): 기다리거나(session_wait) 끝낸 뒤에 넘긴다. 다음 단계가 시작된 뒤 이 세션의 턴이 다시 열리지 않게"
+flow.cleared_away:
+  en: "this step goes on in session %{id} (after /clear): hand off from there"
+  ko: "이 단계는 세션 %{id} 에서 이어진다 (/clear 뒤): 거기서 넘긴다"
+flow.past_template:
+  en: "the flow template has %{n} step(s) and this is the last or past it: without the user's approval ([flow] gate = false) an agent does not hand off further; report to the user instead (the user can hand off with porchr handoff)"
+  ko: "흐름 틀은 단계 %{n}개이고 이 단계는 그 마지막이거나 그 뒤다: 사용자의 승인 없이([flow] gate = false) 에이전트는 더 넘기지 않는다. 대신 사용자에게 보고한다 (사용자는 porchr handoff로 넘긴다)"
+flow.gate_closed:
+  en: "the handoff was already closed (its turn ended)"
+  ko: "넘기기가 이미 닫혔다 (그 턴이 끝났다)"
+flow.gate_withdrawn:
+  en: "the handoff was withdrawn"
+  ko: "넘기기를 거뒀다"
+flow.report_gone:
+  en: "could not hand off: the report %{path} cannot be read (%{error}). The handoff is closed; hand off again"
+  ko: "넘기지 못했다: 보고 %{path} 를 읽을 수 없다 (%{error}). 넘기기를 닫았다. 다시 넘긴다"

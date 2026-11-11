@@ -767,6 +767,42 @@ impl Session {
         self.set_state(SessionState::AwaitingPermission);
     }
 
+    /// 코어가 이 턴에 내는 권한 요청 (흐름의 사용자의 문, ADR-0036): 턴 안일 때만 넣고 답 대기로 둔다 (턴을 열지 않는다).
+    /// 넣은 뒤 그 사이에 턴이 끝났으면(턴 끝이 대기 목록을 비웠다) false
+    pub fn add_turn_request(&self, request: PermissionRequest) -> bool {
+        let id = request.request_id.clone();
+        {
+            let mut g = self.inner.lock().unwrap();
+            if !g.state.in_turn() {
+                return false;
+            }
+            let pending = Pending { request_id: id.clone(), kind: PendingKind::Permission(request.pending()), agent_data: Value::Null };
+            g.pending.insert(id.clone(), pending);
+        }
+        self.emit(EventBody::PermissionRequest(request));
+        self.notify_changed();
+        let still = {
+            let g = self.inner.lock().unwrap();
+            g.pending.contains_key(&id) && g.state.in_turn()
+        };
+        if still {
+            self.set_state(SessionState::AwaitingPermission);
+        }
+        still
+    }
+
+    /// 코어가 낸 권한 요청을 거둔다 (답하기 전에 그 일이 없어졌다): 닫힌 이벤트를 남기고 답 대기에서 돌린다. 있었으면 true
+    pub fn withdraw_request(&self, request_id: &str, why: &str) -> bool {
+        match self.take_pending(Some(request_id), Want::Permission) {
+            Ok(p) => {
+                self.emit(closed_event(p.request_id, false, "core", why));
+                self.resume_if_no_pending();
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
     /// 에이전트가 낸 권한 요청·질문이 남았나 (잡아 둔 우편함 글은 턴과 상관없어 세지 않는다)
     pub fn has_pending(&self) -> bool {
         self.inner.lock().unwrap().pending.keys().any(|id| crate::inbox::hold_letter(id).is_none())

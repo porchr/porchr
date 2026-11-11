@@ -138,8 +138,9 @@ fn flow_section(flow: &FlowGuide) -> String {
         .collect();
     let ask = if flow.gate { "it never asks for permission: the user approves the handoff itself" } else { "it asks for permission as usual" };
     format!(
-        "porchr flow: the user can split a large piece of work into steps, each step in a fresh main session (a new context). When this step is done, \
-or when the user asks for it, call flow_handoff with a report for the next step. {approval} Once approved, porchr starts the next step as a new porchr \
+        "porchr flow: the user can split a large piece of work into steps, each step in a fresh main session (a new context). Call flow_handoff \
+only when the user asks for it, or when this session is a flow step (its first message starts with \"[porchr] Flow handoff\") and the step is done; \
+it hands the work to the next step with a report. Do not hand off ordinary work on your own. {approval} Once approved, porchr starts the next step as a new porchr \
 session in this folder after your turn ends, and its first message is your report. The next session does not see this conversation, so the report must \
 stand on its own: what was asked, what was decided and why, what was found, what is left, and where things are (files, sessions, commands). \
 After the handoff is approved, end your turn without more work.
@@ -796,7 +797,7 @@ fn handoff_text(r: &FlowHandoffResult, gated: bool) -> String {
         }
         HandoffStatus::Rejected => {
             let why = r.message.as_deref().map(|m| format!(" The user said: {m}")).unwrap_or_default();
-            format!("The user rejected the handoff to {next}.{why} This step goes on in this session: carry on with the user, and call flow_handoff again when this step is done.")
+            format!("The user rejected the handoff to {next}.{why} This step goes on in this session: carry on with the user (hand off again only when the step is done, or when the user asks).")
         }
         HandoffStatus::Withdrawn => "The handoff was closed before the user answered (the turn ended, or porchr restarted). Nothing was handed off.".into(),
         HandoffStatus::Awaiting | HandoffStatus::Unknown => format!("The handoff to {next} is {:?}.", r.status),

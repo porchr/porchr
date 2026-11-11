@@ -43,11 +43,21 @@ pub struct StepRec {
     pub name: String,
     pub session_id: String,
     pub started_ts: u64,
+    /// 이 단계가 `/clear` 앞에 쓰던 세션들 (갈린 새 세션이 단계를 잇는다, 오래된 차례)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_sessions: Vec<String>,
     /// 이 단계의 보고 파일 이름 (흐름 폴더 안)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<HandoffRec>,
+}
+
+impl StepRec {
+    /// 이 단계의 세션인가 (지금 세션이거나 `/clear` 앞에 쓰던 세션)
+    pub fn has(&self, session_id: &str) -> bool {
+        self.session_id == session_id || self.earlier_sessions.iter().any(|e| e == session_id)
+    }
 }
 
 /// 넘기기 하나 (거절하면 지운다: 청한 보고는 그 세션의 도구 호출 기록에 남는다)
@@ -72,6 +82,9 @@ pub struct HandoffRec {
     pub next_desc: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub edited: bool,
+    /// 다음 단계 세션 id: 띄우기 전에 먼저 적어 둔다 (띄우다 코어가 죽으면 다시 뜰 때 그 세션을 잇는다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_session_id: Option<String>,
 }
 
 /// 흐름 하나 (파일과 폴더)
@@ -100,12 +113,13 @@ impl Flow {
         std::fs::write(&tmp, text + "\n").and_then(|_| std::fs::rename(&tmp, &path)).with_context(|| t!("flow.write_failed", path = path.display()).into_owned())
     }
 
+    /// 그 세션의 단계 (`/clear` 앞에 쓰던 세션도)
     pub fn step_of(&self, session_id: &str) -> Option<&StepRec> {
-        self.file.steps.iter().find(|s| s.session_id == session_id)
+        self.file.steps.iter().find(|s| s.has(session_id))
     }
 
     pub fn step_of_mut(&mut self, session_id: &str) -> Option<&mut StepRec> {
-        self.file.steps.iter_mut().find(|s| s.session_id == session_id)
+        self.file.steps.iter_mut().find(|s| s.has(session_id))
     }
 
     pub fn last(&self) -> Option<&StepRec> {
@@ -131,6 +145,7 @@ impl Flow {
                     index: s.index,
                     name: s.name.clone(),
                     session_id: s.session_id.clone(),
+                    earlier_session_ids: s.earlier_sessions.clone(),
                     started_ts: s.started_ts,
                     report_path: self.report_path(s).map(|p| p.to_string_lossy().into_owned()),
                     handoff: s.handoff.as_ref().map(|h| FlowHandoffInfo {
@@ -369,7 +384,7 @@ mod tests {
     fn the_flow_file_is_the_source() {
         let root = std::env::temp_dir().join(format!("porchr-flow-test-{}", uuid::Uuid::new_v4()));
         let mut f = Flow::new(&root, PathBuf::from("/w"), 1);
-        f.file.steps.push(StepRec { index: 1, name: "요청 파악".into(), session_id: "s1".into(), started_ts: 1, report: Some("01-요청-파악.md".into()), handoff: None });
+        f.file.steps.push(StepRec { index: 1, name: "요청 파악".into(), session_id: "s1".into(), started_ts: 1, earlier_sessions: vec!["s0".into()], report: Some("01-요청-파악.md".into()), handoff: None });
         f.save().unwrap();
         std::fs::create_dir_all(root.join("broken")).unwrap();
         std::fs::write(root.join("broken").join(FILE_NAME), "{망가짐").unwrap();
@@ -377,6 +392,7 @@ mod tests {
         assert_eq!(flows.map.len(), 1, "읽지 못한 흐름은 건너뛴다");
         let again = flows.of_session("s1").unwrap();
         assert_eq!(again.file, f.file);
+        assert!(flows.of_session("s0").is_some(), "/clear 앞 세션도 그 단계");
         assert_eq!(flows.find(&f.id()[..6]).map(Flow::id), Some(f.id()), "앞부분으로 찾는다");
         let info = again.info();
         assert_eq!(info.steps[0].report_path.as_deref(), Some(root.join(f.id()).join("01-요청-파악.md").to_str().unwrap()));

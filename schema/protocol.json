@@ -4119,6 +4119,13 @@
           "type": "string",
           "description": "이 단계의 main 세션 (지웠으면 목록에 없다)"
         },
+        "earlierSessionIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "이 단계가 `/clear` 앞에 쓰던 세션들 (갈린 새 세션이 `sessionId`로 단계를 잇는다, 오래된 차례)"
+        },
         "startedTs": {
           "type": "integer",
           "format": "uint64",

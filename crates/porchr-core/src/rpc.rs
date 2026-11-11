@@ -176,12 +176,19 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                     }
                 }
                 let author = Author::user(client.clone());
+                // 흐름 넘기기를 기다리다 연결이 닫히면 그 넘기기를 거둔다 (검토 R12)
+                let abandon = (m == method::FLOW_WAIT).then(|| req.params.get("handoffId").and_then(Value::as_str).map(String::from)).flatten();
                 let reply = if m == method::SESSION_WAIT || m == method::FLOW_WAIT {
                     // 오래 기다리는 요청: 부른 쪽이 연결을 닫으면(MCP 서버가 취소했다) 그만둔다. 그래야 취소된 기다리기가 끝 보고를 빼지
                     // 않는다 (검토 R1). 다음 요청이 와 있으면 읽지 않고 그대로 둔다
                     tokio::select! {
                         r = dispatch(&hub, m, req.params, &author) => r,
-                        _ = closed(lines.get_mut()) => break,
+                        _ = closed(lines.get_mut()) => {
+                            if let Some(h) = &abandon {
+                                hub.flow_abandon(h);
+                            }
+                            break
+                        }
                     }
                 } else {
                     dispatch(&hub, m, req.params, &author).await
@@ -307,7 +314,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             let s = hub.board_target(&p.session_id, p.launch_id.as_deref(), lang)?;
             // porchr MCP 서버가 부르면 늘 에이전트다 (사용자의 문을 거친다)
             let agent = p.agent || p.launch_id.is_some();
-            to_value(hub.flow_handoff(&s, p.report, p.next_step.as_deref(), p.step.as_deref(), agent, user, lang)?)
+            to_value(hub.flow_handoff(&s, p.report, p.next_step.as_deref(), p.step.as_deref(), agent, p.launch_id.as_deref(), user, lang)?)
         }
         method::FLOW_WAIT => {
             let p: porchr_proto::rpc::FlowWaitParams = parse(params)?;

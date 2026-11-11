@@ -4,11 +4,13 @@
 //!   ([`flow::GATE_PREFIX`])을 내고 답을 기다린다 (승인 · 고쳐서 승인 · 거절). 사용자가 넘기거나 문이 꺼져 있으면 바로 승인이다
 //! - 승인한 넘기기는 그 단계의 턴이 끝난 뒤(턴 밖이면 바로) 다음 단계를 띄운다: 같은 폴더에 새 main(권한 모드는 앞 단계 것),
 //!   맨 앞에 `flow_handoff` 이벤트, 앞 단계 끝에도 하나, 첫 글은 보고 파일의 글 그대로를 우편함의 전달 길로 (보낸 세션은 앞 단계)
-//! - 거절하면 넘기기와 보고 파일을 지우고(첫 단계였으면 흐름도), 답하기 전에 그 턴이 끝나면 닫힌 것으로 지운다
-//! - 잠금: 흐름 잠금은 짧게 쥐고, 쥔 채 세션의 `prompt_lock`·우편함을 잡지 않는다
+//! - 다음 단계 세션 id는 띄우기 전에 흐름 파일에 먼저 적고, 첫 글을 우편함에 넣은 뒤에 넘김을 끝낸 것으로 적는다: 그 사이 코어가
+//!   죽으면 다시 뜰 때 그 세션을 잇는다 (첫 글을 잃거나 다음 단계가 둘 생기지 않게, 검토 R1)
+//! - 거절하면 넘기기와 보고 파일을 지우고(첫 단계뿐이었으면 흐름도), 답하기 전에 그 턴이 끝나면 닫힌 것으로 지운다
+//! - 잠금: 흐름 잠금은 짧게 쥐고, 쥔 채 세션의 `prompt_lock`·우편함·세션 목록을 잡지 않는다
 
 use super::{rpc_err, Hub};
-use crate::adapter::{AgentSink, Pending};
+use crate::adapter::Pending;
 use crate::flow::{self, Flow, HandoffRec, StepRec};
 use crate::inbox::{HandoffNote, Letter};
 use crate::session::{Session, SessionChange};
@@ -48,9 +50,27 @@ fn differs(a: &str, b: &str) -> bool {
     a.trim_end() != b.trim_end()
 }
 
+/// 다음 단계 띄우기의 끝
+enum Start {
+    /// 띄웠다 (첫 글을 전한다)
+    Started(Arc<Session>),
+    /// 할 것이 없다 (다른 쪽이 이미 띄웠거나 넘기기가 없어졌다)
+    Nothing,
+    /// 넘기지 않는다: 넘기기를 닫는다 (앞 단계에 남길 글)
+    Drop(Option<String>),
+    /// 이번에는 못 했다: 승인한 채로 두고 앞 단계에 오류를 남긴다 (다음 턴 끝이나 코어가 뜰 때 다시 한다)
+    Retry(String),
+}
+
 impl Hub {
     fn flow_config_in(&self, lang: Lang) -> Result<crate::config::FlowConfig, RpcError> {
         self.config_in(lang).map(|c| c.flow)
+    }
+
+    /// 흐름 틀 (단계 이름은 사용자 글 언어). 설정을 읽지 못하면 기본 틀
+    fn flow_template(&self) -> Vec<porchr_proto::FlowTemplateStep> {
+        let cfg = self.config().map(|c| c.flow).unwrap_or_default();
+        flow::template(&cfg, porchr_client::lang::current())
     }
 
     /// 흐름이 바뀌었다: 모든 연결에 알리고 기다리는 쪽을 깨운다
@@ -59,11 +79,15 @@ impl Hub {
         self.flow_wake.notify_waiters();
     }
 
-    /// 코어가 뜰 때: 흐름 파일대로 세션에 단계를 붙인다
+    /// 코어가 뜰 때: 흐름 파일대로 세션에 단계를 붙인다 (`/clear` 앞에 쓰던 세션도 그 단계)
     pub(super) fn tag_flow_sessions(&self) {
         let tags: Vec<(String, (String, u32, String))> = {
             let flows = self.flows.lock().unwrap();
-            flows.map.values().flat_map(|f| f.file.steps.iter().map(move |s| (s.session_id.clone(), (f.id().to_string(), s.index, s.name.clone())))).collect()
+            flows
+                .map
+                .values()
+                .flat_map(|f| f.file.steps.iter().flat_map(move |s| std::iter::once(&s.session_id).chain(s.earlier_sessions.iter()).map(move |id| (id.clone(), (f.id().to_string(), s.index, s.name.clone())))))
+                .collect()
         };
         for (sid, tag) in tags {
             if let Some(s) = self.get_session(&sid) {
@@ -78,6 +102,11 @@ impl Hub {
 
     fn is_listed(&self, s: &Arc<Session>) -> bool {
         self.sessions.lock().unwrap().get(&s.id).is_some_and(|x| Arc::ptr_eq(x, s))
+    }
+
+    /// 이 실행을 띄울 때 사용자의 문이 켜져 있었나 (그 프로세스의 묻지 않는 도구에 `flow_handoff`가 있다, 검토 R8)
+    fn launched_with_gate(&self, launch_id: Option<&str>) -> bool {
+        launch_id.is_some_and(|l| self.launch_gates.lock().unwrap().contains(l))
     }
 
     /// `flow.list`
@@ -107,9 +136,13 @@ impl Hub {
         self.flow_settled.lock().unwrap().get(handoff_id).cloned()
     }
 
+    fn awaiting(&self, handoff_id: &str) -> bool {
+        self.handoff_result(handoff_id).is_some_and(|r| r.status == HandoffStatus::Awaiting)
+    }
+
     /// `flow.handoff` (ADR-0036 결정 2~4): 이 단계(`s`, main)의 보고를 쓰고 넘기기를 건다. `agent`: 에이전트가 넘긴다 (문이 켜져 있으면
     /// 사용자에게 묻는다: 그 턴 안이어야 한다). 사용자가 넘기거나 문이 꺼져 있으면 바로 승인이고, 턴 밖이면 바로 다음 단계를 띄운다.
-    /// `lang`: 오류 글의 언어 (porchr MCP 서버가 부르면 영어)
+    /// `launch_id`: porchr MCP 서버가 준 실행 id (띄울 때 문이 켜져 있었으면 지금 꺼져 있어도 묻는다). `lang`: 오류 글의 언어
     #[allow(clippy::too_many_arguments)]
     pub fn flow_handoff(
         &self,
@@ -118,6 +151,7 @@ impl Hub {
         next: Option<&str>,
         step: Option<&str>,
         agent: bool,
+        launch_id: Option<&str>,
         user: &crate::adapter::Author,
         lang: Lang,
     ) -> Result<FlowHandoffResult, RpcError> {
@@ -130,9 +164,17 @@ impl Hub {
             return Err(not_allowed(t!("flow.empty_report", locale = loc)));
         }
         let cfg = self.flow_config_in(lang)?;
-        let gated = agent && cfg.gate();
+        // 띄울 때 문이 켜져 있었으면 그 프로세스는 묻지 않고 부른다: 지금 꺼져 있어도 사용자에게 묻는다 (검토 R8)
+        let gated = agent && (cfg.gate() || self.launched_with_gate(launch_id));
         if gated && !s.state().in_turn() {
             return Err(not_allowed(t!("flow.not_in_turn", locale = loc)));
+        }
+        // 이 단계에 아직 도는 일이 있으면 넘기지 않는다: 넘긴 뒤 sub의 끝 보고나 쌓인 글이 앞 단계 main의 턴을 다시 열어 같은 폴더에서
+        // 다음 단계와 같이 일하게 된다 (검토 R2)
+        let subs = self.sessions.lock().unwrap().values().filter(|c| c.parent_id().as_deref() == Some(s.id.as_str()) && (c.state().in_turn() || c.info().queued_messages > 0)).count();
+        let queued = s.info().queued_messages;
+        if subs > 0 || queued > 0 {
+            return Err(not_allowed(t!("flow.busy", locale = loc, subs = subs, queued = queued)));
         }
         let names = porchr_client::lang::current();
         let template = flow::template(&cfg, names);
@@ -145,16 +187,25 @@ impl Hub {
                 Some(id) => flows.map[id].clone(),
                 None => {
                     let mut f = Flow::new(&flows.root, s.cwd.clone(), now);
-                    f.file.steps.push(StepRec { index: 1, name: flow::first_name(&template, step, names), session_id: s.id.clone(), started_ts: now, report: None, handoff: None });
+                    let name = flow::first_name(&template, step, names);
+                    f.file.steps.push(StepRec { index: 1, name, session_id: s.id.clone(), started_ts: now, earlier_sessions: vec![], report: None, handoff: None });
                     f
                 }
             };
             let st = f.step_of(&s.id).cloned().expect("이 세션의 단계");
+            // `/clear` 앞의 세션: 이 단계는 갈린 새 세션이 잇는다 (검토 R3)
+            if st.session_id != s.id {
+                return Err(not_allowed(t!("flow.cleared_away", locale = loc, id = st.session_id)));
+            }
             if let Some(after) = f.file.steps.iter().find(|x| x.index == st.index + 1) {
                 return Err(not_allowed(t!("flow.already_handed_off", locale = loc, index = after.index, name = after.name, id = after.session_id)));
             }
             if let Some(h) = &st.handoff {
                 return Err(not_allowed(t!("flow.pending", locale = loc, id = h.id)));
+            }
+            // 묻지 않는 넘기기는 틀 안에서만: 넘기기가 끝없이 이어지지 않게 (검토 R13)
+            if agent && !gated && st.index as usize >= template.len() {
+                return Err(not_allowed(t!("flow.past_template", locale = loc, n = template.len())));
             }
             let (next_step, next_desc) = flow::next_step(&template, &st.name, st.index, next, names);
             let file_name = flow::report_file_name(st.index, &st.name);
@@ -180,6 +231,7 @@ impl Hub {
                 next_step,
                 next_desc,
                 edited: false,
+                next_session_id: None,
             };
             {
                 let stm = f.step_of_mut(&s.id).expect("이 세션의 단계");
@@ -206,9 +258,16 @@ impl Hub {
         }
         plog!("{}", t!("flow.requested", id = handoff_id, session = s.id, flow = info.flow_id, next = result.next.name, gated = gated));
         self.flow_changed(info);
+        // 에이전트가 낸 보고: 넘길 때 고쳤는지 맞대 본다
+        if agent {
+            self.flow_proposed.lock().unwrap().insert(handoff_id.clone(), report);
+        }
         if let Some(r) = request {
-            self.flow_gates.lock().unwrap().insert(handoff_id.clone(), report);
-            s.permission_requested(r, serde_json::Value::Null);
+            // 턴을 열지 않는 길로 넣는다. 그 사이 턴이 끝났으면 넘기기도 닫는다 (검토 R6)
+            if !s.add_turn_request(r) {
+                self.drop_handoff(&handoff_id, HandoffStatus::Withdrawn, None);
+                return Ok(self.handoff_result(&handoff_id).unwrap_or(result));
+            }
             return Ok(result);
         }
         if !s.state().in_turn() {
@@ -236,6 +295,14 @@ impl Hub {
         }
     }
 
+    /// `flow.wait`를 부른 쪽이 기다리는 도중에 연결을 닫았다 (도구 호출을 거뒀다, `porchr handoff --agent`가 끝났다): 아직 답을
+    /// 기다리면 넘기기와 문을 거둔다. 에이전트가 모르는 사이에 나중의 승인으로 다음 단계가 생기지 않게 (검토 R12)
+    pub fn flow_abandon(&self, handoff_id: &str) {
+        if self.awaiting(handoff_id) {
+            self.drop_handoff(handoff_id, HandoffStatus::Withdrawn, None);
+        }
+    }
+
     /// 사용자의 문에 답했다 (그 세션의 권한 요청 `porchr-flow-…`): 승인 · 고쳐서 승인(답의 글이 있으면 그것이 새 보고) · 거절(답의 글이 까닭)
     pub(super) fn answer_flow_gate(&self, s: &Arc<Session>, pending: Pending, p: PermissionRespondParams) -> Result<String, RpcError> {
         let handoff_id = flow::gate_handoff(&pending.request_id).unwrap_or_default().to_string();
@@ -247,12 +314,20 @@ impl Hub {
                 return Err(e);
             }
         };
+        // 넘기기가 이미 없다 (그 사이 턴이 끝났다): 문을 되돌리지 않고 닫는다 (검토 R5)
+        if !self.awaiting(&handoff_id) {
+            return Err(self.gate_gone(s, pending));
+        }
         let allow = option.kind.is_allow();
         if allow {
             let replace = (option.option_id == "edit").then(|| p.message.clone()).flatten().filter(|m| !m.trim().is_empty());
-            if let Err(e) = self.approve_handoff(&handoff_id, replace) {
-                s.put_back_pending(pending);
-                return Err(e);
+            match self.approve_handoff(&handoff_id, replace) {
+                Ok(()) => {}
+                Err(e) if e.code == code::FLOW_NOT_FOUND => return Err(self.gate_gone(s, pending)),
+                Err(e) => {
+                    s.put_back_pending(pending);
+                    return Err(e);
+                }
             }
         } else {
             self.drop_handoff(&handoff_id, HandoffStatus::Rejected, p.message.clone());
@@ -273,15 +348,32 @@ impl Hub {
         Ok(pending.request_id)
     }
 
-    /// 승인: 보고 파일을 (답의 글로 바꾸고) 다시 읽어 확인하고, 고쳤는지 적는다
+    /// 답했지만 넘기기가 이미 닫혔다: 문을 닫힌 것으로 남기고 그렇다고 답한다
+    fn gate_gone(&self, s: &Arc<Session>, pending: Pending) -> RpcError {
+        let why = t!("flow.gate_closed").into_owned();
+        s.emit(EventBody::PermissionResolved(PermissionResolved {
+            request_id: pending.request_id,
+            decision: Decision::Cancelled,
+            option_id: None,
+            by: "core".into(),
+            message: Some(why.clone()),
+            sent_message: None,
+        }));
+        s.resume_if_no_pending();
+        rpc_err(code::FLOW_NOT_FOUND, why)
+    }
+
+    /// 승인: 보고 파일을 (답의 글로 바꾸고) 다시 읽어 확인하고, 고쳤는지 적는다. 답을 기다리는 넘기기만
     fn approve_handoff(&self, handoff_id: &str, replace: Option<String>) -> Result<(), RpcError> {
-        let proposed = self.flow_gates.lock().unwrap().get(handoff_id).cloned();
+        let proposed = self.flow_proposed.lock().unwrap().get(handoff_id).cloned();
+        let gone = || rpc_err(code::FLOW_NOT_FOUND, t!("flow.handoff_not_found", id = handoff_id));
         let info = {
             let mut flows = self.flows.lock().unwrap();
             let (fid, sid) = flows
                 .of_handoff(handoff_id)
+                .filter(|(_, st)| st.handoff.as_ref().is_some_and(|h| h.state == HandoffState::Awaiting))
                 .map(|(f, st)| (f.id().to_string(), st.session_id.clone()))
-                .ok_or_else(|| rpc_err(code::FLOW_NOT_FOUND, t!("flow.handoff_not_found", id = handoff_id)))?;
+                .ok_or_else(gone)?;
             let f = flows.map.get_mut(&fid).expect("찾은 흐름");
             let st = f.step_of(&sid).cloned().expect("찾은 단계");
             let path = f.report_path(&st).unwrap_or_default();
@@ -305,18 +397,18 @@ impl Hub {
             plog!("{}", t!("flow.approved", id = handoff_id, edited = edited));
             f.info()
         };
-        self.flow_gates.lock().unwrap().remove(handoff_id);
         self.flow_changed(info);
         Ok(())
     }
 
-    /// 넘기기를 지운다 (거절, 답하기 전에 닫혔다): 보고 파일도 지우고, 첫 단계뿐인 흐름이면 흐름도 지운다. 기다리는 쪽에는 `status`로
+    /// 넘기기를 지운다 (거절, 답하기 전에 닫혔다): 보고 파일도 지우고, 첫 단계뿐인 흐름이면 흐름도 지운다. 문이 아직 열려 있으면 닫는다.
+    /// 기다리는 쪽에는 `status`로
     fn drop_handoff(&self, handoff_id: &str, status: HandoffStatus, message: Option<String>) {
         enum After {
             Changed(FlowInfo),
-            Removed(String, String),
+            Removed(String),
         }
-        let done = {
+        let (done, sid) = {
             let mut flows = self.flows.lock().unwrap();
             let Some((fid, sid)) = flows.of_handoff(handoff_id).map(|(f, st)| (f.id().to_string(), st.session_id.clone())) else { return };
             let f = flows.map.get_mut(&fid).expect("찾은 흐름");
@@ -331,7 +423,7 @@ impl Hub {
                 let dir = f.dir.clone();
                 flows.map.remove(&fid);
                 let _ = std::fs::remove_dir_all(&dir);
-                After::Removed(fid, sid)
+                After::Removed(fid)
             } else {
                 let stm = f.step_of_mut(&sid).expect("찾은 단계");
                 stm.handoff = None;
@@ -346,14 +438,18 @@ impl Hub {
                 keep.clear();
             }
             keep.insert(handoff_id.to_string(), settled);
-            after
+            (after, sid)
         };
-        self.flow_gates.lock().unwrap().remove(handoff_id);
+        self.flow_proposed.lock().unwrap().remove(handoff_id);
         plog!("{}", t!("flow.dropped", id = handoff_id, status = format!("{status:?}")));
+        let s = self.get_session(&sid);
+        if let Some(s) = &s {
+            s.withdraw_request(&format!("{}{handoff_id}", flow::GATE_PREFIX), &t!("flow.gate_withdrawn"));
+        }
         match done {
             After::Changed(info) => self.flow_changed(info),
-            After::Removed(fid, sid) => {
-                if let Some(s) = self.get_session(&sid) {
+            After::Removed(fid) => {
+                if let Some(s) = &s {
                     s.set_flow(None);
                 }
                 let _ = self.changes_tx.send(SessionChange::FlowRemoved(fid));
@@ -375,7 +471,7 @@ impl Hub {
         }
     }
 
-    /// 코어가 떴다: 답을 기다리던 넘기기는 닫혔고(그 턴은 끊겼다), 승인한 넘기기는 다음 단계를 띄운다
+    /// 코어가 떴다: 답을 기다리던 넘기기는 닫혔고(그 턴은 끊겼다), 승인한 넘기기는 다음 단계를 띄운다 (띄우다 끊겼으면 그 세션을 잇는다)
     pub fn resume_flows(&self) {
         let todo: Vec<(String, HandoffState, String)> = {
             let flows = self.flows.lock().unwrap();
@@ -395,85 +491,133 @@ impl Hub {
         }
     }
 
-    /// 승인한 넘기기의 다음 단계를 띄운다: 같은 폴더의 새 main (앞 단계의 권한 모드), 이어짐 이벤트 둘, 첫 글 = 보고 파일의 글 그대로.
-    /// 보고를 읽지 못하거나 세션을 만들지 못하면 앞 단계에 오류를 남기고 그대로 둔다 (다음 턴 끝이나 코어가 뜰 때 다시 한다).
-    /// 앞 단계를 지웠으면 넘기지 않는다
-    fn start_next(&self, prev: &Arc<Session>) {
-        let found = {
-            let flows = self.flows.lock().unwrap();
-            flows.of_session(&prev.id).and_then(|f| {
-                let st = f.step_of(&prev.id)?.clone();
-                let h = st.handoff.clone().filter(|h| h.state == HandoffState::Approved)?;
-                Some((f.id().to_string(), f.report_path(&st).unwrap_or_default(), st, h))
+    /// `/clear`로 갈린 세션이 흐름의 단계면 새 세션이 그 단계를 잇는다 (흐름 파일의 그 단계 세션을 바꾸고 앞 세션은 `earlierSessions`에, 검토 R3)
+    pub(super) fn flow_follow_clear(&self, old: &Session, new: &Arc<Session>) {
+        let moved = {
+            let mut flows = self.flows.lock().unwrap();
+            flows.of_session_mut(&old.id).and_then(|f| {
+                let flow_id = f.file.flow_id.clone();
+                let st = f.step_of_mut(&old.id).filter(|st| st.session_id == old.id)?;
+                st.earlier_sessions.push(old.id.clone());
+                st.session_id = new.id.clone();
+                let tag = (flow_id, st.index, st.name.clone());
+                if let Err(e) = f.save() {
+                    plog!("{}", t!("flow.save_failed", error = format!("{e:#}")));
+                }
+                Some((tag, f.info()))
             })
         };
-        let Some((flow_id, report_path, st, h)) = found else { return };
-        if !self.is_listed(prev) {
-            return self.drop_handoff(&h.id, HandoffStatus::Withdrawn, None);
+        if let Some((tag, info)) = moved {
+            new.set_flow(Some(tag));
+            self.flow_changed(info);
         }
-        // 같이 불러도(턴 끝과 프로세스 끝) 한 번만
-        if !self.flow_starting.lock().unwrap().insert(h.id.clone()) {
+    }
+
+    /// 승인한 넘기기의 다음 단계를 띄운다 (턴 끝, 프로세스 끝, 턴 밖의 승인·사용자 넘기기, 코어 시작에서). 같이 불러도 한 번만
+    fn start_next(&self, prev: &Arc<Session>) {
+        let id = {
+            let flows = self.flows.lock().unwrap();
+            flows.of_session(&prev.id).and_then(|f| f.step_of(&prev.id)).and_then(|st| st.handoff.as_ref()).filter(|h| h.state == HandoffState::Approved).map(|h| h.id.clone())
+        };
+        let Some(id) = id else { return };
+        if !self.flow_starting.lock().unwrap().insert(id.clone()) {
             return;
         }
-        let failed = |why: String| {
-            let msg = t!("flow.start_failed", id = h.id, error = why).into_owned();
-            plog!("{}: {msg}", prev.id);
-            prev.emit(EventBody::error(msg));
-        };
-        let started = (|| {
-            let report = match std::fs::read_to_string(&report_path) {
-                Ok(t) if !t.trim().is_empty() => t,
-                Ok(_) => return Err(t!("flow.report_empty", path = report_path.display()).into_owned()),
-                Err(e) => return Err(t!("flow.report_read_failed", path = report_path.display(), error = e).into_owned()),
-            };
-            let next = self.new_step_session(prev).map_err(|e| format!("{e:#}"))?;
-            let to = FlowStepRef { index: st.index + 1, name: h.next_step.clone(), session_id: next.id.clone() };
-            let ev = FlowHandoff {
-                flow_id: flow_id.clone(),
-                from: FlowStepRef { index: st.index, name: st.name.clone(), session_id: prev.id.clone() },
-                to: to.clone(),
-                by: h.by,
-                edited: h.edited,
-                report_path: report_path.to_string_lossy().into_owned(),
-            };
-            // 다음 단계 맨 앞: 이어짐. 그다음 명령 목록 (새 세션처럼)
-            next.emit(EventBody::FlowHandoff(ev.clone()));
-            if let Some(available_commands) = self.commands.get(&next.agent, &next.cwd) {
-                next.note_commands(&available_commands);
-                next.emit(EventBody::AvailableCommandsUpdate(porchr_proto::AvailableCommandsUpdate { available_commands }));
-            }
-            // 앞 단계가 아직 목록에 있을 때만 넣는다 (한 잠금 안에서)
-            {
-                let mut sessions = self.sessions.lock().unwrap();
-                if !sessions.get(&prev.id).is_some_and(|x| Arc::ptr_eq(x, prev)) {
-                    drop(sessions);
-                    next.mark_removed();
-                    let _ = std::fs::remove_dir_all(next.dir());
-                    let _ = self.index.remove_session(&next.id);
-                    return Ok(None);
+        let started = self.start_next_once(prev, &id);
+        self.flow_starting.lock().unwrap().remove(&id);
+        match started {
+            Start::Started(next) => self.deliver_logged(&next),
+            Start::Nothing => {}
+            Start::Drop(why) => {
+                if let Some(w) = why {
+                    plog!("{}: {w}", prev.id);
+                    prev.emit(EventBody::error(w));
                 }
-                sessions.insert(next.id.clone(), next.clone());
+                self.drop_handoff(&id, HandoffStatus::Withdrawn, None);
             }
-            let info = {
-                let mut flows = self.flows.lock().unwrap();
-                flows.map.get_mut(&flow_id).map(|f| {
-                    f.file.steps.push(StepRec { index: to.index, name: to.name.clone(), session_id: next.id.clone(), started_ts: crate::now_ms(), report: None, handoff: None });
-                    if let Some(x) = f.step_of_mut(&prev.id).and_then(|x| x.handoff.as_mut()) {
-                        x.state = HandoffState::Done;
-                    }
-                    if let Err(e) = f.save() {
-                        plog!("{}", t!("flow.save_failed", error = format!("{e:#}")));
-                    }
-                    f.info()
-                })
-            };
-            next.set_flow(Some((flow_id.clone(), to.index, to.name.clone())));
-            let _ = self.changes_tx.send(SessionChange::Updated(Box::new(next.info())));
-            if let Some(info) = info {
-                self.flow_changed(info);
+            Start::Retry(why) => {
+                let msg = t!("flow.start_failed", id = id, error = why).into_owned();
+                plog!("{}: {msg}", prev.id);
+                prev.emit(EventBody::error(msg));
             }
-            // 앞 단계 끝: 이어짐
-            prev.emit(EventBody::FlowHandoff(ev.clone()));
+        }
+    }
+
+    /// [`Self::start_next`]의 몸통 (띄우는 중 표시를 쥔 채)
+    fn start_next_once(&self, prev: &Arc<Session>, handoff_id: &str) -> Start {
+        // 다시 본다: 표시를 쥐기 전에 다른 쪽이 이미 띄웠을 수 있다 (검토 R7)
+        let found = {
+            let flows = self.flows.lock().unwrap();
+            flows.of_handoff(handoff_id).and_then(|(f, st)| {
+                let h = st.handoff.clone().filter(|h| h.state == HandoffState::Approved)?;
+                Some((f.id().to_string(), f.report_path(st).unwrap_or_default(), st.clone(), h))
+            })
+        };
+        let Some((flow_id, report_path, st, h)) = found else { return Start::Nothing };
+        if !self.is_listed(prev) {
+            return Start::Drop(None);
+        }
+        // 보고가 없으면 되풀이해도 안 된다: 넘기기를 닫는다 (검토 R10)
+        let report = match std::fs::read_to_string(&report_path) {
+            Ok(t) if !t.trim().is_empty() => t,
+            Ok(_) => return Start::Drop(Some(t!("flow.report_gone", path = report_path.display(), error = "empty").into_owned())),
+            Err(e) => return Start::Drop(Some(t!("flow.report_gone", path = report_path.display(), error = e).into_owned())),
+        };
+        // 다음 단계 세션 id를 먼저 적는다: 띄우다 코어가 죽으면 다시 뜰 때 그 세션을 잇는다 (검토 R1)
+        let next_id = match &h.next_session_id {
+            Some(id) => id.clone(),
+            None => {
+                let id = uuid::Uuid::new_v4().to_string();
+                let saved = {
+                    let mut flows = self.flows.lock().unwrap();
+                    let Some(f) = flows.map.get_mut(&flow_id) else { return Start::Nothing };
+                    let before = f.clone();
+                    match f.step_of_mut(&st.session_id).and_then(|x| x.handoff.as_mut()).filter(|x| x.id == handoff_id) {
+                        Some(x) => x.next_session_id = Some(id.clone()),
+                        None => return Start::Nothing,
+                    }
+                    f.save().inspect_err(|_| *f = before)
+                };
+                if let Err(e) = saved {
+                    return Start::Retry(format!("{e:#}"));
+                }
+                id
+            }
+        };
+        let edited = h.edited || (h.by == HandoffBy::Agent && self.flow_proposed.lock().unwrap().get(handoff_id).is_some_and(|p| differs(p, &report)));
+        let to = FlowStepRef { index: st.index + 1, name: h.next_step.clone(), session_id: next_id.clone() };
+        let ev = FlowHandoff {
+            flow_id: flow_id.clone(),
+            from: FlowStepRef { index: st.index, name: st.name.clone(), session_id: prev.id.clone() },
+            to: to.clone(),
+            by: h.by,
+            edited,
+            report_path: report_path.to_string_lossy().into_owned(),
+        };
+        let discard = |n: &Arc<Session>| {
+            n.mark_removed();
+            let _ = std::fs::remove_dir_all(n.dir());
+            let _ = self.index.remove_session(&n.id);
+        };
+        // 그 세션이 이미 있으면(띄우다 코어가 죽었다) 잇는다. 없으면 만든다: 맨 앞 이벤트는 이어짐, 그다음 명령 목록 (새 세션처럼)
+        let (next, created) = match self.get_session(&next_id) {
+            Some(n) => (n, false),
+            None => {
+                let n = match self.new_step_session(prev, &next_id) {
+                    Ok(n) => n,
+                    Err(e) => return Start::Retry(format!("{e:#}")),
+                };
+                n.emit(EventBody::FlowHandoff(ev.clone()));
+                if let Some(available_commands) = self.commands.get(&n.agent, &n.cwd) {
+                    n.note_commands(&available_commands);
+                    n.emit(EventBody::AvailableCommandsUpdate(porchr_proto::AvailableCommandsUpdate { available_commands }));
+                }
+                (n, true)
+            }
+        };
+        // 첫 글을 넘김을 끝낸 것으로 적기 전에 우편함에 넣는다 (아직 띄운 적 없고 기다리는 글이 없을 때만: 이은 세션에 두 번 넣지 않게)
+        let ni = next.info();
+        if !ni.started && ni.queued_messages == 0 {
             let note = HandoffNote {
                 flow_id: flow_id.clone(),
                 from_index: st.index,
@@ -483,33 +627,81 @@ impl Hub {
                 to_desc: h.next_desc.clone(),
                 by: h.by,
                 gated: h.gated,
-                edited: h.edited,
+                edited,
+                last: to.index as usize >= self.flow_template().len(),
                 report_path: ev.report_path.clone(),
             };
             let client = h.client.clone().filter(|_| h.by == HandoffBy::User);
             let letter = Letter { handoff: Some(note), ..Letter::new(Some(prev.id.clone()), client, SessionMessageKind::Handoff, report) };
             if let Err(e) = next.with_inbox(|ib| ib.push(letter)) {
-                next.emit(EventBody::error(t!("flow.letter_failed", error = format!("{e:#}")).into_owned()));
+                if created {
+                    discard(&next);
+                }
+                return Start::Retry(format!("{e:#}"));
             }
-            plog!("{}", t!("flow.started", prev = prev.id, next = next.id, flow = flow_id, step = to.index, name = to.name));
-            Ok(Some(next))
-        })();
-        self.flow_starting.lock().unwrap().remove(&h.id);
-        match started {
-            Ok(Some(next)) => self.deliver_logged(&next),
-            Ok(None) => self.drop_handoff(&h.id, HandoffStatus::Withdrawn, None),
-            Err(why) => failed(why),
         }
+        // 목록에 넣는다 (앞 단계가 아직 있을 때만, 한 잠금 안에서)
+        if created {
+            let mut sessions = self.sessions.lock().unwrap();
+            if !sessions.get(&prev.id).is_some_and(|x| Arc::ptr_eq(x, prev)) {
+                drop(sessions);
+                discard(&next);
+                return Start::Drop(None);
+            }
+            sessions.insert(next.id.clone(), next.clone());
+        }
+        // 흐름 파일: 다음 단계와 넘김 끝. 적지 못하면 만든 세션을 되돌린다 (다음에 같은 id로 다시 한다)
+        let saved = {
+            let mut flows = self.flows.lock().unwrap();
+            match flows.map.get_mut(&flow_id) {
+                None => Err(t!("flow.not_found", key = flow_id).into_owned()),
+                Some(f) => {
+                    let before = f.clone();
+                    if !f.file.steps.iter().any(|x| x.session_id == next.id) {
+                        f.file.steps.push(StepRec { index: to.index, name: to.name.clone(), session_id: next.id.clone(), started_ts: crate::now_ms(), earlier_sessions: vec![], report: None, handoff: None });
+                    }
+                    if let Some(x) = f.step_of_mut(&st.session_id).and_then(|x| x.handoff.as_mut()) {
+                        x.state = HandoffState::Done;
+                        x.edited = edited;
+                    }
+                    match f.save() {
+                        Ok(()) => Ok(f.info()),
+                        Err(e) => {
+                            *f = before;
+                            Err(format!("{e:#}"))
+                        }
+                    }
+                }
+            }
+        };
+        let info = match saved {
+            Ok(info) => info,
+            Err(why) => {
+                if created {
+                    self.sessions.lock().unwrap().remove(&next.id);
+                    discard(&next);
+                    let _ = self.changes_tx.send(SessionChange::Removed(next.id.clone()));
+                }
+                return Start::Retry(why);
+            }
+        };
+        next.set_flow(Some((flow_id.clone(), to.index, to.name.clone())));
+        let _ = self.changes_tx.send(SessionChange::Updated(Box::new(next.info())));
+        self.flow_changed(info);
+        // 앞 단계 끝: 이어짐
+        prev.emit(EventBody::FlowHandoff(ev));
+        self.flow_proposed.lock().unwrap().remove(handoff_id);
+        plog!("{}", t!("flow.started", prev = prev.id, next = next.id, flow = flow_id, step = to.index, name = to.name));
+        Start::Started(next)
     }
 
     /// 다음 단계 세션 (목록에는 아직 넣지 않는다): 같은 에이전트·폴더, 앞 단계의 권한 모드와 그 출처, 새 맥락 (부모 없음)
-    fn new_step_session(&self, prev: &Arc<Session>) -> anyhow::Result<Arc<Session>> {
-        let id = uuid::Uuid::new_v4().to_string();
-        let dir = self.paths.sessions_dir().join(&id);
+    fn new_step_session(&self, prev: &Arc<Session>, id: &str) -> anyhow::Result<Arc<Session>> {
+        let dir = self.paths.sessions_dir().join(id);
         let (permission_mode, permission_origin) = prev.permission_mode();
         let meta = SessionMeta {
             format: SESSION_FORMAT,
-            session_id: id.clone(),
+            session_id: id.to_string(),
             agent: prev.agent.clone(),
             cwd: prev.cwd.clone(),
             created_ts: crate::now_ms(),
@@ -528,7 +720,7 @@ impl Hub {
         let opened = store::write_meta(&dir, &meta).and_then(|_| Session::open(meta, dir.clone(), &self.channels(), self.index.clone()));
         if opened.is_err() {
             let _ = std::fs::remove_dir_all(&dir);
-            let _ = self.index.remove_session(&id);
+            let _ = self.index.remove_session(id);
         }
         opened
     }
@@ -637,7 +829,7 @@ mod tests {
         let (paths, cwd, ad, hub) = setup("");
         let a = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
         hub.prompt(&a, "요청".into(), &user()).unwrap();
-        let r = hub.flow_handoff(&a, "# 보고\n그대로".into(), None, None, true, &user(), Lang::En).unwrap();
+        let r = hub.flow_handoff(&a, "# 보고\n그대로".into(), None, None, true, None, &user(), Lang::En).unwrap();
         assert_eq!((r.status, r.from.index, r.from.name.as_str(), r.next.index, r.next.name.as_str()), (HandoffStatus::Awaiting, 1, "요청 파악", 2, "분석"));
         assert_eq!(a.state(), SessionState::AwaitingPermission, "문은 그 세션의 답 대기");
         assert_eq!(std::fs::read_to_string(&r.report_path).unwrap(), "# 보고\n그대로", "보고 파일은 그대로");
@@ -670,9 +862,9 @@ mod tests {
         let r = hub.flow_wait(&w.handoff_id, Duration::ZERO, Lang::En).await.unwrap();
         assert_eq!((r.status, r.next_session_id.as_deref()), (HandoffStatus::Done, Some(b.id.as_str())));
         // 넘긴 단계는 또 넘기지 못한다, sub도 못 한다
-        assert_eq!(hub.flow_handoff(&a, "또".into(), None, None, false, &user(), Lang::En).unwrap_err().code, code::HANDOFF_NOT_ALLOWED);
+        assert_eq!(hub.flow_handoff(&a, "또".into(), None, None, false, None, &user(), Lang::En).unwrap_err().code, code::HANDOFF_NOT_ALLOWED);
         let sub = hub.create_in("claude", cwd.join("sub").to_str().unwrap(), None, Some(&b.id)).unwrap();
-        assert_eq!(hub.flow_handoff(&sub, "x".into(), None, None, false, &user(), Lang::En).unwrap_err().code, code::HANDOFF_NOT_ALLOWED);
+        assert_eq!(hub.flow_handoff(&sub, "x".into(), None, None, false, None, &user(), Lang::En).unwrap_err().code, code::HANDOFF_NOT_ALLOWED);
         // 코어를 다시 띄워도 흐름이 남는다
         drop(hub);
         let hub = Hub::load(paths.clone(), vec![Arc::new(Agent::default())], Arc::new(crate::index::NoIndex)).unwrap();
@@ -686,7 +878,7 @@ mod tests {
         let (paths, cwd, ad, hub) = setup("");
         let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         hub.prompt(&a, "요청".into(), &user()).unwrap();
-        let r = hub.flow_handoff(&a, "보고".into(), Some("설계"), Some("조사"), true, &user(), Lang::En).unwrap();
+        let r = hub.flow_handoff(&a, "보고".into(), Some("설계"), Some("조사"), true, None, &user(), Lang::En).unwrap();
         assert_eq!((r.from.name.as_str(), r.next.name.as_str()), ("조사", "설계"), "이름은 넘길 때 붙인다");
         let (path, dir) = (std::path::PathBuf::from(&r.report_path), hub.flow_list()[0].path.clone());
         answer(&hub, &a, "reject", Some("더 조사해")).unwrap();
@@ -699,7 +891,7 @@ mod tests {
         assert_eq!(hub.list().len(), 1, "다음 단계는 없다");
         // 답하기 전에 턴이 끝나면 닫힌다
         hub.prompt(&a, "다시".into(), &user()).unwrap();
-        let r = hub.flow_handoff(&a, "보고 2".into(), None, None, true, &user(), Lang::En).unwrap();
+        let r = hub.flow_handoff(&a, "보고 2".into(), None, None, true, None, &user(), Lang::En).unwrap();
         ad.end_turn(&a.id, "멈춤");
         assert_eq!(hub.handoff_result(&r.handoff_id).unwrap().status, HandoffStatus::Withdrawn);
         assert!(a.info().pending_permissions.is_empty() && hub.flow_list().is_empty());
@@ -711,7 +903,7 @@ mod tests {
         let (paths, cwd, ad, hub) = setup("[flow]\nsteps = [{ name = \"조사\" }, { name = \"구현\", desc = \"Build it.\" }]\n");
         let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         hub.prompt(&a, "요청".into(), &user()).unwrap();
-        let r = hub.flow_handoff(&a, "초안".into(), None, None, true, &user(), Lang::En).unwrap();
+        let r = hub.flow_handoff(&a, "초안".into(), None, None, true, None, &user(), Lang::En).unwrap();
         assert_eq!((r.from.name.as_str(), r.next.name.as_str()), ("조사", "구현"), "설정의 틀");
         answer(&hub, &a, "edit", Some("고친 보고")).unwrap();
         ad.end_turn(&a.id, "넘겼다");
@@ -722,7 +914,7 @@ mod tests {
         // 사용자가 직접 넘기면 묻지 않고, 쉬는 세션이면 바로
         ad.end_turn(&b.id, "끝");
         assert_eq!(b.state(), SessionState::Idle);
-        let r = hub.flow_handoff(&b, "사용자 보고".into(), Some("마무리"), None, false, &user(), Lang::Ko).unwrap();
+        let r = hub.flow_handoff(&b, "사용자 보고".into(), Some("마무리"), None, false, None, &user(), Lang::Ko).unwrap();
         assert_eq!((r.status, r.next.index, r.next.name.as_str()), (HandoffStatus::Done, 3, "마무리"));
         let c = hub.resolve(r.next_session_id.as_deref().unwrap()).unwrap();
         let (text, by) = ad.sent_to(&c.id)[0].clone();
@@ -736,7 +928,7 @@ mod tests {
         let (paths, cwd, ad, hub) = setup("[flow]\ngate = false\n");
         let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         hub.prompt(&a, "요청".into(), &user()).unwrap();
-        let r = hub.flow_handoff(&a, "보고".into(), None, None, true, &user(), Lang::En).unwrap();
+        let r = hub.flow_handoff(&a, "보고".into(), None, None, true, None, &user(), Lang::En).unwrap();
         assert_eq!(r.status, HandoffStatus::Approved);
         assert!(a.info().pending_permissions.is_empty(), "묻지 않는다");
         ad.end_turn(&a.id, "넘겼다");
@@ -751,7 +943,7 @@ mod tests {
         let (paths, cwd, _ad, hub) = setup("");
         let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         hub.prompt(&a, "요청".into(), &user()).unwrap();
-        hub.flow_handoff(&a, "보고".into(), None, None, true, &user(), Lang::En).unwrap();
+        hub.flow_handoff(&a, "보고".into(), None, None, true, None, &user(), Lang::En).unwrap();
         answer(&hub, &a, "approve", None).unwrap();
         // 턴이 끝나기 전에 코어가 죽었다
         drop(hub);
@@ -762,6 +954,182 @@ mod tests {
         let st = steps(&hub, &a);
         assert_eq!(st.len(), 2, "다시 뜨면 승인한 넘기기의 다음 단계를 띄운다");
         assert!(ad.sent_to(&st[1].2)[0].0.contains("\n보고\n"));
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    fn handoff(hub: &Hub, s: &Arc<Session>, report: &str, agent: bool) -> Result<FlowHandoffResult, RpcError> {
+        hub.flow_handoff(s, report.into(), None, None, agent, None, &user(), Lang::En)
+    }
+
+    /// 턴 도중 프로세스가 끝나도 그 턴의 끝으로 본다: 승인한 넘기기는 다음 단계를, 답을 기다리던 넘기기는 닫는다 (검토 R15)
+    #[test]
+    fn a_process_exit_ends_the_turn_for_the_handoff() {
+        let (paths, cwd, ad, hub) = setup("");
+        let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        hub.prompt(&a, "요청".into(), &user()).unwrap();
+        handoff(&hub, &a, "보고", true).unwrap();
+        answer(&hub, &a, "approve", None).unwrap();
+        ad.sink(&a.id).exited(Some(1));
+        assert_eq!(steps(&hub, &a).len(), 2, "승인한 넘기기는 다음 단계");
+        let b = hub.resolve(&steps(&hub, &a)[1].2).unwrap();
+        ad.end_turn(&b.id, "받음");
+        hub.prompt(&b, "다음".into(), &user()).unwrap();
+        let r = handoff(&hub, &b, "보고 2", true).unwrap();
+        ad.sink(&b.id).exited(None);
+        assert_eq!(hub.handoff_result(&r.handoff_id).unwrap().status, HandoffStatus::Withdrawn, "답을 기다리던 넘기기는 닫힌다");
+        assert!(b.info().pending_permissions.is_empty() && steps(&hub, &a).len() == 2);
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 도는 sub나 쌓인 글이 있으면 넘기지 않는다 (검토 R2), `/clear`로 갈린 새 세션이 단계를 잇는다 (검토 R3)
+    #[test]
+    fn busy_steps_do_not_hand_off_and_clear_carries_the_step() {
+        let (paths, cwd, ad, hub) = setup("");
+        let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        let sub = hub.create_in("claude", cwd.join("sub").to_str().unwrap(), None, Some(&a.id)).unwrap();
+        hub.prompt(&sub, "sub 일".into(), &user()).unwrap();
+        hub.prompt(&a, "요청".into(), &user()).unwrap();
+        let e = handoff(&hub, &a, "보고", true).unwrap_err();
+        assert!(e.code == code::HANDOFF_NOT_ALLOWED && e.message.contains("1 running sub session"), "{}", e.message);
+        ad.end_turn(&sub.id, "sub 끝");
+        hub.message_send(&a, "끝나면 이것도".into(), None, &user(), Lang::En).unwrap();
+        assert!(handoff(&hub, &a, "보고", true).unwrap_err().message.contains("1 message(s) waiting"), "쌓인 글도");
+        ad.end_turn(&a.id, "끝");
+        ad.end_turn(&a.id, "쌓인 글도 끝");
+        // 단계가 된 뒤 /clear: 새 세션이 그 단계를 잇고, 앞 세션은 넘기지 못한다
+        let r = handoff(&hub, &a, "보고", false).unwrap();
+        let b = hub.resolve(r.next_session_id.as_deref().unwrap()).unwrap();
+        ad.end_turn(&b.id, "받음");
+        hub.prompt(&b, "/clear".into(), &user()).unwrap();
+        let new_id = uuid::Uuid::new_v4().to_string();
+        ad.sink(&b.id).conversation(&new_id, Some("clear"));
+        ad.end_turn(&b.id, "");
+        let c = hub.resolve(&new_id).unwrap();
+        assert_eq!((c.info().flow_step, c.info().flow_step_name.as_deref()), (Some(2), Some("분석")), "갈린 새 세션이 단계를 잇는다");
+        let f = hub.flow_list().remove(0);
+        assert_eq!((f.steps[1].session_id.as_str(), f.steps[1].earlier_session_ids.clone()), (new_id.as_str(), vec![b.id.clone()]));
+        assert!(handoff(&hub, &b, "옛 세션에서", false).unwrap_err().message.contains(&new_id), "앞 세션은 넘기지 못한다");
+        let r = handoff(&hub, &c, "갈린 세션에서", false).unwrap();
+        assert_eq!((r.flow_id.as_str(), r.from.index), (f.flow_id.as_str(), 2), "같은 흐름의 단계 2에서 넘긴다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 넘기기가 이미 닫힌 뒤 온 답은 문을 되돌리지 않는다 (검토 R5). 턴 밖이면 문을 넣지 않는다 (검토 R6)
+    #[test]
+    fn a_late_answer_does_not_bring_the_gate_back() {
+        let (paths, cwd, _ad, hub) = setup("");
+        let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        hub.prompt(&a, "요청".into(), &user()).unwrap();
+        let r = handoff(&hub, &a, "보고", true).unwrap();
+        let gate = gate_id(&a);
+        // 답이 꺼낸 사이에 턴 끝이 넘기기를 지웠다
+        let pending = a.take_pending(Some(&gate), crate::session::Want::Permission).unwrap();
+        hub.drop_handoff(&r.handoff_id, HandoffStatus::Withdrawn, None);
+        let p = PermissionRespondParams { session_id: a.id.clone(), request_id: Some(gate.clone()), option_id: Some("approve".into()), decision: None, message: None, by: None };
+        assert_eq!(hub.answer_flow_gate(&a, pending, p).unwrap_err().code, code::FLOW_NOT_FOUND);
+        assert!(a.info().pending_permissions.is_empty(), "되돌리지 않는다");
+        assert!(a.read_after(0).unwrap().iter().any(|e| matches!(&e.body, EventBody::PermissionResolved(x) if x.request_id == gate && x.decision == Decision::Cancelled)));
+        assert_eq!(a.state(), porchr_proto::SessionState::Running);
+        // 턴 밖에서는 넣지 않는다
+        let idle = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        assert!(!idle.add_turn_request(flow::gate_request(&Flow::new(&paths.state, cwd.clone(), 1), &StepRec { index: 1, name: "x".into(), session_id: idle.id.clone(), started_ts: 1, earlier_sessions: vec![], report: None, handoff: None }, &HandoffRec { id: "h".into(), state: HandoffState::Awaiting, by: HandoffBy::Agent, client: None, gated: true, requested_ts: 1, approved_ts: None, next_step: "y".into(), next_desc: None, edited: false, next_session_id: None }, "r", 2)));
+        assert!(idle.info().pending_permissions.is_empty() && idle.state() == porchr_proto::SessionState::Idle);
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 같이 불러도 다음 단계는 하나 (검토 R7). 띄우다 코어가 죽으면 다시 뜰 때 적어 둔 세션을 잇는다 (검토 R1)
+    #[test]
+    fn the_next_step_is_started_once_even_across_a_crash() {
+        let (paths, cwd, ad, hub) = setup("");
+        let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        hub.prompt(&a, "요청".into(), &user()).unwrap();
+        handoff(&hub, &a, "보고", true).unwrap();
+        answer(&hub, &a, "approve", None).unwrap();
+        ad.end_turn(&a.id, "넘겼다");
+        hub.flow_after_turn(&a);
+        hub.start_next(&a);
+        assert_eq!(steps(&hub, &a).len(), 2, "한 번만");
+        assert_eq!(hub.list().len(), 2);
+        // 둘째 넘기기: 다음 세션 id를 적고 세션 폴더와 첫 글까지 넣은 뒤 코어가 죽었다고 친다
+        let b = hub.resolve(&steps(&hub, &a)[1].2).unwrap();
+        ad.end_turn(&b.id, "받음");
+        hub.prompt(&b, "다음".into(), &user()).unwrap();
+        let r = handoff(&hub, &b, "둘째 보고", true).unwrap();
+        answer(&hub, &b, "approve", None).unwrap();
+        let next_id = uuid::Uuid::new_v4().to_string();
+        {
+            let mut flows = hub.flows.lock().unwrap();
+            let f = flows.map.values_mut().next().unwrap();
+            f.step_of_mut(&b.id).unwrap().handoff.as_mut().unwrap().next_session_id = Some(next_id.clone());
+            f.save().unwrap();
+        }
+        let half = hub.new_step_session(&b, &next_id).unwrap();
+        half.with_inbox(|ib| ib.push(Letter { handoff: None, ..Letter::new(Some(b.id.clone()), None, SessionMessageKind::Handoff, "둘째 보고".into()) })).unwrap();
+        drop((half, hub));
+        let ad = Arc::new(Agent::default());
+        let hub = Hub::load(paths.clone(), vec![ad.clone()], Arc::new(crate::index::NoIndex)).unwrap();
+        hub.resume_flows();
+        hub.deliver_waiting();
+        let b = hub.resolve(&b.id).unwrap();
+        let st = steps(&hub, &b);
+        assert_eq!(st.iter().map(|(i, _, id)| (*i, id.clone())).collect::<Vec<_>>()[2], (3, next_id.clone()), "적어 둔 세션을 잇는다");
+        assert_eq!(st.len(), 3);
+        assert_eq!(hub.list().len(), 3, "다음 단계가 둘 생기지 않는다");
+        assert_eq!(ad.sent_to(&next_id).len(), 1, "첫 글은 한 번");
+        assert_eq!(hub.handoff_result(&r.handoff_id).unwrap().status, HandoffStatus::Done);
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 보고 파일이 없어지면 넘기기를 닫는다 (검토 R10). 기다리던 쪽이 연결을 닫으면 거둔다 (검토 R12). 지운 단계는 넘기지 않는다
+    #[tokio::test]
+    async fn lost_reports_abandoned_waits_and_deleted_steps_close_the_handoff() {
+        let (paths, cwd, ad, hub) = setup("");
+        let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        hub.prompt(&a, "요청".into(), &user()).unwrap();
+        let r = handoff(&hub, &a, "보고", true).unwrap();
+        answer(&hub, &a, "approve", None).unwrap();
+        std::fs::remove_file(&r.report_path).unwrap();
+        ad.end_turn(&a.id, "넘겼다");
+        assert_eq!(hub.handoff_result(&r.handoff_id).unwrap().status, HandoffStatus::Withdrawn);
+        assert!(a.read_after(0).unwrap().iter().any(|e| matches!(&e.body, EventBody::Error(x) if x.message.contains("cannot be read") || x.message.contains("읽을 수 없다"))));
+        assert_eq!(hub.list().len(), 1);
+        // 기다리던 도구가 끊겼다: 문을 거두고 턴은 그대로
+        hub.prompt(&a, "다시".into(), &user()).unwrap();
+        let r = handoff(&hub, &a, "보고 2", true).unwrap();
+        hub.flow_abandon(&r.handoff_id);
+        assert_eq!(hub.handoff_result(&r.handoff_id).unwrap().status, HandoffStatus::Withdrawn);
+        assert!(a.info().pending_permissions.is_empty() && a.state() == porchr_proto::SessionState::Running);
+        // 승인한 뒤 그 단계를 지웠다 (목록에서 뺐다)
+        let r = handoff(&hub, &a, "보고 3", true).unwrap();
+        answer(&hub, &a, "approve", None).unwrap();
+        hub.sessions.lock().unwrap().remove(&a.id);
+        hub.flow_after_turn(&a);
+        assert_eq!(hub.handoff_result(&r.handoff_id).unwrap().status, HandoffStatus::Withdrawn, "지운 단계는 넘기지 않는다");
+        assert!(hub.list().is_empty());
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 문 없이는 틀 안에서만 넘긴다 (검토 R13). 띄울 때 문이 켜져 있던 프로세스는 문을 꺼도 묻는다 (검토 R8)
+    #[test]
+    fn gate_off_stays_inside_the_template_and_launch_time_gate_still_asks() {
+        let (paths, cwd, ad, hub) = setup("[flow]\ngate = false\nsteps = [{ name = \"하나\" }, { name = \"둘\" }]\n");
+        let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        hub.prompt(&a, "요청".into(), &user()).unwrap();
+        assert_eq!(handoff(&hub, &a, "보고", true).unwrap().status, HandoffStatus::Approved);
+        ad.end_turn(&a.id, "넘겼다");
+        let b = hub.resolve(&steps(&hub, &a)[1].2).unwrap();
+        assert!(ad.sent_to(&b.id)[0].0.contains("last step of the user's flow template"), "틀의 마지막 단계");
+        ad.end_turn(&b.id, "받음");
+        hub.prompt(&b, "더".into(), &user()).unwrap();
+        assert!(handoff(&hub, &b, "더 보고", true).unwrap_err().message.contains("flow template has 2 step(s)"), "틀 밖으로는 묻지 않고 넘기지 않는다");
+        // 띄울 때 문이 켜져 있던 실행이면 지금 꺼져 있어도 묻는다
+        hub.launch_gates.lock().unwrap().insert("L1".into());
+        let r = hub.flow_handoff(&b, "더 보고".into(), None, None, true, Some("L1"), &user(), Lang::En).unwrap();
+        assert_eq!(r.status, HandoffStatus::Awaiting);
+        // 사용자는 틀 밖으로도 넘긴다
+        answer(&hub, &b, "reject", None).unwrap();
+        ad.end_turn(&b.id, "끝");
+        assert_eq!(handoff(&hub, &b, "사용자 보고", false).unwrap().status, HandoffStatus::Done);
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 }

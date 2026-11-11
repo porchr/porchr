@@ -161,6 +161,12 @@ hub.search_remove_failed:
 hub.deleted:
   en: "session %{id} deleted → %{path}"
   ko: "세션 %{id} 지움 → %{path}"
+hub.sub_delete_failed:
+  en: "could not delete sub %{id} (the main and the remaining subs are kept): %{error}"
+  ko: "sub %{id}를 지우지 못했다 (main과 남은 sub는 그대로): %{error}"
+hub.promoted:
+  en: "session %{id}: parent %{parent} was deleted, so it becomes a main"
+  ko: "세션 %{id}: 부모 %{parent}를 지워 main으로 올렸다"
 hub.split:
   en: "session %{old}: the agent opened a new conversation (%{trigger}) → new session %{new} in the same folder"
   ko: "세션 %{old}: 에이전트가 새 대화를 열었다 (%{trigger}) → 같은 폴더의 새 세션 %{new}"

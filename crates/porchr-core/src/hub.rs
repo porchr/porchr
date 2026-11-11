@@ -69,6 +69,16 @@ fn load_board_sections(config: &std::path::Path) -> Vec<crate::board::SectionDef
     }
 }
 
+/// `Hub::delete`의 결과
+pub struct Deleted {
+    /// 세션 폴더를 옮긴 곳
+    pub trash: PathBuf,
+    /// 같이 지운 sub와 옮긴 곳 (만든 차례)
+    pub deleted_subs: Vec<(String, PathBuf)>,
+    /// main으로 올린 sub
+    pub promoted: Vec<String>,
+}
+
 /// `search.query`의 결과 수: 기본과 가장 많이 (ADR-0026 4번)
 pub const SEARCH_LIMIT: usize = 200;
 pub const SEARCH_LIMIT_MAX: usize = 1000;
@@ -557,7 +567,8 @@ impl Hub {
             agent_session_id: Some(new_id.to_string()),
             cleared_from: Some(old.id.clone()),
             cleared_to: vec![],
-            parent_session_id: None,
+            // 앞 세션이 sub면 새 세션도 같은 main의 sub (ADR-0018 "추가 (2026-11-11)"). 아래에서 그 main이 목록에 있는지 본다
+            parent_session_id: old.parent_id(),
         };
         // 만들다 만 새 세션은 남기지 않는다 (다음 코어가 읽으면 같은 대화를 잇는 세션이 둘이 된다, 검토 R3)
         let discard = |dir: &std::path::Path| {
@@ -602,14 +613,19 @@ impl Hub {
             } else {
                 // 목록에 먼저 넣는다: 앞 세션의 이어짐 이벤트를 본 UI가 바로 새 세션을 찾을 수 있게
                 sessions.insert(new.id.clone(), new.clone());
-                Some(old.take_process())
+                // 그 main을 그사이 지웠으면(지우는 중이면) 새 세션은 main이다: 지우기는 sub를 이미 모았다
+                let parent_gone = new.parent_id().is_some_and(|p| !sessions.contains_key(&p));
+                Some((old.take_process(), parent_gone))
             }
         };
-        let Some(process) = moved else {
+        let Some((process, parent_gone)) = moved else {
             new.mark_removed();
             discard(new.dir());
             return keep(t!("hub.split_old_gone").into_owned());
         };
+        if parent_gone {
+            new.set_parent(None);
+        }
         match process {
             Some(p) => new.adopt_process(p),
             None => new.set_state(SessionState::Exited),
@@ -735,12 +751,54 @@ impl Hub {
     }
 
     /// 세션을 지운다: 목록에서 빼고, (턴이 돌면 멈추고) 에이전트 프로세스를 끝내고, 세션 폴더를 휴지통으로 옮기고, 색인에서 지운다.
-    /// 옮기지 못하면 목록에 되돌린다. 돌려주는 값: 옮긴 곳. Claude Code 자신의 기록(`~/.claude/projects`)은 건드리지 않는다
-    pub async fn delete(&self, s: &Arc<Session>) -> Result<PathBuf, RpcError> {
-        // 먼저 목록에서 뺀다: 지우는 동안 새 요청(질문 등)이 이 세션을 찾지 못하게
-        if self.sessions.lock().unwrap().remove(&s.id).is_none() {
-            return Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.already_deleted", id = s.id)));
+    /// 옮기지 못하면 목록에 되돌린다. Claude Code 자신의 기록(`~/.claude/projects`)은 건드리지 않는다.
+    /// main이면 그 sub를 `children`대로 (ADR-0018 규칙 3): 같이 지운다(sub 먼저) / main만 지우고 sub는 부모를 지워 main으로 올린다.
+    /// 같이 지우다 sub 하나를 옮기지 못하면 거기서 멈추고 main을 목록에 되돌린다 (남은 sub는 그 main 아래 그대로)
+    pub async fn delete(&self, s: &Arc<Session>, children: porchr_proto::rpc::DeleteChildren) -> Result<Deleted, RpcError> {
+        use porchr_proto::rpc::DeleteChildren;
+        // 먼저 목록에서 뺀다: 지우는 동안 새 요청(질문 등)이 이 세션을 찾지 못하게. 그 sub도 같은 잠금 안에서 모은다
+        // (그 뒤로는 이 세션 아래에 sub가 생기지 않는다: `create_in`·`split`이 부모가 목록에 있는지 같은 잠금으로 본다)
+        let mut subs: Vec<Arc<Session>> = {
+            let mut sessions = self.sessions.lock().unwrap();
+            if sessions.remove(&s.id).is_none() {
+                return Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.already_deleted", id = s.id)));
+            }
+            sessions.values().filter(|c| c.parent_id().as_deref() == Some(s.id.as_str())).cloned().collect()
+        };
+        subs.sort_by_key(|c| c.created_ts);
+        let mut deleted_subs = vec![];
+        if children == DeleteChildren::With {
+            for c in &subs {
+                // 그사이 따로 지운 sub는 건너뛴다
+                if self.sessions.lock().unwrap().remove(&c.id).is_none() {
+                    continue;
+                }
+                match self.delete_removed(c).await {
+                    Ok(dest) => deleted_subs.push((c.id.clone(), dest)),
+                    Err(e) => {
+                        self.sessions.lock().unwrap().insert(s.id.clone(), s.clone());
+                        return Err(rpc_err(e.code, t!("hub.sub_delete_failed", id = c.id, error = e.message)));
+                    }
+                }
+            }
         }
+        let trash = self.delete_removed(s).await?;
+        let mut promoted = vec![];
+        if children == DeleteChildren::Orphan {
+            for c in subs {
+                // 목록에 남은 것만 (그사이 지운 sub는 빼고)
+                if self.sessions.lock().unwrap().get(&c.id).is_some_and(|x| Arc::ptr_eq(x, &c)) {
+                    c.set_parent(None);
+                    plog!("{}", t!("hub.promoted", id = c.id, parent = s.id));
+                    promoted.push(c.id.clone());
+                }
+            }
+        }
+        Ok(Deleted { trash, deleted_subs, promoted })
+    }
+
+    /// 목록에서 이미 뺀 세션을 지운다. 옮기지 못하면 목록에 되돌린다. 돌려주는 값: 옮긴 곳
+    async fn delete_removed(&self, s: &Arc<Session>) -> Result<PathBuf, RpcError> {
         // 턴이 돌고 있으면 먼저 멈춘다. 입력만 닫으면 claude는 지금 턴을 끝까지 마친 뒤에야 끝난다
         // (실제 claude로 잼: 4초 넘게 걸리고 그동안 사용량도 쓴다, 2026-11-03)
         // 사용자는 지우라고 했고, 멈추는 것은 porchr가 정한 것이다 (원본 by: porchr)
@@ -1928,6 +1986,36 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
+    /// sub에서 `/clear`: 새 세션도 같은 main의 sub. 그 main을 지우는 중이면 새 세션은 main (ADR-0018 "추가 (2026-11-11)")
+    #[test]
+    fn clear_in_a_sub_keeps_the_parent_unless_the_main_is_gone() {
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let cwd = cwd.to_str().unwrap();
+        let main = hub.create("claude", cwd, None).unwrap();
+        let new_session_of = |sub: &Arc<Session>, n: usize| {
+            hub.prompt(sub, "/clear".into(), &Author::user(None)).unwrap();
+            let new_id = uuid::Uuid::new_v4().to_string();
+            turn_end(&adapter.sink(n), &new_id, Some("clear"));
+            hub.resolve(&new_id).expect("새 세션")
+        };
+        let sub = hub.create_in("claude", cwd, None, Some(&main.id)).unwrap();
+        let b = new_session_of(&sub, 0);
+        assert_eq!(b.parent_id().as_deref(), Some(main.id.as_str()), "같은 main의 sub");
+        assert_eq!(store::read_meta(b.dir()).unwrap().parent_session_id.as_deref(), Some(main.id.as_str()));
+        let sub2 = hub.create_in("claude", cwd, None, Some(&main.id)).unwrap();
+        // 지우기는 목록에서 main을 먼저 뺀다 (Hub::delete)
+        hub.sessions.lock().unwrap().remove(&main.id);
+        let c = new_session_of(&sub2, 1);
+        assert_eq!(c.parent_id(), None, "main이 없으면 새 세션은 main");
+        assert_eq!(store::read_meta(c.dir()).unwrap().parent_session_id, None);
+        assert_eq!(hub.create("claude", cwd, None).unwrap().parent_id(), None, "/clear 밖의 새 세션은 main");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
     /// 이 칸이 생기기 전에 `/clear`가 섞인 세션은 나누지 않고, 원본의 마지막 대화로 이어간다
     #[test]
     fn old_mixed_sessions_resume_their_last_conversation() {
@@ -2165,6 +2253,48 @@ mod tests {
         assert_eq!(info(&sub.id).parent_session_id.as_deref(), Some(main.id.as_str()), "다시 읽어도 부모 그대로");
         assert_eq!(info(&sub2.id).parent_session_id, None, "부모가 없어진 sub는 main으로");
         assert_eq!(store::read_meta(&paths.sessions_dir().join(&sub2.id)).unwrap().parent_session_id, None, "session.json에도");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn deleting_a_main_takes_its_subs_or_promotes_them() {
+        use porchr_proto::rpc::DeleteChildren;
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        let paths = temp_paths();
+        let root = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&root).unwrap();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(MemIndex::default())).unwrap();
+        let cwd = root.to_str().unwrap();
+        let mut changes = hub.changes_tx.subscribe();
+        let ids = |hub: &Hub| hub.list().into_iter().map(|i| (i.session_id, i.parent_session_id)).collect::<Vec<_>>();
+        // 같이 (기본): sub 먼저, 그다음 main. 다른 main의 sub는 그대로
+        let a = hub.create("claude", cwd, None).unwrap();
+        let (a1, a2) = (hub.create_in("claude", cwd, None, Some(&a.id)).unwrap(), hub.create_in("claude", cwd, None, Some(&a.id)).unwrap());
+        let b = hub.create("claude", cwd, None).unwrap();
+        let b1 = hub.create_in("claude", cwd, None, Some(&b.id)).unwrap();
+        while changes.try_recv().is_ok() {}
+        let d = hub.delete(&a, DeleteChildren::With).await.unwrap();
+        assert_eq!(d.deleted_subs.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), vec![a1.id.clone(), a2.id.clone()], "만든 차례");
+        assert!(d.promoted.is_empty() && d.trash.ends_with(&a.id));
+        for (id, t) in &d.deleted_subs {
+            assert!(t.join("session.json").exists() && !paths.sessions_dir().join(id).exists(), "sub도 휴지통으로");
+        }
+        let mut removed = vec![];
+        while let Ok(c) = changes.try_recv() {
+            if let SessionChange::Removed(id) = c {
+                removed.push(id);
+            }
+        }
+        assert_eq!(removed, vec![a1.id.clone(), a2.id.clone(), a.id.clone()], "지울 때마다 알린다");
+        assert_eq!(ids(&hub), vec![(b.id.clone(), None), (b1.id.clone(), Some(b.id.clone()))]);
+        // main만: sub는 부모를 지워 main으로 (session.json에도), 알림도
+        let d = hub.delete(&b, DeleteChildren::Orphan).await.unwrap();
+        assert_eq!((d.deleted_subs.len(), d.promoted.clone()), (0, vec![b1.id.clone()]));
+        assert_eq!(ids(&hub), vec![(b1.id.clone(), None)]);
+        assert_eq!(store::read_meta(b1.dir()).unwrap().parent_session_id, None);
+        assert!(std::iter::from_fn(|| changes.try_recv().ok()).any(|c| matches!(c, SessionChange::Updated(i) if i.session_id == b1.id && i.parent_session_id.is_none())));
+        // 지운 main 아래에는 sub를 만들 수 없다
+        assert_eq!(hub.create_in("claude", cwd, None, Some(&b.id)).err().map(|e| e.code), Some(code::BAD_PARENT));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -115,6 +115,8 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                             SessionChange::Removed(session_id) => notification(notify::SESSIONS_REMOVED, &SessionRemoved { session_id }),
                             SessionChange::Board(changed) => notification(notify::BOARD_CHANGED, &changed),
                             SessionChange::Setup(info) => notification(notify::SETUP_CHANGED, &info),
+                            SessionChange::Flow(info) => notification(notify::FLOWS_CHANGED, &info),
+                            SessionChange::FlowRemoved(flow_id) => notification(notify::FLOWS_REMOVED, &porchr_proto::rpc::FlowRemoved { flow_id }),
                         };
                         if tx.send(line).await.is_err() {
                             break;
@@ -174,7 +176,7 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                     }
                 }
                 let author = Author::user(client.clone());
-                let reply = if m == method::SESSION_WAIT {
+                let reply = if m == method::SESSION_WAIT || m == method::FLOW_WAIT {
                     // 오래 기다리는 요청: 부른 쪽이 연결을 닫으면(MCP 서버가 취소했다) 그만둔다. 그래야 취소된 기다리기가 끝 보고를 빼지
                     // 않는다 (검토 R1). 다음 요청이 와 있으면 읽지 않고 그대로 둔다
                     tokio::select! {
@@ -291,6 +293,27 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             }
             let timeout = Duration::from_millis(p.timeout_ms.unwrap_or(0).min(WAIT_MAX_MS));
             to_value(hub.wait(&targets, timeout, p.any, from.as_ref(), p.consume).await)
+        }
+        method::FLOW_LIST => to_value(porchr_proto::rpc::FlowListResult { flows: hub.flow_list() }),
+        method::FLOW_GET => {
+            let p: porchr_proto::rpc::FlowGetParams = parse(params)?;
+            let lang = mcp_lang(p.launch_id.as_deref());
+            let s = p.session_id.as_deref().map(|id| hub.board_target(id, p.launch_id.as_deref(), lang)).transpose()?;
+            to_value(hub.flow_get(p.flow_id.as_deref(), s.as_ref(), lang)?)
+        }
+        method::FLOW_HANDOFF => {
+            let p: porchr_proto::rpc::FlowHandoffParams = parse(params)?;
+            let lang = mcp_lang(p.launch_id.as_deref());
+            let s = hub.board_target(&p.session_id, p.launch_id.as_deref(), lang)?;
+            // porchr MCP 서버가 부르면 늘 에이전트다 (사용자의 문을 거친다)
+            let agent = p.agent || p.launch_id.is_some();
+            to_value(hub.flow_handoff(&s, p.report, p.next_step.as_deref(), p.step.as_deref(), agent, user, lang)?)
+        }
+        method::FLOW_WAIT => {
+            let p: porchr_proto::rpc::FlowWaitParams = parse(params)?;
+            let lang = mcp_lang(p.launch_id.as_deref());
+            let timeout = Duration::from_millis(p.timeout_ms.unwrap_or(0).min(WAIT_MAX_MS));
+            to_value(hub.flow_wait(&p.handoff_id, timeout, lang).await?)
         }
         method::BOARD_GET => {
             let lang = board_lang_of(&params);

@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::{broadcast, Notify};
 
+mod flow;
 mod mailbox;
 pub use mailbox::{MAX_RUNNING_SUBS, RATE_MAX, RATE_WINDOW_MS};
 
@@ -56,6 +57,16 @@ pub struct Hub {
     sends: Mutex<HashMap<String, std::collections::VecDeque<u64>>>,
     /// sub 띄우기는 하나씩 (같이 도는 sub 상한을 세고 만들기까지)
     spawn_lock: tokio::sync::Mutex<()>,
+    /// 흐름들 (`flows/<id>/flow.json`이 원본, ADR-0036). 짧게 쥔다: 쥔 채 세션의 `prompt_lock`·우편함을 잡지 않는다
+    flows: Mutex<crate::flow::Flows>,
+    /// 넘기기가 바뀌었다 (`flow.wait`를 깨운다)
+    flow_wake: Notify,
+    /// 사용자의 답을 기다리는 넘기기 → 에이전트가 낸 보고 (고쳐서 승인했는지 본다)
+    flow_gates: Mutex<HashMap<String, String>>,
+    /// 흐름 파일에 남지 않는 끝난 넘기기 (거절·닫힘)
+    flow_settled: Mutex<HashMap<String, porchr_proto::rpc::FlowHandoffResult>>,
+    /// 다음 단계를 띄우는 중인 넘기기 (턴 끝과 프로세스 끝이 같이 불러도 한 번만)
+    flow_starting: Mutex<std::collections::HashSet<String>>,
 }
 
 /// 설정 파일을 (다시) 읽었을 때: 글 언어를 맞추고 맥락 보드 칸을 돌려준다 (읽지 못하면 없음). 알릴 것은 코어 기록에
@@ -187,7 +198,8 @@ impl Hub {
             plog!("{}", t!("hub.parent_lost", id = s.id, parent = parent));
             s.set_parent(None);
         }
-        Ok(Arc::new_cyclic(|me| Self {
+        let flows = crate::flow::Flows::load(paths.state.join("flows"));
+        let hub = Arc::new_cyclic(|me| Self {
             paths,
             events_tx,
             changes_tx,
@@ -206,7 +218,14 @@ impl Hub {
             stopping: std::sync::atomic::AtomicBool::new(false),
             sends: Mutex::new(HashMap::new()),
             spawn_lock: tokio::sync::Mutex::new(()),
-        }))
+            flows: Mutex::new(flows),
+            flow_wake: Notify::new(),
+            flow_gates: Mutex::new(HashMap::new()),
+            flow_settled: Mutex::new(HashMap::new()),
+            flow_starting: Mutex::new(std::collections::HashSet::new()),
+        });
+        hub.tag_flow_sessions();
+        Ok(hub)
     }
 
     /// 에이전트를 띄울 때 porchr MCP 서버(`<bin> mcp`)를 붙인다. 데몬이 자기 바이너리로 부른다
@@ -714,6 +733,10 @@ impl Hub {
         // 잡아 둔 우편함 글은 코어가 답한다 (에이전트 프로세스가 없어도 된다, ADR-0035 결정 6)
         if crate::inbox::hold_letter(&pending.request_id).is_some() {
             return self.answer_hold(s, pending, p);
+        }
+        // 흐름 넘기기의 사용자의 문도 코어가 답한다 (ADR-0036 결정 3)
+        if crate::flow::gate_handoff(&pending.request_id).is_some() {
+            return self.answer_flow_gate(s, pending, p);
         }
         if !s.has_process() {
             s.put_back_pending(pending);

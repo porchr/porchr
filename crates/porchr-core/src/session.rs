@@ -26,6 +26,10 @@ pub enum SessionChange {
     Board(porchr_proto::rpc::BoardChanged),
     /// 처음 실행 창의 답이 바뀌었다 (`setup.changed`)
     Setup(porchr_proto::SetupResult),
+    /// 흐름이 생기거나 바뀌었다 (`flows.changed`, ADR-0036)
+    Flow(Box<porchr_proto::FlowInfo>),
+    /// 흐름이 없어졌다 (`flows.removed`)
+    FlowRemoved(String),
 }
 
 pub struct Session {
@@ -70,6 +74,8 @@ pub struct Session {
     report_to: Mutex<Option<String>>,
     /// 사용자가 프로세스를 닫았다 (`session.close`): 그 프로세스가 끝날 때까지 우편함 글을 전하지 않고, 끝나도 다시 띄우지 않는다 (검토 R2)
     pub(crate) closing: std::sync::atomic::AtomicBool,
+    /// 이 세션이 단계인 흐름 (흐름 id, 단계 번호, 단계 이름, ADR-0036). 원본은 흐름 파일이고 코어가 붙인다
+    flow: Mutex<Option<(String, u32, String)>>,
 }
 
 /// 이번 턴에 에이전트가 낸 마지막 글: 같은 메시지 id의 조각을 잇는다 (id가 없으면 이어 온 조각끼리)
@@ -191,6 +197,7 @@ impl Session {
             last_result: Mutex::new(None),
             report_to: Mutex::new(None),
             closing: std::sync::atomic::AtomicBool::new(false),
+            flow: Mutex::new(None),
         });
         s.restore_holds();
         s.queued.store(s.inbox.lock().unwrap().queued() as u32, Ordering::SeqCst);
@@ -252,6 +259,7 @@ impl Session {
     }
 
     pub fn info(&self) -> SessionInfo {
+        let flow = self.flow.lock().unwrap().clone();
         let g = self.inner.lock().unwrap();
         SessionInfo {
             session_id: self.id.clone(),
@@ -271,9 +279,22 @@ impl Session {
             parent_session_id: g.meta.parent_session_id.clone(),
             spawned_by: g.meta.spawned_by.clone(),
             queued_messages: self.queued.load(Ordering::SeqCst),
-            flow_id: None,
-            flow_step: None,
-            flow_step_name: None,
+            flow_id: flow.as_ref().map(|f| f.0.clone()),
+            flow_step: flow.as_ref().map(|f| f.1),
+            flow_step_name: flow.map(|f| f.2),
+        }
+    }
+
+    /// 흐름의 단계로 붙인다 (없으면 뗀다). 바뀌었으면 목록에 알린다
+    pub fn set_flow(&self, tag: Option<(String, u32, String)>) {
+        let changed = {
+            let mut g = self.flow.lock().unwrap();
+            let changed = *g != tag;
+            *g = tag;
+            changed
+        };
+        if changed {
+            self.notify_changed();
         }
     }
 

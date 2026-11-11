@@ -203,7 +203,12 @@ impl Hub {
             None => (batch[0].text.clone(), Author::user(batch[0].client.clone())),
             Some(first) => {
                 let text = inbox::frame(&batch, |id| self.get(id).map(|x| inbox::Sender { title: x.info().title, cwd: x.cwd.display().to_string() }));
-                (text, Author::agent(first.clone()))
+                // 사용자가 넘긴 흐름의 보고는 보낸 이가 사용자다 (ADR-0036)
+                let by = match batch[0].handoff.as_ref().map(|h| h.by) {
+                    Some(porchr_proto::HandoffBy::User) => Author { by: porchr_proto::store::InputBy::User, client: batch[0].client.clone(), session: Some(first.clone()) },
+                    _ => Author::agent(first.clone()),
+                };
+                (text, by)
             }
         };
         let ids: Vec<String> = batch.iter().map(|l| l.id.clone()).collect();

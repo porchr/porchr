@@ -458,6 +458,8 @@ async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Resu
     }
     hub.spawn_board_watch();
     // 지난 코어가 끝날 때 우편함에서 기다리던 글을 전한다 (ADR-0035 결정 2). MCP 서버를 붙인 뒤에 (띄우는 claude에 붙도록)
+    // 지난 코어가 끝날 때 승인한 흐름 넘기기의 다음 단계를 먼저 띄운다 (그 첫 글은 우편함으로 간다, ADR-0036)
+    hub.resume_flows();
     hub.deliver_waiting();
     // 검색 색인: 지난번 뒤에 쌓인 것(색인을 지웠거나 스키마가 바뀌었으면 전부)을 뒤에서 넣는다 (ADR-0026)
     hub.spawn_search_catch_up();

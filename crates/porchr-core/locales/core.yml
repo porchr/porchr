@@ -520,3 +520,54 @@ flow.gate_edit:
 flow.gate_reject:
   en: "Reject"
   ko: "거절"
+flow.not_found:
+  en: "no flow %{key}"
+  ko: "흐름 %{key} 가 없다"
+flow.handoff_not_found:
+  en: "no handoff %{id}"
+  ko: "넘기기 %{id} 가 없다"
+flow.sub_cannot:
+  en: "session %{id} is a sub session (of %{main}): only main sessions hand off flow steps"
+  ko: "세션 %{id} 는 sub다 (%{main} 아래): 흐름의 단계는 main만 넘긴다"
+flow.empty_report:
+  en: "the report is empty: write what the next step needs"
+  ko: "보고가 비었다: 다음 단계에 필요한 것을 적는다"
+flow.not_in_turn:
+  en: "an agent hands off from within its turn (the user approves it during the turn)"
+  ko: "에이전트는 자기 턴 안에서 넘긴다 (사용자가 그 턴 동안 승인한다)"
+flow.already_handed_off:
+  en: "this step already handed off: step %{index} \"%{name}\" goes on in session %{id}"
+  ko: "이 단계는 이미 넘겼다: 단계 %{index} \"%{name}\" 은 세션 %{id} 에서 이어진다"
+flow.pending:
+  en: "a handoff of this step is already pending (%{id})"
+  ko: "이 단계의 넘기기가 이미 걸려 있다 (%{id})"
+flow.report_write_failed:
+  en: "could not write the report %{path}: %{error}"
+  ko: "보고 %{path} 를 쓰지 못했다: %{error}"
+flow.report_read_failed:
+  en: "could not read the report %{path}: %{error}"
+  ko: "보고 %{path} 를 읽지 못했다: %{error}"
+flow.report_empty:
+  en: "the report %{path} is empty"
+  ko: "보고 %{path} 가 비었다"
+flow.save_failed:
+  en: "could not save the flow: %{error}"
+  ko: "흐름을 저장하지 못했다: %{error}"
+flow.requested:
+  en: "session %{session}: handoff %{id} requested (flow %{flow}, next step \"%{next}\", asking the user: %{gated})"
+  ko: "세션 %{session}: 넘기기 %{id} 를 청했다 (흐름 %{flow}, 다음 단계 \"%{next}\", 사용자에게 묻기: %{gated})"
+flow.approved:
+  en: "handoff %{id} approved (report edited: %{edited})"
+  ko: "넘기기 %{id} 승인 (보고 고침: %{edited})"
+flow.dropped:
+  en: "handoff %{id} dropped (%{status})"
+  ko: "넘기기 %{id} 를 지웠다 (%{status})"
+flow.start_failed:
+  en: "could not start the next flow step of handoff %{id}: %{error} (porchr tries again after the next turn or when the core starts)"
+  ko: "넘기기 %{id} 의 다음 단계를 띄우지 못했다: %{error} (다음 턴이 끝나거나 코어가 뜰 때 다시 한다)"
+flow.letter_failed:
+  en: "could not put the handed-off report in the inbox: %{error}"
+  ko: "넘겨받은 보고를 우편함에 넣지 못했다: %{error}"
+flow.started:
+  en: "flow %{flow}: session %{prev} handed off to step %{step} \"%{name}\" (session %{next})"
+  ko: "흐름 %{flow}: 세션 %{prev} 가 단계 %{step} \"%{name}\" (세션 %{next})로 넘겼다"

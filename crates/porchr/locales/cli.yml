@@ -49,6 +49,18 @@ help.prompt.wait:
 help.prompt.json:
   en: "With --wait, show JSON lines (everything received) instead of human-readable text (a summary)"
   ko: "--wait일 때 사람이 읽는 글(요약) 대신 JSON 줄(받은 것 전부)로 보여 준다"
+help.send:
+  en: "Send a message to a session: if it is idle the message starts its turn, if it is in a turn porchr delivers it after the turn"
+  ko: "세션에 글을 보낸다: 쉬고 있으면 그 글로 턴을 시작하고, 턴 중이면 그 턴이 끝난 뒤에 전한다"
+help.send.session:
+  en: "Receiving session id (a unique prefix of 4 or more characters is enough)"
+  ko: "받는 세션 id (겹치지 않으면 앞 4글자 이상만 써도 된다)"
+help.send.text:
+  en: "Message"
+  ko: "보낼 글"
+help.send.from:
+  en: "Send as the agent of this session (porchr frames it as a message from that session; for agents that cannot use the porchr MCP tools). Without it the sender is you"
+  ko: "이 세션의 에이전트가 보낸 글로 (porchr가 그 세션이 보낸 글로 틀을 붙인다. porchr MCP 도구를 쓰지 못하는 에이전트가 셸에서). 없으면 보낸 이는 사용자"
 help.events:
   en: "Print session events (default: JSON lines)"
   ko: "세션 이벤트를 출력한다 (기본: JSON 줄)"
@@ -131,8 +143,8 @@ help.search.session:
   en: "Only this session (first 4 or more characters)"
   ko: "이 세션만 (앞 4글자 이상)"
 help.search.kind:
-  en: "Only these kinds (comma-separated): user, agent, thought, tool, ask, board, output"
-  ko: "이 종류만 (여럿은 쉼표로): user, agent, thought, tool, ask, board, output"
+  en: "Only these kinds (comma-separated): user, agent, thought, tool, ask, board, output, message"
+  ko: "이 종류만 (여럿은 쉼표로): user, agent, thought, tool, ask, board, output, message"
 help.search.limit:
   en: "Maximum number of results (default 200)"
   ko: "최대 결과 수 (기본 200)"
@@ -279,6 +291,21 @@ cli.ls.pending_permissions:
 cli.ls.pending_questions:
   en: "pending_questions=%{n}"
   ko: "질문대기=%{n}"
+cli.ls.queued:
+  en: "inbox=%{n}"
+  ko: "우편함=%{n}"
+cli.send.delivered:
+  en: "delivered: session %{id} started a turn with it"
+  ko: "전함: 세션 %{id}가 이 글로 턴을 시작했다"
+cli.send.queued:
+  en: "queued: session %{id} is in a turn, it gets this after the turn (%{n} ahead)"
+  ko: "대기: 세션 %{id}가 턴 중이라 그 턴이 끝나면 전한다 (앞에 %{n}개)"
+cli.send.held:
+  en: "held: session %{id} is in bypass mode, porchr delivers this after the user allows it (porchr allow %{id})"
+  ko: "잡아 둠: 세션 %{id}는 우회 모드라 사용자가 허락하면 전한다 (porchr allow %{id})"
+cli.send.sent:
+  en: "sent to session %{id}"
+  ko: "세션 %{id}에 보냈다"
 cli.setup.agent_unknown_to_core:
   en: "the core does not know that agent"
   ko: "코어가 그 에이전트를 모른다"

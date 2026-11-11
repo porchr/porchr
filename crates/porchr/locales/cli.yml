@@ -61,6 +61,45 @@ help.send.text:
 help.send.from:
   en: "Send as the agent of this session (porchr frames it as a message from that session; for agents that cannot use the porchr MCP tools). Without it the sender is you"
   ko: "이 세션의 에이전트가 보낸 글로 (porchr가 그 세션이 보낸 글로 틀을 붙인다. porchr MCP 도구를 쓰지 못하는 에이전트가 셸에서). 없으면 보낸 이는 사용자"
+help.handoff:
+  en: "Hand off this flow step to the next one (ADR-0036): you hand it off yourself, so porchr does not ask. If the session is idle porchr starts the next step at once, if it is in a turn after that turn: a new main session in the same folder whose first message is the report"
+  ko: "흐름의 이 단계를 다음 단계로 넘긴다 (ADR-0036): 직접 넘기니 묻지 않는다. 세션이 쉬면 바로, 턴 중이면 그 턴이 끝난 뒤 같은 폴더에 새 main을 만들고 첫 글로 보고를 넣는다"
+help.handoff.session:
+  en: "The step's main session (a unique prefix of 4 or more characters is enough)"
+  ko: "넘기는 단계의 main 세션 (겹치지 않으면 앞 4글자 이상만 써도 된다)"
+help.handoff.report:
+  en: "The report for the next step (or --file, --last)"
+  ko: "다음 단계에 넘길 보고 (또는 --file, --last)"
+help.handoff.file:
+  en: "Read the report from this file"
+  ko: "보고를 이 파일에서 읽는다"
+help.handoff.last:
+  en: "The report is the last message of the session's last turn, as is"
+  ko: "보고 = 그 세션의 마지막 턴의 마지막 글 그대로"
+help.handoff.next:
+  en: "Name of the next step (default: the next one in the flow template, [flow] steps)"
+  ko: "다음 단계 이름 (없으면 흐름 틀([flow] steps)에서 다음)"
+help.handoff.step:
+  en: "Name of this step, only when the session is not in a flow yet (default: the first step of the template)"
+  ko: "이 세션이 아직 흐름에 없을 때 이 단계의 이름 (없으면 흐름 틀의 첫 단계)"
+help.handoff.agent:
+  en: "Hand off as the session's agent: porchr asks the user (for agents that cannot use the porchr MCP tools, from within their turn)"
+  ko: "그 세션의 에이전트가 넘긴 것으로: 사용자에게 묻는다 (porchr MCP 도구를 쓰지 못하는 에이전트가 자기 턴 안에서)"
+help.flow:
+  en: "Flows (ADR-0036): steps of a large piece of work, each step in a fresh main session"
+  ko: "흐름 (ADR-0036): 큰 일을 단계로 나눠 단계마다 새 맥락의 main 세션에서"
+help.flow.ls:
+  en: "List flows (oldest first): each step's name, session and state"
+  ko: "흐름 목록 (만든 차례): 단계마다 이름·세션·상태"
+help.flow.show:
+  en: "Show one flow: each step's session, report file and handoff"
+  ko: "흐름 하나: 단계마다 세션·보고 파일·넘김"
+help.flow.show.key:
+  en: "Flow id or the session id of one of its steps (a unique prefix of 4 or more characters is enough)"
+  ko: "흐름 id나 그 단계 세션 id (겹치지 않으면 앞 4글자 이상)"
+help.flow.json:
+  en: "Print JSON"
+  ko: "JSON으로 출력한다"
 help.events:
   en: "Print session events (default: JSON lines)"
   ko: "세션 이벤트를 출력한다 (기본: JSON 줄)"
@@ -294,6 +333,72 @@ cli.ls.pending_questions:
 cli.ls.queued:
   en: "inbox=%{n}"
   ko: "우편함=%{n}"
+cli.ls.flow_step:
+  en: "step=%{n}(%{name})"
+  ko: "단계=%{n}(%{name})"
+cli.handoff.file_failed:
+  en: "could not read %{path}"
+  ko: "%{path} 를 읽지 못했다"
+cli.handoff.no_last:
+  en: "the session has no last message to hand off (no turn has ended yet)"
+  ko: "넘길 마지막 글이 없다 (아직 끝난 턴이 없다)"
+cli.handoff.no_report:
+  en: "give a report (text, --file or --last)"
+  ko: "보고를 준다 (글, --file, --last)"
+cli.handoff.awaiting:
+  en: "waiting for the user to approve the handoff…"
+  ko: "사용자의 승인을 기다린다…"
+cli.handoff.done:
+  en: "handed off: step %{next} goes on in session %{id} (report: %{report})"
+  ko: "넘겼다: 단계 %{next} 는 세션 %{id} 에서 이어진다 (보고: %{report})"
+cli.handoff.approved:
+  en: "approved: porchr starts step %{next} when the session's turn ends (report: %{report})"
+  ko: "승인: 그 세션의 턴이 끝나면 단계 %{next} 를 띄운다 (보고: %{report})"
+cli.handoff.rejected:
+  en: "the user rejected the handoff: %{message}"
+  ko: "사용자가 넘기기를 거절했다: %{message}"
+cli.handoff.withdrawn:
+  en: "the handoff was closed before the user answered"
+  ko: "사용자가 답하기 전에 넘기기가 닫혔다"
+cli.flow.empty:
+  en: "(no flows)"
+  ko: "(흐름 없음)"
+cli.flow.steps:
+  en: "%{n} step(s)"
+  ko: "단계 %{n}개"
+cli.flow.gone:
+  en: "(deleted)"
+  ko: "(지움)"
+cli.flow.awaiting:
+  en: "→ %{next}: waiting for the user's approval"
+  ko: "→ %{next}: 사용자의 승인을 기다린다"
+cli.flow.approved:
+  en: "→ %{next}: approved, starts when the turn ends"
+  ko: "→ %{next}: 승인, 턴이 끝나면 띄운다"
+cli.flow.done:
+  en: "→ %{next}: handed off"
+  ko: "→ %{next}: 넘김"
+cli.flow.unknown:
+  en: "(unknown handoff state)"
+  ko: "(모르는 넘김 상태)"
+cli.flow.by_user:
+  en: "handed off by the user"
+  ko: "사용자가 넘김"
+cli.flow.edited:
+  en: "the user edited the report"
+  ko: "사용자가 보고를 고침"
+cli.flow.not_in_flow:
+  en: "%{key} is not a flow or a session in a flow"
+  ko: "%{key} 는 흐름도, 흐름의 세션도 아니다"
+cli.flow.head:
+  en: "flow %{id}  %{cwd}"
+  ko: "흐름 %{id}  %{cwd}"
+cli.flow.path:
+  en: "folder: %{path}"
+  ko: "폴더: %{path}"
+cli.flow.report:
+  en: "report: %{path}"
+  ko: "보고: %{path}"
 cli.send.delivered:
   en: "delivered: session %{id} started a turn with it"
   ko: "전함: 세션 %{id}가 이 글로 턴을 시작했다"

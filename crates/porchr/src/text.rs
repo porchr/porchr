@@ -198,6 +198,13 @@ fn summary(b: &EventBody) -> String {
             let body = o.text.clone().unwrap_or_else(|| o.raw.to_string());
             let label = match o.kind {
                 AgentOutputKind::Interrupted => t!("text.interrupted").into_owned(),
+                // CLI 자체의 세션끼리 메시지로 받은 글 (로드맵 P4-4): 보낸 세션은 보낸 쪽이 댄 이름, 없으면 주소
+                AgentOutputKind::PeerMessage => {
+                    let peer = o.meta.as_ref().map(|m| &m["porchr"]["peer"]);
+                    let field = |k: &str| peer.and_then(|p| p[k].as_str()).map(String::from);
+                    let name = field("name").or_else(|| field("from")).unwrap_or_else(|| "?".into());
+                    t!("text.peer_message", cli = field("cli").unwrap_or_else(|| "?".into()), name = name).into_owned()
+                }
                 _ => t!("text.agent_output", source = o.source).into_owned(),
             };
             format!("[{label}] {}", short(&body, 80))
@@ -424,6 +431,18 @@ mod tests {
         assert_eq!(summary(&EventBody::SessionState(p)), "[상태] effort xhigh, 백그라운드 작업 2개: general-purpose 번역 · local_bash Build core");
         let p = SessionStatePatch { effort: Some(AppliedEffort { level: None }), background_tasks: Some(vec![]), ..Default::default() };
         assert_eq!(summary(&EventBody::SessionState(p)), "[상태] effort 없음, 백그라운드 작업 없음");
+    }
+
+    #[test]
+    fn peer_message_names_the_sending_cli_session() {
+        ko();
+        use porchr_proto::{AgentOutput, AgentOutputKind};
+        let out = |meta: serde_json::Value| {
+            EventBody::AgentOutput(AgentOutput { kind: AgentOutputKind::PeerMessage, source: "user".into(), text: Some("ping".into()), raw: serde_json::json!({}), meta: Some(meta) })
+        };
+        let peer = |p: serde_json::Value| serde_json::json!({"porchr": {"peer": p}});
+        assert_eq!(summary(&out(peer(serde_json::json!({"cli": "Claude Code", "name": "alpha-92", "from": "uds:/x"})))), "[Claude Code 세션 alpha-92가 보낸 글] ping");
+        assert_eq!(summary(&out(peer(serde_json::json!({"cli": "Claude Code", "from": "uds:/x"})))), "[Claude Code 세션 uds:/x가 보낸 글] ping", "이름이 없으면 주소");
     }
 
     #[test]

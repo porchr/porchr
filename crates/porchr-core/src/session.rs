@@ -1184,7 +1184,8 @@ fn closed_event(request_id: String, is_elicitation: bool, by: &str, why: &str) -
     }
 }
 
-/// 턴 밖에서 오면 에이전트가 턴을 시작했다고 보는 이벤트 (상태·사용량 같은 것은 턴 밖에서도 온다)
+/// 턴 밖에서 오면 에이전트가 턴을 시작했다고 보는 이벤트 (상태·사용량 같은 것은 턴 밖에서도 온다).
+/// CLI 자체의 세션끼리 메시지로 받은 글도 연다: 그 글이 그 턴의 맨 앞이 된다 (로드맵 P4-4, 합치기 전 검토 R2)
 fn opens_turn(body: &EventBody) -> bool {
     matches!(
         body,
@@ -1193,7 +1194,7 @@ fn opens_turn(body: &EventBody) -> bool {
             | EventBody::ToolCall(_)
             | EventBody::ToolCallUpdate(_)
             | EventBody::Plan(_)
-    )
+    ) || matches!(body, EventBody::AgentOutput(o) if o.kind == porchr_proto::AgentOutputKind::PeerMessage)
 }
 
 /// 파일을 고친 시각 (밀리초)
@@ -1529,6 +1530,27 @@ mod tests {
         AgentSink::event(&*s2, agent("끝났다", "m2"));
         end_turn(&s2);
         assert_eq!(found(&idx, "반쯤"), vec![(SearchKind::Agent, 7, "반쯤 끝났다".into())], "메시지가 둘로 쪼개지지 않는다 (seq 6은 running 상태)");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 로드맵 P4-4 검토 R2: 쉬는 세션에 다른 CLI 세션이 보낸 글이 오면 그 글로 턴이 열리고, 그 글이 턴의 맨 앞이다
+    #[test]
+    fn peer_message_opens_the_turn_it_starts() {
+        let dir = temp_dir();
+        let idx = Arc::new(MemIndex::default());
+        let s = Session::open(meta(false), dir.clone(), &channels(), idx.clone()).unwrap();
+        s.begin_turn("q");
+        end_turn(&s);
+        assert_eq!(s.state(), SessionState::Idle);
+        let out = |kind| porchr_proto::AgentOutput { kind, source: "user".into(), text: Some("ping".into()), raw: serde_json::json!({}), meta: None };
+        let before = s.last_seq();
+        AgentSink::event(&*s, EventBody::AgentOutput(out(porchr_proto::AgentOutputKind::CliText)));
+        assert_eq!(s.state(), SessionState::Idle, "다른 에이전트 출력은 턴을 열지 않는다");
+        AgentSink::event(&*s, EventBody::AgentOutput(out(porchr_proto::AgentOutputKind::PeerMessage)));
+        assert_eq!(s.state(), SessionState::Running, "받은 글이 턴을 연다");
+        assert_eq!(s.turn_start_seq(), before + 2, "받은 글이 그 턴의 맨 앞");
+        AgentSink::event(&*s, agent("pong", "m9"));
+        assert_eq!(s.turn_start_seq(), before + 2, "도는 턴 안의 글은 턴을 다시 열지 않는다");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

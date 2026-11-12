@@ -3629,7 +3629,7 @@
         {
           "type": "string",
           "const": "message",
-          "description": "다른 세션이 보낸 글 (세션 우편함의 받은 글·끝 보고, `session_message`)"
+          "description": "다른 세션이 보낸 글 (세션 우편함의 받은 글·끝 보고, `session_message`. CLI 자체의 세션끼리 메시지로 받은 글 `agent_output` `peer_message`도)"
         },
         {
           "type": "string",

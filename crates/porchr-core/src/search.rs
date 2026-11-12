@@ -237,7 +237,9 @@ pub fn message_docs(events: &[Event]) -> Vec<SearchDoc> {
                     (None, serde_json::Value::String(s)) => s.clone(),
                     (None, raw) => raw.to_string(),
                 };
-                docs.push(new_doc(ev, SearchKind::Output, porchr_proto::parent_of(o.meta.as_ref()), text));
+                // CLI 자체의 세션끼리 메시지로 받은 글은 다른 세션이 보낸 글 (우편함 글과 같이 찾힌다, 로드맵 P4-4 검토 R7)
+                let kind = if o.kind == porchr_proto::AgentOutputKind::PeerMessage { SearchKind::Message } else { SearchKind::Output };
+                docs.push(new_doc(ev, kind, porchr_proto::parent_of(o.meta.as_ref()), text));
             }
             // 다른 세션이 보낸 글 (세션 우편함, ADR-0035): 글 그대로, 글마다 한 문서
             EventBody::SessionMessage(m) => {
@@ -491,6 +493,12 @@ mod tests {
         });
         let docs = message_docs(&evs(vec![agent("묻는다", Some("m1")), request, resolved]));
         assert_eq!(rows(&docs)[1], (SearchKind::Ask, Some(2), None, "방식: 검색 방식은? → trigram\n범위: 어디까지?"), "고르지 않은 답 목록은 넣지 않는다");
+    }
+
+    #[test]
+    fn peer_message_is_a_message_doc() {
+        let peer = EventBody::AgentOutput(AgentOutput { kind: AgentOutputKind::PeerMessage, source: "user".into(), text: Some("ping from alpha".into()), raw: json!({}), meta: None });
+        assert_eq!(rows(&message_docs(&evs(vec![peer]))), vec![(SearchKind::Message, Some(1), None, "ping from alpha")], "우편함 글과 같이 다른 세션이 보낸 글");
     }
 
     #[test]

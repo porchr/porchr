@@ -111,6 +111,11 @@ const MCP_STATUS_AT: [u64; 3] = [1, 3, 8];
 const RUN_ARGS: [&str; 9] =
     ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"];
 
+/// 표준 입력의 user 메시지를 표준 출력에 되돌리게 하는 인자 (늘 넘긴다, 로드맵 P4-4). 다른 Claude 세션이 `SendMessage`로 보낸 글도
+/// 이 되돌림(`origin.kind = "peer"`)으로만 출력에 실린다 [조사: Claude Code 2.1.322]. 없으면 받은 글이 보이지 않는다 (ADR-0035 결정 10).
+/// porchr가 보낸 것의 되돌림(질문·권한 답)은 normalize.rs가 같은 내용으로 본다
+const REPLAY_ARGS: [&str; 1] = ["--replay-user-messages"];
+
 /// `--mcp-config`와 `--allowedTools` 인자 (갈래 둘)
 fn mcp_args(m: &McpServerSpec) -> Vec<LaunchArgs> {
     let server = serde_json::json!({"type": "stdio", "command": m.command, "args": m.args});
@@ -130,7 +135,7 @@ fn group<S: Into<String>>(name: &str, args: impl IntoIterator<Item = S>) -> Laun
 
 /// 넘길 인자 전부, 갈래마다 (넘기는 차례 그대로)
 fn launch_args(spec: &SpawnSpec) -> Vec<LaunchArgs> {
-    let mut groups = vec![group("run", RUN_ARGS)];
+    let mut groups = vec![group("run", RUN_ARGS), group("replay_user_messages", REPLAY_ARGS)];
     if let Some(mode) = &spec.permission_mode {
         groups.push(LaunchArgs { origin: spec.permission_origin, ..group("permission_mode", ["--permission-mode", mode]) });
     }
@@ -266,10 +271,12 @@ impl AgentAdapter for ClaudeAdapter {
         let interrupt_sent = Arc::new(AtomicBool::new(false));
         let kill = Arc::new(Notify::new());
         let settings_asks = Arc::new(std::sync::atomic::AtomicU8::new(0));
-        let normalizer = ClaudeNormalizer::new(spec.cwd.clone(), interrupt_sent.clone()).with_settings_asks(settings_asks.clone());
+        let sent = crate::normalize::SentPrompts::default();
+        let normalizer =
+            ClaudeNormalizer::new(spec.cwd.clone(), interrupt_sent.clone()).with_settings_asks(settings_asks.clone()).with_sent_prompts(sent.clone());
         // 읽는 쪽은 약한 핸들만 쥔다. 그래야 close_input으로 표준 입력이 닫힌다
         tokio::spawn(process::reader_loop(sink.clone(), child, stdout, tx.downgrade(), normalizer, kill.clone(), stderr_done));
-        let process = ClaudeProcess::new(tx, interrupt_sent, kill).with_settings_asks(settings_asks);
+        let process = ClaudeProcess::new(tx, interrupt_sent, kill).with_settings_asks(settings_asks).with_sent_prompts(sent);
         if let Err(e) = process.request_initialize() {
             porchr_core::plog!("{}", t!("claude.initialize_failed", id = spec.session_id, error = format!("{e:#}")));
         }
@@ -329,9 +336,10 @@ mod tests {
         };
         let groups = launch_args(&spec);
         let names: Vec<&str> = groups.iter().map(|g| g.group.as_str()).collect();
-        assert_eq!(names, ["run", "permission_mode", "prompt_suggestions", "mcp_config", "allowed_tools", "session"]);
+        assert_eq!(names, ["run", "replay_user_messages", "permission_mode", "prompt_suggestions", "mcp_config", "allowed_tools", "session"]);
         assert_eq!(groups[0].args[0], "-p");
-        assert_eq!(groups[1].origin, Some(porchr_proto::ValueOrigin::Setup), "권한 모드 갈래에 정한 곳");
+        assert_eq!(groups[1].args, ["--replay-user-messages"], "받은 세션끼리 메시지가 출력에 실리게 (로드맵 P4-4)");
+        assert_eq!(groups[2].origin, Some(porchr_proto::ValueOrigin::Setup), "권한 모드 갈래에 정한 곳");
         assert!(groups.iter().filter(|g| g.group != "permission_mode").all(|g| g.origin.is_none()));
         assert_eq!(groups.last().unwrap().args, ["--resume", "c2"], "이어갈 대화는 세션의 대화 id (ADR-0033)");
         let vars = [("PATH", "/bin"), ("ANTHROPIC_API_KEY", "비밀"), ("ANTHROPIC_BASE_URL", "http://proxy"), ("CLAUDECODE", "1")]

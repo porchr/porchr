@@ -264,6 +264,7 @@ pub struct AgentOutput {
     /// porchr 확장:
     /// - `_meta.porchr.parentToolCallId`: 서브에이전트 안쪽에서 나왔으면 부모 도구 호출 id
     /// - `_meta.porchr.reply`: porchr가 대신 보낸 답 (`unsupported_request`)
+    /// - `_meta.porchr.peer`: 보낸 세션 (`peer_message`): `cli`(그 CLI 이름, 예 "Claude Code"), `name`(보낸 쪽이 붙인 세션 이름, 없을 수 있다), `from`(그 CLI의 주소)
     #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<Value>,
 }
@@ -285,6 +286,9 @@ pub enum AgentOutputKind {
     UnsupportedRequest,
     /// porchr 목록에 없는 출력 (새 종류 등). 상태 신호 목록(ADR-0023 예외 4)에 올릴 때까지 이것으로 보인다
     Unlisted,
+    /// 에이전트 CLI 자체의 세션끼리 메시지로 받은 글 (Claude Code의 `SendMessage`, porchr 우편함이 아니다. ADR-0035 결정 10).
+    /// `text`는 보낸 글 그대로, CLI가 모델에 준 글 전부(그 CLI가 붙인 틀 포함)는 `raw`에. 보낸 세션은 `_meta.porchr.peer`
+    PeerMessage,
     /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
     #[serde(other)]
     Unknown,

@@ -26,11 +26,19 @@ pub struct ClaudeProcess {
     kill: Arc<Notify>,
     /// `/effort`·`/model` 질문을 보냈다: 뒤의 턴 끝에서 normalize.rs가 effort를 다시 묻는다 (로드맵 8b3, [`crate::normalize::SETTINGS_ASKS`])
     settings_asks: Arc<AtomicU8>,
+    /// 보낸 글: normalize.rs가 되돌림과 맞댄다 (로드맵 P4-4, [`crate::normalize::SentPrompts`])
+    sent: crate::normalize::SentPrompts,
 }
 
 impl ClaudeProcess {
     pub fn new(tx: mpsc::UnboundedSender<Outgoing>, interrupt_sent: Arc<AtomicBool>, kill: Arc<Notify>) -> Self {
-        Self { tx: Mutex::new(Some(tx)), interrupt_sent, kill, settings_asks: Arc::new(AtomicU8::new(0)) }
+        Self { tx: Mutex::new(Some(tx)), interrupt_sent, kill, settings_asks: Arc::new(AtomicU8::new(0)), sent: Default::default() }
+    }
+
+    /// normalize.rs와 같이 쥘 보낸 글 ([`crate::ClaudeNormalizer::with_sent_prompts`])
+    pub fn with_sent_prompts(mut self, sent: crate::normalize::SentPrompts) -> Self {
+        self.sent = sent;
+        self
     }
 
     /// normalize.rs와 같이 쥘 수 ([`crate::ClaudeNormalizer::with_settings_asks`])
@@ -85,6 +93,8 @@ impl AgentProcess for ClaudeProcess {
         if crate::normalize::changes_effort(text) {
             self.settings_asks.store(crate::normalize::SETTINGS_ASKS, Ordering::SeqCst);
         }
+        // 되돌림이 보내기보다 먼저 읽힐 수 있어서 보내기 전에 기억한다
+        crate::normalize::note_sent(&self.sent, text);
         self.send(json!({"type": "user", "message": {"role": "user", "content": text}}), by)
     }
 

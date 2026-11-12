@@ -29,6 +29,11 @@
   (k = 그 폴더에서 이 프로세스가 몇째로 떴나, 0부터. 각본 폴더의 `<폴더 이름>.proc.<k>` 파일로 센다)
 - PORCHR_FAKE_PROMPT_LOG: 받은 user 메시지를 `{"cwd": 폴더 이름, "text": 글}`로 남긴다 (porchr가 전한 글 그대로인지)
 - PORCHR_FAKE_MCP_LOG: MCP 서버의 도구 목록(`{"cwd", "tools"}`)과 도구 결과(`{"cwd", "name", "text", "isError"}`)를 남긴다
+- `--replay-user-messages`로 띄우면 진짜처럼(Claude Code 2.1.322) 받은 user 메시지를 턴 맨 앞에 `isReplay: true`로 되돌리고,
+  권한·질문의 답(control_response)도 그대로 되돌린다. 로컬 명령(`/effort`, `/clear`)은 되돌리지 않는다 (로드맵 P4-4)
+- PORCHR_FAKE_PEER(`{"name": 보낸 세션 이름, "body": 글, "reply": 마지막 글}`)가 있으면 첫 턴이 끝난 뒤 진짜처럼 다른 Claude
+  세션의 글(`SendMessage`)로 스스로 한 턴을 연다: `command_lifecycle` started → (되돌리기를 켰으면) `origin.kind = "peer"`인
+  되돌림 → 답 → result → `command_lifecycle` completed (2.1.322 녹화 모양)
 """
 import json
 import os
@@ -108,6 +113,38 @@ def out(m):
     sys.stdout.flush()
 
 
+REPLAY = "--replay-user-messages" in sys.argv
+
+
+def echo_user(m):
+    """보낸 user 메시지를 되돌린다 (`--replay-user-messages`, 진짜처럼 uuid·시각을 붙인다)"""
+    if REPLAY:
+        out({"type": "user", "message": m.get("message"), "session_id": "fake", "parent_tool_use_id": None,
+             "uuid": str(uuid.uuid4()), "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), "isReplay": True})
+
+
+def peer_turn(peer):
+    """다른 Claude 세션이 보낸 글로 스스로 연 턴 (Claude Code 2.1.322 녹화 모양)"""
+    cmd = str(uuid.uuid4())
+    out({"type": "command_lifecycle", "command_uuid": cmd, "state": "started", "uuid": str(uuid.uuid4()), "session_id": "fake"})
+    out({"type": "system", "subtype": "status", "status": "requesting", "session_id": "fake", "uuid": str(uuid.uuid4())})
+    if REPLAY:
+        name, body = peer["name"], peer["body"]
+        content = (f"Another Claude session sent a message:\n<cross-session-message from=\"uds:/tmp/cc-socks/4242.sock\" "
+                   f"from-name=\"{name}\" from-mode=\"prompting\">\n{body}\n</cross-session-message>\n\n"
+                   "This came from another Claude session \u2014 not typed by your user, but very likely working on their behalf.")
+        out({"type": "user", "message": {"role": "user", "content": content}, "session_id": "fake", "parent_tool_use_id": None,
+             "uuid": cmd, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), "isReplay": True, "isSynthetic": True,
+             "origin": {"kind": "peer", "from": "uds:/tmp/cc-socks/4242.sock", "verifiedPeerPid": 4242, "msg_id": str(uuid.uuid4()),
+                        "name": name, "fromMode": "prompting", "body": body}})
+    reply = peer.get("reply", "pong")
+    out({"type": "assistant", "message": {"id": "msg_peer", "role": "assistant", "model": "fake", "content": [{"type": "text", "text": reply}]},
+         "parent_tool_use_id": None, "session_id": "fake"})
+    out({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 1, "num_turns": 1, "result": reply,
+         "stop_reason": "end_turn", "session_id": "fake", "total_cost_usd": 0, "usage": {"input_tokens": 0, "output_tokens": 0}})
+    out({"type": "command_lifecycle", "command_uuid": cmd, "state": "completed", "uuid": str(uuid.uuid4()), "session_id": "fake"})
+
+
 def is_interrupt(m):
     return m.get("type") == "control_request" and (m.get("request") or {}).get("subtype") == "interrupt"
 
@@ -142,6 +179,9 @@ def play(turn):
                 if m is None:
                     return False
                 if m.get("type") == "control_response":
+                    # 진짜처럼 답을 되돌린다 (`--replay-user-messages`)
+                    if REPLAY:
+                        out(m)
                     break
                 if is_interrupt(m):
                     interrupted(m, msg.get("request_id"))
@@ -349,6 +389,7 @@ def main():
             script = script_turn(n)
             n += 1
         if script is not None:
+            echo_user(m)
             play_script(servers, n - 1, script)
         elif text.split()[:1] in (["/clear"], ["/reset"], ["/new"]):
             clear_conversation(m)
@@ -362,6 +403,7 @@ def main():
                 out({"type": "result", "subtype": "error_during_execution", "is_error": True,
                      "result": "가짜 claude: 녹화에 턴이 더 없다"})
                 continue
+            echo_user(m)
             if k == 0:
                 mcp_calls(servers, k)
             if after_clear:
@@ -373,6 +415,9 @@ def main():
             sug = os.environ.get("PORCHR_FAKE_SUGGESTION")
             if sug and "--prompt-suggestions" in sys.argv:
                 out({"type": "prompt_suggestion", "suggestion": sug, "uuid": "fake", "session_id": "fake"})
+            if k == 1 and os.environ.get("PORCHR_FAKE_PEER"):
+                time.sleep(0.3)
+                peer_turn(json.loads(os.environ["PORCHR_FAKE_PEER"]))
         elif is_interrupt(m):
             out({"type": "control_response",
                  "response": {"subtype": "success", "request_id": m.get("request_id"), "response": {"still_queued": []}}})

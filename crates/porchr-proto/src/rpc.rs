@@ -826,7 +826,7 @@ pub enum SearchKind {
     Board,
     /// 에이전트 CLI의 출력(`agent_output`)과 턴 오류 글(`turn_ended.errors`)
     Output,
-    /// 다른 세션이 보낸 글 (세션 우편함의 받은 글·끝 보고, `session_message`)
+    /// 다른 세션이 보낸 글 (세션 우편함의 받은 글·끝 보고, `session_message`. CLI 자체의 세션끼리 메시지로 받은 글 `agent_output` `peer_message`도)
     Message,
     /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
     #[serde(other)]

@@ -198,12 +198,24 @@ fn summary(b: &EventBody) -> String {
             let body = o.text.clone().unwrap_or_else(|| o.raw.to_string());
             let label = match o.kind {
                 AgentOutputKind::Interrupted => t!("text.interrupted").into_owned(),
-                // CLI 자체의 세션끼리 메시지로 받은 글 (로드맵 P4-4): 보낸 세션은 보낸 쪽이 댄 이름, 없으면 주소
+                // CLI 자체의 세션끼리 메시지로 받은 글 (로드맵 P4-4): 보낸 세션은 보낸 쪽이 댄 이름, 없으면 주소.
+                // 같은 세션 안 백그라운드 서브에이전트가 보낸 글·끝 보고면 그렇게 (검토 R5)
                 AgentOutputKind::PeerMessage => {
                     let peer = o.meta.as_ref().map(|m| &m["porchr"]["peer"]);
-                    let field = |k: &str| peer.and_then(|p| p[k].as_str()).map(String::from);
-                    let name = field("name").or_else(|| field("from")).unwrap_or_else(|| "?".into());
-                    t!("text.peer_message", cli = field("cli").unwrap_or_else(|| "?".into()), name = name).into_owned()
+                    let field = |k: &str| peer.and_then(|p| p[k].as_str()).filter(|s| !s.is_empty()).map(String::from);
+                    let cli = field("cli").unwrap_or_else(|| "?".into());
+                    let handback = peer.is_some_and(|p| p["handback"] == true);
+                    match field("task") {
+                        Some(task) => {
+                            let name = field("name").unwrap_or(task);
+                            if handback {
+                                t!("text.peer_handback", cli = cli, name = name).into_owned()
+                            } else {
+                                t!("text.peer_task", cli = cli, name = name).into_owned()
+                            }
+                        }
+                        None => t!("text.peer_message", cli = cli, name = field("name").or_else(|| field("from")).unwrap_or_else(|| "?".into())).into_owned(),
+                    }
                 }
                 _ => t!("text.agent_output", source = o.source).into_owned(),
             };
@@ -443,6 +455,8 @@ mod tests {
         let peer = |p: serde_json::Value| serde_json::json!({"porchr": {"peer": p}});
         assert_eq!(summary(&out(peer(serde_json::json!({"cli": "Claude Code", "name": "alpha-92", "from": "uds:/x"})))), "[Claude Code 세션 alpha-92가 보낸 글] ping");
         assert_eq!(summary(&out(peer(serde_json::json!({"cli": "Claude Code", "from": "uds:/x"})))), "[Claude Code 세션 uds:/x가 보낸 글] ping", "이름이 없으면 주소");
+        assert_eq!(summary(&out(peer(serde_json::json!({"cli": "Claude Code", "name": "검토", "from": "x", "task": "a1"})))), "[Claude Code 서브에이전트 검토가 보낸 글] ping");
+        assert_eq!(summary(&out(peer(serde_json::json!({"cli": "Claude Code", "from": "x", "task": "a1", "handback": true})))), "[Claude Code 서브에이전트 a1의 끝 보고] ping");
     }
 
     #[test]

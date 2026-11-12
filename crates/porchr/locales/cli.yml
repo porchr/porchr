@@ -578,6 +578,12 @@ text.agent_output:
 text.peer_message:
   en: "message from %{cli} session %{name}"
   ko: "%{cli} 세션 %{name}가 보낸 글"
+text.peer_task:
+  en: "message from %{cli} subagent %{name}"
+  ko: "%{cli} 서브에이전트 %{name}가 보낸 글"
+text.peer_handback:
+  en: "final report from %{cli} subagent %{name}"
+  ko: "%{cli} 서브에이전트 %{name}의 끝 보고"
 text.launch:
   en: "[porchr added to %{agent}] %{parts}"
   ko: "[porchr가 %{agent}에 더한 것] %{parts}"

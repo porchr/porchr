@@ -13,10 +13,26 @@ use porchr_proto::{
     SessionStatePatch, TaskProgress, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate, TurnEnded, UsageUpdate,
 };
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+/// porchr가 표준 입력에 보낸 user 메시지의 글 (보낸 차례). `--replay-user-messages`의 되돌림과 맞대어 같은 내용을 가른다 (로드맵 P4-4).
+/// `process.rs`가 보낼 때 넣고 이 모듈이 맞는 되돌림을 보면 뺀다
+pub type SentPrompts = Arc<Mutex<VecDeque<String>>>;
+
+/// 기억하는 보낸 글 수 (되돌림이 없는 로컬 명령의 글은 뒤 글의 되돌림이 올 때 같이 빠진다)
+const SENT_KEEP: usize = 64;
+
+/// 보낸 글 하나를 기억한다 (보내기 전에: 되돌림이 먼저 읽힐 수 있다)
+pub fn note_sent(sent: &SentPrompts, text: &str) {
+    let mut q = sent.lock().unwrap();
+    q.push_back(text.to_string());
+    while q.len() > SENT_KEEP {
+        q.pop_front();
+    }
+}
 
 /// 상태 신호인 `system` 줄 (ADR-0023 예외 4 "상태"). 글로 보이지 않고 화면 상태로만 쓴다
 const STATUS_SYSTEM: &[&str] = &[
@@ -207,6 +223,8 @@ pub struct ClaudeNormalizer {
     settings_asks: Arc<AtomicU8>,
     /// 이번 턴의 `conversation_reset.trigger` (`/clear` 등, ADR-0033). 턴 끝에 대화 id와 같이 알리고 비운다
     reset_trigger: Option<String>,
+    /// porchr가 보낸 글 (`process.rs`와 같이 쥔다, [`SentPrompts`])
+    sent: SentPrompts,
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -229,6 +247,31 @@ impl ClaudeNormalizer {
             effort: None,
             settings_asks: Arc::new(AtomicU8::new(0)),
             reset_trigger: None,
+            sent: Arc::new(Mutex::new(VecDeque::new())),
+        }
+    }
+
+    /// porchr가 보낸 글 (`process.rs`와 같이 쥔다)
+    pub fn with_sent_prompts(mut self, sent: SentPrompts) -> Self {
+        self.sent = sent;
+        self
+    }
+
+    /// porchr가 보낸 글의 되돌림인가: 되돌림이고, 다른 세션이 보낸 글이 아니고, 글이 porchr가 보낸 글 하나와 같다.
+    /// 같으면 그 글과 그 앞의 것(되돌림이 없는 로컬 명령의 글)을 지운다. 로컬 명령 출력(`<local-command-stdout>…`)처럼 porchr가
+    /// 보내지 않은 되돌림은 같은 글이 없어 그대로 보인다 (그 줄은 인자와 상관없이 되돌림 표시가 붙어 온다, 합치기 전 검토 R1)
+    fn take_own_echo(&mut self, v: &Value) -> bool {
+        if !is_replay(v) || str_of(&v["origin"], "kind") == Some("peer") {
+            return false;
+        }
+        let Some(text) = v["message"]["content"].as_str() else { return false };
+        let mut q = self.sent.lock().unwrap();
+        match q.iter().position(|s| s == text) {
+            Some(i) => {
+                q.drain(..=i);
+                true
+            }
+            None => false,
         }
     }
 
@@ -245,6 +288,11 @@ impl ClaudeNormalizer {
     }
 
     pub fn on_out(&mut self, v: &Value) -> Vec<Out> {
+        // porchr가 보낸 글의 되돌림: 같은 내용 (ADR-0023 예외 4, 로드맵 P4-4). 보낸 글은 porchr가 이미 남겼다
+        // (`user_message_chunk`·`session_message`, 원본 `in` 줄)
+        if self.take_own_echo(v) {
+            return vec![];
+        }
         let parent = str_of(v, "parent_tool_use_id").map(String::from);
         let mut outs = self.dispatch(v, parent.is_some());
         // 모르면 보인다 (ADR-0023)
@@ -311,9 +359,8 @@ impl ClaudeNormalizer {
             }
             (Some("stream_event"), _) => self.stream_event(v).into_iter().map(Out::Event).collect(),
             (Some("assistant"), _) => self.assistant(v, sub).into_iter().map(Out::Event).collect(),
-            // 되돌림 (`--replay-user-messages`, 로드맵 P4-4): porchr가 보낸 것이면 같은 내용(is_listed), 다른 Claude 세션이 보낸 글이면 받은 글.
-            // 그 밖의 되돌림(CLI가 스스로 넣은 글)은 되돌림이 아닌 user 줄과 같이 다룬다
-            (Some("user"), _) if is_own_replay(v) => vec![],
+            // 되돌림 (`--replay-user-messages`, 로드맵 P4-4): porchr가 보낸 것은 on_out이 먼저 뺐다. 다른 세션·서브에이전트가 보낸 글이면 받은 글.
+            // 그 밖의 되돌림(CLI가 스스로 넣은 글, 로컬 명령 출력)은 되돌림이 아닌 user 줄과 같이 다룬다
             (Some("user"), _) if is_replay(v) && str_of(&v["origin"], "kind") == Some("peer") => ev(peer_message(v)),
             (Some("user"), _) => user_message(v).into_iter().map(Out::Event).collect(),
             (Some("rate_limit_event"), _) => ev(rate_limit(v)),
@@ -779,9 +826,7 @@ pub fn is_listed(v: &Value) -> bool {
             }
         }
         (Some("assistant"), _) => content_blocks(v).all(|b| matches!(str_of(b, "type"), Some("text" | "thinking"))),
-        // 같은 내용: porchr가 표준 입력에 보낸 user 메시지의 되돌림 (`--replay-user-messages`). 보낸 글은 porchr가 이미 남겼다
-        // (`user_message_chunk`·`session_message`, 원본 `in` 줄)
-        (Some("user"), _) => is_own_replay(v),
+        // (같은 내용인 porchr가 보낸 글의 되돌림은 보낸 글과 맞대야 해서 여기 말고 on_out이 가른다)
         // 제어: 권한·질문 창, 명령 목록, MCP 상태, 턴 끝, 흐린 추천으로 쓴다
         (Some("control_request" | "control_response" | "control_cancel_request" | "result" | "prompt_suggestion"), _) => true,
         _ => false,
@@ -793,29 +838,22 @@ fn is_replay(v: &Value) -> bool {
     v["isReplay"].as_bool() == Some(true)
 }
 
-/// porchr가 표준 입력에 보낸 것의 되돌림인가: 되돌림이고, CLI가 스스로 넣은 글(`isSynthetic`)이 아니고, 출처가 없거나 사람이다.
-/// porchr는 출처(`origin`)를 붙이지 않는다. 다른 세션이 보낸 글(`peer`)·예약 작업 등은 출처가 있다 [조사: Claude Code 2.1.322]
-fn is_own_replay(v: &Value) -> bool {
-    is_replay(v)
-        && v["isSynthetic"].as_bool() != Some(true)
-        && match v.get("origin") {
-            None | Some(Value::Null) => true,
-            Some(o) => str_of(o, "kind") == Some("human"),
-        }
-}
-
 /// 다른 Claude 세션이 `SendMessage`로 보낸 글의 되돌림 (`origin.kind = "peer"`): 받은 글 (ADR-0035 결정 10, 로드맵 P4-4).
 /// 글은 보낸 글 그대로(`origin.body`), 없으면 모델이 받은 글 전부. 모델이 받은 글 전부(Claude Code가 붙인 틀 포함)는 원래 줄(`raw`)에 있다.
-/// 보낸 세션의 이름·주소는 보낸 쪽이 댄 것 그대로다 (Claude Code: "a label, not an identity proof")
+/// 보낸 세션의 이름·주소는 보낸 쪽이 댄 것 그대로다 (Claude Code: "a label, not an identity proof").
+/// 같은 세션 안 백그라운드 서브에이전트가 보낸 글도 같은 종류로 온다: 그때는 `task`(그 작업 id), 끝 보고면 `handback` (합치기 전 검토 R5)
 fn peer_message(v: &Value) -> EventBody {
     let o = &v["origin"];
     let text = str_of(o, "body").map(String::from).or_else(|| message_text(v));
     let mut peer = serde_json::Map::new();
     peer.insert("cli".into(), json!("Claude Code"));
-    for key in ["name", "from"] {
-        if let Some(s) = str_of(o, key).filter(|s| !s.is_empty()) {
+    for (key, from) in [("name", "name"), ("from", "from"), ("task", "senderTaskId")] {
+        if let Some(s) = str_of(o, from).filter(|s| !s.is_empty()) {
             peer.insert(key.into(), json!(s));
         }
+    }
+    if o["handback"].as_bool() == Some(true) {
+        peer.insert("handback".into(), json!(true));
     }
     EventBody::AgentOutput(AgentOutput { kind: AgentOutputKind::PeerMessage, source: source_of(v), text, raw: v.clone(), meta: Some(json!({"porchr": {"peer": peer}})) })
 }
@@ -978,6 +1016,8 @@ mod tests {
             match r["dir"].as_str() {
                 Some("out") => out.extend(n.on_out(&r["msg"])),
                 Some("in") if r["msg"]["request"]["subtype"] == "interrupt" => flag.store(true, Ordering::SeqCst),
+                // process.rs처럼 보낸 글을 기억한다 (되돌림과 맞댄다)
+                Some("in") if r["msg"]["type"] == "user" => note_sent(&n.sent, r["msg"]["message"]["content"].as_str().unwrap_or("")),
                 _ => {}
             }
         }
@@ -1354,6 +1394,10 @@ mod tests {
                 let r: Value = serde_json::from_str(line).unwrap();
                 match r["dir"].as_str() {
                     Some("in") if r["msg"]["request"]["subtype"] == "interrupt" => flag.store(true, Ordering::SeqCst),
+                    Some("in") if r["msg"]["type"] == "user" => {
+                        note_sent(&n.sent, r["msg"]["message"]["content"].as_str().unwrap_or(""));
+                        continue;
+                    }
                     Some("out") => {}
                     _ => continue,
                 }
@@ -1389,7 +1433,8 @@ mod tests {
                         _ => {}
                     }
                 }
-                if outs.is_empty() && !is_listed(v) {
+                // 되돌림이 이벤트가 되지 않았으면 porchr가 보낸 글의 되돌림이다 (보낸 글과 맞댔다, 같은 내용). 그 밖의 되돌림은 이벤트가 된다
+                if outs.is_empty() && !is_listed(v) && !is_replay(v) {
                     dropped.push(format!("{}:{} {}", path.display(), i + 1, source_of(v)));
                 }
             }
@@ -1466,10 +1511,12 @@ mod tests {
         let outs = run("peer_message");
         let evs = events(&outs);
         let outputs: Vec<&AgentOutput> = evs.iter().filter_map(|e| if let B::AgentOutput(a) = e { Some(a) } else { None }).collect();
-        // porchr가 보낸 첫 질문의 되돌림은 이벤트가 되지 않는다 (같은 내용). user 줄에서 나온 것은 받은 글 하나뿐
-        let from_user: Vec<_> = outputs.iter().filter(|a| a.source == "user").collect();
-        assert_eq!(from_user.len(), 1, "{outputs:?}");
-        let p = from_user[0];
+        // porchr가 보낸 첫 질문의 되돌림은 이벤트가 되지 않는다 (같은 내용). 되돌림에서 나온 것은 받은 글 하나뿐 (검토 R3: 이름표가 아니라 원래 줄로 본다)
+        let replayed: Vec<_> = outputs.iter().filter(|a| a.raw["isReplay"] == true).collect();
+        assert_eq!(replayed.len(), 1, "{outputs:?}");
+        assert!(!outputs.iter().any(|a| a.text.as_deref().is_some_and(|t| t.contains("Reply with just the word: ready"))), "보낸 질문이 겹쳐 보인다");
+        let p = replayed[0];
+        assert_eq!(p.source, "user");
         assert_eq!(p.kind, K::PeerMessage);
         assert_eq!(p.text.as_deref(), Some("ping from alpha"), "보낸 글 그대로");
         assert_eq!(p.meta, Some(json!({"porchr": {"peer": {"cli": "Claude Code", "name": "p44alpha-proj-92", "from": "uds:/tmp/cc-socks/26979.sock"}}})));
@@ -1486,36 +1533,68 @@ mod tests {
     }
 
     #[test]
-    fn replays_other_than_own_and_peer_stay_visible() {
+    fn only_echoes_of_what_porchr_sent_are_hidden() {
         use porchr_proto::AgentOutputKind as K;
         let mut n = norm();
-        let replay = |extra: Value| {
-            let mut v = json!({"type": "user", "message": {"role": "user", "content": "글"}, "session_id": "s", "parent_tool_use_id": null, "uuid": "u", "isReplay": true});
+        let replay = |text: &str, extra: Value| {
+            let mut v = json!({"type": "user", "message": {"role": "user", "content": text}, "session_id": "s", "parent_tool_use_id": null, "uuid": "u", "isReplay": true});
             for (k, x) in extra.as_object().unwrap() {
                 v[k] = x.clone();
             }
             v
         };
-        assert!(one(&mut n, replay(json!({}))).is_empty(), "porchr가 보낸 것의 되돌림");
-        assert!(one(&mut n, replay(json!({"origin": {"kind": "human"}}))).is_empty(), "사람이 친 것으로 표시된 되돌림도 porchr가 보낸 것");
-        assert!(one(&mut n, replay(json!({"origin": null}))).is_empty());
+        let shown = |evs: &[EventBody]| match evs {
+            [B::AgentOutput(a)] => (a.kind, a.text.clone()),
+            other => panic!("{other:?}"),
+        };
+        // porchr가 보내지 않은 되돌림은 보인다 (검토 R1: 로컬 명령 출력은 인자와 상관없이 되돌림 표시가 붙어 온다)
+        assert_eq!(shown(&one(&mut n, replay("글", json!({})))), (K::CliText, Some("글".into())));
+        // 보낸 글의 되돌림은 같은 내용
+        note_sent(&n.sent, "글");
+        assert!(one(&mut n, replay("글", json!({}))).is_empty());
+        assert_eq!(shown(&one(&mut n, replay("글", json!({})))).0, K::CliText, "한 번 보낸 글은 한 번만 뺀다");
+        note_sent(&n.sent, "둘");
+        assert!(one(&mut n, replay("둘", json!({"origin": {"kind": "human"}}))).is_empty(), "사람이 친 것으로 표시돼 와도 보낸 글이면");
+        // 되돌림이 없는 로컬 명령(`/effort`)의 글은 뒤 글의 되돌림과 같이 빠진다
+        note_sent(&n.sent, "/effort low");
+        note_sent(&n.sent, "셋");
+        let stdout = "<local-command-stdout>Compacted</local-command-stdout>";
+        assert_eq!(shown(&one(&mut n, replay(stdout, json!({})))), (K::CliText, Some(stdout.into())), "보낸 글 사이에 온 로컬 명령 출력");
+        assert!(one(&mut n, replay("셋", json!({}))).is_empty());
+        assert!(n.sent.lock().unwrap().is_empty(), "{:?}", n.sent.lock().unwrap());
         // CLI가 스스로 넣은 글(예약 작업 등)은 되돌림이 아닌 user 줄처럼 보인다
-        let evs = one(&mut n, replay(json!({"isSynthetic": true, "origin": {"kind": "task-notification", "subkind": "scheduled-trigger"}})));
-        let [B::AgentOutput(a)] = evs.as_slice() else { panic!("{evs:?}") };
-        assert_eq!((a.kind, a.text.as_deref()), (K::CliText, Some("글")));
-        let evs = one(&mut n, replay(json!({"origin": {"kind": "channel", "server": "x"}})));
-        assert!(matches!(evs.as_slice(), [B::AgentOutput(a)] if a.kind == K::CliText), "{evs:?}");
+        let evs = one(&mut n, replay("글", json!({"isSynthetic": true, "origin": {"kind": "task-notification", "subkind": "scheduled-trigger"}})));
+        assert_eq!(shown(&evs), (K::CliText, Some("글".into())));
+        // 다른 세션이 보낸 글은 보낸 글과 같아도 받은 글이다
+        note_sent(&n.sent, "ping");
+        let evs = one(&mut n, replay("ping", json!({"isSynthetic": true, "origin": {"kind": "peer", "from": "uds:/x.sock", "body": "ping"}})));
+        assert_eq!(shown(&evs), (K::PeerMessage, Some("ping".into())));
         // 받은 글에 body가 없으면 모델이 받은 글 전부, 이름이 없으면 주소만
-        let evs = one(&mut n, replay(json!({"isSynthetic": true, "origin": {"kind": "peer", "from": "uds:/x.sock"}, "message": {"role": "user", "content": [{"type": "text", "text": "틀"}, {"type": "text", "text": "글"}]}})));
+        let mut v = replay("", json!({"isSynthetic": true, "origin": {"kind": "peer", "from": "uds:/x.sock"}}));
+        v["message"]["content"] = json!([{"type": "text", "text": "틀"}, {"type": "text", "text": "글"}]);
+        let evs = one(&mut n, v);
         let [B::AgentOutput(a)] = evs.as_slice() else { panic!("{evs:?}") };
         assert_eq!((a.kind, a.text.as_deref()), (K::PeerMessage, Some("틀\n글")));
         assert_eq!(a.meta.as_ref().unwrap()["porchr"]["peer"], json!({"cli": "Claude Code", "from": "uds:/x.sock"}));
+        // 같은 세션 안 백그라운드 서브에이전트가 보낸 글·끝 보고 (검토 R5)
+        let evs = one(&mut n, replay("보고", json!({"isSynthetic": true, "origin": {"kind": "peer", "from": "agent:a1", "name": "검토", "senderTaskId": "a1", "handback": true, "body": "보고"}})));
+        let [B::AgentOutput(a)] = evs.as_slice() else { panic!("{evs:?}") };
+        assert_eq!(a.meta.as_ref().unwrap()["porchr"]["peer"], json!({"cli": "Claude Code", "name": "검토", "from": "agent:a1", "task": "a1", "handback": true}));
         // 되돌림이 아닌 user 글은 그대로 (CLI가 넣은 글)
         let evs = one(&mut n, json!({"type": "user", "message": {"role": "user", "content": "압축 요약"}}));
         assert!(matches!(evs.as_slice(), [B::AgentOutput(a)] if a.kind == K::CliText));
         // 권한 답의 되돌림(control_response)은 이벤트가 되지 않는다
         let echo = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "r1", "response": {"behavior": "allow", "updatedInput": {"command": "ls"}}}});
         assert!(one(&mut n, echo).is_empty());
+    }
+
+    /// 검토 R1: 이 묶음 전(인자 없이) 녹음한 `/compact`의 로컬 명령 출력 줄은 되돌림 표시가 붙어 있다. 그래도 보인다
+    #[test]
+    fn local_command_output_marked_as_replay_stays_visible() {
+        use porchr_proto::AgentOutputKind as K;
+        let outs = run("slash_commands");
+        let found = events(&outs).into_iter().any(|e| matches!(e, B::AgentOutput(a) if a.kind == K::CliText && a.raw["isReplay"] == true && a.text.as_deref().is_some_and(|t| t.contains("Compacted"))));
+        assert!(found, "Compacted 줄");
     }
 
     #[test]

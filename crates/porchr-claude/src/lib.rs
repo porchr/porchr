@@ -271,10 +271,12 @@ impl AgentAdapter for ClaudeAdapter {
         let interrupt_sent = Arc::new(AtomicBool::new(false));
         let kill = Arc::new(Notify::new());
         let settings_asks = Arc::new(std::sync::atomic::AtomicU8::new(0));
-        let normalizer = ClaudeNormalizer::new(spec.cwd.clone(), interrupt_sent.clone()).with_settings_asks(settings_asks.clone());
+        let sent = crate::normalize::SentPrompts::default();
+        let normalizer =
+            ClaudeNormalizer::new(spec.cwd.clone(), interrupt_sent.clone()).with_settings_asks(settings_asks.clone()).with_sent_prompts(sent.clone());
         // 읽는 쪽은 약한 핸들만 쥔다. 그래야 close_input으로 표준 입력이 닫힌다
         tokio::spawn(process::reader_loop(sink.clone(), child, stdout, tx.downgrade(), normalizer, kill.clone(), stderr_done));
-        let process = ClaudeProcess::new(tx, interrupt_sent, kill).with_settings_asks(settings_asks);
+        let process = ClaudeProcess::new(tx, interrupt_sent, kill).with_settings_asks(settings_asks).with_sent_prompts(sent);
         if let Err(e) = process.request_initialize() {
             porchr_core::plog!("{}", t!("claude.initialize_failed", id = spec.session_id, error = format!("{e:#}")));
         }

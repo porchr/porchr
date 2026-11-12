@@ -1187,9 +1187,11 @@ assert "<cross-session-message" in o["raw"]["message"]["content"], "CLI가 모�
 first_end = kinds.index("turn_ended")
 assert first_end < i < max(j for j, k in enumerate(kinds) if k == "turn_ended"), kinds
 assert kinds.index("agent_message_chunk", i) > i
-# porchr가 보낸 질문의 되돌림은 겹치지 않는다: 사용자 글은 user_message_chunk 하나, user 줄의 agent_output은 받은 글뿐
+# porchr가 보낸 질문의 되돌림은 겹치지 않는다 (검토 R3: 이름표가 아니라 원래 줄로 본다): 되돌림에서 나온 출력은 받은 글뿐,
+# 보낸 질문의 글이 든 출력은 없다
+assert [o["kind"] for _, o in outs if isinstance(o["raw"], dict) and o["raw"].get("isReplay")] == ["peer_message"], outs
+assert not [o for _, o in outs if "첫 질문" in (o.get("text") or "")], outs
 assert kinds.count("user_message_chunk") == 1, kinds
-assert [o for _, o in outs if o["source"] == "user" and o["kind"] != "peer_message"] == [], outs
 PY
 "$BIN" events "$SIDP" --text > "$TMP/peer.txt"
 grep -q "\[Claude Code 세션 alpha-proj-92가 보낸 글\] ping from alpha" "$TMP/peer.txt" || fail "글 모드: 받은 글: $(cat "$TMP/peer.txt")"
@@ -1200,5 +1202,22 @@ grep -q "${SIDP:0:8}" "$TMP/peer-search.txt" || fail "받은 글이 찾힌다: $
 "$BIN" stop > /dev/null
 unset PORCHR_FAKE_PEER
 pass "Claude Code 세션끼리 메시지: --replay-user-messages, 보낸 질문의 되돌림은 겹치지 않고, 받은 글이 그 턴 맨 앞에 peer_message로·글 모드·검색"
+# 위 모든 시험(우편함·흐름·/clear·권한·질문·effort …)의 세션을 통틀어: 가짜 claude가 되돌린 porchr의 글은 출력이 되지 않았다
+python3 -I - "$TMP" <<'PY' || fail "porchr가 보낸 글의 되돌림이 출력으로 보였다"
+import glob, json, sys
+leaks, seen = [], 0
+for p in glob.glob(sys.argv[1] + "/**/sessions/*/events.jsonl", recursive=True):
+    for l in open(p):
+        e = json.loads(l)
+        if e["kind"] != "agent_output":
+            continue
+        o = e["payload"]
+        if isinstance(o["raw"], dict) and o["raw"].get("isReplay"):
+            seen += 1
+            if o["kind"] != "peer_message":
+                leaks.append((p, (o.get("text") or "")[:80]))
+assert seen >= 1 and not leaks, (seen, leaks[:5])
+PY
+pass "모든 시험 세션에서 porchr가 보낸 글(질문·우편함 글·흐름 보고)의 되돌림은 출력이 되지 않는다"
 
 echo "PASS"

@@ -89,3 +89,9 @@
 - 에이전트 회사가 구독의 사용 전제를 바꿀 때
 - 작업 단위로 나눠 맡기고 모으는 일을 에이전트가 도구 넷만으로는 못 할 때 (작업 모델)
 - Claude Code가 받은 세션 간 메시지를 출력에 싣게 되면 (결정 10의 조사)
+
+## 추가 (2026-11-12, 로드맵 P4-4: Claude 자체 세션 간 메시지 보이게)
+- 결정 10의 조사를 했다 [Claude Code 2.1.322, 실제 claude]: 받은 글을 싣는 인자가 있다 (`--replay-user-messages`). porchr는 claude를 늘 그것으로 띄우고, 다른 Claude 세션이 보낸 글을 받는 세션의 `agent_output` `peer_message`로 낸다 (보낸 글 그대로, 보낸 쪽이 댄 Claude Code 세션 이름·주소). 그 턴 맨 앞에 와서 "까닭 없이 시작한 턴"이 없어진다. 모양과 되돌림 다루기는 [0023](0023-agent-io-as-is.md) "추가 (2026-11-12)"
+- 보낸 Claude 세션을 porchr 세션에 잇지 않는다: Claude Code의 이름은 porchr 세션 id와 이어지지 않는다 (잇는다면 되돌림의 `origin.verifiedPeerPid`와 코어가 띄운 프로세스 id를 맞대야 한다. 코어가 지금 그 id를 세션 정보에 두지 않는다)
+- 막지 않는 것, 안내 글의 "porchr 세션에는 porchr 도구를"은 그대로다. Claude Code가 잡아 둔 글(`system/peer_message_hold`)은 그대로 흐린 줄로 보인다
+- porchr-ui: `✉ Claude Code 세션 <이름>가 보낸 글` 줄 밑에 글 전부, 그 줄이 턴을 연다 (`[[ ]]`). 갈 porchr 세션이 없어 Enter는 펴기 (에이전트가 받은 글 그대로와 원래 JSON). CLI 글 모드는 `[Claude Code 세션 <이름>가 보낸 글] …`

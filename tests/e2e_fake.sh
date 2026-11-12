@@ -6,6 +6,7 @@
 #       세션을 넘는 검색(ADR-0026: 턴이 끝나면 바로 찾힌다, 종류·범위, 보드, 서브에이전트, 에이전트 출력, 지우면 빠진다, reindex)
 #       저장 형식(ADR-0031: 실행 머리줄, 바이트 그대로, by·client, 계정 정보, 압축·raw_keep_days(ADR-0030), 모르는 형식, 섞인 세션)
 #       /clear 새 세션(ADR-0033: 턴 끝에서 가르기, 프로세스·MCP 보드 요청 넘기기, 다시 띄우면 세션마다 자기 대화)
+#       Claude Code 자체 세션끼리 메시지(ADR-0035 결정 10: 되돌림은 겹치지 않고, 받은 글로 연 턴에 받은 글이 보인다)
 # 섞인 세션(옛 porchr로 쓰고 새 porchr로 이어가기)은 PORCHR_OLD_BIN=<이 묶음 전 porchr 바이너리>일 때만 (이름이 porchr여야 데몬을 띄운다)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
 set -euo pipefail
@@ -541,7 +542,8 @@ assert len(launch) == 1, kinds
 l = launch[0]
 assert kinds.index("agent_launch") < kinds.index("user_message_chunk"), "띄울 때 남긴다"
 groups = [g["group"] for g in l["args"]]
-assert groups == ["run", "prompt_suggestions", "mcp_config", "allowed_tools", "session"], groups
+assert groups == ["run", "replay_user_messages", "prompt_suggestions", "mcp_config", "allowed_tools", "session"], groups
+assert l["args"][1]["args"] == ["--replay-user-messages"], l["args"][1]
 assert l["args"][0]["args"][:3] == ["-p", "--input-format", "stream-json"], l["args"][0]
 assert not l["resume"]
 for k in ["ANTHROPIC_API_KEY", "CLAUDECODE", "HERDR_PANE_ID", "ORCA_PANE_KEY", "TMUX", "TMUX_PANE"]:
@@ -1157,5 +1159,46 @@ printf "$KO" > "$PORCHR_CONFIG"
 "$BIN" stop > /dev/null
 unset PORCHR_FAKE_SCRIPT_DIR PORCHR_FAKE_PROMPT_LOG PORCHR_FAKE_MCP_LOG
 pass "흐름: 문을 끄면 묻지 않고 넘긴다, 묻지 않는 도구에는 문이 켜졌을 때만 flow_handoff"
+
+# Claude Code 자체의 세션끼리 메시지 (ADR-0035 결정 10, 로드맵 P4-4): porchr는 claude를 --replay-user-messages로 띄운다.
+# 가짜 claude는 진짜처럼 받은 user 메시지·권한 답을 되돌린다 → porchr가 보낸 것의 되돌림은 이벤트가 되지 않는다 (위 시험이 모두 그 위에서 돈다).
+# PORCHR_FAKE_PEER면 첫 턴 뒤 다른 Claude 세션의 글로 스스로 턴을 연다 → 받은 글이 agent_output(peer_message)으로 그 턴 맨 앞에
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
+export PORCHR_FAKE_PEER='{"name":"alpha-proj-92","body":"ping from alpha\n둘째 줄","reply":"pong을 보냈다"}'
+SIDP="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$SIDP" "첫 질문" --wait > /dev/null
+ends_of() { "$BIN" events "$1" | grep -c '"kind":"turn_ended"' || true; }
+wait_for '[ "$(ends_of "$SIDP")" = 2 ]' || fail "받은 글로 스스로 연 턴도 끝난다: $(ends_of "$SIDP")"
+wait_state "$SIDP" idle || fail "받은 글 턴 뒤 쉰다"
+"$BIN" events "$SIDP" > "$TMP/peer.jsonl"
+python3 -I - "$TMP/peer.jsonl" <<'PY' || fail "받은 글 줄: $(head -c 4000 "$TMP/peer.jsonl")"
+import json, sys
+evs = [json.loads(l) for l in open(sys.argv[1])]
+kinds = [e["kind"] for e in evs]
+outs = [(i, e["payload"]) for i, e in enumerate(evs) if e["kind"] == "agent_output"]
+peer = [(i, o) for i, o in outs if o["kind"] == "peer_message"]
+assert len(peer) == 1, outs
+i, o = peer[0]
+assert o["text"] == "ping from alpha\n둘째 줄", o
+assert o["source"] == "user", o
+assert o["_meta"]["porchr"]["peer"] == {"cli": "Claude Code", "name": "alpha-proj-92", "from": "uds:/tmp/cc-socks/4242.sock"}, o["_meta"]
+assert "<cross-session-message" in o["raw"]["message"]["content"], "CLI가 모델에 준 글 전부는 raw에 그대로"
+# 받은 글은 둘째 턴의 맨 앞(에이전트 글보다 먼저), 첫 턴 끝 뒤
+first_end = kinds.index("turn_ended")
+assert first_end < i < max(j for j, k in enumerate(kinds) if k == "turn_ended"), kinds
+assert kinds.index("agent_message_chunk", i) > i
+# porchr가 보낸 질문의 되돌림은 겹치지 않는다: 사용자 글은 user_message_chunk 하나, user 줄의 agent_output은 받은 글뿐
+assert kinds.count("user_message_chunk") == 1, kinds
+assert [o for _, o in outs if o["source"] == "user" and o["kind"] != "peer_message"] == [], outs
+PY
+"$BIN" events "$SIDP" --text > "$TMP/peer.txt"
+grep -q "\[Claude Code 세션 alpha-proj-92가 보낸 글\] ping from alpha" "$TMP/peer.txt" || fail "글 모드: 받은 글: $(cat "$TMP/peer.txt")"
+raw_replays="$(grep -c '"isReplay": *true' "$TMP/state/sessions/$SIDP/raw.jsonl" || true)"
+[ "$raw_replays" = 2 ] || fail "원본에는 되돌림 둘(보낸 질문, 받은 글)이 그대로: $raw_replays"
+"$BIN" search "ping from alpha" > "$TMP/peer-search.txt" 2>&1 || true
+grep -q "${SIDP:0:8}" "$TMP/peer-search.txt" || fail "받은 글이 찾힌다: $(cat "$TMP/peer-search.txt")"
+"$BIN" stop > /dev/null
+unset PORCHR_FAKE_PEER
+pass "Claude Code 세션끼리 메시지: --replay-user-messages, 보낸 질문의 되돌림은 겹치지 않고, 받은 글이 그 턴 맨 앞에 peer_message로·글 모드·검색"
 
 echo "PASS"

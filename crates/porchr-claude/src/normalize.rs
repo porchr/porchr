@@ -311,6 +311,10 @@ impl ClaudeNormalizer {
             }
             (Some("stream_event"), _) => self.stream_event(v).into_iter().map(Out::Event).collect(),
             (Some("assistant"), _) => self.assistant(v, sub).into_iter().map(Out::Event).collect(),
+            // 되돌림 (`--replay-user-messages`, 로드맵 P4-4): porchr가 보낸 것이면 같은 내용(is_listed), 다른 Claude 세션이 보낸 글이면 받은 글.
+            // 그 밖의 되돌림(CLI가 스스로 넣은 글)은 되돌림이 아닌 user 줄과 같이 다룬다
+            (Some("user"), _) if is_own_replay(v) => vec![],
+            (Some("user"), _) if is_replay(v) && str_of(&v["origin"], "kind") == Some("peer") => ev(peer_message(v)),
             (Some("user"), _) => user_message(v).into_iter().map(Out::Event).collect(),
             (Some("rate_limit_event"), _) => ev(rate_limit(v)),
             // 다음 질문 짐작 (`--prompt-suggestions`). 턴이 끝난 뒤에 온다
@@ -775,9 +779,56 @@ pub fn is_listed(v: &Value) -> bool {
             }
         }
         (Some("assistant"), _) => content_blocks(v).all(|b| matches!(str_of(b, "type"), Some("text" | "thinking"))),
+        // 같은 내용: porchr가 표준 입력에 보낸 user 메시지의 되돌림 (`--replay-user-messages`). 보낸 글은 porchr가 이미 남겼다
+        // (`user_message_chunk`·`session_message`, 원본 `in` 줄)
+        (Some("user"), _) => is_own_replay(v),
         // 제어: 권한·질문 창, 명령 목록, MCP 상태, 턴 끝, 흐린 추천으로 쓴다
         (Some("control_request" | "control_response" | "control_cancel_request" | "result" | "prompt_suggestion"), _) => true,
         _ => false,
+    }
+}
+
+/// `--replay-user-messages`로 되돌아온 user 줄인가
+fn is_replay(v: &Value) -> bool {
+    v["isReplay"].as_bool() == Some(true)
+}
+
+/// porchr가 표준 입력에 보낸 것의 되돌림인가: 되돌림이고, CLI가 스스로 넣은 글(`isSynthetic`)이 아니고, 출처가 없거나 사람이다.
+/// porchr는 출처(`origin`)를 붙이지 않는다. 다른 세션이 보낸 글(`peer`)·예약 작업 등은 출처가 있다 [조사: Claude Code 2.1.322]
+fn is_own_replay(v: &Value) -> bool {
+    is_replay(v)
+        && v["isSynthetic"].as_bool() != Some(true)
+        && match v.get("origin") {
+            None | Some(Value::Null) => true,
+            Some(o) => str_of(o, "kind") == Some("human"),
+        }
+}
+
+/// 다른 Claude 세션이 `SendMessage`로 보낸 글의 되돌림 (`origin.kind = "peer"`): 받은 글 (ADR-0035 결정 10, 로드맵 P4-4).
+/// 글은 보낸 글 그대로(`origin.body`), 없으면 모델이 받은 글 전부. 모델이 받은 글 전부(Claude Code가 붙인 틀 포함)는 원래 줄(`raw`)에 있다.
+/// 보낸 세션의 이름·주소는 보낸 쪽이 댄 것 그대로다 (Claude Code: "a label, not an identity proof")
+fn peer_message(v: &Value) -> EventBody {
+    let o = &v["origin"];
+    let text = str_of(o, "body").map(String::from).or_else(|| message_text(v));
+    let mut peer = serde_json::Map::new();
+    peer.insert("cli".into(), json!("Claude Code"));
+    for key in ["name", "from"] {
+        if let Some(s) = str_of(o, key).filter(|s| !s.is_empty()) {
+            peer.insert(key.into(), json!(s));
+        }
+    }
+    EventBody::AgentOutput(AgentOutput { kind: AgentOutputKind::PeerMessage, source: source_of(v), text, raw: v.clone(), meta: Some(json!({"porchr": {"peer": peer}})) })
+}
+
+/// user 줄의 글: 글 하나면 그것, 조각이면 글 조각을 줄바꿈으로 이은 것
+fn message_text(v: &Value) -> Option<String> {
+    match &v["message"]["content"] {
+        Value::String(t) => Some(t.clone()),
+        Value::Array(blocks) => {
+            let parts: Vec<&str> = blocks.iter().filter(|b| str_of(b, "type") == Some("text")).filter_map(|b| str_of(b, "text")).collect();
+            (!parts.is_empty()).then(|| parts.join("\n"))
+        }
+        _ => None,
     }
 }
 
@@ -1406,6 +1457,65 @@ mod tests {
         let [B::ToolCallUpdate(u)] = evs.as_slice() else { panic!("{evs:?}") };
         assert_eq!(u.raw_output.as_ref(), Some(&content));
         assert_eq!(u.content.as_ref().unwrap().len(), 1, "글 조각은 내용으로");
+    }
+
+    /// 로드맵 P4-4: `--replay-user-messages`의 되돌림. Claude Code 2.1.322 실제 녹화 (쉬던 세션이 다른 Claude 세션의 `SendMessage`로 턴을 연다)
+    #[test]
+    fn replayed_peer_message_is_shown_and_own_echo_is_not() {
+        use porchr_proto::AgentOutputKind as K;
+        let outs = run("peer_message");
+        let evs = events(&outs);
+        let outputs: Vec<&AgentOutput> = evs.iter().filter_map(|e| if let B::AgentOutput(a) = e { Some(a) } else { None }).collect();
+        // porchr가 보낸 첫 질문의 되돌림은 이벤트가 되지 않는다 (같은 내용). user 줄에서 나온 것은 받은 글 하나뿐
+        let from_user: Vec<_> = outputs.iter().filter(|a| a.source == "user").collect();
+        assert_eq!(from_user.len(), 1, "{outputs:?}");
+        let p = from_user[0];
+        assert_eq!(p.kind, K::PeerMessage);
+        assert_eq!(p.text.as_deref(), Some("ping from alpha"), "보낸 글 그대로");
+        assert_eq!(p.meta, Some(json!({"porchr": {"peer": {"cli": "Claude Code", "name": "p44alpha-proj-92", "from": "uds:/tmp/cc-socks/26979.sock"}}})));
+        assert!(p.raw["message"]["content"].as_str().unwrap().contains("<cross-session-message"), "모델이 받은 글 전부는 원래 줄에");
+        // 받은 글은 그 턴의 에이전트 글보다 먼저
+        let at = |pred: &dyn Fn(&EventBody) -> bool| evs.iter().position(|e| pred(e)).unwrap();
+        let peer_at = at(&|e| matches!(e, B::AgentOutput(a) if a.kind == K::PeerMessage));
+        let ends: Vec<usize> = evs.iter().enumerate().filter(|(_, e)| matches!(e, B::TurnEnded(_))).map(|(i, _)| i).collect();
+        assert_eq!(ends.len(), 2);
+        assert!(ends[0] < peer_at && peer_at < ends[1]);
+        assert!(evs[peer_at..].iter().any(|e| matches!(e, B::AgentMessageChunk(_))));
+        // command_lifecycle는 아직 목록에 없다: 보인다 (상태 신호로 올릴지는 점검 때 묻기, 로드맵 P4-4)
+        assert_eq!(outputs.iter().filter(|a| a.source == "command_lifecycle").count(), 2);
+    }
+
+    #[test]
+    fn replays_other_than_own_and_peer_stay_visible() {
+        use porchr_proto::AgentOutputKind as K;
+        let mut n = norm();
+        let replay = |extra: Value| {
+            let mut v = json!({"type": "user", "message": {"role": "user", "content": "글"}, "session_id": "s", "parent_tool_use_id": null, "uuid": "u", "isReplay": true});
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            v
+        };
+        assert!(one(&mut n, replay(json!({}))).is_empty(), "porchr가 보낸 것의 되돌림");
+        assert!(one(&mut n, replay(json!({"origin": {"kind": "human"}}))).is_empty(), "사람이 친 것으로 표시된 되돌림도 porchr가 보낸 것");
+        assert!(one(&mut n, replay(json!({"origin": null}))).is_empty());
+        // CLI가 스스로 넣은 글(예약 작업 등)은 되돌림이 아닌 user 줄처럼 보인다
+        let evs = one(&mut n, replay(json!({"isSynthetic": true, "origin": {"kind": "task-notification", "subkind": "scheduled-trigger"}})));
+        let [B::AgentOutput(a)] = evs.as_slice() else { panic!("{evs:?}") };
+        assert_eq!((a.kind, a.text.as_deref()), (K::CliText, Some("글")));
+        let evs = one(&mut n, replay(json!({"origin": {"kind": "channel", "server": "x"}})));
+        assert!(matches!(evs.as_slice(), [B::AgentOutput(a)] if a.kind == K::CliText), "{evs:?}");
+        // 받은 글에 body가 없으면 모델이 받은 글 전부, 이름이 없으면 주소만
+        let evs = one(&mut n, replay(json!({"isSynthetic": true, "origin": {"kind": "peer", "from": "uds:/x.sock"}, "message": {"role": "user", "content": [{"type": "text", "text": "틀"}, {"type": "text", "text": "글"}]}})));
+        let [B::AgentOutput(a)] = evs.as_slice() else { panic!("{evs:?}") };
+        assert_eq!((a.kind, a.text.as_deref()), (K::PeerMessage, Some("틀\n글")));
+        assert_eq!(a.meta.as_ref().unwrap()["porchr"]["peer"], json!({"cli": "Claude Code", "from": "uds:/x.sock"}));
+        // 되돌림이 아닌 user 글은 그대로 (CLI가 넣은 글)
+        let evs = one(&mut n, json!({"type": "user", "message": {"role": "user", "content": "압축 요약"}}));
+        assert!(matches!(evs.as_slice(), [B::AgentOutput(a)] if a.kind == K::CliText));
+        // 권한 답의 되돌림(control_response)은 이벤트가 되지 않는다
+        let echo = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "r1", "response": {"behavior": "allow", "updatedInput": {"command": "ls"}}}});
+        assert!(one(&mut n, echo).is_empty());
     }
 
     #[test]

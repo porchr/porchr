@@ -295,6 +295,7 @@ impl Session {
             updated_ts: Some(g.updated_ts),
             cleared_from: g.meta.cleared_from.clone(),
             cleared_to: g.meta.cleared_to.clone(),
+            agent_session_id: g.meta.agent_session_id.clone(),
             parent_session_id: g.meta.parent_session_id.clone(),
             spawned_by: g.meta.spawned_by.clone(),
             queued_messages: self.queued.load(Ordering::SeqCst),

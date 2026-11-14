@@ -2781,6 +2781,13 @@
           },
           "description": "이 세션에서 `/clear`로 연 세션들 (연 차례)"
         },
+        "agentSessionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "에이전트가 이 세션에 쓰는 대화 id (Claude session id, ADR-0033). 보통 세션 id와 같고, `/clear`가 섞인 옛 세션은 다를 수 있다.\n아직 띄우지 않았으면 없다. 옛 코어는 보내지 않는다"
+        },
         "parentSessionId": {
           "type": [
             "string",

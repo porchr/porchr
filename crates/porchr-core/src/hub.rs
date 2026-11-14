@@ -2068,6 +2068,24 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
+    /// 세션 정보 창이 보이는 에이전트 대화 id: 띄우기 전에는 없고, 처음 띄우면 세션 id, 에이전트가 대화 id를 바꿨으면(가르지 못했을 때) 그 id
+    #[test]
+    fn session_info_carries_the_agent_conversation_id() {
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let s = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        assert_eq!(s.info().agent_session_id, None, "아직 띄우지 않았다");
+        assert!(serde_json::to_value(s.info()).unwrap().get("agentSessionId").is_none(), "없으면 보내지 않는다");
+        hub.prompt(&s, "질문".into(), &Author::user(None)).unwrap();
+        assert_eq!(s.info().agent_session_id.as_deref(), Some(s.id.as_str()), "처음 띄우면 세션 id");
+        s.set_agent_session_id("other-conversation");
+        assert_eq!(serde_json::to_value(s.info()).unwrap()["agentSessionId"], "other-conversation");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
     #[test]
     fn a_new_conversation_id_that_is_taken_is_kept_without_a_split() {
         let paths = temp_paths();

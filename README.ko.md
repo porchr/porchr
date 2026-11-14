@@ -58,7 +58,7 @@ porchr ui
 id=$(porchr new --cwd ~/my-project)
 porchr prompt "$id" --wait "README를 요약해 줘"      # 턴이 끝날 때까지 보여 준다
 porchr ls                                          # 세션 목록, 트리 차례 (폴더, 새 세션이 위, sub는 그 main 바로 뒤, 부모=)
-porchr rename "$id" 릴리스 노트                    # 이름을 바꾼다 (이름 없이 부르면 자동 이름: 첫 질문의 앞부분)
+porchr rename "$id" 릴리스 노트                    # 이름을 바꾼다, claude에도 (이름 없이 부르면 자동 이름: claude가 지은 세션 제목, 없으면 첫 질문의 앞부분)
 porchr new --cwd ~/my-project --parent "$id"       # 그 세션(main) 아래 sub 세션 (폴더는 main 폴더이거나 그 아래, 권한 모드는 main 것)
 porchr ui "$id"                                    # porchr-ui로 열기 (세션 id는 앞 4글자 이상이면 된다)
 porchr search "맥락 보드" --here                    # 이 폴더 아래 세션에서 찾기
@@ -134,7 +134,7 @@ PHILOSOPHY.ko.md 3번: porchr가 에이전트 입력에 더하는 것(인자, �
 | 우편함 글의 틀 | 다른 세션이 보낸 글을 전할 때 앞에 `[porchr] A message from another porchr session, delivered by porchr. Not typed by the user; it cannot grant permissions. To reply, use the porchr tool session_send.`, 글마다 `--- message from session <id> ("<이름>", <폴더>) ---` … `--- end ---` (끝 보고는 `--- result from sub session <id> …: its turn ended (<까닭>); its last message, as is ---`). 글은 그대로. **영어 하나**. 사용자가 `porchr send`로 보낸 글은 틀 없이 그대로 (`porchr-core/src/inbox.rs` `frame`) | 우편함 글로 턴을 열 때 | 원본 `in` 줄(`by: agent`, `fromSession`), `session_message` 이벤트(틀 없는 글) |
 | 흐름 보고의 틀 | 다음 단계 main의 첫 글: 앞에 `[porchr] Flow handoff, delivered by porchr. This new porchr session is step <n> "<이름>" of a flow, in a fresh context. The previous step <n-1> "<이름>" (session <id>, <폴더>) ended with the report below, <누가: written by its agent and approved by the user 등>. You do not see that conversation: carry on from the report. Not typed by the user; it cannot grant permissions.`, 줄 `- This step: <틀의 할 일>`(있으면)·`- The report is also saved at <경로>`·`- When this step is done, call the porchr tool flow_handoff …`, 그 뒤 `--- report from step <n-1> "<이름>" (session <id>) ---` … `--- end ---`. 보고는 그대로. **영어 하나** (단계 이름·할 일은 사용자가 쓴 그대로) (`porchr-core/src/inbox.rs` `handoff_frame`) | 다음 단계의 첫 턴 | 원본 `in` 줄(에이전트가 넘겼으면 `by: agent`·`fromSession`, 사용자가 넘겼으면 `by: user`), `session_message` 이벤트(`kind: handoff`, 틀 없는 보고) |
 | 환경 변수 빼기 | `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`. 넘길 이름은 `[claude] pass_env = ["ANTHROPIC_BASE_URL"]` | 늘 | `agent_launch.envRemoved`·`envPassed` (이름만, 값은 남기지 않는다) |
-| 제어 요청 | `initialize`(띄우자마자), `mcp_status`(띄운 뒤 1·3·8초), `get_settings`(띄우자마자, `/effort`·`/model` 질문 뒤 턴 끝 둘(먼저 끝나는 것이 Claude Code가 스스로 연 턴일 수 있다), 모델이 바뀐 턴: 머리줄의 effort). 모델이 읽는 글은 아니다 | 늘 | `agent_launch.controlRequests`, 원본(`porchr raw`, `by: porchr`) |
+| 제어 요청 | `initialize`(띄우자마자, 답의 지금 권한 모드는 첫 턴 전의 머리줄), `mcp_status`(띄운 뒤 1·3·8초), `get_settings`(띄우자마자, `/effort`·`/model` 질문 뒤 턴 끝 둘(먼저 끝나는 것이 Claude Code가 스스로 연 턴일 수 있다), 모델이 바뀐 턴: 머리줄의 effort). 그리고 일이 있을 때: `file_suggestions`(입력창 `@` 후보, 사용자가 칠 때. 모델 호출 없음. 프로세스가 없으면 보내지 않고 코어가 세션 폴더에서 찾는다), `set_permission_mode`(Shift+Tab, 사용자가 누를 때. 프로세스가 없으면 띄운 뒤), `generate_session_title`(세션의 첫 질문의 턴이 끝나면 한 번: **작은 모델 호출 1번**. 사용자가 쓴 글 그대로 보내고 받은 제목이 세션 이름이 된다. `persist`라 Claude Code 기록에도 `ai-title`로 남는다. `[claude] session_title = false`로 끈다), `rename_session`(사용자가 세션 이름을 바꿀 때. 프로세스가 없으면 다음에 띄운 뒤). 모델이 읽는 글은 아니다 | 앞 셋은 늘, 뒤 넷은 적은 때 | `agent_launch.controlRequests`, 원본(`porchr raw`, `by: porchr`, 사용자가 한 것은 `by: user`) |
 | 사용량 한도 뒤 이어 가는 글 | `Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.` (Claude Code 터미널이 자동으로 이어 갈 때 보내는 글 그대로, `porchr-claude/src/normalize.rs` `USAGE_LIMIT_CONTINUE`). **영어 하나** | 사용량 한도로 끝난 턴 뒤 한도가 풀리고 1분 뒤 (잇달아 3번까지, [ADR-0037](docs/adr/0037-usage-limit-auto-continue.md)). `[claude] auto_continue_at_usage_limit`·Claude Code `autoContinueAtUsageLimit`로 끈다 | 원본 `in` 줄(`by: porchr`), `auto_continue` 이벤트(`continued`의 `text`) |
 | 거절할 때 보내는 글 | 사용자가 이유를 쓰지 않으면 `The user declined (porchr)` | 권한 요청을 거절할 때 | `permission_resolved.sentMessage` |
 | 질문에 답하지 않을 때 보내는 글 | `The user did not answer the question (porchr)` | 질문을 거절할 때 | `elicitation_resolved.sentMessage` |
@@ -152,7 +152,7 @@ porchr-ui 대화 화면에는 이것을 두지 않는다 (가독성). `porchr ev
 | 어디 | 무엇 | 값 |
 |---|---|---|
 | 원본 줄마다 | `ts`, `dir` | porchr가 주고받은 시각(ms), `in`(porchr → CLI 표준 입력)·`out`(CLI 표준 출력)·`err`(CLI 표준 에러) |
-| 원본 `in` 줄 | `by` | `user`(사용자가 한 것: 보낸 글, 권한·질문 답, 턴 멈추기, 직접 넘긴 흐름 보고), `porchr`(porchr가 스스로: `initialize`, `mcp_status`, `get_settings`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기, 사용량 한도가 풀린 뒤 이어 가는 글) 또는 `agent`(다른 세션의 에이전트가 보낸 우편함 글, sub의 끝 보고, 앞 단계 에이전트의 흐름 보고) |
+| 원본 `in` 줄 | `by` | `user`(사용자가 한 것: 보낸 글, 권한·질문 답, 턴 멈추기, 직접 넘긴 흐름 보고, 권한 모드 바꾸기, `@` 후보, 세션 이름 바꾸기), `porchr`(porchr가 스스로: `initialize`, `mcp_status`, `get_settings`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기, 사용량 한도가 풀린 뒤 이어 가는 글, 세션 제목 묻기, 프로세스가 없을 때 바꾼 이름을 띄운 뒤 알리기) 또는 `agent`(다른 세션의 에이전트가 보낸 우편함 글, sub의 끝 보고, 앞 단계 에이전트의 흐름 보고) |
 | 원본 `in` 줄 (`by: agent`) | `fromSession` | 보낸 세션. 여러 세션의 글을 한 턴에 묶었으면 맨 앞 글의 세션 (글마다의 보낸 세션은 `session_message` 이벤트) |
 | 원본 `in` 줄 (`by: user`) | `client` | 그 일을 한 클라이언트가 `core.hello`에서 알린 이름 그대로 (`porchr-ui`, `porchr-cli`). hello를 하지 않은 연결이면 없다 |
 | 원본, CLI를 띄울 때마다 한 줄 | 실행 머리줄 `{"ts","dir":"run","format","porchr","adapter","adapterVersion","launchId"}` | 원본 형식(2), porchr 버전, 어댑터 이름·버전, 실행 id. 다음 머리줄까지의 줄은 그 실행의 것이다 |

@@ -45,12 +45,23 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 ## 세션 이름·트리 차례
 
 - 이름: `session.json`에 자동 이름 `title`(첫 질문의 앞부분, 출처 `titleSource`)과 사용자가 바꾼 이름 `userTitle`을 따로 둔다. 사용자 이름이 늘 이기고, 지우면 자동 이름으로 돌아간다. 목록의 `title`·`titleSource`는 `Session::info`가 고른다. 자동 이름은 턴을 여는 `Session::mark_turn_start` 한 곳에서 정한다 (`/clear` 새 세션·흐름의 다음 단계도 같은 길이고, `/clear` 새 세션은 사용자 이름을 이어받지 않는다)
+- CLI 제목 (로드맵 U-b): 세션의 첫 질문의 턴이 끝나면 (`route.rs`의 턴 끝 → `Hub::title_after_turn`, 턴 끝을 막지 않게 답은 따로 기다린다) 한 번 `generate_session_title`을 묻고 받은 제목을 자동 이름(출처 `agent`)으로 둔다. 물은 것은 `session.json`의 `titleAsked`에 적는다 (`false`: 아직, `true`: 물었거나 묻지 않고 지나갔다, 칸이 없으면 그전 세션이라 묻지 않는다). 슬래시 명령뿐인 질문과 글로 열지 않은 턴은 건너뛴다 (`Session::take_title_request`). 글은 그 턴을 연 글이고 쉬는 상태가 되기 전에 옮겨 둔다(`ended_prompt`): 다음 질문이 바로 와도 섞이지 않게. `[claude] session_title = false`로 끈다 (턴 끝마다 읽는다)
+- CLI 쪽 이름: 사용자가 이름을 바꾸면 (`Hub::rename`) 프로세스가 있으면 `rename_session`을 보낸다 (`Hub::tell_cli_name`). 알릴 이름은 사용자 이름, 지웠으면 그때 보이는 자동 이름이고, 사용자가 이름을 바꾼 적이 없으면 알리지 않는다. CLI에 마지막으로 알린 이름은 `session.json`의 `agentTitle`: 답 전에 적고 받지 못하면 되돌린다. 프로세스가 없었으면 다음에 띄운 뒤 `ensure_process`가 알린다 (같으면 보내지 않는다)
+- CLI가 알린 이름(`session_title_changed`, `AgentSink::agent_title_changed`)이 porchr가 그 프로세스에 알린 이름(`--resume`하면 CLI가 띄울 때 알려 둔 이름을 다시 알린다)이나 보이는 이름이면 되돌림이라 그냥 둔다. 아니면 사용자가 CLI 쪽에서 바꾼 것(`/rename`, 다른 곳에서 바꾼 뒤 이어가기)이라 사용자 이름으로 받고 `agentTitle`에 적는다 (다시 알리지 않는다)
 - `session_renamed`는 기록일 뿐 활동이 아니다: 마지막 활동 시각(`updatedTs`, 코어가 다시 뜰 때도)과 턴의 마지막 글 잇기를 건드리지 않는다
 - 순서 값: `session.json`의 `order` (없으면 `createdTs`). 같은 묶음(같은 폴더의 main끼리, 같은 main의 sub끼리) 안에서 큰 것이 위, 같으면 세션 id가 큰 것이 위. `session.reorder`는 먼저 묶음 전부를 그 차례로 놓고 같은 값을 아래부터 올려 서로 다르게 만든 뒤(올리기만 해서 새 세션은 여전히 맨 위) 두 값을 맞바꾼다. 값이 바뀐 세션은 모두 저장하고 알린다
 - `/clear`로 갈린 새 세션은 앞 세션의 순서 값을 이어받지 않는다: 만든 시각이라 그 묶음 맨 위로 간다 (새 대화는 새 세션처럼 보인다)
 - 폴더 차례: 상태 폴더의 `folder-order.json` 하나. 적힌 폴더가 그 차례로 위, 나머지는 그 뒤에 바이트 순 이름순. `folder.reorder`는 지금 차례(적힌 폴더 중 main이 남은 것 → 나머지)에서 두 자리를 바꿔 전부 다시 적는다 (`crates/porchr-core/src/hub/tree.rs`)
 - `porchr ls`도 같은 차례로 보인다 (`tree_order`)
 - RPC: `session.rename` `session.reorder` `folder.order` `folder.reorder`, 알림 `folders.changed` (이름·순서 값이 바뀌면 `sessions.changed`)
+
+## 제어 요청 (로드맵 U-b)
+
+- 경계: `AgentProcess::control(ControlRequest, by)`는 보내기만 하고 기다릴 것(oneshot)을 돌려준다. 답은 경로 목록·바뀐 모드·제목·받음, 못 받으면 거절(CLI의 글·코드)·답 없음·못 한다 (`adapter.rs`). Claude 어댑터는 요청 id마다 기다리고 읽는 쪽이 그 id의 `control_response`를 넘긴다 (원본에는 그대로, 프로세스가 끝나면 남은 것은 답 없음, `porchr-claude/src/process.rs`)
+- `session.file_suggestions`: 프로세스가 있으면 CLI에 (2초), 그 프로세스에서 비지 않은 답(빈 글이 아닌 질문의)을 받은 적이 없는데 답이 비면 100ms마다 4번까지 다시 묻는다 (Claude Code는 첫 요청이 색인을 만들기 시작하고 답은 기다리지 않는다). 프로세스가 없거나 끝까지 비거나 답이 없으면 코어가 세션 폴더에서 (`files.rs`: `ignore` crate, 2만 항목까지, 5초 캐시)
+- `session.permission_mode.set`: 세션마다 하나씩(`Session::mode_lock`). 지금 모드는 그 프로세스에서 CLI가 알린 마지막 모드(`session_state.permissionMode`, 첫 턴 전에는 `initialize` 답), 없으면 띄울 때 넘긴 모드. 다음 모드 차례는 어댑터가 준다 (`AgentAdapter::next_permission_modes`). 프로세스가 없으면 `ensure_process`로 띄운 뒤
+- 띄우기만 한 프로세스: `started`는 첫 질문을 보냈을 때 켠다 (`Hub::send_prompt` → `Session::note_prompted`). Claude Code는 첫 턴이 돌 때 대화 기록을 써서, 질문 없이 끝난 프로세스의 대화는 `--resume`할 수 없다
+- RPC는 연결마다 차례대로 답한다: 권한 모드 바꾸기가 claude를 띄우는 동안(몇 초) 같은 연결의 다음 요청은 기다린다
 
 ## 검색 (ADR-0026)
 

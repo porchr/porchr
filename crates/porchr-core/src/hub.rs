@@ -28,6 +28,7 @@ use tokio::sync::{broadcast, Notify};
 pub(crate) mod autocontinue;
 mod flow;
 mod mailbox;
+mod tree;
 pub use mailbox::{MAX_RUNNING_SUBS, RATE_MAX, RATE_WINDOW_MS};
 
 pub struct Hub {
@@ -1983,6 +1984,7 @@ mod tests {
         sink.event(EventBody::SessionState(SessionStatePatch { model: Some("opus".into()), tools: Some(9), ..Default::default() }));
         turn_end(&sink, &a.id, None);
         assert_eq!(hub.list().len(), 1, "대화 id가 같으면 가르지 않는다");
+        hub.rename(&a, Some("앞 세션 이름".into())).unwrap();
 
         hub.prompt(&a, "/clear".into(), &Author::user(None)).unwrap();
         let before = a.last_seq();
@@ -1996,6 +1998,7 @@ mod tests {
         let (ai, bi) = (a.info(), b.info());
         assert_eq!((ai.cleared_to.clone(), bi.cleared_from.as_deref()), (vec![new_id.clone()], Some(a.id.as_str())));
         assert_eq!((bi.cwd.as_str(), bi.agent.as_str(), bi.title.as_deref(), bi.started), (ai.cwd.as_str(), "claude", None, true));
+        assert_eq!((bi.title_source, ai.title.as_deref()), (None, Some("앞 세션 이름")), "새 세션은 사용자가 바꾼 이름을 이어받지 않는다");
         assert_eq!(b.permission_mode(), (Some("auto".into()), Some(ValueOrigin::Session)), "권한 모드를 이어받는다");
         // `/clear` 턴은 통째로 앞 세션에, 그 끝에 이어짐
         assert_eq!(kinds(&a, before), ["session_state", "turn_ended", "session_state", "session_cleared", "session_state"]);
@@ -2040,6 +2043,7 @@ mod tests {
         hub.prompt(&b, "새 대화의 첫 질문".into(), &Author::user(None)).unwrap();
         assert_eq!(adapter.specs.lock().unwrap().len(), 1);
         assert_eq!(b.info().title.as_deref(), Some("새 대화의 첫 질문"), "제목은 새 세션의 첫 글");
+        assert_eq!(store::read_meta(b.dir()).unwrap().title_source, Some(porchr_proto::TitleSource::Prompt), "자동 이름의 출처도 적는다");
         turn_end(&sink, &new_id, None);
         assert_eq!(hub.list().len(), 2);
         // 앞 세션으로 돌아가 보내면 앞 대화를 잇는 새 프로세스

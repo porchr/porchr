@@ -110,6 +110,9 @@ hub.session_not_found_short:
 hub.session_not_found:
   en: "no such session: %{key}"
   ko: "세션이 없다: %{key}"
+hub.rename_failed:
+  en: "could not save the session name: %{error}"
+  ko: "세션 이름을 저장하지 못했다: %{error}"
 hub.session_ambiguous:
   en: "more than one session starts with %{key}"
   ko: "%{key} 로 시작하는 세션이 여러 개다"

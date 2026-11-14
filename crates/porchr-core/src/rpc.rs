@@ -281,6 +281,11 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             let (sub, message) = hub.spawn(&parent, p.cwd.as_deref(), p.text, lang).await?;
             to_value(porchr_proto::rpc::SpawnResult { session: sub.info(), message })
         }
+        method::SESSION_RENAME => {
+            let p: porchr_proto::rpc::RenameParams = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            to_value(hub.rename(&s, p.title)?)
+        }
         method::SESSION_RESULT => {
             let p: SessionRef = parse(params)?;
             let s = hub.resolve(&p.session_id)?;

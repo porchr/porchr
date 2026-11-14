@@ -275,6 +275,7 @@ impl Session {
     pub fn info(&self) -> SessionInfo {
         let flow = self.flow.lock().unwrap().clone();
         let g = self.inner.lock().unwrap();
+        let (title, title_source) = shown_title(&g.meta);
         SessionInfo {
             session_id: self.id.clone(),
             agent: self.agent.clone(),
@@ -286,12 +287,8 @@ impl Session {
             permission_mode: g.meta.permission_mode.clone(),
             pending_permissions: g.pending.values().filter_map(|p| p.permission().cloned()).collect(),
             pending_elicitations: g.pending.values().filter_map(|p| p.elicitation().map(ElicitationRequest::pending)).collect(),
-            title: g.meta.user_title.clone().or_else(|| g.meta.title.clone()),
-            title_source: match (&g.meta.user_title, &g.meta.title) {
-                (Some(_), _) => Some(TitleSource::User),
-                (None, Some(_)) => Some(g.meta.title_source.unwrap_or(TitleSource::Prompt)),
-                (None, None) => None,
-            },
+            title,
+            title_source,
             order: Some(g.meta.order.unwrap_or(self.created_ts)),
             updated_ts: Some(g.updated_ts),
             cleared_from: g.meta.cleared_from.clone(),
@@ -528,6 +525,37 @@ impl Session {
         self.notify_changed();
     }
 
+    /// 사용자가 정한 이름으로 바꾼다 (`session.rename`, None이면 지워 자동 이름으로. 다듬은 이름을 받는다). 보이는 이름이 그대로면
+    /// 아무것도 하지 않는다: 이름 창을 고치지 않고 닫아도 자동 이름을 사용자 이름으로 굳히지 않게. 사용자 이름이 없는데 지우라는 것도 같다.
+    /// 바꿨으면 저장하고 `session_renamed`를 남기고 목록에 알린다. 저장하지 못하면 되돌리고 오류
+    pub fn rename(&self, user_title: Option<String>) -> Result<Option<porchr_proto::SessionRenamed>> {
+        let (meta, previous, old) = {
+            let mut g = self.inner.lock().unwrap();
+            let (previous, _) = shown_title(&g.meta);
+            let same = match &user_title {
+                Some(t) => previous.as_deref() == Some(t.as_str()),
+                None => g.meta.user_title.is_none(),
+            };
+            if same {
+                return Ok(None);
+            }
+            let old = std::mem::replace(&mut g.meta.user_title, user_title.clone());
+            (g.meta.clone(), previous, old)
+        };
+        if let Err(e) = self.save_meta(&meta) {
+            let mut g = self.inner.lock().unwrap();
+            if g.meta.user_title == user_title {
+                g.meta.user_title = old;
+            }
+            return Err(e);
+        }
+        let (title, source) = shown_title(&meta);
+        let renamed = porchr_proto::SessionRenamed { title, source: source.unwrap_or(TitleSource::Prompt), previous };
+        self.emit(EventBody::SessionRenamed(renamed.clone()));
+        self.notify_changed();
+        Ok(Some(renamed))
+    }
+
     /// 새 세션에 옮길 에이전트 상태: 합친 `session_state`(state 밖), 마지막 사용률, 마지막 실행 기록 (ADR-0033)
     pub fn agent_snapshot(&self) -> (SessionStatePatch, Option<RateLimit>, Option<AgentLaunch>) {
         let g = self.inner.lock().unwrap();
@@ -752,6 +780,7 @@ impl Session {
             }
             if title.is_some() {
                 g.meta.title = title;
+                g.meta.title_source = Some(TitleSource::Prompt);
             }
             (g.meta.turns, g.meta.clone())
         };
@@ -1242,6 +1271,15 @@ pub(crate) fn read_board_file(path: &Path) -> Result<porchr_proto::Board> {
         Ok(md) => Ok(board::parse(&md, &[]).board),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(porchr_proto::Board::default()),
         Err(e) => Err(anyhow::Error::new(e).context(t!("board.read_failed", path = path.display()))),
+    }
+}
+
+/// 보이는 이름과 그 출처: 사용자가 바꾼 이름, 없으면 자동 이름 (출처가 적혀 있지 않으면 첫 질문: 출처 칸이 생기기 전 세션)
+fn shown_title(m: &SessionMeta) -> (Option<String>, Option<TitleSource>) {
+    match (&m.user_title, &m.title) {
+        (Some(u), _) => (Some(u.clone()), Some(TitleSource::User)),
+        (None, Some(t)) => (Some(t.clone()), Some(m.title_source.unwrap_or(TitleSource::Prompt))),
+        (None, None) => (None, None),
     }
 }
 

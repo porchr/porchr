@@ -68,3 +68,12 @@
 - **bypass 경고 원문:** 위 "결정"에 적은 글("Only use this mode in isolated environments…")과 다르다 (그 글을 어디서 옮겼는지는 적혀 있지 않다). 실제로 옮긴 것은 Claude Code 2.1.319 실행 파일의 bypass 경고 창(`BypassPermissionsModeDialog`) 글 전부다: 제목 "WARNING: Claude Code running in Bypass Permissions mode", 문단 셋 ("In Bypass Permissions mode, Claude Code will not ask for your approval before running potentially dangerous commands." / "This mode should only be used in a sandboxed container/VM that has restricted internet access and can easily be restored if damaged." / "By proceeding, you accept all responsibility for actions taken while running in Bypass Permissions mode."), 주소 https://code.claude.com/docs/en/security. 코드는 `porchr/crates/porchr-claude/src/lib.rs`
 - **설정 파일을 읽지 못하거나 모르는 모드면** claude를 띄우지 않고 알린다 (사용자가 적은 모드를 모른 채 다른 모드로 띄우지 않게)
 - "porchr가 더한 것" 기록: `agent_launch`의 `permission_mode` 갈래에 `origin` (`session`·`config`·`setup`). 화면에는 두지 않는다 (ADR-0025)
+
+## 추가 (2026-11-14): 이어가기는 세션 안에서 바꾼 모드로 (로드맵 U-b2)
+사용자 결정 "추천대로" (점검 때 묻기, 로드맵 U-b에서 세션 안에서 권한 모드 바꾸기(Shift+Tab)를 넣은 뒤)
+- **까닭:** Claude Code `--resume`은 대화 기록의 마지막 권한 모드를 잇는다. porchr는 늘 `--permission-mode`를 넘겨 그 인자가 이기므로, 세션 안에서 바꾼 모드(Shift+Tab, 계획 모드 끝)가 다시 띄우면 사라졌다
+- **정한 것:** 코어가 CLI가 마지막으로 알린 모드를 세션에 남긴다 (`session.json` `agentPermissionMode`). 이어가기로 다시 띄울 때 그것이 세션에 정한 모드와 다르면 그 모드를 넘기고, 갈래의 `origin`은 `agent`. 위 "모드를 정하는 때"의 "이어가기는 남긴 모드 그대로"를 이것으로 바꾼다
+- 세션에 정한 모드는 그대로다: 질문 없이 끝난 프로세스 뒤(이어갈 대화가 없다), 흐름의 다음 단계, sub는 정한 모드로 뜬다. `/clear`로 갈린 새 세션은 넘어온 프로세스의 지금 모드를 이어받는다
+- 세션에 정한 모드가 없으면 (모드를 넘기지 않는 세션) 그대로 넘기지 않는다: Claude Code가 스스로 마지막 모드를 잇는다
+- CLI의 `default`는 `--permission-mode manual`로 넘긴다 (`--permission-mode`의 고르기에 `default`가 없다, 2.1.325)
+- bypass로 띄운 세션에서 다른 모드로 바꿨으면 다시 띄운 뒤로는 bypass가 Shift+Tab 차례에서 빠진다 (그렇게 띄운 프로세스만 bypass가 된다)

@@ -71,6 +71,8 @@ pub struct Hub {
     flow_starting: Mutex<std::collections::HashSet<String>>,
     /// 띄울 때 사용자의 문이 켜져 있던 실행 id (그 프로세스는 `flow_handoff`를 묻지 않고 부른다: 그 뒤 문을 꺼도 사용자에게 묻는다)
     launch_gates: Mutex<std::collections::HashSet<String>>,
+    /// 세션 트리의 차례 바꾸기는 하나씩 (`session.reorder`·`folder.reorder`가 읽고 맞바꾸고 적기까지)
+    tree_lock: Mutex<()>,
 }
 
 /// 설정 파일을 (다시) 읽었을 때: 글 언어를 맞추고 맥락 보드 칸을 돌려준다 (읽지 못하면 없음). 알릴 것은 코어 기록에
@@ -228,6 +230,7 @@ impl Hub {
             flow_settled: Mutex::new(HashMap::new()),
             flow_starting: Mutex::new(std::collections::HashSet::new()),
             launch_gates: Mutex::new(std::collections::HashSet::new()),
+            tree_lock: Mutex::new(()),
         });
         hub.tag_flow_sessions();
         Ok(hub)

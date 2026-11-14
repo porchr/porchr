@@ -556,6 +556,29 @@ impl Session {
         Ok(Some(renamed))
     }
 
+    /// 세션 트리의 순서 값 (사용자가 옮긴 적이 없으면 만든 시각)
+    pub fn order(&self) -> u64 {
+        self.inner.lock().unwrap().meta.order.unwrap_or(self.created_ts)
+    }
+
+    /// 순서 값을 적는다 (`session.reorder`): 저장하고 목록에 알린다. 저장하지 못하면 되돌리고 오류
+    pub fn set_order(&self, order: u64) -> Result<()> {
+        let (meta, old) = {
+            let mut g = self.inner.lock().unwrap();
+            let old = g.meta.order.replace(order);
+            (g.meta.clone(), old)
+        };
+        if let Err(e) = self.save_meta(&meta) {
+            let mut g = self.inner.lock().unwrap();
+            if g.meta.order == Some(order) {
+                g.meta.order = old;
+            }
+            return Err(e);
+        }
+        self.notify_changed();
+        Ok(())
+    }
+
     /// 새 세션에 옮길 에이전트 상태: 합친 `session_state`(state 밖), 마지막 사용률, 마지막 실행 기록 (ADR-0033)
     pub fn agent_snapshot(&self) -> (SessionStatePatch, Option<RateLimit>, Option<AgentLaunch>) {
         let g = self.inner.lock().unwrap();

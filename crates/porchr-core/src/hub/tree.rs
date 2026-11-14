@@ -6,7 +6,7 @@
 
 use super::{rpc_err, Hub};
 use crate::session::Session;
-use porchr_proto::rpc::{code, RpcError};
+use porchr_proto::rpc::{code, ReorderResult, RpcError};
 use porchr_proto::SessionInfo;
 use std::sync::Arc;
 
@@ -36,6 +36,48 @@ impl Hub {
     pub fn rename(&self, s: &Arc<Session>, title: Option<String>) -> Result<SessionInfo, RpcError> {
         s.rename(clean_title(title.as_deref())).map_err(|e| rpc_err(code::INTERNAL, t!("hub.rename_failed", error = format!("{e:#}"))))?;
         Ok(s.info())
+    }
+
+    /// `session.reorder`: 같은 묶음(같은 폴더의 main끼리, 같은 main의 sub끼리)의 두 세션이 순서 값을 맞바꾼다. 둘 다 `order`에
+    /// 적고 저장하고 두 세션의 `sessions.changed`를 알린다. 같은 세션이거나 다른 묶음이면 `INVALID_PARAMS`.
+    /// 폴더는 UI처럼 `cwd` 글 그대로 맞댄다 (트리가 폴더를 그 글로 묶는다)
+    pub fn reorder(&self, a: &Arc<Session>, b: &Arc<Session>) -> Result<ReorderResult, RpcError> {
+        if a.id == b.id {
+            return Err(rpc_err(code::INVALID_PARAMS, t!("hub.reorder_same", id = a.id)));
+        }
+        let same_group = match (a.parent_id(), b.parent_id()) {
+            (None, None) => a.cwd.as_os_str() == b.cwd.as_os_str(),
+            (Some(p), Some(q)) => p == q,
+            _ => false,
+        };
+        if !same_group {
+            return Err(rpc_err(code::INVALID_PARAMS, t!("hub.reorder_other_group", a = a.id, b = b.id)));
+        }
+        let _one = self.tree_lock.lock().unwrap();
+        let (old_a, old_b) = (a.order(), b.order());
+        let (new_a, new_b) = swapped((old_a, &a.id), (old_b, &b.id));
+        let failed = |e: anyhow::Error| rpc_err(code::INTERNAL, t!("hub.order_save_failed", error = format!("{e:#}")));
+        a.set_order(new_a).map_err(failed)?;
+        if let Err(e) = b.set_order(new_b) {
+            let _ = a.set_order(old_a);
+            return Err(failed(e));
+        }
+        Ok(ReorderResult { session_id: a.id.clone(), order: new_a, with: b.id.clone(), with_order: new_b })
+    }
+}
+
+/// 두 세션의 새 순서 값: 맞바꾼다. 값이 같으면(같은 밀리초에 만든 세션) 맞바꿔도 자리가 그대로라(세션 id가 큰 것이 위),
+/// 아래였던 쪽(id가 작은 쪽)을 1 올린다
+fn swapped((a, a_id): (u64, &str), (b, b_id): (u64, &str)) -> (u64, u64) {
+    if a != b {
+        return (b, a);
+    }
+    match (a_id < b_id, a.checked_add(1)) {
+        (true, Some(up)) => (up, b),
+        (false, Some(up)) => (a, up),
+        // 더 올릴 수 없으면 위였던 쪽을 내린다
+        (true, None) => (a, b - 1),
+        (false, None) => (a - 1, b),
     }
 }
 
@@ -176,6 +218,82 @@ mod tests {
         let shown = |id: &str| hub.resolve(id).map(|x| (x.info().title, x.info().title_source)).unwrap();
         assert_eq!(shown(&sid), (Some("첫 질문".into()), Some(TitleSource::Prompt)));
         assert_eq!(shown(&tid), (Some("마지막 이름".into()), Some(TitleSource::User)));
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 트리에서 `a`가 `b`보다 위인가 (UI와 같다: 순서 값이 큰 것이 위, 같으면 세션 id가 큰 것이 위)
+    fn above(a: &Session, b: &Session) -> bool {
+        (a.info().order, &a.id) > (b.info().order, &b.id)
+    }
+
+    #[test]
+    fn equal_order_values_still_swap_places() {
+        assert_eq!(swapped((5, "a"), (9, "b")), (9, 5));
+        assert_eq!(swapped((5, "a"), (5, "b")), (6, 5), "아래였던 쪽(id가 작은 쪽)을 올린다");
+        assert_eq!(swapped((5, "b"), (5, "a")), (5, 6));
+        assert_eq!(swapped((u64::MAX, "a"), (u64::MAX, "b")), (u64::MAX, u64::MAX - 1), "더 올릴 수 없으면 위였던 쪽을 내린다");
+    }
+
+    /// 같은 묶음의 두 세션이 순서 값을 맞바꾼다. 다른 묶음·같은 세션은 거절하고, 코어를 다시 띄워도 남는다
+    #[test]
+    fn reorder_swaps_order_values_within_one_group() {
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        let paths = temp_paths();
+        let (x, y) = (folder(&paths, "x"), folder(&paths, "y"));
+        let hub = load(&paths);
+        let main = |cwd: &str| hub.create("claude", cwd, None).unwrap();
+        let (m1, m2, m3) = (main(&x), main(&x), main(&y));
+        let sub = |parent: &Session| hub.create_in("claude", &x, None, Some(&parent.id)).unwrap();
+        let (s1, s2, s3) = (sub(&m1), sub(&m1), sub(&m2));
+        assert_eq!(m1.info().order, Some(m1.created_ts), "처음 순서 값은 만든 시각 (새 세션이 맨 위)");
+
+        // 맞바꾸고 둘 다 저장, 둘 다 sessions.changed
+        m1.set_order(100).unwrap();
+        m2.set_order(200).unwrap();
+        let mut rx = hub.changes_tx.subscribe();
+        let r = hub.reorder(&m1, &m2).unwrap();
+        assert_eq!((r.session_id.as_str(), r.order, r.with.as_str(), r.with_order), (m1.id.as_str(), 200, m2.id.as_str(), 100));
+        assert_eq!((m1.info().order, m2.info().order), (Some(200), Some(100)));
+        assert_eq!((store::read_meta(m1.dir()).unwrap().order, store::read_meta(m2.dir()).unwrap().order), (Some(200), Some(100)));
+        let changed: Vec<(String, Option<u64>)> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|c| if let SessionChange::Updated(i) = c { Some((i.session_id.clone(), i.order)) } else { None })
+            .collect();
+        assert!(changed.contains(&(m1.id.clone(), Some(200))) && changed.contains(&(m2.id.clone(), Some(100))), "{changed:?}");
+
+        // 값이 같으면 다르게 만든다: 자리가 실제로 바뀐다
+        m1.set_order(300).unwrap();
+        m2.set_order(300).unwrap();
+        let was_above = above(&m1, &m2);
+        let r = hub.reorder(&m1, &m2).unwrap();
+        assert_ne!(r.order, r.with_order);
+        assert_eq!(above(&m1, &m2), !was_above, "같은 값이면 세션 id로 가르던 자리가 바뀐다");
+        // 반대로도
+        let was_above = above(&m1, &m2);
+        hub.reorder(&m2, &m1).unwrap();
+        assert_eq!(above(&m1, &m2), !was_above);
+
+        // 같은 main의 sub끼리
+        s1.set_order(10).unwrap();
+        s2.set_order(20).unwrap();
+        hub.reorder(&s2, &s1).unwrap();
+        assert_eq!((s1.info().order, s2.info().order), (Some(20), Some(10)));
+
+        // 다른 묶음·같은 세션은 거절하고 아무것도 바꾸지 않는다
+        let before: Vec<Option<u64>> = [&m1, &m2, &m3, &s1, &s3].iter().map(|s| s.info().order).collect();
+        for (a, b, why) in [(&m1, &m3, "다른 폴더의 main"), (&m1, &s1, "main과 sub"), (&s1, &s3, "다른 main의 sub"), (&s3, &m2, "sub와 그 main")] {
+            let e = hub.reorder(a, b).unwrap_err();
+            assert_eq!(e.code, code::INVALID_PARAMS, "{why}");
+            assert!(e.message.contains("같은 묶음"), "{why}: {}", e.message);
+        }
+        let e = hub.reorder(&m1, &m1).unwrap_err();
+        assert_eq!((e.code, e.message.contains("같은 세션")), (code::INVALID_PARAMS, true), "{}", e.message);
+        assert_eq!([&m1, &m2, &m3, &s1, &s3].iter().map(|s| s.info().order).collect::<Vec<_>>(), before);
+
+        // 코어를 다시 띄워도 남는다
+        let want: Vec<(String, Option<u64>)> = [&m1, &m2, &s1, &s2].iter().map(|s| (s.id.clone(), s.info().order)).collect();
+        drop((m1, m2, m3, s1, s2, s3, hub));
+        let hub = load(&paths);
+        assert_eq!(want.iter().map(|(id, _)| (id.clone(), hub.resolve(id).unwrap().info().order)).collect::<Vec<_>>(), want);
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 }

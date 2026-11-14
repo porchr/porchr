@@ -575,7 +575,7 @@ m = l["mcpServers"][0]
 assert m["name"] == "porchr" and m["instructions"].startswith("porchr context board:") and "language of the conversation" in m["instructions"], m
 assert [t["name"] for t in m["tools"]] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"], "main에는 세션 조율 도구 넷과 흐름 넘기기도 (ADR-0035·0036)"
 assert m["allowedTools"] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_wait", "flow_handoff"], m["allowedTools"]
-assert l["controlRequests"] == ["initialize", "mcp_status", "get_settings"]
+assert l["controlRequests"] == ["initialize", "mcp_status", "get_settings", "file_suggestions", "set_permission_mode", "generate_session_title", "rename_session"], l["controlRequests"]
 outs = [e["payload"] for e in evs if e["kind"] == "agent_output"]
 assert any(o["kind"] == "stderr" and o["text"] == "가짜 경고: 무엇" for o in outs), outs
 assert any(o["kind"] == "task_notification" for o in outs), outs
@@ -1366,10 +1366,10 @@ assert seen >= 1 and not leaks, (seen, leaks[:5])
 PY
 pass "모든 시험 세션에서 porchr가 보낸 글(질문·우편함 글·흐름 보고)의 되돌림은 출력이 되지 않는다"
 
-# 제어 요청 (로드맵 U-b, Claude Code 2.1.323 모양): 입력창 @ 후보(session.file_suggestions), 권한 모드 바꾸기(session.permission_mode.set,
-# Shift+Tab). 가짜 claude가 진짜 모양으로 답한다
+# 제어 요청 넷 (로드맵 U-b, Claude Code 2.1.323 모양): 입력창 @ 후보(session.file_suggestions), 권한 모드 바꾸기(session.permission_mode.set,
+# Shift+Tab), 세션 이름 = CLI 제목(generate_session_title, 첫 질문의 턴 끝에 한 번), 이름 알리기(rename_session). 가짜 claude가 진짜 모양으로 답한다
 "$BIN" stop > /dev/null
-export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_CONTROL_LOG="$TMP/control.log" PORCHR_FAKE_NAME_DIR="$TMP/names"
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_CONTROL_LOG="$TMP/control.log" PORCHR_FAKE_NAME_DIR="$TMP/names" PORCHR_FAKE_TITLES=1 PORCHR_FAKE_ARGV_LOG="$TMP/argv-ub.log"
 mkdir -p "$TMP/names"
 FILES="$TMP/files"; mkdir -p "$FILES/src/core" "$FILES/docs" "$FILES/.secret"
 git -C "$FILES" init -q
@@ -1407,8 +1407,8 @@ PY
 }
 # JSON 값으로 같은가 (키 차례는 보지 않는다)
 same() { python3 -I -c 'import json,sys; sys.exit(0 if json.loads(sys.argv[1])==json.loads(sys.argv[2]) else 1)' "$1" "$2"; }
-touch "$TMP/argv.log"
-launches() { wc -l < "$TMP/argv.log" | tr -d ' '; }
+touch "$TMP/argv-ub.log"
+launches() { wc -l < "$TMP/argv-ub.log" | tr -d ' '; }
 title_of() { python3 -I -c 'import json,sys; [print(s.get("title",""), s.get("titleSource","")) for s in json.loads(sys.argv[1]) if s["sessionId"]==sys.argv[2]]' "$(rpc session.list '{}')" "$1"; }
 
 # 프로세스가 없으면 코어가 세션 폴더에서 찾는다 (claude를 띄우지 않는다): .gitignore를 따르고 숨은 것은 빼고, 빈 query면 맨 위
@@ -1437,7 +1437,7 @@ L0="$(launches)"
 R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SF\"}")" || fail "permission_mode.set: $R"
 [ "$R" = '{"mode": "acceptEdits"}' ] || fail "다음 모드: $R"
 [ "$(launches)" = "$((L0 + 1))" ] || fail "프로세스가 없으면 띄운다"
-tail -1 "$TMP/argv.log" | grep -q -- '"--session-id"' || fail "새 세션은 --session-id로"
+tail -1 "$TMP/argv-ub.log" | grep -q -- '"--session-id"' || fail "새 세션은 --session-id로"
 "$BIN" events "$SF" > "$TMP/pm.jsonl"
 python3 -I - "$TMP/pm.jsonl" <<'PY' || fail "initialize의 지금 모드 → 바뀐 모드: $(grep permissionMode "$TMP/pm.jsonl")"
 import json, sys
@@ -1467,10 +1467,65 @@ pass "session.permission_mode.set: 띄운 뒤 바꾸기, 차례·건너뛰기·�
 # 띄우기만 하고 질문 없이 끝난 프로세스는 대화 기록이 없다: 다음에는 --resume하지 않는다
 "$BIN" close "$SF" > /dev/null
 "$BIN" prompt "$SF" "로그인이 5분 뒤 풀린다. 고쳐줘" --wait > /dev/null
-tail -1 "$TMP/argv.log" | grep -q -- '"--session-id"' || fail "질문 없이 끝난 프로세스 뒤에도 --session-id: $(tail -1 "$TMP/argv.log")"
+tail -1 "$TMP/argv-ub.log" | grep -q -- '"--session-id"' || fail "질문 없이 끝난 프로세스 뒤에도 --session-id: $(tail -1 "$TMP/argv-ub.log")"
 pass "띄우기만 하고 질문 없이 끝난 프로세스 뒤는 --session-id (대화 기록이 없다)"
 
+# 세션 이름 = CLI 제목: 첫 질문의 턴이 끝나면 한 번, porchr가 스스로 (by porchr), 글 그대로·persist
+wait_for '[ "$(title_of "$SF")" = "제목: 로그인이 5분 뒤 풀린다. 고쳐줘 agent" ]' || fail "자동 이름이 CLI 제목으로: $(title_of "$SF")"
+[ "$(raw_controls "$SF" generate_session_title)" = 'porchr None {"description": "로그인이 5분 뒤 풀린다. 고쳐줘", "persist": true}' ] || fail "원본: $(raw_controls "$SF" generate_session_title)"
+"$BIN" events "$SF" --text | grep -q "\[세션 이름 바꿈\] 제목: 로그인이 5분 뒤 풀린다. 고쳐줘" || fail "보이는 이름이 바뀌면 session_renamed"
+"$BIN" prompt "$SF" "둘째 질문" --wait > /dev/null
+sleep 0.3
+[ "$(controls "$SF" | tr ' ' '\n' | grep -c '^generate_session_title$')" = 1 ] || fail "제목은 한 번만 묻는다: $(controls "$SF")"
+pass "세션 이름 = CLI 제목 (첫 질문의 턴 끝에 한 번, by porchr, persist)"
+
+# 슬래시 명령뿐인 첫 질문은 건너뛰고 다음 턴 끝에. [claude] session_title = false로 끈다
+SS="$("$BIN" new --cwd "$FILES")"
+"$BIN" prompt "$SS" "/effort low" --wait > /dev/null
+sleep 0.3
+[ -z "$(controls "$SS")" ] || fail "슬래시 명령뿐인 질문 뒤에는 묻지 않는다: $(controls "$SS")"
+"$BIN" prompt "$SS" "README 정리" --wait > /dev/null
+wait_for '[ "$(title_of "$SS")" = "제목: README 정리 agent" ]' || fail "다음 턴 끝에 묻는다: $(title_of "$SS") / $(controls "$SS")"
+printf "$KO"'[claude]\nsession_title = false\n' > "$PORCHR_CONFIG"
+SO="$("$BIN" new --cwd "$FILES")"
+"$BIN" prompt "$SO" "끈 세션" --wait > /dev/null
+sleep 0.3
+[ -z "$(controls "$SO")" ] && [ "$(title_of "$SO")" = "끈 세션 prompt" ] || fail "꺼져 있으면 묻지 않는다: $(controls "$SO") / $(title_of "$SO")"
+printf "$KO" > "$PORCHR_CONFIG"
+pass "제목: 슬래시 명령뿐인 질문은 건너뛰고, [claude] session_title = false로 끈다"
+
+# 이름 알리기: 사용자가 이름을 바꾸면 CLI에도 (by user). CLI가 알리는 session_title_changed는 상태 신호(흐린 줄 아님)이고 되돌려 보내지 않는다
+"$BIN" rename "$SF" 내 이름 > /dev/null
+wait_for '[ -n "$(raw_controls "$SF" rename_session)" ]' || fail "프로세스가 있으면 rename_session"
+[ "$(raw_controls "$SF" rename_session)" = 'user porchr-cli {"title": "내 이름"}' ] || fail "원본: $(raw_controls "$SF" rename_session)"
+# CLI 쪽에서 바꾼 이름 (`/rename`): 사용자 이름으로 받는다
+"$BIN" prompt "$SF" "/rename CLI 쪽 이름" --wait > /dev/null
+wait_for '[ "$(title_of "$SF")" = "CLI 쪽 이름 user" ]' || fail "CLI 쪽에서 바꾼 이름은 사용자 이름: $(title_of "$SF")"
+[ "$(raw_controls "$SF" rename_session | wc -l | tr -d ' ')" = 1 ] || fail "CLI가 알린 이름을 되돌려 보내지 않는다: $(raw_controls "$SF" rename_session)"
+# 프로세스가 없을 때 바꾼 이름은 다음에 띄운 뒤 알린다 (by porchr). --resume의 session_title_changed(전 이름)는 사용자 이름이 되지 않는다
+"$BIN" close "$SF" > /dev/null
+"$BIN" rename "$SF" 닫힌 뒤 이름 > /dev/null
+[ "$(raw_controls "$SF" rename_session | wc -l | tr -d ' ')" = 1 ] || fail "프로세스가 없으면 보내지 않는다"
+"$BIN" prompt "$SF" "다시" --wait > /dev/null
+tail -1 "$TMP/argv-ub.log" | grep -q -- '"--resume"' || fail "질문한 세션은 --resume"
+[ "$(raw_controls "$SF" rename_session | tail -1)" = 'porchr None {"title": "닫힌 뒤 이름"}' ] || fail "띄운 뒤 알린다: $(raw_controls "$SF" rename_session)"
+sleep 0.3
+[ "$(title_of "$SF")" = "닫힌 뒤 이름 user" ] || fail "--resume이 알린 전 이름은 받지 않는다: $(title_of "$SF")"
+# 다른 곳에서 바꾼 뒤 --resume: 그 이름을 사용자 이름으로 받고 되돌려 보내지 않는다
+"$BIN" close "$SF" > /dev/null
+printf '밖에서 바꾼 이름' > "$TMP/names/$SF.name"
+"$BIN" prompt "$SF" "또" --wait > /dev/null
+wait_for '[ "$(title_of "$SF")" = "밖에서 바꾼 이름 user" ]' || fail "다른 곳에서 바꾼 이름: $(title_of "$SF")"
+sleep 0.3
+[ "$(raw_controls "$SF" rename_session | wc -l | tr -d ' ')" = 2 ] || fail "받은 이름은 되돌려 보내지 않는다: $(raw_controls "$SF" rename_session)"
+# 사용자 이름을 지우면 그때 보이는 자동 이름(CLI 제목)으로 알린다
+"$BIN" rename "$SF" > /dev/null
+wait_for '[ "$(raw_controls "$SF" rename_session | wc -l | tr -d " ")" = 3 ]' || fail "지우면 자동 이름으로 알린다"
+[ "$(raw_controls "$SF" rename_session | tail -1)" = 'user porchr-cli {"title": "제목: 로그인이 5분 뒤 풀린다. 고쳐줘"}' ] || fail "자동 이름: $(raw_controls "$SF" rename_session)"
+N="$(cat "$TMP"/state/sessions/*/events.jsonl | grep -c 'session_title_changed' || true)"; [ "$N" = 0 ] || fail "session_title_changed는 이벤트가 되지 않는다 (원본에만): $N"
+grep -q '"subtype": *"session_title_changed"' "$TMP/state/sessions/$SF/raw.jsonl" || fail "원본에는 남는다"
 "$BIN" stop > /dev/null
-unset PORCHR_FAKE_CONTROL_LOG PORCHR_FAKE_NAME_DIR
+unset PORCHR_FAKE_CONTROL_LOG PORCHR_FAKE_NAME_DIR PORCHR_FAKE_TITLES
+pass "이름 알리기: 바꾸면 CLI에도(by user), 없으면 띄운 뒤(by porchr), CLI 쪽 이름은 사용자 이름으로 받고 되돌리지 않는다, session_title_changed는 상태 신호"
 
 echo "PASS"

@@ -2,9 +2,12 @@
 //!
 //! - `session.file_suggestions`: 입력창 `@` 후보. 프로세스가 있으면 CLI에 묻고, 없거나 답이 비면 코어가 세션 폴더에서 찾는다 ([`crate::files`])
 //! - `session.permission_mode.set`: 세션 안에서 권한 모드 바꾸기 (그 CLI 터미널의 Shift+Tab). 프로세스가 없으면 띄운 뒤 바꾼다
+//! - 세션 이름 = CLI 제목: 첫 질문의 턴이 끝나면 한 번 CLI에 제목을 묻는다 (`[claude] session_title`, 기본 켬). 사용자 이름이 늘 이긴다
+//! - 이름 알리기: 사용자가 이름을 바꾸면 CLI에도 (프로세스가 없으면 다음에 띄운 뒤). CLI 쪽에서 바꾼 이름은 세션이 받는다
+//!   ([`Session`]의 `agent_title_changed`)
 
 use super::{rpc_err, Hub};
-use crate::adapter::{wait_answer, Author, ControlError, ControlReply, ControlRequest};
+use crate::adapter::{wait_answer, Author, ControlAnswer, ControlError, ControlReply, ControlRequest, ControlResult};
 use crate::session::Session;
 use porchr_proto::rpc::{code, FileSuggestion, FileSuggestionSource, FileSuggestionsResult, PermissionModeSetResult, RpcError, SkippedMode};
 use std::sync::Arc;
@@ -20,6 +23,25 @@ pub const SUGGEST_RETRY_GAP: Duration = Duration::from_millis(100);
 pub const MODE_WAIT: Duration = Duration::from_secs(15);
 /// 띄울 때 모드를 넘기지 않아(CLI 자기 설정) 지금 모드를 모를 때 CLI가 알릴 때까지(`initialize` 답) 기다리는 동안. 넘으면 차례 맨 앞으로 본다
 pub const MODE_KNOWN_WAIT: Duration = Duration::from_secs(3);
+
+/// 세션 제목: CLI의 답을 기다리는 동안 (작은 모델 호출 하나: 조사로 0.9~2.3초)
+pub const TITLE_WAIT: Duration = Duration::from_secs(60);
+/// 이름 알리기: CLI의 답을 기다리는 동안 (받지 못하면 알린 이름을 되돌려 다음에 띄울 때 다시 알린다)
+pub const RENAME_WAIT: Duration = Duration::from_secs(10);
+
+/// 답을 받으면 `then`. 이미 답이 있으면(못 한다, 못 보냈다) 바로, 아니면 따로 도는 작업에서 기다린다 (턴 끝·이름 바꾸기를 막지 않게).
+/// tokio 밖이면(동기 시험) 기다리지 않는다
+fn when_answered(mut answer: ControlAnswer, limit: Duration, then: impl FnOnce(ControlResult) + Send + 'static) {
+    match answer.try_recv() {
+        Ok(r) => then(r),
+        Err(tokio::sync::oneshot::error::TryRecvError::Closed) => then(Err(ControlError::NoAnswer)),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(async move { then(wait_answer(answer, limit).await) });
+            }
+        }
+    }
+}
 
 fn result(paths: Vec<String>, source: FileSuggestionSource) -> FileSuggestionsResult {
     FileSuggestionsResult { suggestions: paths.into_iter().map(|path| FileSuggestion { path }).collect(), source }
@@ -61,7 +83,16 @@ impl Hub {
         let deadline = Instant::now() + MODE_WAIT;
         {
             let _prompt = s.prompt_lock.lock().unwrap();
+            // 지웠거나 지우는 중인 세션에 claude를 띄우지 않는다 (띄우는 사이에 지웠으면 띄운 것을 닫는다, 우편함 전하기와 같다)
+            let gone = || rpc_err(code::SESSION_NOT_FOUND, t!("hub.session_not_found", key = s.id));
+            if !self.listed(s) {
+                return Err(gone());
+            }
             self.ensure_process(s)?;
+            if !self.listed(s) {
+                s.with_process(|p| p.close_input());
+                return Err(gone());
+            }
         }
         let tries = match &mode {
             Some(m) => vec![m.clone()],
@@ -89,6 +120,50 @@ impl Hub {
             all => all.iter().map(|x| format!("{}: {}", x.mode, x.error)).collect::<Vec<_>>().join("; "),
         };
         Err(rpc_err(code::AGENT_REFUSED, t!("hub.mode_refused", why = why)))
+    }
+
+    /// 턴 끝: 세션의 첫 질문의 턴이면 CLI에 제목을 묻는다 (porchr가 스스로, 한 번, [`Session::take_title_request`]). 받은 제목(다듬어
+    /// 비지 않으면)은 자동 이름(출처 `agent`). 없거나(null)·오류·답 없음이면 그대로 (첫 질문 이름). 설정은 턴 끝마다 읽는다
+    pub(crate) fn title_after_turn(&self, s: &Arc<Session>) {
+        let enabled = || crate::config::load(&self.paths.config).map(|c| c.claude.session_title()).unwrap_or(true);
+        let Some(description) = s.take_title_request(enabled) else { return };
+        let Some(answer) = s.with_process(|p| p.control(ControlRequest::GenerateTitle { description }, &Author::porchr())) else { return };
+        let s = s.clone();
+        when_answered(answer, TITLE_WAIT, move |r| match r {
+            Ok(ControlReply::Title(Some(t))) => {
+                if let Some(t) = super::clean_title(Some(&t)) {
+                    if let Err(e) = s.set_agent_title(t) {
+                        plog!("{}", t!("session.meta_save_failed", id = s.id, error = format!("{e:#}")));
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(e) => plog!("{}", t!("session.title_failed", id = s.id, error = format!("{e:?}"))),
+        });
+    }
+
+    /// 사용자 이름(지웠으면 그때 보이는 자동 이름)을 CLI에도 알린다 (CLI 쪽 이름도 porchr와 같게). CLI에 마지막으로 알린 이름과 같거나,
+    /// 사용자가 이름을 바꾼 적이 없거나, 프로세스가 없으면 보내지 않는다 (없으면 다음에 띄운 뒤 알린다: CLI에 알린 이름을 세션에 적어 둔다)
+    pub(crate) fn tell_cli_name(&self, s: &Arc<Session>, by: &Author) {
+        if !s.has_process() {
+            return;
+        }
+        let Some(name) = s.cli_name_to_tell() else { return };
+        // 보내기 전에 적는다: CLI가 답 앞에 알리는 그 이름(session_title_changed)을 되돌림으로 알아본다
+        let previous = s.note_cli_name(&name);
+        let Some(answer) = s.with_process(|p| p.control(ControlRequest::RenameSession { title: name.clone() }, by)) else {
+            s.undo_cli_name(&name, previous);
+            return;
+        };
+        let s = s.clone();
+        when_answered(answer, RENAME_WAIT, move |r| {
+            if let Err(e) = r {
+                if e != ControlError::Unsupported {
+                    plog!("{}", t!("session.cli_name_failed", id = s.id, title = name, error = format!("{e:?}")));
+                }
+                s.undo_cli_name(&name, previous);
+            }
+        });
     }
 
     /// 지금 모드: CLI가 알린 마지막 모드, 없으면 띄울 때 넘긴 모드. 둘 다 없으면(띄울 때 넘기지 않았다) CLI가 알릴 때까지 조금 기다리고,
@@ -144,6 +219,10 @@ pub(crate) mod tests {
 
         pub fn calls(&self) -> Vec<ControlRequest> {
             self.calls.lock().unwrap().iter().map(|(r, _)| r.clone()).collect()
+        }
+
+        pub fn sink(&self, i: usize) -> Arc<dyn AgentSink> {
+            self.sinks.lock().unwrap()[i].clone()
         }
     }
 
@@ -350,6 +429,109 @@ pub(crate) mod tests {
         s.exited(Some(0));
         hub.prompt(&s, "둘째".into(), &ui).unwrap();
         assert_eq!(agent.specs.lock().unwrap().last().map(|x| x.resume), Some(true));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Claude Code처럼 제목·이름에 답하는 각본 (제목은 `T: <글>`)
+    fn name_script(req: &ControlRequest) -> ControlResult {
+        match req {
+            ControlRequest::GenerateTitle { description } => Ok(ControlReply::Title(Some(format!("T: {description}")))),
+            ControlRequest::RenameSession { .. } => Ok(ControlReply::Renamed),
+            _ => Err(ControlError::Unsupported),
+        }
+    }
+
+    fn turn_end(sink: &Arc<dyn AgentSink>) {
+        sink.event(porchr_proto::EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+    }
+
+    fn titles(agent: &Scripted) -> Vec<(String, Author)> {
+        agent.calls.lock().unwrap().iter().filter_map(|(r, by)| if let ControlRequest::GenerateTitle { description } = r { Some((description.clone(), by.clone())) } else { None }).collect()
+    }
+
+    fn renames(agent: &Scripted) -> Vec<(String, Author)> {
+        agent.calls.lock().unwrap().iter().filter_map(|(r, by)| if let ControlRequest::RenameSession { title } = r { Some((title.clone(), by.clone())) } else { None }).collect()
+    }
+
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+
+    /// 세션 이름 = CLI 제목: 첫 질문의 턴이 끝나면 한 번 (porchr가 스스로, 글 그대로). 받은 제목은 자동 이름(출처 agent)이고 보이는 이름이
+    /// 바뀌면 session_renamed. 설정으로 끄면 묻지 않는다 (고치면 다음 턴 끝부터)
+    #[tokio::test]
+    async fn the_first_prompt_turn_asks_the_cli_for_a_title_once() {
+        let agent = Scripted::new(name_script);
+        let (hub, root) = hub_with(&agent);
+        let cwd = root.join("work");
+        let s = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+        let ui = Author::user(None);
+        hub.prompt(&s, "로그인이 5분 뒤 풀린다".into(), &ui).unwrap();
+        assert_eq!(s.info().title.as_deref(), Some("로그인이 5분 뒤 풀린다"), "그전에는 첫 질문 이름");
+        turn_end(&agent.sink(0));
+        settle().await;
+        assert_eq!(titles(&agent), [("로그인이 5분 뒤 풀린다".to_string(), Author::porchr())]);
+        let i = s.info();
+        assert_eq!((i.title.as_deref(), i.title_source), (Some("T: 로그인이 5분 뒤 풀린다"), Some(porchr_proto::TitleSource::Agent)));
+        let renamed: Vec<porchr_proto::SessionRenamed> =
+            s.read_after(0).unwrap().into_iter().filter_map(|e| if let porchr_proto::EventBody::SessionRenamed(r) = e.body { Some(r) } else { None }).collect();
+        assert_eq!(renamed.len(), 1);
+        assert_eq!((renamed[0].source, renamed[0].previous.as_deref()), (porchr_proto::TitleSource::Agent, Some("로그인이 5분 뒤 풀린다")));
+        hub.prompt(&s, "둘째".into(), &ui).unwrap();
+        turn_end(&agent.sink(0));
+        settle().await;
+        assert_eq!(titles(&agent).len(), 1, "한 번만");
+
+        std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\n").unwrap();
+        let off = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+        hub.prompt(&off, "끈 세션".into(), &ui).unwrap();
+        turn_end(&agent.sink(1));
+        settle().await;
+        assert_eq!(titles(&agent).len(), 1, "꺼져 있으면 묻지 않는다");
+        assert_eq!(off.info().title.as_deref(), Some("끈 세션"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 이름 알리기: 사용자가 바꾸면 CLI에도 (그 사용자가). CLI가 그 이름을 되돌려 알려도 그대로. CLI 쪽에서 바꾼 이름은 사용자 이름으로 받고
+    /// 되돌려 보내지 않는다. 프로세스가 없을 때 바꾼 이름은 띄운 뒤 porchr가 알리고, `--resume`이 알린 전 이름은 받지 않는다. 사용자 이름을
+    /// 지우면 그때 보이는 자동 이름으로. CLI가 받지 못하면(못 하는 어댑터 등) 알린 것으로 적지 않는다
+    #[tokio::test]
+    async fn names_go_to_the_cli_and_names_from_the_cli_become_the_users() {
+        let agent = Scripted::new(name_script);
+        let (hub, root) = hub_with(&agent);
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let ui = Author::user(Some("porchr-ui".into()));
+        hub.prompt(&s, "첫 질문".into(), &ui).unwrap();
+        assert!(renames(&agent).is_empty(), "사용자가 이름을 바꾼 적이 없으면 알리지 않는다");
+        let sink = agent.sink(0);
+        hub.rename(&s, Some("내 이름".into()), &ui).unwrap();
+        assert_eq!(renames(&agent), [("내 이름".to_string(), ui.clone())]);
+        sink.agent_title_changed("내 이름");
+        settle().await;
+        assert_eq!(s.info().title.as_deref(), Some("내 이름"));
+        assert_eq!(crate::store::read_meta(s.dir()).unwrap().agent_title.as_deref(), Some("내 이름"), "CLI에 알린 이름을 적는다");
+
+        sink.agent_title_changed("  CLI 쪽 이름 ");
+        let i = s.info();
+        assert_eq!((i.title.as_deref(), i.title_source), (Some("CLI 쪽 이름"), Some(porchr_proto::TitleSource::User)), "다듬어 사용자 이름으로");
+        assert_eq!(renames(&agent).len(), 1, "CLI가 이미 그 이름이다: 되돌려 보내지 않는다");
+
+        s.exited(Some(0));
+        hub.rename(&s, Some("닫힌 뒤 이름".into()), &ui).unwrap();
+        assert_eq!(renames(&agent).len(), 1, "프로세스가 없으면 보내지 않는다");
+        hub.prompt(&s, "다시".into(), &ui).unwrap();
+        assert_eq!(renames(&agent).last().cloned(), Some(("닫힌 뒤 이름".to_string(), Author::porchr())), "띄운 뒤 porchr가 알린다");
+        agent.sink(1).agent_title_changed("CLI 쪽 이름");
+        settle().await;
+        assert_eq!(s.info().title.as_deref(), Some("닫힌 뒤 이름"), "--resume이 알린 전 이름은 받지 않는다");
+
+        hub.rename(&s, None, &ui).unwrap();
+        assert_eq!(renames(&agent).last().cloned(), Some(("첫 질문".to_string(), ui.clone())), "지우면 보이는 자동 이름으로");
+        settle().await;
+        agent.set_script(|_| Err(ControlError::Unsupported));
+        hub.rename(&s, Some("못 받는 이름".into()), &ui).unwrap();
+        settle().await;
+        assert_eq!(crate::store::read_meta(s.dir()).unwrap().agent_title.as_deref(), Some("첫 질문"), "받지 못한 이름은 알린 것이 아니다");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

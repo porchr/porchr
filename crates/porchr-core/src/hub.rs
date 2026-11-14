@@ -30,6 +30,7 @@ mod control;
 mod flow;
 mod mailbox;
 mod tree;
+pub use tree::clean_title;
 pub use mailbox::{MAX_RUNNING_SUBS, RATE_MAX, RATE_WINDOW_MS};
 
 pub struct Hub {
@@ -426,6 +427,8 @@ impl Hub {
             title: None,
             title_source: None,
             user_title: None,
+            agent_title: None,
+            title_asked: Some(false),
             order: None,
             // 처음 띄울 때 적는다 (세션 id)
             agent_session_id: None,
@@ -590,6 +593,7 @@ impl Hub {
             };
             s.begin_run(adapter.name(), adapter.version(), &launch_id, None);
             s.begin_process_mode(spec.permission_mode.clone());
+            s.begin_process_names();
             // 어댑터는 세션이 아니라 이 프로세스의 중계에 넘긴다: `/clear`로 새 세션에 넘어갈 수 있다 (ADR-0033)
             let sink = Arc::new(crate::route::ProcessSink::new(self.me.clone(), launch_id.clone(), s.clone()));
             self.routes.lock().unwrap().insert(launch_id.clone(), Arc::downgrade(&sink));
@@ -603,6 +607,8 @@ impl Hub {
             if let Err(e) = s.set_process(p, decided) {
                 plog!("{}", t!("session.meta_save_failed", id = s.id, error = format!("{e:#}")));
             }
+            // 프로세스가 없을 때 바꾼 이름을 알린다 (로드맵 U-b)
+            self.tell_cli_name(s, &Author::porchr());
             if let Some(m) = shared {
                 if let Some(parent) = s.parent_id().and_then(|p| self.sessions.lock().unwrap().get(&p).cloned()) {
                     parent.decide_mode_if_undecided(&m);
@@ -671,6 +677,8 @@ impl Hub {
             title: None,
             title_source: None,
             user_title: None,
+            agent_title: None,
+            title_asked: Some(false),
             order: None,
             agent_session_id: Some(new_id.to_string()),
             cleared_from: Some(old.id.clone()),
@@ -1995,7 +2003,7 @@ mod tests {
         sink.event(EventBody::SessionState(SessionStatePatch { model: Some("opus".into()), tools: Some(9), ..Default::default() }));
         turn_end(&sink, &a.id, None);
         assert_eq!(hub.list().len(), 1, "대화 id가 같으면 가르지 않는다");
-        hub.rename(&a, Some("앞 세션 이름".into())).unwrap();
+        hub.rename(&a, Some("앞 세션 이름".into()), &Author::user(None)).unwrap();
 
         hub.prompt(&a, "/clear".into(), &Author::user(None)).unwrap();
         let before = a.last_seq();
@@ -2273,6 +2281,8 @@ mod tests {
                 title: None,
                 title_source: None,
                 user_title: None,
+                agent_title: None,
+                title_asked: None,
                 order: None,
                 agent_session_id: None,
                 cleared_from: None,
@@ -2574,6 +2584,8 @@ mod tests {
             title: None,
             title_source: None,
             user_title: None,
+            agent_title: None,
+            title_asked: None,
             order: None,
             agent_session_id: None,
             cleared_from: None,

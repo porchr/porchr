@@ -334,6 +334,15 @@ session.agent_started_turn:
 session.meta_save_failed:
   en: "session %{id}: could not save the metadata: %{error}"
   ko: "세션 %{id}: 메타를 저장하지 못했다: %{error}"
+session.cli_renamed:
+  en: "session %{id}: the agent CLI named the session \"%{title}\" (renamed on the CLI side): taken as the user's name"
+  ko: "세션 %{id}: 에이전트 CLI가 세션 이름을 \"%{title}\"(으)로 알렸다 (CLI 쪽에서 바꿨다): 사용자 이름으로 받는다"
+session.title_failed:
+  en: "session %{id}: could not get a session title from the agent CLI: %{error}"
+  ko: "세션 %{id}: 에이전트 CLI에서 세션 제목을 받지 못했다: %{error}"
+session.cli_name_failed:
+  en: "session %{id}: the agent CLI did not take the session name \"%{title}\": %{error}"
+  ko: "세션 %{id}: 에이전트 CLI가 세션 이름 \"%{title}\"을(를) 받지 않았다: %{error}"
 session.event_save_failed:
   en: "session %{id}: could not save an event: %{error}"
   ko: "세션 %{id}: 이벤트를 저장하지 못했다: %{error}"

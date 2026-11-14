@@ -84,6 +84,24 @@ pub struct Session {
     suggestions_ready: std::sync::atomic::AtomicBool,
     /// 권한 모드 바꾸기는 세션마다 하나씩 (`session.permission_mode.set`, 로드맵 U-b): 빨리 여러 번 눌러도 한 칸씩 간다
     pub(crate) mode_lock: tokio::sync::Mutex<()>,
+    /// 이번 턴을 연 글 (사용자 글, 우편함·흐름 글은 틀 없는 글). 에이전트가 스스로 연 턴·이어 가는 턴은 없다. 첫 질문이면 CLI에 제목을 묻는다
+    turn_prompt: Mutex<Option<String>>,
+    /// 마지막으로 끝난 턴을 연 글 (턴 끝에서 쉬는 상태가 되기 전에 옮긴다: 다음 질문이 바로 와도 그 턴의 글로 제목을 묻는다)
+    ended_prompt: Mutex<Option<String>>,
+    /// 지금 프로세스가 아는 porchr의 이름: 띄울 때 CLI에 알려 둔 이름(`--resume`하면 CLI가 다시 알린다)과 그 뒤 알린 이름.
+    /// CLI가 알린 이름이 이 중 하나면 porchr가 알린 것의 되돌림이다 (로드맵 U-b)
+    told: Mutex<Vec<String>>,
+}
+
+/// CLI에 물을 제목 글의 길이 (글자, 넘으면 앞부분만)
+const TITLE_DESCRIPTION_MAX: usize = 4000;
+/// 기억하는 알린 이름 수
+const TOLD_KEEP: usize = 16;
+
+/// 슬래시 명령뿐인 질문인가 (`/effort low`, `/clear`): 첫 낱말이 `/이름`이다 (`/tmp/a.txt 봐줘` 같은 경로는 아니다)
+fn is_slash_command(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or_default();
+    first.strip_prefix('/').is_some_and(|name| !name.is_empty() && !name.contains('/'))
 }
 
 /// 이번 턴에 에이전트가 낸 마지막 글: 같은 메시지 id의 조각을 잇는다 (id가 없으면 이어 온 조각끼리)
@@ -222,6 +240,9 @@ impl Session {
             auto: Mutex::new(Default::default()),
             suggestions_ready: Default::default(),
             mode_lock: Default::default(),
+            turn_prompt: Default::default(),
+            ended_prompt: Default::default(),
+            told: Default::default(),
         });
         s.restore_holds();
         s.queued.store(s.inbox.lock().unwrap().queued() as u32, Ordering::SeqCst);
@@ -686,6 +707,124 @@ impl Session {
         self.inner.lock().unwrap().cli_mode = Some(mode.to_string());
     }
 
+    // ── 세션 이름과 에이전트 CLI (로드맵 U-b) ───────────────
+
+    /// 턴 끝: 이 턴이 세션의 첫 질문의 턴이면 CLI에 물을 제목 글 (사용자가 쓴 글 그대로, 앞 4000글자까지). 한 번만 묻는다: 묻지 않고
+    /// 지나가도(사용자 이름이 있다, `enabled`가 꺼졌다, 자동 이름이 이미 CLI 제목이다) 물은 것으로 적는다. 슬래시 명령뿐인 질문, 글로 열지
+    /// 않은 턴(에이전트가 스스로 연 턴, 이어 가는 턴)은 건너뛰고 다음 턴 끝에 다시 본다. 이 칸이 생기기 전 세션은 묻지 않는다
+    pub fn take_title_request(&self, enabled: impl FnOnce() -> bool) -> Option<String> {
+        let prompt = self.ended_prompt.lock().unwrap().take()?;
+        if is_slash_command(&prompt) {
+            return None;
+        }
+        let ask = {
+            let mut g = self.inner.lock().unwrap();
+            if g.meta.title_asked != Some(false) {
+                return None;
+            }
+            g.meta.title_asked = Some(true);
+            g.meta.user_title.is_none() && g.meta.title_source != Some(TitleSource::Agent)
+        };
+        // 설정은 물을 만할 때만 읽는다 (턴 끝마다 파일을 읽지 않게)
+        let ask = ask && enabled();
+        if let Err(e) = self.save_meta() {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+        ask.then(|| prompt.chars().take(TITLE_DESCRIPTION_MAX).collect())
+    }
+
+    /// CLI가 만든 제목(다듬은 것)을 자동 이름으로 (출처 `agent`). 사용자 이름이 있으면 보이는 이름은 그대로다. 보이는 이름이 바뀌었으면
+    /// `session_renamed`를 남기고 목록에 알린다. 저장하지 못하면 되돌리고 오류
+    pub fn set_agent_title(&self, title: String) -> Result<Option<porchr_proto::SessionRenamed>> {
+        let (previous, old, (shown, source)) = {
+            let mut g = self.inner.lock().unwrap();
+            let (previous, _) = shown_title(&g.meta);
+            let old = (g.meta.title.replace(title.clone()), g.meta.title_source.replace(TitleSource::Agent));
+            (previous, old, shown_title(&g.meta))
+        };
+        self.save_meta_or(|m| {
+            if m.title.as_deref() == Some(title.as_str()) {
+                (m.title, m.title_source) = old;
+            }
+        })?;
+        if shown == previous {
+            return Ok(None);
+        }
+        let renamed = porchr_proto::SessionRenamed { title: shown, source: source.unwrap_or(TitleSource::Agent), previous };
+        self.emit(EventBody::SessionRenamed(renamed.clone()));
+        self.notify_changed();
+        Ok(Some(renamed))
+    }
+
+    /// CLI에 알릴 이름: 사용자 이름, 없으면 (CLI에 이름을 알린 적이 있으면: 사용자 이름을 지웠다) 보이는 자동 이름. CLI에 마지막으로 알린
+    /// 이름과 같으면 없다 (사용자가 이름을 바꾼 적이 없는 세션은 알리지 않는다: CLI는 제 이름을 쓴다)
+    pub fn cli_name_to_tell(&self) -> Option<String> {
+        let g = self.inner.lock().unwrap();
+        let want = match (&g.meta.user_title, &g.meta.agent_title) {
+            (Some(u), _) => u.clone(),
+            (None, Some(_)) => shown_title(&g.meta).0?,
+            (None, None) => return None,
+        };
+        (g.meta.agent_title.as_ref() != Some(&want)).then_some(want)
+    }
+
+    /// 그 이름을 CLI에 알린다: 답 전에 적는다 (표준 입력에 차례대로 보내니 마지막에 보낸 것이 CLI의 이름이다). 앞의 값을 돌려준다
+    pub fn note_cli_name(&self, name: &str) -> Option<String> {
+        self.remember_told(name);
+        let previous = self.inner.lock().unwrap().meta.agent_title.replace(name.to_string());
+        if let Err(e) = self.save_meta() {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+        previous
+    }
+
+    /// CLI가 그 이름을 받지 못했다 (거절, 답 전에 끝났다): 그사이 다른 이름을 알리지 않았으면 되돌린다 (다음에 띄우면 다시 알린다)
+    pub fn undo_cli_name(&self, name: &str, previous: Option<String>) {
+        {
+            let mut g = self.inner.lock().unwrap();
+            if g.meta.agent_title.as_deref() != Some(name) {
+                return;
+            }
+            g.meta.agent_title = previous;
+        }
+        if let Err(e) = self.save_meta() {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+    }
+
+    /// 프로세스를 띄우기 바로 전: 그 프로세스가 아는 이름은 전에 알린 이름부터 (`--resume`하면 CLI가 그 이름을 턴 없이 다시 알린다)
+    pub fn begin_process_names(&self) {
+        let known = self.inner.lock().unwrap().meta.agent_title.clone();
+        *self.told.lock().unwrap() = known.into_iter().collect();
+    }
+
+    fn remember_told(&self, name: &str) {
+        let mut t = self.told.lock().unwrap();
+        t.push(name.to_string());
+        let over = t.len().saturating_sub(TOLD_KEEP);
+        t.drain(..over);
+    }
+
+    /// CLI가 알린 이름 ([`AgentSink::agent_title_changed`]): porchr가 알린 이름·보이는 이름이면 그 되돌림이다. 아니면 사용자가 CLI 쪽에서
+    /// 바꾼 것(`/rename`, 다른 곳에서 바꾼 뒤 이어가기)이라 사용자 이름으로 받는다. CLI가 이미 그 이름이니 다시 알리지 않는다
+    fn take_cli_name(&self, title: &str) {
+        let Some(title) = crate::hub::clean_title(Some(title)) else { return };
+        let known = self.told.lock().unwrap().contains(&title) || {
+            let g = self.inner.lock().unwrap();
+            g.meta.agent_title.as_ref() == Some(&title) || shown_title(&g.meta).0.as_ref() == Some(&title)
+        };
+        if known {
+            return;
+        }
+        plog!("{}", t!("session.cli_renamed", id = self.id, title = title));
+        match self.rename(Some(title.clone())) {
+            Ok(_) => {
+                self.note_cli_name(&title);
+            }
+            Err(e) => plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}"))),
+        }
+    }
+
     /// 지금 프로세스가 파일 후보에 비지 않은 답을 준 적이 있나 (로드맵 U-b, `Hub::file_suggestions`)
     pub fn suggestions_ready(&self) -> bool {
         self.suggestions_ready.load(Ordering::SeqCst)
@@ -705,6 +844,7 @@ impl Session {
     /// 사용자 글로 턴을 연다: 턴 번호를 올리고, 글을 이벤트로 남기고, running으로 둔다
     pub fn begin_turn(&self, text: &str) -> u64 {
         self.reset_turn(None);
+        *self.turn_prompt.lock().unwrap() = Some(text.to_string());
         let ev = self.emit(EventBody::UserMessageChunk(ContentChunk::text(text, None)));
         let first_title = self.inner.lock().unwrap().meta.title.is_none().then(|| title_of(text)).flatten();
         let turn = self.mark_turn_start(ev.map(|e| e.seq), true, first_title);
@@ -739,6 +879,7 @@ impl Session {
     /// `report_to`: 이 턴이 끝나면 마지막 글을 보고할 세션 (이 sub를 띄운 세션의 글로 연 턴)
     pub fn begin_mail_turn(&self, letters: &[crate::inbox::Letter], report_to: Option<String>) -> u64 {
         self.reset_turn(report_to);
+        *self.turn_prompt.lock().unwrap() = Some(letters.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n\n"));
         let mut first = None;
         for l in letters {
             let ev = self.emit(EventBody::SessionMessage(l.event()));
@@ -753,6 +894,7 @@ impl Session {
     /// 새 턴: 마지막 글을 비우고 끝 보고할 곳을 둔다
     fn reset_turn(&self, report_to: Option<String>) {
         *self.turn_text.lock().unwrap() = TurnText::default();
+        *self.turn_prompt.lock().unwrap() = None;
         *self.report_to.lock().unwrap() = report_to;
     }
 
@@ -1237,6 +1379,7 @@ impl AgentSink for Session {
         }
         self.emit(body);
         if ended {
+            *self.ended_prompt.lock().unwrap() = self.turn_prompt.lock().unwrap().clone();
             self.close_pending(&t!("session.closed_turn_ended"));
             self.set_state(SessionState::Idle);
             // 턴 끝 뒤의 상태 이벤트까지 넣은 것으로 친다 (다음에 다시 읽지 않게)
@@ -1260,6 +1403,10 @@ impl AgentSink for Session {
             self.emit(closed_event(p.request_id, is_elicitation, "agent", &t!("session.closed_withdrawn")));
             self.resume_if_no_pending();
         }
+    }
+
+    fn agent_title_changed(&self, title: &str) {
+        self.take_cli_name(title);
     }
 
     fn exited(&self, code: Option<i32>) {
@@ -1506,6 +1653,8 @@ mod tests {
             title: None,
             title_source: None,
             user_title: None,
+            agent_title: None,
+            title_asked: None,
             order: None,
             agent_session_id: None,
             cleared_from: None,
@@ -1570,6 +1719,53 @@ mod tests {
 
     /// 검토 R5: 이름 바꾸기는 활동이 아니다. 마지막 활동 시각(`updatedTs`)을 올리지 않고(코어를 다시 띄워도), 턴 중간에 와도
     /// 글 조각 잇기를 끊지 않는다
+    /// 로드맵 U-b: CLI에 제목을 묻는 것은 첫 질문의 턴 끝에 한 번. 슬래시 명령뿐인 질문·글로 열지 않은 턴은 건너뛰고 다음 턴 끝에,
+    /// 사용자 이름이 있거나 꺼져 있으면 묻지 않고 지나간다 (다시 보지 않는다). 이 칸이 생기기 전 세션은 묻지 않는다. 글은 앞 4000글자
+    #[test]
+    fn a_title_is_asked_once_at_the_end_of_the_first_prompt_turn() {
+        let ended = |s: &Session| s.event(EventBody::TurnEnded(TurnEnded::new("end_turn", false)));
+        let open = |m: SessionMeta| {
+            let dir = temp_dir();
+            Session::open(m, dir, &channels(), Arc::new(crate::index::NoIndex)).unwrap()
+        };
+        let new = || SessionMeta { title_asked: Some(false), ..meta(true) };
+        let s = open(new());
+        s.begin_turn("/effort low");
+        ended(&s);
+        assert_eq!(s.take_title_request(|| true), None, "슬래시 명령뿐인 질문");
+        s.begin_agent_turn();
+        ended(&s);
+        assert_eq!(s.take_title_request(|| true), None, "에이전트가 스스로 연 턴");
+        s.begin_turn("/tmp/a.txt 봐줘");
+        ended(&s);
+        assert_eq!(s.take_title_request(|| true).as_deref(), Some("/tmp/a.txt 봐줘"), "경로로 시작하는 글은 슬래시 명령이 아니다");
+        s.begin_turn("둘째");
+        ended(&s);
+        assert_eq!(s.take_title_request(|| true), None, "한 번만");
+        assert_eq!(store::read_meta(s.dir()).unwrap().title_asked, Some(true), "적어 둔다 (코어가 다시 떠도)");
+
+        let s = open(new());
+        let long = "가".repeat(5000);
+        s.begin_turn(&long);
+        ended(&s);
+        assert_eq!(s.take_title_request(|| true).map(|t| t.chars().count()), Some(4000));
+        let s = open(SessionMeta { user_title: Some("내 이름".into()), ..new() });
+        s.begin_turn("질문");
+        ended(&s);
+        assert_eq!(s.take_title_request(|| true), None, "사용자 이름이 이긴다");
+        s.begin_turn("또");
+        ended(&s);
+        assert_eq!(s.take_title_request(|| true), None, "지나갔다");
+        let s = open(new());
+        s.begin_turn("질문");
+        ended(&s);
+        assert_eq!(s.take_title_request(|| false), None, "꺼져 있다");
+        let s = open(meta(true));
+        s.begin_turn("옛 세션의 질문");
+        ended(&s);
+        assert_eq!(s.take_title_request(|| true), None, "칸이 없는 옛 세션");
+    }
+
     #[test]
     fn renaming_is_not_activity() {
         let pause = || std::thread::sleep(std::time::Duration::from_millis(5));

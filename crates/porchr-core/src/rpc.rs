@@ -285,7 +285,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
         method::SESSION_RENAME => {
             let p: porchr_proto::rpc::RenameParams = parse(params)?;
             let s = hub.resolve(&p.session_id)?;
-            to_value(hub.rename(&s, p.title)?)
+            to_value(hub.rename(&s, p.title, user)?)
         }
         method::SESSION_FILE_SUGGESTIONS => {
             let p: porchr_proto::rpc::FileSuggestionsParams = parse(params)?;

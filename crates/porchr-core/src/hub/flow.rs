@@ -719,6 +719,8 @@ impl Hub {
             title: None,
             title_source: None,
             user_title: None,
+            agent_title: None,
+            title_asked: Some(false),
             order: None,
             agent_session_id: None,
             cleared_from: None,

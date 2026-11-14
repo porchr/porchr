@@ -217,7 +217,7 @@ enum Cmd {
     // 세션의 에이전트 프로세스를 끝낸다 (세션 기록은 남는다)
     #[command(about = t!("help.close").into_owned())]
     Close { session: String },
-    // 세션 이름을 바꾼다: 사용자가 정한 이름은 자동 이름(첫 질문의 앞부분)보다 늘 이긴다. 이름 없이 부르면 자동 이름으로 되돌린다.
+    // 세션 이름을 바꾼다 (claude에도 알린다): 사용자가 정한 이름은 자동 이름(claude가 지은 세션 제목, 없으면 첫 질문의 앞부분)보다 늘 이긴다. 이름 없이 부르면 자동 이름으로 되돌린다.
     // 새 이름을 출력한다
     #[command(about = t!("help.rename").into_owned())]
     Rename {
@@ -394,7 +394,8 @@ async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Cmd::Rename { session, title } => {
-            let mut c = Client::connect(&paths, true).await?;
+            // 프로세스가 있으면 코어가 에이전트 CLI에도 이름을 알린다 (입력 줄): hello로 이름을 알린다
+            let mut c = connect_named(&paths, true).await?;
             let title = (!title.is_empty()).then(|| title.join(" "));
             let i: SessionInfo = c.call_as(method::SESSION_RENAME, RenameParams { session_id: session, title }).await?;
             match i.title {
@@ -592,7 +593,7 @@ fn cmd_raw(paths: &Paths, key: &str) -> Result<()> {
     }
 }
 
-/// 입력을 보내는 명령(질문, 답, 멈추기)의 연결: hello로 이름을 알린다. 원본 입력 줄의 `client`가 된다 (ADR-0031 Q3)
+/// 입력을 보내는 명령(질문, 답, 멈추기, 이름 바꾸기)의 연결: hello로 이름을 알린다. 원본 입력 줄의 `client`가 된다 (ADR-0031 Q3)
 async fn connect_named(paths: &Paths, autostart: bool) -> Result<Client> {
     let mut c = Client::connect(paths, autostart).await?;
     c.hello("porchr-cli").await?;

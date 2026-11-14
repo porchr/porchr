@@ -68,8 +68,10 @@ impl AgentSink for ProcessSink {
                 }
             }
         }
-        // 턴 끝 뒤 (잠금을 놓은 뒤): 흐름의 넘기기(승인했으면 다음 단계를 띄운다, ADR-0036), 이 세션의 우편함 글을 전하고, 끝 보고를 넣은 부모에게도
+        // 턴 끝 뒤 (잠금을 놓은 뒤): 첫 질문의 턴이면 CLI에 세션 제목을 묻고(로드맵 U-b, 다음 턴이 열리기 전에: 이 턴을 연 글을 쓴다),
+        // 흐름의 넘기기(승인했으면 다음 단계를 띄운다, ADR-0036), 이 세션의 우편함 글을 전하고, 끝 보고를 넣은 부모에게도
         if let Some(hub) = hub {
+            hub.title_after_turn(&target);
             hub.flow_after_turn(&target);
             hub.deliver_logged(&target);
             let now = self.target();
@@ -131,5 +133,9 @@ impl AgentSink for ProcessSink {
 
     fn usage_limited(&self, hit: UsageLimitHit) {
         *self.limit.lock().unwrap() = Some(hit);
+    }
+
+    fn agent_title_changed(&self, title: &str) {
+        self.target().agent_title_changed(title);
     }
 }

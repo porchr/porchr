@@ -1,10 +1,12 @@
 //! 세션 이름과 세션 트리의 차례: `session.rename`, `session.reorder`, `folder.order`·`folder.reorder`.
 //!
-//! - 이름: 자동 이름(`title`, 첫 질문의 앞부분)과 사용자가 바꾼 이름(`userTitle`)을 `session.json`에 따로 둔다. 사용자 이름이 늘 이긴다
+//! - 이름: 자동 이름(`title`, 첫 질문의 앞부분, 그 턴이 끝나면 에이전트 CLI의 제목)과 사용자가 바꾼 이름(`userTitle`)을 `session.json`에
+//!   따로 둔다. 사용자 이름이 늘 이긴다. 바꾼 이름은 CLI에도 알린다 (`hub/control.rs`)
 //! - 순서 값: 세션마다 `session.json`의 `order` (없으면 만든 시각). 같은 묶음(같은 폴더의 main끼리, 같은 main의 sub끼리) 안에서 큰 것이 위
 //! - 폴더 차례: 상태 폴더의 `folder-order.json` 하나. 거기 적힌 폴더가 그 차례로 위에, 나머지는 그 뒤에 이름순(바이트 순)
 
 use super::{rpc_err, Hub};
+use crate::adapter::Author;
 use crate::session::{Session, SessionChange};
 use porchr_proto::rpc::{code, FolderOrder, ReorderResult, RpcError};
 use porchr_proto::SessionInfo;
@@ -35,9 +37,13 @@ pub fn clean_title(t: Option<&str>) -> Option<String> {
 
 impl Hub {
     /// `session.rename`: 사용자가 정한 이름으로 바꾼다 (None·빈 이름이면 지워 자동 이름으로). 바뀐 뒤의 세션.
-    /// 보이는 이름이 그대로면 아무것도 하지 않는다 ([`Session::rename`])
-    pub fn rename(&self, s: &Arc<Session>, title: Option<String>) -> Result<SessionInfo, RpcError> {
-        s.rename(clean_title(title.as_deref())).map_err(|e| rpc_err(code::INTERNAL, t!("hub.rename_failed", error = format!("{e:#}"))))?;
+    /// 보이는 이름이 그대로면 아무것도 하지 않는다 ([`Session::rename`]). 바뀌었으면 에이전트 CLI에도 알린다 (로드맵 U-b: 프로세스가 없으면
+    /// 다음에 띄운 뒤, [`Hub::tell_cli_name`]). `by`: 바꾼 사용자 (원본 `in` 줄)
+    pub fn rename(&self, s: &Arc<Session>, title: Option<String>, by: &Author) -> Result<SessionInfo, RpcError> {
+        let renamed = s.rename(clean_title(title.as_deref())).map_err(|e| rpc_err(code::INTERNAL, t!("hub.rename_failed", error = format!("{e:#}"))))?;
+        if renamed.is_some() {
+            self.tell_cli_name(s, by);
+        }
         Ok(s.info())
     }
 
@@ -276,7 +282,7 @@ mod tests {
         // 묻기 전에는 이름이 없다. 지워도 할 일이 없다
         assert_eq!((s.info().title, s.info().title_source), (None, None));
         let seq = s.last_seq();
-        assert_eq!(hub.rename(&s, None).unwrap().title, None);
+        assert_eq!(hub.rename(&s, None, &Author::user(None)).unwrap().title, None);
         assert_eq!((s.last_seq(), changed_titles(&mut rx, &s.id).len()), (seq, 0), "바뀐 것이 없으면 이벤트도 알림도 없다");
 
         // 첫 질문이 자동 이름 (출처 prompt, session.json에도)
@@ -288,7 +294,7 @@ mod tests {
         let _ = changed_titles(&mut rx, &s.id);
 
         // 사용자가 바꾼다: 다듬은 이름, 출처 user
-        let i = hub.rename(&s, Some("  내 이름\n둘째 줄 ".into())).unwrap();
+        let i = hub.rename(&s, Some("  내 이름\n둘째 줄 ".into()), &Author::user(None)).unwrap();
         assert_eq!((i.title.as_deref(), i.title_source), (Some("내 이름 둘째 줄"), Some(TitleSource::User)));
         assert_eq!(changed_titles(&mut rx, &s.id), [Some("내 이름 둘째 줄".to_string())], "sessions.changed 한 번");
         assert_eq!(
@@ -300,28 +306,28 @@ mod tests {
 
         // 보이는 이름이 그대로면 아무것도 하지 않는다 (이름 창을 그대로 닫았다)
         let seq = s.last_seq();
-        hub.rename(&s, Some("내 이름 둘째 줄".into())).unwrap();
+        hub.rename(&s, Some("내 이름 둘째 줄".into()), &Author::user(None)).unwrap();
         assert_eq!((s.last_seq(), changed_titles(&mut rx, &s.id).len()), (seq, 0));
 
         // 지우면 자동 이름으로
-        let i = hub.rename(&s, Some(" \n ".into())).unwrap();
+        let i = hub.rename(&s, Some(" \n ".into()), &Author::user(None)).unwrap();
         assert_eq!((i.title.as_deref(), i.title_source), (Some("첫 질문"), Some(TitleSource::Prompt)));
         assert_eq!(renamed_events(&s).last(), Some(&SessionRenamed { title: Some("첫 질문".into()), source: TitleSource::Prompt, previous: Some("내 이름 둘째 줄".into()) }));
         assert_eq!(store::read_meta(s.dir()).unwrap().user_title, None);
         // 자동 이름과 같은 글로 바꾸면(보이는 이름이 그대로) 굳히지 않는다
-        hub.rename(&s, Some("첫 질문".into())).unwrap();
+        hub.rename(&s, Some("첫 질문".into()), &Author::user(None)).unwrap();
         assert_eq!(s.info().title_source, Some(TitleSource::Prompt));
 
         // 아직 묻지 않은 세션에 이름을 주면, 첫 질문이 와도 사용자 이름이 보인다 (자동 이름은 따로 적힌다)
         let t = hub.create("claude", &cwd, None).unwrap();
-        let i = hub.rename(&t, Some("먼저 지은 이름".into())).unwrap();
+        let i = hub.rename(&t, Some("먼저 지은 이름".into()), &Author::user(None)).unwrap();
         assert_eq!((i.title.as_deref(), i.title_source), (Some("먼저 지은 이름"), Some(TitleSource::User)));
         assert_eq!(renamed_events(&t), [SessionRenamed { title: Some("먼저 지은 이름".into()), source: TitleSource::User, previous: None }]);
         t.begin_turn("나중 질문");
         assert_eq!((t.info().title.as_deref(), t.info().title_source), (Some("먼저 지은 이름"), Some(TitleSource::User)));
         // 지우면 그사이 정해진 자동 이름
-        assert_eq!(hub.rename(&t, None).unwrap().title.as_deref(), Some("나중 질문"));
-        hub.rename(&t, Some("마지막 이름".into())).unwrap();
+        assert_eq!(hub.rename(&t, None, &Author::user(None)).unwrap().title.as_deref(), Some("나중 질문"));
+        hub.rename(&t, Some("마지막 이름".into()), &Author::user(None)).unwrap();
 
         // 코어를 다시 띄워도 남는다
         let (sid, tid) = (s.id.clone(), t.id.clone());
@@ -475,10 +481,10 @@ mod tests {
         let s = hub.resolve(&id).unwrap();
         let i = s.info();
         assert_eq!((i.title.as_deref(), i.title_source, i.order), (Some("옛 이름"), Some(TitleSource::Prompt), Some(1234)));
-        hub.rename(&s, Some("새 이름".into())).unwrap();
+        hub.rename(&s, Some("새 이름".into()), &Author::user(None)).unwrap();
         let m = store::read_meta(&dir).unwrap();
         assert_eq!((m.title.as_deref(), m.user_title.as_deref(), m.title_source, m.order), (Some("옛 이름"), Some("새 이름"), None, None), "옛 칸은 그대로");
-        assert_eq!(hub.rename(&s, None).unwrap().title.as_deref(), Some("옛 이름"));
+        assert_eq!(hub.rename(&s, None, &Author::user(None)).unwrap().title.as_deref(), Some("옛 이름"));
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
@@ -510,7 +516,7 @@ mod tests {
         let (seq, before) = (s.last_seq(), s.info());
         let mut rx = hub.changes_tx.subscribe();
         if read_only(s.dir()) {
-            let e = hub.rename(&s, Some("못 적는 이름".into())).unwrap_err();
+            let e = hub.rename(&s, Some("못 적는 이름".into()), &Author::user(None)).unwrap_err();
             assert_eq!(e.code, code::INTERNAL);
             assert!(e.message.contains("세션 이름을 저장하지 못했다"), "{}", e.message);
             assert_eq!((s.info().title, s.info().title_source), (before.title.clone(), before.title_source));

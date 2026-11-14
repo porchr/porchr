@@ -46,8 +46,8 @@
   - `set_permission_mode {mode}`: `{"mode"}`로 답하고(`manual`은 `default`), 모드가 바뀌었으면 그 뒤에 `system/status`. bypass는
     `--permission-mode bypassPermissions`·`--allow-dangerously-skip-permissions`로 띄웠을 때만(아니면 `bypass_not_launched`),
     PORCHR_FAKE_NO_AUTO면 auto도 거절, 모르는 이름은 `invalid_mode`. initialize 답의 `current_permission_mode`는 띄운 모드
-  - `generate_session_title {description, persist}`: `{"title"}` (PORCHR_FAKE_TITLE, 없으면 `제목: <글 앞 20글자>`. 빈 글은 null,
-    이름을 붙였으면 그 이름)
+  - `generate_session_title {description, persist}`: `{"title"}`. 이름을 붙였으면 그 이름. 아니면 PORCHR_FAKE_TITLES가 있을 때만
+    `제목: <글 앞 20글자>`(빈 글은 null), 없으면 null (다른 시험의 세션 이름이 첫 질문 그대로이게)
   - `rename_session {title}`: `system/session_title_changed`를 낸 뒤 response 칸 없는 성공. PORCHR_FAKE_NAME_DIR가 있으면
     `<대화 id>.name`에 남기고, `--resume`으로 뜰 때 그 파일이 있으면 턴 없이 `session_title_changed`를 낸다 (다른 곳에서 바꾼 이름)
   - user 메시지 `/rename 이름`: 진짜 터미널의 `/rename`처럼 이름을 붙인다 (`session_title_changed` → 글 → result)
@@ -286,7 +286,7 @@ def control(m):
     elif sub == "generate_session_title":
         time.sleep(0.05)
         desc = req.get("description") or ""
-        title = NAME[0] or (os.environ.get("PORCHR_FAKE_TITLE") or f"제목: {desc[:20]}" if desc else None)
+        title = NAME[0] or (f"제목: {desc[:20]}" if desc and os.environ.get("PORCHR_FAKE_TITLES") else None)
         reply_ok(m, {"title": title})
     elif sub == "rename_session":
         set_name(req.get("title") or "")

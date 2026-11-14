@@ -12,6 +12,9 @@
 //! # 턴이 끝나면 다음 질문을 짐작해 입력창에 흐리게 보인다 (claude --prompt-suggestions). 같은 모델로 만들어 사용량이
 //! # 조금 더 든다. 기본 true (사용자 결정 2026-11-04, ui-overhaul.md 17장)
 //! # prompt_suggestions = false
+//! # 세션의 첫 질문의 턴이 끝나면 claude에 세션 제목을 한 번 물어 세션 이름으로 쓴다 (generate_session_title: 작은 모델 호출 하나,
+//! # Claude Code 기록에도 ai-title로 남는다). 사용자가 정한 이름이 늘 이긴다. 기본 true. 고치면 다음 턴 끝부터
+//! # session_title = false
 //! # 사용량 한도(5시간 등)로 멈춘 세션을 한도가 풀리면 porchr가 이어 간다: Claude Code 터미널의 자동 이어 가기와 같은 글을 보낸다
 //! # (`claude -p`에는 그것이 없다). 잇달아 3번까지, 24시간 넘게 남은 한도는 기다리지 않는다, 기다리는 동안 턴 멈추기로 취소.
 //! # 적지 않으면 Claude Code 설정 `autoContinueAtUsageLimit`를 따르고, 그것도 없으면 켬 (Claude Code 기본값). 고치면 다음 한도부터
@@ -82,6 +85,8 @@ pub struct Config {
 pub struct ClaudeConfig {
     pub default_permission_mode: Option<String>,
     pub prompt_suggestions: Option<bool>,
+    /// 첫 질문의 턴이 끝나면 CLI에 세션 제목을 묻는다 (로드맵 U-b). 없으면 켬
+    pub session_title: Option<bool>,
     /// 사용량 한도로 멈춘 세션을 한도가 풀리면 이어 간다 (로드맵 P4-4b). 없으면 Claude Code 자기 설정 `autoContinueAtUsageLimit`, 그것도 없으면 켬
     pub auto_continue_at_usage_limit: Option<bool>,
     /// 빼는 환경 변수라도 claude에 넘길 이름 (ADR-0023)
@@ -164,6 +169,11 @@ impl ClaudeConfig {
     pub fn prompt_suggestions(&self) -> bool {
         self.prompt_suggestions.unwrap_or(true)
     }
+
+    /// 세션 이름을 CLI 제목으로 하나 (기본 켬)
+    pub fn session_title(&self) -> bool {
+        self.session_title.unwrap_or(true)
+    }
 }
 
 pub fn load(path: &Path) -> Result<Config> {
@@ -183,6 +193,8 @@ mod tests {
         let c = load(Path::new("/nonexistent/porchr/config.toml")).unwrap();
         assert!(c.claude.default_permission_mode.is_none());
         assert!(c.claude.prompt_suggestions(), "다음 질문 추천은 기본 켬");
+        assert!(c.claude.session_title(), "세션 이름 = CLI 제목은 기본 켬");
+        assert!(!toml::from_str::<Config>("[claude]\nsession_title = false\n").unwrap().claude.session_title());
         let c: Config = toml::from_str("[claude]\nprompt_suggestions = false\n").unwrap();
         assert!(!c.claude.prompt_suggestions());
         assert!(c.claude.pass_env.is_empty());

@@ -1418,6 +1418,8 @@ R="$(rpc session.file_suggestions "{\"sessionId\":\"$SF\",\"query\":\"\"}")" || 
 python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); p={s["path"] for s in r["suggestions"]}; assert r["source"]=="folder" and p=={"README.md","docs/","src/"}, r' "$R" || fail "빈 query는 폴더 맨 위 (숨은 것·.gitignore 빼고, 폴더는 끝 /): $R"
 R="$(rpc session.file_suggestions "{\"sessionId\":\"${SF:0:8}\",\"query\":\"MAIN\"}")" || fail "session.file_suggestions: $R"
 python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); p=[s["path"] for s in r["suggestions"]]; assert r["source"]=="folder" and set(p)=={"src/main.rs","docs/Main-guide.md"}, r' "$R" || fail "query는 대소문자 없이 경로에 맞춘다: $R"
+R="$(rpc session.file_suggestions "{\"sessionId\":\"$SF\",\"query\":\"docs/\"}")" || fail "session.file_suggestions: $R"
+same "$R" '{"suggestions": [{"path": "docs/Main-guide.md"}], "source": "folder"}' || fail "물은 폴더 자신은 뺀다: $R"
 [ "$(launches)" = "$L0" ] || fail "폴더 후보는 claude를 띄우지 않는다"
 pass "session.file_suggestions: 프로세스가 없으면 폴더에서 (.gitignore·숨은 것 빼고, 띄우지 않는다)"
 

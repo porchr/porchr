@@ -460,6 +460,91 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
+    /// 검토 R6: 이름·순서 칸이 생기기 전의 `session.json` (`title`만): 자동 이름(첫 질문), 순서 값은 만든 시각. 바꾸면 새 칸에 적고 옛 칸은 그대로
+    #[test]
+    fn an_old_session_json_with_only_a_title_reads_and_renames() {
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        let paths = temp_paths();
+        let x = folder(&paths, "x");
+        let id = uuid::Uuid::new_v4().to_string();
+        let dir = paths.sessions_dir().join(&id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = serde_json::json!({"format": store::SESSION_FORMAT, "sessionId": id, "agent": "claude", "cwd": x, "createdTs": 1234, "started": false, "title": "옛 이름"});
+        std::fs::write(dir.join("session.json"), old.to_string()).unwrap();
+        let hub = load(&paths);
+        let s = hub.resolve(&id).unwrap();
+        let i = s.info();
+        assert_eq!((i.title.as_deref(), i.title_source, i.order), (Some("옛 이름"), Some(TitleSource::Prompt), Some(1234)));
+        hub.rename(&s, Some("새 이름".into())).unwrap();
+        let m = store::read_meta(&dir).unwrap();
+        assert_eq!((m.title.as_deref(), m.user_title.as_deref(), m.title_source, m.order), (Some("옛 이름"), Some("새 이름"), None, None), "옛 칸은 그대로");
+        assert_eq!(hub.rename(&s, None).unwrap().title.as_deref(), Some("옛 이름"));
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 세션 폴더를 읽기 전용으로 둔다 (메타를 쓰지 못한다). 그래도 쓸 수 있으면(root) false
+    fn read_only(dir: &std::path::Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let blocked = std::fs::write(dir.join("probe"), "").is_err();
+        if !blocked {
+            eprintln!("읽기 전용 폴더에도 쓸 수 있다 (root?): 저장 실패 시험을 건너뛴다");
+        }
+        blocked
+    }
+
+    fn writable(dir: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// 검토 R6: 이름을 저장하지 못하면 오류이고 아무것도 바뀌지 않는다 (이름, 이벤트, 알림, 파일)
+    #[test]
+    fn a_rename_that_cannot_be_saved_changes_nothing() {
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        let paths = temp_paths();
+        let x = folder(&paths, "x");
+        let hub = load(&paths);
+        let s = hub.create("claude", &x, None).unwrap();
+        s.begin_turn("첫 질문");
+        let (seq, before) = (s.last_seq(), s.info());
+        let mut rx = hub.changes_tx.subscribe();
+        if read_only(s.dir()) {
+            let e = hub.rename(&s, Some("못 적는 이름".into())).unwrap_err();
+            assert_eq!(e.code, code::INTERNAL);
+            assert!(e.message.contains("세션 이름을 저장하지 못했다"), "{}", e.message);
+            assert_eq!((s.info().title, s.info().title_source), (before.title.clone(), before.title_source));
+            assert_eq!((s.last_seq(), changed_titles(&mut rx, &s.id).len()), (seq, 0), "이벤트도 알림도 없다");
+            assert_eq!(store::read_meta(s.dir()).unwrap().user_title, None);
+        }
+        writable(s.dir());
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 검토 R6: reorder에서 둘째 세션을 저장하지 못하면 먼저 적은 세션을 되돌린다 (메모리와 파일)
+    #[test]
+    fn a_reorder_whose_second_save_fails_reverts_the_first() {
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        let paths = temp_paths();
+        let x = folder(&paths, "x");
+        let hub = load(&paths);
+        let (a, b) = (hub.create("claude", &x, None).unwrap(), hub.create("claude", &x, None).unwrap());
+        a.set_order(100).unwrap();
+        b.set_order(200).unwrap();
+        // 묶음은 세션 id 차례로 적는다: id가 큰 쪽이 둘째. 그쪽을 못 쓰게 한다
+        let (first, second) = if a.id < b.id { (&a, &b) } else { (&b, &a) };
+        let first_was = first.order();
+        if read_only(second.dir()) {
+            let e = hub.reorder(&a, &b).unwrap_err();
+            assert_eq!(e.code, code::INTERNAL);
+            assert!(e.message.contains("세션 차례를 저장하지 못했다"), "{}", e.message);
+            assert_eq!((a.order(), b.order()), (100, 200), "메모리는 그대로");
+            assert_eq!(store::read_meta(first.dir()).unwrap().order, Some(first_was), "먼저 적은 쪽 파일도 되돌렸다");
+        }
+        writable(second.dir());
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
     /// 폴더 차례: 처음은 비었다 (모두 이름순). 맞바꾸면 지금 차례(적힌 폴더 중 아직 main이 있는 것 → 나머지는 이름순)에서 두 자리를
     /// 바꿔 전부 적고 모든 연결에 알린다 (`folders.changed`). 코어를 다시 띄워도 남는다
     #[tokio::test]

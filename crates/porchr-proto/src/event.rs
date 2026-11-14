@@ -91,7 +91,7 @@ pub enum EventBody {
     /// 흐름의 단계가 다음 단계로 넘어갔다 (ADR-0036 결정 7). 앞 단계 세션 끝(넘긴 턴이 끝난 뒤)과 다음 단계 세션 맨 앞에 하나씩
     FlowHandoff(crate::FlowHandoff),
     /// 사용량 한도로 멈춘 턴을 한도가 풀리면 porchr가 이어 간다 (로드맵 P4-4b, Claude Code 터미널의 자동 이어 가기를 따라간다):
-    /// 기다리기 시작(`waiting`), 이어 갔다(`continued`, 보낸 글 그대로), 이어 가지 않는다(`stopped`, 까닭). UI는 흐린 한 줄로 그린다
+    /// 기다리기 시작(`waiting`), 이어 갔다(`continued`, 보낸 글 그대로), 이어 가지 않는다(`stopped`, 까닭). UI는 대화의 한 줄로 그린다
     AutoContinue(AutoContinue),
 }
 
@@ -395,10 +395,12 @@ pub enum AutoContinueStop {
     MaxAttempts,
     /// 한도가 24시간 넘게 남았다 (주간 한도 등)
     TooFar,
-    /// 사용자가 취소했다 (`session.cancel`)
+    /// 사용자가 취소했다 (`session.cancel`, 프로세스 닫기 `session.close`, 세션 지우기)
     Cancelled,
     /// 다른 글(사용자 글, 우편함 글)이 먼저 가서 턴을 열었다
     Prompted,
+    /// 에이전트가 스스로 턴을 열었다 (백그라운드 작업이 끝남, 다른 CLI 세션이 보낸 글 등)
+    AgentStarted,
     /// 컴퓨터가 잠들어 이어 갈 시각보다 30분 넘게 늦었다 (사용자가 글을 보내야 이어 간다)
     Slept,
     /// 코어가 다시 떴다 (기다리기는 되살리지 않는다)

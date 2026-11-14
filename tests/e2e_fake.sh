@@ -1215,6 +1215,9 @@ L2="$("$BIN" new --cwd "$SANDBOX")"
 wait_for '[ "$(autos "$L2" | wc -w | tr -d " ")" = 7 ]' || fail "세 번 이어 가고 멈춘다: $(autos "$L2")"
 [ "$(autos "$L2")" = "waiting continued waiting continued waiting continued stopped:max_attempts" ] || fail "상한: $(autos "$L2")"
 wait_state "$L2" idle || fail "멈춘 뒤 쉰다"
+# 사용자가 글을 보내면 다시 센다: 그 턴도 한도면 다시 1번째부터
+"$BIN" prompt "$L2" "계속해" --wait > /dev/null
+python3 -I -c 'import json,sys; a=[e["payload"] for e in map(json.loads, sys.stdin) if e["kind"]=="auto_continue"]; assert a[7]["state"]=="waiting" and a[7]["attempt"]==1, a[7:]' <<<"$("$BIN" events "$L2")" || fail "사용자 글 뒤 다시 센다: $(autos "$L2")"
 "$BIN" events "$L2" --text > "$TMP/limit2.txt"
 grep -q "이어 가지 않는다: 잇달아 3번 이어 갔다" "$TMP/limit2.txt" || fail "글 모드 상한: $(grep '자동' "$TMP/limit2.txt")"
 pass "자동 이어 가기: 잇달아 세 번 이어 가면 멈춘다"
@@ -1243,6 +1246,26 @@ L4="$("$BIN" new --cwd "$SANDBOX")"
 "$BIN" prompt "$L4" "작업" --wait > /dev/null
 [ "$(autos "$L4")" = "stopped:too_far" ] || fail "24시간 넘게 남은 한도: $(autos "$L4")"
 pass "자동 이어 가기: 24시간 넘게 남은 한도는 기다리지 않는다"
+# ⑥ 기다리는 동안 claude 프로세스가 끝났다: 이어 갈 때 다시 띄운다 (이어가기로. 합치기 전 검토 R1: 기다리는 스레드에서 띄우면 tokio 밖이었다)
+"$BIN" stop > /dev/null
+export PORCHR_TEST_AUTO_CONTINUE_DELAY_MS=300 PORCHR_FAKE_LIMIT='{"times": 1, "resets_in": 1, "exit": true, "once_file": "'"$TMP"'/limit-once"}'
+L8="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$L8" "작업" --wait > /dev/null || true
+wait_for '[ "$(turns_of "$L8")" = 2 ]' || fail "끝난 프로세스를 다시 띄워 이어 간다: $(autos "$L8") $(grep "$L8" "$TMP/state/logs/core.log" | tail -3)"
+wait_state "$L8" idle || fail "다시 띄워 이어 간 턴이 끝난다"
+[ "$(autos "$L8")" = "waiting continued" ] || fail "다시 띄워 이어 간다: $(autos "$L8")"
+[ "$(grep -c "세션 $L8: claude 시작" "$TMP/state/logs/core.log")" = 2 ] || fail "claude를 다시 띄웠다 (이어가기): $(grep "$L8" "$TMP/state/logs/core.log")"
+grep -q "panicked" "$TMP/state/logs/core.log" && fail "코어가 패닉하면 안 된다: $(grep -A3 panicked "$TMP/state/logs/core.log" | head -5)"
+pass "자동 이어 가기: 기다리는 동안 claude가 끝났으면 다시 띄워 이어 간다"
+# ⑦ 기다리는 동안 프로세스를 닫으면(session.close) 취소
+"$BIN" stop > /dev/null
+export PORCHR_TEST_AUTO_CONTINUE_DELAY_MS=600000 PORCHR_FAKE_LIMIT='{"times": 1, "resets_in": 1}'
+L9="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$L9" "작업" --wait > /dev/null
+[ "$(autos "$L9")" = "waiting" ] || fail "기다린다 (닫기): $(autos "$L9")"
+"$BIN" close "$L9" > /dev/null
+[ "$(autos "$L9")" = "waiting stopped:cancelled" ] || fail "닫으면 기다리기를 취소한다: $(autos "$L9")"
+pass "자동 이어 가기: 기다리는 동안 프로세스를 닫으면 취소"
 # ⑤ 끄기: porchr 설정이 먼저, 없으면 Claude Code 설정 autoContinueAtUsageLimit (프로젝트 파일의 false도 끈다)
 "$BIN" stop > /dev/null
 export PORCHR_FAKE_LIMIT='{"times": 1, "resets_in": 1, "settings": {"autoContinueAtUsageLimit": false}}'

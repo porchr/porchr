@@ -641,6 +641,9 @@ text.auto_continue.cancelled:
 text.auto_continue.prompted:
   en: "another message started a turn first"
   ko: "다른 글이 먼저 턴을 열었다"
+text.auto_continue.agent_started:
+  en: "the agent started a turn on its own"
+  ko: "에이전트가 스스로 턴을 열었다"
 text.auto_continue.slept:
   en: "the computer was asleep past the time (send a message to continue)"
   ko: "컴퓨터가 잠든 사이 시각이 지났다 (글을 보내면 이어 간다)"

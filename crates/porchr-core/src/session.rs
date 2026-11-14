@@ -599,6 +599,10 @@ impl Session {
     /// 사용자가 보내지 않은 턴(에이전트가 스스로 시작한 턴. 백그라운드 작업이 끝났을 때 등)을 연다.
     /// 상태를 running으로 두어서 사용자 글이 턴 중간에 끼어들지 않게 한다 (p0-prototype 9장)
     fn begin_agent_turn(&self) {
+        // 한도가 풀리길 기다리던 중이면 그만둔다: 에이전트가 스스로 턴을 열었다 (로드맵 P4-4b 검토 R4)
+        if let Some(ev) = crate::hub::autocontinue::take_waiting(&self.auto, porchr_proto::AutoContinueStop::AgentStarted) {
+            self.emit(ev);
+        }
         self.reset_turn(None);
         let next_seq = self.last_seq() + 1;
         self.mark_turn_start(Some(next_seq), false, None);
@@ -607,8 +611,8 @@ impl Session {
     }
 
     /// 사용량 한도가 풀려 porchr가 이어 가는 턴을 연다 (로드맵 P4-4b): 사용자 글 대신 `auto_continue`(보낸 글 그대로)를 남기고 running으로
-    pub fn begin_auto_turn(&self, ev: porchr_proto::AutoContinue) -> u64 {
-        self.reset_turn(None);
+    pub fn begin_auto_turn(&self, ev: porchr_proto::AutoContinue, report_to: Option<String>) -> u64 {
+        self.reset_turn(report_to);
         let first = self.emit(EventBody::AutoContinue(ev)).map(|e| e.seq);
         let turn = self.mark_turn_start(first, true, None);
         self.set_state(SessionState::Running);

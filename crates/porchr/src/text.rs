@@ -284,6 +284,7 @@ fn summary(b: &EventBody) -> String {
                         Some(R::TooFar) => t!("text.auto_continue.too_far", resets = resets),
                         Some(R::Cancelled) => t!("text.auto_continue.cancelled"),
                         Some(R::Prompted) => t!("text.auto_continue.prompted"),
+                        Some(R::AgentStarted) => t!("text.auto_continue.agent_started"),
                         Some(R::Slept) => t!("text.auto_continue.slept"),
                         Some(R::CoreRestarted) => t!("text.auto_continue.core_restarted"),
                         Some(R::Failed) => t!("text.auto_continue.failed"),

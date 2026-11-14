@@ -34,9 +34,11 @@
 - PORCHR_FAKE_PEER(`{"name": 보낸 세션 이름, "body": 글, "reply": 마지막 글}`)가 있으면 첫 턴이 끝난 뒤 진짜처럼 다른 Claude
   세션의 글(`SendMessage`)로 스스로 한 턴을 연다: `command_lifecycle` started → (되돌리기를 켰으면) `origin.kind = "peer"`인
   되돌림 → 답 → result → `command_lifecycle` completed (2.1.322 녹화 모양)
-- PORCHR_FAKE_LIMIT(`{"times": n, "resets_in": 초, "type": 한도 종류, "settings": {get_settings의 사용자 설정에 더할 것}}`)가 있으면
-  처음 n번의 user 메시지를 사용량 한도로 끝낸다 (로드맵 P4-4b, 2026-11-11 실제 porchr 세션(2.1.322) 모양): 되돌림 →
-  `rate_limit_event` rejected(`resetsAt` = 지금 + resets_in) → 한도 오류의 합성 assistant 메시지 → 오류 result. 녹화의 턴은 쓰지 않는다
+- PORCHR_FAKE_LIMIT(`{"times": n, "resets_in": 초, "type": 한도 종류, "settings": {get_settings의 사용자 설정에 더할 것},
+  "once_file": 경로, "exit": true}`)가 있으면 처음 n번의 user 메시지를 사용량 한도로 끝낸다 (로드맵 P4-4b, 2026-11-11 실제
+  porchr 세션(2.1.322) 모양): 되돌림 → `rate_limit_event` rejected(`resetsAt` = 지금 + resets_in) → 한도 오류의 합성 assistant 메시지 →
+  오류 result. 녹화의 턴은 쓰지 않는다. once_file이 있으면 그 파일이 없을 때만 한도로 끝내고 끝낸 뒤 만든다 (다시 뜬 프로세스는 한도가
+  없다), exit면 한도 턴 뒤 프로세스를 끝낸다
 """
 import json
 import os
@@ -410,9 +412,15 @@ def main():
             log_line("PORCHR_FAKE_PROMPT_LOG", {"text": text})
             script = script_turn(n)
             n += 1
-            if limits_left[0] > 0:
+            once = (limit or {}).get("once_file")
+            if limits_left[0] > 0 and not (once and os.path.exists(once)):
                 limits_left[0] -= 1
                 limit_turn(m, limit)
+                if once:
+                    open(once, "w").close()
+                if limit.get("exit"):
+                    sys.stdout.flush()
+                    os._exit(0)
                 continue
         if script is not None:
             echo_user(m)

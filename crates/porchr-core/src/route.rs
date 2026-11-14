@@ -76,12 +76,14 @@ impl AgentSink for ProcessSink {
             if !Arc::ptr_eq(&now, &target) {
                 hub.deliver_logged(&now);
             }
-            if let Some(p) = parent {
-                hub.deliver_logged(&p);
+            if let Some(p) = &parent {
+                hub.deliver_logged(p);
             }
-            // 사용량 한도로 끝난 턴: 우편함 글로 다음 턴이 열리지 않았으면 한도가 풀리길 기다렸다가 이어 간다 (로드맵 P4-4b)
-            if let Some(hit) = self.limit.lock().unwrap().take() {
-                hub.auto_continue_after_turn(&now, hit);
+            // 사용량 한도로 끝난 턴: 우편함 글로 다음 턴이 열리지 않았으면 한도가 풀리길 기다렸다가 이어 간다 (로드맵 P4-4b).
+            // 끝 보고를 받은 부모는 이어 간 턴이 끝나면 다시 보고를 받는다 (검토 R2). 한도가 아닌 턴 끝이면 잇달아 센 수를 다시 센다 (검토 R8)
+            match self.limit.lock().unwrap().take() {
+                Some(hit) => hub.auto_continue_after_turn(&now, hit, parent.as_ref().map(|p| p.id.clone())),
+                None => hub.auto_continue_turn_ok(&now),
             }
         }
     }

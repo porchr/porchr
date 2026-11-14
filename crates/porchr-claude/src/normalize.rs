@@ -377,9 +377,11 @@ impl ClaudeNormalizer {
             }
             (Some("stream_event"), _) => self.stream_event(v).into_iter().map(Out::Event).collect(),
             (Some("assistant"), _) => {
-                // 사용량 한도 오류로 멈춘 본 에이전트 (2.1.322: `model: "<synthetic>"`, 글은 Claude Code의 한도 안내 그대로 보인다)
-                if !sub && str_of(v, "error") == Some("rate_limit") {
-                    let info = &v["api_error_params"]["rate_limit_info"];
+                // 사용량 한도 오류로 멈춘 본 에이전트 (2.1.322: `model: "<synthetic>"`, 글은 Claude Code의 한도 안내 그대로 보인다).
+                // 사용량 한도인 것만 (`api_error: usage_limit_reached` 또는 구독 한도 정보가 rejected): 다른 429는 아니다 (합치기 전 검토 R6)
+                let info = &v["api_error_params"]["rate_limit_info"];
+                let usage = str_of(v, "api_error") == Some("usage_limit_reached") || str_of(info, "status") == Some("rejected");
+                if !sub && str_of(v, "error") == Some("rate_limit") && usage {
                     self.limit_hit = info["resetsAt"].as_u64().map(|t| (t, str_of(info, "rateLimitType").map(String::from))).or_else(|| self.rejected.clone());
                 }
                 self.assistant(v, sub).into_iter().map(Out::Event).collect()
@@ -1031,17 +1033,16 @@ fn result_content(content: &Value) -> (Vec<ToolCallContent>, Option<Value>) {
 }
 
 /// `get_settings` 답의 설정 파일들(`sources[].settings`)에서 Claude Code 자기 설정 `autoContinueAtUsageLimit`.
-/// Claude Code는 사용자·`--settings`·관리 설정에서만 켜고 프로젝트·local 파일은 끄기만 한다: 어느 곳이든 `false`면 끔,
-/// 아니고 `true`가 있으면 켬, 어디에도 없으면 None (Claude Code 기본값은 켬)
+/// Claude Code처럼: 사용자(`userSettings`) < `--settings`(`flagSettings`) < 관리(`policySettings`) 차례로 덮어쓰고, 프로젝트·local
+/// 파일은 끄기만 한다 (그 `false`가 이긴다, `true`는 보지 않는다). 어디에도 없으면 None (Claude Code 기본값은 켬). 모르는 곳은 보지 않는다 (검토 R7)
 fn auto_continue_setting(sources: &Value) -> Option<bool> {
-    let values: Vec<bool> = sources.as_array().into_iter().flatten().filter_map(|s| s["settings"]["autoContinueAtUsageLimit"].as_bool()).collect();
-    if values.contains(&false) {
-        Some(false)
-    } else if values.is_empty() {
-        None
-    } else {
-        Some(true)
+    let value = |name: &str| {
+        sources.as_array().into_iter().flatten().filter(|s| str_of(s, "source") == Some(name)).find_map(|s| s["settings"]["autoContinueAtUsageLimit"].as_bool())
+    };
+    if ["projectSettings", "localSettings"].iter().any(|n| value(n) == Some(false)) {
+        return Some(false);
     }
+    ["policySettings", "flagSettings", "userSettings"].iter().find_map(|n| value(n))
 }
 
 fn rate_limit(v: &Value) -> EventBody {
@@ -1907,6 +1908,18 @@ mod tests {
         n.on_out(&settings(json!([{"source": "userSettings", "settings": {"autoContinueAtUsageLimit": true}}])));
         n.on_out(&limited);
         assert!(n.on_out(&result).iter().any(|o| matches!(o, Out::UsageLimited(h) if h.cli_setting == Some(true))));
+        // 사용자 false라도 관리 설정 true가 이긴다 (덮어쓰는 차례), 프로젝트의 true는 켜지 못한다 (검토 R7)
+        assert_eq!(auto_continue_setting(&json!([{"source": "userSettings", "settings": {"autoContinueAtUsageLimit": false}}, {"source": "policySettings", "settings": {"autoContinueAtUsageLimit": true}}])), Some(true));
+        assert_eq!(auto_continue_setting(&json!([{"source": "userSettings", "settings": {"autoContinueAtUsageLimit": false}}, {"source": "projectSettings", "settings": {"autoContinueAtUsageLimit": true}}])), Some(false));
+        assert_eq!(auto_continue_setting(&json!([{"source": "localSettings", "settings": {"autoContinueAtUsageLimit": true}}])), None);
+        // 사용량 한도가 아닌 429는 한도로 보지 않는다 (검토 R6)
+        let mut other429 = limited.clone();
+        other429["api_error"] = json!("rate_limit_error");
+        other429["api_error_params"] = json!({});
+        n.on_out(&rejected);
+        n.on_out(&other429);
+        let plain = json!({"type": "result", "subtype": "success", "is_error": true, "stop_reason": "stop_sequence", "result": "429", "session_id": "s"});
+        assert!(!n.on_out(&plain).iter().any(|o| matches!(o, Out::UsageLimited(_))), "다른 429");
     }
 
     /// effort (로드맵 8b3): `get_settings` 답의 `applied.effort`만 믿는다. 답 모양은 실제 claude 2.1.319로 확인했다 (2026-11-10)

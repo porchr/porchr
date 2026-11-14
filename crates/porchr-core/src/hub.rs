@@ -832,11 +832,17 @@ impl Hub {
 
     /// 지금 턴을 멈춘다. 기다리던 권한 요청은 에이전트가 거두거나 턴이 끝날 때 닫힌다
     pub fn cancel(&self, s: &Arc<Session>, by: &Author) -> Result<(), RpcError> {
+        // 한도가 풀리길 기다리는 중이면 그 기다리기를 취소한다 (로드맵 P4-4b). 턴 밖이면 질문 잠금 안에서 본다: 이어 가는 턴을 여는 중이면
+        // 그 턴이 열린 뒤 멈춘다 (검토 R5)
+        let idle = {
+            let _one = s.prompt_lock.lock().unwrap();
+            !s.state().in_turn()
+        };
+        let stopped_wait = self.auto_continue_stop(s, porchr_proto::AutoContinueStop::Cancelled);
+        if idle && stopped_wait {
+            return Ok(());
+        }
         if !s.state().in_turn() {
-            // 턴 밖에서 한도가 풀리길 기다리는 중이면 그 기다리기를 취소한다 (로드맵 P4-4b)
-            if self.auto_continue_stop(s, porchr_proto::AutoContinueStop::Cancelled) {
-                return Ok(());
-            }
             return Err(rpc_err(code::NOT_IN_TURN, t!("hub.not_in_turn", state = s.state().name())));
         }
         match s.with_process(|p| p.interrupt(by)) {

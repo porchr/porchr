@@ -55,8 +55,6 @@ impl AgentSink for ProcessSink {
         // 턴 끝 앞: 부모의 글로 연 sub 턴이면 마지막 글을 부모 우편함에 (ADR-0035 결정 4). 기다리는 쪽이 이 턴이 끝난 것을 볼 때는 이미 있다
         let hub = self.hub.upgrade();
         let parent = hub.as_ref().and_then(|h| h.report_turn_end(&target, ended));
-        // 한도·오류로 끝난 턴 (첫 질문이면 제목은 다음 턴 끝에 묻는다, 로드맵 U-b)
-        let failed = ended.is_error;
         let change = self.pending.lock().unwrap().take();
         match change.filter(|(id, _)| *id != target.agent_session_id()) {
             None => target.event(body),
@@ -70,10 +68,9 @@ impl AgentSink for ProcessSink {
                 }
             }
         }
-        // 턴 끝 뒤 (잠금을 놓은 뒤): 첫 질문의 턴이면 CLI에 세션 제목을 묻고(로드맵 U-b, 다음 턴이 열리기 전에: 이 턴을 연 글을 쓴다),
-        // 흐름의 넘기기(승인했으면 다음 단계를 띄운다, ADR-0036), 이 세션의 우편함 글을 전하고, 끝 보고를 넣은 부모에게도
+        // 턴 끝 뒤 (잠금을 놓은 뒤): 흐름의 넘기기(승인했으면 다음 단계를 띄운다, ADR-0036), 이 세션의 우편함 글을 전하고, 끝 보고를 넣은
+        // 부모에게도
         if let Some(hub) = hub {
-            hub.title_after_turn(&target, failed);
             hub.flow_after_turn(&target);
             hub.deliver_logged(&target);
             let now = self.target();

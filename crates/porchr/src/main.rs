@@ -217,7 +217,7 @@ enum Cmd {
     // 세션의 에이전트 프로세스를 끝낸다 (세션 기록은 남는다)
     #[command(about = t!("help.close").into_owned())]
     Close { session: String },
-    // 세션 이름을 바꾼다 (claude에도 알린다): 사용자가 정한 이름은 자동 이름(claude가 지은 세션 제목, 없으면 첫 질문의 앞부분)보다 늘 이긴다. 이름 없이 부르면 자동 이름으로 되돌린다.
+    // 세션 이름을 바꾼다 (claude에도 알린다): 사용자가 정한 이름은 자동 이름(claude가 지은 세션 제목)보다 늘 이긴다. 이름 없이 부르면 자동 이름으로 되돌린다 (자동 이름이 없으면 이름 없음).
     // 새 이름을 출력한다
     #[command(about = t!("help.rename").into_owned())]
     Rename {

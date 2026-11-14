@@ -187,7 +187,7 @@ pub struct RateLimit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TitleSource {
-    /// porchr가 첫 질문의 앞부분으로 정했다
+    /// porchr가 첫 질문의 앞부분으로 정했다. 로드맵 U-b2(2026-11-14) 전에 이름이 붙은 세션만: 그 뒤로는 첫 질문이 이름이 되지 않는다
     Prompt,
     /// 에이전트 CLI가 만든 제목 (Claude Code의 세션 제목)
     Agent,
@@ -218,7 +218,8 @@ pub struct SessionInfo {
     /// 답을 기다리는 에이전트의 질문
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_elicitations: Vec<PendingElicitation>,
-    /// 사람이 알아보는 이름 (없으면 아직 묻지 않은 세션): 사용자가 바꾼 이름, 없으면 자동 이름(첫 질문의 앞부분 등)
+    /// 사람이 알아보는 이름: 사용자가 바꾼 이름, 없으면 자동 이름(에이전트 CLI가 만든 제목, 로드맵 U-b2 전 세션은 첫 질문의 앞부분일 수 있다).
+    /// 없으면 이름이 없다 (아직 제목을 받지 못했다, 꺼져 있다): 화면은 세션 id
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// `title`의 출처. 옛 코어는 보내지 않는다 (그때는 늘 첫 질문)

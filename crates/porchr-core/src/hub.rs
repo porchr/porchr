@@ -539,6 +539,8 @@ impl Hub {
         match s.with_process(|p| p.prompt(text, by)) {
             Some(Ok(())) => {
                 s.note_prompted();
+                // 첫 질문이면 그 글로 CLI에 세션 제목을 묻는다 (로드맵 U-b2: 턴 끝까지 기다리지 않는다)
+                self.title_after_prompt(s);
                 Ok(())
             }
             Some(Err(e)) => {
@@ -2067,8 +2069,7 @@ mod tests {
         // 새 세션의 질문은 넘어온 프로세스로 (다시 띄우지 않는다)
         hub.prompt(&b, "새 대화의 첫 질문".into(), &Author::user(None)).unwrap();
         assert_eq!(adapter.specs.lock().unwrap().len(), 1);
-        assert_eq!(b.info().title.as_deref(), Some("새 대화의 첫 질문"), "제목은 새 세션의 첫 글");
-        assert_eq!(store::read_meta(b.dir()).unwrap().title_source, Some(porchr_proto::TitleSource::Prompt), "자동 이름의 출처도 적는다");
+        assert_eq!(b.info().title, None, "첫 글은 이름이 되지 않는다 (CLI 제목만, 로드맵 U-b2)");
         turn_end(&sink, &new_id, None);
         assert_eq!(hub.list().len(), 2);
         // 앞 세션으로 돌아가 보내면 앞 대화를 잇는 새 프로세스
@@ -2589,8 +2590,8 @@ mod tests {
             agent_permission_mode: None,
             turns: 0,
             turn_start_seq: 0,
-            title: None,
-            title_source: None,
+            title: Some(question.into()),
+            title_source: Some(porchr_proto::TitleSource::Agent),
             user_title: None,
             agent_title: None,
             title_asked: None,

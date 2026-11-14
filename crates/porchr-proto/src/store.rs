@@ -145,7 +145,7 @@ pub struct SessionMeta {
     /// 마지막 턴이 시작된 seq. 코어가 다시 뜰 때 이 턴만 읽어서 닫을지 본다
     #[serde(default)]
     pub turn_start_seq: u64,
-    /// 사람이 알아보는 자동 이름: 첫 질문의 앞부분 (에이전트 CLI가 만든 제목일 수도 있다)
+    /// 사람이 알아보는 자동 이름: 에이전트 CLI가 만든 제목 (로드맵 U-b2 전 세션은 첫 질문의 앞부분일 수 있다). 없으면 화면은 세션 id
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// 자동 이름(`title`)의 출처 (`prompt`·`agent`). 없으면 `prompt` (이 칸이 생기기 전(2026-11-14) 세션)
@@ -158,8 +158,9 @@ pub struct SessionMeta {
     /// 같으면 다시 보내지 않는다. 사용자가 이름을 바꾼 적이 없으면 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_title: Option<String>,
-    /// 에이전트 CLI에 세션 제목을 물었나 (Claude `generate_session_title`, 첫 질문의 턴이 끝나면 한 번, 로드맵 U-b). `false`면 아직,
-    /// `true`면 물었거나 묻지 않고 지나갔다 (사용자 이름이 있었다, 꺼져 있었다). 없으면 이 칸이 생기기 전(2026-11-14) 세션이라 묻지 않는다
+    /// 에이전트 CLI에 세션 제목을 물었나 (Claude `generate_session_title`, 첫 질문을 보낼 때 한 번, 로드맵 U-b·U-b2). `false`면 아직,
+    /// `true`면 물었거나 묻지 않고 지나갔다 (사용자 이름이 있었다, 꺼져 있었다). 없으면 이 칸이 생기기 전(2026-11-14) 세션이라 이름이 없을
+    /// 때만 묻는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_asked: Option<bool>,
     /// 세션 트리의 순서 값 (세션 목록의 `order`와 같다). 없으면 `createdTs` (사용자가 옮긴 적이 없다)

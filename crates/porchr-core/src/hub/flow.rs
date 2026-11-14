@@ -863,7 +863,7 @@ mod tests {
         let b = hub.resolve(&st[1].2).unwrap();
         assert_eq!((b.cwd.clone(), b.parent_id(), b.permission_mode().0.as_deref()), (a.cwd.clone(), None, Some("auto")), "같은 폴더의 main, 앞 단계의 권한 모드");
         let m = store::read_meta(b.dir()).unwrap();
-        assert_eq!((m.title.as_deref(), m.title_source), (Some("보고"), Some(porchr_proto::TitleSource::Prompt)), "다음 단계의 이름은 보고의 첫 줄");
+        assert_eq!((m.title.as_deref(), m.title_source), (None, None), "보고의 첫 줄은 이름이 되지 않는다 (CLI 제목만, 로드맵 U-b2)");
         assert_eq!((b.info().flow_step, b.info().flow_step_name.as_deref()), (Some(2), Some("분석")));
         let sent = ad.sent_to(&b.id);
         assert_eq!(sent.len(), 1, "다음 main은 보고로 첫 턴을 연다");

@@ -1,6 +1,6 @@
 //! 세션 이름과 세션 트리의 차례: `session.rename`, `session.reorder`, `folder.order`·`folder.reorder`.
 //!
-//! - 이름: 자동 이름(`title`, 첫 질문의 앞부분, 그 턴이 끝나면 에이전트 CLI의 제목)과 사용자가 바꾼 이름(`userTitle`)을 `session.json`에
+//! - 이름: 자동 이름(`title`, 에이전트 CLI의 제목: 첫 질문을 보내면 묻는다. 첫 질문은 이름이 되지 않는다, 로드맵 U-b2)과 사용자가 바꾼 이름(`userTitle`)을 `session.json`에
 //!   따로 둔다. 사용자 이름이 늘 이긴다. 바꾼 이름은 CLI에도 알린다 (`hub/control.rs`)
 //! - 순서 값: 세션마다 `session.json`의 `order` (없으면 만든 시각). 같은 묶음(같은 폴더의 main끼리, 같은 main의 sub끼리) 안에서 큰 것이 위
 //! - 폴더 차례: 상태 폴더의 `folder-order.json` 하나. 거기 적힌 폴더가 그 차례로 위에, 나머지는 그 뒤에 이름순(바이트 순)
@@ -285,12 +285,14 @@ mod tests {
         assert_eq!(hub.rename(&s, None, &Author::user(None)).unwrap().title, None);
         assert_eq!((s.last_seq(), changed_titles(&mut rx, &s.id).len()), (seq, 0), "바뀐 것이 없으면 이벤트도 알림도 없다");
 
-        // 첫 질문이 자동 이름 (출처 prompt, session.json에도)
+        // 첫 질문은 이름이 되지 않는다 (로드맵 U-b2). CLI 제목이 자동 이름 (출처 agent, session.json에도)
         s.begin_turn("## 첫 질문\n본문");
+        assert_eq!((s.info().title, s.info().title_source), (None, None));
+        s.set_agent_title("첫 제목".into()).unwrap();
         let i = s.info();
-        assert_eq!((i.title.as_deref(), i.title_source), (Some("첫 질문"), Some(TitleSource::Prompt)));
+        assert_eq!((i.title.as_deref(), i.title_source), (Some("첫 제목"), Some(TitleSource::Agent)));
         let m = store::read_meta(s.dir()).unwrap();
-        assert_eq!((m.title.as_deref(), m.title_source, m.user_title), (Some("첫 질문"), Some(TitleSource::Prompt), None));
+        assert_eq!((m.title.as_deref(), m.title_source, m.user_title), (Some("첫 제목"), Some(TitleSource::Agent), None));
         let _ = changed_titles(&mut rx, &s.id);
 
         // 사용자가 바꾼다: 다듬은 이름, 출처 user
@@ -299,10 +301,13 @@ mod tests {
         assert_eq!(changed_titles(&mut rx, &s.id), [Some("내 이름 둘째 줄".to_string())], "sessions.changed 한 번");
         assert_eq!(
             renamed_events(&s),
-            [SessionRenamed { title: Some("내 이름 둘째 줄".into()), source: TitleSource::User, previous: Some("첫 질문".into()) }]
+            [
+                SessionRenamed { title: Some("첫 제목".into()), source: TitleSource::Agent, previous: None },
+                SessionRenamed { title: Some("내 이름 둘째 줄".into()), source: TitleSource::User, previous: Some("첫 제목".into()) }
+            ]
         );
         let m = store::read_meta(s.dir()).unwrap();
-        assert_eq!((m.title.as_deref(), m.user_title.as_deref()), (Some("첫 질문"), Some("내 이름 둘째 줄")), "자동 이름은 그대로 두고 따로 적는다");
+        assert_eq!((m.title.as_deref(), m.user_title.as_deref()), (Some("첫 제목"), Some("내 이름 둘째 줄")), "자동 이름은 그대로 두고 따로 적는다");
 
         // 보이는 이름이 그대로면 아무것도 하지 않는다 (이름 창을 그대로 닫았다)
         let seq = s.last_seq();
@@ -311,12 +316,12 @@ mod tests {
 
         // 지우면 자동 이름으로
         let i = hub.rename(&s, Some(" \n ".into()), &Author::user(None)).unwrap();
-        assert_eq!((i.title.as_deref(), i.title_source), (Some("첫 질문"), Some(TitleSource::Prompt)));
-        assert_eq!(renamed_events(&s).last(), Some(&SessionRenamed { title: Some("첫 질문".into()), source: TitleSource::Prompt, previous: Some("내 이름 둘째 줄".into()) }));
+        assert_eq!((i.title.as_deref(), i.title_source), (Some("첫 제목"), Some(TitleSource::Agent)));
+        assert_eq!(renamed_events(&s).last(), Some(&SessionRenamed { title: Some("첫 제목".into()), source: TitleSource::Agent, previous: Some("내 이름 둘째 줄".into()) }));
         assert_eq!(store::read_meta(s.dir()).unwrap().user_title, None);
         // 자동 이름과 같은 글로 바꾸면(보이는 이름이 그대로) 굳히지 않는다
-        hub.rename(&s, Some("첫 질문".into()), &Author::user(None)).unwrap();
-        assert_eq!(s.info().title_source, Some(TitleSource::Prompt));
+        hub.rename(&s, Some("첫 제목".into()), &Author::user(None)).unwrap();
+        assert_eq!(s.info().title_source, Some(TitleSource::Agent));
 
         // 아직 묻지 않은 세션에 이름을 주면, 첫 질문이 와도 사용자 이름이 보인다 (자동 이름은 따로 적힌다)
         let t = hub.create("claude", &cwd, None).unwrap();
@@ -324,17 +329,25 @@ mod tests {
         assert_eq!((i.title.as_deref(), i.title_source), (Some("먼저 지은 이름"), Some(TitleSource::User)));
         assert_eq!(renamed_events(&t), [SessionRenamed { title: Some("먼저 지은 이름".into()), source: TitleSource::User, previous: None }]);
         t.begin_turn("나중 질문");
+        t.set_agent_title("나중 제목".into()).unwrap();
         assert_eq!((t.info().title.as_deref(), t.info().title_source), (Some("먼저 지은 이름"), Some(TitleSource::User)));
         // 지우면 그사이 정해진 자동 이름
-        assert_eq!(hub.rename(&t, None, &Author::user(None)).unwrap().title.as_deref(), Some("나중 질문"));
+        assert_eq!(hub.rename(&t, None, &Author::user(None)).unwrap().title.as_deref(), Some("나중 제목"));
         hub.rename(&t, Some("마지막 이름".into()), &Author::user(None)).unwrap();
+        // CLI 제목이 없는 세션(꺼졌다·답을 받지 못했다)에서 사용자 이름을 지우면 이름 없음 (화면은 세션 id, 로드맵 U-b2)
+        let u = hub.create("claude", &cwd, None).unwrap();
+        u.begin_turn("제목을 못 받은 질문");
+        hub.rename(&u, Some("잠깐 이름".into()), &Author::user(None)).unwrap();
+        let i = hub.rename(&u, None, &Author::user(None)).unwrap();
+        assert_eq!((i.title, i.title_source), (None, None));
+        assert_eq!(renamed_events(&u).last(), Some(&SessionRenamed { title: None, source: TitleSource::Agent, previous: Some("잠깐 이름".into()) }));
 
         // 코어를 다시 띄워도 남는다
         let (sid, tid) = (s.id.clone(), t.id.clone());
         drop((s, t, hub));
         let hub = load(&paths);
         let shown = |id: &str| hub.resolve(id).map(|x| (x.info().title, x.info().title_source)).unwrap();
-        assert_eq!(shown(&sid), (Some("첫 질문".into()), Some(TitleSource::Prompt)));
+        assert_eq!(shown(&sid), (Some("첫 제목".into()), Some(TitleSource::Agent)));
         assert_eq!(shown(&tid), (Some("마지막 이름".into()), Some(TitleSource::User)));
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }

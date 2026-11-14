@@ -86,8 +86,6 @@ pub struct Session {
     pub(crate) mode_lock: tokio::sync::Mutex<()>,
     /// 이번 턴을 연 글 (사용자 글, 우편함·흐름 글은 틀 없는 글). 에이전트가 스스로 연 턴·이어 가는 턴은 없다. 첫 질문이면 CLI에 제목을 묻는다
     turn_prompt: Mutex<Option<String>>,
-    /// 마지막으로 끝난 턴을 연 글 (턴 끝에서 쉬는 상태가 되기 전에 옮긴다: 다음 질문이 바로 와도 그 턴의 글로 제목을 묻는다)
-    ended_prompt: Mutex<Option<String>>,
     /// 지금 프로세스와 세션 이름 맞추기 (로드맵 U-b). 알릴 이름 고르기·적기·보내기도 이 잠금 안에서 한 덩어리로 한다
     names: Mutex<NameSync>,
     /// CLI에 세션 제목 묻기 (로드맵 U-b): 첫 질문의 글, 묻는 중, 답을 받지 못한 수
@@ -273,7 +271,6 @@ impl Session {
             suggestions_ready: Default::default(),
             mode_lock: Default::default(),
             turn_prompt: Default::default(),
-            ended_prompt: Default::default(),
             names: Default::default(),
             title_ask: Default::default(),
         });
@@ -630,7 +627,8 @@ impl Session {
                 m.user_title = old;
             }
         })?;
-        let renamed = porchr_proto::SessionRenamed { title, source: source.unwrap_or(TitleSource::Prompt), previous };
+        // 자동 이름이 없으면(CLI 제목을 받지 못했다) 출처는 자동 이름 자리인 agent (로드맵 U-b2: 첫 질문은 이름이 되지 않는다)
+        let renamed = porchr_proto::SessionRenamed { title, source: source.unwrap_or(TitleSource::Agent), previous };
         self.emit(EventBody::SessionRenamed(renamed.clone()));
         self.notify_changed();
         Ok(Some(renamed))
@@ -759,14 +757,22 @@ impl Session {
 
     // ── 세션 이름과 에이전트 CLI (로드맵 U-b) ───────────────
 
-    /// 턴 끝: 세션의 첫 질문의 제목을 CLI에 물을 글 (그 턴을 연 글: 사용자 글, 우편함·흐름 턴은 틀 없는 글, 앞 4000글자). 슬래시 명령뿐인
-    /// 질문·글로 열지 않은 턴은 건너뛴다. 첫 질문의 턴이 한도·오류로 끝났으면(`turn_failed`) 그 글을 기억해 두고 다음 턴 끝에 묻는다.
-    /// 물은 것은 답을 받았을 때 적는다 ([`Self::title_answered`]). 묻지 않고 지나가면(사용자 이름이 있다, `enabled`가 꺼졌다·설정을 읽지 못했다,
-    /// 자동 이름이 이미 CLI 제목이다) 그때 적는다. 이 칸이 생기기 전 세션은 묻지 않는다
-    pub fn take_title_request(&self, turn_failed: bool, enabled: impl FnOnce() -> bool) -> Option<String> {
-        let prompt = self.ended_prompt.lock().unwrap().take();
+    /// 질문을 보낸 뒤 (턴이 도는 동안 묻는다, 로드맵 U-b2): 세션의 첫 질문의 제목을 CLI에 물을 글 (그 턴을 연 글: 사용자 글, 우편함·흐름
+    /// 턴은 틀 없는 글, 앞 4000글자). 슬래시 명령뿐인 질문·글로 열지 않은 턴은 건너뛰고 다음 질문에. 답을 받지 못했으면 다음 질문에 같은
+    /// 글로 다시. 물은 것은 답을 받았을 때 적는다 ([`Self::title_answered`]). 묻지 않고 지나가면(사용자 이름이 있다, `enabled`가 꺼졌다·
+    /// 설정을 읽지 못했다, 자동 이름이 이미 CLI 제목이다) 그때 적는다. 이 칸이 생기기 전 세션은 이름이 없을 때만 묻는다 (그전 세션은 첫 질문이
+    /// 이름이었다). 제목을 받지 못한 세션의 자동 이름은 없다: 화면은 세션 id를 보인다 (첫 질문은 이름이 되지 않는다)
+    pub fn take_title_request(&self, enabled: impl FnOnce() -> bool) -> Option<String> {
+        let prompt = self.turn_prompt.lock().unwrap().clone();
         let mut t = self.title_ask.lock().unwrap();
-        if self.inner.lock().unwrap().meta.title_asked != Some(false) || t.asking {
+        let open = {
+            let g = self.inner.lock().unwrap();
+            match g.meta.title_asked {
+                Some(asked) => !asked,
+                None => g.meta.title.is_none() && g.meta.user_title.is_none(),
+            }
+        };
+        if !open || t.asking {
             return None;
         }
         if t.description.is_none() {
@@ -774,9 +780,6 @@ impl Session {
                 Some(p) if !is_slash_command(&p) => t.description = Some(p.chars().take(TITLE_DESCRIPTION_MAX).collect()),
                 _ => return None,
             }
-        }
-        if turn_failed {
-            return None;
         }
         let skip = {
             let g = self.inner.lock().unwrap();
@@ -803,7 +806,7 @@ impl Session {
         }
     }
 
-    /// 제목 물음에 답을 받지 못했다 (답 없음, 오류): 다음 턴 끝에 같은 글로 다시 묻는다. [`TITLE_TRIES`]번이면 그만 묻는다
+    /// 제목 물음에 답을 받지 못했다 (답 없음, 오류): 다음 질문을 보낼 때 같은 글로 다시 묻는다. [`TITLE_TRIES`]번이면 그만 묻는다
     pub fn title_unanswered(&self) {
         let give_up = {
             let mut t = self.title_ask.lock().unwrap();
@@ -989,8 +992,7 @@ impl Session {
         self.reset_turn(None);
         *self.turn_prompt.lock().unwrap() = Some(text.to_string());
         let ev = self.emit(EventBody::UserMessageChunk(ContentChunk::text(text, None)));
-        let first_title = self.inner.lock().unwrap().meta.title.is_none().then(|| title_of(text)).flatten();
-        let turn = self.mark_turn_start(ev.map(|e| e.seq), true, first_title);
+        let turn = self.mark_turn_start(ev.map(|e| e.seq), true);
         self.set_state(SessionState::Running);
         turn
     }
@@ -1004,7 +1006,7 @@ impl Session {
         }
         self.reset_turn(None);
         let next_seq = self.last_seq() + 1;
-        self.mark_turn_start(Some(next_seq), false, None);
+        self.mark_turn_start(Some(next_seq), false);
         plog!("{}", t!("session.agent_started_turn", id = self.id));
         self.set_state(SessionState::Running);
     }
@@ -1013,12 +1015,12 @@ impl Session {
     pub fn begin_auto_turn(&self, ev: porchr_proto::AutoContinue, report_to: Option<String>) -> u64 {
         self.reset_turn(report_to);
         let first = self.emit(EventBody::AutoContinue(ev)).map(|e| e.seq);
-        let turn = self.mark_turn_start(first, true, None);
+        let turn = self.mark_turn_start(first, true);
         self.set_state(SessionState::Running);
         turn
     }
 
-    /// 우편함의 글로 턴을 연다 (ADR-0035 결정 2): 글마다 `session_message`를 남기고 running으로 둔다. 이름이 없으면 첫 글의 앞부분.
+    /// 우편함의 글로 턴을 연다 (ADR-0035 결정 2): 글마다 `session_message`를 남기고 running으로 둔다.
     /// `report_to`: 이 턴이 끝나면 마지막 글을 보고할 세션 (이 sub를 띄운 세션의 글로 연 턴)
     pub fn begin_mail_turn(&self, letters: &[crate::inbox::Letter], report_to: Option<String>) -> u64 {
         self.reset_turn(report_to);
@@ -1028,8 +1030,7 @@ impl Session {
             let ev = self.emit(EventBody::SessionMessage(l.event()));
             first = first.or(ev.map(|e| e.seq));
         }
-        let first_title = self.inner.lock().unwrap().meta.title.is_none().then(|| letters.first().and_then(|l| title_of(&l.text))).flatten();
-        let turn = self.mark_turn_start(first, true, first_title);
+        let turn = self.mark_turn_start(first, true);
         self.set_state(SessionState::Running);
         turn
     }
@@ -1136,7 +1137,7 @@ impl Session {
         }
     }
 
-    fn mark_turn_start(&self, seq: Option<u64>, count: bool, title: Option<String>) -> u64 {
+    fn mark_turn_start(&self, seq: Option<u64>, count: bool) -> u64 {
         let turn = {
             let mut g = self.inner.lock().unwrap();
             if count {
@@ -1144,10 +1145,6 @@ impl Session {
             }
             if let Some(seq) = seq {
                 g.meta.turn_start_seq = seq;
-            }
-            if title.is_some() {
-                g.meta.title = title;
-                g.meta.title_source = Some(TitleSource::Prompt);
             }
             g.meta.turns
         };
@@ -1533,7 +1530,6 @@ impl AgentSink for Session {
         }
         self.emit(body);
         if ended {
-            *self.ended_prompt.lock().unwrap() = self.turn_prompt.lock().unwrap().clone();
             self.close_pending(&t!("session.closed_turn_ended"));
             self.set_state(SessionState::Idle);
             // 턴 끝 뒤의 상태 이벤트까지 넣은 것으로 친다 (다음에 다시 읽지 않게)
@@ -1688,27 +1684,6 @@ fn shown_title(m: &SessionMeta) -> (Option<String>, Option<TitleSource>) {
     }
 }
 
-/// 세션 이름: 첫 줄의 앞 60글자. Markdown 제목 표시(`## `)는 뺀다 (흐름 보고·받은 글의 첫 줄이 제목인 때가 많다, 로드맵 P4-3b)
-fn title_of(text: &str) -> Option<String> {
-    let line = text.lines().map(|l| strip_heading(l.trim())).find(|l| !l.is_empty())?;
-    let mut t: String = line.chars().take(60).collect();
-    if line.chars().count() > 60 {
-        t.push('…');
-    }
-    Some(t)
-}
-
-/// `# `~`###### `로 시작하는 Markdown 제목 줄이면 그 글만 (`#` 뒤에 띄어쓰기가 없으면 그대로: `#123` 같은 글)
-fn strip_heading(line: &str) -> &str {
-    let rest = line.trim_start_matches('#');
-    let marks = line.len() - rest.len();
-    if (1..=6).contains(&marks) && (rest.is_empty() || rest.starts_with([' ', '\t'])) {
-        rest.trim()
-    } else {
-        line
-    }
-}
-
 /// 기록에서 마지막으로 끝난 턴 (그 턴의 첫 이벤트부터 `turn_ended`까지). 앞이 잘린 턴은 그 안의 글만 본다
 fn result_in(events: &[Event]) -> Option<porchr_proto::rpc::TurnResult> {
     let end = events.iter().rposition(|e| matches!(e.body, EventBody::TurnEnded(_)))?;
@@ -1777,15 +1752,6 @@ fn scan_turn(events: &[Event]) -> (Option<SessionState>, Vec<(String, bool)>) {
 mod tests {
     use super::*;
 
-    /// 세션 이름은 첫 줄, Markdown 제목 표시는 뺀다 (로드맵 P4-3b: 흐름 다음 단계 이름이 `## 요청 파악 결과`로 보였다)
-    #[test]
-    fn titles_drop_markdown_heading_marks() {
-        assert_eq!(title_of("## 요청 파악 결과\n본문").as_deref(), Some("요청 파악 결과"));
-        assert_eq!(title_of("#\n\n# 제목").as_deref(), Some("제목"), "빈 제목 줄은 건너뛴다");
-        assert_eq!(title_of("#123 고치기").as_deref(), Some("#123 고치기"), "띄어쓰기가 없으면 제목이 아니다");
-        assert_eq!(title_of("####### 일곱").as_deref(), Some("####### 일곱"), "일곱 개는 Markdown 제목이 아니다");
-        assert_eq!(title_of("  첫 질문  ").as_deref(), Some("첫 질문"));
-    }
     use crate::index::NoIndex;
     use porchr_proto::{ElicitationMode, ElicitationSchema, ToolCallUpdate, PROTOCOL_VERSION};
 
@@ -1878,7 +1844,6 @@ mod tests {
     /// 있으면 묻지 않고 지나간다 (다시 보지 않는다). 이 칸이 생기기 전 세션은 묻지 않는다. 글은 앞 4000글자
     #[test]
     fn a_title_is_asked_with_the_first_prompt_until_an_answer_comes() {
-        let ended = |s: &Session| s.event(EventBody::TurnEnded(TurnEnded::new("end_turn", false)));
         let open = |m: SessionMeta| {
             let dir = temp_dir();
             Session::open(m, dir, &channels(), Arc::new(crate::index::NoIndex)).unwrap()
@@ -1887,56 +1852,49 @@ mod tests {
         let new = || SessionMeta { title_asked: Some(false), ..meta(true) };
         let s = open(new());
         s.begin_turn("/effort low");
-        ended(&s);
-        assert_eq!(s.take_title_request(false, || true), None, "슬래시 명령뿐인 질문");
+        assert_eq!(s.take_title_request(|| true), None, "슬래시 명령뿐인 질문");
         s.begin_agent_turn();
-        ended(&s);
-        assert_eq!(s.take_title_request(false, || true), None, "에이전트가 스스로 연 턴");
+        assert_eq!(s.take_title_request(|| true), None, "에이전트가 스스로 연 턴");
         s.begin_turn("/tmp/a.txt 봐줘");
-        ended(&s);
-        assert_eq!(s.take_title_request(true, || true), None, "한도·오류로 끝난 첫 질문의 턴: 다음 턴 끝에");
+        assert_eq!((s.info().title, s.info().title_source), (None, None), "첫 질문은 이름이 되지 않는다 (로드맵 U-b2)");
+        assert_eq!(s.take_title_request(|| true).as_deref(), Some("/tmp/a.txt 봐줘"), "질문을 보낼 때 그 글로 (경로로 시작하는 글은 슬래시 명령이 아니다)");
         s.begin_turn("둘째");
-        ended(&s);
-        assert_eq!(s.take_title_request(false, || true).as_deref(), Some("/tmp/a.txt 봐줘"), "첫 질문의 글로 (경로로 시작하는 글은 슬래시 명령이 아니다)");
-        s.begin_turn("셋째");
-        ended(&s);
-        assert_eq!(s.take_title_request(false, || true), None, "묻는 중에는 또 묻지 않는다");
+        assert_eq!(s.take_title_request(|| true), None, "묻는 중에는 또 묻지 않는다");
         assert_eq!(asked(&s), Some(false), "답 전에는 적지 않는다");
         s.title_unanswered();
-        ended(&s);
-        assert_eq!(s.take_title_request(false, || true).as_deref(), Some("/tmp/a.txt 봐줘"), "답을 받지 못했으면 다음 턴 끝에 같은 글로");
+        s.begin_turn("셋째");
+        assert_eq!(s.take_title_request(|| true).as_deref(), Some("/tmp/a.txt 봐줘"), "답을 받지 못했으면 다음 질문에 같은 글로");
         s.title_answered(None).unwrap();
         assert_eq!(asked(&s), Some(true), "답(없음이어도)을 받으면 적는다 (코어가 다시 떠도)");
-        ended(&s);
-        assert_eq!(s.take_title_request(false, || true), None, "한 번만");
+        assert_eq!(s.info().title, None, "제목이 없다는 답: 이름 없음 (화면은 세션 id)");
+        s.begin_turn("넷째");
+        assert_eq!(s.take_title_request(|| true), None, "한 번만");
 
         let s = open(new());
         s.begin_turn("질문");
-        ended(&s);
         for _ in 0..TITLE_TRIES {
-            assert!(s.take_title_request(false, || true).is_some());
+            assert!(s.take_title_request(|| true).is_some());
             s.title_unanswered();
-            ended(&s);
+            s.begin_turn("다음");
         }
-        assert_eq!((s.take_title_request(false, || true), asked(&s)), (None, Some(true)), "답 없음은 3번까지");
+        assert_eq!((s.take_title_request(|| true), asked(&s), s.info().title), (None, Some(true), None), "답 없음은 3번까지, 그 뒤로도 이름은 없다");
 
         let s = open(new());
         let long = "가".repeat(5000);
         s.begin_turn(&long);
-        ended(&s);
-        assert_eq!(s.take_title_request(false, || true).map(|t| t.chars().count()), Some(4000));
+        assert_eq!(s.take_title_request(|| true).map(|t| t.chars().count()), Some(4000));
         let s = open(SessionMeta { user_title: Some("내 이름".into()), ..new() });
         s.begin_turn("질문");
-        ended(&s);
-        assert_eq!((s.take_title_request(false, || true), asked(&s)), (None, Some(true)), "사용자 이름이 이긴다: 묻지 않고 지나간다");
+        assert_eq!((s.take_title_request(|| true), asked(&s)), (None, Some(true)), "사용자 이름이 이긴다: 묻지 않고 지나간다");
         let s = open(new());
         s.begin_turn("질문");
-        ended(&s);
-        assert_eq!((s.take_title_request(false, || false), asked(&s)), (None, Some(true)), "꺼져 있다");
-        let s = open(meta(true));
+        assert_eq!((s.take_title_request(|| false), asked(&s), s.info().title), (None, Some(true), None), "꺼져 있다: 첫 질문도 이름이 되지 않는다");
+        let s = open(SessionMeta { title: Some("옛 첫 질문".into()), ..meta(true) });
         s.begin_turn("옛 세션의 질문");
-        ended(&s);
-        assert_eq!(s.take_title_request(false, || true), None, "칸이 없는 옛 세션");
+        assert_eq!((s.take_title_request(|| true), s.info().title.as_deref()), (None, Some("옛 첫 질문")), "칸이 없는 옛 세션의 이름은 그대로");
+        let s = open(meta(true));
+        s.begin_turn("이름 없는 옛 세션");
+        assert_eq!(s.take_title_request(|| true).as_deref(), Some("이름 없는 옛 세션"), "칸이 없는 옛 세션도 이름이 없으면 묻는다");
     }
 
     /// 검토 R5: 이름 바꾸기는 활동이 아니다. 마지막 활동 시각(`updatedTs`)을 올리지 않고(코어를 다시 띄워도), 턴 중간에 와도
@@ -2004,7 +1962,7 @@ mod tests {
             s.elicitation_requested(question("q1"), Value::Null);
             assert_eq!(s.state(), SessionState::AwaitingPermission);
             assert_eq!(s.info().pending_elicitations.len(), 1);
-            assert_eq!(s.info().title.as_deref(), Some("첫 질문"));
+            assert_eq!(s.info().title, None, "첫 질문은 이름이 되지 않는다 (로드맵 U-b2)");
         }
         let m = store::read_meta(&dir).unwrap();
         assert_eq!(m.turns, 1, "스스로 시작한 턴은 턴 번호를 올리지 않는다");

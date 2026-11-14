@@ -8,7 +8,7 @@ use crate::store::{self, EventLog, EventReader, JsonlEventLog, SessionMeta};
 use anyhow::Result;
 use porchr_proto::{
     AgentLaunch, ContentChunk, Decision, ElicitationAction, ElicitationRequest, ElicitationResolved, Event, EventBody, PermissionRequest,
-    PermissionResolved, RateLimit, SessionInfo, SessionState, SessionStatePatch, TurnEnded,
+    PermissionResolved, RateLimit, SessionInfo, SessionState, SessionStatePatch, TitleSource, TurnEnded,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -286,7 +286,13 @@ impl Session {
             permission_mode: g.meta.permission_mode.clone(),
             pending_permissions: g.pending.values().filter_map(|p| p.permission().cloned()).collect(),
             pending_elicitations: g.pending.values().filter_map(|p| p.elicitation().map(ElicitationRequest::pending)).collect(),
-            title: g.meta.title.clone(),
+            title: g.meta.user_title.clone().or_else(|| g.meta.title.clone()),
+            title_source: match (&g.meta.user_title, &g.meta.title) {
+                (Some(_), _) => Some(TitleSource::User),
+                (None, Some(_)) => Some(g.meta.title_source.unwrap_or(TitleSource::Prompt)),
+                (None, None) => None,
+            },
+            order: Some(g.meta.order.unwrap_or(self.created_ts)),
             updated_ts: Some(g.updated_ts),
             cleared_from: g.meta.cleared_from.clone(),
             cleared_to: g.meta.cleared_to.clone(),
@@ -1357,6 +1363,9 @@ mod tests {
             turns: 0,
             turn_start_seq: 0,
             title: None,
+            title_source: None,
+            user_title: None,
+            order: None,
             agent_session_id: None,
             cleared_from: None,
             cleared_to: vec![],

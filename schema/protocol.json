@@ -60,6 +60,21 @@
     "SessionRemoved": {
       "$ref": "#/$defs/SessionRemoved"
     },
+    "RenameParams": {
+      "$ref": "#/$defs/RenameParams"
+    },
+    "ReorderParams": {
+      "$ref": "#/$defs/ReorderParams"
+    },
+    "ReorderResult": {
+      "$ref": "#/$defs/ReorderResult"
+    },
+    "FolderReorderParams": {
+      "$ref": "#/$defs/FolderReorderParams"
+    },
+    "FolderOrder": {
+      "$ref": "#/$defs/FolderOrder"
+    },
     "BoardResult": {
       "$ref": "#/$defs/BoardResult"
     },
@@ -561,6 +576,23 @@
             "payload"
           ],
           "description": "사용량 한도로 멈춘 턴을 한도가 풀리면 porchr가 이어 간다 (로드맵 P4-4b, Claude Code 터미널의 자동 이어 가기를 따라간다):\n기다리기 시작(`waiting`), 이어 갔다(`continued`, 보낸 글 그대로), 이어 가지 않는다(`stopped`, 까닭). UI는 대화의 한 줄로 그린다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "session_renamed"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionRenamed"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ],
+          "description": "세션 이름이 바뀌었다 (`session.rename`). 기록용이다: UI는 대화에 그리지 않아도 된다"
         }
       ],
       "description": "이벤트 봉투. `seq`는 세션마다 1부터 늘어나는 정수이고 2^53을 넘지 않는다 (JavaScript 정밀도)."
@@ -2598,6 +2630,58 @@
         }
       ]
     },
+    "SessionRenamed": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "바뀐 뒤 보이는 이름 (사용자가 지워 자동 이름으로 돌아갔는데 자동 이름이 아직 없으면 없다)"
+        },
+        "source": {
+          "$ref": "#/$defs/TitleSource",
+          "description": "바뀐 뒤 이름의 출처"
+        },
+        "previous": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "바뀌기 전 보이던 이름"
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "description": "세션 이름이 바뀌었다 (`session_renamed`)"
+    },
+    "TitleSource": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "prompt",
+          "description": "porchr가 첫 질문의 앞부분으로 정했다"
+        },
+        {
+          "type": "string",
+          "const": "agent",
+          "description": "에이전트 CLI가 만든 제목 (Claude Code의 세션 제목)"
+        },
+        {
+          "type": "string",
+          "const": "user",
+          "description": "사용자가 바꿨다 (`session.rename`). 자동 이름보다 늘 이긴다"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+        }
+      ],
+      "description": "세션 이름의 출처"
+    },
     "SessionInfo": {
       "type": "object",
       "properties": {
@@ -2652,7 +2736,27 @@
             "string",
             "null"
           ],
-          "description": "사람이 알아보는 이름: 첫 질문의 앞부분 (없으면 아직 묻지 않은 세션)"
+          "description": "사람이 알아보는 이름 (없으면 아직 묻지 않은 세션): 사용자가 바꾼 이름, 없으면 자동 이름(첫 질문의 앞부분 등)"
+        },
+        "titleSource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TitleSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`title`의 출처. 옛 코어는 보내지 않는다 (그때는 늘 첫 질문)"
+        },
+        "order": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "세션 트리의 순서 값: 같은 묶음(같은 폴더의 main끼리, 같은 main의 sub끼리) 안에서 큰 것이 위다. 처음엔 만든 시각(밀리초)이라\n새 세션이 맨 위, 사용자가 옮기면(`session.reorder`) 이웃과 값을 맞바꾼다. 같으면 세션 id로 가른다. 옛 코어는 보내지 않는다\n(그때는 `createdTs`)"
         },
         "updatedTs": {
           "type": [
@@ -3158,6 +3262,105 @@
         "sessionId"
       ],
       "description": "`sessions.removed` 알림"
+    },
+    "RenameParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "앞 4글자 이상이 겹치지 않으면 줄여 써도 된다"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "새 이름. 앞뒤 공백을 떼고 줄바꿈은 공백으로 바꾼다. 없거나 비었으면 사용자가 바꾼 이름을 지우고 자동 이름으로 되돌린다"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "description": "`session.rename`"
+    },
+    "ReorderParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "옮길 세션 (줄여 써도 된다)"
+        },
+        "with": {
+          "type": "string",
+          "description": "자리를 맞바꿀 세션: 같은 묶음이어야 한다 (아니면 `INVALID_PARAMS`)"
+        }
+      },
+      "required": [
+        "sessionId",
+        "with"
+      ],
+      "description": "`session.reorder`"
+    },
+    "ReorderResult": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "order": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "with": {
+          "type": "string"
+        },
+        "withOrder": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "sessionId",
+        "order",
+        "with",
+        "withOrder"
+      ],
+      "description": "`session.reorder`의 결과: 맞바꾼 두 세션의 새 순서 값 (두 세션의 `sessions.changed`도 간다)"
+    },
+    "FolderReorderParams": {
+      "type": "object",
+      "properties": {
+        "cwd": {
+          "type": "string",
+          "description": "옮길 폴더 (main 세션의 `cwd` 그대로)"
+        },
+        "with": {
+          "type": "string",
+          "description": "자리를 맞바꿀 폴더 (main 세션이 있는 폴더여야 한다)"
+        }
+      },
+      "required": [
+        "cwd",
+        "with"
+      ],
+      "description": "`folder.reorder`"
+    },
+    "FolderOrder": {
+      "type": "object",
+      "properties": {
+        "folders": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "folders"
+      ],
+      "description": "세션 트리의 폴더 차례 (`folder.order`의 결과, `folders.changed` 알림). 여기 있는 폴더가 이 차례로 위에, 없는 폴더는 그 뒤에 이름순.\n사용자가 폴더를 옮긴 적이 없으면 비었다 (모두 이름순)"
     },
     "BoardResult": {
       "type": "object",

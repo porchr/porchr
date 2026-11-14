@@ -605,6 +605,18 @@ text.cleared_from:
 text.cleared_to:
   en: "[/clear] the agent opened a new conversation → session %{id} (%{trigger})"
   ko: "[/clear] 에이전트가 새 대화를 열었다 → 세션 %{id} (%{trigger})"
+text.renamed:
+  en: "[session renamed] %{title} (%{source}, was %{previous})"
+  ko: "[세션 이름 바꿈] %{title} (%{source}, 앞 이름 %{previous})"
+text.renamed.user:
+  en: "set by the user"
+  ko: "사용자가 정함"
+text.renamed.agent:
+  en: "agent title"
+  ko: "에이전트 제목"
+text.renamed.prompt:
+  en: "first prompt"
+  ko: "첫 질문"
 text.cleared:
   en: "[/clear] (%{trigger})"
   ko: "[/clear] (%{trigger})"

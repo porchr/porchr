@@ -140,9 +140,18 @@ pub struct SessionMeta {
     /// 마지막 턴이 시작된 seq. 코어가 다시 뜰 때 이 턴만 읽어서 닫을지 본다
     #[serde(default)]
     pub turn_start_seq: u64,
-    /// 사람이 알아보는 이름: 첫 질문의 앞부분
+    /// 사람이 알아보는 자동 이름: 첫 질문의 앞부분 (U-b부터 에이전트 CLI가 만든 제목일 수도 있다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// 자동 이름(`title`)의 출처 (`prompt`·`agent`). 없으면 `prompt` (이 칸이 생기기 전(2026-11-14) 세션)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_source: Option<crate::TitleSource>,
+    /// 사용자가 바꾼 이름 (`session.rename`). 있으면 자동 이름 대신 이것을 보인다. 지우면(빈 이름) 자동 이름으로 돌아간다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_title: Option<String>,
+    /// 세션 트리의 순서 값 ([`SessionInfo::order`](crate::SessionInfo::order)). 없으면 `created_ts` (사용자가 옮긴 적이 없다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u64>,
     /// 에이전트가 이 세션에 쓰는 대화 id (Claude session id). 다시 띄울 때 이것으로 이어간다 (ADR-0033).
     /// 처음 띄울 때 적는다 (세션 id와 같다). 세션 id와 다른 것은 이 칸이 생기기 전(2026-11-10)에 `/clear`가 섞인 세션뿐이다
     /// (마지막 대화 id). 없으면(그전 세션) 다시 띄울 때 원본에서 찾아 적는다

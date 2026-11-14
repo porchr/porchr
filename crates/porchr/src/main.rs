@@ -1223,6 +1223,8 @@ mod ls_tests {
             pending_permissions: vec![],
             pending_elicitations: vec![],
             title: None,
+            title_source: None,
+            order: None,
             updated_ts: None,
             cleared_from: None,
             cleared_to: vec![],

@@ -183,6 +183,21 @@ pub struct RateLimit {
     pub resets_at: Option<u64>,
 }
 
+/// 세션 이름의 출처
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TitleSource {
+    /// porchr가 첫 질문의 앞부분으로 정했다
+    Prompt,
+    /// 에이전트 CLI가 만든 제목 (Claude Code의 세션 제목)
+    Agent,
+    /// 사용자가 바꿨다 (`session.rename`). 자동 이름보다 늘 이긴다
+    User,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    #[serde(other)]
+    Unknown,
+}
+
 /// 세션 목록의 한 줄
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -203,9 +218,17 @@ pub struct SessionInfo {
     /// 답을 기다리는 에이전트의 질문
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_elicitations: Vec<PendingElicitation>,
-    /// 사람이 알아보는 이름: 첫 질문의 앞부분 (없으면 아직 묻지 않은 세션)
+    /// 사람이 알아보는 이름 (없으면 아직 묻지 않은 세션): 사용자가 바꾼 이름, 없으면 자동 이름(첫 질문의 앞부분 등)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// `title`의 출처. 옛 코어는 보내지 않는다 (그때는 늘 첫 질문)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_source: Option<TitleSource>,
+    /// 세션 트리의 순서 값: 같은 묶음(같은 폴더의 main끼리, 같은 main의 sub끼리) 안에서 큰 것이 위다. 처음엔 만든 시각(밀리초)이라
+    /// 새 세션이 맨 위, 사용자가 옮기면(`session.reorder`) 이웃과 값을 맞바꾼다. 같으면 세션 id로 가른다. 옛 코어는 보내지 않는다
+    /// (그때는 `createdTs`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u64>,
     /// 마지막 활동 시각 (유닉스 밀리초): 마지막 이벤트. 옛 코어는 보내지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_ts: Option<u64>,

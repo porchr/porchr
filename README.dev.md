@@ -42,6 +42,14 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - 승인한 넘기기는 `route.rs`의 턴 끝(과 프로세스 끝)에서 `Hub::flow_after_turn`이 다음 단계를 띄운다. 첫 글은 우편함의 전달 길로 (종류 `handoff`, 틀은 `inbox::handoff_frame`). 코어가 뜰 때는 `Hub::resume_flows`가 우편함 전하기보다 먼저
 - RPC: `flow.list` `flow.get` `flow.handoff` `flow.wait`, 알림 `flows.changed` `flows.removed`
 
+## 세션 이름·트리 차례
+
+- 이름: `session.json`에 자동 이름 `title`(첫 질문의 앞부분, 출처 `titleSource`)과 사용자가 바꾼 이름 `userTitle`을 따로 둔다. 사용자 이름이 늘 이기고, 지우면 자동 이름으로 돌아간다. 목록의 `title`·`titleSource`는 `Session::info`가 고른다. 자동 이름은 턴을 여는 `Session::mark_turn_start` 한 곳에서 정한다 (`/clear` 새 세션·흐름의 다음 단계도 같은 길이고, `/clear` 새 세션은 사용자 이름을 이어받지 않는다)
+- 순서 값: `session.json`의 `order` (없으면 `createdTs`). 같은 묶음(같은 폴더의 main끼리, 같은 main의 sub끼리) 안에서 큰 것이 위, 같으면 세션 id가 큰 것이 위. `session.reorder`는 두 값을 맞바꾼다 (같으면 아래였던 쪽을 1 올린다)
+- 폴더 차례: 상태 폴더의 `folder-order.json` 하나. 적힌 폴더가 그 차례로 위, 나머지는 그 뒤에 바이트 순 이름순. `folder.reorder`는 지금 차례(적힌 폴더 중 main이 남은 것 → 나머지)에서 두 자리를 바꿔 전부 다시 적는다 (`crates/porchr-core/src/hub/tree.rs`)
+- `porchr ls`도 같은 차례로 보인다 (`tree_order`)
+- RPC: `session.rename` `session.reorder` `folder.order` `folder.reorder`, 알림 `folders.changed` (이름·순서 값이 바뀌면 `sessions.changed`)
+
 ## 검색 (ADR-0026)
 
 - 색인에 넣는 곳은 `Session::index_search` 하나다: 넣은 마지막 seq 뒤를 JSONL에서 읽어 `search::message_docs`로 묶는다. 턴 끝(`turn_ended`를 알리기 전), 프로세스가 끝날 때, 코어 시작(`Hub::spawn_search_catch_up`, 뒤에서)에 부른다. 턴이 도는 중이면 마지막으로 끝난 턴까지만

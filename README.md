@@ -57,7 +57,8 @@ The same sessions from the shell:
 ```sh
 id=$(porchr new --cwd ~/my-project)
 porchr prompt "$id" --wait "Summarize the README"   # shows the turn until it ends
-porchr ls                                            # sessions (a sub right after its main, parent=)
+porchr ls                                            # sessions in tree order (folders, newest first, a sub right after its main, parent=)
+porchr rename "$id" Release notes                    # rename it (without a name: back to the automatic name, the start of the first prompt)
 porchr new --cwd ~/my-project --parent "$id"         # a sub session under that session (a main): its folder or below, the main's permission mode
 porchr ui "$id"                                      # open it in porchr-ui (the first 4+ characters of an id are enough)
 porchr search "context board" --here                 # search sessions under this folder

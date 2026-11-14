@@ -422,6 +422,7 @@ impl Hub {
             started: false,
             permission_mode,
             permission_origin,
+            agent_permission_mode: None,
             turns: 0,
             turn_start_seq: 0,
             title: None,
@@ -538,6 +539,8 @@ impl Hub {
         match s.with_process(|p| p.prompt(text, by)) {
             Some(Ok(())) => {
                 s.note_prompted();
+                // 첫 질문이면 그 글로 CLI에 세션 제목을 묻는다 (로드맵 U-b2: 턴 끝까지 기다리지 않는다)
+                self.title_after_prompt(s);
                 Ok(())
             }
             Some(Err(e)) => {
@@ -574,9 +577,16 @@ impl Hub {
             };
             // 설정은 띄울 때마다 읽는다 (고치면 다음에 띄우는 프로세스부터). 읽지 못하면 기본값
             let claude = config::load(&self.paths.config).map(|c| c.claude).unwrap_or_default();
-            let (permission_mode, permission_origin) = match &decided {
-                Some(m) => (Some(m.mode.clone()), Some(m.origin)),
-                None => s.permission_mode(),
+            // 이어가기면 세션 안에서 바꾼 모드를 잇는다 (로드맵 U-b2, 출처 `agent`). 처음 띄우는 대화는 정한 모드로. 띄우는 인자가 받지 않는
+            // 이름이면(CLI가 모르는 새 모드를 알렸다) 정한 모드로: 그 모드로는 띄우지 못하고, 못 뜬 프로세스는 모드를 다시 알리지 않는다 (검토 R4)
+            let changed = s
+                .changed_permission_mode(|m| adapter.canonical_permission_mode(m))
+                .map(|m| adapter.launch_permission_mode(&m))
+                .filter(|m| adapter.permission_modes().contains(&m.as_str()));
+            let (permission_mode, permission_origin) = match (&decided, changed) {
+                (Some(m), _) => (Some(m.mode.clone()), Some(m.origin)),
+                (None, Some(m)) => (Some(m), Some(porchr_proto::ValueOrigin::Agent)),
+                (None, None) => s.permission_mode(),
             };
             let launch_id = uuid::Uuid::new_v4().to_string();
             let spec = SpawnSpec {
@@ -672,6 +682,8 @@ impl Hub {
             started: true,
             permission_mode: mode,
             permission_origin: origin,
+            // 프로세스는 그대로 넘어간다: 지금 모드도 같이 (로드맵 U-b2)
+            agent_permission_mode: old.agent_permission_mode(),
             turns: 0,
             turn_start_seq: 0,
             title: None,
@@ -2061,8 +2073,7 @@ mod tests {
         // 새 세션의 질문은 넘어온 프로세스로 (다시 띄우지 않는다)
         hub.prompt(&b, "새 대화의 첫 질문".into(), &Author::user(None)).unwrap();
         assert_eq!(adapter.specs.lock().unwrap().len(), 1);
-        assert_eq!(b.info().title.as_deref(), Some("새 대화의 첫 질문"), "제목은 새 세션의 첫 글");
-        assert_eq!(store::read_meta(b.dir()).unwrap().title_source, Some(porchr_proto::TitleSource::Prompt), "자동 이름의 출처도 적는다");
+        assert_eq!(b.info().title, None, "첫 글은 이름이 되지 않는다 (CLI 제목만, 로드맵 U-b2)");
         turn_end(&sink, &new_id, None);
         assert_eq!(hub.list().len(), 2);
         // 앞 세션으로 돌아가 보내면 앞 대화를 잇는 새 프로세스
@@ -2276,6 +2287,7 @@ mod tests {
                 started: true,
                 permission_mode: Some("manual".into()),
                 permission_origin: None,
+                agent_permission_mode: None,
                 turns: 3,
                 turn_start_seq: 0,
                 title: None,
@@ -2579,10 +2591,11 @@ mod tests {
             started: false,
             permission_mode: None,
             permission_origin: None,
+            agent_permission_mode: None,
             turns: 0,
             turn_start_seq: 0,
-            title: None,
-            title_source: None,
+            title: Some(question.into()),
+            title_source: Some(porchr_proto::TitleSource::Agent),
             user_title: None,
             agent_title: None,
             title_asked: None,

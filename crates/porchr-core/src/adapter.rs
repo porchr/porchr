@@ -49,6 +49,11 @@ pub trait AgentAdapter: Send + Sync {
         mode.to_string()
     }
 
+    /// CLI가 알린 모드를 띄울 때 넘길 이름으로 (Claude: `default` → `manual`, `--permission-mode`는 `default`를 받지 않는다). 기본은 그대로
+    fn launch_permission_mode(&self, mode: &str) -> String {
+        mode.to_string()
+    }
+
     /// 지금 모드에서 키를 누르면 가 볼 모드: 다음 모드부터 한 바퀴 (지금 모드는 빼고). CLI가 거절하면 그다음을 본다
     fn next_permission_modes(&self, current: &str) -> Vec<String> {
         next_in_cycle(self.permission_mode_cycle(), &self.canonical_permission_mode(current))

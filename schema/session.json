@@ -53,6 +53,13 @@
           ],
           "description": "그 값을 정한 곳. 이 칸이 생기기 전(2026-11-07) 세션은 없다"
         },
+        "agentPermissionMode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "에이전트 CLI가 마지막으로 알린 권한 모드 (그 CLI의 이름: Claude `default`·`acceptEdits`·`plan`·…). 세션 안에서 바꾼 모드(Claude Code\nShift+Tab, 계획 모드 끝)도 여기에 남는다. 이어가기로 다시 띄울 때 `permissionMode`와 다르면 이것을 넘긴다 (Claude Code `--resume`이\n마지막 모드를 잇는 것과 같게, 로드맵 U-b2). 없으면 이 칸이 생기기 전(2026-11-14) 세션이거나 아직 알린 적이 없다"
+        },
         "turns": {
           "type": "integer",
           "format": "uint64",
@@ -72,7 +79,7 @@
             "string",
             "null"
           ],
-          "description": "사람이 알아보는 자동 이름: 첫 질문의 앞부분 (에이전트 CLI가 만든 제목일 수도 있다)"
+          "description": "사람이 알아보는 자동 이름: 에이전트 CLI가 만든 제목 (로드맵 U-b2 전 세션은 첫 질문의 앞부분일 수 있다). 없으면 화면은 세션 id"
         },
         "titleSource": {
           "anyOf": [
@@ -104,7 +111,7 @@
             "boolean",
             "null"
           ],
-          "description": "에이전트 CLI에 세션 제목을 물었나 (Claude `generate_session_title`, 첫 질문의 턴이 끝나면 한 번, 로드맵 U-b). `false`면 아직,\n`true`면 물었거나 묻지 않고 지나갔다 (사용자 이름이 있었다, 꺼져 있었다). 없으면 이 칸이 생기기 전(2026-11-14) 세션이라 묻지 않는다"
+          "description": "에이전트 CLI에 세션 제목을 물었나 (Claude `generate_session_title`, 첫 질문을 보낼 때 한 번, 로드맵 U-b·U-b2). `false`면 아직,\n`true`면 물었거나 묻지 않고 지나갔다 (사용자 이름이 있었다, 꺼져 있었다). 없으면 이 칸이 생기기 전(2026-11-14) 세션이라 이름이 없을\n때만 묻는다"
         },
         "order": {
           "type": [
@@ -179,6 +186,11 @@
         },
         {
           "type": "string",
+          "const": "agent",
+          "description": "세션 안에서 바꾼 모드: 이어가기로 다시 띄울 때 에이전트 CLI가 마지막으로 알린 모드를 넘겼다 (세션 메타 `agentPermissionMode`, 로드맵 U-b2)"
+        },
+        {
+          "type": "string",
           "const": "unknown",
           "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (ADR-0012)"
         }
@@ -190,7 +202,7 @@
         {
           "type": "string",
           "const": "prompt",
-          "description": "porchr가 첫 질문의 앞부분으로 정했다"
+          "description": "porchr가 첫 질문의 앞부분으로 정했다. 로드맵 U-b2(2026-11-14) 전에 이름이 붙은 세션만: 그 뒤로는 첫 질문이 이름이 되지 않는다"
         },
         {
           "type": "string",

@@ -549,7 +549,7 @@ mod tests {
         let r = hub.message_send(&a, "바로".into(), Some(&b), &user(), KO).unwrap();
         assert_eq!(r.status, MessageStatus::Delivered);
         assert_eq!(a.state(), SessionState::Running);
-        assert_eq!(a.info().title.as_deref(), Some("바로"), "첫 글이 이름");
+        assert_eq!(a.info().title, None, "첫 글은 이름이 되지 않는다 (CLI 제목만, 로드맵 U-b2)");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

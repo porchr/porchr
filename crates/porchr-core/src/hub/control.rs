@@ -2,7 +2,8 @@
 //!
 //! - `session.file_suggestions`: 입력창 `@` 후보. 프로세스가 있으면 CLI에 묻고, 없거나 답이 비면 코어가 세션 폴더에서 찾는다 ([`crate::files`])
 //! - `session.permission_mode.set`: 세션 안에서 권한 모드 바꾸기 (그 CLI 터미널의 Shift+Tab). 프로세스가 없으면 띄운 뒤 바꾼다
-//! - 세션 이름 = CLI 제목: 첫 질문의 턴이 끝나면 한 번 CLI에 제목을 묻는다 (`[claude] session_title`, 기본 켬). 사용자 이름이 늘 이긴다
+//! - 세션 이름 = CLI 제목: 첫 질문을 보내면 한 번 CLI에 제목을 묻는다 (`[claude] session_title`, 기본 켬, 턴이 도는 동안). 첫 질문은 이름이
+//!   되지 않는다: 제목을 받기 전·받지 못하면 이름 없음 (로드맵 U-b2). 사용자 이름이 늘 이긴다
 //! - 이름 알리기: 사용자가 이름을 바꾸면 CLI에도 (프로세스가 없으면 다음에 띄운 뒤). CLI 쪽에서 바꾼 이름은 세션이 받는다
 //!   ([`Session`]의 `agent_title_changed`)
 
@@ -102,7 +103,7 @@ impl Hub {
     /// 차례대로 보내 보고 CLI가 거절한 것은 건너뛴다 (bypass는 그렇게 띄웠을 때만, auto는 계정에서 켜졌을 때만이라 CLI가 정한다).
     /// 세션마다 하나씩: 지금 모드는 읽는 쪽이 고친다 (바꾸기 답을 넘기기 전에 머리줄을 고친다) → 빨리 여러 번 눌러도 한 칸씩 간다. 기한은 누른
     /// 때부터라 답 없는 CLI에 여러 번 눌러도 모두 [`MODE_WAIT`] 안에 끝난다. 프로세스가 없으면 띄운 뒤 바꾼다 (질문 없이 띄운다: 첫 질문 전에
-    /// 모드를 고르는 흐름). 다시 띄울 때 바꾼 모드를 잇지는 않는다 (세션에 정한 모드로 뜬다)
+    /// 모드를 고르는 흐름). 바꾼 모드는 CLI가 알리면 세션에 남고, 이어가기로 다시 띄울 때 그 모드로 뜬다 (로드맵 U-b2, `Session::changed_permission_mode`)
     pub async fn permission_mode_set(&self, s: &Arc<Session>, mode: Option<String>, by: &Author) -> Result<PermissionModeSetResult, RpcError> {
         let adapter = self.adapter(&s.agent)?.clone();
         let what = "permission mode";
@@ -170,12 +171,13 @@ impl Hub {
         }
     }
 
-    /// 턴 끝: 세션의 첫 질문의 턴이면 CLI에 제목을 묻는다 (porchr가 스스로, [`Session::take_title_request`]). 한도·오류로 끝난 턴(`turn_failed`)
-    /// 이면 다음 턴 끝에. 받은 제목(다듬어 비지 않으면)은 자동 이름(출처 `agent`), 없으면(null) 그대로. 답을 받지 못하면 다음 턴 끝에 다시
-    /// ([`crate::session::TITLE_TRIES`]번까지). 설정(`[claude] session_title`)은 물을 때 읽고, 읽지 못하면 묻지 않는다
-    pub(crate) fn title_after_turn(&self, s: &Arc<Session>, turn_failed: bool) {
+    /// 질문을 보낸 뒤: 세션의 첫 질문이면 CLI에 제목을 묻는다 (porchr가 스스로, [`Session::take_title_request`]). 턴이 도는 동안 물어서
+    /// 첫 턴이 길어도 곧 이름이 생긴다 (Claude Code 2.1.325는 턴 도중에도 1초쯤에 답하고 대화 기록에 남긴다, 로드맵 U-b2). 받은 제목(다듬어
+    /// 비지 않으면)은 자동 이름(출처 `agent`), 없으면(null) 그대로 (이름 없음: 세션 id). 답을 받지 못하면 그 턴 끝이나 다음 질문에 다시
+    /// ([`crate::session::TITLE_TRIES`]번까지, 턴 끝에서도 이것을 부른다: 검토 R8). 설정(`[claude] session_title`)은 물을 때 읽고, 읽지 못하면 묻지 않는다
+    pub(crate) fn title_after_prompt(&self, s: &Arc<Session>) {
         let enabled = || crate::config::load(&self.paths.config).map(|c| c.claude.session_title()).unwrap_or(false);
-        let Some(description) = s.take_title_request(turn_failed, enabled) else { return };
+        let Some(description) = s.take_title_request(enabled) else { return };
         let Some(answer) = s.with_process(|p| p.control(ControlRequest::GenerateTitle { description }, &Author::porchr())) else {
             s.title_unanswered();
             return;
@@ -357,6 +359,9 @@ pub(crate) mod tests {
         fn canonical_permission_mode(&self, mode: &str) -> String {
             if mode == "manual" { "default" } else { mode }.to_string()
         }
+        fn launch_permission_mode(&self, mode: &str) -> String {
+            if mode == "default" { "manual" } else { mode }.to_string()
+        }
     }
 
     /// 시험용 코어 (임시 폴더)와 세션 폴더
@@ -391,6 +396,8 @@ pub(crate) mod tests {
         assert_eq!(paths_of(&hub.file_suggestions(&s, "", &ui).await), (vec!["README.md", "src/"], FileSuggestionSource::Folder));
         assert!(agent.specs.lock().unwrap().is_empty(), "폴더 후보는 띄우지 않는다");
 
+        // 첫 질문의 제목 묻기는 끈다 (이 시험은 파일 후보만 센다)
+        std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\n").unwrap();
         hub.prompt(&s, "질문".into(), &ui).unwrap();
         assert_eq!(paths_of(&hub.file_suggestions(&s, "main", &ui).await), (vec!["src/main.rs"], FileSuggestionSource::Agent));
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3, "빈 답 둘 뒤에 다시 물어 받았다");
@@ -564,6 +571,46 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// 로드맵 U-b2: 이어가기로 다시 띄우면 세션 안에서 바꾼 모드(CLI가 마지막으로 알린 것, 세션 메타라 코어가 다시 떠도)를 넘긴다 (출처 `agent`,
+    /// CLI가 알린 `default`는 띄울 이름 `manual`로). 질문 없이 끝난 프로세스 뒤(새 대화)와 정한 모드로 되돌린 뒤에는 정한 모드와 그 출처로
+    #[tokio::test]
+    async fn a_resumed_process_keeps_the_mode_changed_in_the_session() {
+        use porchr_proto::ValueOrigin::{Agent, Session as Opt};
+        let agent = Scripted::new(mode_script(false));
+        let (hub, root) = hub_with(&agent);
+        let cwd = root.join("work");
+        let ui = Author::user(None);
+        let last = || agent.specs.lock().unwrap().last().map(|x| (x.resume, x.permission_mode.clone(), x.permission_origin)).unwrap();
+        let s = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+        hub.permission_mode_set(&s, Some("plan".into()), &ui).await.unwrap();
+        s.exited(Some(0));
+        hub.prompt(&s, "첫 질문".into(), &ui).unwrap();
+        assert_eq!(last(), (false, Some("manual".into()), Some(Opt)), "질문 없이 끝난 프로세스 뒤는 새 대화: 정한 모드");
+        hub.permission_mode_set(&s, Some("acceptEdits".into()), &ui).await.unwrap();
+        assert_eq!(crate::store::read_meta(s.dir()).unwrap().agent_permission_mode.as_deref(), Some("acceptEdits"), "세션 메타에 남는다");
+        s.exited(Some(0));
+        hub.prompt(&s, "둘째".into(), &ui).unwrap();
+        assert_eq!(last(), (true, Some("acceptEdits".into()), Some(Agent)), "바꾼 모드를 잇는다");
+        hub.permission_mode_set(&s, Some("default".into()), &ui).await.unwrap();
+        s.exited(Some(0));
+        hub.prompt(&s, "셋째".into(), &ui).unwrap();
+        assert_eq!(last(), (true, Some("manual".into()), Some(Opt)), "정한 모드(manual = default)로 되돌렸다: 그 출처로");
+
+        let t = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        hub.prompt(&t, "질문".into(), &ui).unwrap();
+        hub.permission_mode_set(&t, Some("default".into()), &ui).await.unwrap();
+        t.exited(Some(0));
+        hub.prompt(&t, "다음".into(), &ui).unwrap();
+        assert_eq!(last(), (true, Some("manual".into()), Some(Agent)), "CLI의 default는 띄울 이름 manual로");
+        // 검토 R4: 띄우는 인자가 받지 않는 모드(CLI가 모르는 새 모드를 알렸다)면 정한 모드로
+        agent.sinks.lock().unwrap().last().unwrap().event(mode_patch("someNewMode"));
+        assert_eq!(t.agent_permission_mode().as_deref(), Some("someNewMode"));
+        t.exited(Some(0));
+        hub.prompt(&t, "또".into(), &ui).unwrap();
+        assert_eq!(last(), (true, Some("auto".into()), Some(Opt)), "받지 않는 이름은 넘기지 않는다");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// Claude Code처럼 제목·이름에 답하는 각본 (제목은 `T: <글>`)
     fn name_script(req: &ControlRequest) -> ControlResult {
         match req {
@@ -594,26 +641,29 @@ pub(crate) mod tests {
         tokio::time::sleep(Duration::from_millis(60)).await;
     }
 
-    /// 세션 이름 = CLI 제목: 첫 질문의 턴이 끝나면 (porchr가 스스로, 글 그대로). 받은 제목은 자동 이름(출처 agent)이고 보이는 이름이
-    /// 바뀌면 session_renamed. 설정으로 끄면 묻지 않는다 (고치면 다음 턴 끝부터), 설정 파일을 읽지 못해도 묻지 않는다
+    /// 세션 이름 = CLI 제목 (로드맵 U-b2): 첫 질문을 보내면 턴 끝을 기다리지 않고 곧 묻는다 (porchr가 스스로, 글 그대로). 답을 받기 전에는
+    /// 이름이 없다 (첫 질문은 이름이 되지 않는다). 받은 제목은 자동 이름(출처 agent)이고 session_renamed. 설정으로 끄면 묻지 않고 이름도 없다
+    /// (고치면 다음 질문부터), 설정 파일을 읽지 못해도 묻지 않는다
     #[tokio::test]
-    async fn the_first_prompt_turn_asks_the_cli_for_a_title_once() {
+    async fn the_first_prompt_asks_the_cli_for_a_title_once() {
         let agent = Scripted::new(name_script);
+        *agent.delay.lock().unwrap() = Duration::from_millis(30);
         let (hub, root) = hub_with(&agent);
         let cwd = root.join("work");
         let s = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
         let ui = Author::user(None);
         hub.prompt(&s, "로그인이 5분 뒤 풀린다".into(), &ui).unwrap();
-        assert_eq!(s.info().title.as_deref(), Some("로그인이 5분 뒤 풀린다"), "그전에는 첫 질문 이름");
-        turn_end(&agent.sink(0));
+        assert_eq!(titles(&agent), [("로그인이 5분 뒤 풀린다".to_string(), Author::porchr())], "질문을 보내자마자 (턴이 도는 동안)");
+        assert_eq!(s.info().title, None, "답 전에는 이름이 없다: 첫 질문은 이름이 되지 않는다");
         settle().await;
-        assert_eq!(titles(&agent), [("로그인이 5분 뒤 풀린다".to_string(), Author::porchr())]);
+        assert!(s.state().in_turn(), "턴 끝을 기다리지 않았다");
         let i = s.info();
         assert_eq!((i.title.as_deref(), i.title_source), (Some("T: 로그인이 5분 뒤 풀린다"), Some(porchr_proto::TitleSource::Agent)));
         let renamed: Vec<porchr_proto::SessionRenamed> =
             s.read_after(0).unwrap().into_iter().filter_map(|e| if let porchr_proto::EventBody::SessionRenamed(r) = e.body { Some(r) } else { None }).collect();
         assert_eq!(renamed.len(), 1);
-        assert_eq!((renamed[0].source, renamed[0].previous.as_deref()), (porchr_proto::TitleSource::Agent, Some("로그인이 5분 뒤 풀린다")));
+        assert_eq!((renamed[0].source, renamed[0].previous.as_deref()), (porchr_proto::TitleSource::Agent, None));
+        turn_end(&agent.sink(0));
         hub.prompt(&s, "둘째".into(), &ui).unwrap();
         turn_end(&agent.sink(0));
         settle().await;
@@ -625,7 +675,7 @@ pub(crate) mod tests {
         turn_end(&agent.sink(1));
         settle().await;
         assert_eq!(titles(&agent).len(), 1, "꺼져 있으면 묻지 않는다");
-        assert_eq!(off.info().title.as_deref(), Some("끈 세션"));
+        assert_eq!(off.info().title, None, "이름 없음 (화면은 세션 id)");
         // 검토 R8: 설정 파일을 읽지 못하면 묻지 않는다 (새 세션은 만들 수 없어서 미리 만들어 둔 세션)
         std::fs::write(&hub.paths.config, "").unwrap();
         let broken = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
@@ -633,36 +683,36 @@ pub(crate) mod tests {
         hub.prompt(&broken, "설정이 깨졌다".into(), &ui).unwrap();
         turn_end(&agent.sink(2));
         settle().await;
-        assert_eq!(titles(&agent).len(), 1, "읽지 못하면 끔");
+        assert_eq!((titles(&agent).len(), broken.info().title), (1, None), "읽지 못하면 끔");
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 검토 R2: 첫 질문의 턴이 한도·오류로 끝나면 묻지 않고 다음 턴 끝에 그 글로. 답을 받지 못하면 다음 턴 끝에 다시, 물은 것은 답을 받았을 때 적는다
+    /// 답을 받지 못하면 그 턴 끝(검토 R8: 턴이 끝날 때까지 답하지 않는 CLI 판)과 다음 질문을 보낼 때 첫 질문의 글로 다시 (첫 턴이 한도·오류로
+    /// 끝났어도 같다), 물은 것은 답을 받았을 때 적는다. 그동안 이름은 없다. 묻는 중이거나 받은 뒤에는 턴 끝에 다시 묻지 않는다
     #[tokio::test]
-    async fn a_failed_first_turn_or_a_missing_answer_asks_again_at_the_next_turn_end() {
-        let agent = Scripted::new(name_script);
+    async fn a_missing_answer_asks_again_at_the_next_prompt() {
+        let agent = Scripted::new(|req| match req {
+            ControlRequest::GenerateTitle { .. } => Err(ControlError::NoAnswer),
+            r => name_script(r),
+        });
         let (hub, root) = hub_with(&agent);
         let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
         let ui = Author::user(None);
         hub.prompt(&s, "첫 질문".into(), &ui).unwrap();
+        settle().await;
+        assert_eq!(titles(&agent).iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["첫 질문"]);
+        assert_eq!((s.info().title, crate::store::read_meta(s.dir()).unwrap().title_asked), (None, Some(false)), "답을 받지 못했다: 적지 않고 이름도 없다");
         agent.sink(0).event(porchr_proto::EventBody::TurnEnded(porchr_proto::TurnEnded::new("rate_limit", true)));
         settle().await;
-        assert!(titles(&agent).is_empty(), "한도로 끝난 턴");
-        agent.set_script(|req| match req {
-            ControlRequest::GenerateTitle { .. } => Err(ControlError::NoAnswer),
-            r => name_script(r),
-        });
-        hub.prompt(&s, "이어서".into(), &ui).unwrap();
-        turn_end(&agent.sink(0));
-        settle().await;
-        assert_eq!(titles(&agent).last().map(|t| t.0.as_str()), Some("첫 질문"), "첫 질문의 글로");
-        assert_eq!(crate::store::read_meta(s.dir()).unwrap().title_asked, Some(false), "답을 받지 못했다: 적지 않는다");
+        assert_eq!(titles(&agent).len(), 2, "그 턴 끝에 다시 (한도로 끝난 턴이어도)");
         agent.set_script(name_script);
-        hub.prompt(&s, "셋째".into(), &ui).unwrap();
+        hub.prompt(&s, "이어서".into(), &ui).unwrap();
+        settle().await;
+        assert_eq!(titles(&agent).iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["첫 질문", "첫 질문", "첫 질문"], "다음 질문에 첫 질문의 글로");
+        assert_eq!((s.info().title.as_deref(), crate::store::read_meta(s.dir()).unwrap().title_asked), (Some("T: 첫 질문"), Some(true)));
         turn_end(&agent.sink(0));
         settle().await;
-        assert_eq!(titles(&agent).iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["첫 질문", "첫 질문"]);
-        assert_eq!((s.info().title.as_deref(), crate::store::read_meta(s.dir()).unwrap().title_asked), (Some("T: 첫 질문"), Some(true)));
+        assert_eq!(titles(&agent).len(), 3, "받은 뒤에는 턴 끝에 묻지 않는다");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -727,12 +777,12 @@ pub(crate) mod tests {
         assert_eq!((s.info().title.as_deref(), agent_title(&s).as_deref()), (Some("나"), Some("나")));
 
         hub.rename(&s, None, &ui).unwrap();
-        assert_eq!(renames(&agent).last().cloned(), Some(("첫 질문".to_string(), ui.clone())), "지우면 보이는 자동 이름으로");
+        assert_eq!(renames(&agent).last().cloned(), Some(("T: 첫 질문".to_string(), ui.clone())), "지우면 보이는 자동 이름(CLI 제목)으로");
         settle().await;
         agent.set_script(|_| Err(ControlError::Unsupported));
         hub.rename(&s, Some("못 받는 이름".into()), &ui).unwrap();
         settle().await;
-        assert_eq!(agent_title(&s).as_deref(), Some("첫 질문"), "받지 못한 이름은 알린 것이 아니다");
+        assert_eq!(agent_title(&s).as_deref(), Some("T: 첫 질문"), "받지 못한 이름은 알린 것이 아니다");
         std::fs::remove_dir_all(root).unwrap();
     }
 

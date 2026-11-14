@@ -15,7 +15,7 @@
 //!   프로세스에서 새 id로 새 대화를 열어 그 턴의 `result`부터 새 id가 온다: 코어가 그 턴 끝에서 새 세션으로 가른다 (ADR-0033).
 //!   그 턴의 `conversation_reset.trigger`도 같이 알린다
 //! - 코어가 묻고 답을 기다리는 제어 요청 (로드맵 U-b, `AgentProcess::control`): `file_suggestions`(입력창 `@` 후보, 사용자가 칠 때),
-//!   `set_permission_mode`(Shift+Tab, 사용자가 누를 때), `generate_session_title`(첫 질문의 턴 끝에 한 번, persist), `rename_session`
+//!   `set_permission_mode`(Shift+Tab, 사용자가 누를 때), `generate_session_title`(첫 질문을 보낼 때 한 번, persist), `rename_session`
 //!   (사용자가 이름을 바꿀 때, 프로세스가 없었으면 띄운 뒤). 요청 id마다 기다리고 읽는 쪽이 그 답을 넘긴다 (원본에는 그대로 남는다).
 //!   `initialize` 답의 `current_permission_mode`는 첫 턴 전의 머리줄 권한 모드, `system/session_title_changed`는 코어에 알린다
 //! - 표준 에러 줄은 `agent_output`(stderr)으로 낸다
@@ -249,6 +249,11 @@ impl AgentAdapter for ClaudeAdapter {
         if mode == "manual" { "default" } else { mode }.to_string()
     }
 
+    /// `--permission-mode`의 고르기에 `default`가 없다 (2.1.325: acceptEdits·auto·bypassPermissions·manual·dontAsk·plan)
+    fn launch_permission_mode(&self, mode: &str) -> String {
+        if mode == "default" { "manual" } else { mode }.to_string()
+    }
+
     fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>> {
         let args = launch_args(&spec);
         let env = child_env(std::env::vars_os(), &spec.pass_env);
@@ -337,6 +342,17 @@ mod tests {
             instructions: Some("안내 글".into()),
             tools: vec![porchr_proto::LaunchMcpTool { name: "board_read".into(), description: "읽는다".into(), input_schema: None }],
         }
+    }
+
+    /// 로드맵 U-b2: CLI가 알린 모드를 다시 띄울 때 넘기는 이름. `--permission-mode`는 `default`를 받지 않는다 (2.1.325 `claude --help`)
+    #[test]
+    fn modes_the_cli_reports_go_back_as_launch_names() {
+        use porchr_core::adapter::AgentAdapter;
+        let a = super::ClaudeAdapter { bin: "claude".into() };
+        let back: Vec<String> = super::PERMISSION_MODE_CYCLE.iter().map(|m| a.launch_permission_mode(m)).collect();
+        assert_eq!(back, ["manual", "acceptEdits", "plan", "bypassPermissions", "auto"]);
+        assert!(back.iter().all(|m| super::PERMISSION_MODES.contains(&m.as_str())), "모두 --permission-mode가 받는 이름");
+        assert_eq!(a.canonical_permission_mode(&a.launch_permission_mode("default")), "default", "오간다");
     }
 
     #[test]

@@ -2261,6 +2261,11 @@
         },
         {
           "type": "string",
+          "const": "agent",
+          "description": "세션 안에서 바꾼 모드: 이어가기로 다시 띄울 때 에이전트 CLI가 마지막으로 알린 모드를 넘겼다 (세션 메타 `agentPermissionMode`, 로드맵 U-b2)"
+        },
+        {
+          "type": "string",
           "const": "unknown",
           "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (ADR-0012)"
         }
@@ -2674,7 +2679,7 @@
         {
           "type": "string",
           "const": "prompt",
-          "description": "porchr가 첫 질문의 앞부분으로 정했다"
+          "description": "porchr가 첫 질문의 앞부분으로 정했다. 로드맵 U-b2(2026-11-14) 전에 이름이 붙은 세션만: 그 뒤로는 첫 질문이 이름이 되지 않는다"
         },
         {
           "type": "string",
@@ -2748,7 +2753,7 @@
             "string",
             "null"
           ],
-          "description": "사람이 알아보는 이름 (없으면 아직 묻지 않은 세션): 사용자가 바꾼 이름, 없으면 자동 이름(첫 질문의 앞부분 등)"
+          "description": "사람이 알아보는 이름: 사용자가 바꾼 이름, 없으면 자동 이름(에이전트 CLI가 만든 제목, 로드맵 U-b2 전 세션은 첫 질문의 앞부분일 수 있다).\n없으면 이름이 없다 (아직 제목을 받지 못했다, 꺼져 있다): 화면은 세션 id"
         },
         "titleSource": {
           "anyOf": [

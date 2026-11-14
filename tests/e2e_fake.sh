@@ -119,12 +119,14 @@ pass "슬래시 명령: 설명·인자 힌트·별칭, 새 세션은 첫 질문 
 grep -qv '^\[\]$' "$TMP/env.log" && fail "막아야 할 환경 변수가 새어 들어갔다: $(cat "$TMP/env.log")"
 pass "CLAUDE*·ANTHROPIC*·HERDR_*·ORCA_*·TMUX가 자식에게 안 넘어감"
 
-# 세션 이름 (session.rename): 사용자가 정한 이름이 자동 이름(첫 질문)을 이기고, 이름 없이 부르면 자동 이름으로. 코어를 다시 띄워도 남는다
+# 세션 이름 (session.rename): 사용자가 정한 이름이 자동 이름(CLI 제목)을 이기고, 이름 없이 부르면 자동 이름으로. 코어를 다시 띄워도 남는다.
+# 가짜 claude의 제목은 첫 질문의 첫 줄이다 (진짜는 요약한 제목, 로드맵 U-b2: porchr는 첫 질문을 이름으로 쓰지 않고 CLI 제목만)
 NAME="$("$BIN" rename "${SID:0:8}" "  바나나" 세션 " ")"; [ "$NAME" = "바나나 세션" ] || fail "porchr rename은 다듬은 새 이름을 찍는다: $NAME"
 grep "$SID" <<<"$("$BIN" ls)" | grep -q '"바나나 세션"$' || fail "porchr ls에 바꾼 이름: $("$BIN" ls)"
 "$BIN" events "$SID" --text > "$TMP/renamed.txt"
 grep -q "\[세션 이름 바꿈\] 바나나 세션 (사용자가 정함, 앞 이름 암호는 '바나나'야" "$TMP/renamed.txt" || fail "session_renamed 글 한 줄: $(grep '이름' "$TMP/renamed.txt")"
-AUTO="$("$BIN" rename "$SID")"; [[ "$AUTO" == "암호는 '바나나'야"* ]] || fail "이름 없이 부르면 자동 이름(첫 질문)으로: $AUTO"
+grep -q "\[세션 이름 바꿈\] 암호는 '바나나'야. 'ok'라고만 답해. (에이전트 제목, 앞 이름 -)" "$TMP/renamed.txt" || fail "자동 이름은 CLI 제목 (출처 agent): $(grep '이름' "$TMP/renamed.txt")"
+AUTO="$("$BIN" rename "$SID")"; [[ "$AUTO" == "암호는 '바나나'야"* ]] || fail "이름 없이 부르면 자동 이름(CLI 제목)으로: $AUTO"
 "$BIN" rename "$SID" 바나나 세션 > /dev/null
 "$BIN" rename 없는세션 이름 > /dev/null 2>&1 && fail "없는 세션의 이름은 바꾸지 못한다"
 pass "porchr rename: 새 이름을 찍고 ls·이벤트에 보인다, 이름 없이 부르면 자동 이름으로"
@@ -306,7 +308,7 @@ SID6="$("$BIN" new --cwd "$SANDBOX")"
 P=$!
 wait_state "$SID6" awaiting_permission || fail "질문을 기다리는 동안 awaiting_permission이어야 한다"
 LS="$("$BIN" ls)"; grep "$SID6" <<<"$LS" | grep -q "질문대기=1" || fail "ls에 기다리는 질문이 보여야 한다: $LS"
-grep "$SID6" <<<"$LS" | grep -q '"좋아하는 색을 물어봐"' || fail "ls에 세션 이름(첫 질문)이 보여야 한다: $LS"
+grep "$SID6" <<<"$LS" | grep -q '"좋아하는 색을 물어봐"' || fail "ls에 세션 이름(CLI 제목: 가짜 claude는 첫 줄, 질문을 기다리는 동안에도)이 보여야 한다: $LS"
 "$BIN" allow "$SID6" > /dev/null 2>&1 && fail "질문은 allow로 답하지 않는다"
 "$BIN" answer "$SID6" 빨강 파랑 > /dev/null 2>&1 && fail "질문보다 답이 많으면 거절해야 한다"
 answer answer "$SID6" 빨강 || fail "answer가 성공해야 한다"
@@ -840,7 +842,17 @@ grep -q '"session_id": *"'"$NEWC"'"' "$TMP/state/sessions/$SIDC/raw.jsonl" || fa
 head -1 "$TMP/state/sessions/$NEWC/raw.jsonl" | grep -q '"dir":"run".*"clearedFrom":"'"$SIDC"'"' || fail "새 세션 원본은 넘어온 실행의 머리줄부터: $(head -1 "$TMP/state/sessions/$NEWC/raw.jsonl")"
 "$BIN" events "$SIDC" > "$TMP/ev-clear-a.jsonl"
 "$BIN" events "$NEWC" > "$TMP/ev-clear-b.jsonl"
-tail -2 "$TMP/ev-clear-a.jsonl" | head -1 | grep -q '"kind":"session_cleared".*"clearedTo":"'"$NEWC"'".*"trigger":"clear"' || fail "앞 세션 끝에 이어짐: $(tail -3 "$TMP/ev-clear-a.jsonl")"
+# 앞 세션 끝(마지막 턴 끝 뒤)에 이어짐. 그 뒤에는 상태 신호와 세션 이름(제목 답은 언제 와도 된다, 로드맵 U-b2)만
+python3 -I - "$TMP/ev-clear-a.jsonl" "$NEWC" <<'PY' || fail "앞 세션 끝에 이어짐: $(tail -3 "$TMP/ev-clear-a.jsonl")"
+import json, sys
+evs = [json.loads(l) for l in open(sys.argv[1])]
+k = [e["kind"] for e in evs]
+i = max(j for j, x in enumerate(k) if x == "session_cleared")
+c = evs[i]["payload"]
+assert (c["clearedTo"], c["trigger"]) == (sys.argv[2], "clear"), c
+assert i > max(j for j, x in enumerate(k) if x == "turn_ended"), k
+assert set(k[i + 1:]) <= {"session_state", "session_renamed"}, k[i:]
+PY
 head -1 "$TMP/ev-clear-b.jsonl" | grep -q '"kind":"session_cleared".*"clearedFrom":"'"$SIDC"'"' || fail "새 세션 맨 앞에 이어짐: $(head -3 "$TMP/ev-clear-b.jsonl")"
 grep -q '"kind":"agent_launch".*"clearedFrom":"'"$SIDC"'"' "$TMP/ev-clear-b.jsonl" || fail "새 세션에도 넘어온 프로세스의 실행 기록"
 grep -q "$NEWC" <<<"$("$BIN" ls)" || fail "porchr ls에 새 세션"
@@ -1097,7 +1109,8 @@ prompts_of flow | sed -n 2p | grep -q 'Flow handoff' || fail "다음 main이 받
 prompts_of flow | sed -n 2p | grep -qF '# 요청 파악 보고\n- 목표: 흐름 시험\n- 남은 것: 분석' || fail "다음 main이 받은 첫 글에 보고 그대로: $(prompts_of flow)"
 prompts_of flow | sed -n 2p | grep -q 'step 2 \\"분석\\"' || fail "틀에 이 단계의 번호·이름: $(prompts_of flow)"
 [ "$(events_kinds "$F2" | cut -d' ' -f1)" = flow_handoff ] || fail "다음 세션 맨 앞에 이어짐 이벤트: $(events_kinds "$F2")"
-python3 -I -c 'import sys; k=sys.argv[1].split(); assert k[-1] == "flow_handoff" and max(i for i,x in enumerate(k) if x == "turn_ended") < k.index("flow_handoff"), k' "$(events_kinds "$F1")" || fail "앞 세션은 턴 끝 뒤에 이어짐 이벤트: $(events_kinds "$F1")"
+# session_renamed는 뺀다: 첫 질문을 보낼 때 물은 세션 제목의 답은 언제 와도 된다 (로드맵 U-b2)
+python3 -I -c 'import sys; k=[x for x in sys.argv[1].split() if x != "session_renamed"]; assert k[-1] == "flow_handoff" and max(i for i,x in enumerate(k) if x == "turn_ended") < k.index("flow_handoff"), k' "$(events_kinds "$F1")" || fail "앞 세션은 턴 끝 뒤에 이어짐 이벤트: $(events_kinds "$F1")"
 "$BIN" events "$F2" | grep '"kind":"session_message"' | grep -q '"fromSessionId":"'"$F1"'","kind":"handoff"' || fail "다음 main 기록에 받은 보고 이벤트: $("$BIN" events "$F2" | grep session_message)"
 grep '"dir":"in"' "$TMP/state/sessions/$F2/raw.jsonl" | grep '"type":"user"' | head -1 | grep -q '"by":"agent","fromSession":"'"$F1"'"' || fail "원본의 보낸 이는 앞 단계의 에이전트"
 grep "^$F2 " <<<"$("$BIN" ls)" | grep -q "단계=2(분석)" || fail "ls에 흐름의 단계: $("$BIN" ls)"
@@ -1472,29 +1485,48 @@ pass "session.permission_mode.set: 띄운 뒤 바꾸기, 차례·건너뛰기·�
 tail -1 "$TMP/argv-ub.log" | grep -q -- '"--session-id"' || fail "질문 없이 끝난 프로세스 뒤에도 --session-id: $(tail -1 "$TMP/argv-ub.log")"
 pass "띄우기만 하고 질문 없이 끝난 프로세스 뒤는 --session-id (대화 기록이 없다)"
 
-# 세션 이름 = CLI 제목: 첫 질문의 턴이 끝나면 한 번, porchr가 스스로 (by porchr), 글 그대로·persist
+# 이어가기는 세션 안에서 바꾼 모드로 (로드맵 U-b2, Claude Code --resume처럼): CLI가 알린 default는 띄울 이름 manual로, 출처 agent
+SM="$("$BIN" new --cwd "$FILES" --permission-mode auto)"
+"$BIN" prompt "$SM" "모드 시험" --wait > /dev/null
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SM\",\"mode\":\"manual\"}")"; [ "$R" = '{"mode": "default"}' ] || fail "manual로: $R"
+"$BIN" close "$SM" > /dev/null
+"$BIN" prompt "$SM" "다시" --wait > /dev/null
+tail -1 "$TMP/argv-ub.log" | grep -q -- '"--resume"' && tail -1 "$TMP/argv-ub.log" | grep -q -- '"--permission-mode", "manual"' || fail "바꾼 모드로 이어간다: $(tail -1 "$TMP/argv-ub.log")"
+"$BIN" events "$SM" > "$TMP/pm-resume.jsonl"
+python3 -I - "$TMP/pm-resume.jsonl" "$TMP/state/sessions/$SM/session.json" <<'PY' || fail "agent_launch 출처 agent, 세션 메타 agentPermissionMode: $(cat "$TMP/state/sessions/$SM/session.json")"
+import json, sys
+launch = [json.loads(l)["payload"] for l in open(sys.argv[1]) if '"kind":"agent_launch"' in l]
+g = [a for a in launch[-1]["args"] if a["group"] == "permission_mode"]
+assert g == [{"group": "permission_mode", "args": ["--permission-mode", "manual"], "origin": "agent"}], g
+m = json.load(open(sys.argv[2]))
+assert (m["permissionMode"], m["agentPermissionMode"]) == ("auto", "default"), m
+PY
+pass "이어가기는 세션 안에서 바꾼 모드로 (출처 agent, CLI의 default는 manual로), 세션에 정한 모드는 그대로"
+
+# 세션 이름 = CLI 제목: 첫 질문을 보내면 한 번, porchr가 스스로 (by porchr), 글 그대로·persist. 첫 질문은 이름이 되지 않는다 (로드맵 U-b2)
 wait_for '[ "$(title_of "$SF")" = "제목: 로그인이 5분 뒤 풀린다. 고쳐줘 agent" ]' || fail "자동 이름이 CLI 제목으로: $(title_of "$SF")"
 [ "$(raw_controls "$SF" generate_session_title)" = 'porchr None {"description": "로그인이 5분 뒤 풀린다. 고쳐줘", "persist": true}' ] || fail "원본: $(raw_controls "$SF" generate_session_title)"
-"$BIN" events "$SF" --text | grep -q "\[세션 이름 바꿈\] 제목: 로그인이 5분 뒤 풀린다. 고쳐줘" || fail "보이는 이름이 바뀌면 session_renamed"
+"$BIN" events "$SF" --text > "$TMP/sf.txt"  # 파일로: 제목은 턴 도중에 와서 그 줄이 앞쪽이다 (grep -q + pipefail이면 SIGPIPE)
+grep -q "\[세션 이름 바꿈\] 제목: 로그인이 5분 뒤 풀린다. 고쳐줘 (에이전트 제목, 앞 이름 -)" "$TMP/sf.txt" || fail "보이는 이름이 바뀌면 session_renamed (앞 이름 없음): $(grep '이름 바꿈' "$TMP/sf.txt")"
 "$BIN" prompt "$SF" "둘째 질문" --wait > /dev/null
 sleep 0.3
 [ "$(controls "$SF" | tr ' ' '\n' | grep -c '^generate_session_title$')" = 1 ] || fail "제목은 한 번만 묻는다: $(controls "$SF")"
-pass "세션 이름 = CLI 제목 (첫 질문의 턴 끝에 한 번, by porchr, persist)"
+pass "세션 이름 = CLI 제목 (첫 질문을 보낼 때 한 번, by porchr, persist)"
 
-# 슬래시 명령뿐인 첫 질문은 건너뛰고 다음 턴 끝에. [claude] session_title = false로 끈다
+# 슬래시 명령뿐인 첫 질문은 건너뛰고 다음 질문에. [claude] session_title = false로 끈다: 이름 없음 (첫 질문은 이름이 되지 않는다)
 SS="$("$BIN" new --cwd "$FILES")"
 "$BIN" prompt "$SS" "/effort low" --wait > /dev/null
 sleep 0.3
 [ -z "$(controls "$SS")" ] || fail "슬래시 명령뿐인 질문 뒤에는 묻지 않는다: $(controls "$SS")"
 "$BIN" prompt "$SS" "README 정리" --wait > /dev/null
-wait_for '[ "$(title_of "$SS")" = "제목: README 정리 agent" ]' || fail "다음 턴 끝에 묻는다: $(title_of "$SS") / $(controls "$SS")"
+wait_for '[ "$(title_of "$SS")" = "제목: README 정리 agent" ]' || fail "다음 질문에 묻는다: $(title_of "$SS") / $(controls "$SS")"
 printf "$KO"'[claude]\nsession_title = false\n' > "$PORCHR_CONFIG"
 SO="$("$BIN" new --cwd "$FILES")"
 "$BIN" prompt "$SO" "끈 세션" --wait > /dev/null
 sleep 0.3
-[ -z "$(controls "$SO")" ] && [ "$(title_of "$SO")" = "끈 세션 prompt" ] || fail "꺼져 있으면 묻지 않는다: $(controls "$SO") / $(title_of "$SO")"
+[ -z "$(controls "$SO")" ] && [ "$(title_of "$SO")" = " " ] || fail "꺼져 있으면 묻지 않고 이름도 없다: $(controls "$SO") / $(title_of "$SO")"
 printf "$KO" > "$PORCHR_CONFIG"
-pass "제목: 슬래시 명령뿐인 질문은 건너뛰고, [claude] session_title = false로 끈다"
+pass "제목: 슬래시 명령뿐인 질문은 건너뛰고, [claude] session_title = false로 끈다 (이름 없음)"
 
 # 이름 알리기: 사용자가 이름을 바꾸면 CLI에도 (by user). CLI가 알리는 session_title_changed는 상태 신호(흐린 줄 아님)이고 되돌려 보내지 않는다
 "$BIN" rename "$SF" 내 이름 > /dev/null

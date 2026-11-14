@@ -620,6 +620,39 @@ text.session_handoff:
 text.flow_handoff:
   en: "[flow] step %{from} \"%{from_name}\" (session %{from_id}) → step %{to} \"%{to_name}\" (session %{to_id})%{notes}"
   ko: "[흐름] 단계 %{from} \"%{from_name}\"(세션 %{from_id}) → 단계 %{to} \"%{to_name}\"(세션 %{to_id})%{notes}"
+text.auto_continue.waiting:
+  en: "[auto-continue] usage limit reached (resets %{resets}) · continuing automatically at %{at} (%{n}/%{max})"
+  ko: "[자동 이어 가기] 사용량 한도 (%{resets}에 풀림) · %{at}에 자동으로 이어 간다 (%{n}/%{max})"
+text.auto_continue.continued:
+  en: "[auto-continue] usage limit reset · continuing automatically (%{n}/%{max}), porchr sent: %{text}"
+  ko: "[자동 이어 가기] 사용량 한도가 풀렸다 · 자동으로 이어 간다 (%{n}/%{max}), porchr가 보낸 글: %{text}"
+text.auto_continue.stopped:
+  en: "[auto-continue] not continuing: %{why}"
+  ko: "[자동 이어 가기] 이어 가지 않는다: %{why}"
+text.auto_continue.max:
+  en: "continued %{max} times in a row (sending a message counts again)"
+  ko: "잇달아 %{max}번 이어 갔다 (글을 보내면 다시 센다)"
+text.auto_continue.too_far:
+  en: "the limit resets more than 24 hours from now (%{resets})"
+  ko: "한도가 24시간 넘게 남았다 (%{resets}에 풀림)"
+text.auto_continue.cancelled:
+  en: "cancelled"
+  ko: "취소했다"
+text.auto_continue.prompted:
+  en: "another message started a turn first"
+  ko: "다른 글이 먼저 턴을 열었다"
+text.auto_continue.slept:
+  en: "the computer was asleep past the time (send a message to continue)"
+  ko: "컴퓨터가 잠든 사이 시각이 지났다 (글을 보내면 이어 간다)"
+text.auto_continue.core_restarted:
+  en: "the core restarted"
+  ko: "코어가 다시 떴다"
+text.auto_continue.failed:
+  en: "could not send"
+  ko: "보내지 못했다"
+text.auto_continue.unknown:
+  en: "unknown reason"
+  ko: "모르는 까닭"
 text.flow_handoff.by_user:
   en: "handed off by the user"
   ko: "사용자가 넘김"

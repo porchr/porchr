@@ -90,6 +90,9 @@ pub enum EventBody {
     SessionMessage(SessionMessage),
     /// 흐름의 단계가 다음 단계로 넘어갔다 (ADR-0036 결정 7). 앞 단계 세션 끝(넘긴 턴이 끝난 뒤)과 다음 단계 세션 맨 앞에 하나씩
     FlowHandoff(crate::FlowHandoff),
+    /// 사용량 한도로 멈춘 턴을 한도가 풀리면 porchr가 이어 간다 (로드맵 P4-4b, Claude Code 터미널의 자동 이어 가기를 따라간다):
+    /// 기다리기 시작(`waiting`), 이어 갔다(`continued`, 보낸 글 그대로), 이어 가지 않는다(`stopped`, 까닭). UI는 흐린 한 줄로 그린다
+    AutoContinue(AutoContinue),
 }
 
 impl EventBody {
@@ -117,6 +120,7 @@ impl EventBody {
             Self::SessionCleared(_) => "session_cleared",
             Self::SessionMessage(_) => "session_message",
             Self::FlowHandoff(_) => "flow_handoff",
+            Self::AutoContinue(_) => "auto_continue",
         }
     }
 
@@ -342,6 +346,68 @@ pub struct SessionCleared {
     /// 에이전트가 알린 까닭 그대로 (Claude `conversation_reset.trigger`: `clear`). 알리지 않았으면 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<String>,
+}
+
+/// 사용량 한도 자동 이어 가기 (`auto_continue`, 로드맵 P4-4b)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoContinue {
+    pub state: AutoContinueState,
+    /// 에이전트가 알린 한도가 풀리는 시각 (유닉스 초)
+    pub resets_at: u64,
+    /// 한도 종류 (Claude `rateLimitType`: `five_hour`·`seven_day` …). 받은 그대로
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_type: Option<String>,
+    /// `waiting`: 이어 갈 시각 (유닉스 밀리초)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continue_at: Option<u64>,
+    /// 몇 번째 이어 가기인가 (1부터, 사용자가 글을 보내면 다시 센다). `waiting`·`continued`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u32>,
+    /// 이어 가기 상한 (이만큼 이어 가면 멈춘다)
+    pub max_attempts: u32,
+    /// `continued`: porchr가 에이전트에 보낸 글 그대로 (그 CLI가 자기 터미널에서 보내는 글, PHILOSOPHY 3번)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// `stopped`의 까닭
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AutoContinueStop>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoContinueState {
+    /// 한도가 풀릴 때까지 기다린다
+    Waiting,
+    /// 한도가 풀려 porchr가 이어 가는 글을 보냈다 (그 글로 턴이 열린다)
+    Continued,
+    /// 이어 가지 않는다 (기다리기를 그만두었거나 처음부터 기다리지 않는다)
+    Stopped,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoContinueStop {
+    /// 상한만큼 이어 갔다 (사용자가 글을 보내면 다시 센다)
+    MaxAttempts,
+    /// 한도가 24시간 넘게 남았다 (주간 한도 등)
+    TooFar,
+    /// 사용자가 취소했다 (`session.cancel`)
+    Cancelled,
+    /// 다른 글(사용자 글, 우편함 글)이 먼저 가서 턴을 열었다
+    Prompted,
+    /// 컴퓨터가 잠들어 이어 갈 시각보다 30분 넘게 늦었다 (사용자가 글을 보내야 이어 간다)
+    Slept,
+    /// 코어가 다시 떴다 (기다리기는 되살리지 않는다)
+    CoreRestarted,
+    /// 보내지 못했다 (프로세스를 띄우지 못하는 등). 까닭은 이어지는 `error` 이벤트에
+    Failed,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값
+    #[serde(other)]
+    Unknown,
 }
 
 /// 세션 우편함에서 닿은 글 하나 (ADR-0035)

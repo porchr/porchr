@@ -325,13 +325,25 @@ impl Session {
         }
     }
 
-    /// 메타를 저장한다. 지운 세션이면 저장하지 않는다 (옛 폴더를 다시 만들지 않게)
-    fn save_meta(&self, meta: &SessionMeta) -> Result<()> {
+    /// 메타를 저장한다: `removed` 잠금 안에서 `inner`의 지금 메타를 복사해 쓴다. 저장이 한 줄로 서서, 먼저 복사해 둔 낡은 메타가 나중에
+    /// 써져 그사이 다른 쪽이 고친 칸을 되돌리는 일이 없다 (검토 R2). 잠금 차례 `removed → inner`는 [`Self::notify_changed`]와 같다:
+    /// `inner`를 쥔 채 부르지 않는다. 지운 세션이면 저장하지 않는다 (옛 폴더를 다시 만들지 않게)
+    fn save_meta(&self) -> Result<()> {
+        self.save_meta_or(|_| {})
+    }
+
+    /// [`Self::save_meta`]. 쓰지 못하면 같은 잠금 안에서 `revert`로 메모리를 되돌린다 (되돌리기 전의 메타를 다른 저장이 쓰지 않게)
+    fn save_meta_or(&self, revert: impl FnOnce(&mut SessionMeta)) -> Result<()> {
         let removed = self.removed.lock().unwrap();
         if *removed {
             return Ok(());
         }
-        store::write_meta(&self.dir, meta)
+        let meta = self.inner.lock().unwrap().meta.clone();
+        let written = store::write_meta(&self.dir, &meta);
+        if written.is_err() {
+            revert(&mut self.inner.lock().unwrap().meta);
+        }
+        written
     }
 
     /// 세션 폴더를 `dest`로 옮기고 지운 세션으로 표시한다. 옮기고 나서 `sessions.removed`를 알린다.
@@ -456,12 +468,11 @@ impl Session {
         } else {
             self.id.clone()
         };
-        let meta = {
+        {
             let mut g = self.inner.lock().unwrap();
             g.meta.agent_session_id = Some(id.clone());
-            g.meta.clone()
-        };
-        if let Err(e) = self.save_meta(&meta) {
+        }
+        if let Err(e) = self.save_meta() {
             plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
         }
         id
@@ -469,28 +480,26 @@ impl Session {
 
     /// 에이전트가 이 세션의 대화 id를 바꿨다 (새 세션으로 가르지 못할 때만, ADR-0033). 다음에 띄우면 이것으로 이어간다
     pub fn set_agent_session_id(&self, id: &str) {
-        let meta = {
+        {
             let mut g = self.inner.lock().unwrap();
             g.meta.agent_session_id = Some(id.to_string());
-            g.meta.clone()
-        };
-        if let Err(e) = self.save_meta(&meta) {
+        }
+        if let Err(e) = self.save_meta() {
             plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
         }
     }
 
     /// 아직 띄우지 않았고 모드도 정하지 않았으면 이 모드로 정해 둔다 (sub가 먼저 떠서 정한 것을 부모에게, 검토 R3). 정했으면 true
     pub fn decide_mode_if_undecided(&self, m: &porchr_proto::EffectiveMode) -> bool {
-        let meta = {
+        {
             let mut g = self.inner.lock().unwrap();
             if g.meta.started || g.meta.permission_mode.is_some() || g.meta.permission_origin.is_some() {
                 return false;
             }
             g.meta.permission_mode = Some(m.mode.clone());
             g.meta.permission_origin = Some(m.origin);
-            g.meta.clone()
-        };
-        if let Err(e) = self.save_meta(&meta) {
+        }
+        if let Err(e) = self.save_meta() {
             plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
         }
         self.notify_changed();
@@ -504,12 +513,11 @@ impl Session {
 
     /// 부모를 바꾼다 (main만 지울 때 sub를 main으로 올린다: None). 저장하고 목록에 알린다
     pub fn set_parent(&self, parent: Option<String>) {
-        let meta = {
+        {
             let mut g = self.inner.lock().unwrap();
             g.meta.parent_session_id = parent;
-            g.meta.clone()
-        };
-        if let Err(e) = self.save_meta(&meta) {
+        }
+        if let Err(e) = self.save_meta() {
             plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
         }
         self.notify_changed();
@@ -517,12 +525,11 @@ impl Session {
 
     /// `/clear`로 새 세션을 열었다: `cleared_to`에 더하고 목록에 알린다 (ADR-0033)
     pub fn note_cleared_to(&self, id: &str) {
-        let meta = {
+        {
             let mut g = self.inner.lock().unwrap();
             g.meta.cleared_to.push(id.to_string());
-            g.meta.clone()
-        };
-        if let Err(e) = self.save_meta(&meta) {
+        }
+        if let Err(e) = self.save_meta() {
             plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
         }
         self.notify_changed();
@@ -532,7 +539,7 @@ impl Session {
     /// 아무것도 하지 않는다: 이름 창을 고치지 않고 닫아도 자동 이름을 사용자 이름으로 굳히지 않게. 사용자 이름이 없는데 지우라는 것도 같다.
     /// 바꿨으면 저장하고 `session_renamed`를 남기고 목록에 알린다. 저장하지 못하면 되돌리고 오류
     pub fn rename(&self, user_title: Option<String>) -> Result<Option<porchr_proto::SessionRenamed>> {
-        let (meta, previous, old) = {
+        let (previous, old, (title, source)) = {
             let mut g = self.inner.lock().unwrap();
             let (previous, _) = shown_title(&g.meta);
             let same = match &user_title {
@@ -543,16 +550,13 @@ impl Session {
                 return Ok(None);
             }
             let old = std::mem::replace(&mut g.meta.user_title, user_title.clone());
-            (g.meta.clone(), previous, old)
+            (previous, old, shown_title(&g.meta))
         };
-        if let Err(e) = self.save_meta(&meta) {
-            let mut g = self.inner.lock().unwrap();
-            if g.meta.user_title == user_title {
-                g.meta.user_title = old;
+        self.save_meta_or(|m| {
+            if m.user_title == user_title {
+                m.user_title = old;
             }
-            return Err(e);
-        }
-        let (title, source) = shown_title(&meta);
+        })?;
         let renamed = porchr_proto::SessionRenamed { title, source: source.unwrap_or(TitleSource::Prompt), previous };
         self.emit(EventBody::SessionRenamed(renamed.clone()));
         self.notify_changed();
@@ -566,18 +570,12 @@ impl Session {
 
     /// 순서 값을 적는다 (`session.reorder`): 저장하고 목록에 알린다. 저장하지 못하면 되돌리고 오류
     pub fn set_order(&self, order: u64) -> Result<()> {
-        let (meta, old) = {
-            let mut g = self.inner.lock().unwrap();
-            let old = g.meta.order.replace(order);
-            (g.meta.clone(), old)
-        };
-        if let Err(e) = self.save_meta(&meta) {
-            let mut g = self.inner.lock().unwrap();
-            if g.meta.order == Some(order) {
-                g.meta.order = old;
+        let old = self.inner.lock().unwrap().meta.order.replace(order);
+        self.save_meta_or(|m| {
+            if m.order == Some(order) {
+                m.order = old;
             }
-            return Err(e);
-        }
+        })?;
         self.notify_changed();
         Ok(())
     }
@@ -592,7 +590,7 @@ impl Session {
     /// 이 세션의 대화를 남기지 않았다 (Claude Code는 첫 글이 `/clear`면 그 대화 파일을 쓰지 않는다, 2.1.322로 확인). 띄운 적 없는 세션으로
     /// 되돌려 다음에는 이어가지 않고 그 id로 새로 연다. 되돌렸으면 true
     pub fn forget_unsaved_conversation(&self) -> bool {
-        let meta = {
+        {
             let mut g = self.inner.lock().unwrap();
             let m = &g.meta;
             let first_prompt = m.turns <= 1 && m.cleared_from.is_none() && m.agent_session_id.as_deref().is_none_or(|a| a == self.id);
@@ -600,9 +598,8 @@ impl Session {
                 return false;
             }
             g.meta.started = false;
-            g.meta.clone()
-        };
-        if let Err(e) = self.save_meta(&meta) {
+        }
+        if let Err(e) = self.save_meta() {
             plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
         }
         true
@@ -627,16 +624,15 @@ impl Session {
     /// 띄운 프로세스를 둔다. `decided`: 처음 띄울 때 정한 권한 모드 (띄운 뒤에야 세션에 남긴다)
     pub fn set_process(&self, p: Box<dyn AgentProcess>, decided: Option<porchr_proto::EffectiveMode>) -> Result<()> {
         *self.process.lock().unwrap() = Some(p);
-        let meta = {
+        {
             let mut g = self.inner.lock().unwrap();
             g.meta.started = true;
             if let Some(m) = decided {
                 g.meta.permission_mode = Some(m.mode);
                 g.meta.permission_origin = Some(m.origin);
             }
-            g.meta.clone()
-        };
-        self.save_meta(&meta)
+        }
+        self.save_meta()
     }
 
     /// 프로세스가 있으면 `f`를 부른다
@@ -796,7 +792,7 @@ impl Session {
     }
 
     fn mark_turn_start(&self, seq: Option<u64>, count: bool, title: Option<String>) -> u64 {
-        let (turn, meta) = {
+        let turn = {
             let mut g = self.inner.lock().unwrap();
             if count {
                 g.meta.turns += 1;
@@ -808,9 +804,9 @@ impl Session {
                 g.meta.title = title;
                 g.meta.title_source = Some(TitleSource::Prompt);
             }
-            (g.meta.turns, g.meta.clone())
+            g.meta.turns
         };
-        if let Err(e) = self.save_meta(&meta) {
+        if let Err(e) = self.save_meta() {
             plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
         }
         turn
@@ -1456,6 +1452,39 @@ mod tests {
             requested_schema: ElicitationSchema { type_: Default::default(), title: None, description: None, properties: Default::default(), required: vec![] },
             meta: None,
         }
+    }
+
+    /// 검토 R2: 메타 저장은 저장하는 때의 메타를 쓴다. 두 쪽이 다른 칸을 같이 고쳐도, 먼저 복사해 둔 낡은 메타가 나중에 써져
+    /// 다른 쪽이 고친 칸을 되돌리지 않는다 (이름 복사 → 순서 값 복사·쓰기 → 이름 쓰기가 순서 값을 되돌렸다)
+    #[test]
+    fn concurrent_meta_saves_do_not_lose_a_field() {
+        let dir = std::env::temp_dir().join(format!("porchr-session-test-{}", uuid::Uuid::new_v4()));
+        let s = Session::open(meta(false), dir.clone(), &channels(), Arc::new(NoIndex)).unwrap();
+        for round in 0..200u64 {
+            let (s1, s2) = (s.clone(), s.clone());
+            let names = std::thread::spawn(move || (0..20).for_each(|i| drop(s1.rename(Some(format!("이름 {round} {i}"))).unwrap())));
+            let orders = std::thread::spawn(move || (0..20).for_each(|i| s2.set_order(round * 100 + i).unwrap()));
+            names.join().unwrap();
+            orders.join().unwrap();
+            let m = store::read_meta(&dir).unwrap();
+            let g = s.inner.lock().unwrap();
+            assert_eq!((m.user_title.as_deref(), m.order), (g.meta.user_title.as_deref(), g.meta.order), "{round}번째: 파일이 메모리와 같다");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 검토 R2의 차례 그대로: 한쪽이 메타를 복사해 둔 사이 다른 쪽이 다른 칸을 고쳐 저장하고, 그 뒤에 앞쪽이 저장한다
+    #[test]
+    fn a_save_after_another_save_keeps_the_other_field() {
+        let dir = std::env::temp_dir().join(format!("porchr-session-test-{}", uuid::Uuid::new_v4()));
+        let s = Session::open(meta(false), dir.clone(), &channels(), Arc::new(NoIndex)).unwrap();
+        // 저장은 복사본을 받지 않는다: 저장하는 때의 메타를 쓴다. 앞쪽이 그전에 고친 칸(이름)도 같이 써진다
+        s.inner.lock().unwrap().meta.user_title = Some("복사해 둔 쪽".into());
+        s.set_order(5).unwrap();
+        s.save_meta().unwrap();
+        assert_eq!(store::read_meta(&dir).unwrap().user_title.as_deref(), Some("복사해 둔 쪽"));
+        assert_eq!(store::read_meta(&dir).unwrap().order, Some(5), "늦게 쓴 저장이 먼저 고친 칸을 되돌리지 않는다");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

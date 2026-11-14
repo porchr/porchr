@@ -5,9 +5,12 @@
 //! - 폴더 차례: 상태 폴더의 `folder-order.json` 하나. 거기 적힌 폴더가 그 차례로 위에, 나머지는 그 뒤에 이름순(바이트 순)
 
 use super::{rpc_err, Hub};
-use crate::session::Session;
-use porchr_proto::rpc::{code, ReorderResult, RpcError};
+use crate::session::{Session, SessionChange};
+use porchr_proto::rpc::{code, FolderOrder, ReorderResult, RpcError};
 use porchr_proto::SessionInfo;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// 사용자가 정한 이름의 가장 긴 길이 (글자). 넘으면 자르고 `…`를 붙인다
@@ -66,6 +69,92 @@ impl Hub {
     }
 }
 
+/// 폴더 차례 파일 (상태 폴더)
+pub const FOLDER_ORDER_FILE: &str = "folder-order.json";
+const FOLDER_ORDER_FORMAT: u32 = 1;
+
+/// `folder-order.json`: `{"format": 1, "folders": [...]}`. 코어만 읽고 쓴다
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FolderOrderFile {
+    #[serde(default)]
+    format: u32,
+    #[serde(default)]
+    folders: Vec<String>,
+}
+
+impl Hub {
+    fn folder_order_path(&self) -> PathBuf {
+        self.paths.state.join(FOLDER_ORDER_FILE)
+    }
+
+    /// `folder.order`: 폴더 차례 파일 그대로 (사용자가 폴더를 옮긴 적이 없으면 비었다). 지금 main이 없는 폴더가 남아 있을 수 있다:
+    /// 트리는 없는 폴더를 그리지 않을 뿐이고, 다음 `folder.reorder`가 뺀다. 읽지 못하면 코어 기록에 남기고 빈 차례 (모두 이름순)
+    pub fn folder_order(&self) -> FolderOrder {
+        let path = self.folder_order_path();
+        let read = match std::fs::read(&path) {
+            Ok(b) => serde_json::from_slice::<FolderOrderFile>(&b).map_err(anyhow::Error::from),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(FolderOrderFile::default()),
+            Err(e) => Err(e.into()),
+        };
+        match read {
+            Ok(f) => FolderOrder { folders: f.folders },
+            Err(e) => {
+                plog!("{}", t!("hub.folder_order_unreadable", path = path.display(), error = format!("{e:#}")));
+                FolderOrder::default()
+            }
+        }
+    }
+
+    /// `folder.reorder`: 두 폴더의 자리를 맞바꾼다. 둘 다 main 세션이 있는 폴더(main의 `cwd` 글 그대로)여야 한다 (아니면
+    /// `INVALID_PARAMS`). 지금 차례([`current_folders`])에서 두 자리를 바꿔 전부 적고 모든 연결에 `folders.changed`
+    pub fn folder_reorder(&self, cwd: &str, with: &str) -> Result<FolderOrder, RpcError> {
+        if cwd == with {
+            return Err(rpc_err(code::INVALID_PARAMS, t!("hub.folder_reorder_same", cwd = cwd)));
+        }
+        let _one = self.tree_lock.lock().unwrap();
+        let mains: BTreeSet<String> =
+            self.sessions.lock().unwrap().values().filter(|s| s.parent_id().is_none()).map(|s| s.cwd.to_string_lossy().into_owned()).collect();
+        if let Some(missing) = [cwd, with].into_iter().find(|f| !mains.contains(*f)) {
+            return Err(rpc_err(code::INVALID_PARAMS, t!("hub.folder_no_main", cwd = missing)));
+        }
+        let mut folders = current_folders(&self.folder_order().folders, &mains);
+        let at = |f: &str| folders.iter().position(|x| x == f).expect("main이 있는 폴더는 지금 차례에 있다");
+        let (i, j) = (at(cwd), at(with));
+        folders.swap(i, j);
+        let order = FolderOrder { folders };
+        write_folder_order(&self.folder_order_path(), &order)
+            .map_err(|e| rpc_err(code::INTERNAL, t!("hub.folder_order_save_failed", error = format!("{e:#}"))))?;
+        let _ = self.changes_tx.send(SessionChange::Folders(order.clone()));
+        Ok(order)
+    }
+}
+
+/// 지금 폴더 차례: 적힌 폴더 중 아직 main이 있는 것을 그 차례로, 나머지는 그 뒤에 이름순 (바이트 순: UI 트리가 폴더를 `BTreeMap<&str>`로
+/// 묶던 차례와 같다)
+fn current_folders(saved: &[String], mains: &BTreeSet<String>) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for f in saved {
+        if mains.contains(f) && !out.contains(f) {
+            out.push(f.clone());
+        }
+    }
+    let rest: Vec<String> = mains.iter().filter(|f| !out.contains(f)).cloned().collect();
+    out.extend(rest);
+    out
+}
+
+fn write_folder_order(path: &Path, order: &FolderOrder) -> anyhow::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let f = FolderOrderFile { format: FOLDER_ORDER_FORMAT, folders: order.folders.clone() };
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&f)?)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 /// 두 세션의 새 순서 값: 맞바꾼다. 값이 같으면(같은 밀리초에 만든 세션) 맞바꿔도 자리가 그대로라(세션 id가 큰 것이 위),
 /// 아래였던 쪽(id가 작은 쪽)을 1 올린다
 fn swapped((a, a_id): (u64, &str), (b, b_id): (u64, &str)) -> (u64, u64) {
@@ -85,7 +174,6 @@ fn swapped((a, a_id): (u64, &str), (b, b_id): (u64, &str)) -> (u64, u64) {
 mod tests {
     use super::*;
     use crate::adapter::{AgentAdapter, AgentProcess, AgentSink, SpawnSpec};
-    use crate::session::SessionChange;
     use crate::store;
     use porchr_client::paths::Paths;
     use porchr_proto::{EventBody, SessionRenamed, TitleSource};
@@ -294,6 +382,61 @@ mod tests {
         drop((m1, m2, m3, s1, s2, s3, hub));
         let hub = load(&paths);
         assert_eq!(want.iter().map(|(id, _)| (id.clone(), hub.resolve(id).unwrap().info().order)).collect::<Vec<_>>(), want);
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 폴더 차례: 처음은 비었다 (모두 이름순). 맞바꾸면 지금 차례(적힌 폴더 중 아직 main이 있는 것 → 나머지는 이름순)에서 두 자리를
+    /// 바꿔 전부 적고 모든 연결에 알린다 (`folders.changed`). 코어를 다시 띄워도 남는다
+    #[tokio::test]
+    async fn folder_order_swaps_two_places_in_the_current_order_and_is_saved() {
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        let paths = temp_paths();
+        let (a, b, c) = (folder(&paths, "a"), folder(&paths, "b"), folder(&paths, "c"));
+        let inner = folder(&paths, "a/inner");
+        let hub = load(&paths);
+        let main = |cwd: &str| hub.create("claude", cwd, None).unwrap();
+        let (ma, _mb, mc) = (main(&a), main(&b), main(&c));
+        hub.create_in("claude", &inner, None, Some(&ma.id)).unwrap();
+        let file = paths.state.join("folder-order.json");
+        assert_eq!(hub.folder_order(), FolderOrder::default(), "옮긴 적이 없으면 비었다");
+        assert!(!file.exists());
+
+        let mut rx = hub.changes_tx.subscribe();
+        let o = hub.folder_reorder(&c, &a).unwrap();
+        assert_eq!(o.folders, [&*c, &*b, &*a], "이름순 a, b, c에서 c와 a를 맞바꾸고 전부 적는다");
+        let sent: Vec<FolderOrder> = std::iter::from_fn(|| rx.try_recv().ok()).filter_map(|x| if let SessionChange::Folders(f) = x { Some(f) } else { None }).collect();
+        assert_eq!(sent, std::slice::from_ref(&o), "모든 연결에 folders.changed 한 번");
+        assert_eq!(hub.folder_order(), o);
+        assert!(file.exists());
+
+        // 적히지 않은 폴더는 적힌 폴더 뒤에 이름순 (이름이 앞이어도)
+        let zero = folder(&paths, "0");
+        main(&zero);
+        assert_eq!(hub.folder_reorder(&zero, &b).unwrap().folders, [&*c, &*zero, &*a, &*b]);
+        // main이 없어진 폴더는 차례에서 빠진다
+        hub.delete(&mc, porchr_proto::rpc::DeleteChildren::With).await.unwrap();
+        assert_eq!(hub.folder_reorder(&a, &b).unwrap().folders, [&*zero, &*b, &*a]);
+
+        // 거절: 같은 폴더, main이 없는 폴더 (sub만 있는 폴더, 없어진 폴더, 모르는 폴더). 아무것도 바꾸지 않는다
+        let e = hub.folder_reorder(&a, &a).unwrap_err();
+        assert_eq!((e.code, e.message.contains("같은 폴더")), (code::INVALID_PARAMS, true), "{}", e.message);
+        for (x, y) in [(&inner, &b), (&a, &c), (&a, &"/nowhere".to_string())] {
+            let e = hub.folder_reorder(x, y).unwrap_err();
+            assert_eq!(e.code, code::INVALID_PARAMS);
+            assert!(e.message.contains("main 세션이 없는 폴더"), "{}", e.message);
+        }
+        assert_eq!(hub.folder_order().folders, [&*zero, &*b, &*a]);
+        assert_eq!(std::iter::from_fn(|| rx.try_recv().ok()).filter(|x| matches!(x, SessionChange::Folders(_))).count(), 2, "바꾼 두 번만 알렸다");
+
+        // 코어를 다시 띄워도 남는다
+        drop((ma, mc, hub));
+        let hub = load(&paths);
+        assert_eq!(hub.folder_order().folders, [&*zero, &*b, &*a]);
+        // 읽지 못하는 파일은 빈 차례로 보고, 맞바꾸면 새로 쓴다
+        std::fs::write(&file, "{망가짐").unwrap();
+        assert_eq!(hub.folder_order(), FolderOrder::default());
+        assert_eq!(hub.folder_reorder(&a, &b).unwrap().folders, [&*zero, &*b, &*a]);
+        assert_eq!(hub.folder_order().folders, [&*zero, &*b, &*a]);
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 }

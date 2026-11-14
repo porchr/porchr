@@ -30,6 +30,8 @@ pub enum SessionChange {
     Flow(Box<porchr_proto::FlowInfo>),
     /// 흐름이 없어졌다 (`flows.removed`)
     FlowRemoved(String),
+    /// 세션 트리의 폴더 차례가 바뀌었다 (`folders.changed`)
+    Folders(porchr_proto::rpc::FolderOrder),
 }
 
 pub struct Session {

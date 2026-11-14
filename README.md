@@ -48,9 +48,9 @@ cd ~/my-project
 porchr ui
 ```
 
-The first time, porchr-ui asks which permission mode new sessions start with: manual, auto, or bypass (bypass shows Claude Code's own warning). There is no recommended choice; you pick. Change it later with `porchr setup`, or `Space ap` in porchr-nvim. Esc remembers nothing and asks again next time; until then claude's own settings apply.
+The first time, porchr-ui asks which permission mode new sessions start with: manual, auto, or bypass (bypass shows Claude Code's own warning). There is no recommended choice; you pick. Change it later with `porchr setup`, or `<leader>ap` in porchr-nvim. Esc remembers nothing and asks again next time; until then claude's own settings apply.
 
-Then type a question in the input box and press Enter. With porchr-nvim (the default), press `Space` and wait a moment to see the keys, or `Space sk` for all of them. porchr-ui's guide is in [its README](https://github.com/porchr/porchr-ui), the keys in [porchr-nvim's](https://github.com/porchr/porchr-nvim).
+Then type a question in the input box and press Enter. With porchr-nvim (the default), press `Space` and wait a moment to see the keys, or `<leader>sk` for all of them. porchr-ui's guide is in [its README](https://github.com/porchr/porchr-ui), the keys in [porchr-nvim's](https://github.com/porchr/porchr-nvim).
 
 The same sessions from the shell:
 

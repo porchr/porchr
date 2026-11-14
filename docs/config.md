@@ -102,7 +102,7 @@ Read only by porchr-ui (the core accepts the table without looking inside).
 | `notify` | `"bell"`, `"osc9"`, `"osc777"`, `"off"` | `"bell"` | How porchr-ui tells you about a new permission request, question, or plan approval, and the end of a turn. `bell` rings the terminal bell (tmux marks the window in its window list). `osc9` (Ghostty, iTerm2, …) and `osc777` (Ghostty, rxvt-style terminals) ask the terminal for a desktop notification; inside tmux they need `set -g allow-passthrough on` |
 | `notify_scope` | `"this"`, `"all"` | `"this"` | `this`: only the session this porchr-ui shows. `all`: every session |
 | `notify_turn_end` | bool | `true` | `false`: no notification at the end of a turn. In the session you are looking at, a turn you stopped isn't notified. In other sessions (`notify_scope = "all"`), a turn ends when the session goes from running to idle |
-| `input` | `"show"`, `"hide"` | `"show"` | Whether the input box is shown at start. `porchr ui --input show\|hide` wins. A hidden input box comes back with `input.toggle` (porchr-nvim `Space ui`) |
+| `input` | `"show"`, `"hide"` | `"show"` | Whether the input box is shown at start. `porchr ui --input show\|hide` wins. A hidden input box comes back with `input.toggle` (porchr-nvim `<leader>ui`) |
 | `theme` | string | `"terminal"` | Theme name. See [Themes](#themes) |
 | `icons` | `"plain"`, `"nerd"` | `"plain"` | `nerd` uses Nerd Font glyphs (session states, tree folders, tools, block markers, the agent line). The terminal decides the font |
 
@@ -159,7 +159,7 @@ One rule for everything ([ADR-0022](adr/0022-defaults-and-user-layers.md)): defa
 2. the default plugin (porchr-nvim)
 3. plugins you chose (`[ui] plugins` in order, then `--plugin`)
 4. your settings (the config file, `init.lua`, your themes folder)
-5. what you give at launch or choose while running (`--permission-mode`, `--input`, a theme picked with `Space uC`)
+5. what you give at launch or choose while running (`--permission-mode`, `--input`, a theme picked with `<leader>uC`)
 
 ### Permission mode
 
@@ -167,7 +167,7 @@ The first one found wins:
 
 1. Session option: `porchr new --permission-mode <mode>`, or `porchr ui --permission-mode <mode>` for the sessions that porchr-ui creates
 2. `[claude] default_permission_mode`
-3. First-run answer: `manual`, `auto`, or `bypass` (= `bypassPermissions`), kept in `setup.json`. It is chosen in porchr-ui's first-run window (it opens at start when there is neither an answer nor a config value), with `porchr setup` (a numbered choice, or `porchr setup --permission-mode manual|auto|bypass`), or with porchr-nvim `Space ap`
+3. First-run answer: `manual`, `auto`, or `bypass` (= `bypassPermissions`), kept in `setup.json`. It is chosen in porchr-ui's first-run window (it opens at start when there is neither an answer nor a config value), with `porchr setup` (a numbered choice, or `porchr setup --permission-mode manual|auto|bypass`), or with porchr-nvim `<leader>ap`
 4. None: porchr passes no `--permission-mode` and claude uses its own settings. Without a `defaultMode` there, `claude -p` (which porchr runs) starts in manual mode, unlike claude in a terminal ([ADR-0024](adr/0024-first-run-permission-mode.md))
 
 - Without a session option, the mode is decided when the session's claude starts for the first time and kept in the session; resuming it later uses the same mode. A change to the config file or the answer applies to sessions whose claude hasn't started yet.
@@ -194,7 +194,7 @@ porchr-ui loads, in this order:
 
 | Setting | Order (left wins) |
 |---|---|
-| Theme | `Space uC` (until porchr-ui closes) > `[ui] theme` > `porchr.opt.theme` (plugins, `init.lua`) > `terminal` |
+| Theme | `<leader>uC` (until porchr-ui closes) > `[ui] theme` > `porchr.opt.theme` (plugins, `init.lua`) > `terminal` |
 | Theme files with the same name | your `themes/` > a plugin's `themes/` > built-in |
 | Icons | `[ui] icons` > `porchr.opt.icons` > `plain` |
 | Input box at start | `--input` > `[ui] input` > `show` |
@@ -212,7 +212,10 @@ porchr-ui loads, in this order:
 - Mode names such as `"normal"` come from the plugin. porchr-nvim defines `normal`, `insert`, `replace`, `visual`, `vline`, `vblock`.
 
 ```lua
--- Q in NORMAL stops the running turn (porchr-nvim also has Space ac)
+-- The leader key is a comma instead of Space (key names such as <leader>ac then mean ",ac")
+porchr.opt.leader = ","
+
+-- Q in NORMAL stops the running turn (porchr-nvim also has <leader>ac)
 porchr.keymap.set("normal", "Q", "agent.cancel", "Stop turn")
 
 -- The session tree shows every session at start, not only those under the folder porchr-ui was started in
@@ -222,8 +225,9 @@ porchr.opt.tree_scope = "all"
 porchr.opt.normal_after_submit = false
 ```
 
+- **The leader key** is an option here, not in `config.toml` (keys and options live in `init.lua`, [ADR-0027](adr/0027-user-lua-and-options.md)): `porchr.opt.leader = ","` as above. Key names are written like LazyVim's docs (`<leader>ac`); the keymap list (`<leader>sk`) says in its title what the leader is (`<leader> = Space`).
 - `porchr.keymap.set(mode, keys, action, desc)`: keys in vim notation (`"gg"`, `"<leader>c"`, `"<C-d>"`). The action is an action name, `"mode.<name>"`, or a Lua function. The fourth argument can also be a table `{ desc = "…", win = "tree", hidden = true }`.
-- See every key and its action with `Space sk` (porchr-nvim). Action names are in the top comment of `src/plugin.rs` (in Korean) and in `Action::name` in [`src/keymap.rs`](https://github.com/porchr/porchr-ui/blob/main/src/keymap.rs).
+- See every key and its action with `<leader>sk` (porchr-nvim). Action names are in the top comment of `src/plugin.rs` (in Korean) and in `Action::name` in [`src/keymap.rs`](https://github.com/porchr/porchr-ui/blob/main/src/keymap.rs).
 - The [porchr-nvim README](https://github.com/porchr/porchr-nvim) ("CJK input methods") has an `init.lua` example that switches the macOS input source when you leave INSERT.
 
 ## porchr.opt
@@ -232,7 +236,7 @@ Set them in a plugin or `init.lua`. porchr-ui reads them once, after the plugins
 
 | Option | porchr-ui default | porchr-nvim | What it does |
 |---|---|---|---|
-| `leader` | `" "` | `" "` | The key `<leader>` stands for in keymaps |
+| `leader` | `" "` | `" "` | The key `<leader>` stands for in keymaps (for example `","`). Hints and the which-key window write it as `<leader>` |
 | `hangul_keys` | `false` | `true` | In modes that don't take text, a Korean (Dubeolsik) jamo works as the QWERTY key in the same place (`ㅓ` = `j`) |
 | `builtin_keys` | `true` | `false` | `false` turns off porchr-ui's built-in global keys (Ctrl+Q etc., Tab) and the default keys of the conversation pane, session tree, and context board. Unbound keys do nothing. The input box editing keys (Enter to send, BS, arrows, …) stay |
 | `timeoutlen` | `300` | `300` | Milliseconds after the first key of a multi-key binding until the which-key window opens |
@@ -263,7 +267,7 @@ A number outside the range in parentheses is clamped to it.
 - Built in: `terminal` (default; the terminal's 16 ANSI colors, so it follows your terminal's theme), `catppuccin-mocha`, `catppuccin-latte` (24-bit colors; they paint the whole screen with their background).
 - Your theme files: `themes/*.toml` next to the config file (`~/.config/porchr/themes/`). porchr-ui also reads `themes/*.toml` in each plugin folder. A theme's name is its `name`, otherwise the file name.
 - Theme files are read when porchr-ui starts.
-- To keep a theme, write `[ui] theme = "<name>"`. `Space uC` (porchr-nvim, action `theme.pick`) previews each theme as you move the cursor; Enter picks, Esc goes back. The pick lasts only until porchr-ui closes, because porchr doesn't write to `~/.config`.
+- To keep a theme, write `[ui] theme = "<name>"`. `<leader>uC` (porchr-nvim, action `theme.pick`) previews each theme as you move the cursor; Enter picks, Esc goes back. The pick lasts only until porchr-ui closes, because porchr doesn't write to `~/.config`.
 - A theme name that doesn't exist gives a warning, and porchr-ui uses `terminal`.
 
 The full format and the list of highlight names are in the top comment of [`src/theme.rs`](https://github.com/porchr/porchr-ui/blob/main/src/theme.rs) (in Korean). The built-in files in [`themes/`](https://github.com/porchr/porchr-ui/tree/main/themes) are a good start to copy; a copy with the same name replaces the built-in one.
@@ -300,7 +304,7 @@ Follows `lang`:
 - the core: its log and error messages
 - the context board's default section titles, when a board file is first written (Decisions · Open questions · To do · Notes, or 결정 · 정할 것 · 할 일 · 메모)
 - porchr-ui: screen text, notifications, the first-run window, desktop notifications, `--help`
-- porchr-nvim: key descriptions (the which-key window, `Space sk`), group names, its notifications. Plugins read the language with `porchr.lang()`
+- porchr-nvim: key descriptions (the which-key window, `<leader>sk`), group names, its notifications. Plugins read the language with `porchr.lang()`
 - the install script (`install.sh`). It reads the same config file; without one it is English
 
 Never follows `lang`:

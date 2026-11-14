@@ -48,9 +48,9 @@ cd ~/my-project
 porchr ui
 ```
 
-처음에는 porchr-ui가 새 세션을 어떤 권한 모드로 띄울지 묻는다: manual, auto, bypass (bypass 줄에는 Claude Code 자신의 경고가 있다). 추천 표시는 없다. 사용자가 고른다. 나중에 `porchr setup`이나 porchr-nvim `Space ap`으로 바꾼다. Esc는 아무것도 기억하지 않고 다음에 다시 묻는다. 그동안은 claude 자기 설정대로 돈다.
+처음에는 porchr-ui가 새 세션을 어떤 권한 모드로 띄울지 묻는다: manual, auto, bypass (bypass 줄에는 Claude Code 자신의 경고가 있다). 추천 표시는 없다. 사용자가 고른다. 나중에 `porchr setup`이나 porchr-nvim `<leader>ap`으로 바꾼다. Esc는 아무것도 기억하지 않고 다음에 다시 묻는다. 그동안은 claude 자기 설정대로 돈다.
 
-그다음 입력창에 질문을 쓰고 Enter. porchr-nvim(기본)에서는 `Space`를 누르고 잠깐 기다리면 다음 키가 뜨고, `Space sk`로 모든 키를 본다. porchr-ui 안내는 [그 README](https://github.com/porchr/porchr-ui/blob/main/README.ko.md), 키는 [porchr-nvim README](https://github.com/porchr/porchr-nvim/blob/main/README.ko.md)에 있다.
+그다음 입력창에 질문을 쓰고 Enter. porchr-nvim(기본)에서는 `Space`를 누르고 잠깐 기다리면 다음 키가 뜨고, `<leader>sk`로 모든 키를 본다. porchr-ui 안내는 [그 README](https://github.com/porchr/porchr-ui/blob/main/README.ko.md), 키는 [porchr-nvim README](https://github.com/porchr/porchr-nvim/blob/main/README.ko.md)에 있다.
 
 셸에서도 같은 세션을 다룬다:
 

@@ -35,6 +35,16 @@ pub mod method {
     /// 세션들의 턴이 끝날 때까지 기다린다 (`session_wait`). 시간 제한까지 기다리고 그때의 결과를 준다.
     /// params: [`WaitParams`], result: [`WaitResult`]
     pub const SESSION_WAIT: &str = "session.wait";
+    /// 세션 이름을 바꾼다 (사용자가 정한 이름은 자동 이름보다 늘 이긴다). 빈 이름이면 자동 이름으로 되돌린다.
+    /// params: [`RenameParams`], result: [`crate::SessionInfo`]
+    pub const SESSION_RENAME: &str = "session.rename";
+    /// 세션 트리에서 세션 하나를 같은 묶음(같은 폴더의 main끼리, 같은 main의 sub끼리)의 다른 세션과 자리를 맞바꾼다 (순서 값을 맞바꾼다).
+    /// 화면에서 이웃한 세션을 UI가 고른다. params: [`ReorderParams`], result: [`ReorderResult`]
+    pub const SESSION_REORDER: &str = "session.reorder";
+    /// 세션 트리의 폴더 차례. 인자 없음, result: [`FolderOrder`]
+    pub const FOLDER_ORDER: &str = "folder.order";
+    /// 폴더 둘의 자리를 맞바꾼다. params: [`FolderReorderParams`], result: [`FolderOrder`]
+    pub const FOLDER_REORDER: &str = "folder.reorder";
     /// 흐름 목록 (ADR-0036). 인자 없음, result: [`FlowListResult`]
     pub const FLOW_LIST: &str = "flow.list";
     /// 흐름 하나 (흐름 id나 그 단계 세션으로)와 흐름 틀·사용자의 문. params: [`FlowGetParams`], result: [`FlowGetResult`]
@@ -83,6 +93,8 @@ pub mod notify {
     /// 맥락 보드가 바뀌었다 (RPC로, 또는 누가 `board.md`를 직접 고쳐서). 모든 연결에 보낸다.
     /// params: [`BoardChanged`](crate::rpc::BoardChanged)
     pub const BOARD_CHANGED: &str = "board.changed";
+    /// 폴더 차례가 바뀌었다 (`folder.reorder`). 모든 연결에. params: [`FolderOrder`](crate::rpc::FolderOrder)
+    pub const FOLDERS_CHANGED: &str = "folders.changed";
     /// 처음 실행 창의 답이 바뀌었다 (모든 연결에, 인자 `SetupResult`). 다른 UI에 떠 있던 창을 닫는다
     pub const SETUP_CHANGED: &str = "setup.changed";
     /// 흐름이 생기거나 바뀌었다 (단계, 넘기기 상태). 모든 연결에. params: [`crate::FlowInfo`]
@@ -484,6 +496,57 @@ pub struct DeleteResult {
     /// main으로 올린 sub (`children: orphan`)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub promoted_subs: Vec<String>,
+}
+
+/// `session.rename`
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameParams {
+    /// 앞 4글자 이상이 겹치지 않으면 줄여 써도 된다
+    pub session_id: String,
+    /// 새 이름. 줄마다 앞뒤 공백을 떼고 공백 하나로 잇는다 (줄바꿈은 공백, 남은 제어 문자도 공백). 120글자를 넘으면 자르고 `…`를 붙인다.
+    /// 없거나 비었으면 사용자가 바꾼 이름을 지우고 자동 이름으로 되돌린다. 보이는 이름이 그대로면 아무것도 바꾸지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// `session.reorder`
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReorderParams {
+    /// 옮길 세션 (줄여 써도 된다)
+    pub session_id: String,
+    /// 자리를 맞바꿀 세션: 같은 묶음이어야 한다 (아니면 `INVALID_PARAMS`)
+    pub with: String,
+}
+
+/// `session.reorder`의 결과: 맞바꾼 두 세션의 새 순서 값. 값이 바뀐 세션마다 `sessions.changed`도 간다 (같은 값이 있으면 묶음의 다른
+/// 세션 값도 올린다)
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReorderResult {
+    pub session_id: String,
+    pub order: u64,
+    pub with: String,
+    pub with_order: u64,
+}
+
+/// `folder.reorder`
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderReorderParams {
+    /// 옮길 폴더 (main 세션의 `cwd` 그대로)
+    pub cwd: String,
+    /// 자리를 맞바꿀 폴더 (main 세션이 있는 폴더여야 한다)
+    pub with: String,
+}
+
+/// 세션 트리의 폴더 차례 (`folder.order`의 결과, `folders.changed` 알림). 여기 있는 폴더가 이 차례로 위에, 없는 폴더는 그 뒤에 이름순.
+/// 사용자가 폴더를 옮긴 적이 없으면 비었다 (모두 이름순)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderOrder {
+    pub folders: Vec<String>,
 }
 
 /// `sessions.removed` 알림
@@ -914,7 +977,7 @@ pub struct SearchHit {
     pub ts: u64,
     /// 그 세션이 일한 폴더
     pub cwd: String,
-    /// 세션 이름 ([`SessionInfo`](crate::SessionInfo)의 `title`)
+    /// 세션 이름 (세션 목록의 `title`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// 서브에이전트 안쪽에서 나왔으면 부모 도구 호출 id (ADR-0023). 결과 줄에 `↳`

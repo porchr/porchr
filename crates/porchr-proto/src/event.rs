@@ -93,6 +93,8 @@ pub enum EventBody {
     /// 사용량 한도로 멈춘 턴을 한도가 풀리면 porchr가 이어 간다 (로드맵 P4-4b, Claude Code 터미널의 자동 이어 가기를 따라간다):
     /// 기다리기 시작(`waiting`), 이어 갔다(`continued`, 보낸 글 그대로), 이어 가지 않는다(`stopped`, 까닭). UI는 대화의 한 줄로 그린다
     AutoContinue(AutoContinue),
+    /// 세션 이름이 바뀌었다 (`session.rename`). 기록용이다: UI는 대화에 그리지 않아도 된다
+    SessionRenamed(SessionRenamed),
 }
 
 impl EventBody {
@@ -121,6 +123,7 @@ impl EventBody {
             Self::SessionMessage(_) => "session_message",
             Self::FlowHandoff(_) => "flow_handoff",
             Self::AutoContinue(_) => "auto_continue",
+            Self::SessionRenamed(_) => "session_renamed",
         }
     }
 
@@ -346,6 +349,20 @@ pub struct SessionCleared {
     /// 에이전트가 알린 까닭 그대로 (Claude `conversation_reset.trigger`: `clear`). 알리지 않았으면 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<String>,
+}
+
+/// 세션 이름이 바뀌었다 (`session_renamed`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRenamed {
+    /// 바뀐 뒤 보이는 이름 (사용자가 지워 자동 이름으로 돌아갔는데 자동 이름이 아직 없으면 없다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// 바뀐 뒤 이름의 출처
+    pub source: crate::TitleSource,
+    /// 바뀌기 전 보이던 이름
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
 }
 
 /// 사용량 한도 자동 이어 가기 (`auto_continue`, 로드맵 P4-4b)

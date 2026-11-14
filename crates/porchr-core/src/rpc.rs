@@ -117,6 +117,7 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                             SessionChange::Setup(info) => notification(notify::SETUP_CHANGED, &info),
                             SessionChange::Flow(info) => notification(notify::FLOWS_CHANGED, &info),
                             SessionChange::FlowRemoved(flow_id) => notification(notify::FLOWS_REMOVED, &porchr_proto::rpc::FlowRemoved { flow_id }),
+                            SessionChange::Folders(order) => notification(notify::FOLDERS_CHANGED, &order),
                         };
                         if tx.send(line).await.is_err() {
                             break;
@@ -280,6 +281,21 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             let parent = hub.board_target(&p.parent_session_id, p.launch_id.as_deref(), lang)?;
             let (sub, message) = hub.spawn(&parent, p.cwd.as_deref(), p.text, lang).await?;
             to_value(porchr_proto::rpc::SpawnResult { session: sub.info(), message })
+        }
+        method::SESSION_RENAME => {
+            let p: porchr_proto::rpc::RenameParams = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            to_value(hub.rename(&s, p.title)?)
+        }
+        method::SESSION_REORDER => {
+            let p: porchr_proto::rpc::ReorderParams = parse(params)?;
+            let (a, b) = (hub.resolve(&p.session_id)?, hub.resolve(&p.with)?);
+            to_value(hub.reorder(&a, &b)?)
+        }
+        method::FOLDER_ORDER => to_value(hub.folder_order()),
+        method::FOLDER_REORDER => {
+            let p: porchr_proto::rpc::FolderReorderParams = parse(params)?;
+            to_value(hub.folder_reorder(&p.cwd, &p.with)?)
         }
         method::SESSION_RESULT => {
             let p: SessionRef = parse(params)?;

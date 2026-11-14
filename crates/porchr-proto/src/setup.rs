@@ -1,5 +1,5 @@
 //! 처음 실행 창 (ADR-0024): 에이전트마다 어떤 권한 모드로 띄울지. 답은 코어가 state 폴더에 두고 RPC로 읽고 쓴다.
-//! 어느 UI도 특별하지 않다 (PHILOSOPHY.md 10번): porchr-ui의 창, porchr-nvim `Space ap`, `porchr setup`이 같은 RPC를 쓴다
+//! 어느 UI도 특별하지 않다 (PHILOSOPHY.md 10번): porchr-ui의 창, porchr-nvim `<leader>ap`, `porchr setup`이 같은 RPC를 쓴다
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

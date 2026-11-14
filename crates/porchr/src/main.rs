@@ -18,7 +18,8 @@ use porchr_core::index::{Index, NoIndex};
 use porchr_core::{hub, plog, rpc};
 use porchr_proto::rpc::{
     method, notify, BoardResult, CreateParams, CreateResult, DeleteResult, ElicitationRespondParams, ElicitationRespondResult, PermissionRespondParams,
-    PermissionRespondResult, PromptParams, PromptResult, SearchKind, SearchParams, SearchResult, SessionRef, SubscribeParams, SubscribeResult,
+    PermissionRespondResult, PromptParams, PromptResult, RenameParams, SearchKind, SearchParams, SearchResult, SessionRef, SubscribeParams, SubscribeResult,
+    FolderOrder,
 };
 use porchr_proto::{
     Decision, ElicitationAction, ElicitationProperty, ElicitationRequest, ElicitationValue, Event, EventBody, RawEvent, SessionInfo,
@@ -216,6 +217,17 @@ enum Cmd {
     // 세션의 에이전트 프로세스를 끝낸다 (세션 기록은 남는다)
     #[command(about = t!("help.close").into_owned())]
     Close { session: String },
+    // 세션 이름을 바꾼다: 사용자가 정한 이름은 자동 이름(첫 질문의 앞부분)보다 늘 이긴다. 이름 없이 부르면 자동 이름으로 되돌린다.
+    // 새 이름을 출력한다
+    #[command(about = t!("help.rename").into_owned())]
+    Rename {
+        // 세션 id (앞 4글자 이상)
+        #[arg(help = t!("help.rename.session").into_owned())]
+        session: String,
+        // 새 이름 (띄어 쓴 말은 한 칸으로 잇는다)
+        #[arg(num_args = 0.., help = t!("help.rename.title").into_owned())]
+        title: Vec<String>,
+    },
     // 세션을 지운다: 에이전트를 멈추고 세션 기록을 휴지통(상태 폴더의 trash/)으로 옮긴다.
     // 되살리려면 코어를 끄고 trash/<id>를 sessions/로 되돌린다. Claude Code 자신의 기록은 건드리지 않는다
     #[command(about = t!("help.rm").into_owned())]
@@ -240,7 +252,7 @@ enum Cmd {
     // 세션을 넘어 찾는다 (질문·답·생각·도구 제목·질문 창·보드·에이전트 출력). 글자 그대로, 대소문자는 가리지 않는다.
     // 띄어 쓴 말은 모두 든 것, "오른쪽 창"처럼 따옴표로 묶으면 띄어쓰기까지 한 말. 최신 순
     //
-    // 결과의 `id:seq`는 `porchr ui <id> --seq <n>`으로 그 메시지에서 연다 (porchr-ui 안에서는 세션 찾기 창, porchr-nvim은 Space sg)
+    // 결과의 `id:seq`는 `porchr ui <id> --seq <n>`으로 그 메시지에서 연다 (porchr-ui 안에서는 세션 찾기 창, porchr-nvim은 `<leader>sg`)
     #[command(about = t!("help.search").into_owned(), long_about = format!("{}\n\n{}", t!("help.search"), t!("help.search.more")))]
     Search {
         // 찾을 말
@@ -265,7 +277,7 @@ enum Cmd {
         #[arg(long, help = t!("help.search.json").into_owned())]
         json: bool,
     },
-    // 새 세션을 어떤 권한 모드로 띄울지 고른다 (처음 실행 창, ADR-0024. porchr-ui의 창·porchr-nvim Space ap와 같은 답).
+    // 새 세션을 어떤 권한 모드로 띄울지 고른다 (처음 실행 창, ADR-0024. porchr-ui의 창·porchr-nvim `<leader>ap`와 같은 답).
     // 순서: 세션 옵션(new --permission-mode) > 설정 파일 [claude] default_permission_mode > 이 답 > 없음(claude 자기 설정)
     #[command(about = t!("help.setup").into_owned())]
     Setup {
@@ -379,6 +391,16 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Close { session } => {
             let mut c = Client::connect(&paths, false).await?;
             c.call(method::SESSION_CLOSE, SessionRef { session_id: session }).await?;
+            Ok(())
+        }
+        Cmd::Rename { session, title } => {
+            let mut c = Client::connect(&paths, true).await?;
+            let title = (!title.is_empty()).then(|| title.join(" "));
+            let i: SessionInfo = c.call_as(method::SESSION_RENAME, RenameParams { session_id: session, title }).await?;
+            match i.title {
+                Some(t) => println!("{t}"),
+                None => println!("{}", t!("cli.rename.untitled")),
+            }
             Ok(())
         }
         Cmd::Rm { sessions, keep_subs } => {
@@ -657,7 +679,9 @@ async fn cmd_ls(paths: &Paths) -> Result<()> {
     if list.is_empty() {
         println!("{}", t!("cli.ls.empty"));
     }
-    for i in main_then_subs(list) {
+    // 옛 코어는 폴더 차례를 모른다: 모두 이름순
+    let folders = c.call_as::<_, FolderOrder>(method::FOLDER_ORDER, json!({})).await.map(|o| o.folders).unwrap_or_default();
+    for i in tree_order(list, &folders) {
         let mode = match i.permission_mode.as_deref() {
             Some(m) => m.to_string(),
             // 세션 옵션이 없으면 claude를 처음 띄울 때 정한다 (ADR-0024)
@@ -686,12 +710,19 @@ async fn cmd_ls(paths: &Paths) -> Result<()> {
     Ok(())
 }
 
-/// 목록 차례: main은 만든 차례, 그 sub는 main 바로 뒤에 만든 차례로 (ADR-0018). 목록에 없는 부모를 가리키는 sub는 main처럼
-fn main_then_subs(mut list: Vec<SessionInfo>) -> Vec<SessionInfo> {
-    list.sort_by_key(|i| i.created_ts);
+/// 목록 차례: 세션 트리와 같다 (모든 UI가 같은 차례). 폴더(main의 `cwd`)는 폴더 차례(`folder.order`)에 적힌 것이 그 차례로, 나머지는 그 뒤에
+/// 이름순. 폴더 안의 main과 main 안의 sub는 순서 값이 큰 것이 위 (같으면 세션 id가 큰 것이, 옛 코어는 순서 값 대신 만든 시각) 그 sub는
+/// main 바로 뒤 (ADR-0018). 목록에 없는 부모를 가리키는 sub는 main처럼
+fn tree_order(list: Vec<SessionInfo>, folders: &[String]) -> Vec<SessionInfo> {
     let ids: std::collections::HashSet<String> = list.iter().map(|i| i.session_id.clone()).collect();
     let parent_of = |i: &SessionInfo| i.parent_session_id.clone().filter(|p| ids.contains(p));
-    let (subs, mains): (Vec<SessionInfo>, Vec<SessionInfo>) = list.into_iter().partition(|i| parent_of(i).is_some());
+    let (mut subs, mut mains): (Vec<SessionInfo>, Vec<SessionInfo>) = list.into_iter().partition(|i| parent_of(i).is_some());
+    let key = |i: &SessionInfo| (i.order.unwrap_or(i.created_ts), i.session_id.clone());
+    mains.sort_by_key(|i| std::cmp::Reverse(key(i)));
+    subs.sort_by_key(|i| std::cmp::Reverse(key(i)));
+    // 폴더 차례로 (안정 정렬이라 폴더 안의 차례는 그대로)
+    let rank = |cwd: &str| folders.iter().position(|f| f == cwd).unwrap_or(usize::MAX);
+    mains.sort_by(|a, b| rank(&a.cwd).cmp(&rank(&b.cwd)).then_with(|| a.cwd.cmp(&b.cwd)));
     let mut out = Vec::with_capacity(mains.len() + subs.len());
     for m in mains {
         let id = m.session_id.clone();
@@ -1223,9 +1254,12 @@ mod ls_tests {
             pending_permissions: vec![],
             pending_elicitations: vec![],
             title: None,
+            title_source: None,
+            order: None,
             updated_ts: None,
             cleared_from: None,
             cleared_to: vec![],
+            agent_session_id: None,
             parent_session_id: parent.map(String::from),
             spawned_by: None,
             queued_messages: 0,
@@ -1235,12 +1269,29 @@ mod ls_tests {
         }
     }
 
-    /// main은 만든 차례, 그 sub는 main 바로 뒤 (ADR-0018). 없는 부모를 가리키는 sub는 main처럼
+    /// 세션 `id`: 폴더 `cwd`, 순서 값 `order` (None이면 옛 코어: 만든 시각 `created`로)
+    fn at(id: &str, cwd: &str, order: Option<u64>, created: u64, parent: Option<&str>) -> SessionInfo {
+        SessionInfo { cwd: cwd.into(), order, ..info(id, created, parent) }
+    }
+
+    /// 모든 UI와 같은 차례: 폴더(폴더 차례에 적힌 것 → 나머지는 이름순) → 그 안의 main(순서 값이 큰 것이 위, 같으면 세션 id가 큰 것이 위)
+    /// → 그 main의 sub(같은 규칙)는 main 바로 뒤 (ADR-0018). 없는 부모를 가리키는 sub는 main처럼
     #[test]
-    fn subs_follow_their_main() {
-        let list = vec![info("a1", 3, Some("a")), info("b", 2, None), info("a", 1, None), info("x1", 4, Some("gone")), info("a2", 5, Some("a")), info("b1", 6, Some("b"))];
-        let ids: Vec<String> = super::main_then_subs(list).into_iter().map(|i| i.session_id).collect();
-        assert_eq!(ids, ["a", "a1", "a2", "b", "b1", "x1"]);
+    fn ls_follows_the_tree_order() {
+        let list = vec![
+            at("a", "/x", Some(1), 1, None),
+            at("b", "/x", Some(2), 2, None),
+            at("e", "/x", Some(2), 3, None),
+            at("c", "/y", Some(5), 4, None),
+            at("d", "/a", None, 9, None),
+            at("a1", "/x", Some(3), 5, Some("a")),
+            at("a2", "/x/sub", Some(4), 6, Some("a")),
+            at("b1", "/x", Some(1), 7, Some("b")),
+            at("x1", "/x", Some(7), 8, Some("gone")),
+        ];
+        let folders = ["/y".to_string(), "/없는 폴더".to_string()];
+        let ids: Vec<String> = super::tree_order(list, &folders).into_iter().map(|i| i.session_id).collect();
+        assert_eq!(ids, ["c", "d", "x1", "e", "b", "b1", "a", "a2", "a1"]);
     }
 }
 

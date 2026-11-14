@@ -72,7 +72,34 @@
             "string",
             "null"
           ],
-          "description": "사람이 알아보는 이름: 첫 질문의 앞부분"
+          "description": "사람이 알아보는 자동 이름: 첫 질문의 앞부분 (에이전트 CLI가 만든 제목일 수도 있다)"
+        },
+        "titleSource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TitleSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "자동 이름(`title`)의 출처 (`prompt`·`agent`). 없으면 `prompt` (이 칸이 생기기 전(2026-11-14) 세션)"
+        },
+        "userTitle": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "사용자가 바꾼 이름 (`session.rename`). 있으면 자동 이름 대신 이것을 보인다. 지우면(빈 이름) 자동 이름으로 돌아간다"
+        },
+        "order": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "세션 트리의 순서 값 (세션 목록의 `order`와 같다). 없으면 `createdTs` (사용자가 옮긴 적이 없다)"
         },
         "agentSessionId": {
           "type": [
@@ -143,6 +170,31 @@
         }
       ],
       "description": "값을 정한 곳 (ADR-0024 정하는 순서)"
+    },
+    "TitleSource": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "prompt",
+          "description": "porchr가 첫 질문의 앞부분으로 정했다"
+        },
+        {
+          "type": "string",
+          "const": "agent",
+          "description": "에이전트 CLI가 만든 제목 (Claude Code의 세션 제목)"
+        },
+        {
+          "type": "string",
+          "const": "user",
+          "description": "사용자가 바꿨다 (`session.rename`). 자동 이름보다 늘 이긴다"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+        }
+      ],
+      "description": "세션 이름의 출처"
     }
   }
 }

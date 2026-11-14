@@ -48,16 +48,17 @@ cd ~/my-project
 porchr ui
 ```
 
-처음에는 porchr-ui가 새 세션을 어떤 권한 모드로 띄울지 묻는다: manual, auto, bypass (bypass 줄에는 Claude Code 자신의 경고가 있다). 추천 표시는 없다. 사용자가 고른다. 나중에 `porchr setup`이나 porchr-nvim `Space ap`으로 바꾼다. Esc는 아무것도 기억하지 않고 다음에 다시 묻는다. 그동안은 claude 자기 설정대로 돈다.
+처음에는 porchr-ui가 새 세션을 어떤 권한 모드로 띄울지 묻는다: manual, auto, bypass (bypass 줄에는 Claude Code 자신의 경고가 있다). 추천 표시는 없다. 사용자가 고른다. 나중에 `porchr setup`이나 porchr-nvim `<leader>ap`으로 바꾼다. Esc는 아무것도 기억하지 않고 다음에 다시 묻는다. 그동안은 claude 자기 설정대로 돈다.
 
-그다음 입력창에 질문을 쓰고 Enter. porchr-nvim(기본)에서는 `Space`를 누르고 잠깐 기다리면 다음 키가 뜨고, `Space sk`로 모든 키를 본다. porchr-ui 안내는 [그 README](https://github.com/porchr/porchr-ui/blob/main/README.ko.md), 키는 [porchr-nvim README](https://github.com/porchr/porchr-nvim/blob/main/README.ko.md)에 있다.
+그다음 입력창에 질문을 쓰고 Enter. porchr-nvim(기본)에서는 `Space`를 누르고 잠깐 기다리면 다음 키가 뜨고, `<leader>sk`로 모든 키를 본다. porchr-ui 안내는 [그 README](https://github.com/porchr/porchr-ui/blob/main/README.ko.md), 키는 [porchr-nvim README](https://github.com/porchr/porchr-nvim/blob/main/README.ko.md)에 있다.
 
 셸에서도 같은 세션을 다룬다:
 
 ```sh
 id=$(porchr new --cwd ~/my-project)
 porchr prompt "$id" --wait "README를 요약해 줘"      # 턴이 끝날 때까지 보여 준다
-porchr ls                                          # 세션 목록 (sub는 그 main 바로 뒤, 부모=)
+porchr ls                                          # 세션 목록, 트리 차례 (폴더, 새 세션이 위, sub는 그 main 바로 뒤, 부모=)
+porchr rename "$id" 릴리스 노트                    # 이름을 바꾼다 (이름 없이 부르면 자동 이름: 첫 질문의 앞부분)
 porchr new --cwd ~/my-project --parent "$id"       # 그 세션(main) 아래 sub 세션 (폴더는 main 폴더이거나 그 아래, 권한 모드는 main 것)
 porchr ui "$id"                                    # porchr-ui로 열기 (세션 id는 앞 4글자 이상이면 된다)
 porchr search "맥락 보드" --here                    # 이 폴더 아래 세션에서 찾기

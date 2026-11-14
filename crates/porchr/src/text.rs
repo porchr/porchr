@@ -294,6 +294,14 @@ fn summary(b: &EventBody) -> String {
                 }
             }
         }
+        EventBody::SessionRenamed(r) => {
+            let source = match r.source {
+                porchr_proto::TitleSource::User => t!("text.renamed.user"),
+                porchr_proto::TitleSource::Agent => t!("text.renamed.agent"),
+                porchr_proto::TitleSource::Prompt | porchr_proto::TitleSource::Unknown => t!("text.renamed.prompt"),
+            };
+            t!("text.renamed", title = r.title.as_deref().unwrap_or("-"), source = source, previous = r.previous.as_deref().unwrap_or("-")).into_owned()
+        }
         EventBody::AgentMessageChunk(_) | EventBody::AgentThoughtChunk(_) => unreachable!(),
     }
 }

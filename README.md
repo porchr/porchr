@@ -48,16 +48,17 @@ cd ~/my-project
 porchr ui
 ```
 
-The first time, porchr-ui asks which permission mode new sessions start with: manual, auto, or bypass (bypass shows Claude Code's own warning). There is no recommended choice; you pick. Change it later with `porchr setup`, or `Space ap` in porchr-nvim. Esc remembers nothing and asks again next time; until then claude's own settings apply.
+The first time, porchr-ui asks which permission mode new sessions start with: manual, auto, or bypass (bypass shows Claude Code's own warning). There is no recommended choice; you pick. Change it later with `porchr setup`, or `<leader>ap` in porchr-nvim. Esc remembers nothing and asks again next time; until then claude's own settings apply.
 
-Then type a question in the input box and press Enter. With porchr-nvim (the default), press `Space` and wait a moment to see the keys, or `Space sk` for all of them. porchr-ui's guide is in [its README](https://github.com/porchr/porchr-ui), the keys in [porchr-nvim's](https://github.com/porchr/porchr-nvim).
+Then type a question in the input box and press Enter. With porchr-nvim (the default), press `Space` and wait a moment to see the keys, or `<leader>sk` for all of them. porchr-ui's guide is in [its README](https://github.com/porchr/porchr-ui), the keys in [porchr-nvim's](https://github.com/porchr/porchr-nvim).
 
 The same sessions from the shell:
 
 ```sh
 id=$(porchr new --cwd ~/my-project)
 porchr prompt "$id" --wait "Summarize the README"   # shows the turn until it ends
-porchr ls                                            # sessions (a sub right after its main, parent=)
+porchr ls                                            # sessions in tree order (folders, newest first, a sub right after its main, parent=)
+porchr rename "$id" Release notes                    # rename it (without a name: back to the automatic name, the start of the first prompt)
 porchr new --cwd ~/my-project --parent "$id"         # a sub session under that session (a main): its folder or below, the main's permission mode
 porchr ui "$id"                                      # open it in porchr-ui (the first 4+ characters of an id are enough)
 porchr search "context board" --here                 # search sessions under this folder

@@ -28,6 +28,7 @@ use tokio::sync::{broadcast, Notify};
 pub(crate) mod autocontinue;
 mod flow;
 mod mailbox;
+mod tree;
 pub use mailbox::{MAX_RUNNING_SUBS, RATE_MAX, RATE_WINDOW_MS};
 
 pub struct Hub {
@@ -70,6 +71,8 @@ pub struct Hub {
     flow_starting: Mutex<std::collections::HashSet<String>>,
     /// 띄울 때 사용자의 문이 켜져 있던 실행 id (그 프로세스는 `flow_handoff`를 묻지 않고 부른다: 그 뒤 문을 꺼도 사용자에게 묻는다)
     launch_gates: Mutex<std::collections::HashSet<String>>,
+    /// 세션 트리의 차례 바꾸기는 하나씩 (`session.reorder`·`folder.reorder`가 읽고 맞바꾸고 적기까지)
+    tree_lock: Mutex<()>,
 }
 
 /// 설정 파일을 (다시) 읽었을 때: 글 언어를 맞추고 맥락 보드 칸을 돌려준다 (읽지 못하면 없음). 알릴 것은 코어 기록에
@@ -227,6 +230,7 @@ impl Hub {
             flow_settled: Mutex::new(HashMap::new()),
             flow_starting: Mutex::new(std::collections::HashSet::new()),
             launch_gates: Mutex::new(std::collections::HashSet::new()),
+            tree_lock: Mutex::new(()),
         });
         hub.tag_flow_sessions();
         Ok(hub)
@@ -416,6 +420,9 @@ impl Hub {
             turns: 0,
             turn_start_seq: 0,
             title: None,
+            title_source: None,
+            user_title: None,
+            order: None,
             // 처음 띄울 때 적는다 (세션 id)
             agent_session_id: None,
             cleared_from: None,
@@ -654,6 +661,9 @@ impl Hub {
             turns: 0,
             turn_start_seq: 0,
             title: None,
+            title_source: None,
+            user_title: None,
+            order: None,
             agent_session_id: Some(new_id.to_string()),
             cleared_from: Some(old.id.clone()),
             cleared_to: vec![],
@@ -1977,6 +1987,7 @@ mod tests {
         sink.event(EventBody::SessionState(SessionStatePatch { model: Some("opus".into()), tools: Some(9), ..Default::default() }));
         turn_end(&sink, &a.id, None);
         assert_eq!(hub.list().len(), 1, "대화 id가 같으면 가르지 않는다");
+        hub.rename(&a, Some("앞 세션 이름".into())).unwrap();
 
         hub.prompt(&a, "/clear".into(), &Author::user(None)).unwrap();
         let before = a.last_seq();
@@ -1990,6 +2001,7 @@ mod tests {
         let (ai, bi) = (a.info(), b.info());
         assert_eq!((ai.cleared_to.clone(), bi.cleared_from.as_deref()), (vec![new_id.clone()], Some(a.id.as_str())));
         assert_eq!((bi.cwd.as_str(), bi.agent.as_str(), bi.title.as_deref(), bi.started), (ai.cwd.as_str(), "claude", None, true));
+        assert_eq!((bi.title_source, ai.title.as_deref()), (None, Some("앞 세션 이름")), "새 세션은 사용자가 바꾼 이름을 이어받지 않는다");
         assert_eq!(b.permission_mode(), (Some("auto".into()), Some(ValueOrigin::Session)), "권한 모드를 이어받는다");
         // `/clear` 턴은 통째로 앞 세션에, 그 끝에 이어짐
         assert_eq!(kinds(&a, before), ["session_state", "turn_ended", "session_state", "session_cleared", "session_state"]);
@@ -2034,6 +2046,7 @@ mod tests {
         hub.prompt(&b, "새 대화의 첫 질문".into(), &Author::user(None)).unwrap();
         assert_eq!(adapter.specs.lock().unwrap().len(), 1);
         assert_eq!(b.info().title.as_deref(), Some("새 대화의 첫 질문"), "제목은 새 세션의 첫 글");
+        assert_eq!(store::read_meta(b.dir()).unwrap().title_source, Some(porchr_proto::TitleSource::Prompt), "자동 이름의 출처도 적는다");
         turn_end(&sink, &new_id, None);
         assert_eq!(hub.list().len(), 2);
         // 앞 세션으로 돌아가 보내면 앞 대화를 잇는 새 프로세스
@@ -2052,6 +2065,24 @@ mod tests {
         let mb = store::read_meta(b.dir()).unwrap();
         assert_eq!((ma.cleared_to, ma.agent_session_id.as_deref()), (vec![new_id.clone()], Some(a.id.as_str())));
         assert_eq!((mb.cleared_from.as_deref(), mb.agent_session_id.as_deref(), mb.started), (Some(a.id.as_str()), Some(new_id.as_str()), true));
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 세션 정보 창이 보이는 에이전트 대화 id: 띄우기 전에는 없고, 처음 띄우면 세션 id, 에이전트가 대화 id를 바꿨으면(가르지 못했을 때) 그 id
+    #[test]
+    fn session_info_carries_the_agent_conversation_id() {
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let s = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        assert_eq!(s.info().agent_session_id, None, "아직 띄우지 않았다");
+        assert!(serde_json::to_value(s.info()).unwrap().get("agentSessionId").is_none(), "없으면 보내지 않는다");
+        hub.prompt(&s, "질문".into(), &Author::user(None)).unwrap();
+        assert_eq!(s.info().agent_session_id.as_deref(), Some(s.id.as_str()), "처음 띄우면 세션 id");
+        s.set_agent_session_id("other-conversation");
+        assert_eq!(serde_json::to_value(s.info()).unwrap()["agentSessionId"], "other-conversation");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
@@ -2232,6 +2263,9 @@ mod tests {
                 turns: 3,
                 turn_start_seq: 0,
                 title: None,
+                title_source: None,
+                user_title: None,
+                order: None,
                 agent_session_id: None,
                 cleared_from: None,
                 cleared_to: vec![],
@@ -2530,6 +2564,9 @@ mod tests {
             turns: 0,
             turn_start_seq: 0,
             title: None,
+            title_source: None,
+            user_title: None,
+            order: None,
             agent_session_id: None,
             cleared_from: None,
             cleared_to: vec![],

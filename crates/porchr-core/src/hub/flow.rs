@@ -717,6 +717,9 @@ impl Hub {
             turns: 0,
             turn_start_seq: 0,
             title: None,
+            title_source: None,
+            user_title: None,
+            order: None,
             agent_session_id: None,
             cleared_from: None,
             cleared_to: vec![],
@@ -855,6 +858,8 @@ mod tests {
         assert_eq!(st.iter().map(|(i, n, _)| (*i, n.as_str())).collect::<Vec<_>>(), [(1, "요청 파악"), (2, "분석")]);
         let b = hub.resolve(&st[1].2).unwrap();
         assert_eq!((b.cwd.clone(), b.parent_id(), b.permission_mode().0.as_deref()), (a.cwd.clone(), None, Some("auto")), "같은 폴더의 main, 앞 단계의 권한 모드");
+        let m = store::read_meta(b.dir()).unwrap();
+        assert_eq!((m.title.as_deref(), m.title_source), (Some("보고"), Some(porchr_proto::TitleSource::Prompt)), "다음 단계의 이름은 보고의 첫 줄");
         assert_eq!((b.info().flow_step, b.info().flow_step_name.as_deref()), (Some(2), Some("분석")));
         let sent = ad.sent_to(&b.id);
         assert_eq!(sent.len(), 1, "다음 main은 보고로 첫 턴을 연다");

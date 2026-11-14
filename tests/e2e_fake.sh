@@ -1472,6 +1472,24 @@ pass "session.permission_mode.set: 띄운 뒤 바꾸기, 차례·건너뛰기·�
 tail -1 "$TMP/argv-ub.log" | grep -q -- '"--session-id"' || fail "질문 없이 끝난 프로세스 뒤에도 --session-id: $(tail -1 "$TMP/argv-ub.log")"
 pass "띄우기만 하고 질문 없이 끝난 프로세스 뒤는 --session-id (대화 기록이 없다)"
 
+# 이어가기는 세션 안에서 바꾼 모드로 (로드맵 U-b2, Claude Code --resume처럼): CLI가 알린 default는 띄울 이름 manual로, 출처 agent
+SM="$("$BIN" new --cwd "$FILES" --permission-mode auto)"
+"$BIN" prompt "$SM" "모드 시험" --wait > /dev/null
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SM\",\"mode\":\"manual\"}")"; [ "$R" = '{"mode": "default"}' ] || fail "manual로: $R"
+"$BIN" close "$SM" > /dev/null
+"$BIN" prompt "$SM" "다시" --wait > /dev/null
+tail -1 "$TMP/argv-ub.log" | grep -q -- '"--resume"' && tail -1 "$TMP/argv-ub.log" | grep -q -- '"--permission-mode", "manual"' || fail "바꾼 모드로 이어간다: $(tail -1 "$TMP/argv-ub.log")"
+"$BIN" events "$SM" > "$TMP/pm-resume.jsonl"
+python3 -I - "$TMP/pm-resume.jsonl" "$TMP/state/sessions/$SM/session.json" <<'PY' || fail "agent_launch 출처 agent, 세션 메타 agentPermissionMode: $(cat "$TMP/state/sessions/$SM/session.json")"
+import json, sys
+launch = [json.loads(l)["payload"] for l in open(sys.argv[1]) if '"kind":"agent_launch"' in l]
+g = [a for a in launch[-1]["args"] if a["group"] == "permission_mode"]
+assert g == [{"group": "permission_mode", "args": ["--permission-mode", "manual"], "origin": "agent"}], g
+m = json.load(open(sys.argv[2]))
+assert (m["permissionMode"], m["agentPermissionMode"]) == ("auto", "default"), m
+PY
+pass "이어가기는 세션 안에서 바꾼 모드로 (출처 agent, CLI의 default는 manual로), 세션에 정한 모드는 그대로"
+
 # 세션 이름 = CLI 제목: 첫 질문의 턴이 끝나면 한 번, porchr가 스스로 (by porchr), 글 그대로·persist
 wait_for '[ "$(title_of "$SF")" = "제목: 로그인이 5분 뒤 풀린다. 고쳐줘 agent" ]' || fail "자동 이름이 CLI 제목으로: $(title_of "$SF")"
 [ "$(raw_controls "$SF" generate_session_title)" = 'porchr None {"description": "로그인이 5분 뒤 풀린다. 고쳐줘", "persist": true}' ] || fail "원본: $(raw_controls "$SF" generate_session_title)"

@@ -134,6 +134,11 @@ pub struct SessionMeta {
     /// 그 값을 정한 곳. 이 칸이 생기기 전(2026-11-07) 세션은 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_origin: Option<crate::ValueOrigin>,
+    /// 에이전트 CLI가 마지막으로 알린 권한 모드 (그 CLI의 이름: Claude `default`·`acceptEdits`·`plan`·…). 세션 안에서 바꾼 모드(Claude Code
+    /// Shift+Tab, 계획 모드 끝)도 여기에 남는다. 이어가기로 다시 띄울 때 `permissionMode`와 다르면 이것을 넘긴다 (Claude Code `--resume`이
+    /// 마지막 모드를 잇는 것과 같게, 로드맵 U-b2). 없으면 이 칸이 생기기 전(2026-11-14) 세션이거나 아직 알린 적이 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_permission_mode: Option<String>,
     /// 보낸 질문 수 (턴 번호)
     #[serde(default)]
     pub turns: u64,

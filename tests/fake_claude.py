@@ -122,6 +122,9 @@ SESSION = [argv_session()]
 def out(m):
     if "session_id" in m:
         m = {**m, "session_id": SESSION[0]}
+    # 진짜 claude처럼 system/init은 지금 모드를 알린다 (녹음의 모드가 아니라, 로드맵 U-b2: 코어가 이 값을 다시 띄울 때 잇는다)
+    if m.get("type") == "system" and m.get("subtype") == "init" and "permissionMode" in m:
+        m = {**m, "permissionMode": MODE[0]}
     line = json.dumps(m, ensure_ascii=False)
     if OUT_LOG:
         with open(OUT_LOG, "a", encoding="utf-8") as f:

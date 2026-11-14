@@ -357,6 +357,9 @@ pub(crate) mod tests {
         fn canonical_permission_mode(&self, mode: &str) -> String {
             if mode == "manual" { "default" } else { mode }.to_string()
         }
+        fn launch_permission_mode(&self, mode: &str) -> String {
+            if mode == "default" { "manual" } else { mode }.to_string()
+        }
     }
 
     /// 시험용 코어 (임시 폴더)와 세션 폴더
@@ -561,6 +564,40 @@ pub(crate) mod tests {
         assert_eq!(s.state(), porchr_proto::SessionState::Exited);
         hub.permission_mode_set(&s, None, &ui).await.unwrap();
         assert_eq!((s.state(), agent.specs.lock().unwrap().last().map(|x| x.resume)), (porchr_proto::SessionState::Idle, Some(true)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 로드맵 U-b2: 이어가기로 다시 띄우면 세션 안에서 바꾼 모드(CLI가 마지막으로 알린 것, 세션 메타라 코어가 다시 떠도)를 넘긴다 (출처 `agent`,
+    /// CLI가 알린 `default`는 띄울 이름 `manual`로). 질문 없이 끝난 프로세스 뒤(새 대화)와 정한 모드로 되돌린 뒤에는 정한 모드와 그 출처로
+    #[tokio::test]
+    async fn a_resumed_process_keeps_the_mode_changed_in_the_session() {
+        use porchr_proto::ValueOrigin::{Agent, Session as Opt};
+        let agent = Scripted::new(mode_script(false));
+        let (hub, root) = hub_with(&agent);
+        let cwd = root.join("work");
+        let ui = Author::user(None);
+        let last = || agent.specs.lock().unwrap().last().map(|x| (x.resume, x.permission_mode.clone(), x.permission_origin)).unwrap();
+        let s = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+        hub.permission_mode_set(&s, Some("plan".into()), &ui).await.unwrap();
+        s.exited(Some(0));
+        hub.prompt(&s, "첫 질문".into(), &ui).unwrap();
+        assert_eq!(last(), (false, Some("manual".into()), Some(Opt)), "질문 없이 끝난 프로세스 뒤는 새 대화: 정한 모드");
+        hub.permission_mode_set(&s, Some("acceptEdits".into()), &ui).await.unwrap();
+        assert_eq!(crate::store::read_meta(s.dir()).unwrap().agent_permission_mode.as_deref(), Some("acceptEdits"), "세션 메타에 남는다");
+        s.exited(Some(0));
+        hub.prompt(&s, "둘째".into(), &ui).unwrap();
+        assert_eq!(last(), (true, Some("acceptEdits".into()), Some(Agent)), "바꾼 모드를 잇는다");
+        hub.permission_mode_set(&s, Some("default".into()), &ui).await.unwrap();
+        s.exited(Some(0));
+        hub.prompt(&s, "셋째".into(), &ui).unwrap();
+        assert_eq!(last(), (true, Some("manual".into()), Some(Opt)), "정한 모드(manual = default)로 되돌렸다: 그 출처로");
+
+        let t = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        hub.prompt(&t, "질문".into(), &ui).unwrap();
+        hub.permission_mode_set(&t, Some("default".into()), &ui).await.unwrap();
+        t.exited(Some(0));
+        hub.prompt(&t, "다음".into(), &ui).unwrap();
+        assert_eq!(last(), (true, Some("manual".into()), Some(Agent)), "CLI의 default는 띄울 이름 manual로");
         std::fs::remove_dir_all(root).unwrap();
     }
 

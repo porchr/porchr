@@ -249,6 +249,11 @@ impl AgentAdapter for ClaudeAdapter {
         if mode == "manual" { "default" } else { mode }.to_string()
     }
 
+    /// `--permission-mode`의 고르기에 `default`가 없다 (2.1.325: acceptEdits·auto·bypassPermissions·manual·dontAsk·plan)
+    fn launch_permission_mode(&self, mode: &str) -> String {
+        if mode == "default" { "manual" } else { mode }.to_string()
+    }
+
     fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>> {
         let args = launch_args(&spec);
         let env = child_env(std::env::vars_os(), &spec.pass_env);
@@ -337,6 +342,17 @@ mod tests {
             instructions: Some("안내 글".into()),
             tools: vec![porchr_proto::LaunchMcpTool { name: "board_read".into(), description: "읽는다".into(), input_schema: None }],
         }
+    }
+
+    /// 로드맵 U-b2: CLI가 알린 모드를 다시 띄울 때 넘기는 이름. `--permission-mode`는 `default`를 받지 않는다 (2.1.325 `claude --help`)
+    #[test]
+    fn modes_the_cli_reports_go_back_as_launch_names() {
+        use porchr_core::adapter::AgentAdapter;
+        let a = super::ClaudeAdapter { bin: "claude".into() };
+        let back: Vec<String> = super::PERMISSION_MODE_CYCLE.iter().map(|m| a.launch_permission_mode(m)).collect();
+        assert_eq!(back, ["manual", "acceptEdits", "plan", "bypassPermissions", "auto"]);
+        assert!(back.iter().all(|m| super::PERMISSION_MODES.contains(&m.as_str())), "모두 --permission-mode가 받는 이름");
+        assert_eq!(a.canonical_permission_mode(&a.launch_permission_mode("default")), "default", "오간다");
     }
 
     #[test]

@@ -399,6 +399,7 @@ pub fn setup_text(a: &porchr_proto::AgentSetup) -> String {
                 ValueOrigin::Session => t!("text.setup.origin.session"),
                 ValueOrigin::Config => t!("text.setup.origin.config"),
                 ValueOrigin::Setup => t!("text.setup.origin.setup"),
+                ValueOrigin::Agent => t!("text.setup.origin.agent"),
                 ValueOrigin::Unknown => t!("text.setup.origin.unknown"),
             };
             format!("{} ({from})", e.mode)

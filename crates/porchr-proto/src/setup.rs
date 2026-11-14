@@ -91,6 +91,8 @@ pub enum ValueOrigin {
     Config,
     /// 처음 실행 창의 답 (state 폴더)
     Setup,
+    /// 세션 안에서 바꾼 모드: 이어가기로 다시 띄울 때 에이전트 CLI가 마지막으로 알린 모드를 넘겼다 (세션 메타 `agentPermissionMode`, 로드맵 U-b2)
+    Agent,
     /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (ADR-0012)
     #[serde(other)]
     Unknown,
@@ -102,6 +104,7 @@ impl ValueOrigin {
             Self::Session => "session",
             Self::Config => "config",
             Self::Setup => "setup",
+            Self::Agent => "agent",
             Self::Unknown => "unknown",
         }
     }

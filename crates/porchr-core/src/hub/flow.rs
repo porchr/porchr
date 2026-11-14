@@ -714,6 +714,8 @@ impl Hub {
             started: false,
             permission_mode,
             permission_origin,
+            // 다음 단계는 새 대화: 앞 단계에서 바꾼 모드는 잇지 않는다 (로드맵 U-b2)
+            agent_permission_mode: None,
             turns: 0,
             turn_start_seq: 0,
             title: None,

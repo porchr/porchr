@@ -743,6 +743,20 @@ impl Session {
         self.inner.lock().unwrap().launch_mode.clone()
     }
 
+    /// 에이전트 CLI가 마지막으로 알린 권한 모드 (세션 메타 `agentPermissionMode`, 로드맵 U-b2)
+    pub fn agent_permission_mode(&self) -> Option<String> {
+        self.inner.lock().unwrap().meta.agent_permission_mode.clone()
+    }
+
+    /// 이어가기로 다시 띄울 때 넘길, 세션 안에서 바꾼 모드 (로드맵 U-b2: Claude Code `--resume`이 대화 기록의 마지막 모드를 잇는 것과 같게).
+    /// 이어갈 대화가 있고(`started`), 세션에 정한 모드가 있고(정한 모드가 없으면 porchr는 모드를 넘기지 않으니 CLI가 스스로 잇는다),
+    /// CLI가 마지막으로 알린 모드가 그것과 다를 때만. `canonical`: 정한 모드를 CLI의 이름으로 (Claude `manual` → `default`)
+    pub fn changed_permission_mode(&self, canonical: impl Fn(&str) -> String) -> Option<String> {
+        let g = self.inner.lock().unwrap();
+        let (chosen, last) = (g.meta.permission_mode.as_deref()?, g.meta.agent_permission_mode.as_deref()?);
+        (g.meta.started && canonical(chosen) != last).then(|| last.to_string())
+    }
+
     // ── 세션 이름과 에이전트 CLI (로드맵 U-b) ───────────────
 
     /// 턴 끝: 세션의 첫 질문의 제목을 CLI에 물을 글 (그 턴을 연 글: 사용자 글, 우편함·흐름 턴은 틀 없는 글, 앞 4000글자). 슬래시 명령뿐인
@@ -1253,9 +1267,10 @@ impl Session {
 
     /// 이벤트에 seq를 붙여 저장하고, 구독자에게 나눠 준다
     pub fn emit(&self, body: EventBody) -> Option<Event> {
-        let (ev, state_changed) = {
+        let (ev, state_changed, mode_changed) = {
             let mut g = self.inner.lock().unwrap();
             let mut changed = false;
+            let mut mode_changed = false;
             if let EventBody::SessionState(SessionStatePatch { state: Some(s), .. }) = &body {
                 if g.state != *s {
                     g.state = *s;
@@ -1264,6 +1279,11 @@ impl Session {
             }
             if let EventBody::SessionState(SessionStatePatch { permission_mode: Some(m), .. }) = &body {
                 g.cli_mode = Some(m.clone());
+                // 다시 띄울 때 이을 모드 (로드맵 U-b2): 바뀌었을 때만 적는다
+                if g.meta.agent_permission_mode.as_ref() != Some(m) {
+                    g.meta.agent_permission_mode = Some(m.clone());
+                    mode_changed = true;
+                }
             }
             match &body {
                 EventBody::SessionState(p) => merge_agent_state(&mut g.agent_state, p),
@@ -1276,14 +1296,19 @@ impl Session {
                     if is_activity(&ev.body) {
                         g.updated_ts = ev.ts;
                     }
-                    (Some(ev), changed)
+                    (Some(ev), changed, mode_changed)
                 }
                 Err(e) => {
                     plog!("{}", t!("session.event_save_failed", id = self.id, error = format!("{e:#}")));
-                    (None, changed)
+                    (None, changed, mode_changed)
                 }
             }
         };
+        if mode_changed {
+            if let Err(e) = self.save_meta() {
+                plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+            }
+        }
         if let Some(ev) = &ev {
             match &ev.body {
                 EventBody::TurnEnded(t) => {
@@ -1778,6 +1803,7 @@ mod tests {
             started,
             permission_mode: None,
             permission_origin: None,
+            agent_permission_mode: None,
             turns: 0,
             turn_start_seq: 0,
             title: None,

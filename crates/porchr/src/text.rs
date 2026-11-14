@@ -270,6 +270,30 @@ fn summary(b: &EventBody) -> String {
             let (from_id, to_id) = (short_id(&from.session_id), short_id(&to.session_id));
             t!("text.flow_handoff", from = from.index, from_name = from.name, from_id = from_id, to = to.index, to_name = to.name, to_id = to_id, notes = notes).into_owned()
         }
+        // 사용량 한도 자동 이어 가기 (로드맵 P4-4b): 보낸 글은 그대로 (PHILOSOPHY 3번)
+        EventBody::AutoContinue(a) => {
+            use porchr_proto::{AutoContinueState as S, AutoContinueStop as R};
+            let resets = local_time(a.resets_at * 1000);
+            let n = a.attempt.unwrap_or(0);
+            match a.state {
+                S::Waiting => t!("text.auto_continue.waiting", resets = resets, at = local_time(a.continue_at.unwrap_or(a.resets_at * 1000)), n = n, max = a.max_attempts).into_owned(),
+                S::Continued => t!("text.auto_continue.continued", n = n, max = a.max_attempts, text = a.text.as_deref().unwrap_or("")).into_owned(),
+                S::Stopped | S::Unknown => {
+                    let why = match a.reason {
+                        Some(R::MaxAttempts) => t!("text.auto_continue.max", max = a.max_attempts),
+                        Some(R::TooFar) => t!("text.auto_continue.too_far", resets = resets),
+                        Some(R::Cancelled) => t!("text.auto_continue.cancelled"),
+                        Some(R::Prompted) => t!("text.auto_continue.prompted"),
+                        Some(R::AgentStarted) => t!("text.auto_continue.agent_started"),
+                        Some(R::Slept) => t!("text.auto_continue.slept"),
+                        Some(R::CoreRestarted) => t!("text.auto_continue.core_restarted"),
+                        Some(R::Failed) => t!("text.auto_continue.failed"),
+                        Some(R::Unknown) | None => t!("text.auto_continue.unknown"),
+                    };
+                    t!("text.auto_continue.stopped", why = why).into_owned()
+                }
+            }
+        }
         EventBody::AgentMessageChunk(_) | EventBody::AgentThoughtChunk(_) => unreachable!(),
     }
 }

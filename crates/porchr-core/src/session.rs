@@ -76,6 +76,8 @@ pub struct Session {
     pub(crate) closing: std::sync::atomic::AtomicBool,
     /// 이 세션이 단계인 흐름 (흐름 id, 단계 번호, 단계 이름, ADR-0036). 원본은 흐름 파일이고 코어가 붙인다
     flow: Mutex<Option<(String, u32, String)>>,
+    /// 사용량 한도 자동 이어 가기 (로드맵 P4-4b): 기다리기와 잇달아 이어 간 수. 코어가 다시 뜨면 비어 있다
+    pub(crate) auto: Mutex<crate::hub::autocontinue::AutoState>,
 }
 
 /// 이번 턴에 에이전트가 낸 마지막 글: 같은 메시지 id의 조각을 잇는다 (id가 없으면 이어 온 조각끼리)
@@ -198,6 +200,7 @@ impl Session {
             report_to: Mutex::new(None),
             closing: std::sync::atomic::AtomicBool::new(false),
             flow: Mutex::new(None),
+            auto: Mutex::new(Default::default()),
         });
         s.restore_holds();
         s.queued.store(s.inbox.lock().unwrap().queued() as u32, Ordering::SeqCst);
@@ -219,6 +222,17 @@ impl Session {
                 }
             }
             s.close_interrupted(last_state, open_requests);
+            // 지난 코어가 한도가 풀리길 기다리던 중이었다: 기다리기는 되살리지 않는다 (로드맵 P4-4b, Claude Code와 같다)
+            let last_auto = last_turn.iter().rev().find_map(|e| if let EventBody::AutoContinue(a) = &e.body { Some(a.clone()) } else { None });
+            if let Some(a) = last_auto.filter(|a| a.state == porchr_proto::AutoContinueState::Waiting) {
+                s.emit(EventBody::AutoContinue(porchr_proto::AutoContinue {
+                    state: porchr_proto::AutoContinueState::Stopped,
+                    continue_at: None,
+                    attempt: None,
+                    reason: Some(porchr_proto::AutoContinueStop::CoreRestarted),
+                    ..a
+                }));
+            }
         }
         s.put_index_row();
         Ok(s)
@@ -585,11 +599,24 @@ impl Session {
     /// 사용자가 보내지 않은 턴(에이전트가 스스로 시작한 턴. 백그라운드 작업이 끝났을 때 등)을 연다.
     /// 상태를 running으로 두어서 사용자 글이 턴 중간에 끼어들지 않게 한다 (p0-prototype 9장)
     fn begin_agent_turn(&self) {
+        // 한도가 풀리길 기다리던 중이면 그만둔다: 에이전트가 스스로 턴을 열었다 (로드맵 P4-4b 검토 R4)
+        if let Some(ev) = crate::hub::autocontinue::take_waiting(&self.auto, porchr_proto::AutoContinueStop::AgentStarted) {
+            self.emit(ev);
+        }
         self.reset_turn(None);
         let next_seq = self.last_seq() + 1;
         self.mark_turn_start(Some(next_seq), false, None);
         plog!("{}", t!("session.agent_started_turn", id = self.id));
         self.set_state(SessionState::Running);
+    }
+
+    /// 사용량 한도가 풀려 porchr가 이어 가는 턴을 연다 (로드맵 P4-4b): 사용자 글 대신 `auto_continue`(보낸 글 그대로)를 남기고 running으로
+    pub fn begin_auto_turn(&self, ev: porchr_proto::AutoContinue, report_to: Option<String>) -> u64 {
+        self.reset_turn(report_to);
+        let first = self.emit(EventBody::AutoContinue(ev)).map(|e| e.seq);
+        let turn = self.mark_turn_start(first, true, None);
+        self.set_state(SessionState::Running);
+        turn
     }
 
     /// 우편함의 글로 턴을 연다 (ADR-0035 결정 2): 글마다 `session_message`를 남기고 running으로 둔다. 이름이 없으면 첫 글의 앞부분.

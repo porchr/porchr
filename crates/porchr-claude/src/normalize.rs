@@ -7,6 +7,7 @@
 //! 서브에이전트 안쪽 출력(`parent_tool_use_id`)도 같은 길로 내고 `_meta.porchr.parentToolCallId`를 붙인다.
 
 use crate::{questions, tools};
+use porchr_core::adapter::UsageLimitHit;
 use porchr_proto::{
     AgentOutput, AgentOutputKind, AppliedEffort, AvailableCommand, AvailableCommandsUpdate, BackgroundTask, ContentBlock, ContentChunk, Cost,
     ElicitationRequest, EventBody, ImageContent, McpServerStatus, PermissionOption, PermissionOptionKind, PermissionRequest, RateLimit,
@@ -51,8 +52,9 @@ const STATUS_SYSTEM: &[&str] = &[
     "vcs_state_changed",
 ];
 
-/// 상태 신호인 줄 종류 (`type`)
-const STATUS_TYPES: &[&str] = &["tool_progress", "rate_limit_event", "conversation_reset"];
+/// 상태 신호인 줄 종류 (`type`). `command_lifecycle`: 2.1.322, 줄 서 있던 글(다른 세션이 보낸 글 등)을 꺼내고(`started`) 끝냈다(`completed`).
+/// 글이 없는 신호 (2026-11-14 더함, 사용자 결정 "command_lifecycle 추천대로"). 받은 글은 되돌림(`peer_message`)으로 보인다
+const STATUS_TYPES: &[&str] = &["tool_progress", "rate_limit_event", "conversation_reset", "command_lifecycle"];
 
 /// 같은 내용인 스트리밍 줄 (ADR-0023 예외 4 "같은 내용"): 글·생각 조각 말고는 메시지 틀이고, 도구 입력은 마지막 `tool_use`에 전부 온다
 const STREAM_FRAMES: &[&str] = &["message_start", "message_delta", "message_stop", "content_block_start", "content_block_stop"];
@@ -77,7 +79,14 @@ pub enum Out {
     Request(&'static str),
     /// 턴 끝의 대화 id (`result.session_id`)와 그 턴의 `conversation_reset.trigger`. 그 턴의 `turn_ended` 바로 앞에 온다 (ADR-0033)
     Conversation { agent_session_id: String, trigger: Option<String> },
+    /// 이번 턴이 사용량 한도로 끝났다 (로드맵 P4-4b). 그 턴의 `turn_ended` 바로 앞에 온다
+    UsageLimited(UsageLimitHit),
 }
+
+/// Claude Code 터미널이 사용량 한도가 풀린 뒤 이어 갈 때 보내는 글 (2.1.322 실행 파일과 Claude Code 세션 기록에서 같은 글, porchr#1).
+/// porchr는 `-p`라 Claude Code가 하지 않는 이것을 같은 글로 한다 (로드맵 P4-4b)
+pub const USAGE_LIMIT_CONTINUE: &str =
+    "Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.";
 
 /// effort를 묻는 제어 요청 (로드맵 8b3). 답의 `applied.effort`가 다음 메시지가 쓸 값이다
 pub const GET_SETTINGS: &str = "get_settings";
@@ -225,6 +234,12 @@ pub struct ClaudeNormalizer {
     reset_trigger: Option<String>,
     /// porchr가 보낸 글 (`process.rs`와 같이 쥔다, [`SentPrompts`])
     sent: SentPrompts,
+    /// 이번 턴에 본 `rate_limit_event` `rejected`의 (풀리는 시각, 종류) (로드맵 P4-4b)
+    rejected: Option<(u64, Option<String>)>,
+    /// 이번 턴의 본 에이전트가 사용량 한도 오류(`error: "rate_limit"`)로 멈췄다: (풀리는 시각, 종류)
+    limit_hit: Option<(u64, Option<String>)>,
+    /// Claude Code 자기 설정 `autoContinueAtUsageLimit` (`get_settings` 답의 설정 파일들). 어디에도 없으면 None
+    cli_auto_continue: Option<bool>,
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -248,6 +263,9 @@ impl ClaudeNormalizer {
             settings_asks: Arc::new(AtomicU8::new(0)),
             reset_trigger: None,
             sent: Arc::new(Mutex::new(VecDeque::new())),
+            rejected: None,
+            limit_hit: None,
+            cli_auto_continue: None,
         }
     }
 
@@ -358,12 +376,29 @@ impl ClaudeNormalizer {
                 ev(agent_output(AgentOutputKind::Hook, source_of(v), hook_text(v), v.clone()))
             }
             (Some("stream_event"), _) => self.stream_event(v).into_iter().map(Out::Event).collect(),
-            (Some("assistant"), _) => self.assistant(v, sub).into_iter().map(Out::Event).collect(),
+            (Some("assistant"), _) => {
+                // 사용량 한도 오류로 멈춘 본 에이전트 (2.1.322: `model: "<synthetic>"`, 글은 Claude Code의 한도 안내 그대로 보인다).
+                // 사용량 한도인 것만 (`api_error: usage_limit_reached` 또는 구독 한도 정보가 rejected): 다른 429는 아니다 (합치기 전 검토 R6)
+                let info = &v["api_error_params"]["rate_limit_info"];
+                let usage = str_of(v, "api_error") == Some("usage_limit_reached") || str_of(info, "status") == Some("rejected");
+                if !sub && str_of(v, "error") == Some("rate_limit") && usage {
+                    self.limit_hit = info["resetsAt"].as_u64().map(|t| (t, str_of(info, "rateLimitType").map(String::from))).or_else(|| self.rejected.clone());
+                }
+                self.assistant(v, sub).into_iter().map(Out::Event).collect()
+            }
             // 되돌림 (`--replay-user-messages`, 로드맵 P4-4): porchr가 보낸 것은 on_out이 먼저 뺐다. 다른 세션·서브에이전트가 보낸 글이면 받은 글.
             // 그 밖의 되돌림(CLI가 스스로 넣은 글, 로컬 명령 출력)은 되돌림이 아닌 user 줄과 같이 다룬다
             (Some("user"), _) if is_replay(v) && str_of(&v["origin"], "kind") == Some("peer") => ev(peer_message(v)),
             (Some("user"), _) => user_message(v).into_iter().map(Out::Event).collect(),
-            (Some("rate_limit_event"), _) => ev(rate_limit(v)),
+            (Some("rate_limit_event"), _) => {
+                let info = &v["rate_limit_info"];
+                if str_of(info, "status") == Some("rejected") {
+                    if let Some(t) = info["resetsAt"].as_u64() {
+                        self.rejected = Some((t, str_of(info, "rateLimitType").map(String::from)));
+                    }
+                }
+                ev(rate_limit(v))
+            }
             // 다음 질문 짐작 (`--prompt-suggestions`). 턴이 끝난 뒤에 온다
             (Some("prompt_suggestion"), _) => match str_of(v, "suggestion").map(str::trim).filter(|s| !s.is_empty()) {
                 Some(s) => ev(EventBody::PromptSuggestion(porchr_proto::PromptSuggestion { suggestion: s.to_string() })),
@@ -380,6 +415,7 @@ impl ClaudeNormalizer {
             }
             // 우리가 보낸 get_settings의 답: 다음 메시지가 쓸 effort (로드맵 8b3)
             (Some("control_response"), _) if v["response"]["response"]["applied"].is_object() => {
+                self.cli_auto_continue = auto_continue_setting(&v["response"]["response"]["sources"]);
                 self.applied_effort(&v["response"]["response"]["applied"]).map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect()
             }
             // 새 대화를 열었다 (`/clear`). 글이 없는 상태 신호: 까닭만 기억해 턴 끝에 대화 id와 같이 알린다 (ADR-0033)
@@ -389,8 +425,16 @@ impl ClaudeNormalizer {
             }
             (Some("result"), _) => {
                 let trigger = self.reset_trigger.take();
+                // 사용량 한도로 끝난 턴 (로드맵 P4-4b): 본 에이전트가 한도 오류로 멈췄거나, 결과가 그렇다고 하면 그 턴에 본 rejected
+                let rejected = self.rejected.take();
+                let hit = self.limit_hit.take().or_else(|| rejected.filter(|_| str_of(v, "api_error") == Some("usage_limit_reached")));
                 let mut outs: Vec<Out> = vec![];
                 for e in self.result(v) {
+                    if let EventBody::TurnEnded(t) = &e {
+                        if let Some((resets_at, limit_type)) = hit.clone().filter(|_| t.is_error && t.stop_reason != "cancelled") {
+                            outs.push(Out::UsageLimited(UsageLimitHit { resets_at, limit_type, cli_setting: self.cli_auto_continue, continue_text: USAGE_LIMIT_CONTINUE.into() }));
+                        }
+                    }
                     // 대화 id는 턴 끝 바로 앞에: 코어가 그 턴 끝을 앞 세션에 남기고 가른다
                     if let (EventBody::TurnEnded(_), Some(id)) = (&e, str_of(v, "session_id")) {
                         outs.push(Out::Conversation { agent_session_id: id.to_string(), trigger: trigger.clone() });
@@ -988,6 +1032,19 @@ fn result_content(content: &Value) -> (Vec<ToolCallContent>, Option<Value>) {
     }
 }
 
+/// `get_settings` 답의 설정 파일들(`sources[].settings`)에서 Claude Code 자기 설정 `autoContinueAtUsageLimit`.
+/// Claude Code처럼: 사용자(`userSettings`) < `--settings`(`flagSettings`) < 관리(`policySettings`) 차례로 덮어쓰고, 프로젝트·local
+/// 파일은 끄기만 한다 (그 `false`가 이긴다, `true`는 보지 않는다). 어디에도 없으면 None (Claude Code 기본값은 켬). 모르는 곳은 보지 않는다 (검토 R7)
+fn auto_continue_setting(sources: &Value) -> Option<bool> {
+    let value = |name: &str| {
+        sources.as_array().into_iter().flatten().filter(|s| str_of(s, "source") == Some(name)).find_map(|s| s["settings"]["autoContinueAtUsageLimit"].as_bool())
+    };
+    if ["projectSettings", "localSettings"].iter().any(|n| value(n) == Some(false)) {
+        return Some(false);
+    }
+    ["policySettings", "flagSettings", "userSettings"].iter().find_map(|n| value(n))
+}
+
 fn rate_limit(v: &Value) -> EventBody {
     let info = &v["rate_limit_info"];
     let windows = &info["unifiedWindows"];
@@ -1528,8 +1585,9 @@ mod tests {
         assert_eq!(ends.len(), 2);
         assert!(ends[0] < peer_at && peer_at < ends[1]);
         assert!(evs[peer_at..].iter().any(|e| matches!(e, B::AgentMessageChunk(_))));
-        // command_lifecycle는 아직 목록에 없다: 보인다 (상태 신호로 올릴지는 점검 때 묻기, 로드맵 P4-4)
-        assert_eq!(outputs.iter().filter(|a| a.source == "command_lifecycle").count(), 2);
+        // command_lifecycle(줄 서 있던 글을 꺼내고 끝낸 신호, 글 없음)는 상태 신호다: 이벤트가 되지 않는다 (점검 B 고칠 것 3, 로드맵 P4-4b)
+        assert!(!outputs.iter().any(|a| a.source == "command_lifecycle"), "{outputs:?}");
+        assert_eq!(outputs.iter().filter(|a| a.kind == K::Unlisted).count(), 0, "{outputs:?}");
     }
 
     #[test]
@@ -1800,6 +1858,68 @@ mod tests {
         let (b, a) = (task("bbuild01", Some("toolu_bg_bash"), false), task("a1review0", Some("toolu_bg_agent"), false));
         let a2 = task("a1review0", Some("toolu_bg_agent"), true);
         assert_eq!(recorded_task_lists("background_tasks"), vec![vec![b.clone()], vec![b.clone(), a], vec![b, a2.clone()], vec![a2], vec![]]);
+    }
+
+    /// 사용량 한도 (로드맵 P4-4b, porchr#1): 2026-11-11 실제 porchr 세션(Claude Code 2.1.322)이 5시간 한도에 걸린 세 줄을 줄인 모양.
+    /// rejected → 한도 오류의 합성 assistant 메시지 → 오류 결과. 그 턴의 `turn_ended` 바로 앞에 한도를 알린다
+    #[test]
+    fn usage_limit_turn_is_reported_before_turn_end() {
+        let rejected = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1794397800u64, "rateLimitType": "five_hour", "overageStatus": "rejected", "unifiedWindows": {"five_hour": {"utilization": 1, "resetsAt": 1794397800u64, "status": "rejected"}, "seven_day": {"utilization": 0.6, "resetsAt": 1794416400u64, "status": "allowed"}}}, "uuid": "u1", "session_id": "s"});
+        let limited = json!({"type": "assistant", "message": {"id": "599cb4c5", "model": "<synthetic>", "role": "assistant", "stop_reason": "stop_sequence", "type": "message", "content": [{"type": "text", "text": "You've hit your limit · your 5-hour limit resets 8:50pm (Asia/Seoul)"}]}, "parent_tool_use_id": null, "session_id": "s", "uuid": "u2", "error": "rate_limit", "is_api_error_message": true, "api_error_status": 429, "api_error": "usage_limit_reached", "api_error_params": {"rate_limit_info": {"status": "rejected", "resetsAt": 1794397800u64, "rateLimitType": "five_hour"}}});
+        let result = json!({"type": "result", "subtype": "success", "is_error": true, "terminal_reason": "api_error", "stop_reason": "stop_sequence", "api_error": "usage_limit_reached", "result": "You've hit your limit · your 5-hour limit resets 8:50pm (Asia/Seoul)", "session_id": "s", "num_turns": 2});
+        let mut n = norm();
+        // Claude Code 자기 설정: 어느 곳에도 없다
+        let settings = |sources: Value| json!({"type": "control_response", "response": {"subtype": "success", "request_id": "porchr-get-settings-1", "response": {"effective": {}, "sources": sources, "applied": {"model": "opus", "effort": "high"}}}});
+        n.on_out(&settings(json!([{"source": "userSettings", "settings": {"theme": "dark"}}])));
+        assert!(matches!(n.on_out(&rejected).as_slice(), [Out::Event(B::RateLimit(r))] if r.status.as_deref() == Some("rejected")));
+        let outs = n.on_out(&limited);
+        assert!(outs.iter().any(|o| matches!(o, Out::Event(B::AgentMessageChunk(_)))), "한도 안내 글은 그대로 보인다: {outs:?}");
+        let outs = n.on_out(&result);
+        let at = |f: &dyn Fn(&Out) -> bool| outs.iter().position(f);
+        let hit = at(&|o| matches!(o, Out::UsageLimited(_))).expect("한도를 알린다");
+        let end = at(&|o| matches!(o, Out::Event(B::TurnEnded(t)) if t.is_error)).unwrap();
+        assert!(hit < end && at(&|o| matches!(o, Out::Conversation { .. })).unwrap() < end);
+        let Out::UsageLimited(h) = &outs[hit] else { unreachable!() };
+        assert_eq!(h, &UsageLimitHit { resets_at: 1794397800, limit_type: Some("five_hour".into()), cli_setting: None, continue_text: USAGE_LIMIT_CONTINUE.into() });
+        // 다음 턴은 보통으로 끝난다: 알리지 않는다 (지난 턴의 것을 들고 있지 않다)
+        let ok = json!({"type": "result", "subtype": "success", "is_error": false, "stop_reason": "end_turn", "result": "ok", "session_id": "s"});
+        assert!(!n.on_out(&ok).iter().any(|o| matches!(o, Out::UsageLimited(_))));
+        // rejected만 보고 다른 오류로 끝난 턴도 알리지 않는다 (서브에이전트의 한도 오류도 본 에이전트가 멈춘 것이 아니다)
+        n.on_out(&rejected);
+        let mut sub = limited.clone();
+        sub["parent_tool_use_id"] = json!("toolu_1");
+        n.on_out(&sub);
+        let other = json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "session_id": "s"});
+        assert!(!n.on_out(&other).iter().any(|o| matches!(o, Out::UsageLimited(_))));
+        // 사용자가 멈춘 턴(cancelled)은 알리지 않는다
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut m = ClaudeNormalizer::new(PathBuf::from("/w"), flag.clone());
+        m.on_out(&rejected);
+        m.on_out(&limited);
+        flag.store(true, Ordering::SeqCst);
+        let outs = m.on_out(&other);
+        assert!(outs.iter().any(|o| matches!(o, Out::Event(B::TurnEnded(t)) if t.stop_reason == "cancelled")) && !outs.iter().any(|o| matches!(o, Out::UsageLimited(_))), "{outs:?}");
+        // Claude Code 자기 설정: 프로젝트 파일의 false는 끈다 (어디든 false면 끔), true만 있으면 켬
+        n.on_out(&settings(json!([{"source": "userSettings", "settings": {"autoContinueAtUsageLimit": true}}, {"source": "projectSettings", "settings": {"autoContinueAtUsageLimit": false}}])));
+        n.on_out(&rejected);
+        n.on_out(&limited);
+        let outs = n.on_out(&result);
+        assert!(outs.iter().any(|o| matches!(o, Out::UsageLimited(h) if h.cli_setting == Some(false))), "{outs:?}");
+        n.on_out(&settings(json!([{"source": "userSettings", "settings": {"autoContinueAtUsageLimit": true}}])));
+        n.on_out(&limited);
+        assert!(n.on_out(&result).iter().any(|o| matches!(o, Out::UsageLimited(h) if h.cli_setting == Some(true))));
+        // 사용자 false라도 관리 설정 true가 이긴다 (덮어쓰는 차례), 프로젝트의 true는 켜지 못한다 (검토 R7)
+        assert_eq!(auto_continue_setting(&json!([{"source": "userSettings", "settings": {"autoContinueAtUsageLimit": false}}, {"source": "policySettings", "settings": {"autoContinueAtUsageLimit": true}}])), Some(true));
+        assert_eq!(auto_continue_setting(&json!([{"source": "userSettings", "settings": {"autoContinueAtUsageLimit": false}}, {"source": "projectSettings", "settings": {"autoContinueAtUsageLimit": true}}])), Some(false));
+        assert_eq!(auto_continue_setting(&json!([{"source": "localSettings", "settings": {"autoContinueAtUsageLimit": true}}])), None);
+        // 사용량 한도가 아닌 429는 한도로 보지 않는다 (검토 R6)
+        let mut other429 = limited.clone();
+        other429["api_error"] = json!("rate_limit_error");
+        other429["api_error_params"] = json!({});
+        n.on_out(&rejected);
+        n.on_out(&other429);
+        let plain = json!({"type": "result", "subtype": "success", "is_error": true, "stop_reason": "stop_sequence", "result": "429", "session_id": "s"});
+        assert!(!n.on_out(&plain).iter().any(|o| matches!(o, Out::UsageLimited(_))), "다른 429");
     }
 
     /// effort (로드맵 8b3): `get_settings` 답의 `applied.effort`만 믿는다. 답 모양은 실제 claude 2.1.319로 확인했다 (2026-11-10)

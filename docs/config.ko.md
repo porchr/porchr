@@ -56,6 +56,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 | `lang` | 코어, CLI, porchr-ui, 설치 스크립트 | 코어: 1초쯤 뒤 새 글부터. CLI·설치 스크립트: 다음 실행부터. porchr-ui: 다음에 띄울 때부터 |
 | `[claude] default_permission_mode` | 코어 | 세션의 claude를 처음 띄울 때 |
 | `[claude] prompt_suggestions`, `pass_env` | 코어 | 코어가 claude 프로세스를 다음에 띄울 때. 도는 프로세스는 띄울 때 받은 것 그대로다 (`porchr close <세션>`으로 끝내면 다음 질문 때 새로 띄운다) |
+| `[claude] auto_continue_at_usage_limit` | 코어 | 다음에 사용량 한도로 끝나는 턴부터 |
 | `[board] sections` | 코어 | 1초쯤 뒤, 열린 보드에도 |
 | `[store] raw_keep_days` | 코어 | 코어가 뜰 때, 그 뒤 한 시간마다 |
 | `[orchestration]` | 코어 | 다음 요청부터 (보내기·띄우기, sub의 턴 끝) |
@@ -87,6 +88,7 @@ Claude Code 세션의 설정이다.
 | `default_permission_mode` | `"manual"`, `"auto"`, `"acceptEdits"`, `"plan"`, `"dontAsk"`, `"bypassPermissions"` | 없음 | 새 세션의 권한 모드. `claude --permission-mode`로 넘긴다. 처음 실행 답보다 먼저고, 이 값이 있는 동안 처음 실행 창은 뜨지 않는다. 다른 값이면 그 세션의 claude를 띄우지 않고 오류를 알린다. [무엇이 이기나](#무엇이-이기나) 참고 |
 | `prompt_suggestions` | bool | `true` | `--prompt-suggestions true`를 넘긴다: 턴이 끝나면 claude가 다음 질문을 짐작하고, porchr-ui가 빈 입력창에 흐리게 보인다 (Tab으로 받는다). 같은 모델이 만들어서 사용량이 조금 더 든다. `false`면 끈다 |
 | `pass_env` | 이름 목록 | `[]` | porchr가 빼는 환경 변수라도 claude에 넘길 이름. porchr는 claude의 환경에서 `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`을 뺀다. 코어를 띄운 곳의 변수가 물려 들어가지 않게, API 키가 구독 로그인을 대신하지 않게 하려는 것이다. 이름은 정확히 같아야 한다 (패턴은 안 된다). 다른 변수는 원래 넘어간다. 값은 코어의 환경에서 온다 |
+| `auto_continue_at_usage_limit` | bool | Claude Code 설정 `autoContinueAtUsageLimit`, 그것도 없으면 `true` | 턴이 구독 사용량 한도(5시간 등)로 끝나면 한도가 풀리길 기다렸다가 1분 뒤 Claude Code 터미널이 그때 보내는 글로 이어 간다 (`claude -p`는 스스로 하지 않는다). 잇달아 3번까지(글을 보내면 다시 센다), 24시간 넘게 남은 한도는 기다리지 않는다, 다른 글이 먼저 가거나 턴 멈추기(`porchr cancel`, porchr-ui 턴 멈추기 키)·프로세스 닫기·코어 다시 띄우기로 기다리기가 끝난다. 이 키가 없으면 Claude Code 자기 설정을 따른다 (Claude Code처럼 어느 설정 파일이든 `false`면 끔). `auto_continue` 이벤트로 남는다 ([ADR-0037](adr/0037-usage-limit-auto-continue.md)) |
 
 뺀 이름과 넘긴 이름(값은 남기지 않는다)은 claude를 띄울 때마다 그 세션의 `agent_launch` 이벤트에 남는다 (`porchr events <세션>`). porchr가 claude 입력에 더하는 것 전부는 코어 README의 [porchr가 claude에 더하는 것](../README.ko.md#porchr가-claude에-더하는-것)에 있다 ([ADR-0023](adr/0023-agent-io-as-is.md)).
 
@@ -240,6 +242,7 @@ porchr.opt.normal_after_submit = false
 | `tree_scope` | `"under"` | — | 켤 때 세션 트리가 보이는 범위: `"under"`는 porchr-ui를 띄운 폴더(`--cwd`)와 그 아래 폴더, `"all"`은 모든 세션. `tree.scope`(porchr-nvim: 트리에서 `H`)가 porchr-ui를 닫을 때까지 바꾼다. 다른 값이면 알린다 |
 | `board_width` | `36` (24~80) | — | 맥락 보드 폭 (칸) |
 | `board_open` | `false` | — | 켤 때 맥락 보드를 열어 둔다 |
+| `transcript_padding_top` | `0` (0~3) | — | 대화 창 위에만 두는 빈 줄 수. 세션 트리·맥락 보드는 그대로 화면 위 끝까지 닿는다. 대화 창이 3줄보다 낮아지면 여백을 줄이고, 대화 칸 오른쪽 위 알림 창도 같이 내려온다 |
 | `clipboard` | `""` | `"unnamedplus"` | `"unnamedplus"`면 `y` `d` `c` `x`가 시스템 클립보드에도 넣고 `p`가 거기서 꺼낸다 (이 컴퓨터에서는 pbcopy·pbpaste, SSH면 OSC 52로 터미널에. OSC 52로는 읽지 못한다) |
 | `autoindent` | `false` | `true` | 새 줄(`o` `O`, INSERT 줄바꿈)이 윗줄 들여쓰기를 따른다. 들여쓰기만 두고 나간 줄은 비우고, `cc` `S`는 들여쓰기를 남기고, 줄 앞 공백에서 BS는 `shiftwidth`만큼 지운다 |
 | `shiftwidth` | `2` (1~16) | `2` | `>>` `<<`, INSERT 들여쓰기, 줄 앞 공백 BS의 칸 수. 들여쓰기는 늘 공백이다 |

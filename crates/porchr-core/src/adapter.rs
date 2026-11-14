@@ -125,6 +125,25 @@ pub trait AgentSink: Send + Sync {
     fn conversation(&self, agent_session_id: &str, trigger: Option<&str>) {
         let _ = (agent_session_id, trigger);
     }
+
+    /// 이번 턴이 사용량 한도로 끝났다 (로드맵 P4-4b). 그 턴의 `turn_ended`보다 **먼저** 부른다. 코어는 그 턴 끝 뒤에 한도가 풀리길
+    /// 기다렸다가 `continue_text`로 이어 간다 (설정과 규칙은 `porchr-core/src/hub/autocontinue.rs`)
+    fn usage_limited(&self, hit: UsageLimitHit) {
+        let _ = hit;
+    }
+}
+
+/// 사용량 한도로 끝난 턴 ([`AgentSink::usage_limited`])
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageLimitHit {
+    /// 한도가 풀리는 시각 (유닉스 초, CLI가 알린 값)
+    pub resets_at: u64,
+    /// 한도 종류 (Claude `rateLimitType`). 기록용
+    pub limit_type: Option<String>,
+    /// 그 CLI 자기 설정의 자동 이어 가기 (Claude `autoContinueAtUsageLimit`). 어느 설정 파일에도 없으면 None
+    pub cli_setting: Option<bool>,
+    /// 한도가 풀리면 보낼 글: 그 CLI가 자기 터미널에서 이어 갈 때 보내는 글 그대로
+    pub continue_text: String,
 }
 
 /// CLI와 주고받은 줄 하나 (줄바꿈 없이, 주고받은 글 그대로)

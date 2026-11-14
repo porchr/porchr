@@ -544,6 +544,23 @@
             "payload"
           ],
           "description": "흐름의 단계가 다음 단계로 넘어갔다 (ADR-0036 결정 7). 앞 단계 세션 끝(넘긴 턴이 끝난 뒤)과 다음 단계 세션 맨 앞에 하나씩"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "auto_continue"
+            },
+            "payload": {
+              "$ref": "#/$defs/AutoContinue"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ],
+          "description": "사용량 한도로 멈춘 턴을 한도가 풀리면 porchr가 이어 간다 (로드맵 P4-4b, Claude Code 터미널의 자동 이어 가기를 따라간다):\n기다리기 시작(`waiting`), 이어 갔다(`continued`, 보낸 글 그대로), 이어 가지 않는다(`stopped`, 까닭). UI는 대화의 한 줄로 그린다"
         }
       ],
       "description": "이벤트 봉투. `seq`는 세션마다 1부터 늘어나는 정수이고 2^53을 넘지 않는다 (JavaScript 정밀도)."
@@ -2438,6 +2455,148 @@
         }
       ],
       "description": "누가 넘겼나"
+    },
+    "AutoContinue": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/AutoContinueState"
+        },
+        "resetsAt": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "에이전트가 알린 한도가 풀리는 시각 (유닉스 초)"
+        },
+        "limitType": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "한도 종류 (Claude `rateLimitType`: `five_hour`·`seven_day` …). 받은 그대로"
+        },
+        "continueAt": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "`waiting`: 이어 갈 시각 (유닉스 밀리초)"
+        },
+        "attempt": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "몇 번째 이어 가기인가 (1부터, 사용자가 글을 보내면 다시 센다). `waiting`·`continued`"
+        },
+        "maxAttempts": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "이어 가기 상한 (이만큼 이어 가면 멈춘다)"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`continued`: porchr가 에이전트에 보낸 글 그대로 (그 CLI가 자기 터미널에서 보내는 글, PHILOSOPHY 3번)"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutoContinueStop"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`stopped`의 까닭"
+        }
+      },
+      "required": [
+        "state",
+        "resetsAt",
+        "maxAttempts"
+      ],
+      "description": "사용량 한도 자동 이어 가기 (`auto_continue`, 로드맵 P4-4b)"
+    },
+    "AutoContinueState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "waiting",
+          "description": "한도가 풀릴 때까지 기다린다"
+        },
+        {
+          "type": "string",
+          "const": "continued",
+          "description": "한도가 풀려 porchr가 이어 가는 글을 보냈다 (그 글로 턴이 열린다)"
+        },
+        {
+          "type": "string",
+          "const": "stopped",
+          "description": "이어 가지 않는다 (기다리기를 그만두었거나 처음부터 기다리지 않는다)"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
+        }
+      ]
+    },
+    "AutoContinueStop": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "max_attempts",
+          "description": "상한만큼 이어 갔다 (사용자가 글을 보내면 다시 센다)"
+        },
+        {
+          "type": "string",
+          "const": "too_far",
+          "description": "한도가 24시간 넘게 남았다 (주간 한도 등)"
+        },
+        {
+          "type": "string",
+          "const": "cancelled",
+          "description": "사용자가 취소했다 (`session.cancel`, 프로세스 닫기 `session.close`, 세션 지우기)"
+        },
+        {
+          "type": "string",
+          "const": "prompted",
+          "description": "다른 글(사용자 글, 우편함 글)이 먼저 가서 턴을 열었다"
+        },
+        {
+          "type": "string",
+          "const": "agent_started",
+          "description": "에이전트가 스스로 턴을 열었다 (백그라운드 작업이 끝남, 다른 CLI 세션이 보낸 글 등)"
+        },
+        {
+          "type": "string",
+          "const": "slept",
+          "description": "컴퓨터가 잠들어 이어 갈 시각보다 30분 넘게 늦었다 (사용자가 글을 보내야 이어 간다)"
+        },
+        {
+          "type": "string",
+          "const": "core_restarted",
+          "description": "코어가 다시 떴다 (기다리기는 되살리지 않는다)"
+        },
+        {
+          "type": "string",
+          "const": "failed",
+          "description": "보내지 못했다 (프로세스를 띄우지 못하는 등). 까닭은 이어지는 `error` 이벤트에"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
+        }
+      ]
     },
     "SessionInfo": {
       "type": "object",

@@ -1,0 +1,258 @@
+//! 사용량 한도 자동 이어 가기 (로드맵 P4-4b, porchr#1). Claude Code 터미널의 자동 이어 가기(2.1.234+)를 따라간다: porchr는
+//! `claude -p`로 띄워서 Claude Code가 이것을 하지 않는다.
+//!
+//! - 어댑터가 턴 끝 앞에 "이 턴은 사용량 한도로 끝났다"([`UsageLimitHit`])를 알리면, 그 턴 끝 뒤(우편함 글을 전한 뒤에도 쉬고 있으면)
+//!   한도가 풀리길 기다렸다가 어댑터가 준 글(그 CLI가 자기 터미널에서 보내는 글 그대로)로 턴을 연다. 보낸 이는 porchr (원본 `by: porchr`)
+//! - 켜고 끄기: 설정 `[claude] auto_continue_at_usage_limit` > 그 CLI 자기 설정(Claude `autoContinueAtUsageLimit`) > 켬 (Claude Code 기본값)
+//! - 규칙 (Claude Code와 같게): 잇달아 [`MAX_ATTEMPTS`]번 이어 가면 멈춘다 (사용자가 글을 보내면 다시 센다), 한도가 24시간 넘게
+//!   남았으면 기다리지 않는다, 다른 글(사용자 글·우편함 글)이 먼저 가면 기다리기를 그만둔다, 취소(`session.cancel`·`session.close`),
+//!   코어가 다시 뜨면 기다리기를 되살리지 않는다, 이어 갈 시각보다 30분 넘게 늦게 깨면(컴퓨터가 잠들었다) 이어 가지 않는다,
+//!   이어 간 턴의 권한 요청은 그대로 사람에게
+//! - 기록: 이벤트 `auto_continue`(기다리기·이어 갔다(보낸 글 그대로)·그만둠과 까닭), 원본 `in` 줄(`by: porchr`). 화면은 알림 줄만
+//! - 기다리기는 벽시계로 잰다 (잠든 동안 멈추는 시계로 재면 깨어난 뒤 한참 늦는다): 몇 초마다 깨어 시각을 본다. 기다리는 스레드는 시작한
+//!   tokio 런타임에 들어가서 이어 간다 (프로세스를 다시 띄우는 어댑터가 tokio에 기댄다, 합치기 전 검토 R1)
+//! - "잇달아": 한도가 아닌 까닭으로 턴이 끝나면 다시 센다 (이어 간 턴이 보통으로 끝났다 = 이어 가기가 됐다, 검토 R8)
+//! - 잠금 차례: `prompt_lock` → `auto` (`auto`를 쥔 채 다른 잠금을 잡지 않는다. 이벤트는 놓은 뒤에 낸다)
+
+use super::Hub;
+use crate::adapter::{Author, UsageLimitHit};
+use crate::log::now_ms;
+use crate::session::Session;
+use porchr_proto::store::InputBy;
+use porchr_proto::{AutoContinue, AutoContinueState, AutoContinueStop, EventBody};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+/// 잇달아 이어 가는 상한 (Claude Code와 같다)
+pub const MAX_ATTEMPTS: u32 = 3;
+/// 이보다 멀리 풀리는 한도는 기다리지 않는다 (주간 한도 등, Claude Code와 같다)
+const TOO_FAR_MS: u64 = 24 * 60 * 60 * 1000;
+/// 이어 갈 시각보다 이만큼 넘게 늦게 깨면 이어 가지 않는다 (컴퓨터가 잠들었다, Claude Code와 같다)
+const SLEPT_MS: u64 = 30 * 60 * 1000;
+/// 한도가 풀린 시각 뒤 이만큼 있다가 보낸다 (풀린 바로 그때는 아직 막힐 수 있다). 시험은 `PORCHR_TEST_AUTO_CONTINUE_DELAY_MS`
+const DELAY_MS: u64 = 60 * 1000;
+/// 기다리는 동안 깨어 시각을 보는 간격
+const TICK_MS: u64 = 5 * 1000;
+
+static NEXT_WAIT: AtomicU64 = AtomicU64::new(1);
+
+/// 세션마다 (코어 안에만, 기록의 원본은 `auto_continue` 이벤트)
+#[derive(Debug, Default)]
+pub struct AutoState {
+    /// 잇달아 이어 간 수. 사용자가 글을 보내면 0
+    sent: u32,
+    waiting: Option<Wait>,
+}
+
+#[derive(Debug, Clone)]
+struct Wait {
+    /// 낡은 기다리기를 가른다 (새 한도 턴이 기다리기를 바꾸면 앞 것은 아무것도 하지 않고 끝난다)
+    id: u64,
+    /// 한도로 끝난 턴이 부모(이 sub를 띄운 세션)의 글로 연 턴이었으면 그 부모: 이어 간 턴이 끝나면 다시 보고한다 (검토 R2)
+    report_to: Option<String>,
+    resets_at: u64,
+    limit_type: Option<String>,
+    continue_at: u64,
+    attempt: u32,
+    text: String,
+}
+
+fn delay_ms() -> u64 {
+    std::env::var("PORCHR_TEST_AUTO_CONTINUE_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(DELAY_MS)
+}
+
+fn event(state: AutoContinueState, w: &Wait) -> AutoContinue {
+    AutoContinue {
+        state,
+        resets_at: w.resets_at,
+        limit_type: w.limit_type.clone(),
+        continue_at: None,
+        attempt: None,
+        max_attempts: MAX_ATTEMPTS,
+        text: None,
+        reason: None,
+    }
+}
+
+fn stopped(w: &Wait, reason: AutoContinueStop) -> EventBody {
+    EventBody::AutoContinue(AutoContinue { reason: Some(reason), ..event(AutoContinueState::Stopped, w) })
+}
+
+/// 기다리던 것을 그만둔다: 있었으면 그 `stopped` 이벤트 (`auto` 잠금은 이 안에서만 쥔다)
+pub(crate) fn take_waiting(auto: &std::sync::Mutex<AutoState>, reason: AutoContinueStop) -> Option<EventBody> {
+    let w = auto.lock().unwrap().waiting.take()?;
+    Some(stopped(&w, reason))
+}
+
+impl Hub {
+    /// 턴 끝 뒤 (우편함 글을 전한 뒤): 그 턴이 사용량 한도로 끝났으면 기다리기를 시작한다 ([`crate::route::ProcessSink`]가 부른다).
+    /// `report_to`: 그 턴의 끝 보고를 받은 부모 (이어 간 턴이 끝나면 다시 보고한다)
+    pub(crate) fn auto_continue_after_turn(self: &Arc<Self>, s: &Arc<Session>, hit: UsageLimitHit, report_to: Option<String>) {
+        if !self.listed(s) || self.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        let setting = self.config().map(|c| c.claude.auto_continue_at_usage_limit).unwrap_or(None);
+        if !setting.or(hit.cli_setting).unwrap_or(true) {
+            return;
+        }
+        // 넘긴 흐름 단계: 다음 단계가 일을 잇는다 (앞 단계까지 이어 가면 두 단계가 같이 일한다, 검토 R9)
+        if self.flow_handed_off(s) {
+            return;
+        }
+        // 턴 열기와 겹치지 않게 질문 잠금 안에서 본다: 그 사이 사용자·우편함 글이 턴을 열었으면 기다리지 않는다 (검토 R3)
+        let _one = s.prompt_lock.lock().unwrap();
+        let now = now_ms();
+        let resets_ms = hit.resets_at.saturating_mul(1000);
+        let (evs, wait) = {
+            let mut st = s.auto.lock().unwrap();
+            let w = Wait {
+                id: NEXT_WAIT.fetch_add(1, Ordering::SeqCst),
+                report_to,
+                resets_at: hit.resets_at,
+                limit_type: hit.limit_type,
+                continue_at: resets_ms.max(now) + delay_ms(),
+                attempt: st.sent + 1,
+                text: hit.continue_text,
+            };
+            // 앞 기다리기가 남아 있으면 (에이전트가 스스로 연 턴이 또 한도로 끝났다) 그것은 그만둔다
+            let mut evs: Vec<EventBody> = st.waiting.take().map(|old| stopped(&old, AutoContinueStop::AgentStarted)).into_iter().collect();
+            if s.state().in_turn() {
+                // 같은 턴 끝에 우편함 글로, 또는 그 사이 사용자 글로 다음 턴이 열렸다: 그 턴이 끝날 때 다시 본다 (기록은 남긴다, 검토 R9)
+                evs.push(stopped(&w, AutoContinueStop::Prompted));
+                (evs, None)
+            } else if resets_ms > now + TOO_FAR_MS {
+                evs.push(stopped(&w, AutoContinueStop::TooFar));
+                (evs, None)
+            } else if st.sent >= MAX_ATTEMPTS {
+                evs.push(stopped(&w, AutoContinueStop::MaxAttempts));
+                (evs, None)
+            } else {
+                st.waiting = Some(w.clone());
+                let ev = AutoContinue { continue_at: Some(w.continue_at), attempt: Some(w.attempt), ..event(AutoContinueState::Waiting, &w) };
+                evs.push(EventBody::AutoContinue(ev));
+                (evs, Some(w))
+            }
+        };
+        for ev in evs {
+            s.emit(ev);
+        }
+        let Some(w) = wait else { return };
+        plog!("{}", t!("auto.waiting", id = s.id, at = w.continue_at, n = w.attempt));
+        let (hub, sess) = (Arc::downgrade(self), Arc::downgrade(s));
+        // 이어 갈 때 프로세스를 다시 띄울 수 있다: 어댑터는 tokio 런타임 안에서 띄운다 (검토 R1)
+        let rt = tokio::runtime::Handle::try_current().ok();
+        let spawned = std::thread::Builder::new().name("auto-continue".into()).spawn(move || wait_then_continue(hub, sess, w.id, w.continue_at, rt));
+        if let Err(e) = spawned {
+            plog!("{}: {e}", s.id);
+            if let Some(ev) = take_waiting(&s.auto, AutoContinueStop::Failed) {
+                s.emit(ev);
+            }
+        }
+    }
+
+    /// 한도가 아닌 까닭으로 턴이 끝났다: 잇달아 이어 간 수를 다시 센다 (검토 R8)
+    pub(crate) fn auto_continue_turn_ok(&self, s: &Arc<Session>) {
+        s.auto.lock().unwrap().sent = 0;
+    }
+
+    /// 이 세션이 다음 단계로 넘긴 흐름의 단계인가
+    fn flow_handed_off(&self, s: &Arc<Session>) -> bool {
+        let flows = self.flows.lock().unwrap();
+        flows.of_session(&s.id).is_some_and(|f| f.step_of(&s.id).is_some_and(|st| f.file.steps.iter().any(|x| x.index == st.index + 1)))
+    }
+
+    /// 다른 글로 턴을 열기 전에 (`Hub::prompt`, 우편함 전하기): 기다리기를 그만두고, 사용자 글이면 이어 간 수를 다시 센다.
+    /// porchr가 스스로 보내는 것(이어 가기 글 자신)은 아무것도 하지 않는다. `prompt_lock`을 쥔 채 부른다
+    pub(crate) fn auto_continue_preempt(&self, s: &Arc<Session>, by: &Author) {
+        if by.by == InputBy::Porchr {
+            return;
+        }
+        let gone = {
+            let mut st = s.auto.lock().unwrap();
+            if by.by == InputBy::User {
+                st.sent = 0;
+            }
+            st.waiting.take()
+        };
+        if let Some(w) = gone {
+            s.emit(stopped(&w, AutoContinueStop::Prompted));
+        }
+    }
+
+    /// 기다리기를 그만둔다 (`session.cancel`·`session.close`·보내지 못함). 기다리던 것이 있었나
+    pub(crate) fn auto_continue_stop(&self, s: &Arc<Session>, reason: AutoContinueStop) -> bool {
+        match take_waiting(&s.auto, reason) {
+            Some(ev) => {
+                s.emit(ev);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// 기다리기가 끝났다: 아직 그 기다리기이고 쉬고 있으면 이어 간다
+    fn auto_continue_fire(&self, s: &Arc<Session>, id: u64) {
+        let gone = |hub: &Self| hub.stopping.load(Ordering::SeqCst) || !hub.listed(s) || s.closing.load(Ordering::SeqCst);
+        if gone(self) {
+            return;
+        }
+        let _one = s.prompt_lock.lock().unwrap();
+        let w = {
+            let mut st = s.auto.lock().unwrap();
+            if st.waiting.as_ref().map(|w| w.id) != Some(id) {
+                return;
+            }
+            st.waiting.take().unwrap()
+        };
+        // 잠금을 잡는 사이에 지웠거나 닫았을 수 있다 (지우기·닫기는 기다리기가 아직 있을 때만 그만둠을 남긴다, 검토 R5)
+        if gone(self) {
+            return;
+        }
+        if now_ms() > w.continue_at + SLEPT_MS {
+            s.emit(stopped(&w, AutoContinueStop::Slept));
+            return;
+        }
+        if s.state().in_turn() {
+            // 에이전트가 스스로 연 턴 (사용자·우편함 글과 에이전트가 스스로 연 턴은 이미 기다리기를 그만두게 했다)
+            s.emit(stopped(&w, AutoContinueStop::AgentStarted));
+            return;
+        }
+        if let Err(e) = self.ensure_process(s) {
+            s.emit(stopped(&w, AutoContinueStop::Failed));
+            s.emit(EventBody::error(t!("auto.failed", error = e.message).into_owned()));
+            return;
+        }
+        if gone(self) {
+            // 띄우는 사이에 지웠다: 띄운 것을 닫는다 (우편함 전하기와 같다)
+            s.with_process(|p| p.close_input());
+            return;
+        }
+        s.auto.lock().unwrap().sent = w.attempt;
+        plog!("{}", t!("auto.continued", id = s.id, n = w.attempt));
+        s.begin_auto_turn(AutoContinue { attempt: Some(w.attempt), text: Some(w.text.clone()), ..event(AutoContinueState::Continued, &w) }, w.report_to.clone());
+        if let Err(e) = self.send_prompt(s, &w.text, &Author::porchr()) {
+            s.emit(stopped(&w, AutoContinueStop::Failed));
+            s.emit(EventBody::error(t!("auto.failed", error = e.message).into_owned()));
+        }
+    }
+}
+
+/// 기다리는 스레드: 몇 초마다 깨어 벽시계를 본다. 코어·세션이 없어졌거나 기다리기가 바뀌었으면 그냥 끝난다
+fn wait_then_continue(hub: Weak<Hub>, sess: Weak<Session>, id: u64, continue_at: u64, rt: Option<tokio::runtime::Handle>) {
+    loop {
+        let now = now_ms();
+        if now >= continue_at {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis((continue_at - now).min(TICK_MS)));
+        let (Some(_), Some(s)) = (hub.upgrade(), sess.upgrade()) else { return };
+        if s.auto.lock().unwrap().waiting.as_ref().map(|w| w.id) != Some(id) {
+            return;
+        }
+    }
+    if let (Some(h), Some(s)) = (hub.upgrade(), sess.upgrade()) {
+        let _rt = rt.as_ref().map(|r| r.enter());
+        h.auto_continue_fire(&s, id);
+    }
+}

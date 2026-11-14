@@ -34,6 +34,11 @@
 - PORCHR_FAKE_PEER(`{"name": 보낸 세션 이름, "body": 글, "reply": 마지막 글}`)가 있으면 첫 턴이 끝난 뒤 진짜처럼 다른 Claude
   세션의 글(`SendMessage`)로 스스로 한 턴을 연다: `command_lifecycle` started → (되돌리기를 켰으면) `origin.kind = "peer"`인
   되돌림 → 답 → result → `command_lifecycle` completed (2.1.322 녹화 모양)
+- PORCHR_FAKE_LIMIT(`{"times": n, "resets_in": 초, "type": 한도 종류, "settings": {get_settings의 사용자 설정에 더할 것},
+  "once_file": 경로, "exit": true}`)가 있으면 처음 n번의 user 메시지를 사용량 한도로 끝낸다 (로드맵 P4-4b, 2026-11-11 실제
+  porchr 세션(2.1.322) 모양): 되돌림 → `rate_limit_event` rejected(`resetsAt` = 지금 + resets_in) → 한도 오류의 합성 assistant 메시지 →
+  오류 result. 녹화의 턴은 쓰지 않는다. once_file이 있으면 그 파일이 없을 때만 한도로 끝내고 끝낸 뒤 만든다 (다시 뜬 프로세스는 한도가
+  없다), exit면 한도 턴 뒤 프로세스를 끝낸다
 """
 import json
 import os
@@ -143,6 +148,23 @@ def peer_turn(peer):
     out({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 1, "num_turns": 1, "result": reply,
          "stop_reason": "end_turn", "session_id": "fake", "total_cost_usd": 0, "usage": {"input_tokens": 0, "output_tokens": 0}})
     out({"type": "command_lifecycle", "command_uuid": cmd, "state": "completed", "uuid": str(uuid.uuid4()), "session_id": "fake"})
+
+
+def limit_turn(m, cfg):
+    """사용량 한도로 끝나는 턴 (Claude Code 2.1.322가 5시간 한도에 걸린 모양을 줄인 것)"""
+    echo_user(m)
+    resets = int(time.time()) + int(cfg.get("resets_in", 0))
+    info = {"status": "rejected", "resetsAt": resets, "rateLimitType": cfg.get("type", "five_hour"), "overageStatus": "rejected", "isUsingOverage": False}
+    out({"type": "rate_limit_event", "rate_limit_info": {**info, "unifiedWindows": {"five_hour": {"utilization": 1, "resetsAt": resets, "status": "rejected"}}},
+         "uuid": str(uuid.uuid4()), "session_id": "fake"})
+    text = "You've hit your limit · your 5-hour limit resets soon (fake)"
+    out({"type": "assistant", "message": {"id": str(uuid.uuid4()), "model": "<synthetic>", "role": "assistant", "type": "message", "stop_reason": "stop_sequence",
+         "content": [{"type": "text", "text": text}]}, "parent_tool_use_id": None, "session_id": "fake", "uuid": str(uuid.uuid4()),
+         "error": "rate_limit", "is_api_error_message": True, "api_error_status": 429, "api_error": "usage_limit_reached",
+         "api_error_params": {"rate_limit_info": info}})
+    out({"type": "result", "subtype": "success", "is_error": True, "terminal_reason": "api_error", "stop_reason": "stop_sequence",
+         "api_error": "usage_limit_reached", "result": text, "num_turns": 1, "session_id": "fake", "total_cost_usd": 0,
+         "usage": {"input_tokens": 0, "output_tokens": 0}})
 
 
 def is_interrupt(m):
@@ -375,6 +397,8 @@ def main():
     servers = start_mcp()
     threading.Thread(target=stdin_reader, daemon=True).start()
     effort = [os.environ.get("PORCHR_FAKE_EFFORT", "high")]
+    limit = json.loads(os.environ.get("PORCHR_FAKE_LIMIT") or "null")
+    limits_left = [limit.get("times", 0) if limit else 0]
     k = 0
     n = 0
     after_clear = False
@@ -388,6 +412,16 @@ def main():
             log_line("PORCHR_FAKE_PROMPT_LOG", {"text": text})
             script = script_turn(n)
             n += 1
+            once = (limit or {}).get("once_file")
+            if limits_left[0] > 0 and not (once and os.path.exists(once)):
+                limits_left[0] -= 1
+                limit_turn(m, limit)
+                if once:
+                    open(once, "w").close()
+                if limit.get("exit"):
+                    sys.stdout.flush()
+                    os._exit(0)
+                continue
         if script is not None:
             echo_user(m)
             play_script(servers, n - 1, script)
@@ -426,7 +460,7 @@ def main():
                  "response": {"mcpServers": [{"name": s.name, "status": "connected"} for s in servers]}}})
         elif m.get("type") == "control_request" and (m.get("request") or {}).get("subtype") == "get_settings":
             out({"type": "control_response", "response": {"subtype": "success", "request_id": m.get("request_id"), "response": {
-                "effective": {"model": "opus"}, "sources": [{"source": "userSettings", "settings": {"model": "opus"}}],
+                "effective": {"model": "opus"}, "sources": [{"source": "userSettings", "settings": {"model": "opus", **((limit or {}).get("settings") or {})}}],
                 "applied": {"model": "claude-opus-fake", "effort": effort[0], "advisor": None}}}})
         elif m.get("type") == "control_request" and (m.get("request") or {}).get("subtype") == "initialize":
             out({"type": "control_response",

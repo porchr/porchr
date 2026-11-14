@@ -12,6 +12,10 @@
 //! # 턴이 끝나면 다음 질문을 짐작해 입력창에 흐리게 보인다 (claude --prompt-suggestions). 같은 모델로 만들어 사용량이
 //! # 조금 더 든다. 기본 true (사용자 결정 2026-11-04, ui-overhaul.md 17장)
 //! # prompt_suggestions = false
+//! # 사용량 한도(5시간 등)로 멈춘 세션을 한도가 풀리면 porchr가 이어 간다: Claude Code 터미널의 자동 이어 가기와 같은 글을 보낸다
+//! # (`claude -p`에는 그것이 없다). 잇달아 3번까지, 24시간 넘게 남은 한도는 기다리지 않는다, 기다리는 동안 턴 멈추기로 취소.
+//! # 적지 않으면 Claude Code 설정 `autoContinueAtUsageLimit`를 따르고, 그것도 없으면 켬 (Claude Code 기본값). 고치면 다음 한도부터
+//! # auto_continue_at_usage_limit = false
 //! # porchr는 claude에 CLAUDE*·ANTHROPIC*·HERDR_*·ORCA_*·TMUX·TMUX_PANE을 넘기지 않는다 (코어를 띄운 곳의 것이 물려 들어가지
 //! # 않게, API 키로 돌지 않게). 그래도 넘길 이름을 적는다 (ADR-0023). 뺀 이름과 넘긴 이름은 agent_launch 이벤트에 남는다 (`porchr events`, 대화 창에는 그리지 않는다: ADR-0025)
 //! # pass_env = ["ANTHROPIC_BASE_URL", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"]
@@ -78,6 +82,8 @@ pub struct Config {
 pub struct ClaudeConfig {
     pub default_permission_mode: Option<String>,
     pub prompt_suggestions: Option<bool>,
+    /// 사용량 한도로 멈춘 세션을 한도가 풀리면 이어 간다 (로드맵 P4-4b). 없으면 Claude Code 자기 설정 `autoContinueAtUsageLimit`, 그것도 없으면 켬
+    pub auto_continue_at_usage_limit: Option<bool>,
     /// 빼는 환경 변수라도 claude에 넘길 이름 (ADR-0023)
     #[serde(default)]
     pub pass_env: Vec<String>,
@@ -182,6 +188,10 @@ mod tests {
         assert!(c.claude.pass_env.is_empty());
         let c: Config = toml::from_str("[claude]\npass_env = [\"ANTHROPIC_BASE_URL\"]\n").unwrap();
         assert_eq!(c.claude.pass_env, vec!["ANTHROPIC_BASE_URL"]);
+        // 사용량 한도 자동 이어 가기 (로드맵 P4-4b): 적지 않으면 None (Claude Code 설정을 따른다)
+        assert_eq!(c.claude.auto_continue_at_usage_limit, None);
+        let c: Config = toml::from_str("[claude]\nauto_continue_at_usage_limit = false\n").unwrap();
+        assert_eq!(c.claude.auto_continue_at_usage_limit, Some(false));
     }
 
     #[test]

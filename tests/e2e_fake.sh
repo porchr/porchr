@@ -7,6 +7,7 @@
 #       저장 형식(ADR-0031: 실행 머리줄, 바이트 그대로, by·client, 계정 정보, 압축·raw_keep_days(ADR-0030), 모르는 형식, 섞인 세션)
 #       /clear 새 세션(ADR-0033: 턴 끝에서 가르기, 프로세스·MCP 보드 요청 넘기기, 다시 띄우면 세션마다 자기 대화)
 #       Claude Code 자체 세션끼리 메시지(ADR-0035 결정 10: 되돌림은 겹치지 않고, 받은 글로 연 턴에 받은 글이 보인다)
+#       사용량 한도 자동 이어 가기(로드맵 P4-4b: 기다리기·이어 가기·상한·취소·코어 다시 띄우기·끄기)
 # 섞인 세션(옛 porchr로 쓰고 새 porchr로 이어가기)은 PORCHR_OLD_BIN=<이 묶음 전 porchr 바이너리>일 때만 (이름이 porchr여야 데몬을 띄운다)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
 set -euo pipefail
@@ -197,6 +198,14 @@ grep -q "\[권한\] cancelled (agent)" "$TMP/cancel3.txt" || fail "에이전트�
 grep -q "\[턴 끝\] cancelled" "$TMP/cancel3.txt" || fail "턴이 cancelled로 끝나야 한다"
 LS="$("$BIN" ls)"; grep "$SID4" <<<"$LS" | grep -q "권한대기" && fail "남은 권한 요청이 없어야 한다"
 pass "권한 대기 중 cancel → 요청이 cancelled로 닫히고 턴도 cancelled"
+# 그 턴은 에이전트 글 없이 끝났다: handoff --last는 거절하고 까닭은 "끝난 턴에 글이 없다" (점검 B 고칠 것 2, 로드맵 P4-4b)
+OUT="$("$BIN" handoff "$SID4" --last 2>&1)" && fail "글 없이 끝난 턴은 넘기지 않는다: $OUT"
+grep -q "마지막으로 끝난 턴(cancelled)에 에이전트 글이 없다" <<<"$OUT" || fail "거절 까닭: $OUT"
+SIDN="$("$BIN" new --cwd "$SANDBOX")"
+OUT="$("$BIN" handoff "$SIDN" --last 2>&1)" && fail "끝난 턴이 없으면 넘기지 않는다: $OUT"
+grep -q "아직 끝난 턴이 없다" <<<"$OUT" || fail "거절 까닭 (턴 없음): $OUT"
+"$BIN" rm "$SIDN" > /dev/null
+pass "handoff --last 거절 까닭: 끝난 턴이 없다 / 끝난 턴(cancelled)에 에이전트 글이 없다"
 
 # 권한 모드 옵션 (ADR-0009): 세션 옵션 > porchr 설정 > 없음(settings.json)
 "$BIN" stop > /dev/null
@@ -1160,6 +1169,127 @@ printf "$KO" > "$PORCHR_CONFIG"
 unset PORCHR_FAKE_SCRIPT_DIR PORCHR_FAKE_PROMPT_LOG PORCHR_FAKE_MCP_LOG
 pass "흐름: 문을 끄면 묻지 않고 넘긴다, 묻지 않는 도구에는 문이 켜졌을 때만 flow_handoff"
 
+# 사용량 한도 자동 이어 가기 (로드맵 P4-4b, porchr#1): 가짜 claude가 처음 몇 턴을 한도로 끝낸다 (PORCHR_FAKE_LIMIT) → 코어가 한도가
+# 풀리길 기다렸다가 Claude Code 터미널과 같은 글로 이어 간다 (보낸 이 porchr). 잇달아 3번까지, 24시간 넘게 남으면 기다리지 않는다,
+# 사용자 글·취소·코어 다시 띄우기는 기다리기를 그만두게 한다, porchr 설정·Claude Code 설정으로 끈다
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_TEST_AUTO_CONTINUE_DELAY_MS=300
+CONT="Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete."
+autos() { "$BIN" events "$1" | python3 -I -c 'import json,sys
+print(" ".join(e["payload"]["state"] + (":" + e["payload"]["reason"] if e["payload"].get("reason") else "") for e in map(json.loads, sys.stdin) if e["kind"] == "auto_continue"))'; }
+# ① 한도 → 기다리기 → 한도가 풀리면 이어 간다 (한 번)
+export PORCHR_FAKE_LIMIT='{"times": 1, "resets_in": 1}'
+L1="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$L1" "긴 작업" --wait > /dev/null
+[ "$(autos "$L1")" = "waiting" ] || fail "한도로 끝난 턴 뒤 기다린다: $(autos "$L1")"
+wait_for '[ "$(turns_of "$L1")" = 2 ]' || fail "한도가 풀리면 porchr가 턴을 연다: $(autos "$L1")"
+wait_state "$L1" idle || fail "이어 간 턴이 끝난다"
+[ "$(autos "$L1")" = "waiting continued" ] || fail "기다리기 → 이어 갔다: $(autos "$L1")"
+"$BIN" events "$L1" > "$TMP/limit1.jsonl"
+python3 -I - "$TMP/limit1.jsonl" "$CONT" <<'PY' || fail "자동 이어 가기 이벤트: $(grep auto_continue "$TMP/limit1.jsonl")"
+import json, sys, time
+evs = [json.loads(l) for l in open(sys.argv[1])]
+kinds = [e["kind"] for e in evs]
+w, c = [e["payload"] for e in evs if e["kind"] == "auto_continue"]
+assert w["attempt"] == 1 and w["maxAttempts"] == 3 and w["limitType"] == "five_hour", w
+assert abs(w["resetsAt"] - time.time()) < 60 and w["continueAt"] >= w["resetsAt"] * 1000, w
+assert c["text"] == sys.argv[2] and c["attempt"] == 1, c
+# 이어 가는 글은 사용자 글로 남지 않는다: 사용자 글은 처음 하나, 둘째 턴은 auto_continue(continued)로 연다
+assert kinds.count("user_message_chunk") == 1, kinds
+ends = [i for i, k in enumerate(kinds) if k == "turn_ended"]
+ci = next(i for i, e in enumerate(evs) if e["kind"] == "auto_continue" and e["payload"]["state"] == "continued")
+wi = next(i for i, e in enumerate(evs) if e["kind"] == "auto_continue" and e["payload"]["state"] == "waiting")
+assert ends[0] < wi < ci < ends[1], (kinds, ends, wi, ci)
+assert evs[ends[0]]["payload"]["isError"] and not evs[ends[1]]["payload"]["isError"], evs
+# 한도 안내 글(Claude Code가 낸 것)은 그대로 보인다
+assert any(e["kind"] == "agent_message_chunk" and "You've hit your limit" in e["payload"]["content"]["text"] for e in evs)
+PY
+grep '"dir":"in"' "$TMP/state/sessions/$L1/raw.jsonl" | grep '"type":"user"' | tail -1 | grep -F "$CONT" | grep -q '"by":"porchr"' || fail "원본: 이어 가는 글은 porchr가 보냈다: $(grep '"dir":"in"' "$TMP/state/sessions/$L1/raw.jsonl" | grep '"type":"user"' | tail -1)"
+"$BIN" events "$L1" --text | grep -F "[자동 이어 가기] 사용량 한도가 풀렸다 · 자동으로 이어 간다 (1/3), porchr가 보낸 글: $CONT" > /dev/null || fail "글 모드: $("$BIN" events "$L1" --text | grep '자동')"
+pass "자동 이어 가기: 한도 → 기다리기 → 풀리면 Claude Code와 같은 글로 이어 간다 (보낸 이 porchr, 사용자 글로 남지 않는다)"
+# ② 잇달아 3번 이어 가면 멈춘다
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_LIMIT='{"times": 9, "resets_in": 0}'
+L2="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$L2" "또 긴 작업" --wait > /dev/null
+wait_for '[ "$(autos "$L2" | wc -w | tr -d " ")" = 7 ]' || fail "세 번 이어 가고 멈춘다: $(autos "$L2")"
+[ "$(autos "$L2")" = "waiting continued waiting continued waiting continued stopped:max_attempts" ] || fail "상한: $(autos "$L2")"
+wait_state "$L2" idle || fail "멈춘 뒤 쉰다"
+# 사용자가 글을 보내면 다시 센다: 그 턴도 한도면 다시 1번째부터
+"$BIN" prompt "$L2" "계속해" --wait > /dev/null
+python3 -I -c 'import json,sys; a=[e["payload"] for e in map(json.loads, sys.stdin) if e["kind"]=="auto_continue"]; assert a[7]["state"]=="waiting" and a[7]["attempt"]==1, a[7:]' <<<"$("$BIN" events "$L2")" || fail "사용자 글 뒤 다시 센다: $(autos "$L2")"
+"$BIN" events "$L2" --text > "$TMP/limit2.txt"
+grep -q "이어 가지 않는다: 잇달아 3번 이어 갔다" "$TMP/limit2.txt" || fail "글 모드 상한: $(grep '자동' "$TMP/limit2.txt")"
+pass "자동 이어 가기: 잇달아 세 번 이어 가면 멈춘다"
+# ③ 사용자 글이 먼저 가면 기다리기를 그만두고(다시 센다), 취소, 코어를 다시 띄우면 되살리지 않는다 (이어 갈 시각을 멀리 둔다)
+"$BIN" stop > /dev/null
+export PORCHR_TEST_AUTO_CONTINUE_DELAY_MS=600000 PORCHR_FAKE_LIMIT='{"times": 3, "resets_in": 1}'
+L3="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$L3" "작업" --wait > /dev/null
+[ "$(autos "$L3")" = "waiting" ] || fail "기다린다: $(autos "$L3")"
+"$BIN" prompt "$L3" "다른 것부터" --wait > /dev/null
+python3 -I -c 'import json,sys; k=[json.loads(l) for l in sys.stdin]; i=[x for x,e in enumerate(k) if e["kind"]=="auto_continue" and e["payload"].get("reason")=="prompted"]; u=[x for x,e in enumerate(k) if e["kind"]=="user_message_chunk"]; assert len(i)==1 and u[0] < i[0] < u[1], (i,u)' <<<"$("$BIN" events "$L3")" || fail "사용자 글 앞에 기다리기를 그만둔다: $(autos "$L3")"
+[ "$(autos "$L3")" = "waiting stopped:prompted waiting" ] || fail "그 턴도 한도면 다시 기다린다: $(autos "$L3")"
+"$BIN" cancel "$L3" > /dev/null || fail "기다리는 동안 cancel은 기다리기를 취소한다"
+[ "$(autos "$L3")" = "waiting stopped:prompted waiting stopped:cancelled" ] || fail "취소: $(autos "$L3")"
+"$BIN" cancel "$L3" > /dev/null 2>&1 && fail "기다리기도 턴도 없으면 cancel은 실패한다"
+"$BIN" prompt "$L3" "한 번 더" --wait > /dev/null
+[ "$(autos "$L3" | awk '{print $NF}')" = "waiting" ] || fail "다시 기다린다: $(autos "$L3")"
+"$BIN" stop > /dev/null
+"$BIN" ls > /dev/null
+[ "$(autos "$L3" | awk '{print $NF}')" = "stopped:core_restarted" ] || fail "코어가 다시 뜨면 기다리기를 되살리지 않는다: $(autos "$L3")"
+pass "자동 이어 가기: 사용자 글이 먼저 가면 그만둔다, cancel로 취소, 코어를 다시 띄우면 되살리지 않는다"
+# ④ 24시간 넘게 남은 한도는 기다리지 않는다
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_LIMIT='{"times": 1, "resets_in": 172800, "type": "seven_day"}'
+L4="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$L4" "작업" --wait > /dev/null
+[ "$(autos "$L4")" = "stopped:too_far" ] || fail "24시간 넘게 남은 한도: $(autos "$L4")"
+pass "자동 이어 가기: 24시간 넘게 남은 한도는 기다리지 않는다"
+# ⑥ 기다리는 동안 claude 프로세스가 끝났다: 이어 갈 때 다시 띄운다 (이어가기로. 합치기 전 검토 R1: 기다리는 스레드에서 띄우면 tokio 밖이었다)
+"$BIN" stop > /dev/null
+export PORCHR_TEST_AUTO_CONTINUE_DELAY_MS=300 PORCHR_FAKE_LIMIT='{"times": 1, "resets_in": 1, "exit": true, "once_file": "'"$TMP"'/limit-once"}'
+L8="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$L8" "작업" --wait > /dev/null || true
+wait_for '[ "$(turns_of "$L8")" = 2 ]' || fail "끝난 프로세스를 다시 띄워 이어 간다: $(autos "$L8") $(grep "$L8" "$TMP/state/logs/core.log" | tail -3)"
+wait_state "$L8" idle || fail "다시 띄워 이어 간 턴이 끝난다"
+[ "$(autos "$L8")" = "waiting continued" ] || fail "다시 띄워 이어 간다: $(autos "$L8")"
+[ "$(grep -c "세션 $L8: claude 시작" "$TMP/state/logs/core.log")" = 2 ] || fail "claude를 다시 띄웠다 (이어가기): $(grep "$L8" "$TMP/state/logs/core.log")"
+grep -q "panicked" "$TMP/state/logs/core.log" && fail "코어가 패닉하면 안 된다: $(grep -A3 panicked "$TMP/state/logs/core.log" | head -5)"
+pass "자동 이어 가기: 기다리는 동안 claude가 끝났으면 다시 띄워 이어 간다"
+# ⑦ 기다리는 동안 프로세스를 닫으면(session.close) 취소
+"$BIN" stop > /dev/null
+export PORCHR_TEST_AUTO_CONTINUE_DELAY_MS=600000 PORCHR_FAKE_LIMIT='{"times": 1, "resets_in": 1}'
+L9="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$L9" "작업" --wait > /dev/null
+[ "$(autos "$L9")" = "waiting" ] || fail "기다린다 (닫기): $(autos "$L9")"
+"$BIN" close "$L9" > /dev/null
+[ "$(autos "$L9")" = "waiting stopped:cancelled" ] || fail "닫으면 기다리기를 취소한다: $(autos "$L9")"
+pass "자동 이어 가기: 기다리는 동안 프로세스를 닫으면 취소"
+# ⑤ 끄기: porchr 설정이 먼저, 없으면 Claude Code 설정 autoContinueAtUsageLimit (프로젝트 파일의 false도 끈다)
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_LIMIT='{"times": 1, "resets_in": 1, "settings": {"autoContinueAtUsageLimit": false}}'
+L5="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$L5" "작업" --wait > /dev/null
+sleep 0.3
+[ -z "$(autos "$L5")" ] || fail "Claude Code 설정이 끄면 기다리지 않는다: $(autos "$L5")"
+printf "$KO"'[claude]\nauto_continue_at_usage_limit = true\n' > "$PORCHR_CONFIG"
+"$BIN" stop > /dev/null
+L6="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$L6" "작업" --wait > /dev/null
+[ "$(autos "$L6")" = "waiting" ] || fail "porchr 설정이 Claude Code 설정보다 먼저: $(autos "$L6")"
+printf "$KO"'[claude]\nauto_continue_at_usage_limit = false\n' > "$PORCHR_CONFIG"
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_LIMIT='{"times": 1, "resets_in": 1}'
+L7="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$L7" "작업" --wait > /dev/null
+sleep 0.3
+[ -z "$(autos "$L7")" ] || fail "porchr 설정으로 끈다: $(autos "$L7")"
+printf "$KO" > "$PORCHR_CONFIG"
+"$BIN" stop > /dev/null
+unset PORCHR_FAKE_LIMIT PORCHR_TEST_AUTO_CONTINUE_DELAY_MS
+pass "자동 이어 가기: [claude] auto_continue_at_usage_limit > Claude Code autoContinueAtUsageLimit > 켬"
+
 # Claude Code 자체의 세션끼리 메시지 (ADR-0035 결정 10, 로드맵 P4-4): porchr는 claude를 --replay-user-messages로 띄운다.
 # 가짜 claude는 진짜처럼 받은 user 메시지·권한 답을 되돌린다 → porchr가 보낸 것의 되돌림은 이벤트가 되지 않는다 (위 시험이 모두 그 위에서 돈다).
 # PORCHR_FAKE_PEER면 첫 턴 뒤 다른 Claude 세션의 글로 스스로 턴을 연다 → 받은 글이 agent_output(peer_message)으로 그 턴 맨 앞에
@@ -1192,7 +1322,10 @@ assert kinds.index("agent_message_chunk", i) > i
 assert [o["kind"] for _, o in outs if isinstance(o["raw"], dict) and o["raw"].get("isReplay")] == ["peer_message"], outs
 assert not [o for _, o in outs if "첫 질문" in (o.get("text") or "")], outs
 assert kinds.count("user_message_chunk") == 1, kinds
+# command_lifecycle(started·completed)은 상태 신호: 원본에만 남고 출력이 되지 않는다 (점검 B 고칠 것 3, 로드맵 P4-4b)
+assert not [o for _, o in outs if o["source"] == "command_lifecycle"], outs
 PY
+[ "$(grep -c '"type": *"command_lifecycle"' "$TMP/state/sessions/$SIDP/raw.jsonl" || true)" = 2 ] || fail "command_lifecycle은 원본에 그대로 둘"
 "$BIN" events "$SIDP" --text > "$TMP/peer.txt"
 grep -q "\[Claude Code 세션 alpha-proj-92가 보낸 글\] ping from alpha" "$TMP/peer.txt" || fail "글 모드: 받은 글: $(cat "$TMP/peer.txt")"
 raw_replays="$(grep -c '"isReplay": *true' "$TMP/state/sessions/$SIDP/raw.jsonl" || true)"

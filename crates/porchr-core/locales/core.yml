@@ -586,3 +586,12 @@ flow.gate_withdrawn:
 flow.report_gone:
   en: "could not hand off: the report %{path} cannot be read (%{error}). The handoff is closed; hand off again"
   ko: "넘기지 못했다: 보고 %{path} 를 읽을 수 없다 (%{error}). 넘기기를 닫았다. 다시 넘긴다"
+auto.waiting:
+  en: "session %{id}: usage limit reached, continuing automatically at %{at} (ms, attempt %{n})"
+  ko: "세션 %{id}: 사용량 한도, %{at}(ms)에 자동으로 이어 간다 (%{n}번째)"
+auto.continued:
+  en: "session %{id}: usage limit reset, continuing automatically (attempt %{n})"
+  ko: "세션 %{id}: 사용량 한도가 풀려 자동으로 이어 간다 (%{n}번째)"
+auto.failed:
+  en: "could not continue automatically after the usage limit reset: %{error}"
+  ko: "사용량 한도가 풀린 뒤 자동으로 이어 가지 못했다: %{error}"

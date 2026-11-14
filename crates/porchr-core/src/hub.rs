@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::{broadcast, Notify};
 
+pub(crate) mod autocontinue;
 mod flow;
 mod mailbox;
 pub use mailbox::{MAX_RUNNING_SUBS, RATE_MAX, RATE_WINDOW_MS};
@@ -513,6 +514,7 @@ impl Hub {
             return Err(rpc_err(code::SESSION_BUSY, t!("hub.busy")));
         }
         self.ensure_process(s)?;
+        self.auto_continue_preempt(s, by);
         let turn = s.begin_turn(&text);
         self.send_prompt(s, &text, by).map(|()| turn)
     }
@@ -830,6 +832,16 @@ impl Hub {
 
     /// 지금 턴을 멈춘다. 기다리던 권한 요청은 에이전트가 거두거나 턴이 끝날 때 닫힌다
     pub fn cancel(&self, s: &Arc<Session>, by: &Author) -> Result<(), RpcError> {
+        // 한도가 풀리길 기다리는 중이면 그 기다리기를 취소한다 (로드맵 P4-4b). 턴 밖이면 질문 잠금 안에서 본다: 이어 가는 턴을 여는 중이면
+        // 그 턴이 열린 뒤 멈춘다 (검토 R5)
+        let idle = {
+            let _one = s.prompt_lock.lock().unwrap();
+            !s.state().in_turn()
+        };
+        let stopped_wait = self.auto_continue_stop(s, porchr_proto::AutoContinueStop::Cancelled);
+        if idle && stopped_wait {
+            return Ok(());
+        }
         if !s.state().in_turn() {
             return Err(rpc_err(code::NOT_IN_TURN, t!("hub.not_in_turn", state = s.state().name())));
         }
@@ -841,6 +853,11 @@ impl Hub {
 
     /// 에이전트 프로세스를 끝낸다. 표준 입력을 닫고 기다렸다가, 안 끝나면 강제로 끝낸다
     pub async fn close(&self, s: &Arc<Session>) {
+        // 사용자가 프로세스를 닫았다: 한도가 풀려도 다시 띄워 이어 가지 않는다 (로드맵 P4-4b). 코어를 끄는 중이면 그대로 둔다:
+        // 다음 코어가 세션을 읽을 때 "코어가 다시 떴다"로 남긴다
+        if !self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+            self.auto_continue_stop(s, porchr_proto::AutoContinueStop::Cancelled);
+        }
         // 그 프로세스가 끝날 때까지 우편함 글을 전하지 않고, 끝나도 다시 띄우지 않는다 (검토 R2. 끝나면 표시를 지운다)
         s.closing.store(true, std::sync::atomic::Ordering::SeqCst);
         if s.with_process(|p| p.close_input()).is_none() {

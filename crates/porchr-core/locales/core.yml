@@ -140,6 +140,18 @@ hub.session_ambiguous:
 hub.busy:
   en: "a turn is running; send after it ends"
   ko: "턴이 도는 중이다. 끝난 뒤에 보낸다"
+hub.mode_no_cycle:
+  en: "%{agent} has no next permission mode: give the mode"
+  ko: "%{agent}에는 다음 권한 모드가 없다: 모드를 줘야 한다"
+hub.mode_refused:
+  en: "the agent did not take the permission mode: %{why}"
+  ko: "에이전트가 권한 모드를 받지 않았다: %{why}"
+hub.agent_no_answer:
+  en: "the agent did not answer in time (%{what})"
+  ko: "에이전트가 제때 답하지 않았다 (%{what})"
+hub.agent_unsupported:
+  en: "%{agent} cannot do this in a session (%{what})"
+  ko: "%{agent}는 세션 안에서 이것을 하지 못한다 (%{what})"
 hub.mode_undecided:
   en: "did not start the agent because the permission mode could not be decided: %{error}"
   ko: "권한 모드를 정하지 못해 띄우지 않았다: %{error}"

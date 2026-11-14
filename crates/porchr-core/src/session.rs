@@ -82,6 +82,8 @@ pub struct Session {
     pub(crate) auto: Mutex<crate::hub::autocontinue::AutoState>,
     /// 지금 프로세스가 파일 후보에 비지 않은 답을 준 적이 있다 (색인이 있다, 로드맵 U-b). 띄울 때마다 지운다
     suggestions_ready: std::sync::atomic::AtomicBool,
+    /// 권한 모드 바꾸기는 세션마다 하나씩 (`session.permission_mode.set`, 로드맵 U-b): 빨리 여러 번 눌러도 한 칸씩 간다
+    pub(crate) mode_lock: tokio::sync::Mutex<()>,
 }
 
 /// 이번 턴에 에이전트가 낸 마지막 글: 같은 메시지 id의 조각을 잇는다 (id가 없으면 이어 온 조각끼리)
@@ -142,6 +144,8 @@ struct Inner {
     agent_state: SessionStatePatch,
     rate: Option<RateLimit>,
     launch: Option<AgentLaunch>,
+    /// 지금 프로세스의 권한 모드 (로드맵 U-b): 띄울 때 넘긴 모드, CLI가 알리면(`session_state.permissionMode`) 그것. 띄울 때마다 다시 둔다
+    cli_mode: Option<String>,
 }
 
 pub struct Channels {
@@ -193,6 +197,7 @@ impl Session {
                 agent_state: SessionStatePatch::default(),
                 rate: None,
                 launch: None,
+                cli_mode: None,
             }),
             reader,
             process: Mutex::new(None),
@@ -216,6 +221,7 @@ impl Session {
             flow: Mutex::new(None),
             auto: Mutex::new(Default::default()),
             suggestions_ready: Default::default(),
+            mode_lock: Default::default(),
         });
         s.restore_holds();
         s.queued.store(s.inbox.lock().unwrap().queued() as u32, Ordering::SeqCst);
@@ -634,19 +640,50 @@ impl Session {
         self.set_state(SessionState::Idle);
     }
 
-    /// 띄운 프로세스를 둔다. `decided`: 처음 띄울 때 정한 권한 모드 (띄운 뒤에야 세션에 남긴다)
+    /// 띄운 프로세스를 둔다. `decided`: 처음 띄울 때 정한 권한 모드 (띄운 뒤에야 세션에 남긴다).
+    /// `started`는 켜지 않는다: 첫 질문을 보냈을 때 켠다 ([`Self::note_prompted`]). Claude Code는 첫 턴이 돌 때 대화 기록을 쓰므로, 띄우기만
+    /// 하고(권한 모드 바꾸기 등) 질문 없이 끝난 프로세스의 대화는 이어갈 수 없다 (로드맵 U-b)
     pub fn set_process(&self, p: Box<dyn AgentProcess>, decided: Option<porchr_proto::EffectiveMode>) -> Result<()> {
         *self.process.lock().unwrap() = Some(p);
         self.suggestions_ready.store(false, Ordering::SeqCst);
         {
             let mut g = self.inner.lock().unwrap();
-            g.meta.started = true;
             if let Some(m) = decided {
                 g.meta.permission_mode = Some(m.mode);
                 g.meta.permission_origin = Some(m.origin);
             }
         }
         self.save_meta()
+    }
+
+    /// 지금 프로세스에 질문(사용자 글·우편함 글·이어 가는 글)을 보냈다: 띄운 적 있는 세션으로 적는다 (다음에 띄우면 이어간다)
+    pub fn note_prompted(&self) {
+        {
+            let mut g = self.inner.lock().unwrap();
+            if g.meta.started {
+                return;
+            }
+            g.meta.started = true;
+        }
+        if let Err(e) = self.save_meta() {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+        self.notify_changed();
+    }
+
+    /// 프로세스를 띄우기 바로 전: 그 프로세스의 권한 모드는 넘기는 모드부터 (없으면 CLI가 알릴 때까지 모른다)
+    pub fn begin_process_mode(&self, launch_mode: Option<String>) {
+        self.inner.lock().unwrap().cli_mode = launch_mode;
+    }
+
+    /// 지금 프로세스의 권한 모드 (CLI가 알린 마지막 모드, 없으면 띄울 때 넘긴 모드)
+    pub fn cli_mode(&self) -> Option<String> {
+        self.inner.lock().unwrap().cli_mode.clone()
+    }
+
+    /// CLI가 바꿨다고 답한 모드 (`status` 줄은 답 뒤에 온다: 다음 바꾸기가 그 줄을 기다리지 않게)
+    pub fn note_cli_mode(&self, mode: &str) {
+        self.inner.lock().unwrap().cli_mode = Some(mode.to_string());
     }
 
     /// 지금 프로세스가 파일 후보에 비지 않은 답을 준 적이 있나 (로드맵 U-b, `Hub::file_suggestions`)
@@ -953,6 +990,9 @@ impl Session {
                     g.state = *s;
                     changed = true;
                 }
+            }
+            if let EventBody::SessionState(SessionStatePatch { permission_mode: Some(m), .. }) = &body {
+                g.cli_mode = Some(m.clone());
             }
             match &body {
                 EventBody::SessionState(p) => merge_agent_state(&mut g.agent_state, p),

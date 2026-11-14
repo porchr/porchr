@@ -1366,7 +1366,8 @@ assert seen >= 1 and not leaks, (seen, leaks[:5])
 PY
 pass "모든 시험 세션에서 porchr가 보낸 글(질문·우편함 글·흐름 보고)의 되돌림은 출력이 되지 않는다"
 
-# 제어 요청 (로드맵 U-b, Claude Code 2.1.323 모양): 입력창 @ 후보(session.file_suggestions). 가짜 claude가 진짜 모양으로 답한다
+# 제어 요청 (로드맵 U-b, Claude Code 2.1.323 모양): 입력창 @ 후보(session.file_suggestions), 권한 모드 바꾸기(session.permission_mode.set,
+# Shift+Tab). 가짜 claude가 진짜 모양으로 답한다
 "$BIN" stop > /dev/null
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_CONTROL_LOG="$TMP/control.log" PORCHR_FAKE_NAME_DIR="$TMP/names"
 mkdir -p "$TMP/names"
@@ -1429,6 +1430,45 @@ N="$(controls "$SA" | tr ' ' '\n' | grep -c '^file_suggestions$' || true)"; [ "$
 R="$(rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"없는이름zz\"}")"; same "$R" '{"suggestions": [], "source": "agent"}' || fail "색인이 있으면 빈 답은 그대로: $R"
 [ "$(raw_controls "$SA" file_suggestions | head -1)" = 'user e2e {"query": "mod1"}' ] || fail "원본 in 줄: by user: $(raw_controls "$SA" file_suggestions)"
 pass "session.file_suggestions: CLI의 후보, 빈 첫 답은 다시 묻고, 색인 뒤 빈 답은 그대로"
+
+# 권한 모드: 프로세스가 없으면 띄운 뒤 바꾼다. 첫 질문 전에도 initialize 답의 지금 모드가 머리줄에, 차례는 default → acceptEdits → plan →
+# (bypass: 그렇게 띄우지 않아 CLI가 거절 → 건너뛴다) → auto → default
+L0="$(launches)"
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SF\"}")" || fail "permission_mode.set: $R"
+[ "$R" = '{"mode": "acceptEdits"}' ] || fail "다음 모드: $R"
+[ "$(launches)" = "$((L0 + 1))" ] || fail "프로세스가 없으면 띄운다"
+tail -1 "$TMP/argv.log" | grep -q -- '"--session-id"' || fail "새 세션은 --session-id로"
+"$BIN" events "$SF" > "$TMP/pm.jsonl"
+python3 -I - "$TMP/pm.jsonl" <<'PY' || fail "initialize의 지금 모드 → 바뀐 모드: $(grep permissionMode "$TMP/pm.jsonl")"
+import json, sys
+evs = [json.loads(l) for l in open(sys.argv[1])]
+modes = [e["payload"]["permissionMode"] for e in evs if e["kind"] == "session_state" and "permissionMode" in e["payload"]]
+assert modes == ["default", "acceptEdits"], modes
+assert not [e for e in evs if e["kind"] == "turn_ended"]
+launch = [e["payload"] for e in evs if e["kind"] == "agent_launch"][0]
+assert {"file_suggestions", "set_permission_mode", "generate_session_title", "rename_session"} <= set(launch["controlRequests"]), launch["controlRequests"]
+PY
+[ "$(raw_controls "$SF" set_permission_mode)" = 'user e2e {"mode": "acceptEdits"}' ] || fail "원본 in 줄: 사용자가 누른 것 (by user, client): $(raw_controls "$SF" set_permission_mode)"
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SF\"}")"; [ "$R" = '{"mode": "plan"}' ] || fail "plan 다음: $R"
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SF\"}")"
+python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); assert r["mode"]=="auto" and [s["mode"] for s in r["skipped"]]==["bypassPermissions"] and "--dangerously-skip-permissions" in r["skipped"][0]["error"], r' "$R" || fail "bypass는 건너뛰고 auto: $R"
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SF\"}")"; [ "$R" = '{"mode": "default"}' ] || fail "auto 다음은 default: $R"
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SF\",\"mode\":\"bypassPermissions\"}")" && fail "정한 모드를 CLI가 거절하면 오류: $R"
+python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); assert r["code"]==1024 and "--dangerously-skip-permissions" in r["message"], r' "$R" || fail "AGENT_REFUSED와 CLI의 글: $R"
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SF\",\"mode\":\"manual\"}")"; [ "$R" = '{"mode": "default"}' ] || fail "manual은 CLI가 default로: $R"
+# 빨리 두 번 눌러도 한 칸씩 (세션마다 하나씩)
+rpcu session.permission_mode.set "{\"sessionId\":\"$SF\"}" > "$TMP/pm1" & P1=$!
+rpcu session.permission_mode.set "{\"sessionId\":\"$SF\"}" > "$TMP/pm2" & P2=$!
+wait "$P1" "$P2" || fail "두 번 누르기"
+[ "$(cat "$TMP/pm1" "$TMP/pm2" | sort | tr -d '\n')" = '{"mode": "acceptEdits"}{"mode": "plan"}' ] || fail "두 번 누르면 두 칸: $(cat "$TMP/pm1" "$TMP/pm2")"
+[ "$(launches)" = "$((L0 + 1))" ] || fail "띄운 프로세스에 계속 보낸다"
+pass "session.permission_mode.set: 띄운 뒤 바꾸기, 차례·건너뛰기·거절(AGENT_REFUSED)·manual, 빨리 눌러도 한 칸씩, 원본 by user"
+
+# 띄우기만 하고 질문 없이 끝난 프로세스는 대화 기록이 없다: 다음에는 --resume하지 않는다
+"$BIN" close "$SF" > /dev/null
+"$BIN" prompt "$SF" "로그인이 5분 뒤 풀린다. 고쳐줘" --wait > /dev/null
+tail -1 "$TMP/argv.log" | grep -q -- '"--session-id"' || fail "질문 없이 끝난 프로세스 뒤에도 --session-id: $(tail -1 "$TMP/argv.log")"
+pass "띄우기만 하고 질문 없이 끝난 프로세스 뒤는 --session-id (대화 기록이 없다)"
 
 "$BIN" stop > /dev/null
 unset PORCHR_FAKE_CONTROL_LOG PORCHR_FAKE_NAME_DIR

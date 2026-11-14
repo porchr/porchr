@@ -533,7 +533,10 @@ impl Hub {
     /// 턴을 연 뒤 글을 보낸다. 못 보내면 턴을 닫는다 (보내지 못했으면 idle, 프로세스가 없으면 exited)
     fn send_prompt(&self, s: &Arc<Session>, text: &str, by: &Author) -> Result<(), RpcError> {
         match s.with_process(|p| p.prompt(text, by)) {
-            Some(Ok(())) => Ok(()),
+            Some(Ok(())) => {
+                s.note_prompted();
+                Ok(())
+            }
             Some(Err(e)) => {
                 s.set_state(SessionState::Idle);
                 Err(rpc_err(code::INTERNAL, format!("{e:#}")))
@@ -586,6 +589,7 @@ impl Hub {
                 pass_env: claude.pass_env,
             };
             s.begin_run(adapter.name(), adapter.version(), &launch_id, None);
+            s.begin_process_mode(spec.permission_mode.clone());
             // 어댑터는 세션이 아니라 이 프로세스의 중계에 넘긴다: `/clear`로 새 세션에 넘어갈 수 있다 (ADR-0033)
             let sink = Arc::new(crate::route::ProcessSink::new(self.me.clone(), launch_id.clone(), s.clone()));
             self.routes.lock().unwrap().insert(launch_id.clone(), Arc::downgrade(&sink));

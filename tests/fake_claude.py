@@ -95,14 +95,23 @@ def load_turns(path):
     return turns
 
 
+def is_title_request(m):
+    return m.get("type") == "control_request" and (m.get("request") or {}).get("subtype") == "generate_session_title"
+
+
 def stdin_reader():
     for line in sys.stdin:
         line = line.strip()
         if line:
             try:
-                inbox.put(json.loads(line))
+                m = json.loads(line)
             except json.JSONDecodeError:
-                pass
+                continue
+            # 세션 제목은 턴과 따로 답한다: 진짜 claude(2.1.325)는 턴 도중에도 1초쯤에 답한다 (로드맵 U-b2). 각본 턴의 기다림 동안에도
+            if is_title_request(m):
+                threading.Thread(target=control, args=(m,), daemon=True).start()
+            else:
+                inbox.put(m)
     inbox.put(None)
 
 
@@ -132,6 +141,9 @@ def first_line_title(text):
     return None
 
 
+OUT_LOCK = threading.Lock()
+
+
 def out(m):
     if "session_id" in m:
         m = {**m, "session_id": SESSION[0]}
@@ -139,11 +151,13 @@ def out(m):
     if m.get("type") == "system" and m.get("subtype") == "init" and "permissionMode" in m:
         m = {**m, "permissionMode": MODE[0]}
     line = json.dumps(m, ensure_ascii=False)
-    if OUT_LOG:
-        with open(OUT_LOG, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
-    sys.stdout.write(line + "\n")
-    sys.stdout.flush()
+    # 세션 제목 답은 다른 스레드가 쓴다 (stdin_reader): 줄이 섞이지 않게
+    with OUT_LOCK:
+        if OUT_LOG:
+            with open(OUT_LOG, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
 
 
 REPLAY = "--replay-user-messages" in sys.argv

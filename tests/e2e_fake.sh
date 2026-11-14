@@ -842,7 +842,17 @@ grep -q '"session_id": *"'"$NEWC"'"' "$TMP/state/sessions/$SIDC/raw.jsonl" || fa
 head -1 "$TMP/state/sessions/$NEWC/raw.jsonl" | grep -q '"dir":"run".*"clearedFrom":"'"$SIDC"'"' || fail "새 세션 원본은 넘어온 실행의 머리줄부터: $(head -1 "$TMP/state/sessions/$NEWC/raw.jsonl")"
 "$BIN" events "$SIDC" > "$TMP/ev-clear-a.jsonl"
 "$BIN" events "$NEWC" > "$TMP/ev-clear-b.jsonl"
-tail -2 "$TMP/ev-clear-a.jsonl" | head -1 | grep -q '"kind":"session_cleared".*"clearedTo":"'"$NEWC"'".*"trigger":"clear"' || fail "앞 세션 끝에 이어짐: $(tail -3 "$TMP/ev-clear-a.jsonl")"
+# 앞 세션 끝(마지막 턴 끝 뒤)에 이어짐. 그 뒤에는 상태 신호와 세션 이름(제목 답은 언제 와도 된다, 로드맵 U-b2)만
+python3 -I - "$TMP/ev-clear-a.jsonl" "$NEWC" <<'PY' || fail "앞 세션 끝에 이어짐: $(tail -3 "$TMP/ev-clear-a.jsonl")"
+import json, sys
+evs = [json.loads(l) for l in open(sys.argv[1])]
+k = [e["kind"] for e in evs]
+i = max(j for j, x in enumerate(k) if x == "session_cleared")
+c = evs[i]["payload"]
+assert (c["clearedTo"], c["trigger"]) == (sys.argv[2], "clear"), c
+assert i > max(j for j, x in enumerate(k) if x == "turn_ended"), k
+assert set(k[i + 1:]) <= {"session_state", "session_renamed"}, k[i:]
+PY
 head -1 "$TMP/ev-clear-b.jsonl" | grep -q '"kind":"session_cleared".*"clearedFrom":"'"$SIDC"'"' || fail "새 세션 맨 앞에 이어짐: $(head -3 "$TMP/ev-clear-b.jsonl")"
 grep -q '"kind":"agent_launch".*"clearedFrom":"'"$SIDC"'"' "$TMP/ev-clear-b.jsonl" || fail "새 세션에도 넘어온 프로세스의 실행 기록"
 grep -q "$NEWC" <<<"$("$BIN" ls)" || fail "porchr ls에 새 세션"

@@ -593,7 +593,7 @@ impl Hub {
             };
             s.begin_run(adapter.name(), adapter.version(), &launch_id, None);
             s.begin_process_mode(spec.permission_mode.clone());
-            s.begin_process_names();
+            s.begin_process_names(spec.resume);
             // 어댑터는 세션이 아니라 이 프로세스의 중계에 넘긴다: `/clear`로 새 세션에 넘어갈 수 있다 (ADR-0033)
             let sink = Arc::new(crate::route::ProcessSink::new(self.me.clone(), launch_id.clone(), s.clone()));
             self.routes.lock().unwrap().insert(launch_id.clone(), Arc::downgrade(&sink));
@@ -607,8 +607,8 @@ impl Hub {
             if let Err(e) = s.set_process(p, decided) {
                 plog!("{}", t!("session.meta_save_failed", id = s.id, error = format!("{e:#}")));
             }
-            // 프로세스가 없을 때 바꾼 이름을 알린다 (로드맵 U-b)
-            self.tell_cli_name(s, &Author::porchr());
+            // 프로세스가 없을 때 바꾼 이름을 알린다 (로드맵 U-b. 이어가기면 CLI가 이어 온 이름을 본 뒤)
+            self.tell_cli_name_after_launch(s);
             if let Some(m) = shared {
                 if let Some(parent) = s.parent_id().and_then(|p| self.sessions.lock().unwrap().get(&p).cloned()) {
                     parent.decide_mode_if_undecided(&m);

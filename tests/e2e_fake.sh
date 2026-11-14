@@ -1510,7 +1510,8 @@ wait_for '[ "$(title_of "$SF")" = "CLI 쪽 이름 user" ]' || fail "CLI 쪽에�
 [ "$(raw_controls "$SF" rename_session | wc -l | tr -d ' ')" = 1 ] || fail "프로세스가 없으면 보내지 않는다"
 "$BIN" prompt "$SF" "다시" --wait > /dev/null
 tail -1 "$TMP/argv-ub.log" | grep -q -- '"--resume"' || fail "질문한 세션은 --resume"
-[ "$(raw_controls "$SF" rename_session | tail -1)" = 'porchr None {"title": "닫힌 뒤 이름"}' ] || fail "띄운 뒤 알린다: $(raw_controls "$SF" rename_session)"
+# 이어가기: CLI가 이어 온 이름(전 이름)을 알린 뒤 정한다. porchr에서 바꾼 이름이 이긴다
+wait_for '[ "$(raw_controls "$SF" rename_session | tail -1)" = '"'"'porchr None {"title": "닫힌 뒤 이름"}'"'"' ]' || fail "띄운 뒤 알린다: $(raw_controls "$SF" rename_session)"
 sleep 0.3
 [ "$(title_of "$SF")" = "닫힌 뒤 이름 user" ] || fail "--resume이 알린 전 이름은 받지 않는다: $(title_of "$SF")"
 # 다른 곳에서 바꾼 뒤 --resume: 그 이름을 사용자 이름으로 받고 되돌려 보내지 않는다
@@ -1524,10 +1525,20 @@ sleep 0.3
 "$BIN" rename "$SF" > /dev/null
 wait_for '[ "$(raw_controls "$SF" rename_session | wc -l | tr -d " ")" = 3 ]' || fail "지우면 자동 이름으로 알린다"
 [ "$(raw_controls "$SF" rename_session | tail -1)" = 'user porchr-cli {"title": "제목: 로그인이 5분 뒤 풀린다. 고쳐줘"}' ] || fail "자동 이름: $(raw_controls "$SF" rename_session)"
+# 첫 질문 전에 알린 이름은 Claude Code가 그 턴이 돌 때 기록한다: 질문 없이 끝나면 남지 않아 다음에 띄울 때 다시 알린다 (2.1.323으로 확인)
+SR="$("$BIN" new --cwd "$FILES")"
+"$BIN" rename "$SR" 첫 턴 전 이름 > /dev/null
+rpcu session.permission_mode.set "{\"sessionId\":\"$SR\"}" > /dev/null || fail "모드 바꾸기로 띄우기"
+wait_for '[ "$(raw_controls "$SR" rename_session)" = '"'"'porchr None {"title": "첫 턴 전 이름"}'"'"' ]' || fail "띄운 뒤 알린다: $(raw_controls "$SR" rename_session)"
+"$BIN" close "$SR" > /dev/null
+"$BIN" prompt "$SR" "첫 질문" --wait > /dev/null
+tail -1 "$TMP/argv-ub.log" | grep -q -- '"--session-id"' || fail "질문 없이 끝난 세션은 새로 연다"
+wait_for '[ "$(raw_controls "$SR" rename_session | wc -l | tr -d " ")" = 2 ]' || fail "질문 없이 끝난 프로세스에 알린 이름은 다시 알린다: $(raw_controls "$SR" rename_session)"
+[ "$(raw_controls "$SR" rename_session | tail -1)" = 'porchr None {"title": "첫 턴 전 이름"}' ] || fail "다시 알린 이름: $(raw_controls "$SR" rename_session)"
 N="$(cat "$TMP"/state/sessions/*/events.jsonl | grep -c 'session_title_changed' || true)"; [ "$N" = 0 ] || fail "session_title_changed는 이벤트가 되지 않는다 (원본에만): $N"
 grep -q '"subtype": *"session_title_changed"' "$TMP/state/sessions/$SF/raw.jsonl" || fail "원본에는 남는다"
 "$BIN" stop > /dev/null
 unset PORCHR_FAKE_CONTROL_LOG PORCHR_FAKE_NAME_DIR PORCHR_FAKE_TITLES
-pass "이름 알리기: 바꾸면 CLI에도(by user), 없으면 띄운 뒤(by porchr), CLI 쪽 이름은 사용자 이름으로 받고 되돌리지 않는다, session_title_changed는 상태 신호"
+pass "이름 알리기: 바꾸면 CLI에도(by user), 없으면 띄운 뒤(by porchr, 이어가기면 이어 온 이름을 본 뒤), CLI 쪽 이름은 사용자 이름으로 받고 되돌리지 않는다, 질문 없이 끝난 프로세스에 알린 이름은 다시, session_title_changed는 상태 신호"
 
 echo "PASS"

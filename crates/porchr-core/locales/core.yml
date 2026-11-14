@@ -337,6 +337,9 @@ session.meta_save_failed:
 session.cli_renamed:
   en: "session %{id}: the agent CLI named the session \"%{title}\" (renamed on the CLI side): taken as the user's name"
   ko: "세션 %{id}: 에이전트 CLI가 세션 이름을 \"%{title}\"(으)로 알렸다 (CLI 쪽에서 바꿨다): 사용자 이름으로 받는다"
+session.resume_name_overridden:
+  en: "session %{id}: the agent CLI resumed with the name \"%{heard}\"; telling it the name changed in porchr, \"%{name}\""
+  ko: "세션 %{id}: 에이전트 CLI가 이어 온 이름은 \"%{heard}\"였다: porchr에서 바꾼 이름 \"%{name}\"을(를) 알린다"
 session.title_failed:
   en: "session %{id}: could not get a session title from the agent CLI: %{error}"
   ko: "세션 %{id}: 에이전트 CLI에서 세션 제목을 받지 못했다: %{error}"

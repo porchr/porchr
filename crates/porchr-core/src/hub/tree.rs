@@ -57,16 +57,55 @@ impl Hub {
             return Err(rpc_err(code::INVALID_PARAMS, t!("hub.reorder_other_group", a = a.id, b = b.id)));
         }
         let _one = self.tree_lock.lock().unwrap();
-        let (old_a, old_b) = (a.order(), b.order());
-        let (new_a, new_b) = swapped((old_a, &a.id), (old_b, &b.id));
-        let failed = |e: anyhow::Error| rpc_err(code::INTERNAL, t!("hub.order_save_failed", error = format!("{e:#}")));
-        a.set_order(new_a).map_err(failed)?;
-        if let Err(e) = b.set_order(new_b) {
-            let _ = a.set_order(old_a);
-            return Err(failed(e));
+        // 그 묶음 전부: 같은 값이 있으면 묶음 안의 다른 세션 값도 올려야 자리가 한 칸만 바뀐다 (검토 R1)
+        let group: Vec<Arc<Session>> = {
+            let sessions = self.sessions.lock().unwrap();
+            let parent = a.parent_id();
+            sessions
+                .values()
+                .filter(|s| match &parent {
+                    None => s.parent_id().is_none() && s.cwd.as_os_str() == a.cwd.as_os_str(),
+                    Some(p) => s.parent_id().as_ref() == Some(p),
+                })
+                .cloned()
+                .collect()
+        };
+        let at = |id: &str| group.iter().position(|s| s.id == id).ok_or_else(|| rpc_err(code::SESSION_NOT_FOUND, t!("hub.session_not_found", key = id)));
+        let (ia, ib) = (at(&a.id)?, at(&b.id)?);
+        let old: Vec<u64> = group.iter().map(|s| s.order()).collect();
+        let new = reordered(&group.iter().zip(&old).map(|(s, &o)| (o, s.id.as_str())).collect::<Vec<_>>(), ia, ib);
+        // 바뀐 세션만 적는다. 하나라도 못 적으면 앞에서 적은 것을 되돌린다
+        let mut done: Vec<(&Arc<Session>, u64)> = vec![];
+        for ((s, &was), &now) in group.iter().zip(&old).zip(&new) {
+            if was == now {
+                continue;
+            }
+            if let Err(e) = s.set_order(now) {
+                for (d, was) in done.into_iter().rev() {
+                    let _ = d.set_order(was);
+                }
+                return Err(rpc_err(code::INTERNAL, t!("hub.order_save_failed", error = format!("{e:#}"))));
+            }
+            done.push((s, was));
         }
-        Ok(ReorderResult { session_id: a.id.clone(), order: new_a, with: b.id.clone(), with_order: new_b })
+        Ok(ReorderResult { session_id: a.id.clone(), order: new[ia], with: b.id.clone(), with_order: new[ib] })
     }
+}
+
+/// 묶음의 새 순서 값 (`group`과 같은 차례, `group`은 (순서 값, 세션 id)): `a`와 `b` 자리의 두 세션이 화면에서 자리를 바꾼다.
+/// 먼저 화면 차례(`(순서 값, id)`가 큰 것이 위)를 지킨 채 같은 값을 서로 다른 값으로 만들고(아래부터: 위는 바로 아래보다 적어도 1 크게.
+/// 값은 올리기만 해서 새로 만든 세션은 여전히 맨 위), 그 두 값을 맞바꾼다
+fn reordered(group: &[(u64, &str)], a: usize, b: usize) -> Vec<u64> {
+    let mut top_first: Vec<usize> = (0..group.len()).collect();
+    top_first.sort_by(|&i, &j| group[j].cmp(&group[i]));
+    let mut v: Vec<u64> = group.iter().map(|g| g.0).collect();
+    for k in (0..top_first.len().saturating_sub(1)).rev() {
+        let below = v[top_first[k + 1]];
+        let up = &mut v[top_first[k]];
+        *up = (*up).max(below.saturating_add(1));
+    }
+    v.swap(a, b);
+    v
 }
 
 /// 폴더 차례 파일 (상태 폴더)
@@ -153,21 +192,6 @@ fn write_folder_order(path: &Path, order: &FolderOrder) -> anyhow::Result<()> {
     std::fs::write(&tmp, serde_json::to_vec_pretty(&f)?)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
-}
-
-/// 두 세션의 새 순서 값: 맞바꾼다. 값이 같으면(같은 밀리초에 만든 세션) 맞바꿔도 자리가 그대로라(세션 id가 큰 것이 위),
-/// 아래였던 쪽(id가 작은 쪽)을 1 올린다
-fn swapped((a, a_id): (u64, &str), (b, b_id): (u64, &str)) -> (u64, u64) {
-    if a != b {
-        return (b, a);
-    }
-    match (a_id < b_id, a.checked_add(1)) {
-        (true, Some(up)) => (up, b),
-        (false, Some(up)) => (a, up),
-        // 더 올릴 수 없으면 위였던 쪽을 내린다
-        (true, None) => (a, b - 1),
-        (false, None) => (a - 1, b),
-    }
 }
 
 #[cfg(test)]
@@ -314,12 +338,63 @@ mod tests {
         (a.info().order, &a.id) > (b.info().order, &b.id)
     }
 
+    /// 맞바꾸기 전에 묶음을 화면 차례(`(order, id)`가 큰 것이 위)로 놓고 같은 값을 차례대로 다른 값으로 올린다 (검토 R1:
+    /// 같은 값이 셋 이상이면 한 칸이 아니라 더 뛰었다)
     #[test]
-    fn equal_order_values_still_swap_places() {
-        assert_eq!(swapped((5, "a"), (9, "b")), (9, 5));
-        assert_eq!(swapped((5, "a"), (5, "b")), (6, 5), "아래였던 쪽(id가 작은 쪽)을 올린다");
-        assert_eq!(swapped((5, "b"), (5, "a")), (5, 6));
-        assert_eq!(swapped((u64::MAX, "a"), (u64::MAX, "b")), (u64::MAX, u64::MAX - 1), "더 올릴 수 없으면 위였던 쪽을 내린다");
+    fn equal_order_values_move_one_place_only() {
+        assert_eq!(reordered(&[(5, "a"), (9, "b")], 0, 1), [9, 5], "다르면 맞바꾸기만");
+        assert_eq!(reordered(&[(5, "a"), (5, "b")], 0, 1), [6, 5], "같으면 아래였던 쪽(id가 작은 쪽)이 위로");
+        assert_eq!(reordered(&[(5, "b"), (5, "a")], 0, 1), [5, 6]);
+        // C(10,n) B(10,m) A(5,p): A와 B를 맞바꾸면 A는 B 자리 (C보다 위가 아니다)
+        assert_eq!(reordered(&[(10, "n"), (10, "m"), (5, "p")], 2, 1), [11, 5, 10]);
+        // D(6,0) B(5,b) A(5,a): A·B를 맞바꾸면 A는 D보다 아래
+        assert_eq!(reordered(&[(6, "0"), (5, "b"), (5, "a")], 2, 1), [7, 5, 6]);
+        // 값은 올리기만 한다: 맨 위 새 세션은 그대로 맨 위
+        assert_eq!(reordered(&[(100, "new"), (10, "x"), (10, "y")], 1, 2), [100, 11, 10]);
+    }
+
+    /// 트리 차례 (위부터): 순서 값이 큰 것이 위, 같으면 세션 id가 큰 것이 위
+    fn shown_order(v: &[Arc<Session>]) -> Vec<String> {
+        let mut v = v.to_vec();
+        v.sort_by_key(|s| std::cmp::Reverse((s.order(), s.id.clone())));
+        v.into_iter().map(|s| s.id.clone()).collect()
+    }
+
+    /// 검토 R1: 같은 값이 넷이어도 이웃과 한 칸만 바뀌고, 바뀐 세션은 모두 저장·알린다. 코어를 다시 띄워도 그 차례
+    #[test]
+    fn reorder_moves_one_place_even_with_many_equal_values() {
+        let paths = temp_paths();
+        let x = folder(&paths, "x");
+        let hub = load(&paths);
+        let ms: Vec<Arc<Session>> = (0..4).map(|_| hub.create("claude", &x, None).unwrap()).collect();
+        for m in &ms {
+            m.set_order(10).unwrap();
+        }
+        let before = shown_order(&ms);
+        let get = |id: &str| hub.resolve(id).unwrap();
+        let mut rx = hub.changes_tx.subscribe();
+        hub.reorder(&get(&before[2]), &get(&before[3])).unwrap();
+        assert_eq!(shown_order(&ms), [before[0].clone(), before[1].clone(), before[3].clone(), before[2].clone()], "아래 둘만 바뀐다");
+        let orders: std::collections::BTreeSet<u64> = ms.iter().map(|m| m.order()).collect();
+        assert_eq!((orders.len(), orders.iter().all(|&o| o >= 10)), (4, true), "서로 다른 값, 올리기만: {orders:?}");
+        let changed: std::collections::BTreeSet<String> =
+            std::iter::from_fn(|| rx.try_recv().ok()).filter_map(|c| if let SessionChange::Updated(i) = c { Some(i.session_id.clone()) } else { None }).collect();
+        for m in &ms {
+            assert_eq!(store::read_meta(m.dir()).unwrap().order, Some(m.order()), "저장");
+            if m.order() != 10 {
+                assert!(changed.contains(&m.id), "값이 바뀐 세션은 sessions.changed");
+            }
+        }
+        // 맨 위 둘
+        let now = shown_order(&ms);
+        hub.reorder(&get(&now[0]), &get(&now[1])).unwrap();
+        let want = [now[1].clone(), now[0].clone(), now[2].clone(), now[3].clone()];
+        assert_eq!(shown_order(&ms), want);
+        drop((ms, hub));
+        let hub = load(&paths);
+        let ms: Vec<Arc<Session>> = want.iter().map(|id| hub.resolve(id).unwrap()).collect();
+        assert_eq!(shown_order(&ms), want, "다시 띄워도 같은 차례");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
     /// 같은 묶음의 두 세션이 순서 값을 맞바꾼다. 다른 묶음·같은 세션은 거절하고, 코어를 다시 띄워도 남는다

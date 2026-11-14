@@ -93,6 +93,10 @@ impl Hub {
                 s.with_process(|p| p.close_input());
                 return Err(gone());
             }
+            // 프로세스가 끝난 세션을 질문 없이 띄웠다: 프로세스가 있으니 쉬는 상태다 (질문으로 띄우면 턴이 열며 바뀐다)
+            if s.state() == porchr_proto::SessionState::Exited && s.has_process() {
+                s.set_state(porchr_proto::SessionState::Idle);
+            }
         }
         let tries = match &mode {
             Some(m) => vec![m.clone()],
@@ -429,6 +433,11 @@ pub(crate) mod tests {
         s.exited(Some(0));
         hub.prompt(&s, "둘째".into(), &ui).unwrap();
         assert_eq!(agent.specs.lock().unwrap().last().map(|x| x.resume), Some(true));
+        // 끝난 프로세스 뒤 모드 바꾸기로 다시 띄우면 (이어가기) 쉬는 상태
+        s.exited(Some(0));
+        assert_eq!(s.state(), porchr_proto::SessionState::Exited);
+        hub.permission_mode_set(&s, None, &ui).await.unwrap();
+        assert_eq!((s.state(), agent.specs.lock().unwrap().last().map(|x| x.resume)), (porchr_proto::SessionState::Idle, Some(true)));
         std::fs::remove_dir_all(root).unwrap();
     }
 

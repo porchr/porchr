@@ -152,7 +152,11 @@ pub struct Channels {
 }
 
 impl Session {
-    pub fn open(meta: SessionMeta, dir: PathBuf, ch: &Channels, index: Arc<dyn Index>) -> Result<Arc<Self>> {
+    pub fn open(mut meta: SessionMeta, dir: PathBuf, ch: &Channels, index: Arc<dyn Index>) -> Result<Arc<Self>> {
+        // 더 새 코어가 적은 모르는 출처는 없는 것으로 (보내지도, `unknown`으로 다시 적지도 않는다, 검토 R10)
+        if meta.title_source == Some(TitleSource::Unknown) {
+            meta.title_source = None;
+        }
         let (log, reader) = JsonlEventLog::open(&dir, &meta.session_id, index.clone())?;
         let file_ts = std::fs::metadata(dir.join("events.jsonl"))
             .and_then(|m| m.modified())
@@ -1324,7 +1328,7 @@ fn last_activity(events: &[Event], file_ts: Option<u64>, created_ts: u64) -> u64
 fn shown_title(m: &SessionMeta) -> (Option<String>, Option<TitleSource>) {
     match (&m.user_title, &m.title) {
         (Some(u), _) => (Some(u.clone()), Some(TitleSource::User)),
-        (None, Some(t)) => (Some(t.clone()), Some(m.title_source.unwrap_or(TitleSource::Prompt))),
+        (None, Some(t)) => (Some(t.clone()), Some(m.title_source.filter(|s| *s != TitleSource::Unknown).unwrap_or(TitleSource::Prompt))),
         (None, None) => (None, None),
     }
 }
@@ -1542,6 +1546,23 @@ mod tests {
             assert_eq!(s.last_result().unwrap().text.as_deref(), Some("앞 뒤"), "기록에서 찾는 마지막 글도 이어진다");
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    /// 검토 R10: 더 새 코어가 적은 모르는 출처는 없는 것으로 다룬다 (`unknown`은 받는 쪽만 쓴다): 보내지도 다시 적지도 않는다
+    #[test]
+    fn an_unknown_title_source_is_treated_as_none() {
+        let dir = std::env::temp_dir().join(format!("porchr-session-test-{}", uuid::Uuid::new_v4()));
+        let mut v = serde_json::to_value(SessionMeta { title: Some("새 코어가 지은 이름".into()), ..meta(false) }).unwrap();
+        v["titleSource"] = "from_a_newer_core".into();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("session.json"), v.to_string()).unwrap();
+        let s = Session::open(store::read_meta(&dir).unwrap(), dir.clone(), &channels(), Arc::new(NoIndex)).unwrap();
+        let i = s.info();
+        assert_eq!((i.title.as_deref(), i.title_source), (Some("새 코어가 지은 이름"), Some(TitleSource::Prompt)), "없으면 첫 질문");
+        s.set_order(1).unwrap();
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("session.json")).unwrap()).unwrap();
+        assert!(saved.get("titleSource").is_none(), "unknown으로 다시 적지 않는다: {saved}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

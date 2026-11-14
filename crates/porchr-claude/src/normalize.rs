@@ -217,13 +217,15 @@ impl Tasks {
     }
 }
 
+/// 이 프로세스에서 머리줄(`session_state`)로 낸 칸 (낸 적이 없으면 None). 같은 값은 다시 내지 않는다. 프로세스마다 새로 시작해서, 다시 띄운
+/// 프로세스의 첫 `init`은 칸 전부를 낸다 (앞 실행의 도구 수·MCP 서버가 머리줄에 남지 않게, `initialize`·`mcp_status` 답이 먼저 왔어도)
 #[derive(Debug, Clone, PartialEq, Default)]
 struct InitSummary {
     model: Option<String>,
     permission_mode: Option<String>,
     login: Option<String>,
-    tools: u32,
-    mcp_servers: Vec<McpServerStatus>,
+    tools: Option<u32>,
+    mcp_servers: Option<Vec<McpServerStatus>>,
     agent_version: Option<String>,
 }
 
@@ -582,10 +584,10 @@ impl ClaudeNormalizer {
             .collect();
         now.sort();
         let init = self.last_init.get_or_insert_with(InitSummary::default);
-        if init.mcp_servers == now {
+        if init.mcp_servers.as_ref() == Some(&now) {
             return None;
         }
-        init.mcp_servers = now.clone();
+        init.mcp_servers = Some(now.clone());
         Some(SessionStatePatch { mcp_servers: Some(now), ..Default::default() })
     }
 
@@ -602,30 +604,28 @@ impl ClaudeNormalizer {
             model: str_of(v, "model").map(String::from),
             permission_mode: str_of(v, "permissionMode").map(String::from),
             login: str_of(v, "apiKeySource").map(|s| if s == "none" { "subscription".to_string() } else { format!("api_key:{s}") }),
-            tools: v["tools"].as_array().map(|a| a.len() as u32).unwrap_or(0),
-            mcp_servers: mcp,
+            tools: Some(v["tools"].as_array().map(|a| a.len() as u32).unwrap_or(0)),
+            mcp_servers: Some(mcp),
             agent_version: str_of(v, "claude_code_version").map(String::from),
         };
-        let prev = self.last_init.replace(now.clone());
-        let first = prev.is_none();
-        let o = prev.unwrap_or_default();
+        let o = self.last_init.replace(now.clone()).unwrap_or_default();
         let mut p = SessionStatePatch::default();
-        if first || o.model != now.model {
+        if o.model != now.model {
             p.model = now.model.clone();
         }
-        if first || o.permission_mode != now.permission_mode {
+        if o.permission_mode != now.permission_mode {
             p.permission_mode = now.permission_mode.clone();
         }
-        if first || o.login != now.login {
+        if o.login != now.login {
             p.login = now.login.clone();
         }
-        if first || o.tools != now.tools {
-            p.tools = Some(now.tools);
+        if o.tools != now.tools {
+            p.tools = now.tools;
         }
-        if first || o.mcp_servers != now.mcp_servers {
-            p.mcp_servers = Some(now.mcp_servers.clone());
+        if o.mcp_servers != now.mcp_servers {
+            p.mcp_servers = now.mcp_servers.clone();
         }
-        if first || o.agent_version != now.agent_version {
+        if o.agent_version != now.agent_version {
             p.agent_version = now.agent_version.clone();
         }
         let mut out = vec![];
@@ -2006,6 +2006,7 @@ mod tests {
         let init = json!({"type": "system", "subtype": "init", "model": "opus", "permissionMode": "acceptEdits", "tools": [], "mcp_servers": [], "slash_commands": []});
         let first = patches(&n.on_out(&init));
         assert_eq!((first[0].model.as_deref(), first[0].permission_mode.as_deref()), (Some("opus"), None), "같은 모드는 다시 내지 않는다");
+        assert_eq!((first[0].tools, first[0].mcp_servers.clone()), (Some(0), Some(vec![])), "다시 띄운 프로세스의 첫 init: 도구 0·MCP 없음도 낸다 (앞 실행 값이 남지 않게)");
         let plan = json!({"type": "system", "subtype": "init", "model": "opus", "permissionMode": "plan", "tools": [], "mcp_servers": [], "slash_commands": []});
         assert_eq!(patches(&n.on_out(&plan))[0].permission_mode.as_deref(), Some("plan"));
         let changed = json!({"type": "system", "subtype": "session_title_changed", "title": "Login fix", "uuid": "u", "session_id": "s"});

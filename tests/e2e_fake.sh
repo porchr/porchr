@@ -1366,4 +1366,71 @@ assert seen >= 1 and not leaks, (seen, leaks[:5])
 PY
 pass "모든 시험 세션에서 porchr가 보낸 글(질문·우편함 글·흐름 보고)의 되돌림은 출력이 되지 않는다"
 
+# 제어 요청 (로드맵 U-b, Claude Code 2.1.323 모양): 입력창 @ 후보(session.file_suggestions). 가짜 claude가 진짜 모양으로 답한다
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_CONTROL_LOG="$TMP/control.log" PORCHR_FAKE_NAME_DIR="$TMP/names"
+mkdir -p "$TMP/names"
+FILES="$TMP/files"; mkdir -p "$FILES/src/core" "$FILES/docs" "$FILES/.secret"
+git -C "$FILES" init -q
+printf 'ignored.log\n' > "$FILES/.gitignore"
+touch "$FILES/src/main.rs" "$FILES/src/core/mod1.rs" "$FILES/README.md" "$FILES/ignored.log" "$FILES/.secret/key" "$FILES/docs/Main-guide.md"
+# hello(e2e)를 한 연결로: 원본 in 줄의 client가 e2e
+rpcu() {
+  python3 -I - "$PORCHR_SOCKET" "$1" "$2" <<'PY'
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(30)
+for i, (m, p) in enumerate([("core.hello", {"client": "e2e", "version": "0", "protocol": 1}), (sys.argv[2], json.loads(sys.argv[3]))], 1):
+    s.sendall((json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}) + "\n").encode())
+buf = b""
+while True:
+    buf += s.recv(65536)
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        m = json.loads(line)
+        if m.get("id") == 2:
+            print(json.dumps(m.get("result", m.get("error")), ensure_ascii=False))
+            sys.exit(0 if "result" in m else 1)
+PY
+}
+# 그 세션(대화 id)에 가짜 claude가 받은 제어 요청 (띄울 때 늘 보내는 셋은 빼고)
+controls() { python3 -I -c 'import json,sys; print(" ".join(r["subtype"] for r in map(json.loads,open(sys.argv[1])) if r["session"]==sys.argv[2] and r["subtype"] not in ("initialize","mcp_status","get_settings")))' "$TMP/control.log" "$1" 2>/dev/null || true; }
+# 원본의 in 줄 중 그 제어 요청: "by client 요청" 줄마다
+raw_controls() { python3 -I - "$TMP/state/sessions/$1/raw.jsonl" "$2" <<'PY'
+import json, sys
+for l in open(sys.argv[1]):
+    r = json.loads(l)
+    m = r.get("msg") or {}
+    if r.get("dir") == "in" and isinstance(m, dict) and m.get("type") == "control_request" and m["request"].get("subtype") == sys.argv[2]:
+        print(r.get("by"), r.get("client"), json.dumps({k: v for k, v in m["request"].items() if k != "subtype"}, ensure_ascii=False))
+PY
+}
+# JSON 값으로 같은가 (키 차례는 보지 않는다)
+same() { python3 -I -c 'import json,sys; sys.exit(0 if json.loads(sys.argv[1])==json.loads(sys.argv[2]) else 1)' "$1" "$2"; }
+touch "$TMP/argv.log"
+launches() { wc -l < "$TMP/argv.log" | tr -d ' '; }
+title_of() { python3 -I -c 'import json,sys; [print(s.get("title",""), s.get("titleSource","")) for s in json.loads(sys.argv[1]) if s["sessionId"]==sys.argv[2]]' "$(rpc session.list '{}')" "$1"; }
+
+# 프로세스가 없으면 코어가 세션 폴더에서 찾는다 (claude를 띄우지 않는다): .gitignore를 따르고 숨은 것은 빼고, 빈 query면 맨 위
+SF="$("$BIN" new --cwd "$FILES")"
+L0="$(launches)"
+R="$(rpc session.file_suggestions "{\"sessionId\":\"$SF\",\"query\":\"\"}")" || fail "session.file_suggestions: $R"
+python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); p={s["path"] for s in r["suggestions"]}; assert r["source"]=="folder" and p=={"README.md","docs/","src/"}, r' "$R" || fail "빈 query는 폴더 맨 위 (숨은 것·.gitignore 빼고, 폴더는 끝 /): $R"
+R="$(rpc session.file_suggestions "{\"sessionId\":\"${SF:0:8}\",\"query\":\"MAIN\"}")" || fail "session.file_suggestions: $R"
+python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); p=[s["path"] for s in r["suggestions"]]; assert r["source"]=="folder" and set(p)=={"src/main.rs","docs/Main-guide.md"}, r' "$R" || fail "query는 대소문자 없이 경로에 맞춘다: $R"
+[ "$(launches)" = "$L0" ] || fail "폴더 후보는 claude를 띄우지 않는다"
+pass "session.file_suggestions: 프로세스가 없으면 폴더에서 (.gitignore·숨은 것 빼고, 띄우지 않는다)"
+
+# 프로세스의 @ 후보: 첫 답은 비고(색인을 만드는 중) 코어가 100ms마다 다시 묻는다. 비지 않은 답을 받은 뒤의 빈 답은 그대로
+SA="$("$BIN" new --cwd "$FILES")"
+"$BIN" prompt "$SA" "후보 시험" --wait > /dev/null
+R="$(rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"mod1\"}")" || fail "file_suggestions: $R"
+same "$R" '{"suggestions": [{"path": "src/core/mod1.rs"}], "source": "agent"}' || fail "CLI의 후보 (다시 물어서): $R"
+N="$(controls "$SA" | tr ' ' '\n' | grep -c '^file_suggestions$' || true)"; [ "$N" -ge 2 ] || fail "빈 첫 답 뒤 다시 묻는다: $N"
+R="$(rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"없는이름zz\"}")"; same "$R" '{"suggestions": [], "source": "agent"}' || fail "색인이 있으면 빈 답은 그대로: $R"
+[ "$(raw_controls "$SA" file_suggestions | head -1)" = 'user e2e {"query": "mod1"}' ] || fail "원본 in 줄: by user: $(raw_controls "$SA" file_suggestions)"
+pass "session.file_suggestions: CLI의 후보, 빈 첫 답은 다시 묻고, 색인 뒤 빈 답은 그대로"
+
+"$BIN" stop > /dev/null
+unset PORCHR_FAKE_CONTROL_LOG PORCHR_FAKE_NAME_DIR
+
 echo "PASS"

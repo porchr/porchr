@@ -287,6 +287,11 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             let s = hub.resolve(&p.session_id)?;
             to_value(hub.rename(&s, p.title)?)
         }
+        method::SESSION_FILE_SUGGESTIONS => {
+            let p: porchr_proto::rpc::FileSuggestionsParams = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            to_value(hub.file_suggestions(&s, &p.query, user).await)
+        }
         method::SESSION_REORDER => {
             let p: porchr_proto::rpc::ReorderParams = parse(params)?;
             let (a, b) = (hub.resolve(&p.session_id)?, hub.resolve(&p.with)?);

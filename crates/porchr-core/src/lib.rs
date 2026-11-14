@@ -17,6 +17,7 @@ pub mod adapter;
 pub mod board;
 pub mod commands;
 pub mod config;
+pub mod files;
 pub mod flow;
 pub mod hub;
 pub mod inbox;

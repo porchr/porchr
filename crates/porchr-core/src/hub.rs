@@ -26,6 +26,7 @@ use std::time::Duration;
 use tokio::sync::{broadcast, Notify};
 
 pub(crate) mod autocontinue;
+mod control;
 mod flow;
 mod mailbox;
 mod tree;
@@ -73,6 +74,8 @@ pub struct Hub {
     launch_gates: Mutex<std::collections::HashSet<String>>,
     /// 세션 트리의 차례 바꾸기는 하나씩 (`session.reorder`·`folder.reorder`가 읽고 맞바꾸고 적기까지)
     tree_lock: Mutex<()>,
+    /// 세션 폴더의 파일 후보 (`session.file_suggestions`의 폴더 쪽, 로드맵 U-b)
+    folders: crate::files::FolderCache,
 }
 
 /// 설정 파일을 (다시) 읽었을 때: 글 언어를 맞추고 맥락 보드 칸을 돌려준다 (읽지 못하면 없음). 알릴 것은 코어 기록에
@@ -231,6 +234,7 @@ impl Hub {
             flow_starting: Mutex::new(std::collections::HashSet::new()),
             launch_gates: Mutex::new(std::collections::HashSet::new()),
             tree_lock: Mutex::new(()),
+            folders: Default::default(),
         });
         hub.tag_flow_sessions();
         Ok(hub)

@@ -80,6 +80,8 @@ pub struct Session {
     flow: Mutex<Option<(String, u32, String)>>,
     /// 사용량 한도 자동 이어 가기 (로드맵 P4-4b): 기다리기와 잇달아 이어 간 수. 코어가 다시 뜨면 비어 있다
     pub(crate) auto: Mutex<crate::hub::autocontinue::AutoState>,
+    /// 지금 프로세스가 파일 후보에 비지 않은 답을 준 적이 있다 (색인이 있다, 로드맵 U-b). 띄울 때마다 지운다
+    suggestions_ready: std::sync::atomic::AtomicBool,
 }
 
 /// 이번 턴에 에이전트가 낸 마지막 글: 같은 메시지 id의 조각을 잇는다 (id가 없으면 이어 온 조각끼리)
@@ -213,6 +215,7 @@ impl Session {
             closing: std::sync::atomic::AtomicBool::new(false),
             flow: Mutex::new(None),
             auto: Mutex::new(Default::default()),
+            suggestions_ready: Default::default(),
         });
         s.restore_holds();
         s.queued.store(s.inbox.lock().unwrap().queued() as u32, Ordering::SeqCst);
@@ -634,6 +637,7 @@ impl Session {
     /// 띄운 프로세스를 둔다. `decided`: 처음 띄울 때 정한 권한 모드 (띄운 뒤에야 세션에 남긴다)
     pub fn set_process(&self, p: Box<dyn AgentProcess>, decided: Option<porchr_proto::EffectiveMode>) -> Result<()> {
         *self.process.lock().unwrap() = Some(p);
+        self.suggestions_ready.store(false, Ordering::SeqCst);
         {
             let mut g = self.inner.lock().unwrap();
             g.meta.started = true;
@@ -643,6 +647,15 @@ impl Session {
             }
         }
         self.save_meta()
+    }
+
+    /// 지금 프로세스가 파일 후보에 비지 않은 답을 준 적이 있나 (로드맵 U-b, `Hub::file_suggestions`)
+    pub fn suggestions_ready(&self) -> bool {
+        self.suggestions_ready.load(Ordering::SeqCst)
+    }
+
+    pub fn note_suggestions_ready(&self) {
+        self.suggestions_ready.store(true, Ordering::SeqCst);
     }
 
     /// 프로세스가 있으면 `f`를 부른다

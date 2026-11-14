@@ -24,7 +24,7 @@ pub const RATE_WINDOW_MS: u64 = 10 * 60 * 1000;
 
 impl Hub {
     /// 목록에 있는 세션인가 (지웠거나 지우는 중이 아니다)
-    fn listed(&self, s: &Arc<Session>) -> bool {
+    pub(super) fn listed(&self, s: &Arc<Session>) -> bool {
         self.sessions.lock().unwrap().get(&s.id).is_some_and(|x| Arc::ptr_eq(x, s))
     }
 
@@ -195,6 +195,14 @@ impl Hub {
         // 이 sub를 띄운 세션(과 `/clear`로 그 뒤를 잇는 세션)의 글로 여는 턴이면 끝 보고를 한다
         let report_to = s.spawned_by();
         let parents = report_to.as_deref().map(|p| self.family(p)).unwrap_or_default();
+        // 꺼낼 글이 사용자·다른 세션의 글이면 한도 이어 가기를 기다리던 것은 그만둔다 (로드맵 P4-4b)
+        if let Some(first) = s.with_inbox(|ib| ib.letters().iter().find(|l| !l.held).map(|l| l.from.clone())) {
+            let by = match first {
+                None => Author::user(None),
+                Some(f) => Author::agent(f),
+            };
+            self.auto_continue_preempt(s, &by);
+        }
         let batch = s
             .open_mail_turn(|letters| report_to.clone().filter(|_| letters.iter().any(|l| l.kind == SessionMessageKind::Message && l.from.as_ref().is_some_and(|f| parents.contains(f)))))
             .map_err(|e| rpc_err(code::INTERNAL, t!("mail.write_failed", locale = lang.code(), error = super::board_cause(&e, lang))))?;

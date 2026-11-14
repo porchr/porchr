@@ -4,7 +4,7 @@
 //! 이것이 가리키는 세션을 새 세션으로 바꾼다. 그 뒤의 원본 줄·이벤트는 새 세션 폴더에 간다 (한 줄이 두 파일에 나뉘지 않는다).
 //! porchr MCP 서버는 띄울 때의 세션 id를 들고 있으니, 코어는 MCP 보드 요청을 이 실행 id(`launchId`)로 찾아 지금 세션에 보낸다
 
-use crate::adapter::{AgentSink, RawIo};
+use crate::adapter::{AgentSink, RawIo, UsageLimitHit};
 use crate::hub::Hub;
 use crate::session::Session;
 use porchr_proto::{ElicitationRequest, EventBody, PermissionRequest};
@@ -18,11 +18,13 @@ pub struct ProcessSink {
     target: Mutex<Arc<Session>>,
     /// 이번 턴 끝에 어댑터가 알린 대화 id와 까닭. `turn_ended`를 받을 때 쓴다
     pending: Mutex<Option<(String, Option<String>)>>,
+    /// 이번 턴이 사용량 한도로 끝났다 (어댑터가 턴 끝 앞에 알린다, 로드맵 P4-4b)
+    limit: Mutex<Option<UsageLimitHit>>,
 }
 
 impl ProcessSink {
     pub fn new(hub: Weak<Hub>, launch_id: String, target: Arc<Session>) -> Self {
-        Self { hub, launch_id, target: Mutex::new(target), pending: Mutex::new(None) }
+        Self { hub, launch_id, target: Mutex::new(target), pending: Mutex::new(None), limit: Mutex::new(None) }
     }
 
     /// 이 프로세스가 지금 붙은 세션
@@ -77,6 +79,10 @@ impl AgentSink for ProcessSink {
             if let Some(p) = parent {
                 hub.deliver_logged(&p);
             }
+            // 사용량 한도로 끝난 턴: 우편함 글로 다음 턴이 열리지 않았으면 한도가 풀리길 기다렸다가 이어 간다 (로드맵 P4-4b)
+            if let Some(hit) = self.limit.lock().unwrap().take() {
+                hub.auto_continue_after_turn(&now, hit);
+            }
         }
     }
 
@@ -119,5 +125,9 @@ impl AgentSink for ProcessSink {
 
     fn conversation(&self, agent_session_id: &str, trigger: Option<&str>) {
         *self.pending.lock().unwrap() = Some((agent_session_id.to_string(), trigger.map(String::from)));
+    }
+
+    fn usage_limited(&self, hit: UsageLimitHit) {
+        *self.limit.lock().unwrap() = Some(hit);
     }
 }

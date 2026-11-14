@@ -176,8 +176,8 @@ help.search:
   en: "Search across sessions (prompts, answers, thoughts, tool titles, question dialogs, boards, agent output). Literal text, case-insensitive. Space-separated words must all appear; words in quotes like \"right pane\" must appear as one phrase, spaces included. Newest first"
   ko: "세션을 넘어 찾는다 (질문·답·생각·도구 제목·질문 창·보드·에이전트 출력). 글자 그대로, 대소문자는 가리지 않는다. 띄어 쓴 말은 모두 든 것, \"오른쪽 창\"처럼 따옴표로 묶으면 띄어쓰기까지 한 말. 최신 순"
 help.search.more:
-  en: "Open the message of a result's `id:seq` with `porchr ui <id> --seq <n>` (inside porchr-ui, the Search sessions window; in porchr-nvim, Space sg)"
-  ko: "결과의 `id:seq`는 `porchr ui <id> --seq <n>`으로 그 메시지에서 연다 (porchr-ui 안에서는 세션 찾기 창, porchr-nvim은 Space sg)"
+  en: "Open the message of a result's `id:seq` with `porchr ui <id> --seq <n>` (inside porchr-ui, the Search sessions window; in porchr-nvim, `<leader>sg`)"
+  ko: "결과의 `id:seq`는 `porchr ui <id> --seq <n>`으로 그 메시지에서 연다 (porchr-ui 안에서는 세션 찾기 창, porchr-nvim은 `<leader>sg`)"
 help.search.words:
   en: "Words to find"
   ko: "찾을 말"
@@ -200,8 +200,8 @@ help.search.json:
   en: "One JSON line per result (to pipe into fzf or jq)"
   ko: "결과마다 JSON 한 줄 (fzf·jq로 잇는다)"
 help.setup:
-  en: "Choose the permission mode new sessions start with (the first-run dialog, ADR-0024; the same answer as the porchr-ui dialog and porchr-nvim Space ap). Order: session option (new --permission-mode) > config file [claude] default_permission_mode > this answer > none (claude's own settings)"
-  ko: "새 세션을 어떤 권한 모드로 띄울지 고른다 (처음 실행 창, ADR-0024. porchr-ui의 창·porchr-nvim Space ap와 같은 답). 순서: 세션 옵션(new --permission-mode) > 설정 파일 [claude] default_permission_mode > 이 답 > 없음(claude 자기 설정)"
+  en: "Choose the permission mode new sessions start with (the first-run dialog, ADR-0024; the same answer as the porchr-ui dialog and porchr-nvim `<leader>ap`). Order: session option (new --permission-mode) > config file [claude] default_permission_mode > this answer > none (claude's own settings)"
+  ko: "새 세션을 어떤 권한 모드로 띄울지 고른다 (처음 실행 창, ADR-0024. porchr-ui의 창·porchr-nvim `<leader>ap`와 같은 답). 순서: 세션 옵션(new --permission-mode) > 설정 파일 [claude] default_permission_mode > 이 답 > 없음(claude 자기 설정)"
 help.setup.permission_mode:
   en: "Choose right away without asking: manual | auto | bypass (for other modes, use the config file or new --permission-mode)"
   ko: "묻지 않고 바로 고른다: manual | auto | bypass (다른 모드는 설정 파일이나 new --permission-mode로)"

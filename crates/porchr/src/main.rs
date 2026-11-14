@@ -252,7 +252,7 @@ enum Cmd {
     // 세션을 넘어 찾는다 (질문·답·생각·도구 제목·질문 창·보드·에이전트 출력). 글자 그대로, 대소문자는 가리지 않는다.
     // 띄어 쓴 말은 모두 든 것, "오른쪽 창"처럼 따옴표로 묶으면 띄어쓰기까지 한 말. 최신 순
     //
-    // 결과의 `id:seq`는 `porchr ui <id> --seq <n>`으로 그 메시지에서 연다 (porchr-ui 안에서는 세션 찾기 창, porchr-nvim은 Space sg)
+    // 결과의 `id:seq`는 `porchr ui <id> --seq <n>`으로 그 메시지에서 연다 (porchr-ui 안에서는 세션 찾기 창, porchr-nvim은 `<leader>sg`)
     #[command(about = t!("help.search").into_owned(), long_about = format!("{}\n\n{}", t!("help.search"), t!("help.search.more")))]
     Search {
         // 찾을 말
@@ -277,7 +277,7 @@ enum Cmd {
         #[arg(long, help = t!("help.search.json").into_owned())]
         json: bool,
     },
-    // 새 세션을 어떤 권한 모드로 띄울지 고른다 (처음 실행 창, ADR-0024. porchr-ui의 창·porchr-nvim Space ap와 같은 답).
+    // 새 세션을 어떤 권한 모드로 띄울지 고른다 (처음 실행 창, ADR-0024. porchr-ui의 창·porchr-nvim `<leader>ap`와 같은 답).
     // 순서: 세션 옵션(new --permission-mode) > 설정 파일 [claude] default_permission_mode > 이 답 > 없음(claude 자기 설정)
     #[command(about = t!("help.setup").into_owned())]
     Setup {

@@ -153,7 +153,7 @@ pub mod code {
     pub const HANDOFF_NOT_ALLOWED: i64 = 1022;
     /// 그런 흐름이나 넘기기가 없다
     pub const FLOW_NOT_FOUND: i64 = 1023;
-    /// 에이전트 CLI가 그 요청을 거절했다 (권한 모드: 바꿀 수 있는 모드가 없다, `data`에 모드마다 거절 글)
+    /// 에이전트 CLI가 그 요청을 거절했다 (권한 모드: 바꿀 수 있는 모드가 없다, `message`에 모드마다 거절 글, 정한 모드 하나면 CLI의 글 그대로)
     pub const AGENT_REFUSED: i64 = 1024;
     /// 에이전트 CLI가 제때 답하지 않았다 (제어 요청을 보냈는데 답이 오지 않았거나 프로세스가 끝났다)
     pub const AGENT_NO_ANSWER: i64 = 1025;

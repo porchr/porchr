@@ -224,9 +224,9 @@ pub struct SessionInfo {
     /// `title`의 출처. 옛 코어는 보내지 않는다 (그때는 늘 첫 질문)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_source: Option<TitleSource>,
-    /// 세션 트리의 순서 값: 같은 묶음(같은 폴더의 main끼리, 같은 main의 sub끼리) 안에서 큰 것이 위다. 처음엔 만든 시각(밀리초)이라
-    /// 새 세션이 맨 위, 사용자가 옮기면(`session.reorder`) 이웃과 값을 맞바꾼다. 같으면 세션 id로 가른다. 옛 코어는 보내지 않는다
-    /// (그때는 `createdTs`)
+    /// 세션 트리의 순서 값: 같은 묶음(같은 폴더의 main끼리, 같은 main의 sub끼리) 안에서 큰 것이 위다. 같으면 세션 id가 큰 것이 위.
+    /// 처음엔 만든 시각(밀리초)이라 새 세션이 맨 위, 사용자가 옮기면(`session.reorder`) 이웃과 값을 맞바꾼다 (같은 값이 있으면 묶음의
+    /// 차례를 지킨 채 값을 올려 서로 다르게 만든 뒤). 옛 코어는 보내지 않는다 (그때는 `createdTs`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u64>,
     /// 마지막 활동 시각 (유닉스 밀리초): 마지막 이벤트. 옛 코어는 보내지 않는다

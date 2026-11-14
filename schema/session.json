@@ -72,7 +72,7 @@
             "string",
             "null"
           ],
-          "description": "사람이 알아보는 자동 이름: 첫 질문의 앞부분 (U-b부터 에이전트 CLI가 만든 제목일 수도 있다)"
+          "description": "사람이 알아보는 자동 이름: 첫 질문의 앞부분 (에이전트 CLI가 만든 제목일 수도 있다)"
         },
         "titleSource": {
           "anyOf": [
@@ -99,7 +99,7 @@
           ],
           "format": "uint64",
           "minimum": 0,
-          "description": "세션 트리의 순서 값 ([`SessionInfo::order`](crate::SessionInfo::order)). 없으면 `created_ts` (사용자가 옮긴 적이 없다)"
+          "description": "세션 트리의 순서 값 (세션 목록의 `order`와 같다). 없으면 `createdTs` (사용자가 옮긴 적이 없다)"
         },
         "agentSessionId": {
           "type": [

@@ -504,7 +504,8 @@ pub struct DeleteResult {
 pub struct RenameParams {
     /// 앞 4글자 이상이 겹치지 않으면 줄여 써도 된다
     pub session_id: String,
-    /// 새 이름. 앞뒤 공백을 떼고 줄바꿈은 공백으로 바꾼다. 없거나 비었으면 사용자가 바꾼 이름을 지우고 자동 이름으로 되돌린다
+    /// 새 이름. 줄마다 앞뒤 공백을 떼고 공백 하나로 잇는다 (줄바꿈은 공백, 남은 제어 문자도 공백). 120글자를 넘으면 자르고 `…`를 붙인다.
+    /// 없거나 비었으면 사용자가 바꾼 이름을 지우고 자동 이름으로 되돌린다. 보이는 이름이 그대로면 아무것도 바꾸지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
 }
@@ -519,7 +520,8 @@ pub struct ReorderParams {
     pub with: String,
 }
 
-/// `session.reorder`의 결과: 맞바꾼 두 세션의 새 순서 값 (두 세션의 `sessions.changed`도 간다)
+/// `session.reorder`의 결과: 맞바꾼 두 세션의 새 순서 값. 값이 바뀐 세션마다 `sessions.changed`도 간다 (같은 값이 있으면 묶음의 다른
+/// 세션 값도 올린다)
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReorderResult {
@@ -975,7 +977,7 @@ pub struct SearchHit {
     pub ts: u64,
     /// 그 세션이 일한 폴더
     pub cwd: String,
-    /// 세션 이름 ([`SessionInfo`](crate::SessionInfo)의 `title`)
+    /// 세션 이름 (세션 목록의 `title`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// 서브에이전트 안쪽에서 나왔으면 부모 도구 호출 id (ADR-0023). 결과 줄에 `↳`

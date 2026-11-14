@@ -92,11 +92,12 @@ struct TurnText {
 }
 
 impl TurnText {
-    /// 이벤트 하나를 본다: 에이전트 글 조각(서브에이전트 안쪽은 빼고)은 잇고, 다른 이벤트는 id 없는 조각의 이음을 끊는다
+    /// 이벤트 하나를 본다: 에이전트 글 조각(서브에이전트 안쪽은 빼고)은 잇고, 다른 이벤트는 id 없는 조각의 이음을 끊는다.
+    /// 이름 바꾸기는 턴과 상관없는 기록이라 건너뛴다 (검토 R5)
     fn feed(&mut self, body: &EventBody) {
         match body {
             EventBody::AgentMessageChunk(c) if c.parent_tool_call_id().is_none() => self.add(c),
-            EventBody::AgentMessageChunk(_) => {}
+            EventBody::AgentMessageChunk(_) | EventBody::SessionRenamed(_) => {}
             _ => self.open = false,
         }
     }
@@ -153,17 +154,22 @@ pub struct Channels {
 impl Session {
     pub fn open(meta: SessionMeta, dir: PathBuf, ch: &Channels, index: Arc<dyn Index>) -> Result<Arc<Self>> {
         let (log, reader) = JsonlEventLog::open(&dir, &meta.session_id, index.clone())?;
-        let updated_ts = std::fs::metadata(dir.join("events.jsonl"))
+        let file_ts = std::fs::metadata(dir.join("events.jsonl"))
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(meta.created_ts);
+            .map(|d| d.as_millis() as u64);
         // 코어가 다시 떴을 때 프로세스는 없다. 한 번이라도 띄웠으면 exited로 둔다
         let state = if meta.started { SessionState::Exited } else { SessionState::Idle };
         let started = meta.started;
         // 지난 코어가 턴 도중에 죽었는지는 마지막 턴만 읽어서 본다 (권한 요청은 턴을 넘어가지 않는다)
         let last_turn = if started { reader.read_after(meta.turn_start_seq.saturating_sub(1))? } else { vec![] };
+        // 마지막 활동 시각: 마지막 턴부터 (띄운 적 없는 세션은 이벤트가 적어 다 읽는다). 이름 바꾸기는 빼고 본다 (검토 R5)
+        let updated_ts = if started {
+            last_activity(&last_turn, file_ts, meta.created_ts)
+        } else {
+            last_activity(&reader.read_after(0).unwrap_or_default(), file_ts, meta.created_ts)
+        };
         let board_path = dir.join(board::FILE_NAME);
         let inbox_dir = dir.clone();
         let s = Arc::new(Self {
@@ -939,7 +945,9 @@ impl Session {
             }
             match g.log.append(body) {
                 Ok(ev) => {
-                    g.updated_ts = ev.ts;
+                    if is_activity(&ev.body) {
+                        g.updated_ts = ev.ts;
+                    }
                     (Some(ev), changed)
                 }
                 Err(e) => {
@@ -1296,6 +1304,22 @@ pub(crate) fn read_board_file(path: &Path) -> Result<porchr_proto::Board> {
     }
 }
 
+/// 마지막 활동 시각을 올리는 이벤트인가: 이름 바꾸기(`session_renamed`)는 기록일 뿐 활동이 아니다 (검토 R5: 최근 순 목록에서 이름만 바꾼
+/// 세션이 위로 가지 않게)
+fn is_activity(body: &EventBody) -> bool {
+    !matches!(body, EventBody::SessionRenamed(_))
+}
+
+/// 코어가 세션을 열 때의 마지막 활동 시각: 읽은 이벤트 중 활동인 마지막 것. 읽은 이벤트가 없으면 이벤트 파일의 수정 시각, 이름 바꾸기만
+/// 있었으면 만든 시각
+fn last_activity(events: &[Event], file_ts: Option<u64>, created_ts: u64) -> u64 {
+    match events.iter().rev().find(|e| is_activity(&e.body)) {
+        Some(e) => e.ts,
+        None if events.is_empty() => file_ts.unwrap_or(created_ts),
+        None => created_ts,
+    }
+}
+
 /// 보이는 이름과 그 출처: 사용자가 바꾼 이름, 없으면 자동 이름 (출처가 적혀 있지 않으면 첫 질문: 출처 칸이 생기기 전 세션)
 fn shown_title(m: &SessionMeta) -> (Option<String>, Option<TitleSource>) {
     match (&m.user_title, &m.title) {
@@ -1485,6 +1509,39 @@ mod tests {
         assert_eq!(store::read_meta(&dir).unwrap().user_title.as_deref(), Some("복사해 둔 쪽"));
         assert_eq!(store::read_meta(&dir).unwrap().order, Some(5), "늦게 쓴 저장이 먼저 고친 칸을 되돌리지 않는다");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 검토 R5: 이름 바꾸기는 활동이 아니다. 마지막 활동 시각(`updatedTs`)을 올리지 않고(코어를 다시 띄워도), 턴 중간에 와도
+    /// 글 조각 잇기를 끊지 않는다
+    #[test]
+    fn renaming_is_not_activity() {
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(5));
+        for started in [false, true] {
+            let dir = std::env::temp_dir().join(format!("porchr-session-test-{}", uuid::Uuid::new_v4()));
+            let s = Session::open(meta(false), dir.clone(), &channels(), Arc::new(NoIndex)).unwrap();
+            s.begin_turn("질문");
+            AgentSink::event(&*s, EventBody::AgentMessageChunk(ContentChunk::text("앞 ", None)));
+            let before = s.info().updated_ts;
+            pause();
+            s.rename(Some("이름".into())).unwrap();
+            assert_eq!(s.info().updated_ts, before, "마지막 활동 시각 그대로");
+            AgentSink::event(&*s, EventBody::AgentMessageChunk(ContentChunk::text("뒤", None)));
+            assert_eq!(s.turn_text().as_deref(), Some("앞 뒤"), "id 없는 조각은 이름 바꾸기를 건너 이어진다");
+            AgentSink::event(&*s, EventBody::TurnEnded(TurnEnded::new("end_turn", false)));
+            if started {
+                s.emit(EventBody::SessionState(SessionStatePatch::state(SessionState::Exited)));
+            }
+            let ended = s.info().updated_ts;
+            pause();
+            s.rename(Some("이름 둘".into())).unwrap();
+            assert_eq!(s.info().updated_ts, ended);
+            drop(s);
+            let m = store::read_meta(&dir).unwrap();
+            let s = Session::open(SessionMeta { started, ..m }, dir.clone(), &channels(), Arc::new(NoIndex)).unwrap();
+            assert_eq!(s.info().updated_ts, ended, "다시 열어도 이름 바꾼 때가 아니다 (started={started})");
+            assert_eq!(s.last_result().unwrap().text.as_deref(), Some("앞 뒤"), "기록에서 찾는 마지막 글도 이어진다");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]

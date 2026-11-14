@@ -852,7 +852,7 @@ async fn cmd_handoff(paths: &Paths, session: String, report: Vec<String>, file: 
         (Some(f), _) => fs::read_to_string(&f).with_context(|| t!("cli.handoff.file_failed", path = f.display()).into_owned())?,
         (None, true) => {
             let r: SessionResult = c.call_as(method::SESSION_RESULT, SessionRef { session_id: session.clone() }).await?;
-            r.last_turn.and_then(|t| t.text).filter(|t| !t.trim().is_empty()).with_context(|| t!("cli.handoff.no_last"))?
+            last_report(r.last_turn)?
         }
         (None, false) => report.join(" "),
     };
@@ -875,6 +875,15 @@ async fn cmd_handoff(paths: &Paths, session: String, report: Vec<String>, file: 
         _ => bail!("{}", t!("cli.handoff.withdrawn")),
     }
     Ok(())
+}
+
+/// `porchr handoff --last`의 보고: 마지막으로 끝난 턴의 에이전트 글. 끝난 턴이 없는 것과 끝난 턴에 글이 없는 것(사용자가 멈춘 턴 등)은 까닭을 갈라 알린다
+fn last_report(last: Option<porchr_proto::rpc::TurnResult>) -> Result<String> {
+    let Some(turn) = last else { bail!("{}", t!("cli.handoff.no_turn")) };
+    match turn.text.filter(|t| !t.trim().is_empty()) {
+        Some(text) => Ok(text),
+        None => bail!("{}", t!("cli.handoff.no_text", reason = turn.stop_reason)),
+    }
 }
 
 fn short_id(id: &str) -> &str {
@@ -1232,5 +1241,27 @@ mod ls_tests {
         let list = vec![info("a1", 3, Some("a")), info("b", 2, None), info("a", 1, None), info("x1", 4, Some("gone")), info("a2", 5, Some("a")), info("b1", 6, Some("b"))];
         let ids: Vec<String> = super::main_then_subs(list).into_iter().map(|i| i.session_id).collect();
         assert_eq!(ids, ["a", "a1", "a2", "b", "b1", "x1"]);
+    }
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use porchr_proto::rpc::TurnResult;
+
+    fn turn(stop: &str, text: Option<&str>) -> TurnResult {
+        TurnResult { turn_start_seq: 1, seq: 5, stop_reason: stop.into(), is_error: false, text: text.map(String::from) }
+    }
+
+    /// 점검 B 고칠 것 2 (로드맵 P4-4b): 끝난 턴이 사용자 멈춤으로 글 없이 끝났는데 "아직 끝난 턴이 없다"고 했다
+    #[test]
+    fn last_report_tells_no_turn_from_a_turn_without_text() {
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        assert_eq!(super::last_report(Some(turn("end_turn", Some("보고")))).unwrap(), "보고");
+        let none = super::last_report(None).unwrap_err().to_string();
+        assert!(none.contains("아직 끝난 턴이 없다"), "{none}");
+        for text in [None, Some("  \n")] {
+            let e = super::last_report(Some(turn("cancelled", text))).unwrap_err().to_string();
+            assert!(e.contains("마지막으로 끝난 턴(cancelled)에 에이전트 글이 없다") && !e.contains("아직"), "{e}");
+        }
     }
 }

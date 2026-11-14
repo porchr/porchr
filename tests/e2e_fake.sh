@@ -197,6 +197,14 @@ grep -q "\[권한\] cancelled (agent)" "$TMP/cancel3.txt" || fail "에이전트�
 grep -q "\[턴 끝\] cancelled" "$TMP/cancel3.txt" || fail "턴이 cancelled로 끝나야 한다"
 LS="$("$BIN" ls)"; grep "$SID4" <<<"$LS" | grep -q "권한대기" && fail "남은 권한 요청이 없어야 한다"
 pass "권한 대기 중 cancel → 요청이 cancelled로 닫히고 턴도 cancelled"
+# 그 턴은 에이전트 글 없이 끝났다: handoff --last는 거절하고 까닭은 "끝난 턴에 글이 없다" (점검 B 고칠 것 2, 로드맵 P4-4b)
+OUT="$("$BIN" handoff "$SID4" --last 2>&1)" && fail "글 없이 끝난 턴은 넘기지 않는다: $OUT"
+grep -q "마지막으로 끝난 턴(cancelled)에 에이전트 글이 없다" <<<"$OUT" || fail "거절 까닭: $OUT"
+SIDN="$("$BIN" new --cwd "$SANDBOX")"
+OUT="$("$BIN" handoff "$SIDN" --last 2>&1)" && fail "끝난 턴이 없으면 넘기지 않는다: $OUT"
+grep -q "아직 끝난 턴이 없다" <<<"$OUT" || fail "거절 까닭 (턴 없음): $OUT"
+"$BIN" rm "$SIDN" > /dev/null
+pass "handoff --last 거절 까닭: 끝난 턴이 없다 / 끝난 턴(cancelled)에 에이전트 글이 없다"
 
 # 권한 모드 옵션 (ADR-0009): 세션 옵션 > porchr 설정 > 없음(settings.json)
 "$BIN" stop > /dev/null

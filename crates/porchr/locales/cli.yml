@@ -339,9 +339,12 @@ cli.ls.flow_step:
 cli.handoff.file_failed:
   en: "could not read %{path}"
   ko: "%{path} 를 읽지 못했다"
-cli.handoff.no_last:
+cli.handoff.no_turn:
   en: "the session has no last message to hand off (no turn has ended yet)"
   ko: "넘길 마지막 글이 없다 (아직 끝난 턴이 없다)"
+cli.handoff.no_text:
+  en: "the session has no last message to hand off (the last turn ended (%{reason}) without an agent message)"
+  ko: "넘길 마지막 글이 없다 (마지막으로 끝난 턴(%{reason})에 에이전트 글이 없다)"
 cli.handoff.no_report:
   en: "give a report (text, --file or --last)"
   ko: "보고를 준다 (글, --file, --last)"

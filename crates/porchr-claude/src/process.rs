@@ -2,9 +2,13 @@
 
 use crate::normalize::{ClaudeNormalizer, Out};
 use anyhow::{Context, Result};
-use porchr_core::adapter::{AgentProcess, AgentSink, Answer, Author, ElicitationAnswer, Pending, RawIo};
-use porchr_proto::{ElicitationAction, PermissionOptionKind};
+use porchr_core::adapter::{
+    answered, AgentProcess, AgentSink, Answer, Author, ControlAnswer, ControlError, ControlReply, ControlRequest, ControlResult, ElicitationAnswer, Pending,
+    RawIo,
+};
+use porchr_proto::{ElicitationAction, EventBody, PermissionOptionKind};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -19,6 +23,69 @@ pub const DECLINE_MESSAGE: &str = "The user did not answer the question (porchr)
 /// 표준 입력에 쓸 줄과 그 입력을 보낸 주체. 원본에는 쓰는 쪽([`writer_loop`])이 쓸 때 남긴다
 pub type Outgoing = (String, Author);
 
+/// 답을 기다리는 제어 요청 (로드맵 U-b): 요청 id → 무슨 요청이었나와 채울 곳. 읽는 쪽이 그 id의 `control_response`를 받으면 채우고,
+/// 프로세스가 끝나면 남은 것을 모두 "답 없음"으로 채운다
+pub type Waiters = Arc<Mutex<HashMap<String, Waiter>>>;
+
+pub struct Waiter {
+    kind: ControlKind,
+    tx: tokio::sync::oneshot::Sender<ControlResult>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ControlKind {
+    FileSuggestions,
+    SetPermissionMode,
+    GenerateTitle,
+    RenameSession,
+}
+
+/// 제어 요청 → Claude Code의 요청 (subtype, 칸)
+fn claude_request(req: &ControlRequest) -> (ControlKind, &'static str, Value) {
+    use crate::normalize::{FILE_SUGGESTIONS, GENERATE_SESSION_TITLE, RENAME_SESSION, SET_PERMISSION_MODE};
+    match req {
+        ControlRequest::FileSuggestions { query } => (ControlKind::FileSuggestions, FILE_SUGGESTIONS, json!({"query": query})),
+        ControlRequest::SetPermissionMode { mode } => (ControlKind::SetPermissionMode, SET_PERMISSION_MODE, json!({"mode": mode})),
+        // persist: Claude Code 기록(jsonl)에도 `ai-title`로 남긴다 (Claude Code 터미널이 스스로 제목을 만들 때처럼)
+        ControlRequest::GenerateTitle { description } => (ControlKind::GenerateTitle, GENERATE_SESSION_TITLE, json!({"description": description, "persist": true})),
+        ControlRequest::RenameSession { title } => (ControlKind::RenameSession, RENAME_SESSION, json!({"title": title})),
+    }
+}
+
+/// `control_response` 한 줄을 그 요청의 답으로. 성공이면 `response.response`, 오류면 `response.error`·`error_code`
+fn control_reply(kind: ControlKind, v: &Value) -> ControlResult {
+    let r = &v["response"];
+    if r["subtype"].as_str() != Some("success") {
+        let message = r["error"].as_str().map(String::from).unwrap_or_else(|| r.to_string());
+        return Err(ControlError::Refused { message, code: r["error_code"].as_str().map(String::from) });
+    }
+    let body = &r["response"];
+    Ok(match kind {
+        ControlKind::FileSuggestions => ControlReply::FileSuggestions(
+            body["suggestions"].as_array().into_iter().flatten().filter_map(|s| s["path"].as_str()).map(String::from).collect(),
+        ),
+        ControlKind::SetPermissionMode => ControlReply::PermissionMode(body["mode"].as_str().unwrap_or_default().to_string()),
+        ControlKind::GenerateTitle => ControlReply::Title(body["title"].as_str().map(String::from)),
+        ControlKind::RenameSession => ControlReply::Renamed,
+    })
+}
+
+/// 이 줄이 기다리는 제어 요청의 답이면 그 요청을 꺼낸다
+fn take_waiter(waiters: &Waiters, v: &Value) -> Option<Waiter> {
+    if v["type"].as_str() != Some("control_response") {
+        return None;
+    }
+    let rid = v["response"]["request_id"].as_str()?;
+    waiters.lock().unwrap().remove(rid)
+}
+
+/// 프로세스가 끝났다: 기다리던 것을 모두 "답 없음"으로
+pub fn fail_waiters(waiters: &Waiters) {
+    for (_, w) in waiters.lock().unwrap().drain() {
+        let _ = w.tx.send(Err(ControlError::NoAnswer));
+    }
+}
+
 pub struct ClaudeProcess {
     /// close_input이 비운다. 비면 표준 입력이 닫힌다
     tx: Mutex<Option<mpsc::UnboundedSender<Outgoing>>>,
@@ -28,11 +95,19 @@ pub struct ClaudeProcess {
     settings_asks: Arc<AtomicU8>,
     /// 보낸 글: normalize.rs가 되돌림과 맞댄다 (로드맵 P4-4, [`crate::normalize::SentPrompts`])
     sent: crate::normalize::SentPrompts,
+    /// 답을 기다리는 제어 요청 (읽는 쪽과 같이 쥔다, 로드맵 U-b)
+    waiters: Waiters,
 }
 
 impl ClaudeProcess {
     pub fn new(tx: mpsc::UnboundedSender<Outgoing>, interrupt_sent: Arc<AtomicBool>, kill: Arc<Notify>) -> Self {
-        Self { tx: Mutex::new(Some(tx)), interrupt_sent, kill, settings_asks: Arc::new(AtomicU8::new(0)), sent: Default::default() }
+        Self { tx: Mutex::new(Some(tx)), interrupt_sent, kill, settings_asks: Arc::new(AtomicU8::new(0)), sent: Default::default(), waiters: Default::default() }
+    }
+
+    /// 읽는 쪽([`reader_loop`])과 같이 쥘 기다리는 제어 요청
+    pub fn with_waiters(mut self, waiters: Waiters) -> Self {
+        self.waiters = waiters;
+        self
     }
 
     /// normalize.rs와 같이 쥘 보낸 글 ([`crate::ClaudeNormalizer::with_sent_prompts`])
@@ -142,6 +217,24 @@ impl AgentProcess for ClaudeProcess {
     fn kill(&self) {
         self.kill.notify_one();
     }
+
+    fn control(&self, req: ControlRequest, by: &Author) -> ControlAnswer {
+        let (kind, subtype, fields) = claude_request(&req);
+        let (rid, line) = crate::normalize::porchr_request_with(subtype, fields);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        {
+            let mut w = self.waiters.lock().unwrap();
+            // 기다리기를 그만둔 것(코어가 제때 받지 못하고 놓았다)은 답이 오기 전에 치운다
+            w.retain(|_, x| !x.tx.is_closed());
+            // 보내기 전에 둔다: 보낸 뒤에 두면 답을 먼저 읽을 수 있다
+            w.insert(rid.clone(), Waiter { kind, tx });
+        }
+        if self.send(line, by).is_err() {
+            self.waiters.lock().unwrap().remove(&rid);
+            return answered(Err(ControlError::NoAnswer));
+        }
+        rx
+    }
 }
 
 /// 받은 줄을 표준 입력에 쓴다. 보내는 쪽이 모두 사라지면 끝나고, 표준 입력이 닫힌다 → claude가 EOF를 보고 끝난다.
@@ -156,18 +249,43 @@ pub async fn writer_loop<W: AsyncWrite + Unpin>(mut stdin: W, mut rx: mpsc::Unbo
     }
 }
 
-/// 받은 줄 하나: 원본에는 받은 바이트 그대로, 이벤트는 읽은 값으로 (JSON이 아니면 `{"_raw": 줄}`, UTF-8이 아니면 고친 글).
-/// 빈 줄은 원본에만 남긴다
-fn on_line(line: &[u8], sink: &Arc<dyn AgentSink>, weak: &mpsc::WeakUnboundedSender<Outgoing>, norm: &mut ClaudeNormalizer) {
-    sink.raw(RawIo::Out(line));
-    if line.iter().all(u8::is_ascii_whitespace) {
-        return;
+/// 읽는 쪽이 쥐는 것: 넘길 곳, 표준 입력(약한 핸들: 그래야 close_input으로 닫힌다), 변환, 답을 기다리는 제어 요청
+pub struct Reader {
+    pub sink: Arc<dyn AgentSink>,
+    pub weak: mpsc::WeakUnboundedSender<Outgoing>,
+    pub norm: ClaudeNormalizer,
+    pub waiters: Waiters,
+}
+
+impl Reader {
+    /// 받은 줄 하나: 원본에는 받은 바이트 그대로, 이벤트는 읽은 값으로 (JSON이 아니면 `{"_raw": 줄}`, UTF-8이 아니면 고친 글).
+    /// 빈 줄은 원본에만 남긴다
+    fn line(&mut self, line: &[u8]) {
+        self.sink.raw(RawIo::Out(line));
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return;
+        }
+        let v: Value = match std::str::from_utf8(line) {
+            Ok(t) => serde_json::from_str(t).unwrap_or_else(|_| json!({ "_raw": t })),
+            Err(_) => json!({ "_raw": String::from_utf8_lossy(line) }),
+        };
+        // 코어가 기다리는 제어 요청의 답 (로드맵 U-b): 다른 줄과 같이 원본에 남기고 normalize에도 넘긴 뒤 채운다
+        let waiting = take_waiter(&self.waiters, &v).map(|w| (control_reply(w.kind, &v), w.tx));
+        // 권한 모드가 바뀌었다: CLI의 `status` 줄은 답 뒤에 온다. 답을 채우기 전에 머리줄을 고친다 (같은 모드의 `status`는 다시 내지 않는다)
+        if let Some((Ok(ControlReply::PermissionMode(mode)), _)) = &waiting {
+            if let Some(p) = self.norm.mode_changed(mode) {
+                self.sink.event(EventBody::SessionState(p));
+            }
+        }
+        self.value(&v);
+        if let Some((result, tx)) = waiting {
+            let _ = tx.send(result);
+        }
     }
-    let v: Value = match std::str::from_utf8(line) {
-        Ok(t) => serde_json::from_str(t).unwrap_or_else(|_| json!({ "_raw": t })),
-        Err(_) => json!({ "_raw": String::from_utf8_lossy(line) }),
-    };
-    for out in norm.on_out(&v) {
+
+    fn value(&mut self, v: &Value) {
+        let (sink, weak) = (&self.sink, &self.weak);
+        for out in self.norm.on_out(v) {
             match out {
                 Out::Event(body) => sink.event(body),
                 Out::PermissionRequested(req, data) => sink.permission_requested(req, data),
@@ -175,6 +293,7 @@ fn on_line(line: &[u8], sink: &Arc<dyn AgentSink>, weak: &mpsc::WeakUnboundedSen
                 Out::Withdrawn(rid) => sink.request_withdrawn(&rid),
                 Out::Conversation { agent_session_id, trigger } => sink.conversation(&agent_session_id, trigger.as_deref()),
                 Out::UsageLimited(hit) => sink.usage_limited(hit),
+                Out::TitleChanged(title) => sink.agent_title_changed(&title),
                 // 모르는 제어 요청: 오류로 답한다. 무엇을 물었고 무엇이라 답했는지는 normalize가 agent_output으로 낸다 (ADR-0023)
                 Out::Unsupported { request_id, subtype } => {
                     let line = crate::normalize::unsupported_reply(&request_id, &subtype).to_string();
@@ -189,31 +308,24 @@ fn on_line(line: &[u8], sink: &Arc<dyn AgentSink>, weak: &mpsc::WeakUnboundedSen
                 }
             }
         }
+    }
 }
 
 /// 표준 출력을 줄마다 읽는다. 바이트로 읽어서 UTF-8이 아닌 줄에도 멈추지 않는다 (멈추면 파이프가 차서 claude가 막힌다, 검토 R8).
 /// 끝나면 표준 에러를 다 읽을 때까지(2초까지) 기다린 뒤 `exited`: 늦은 표준 에러 줄이 다음 실행의 머리줄 뒤로 가지 않게 (검토 R7a)
-pub async fn reader_loop(
-    sink: Arc<dyn AgentSink>,
-    mut child: Child,
-    stdout: ChildStdout,
-    weak: mpsc::WeakUnboundedSender<Outgoing>,
-    mut norm: ClaudeNormalizer,
-    kill: Arc<Notify>,
-    stderr_done: tokio::task::JoinHandle<()>,
-) {
+pub async fn reader_loop(mut child: Child, stdout: ChildStdout, kill: Arc<Notify>, stderr_done: tokio::task::JoinHandle<()>, mut r: Reader) {
     let mut rd = BufReader::new(stdout);
     // read_until은 select에서 끊겨도 읽은 것을 buf에 둔다: 줄을 다 다룬 뒤에만 비운다
     let mut buf = Vec::new();
     loop {
-        let r = tokio::select! {
-            r = rd.read_until(b'\n', &mut buf) => r,
+        let got = tokio::select! {
+            got = rd.read_until(b'\n', &mut buf) => got,
             _ = kill.notified() => {
                 let _ = child.start_kill();
                 continue;
             }
         };
-        match r {
+        match got {
             Ok(0) => break,
             Ok(_) => {}
             Err(e) => {
@@ -221,21 +333,23 @@ pub async fn reader_loop(
                 break;
             }
         }
-        on_line(buf.strip_suffix(b"\n").unwrap_or(&buf), &sink, &weak, &mut norm);
+        r.line(buf.strip_suffix(b"\n").unwrap_or(&buf));
         buf.clear();
     }
     if !buf.is_empty() {
-        on_line(&buf, &sink, &weak, &mut norm);
+        r.line(&buf);
     }
+    // 답이 더 오지 않는다
+    fail_waiters(&r.waiters);
     let status = child.wait().await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), stderr_done).await;
     // 도는 백그라운드 작업도 프로세스와 같이 없어진다 (로드맵 8b3)
-    for out in norm.on_exit() {
+    for out in r.norm.on_exit() {
         if let Out::Event(body) = out {
-            sink.event(body);
+            r.sink.event(body);
         }
     }
-    sink.exited(status.ok().and_then(|s| s.code()));
+    r.sink.exited(status.ok().and_then(|s| s.code()));
 }
 
 #[cfg(test)]
@@ -295,5 +409,97 @@ mod tests {
         writer.await.unwrap();
         assert!(p.prompt("둘", &Author::user(None)).is_err());
         assert_eq!(sink.lines().len(), 1, "닫힌 뒤에는 남기지 않는다");
+    }
+
+    /// 이벤트와 알린 이름을 모은다
+    #[derive(Default)]
+    struct Seen {
+        events: Mutex<Vec<EventBody>>,
+        titles: Mutex<Vec<String>>,
+    }
+    impl AgentSink for Seen {
+        fn raw(&self, _: RawIo<'_>) {}
+        fn event(&self, e: EventBody) {
+            self.events.lock().unwrap().push(e);
+        }
+        fn permission_requested(&self, _: PermissionRequest, _: Value) {}
+        fn elicitation_requested(&self, _: ElicitationRequest, _: Value) {}
+        fn request_withdrawn(&self, _: &str) {}
+        fn exited(&self, _: Option<i32>) {}
+        fn agent_title_changed(&self, title: &str) {
+            self.titles.lock().unwrap().push(title.to_string());
+        }
+    }
+
+    fn sent_request(rx: &mut mpsc::UnboundedReceiver<Outgoing>) -> (String, Value, Author) {
+        let (line, by) = rx.try_recv().expect("보낸 줄");
+        let v: Value = serde_json::from_str(&line).unwrap();
+        (v["request_id"].as_str().unwrap().to_string(), v["request"].clone(), by)
+    }
+
+    /// 로드맵 U-b: 제어 요청은 요청 id마다 기다린다. 늦게 보낸 것의 답이 먼저 와도 제 답을 받고, 오류는 CLI의 글·코드 그대로,
+    /// 프로세스가 끝나면 남은 것은 "답 없음". 표준 입력에 쓰는 줄은 그 CLI의 요청 모양이고 보낸 주체가 같이 간다
+    #[tokio::test]
+    async fn control_requests_wait_for_their_own_answers() {
+        let sink = Arc::new(Seen::default());
+        let dyn_sink: Arc<dyn AgentSink> = sink.clone();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let waiters = Waiters::default();
+        let p = ClaudeProcess::new(tx.clone(), Arc::new(AtomicBool::new(false)), Arc::new(Notify::new())).with_waiters(waiters.clone());
+        let ui = Author::user(Some("porchr-ui".into()));
+        let a = p.control(ControlRequest::FileSuggestions { query: "mod".into() }, &ui);
+        let b = p.control(ControlRequest::SetPermissionMode { mode: "bypassPermissions".into() }, &ui);
+        let c = p.control(ControlRequest::GenerateTitle { description: "로그인 고치기".into() }, &Author::porchr());
+        let d = p.control(ControlRequest::RenameSession { title: "내 이름".into() }, &ui);
+        let (ra, qa, by_a) = sent_request(&mut rx);
+        let (rb, qb, _) = sent_request(&mut rx);
+        let (rc, qc, by_c) = sent_request(&mut rx);
+        let (rd, qd, _) = sent_request(&mut rx);
+        assert_eq!((qa, by_a), (json!({"subtype": "file_suggestions", "query": "mod"}), ui.clone()), "사용자가 친 것은 그 사용자·클라이언트");
+        assert_eq!(qb, json!({"subtype": "set_permission_mode", "mode": "bypassPermissions"}));
+        assert_eq!((qc, by_c), (json!({"subtype": "generate_session_title", "description": "로그인 고치기", "persist": true}), Author::porchr()));
+        assert_eq!(qd, json!({"subtype": "rename_session", "title": "내 이름"}));
+        assert!(ra.starts_with("porchr-file-suggestions-") && rc.starts_with("porchr-generate-session-title-"), "{ra} {rc}");
+
+        let mut r = Reader { sink: dyn_sink, weak: tx.downgrade(), norm: ClaudeNormalizer::new("/w".into(), Arc::new(AtomicBool::new(false))), waiters: waiters.clone() };
+        let mut line = |v: Value| r.line(v.to_string().as_bytes());
+        line(json!({"type": "control_response", "response": {"subtype": "error", "request_id": rb, "error": "Cannot set permission mode to bypassPermissions", "error_code": "bypass_not_launched"}}));
+        line(json!({"type": "system", "subtype": "session_title_changed", "title": "내 이름", "uuid": "u1", "session_id": "s"}));
+        line(json!({"type": "control_response", "response": {"subtype": "success", "request_id": rd}}));
+        line(json!({"type": "control_response", "response": {"subtype": "success", "request_id": ra, "response": {"suggestions": [{"path": "src/core/mod1.rs"}, {"path": "src/"}], "cwd": "/w"}}}));
+        assert_eq!(b.await.unwrap(), Err(ControlError::Refused { message: "Cannot set permission mode to bypassPermissions".into(), code: Some("bypass_not_launched".into()) }));
+        assert_eq!(d.await.unwrap(), Ok(ControlReply::Renamed), "response 칸이 없는 성공");
+        assert_eq!(a.await.unwrap(), Ok(ControlReply::FileSuggestions(vec!["src/core/mod1.rs".into(), "src/".into()])));
+        assert_eq!(sink.titles.lock().unwrap().clone(), ["내 이름"], "session_title_changed는 코어에 알린다");
+        assert!(sink.events.lock().unwrap().is_empty(), "답과 이름 신호는 이벤트가 아니다: {:?}", sink.events.lock().unwrap());
+        // 끝났다: 남은 것은 답 없음. 표준 입력이 닫힌 뒤 보내려 한 것도 바로 답 없음
+        fail_waiters(&waiters);
+        assert_eq!(c.await.unwrap(), Err(ControlError::NoAnswer));
+        p.close_input();
+        assert_eq!(p.control(ControlRequest::FileSuggestions { query: String::new() }, &ui).await.unwrap(), Err(ControlError::NoAnswer));
+        assert!(waiters.lock().unwrap().is_empty());
+    }
+
+    /// 권한 모드를 바꾼 답은 채우기 전에 머리줄을 고친다 (CLI의 `status` 줄은 답 뒤에 오고, 같은 모드면 다시 내지 않는다).
+    /// 기다리기를 그만둔 요청은 다음 요청을 보낼 때 치운다
+    #[tokio::test]
+    async fn a_mode_answer_updates_the_header_before_it_is_handed_over() {
+        let sink = Arc::new(Seen::default());
+        let dyn_sink: Arc<dyn AgentSink> = sink.clone();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let waiters = Waiters::default();
+        let p = ClaudeProcess::new(tx.clone(), Arc::new(AtomicBool::new(false)), Arc::new(Notify::new())).with_waiters(waiters.clone());
+        let mut r = Reader { sink: dyn_sink, weak: tx.downgrade(), norm: ClaudeNormalizer::new("/w".into(), Arc::new(AtomicBool::new(false))), waiters: waiters.clone() };
+        drop(p.control(ControlRequest::FileSuggestions { query: "x".into() }, &Author::user(None)));
+        let _ = sent_request(&mut rx);
+        let answer = p.control(ControlRequest::SetPermissionMode { mode: "plan".into() }, &Author::user(None));
+        assert_eq!(waiters.lock().unwrap().len(), 1, "버린 기다리기는 치웠다");
+        let (rid, _, _) = sent_request(&mut rx);
+        let modes = |s: &Seen| s.events.lock().unwrap().iter().filter_map(|e| if let EventBody::SessionState(p) = e { p.permission_mode.clone() } else { None }).collect::<Vec<_>>();
+        r.line(json!({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {"mode": "plan"}}}).to_string().as_bytes());
+        assert_eq!(modes(&sink), ["plan"], "답을 받자마자");
+        assert_eq!(answer.await.unwrap(), Ok(ControlReply::PermissionMode("plan".into())));
+        r.line(json!({"type": "system", "subtype": "status", "status": null, "permissionMode": "plan"}).to_string().as_bytes());
+        assert_eq!(modes(&sink), ["plan"], "뒤에 온 status는 같은 모드라 다시 내지 않는다");
     }
 }

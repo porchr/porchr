@@ -242,6 +242,7 @@ porchr.opt.normal_after_submit = false
 | `tree_scope` | `"under"` | — | 켤 때 세션 트리가 보이는 범위: `"under"`는 porchr-ui를 띄운 폴더(`--cwd`)와 그 아래 폴더, `"all"`은 모든 세션. `tree.scope`(porchr-nvim: 트리에서 `H`)가 porchr-ui를 닫을 때까지 바꾼다. 다른 값이면 알린다 |
 | `board_width` | `36` (24~80) | — | 맥락 보드 폭 (칸) |
 | `board_open` | `false` | — | 켤 때 맥락 보드를 열어 둔다 |
+| `transcript_padding_top` | `0` (0~3) | — | 대화 창 위에만 두는 빈 줄 수. 세션 트리·맥락 보드는 그대로 화면 위 끝까지 닿는다. 대화 창이 3줄보다 낮아지면 여백을 줄이고, 대화 칸 오른쪽 위 알림 창도 같이 내려온다 |
 | `clipboard` | `""` | `"unnamedplus"` | `"unnamedplus"`면 `y` `d` `c` `x`가 시스템 클립보드에도 넣고 `p`가 거기서 꺼낸다 (이 컴퓨터에서는 pbcopy·pbpaste, SSH면 OSC 52로 터미널에. OSC 52로는 읽지 못한다) |
 | `autoindent` | `false` | `true` | 새 줄(`o` `O`, INSERT 줄바꿈)이 윗줄 들여쓰기를 따른다. 들여쓰기만 두고 나간 줄은 비우고, `cc` `S`는 들여쓰기를 남기고, 줄 앞 공백에서 BS는 `shiftwidth`만큼 지운다 |
 | `shiftwidth` | `2` (1~16) | `2` | `>>` `<<`, INSERT 들여쓰기, 줄 앞 공백 BS의 칸 수. 들여쓰기는 늘 공백이다 |

@@ -242,6 +242,7 @@ Set them in a plugin or `init.lua`. porchr-ui reads them once, after the plugins
 | `tree_scope` | `"under"` | — | What the session tree shows at start: `"under"` the folder porchr-ui was started in (`--cwd`) and the folders under it, `"all"` every session. `tree.scope` (porchr-nvim: `H` in the tree) switches it until porchr-ui closes. Another value gives a warning |
 | `board_width` | `36` (24–80) | — | Context board width in columns |
 | `board_open` | `false` | — | Open the context board at start |
+| `transcript_padding_top` | `0` (0–3) | — | Blank lines above the conversation pane only; the session tree and the context board still reach the top of the screen. The padding shrinks when the conversation pane would get lower than 3 lines, and the notices at its top right move down with it |
 | `clipboard` | `""` | `"unnamedplus"` | `"unnamedplus"`: `y` `d` `c` `x` also go to the system clipboard and `p` takes from it (pbcopy·pbpaste on this computer; over SSH, OSC 52 to the terminal, which can't be read back) |
 | `autoindent` | `false` | `true` | New lines (`o` `O`, a line break in INSERT) follow the indentation of the line above. A line left with only indentation is cleared, `cc` `S` keep the indentation, and BS in leading spaces deletes `shiftwidth` spaces |
 | `shiftwidth` | `2` (1–16) | `2` | Spaces for `>>` `<<`, indenting in INSERT, and BS in leading spaces. Indentation is always spaces |

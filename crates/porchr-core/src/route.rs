@@ -68,9 +68,11 @@ impl AgentSink for ProcessSink {
                 }
             }
         }
-        // 턴 끝 뒤 (잠금을 놓은 뒤): 흐름의 넘기기(승인했으면 다음 단계를 띄운다, ADR-0036), 이 세션의 우편함 글을 전하고, 끝 보고를 넣은
-        // 부모에게도
+        // 턴 끝 뒤 (잠금을 놓은 뒤): 세션 제목을 질문 때 묻지 못했거나 답을 받지 못했으면 이 턴의 글로 다시 (로드맵 U-b2 검토 R8: 턴이 끝날
+        // 때까지 제어 요청에 답하지 않는 CLI 판도 이름을 얻게, 묻는 중이거나 이미 받았으면 아무것도 하지 않는다), 흐름의 넘기기(승인했으면
+        // 다음 단계를 띄운다, ADR-0036), 이 세션의 우편함 글을 전하고, 끝 보고를 넣은 부모에게도
         if let Some(hub) = hub {
+            hub.title_after_prompt(&target);
             hub.flow_after_turn(&target);
             hub.deliver_logged(&target);
             let now = self.target();

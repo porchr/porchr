@@ -300,7 +300,11 @@ fn summary(b: &EventBody) -> String {
                 porchr_proto::TitleSource::Agent => t!("text.renamed.agent"),
                 porchr_proto::TitleSource::Prompt | porchr_proto::TitleSource::Unknown => t!("text.renamed.prompt"),
             };
-            t!("text.renamed", title = r.title.as_deref().unwrap_or("-"), source = source, previous = r.previous.as_deref().unwrap_or("-")).into_owned()
+            match r.title.as_deref() {
+                Some(title) => t!("text.renamed", title = title, source = source, previous = r.previous.as_deref().unwrap_or("-")).into_owned(),
+                // 이름 없음으로 (자동 이름이 없는데 사용자 이름을 지웠다, 로드맵 U-b2): 출처를 말하지 않는다
+                None => t!("text.renamed_none", previous = r.previous.as_deref().unwrap_or("-")).into_owned(),
+            }
         }
         EventBody::AgentMessageChunk(_) | EventBody::AgentThoughtChunk(_) => unreachable!(),
     }
@@ -476,6 +480,16 @@ mod tests {
         assert_eq!(summary(&EventBody::SessionState(p)), "[상태] effort xhigh, 백그라운드 작업 2개: general-purpose 번역 · local_bash Build core");
         let p = SessionStatePatch { effort: Some(AppliedEffort { level: None }), background_tasks: Some(vec![]), ..Default::default() };
         assert_eq!(summary(&EventBody::SessionState(p)), "[상태] effort 없음, 백그라운드 작업 없음");
+    }
+
+    /// 로드맵 U-b2 검토 R7: 이름 없음으로 바뀌면 출처를 말하지 않는다
+    #[test]
+    fn renamed_to_no_name_says_the_id_shows() {
+        ko();
+        use porchr_proto::{SessionRenamed, TitleSource};
+        let r = |title: Option<&str>, source| EventBody::SessionRenamed(SessionRenamed { title: title.map(String::from), source, previous: Some("내 이름".into()) });
+        assert_eq!(summary(&r(Some("CLI 제목"), TitleSource::Agent)), "[세션 이름 바꿈] CLI 제목 (에이전트 제목, 앞 이름 내 이름)");
+        assert_eq!(summary(&r(None, TitleSource::Agent)), "[세션 이름 바꿈] 이름 없음: 세션 id를 보인다 (앞 이름 내 이름)");
     }
 
     #[test]

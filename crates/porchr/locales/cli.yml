@@ -620,6 +620,9 @@ text.cleared_to:
 text.renamed:
   en: "[session renamed] %{title} (%{source}, was %{previous})"
   ko: "[세션 이름 바꿈] %{title} (%{source}, 앞 이름 %{previous})"
+text.renamed_none:
+  en: "[session renamed] no name: shows the session id (was %{previous})"
+  ko: "[세션 이름 바꿈] 이름 없음: 세션 id를 보인다 (앞 이름 %{previous})"
 text.renamed.user:
   en: "set by the user"
   ko: "사용자가 정함"

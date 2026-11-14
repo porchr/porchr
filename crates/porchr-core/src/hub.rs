@@ -577,11 +577,15 @@ impl Hub {
             };
             // 설정은 띄울 때마다 읽는다 (고치면 다음에 띄우는 프로세스부터). 읽지 못하면 기본값
             let claude = config::load(&self.paths.config).map(|c| c.claude).unwrap_or_default();
-            // 이어가기면 세션 안에서 바꾼 모드를 잇는다 (로드맵 U-b2, 출처 `agent`). 처음 띄우는 대화는 정한 모드로
-            let changed = s.changed_permission_mode(|m| adapter.canonical_permission_mode(m));
+            // 이어가기면 세션 안에서 바꾼 모드를 잇는다 (로드맵 U-b2, 출처 `agent`). 처음 띄우는 대화는 정한 모드로. 띄우는 인자가 받지 않는
+            // 이름이면(CLI가 모르는 새 모드를 알렸다) 정한 모드로: 그 모드로는 띄우지 못하고, 못 뜬 프로세스는 모드를 다시 알리지 않는다 (검토 R4)
+            let changed = s
+                .changed_permission_mode(|m| adapter.canonical_permission_mode(m))
+                .map(|m| adapter.launch_permission_mode(&m))
+                .filter(|m| adapter.permission_modes().contains(&m.as_str()));
             let (permission_mode, permission_origin) = match (&decided, changed) {
                 (Some(m), _) => (Some(m.mode.clone()), Some(m.origin)),
-                (None, Some(m)) => (Some(adapter.launch_permission_mode(&m)), Some(porchr_proto::ValueOrigin::Agent)),
+                (None, Some(m)) => (Some(m), Some(porchr_proto::ValueOrigin::Agent)),
                 (None, None) => s.permission_mode(),
             };
             let launch_id = uuid::Uuid::new_v4().to_string();

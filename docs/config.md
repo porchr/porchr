@@ -57,6 +57,7 @@ If the file doesn't exist, every value is its default. The file has one top-leve
 | `[claude] default_permission_mode` | core | When a session's claude starts for the first time |
 | `[claude] prompt_suggestions`, `pass_env` | core | The next time the core starts a claude process. A running process keeps what it started with (`porchr close <session>` ends it; the next prompt starts a new one) |
 | `[claude] auto_continue_at_usage_limit` | core | The next turn that ends at a usage limit |
+| `[claude] session_title` | core | The next turn end |
 | `[board] sections` | core | About a second later, in open boards too |
 | `[store] raw_keep_days` | core | When the core starts, then every hour |
 | `[orchestration]` | core | The next request (send, spawn, a sub's turn end) |
@@ -88,6 +89,7 @@ For Claude Code sessions.
 | `default_permission_mode` | `"manual"`, `"auto"`, `"acceptEdits"`, `"plan"`, `"dontAsk"`, `"bypassPermissions"` | none | Permission mode for new sessions, passed as `claude --permission-mode`. It wins over the first-run answer, and while it is set the first-run window doesn't open. Any other value stops the session's claude from starting, with an error. See [What wins](#what-wins) |
 | `prompt_suggestions` | bool | `true` | Passes `--prompt-suggestions true`: at the end of a turn claude suggests the next prompt, and porchr-ui shows it dimmed in an empty input box (Tab takes it). The same model makes the suggestion, so it uses a little more of your usage. `false` turns it off |
 | `pass_env` | list of names | `[]` | Environment variables to pass to claude although porchr removes them. porchr removes `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`, so that variables from wherever the core was started don't leak in and an API key doesn't replace your subscription login. Exact names, no patterns. Other variables are passed anyway. The values come from the core's environment |
+| `session_title` | bool | `true` | When the turn of a session's first prompt ends, porchr asks claude once for a session title (`generate_session_title`) and uses it as the session name (if that turn ended at a usage limit or with an error, at the next turn end). It is one small model call, so it uses a little of your usage. Claude Code keeps the title in its own record too (`ai-title`). A name you give (`porchr rename`, porchr-ui) always wins. A prompt that is only a slash command is skipped and the next turn end is checked. `false` keeps the start of the first prompt as the name. If the file can't be read (a config error), porchr doesn't ask |
 | `auto_continue_at_usage_limit` | bool | Claude Code's `autoContinueAtUsageLimit`, else `true` | When a turn ends at a subscription usage limit (the 5-hour limit etc.), porchr waits until the limit resets and continues a minute later with the message the Claude Code terminal sends in that case (`claude -p` doesn't do this itself). Up to 3 times in a row (a message you send counts again); a limit more than 24 hours away isn't waited for; another message sent first, stopping a turn (`porchr cancel`, porchr-ui's stop key), closing the process, or a core restart ends the wait. Without this key porchr follows Claude Code's own setting (`false` in any of its settings files turns it off, as in Claude Code). Recorded as `auto_continue` events ([ADR-0037](adr/0037-usage-limit-auto-continue.md)) |
 
 The names removed and passed (never the values) are recorded every time claude starts, in the session's `agent_launch` event (`porchr events <session>`). Everything porchr adds to claude's input is in the core README: [What porchr adds to claude](../README.md#what-porchr-adds-to-claude) ([ADR-0023](adr/0023-agent-io-as-is.md)).
@@ -332,6 +334,8 @@ lang = "en"
 default_permission_mode = "auto"
 # No next-prompt suggestions at the end of a turn
 prompt_suggestions = false
+# Name sessions by the start of the first prompt, not by a title claude makes
+session_title = false
 # Pass this to claude although porchr removes ANTHROPIC*
 pass_env = ["ANTHROPIC_BASE_URL"]
 

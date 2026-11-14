@@ -92,6 +92,20 @@
           ],
           "description": "사용자가 바꾼 이름 (`session.rename`). 있으면 자동 이름 대신 이것을 보인다. 지우면(빈 이름) 자동 이름으로 돌아간다"
         },
+        "agentTitle": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "에이전트 CLI에 마지막으로 알린 세션 이름 (Claude `rename_session`, 또는 CLI가 알린 이름을 사용자 이름으로 받았을 때, 로드맵 U-b).\n같으면 다시 보내지 않는다. 사용자가 이름을 바꾼 적이 없으면 없다"
+        },
+        "titleAsked": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "에이전트 CLI에 세션 제목을 물었나 (Claude `generate_session_title`, 첫 질문의 턴이 끝나면 한 번, 로드맵 U-b). `false`면 아직,\n`true`면 물었거나 묻지 않고 지나갔다 (사용자 이름이 있었다, 꺼져 있었다). 없으면 이 칸이 생기기 전(2026-11-14) 세션이라 묻지 않는다"
+        },
         "order": {
           "type": [
             "integer",

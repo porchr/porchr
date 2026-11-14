@@ -1,0 +1,805 @@
+//! 에이전트 CLI에 제어 요청을 묻는 일 (로드맵 U-b, 어댑터 경계는 [`crate::adapter::AgentProcess::control`]).
+//!
+//! - `session.file_suggestions`: 입력창 `@` 후보. 프로세스가 있으면 CLI에 묻고, 없거나 답이 비면 코어가 세션 폴더에서 찾는다 ([`crate::files`])
+//! - `session.permission_mode.set`: 세션 안에서 권한 모드 바꾸기 (그 CLI 터미널의 Shift+Tab). 프로세스가 없으면 띄운 뒤 바꾼다
+//! - 세션 이름 = CLI 제목: 첫 질문의 턴이 끝나면 한 번 CLI에 제목을 묻는다 (`[claude] session_title`, 기본 켬). 사용자 이름이 늘 이긴다
+//! - 이름 알리기: 사용자가 이름을 바꾸면 CLI에도 (프로세스가 없으면 다음에 띄운 뒤). CLI 쪽에서 바꾼 이름은 세션이 받는다
+//!   ([`Session`]의 `agent_title_changed`)
+
+use super::{rpc_err, Hub};
+use crate::adapter::{wait_answer, Author, ControlAnswer, ControlError, ControlReply, ControlRequest, ControlResult};
+use crate::session::Session;
+use porchr_proto::rpc::{code, FileSuggestion, FileSuggestionSource, FileSuggestionsResult, PermissionModeSetResult, RpcError, SkippedMode};
+use std::sync::Arc;
+use std::time::Duration;
+// 기한은 tokio 시계로 (시험이 시계를 멈추고 돌릴 수 있게)
+use tokio::time::Instant;
+
+/// 파일 후보: CLI의 답을 기다리는 동안 (넘으면 폴더에서 찾는다)
+pub const SUGGEST_WAIT: Duration = Duration::from_secs(2);
+/// 그 프로세스가 아직 색인을 만드는 중일 때(비지 않은 답을 받은 적이 없는데 답이 비었다) 다시 묻는 수와 사이
+pub const SUGGEST_RETRIES: u32 = 4;
+pub const SUGGEST_RETRY_GAP: Duration = Duration::from_millis(100);
+
+/// 권한 모드 바꾸기: 누른 때부터(앞 바꾸기를 기다리는 것과 띄우기를 넣어) CLI의 답을 기다리는 동안 (넘으면 `AGENT_NO_ANSWER`)
+pub const MODE_WAIT: Duration = Duration::from_secs(15);
+/// 띄운 직후 CLI가 지금 모드를 알릴 때까지(`initialize` 답의 `current_permission_mode`) 기다리는 동안. 넘으면 띄울 때 넘긴 모드, 그것도 없으면
+/// 차례 맨 앞으로 본다
+pub const MODE_KNOWN_WAIT: Duration = Duration::from_secs(3);
+
+/// 세션 제목: CLI의 답을 기다리는 동안 (작은 모델 호출 하나: 조사로 0.9~2.3초)
+pub const TITLE_WAIT: Duration = Duration::from_secs(60);
+/// 이름 알리기: CLI의 답을 기다리는 동안 (받지 못하면 알린 이름을 되돌려 다음에 띄울 때 다시 알린다)
+pub const RENAME_WAIT: Duration = Duration::from_secs(10);
+/// 이어가기로 띄운 뒤 CLI가 이어 온 이름(`session_title_changed`)을 알릴 때까지 기다리는 동안 (이름이 없는 대화면 알리지 않아서 다 기다린다)
+pub const RESUME_NAME_WAIT: Duration = Duration::from_secs(3);
+
+/// 답을 받으면 `then`. 이미 답이 있으면(못 한다, 못 보냈다) 바로, 아니면 따로 도는 작업에서 기다린다 (턴 끝·이름 바꾸기를 막지 않게).
+/// tokio 밖이면 기다릴 수 없어 "답 없음"으로 본다 (기다리는 쪽의 상태를 남겨 두지 않게: 보낸 이름, 묻는 중)
+fn when_answered(mut answer: ControlAnswer, limit: Duration, then: impl FnOnce(ControlResult) + Send + 'static) {
+    match answer.try_recv() {
+        Ok(r) => then(r),
+        Err(tokio::sync::oneshot::error::TryRecvError::Closed) => then(Err(ControlError::NoAnswer)),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty) => match tokio::runtime::Handle::try_current() {
+            Ok(rt) => {
+                rt.spawn(async move { then(wait_answer(answer, limit).await) });
+            }
+            Err(_) => then(Err(ControlError::NoAnswer)),
+        },
+    }
+}
+
+fn result(paths: Vec<String>, source: FileSuggestionSource) -> FileSuggestionsResult {
+    FileSuggestionsResult { suggestions: paths.into_iter().map(|path| FileSuggestion { path }).collect(), source }
+}
+
+/// 사용자 이름(지웠으면 그때 보이는 자동 이름)을 CLI에도 알린다 ([`Session::send_cli_name`]: 고르기·적기·보내기는 한 덩어리). 받지 못하면
+/// 알린 이름을 되돌린다
+fn tell(s: &Arc<Session>, by: &Author) {
+    let Some((name, previous, answer)) = s.send_cli_name(by) else { return };
+    let s = s.clone();
+    when_answered(answer, RENAME_WAIT, move |r| {
+        if let Err(e) = &r {
+            if *e != ControlError::Unsupported {
+                plog!("{}", t!("session.cli_name_failed", id = s.id, title = name, error = format!("{e:?}")));
+            }
+        }
+        s.cli_name_answered(&name, previous, r.is_ok());
+    });
+}
+
+/// 이어 온 이름 기다리기를 끝내고 알릴 이름을 알린다
+fn finish_resume_wait(s: &Arc<Session>) {
+    if let Some(heard) = s.end_resume_wait() {
+        plog!("{}", t!("session.resume_name_overridden", id = s.id, heard = heard, name = s.cli_name_to_tell().unwrap_or_default()));
+    }
+    tell(s, &Author::porchr());
+}
+
+impl Hub {
+    /// `session.file_suggestions`. Claude Code는 그 프로세스의 첫 요청이 색인을 만들기 시작하고 답은 기다리지 않는다 (첫 답은 비고, 빈 글이면
+    /// 맨 위 항목만): 그 프로세스에서 비지 않은 답(빈 글이 아닌 질문의)을 받은 적이 없는데 답이 비면 조금 뒤 다시 묻는다. 받은 적이 있으면 빈 답은
+    /// 그대로다. 답이 없거나·거절이거나·못 하는 어댑터면 폴더에서
+    pub async fn file_suggestions(&self, s: &Arc<Session>, query: &str, by: &Author) -> FileSuggestionsResult {
+        for attempt in 0..=SUGGEST_RETRIES {
+            let Some(answer) = s.with_process(|p| p.control(ControlRequest::FileSuggestions { query: query.to_string() }, by)) else { break };
+            match wait_answer(answer, SUGGEST_WAIT).await {
+                Ok(ControlReply::FileSuggestions(paths)) if !paths.is_empty() => {
+                    if !query.is_empty() {
+                        s.note_suggestions_ready();
+                    }
+                    return result(paths, FileSuggestionSource::Agent);
+                }
+                Ok(ControlReply::FileSuggestions(_)) if s.suggestions_ready() => return result(vec![], FileSuggestionSource::Agent),
+                Ok(ControlReply::FileSuggestions(_)) if attempt < SUGGEST_RETRIES => tokio::time::sleep(SUGGEST_RETRY_GAP).await,
+                _ => break,
+            }
+        }
+        result(self.folders.suggest(&s.cwd, query).await, FileSuggestionSource::Folder)
+    }
+
+    /// `session.permission_mode.set`. `mode`가 있으면 그것만 (CLI가 거절하면 `AGENT_REFUSED`). 없으면 지금 모드의 다음부터 그 CLI의
+    /// 차례대로 보내 보고 CLI가 거절한 것은 건너뛴다 (bypass는 그렇게 띄웠을 때만, auto는 계정에서 켜졌을 때만이라 CLI가 정한다).
+    /// 세션마다 하나씩: 지금 모드는 읽는 쪽이 고친다 (바꾸기 답을 넘기기 전에 머리줄을 고친다) → 빨리 여러 번 눌러도 한 칸씩 간다. 기한은 누른
+    /// 때부터라 답 없는 CLI에 여러 번 눌러도 모두 [`MODE_WAIT`] 안에 끝난다. 프로세스가 없으면 띄운 뒤 바꾼다 (질문 없이 띄운다: 첫 질문 전에
+    /// 모드를 고르는 흐름). 다시 띄울 때 바꾼 모드를 잇지는 않는다 (세션에 정한 모드로 뜬다)
+    pub async fn permission_mode_set(&self, s: &Arc<Session>, mode: Option<String>, by: &Author) -> Result<PermissionModeSetResult, RpcError> {
+        let adapter = self.adapter(&s.agent)?.clone();
+        let what = "permission mode";
+        let no_answer = || rpc_err(code::AGENT_NO_ANSWER, t!("hub.agent_no_answer", what = what));
+        if mode.is_none() && adapter.permission_mode_cycle().is_empty() {
+            return Err(rpc_err(code::AGENT_UNSUPPORTED, t!("hub.mode_no_cycle", agent = adapter.name())));
+        }
+        let deadline = Instant::now() + MODE_WAIT;
+        let Ok(_one) = tokio::time::timeout_at(deadline, s.mode_lock.lock()).await else { return Err(no_answer()) };
+        {
+            let _prompt = s.prompt_lock.lock().unwrap();
+            // 지웠거나 지우는 중인 세션에 claude를 띄우지 않는다 (띄우는 사이에 지웠으면 띄운 것을 닫는다, 우편함 전하기와 같다)
+            let gone = || rpc_err(code::SESSION_NOT_FOUND, t!("hub.session_not_found", key = s.id));
+            if !self.listed(s) {
+                return Err(gone());
+            }
+            self.ensure_process(s)?;
+            if !self.listed(s) {
+                s.with_process(|p| p.close_input());
+                return Err(gone());
+            }
+            // 프로세스가 끝난 세션을 질문 없이 띄웠다: 프로세스가 있으니 쉬는 상태다 (질문으로 띄우면 턴이 열며 바뀐다)
+            if s.state() == porchr_proto::SessionState::Exited && s.has_process() {
+                s.set_state(porchr_proto::SessionState::Idle);
+            }
+        }
+        let tries = match &mode {
+            Some(m) => vec![m.clone()],
+            None => adapter.next_permission_modes(&self.current_mode(s, adapter.as_ref(), deadline).await),
+        };
+        let mut skipped: Vec<SkippedMode> = vec![];
+        for m in tries {
+            let answer = s.with_process(|p| p.control(ControlRequest::SetPermissionMode { mode: m.clone() }, by));
+            let Some(answer) = answer else { return Err(no_answer()) };
+            match wait_answer(answer, deadline.saturating_duration_since(Instant::now())).await {
+                Ok(ControlReply::PermissionMode(got)) => return Ok(PermissionModeSetResult { mode: if got.is_empty() { m } else { got }, skipped }),
+                Err(ControlError::Refused { message, .. }) => skipped.push(SkippedMode { mode: m, error: message }),
+                Err(ControlError::Unsupported) => return Err(rpc_err(code::AGENT_UNSUPPORTED, t!("hub.agent_unsupported", agent = adapter.name(), what = what))),
+                Ok(_) | Err(ControlError::NoAnswer) => return Err(no_answer()),
+            }
+        }
+        // 오류에는 data 칸이 없어서 모드마다 거절 글을 글에 싣는다 (정한 모드 하나면 CLI의 글 그대로)
+        let why = match skipped.as_slice() {
+            [one] if mode.is_some() => one.error.clone(),
+            all => all.iter().map(|x| format!("{}: {}", x.mode, x.error)).collect::<Vec<_>>().join("; "),
+        };
+        Err(rpc_err(code::AGENT_REFUSED, t!("hub.mode_refused", why = why)))
+    }
+
+    /// 지금 모드: 그 프로세스에서 CLI가 알린 마지막 모드. 띄운 직후라 아직 알리지 않았으면 [`MODE_KNOWN_WAIT`]까지 기다리고(`initialize` 답),
+    /// 그래도 모르면 띄울 때 넘긴 모드, 그것도 없으면(CLI 자기 설정으로 띄웠다) 차례 맨 앞(Claude `default`)으로 본다
+    async fn current_mode(&self, s: &Session, adapter: &dyn crate::adapter::AgentAdapter, deadline: Instant) -> String {
+        let until = (Instant::now() + MODE_KNOWN_WAIT).min(deadline);
+        loop {
+            if let Some(m) = s.cli_mode() {
+                return m;
+            }
+            if Instant::now() >= until || !s.has_process() {
+                return match s.launch_mode() {
+                    Some(m) => adapter.canonical_permission_mode(&m),
+                    None => adapter.permission_mode_cycle().first().map(|m| m.to_string()).unwrap_or_default(),
+                };
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// 턴 끝: 세션의 첫 질문의 턴이면 CLI에 제목을 묻는다 (porchr가 스스로, [`Session::take_title_request`]). 한도·오류로 끝난 턴(`turn_failed`)
+    /// 이면 다음 턴 끝에. 받은 제목(다듬어 비지 않으면)은 자동 이름(출처 `agent`), 없으면(null) 그대로. 답을 받지 못하면 다음 턴 끝에 다시
+    /// ([`crate::session::TITLE_TRIES`]번까지). 설정(`[claude] session_title`)은 물을 때 읽고, 읽지 못하면 묻지 않는다
+    pub(crate) fn title_after_turn(&self, s: &Arc<Session>, turn_failed: bool) {
+        let enabled = || crate::config::load(&self.paths.config).map(|c| c.claude.session_title()).unwrap_or(false);
+        let Some(description) = s.take_title_request(turn_failed, enabled) else { return };
+        let Some(answer) = s.with_process(|p| p.control(ControlRequest::GenerateTitle { description }, &Author::porchr())) else {
+            s.title_unanswered();
+            return;
+        };
+        let s = s.clone();
+        when_answered(answer, TITLE_WAIT, move |r| {
+            let answered = match r {
+                Ok(ControlReply::Title(t)) => Some(t.and_then(|t| super::clean_title(Some(&t)))),
+                // 못 하는 어댑터: 다시 묻지 않는다
+                Err(ControlError::Unsupported) => Some(None),
+                Ok(_) => None,
+                Err(e) => {
+                    plog!("{}", t!("session.title_failed", id = s.id, error = format!("{e:?}")));
+                    None
+                }
+            };
+            match answered {
+                Some(title) => {
+                    if let Err(e) = s.title_answered(title) {
+                        plog!("{}", t!("session.meta_save_failed", id = s.id, error = format!("{e:#}")));
+                    }
+                }
+                None => s.title_unanswered(),
+            }
+        });
+    }
+
+    /// 사용자 이름(지웠으면 그때 보이는 자동 이름)을 CLI에도 알린다 (CLI 쪽 이름도 porchr와 같게). CLI에 마지막으로 알린 이름과 같거나,
+    /// 사용자가 이름을 바꾼 적이 없거나, 프로세스가 없으면 보내지 않는다 (없으면 다음에 띄운 뒤 알린다: CLI에 알린 이름을 세션에 적어 둔다)
+    pub(crate) fn tell_cli_name(&self, s: &Arc<Session>, by: &Author) {
+        tell(s, by);
+    }
+
+    /// 띄운 뒤 (`ensure_process`): 프로세스가 없을 때 바꾼 이름을 porchr가 알린다. 이어가기면 CLI가 이어 온 이름을 알릴 때까지
+    /// ([`RESUME_NAME_WAIT`]까지) 기다린 뒤 정한다: porchr에서 바꾼 이름이 이긴다
+    pub(crate) fn tell_cli_name_after_launch(&self, s: &Arc<Session>) {
+        if s.resume_name_settled() {
+            return finish_resume_wait(s);
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else { return finish_resume_wait(s) };
+        let s = s.clone();
+        rt.spawn(async move {
+            let until = Instant::now() + RESUME_NAME_WAIT;
+            while !s.resume_name_settled() && s.has_process() && Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            finish_resume_wait(&s);
+        });
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::adapter::{AgentAdapter, AgentProcess, AgentSink, Answer, ControlAnswer, ControlError, ControlResult, ElicitationAnswer, Pending, SpawnSpec};
+    use porchr_client::paths::Paths;
+    use std::sync::Mutex;
+
+    pub(crate) type Script = Box<dyn Fn(&ControlRequest) -> ControlResult + Send + Sync>;
+
+    /// 제어 요청에 각본대로 (조금 늦게) 답하는 claude 흉내. 받은 요청·보낸 글·띄운 실행 정보·sink를 시험이 쥔다.
+    /// 읽는 쪽처럼: 띄우면 곧 지금 모드를 알리고(`initialize` 답, `report_mode`), 모드 바꾸기 답은 넘기기 전에 머리줄을 고친다.
+    /// `hang`이면 답하지 않는다 (답 없는 CLI)
+    pub(crate) struct Scripted {
+        pub script: Mutex<Script>,
+        pub delay: Mutex<Duration>,
+        pub calls: Mutex<Vec<(ControlRequest, Author)>>,
+        pub prompts: Mutex<Vec<String>>,
+        pub specs: Mutex<Vec<SpawnSpec>>,
+        pub sinks: Mutex<Vec<Arc<dyn AgentSink>>>,
+        pub report_mode: std::sync::atomic::AtomicBool,
+        pub hang: std::sync::atomic::AtomicBool,
+        held: Mutex<Vec<tokio::sync::oneshot::Sender<ControlResult>>>,
+    }
+
+    impl Scripted {
+        pub fn new(script: impl Fn(&ControlRequest) -> ControlResult + Send + Sync + 'static) -> Arc<Self> {
+            Arc::new(Self {
+                script: Mutex::new(Box::new(script)),
+                delay: Mutex::new(Duration::from_millis(5)),
+                calls: Default::default(),
+                prompts: Default::default(),
+                specs: Default::default(),
+                sinks: Default::default(),
+                report_mode: std::sync::atomic::AtomicBool::new(true),
+                hang: Default::default(),
+                held: Default::default(),
+            })
+        }
+
+        pub fn set_script(&self, script: impl Fn(&ControlRequest) -> ControlResult + Send + Sync + 'static) {
+            *self.script.lock().unwrap() = Box::new(script);
+        }
+
+        pub fn calls(&self) -> Vec<ControlRequest> {
+            self.calls.lock().unwrap().iter().map(|(r, _)| r.clone()).collect()
+        }
+
+        pub fn sink(&self, i: usize) -> Arc<dyn AgentSink> {
+            self.sinks.lock().unwrap()[i].clone()
+        }
+    }
+
+    pub(crate) struct ScriptedAdapter(pub Arc<Scripted>);
+    struct Proc(Arc<Scripted>, Arc<dyn AgentSink>);
+
+    fn mode_patch(mode: &str) -> porchr_proto::EventBody {
+        porchr_proto::EventBody::SessionState(porchr_proto::SessionStatePatch { permission_mode: Some(mode.to_string()), ..Default::default() })
+    }
+
+    impl AgentProcess for Proc {
+        fn prompt(&self, text: &str, _: &Author) -> anyhow::Result<()> {
+            self.0.prompts.lock().unwrap().push(text.to_string());
+            Ok(())
+        }
+        fn respond_permission(&self, _: &Pending, _: &Answer, _: &Author) -> anyhow::Result<Option<String>> {
+            Ok(None)
+        }
+        fn respond_elicitation(&self, _: &Pending, _: &ElicitationAnswer, _: &Author) -> anyhow::Result<Option<String>> {
+            Ok(None)
+        }
+        fn interrupt(&self, _: &Author) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn close_input(&self) {}
+        fn kill(&self) {}
+        fn control(&self, req: ControlRequest, by: &Author) -> ControlAnswer {
+            self.0.calls.lock().unwrap().push((req.clone(), by.clone()));
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if self.0.hang.load(std::sync::atomic::Ordering::SeqCst) {
+                self.0.held.lock().unwrap().push(tx);
+                return rx;
+            }
+            let r = (self.0.script.lock().unwrap())(&req);
+            let delay = *self.0.delay.lock().unwrap();
+            let sink = self.1.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                if let Ok(ControlReply::PermissionMode(m)) = &r {
+                    sink.event(mode_patch(m));
+                }
+                let _ = tx.send(r);
+            });
+            rx
+        }
+    }
+
+    impl AgentAdapter for ScriptedAdapter {
+        fn name(&self) -> &'static str {
+            "claude"
+        }
+        fn version(&self) -> &'static str {
+            "1"
+        }
+        fn permission_modes(&self) -> &'static [&'static str] {
+            &["manual", "auto", "acceptEdits", "plan", "bypassPermissions", "dontAsk"]
+        }
+        fn setup_choices(&self) -> Vec<porchr_proto::PermissionChoice> {
+            vec![]
+        }
+        fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> anyhow::Result<Box<dyn AgentProcess>> {
+            // `initialize` 답의 지금 모드 (띄운 뒤 조금 있다가)
+            if self.0.report_mode.load(std::sync::atomic::Ordering::SeqCst) {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    let (sink, mode) = (sink.clone(), self.canonical_permission_mode(spec.permission_mode.as_deref().unwrap_or("default")));
+                    rt.spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                        sink.event(mode_patch(&mode));
+                    });
+                }
+            }
+            self.0.specs.lock().unwrap().push(spec);
+            self.0.sinks.lock().unwrap().push(sink.clone());
+            Ok(Box::new(Proc(self.0.clone(), sink)))
+        }
+        fn permission_mode_cycle(&self) -> &'static [&'static str] {
+            &["default", "acceptEdits", "plan", "bypassPermissions", "auto"]
+        }
+        fn canonical_permission_mode(&self, mode: &str) -> String {
+            if mode == "manual" { "default" } else { mode }.to_string()
+        }
+    }
+
+    /// 시험용 코어 (임시 폴더)와 세션 폴더
+    pub(crate) fn hub_with(agent: &Arc<Scripted>) -> (Arc<Hub>, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("porchr-control-test-{}", uuid::Uuid::new_v4()));
+        let paths = Paths { socket: root.join("core.sock"), state: root.join("state"), config: root.join("config.toml"), data: root.join("data") };
+        let cwd = root.join("work");
+        std::fs::create_dir_all(cwd.join("src")).unwrap();
+        std::fs::write(cwd.join("src/main.rs"), "x").unwrap();
+        std::fs::write(cwd.join("README.md"), "x").unwrap();
+        let hub = Hub::load(paths, vec![Arc::new(ScriptedAdapter(agent.clone()))], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        (hub, root)
+    }
+
+    fn paths_of(r: &FileSuggestionsResult) -> (Vec<&str>, FileSuggestionSource) {
+        (r.suggestions.iter().map(|s| s.path.as_str()).collect(), r.source)
+    }
+
+    /// 프로세스가 없으면 폴더 (띄우지 않는다). 있으면 CLI에: 첫 빈 답들은 다시 묻고, 비지 않은 답을 받은 뒤의 빈 답은 그대로,
+    /// 끝까지 비거나 답이 없으면 폴더. 다시 띄우면 처음부터
+    #[tokio::test]
+    async fn suggestions_ask_the_cli_retry_while_it_indexes_then_fall_back_to_the_folder() {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = asked.clone();
+        let agent = Scripted::new(move |_| {
+            let i = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(ControlReply::FileSuggestions(if i < 2 { vec![] } else { vec!["src/main.rs".into()] }))
+        });
+        let (hub, root) = hub_with(&agent);
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let ui = Author::user(Some("porchr-ui".into()));
+        assert_eq!(paths_of(&hub.file_suggestions(&s, "", &ui).await), (vec!["README.md", "src/"], FileSuggestionSource::Folder));
+        assert!(agent.specs.lock().unwrap().is_empty(), "폴더 후보는 띄우지 않는다");
+
+        hub.prompt(&s, "질문".into(), &ui).unwrap();
+        assert_eq!(paths_of(&hub.file_suggestions(&s, "main", &ui).await), (vec!["src/main.rs"], FileSuggestionSource::Agent));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3, "빈 답 둘 뒤에 다시 물어 받았다");
+        assert_eq!(agent.calls.lock().unwrap()[0].1, ui, "사용자가 친 것");
+        agent.set_script(|_| Ok(ControlReply::FileSuggestions(vec![])));
+        assert_eq!(paths_of(&hub.file_suggestions(&s, "zz", &ui).await), (vec![], FileSuggestionSource::Agent), "색인이 있으면 빈 답은 그대로");
+        assert_eq!(agent.calls().len(), 4, "다시 묻지 않는다");
+
+        // 다시 띄운 프로세스: 끝까지 비면 (처음 한 번 + 네 번) 폴더
+        s.exited(Some(0));
+        hub.prompt(&s, "또".into(), &ui).unwrap();
+        let t = std::time::Instant::now();
+        assert_eq!(paths_of(&hub.file_suggestions(&s, "main", &ui).await), (vec!["src/main.rs"], FileSuggestionSource::Folder));
+        assert_eq!(agent.calls().len(), 4 + 1 + SUGGEST_RETRIES as usize);
+        assert!(t.elapsed() >= SUGGEST_RETRY_GAP * SUGGEST_RETRIES, "100ms마다");
+        // 거절이나 못 하는 어댑터면 바로 폴더
+        agent.set_script(|_| Err(ControlError::Unsupported));
+        assert_eq!(paths_of(&hub.file_suggestions(&s, "read", &ui).await), (vec!["README.md"], FileSuggestionSource::Folder));
+        assert_eq!(agent.calls().len(), 4 + 1 + SUGGEST_RETRIES as usize + 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Claude Code처럼 모드를 바꾸는 각본: bypass는 거절(그렇게 띄우지 않았다), `manual`은 `default`로
+    fn mode_script(no_auto: bool) -> impl Fn(&ControlRequest) -> ControlResult + Send + Sync + 'static {
+        move |req| match req {
+            ControlRequest::SetPermissionMode { mode } if mode == "bypassPermissions" => {
+                Err(ControlError::Refused { message: "Cannot set permission mode to bypassPermissions".into(), code: Some("bypass_not_launched".into()) })
+            }
+            ControlRequest::SetPermissionMode { mode } if mode == "auto" && no_auto => Err(ControlError::Refused { message: "auto is off".into(), code: None }),
+            ControlRequest::SetPermissionMode { mode } => Ok(ControlReply::PermissionMode(if mode == "manual" { "default".into() } else { mode.clone() })),
+            _ => Err(ControlError::Unsupported),
+        }
+    }
+
+    fn modes_sent(agent: &Scripted) -> Vec<String> {
+        agent.calls().into_iter().filter_map(|r| if let ControlRequest::SetPermissionMode { mode } = r { Some(mode) } else { None }).collect()
+    }
+
+    /// 차례: 띄운 모드(manual = default)의 다음부터, CLI가 거절한 것은 건너뛰고 `skipped`에. 정한 모드는 그것만 (거절이면 AGENT_REFUSED),
+    /// 다 거절이면 AGENT_REFUSED (모드마다 글), 답이 없으면 AGENT_NO_ANSWER. 프로세스가 없으면 띄운 뒤 바꾸고, 사용자가 누른 것이다
+    #[tokio::test]
+    async fn modes_go_one_step_in_the_cli_order_skipping_what_it_refuses() {
+        let agent = Scripted::new(mode_script(false));
+        let (hub, root) = hub_with(&agent);
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let ui = Author::user(Some("porchr-ui".into()));
+        let next = || hub.permission_mode_set(&s, None, &ui);
+        assert_eq!(next().await.unwrap(), PermissionModeSetResult { mode: "acceptEdits".into(), skipped: vec![] });
+        assert_eq!(agent.specs.lock().unwrap().len(), 1, "프로세스가 없으면 띄운다 (질문 없이)");
+        assert!(agent.prompts.lock().unwrap().is_empty());
+        assert_eq!(next().await.unwrap().mode, "plan");
+        let r = next().await.unwrap();
+        assert_eq!((r.mode.as_str(), r.skipped.iter().map(|x| x.mode.as_str()).collect::<Vec<_>>()), ("auto", vec!["bypassPermissions"]));
+        assert_eq!(r.skipped[0].error, "Cannot set permission mode to bypassPermissions", "CLI의 거절 글 그대로");
+        assert_eq!(next().await.unwrap().mode, "default", "auto 다음은 처음으로");
+        assert_eq!(modes_sent(&agent), ["acceptEdits", "plan", "bypassPermissions", "auto", "default"]);
+        assert!(agent.calls.lock().unwrap().iter().all(|(_, by)| *by == ui), "사용자가 누른 것");
+
+        let e = hub.permission_mode_set(&s, Some("bypassPermissions".into()), &ui).await.unwrap_err();
+        assert_eq!(e.code, code::AGENT_REFUSED);
+        assert!(e.message.ends_with("Cannot set permission mode to bypassPermissions"), "{}", e.message);
+        assert_eq!(hub.permission_mode_set(&s, Some("manual".into()), &ui).await.unwrap().mode, "default", "CLI가 답한 이름");
+        // CLI가 스스로 바꾼 모드(계획 승인 뒤 등)에서 다음으로
+        s.emit(mode_patch("plan"));
+        assert_eq!(next().await.unwrap().mode, "auto");
+        // 다 거절 (지금 auto: 나머지 넷을 차례로 보고)
+        agent.set_script(|_| Err(ControlError::Refused { message: "no".into(), code: None }));
+        let e = next().await.unwrap_err();
+        assert_eq!(e.code, code::AGENT_REFUSED);
+        assert!(e.message.contains("default: no; acceptEdits: no; plan: no; bypassPermissions: no"), "모드마다 글: {}", e.message);
+        agent.set_script(|_| Err(ControlError::NoAnswer));
+        assert_eq!(next().await.unwrap_err().code, code::AGENT_NO_ANSWER);
+        agent.set_script(|_| Err(ControlError::Unsupported));
+        assert_eq!(next().await.unwrap_err().code, code::AGENT_UNSUPPORTED);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 검토 R4: 빨리 여러 번 눌러도 (CLI의 답이 늦어도) 한 칸씩. 지금 모드는 읽는 쪽만 고친다 (바꾸기 답을 넘기기 전에 머리줄을 고친다).
+    /// 그 사이 CLI가 스스로 알린 모드(계획 승인 뒤 `status`)는 덮지 않는다
+    #[tokio::test]
+    async fn quick_presses_go_one_step_each_and_the_cli_status_is_not_overwritten() {
+        let agent = Scripted::new(mode_script(true));
+        *agent.delay.lock().unwrap() = Duration::from_millis(40);
+        let (hub, root) = hub_with(&agent);
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("acceptEdits".into())).unwrap();
+        let ui = Author::user(None);
+        let (a, b, c) = tokio::join!(hub.permission_mode_set(&s, None, &ui), hub.permission_mode_set(&s, None, &ui), hub.permission_mode_set(&s, None, &ui));
+        let mut got: Vec<String> = [a, b, c].into_iter().map(|r| r.unwrap().mode).collect();
+        got.sort();
+        // acceptEdits → plan → (bypass·auto 거절) default → acceptEdits
+        assert_eq!(got, ["acceptEdits", "default", "plan"]);
+        assert_eq!(modes_sent(&agent), ["plan", "bypassPermissions", "auto", "default", "acceptEdits"], "앞 것이 끝난 뒤에 다음을 본다");
+        assert_eq!(agent.specs.lock().unwrap().len(), 1, "한 번만 띄운다");
+        assert_eq!(s.cli_mode().as_deref(), Some("acceptEdits"));
+        // 답 뒤에 CLI가 스스로 default로 (계획 승인 등): 다음은 그 다음 칸
+        s.emit(mode_patch("default"));
+        assert_eq!(hub.permission_mode_set(&s, None, &ui).await.unwrap().mode, "acceptEdits");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 검토 R4: 띄운 직후에는 CLI가 지금 모드를 알릴 때까지(`initialize` 답) 기다린다. 알리지 않으면 띄울 때 넘긴 모드로 본다
+    #[tokio::test(start_paused = true)]
+    async fn a_fresh_process_waits_for_the_cli_to_tell_its_mode() {
+        let agent = Scripted::new(mode_script(false));
+        let (hub, root) = hub_with(&agent);
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("plan".into())).unwrap();
+        let ui = Author::user(None);
+        // CLI는 settings.json의 acceptEdits로 이어 왔다고 알린다 (넘긴 plan이 아니라 알린 것을 믿는다)
+        agent.report_mode.store(false, std::sync::atomic::Ordering::SeqCst);
+        let sink_later = {
+            let agent = agent.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                agent.sink(0).event(mode_patch("acceptEdits"));
+            })
+        };
+        assert_eq!(hub.permission_mode_set(&s, None, &ui).await.unwrap().mode, "plan", "알린 acceptEdits의 다음");
+        sink_later.await.unwrap();
+        // 알리지 않는 CLI: 3초 기다린 뒤 띄울 때 넘긴 모드로
+        s.exited(Some(0));
+        let t = Instant::now();
+        assert_eq!(hub.permission_mode_set(&s, None, &ui).await.unwrap().mode, "auto", "넘긴 plan의 다음 (bypass 거절)");
+        assert!(t.elapsed() >= MODE_KNOWN_WAIT, "{:?}", t.elapsed());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 검토 R5: 기한은 누른 때부터. 답 없는 CLI에 세 번 눌러도 모두 15초 안에 답 없음으로 끝난다 (줄 서 기다린 것까지 넣어)
+    #[tokio::test(start_paused = true)]
+    async fn queued_presses_to_a_silent_cli_all_end_within_the_deadline() {
+        let agent = Scripted::new(mode_script(false));
+        let (hub, root) = hub_with(&agent);
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let ui = Author::user(None);
+        hub.prompt(&s, "띄우기".into(), &ui).unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        agent.hang.store(true, std::sync::atomic::Ordering::SeqCst);
+        let t = Instant::now();
+        let press = || async { (hub.permission_mode_set(&s, None, &ui).await.map(|r| r.mode).map_err(|e| e.code), t.elapsed()) };
+        let (a, b, c) = tokio::join!(press(), press(), press());
+        for (r, took) in [a, b, c] {
+            assert_eq!(r, Err(code::AGENT_NO_ANSWER));
+            assert!(took <= MODE_WAIT + Duration::from_millis(100), "누른 때부터 15초: {took:?}");
+        }
+        assert_eq!(modes_sent(&agent), ["acceptEdits"], "앞 것을 기다리던 것은 보내지 않았다");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 조사 5: Claude Code는 첫 턴이 돌 때 대화 기록을 쓴다. 띄우기만 하고 질문 없이 끝난 프로세스 뒤에는 이어가지 않고 새로 연다.
+    /// 질문을 보낸 뒤로는 이어간다 (코어가 다시 떠도)
+    #[tokio::test]
+    async fn a_process_that_got_no_prompt_is_not_resumed() {
+        let agent = Scripted::new(mode_script(false));
+        let (hub, root) = hub_with(&agent);
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let ui = Author::user(None);
+        hub.permission_mode_set(&s, Some("plan".into()), &ui).await.unwrap();
+        assert!(!s.started() && !s.info().started, "띄우기만 했다");
+        s.exited(Some(0));
+        hub.prompt(&s, "첫 질문".into(), &ui).unwrap();
+        let resumes: Vec<bool> = agent.specs.lock().unwrap().iter().map(|x| x.resume).collect();
+        assert_eq!(resumes, [false, false], "질문 없이 끝난 프로세스 뒤에도 새로 연다");
+        assert!(s.started() && crate::store::read_meta(s.dir()).unwrap().started, "질문을 보냈다: 적는다");
+        s.exited(Some(0));
+        hub.prompt(&s, "둘째".into(), &ui).unwrap();
+        assert_eq!(agent.specs.lock().unwrap().last().map(|x| x.resume), Some(true));
+        // 끝난 프로세스 뒤 모드 바꾸기로 다시 띄우면 (이어가기) 쉬는 상태
+        s.exited(Some(0));
+        assert_eq!(s.state(), porchr_proto::SessionState::Exited);
+        hub.permission_mode_set(&s, None, &ui).await.unwrap();
+        assert_eq!((s.state(), agent.specs.lock().unwrap().last().map(|x| x.resume)), (porchr_proto::SessionState::Idle, Some(true)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Claude Code처럼 제목·이름에 답하는 각본 (제목은 `T: <글>`)
+    fn name_script(req: &ControlRequest) -> ControlResult {
+        match req {
+            ControlRequest::GenerateTitle { description } => Ok(ControlReply::Title(Some(format!("T: {description}")))),
+            ControlRequest::RenameSession { .. } => Ok(ControlReply::Renamed),
+            ControlRequest::SetPermissionMode { mode } => Ok(ControlReply::PermissionMode(mode.clone())),
+            _ => Err(ControlError::Unsupported),
+        }
+    }
+
+    fn turn_end(sink: &Arc<dyn AgentSink>) {
+        sink.event(porchr_proto::EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+    }
+
+    fn titles(agent: &Scripted) -> Vec<(String, Author)> {
+        agent.calls.lock().unwrap().iter().filter_map(|(r, by)| if let ControlRequest::GenerateTitle { description } = r { Some((description.clone(), by.clone())) } else { None }).collect()
+    }
+
+    fn renames(agent: &Scripted) -> Vec<(String, Author)> {
+        agent.calls.lock().unwrap().iter().filter_map(|(r, by)| if let ControlRequest::RenameSession { title } = r { Some((title.clone(), by.clone())) } else { None }).collect()
+    }
+
+    fn agent_title(s: &Session) -> Option<String> {
+        crate::store::read_meta(s.dir()).unwrap().agent_title
+    }
+
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+
+    /// 세션 이름 = CLI 제목: 첫 질문의 턴이 끝나면 (porchr가 스스로, 글 그대로). 받은 제목은 자동 이름(출처 agent)이고 보이는 이름이
+    /// 바뀌면 session_renamed. 설정으로 끄면 묻지 않는다 (고치면 다음 턴 끝부터), 설정 파일을 읽지 못해도 묻지 않는다
+    #[tokio::test]
+    async fn the_first_prompt_turn_asks_the_cli_for_a_title_once() {
+        let agent = Scripted::new(name_script);
+        let (hub, root) = hub_with(&agent);
+        let cwd = root.join("work");
+        let s = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+        let ui = Author::user(None);
+        hub.prompt(&s, "로그인이 5분 뒤 풀린다".into(), &ui).unwrap();
+        assert_eq!(s.info().title.as_deref(), Some("로그인이 5분 뒤 풀린다"), "그전에는 첫 질문 이름");
+        turn_end(&agent.sink(0));
+        settle().await;
+        assert_eq!(titles(&agent), [("로그인이 5분 뒤 풀린다".to_string(), Author::porchr())]);
+        let i = s.info();
+        assert_eq!((i.title.as_deref(), i.title_source), (Some("T: 로그인이 5분 뒤 풀린다"), Some(porchr_proto::TitleSource::Agent)));
+        let renamed: Vec<porchr_proto::SessionRenamed> =
+            s.read_after(0).unwrap().into_iter().filter_map(|e| if let porchr_proto::EventBody::SessionRenamed(r) = e.body { Some(r) } else { None }).collect();
+        assert_eq!(renamed.len(), 1);
+        assert_eq!((renamed[0].source, renamed[0].previous.as_deref()), (porchr_proto::TitleSource::Agent, Some("로그인이 5분 뒤 풀린다")));
+        hub.prompt(&s, "둘째".into(), &ui).unwrap();
+        turn_end(&agent.sink(0));
+        settle().await;
+        assert_eq!(titles(&agent).len(), 1, "한 번만");
+
+        std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\n").unwrap();
+        let off = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+        hub.prompt(&off, "끈 세션".into(), &ui).unwrap();
+        turn_end(&agent.sink(1));
+        settle().await;
+        assert_eq!(titles(&agent).len(), 1, "꺼져 있으면 묻지 않는다");
+        assert_eq!(off.info().title.as_deref(), Some("끈 세션"));
+        // 검토 R8: 설정 파일을 읽지 못하면 묻지 않는다 (새 세션은 만들 수 없어서 미리 만들어 둔 세션)
+        std::fs::write(&hub.paths.config, "").unwrap();
+        let broken = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+        std::fs::write(&hub.paths.config, "[claude]\nsession_titel = true\n").unwrap();
+        hub.prompt(&broken, "설정이 깨졌다".into(), &ui).unwrap();
+        turn_end(&agent.sink(2));
+        settle().await;
+        assert_eq!(titles(&agent).len(), 1, "읽지 못하면 끔");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 검토 R2: 첫 질문의 턴이 한도·오류로 끝나면 묻지 않고 다음 턴 끝에 그 글로. 답을 받지 못하면 다음 턴 끝에 다시, 물은 것은 답을 받았을 때 적는다
+    #[tokio::test]
+    async fn a_failed_first_turn_or_a_missing_answer_asks_again_at_the_next_turn_end() {
+        let agent = Scripted::new(name_script);
+        let (hub, root) = hub_with(&agent);
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let ui = Author::user(None);
+        hub.prompt(&s, "첫 질문".into(), &ui).unwrap();
+        agent.sink(0).event(porchr_proto::EventBody::TurnEnded(porchr_proto::TurnEnded::new("rate_limit", true)));
+        settle().await;
+        assert!(titles(&agent).is_empty(), "한도로 끝난 턴");
+        agent.set_script(|req| match req {
+            ControlRequest::GenerateTitle { .. } => Err(ControlError::NoAnswer),
+            r => name_script(r),
+        });
+        hub.prompt(&s, "이어서".into(), &ui).unwrap();
+        turn_end(&agent.sink(0));
+        settle().await;
+        assert_eq!(titles(&agent).last().map(|t| t.0.as_str()), Some("첫 질문"), "첫 질문의 글로");
+        assert_eq!(crate::store::read_meta(s.dir()).unwrap().title_asked, Some(false), "답을 받지 못했다: 적지 않는다");
+        agent.set_script(name_script);
+        hub.prompt(&s, "셋째".into(), &ui).unwrap();
+        turn_end(&agent.sink(0));
+        settle().await;
+        assert_eq!(titles(&agent).iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["첫 질문", "첫 질문"]);
+        assert_eq!((s.info().title.as_deref(), crate::store::read_meta(s.dir()).unwrap().title_asked), (Some("T: 첫 질문"), Some(true)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 제목을 기다리는 동안 `/clear`로 갈려도 그 제목은 물은 세션의 것이다. 갈린 새 세션은 제 첫 질문으로 따로 묻는다
+    #[tokio::test]
+    async fn a_title_that_comes_after_a_clear_split_goes_to_the_session_that_asked() {
+        let agent = Scripted::new(name_script);
+        *agent.delay.lock().unwrap() = Duration::from_millis(80);
+        let (hub, root) = hub_with(&agent);
+        let a = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let ui = Author::user(None);
+        hub.prompt(&a, "앞 세션 질문".into(), &ui).unwrap();
+        let sink = agent.sink(0);
+        turn_end(&sink);
+        hub.prompt(&a, "/clear".into(), &ui).unwrap();
+        let new_id = uuid::Uuid::new_v4().to_string();
+        sink.conversation(&new_id, Some("clear"));
+        turn_end(&sink);
+        let b = hub.resolve(&new_id).expect("갈린 새 세션");
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(a.info().title.as_deref(), Some("T: 앞 세션 질문"));
+        assert_eq!(b.info().title, None);
+        hub.prompt(&b, "새 세션 질문".into(), &ui).unwrap();
+        turn_end(&sink);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(b.info().title.as_deref(), Some("T: 새 세션 질문"), "새 세션은 제 첫 질문으로");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 이름 알리기: 사용자가 바꾸면 CLI에도 (그 사용자가). 보냈고 답을 기다리는 이름의 되돌림은 그대로. CLI 쪽에서 바꾼 이름은 사용자 이름으로
+    /// 받고 되돌려 보내지 않는다 (예전 이름으로 되돌린 것도). 사용자 이름을 지우면 그때 보이는 자동 이름으로. 받지 못하면 알린 것으로 적지 않는다.
+    /// 두 곳에서 같이 바꾸면 마지막에 보낸 것이 적히고 앞의 되돌림은 그대로
+    #[tokio::test]
+    async fn names_go_to_the_cli_and_names_from_the_cli_become_the_users() {
+        let agent = Scripted::new(name_script);
+        *agent.delay.lock().unwrap() = Duration::from_millis(30);
+        let (hub, root) = hub_with(&agent);
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let ui = Author::user(Some("porchr-ui".into()));
+        hub.prompt(&s, "첫 질문".into(), &ui).unwrap();
+        assert!(renames(&agent).is_empty(), "사용자가 이름을 바꾼 적이 없으면 알리지 않는다");
+        let sink = agent.sink(0);
+        hub.rename(&s, Some("내 이름".into()), &ui).unwrap();
+        assert_eq!(renames(&agent), [("내 이름".to_string(), ui.clone())]);
+        sink.agent_title_changed("내 이름");
+        settle().await;
+        assert_eq!((s.info().title.as_deref(), agent_title(&s).as_deref()), (Some("내 이름"), Some("내 이름")), "CLI에 알린 이름을 적는다");
+
+        sink.agent_title_changed("  CLI 쪽 이름 ");
+        let i = s.info();
+        assert_eq!((i.title.as_deref(), i.title_source), (Some("CLI 쪽 이름"), Some(porchr_proto::TitleSource::User)), "다듬어 사용자 이름으로");
+        sink.agent_title_changed("내 이름");
+        assert_eq!(s.info().title.as_deref(), Some("내 이름"), "예전 이름으로 되돌린 것도 받는다 (답을 기다리는 이름이 아니다)");
+        assert_eq!(renames(&agent).len(), 1, "CLI가 이미 그 이름이다: 되돌려 보내지 않는다");
+
+        // 두 곳에서 같이: 둘 다 답을 기다리는 동안 되돌림이 와도 그대로, 마지막 것이 적힌다
+        hub.rename(&s, Some("가".into()), &ui).unwrap();
+        hub.rename(&s, Some("나".into()), &ui).unwrap();
+        sink.agent_title_changed("가");
+        sink.agent_title_changed("나");
+        settle().await;
+        assert_eq!((s.info().title.as_deref(), agent_title(&s).as_deref()), (Some("나"), Some("나")));
+
+        hub.rename(&s, None, &ui).unwrap();
+        assert_eq!(renames(&agent).last().cloned(), Some(("첫 질문".to_string(), ui.clone())), "지우면 보이는 자동 이름으로");
+        settle().await;
+        agent.set_script(|_| Err(ControlError::Unsupported));
+        hub.rename(&s, Some("못 받는 이름".into()), &ui).unwrap();
+        settle().await;
+        assert_eq!(agent_title(&s).as_deref(), Some("첫 질문"), "받지 못한 이름은 알린 것이 아니다");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 검토 R3: 이어가기로 띄울 때 porchr에서 바꾼 이름(B)이 있으면 CLI가 이어 온 이름(Z)을 알릴 때까지 기다렸다가 B를 알린다 (porchr가
+    /// 이긴다, 양쪽이 같아진다). porchr에서 바꾼 것이 없으면 Z를 사용자 이름으로 받는다
+    #[tokio::test]
+    async fn on_resume_the_name_is_decided_after_the_cli_tells_what_it_resumed() {
+        let agent = Scripted::new(name_script);
+        let (hub, root) = hub_with(&agent);
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let ui = Author::user(None);
+        hub.prompt(&s, "첫 질문".into(), &ui).unwrap();
+        hub.rename(&s, Some("A".into()), &ui).unwrap();
+        settle().await;
+        s.exited(Some(0));
+        hub.rename(&s, Some("B".into()), &ui).unwrap();
+        hub.prompt(&s, "다시".into(), &ui).unwrap();
+        settle().await;
+        assert_eq!(renames(&agent).len(), 1, "이어 온 이름을 기다린다");
+        agent.sink(1).agent_title_changed("Z");
+        settle().await;
+        assert_eq!(renames(&agent).last().cloned(), Some(("B".to_string(), Author::porchr())), "porchr에서 바꾼 것이 이긴다");
+        agent.sink(1).agent_title_changed("B");
+        assert_eq!((s.info().title.as_deref(), agent_title(&s).as_deref()), (Some("B"), Some("B")));
+
+        s.exited(Some(0));
+        hub.prompt(&s, "또".into(), &ui).unwrap();
+        agent.sink(2).agent_title_changed("Z");
+        settle().await;
+        assert_eq!((s.info().title.as_deref(), agent_title(&s).as_deref()), (Some("Z"), Some("Z")), "바꾼 것이 없으면 이어 온 이름을 받는다");
+        assert_eq!(renames(&agent).len(), 2, "되돌려 보내지 않는다");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 검토 R1: 첫 질문 전에 알린 이름은 Claude Code가 그 턴이 돌 때 기록한다 (2.1.323으로 확인). 질문 없이 끝나면 남지 않아 다음에 띄울 때 다시
+    /// 알린다. 질문을 보낸 뒤 끝나면 그대로다
+    #[tokio::test]
+    async fn a_name_told_to_a_process_that_got_no_prompt_is_told_again() {
+        let agent = Scripted::new(name_script);
+        let (hub, root) = hub_with(&agent);
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let ui = Author::user(None);
+        hub.rename(&s, Some("첫 턴 전 이름".into()), &ui).unwrap();
+        hub.permission_mode_set(&s, Some("plan".into()), &ui).await.unwrap();
+        settle().await;
+        assert_eq!((renames(&agent).len(), agent_title(&s).as_deref()), (1, Some("첫 턴 전 이름")), "띄운 뒤 porchr가 알린다");
+        s.exited(Some(0));
+        assert_eq!(agent_title(&s), None, "질문 없이 끝났다: 알린 것이 남지 않았다");
+        hub.prompt(&s, "첫 질문".into(), &ui).unwrap();
+        settle().await;
+        assert_eq!(renames(&agent).last().cloned(), Some(("첫 턴 전 이름".to_string(), Author::porchr())), "다시 알린다");
+        s.exited(Some(0));
+        assert_eq!(agent_title(&s).as_deref(), Some("첫 턴 전 이름"), "질문을 보냈다: 남았다");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// tokio 밖에서 답을 기다릴 수 없으면 답 없음으로 본다 (기다리던 쪽의 상태가 남지 않게)
+    #[test]
+    fn waiting_outside_tokio_is_no_answer() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<ControlResult>();
+        let got = Arc::new(Mutex::new(None));
+        let g = got.clone();
+        when_answered(rx, RENAME_WAIT, move |r| *g.lock().unwrap() = Some(r));
+        assert_eq!(*got.lock().unwrap(), Some(Err(ControlError::NoAnswer)));
+        drop(tx);
+        let g = got.clone();
+        when_answered(crate::adapter::answered(Ok(ControlReply::Renamed)), RENAME_WAIT, move |r| *g.lock().unwrap() = Some(r));
+        assert_eq!(*got.lock().unwrap(), Some(Ok(ControlReply::Renamed)), "이미 온 답은 그대로");
+    }
+}

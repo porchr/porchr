@@ -10,6 +10,10 @@
 //!
 //! sink는 세션이 아니라 그 프로세스의 중계([`crate::route::ProcessSink`])다: 에이전트가 새 대화를 열면(`/clear`) 코어가
 //! 세션을 가르고 중계가 새 세션을 가리킨다 (ADR-0033). 어댑터는 턴 끝마다 그 턴의 대화 id를 [`AgentSink::conversation`]으로 알린다
+//!
+//! 제어 요청 (로드맵 U-b): 코어가 CLI에 묻고 답을 기다리는 것 ([`ControlRequest`]: 파일 후보, 권한 모드 바꾸기, 세션 제목, 이름 알리기).
+//! [`AgentProcess::control`]은 보내기만 하고 기다릴 것([`ControlAnswer`])을 돌려준다. 어댑터는 출력을 읽는 쪽에서 그 요청의 답을 받으면
+//! 채우고, 프로세스가 끝나면 기다리던 것을 모두 "답 없음"으로 채운다. 할 수 없는 어댑터는 기본 구현 그대로 ("못 한다")
 
 use anyhow::Result;
 use porchr_proto::store::InputBy;
@@ -33,6 +37,87 @@ pub trait AgentAdapter: Send + Sync {
     fn setup_choices(&self) -> Vec<porchr_proto::PermissionChoice>;
 
     fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>>;
+
+    /// 그 CLI 터미널에서 권한 모드를 바꾸는 키(Claude Code Shift+Tab)의 차례 (로드맵 U-b). 비면 차례가 없다:
+    /// `session.permission_mode.set`에 모드를 줘야 한다
+    fn permission_mode_cycle(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// 같은 모드의 다른 이름을 그 CLI가 쓰는 이름으로 (Claude: `manual` → `default`). 기본은 그대로
+    fn canonical_permission_mode(&self, mode: &str) -> String {
+        mode.to_string()
+    }
+
+    /// 지금 모드에서 키를 누르면 가 볼 모드: 다음 모드부터 한 바퀴 (지금 모드는 빼고). CLI가 거절하면 그다음을 본다
+    fn next_permission_modes(&self, current: &str) -> Vec<String> {
+        next_in_cycle(self.permission_mode_cycle(), &self.canonical_permission_mode(current))
+    }
+}
+
+/// 차례(`cycle`)에서 `current` 다음부터 한 바퀴 (`current`는 빼고). 차례 밖의 모드면 차례 맨 앞부터 전부
+pub fn next_in_cycle(cycle: &[&str], current: &str) -> Vec<String> {
+    match cycle.iter().position(|m| *m == current) {
+        Some(i) => cycle[i + 1..].iter().chain(&cycle[..i]).map(|m| m.to_string()).collect(),
+        None => cycle.iter().map(|m| m.to_string()).collect(),
+    }
+}
+
+/// 코어가 CLI에 묻는 제어 요청 (로드맵 U-b). CLI에 매이지 않은 모양이고 어댑터가 그 CLI의 요청으로 바꾼다
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlRequest {
+    /// 입력창 `@` 뒤의 글로 파일 후보 (그 CLI 터미널의 `@` 후보와 같게). 모델 호출 없음
+    FileSuggestions { query: String },
+    /// 권한 모드를 바꾼다 (그 CLI의 이름)
+    SetPermissionMode { mode: String },
+    /// 사용자 글로 세션 제목을 만든다 (작은 모델 호출). 그 CLI 자신의 기록에도 남긴다
+    GenerateTitle { description: String },
+    /// 세션 이름을 CLI에 알린다 (그 CLI 쪽 이름도 porchr와 같게)
+    RenameSession { title: String },
+}
+
+/// 제어 요청의 답
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlReply {
+    /// 파일 후보: CLI가 준 차례 그대로 (폴더는 끝 `/`). 없으면 빈 목록
+    FileSuggestions(Vec<String>),
+    /// 바뀐 모드 (CLI가 답한 이름)
+    PermissionMode(String),
+    /// 만든 제목. 만들지 못했으면 None
+    Title(Option<String>),
+    /// 이름을 받았다
+    Renamed,
+}
+
+/// 제어 요청이 답을 받지 못했다
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlError {
+    /// CLI가 거절했다: 그 글 그대로와, 있으면 CLI의 오류 코드 (Claude `error_code`)
+    Refused { message: String, code: Option<String> },
+    /// 답이 오지 않았다: 보내지 못했거나(표준 입력이 닫혔다) 답 전에 프로세스가 끝났다
+    NoAnswer,
+    /// 이 어댑터는 그 요청을 하지 못한다
+    Unsupported,
+}
+
+pub type ControlResult = std::result::Result<ControlReply, ControlError>;
+
+/// 제어 요청의 답을 기다리는 것. 어댑터가 답을 받거나 프로세스가 끝나면 채운다 (채우지 못하고 버리면 기다리는 쪽에는 "답 없음")
+pub type ControlAnswer = tokio::sync::oneshot::Receiver<ControlResult>;
+
+/// 이미 채운 답 (보내기 전에 정해진 것: 못 한다, 못 보냈다)
+pub fn answered(r: ControlResult) -> ControlAnswer {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(r);
+    rx
+}
+
+/// 답을 기다린다. `limit` 안에 오지 않거나 채우지 못하고 버렸으면 "답 없음"
+pub async fn wait_answer(answer: ControlAnswer, limit: std::time::Duration) -> ControlResult {
+    match tokio::time::timeout(limit, answer).await {
+        Ok(Ok(r)) => r,
+        _ => Err(ControlError::NoAnswer),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -93,6 +178,13 @@ pub trait AgentProcess: Send + Sync {
 
     /// 바로 끝낸다 (표준 입력을 닫아도 안 끝날 때)
     fn kill(&self);
+
+    /// 제어 요청을 보낸다 (로드맵 U-b). 보내기만 하고 바로 돌아온다: 답은 돌려준 것으로 기다린다 ([`wait_answer`]).
+    /// 턴 도중에도 보낼 수 있다. 기본은 "이 어댑터는 못 한다"
+    fn control(&self, req: ControlRequest, by: &Author) -> ControlAnswer {
+        let _ = (req, by);
+        answered(Err(ControlError::Unsupported))
+    }
 }
 
 /// 어댑터가 세션에 넘기는 것. 세션([`crate::session::Session`])이 구현한다.
@@ -130,6 +222,12 @@ pub trait AgentSink: Send + Sync {
     /// 기다렸다가 `continue_text`로 이어 간다 (설정과 규칙은 `porchr-core/src/hub/autocontinue.rs`)
     fn usage_limited(&self, hit: UsageLimitHit) {
         let _ = hit;
+    }
+
+    /// CLI가 세션 이름이 바뀌었다고 알렸다 (로드맵 U-b, Claude `session_title_changed`): porchr가 알린 이름이든, 사용자가 CLI 쪽에서
+    /// 바꾼 것이든(`/rename`, 다른 곳에서 바꾼 뒤 이어가기). 코어가 porchr가 알린 이름과 맞대 가른다
+    fn agent_title_changed(&self, title: &str) {
+        let _ = title;
     }
 }
 
@@ -172,7 +270,8 @@ impl Author {
         Self { by: InputBy::User, client, session: None }
     }
 
-    /// porchr가 스스로 보낸 것 (`initialize`, `mcp_status`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기)
+    /// porchr가 스스로 보낸 것 (`initialize`, `mcp_status`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기, 세션 제목 만들기,
+    /// 띄운 뒤 이름 알리기)
     pub fn porchr() -> Self {
         Self { by: InputBy::Porchr, client: None, session: None }
     }
@@ -227,4 +326,29 @@ pub struct Answer {
     pub option: PermissionOption,
     /// 거절할 때 에이전트에게 보여 줄 말
     pub message: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_modes_go_around_from_the_one_after_the_current() {
+        let cycle = ["default", "acceptEdits", "plan", "bypassPermissions", "auto"];
+        assert_eq!(next_in_cycle(&cycle, "default"), ["acceptEdits", "plan", "bypassPermissions", "auto"]);
+        assert_eq!(next_in_cycle(&cycle, "plan"), ["bypassPermissions", "auto", "default", "acceptEdits"]);
+        assert_eq!(next_in_cycle(&cycle, "auto"), ["default", "acceptEdits", "plan", "bypassPermissions"]);
+        assert_eq!(next_in_cycle(&cycle, "dontAsk"), cycle, "차례 밖이면 다음은 맨 앞(default)");
+        assert!(next_in_cycle(&[], "default").is_empty(), "차례가 없는 어댑터");
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_is_dropped_or_late_is_no_answer() {
+        assert_eq!(wait_answer(answered(Ok(ControlReply::Renamed)), std::time::Duration::from_secs(1)).await, Ok(ControlReply::Renamed));
+        let (tx, rx) = tokio::sync::oneshot::channel::<ControlResult>();
+        drop(tx);
+        assert_eq!(wait_answer(rx, std::time::Duration::from_secs(1)).await, Err(ControlError::NoAnswer), "채우지 못하고 버렸다");
+        let (_tx, rx) = tokio::sync::oneshot::channel::<ControlResult>();
+        assert_eq!(wait_answer(rx, std::time::Duration::from_millis(20)).await, Err(ControlError::NoAnswer), "제때 오지 않았다");
+    }
 }

@@ -50,6 +50,9 @@ const STATUS_SYSTEM: &[&str] = &[
     "hook_started",
     // 2.1.319: git 상태가 바뀌었다 (`kind`: push·rebase …, `cwd`). 글이 없는 신호 (2026-11-10 더함, 사용자 결정)
     "vcs_state_changed",
+    // 2.1.323: 세션 이름이 바뀌었다 (`title`: `rename_session`·`/rename`의 이름, `--resume`하면 붙인 이름). 글이 없는 신호이고
+    // 코어에 알린다 (`Out::TitleChanged`, 2026-11-14 더함, 로드맵 U-b)
+    "session_title_changed",
 ];
 
 /// 상태 신호인 줄 종류 (`type`). `command_lifecycle`: 2.1.322, 줄 서 있던 글(다른 세션이 보낸 글 등)을 꺼내고(`started`) 끝냈다(`completed`).
@@ -81,6 +84,8 @@ pub enum Out {
     Conversation { agent_session_id: String, trigger: Option<String> },
     /// 이번 턴이 사용량 한도로 끝났다 (로드맵 P4-4b). 그 턴의 `turn_ended` 바로 앞에 온다
     UsageLimited(UsageLimitHit),
+    /// CLI가 세션 이름이 바뀌었다고 알렸다 (`system/session_title_changed`의 `title`, 로드맵 U-b)
+    TitleChanged(String),
 }
 
 /// Claude Code 터미널이 사용량 한도가 풀린 뒤 이어 갈 때 보내는 글 (2.1.322 실행 파일과 Claude Code 세션 기록에서 같은 글, porchr#1).
@@ -93,9 +98,25 @@ pub const GET_SETTINGS: &str = "get_settings";
 
 /// porchr가 묻는 제어 요청 한 줄. 요청 id는 `porchr-<subtype>-<uuid>`
 pub fn porchr_request(subtype: &str) -> Value {
-    let rid = format!("porchr-{}-{}", subtype.replace('_', "-"), uuid::Uuid::new_v4().simple());
-    json!({"type": "control_request", "request_id": rid, "request": {"subtype": subtype}})
+    porchr_request_with(subtype, json!({})).1
 }
+
+/// 칸이 있는 제어 요청 한 줄과 그 요청 id (`fields`는 `request`에 `subtype`과 같이 든다)
+pub fn porchr_request_with(subtype: &str, fields: Value) -> (String, Value) {
+    let rid = format!("porchr-{}-{}", subtype.replace('_', "-"), uuid::Uuid::new_v4().simple());
+    let mut req = serde_json::Map::new();
+    req.insert("subtype".into(), json!(subtype));
+    if let Value::Object(f) = fields {
+        req.extend(f);
+    }
+    (rid.clone(), json!({"type": "control_request", "request_id": rid, "request": req}))
+}
+
+/// 코어가 묻고 답을 기다리는 제어 요청 (로드맵 U-b, Claude Code 2.1.323으로 모양을 봤다 2026-11-14). 답은 `process.rs`가 받는다
+pub const FILE_SUGGESTIONS: &str = "file_suggestions";
+pub const SET_PERMISSION_MODE: &str = "set_permission_mode";
+pub const GENERATE_SESSION_TITLE: &str = "generate_session_title";
+pub const RENAME_SESSION: &str = "rename_session";
 
 /// `/effort`·`/model` 질문 뒤 effort를 다시 묻는 턴 끝 수. 둘이다: 백그라운드 작업이 끝나 Claude Code가 스스로 연 턴의
 /// `result`가 그 질문의 `result`보다 먼저 올 수 있다 (검토 R1). 둘째는 다음 턴 끝에 한 번 더 묻는다
@@ -196,18 +217,21 @@ impl Tasks {
     }
 }
 
+/// 이 프로세스에서 머리줄(`session_state`)로 낸 칸 (낸 적이 없으면 None). 같은 값은 다시 내지 않는다. 프로세스마다 새로 시작해서, 다시 띄운
+/// 프로세스의 첫 `init`은 칸 전부를 낸다 (앞 실행의 도구 수·MCP 서버가 머리줄에 남지 않게, `initialize`·`mcp_status` 답이 먼저 왔어도)
 #[derive(Debug, Clone, PartialEq, Default)]
 struct InitSummary {
     model: Option<String>,
     permission_mode: Option<String>,
     login: Option<String>,
-    tools: u32,
-    mcp_servers: Vec<McpServerStatus>,
+    tools: Option<u32>,
+    mcp_servers: Option<Vec<McpServerStatus>>,
     agent_version: Option<String>,
 }
 
 pub struct ClaudeNormalizer {
     cwd: PathBuf,
+    /// 마지막으로 낸 머리줄 칸 (`init`, `status`·`initialize`의 권한 모드, `mcp_status`)
     last_init: Option<InitSummary>,
     /// `initialize` 답의 슬래시 명령 (설명·인자 힌트·별칭). 없으면 `init`의 이름만 쓴다
     init_commands: Option<Vec<AvailableCommand>>,
@@ -404,11 +428,19 @@ impl ClaudeNormalizer {
                 Some(s) => ev(EventBody::PromptSuggestion(porchr_proto::PromptSuggestion { suggestion: s.to_string() })),
                 None => vec![],
             },
-            // 우리가 보낸 initialize의 답 (명령 목록이 든 답은 이것뿐이다)
+            // 우리가 보낸 initialize의 답 (명령 목록이 든 답은 이것뿐이다). 지금 권한 모드(`current_permission_mode`, 2.1.323)도
+            // 온다: 첫 턴 전에도 머리줄에 실제 모드 (로드맵 U-b)
             (Some("control_response"), _) if v["response"]["response"]["commands"].is_array() => {
-                self.init_commands = Some(initialize_commands(&v["response"]["response"]["commands"]));
-                self.commands_event().map(Out::Event).into_iter().collect()
+                let r = &v["response"]["response"];
+                self.init_commands = Some(initialize_commands(&r["commands"]));
+                let mode = str_of(r, "current_permission_mode").and_then(|m| self.mode_changed(m)).map(|p| Out::Event(EventBody::SessionState(p)));
+                mode.into_iter().chain(self.commands_event().map(Out::Event)).collect()
             }
+            // 세션 이름이 바뀌었다: 글이 없는 상태 신호 (STATUS_SYSTEM). 코어에 알린다 (로드맵 U-b)
+            (Some("system"), Some("session_title_changed")) => match str_of(v, "title") {
+                Some(t) => vec![Out::TitleChanged(t.to_string())],
+                None => vec![],
+            },
             // 우리가 보낸 mcp_status의 답
             (Some("control_response"), _) if v["response"]["response"]["mcpServers"].is_array() => {
                 self.mcp_status(&v["response"]["response"]["mcpServers"]).map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect()
@@ -517,8 +549,8 @@ impl ClaudeNormalizer {
         vec![Out::PermissionRequested(request, json!({"input": input, "suggestions": by_option}))]
     }
 
-    /// `status`의 권한 모드. 바뀌었을 때만 낸다
-    fn mode_changed(&mut self, mode: &str) -> Option<SessionStatePatch> {
+    /// `status`의 권한 모드 (`initialize` 답, `set_permission_mode` 답도). 바뀌었을 때만 낸다
+    pub fn mode_changed(&mut self, mode: &str) -> Option<SessionStatePatch> {
         let init = self.last_init.get_or_insert_with(InitSummary::default);
         if init.permission_mode.as_deref() == Some(mode) {
             return None;
@@ -552,10 +584,10 @@ impl ClaudeNormalizer {
             .collect();
         now.sort();
         let init = self.last_init.get_or_insert_with(InitSummary::default);
-        if init.mcp_servers == now {
+        if init.mcp_servers.as_ref() == Some(&now) {
             return None;
         }
-        init.mcp_servers = now.clone();
+        init.mcp_servers = Some(now.clone());
         Some(SessionStatePatch { mcp_servers: Some(now), ..Default::default() })
     }
 
@@ -572,30 +604,28 @@ impl ClaudeNormalizer {
             model: str_of(v, "model").map(String::from),
             permission_mode: str_of(v, "permissionMode").map(String::from),
             login: str_of(v, "apiKeySource").map(|s| if s == "none" { "subscription".to_string() } else { format!("api_key:{s}") }),
-            tools: v["tools"].as_array().map(|a| a.len() as u32).unwrap_or(0),
-            mcp_servers: mcp,
+            tools: Some(v["tools"].as_array().map(|a| a.len() as u32).unwrap_or(0)),
+            mcp_servers: Some(mcp),
             agent_version: str_of(v, "claude_code_version").map(String::from),
         };
-        let prev = self.last_init.replace(now.clone());
-        let first = prev.is_none();
-        let o = prev.unwrap_or_default();
+        let o = self.last_init.replace(now.clone()).unwrap_or_default();
         let mut p = SessionStatePatch::default();
-        if first || o.model != now.model {
+        if o.model != now.model {
             p.model = now.model.clone();
         }
-        if first || o.permission_mode != now.permission_mode {
+        if o.permission_mode != now.permission_mode {
             p.permission_mode = now.permission_mode.clone();
         }
-        if first || o.login != now.login {
+        if o.login != now.login {
             p.login = now.login.clone();
         }
-        if first || o.tools != now.tools {
-            p.tools = Some(now.tools);
+        if o.tools != now.tools {
+            p.tools = now.tools;
         }
-        if first || o.mcp_servers != now.mcp_servers {
-            p.mcp_servers = Some(now.mcp_servers.clone());
+        if o.mcp_servers != now.mcp_servers {
+            p.mcp_servers = now.mcp_servers.clone();
         }
-        if first || o.agent_version != now.agent_version {
+        if o.agent_version != now.agent_version {
             p.agent_version = now.agent_version.clone();
         }
         let mut out = vec![];
@@ -1962,5 +1992,26 @@ mod tests {
         let r = porchr_request(GET_SETTINGS);
         assert_eq!(r["request"], json!({"subtype": "get_settings"}));
         assert!(r["request_id"].as_str().unwrap().starts_with("porchr-get-settings-"));
+    }
+
+    /// 로드맵 U-b: `initialize` 답의 `current_permission_mode`는 첫 턴 전의 머리줄 모드 (그 뒤 첫 `init`은 같은 모드를 다시 내지 않는다,
+    /// `mcp_status` 답과 같은 식). `session_title_changed`는 글 없는 상태 신호이고 코어에 알린다
+    #[test]
+    fn initialize_mode_and_title_signal() {
+        let mut n = norm();
+        let init_answer = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "porchr-init-1", "response": {
+            "commands": [{"name": "compact", "description": "d"}], "current_permission_mode": "acceptEdits"}}});
+        let outs = n.on_out(&init_answer);
+        assert_eq!(patches(&outs).iter().map(|p| p.permission_mode.clone()).collect::<Vec<_>>(), [Some("acceptEdits".to_string())]);
+        let init = json!({"type": "system", "subtype": "init", "model": "opus", "permissionMode": "acceptEdits", "tools": [], "mcp_servers": [], "slash_commands": []});
+        let first = patches(&n.on_out(&init));
+        assert_eq!((first[0].model.as_deref(), first[0].permission_mode.as_deref()), (Some("opus"), None), "같은 모드는 다시 내지 않는다");
+        assert_eq!((first[0].tools, first[0].mcp_servers.clone()), (Some(0), Some(vec![])), "다시 띄운 프로세스의 첫 init: 도구 0·MCP 없음도 낸다 (앞 실행 값이 남지 않게)");
+        let plan = json!({"type": "system", "subtype": "init", "model": "opus", "permissionMode": "plan", "tools": [], "mcp_servers": [], "slash_commands": []});
+        assert_eq!(patches(&n.on_out(&plan))[0].permission_mode.as_deref(), Some("plan"));
+        let changed = json!({"type": "system", "subtype": "session_title_changed", "title": "Login fix", "uuid": "u", "session_id": "s"});
+        assert!(is_listed(&changed), "상태 신호 목록 (흐린 줄이 아니다)");
+        assert_eq!(n.on_out(&changed), [Out::TitleChanged("Login fix".into())]);
+        assert!(n.on_out(&json!({"type": "system", "subtype": "session_title_changed"})).is_empty(), "이름이 없으면 알릴 것이 없다");
     }
 }

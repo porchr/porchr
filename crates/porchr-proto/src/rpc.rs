@@ -38,6 +38,15 @@ pub mod method {
     /// 세션 이름을 바꾼다 (사용자가 정한 이름은 자동 이름보다 늘 이긴다). 빈 이름이면 자동 이름으로 되돌린다.
     /// params: [`RenameParams`], result: [`crate::SessionInfo`]
     pub const SESSION_RENAME: &str = "session.rename";
+    /// 입력창의 `@경로` 후보 (로드맵 U-b): 에이전트 CLI의 파일 후보(Claude Code `file_suggestions`, 그 터미널의 `@` 후보와 같다).
+    /// 프로세스가 없거나 CLI의 답이 비면 코어가 세션 폴더에서 찾는다. 모델 호출은 없다.
+    /// params: [`FileSuggestionsParams`], result: [`FileSuggestionsResult`]
+    pub const SESSION_FILE_SUGGESTIONS: &str = "session.file_suggestions";
+    /// 에이전트의 권한 모드를 세션 안에서 바꾼다 (로드맵 U-b, Shift+Tab). `mode`가 없으면 그 CLI 터미널의 차례로 다음 모드
+    /// (Claude Code: default → acceptEdits → plan → bypassPermissions → auto → default), CLI가 거절한 모드는 건너뛴다.
+    /// 프로세스가 없으면 띄운 뒤 바꾼다. 바뀐 모드는 `session_state.permissionMode`로도 온다.
+    /// params: [`PermissionModeSetParams`], result: [`PermissionModeSetResult`]
+    pub const SESSION_PERMISSION_MODE_SET: &str = "session.permission_mode.set";
     /// 세션 트리에서 세션 하나를 같은 묶음(같은 폴더의 main끼리, 같은 main의 sub끼리)의 다른 세션과 자리를 맞바꾼다 (순서 값을 맞바꾼다).
     /// 화면에서 이웃한 세션을 UI가 고른다. params: [`ReorderParams`], result: [`ReorderResult`]
     pub const SESSION_REORDER: &str = "session.reorder";
@@ -144,6 +153,12 @@ pub mod code {
     pub const HANDOFF_NOT_ALLOWED: i64 = 1022;
     /// 그런 흐름이나 넘기기가 없다
     pub const FLOW_NOT_FOUND: i64 = 1023;
+    /// 에이전트 CLI가 그 요청을 거절했다 (권한 모드: 바꿀 수 있는 모드가 없다, `message`에 모드마다 거절 글, 정한 모드 하나면 CLI의 글 그대로)
+    pub const AGENT_REFUSED: i64 = 1024;
+    /// 에이전트 CLI가 제때 답하지 않았다 (제어 요청을 보냈는데 답이 오지 않았거나 프로세스가 끝났다)
+    pub const AGENT_NO_ANSWER: i64 = 1025;
+    /// 이 에이전트 어댑터는 그 요청을 하지 못한다
+    pub const AGENT_UNSUPPORTED: i64 = 1026;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -508,6 +523,79 @@ pub struct RenameParams {
     /// 없거나 비었으면 사용자가 바꾼 이름을 지우고 자동 이름으로 되돌린다. 보이는 이름이 그대로면 아무것도 바꾸지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+}
+
+/// `session.file_suggestions`
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSuggestionsParams {
+    /// 앞 4글자 이상이 겹치지 않으면 줄여 써도 된다
+    pub session_id: String,
+    /// `@` 뒤의 글 그대로 (`@`는 빼고). 비어도 된다
+    pub query: String,
+}
+
+/// `session.file_suggestions`의 결과
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSuggestionsResult {
+    /// 맞는 차례 그대로 (CLI가 준 차례, Claude Code는 15개까지). 없으면 빈 목록
+    pub suggestions: Vec<FileSuggestion>,
+    /// 후보를 낸 곳
+    pub source: FileSuggestionSource,
+}
+
+/// 파일 후보 하나
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSuggestion {
+    /// 입력창에 `@` 뒤로 넣을 경로: CLI가 준 그대로 (Claude Code: 세션 폴더 기준 상대 경로, 사용자 스킬 파일은 절대 경로). 폴더면 `/`로 끝난다
+    pub path: String,
+}
+
+/// 파일 후보를 낸 곳
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FileSuggestionSource {
+    /// 에이전트 CLI의 후보 (그 CLI 터미널의 `@` 후보와 같다)
+    #[default]
+    Agent,
+    /// 코어가 세션 폴더에서 찾았다: 프로세스가 없거나 CLI의 답이 비었다 (`.gitignore`를 따르고 숨은 것은 뺀다)
+    Folder,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값
+    #[serde(other)]
+    Unknown,
+}
+
+/// `session.permission_mode.set`
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionModeSetParams {
+    /// 앞 4글자 이상이 겹치지 않으면 줄여 써도 된다
+    pub session_id: String,
+    /// 바꿀 모드 (그 CLI의 이름, Claude Code `default` `acceptEdits` `plan` `bypassPermissions` `auto` `dontAsk`). 없으면 다음 모드
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+/// `session.permission_mode.set`의 결과
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionModeSetResult {
+    /// 바뀐 모드 (CLI가 답한 이름)
+    pub mode: String,
+    /// 다음 모드를 찾다가 CLI가 거절해 건너뛴 모드 (차례대로)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedMode>,
+}
+
+/// CLI가 거절한 모드 하나
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedMode {
+    pub mode: String,
+    /// CLI의 거절 글 그대로
+    pub error: String,
 }
 
 /// `session.reorder`

@@ -14,6 +14,10 @@
 //! - 턴 끝(`result`)마다 그 턴의 `session_id`를 코어에 알린다 (`conversation`). `/clear`(별칭 `/reset`·`/new`) 뒤에는 Claude가 같은
 //!   프로세스에서 새 id로 새 대화를 열어 그 턴의 `result`부터 새 id가 온다: 코어가 그 턴 끝에서 새 세션으로 가른다 (ADR-0033).
 //!   그 턴의 `conversation_reset.trigger`도 같이 알린다
+//! - 코어가 묻고 답을 기다리는 제어 요청 (로드맵 U-b, `AgentProcess::control`): `file_suggestions`(입력창 `@` 후보, 사용자가 칠 때),
+//!   `set_permission_mode`(Shift+Tab, 사용자가 누를 때), `generate_session_title`(첫 질문의 턴 끝에 한 번, persist), `rename_session`
+//!   (사용자가 이름을 바꿀 때, 프로세스가 없었으면 띄운 뒤). 요청 id마다 기다리고 읽는 쪽이 그 답을 넘긴다 (원본에는 그대로 남는다).
+//!   `initialize` 답의 `current_permission_mode`는 첫 턴 전의 머리줄 권한 모드, `system/session_title_changed`는 코어에 알린다
 //! - 표준 에러 줄은 `agent_output`(stderr)으로 낸다
 //! - 쓰지 않는 것: `--bare` (OAuth를 안 읽는다)
 
@@ -44,6 +48,10 @@ use tokio::sync::{mpsc, Notify};
 
 /// `claude --permission-mode`가 받는 값 (Claude Code 2.1.316 `--help`). settings.json의 "default"는 여기 없다
 pub const PERMISSION_MODES: &[&str] = &["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"];
+
+/// Claude Code 터미널의 Shift+Tab 차례 (2.1.323, 로드맵 U-b). bypass는 그렇게 띄운 프로세스만, auto는 계정에서 켜졌을 때만 되고
+/// 그것은 CLI가 정한다 (안 되면 `set_permission_mode`를 거절한다 → 코어가 건너뛴다). 차례 밖(`dontAsk`)이면 다음은 `default`
+pub const PERMISSION_MODE_CYCLE: &[&str] = &["default", "acceptEdits", "plan", "bypassPermissions", "auto"];
 
 /// bypass 경고 (ADR-0024 P4): Claude Code가 대화형으로 bypass를 켤 때 띄우는 창의 글 그대로. `-p`에서는 이 창이 뜨지 않아
 /// porchr의 처음 실행 창이 대신 전한다. Claude Code 2.1.319 실행 파일의 `BypassPermissionsModeDialog`에서 옮겼다
@@ -197,7 +205,17 @@ fn launch_record(bin: &str, spec: &SpawnSpec, args: Vec<LaunchArgs>, env: &Child
                 allowed_tools: m.allowed_tools.clone(),
             })
             .collect(),
-        control_requests: vec!["initialize".into(), "mcp_status".into(), normalize::GET_SETTINGS.into()],
+        control_requests: [
+            "initialize",
+            "mcp_status",
+            normalize::GET_SETTINGS,
+            normalize::FILE_SUGGESTIONS,
+            normalize::SET_PERMISSION_MODE,
+            normalize::GENERATE_SESSION_TITLE,
+            normalize::RENAME_SESSION,
+        ]
+        .map(String::from)
+        .to_vec(),
         // 코어가 채운다 (session.rs)
         porchr_version: None,
         launch_id: Some(spec.launch_id.clone()),
@@ -220,6 +238,15 @@ impl AgentAdapter for ClaudeAdapter {
 
     fn setup_choices(&self) -> Vec<PermissionChoice> {
         setup_choices()
+    }
+
+    fn permission_mode_cycle(&self) -> &'static [&'static str] {
+        PERMISSION_MODE_CYCLE
+    }
+
+    /// `--permission-mode manual`은 Claude Code 안에서 `default`다 (`set_permission_mode manual`의 답도 `default`)
+    fn canonical_permission_mode(&self, mode: &str) -> String {
+        if mode == "manual" { "default" } else { mode }.to_string()
     }
 
     fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>> {
@@ -274,9 +301,11 @@ impl AgentAdapter for ClaudeAdapter {
         let sent = crate::normalize::SentPrompts::default();
         let normalizer =
             ClaudeNormalizer::new(spec.cwd.clone(), interrupt_sent.clone()).with_settings_asks(settings_asks.clone()).with_sent_prompts(sent.clone());
+        let waiters = process::Waiters::default();
         // 읽는 쪽은 약한 핸들만 쥔다. 그래야 close_input으로 표준 입력이 닫힌다
-        tokio::spawn(process::reader_loop(sink.clone(), child, stdout, tx.downgrade(), normalizer, kill.clone(), stderr_done));
-        let process = ClaudeProcess::new(tx, interrupt_sent, kill).with_settings_asks(settings_asks).with_sent_prompts(sent);
+        let reader = process::Reader { sink: sink.clone(), weak: tx.downgrade(), norm: normalizer, waiters: waiters.clone() };
+        tokio::spawn(process::reader_loop(child, stdout, kill.clone(), stderr_done, reader));
+        let process = ClaudeProcess::new(tx, interrupt_sent, kill).with_settings_asks(settings_asks).with_sent_prompts(sent).with_waiters(waiters);
         if let Err(e) = process.request_initialize() {
             porchr_core::plog!("{}", t!("claude.initialize_failed", id = spec.session_id, error = format!("{e:#}")));
         }

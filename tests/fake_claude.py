@@ -39,6 +39,18 @@
   porchr 세션(2.1.322) 모양): 되돌림 → `rate_limit_event` rejected(`resetsAt` = 지금 + resets_in) → 한도 오류의 합성 assistant 메시지 →
   오류 result. 녹화의 턴은 쓰지 않는다. once_file이 있으면 그 파일이 없을 때만 한도로 끝내고 끝낸 뒤 만든다 (다시 뜬 프로세스는 한도가
   없다), exit면 한도 턴 뒤 프로세스를 끝낸다
+- 제어 요청 넷 (로드맵 U-b, Claude Code 2.1.323 모양): 턴 밖에서도 턴 도중에도 답한다. 받은 제어 요청은 PORCHR_FAKE_CONTROL_LOG에
+  `{"cwd", "session", "subtype", "request"}`로 남긴다
+  - `file_suggestions {query}`: 진짜처럼 색인을 그 프로세스의 첫 요청이 만들기 시작하고 답은 기다리지 않는다: 첫 요청부터 0.05초 동안은
+    빈 목록(빈 query면 폴더 맨 위). 그 뒤로는 폴더(숨은 것 빼고)에서 query가 든 경로 15개까지, 폴더는 끝 `/`
+  - `set_permission_mode {mode}`: `{"mode"}`로 답하고(`manual`은 `default`), 모드가 바뀌었으면 그 뒤에 `system/status`. bypass는
+    `--permission-mode bypassPermissions`·`--allow-dangerously-skip-permissions`로 띄웠을 때만(아니면 `bypass_not_launched`),
+    PORCHR_FAKE_NO_AUTO면 auto도 거절, 모르는 이름은 `invalid_mode`. initialize 답의 `current_permission_mode`는 띄운 모드
+  - `generate_session_title {description, persist}`: `{"title"}`. 이름을 붙였으면 그 이름. 아니면 PORCHR_FAKE_TITLES가 있을 때만
+    `제목: <글 앞 20글자>`(빈 글은 null), 없으면 null (다른 시험의 세션 이름이 첫 질문 그대로이게)
+  - `rename_session {title}`: `system/session_title_changed`를 낸 뒤 response 칸 없는 성공. PORCHR_FAKE_NAME_DIR가 있으면
+    `<대화 id>.name`에 남기고, `--resume`으로 뜰 때 그 파일이 있으면 턴 없이 `session_title_changed`를 낸다 (다른 곳에서 바꾼 이름)
+  - user 메시지 `/rename 이름`: 진짜 터미널의 `/rename`처럼 이름을 붙인다 (`session_title_changed` → 글 → result)
 """
 import json
 import os
@@ -167,6 +179,123 @@ def limit_turn(m, cfg):
          "usage": {"input_tokens": 0, "output_tokens": 0}})
 
 
+def arg_of(flag):
+    return sys.argv[sys.argv.index(flag) + 1] if flag in sys.argv else None
+
+
+# 권한 모드 (로드맵 U-b): 띄운 모드, 없으면 default. manual은 default로 받는다
+MODES = ("default", "acceptEdits", "plan", "bypassPermissions", "auto", "dontAsk", "manual")
+MODE = [{"manual": "default"}.get(arg_of("--permission-mode"), arg_of("--permission-mode") or "default")]
+BYPASS_OK = MODE[0] == "bypassPermissions" or "--allow-dangerously-skip-permissions" in sys.argv
+# 사용자가 붙인 이름 (rename_session·/rename)
+NAME = [None]
+# 첫 file_suggestions를 받은 때 (색인을 만들기 시작한 때)
+INDEX_AT = [None]
+
+
+def control_log(m):
+    req = m.get("request") or {}
+    log_line("PORCHR_FAKE_CONTROL_LOG", {"session": SESSION[0], "subtype": req.get("subtype"), "request": req})
+
+
+def reply_ok(m, response=None):
+    r = {"subtype": "success", "request_id": m.get("request_id")}
+    if response is not None:
+        r["response"] = response
+    out({"type": "control_response", "response": r})
+
+
+def reply_err(m, error, code=None):
+    r = {"subtype": "error", "request_id": m.get("request_id"), "error": error}
+    if code:
+        r["error_code"] = code
+    out({"type": "control_response", "response": r})
+
+
+def suggestions(query):
+    """폴더에서 query가 든 경로 (숨은 것 빼고, 폴더는 끝 /, 15개까지). 첫 요청부터 0.05초 동안은 색인이 없다"""
+    now = time.time()
+    if INDEX_AT[0] is None:
+        INDEX_AT[0] = now
+    ready = now - INDEX_AT[0] >= 0.05
+    root = os.getcwd()
+    paths = []
+    for d, dirs, files in os.walk(root):
+        dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+        rel = os.path.relpath(d, root)
+        depth = 0 if rel == "." else rel.count(os.sep) + 1
+        for name in dirs:
+            paths.append((depth, os.path.join(rel, name).lstrip("./") + "/"))
+        for name in sorted(files):
+            if not name.startswith("."):
+                paths.append((depth, os.path.normpath(os.path.join(rel, name))))
+    if not query:
+        return [p for depth, p in paths if depth == 0][:15]
+    if not ready:
+        return []
+    q = query.lower()
+    return [p for _, p in paths if q in p.lower()][:15]
+
+
+def set_name(title):
+    NAME[0] = title
+    out({"type": "system", "subtype": "session_title_changed", "title": title, "uuid": str(uuid.uuid4()), "session_id": "fake"})
+    d = os.environ.get("PORCHR_FAKE_NAME_DIR")
+    if d:
+        with open(os.path.join(d, SESSION[0] + ".name"), "w", encoding="utf-8") as f:
+            f.write(title)
+
+
+# control()이 쓰는 것 (main이 채운다): 녹화 파일, MCP 서버, effort, 한도 설정
+CTX = {"fixture": "", "servers": [], "effort": ["high"], "limit": None}
+
+
+def control(m):
+    """porchr가 보낸 제어 요청에 답한다 (interrupt 밖). 답했으면 True"""
+    if m.get("type") != "control_request":
+        return False
+    fixture, servers, effort, limit = CTX["fixture"], CTX["servers"], CTX["effort"], CTX["limit"]
+    req = m.get("request") or {}
+    sub = req.get("subtype")
+    control_log(m)
+    if sub == "mcp_status":
+        reply_ok(m, {"mcpServers": [{"name": s.name, "status": "connected"} for s in servers]})
+    elif sub == "get_settings":
+        reply_ok(m, {"effective": {"model": "opus"}, "sources": [{"source": "userSettings", "settings": {"model": "opus", **((limit or {}).get("settings") or {})}}],
+                     "applied": {"model": "claude-opus-fake", "effort": effort[0], "advisor": None}})
+    elif sub == "initialize":
+        reply_ok(m, {**initialize_response(fixture), "current_permission_mode": MODE[0]})
+    elif sub == "file_suggestions":
+        q = req.get("query") if isinstance(req.get("query"), str) else ""
+        reply_ok(m, {"suggestions": [{"path": p} for p in suggestions(q)], "cwd": os.getcwd()})
+    elif sub == "set_permission_mode":
+        mode = req.get("mode")
+        if mode not in MODES:
+            reply_err(m, f"Invalid permission mode: {mode}", "invalid_mode")
+        elif mode == "bypassPermissions" and not BYPASS_OK:
+            reply_err(m, "Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions", "bypass_not_launched")
+        elif mode == "auto" and os.environ.get("PORCHR_FAKE_NO_AUTO"):
+            reply_err(m, "Auto mode is not available for this account (fake)", "auto_unavailable")
+        else:
+            mode = {"manual": "default"}.get(mode, mode)
+            changed = mode != MODE[0]
+            MODE[0] = mode
+            reply_ok(m, {"mode": mode})
+            if changed:
+                out({"type": "system", "subtype": "status", "status": None, "permissionMode": mode, "uuid": str(uuid.uuid4()), "session_id": "fake"})
+    elif sub == "generate_session_title":
+        time.sleep(0.05)
+        desc = req.get("description") or ""
+        title = NAME[0] or (f"제목: {desc[:20]}" if desc and os.environ.get("PORCHR_FAKE_TITLES") else None)
+        reply_ok(m, {"title": title})
+    elif sub == "rename_session":
+        set_name(req.get("title") or "")
+        reply_ok(m)
+    else:
+        return False
+    return True
+
+
 def is_interrupt(m):
     return m.get("type") == "control_request" and (m.get("request") or {}).get("subtype") == "interrupt"
 
@@ -193,6 +322,8 @@ def play(turn):
             if is_interrupt(m):
                 interrupted(m)
                 return True
+            # 턴 도중의 제어 요청에도 답한다 (진짜처럼)
+            control(m)
         out(msg)
         time.sleep(DELAY)
         if msg.get("type") == "control_request":
@@ -208,6 +339,7 @@ def play(turn):
                 if is_interrupt(m):
                     interrupted(m, msg.get("request_id"))
                     return True
+                control(m)
     return True
 
 
@@ -398,6 +530,16 @@ def main():
     threading.Thread(target=stdin_reader, daemon=True).start()
     effort = [os.environ.get("PORCHR_FAKE_EFFORT", "high")]
     limit = json.loads(os.environ.get("PORCHR_FAKE_LIMIT") or "null")
+    CTX.update(fixture=fixture, servers=servers, effort=effort, limit=limit)
+    # 다른 곳에서 붙인 이름: --resume으로 뜨면 턴 없이 알린다 (진짜처럼)
+    name_dir = os.environ.get("PORCHR_FAKE_NAME_DIR")
+    if name_dir and "--resume" in sys.argv:
+        try:
+            with open(os.path.join(name_dir, SESSION[0] + ".name"), encoding="utf-8") as f:
+                NAME[0] = f.read()
+            out({"type": "system", "subtype": "session_title_changed", "title": NAME[0], "uuid": str(uuid.uuid4()), "session_id": "fake"})
+        except OSError:
+            pass
     limits_left = [limit.get("times", 0) if limit else 0]
     k = 0
     n = 0
@@ -428,6 +570,11 @@ def main():
         elif text.split()[:1] in (["/clear"], ["/reset"], ["/new"]):
             clear_conversation(m)
             after_clear = True
+        elif m.get("type") == "user" and text.startswith("/rename "):
+            name = text[len("/rename "):].strip()
+            set_name(name)
+            out({"type": "assistant", "message": {"id": "fake-rename", "role": "assistant", "content": [{"type": "text", "text": f"Session renamed to: {name}"}]}})
+            out({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "result": f"Session renamed to: {name}"})
         elif m.get("type") == "user" and text.startswith("/effort "):
             effort[0] = m["message"]["content"].split()[1]
             out({"type": "assistant", "message": {"id": "fake-effort", "role": "assistant", "content": [{"type": "text", "text": f"Set effort level to {effort[0]} (this session only)"}]}})
@@ -455,16 +602,7 @@ def main():
         elif is_interrupt(m):
             out({"type": "control_response",
                  "response": {"subtype": "success", "request_id": m.get("request_id"), "response": {"still_queued": []}}})
-        elif m.get("type") == "control_request" and (m.get("request") or {}).get("subtype") == "mcp_status":
-            out({"type": "control_response", "response": {"subtype": "success", "request_id": m.get("request_id"),
-                 "response": {"mcpServers": [{"name": s.name, "status": "connected"} for s in servers]}}})
-        elif m.get("type") == "control_request" and (m.get("request") or {}).get("subtype") == "get_settings":
-            out({"type": "control_response", "response": {"subtype": "success", "request_id": m.get("request_id"), "response": {
-                "effective": {"model": "opus"}, "sources": [{"source": "userSettings", "settings": {"model": "opus", **((limit or {}).get("settings") or {})}}],
-                "applied": {"model": "claude-opus-fake", "effort": effort[0], "advisor": None}}}})
-        elif m.get("type") == "control_request" and (m.get("request") or {}).get("subtype") == "initialize":
-            out({"type": "control_response",
-                 "response": {"subtype": "success", "request_id": m.get("request_id"), "response": initialize_response(fixture)}})
-
+        else:
+            control(m)
 
 main()

@@ -285,7 +285,17 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
         method::SESSION_RENAME => {
             let p: porchr_proto::rpc::RenameParams = parse(params)?;
             let s = hub.resolve(&p.session_id)?;
-            to_value(hub.rename(&s, p.title)?)
+            to_value(hub.rename(&s, p.title, user)?)
+        }
+        method::SESSION_FILE_SUGGESTIONS => {
+            let p: porchr_proto::rpc::FileSuggestionsParams = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            to_value(hub.file_suggestions(&s, &p.query, user).await)
+        }
+        method::SESSION_PERMISSION_MODE_SET => {
+            let p: porchr_proto::rpc::PermissionModeSetParams = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            to_value(hub.permission_mode_set(&s, p.mode, user).await?)
         }
         method::SESSION_REORDER => {
             let p: porchr_proto::rpc::ReorderParams = parse(params)?;

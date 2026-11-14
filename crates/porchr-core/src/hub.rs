@@ -26,9 +26,11 @@ use std::time::Duration;
 use tokio::sync::{broadcast, Notify};
 
 pub(crate) mod autocontinue;
+mod control;
 mod flow;
 mod mailbox;
 mod tree;
+pub use tree::clean_title;
 pub use mailbox::{MAX_RUNNING_SUBS, RATE_MAX, RATE_WINDOW_MS};
 
 pub struct Hub {
@@ -73,6 +75,8 @@ pub struct Hub {
     launch_gates: Mutex<std::collections::HashSet<String>>,
     /// 세션 트리의 차례 바꾸기는 하나씩 (`session.reorder`·`folder.reorder`가 읽고 맞바꾸고 적기까지)
     tree_lock: Mutex<()>,
+    /// 세션 폴더의 파일 후보 (`session.file_suggestions`의 폴더 쪽, 로드맵 U-b)
+    folders: crate::files::FolderCache,
 }
 
 /// 설정 파일을 (다시) 읽었을 때: 글 언어를 맞추고 맥락 보드 칸을 돌려준다 (읽지 못하면 없음). 알릴 것은 코어 기록에
@@ -231,6 +235,7 @@ impl Hub {
             flow_starting: Mutex::new(std::collections::HashSet::new()),
             launch_gates: Mutex::new(std::collections::HashSet::new()),
             tree_lock: Mutex::new(()),
+            folders: Default::default(),
         });
         hub.tag_flow_sessions();
         Ok(hub)
@@ -422,6 +427,8 @@ impl Hub {
             title: None,
             title_source: None,
             user_title: None,
+            agent_title: None,
+            title_asked: Some(false),
             order: None,
             // 처음 띄울 때 적는다 (세션 id)
             agent_session_id: None,
@@ -529,7 +536,10 @@ impl Hub {
     /// 턴을 연 뒤 글을 보낸다. 못 보내면 턴을 닫는다 (보내지 못했으면 idle, 프로세스가 없으면 exited)
     fn send_prompt(&self, s: &Arc<Session>, text: &str, by: &Author) -> Result<(), RpcError> {
         match s.with_process(|p| p.prompt(text, by)) {
-            Some(Ok(())) => Ok(()),
+            Some(Ok(())) => {
+                s.note_prompted();
+                Ok(())
+            }
             Some(Err(e)) => {
                 s.set_state(SessionState::Idle);
                 Err(rpc_err(code::INTERNAL, format!("{e:#}")))
@@ -582,6 +592,8 @@ impl Hub {
                 pass_env: claude.pass_env,
             };
             s.begin_run(adapter.name(), adapter.version(), &launch_id, None);
+            s.begin_process_mode(spec.permission_mode.clone());
+            s.begin_process_names(spec.resume);
             // 어댑터는 세션이 아니라 이 프로세스의 중계에 넘긴다: `/clear`로 새 세션에 넘어갈 수 있다 (ADR-0033)
             let sink = Arc::new(crate::route::ProcessSink::new(self.me.clone(), launch_id.clone(), s.clone()));
             self.routes.lock().unwrap().insert(launch_id.clone(), Arc::downgrade(&sink));
@@ -595,6 +607,8 @@ impl Hub {
             if let Err(e) = s.set_process(p, decided) {
                 plog!("{}", t!("session.meta_save_failed", id = s.id, error = format!("{e:#}")));
             }
+            // 프로세스가 없을 때 바꾼 이름을 알린다 (로드맵 U-b. 이어가기면 CLI가 이어 온 이름을 본 뒤)
+            self.tell_cli_name_after_launch(s);
             if let Some(m) = shared {
                 if let Some(parent) = s.parent_id().and_then(|p| self.sessions.lock().unwrap().get(&p).cloned()) {
                     parent.decide_mode_if_undecided(&m);
@@ -663,6 +677,8 @@ impl Hub {
             title: None,
             title_source: None,
             user_title: None,
+            agent_title: None,
+            title_asked: Some(false),
             order: None,
             agent_session_id: Some(new_id.to_string()),
             cleared_from: Some(old.id.clone()),
@@ -1987,7 +2003,7 @@ mod tests {
         sink.event(EventBody::SessionState(SessionStatePatch { model: Some("opus".into()), tools: Some(9), ..Default::default() }));
         turn_end(&sink, &a.id, None);
         assert_eq!(hub.list().len(), 1, "대화 id가 같으면 가르지 않는다");
-        hub.rename(&a, Some("앞 세션 이름".into())).unwrap();
+        hub.rename(&a, Some("앞 세션 이름".into()), &Author::user(None)).unwrap();
 
         hub.prompt(&a, "/clear".into(), &Author::user(None)).unwrap();
         let before = a.last_seq();
@@ -2265,6 +2281,8 @@ mod tests {
                 title: None,
                 title_source: None,
                 user_title: None,
+                agent_title: None,
+                title_asked: None,
                 order: None,
                 agent_session_id: None,
                 cleared_from: None,
@@ -2566,6 +2584,8 @@ mod tests {
             title: None,
             title_source: None,
             user_title: None,
+            agent_title: None,
+            title_asked: None,
             order: None,
             agent_session_id: None,
             cleared_from: None,

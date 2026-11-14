@@ -149,8 +149,8 @@ help.close:
   en: "End the session's agent process (the session record stays)"
   ko: "세션의 에이전트 프로세스를 끝낸다 (세션 기록은 남는다)"
 help.rename:
-  en: "Rename a session. A name you set always wins over the automatic one (the start of the first prompt); without a name it goes back to the automatic one. Prints the new name"
-  ko: "세션 이름을 바꾼다. 사용자가 정한 이름은 자동 이름(첫 질문의 앞부분)보다 늘 이긴다. 이름 없이 부르면 자동 이름으로 되돌린다. 새 이름을 출력한다"
+  en: "Rename a session (claude gets the name too). A name you set always wins over the automatic one (claude's title for the session, else the start of the first prompt); without a name it goes back to the automatic one. Prints the new name"
+  ko: "세션 이름을 바꾼다 (claude에도 알린다). 사용자가 정한 이름은 자동 이름(claude가 지은 세션 제목, 없으면 첫 질문의 앞부분)보다 늘 이긴다. 이름 없이 부르면 자동 이름으로 되돌린다. 새 이름을 출력한다"
 help.rename.session:
   en: "Session id (the first 4+ characters are enough)"
   ko: "세션 id (앞 4글자 이상이면 된다)"

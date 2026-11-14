@@ -140,6 +140,18 @@ hub.session_ambiguous:
 hub.busy:
   en: "a turn is running; send after it ends"
   ko: "턴이 도는 중이다. 끝난 뒤에 보낸다"
+hub.mode_no_cycle:
+  en: "%{agent} has no next permission mode: give the mode"
+  ko: "%{agent}에는 다음 권한 모드가 없다: 모드를 줘야 한다"
+hub.mode_refused:
+  en: "the agent did not take the permission mode: %{why}"
+  ko: "에이전트가 권한 모드를 받지 않았다: %{why}"
+hub.agent_no_answer:
+  en: "the agent did not answer in time (%{what})"
+  ko: "에이전트가 제때 답하지 않았다 (%{what})"
+hub.agent_unsupported:
+  en: "%{agent} cannot do this in a session (%{what})"
+  ko: "%{agent}는 세션 안에서 이것을 하지 못한다 (%{what})"
 hub.mode_undecided:
   en: "did not start the agent because the permission mode could not be decided: %{error}"
   ko: "권한 모드를 정하지 못해 띄우지 않았다: %{error}"
@@ -322,6 +334,18 @@ session.agent_started_turn:
 session.meta_save_failed:
   en: "session %{id}: could not save the metadata: %{error}"
   ko: "세션 %{id}: 메타를 저장하지 못했다: %{error}"
+session.cli_renamed:
+  en: "session %{id}: the agent CLI named the session \"%{title}\" (renamed on the CLI side): taken as the user's name"
+  ko: "세션 %{id}: 에이전트 CLI가 세션 이름을 \"%{title}\"(으)로 알렸다 (CLI 쪽에서 바꿨다): 사용자 이름으로 받는다"
+session.resume_name_overridden:
+  en: "session %{id}: the agent CLI resumed with the name \"%{heard}\"; telling it the name changed in porchr, \"%{name}\""
+  ko: "세션 %{id}: 에이전트 CLI가 이어 온 이름은 \"%{heard}\"였다: porchr에서 바꾼 이름 \"%{name}\"을(를) 알린다"
+session.title_failed:
+  en: "session %{id}: could not get a session title from the agent CLI: %{error}"
+  ko: "세션 %{id}: 에이전트 CLI에서 세션 제목을 받지 못했다: %{error}"
+session.cli_name_failed:
+  en: "session %{id}: the agent CLI did not take the session name \"%{title}\": %{error}"
+  ko: "세션 %{id}: 에이전트 CLI가 세션 이름 \"%{title}\"을(를) 받지 않았다: %{error}"
 session.event_save_failed:
   en: "session %{id}: could not save an event: %{error}"
   ko: "세션 %{id}: 이벤트를 저장하지 못했다: %{error}"

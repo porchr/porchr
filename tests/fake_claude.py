@@ -46,8 +46,9 @@
   - `set_permission_mode {mode}`: `{"mode"}`로 답하고(`manual`은 `default`), 모드가 바뀌었으면 그 뒤에 `system/status`. bypass는
     `--permission-mode bypassPermissions`·`--allow-dangerously-skip-permissions`로 띄웠을 때만(아니면 `bypass_not_launched`),
     PORCHR_FAKE_NO_AUTO면 auto도 거절, 모르는 이름은 `invalid_mode`. initialize 답의 `current_permission_mode`는 띄운 모드
-  - `generate_session_title {description, persist}`: `{"title"}`. 이름을 붙였으면 그 이름. 아니면 PORCHR_FAKE_TITLES가 있을 때만
-    `제목: <글 앞 20글자>`(빈 글은 null), 없으면 null (다른 시험의 세션 이름이 첫 질문 그대로이게)
+  - `generate_session_title {description, persist}`: `{"title"}`. 진짜처럼 늘 제목을 짓는다 (로드맵 U-b2). 이름을 붙였으면 그 이름.
+    아니면 PORCHR_FAKE_TITLES가 있으면 `제목: <글 앞 20글자>`, 없으면 글의 첫 줄(Markdown 제목 표시 `## ` 빼고) 앞 60글자
+    (진짜는 요약한 제목을 짓는다. 시험이 세션을 그 글로 알아보게). 빈 글이거나 PORCHR_FAKE_NO_TITLE이면 null
   - `rename_session {title}`: `system/session_title_changed`를 낸 뒤 response 칸 없는 성공. PORCHR_FAKE_NAME_DIR가 있으면
     `<대화 id>.name`에 남기고, `--resume`으로 뜰 때 그 파일이 있으면 턴 없이 `session_title_changed`를 낸다 (다른 곳에서 바꾼 이름)
   - user 메시지 `/rename 이름`: 진짜 터미널의 `/rename`처럼 이름을 붙인다 (`session_title_changed` → 글 → result)
@@ -117,6 +118,18 @@ def argv_session():
 
 # 지금 대화 id (진짜 claude는 /clear 뒤 같은 프로세스에서 새 id를 쓴다)
 SESSION = [argv_session()]
+
+
+def first_line_title(text):
+    """글의 첫 줄(빈 줄·Markdown 제목 표시 `# `~`###### ` 빼고) 앞 60글자, 넘으면 `…`"""
+    for line in text.splitlines():
+        line = line.strip()
+        rest = line.lstrip("#")
+        if 1 <= len(line) - len(rest) <= 6 and (not rest or rest[0] in " \t"):
+            line = rest.strip()
+        if line:
+            return line[:60] + ("…" if len(line) > 60 else "")
+    return None
 
 
 def out(m):
@@ -289,7 +302,7 @@ def control(m):
     elif sub == "generate_session_title":
         time.sleep(0.05)
         desc = req.get("description") or ""
-        title = NAME[0] or (f"제목: {desc[:20]}" if desc and os.environ.get("PORCHR_FAKE_TITLES") else None)
+        title = NAME[0] or (None if not desc or os.environ.get("PORCHR_FAKE_NO_TITLE") else f"제목: {desc[:20]}" if os.environ.get("PORCHR_FAKE_TITLES") else first_line_title(desc))
         reply_ok(m, {"title": title})
     elif sub == "rename_session":
         set_name(req.get("title") or "")

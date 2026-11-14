@@ -119,13 +119,14 @@ pass "슬래시 명령: 설명·인자 힌트·별칭, 새 세션은 첫 질문 
 grep -qv '^\[\]$' "$TMP/env.log" && fail "막아야 할 환경 변수가 새어 들어갔다: $(cat "$TMP/env.log")"
 pass "CLAUDE*·ANTHROPIC*·HERDR_*·ORCA_*·TMUX가 자식에게 안 넘어감"
 
-# 세션 이름 (session.rename): 사용자가 정한 이름이 이기고, 이름 없이 부르면 자동 이름으로. 코어를 다시 띄워도 남는다.
-# 여기 가짜 claude는 제목에 null로 답한다 (PORCHR_FAKE_TITLES 없음): 자동 이름이 없어 이름 없음 (첫 질문은 이름이 되지 않는다, 로드맵 U-b2)
+# 세션 이름 (session.rename): 사용자가 정한 이름이 자동 이름(CLI 제목)을 이기고, 이름 없이 부르면 자동 이름으로. 코어를 다시 띄워도 남는다.
+# 가짜 claude의 제목은 첫 질문의 첫 줄이다 (진짜는 요약한 제목, 로드맵 U-b2: porchr는 첫 질문을 이름으로 쓰지 않고 CLI 제목만)
 NAME="$("$BIN" rename "${SID:0:8}" "  바나나" 세션 " ")"; [ "$NAME" = "바나나 세션" ] || fail "porchr rename은 다듬은 새 이름을 찍는다: $NAME"
 grep "$SID" <<<"$("$BIN" ls)" | grep -q '"바나나 세션"$' || fail "porchr ls에 바꾼 이름: $("$BIN" ls)"
 "$BIN" events "$SID" --text > "$TMP/renamed.txt"
-grep -q "\[세션 이름 바꿈\] 바나나 세션 (사용자가 정함, 앞 이름 -)" "$TMP/renamed.txt" || fail "session_renamed 글 한 줄: $(grep '이름' "$TMP/renamed.txt")"
-AUTO="$("$BIN" rename "$SID")"; [[ "$AUTO" == "(이름 없음"* ]] || fail "이름 없이 부르면 자동 이름으로 (없으면 이름 없음, 첫 질문이 아니다): $AUTO"
+grep -q "\[세션 이름 바꿈\] 바나나 세션 (사용자가 정함, 앞 이름 암호는 '바나나'야" "$TMP/renamed.txt" || fail "session_renamed 글 한 줄: $(grep '이름' "$TMP/renamed.txt")"
+grep -q "\[세션 이름 바꿈\] 암호는 '바나나'야. 'ok'라고만 답해. (에이전트 제목, 앞 이름 -)" "$TMP/renamed.txt" || fail "자동 이름은 CLI 제목 (출처 agent): $(grep '이름' "$TMP/renamed.txt")"
+AUTO="$("$BIN" rename "$SID")"; [[ "$AUTO" == "암호는 '바나나'야"* ]] || fail "이름 없이 부르면 자동 이름(CLI 제목)으로: $AUTO"
 "$BIN" rename "$SID" 바나나 세션 > /dev/null
 "$BIN" rename 없는세션 이름 > /dev/null 2>&1 && fail "없는 세션의 이름은 바꾸지 못한다"
 pass "porchr rename: 새 이름을 찍고 ls·이벤트에 보인다, 이름 없이 부르면 자동 이름으로"
@@ -134,8 +135,8 @@ pass "porchr rename: 새 이름을 찍고 ls·이벤트에 보인다, 이름 없
 "$BIN" stop > /dev/null
 LS="$("$BIN" ls)"; grep "$SID" <<<"$LS" | grep -q exited || fail "재시작 뒤 세션이 exited로 돌아와야 한다: $LS"
 grep "$SID" <<<"$LS" | grep -q '"바나나 세션"$' || fail "바꾼 이름은 코어를 다시 띄워도 남는다: $LS"
-# 뒤의 검색 시험은 이름 없는 세션을 본다
-[[ "$("$BIN" rename "$SID")" == "(이름 없음"* ]] || fail "자동 이름으로 되돌리기 (이름 없음)"
+# 뒤의 검색 시험은 자동 이름을 본다
+[[ "$("$BIN" rename "$SID")" == "암호는"* ]] || fail "자동 이름으로 되돌리기"
 "$BIN" prompt "$SID" "다시 왔어" --wait > "$TMP/turn3.txt"
 head -1 "$TMP/argv.log" | grep -q -- '"--session-id"' || fail "첫 프로세스는 --session-id로 떠야 한다"
 sed -n 2p "$TMP/argv.log" | grep -q -- '"--resume"' || fail "재시작 뒤 프로세스는 --resume으로 떠야 한다"
@@ -307,7 +308,7 @@ SID6="$("$BIN" new --cwd "$SANDBOX")"
 P=$!
 wait_state "$SID6" awaiting_permission || fail "질문을 기다리는 동안 awaiting_permission이어야 한다"
 LS="$("$BIN" ls)"; grep "$SID6" <<<"$LS" | grep -q "질문대기=1" || fail "ls에 기다리는 질문이 보여야 한다: $LS"
-grep "$SID6" <<<"$LS" | grep -q '"좋아하는 색을 물어봐"' && fail "첫 질문은 세션 이름이 되지 않는다 (로드맵 U-b2, 여기 가짜 claude는 제목에 null): $LS"
+grep "$SID6" <<<"$LS" | grep -q '"좋아하는 색을 물어봐"' || fail "ls에 세션 이름(CLI 제목: 가짜 claude는 첫 줄, 질문을 기다리는 동안에도)이 보여야 한다: $LS"
 "$BIN" allow "$SID6" > /dev/null 2>&1 && fail "질문은 allow로 답하지 않는다"
 "$BIN" answer "$SID6" 빨강 파랑 > /dev/null 2>&1 && fail "질문보다 답이 많으면 거절해야 한다"
 answer answer "$SID6" 빨강 || fail "answer가 성공해야 한다"
@@ -619,7 +620,7 @@ hits = [json.loads(l) for l in open(sys.argv[1])]
 # 턴 1 질문에 바나나, 턴 2 답에 바나나 (턴 2 질문 "암호가 뭐였지?"에는 없다)
 assert [h["kind"] for h in hits] == ["agent", "user"] and all(h["sessionId"] == sys.argv[2] for h in hits), hits
 assert hits[0]["seq"] > hits[1]["seq"], "최신 순"
-assert hits[0]["cwd"].endswith("/sandbox") and hits[1].get("title") is None, hits  # 이름 없는 세션 (첫 질문은 이름이 되지 않는다)
+assert hits[0]["cwd"].endswith("/sandbox") and hits[1]["title"].startswith("암호는"), hits
 assert all(h["snippet"][m["start"]:m["end"]] == "바나나" for h in hits for m in h["matches"]), "칠할 자리는 글자 단위"
 PY
 pass "검색: 결과 줄·--json·--kind, 질문과 답, 최신 순"
@@ -1098,7 +1099,8 @@ prompts_of flow | sed -n 2p | grep -q 'Flow handoff' || fail "다음 main이 받
 prompts_of flow | sed -n 2p | grep -qF '# 요청 파악 보고\n- 목표: 흐름 시험\n- 남은 것: 분석' || fail "다음 main이 받은 첫 글에 보고 그대로: $(prompts_of flow)"
 prompts_of flow | sed -n 2p | grep -q 'step 2 \\"분석\\"' || fail "틀에 이 단계의 번호·이름: $(prompts_of flow)"
 [ "$(events_kinds "$F2" | cut -d' ' -f1)" = flow_handoff ] || fail "다음 세션 맨 앞에 이어짐 이벤트: $(events_kinds "$F2")"
-python3 -I -c 'import sys; k=sys.argv[1].split(); assert k[-1] == "flow_handoff" and max(i for i,x in enumerate(k) if x == "turn_ended") < k.index("flow_handoff"), k' "$(events_kinds "$F1")" || fail "앞 세션은 턴 끝 뒤에 이어짐 이벤트: $(events_kinds "$F1")"
+# session_renamed는 뺀다: 첫 질문을 보낼 때 물은 세션 제목의 답은 언제 와도 된다 (로드맵 U-b2)
+python3 -I -c 'import sys; k=[x for x in sys.argv[1].split() if x != "session_renamed"]; assert k[-1] == "flow_handoff" and max(i for i,x in enumerate(k) if x == "turn_ended") < k.index("flow_handoff"), k' "$(events_kinds "$F1")" || fail "앞 세션은 턴 끝 뒤에 이어짐 이벤트: $(events_kinds "$F1")"
 "$BIN" events "$F2" | grep '"kind":"session_message"' | grep -q '"fromSessionId":"'"$F1"'","kind":"handoff"' || fail "다음 main 기록에 받은 보고 이벤트: $("$BIN" events "$F2" | grep session_message)"
 grep '"dir":"in"' "$TMP/state/sessions/$F2/raw.jsonl" | grep '"type":"user"' | head -1 | grep -q '"by":"agent","fromSession":"'"$F1"'"' || fail "원본의 보낸 이는 앞 단계의 에이전트"
 grep "^$F2 " <<<"$("$BIN" ls)" | grep -q "단계=2(분석)" || fail "ls에 흐름의 단계: $("$BIN" ls)"

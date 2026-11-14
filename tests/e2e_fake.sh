@@ -119,9 +119,22 @@ pass "슬래시 명령: 설명·인자 힌트·별칭, 새 세션은 첫 질문 
 grep -qv '^\[\]$' "$TMP/env.log" && fail "막아야 할 환경 변수가 새어 들어갔다: $(cat "$TMP/env.log")"
 pass "CLAUDE*·ANTHROPIC*·HERDR_*·ORCA_*·TMUX가 자식에게 안 넘어감"
 
+# 세션 이름 (session.rename): 사용자가 정한 이름이 자동 이름(첫 질문)을 이기고, 이름 없이 부르면 자동 이름으로. 코어를 다시 띄워도 남는다
+NAME="$("$BIN" rename "${SID:0:8}" "  바나나" 세션 " ")"; [ "$NAME" = "바나나 세션" ] || fail "porchr rename은 다듬은 새 이름을 찍는다: $NAME"
+grep "$SID" <<<"$("$BIN" ls)" | grep -q '"바나나 세션"$' || fail "porchr ls에 바꾼 이름: $("$BIN" ls)"
+"$BIN" events "$SID" --text > "$TMP/renamed.txt"
+grep -q "\[세션 이름 바꿈\] 바나나 세션 (사용자가 정함, 앞 이름 암호는 '바나나'야" "$TMP/renamed.txt" || fail "session_renamed 글 한 줄: $(grep '이름' "$TMP/renamed.txt")"
+AUTO="$("$BIN" rename "$SID")"; [[ "$AUTO" == "암호는 '바나나'야"* ]] || fail "이름 없이 부르면 자동 이름(첫 질문)으로: $AUTO"
+"$BIN" rename "$SID" 바나나 세션 > /dev/null
+"$BIN" rename 없는세션 이름 > /dev/null 2>&1 && fail "없는 세션의 이름은 바꾸지 못한다"
+pass "porchr rename: 새 이름을 찍고 ls·이벤트에 보인다, 이름 없이 부르면 자동 이름으로"
+
 # S7 일부: 코어를 다시 띄우면 세션이 돌아오고, 다음 질문은 --resume으로 띄운다
 "$BIN" stop > /dev/null
 LS="$("$BIN" ls)"; grep "$SID" <<<"$LS" | grep -q exited || fail "재시작 뒤 세션이 exited로 돌아와야 한다: $LS"
+grep "$SID" <<<"$LS" | grep -q '"바나나 세션"$' || fail "바꾼 이름은 코어를 다시 띄워도 남는다: $LS"
+# 뒤의 검색 시험은 자동 이름을 본다
+[[ "$("$BIN" rename "$SID")" == "암호는"* ]] || fail "자동 이름으로 되돌리기"
 "$BIN" prompt "$SID" "다시 왔어" --wait > "$TMP/turn3.txt"
 head -1 "$TMP/argv.log" | grep -q -- '"--session-id"' || fail "첫 프로세스는 --session-id로 떠야 한다"
 sed -n 2p "$TMP/argv.log" | grep -q -- '"--resume"' || fail "재시작 뒤 프로세스는 --resume으로 떠야 한다"

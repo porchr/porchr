@@ -51,8 +51,9 @@ const STATUS_SYSTEM: &[&str] = &[
     "vcs_state_changed",
 ];
 
-/// 상태 신호인 줄 종류 (`type`)
-const STATUS_TYPES: &[&str] = &["tool_progress", "rate_limit_event", "conversation_reset"];
+/// 상태 신호인 줄 종류 (`type`). `command_lifecycle`: 2.1.322, 줄 서 있던 글(다른 세션이 보낸 글 등)을 꺼내고(`started`) 끝냈다(`completed`).
+/// 글이 없는 신호 (2026-11-14 더함, 사용자 결정 "command_lifecycle 추천대로"). 받은 글은 되돌림(`peer_message`)으로 보인다
+const STATUS_TYPES: &[&str] = &["tool_progress", "rate_limit_event", "conversation_reset", "command_lifecycle"];
 
 /// 같은 내용인 스트리밍 줄 (ADR-0023 예외 4 "같은 내용"): 글·생각 조각 말고는 메시지 틀이고, 도구 입력은 마지막 `tool_use`에 전부 온다
 const STREAM_FRAMES: &[&str] = &["message_start", "message_delta", "message_stop", "content_block_start", "content_block_stop"];
@@ -1528,8 +1529,9 @@ mod tests {
         assert_eq!(ends.len(), 2);
         assert!(ends[0] < peer_at && peer_at < ends[1]);
         assert!(evs[peer_at..].iter().any(|e| matches!(e, B::AgentMessageChunk(_))));
-        // command_lifecycle는 아직 목록에 없다: 보인다 (상태 신호로 올릴지는 점검 때 묻기, 로드맵 P4-4)
-        assert_eq!(outputs.iter().filter(|a| a.source == "command_lifecycle").count(), 2);
+        // command_lifecycle(줄 서 있던 글을 꺼내고 끝낸 신호, 글 없음)는 상태 신호다: 이벤트가 되지 않는다 (점검 B 고칠 것 3, 로드맵 P4-4b)
+        assert!(!outputs.iter().any(|a| a.source == "command_lifecycle"), "{outputs:?}");
+        assert_eq!(outputs.iter().filter(|a| a.kind == K::Unlisted).count(), 0, "{outputs:?}");
     }
 
     #[test]

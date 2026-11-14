@@ -1200,7 +1200,10 @@ assert kinds.index("agent_message_chunk", i) > i
 assert [o["kind"] for _, o in outs if isinstance(o["raw"], dict) and o["raw"].get("isReplay")] == ["peer_message"], outs
 assert not [o for _, o in outs if "첫 질문" in (o.get("text") or "")], outs
 assert kinds.count("user_message_chunk") == 1, kinds
+# command_lifecycle(started·completed)은 상태 신호: 원본에만 남고 출력이 되지 않는다 (점검 B 고칠 것 3, 로드맵 P4-4b)
+assert not [o for _, o in outs if o["source"] == "command_lifecycle"], outs
 PY
+[ "$(grep -c '"type": *"command_lifecycle"' "$TMP/state/sessions/$SIDP/raw.jsonl" || true)" = 2 ] || fail "command_lifecycle은 원본에 그대로 둘"
 "$BIN" events "$SIDP" --text > "$TMP/peer.txt"
 grep -q "\[Claude Code 세션 alpha-proj-92가 보낸 글\] ping from alpha" "$TMP/peer.txt" || fail "글 모드: 받은 글: $(cat "$TMP/peer.txt")"
 raw_replays="$(grep -c '"isReplay": *true' "$TMP/state/sessions/$SIDP/raw.jsonl" || true)"

@@ -25,7 +25,7 @@
   2. **조각 잇기:** 흘려 받은 글·생각 조각을 메시지마다 잇는다
   3. **porchr가 만든 요약:** 도구 제목(입력 첫 줄, 120자), 세션 이름(첫 질문 60자), 권한 창 선택지 이름, 검색 결과 줄의 앞뒤 글(처음 찾은 곳 앞 20글자부터 80글자, 줄바꿈은 빈칸, ADR-0026). 원래 입력은 늘 남고 보인다 (검색은 Enter로 그 메시지에 가서 본다)
   4. **상태 신호와 겹치는 줄** (글로 보이지 않고 화면 상태로만 쓰거나, 다른 줄과 내용이 같다) (G4)
-     - 상태: `system/status`, `system/init`, `thinking_tokens`, `permission_check_status`, `task_started`, `task_updated`, `task_progress`(2.1.318 서브에이전트 진행, 2026-11-06 더함), `background_tasks_changed`, `commands_changed`, `hook_started`, `vcs_state_changed`(2.1.319 git 상태 바뀜, 2026-11-10 더함, 사용자 결정), 빈 `hook_response`(글이 없거나 `{}`이고 성공), `tool_progress`, `rate_limit_event`, `conversation_reset`
+     - 상태: `system/status`, `system/init`, `thinking_tokens`, `permission_check_status`, `task_started`, `task_updated`, `task_progress`(2.1.318 서브에이전트 진행, 2026-11-06 더함), `background_tasks_changed`, `commands_changed`, `hook_started`, `vcs_state_changed`(2.1.319 git 상태 바뀜, 2026-11-10 더함, 사용자 결정), 빈 `hook_response`(글이 없거나 `{}`이고 성공), `tool_progress`, `rate_limit_event`, `conversation_reset`, `command_lifecycle`(2.1.322 줄 서 있던 글을 꺼내고 끝냈다, 2026-11-14 더함, 사용자 결정)
      - 같은 내용: `stream_event` 중 글·생각 조각이 아닌 것(`message_start`·`message_delta`·`message_stop`, `content_block_start`·`content_block_stop`, `signature_delta`, `input_json_delta`. 도구 입력은 마지막 `tool_use`에 전부 온다), `assistant` 메시지의 `text`·`thinking` 블록(조각을 이은 것과 같다. 흘려 받지 않은 메시지의 블록은 낸다: 로컬 명령 출력, 서브에이전트), 도구 결과 줄의 `tool_use_result`(Claude Code 화면용으로 같은 결과를 다시 담은 것, 2026-11-06 더함)
      - 제어: `control_request`·`control_response`·`control_cancel_request`(권한·질문 창, 명령 목록, MCP 상태로 쓴다), `result`(턴 끝), `prompt_suggestion`(흐린 추천으로 보인다)
   5. ~~**중단 글:** Claude Code의 `[Request interrupted by user]`·`[Request interrupted by user for tool use]`는 porchr 중단 표시로 그린다. 원래 글은 `agent_output`에 남긴다 (G3)~~ → **없어졌다 (ADR-0025, 2026-11-06): 중단 글도 받은 그대로 따로 흐린 한 줄로 보인다**
@@ -88,3 +88,8 @@
 - **다른 Claude 세션이 보낸 글은 `agent_output`의 새 종류 `peer_message`로 낸다:** 글은 보낸 글 그대로(`origin.body`, 없으면 모델이 받은 글 전부), 원래 줄 전부는 `raw`, 보낸 세션은 `_meta.porchr.peer`(`cli`, 보낸 쪽이 댄 `name`·`from`). 같은 세션 안 백그라운드 서브에이전트가 보낸 글·끝 보고도 같은 출처로 온다: 그때는 `task`(`senderTaskId`)와 끝 보고면 `handback` (검토 R5). 코어는 쉬는 세션에 이것이 오면 그 글로 턴을 연다 (그 턴의 맨 앞, 검토 R2). 검색 종류는 `message`(우편함 글과 같이). 화면은 받은 글 줄로 그리고 Claude Code가 붙인 틀은 펴면 보인다 (예외 1 "화면 모양")
 - 그 밖의 되돌림(porchr가 보내지 않은 것: 로컬 명령 출력, 예약 작업 등 CLI가 스스로 넣은 글)은 되돌림이 아닌 user 줄과 같이 `agent_output`으로 보인다
 - **`command_lifecycle`은 목록에 넣지 않았다:** 받은 글로 연 턴의 앞뒤에 흐린 줄로 보인다. 상태 신호로 올릴지는 사용자에게 묻는다 (닫은 목록을 늘리는 일이라). 그 `started`와 받은 글 사이(실제 녹화로 2.5초쯤)는 코어가 아직 쉬는 상태로 본다: 이 묶음 전부터 있던 틈이다
+
+## 추가 (2026-11-14): `command_lifecycle`은 상태 신호 (로드맵 P4-4b, 사용자 결정 "command_lifecycle 추천대로")
+- **예외 4 "상태"에 `command_lifecycle`을 더한다.** Claude Code 2.1.322가 줄 서 있던 글(다른 세션이 보낸 글, uuid를 붙여 보낸 질문)을 꺼낼 때 `started`, 그 턴을 끝낼 때 `completed`를 낸다. 글이 없고 `state`·`command_uuid`뿐이다. 받은 글은 되돌림(`peer_message`)으로 이미 보이므로 이 줄은 화면·이벤트 기록에서 빠지고 원본(`raw.jsonl`)에만 받은 그대로 남는다
+- `started`로 코어가 턴을 여는 것은 하지 않는다: 그 `started`와 받은 글 사이(실제 녹화로 2.5초쯤) 코어가 쉬는 상태로 보는 틈은 그대로다
+- 시험: 녹음 시험(모든 줄이 이벤트가 되거나 목록에 든다)과 되돌림 녹화 시험, 가짜 claude e2e(받은 글 턴 앞뒤의 두 줄이 출력이 되지 않고 원본에는 남는다)

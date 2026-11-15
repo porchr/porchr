@@ -60,6 +60,19 @@
   - `rename_session {title}`: `system/session_title_changed`를 낸 뒤 response 칸 없는 성공. PORCHR_FAKE_NAME_DIR가 있으면
     `<대화 id>.name`에 남기고, `--resume`으로 뜰 때 그 파일이 있으면 턴 없이 `session_title_changed`를 낸다 (다른 곳에서 바꾼 이름)
   - user 메시지 `/rename 이름`: 진짜 터미널의 `/rename`처럼 이름을 붙인다 (`session_title_changed` → 글 → result)
+- 에이전트 기록 (ADR-0038, Claude Code 2.1.325 모양을 줄인 것): PORCHR_FAKE_HISTORY가 있을 때만 (없으면 기록을 읽지도 쓰지도 않는다:
+  사용자의 진짜 `~/.claude`에 쓰지 않게). 자리는 진짜처럼 `$CLAUDE_CONFIG_DIR`, 없으면 `$HOME/.claude`
+  - 첫 글(`/clear` 빼고)을 받으면 `projects/<폴더 이름>/<대화 id>.jsonl`을 만들고 user 줄(`cwd`·`gitBranch`·`entrypoint: sdk-cli`)을, 턴의
+    result에 assistant 줄을 덧붙인다. 폴더 이름은 진짜 규칙 (realpath → NFC → 영문·숫자 밖의 UTF-16 글자마다 `-`, 200자 넘으면 해시).
+    `rename_session`·`/rename`은 `custom-title`, persist한 `generate_session_title`은 `ai-title` 줄
+  - `--resume <id>`인데 그 기록이 어느 폴더에도 없으면 진짜처럼 stdin을 읽지 않고 바로 끝난다: stdout에 `result`
+    (`error_during_execution`, `errors: ["No conversation found with session ID: <id>"]`), stderr에 같은 글, 종료 코드 1
+  - fork (`--resume A --fork-session --session-id B`): 대화 id는 B. B 기록은 첫 글 때 A의 대화 줄·`custom-title`을 베껴 만든다
+    (첫 턴 없이 끝나면 B 기록은 없다)
+  - 띄우면 `sessions/<pid>.json`(`pid`·`sessionId`·`cwd`·`startedAt`·`procStart` = `LC_ALL=C TZ=UTC ps -o lstart=`·`kind: interactive`·
+    `entrypoint: sdk-cli`)을 쓰고 정상으로 끝나면 지운다 (`/clear`면 `sessionId`를 고친다)
+  - 제어 요청 `export_conversation`: 지금 대화(fork면 A)의 기록에서 `/export` 모양 글(`\n❯ 사용자 글\n\n⏺ 답\n`)과
+    `default_filename`. PORCHR_FAKE_NO_EXPORT면 진짜의 거절 글로 오류
 """
 import json
 import os
@@ -70,6 +83,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 
 BLOCKED_PREFIXES = ("CLAUDE", "ANTHROPIC", "HERDR_", "ORCA_")
 BLOCKED_KEYS = ("TMUX", "TMUX_PANE")
@@ -158,6 +172,8 @@ def out(m):
     # 진짜 claude처럼 system/init은 지금 모드를 알린다 (녹음의 모드가 아니라, 로드맵 U-b2: 코어가 이 값을 다시 띄울 때 잇는다)
     if m.get("type") == "system" and m.get("subtype") == "init" and "permissionMode" in m:
         m = {**m, "permissionMode": MODE[0]}
+    if m.get("type") == "result" and not m.get("is_error") and isinstance(m.get("result"), str):
+        record_reply(m["result"])
     line = json.dumps(m, ensure_ascii=False)
     # 세션 제목 답은 다른 스레드가 쓴다 (stdin_reader): 줄이 섞이지 않게
     with OUT_LOCK:
@@ -290,6 +306,191 @@ NAME = [None]
 INDEX_AT = [None]
 
 
+# ── 에이전트 기록 (ADR-0038): PORCHR_FAKE_HISTORY일 때만 ──
+HISTORY = bool(os.environ.get("PORCHR_FAKE_HISTORY"))
+CONFIG_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+# fork (`--resume A --fork-session --session-id B`): 대화 id는 B (argv_session), B 기록은 첫 글 때 A를 베껴 만든다
+FORK_FROM = arg_of("--resume") if "--fork-session" in sys.argv else None
+FORK_TO = arg_of("--session-id") if FORK_FROM else None
+# 기록이 생기기 전에 붙인 이름 (첫 글 때 같이 쓴다: 진짜도 첫 턴이 돌 때 남긴다)
+PENDING_META = []
+
+
+def project_dir_name(path):
+    """Claude Code의 기록 폴더 이름: realpath → NFC → 영문·숫자 밖의 UTF-16 글자마다 `-`, 200자 넘으면 앞 200자 + `-` + 해시(36진법)"""
+    b = unicodedata.normalize("NFC", os.path.realpath(path)).encode("utf-16-le")
+    units = [int.from_bytes(b[i:i + 2], "little") for i in range(0, len(b), 2)]
+    name = "".join(chr(u) if u < 128 and chr(u).isalnum() else "-" for u in units)
+    if len(name) <= 200:
+        return name
+    h = 0
+    for u in units:
+        h = ((h << 5) - h + u) & 0xFFFFFFFF
+    h = abs(h - (1 << 32) if h >= 1 << 31 else h)
+    digits, r = "0123456789abcdefghijklmnopqrstuvwxyz", ""
+    while True:
+        r = digits[h % 36] + r
+        h //= 36
+        if not h:
+            break
+    return name[:200] + "-" + r
+
+
+def record_path(conv):
+    return os.path.join(CONFIG_DIR, "projects", project_dir_name(os.getcwd()), conv + ".jsonl")
+
+
+def find_record(conv):
+    """그 대화의 기록 파일 (지금 폴더의 기록 폴더 → projects/* 훑기). 없으면 None"""
+    p = record_path(conv)
+    if os.path.isfile(p):
+        return p
+    root = os.path.join(CONFIG_DIR, "projects")
+    try:
+        for d in sorted(os.listdir(root)):
+            q = os.path.join(root, d, conv + ".jsonl")
+            if os.path.isfile(q):
+                return q
+    except OSError:
+        pass
+    return None
+
+
+def record_lines(path):
+    out = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    return out
+
+
+def has_conversation(conv):
+    """기록에 대화 줄(user·assistant)이 있다 (없으면 진짜도 `No conversation found`)"""
+    p = find_record(conv)
+    return p is not None and any(m.get("type") in ("user", "assistant") for m in record_lines(p))
+
+
+def append_record(entry):
+    """지금 대화의 기록에 한 줄 (처음이면 만든다: fork면 A의 대화 줄·custom-title을 먼저 베낀다)"""
+    if not HISTORY:
+        return
+    conv = SESSION[0]
+    path = find_record(conv) or record_path(conv)
+    if not os.path.exists(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        lines = []
+        if FORK_TO and conv == FORK_TO:
+            src = find_record(FORK_FROM)
+            if src:
+                lines = [{**m, "sessionId": conv} for m in record_lines(src) if m.get("type") in ("user", "assistant", "custom-title")]
+        lines += [{**m, "sessionId": conv} for m in PENDING_META]
+        PENDING_META.clear()
+        with open(path, "w", encoding="utf-8") as f:
+            for m in lines:
+                f.write(json.dumps(m, ensure_ascii=False) + "\n")
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps({**entry, "sessionId": conv}, ensure_ascii=False) + "\n")
+
+
+def record_meta(entry):
+    """이름 줄 (`custom-title`·`ai-title`): 기록이 있으면 덧붙이고, 없으면 첫 글 때"""
+    if not HISTORY:
+        return
+    if find_record(SESSION[0]):
+        append_record(entry)
+    else:
+        PENDING_META.append(entry)
+
+
+def now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+
+
+def record_prompt(text):
+    branch = os.environ.get("PORCHR_FAKE_GIT_BRANCH")
+    append_record({"type": "user", "message": {"role": "user", "content": text}, "uuid": str(uuid.uuid4()), "timestamp": now_iso(),
+                   "isSidechain": False, "userType": "external", "entrypoint": "sdk-cli", "cwd": os.getcwd(), "version": "fake",
+                   **({"gitBranch": branch} if branch else {})})
+
+
+def record_reply(text):
+    if HISTORY and text and find_record(SESSION[0]):
+        append_record({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]},
+                       "uuid": str(uuid.uuid4()), "timestamp": now_iso(), "isSidechain": False, "cwd": os.getcwd()})
+
+
+def export_text(lines):
+    """터미널 `/export` 모양을 줄인 것: `\n`으로 시작, `❯ ` 사용자, `⏺ ` 답"""
+    parts = []
+    for m in lines:
+        c = (m.get("message") or {}).get("content")
+        if m.get("type") == "user" and isinstance(c, str):
+            parts.append("❯ " + c)
+        elif m.get("type") == "assistant" and isinstance(c, list):
+            parts.append("⏺ " + "".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text"))
+    return "\n" + "\n\n".join(parts) + "\n"
+
+
+def proc_start(pid):
+    """Claude Code가 sessions/<pid>.json에 적는 procStart: `LC_ALL=C TZ=UTC ps -o lstart= -p <pid>` 글"""
+    try:
+        r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=5,
+                           env={**os.environ, "LC_ALL": "C", "TZ": "UTC"})
+        return r.stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+PID_FILE = [None]
+
+
+def write_pid_file():
+    """`sessions/<pid>.json` (진짜 -p claude처럼: kind interactive, entrypoint sdk-cli)"""
+    if not HISTORY:
+        return
+    d = os.path.join(CONFIG_DIR, "sessions")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, f"{os.getpid()}.json")
+    rec = {"pid": os.getpid(), "sessionId": SESSION[0], "cwd": os.getcwd(), "startedAt": int(time.time() * 1000),
+           "procStart": proc_start(os.getpid()), "version": "fake", "kind": "interactive", "entrypoint": "sdk-cli", "status": "idle"}
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(rec, f)
+    os.replace(path + ".tmp", path)
+    PID_FILE[0] = path
+
+
+def remove_pid_file():
+    if PID_FILE[0]:
+        try:
+            os.remove(PID_FILE[0])
+        except OSError:
+            pass
+
+
+def exit_if_no_conversation():
+    """`--resume <id>`인데 그 대화 기록이 없다: 진짜처럼 stdin을 읽지 않고 바로 끝난다 (initialize에도 답하지 않는다)"""
+    if not HISTORY or "--resume" not in sys.argv:
+        return
+    target = arg_of("--resume")
+    if has_conversation(target):
+        return
+    msg = f"No conversation found with session ID: {target}"
+    sys.stdout.write(json.dumps({"type": "result", "subtype": "error_during_execution", "duration_ms": 0, "duration_api_ms": 0, "is_error": True,
+                                 "num_turns": 0, "stop_reason": None, "session_id": target, "total_cost_usd": 0,
+                                 "usage": {"input_tokens": 0, "output_tokens": 0}, "permission_denials": [], "uuid": str(uuid.uuid4()),
+                                 "errors": [msg]}) + "\n")
+    sys.stdout.flush()
+    sys.stderr.write(msg + "\n")
+    sys.stderr.flush()
+    sys.exit(1)
+
+
 def control_log(m):
     req = m.get("request") or {}
     log_line("PORCHR_FAKE_CONTROL_LOG", {"session": SESSION[0], "subtype": req.get("subtype"), "request": req})
@@ -336,6 +537,7 @@ def suggestions(query):
 
 def set_name(title):
     NAME[0] = title
+    record_meta({"type": "custom-title", "customTitle": title})
     out({"type": "system", "subtype": "session_title_changed", "title": title, "uuid": str(uuid.uuid4()), "session_id": "fake"})
     d = os.environ.get("PORCHR_FAKE_NAME_DIR")
     if d:
@@ -384,7 +586,15 @@ def control(m):
         time.sleep(0.05)
         desc = req.get("description") or ""
         title = NAME[0] or (None if not desc or os.environ.get("PORCHR_FAKE_NO_TITLE") else f"제목: {desc[:20]}" if os.environ.get("PORCHR_FAKE_TITLES") else first_line_title(desc))
+        if title and req.get("persist"):
+            record_meta({"type": "ai-title", "aiTitle": title})
         reply_ok(m, {"title": title})
+    elif sub == "export_conversation":
+        if os.environ.get("PORCHR_FAKE_NO_EXPORT"):
+            reply_err(m, "export_conversation is not available on this connection")
+        else:
+            src = find_record(SESSION[0]) or (find_record(FORK_FROM) if FORK_FROM else None)
+            reply_ok(m, {"text": export_text(record_lines(src) if src else []), "default_filename": time.strftime("%Y-%m-%d-%H%M%S") + "-fake.txt"})
     elif sub == "rename_session":
         set_name(req.get("title") or "")
         reply_ok(m)
@@ -487,6 +697,8 @@ def clear_conversation(m):
     out({"type": "conversation_reset", "new_conversation_id": reset, "uuid": reset, "trigger": "clear", "session_id": old})
     out({"type": "system", "subtype": "background_tasks_changed", "tasks": [], "uuid": str(uuid.uuid4()), "session_id": old})
     SESSION[0] = new
+    if PID_FILE[0]:
+        write_pid_file()
     out({"type": "system", "subtype": "hook_started", "hook_id": "h1", "hook_name": "SessionStart:clear", "hook_event": "SessionStart", "uuid": str(uuid.uuid4()), "session_id": new})
     out({"type": "system", "subtype": "hook_response", "hook_id": "h1", "hook_name": "SessionStart:clear", "hook_event": "SessionStart", "output": "", "stdout": "", "stderr": "", "exit_code": 0, "outcome": "success", "uuid": str(uuid.uuid4()), "session_id": new})
     out({"type": "system", "subtype": "init", "cwd": os.getcwd(), "session_id": new, "tools": [], "mcp_servers": [], "model": MODEL, "permissionMode": "default", "slash_commands": [], "apiKeySource": "none", "claude_code_version": "fake"})
@@ -618,6 +830,8 @@ def initialize_response(fixture):
 
 def main():
     log_start()
+    exit_if_no_conversation()
+    write_pid_file()
     GENERATION[0] = proc_generation()
     if os.environ.get("PORCHR_FAKE_ODD_LINES"):
         sys.stdout.flush()
@@ -656,6 +870,9 @@ def main():
         script = None
         if m.get("type") == "user":
             log_line("PORCHR_FAKE_PROMPT_LOG", {"text": text})
+            # 진짜는 첫 글이 /clear면 그 대화를 남기지 않는다 (/clear 뒤 새 대화는 다음 글부터)
+            if text.split()[:1] not in (["/clear"], ["/reset"], ["/new"]):
+                record_prompt(text)
             script = script_turn(n)
             n += 1
             once = (limit or {}).get("once_file")
@@ -709,4 +926,7 @@ def main():
         else:
             control(m)
 
-main()
+try:
+    main()
+finally:
+    remove_pid_file()

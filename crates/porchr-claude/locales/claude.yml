@@ -32,6 +32,12 @@ claude.start_resume:
 claude.start_new:
   en: "new"
   ko: "새로"
+claude.start_fork:
+  en: "fork of %{from}"
+  ko: "%{from}을 fork"
+claude.history_no_home:
+  en: "do not know where Claude Code keeps its records (no HOME or CLAUDE_CONFIG_DIR for claude)"
+  ko: "Claude Code 기록 자리를 모른다 (claude에 줄 HOME·CLAUDE_CONFIG_DIR가 없다)"
 claude.initialize_failed:
   en: "session %{id}: could not send initialize: %{error}"
   ko: "세션 %{id}: initialize를 보내지 못했다: %{error}"

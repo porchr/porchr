@@ -11,7 +11,8 @@
 //! sink는 세션이 아니라 그 프로세스의 중계([`crate::route::ProcessSink`])다: 에이전트가 새 대화를 열면(`/clear`) 코어가
 //! 세션을 가르고 중계가 새 세션을 가리킨다 (ADR-0033). 어댑터는 턴 끝마다 그 턴의 대화 id를 [`AgentSink::conversation`]으로 알린다
 //!
-//! 제어 요청 (로드맵 U-b): 코어가 CLI에 묻고 답을 기다리는 것 ([`ControlRequest`]: 파일 후보, 권한 모드 바꾸기, 세션 제목, 이름 알리기).
+//! 제어 요청 (로드맵 U-b): 코어가 CLI에 묻고 답을 기다리는 것 ([`ControlRequest`]: 파일 후보, 권한 모드 바꾸기, 세션 제목, 이름 알리기,
+//! 앞 대화 내보내기).
 //! [`AgentProcess::control`]은 보내기만 하고 기다릴 것([`ControlAnswer`])을 돌려준다. 어댑터는 출력을 읽는 쪽에서 그 요청의 답을 받으면
 //! 채우고, 프로세스가 끝나면 기다리던 것을 모두 "답 없음"으로 채운다. 할 수 없는 어댑터는 기본 구현 그대로 ("못 한다")
 //!
@@ -168,6 +169,8 @@ pub enum ControlRequest {
     GenerateTitle { description: String },
     /// 세션 이름을 CLI에 알린다 (그 CLI 쪽 이름도 porchr와 같게)
     RenameSession { title: String },
+    /// 지금 대화(이어 온 앞 대화)를 그 CLI가 내보내는 글로 (ADR-0038, Claude `export_conversation` = 터미널 `/export`). 모델 호출 없음
+    ExportConversation,
 }
 
 /// 제어 요청의 답
@@ -181,6 +184,8 @@ pub enum ControlReply {
     Title(Option<String>),
     /// 이름을 받았다
     Renamed,
+    /// 내보낸 대화: CLI가 준 글 그대로와 권하는 파일 이름 (답에 없으면 없다)
+    Conversation { text: Option<String>, default_filename: Option<String> },
 }
 
 /// 제어 요청이 답을 받지 못했다

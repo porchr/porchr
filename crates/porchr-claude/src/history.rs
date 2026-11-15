@@ -1,0 +1,658 @@
+//! Claude Code 자기 기록 읽기 (ADR-0038: 이어받기 목록, 이어 가기 전의 문). **읽기만 한다** (PHILOSOPHY 9번). 문서에 없는 형식이라
+//! 못 읽으면 물러선다: 목록은 비고(`unreadable`)·센다(`skipped`), 있나·열림은 "모름".
+//!
+//! 자리 ([`Store::for_child`]): 띄우는 claude가 보는 곳과 같게. 자식 환경에 `CLAUDE_CONFIG_DIR`가 남으면(`[claude] pass_env`, 기본은
+//! `CLAUDE*`라 뺀다) 그것, 아니면 자식의 `HOME` 아래 `.claude`. Claude Code 2.1.325로 본 것:
+//! - `projects/<폴더 이름>/<uuid>.jsonl`: 대화 기록. 폴더 이름은 시작 폴더의 realpath를 NFC로 바꾼 뒤 영문·숫자 밖의 UTF-16 글자마다 `-`,
+//!   200자를 넘으면 앞 200자 + `-` + 해시 ([`dir_name`]). 다른 폴더에서 `--resume`해도 찾는다 (지금 폴더 → `projects/*`)
+//! - 목록 (Claude Code·Agent SDK `listSessions`가 하는 것): 기록 폴더 바로 아래 `<uuid>.jsonl` 보통 파일만, 파일마다 앞 64KB·뒤 64KB.
+//!   시작 폴더 = 앞부분 첫 `cwd`, 이름 = 마지막 `custom-title`, 없으면 마지막 `ai-title`, 브랜치 = 뒤부분 마지막 `gitBranch`(없으면 앞부분),
+//!   고친 때 = (마지막 메시지 시각, mtime) 중 이른 쪽, 대화 줄(user·assistant)이 없는 파일은 "없음". 빼는 것: `isSidechain`, `teamName`.
+//!   `entrypoint`가 `sdk-cli`인 세션(porchr가 만든 세션)은 빼지 않는다 (ADR-0038 결정 2)
+//! - `sessions/<pid>.json`: 도는 프로세스 (`-p`도 쓴다). Claude Code처럼 `kill(pid, 0)`이 되고 `procStart`가 지금 `ps -o lstart=` 글과 같을
+//!   때만 살아 있다고 본다 ([`Store::open_sessions`])
+
+use porchr_core::adapter::{HistoryEntry, HistoryFind, HistoryList, Presence};
+use porchr_proto::rpc::AgentSessionOpen;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsString;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use unicode_normalization::UnicodeNormalization;
+
+/// 기록 파일마다 읽는 앞·뒤 크기 (Claude Code와 같다)
+pub const EDGE: u64 = 64 * 1024;
+/// 첫 글의 길이 (넘으면 자르고 `…`)
+const PROMPT_MAX: usize = 200;
+/// 폴더 이름이 이보다 길면 자르고 해시를 붙인다
+const DIR_NAME_MAX: usize = 200;
+
+/// 첫 글에서 대체 후보로만 보는 Claude Code 내장 명령 (그 밖의 명령은 `/명령 인자`가 첫 글이다)
+const BUILTIN_COMMANDS: &[&str] = &[
+    "clear", "compact", "config", "context", "cost", "effort", "exit", "export", "help", "init", "login", "logout", "mcp", "memory", "model",
+    "permissions", "rename", "resume", "review", "status",
+];
+
+/// Claude Code 기록 폴더 하나 (`~/.claude` 자리)
+#[derive(Debug, Clone)]
+pub struct Store {
+    root: PathBuf,
+}
+
+impl Store {
+    pub fn at(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// 자식 claude가 보는 자리: 자식 환경의 `CLAUDE_CONFIG_DIR`, 없으면 그 `HOME`의 `.claude`. 둘 다 없으면 없다 ("모름")
+    pub fn for_child(env: &[(OsString, OsString)]) -> Option<Self> {
+        let get = |k: &str| env.iter().find(|(n, v)| n == k && !v.is_empty()).map(|(_, v)| PathBuf::from(v));
+        get("CLAUDE_CONFIG_DIR").or_else(|| get("HOME").map(|h| h.join(".claude"))).map(Self::at)
+    }
+
+    fn projects(&self) -> PathBuf {
+        self.root.join("projects")
+    }
+
+    /// 목록 (차례는 아무렇게나)
+    pub fn list(&self) -> HistoryList {
+        let rd = match std::fs::read_dir(self.projects()) {
+            Ok(rd) => rd,
+            Err(e) => return HistoryList { entries: vec![], skipped: 0, unreadable: Some(format!("{}: {e}", self.projects().display())) },
+        };
+        let mut out = HistoryList::default();
+        for dir in rd.flatten() {
+            let Ok(files) = std::fs::read_dir(dir.path()) else { continue };
+            for f in files.flatten() {
+                let name = f.file_name();
+                let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".jsonl")).filter(|id| is_uuid(id)) else { continue };
+                // 보통 파일만 (하위 폴더·symlink는 빼고)
+                if !f.file_type().is_ok_and(|t| t.is_file()) {
+                    continue;
+                }
+                match read_record(&f.path(), id) {
+                    Record::Entry(e, meta) if !meta.excluded => out.entries.push(e),
+                    Record::Entry(..) | Record::Empty => {}
+                    Record::Unreadable => out.skipped += 1,
+                }
+            }
+        }
+        out
+    }
+
+    /// id(uuid)면 그 기록, 아니면 이름 (Claude Code `--resume <이름>`처럼 `custom-title`, 없으면 `ai-title`과 대소문자·앞뒤 공백 없이)
+    pub fn find(&self, key: &str) -> HistoryFind {
+        let key = key.trim();
+        if is_uuid(key) {
+            return match self.locate(key, None) {
+                Located::Found(p) => match read_record(&p, key) {
+                    Record::Entry(e, _) => HistoryFind::Found(e),
+                    Record::Empty => HistoryFind::NotFound,
+                    Record::Unreadable => HistoryFind::Unreadable(format!("{}: unknown format", p.display())),
+                },
+                Located::Missing => HistoryFind::NotFound,
+                Located::Unknown(why) => HistoryFind::Unreadable(why),
+            };
+        }
+        let list = self.list();
+        if let Some(why) = list.unreadable {
+            return HistoryFind::Unreadable(why);
+        }
+        let want = fold_title(key);
+        let mut hits: Vec<HistoryEntry> = list.entries.into_iter().filter(|e| e.title.as_deref().map(fold_title).as_deref() == Some(want.as_str())).collect();
+        match hits.len() {
+            0 => HistoryFind::NotFound,
+            1 => HistoryFind::Found(hits.remove(0)),
+            _ => {
+                hits.sort_by(|a, b| b.modified_ts.cmp(&a.modified_ts));
+                HistoryFind::Ambiguous(hits)
+            }
+        }
+    }
+
+    /// 그 대화의 기록(대화 줄이 있는)이 있나. `cwd`의 기록 폴더 먼저, 없으면 `projects/*`. `projects/`를 읽지 못하면 "모름"
+    pub fn presence(&self, id: &str, cwd: &Path) -> Presence {
+        match self.locate(id, Some(cwd)) {
+            Located::Unknown(_) => Presence::Unknown,
+            Located::Missing => Presence::Absent,
+            Located::Found(p) => match read_record(&p, id) {
+                Record::Entry(..) => Presence::Present,
+                Record::Empty => Presence::Absent,
+                Record::Unreadable => Presence::Unknown,
+            },
+        }
+    }
+
+    /// 그 id의 기록 파일 (대화 줄이 있는 것을 먼저: 같은 id가 두 폴더에 있으면)
+    fn locate(&self, id: &str, cwd: Option<&Path>) -> Located {
+        let file = format!("{id}.jsonl");
+        let first = cwd.map(|c| self.projects().join(project_dir_name(c)).join(&file));
+        if let Some(p) = first.as_ref().filter(|p| p.is_file()) {
+            if matches!(read_record(p, id), Record::Entry(..)) {
+                return Located::Found(p.clone());
+            }
+        }
+        let rd = match std::fs::read_dir(self.projects()) {
+            Ok(rd) => rd,
+            Err(e) => return Located::Unknown(format!("{}: {e}", self.projects().display())),
+        };
+        let mut seen = None;
+        for dir in rd.flatten() {
+            let p = dir.path().join(&file);
+            if !p.is_file() {
+                continue;
+            }
+            if matches!(read_record(&p, id), Record::Entry(..)) {
+                return Located::Found(p);
+            }
+            seen.get_or_insert(p);
+        }
+        match seen.or(first.filter(|p| p.is_file())) {
+            Some(p) => Located::Found(p),
+            None => Located::Missing,
+        }
+    }
+
+    /// porchr 밖에서 대화를 열고 있는 프로세스, 대화 id마다 (`own`: 이 어댑터가 띄운 살아 있는 자식 pid는 뺀다). 같은 대화를 여럿이 열면
+    /// pid가 작은 것. 파일마다 읽지 못하면 그 파일은 건너뛴다. `sessions/`가 없으면 빈 것, 읽지 못하면 없다 ("모름")
+    pub fn open_sessions(&self, own: &HashSet<u32>) -> Option<BTreeMap<String, AgentSessionOpen>> {
+        let dir = self.root.join("sessions");
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(BTreeMap::new()),
+            Err(_) => return None,
+        };
+        let mut found: Vec<(u32, String, AgentSessionOpen)> = vec![];
+        for f in rd.flatten() {
+            let name = f.file_name();
+            // `<숫자>.json`만 (옆의 `<pid>.<hex>.key` 등은 빼고)
+            let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".json")) else { continue };
+            if stem.is_empty() || !stem.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let Some(v) = std::fs::read(f.path()).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { continue };
+            let (Some(pid), Some(sid)) = (v["pid"].as_u64().and_then(|p| u32::try_from(p).ok()), v["sessionId"].as_str()) else { continue };
+            if own.contains(&pid) || !alive(pid, v["procStart"].as_str()) {
+                continue;
+            }
+            let s = |k: &str| v[k].as_str().map(String::from);
+            found.push((pid, sid.to_string(), AgentSessionOpen { pid, kind: s("kind"), entrypoint: s("entrypoint"), cwd: s("cwd") }));
+        }
+        found.sort_by_key(|(pid, ..)| *pid);
+        let mut by = BTreeMap::new();
+        for (_, sid, at) in found {
+            by.entry(sid).or_insert(at);
+        }
+        Some(by)
+    }
+}
+
+enum Located {
+    Found(PathBuf),
+    Missing,
+    Unknown(String),
+}
+
+/// 기록 파일 하나를 읽은 것
+enum Record {
+    Entry(HistoryEntry, Meta),
+    /// 대화 줄이 없다 ("없음")
+    Empty,
+    /// 읽지 못했다 (파일 오류, 대화 줄은 있는데 시작 폴더가 없다 등)
+    Unreadable,
+}
+
+struct Meta {
+    /// 목록에서 빼는 세션 (서브에이전트·팀)
+    excluded: bool,
+}
+
+/// 앞·뒤 64KB를 읽어 줄로 (잘린 앞·뒤 줄은 버린다). 파일이 128KB 이하면 한 번에
+fn edges(path: &Path) -> std::io::Result<(Vec<Value>, Vec<Value>, std::fs::Metadata, bool)> {
+    let mut f = std::fs::File::open(path)?;
+    let meta = f.metadata()?;
+    let len = meta.len();
+    let lines = |buf: &[u8], cut_first: bool, cut_last: bool| -> (Vec<Value>, bool) {
+        let mut parts: Vec<&[u8]> = buf.split(|b| *b == b'\n').collect();
+        if cut_last {
+            parts.pop();
+        }
+        if cut_first && !parts.is_empty() {
+            parts.remove(0);
+        }
+        let mut bad = false;
+        let mut out = vec![];
+        for p in parts.into_iter().filter(|p| !p.iter().all(u8::is_ascii_whitespace)) {
+            match serde_json::from_slice::<Value>(p) {
+                Ok(v) => out.push(v),
+                Err(_) => bad = true,
+            }
+        }
+        (out, bad)
+    };
+    if len <= 2 * EDGE {
+        let mut buf = Vec::with_capacity(len as usize);
+        f.read_to_end(&mut buf)?;
+        let (all, bad) = lines(&buf, false, false);
+        return Ok((all, vec![], meta, bad && buf.iter().any(|b| !b.is_ascii_whitespace())));
+    }
+    let mut head = vec![0; EDGE as usize];
+    f.read_exact(&mut head)?;
+    let mut tail = vec![0; EDGE as usize];
+    f.seek(SeekFrom::Start(len - EDGE))?;
+    f.read_exact(&mut tail)?;
+    let (h, bad_h) = lines(&head, false, true);
+    let (t, bad_t) = lines(&tail, true, false);
+    Ok((h, t, meta, bad_h && bad_t))
+}
+
+fn read_record(path: &Path, id: &str) -> Record {
+    let Ok((head, tail, meta, garbled)) = edges(path) else { return Record::Unreadable };
+    let all = || head.iter().chain(tail.iter());
+    let is_message = |v: &&Value| matches!(v["type"].as_str(), Some("user" | "assistant"));
+    if !all().any(|v| is_message(&v)) {
+        // 줄이 하나도 읽히지 않았다 (깨졌다)면 센다, 읽혔는데 대화가 없으면 "없음"
+        return if garbled && head.is_empty() && tail.is_empty() { Record::Unreadable } else { Record::Empty };
+    }
+    let Some(cwd) = head.iter().chain(tail.iter()).find_map(|v| v["cwd"].as_str()) else { return Record::Unreadable };
+    let last_of = |kind: &str, key: &str| {
+        tail.iter().rev().chain(head.iter().rev()).find(|v| v["type"].as_str() == Some(kind)).and_then(|v| v[key].as_str()).map(String::from)
+    };
+    let custom_title = last_of("custom-title", "customTitle").filter(|t| !t.trim().is_empty());
+    let ai_title = last_of("ai-title", "aiTitle").filter(|t| !t.trim().is_empty());
+    let git_branch = tail.iter().rev().chain(head.iter().rev()).find_map(|v| v["gitBranch"].as_str()).filter(|b| !b.is_empty()).map(String::from);
+    let first_message = all().find(is_message);
+    let excluded = first_message.is_some_and(|m| m["isSidechain"].as_bool() == Some(true)) || head.iter().any(|v| v["teamName"].as_str().is_some_and(|t| !t.is_empty()));
+    let last_ts = tail.iter().rev().chain(head.iter().rev()).filter(is_message).find_map(|v| v["timestamp"].as_str().and_then(parse_iso_ms));
+    let mtime = meta.modified().ok().and_then(ms_of);
+    let modified_ts = match (last_ts, mtime) {
+        (Some(a), Some(b)) => a.min(b),
+        (a, b) => a.or(b).unwrap_or(0),
+    };
+    let entry = HistoryEntry {
+        agent_session_id: id.to_string(),
+        cwd: cwd.to_string(),
+        title: custom_title.clone().or(ai_title),
+        custom_title,
+        first_prompt: first_prompt(&head),
+        git_branch,
+        created_ts: meta.created().ok().and_then(ms_of),
+        modified_ts,
+    };
+    Record::Entry(entry, Meta { excluded })
+}
+
+fn ms_of(t: std::time::SystemTime) -> Option<u64> {
+    t.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
+}
+
+/// `2026-11-15T06:25:21.647Z` → 유닉스 밀리초 (UTC만)
+fn parse_iso_ms(s: &str) -> Option<u64> {
+    let b = s.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || !s.ends_with('Z') {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| s.get(r).and_then(|x| x.parse::<i64>().ok());
+    let (y, mo, d, h, mi, sec) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
+    let frac = s.get(19..s.len() - 1).filter(|f| f.starts_with('.')).map(|f| &f[1..]).unwrap_or("");
+    let ms = frac.get(..frac.len().min(3)).map(|f| format!("{f:0<3}")).and_then(|f| f.parse::<i64>().ok()).unwrap_or(0);
+    // 날짜 → 날 수 (Howard Hinnant days_from_civil)
+    let (y2, m2) = if mo <= 2 { (y - 1, mo + 9) } else { (y, mo - 3) };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let doy = (153 * m2 + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let total = ((days * 24 + h) * 60 + mi) * 60 + sec;
+    u64::try_from(total * 1000 + ms).ok()
+}
+
+/// 첫 사용자 글 (Claude Code 목록의 규칙): `tool_result`·`isMeta`·`isCompactSummary`는 건너뛰고, 명령(`<command-name>`)은 내장 명령이거나
+/// 인자가 없으면 대체 후보, 그 밖은 `/명령 인자`, `<bash-input>`이면 `! 명령`, 다른 `<소문자태그`·`[Request interrupted by user`는 건너뛴다.
+/// 줄바꿈은 공백, 200자에서 자르고 `…`
+fn first_prompt(head: &[Value]) -> Option<String> {
+    let mut fallback = None;
+    for v in head.iter().filter(|v| v["type"].as_str() == Some("user")) {
+        if v["isMeta"].as_bool() == Some(true) || v["isCompactSummary"].as_bool() == Some(true) {
+            continue;
+        }
+        let content = &v["message"]["content"];
+        let text = match content {
+            Value::String(s) => s.clone(),
+            Value::Array(blocks) => {
+                if blocks.iter().any(|b| b["type"].as_str() == Some("tool_result")) {
+                    continue;
+                }
+                blocks.iter().filter(|b| b["type"].as_str() == Some("text")).filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join(" ")
+            }
+            _ => continue,
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if let Some(name) = between(text, "<command-name>", "</command-name>") {
+            let name = name.trim().trim_start_matches('/');
+            let args = between(text, "<command-args>", "</command-args>").map(str::trim).unwrap_or("");
+            if args.is_empty() || BUILTIN_COMMANDS.contains(&name) {
+                fallback.get_or_insert_with(|| format!("/{name}{}", if args.is_empty() { String::new() } else { format!(" {args}") }));
+                continue;
+            }
+            return Some(shorten(&format!("/{name} {args}")));
+        }
+        if let Some(cmd) = between(text, "<bash-input>", "</bash-input>") {
+            return Some(shorten(&format!("! {}", cmd.trim())));
+        }
+        let tagged = text.strip_prefix('<').and_then(|r| r.chars().next()).is_some_and(|c| c.is_ascii_lowercase());
+        if tagged || text.starts_with("[Request interrupted by user") {
+            continue;
+        }
+        return Some(shorten(text));
+    }
+    fallback.map(|f| shorten(&f))
+}
+
+fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let start = s.find(open)? + open.len();
+    let end = s[start..].find(close)? + start;
+    Some(&s[start..end])
+}
+
+/// 줄바꿈을 공백으로, 200자에서 자르고 `…`
+fn shorten(s: &str) -> String {
+    let one: String = s.split(['\n', '\r']).map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= PROMPT_MAX {
+        return one;
+    }
+    let cut: String = one.chars().take(PROMPT_MAX).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// 이름 맞대기: 앞뒤 공백을 떼고 대소문자를 보지 않는다
+fn fold_title(s: &str) -> String {
+    s.trim().to_lowercase()
+}
+
+/// Claude Code 세션 id 모양 (8-4-4-4-12 16진수)
+pub fn is_uuid(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36 && b.iter().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { *c == b'-' } else { c.is_ascii_hexdigit() })
+}
+
+/// 시작 폴더 → 기록 폴더 이름 (realpath를 못 하면 받은 그대로)
+pub fn project_dir_name(cwd: &Path) -> String {
+    let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    dir_name(&real.to_string_lossy())
+}
+
+/// 경로 글 → 기록 폴더 이름: NFC → 영문·숫자 밖의 UTF-16 글자마다 `-` → 200자를 넘으면 앞 200자 + `-` + 해시
+/// (경로 전체 UTF-16 값으로 `h = (h << 5) - h + c | 0`, 절댓값을 36진법)
+pub fn dir_name(path: &str) -> String {
+    let units: Vec<u16> = path.nfc().collect::<String>().encode_utf16().collect();
+    let name: String = units.iter().map(|&u| if u < 128 && (u as u8).is_ascii_alphanumeric() { u as u8 as char } else { '-' }).collect();
+    if name.len() <= DIR_NAME_MAX {
+        return name;
+    }
+    let h = units.iter().fold(0i32, |h, &c| (h << 5).wrapping_sub(h).wrapping_add(c as i32));
+    format!("{}-{}", &name[..DIR_NAME_MAX], base36((h as i64).unsigned_abs()))
+}
+
+fn base36(mut n: u64) -> String {
+    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut out = vec![];
+    loop {
+        out.push(DIGITS[(n % 36) as usize]);
+        n /= 36;
+        if n == 0 {
+            break;
+        }
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// Claude Code처럼: `kill(pid, 0)`이 되고(권한이 없어도 있는 프로세스), `procStart`가 지금 `LC_ALL=C TZ=UTC ps -o lstart= -p <pid>` 글과
+/// 같으면 살아 있다. `procStart`가 없으면(옛 판) pid만 본다
+fn alive(pid: u32, proc_start: Option<&str>) -> bool {
+    let Ok(p) = libc::pid_t::try_from(pid) else { return false };
+    if p <= 0 {
+        return false;
+    }
+    // SAFETY: 신호 0은 보내지 않고 있는지만 본다
+    let r = unsafe { libc::kill(p, 0) };
+    if r != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EPERM) {
+        return false;
+    }
+    match proc_start {
+        None => true,
+        Some(want) => ps_start(pid).is_some_and(|now| now.trim() == want.trim()),
+    }
+}
+
+/// 그 프로세스가 시작한 때 (`ps -o lstart=` 글)
+pub fn ps_start(pid: u32) -> Option<String> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !s.is_empty()).then_some(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// 임시 폴더의 `~/.claude` 흉내 (진짜 `~/.claude`는 읽지 않는다)
+    struct Lab {
+        root: PathBuf,
+    }
+
+    impl Lab {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("porchr-claude-history-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&root).unwrap();
+            Self { root }
+        }
+        fn store(&self) -> Store {
+            Store::at(self.root.join(".claude"))
+        }
+        fn record(&self, dir: &str, id: &str, lines: &[Value]) -> PathBuf {
+            let d = self.root.join(".claude/projects").join(dir);
+            std::fs::create_dir_all(&d).unwrap();
+            let p = d.join(format!("{id}.jsonl"));
+            std::fs::write(&p, lines.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
+            p
+        }
+    }
+
+    impl Drop for Lab {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn user(text: Value, cwd: &str, ts: &str) -> Value {
+        json!({"type": "user", "message": {"role": "user", "content": text}, "cwd": cwd, "timestamp": ts, "isSidechain": false, "gitBranch": "main", "entrypoint": "cli"})
+    }
+
+    fn answer(ts: &str) -> Value {
+        json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "답"}]}, "timestamp": ts, "isSidechain": false})
+    }
+
+    const A: &str = "aaaaaaaa-1111-4111-8111-cbbd7ed18bd5";
+    const B: &str = "bbbbbbbb-3333-4333-8333-37f50068523c";
+
+    /// Claude Code 2.1.325가 만든 폴더 이름 (조사 폴더 셋): 한글 NFC, NFD → NFC, 263자 경로(앞 200자 + 해시)
+    #[test]
+    fn dir_names_follow_claude_code() {
+        assert_eq!(dir_name("/private/tmp/ud1-lab/a"), "-private-tmp-ud1-lab-a");
+        assert_eq!(dir_name("/private/tmp/ud1-lab/한글 폴더"), "-private-tmp-ud1-lab------");
+        assert_eq!(dir_name("/private/tmp/ud1-lab/\u{110c}\u{1161}\u{1106}\u{1169}D"), "-private-tmp-ud1-lab---D", "NFD는 NFC로 바꾼 뒤 센다");
+        let long = format!("/private/tmp/ud1-lab/long/{}", (0..14).map(|i| format!("seg{i:02}-abcdefghij")).collect::<Vec<_>>().join("/"));
+        assert_eq!(long.len(), 263);
+        let want = format!("{}-21oevf", &dir_name(&long)[..200]);
+        assert_eq!(dir_name(&long), want);
+        assert!(want.starts_with("-private-tmp-ud1-lab-long-seg00-abcdefghij-") && want.contains("-seg09-abcdefghij-seg1-21oevf"), "{want}");
+        assert_eq!(dir_name("/a/😀"), "-a---", "UTF-16 글자(서로게이트 둘)마다");
+    }
+
+    #[test]
+    fn uuids_and_iso_times() {
+        assert!(is_uuid(A) && !is_uuid("바깥 세션") && !is_uuid("aaaaaaaa-1111-4111-8111-cbbd7ed18bd") && !is_uuid("aaaaaaaa_1111-4111-8111-cbbd7ed18bd5"));
+        assert_eq!(parse_iso_ms("1970-01-01T00:00:01.5Z"), Some(1500));
+        assert_eq!(parse_iso_ms("2026-11-15T06:25:21.647Z"), Some(1_794_723_921_647));
+        assert_eq!(parse_iso_ms("2026-11-15 06:25:21"), None);
+    }
+
+    #[test]
+    fn the_list_reads_names_prompts_branches_and_skips_what_claude_skips() {
+        let lab = Lab::new();
+        let cwd = "/w/proj";
+        lab.record("-w-proj", A, &[
+            json!({"type": "session-owner", "sessionId": A}),
+            user(json!("첫 질문\n둘째 줄"), cwd, "2026-11-15T01:00:00.000Z"),
+            answer("2026-11-15T01:00:05.000Z"),
+            json!({"type": "ai-title", "aiTitle": "자동 제목"}),
+            json!({"type": "custom-title", "customTitle": "붙인 이름"}),
+        ]);
+        lab.record("-w-proj", B, &[user(json!("둘째 세션"), cwd, "2026-11-15T02:00:00.000Z"), json!({"type": "ai-title", "aiTitle": "자동만"})]);
+        // 빼는 것: uuid가 아닌 이름, 고아, 하위 폴더, 대화 줄이 없는 것, 서브에이전트·팀
+        lab.record("-w-proj", "not-a-uuid", &[user(json!("x"), cwd, "2026-11-15T01:00:00.000Z")]);
+        let orphan = lab.root.join(".claude/projects/-w-proj").join(format!("{A}.jsonl.orphaned-1"));
+        std::fs::write(&orphan, "x").unwrap();
+        lab.record(&format!("-w-proj/{A}/subagents"), "cccccccc-0000-4000-8000-000000000001", &[user(json!("sub"), cwd, "2026-11-15T01:00:00.000Z")]);
+        lab.record("-w-proj", "cccccccc-0000-4000-8000-000000000002", &[json!({"type": "custom-title", "customTitle": "빈"})]);
+        lab.record("-w-proj", "cccccccc-0000-4000-8000-000000000003", &[json!({"type": "user", "message": {"content": "s"}, "cwd": cwd, "isSidechain": true})]);
+        lab.record("-w-proj", "cccccccc-0000-4000-8000-000000000004", &[json!({"type": "x", "teamName": "t"}), user(json!("팀"), cwd, "2026-11-15T01:00:00.000Z")]);
+        // 못 읽는 것은 센다: 깨진 파일, 대화는 있는데 시작 폴더가 없는 것
+        let broken = lab.root.join(".claude/projects/-w-proj/cccccccc-0000-4000-8000-000000000005.jsonl");
+        std::fs::write(&broken, b"\xff\xfe broken\n").unwrap();
+        lab.record("-w-proj", "cccccccc-0000-4000-8000-000000000006", &[json!({"type": "user", "message": {"content": "폴더 없음"}})]);
+
+        let l = lab.store().list();
+        assert_eq!((l.skipped, l.unreadable.as_deref()), (2, None));
+        let mut ids: Vec<&str> = l.entries.iter().map(|e| e.agent_session_id.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, [A, B]);
+        let a = l.entries.iter().find(|e| e.agent_session_id == A).unwrap();
+        assert_eq!((a.cwd.as_str(), a.title.as_deref(), a.custom_title.as_deref()), (cwd, Some("붙인 이름"), Some("붙인 이름")), "custom-title이 이긴다");
+        assert_eq!((a.first_prompt.as_deref(), a.git_branch.as_deref()), (Some("첫 질문 둘째 줄"), Some("main")));
+        assert!(a.modified_ts <= parse_iso_ms("2026-11-15T01:00:05.000Z").unwrap(), "마지막 메시지 시각과 mtime 중 이른 쪽");
+        let b = l.entries.iter().find(|e| e.agent_session_id == B).unwrap();
+        assert_eq!((b.title.as_deref(), b.custom_title.as_deref()), (Some("자동만"), None), "없으면 ai-title");
+
+        let none = Store::at(lab.root.join("없는 곳")).list();
+        assert!(none.entries.is_empty() && none.unreadable.is_some(), "기록 폴더가 없으면 unreadable");
+    }
+
+    /// 큰 파일은 앞·뒤 64KB만: 제목은 뒤에서, 첫 글·시작 폴더는 앞에서, 가운데는 읽지 않는다 (잘린 줄은 버린다)
+    #[test]
+    fn big_records_are_read_at_the_edges_only() {
+        let lab = Lab::new();
+        let pad = "x".repeat(1000);
+        let mut lines = vec![user(json!("처음 질문"), "/w", "2026-11-15T01:00:00.000Z")];
+        lines.extend((0..300).map(|i| json!({"type": "attachment", "pad": pad, "custom": if i == 150 { "가운데" } else { "" }})));
+        lines.push(json!({"type": "custom-title", "customTitle": "가운데 이름"}));
+        lines.extend((0..300).map(|_| json!({"type": "attachment", "pad": pad})));
+        lines.push(answer("2026-11-15T03:00:00.000Z"));
+        lines.push(json!({"type": "custom-title", "customTitle": "끝 이름"}));
+        let p = lab.record("-w", A, &lines);
+        assert!(std::fs::metadata(&p).unwrap().len() > 4 * EDGE);
+        let l = lab.store().list();
+        let e = &l.entries[0];
+        assert_eq!((e.title.as_deref(), e.first_prompt.as_deref(), e.cwd.as_str(), l.skipped), (Some("끝 이름"), Some("처음 질문"), "/w", 0));
+    }
+
+    #[test]
+    fn first_prompts_skip_what_claude_code_skips() {
+        let u = |c: Value| json!({"type": "user", "message": {"content": c}});
+        let fp = |lines: Vec<Value>| first_prompt(&lines);
+        assert_eq!(fp(vec![u(json!([{"type": "tool_result", "content": "x"}])), u(json!([{"type": "text", "text": "블록 글"}]))]).as_deref(), Some("블록 글"));
+        assert_eq!(fp(vec![json!({"type": "user", "isMeta": true, "message": {"content": "meta"}}), u(json!("진짜"))]).as_deref(), Some("진짜"));
+        assert_eq!(fp(vec![u(json!("<local-command-stdout>x</local-command-stdout>")), u(json!("[Request interrupted by user]")), u(json!("그다음"))]).as_deref(), Some("그다음"));
+        assert_eq!(fp(vec![u(json!("<command-name>/clear</command-name><command-args></command-args>")), u(json!("<command-name>/review</command-name><command-args>PR 3</command-args>"))]).as_deref(), Some("/clear"), "내장 명령은 대체 후보 (review도 내장)");
+        assert_eq!(fp(vec![u(json!("<command-name>/fix</command-name><command-args>로그인</command-args>"))]).as_deref(), Some("/fix 로그인"));
+        assert_eq!(fp(vec![u(json!("<command-name>/model</command-name><command-args>opus</command-args>")), u(json!("글"))]).as_deref(), Some("글"), "대체 후보는 뒤에 글이 없을 때만");
+        assert_eq!(fp(vec![u(json!("<bash-input>ls -la</bash-input>"))]).as_deref(), Some("! ls -la"));
+        let long = "가".repeat(250);
+        assert_eq!(fp(vec![u(json!(long))]), Some(format!("{}…", "가".repeat(200))));
+        assert_eq!(fp(vec![]), None);
+    }
+
+    #[test]
+    fn find_by_id_or_by_name_like_resume() {
+        let lab = Lab::new();
+        lab.record("-w", A, &[user(json!("q"), "/w", "2026-11-15T01:00:00.000Z"), json!({"type": "custom-title", "customTitle": "Login Fix"})]);
+        lab.record("-x", B, &[user(json!("q"), "/x", "2026-11-15T02:00:00.000Z"), json!({"type": "ai-title", "aiTitle": "같은 이름"})]);
+        lab.record("-y", "cccccccc-0000-4000-8000-000000000001", &[user(json!("q"), "/y", "2026-11-15T03:00:00.000Z"), json!({"type": "ai-title", "aiTitle": "같은 이름"})]);
+        let s = lab.store();
+        assert!(matches!(s.find(A), HistoryFind::Found(e) if e.cwd == "/w"));
+        assert!(matches!(s.find(&format!("  {A} ")), HistoryFind::Found(_)), "앞뒤 공백");
+        assert!(matches!(s.find("  login FIX "), HistoryFind::Found(e) if e.agent_session_id == A), "대소문자·앞뒤 공백을 보지 않는다");
+        match s.find("같은 이름") {
+            HistoryFind::Ambiguous(v) => assert_eq!(v.iter().map(|e| e.cwd.as_str()).collect::<Vec<_>>(), ["/y", "/x"], "고친 때가 늦은 것부터"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(s.find("dddddddd-0000-4000-8000-000000000001"), HistoryFind::NotFound);
+        assert_eq!(s.find("없는 이름"), HistoryFind::NotFound);
+        assert!(matches!(Store::at(lab.root.join("없음")).find(A), HistoryFind::Unreadable(_)));
+    }
+
+    /// 지금 폴더의 기록 폴더 먼저, 없으면 projects/* (다른 폴더에서 이어 가기). 대화 줄이 없으면 없음, projects를 읽지 못하면 모름
+    #[test]
+    fn presence_looks_in_the_folder_then_everywhere() {
+        let lab = Lab::new();
+        let work = lab.root.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        lab.record(&project_dir_name(&work), A, &[user(json!("q"), "/w", "2026-11-15T01:00:00.000Z")]);
+        lab.record("-elsewhere", B, &[user(json!("q"), "/e", "2026-11-15T01:00:00.000Z")]);
+        lab.record("-elsewhere", "cccccccc-0000-4000-8000-000000000001", &[json!({"type": "mode", "mode": "x"})]);
+        let s = lab.store();
+        assert_eq!(s.presence(A, &work), Presence::Present);
+        assert_eq!(s.presence(B, &work), Presence::Present, "다른 폴더에서 시작한 대화");
+        assert_eq!(s.presence("cccccccc-0000-4000-8000-000000000001", &work), Presence::Absent, "정보 줄만 있는 기록은 없음 (첫 턴 없이 끝난 fork)");
+        assert_eq!(s.presence("dddddddd-0000-4000-8000-000000000001", &work), Presence::Absent);
+        assert_eq!(Store::at(lab.root.join("없음")).presence(A, &work), Presence::Unknown);
+    }
+
+    /// sessions/<pid>.json: 살아 있고 procStart가 같은 것만, 이 어댑터가 띄운 자식은 빼고, `<숫자>.json`만, 읽지 못하는 파일은 건너뛴다
+    #[test]
+    fn open_sessions_are_live_processes_outside_porchr() {
+        let lab = Lab::new();
+        let d = lab.root.join(".claude/sessions");
+        std::fs::create_dir_all(&d).unwrap();
+        let mut live = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let mut ours = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let (pid, own) = (live.id(), ours.id());
+        let start = ps_start(pid).expect("ps -o lstart");
+        let write = |name: &str, v: Value| std::fs::write(d.join(name), v.to_string()).unwrap();
+        write(&format!("{pid}.json"), json!({"pid": pid, "sessionId": A, "cwd": "/w", "procStart": start, "kind": "interactive", "entrypoint": "cli"}));
+        write(&format!("{own}.json"), json!({"pid": own, "sessionId": B, "procStart": ps_start(own).unwrap(), "kind": "interactive", "entrypoint": "sdk-cli"}));
+        write("999999.json", json!({"pid": 999999, "sessionId": "dead", "procStart": "x"}));
+        write("1.json", json!({"pid": pid, "sessionId": "reused", "procStart": "Thu Jan  1 00:00:00 1970"}));
+        write(&format!("{pid}.0123456789abcdef.key"), json!({"pid": pid, "sessionId": "key"}));
+        std::fs::write(d.join("2.json"), "깨진").unwrap();
+        let by = lab.store().open_sessions(&[own].into_iter().collect()).unwrap();
+        assert_eq!(by.keys().collect::<Vec<_>>(), [A], "{by:?}");
+        assert_eq!(by[A], AgentSessionOpen { pid, kind: Some("interactive".into()), entrypoint: Some("cli".into()), cwd: Some("/w".into()) });
+        assert!(Store::at(lab.root.join("없음")).open_sessions(&HashSet::new()).unwrap().is_empty(), "sessions/가 없으면 아무도 열지 않았다");
+        let _ = (live.kill(), ours.kill(), live.wait(), ours.wait());
+        assert!(lab.store().open_sessions(&HashSet::new()).unwrap().is_empty(), "끝난 프로세스는 열림이 아니다");
+    }
+
+    #[test]
+    fn the_store_is_where_the_child_claude_looks() {
+        let env = |v: &[(&str, &str)]| v.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect::<Vec<_>>();
+        assert_eq!(Store::for_child(&env(&[("HOME", "/h")])).unwrap().root, PathBuf::from("/h/.claude"));
+        assert_eq!(Store::for_child(&env(&[("HOME", "/h"), ("CLAUDE_CONFIG_DIR", "/c")])).unwrap().root, PathBuf::from("/c"));
+        assert_eq!(Store::for_child(&env(&[("HOME", "/h"), ("CLAUDE_CONFIG_DIR", "")])).unwrap().root, PathBuf::from("/h/.claude"));
+        assert!(Store::for_child(&env(&[])).is_none());
+    }
+}

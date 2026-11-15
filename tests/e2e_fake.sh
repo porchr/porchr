@@ -1679,14 +1679,20 @@ usage_info 0.35 0.42 opus
 wait_for '[ "$(usage_notes)" = 2 ]' || fail "값이 바뀌면 다시 usage.changed: $(cat "$TMP/usage-notes.jsonl")"
 U="$(rpc usage.get '{}')"
 check_usage "$U" "$UA" "$(last_rate_ts "$UA")" 0.35 0.42 five_hour,seven_day,seven_day_opus || fail "바뀐 값, 창은 정해진 차례 (위 오류): $U"
-UA_TS="$(last_rate_ts "$UA")"
-# /clear로 가르면 새 세션 맨 앞에 앞 세션의 사용률을 다시 낸다: 같은 값이라 알리지 않는다
+# 다른 세션(UB)이 새 값을 알린 뒤 UA에서 /clear: 가른 새 세션 머리줄에는 UA의 옛 값(0.35)을 다시 내지만, 받은 값이 아니라 모으지 않는다
+# (합치기 전 검토 R1: usage.get·usage.json이 옛 값으로 되돌아가지 않고 알림도 없다)
+usage_info 0.40 0.42 opus
+"$BIN" prompt "$UB" "사용량 넷" --wait > /dev/null
+wait_for '[ "$(usage_notes)" = 3 ]' || fail "UB의 새 값: $(cat "$TMP/usage-notes.jsonl")"
+UB_TS="$(last_rate_ts "$UB")"
 "$BIN" prompt "$UA" "/clear" --wait > /dev/null
 UAC="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["clearedTo"][0])' "$TMP/state/sessions/$UA/session.json")" || fail "/clear: 새 세션이 없다"
 "$BIN" events "$UAC" > "$TMP/usage-clear.jsonl"
-grep -q '"kind":"rate_limit"' "$TMP/usage-clear.jsonl" || fail "가른 새 세션에 사용률을 다시 낸다: $(cat "$TMP/usage-clear.jsonl")"
+python3 -I -c 'import json,sys; r=[e["payload"] for e in map(json.loads, open(sys.argv[1])) if e["kind"]=="rate_limit"]; sys.exit(0 if r and r[0]["fiveHour"]==0.35 else 1)' "$TMP/usage-clear.jsonl" || fail "가른 새 세션 머리줄에 앞 세션의 사용률을 다시 낸다: $(cat "$TMP/usage-clear.jsonl")"
 sleep 0.3
-[ "$(usage_notes)" = 2 ] || fail "/clear의 다시 내기는 같은 값이라 usage.changed가 없다: $(cat "$TMP/usage-notes.jsonl")"
+[ "$(usage_notes)" = 3 ] || fail "/clear의 다시 내기는 받은 값이 아니라 usage.changed가 없다: $(cat "$TMP/usage-notes.jsonl")"
+U="$(rpc usage.get '{}')"
+check_usage "$U" "$UB" "$UB_TS" 0.40 0.42 five_hour,seven_day,seven_day_opus || fail "/clear 뒤에도 usage.get은 UB의 새 값·때 (위 오류): $U"
 # 머리줄의 모델 표시 이름: initialize 답 models[]에서 init 모델(claude-opus-5-5)의 displayName (default 줄보다 opus 줄)
 "$BIN" events "$UB" | python3 -I -c '
 import json, sys
@@ -1698,9 +1704,9 @@ kill "$ULISTEN" 2>/dev/null || true
 "$BIN" stop > /dev/null
 [ -f "$TMP/state/usage.json" ] || fail "<state>/usage.json"
 UJ="$("$BIN" usage --json)" || fail "porchr usage --json: $UJ"
-check_usage "$UJ" "$UA" "$UA_TS" 0.35 0.42 five_hour,seven_day,seven_day_opus || fail "다시 뜬 코어의 porchr usage --json = UsageResult 그대로 (위 오류): $UJ"
+check_usage "$UJ" "$UB" "$UB_TS" 0.40 0.42 five_hour,seven_day,seven_day_opus || fail "다시 뜬 코어의 porchr usage --json = UsageResult 그대로 (위 오류): $UJ"
 UT="$("$BIN" usage)"
-for want in "claude" "${UA:0:8}" "five_hour" "35%" "seven_day " "42%" "seven_day_opus" "50%" "allowed_warning" "rejected" "org_level_disabled_until"; do
+for want in "claude" "${UB:0:8}" "five_hour" "40%" "seven_day " "42%" "seven_day_opus" "50%" "allowed_warning" "rejected" "org_level_disabled_until"; do
   grep -q -- "$want" <<<"$UT" || fail "porchr usage 글에 $want: $UT"
 done
 "$BIN" stop > /dev/null
@@ -1734,6 +1740,6 @@ assert i_answer < ends[0], "첫 턴의 답에서 모델이 바뀐다"
 PY
 "$BIN" stop > /dev/null
 unset PORCHR_FAKE_USAGE_FILE PORCHR_FAKE_ANSWER_MODEL
-pass "구독 사용량: 모든 세션에서 에이전트마다 마지막 값(usage.get), 값이 다를 때만 usage.changed(/clear 다시 내기도 같은 값), 창은 five_hour·seven_day·이름순, 코어를 다시 띄워도 남는다(porchr usage), modelName, 머리줄 모델 = 지금 답하는 모델, 문맥은 답마다 터미널 셈법"
+pass "구독 사용량: 모든 세션에서 에이전트마다 마지막 값(usage.get), 값이 다를 때만 usage.changed(/clear 다시 내기는 모으지 않는다), 창은 five_hour·seven_day·이름순, 코어를 다시 띄워도 남는다(porchr usage), modelName, 머리줄 모델 = 지금 답하는 모델, 문맥은 답마다 터미널 셈법"
 
 echo "PASS"

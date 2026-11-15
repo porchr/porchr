@@ -2136,7 +2136,7 @@ mod tests {
     }
 
     /// 로드맵 U-c: 어느 세션의 `rate_limit`이든 에이전트마다 가장 최근 값으로 모은다. 값이 다를 때만 `usage.changed`, `/clear`로 가른
-    /// 새 세션에 다시 내는 앞 세션의 값은 같은 값이라 알리지 않는다. 코어가 다시 떠도 남는다 (`usage.json`).
+    /// 새 세션에 다시 내는 앞 세션의 값은 받은 값이 아니라 모으지 않는다. 코어가 다시 떠도 남는다 (`usage.json`).
     /// 가른 새 세션의 머리줄: 모델 표시 이름은 그 모델의 것 (이름 없는 모델로 바뀌었으면 앞 이름을 넘기지 않는다)
     #[test]
     fn usage_is_collected_from_every_session_and_the_clear_copy_is_silent() {
@@ -2180,7 +2180,7 @@ mod tests {
         let state = ev.iter().find_map(|e| if let EventBody::SessionState(p) = &e.body { Some(p.clone()) } else { None }).unwrap();
         assert_eq!((state.model.as_deref(), state.model_name.as_deref()), (Some("claude-x"), None), "이름 없는 모델로 바뀌면 앞 이름을 지운다");
         assert!(usage_changes(&mut changes).is_empty(), "/clear의 다시 내기는 같은 값");
-        assert_eq!(hub.usage().agents[0].session_id, c.id);
+        assert_eq!(hub.usage().agents[0].session_id, b.id, "다시 내기는 받은 값이 아니다: 받은 세션은 b 그대로 (검토 R1)");
         // 코어가 다시 떠도 남는다: 내용이 마지막으로 바뀐 때의 값·세션
         drop((sa, sb, c, a, b));
         drop(hub);
@@ -2188,6 +2188,44 @@ mod tests {
         let u = hub.usage();
         assert_eq!(u.agents.len(), 1);
         assert_eq!((u.agents[0].rate_limit.five_hour, u.agents[0].agent.as_str()), (Some(0.2), "claude"));
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 합치기 전 검토 R1: `/clear` 가르기가 새 세션에 다시 내는 앞 세션의 사용률은 받은 값이 아니다. A가 옛 값, B가 새 값을 알린 뒤
+    /// A에서 `/clear`(API 호출 없음)해도 `usage.get`·`usage.json`은 B의 새 값 그대로, 알림도 없다
+    #[test]
+    fn clear_copy_does_not_roll_back_newer_usage() {
+        use porchr_proto::RateLimit;
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let mut changes = hub.changes_tx.subscribe();
+        let rate = |five: f64| RateLimit { status: Some("allowed".into()), five_hour: Some(five), ..Default::default() };
+        let a = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        let b = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        hub.prompt(&a, "하나".into(), &Author::user(None)).unwrap();
+        hub.prompt(&b, "둘".into(), &Author::user(None)).unwrap();
+        let (sa, sb) = (adapter.sink(0), adapter.sink(1));
+        sa.event(EventBody::RateLimit(rate(0.1)));
+        turn_end(&sa, &a.id, None);
+        sb.event(EventBody::RateLimit(rate(0.4)));
+        let before = hub.usage();
+        assert_eq!((before.agents[0].rate_limit.five_hour, before.agents[0].session_id.as_str()), (Some(0.4), b.id.as_str()));
+        while changes.try_recv().is_ok() {}
+        // A에서 /clear: 가른 새 세션 맨 앞에 A의 옛 0.1을 다시 낸다 (머리줄을 채우려고)
+        hub.prompt(&a, "/clear".into(), &Author::user(None)).unwrap();
+        let new_id = uuid::Uuid::new_v4().to_string();
+        turn_end(&sa, &new_id, Some("clear"));
+        let c = hub.resolve(&new_id).expect("가른 새 세션");
+        assert!(c.read_after(0).unwrap().iter().any(|e| matches!(&e.body, EventBody::RateLimit(r) if *r == rate(0.1))), "새 세션 머리줄에는 앞 세션의 값");
+        let notes: Vec<Option<f64>> =
+            std::iter::from_fn(|| changes.try_recv().ok()).filter_map(|c| if let SessionChange::Usage(u) = c { Some(u.rate_limit.five_hour) } else { None }).collect();
+        assert!(notes.is_empty(), "다시 내기는 받은 값이 아니라 알리지 않는다: {notes:?}");
+        assert_eq!(hub.usage(), before, "usage.get은 B의 새 값·때·세션 그대로");
+        let saved: porchr_proto::rpc::UsageResult = serde_json::from_slice(&std::fs::read(paths.state.join("usage.json")).unwrap()).unwrap();
+        assert_eq!(saved, before, "usage.json도");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

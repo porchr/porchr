@@ -1335,13 +1335,6 @@ impl Session {
             if matches!(ev.body, EventBody::TurnEnded(_)) {
                 self.index_search_or_log();
             }
-            // 에이전트마다 가장 최근 구독 사용률 (로드맵 U-c): 어느 세션이 남겼든. 값이 바뀌었으면 모든 연결에 (`/clear`로 가른 새 세션에
-            // 다시 내는 앞 세션의 값은 같은 값이라 알리지 않는다)
-            if let EventBody::RateLimit(r) = &ev.body {
-                self.usage.note(&self.agent, r, ev.ts, &self.id, |u| {
-                    let _ = self.changes_tx.send(SessionChange::Usage(Box::new(u.clone())));
-                });
-            }
             let _ = self.events_tx.send(ev.clone());
         }
         if state_changed {
@@ -1543,7 +1536,15 @@ impl AgentSink for Session {
         if opens_turn(&body) && self.state() == SessionState::Idle {
             self.begin_agent_turn();
         }
-        self.emit(body);
+        let ev = self.emit(body);
+        // 에이전트마다 가장 최근 구독 사용률 (로드맵 U-c): 어느 세션이든 에이전트가 알린 값만. 값이 바뀌었으면 모든 연결에.
+        // 코어가 남기는 사용률(`/clear`로 가른 새 세션 머리줄에 다시 내는 앞 세션의 값)은 받은 값이 아니라 여기를 지나지 않는다
+        // (그사이 다른 세션이 알린 새 값을 옛 값으로 되돌리지 않게, 합치기 전 검토 R1)
+        if let Some(Event { ts, body: EventBody::RateLimit(r), .. }) = &ev {
+            self.usage.note(&self.agent, r, *ts, &self.id, |u| {
+                let _ = self.changes_tx.send(SessionChange::Usage(Box::new(u.clone())));
+            });
+        }
         if ended {
             self.close_pending(&t!("session.closed_turn_ended"));
             self.set_state(SessionState::Idle);

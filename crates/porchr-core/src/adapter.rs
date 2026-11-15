@@ -54,6 +54,12 @@ pub trait AgentAdapter: Send + Sync {
         mode.to_string()
     }
 
+    /// 부모가 세션 안에서 바꾼 이 모드(CLI의 이름)를 sub가 이어받아도 되나 (로드맵 U-b3). 안 되면 sub는 부모에게 정한 모드로 뜬다
+    /// (Claude: 계획 모드면 안 된다: 계획 모드 sub는 일을 하지 못한다). 기본은 된다
+    fn sub_inherits_permission_mode(&self, _mode: &str) -> bool {
+        true
+    }
+
     /// 지금 모드에서 키를 누르면 가 볼 모드: 다음 모드부터 한 바퀴 (지금 모드는 빼고). CLI가 거절하면 그다음을 본다
     fn next_permission_modes(&self, current: &str) -> Vec<String> {
         next_in_cycle(self.permission_mode_cycle(), &self.canonical_permission_mode(current))
@@ -140,6 +146,10 @@ pub struct SpawnSpec {
     pub permission_mode: Option<String>,
     /// 그 값을 정한 곳 (`agent_launch` 기록용). 옛 세션은 모른다
     pub permission_origin: Option<porchr_proto::ValueOrigin>,
+    /// 세션 안에서 바꾼 모드(`permission_mode`, 출처 `agent`)로 띄울 때 세션에 정한 모드와 그 출처 (로드맵 U-b3). 어댑터는 정한 모드를
+    /// 그 프로세스에서도 고를 수 있게 둔다 (Claude: bypass로 정한 세션이면 `--allow-dangerously-skip-permissions`: 켜지 않고 Shift+Tab
+    /// 차례에만 넣는다). 정한 모드로 띄우면 없다
+    pub chosen_permission_mode: Option<(String, Option<porchr_proto::ValueOrigin>)>,
     /// 턴이 끝나면 다음 질문을 짐작해 낸다 (`prompt_suggestion` 이벤트, 설정 `[claude] prompt_suggestions`)
     pub prompt_suggestions: bool,
     /// porchr MCP 서버 (맥락 보드 도구, ADR-0020). 있으면 띄울 때 붙이고, 그 도구는 권한을 묻지 않게 한다

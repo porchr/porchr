@@ -76,4 +76,11 @@
 - 세션에 정한 모드는 그대로다: 질문 없이 끝난 프로세스 뒤(이어갈 대화가 없다), 흐름의 다음 단계, sub는 정한 모드로 뜬다. `/clear`로 갈린 새 세션은 넘어온 프로세스의 지금 모드를 이어받는다
 - 세션에 정한 모드가 없으면 (모드를 넘기지 않는 세션) 그대로 넘기지 않는다: Claude Code가 스스로 마지막 모드를 잇는다
 - CLI의 `default`는 `--permission-mode manual`로 넘긴다 (`--permission-mode`의 고르기에 `default`가 없다, 2.1.325)
-- bypass로 띄운 세션에서 다른 모드로 바꿨으면 다시 띄운 뒤로는 bypass가 Shift+Tab 차례에서 빠진다 (그렇게 띄운 프로세스만 bypass가 된다)
+- bypass로 띄운 세션에서 다른 모드로 바꿨으면 다시 띄운 뒤로는 bypass가 Shift+Tab 차례에서 빠진다 (그렇게 띄운 프로세스만 bypass가 된다) → 아래 "추가 (2026-11-15)"로 바뀜
+
+## 추가 (2026-11-15): bypass로 정한 세션은 바꾼 모드로 이어가도 bypass를 다시 고를 수 있게 (로드맵 U-b3)
+사용자 결정 "추천대로" (U-b2 합치기 전 검토에서 나온 점검 때 묻기)
+- **까닭:** 위 "추가 (2026-11-14)"대로면 bypass로 정한 세션에서 모드를 낮춘 뒤 다시 띄우면 그 세션은 bypass로 돌아갈 길이 없었다 (세션에 정한 모드는 bypass 그대로인데)
+- **정한 것:** 세션에 정한 모드가 bypass인 세션을 바꾼 모드로 이어갈 때 `--allow-dangerously-skip-permissions`도 넘긴다. bypass를 켜지 않고 Shift+Tab 차례에만 넣는다 (Claude Code 2.1.325 `claude --help`). `agent_launch`의 갈래 `allow_bypass`, `origin`은 bypass로 정한 곳. README "porchr가 claude에 더하는 것" 표에 한 줄
+- 코어는 바꾼 모드로 띄울 때 정한 모드를 어댑터에 같이 주고(`SpawnSpec.chosen_permission_mode`), 그 CLI에서 무엇을 넘길지는 어댑터가 정한다
+

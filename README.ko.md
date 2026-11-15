@@ -59,7 +59,7 @@ id=$(porchr new --cwd ~/my-project)
 porchr prompt "$id" --wait "README를 요약해 줘"      # 턴이 끝날 때까지 보여 준다
 porchr ls                                          # 세션 목록, 트리 차례 (폴더, 새 세션이 위, sub는 그 main 바로 뒤, 부모=)
 porchr rename "$id" 릴리스 노트                    # 이름을 바꾼다, claude에도 (이름 없이 부르면 자동 이름: claude가 지은 세션 제목, 없으면 이름 없음)
-porchr new --cwd ~/my-project --parent "$id"       # 그 세션(main) 아래 sub 세션 (폴더는 main 폴더이거나 그 아래, 권한 모드는 main 것)
+porchr new --cwd ~/my-project --parent "$id"       # 그 세션(main) 아래 sub 세션 (폴더는 main 폴더이거나 그 아래, 권한 모드는 main의 지금 모드)
 porchr ui "$id"                                    # porchr-ui로 열기 (세션 id는 앞 4글자 이상이면 된다)
 porchr search "맥락 보드" --here                    # 이 폴더 아래 세션에서 찾기
 porchr board "$id"                                 # 그 세션의 맥락 보드
@@ -122,6 +122,7 @@ PHILOSOPHY.ko.md 3번: porchr가 에이전트 입력에 더하는 것(인자, �
 |---|---|---|
 | `run` | `-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` | 늘 |
 | `permission_mode` | `--permission-mode <모드>` | 정한 모드가 있을 때. 세션 옵션(`porchr new --permission-mode`) → 설정 파일(`[claude] default_permission_mode`) → 처음 실행 답(`porchr setup`, porchr-ui 처음 실행 창) 순서, 셋 다 없으면 넘기지 않는다 ([ADR-0009](docs/adr/0009-permission-mode-option.md), [ADR-0024](docs/adr/0024-first-run-permission-mode.md)). 세션 옵션이 없으면 claude를 처음 띄울 때 정해 세션에 남긴다. 이어가기도 같은 모드이고, 세션 안에서 모드를 바꿨으면(Shift+Tab, 계획 모드 끝) claude가 마지막으로 알린 모드를 넘긴다 (Claude Code의 `--resume`이 마지막 모드를 잇는 것과 같게, claude의 `default`는 `manual`로). 갈래의 `origin`에 정한 곳(`session`·`config`·`setup`·`agent` = 세션 안에서 바꾼 것) |
+| `allow_bypass` | `--allow-dangerously-skip-permissions` | bypass로 정한 세션을 세션 안에서 바꾼 모드(Shift+Tab)로 이어갈 때만. bypass를 켜지 않고 Shift+Tab으로 다시 고를 수만 있게 둔다 (그렇게 띄운 프로세스만 bypass로 바꿀 수 있다). 갈래의 `origin`은 bypass로 정한 곳 |
 | `replay_user_messages` | `--replay-user-messages` | 늘. Claude Code가 받은 user 메시지를 표준 출력에 되돌린다: 다른 Claude 세션이 `SendMessage`로 보낸 글은 이 되돌림으로만 출력에 실린다 (위 "세션 사이의 조율"). porchr가 보낸 질문·답의 되돌림은 이벤트로 내지 않는다 (원본에는 남는다) |
 | `prompt_suggestions` | `--prompt-suggestions true` | 기본 켬. `[claude] prompt_suggestions = false`로 끈다 |
 | `mcp_config` | `--mcp-config {"mcpServers":{"porchr":{"type":"stdio","command":<porchr>,"args":["mcp","--session",<id>,"--socket",<소켓>,"--launch",<실행 id>]}}}`, sub는 끝에 `"--sub"` | 늘 (맥락 보드·세션 조율·흐름). `--launch`는 이 실행의 id: `/clear` 뒤에도 도구가 그 프로세스가 지금 붙은 세션으로 간다. `--sub`면 `session_spawn`·`flow_handoff`를 내놓지 않는다 |

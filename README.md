@@ -59,7 +59,7 @@ id=$(porchr new --cwd ~/my-project)
 porchr prompt "$id" --wait "Summarize the README"   # shows the turn until it ends
 porchr ls                                            # sessions in tree order (folders, newest first, a sub right after its main, parent=)
 porchr rename "$id" Release notes                    # rename it, in claude too (without a name: back to the automatic name, claude's title for the session, or no name)
-porchr new --cwd ~/my-project --parent "$id"         # a sub session under that session (a main): its folder or below, the main's permission mode
+porchr new --cwd ~/my-project --parent "$id"         # a sub session under that session (a main): its folder or below, the main's current permission mode
 porchr ui "$id"                                      # open it in porchr-ui (the first 4+ characters of an id are enough)
 porchr search "context board" --here                 # search sessions under this folder
 porchr board "$id"                                   # the session's context board
@@ -122,6 +122,7 @@ PHILOSOPHY.md 3: you can check what porchr adds to the agent's input (arguments,
 |---|---|---|
 | `run` | `-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` | Always |
 | `permission_mode` | `--permission-mode <mode>` | When a mode is set: session option (`porchr new --permission-mode`) → config (`[claude] default_permission_mode`) → first-run answer (`porchr setup`, porchr-ui's first-run window). If none is set, nothing is passed ([ADR-0009](docs/adr/0009-permission-mode-option.md), [ADR-0024](docs/adr/0024-first-run-permission-mode.md)). Without a session option, it is decided when claude first starts and kept in the session. Resuming uses the same mode, unless the mode was changed inside the session (Shift+Tab, the end of plan mode): then it passes the mode claude last reported, as Claude Code's own `--resume` keeps the last mode (claude's `default` is passed as `manual`). The group's `origin` says where it came from (`session` · `config` · `setup` · `agent` = changed in the session) |
+| `allow_bypass` | `--allow-dangerously-skip-permissions` | Only when a session whose mode is bypass is resumed in a mode changed inside the session (Shift+Tab): bypass is not turned on, it just stays selectable with Shift+Tab (only a process started that way can switch to bypass). The group's `origin` is where the bypass mode came from |
 | `replay_user_messages` | `--replay-user-messages` | Always. Claude Code echoes the user messages it receives back on stdout: a message another Claude session sends with `SendMessage` reaches the output only through this echo ("Coordination between sessions" above). The echo of what porchr sent (prompts, answers) doesn't become an event (it stays in the raw log) |
 | `prompt_suggestions` | `--prompt-suggestions true` | On by default. Turn off with `[claude] prompt_suggestions = false` |
 | `mcp_config` | `--mcp-config {"mcpServers":{"porchr":{"type":"stdio","command":<porchr>,"args":["mcp","--session",<id>,"--socket",<socket>,"--launch",<launch id>]}}}`, a sub gets `"--sub"` at the end | Always (context board, session coordination, flows). `--launch` is this launch's id: after `/clear` the tools go to the session the process is in now. `--sub` leaves out `session_spawn` and `flow_handoff` |

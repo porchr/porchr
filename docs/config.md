@@ -35,7 +35,7 @@ In the state folder:
 | `trash/<id>/` | Deleted sessions (`porchr rm`, deleting in the session tree). To restore one, stop the core and move it back to `sessions/` |
 | `index.sqlite` | Search index. It can be deleted: `porchr stop`, then `porchr reindex` rebuilds it from the sessions |
 | `commands.json` | Slash command lists remembered per agent and folder (for completion before the first prompt) |
-| `usage.json` | The latest subscription usage per agent, as the agent CLI last reported it from any session (`usage.get`, the header line). It can be deleted with the core stopped: it fills again when the agent next reports |
+| `usage.json` | The latest subscription usage per agent, as the agent CLI last reported it from any session (`porchr usage`, the header line). It can be deleted with the core stopped: it fills again when the agent next reports |
 
 Other variables, for development and diagnosis:
 

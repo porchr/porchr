@@ -65,7 +65,7 @@ porchr search "context board" --here                 # search sessions under thi
 porchr board "$id"                                   # the session's context board
 ```
 
-`porchr --help` lists every command (`status`, `stop`, `events`, `raw`, `allow`, `deny`, `answer`, `cancel`, `close`, `rm`, `setup`, `reindex`, …). `porchr rm` on a main deletes its subs too; with `--keep-subs` it deletes only the main and makes the subs mains. Commands that need the core start it when it isn't running (`raw` reads the files without the core; `reindex` needs it stopped).
+`porchr --help` lists every command (`status`, `stop`, `events`, `raw`, `allow`, `deny`, `answer`, `cancel`, `close`, `rm`, `setup`, `reindex`, `usage`, …). `porchr usage` shows the latest subscription usage the agent CLI reported in any session (each limit window's use and reset time; `--json` for the `usage.get` result). `porchr rm` on a main deletes its subs too; with `--keep-subs` it deletes only the main and makes the subs mains. Commands that need the core start it when it isn't running (`raw` reads the files without the core; `reindex` needs it stopped).
 
 ## Settings
 

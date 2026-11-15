@@ -65,7 +65,7 @@ porchr search "맥락 보드" --here                    # 이 폴더 아래 세�
 porchr board "$id"                                 # 그 세션의 맥락 보드
 ```
 
-`porchr --help`에 모든 명령이 있다 (`status`, `stop`, `events`, `raw`, `allow`, `deny`, `answer`, `cancel`, `close`, `rm`, `setup`, `reindex`, …). `porchr rm`은 main을 지우면 그 sub도 같이 지우고, `--keep-subs`면 main만 지우고 sub를 main으로 올린다. 코어가 있어야 하는 명령은 코어가 돌지 않으면 스스로 띄운다 (`raw`는 코어 없이 파일을 읽고, `reindex`는 코어가 꺼져 있어야 한다).
+`porchr --help`에 모든 명령이 있다 (`status`, `stop`, `events`, `raw`, `allow`, `deny`, `answer`, `cancel`, `close`, `rm`, `setup`, `reindex`, `usage`, …). `porchr usage`는 어느 세션에서든 에이전트 CLI가 마지막으로 알린 구독 사용률을 보인다 (한도 창마다 쓴 비율·풀리는 때, `--json`이면 `usage.get` 결과). `porchr rm`은 main을 지우면 그 sub도 같이 지우고, `--keep-subs`면 main만 지우고 sub를 main으로 올린다. 코어가 있어야 하는 명령은 코어가 돌지 않으면 스스로 띄운다 (`raw`는 코어 없이 파일을 읽고, `reindex`는 코어가 꺼져 있어야 한다).
 
 ## 설정
 

@@ -277,6 +277,13 @@ enum Cmd {
         #[arg(long, help = t!("help.search.json").into_owned())]
         json: bool,
     },
+    // 에이전트마다 가장 최근 구독 사용률 (로드맵 U-c): 어느 세션에서든 에이전트 CLI가 마지막으로 알린 값. 코어가 모은다
+    #[command(about = t!("help.usage").into_owned())]
+    Usage {
+        // `usage.get` 결과(UsageResult) 그대로 JSON 한 줄
+        #[arg(long, help = t!("help.usage.json").into_owned())]
+        json: bool,
+    },
     // 새 세션을 어떤 권한 모드로 띄울지 고른다 (처음 실행 창, ADR-0024. porchr-ui의 창·porchr-nvim `<leader>ap`와 같은 답).
     // 순서: 세션 옵션(new --permission-mode) > 설정 파일 [claude] default_permission_mode > 이 답 > 없음(claude 자기 설정)
     #[command(about = t!("help.setup").into_owned())]
@@ -440,6 +447,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Search { words, here, cwd, session, kind, limit, json } => cmd_search(&paths, words, here, cwd, session, kind, limit, json).await,
         Cmd::Reindex => cmd_reindex(&paths).await,
+        Cmd::Usage { json } => cmd_usage(&paths, json).await,
         Cmd::Board { session, path, json } => {
             let mut c = Client::connect(&paths, true).await?;
             let r: BoardResult = c.call_as(method::BOARD_GET, SessionRef { session_id: session }).await?;
@@ -939,6 +947,18 @@ fn handoff_state(h: &porchr_proto::FlowHandoffInfo) -> String {
         s.push_str(&format!(" · {}", t!("cli.flow.edited")));
     }
     s
+}
+
+async fn cmd_usage(paths: &Paths, json: bool) -> Result<()> {
+    use porchr_proto::rpc::UsageResult;
+    let mut c = Client::connect(paths, true).await?;
+    let r: UsageResult = c.call_as(method::USAGE_GET, json!({})).await?;
+    if json {
+        println!("{}", serde_json::to_string(&r)?);
+    } else {
+        print!("{}", text::usage_text(&r));
+    }
+    Ok(())
 }
 
 async fn cmd_flow_ls(paths: &Paths, json: bool) -> Result<()> {

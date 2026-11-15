@@ -243,10 +243,27 @@ struct ModelNow {
     known: bool,
 }
 
+/// 문맥 사용량 (로드맵 U-c): Claude Code 터미널 상태줄의 `context_window.used_percentage`와 같은 셈. 쓴 토큰 = 본 에이전트의 마지막 답
+/// usage의 `input + cache_creation + cache_read` (출력은 빼고, `iterations`가 있으면 마지막 것), 창 = 그 답을 한 모델의
+/// `result.modelUsage[모델].contextWindow` (2.1.325로 맞대 보았다). 답마다 바뀐다. 프로세스마다 새로
+#[derive(Debug, Default)]
+struct ContextUsage {
+    /// 모델마다 이 프로세스에서 마지막으로 안 문맥 창 크기 (`result`에서 배운다)
+    windows: HashMap<String, u64>,
+    /// 본 에이전트의 마지막 답: (모델, 문맥에 든 토큰)
+    last: Option<(String, u64)>,
+    /// 마지막 `result`의 누적 비용. 답마다 내는 값에도 싣는다 (받는 쪽이 마지막 값만 보아도 비용이 비지 않게)
+    cost: Option<Cost>,
+    /// 마지막으로 낸 값 (같으면 다시 내지 않는다)
+    sent: Option<UsageUpdate>,
+}
+
 pub struct ClaudeNormalizer {
     cwd: PathBuf,
     /// 머리줄의 모델 (로드맵 U-c)
     model: ModelNow,
+    /// 문맥 사용량 (로드맵 U-c)
+    context: ContextUsage,
     /// 마지막으로 낸 머리줄 칸 (`init`, `status`·`initialize`의 권한 모드, `mcp_status`)
     last_init: Option<InitSummary>,
     /// `initialize` 답의 슬래시 명령 (설명·인자 힌트·별칭). 없으면 `init`의 이름만 쓴다
@@ -293,6 +310,7 @@ impl ClaudeNormalizer {
         Self {
             cwd,
             model: ModelNow::default(),
+            context: ContextUsage::default(),
             last_init: None,
             init_commands: None,
             models: None,
@@ -429,9 +447,13 @@ impl ClaudeNormalizer {
                 if !sub && str_of(v, "error") == Some("rate_limit") && usage {
                     self.limit_hit = info["resetsAt"].as_u64().map(|t| (t, str_of(info, "rateLimitType").map(String::from))).or_else(|| self.rejected.clone());
                 }
-                // 본 에이전트의 답이 쓴 모델이 머리줄의 모델 (로드맵 U-c)
+                // 본 에이전트의 답이 쓴 모델이 머리줄의 모델, 그 답의 usage가 문맥 사용량 (로드맵 U-c)
                 let model = if sub { None } else { self.answered_by(v) };
-                model.map(|p| Out::Event(EventBody::SessionState(p))).into_iter().chain(self.assistant(v, sub).into_iter().map(Out::Event)).collect()
+                let context = if sub { None } else { self.answer_context(v) };
+                let mut outs: Vec<Out> = model.map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect();
+                outs.extend(self.assistant(v, sub).into_iter().map(Out::Event));
+                outs.extend(context.map(|u| Out::Event(EventBody::UsageUpdate(u))));
+                outs
             }
             // 되돌림 (`--replay-user-messages`, 로드맵 P4-4): porchr가 보낸 것은 on_out이 먼저 뺐다. 다른 세션·서브에이전트가 보낸 글이면 받은 글.
             // 그 밖의 되돌림(CLI가 스스로 넣은 글, 로컬 명령 출력)은 되돌림이 아닌 user 줄과 같이 다룬다
@@ -817,7 +839,7 @@ impl ClaudeNormalizer {
 
     fn result(&mut self, v: &Value) -> Vec<EventBody> {
         let mut out = vec![];
-        if let Some(u) = self.usage(v) {
+        if let Some(u) = self.result_context(v) {
             out.push(EventBody::UsageUpdate(u));
         }
         let subtype = str_of(v, "subtype").unwrap_or("unknown");
@@ -847,20 +869,54 @@ impl ClaudeNormalizer {
         out
     }
 
-    /// 문맥 사용량: 마지막 API 호출의 입력(캐시 포함)+출력 토큰 / 문맥 창 크기
-    fn usage(&self, v: &Value) -> Option<UsageUpdate> {
-        let models = v["modelUsage"].as_object()?;
-        let main = self.model.init.as_deref();
-        let m = main.and_then(|name| models.get(name)).or_else(|| models.values().next())?;
-        let size = m["contextWindow"].as_u64()?;
-        let usage = &v["usage"];
+    /// 본 에이전트의 답(서브에이전트·`<synthetic>`은 빼고)의 문맥 사용량 ([`ContextUsage`]). 그 모델의 창을 아직 모르면
+    /// (이 프로세스에서 `result`를 받기 전) 기억만 하고 내지 않는다
+    fn answer_context(&mut self, v: &Value) -> Option<UsageUpdate> {
+        let m = &v["message"];
+        let model = str_of(m, "model").filter(|m| !m.is_empty() && *m != "<synthetic>")?;
+        let usage = &m["usage"];
         let last = usage["iterations"].as_array().and_then(|a| a.last()).unwrap_or(usage);
-        let used = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"]
-            .iter()
-            .filter_map(|k| last[*k].as_u64())
-            .sum();
-        let cost = v["total_cost_usd"].as_f64().map(|amount| Cost { amount, currency: "USD".into() });
-        Some(UsageUpdate { used, size, cost })
+        let parts: Vec<u64> = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].iter().filter_map(|k| last[*k].as_u64()).collect();
+        if parts.is_empty() {
+            return None;
+        }
+        self.context.last = Some((model.to_string(), parts.iter().sum()));
+        self.context_update()
+    }
+
+    /// 턴 끝: 모델마다의 창(`modelUsage[모델].contextWindow`, `canonicalModel` 이름으로도)과 누적 비용을 배우고 본 에이전트의 마지막 답으로 낸다
+    fn result_context(&mut self, v: &Value) -> Option<UsageUpdate> {
+        let models = v["modelUsage"].as_object();
+        for (name, u) in models.into_iter().flatten() {
+            if let Some(w) = u["contextWindow"].as_u64() {
+                self.context.windows.insert(name.clone(), w);
+                if let Some(c) = str_of(u, "canonicalModel") {
+                    self.context.windows.insert(c.to_string(), w);
+                }
+            }
+        }
+        // 모델이 하나뿐이면 그 창이 본 에이전트의 것이다 (답의 모델 id와 칸 이름이 달라도)
+        if let (Some((model, _)), Some([(_, u)])) = (&self.context.last, models.map(|m| m.iter().collect::<Vec<_>>()).as_deref()) {
+            if let Some(w) = u["contextWindow"].as_u64() {
+                self.context.windows.entry(model.clone()).or_insert(w);
+            }
+        }
+        if let Some(amount) = v["total_cost_usd"].as_f64() {
+            self.context.cost = Some(Cost { amount, currency: "USD".into() });
+        }
+        self.context_update()
+    }
+
+    /// 본 에이전트의 마지막 답과 그 모델의 창으로 낼 값. 창을 모르거나 앞에 낸 값과 같으면 없다
+    fn context_update(&mut self) -> Option<UsageUpdate> {
+        let (model, used) = self.context.last.clone()?;
+        let size = *self.context.windows.get(&model)?;
+        let now = UsageUpdate { used, size, cost: self.context.cost.clone() };
+        if self.context.sent.as_ref() == Some(&now) {
+            return None;
+        }
+        self.context.sent = Some(now.clone());
+        Some(now)
     }
 }
 
@@ -1430,6 +1486,8 @@ mod tests {
         assert!(evs.iter().all(|e| !matches!(e, B::TurnEnded(t) if t.stop_reason == "cancelled" && t.is_error)));
     }
 
+    /// 녹화(부분 메시지 모드): 문맥 사용량은 본 에이전트 답의 usage `input + cache_creation + cache_read` (출력은 빼고, 로드맵 U-c).
+    /// 첫 턴은 창을 `result`에서 배워 그때 내고, 둘째 턴부터는 답마다 (같은 답이 둘로 와도 한 번), 턴 끝에는 그 턴의 누적 비용과
     #[test]
     fn usage_update_comes_before_turn_end() {
         let outs = run("multiturn");
@@ -1437,10 +1495,50 @@ mod tests {
         let i_usage = evs.iter().position(|e| matches!(e, B::UsageUpdate(_))).expect("usage_update가 있어야 한다");
         let i_end = evs.iter().position(|e| matches!(e, B::TurnEnded(_))).unwrap();
         assert!(i_usage < i_end);
+        let usages: Vec<(u64, u64, Option<f64>)> =
+            evs.iter().filter_map(|e| if let B::UsageUpdate(u) = e { Some((u.used, u.size, u.cost.as_ref().map(|c| c.amount))) } else { None }).collect();
+        // 2 + 10620 + 13416 (출력 4는 빼고), 2 + 11143 + 15207
+        assert_eq!(usages, [(24038, 1_000_000, Some(0.0877312)), (26352, 1_000_000, Some(0.0877312)), (26352, 1_000_000, Some(0.1806646))]);
         let B::UsageUpdate(u) = evs[i_usage] else { unreachable!() };
-        assert_eq!(u.size, 1_000_000);
-        assert!(u.used > 20_000, "{u:?}");
         assert_eq!(u.cost.as_ref().map(|c| c.currency.as_str()), Some("USD"));
+    }
+
+    /// 로드맵 U-c: 문맥 사용량 = Claude Code 터미널 상태줄의 셈 (2.1.325로 맞대 보았다). 본 에이전트의 답마다, 창은 그 답을 한 모델의 것
+    #[test]
+    fn context_usage_follows_the_terminal_status_line() {
+        let mut n = norm();
+        let answer = |m: &str, usage: Value, parent: Option<&str>| {
+            json!({"type": "assistant", "message": {"id": "msg_1", "model": m, "role": "assistant", "content": [], "usage": usage}, "parent_tool_use_id": parent, "session_id": "s"})
+        };
+        let usage = |i: u64, cc: u64, cr: u64| json!({"input_tokens": i, "cache_creation_input_tokens": cc, "cache_read_input_tokens": cr, "output_tokens": 999});
+        let result = |model_usage: Value, cost: f64| json!({"type": "result", "subtype": "success", "is_error": false, "total_cost_usd": cost, "usage": {"input_tokens": 1, "output_tokens": 5000}, "modelUsage": model_usage});
+        let ctx = |outs: &[Out]| -> Vec<(u64, u64, Option<f64>)> {
+            events(outs).into_iter().filter_map(|e| if let B::UsageUpdate(u) = e { Some((u.used, u.size, u.cost.as_ref().map(|c| c.amount))) } else { None }).collect()
+        };
+        assert!(ctx(&n.on_out(&result(json!({}), 0.0))).is_empty(), "답이 없으면 내지 않는다");
+        // 창을 아직 모른다 (이 프로세스에서 result 전): 기억만 한다
+        assert!(ctx(&n.on_out(&answer("claude-opus-5-5", usage(2, 100, 1000), None))).is_empty());
+        let outs = n.on_out(&result(json!({"claude-opus-5-5": {"contextWindow": 1_000_000, "canonicalModel": "claude-opus-5-5"}}), 0.5));
+        assert_eq!(ctx(&outs), [(1102, 1_000_000, Some(0.5))], "출력 토큰·result의 usage는 쓰지 않는다");
+        // 그다음은 답마다, 비용은 마지막 result의 것을 싣는다
+        assert_eq!(ctx(&n.on_out(&answer("claude-opus-5-5", usage(3, 0, 2000), None))), [(2003, 1_000_000, Some(0.5))]);
+        assert!(ctx(&n.on_out(&answer("claude-opus-5-5", usage(3, 0, 2000), None))).is_empty(), "같은 값은 다시 내지 않는다");
+        // 서브에이전트의 답, `<synthetic>`, usage 없는 답은 본 에이전트의 문맥이 아니다
+        assert!(ctx(&n.on_out(&answer("claude-opus-5-5", usage(9, 9, 900_000), Some("toolu_1")))).is_empty());
+        assert!(ctx(&n.on_out(&answer("<synthetic>", usage(0, 0, 0), None))).is_empty());
+        assert!(ctx(&n.on_out(&answer("claude-opus-5-5", Value::Null, None))).is_empty());
+        // iterations가 있으면 마지막 것
+        let it = json!({"input_tokens": 1, "iterations": [{"input_tokens": 1, "cache_read_input_tokens": 10}, {"input_tokens": 4, "cache_creation_input_tokens": 6, "cache_read_input_tokens": 3000}]});
+        assert_eq!(ctx(&n.on_out(&answer("claude-opus-5-5", it, None))), [(3010, 1_000_000, Some(0.5))]);
+        // 창을 모르는 모델이 답했다 (plan 모드의 sonnet): 그 모델의 창을 배울 때까지 내지 않는다. 창은 그 모델의 것
+        assert!(ctx(&n.on_out(&answer("claude-sonnet-5-5", usage(1, 1, 98), None))).is_empty());
+        let both = json!({"claude-opus-5-5": {"contextWindow": 1_000_000}, "claude-sonnet-5-5": {"contextWindow": 200_000}});
+        assert_eq!(ctx(&n.on_out(&result(both, 0.7))), [(100, 200_000, Some(0.7))]);
+        assert_eq!(ctx(&n.on_out(&answer("claude-opus-5-5", usage(1, 1, 98), None))), [(100, 1_000_000, Some(0.7))], "창은 답마다 그 모델의 것");
+        // 칸 이름이 답의 모델 id와 달라도 modelUsage가 한 모델뿐이면 그 창
+        let mut n = norm();
+        n.on_out(&answer("claude-opus-5-5[1m]", usage(1, 0, 9), None));
+        assert_eq!(ctx(&n.on_out(&result(json!({"claude-opus-5-5": {"contextWindow": 1_000_000}}), 0.1))), [(10, 1_000_000, Some(0.1))]);
     }
 
     #[test]

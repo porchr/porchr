@@ -91,7 +91,8 @@ pub enum ValueOrigin {
     Config,
     /// 처음 실행 창의 답 (state 폴더)
     Setup,
-    /// 세션 안에서 바꾼 모드: 이어가기로 다시 띄울 때 에이전트 CLI가 마지막으로 알린 모드를 넘겼다 (세션 메타 `agentPermissionMode`, 로드맵 U-b2)
+    /// 세션 안에서 바꾼 모드: 이어가기로 다시 띄울 때 에이전트 CLI가 마지막으로 알린 모드를 넘겼다 (세션 메타 `agentPermissionMode`, 로드맵 U-b2),
+    /// 또는 sub가 부모가 세션 안에서 바꾼 지금 모드를 이어받았다 (로드맵 U-b3)
     Agent,
     /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (ADR-0012)
     #[serde(other)]

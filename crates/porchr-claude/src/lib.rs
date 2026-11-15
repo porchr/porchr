@@ -147,6 +147,13 @@ fn launch_args(spec: &SpawnSpec) -> Vec<LaunchArgs> {
     if let Some(mode) = &spec.permission_mode {
         groups.push(LaunchArgs { origin: spec.permission_origin, ..group("permission_mode", ["--permission-mode", mode]) });
     }
+    // bypass로 정한 세션을 세션 안에서 바꾼 모드로 다시 띄운다: bypass는 켜지 않고 Shift+Tab 차례에만 남긴다 (로드맵 U-b3. 그렇게 띄운
+    // 프로세스만 bypass로 바꿀 수 있다: 이것이 없으면 그 세션은 bypass로 돌아갈 길이 없다)
+    if let Some((chosen, origin)) = &spec.chosen_permission_mode {
+        if chosen == "bypassPermissions" && spec.permission_mode.as_deref() != Some("bypassPermissions") {
+            groups.push(LaunchArgs { origin: *origin, ..group("allow_bypass", ["--allow-dangerously-skip-permissions"]) });
+        }
+    }
     if spec.prompt_suggestions {
         groups.push(group("prompt_suggestions", ["--prompt-suggestions", "true"]));
     }
@@ -254,6 +261,11 @@ impl AgentAdapter for ClaudeAdapter {
         if mode == "default" { "manual" } else { mode }.to_string()
     }
 
+    /// 계획 모드 sub는 계획만 세우고 일을 하지 못한다 (로드맵 U-b3)
+    fn sub_inherits_permission_mode(&self, mode: &str) -> bool {
+        mode != "plan"
+    }
+
     fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>> {
         let args = launch_args(&spec);
         let env = child_env(std::env::vars_os(), &spec.pass_env);
@@ -344,6 +356,33 @@ mod tests {
         }
     }
 
+    /// 로드맵 U-b3: bypass로 정한 세션을 바꾼 모드로 띄우면 bypass를 켜지 않고 고를 수만 있게 (`--allow-dangerously-skip-permissions`,
+    /// 출처는 정한 모드의 출처). 정한 모드가 bypass가 아니거나 bypass로 띄우면 없다
+    #[test]
+    fn a_bypass_session_resumed_in_another_mode_can_pick_bypass_again() {
+        let spec = |mode: &str, chosen: Option<&str>| SpawnSpec {
+            session_id: "s1".into(),
+            agent_session_id: "s1".into(),
+            launch_id: "L1".into(),
+            cwd: "/w".into(),
+            resume: true,
+            permission_mode: Some(mode.into()),
+            permission_origin: Some(porchr_proto::ValueOrigin::Agent),
+            chosen_permission_mode: chosen.map(|c| (c.to_string(), Some(porchr_proto::ValueOrigin::Setup))),
+            prompt_suggestions: false,
+            mcp: None,
+            pass_env: vec![],
+        };
+        let allow = |s: &SpawnSpec| launch_args(s).into_iter().filter(|g| g.group == "allow_bypass").map(|g| (g.args, g.origin)).collect::<Vec<_>>();
+        assert_eq!(allow(&spec("manual", Some("bypassPermissions"))), [(vec!["--allow-dangerously-skip-permissions".to_string()], Some(porchr_proto::ValueOrigin::Setup))]);
+        assert!(allow(&spec("manual", Some("auto"))).is_empty(), "정한 모드가 bypass가 아니면 없다");
+        assert!(allow(&spec("bypassPermissions", Some("bypassPermissions"))).is_empty(), "bypass로 띄우면 필요 없다");
+        assert!(allow(&spec("manual", None)).is_empty(), "정한 모드로 띄우면 없다");
+        use porchr_core::adapter::AgentAdapter;
+        let a = super::ClaudeAdapter { bin: "claude".into() };
+        assert!(!a.sub_inherits_permission_mode("plan") && a.sub_inherits_permission_mode("acceptEdits"), "계획 모드는 sub가 이어받지 않는다");
+    }
+
     /// 로드맵 U-b2: CLI가 알린 모드를 다시 띄울 때 넘기는 이름. `--permission-mode`는 `default`를 받지 않는다 (2.1.325 `claude --help`)
     #[test]
     fn modes_the_cli_reports_go_back_as_launch_names() {
@@ -375,6 +414,7 @@ mod tests {
             resume: true,
             permission_mode: Some("manual".into()),
             permission_origin: Some(porchr_proto::ValueOrigin::Setup),
+            chosen_permission_mode: None,
             prompt_suggestions: true,
             mcp: Some(mcp()),
             pass_env: vec!["ANTHROPIC_BASE_URL".into()],

@@ -391,9 +391,10 @@ impl Hub {
         self.config_in(lang)?;
         let parent = parent.map(|key| self.check_parent(key, &cwd, lang)).transpose()?;
         let (permission_mode, permission_origin) = match &parent {
-            // sub는 부모의 모드를 이어받는다. 부모가 아직 정하지 않았으면 sub도 처음 띄울 때 정한다 (그때 부모 것이 있으면 그것)
+            // sub는 부모의 모드를 이어받는다 (부모가 세션 안에서 바꿨으면 그 모드, 로드맵 U-b3). 부모가 아직 정하지 않았으면 sub도 처음 띄울 때
+            // 정한다 (그때 부모 것이 있으면 그것)
             Some(p) => {
-                let (mode, origin) = p.permission_mode();
+                let (mode, origin) = Self::mode_for_sub(adapter.as_ref(), p);
                 if permission_mode.as_ref().is_some_and(|m| Some(m) != mode.as_ref()) {
                     let shown = mode.clone().map(std::borrow::Cow::Owned).unwrap_or_else(|| t!("hub.mode_at_first_launch", locale = loc));
                     return Err(rpc_err(code::BAD_PERMISSION_MODE, t!("hub.sub_mode_fixed", locale = loc, mode = shown)));
@@ -583,10 +584,15 @@ impl Hub {
                 .changed_permission_mode(|m| adapter.canonical_permission_mode(m))
                 .map(|m| adapter.launch_permission_mode(&m))
                 .filter(|m| adapter.permission_modes().contains(&m.as_str()));
-            let (permission_mode, permission_origin) = match (&decided, changed) {
+            let (permission_mode, permission_origin) = match (&decided, &changed) {
                 (Some(m), _) => (Some(m.mode.clone()), Some(m.origin)),
-                (None, Some(m)) => (Some(m), Some(porchr_proto::ValueOrigin::Agent)),
+                (None, Some(m)) => (Some(m.clone()), Some(porchr_proto::ValueOrigin::Agent)),
                 (None, None) => s.permission_mode(),
+            };
+            // 바꾼 모드로 띄우면 정한 모드를 어댑터에 같이 준다 (로드맵 U-b3: bypass로 정한 세션은 bypass를 다시 고를 수 있게)
+            let chosen_permission_mode = match (&decided, &changed, s.permission_mode()) {
+                (None, Some(_), (Some(m), origin)) => Some((m, origin)),
+                _ => None,
             };
             let launch_id = uuid::Uuid::new_v4().to_string();
             let spec = SpawnSpec {
@@ -597,6 +603,7 @@ impl Hub {
                 resume: s.started(),
                 permission_mode,
                 permission_origin,
+                chosen_permission_mode,
                 prompt_suggestions: claude.prompt_suggestions(),
                 mcp: self.mcp_spec(s, &launch_id),
                 pass_env: claude.pass_env,
@@ -635,8 +642,24 @@ impl Hub {
         if parent.permission_undecided() {
             return None;
         }
-        let (mode, origin) = parent.permission_mode();
+        let adapter = self.adapter(&s.agent).ok()?;
+        let (mode, origin) = Self::mode_for_sub(adapter.as_ref(), &parent);
         Some(mode.map(|mode| porchr_proto::EffectiveMode { mode, origin: origin.unwrap_or(porchr_proto::ValueOrigin::Session) }))
+    }
+
+    /// sub가 이어받을 부모의 모드 (ADR-0035 결정 1, 로드맵 U-b3): 부모가 지금 도는(이어가면 뜰) 모드. 부모가 세션 안에서 바꿨으면 그 모드
+    /// (출처 `agent`, [`Session::changed_permission_mode`]), 다만 sub가 이어받지 않는 모드(Claude 계획 모드)이거나 띄우는 인자가 받지 않는
+    /// 이름이면 부모에게 정한 모드. 바꾼 적이 없으면 정한 모드와 그 출처
+    fn mode_for_sub(adapter: &dyn AgentAdapter, parent: &Session) -> (Option<String>, Option<porchr_proto::ValueOrigin>) {
+        let changed = parent
+            .changed_permission_mode(|m| adapter.canonical_permission_mode(m))
+            .filter(|m| adapter.sub_inherits_permission_mode(m))
+            .map(|m| adapter.launch_permission_mode(&m))
+            .filter(|m| adapter.permission_modes().contains(&m.as_str()));
+        match changed {
+            Some(m) => (Some(m), Some(porchr_proto::ValueOrigin::Agent)),
+            None => parent.permission_mode(),
+        }
     }
 
     /// 프로세스가 끝났다: 그 실행의 중계를 잊는다

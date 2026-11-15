@@ -362,6 +362,9 @@ pub(crate) mod tests {
         fn launch_permission_mode(&self, mode: &str) -> String {
             if mode == "default" { "manual" } else { mode }.to_string()
         }
+        fn sub_inherits_permission_mode(&self, mode: &str) -> bool {
+            mode != "plan"
+        }
     }
 
     /// 시험용 코어 (임시 폴더)와 세션 폴더
@@ -608,6 +611,49 @@ pub(crate) mod tests {
         t.exited(Some(0));
         hub.prompt(&t, "또".into(), &ui).unwrap();
         assert_eq!(last(), (true, Some("auto".into()), Some(Opt)), "받지 않는 이름은 넘기지 않는다");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 로드맵 U-b3: 바꾼 모드로 이어가면 세션에 정한 모드와 그 출처를 어댑터에 같이 준다 (Claude는 bypass로 정한 세션이면 bypass를 다시
+    /// 고를 수 있게 한다). 정한 모드로 띄우면 없다
+    #[tokio::test]
+    async fn a_launch_in_a_changed_mode_carries_the_chosen_mode() {
+        use porchr_proto::ValueOrigin::{Agent, Session as Opt};
+        let agent = Scripted::new(mode_script(false));
+        let (hub, root) = hub_with(&agent);
+        let ui = Author::user(None);
+        let last = || agent.specs.lock().unwrap().last().map(|x| (x.permission_mode.clone(), x.permission_origin, x.chosen_permission_mode.clone())).unwrap();
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("bypassPermissions".into())).unwrap();
+        hub.prompt(&s, "질문".into(), &ui).unwrap();
+        assert_eq!(last(), (Some("bypassPermissions".into()), Some(Opt), None), "정한 모드로 띄우면 없다");
+        hub.permission_mode_set(&s, Some("default".into()), &ui).await.unwrap();
+        s.exited(Some(0));
+        hub.prompt(&s, "다음".into(), &ui).unwrap();
+        assert_eq!(last(), (Some("manual".into()), Some(Agent), Some(("bypassPermissions".into(), Some(Opt)))));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 로드맵 U-b3: sub는 부모가 지금 도는(이어가면 뜰) 모드를 이어받는다 (출처 agent). 부모가 계획 모드면 부모에게 정한 모드, 바꾼 적이
+    /// 없으면 정한 모드와 그 출처. 다른 모드를 주면 거절은 그대로 (견주는 것은 이어받을 모드)
+    #[tokio::test]
+    async fn a_sub_inherits_the_parents_current_mode() {
+        use porchr_proto::ValueOrigin::{Agent, Session as Opt};
+        let agent = Scripted::new(mode_script(false));
+        let (hub, root) = hub_with(&agent);
+        let cwd = root.join("work");
+        let ui = Author::user(None);
+        let p = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        let sub = |mode: Option<&str>| hub.create_in("claude", cwd.to_str().unwrap(), mode.map(String::from), Some(&p.id));
+        assert_eq!(sub(None).unwrap().permission_mode(), (Some("auto".into()), Some(Opt)), "바꾼 적이 없으면 정한 모드");
+        hub.prompt(&p, "질문".into(), &ui).unwrap();
+        hub.permission_mode_set(&p, Some("acceptEdits".into()), &ui).await.unwrap();
+        assert_eq!(sub(None).unwrap().permission_mode(), (Some("acceptEdits".into()), Some(Agent)), "부모가 바꾼 모드");
+        assert_eq!(sub(Some("auto")).err().map(|e| e.code), Some(code::BAD_PERMISSION_MODE), "다른 모드는 거절");
+        assert!(sub(Some("acceptEdits")).is_ok(), "이어받을 모드와 같으면 된다");
+        hub.permission_mode_set(&p, Some("plan".into()), &ui).await.unwrap();
+        assert_eq!(sub(None).unwrap().permission_mode(), (Some("auto".into()), Some(Opt)), "계획 모드는 이어받지 않는다: 정한 모드");
+        hub.permission_mode_set(&p, Some("default".into()), &ui).await.unwrap();
+        assert_eq!(sub(None).unwrap().permission_mode(), (Some("manual".into()), Some(Agent)), "CLI의 default는 manual로");
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -1503,6 +1503,34 @@ assert (m["permissionMode"], m["agentPermissionMode"]) == ("auto", "default"), m
 PY
 pass "이어가기는 세션 안에서 바꾼 모드로 (출처 agent, CLI의 default는 manual로), 세션에 정한 모드는 그대로"
 
+# sub는 부모가 지금 도는 모드를 이어받는다 (로드맵 U-b3): SM은 auto로 정했고 지금 default(manual)
+SMS="$("$BIN" new --cwd "$FILES" --parent "$SM")"
+python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); assert (m["permissionMode"], m["permissionOrigin"]) == ("manual", "agent"), m' "$TMP/state/sessions/$SMS/session.json" || fail "sub는 부모의 지금 모드 (출처 agent): $(cat "$TMP/state/sessions/$SMS/session.json")"
+"$BIN" new --cwd "$FILES" --parent "$SM" --permission-mode auto > /dev/null 2>&1 && fail "부모의 지금 모드와 다른 모드로 sub를 만들 수 없다 (정한 모드 auto여도)"
+"$BIN" prompt "$SMS" "sub 질문" --wait > /dev/null
+tail -1 "$TMP/argv-ub.log" | grep -q -- '"--permission-mode", "manual"' || fail "sub는 그 모드로 뜬다: $(tail -1 "$TMP/argv-ub.log")"
+pass "sub는 부모가 세션 안에서 바꾼 지금 모드를 이어받는다 (출처 agent)"
+
+# bypass로 정한 세션을 바꾼 모드로 이어가면 bypass는 켜지 않고 고를 수만 있게 (로드맵 U-b3, --allow-dangerously-skip-permissions)
+SBP="$("$BIN" new --cwd "$FILES" --permission-mode bypassPermissions)"
+"$BIN" prompt "$SBP" "bypass 시험" --wait > /dev/null
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SBP\",\"mode\":\"manual\"}")"; [ "$R" = '{"mode": "default"}' ] || fail "manual로: $R"
+"$BIN" close "$SBP" > /dev/null
+"$BIN" prompt "$SBP" "다시" --wait > /dev/null
+tail -1 "$TMP/argv-ub.log" | grep -q -- '"--permission-mode", "manual"' && tail -1 "$TMP/argv-ub.log" | grep -q -- '"--allow-dangerously-skip-permissions"' || fail "바꾼 모드로 뜨고 bypass는 고를 수 있게: $(tail -1 "$TMP/argv-ub.log")"
+tail -1 "$TMP/argv-ub.log" | grep -q -- '"--dangerously-skip-permissions"' && fail "bypass를 켜지는 않는다: $(tail -1 "$TMP/argv-ub.log")"
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SBP\",\"mode\":\"bypassPermissions\"}")"; [ "$R" = '{"mode": "bypassPermissions"}' ] || fail "다시 bypass로 바꿀 수 있다: $R"
+"$BIN" events "$SBP" > "$TMP/bp.jsonl"
+python3 -I - "$TMP/bp.jsonl" <<'PY' || fail "agent_launch에 allow_bypass 갈래 (출처는 정한 모드의 것): $(grep agent_launch "$TMP/bp.jsonl" | tail -1)"
+import json, sys
+launch = [json.loads(l)["payload"] for l in open(sys.argv[1]) if '"kind":"agent_launch"' in l]
+g = [a for a in launch[-1]["args"] if a["group"] in ("permission_mode", "allow_bypass")]
+assert g == [{"group": "permission_mode", "args": ["--permission-mode", "manual"], "origin": "agent"},
+             {"group": "allow_bypass", "args": ["--allow-dangerously-skip-permissions"], "origin": "session"}], g
+assert not [a for a in launch[0]["args"] if a["group"] == "allow_bypass"], "처음(정한 모드)에는 없다"
+PY
+pass "bypass로 정한 세션을 바꾼 모드로 이어가면 --allow-dangerously-skip-permissions (켜지 않고 다시 고를 수 있게)"
+
 # 세션 이름 = CLI 제목: 첫 질문을 보내면 한 번, porchr가 스스로 (by porchr), 글 그대로·persist. 첫 질문은 이름이 되지 않는다 (로드맵 U-b2)
 wait_for '[ "$(title_of "$SF")" = "제목: 로그인이 5분 뒤 풀린다. 고쳐줘 agent" ]' || fail "자동 이름이 CLI 제목으로: $(title_of "$SF")"
 [ "$(raw_controls "$SF" generate_session_title)" = 'porchr None {"description": "로그인이 5분 뒤 풀린다. 고쳐줘", "persist": true}' ] || fail "원본: $(raw_controls "$SF" generate_session_title)"

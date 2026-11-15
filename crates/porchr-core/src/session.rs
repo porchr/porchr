@@ -557,6 +557,42 @@ impl Session {
         id
     }
 
+    /// 짝 상태 (ADR-0038, [`crate::domain::pair`]): session.json 칸 그대로 (적지 않은 대화 id는 세션 id). 턴 끝·"하나에만"을 볼 때
+    pub(crate) fn pair(&self) -> crate::domain::pair::Pair {
+        let g = self.inner.lock().unwrap();
+        crate::domain::pair::Pair::of(crate::domain::pair::Fields {
+            session_id: &self.id,
+            started: g.meta.started,
+            agent_session_id: g.meta.agent_session_id.as_deref(),
+            fork_agent_session: g.meta.fork_agent_session.as_deref(),
+        })
+    }
+
+    /// 띄울 때의 짝 상태: fork할 차례가 아니면 대화 id를 [`Self::agent_session_for_launch`]로 (칸이 없는 옛 세션은 원본에서 찾아 적는다)
+    pub(crate) fn launch_pair(&self) -> crate::domain::pair::Pair {
+        if let crate::domain::pair::Pair::Fork { from, to } = self.pair() {
+            return crate::domain::pair::Pair::Fork { from, to };
+        }
+        let conversation = self.agent_session_for_launch();
+        let started = self.started();
+        crate::domain::pair::Pair::of(crate::domain::pair::Fields { session_id: &self.id, started, agent_session_id: Some(&conversation), fork_agent_session: None })
+    }
+
+    /// 짝 상태를 바꾼다 (fork한 대화가 생겼다): `started`·`agentSessionId`·`forkAgentSession`을 적고 목록에 알린다
+    pub(crate) fn set_pair(&self, pair: &crate::domain::pair::Pair) {
+        let w = pair.fields();
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.meta.started = w.started;
+            g.meta.agent_session_id = w.agent_session_id;
+            g.meta.fork_agent_session = w.fork_agent_session;
+        }
+        if let Err(e) = self.save_meta() {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+        self.notify_changed();
+    }
+
     /// 에이전트가 이 세션의 대화 id를 바꿨다 (새 세션으로 가르지 못할 때만, ADR-0033). 다음에 띄우면 이것으로 이어간다
     pub fn set_agent_session_id(&self, id: &str) {
         {

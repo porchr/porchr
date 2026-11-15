@@ -17,6 +17,7 @@ pub mod adapter;
 pub mod board;
 pub mod commands;
 pub mod config;
+pub(crate) mod domain;
 pub mod files;
 pub mod flow;
 pub mod hub;

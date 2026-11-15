@@ -1,6 +1,7 @@
 //! 코어 전체 상태: 에이전트 어댑터, 세션 목록, 이벤트 버스.
 
-use crate::adapter::{AgentAdapter, Answer, Author, ElicitationAnswer, McpServerSpec, SpawnSpec};
+use crate::adapter::{AgentAdapter, Answer, Author, ElicitationAnswer, HistoryScope, McpServerSpec, Presence, SpawnSpec};
+use crate::domain::{claim, gate, pair};
 use crate::board::{Op, OpError, SectionOp};
 use crate::commands::CommandCache;
 use crate::usage::UsageStore;
@@ -26,6 +27,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::{broadcast, Notify};
 
+pub(crate) mod agent;
 pub(crate) mod autocontinue;
 mod control;
 mod flow;
@@ -122,6 +124,17 @@ pub fn rpc_err(code: i64, message: impl Into<String>) -> RpcError {
 
 /// `dir`가 `base`이거나 그 아래 폴더인가. 둘 다 실제 경로로 풀어서 본다 (`/tmp`와 `/private/tmp`처럼 같은 폴더의 다른 이름).
 /// 풀지 못하면 적힌 그대로. 경로 조각 단위로 본다 (`/a/bc`는 `/a/b` 아래가 아니다)
+/// [`Hub::holdings`] → "하나에만" 규칙의 입력
+pub(crate) fn holders(held: &[(String, u64, String)]) -> Vec<claim::Holder<'_>> {
+    held.iter().map(|(id, ts, c)| claim::Holder { session_id: id, created_ts: *ts, conversation: c }).collect()
+}
+
+/// `AGENT_SESSION_OPEN`의 글: 어디서 열려 있나와 고를 것 (닫고 다시, fork)
+pub(crate) fn open_text(conversation: &str, at: &porchr_proto::rpc::AgentSessionOpen) -> String {
+    let or = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".into());
+    t!("hub.agent_session_open", id = conversation, pid = at.pid, kind = or(&at.kind), entrypoint = or(&at.entrypoint), cwd = or(&at.cwd)).into_owned()
+}
+
 pub(crate) fn is_same_or_under(dir: &std::path::Path, base: &std::path::Path) -> bool {
     let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     real(dir).starts_with(real(base))
@@ -249,6 +262,7 @@ impl Hub {
             folders: Default::default(),
         });
         hub.tag_flow_sessions();
+        hub.log_overlaps();
         Ok(hub)
     }
 
@@ -574,10 +588,15 @@ impl Hub {
         }
     }
 
-    /// 프로세스가 없으면 띄운다 (한 번 띄운 적이 있으면 이어가기로). `prompt_lock`을 쥔 채 부른다
+    /// 프로세스가 없으면 띄운다 (한 번 띄운 적이 있으면 이어가기로, fork할 차례면 fork로). `prompt_lock`을 쥔 채 부른다.
+    /// 띄우기 전에 짝 상태와 문을 본다 ([`Self::launch_way`]: 다른 세션이 가진 대화, 기록이 없다, 다른 곳에서 열려 있다면 띄우지 않는다)
     fn ensure_process(&self, s: &Arc<Session>) -> Result<(), RpcError> {
         if !s.has_process() {
             let adapter = self.adapter(&s.agent)?;
+            // 설정은 띄울 때마다 읽는다 (고치면 다음에 띄우는 프로세스부터). 읽지 못하면 기본값
+            let claude = config::load(&self.paths.config).map(|c| c.claude).unwrap_or_default();
+            let scope = HistoryScope { pass_env: claude.pass_env.clone() };
+            let way = self.launch_way(s, adapter.as_ref(), &scope)?;
             // 처음 띄우는 세션은 여기서 모드를 정한다 (설정 파일 → 처음 실행 답 → 없음). 읽지 못하면 띄우지 않는다:
             // 사용자가 적은 모드를 모른 채 다른 모드로 띄우지 않게. 정한 것은 띄운 뒤에야 세션에 남긴다 (못 띄우면 다음에 다시 정한다)
             // sub는 부모가 정한 모드를 따른다 (ADR-0035 결정 1). 부모도 아직 정하지 않았으면 같은 순서로 정하고, 띄운 뒤 부모에게도
@@ -595,8 +614,6 @@ impl Hub {
             } else {
                 None
             };
-            // 설정은 띄울 때마다 읽는다 (고치면 다음에 띄우는 프로세스부터). 읽지 못하면 기본값
-            let claude = config::load(&self.paths.config).map(|c| c.claude).unwrap_or_default();
             // 이어가기면 세션 안에서 바꾼 모드를 잇는다 (로드맵 U-b2, 출처 `agent`). 처음 띄우는 대화는 정한 모드로. 띄우는 인자가 받지 않는
             // 이름이면(CLI가 모르는 새 모드를 알렸다) 정한 모드로: 그 모드로는 띄우지 못하고, 못 뜬 프로세스는 모드를 다시 알리지 않는다 (검토 R4)
             let changed = s
@@ -614,12 +631,18 @@ impl Hub {
                 _ => None,
             };
             let launch_id = uuid::Uuid::new_v4().to_string();
+            let (agent_session_id, resume, fork_from) = match way {
+                pair::Launch::New(c) => (c, false, None),
+                pair::Launch::Resume(c) => (c, true, None),
+                pair::Launch::Fork { from, to } => (to, true, Some(from)),
+            };
             let spec = SpawnSpec {
                 session_id: s.id.clone(),
-                agent_session_id: s.agent_session_for_launch(),
+                agent_session_id,
                 launch_id: launch_id.clone(),
                 cwd: s.cwd.clone(),
-                resume: s.started(),
+                resume,
+                fork_from,
                 permission_mode,
                 permission_origin,
                 chosen_permission_mode,
@@ -652,6 +675,74 @@ impl Hub {
             }
         }
         Ok(())
+    }
+
+    /// 띄우는 길 (ADR-0038, [`crate::domain`]): 짝 상태 표가 새로·이어 가기·fork를 정하고(fork할 차례인데 fork한 대화의 기록이 이미 있으면
+    /// 그 대화를 잇는다), 이어 가기면 "하나에만"(다른 세션이 가진 대화 → `AGENT_SESSION_TAKEN`)과 문(기록이 없다 → `AGENT_SESSION_MISSING`,
+    /// porchr 밖에서 열려 있다 → `AGENT_SESSION_OPEN`), fork면 fork할 대화의 기록을 본다. 모르면 띄운다. 막으면 세션에도 같은 글의 `error`
+    fn launch_way(&self, s: &Arc<Session>, adapter: &dyn AgentAdapter, scope: &HistoryScope) -> Result<pair::Launch, RpcError> {
+        let now = s.launch_pair();
+        let recorded = match &now {
+            pair::Pair::Fork { to, .. } => adapter.history_presence(scope, to, &s.cwd) == Presence::Present,
+            _ => false,
+        };
+        let (next, step) = pair::step(&now, pair::Event::Launch { fork_target_recorded: recorded });
+        if next != now {
+            plog!("{}", t!("hub.fork_took_at_launch", id = s.id));
+            s.set_pair(&next);
+        }
+        let way = match step {
+            pair::Step::Launch(way) => way,
+            // 띄우기에는 늘 띄우는 길이 온다 (표)
+            _ => pair::Launch::New(s.id.clone()),
+        };
+        let blocked = |code: i64, msg: String| {
+            s.emit(EventBody::error(msg.clone()));
+            Err(rpc_err(code, msg))
+        };
+        let record = |c: &str| match adapter.history_presence(scope, c, &s.cwd) {
+            Presence::Present => gate::Record::Present,
+            Presence::Absent => gate::Record::Absent,
+            Presence::Unknown => gate::Record::Unknown,
+        };
+        match &way {
+            pair::Launch::New(_) => {}
+            pair::Launch::Resume(c) => {
+                let held = self.holdings();
+                if let claim::Launch::Taken(owner) = claim::launch(&holders(&held), &s.id, c) {
+                    return blocked(code::AGENT_SESSION_TAKEN, t!("hub.agent_session_taken", id = c, owner = owner).into_owned());
+                }
+                let open = match adapter.open_sessions(scope) {
+                    None => gate::Elsewhere::Unknown,
+                    Some(mut by) => by.remove(c).map_or(gate::Elsewhere::Closed, gate::Elsewhere::Open),
+                };
+                match gate::resume(record(c), open) {
+                    gate::Gate::Launch => {}
+                    gate::Gate::Missing => return blocked(code::AGENT_SESSION_MISSING, t!("hub.agent_session_missing", id = c).into_owned()),
+                    gate::Gate::Open(at) => return blocked(code::AGENT_SESSION_OPEN, open_text(c, &at)),
+                }
+            }
+            pair::Launch::Fork { from, .. } => {
+                if gate::fork::<()>(record(from)) == gate::Gate::Missing {
+                    return blocked(code::AGENT_SESSION_MISSING, t!("hub.agent_session_missing", id = from).into_owned());
+                }
+            }
+        }
+        Ok(way)
+    }
+
+    /// "하나에만"을 볼 목록의 스냅숏: (세션 id, 만든 때, 가진 대화). 휴지통의 세션은 목록에 없다
+    pub(crate) fn holdings(&self) -> Vec<(String, u64, String)> {
+        let list: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+        list.iter().map(|s| (s.id.clone(), s.created_ts, s.pair().conversation().to_string())).collect()
+    }
+
+    /// 같은 에이전트 대화를 가리키는 세션들을 코어 기록에 (코어가 뜰 때, ADR-0038 결정 3: 나중에 만든 세션이 가지고 나머지는 띄우지 않는다)
+    fn log_overlaps(&self) {
+        let held = self.holdings();
+        for o in claim::overlaps(&holders(&held)) {
+            plog!("{}", t!("hub.pair_overlap", conversation = o.conversation, owner = o.owner, others = o.others.join(", ")));
+        }
     }
 
     /// sub를 처음 띄울 때: 부모가 정한 권한 모드 (부모가 없거나 아직 정하지 않았으면 None).

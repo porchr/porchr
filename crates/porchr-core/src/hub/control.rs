@@ -251,6 +251,17 @@ pub(crate) mod tests {
         pub report_mode: std::sync::atomic::AtomicBool,
         pub hang: std::sync::atomic::AtomicBool,
         held: Mutex<Vec<tokio::sync::oneshot::Sender<ControlResult>>>,
+        /// 에이전트 기록 흉내 (ADR-0038)
+        pub history: Mutex<FakeHistory>,
+    }
+
+    /// 시험이 정하는 에이전트 기록: 대화마다 기록이 있나(없으면 모름), 열린 곳(None이면 모름), 목록
+    #[derive(Default)]
+    pub(crate) struct FakeHistory {
+        pub presence: std::collections::HashMap<String, crate::adapter::Presence>,
+        pub open: Option<std::collections::BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>>,
+        pub entries: Vec<crate::adapter::HistoryEntry>,
+        pub unreadable: Option<String>,
     }
 
     impl Scripted {
@@ -265,6 +276,7 @@ pub(crate) mod tests {
                 report_mode: std::sync::atomic::AtomicBool::new(true),
                 hang: Default::default(),
                 held: Default::default(),
+                history: Default::default(),
             })
         }
 
@@ -364,6 +376,34 @@ pub(crate) mod tests {
         }
         fn sub_inherits_permission_mode(&self, mode: &str) -> bool {
             mode != "plan"
+        }
+        fn history_list(&self, _: &crate::adapter::HistoryScope) -> crate::adapter::HistoryList {
+            let h = self.0.history.lock().unwrap();
+            crate::adapter::HistoryList { entries: h.entries.clone(), skipped: 0, unreadable: h.unreadable.clone() }
+        }
+        /// id는 그대로, 아니면 이름 (대소문자·앞뒤 공백 무시)
+        fn history_find(&self, _: &crate::adapter::HistoryScope, key: &str) -> crate::adapter::HistoryFind {
+            use crate::adapter::HistoryFind;
+            let h = self.0.history.lock().unwrap();
+            if let Some(why) = &h.unreadable {
+                return HistoryFind::Unreadable(why.clone());
+            }
+            if let Some(e) = h.entries.iter().find(|e| e.agent_session_id == key) {
+                return HistoryFind::Found(e.clone());
+            }
+            let want = key.trim().to_lowercase();
+            let hits: Vec<_> = h.entries.iter().filter(|e| e.title.as_deref().is_some_and(|t| t.trim().to_lowercase() == want)).cloned().collect();
+            match hits.len() {
+                0 => HistoryFind::NotFound,
+                1 => HistoryFind::Found(hits.into_iter().next().unwrap()),
+                _ => HistoryFind::Ambiguous(hits),
+            }
+        }
+        fn history_presence(&self, _: &crate::adapter::HistoryScope, conversation: &str, _: &std::path::Path) -> crate::adapter::Presence {
+            self.0.history.lock().unwrap().presence.get(conversation).copied().unwrap_or(crate::adapter::Presence::Unknown)
+        }
+        fn open_sessions(&self, _: &crate::adapter::HistoryScope) -> Option<std::collections::BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {
+            self.0.history.lock().unwrap().open.clone()
         }
     }
 

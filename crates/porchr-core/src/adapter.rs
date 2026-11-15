@@ -14,6 +14,10 @@
 //! 제어 요청 (로드맵 U-b): 코어가 CLI에 묻고 답을 기다리는 것 ([`ControlRequest`]: 파일 후보, 권한 모드 바꾸기, 세션 제목, 이름 알리기).
 //! [`AgentProcess::control`]은 보내기만 하고 기다릴 것([`ControlAnswer`])을 돌려준다. 어댑터는 출력을 읽는 쪽에서 그 요청의 답을 받으면
 //! 채우고, 프로세스가 끝나면 기다리던 것을 모두 "답 없음"으로 채운다. 할 수 없는 어댑터는 기본 구현 그대로 ("못 한다")
+//!
+//! 에이전트 기록 (ADR-0038, 이어받기·fork): 그 CLI 자기 기록을 읽기만 한다 ([`AgentAdapter::history_list`]·[`AgentAdapter::history_find`]·
+//! [`AgentAdapter::history_presence`]·[`AgentAdapter::open_sessions`]). 자리는 띄우는 CLI가 보는 곳과 같다 ([`HistoryScope`]: 넘기는 환경 변수가
+//! 바꾼다). 블로킹 파일 읽기다: 코어는 런타임 스레드를 오래 막지 않게 부른다. 할 수 없는 어댑터는 기본 구현 그대로 ("모름")
 
 use anyhow::Result;
 use porchr_proto::store::InputBy;
@@ -64,6 +68,85 @@ pub trait AgentAdapter: Send + Sync {
     fn next_permission_modes(&self, current: &str) -> Vec<String> {
         next_in_cycle(self.permission_mode_cycle(), &self.canonical_permission_mode(current))
     }
+
+    /// 그 CLI 자기 기록에 있는 세션 목록 (ADR-0038, 이어받기 고르는 곳). 되도록 다 보이지만 빠질 수 있다. 차례는 아무렇게나 (코어가 정렬한다).
+    /// 기본은 "읽는 길이 없다"
+    fn history_list(&self, scope: &HistoryScope) -> HistoryList {
+        let _ = scope;
+        HistoryList { entries: vec![], skipped: 0, unreadable: Some(t!("adapter.history_unsupported", agent = self.name()).into_owned()) }
+    }
+
+    /// 이어받을 에이전트 세션을 id나 그 CLI가 그 이름으로 여는 이름으로 찾는다 (그 CLI와 같은 규칙). 기본은 "읽는 길이 없다"
+    fn history_find(&self, scope: &HistoryScope, key: &str) -> HistoryFind {
+        let _ = (scope, key);
+        HistoryFind::Unreadable(t!("adapter.history_unsupported", agent = self.name()).into_owned())
+    }
+
+    /// 그 대화의 기록 파일이 있나 (이어 가거나 fork하기 전, 결정 6). `cwd`: 그 대화를 시작한 것으로 보이는 폴더 (먼저 볼 곳). 기본은 "모름"
+    fn history_presence(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path) -> Presence {
+        let _ = (scope, conversation, cwd);
+        Presence::Unknown
+    }
+
+    /// porchr 밖에서 그 CLI의 대화를 열고 있는 프로세스, 대화 id마다 (이 어댑터가 띄운 살아 있는 자식은 빼고, 결정 4). 읽지 못하면 없다 ("모름")
+    fn open_sessions(&self, scope: &HistoryScope) -> Option<BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {
+        let _ = scope;
+        None
+    }
+}
+
+/// 에이전트 기록을 읽을 곳을 정하는 것: 띄우는 CLI가 보는 곳과 같게 (넘기는 환경 변수, 설정 `[claude] pass_env`)
+#[derive(Debug, Clone, Default)]
+pub struct HistoryScope {
+    pub pass_env: Vec<String>,
+}
+
+/// 그 대화의 기록 파일
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    Present,
+    /// 기록 폴더는 읽히는데 어느 폴더에도 그 id의 기록(대화 줄이 있는)이 없다
+    Absent,
+    /// 읽지 못했다 (폴더가 없다, 형식을 모른다)
+    Unknown,
+}
+
+/// 에이전트 기록의 세션 하나 (값은 그 CLI 기록에서 읽은 그대로)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryEntry {
+    pub agent_session_id: String,
+    /// 그 세션을 시작한 폴더
+    pub cwd: String,
+    /// 그 CLI가 보이는 이름 (Claude: `/rename` 이름, 없으면 자동 제목)
+    pub title: Option<String>,
+    /// 그중 사용자가 붙인 이름 (Claude `custom-title`): 이어 가면 그 CLI가 이 이름을 알린다
+    pub custom_title: Option<String>,
+    pub first_prompt: Option<String>,
+    pub git_branch: Option<String>,
+    /// 유닉스 밀리초
+    pub created_ts: Option<u64>,
+    pub modified_ts: u64,
+}
+
+/// 기록 목록 ([`AgentAdapter::history_list`])
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HistoryList {
+    pub entries: Vec<HistoryEntry>,
+    /// 읽지 못해 건너뛴 기록 수
+    pub skipped: u32,
+    /// 기록 폴더를 읽지 못했다: 그 까닭 글
+    pub unreadable: Option<String>,
+}
+
+/// 이어받을 세션 찾기 ([`AgentAdapter::history_find`])
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HistoryFind {
+    Found(HistoryEntry),
+    NotFound,
+    /// 이름이 여럿에 맞았다
+    Ambiguous(Vec<HistoryEntry>),
+    /// 기록을 읽지 못했다: 그 까닭 글
+    Unreadable(String),
 }
 
 /// 차례(`cycle`)에서 `current` 다음부터 한 바퀴 (`current`는 빼고). 차례 밖의 모드면 차례 맨 앞부터 전부
@@ -142,6 +225,9 @@ pub struct SpawnSpec {
     pub cwd: PathBuf,
     /// 전에 띄운 적이 있으면 이어가기로 띄운다
     pub resume: bool,
+    /// 있으면 이 대화를 fork해 `agent_session_id`(새 대화 id = porchr 세션 id)로 연다 (ADR-0038. Claude: `--resume <이것> --fork-session
+    /// --session-id <agent_session_id>`). 그때 `resume`도 켠다
+    pub fork_from: Option<String>,
     /// 없으면 CLI 자기 설정을 따른다 (ADR-0009). 세션 옵션 → 설정 파일 → 처음 실행 답 순서로 정한다 (ADR-0024)
     pub permission_mode: Option<String>,
     /// 그 값을 정한 곳 (`agent_launch` 기록용). 옛 세션은 모른다

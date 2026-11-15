@@ -66,7 +66,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 
 ## 구독 사용량·모델 표시 이름 (로드맵 U-c)
 
-- 값은 에이전트 CLI가 준 것뿐이다 (porchr는 회사 API를 부르지 않는다). Claude: API 응답마다 오는 `rate_limit_event` → `rate_limit` 이벤트 (`normalize.rs` `rate_limit`, 창 `windows`는 `unifiedWindows`의 차례 그대로: 작업 공간 `Cargo.toml`의 serde_json `preserve_order`)
+- 값은 에이전트 CLI가 준 것뿐이다 (porchr는 회사 API를 부르지 않는다). Claude: API 응답마다 오는 `rate_limit_event` → `rate_limit` 이벤트 (`normalize.rs` `rate_limit`, 창 `windows`는 `five_hour`·`seven_day`·나머지 이름순: serde_json은 키를 이름순으로 두어 CLI의 차례가 남지 않는다. `preserve_order`는 켜지 않는다: 켜면 porchr가 쓰는 JSON의 키 차례가 모두 바뀐다)
 - 모으기: `Session::emit`이 `rate_limit`을 남길 때마다(어느 세션이든, `/clear`로 가른 새 세션에 다시 낼 때도) `usage.rs`의 `UsageStore::note`. 에이전트마다 가장 최근 값 하나. 내용이 앞 값과 다를 때만 `usage.changed`(`SessionChange::Usage`, 모든 연결)와 `<state>/usage.json` 쓰기(임시 파일 + rename), 같은 값이면 메모리의 받은 때·세션만 고친다 → 다시 뜬 코어의 받은 때·세션은 그 값이 처음 온 때·세션
 - 모델 표시 이름: `initialize` 답 `models[]`와 `init`의 `model`을 맞대 `session_state.modelName` (`resolvedModel`이나 `value`가 같은 줄, `default` 줄은 맨 나중). 모델이 바뀌면 이름을 모델과 같은 patch에 싣고, 이름이 없는 모델이면 이름 없이 모델만: 받는 쪽은 `model`이 온 patch의 `modelName`으로 바꾼다 (코어의 `merge_agent_state`도)
 - RPC: `usage.get`, 알림 `usage.changed`. CLI `porchr usage` (`--json`이면 `UsageResult` 그대로)

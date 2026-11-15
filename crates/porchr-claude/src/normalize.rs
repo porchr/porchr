@@ -1102,27 +1102,39 @@ fn auto_continue_setting(sources: &Value) -> Option<bool> {
     ["policySettings", "flagSettings", "userSettings"].iter().find_map(|n| value(n))
 }
 
-/// `rate_limit_event`의 `rate_limit_info` 그대로 (로드맵 U-c). 창(`unifiedWindows`)은 CLI가 준 차례 그대로: serde_json의
-/// `preserve_order`가 키 차례를 지킨다 (작업 공간 `Cargo.toml`)
+/// 한도 창의 차례 (로드맵 U-c): `five_hour`, `seven_day`, 나머지는 이름순. serde_json이 객체 키를 이름순으로 두어
+/// (`preserve_order`를 켜지 않는다: 켜면 porchr가 쓰는 JSON의 키 차례가 모두 바뀐다) CLI가 준 차례는 남지 않는다.
+/// 시험 빌드는 dev 의존성이 `preserve_order`를 켤 수 있어 여기서 늘 다시 줄 세운다
+fn window_rank(name: &str) -> (u8, &str) {
+    match name {
+        "five_hour" => (0, name),
+        "seven_day" => (1, name),
+        _ => (2, name),
+    }
+}
+
+/// `rate_limit_event`의 `rate_limit_info` 그대로 (로드맵 U-c). 창(`unifiedWindows`)은 [`window_rank`] 차례
 fn rate_limit(v: &Value) -> EventBody {
     let info = &v["rate_limit_info"];
     let windows = &info["unifiedWindows"];
+    let mut list: Vec<RateWindow> = windows
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, w)| RateWindow {
+            name: name.clone(),
+            utilization: w["utilization"].as_f64(),
+            resets_at: w["resetsAt"].as_u64(),
+            status: str_of(w, "status").map(String::from),
+        })
+        .collect();
+    list.sort_by(|a, b| window_rank(&a.name).cmp(&window_rank(&b.name)));
     EventBody::RateLimit(RateLimit {
         status: str_of(info, "status").map(String::from),
         five_hour: windows["five_hour"]["utilization"].as_f64(),
         seven_day: windows["seven_day"]["utilization"].as_f64(),
         resets_at: info["resetsAt"].as_u64(),
-        windows: windows
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(name, w)| RateWindow {
-                name: name.clone(),
-                utilization: w["utilization"].as_f64(),
-                resets_at: w["resetsAt"].as_u64(),
-                status: str_of(w, "status").map(String::from),
-            })
-            .collect(),
+        windows: list,
         limit_type: str_of(info, "rateLimitType").map(String::from),
         overage_status: str_of(info, "overageStatus").map(String::from),
         overage_disabled_reason: str_of(info, "overageDisabledReason").map(String::from),
@@ -1438,9 +1450,9 @@ mod tests {
         }
     }
 
-    /// 로드맵 U-c: `rate_limit_info`의 칸 그대로, 창은 CLI가 준 차례 그대로 (줄 모양은 Claude Code 2.1.32x 실제 기록)
+    /// 로드맵 U-c: `rate_limit_info`의 칸 그대로, 창은 `five_hour`·`seven_day`·나머지 이름순 (줄 모양은 Claude Code 2.1.32x 실제 기록)
     #[test]
-    fn rate_limit_keeps_every_window_in_cli_order() {
+    fn rate_limit_keeps_every_window_in_a_fixed_order() {
         let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1794733800,"rateLimitType":"five_hour","overageStatus":"rejected","overageDisabledReason":"org_level_disabled_until","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.09,"resetsAt":1794733800,"status":"allowed"},"seven_day":{"utilization":0.22,"resetsAt":1795021200,"status":"allowed"}}},"uuid":"u","session_id":"s"}"#;
         let r = rate_of(&norm().on_out(&serde_json::from_str(line).unwrap()));
         let w = |name: &str, u: f64, t: u64| RateWindow { name: name.into(), utilization: Some(u), resets_at: Some(t), status: Some("allowed".into()) };
@@ -1458,11 +1470,11 @@ mod tests {
                 using_overage: Some(false),
             }
         );
-        // 이름순이 아니어도, 모르는 창도 그 차례 그대로 (serde_json preserve_order)
-        let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","unifiedWindows":{"seven_day_opus":{"utilization":0.8},"seven_day":{"utilization":0.5,"status":"allowed_warning"},"five_hour":{}}}}"#;
+        // CLI가 어떤 차례로 주든(줄의 차례는 serde_json이 남기지 않는다) five_hour·seven_day 다음 모르는 창은 이름순
+        let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","unifiedWindows":{"seven_day_opus":{"utilization":0.8},"seven_day":{"utilization":0.5,"status":"allowed_warning"},"five_hour":{},"overage_x":{"utilization":0.1}}}}"#;
         let r = rate_of(&norm().on_out(&serde_json::from_str(line).unwrap()));
-        assert_eq!(r.windows.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["seven_day_opus", "seven_day", "five_hour"]);
-        assert_eq!((r.windows[0].utilization, r.windows[0].status.clone(), r.windows[2].utilization), (Some(0.8), None, None), "없는 칸은 없다");
+        assert_eq!(r.windows.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["five_hour", "seven_day", "overage_x", "seven_day_opus"]);
+        assert_eq!((r.windows[3].utilization, r.windows[3].status.clone(), r.windows[0].utilization), (Some(0.8), None, None), "없는 칸은 없다");
         assert_eq!((r.five_hour, r.seven_day, r.limit_type.clone(), r.using_overage), (None, Some(0.5), None, None));
         // 창이 없는 줄 (옛 CLI)
         let r = rate_of(&norm().on_out(&json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}})));

@@ -29,9 +29,7 @@ libc = "0.2"
 rusqlite = { version = "0.41", features = ["bundled"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
-# preserve_order: 에이전트 CLI가 준 JSON 객체의 키 차례를 지킨다 (Claude `rate_limit_event`의 `unifiedWindows` → 한도 창 차례, 로드맵 U-c).
-# 의존성(agent-client-protocol-schema)이 이미 켜지만, 그 차례에 기대는 곳이 있어 여기서도 켠다
-serde_json = { version = "1", features = ["raw_value", "preserve_order"] }
+serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "io-util", "io-std", "sync", "time", "signal"] }
 toml = "0.8"
 uuid = { version = "1", features = ["v4"] }

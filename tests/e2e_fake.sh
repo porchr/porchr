@@ -8,6 +8,7 @@
 #       /clear 새 세션(ADR-0033: 턴 끝에서 가르기, 프로세스·MCP 보드 요청 넘기기, 다시 띄우면 세션마다 자기 대화)
 #       Claude Code 자체 세션끼리 메시지(ADR-0035 결정 10: 되돌림은 겹치지 않고, 받은 글로 연 턴에 받은 글이 보인다)
 #       사용량 한도 자동 이어 가기(로드맵 P4-4b: 기다리기·이어 가기·상한·취소·코어 다시 띄우기·끄기)
+#       구독 사용량 모으기(로드맵 U-c: usage.get·usage.changed·usage.json·porchr usage, 모델 표시 이름 modelName)
 # 섞인 세션(옛 porchr로 쓰고 새 porchr로 이어가기)은 PORCHR_OLD_BIN=<이 묶음 전 porchr 바이너리>일 때만 (이름이 porchr여야 데몬을 띄운다)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
 set -euo pipefail
@@ -1600,5 +1601,115 @@ grep -q '"subtype": *"session_title_changed"' "$TMP/state/sessions/$SF/raw.jsonl
 "$BIN" stop > /dev/null
 unset PORCHR_FAKE_CONTROL_LOG PORCHR_FAKE_NAME_DIR PORCHR_FAKE_TITLES
 pass "이름 알리기: 바꾸면 CLI에도(by user), 없으면 띄운 뒤(by porchr, 이어가기면 이어 온 이름을 본 뒤), CLI 쪽 이름은 사용자 이름으로 받고 되돌리지 않는다, 질문 없이 끝난 프로세스에 알린 이름은 다시, session_title_changed는 상태 신호"
+
+# 구독 사용량 모으기 (로드맵 U-c): 코어가 모든 세션의 rate_limit 이벤트에서 에이전트마다 가장 최근 값을 모은다 (usage.get).
+# 값이 다를 때만 모든 연결에 usage.changed, 같은 값이면 받은 때·세션만 고친다. 코어를 다시 띄워도 남는다 (<state>/usage.json).
+# 가짜 claude는 턴마다 진짜 모양의 rate_limit_event를 낸다 (값은 PORCHR_FAKE_USAGE_FILE, 턴마다 읽는다). 머리줄의 모델 표시 이름(modelName)도
+"$BIN" stop > /dev/null
+USAGE_FILE="$TMP/usage-info.json"
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_USAGE_FILE="$USAGE_FILE"
+usage_info() {  # 5시간 쓴 비율, 7일 쓴 비율, "opus"면 창 seven_day_opus를 더해 이름순이 아닌 차례로 (seven_day_opus, seven_day, five_hour)
+  python3 -I - "$1" "$2" "${3:-}" > "$USAGE_FILE" <<'PY'
+import json, sys
+five = {"utilization": float(sys.argv[1]), "resetsAt": 1794733800, "status": "allowed"}
+seven = {"utilization": float(sys.argv[2]), "resetsAt": 1795021200, "status": "allowed_warning"}
+opus = {"utilization": 0.5, "resetsAt": 1795021200, "status": "allowed"}
+windows = {"seven_day_opus": opus, "seven_day": seven, "five_hour": five} if sys.argv[3] == "opus" else {"five_hour": five, "seven_day": seven}
+print(json.dumps({"status": "allowed", "resetsAt": 1794733800, "rateLimitType": "five_hour", "overageStatus": "rejected",
+                  "overageDisabledReason": "org_level_disabled_until", "isUsingOverage": False, "unifiedWindows": windows}))
+PY
+}
+usage_info 0.31 0.42
+UA="$("$BIN" new --cwd "$SANDBOX")"
+mkdir -p "$TMP/usage-b"
+UB="$("$BIN" new --cwd "$TMP/usage-b")"
+# 다른 연결: 아무것도 구독하지 않아도 usage.changed를 받는다 (받은 것마다 한 줄)
+python3 -I - "$PORCHR_SOCKET" > "$TMP/usage-notes.jsonl" <<'PY' &
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+buf = b""
+while True:
+    chunk = s.recv(65536)
+    if not chunk:
+        break
+    buf += chunk
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        m = json.loads(line)
+        if m.get("method") == "usage.changed":
+            print(json.dumps(m["params"], ensure_ascii=False), flush=True)
+PY
+ULISTEN=$!
+sleep 0.3
+usage_notes() { grep -c . "$TMP/usage-notes.jsonl" || true; }
+# 세션 id, 그 세션의 마지막 rate_limit 이벤트 ts
+last_rate_ts() { "$BIN" events "$1" | python3 -I -c 'import json,sys; print([e["ts"] for e in map(json.loads, sys.stdin) if e["kind"]=="rate_limit"][-1])'; }
+check_usage() {  # usage.get 결과, 세션, 그 세션의 마지막 rate_limit ts, 5시간, 7일, 창 차례
+  python3 -I - "$@" <<'PY'
+import json, sys
+r, sid, ts, five, seven, order = json.loads(sys.argv[1]), sys.argv[2], int(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5]), sys.argv[6].split(",")
+assert [a["agent"] for a in r["agents"]] == ["claude"], r
+u = r["agents"][0]
+assert u["sessionId"] == sid and u["ts"] == ts, (u, sid, ts)
+rl = u["rateLimit"]
+assert (rl["status"], rl["fiveHour"], rl["sevenDay"], rl["resetsAt"]) == ("allowed", five, seven, 1794733800), rl
+assert (rl["limitType"], rl["overageStatus"], rl["overageDisabledReason"], rl["usingOverage"]) == ("five_hour", "rejected", "org_level_disabled_until", False), rl
+w = {x["name"]: x for x in rl["windows"]}
+assert [x["name"] for x in rl["windows"]] == order, rl["windows"]
+assert w["five_hour"] == {"name": "five_hour", "utilization": five, "resetsAt": 1794733800, "status": "allowed"}, w
+assert w["seven_day"] == {"name": "seven_day", "utilization": seven, "resetsAt": 1795021200, "status": "allowed_warning"}, w
+PY
+}
+"$BIN" prompt "$UA" "사용량 하나" --wait > /dev/null
+wait_for '[ "$(usage_notes)" = 1 ]' || fail "앞 값과 다르면 usage.changed: $(cat "$TMP/usage-notes.jsonl")"
+# 다른 세션이 같은 값: 알림은 없고 받은 때·세션만 바뀐다
+"$BIN" prompt "$UB" "사용량 둘" --wait > /dev/null
+sleep 0.3
+[ "$(usage_notes)" = 1 ] || fail "같은 값이면 usage.changed가 없다: $(cat "$TMP/usage-notes.jsonl")"
+U="$(rpc usage.get '{}')" || fail "usage.get: $U"
+check_usage "$U" "$UB" "$(last_rate_ts "$UB")" 0.31 0.42 five_hour,seven_day || fail "usage.get은 마지막으로 받은 세션·때 (위 오류): $U"
+python3 -I - "$(head -1 "$TMP/usage-notes.jsonl")" "$UA" "$(last_rate_ts "$UA")" <<'PY' || fail "usage.changed의 모양: $(head -1 "$TMP/usage-notes.jsonl")"
+import json, sys
+n = json.loads(sys.argv[1])
+assert (n["agent"], n["sessionId"], n["ts"], n["rateLimit"]["fiveHour"]) == ("claude", sys.argv[2], int(sys.argv[3]), 0.31), n
+PY
+# 값이 바뀌면 다시 알린다. 창 차례는 five_hour·seven_day·나머지 이름순 (CLI가 어떤 차례로 주든)
+usage_info 0.35 0.42 opus
+"$BIN" prompt "$UA" "사용량 셋" --wait > /dev/null
+wait_for '[ "$(usage_notes)" = 2 ]' || fail "값이 바뀌면 다시 usage.changed: $(cat "$TMP/usage-notes.jsonl")"
+U="$(rpc usage.get '{}')"
+check_usage "$U" "$UA" "$(last_rate_ts "$UA")" 0.35 0.42 five_hour,seven_day,seven_day_opus || fail "바뀐 값, 창은 정해진 차례 (위 오류): $U"
+UA_TS="$(last_rate_ts "$UA")"
+# /clear로 가르면 새 세션 맨 앞에 앞 세션의 사용률을 다시 낸다: 같은 값이라 알리지 않는다
+"$BIN" prompt "$UA" "/clear" --wait > /dev/null
+UAC="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["clearedTo"][0])' "$TMP/state/sessions/$UA/session.json")" || fail "/clear: 새 세션이 없다"
+"$BIN" events "$UAC" > "$TMP/usage-clear.jsonl"
+grep -q '"kind":"rate_limit"' "$TMP/usage-clear.jsonl" || fail "가른 새 세션에 사용률을 다시 낸다: $(cat "$TMP/usage-clear.jsonl")"
+sleep 0.3
+[ "$(usage_notes)" = 2 ] || fail "/clear의 다시 내기는 같은 값이라 usage.changed가 없다: $(cat "$TMP/usage-notes.jsonl")"
+# 머리줄의 모델 표시 이름: initialize 답 models[]에서 init 모델(claude-opus-5-5)의 displayName (default 줄보다 opus 줄)
+"$BIN" events "$UB" | python3 -I -c '
+import json, sys
+p = [e["payload"] for e in map(json.loads, sys.stdin) if e["kind"] == "session_state" and "model" in e["payload"]]
+assert p and p[0]["model"] == "claude-opus-5-5" and p[0].get("modelName") == "Opus 5.5", p
+' || fail "session_state에 modelName (위 오류)"
+# 코어를 다시 띄워도 남는다: 내용이 마지막으로 바뀐 값·때·세션
+kill "$ULISTEN" 2>/dev/null || true
+"$BIN" stop > /dev/null
+[ -f "$TMP/state/usage.json" ] || fail "<state>/usage.json"
+UJ="$("$BIN" usage --json)" || fail "porchr usage --json: $UJ"
+check_usage "$UJ" "$UA" "$UA_TS" 0.35 0.42 five_hour,seven_day,seven_day_opus || fail "다시 뜬 코어의 porchr usage --json = UsageResult 그대로 (위 오류): $UJ"
+UT="$("$BIN" usage)"
+for want in "claude" "${UA:0:8}" "five_hour" "35%" "seven_day " "42%" "seven_day_opus" "50%" "allowed_warning" "rejected" "org_level_disabled_until"; do
+  grep -q -- "$want" <<<"$UT" || fail "porchr usage 글에 $want: $UT"
+done
+"$BIN" stop > /dev/null
+# 받은 적 없으면 그렇다고 (빈 목록)
+rm -f "$TMP/state/usage.json"
+[ "$("$BIN" usage --json)" = '{"agents":[]}' ] || fail "받은 적 없으면 빈 목록: $("$BIN" usage --json)"
+grep -q "받은 사용량이 없다" <<<"$("$BIN" usage)" || fail "받은 적 없으면 그렇다고: $("$BIN" usage)"
+"$BIN" stop > /dev/null
+unset PORCHR_FAKE_USAGE_FILE
+pass "구독 사용량: 모든 세션에서 에이전트마다 마지막 값(usage.get), 값이 다를 때만 usage.changed(/clear 다시 내기도 같은 값), 창은 five_hour·seven_day·이름순, 코어를 다시 띄워도 남는다(porchr usage), modelName"
 
 echo "PASS"

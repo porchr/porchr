@@ -70,6 +70,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - 모으기: `Session::emit`이 `rate_limit`을 남길 때마다(어느 세션이든, `/clear`로 가른 새 세션에 다시 낼 때도) `usage.rs`의 `UsageStore::note`. 에이전트마다 가장 최근 값 하나. 내용이 앞 값과 다를 때만 `usage.changed`(`SessionChange::Usage`, 모든 연결)와 `<state>/usage.json` 쓰기(임시 파일 + rename), 같은 값이면 메모리의 받은 때·세션만 고친다 → 다시 뜬 코어의 받은 때·세션은 그 값이 처음 온 때·세션
 - 모델 표시 이름: `initialize` 답 `models[]`와 `init`의 `model`을 맞대 `session_state.modelName` (`resolvedModel`이나 `value`가 같은 줄, `default` 줄은 맨 나중). 모델이 바뀌면 이름을 모델과 같은 patch에 싣고, 이름이 없는 모델이면 이름 없이 모델만: 받는 쪽은 `model`이 온 patch의 `modelName`으로 바꾼다 (코어의 `merge_agent_state`도)
 - RPC: `usage.get`, 알림 `usage.changed`. CLI `porchr usage` (`--json`이면 `UsageResult` 그대로)
+- 가짜 claude는 API를 부르는 턴마다 result 앞에 진짜 모양의 `rate_limit_event`를 낸다 (녹화의 줄 대신). 값은 `PORCHR_FAKE_USAGE_FILE`(턴마다 읽는다: 코어를 다시 띄우지 않고 바꾼다), 없으면 실제 기록의 값. initialize 답에는 녹화의 `models[]`
 
 ## 검색 (ADR-0026)
 

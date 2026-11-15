@@ -763,4 +763,28 @@ mod tests {
         assert_eq!(hub.resolve(r.session_id.as_deref().unwrap()).unwrap().cwd, work.join("src"));
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    /// fork한 세션은 앞 세션의 지금 모드로 뜬다 (세션 안에서 바꾼 모드, 출처 agent. bypass로 정한 세션이면 정한 모드도 같이: Claude는
+    /// allow_bypass 갈래) — 이어 가기(로드맵 U-b2·U-b3)와 같다
+    #[tokio::test]
+    async fn a_fork_starts_in_the_current_mode_of_the_session_it_came_from() {
+        let (agent, hub, root) = setup();
+        agent.set_script(|r| match r {
+            ControlRequest::SetPermissionMode { mode } => Ok(ControlReply::PermissionMode(if mode == "manual" { "default".into() } else { mode.clone() })),
+            _ => Err(ControlError::Unsupported),
+        });
+        let ui = Author::user(None);
+        let a = hub.create("claude", root.join("work").to_str().unwrap(), Some("bypassPermissions".into())).unwrap();
+        hub.prompt(&a, "질문".into(), &ui).unwrap();
+        turn_end(&agent.sink(0), &a.id);
+        hub.permission_mode_set(&a, Some("default".into()), &ui).await.unwrap();
+        let b = hub.resolve(&hub.fork(&a).unwrap().session_id).unwrap();
+        hub.prompt(&b, "갈래".into(), &ui).unwrap();
+        let spec = agent.specs.lock().unwrap().last().cloned().unwrap();
+        use porchr_proto::ValueOrigin::{Agent, Session as Opt};
+        assert_eq!(spec.fork_from.as_deref(), Some(a.id.as_str()));
+        assert_eq!((spec.permission_mode.as_deref(), spec.permission_origin), (Some("manual"), Some(Agent)), "앞 세션의 지금 모드 (default는 띄울 이름 manual)");
+        assert_eq!(spec.chosen_permission_mode, Some(("bypassPermissions".into(), Some(Opt))), "bypass로 정한 세션: 정한 모드도 같이");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

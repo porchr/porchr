@@ -1210,7 +1210,7 @@
             "string",
             "null"
           ],
-          "description": "지금 답하는 모델 (로드맵 U-c): 본 에이전트의 마지막 답이 쓴 모델, 아직 답이 없으면 CLI가 정한 모델"
+          "description": "지금 답하는 모델 (로드맵 U-c): 본 에이전트의 마지막 답이 쓴 모델, 아직 답이 없으면 CLI가 정한 모델.\ninit 모델이 바뀌면(`/model`) 그것"
         },
         "modelName": {
           "type": [
@@ -5296,7 +5296,7 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
-          "description": "그 값을 받은 때 (그 `rate_limit` 이벤트의 `ts`, 밀리초)"
+          "description": "그 값을 받은 때 (그 `rate_limit` 이벤트의 `ts`, 밀리초). 코어가 다시 뜨면 그 값을 처음 받은 때\n(같은 값을 다시 받은 때는 남기지 않는다: `usage.json`은 값이 바뀔 때만 쓴다)"
         },
         "sessionId": {
           "type": "string",

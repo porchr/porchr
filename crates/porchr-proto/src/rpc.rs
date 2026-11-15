@@ -658,7 +658,8 @@ pub struct AgentUsage {
     /// 에이전트 이름 (`claude`)
     pub agent: String,
     pub rate_limit: crate::RateLimit,
-    /// 그 값을 받은 때 (그 `rate_limit` 이벤트의 `ts`, 밀리초)
+    /// 그 값을 받은 때 (그 `rate_limit` 이벤트의 `ts`, 밀리초). 코어가 다시 뜨면 그 값을 처음 받은 때
+    /// (같은 값을 다시 받은 때는 남기지 않는다: `usage.json`은 값이 바뀔 때만 쓴다)
     pub ts: u64,
     /// 그 값을 알린 세션
     pub session_id: String,

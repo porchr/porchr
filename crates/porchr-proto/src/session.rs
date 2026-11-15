@@ -44,7 +44,8 @@ impl SessionState {
 pub struct SessionStatePatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<SessionState>,
-    /// 지금 답하는 모델 (로드맵 U-c): 본 에이전트의 마지막 답이 쓴 모델, 아직 답이 없으면 CLI가 정한 모델
+    /// 지금 답하는 모델 (로드맵 U-c): 본 에이전트의 마지막 답이 쓴 모델, 아직 답이 없으면 CLI가 정한 모델.
+    /// init 모델이 바뀌면(`/model`) 그것
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// 지금 모델의 표시 이름 (로드맵 U-c, 머리줄 `[Opus 5.5]`): 에이전트 CLI가 준 이름 그대로 (Claude: `initialize` 답 `models[]`에서

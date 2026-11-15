@@ -23,8 +23,32 @@ help.new:
   en: "Create a new session and print its id"
   ko: "새 세션을 만들고 세션 id를 출력한다"
 help.new.cwd:
-  en: "Folder the agent works in"
-  ko: "에이전트가 일할 폴더"
+  en: "Folder the agent works in (default: the current folder)"
+  ko: "에이전트가 일할 폴더 (없으면 지금 폴더)"
+help.new.more:
+  en: "With --agent-session, adopts an agent session made outside porchr (a Claude Code session from a terminal, or the conversation of a removed porchr session) into a new session in the folder that session started in, and prints the new session id. One agent session goes with one porchr session only: if a porchr session already has it, that session id is printed and the exit code is 3. If it is open outside porchr, nothing is made and the exit code is 4: close that process and run it again, or add --fork"
+  ko: "--agent-session이면 porchr 밖에서 만든 에이전트 세션(터미널의 Claude Code 세션, 지운 porchr 세션의 대화)을 그 세션을 시작한 폴더의 새 세션으로 이어받고 새 세션 id를 출력한다. 한 에이전트 세션은 porchr 세션 하나에만: 이미 가진 porchr 세션이 있으면 그 세션 id를 출력하고 종료 코드 3. porchr 밖에서 열려 있으면 아무것도 만들지 않고 종료 코드 4: 그 프로세스를 닫고 다시 하거나 --fork를 더한다"
+help.new.agent_session:
+  en: "Adopt this agent session made outside porchr: its id, or the name the CLI resumes it by (Claude Code `/status` shows both). The folder is the one the session started in. See `porchr agent-sessions`"
+  ko: "porchr 밖에서 만든 이 에이전트 세션을 이어받는다: 그 id나 그 CLI가 그 이름으로 여는 이름 (Claude Code `/status`에 둘 다 보인다). 폴더는 그 세션을 시작한 폴더. `porchr agent-sessions`로 고른다"
+help.new.fork:
+  en: "Fork it instead of continuing it: the original session is left as it is and the new session goes on in a new conversation that carries the earlier one (when it is open elsewhere)"
+  ko: "이어 가지 않고 fork한다: 원래 세션은 그대로 두고 새 세션은 앞 대화를 이어받은 새 대화로 간다 (다른 곳에서 열려 있을 때)"
+help.agent_sessions:
+  en: "Agent sessions in the agent CLI's own records (to adopt with `porchr new --agent-session`): those started in the current folder or under it"
+  ko: "에이전트 CLI 자기 기록에 있는 세션 (`porchr new --agent-session`으로 이어받는다): 지금 폴더와 그 아래에서 시작한 것"
+help.agent_sessions.all:
+  en: "All of them, whatever the folder"
+  ko: "폴더와 상관없이 모두"
+help.agent_sessions.json:
+  en: "The result of `agent_session.list` (AgentSessionListResult) as is, one JSON line"
+  ko: "`agent_session.list` 결과(AgentSessionListResult) 그대로 JSON 한 줄"
+help.fork:
+  en: "Fork a porchr session: a new session in the same folder whose agent conversation carries this one's, started at its first prompt (this session is left as it is). Prints the new session id"
+  ko: "porchr 세션을 fork한다: 같은 폴더의 새 세션, 그 에이전트 대화는 이 세션의 대화를 이어받은 새 대화로 첫 질문 때 뜬다 (이 세션은 그대로). 새 세션 id를 출력한다"
+help.fork.session:
+  en: "Session to fork (4+ leading characters of its id)"
+  ko: "fork할 세션 (id 앞 4글자 이상)"
 help.new.permission_mode:
   en: "Permission mode to pass to claude (acceptEdits, auto, bypassPermissions, manual, dontAsk, plan). If omitted, it is decided when claude first starts, in this order: default_permission_mode in the config file → the answer from `porchr setup` → none (Claude's own settings)"
   ko: "claude에 넘길 권한 모드 (acceptEdits, auto, bypassPermissions, manual, dontAsk, plan). 안 주면 claude를 처음 띄울 때 설정 파일의 default_permission_mode → `porchr setup`의 답 → 없음(Claude 설정) 순서로 정한다"
@@ -327,6 +351,33 @@ cli.stop.done:
 cli.stop.timeout:
   en: "the core did not stop within 10 seconds"
   ko: "코어가 10초 안에 꺼지지 않았다"
+cli.adopt.taken:
+  en: "porchr session %{session} already has agent session %{id}: go on there (or fork that session with `porchr fork`)"
+  ko: "porchr 세션 %{session}이 이미 에이전트 세션 %{id}을 가지고 있다: 그 세션에서 이어 간다 (`porchr fork`로 그 세션을 fork해도 된다)"
+cli.adopt.open:
+  en: "agent session %{id} is open outside porchr: pid %{pid} (%{kind}, %{entrypoint}, folder %{cwd}). Nothing was made: close that process and run it again, or add --fork"
+  ko: "에이전트 세션 %{id}이 porchr 밖에서 열려 있다: pid %{pid} (%{kind}, %{entrypoint}, 폴더 %{cwd}). 아무것도 만들지 않았다: 그 프로세스를 닫고 다시 하거나 --fork를 더한다"
+cli.adopt.unknown_status:
+  en: "the core answered with a result this porchr does not know (a newer core?)"
+  ko: "코어가 이 porchr가 모르는 결과로 답했다 (더 새 코어?)"
+cli.agent_sessions.no_cwd:
+  en: "could not read the current folder"
+  ko: "지금 폴더를 읽지 못했다"
+cli.agent_sessions.unreadable:
+  en: "could not read the agent's records (%{why}): you can still adopt by id or name (`porchr new --agent-session`)"
+  ko: "에이전트 기록을 읽지 못했다 (%{why}): id·이름으로는 이어받을 수 있다 (`porchr new --agent-session`)"
+cli.agent_sessions.empty:
+  en: "no agent sessions (here and below: --all for every folder)"
+  ko: "에이전트 세션 없음 (여기와 그 아래: 모든 폴더는 --all)"
+cli.agent_sessions.porchr:
+  en: "[porchr %{id}]"
+  ko: "[porchr %{id}]"
+cli.agent_sessions.open:
+  en: "[open: pid %{pid}, %{kind}, %{entrypoint}]"
+  ko: "[열림: pid %{pid}, %{kind}, %{entrypoint}]"
+cli.agent_sessions.skipped:
+  en: "(skipped records that could not be read: %{n})"
+  ko: "(못 읽어 건너뛴 기록 %{n}개)"
 cli.ls.empty:
   en: "no sessions"
   ko: "세션 없음"

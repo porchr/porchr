@@ -79,11 +79,11 @@ enum Cmd {
     #[command(about = t!("help.stop").into_owned())]
     Stop,
     // 새 세션을 만들고 세션 id를 출력한다
-    #[command(about = t!("help.new").into_owned())]
+    #[command(about = t!("help.new").into_owned(), long_about = format!("{}\n\n{}", t!("help.new"), t!("help.new.more")))]
     New {
-        // 에이전트가 일할 폴더
-        #[arg(long, default_value = ".", help = t!("help.new.cwd").into_owned())]
-        cwd: PathBuf,
+        // 에이전트가 일할 폴더 (없으면 지금 폴더)
+        #[arg(long, help = t!("help.new.cwd").into_owned())]
+        cwd: Option<PathBuf>,
         #[arg(long, default_value = "claude")]
         agent: String,
         // claude에 넘길 권한 모드 (acceptEdits, auto, bypassPermissions, manual, dontAsk, plan).
@@ -93,6 +93,31 @@ enum Cmd {
         // 이 세션(main)의 sub로 만든다 (ADR-0018)
         #[arg(long, value_name = "SESSION", help = t!("help.new.parent").into_owned())]
         parent: Option<String>,
+        // porchr 밖의 에이전트 세션을 이어받는다 (ADR-0038): id나 그 CLI가 그 이름으로 여는 이름. 폴더는 그 세션을 시작한 폴더
+        #[arg(long, value_name = "ID|NAME", conflicts_with_all = ["cwd", "parent"], help = t!("help.new.agent_session").into_owned())]
+        agent_session: Option<String>,
+        // 이어 가지 않고 fork해서 이어받는다 (다른 곳에서 열려 있을 때)
+        #[arg(long, requires = "agent_session", help = t!("help.new.fork").into_owned())]
+        fork: bool,
+    },
+    // 에이전트 CLI 자기 기록에 있는 세션 (이어받기 고르는 곳, ADR-0038): 지금 폴더와 그 아래에서 시작한 것
+    #[command(about = t!("help.agent_sessions").into_owned())]
+    AgentSessions {
+        // 폴더와 상관없이 모두
+        #[arg(long, help = t!("help.agent_sessions.all").into_owned())]
+        all: bool,
+        // `agent_session.list` 결과(AgentSessionListResult) 그대로 JSON 한 줄
+        #[arg(long, help = t!("help.agent_sessions.json").into_owned())]
+        json: bool,
+        #[arg(long, default_value = "claude")]
+        agent: String,
+    },
+    // porchr 세션을 fork한다 (ADR-0038): 같은 폴더의 새 세션, 다음 질문 때 그 대화를 이어받은 새 대화로 뜬다. 새 세션 id를 출력한다
+    #[command(about = t!("help.fork").into_owned())]
+    Fork {
+        // fork할 세션 (앞 4글자 이상)
+        #[arg(help = t!("help.fork.session").into_owned())]
+        session: String,
     },
     // 세션 목록
     #[command(about = t!("help.ls").into_owned())]
@@ -365,7 +390,16 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Daemon => run_daemon(paths).await,
         Cmd::Status { json } => cmd_status(&paths, json).await,
         Cmd::Stop => cmd_stop(&paths).await,
-        Cmd::New { cwd, agent, permission_mode, parent } => {
+        Cmd::New { agent_session: Some(key), agent, permission_mode, fork, .. } => cmd_adopt(&paths, agent, key, fork, permission_mode).await,
+        Cmd::AgentSessions { all, json, agent } => cmd_agent_sessions(&paths, agent, all, json).await,
+        Cmd::Fork { session } => {
+            let mut c = Client::connect(&paths, true).await?;
+            let r: porchr_proto::rpc::ForkResult = c.call_as(method::SESSION_FORK, SessionRef { session_id: session }).await?;
+            println!("{}", r.session_id);
+            Ok(())
+        }
+        Cmd::New { cwd, agent, permission_mode, parent, .. } => {
+            let cwd = cwd.unwrap_or_else(|| PathBuf::from("."));
             let cwd = fs::canonicalize(&cwd).with_context(|| t!("cli.no_folder", path = cwd.display()))?;
             let mut c = Client::connect(&paths, true).await?;
             let r: CreateResult = c
@@ -680,6 +714,70 @@ async fn cmd_stop(paths: &Paths) -> Result<()> {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     bail!("{}", t!("cli.stop.timeout"))
+}
+
+/// `porchr new --agent-session` (ADR-0038). 이어받았으면 새 세션 id. 이미 가진 porchr 세션이 있으면 그 세션 id를 찍고 종료 코드 3,
+/// porchr 밖에서 열려 있으면 어디서와 고를 것을 알리고 종료 코드 4 (둘 다 아무것도 만들지 않았다)
+async fn cmd_adopt(paths: &Paths, agent: String, key: String, fork: bool, permission_mode: Option<String>) -> Result<()> {
+    use porchr_proto::rpc::{AdoptParams, AdoptResult, AdoptStatus};
+    let mut c = Client::connect(paths, true).await?;
+    let r: AdoptResult = c.call_as(method::SESSION_ADOPT, AdoptParams { agent, agent_session: key, fork, permission_mode }).await?;
+    match r.status {
+        AdoptStatus::Adopted | AdoptStatus::Forked => {
+            println!("{}", r.session_id.unwrap_or_default());
+            Ok(())
+        }
+        AdoptStatus::Taken => {
+            let session = r.session_id.unwrap_or_default();
+            eprintln!("porchr: {}", t!("cli.adopt.taken", id = r.agent_session_id, session = session));
+            println!("{session}");
+            std::process::exit(3)
+        }
+        AdoptStatus::OpenElsewhere => {
+            let or = |v: Option<String>| v.unwrap_or_else(|| "-".into());
+            let (pid, kind, entrypoint, cwd) = match r.open {
+                Some(o) => (o.pid.to_string(), or(o.kind), or(o.entrypoint), or(o.cwd)),
+                None => ("-".into(), "-".into(), "-".into(), "-".into()),
+            };
+            eprintln!("porchr: {}", t!("cli.adopt.open", id = r.agent_session_id, pid = pid, kind = kind, entrypoint = entrypoint, cwd = cwd));
+            std::process::exit(4)
+        }
+        AdoptStatus::Unknown => bail!("{}", t!("cli.adopt.unknown_status")),
+    }
+}
+
+/// `porchr agent-sessions`: 한 세션에 두 줄 (id·고친 때·폴더·이름·가진 porchr 세션·열린 곳, 그 아래 첫 글)
+async fn cmd_agent_sessions(paths: &Paths, agent: String, all: bool, json: bool) -> Result<()> {
+    use porchr_proto::rpc::{AgentSessionListParams, AgentSessionListResult};
+    let cwd = if all { None } else { Some(fs::canonicalize(".").context(t!("cli.agent_sessions.no_cwd"))?.to_string_lossy().into_owned()) };
+    let mut c = Client::connect(paths, true).await?;
+    let r: AgentSessionListResult = c.call_as(method::AGENT_SESSION_LIST, AgentSessionListParams { agent, cwd }).await?;
+    if json {
+        println!("{}", serde_json::to_string(&r)?);
+        return Ok(());
+    }
+    if let Some(why) = &r.unreadable {
+        eprintln!("porchr: {}", t!("cli.agent_sessions.unreadable", why = why));
+    } else if r.sessions.is_empty() {
+        println!("{}", t!("cli.agent_sessions.empty"));
+    }
+    for e in &r.sessions {
+        let title = e.title.as_deref().map(|t| format!("  \"{t}\"")).unwrap_or_default();
+        let owner = e.porchr_session_id.as_deref().map(|p| format!("  {}", t!("cli.agent_sessions.porchr", id = p.get(..8).unwrap_or(p)))).unwrap_or_default();
+        let open = e
+            .open
+            .as_ref()
+            .map(|o| format!("  {}", t!("cli.agent_sessions.open", pid = o.pid, kind = o.kind.as_deref().unwrap_or("-"), entrypoint = o.entrypoint.as_deref().unwrap_or("-"))))
+            .unwrap_or_default();
+        println!("{}  {}  {}{title}{owner}{open}", e.agent_session_id, text::local_time(e.modified_ts), e.cwd);
+        if let Some(p) = &e.first_prompt {
+            println!("    {p}");
+        }
+    }
+    if r.skipped > 0 {
+        println!("{}", t!("cli.agent_sessions.skipped", n = r.skipped));
+    }
+    Ok(())
 }
 
 async fn cmd_ls(paths: &Paths) -> Result<()> {

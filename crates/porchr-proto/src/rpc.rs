@@ -683,7 +683,7 @@ pub struct AgentSessionListResult {
     /// 읽지 못해 건너뛴 기록 수 (형식이 바뀌었거나 쓰는 중이다)
     #[serde(default, skip_serializing_if = "is_zero")]
     pub skipped: u32,
-    /// 기록 폴더를 읽지 못했다 (없거나 형식을 모른다): 목록은 비고, id·이름 입력만 된다. 까닭 글
+    /// 기록 폴더를 읽지 못했다 (없거나 형식을 모른다): 목록은 비고, id와 시작 폴더로만 이어받는다 (`session.adopt`의 `cwd`). 까닭 글
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unreadable: Option<String>,
 }
@@ -748,6 +748,10 @@ pub struct AdoptParams {
     /// 없으면 새 세션처럼 정한다 (설정 파일 → 처음 실행 답, ADR-0024)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
+    /// 에이전트 기록을 읽지 못해 그 세션의 시작 폴더를 모를 때 쓸 폴더 (절대 경로). `agentSession`이 그 CLI의 id일 때만 쓴다 (이름은 기록을
+    /// 읽어야 맞댄다). 기록에서 찾으면 쓰지 않는다 (ADR-0038 "추가")
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 /// `session.adopt`의 결과

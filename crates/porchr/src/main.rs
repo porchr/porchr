@@ -81,7 +81,7 @@ enum Cmd {
     // 새 세션을 만들고 세션 id를 출력한다
     #[command(about = t!("help.new").into_owned(), long_about = format!("{}\n\n{}", t!("help.new"), t!("help.new.more")))]
     New {
-        // 에이전트가 일할 폴더 (없으면 지금 폴더)
+        // 에이전트가 일할 폴더 (없으면 지금 폴더). --agent-session과 쓰면 기록을 읽지 못해 시작 폴더를 모를 때만 쓴다
         #[arg(long, help = t!("help.new.cwd").into_owned())]
         cwd: Option<PathBuf>,
         #[arg(long, default_value = "claude")]
@@ -94,7 +94,7 @@ enum Cmd {
         #[arg(long, value_name = "SESSION", help = t!("help.new.parent").into_owned())]
         parent: Option<String>,
         // porchr 밖의 에이전트 세션을 이어받는다 (ADR-0038): id나 그 CLI가 그 이름으로 여는 이름. 폴더는 그 세션을 시작한 폴더
-        #[arg(long, value_name = "ID|NAME", conflicts_with_all = ["cwd", "parent"], help = t!("help.new.agent_session").into_owned())]
+        #[arg(long, value_name = "ID|NAME", conflicts_with = "parent", help = t!("help.new.agent_session").into_owned())]
         agent_session: Option<String>,
         // 이어 가지 않고 fork해서 이어받는다 (다른 곳에서 열려 있을 때)
         #[arg(long, requires = "agent_session", help = t!("help.new.fork").into_owned())]
@@ -390,7 +390,11 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Daemon => run_daemon(paths).await,
         Cmd::Status { json } => cmd_status(&paths, json).await,
         Cmd::Stop => cmd_stop(&paths).await,
-        Cmd::New { agent_session: Some(key), agent, permission_mode, fork, .. } => cmd_adopt(&paths, agent, key, fork, permission_mode).await,
+        Cmd::New { agent_session: Some(key), agent, permission_mode, fork, cwd, .. } => {
+            // 기록을 읽지 못할 때만 쓰는 시작 폴더 (절대 경로로)
+            let cwd = cwd.map(|c| fs::canonicalize(&c).with_context(|| t!("cli.no_folder", path = c.display()))).transpose()?;
+            cmd_adopt(&paths, agent, key, fork, permission_mode, cwd.map(|c| c.to_string_lossy().into_owned())).await
+        }
         Cmd::AgentSessions { all, json, agent } => cmd_agent_sessions(&paths, agent, all, json).await,
         Cmd::Fork { session } => {
             let mut c = Client::connect(&paths, true).await?;
@@ -718,10 +722,10 @@ async fn cmd_stop(paths: &Paths) -> Result<()> {
 
 /// `porchr new --agent-session` (ADR-0038). 이어받았으면 새 세션 id. 이미 가진 porchr 세션이 있으면 그 세션 id를 찍고 종료 코드 3,
 /// porchr 밖에서 열려 있으면 어디서와 고를 것을 알리고 종료 코드 4 (둘 다 아무것도 만들지 않았다)
-async fn cmd_adopt(paths: &Paths, agent: String, key: String, fork: bool, permission_mode: Option<String>) -> Result<()> {
+async fn cmd_adopt(paths: &Paths, agent: String, key: String, fork: bool, permission_mode: Option<String>, cwd: Option<String>) -> Result<()> {
     use porchr_proto::rpc::{AdoptParams, AdoptResult, AdoptStatus};
     let mut c = Client::connect(paths, true).await?;
-    let r: AdoptResult = c.call_as(method::SESSION_ADOPT, AdoptParams { agent, agent_session: key, fork, permission_mode }).await?;
+    let r: AdoptResult = c.call_as(method::SESSION_ADOPT, AdoptParams { agent, agent_session: key, fork, permission_mode, cwd }).await?;
     match r.status {
         AdoptStatus::Adopted | AdoptStatus::Forked => {
             println!("{}", r.session_id.unwrap_or_default());

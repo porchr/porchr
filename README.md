@@ -153,11 +153,11 @@ porchr-ui doesn't show these in the conversation (for readability). See them wit
 
 ## Claude Code files porchr reads
 
-porchr **only reads** Claude Code's files (it never writes them, [PHILOSOPHY](PHILOSOPHY.md) 9). It uses them for the adopt list and for the checks before resuming ([ADR-0038](docs/adr/0038-agent-session-adopt-fork.md)). Neither format is documented, so when porchr cannot read them it steps back: the list is empty (adopting by id or name still works) and the checks are skipped, launching as before (Claude Code then tells what is wrong). The code is `crates/porchr-claude/src/history.rs`.
+porchr **only reads** Claude Code's files (it never writes them, [PHILOSOPHY](PHILOSOPHY.md) 9). It uses them for the adopt list and for the checks before resuming ([ADR-0038](docs/adr/0038-agent-session-adopt-fork.md)). Neither format is documented, so when porchr cannot read them it steps back: the list is empty (adopting still works by id with the folder the session started in: `porchr new --agent-session <id> --cwd <folder>`) and the checks are skipped, launching as before (Claude Code then tells what is wrong). The code is `crates/porchr-claude/src/history.rs`.
 
 | File | What porchr reads | When |
 |---|---|---|
-| `projects/<folder>/<id>.jsonl` (conversation records) | Only the first 64KB and the last 64KB of each file (as Claude Code's own list does): start folder, name (the `/rename` name, else the automatic title), first prompt, git branch, times. Before resuming, only whether the file for that id is there | `porchr agent-sessions` and adopting; before resuming or forking a porchr session |
+| `projects/<folder>/<id>.jsonl` (conversation records) | Only the first 64KB and the last 64KB of each file (as Claude Code's own list does): start folder, name (the `/rename` name, else the automatic title), first prompt, git branch, times. Before resuming, only whether the file for that id has a conversation (if both ends of a big file are huge lines, it reads on line by line until a conversation line) | `porchr agent-sessions` and adopting; before resuming or forking a porchr session |
 | `sessions/<pid>.json` (running Claude Code processes) | The session id the process has open, pid, kind, entry point, folder, start time. Like Claude Code, it counts as open only if the pid is alive and the start time matches `ps` now. The claude processes porchr launched are left out | The list, adopting, before resuming |
 
 - Where: the same place the claude porchr launches looks. porchr doesn't pass `CLAUDE*` environment variables to claude, so by default it is `~/.claude`; pass it with `[claude] pass_env = ["CLAUDE_CONFIG_DIR"]` to use that folder

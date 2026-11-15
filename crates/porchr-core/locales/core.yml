@@ -191,8 +191,8 @@ hub.adopt_ambiguous_line:
   en: "%{id} (%{cwd}, modified %{modified})"
   ko: "%{id} (%{cwd}, 고친 때 %{modified})"
 hub.adopt_unreadable:
-  en: "could not look for %{key}: the agent's records could not be read (%{why})"
-  ko: "%{key}를 찾지 못했다: 에이전트 기록을 읽지 못했다 (%{why})"
+  en: "could not look for %{key}: the agent's records could not be read (%{why}). Give its id and the folder it started in (`cwd`; CLI: `porchr new --agent-session <id> --cwd <folder>`) to adopt it anyway"
+  ko: "%{key}를 찾지 못했다: 에이전트 기록을 읽지 못했다 (%{why}). 그 id와 그 세션을 시작한 폴더를 주면 이어받는다 (`cwd`, CLI: `porchr new --agent-session <id> --cwd <폴더>`)"
 hub.adopt_cwd_gone:
   en: "agent session %{id} was started in %{cwd}, which is not a folder now (it is adopted into a porchr session of that folder)"
   ko: "에이전트 세션 %{id}을 시작한 폴더 %{cwd}가 지금 없다 (그 폴더의 porchr 세션으로 이어받는다)"

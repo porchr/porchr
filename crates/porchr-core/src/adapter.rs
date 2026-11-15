@@ -83,6 +83,12 @@ pub trait AgentAdapter: Send + Sync {
         HistoryFind::Unreadable(t!("adapter.history_unsupported", agent = self.name()).into_owned())
     }
 
+    /// 그 CLI의 세션 id 모양인가 (Claude: uuid). 기록을 읽지 못할 때 id와 폴더로 이어받는다 (이름은 기록을 읽어야 맞댄다). 기본은 아니다
+    fn is_agent_session_id(&self, key: &str) -> bool {
+        let _ = key;
+        false
+    }
+
     /// 그 대화의 기록 파일이 있나 (이어 가거나 fork하기 전, 결정 6). `cwd`: 그 대화를 시작한 것으로 보이는 폴더 (먼저 볼 곳). 기본은 "모름"
     fn history_presence(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path) -> Presence {
         let _ = (scope, conversation, cwd);

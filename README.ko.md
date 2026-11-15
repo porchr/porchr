@@ -153,11 +153,11 @@ porchr-ui 대화 화면에는 이것을 두지 않는다 (가독성). `porchr ev
 
 ## porchr가 읽는 Claude Code 파일
 
-porchr는 Claude Code의 파일을 **읽기만 한다** (고쳐 쓰지 않는다, [PHILOSOPHY](PHILOSOPHY.ko.md) 9번). 이어받기 목록과 이어 가기 전의 확인에 쓴다 ([ADR-0038](docs/adr/0038-agent-session-adopt-fork.md)). 둘 다 문서에 없는 형식이라 형식이 바뀌어 읽지 못하면 물러선다: 목록은 비고(id·이름으로는 이어받을 수 있다), 확인은 하지 않고 지금처럼 띄운다 (그때는 Claude Code가 알린다). 코드는 `crates/porchr-claude/src/history.rs`.
+porchr는 Claude Code의 파일을 **읽기만 한다** (고쳐 쓰지 않는다, [PHILOSOPHY](PHILOSOPHY.ko.md) 9번). 이어받기 목록과 이어 가기 전의 확인에 쓴다 ([ADR-0038](docs/adr/0038-agent-session-adopt-fork.md)). 둘 다 문서에 없는 형식이라 형식이 바뀌어 읽지 못하면 물러선다: 목록은 비고(id와 그 세션을 시작한 폴더로는 이어받는다: `porchr new --agent-session <id> --cwd <폴더>`), 확인은 하지 않고 지금처럼 띄운다 (그때는 Claude Code가 알린다). 코드는 `crates/porchr-claude/src/history.rs`.
 
 | 파일 | 읽는 것 | 언제 |
 |---|---|---|
-| `projects/<폴더>/<id>.jsonl` (대화 기록) | 파일마다 앞 64KB·뒤 64KB만 (Claude Code 자신의 목록과 같다): 시작 폴더, 이름(`/rename` 이름, 없으면 자동 제목), 첫 글, git 브랜치, 시각. 이어 가기 전에는 그 id의 파일이 있는지만 | `porchr agent-sessions`·이어받기, porchr 세션을 이어 가거나 fork하기 전 |
+| `projects/<폴더>/<id>.jsonl` (대화 기록) | 파일마다 앞 64KB·뒤 64KB만 (Claude Code 자신의 목록과 같다): 시작 폴더, 이름(`/rename` 이름, 없으면 자동 제목), 첫 글, git 브랜치, 시각. 이어 가기 전에는 그 id의 파일에 대화가 있는지만 (큰 파일의 앞뒤가 큰 줄뿐이면 대화 줄이 나올 때까지 줄 단위로) | `porchr agent-sessions`·이어받기, porchr 세션을 이어 가거나 fork하기 전 |
 | `sessions/<pid>.json` (도는 Claude Code 프로세스) | 그 프로세스가 연 세션 id, pid, 종류, 띄운 곳, 폴더, 시작 시각. Claude Code처럼 pid가 살아 있고 시작 시각이 지금 `ps` 값과 같을 때만 열린 것으로 본다. porchr가 띄운 claude는 뺀다 | 목록, 이어받기, 이어 가기 전 |
 
 - 자리: porchr가 띄우는 claude가 보는 곳과 같다. porchr는 `CLAUDE*` 환경 변수를 claude에 넘기지 않으므로 기본은 `~/.claude`이고, `[claude] pass_env = ["CLAUDE_CONFIG_DIR"]`로 넘기면 그 폴더다

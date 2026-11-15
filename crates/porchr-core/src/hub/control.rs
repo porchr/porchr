@@ -399,6 +399,9 @@ pub(crate) mod tests {
                 _ => HistoryFind::Ambiguous(hits),
             }
         }
+        fn is_agent_session_id(&self, key: &str) -> bool {
+            uuid::Uuid::parse_str(key).is_ok()
+        }
         fn history_presence(&self, _: &crate::adapter::HistoryScope, conversation: &str, _: &std::path::Path) -> crate::adapter::Presence {
             self.0.history.lock().unwrap().presence.get(conversation).copied().unwrap_or(crate::adapter::Presence::Unknown)
         }

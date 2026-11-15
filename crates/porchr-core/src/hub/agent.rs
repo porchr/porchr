@@ -98,7 +98,21 @@ impl Hub {
                 let list = hits.iter().map(|e| t!("hub.adopt_ambiguous_line", id = e.agent_session_id, cwd = e.cwd, modified = local_minute(e.modified_ts))).collect::<Vec<_>>().join("\n");
                 return Err(rpc_err(code::SESSION_AMBIGUOUS, t!("hub.adopt_ambiguous", key = p.agent_session.trim(), list = list)));
             }
-            HistoryFind::Unreadable(why) => return Err(rpc_err(code::AGENT_SESSION_NOT_FOUND, t!("hub.adopt_unreadable", key = p.agent_session.trim(), why = why))),
+            // 기록을 읽지 못했다: 그 CLI의 id이고 시작 폴더를 줬으면 그 폴더로 잇는다 (검토 R3: 그 CLI가 다른 폴더의 대화도 찾는다, 없으면 그 CLI가
+            // 알린다). 이름은 기록을 읽어야 맞댄다
+            HistoryFind::Unreadable(why) => match (&p.cwd, adapter.is_agent_session_id(p.agent_session.trim())) {
+                (Some(cwd), true) => crate::adapter::HistoryEntry {
+                    agent_session_id: p.agent_session.trim().to_string(),
+                    cwd: cwd.clone(),
+                    title: None,
+                    custom_title: None,
+                    first_prompt: None,
+                    git_branch: None,
+                    created_ts: None,
+                    modified_ts: 0,
+                },
+                _ => return Err(rpc_err(code::AGENT_SESSION_NOT_FOUND, t!("hub.adopt_unreadable", key = p.agent_session.trim(), why = why))),
+            },
         };
         let conversation = entry.agent_session_id.clone();
         // 한 에이전트 세션은 porchr 세션 하나에만 (휴지통의 세션은 목록에 없다): 아무것도 만들지 않고 그 세션으로
@@ -446,7 +460,7 @@ mod tests {
     }
 
     fn adopt_params(key: &str, fork: bool) -> AdoptParams {
-        AdoptParams { agent: "claude".into(), agent_session: key.into(), fork, permission_mode: None }
+        AdoptParams { agent: "claude".into(), agent_session: key.into(), fork, permission_mode: None, cwd: None }
     }
 
     fn kinds(s: &crate::session::Session) -> Vec<&'static str> {
@@ -716,6 +730,37 @@ mod tests {
         agent.history.lock().unwrap().open = None;
         hub.deliver_logged(&s);
         assert_eq!((s.info().queued_messages, agent.specs.lock().unwrap().len()), (0, 1), "열림이 풀리면 전한다");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 검토 R3: 기록을 읽지 못하면 id(그 CLI의 id 모양)와 폴더(`cwd`)로 이어받는다: 그 폴더의 세션, `--resume <id>` (없으면 CLI가 알린다).
+    /// 폴더가 없으면 오류에 "폴더를 주면". 이름은 기록을 읽을 때만. 기록에서 찾으면 준 폴더는 쓰지 않는다
+    #[tokio::test]
+    async fn an_id_with_a_folder_is_adopted_when_the_records_cannot_be_read() {
+        let (agent, hub, root) = setup();
+        let work = root.join("work");
+        let with_cwd = |key: &str, cwd: &std::path::Path| AdoptParams { cwd: Some(cwd.to_string_lossy().into_owned()), ..adopt_params(key, false) };
+        agent.history.lock().unwrap().unreadable = Some("projects를 읽지 못했다".into());
+        let e = hub.adopt(adopt_params(E1, false)).await.unwrap_err();
+        assert_eq!(e.code, code::AGENT_SESSION_NOT_FOUND);
+        assert!(e.message.contains("projects를 읽지 못했다") && e.message.contains("cwd"), "폴더를 주면 id로 잇는다: {}", e.message);
+        assert_eq!(hub.adopt(with_cwd("바깥 세션", &work)).await.unwrap_err().code, code::AGENT_SESSION_NOT_FOUND, "이름은 기록을 읽을 때만");
+        assert_eq!(hub.adopt(with_cwd(E1, std::path::Path::new("rel"))).await.unwrap_err().code, code::BAD_CWD);
+        let r = hub.adopt(with_cwd(E1, &work)).await.unwrap();
+        assert_eq!(r.status, AdoptStatus::Adopted);
+        let s = hub.resolve(r.session_id.as_deref().unwrap()).unwrap();
+        assert_eq!((s.cwd.as_path(), s.pair(), s.info().title), (work.as_path(), Pair::Continue(E1.into()), None));
+        let spec = agent.specs.lock().unwrap()[0].clone();
+        assert_eq!((spec.agent_session_id.as_str(), spec.resume), (E1, true));
+        assert!(matches!(&s.read_after(0).unwrap()[0].body, EventBody::AgentSessionAdopted(a) if a.cwd == work.to_string_lossy() && a.title.is_none()));
+        // 기록에서 찾으면 준 폴더는 쓰지 않는다
+        {
+            let mut h = agent.history.lock().unwrap();
+            h.unreadable = None;
+            h.entries = vec![entry(E2, &work.join("src"), None, false, 1)];
+        }
+        let r = hub.adopt(with_cwd(E2, &work)).await.unwrap();
+        assert_eq!(hub.resolve(r.session_id.as_deref().unwrap()).unwrap().cwd, work.join("src"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

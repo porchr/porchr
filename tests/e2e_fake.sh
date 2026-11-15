@@ -2020,4 +2020,35 @@ kill "$SLEEPER" 2>/dev/null || true; wait "$SLEEPER" 2>/dev/null || true
 trap cleanup EXIT
 pass "기록이 없으면 띄우기 전에 MISSING(30일·보드, 세션에도), fork도, 기록을 모르면 띄우고 CLI 글이 그대로 보인다"
 
+# 기록을 읽지 못하면 id와 시작 폴더(--cwd)로 이어받는다 (검토 R3): 그 폴더의 세션, --resume <id> (대화가 없으면 CLI가 알린다).
+# 폴더가 없으면 --cwd를 알리는 오류, 이름으로는 안 된다. 기록에서 찾으면 --cwd는 쓰지 않는다
+A8=aaaaaaaa-0008-4008-8008-000000000008
+mv "$CLAUDE_CONFIG_DIR/projects" "$CLAUDE_CONFIG_DIR/projects.away"
+"$BIN" agent-sessions --all > /dev/null 2> "$TMP/unreadable.err" || true
+grep -q -- "--cwd" "$TMP/unreadable.err" || fail "목록을 못 읽으면 id와 폴더로 된다는 글: $(cat "$TMP/unreadable.err")"
+set +e
+"$BIN" new --agent-session "$A8" > /dev/null 2> "$TMP/nocwd.err"; NC=$?
+"$BIN" new --agent-session "바깥 세션" --cwd "$OUTB" > /dev/null 2> "$TMP/name-cwd.err"; NN=$?
+set -e
+[ "$NC" = 1 ] && grep -q -- "--cwd" "$TMP/nocwd.err" || fail "폴더 없이 id만: --cwd를 알린다 ($NC): $(cat "$TMP/nocwd.err")"
+[ "$NN" = 1 ] || fail "기록을 못 읽으면 이름으로는 이어받지 않는다"
+N0="$(argv_n)"
+P8="$(cd / && "$BIN" new --agent-session "$A8" --cwd "$OUTB")" || fail "id와 --cwd로 이어받기: $P8"
+mv "$CLAUDE_CONFIG_DIR/projects.away" "$CLAUDE_CONFIG_DIR/projects"
+[ "$(argv_n)" = "$((N0 + 1))" ] && tail -1 "$PORCHR_FAKE_ARGV_LOG" | grep -q -- '"--resume", "'"$A8"'"' || fail "--resume <id>로 띄운다: $(tail -1 "$PORCHR_FAKE_ARGV_LOG")"
+python3 -I - "$TMP/state/sessions/$P8/session.json" "$("$BIN" events "$P8")" "$A8" "$OUTB" <<'PY' || fail "id와 폴더로 이어받은 세션 (위 오류)"
+import json, sys
+m = json.load(open(sys.argv[1]))
+ev = [json.loads(l) for l in sys.argv[2].splitlines()]
+a8, outb = sys.argv[3:]
+assert (m["cwd"], m["agentSessionId"], m["started"]) == (outb, a8, True) and "title" not in m, m
+assert ev[0]["kind"] == "agent_session_adopted" and ev[0]["payload"] == {"agentSessionId": a8, "cwd": outb}, ev[0]
+prior = next(e["payload"] for e in ev if e["kind"] == "prior_conversation")
+assert "error" in prior and "text" not in prior, ("대화가 없으니 CLI가 끝났다: 받지 못한 까닭", prior)
+PY
+P1B="$("$BIN" new --agent-session "$A2" --fork --cwd "$OUTB")" || fail "기록에서 찾으면: $P1B"
+[ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["cwd"])' "$TMP/state/sessions/$P1B/session.json")" = "$OUTA/sub" ] || fail "기록에서 찾으면 --cwd는 쓰지 않는다"
+"$BIN" stop > /dev/null
+pass "기록을 못 읽으면 id와 --cwd로 이어받는다(--resume <id>, CLI가 알린다), 폴더가 없으면 --cwd를 알리고, 이름은 안 된다, 기록에서 찾으면 --cwd는 쓰지 않는다"
+
 echo "PASS"

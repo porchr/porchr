@@ -108,6 +108,7 @@ Read only by porchr-ui (the core accepts the table without looking inside).
 | `input` | `"show"`, `"hide"` | `"show"` | Whether the input box is shown at start. `porchr ui --input show\|hide` wins. A hidden input box comes back with `input.toggle` (porchr-nvim `<leader>ui`) |
 | `theme` | string | `"terminal"` | Theme name. See [Themes](#themes) |
 | `icons` | `"plain"`, `"nerd"` | `"plain"` | `nerd` uses Nerd Font glyphs (session states, tree folders, tools, block markers, the agent line). The terminal decides the font |
+| `transparent` | true, false | `false` | Don't paint the theme's background (`Normal`'s bg). Floating windows, the selected line and search highlights keep theirs. The window opacity is the terminal's (Ghostty `background-opacity`): a terminal doesn't make painted cells transparent, so a theme that paints its background (catppuccin) hides it |
 
 ### [board]
 

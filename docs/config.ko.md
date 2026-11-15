@@ -35,6 +35,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 | `trash/<id>/` | 지운 세션 (`porchr rm`, 세션 트리에서 지우기). 되살리려면 코어를 끄고 `sessions/`로 되돌린다 |
 | `index.sqlite` | 검색 색인. 지워도 된다: `porchr stop` 뒤 `porchr reindex`가 세션 기록에서 다시 만든다 |
 | `commands.json` | 에이전트·폴더마다 기억한 슬래시 명령 목록 (첫 질문 전 자동완성에 쓴다) |
+| `usage.json` | 에이전트마다 어느 세션에서든 에이전트 CLI가 마지막으로 알린 구독 사용률 (`porchr usage`, 머리줄). 코어를 끄고 지워도 된다: 에이전트가 다음에 알리면 다시 찬다 |
 
 그 밖의 변수 (개발·진단용):
 
@@ -107,6 +108,7 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 | `input` | `"show"`, `"hide"` | `"show"` | 켤 때 입력창을 보일지. `porchr ui --input show\|hide`가 먼저다. 숨긴 입력창은 `input.toggle`(porchr-nvim `<leader>ui`)로 다시 띄운다 |
 | `theme` | 글 | `"terminal"` | 테마 이름. [테마](#테마) 참고 |
 | `icons` | `"plain"`, `"nerd"` | `"plain"` | `nerd`면 Nerd Font 글리프를 쓴다 (세션 상태, 트리 폴더, 도구, 블록 머리표, 에이전트 줄). 글꼴은 터미널이 정한다 |
+| `transparent` | true, false | `false` | 테마의 바탕색(`Normal`의 bg)을 칠하지 않는다. 떠 있는 창·고른 줄·찾기 칠하기의 바탕은 그대로. 창의 불투명도는 터미널이 정한다 (Ghostty `background-opacity`): 터미널은 칠한 칸에 투명도를 주지 않아서 바탕을 칠하는 테마(catppuccin)에서는 비치지 않는다 |
 
 ### [board]
 

@@ -277,6 +277,13 @@ enum Cmd {
         #[arg(long, help = t!("help.search.json").into_owned())]
         json: bool,
     },
+    // 에이전트마다 가장 최근 구독 사용률 (로드맵 U-c): 어느 세션에서든 에이전트 CLI가 마지막으로 알린 값. 코어가 모은다
+    #[command(about = t!("help.usage").into_owned())]
+    Usage {
+        // `usage.get` 결과(UsageResult) 그대로 JSON 한 줄
+        #[arg(long, help = t!("help.usage.json").into_owned())]
+        json: bool,
+    },
     // 새 세션을 어떤 권한 모드로 띄울지 고른다 (처음 실행 창, ADR-0024. porchr-ui의 창·porchr-nvim `<leader>ap`와 같은 답).
     // 순서: 세션 옵션(new --permission-mode) > 설정 파일 [claude] default_permission_mode > 이 답 > 없음(claude 자기 설정)
     #[command(about = t!("help.setup").into_owned())]
@@ -440,6 +447,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Search { words, here, cwd, session, kind, limit, json } => cmd_search(&paths, words, here, cwd, session, kind, limit, json).await,
         Cmd::Reindex => cmd_reindex(&paths).await,
+        Cmd::Usage { json } => cmd_usage(&paths, json).await,
         Cmd::Board { session, path, json } => {
             let mut c = Client::connect(&paths, true).await?;
             let r: BoardResult = c.call_as(method::BOARD_GET, SessionRef { session_id: session }).await?;
@@ -941,6 +949,26 @@ fn handoff_state(h: &porchr_proto::FlowHandoffInfo) -> String {
     s
 }
 
+async fn cmd_usage(paths: &Paths, json: bool) -> Result<()> {
+    use porchr_proto::rpc::UsageResult;
+    let mut c = Client::connect(paths, true).await?;
+    let r: UsageResult = c.call_as(method::USAGE_GET, json!({})).await.map_err(usage_error)?;
+    if json {
+        println!("{}", serde_json::to_string(&r)?);
+    } else {
+        print!("{}", text::usage_text(&r, porchr_core::now_ms()));
+    }
+    Ok(())
+}
+
+/// `usage.get`의 오류: 그 메서드를 모르는 옛 코어면 날것 오류 대신 코어를 다시 띄우라고 (합치기 전 검토 R6). 다른 오류는 그대로
+fn usage_error(e: anyhow::Error) -> anyhow::Error {
+    if e.to_string().ends_with(&format!(" {})", porchr_proto::rpc::code::METHOD_NOT_FOUND)) {
+        return anyhow::anyhow!("{}", t!("cli.usage.old_core"));
+    }
+    e
+}
+
 async fn cmd_flow_ls(paths: &Paths, json: bool) -> Result<()> {
     use porchr_proto::rpc::FlowListResult;
     let mut c = Client::connect(paths, true).await?;
@@ -1302,6 +1330,19 @@ mod handoff_tests {
 
     fn turn(stop: &str, text: Option<&str>) -> TurnResult {
         TurnResult { turn_start_seq: 1, seq: 5, stop_reason: stop.into(), is_error: false, text: text.map(String::from) }
+    }
+
+    /// 합치기 전 검토 R6: `usage.get`을 모르는 옛 코어면 날것 오류(`unknown method … (code -32601)`) 대신 코어를 다시 띄우라는 안내.
+    /// 다른 오류는 그대로
+    #[test]
+    fn usage_on_an_old_core_says_to_restart_it() {
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        // 클라이언트의 RPC 오류 글: `<글> (code <코드>)`, 한국어는 `(코드 <코드>)` (porchr-client `rpc.error`)
+        for old in ["unknown method: usage.get (code -32601)", "모르는 메서드: usage.get (코드 -32601)"] {
+            let e = super::usage_error(anyhow::anyhow!("{old}")).to_string();
+            assert!(e.contains("usage.get을 모른다") && e.contains("porchr stop"), "{e}");
+        }
+        assert_eq!(super::usage_error(anyhow::anyhow!("x (코드 -32603)")).to_string(), "x (코드 -32603)");
     }
 
     /// 점검 B 고칠 것 2 (로드맵 P4-4b): 끝난 턴이 사용자 멈춤으로 글 없이 끝났는데 "아직 끝난 턴이 없다"고 했다

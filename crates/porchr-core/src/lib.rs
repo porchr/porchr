@@ -30,6 +30,7 @@ pub mod search;
 pub mod session;
 pub mod setup;
 pub mod store;
+pub mod usage;
 
 pub use log::now_ms;
 /// 글 언어 (어댑터 crate가 쓴다)

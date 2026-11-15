@@ -3,6 +3,7 @@
 use crate::adapter::{AgentAdapter, Answer, Author, ElicitationAnswer, McpServerSpec, SpawnSpec};
 use crate::board::{Op, OpError, SectionOp};
 use crate::commands::CommandCache;
+use crate::usage::UsageStore;
 use crate::config;
 use crate::index::Index;
 use crate::session::{Channels, Session, SessionChange, Want};
@@ -41,6 +42,8 @@ pub struct Hub {
     adapters: BTreeMap<&'static str, Arc<dyn AgentAdapter>>,
     index: Arc<dyn Index>,
     commands: Arc<CommandCache>,
+    /// 에이전트마다 가장 최근 구독 사용률 (`usage.get`, 로드맵 U-c)
+    usage: Arc<UsageStore>,
     sessions: Mutex<BTreeMap<String, Arc<Session>>>,
     /// porchr 바이너리. 있으면 에이전트에 porchr MCP 서버(`porchr mcp`, 맥락 보드 도구)를 붙인다 (ADR-0020)
     mcp_bin: OnceLock<PathBuf>,
@@ -157,8 +160,15 @@ impl Hub {
         let (events_tx, _) = broadcast::channel(1024);
         let (changes_tx, _) = broadcast::channel(64);
         let commands = Arc::new(CommandCache::open(paths.state.join("commands.json")));
+        let usage = Arc::new(UsageStore::open(paths.state.join("usage.json")));
         let board_sections = crate::board::Sections::new(load_board_sections(&paths.config));
-        let ch = Channels { events: events_tx.clone(), changes: changes_tx.clone(), commands: commands.clone(), board_sections: board_sections.clone() };
+        let ch = Channels {
+            events: events_tx.clone(),
+            changes: changes_tx.clone(),
+            commands: commands.clone(),
+            usage: usage.clone(),
+            board_sections: board_sections.clone(),
+        };
         let mut sessions = BTreeMap::new();
         let mut skipped_old = 0;
         if let Ok(rd) = std::fs::read_dir(paths.sessions_dir()) {
@@ -217,6 +227,7 @@ impl Hub {
             adapters: adapters.into_iter().map(|a| (a.name(), a)).collect(),
             index,
             commands,
+            usage,
             sessions: Mutex::new(sessions),
             mcp_bin: OnceLock::new(),
             board_sections,
@@ -489,8 +500,14 @@ impl Hub {
             events: self.events_tx.clone(),
             changes: self.changes_tx.clone(),
             commands: self.commands.clone(),
+            usage: self.usage.clone(),
             board_sections: self.board_sections.clone(),
         }
+    }
+
+    /// 에이전트마다 가장 최근 구독 사용률 (`usage.get`, 로드맵 U-c)
+    pub fn usage(&self) -> porchr_proto::rpc::UsageResult {
+        self.usage.get()
     }
 
     pub fn list(&self) -> Vec<SessionInfo> {
@@ -2118,6 +2135,100 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
+    /// 로드맵 U-c: 어느 세션의 `rate_limit`이든 에이전트마다 가장 최근 값으로 모은다. 값이 다를 때만 `usage.changed`, `/clear`로 가른
+    /// 새 세션에 다시 내는 앞 세션의 값은 받은 값이 아니라 모으지 않는다. 코어가 다시 떠도 남는다 (`usage.json`).
+    /// 가른 새 세션의 머리줄: 모델 표시 이름은 그 모델의 것 (이름 없는 모델로 바뀌었으면 앞 이름을 넘기지 않는다)
+    #[test]
+    fn usage_is_collected_from_every_session_and_the_clear_copy_is_silent() {
+        use porchr_proto::{RateLimit, SessionStatePatch};
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let mut changes = hub.changes_tx.subscribe();
+        let usage_changes = |rx: &mut broadcast::Receiver<SessionChange>| -> Vec<porchr_proto::rpc::AgentUsage> {
+            std::iter::from_fn(|| rx.try_recv().ok()).filter_map(|c| if let SessionChange::Usage(u) = c { Some(*u) } else { None }).collect()
+        };
+        let rate = |five: f64| RateLimit { status: Some("allowed".into()), five_hour: Some(five), ..Default::default() };
+        assert!(hub.usage().agents.is_empty());
+        let a = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        let b = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        hub.prompt(&a, "하나".into(), &Author::user(None)).unwrap();
+        hub.prompt(&b, "둘".into(), &Author::user(None)).unwrap();
+        let (sa, sb) = (adapter.sink(0), adapter.sink(1));
+        sa.event(EventBody::RateLimit(rate(0.1)));
+        let got = usage_changes(&mut changes);
+        assert_eq!(got.iter().map(|u| (u.agent.as_str(), u.session_id.as_str(), u.rate_limit.five_hour)).collect::<Vec<_>>(), [("claude", a.id.as_str(), Some(0.1))]);
+        let a_ts = a.read_after(0).unwrap().iter().rev().find(|e| e.body.kind() == "rate_limit").unwrap().ts;
+        assert_eq!(got[0].ts, a_ts, "받은 때 = 그 이벤트의 ts");
+        sb.event(EventBody::RateLimit(rate(0.1)));
+        assert!(usage_changes(&mut changes).is_empty(), "같은 값이면 알리지 않는다");
+        assert_eq!(hub.usage().agents[0].session_id, b.id, "받은 때·세션은 고친다");
+        sb.event(EventBody::RateLimit(rate(0.2)));
+        assert_eq!(usage_changes(&mut changes).len(), 1);
+        // b에서 /clear: 새 세션에 사용률을 다시 내지만 알리지 않는다. 모델이 이름 없는 모델로 바뀌었으면 이름을 넘기지 않는다
+        sb.event(EventBody::SessionState(SessionStatePatch { model: Some("claude-opus-5-5".into()), model_name: Some("Opus 5.5".into()), ..Default::default() }));
+        sb.event(EventBody::SessionState(SessionStatePatch { model: Some("claude-x".into()), ..Default::default() }));
+        turn_end(&sb, &b.id, None);
+        hub.prompt(&b, "/clear".into(), &Author::user(None)).unwrap();
+        let new_id = uuid::Uuid::new_v4().to_string();
+        turn_end(&sb, &new_id, Some("clear"));
+        let c = hub.resolve(&new_id).expect("가른 새 세션");
+        let ev = c.read_after(0).unwrap();
+        assert!(ev.iter().any(|e| matches!(&e.body, EventBody::RateLimit(r) if *r == rate(0.2))), "앞 세션의 사용률을 다시 낸다");
+        let state = ev.iter().find_map(|e| if let EventBody::SessionState(p) = &e.body { Some(p.clone()) } else { None }).unwrap();
+        assert_eq!((state.model.as_deref(), state.model_name.as_deref()), (Some("claude-x"), None), "이름 없는 모델로 바뀌면 앞 이름을 지운다");
+        assert!(usage_changes(&mut changes).is_empty(), "/clear의 다시 내기는 같은 값");
+        assert_eq!(hub.usage().agents[0].session_id, b.id, "다시 내기는 받은 값이 아니다: 받은 세션은 b 그대로 (검토 R1)");
+        // 코어가 다시 떠도 남는다: 내용이 마지막으로 바뀐 때의 값·세션
+        drop((sa, sb, c, a, b));
+        drop(hub);
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let u = hub.usage();
+        assert_eq!(u.agents.len(), 1);
+        assert_eq!((u.agents[0].rate_limit.five_hour, u.agents[0].agent.as_str()), (Some(0.2), "claude"));
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 합치기 전 검토 R1: `/clear` 가르기가 새 세션에 다시 내는 앞 세션의 사용률은 받은 값이 아니다. A가 옛 값, B가 새 값을 알린 뒤
+    /// A에서 `/clear`(API 호출 없음)해도 `usage.get`·`usage.json`은 B의 새 값 그대로, 알림도 없다
+    #[test]
+    fn clear_copy_does_not_roll_back_newer_usage() {
+        use porchr_proto::RateLimit;
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let mut changes = hub.changes_tx.subscribe();
+        let rate = |five: f64| RateLimit { status: Some("allowed".into()), five_hour: Some(five), ..Default::default() };
+        let a = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        let b = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        hub.prompt(&a, "하나".into(), &Author::user(None)).unwrap();
+        hub.prompt(&b, "둘".into(), &Author::user(None)).unwrap();
+        let (sa, sb) = (adapter.sink(0), adapter.sink(1));
+        sa.event(EventBody::RateLimit(rate(0.1)));
+        turn_end(&sa, &a.id, None);
+        sb.event(EventBody::RateLimit(rate(0.4)));
+        let before = hub.usage();
+        assert_eq!((before.agents[0].rate_limit.five_hour, before.agents[0].session_id.as_str()), (Some(0.4), b.id.as_str()));
+        while changes.try_recv().is_ok() {}
+        // A에서 /clear: 가른 새 세션 맨 앞에 A의 옛 0.1을 다시 낸다 (머리줄을 채우려고)
+        hub.prompt(&a, "/clear".into(), &Author::user(None)).unwrap();
+        let new_id = uuid::Uuid::new_v4().to_string();
+        turn_end(&sa, &new_id, Some("clear"));
+        let c = hub.resolve(&new_id).expect("가른 새 세션");
+        assert!(c.read_after(0).unwrap().iter().any(|e| matches!(&e.body, EventBody::RateLimit(r) if *r == rate(0.1))), "새 세션 머리줄에는 앞 세션의 값");
+        let notes: Vec<Option<f64>> =
+            std::iter::from_fn(|| changes.try_recv().ok()).filter_map(|c| if let SessionChange::Usage(u) = c { Some(u.rate_limit.five_hour) } else { None }).collect();
+        assert!(notes.is_empty(), "다시 내기는 받은 값이 아니라 알리지 않는다: {notes:?}");
+        assert_eq!(hub.usage(), before, "usage.get은 B의 새 값·때·세션 그대로");
+        let saved: porchr_proto::rpc::UsageResult = serde_json::from_slice(&std::fs::read(paths.state.join("usage.json")).unwrap()).unwrap();
+        assert_eq!(saved, before, "usage.json도");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
     /// 세션 정보 창이 보이는 에이전트 대화 id: 띄우기 전에는 없고, 처음 띄우면 세션 id, 에이전트가 대화 id를 바꿨으면(가르지 못했을 때) 그 id
     #[test]
     fn session_info_carries_the_agent_conversation_id() {
@@ -2630,7 +2741,13 @@ mod tests {
             spawned_by: None,
         };
         store::write_meta(&dir, &meta).unwrap();
-        let ch = Channels { events: broadcast::channel(8).0, changes: broadcast::channel(8).0, commands: Arc::new(CommandCache::memory()), board_sections: Default::default() };
+        let ch = Channels {
+            events: broadcast::channel(8).0,
+            changes: broadcast::channel(8).0,
+            commands: Arc::new(CommandCache::memory()),
+            usage: Arc::new(UsageStore::memory()),
+            board_sections: Default::default(),
+        };
         let s = Session::open(meta, dir, &ch, Arc::new(crate::index::NoIndex)).unwrap();
         s.begin_turn(question);
         for (i, a) in answers.iter().enumerate() {

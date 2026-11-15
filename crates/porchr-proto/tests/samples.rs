@@ -182,7 +182,22 @@ pub fn bodies() -> Vec<EventBody> {
         EventBody::SessionCleared(SessionCleared { cleared_from: None, cleared_to: Some("5cc15978-2144-4a8d-bf4f-51561fa43bf9".into()), trigger: Some("clear".into()) }),
         EventBody::SessionCleared(SessionCleared { cleared_from: Some("0195a2ae-4af5-4544-8295-dd4f2c97f8a8".into()), cleared_to: None, trigger: Some("clear".into()) }),
         EventBody::PromptSuggestion(PromptSuggestion { suggestion: "시험도 돌려 줘".into() }),
-        EventBody::RateLimit(RateLimit { status: Some("allowed".into()), five_hour: Some(0.04), seven_day: Some(0.09), resets_at: Some(1793457600) }),
+        EventBody::RateLimit(RateLimit { status: Some("allowed".into()), five_hour: Some(0.04), seven_day: Some(0.09), resets_at: Some(1793457600), ..Default::default() }),
+        // 한도 창마다 (로드맵 U-c)
+        EventBody::RateLimit(RateLimit {
+            status: Some("allowed".into()),
+            five_hour: Some(0.09),
+            seven_day: Some(0.22),
+            resets_at: Some(1794733800),
+            windows: vec![
+                RateWindow { name: "five_hour".into(), utilization: Some(0.09), resets_at: Some(1794733800), status: Some("allowed".into()) },
+                RateWindow { name: "seven_day".into(), utilization: Some(0.22), resets_at: Some(1795021200), status: Some("allowed".into()) },
+            ],
+            limit_type: Some("five_hour".into()),
+            overage_status: Some("rejected".into()),
+            overage_disabled_reason: Some("org_level_disabled_until".into()),
+            using_overage: Some(false),
+        }),
         EventBody::error("에이전트를 띄우지 못했다"),
     ]
 }

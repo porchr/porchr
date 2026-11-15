@@ -6,7 +6,15 @@
 - 턴 도중 interrupt를 받으면 진짜 claude처럼 끝낸다: 기다리던 권한 요청은 control_cancel_request로 거두고,
   control_response와 result(error_during_execution, aborted_streaming)를 낸다
 - `--prompt-suggestions true`로 띄웠고 PORCHR_FAKE_SUGGESTION이 있으면 턴마다 끝에 그 글로 prompt_suggestion을 낸다
-- 제어 요청 initialize에는 같은 폴더의 `control_initialize.jsonl`에 녹화된 답(슬래시 명령 목록)으로 답한다
+- 제어 요청 initialize에는 같은 폴더의 `control_initialize.jsonl`에 녹화된 답(슬래시 명령 목록, 모델 목록 `models[]`)으로 답한다.
+  녹화된 답에 `models[]`가 없으면 진짜(Claude Code 2.1.32x)의 목록 몇 줄을 넣는다 (로드맵 U-c: 머리줄의 모델 표시 이름)
+- API를 부르는 턴(녹화의 턴, 각본 턴, 다른 세션의 글로 연 턴)마다 result 바로 앞에 `rate_limit_event`를 진짜 모양으로 낸다 (로드맵 U-c,
+  Claude Code 2.1.32x 기록): 녹화의 `rate_limit_event` 줄은 쓰지 않는다. `rate_limit_info`는 PORCHR_FAKE_USAGE_FILE(JSON 파일, 턴마다
+  읽는다: 시험이 코어를 다시 띄우지 않고 값을 바꾼다)이 있으면 그 내용 그대로(키 차례도), 없으면 실제 기록의 값
+- 모델 (로드맵 U-c): get_settings 답의 `applied.model`, `/clear` 뒤의 init, 각본·MCP 호출·다른 세션의 글로 연 턴의 답은 녹화의 첫 init
+  모델(실제 id, 없으면 `claude-opus-5-5`)이다 (진짜처럼: CLI가 정한 모델의 실제 id, `/clear`는 모델을 바꾸지 않는다).
+  PORCHR_FAKE_ANSWER_MODEL이 있으면 plan 모드처럼 init은 그대로 두고 그 모델이 답한다: 본 에이전트 답의 `message.model`,
+  `message_start`, result `modelUsage`의 칸 이름이 그 모델 (Claude Code 2.1.325가 plan 모드에서 별칭 규칙으로 답하는 모델을 바꾼 모양)
 - `--mcp-config`의 stdio 서버(porchr MCP)를 진짜 claude처럼 띄워 initialize·tools/list를 한다. 제어 요청 mcp_status에는
   그 서버를 connected로 답한다. PORCHR_FAKE_MCP_CALLS(JSON 목록 `[{"name": "board_add", "arguments": {...}}]`)가 있으면
   첫 턴 앞에 차례로 부른다: assistant tool_use를 내고, 곧바로 tools/call(`_meta."claudecode/toolUseId"`)을 하고, tool_result를 낸다
@@ -185,11 +193,70 @@ def peer_turn(peer):
              "origin": {"kind": "peer", "from": "uds:/tmp/cc-socks/4242.sock", "verifiedPeerPid": 4242, "msg_id": str(uuid.uuid4()),
                         "name": name, "fromMode": "prompting", "body": body}})
     reply = peer.get("reply", "pong")
-    out({"type": "assistant", "message": {"id": "msg_peer", "role": "assistant", "model": "fake", "content": [{"type": "text", "text": reply}]},
+    out({"type": "assistant", "message": {"id": "msg_peer", "role": "assistant", "model": ANSWER_MODEL, "content": [{"type": "text", "text": reply}]},
          "parent_tool_use_id": None, "session_id": "fake"})
+    out(usage_event())
     out({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 1, "num_turns": 1, "result": reply,
          "stop_reason": "end_turn", "session_id": "fake", "total_cost_usd": 0, "usage": {"input_tokens": 0, "output_tokens": 0}})
     out({"type": "command_lifecycle", "command_uuid": cmd, "state": "completed", "uuid": str(uuid.uuid4()), "session_id": "fake"})
+
+
+# 실제 rate_limit_event의 rate_limit_info (Claude Code 2.1.32x 기록 그대로)
+USAGE_DEFAULT = {"status": "allowed", "resetsAt": 1794733800, "rateLimitType": "five_hour", "overageStatus": "rejected",
+                 "overageDisabledReason": "org_level_disabled_until", "isUsingOverage": False,
+                 "unifiedWindows": {"five_hour": {"utilization": 0.09, "resetsAt": 1794733800, "status": "allowed"},
+                                    "seven_day": {"utilization": 0.22, "resetsAt": 1795021200, "status": "allowed"}}}
+# 진짜 initialize 답의 models[] 몇 줄 (Claude Code 2.1.32x): 녹화된 답에 없을 때
+MODELS_DEFAULT = [{"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)"},
+                  {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5"},
+                  {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku 5.5"},
+                  {"value": "claude-opus-4-8", "resolvedModel": "claude-opus-4-8", "displayName": "Opus 4.8"}]
+
+
+def fixture_model(path):
+    """녹화의 첫 init 모델 (없으면 claude-opus-5-5)"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                m = json.loads(line).get("msg") or {}
+                if m.get("type") == "system" and m.get("subtype") == "init" and m.get("model"):
+                    return m["model"]
+    except (OSError, KeyError):
+        pass
+    return "claude-opus-5-5"
+
+
+MODEL = fixture_model(os.environ.get("PORCHR_FAKE_FIXTURE", ""))
+ANSWER_MODEL = os.environ.get("PORCHR_FAKE_ANSWER_MODEL") or MODEL
+
+
+def answering(msg):
+    """녹화의 줄을 답하는 모델로 (PORCHR_FAKE_ANSWER_MODEL): init은 그대로"""
+    if ANSWER_MODEL == MODEL:
+        return msg
+    t = msg.get("type")
+    if t == "assistant" and not msg.get("parent_tool_use_id") and (msg.get("message") or {}).get("model") == MODEL:
+        return {**msg, "message": {**msg["message"], "model": ANSWER_MODEL}}
+    if t == "stream_event" and (msg.get("event") or {}).get("type") == "message_start" and not msg.get("parent_tool_use_id"):
+        ev = msg["event"]
+        return {**msg, "event": {**ev, "message": {**ev["message"], "model": ANSWER_MODEL}}}
+    if t == "result" and isinstance(msg.get("modelUsage"), dict):
+        usage = {(ANSWER_MODEL if k == MODEL else k): ({**v, "canonicalModel": ANSWER_MODEL} if k == MODEL else v) for k, v in msg["modelUsage"].items()}
+        return {**msg, "modelUsage": usage}
+    return msg
+
+
+def usage_event():
+    """턴마다 내는 rate_limit_event (PORCHR_FAKE_USAGE_FILE이 있으면 그 내용)"""
+    info = USAGE_DEFAULT
+    path = os.environ.get("PORCHR_FAKE_USAGE_FILE")
+    if path:
+        try:
+            with open(path, encoding="utf-8") as f:
+                info = json.load(f)
+        except (OSError, ValueError):
+            pass
+    return {"type": "rate_limit_event", "rate_limit_info": info, "uuid": str(uuid.uuid4()), "session_id": "fake"}
 
 
 def limit_turn(m, cfg):
@@ -292,7 +359,7 @@ def control(m):
         reply_ok(m, {"mcpServers": [{"name": s.name, "status": "connected"} for s in servers]})
     elif sub == "get_settings":
         reply_ok(m, {"effective": {"model": "opus"}, "sources": [{"source": "userSettings", "settings": {"model": "opus", **((limit or {}).get("settings") or {})}}],
-                     "applied": {"model": "claude-opus-fake", "effort": effort[0], "advisor": None}})
+                     "applied": {"model": MODEL, "effort": effort[0], "advisor": None}})
     elif sub == "initialize":
         reply_ok(m, {**initialize_response(fixture), "current_permission_mode": MODE[0]})
     elif sub == "file_suggestions":
@@ -342,6 +409,9 @@ def interrupted(m, pending_request_id=None):
 def play(turn):
     """한 턴을 낸다. 끝까지 냈으면 True, stdin이 닫혔으면 False"""
     for msg in turn:
+        # 사용률은 녹화의 값이 아니라 usage_event로 (result 바로 앞)
+        if msg.get("type") == "rate_limit_event":
+            continue
         while True:
             try:
                 m = inbox.get_nowait()
@@ -354,7 +424,9 @@ def play(turn):
                 return True
             # 턴 도중의 제어 요청에도 답한다 (진짜처럼)
             control(m)
-        out(msg)
+        if msg.get("type") == "result":
+            out(usage_event())
+        out(answering(msg))
         time.sleep(DELAY)
         if msg.get("type") == "control_request":
             while True:
@@ -417,7 +489,7 @@ def clear_conversation(m):
     SESSION[0] = new
     out({"type": "system", "subtype": "hook_started", "hook_id": "h1", "hook_name": "SessionStart:clear", "hook_event": "SessionStart", "uuid": str(uuid.uuid4()), "session_id": new})
     out({"type": "system", "subtype": "hook_response", "hook_id": "h1", "hook_name": "SessionStart:clear", "hook_event": "SessionStart", "output": "", "stdout": "", "stderr": "", "exit_code": 0, "outcome": "success", "uuid": str(uuid.uuid4()), "session_id": new})
-    out({"type": "system", "subtype": "init", "cwd": os.getcwd(), "session_id": new, "tools": [], "mcp_servers": [], "model": "claude-fake", "permissionMode": "default", "slash_commands": [], "apiKeySource": "none", "claude_code_version": "fake"})
+    out({"type": "system", "subtype": "init", "cwd": os.getcwd(), "session_id": new, "tools": [], "mcp_servers": [], "model": MODEL, "permissionMode": "default", "slash_commands": [], "apiKeySource": "none", "claude_code_version": "fake"})
     out({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 1, "num_turns": 0, "result": "", "stop_reason": None, "session_id": new, "total_cost_usd": 0, "usage": {"input_tokens": 0, "output_tokens": 0}})
 
 
@@ -459,7 +531,7 @@ def call_tools(servers, turn_no, calls):
             continue
         args = fill(c["arguments"])
         tid = f"toolu_fake_{turn_no}_{i}"
-        out({"type": "assistant", "message": {"id": f"msg_fake_{turn_no}_{i}", "role": "assistant", "model": "fake",
+        out({"type": "assistant", "message": {"id": f"msg_fake_{turn_no}_{i}", "role": "assistant", "model": ANSWER_MODEL,
              "content": [{"type": "tool_use", "id": tid, "name": f"mcp__{server_name}__{c['name']}", "input": args}]},
              "parent_tool_use_id": None, "session_id": "fake"})
         r = s.request("tools/call", {"name": c["name"], "arguments": args, "_meta": {"claudecode/toolUseId": tid}})
@@ -518,8 +590,9 @@ def play_script(servers, n, script):
     time.sleep(float(script.get("sleep", 0)))
     reply = script.get("reply", "")
     if reply:
-        out({"type": "assistant", "message": {"id": f"msg_script_{n}", "role": "assistant", "model": "fake",
+        out({"type": "assistant", "message": {"id": f"msg_script_{n}", "role": "assistant", "model": ANSWER_MODEL,
              "content": [{"type": "text", "text": reply}]}, "parent_tool_use_id": None, "session_id": "fake"})
+    out(usage_event())
     out({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 1, "num_turns": 1, "result": reply,
          "stop_reason": "end_turn", "session_id": "fake", "total_cost_usd": 0, "usage": {"input_tokens": 0, "output_tokens": 0}})
 
@@ -536,10 +609,11 @@ def initialize_response(fixture):
                     email = os.environ.get("PORCHR_FAKE_ACCOUNT_EMAIL")
                     if email and isinstance(r.get("account"), dict):
                         r["account"]["email"] = email
+                    r.setdefault("models", MODELS_DEFAULT)
                     return r
     except OSError:
         pass
-    return {"commands": []}
+    return {"commands": [], "models": MODELS_DEFAULT}
 
 
 def main():

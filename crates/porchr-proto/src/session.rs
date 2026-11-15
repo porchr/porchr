@@ -44,8 +44,15 @@ impl SessionState {
 pub struct SessionStatePatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<SessionState>,
+    /// 지금 답하는 모델 (로드맵 U-c): 본 에이전트의 마지막 답이 쓴 모델, 아직 답이 없으면 CLI가 정한 모델.
+    /// init 모델이 바뀌면(`/model`) 그것
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// 지금 모델의 표시 이름 (로드맵 U-c, 머리줄 `[Opus 5.5]`): 에이전트 CLI가 준 이름 그대로 (Claude: `initialize` 답 `models[]`에서
+    /// `model`과 같은 모델의 `displayName`). CLI가 이름을 주지 않는 모델이면 없다 (받는 쪽은 `model`을 보인다).
+    /// `model`이 든 patch의 이름은 같은 patch의 `model_name`이다 (없으면 그 모델의 이름은 없다). `model_name`만 든 patch는 이름만 바꾼다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
     /// "subscription" 또는 "api_key:<출처>"
@@ -168,19 +175,53 @@ pub struct PendingPermission {
     pub options: Vec<PermissionOption>,
 }
 
-/// 구독 사용률. 값은 0~1 비율이다
+/// 구독 사용률. 값은 0~1 비율이다. 에이전트 CLI가 준 값 그대로 옮긴다 (Claude: `rate_limit_event`의 `rate_limit_info`)
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RateLimit {
+    /// 지금 가장 가까운 한도의 상태 (Claude: `allowed`, `allowed_warning`, `rejected`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub five_hour: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seven_day: Option<f64>,
-    /// 유닉스 시각 (초)
+    /// 지금 가장 가까운 한도가 풀리는 때. 유닉스 시각 (초)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<u64>,
+    /// 한도 창마다 (로드맵 U-c): `five_hour`, `seven_day`, 나머지 이름순 (정해진 차례. Claude: `unifiedWindows`).
+    /// 옛 기록(U-c 전)에는 없다: 받는 쪽은 `fiveHour`·`sevenDay`를 쓴다
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<RateWindow>,
+    /// 지금 가장 가까운 한도의 창 이름 (Claude `rateLimitType`: `five_hour` 등)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_type: Option<String>,
+    /// 한도를 넘은 뒤의 추가 사용량 상태 (Claude `overageStatus`: `allowed`, `rejected` 등), 그대로
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overage_status: Option<String>,
+    /// 추가 사용량을 못 쓰는 까닭 (Claude `overageDisabledReason`), 그대로
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overage_disabled_reason: Option<String>,
+    /// 지금 추가 사용량을 쓰는 중 (Claude `isUsingOverage`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub using_overage: Option<bool>,
+}
+
+/// 한도 창 하나 (로드맵 U-c). 값은 에이전트가 준 그대로
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RateWindow {
+    /// 창 이름 (Claude: `five_hour`, `seven_day`)
+    pub name: String,
+    /// 쓴 비율 0~1
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utilization: Option<f64>,
+    /// 이 창이 풀리는 때. 유닉스 시각 (초)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<u64>,
+    /// 이 창의 상태 (Claude: `allowed`, `allowed_warning`, `rejected`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 /// 세션 이름의 출처

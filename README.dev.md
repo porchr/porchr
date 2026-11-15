@@ -64,6 +64,16 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - 띄우기만 한 프로세스: `started`는 첫 질문을 보냈을 때 켠다 (`Hub::send_prompt` → `Session::note_prompted`). Claude Code는 첫 턴이 돌 때 대화 기록을 써서, 질문 없이 끝난 프로세스의 대화는 `--resume`할 수 없다
 - RPC는 연결마다 차례대로 답한다: 권한 모드 바꾸기가 claude를 띄우는 동안(몇 초) 같은 연결의 다음 요청은 기다린다
 
+## 구독 사용량·모델 표시 이름 (로드맵 U-c)
+
+- 값은 에이전트 CLI가 준 것뿐이다 (porchr는 회사 API를 부르지 않는다). Claude: API 응답마다 오는 `rate_limit_event` → `rate_limit` 이벤트 (`normalize.rs` `rate_limit`, 창 `windows`는 `five_hour`·`seven_day`·나머지 이름순: serde_json은 키를 이름순으로 두어 CLI의 차례가 남지 않는다. `preserve_order`는 켜지 않는다: 켜면 porchr가 쓰는 JSON의 키 차례가 모두 바뀐다)
+- 모으기: 어느 세션이든 에이전트가 알린 `rate_limit`을 남길 때마다(`Session`의 `AgentSink::event`) `usage.rs`의 `UsageStore::note`. `/clear`로 가른 새 세션 머리줄에 코어가 다시 내는 앞 세션의 값은 받은 값이 아니라 모으지 않는다 (그사이 다른 세션이 알린 새 값을 되돌리지 않게). 에이전트마다 가장 최근 값 하나. 내용이 앞 값과 다를 때만 `usage.changed`(`SessionChange::Usage`, 모든 연결)와 `<state>/usage.json` 쓰기(임시 파일 + rename), 같은 값이면 메모리의 받은 때·세션만 고친다 → 다시 뜬 코어의 받은 때·세션은 그 값이 처음 온 때·세션
+- 머리줄의 모델(`session_state.model`) = CLI가 알린 지금 답하는 모델 (`normalize.rs` `ModelNow`): 본 에이전트의 답(`message.model`, 서브에이전트·`<synthetic>`은 빼고)이 지금 모델과 다르면 그것, `init`의 모델이 그 프로세스의 앞 `init`과 달라지면(`/model`) 그것, 둘 다 아직 없으면 `get_settings` 답의 `applied.model`, 그 뒤에도 다시 물은 `applied.model`이 앞 답과 달라졌으면(`/model` 뒤 턴 끝) 그것. plan 모드에서 Claude Code는 별칭 규칙으로 답하는 모델을 바꾸는데(haiku → sonnet) `-p`의 `init`은 그대로라서, porchr는 그 규칙을 따라 만들지 않고 답을 본다. 모델이 바뀐 턴에 effort를 다시 묻는 것은 `init`의 모델 기준 그대로
+- 모델 표시 이름: `initialize` 답 `models[]`에서 그 모델의 줄 (`resolvedModel`이나 `value`가 같은 줄, `default` 줄은 맨 나중) → `session_state.modelName`. 모델이 바뀌면 이름을 모델과 같은 patch에 싣고, 이름이 없는 모델이면 이름 없이 모델만: 받는 쪽은 `model`이 온 patch의 `modelName`으로 바꾼다 (코어의 `merge_agent_state`도)
+- 문맥 사용량(`usage_update`) = Claude Code 터미널 상태줄의 셈 (`normalize.rs` `ContextUsage`, 2.1.325로 맞대 보았다): `used`는 본 에이전트의 마지막 답 usage의 `input + cache_creation + cache_read`(출력은 빼고, `iterations`가 있으면 마지막 것), `size`는 그 답을 한 모델의 `result.modelUsage[모델].contextWindow`(그 프로세스에서 마지막으로 안 값, 모르면 내지 않는다. 칸 이름이 답의 모델 id와 다르면 칸의 `canonicalModel`로도 맞대고, `modelUsage`에 모델이 하나뿐이면 그 창). 답마다 내고(같은 값은 빼고) 턴 끝에는 누적 비용과 같이
+- RPC: `usage.get`, 알림 `usage.changed`. CLI `porchr usage` (`--json`이면 `UsageResult` 그대로)
+- 가짜 claude는 API를 부르는 턴마다 result 앞에 진짜 모양의 `rate_limit_event`를 낸다 (녹화의 줄 대신). 값은 `PORCHR_FAKE_USAGE_FILE`(턴마다 읽는다: 코어를 다시 띄우지 않고 바꾼다), 없으면 실제 기록의 값. initialize 답에는 녹화의 `models[]`. `get_settings`의 `applied.model`·`/clear` 뒤 init·각본 턴의 답은 녹화의 첫 init 모델이고, `PORCHR_FAKE_ANSWER_MODEL`이면 plan 모드처럼 init은 그대로 두고 그 모델이 답한다 (`message.model`·`message_start`·`modelUsage` 칸 이름)
+
 ## 검색 (ADR-0026)
 
 - 색인에 넣는 곳은 `Session::index_search` 하나다: 넣은 마지막 seq 뒤를 JSONL에서 읽어 `search::message_docs`로 묶는다. 턴 끝(`turn_ended`를 알리기 전), 프로세스가 끝날 때, 코어 시작(`Hub::spawn_search_catch_up`, 뒤에서)에 부른다. 턴이 도는 중이면 마지막으로 끝난 턴까지만

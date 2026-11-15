@@ -199,6 +199,12 @@ help.search.limit:
 help.search.json:
   en: "One JSON line per result (to pipe into fzf or jq)"
   ko: "결과마다 JSON 한 줄 (fzf·jq로 잇는다)"
+help.usage:
+  en: "The latest subscription usage per agent, as the agent CLI last reported it in any session (the core collects it): each limit window's use, reset time and state, overage, when it came and from which session"
+  ko: "에이전트마다 가장 최근 구독 사용률 (어느 세션에서든 에이전트 CLI가 마지막으로 알린 값, 코어가 모은다): 한도 창마다 쓴 비율·풀리는 때·상태, 추가 사용량, 받은 때와 세션"
+help.usage.json:
+  en: "Print the usage.get result (UsageResult) as one JSON line"
+  ko: "usage.get 결과(UsageResult) 그대로 JSON 한 줄"
 help.setup:
   en: "Choose the permission mode new sessions start with (the first-run dialog, ADR-0024; the same answer as the porchr-ui dialog and porchr-nvim `<leader>ap`). Order: session option (new --permission-mode) > config file [claude] default_permission_mode > this answer > none (claude's own settings)"
   ko: "새 세션을 어떤 권한 모드로 띄울지 고른다 (처음 실행 창, ADR-0024. porchr-ui의 창·porchr-nvim `<leader>ap`와 같은 답). 순서: 세션 옵션(new --permission-mode) > 설정 파일 [claude] default_permission_mode > 이 답 > 없음(claude 자기 설정)"
@@ -731,6 +737,33 @@ text.kind.output:
 text.kind.message:
   en: "message"
   ko: "받은 글"
+text.usage.none:
+  en: "(no usage received yet: no agent has reported it. It comes with an agent's answer)"
+  ko: "(받은 사용량이 없다: 에이전트가 아직 한 번도 알리지 않았다. 에이전트가 답할 때 온다)"
+text.usage.agent:
+  en: "%{agent}  received %{time} · session %{session}"
+  ko: "%{agent}  받은 때 %{time} · 세션 %{session}"
+text.usage.status:
+  en: "status %{status}"
+  ko: "상태 %{status}"
+text.usage.status_limit:
+  en: "status %{status} (nearest limit %{limit})"
+  ko: "상태 %{status} (가장 가까운 한도 %{limit})"
+text.usage.resets:
+  en: "resets %{time}"
+  ko: "풀리는 때 %{time}"
+text.usage.reset_passed:
+  en: "(passed)"
+  ko: "(지남)"
+cli.usage.old_core:
+  en: "the core doesn't know usage.get (an older porchr core). Restart it with this version: porchr stop (when no turn is running), then run porchr usage again"
+  ko: "코어가 usage.get을 모른다 (옛 판의 코어). 이 판으로 코어를 다시 띄운다: porchr stop (도는 턴이 없을 때) 뒤 porchr usage를 다시"
+text.usage.overage:
+  en: "overage: %{status}"
+  ko: "추가 사용량: %{status}"
+text.usage.overage_using:
+  en: "in use now"
+  ko: "지금 쓰는 중"
 text.setup.title:
   en: "%{agent} permission mode"
   ko: "%{agent} 권한 모드"

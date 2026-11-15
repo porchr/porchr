@@ -385,6 +385,60 @@ pub fn local_time(ms: u64) -> String {
     format!("{:02}-{:02} {:02}:{:02}", tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
 }
 
+/// `porchr usage` (로드맵 U-c): 에이전트마다 받은 때·세션, 상태, 한도 창마다 쓴 비율·풀리는 때·상태, 추가 사용량.
+/// 창 이름·상태 값은 에이전트 CLI가 준 그대로 (모르는 창도 보인다). 창이 없는 값(옛 CLI)이면 5시간·7일 칸.
+/// 풀리는 때가 `now_ms`보다 앞인 창은 "지남"을 붙인다: 받은 뒤 답이 없었으면 그 창의 값은 옛 값이다 (합치기 전 검토 R6)
+pub fn usage_text(r: &porchr_proto::rpc::UsageResult, now_ms: u64) -> String {
+    if r.agents.is_empty() {
+        return format!("{}\n", t!("text.usage.none"));
+    }
+    let mut out = String::new();
+    for a in &r.agents {
+        let u = &a.rate_limit;
+        out.push_str(&format!("{}\n", t!("text.usage.agent", agent = a.agent, time = local_time(a.ts), session = short_id(&a.session_id))));
+        match (&u.status, &u.limit_type) {
+            (Some(s), Some(l)) => out.push_str(&format!("  {}\n", t!("text.usage.status_limit", status = s, limit = l))),
+            (Some(s), None) => out.push_str(&format!("  {}\n", t!("text.usage.status", status = s))),
+            _ => {}
+        }
+        let windows: Vec<porchr_proto::RateWindow> = if u.windows.is_empty() {
+            [("five_hour", u.five_hour), ("seven_day", u.seven_day)]
+                .into_iter()
+                .filter(|(_, v)| v.is_some())
+                .map(|(name, v)| porchr_proto::RateWindow { name: name.into(), utilization: v, resets_at: None, status: None })
+                .collect()
+        } else {
+            u.windows.clone()
+        };
+        let name_cols = windows.iter().map(|w| width(&w.name)).max().unwrap_or(0);
+        for w in &windows {
+            let mut line = format!("  {}  {:>4}", pad(&w.name, name_cols), pct(w.utilization));
+            if let Some(t) = w.resets_at.map(|s| s.saturating_mul(1000)) {
+                line.push_str(&format!("  {}", t!("text.usage.resets", time = local_time(t))));
+                if t < now_ms {
+                    line.push_str(&format!(" {}", t!("text.usage.reset_passed")));
+                }
+            }
+            if let Some(s) = &w.status {
+                line.push_str(&format!("  {s}"));
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+        if u.overage_status.is_some() || u.overage_disabled_reason.is_some() || u.using_overage == Some(true) {
+            let mut line = t!("text.usage.overage", status = u.overage_status.as_deref().unwrap_or("?")).into_owned();
+            if let Some(why) = &u.overage_disabled_reason {
+                line.push_str(&format!(" ({why})"));
+            }
+            if u.using_overage == Some(true) {
+                line.push_str(&format!(" · {}", t!("text.usage.overage_using")));
+            }
+            out.push_str(&format!("  {line}\n"));
+        }
+    }
+    out
+}
+
 /// `porchr setup`: 처음 실행 창과 같은 것을 글로 (ADR-0024). 셋은 manual → auto → bypass, bypass에는 Claude Code의 경고 원문
 pub fn setup_text(a: &porchr_proto::AgentSetup) -> String {
     use porchr_proto::ValueOrigin;
@@ -457,6 +511,65 @@ mod tests {
 
     fn ko() {
         porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+    }
+
+    /// 합치기 전 검토 R6: 풀리는 때가 지난 창은 그렇다고 (받은 뒤 한동안 답이 없으면 옛 값이다)
+    #[test]
+    fn usage_text_marks_windows_whose_reset_has_passed() {
+        use porchr_proto::rpc::{AgentUsage, UsageResult};
+        use porchr_proto::{RateLimit, RateWindow};
+        let w = |name: &str, t: u64| RateWindow { name: name.into(), utilization: Some(0.5), resets_at: Some(t), status: Some("allowed".into()) };
+        let r = UsageResult {
+            agents: vec![AgentUsage {
+                agent: "claude".into(),
+                rate_limit: RateLimit { windows: vec![w("five_hour", 1794733800), w("seven_day", 1795021200)], ..Default::default() },
+                ts: 1794718990400,
+                session_id: "3575b887".into(),
+            }],
+        };
+        let after_five = 1794733800 * 1000 + 1;
+        ko();
+        let text = usage_text(&r, after_five);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[1].starts_with("  five_hour") && lines[1].contains(&format!("풀리는 때 {} (지남)", local_time(1794733800 * 1000))), "{text}");
+        assert!(lines[2].starts_with("  seven_day") && !lines[2].contains("지남"), "{text}");
+        assert!(!usage_text(&r, 1794733800 * 1000).contains("지남"), "풀리는 때 그 순간은 아직");
+    }
+
+    #[test]
+    fn usage_text_shows_every_window_and_overage() {
+        use porchr_proto::rpc::{AgentUsage, UsageResult};
+        use porchr_proto::{RateLimit, RateWindow};
+        ko();
+        assert_eq!(usage_text(&UsageResult::default(), 0), "(받은 사용량이 없다: 에이전트가 아직 한 번도 알리지 않았다. 에이전트가 답할 때 온다)\n");
+        let w = |name: &str, u: f64, t: u64, s: &str| RateWindow { name: name.into(), utilization: Some(u), resets_at: Some(t), status: Some(s.into()) };
+        let rate = RateLimit {
+            status: Some("allowed".into()),
+            five_hour: Some(0.09),
+            seven_day: Some(0.22),
+            resets_at: Some(1794733800),
+            windows: vec![w("five_hour", 0.09, 1794733800, "allowed"), w("seven_day_opus", 0.875, 1795021200, "allowed_warning")],
+            limit_type: Some("five_hour".into()),
+            overage_status: Some("rejected".into()),
+            overage_disabled_reason: Some("org_level_disabled_until".into()),
+            using_overage: Some(false),
+        };
+        let one = |rate_limit: RateLimit| UsageResult { agents: vec![AgentUsage { agent: "claude".into(), rate_limit, ts: 1794718990400, session_id: "3575b887-7e39-4ef8".into() }] };
+        let (got, at) = (local_time(1794718990400), |s: u64| local_time(s * 1000));
+        assert_eq!(
+            usage_text(&one(rate.clone()), 1794718990400),
+            format!(
+                "claude  받은 때 {got} · 세션 3575b887\n  상태 allowed (가장 가까운 한도 five_hour)\n  five_hour         9%  풀리는 때 {}  allowed\n  seven_day_opus   88%  풀리는 때 {}  allowed_warning\n  추가 사용량: rejected (org_level_disabled_until)\n",
+                at(1794733800),
+                at(1795021200)
+            )
+        );
+        // 창이 없는 값(옛 CLI): 5시간·7일 칸. 추가 사용량을 쓰는 중이면 그렇다고
+        let old = RateLimit { status: Some("allowed_warning".into()), five_hour: Some(0.5), seven_day: Some(0.25), overage_status: Some("allowed".into()), using_overage: Some(true), ..Default::default() };
+        assert_eq!(
+            usage_text(&one(old), 1794718990400),
+            format!("claude  받은 때 {got} · 세션 3575b887\n  상태 allowed_warning\n  five_hour   50%\n  seven_day   25%\n  추가 사용량: allowed · 지금 쓰는 중\n")
+        );
     }
 
     #[test]

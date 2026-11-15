@@ -10,7 +10,7 @@ use crate::{questions, tools};
 use porchr_core::adapter::UsageLimitHit;
 use porchr_proto::{
     AgentOutput, AgentOutputKind, AppliedEffort, AvailableCommand, AvailableCommandsUpdate, BackgroundTask, ContentBlock, ContentChunk, Cost,
-    ElicitationRequest, EventBody, ImageContent, McpServerStatus, PermissionOption, PermissionOptionKind, PermissionRequest, RateLimit,
+    ElicitationRequest, EventBody, ImageContent, McpServerStatus, PermissionOption, PermissionOptionKind, PermissionRequest, RateLimit, RateWindow,
     SessionStatePatch, TaskProgress, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate, TurnEnded, UsageUpdate,
 };
 use serde_json::{json, Value};
@@ -221,7 +221,6 @@ impl Tasks {
 /// 프로세스의 첫 `init`은 칸 전부를 낸다 (앞 실행의 도구 수·MCP 서버가 머리줄에 남지 않게, `initialize`·`mcp_status` 답이 먼저 왔어도)
 #[derive(Debug, Clone, PartialEq, Default)]
 struct InitSummary {
-    model: Option<String>,
     permission_mode: Option<String>,
     login: Option<String>,
     tools: Option<u32>,
@@ -229,12 +228,51 @@ struct InitSummary {
     agent_version: Option<String>,
 }
 
+/// 머리줄의 모델 (로드맵 U-c). 보이는 모델 = CLI가 알린 지금 답하는 모델. 차례: 본 에이전트의 답(`message.model`, 서브에이전트·
+/// `<synthetic>`은 빼고)이 지금 모델과 다르면 그것, `init`의 모델이 그 프로세스의 앞 `init`과 달라지면(`/model`) 그것, 그 프로세스에서
+/// 둘 다 아직 없으면 `get_settings` 답의 `applied.model`. 그 뒤에도 다시 물은 `applied.model`이 앞 답과 달라졌으면(`/model` 뒤 턴 끝에 다시
+/// 묻는다) `init`의 모델이 바뀐 것처럼 그것으로. plan 모드의 별칭 규칙(haiku로 띄워도 plan에서는 sonnet이 답한다, Claude Code
+/// 2.1.325로 확인)은 porchr가 따라 만들지 않는다: `-p`의 `init`은 그때도 haiku라 답이 오면 그 모델이 된다. 프로세스마다 새로
+#[derive(Debug, Default)]
+struct ModelNow {
+    /// 낸 모델과 그 표시 이름
+    shown: Option<String>,
+    name: Option<String>,
+    /// 이 프로세스의 마지막 `init` 모델 (`/model`로 바뀐 것을 본다. 모델이 바뀐 턴에 effort를 다시 묻는 것도 이것으로)
+    init: Option<String>,
+    /// 이 프로세스에서 `init`이나 본 에이전트의 답을 봤다: 그 뒤 `get_settings` 답의 `applied.model`은 바뀌었을 때만 머리줄을 바꾼다
+    known: bool,
+    /// 이 프로세스에서 마지막으로 받은 `get_settings` 답의 `applied.model`
+    applied: Option<String>,
+}
+
+/// 문맥 사용량 (로드맵 U-c): Claude Code 터미널 상태줄의 `context_window.used_percentage`와 같은 셈. 쓴 토큰 = 본 에이전트의 마지막 답
+/// usage의 `input + cache_creation + cache_read` (출력은 빼고, `iterations`가 있으면 마지막 것), 창 = 그 답을 한 모델의
+/// `result.modelUsage[모델].contextWindow` (2.1.325로 맞대 보았다). 답마다 바뀐다. 프로세스마다 새로
+#[derive(Debug, Default)]
+struct ContextUsage {
+    /// 모델마다 이 프로세스에서 마지막으로 안 문맥 창 크기 (`result`에서 배운다)
+    windows: HashMap<String, u64>,
+    /// 본 에이전트의 마지막 답: (모델, 문맥에 든 토큰)
+    last: Option<(String, u64)>,
+    /// 마지막 `result`의 누적 비용. 답마다 내는 값에도 싣는다 (받는 쪽이 마지막 값만 보아도 비용이 비지 않게)
+    cost: Option<Cost>,
+    /// 마지막으로 낸 값 (같으면 다시 내지 않는다)
+    sent: Option<UsageUpdate>,
+}
+
 pub struct ClaudeNormalizer {
     cwd: PathBuf,
+    /// 머리줄의 모델 (로드맵 U-c)
+    model: ModelNow,
+    /// 문맥 사용량 (로드맵 U-c)
+    context: ContextUsage,
     /// 마지막으로 낸 머리줄 칸 (`init`, `status`·`initialize`의 권한 모드, `mcp_status`)
     last_init: Option<InitSummary>,
     /// `initialize` 답의 슬래시 명령 (설명·인자 힌트·별칭). 없으면 `init`의 이름만 쓴다
     init_commands: Option<Vec<AvailableCommand>>,
+    /// `initialize` 답의 모델 목록 (머리줄의 모델 표시 이름, 로드맵 U-c). 답을 받기 전에는 None
+    models: Option<Vec<ModelChoice>>,
     /// 마지막 `init`의 슬래시 명령 이름과 스킬 이름. `init`을 보기 전에는 목록을 내지 않는다
     /// (띄우는 것은 질문을 보낼 때라 `init`이 곧 온다. 스킬 표시가 없는 목록을 한 번 더 쓰지 않게)
     init_names: Option<Vec<String>>,
@@ -274,8 +312,11 @@ impl ClaudeNormalizer {
     pub fn new(cwd: PathBuf, interrupt_sent: Arc<AtomicBool>) -> Self {
         Self {
             cwd,
+            model: ModelNow::default(),
+            context: ContextUsage::default(),
             last_init: None,
             init_commands: None,
+            models: None,
             init_names: None,
             init_skills: vec![],
             last_commands: None,
@@ -362,8 +403,9 @@ impl ClaudeNormalizer {
                 None => vec![],
             },
             (Some("system"), Some("init")) => {
-                // 모델이 바뀌면 effort도 바뀔 수 있다 (모델마다 기본값·지원이 다르다)
-                let before = self.last_init.as_ref().and_then(|i| i.model.clone());
+                // 모델이 바뀌면 effort도 바뀔 수 있다 (모델마다 기본값·지원이 다르다). 바뀜은 `init`의 모델로 본다: 답한 모델이
+                // 달라진 것(plan 모드)은 아니다
+                let before = self.model.init.clone();
                 let mut outs: Vec<Out> = self.init(v).into_iter().map(Out::Event).collect();
                 if before.is_some() && before.as_deref() != str_of(v, "model") {
                     outs.push(Out::Request(GET_SETTINGS));
@@ -408,7 +450,13 @@ impl ClaudeNormalizer {
                 if !sub && str_of(v, "error") == Some("rate_limit") && usage {
                     self.limit_hit = info["resetsAt"].as_u64().map(|t| (t, str_of(info, "rateLimitType").map(String::from))).or_else(|| self.rejected.clone());
                 }
-                self.assistant(v, sub).into_iter().map(Out::Event).collect()
+                // 본 에이전트의 답이 쓴 모델이 머리줄의 모델, 그 답의 usage가 문맥 사용량 (로드맵 U-c)
+                let model = if sub { None } else { self.answered_by(v) };
+                let context = if sub { None } else { self.answer_context(v) };
+                let mut outs: Vec<Out> = model.map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect();
+                outs.extend(self.assistant(v, sub).into_iter().map(Out::Event));
+                outs.extend(context.map(|u| Out::Event(EventBody::UsageUpdate(u))));
+                outs
             }
             // 되돌림 (`--replay-user-messages`, 로드맵 P4-4): porchr가 보낸 것은 on_out이 먼저 뺐다. 다른 세션·서브에이전트가 보낸 글이면 받은 글.
             // 그 밖의 되돌림(CLI가 스스로 넣은 글, 로컬 명령 출력)은 되돌림이 아닌 user 줄과 같이 다룬다
@@ -430,11 +478,14 @@ impl ClaudeNormalizer {
             },
             // 우리가 보낸 initialize의 답 (명령 목록이 든 답은 이것뿐이다). 지금 권한 모드(`current_permission_mode`, 2.1.323)도
             // 온다: 첫 턴 전에도 머리줄에 실제 모드 (로드맵 U-b)
+            // 모델 목록(`models[]`)도 이 답에만 온다: `init`이 먼저 왔으면 그 모델의 표시 이름을 여기서 낸다 (로드맵 U-c)
             (Some("control_response"), _) if v["response"]["response"]["commands"].is_array() => {
                 let r = &v["response"]["response"];
                 self.init_commands = Some(initialize_commands(&r["commands"]));
-                let mode = str_of(r, "current_permission_mode").and_then(|m| self.mode_changed(m)).map(|p| Out::Event(EventBody::SessionState(p)));
-                mode.into_iter().chain(self.commands_event().map(Out::Event)).collect()
+                let mut p = str_of(r, "current_permission_mode").and_then(|m| self.mode_changed(m)).unwrap_or_default();
+                p.model_name = self.models_listed(&r["models"]);
+                let state = (!p.is_empty()).then(|| Out::Event(EventBody::SessionState(p)));
+                state.into_iter().chain(self.commands_event().map(Out::Event)).collect()
             }
             // 세션 이름이 바뀌었다: 글이 없는 상태 신호 (STATUS_SYSTEM). 코어에 알린다 (로드맵 U-b)
             (Some("system"), Some("session_title_changed")) => match str_of(v, "title") {
@@ -445,10 +496,22 @@ impl ClaudeNormalizer {
             (Some("control_response"), _) if v["response"]["response"]["mcpServers"].is_array() => {
                 self.mcp_status(&v["response"]["response"]["mcpServers"]).map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect()
             }
-            // 우리가 보낸 get_settings의 답: 다음 메시지가 쓸 effort (로드맵 8b3)
+            // 우리가 보낸 get_settings의 답: 다음 메시지가 쓸 effort (로드맵 8b3). 그 프로세스에서 `init`도 답도 아직 없으면 머리줄의
+            // 모델은 CLI가 정한 모델 `applied.model` (띄울 때 이미 `claude-opus-5-5` 같은 실제 id다. `effective.model`은 설정 파일의 별칭이라
+            // 쓰지 않는다). 다시 물은 답(`/effort`·`/model` 뒤, 모델이 바뀐 턴)은 `applied.model`이 앞 답과 달라졌을 때만(`/model`) 머리줄을
+            // 바꾼다: 같으면 `init`·답으로 정한 모델(plan 모드에서 답한 모델)을 덮지 않는다 (합치기 전 검토 R3)
             (Some("control_response"), _) if v["response"]["response"]["applied"].is_object() => {
+                let applied = &v["response"]["response"]["applied"];
                 self.cli_auto_continue = auto_continue_setting(&v["response"]["response"]["sources"]);
-                self.applied_effort(&v["response"]["response"]["applied"]).map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect()
+                let mut p = self.applied_effort(applied).unwrap_or_default();
+                if let Some(m) = str_of(applied, "model") {
+                    let before = self.model.applied.replace(m.to_string());
+                    let changed = before.is_some_and(|b| b != m);
+                    if let Some(shown) = (!self.model.known || changed).then(|| self.show_model(m)).flatten() {
+                        (p.model, p.model_name) = (shown.model, shown.model_name);
+                    }
+                }
+                (!p.is_empty()).then(|| Out::Event(EventBody::SessionState(p))).into_iter().collect()
             }
             // 새 대화를 열었다 (`/clear`). 글이 없는 상태 신호: 까닭만 기억해 턴 끝에 대화 id와 같이 알린다 (ADR-0033)
             (Some("conversation_reset"), _) => {
@@ -559,6 +622,36 @@ impl ClaudeNormalizer {
         Some(SessionStatePatch { permission_mode: Some(mode.to_string()), ..Default::default() })
     }
 
+    /// `initialize` 답의 모델 목록을 기억한다. 머리줄의 모델을 이미 냈으면 그 표시 이름 (앞에 낸 것과 다를 때만)
+    fn models_listed(&mut self, models: &Value) -> Option<String> {
+        let models = self.models.insert(model_choices(models));
+        let name = display_name(models, self.model.shown.as_deref()?)?;
+        if self.model.name.as_ref() == Some(&name) {
+            return None;
+        }
+        self.model.name = Some(name.clone());
+        Some(name)
+    }
+
+    /// 머리줄의 모델을 바꾼다 (로드맵 U-c). 바뀌었으면 모델과 표시 이름을 한 patch로: 이름이 없는 모델이면 이름 없이
+    /// (받는 쪽은 `model`이 든 patch의 `model_name`으로 바꾼다)
+    fn show_model(&mut self, model: &str) -> Option<SessionStatePatch> {
+        if self.model.shown.as_deref() == Some(model) {
+            return None;
+        }
+        let name = self.models.as_deref().and_then(|list| display_name(list, model));
+        self.model.shown = Some(model.to_string());
+        self.model.name.clone_from(&name);
+        Some(SessionStatePatch { model: Some(model.to_string()), model_name: name, ..Default::default() })
+    }
+
+    /// 본 에이전트의 답(assistant `message.model`)이 쓴 모델. 사용량 한도 안내 같은 `<synthetic>` 답은 모델이 아니다
+    fn answered_by(&mut self, v: &Value) -> Option<SessionStatePatch> {
+        let m = str_of(&v["message"], "model").filter(|m| !m.is_empty() && *m != "<synthetic>")?;
+        self.model.known = true;
+        self.show_model(m)
+    }
+
     /// `get_settings` 답의 effort. 바뀌었을 때만 낸다. `effort` 칸이 없으면(그 칸을 모르는 CLI) 모르는 것이라 내지 않는다
     fn applied_effort(&mut self, applied: &Value) -> Option<SessionStatePatch> {
         let level = match applied.get("effort")? {
@@ -601,7 +694,6 @@ impl ClaudeNormalizer {
             .collect();
         mcp.sort();
         let now = InitSummary {
-            model: str_of(v, "model").map(String::from),
             permission_mode: str_of(v, "permissionMode").map(String::from),
             login: str_of(v, "apiKeySource").map(|s| if s == "none" { "subscription".to_string() } else { format!("api_key:{s}") }),
             tools: Some(v["tools"].as_array().map(|a| a.len() as u32).unwrap_or(0)),
@@ -610,8 +702,14 @@ impl ClaudeNormalizer {
         };
         let o = self.last_init.replace(now.clone()).unwrap_or_default();
         let mut p = SessionStatePatch::default();
-        if o.model != now.model {
-            p.model = now.model.clone();
+        // 머리줄의 모델: 그 프로세스의 앞 `init`과 달라졌을 때만 (`/model`, 프로세스의 첫 `init`). 같으면 답한 모델(plan 모드)을 덮지 않는다
+        if let Some(m) = str_of(v, "model") {
+            let changed = self.model.init.as_deref() != Some(m);
+            self.model.init = Some(m.to_string());
+            self.model.known = true;
+            if let Some(shown) = changed.then(|| self.show_model(m)).flatten() {
+                (p.model, p.model_name) = (shown.model, shown.model_name);
+            }
         }
         if o.permission_mode != now.permission_mode {
             p.permission_mode = now.permission_mode.clone();
@@ -747,7 +845,7 @@ impl ClaudeNormalizer {
 
     fn result(&mut self, v: &Value) -> Vec<EventBody> {
         let mut out = vec![];
-        if let Some(u) = self.usage(v) {
+        if let Some(u) = self.result_context(v) {
             out.push(EventBody::UsageUpdate(u));
         }
         let subtype = str_of(v, "subtype").unwrap_or("unknown");
@@ -777,20 +875,54 @@ impl ClaudeNormalizer {
         out
     }
 
-    /// 문맥 사용량: 마지막 API 호출의 입력(캐시 포함)+출력 토큰 / 문맥 창 크기
-    fn usage(&self, v: &Value) -> Option<UsageUpdate> {
-        let models = v["modelUsage"].as_object()?;
-        let main = self.last_init.as_ref().and_then(|i| i.model.as_deref());
-        let m = main.and_then(|name| models.get(name)).or_else(|| models.values().next())?;
-        let size = m["contextWindow"].as_u64()?;
-        let usage = &v["usage"];
+    /// 본 에이전트의 답(서브에이전트·`<synthetic>`은 빼고)의 문맥 사용량 ([`ContextUsage`]). 그 모델의 창을 아직 모르면
+    /// (이 프로세스에서 `result`를 받기 전) 기억만 하고 내지 않는다
+    fn answer_context(&mut self, v: &Value) -> Option<UsageUpdate> {
+        let m = &v["message"];
+        let model = str_of(m, "model").filter(|m| !m.is_empty() && *m != "<synthetic>")?;
+        let usage = &m["usage"];
         let last = usage["iterations"].as_array().and_then(|a| a.last()).unwrap_or(usage);
-        let used = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"]
-            .iter()
-            .filter_map(|k| last[*k].as_u64())
-            .sum();
-        let cost = v["total_cost_usd"].as_f64().map(|amount| Cost { amount, currency: "USD".into() });
-        Some(UsageUpdate { used, size, cost })
+        let parts: Vec<u64> = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].iter().filter_map(|k| last[*k].as_u64()).collect();
+        if parts.is_empty() {
+            return None;
+        }
+        self.context.last = Some((model.to_string(), parts.iter().sum()));
+        self.context_update()
+    }
+
+    /// 턴 끝: 모델마다의 창(`modelUsage[모델].contextWindow`, `canonicalModel` 이름으로도)과 누적 비용을 배우고 본 에이전트의 마지막 답으로 낸다
+    fn result_context(&mut self, v: &Value) -> Option<UsageUpdate> {
+        let models = v["modelUsage"].as_object();
+        for (name, u) in models.into_iter().flatten() {
+            if let Some(w) = u["contextWindow"].as_u64() {
+                self.context.windows.insert(name.clone(), w);
+                if let Some(c) = str_of(u, "canonicalModel") {
+                    self.context.windows.insert(c.to_string(), w);
+                }
+            }
+        }
+        // 모델이 하나뿐이면 그 창이 본 에이전트의 것이다 (답의 모델 id와 칸 이름이 달라도)
+        if let (Some((model, _)), Some([(_, u)])) = (&self.context.last, models.map(|m| m.iter().collect::<Vec<_>>()).as_deref()) {
+            if let Some(w) = u["contextWindow"].as_u64() {
+                self.context.windows.entry(model.clone()).or_insert(w);
+            }
+        }
+        if let Some(amount) = v["total_cost_usd"].as_f64() {
+            self.context.cost = Some(Cost { amount, currency: "USD".into() });
+        }
+        self.context_update()
+    }
+
+    /// 본 에이전트의 마지막 답과 그 모델의 창으로 낼 값. 창을 모르거나 앞에 낸 값과 같으면 없다
+    fn context_update(&mut self) -> Option<UsageUpdate> {
+        let (model, used) = self.context.last.clone()?;
+        let size = *self.context.windows.get(&model)?;
+        let now = UsageUpdate { used, size, cost: self.context.cost.clone() };
+        if self.context.sent.as_ref() == Some(&now) {
+            return None;
+        }
+        self.context.sent = Some(now.clone());
+        Some(now)
     }
 }
 
@@ -1075,15 +1207,77 @@ fn auto_continue_setting(sources: &Value) -> Option<bool> {
     ["policySettings", "flagSettings", "userSettings"].iter().find_map(|n| value(n))
 }
 
+/// 한도 창의 차례 (로드맵 U-c): `five_hour`, `seven_day`, 나머지는 이름순. serde_json이 객체 키를 이름순으로 두어
+/// (`preserve_order`를 켜지 않는다: 켜면 porchr가 쓰는 JSON의 키 차례가 모두 바뀐다) CLI가 준 차례는 남지 않는다.
+/// 시험 빌드는 dev 의존성이 `preserve_order`를 켤 수 있어 여기서 늘 다시 줄 세운다
+fn window_rank(name: &str) -> (u8, &str) {
+    match name {
+        "five_hour" => (0, name),
+        "seven_day" => (1, name),
+        _ => (2, name),
+    }
+}
+
+/// `rate_limit_event`의 `rate_limit_info` 그대로 (로드맵 U-c). 창(`unifiedWindows`)은 [`window_rank`] 차례
 fn rate_limit(v: &Value) -> EventBody {
     let info = &v["rate_limit_info"];
     let windows = &info["unifiedWindows"];
+    let mut list: Vec<RateWindow> = windows
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, w)| RateWindow {
+            name: name.clone(),
+            utilization: w["utilization"].as_f64(),
+            resets_at: w["resetsAt"].as_u64(),
+            status: str_of(w, "status").map(String::from),
+        })
+        .collect();
+    list.sort_by(|a, b| window_rank(&a.name).cmp(&window_rank(&b.name)));
     EventBody::RateLimit(RateLimit {
         status: str_of(info, "status").map(String::from),
         five_hour: windows["five_hour"]["utilization"].as_f64(),
         seven_day: windows["seven_day"]["utilization"].as_f64(),
         resets_at: info["resetsAt"].as_u64(),
+        windows: list,
+        limit_type: str_of(info, "rateLimitType").map(String::from),
+        overage_status: str_of(info, "overageStatus").map(String::from),
+        overage_disabled_reason: str_of(info, "overageDisabledReason").map(String::from),
+        using_overage: info["isUsingOverage"].as_bool(),
     })
+}
+
+/// `initialize` 답 `models[]`의 한 줄 (로드맵 U-c)
+#[derive(Debug, Clone, PartialEq)]
+struct ModelChoice {
+    /// 고르는 이름 (`default`, `opus`, `claude-opus-4-8`)
+    value: String,
+    /// 실제 모델 id (`claude-opus-5-5`)
+    resolved: Option<String>,
+    display: String,
+}
+
+/// `initialize` 답의 `models[{value, resolvedModel, displayName}]`. 표시 이름이 없는 줄은 뺀다
+fn model_choices(v: &Value) -> Vec<ModelChoice> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            Some(ModelChoice {
+                value: str_of(m, "value")?.to_string(),
+                resolved: str_of(m, "resolvedModel").map(String::from),
+                display: str_of(m, "displayName").filter(|d| !d.trim().is_empty())?.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// `init`의 모델 id(`claude-opus-5-5`)의 표시 이름: `resolvedModel`이나 `value`가 그 id인 줄의 `displayName`, 목록 차례로.
+/// `value = "default"` 줄은 맨 나중에 본다 (`Default (recommended)`보다 `Opus 5.5`). 맞는 줄이 없으면 None
+fn display_name(models: &[ModelChoice], model: &str) -> Option<String> {
+    let hit = |c: &&ModelChoice| c.resolved.as_deref() == Some(model) || c.value == model;
+    // default 아닌 줄에 없으면 맞는 줄은 default 줄뿐이다
+    models.iter().filter(|c| c.value != "default").find(hit).or_else(|| models.iter().find(hit)).map(|c| c.display.clone())
 }
 
 #[cfg(test)]
@@ -1298,6 +1492,8 @@ mod tests {
         assert!(evs.iter().all(|e| !matches!(e, B::TurnEnded(t) if t.stop_reason == "cancelled" && t.is_error)));
     }
 
+    /// 녹화(부분 메시지 모드): 문맥 사용량은 본 에이전트 답의 usage `input + cache_creation + cache_read` (출력은 빼고, 로드맵 U-c).
+    /// 첫 턴은 창을 `result`에서 배워 그때 내고, 둘째 턴부터는 답마다 (같은 답이 둘로 와도 한 번), 턴 끝에는 그 턴의 누적 비용과
     #[test]
     fn usage_update_comes_before_turn_end() {
         let outs = run("multiturn");
@@ -1305,10 +1501,50 @@ mod tests {
         let i_usage = evs.iter().position(|e| matches!(e, B::UsageUpdate(_))).expect("usage_update가 있어야 한다");
         let i_end = evs.iter().position(|e| matches!(e, B::TurnEnded(_))).unwrap();
         assert!(i_usage < i_end);
+        let usages: Vec<(u64, u64, Option<f64>)> =
+            evs.iter().filter_map(|e| if let B::UsageUpdate(u) = e { Some((u.used, u.size, u.cost.as_ref().map(|c| c.amount))) } else { None }).collect();
+        // 2 + 10620 + 13416 (출력 4는 빼고), 2 + 11143 + 15207
+        assert_eq!(usages, [(24038, 1_000_000, Some(0.0877312)), (26352, 1_000_000, Some(0.0877312)), (26352, 1_000_000, Some(0.1806646))]);
         let B::UsageUpdate(u) = evs[i_usage] else { unreachable!() };
-        assert_eq!(u.size, 1_000_000);
-        assert!(u.used > 20_000, "{u:?}");
         assert_eq!(u.cost.as_ref().map(|c| c.currency.as_str()), Some("USD"));
+    }
+
+    /// 로드맵 U-c: 문맥 사용량 = Claude Code 터미널 상태줄의 셈 (2.1.325로 맞대 보았다). 본 에이전트의 답마다, 창은 그 답을 한 모델의 것
+    #[test]
+    fn context_usage_follows_the_terminal_status_line() {
+        let mut n = norm();
+        let answer = |m: &str, usage: Value, parent: Option<&str>| {
+            json!({"type": "assistant", "message": {"id": "msg_1", "model": m, "role": "assistant", "content": [], "usage": usage}, "parent_tool_use_id": parent, "session_id": "s"})
+        };
+        let usage = |i: u64, cc: u64, cr: u64| json!({"input_tokens": i, "cache_creation_input_tokens": cc, "cache_read_input_tokens": cr, "output_tokens": 999});
+        let result = |model_usage: Value, cost: f64| json!({"type": "result", "subtype": "success", "is_error": false, "total_cost_usd": cost, "usage": {"input_tokens": 1, "output_tokens": 5000}, "modelUsage": model_usage});
+        let ctx = |outs: &[Out]| -> Vec<(u64, u64, Option<f64>)> {
+            events(outs).into_iter().filter_map(|e| if let B::UsageUpdate(u) = e { Some((u.used, u.size, u.cost.as_ref().map(|c| c.amount))) } else { None }).collect()
+        };
+        assert!(ctx(&n.on_out(&result(json!({}), 0.0))).is_empty(), "답이 없으면 내지 않는다");
+        // 창을 아직 모른다 (이 프로세스에서 result 전): 기억만 한다
+        assert!(ctx(&n.on_out(&answer("claude-opus-5-5", usage(2, 100, 1000), None))).is_empty());
+        let outs = n.on_out(&result(json!({"claude-opus-5-5": {"contextWindow": 1_000_000, "canonicalModel": "claude-opus-5-5"}}), 0.5));
+        assert_eq!(ctx(&outs), [(1102, 1_000_000, Some(0.5))], "출력 토큰·result의 usage는 쓰지 않는다");
+        // 그다음은 답마다, 비용은 마지막 result의 것을 싣는다
+        assert_eq!(ctx(&n.on_out(&answer("claude-opus-5-5", usage(3, 0, 2000), None))), [(2003, 1_000_000, Some(0.5))]);
+        assert!(ctx(&n.on_out(&answer("claude-opus-5-5", usage(3, 0, 2000), None))).is_empty(), "같은 값은 다시 내지 않는다");
+        // 서브에이전트의 답, `<synthetic>`, usage 없는 답은 본 에이전트의 문맥이 아니다
+        assert!(ctx(&n.on_out(&answer("claude-opus-5-5", usage(9, 9, 900_000), Some("toolu_1")))).is_empty());
+        assert!(ctx(&n.on_out(&answer("<synthetic>", usage(0, 0, 0), None))).is_empty());
+        assert!(ctx(&n.on_out(&answer("claude-opus-5-5", Value::Null, None))).is_empty());
+        // iterations가 있으면 마지막 것
+        let it = json!({"input_tokens": 1, "iterations": [{"input_tokens": 1, "cache_read_input_tokens": 10}, {"input_tokens": 4, "cache_creation_input_tokens": 6, "cache_read_input_tokens": 3000}]});
+        assert_eq!(ctx(&n.on_out(&answer("claude-opus-5-5", it, None))), [(3010, 1_000_000, Some(0.5))]);
+        // 창을 모르는 모델이 답했다 (plan 모드의 sonnet): 그 모델의 창을 배울 때까지 내지 않는다. 창은 그 모델의 것
+        assert!(ctx(&n.on_out(&answer("claude-sonnet-5-5", usage(1, 1, 98), None))).is_empty());
+        let both = json!({"claude-opus-5-5": {"contextWindow": 1_000_000}, "claude-sonnet-5-5": {"contextWindow": 200_000}});
+        assert_eq!(ctx(&n.on_out(&result(both, 0.7))), [(100, 200_000, Some(0.7))]);
+        assert_eq!(ctx(&n.on_out(&answer("claude-opus-5-5", usage(1, 1, 98), None))), [(100, 1_000_000, Some(0.7))], "창은 답마다 그 모델의 것");
+        // 칸 이름이 답의 모델 id와 달라도 modelUsage가 한 모델뿐이면 그 창
+        let mut n = norm();
+        n.on_out(&answer("claude-opus-5-5[1m]", usage(1, 0, 9), None));
+        assert_eq!(ctx(&n.on_out(&result(json!({"claude-opus-5-5": {"contextWindow": 1_000_000}}), 0.1))), [(10, 1_000_000, Some(0.1))]);
     }
 
     #[test]
@@ -1351,6 +1587,193 @@ mod tests {
         let outs = run("multiturn");
         let r = events(&outs).into_iter().find_map(|e| if let B::RateLimit(r) = e { Some(r.clone()) } else { None }).expect("rate_limit 이벤트");
         assert!(r.five_hour.is_some() && r.seven_day.is_some(), "{r:?}");
+        assert_eq!(r.windows.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["five_hour", "seven_day"]);
+    }
+
+    fn rate_of(outs: &[Out]) -> RateLimit {
+        match outs {
+            [Out::Event(B::RateLimit(r))] => r.clone(),
+            o => panic!("{o:?}"),
+        }
+    }
+
+    /// 로드맵 U-c: `rate_limit_info`의 칸 그대로, 창은 `five_hour`·`seven_day`·나머지 이름순 (줄 모양은 Claude Code 2.1.32x 실제 기록)
+    #[test]
+    fn rate_limit_keeps_every_window_in_a_fixed_order() {
+        let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1794733800,"rateLimitType":"five_hour","overageStatus":"rejected","overageDisabledReason":"org_level_disabled_until","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.09,"resetsAt":1794733800,"status":"allowed"},"seven_day":{"utilization":0.22,"resetsAt":1795021200,"status":"allowed"}}},"uuid":"u","session_id":"s"}"#;
+        let r = rate_of(&norm().on_out(&serde_json::from_str(line).unwrap()));
+        let w = |name: &str, u: f64, t: u64| RateWindow { name: name.into(), utilization: Some(u), resets_at: Some(t), status: Some("allowed".into()) };
+        assert_eq!(
+            r,
+            RateLimit {
+                status: Some("allowed".into()),
+                five_hour: Some(0.09),
+                seven_day: Some(0.22),
+                resets_at: Some(1794733800),
+                windows: vec![w("five_hour", 0.09, 1794733800), w("seven_day", 0.22, 1795021200)],
+                limit_type: Some("five_hour".into()),
+                overage_status: Some("rejected".into()),
+                overage_disabled_reason: Some("org_level_disabled_until".into()),
+                using_overage: Some(false),
+            }
+        );
+        // CLI가 어떤 차례로 주든(줄의 차례는 serde_json이 남기지 않는다) five_hour·seven_day 다음 모르는 창은 이름순
+        let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","unifiedWindows":{"seven_day_opus":{"utilization":0.8},"seven_day":{"utilization":0.5,"status":"allowed_warning"},"five_hour":{},"overage_x":{"utilization":0.1}}}}"#;
+        let r = rate_of(&norm().on_out(&serde_json::from_str(line).unwrap()));
+        assert_eq!(r.windows.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["five_hour", "seven_day", "overage_x", "seven_day_opus"]);
+        assert_eq!((r.windows[3].utilization, r.windows[3].status.clone(), r.windows[0].utilization), (Some(0.8), None, None), "없는 칸은 없다");
+        assert_eq!((r.five_hour, r.seven_day, r.limit_type.clone(), r.using_overage), (None, Some(0.5), None, None));
+        // 창이 없는 줄 (옛 CLI)
+        let r = rate_of(&norm().on_out(&json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}})));
+        assert_eq!(r, RateLimit { status: Some("allowed".into()), ..Default::default() });
+    }
+
+    fn model_names(outs: &[Out]) -> Vec<(Option<String>, Option<String>)> {
+        patches(outs).into_iter().map(|p| (p.model, p.model_name)).filter(|(m, n)| m.is_some() || n.is_some()).collect()
+    }
+
+    /// 로드맵 U-c: 머리줄의 모델 표시 이름 = `initialize` 답 `models[]`에서 `init` 모델의 `displayName` (`resolvedModel`이나 `value`가
+    /// 같은 줄, `default` 줄은 맨 나중에). 둘 중 어느 것이 먼저 와도, 모델이 바뀌면 다시, 이름이 없는 모델이면 이름 없이 모델만
+    #[test]
+    fn model_name_from_initialize_models() {
+        let models = json!([
+            {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)"},
+            {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5"},
+            {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku 5.5"},
+            {"value": "claude-opus-4-8", "resolvedModel": "claude-opus-4-8", "displayName": "Opus 4.8"},
+            {"value": "sonnet[1m]", "displayName": "Sonnet (1M context)"},
+            {"value": "default", "resolvedModel": "claude-only-default", "displayName": "Default (recommended)"},
+        ]);
+        let answer = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "porchr-init-1", "response": {"commands": [], "models": models}}});
+        let init = |m: &str| json!({"type": "system", "subtype": "init", "model": m, "tools": [], "mcp_servers": [], "slash_commands": []});
+        let s = |a: &str| Some(a.to_string());
+        // initialize 답이 먼저: 첫 init이 모델과 이름을 같이
+        let mut n = norm();
+        assert!(model_names(&n.on_out(&answer)).is_empty(), "모델을 모르면 이름도 내지 않는다");
+        assert_eq!(model_names(&n.on_out(&init("claude-opus-5-5"))), [(s("claude-opus-5-5"), s("Opus 5.5"))], "default 줄보다 opus 줄");
+        assert!(model_names(&n.on_out(&init("claude-opus-5-5"))).is_empty(), "같으면 다시 내지 않는다");
+        // `/model`로 바꾸면 다시. value가 같은 줄도, default 줄뿐이면 그 이름
+        assert_eq!(model_names(&n.on_out(&init("claude-opus-4-8"))), [(s("claude-opus-4-8"), s("Opus 4.8"))]);
+        assert_eq!(model_names(&n.on_out(&init("sonnet[1m]"))), [(s("sonnet[1m]"), s("Sonnet (1M context)"))], "resolvedModel이 없으면 value로");
+        assert_eq!(model_names(&n.on_out(&init("claude-only-default"))), [(s("claude-only-default"), s("Default (recommended)"))]);
+        // 목록에 없는 모델: 이름 없이 모델만 (받는 쪽은 그 모델의 이름이 없는 것으로)
+        assert_eq!(model_names(&n.on_out(&init("claude-x-9"))), [(s("claude-x-9"), None)]);
+        assert_eq!(model_names(&n.on_out(&init("claude-haiku-5-5"))), [(s("claude-haiku-5-5"), s("Haiku 5.5"))]);
+        // init이 먼저: init은 모델만, initialize 답이 이름만
+        let mut n = norm();
+        assert_eq!(model_names(&n.on_out(&init("claude-opus-5-5"))), [(s("claude-opus-5-5"), None)]);
+        assert_eq!(model_names(&n.on_out(&answer)), [(None, s("Opus 5.5"))]);
+        assert!(model_names(&n.on_out(&init("claude-opus-5-5"))).is_empty(), "이미 낸 이름은 다시 내지 않는다");
+        // 표시 이름이 없거나 빈 줄은 맞대지 않는다. 목록이 없는 답(옛 CLI)이면 이름 없음
+        let mut n = norm();
+        let odd = json!({"type": "control_response", "response": {"response": {"commands": [], "models": [{"value": "m1", "displayName": " "}, {"value": "m1"}]}}});
+        n.on_out(&odd);
+        assert_eq!(model_names(&n.on_out(&init("m1"))), [(s("m1"), None)]);
+        let mut n = norm();
+        n.on_out(&json!({"type": "control_response", "response": {"response": {"commands": []}}}));
+        assert_eq!(model_names(&n.on_out(&init("claude-opus-5-5"))), [(s("claude-opus-5-5"), None)]);
+    }
+
+    /// 로드맵 U-c: 머리줄의 모델 = CLI가 알린 지금 답하는 모델. plan 모드에서 Claude Code는 별칭 규칙으로 답하는 모델을 바꾸는데
+    /// (haiku로 띄워도 sonnet이 답한다) `-p`의 `init`은 그대로 haiku다 (2.1.325로 확인): 본 에이전트의 답이 쓴 모델이 이기고, `init`은
+    /// 그 프로세스의 앞 `init`과 달라졌을 때만(`/model`), 둘 다 없으면 `get_settings` 답의 `applied.model`
+    #[test]
+    fn shown_model_is_the_model_that_answers() {
+        let models = json!([
+            {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)"},
+            {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet 5.5"},
+            {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku 5.5"},
+        ]);
+        let initialize = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "porchr-init-1", "response": {"commands": [], "models": models}}});
+        let settings = |m: &str| json!({"type": "control_response", "response": {"subtype": "success", "request_id": "porchr-get-settings-1", "response": {"effective": {"model": "haiku"}, "sources": [], "applied": {"model": m, "effort": "high"}}}});
+        let init = |m: &str| json!({"type": "system", "subtype": "init", "model": m, "tools": [], "mcp_servers": [], "slash_commands": []});
+        let answer = |m: &str, parent: Option<&str>| json!({"type": "assistant", "message": {"id": "msg_1", "model": m, "role": "assistant", "content": [{"type": "text", "text": "a"}]}, "parent_tool_use_id": parent, "session_id": "s"});
+        let s = |a: &str| Some(a.to_string());
+        let asks = |outs: &[Out]| outs.iter().any(|o| matches!(o, Out::Request(GET_SETTINGS)));
+        let mut n = norm();
+        n.on_out(&initialize);
+        // 띄우자마자 get_settings 답만 있을 때: CLI가 정한 모델 (실제 id)
+        assert_eq!(model_names(&n.on_out(&settings("claude-haiku-5-5"))), [(s("claude-haiku-5-5"), s("Haiku 5.5"))]);
+        assert!(model_names(&n.on_out(&init("claude-haiku-5-5"))).is_empty(), "같은 모델");
+        // plan 모드: sonnet이 답한다 → 머리줄은 sonnet. 답한 모델이 바뀐 것으로는 effort를 다시 묻지 않는다
+        let outs = n.on_out(&answer("claude-sonnet-5-5", None));
+        assert_eq!(model_names(&outs), [(s("claude-sonnet-5-5"), s("Sonnet 5.5"))]);
+        assert!(matches!(&outs[0], Out::Event(B::SessionState(_))) && matches!(&outs[1], Out::Event(B::AgentMessageChunk(_))), "모델이 답의 글보다 먼저: {outs:?}");
+        assert!(!asks(&outs));
+        assert!(model_names(&n.on_out(&answer("claude-sonnet-5-5", None))).is_empty(), "같으면 다시 내지 않는다");
+        // 다음 턴의 init은 haiku 그대로: sonnet을 덮지 않고 effort도 다시 묻지 않는다
+        let outs = n.on_out(&init("claude-haiku-5-5"));
+        assert!(model_names(&outs).is_empty() && !asks(&outs), "{outs:?}");
+        // 다시 물은 get_settings(`/effort` 뒤 등)도 덮지 않는다
+        assert!(model_names(&n.on_out(&settings("claude-haiku-5-5"))).is_empty());
+        // 서브에이전트의 답, 사용량 한도 안내(`<synthetic>`)는 머리줄의 모델이 아니다
+        assert!(model_names(&n.on_out(&answer("claude-haiku-5-5", Some("toolu_1")))).is_empty());
+        assert!(model_names(&n.on_out(&answer("<synthetic>", None))).is_empty());
+        assert!(model_names(&n.on_out(&json!({"type": "assistant", "message": {"id": "m", "content": []}}))).is_empty(), "모델 칸이 없는 답");
+        // plan을 나오면 haiku가 답한다
+        assert_eq!(model_names(&n.on_out(&answer("claude-haiku-5-5", None))), [(s("claude-haiku-5-5"), s("Haiku 5.5"))]);
+        // `/model`: init의 모델이 앞 init과 달라지면 그것으로 (effort도 다시 묻는다), 이름이 없는 모델이면 이름 없이
+        let outs = n.on_out(&init("claude-x-1"));
+        assert_eq!(model_names(&outs), [(s("claude-x-1"), None)]);
+        assert!(asks(&outs));
+        // 답보다 init이 먼저인 새 프로세스: init의 모델, 그 뒤 get_settings 답은 덮지 않는다
+        let mut n = norm();
+        assert_eq!(model_names(&n.on_out(&init("claude-haiku-5-5"))), [(s("claude-haiku-5-5"), None)], "목록 전이라 이름 없음");
+        assert_eq!(model_names(&n.on_out(&initialize)), [(None, s("Haiku 5.5"))], "목록이 오면 보인 모델의 이름만");
+        assert!(model_names(&n.on_out(&settings("claude-opus-5-5"))).is_empty());
+        // 답이 먼저인 프로세스(init 없는 출력): 답의 모델, 그 뒤 get_settings 답은 덮지 않는다
+        let mut n = norm();
+        assert_eq!(model_names(&n.on_out(&answer("claude-sonnet-5-5", None))), [(s("claude-sonnet-5-5"), None)]);
+        assert!(model_names(&n.on_out(&settings("claude-opus-5-5"))).is_empty());
+    }
+
+    /// 합치기 전 검토 R3: `/model` 뒤 다시 물은 `get_settings`의 `applied.model`이 앞 답과 달라졌으면 `init`의 모델이 바뀐 것처럼
+    /// 그 모델로 (다음 질문의 `init`까지 옛 모델이 남지 않게). plan 모드에서 답한 모델은 그대로: 그때 `applied.model`은 바뀌지 않는다
+    #[test]
+    fn a_changed_applied_model_shows_at_once() {
+        let models = json!([
+            {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5"},
+            {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet 5.5"},
+            {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku 5.5"},
+        ]);
+        let initialize = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "porchr-init-1", "response": {"commands": [], "models": models}}});
+        let settings = |m: &str| json!({"type": "control_response", "response": {"subtype": "success", "request_id": "porchr-get-settings-1", "response": {"effective": {}, "sources": [], "applied": {"model": m, "effort": "high"}}}});
+        let init = |m: &str| json!({"type": "system", "subtype": "init", "model": m, "tools": [], "mcp_servers": [], "slash_commands": []});
+        let answer = |m: &str| json!({"type": "assistant", "message": {"id": "msg_1", "model": m, "role": "assistant", "content": []}, "parent_tool_use_id": null, "session_id": "s"});
+        let s = |a: &str| Some(a.to_string());
+        let mut n = norm();
+        n.on_out(&initialize);
+        assert_eq!(model_names(&n.on_out(&settings("claude-haiku-5-5"))), [(s("claude-haiku-5-5"), s("Haiku 5.5"))]);
+        n.on_out(&init("claude-haiku-5-5"));
+        assert_eq!(model_names(&n.on_out(&answer("claude-sonnet-5-5"))), [(s("claude-sonnet-5-5"), s("Sonnet 5.5"))], "plan 모드");
+        assert!(model_names(&n.on_out(&settings("claude-haiku-5-5"))).is_empty(), "`/effort` 뒤 다시 물은 답: applied가 그대로면 답한 모델 그대로");
+        // `/model opus` 뒤 턴 끝에 다시 물은 답: 바뀐 applied.model을 곧바로
+        assert_eq!(model_names(&n.on_out(&settings("claude-opus-5-5"))), [(s("claude-opus-5-5"), s("Opus 5.5"))]);
+        assert!(model_names(&n.on_out(&init("claude-opus-5-5"))).is_empty(), "다음 질문의 init은 이미 보인 모델");
+        assert!(model_names(&n.on_out(&answer("claude-opus-5-5"))).is_empty());
+        // init 뒤에 처음 온 get_settings 답은 기억만, 그 뒤 바뀌면 그것으로
+        let mut n = norm();
+        n.on_out(&initialize);
+        n.on_out(&init("claude-haiku-5-5"));
+        assert!(model_names(&n.on_out(&settings("claude-haiku-5-5"))).is_empty());
+        assert_eq!(model_names(&n.on_out(&settings("claude-sonnet-5-5"))), [(s("claude-sonnet-5-5"), s("Sonnet 5.5"))]);
+    }
+
+    /// 녹화한 initialize 답(Claude Code 2.1.32x의 models[]) 뒤 녹화의 init: 머리줄 첫 칸에 모델 표시 이름
+    #[test]
+    fn recorded_initialize_gives_the_model_display_name() {
+        let mut n = ClaudeNormalizer::new(PathBuf::from("/work/sandbox"), Arc::new(AtomicBool::new(false)));
+        let mut outs = vec![];
+        for name in ["control_initialize", "multiturn"] {
+            let path = format!("{}/../../fixtures/claude/{name}.jsonl", env!("CARGO_MANIFEST_DIR"));
+            for line in std::fs::read_to_string(&path).unwrap().lines() {
+                let r: Value = serde_json::from_str(line).unwrap();
+                if r["dir"] == "out" && (r["msg"]["type"] == "control_response" || r["msg"]["subtype"] == "init") {
+                    outs.extend(n.on_out(&r["msg"]));
+                }
+            }
+        }
+        assert_eq!(model_names(&outs), [(Some("claude-opus-5-5".into()), Some("Opus 5.5".into()))]);
     }
 
     #[test]
@@ -1963,7 +2386,7 @@ mod tests {
         assert_eq!(e, vec![AppliedEffort { level: Some("xhigh".into()) }]);
         assert!(n.on_out(&answer(json!({"model": "claude-opus-5-5", "effort": "xhigh"}))).is_empty(), "같으면 내지 않는다");
         assert_eq!(effort(&n.on_out(&answer(json!({"model": "claude-haiku-4-5", "effort": null})))), vec![AppliedEffort { level: None }], "null = effort를 보내지 않는다");
-        assert!(n.on_out(&answer(json!({"model": "m"}))).is_empty(), "effort 칸을 모르는 CLI는 모르는 것");
+        assert!(patches(&n.on_out(&answer(json!({"model": "m"})))).iter().all(|p| p.effort.is_none()), "effort 칸을 모르는 CLI는 모르는 것");
         // 이 CLI가 get_settings를 모르면 오류 답: 조용하다 (제어 줄)
         assert!(n.on_out(&json!({"type": "control_response", "response": {"subtype": "error", "request_id": "porchr-get-settings-2", "error": "get_settings is not available on this connection"}})).is_empty());
         // `/effort`·`/model` 질문 뒤 턴 끝 둘에서 다시 묻는다 (먼저 온 것이 Claude Code가 스스로 연 턴일 수 있다, 검토 R1)

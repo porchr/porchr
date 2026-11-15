@@ -52,6 +52,17 @@ pub mod method {
     pub const SESSION_REORDER: &str = "session.reorder";
     /// 세션 트리의 폴더 차례. 인자 없음, result: [`FolderOrder`]
     pub const FOLDER_ORDER: &str = "folder.order";
+    /// 에이전트 CLI 자기 기록에 있는 세션 목록 (ADR-0038, 이어받기 고르는 곳): Claude Code `~/.claude/projects/` 기록을 읽기만 한다.
+    /// 되도록 다 보이지만 빠질 수 있다 (늘 되는 길은 id·이름으로 `session.adopt`). params: [`AgentSessionListParams`],
+    /// result: [`AgentSessionListResult`]
+    pub const AGENT_SESSION_LIST: &str = "agent_session.list";
+    /// porchr 밖에서 만든 에이전트 세션을 새 porchr 세션(main)으로 이어받는다 (ADR-0038). 한 에이전트 세션은 porchr 세션 하나에만
+    /// (휴지통의 세션은 세지 않는다), 다른 곳에서 열려 있으면 이어받지 않고 알린다 (`fork`로 다시 부르면 fork한다). 이어받으면 코어가
+    /// 바로 띄워 앞 대화를 받아 `prior_conversation`으로 남긴다 (모델 호출 없음). params: [`AdoptParams`], result: [`AdoptResult`]
+    pub const SESSION_ADOPT: &str = "session.adopt";
+    /// porchr 세션을 fork한다 (ADR-0038): 같은 폴더에 새 porchr 세션(main)을 만들고, 그 에이전트 대화를 이어받은 새 대화로 간다 (앞 세션은
+    /// 그대로). 앞 세션이 턴 도중이면 `SESSION_BUSY`. 새 세션은 다음 질문 때 fork로 뜬다. params: [`SessionRef`], result: [`ForkResult`]
+    pub const SESSION_FORK: &str = "session.fork";
     /// 폴더 둘의 자리를 맞바꾼다. params: [`FolderReorderParams`], result: [`FolderOrder`]
     pub const FOLDER_REORDER: &str = "folder.reorder";
     /// 흐름 목록 (ADR-0036). 인자 없음, result: [`FlowListResult`]
@@ -165,6 +176,15 @@ pub mod code {
     pub const AGENT_NO_ANSWER: i64 = 1025;
     /// 이 에이전트 어댑터는 그 요청을 하지 못한다
     pub const AGENT_UNSUPPORTED: i64 = 1026;
+    /// 그런 에이전트 세션이 에이전트 기록에 없다 (`session.adopt`의 id·이름). 이름이 여럿에 맞으면 `SESSION_AMBIGUOUS`
+    pub const AGENT_SESSION_NOT_FOUND: i64 = 1027;
+    /// 이 porchr 세션의 에이전트 대화 기록이 없어 이어 가거나 fork하지 못한다 (ADR-0038: Claude Code가 오래된 기록을 지웠다
+    /// `cleanupPeriodDays` 등). 띄우기 전에 알린다. porchr 기록(대화·보드)은 그대로다
+    pub const AGENT_SESSION_MISSING: i64 = 1028;
+    /// 그 에이전트 세션을 다른 porchr 세션이 가지고 있다 (ADR-0038: 한 에이전트 세션은 porchr 세션 하나에만). 글에 그 세션 id
+    pub const AGENT_SESSION_TAKEN: i64 = 1029;
+    /// 그 에이전트 세션이 porchr 밖(터미널 등)에서 열려 있어 이어 가지 않는다 (ADR-0038: 같이 이으면 대화가 섞인다). 글에 어디서
+    pub const AGENT_SESSION_OPEN: i64 = 1030;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -641,6 +661,139 @@ pub struct FolderReorderParams {
 #[serde(rename_all = "camelCase")]
 pub struct FolderOrder {
     pub folders: Vec<String>,
+}
+
+/// `agent_session.list`
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionListParams {
+    /// 에이전트 이름 (`claude`)
+    pub agent: String,
+    /// 있으면 그 폴더나 그 아래에서 시작한 세션만 (절대 경로). 없으면 모두
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+/// `agent_session.list`의 결과
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionListResult {
+    /// 고친 때가 늦은 것부터
+    pub sessions: Vec<AgentSessionEntry>,
+    /// 읽지 못해 건너뛴 기록 수 (형식이 바뀌었거나 쓰는 중이다)
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skipped: u32,
+    /// 기록 폴더를 읽지 못했다 (없거나 형식을 모른다): 목록은 비고, id·이름 입력만 된다. 까닭 글
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<String>,
+}
+
+/// 에이전트 기록의 세션 하나 (`agent_session.list`). 값은 그 CLI 기록에서 읽은 그대로
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionEntry {
+    /// 에이전트 세션 id (Claude session id)
+    pub agent_session_id: String,
+    /// 그 세션을 시작한 폴더 (이어받으면 이 폴더의 porchr 세션)
+    pub cwd: String,
+    /// 그 CLI가 보이는 이름 (Claude: `/rename` 이름, 없으면 자동 제목). 없으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// 첫 사용자 글 (CLI가 넣은 글·로컬 명령은 빼고, 앞부분만)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_prompt: Option<String>,
+    /// 기록에 적힌 git 브랜치
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_branch: Option<String>,
+    /// 만든 때 (유닉스 밀리초). 모르면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_ts: Option<u64>,
+    /// 마지막으로 고친 때 (유닉스 밀리초)
+    pub modified_ts: u64,
+    /// 이미 이 에이전트 세션을 가진 porchr 세션 (휴지통의 세션은 세지 않는다). 있으면 이어받지 않고 그 세션으로 간다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub porchr_session_id: Option<String>,
+    /// porchr 밖에서 열려 있다 (그 CLI의 도는 프로세스)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<AgentSessionOpen>,
+}
+
+/// 에이전트 세션을 열고 있는 porchr 밖의 프로세스 (그 CLI가 적은 그대로. Claude: `~/.claude/sessions/<pid>.json`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionOpen {
+    pub pid: u32,
+    /// 그 CLI가 적은 종류 그대로 (Claude `kind`: 대화형 터미널 등)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// 그 CLI가 적은 띄운 곳 그대로 (Claude `entrypoint`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entrypoint: Option<String>,
+    /// 그 프로세스의 폴더
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+/// `session.adopt`
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AdoptParams {
+    /// 에이전트 이름 (`claude`)
+    pub agent: String,
+    /// 에이전트 세션 id, 또는 그 CLI가 그 이름으로 여는 이름 (Claude Code `claude --resume <이름>`과 같게). 여럿에 맞으면 `SESSION_AMBIGUOUS`
+    pub agent_session: String,
+    /// 이어 가지 않고 fork한다: 원래 세션은 그대로 두고 그 대화를 이어받은 새 대화로 (다른 곳에서 열려 있을 때 고르는 것)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork: bool,
+    /// 없으면 새 세션처럼 정한다 (설정 파일 → 처음 실행 답, ADR-0024)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+}
+
+/// `session.adopt`의 결과
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AdoptResult {
+    pub status: AdoptStatus,
+    /// `adopted`·`forked`: 새 porchr 세션. `taken`: 그 에이전트 세션을 이미 가진 porchr 세션
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// 찾은 에이전트 세션 id (이름으로 줬으면 그 id)
+    pub agent_session_id: String,
+    /// `open_elsewhere`: 열고 있는 프로세스
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<AgentSessionOpen>,
+}
+
+/// `session.adopt`가 한 일
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AdoptStatus {
+    /// 이어받았다
+    Adopted,
+    /// fork해서 이어받았다 (`fork`)
+    Forked,
+    /// 다른 porchr 세션이 이미 가지고 있다: 아무것도 만들지 않았다 (`sessionId`로 간다)
+    Taken,
+    /// porchr 밖에서 열려 있다: 아무것도 만들지 않았다. 그 프로세스를 닫고 다시 부르거나, `fork`로 다시 부른다
+    OpenElsewhere,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값
+    #[serde(other)]
+    Unknown,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// `session.fork`의 결과
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkResult {
+    /// 새 porchr 세션
+    pub session_id: String,
+    /// fork한 앞 세션
+    pub forked_from: String,
 }
 
 /// `usage.get`의 결과

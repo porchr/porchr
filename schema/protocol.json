@@ -611,6 +611,57 @@
             "payload"
           ],
           "description": "세션 이름이 바뀌었다 (`session.rename`). 기록용이다: UI는 대화에 그리지 않아도 된다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "agent_session_adopted"
+            },
+            "payload": {
+              "$ref": "#/$defs/AgentSessionAdopted"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ],
+          "description": "이 세션이 porchr 밖에서 만든 에이전트 세션을 이어받았다 (`session.adopt`, ADR-0038). 이어받은 세션 맨 앞에 하나"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "prior_conversation"
+            },
+            "payload": {
+              "$ref": "#/$defs/PriorConversation"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ],
+          "description": "에이전트 CLI가 내보낸 앞 대화 (ADR-0038, Claude 제어 요청 `export_conversation`): 이어받은 세션에서 porchr 밖의 대화를 보이려고.\n글은 CLI가 준 그대로다 (PHILOSOPHY 1번). UI는 블록 하나로 그린다 (\"Claude Code가 내보낸 앞 대화\")"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "session_forked"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionForked"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ],
+          "description": "porchr 세션을 fork했다 (`session.fork`, ADR-0038): 앞 세션 끝(`forkedTo`)과 새 세션 맨 앞(`forkedFrom`)에 하나씩.\nUI는 서로를 가리키는 한 줄로 그린다 (`session_cleared`와 같이)"
         }
       ],
       "description": "이벤트 봉투. `seq`는 세션마다 1부터 늘어나는 정수이고 2^53을 넘지 않는다 (JavaScript 정밀도)."
@@ -2786,6 +2837,89 @@
       ],
       "description": "세션 이름의 출처"
     },
+    "AgentSessionAdopted": {
+      "type": "object",
+      "properties": {
+        "agentSessionId": {
+          "type": "string",
+          "description": "이어받은 에이전트 세션 (Claude session id). `fork`면 fork한 원래 세션이다: 그 세션은 그대로 두고 이 세션은 새 대화 id로 간다"
+        },
+        "cwd": {
+          "type": "string",
+          "description": "그 에이전트 세션의 폴더 (이 세션의 폴더)"
+        },
+        "fork": {
+          "type": "boolean",
+          "description": "이어 가지 않고 fork했다 (원래 세션은 다른 곳에서 그대로 쓸 수 있다)"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이어받을 때 그 에이전트 세션의 이름 (CLI가 보이는 이름 그대로). 없으면 없다"
+        }
+      },
+      "required": [
+        "agentSessionId",
+        "cwd"
+      ],
+      "description": "porchr 밖에서 만든 에이전트 세션을 이어받았다 (`agent_session_adopted`, ADR-0038)"
+    },
+    "PriorConversation": {
+      "type": "object",
+      "properties": {
+        "agentSessionId": {
+          "type": "string",
+          "description": "내보낸 대화 (Claude session id): 이어받은 세션, fork면 fork한 원래 세션"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "내보낸 글 그대로 (Claude Code `/export`와 같은 글). 받지 못했으면 없다 (`error`)"
+        },
+        "defaultFilename": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "CLI가 권하는 저장 파일 이름 그대로 (Claude `default_filename`). 없으면 없다"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "받지 못한 까닭 (CLI의 거절 글 그대로, 답이 없었다 등). 받았으면 없다"
+        }
+      },
+      "required": [
+        "agentSessionId"
+      ],
+      "description": "에이전트 CLI가 내보낸 앞 대화 (`prior_conversation`, ADR-0038)"
+    },
+    "SessionForked": {
+      "type": "object",
+      "properties": {
+        "forkedFrom": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "fork한 앞 세션 (새 세션 맨 앞의 이벤트)"
+        },
+        "forkedTo": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "새 세션 (앞 세션 끝의 이벤트)"
+        }
+      },
+      "description": "porchr 세션 fork로 이어진 두 세션 (`session_forked`, ADR-0038). 앞 세션 쪽에는 `forkedTo`, 새 세션 쪽에는 `forkedFrom`만 있다"
+    },
     "SessionInfo": {
       "type": "object",
       "properties": {
@@ -2890,7 +3024,14 @@
             "string",
             "null"
           ],
-          "description": "에이전트가 이 세션에 쓰는 대화 id (Claude session id, ADR-0033). 보통 세션 id와 같고, `/clear`가 섞인 옛 세션은 다를 수 있다.\n아직 띄우지 않았으면 없다. 옛 코어는 보내지 않는다"
+          "description": "에이전트가 이 세션에 쓰는 대화 id (Claude session id, ADR-0033). 보통 세션 id와 같고, `/clear`가 섞인 옛 세션·이어받은 세션\n(ADR-0038)은 다를 수 있다. 아직 띄우지 않았으면 없다. fork한 세션은 fork한 대화 id를 받기 전까지 없다. 옛 코어는 보내지 않는다"
+        },
+        "forkedFrom": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이 세션을 fork로 연 앞 porchr 세션 (`session.fork`, ADR-0038). porchr 밖의 에이전트 세션을 fork해 이어받았으면 없다\n(`agent_session_adopted` 이벤트에 있다)"
         },
         "parentSessionId": {
           "type": [

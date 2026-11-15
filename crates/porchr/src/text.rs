@@ -306,6 +306,24 @@ fn summary(b: &EventBody) -> String {
                 None => t!("text.renamed_none", previous = r.previous.as_deref().unwrap_or("-")).into_owned(),
             }
         }
+        EventBody::AgentSessionAdopted(a) => {
+            let title = a.title.as_deref().unwrap_or("-");
+            if a.fork {
+                t!("text.adopted_fork", id = a.agent_session_id, cwd = a.cwd, title = title).into_owned()
+            } else {
+                t!("text.adopted", id = a.agent_session_id, cwd = a.cwd, title = title).into_owned()
+            }
+        }
+        // 앞 대화는 CLI가 준 글 그대로 (PHILOSOPHY 1번)
+        EventBody::PriorConversation(p) => match (&p.text, &p.error) {
+            (Some(text), _) => t!("text.prior_conversation", id = short_id(&p.agent_session_id), text = text).into_owned(),
+            (None, error) => t!("text.prior_conversation_failed", id = short_id(&p.agent_session_id), error = error.as_deref().unwrap_or("-")).into_owned(),
+        },
+        EventBody::SessionForked(f) => match (&f.forked_from, &f.forked_to) {
+            (Some(from), _) => t!("text.forked_from", id = short_id(from)).into_owned(),
+            (None, Some(to)) => t!("text.forked_to", id = short_id(to)).into_owned(),
+            (None, None) => t!("text.forked").into_owned(),
+        },
         EventBody::AgentMessageChunk(_) | EventBody::AgentThoughtChunk(_) => unreachable!(),
     }
 }

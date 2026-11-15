@@ -280,10 +280,14 @@ pub struct SessionInfo {
     /// 이 세션에서 `/clear`로 연 세션들 (연 차례)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cleared_to: Vec<String>,
-    /// 에이전트가 이 세션에 쓰는 대화 id (Claude session id, ADR-0033). 보통 세션 id와 같고, `/clear`가 섞인 옛 세션은 다를 수 있다.
-    /// 아직 띄우지 않았으면 없다. 옛 코어는 보내지 않는다
+    /// 에이전트가 이 세션에 쓰는 대화 id (Claude session id, ADR-0033). 보통 세션 id와 같고, `/clear`가 섞인 옛 세션·이어받은 세션
+    /// (ADR-0038)은 다를 수 있다. 아직 띄우지 않았으면 없다. fork한 세션은 fork한 대화 id를 받기 전까지 없다. 옛 코어는 보내지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session_id: Option<String>,
+    /// 이 세션을 fork로 연 앞 porchr 세션 (`session.fork`, ADR-0038). porchr 밖의 에이전트 세션을 fork해 이어받았으면 없다
+    /// (`agent_session_adopted` 이벤트에 있다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<String>,
     /// 부모 세션 (ADR-0018·0035 결정 1). 있으면 sub, 없으면 main. 깊이는 한 단계라 부모는 늘 main이다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,

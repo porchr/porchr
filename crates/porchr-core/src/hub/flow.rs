@@ -725,6 +725,8 @@ impl Hub {
             title_asked: Some(false),
             order: None,
             agent_session_id: None,
+            fork_agent_session: None,
+            forked_from: None,
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: None,

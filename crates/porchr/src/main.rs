@@ -1289,6 +1289,7 @@ mod ls_tests {
             cleared_from: None,
             cleared_to: vec![],
             agent_session_id: None,
+            forked_from: None,
             parent_session_id: parent.map(String::from),
             spawned_by: None,
             queued_messages: 0,

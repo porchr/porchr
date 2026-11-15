@@ -1083,6 +1083,7 @@ fn rate_limit(v: &Value) -> EventBody {
         five_hour: windows["five_hour"]["utilization"].as_f64(),
         seven_day: windows["seven_day"]["utilization"].as_f64(),
         resets_at: info["resetsAt"].as_u64(),
+        ..Default::default()
     })
 }
 

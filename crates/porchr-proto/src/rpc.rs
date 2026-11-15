@@ -86,6 +86,9 @@ pub mod method {
     pub const BOARD_SECTION_REMOVE: &str = "board.section_remove";
     /// 세션을 넘어 찾는다 (ADR-0026). params: [`SearchParams`](crate::rpc::SearchParams), result: [`SearchResult`](crate::rpc::SearchResult)
     pub const SEARCH_QUERY: &str = "search.query";
+    /// 에이전트마다 가장 최근의 구독 사용률 (로드맵 U-c): 코어가 모든 세션의 `rate_limit` 이벤트에서 모은다 (코어가 다시 떠도 남는다).
+    /// 에이전트가 아직 한 번도 알리지 않았으면 그 에이전트는 없다. 인자 없음, result: [`UsageResult`]
+    pub const USAGE_GET: &str = "usage.get";
     /// 처음 실행 창의 답과 새 세션에 넘길 권한 모드 (ADR-0024). 인자 없음, 결과 `SetupResult`
     pub const SETUP_GET: &str = "setup.get";
     /// 처음 실행 창의 답을 남긴다. 인자 `SetupSetParams`, 결과 `SetupResult`
@@ -110,6 +113,9 @@ pub mod notify {
     pub const FLOWS_CHANGED: &str = "flows.changed";
     /// 흐름이 없어졌다 (첫 단계의 넘기기를 거절했다). params: [`FlowRemoved`](crate::rpc::FlowRemoved)
     pub const FLOWS_REMOVED: &str = "flows.removed";
+    /// 한 에이전트의 가장 최근 구독 사용률이 바뀌었다 (어느 세션이든 값이 다른 `rate_limit` 이벤트). 모든 연결에.
+    /// params: [`AgentUsage`](crate::rpc::AgentUsage)
+    pub const USAGE_CHANGED: &str = "usage.changed";
 }
 
 pub mod code {
@@ -635,6 +641,27 @@ pub struct FolderReorderParams {
 #[serde(rename_all = "camelCase")]
 pub struct FolderOrder {
     pub folders: Vec<String>,
+}
+
+/// `usage.get`의 결과
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageResult {
+    /// 에이전트마다 하나, 에이전트 이름순
+    pub agents: Vec<AgentUsage>,
+}
+
+/// 한 에이전트의 가장 최근 구독 사용률 (`usage.get`, `usage.changed` 알림)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentUsage {
+    /// 에이전트 이름 (`claude`)
+    pub agent: String,
+    pub rate_limit: crate::RateLimit,
+    /// 그 값을 받은 때 (그 `rate_limit` 이벤트의 `ts`, 밀리초)
+    pub ts: u64,
+    /// 그 값을 알린 세션
+    pub session_id: String,
 }
 
 /// `sessions.removed` 알림

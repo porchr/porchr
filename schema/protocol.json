@@ -182,6 +182,12 @@
     },
     "SetupSetParams": {
       "$ref": "#/$defs/SetupSetParams"
+    },
+    "UsageResult": {
+      "$ref": "#/$defs/UsageResult"
+    },
+    "AgentUsage": {
+      "$ref": "#/$defs/AgentUsage"
     }
   },
   "$defs": {
@@ -1205,6 +1211,13 @@
             "null"
           ]
         },
+        "modelName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "지금 모델의 표시 이름 (로드맵 U-c, 머리줄 `[Opus 5.5]`): 에이전트 CLI가 준 이름 그대로 (Claude: `initialize` 답 `models[]`에서\n`model`과 같은 모델의 `displayName`). CLI가 이름을 주지 않는 모델이면 없다 (받는 쪽은 `model`을 보인다)"
+        },
         "permissionMode": {
           "type": [
             "string",
@@ -2000,7 +2013,8 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "지금 가장 가까운 한도의 상태 (Claude: `allowed`, `allowed_warning`, `rejected`)"
         },
         "fiveHour": {
           "type": [
@@ -2023,10 +2037,82 @@
           ],
           "format": "uint64",
           "minimum": 0,
-          "description": "유닉스 시각 (초)"
+          "description": "지금 가장 가까운 한도가 풀리는 때. 유닉스 시각 (초)"
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RateWindow"
+          },
+          "description": "한도 창마다 (로드맵 U-c): 에이전트가 준 차례 그대로 (Claude: `unifiedWindows`의 `five_hour`, `seven_day`).\n옛 기록(U-c 전)에는 없다: 받는 쪽은 `fiveHour`·`sevenDay`를 쓴다"
+        },
+        "limitType": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "지금 가장 가까운 한도의 창 이름 (Claude `rateLimitType`: `five_hour` 등)"
+        },
+        "overageStatus": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "한도를 넘은 뒤의 추가 사용량 상태 (Claude `overageStatus`: `allowed`, `rejected` 등), 그대로"
+        },
+        "overageDisabledReason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "추가 사용량을 못 쓰는 까닭 (Claude `overageDisabledReason`), 그대로"
+        },
+        "usingOverage": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "지금 추가 사용량을 쓰는 중 (Claude `isUsingOverage`)"
         }
       },
-      "description": "구독 사용률. 값은 0~1 비율이다"
+      "description": "구독 사용률. 값은 0~1 비율이다. 에이전트 CLI가 준 값 그대로 옮긴다 (Claude: `rate_limit_event`의 `rate_limit_info`)"
+    },
+    "RateWindow": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "창 이름 (Claude: `five_hour`, `seven_day`)"
+        },
+        "utilization": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "쓴 비율 0~1"
+        },
+        "resetsAt": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "이 창이 풀리는 때. 유닉스 시각 (초)"
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이 창의 상태 (Claude: `allowed`, `allowed_warning`, `rejected`)"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "한도 창 하나 (로드맵 U-c). 값은 에이전트가 준 그대로"
     },
     "ErrorEvent": {
       "type": "object",
@@ -5178,6 +5264,51 @@
         "choice"
       ],
       "description": "`setup.set`"
+    },
+    "UsageResult": {
+      "type": "object",
+      "properties": {
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentUsage"
+          },
+          "description": "에이전트마다 하나, 에이전트 이름순"
+        }
+      },
+      "required": [
+        "agents"
+      ],
+      "description": "`usage.get`의 결과"
+    },
+    "AgentUsage": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "에이전트 이름 (`claude`)"
+        },
+        "rateLimit": {
+          "$ref": "#/$defs/RateLimit"
+        },
+        "ts": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "그 값을 받은 때 (그 `rate_limit` 이벤트의 `ts`, 밀리초)"
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "그 값을 알린 세션"
+        }
+      },
+      "required": [
+        "agent",
+        "rateLimit",
+        "ts",
+        "sessionId"
+      ],
+      "description": "한 에이전트의 가장 최근 구독 사용률 (`usage.get`, `usage.changed` 알림)"
     }
   }
 }

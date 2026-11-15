@@ -72,7 +72,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - 모델 표시 이름: `initialize` 답 `models[]`에서 그 모델의 줄 (`resolvedModel`이나 `value`가 같은 줄, `default` 줄은 맨 나중) → `session_state.modelName`. 모델이 바뀌면 이름을 모델과 같은 patch에 싣고, 이름이 없는 모델이면 이름 없이 모델만: 받는 쪽은 `model`이 온 patch의 `modelName`으로 바꾼다 (코어의 `merge_agent_state`도)
 - 문맥 사용량(`usage_update`) = Claude Code 터미널 상태줄의 셈 (`normalize.rs` `ContextUsage`, 2.1.325로 맞대 보았다): `used`는 본 에이전트의 마지막 답 usage의 `input + cache_creation + cache_read`(출력은 빼고, `iterations`가 있으면 마지막 것), `size`는 그 답을 한 모델의 `result.modelUsage[모델].contextWindow`(그 프로세스에서 마지막으로 안 값, 모르면 내지 않는다). 답마다 내고(같은 값은 빼고) 턴 끝에는 누적 비용과 같이
 - RPC: `usage.get`, 알림 `usage.changed`. CLI `porchr usage` (`--json`이면 `UsageResult` 그대로)
-- 가짜 claude는 API를 부르는 턴마다 result 앞에 진짜 모양의 `rate_limit_event`를 낸다 (녹화의 줄 대신). 값은 `PORCHR_FAKE_USAGE_FILE`(턴마다 읽는다: 코어를 다시 띄우지 않고 바꾼다), 없으면 실제 기록의 값. initialize 답에는 녹화의 `models[]`
+- 가짜 claude는 API를 부르는 턴마다 result 앞에 진짜 모양의 `rate_limit_event`를 낸다 (녹화의 줄 대신). 값은 `PORCHR_FAKE_USAGE_FILE`(턴마다 읽는다: 코어를 다시 띄우지 않고 바꾼다), 없으면 실제 기록의 값. initialize 답에는 녹화의 `models[]`. `get_settings`의 `applied.model`·`/clear` 뒤 init·각본 턴의 답은 녹화의 첫 init 모델이고, `PORCHR_FAKE_ANSWER_MODEL`이면 plan 모드처럼 init은 그대로 두고 그 모델이 답한다 (`message.model`·`message_start`·`modelUsage` 칸 이름)
 
 ## 검색 (ADR-0026)
 

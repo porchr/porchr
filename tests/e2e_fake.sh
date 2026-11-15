@@ -1709,7 +1709,31 @@ rm -f "$TMP/state/usage.json"
 [ "$("$BIN" usage --json)" = '{"agents":[]}' ] || fail "받은 적 없으면 빈 목록: $("$BIN" usage --json)"
 grep -q "받은 사용량이 없다" <<<"$("$BIN" usage)" || fail "받은 적 없으면 그렇다고: $("$BIN" usage)"
 "$BIN" stop > /dev/null
-unset PORCHR_FAKE_USAGE_FILE
-pass "구독 사용량: 모든 세션에서 에이전트마다 마지막 값(usage.get), 값이 다를 때만 usage.changed(/clear 다시 내기도 같은 값), 창은 five_hour·seven_day·이름순, 코어를 다시 띄워도 남는다(porchr usage), modelName"
+# 머리줄의 모델 = 지금 답하는 모델 (plan 모드처럼 init은 opus 그대로인데 sonnet이 답한다): 답이 오면 sonnet, 다음 턴의 init이 opus 그대로여도
+# sonnet. 문맥 사용량은 본 에이전트의 답마다 input + cache_creation + cache_read(출력은 빼고), 창은 그 답을 한 모델의 것
+export PORCHR_FAKE_ANSWER_MODEL=claude-sonnet-5-5
+UM="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$UM" "하나" --wait > /dev/null
+"$BIN" prompt "$UM" "둘" --wait > /dev/null
+"$BIN" events "$UM" > "$TMP/usage-model.jsonl"
+python3 -I - "$TMP/usage-model.jsonl" <<'PY' || fail "답하는 모델·문맥 사용량 (위 오류)"
+import json, sys
+ev = [json.loads(l) for l in open(sys.argv[1])]
+models = [(e["payload"]["model"], e["payload"].get("modelName")) for e in ev if e["kind"] == "session_state" and "model" in e["payload"]]
+# 띄우자마자 get_settings 답(applied.model)·init은 opus, 답이 오면 sonnet. 둘째 턴의 init(opus 그대로)은 되돌리지 않는다
+assert [m for m, _ in models] == ["claude-opus-5-5", "claude-sonnet-5-5"], models
+assert models[-1] == ("claude-sonnet-5-5", "Sonnet 5.5"), models
+# 녹화 multiturn: 첫 턴은 창을 result에서 배워 턴 끝에 (2 + 10620 + 13416), 둘째 턴은 답에서·턴 끝에 (2 + 11143 + 15207)
+ctx = [(e["payload"]["used"], e["payload"]["size"]) for e in ev if e["kind"] == "usage_update"]
+assert ctx == [(24038, 1000000), (26352, 1000000), (26352, 1000000)], ctx
+i_answer = next(i for i, e in enumerate(ev) if e["kind"] == "session_state" and e["payload"].get("model") == "claude-sonnet-5-5")
+i_ctx = [i for i, e in enumerate(ev) if e["kind"] == "usage_update"][1]
+ends = [i for i, e in enumerate(ev) if e["kind"] == "turn_ended"]
+assert ends[0] < i_ctx < ends[1], ("둘째 턴의 답에서 턴이 끝나기 전에", ends, i_ctx)
+assert i_answer < ends[0], "첫 턴의 답에서 모델이 바뀐다"
+PY
+"$BIN" stop > /dev/null
+unset PORCHR_FAKE_USAGE_FILE PORCHR_FAKE_ANSWER_MODEL
+pass "구독 사용량: 모든 세션에서 에이전트마다 마지막 값(usage.get), 값이 다를 때만 usage.changed(/clear 다시 내기도 같은 값), 창은 five_hour·seven_day·이름순, 코어를 다시 띄워도 남는다(porchr usage), modelName, 머리줄 모델 = 지금 답하는 모델, 문맥은 답마다 터미널 셈법"
 
 echo "PASS"

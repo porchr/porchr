@@ -9,60 +9,81 @@
 //! 받은 값이 아니다 (그사이 다른 세션이 알린 새 값을 옛 값으로 되돌리지 않게).
 //!
 //! 코어가 다시 떠도 남게 `<state>/usage.json`에 둔다 (`usage.get` 결과 모양). 내용이 바뀔 때만 쓴다: 그래서 다시 뜬 코어의 받은 때·세션은
-//! 그 값이 처음 온 때·세션이다. 다시 만들 수 있는 것이라 읽지 못하면 비우고 시작한다 (`commands.json`과 같은 대접).
+//! 그 값이 처음 온 때·세션이다. 쓰지 못했으면 다음에 받을 때(같은 값이어도) 다시 쓴다. 다시 만들 수 있는 것이라 읽지 못하면 비우고
+//! 시작한다 (`commands.json`과 같은 대접): 파일이 없는 것만 조용히, 다른 읽기 오류·깨진 내용은 코어 기록에 남긴다.
 
 use porchr_proto::rpc::{AgentUsage, UsageResult};
 use porchr_proto::RateLimit;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub struct UsageStore {
     /// 없으면 메모리에만 둔다 (시험)
     path: Option<PathBuf>,
+    agents: Mutex<Agents>,
+}
+
+#[derive(Default)]
+struct Agents {
     /// 에이전트 이름 → 가장 최근 값
-    agents: Mutex<BTreeMap<String, AgentUsage>>,
+    latest: BTreeMap<String, AgentUsage>,
+    /// 바뀐 값을 아직 `usage.json`에 쓰지 못했다: 다음에 받을 때 같은 값이어도 다시 쓴다
+    unsaved: bool,
 }
 
 impl UsageStore {
     pub fn open(path: PathBuf) -> Self {
-        let saved = match std::fs::read(&path) {
-            Ok(b) => serde_json::from_slice::<UsageResult>(&b).unwrap_or_else(|e| {
-                plog!("{}", t!("usage.read_failed", path = path.display(), error = e));
-                UsageResult::default()
-            }),
-            Err(_) => UsageResult::default(),
-        };
-        let agents = saved.agents.into_iter().map(|u| (u.agent.clone(), u)).collect();
-        Self { path: Some(path), agents: Mutex::new(agents) }
+        let (saved, warning) = load(&path);
+        if let Some(w) = warning {
+            plog!("{w}");
+        }
+        let latest = saved.agents.into_iter().map(|u| (u.agent.clone(), u)).collect();
+        Self { path: Some(path), agents: Mutex::new(Agents { latest, unsaved: false }) }
     }
 
     pub fn memory() -> Self {
-        Self { path: None, agents: Mutex::new(BTreeMap::new()) }
+        Self { path: None, agents: Mutex::new(Agents::default()) }
     }
 
     /// 지금 값: 에이전트 이름순. 받은 적이 없으면 빈 목록
     pub fn get(&self) -> UsageResult {
-        UsageResult { agents: self.agents.lock().unwrap().values().cloned().collect() }
+        UsageResult { agents: self.agents.lock().unwrap().latest.values().cloned().collect() }
     }
 
-    /// 세션이 남긴 `rate_limit` 이벤트 하나. 내용이 앞 값과 다르면 파일에 쓰고 `changed`를 부른다.
-    /// 잠금 안에서 불러서 알림 차례가 바뀐 차례와 같다 (두 세션이 같이 남겨도)
+    /// 에이전트가 알린 `rate_limit` 이벤트 하나. 내용이 앞 값과 다르면 파일에 쓰고 `changed`를 부른다. 같은 값이면 앞에 쓰지 못한
+    /// 것만 다시 쓴다. 잠금 안에서 불러서 알림 차례가 바뀐 차례와 같다 (두 세션이 같이 남겨도)
     pub fn note(&self, agent: &str, rate_limit: &RateLimit, ts: u64, session_id: &str, changed: impl FnOnce(&AgentUsage)) {
         let mut g = self.agents.lock().unwrap();
-        let same = g.get(agent).is_some_and(|u| u.rate_limit == *rate_limit);
+        let same = g.latest.get(agent).is_some_and(|u| u.rate_limit == *rate_limit);
         let now = AgentUsage { agent: agent.to_string(), rate_limit: rate_limit.clone(), ts, session_id: session_id.to_string() };
-        g.insert(agent.to_string(), now.clone());
-        if same {
+        g.latest.insert(agent.to_string(), now.clone());
+        if same && !g.unsaved {
             return;
         }
         if let Some(path) = &self.path {
-            let file = UsageResult { agents: g.values().cloned().collect() };
-            if let Err(e) = crate::commands::write_atomic(path, &serde_json::to_vec(&file).unwrap_or_default()) {
+            let file = UsageResult { agents: g.latest.values().cloned().collect() };
+            let written = crate::commands::write_atomic(path, &serde_json::to_vec(&file).unwrap_or_default());
+            if let Err(e) = &written {
                 plog!("{}", t!("usage.write_failed", path = path.display(), error = e));
             }
+            g.unsaved = written.is_err();
         }
-        changed(&now);
+        if !same {
+            changed(&now);
+        }
+    }
+}
+
+/// 남겨 둔 값과 코어 기록에 남길 말 (읽지 못했으면 빈 값)
+fn load(path: &Path) -> (UsageResult, Option<String>) {
+    match std::fs::read(path) {
+        Ok(b) => match serde_json::from_slice::<UsageResult>(&b) {
+            Ok(saved) => (saved, None),
+            Err(e) => (UsageResult::default(), Some(t!("usage.read_failed", path = path.display(), error = e).into_owned())),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (UsageResult::default(), None),
+        Err(e) => (UsageResult::default(), Some(t!("usage.read_failed", path = path.display(), error = e).into_owned())),
     }
 }
 
@@ -114,6 +135,40 @@ mod tests {
         assert_eq!(note(&u, "aider", &rate(0.10), 60, "s4").len(), 1, "다른 에이전트의 같은 값은 그 에이전트에는 처음");
         let names: Vec<String> = u.get().agents.into_iter().map(|a| a.agent).collect();
         assert_eq!(names, ["aider", "claude", "codex"]);
+    }
+
+    /// 합치기 전 검토 R2: `usage.json`을 쓰지 못했으면 같은 값이 다시 와도 그때 다시 쓴다 (알림은 없다)
+    #[test]
+    fn a_failed_write_is_retried_on_the_next_report() {
+        let dir = std::env::temp_dir().join(format!("porchr-usage-test-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("state").join("usage.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        let u = UsageStore::open(path.clone());
+        assert_eq!(note(&u, "claude", &rate(0.09), 10, "s1").len(), 1, "쓰지 못해도 알린다");
+        assert!(!path.exists(), "폴더가 없어 쓰지 못했다");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        assert!(note(&u, "claude", &rate(0.09), 20, "s2").is_empty(), "같은 값: 알리지 않는다");
+        let saved: UsageResult = serde_json::from_slice(&std::fs::read(&path).expect("다음에 받을 때 다시 쓴다")).unwrap();
+        assert_eq!(saved.agents, [AgentUsage { agent: "claude".into(), rate_limit: rate(0.09), ts: 20, session_id: "s2".into() }]);
+        // 쓴 뒤에는 같은 값이면 다시 쓰지 않는다
+        note(&u, "claude", &rate(0.09), 30, "s3");
+        let saved: UsageResult = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.agents[0].ts, 20);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 합치기 전 검토 R2: 파일이 없는 것만 조용히, 다른 읽기 오류·깨진 내용은 코어 기록에 남기고 비운다
+    #[test]
+    fn read_errors_other_than_a_missing_file_are_logged() {
+        let dir = std::env::temp_dir().join(format!("porchr-usage-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("usage.json")).unwrap();
+        let (none, warn) = load(&dir.join("missing.json"));
+        assert!(none.agents.is_empty() && warn.is_none(), "없는 파일은 조용히: {warn:?}");
+        let (empty, warn) = load(&dir.join("usage.json"));
+        assert!(empty.agents.is_empty() && warn.is_some(), "폴더라 읽지 못한다: 기록에 남긴다");
+        std::fs::write(dir.join("broken.json"), b"{").unwrap();
+        assert!(load(&dir.join("broken.json")).1.is_some(), "깨진 내용");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

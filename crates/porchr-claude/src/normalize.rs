@@ -117,6 +117,8 @@ pub const FILE_SUGGESTIONS: &str = "file_suggestions";
 pub const SET_PERMISSION_MODE: &str = "set_permission_mode";
 pub const GENERATE_SESSION_TITLE: &str = "generate_session_title";
 pub const RENAME_SESSION: &str = "rename_session";
+/// 앞 대화를 터미널 `/export`와 같은 글로 (ADR-0038, Claude Code 2.1.325: `-p`에서도 첫 글 전에 된다, 모델 호출 없음, 마지막 압축 뒤만)
+pub const EXPORT_CONVERSATION: &str = "export_conversation";
 
 /// `/effort`·`/model` 질문 뒤 effort를 다시 묻는 턴 끝 수. 둘이다: 백그라운드 작업이 끝나 Claude Code가 스스로 연 턴의
 /// `result`가 그 질문의 `result`보다 먼저 올 수 있다 (검토 R1). 둘째는 다음 턴 끝에 한 번 더 묻는다

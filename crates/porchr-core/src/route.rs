@@ -5,6 +5,7 @@
 //! porchr MCP 서버는 띄울 때의 세션 id를 들고 있으니, 코어는 MCP 보드 요청을 이 실행 id(`launchId`)로 찾아 지금 세션에 보낸다
 
 use crate::adapter::{AgentSink, RawIo, UsageLimitHit};
+use crate::domain::pair;
 use crate::hub::Hub;
 use crate::session::Session;
 use porchr_proto::{ElicitationRequest, EventBody, PermissionRequest};
@@ -55,10 +56,17 @@ impl AgentSink for ProcessSink {
         // 턴 끝 앞: 부모의 글로 연 sub 턴이면 마지막 글을 부모 우편함에 (ADR-0035 결정 4). 기다리는 쪽이 이 턴이 끝난 것을 볼 때는 이미 있다
         let hub = self.hub.upgrade();
         let parent = hub.as_ref().and_then(|h| h.report_turn_end(&target, ended));
+        // 그 턴의 대화 id가 짝 상태를 바꾸나 (ADR-0033·0038, [`crate::domain::pair`]): 같다 / fork한 대화가 생겼다 / 새 대화(가르기)
         let change = self.pending.lock().unwrap().take();
-        match change.filter(|(id, _)| *id != target.agent_session_id()) {
-            None => target.event(body),
-            Some((new_id, trigger)) => {
+        let step = change.map(|(id, trigger)| (pair::step(&target.pair(), pair::Event::TurnEnded { conversation: &id }), trigger));
+        match step {
+            None | Some(((_, pair::Step::Same | pair::Step::Launch(_)), _)) => target.event(body),
+            // fork한 대화의 첫 턴 끝: 그 뒤로는 그 대화를 잇는다. 가르지 않는다 (턴 끝을 알리기 전에 적는다: 턴 끝을 본 UI가 대화 id를 안다)
+            Some(((next, pair::Step::ForkTook(_)), _)) => {
+                target.set_pair(&next);
+                target.event(body);
+            }
+            Some(((_, pair::Step::Split(new_id)), trigger)) => {
                 // 턴 끝을 앞 세션에 남기고 바로 가른다. 그사이 앞 세션에 온 질문은 가른 뒤에 받는다 (그때는 앞 세션에 프로세스가 없어 새로 띄운다)
                 let _one = target.prompt_lock.lock().unwrap();
                 target.event(body);

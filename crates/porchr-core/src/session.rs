@@ -87,6 +87,9 @@ pub struct Session {
     pub(crate) auto: Mutex<crate::hub::autocontinue::AutoState>,
     /// 지금 프로세스가 파일 후보에 비지 않은 답을 준 적이 있다 (색인이 있다, 로드맵 U-b). 띄울 때마다 지운다
     suggestions_ready: std::sync::atomic::AtomicBool,
+    /// 띄우기를 막은 마지막 까닭 (ADR-0038: 다른 세션이 가졌다·기록이 없다·다른 곳에서 열렸다). 같은 까닭은 세션에 한 번만 남긴다 (검토 R9).
+    /// 띄우면 지운다
+    launch_block: Mutex<Option<String>>,
     /// 권한 모드 바꾸기는 세션마다 하나씩 (`session.permission_mode.set`, 로드맵 U-b): 빨리 여러 번 눌러도 한 칸씩 간다
     pub(crate) mode_lock: tokio::sync::Mutex<()>,
     /// 이번 턴을 연 글 (사용자 글, 우편함·흐름 글은 틀 없는 글). 에이전트가 스스로 연 턴·이어 가는 턴은 없다. 첫 질문이면 CLI에 제목을 묻는다
@@ -277,6 +280,7 @@ impl Session {
             flow: Mutex::new(None),
             auto: Mutex::new(Default::default()),
             suggestions_ready: Default::default(),
+            launch_block: Default::default(),
             mode_lock: Default::default(),
             turn_prompt: Default::default(),
             names: Default::default(),
@@ -374,6 +378,7 @@ impl Session {
             cleared_from: g.meta.cleared_from.clone(),
             cleared_to: g.meta.cleared_to.clone(),
             agent_session_id: g.meta.agent_session_id.clone(),
+            forked_from: g.meta.forked_from.clone(),
             parent_session_id: g.meta.parent_session_id.clone(),
             spawned_by: g.meta.spawned_by.clone(),
             queued_messages: self.queued.load(Ordering::SeqCst),
@@ -556,6 +561,65 @@ impl Session {
         id
     }
 
+    /// 짝 상태 (ADR-0038, [`crate::domain::pair`]): session.json 칸 그대로 (적지 않은 대화 id는 세션 id). 턴 끝·"하나에만"을 볼 때
+    pub(crate) fn pair(&self) -> crate::domain::pair::Pair {
+        let g = self.inner.lock().unwrap();
+        crate::domain::pair::Pair::of(crate::domain::pair::Fields {
+            session_id: &self.id,
+            started: g.meta.started,
+            agent_session_id: g.meta.agent_session_id.as_deref(),
+            fork_agent_session: g.meta.fork_agent_session.as_deref(),
+        })
+    }
+
+    /// 띄울 때의 짝 상태: fork할 차례가 아니면 대화 id를 [`Self::agent_session_for_launch`]로 (칸이 없는 옛 세션은 원본에서 찾아 적는다)
+    pub(crate) fn launch_pair(&self) -> crate::domain::pair::Pair {
+        if let crate::domain::pair::Pair::Fork { from, to } = self.pair() {
+            return crate::domain::pair::Pair::Fork { from, to };
+        }
+        let conversation = self.agent_session_for_launch();
+        let started = self.started();
+        crate::domain::pair::Pair::of(crate::domain::pair::Fields { session_id: &self.id, started, agent_session_id: Some(&conversation), fork_agent_session: None })
+    }
+
+    /// "하나에만"·fork에 쓰는 짝 상태: 칸 그대로, 다만 칸이 없는 옛 섞인 세션(`started`, `agentSessionId` 없음)은 원본의 마지막 대화를 한 번
+    /// 찾아 적는다 ([`Self::agent_session_for_launch`], 검토 R5). 띄운 적 없는 세션에는 적지 않는다
+    pub(crate) fn held_pair(&self) -> crate::domain::pair::Pair {
+        let legacy = {
+            let g = self.inner.lock().unwrap();
+            g.meta.started && g.meta.agent_session_id.is_none() && g.meta.fork_agent_session.is_none()
+        };
+        if legacy {
+            return self.launch_pair();
+        }
+        self.pair()
+    }
+
+    /// 띄우기를 막았다: 앞에 막은 까닭과 다르면 적고 true (세션에 남길 때). 같으면 false (우편함을 다시 전할 때마다 되풀이하지 않게)
+    pub(crate) fn note_launch_block(&self, why: &str) -> bool {
+        let mut b = self.launch_block.lock().unwrap();
+        if b.as_deref() == Some(why) {
+            return false;
+        }
+        *b = Some(why.to_string());
+        true
+    }
+
+    /// 짝 상태를 바꾼다 (fork한 대화가 생겼다): `started`·`agentSessionId`·`forkAgentSession`을 적고 목록에 알린다
+    pub(crate) fn set_pair(&self, pair: &crate::domain::pair::Pair) {
+        let w = pair.fields();
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.meta.started = w.started;
+            g.meta.agent_session_id = w.agent_session_id;
+            g.meta.fork_agent_session = w.fork_agent_session;
+        }
+        if let Err(e) = self.save_meta() {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+        self.notify_changed();
+    }
+
     /// 에이전트가 이 세션의 대화 id를 바꿨다 (새 세션으로 가르지 못할 때만, ADR-0033). 다음에 띄우면 이것으로 이어간다
     pub fn set_agent_session_id(&self, id: &str) {
         {
@@ -705,6 +769,7 @@ impl Session {
     /// 하고(권한 모드 바꾸기 등) 질문 없이 끝난 프로세스의 대화는 이어갈 수 없다 (로드맵 U-b)
     pub fn set_process(&self, p: Box<dyn AgentProcess>, decided: Option<porchr_proto::EffectiveMode>) -> Result<()> {
         *self.process.lock().unwrap() = Some(p);
+        self.launch_block.lock().unwrap().take();
         self.suggestions_ready.store(false, Ordering::SeqCst);
         {
             let mut g = self.inner.lock().unwrap();
@@ -791,7 +856,9 @@ impl Session {
         }
         let skip = {
             let g = self.inner.lock().unwrap();
-            g.meta.user_title.is_some() || g.meta.title_source == Some(TitleSource::Agent)
+            // fork한 세션의 자동 이름은 앞 대화의 것이다: 이 대화의 CLI 제목을 다시 묻는다 (ADR-0038)
+            let inherited = g.meta.forked_from.is_some() || g.meta.fork_agent_session.is_some();
+            g.meta.user_title.is_some() || (g.meta.title_source == Some(TitleSource::Agent) && !inherited)
         };
         // 설정은 물을 만할 때만 읽는다 (턴 끝마다 파일을 읽지 않게)
         if skip || !enabled() {
@@ -856,6 +923,11 @@ impl Session {
         self.emit(EventBody::SessionRenamed(renamed.clone()));
         self.notify_changed();
         Ok(Some(renamed))
+    }
+
+    /// CLI에 마지막으로 알린 이름 (`agentTitle`)
+    pub fn agent_title(&self) -> Option<String> {
+        self.inner.lock().unwrap().meta.agent_title.clone()
     }
 
     /// CLI에 알릴 이름: 사용자 이름, 없으면 (CLI에 이름을 알린 적이 있으면: 사용자 이름을 지웠다) 보이는 자동 이름. CLI에 마지막으로 알린
@@ -1807,6 +1879,8 @@ mod tests {
             title_asked: None,
             order: None,
             agent_session_id: None,
+            fork_agent_session: None,
+            forked_from: None,
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: None,

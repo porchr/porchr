@@ -19,6 +19,9 @@
 //!   (사용자가 이름을 바꿀 때, 프로세스가 없었으면 띄운 뒤). 요청 id마다 기다리고 읽는 쪽이 그 답을 넘긴다 (원본에는 그대로 남는다).
 //!   `initialize` 답의 `current_permission_mode`는 첫 턴 전의 머리줄 권한 모드, `system/session_title_changed`는 코어에 알린다
 //! - 표준 에러 줄은 `agent_output`(stderr)으로 낸다
+//! - fork (ADR-0038): `--resume <앞 대화> --fork-session --session-id <새 대화 = porchr 세션 id>`. 이어받은 세션은 띄우자마자 제어 요청
+//!   `export_conversation`으로 앞 대화를 받는다 (코어가 묻는다)
+//! - Claude Code 자기 기록(`projects/`·`sessions/`)은 읽기만 한다 (`history.rs`): 이어받기 목록, 이어 가기 전의 문
 //! - 쓰지 않는 것: `--bare` (OAuth를 안 읽는다)
 
 // 글 두 언어 (ADR-0028·0032): locales/*.yml, 고르는 것은 porchr_core::lang (코어와 같은 프로세스의 값)
@@ -27,6 +30,7 @@ rust_i18n::i18n!("locales", fallback = "en");
 #[macro_use]
 extern crate rust_i18n;
 
+mod history;
 mod normalize;
 mod process;
 mod questions;
@@ -35,7 +39,7 @@ mod tools;
 pub use normalize::{ClaudeNormalizer, Out};
 
 use anyhow::{Context, Result};
-use porchr_core::adapter::{AgentAdapter, AgentProcess, AgentSink, McpServerSpec, RawIo, SpawnSpec};
+use porchr_core::adapter::{AgentAdapter, AgentProcess, AgentSink, HistoryFind, HistoryList, HistoryScope, McpServerSpec, Presence, RawIo, SpawnSpec};
 use porchr_proto::{AgentLaunch, AgentOutput, AgentOutputKind, AgentWarning, EventBody, LaunchArgs, LaunchMcpServer, PermissionChoice};
 use process::ClaudeProcess;
 use std::ffi::OsString;
@@ -90,16 +94,23 @@ fn setup_choices() -> Vec<PermissionChoice> {
 
 pub struct ClaudeAdapter {
     bin: String,
+    /// 띄운 살아 있는 claude (porchr 밖에서 열린 대화를 볼 때 뺀다: 그 claude도 `sessions/<pid>.json`을 쓴다)
+    children: process::Children,
 }
 
 impl ClaudeAdapter {
     /// `PORCHR_CLAUDE_BIN`이 있으면 그것 (시험에서 가짜 claude를 쓴다), 없으면 PATH의 `claude`
     pub fn from_env() -> Self {
-        Self { bin: std::env::var("PORCHR_CLAUDE_BIN").unwrap_or_else(|_| "claude".into()) }
+        Self { bin: std::env::var("PORCHR_CLAUDE_BIN").unwrap_or_else(|_| "claude".into()), children: Default::default() }
     }
 
     pub fn bin(&self) -> &str {
         &self.bin
+    }
+
+    /// 띄우는 claude가 보는 기록 자리 (자식에게 줄 환경 그대로: `CLAUDE_CONFIG_DIR`는 `pass_env`로 넘길 때만 남는다)
+    fn store(&self, scope: &HistoryScope) -> Option<history::Store> {
+        history::Store::for_child(&child_env(std::env::vars_os(), &scope.pass_env).vars)
     }
 }
 
@@ -160,9 +171,15 @@ fn launch_args(spec: &SpawnSpec) -> Vec<LaunchArgs> {
     if let Some(m) = &spec.mcp {
         groups.extend(mcp_args(m));
     }
-    // 세션 id와 같다. 다른 것은 `/clear`가 섞인 옛 세션의 마지막 대화뿐이다 (ADR-0033)
-    let session = if spec.resume { "--resume" } else { "--session-id" };
-    groups.push(group("session", [session, &spec.agent_session_id]));
+    // 세션 id와 같다. 다른 것은 `/clear`가 섞인 옛 세션의 마지막 대화, 이어받은 세션(그 대화)뿐이다 (ADR-0033·0038).
+    // fork면 앞 대화를 이어받은 새 대화를 porchr 세션 id로 연다
+    match &spec.fork_from {
+        Some(from) => groups.push(group("session", ["--resume", from, "--fork-session", "--session-id", &spec.agent_session_id])),
+        None => {
+            let session = if spec.resume { "--resume" } else { "--session-id" };
+            groups.push(group("session", [session, &spec.agent_session_id]));
+        }
+    }
     groups
 }
 
@@ -220,6 +237,7 @@ fn launch_record(bin: &str, spec: &SpawnSpec, args: Vec<LaunchArgs>, env: &Child
             normalize::SET_PERMISSION_MODE,
             normalize::GENERATE_SESSION_TITLE,
             normalize::RENAME_SESSION,
+            normalize::EXPORT_CONVERSATION,
         ]
         .map(String::from)
         .to_vec(),
@@ -266,6 +284,34 @@ impl AgentAdapter for ClaudeAdapter {
         mode != "plan"
     }
 
+    fn history_list(&self, scope: &HistoryScope) -> HistoryList {
+        match self.store(scope) {
+            Some(s) => s.list(),
+            None => HistoryList { unreadable: Some(t!("claude.history_no_home").into_owned()), ..Default::default() },
+        }
+    }
+
+    fn history_find(&self, scope: &HistoryScope, key: &str) -> HistoryFind {
+        match self.store(scope) {
+            Some(s) => s.find(key),
+            None => HistoryFind::Unreadable(t!("claude.history_no_home").into_owned()),
+        }
+    }
+
+    /// Claude Code 세션 id는 uuid다 (`--resume`도 uuid면 id, 아니면 이름으로 본다)
+    fn is_agent_session_id(&self, key: &str) -> bool {
+        history::is_uuid(key)
+    }
+
+    fn history_presence(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path) -> Presence {
+        self.store(scope).map_or(Presence::Unknown, |s| s.presence(conversation, cwd))
+    }
+
+    fn open_sessions(&self, scope: &HistoryScope, only: Option<&str>) -> Option<std::collections::BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {
+        let own = self.children.lock().unwrap().clone();
+        self.store(scope)?.open_sessions(&own, only)
+    }
+
     fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>> {
         let args = launch_args(&spec);
         let env = child_env(std::env::vars_os(), &spec.pass_env);
@@ -281,14 +327,22 @@ impl AgentAdapter for ClaudeAdapter {
             .process_group(0)
             .kill_on_drop(true);
         let mut child = cmd.spawn().with_context(|| t!("claude.spawn_failed", bin = self.bin))?;
+        let pid = child.id();
+        if let Some(pid) = pid {
+            self.children.lock().unwrap().insert(pid);
+        }
         // 읽기를 시작하기 전에 남겨서 에이전트의 첫 출력보다 앞에 온다
         sink.event(EventBody::AgentLaunch(launch_record(&self.bin, &spec, args, &env)));
         let stdin = child.stdin.take().with_context(|| t!("claude.no_pipe", name = "stdin"))?;
         let stdout = child.stdout.take().with_context(|| t!("claude.no_pipe", name = "stdout"))?;
         let stderr = child.stderr.take().with_context(|| t!("claude.no_pipe", name = "stderr"))?;
-        let how = if spec.resume { t!("claude.start_resume") } else { t!("claude.start_new") };
+        let how = match (&spec.fork_from, spec.resume) {
+            (Some(from), _) => t!("claude.start_fork", from = from),
+            (None, true) => t!("claude.start_resume"),
+            (None, false) => t!("claude.start_new"),
+        };
         let mode = spec.permission_mode.as_deref().unwrap_or("settings.json");
-        porchr_core::plog!("{}", t!("claude.started", id = spec.session_id, pid = format!("{:?}", child.id()), how = how, mode = mode));
+        porchr_core::plog!("{}", t!("claude.started", id = spec.session_id, pid = format!("{pid:?}"), how = how, mode = mode));
 
         let (tx, rx) = mpsc::unbounded_channel::<process::Outgoing>();
         tokio::spawn(process::writer_loop(stdin, rx, sink.clone()));
@@ -320,7 +374,7 @@ impl AgentAdapter for ClaudeAdapter {
             ClaudeNormalizer::new(spec.cwd.clone(), interrupt_sent.clone()).with_settings_asks(settings_asks.clone()).with_sent_prompts(sent.clone());
         let waiters = process::Waiters::default();
         // 읽는 쪽은 약한 핸들만 쥔다. 그래야 close_input으로 표준 입력이 닫힌다
-        let reader = process::Reader { sink: sink.clone(), weak: tx.downgrade(), norm: normalizer, waiters: waiters.clone() };
+        let reader = process::Reader { sink: sink.clone(), weak: tx.downgrade(), norm: normalizer, waiters: waiters.clone(), child: pid.map(|p| (self.children.clone(), p)) };
         tokio::spawn(process::reader_loop(child, stdout, kill.clone(), stderr_done, reader));
         let process = ClaudeProcess::new(tx, interrupt_sent, kill).with_settings_asks(settings_asks).with_sent_prompts(sent).with_waiters(waiters);
         if let Err(e) = process.request_initialize() {
@@ -366,6 +420,7 @@ mod tests {
             launch_id: "L1".into(),
             cwd: "/w".into(),
             resume: true,
+            fork_from: None,
             permission_mode: Some(mode.into()),
             permission_origin: Some(porchr_proto::ValueOrigin::Agent),
             chosen_permission_mode: chosen.map(|c| (c.to_string(), Some(porchr_proto::ValueOrigin::Setup))),
@@ -379,7 +434,7 @@ mod tests {
         assert!(allow(&spec("bypassPermissions", Some("bypassPermissions"))).is_empty(), "bypass로 띄우면 필요 없다");
         assert!(allow(&spec("manual", None)).is_empty(), "정한 모드로 띄우면 없다");
         use porchr_core::adapter::AgentAdapter;
-        let a = super::ClaudeAdapter { bin: "claude".into() };
+        let a = super::ClaudeAdapter { bin: "claude".into(), children: Default::default() };
         assert!(!a.sub_inherits_permission_mode("plan") && a.sub_inherits_permission_mode("acceptEdits"), "계획 모드는 sub가 이어받지 않는다");
     }
 
@@ -387,11 +442,47 @@ mod tests {
     #[test]
     fn modes_the_cli_reports_go_back_as_launch_names() {
         use porchr_core::adapter::AgentAdapter;
-        let a = super::ClaudeAdapter { bin: "claude".into() };
+        let a = super::ClaudeAdapter { bin: "claude".into(), children: Default::default() };
         let back: Vec<String> = super::PERMISSION_MODE_CYCLE.iter().map(|m| a.launch_permission_mode(m)).collect();
         assert_eq!(back, ["manual", "acceptEdits", "plan", "bypassPermissions", "auto"]);
         assert!(back.iter().all(|m| super::PERMISSION_MODES.contains(&m.as_str())), "모두 --permission-mode가 받는 이름");
         assert_eq!(a.canonical_permission_mode(&a.launch_permission_mode("default")), "default", "오간다");
+    }
+
+    /// ADR-0038: fork면 `--resume <앞 대화> --fork-session --session-id <새 대화>` (갈래 session 하나), 이어가기·새로는 그대로
+    #[test]
+    fn a_fork_resumes_the_old_conversation_into_the_new_id() {
+        let spec = SpawnSpec {
+            session_id: "B".into(),
+            agent_session_id: "B".into(),
+            launch_id: "L1".into(),
+            cwd: "/w".into(),
+            resume: true,
+            fork_from: Some("A".into()),
+            permission_mode: None,
+            permission_origin: None,
+            chosen_permission_mode: None,
+            prompt_suggestions: false,
+            mcp: None,
+            pass_env: vec![],
+        };
+        let session = |s: &SpawnSpec| launch_args(s).into_iter().find(|g| g.group == "session").unwrap().args;
+        assert_eq!(session(&spec), ["--resume", "A", "--fork-session", "--session-id", "B"]);
+        assert_eq!(session(&SpawnSpec { fork_from: None, ..spec.clone() }), ["--resume", "B"]);
+        assert_eq!(session(&SpawnSpec { fork_from: None, resume: false, ..spec.clone() }), ["--session-id", "B"]);
+        let env = child_env(std::iter::empty(), &[]);
+        assert!(launch_record("claude", &spec, launch_args(&spec), &env).control_requests.contains(&"export_conversation".to_string()));
+    }
+
+    /// 기록 자리는 띄우는 claude가 보는 곳: `CLAUDE_CONFIG_DIR`는 `CLAUDE*`라 빼므로 `pass_env`로 넘길 때만 그것, 아니면 자식 HOME의 .claude
+    #[test]
+    fn the_config_dir_is_passed_only_by_pass_env() {
+        let vars = || [("HOME", "/h"), ("CLAUDE_CONFIG_DIR", "/c")].into_iter().map(|(k, v)| (OsString::from(k), OsString::from(v)));
+        let removed = child_env(vars(), &[]);
+        assert_eq!(removed.removed, ["CLAUDE_CONFIG_DIR"]);
+        assert!(crate::history::Store::for_child(&removed.vars).is_some());
+        let passed = child_env(vars(), &["CLAUDE_CONFIG_DIR".into()]);
+        assert_eq!(passed.passed, ["CLAUDE_CONFIG_DIR"]);
     }
 
     #[test]
@@ -412,6 +503,7 @@ mod tests {
             launch_id: "L1".into(),
             cwd: "/w".into(),
             resume: true,
+            fork_from: None,
             permission_mode: Some("manual".into()),
             permission_origin: Some(porchr_proto::ValueOrigin::Setup),
             chosen_permission_mode: None,

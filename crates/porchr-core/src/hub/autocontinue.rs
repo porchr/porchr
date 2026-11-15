@@ -220,7 +220,10 @@ impl Hub {
         }
         if let Err(e) = self.ensure_process(s) {
             s.emit(stopped(&w, AutoContinueStop::Failed));
-            s.emit(EventBody::error(t!("auto.failed", error = e.message).into_owned()));
+            // 띄우기 문이 막았으면 그 까닭은 세션에 이미 있다 (검토 R9)
+            if !super::launch_blocked(e.code) {
+                s.emit(EventBody::error(t!("auto.failed", error = e.message).into_owned()));
+            }
             return;
         }
         if gone(self) {

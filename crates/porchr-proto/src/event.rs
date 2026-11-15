@@ -95,6 +95,14 @@ pub enum EventBody {
     AutoContinue(AutoContinue),
     /// 세션 이름이 바뀌었다 (`session.rename`). 기록용이다: UI는 대화에 그리지 않아도 된다
     SessionRenamed(SessionRenamed),
+    /// 이 세션이 porchr 밖에서 만든 에이전트 세션을 이어받았다 (`session.adopt`, ADR-0038). 이어받은 세션 맨 앞에 하나
+    AgentSessionAdopted(AgentSessionAdopted),
+    /// 에이전트 CLI가 내보낸 앞 대화 (ADR-0038, Claude 제어 요청 `export_conversation`): 이어받은 세션에서 porchr 밖의 대화를 보이려고.
+    /// 글은 CLI가 준 그대로다 (PHILOSOPHY 1번). UI는 블록 하나로 그린다 ("Claude Code가 내보낸 앞 대화")
+    PriorConversation(PriorConversation),
+    /// porchr 세션을 fork했다 (`session.fork`, ADR-0038): 앞 세션 끝(`forkedTo`)과 새 세션 맨 앞(`forkedFrom`)에 하나씩.
+    /// UI는 서로를 가리키는 한 줄로 그린다 (`session_cleared`와 같이)
+    SessionForked(SessionForked),
 }
 
 impl EventBody {
@@ -124,6 +132,9 @@ impl EventBody {
             Self::FlowHandoff(_) => "flow_handoff",
             Self::AutoContinue(_) => "auto_continue",
             Self::SessionRenamed(_) => "session_renamed",
+            Self::AgentSessionAdopted(_) => "agent_session_adopted",
+            Self::PriorConversation(_) => "prior_conversation",
+            Self::SessionForked(_) => "session_forked",
         }
     }
 
@@ -363,6 +374,51 @@ pub struct SessionRenamed {
     /// 바뀌기 전 보이던 이름
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<String>,
+}
+
+/// porchr 밖에서 만든 에이전트 세션을 이어받았다 (`agent_session_adopted`, ADR-0038)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionAdopted {
+    /// 이어받은 에이전트 세션 (Claude session id). `fork`면 fork한 원래 세션이다: 그 세션은 그대로 두고 이 세션은 새 대화 id로 간다
+    pub agent_session_id: String,
+    /// 그 에이전트 세션의 폴더 (이 세션의 폴더)
+    pub cwd: String,
+    /// 이어 가지 않고 fork했다 (원래 세션은 다른 곳에서 그대로 쓸 수 있다)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork: bool,
+    /// 이어받을 때 그 에이전트 세션의 이름 (CLI가 보이는 이름 그대로). 없으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// 에이전트 CLI가 내보낸 앞 대화 (`prior_conversation`, ADR-0038)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PriorConversation {
+    /// 내보낸 대화 (Claude session id): 이어받은 세션, fork면 fork한 원래 세션
+    pub agent_session_id: String,
+    /// 내보낸 글 그대로 (Claude Code `/export`와 같은 글). 받지 못했으면 없다 (`error`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// CLI가 권하는 저장 파일 이름 그대로 (Claude `default_filename`). 없으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_filename: Option<String>,
+    /// 받지 못한 까닭 (CLI의 거절 글 그대로, 답이 없었다 등). 받았으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// porchr 세션 fork로 이어진 두 세션 (`session_forked`, ADR-0038). 앞 세션 쪽에는 `forkedTo`, 새 세션 쪽에는 `forkedFrom`만 있다
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionForked {
+    /// fork한 앞 세션 (새 세션 맨 앞의 이벤트)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<String>,
+    /// 새 세션 (앞 세션 끝의 이벤트)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_to: Option<String>,
 }
 
 /// 사용량 한도 자동 이어 가기 (`auto_continue`, 로드맵 P4-4b)

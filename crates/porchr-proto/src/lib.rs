@@ -103,6 +103,11 @@ pub fn protocol_schema() -> serde_json::Value {
         SetupSetParams,
         rpc::UsageResult,
         rpc::AgentUsage,
+        rpc::AgentSessionListParams,
+        rpc::AgentSessionListResult,
+        rpc::AdoptParams,
+        rpc::AdoptResult,
+        rpc::ForkResult,
     );
     let defs: serde_json::Map<String, serde_json::Value> = generator.take_definitions(true).into_iter().collect();
     serde_json::json!({

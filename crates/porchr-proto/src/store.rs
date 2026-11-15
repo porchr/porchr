@@ -171,6 +171,13 @@ pub struct SessionMeta {
     /// (마지막 대화 id). 없으면(그전 세션) 다시 띄울 때 원본에서 찾아 적는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session_id: Option<String>,
+    /// 다음에 띄울 때 이 에이전트 대화를 fork한다 (ADR-0038: `session.fork`나 fork로 이어받은 세션). fork한 대화 id를 받으면
+    /// (`agentSessionId`) 지운다: 그 뒤로는 그 대화를 잇는다. 첫 턴 전에 프로세스가 끝나면 다음에도 다시 fork한다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_agent_session: Option<String>,
+    /// 이 세션을 fork로 연 앞 porchr 세션 (`session.fork`, ADR-0038)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<String>,
     /// 이 세션을 `/clear`로 연 앞 세션 (ADR-0033)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleared_from: Option<String>,

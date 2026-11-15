@@ -38,17 +38,20 @@ enum ControlKind {
     SetPermissionMode,
     GenerateTitle,
     RenameSession,
+    ExportConversation,
 }
 
 /// 제어 요청 → Claude Code의 요청 (subtype, 칸)
 fn claude_request(req: &ControlRequest) -> (ControlKind, &'static str, Value) {
-    use crate::normalize::{FILE_SUGGESTIONS, GENERATE_SESSION_TITLE, RENAME_SESSION, SET_PERMISSION_MODE};
+    use crate::normalize::{EXPORT_CONVERSATION, FILE_SUGGESTIONS, GENERATE_SESSION_TITLE, RENAME_SESSION, SET_PERMISSION_MODE};
     match req {
         ControlRequest::FileSuggestions { query } => (ControlKind::FileSuggestions, FILE_SUGGESTIONS, json!({"query": query})),
         ControlRequest::SetPermissionMode { mode } => (ControlKind::SetPermissionMode, SET_PERMISSION_MODE, json!({"mode": mode})),
         // persist: Claude Code 기록(jsonl)에도 `ai-title`로 남긴다 (Claude Code 터미널이 스스로 제목을 만들 때처럼)
         ControlRequest::GenerateTitle { description } => (ControlKind::GenerateTitle, GENERATE_SESSION_TITLE, json!({"description": description, "persist": true})),
         ControlRequest::RenameSession { title } => (ControlKind::RenameSession, RENAME_SESSION, json!({"title": title})),
+        // 인자 없음 (2.1.325)
+        ControlRequest::ExportConversation => (ControlKind::ExportConversation, EXPORT_CONVERSATION, json!({})),
     }
 }
 
@@ -67,6 +70,10 @@ fn control_reply(kind: ControlKind, v: &Value) -> ControlResult {
         ControlKind::SetPermissionMode => ControlReply::PermissionMode(body["mode"].as_str().unwrap_or_default().to_string()),
         ControlKind::GenerateTitle => ControlReply::Title(body["title"].as_str().map(String::from)),
         ControlKind::RenameSession => ControlReply::Renamed,
+        ControlKind::ExportConversation => ControlReply::Conversation {
+            text: body["text"].as_str().map(String::from),
+            default_filename: body["default_filename"].as_str().map(String::from),
+        },
     })
 }
 
@@ -249,12 +256,16 @@ pub async fn writer_loop<W: AsyncWrite + Unpin>(mut stdin: W, mut rx: mpsc::Unbo
     }
 }
 
-/// 읽는 쪽이 쥐는 것: 넘길 곳, 표준 입력(약한 핸들: 그래야 close_input으로 닫힌다), 변환, 답을 기다리는 제어 요청
+/// 이 어댑터가 띄운 살아 있는 claude의 pid (ADR-0038: porchr 밖에서 열린 대화를 볼 때 뺀다). 프로세스가 끝나면 읽는 쪽이 지운다
+pub type Children = Arc<Mutex<std::collections::HashSet<u32>>>;
+
+/// 읽는 쪽이 쥐는 것: 넘길 곳, 표준 입력(약한 핸들: 그래야 close_input으로 닫힌다), 변환, 답을 기다리는 제어 요청, 끝나면 지울 자식 pid
 pub struct Reader {
     pub sink: Arc<dyn AgentSink>,
     pub weak: mpsc::WeakUnboundedSender<Outgoing>,
     pub norm: ClaudeNormalizer,
     pub waiters: Waiters,
+    pub child: Option<(Children, u32)>,
 }
 
 impl Reader {
@@ -342,6 +353,9 @@ pub async fn reader_loop(mut child: Child, stdout: ChildStdout, kill: Arc<Notify
     // 답이 더 오지 않는다
     fail_waiters(&r.waiters);
     let status = child.wait().await;
+    if let Some((children, pid)) = &r.child {
+        children.lock().unwrap().remove(pid);
+    }
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), stderr_done).await;
     // 도는 백그라운드 작업도 프로세스와 같이 없어진다 (로드맵 8b3)
     for out in r.norm.on_exit() {
@@ -461,7 +475,7 @@ mod tests {
         assert_eq!(qd, json!({"subtype": "rename_session", "title": "내 이름"}));
         assert!(ra.starts_with("porchr-file-suggestions-") && rc.starts_with("porchr-generate-session-title-"), "{ra} {rc}");
 
-        let mut r = Reader { sink: dyn_sink, weak: tx.downgrade(), norm: ClaudeNormalizer::new("/w".into(), Arc::new(AtomicBool::new(false))), waiters: waiters.clone() };
+        let mut r = Reader { sink: dyn_sink, weak: tx.downgrade(), norm: ClaudeNormalizer::new("/w".into(), Arc::new(AtomicBool::new(false))), waiters: waiters.clone(), child: None };
         let mut line = |v: Value| r.line(v.to_string().as_bytes());
         line(json!({"type": "control_response", "response": {"subtype": "error", "request_id": rb, "error": "Cannot set permission mode to bypassPermissions", "error_code": "bypass_not_launched"}}));
         line(json!({"type": "system", "subtype": "session_title_changed", "title": "내 이름", "uuid": "u1", "session_id": "s"}));
@@ -480,6 +494,27 @@ mod tests {
         assert!(waiters.lock().unwrap().is_empty());
     }
 
+    /// ADR-0038: `export_conversation`은 인자 없이 묻고, 답의 글·파일 이름은 그대로 넘긴다. 거절은 CLI의 글 그대로
+    #[tokio::test]
+    async fn export_conversation_asks_without_fields_and_hands_the_text_over() {
+        let sink: Arc<dyn AgentSink> = Arc::new(Seen::default());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let waiters = Waiters::default();
+        let p = ClaudeProcess::new(tx.clone(), Arc::new(AtomicBool::new(false)), Arc::new(Notify::new())).with_waiters(waiters.clone());
+        let a = p.control(ControlRequest::ExportConversation, &Author::porchr());
+        let b = p.control(ControlRequest::ExportConversation, &Author::porchr());
+        let (ra, qa, by) = sent_request(&mut rx);
+        let (rb, _, _) = sent_request(&mut rx);
+        assert_eq!((qa, by), (json!({"subtype": "export_conversation"}), Author::porchr()));
+        assert!(ra.starts_with("porchr-export-conversation-"), "{ra}");
+        let mut r = Reader { sink, weak: tx.downgrade(), norm: ClaudeNormalizer::new("/w".into(), Arc::new(AtomicBool::new(false))), waiters, child: None };
+        let text = "\n❯ 질문\n\n⏺ 답\n";
+        r.line(json!({"type": "control_response", "response": {"subtype": "success", "request_id": ra, "response": {"text": text, "default_filename": "2026-11-15-x.txt"}}}).to_string().as_bytes());
+        r.line(json!({"type": "control_response", "response": {"subtype": "error", "request_id": rb, "error": "export_conversation is not available on this connection"}}).to_string().as_bytes());
+        assert_eq!(a.await.unwrap(), Ok(ControlReply::Conversation { text: Some(text.into()), default_filename: Some("2026-11-15-x.txt".into()) }));
+        assert_eq!(b.await.unwrap(), Err(ControlError::Refused { message: "export_conversation is not available on this connection".into(), code: None }));
+    }
+
     /// 권한 모드를 바꾼 답은 채우기 전에 머리줄을 고친다 (CLI의 `status` 줄은 답 뒤에 오고, 같은 모드면 다시 내지 않는다).
     /// 기다리기를 그만둔 요청은 다음 요청을 보낼 때 치운다
     #[tokio::test]
@@ -489,7 +524,7 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let waiters = Waiters::default();
         let p = ClaudeProcess::new(tx.clone(), Arc::new(AtomicBool::new(false)), Arc::new(Notify::new())).with_waiters(waiters.clone());
-        let mut r = Reader { sink: dyn_sink, weak: tx.downgrade(), norm: ClaudeNormalizer::new("/w".into(), Arc::new(AtomicBool::new(false))), waiters: waiters.clone() };
+        let mut r = Reader { sink: dyn_sink, weak: tx.downgrade(), norm: ClaudeNormalizer::new("/w".into(), Arc::new(AtomicBool::new(false))), waiters: waiters.clone(), child: None };
         drop(p.control(ControlRequest::FileSuggestions { query: "x".into() }, &Author::user(None)));
         let _ = sent_request(&mut rx);
         let answer = p.control(ControlRequest::SetPermissionMode { mode: "plan".into() }, &Author::user(None));

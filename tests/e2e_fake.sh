@@ -9,6 +9,7 @@
 #       Claude Code 자체 세션끼리 메시지(ADR-0035 결정 10: 되돌림은 겹치지 않고, 받은 글로 연 턴에 받은 글이 보인다)
 #       사용량 한도 자동 이어 가기(로드맵 P4-4b: 기다리기·이어 가기·상한·취소·코어 다시 띄우기·끄기)
 #       구독 사용량 모으기(로드맵 U-c: usage.get·usage.changed·usage.json·porchr usage, 모델 표시 이름 modelName)
+#       에이전트 세션 이어받기·fork(ADR-0038: 목록, 이어받기·앞 대화, taken, 다른 곳에서 열림 → fork, session.fork, 다시 fork, 기록 없음)
 # 섞인 세션(옛 porchr로 쓰고 새 porchr로 이어가기)은 PORCHR_OLD_BIN=<이 묶음 전 porchr 바이너리>일 때만 (이름이 porchr여야 데몬을 띄운다)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
 set -euo pipefail
@@ -22,6 +23,10 @@ export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
 export PORCHR_FAKE_ARGV_LOG="$TMP/argv.log" PORCHR_FAKE_ENV_LOG="$TMP/env.log"
 # 사용자의 실제 설정(~/.config/porchr/config.toml)이 시험에 끼어들지 않게 한다
 export PORCHR_CONFIG="$TMP/config.toml"
+# 에이전트 기록 (ADR-0038): 코어는 띄운 claude가 보는 자리를 읽는다 (CLAUDE_CONFIG_DIR는 자식에게 빼므로 $HOME/.claude). 사용자의 진짜
+# ~/.claude를 시험이 읽거나 쓰지 않게 HOME과 CLAUDE_CONFIG_DIR를 /tmp 아래 빈 폴더 하나로. 가짜 claude는 거기에 기록을 쓴다 (첫 글부터)
+export HOME="$TMP/home" CLAUDE_CONFIG_DIR="$TMP/home/.claude" PORCHR_FAKE_HISTORY=1
+mkdir -p "$HOME"
 # 글을 맞대는 시험은 한국어로 (ADR-0032: lang이 없으면 영어). 설정을 쓸 때마다 맨 위에 둔다
 KO='lang = "ko"\n'
 printf "$KO" > "$PORCHR_CONFIG"
@@ -578,7 +583,7 @@ m = l["mcpServers"][0]
 assert m["name"] == "porchr" and m["instructions"].startswith("porchr context board:") and "language of the conversation" in m["instructions"], m
 assert [t["name"] for t in m["tools"]] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"], "main에는 세션 조율 도구 넷과 흐름 넘기기도 (ADR-0035·0036)"
 assert m["allowedTools"] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_wait", "flow_handoff"], m["allowedTools"]
-assert l["controlRequests"] == ["initialize", "mcp_status", "get_settings", "file_suggestions", "set_permission_mode", "generate_session_title", "rename_session"], l["controlRequests"]
+assert l["controlRequests"] == ["initialize", "mcp_status", "get_settings", "file_suggestions", "set_permission_mode", "generate_session_title", "rename_session", "export_conversation"], l["controlRequests"]
 outs = [e["payload"] for e in evs if e["kind"] == "agent_output"]
 assert any(o["kind"] == "stderr" and o["text"] == "가짜 경고: 무엇" for o in outs), outs
 assert any(o["kind"] == "task_notification" for o in outs), outs
@@ -1741,5 +1746,309 @@ PY
 "$BIN" stop > /dev/null
 unset PORCHR_FAKE_USAGE_FILE PORCHR_FAKE_ANSWER_MODEL
 pass "구독 사용량: 모든 세션에서 에이전트마다 마지막 값(usage.get), 값이 다를 때만 usage.changed(/clear 다시 내기는 모으지 않는다), 창은 five_hour·seven_day·이름순, 코어를 다시 띄워도 남는다(porchr usage), modelName, 머리줄 모델 = 지금 답하는 모델, 문맥은 답마다 터미널 셈법"
+
+# 에이전트 세션 이어받기·fork (ADR-0038). 바깥(터미널)의 Claude Code 세션은 기록 파일을 손으로 쓴다 (진짜 2.1.325 줄 모양을 줄인 것).
+# porchr 밖에서 열고 있는 프로세스는 살아 있는 sleep의 pid로 sessions/<pid>.json을 쓴다 (procStart = `LC_ALL=C TZ=UTC ps -o lstart=` 글)
+"$BIN" stop > /dev/null 2>&1 || true
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_ARGV_LOG="$TMP/argv-adopt.log"
+: > "$PORCHR_FAKE_ARGV_LOG"
+printf "$KO" > "$PORCHR_CONFIG"
+mkdir -p "$TMP/outside-a/sub" "$TMP/outside-b"
+OUTA="$(cd "$TMP/outside-a" && pwd -P)"; OUTB="$(cd "$TMP/outside-b" && pwd -P)"
+argv_n() { wc -l < "$PORCHR_FAKE_ARGV_LOG" | tr -d ' '; }
+# 바깥 세션 기록 하나: outside_record <id> <시작 폴더> <custom 제목|-> <첫 글> [ai 제목]. 기록 파일 경로를 찍는다
+outside_record() {
+  python3 -I - "$CLAUDE_CONFIG_DIR" "$@" <<'PY'
+import json, os, sys, unicodedata
+root, sid, cwd, title, prompt = sys.argv[1:6]
+ai = sys.argv[6] if len(sys.argv) > 6 else None
+b = unicodedata.normalize("NFC", os.path.realpath(cwd)).encode("utf-16-le")
+name = "".join(chr(u) if u < 128 and chr(u).isalnum() else "-" for u in (int.from_bytes(b[i:i + 2], "little") for i in range(0, len(b), 2)))
+d = os.path.join(root, "projects", name)
+os.makedirs(d, exist_ok=True)
+base = {"sessionId": sid, "cwd": cwd, "isSidechain": False, "entrypoint": "cli", "version": "2.1.325", "gitBranch": "main"}
+lines = [{"type": "user", "message": {"role": "user", "content": prompt}, "uuid": "u1", "timestamp": "2026-11-15T01:00:00.000Z", "userType": "external", **base},
+         {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "바깥에서 한 답"}]}, "uuid": "u2", "timestamp": "2026-11-15T01:00:05.000Z", **base}]
+if ai:
+    lines.append({"type": "ai-title", "aiTitle": ai, "sessionId": sid})
+if title != "-":
+    lines.append({"type": "custom-title", "customTitle": title, "sessionId": sid})
+with open(os.path.join(d, sid + ".jsonl"), "w", encoding="utf-8") as f:
+    for l in lines:
+        f.write(json.dumps(l, ensure_ascii=False) + "\n")
+print(os.path.join(d, sid + ".jsonl"))
+PY
+}
+# porchr 밖에서 열린 프로세스: write_open <pid> <대화 id> <폴더> [procStart를 일부러 틀리게]
+write_open() {
+  python3 -I - "$CLAUDE_CONFIG_DIR" "$@" <<'PY'
+import json, os, subprocess, sys
+root, pid, sid, cwd = sys.argv[1:5]
+ps = subprocess.run(["ps", "-o", "lstart=", "-p", pid], capture_output=True, text=True, env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}).stdout.strip()
+if len(sys.argv) > 5:
+    ps = "Thu Jan  1 00:00:00 1970"
+d = os.path.join(root, "sessions")
+os.makedirs(d, exist_ok=True)
+with open(os.path.join(d, pid + ".json"), "w") as f:
+    json.dump({"pid": int(pid), "sessionId": sid, "cwd": cwd, "startedAt": 0, "procStart": ps, "version": "2.1.325", "kind": "interactive", "entrypoint": "cli", "status": "idle"}, f)
+open(os.path.join(d, pid + ".0123456789abcdef.key"), "w").write("x")
+PY
+}
+A1=aaaaaaaa-0001-4001-8001-000000000001
+A2=aaaaaaaa-0002-4002-8002-000000000002
+A3=aaaaaaaa-0003-4003-8003-000000000003
+A4=aaaaaaaa-0004-4004-8004-000000000004
+A5=aaaaaaaa-0005-4005-8005-000000000005
+REC_A1="$(outside_record "$A1" "$OUTA" "바깥 세션" "바깥에서 한 질문")"
+REC_A2="$(outside_record "$A2" "$OUTA/sub" - "열린 세션의 질문" "열린 세션 자동 제목")"
+outside_record "$A3" "$OUTB" "Other Folder Session" "다른 폴더의 질문" > /dev/null
+outside_record "$A4" "$OUTB" "같은 이름" "넷째" > /dev/null
+outside_record "$A5" "$OUTB" - "다섯째" "같은 이름" > /dev/null
+# 못 읽는 기록 하나 (센다), 목록에 넣지 않는 것: uuid가 아닌 이름·하위 폴더·대화 줄 없는 기록
+BROKEN_DIR="$(dirname "$REC_A1")"
+printf '\377\376 깨진 줄\n' > "$BROKEN_DIR/aaaaaaaa-0006-4006-8006-000000000006.jsonl"
+cp "$REC_A1" "$BROKEN_DIR/$A1.jsonl.orphaned-1"
+mkdir -p "$BROKEN_DIR/$A1/subagents" && cp "$REC_A1" "$BROKEN_DIR/$A1/subagents/agent-1.jsonl"
+echo '{"type":"custom-title","customTitle":"빈 세션","sessionId":"aaaaaaaa-0007-4007-8007-000000000007"}' > "$BROKEN_DIR/aaaaaaaa-0007-4007-8007-000000000007.jsonl"
+# porchr가 만든 세션도 목록에 (그 세션이 가진다)
+PS1="$("$BIN" new --cwd "$OUTB")"
+"$BIN" prompt "$PS1" "porchr에서 한 질문" --wait > /dev/null
+LJ="$(cd "$OUTA" && "$BIN" agent-sessions --json)" || fail "agent-sessions --json: $LJ"
+python3 -I - "$LJ" "$A1" "$A2" "$OUTA" <<'PY' || fail "agent-sessions 목록 (위 오류): $LJ"
+import json, sys
+r, a1, a2, outa = json.loads(sys.argv[1]), *sys.argv[2:]
+e = {s["agentSessionId"]: s for s in r["sessions"]}
+assert sorted(e) == sorted([a1, a2]), ("지금 폴더와 그 아래만", list(e))
+assert (e[a1]["cwd"], e[a1]["title"], e[a1]["firstPrompt"], e[a1]["gitBranch"]) == (outa, "바깥 세션", "바깥에서 한 질문", "main"), e[a1]
+assert e[a1]["modifiedTs"] > 0 and e[a1].get("createdTs", 1) > 0, e[a1]
+assert e[a2]["title"] == "열린 세션 자동 제목" and e[a2]["cwd"] == outa + "/sub", ("custom-title이 없으면 ai-title", e[a2])
+assert "porchrSessionId" not in e[a1] and "open" not in e[a1], e[a1]
+assert r["skipped"] == 1 and "unreadable" not in r, r
+PY
+LALL="$("$BIN" agent-sessions --all --json)"
+python3 -I - "$LALL" "$A3" "$PS1" "$OUTB" <<'PY' || fail "agent-sessions --all (위 오류): $LALL"
+import json, sys
+r, a3, ps1, outb = json.loads(sys.argv[1]), *sys.argv[2:]
+e = {s["agentSessionId"]: s for s in r["sessions"]}
+assert a3 in e, list(e)
+assert e[ps1]["porchrSessionId"] == ps1 and e[ps1]["cwd"] == outb and e[ps1]["firstPrompt"] == "porchr에서 한 질문", e[ps1]
+assert "open" not in e[ps1], ("porchr가 띄운 claude는 다른 곳에서 열림이 아니다", e[ps1])
+ts = [s["modifiedTs"] for s in r["sessions"]]
+assert ts == sorted(ts, reverse=True), ts
+PY
+LT="$(cd "$OUTA" && "$BIN" agent-sessions)"
+grep -q "$A1" <<<"$LT" && grep -q '"바깥 세션"' <<<"$LT" && grep -q "바깥에서 한 질문" <<<"$LT" || fail "agent-sessions 글: $LT"
+grep -q "건너뛴 기록 1" <<<"$LT" || fail "agent-sessions 글에 건너뛴 수: $LT"
+pass "agent-sessions: 지금 폴더와 그 아래(--all이면 모두), 이름(custom → ai)·첫 글·브랜치, porchr가 만든 세션은 가진 세션과 같이, 고친 때가 늦은 것부터, 못 읽는 기록은 센다"
+
+# 이어받기: 새 main(폴더 = 시작 폴더, 이름 = CLI 이름), 맨 앞 agent_session_adopted, 바로 띄워 export_conversation → prior_conversation
+P1="$(cd / && "$BIN" new --agent-session "$A1")" || fail "new --agent-session: $P1"
+"$BIN" events "$P1" > "$TMP/adopt1.jsonl"
+python3 -I - "$TMP/adopt1.jsonl" "$A1" "$OUTA" <<'PY' || fail "이어받은 세션의 이벤트 (위 오류): $(head -c 3000 "$TMP/adopt1.jsonl")"
+import json, sys
+ev = [json.loads(l) for l in open(sys.argv[1])]
+a1, outa = sys.argv[2:]
+k = [e["kind"] for e in ev]
+assert k[0] == "agent_session_adopted", k
+assert ev[0]["payload"] == {"agentSessionId": a1, "cwd": outa, "title": "바깥 세션"}, ev[0]
+launch = next(e["payload"] for e in ev if e["kind"] == "agent_launch")
+assert next(g["args"] for g in launch["args"] if g["group"] == "session") == ["--resume", a1], launch["args"]
+assert launch["resume"] is True and "export_conversation" in launch["controlRequests"], launch
+prior = [e["payload"] for e in ev if e["kind"] == "prior_conversation"]
+assert len(prior) == 1 and prior[0]["agentSessionId"] == a1, prior
+assert prior[0]["text"] == "\n❯ 바깥에서 한 질문\n\n⏺ 바깥에서 한 답\n", prior[0]
+assert prior[0]["defaultFilename"].endswith(".txt") and "error" not in prior[0], prior[0]
+assert k.index("agent_launch") < k.index("prior_conversation"), k
+assert "turn_ended" not in k, ("모델 호출 없음", k)
+PY
+python3 -I - "$TMP/state/sessions/$P1/session.json" "$A1" "$OUTA" <<'PY' || fail "이어받은 세션 session.json (위 오류)"
+import json, sys
+m = json.load(open(sys.argv[1]))
+assert (m["agentSessionId"], m["started"], m["cwd"]) == (sys.argv[2], True, sys.argv[3]), m
+assert (m["title"], m["titleSource"]) == ("바깥 세션", "agent") and "forkAgentSession" not in m and "parentSessionId" not in m, m
+PY
+grep "$P1" <<<"$("$BIN" ls)" | grep -q '"바깥 세션"' || fail "ls에 이어받은 세션의 이름: $("$BIN" ls)"
+grep -q '"subtype":"export_conversation"' "$TMP/state/sessions/$P1/raw.jsonl" || fail "보낸 export_conversation은 원본에"
+[ "$(argv_n)" = 2 ] || fail "이어받으면 바로 한 번 띄운다 (앞의 porchr 세션 하나 + 이것): $(cat "$PORCHR_FAKE_ARGV_LOG")"
+"$BIN" prompt "$P1" "이어서 묻는다" --wait > "$TMP/adopt-turn.txt"
+[ "$(argv_n)" = 2 ] || fail "질문은 쉬던 그 프로세스로"
+grep -q "이어서 묻는다" "$REC_A1" || fail "질문은 그 대화(바깥 기록)에 덧붙는다"
+"$BIN" stop > /dev/null
+"$BIN" prompt "$P1" "다시 띄워 묻는다" --wait > /dev/null
+tail -1 "$PORCHR_FAKE_ARGV_LOG" | grep -q -- '"--resume", "'"$A1"'"' || fail "다시 띄우면 그 대화로 --resume: $(tail -1 "$PORCHR_FAKE_ARGV_LOG")"
+pass "이어받기: 새 main(폴더 = 시작 폴더, 이름 = CLI 이름), 맨 앞 agent_session_adopted, 바로 띄워 앞 대화(export_conversation 글 그대로), 질문은 그 대화로"
+
+# 이름으로 (CLI와 같게: custom-title, 없으면 ai-title, 대소문자·앞뒤 공백을 보지 않는다), 여럿이면 고르게, 없으면 없다
+P3="$("$BIN" new --agent-session "  other FOLDER session ")" || fail "이름으로 이어받기: $P3"
+[ "$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m["agentSessionId"], m["cwd"])' "$TMP/state/sessions/$P3/session.json")" = "$A3 $OUTB" ] || fail "이름으로 찾은 세션"
+set +e
+"$BIN" new --agent-session "같은 이름" > /dev/null 2> "$TMP/amb.err"; AC=$?
+"$BIN" new --agent-session aaaaaaaa-9999-4999-8999-999999999999 > /dev/null 2> "$TMP/nf.err"; NC=$?
+"$BIN" new --agent-session "없는 이름" > /dev/null 2> "$TMP/nf2.err"; NC2=$?
+set -e
+[ "$AC" = 1 ] && grep -q "$A4" "$TMP/amb.err" && grep -q "$A5" "$TMP/amb.err" && grep -q "$OUTB" "$TMP/amb.err" || fail "이름이 여럿이면 id (폴더, 고친 때) 줄: $(cat "$TMP/amb.err")"
+[ "$NC" = 1 ] && [ "$NC2" = 1 ] && grep -q "없다" "$TMP/nf.err" && grep -q "없다" "$TMP/nf2.err" || fail "없는 id·이름: $(cat "$TMP/nf.err" "$TMP/nf2.err")"
+pass "이어받기 이름으로: custom → ai 제목, 대소문자·앞뒤 공백 무시, 여럿이면 id (폴더, 고친 때), 없으면 없다"
+
+# 한 에이전트 세션은 porchr 세션 하나에만: 이미 가진 세션이 있으면 그 세션 id (종료 코드 3), 아무것도 만들지 않는다
+NS="$("$BIN" ls | wc -l)"
+set +e; TK="$("$BIN" new --agent-session "$A1" 2> "$TMP/taken.err")"; TC=$?; set -e
+[ "$TC" = 3 ] && [ "$TK" = "$P1" ] && grep -q "$P1" "$TMP/taken.err" || fail "taken: 종료 코드 3과 그 세션 id ($TC, $TK, $(cat "$TMP/taken.err"))"
+[ "$("$BIN" ls | wc -l)" = "$NS" ] || fail "taken이면 만들지 않는다"
+python3 -I -c 'import json,sys; e={s["agentSessionId"]:s for s in json.loads(sys.argv[1])["sessions"]}; assert e[sys.argv[2]]["porchrSessionId"]==sys.argv[3], e[sys.argv[2]]' \
+  "$(cd "$OUTA" && "$BIN" agent-sessions --json)" "$A1" "$P1" || fail "목록에 가진 porchr 세션"
+pass "taken: 이미 가진 porchr 세션 id (종료 코드 3), 아무것도 만들지 않는다, 목록에 가진 세션"
+
+# 다른 곳에서 열려 있으면 잇지 않는다 (종료 코드 4, pid) → --fork. 죽은 pid·다른 procStart의 남은 파일은 열림이 아니다
+sleep 600 & SLEEPER=$!
+sleep 600 & SLEEPER2=$!
+trap 'kill "$SLEEPER" "$SLEEPER2" 2>/dev/null || true; cleanup' EXIT
+write_open "$SLEEPER" "$A2" "$OUTA/sub"
+write_open 999999 "$A3" "$OUTB"
+write_open "$SLEEPER2" "$A3" "$OUTB" stale
+python3 -I - "$(cd "$OUTA" && "$BIN" agent-sessions --json)" "$A2" "$SLEEPER" "$OUTA/sub" "$A1" <<'PY' || fail "목록의 열림 (위 오류)"
+import json, sys
+r, a2, pid, cwd, a1 = json.loads(sys.argv[1]), *sys.argv[2:]
+e = {s["agentSessionId"]: s for s in r["sessions"]}
+assert e[a2]["open"] == {"pid": int(pid), "kind": "interactive", "entrypoint": "cli", "cwd": cwd}, e[a2]
+assert "open" not in e[a1], ("porchr가 띄운 claude(sessions/<pid>.json이 있다)는 뺀다", e[a1])
+PY
+python3 -I -c 'import json,sys; e={s["agentSessionId"]:s for s in json.loads(sys.argv[1])["sessions"]}; assert "open" not in e[sys.argv[2]], e[sys.argv[2]]' \
+  "$("$BIN" agent-sessions --all --json)" "$A3" || fail "죽은 pid·procStart가 다른 파일은 열림이 아니다"
+NS="$("$BIN" ls | wc -l)"
+set +e; "$BIN" new --agent-session "$A2" > "$TMP/open.out" 2> "$TMP/open.err"; OC=$?; set -e
+[ "$OC" = 4 ] && grep -q "$SLEEPER" "$TMP/open.err" && grep -q -- "--fork" "$TMP/open.err" || fail "열려 있으면 종료 코드 4, pid와 고를 것: $OC $(cat "$TMP/open.err")"
+[ "$("$BIN" ls | wc -l)" = "$NS" ] || fail "열려 있으면 만들지 않는다"
+N0="$(argv_n)"
+F1="$("$BIN" new --agent-session "$A2" --fork)" || fail "--fork: $F1"
+"$BIN" events "$F1" > "$TMP/fork-adopt.jsonl"
+python3 -I - "$TMP/fork-adopt.jsonl" "$A2" "$OUTA/sub" "$F1" <<'PY' || fail "fork로 이어받은 세션의 이벤트 (위 오류)"
+import json, sys
+ev = [json.loads(l) for l in open(sys.argv[1])]
+a2, cwd, f1 = sys.argv[2:]
+assert ev[0]["kind"] == "agent_session_adopted" and ev[0]["payload"] == {"agentSessionId": a2, "cwd": cwd, "fork": True, "title": "열린 세션 자동 제목"}, ev[0]
+launch = next(e["payload"] for e in ev if e["kind"] == "agent_launch")
+assert next(g["args"] for g in launch["args"] if g["group"] == "session") == ["--resume", a2, "--fork-session", "--session-id", f1], launch["args"]
+prior = next(e["payload"] for e in ev if e["kind"] == "prior_conversation")
+assert prior["agentSessionId"] == a2 and prior["text"] == "\n❯ 열린 세션의 질문\n\n⏺ 바깥에서 한 답\n", prior
+PY
+python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["forkAgentSession"]==sys.argv[2] and "agentSessionId" not in m and m["started"], m' \
+  "$TMP/state/sessions/$F1/session.json" "$A2" || fail "fork할 차례: forkAgentSession, agentSessionId는 아직 없다"
+[ "$(argv_n)" = "$((N0 + 1))" ] || fail "fork로 이어받아도 바로 띄운다"
+NS="$("$BIN" ls | wc -l)"
+"$BIN" prompt "$F1" "fork에서 묻는다" --wait > /dev/null
+[ "$(argv_n)" = "$((N0 + 1))" ] || fail "질문은 쉬던 fork 프로세스로"
+python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["agentSessionId"]==sys.argv[2] and "forkAgentSession" not in m, m' \
+  "$TMP/state/sessions/$F1/session.json" "$F1" || fail "fork한 대화의 첫 턴 끝: forkAgentSession을 지우고 그 대화를 잇는다"
+[ "$("$BIN" ls | wc -l)" = "$NS" ] || fail "fork한 대화의 첫 턴 끝은 가르지 않는다 (/clear가 아니다)"
+grep -q "fork에서 묻는다" "$REC_A2" && fail "fork는 원래 대화에 쓰지 않는다"
+REC_F1="$(find "$CLAUDE_CONFIG_DIR/projects" -name "$F1.jsonl")"
+grep -q "열린 세션의 질문" "$REC_F1" && grep -q "fork에서 묻는다" "$REC_F1" || fail "fork한 대화는 앞 대화를 이어받았다"
+pass "다른 곳에서 열림: 종료 코드 4(pid, --fork), 만들지 않는다 → --fork: --resume A --fork-session --session-id <새 세션>, 앞 대화, 첫 턴 끝에 가르지 않고 그 대화를 잇는다"
+
+# 이어받은 뒤에도 다시 띄울 때마다: 다른 곳에서 열려 있으면 AGENT_SESSION_OPEN (띄우지 않는다), 닫으면 다시 된다
+"$BIN" stop > /dev/null
+write_open "$SLEEPER2" "$A1" "$OUTA"
+N0="$(argv_n)"
+set +e; "$BIN" prompt "$P1" "열려 있는데 묻는다" > "$TMP/open-prompt.out" 2>&1; PC=$?; set -e
+[ "$PC" != 0 ] && grep -q "$SLEEPER2" "$TMP/open-prompt.out" && grep -q "fork" "$TMP/open-prompt.out" || fail "열려 있으면 질문이 실패한다 (pid, fork): $(cat "$TMP/open-prompt.out")"
+[ "$(argv_n)" = "$N0" ] || fail "열려 있으면 띄우지 않는다"
+"$BIN" events "$P1" --text | tail -3 | grep -q "$SLEEPER2" || fail "세션에도 오류 글: $("$BIN" events "$P1" --text | tail -3)"
+kill "$SLEEPER2"; wait "$SLEEPER2" 2>/dev/null || true
+"$BIN" prompt "$P1" "닫은 뒤 묻는다" --wait > /dev/null || fail "닫으면 다시 된다"
+pass "다시 띄울 때도: 다른 곳에서 열려 있으면 AGENT_SESSION_OPEN(pid, fork), 띄우지 않는다, 닫으면 된다"
+
+# porchr 세션 fork (session.fork): 같은 폴더의 새 main, 띄우지 않는다, 다음 질문 때 --resume A --fork-session --session-id B,
+# 첫 턴 끝에 가르지 않는다, 서로를 가리키는 session_forked, 이름은 앞 세션 이름
+"$BIN" stop > /dev/null
+N0="$(argv_n)"
+Q1="$("$BIN" fork "${P1:0:8}")" || fail "porchr fork: $Q1"
+[ "$(argv_n)" = "$N0" ] || fail "fork한 세션은 띄우지 않는다"
+python3 -I - "$TMP/state/sessions/$Q1/session.json" "$P1" "$A1" "$OUTA" <<'PY' || fail "fork한 세션 session.json (위 오류)"
+import json, sys
+m = json.load(open(sys.argv[1]))
+p1, a1, outa = sys.argv[2:]
+assert (m["forkedFrom"], m["forkAgentSession"], m["cwd"], m["started"]) == (p1, a1, outa, True) and "agentSessionId" not in m, m
+assert (m["title"], m["titleSource"], m["titleAsked"]) == ("바깥 세션", "agent", False), ("이름은 앞 세션 이름, 첫 질문 때 CLI 제목을 다시 묻는다", m)
+PY
+head -1 <<<"$("$BIN" events "$Q1")" | grep -q '"kind":"session_forked".*"forkedFrom":"'"$P1"'"' || fail "새 세션 맨 앞에 session_forked: $("$BIN" events "$Q1" | head -2)"
+"$BIN" events "$P1" | tail -1 | grep -q '"kind":"session_forked".*"forkedTo":"'"$Q1"'"' || fail "앞 세션 끝에 session_forked: $("$BIN" events "$P1" | tail -1)"
+NS="$("$BIN" ls | wc -l)"
+"$BIN" prompt "$Q1" "fork한 세션에서 묻는다" --wait > /dev/null
+tail -1 "$PORCHR_FAKE_ARGV_LOG" | grep -q -- '"--resume", "'"$A1"'", "--fork-session", "--session-id", "'"$Q1"'"' || fail "첫 질문 때 fork로: $(tail -1 "$PORCHR_FAKE_ARGV_LOG")"
+python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["agentSessionId"]==sys.argv[2] and "forkAgentSession" not in m, m' \
+  "$TMP/state/sessions/$Q1/session.json" "$Q1" || fail "첫 턴 끝: forkAgentSession을 지운다"
+[ "$("$BIN" ls | wc -l)" = "$NS" ] || fail "fork한 대화의 첫 턴 끝은 가르지 않는다"
+grep -q "fork한 세션에서 묻는다" "$REC_A1" && fail "fork는 앞 대화에 쓰지 않는다"
+"$BIN" stop > /dev/null
+"$BIN" prompt "$Q1" "다시 띄워 묻는다" --wait > /dev/null
+tail -1 "$PORCHR_FAKE_ARGV_LOG" | grep -q -- '"--resume", "'"$Q1"'"' || fail "그 뒤로는 fork한 대화를 잇는다: $(tail -1 "$PORCHR_FAKE_ARGV_LOG")"
+pass "session.fork: 새 main(같은 폴더, 앞 세션 이름), 띄우지 않는다, 서로를 가리키는 session_forked, 첫 질문 때 fork, 첫 턴 끝에 가르지 않는다, 그 뒤로는 그 대화"
+
+# 첫 턴 전에 끝나면 다시 fork (B 기록이 없다): 질문 없이 띄웠다(권한 모드 바꾸기) 닫은 뒤 질문
+Q2="$("$BIN" fork "$P1")"
+rpc session.permission_mode.set '{"sessionId":"'"$Q2"'","mode":"plan"}' > /dev/null || fail "질문 없이 띄우기"
+"$BIN" close "$Q2"
+"$BIN" prompt "$Q2" "닫은 뒤 첫 질문" --wait > /dev/null
+[ "$(grep -c -- '"--fork-session", "--session-id", "'"$Q2"'"' "$PORCHR_FAKE_ARGV_LOG")" = 2 ] || fail "첫 턴 전에 끝났으면 다시 fork: $(grep "$Q2" "$PORCHR_FAKE_ARGV_LOG")"
+# 아직 대화가 없는 세션은 fork하지 못한다
+N1="$("$BIN" new --cwd "$OUTB")"
+set +e; "$BIN" fork "$N1" > /dev/null 2> "$TMP/fork-none.err"; FC=$?; set -e
+[ "$FC" = 1 ] && grep -q "대화가 없" "$TMP/fork-none.err" || fail "대화가 없는 세션의 fork: $FC $(cat "$TMP/fork-none.err")"
+pass "fork: 첫 턴 전에 끝나면 다시 fork, 대화가 없는 세션은 fork하지 않는다"
+
+# 기록이 없으면(CLI가 지웠다) 띄우기 전에 AGENT_SESSION_MISSING: 띄우지 않고 같은 글을 세션에도. fork도 같다
+S9="$("$BIN" new --cwd "$OUTB")"
+"$BIN" prompt "$S9" "지워질 대화" --wait > /dev/null
+"$BIN" stop > /dev/null
+rm "$(find "$CLAUDE_CONFIG_DIR/projects" -name "$S9.jsonl")"
+N0="$(argv_n)"
+set +e; "$BIN" prompt "$S9" "다시 묻는다" > "$TMP/missing.out" 2>&1; MC=$?; set -e
+[ "$MC" = 1 ] && grep -q "30일" "$TMP/missing.out" && grep -q "보드" "$TMP/missing.out" || fail "기록이 없으면 MISSING (30일, 보드): $(cat "$TMP/missing.out")"
+[ "$(argv_n)" = "$N0" ] || fail "기록이 없으면 띄우지 않는다"
+"$BIN" events "$S9" --text | tail -2 | grep -q "30일" || fail "세션에도 같은 글"
+set +e; "$BIN" fork "$S9" > /dev/null 2> "$TMP/fork-missing.err"; FC=$?; set -e
+[ "$FC" = 1 ] && grep -q "30일" "$TMP/fork-missing.err" || fail "기록이 없는 세션의 fork: $(cat "$TMP/fork-missing.err")"
+# 기록 폴더를 읽지 못하면(모름) 그대로 띄운다: CLI가 알린 글이 지금처럼 보인다
+mv "$CLAUDE_CONFIG_DIR/projects" "$CLAUDE_CONFIG_DIR/projects.away"
+"$BIN" prompt "$S9" "모르면 띄운다" --wait > "$TMP/unknown.txt" 2>&1 || true
+mv "$CLAUDE_CONFIG_DIR/projects.away" "$CLAUDE_CONFIG_DIR/projects"
+[ "$(argv_n)" = "$((N0 + 1))" ] || fail "기록을 모르면 띄운다"
+grep -q "No conversation found with session ID: $S9" "$TMP/unknown.txt" || fail "CLI의 글 그대로: $(cat "$TMP/unknown.txt")"
+"$BIN" stop > /dev/null
+kill "$SLEEPER" 2>/dev/null || true; wait "$SLEEPER" 2>/dev/null || true
+trap cleanup EXIT
+pass "기록이 없으면 띄우기 전에 MISSING(30일·보드, 세션에도), fork도, 기록을 모르면 띄우고 CLI 글이 그대로 보인다"
+
+# 기록을 읽지 못하면 id와 시작 폴더(--cwd)로 이어받는다 (검토 R3): 그 폴더의 세션, --resume <id> (대화가 없으면 CLI가 알린다).
+# 폴더가 없으면 --cwd를 알리는 오류, 이름으로는 안 된다. 기록에서 찾으면 --cwd는 쓰지 않는다
+A8=aaaaaaaa-0008-4008-8008-000000000008
+mv "$CLAUDE_CONFIG_DIR/projects" "$CLAUDE_CONFIG_DIR/projects.away"
+"$BIN" agent-sessions --all > /dev/null 2> "$TMP/unreadable.err" || true
+grep -q -- "--cwd" "$TMP/unreadable.err" || fail "목록을 못 읽으면 id와 폴더로 된다는 글: $(cat "$TMP/unreadable.err")"
+set +e
+"$BIN" new --agent-session "$A8" > /dev/null 2> "$TMP/nocwd.err"; NC=$?
+"$BIN" new --agent-session "바깥 세션" --cwd "$OUTB" > /dev/null 2> "$TMP/name-cwd.err"; NN=$?
+set -e
+[ "$NC" = 1 ] && grep -q -- "--cwd" "$TMP/nocwd.err" || fail "폴더 없이 id만: --cwd를 알린다 ($NC): $(cat "$TMP/nocwd.err")"
+[ "$NN" = 1 ] || fail "기록을 못 읽으면 이름으로는 이어받지 않는다"
+N0="$(argv_n)"
+P8="$(cd / && "$BIN" new --agent-session "$A8" --cwd "$OUTB")" || fail "id와 --cwd로 이어받기: $P8"
+mv "$CLAUDE_CONFIG_DIR/projects.away" "$CLAUDE_CONFIG_DIR/projects"
+[ "$(argv_n)" = "$((N0 + 1))" ] && tail -1 "$PORCHR_FAKE_ARGV_LOG" | grep -q -- '"--resume", "'"$A8"'"' || fail "--resume <id>로 띄운다: $(tail -1 "$PORCHR_FAKE_ARGV_LOG")"
+python3 -I - "$TMP/state/sessions/$P8/session.json" "$("$BIN" events "$P8")" "$A8" "$OUTB" <<'PY' || fail "id와 폴더로 이어받은 세션 (위 오류)"
+import json, sys
+m = json.load(open(sys.argv[1]))
+ev = [json.loads(l) for l in sys.argv[2].splitlines()]
+a8, outb = sys.argv[3:]
+assert (m["cwd"], m["agentSessionId"], m["started"]) == (outb, a8, True) and "title" not in m, m
+assert ev[0]["kind"] == "agent_session_adopted" and ev[0]["payload"] == {"agentSessionId": a8, "cwd": outb}, ev[0]
+prior = next(e["payload"] for e in ev if e["kind"] == "prior_conversation")
+assert "error" in prior and "text" not in prior, ("대화가 없으니 CLI가 끝났다: 받지 못한 까닭", prior)
+PY
+P1B="$("$BIN" new --agent-session "$A2" --fork --cwd "$OUTB")" || fail "기록에서 찾으면: $P1B"
+[ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["cwd"])' "$TMP/state/sessions/$P1B/session.json")" = "$OUTA/sub" ] || fail "기록에서 찾으면 --cwd는 쓰지 않는다"
+"$BIN" stop > /dev/null
+pass "기록을 못 읽으면 id와 --cwd로 이어받는다(--resume <id>, CLI가 알린다), 폴더가 없으면 --cwd를 알리고, 이름은 안 된다, 기록에서 찾으면 --cwd는 쓰지 않는다"
 
 echo "PASS"

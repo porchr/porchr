@@ -230,7 +230,8 @@ struct InitSummary {
 
 /// 머리줄의 모델 (로드맵 U-c). 보이는 모델 = CLI가 알린 지금 답하는 모델. 차례: 본 에이전트의 답(`message.model`, 서브에이전트·
 /// `<synthetic>`은 빼고)이 지금 모델과 다르면 그것, `init`의 모델이 그 프로세스의 앞 `init`과 달라지면(`/model`) 그것, 그 프로세스에서
-/// 둘 다 아직 없으면 `get_settings` 답의 `applied.model`. plan 모드의 별칭 규칙(haiku로 띄워도 plan에서는 sonnet이 답한다, Claude Code
+/// 둘 다 아직 없으면 `get_settings` 답의 `applied.model`. 그 뒤에도 다시 물은 `applied.model`이 앞 답과 달라졌으면(`/model` 뒤 턴 끝에 다시
+/// 묻는다) `init`의 모델이 바뀐 것처럼 그것으로. plan 모드의 별칭 규칙(haiku로 띄워도 plan에서는 sonnet이 답한다, Claude Code
 /// 2.1.325로 확인)은 porchr가 따라 만들지 않는다: `-p`의 `init`은 그때도 haiku라 답이 오면 그 모델이 된다. 프로세스마다 새로
 #[derive(Debug, Default)]
 struct ModelNow {
@@ -239,8 +240,10 @@ struct ModelNow {
     name: Option<String>,
     /// 이 프로세스의 마지막 `init` 모델 (`/model`로 바뀐 것을 본다. 모델이 바뀐 턴에 effort를 다시 묻는 것도 이것으로)
     init: Option<String>,
-    /// 이 프로세스에서 `init`이나 본 에이전트의 답을 봤다: 그 뒤 `get_settings` 답의 `applied.model`은 머리줄을 바꾸지 않는다
+    /// 이 프로세스에서 `init`이나 본 에이전트의 답을 봤다: 그 뒤 `get_settings` 답의 `applied.model`은 바뀌었을 때만 머리줄을 바꾼다
     known: bool,
+    /// 이 프로세스에서 마지막으로 받은 `get_settings` 답의 `applied.model`
+    applied: Option<String>,
 }
 
 /// 문맥 사용량 (로드맵 U-c): Claude Code 터미널 상태줄의 `context_window.used_percentage`와 같은 셈. 쓴 토큰 = 본 에이전트의 마지막 답
@@ -495,13 +498,16 @@ impl ClaudeNormalizer {
             }
             // 우리가 보낸 get_settings의 답: 다음 메시지가 쓸 effort (로드맵 8b3). 그 프로세스에서 `init`도 답도 아직 없으면 머리줄의
             // 모델은 CLI가 정한 모델 `applied.model` (띄울 때 이미 `claude-opus-5-5` 같은 실제 id다. `effective.model`은 설정 파일의 별칭이라
-            // 쓰지 않는다). 다시 물은 답(`/effort`·`/model` 뒤, 모델이 바뀐 턴)은 `init`·답으로 정한 모델을 덮지 않는다
+            // 쓰지 않는다). 다시 물은 답(`/effort`·`/model` 뒤, 모델이 바뀐 턴)은 `applied.model`이 앞 답과 달라졌을 때만(`/model`) 머리줄을
+            // 바꾼다: 같으면 `init`·답으로 정한 모델(plan 모드에서 답한 모델)을 덮지 않는다 (합치기 전 검토 R3)
             (Some("control_response"), _) if v["response"]["response"]["applied"].is_object() => {
                 let applied = &v["response"]["response"]["applied"];
                 self.cli_auto_continue = auto_continue_setting(&v["response"]["response"]["sources"]);
                 let mut p = self.applied_effort(applied).unwrap_or_default();
-                if let Some(m) = str_of(applied, "model").filter(|_| !self.model.known) {
-                    if let Some(shown) = self.show_model(m) {
+                if let Some(m) = str_of(applied, "model") {
+                    let before = self.model.applied.replace(m.to_string());
+                    let changed = before.is_some_and(|b| b != m);
+                    if let Some(shown) = (!self.model.known || changed).then(|| self.show_model(m)).flatten() {
                         (p.model, p.model_name) = (shown.model, shown.model_name);
                     }
                 }
@@ -1719,6 +1725,38 @@ mod tests {
         let mut n = norm();
         assert_eq!(model_names(&n.on_out(&answer("claude-sonnet-5-5", None))), [(s("claude-sonnet-5-5"), None)]);
         assert!(model_names(&n.on_out(&settings("claude-opus-5-5"))).is_empty());
+    }
+
+    /// 합치기 전 검토 R3: `/model` 뒤 다시 물은 `get_settings`의 `applied.model`이 앞 답과 달라졌으면 `init`의 모델이 바뀐 것처럼
+    /// 그 모델로 (다음 질문의 `init`까지 옛 모델이 남지 않게). plan 모드에서 답한 모델은 그대로: 그때 `applied.model`은 바뀌지 않는다
+    #[test]
+    fn a_changed_applied_model_shows_at_once() {
+        let models = json!([
+            {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5"},
+            {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet 5.5"},
+            {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku 5.5"},
+        ]);
+        let initialize = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "porchr-init-1", "response": {"commands": [], "models": models}}});
+        let settings = |m: &str| json!({"type": "control_response", "response": {"subtype": "success", "request_id": "porchr-get-settings-1", "response": {"effective": {}, "sources": [], "applied": {"model": m, "effort": "high"}}}});
+        let init = |m: &str| json!({"type": "system", "subtype": "init", "model": m, "tools": [], "mcp_servers": [], "slash_commands": []});
+        let answer = |m: &str| json!({"type": "assistant", "message": {"id": "msg_1", "model": m, "role": "assistant", "content": []}, "parent_tool_use_id": null, "session_id": "s"});
+        let s = |a: &str| Some(a.to_string());
+        let mut n = norm();
+        n.on_out(&initialize);
+        assert_eq!(model_names(&n.on_out(&settings("claude-haiku-5-5"))), [(s("claude-haiku-5-5"), s("Haiku 5.5"))]);
+        n.on_out(&init("claude-haiku-5-5"));
+        assert_eq!(model_names(&n.on_out(&answer("claude-sonnet-5-5"))), [(s("claude-sonnet-5-5"), s("Sonnet 5.5"))], "plan 모드");
+        assert!(model_names(&n.on_out(&settings("claude-haiku-5-5"))).is_empty(), "`/effort` 뒤 다시 물은 답: applied가 그대로면 답한 모델 그대로");
+        // `/model opus` 뒤 턴 끝에 다시 물은 답: 바뀐 applied.model을 곧바로
+        assert_eq!(model_names(&n.on_out(&settings("claude-opus-5-5"))), [(s("claude-opus-5-5"), s("Opus 5.5"))]);
+        assert!(model_names(&n.on_out(&init("claude-opus-5-5"))).is_empty(), "다음 질문의 init은 이미 보인 모델");
+        assert!(model_names(&n.on_out(&answer("claude-opus-5-5"))).is_empty());
+        // init 뒤에 처음 온 get_settings 답은 기억만, 그 뒤 바뀌면 그것으로
+        let mut n = norm();
+        n.on_out(&initialize);
+        n.on_out(&init("claude-haiku-5-5"));
+        assert!(model_names(&n.on_out(&settings("claude-haiku-5-5"))).is_empty());
+        assert_eq!(model_names(&n.on_out(&settings("claude-sonnet-5-5"))), [(s("claude-sonnet-5-5"), s("Sonnet 5.5"))]);
     }
 
     /// 녹화한 initialize 답(Claude Code 2.1.32x의 models[]) 뒤 녹화의 init: 머리줄 첫 칸에 모델 표시 이름

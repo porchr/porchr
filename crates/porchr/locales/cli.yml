@@ -752,6 +752,12 @@ text.usage.status_limit:
 text.usage.resets:
   en: "resets %{time}"
   ko: "풀리는 때 %{time}"
+text.usage.reset_passed:
+  en: "(passed)"
+  ko: "(지남)"
+cli.usage.old_core:
+  en: "the core doesn't know usage.get (an older porchr core). Restart it with this version: porchr stop (when no turn is running), then run porchr usage again"
+  ko: "코어가 usage.get을 모른다 (옛 판의 코어). 이 판으로 코어를 다시 띄운다: porchr stop (도는 턴이 없을 때) 뒤 porchr usage를 다시"
 text.usage.overage:
   en: "overage: %{status}"
   ko: "추가 사용량: %{status}"

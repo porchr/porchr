@@ -952,13 +952,21 @@ fn handoff_state(h: &porchr_proto::FlowHandoffInfo) -> String {
 async fn cmd_usage(paths: &Paths, json: bool) -> Result<()> {
     use porchr_proto::rpc::UsageResult;
     let mut c = Client::connect(paths, true).await?;
-    let r: UsageResult = c.call_as(method::USAGE_GET, json!({})).await?;
+    let r: UsageResult = c.call_as(method::USAGE_GET, json!({})).await.map_err(usage_error)?;
     if json {
         println!("{}", serde_json::to_string(&r)?);
     } else {
-        print!("{}", text::usage_text(&r));
+        print!("{}", text::usage_text(&r, porchr_core::now_ms()));
     }
     Ok(())
+}
+
+/// `usage.get`의 오류: 그 메서드를 모르는 옛 코어면 날것 오류 대신 코어를 다시 띄우라고 (합치기 전 검토 R6). 다른 오류는 그대로
+fn usage_error(e: anyhow::Error) -> anyhow::Error {
+    if e.to_string().ends_with(&format!(" {})", porchr_proto::rpc::code::METHOD_NOT_FOUND)) {
+        return anyhow::anyhow!("{}", t!("cli.usage.old_core"));
+    }
+    e
 }
 
 async fn cmd_flow_ls(paths: &Paths, json: bool) -> Result<()> {
@@ -1322,6 +1330,19 @@ mod handoff_tests {
 
     fn turn(stop: &str, text: Option<&str>) -> TurnResult {
         TurnResult { turn_start_seq: 1, seq: 5, stop_reason: stop.into(), is_error: false, text: text.map(String::from) }
+    }
+
+    /// 합치기 전 검토 R6: `usage.get`을 모르는 옛 코어면 날것 오류(`unknown method … (code -32601)`) 대신 코어를 다시 띄우라는 안내.
+    /// 다른 오류는 그대로
+    #[test]
+    fn usage_on_an_old_core_says_to_restart_it() {
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        // 클라이언트의 RPC 오류 글: `<글> (code <코드>)`, 한국어는 `(코드 <코드>)` (porchr-client `rpc.error`)
+        for old in ["unknown method: usage.get (code -32601)", "모르는 메서드: usage.get (코드 -32601)"] {
+            let e = super::usage_error(anyhow::anyhow!("{old}")).to_string();
+            assert!(e.contains("usage.get을 모른다") && e.contains("porchr stop"), "{e}");
+        }
+        assert_eq!(super::usage_error(anyhow::anyhow!("x (코드 -32603)")).to_string(), "x (코드 -32603)");
     }
 
     /// 점검 B 고칠 것 2 (로드맵 P4-4b): 끝난 턴이 사용자 멈춤으로 글 없이 끝났는데 "아직 끝난 턴이 없다"고 했다

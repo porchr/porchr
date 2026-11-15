@@ -44,10 +44,12 @@ impl SessionState {
 pub struct SessionStatePatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<SessionState>,
+    /// 지금 답하는 모델 (로드맵 U-c): 본 에이전트의 마지막 답이 쓴 모델, 아직 답이 없으면 CLI가 정한 모델
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// 지금 모델의 표시 이름 (로드맵 U-c, 머리줄 `[Opus 5.5]`): 에이전트 CLI가 준 이름 그대로 (Claude: `initialize` 답 `models[]`에서
-    /// `model`과 같은 모델의 `displayName`). CLI가 이름을 주지 않는 모델이면 없다 (받는 쪽은 `model`을 보인다)
+    /// `model`과 같은 모델의 `displayName`). CLI가 이름을 주지 않는 모델이면 없다 (받는 쪽은 `model`을 보인다).
+    /// `model`이 든 patch의 이름은 같은 patch의 `model_name`이다 (없으면 그 모델의 이름은 없다). `model_name`만 든 patch는 이름만 바꾼다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -186,7 +188,7 @@ pub struct RateLimit {
     /// 지금 가장 가까운 한도가 풀리는 때. 유닉스 시각 (초)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<u64>,
-    /// 한도 창마다 (로드맵 U-c): 에이전트가 준 차례 그대로 (Claude: `unifiedWindows`의 `five_hour`, `seven_day`).
+    /// 한도 창마다 (로드맵 U-c): `five_hour`, `seven_day`, 나머지 이름순 (정해진 차례. Claude: `unifiedWindows`).
     /// 옛 기록(U-c 전)에는 없다: 받는 쪽은 `fiveHour`·`sevenDay`를 쓴다
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<RateWindow>,

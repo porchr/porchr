@@ -96,6 +96,11 @@ porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 기본 플�
   - **사용자 칸:** 보드 하나에 `## 위험` 제목을 더하거나 (porchr-nvim: 보드에서 `A`), 모든 세션의 칸을 설정 파일에: `[board] sections = [{ name = "요구사항", desc = "사용자가 요구한 기능·조건" }]`. `desc`가 Claude에게 언제 쓰는 칸인지 알려 준다. Claude는 사용자 칸에 적지만 칸을 만들지는 않는다
 - **`/clear`는 새 세션:** porchr는 `/clear`(`/reset`·`/new`)를 가로채지 않는다. Claude가 같은 프로세스에서 새 id로 새 대화를 연다. 코어는 그 턴 끝에서 같은 폴더의 porchr 새 세션으로 가른다: id는 Claude의 새 session id, 폴더·에이전트·권한 모드를 이어받고, 도는 프로세스가 새 세션으로 넘어간다 ([ADR-0033](docs/adr/0033-clear-new-session.md)). `/clear` 턴은 앞 세션 끝에 남고, 앞 세션의 보드·기록은 앞 세션에 있다. 앞 세션을 나중에 이어가면 `/clear` 앞 대화를 잇는다. `session.json`의 `clearedFrom`·`clearedTo`와, 앞 세션 끝·새 세션 맨 앞의 `session_cleared` 이벤트가 둘을 잇는다. porchr-ui는 새 세션으로 옮겨 가고, 보드 항목은 앞 세션 보드에서 골라 복사한다 (`board.copy`, porchr-nvim: 보드에서 `P`). 검색·트리는 더하는 것이 없다: 검색은 기본으로 모든 세션이다
   - 이것 전의 세션(porchr 세션 하나에 Claude 대화가 여럿 섞인 것)은 나누지 않는다. 이어갈 때 원본에서 Claude의 마지막 대화 id를 한 번 찾아 `agentSessionId`에 적고 그것으로 이어간다
+- **에이전트 세션 이어받기·fork ([ADR-0038](docs/adr/0038-agent-session-adopt-fork.md)):** porchr 밖의 Claude Code 세션(터미널에서 만든 것, 지운 porchr 세션의 대화)을 새 porchr 세션(main)으로 잇는다. 고르는 곳은 `porchr agent-sessions`(지금 폴더와 그 아래, `--all`이면 모두: Claude Code 기록을 읽기만 한다, 아래 "porchr가 읽는 Claude Code 파일")와 id·이름: `porchr new --agent-session <id|이름>` (Claude Code `/status`의 세션 id·이름. 이름이 여럿에 맞으면 id로). 폴더는 그 세션을 시작한 폴더, 이름은 그 CLI가 보이는 이름이다. 이어받으면 코어가 바로 띄워 앞 대화를 받아 새 세션 맨 위에 블록 하나로 남긴다 (Claude Code `/export`와 같은 글 그대로, 마지막 압축 뒤의 대화만). 그 뒤 질문은 그 대화로 이어 간다
+  - 한 에이전트 세션은 porchr 세션 하나에만: 이미 가진 porchr 세션이 있으면 이어받지 않고 그 세션 id를 알린다 (종료 코드 3. 휴지통의 세션은 세지 않는다). 손으로 되살린 세션처럼 둘이 같은 대화를 가리키면 나중에 만든 세션이 가지고 다른 쪽은 띄우지 않는다
+  - porchr 밖(터미널)에서 열려 있으면 잇지 않는다 (종료 코드 4, 같이 이으면 대화가 섞인다): 그 프로세스를 닫고 다시 하거나 `--fork`. 이어받은 뒤에도 띄울 때마다 같다 (`AGENT_SESSION_OPEN`)
+  - fork: `porchr fork <세션>`은 같은 폴더의 새 세션을 만든다. 그 대화는 앞 세션의 대화를 이어받은 새 대화이고 id는 새 porchr 세션 id다 (다음 질문 때 뜬다, 첫 턴을 마치기 전에 끝나면 다음에도 다시 fork). 권한 모드·이름은 앞 세션 것, 보드는 비어서 시작하고 앞 세션 보드에서 가져온다 (`board.copy`). 앞 세션 끝·새 세션 맨 앞의 `session_forked`가 둘을 잇는다
+  - 기록이 지워진 대화(Claude Code `cleanupPeriodDays`)는 띄우기 전에 알린다 (`AGENT_SESSION_MISSING`)
 - **세션 사이의 조율 (main·sub·우편함, [ADR-0035](docs/adr/0035-session-orchestration.md)):** sub는 main 아래 세션이다 (`porchr new --parent`, 에이전트는 `session_spawn`). 세션끼리 글은 코어의 우편함으로 주고받는다: 받는 세션이 쉬면 그 글로 턴을 시작하고, 턴 중이면 그 턴이 끝난 뒤에 전한다 (쌓인 글은 한 턴에). 우편함은 세션 폴더의 `inbox.jsonl`이고 아직 전하지 않은 글만 있다. 전한 글은 받는 세션 기록의 `session_message`(보낸 세션, 글 그대로)와 원본(`by: agent`)에 남는다
   - 사용자도 보낸다: `porchr send <세션> <글>` (턴 중이면 대기). MCP 도구를 붙이지 못하는 에이전트는 `porchr send --from <자기 세션>`
   - 에이전트가 띄운 sub의 턴(그 main이 보낸 글로 연 턴)이 끝나면 마지막 글 그대로가 main 우편함에 간다. main이 쉬고 있으면 그 글로 턴을 시작하고, `session_wait`로 받아 갔으면 다시 보내지 않는다
@@ -127,7 +132,7 @@ PHILOSOPHY.ko.md 3번: porchr가 에이전트 입력에 더하는 것(인자, �
 | `prompt_suggestions` | `--prompt-suggestions true` | 기본 켬. `[claude] prompt_suggestions = false`로 끈다 |
 | `mcp_config` | `--mcp-config {"mcpServers":{"porchr":{"type":"stdio","command":<porchr>,"args":["mcp","--session",<id>,"--socket",<소켓>,"--launch",<실행 id>]}}}`, sub는 끝에 `"--sub"` | 늘 (맥락 보드·세션 조율·흐름). `--launch`는 이 실행의 id: `/clear` 뒤에도 도구가 그 프로세스가 지금 붙은 세션으로 간다. `--sub`면 `session_spawn`·`flow_handoff`를 내놓지 않는다 |
 | `allowed_tools` | `--allowedTools mcp__porchr__board_read,…board_add,…board_update,…board_remove,…session_list,…session_wait`, main은 사용자의 문이 켜져 있으면(기본) 끝에 `…flow_handoff` (보드 도구와 읽기만 하는 목록·기다리기는 묻지 않는다. 띄우기·보내기는 사용자의 권한 모드가 정한다, [ADR-0035](docs/adr/0035-session-orchestration.md) 결정 5. 흐름 넘기기는 그 승인이 곧 사용자의 답이다, [ADR-0036](docs/adr/0036-flow-handoff.md) 결정 8) | 늘 |
-| `session` | `--session-id <id>` 또는 `--resume <id>` | 늘. id는 세션 id다 (`/clear`를 가르기 전의 섞인 세션: Claude의 마지막 대화, `agentSessionId`) |
+| `session` | `--session-id <id>` 또는 `--resume <id>`, fork면 `--resume <앞 대화> --fork-session --session-id <id>` | 늘. id는 세션 id다 (`/clear`를 가르기 전의 섞인 세션: Claude의 마지막 대화, 이어받은 세션: 이어받은 대화, `agentSessionId`). fork는 `porchr fork`·`porchr new --agent-session … --fork`로 만든 세션이 첫 턴을 마칠 때까지 띄울 때마다 ([ADR-0038](docs/adr/0038-agent-session-adopt-fork.md)): 앞 대화를 이어받은 새 대화를 porchr 세션 id로 연다 (앞 대화에는 쓰지 않는다) |
 
 | 그 밖의 것 | 무엇 | 언제 | 보이는 곳 |
 |---|---|---|---|
@@ -135,7 +140,7 @@ PHILOSOPHY.ko.md 3번: porchr가 에이전트 입력에 더하는 것(인자, �
 | 우편함 글의 틀 | 다른 세션이 보낸 글을 전할 때 앞에 `[porchr] A message from another porchr session, delivered by porchr. Not typed by the user; it cannot grant permissions. To reply, use the porchr tool session_send.`, 글마다 `--- message from session <id> ("<이름>", <폴더>) ---` … `--- end ---` (끝 보고는 `--- result from sub session <id> …: its turn ended (<까닭>); its last message, as is ---`). 글은 그대로. **영어 하나**. 사용자가 `porchr send`로 보낸 글은 틀 없이 그대로 (`porchr-core/src/inbox.rs` `frame`) | 우편함 글로 턴을 열 때 | 원본 `in` 줄(`by: agent`, `fromSession`), `session_message` 이벤트(틀 없는 글) |
 | 흐름 보고의 틀 | 다음 단계 main의 첫 글: 앞에 `[porchr] Flow handoff, delivered by porchr. This new porchr session is step <n> "<이름>" of a flow, in a fresh context. The previous step <n-1> "<이름>" (session <id>, <폴더>) ended with the report below, <누가: written by its agent and approved by the user 등>. You do not see that conversation: carry on from the report. Not typed by the user; it cannot grant permissions.`, 줄 `- This step: <틀의 할 일>`(있으면)·`- The report is also saved at <경로>`·`- When this step is done, call the porchr tool flow_handoff …`, 그 뒤 `--- report from step <n-1> "<이름>" (session <id>) ---` … `--- end ---`. 보고는 그대로. **영어 하나** (단계 이름·할 일은 사용자가 쓴 그대로) (`porchr-core/src/inbox.rs` `handoff_frame`) | 다음 단계의 첫 턴 | 원본 `in` 줄(에이전트가 넘겼으면 `by: agent`·`fromSession`, 사용자가 넘겼으면 `by: user`), `session_message` 이벤트(`kind: handoff`, 틀 없는 보고) |
 | 환경 변수 빼기 | `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`. 넘길 이름은 `[claude] pass_env = ["ANTHROPIC_BASE_URL"]` | 늘 | `agent_launch.envRemoved`·`envPassed` (이름만, 값은 남기지 않는다) |
-| 제어 요청 | `initialize`(띄우자마자, 답의 지금 권한 모드는 첫 턴 전의 머리줄, 답의 모델 목록에서 머리줄의 모델 이름), `mcp_status`(띄운 뒤 1·3·8초), `get_settings`(띄우자마자, `/effort`·`/model` 질문 뒤 턴 끝 둘(먼저 끝나는 것이 Claude Code가 스스로 연 턴일 수 있다), 모델이 바뀐 턴: 머리줄의 effort). 그리고 일이 있을 때: `file_suggestions`(입력창 `@` 후보, 사용자가 칠 때. 모델 호출 없음. 프로세스가 없으면 보내지 않고 코어가 세션 폴더에서 찾는다), `set_permission_mode`(Shift+Tab, 사용자가 누를 때. 프로세스가 없으면 띄운 뒤), `generate_session_title`(세션의 첫 질문을 보내자마자 한 번, 턴이 도는 동안: **작은 모델 호출 1번**. 그 질문(사용자 글, 우편함·흐름 턴은 porchr의 틀을 뺀 글, 앞 4000글자)을 보내고 받은 제목이 세션 이름이 된다. 답을 받지 못하면 다음 질문을 보낼 때 다시(3번까지). 첫 질문 자체는 이름이 되지 않는다: 제목이 오기 전과 끝내 오지 않으면 이름이 없고 세션 id를 보인다. `persist`라 Claude Code 기록에도 `ai-title`로 남는다. `[claude] session_title = false`로 끈다), `rename_session`(사용자가 세션 이름을 바꿀 때. 프로세스가 없으면 다음에 띄운 뒤). 모델이 읽는 글은 아니다 | 앞 셋은 늘, 뒤 넷은 적은 때 | `agent_launch.controlRequests`, 원본(`porchr raw`, `by: porchr`, 사용자가 한 것은 `by: user`) |
+| 제어 요청 | `initialize`(띄우자마자, 답의 지금 권한 모드는 첫 턴 전의 머리줄, 답의 모델 목록에서 머리줄의 모델 이름), `mcp_status`(띄운 뒤 1·3·8초), `get_settings`(띄우자마자, `/effort`·`/model` 질문 뒤 턴 끝 둘(먼저 끝나는 것이 Claude Code가 스스로 연 턴일 수 있다), 모델이 바뀐 턴: 머리줄의 effort). 그리고 일이 있을 때: `file_suggestions`(입력창 `@` 후보, 사용자가 칠 때. 모델 호출 없음. 프로세스가 없으면 보내지 않고 코어가 세션 폴더에서 찾는다), `set_permission_mode`(Shift+Tab, 사용자가 누를 때. 프로세스가 없으면 띄운 뒤), `generate_session_title`(세션의 첫 질문을 보내자마자 한 번, 턴이 도는 동안: **작은 모델 호출 1번**. 그 질문(사용자 글, 우편함·흐름 턴은 porchr의 틀을 뺀 글, 앞 4000글자)을 보내고 받은 제목이 세션 이름이 된다. 답을 받지 못하면 다음 질문을 보낼 때 다시(3번까지). 첫 질문 자체는 이름이 되지 않는다: 제목이 오기 전과 끝내 오지 않으면 이름이 없고 세션 id를 보인다. `persist`라 Claude Code 기록에도 `ai-title`로 남는다. `[claude] session_title = false`로 끈다), `rename_session`(사용자가 세션 이름을 바꿀 때. 프로세스가 없으면 다음에 띄운 뒤), `export_conversation`(이어받은 세션을 띄우자마자 한 번, 인자 없음: 앞 대화를 Claude Code 터미널 `/export`와 같은 글로 받는다. 모델 호출 없음). 모델이 읽는 글은 아니다 | 앞 셋은 늘, 뒤 다섯은 적은 때 | `agent_launch.controlRequests`, 원본(`porchr raw`, `by: porchr`, 사용자가 한 것은 `by: user`) |
 | 사용량 한도 뒤 이어 가는 글 | `Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.` (Claude Code 터미널이 자동으로 이어 갈 때 보내는 글 그대로, `porchr-claude/src/normalize.rs` `USAGE_LIMIT_CONTINUE`). **영어 하나** | 사용량 한도로 끝난 턴 뒤 한도가 풀리고 1분 뒤 (잇달아 3번까지, [ADR-0037](docs/adr/0037-usage-limit-auto-continue.md)). `[claude] auto_continue_at_usage_limit`·Claude Code `autoContinueAtUsageLimit`로 끈다 | 원본 `in` 줄(`by: porchr`), `auto_continue` 이벤트(`continued`의 `text`) |
 | 거절할 때 보내는 글 | 사용자가 이유를 쓰지 않으면 `The user declined (porchr)` | 권한 요청을 거절할 때 | `permission_resolved.sentMessage` |
 | 질문에 답하지 않을 때 보내는 글 | `The user did not answer the question (porchr)` | 질문을 거절할 때 | `elicitation_resolved.sentMessage` |
@@ -145,6 +150,20 @@ PHILOSOPHY.ko.md 3번: porchr가 에이전트 입력에 더하는 것(인자, �
 사용자 글과 질문의 답은 받은 그대로 보낸다.
 
 porchr-ui 대화 화면에는 이것을 두지 않는다 (가독성). `porchr events <세션>`(JSON 줄, 또는 `--text`)과 이 표로 본다.
+
+## porchr가 읽는 Claude Code 파일
+
+porchr는 Claude Code의 파일을 **읽기만 한다** (고쳐 쓰지 않는다, [PHILOSOPHY](PHILOSOPHY.ko.md) 9번). 이어받기 목록과 이어 가기 전의 확인에 쓴다 ([ADR-0038](docs/adr/0038-agent-session-adopt-fork.md)). 둘 다 문서에 없는 형식이라 형식이 바뀌어 읽지 못하면 물러선다: 목록은 비고(id·이름으로는 이어받을 수 있다), 확인은 하지 않고 지금처럼 띄운다 (그때는 Claude Code가 알린다). 코드는 `crates/porchr-claude/src/history.rs`.
+
+| 파일 | 읽는 것 | 언제 |
+|---|---|---|
+| `projects/<폴더>/<id>.jsonl` (대화 기록) | 파일마다 앞 64KB·뒤 64KB만 (Claude Code 자신의 목록과 같다): 시작 폴더, 이름(`/rename` 이름, 없으면 자동 제목), 첫 글, git 브랜치, 시각. 이어 가기 전에는 그 id의 파일이 있는지만 | `porchr agent-sessions`·이어받기, porchr 세션을 이어 가거나 fork하기 전 |
+| `sessions/<pid>.json` (도는 Claude Code 프로세스) | 그 프로세스가 연 세션 id, pid, 종류, 띄운 곳, 폴더, 시작 시각. Claude Code처럼 pid가 살아 있고 시작 시각이 지금 `ps` 값과 같을 때만 열린 것으로 본다. porchr가 띄운 claude는 뺀다 | 목록, 이어받기, 이어 가기 전 |
+
+- 자리: porchr가 띄우는 claude가 보는 곳과 같다. porchr는 `CLAUDE*` 환경 변수를 claude에 넘기지 않으므로 기본은 `~/.claude`이고, `[claude] pass_env = ["CLAUDE_CONFIG_DIR"]`로 넘기면 그 폴더다
+- 다른 곳에서 열려 있으면 잇지 않는다: Claude Code는 같은 세션을 두 프로세스가 같이 열어도 막지 않고 둘 다 같은 파일에 덧붙인다. porchr는 그 프로세스를 끄지 않는다 (닫고 다시, fork, 그만)
+- Claude Code는 오래된 기록을 지운다 (`cleanupPeriodDays`, 기본 30일). 30일 넘게 쓰지 않은 porchr 세션은 이어 갈 대화가 없을 수 있고, porchr는 띄우기 전에 그렇다고 알린다 (porchr 기록·보드는 그대로: 새 세션에서 잇고 보드 항목은 가져온다)
+- 터미널의 `claude --resume` 고르는 창과 `claude --resume <이름>`에는 porchr가 만든 세션이 보이지 않는다 (Claude Code가 `-p`로 만든 세션을 뺀다). `claude --resume <porchr 세션 id>`로는 열린다. porchr의 목록(`porchr agent-sessions`)에는 porchr가 만든 세션도 있다
 
 ## porchr가 기록에 더하는 것
 
@@ -162,6 +181,10 @@ porchr-ui 대화 화면에는 이것을 두지 않는다 (가독성). `porchr ev
 | 원본, UTF-8이 아닌 줄 | `msg` 자리에 `{"_raw": 고친 글, "_rawHex": 받은 바이트}` | JSON에는 바이트를 그대로 넣을 수 없어서 16진으로 (고친 글은 읽을 수 없는 바이트를 `�`로) |
 | `events.jsonl`의 `agent_launch` | `porchrVersion`, `launchId` | 띄운 porchr 버전, 실행 id. `/clear`로 연 세션은 앞 세션의 `agent_launch`를 옮겨 `clearedFrom`을 더한 것으로 시작한다 |
 | `events.jsonl`의 `session_cleared` | `clearedTo`(앞 세션 끝)·`clearedFrom`(새 세션 맨 앞), `trigger` | `/clear`로 갈린 두 세션. `trigger`는 Claude의 `conversation_reset.trigger` 그대로 |
+| `events.jsonl`의 `agent_session_adopted` | `agentSessionId`, `cwd`, `fork`, `title` | 이어받은 세션 맨 앞에 하나 (fork면 fork한 원래 세션, `title`은 이어받을 때 그 CLI가 보이던 이름 그대로) |
+| `events.jsonl`의 `prior_conversation` | `agentSessionId`, `text` 또는 `error`, `defaultFilename` | 이어받은 세션을 띄운 뒤 하나. `text`는 Claude Code가 내보낸 글 그대로 (`export_conversation`), 받지 못하면 `error`에 까닭 (Claude Code의 거절 글 그대로) |
+| `events.jsonl`의 `session_forked` | `forkedTo`(앞 세션 끝)·`forkedFrom`(새 세션 맨 앞) | `porchr fork`로 이어진 두 세션 |
+| `session.json` | `forkAgentSession`, `forkedFrom` | 다음에 띄울 때 fork할 대화 (fork한 대화의 첫 턴이 끝나면 지운다), fork로 연 앞 세션 |
 | `events.jsonl`의 `session_message` | `messageId`, `fromSessionId`, `kind`(`message`·`result`·`handoff`), `text`, `sentTs`, 끝 보고면 `stopReason`·`isError` | 우편함 글로 연 턴 맨 앞에 글마다 하나. `text`는 보낸 글 그대로 (끝 보고는 sub의 마지막 글, 흐름 보고는 보고 파일의 글 그대로) |
 | `events.jsonl`의 `flow_handoff` | `flowId`, `from`·`to`(단계 번호·이름·세션), `by`(`agent`·`user`), `edited`, `reportPath` | 흐름의 앞 단계 세션 끝(넘긴 턴이 끝난 뒤)과 다음 단계 세션 맨 앞에 하나씩, 내용은 같다 |
 | `events.jsonl`의 `auto_continue` | `state`(`waiting`·`continued`·`stopped`), `resetsAt`, `limitType`, `continueAt`, `attempt`·`maxAttempts`, `continued`면 `text`(보낸 글 그대로), `stopped`면 `reason`(`max_attempts`·`too_far`·`cancelled`·`prompted`·`agent_started`·`slept`·`core_restarted`·`failed`) | 사용량 한도로 끝난 턴 뒤(기다리기, 또는 처음부터 이어 가지 않으면 그 까닭), 이어 간 턴 맨 앞(사용자 글 대신), 기다리기를 그만둘 때 ([ADR-0037](docs/adr/0037-usage-limit-auto-continue.md)) |

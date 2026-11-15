@@ -10,7 +10,7 @@ use crate::{questions, tools};
 use porchr_core::adapter::UsageLimitHit;
 use porchr_proto::{
     AgentOutput, AgentOutputKind, AppliedEffort, AvailableCommand, AvailableCommandsUpdate, BackgroundTask, ContentBlock, ContentChunk, Cost,
-    ElicitationRequest, EventBody, ImageContent, McpServerStatus, PermissionOption, PermissionOptionKind, PermissionRequest, RateLimit,
+    ElicitationRequest, EventBody, ImageContent, McpServerStatus, PermissionOption, PermissionOptionKind, PermissionRequest, RateLimit, RateWindow,
     SessionStatePatch, TaskProgress, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate, TurnEnded, UsageUpdate,
 };
 use serde_json::{json, Value};
@@ -222,6 +222,8 @@ impl Tasks {
 #[derive(Debug, Clone, PartialEq, Default)]
 struct InitSummary {
     model: Option<String>,
+    /// `model`의 표시 이름 (`initialize` 답의 `models[]`, 로드맵 U-c). 이름이 없는 모델이거나 아직 목록을 받지 못했으면 None
+    model_name: Option<String>,
     permission_mode: Option<String>,
     login: Option<String>,
     tools: Option<u32>,
@@ -235,6 +237,8 @@ pub struct ClaudeNormalizer {
     last_init: Option<InitSummary>,
     /// `initialize` 답의 슬래시 명령 (설명·인자 힌트·별칭). 없으면 `init`의 이름만 쓴다
     init_commands: Option<Vec<AvailableCommand>>,
+    /// `initialize` 답의 모델 목록 (머리줄의 모델 표시 이름, 로드맵 U-c). 답을 받기 전에는 None
+    models: Option<Vec<ModelChoice>>,
     /// 마지막 `init`의 슬래시 명령 이름과 스킬 이름. `init`을 보기 전에는 목록을 내지 않는다
     /// (띄우는 것은 질문을 보낼 때라 `init`이 곧 온다. 스킬 표시가 없는 목록을 한 번 더 쓰지 않게)
     init_names: Option<Vec<String>>,
@@ -276,6 +280,7 @@ impl ClaudeNormalizer {
             cwd,
             last_init: None,
             init_commands: None,
+            models: None,
             init_names: None,
             init_skills: vec![],
             last_commands: None,
@@ -430,11 +435,14 @@ impl ClaudeNormalizer {
             },
             // 우리가 보낸 initialize의 답 (명령 목록이 든 답은 이것뿐이다). 지금 권한 모드(`current_permission_mode`, 2.1.323)도
             // 온다: 첫 턴 전에도 머리줄에 실제 모드 (로드맵 U-b)
+            // 모델 목록(`models[]`)도 이 답에만 온다: `init`이 먼저 왔으면 그 모델의 표시 이름을 여기서 낸다 (로드맵 U-c)
             (Some("control_response"), _) if v["response"]["response"]["commands"].is_array() => {
                 let r = &v["response"]["response"];
                 self.init_commands = Some(initialize_commands(&r["commands"]));
-                let mode = str_of(r, "current_permission_mode").and_then(|m| self.mode_changed(m)).map(|p| Out::Event(EventBody::SessionState(p)));
-                mode.into_iter().chain(self.commands_event().map(Out::Event)).collect()
+                let mut p = str_of(r, "current_permission_mode").and_then(|m| self.mode_changed(m)).unwrap_or_default();
+                p.model_name = self.models_listed(&r["models"]);
+                let state = (!p.is_empty()).then(|| Out::Event(EventBody::SessionState(p)));
+                state.into_iter().chain(self.commands_event().map(Out::Event)).collect()
             }
             // 세션 이름이 바뀌었다: 글이 없는 상태 신호 (STATUS_SYSTEM). 코어에 알린다 (로드맵 U-b)
             (Some("system"), Some("session_title_changed")) => match str_of(v, "title") {
@@ -559,6 +567,18 @@ impl ClaudeNormalizer {
         Some(SessionStatePatch { permission_mode: Some(mode.to_string()), ..Default::default() })
     }
 
+    /// `initialize` 답의 모델 목록을 기억한다. `init`이 먼저 와서 모델을 알면 그 표시 이름 (앞에 낸 것과 다를 때만)
+    fn models_listed(&mut self, models: &Value) -> Option<String> {
+        let models = self.models.insert(model_choices(models));
+        let init = self.last_init.as_mut()?;
+        let name = display_name(models, init.model.as_deref()?)?;
+        if init.model_name.as_ref() == Some(&name) {
+            return None;
+        }
+        init.model_name = Some(name.clone());
+        Some(name)
+    }
+
     /// `get_settings` 답의 effort. 바뀌었을 때만 낸다. `effort` 칸이 없으면(그 칸을 모르는 CLI) 모르는 것이라 내지 않는다
     fn applied_effort(&mut self, applied: &Value) -> Option<SessionStatePatch> {
         let level = match applied.get("effort")? {
@@ -600,8 +620,11 @@ impl ClaudeNormalizer {
             .map(|s| McpServerStatus { name: str_of(s, "name").unwrap_or("?").into(), status: str_of(s, "status").unwrap_or("?").into() })
             .collect();
         mcp.sort();
+        let model = str_of(v, "model").map(String::from);
+        let model_name = model.as_deref().zip(self.models.as_deref()).and_then(|(m, list)| display_name(list, m));
         let now = InitSummary {
-            model: str_of(v, "model").map(String::from),
+            model,
+            model_name,
             permission_mode: str_of(v, "permissionMode").map(String::from),
             login: str_of(v, "apiKeySource").map(|s| if s == "none" { "subscription".to_string() } else { format!("api_key:{s}") }),
             tools: Some(v["tools"].as_array().map(|a| a.len() as u32).unwrap_or(0)),
@@ -610,8 +633,12 @@ impl ClaudeNormalizer {
         };
         let o = self.last_init.replace(now.clone()).unwrap_or_default();
         let mut p = SessionStatePatch::default();
+        // 모델이 바뀌면 표시 이름도 같은 칸에 같이 낸다: 이름이 없는 모델이면 없다 (받는 쪽은 `model`이 온 patch의 `model_name`으로 바꾼다)
         if o.model != now.model {
             p.model = now.model.clone();
+            p.model_name = now.model_name.clone();
+        } else if o.model_name != now.model_name && now.model_name.is_some() {
+            p.model_name = now.model_name.clone();
         }
         if o.permission_mode != now.permission_mode {
             p.permission_mode = now.permission_mode.clone();
@@ -1075,6 +1102,8 @@ fn auto_continue_setting(sources: &Value) -> Option<bool> {
     ["policySettings", "flagSettings", "userSettings"].iter().find_map(|n| value(n))
 }
 
+/// `rate_limit_event`의 `rate_limit_info` 그대로 (로드맵 U-c). 창(`unifiedWindows`)은 CLI가 준 차례 그대로: serde_json의
+/// `preserve_order`가 키 차례를 지킨다 (작업 공간 `Cargo.toml`)
 fn rate_limit(v: &Value) -> EventBody {
     let info = &v["rate_limit_info"];
     let windows = &info["unifiedWindows"];
@@ -1083,8 +1112,55 @@ fn rate_limit(v: &Value) -> EventBody {
         five_hour: windows["five_hour"]["utilization"].as_f64(),
         seven_day: windows["seven_day"]["utilization"].as_f64(),
         resets_at: info["resetsAt"].as_u64(),
-        ..Default::default()
+        windows: windows
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(name, w)| RateWindow {
+                name: name.clone(),
+                utilization: w["utilization"].as_f64(),
+                resets_at: w["resetsAt"].as_u64(),
+                status: str_of(w, "status").map(String::from),
+            })
+            .collect(),
+        limit_type: str_of(info, "rateLimitType").map(String::from),
+        overage_status: str_of(info, "overageStatus").map(String::from),
+        overage_disabled_reason: str_of(info, "overageDisabledReason").map(String::from),
+        using_overage: info["isUsingOverage"].as_bool(),
     })
+}
+
+/// `initialize` 답 `models[]`의 한 줄 (로드맵 U-c)
+#[derive(Debug, Clone, PartialEq)]
+struct ModelChoice {
+    /// 고르는 이름 (`default`, `opus`, `claude-opus-4-8`)
+    value: String,
+    /// 실제 모델 id (`claude-opus-5-5`)
+    resolved: Option<String>,
+    display: String,
+}
+
+/// `initialize` 답의 `models[{value, resolvedModel, displayName}]`. 표시 이름이 없는 줄은 뺀다
+fn model_choices(v: &Value) -> Vec<ModelChoice> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            Some(ModelChoice {
+                value: str_of(m, "value")?.to_string(),
+                resolved: str_of(m, "resolvedModel").map(String::from),
+                display: str_of(m, "displayName").filter(|d| !d.trim().is_empty())?.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// `init`의 모델 id(`claude-opus-5-5`)의 표시 이름: `resolvedModel`이나 `value`가 그 id인 줄의 `displayName`, 목록 차례로.
+/// `value = "default"` 줄은 맨 나중에 본다 (`Default (recommended)`보다 `Opus 5.5`). 맞는 줄이 없으면 None
+fn display_name(models: &[ModelChoice], model: &str) -> Option<String> {
+    let hit = |c: &&ModelChoice| c.resolved.as_deref() == Some(model) || c.value == model;
+    // default 아닌 줄에 없으면 맞는 줄은 default 줄뿐이다
+    models.iter().filter(|c| c.value != "default").find(hit).or_else(|| models.iter().find(hit)).map(|c| c.display.clone())
 }
 
 #[cfg(test)]
@@ -1352,6 +1428,108 @@ mod tests {
         let outs = run("multiturn");
         let r = events(&outs).into_iter().find_map(|e| if let B::RateLimit(r) = e { Some(r.clone()) } else { None }).expect("rate_limit 이벤트");
         assert!(r.five_hour.is_some() && r.seven_day.is_some(), "{r:?}");
+        assert_eq!(r.windows.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["five_hour", "seven_day"]);
+    }
+
+    fn rate_of(outs: &[Out]) -> RateLimit {
+        match outs {
+            [Out::Event(B::RateLimit(r))] => r.clone(),
+            o => panic!("{o:?}"),
+        }
+    }
+
+    /// 로드맵 U-c: `rate_limit_info`의 칸 그대로, 창은 CLI가 준 차례 그대로 (줄 모양은 Claude Code 2.1.32x 실제 기록)
+    #[test]
+    fn rate_limit_keeps_every_window_in_cli_order() {
+        let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1794733800,"rateLimitType":"five_hour","overageStatus":"rejected","overageDisabledReason":"org_level_disabled_until","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.09,"resetsAt":1794733800,"status":"allowed"},"seven_day":{"utilization":0.22,"resetsAt":1795021200,"status":"allowed"}}},"uuid":"u","session_id":"s"}"#;
+        let r = rate_of(&norm().on_out(&serde_json::from_str(line).unwrap()));
+        let w = |name: &str, u: f64, t: u64| RateWindow { name: name.into(), utilization: Some(u), resets_at: Some(t), status: Some("allowed".into()) };
+        assert_eq!(
+            r,
+            RateLimit {
+                status: Some("allowed".into()),
+                five_hour: Some(0.09),
+                seven_day: Some(0.22),
+                resets_at: Some(1794733800),
+                windows: vec![w("five_hour", 0.09, 1794733800), w("seven_day", 0.22, 1795021200)],
+                limit_type: Some("five_hour".into()),
+                overage_status: Some("rejected".into()),
+                overage_disabled_reason: Some("org_level_disabled_until".into()),
+                using_overage: Some(false),
+            }
+        );
+        // 이름순이 아니어도, 모르는 창도 그 차례 그대로 (serde_json preserve_order)
+        let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","unifiedWindows":{"seven_day_opus":{"utilization":0.8},"seven_day":{"utilization":0.5,"status":"allowed_warning"},"five_hour":{}}}}"#;
+        let r = rate_of(&norm().on_out(&serde_json::from_str(line).unwrap()));
+        assert_eq!(r.windows.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["seven_day_opus", "seven_day", "five_hour"]);
+        assert_eq!((r.windows[0].utilization, r.windows[0].status.clone(), r.windows[2].utilization), (Some(0.8), None, None), "없는 칸은 없다");
+        assert_eq!((r.five_hour, r.seven_day, r.limit_type.clone(), r.using_overage), (None, Some(0.5), None, None));
+        // 창이 없는 줄 (옛 CLI)
+        let r = rate_of(&norm().on_out(&json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}})));
+        assert_eq!(r, RateLimit { status: Some("allowed".into()), ..Default::default() });
+    }
+
+    fn model_names(outs: &[Out]) -> Vec<(Option<String>, Option<String>)> {
+        patches(outs).into_iter().map(|p| (p.model, p.model_name)).filter(|(m, n)| m.is_some() || n.is_some()).collect()
+    }
+
+    /// 로드맵 U-c: 머리줄의 모델 표시 이름 = `initialize` 답 `models[]`에서 `init` 모델의 `displayName` (`resolvedModel`이나 `value`가
+    /// 같은 줄, `default` 줄은 맨 나중에). 둘 중 어느 것이 먼저 와도, 모델이 바뀌면 다시, 이름이 없는 모델이면 이름 없이 모델만
+    #[test]
+    fn model_name_from_initialize_models() {
+        let models = json!([
+            {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)"},
+            {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5"},
+            {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku 5.5"},
+            {"value": "claude-opus-4-8", "resolvedModel": "claude-opus-4-8", "displayName": "Opus 4.8"},
+            {"value": "sonnet[1m]", "displayName": "Sonnet (1M context)"},
+            {"value": "default", "resolvedModel": "claude-only-default", "displayName": "Default (recommended)"},
+        ]);
+        let answer = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "porchr-init-1", "response": {"commands": [], "models": models}}});
+        let init = |m: &str| json!({"type": "system", "subtype": "init", "model": m, "tools": [], "mcp_servers": [], "slash_commands": []});
+        let s = |a: &str| Some(a.to_string());
+        // initialize 답이 먼저: 첫 init이 모델과 이름을 같이
+        let mut n = norm();
+        assert!(model_names(&n.on_out(&answer)).is_empty(), "모델을 모르면 이름도 내지 않는다");
+        assert_eq!(model_names(&n.on_out(&init("claude-opus-5-5"))), [(s("claude-opus-5-5"), s("Opus 5.5"))], "default 줄보다 opus 줄");
+        assert!(model_names(&n.on_out(&init("claude-opus-5-5"))).is_empty(), "같으면 다시 내지 않는다");
+        // `/model`로 바꾸면 다시. value가 같은 줄도, default 줄뿐이면 그 이름
+        assert_eq!(model_names(&n.on_out(&init("claude-opus-4-8"))), [(s("claude-opus-4-8"), s("Opus 4.8"))]);
+        assert_eq!(model_names(&n.on_out(&init("sonnet[1m]"))), [(s("sonnet[1m]"), s("Sonnet (1M context)"))], "resolvedModel이 없으면 value로");
+        assert_eq!(model_names(&n.on_out(&init("claude-only-default"))), [(s("claude-only-default"), s("Default (recommended)"))]);
+        // 목록에 없는 모델: 이름 없이 모델만 (받는 쪽은 그 모델의 이름이 없는 것으로)
+        assert_eq!(model_names(&n.on_out(&init("claude-x-9"))), [(s("claude-x-9"), None)]);
+        assert_eq!(model_names(&n.on_out(&init("claude-haiku-5-5"))), [(s("claude-haiku-5-5"), s("Haiku 5.5"))]);
+        // init이 먼저: init은 모델만, initialize 답이 이름만
+        let mut n = norm();
+        assert_eq!(model_names(&n.on_out(&init("claude-opus-5-5"))), [(s("claude-opus-5-5"), None)]);
+        assert_eq!(model_names(&n.on_out(&answer)), [(None, s("Opus 5.5"))]);
+        assert!(model_names(&n.on_out(&init("claude-opus-5-5"))).is_empty(), "이미 낸 이름은 다시 내지 않는다");
+        // 표시 이름이 없거나 빈 줄은 맞대지 않는다. 목록이 없는 답(옛 CLI)이면 이름 없음
+        let mut n = norm();
+        let odd = json!({"type": "control_response", "response": {"response": {"commands": [], "models": [{"value": "m1", "displayName": " "}, {"value": "m1"}]}}});
+        n.on_out(&odd);
+        assert_eq!(model_names(&n.on_out(&init("m1"))), [(s("m1"), None)]);
+        let mut n = norm();
+        n.on_out(&json!({"type": "control_response", "response": {"response": {"commands": []}}}));
+        assert_eq!(model_names(&n.on_out(&init("claude-opus-5-5"))), [(s("claude-opus-5-5"), None)]);
+    }
+
+    /// 녹화한 initialize 답(Claude Code 2.1.32x의 models[]) 뒤 녹화의 init: 머리줄 첫 칸에 모델 표시 이름
+    #[test]
+    fn recorded_initialize_gives_the_model_display_name() {
+        let mut n = ClaudeNormalizer::new(PathBuf::from("/work/sandbox"), Arc::new(AtomicBool::new(false)));
+        let mut outs = vec![];
+        for name in ["control_initialize", "multiturn"] {
+            let path = format!("{}/../../fixtures/claude/{name}.jsonl", env!("CARGO_MANIFEST_DIR"));
+            for line in std::fs::read_to_string(&path).unwrap().lines() {
+                let r: Value = serde_json::from_str(line).unwrap();
+                if r["dir"] == "out" && (r["msg"]["type"] == "control_response" || r["msg"]["subtype"] == "init") {
+                    outs.extend(n.on_out(&r["msg"]));
+                }
+            }
+        }
+        assert_eq!(model_names(&outs), [(Some("claude-opus-5-5".into()), Some("Opus 5.5".into()))]);
     }
 
     #[test]

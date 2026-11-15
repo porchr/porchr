@@ -828,7 +828,9 @@ impl Session {
         }
         let skip = {
             let g = self.inner.lock().unwrap();
-            g.meta.user_title.is_some() || g.meta.title_source == Some(TitleSource::Agent)
+            // fork한 세션의 자동 이름은 앞 대화의 것이다: 이 대화의 CLI 제목을 다시 묻는다 (ADR-0038)
+            let inherited = g.meta.forked_from.is_some() || g.meta.fork_agent_session.is_some();
+            g.meta.user_title.is_some() || (g.meta.title_source == Some(TitleSource::Agent) && !inherited)
         };
         // 설정은 물을 만할 때만 읽는다 (턴 끝마다 파일을 읽지 않게)
         if skip || !enabled() {
@@ -893,6 +895,11 @@ impl Session {
         self.emit(EventBody::SessionRenamed(renamed.clone()));
         self.notify_changed();
         Ok(Some(renamed))
+    }
+
+    /// CLI에 마지막으로 알린 이름 (`agentTitle`)
+    pub fn agent_title(&self) -> Option<String> {
+        self.inner.lock().unwrap().meta.agent_title.clone()
     }
 
     /// CLI에 알릴 이름: 사용자 이름, 없으면 (CLI에 이름을 알린 적이 있으면: 사용자 이름을 지웠다) 보이는 자동 이름. CLI에 마지막으로 알린

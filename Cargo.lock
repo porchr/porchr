@@ -895,6 +895,7 @@ version = "0.1.0-dev.0"
 dependencies = [
  "anyhow",
  "ignore",
+ "libc",
  "porchr-client",
  "porchr-proto",
  "rust-i18n",

@@ -97,20 +97,17 @@ impl Pair {
     }
 
     /// porchr 밖의 에이전트 대화를 이어받은 세션
-    #[allow(dead_code)] // session.adopt·session.fork가 쓴다 (다음 조각)
     pub fn adopted(conversation: &str) -> Self {
         Self::Continue(conversation.to_string())
     }
 
     /// porchr 밖의 에이전트 대화를 fork로 이어받은 세션 (`session_id` = 새 porchr 세션 = 새 대화 id)
-    #[allow(dead_code)] // session.adopt·session.fork가 쓴다 (다음 조각)
     pub fn adopted_fork(conversation: &str, session_id: &str) -> Self {
         Self::Fork { from: conversation.to_string(), to: session_id.to_string() }
     }
 
     /// porchr 세션(`source`)을 fork한 새 세션 (`session_id`). 앞 세션에 이어받을 대화가 없으면(아직 띄운 적 없다) 없다.
     /// 앞 세션이 아직 fork할 차례면 같은 대화를 fork한다
-    #[allow(dead_code)] // session.adopt·session.fork가 쓴다 (다음 조각)
     pub fn forked(source: &Pair, session_id: &str) -> Option<Self> {
         source.fork_source().map(|from| Self::Fork { from: from.to_string(), to: session_id.to_string() })
     }
@@ -124,7 +121,6 @@ impl Pair {
     }
 
     /// 이 세션을 fork하면 새 세션이 이어받을 대화. 아직 대화가 없으면 없다
-    #[allow(dead_code)] // session.adopt·session.fork가 쓴다 (다음 조각)
     pub fn fork_source(&self) -> Option<&str> {
         match self {
             Self::Fresh(_) => None,

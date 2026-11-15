@@ -66,6 +66,8 @@ pub struct Hub {
     sends: Mutex<HashMap<String, std::collections::VecDeque<u64>>>,
     /// sub 띄우기는 하나씩 (같이 도는 sub 상한을 세고 만들기까지)
     spawn_lock: tokio::sync::Mutex<()>,
+    /// 이어받기는 하나씩 (찾기·"하나에만"·만들기까지: 같은 에이전트 세션을 둘이 같이 이어받지 않게, ADR-0038)
+    adopt_lock: tokio::sync::Mutex<()>,
     /// 흐름들 (`flows/<id>/flow.json`이 원본, ADR-0036). 짧게 쥔다: 쥔 채 세션의 `prompt_lock`·우편함을 잡지 않는다
     flows: Mutex<crate::flow::Flows>,
     /// 넘기기가 바뀌었다 (`flow.wait`를 깨운다)
@@ -252,6 +254,7 @@ impl Hub {
             stopping: std::sync::atomic::AtomicBool::new(false),
             sends: Mutex::new(HashMap::new()),
             spawn_lock: tokio::sync::Mutex::new(()),
+            adopt_lock: tokio::sync::Mutex::new(()),
             flows: Mutex::new(flows),
             flow_wake: Notify::new(),
             flow_proposed: Mutex::new(HashMap::new()),

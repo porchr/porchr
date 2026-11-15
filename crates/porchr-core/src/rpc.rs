@@ -298,6 +298,21 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             let s = hub.resolve(&p.session_id)?;
             to_value(hub.permission_mode_set(&s, p.mode, user).await?)
         }
+        method::AGENT_SESSION_LIST => {
+            let p: porchr_proto::rpc::AgentSessionListParams = parse(params)?;
+            let hub = hub.clone();
+            // 에이전트 기록 읽기는 블로킹이다: 런타임 스레드를 막지 않게
+            tokio::task::spawn_blocking(move || hub.agent_session_list(p)).await.map_err(|e| crate::hub::rpc_err(code::INTERNAL, e.to_string()))?.and_then(to_value)
+        }
+        method::SESSION_ADOPT => {
+            let p: porchr_proto::rpc::AdoptParams = parse(params)?;
+            to_value(hub.adopt(p).await?)
+        }
+        method::SESSION_FORK => {
+            let p: SessionRef = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            to_value(hub.fork(&s)?)
+        }
         method::SESSION_REORDER => {
             let p: porchr_proto::rpc::ReorderParams = parse(params)?;
             let (a, b) = (hub.resolve(&p.session_id)?, hub.resolve(&p.with)?);

@@ -10,6 +10,7 @@ publish = false
 porchr-proto.workspace = true
 porchr-client.workspace = true
 anyhow.workspace = true
+libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

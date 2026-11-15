@@ -17,7 +17,6 @@ pub(crate) fn owner<'a>(holders: &[Holder<'a>], conversation: &str) -> Option<&'
 }
 
 /// 이어받기 (`session.adopt`)
-#[allow(dead_code)] // session.adopt가 쓴다 (다음 조각)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Adopt<'a> {
     /// 아무도 갖지 않았다: 이어받는다
@@ -26,7 +25,6 @@ pub(crate) enum Adopt<'a> {
     Taken(&'a str),
 }
 
-#[allow(dead_code)] // session.adopt가 쓴다 (다음 조각)
 pub(crate) fn adopt<'a>(holders: &[Holder<'a>], conversation: &str) -> Adopt<'a> {
     match owner(holders, conversation) {
         Some(s) => Adopt::Taken(s),

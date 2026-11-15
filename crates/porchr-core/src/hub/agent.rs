@@ -56,7 +56,7 @@ impl Hub {
         if list.unreadable.is_some() {
             return Ok(AgentSessionListResult { sessions: vec![], skipped: list.skipped, unreadable: list.unreadable });
         }
-        let open = adapter.open_sessions(&scope).unwrap_or_default();
+        let open = adapter.open_sessions(&scope, None).unwrap_or_default();
         let held = self.holdings();
         let hs = holders(&held);
         let mut sessions: Vec<AgentSessionEntry> = list
@@ -113,8 +113,8 @@ impl Hub {
         }
         // porchr 밖에서 열려 있으면 잇지 않는다 (fork는 읽기만 한다)
         if !p.fork {
-            let (a2, sc) = (adapter.clone(), scope.clone());
-            let open = tokio::task::spawn_blocking(move || a2.open_sessions(&sc)).await.map_err(blocking_failed)?;
+            let (a2, sc, c) = (adapter.clone(), scope.clone(), conversation.clone());
+            let open = tokio::task::spawn_blocking(move || a2.open_sessions(&sc, Some(&c))).await.map_err(blocking_failed)?;
             if let Some(at) = open.and_then(|mut by| by.remove(&conversation)) {
                 return Ok(AdoptResult { status: AdoptStatus::OpenElsewhere, session_id: None, agent_session_id: conversation, open: Some(at) });
             }

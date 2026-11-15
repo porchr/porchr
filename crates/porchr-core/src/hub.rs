@@ -725,7 +725,7 @@ impl Hub {
                     claim::Launch::Taken(owner) => return blocked(code::AGENT_SESSION_TAKEN, t!("hub.agent_session_taken", id = c, owner = owner).into_owned()),
                     claim::Launch::Busy(writer) => return blocked(code::AGENT_SESSION_TAKEN, t!("hub.agent_session_in_use", id = c, session = writer).into_owned()),
                 }
-                let open = match adapter.open_sessions(scope) {
+                let open = match adapter.open_sessions(scope, Some(c)) {
                     None => gate::Elsewhere::Unknown,
                     Some(mut by) => by.remove(c).map_or(gate::Elsewhere::Closed, gate::Elsewhere::Open),
                 };

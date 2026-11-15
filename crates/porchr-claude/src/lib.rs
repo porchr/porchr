@@ -302,9 +302,9 @@ impl AgentAdapter for ClaudeAdapter {
         self.store(scope).map_or(Presence::Unknown, |s| s.presence(conversation, cwd))
     }
 
-    fn open_sessions(&self, scope: &HistoryScope) -> Option<std::collections::BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {
+    fn open_sessions(&self, scope: &HistoryScope, only: Option<&str>) -> Option<std::collections::BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {
         let own = self.children.lock().unwrap().clone();
-        self.store(scope)?.open_sessions(&own)
+        self.store(scope)?.open_sessions(&own, only)
     }
 
     fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>> {

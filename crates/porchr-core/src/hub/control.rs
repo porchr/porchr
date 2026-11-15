@@ -402,8 +402,10 @@ pub(crate) mod tests {
         fn history_presence(&self, _: &crate::adapter::HistoryScope, conversation: &str, _: &std::path::Path) -> crate::adapter::Presence {
             self.0.history.lock().unwrap().presence.get(conversation).copied().unwrap_or(crate::adapter::Presence::Unknown)
         }
-        fn open_sessions(&self, _: &crate::adapter::HistoryScope) -> Option<std::collections::BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {
-            self.0.history.lock().unwrap().open.clone()
+        fn open_sessions(&self, _: &crate::adapter::HistoryScope, only: Option<&str>) -> Option<std::collections::BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {
+            let mut open = self.0.history.lock().unwrap().open.clone()?;
+            open.retain(|id, _| only.is_none_or(|o| o == id));
+            Some(open)
         }
     }
 

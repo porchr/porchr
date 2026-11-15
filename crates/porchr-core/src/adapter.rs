@@ -89,9 +89,10 @@ pub trait AgentAdapter: Send + Sync {
         Presence::Unknown
     }
 
-    /// porchr 밖에서 그 CLI의 대화를 열고 있는 프로세스, 대화 id마다 (이 어댑터가 띄운 살아 있는 자식은 빼고, 결정 4). 읽지 못하면 없다 ("모름")
-    fn open_sessions(&self, scope: &HistoryScope) -> Option<BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {
-        let _ = scope;
+    /// porchr 밖에서 그 CLI의 대화를 열고 있는 프로세스, 대화 id마다 (이 어댑터가 띄운 살아 있는 자식은 빼고, 결정 4). `only`면 그 대화만 본다
+    /// (띄우기 전: 다른 대화의 프로세스를 살펴보지 않게). 읽지 못하면 없다 ("모름")
+    fn open_sessions(&self, scope: &HistoryScope, only: Option<&str>) -> Option<BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {
+        let _ = (scope, only);
         None
     }
 }

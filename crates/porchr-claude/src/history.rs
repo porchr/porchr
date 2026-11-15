@@ -86,7 +86,7 @@ impl Store {
         let key = key.trim();
         if is_uuid(key) {
             return match self.locate(key, None) {
-                Located::Found(p) => match read_record(&p, key) {
+                Located::Found(p) => match read_record_deep(&p, key) {
                     Record::Entry(e, _) => HistoryFind::Found(e),
                     Record::Empty => HistoryFind::NotFound,
                     Record::Unreadable => HistoryFind::Unreadable(format!("{}: unknown format", p.display())),
@@ -116,20 +116,20 @@ impl Store {
         match self.locate(id, Some(cwd)) {
             Located::Unknown(_) => Presence::Unknown,
             Located::Missing => Presence::Absent,
-            Located::Found(p) => match read_record(&p, id) {
-                Record::Entry(..) => Presence::Present,
-                Record::Empty => Presence::Absent,
-                Record::Unreadable => Presence::Unknown,
+            Located::Found(p) => match has_conversation(&p) {
+                Some(true) => Presence::Present,
+                Some(false) => Presence::Absent,
+                None => Presence::Unknown,
             },
         }
     }
 
-    /// 그 id의 기록 파일 (대화 줄이 있는 것을 먼저: 같은 id가 두 폴더에 있으면)
+    /// 그 id의 기록 파일 (대화 줄이 있는 것을 먼저: 같은 id가 두 폴더에 있으면). `projects/`를 읽지 못하면 모름
     fn locate(&self, id: &str, cwd: Option<&Path>) -> Located {
         let file = format!("{id}.jsonl");
         let first = cwd.map(|c| self.projects().join(project_dir_name(c)).join(&file));
         if let Some(p) = first.as_ref().filter(|p| p.is_file()) {
-            if matches!(read_record(p, id), Record::Entry(..)) {
+            if has_conversation(p) == Some(true) {
                 return Located::Found(p.clone());
             }
         }
@@ -143,7 +143,7 @@ impl Store {
             if !p.is_file() {
                 continue;
             }
-            if matches!(read_record(&p, id), Record::Entry(..)) {
+            if has_conversation(&p) == Some(true) {
                 return Located::Found(p);
             }
             seen.get_or_insert(p);
@@ -154,9 +154,10 @@ impl Store {
         }
     }
 
-    /// porchr 밖에서 대화를 열고 있는 프로세스, 대화 id마다 (`own`: 이 어댑터가 띄운 살아 있는 자식 pid는 뺀다). 같은 대화를 여럿이 열면
-    /// pid가 작은 것. 파일마다 읽지 못하면 그 파일은 건너뛴다. `sessions/`가 없으면 빈 것, 읽지 못하면 없다 ("모름")
-    pub fn open_sessions(&self, own: &HashSet<u32>) -> Option<BTreeMap<String, AgentSessionOpen>> {
+    /// porchr 밖에서 대화를 열고 있는 프로세스, 대화 id마다 (`own`: 이 어댑터가 띄운 살아 있는 자식 pid는 뺀다). `only`면 그 대화의 파일만
+    /// 프로세스를 살펴본다 (`kill 0`·`ps`, 검토 R4). 같은 대화를 여럿이 열면 pid가 작은 것. 파일마다 읽지 못하면 그 파일은 건너뛴다.
+    /// `sessions/`가 없으면 빈 것, 읽지 못하면 없다 ("모름")
+    pub fn open_sessions(&self, own: &HashSet<u32>, only: Option<&str>) -> Option<BTreeMap<String, AgentSessionOpen>> {
         let dir = self.root.join("sessions");
         let rd = match std::fs::read_dir(&dir) {
             Ok(rd) => rd,
@@ -173,7 +174,7 @@ impl Store {
             }
             let Some(v) = std::fs::read(f.path()).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { continue };
             let (Some(pid), Some(sid)) = (v["pid"].as_u64().and_then(|p| u32::try_from(p).ok()), v["sessionId"].as_str()) else { continue };
-            if own.contains(&pid) || !alive(pid, v["procStart"].as_str()) {
+            if only.is_some_and(|o| o != sid) || own.contains(&pid) || !alive(pid, v["procStart"].as_str()) {
                 continue;
             }
             let s = |k: &str| v[k].as_str().map(String::from);
@@ -208,79 +209,191 @@ struct Meta {
     excluded: bool,
 }
 
-/// 앞·뒤 64KB를 읽어 줄로 (잘린 앞·뒤 줄은 버린다). 파일이 128KB 이하면 한 번에
-fn edges(path: &Path) -> std::io::Result<(Vec<Value>, Vec<Value>, std::fs::Metadata, bool)> {
+/// 첫 글을 찾을 때 보는 user 줄 수 (앞에서부터)
+const USERS_KEPT: usize = 64;
+
+/// 기록 줄에서 모은 것 (앞에서부터 차례대로 넣는다: 앞의 것 = 처음 나온 것, 뒤의 것 = 마지막 것)
+#[derive(Default)]
+struct Summary {
+    cwd: Option<String>,
+    has_message: bool,
+    first_is_sidechain: Option<bool>,
+    team: bool,
+    custom_title: Option<String>,
+    ai_title: Option<String>,
+    git_branch: Option<String>,
+    last_ts: Option<u64>,
+    users: Vec<Value>,
+    /// 읽은 줄 수, 읽지 못한 줄이 있었다
+    parsed: usize,
+    garbled: bool,
+}
+
+impl Summary {
+    /// `front`: 기록의 앞부분 줄 (첫 글·팀은 앞부분에서만 본다, Claude Code 목록처럼)
+    fn feed(&mut self, v: &Value, front: bool) {
+        self.parsed += 1;
+        let ty = v["type"].as_str();
+        if self.cwd.is_none() {
+            self.cwd = v["cwd"].as_str().map(String::from);
+        }
+        if let Some(b) = v["gitBranch"].as_str().filter(|b| !b.is_empty()) {
+            self.git_branch = Some(b.to_string());
+        }
+        match ty {
+            Some("user" | "assistant") => {
+                self.has_message = true;
+                self.first_is_sidechain.get_or_insert(v["isSidechain"].as_bool() == Some(true));
+                if let Some(ts) = v["timestamp"].as_str().and_then(parse_iso_ms) {
+                    self.last_ts = Some(ts);
+                }
+                if front && ty == Some("user") && self.users.len() < USERS_KEPT {
+                    self.users.push(v.clone());
+                }
+            }
+            Some("custom-title") => {
+                if let Some(t) = v["customTitle"].as_str().filter(|t| !t.trim().is_empty()) {
+                    self.custom_title = Some(t.to_string());
+                }
+            }
+            Some("ai-title") => {
+                if let Some(t) = v["aiTitle"].as_str().filter(|t| !t.trim().is_empty()) {
+                    self.ai_title = Some(t.to_string());
+                }
+            }
+            _ => {}
+        }
+        if front && v["teamName"].as_str().is_some_and(|t| !t.is_empty()) {
+            self.team = true;
+        }
+    }
+
+    /// 한 줄 (JSON이 아니면 센다)
+    fn feed_line(&mut self, line: &[u8], front: bool) {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return;
+        }
+        match serde_json::from_slice::<Value>(line) {
+            Ok(v) => self.feed(&v, front),
+            Err(_) => self.garbled = true,
+        }
+    }
+
+    fn record(self, id: &str, meta: &std::fs::Metadata) -> Record {
+        if !self.has_message {
+            // 줄이 하나도 읽히지 않았다(깨졌다)면 센다, 읽혔는데 대화가 없으면 "없음"
+            return if self.garbled && self.parsed == 0 { Record::Unreadable } else { Record::Empty };
+        }
+        let Some(cwd) = self.cwd else { return Record::Unreadable };
+        let mtime = meta.modified().ok().and_then(ms_of);
+        let modified_ts = match (self.last_ts, mtime) {
+            (Some(a), Some(b)) => a.min(b),
+            (a, b) => a.or(b).unwrap_or(0),
+        };
+        let entry = HistoryEntry {
+            agent_session_id: id.to_string(),
+            cwd,
+            title: self.custom_title.clone().or(self.ai_title),
+            custom_title: self.custom_title,
+            first_prompt: first_prompt(&self.users),
+            git_branch: self.git_branch,
+            created_ts: meta.created().ok().and_then(ms_of),
+            modified_ts,
+        };
+        Record::Entry(entry, Meta { excluded: self.first_is_sidechain == Some(true) || self.team })
+    }
+}
+
+/// 앞·뒤 64KB만 읽어 모은다 (Claude Code 목록과 같다: 잘린 앞·뒤 줄은 버린다). 파일이 128KB 이하면 한 번에. 일부만 읽었으면 `partial`
+fn edges(path: &Path) -> std::io::Result<(Summary, std::fs::Metadata, bool)> {
     let mut f = std::fs::File::open(path)?;
     let meta = f.metadata()?;
     let len = meta.len();
-    let lines = |buf: &[u8], cut_first: bool, cut_last: bool| -> (Vec<Value>, bool) {
-        let mut parts: Vec<&[u8]> = buf.split(|b| *b == b'\n').collect();
-        if cut_last {
-            parts.pop();
-        }
-        if cut_first && !parts.is_empty() {
-            parts.remove(0);
-        }
-        let mut bad = false;
-        let mut out = vec![];
-        for p in parts.into_iter().filter(|p| !p.iter().all(u8::is_ascii_whitespace)) {
-            match serde_json::from_slice::<Value>(p) {
-                Ok(v) => out.push(v),
-                Err(_) => bad = true,
-            }
-        }
-        (out, bad)
-    };
+    let mut sum = Summary::default();
     if len <= 2 * EDGE {
         let mut buf = Vec::with_capacity(len as usize);
         f.read_to_end(&mut buf)?;
-        let (all, bad) = lines(&buf, false, false);
-        return Ok((all, vec![], meta, bad && buf.iter().any(|b| !b.is_ascii_whitespace())));
+        for line in buf.split(|b| *b == b'\n') {
+            sum.feed_line(line, true);
+        }
+        return Ok((sum, meta, false));
     }
     let mut head = vec![0; EDGE as usize];
     f.read_exact(&mut head)?;
     let mut tail = vec![0; EDGE as usize];
     f.seek(SeekFrom::Start(len - EDGE))?;
     f.read_exact(&mut tail)?;
-    let (h, bad_h) = lines(&head, false, true);
-    let (t, bad_t) = lines(&tail, true, false);
-    Ok((h, t, meta, bad_h && bad_t))
+    let mut parts: Vec<&[u8]> = head.split(|b| *b == b'\n').collect();
+    parts.pop();
+    for line in parts {
+        sum.feed_line(line, true);
+    }
+    for line in tail.split(|b| *b == b'\n').skip(1) {
+        sum.feed_line(line, false);
+    }
+    Ok((sum, meta, true))
 }
 
-fn read_record(path: &Path, id: &str) -> Record {
-    let Ok((head, tail, meta, garbled)) = edges(path) else { return Record::Unreadable };
-    let all = || head.iter().chain(tail.iter());
-    let is_message = |v: &&Value| matches!(v["type"].as_str(), Some("user" | "assistant"));
-    if !all().any(|v| is_message(&v)) {
-        // 줄이 하나도 읽히지 않았다 (깨졌다)면 센다, 읽혔는데 대화가 없으면 "없음"
-        return if garbled && head.is_empty() && tail.is_empty() { Record::Unreadable } else { Record::Empty };
+/// 줄 단위로 끝까지 (큰 기록의 앞·뒤에 대화 줄이나 시작 폴더가 없을 때만, 검토 R2). `f`가 true면 그만
+fn each_line(path: &Path, mut f: impl FnMut(&[u8]) -> bool) -> std::io::Result<()> {
+    use std::io::BufRead;
+    let mut rd = std::io::BufReader::with_capacity(1 << 16, std::fs::File::open(path)?);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        if rd.read_until(b'\n', &mut buf)? == 0 {
+            return Ok(());
+        }
+        if f(buf.strip_suffix(b"\n").unwrap_or(&buf)) {
+            return Ok(());
+        }
     }
-    let Some(cwd) = head.iter().chain(tail.iter()).find_map(|v| v["cwd"].as_str()) else { return Record::Unreadable };
-    let last_of = |kind: &str, key: &str| {
-        tail.iter().rev().chain(head.iter().rev()).find(|v| v["type"].as_str() == Some(kind)).and_then(|v| v[key].as_str()).map(String::from)
-    };
-    let custom_title = last_of("custom-title", "customTitle").filter(|t| !t.trim().is_empty());
-    let ai_title = last_of("ai-title", "aiTitle").filter(|t| !t.trim().is_empty());
-    let git_branch = tail.iter().rev().chain(head.iter().rev()).find_map(|v| v["gitBranch"].as_str()).filter(|b| !b.is_empty()).map(String::from);
-    let first_message = all().find(is_message);
-    let excluded = first_message.is_some_and(|m| m["isSidechain"].as_bool() == Some(true)) || head.iter().any(|v| v["teamName"].as_str().is_some_and(|t| !t.is_empty()));
-    let last_ts = tail.iter().rev().chain(head.iter().rev()).filter(is_message).find_map(|v| v["timestamp"].as_str().and_then(parse_iso_ms));
-    let mtime = meta.modified().ok().and_then(ms_of);
-    let modified_ts = match (last_ts, mtime) {
-        (Some(a), Some(b)) => a.min(b),
-        (a, b) => a.or(b).unwrap_or(0),
-    };
-    let entry = HistoryEntry {
-        agent_session_id: id.to_string(),
-        cwd: cwd.to_string(),
-        title: custom_title.clone().or(ai_title),
-        custom_title,
-        first_prompt: first_prompt(&head),
-        git_branch,
-        created_ts: meta.created().ok().and_then(ms_of),
-        modified_ts,
-    };
-    Record::Entry(entry, Meta { excluded })
+}
+
+/// 목록용: 앞·뒤 64KB만
+fn read_record(path: &Path, id: &str) -> Record {
+    match edges(path) {
+        Ok((sum, meta, _)) => sum.record(id, &meta),
+        Err(_) => Record::Unreadable,
+    }
+}
+
+/// id로 찾기: 앞·뒤로 모자라면(큰 기록의 앞·뒤가 큰 줄뿐이다) 줄 단위로 끝까지
+fn read_record_deep(path: &Path, id: &str) -> Record {
+    let Ok((sum, meta, partial)) = edges(path) else { return Record::Unreadable };
+    if !partial || (sum.has_message && sum.cwd.is_some()) {
+        return sum.record(id, &meta);
+    }
+    let mut all = Summary::default();
+    match each_line(path, |line| {
+        all.feed_line(line, true);
+        false
+    }) {
+        Ok(()) => all.record(id, &meta),
+        Err(_) => Record::Unreadable,
+    }
+}
+
+/// 대화 줄(user·assistant)이 있나: 앞·뒤에 없고 일부만 읽었으면 대화 줄이 나올 때까지 줄 단위로. 읽지 못했거나 깨진 줄뿐이면 모름
+fn has_conversation(path: &Path) -> Option<bool> {
+    let (sum, _, partial) = edges(path).ok()?;
+    if sum.has_message {
+        return Some(true);
+    }
+    if !partial {
+        return (!(sum.garbled && sum.parsed == 0)).then_some(false);
+    }
+    let mut found = false;
+    each_line(path, |line| {
+        // 대화 줄일 수 있는 것만 읽어 본다 (큰 그림·도구 결과 줄을 다 풀지 않게)
+        let maybe = |w: &[u8]| line.windows(w.len()).any(|x| x == w);
+        if maybe(b"\"user\"") || maybe(b"\"assistant\"") {
+            found = serde_json::from_slice::<Value>(line).is_ok_and(|v| matches!(v["type"].as_str(), Some("user" | "assistant")));
+        }
+        found
+    })
+    .ok()?;
+    Some(found)
 }
 
 fn ms_of(t: std::time::SystemTime) -> Option<u64> {
@@ -639,12 +752,12 @@ mod tests {
         write("1.json", json!({"pid": pid, "sessionId": "reused", "procStart": "Thu Jan  1 00:00:00 1970"}));
         write(&format!("{pid}.0123456789abcdef.key"), json!({"pid": pid, "sessionId": "key"}));
         std::fs::write(d.join("2.json"), "깨진").unwrap();
-        let by = lab.store().open_sessions(&[own].into_iter().collect()).unwrap();
+        let by = lab.store().open_sessions(&[own].into_iter().collect(), None).unwrap();
         assert_eq!(by.keys().collect::<Vec<_>>(), [A], "{by:?}");
         assert_eq!(by[A], AgentSessionOpen { pid, kind: Some("interactive".into()), entrypoint: Some("cli".into()), cwd: Some("/w".into()) });
-        assert!(Store::at(lab.root.join("없음")).open_sessions(&HashSet::new()).unwrap().is_empty(), "sessions/가 없으면 아무도 열지 않았다");
+        assert!(Store::at(lab.root.join("없음")).open_sessions(&HashSet::new(), None).unwrap().is_empty(), "sessions/가 없으면 아무도 열지 않았다");
         let _ = (live.kill(), ours.kill(), live.wait(), ours.wait());
-        assert!(lab.store().open_sessions(&HashSet::new()).unwrap().is_empty(), "끝난 프로세스는 열림이 아니다");
+        assert!(lab.store().open_sessions(&HashSet::new(), None).unwrap().is_empty(), "끝난 프로세스는 열림이 아니다");
     }
 
     #[test]
@@ -654,5 +767,56 @@ mod tests {
         assert_eq!(Store::for_child(&env(&[("HOME", "/h"), ("CLAUDE_CONFIG_DIR", "/c")])).unwrap().root, PathBuf::from("/c"));
         assert_eq!(Store::for_child(&env(&[("HOME", "/h"), ("CLAUDE_CONFIG_DIR", "")])).unwrap().root, PathBuf::from("/h/.claude"));
         assert!(Store::for_child(&env(&[])).is_none());
+    }
+
+    /// 검토 R2: 128KB 넘는 기록의 앞·뒤 64KB에 대화 줄이 없어도(앞뒤가 큰 그림·도구 결과 줄) 대화가 있으면 "없음"이 아니다:
+    /// 있나·id로 찾기는 대화 줄이 나올 때까지 줄 단위로 읽는다. 목록은 Claude Code처럼 앞뒤만
+    #[test]
+    fn big_records_with_huge_edge_lines_are_not_missing() {
+        let lab = Lab::new();
+        let work = lab.root.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let big = "x".repeat(100 * 1024);
+        let ts = "2026-11-15T01:00:00.000Z";
+        let lines = vec![
+            json!({"type": "file-history-snapshot", "messageId": "m", "snapshot": {}}),
+            user(json!([{"type": "text", "text": "이 그림 봐"}, {"type": "image", "source": {"type": "base64", "data": big}}]), "/w", ts),
+            answer(ts),
+            user(json!("다음 질문"), "/w", ts),
+            answer(ts),
+            json!({"type": "custom-title", "customTitle": "큰 기록"}),
+            json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": big}]}, "cwd": "/w", "timestamp": ts}),
+        ];
+        let p = lab.record(&project_dir_name(&work), A, &lines);
+        assert!(std::fs::metadata(&p).unwrap().len() > 2 * EDGE);
+        let s = lab.store();
+        assert_eq!(s.presence(A, &work), Presence::Present);
+        assert_eq!(s.presence(A, &lab.root.join("다른 곳")), Presence::Present, "훑어 찾아도");
+        match s.find(A) {
+            HistoryFind::Found(e) => assert_eq!((e.cwd.as_str(), e.first_prompt.as_deref()), ("/w", Some("이 그림 봐"))),
+            other => panic!("{other:?}"),
+        }
+        // 정말 대화가 없는 큰 기록은 다 읽고 없음
+        let q = lab.record(&project_dir_name(&work), B, &[json!({"type": "attachment", "pad": big}), json!({"type": "attachment", "pad": big}), json!({"type": "mode", "mode": "x"})]);
+        assert!(std::fs::metadata(&q).unwrap().len() > 2 * EDGE);
+        assert_eq!(s.presence(B, &work), Presence::Absent);
+    }
+
+    /// 검토 R4: 물은 대화만 본다 (다른 대화의 파일은 pid를 살펴보지 않는다)
+    #[test]
+    fn open_sessions_can_look_at_one_conversation() {
+        let lab = Lab::new();
+        let d = lab.root.join(".claude/sessions");
+        std::fs::create_dir_all(&d).unwrap();
+        let mut live = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = live.id();
+        let start = ps_start(pid).unwrap();
+        std::fs::write(d.join(format!("{pid}.json")), json!({"pid": pid, "sessionId": A, "procStart": start}).to_string()).unwrap();
+        std::fs::write(d.join("1.json"), json!({"pid": pid, "sessionId": B, "procStart": start}).to_string()).unwrap();
+        let s = lab.store();
+        assert_eq!(s.open_sessions(&HashSet::new(), Some(A)).unwrap().keys().collect::<Vec<_>>(), [A]);
+        assert_eq!(s.open_sessions(&HashSet::new(), None).unwrap().len(), 2);
+        assert!(s.open_sessions(&HashSet::new(), Some("cccccccc-0000-4000-8000-000000000001")).unwrap().is_empty());
+        let _ = (live.kill(), live.wait());
     }
 }

@@ -64,6 +64,13 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - 띄우기만 한 프로세스: `started`는 첫 질문을 보냈을 때 켠다 (`Hub::send_prompt` → `Session::note_prompted`). Claude Code는 첫 턴이 돌 때 대화 기록을 써서, 질문 없이 끝난 프로세스의 대화는 `--resume`할 수 없다
 - RPC는 연결마다 차례대로 답한다: 권한 모드 바꾸기가 claude를 띄우는 동안(몇 초) 같은 연결의 다음 요청은 기다린다
 
+## 구독 사용량·모델 표시 이름 (로드맵 U-c)
+
+- 값은 에이전트 CLI가 준 것뿐이다 (porchr는 회사 API를 부르지 않는다). Claude: API 응답마다 오는 `rate_limit_event` → `rate_limit` 이벤트 (`normalize.rs` `rate_limit`, 창 `windows`는 `unifiedWindows`의 차례 그대로: 작업 공간 `Cargo.toml`의 serde_json `preserve_order`)
+- 모으기: `Session::emit`이 `rate_limit`을 남길 때마다(어느 세션이든, `/clear`로 가른 새 세션에 다시 낼 때도) `usage.rs`의 `UsageStore::note`. 에이전트마다 가장 최근 값 하나. 내용이 앞 값과 다를 때만 `usage.changed`(`SessionChange::Usage`, 모든 연결)와 `<state>/usage.json` 쓰기(임시 파일 + rename), 같은 값이면 메모리의 받은 때·세션만 고친다 → 다시 뜬 코어의 받은 때·세션은 그 값이 처음 온 때·세션
+- 모델 표시 이름: `initialize` 답 `models[]`와 `init`의 `model`을 맞대 `session_state.modelName` (`resolvedModel`이나 `value`가 같은 줄, `default` 줄은 맨 나중). 모델이 바뀌면 이름을 모델과 같은 patch에 싣고, 이름이 없는 모델이면 이름 없이 모델만: 받는 쪽은 `model`이 온 patch의 `modelName`으로 바꾼다 (코어의 `merge_agent_state`도)
+- RPC: `usage.get`, 알림 `usage.changed`
+
 ## 검색 (ADR-0026)
 
 - 색인에 넣는 곳은 `Session::index_search` 하나다: 넣은 마지막 seq 뒤를 JSONL에서 읽어 `search::message_docs`로 묶는다. 턴 끝(`turn_ended`를 알리기 전), 프로세스가 끝날 때, 코어 시작(`Hub::spawn_search_catch_up`, 뒤에서)에 부른다. 턴이 도는 중이면 마지막으로 끝난 턴까지만

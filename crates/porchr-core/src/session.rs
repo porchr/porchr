@@ -3,6 +3,7 @@
 use crate::adapter::{AgentProcess, AgentSink, Pending, PendingKind, RawIo};
 use crate::board::{self, BoardFile, Op, OpError};
 use crate::commands::CommandCache;
+use crate::usage::UsageStore;
 use crate::index::{Index, SessionRow};
 use crate::store::{self, EventLog, EventReader, JsonlEventLog, SessionMeta};
 use anyhow::Result;
@@ -32,6 +33,8 @@ pub enum SessionChange {
     FlowRemoved(String),
     /// 세션 트리의 폴더 차례가 바뀌었다 (`folders.changed`)
     Folders(porchr_proto::rpc::FolderOrder),
+    /// 한 에이전트의 가장 최근 구독 사용률이 바뀌었다 (`usage.changed`, 로드맵 U-c)
+    Usage(Box<porchr_proto::rpc::AgentUsage>),
 }
 
 pub struct Session {
@@ -50,6 +53,8 @@ pub struct Session {
     changes_tx: broadcast::Sender<SessionChange>,
     index: Arc<dyn Index>,
     commands: Arc<CommandCache>,
+    /// 에이전트마다 가장 최근 구독 사용률 (모든 세션이 같이 쓴다, usage.rs)
+    usage: Arc<UsageStore>,
     /// 이 세션이 마지막으로 낸 슬래시 명령 목록 (같은 목록을 또 쓰지 않는다. 코어가 다시 뜨면 비어 있다)
     last_commands: Mutex<Option<Vec<porchr_proto::AvailableCommand>>>,
     /// 지웠나 (`session.delete`). 이 잠금 안에서 목록 알림·메타 저장·휴지통 옮기기를 해서,
@@ -200,6 +205,8 @@ pub struct Channels {
     pub changes: broadcast::Sender<SessionChange>,
     /// 에이전트가 낸 슬래시 명령 목록을 기억한다 (commands.rs)
     pub commands: Arc<CommandCache>,
+    /// 에이전트마다 가장 최근 구독 사용률을 모은다 (usage.rs, 로드맵 U-c)
+    pub usage: Arc<UsageStore>,
     /// 설정 파일의 맥락 보드 칸 (모든 세션, ADR-0021)
     pub board_sections: board::Sections,
 }
@@ -254,6 +261,7 @@ impl Session {
             changes_tx: ch.changes.clone(),
             index,
             commands: ch.commands.clone(),
+            usage: ch.usage.clone(),
             last_commands: Mutex::new(None),
             removed: Mutex::new(false),
             board: Mutex::new(BoardFile::new(board_path, ch.board_sections.clone())),
@@ -1327,6 +1335,13 @@ impl Session {
             if matches!(ev.body, EventBody::TurnEnded(_)) {
                 self.index_search_or_log();
             }
+            // 에이전트마다 가장 최근 구독 사용률 (로드맵 U-c): 어느 세션이 남겼든. 값이 바뀌었으면 모든 연결에 (`/clear`로 가른 새 세션에
+            // 다시 내는 앞 세션의 값은 같은 값이라 알리지 않는다)
+            if let EventBody::RateLimit(r) = &ev.body {
+                self.usage.note(&self.agent, r, ev.ts, &self.id, |u| {
+                    let _ = self.changes_tx.send(SessionChange::Usage(Box::new(u.clone())));
+                });
+            }
             let _ = self.events_tx.send(ev.clone());
         }
         if state_changed {
@@ -1599,7 +1614,12 @@ fn merge_agent_state(into: &mut SessionStatePatch, p: &SessionStatePatch) {
         }
     }
     take(&mut into.model, model);
-    take(&mut into.model_name, model_name);
+    // 모델 표시 이름은 그 모델의 것 (로드맵 U-c): 모델이 온 patch의 이름으로 바꾼다 (이름이 없는 모델이면 지운다). 이름만 오면 이름만
+    if model.is_some() {
+        into.model_name.clone_from(model_name);
+    } else {
+        take(&mut into.model_name, model_name);
+    }
     take(&mut into.permission_mode, permission_mode);
     take(&mut into.login, login);
     take(&mut into.tools, tools);
@@ -1757,7 +1777,13 @@ mod tests {
     use porchr_proto::{ElicitationMode, ElicitationSchema, ToolCallUpdate, PROTOCOL_VERSION};
 
     fn channels() -> Channels {
-        Channels { events: broadcast::channel(64).0, changes: broadcast::channel(64).0, commands: Arc::new(CommandCache::memory()), board_sections: Default::default() }
+        Channels {
+            events: broadcast::channel(64).0,
+            changes: broadcast::channel(64).0,
+            commands: Arc::new(CommandCache::memory()),
+            usage: Arc::new(UsageStore::memory()),
+            board_sections: Default::default(),
+        }
     }
 
     fn meta(started: bool) -> SessionMeta {

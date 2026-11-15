@@ -118,6 +118,7 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                             SessionChange::Flow(info) => notification(notify::FLOWS_CHANGED, &info),
                             SessionChange::FlowRemoved(flow_id) => notification(notify::FLOWS_REMOVED, &porchr_proto::rpc::FlowRemoved { flow_id }),
                             SessionChange::Folders(order) => notification(notify::FOLDERS_CHANGED, &order),
+                            SessionChange::Usage(usage) => notification(notify::USAGE_CHANGED, &usage),
                         };
                         if tx.send(line).await.is_err() {
                             break;
@@ -303,6 +304,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             to_value(hub.reorder(&a, &b)?)
         }
         method::FOLDER_ORDER => to_value(hub.folder_order()),
+        method::USAGE_GET => to_value(hub.usage()),
         method::FOLDER_REORDER => {
             let p: porchr_proto::rpc::FolderReorderParams = parse(params)?;
             to_value(hub.folder_reorder(&p.cwd, &p.with)?)

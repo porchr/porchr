@@ -78,7 +78,8 @@ impl CommandCache {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// 임시 파일에 쓰고 옮긴다 (읽는 쪽이 반쯤 쓴 파일을 보지 않게). `usage.json`도 쓴다
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path)

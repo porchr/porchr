@@ -124,11 +124,23 @@ pub fn rpc_err(code: i64, message: impl Into<String>) -> RpcError {
     RpcError { code, message: message.into() }
 }
 
-/// `dir`가 `base`이거나 그 아래 폴더인가. 둘 다 실제 경로로 풀어서 본다 (`/tmp`와 `/private/tmp`처럼 같은 폴더의 다른 이름).
-/// 풀지 못하면 적힌 그대로. 경로 조각 단위로 본다 (`/a/bc`는 `/a/b` 아래가 아니다)
+/// [`Hub::holdings`]의 세션 하나
+pub(crate) struct Held {
+    pub session_id: String,
+    pub created_ts: u64,
+    pub conversation: String,
+    pub listed: bool,
+    pub live: bool,
+}
+
 /// [`Hub::holdings`] → "하나에만" 규칙의 입력
-pub(crate) fn holders(held: &[(String, u64, String)]) -> Vec<claim::Holder<'_>> {
-    held.iter().map(|(id, ts, c)| claim::Holder { session_id: id, created_ts: *ts, conversation: c }).collect()
+pub(crate) fn holders(held: &[Held]) -> Vec<claim::Holder<'_>> {
+    held.iter().map(|h| claim::Holder { session_id: &h.session_id, created_ts: h.created_ts, conversation: &h.conversation, listed: h.listed, live: h.live }).collect()
+}
+
+/// 띄우기 문이 막은 오류 (ADR-0038): 그 세션에 이미 까닭을 남겼다 (우편함·이어 가기가 같은 까닭을 또 남기지 않게, 검토 R9)
+pub(crate) fn launch_blocked(code: i64) -> bool {
+    matches!(code, code::AGENT_SESSION_MISSING | code::AGENT_SESSION_OPEN | code::AGENT_SESSION_TAKEN)
 }
 
 /// `AGENT_SESSION_OPEN`의 글: 어디서 열려 있나와 고를 것 (닫고 다시, fork)
@@ -137,6 +149,8 @@ pub(crate) fn open_text(conversation: &str, at: &porchr_proto::rpc::AgentSession
     t!("hub.agent_session_open", id = conversation, pid = at.pid, kind = or(&at.kind), entrypoint = or(&at.entrypoint), cwd = or(&at.cwd)).into_owned()
 }
 
+/// `dir`가 `base`이거나 그 아래 폴더인가. 둘 다 실제 경로로 풀어서 본다 (`/tmp`와 `/private/tmp`처럼 같은 폴더의 다른 이름).
+/// 풀지 못하면 적힌 그대로. 경로 조각 단위로 본다 (`/a/bc`는 `/a/b` 아래가 아니다)
 pub(crate) fn is_same_or_under(dir: &std::path::Path, base: &std::path::Path) -> bool {
     let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     real(dir).starts_with(real(base))
@@ -265,7 +279,7 @@ impl Hub {
             folders: Default::default(),
         });
         hub.tag_flow_sessions();
-        hub.log_overlaps();
+        let _ = hub.log_overlaps();
         Ok(hub)
     }
 
@@ -684,23 +698,17 @@ impl Hub {
     /// 그 대화를 잇는다), 이어 가기면 "하나에만"(다른 세션이 가진 대화 → `AGENT_SESSION_TAKEN`)과 문(기록이 없다 → `AGENT_SESSION_MISSING`,
     /// porchr 밖에서 열려 있다 → `AGENT_SESSION_OPEN`), fork면 fork할 대화의 기록을 본다. 모르면 띄운다. 막으면 세션에도 같은 글의 `error`
     fn launch_way(&self, s: &Arc<Session>, adapter: &dyn AgentAdapter, scope: &HistoryScope) -> Result<pair::Launch, RpcError> {
-        let now = s.launch_pair();
-        let recorded = match &now {
-            pair::Pair::Fork { to, .. } => adapter.history_presence(scope, to, &s.cwd) == Presence::Present,
-            _ => false,
-        };
-        let (next, step) = pair::step(&now, pair::Event::Launch { fork_target_recorded: recorded });
-        if next != now {
-            plog!("{}", t!("hub.fork_took_at_launch", id = s.id));
-            s.set_pair(&next);
-        }
+        let now = self.settle_fork(s, adapter, scope, s.launch_pair());
+        let (_, step) = pair::step(&now, pair::Event::Launch);
         let way = match step {
             pair::Step::Launch(way) => way,
             // 띄우기에는 늘 띄우는 길이 온다 (표)
             _ => pair::Launch::New(s.id.clone()),
         };
         let blocked = |code: i64, msg: String| {
-            s.emit(EventBody::error(msg.clone()));
+            if s.note_launch_block(&msg) {
+                s.emit(EventBody::error(msg.clone()));
+            }
             Err(rpc_err(code, msg))
         };
         let record = |c: &str| match adapter.history_presence(scope, c, &s.cwd) {
@@ -712,8 +720,10 @@ impl Hub {
             pair::Launch::New(_) => {}
             pair::Launch::Resume(c) => {
                 let held = self.holdings();
-                if let claim::Launch::Taken(owner) = claim::launch(&holders(&held), &s.id, c) {
-                    return blocked(code::AGENT_SESSION_TAKEN, t!("hub.agent_session_taken", id = c, owner = owner).into_owned());
+                match claim::launch(&holders(&held), &s.id, c) {
+                    claim::Launch::Mine => {}
+                    claim::Launch::Taken(owner) => return blocked(code::AGENT_SESSION_TAKEN, t!("hub.agent_session_taken", id = c, owner = owner).into_owned()),
+                    claim::Launch::Busy(writer) => return blocked(code::AGENT_SESSION_TAKEN, t!("hub.agent_session_in_use", id = c, session = writer).into_owned()),
                 }
                 let open = match adapter.open_sessions(scope) {
                     None => gate::Elsewhere::Unknown,
@@ -727,25 +737,54 @@ impl Hub {
             }
             pair::Launch::Fork { from, .. } => {
                 if gate::fork::<()>(record(from)) == gate::Gate::Missing {
-                    return blocked(code::AGENT_SESSION_MISSING, t!("hub.agent_session_missing", id = from).into_owned());
+                    return blocked(code::AGENT_SESSION_MISSING, t!("hub.fork_source_missing", id = from).into_owned());
                 }
             }
         }
         Ok(way)
     }
 
-    /// "하나에만"을 볼 목록의 스냅숏: (세션 id, 만든 때, 가진 대화). 휴지통의 세션은 목록에 없다
-    pub(crate) fn holdings(&self) -> Vec<(String, u64, String)> {
-        let list: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
-        list.iter().map(|s| (s.id.clone(), s.created_ts, s.pair().conversation().to_string())).collect()
+    /// fork할 차례인데 fork한 대화의 기록이 이미 있으면(첫 턴 도중에 끝났다) 그 대화가 생긴 것으로 적는다 (띄우기 전, 그 세션을 fork하기 전,
+    /// 검토 R6). 고친 짝 상태
+    pub(crate) fn settle_fork(&self, s: &Session, adapter: &dyn AgentAdapter, scope: &HistoryScope, now: pair::Pair) -> pair::Pair {
+        let pair::Pair::Fork { to, .. } = &now else { return now };
+        if adapter.history_presence(scope, to, &s.cwd) != Presence::Present {
+            return now;
+        }
+        let (next, _) = pair::step(&now, pair::Event::ForkTargetRecorded);
+        plog!("{}", t!("hub.fork_took_at_launch", id = s.id));
+        s.set_pair(&next);
+        next
     }
 
-    /// 같은 에이전트 대화를 가리키는 세션들을 코어 기록에 (코어가 뜰 때, ADR-0038 결정 3: 나중에 만든 세션이 가지고 나머지는 띄우지 않는다)
-    fn log_overlaps(&self) {
-        let held = self.holdings();
-        for o in claim::overlaps(&holders(&held)) {
-            plog!("{}", t!("hub.pair_overlap", conversation = o.conversation, owner = o.owner, others = o.others.join(", ")));
+    /// "하나에만"을 볼 스냅숏: 목록의 세션과, 목록에 없지만 porchr가 띄운 프로세스가 아직 붙은 세션(지우는 중: 턴 끝을 기다리는 동안 그
+    /// claude가 그 대화에 쓴다, 검토 R1). 휴지통의 세션은 없다. 가진 대화는 옛 섞인 세션이면 원본의 마지막 대화 (검토 R5)
+    pub(crate) fn holdings(&self) -> Vec<Held> {
+        let live: Vec<Arc<Session>> = self.routes.lock().unwrap().values().filter_map(Weak::upgrade).map(|r| r.target()).collect();
+        let listed: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+        let is_live = |s: &Arc<Session>| live.iter().any(|l| Arc::ptr_eq(l, s));
+        let held = |s: &Arc<Session>, listed: bool| Held { session_id: s.id.clone(), created_ts: s.created_ts, conversation: s.held_pair().conversation().to_string(), listed, live: is_live(s) };
+        let mut out: Vec<Held> = listed.iter().map(|s| held(s, true)).collect();
+        for s in &live {
+            if !listed.iter().any(|l| Arc::ptr_eq(l, s)) && !out.iter().any(|h| !h.listed && h.session_id == s.id) {
+                out.push(held(s, false));
+            }
         }
+        out
+    }
+
+    /// 같은 에이전트 대화를 가리키는 세션들을 코어 기록에 (코어가 뜰 때, ADR-0038 결정 3: 나중에 만든 세션이 가지고 나머지는 띄우지 않는다).
+    /// 남긴 줄
+    fn log_overlaps(&self) -> Vec<String> {
+        let held = self.holdings();
+        let lines: Vec<String> = claim::overlaps(&holders(&held))
+            .into_iter()
+            .map(|o| t!("hub.pair_overlap", conversation = o.conversation, owner = o.owner, others = o.others.join(", ")).into_owned())
+            .collect();
+        for l in &lines {
+            plog!("{l}");
+        }
+        lines
     }
 
     /// sub를 처음 띄울 때: 부모가 정한 권한 모드 (부모가 없거나 아직 정하지 않았으면 None).
@@ -2559,6 +2598,60 @@ mod tests {
         let plain = hub.resolve("bbbb2222").unwrap();
         hub.prompt(&plain, "이어서".into(), &Author::user(None)).unwrap();
         assert_eq!(adapter.spec(1).agent_session_id, plain.id, "원본에 대화 id가 없으면 세션 id");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// ADR-0038 결정 3과 검토 R5: 코어가 뜰 때 겹친 짝(같은 대화를 가리키는 세션)을 코어 기록에 남기고, 먼저 만든 쪽은 띄우지 않는다.
+    /// 옛 섞인 세션(`agentSessionId` 없음)의 대화는 원본의 마지막 대화로 맞대고, 그 세션을 fork하면 그 대화를 fork한다
+    #[test]
+    fn overlapping_pairs_are_logged_at_start_and_old_mixed_sessions_count_their_last_conversation() {
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let (old, newer) = ("aaaa1111-0000-4000-8000-000000000001", "bbbb2222-0000-4000-8000-000000000002");
+        for (id, created_ts, agent_session_id, raw) in [(old, 1, None, vec!["c2"]), (newer, 2, Some("c2"), vec![])] {
+            let dir = paths.sessions_dir().join(id);
+            let meta = SessionMeta {
+                format: SESSION_FORMAT,
+                session_id: id.into(),
+                agent: "claude".into(),
+                cwd: cwd.clone(),
+                created_ts,
+                started: true,
+                permission_mode: Some("manual".into()),
+                permission_origin: None,
+                agent_permission_mode: None,
+                turns: 2,
+                turn_start_seq: 0,
+                title: None,
+                title_source: None,
+                user_title: None,
+                agent_title: None,
+                title_asked: None,
+                order: None,
+                agent_session_id: agent_session_id.map(String::from),
+                fork_agent_session: None,
+                forked_from: None,
+                cleared_from: None,
+                cleared_to: vec![],
+                parent_session_id: None,
+                spawned_by: None,
+            };
+            store::write_meta(&dir, &meta).unwrap();
+            let text: String = raw.iter().map(|sid| serde_json::json!({"ts": 1, "dir": "out", "msg": {"type": "result", "subtype": "success", "session_id": sid}}).to_string() + "\n").collect();
+            std::fs::write(dir.join("raw.jsonl"), text).unwrap();
+        }
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let lines = hub.log_overlaps();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("c2") && lines[0].contains(old) && lines[0].contains(newer), "{}", lines[0]);
+        let o = hub.resolve(old).unwrap();
+        let e = hub.prompt(&o, "이어서".into(), &Author::user(None)).unwrap_err();
+        assert_eq!(e.code, code::AGENT_SESSION_TAKEN);
+        assert!(e.message.contains(newer), "{}", e.message);
+        let f = hub.fork(&o).unwrap();
+        assert_eq!(hub.resolve(&f.session_id).unwrap().pair(), crate::domain::pair::Pair::Fork { from: "c2".into(), to: f.session_id.clone() }, "옛 섞인 세션은 마지막 대화를 fork한다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

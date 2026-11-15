@@ -87,6 +87,9 @@ pub struct Session {
     pub(crate) auto: Mutex<crate::hub::autocontinue::AutoState>,
     /// 지금 프로세스가 파일 후보에 비지 않은 답을 준 적이 있다 (색인이 있다, 로드맵 U-b). 띄울 때마다 지운다
     suggestions_ready: std::sync::atomic::AtomicBool,
+    /// 띄우기를 막은 마지막 까닭 (ADR-0038: 다른 세션이 가졌다·기록이 없다·다른 곳에서 열렸다). 같은 까닭은 세션에 한 번만 남긴다 (검토 R9).
+    /// 띄우면 지운다
+    launch_block: Mutex<Option<String>>,
     /// 권한 모드 바꾸기는 세션마다 하나씩 (`session.permission_mode.set`, 로드맵 U-b): 빨리 여러 번 눌러도 한 칸씩 간다
     pub(crate) mode_lock: tokio::sync::Mutex<()>,
     /// 이번 턴을 연 글 (사용자 글, 우편함·흐름 글은 틀 없는 글). 에이전트가 스스로 연 턴·이어 가는 턴은 없다. 첫 질문이면 CLI에 제목을 묻는다
@@ -277,6 +280,7 @@ impl Session {
             flow: Mutex::new(None),
             auto: Mutex::new(Default::default()),
             suggestions_ready: Default::default(),
+            launch_block: Default::default(),
             mode_lock: Default::default(),
             turn_prompt: Default::default(),
             names: Default::default(),
@@ -578,6 +582,29 @@ impl Session {
         crate::domain::pair::Pair::of(crate::domain::pair::Fields { session_id: &self.id, started, agent_session_id: Some(&conversation), fork_agent_session: None })
     }
 
+    /// "하나에만"·fork에 쓰는 짝 상태: 칸 그대로, 다만 칸이 없는 옛 섞인 세션(`started`, `agentSessionId` 없음)은 원본의 마지막 대화를 한 번
+    /// 찾아 적는다 ([`Self::agent_session_for_launch`], 검토 R5). 띄운 적 없는 세션에는 적지 않는다
+    pub(crate) fn held_pair(&self) -> crate::domain::pair::Pair {
+        let legacy = {
+            let g = self.inner.lock().unwrap();
+            g.meta.started && g.meta.agent_session_id.is_none() && g.meta.fork_agent_session.is_none()
+        };
+        if legacy {
+            return self.launch_pair();
+        }
+        self.pair()
+    }
+
+    /// 띄우기를 막았다: 앞에 막은 까닭과 다르면 적고 true (세션에 남길 때). 같으면 false (우편함을 다시 전할 때마다 되풀이하지 않게)
+    pub(crate) fn note_launch_block(&self, why: &str) -> bool {
+        let mut b = self.launch_block.lock().unwrap();
+        if b.as_deref() == Some(why) {
+            return false;
+        }
+        *b = Some(why.to_string());
+        true
+    }
+
     /// 짝 상태를 바꾼다 (fork한 대화가 생겼다): `started`·`agentSessionId`·`forkAgentSession`을 적고 목록에 알린다
     pub(crate) fn set_pair(&self, pair: &crate::domain::pair::Pair) {
         let w = pair.fields();
@@ -742,6 +769,7 @@ impl Session {
     /// 하고(권한 모드 바꾸기 등) 질문 없이 끝난 프로세스의 대화는 이어갈 수 없다 (로드맵 U-b)
     pub fn set_process(&self, p: Box<dyn AgentProcess>, decided: Option<porchr_proto::EffectiveMode>) -> Result<()> {
         *self.process.lock().unwrap() = Some(p);
+        self.launch_block.lock().unwrap().take();
         self.suggestions_ready.store(false, Ordering::SeqCst);
         {
             let mut g = self.inner.lock().unwrap();

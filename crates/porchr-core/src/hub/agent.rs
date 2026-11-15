@@ -64,7 +64,7 @@ impl Hub {
             .into_iter()
             .filter(|e| base.as_ref().is_none_or(|b| super::is_same_or_under(Path::new(&e.cwd), b)))
             .map(|e| AgentSessionEntry {
-                porchr_session_id: claim::owner(&hs, &e.agent_session_id).map(String::from),
+                porchr_session_id: claim::holder(&hs, &e.agent_session_id).map(String::from),
                 open: open.get(&e.agent_session_id).cloned(),
                 agent_session_id: e.agent_session_id,
                 cwd: e.cwd,
@@ -103,8 +103,13 @@ impl Hub {
         let conversation = entry.agent_session_id.clone();
         // 한 에이전트 세션은 porchr 세션 하나에만 (휴지통의 세션은 목록에 없다): 아무것도 만들지 않고 그 세션으로
         let held = self.holdings();
-        if let claim::Adopt::Taken(owner) = claim::adopt(&holders(&held), &conversation) {
-            return Ok(AdoptResult { status: AdoptStatus::Taken, session_id: Some(owner.to_string()), agent_session_id: conversation, open: None });
+        match claim::adopt(&holders(&held), &conversation) {
+            claim::Adopt::Free => {}
+            claim::Adopt::Taken(owner) => {
+                return Ok(AdoptResult { status: AdoptStatus::Taken, session_id: Some(owner.to_string()), agent_session_id: conversation, open: None });
+            }
+            // 지우는 중인 세션의 claude가 아직 쓴다: 갈 세션이 없으니 taken이 아니라 오류 (그 프로세스가 끝난 뒤 다시, 검토 R1)
+            claim::Adopt::Leaving(s) => return Err(rpc_err(code::AGENT_SESSION_TAKEN, t!("hub.adopt_leaving", id = conversation, session = s))),
         }
         // porchr 밖에서 열려 있으면 잇지 않는다 (fork는 읽기만 한다)
         if !p.fork {
@@ -209,17 +214,17 @@ impl Hub {
         if a.state().in_turn() {
             return Err(rpc_err(code::SESSION_BUSY, t!("hub.fork_busy", id = a.id)));
         }
-        let source = a.pair();
-        let Some(from) = source.fork_source().map(String::from) else {
-            return Err(rpc_err(code::AGENT_SESSION_MISSING, t!("hub.fork_no_conversation", id = a.id)));
-        };
-        if adapter.history_presence(&self.history_scope(), &from, &a.cwd) == Presence::Absent {
-            return Err(rpc_err(code::AGENT_SESSION_MISSING, t!("hub.agent_session_missing", id = from)));
+        let scope = self.history_scope();
+        // 아직 fork할 차례인 세션이 첫 턴 도중에 끊겼으면 그 대화(이미 쓴 것)를 fork한다 (검토 R6)
+        let source = self.settle_fork(a, adapter.as_ref(), &scope, a.held_pair());
+        // 아직 대화가 없다(INVALID_PARAMS)와 기록이 지워졌다(MISSING)를 가른다 (검토 R12)
+        let no_conversation = || rpc_err(code::INVALID_PARAMS, t!("hub.fork_no_conversation", id = a.id));
+        let Some(from) = source.fork_source().map(String::from) else { return Err(no_conversation()) };
+        if adapter.history_presence(&scope, &from, &a.cwd) == Presence::Absent {
+            return Err(rpc_err(code::AGENT_SESSION_MISSING, t!("hub.fork_source_missing", id = from)));
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let Some(pair) = Pair::forked(&source, &id) else {
-            return Err(rpc_err(code::AGENT_SESSION_MISSING, t!("hub.fork_no_conversation", id = a.id)));
-        };
+        let Some(pair) = Pair::forked(&source, &id) else { return Err(no_conversation()) };
         let w = pair.fields();
         let (mode, origin) = a.permission_mode();
         let shown = a.info().title;
@@ -380,7 +385,7 @@ mod tests {
         agent.history.lock().unwrap().presence.insert("A".into(), Presence::Absent);
         let e = hub.prompt(&b, "질문".into(), &ui).unwrap_err();
         assert_eq!(e.code, code::AGENT_SESSION_MISSING);
-        assert!(e.message.contains('A'), "{}", e.message);
+        assert!(e.message.contains('A') && e.message.contains("fork") && !e.message.contains("이어 가지 않았다") && !e.message.contains("did not resume"), "fork의 글 (검토 R12): {}", e.message);
 
         // 다른 곳에서 열려 있어도 fork는 된다 (읽기만 한다)
         {
@@ -579,7 +584,9 @@ mod tests {
         let ui = Author::user(None);
         let work = root.join("work");
         let a = hub.create("claude", work.to_str().unwrap(), Some("acceptEdits".into())).unwrap();
-        assert_eq!(hub.fork(&a).unwrap_err().code, code::AGENT_SESSION_MISSING, "대화가 없다");
+        let e = hub.fork(&a).unwrap_err();
+        assert_eq!(e.code, code::INVALID_PARAMS, "아직 대화가 없다는 기록이 지워졌다(MISSING)와 다르다 (검토 R12)");
+        assert!(e.message.contains(&a.id), "{}", e.message);
         hub.prompt(&a, "질문".into(), &ui).unwrap();
         assert_eq!(hub.fork(&a).unwrap_err().code, code::SESSION_BUSY, "턴 도중");
         turn_end(&agent.sink(0), &a.id);
@@ -587,7 +594,7 @@ mod tests {
         agent.history.lock().unwrap().presence.insert(a.id.clone(), Presence::Absent);
         let e = hub.fork(&a).unwrap_err();
         assert_eq!(e.code, code::AGENT_SESSION_MISSING);
-        assert!(e.message.contains("30"), "{}", e.message);
+        assert!(e.message.contains("30") && e.message.contains("fork") && !e.message.contains("이어 가지 않았다") && !e.message.contains("did not resume"), "fork의 글 (검토 R12): {}", e.message);
         agent.history.lock().unwrap().presence.clear();
 
         let r = hub.fork(&a).unwrap();
@@ -607,6 +614,108 @@ mod tests {
         let spec = agent.specs.lock().unwrap()[1].clone();
         assert_eq!((spec.agent_session_id, spec.fork_from), (b.id.clone(), Some(a.id.clone())));
         assert!(agent.calls().iter().any(|c| matches!(c, ControlRequest::GenerateTitle { description } if description == "갈래 질문")), "{:?}", agent.calls());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 검토 R1: 지우는 중인 세션(목록에서 뺐지만 claude가 아직 그 대화에 쓴다)의 대화도 가진 것으로 센다: 이어받기는 만들지 않고
+    /// AGENT_SESSION_TAKEN(지우는 중, 화면이 갈 세션이 없다), 목록에는 그 세션, 같은 대화를 가리키는 다른 세션은 띄우지 않는다
+    #[tokio::test]
+    async fn a_conversation_still_written_by_a_session_being_deleted_is_taken() {
+        let (agent, hub, root) = setup();
+        let ui = Author::user(None);
+        let work = root.join("work");
+        {
+            let mut h = agent.history.lock().unwrap();
+            h.entries = vec![entry(E1, &work, Some("바깥"), true, 1)];
+            h.open = Some(Default::default());
+        }
+        let r = hub.adopt(adopt_params(E1, false)).await.unwrap();
+        let p = hub.resolve(r.session_id.as_deref().unwrap()).unwrap();
+        hub.prompt(&p, "긴 턴".into(), &ui).unwrap();
+        let (h2, p2) = (hub.clone(), p.clone());
+        let del = tokio::spawn(async move { h2.delete(&p2, porchr_proto::rpc::DeleteChildren::Orphan).await.map(|_| ()) });
+        for _ in 0..100 {
+            if !hub.list().iter().any(|i| i.session_id == p.id) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(p.has_process() && p.state().in_turn(), "지우기는 턴 끝을 기다린다: 앞 claude가 아직 E1에 쓴다");
+        let n = agent.specs.lock().unwrap().len();
+        let e = hub.adopt(adopt_params(E1, false)).await.unwrap_err();
+        assert_eq!(e.code, code::AGENT_SESSION_TAKEN);
+        assert!(e.message.contains(&p.id), "{}", e.message);
+        let l = hub.agent_session_list(AgentSessionListParams { agent: "claude".into(), cwd: None }).unwrap();
+        assert_eq!(l.sessions[0].porchr_session_id.as_deref(), Some(p.id.as_str()), "목록에도 비지 않게");
+        // 손으로 되살린 세션처럼 같은 대화를 가리키는 세션 (나중에 만들었다)
+        let other = hub.create("claude", work.to_str().unwrap(), Some("manual".into())).unwrap();
+        other.set_pair(&Pair::adopted(E1));
+        let e = hub.prompt(&other, "같은 대화".into(), &ui).unwrap_err();
+        assert_eq!(e.code, code::AGENT_SESSION_TAKEN, "나중에 만든 세션이라도 다른 프로세스가 쓰는 동안은 띄우지 않는다");
+        assert_eq!(agent.specs.lock().unwrap().len(), n, "띄우지 않았다");
+        turn_end(&agent.sink(0), E1);
+        // 프로세스가 끝났다 (그 프로세스의 중계로: 실행 id도 잊는다)
+        agent.sink(0).exited(Some(0));
+        del.await.unwrap().unwrap();
+        hub.prompt(&other, "지운 뒤".into(), &ui).unwrap();
+        assert_eq!(agent.specs.lock().unwrap().len(), n + 1, "지우기가 끝나면(휴지통) 된다");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// adopt_lock: 같은 대화를 동시에 두 번 이어받으면 하나만 만든다
+    #[tokio::test]
+    async fn adopting_the_same_conversation_twice_at_once_makes_one() {
+        let (agent, hub, root) = setup();
+        agent.history.lock().unwrap().entries = vec![entry(E1, &root.join("work"), None, false, 1)];
+        let (h1, h2) = (hub.clone(), hub.clone());
+        let (a, b) = tokio::join!(tokio::spawn(async move { h1.adopt(adopt_params(E1, false)).await }), tokio::spawn(async move { h2.adopt(adopt_params(E1, false)).await }));
+        let mut st = vec![a.unwrap().unwrap().status, b.unwrap().unwrap().status];
+        st.sort_by_key(|s| format!("{s:?}"));
+        assert_eq!(st, [AdoptStatus::Adopted, AdoptStatus::Taken]);
+        assert_eq!(hub.list().len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 검토 R6: 첫 턴 도중에 끊긴 fork 세션 B(B 기록은 있다)를 fork하면 B를 fork한다 (A를 fork하면 B의 첫 턴을 잃는다). B는 B를 잇는다
+    #[tokio::test]
+    async fn forking_an_interrupted_fork_forks_what_it_already_wrote() {
+        let (agent, hub, root) = setup();
+        let b = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        b.set_pair(&Pair::Fork { from: "A".into(), to: b.id.clone() });
+        agent.history.lock().unwrap().presence.insert(b.id.clone(), Presence::Present);
+        let c = hub.fork(&b).unwrap();
+        assert_eq!(hub.resolve(&c.session_id).unwrap().pair(), Pair::Fork { from: b.id.clone(), to: c.session_id.clone() });
+        assert_eq!(b.pair(), Pair::Continue(b.id.clone()), "B는 이제 B를 잇는다");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 우편함으로 띄울 때 막히면 (TAKEN·OPEN·MISSING): 보낸 글(`session.message.send`)은 빼고 보낸 쪽에 그 오류, 쌓인 글을 뒤에서 전할 때
+    /// (턴 끝·코어 시작)는 글이 우편함에 남는다. 같은 까닭은 세션에 한 번만 남긴다 (검토 R9)
+    #[tokio::test]
+    async fn a_blocked_launch_keeps_queued_letters_and_says_why_once() {
+        let (agent, hub, root) = setup();
+        let ui = Author::user(None);
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        s.set_pair(&Pair::adopted(E1));
+        agent.history.lock().unwrap().presence.insert(E1.into(), Presence::Absent);
+        let errors = |s: &crate::session::Session| s.read_after(0).unwrap().into_iter().filter(|e| matches!(e.body, EventBody::Error(_))).count();
+        let e = hub.message_send(&s, "보낸 글".into(), None, &ui, porchr_proto::Lang::En).unwrap_err();
+        assert_eq!(e.code, code::AGENT_SESSION_MISSING, "보낸 쪽에 그 까닭");
+        assert_eq!(s.info().queued_messages, 0, "보낸 글은 빼고 답한다 (우편함에 남기면 아무도 다시 전하지 않는다)");
+        s.with_inbox(|ib| ib.push(crate::inbox::Letter::new(None, None, porchr_proto::SessionMessageKind::Message, "쌓인 글".into()))).unwrap();
+        hub.deliver_logged(&s);
+        hub.deliver_logged(&s);
+        assert_eq!(s.info().queued_messages, 1, "뒤에서 전할 때는 남는다");
+        assert_eq!(errors(&s), 1, "같은 까닭은 한 번만: {:?}", s.read_after(0).unwrap().iter().map(|e| e.body.kind()).collect::<Vec<_>>());
+        assert!(agent.specs.lock().unwrap().is_empty());
+        // 다른 까닭이면 다시 남긴다, 띄우면 처음부터
+        agent.history.lock().unwrap().presence.insert(E1.into(), Presence::Present);
+        agent.history.lock().unwrap().open = Some([(E1.to_string(), AgentSessionOpen { pid: 3, kind: None, entrypoint: None, cwd: None })].into_iter().collect());
+        hub.deliver_logged(&s);
+        assert_eq!(errors(&s), 2);
+        agent.history.lock().unwrap().open = None;
+        hub.deliver_logged(&s);
+        assert_eq!((s.info().queued_messages, agent.specs.lock().unwrap().len()), (0, 1), "열림이 풀리면 전한다");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

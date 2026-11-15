@@ -14,8 +14,9 @@
 //! |---|---|---|---|
 //! | Fresh(C) | 띄운다 | Fresh(C) | 새로 (`--session-id C`) |
 //! | Continue(C) | 띄운다 | Continue(C) | 이어 가기 (`--resume C`) |
-//! | Fork(A → B) | 띄운다, B 기록 없음 | Fork(A → B) | fork (`--resume A --fork-session --session-id B`): 첫 턴 끝까지 띄울 때마다 |
-//! | Fork(A → B) | 띄운다, B 기록 있음 | Continue(B) | 이어 가기 B (첫 턴 도중에 끝났다: B는 이미 있다) |
+//! | Fork(A → B) | 띄운다 | Fork(A → B) | fork (`--resume A --fork-session --session-id B`): 첫 턴 끝까지 띄울 때마다 |
+//! | Fork(A → B) | B 기록이 있다 (띄우기·fork 전에 본다) | Continue(B) | fork한 대화가 생겼다 (첫 턴 도중에 끝났다: B는 이미 있다) |
+//! | Fresh(C)·Continue(C) | B 기록이 있다 | 그대로 | 없음 |
 //! | Fresh(C)·Continue(C) | 턴 끝 C | 그대로 | 없음 |
 //! | Fresh(C)·Continue(C) | 턴 끝 X ≠ C | 그대로 | X로 가르기 (`/clear`, ADR-0033) |
 //! | Fork(A → B) | 턴 끝 B | Continue(B) | fork한 대화가 생겼다: `forkAgentSession`을 지운다, 가르지 않는다 |
@@ -67,8 +68,10 @@ pub(crate) enum Launch {
 /// 일어난 일
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Event<'a> {
-    /// 띄운다. `fork_target_recorded`: fork할 차례면 fork한 새 대화(`to`)의 기록이 이미 있다 (첫 턴 도중에 프로세스가 끝났다)
-    Launch { fork_target_recorded: bool },
+    /// 띄운다
+    Launch,
+    /// fork할 차례인데 fork한 새 대화(`to`)의 기록이 이미 있다 (첫 턴 도중에 프로세스가 끝났다). 띄우거나 이 세션을 fork하기 전에 본다
+    ForkTargetRecorded,
     /// 턴 끝에 에이전트가 알린 그 턴의 대화 id
     TurnEnded { conversation: &'a str },
 }
@@ -143,10 +146,11 @@ impl Pair {
 pub(crate) fn step(pair: &Pair, event: Event<'_>) -> (Pair, Step) {
     use Pair::*;
     match (pair, event) {
-        (Fresh(c), Event::Launch { .. }) => (pair.clone(), Step::Launch(Launch::New(c.clone()))),
-        (Continue(c), Event::Launch { .. }) => (pair.clone(), Step::Launch(Launch::Resume(c.clone()))),
-        (Fork { to, .. }, Event::Launch { fork_target_recorded: true }) => (Continue(to.clone()), Step::Launch(Launch::Resume(to.clone()))),
-        (Fork { from, to }, Event::Launch { fork_target_recorded: false }) => (pair.clone(), Step::Launch(Launch::Fork { from: from.clone(), to: to.clone() })),
+        (Fresh(c), Event::Launch) => (pair.clone(), Step::Launch(Launch::New(c.clone()))),
+        (Continue(c), Event::Launch) => (pair.clone(), Step::Launch(Launch::Resume(c.clone()))),
+        (Fork { from, to }, Event::Launch) => (pair.clone(), Step::Launch(Launch::Fork { from: from.clone(), to: to.clone() })),
+        (Fork { to, .. }, Event::ForkTargetRecorded) => (Continue(to.clone()), Step::ForkTook(to.clone())),
+        (Fresh(_) | Continue(_), Event::ForkTargetRecorded) => (pair.clone(), Step::Same),
         (Fresh(c) | Continue(c), Event::TurnEnded { conversation }) if conversation == c => (pair.clone(), Step::Same),
         (Fork { to, .. }, Event::TurnEnded { conversation }) if conversation == to => (Continue(to.clone()), Step::ForkTook(to.clone())),
         (_, Event::TurnEnded { conversation }) => (pair.clone(), Step::Split(conversation.to_string())),
@@ -184,14 +188,25 @@ mod tests {
 
     #[test]
     fn launching_picks_new_resume_or_fork() {
-        let launch = |p: &Pair, recorded| step(p, Event::Launch { fork_target_recorded: recorded });
+        let launch = |p: &Pair| step(p, Event::Launch);
         let fresh = Pair::Fresh("S".into());
-        assert_eq!(launch(&fresh, false), (fresh.clone(), Step::Launch(Launch::New("S".into()))));
+        assert_eq!(launch(&fresh), (fresh.clone(), Step::Launch(Launch::New("S".into()))));
         let cont = Pair::Continue("C".into());
-        assert_eq!(launch(&cont, true), (cont.clone(), Step::Launch(Launch::Resume("C".into()))), "fork가 아니면 B 기록은 보지 않는다");
+        assert_eq!(launch(&cont), (cont.clone(), Step::Launch(Launch::Resume("C".into()))));
         let fork = Pair::Fork { from: "A".into(), to: "B".into() };
-        assert_eq!(launch(&fork, false), (fork.clone(), Step::Launch(Launch::Fork { from: "A".into(), to: "B".into() })), "첫 턴 끝까지는 띄울 때마다 fork");
-        assert_eq!(launch(&fork, true), (Pair::Continue("B".into()), Step::Launch(Launch::Resume("B".into()))), "첫 턴 도중 끝났으면 B를 잇는다");
+        assert_eq!(launch(&fork), (fork.clone(), Step::Launch(Launch::Fork { from: "A".into(), to: "B".into() })), "첫 턴 끝까지는 띄울 때마다 fork");
+    }
+
+    /// 첫 턴 도중에 끊긴 fork: B 기록이 있으면 fork한 대화가 생긴 것이다 (다시 fork하지 않고 B를 잇는다, 이 세션의 fork는 B를 fork한다)
+    #[test]
+    fn a_recorded_fork_target_takes_the_fork() {
+        let fork = Pair::Fork { from: "A".into(), to: "B".into() };
+        let (next, s) = step(&fork, Event::ForkTargetRecorded);
+        assert_eq!((next.clone(), s), (Pair::Continue("B".into()), Step::ForkTook("B".into())));
+        assert_eq!(step(&next, Event::Launch).1, Step::Launch(Launch::Resume("B".into())));
+        assert_eq!(next.fork_source(), Some("B"));
+        let cont = Pair::Continue("C".into());
+        assert_eq!(step(&cont, Event::ForkTargetRecorded), (cont.clone(), Step::Same), "fork가 아니면 아무것도");
     }
 
     #[test]

@@ -238,7 +238,10 @@ impl Hub {
         if let Err(e) = self.deliver(s) {
             let msg = t!("mail.deliver_failed", error = e.message).into_owned();
             plog!("{}: {msg}", s.id);
-            s.emit(EventBody::error(msg));
+            // 띄우기 문이 막았으면 그 까닭은 세션에 이미 있다 (검토 R9). 글은 우편함에 남는다
+            if !super::launch_blocked(e.code) {
+                s.emit(EventBody::error(msg));
+            }
         }
     }
 

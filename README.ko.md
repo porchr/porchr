@@ -118,7 +118,7 @@ porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 기본 플�
   - `porchr search 보드 --here`, `porchr search "오른쪽 창" --kind agent,board --json`. 결과 줄은 `시각  id:seq  종류  앞뒤 글`이고 앞뒤 글은 porchr가 자른 요약이다 (원문은 그 메시지에서 본다). `porchr ui <id> --seq <n>`으로 열거나 porchr-ui 세션 찾기 창에서 Enter
   - 색인(`index.sqlite`)은 지워도 된다: `porchr stop` 뒤 `porchr reindex`가 세션 기록에서 다시 만든다
 - **처음 실행 답:** 새 세션의 권한 모드. `~/.local/state/porchr/setup.json`에 둔다 (`~/.config`에 쓰지 않는다, [ADR-0024](docs/adr/0024-first-run-permission-mode.md)). 순서는 세션 옵션 > `[claude] default_permission_mode` > 처음 실행 답 > 없음(claude 자기 설정. `claude -p`만으로는 manual이다). 창에 없는 모드(acceptEdits, plan, dontAsk)는 설정 파일이나 세션 옵션으로
-- **글 언어:** 설정 파일 맨 위 `lang`을 CLI 글·도움말, 코어 기록·오류, 보드 기본 칸 제목(그 보드를 처음 쓸 때의 언어로), porchr-ui, porchr-nvim, 설치 스크립트가 따른다. 에이전트 출력은 번역하지 않는다. Claude에게 가는 글(MCP 안내 글·도구 설명·거절 글)은 영어 하나다 ([ADR-0028](docs/adr/0028-i18n.md), [ADR-0032](docs/adr/0032-i18n-no-locale.md))
+- **글 언어:** 설정 파일 맨 위 `lang`을 CLI 글·도움말, 코어 기록·오류, 보드 기본 칸 제목(그 보드를 처음 쓸 때의 언어로), porchr-ui, porchr-nvim, 설치 스크립트가 따른다. 에이전트 출력은 번역하지 않는다. Claude에게 가는 글(MCP 안내 글·도구 설명·도구 결과, 우편함·흐름의 틀, 한도 뒤 이어 가는 글, 거절 글)은 영어 하나다 ([ADR-0028](docs/adr/0028-i18n.md), [ADR-0032](docs/adr/0032-i18n-no-locale.md))
 
 ## porchr가 claude에 더하는 것
 

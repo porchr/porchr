@@ -29,12 +29,14 @@ In the state folder:
 
 | Path | What |
 |---|---|
-| `sessions/<id>/` | One session: `session.json`, `events.jsonl` (common events), `raw.jsonl` and compressed `raw.NNNN.jsonl.zst` (the raw log: lines exchanged with the agent CLI), `board.md` (context board) |
+| `sessions/<id>/` | One session: `session.json`, `events.jsonl` (common events), `raw.jsonl` and compressed `raw.NNNN.jsonl.zst` (the raw log: lines exchanged with the agent CLI), `board.md` (context board), `inbox.jsonl` (mailbox messages not delivered yet; no file when empty) |
+| `flows/<id>/` | One flow: `flow.json` and one report `NN-name.md` per step ([flows](#flow)) |
 | `logs/core.log` | Core log. Config file problems the core finds are written here too |
 | `setup.json` | First-run answer (the permission mode for new sessions) |
 | `trash/<id>/` | Deleted sessions (`porchr rm`, deleting in the session tree). To restore one, stop the core and move it back to `sessions/` |
 | `index.sqlite` | Search index. It can be deleted: `porchr stop`, then `porchr reindex` rebuilds it from the sessions |
 | `commands.json` | Slash command lists remembered per agent and folder (for completion before the first prompt) |
+| `folder-order.json` | The folder order you set in the session tree (`porchr ls` uses it too). Folders not in it follow by name |
 | `usage.json` | The latest subscription usage per agent, as the agent CLI last reported it from any session (`porchr usage`, the header line). It can be deleted with the core stopped: it fills again when the agent next reports |
 
 Other variables, for development and diagnosis:
@@ -108,7 +110,7 @@ Read only by porchr-ui (the core accepts the table without looking inside).
 | `input` | `"show"`, `"hide"` | `"show"` | Whether the input box is shown at start. `porchr ui --input show\|hide` wins. A hidden input box comes back with `input.toggle` (porchr-nvim `<leader>ui`) |
 | `theme` | string | `"terminal"` | Theme name. See [Themes](#themes) |
 | `icons` | `"plain"`, `"nerd"` | `"plain"` | `nerd` uses Nerd Font glyphs (session states, tree folders, tools, block markers, the agent line). The terminal decides the font |
-| `transparent` | true, false | `false` | Don't paint the theme's background (`Normal`'s bg). Floating windows, the selected line and search highlights keep theirs. The window opacity is the terminal's (Ghostty `background-opacity`): a terminal doesn't make painted cells transparent, so a theme that paints its background (catppuccin) hides it |
+| `transparent` | bool | `false` | Don't paint the theme's background (`Normal`'s bg). Floating windows, the selected line and search highlights keep theirs. The window opacity is the terminal's (Ghostty `background-opacity`): a terminal doesn't make painted cells transparent, so a theme that paints its background (catppuccin) hides it |
 
 ### [board]
 
@@ -314,7 +316,7 @@ Follows `lang`:
 Never follows `lang`:
 
 - Agent output. It is never translated. porchr doesn't change the `LANG` it passes to claude, and Claude answers in whatever language it does
-- Text sent to Claude: the MCP instructions, tool descriptions, the board tools' results and errors, and the text porchr sends when you decline a permission request or a question. These are English only. The instructions ask Claude to write board items in the language of the conversation
+- Text sent to Claude: the MCP instructions, tool descriptions, the porchr tools' results and errors, porchr's frame around mailbox messages and flow reports, the message that continues after a usage limit, and the text porchr sends when you decline a permission request or a question. These are English only. The instructions ask Claude to write board items in the language of the conversation
 - Homebrew's messages (brew shows them as they are)
 
 When you change it, the core uses the new language about a second after you save, for new text (text already in the records stays). The CLI and the install script use it from their next run, porchr-ui and porchr-nvim from the next porchr-ui start.
@@ -340,6 +342,8 @@ prompt_suggestions = false
 session_title = false
 # Pass this to claude although porchr removes ANTHROPIC*
 pass_env = ["ANTHROPIC_BASE_URL"]
+# Don't continue when a usage limit resets (without this key, Claude Code's autoContinueAtUsageLimit decides)
+auto_continue_at_usage_limit = false
 
 [ui]
 # Without this key, the installed porchr-nvim. Writing the list replaces it
@@ -353,6 +357,8 @@ input = "show"
 theme = "catppuccin-mocha"
 # Only in a terminal with a Nerd Font
 icons = "nerd"
+# true: don't paint the theme's background (so the terminal's background opacity shows)
+transparent = false
 
 [board]
 # Added to every session's context board, after the four default sections
@@ -368,10 +374,14 @@ raw_keep_days = 90
 [orchestration]
 # Don't accept messages sent by other sessions' agents (default "accept")
 inbound = "refuse"
+# When a sub an agent spawned ends its turn, its last message goes to the main's inbox (false: only session_wait gets it)
+notify_parent = true
 # How many subs of one main run at once (default 4)
 max_running_subs = 2
 
 [flow]
+# Ask you when an agent hands off (false: hand off without asking)
+gate = true
 # The flow template (default: Understand the request → Analysis → Research → Review the approach → Orchestration plan → Start the work)
 steps = [{ name = "Survey", desc = "Find what exists and write it down." }, { name = "Build" }, { name = "Review" }]
 ```

@@ -130,13 +130,14 @@ mod tests {
         }
     }
 
-    fn tmp() -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("porchr-setup-test-{}", uuid::Uuid::new_v4()))
+    fn dirs() -> crate::testdir::TestDirs {
+        crate::testdir::TestDirs::new("porchr-setup-test")
     }
 
     #[test]
     fn missing_file_means_no_answer_and_save_roundtrips() {
-        let d = tmp();
+        let t = dirs();
+        let d = t.dir();
         let p = d.join("state/setup.json");
         assert_eq!(answer(&p, "claude").unwrap(), None);
         save(&p, "claude", "auto", 7).unwrap();
@@ -151,7 +152,8 @@ mod tests {
 
     #[test]
     fn unknown_answer_is_no_answer_and_broken_file_is_an_error_but_can_be_overwritten() {
-        let d = tmp();
+        let t = dirs();
+        let d = t.dir();
         std::fs::create_dir_all(&d).unwrap();
         let p = d.join("setup.json");
         std::fs::write(&p, r#"{"format":1,"agents":{"claude":{"permissionMode":"plan","ts":1}}}"#).unwrap();

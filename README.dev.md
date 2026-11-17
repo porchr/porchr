@@ -22,6 +22,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 ```
 
 - **공개 계약을 바꿨으면** `PORCHR_UPDATE_SCHEMA=1 cargo test -p porchr-proto --test schema`로 `schema/protocol.json`을 다시 쓴다. 무언가를 지웠으면 `PROTOCOL_VERSION`을 올려야 시험이 통과한다 (ADR-0012)
+- **임시 폴더는 다 지나면 지우고 실패하면 남긴다** (실패한 회차를 들여다보게. 돌 때마다 남기면 디스크를 채운다): 단위 시험은 `porchr-core`의 `testdir::TestDirs`(패닉 중이면 남긴다)나 시험 끝의 `remove_dir_all`, 스크립트(`e2e_fake.sh`·`install_test.sh`·porchr-ui `ui_tmux.sh`)는 `tests/test_tmp.sh`. 스크립트는 시작할 때 앞 회차가 SIGKILL로 끊겨(trap이 돌지 않아) 남긴 시험 코어를 끈다 (그 회차를 돌린 셸이 없는 폴더만, 폴더는 그대로). 시험 폴더는 내장 디스크의 `$TMPDIR`에 둔다
 - 실제 claude 시험은 필요할 때만 하고 횟수를 적는다 (비공개 설계 기록 `p1-plan.md` 5장)
 - 녹화(`fixtures/claude/`)를 새로 넣을 때는 경로·계정·이메일을 가린다 (`fixtures/README.md`)
 - 녹음 전부·검색 차분 시험은 사용자 기록으로도 돌릴 수 있다 (커밋하지 않는다): `PORCHR_TEST_SESSIONS_DIR=~/.local/state/porchr/sessions cargo test -p porchr-claude every_recorded` (원본 조각 전부, 압축 조각도), `… cargo test -p porchr-core recorded_raw -- --nocapture` (원본을 옛 방식과 같게 읽는지, ADR-0031), `… cargo test -p porchr-index-sqlite --test differential -- --nocapture` (events.jsonl)

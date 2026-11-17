@@ -8,7 +8,9 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUNDLE="$(cd "$ROOT/.." && pwd)"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/porchr-install-test.XXXXXX")"
+# 임시 폴더: 다 지나면 지우고 실패하면 남긴다. 앞 회차가 SIGKILL로 끊겨 남긴 시험 코어는 먼저 끈다 (tests/test_tmp.sh)
+. "$ROOT/tests/test_tmp.sh"
+TMP="$(test_tmp_new porchr-install-test "$ROOT/target/release/porchr")"
 REAL_CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 CARGO_DIR="$(dirname "$(command -v cargo)")"
 echo "임시 폴더: $TMP"
@@ -32,7 +34,7 @@ RECEIPT="$H/.local/share/porchr/install.toml"
 
 pass() { echo "  ok  $*"; }
 fail() { echo "FAIL: $*"; [ -f "$TMP/out" ] && { echo "--- 마지막 출력"; cat "$TMP/out"; }; exit 1; }
-cleanup() { "$BIN/porchr" stop >/dev/null 2>&1 || true; }
+cleanup() { "$BIN/porchr" stop >/dev/null 2>&1 || true; test_tmp_done "$TMP" "${INSTALL_PASSED:-}"; }
 trap cleanup EXIT
 run() { # 설치 스크립트를 돌린다. 출력은 $TMP/out
   PORCHR_RELEASE_URL="file://$DIST" sh "$DIST/install.sh" "$@" > "$TMP/out" 2>&1
@@ -255,4 +257,5 @@ bash "$ROOT/install/package.sh" --out "$TMP/dist-x" --prebuilt --expect-version 
 out_has "9.9.9" || fail "R5 까닭"
 pass "검토 R1~R8: 바이너리 자리가 폴더면 멈춤, 남의 플러그인 폴더·.git은 그대로, 목록 없으면 지우지 않음, 다 지우는 명령, 다른 bin 폴더의 도는 코어, 인자 충돌, 끊긴 스크립트, 묶기"
 
+INSTALL_PASSED=1
 echo PASS

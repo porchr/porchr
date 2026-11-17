@@ -15,7 +15,9 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${PORCHR_BIN:-$ROOT/target/debug/porchr}"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/porchr-e2e.XXXXXX")"
+# 임시 폴더: 다 지나면 지우고 실패하면 남긴다. 앞 회차가 SIGKILL로 끊겨 남긴 시험 코어는 먼저 끈다 (tests/test_tmp.sh)
+. "$ROOT/tests/test_tmp.sh"
+TMP="$(test_tmp_new porchr-e2e "$BIN")"
 SANDBOX="$TMP/sandbox"; mkdir -p "$SANDBOX"
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$TMP/state" PORCHR_DATA_DIR="$TMP/data"
 export PORCHR_CLAUDE_BIN="$ROOT/tests/fake_claude.py"
@@ -39,7 +41,7 @@ fail() {
   echo "--- core.log (끝 20줄)"; tail -20 "$TMP/state/logs/core.log" 2>/dev/null || true
   exit 1
 }
-cleanup() { "$BIN" stop >/dev/null 2>&1 || true; }
+cleanup() { "$BIN" stop >/dev/null 2>&1 || true; test_tmp_done "$TMP" "${E2E_PASSED:-}"; }
 trap cleanup EXIT
 
 echo "임시 폴더: $TMP"
@@ -2052,3 +2054,4 @@ P1B="$("$BIN" new --agent-session "$A2" --fork --cwd "$OUTB")" || fail "기록�
 pass "기록을 못 읽으면 id와 --cwd로 이어받는다(--resume <id>, CLI가 알린다), 폴더가 없으면 --cwd를 알리고, 이름은 안 된다, 기록에서 찾으면 --cwd는 쓰지 않는다"
 
 echo "PASS"
+E2E_PASSED=1

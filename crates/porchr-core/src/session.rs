@@ -1989,10 +1989,8 @@ mod tests {
     /// 있으면 묻지 않고 지나간다 (다시 보지 않는다). 이 칸이 생기기 전 세션은 묻지 않는다. 글은 앞 4000글자
     #[test]
     fn a_title_is_asked_with_the_first_prompt_until_an_answer_comes() {
-        let open = |m: SessionMeta| {
-            let dir = temp_dir();
-            Session::open(m, dir, &channels(), Arc::new(crate::index::NoIndex)).unwrap()
-        };
+        let dirs = crate::testdir::TestDirs::new("porchr-session-test");
+        let open = |m: SessionMeta| Session::open(m, dirs.dir(), &channels(), Arc::new(crate::index::NoIndex)).unwrap();
         let asked = |s: &Session| store::read_meta(s.dir()).unwrap().title_asked;
         let new = || SessionMeta { title_asked: Some(false), ..meta(true) };
         let s = open(new());
@@ -2052,7 +2050,8 @@ mod tests {
     /// 답 없음·제목 없음을 합쳐 3번까지. 그 사이 사용자 이름이 생기면 그만둔다. 답이 다음 턴이 열린 뒤에 오면 그 턴의 글로 (턴 끝에서)
     #[test]
     fn a_null_title_is_asked_again_with_the_next_prompt() {
-        let open = |m: SessionMeta| Session::open(m, temp_dir(), &channels(), Arc::new(crate::index::NoIndex)).unwrap();
+        let dirs = crate::testdir::TestDirs::new("porchr-session-test");
+        let open = |m: SessionMeta| Session::open(m, dirs.dir(), &channels(), Arc::new(crate::index::NoIndex)).unwrap();
         let asked = |s: &Session| store::read_meta(s.dir()).unwrap().title_asked;
         let new = || SessionMeta { title_asked: Some(false), ..meta(true) };
         let s = open(new());

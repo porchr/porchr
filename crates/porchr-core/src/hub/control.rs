@@ -50,8 +50,8 @@ fn when_answered(mut answer: ControlAnswer, limit: Duration, then: impl FnOnce(C
     }
 }
 
-fn result(paths: Vec<String>, source: FileSuggestionSource) -> FileSuggestionsResult {
-    FileSuggestionsResult { suggestions: paths.into_iter().map(|path| FileSuggestion { path }).collect(), source }
+fn result(paths: Vec<String>, source: FileSuggestionSource, cwd: Option<String>) -> FileSuggestionsResult {
+    FileSuggestionsResult { suggestions: paths.into_iter().map(|path| FileSuggestion { path }).collect(), source, cwd }
 }
 
 /// 사용자 이름(지웠으면 그때 보이는 자동 이름)을 CLI에도 알린다 ([`Session::send_cli_name`]: 고르기·적기·보내기는 한 덩어리). 받지 못하면
@@ -80,23 +80,24 @@ fn finish_resume_wait(s: &Arc<Session>) {
 impl Hub {
     /// `session.file_suggestions`. Claude Code는 그 프로세스의 첫 요청이 색인을 만들기 시작하고 답은 기다리지 않는다 (첫 답은 비고, 빈 글이면
     /// 맨 위 항목만): 그 프로세스에서 비지 않은 답(빈 글이 아닌 질문의)을 받은 적이 없는데 답이 비면 조금 뒤 다시 묻는다. 받은 적이 있으면 빈 답은
-    /// 그대로다. 답이 없거나·거절이거나·못 하는 어댑터면 폴더에서
+    /// 그대로다. 답이 없거나·거절이거나·못 하는 어댑터면 폴더에서. 기준 폴더(`cwd`)는 CLI가 실은 그 프로세스의 지금 폴더(Claude Code는
+    /// 에이전트 셸의 지금 폴더: 세션 폴더와 다를 수 있다, 점검 C 고칠 것 2), 폴더에서 찾았으면 세션 폴더
     pub async fn file_suggestions(&self, s: &Arc<Session>, query: &str, by: &Author) -> FileSuggestionsResult {
         for attempt in 0..=SUGGEST_RETRIES {
             let Some(answer) = s.with_process(|p| p.control(ControlRequest::FileSuggestions { query: query.to_string() }, by)) else { break };
             match wait_answer(answer, SUGGEST_WAIT).await {
-                Ok(ControlReply::FileSuggestions(paths)) if !paths.is_empty() => {
+                Ok(ControlReply::FileSuggestions { paths, cwd }) if !paths.is_empty() => {
                     if !query.is_empty() {
                         s.note_suggestions_ready();
                     }
-                    return result(paths, FileSuggestionSource::Agent);
+                    return result(paths, FileSuggestionSource::Agent, cwd);
                 }
-                Ok(ControlReply::FileSuggestions(_)) if s.suggestions_ready() => return result(vec![], FileSuggestionSource::Agent),
-                Ok(ControlReply::FileSuggestions(_)) if attempt < SUGGEST_RETRIES => tokio::time::sleep(SUGGEST_RETRY_GAP).await,
+                Ok(ControlReply::FileSuggestions { cwd, .. }) if s.suggestions_ready() => return result(vec![], FileSuggestionSource::Agent, cwd),
+                Ok(ControlReply::FileSuggestions { .. }) if attempt < SUGGEST_RETRIES => tokio::time::sleep(SUGGEST_RETRY_GAP).await,
                 _ => break,
             }
         }
-        result(self.folders.suggest(&s.cwd, query).await, FileSuggestionSource::Folder)
+        result(self.folders.suggest(&s.cwd, query).await, FileSuggestionSource::Folder, Some(s.cwd.display().to_string()))
     }
 
     /// `session.permission_mode.set`. `mode`가 있으면 그것만 (CLI가 거절하면 `AGENT_REFUSED`). 없으면 지금 모드의 다음부터 그 CLI의
@@ -436,21 +437,26 @@ pub(crate) mod tests {
         let n = asked.clone();
         let agent = Scripted::new(move |_| {
             let i = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(ControlReply::FileSuggestions(if i < 2 { vec![] } else { vec!["src/main.rs".into()] }))
+            let cwd = Some("/w/sub".to_string());
+            Ok(ControlReply::FileSuggestions { paths: if i < 2 { vec![] } else { vec!["src/main.rs".into()] }, cwd })
         });
         let (hub, root) = hub_with(&agent);
         let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
         let ui = Author::user(Some("porchr-ui".into()));
-        assert_eq!(paths_of(&hub.file_suggestions(&s, "", &ui).await), (vec!["README.md", "src/"], FileSuggestionSource::Folder));
+        let first = hub.file_suggestions(&s, "", &ui).await;
+        assert_eq!(paths_of(&first), (vec!["README.md", "src/"], FileSuggestionSource::Folder));
+        assert_eq!(first.cwd.as_deref(), Some(s.cwd.to_str().unwrap()), "폴더 후보의 기준은 세션 폴더");
         assert!(agent.specs.lock().unwrap().is_empty(), "폴더 후보는 띄우지 않는다");
 
         // 첫 질문의 제목 묻기는 끈다 (이 시험은 파일 후보만 센다)
         std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\n").unwrap();
         hub.prompt(&s, "질문".into(), &ui).unwrap();
-        assert_eq!(paths_of(&hub.file_suggestions(&s, "main", &ui).await), (vec!["src/main.rs"], FileSuggestionSource::Agent));
+        let got = hub.file_suggestions(&s, "main", &ui).await;
+        assert_eq!(paths_of(&got), (vec!["src/main.rs"], FileSuggestionSource::Agent));
+        assert_eq!(got.cwd.as_deref(), Some("/w/sub"), "CLI 후보의 기준은 CLI가 실은 지금 폴더 (세션 폴더와 달라도 그대로)");
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3, "빈 답 둘 뒤에 다시 물어 받았다");
         assert_eq!(agent.calls.lock().unwrap()[0].1, ui, "사용자가 친 것");
-        agent.set_script(|_| Ok(ControlReply::FileSuggestions(vec![])));
+        agent.set_script(|_| Ok(ControlReply::FileSuggestions { paths: vec![], cwd: None }));
         assert_eq!(paths_of(&hub.file_suggestions(&s, "zz", &ui).await), (vec![], FileSuggestionSource::Agent), "색인이 있으면 빈 답은 그대로");
         assert_eq!(agent.calls().len(), 4, "다시 묻지 않는다");
 

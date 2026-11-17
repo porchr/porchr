@@ -64,9 +64,11 @@ fn control_reply(kind: ControlKind, v: &Value) -> ControlResult {
     }
     let body = &r["response"];
     Ok(match kind {
-        ControlKind::FileSuggestions => ControlReply::FileSuggestions(
-            body["suggestions"].as_array().into_iter().flatten().filter_map(|s| s["path"].as_str()).map(String::from).collect(),
-        ),
+        ControlKind::FileSuggestions => ControlReply::FileSuggestions {
+            paths: body["suggestions"].as_array().into_iter().flatten().filter_map(|s| s["path"].as_str()).map(String::from).collect(),
+            // 후보의 기준 폴더: Claude Code는 에이전트 셸의 지금 폴더를 싣는다 (세션을 띄운 폴더와 다를 수 있다, 2.1.326 [조사])
+            cwd: body["cwd"].as_str().filter(|c| !c.is_empty()).map(String::from),
+        },
         ControlKind::SetPermissionMode => ControlReply::PermissionMode(body["mode"].as_str().unwrap_or_default().to_string()),
         ControlKind::GenerateTitle => ControlReply::Title(body["title"].as_str().map(String::from)),
         ControlKind::RenameSession => ControlReply::Renamed,
@@ -483,7 +485,7 @@ mod tests {
         line(json!({"type": "control_response", "response": {"subtype": "success", "request_id": ra, "response": {"suggestions": [{"path": "src/core/mod1.rs"}, {"path": "src/"}], "cwd": "/w"}}}));
         assert_eq!(b.await.unwrap(), Err(ControlError::Refused { message: "Cannot set permission mode to bypassPermissions".into(), code: Some("bypass_not_launched".into()) }));
         assert_eq!(d.await.unwrap(), Ok(ControlReply::Renamed), "response 칸이 없는 성공");
-        assert_eq!(a.await.unwrap(), Ok(ControlReply::FileSuggestions(vec!["src/core/mod1.rs".into(), "src/".into()])));
+        assert_eq!(a.await.unwrap(), Ok(ControlReply::FileSuggestions { paths: vec!["src/core/mod1.rs".into(), "src/".into()], cwd: Some("/w".into()) }), "기준 폴더도");
         assert_eq!(sink.titles.lock().unwrap().clone(), ["내 이름"], "session_title_changed는 코어에 알린다");
         assert!(sink.events.lock().unwrap().is_empty(), "답과 이름 신호는 이벤트가 아니다: {:?}", sink.events.lock().unwrap());
         // 끝났다: 남은 것은 답 없음. 표준 입력이 닫힌 뒤 보내려 한 것도 바로 답 없음

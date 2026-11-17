@@ -132,7 +132,7 @@ Read only by porchr-ui (the core accepts the table without looking inside).
 
 ### [orchestration]
 
-Coordination between sessions: sub sessions and the session mailbox ([ADR-0035](adr/0035-session-orchestration.md)).
+Coordination between sessions: sub sessions ([ADR-0018](adr/0018-main-sub-sessions.md)) and the session mailbox ([ADR-0035](adr/0035-session-orchestration.md)).
 
 | Key | Type | Default | What it does |
 |---|---|---|---|

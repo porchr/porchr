@@ -132,7 +132,7 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 
 ### [orchestration]
 
-세션 사이의 조율: sub 세션과 세션 우편함 ([ADR-0035](adr/0035-session-orchestration.md)).
+세션 사이의 조율: sub 세션([ADR-0018](adr/0018-main-sub-sessions.md))과 세션 우편함 ([ADR-0035](adr/0035-session-orchestration.md)).
 
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|

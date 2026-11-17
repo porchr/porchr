@@ -145,8 +145,11 @@ pub(crate) fn launch_blocked(code: i64) -> bool {
 
 /// `AGENT_SESSION_OPEN`의 글: 어디서 열려 있나와 고를 것 (닫고 다시, fork)
 pub(crate) fn open_text(conversation: &str, at: &porchr_proto::rpc::AgentSessionOpen) -> String {
-    let or = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".into());
-    t!("hub.agent_session_open", id = conversation, pid = at.pid, kind = or(&at.kind), entrypoint = or(&at.entrypoint), cwd = or(&at.cwd)).into_owned()
+    t!("hub.agent_session_open", id = conversation, pid = at.pid, kind = or_dash(&at.kind), entrypoint = or_dash(&at.entrypoint), cwd = or_dash(&at.cwd)).into_owned()
+}
+
+fn or_dash(v: &Option<String>) -> String {
+    v.clone().unwrap_or_else(|| "-".into())
 }
 
 /// `dir`가 `base`이거나 그 아래 폴더인가. 둘 다 실제 경로로 풀어서 본다 (`/tmp`와 `/private/tmp`처럼 같은 폴더의 다른 이름).
@@ -579,7 +582,7 @@ impl Hub {
         if s.state().in_turn() {
             return Err(rpc_err(code::SESSION_BUSY, t!("hub.busy")));
         }
-        self.ensure_process(s)?;
+        self.ensure_sendable(s)?;
         self.auto_continue_preempt(s, by);
         let turn = s.begin_turn(&text);
         self.send_prompt(s, &text, by).map(|()| turn)
@@ -603,6 +606,39 @@ impl Hub {
                 Err(rpc_err(code::NO_PROCESS, t!("hub.exited_at_once")))
             }
         }
+    }
+
+    /// 질문·글을 보내기 전 (사용자 질문, 우편함 글, 한도 뒤 이어 가기. `prompt_lock`을 쥔 채): 프로세스가 없으면 띄우고 (문은
+    /// [`Self::ensure_process`]), 이미 떠 있으면 그 대화를 porchr 밖에서 연 프로세스가 있나 본다 (ADR-0038 "추가 (2026-11-18)"): Claude Code는
+    /// porchr의 claude가 떠 있는 동안 다른 곳에서 같은 대화를 `--resume`해도 막지 않아서, 그대로 보내면 한 대화에 두 프로세스가 같이 쓴다.
+    /// 열려 있으면 보내지 않고 `AGENT_SESSION_OPEN` (세션에도 같은 글의 `error`, 띄울 때와 같다). 떠 있는 프로세스는 그대로 둔다
+    fn ensure_sendable(&self, s: &Arc<Session>) -> Result<(), RpcError> {
+        if !s.has_process() {
+            return self.ensure_process(s);
+        }
+        let adapter = self.adapter(&s.agent)?;
+        let claude = config::load(&self.paths.config).map(|c| c.claude).unwrap_or_default();
+        let scope = HistoryScope { pass_env: claude.pass_env };
+        let c = s.held_pair().conversation().to_string();
+        let open = match adapter.open_sessions(&scope, Some(&c)) {
+            None => gate::Elsewhere::Unknown,
+            Some(mut by) => by.remove(&c).map_or(gate::Elsewhere::Closed, gate::Elsewhere::Open),
+        };
+        match gate::send(open) {
+            gate::Gate::Open(at) => Err(Self::block(s, code::AGENT_SESSION_OPEN, t!("hub.agent_session_open_send", id = c, pid = at.pid, kind = or_dash(&at.kind), entrypoint = or_dash(&at.entrypoint), cwd = or_dash(&at.cwd)).into_owned())),
+            _ => {
+                s.clear_launch_block();
+                Ok(())
+            }
+        }
+    }
+
+    /// 띄우기·보내기 문이 막았다: 앞에 막은 까닭과 다르면 세션에도 같은 글의 `error`를 남긴다 (우편함을 다시 전할 때마다 되풀이하지 않게)
+    fn block(s: &Session, code: i64, msg: String) -> RpcError {
+        if s.note_launch_block(&msg) {
+            s.emit(EventBody::error(msg.clone()));
+        }
+        rpc_err(code, msg)
     }
 
     /// 프로세스가 없으면 띄운다 (한 번 띄운 적이 있으면 이어가기로, fork할 차례면 fork로). `prompt_lock`을 쥔 채 부른다.
@@ -705,12 +741,7 @@ impl Hub {
             // 띄우기에는 늘 띄우는 길이 온다 (표)
             _ => pair::Launch::New(s.id.clone()),
         };
-        let blocked = |code: i64, msg: String| {
-            if s.note_launch_block(&msg) {
-                s.emit(EventBody::error(msg.clone()));
-            }
-            Err(rpc_err(code, msg))
-        };
+        let blocked = |code: i64, msg: String| Err(Self::block(s, code, msg));
         let record = |c: &str| match adapter.history_presence(scope, c, &s.cwd) {
             Presence::Present => gate::Record::Present,
             Presence::Absent => gate::Record::Absent,

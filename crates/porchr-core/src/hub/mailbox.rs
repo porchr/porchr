@@ -186,7 +186,7 @@ impl Hub {
         if !self.listed(s) || s.state().in_turn() || s.info().queued_messages == 0 {
             return Ok(vec![]);
         }
-        self.ensure_process(s).map_err(|e| Self::foreign(e, lang))?;
+        self.ensure_sendable(s).map_err(|e| Self::foreign(e, lang))?;
         if !self.listed(s) {
             // 띄우는 사이에 지웠다: 지우기는 프로세스가 없어 그냥 지나갔다. 띄운 것을 닫는다 (검토 R8)
             s.with_process(|p| p.close_input());

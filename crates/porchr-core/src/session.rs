@@ -609,6 +609,11 @@ impl Session {
         true
     }
 
+    /// 막은 까닭을 잊는다 (띄웠거나 보냈다: 다음에 막히면 다시 남긴다)
+    pub(crate) fn clear_launch_block(&self) {
+        self.launch_block.lock().unwrap().take();
+    }
+
     /// 짝 상태를 바꾼다 (fork한 대화가 생겼다): `started`·`agentSessionId`·`forkAgentSession`을 적고 목록에 알린다
     pub(crate) fn set_pair(&self, pair: &crate::domain::pair::Pair) {
         let w = pair.fields();
@@ -773,7 +778,7 @@ impl Session {
     /// 하고(권한 모드 바꾸기 등) 질문 없이 끝난 프로세스의 대화는 이어갈 수 없다 (로드맵 U-b)
     pub fn set_process(&self, p: Box<dyn AgentProcess>, decided: Option<porchr_proto::EffectiveMode>) -> Result<()> {
         *self.process.lock().unwrap() = Some(p);
-        self.launch_block.lock().unwrap().take();
+        self.clear_launch_block();
         self.suggestions_ready.store(false, Ordering::SeqCst);
         {
             let mut g = self.inner.lock().unwrap();

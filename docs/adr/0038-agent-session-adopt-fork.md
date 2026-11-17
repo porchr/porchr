@@ -66,3 +66,12 @@
 - **오류 코드:** 아직 대화가 없는 세션의 fork는 `INVALID_PARAMS`, 기록이 지워진 대화는 `AGENT_SESSION_MISSING`(이어 가기·fork의 글이 다르다), 이름이 여럿에 맞으면 `SESSION_AMBIGUOUS`(글에 `id (폴더, 고친 때)` 줄)
 - **CLI:** `porchr agent-sessions [--all] [--json]`, `porchr new --agent-session <id|이름> [--fork] [--cwd 폴더]`(이어받았으면 새 세션 id, 이미 가진 porchr 세션이 있으면 그 세션 id와 종료 코드 3, porchr 밖에서 열려 있으면 종료 코드 4), `porchr fork <세션>`
 - **시험:** 가짜 claude는 `PORCHR_FAKE_HISTORY`일 때만 기록을 흉내 낸다. 가짜 claude로 코어를 띄우는 시험은 `HOME`(과 `CLAUDE_CONFIG_DIR`)을 빈 임시 폴더로 준다: 코어가 그 자리를 읽으므로, 진짜 `~/.claude`가 읽히면 가짜 세션의 대화가 "없음"이라 이어 가기가 막힌다
+
+## 추가 (2026-11-18): 떠 있는 동안에도, 보낼 때마다
+결정 4의 "다시 띄울 때마다"만으로는 모자랐다. Claude Code 2.1.326은 porchr의 claude가 그 대화를 열고 쉬는 동안 터미널에서 같은 대화를 `claude --resume <id>`로 열어도 막지 않는다 (`~/.claude/sessions/`에 같은 `sessionId`의 `sdk-cli`·`cli` 둘). 그 뒤 porchr에서 보낸 질문은 이미 떠 있는 claude로 가서 턴이 돌았다: 한 대화에 두 프로세스가 같이 쓴다. porchr는 다시 띄우지 않았으니 결정 4의 확인을 거치지 않았다.
+
+- **보낼 때마다 본다:** 사용자 질문, 우편함 글, 사용량 한도 뒤 이어 가기([0037](0037-usage-limit-auto-continue.md))를 보내기 전에, 프로세스가 이미 떠 있어도 그 대화를 porchr 밖에서 연 프로세스가 있는지 본다 (결정 8과 같은 `sessions/<pid>.json` 읽기, porchr가 띄운 claude는 뺀다). 프로세스가 없으면 지금처럼 띄우는 문이 본다
+- **열려 있으면:** 보내지 않고(턴을 열지 않는다) `AGENT_SESSION_OPEN`, 세션에도 같은 글의 `error` (같은 까닭은 한 번, 보내고 나면 잊는다). 글은 "보내지 않았다"로 시작한다 (띄울 때는 "이어 가지 않았다"). 떠 있는 porchr의 claude는 그대로 둔다 (닫고 다시 띄워도 같은 문에 막힌다). 고르는 것은 결정 4와 같다: 그 프로세스를 닫고 다시 보내기·이 세션 fork·그만. porchr-ui는 질문이 `AGENT_SESSION_OPEN`으로 막히면 이미 그 충돌 창을 연다
+- **우편함 글:** 바로 전하지 못한 글은 띄우기가 막혔을 때처럼 넣지 않고 보낸 쪽에 "전하지 못했다". 턴 도중에 와서 쌓인 글은 우편함에 남고 다음에 전할 때(턴 끝, 새 글, 코어 시작) 다시 본다
+- **보지 않는 것:** 권한 모드 바꾸기·파일 후보·제목처럼 대화에 턴을 더하지 않는 제어 요청. 열렸는지 모르면(파일을 못 읽는다) 보낸다
+- 같이 여는 것을 막는 일 자체는 그 CLI의 몫이다 (PHILOSOPHY 4번). porchr는 제 쪽에서 섞지 않기만 한다

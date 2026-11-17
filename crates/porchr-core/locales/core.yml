@@ -166,6 +166,9 @@ hub.fork_source_missing:
 hub.agent_session_open:
   en: "did not resume: agent conversation %{id} is open outside porchr (pid %{pid}, %{kind}, %{entrypoint}, folder %{cwd}). Resuming it here too would mix the two conversations: close that process and send again, or fork this session"
   ko: "이어 가지 않았다: 에이전트 대화 %{id}이 porchr 밖에서 열려 있다 (pid %{pid}, %{kind}, %{entrypoint}, 폴더 %{cwd}). 여기서도 이으면 두 대화가 섞인다: 그 프로세스를 닫고 다시 보내거나 이 세션을 fork한다"
+hub.agent_session_open_send:
+  en: "did not send: agent conversation %{id} is also open outside porchr (pid %{pid}, %{kind}, %{entrypoint}, folder %{cwd}) while this session's agent is running. Sending here too would mix the two conversations: close that process and send again, or fork this session"
+  ko: "보내지 않았다: 이 세션의 에이전트가 떠 있는데 에이전트 대화 %{id}이 porchr 밖에서도 열려 있다 (pid %{pid}, %{kind}, %{entrypoint}, 폴더 %{cwd}). 여기서도 보내면 두 대화가 섞인다: 그 프로세스를 닫고 다시 보내거나 이 세션을 fork한다"
 hub.agent_session_taken:
   en: "did not start: agent conversation %{id} goes with porchr session %{owner} (one agent session goes with one porchr session only, the one made later)"
   ko: "띄우지 않았다: 에이전트 대화 %{id}은 porchr 세션 %{owner}이 가지고 있다 (한 에이전트 세션은 porchr 세션 하나에만, 나중에 만든 세션이 가진다)"

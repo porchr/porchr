@@ -173,7 +173,7 @@ porchr는 Claude Code의 파일을 **읽기만 한다** (고쳐 쓰지 않는다
 | 어디 | 무엇 | 값 |
 |---|---|---|
 | 원본 줄마다 | `ts`, `dir` | porchr가 주고받은 시각(ms), `in`(porchr → CLI 표준 입력)·`out`(CLI 표준 출력)·`err`(CLI 표준 에러) |
-| 원본 `in` 줄 | `by` | `user`(사용자가 한 것: 보낸 글, 권한·질문 답, 턴 멈추기, 직접 넘긴 흐름 보고, 권한 모드 바꾸기, `@` 후보, 세션 이름 바꾸기), `porchr`(porchr가 스스로: `initialize`, `mcp_status`, `get_settings`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기, 사용량 한도가 풀린 뒤 이어 가는 글, 세션 제목 묻기, 프로세스가 없을 때 바꾼 이름을 띄운 뒤 알리기) 또는 `agent`(다른 세션의 에이전트가 보낸 우편함 글, sub의 끝 보고, 앞 단계 에이전트의 흐름 보고) |
+| 원본 `in` 줄 | `by` | `user`(사용자가 한 것: 보낸 글, 권한·질문 답, 턴 멈추기, 직접 넘긴 흐름 보고, 권한 모드 바꾸기, `@` 후보, 세션 이름 바꾸기), `porchr`(porchr가 스스로: `initialize`, `mcp_status`, `get_settings`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기, 사용량 한도가 풀린 뒤 이어 가는 글, 세션 제목 묻기, 프로세스가 없을 때 바꾼 이름을 띄운 뒤 알리기, 이어받은 세션의 앞 대화 받기(`export_conversation`)) 또는 `agent`(다른 세션의 에이전트가 보낸 우편함 글, sub의 끝 보고, 앞 단계 에이전트의 흐름 보고) |
 | 원본 `in` 줄 (`by: agent`) | `fromSession` | 보낸 세션. 여러 세션의 글을 한 턴에 묶었으면 맨 앞 글의 세션 (글마다의 보낸 세션은 `session_message` 이벤트) |
 | 원본 `in` 줄 (`by: user`) | `client` | 그 일을 한 클라이언트가 `core.hello`에서 알린 이름 그대로 (`porchr-ui`, `porchr-cli`). hello를 하지 않은 연결이면 없다 |
 | 원본, CLI를 띄울 때마다 한 줄 | 실행 머리줄 `{"ts","dir":"run","format","porchr","adapter","adapterVersion","launchId"}` | 원본 형식(2), porchr 버전, 어댑터 이름·버전, 실행 id. 다음 머리줄까지의 줄은 그 실행의 것이다 |
@@ -184,6 +184,7 @@ porchr는 Claude Code의 파일을 **읽기만 한다** (고쳐 쓰지 않는다
 | `events.jsonl`의 `session_cleared` | `clearedTo`(앞 세션 끝)·`clearedFrom`(새 세션 맨 앞), `trigger` | `/clear`로 갈린 두 세션. `trigger`는 Claude의 `conversation_reset.trigger` 그대로 |
 | `events.jsonl`의 `agent_session_adopted` | `agentSessionId`, `cwd`, `fork`, `title` | 이어받은 세션 맨 앞에 하나 (fork면 fork한 원래 세션, `title`은 이어받을 때 그 CLI가 보이던 이름 그대로) |
 | `events.jsonl`의 `prior_conversation` | `agentSessionId`, `text` 또는 `error`, `defaultFilename` | 이어받은 세션을 띄운 뒤 하나. `text`는 Claude Code가 내보낸 글 그대로 (`export_conversation`), 받지 못하면 `error`에 까닭 (Claude Code의 거절 글 그대로) |
+| `events.jsonl`의 `session_renamed` | `title`, `source`(`agent`·`user`), `previous` | 보이는 세션 이름이 바뀔 때마다 (claude가 지은 제목, 사용자가 바꾼 이름). 기록용이다 |
 | `events.jsonl`의 `session_forked` | `forkedTo`(앞 세션 끝)·`forkedFrom`(새 세션 맨 앞) | `porchr fork`로 이어진 두 세션 |
 | `session.json` | `forkAgentSession`, `forkedFrom` | 다음에 띄울 때 fork할 대화 (fork한 대화의 첫 턴이 끝나면 지운다), fork로 연 앞 세션 |
 | `events.jsonl`의 `session_message` | `messageId`, `fromSessionId`, `kind`(`message`·`result`·`handoff`), `text`, `sentTs`, 끝 보고면 `stopReason`·`isError` | 우편함 글로 연 턴 맨 앞에 글마다 하나. `text`는 보낸 글 그대로 (끝 보고는 sub의 마지막 글, 흐름 보고는 보고 파일의 글 그대로) |

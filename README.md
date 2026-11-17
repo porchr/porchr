@@ -203,15 +203,17 @@ The same idea for the stored original ([ADR-0031](docs/adr/0031-store-format.md)
 - Call LLM APIs directly or handle login tokens
 - Install, update, or configure Claude Code
 - Approve permission requests for you
+- Rebuild what an agent CLI already does inside one session (subagents, scheduled runs, worktree management). porchr keeps only the work between sessions (creating, linking, messaging, waiting) ([ADR-0035](docs/adr/0035-session-orchestration.md))
 
 ## Not yet
 
-These are planned after 0.1.0 and not in it:
+Not in 0.1.0:
 
 - **native mode:** running an agent's own TUI in a PTY owned by the core, viewed with `porchr attach`
 - Other agent CLIs (Codex, Grok, …) through more adapters
-- Handing work between agents, orchestration across sessions (being added in roadmap P4: main and sub sessions, the mailbox and flows are in; this line gets fixed in P4-5)
 - A stable plugin API for porchr-ui (it may change until then)
+- Choosing among several flow templates, approving a skipped step, going back to an earlier step, a git branch or worktree per flow: to be decided after real use ([ADR-0036](docs/adr/0036-flow-handoff.md)). The template today suggests names and an order; it doesn't enforce the order
+- A task DAG and task state model (porchr would then own what gets split off to whom): looked at again when there is a need ([ADR-0035](docs/adr/0035-session-orchestration.md))
 
 ## Philosophy and design records
 

@@ -29,12 +29,14 @@ In the state folder:
 
 | Path | What |
 |---|---|
-| `sessions/<id>/` | One session: `session.json`, `events.jsonl` (common events), `raw.jsonl` and compressed `raw.NNNN.jsonl.zst` (the raw log: lines exchanged with the agent CLI), `board.md` (context board) |
+| `sessions/<id>/` | One session: `session.json`, `events.jsonl` (common events), `raw.jsonl` and compressed `raw.NNNN.jsonl.zst` (the raw log: lines exchanged with the agent CLI), `board.md` (context board), `inbox.jsonl` (mailbox messages not delivered yet; no file when empty) |
+| `flows/<id>/` | One flow: `flow.json` and one report `NN-name.md` per step ([flows](#flow)) |
 | `logs/core.log` | Core log. Config file problems the core finds are written here too |
 | `setup.json` | First-run answer (the permission mode for new sessions) |
 | `trash/<id>/` | Deleted sessions (`porchr rm`, deleting in the session tree). To restore one, stop the core and move it back to `sessions/` |
 | `index.sqlite` | Search index. It can be deleted: `porchr stop`, then `porchr reindex` rebuilds it from the sessions |
 | `commands.json` | Slash command lists remembered per agent and folder (for completion before the first prompt) |
+| `folder-order.json` | The folder order you set in the session tree (`porchr ls` uses it too). Folders not in it follow by name |
 | `usage.json` | The latest subscription usage per agent, as the agent CLI last reported it from any session (`porchr usage`, the header line). It can be deleted with the core stopped: it fills again when the agent next reports |
 
 Other variables, for development and diagnosis:
@@ -90,7 +92,7 @@ For Claude Code sessions.
 | `default_permission_mode` | `"manual"`, `"auto"`, `"acceptEdits"`, `"plan"`, `"dontAsk"`, `"bypassPermissions"` | none | Permission mode for new sessions, passed as `claude --permission-mode`. It wins over the first-run answer, and while it is set the first-run window doesn't open. Any other value stops the session's claude from starting, with an error. See [What wins](#what-wins) |
 | `prompt_suggestions` | bool | `true` | Passes `--prompt-suggestions true`: at the end of a turn claude suggests the next prompt, and porchr-ui shows it dimmed in an empty input box (Tab takes it). The same model makes the suggestion, so it uses a little more of your usage. `false` turns it off |
 | `pass_env` | list of names | `[]` | Environment variables to pass to claude although porchr removes them. porchr removes `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`, so that variables from wherever the core was started don't leak in and an API key doesn't replace your subscription login. Exact names, no patterns. Other variables are passed anyway. The values come from the core's environment. Passing `CLAUDE_CONFIG_DIR` also moves where porchr reads Claude Code's records (the adopt list, the checks before resuming) to that folder (otherwise `~/.claude`, [README](../README.md#claude-code-files-porchr-reads)) |
-| `session_title` | bool | `true` | Right after a session's first prompt is sent, porchr asks claude once for a session title (`generate_session_title`, while the turn runs; claude answers in about a second) and uses it as the session name (without an answer, again at the next prompt, up to 3 times). It is one small model call, so it uses a little of your usage. Claude Code keeps the title in its own record too (`ai-title`). A name you give (`porchr rename`, porchr-ui) always wins. A prompt that is only a slash command is skipped and the next prompt is used. The first prompt itself never becomes the name: with `false`, or when no title comes, the session has no name and shows its id. If the file can't be read (a config error), porchr doesn't ask |
+| `session_title` | bool | `true` | Right after a session's first prompt is sent, porchr asks claude once for a session title (`generate_session_title`, while the turn runs; claude answers in about a second) and uses it as the session name (without an answer, it asks again; when claude answers with no title, say for a short prompt, it asks again with the next prompt's text; up to 3 times in all). It is one small model call, so it uses a little of your usage. Claude Code keeps the title in its own record too (`ai-title`). A name you give (`porchr rename`, porchr-ui) always wins. A prompt that is only a slash command is skipped and the next prompt is used. The first prompt itself never becomes the name: with `false`, or when no title comes, the session has no name and shows its id. If the file can't be read (a config error), porchr doesn't ask |
 | `auto_continue_at_usage_limit` | bool | Claude Code's `autoContinueAtUsageLimit`, else `true` | When a turn ends at a subscription usage limit (the 5-hour limit etc.), porchr waits until the limit resets and continues a minute later with the message the Claude Code terminal sends in that case (`claude -p` doesn't do this itself). Up to 3 times in a row (a message you send counts again); a limit more than 24 hours away isn't waited for; another message sent first, stopping a turn (`porchr cancel`, porchr-ui's stop key), closing the process, or a core restart ends the wait. Without this key porchr follows Claude Code's own setting (`false` in any of its settings files turns it off, as in Claude Code). Recorded as `auto_continue` events ([ADR-0037](adr/0037-usage-limit-auto-continue.md)) |
 
 The names removed and passed (never the values) are recorded every time claude starts, in the session's `agent_launch` event (`porchr events <session>`). Everything porchr adds to claude's input is in the core README: [What porchr adds to claude](../README.md#what-porchr-adds-to-claude) ([ADR-0023](adr/0023-agent-io-as-is.md)).
@@ -108,7 +110,7 @@ Read only by porchr-ui (the core accepts the table without looking inside).
 | `input` | `"show"`, `"hide"` | `"show"` | Whether the input box is shown at start. `porchr ui --input show\|hide` wins. A hidden input box comes back with `input.toggle` (porchr-nvim `<leader>ui`) |
 | `theme` | string | `"terminal"` | Theme name. See [Themes](#themes) |
 | `icons` | `"plain"`, `"nerd"` | `"plain"` | `nerd` uses Nerd Font glyphs (session states, tree folders, tools, block markers, the agent line). The terminal decides the font |
-| `transparent` | true, false | `false` | Don't paint the theme's background (`Normal`'s bg). Floating windows, the selected line and search highlights keep theirs. The window opacity is the terminal's (Ghostty `background-opacity`): a terminal doesn't make painted cells transparent, so a theme that paints its background (catppuccin) hides it |
+| `transparent` | bool | `false` | Don't paint the theme's background (`Normal`'s bg). Floating windows, the selected line and search highlights keep theirs. The window opacity is the terminal's (Ghostty `background-opacity`): a terminal doesn't make painted cells transparent, so a theme that paints its background (catppuccin) hides it |
 
 ### [board]
 
@@ -132,7 +134,7 @@ Read only by porchr-ui (the core accepts the table without looking inside).
 
 ### [orchestration]
 
-Coordination between sessions: sub sessions and the session mailbox ([ADR-0035](adr/0035-session-orchestration.md)).
+Coordination between sessions: sub sessions ([ADR-0018](adr/0018-main-sub-sessions.md)) and the session mailbox ([ADR-0035](adr/0035-session-orchestration.md)).
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
@@ -314,7 +316,7 @@ Follows `lang`:
 Never follows `lang`:
 
 - Agent output. It is never translated. porchr doesn't change the `LANG` it passes to claude, and Claude answers in whatever language it does
-- Text sent to Claude: the MCP instructions, tool descriptions, the board tools' results and errors, and the text porchr sends when you decline a permission request or a question. These are English only. The instructions ask Claude to write board items in the language of the conversation
+- Text sent to Claude: the MCP instructions, tool descriptions, the porchr tools' results and errors, porchr's frame around mailbox messages and flow reports, the message that continues after a usage limit, and the text porchr sends when you decline a permission request or a question. These are English only. The instructions ask Claude to write board items in the language of the conversation
 - Homebrew's messages (brew shows them as they are)
 
 When you change it, the core uses the new language about a second after you save, for new text (text already in the records stays). The CLI and the install script use it from their next run, porchr-ui and porchr-nvim from the next porchr-ui start.
@@ -340,6 +342,8 @@ prompt_suggestions = false
 session_title = false
 # Pass this to claude although porchr removes ANTHROPIC*
 pass_env = ["ANTHROPIC_BASE_URL"]
+# Don't continue when a usage limit resets (without this key, Claude Code's autoContinueAtUsageLimit decides)
+auto_continue_at_usage_limit = false
 
 [ui]
 # Without this key, the installed porchr-nvim. Writing the list replaces it
@@ -353,6 +357,8 @@ input = "show"
 theme = "catppuccin-mocha"
 # Only in a terminal with a Nerd Font
 icons = "nerd"
+# true: don't paint the theme's background (so the terminal's background opacity shows)
+transparent = false
 
 [board]
 # Added to every session's context board, after the four default sections
@@ -368,10 +374,14 @@ raw_keep_days = 90
 [orchestration]
 # Don't accept messages sent by other sessions' agents (default "accept")
 inbound = "refuse"
+# When a sub an agent spawned ends its turn, its last message goes to the main's inbox (false: only session_wait gets it)
+notify_parent = true
 # How many subs of one main run at once (default 4)
 max_running_subs = 2
 
 [flow]
+# Ask you when an agent hands off (false: hand off without asking)
+gate = true
 # The flow template (default: Understand the request → Analysis → Research → Review the approach → Orchestration plan → Start the work)
 steps = [{ name = "Survey", desc = "Find what exists and write it down." }, { name = "Build" }, { name = "Review" }]
 ```

@@ -29,12 +29,14 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 
 | 자리 | 무엇 |
 |---|---|
-| `sessions/<id>/` | 세션 하나: `session.json`, `events.jsonl`(공통 이벤트), `raw.jsonl`과 압축한 `raw.NNNN.jsonl.zst`(원본: 에이전트 CLI와 주고받은 줄), `board.md`(맥락 보드) |
+| `sessions/<id>/` | 세션 하나: `session.json`, `events.jsonl`(공통 이벤트), `raw.jsonl`과 압축한 `raw.NNNN.jsonl.zst`(원본: 에이전트 CLI와 주고받은 줄), `board.md`(맥락 보드), `inbox.jsonl`(아직 전하지 않은 우편함 글, 비면 없다) |
+| `flows/<id>/` | 흐름 하나: `flow.json`과 단계마다 보고 `NN-이름.md` ([흐름](#flow)) |
 | `logs/core.log` | 코어 기록. 코어가 찾은 설정 파일 문제도 여기에 적는다 |
 | `setup.json` | 처음 실행 답 (새 세션의 권한 모드) |
 | `trash/<id>/` | 지운 세션 (`porchr rm`, 세션 트리에서 지우기). 되살리려면 코어를 끄고 `sessions/`로 되돌린다 |
 | `index.sqlite` | 검색 색인. 지워도 된다: `porchr stop` 뒤 `porchr reindex`가 세션 기록에서 다시 만든다 |
 | `commands.json` | 에이전트·폴더마다 기억한 슬래시 명령 목록 (첫 질문 전 자동완성에 쓴다) |
+| `folder-order.json` | 세션 트리에서 옮긴 폴더 차례 (`porchr ls`도 같은 차례). 적히지 않은 폴더는 그 뒤에 이름순 |
 | `usage.json` | 에이전트마다 어느 세션에서든 에이전트 CLI가 마지막으로 알린 구독 사용률 (`porchr usage`, 머리줄). 코어를 끄고 지워도 된다: 에이전트가 다음에 알리면 다시 찬다 |
 
 그 밖의 변수 (개발·진단용):
@@ -90,7 +92,7 @@ Claude Code 세션의 설정이다.
 | `default_permission_mode` | `"manual"`, `"auto"`, `"acceptEdits"`, `"plan"`, `"dontAsk"`, `"bypassPermissions"` | 없음 | 새 세션의 권한 모드. `claude --permission-mode`로 넘긴다. 처음 실행 답보다 먼저고, 이 값이 있는 동안 처음 실행 창은 뜨지 않는다. 다른 값이면 그 세션의 claude를 띄우지 않고 오류를 알린다. [무엇이 이기나](#무엇이-이기나) 참고 |
 | `prompt_suggestions` | bool | `true` | `--prompt-suggestions true`를 넘긴다: 턴이 끝나면 claude가 다음 질문을 짐작하고, porchr-ui가 빈 입력창에 흐리게 보인다 (Tab으로 받는다). 같은 모델이 만들어서 사용량이 조금 더 든다. `false`면 끈다 |
 | `pass_env` | 이름 목록 | `[]` | porchr가 빼는 환경 변수라도 claude에 넘길 이름. porchr는 claude의 환경에서 `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`을 뺀다. 코어를 띄운 곳의 변수가 물려 들어가지 않게, API 키가 구독 로그인을 대신하지 않게 하려는 것이다. 이름은 정확히 같아야 한다 (패턴은 안 된다). 다른 변수는 원래 넘어간다. 값은 코어의 환경에서 온다. `CLAUDE_CONFIG_DIR`를 넘기면 porchr가 읽는 Claude Code 기록 자리(이어받기 목록·이어 가기 전 확인)도 그 폴더가 된다 (넘기지 않으면 `~/.claude`, [README](../README.ko.md#porchr가-읽는-claude-code-파일)) |
-| `session_title` | bool | `true` | 세션의 첫 질문을 보내자마자 claude에 세션 제목을 한 번 물어(`generate_session_title`, 턴이 도는 동안, 1초쯤에 답한다) 세션 이름으로 쓴다 (답을 받지 못하면 다음 질문에 다시, 3번까지). 작은 모델 호출 하나라 사용량이 조금 든다. Claude Code 자기 기록에도 그 제목이 남는다 (`ai-title`). 사용자가 정한 이름(`porchr rename`, porchr-ui)이 늘 이긴다. 슬래시 명령뿐인 질문은 건너뛰고 다음 질문의 글로 묻는다. 첫 질문 자체는 이름이 되지 않는다: `false`이거나 제목이 오지 않으면 이름이 없고 세션 id를 보인다. 파일을 읽지 못하면(설정 오류) 묻지 않는다 |
+| `session_title` | bool | `true` | 세션의 첫 질문을 보내자마자 claude에 세션 제목을 한 번 물어(`generate_session_title`, 턴이 도는 동안, 1초쯤에 답한다) 세션 이름으로 쓴다 (답을 받지 못하면 다시, claude가 제목 없음으로 답하면(짧은 질문 등) 다음 질문의 글로 다시, 합쳐 3번까지). 작은 모델 호출 하나라 사용량이 조금 든다. Claude Code 자기 기록에도 그 제목이 남는다 (`ai-title`). 사용자가 정한 이름(`porchr rename`, porchr-ui)이 늘 이긴다. 슬래시 명령뿐인 질문은 건너뛰고 다음 질문의 글로 묻는다. 첫 질문 자체는 이름이 되지 않는다: `false`이거나 제목이 오지 않으면 이름이 없고 세션 id를 보인다. 파일을 읽지 못하면(설정 오류) 묻지 않는다 |
 | `auto_continue_at_usage_limit` | bool | Claude Code 설정 `autoContinueAtUsageLimit`, 그것도 없으면 `true` | 턴이 구독 사용량 한도(5시간 등)로 끝나면 한도가 풀리길 기다렸다가 1분 뒤 Claude Code 터미널이 그때 보내는 글로 이어 간다 (`claude -p`는 스스로 하지 않는다). 잇달아 3번까지(글을 보내면 다시 센다), 24시간 넘게 남은 한도는 기다리지 않는다, 다른 글이 먼저 가거나 턴 멈추기(`porchr cancel`, porchr-ui 턴 멈추기 키)·프로세스 닫기·코어 다시 띄우기로 기다리기가 끝난다. 이 키가 없으면 Claude Code 자기 설정을 따른다 (Claude Code처럼 어느 설정 파일이든 `false`면 끔). `auto_continue` 이벤트로 남는다 ([ADR-0037](adr/0037-usage-limit-auto-continue.md)) |
 
 뺀 이름과 넘긴 이름(값은 남기지 않는다)은 claude를 띄울 때마다 그 세션의 `agent_launch` 이벤트에 남는다 (`porchr events <세션>`). porchr가 claude 입력에 더하는 것 전부는 코어 README의 [porchr가 claude에 더하는 것](../README.ko.md#porchr가-claude에-더하는-것)에 있다 ([ADR-0023](adr/0023-agent-io-as-is.md)).
@@ -108,7 +110,7 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 | `input` | `"show"`, `"hide"` | `"show"` | 켤 때 입력창을 보일지. `porchr ui --input show\|hide`가 먼저다. 숨긴 입력창은 `input.toggle`(porchr-nvim `<leader>ui`)로 다시 띄운다 |
 | `theme` | 글 | `"terminal"` | 테마 이름. [테마](#테마) 참고 |
 | `icons` | `"plain"`, `"nerd"` | `"plain"` | `nerd`면 Nerd Font 글리프를 쓴다 (세션 상태, 트리 폴더, 도구, 블록 머리표, 에이전트 줄). 글꼴은 터미널이 정한다 |
-| `transparent` | true, false | `false` | 테마의 바탕색(`Normal`의 bg)을 칠하지 않는다. 떠 있는 창·고른 줄·찾기 칠하기의 바탕은 그대로. 창의 불투명도는 터미널이 정한다 (Ghostty `background-opacity`): 터미널은 칠한 칸에 투명도를 주지 않아서 바탕을 칠하는 테마(catppuccin)에서는 비치지 않는다 |
+| `transparent` | bool | `false` | 테마의 바탕색(`Normal`의 bg)을 칠하지 않는다. 떠 있는 창·고른 줄·찾기 칠하기의 바탕은 그대로. 창의 불투명도는 터미널이 정한다 (Ghostty `background-opacity`): 터미널은 칠한 칸에 투명도를 주지 않아서 바탕을 칠하는 테마(catppuccin)에서는 비치지 않는다 |
 
 ### [board]
 
@@ -132,7 +134,7 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 
 ### [orchestration]
 
-세션 사이의 조율: sub 세션과 세션 우편함 ([ADR-0035](adr/0035-session-orchestration.md)).
+세션 사이의 조율: sub 세션([ADR-0018](adr/0018-main-sub-sessions.md))과 세션 우편함 ([ADR-0035](adr/0035-session-orchestration.md)).
 
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
@@ -314,7 +316,7 @@ AgentBusy = { link = "Warn", bold = false }  # 따라가면서 조금 바꾼다
 `lang`을 따르지 않는 것:
 
 - 에이전트 출력. 번역하지 않는다. porchr는 claude에 넘기는 `LANG`을 바꾸지 않고, Claude는 Claude가 고른 언어로 답한다
-- Claude에게 가는 글: MCP 안내 글, 도구 설명, 보드 도구의 결과·오류 글, 권한 요청이나 질문을 거절할 때 porchr가 보내는 글. 영어 하나다. 안내 글은 Claude에게 보드 항목을 대화의 언어로 적으라고 한다
+- Claude에게 가는 글: MCP 안내 글, 도구 설명, porchr 도구의 결과·오류 글, 우편함 글·흐름 보고 앞의 porchr 틀, 사용량 한도가 풀린 뒤 이어 가는 글, 권한 요청이나 질문을 거절할 때 porchr가 보내는 글. 영어 하나다. 안내 글은 Claude에게 보드 항목을 대화의 언어로 적으라고 한다
 - Homebrew 안내 글 (brew가 그대로 보인다)
 
 고치면 코어는 저장한 뒤 1초쯤 뒤 새 글부터 새 언어로 쓴다 (기록에 이미 남은 글은 그대로). CLI와 설치 스크립트는 다음 실행부터, porchr-ui와 porchr-nvim은 다음에 porchr-ui를 띄울 때부터다.
@@ -340,6 +342,8 @@ prompt_suggestions = false
 session_title = false
 # porchr가 빼는 ANTHROPIC*이라도 이것은 claude에 넘긴다
 pass_env = ["ANTHROPIC_BASE_URL"]
+# 사용량 한도가 풀려도 이어 가지 않는다 (적지 않으면 Claude Code 설정 autoContinueAtUsageLimit를 따른다)
+auto_continue_at_usage_limit = false
 
 [ui]
 # 이 키가 없으면 깐 porchr-nvim. 목록을 적으면 이것으로 바뀐다
@@ -353,6 +357,8 @@ input = "show"
 theme = "catppuccin-mocha"
 # Nerd Font가 있는 터미널에서만
 icons = "nerd"
+# true면 테마 바탕색을 칠하지 않는다 (터미널의 배경 투명도가 보이게)
+transparent = false
 
 [board]
 # 모든 세션의 맥락 보드에 더하는 칸 (기본 넷 뒤에)
@@ -368,10 +374,14 @@ raw_keep_days = 90
 [orchestration]
 # 다른 세션의 에이전트가 보낸 글을 받지 않는다 (기본 "accept")
 inbound = "refuse"
+# 에이전트가 띄운 sub의 턴이 끝나면 마지막 글을 main 우편함에 (false면 session_wait로만 받는다)
+notify_parent = true
 # main 하나에 같이 도는 sub 수 (기본 4)
 max_running_subs = 2
 
 [flow]
+# 에이전트가 넘길 때 사용자에게 묻는다 (false면 묻지 않고 넘긴다)
+gate = true
 # 흐름 틀 (기본: 요청 파악 → 분석 → 리서치 → 처리 방향 검토 → 오케스트레이션 계획 → 작업 시작)
 steps = [{ name = "조사", desc = "Find what exists and write it down." }, { name = "구현" }, { name = "검토" }]
 ```

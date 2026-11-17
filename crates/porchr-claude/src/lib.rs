@@ -233,6 +233,7 @@ fn launch_record(bin: &str, spec: &SpawnSpec, args: Vec<LaunchArgs>, env: &Child
             "initialize",
             "mcp_status",
             normalize::GET_SETTINGS,
+            "interrupt",
             normalize::FILE_SUGGESTIONS,
             normalize::SET_PERMISSION_MODE,
             normalize::GENERATE_SESSION_TITLE,

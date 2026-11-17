@@ -7,9 +7,10 @@ Run coding-agent CLIs apart from their UI. porchr starts the agent CLI you alrea
 - **Close the UI, the agent keeps working.** Open it again, or another UI, and continue where you were. Several sessions run at once; a session tree, a session picker, and notifications tell you which one waits for an answer.
 - **Nothing the agent prints is edited or dropped.** porchr changes only how messages look. What porchr adds to the agent's input is listed [below](#what-porchr-adds-to-claude) and recorded every time ([PHILOSOPHY.md](PHILOSOPHY.md)).
 - **Search across sessions** and a **context board** per session (decisions, open questions, to-dos, notes) that Claude fills in through porchr's MCP tools and you edit too.
+- **Coordination between sessions.** Sub sessions under a main session, and messages between sessions through the core's mailbox: an agent spawns subs, sends to them, and waits for them with porchr's tools. A large piece of work goes as a **flow**, each step handed to a new main with a fresh context (you approve the handoff). Claude Code sessions made outside porchr can be adopted, and sessions forked.
 - **porchr doesn't stand between you and the agent's company.** Login, billing, and credentials stay with the CLI. porchr never approves anything for you and never turns on permission bypass by itself.
 
-**Status: 0.1.0, early.** macOS (arm64, x86_64) is tested; Linux builds from source but is not tested. The only agent is Claude Code (tested with 2.1.319; porchr does not check the version at run time). Text in English or Korean.
+**Status: 0.1.0, early.** macOS (arm64, x86_64) is tested; Linux builds from source but is not tested. The only agent is Claude Code (tested with 2.1.326; porchr does not check the version at run time). Text in English or Korean.
 
 | Repository | What it is |
 |---|---|

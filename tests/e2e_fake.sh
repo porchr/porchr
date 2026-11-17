@@ -26,7 +26,7 @@ export PORCHR_FAKE_ARGV_LOG="$TMP/argv.log" PORCHR_FAKE_ENV_LOG="$TMP/env.log"
 # 사용자의 실제 설정(~/.config/porchr/config.toml)이 시험에 끼어들지 않게 한다
 export PORCHR_CONFIG="$TMP/config.toml"
 # 에이전트 기록 (ADR-0038): 코어는 띄운 claude가 보는 자리를 읽는다 (CLAUDE_CONFIG_DIR는 자식에게 빼므로 $HOME/.claude). 사용자의 진짜
-# ~/.claude를 시험이 읽거나 쓰지 않게 HOME과 CLAUDE_CONFIG_DIR를 /tmp 아래 빈 폴더 하나로. 가짜 claude는 거기에 기록을 쓴다 (첫 글부터)
+# ~/.claude를 시험이 읽거나 쓰지 않게 HOME과 CLAUDE_CONFIG_DIR를 $TMPDIR 아래 시험 폴더의 빈 폴더 하나로. 가짜 claude는 거기에 기록을 쓴다 (첫 글부터)
 export HOME="$TMP/home" CLAUDE_CONFIG_DIR="$TMP/home/.claude" PORCHR_FAKE_HISTORY=1
 mkdir -p "$HOME"
 # 글을 맞대는 시험은 한국어로 (ADR-0032: lang이 없으면 영어). 설정을 쓸 때마다 맨 위에 둔다
@@ -585,7 +585,7 @@ m = l["mcpServers"][0]
 assert m["name"] == "porchr" and m["instructions"].startswith("porchr context board:") and "language of the conversation" in m["instructions"], m
 assert [t["name"] for t in m["tools"]] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"], "main에는 세션 조율 도구 넷과 흐름 넘기기도 (ADR-0035·0036)"
 assert m["allowedTools"] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_wait", "flow_handoff"], m["allowedTools"]
-assert l["controlRequests"] == ["initialize", "mcp_status", "get_settings", "file_suggestions", "set_permission_mode", "generate_session_title", "rename_session", "export_conversation"], l["controlRequests"]
+assert l["controlRequests"] == ["initialize", "mcp_status", "get_settings", "interrupt", "file_suggestions", "set_permission_mode", "generate_session_title", "rename_session", "export_conversation"], l["controlRequests"]
 outs = [e["payload"] for e in evs if e["kind"] == "agent_output"]
 assert any(o["kind"] == "stderr" and o["text"] == "가짜 경고: 무엇" for o in outs), outs
 assert any(o["kind"] == "task_notification" for o in outs), outs

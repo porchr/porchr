@@ -81,7 +81,7 @@ impl Hub {
     /// `session.file_suggestions`. Claude Code는 그 프로세스의 첫 요청이 색인을 만들기 시작하고 답은 기다리지 않는다 (첫 답은 비고, 빈 글이면
     /// 맨 위 항목만): 그 프로세스에서 비지 않은 답(빈 글이 아닌 질문의)을 받은 적이 없는데 답이 비면 조금 뒤 다시 묻는다. 받은 적이 있으면 빈 답은
     /// 그대로다. 답이 없거나·거절이거나·못 하는 어댑터면 폴더에서. 기준 폴더(`cwd`)는 CLI가 실은 그 프로세스의 지금 폴더(Claude Code는
-    /// 에이전트 셸의 지금 폴더: 세션 폴더와 다를 수 있다, 점검 C 고칠 것 2), 폴더에서 찾았으면 세션 폴더
+    /// 에이전트 셸의 지금 폴더: 세션 폴더와 다를 수 있다), 폴더에서 찾았으면 세션 폴더
     pub async fn file_suggestions(&self, s: &Arc<Session>, query: &str, by: &Author) -> FileSuggestionsResult {
         for attempt in 0..=SUGGEST_RETRIES {
             let Some(answer) = s.with_process(|p| p.control(ControlRequest::FileSuggestions { query: query.to_string() }, by)) else { break };
@@ -174,7 +174,7 @@ impl Hub {
 
     /// 질문을 보낸 뒤: 세션의 첫 질문이면 CLI에 제목을 묻는다 (porchr가 스스로, [`Session::take_title_request`]). 턴이 도는 동안 물어서
     /// 첫 턴이 길어도 곧 이름이 생긴다 (Claude Code 2.1.325는 턴 도중에도 1초쯤에 답하고 대화 기록에 남긴다, 로드맵 U-b2). 받은 제목(다듬어
-    /// 비지 않으면)은 자동 이름(출처 `agent`), 없으면(null) 그대로 (이름 없음: 세션 id). 답을 받지 못하면 그 턴 끝이나 다음 질문에 다시
+    /// 비지 않으면)은 자동 이름(출처 `agent`), 없으면(null) 다음 질문의 글로 다시 (그때까지 이름 없음: 세션 id). 답을 받지 못하면 그 턴 끝이나 다음 질문에 다시
     /// ([`crate::session::TITLE_TRIES`]번까지, 턴 끝에서도 이것을 부른다: 검토 R8). 설정(`[claude] session_title`)은 물을 때 읽고, 읽지 못하면 묻지 않는다
     pub(crate) fn title_after_prompt(&self, s: &Arc<Session>) {
         let enabled = || crate::config::load(&self.paths.config).map(|c| c.claude.session_title()).unwrap_or(false);
@@ -185,23 +185,23 @@ impl Hub {
         };
         let s = s.clone();
         when_answered(answer, TITLE_WAIT, move |r| {
-            let answered = match r {
-                Ok(ControlReply::Title(t)) => Some(t.and_then(|t| super::clean_title(Some(&t)))),
+            match r {
+                Ok(ControlReply::Title(t)) => match t.and_then(|t| super::clean_title(Some(&t))) {
+                    Some(title) => {
+                        if let Err(e) = s.title_answered(title) {
+                            plog!("{}", t!("session.meta_save_failed", id = s.id, error = format!("{e:#}")));
+                        }
+                    }
+                    // 제목 없음 (짧은 글 등): 다음 질문의 글로 다시
+                    None => s.title_declined(),
+                },
                 // 못 하는 어댑터: 다시 묻지 않는다
-                Err(ControlError::Unsupported) => Some(None),
-                Ok(_) => None,
+                Err(ControlError::Unsupported) => s.title_unsupported(),
+                Ok(_) => s.title_unanswered(),
                 Err(e) => {
                     plog!("{}", t!("session.title_failed", id = s.id, error = format!("{e:?}")));
-                    None
+                    s.title_unanswered();
                 }
-            };
-            match answered {
-                Some(title) => {
-                    if let Err(e) = s.title_answered(title) {
-                        plog!("{}", t!("session.meta_save_failed", id = s.id, error = format!("{e:#}")));
-                    }
-                }
-                None => s.title_unanswered(),
             }
         });
     }
@@ -810,6 +810,33 @@ pub(crate) mod tests {
         turn_end(&agent.sink(0));
         settle().await;
         assert_eq!(titles(&agent).len(), 3, "받은 뒤에는 턴 끝에 묻지 않는다");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// CLI가 제목 없음(null)으로 답하면 그 턴 끝에는 다시 묻지 않고 다음 질문을 보낼 때 그 질문의 글로 묻는다. 그동안 이름은 없다
+    #[tokio::test]
+    async fn a_null_title_asks_again_with_the_next_prompt() {
+        let agent = Scripted::new(|req| match req {
+            ControlRequest::GenerateTitle { description } if description.chars().count() < 10 => Ok(ControlReply::Title(None)),
+            r => name_script(r),
+        });
+        let (hub, root) = hub_with(&agent);
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let ui = Author::user(None);
+        hub.prompt(&s, "점검 시작해줘".into(), &ui).unwrap();
+        settle().await;
+        assert_eq!((s.info().title, crate::store::read_meta(s.dir()).unwrap().title_asked), (None, Some(false)), "제목 없음: 이름 없음, 아직 다 묻지 않았다");
+        turn_end(&agent.sink(0));
+        settle().await;
+        assert_eq!(titles(&agent).len(), 1, "그 턴 끝에는 같은 글로 묻지 않는다");
+        hub.prompt(&s, "로그인 화면의 비밀번호 칸 고치기".into(), &ui).unwrap();
+        settle().await;
+        assert_eq!(titles(&agent).iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["점검 시작해줘", "로그인 화면의 비밀번호 칸 고치기"], "다음 질문의 글로");
+        assert_eq!((s.info().title.as_deref(), crate::store::read_meta(s.dir()).unwrap().title_asked), (Some("T: 로그인 화면의 비밀번호 칸 고치기"), Some(true)));
+        turn_end(&agent.sink(0));
+        hub.prompt(&s, "셋째 질문은 묻지 않는다".into(), &ui).unwrap();
+        settle().await;
+        assert_eq!(titles(&agent).len(), 2, "받은 뒤에는 묻지 않는다");
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -122,11 +122,15 @@ struct TitleAsk {
     description: Option<String>,
     /// 물었고 답을 기다린다
     asking: bool,
-    /// 답을 받지 못한 수 ([`TITLE_TRIES`]가 되면 그만 묻는다)
+    /// 제목을 받지 못한 수: 답이 없었다·오류·제목 없음(null) ([`TITLE_TRIES`]가 되면 그만 묻는다)
     failures: u32,
+    /// 마지막으로 물은 때의 턴 번호
+    asked_turn: u64,
+    /// 이 턴의 글에 CLI가 제목 없음(null)으로 답했다: 그 턴 끝에는 다시 묻지 않고 다음 질문의 글로 묻는다
+    null_turn: Option<u64>,
 }
 
-/// CLI에 제목을 묻다가 답을 받지 못하면 다시 묻는 수 (턴 끝마다 한 번)
+/// CLI에 제목을 묻는 수: 제목을 받지 못하면(답이 없었다·오류는 같은 글로, 제목 없음은 다음 질문의 글로) 다시 묻는다
 pub const TITLE_TRIES: u32 = 3;
 
 /// CLI에 물을 제목 글의 길이 (글자, 넘으면 앞부분만)
@@ -605,6 +609,11 @@ impl Session {
         true
     }
 
+    /// 막은 까닭을 잊는다 (띄웠거나 보냈다: 다음에 막히면 다시 남긴다)
+    pub(crate) fn clear_launch_block(&self) {
+        self.launch_block.lock().unwrap().take();
+    }
+
     /// 짝 상태를 바꾼다 (fork한 대화가 생겼다): `started`·`agentSessionId`·`forkAgentSession`을 적고 목록에 알린다
     pub(crate) fn set_pair(&self, pair: &crate::domain::pair::Pair) {
         let w = pair.fields();
@@ -769,7 +778,7 @@ impl Session {
     /// 하고(권한 모드 바꾸기 등) 질문 없이 끝난 프로세스의 대화는 이어갈 수 없다 (로드맵 U-b)
     pub fn set_process(&self, p: Box<dyn AgentProcess>, decided: Option<porchr_proto::EffectiveMode>) -> Result<()> {
         *self.process.lock().unwrap() = Some(p);
-        self.launch_block.lock().unwrap().take();
+        self.clear_launch_block();
         self.suggestions_ready.store(false, Ordering::SeqCst);
         {
             let mut g = self.inner.lock().unwrap();
@@ -828,24 +837,40 @@ impl Session {
         (g.meta.started && canonical(chosen) != last).then(|| last.to_string())
     }
 
+    /// sub가 이어받을, 세션 안에서 바꾼 지금 모드 (ADR-0035 결정 1). 프로세스가 떠 있고 CLI가 그 프로세스의 모드를 알렸으면 그 모드:
+    /// 질문 전이어도 (질문을 보내기 전의 main에서 모드를 바꾼 뒤 sub를 만들면 sub는 부모 머리줄의 모드로 떠야 한다). 떠 있지 않으면 이어가면
+    /// 뜰 모드 ([`Self::changed_permission_mode`]: 질문 전 세션을 다시 띄우면 새 대화라 정한 모드). 정한 모드와 같거나 정한 모드가 없으면 없다
+    pub fn current_changed_permission_mode(&self, canonical: impl Fn(&str) -> String) -> Option<String> {
+        if self.has_process() {
+            let g = self.inner.lock().unwrap();
+            if let (Some(chosen), Some(now)) = (g.meta.permission_mode.as_deref(), g.cli_mode.as_deref()) {
+                return (canonical(chosen) != now).then(|| now.to_string());
+            }
+        }
+        self.changed_permission_mode(canonical)
+    }
+
     // ── 세션 이름과 에이전트 CLI (로드맵 U-b) ───────────────
 
     /// 질문을 보낸 뒤 (턴이 도는 동안 묻는다, 로드맵 U-b2): 세션의 첫 질문의 제목을 CLI에 물을 글 (그 턴을 연 글: 사용자 글, 우편함·흐름
     /// 턴은 틀 없는 글, 앞 4000글자). 슬래시 명령뿐인 질문·글로 열지 않은 턴은 건너뛰고 다음 질문에. 답을 받지 못했으면 다음 질문에 같은
-    /// 글로 다시. 물은 것은 답을 받았을 때 적는다 ([`Self::title_answered`]). 묻지 않고 지나가면(사용자 이름이 있다, `enabled`가 꺼졌다·
+    /// 글로 다시. CLI가 제목 없음(null)으로 답했으면 다음 질문의 글로 다시 (짧은 첫 질문 "점검 시작해줘"에 Claude Code 2.1.326이 null을
+    /// 줬다). 모두 [`TITLE_TRIES`]번까지. 물은 것은 제목을 받았을 때 적는다 ([`Self::title_answered`]). 묻지 않고 지나가면(사용자 이름이 있다, `enabled`가 꺼졌다·
     /// 설정을 읽지 못했다, 자동 이름이 이미 CLI 제목이다) 그때 적는다. 이 칸이 생기기 전 세션은 이름이 없을 때만 묻는다 (그전 세션은 첫 질문이
     /// 이름이었다). 제목을 받지 못한 세션의 자동 이름은 없다: 화면은 세션 id를 보인다 (첫 질문은 이름이 되지 않는다)
     pub fn take_title_request(&self, enabled: impl FnOnce() -> bool) -> Option<String> {
         let prompt = self.turn_prompt.lock().unwrap().clone();
         let mut t = self.title_ask.lock().unwrap();
-        let open = {
+        let (open, turn) = {
             let g = self.inner.lock().unwrap();
-            match g.meta.title_asked {
+            let open = match g.meta.title_asked {
                 Some(asked) => !asked,
                 None => g.meta.title.is_none() && g.meta.user_title.is_none(),
-            }
+            };
+            (open, g.meta.turns)
         };
-        if !open || t.asking {
+        // 제목 없음으로 답한 그 턴(의 끝)에는 같은 글로 다시 묻지 않는다: 다음 질문을 기다린다
+        if !open || t.asking || t.null_turn == Some(turn) {
             return None;
         }
         if t.description.is_none() {
@@ -868,25 +893,43 @@ impl Session {
             return None;
         }
         t.asking = true;
+        t.asked_turn = turn;
         t.description.clone()
     }
 
-    /// CLI가 제목 물음에 답했다 (제목이거나 없음, 못 하는 어댑터면 없음): 물은 것으로 적고, 제목(다듬은 것)이 있으면 자동 이름으로
-    pub fn title_answered(&self, title: Option<String>) -> Result<Option<porchr_proto::SessionRenamed>> {
+    /// CLI가 제목을 지었다: 물은 것으로 적고, 제목(다듬은 것)이 자동 이름이 된다
+    pub fn title_answered(&self, title: String) -> Result<Option<porchr_proto::SessionRenamed>> {
         *self.title_ask.lock().unwrap() = TitleAsk::default();
         self.mark_title_asked();
-        match title {
-            Some(t) => self.set_agent_title(t),
-            None => Ok(None),
-        }
+        self.set_agent_title(title)
     }
 
-    /// 제목 물음에 답을 받지 못했다 (답 없음, 오류): 다음 질문을 보낼 때 같은 글로 다시 묻는다. [`TITLE_TRIES`]번이면 그만 묻는다
+    /// 제목을 묻지 못하는 어댑터: 다시 묻지 않는다 (이름 없음: 화면은 세션 id)
+    pub fn title_unsupported(&self) {
+        *self.title_ask.lock().unwrap() = TitleAsk::default();
+        self.mark_title_asked();
+    }
+
+    /// CLI가 제목 없음(null)으로 답했다: 그 글로는 다시 묻지 않고 다음 질문을 보낼 때 그 질문의 글로 다시 묻는다. [`TITLE_TRIES`]번이면
+    /// 그만 묻는다 (이름 없음)
+    pub fn title_declined(&self) {
+        self.title_missed(|t| {
+            t.description = None;
+            t.null_turn = Some(t.asked_turn);
+        });
+    }
+
+    /// 제목 물음에 답을 받지 못했다 (답 없음, 오류): 다음 질문을 보낼 때(또는 그 턴 끝에) 같은 글로 다시 묻는다. [`TITLE_TRIES`]번이면 그만 묻는다
     pub fn title_unanswered(&self) {
+        self.title_missed(|_| {});
+    }
+
+    fn title_missed(&self, then: impl FnOnce(&mut TitleAsk)) {
         let give_up = {
             let mut t = self.title_ask.lock().unwrap();
             t.asking = false;
             t.failures += 1;
+            then(&mut t);
             t.failures >= TITLE_TRIES
         };
         if give_up {
@@ -1946,10 +1989,8 @@ mod tests {
     /// 있으면 묻지 않고 지나간다 (다시 보지 않는다). 이 칸이 생기기 전 세션은 묻지 않는다. 글은 앞 4000글자
     #[test]
     fn a_title_is_asked_with_the_first_prompt_until_an_answer_comes() {
-        let open = |m: SessionMeta| {
-            let dir = temp_dir();
-            Session::open(m, dir, &channels(), Arc::new(crate::index::NoIndex)).unwrap()
-        };
+        let dirs = crate::testdir::TestDirs::new("porchr-session-test");
+        let open = |m: SessionMeta| Session::open(m, dirs.dir(), &channels(), Arc::new(crate::index::NoIndex)).unwrap();
         let asked = |s: &Session| store::read_meta(s.dir()).unwrap().title_asked;
         let new = || SessionMeta { title_asked: Some(false), ..meta(true) };
         let s = open(new());
@@ -1966,11 +2007,17 @@ mod tests {
         s.title_unanswered();
         s.begin_turn("셋째");
         assert_eq!(s.take_title_request(|| true).as_deref(), Some("/tmp/a.txt 봐줘"), "답을 받지 못했으면 다음 질문에 같은 글로");
-        s.title_answered(None).unwrap();
-        assert_eq!(asked(&s), Some(true), "답(없음이어도)을 받으면 적는다 (코어가 다시 떠도)");
-        assert_eq!(s.info().title, None, "제목이 없다는 답: 이름 없음 (화면은 세션 id)");
+        s.title_answered("제목".into()).unwrap();
+        assert_eq!(asked(&s), Some(true), "제목을 받으면 적는다 (코어가 다시 떠도)");
+        assert_eq!((s.info().title.as_deref(), s.info().title_source), (Some("제목"), Some(TitleSource::Agent)));
         s.begin_turn("넷째");
         assert_eq!(s.take_title_request(|| true), None, "한 번만");
+        let s = open(new());
+        s.begin_turn("질문");
+        s.take_title_request(|| true).unwrap();
+        s.title_unsupported();
+        s.begin_turn("다음");
+        assert_eq!((s.take_title_request(|| true), asked(&s), s.info().title), (None, Some(true), None), "못 하는 어댑터: 다시 묻지 않는다, 이름 없음");
 
         let s = open(new());
         s.begin_turn("질문");
@@ -1997,6 +2044,49 @@ mod tests {
         let s = open(meta(true));
         s.begin_turn("이름 없는 옛 세션");
         assert_eq!(s.take_title_request(|| true).as_deref(), Some("이름 없는 옛 세션"), "칸이 없는 옛 세션도 이름이 없으면 묻는다");
+    }
+
+    /// CLI가 제목 없음(null)으로 답하면(짧은 첫 질문에 Claude Code가 그랬다) 그 턴 끝에는 다시 묻지 않고 다음 질문의 글로 묻는다.
+    /// 답 없음·제목 없음을 합쳐 3번까지. 그 사이 사용자 이름이 생기면 그만둔다. 답이 다음 턴이 열린 뒤에 오면 그 턴의 글로 (턴 끝에서)
+    #[test]
+    fn a_null_title_is_asked_again_with_the_next_prompt() {
+        let dirs = crate::testdir::TestDirs::new("porchr-session-test");
+        let open = |m: SessionMeta| Session::open(m, dirs.dir(), &channels(), Arc::new(crate::index::NoIndex)).unwrap();
+        let asked = |s: &Session| store::read_meta(s.dir()).unwrap().title_asked;
+        let new = || SessionMeta { title_asked: Some(false), ..meta(true) };
+        let s = open(new());
+        s.begin_turn("점검 시작해줘");
+        assert_eq!(s.take_title_request(|| true).as_deref(), Some("점검 시작해줘"));
+        s.title_declined();
+        assert_eq!((asked(&s), s.info().title), (Some(false), None), "제목 없음은 아직 물은 것으로 적지 않는다 (이름 없음: 세션 id)");
+        assert_eq!(s.take_title_request(|| true), None, "그 턴 끝에는 같은 글로 다시 묻지 않는다");
+        s.begin_agent_turn();
+        assert_eq!(s.take_title_request(|| true), None, "에이전트가 스스로 연 턴에는 글이 없다");
+        s.begin_turn("로그인 화면에서 비밀번호 칸이 안 보이는 것 고쳐줘");
+        assert_eq!(s.take_title_request(|| true).as_deref(), Some("로그인 화면에서 비밀번호 칸이 안 보이는 것 고쳐줘"), "다음 질문의 글로");
+        s.title_unanswered();
+        s.begin_turn("또");
+        assert_eq!(s.take_title_request(|| true).as_deref(), Some("로그인 화면에서 비밀번호 칸이 안 보이는 것 고쳐줘"), "답이 없었으면 같은 글로");
+        s.title_declined();
+        s.begin_turn("마지막");
+        assert_eq!((s.take_title_request(|| true), asked(&s), s.info().title), (None, Some(true), None), "답 없음·제목 없음을 합쳐 3번까지");
+
+        let s = open(new());
+        s.begin_turn("첫");
+        s.take_title_request(|| true).unwrap();
+        s.title_declined();
+        s.rename(Some("내 이름".into())).unwrap();
+        s.begin_turn("둘");
+        assert_eq!((s.take_title_request(|| true), asked(&s)), (None, Some(true)), "사용자 이름이 생기면 그만둔다");
+
+        // 제목 없음이 다음 턴이 열린 뒤에 왔다: 그 턴 끝에 그 턴의 글로
+        let s = open(new());
+        s.begin_turn("첫");
+        s.take_title_request(|| true).unwrap();
+        s.begin_turn("둘째 질문");
+        assert_eq!(s.take_title_request(|| true), None, "묻는 중");
+        s.title_declined();
+        assert_eq!(s.take_title_request(|| true).as_deref(), Some("둘째 질문"));
     }
 
     /// 검토 R5: 이름 바꾸기는 활동이 아니다. 마지막 활동 시각(`updatedTs`)을 올리지 않고(코어를 다시 띄워도), 턴 중간에 와도

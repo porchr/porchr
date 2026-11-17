@@ -183,8 +183,8 @@ pub enum ControlRequest {
 /// 제어 요청의 답
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlReply {
-    /// 파일 후보: CLI가 준 차례 그대로 (폴더는 끝 `/`). 없으면 빈 목록
-    FileSuggestions(Vec<String>),
+    /// 파일 후보: CLI가 준 차례 그대로 (폴더는 끝 `/`, 없으면 빈 목록)와 그 경로의 기준 폴더 (CLI가 실었으면, 그 프로세스의 지금 폴더)
+    FileSuggestions { paths: Vec<String>, cwd: Option<String> },
     /// 바뀐 모드 (CLI가 답한 이름)
     PermissionMode(String),
     /// 만든 제목. 만들지 못했으면 None

@@ -365,6 +365,61 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// "추가 (2026-11-18)": porchr의 claude가 떠 있어도 보낼 때마다 다른 곳에서 열렸나 본다 (Claude Code는 떠 있는 대화를 다른 곳에서
+    /// `--resume`해도 막지 않는다). 열려 있으면 질문은 OPEN(보내지 않고 턴을 열지 않는다, 세션에도 같은 글은 한 번), 우편함 글은 남는다,
+    /// 떠 있는 프로세스는 그대로. 닫았거나 모르면 보낸다
+    #[tokio::test]
+    async fn sending_to_a_running_agent_is_gated_by_who_else_has_it_open() {
+        let (agent, hub, root) = setup();
+        let ui = Author::user(None);
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        hub.prompt(&s, "첫 질문".into(), &ui).unwrap();
+        turn_end(&agent.sink(0), &s.id);
+        assert!(s.has_process() && !s.state().in_turn());
+        let at = AgentSessionOpen { pid: 4343, kind: Some("interactive".into()), entrypoint: Some("cli".into()), cwd: Some("/w".into()) };
+        agent.history.lock().unwrap().open = Some([(s.id.clone(), at)].into_iter().collect());
+        let prompts = || agent.prompts.lock().unwrap().len();
+        let before = prompts();
+
+        let e = hub.prompt(&s, "둘째".into(), &ui).unwrap_err();
+        assert_eq!(e.code, code::AGENT_SESSION_OPEN);
+        assert!(["4343", "interactive", "cli", "/w", "fork", &s.id].iter().all(|w| e.message.contains(w)), "{}", e.message);
+        assert_eq!((prompts(), s.state().in_turn(), s.has_process()), (before, false, true), "보내지 않고 턴도 열지 않는다, 떠 있는 프로세스는 그대로");
+        assert_eq!(last_error(&s).as_deref(), Some(e.message.as_str()), "세션에도 같은 글");
+        assert_eq!(agent.specs.lock().unwrap().len(), 1, "다시 띄우지 않는다");
+        let errors = |s: &crate::session::Session| s.read_after(0).unwrap().into_iter().filter(|e| matches!(e.body, EventBody::Error(_))).count();
+        assert_eq!(hub.prompt(&s, "또".into(), &ui).unwrap_err().code, code::AGENT_SESSION_OPEN);
+        assert_eq!(errors(&s), 1, "같은 까닭은 세션에 한 번만");
+
+        // 바로 전하지 못한 우편함 글: 띄우기가 막혔을 때처럼 넣지 않고 보낸 쪽에 "전하지 못했다"
+        let e = hub.message_send(&s, "우편".into(), None, &ui, porchr_proto::Lang::En).unwrap_err();
+        assert_eq!(e.code, code::AGENT_SESSION_OPEN);
+        assert_eq!((s.info().queued_messages, prompts(), errors(&s)), (0, before, 1), "넣지 않는다, 세션의 글은 되풀이하지 않는다");
+
+        // 닫았다: 보낸다
+        let open_at = || Some([(s.id.clone(), AgentSessionOpen { pid: 4343, kind: None, entrypoint: None, cwd: None })].into_iter().collect());
+        agent.history.lock().unwrap().open = Some(Default::default());
+        hub.prompt(&s, "닫았다".into(), &ui).unwrap();
+        assert_eq!(prompts(), before + 1);
+        // 턴 도중에 온 글은 쌓인다. 그 사이 다시 열렸으면 턴 끝에 전하지 않고 남는다 (막은 까닭은 보낸 뒤 잊었으니 다시 남긴다)
+        assert_eq!(hub.message_send(&s, "우편".into(), None, &ui, porchr_proto::Lang::En).unwrap().status, porchr_proto::rpc::MessageStatus::Queued);
+        agent.history.lock().unwrap().open = open_at();
+        turn_end(&agent.sink(0), &s.id);
+        assert_eq!((s.info().queued_messages, prompts(), errors(&s)), (1, before + 1, 2), "글은 우편함에 남는다");
+        assert!(last_error(&s).unwrap().contains("pid 4343, -, -"), "모르는 칸은 -");
+        // 닫고 다시 질문: 보내고, 그 턴 끝에 남은 글도 전한다
+        agent.history.lock().unwrap().open = Some(Default::default());
+        hub.prompt(&s, "다시".into(), &ui).unwrap();
+        turn_end(&agent.sink(0), &s.id);
+        assert_eq!((s.info().queued_messages, prompts()), (0, before + 3), "턴 끝에 우편함 글을 전했다");
+        turn_end(&agent.sink(0), &s.id);
+        // 모른다: 보낸다
+        agent.history.lock().unwrap().open = None;
+        hub.prompt(&s, "모른다".into(), &ui).unwrap();
+        assert_eq!(agent.specs.lock().unwrap().len(), 1, "내내 처음 띄운 프로세스 하나");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// 결정 3: 두 세션이 같은 대화를 가리키면 나중에 만든 세션이 가지고, 다른 쪽은 띄우지 않는다 (TAKEN, 가진 세션 id)
     #[tokio::test]
     async fn of_two_sessions_on_one_conversation_only_the_later_one_starts() {

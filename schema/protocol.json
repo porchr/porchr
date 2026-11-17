@@ -3581,6 +3581,13 @@
         "source": {
           "$ref": "#/$defs/FileSuggestionSource",
           "description": "후보를 낸 곳"
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "후보 경로의 기준 폴더 (절대 경로). CLI 후보면 CLI가 답에 실은 그 프로세스의 지금 폴더다: Claude Code는 세션을 띄운 폴더가 아니라\n에이전트 셸이 작업 폴더 안에서 마지막으로 `cd`한 폴더를 쓴다 (사용자 글의 `@경로`도 그 폴더로 붙인다). 코어가 폴더에서 찾았으면 세션\n폴더. CLI가 싣지 않았으면 없다. 받는 쪽은 세션 폴더와 다를 때 그 폴더를 보일 수 있다"
         }
       },
       "required": [
@@ -3594,7 +3601,7 @@
       "properties": {
         "path": {
           "type": "string",
-          "description": "입력창에 `@` 뒤로 넣을 경로: CLI가 준 그대로 (Claude Code: 세션 폴더 기준 상대 경로, 사용자 스킬 파일은 절대 경로). 폴더면 `/`로 끝난다"
+          "description": "입력창에 `@` 뒤로 넣을 경로: CLI가 준 그대로 (Claude Code: 결과의 `cwd` 기준 상대 경로, 사용자 스킬 파일은 절대 경로). 폴더면 `/`로 끝난다"
         }
       },
       "required": [

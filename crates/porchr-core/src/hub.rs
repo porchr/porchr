@@ -145,8 +145,11 @@ pub(crate) fn launch_blocked(code: i64) -> bool {
 
 /// `AGENT_SESSION_OPEN`의 글: 어디서 열려 있나와 고를 것 (닫고 다시, fork)
 pub(crate) fn open_text(conversation: &str, at: &porchr_proto::rpc::AgentSessionOpen) -> String {
-    let or = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".into());
-    t!("hub.agent_session_open", id = conversation, pid = at.pid, kind = or(&at.kind), entrypoint = or(&at.entrypoint), cwd = or(&at.cwd)).into_owned()
+    t!("hub.agent_session_open", id = conversation, pid = at.pid, kind = or_dash(&at.kind), entrypoint = or_dash(&at.entrypoint), cwd = or_dash(&at.cwd)).into_owned()
+}
+
+fn or_dash(v: &Option<String>) -> String {
+    v.clone().unwrap_or_else(|| "-".into())
 }
 
 /// `dir`가 `base`이거나 그 아래 폴더인가. 둘 다 실제 경로로 풀어서 본다 (`/tmp`와 `/private/tmp`처럼 같은 폴더의 다른 이름).
@@ -579,7 +582,7 @@ impl Hub {
         if s.state().in_turn() {
             return Err(rpc_err(code::SESSION_BUSY, t!("hub.busy")));
         }
-        self.ensure_process(s)?;
+        self.ensure_sendable(s)?;
         self.auto_continue_preempt(s, by);
         let turn = s.begin_turn(&text);
         self.send_prompt(s, &text, by).map(|()| turn)
@@ -603,6 +606,37 @@ impl Hub {
                 Err(rpc_err(code::NO_PROCESS, t!("hub.exited_at_once")))
             }
         }
+    }
+
+    /// 질문·글을 보내기 전 (사용자 질문, 우편함 글, 한도 뒤 이어 가기. `prompt_lock`을 쥔 채): 프로세스가 없으면 띄우고 (문은
+    /// [`Self::ensure_process`]), 이미 떠 있으면 그 대화를 porchr 밖에서 연 프로세스가 있나 본다 (ADR-0038 "추가 (2026-11-18)"): Claude Code는
+    /// porchr의 claude가 떠 있는 동안 다른 곳에서 같은 대화를 `--resume`해도 막지 않아서, 그대로 보내면 한 대화에 두 프로세스가 같이 쓴다.
+    /// 열려 있으면 보내지 않고 `AGENT_SESSION_OPEN` (세션에도 같은 글의 `error`, 띄울 때와 같다). 떠 있는 프로세스는 그대로 둔다
+    fn ensure_sendable(&self, s: &Arc<Session>) -> Result<(), RpcError> {
+        if !s.has_process() {
+            return self.ensure_process(s);
+        }
+        let adapter = self.adapter(&s.agent)?;
+        let c = s.held_pair().conversation().to_string();
+        let open = match adapter.open_sessions(&self.history_scope(), Some(&c)) {
+            None => gate::Elsewhere::Unknown,
+            Some(mut by) => by.remove(&c).map_or(gate::Elsewhere::Closed, gate::Elsewhere::Open),
+        };
+        match gate::send(open) {
+            gate::Gate::Open(at) => Err(Self::block(s, code::AGENT_SESSION_OPEN, t!("hub.agent_session_open_send", id = c, pid = at.pid, kind = or_dash(&at.kind), entrypoint = or_dash(&at.entrypoint), cwd = or_dash(&at.cwd)).into_owned())),
+            _ => {
+                s.clear_launch_block();
+                Ok(())
+            }
+        }
+    }
+
+    /// 띄우기·보내기 문이 막았다: 앞에 막은 까닭과 다르면 세션에도 같은 글의 `error`를 남긴다 (우편함을 다시 전할 때마다 되풀이하지 않게)
+    fn block(s: &Session, code: i64, msg: String) -> RpcError {
+        if s.note_launch_block(&msg) {
+            s.emit(EventBody::error(msg.clone()));
+        }
+        rpc_err(code, msg)
     }
 
     /// 프로세스가 없으면 띄운다 (한 번 띄운 적이 있으면 이어가기로, fork할 차례면 fork로). `prompt_lock`을 쥔 채 부른다.
@@ -705,12 +739,7 @@ impl Hub {
             // 띄우기에는 늘 띄우는 길이 온다 (표)
             _ => pair::Launch::New(s.id.clone()),
         };
-        let blocked = |code: i64, msg: String| {
-            if s.note_launch_block(&msg) {
-                s.emit(EventBody::error(msg.clone()));
-            }
-            Err(rpc_err(code, msg))
-        };
+        let blocked = |code: i64, msg: String| Err(Self::block(s, code, msg));
         let record = |c: &str| match adapter.history_presence(scope, c, &s.cwd) {
             Presence::Present => gate::Record::Present,
             Presence::Absent => gate::Record::Absent,
@@ -799,12 +828,13 @@ impl Hub {
         Some(mode.map(|mode| porchr_proto::EffectiveMode { mode, origin: origin.unwrap_or(porchr_proto::ValueOrigin::Session) }))
     }
 
-    /// sub가 이어받을 부모의 모드 (ADR-0035 결정 1, 로드맵 U-b3): 부모가 지금 도는(이어가면 뜰) 모드. 부모가 세션 안에서 바꿨으면 그 모드
-    /// (출처 `agent`, [`Session::changed_permission_mode`]), 다만 sub가 이어받지 않는 모드(Claude 계획 모드)이거나 띄우는 인자가 받지 않는
-    /// 이름이면 부모에게 정한 모드. 바꾼 적이 없으면 정한 모드와 그 출처
+    /// sub가 이어받을 부모의 모드 (ADR-0035 결정 1, 로드맵 U-b3): 부모가 지금 도는(떠 있지 않으면 이어가면 뜰) 모드. 부모가 세션 안에서
+    /// 바꿨으면 그 모드 (출처 `agent`, [`Session::current_changed_permission_mode`]: 부모 claude가 떠 있으면 질문 전이어도 CLI가 알린 지금
+    /// 모드), 다만 sub가 이어받지 않는 모드(Claude 계획 모드)이거나 띄우는 인자가 받지 않는 이름이면 부모에게 정한 모드. 바꾼 적이 없으면
+    /// 정한 모드와 그 출처
     fn mode_for_sub(adapter: &dyn AgentAdapter, parent: &Session) -> (Option<String>, Option<porchr_proto::ValueOrigin>) {
         let changed = parent
-            .changed_permission_mode(|m| adapter.canonical_permission_mode(m))
+            .current_changed_permission_mode(|m| adapter.canonical_permission_mode(m))
             .filter(|m| adapter.sub_inherits_permission_mode(m))
             .map(|m| adapter.launch_permission_mode(&m))
             .filter(|m| adapter.permission_modes().contains(&m.as_str()));

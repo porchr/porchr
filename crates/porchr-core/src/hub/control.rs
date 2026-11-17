@@ -50,8 +50,8 @@ fn when_answered(mut answer: ControlAnswer, limit: Duration, then: impl FnOnce(C
     }
 }
 
-fn result(paths: Vec<String>, source: FileSuggestionSource) -> FileSuggestionsResult {
-    FileSuggestionsResult { suggestions: paths.into_iter().map(|path| FileSuggestion { path }).collect(), source }
+fn result(paths: Vec<String>, source: FileSuggestionSource, cwd: Option<String>) -> FileSuggestionsResult {
+    FileSuggestionsResult { suggestions: paths.into_iter().map(|path| FileSuggestion { path }).collect(), source, cwd }
 }
 
 /// 사용자 이름(지웠으면 그때 보이는 자동 이름)을 CLI에도 알린다 ([`Session::send_cli_name`]: 고르기·적기·보내기는 한 덩어리). 받지 못하면
@@ -80,23 +80,24 @@ fn finish_resume_wait(s: &Arc<Session>) {
 impl Hub {
     /// `session.file_suggestions`. Claude Code는 그 프로세스의 첫 요청이 색인을 만들기 시작하고 답은 기다리지 않는다 (첫 답은 비고, 빈 글이면
     /// 맨 위 항목만): 그 프로세스에서 비지 않은 답(빈 글이 아닌 질문의)을 받은 적이 없는데 답이 비면 조금 뒤 다시 묻는다. 받은 적이 있으면 빈 답은
-    /// 그대로다. 답이 없거나·거절이거나·못 하는 어댑터면 폴더에서
+    /// 그대로다. 답이 없거나·거절이거나·못 하는 어댑터면 폴더에서. 기준 폴더(`cwd`)는 CLI가 실은 그 프로세스의 지금 폴더(Claude Code는
+    /// 에이전트 셸의 지금 폴더: 세션 폴더와 다를 수 있다), 폴더에서 찾았으면 세션 폴더
     pub async fn file_suggestions(&self, s: &Arc<Session>, query: &str, by: &Author) -> FileSuggestionsResult {
         for attempt in 0..=SUGGEST_RETRIES {
             let Some(answer) = s.with_process(|p| p.control(ControlRequest::FileSuggestions { query: query.to_string() }, by)) else { break };
             match wait_answer(answer, SUGGEST_WAIT).await {
-                Ok(ControlReply::FileSuggestions(paths)) if !paths.is_empty() => {
+                Ok(ControlReply::FileSuggestions { paths, cwd }) if !paths.is_empty() => {
                     if !query.is_empty() {
                         s.note_suggestions_ready();
                     }
-                    return result(paths, FileSuggestionSource::Agent);
+                    return result(paths, FileSuggestionSource::Agent, cwd);
                 }
-                Ok(ControlReply::FileSuggestions(_)) if s.suggestions_ready() => return result(vec![], FileSuggestionSource::Agent),
-                Ok(ControlReply::FileSuggestions(_)) if attempt < SUGGEST_RETRIES => tokio::time::sleep(SUGGEST_RETRY_GAP).await,
+                Ok(ControlReply::FileSuggestions { cwd, .. }) if s.suggestions_ready() => return result(vec![], FileSuggestionSource::Agent, cwd),
+                Ok(ControlReply::FileSuggestions { .. }) if attempt < SUGGEST_RETRIES => tokio::time::sleep(SUGGEST_RETRY_GAP).await,
                 _ => break,
             }
         }
-        result(self.folders.suggest(&s.cwd, query).await, FileSuggestionSource::Folder)
+        result(self.folders.suggest(&s.cwd, query).await, FileSuggestionSource::Folder, Some(s.cwd.display().to_string()))
     }
 
     /// `session.permission_mode.set`. `mode`가 있으면 그것만 (CLI가 거절하면 `AGENT_REFUSED`). 없으면 지금 모드의 다음부터 그 CLI의
@@ -173,7 +174,7 @@ impl Hub {
 
     /// 질문을 보낸 뒤: 세션의 첫 질문이면 CLI에 제목을 묻는다 (porchr가 스스로, [`Session::take_title_request`]). 턴이 도는 동안 물어서
     /// 첫 턴이 길어도 곧 이름이 생긴다 (Claude Code 2.1.325는 턴 도중에도 1초쯤에 답하고 대화 기록에 남긴다, 로드맵 U-b2). 받은 제목(다듬어
-    /// 비지 않으면)은 자동 이름(출처 `agent`), 없으면(null) 그대로 (이름 없음: 세션 id). 답을 받지 못하면 그 턴 끝이나 다음 질문에 다시
+    /// 비지 않으면)은 자동 이름(출처 `agent`), 없으면(null) 다음 질문의 글로 다시 (그때까지 이름 없음: 세션 id). 답을 받지 못하면 그 턴 끝이나 다음 질문에 다시
     /// ([`crate::session::TITLE_TRIES`]번까지, 턴 끝에서도 이것을 부른다: 검토 R8). 설정(`[claude] session_title`)은 물을 때 읽고, 읽지 못하면 묻지 않는다
     pub(crate) fn title_after_prompt(&self, s: &Arc<Session>) {
         let enabled = || crate::config::load(&self.paths.config).map(|c| c.claude.session_title()).unwrap_or(false);
@@ -184,23 +185,23 @@ impl Hub {
         };
         let s = s.clone();
         when_answered(answer, TITLE_WAIT, move |r| {
-            let answered = match r {
-                Ok(ControlReply::Title(t)) => Some(t.and_then(|t| super::clean_title(Some(&t)))),
+            match r {
+                Ok(ControlReply::Title(t)) => match t.and_then(|t| super::clean_title(Some(&t))) {
+                    Some(title) => {
+                        if let Err(e) = s.title_answered(title) {
+                            plog!("{}", t!("session.meta_save_failed", id = s.id, error = format!("{e:#}")));
+                        }
+                    }
+                    // 제목 없음 (짧은 글 등): 다음 질문의 글로 다시
+                    None => s.title_declined(),
+                },
                 // 못 하는 어댑터: 다시 묻지 않는다
-                Err(ControlError::Unsupported) => Some(None),
-                Ok(_) => None,
+                Err(ControlError::Unsupported) => s.title_unsupported(),
+                Ok(_) => s.title_unanswered(),
                 Err(e) => {
                     plog!("{}", t!("session.title_failed", id = s.id, error = format!("{e:?}")));
-                    None
+                    s.title_unanswered();
                 }
-            };
-            match answered {
-                Some(title) => {
-                    if let Err(e) = s.title_answered(title) {
-                        plog!("{}", t!("session.meta_save_failed", id = s.id, error = format!("{e:#}")));
-                    }
-                }
-                None => s.title_unanswered(),
             }
         });
     }
@@ -436,21 +437,26 @@ pub(crate) mod tests {
         let n = asked.clone();
         let agent = Scripted::new(move |_| {
             let i = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(ControlReply::FileSuggestions(if i < 2 { vec![] } else { vec!["src/main.rs".into()] }))
+            let cwd = Some("/w/sub".to_string());
+            Ok(ControlReply::FileSuggestions { paths: if i < 2 { vec![] } else { vec!["src/main.rs".into()] }, cwd })
         });
         let (hub, root) = hub_with(&agent);
         let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
         let ui = Author::user(Some("porchr-ui".into()));
-        assert_eq!(paths_of(&hub.file_suggestions(&s, "", &ui).await), (vec!["README.md", "src/"], FileSuggestionSource::Folder));
+        let first = hub.file_suggestions(&s, "", &ui).await;
+        assert_eq!(paths_of(&first), (vec!["README.md", "src/"], FileSuggestionSource::Folder));
+        assert_eq!(first.cwd.as_deref(), Some(s.cwd.to_str().unwrap()), "폴더 후보의 기준은 세션 폴더");
         assert!(agent.specs.lock().unwrap().is_empty(), "폴더 후보는 띄우지 않는다");
 
         // 첫 질문의 제목 묻기는 끈다 (이 시험은 파일 후보만 센다)
         std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\n").unwrap();
         hub.prompt(&s, "질문".into(), &ui).unwrap();
-        assert_eq!(paths_of(&hub.file_suggestions(&s, "main", &ui).await), (vec!["src/main.rs"], FileSuggestionSource::Agent));
+        let got = hub.file_suggestions(&s, "main", &ui).await;
+        assert_eq!(paths_of(&got), (vec!["src/main.rs"], FileSuggestionSource::Agent));
+        assert_eq!(got.cwd.as_deref(), Some("/w/sub"), "CLI 후보의 기준은 CLI가 실은 지금 폴더 (세션 폴더와 달라도 그대로)");
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3, "빈 답 둘 뒤에 다시 물어 받았다");
         assert_eq!(agent.calls.lock().unwrap()[0].1, ui, "사용자가 친 것");
-        agent.set_script(|_| Ok(ControlReply::FileSuggestions(vec![])));
+        agent.set_script(|_| Ok(ControlReply::FileSuggestions { paths: vec![], cwd: None }));
         assert_eq!(paths_of(&hub.file_suggestions(&s, "zz", &ui).await), (vec![], FileSuggestionSource::Agent), "색인이 있으면 빈 답은 그대로");
         assert_eq!(agent.calls().len(), 4, "다시 묻지 않는다");
 
@@ -679,7 +685,7 @@ pub(crate) mod tests {
     }
 
     /// 로드맵 U-b3: sub는 부모가 지금 도는(이어가면 뜰) 모드를 이어받는다 (출처 agent). 부모가 계획 모드면 부모에게 정한 모드, 바꾼 적이
-    /// 없으면 정한 모드와 그 출처. 다른 모드를 주면 거절은 그대로 (견주는 것은 이어받을 모드)
+    /// 없으면 정한 모드와 그 출처. 다른 모드를 주면 거절은 그대로 (견주는 것은 이어받을 모드). 질문 전의 부모도 claude가 떠 있으면 그 지금 모드
     #[tokio::test]
     async fn a_sub_inherits_the_parents_current_mode() {
         use porchr_proto::ValueOrigin::{Agent, Session as Opt};
@@ -699,6 +705,19 @@ pub(crate) mod tests {
         assert_eq!(sub(None).unwrap().permission_mode(), (Some("auto".into()), Some(Opt)), "계획 모드는 이어받지 않는다: 정한 모드");
         hub.permission_mode_set(&p, Some("default".into()), &ui).await.unwrap();
         assert_eq!(sub(None).unwrap().permission_mode(), (Some("manual".into()), Some(Agent)), "CLI의 default는 manual로");
+
+        // 질문을 보내기 전의 main: claude가 떠 있으면 CLI가 알린 지금 모드, 떠 있지 않으면(다시 띄우면 새 대화) 정한 모드
+        let fresh = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        let sub_of = |mode: Option<&str>| hub.create_in("claude", cwd.to_str().unwrap(), mode.map(String::from), Some(&fresh.id));
+        hub.permission_mode_set(&fresh, Some("acceptEdits".into()), &ui).await.unwrap();
+        assert!(!fresh.started() && fresh.has_process(), "질문 없이 띄웠다");
+        assert_eq!(sub_of(None).unwrap().permission_mode(), (Some("acceptEdits".into()), Some(Agent)), "떠 있는 부모 claude의 지금 모드 (질문 전이어도)");
+        assert!(sub_of(Some("acceptEdits")).is_ok() && sub_of(Some("auto")).is_err(), "견주는 것은 이어받을 모드");
+        hub.permission_mode_set(&fresh, Some("plan".into()), &ui).await.unwrap();
+        assert_eq!(sub_of(None).unwrap().permission_mode(), (Some("auto".into()), Some(Opt)), "계획 모드는 이어받지 않는다");
+        hub.permission_mode_set(&fresh, Some("acceptEdits".into()), &ui).await.unwrap();
+        fresh.exited(Some(0));
+        assert_eq!(sub_of(None).unwrap().permission_mode(), (Some("auto".into()), Some(Opt)), "떠 있지 않은 질문 전 부모: 정한 모드 (다시 띄우면 정한 모드로 뜬다)");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -804,6 +823,33 @@ pub(crate) mod tests {
         turn_end(&agent.sink(0));
         settle().await;
         assert_eq!(titles(&agent).len(), 3, "받은 뒤에는 턴 끝에 묻지 않는다");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// CLI가 제목 없음(null)으로 답하면 그 턴 끝에는 다시 묻지 않고 다음 질문을 보낼 때 그 질문의 글로 묻는다. 그동안 이름은 없다
+    #[tokio::test]
+    async fn a_null_title_asks_again_with_the_next_prompt() {
+        let agent = Scripted::new(|req| match req {
+            ControlRequest::GenerateTitle { description } if description.chars().count() < 10 => Ok(ControlReply::Title(None)),
+            r => name_script(r),
+        });
+        let (hub, root) = hub_with(&agent);
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let ui = Author::user(None);
+        hub.prompt(&s, "점검 시작해줘".into(), &ui).unwrap();
+        settle().await;
+        assert_eq!((s.info().title, crate::store::read_meta(s.dir()).unwrap().title_asked), (None, Some(false)), "제목 없음: 이름 없음, 아직 다 묻지 않았다");
+        turn_end(&agent.sink(0));
+        settle().await;
+        assert_eq!(titles(&agent).len(), 1, "그 턴 끝에는 같은 글로 묻지 않는다");
+        hub.prompt(&s, "로그인 화면의 비밀번호 칸 고치기".into(), &ui).unwrap();
+        settle().await;
+        assert_eq!(titles(&agent).iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["점검 시작해줘", "로그인 화면의 비밀번호 칸 고치기"], "다음 질문의 글로");
+        assert_eq!((s.info().title.as_deref(), crate::store::read_meta(s.dir()).unwrap().title_asked), (Some("T: 로그인 화면의 비밀번호 칸 고치기"), Some(true)));
+        turn_end(&agent.sink(0));
+        hub.prompt(&s, "셋째 질문은 묻지 않는다".into(), &ui).unwrap();
+        settle().await;
+        assert_eq!(titles(&agent).len(), 2, "받은 뒤에는 묻지 않는다");
         std::fs::remove_dir_all(root).unwrap();
     }
 

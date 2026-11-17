@@ -799,12 +799,13 @@ impl Hub {
         Some(mode.map(|mode| porchr_proto::EffectiveMode { mode, origin: origin.unwrap_or(porchr_proto::ValueOrigin::Session) }))
     }
 
-    /// sub가 이어받을 부모의 모드 (ADR-0035 결정 1, 로드맵 U-b3): 부모가 지금 도는(이어가면 뜰) 모드. 부모가 세션 안에서 바꿨으면 그 모드
-    /// (출처 `agent`, [`Session::changed_permission_mode`]), 다만 sub가 이어받지 않는 모드(Claude 계획 모드)이거나 띄우는 인자가 받지 않는
-    /// 이름이면 부모에게 정한 모드. 바꾼 적이 없으면 정한 모드와 그 출처
+    /// sub가 이어받을 부모의 모드 (ADR-0035 결정 1, 로드맵 U-b3): 부모가 지금 도는(떠 있지 않으면 이어가면 뜰) 모드. 부모가 세션 안에서
+    /// 바꿨으면 그 모드 (출처 `agent`, [`Session::current_changed_permission_mode`]: 부모 claude가 떠 있으면 질문 전이어도 CLI가 알린 지금
+    /// 모드), 다만 sub가 이어받지 않는 모드(Claude 계획 모드)이거나 띄우는 인자가 받지 않는 이름이면 부모에게 정한 모드. 바꾼 적이 없으면
+    /// 정한 모드와 그 출처
     fn mode_for_sub(adapter: &dyn AgentAdapter, parent: &Session) -> (Option<String>, Option<porchr_proto::ValueOrigin>) {
         let changed = parent
-            .changed_permission_mode(|m| adapter.canonical_permission_mode(m))
+            .current_changed_permission_mode(|m| adapter.canonical_permission_mode(m))
             .filter(|m| adapter.sub_inherits_permission_mode(m))
             .map(|m| adapter.launch_permission_mode(&m))
             .filter(|m| adapter.permission_modes().contains(&m.as_str()));

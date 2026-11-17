@@ -685,7 +685,7 @@ pub(crate) mod tests {
     }
 
     /// 로드맵 U-b3: sub는 부모가 지금 도는(이어가면 뜰) 모드를 이어받는다 (출처 agent). 부모가 계획 모드면 부모에게 정한 모드, 바꾼 적이
-    /// 없으면 정한 모드와 그 출처. 다른 모드를 주면 거절은 그대로 (견주는 것은 이어받을 모드)
+    /// 없으면 정한 모드와 그 출처. 다른 모드를 주면 거절은 그대로 (견주는 것은 이어받을 모드). 질문 전의 부모도 claude가 떠 있으면 그 지금 모드
     #[tokio::test]
     async fn a_sub_inherits_the_parents_current_mode() {
         use porchr_proto::ValueOrigin::{Agent, Session as Opt};
@@ -705,6 +705,19 @@ pub(crate) mod tests {
         assert_eq!(sub(None).unwrap().permission_mode(), (Some("auto".into()), Some(Opt)), "계획 모드는 이어받지 않는다: 정한 모드");
         hub.permission_mode_set(&p, Some("default".into()), &ui).await.unwrap();
         assert_eq!(sub(None).unwrap().permission_mode(), (Some("manual".into()), Some(Agent)), "CLI의 default는 manual로");
+
+        // 질문을 보내기 전의 main: claude가 떠 있으면 CLI가 알린 지금 모드, 떠 있지 않으면(다시 띄우면 새 대화) 정한 모드
+        let fresh = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        let sub_of = |mode: Option<&str>| hub.create_in("claude", cwd.to_str().unwrap(), mode.map(String::from), Some(&fresh.id));
+        hub.permission_mode_set(&fresh, Some("acceptEdits".into()), &ui).await.unwrap();
+        assert!(!fresh.started() && fresh.has_process(), "질문 없이 띄웠다");
+        assert_eq!(sub_of(None).unwrap().permission_mode(), (Some("acceptEdits".into()), Some(Agent)), "떠 있는 부모 claude의 지금 모드 (질문 전이어도)");
+        assert!(sub_of(Some("acceptEdits")).is_ok() && sub_of(Some("auto")).is_err(), "견주는 것은 이어받을 모드");
+        hub.permission_mode_set(&fresh, Some("plan".into()), &ui).await.unwrap();
+        assert_eq!(sub_of(None).unwrap().permission_mode(), (Some("auto".into()), Some(Opt)), "계획 모드는 이어받지 않는다");
+        hub.permission_mode_set(&fresh, Some("acceptEdits".into()), &ui).await.unwrap();
+        fresh.exited(Some(0));
+        assert_eq!(sub_of(None).unwrap().permission_mode(), (Some("auto".into()), Some(Opt)), "떠 있지 않은 질문 전 부모: 정한 모드 (다시 띄우면 정한 모드로 뜬다)");
         std::fs::remove_dir_all(root).unwrap();
     }
 

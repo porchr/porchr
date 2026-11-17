@@ -832,6 +832,19 @@ impl Session {
         (g.meta.started && canonical(chosen) != last).then(|| last.to_string())
     }
 
+    /// sub가 이어받을, 세션 안에서 바꾼 지금 모드 (ADR-0035 결정 1). 프로세스가 떠 있고 CLI가 그 프로세스의 모드를 알렸으면 그 모드:
+    /// 질문 전이어도 (질문을 보내기 전의 main에서 모드를 바꾼 뒤 sub를 만들면 sub는 부모 머리줄의 모드로 떠야 한다). 떠 있지 않으면 이어가면
+    /// 뜰 모드 ([`Self::changed_permission_mode`]: 질문 전 세션을 다시 띄우면 새 대화라 정한 모드). 정한 모드와 같거나 정한 모드가 없으면 없다
+    pub fn current_changed_permission_mode(&self, canonical: impl Fn(&str) -> String) -> Option<String> {
+        if self.has_process() {
+            let g = self.inner.lock().unwrap();
+            if let (Some(chosen), Some(now)) = (g.meta.permission_mode.as_deref(), g.cli_mode.as_deref()) {
+                return (canonical(chosen) != now).then(|| now.to_string());
+            }
+        }
+        self.changed_permission_mode(canonical)
+    }
+
     // ── 세션 이름과 에이전트 CLI (로드맵 U-b) ───────────────
 
     /// 질문을 보낸 뒤 (턴이 도는 동안 묻는다, 로드맵 U-b2): 세션의 첫 질문의 제목을 CLI에 물을 글 (그 턴을 연 글: 사용자 글, 우편함·흐름

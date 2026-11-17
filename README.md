@@ -60,7 +60,7 @@ id=$(porchr new --cwd ~/my-project)
 porchr prompt "$id" --wait "Summarize the README"   # shows the turn until it ends
 porchr ls                                            # sessions in tree order (folders, newest first, a sub right after its main, parent=)
 porchr rename "$id" Release notes                    # rename it, in claude too (without a name: back to the automatic name, claude's title for the session, or no name)
-porchr new --cwd ~/my-project --parent "$id"         # a sub session under that session (a main): its folder or below, the main's current permission mode
+porchr new --cwd ~/my-project --parent "$id"         # a sub session under that session (a main): its folder or below, the main's current permission mode (in plan mode, the mode set for the main)
 porchr ui "$id"                                      # open it in porchr-ui (the first 4+ characters of an id are enough)
 porchr search "context board" --here                 # search sessions under this folder
 porchr board "$id"                                   # the session's context board

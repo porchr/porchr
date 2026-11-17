@@ -60,7 +60,7 @@ id=$(porchr new --cwd ~/my-project)
 porchr prompt "$id" --wait "README를 요약해 줘"      # 턴이 끝날 때까지 보여 준다
 porchr ls                                          # 세션 목록, 트리 차례 (폴더, 새 세션이 위, sub는 그 main 바로 뒤, 부모=)
 porchr rename "$id" 릴리스 노트                    # 이름을 바꾼다, claude에도 (이름 없이 부르면 자동 이름: claude가 지은 세션 제목, 없으면 이름 없음)
-porchr new --cwd ~/my-project --parent "$id"       # 그 세션(main) 아래 sub 세션 (폴더는 main 폴더이거나 그 아래, 권한 모드는 main의 지금 모드)
+porchr new --cwd ~/my-project --parent "$id"       # 그 세션(main) 아래 sub 세션 (폴더는 main 폴더이거나 그 아래, 권한 모드는 main의 지금 모드, 계획 모드면 main에 정한 모드)
 porchr ui "$id"                                    # porchr-ui로 열기 (세션 id는 앞 4글자 이상이면 된다)
 porchr search "맥락 보드" --here                    # 이 폴더 아래 세션에서 찾기
 porchr board "$id"                                 # 그 세션의 맥락 보드

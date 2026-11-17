@@ -617,10 +617,8 @@ impl Hub {
             return self.ensure_process(s);
         }
         let adapter = self.adapter(&s.agent)?;
-        let claude = config::load(&self.paths.config).map(|c| c.claude).unwrap_or_default();
-        let scope = HistoryScope { pass_env: claude.pass_env };
         let c = s.held_pair().conversation().to_string();
-        let open = match adapter.open_sessions(&scope, Some(&c)) {
+        let open = match adapter.open_sessions(&self.history_scope(), Some(&c)) {
             None => gate::Elsewhere::Unknown,
             Some(mut by) => by.remove(&c).map_or(gate::Elsewhere::Closed, gate::Elsewhere::Open),
         };

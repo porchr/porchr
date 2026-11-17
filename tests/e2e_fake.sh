@@ -1970,8 +1970,9 @@ write_open "$SLEEPER3" "$A1" "$OUTA"
 N0="$(argv_n)"
 set +e; "$BIN" prompt "$P1" "떠 있는데 바깥에서도 열렸다" > "$TMP/open-live.out" 2>&1; PC=$?; set -e
 [ "$PC" != 0 ] && grep -q "보내지 않았다" "$TMP/open-live.out" && grep -q "$SLEEPER3" "$TMP/open-live.out" && grep -q "fork" "$TMP/open-live.out" || fail "떠 있어도 열려 있으면 보내지 않는다 (pid, fork): $(cat "$TMP/open-live.out")"
-"$BIN" events "$P1" --text | grep -q "떠 있는데 바깥에서도 열렸다" && fail "보내지 않았으니 질문 글이 없다"
-"$BIN" events "$P1" --text | tail -3 | grep -q "보내지 않았다" || fail "세션에도 오류 글: $("$BIN" events "$P1" --text | tail -3)"
+EVT="$("$BIN" events "$P1" --text)"
+grep -q "떠 있는데 바깥에서도 열렸다" <<<"$EVT" && fail "보내지 않았으니 질문 글이 없다"
+tail -3 <<<"$EVT" | grep -q "보내지 않았다" || fail "세션에도 오류 글: $(tail -3 <<<"$EVT")"
 kill "$SLEEPER3"; wait "$SLEEPER3" 2>/dev/null || true
 "$BIN" prompt "$P1" "바깥을 닫은 뒤" --wait > /dev/null || fail "닫으면 보낸다"
 [ "$(argv_n)" = "$N0" ] || fail "떠 있던 claude 그대로 (다시 띄우지 않는다)"

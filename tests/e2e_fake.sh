@@ -1440,7 +1440,8 @@ python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); p={s["path"] for s in
 R="$(rpc session.file_suggestions "{\"sessionId\":\"${SF:0:8}\",\"query\":\"MAIN\"}")" || fail "session.file_suggestions: $R"
 python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); p=[s["path"] for s in r["suggestions"]]; assert r["source"]=="folder" and set(p)=={"src/main.rs","docs/Main-guide.md"}, r' "$R" || fail "query는 대소문자 없이 경로에 맞춘다: $R"
 R="$(rpc session.file_suggestions "{\"sessionId\":\"$SF\",\"query\":\"docs/\"}")" || fail "session.file_suggestions: $R"
-same "$R" '{"suggestions": [{"path": "docs/Main-guide.md"}], "source": "folder"}' || fail "물은 폴더 자신은 뺀다: $R"
+python3 -I -c 'import json,os,sys; r=json.loads(sys.argv[1]); assert r=={"suggestions": [{"path": "docs/Main-guide.md"}], "source": "folder", "cwd": os.path.realpath(sys.argv[2])}, r' "$R" "$FILES" \
+  || fail "물은 폴더 자신은 뺀다, 기준 폴더(cwd)는 세션 폴더: $R"
 [ "$(launches)" = "$L0" ] || fail "폴더 후보는 claude를 띄우지 않는다"
 pass "session.file_suggestions: 프로세스가 없으면 폴더에서 (.gitignore·숨은 것 빼고, 띄우지 않는다)"
 
@@ -1448,9 +1449,10 @@ pass "session.file_suggestions: 프로세스가 없으면 폴더에서 (.gitigno
 SA="$("$BIN" new --cwd "$FILES")"
 "$BIN" prompt "$SA" "후보 시험" --wait > /dev/null
 R="$(rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"mod1\"}")" || fail "file_suggestions: $R"
-same "$R" '{"suggestions": [{"path": "src/core/mod1.rs"}], "source": "agent"}' || fail "CLI의 후보 (다시 물어서): $R"
+FILES_REAL="$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$FILES")"
+same "$R" "{\"suggestions\": [{\"path\": \"src/core/mod1.rs\"}], \"source\": \"agent\", \"cwd\": \"$FILES_REAL\"}" || fail "CLI의 후보 (다시 물어서), 기준 폴더는 CLI가 실은 지금 폴더: $R"
 N="$(controls "$SA" | tr ' ' '\n' | grep -c '^file_suggestions$' || true)"; [ "$N" -ge 2 ] || fail "빈 첫 답 뒤 다시 묻는다: $N"
-R="$(rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"없는이름zz\"}")"; same "$R" '{"suggestions": [], "source": "agent"}' || fail "색인이 있으면 빈 답은 그대로: $R"
+R="$(rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"없는이름zz\"}")"; same "$R" "{\"suggestions\": [], \"source\": \"agent\", \"cwd\": \"$FILES_REAL\"}" || fail "색인이 있으면 빈 답은 그대로: $R"
 [ "$(raw_controls "$SA" file_suggestions | head -1)" = 'user e2e {"query": "mod1"}' ] || fail "원본 in 줄: by user: $(raw_controls "$SA" file_suggestions)"
 pass "session.file_suggestions: CLI의 후보, 빈 첫 답은 다시 묻고, 색인 뒤 빈 답은 그대로"
 
@@ -1960,6 +1962,22 @@ kill "$SLEEPER2"; wait "$SLEEPER2" 2>/dev/null || true
 "$BIN" prompt "$P1" "닫은 뒤 묻는다" --wait > /dev/null || fail "닫으면 다시 된다"
 pass "다시 띄울 때도: 다른 곳에서 열려 있으면 AGENT_SESSION_OPEN(pid, fork), 띄우지 않는다, 닫으면 된다"
 
+# porchr의 claude가 떠 있어도 보낼 때마다 (ADR-0038 "추가 (2026-11-18)": Claude Code는 떠 있는 대화를 터미널에서 다시 열어도 막지 않는다).
+# 열려 있으면 보내지 않고, 떠 있는 claude는 그대로, 닫으면 같은 프로세스로 보낸다
+sleep 600 & SLEEPER3=$!
+trap 'kill "$SLEEPER" "$SLEEPER3" 2>/dev/null || true; cleanup' EXIT
+write_open "$SLEEPER3" "$A1" "$OUTA"
+N0="$(argv_n)"
+set +e; "$BIN" prompt "$P1" "떠 있는데 바깥에서도 열렸다" > "$TMP/open-live.out" 2>&1; PC=$?; set -e
+[ "$PC" != 0 ] && grep -q "보내지 않았다" "$TMP/open-live.out" && grep -q "$SLEEPER3" "$TMP/open-live.out" && grep -q "fork" "$TMP/open-live.out" || fail "떠 있어도 열려 있으면 보내지 않는다 (pid, fork): $(cat "$TMP/open-live.out")"
+"$BIN" events "$P1" --text | grep -q "떠 있는데 바깥에서도 열렸다" && fail "보내지 않았으니 질문 글이 없다"
+"$BIN" events "$P1" --text | tail -3 | grep -q "보내지 않았다" || fail "세션에도 오류 글: $("$BIN" events "$P1" --text | tail -3)"
+kill "$SLEEPER3"; wait "$SLEEPER3" 2>/dev/null || true
+"$BIN" prompt "$P1" "바깥을 닫은 뒤" --wait > /dev/null || fail "닫으면 보낸다"
+[ "$(argv_n)" = "$N0" ] || fail "떠 있던 claude 그대로 (다시 띄우지 않는다)"
+trap 'kill "$SLEEPER" 2>/dev/null || true; cleanup' EXIT
+pass "떠 있어도 보낼 때마다: 다른 곳에서 열려 있으면 보내지 않는다(pid, fork), 떠 있는 claude 그대로, 닫으면 같은 프로세스로"
+
 # porchr 세션 fork (session.fork): 같은 폴더의 새 main, 띄우지 않는다, 다음 질문 때 --resume A --fork-session --session-id B,
 # 첫 턴 끝에 가르지 않는다, 서로를 가리키는 session_forked, 이름은 앞 세션 이름
 "$BIN" stop > /dev/null
@@ -2053,5 +2071,5 @@ P1B="$("$BIN" new --agent-session "$A2" --fork --cwd "$OUTB")" || fail "기록�
 "$BIN" stop > /dev/null
 pass "기록을 못 읽으면 id와 --cwd로 이어받는다(--resume <id>, CLI가 알린다), 폴더가 없으면 --cwd를 알리고, 이름은 안 된다, 기록에서 찾으면 --cwd는 쓰지 않는다"
 
-echo "PASS"
 E2E_PASSED=1
+echo "PASS"

@@ -19,7 +19,7 @@
 
 ## 설치
 
-[Claude Code](https://code.claude.com/docs)가 깔려 있고 로그인돼 있어야 한다. porchr는 그것을 깔지 않는다. `claude`가 없으면 알린다.
+[Claude Code](https://code.claude.com/docs)가 깔려 있고 로그인돼 있어야 한다. porchr는 그것을 깔지 않는다. `claude`가 없으면 알린다. 다시 로그인하려면(로그인이 끝났을 때) 터미널에서 `claude auth login`을 한다: porchr 안의 `/login`은 되지 않는다. Claude Code가 다른 프로그램 아래에서 돌 때(`claude -p`) 그것을 막는다 (`/login isn't available in this environment.`). 로그인은 Claude Code가 모든 claude 프로세스에 같이 쓴다 (porchr가 띄운 것도). 이미 떠 있던 claude가 그래도 쓰지 못하면 그 세션의 프로세스를 끝내고(`porchr close <세션>`) 다시 보낸다.
 
 - **설치 스크립트 (macOS arm64·x86_64):**
   ```sh

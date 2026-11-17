@@ -19,7 +19,7 @@ Run coding-agent CLIs apart from their UI. porchr starts the agent CLI you alrea
 
 ## Install
 
-You need [Claude Code](https://code.claude.com/docs) installed and logged in. porchr doesn't install it; if `claude` is missing, porchr tells you.
+You need [Claude Code](https://code.claude.com/docs) installed and logged in. porchr doesn't install it; if `claude` is missing, porchr tells you. To log in again (when the login has expired), run `claude auth login` in a terminal: `/login` inside porchr doesn't work, because Claude Code turns it off when it runs under another program (`claude -p`: `/login isn't available in this environment.`). Claude Code keeps one login for all its processes, including the ones porchr starts; if a claude that was already running still can't use it, end that session's process (`porchr close <session>`) and send again.
 
 - **Install script (macOS arm64·x86_64):**
   ```sh

@@ -74,3 +74,7 @@
 - Erlang/OTP: [supervisor](https://www.erlang.org/docs/19/man/supervisor.html)
 - Temporal: [Parent Close Policy](https://docs.temporal.io/parent-close-policy), [Continue-As-New](https://docs.temporal.io/workflow-execution/continue-as-new)
 - Claude Code: [Subagents](https://code.claude.com/docs/en/sub-agents) ("Let subagents spawn their own subagents")
+
+## 추가 (2026-11-18): porchr 저장소로 옮김
+- 공개될 코드 주석(`porchr-proto`·`porchr-core`)과 [0020](0020-context-board.md)이 이 기록의 규칙 번호와 "추가 (2026-11-11)"을 가리켜서 이 저장소로 옮겼다. 비공개 설계 문서를 가리키던 링크는 이름 글만 남겼다
+- 제목의 "(임시 정의)"와 "다시 볼 때"의 첫 줄은 2026-11-04 때의 글이다. 이 정의는 "추가 (2026-11-11): 확정"으로 확정됐고 그대로 구현됐다 ("추가 (2026-11-11, 로드맵 P4-1 구현)")

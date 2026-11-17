@@ -41,7 +41,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - sub는 `session.json`의 `parentSessionId` 하나다 (깊이 한 단계, 폴더는 main 폴더와 그 아래: 코어가 검사한다). 에이전트가 띄운 sub는 `spawnedBy`도 있다 (끝 보고를 보낼 곳). sub의 MCP 서버는 `--sub`로 띄워 `session_spawn`·`flow_handoff`를 내놓지 않는다
 - 원본은 받는 세션 폴더의 `inbox.jsonl` (`crates/porchr-core/src/inbox.rs`, 아직 전하지 않은 글만). 넣기·전하기·끝 보고·기다리기·받는 쪽 지키기는 `crates/porchr-core/src/hub/mailbox.rs`. 전하기는 어댑터의 보통 질문 보내기 하나로 한다 (틀은 `inbox::frame`)
 - 턴 끝(`route.rs`): 부모의 글로 연 sub 턴이면 `turn_ended`를 남기기 **전에** 마지막 글을 부모 우편함에 넣고(`Hub::report_turn_end`), 남긴 뒤 이 세션의 우편함을 전한다. 코어가 뜰 때는 `Hub::deliver_waiting`이 끊긴 sub 턴을 `core_restarted`로 보고하고 남은 글을 전한다
-- 받는 세션만 우회 모드면 잡아 둔 글(`held`)을 그 세션의 권한 요청(id `porchr-hold-<글 id>`)으로 묻는다. 잦기 제한·같은 글·우편함 크기는 `hub/mailbox.rs`의 상수, `[orchestration]` 설정은 요청마다 읽는다
+- 받는 세션만 우회 모드면 잡아 둔 글(`held`)을 그 세션의 권한 요청(id `porchr-hold-<글 id>`)으로 묻는다. 잦기 제한·같은 글은 `hub/mailbox.rs`, 우편함 크기(`MAX_QUEUED`)는 `inbox.rs`의 상수, `[orchestration]` 설정은 요청마다 읽는다
 - RPC: `session.message.send` `session.spawn` `session.result` `session.wait`, 오류 `INBOUND_REFUSED`·`RATE_LIMITED`·`DUPLICATE_MESSAGE`·`INBOX_FULL`·`SUB_LIMIT`·`BAD_PARENT`. CLI `porchr send [--from 세션]`, `porchr new --parent`
 - 가짜 claude로 세션 여럿을 부리는 법은 위 "시험"의 `PORCHR_FAKE_SCRIPT_DIR`. Claude Code 자체의 세션끼리 메시지는 `PORCHR_FAKE_PEER` (`tests/fake_claude.py` 머리 주석)
 

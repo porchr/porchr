@@ -7,9 +7,9 @@
 | crate | 하는 것 |
 |---|---|
 | `porchr-proto` | 공개 계약: 메시지·이벤트 타입 (ACP v1 모양 + porchr 확장), 프로토콜 버전 |
-| `porchr-client` | JSON-RPC 클라이언트, 파일 위치, 버전 확인 (`Compat`). porchr CLI와 porchr-ui가 같이 쓴다 |
-| `porchr-core` | 세션, 허브, RPC 서버, JSONL 이벤트 저장, 경계 trait (`AgentAdapter`, `Index`·`SearchIndex`), 맥락 보드(`board.rs`, `board.md` 읽기·쓰기)와 porchr MCP 서버(`mcp.rs`, `porchr mcp`), 검색(`search.rs`: 검색어 풀기, 메시지로 묶기, 앞뒤 글) |
-| `porchr-claude` | Claude Code 어댑터 (stream-json) |
+| `porchr-client` | JSON-RPC 클라이언트(CLI는 `client`, UI는 `mux`), 파일 위치, 글 언어(`lang`), 버전 확인 (`Compat`). porchr CLI와 porchr-ui가 같이 쓴다 |
+| `porchr-core` | 세션, 허브, RPC 서버, JSONL 이벤트 저장, 경계 trait (`AgentAdapter`, `Index`·`SearchIndex`), 맥락 보드(`board.rs`, `board.md` 읽기·쓰기)와 porchr MCP 서버(`mcp.rs`, `porchr mcp`), 검색(`search.rs`: 검색어 풀기, 메시지로 묶기, 앞뒤 글), 세션 우편함(`inbox.rs`, `hub/mailbox.rs`), 흐름(`flow.rs`, `hub/flow.rs`), 사용량 한도 자동 이어 가기(`hub/autocontinue.rs`), 이어받기·fork(`hub/agent.rs`, 규칙은 `domain/`), 구독 사용량(`usage.rs`) |
+| `porchr-claude` | Claude Code 어댑터 (stream-json), Claude Code 기록 읽기 (`history.rs`, 읽기만) |
 | `porchr-index-sqlite` | 다시 만들 수 있는 색인 (SQLite): 세션 목록·체크포인트, 검색(FTS5 `trigram`) |
 | `porchr` | 바이너리: `porchr daemon`과 CLI |
 
@@ -22,7 +22,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 ```
 
 - **공개 계약을 바꿨으면** `PORCHR_UPDATE_SCHEMA=1 cargo test -p porchr-proto --test schema`로 `schema/protocol.json`을 다시 쓴다. 무언가를 지웠으면 `PROTOCOL_VERSION`을 올려야 시험이 통과한다 (ADR-0012)
-- **임시 폴더는 다 지나면 지우고 실패하면 남긴다** (실패한 회차를 들여다보게. 돌 때마다 남기면 디스크를 채운다): 단위 시험은 `porchr-core`의 `testdir::TestDirs`(패닉 중이면 남긴다)나 시험 끝의 `remove_dir_all`, 스크립트(`e2e_fake.sh`·`install_test.sh`·porchr-ui `ui_tmux.sh`)는 `tests/test_tmp.sh`. 스크립트는 시작할 때 앞 회차가 SIGKILL로 끊겨(trap이 돌지 않아) 남긴 시험 코어를 끈다 (그 회차를 돌린 셸이 없는 폴더만, 폴더는 그대로). 시험 폴더는 내장 디스크의 `$TMPDIR`에 둔다
+- **임시 폴더는 다 지나면 지우고 실패하면 남긴다** (실패한 회차를 들여다보게. 돌 때마다 남기면 디스크를 채운다): 단위 시험은 `porchr-core`의 `testdir::TestDirs`(패닉 중이면 남긴다)나 시험 끝의 `remove_dir_all`, 스크립트(`e2e_fake.sh`·`install_test.sh`·porchr-ui `ui_tmux.sh`)는 `tests/test_tmp.sh`. 스크립트는 시작할 때 앞 회차가 SIGKILL로 끊겨(trap이 돌지 않아) 남긴 시험 코어를 끈다 (그 회차를 돌린 셸이 없는 폴더만, 폴더는 그대로. `porchr stop`이 5초 안에 끝나지 않으면 그 소켓을 쥔 프로세스를 끝낸다). 시험 폴더는 내장 디스크의 `$TMPDIR`에 둔다
 - 실제 claude 시험은 필요할 때만 하고 횟수를 적는다 (비공개 설계 기록 `p1-plan.md` 5장)
 - 녹화(`fixtures/claude/`)를 새로 넣을 때는 경로·계정·이메일을 가린다 (`fixtures/README.md`)
 - 녹음 전부·검색 차분 시험은 사용자 기록으로도 돌릴 수 있다 (커밋하지 않는다): `PORCHR_TEST_SESSIONS_DIR=~/.local/state/porchr/sessions cargo test -p porchr-claude every_recorded` (원본 조각 전부, 압축 조각도), `… cargo test -p porchr-core recorded_raw -- --nocapture` (원본을 옛 방식과 같게 읽는지, ADR-0031), `… cargo test -p porchr-index-sqlite --test differential -- --nocapture` (events.jsonl)
@@ -34,7 +34,22 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 
 - 원본은 세션 폴더의 `board.md` (`porchr board <세션> --path`). nvim에서 고쳐도 코어가 1초 안에 다시 읽고 `board.changed`를 알린다
 - 코어가 claude를 띄울 때 `--mcp-config`로 `porchr mcp --session <id> --socket <소켓> --launch <실행 id>`를 붙이고, 보드 도구 넷은 `--allowedTools`로 묻지 않게 한다. 보드 요청마다 `launchId`가 실려서, `/clear`로 프로세스가 새 세션에 넘어가면 코어가 그 세션의 보드로 보낸다 (ADR-0033, `crates/porchr-core/src/route.rs`)
-- RPC: `board.get` `board.add` `board.update` `board.remove`, 알림 `board.changed` (`porchr-proto/src/rpc.rs`)
+- RPC: `board.get` `board.add` `board.update` `board.remove` `board.copy` `board.section_add` `board.section_update` `board.section_remove`, 알림 `board.changed` (`porchr-proto/src/rpc.rs`)
+
+## 세션 우편함·sub (ADR-0018·0035)
+
+- sub는 `session.json`의 `parentSessionId` 하나다 (깊이 한 단계, 폴더는 main 폴더와 그 아래: 코어가 검사한다). 에이전트가 띄운 sub는 `spawnedBy`도 있다 (끝 보고를 보낼 곳). sub의 MCP 서버는 `--sub`로 띄워 `session_spawn`·`flow_handoff`를 내놓지 않는다
+- 원본은 받는 세션 폴더의 `inbox.jsonl` (`crates/porchr-core/src/inbox.rs`, 아직 전하지 않은 글만). 넣기·전하기·끝 보고·기다리기·받는 쪽 지키기는 `crates/porchr-core/src/hub/mailbox.rs`. 전하기는 어댑터의 보통 질문 보내기 하나로 한다 (틀은 `inbox::frame`)
+- 턴 끝(`route.rs`): 부모의 글로 연 sub 턴이면 `turn_ended`를 남기기 **전에** 마지막 글을 부모 우편함에 넣고(`Hub::report_turn_end`), 남긴 뒤 이 세션의 우편함을 전한다. 코어가 뜰 때는 `Hub::deliver_waiting`이 끊긴 sub 턴을 `core_restarted`로 보고하고 남은 글을 전한다
+- 받는 세션만 우회 모드면 잡아 둔 글(`held`)을 그 세션의 권한 요청(id `porchr-hold-<글 id>`)으로 묻는다. 잦기 제한·같은 글·우편함 크기는 `hub/mailbox.rs`의 상수, `[orchestration]` 설정은 요청마다 읽는다
+- RPC: `session.message.send` `session.spawn` `session.result` `session.wait`, 오류 `INBOUND_REFUSED`·`RATE_LIMITED`·`DUPLICATE_MESSAGE`·`INBOX_FULL`·`SUB_LIMIT`·`BAD_PARENT`. CLI `porchr send [--from 세션]`, `porchr new --parent`
+- 가짜 claude로 세션 여럿을 부리는 법은 위 "시험"의 `PORCHR_FAKE_SCRIPT_DIR`. Claude Code 자체의 세션끼리 메시지는 `PORCHR_FAKE_PEER` (`tests/fake_claude.py` 머리 주석)
+
+## 사용량 한도 자동 이어 가기 (ADR-0037)
+
+- `crates/porchr-core/src/hub/autocontinue.rs`: 어댑터가 턴 끝 앞에 사용량 한도로 끝났다고 알리면(`UsageLimitHit`) 그 턴 끝 뒤 한도가 풀리길 기다렸다가 어댑터가 준 글로 턴을 연다 (원본 `by: porchr`, 이벤트 `auto_continue`). 기다리기는 벽시계로 몇 초마다 깨어 잰다 (잠든 동안 멈추는 시계로 재면 깨어난 뒤 늦는다)
+- 보내기 전에는 다른 질문처럼 `Hub::ensure_sendable`을 지난다 (porchr 밖에서 열린 대화에는 보내지 않는다, ADR-0038)
+- 가짜 claude는 `PORCHR_FAKE_LIMIT`이면 처음 n번의 user 메시지를 사용량 한도로 끝낸다
 
 ## 흐름 (ADR-0036)
 
@@ -69,7 +84,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 
 - 규칙은 `crates/porchr-core/src/domain/` (crate 안 모듈, 바깥에는 `pub(crate)`): 짝 상태 표(`pair.rs`: session.json 칸 `started`·`agentSessionId`·`forkAgentSession` → 새로·이어 가기·fork할 차례, 띄우기·턴 끝 대화 id → 다음 상태), "하나에만"(`claim.rs`: 나중에 만든 세션이 가진다), 띄우기 문(`gate.rs`: 기록 × 다른 곳에서 열림 → 띄움·MISSING·OPEN, 모르면 띄운다). 파일·잠금·프로세스·tokio·번역 글을 쓰면 `domain::isolation` 시험이 실패한다. `Hub`가 사실(세션 칸, 에이전트 기록·도는 프로세스)을 모아 묻는다: 띄우기 전 `Hub::launch_way`(`ensure_process`), 턴 끝 `route.rs`, 이어받기·fork `hub/agent.rs`
 - 어댑터 경계: `SpawnSpec.fork_from`, `ControlRequest::ExportConversation`, 기록 읽기 `history_list`·`history_find`·`history_presence`·`open_sessions` (기본 구현은 "모름"). Claude는 `porchr-claude/src/history.rs`: 자리는 자식 claude의 환경으로 정한다 (`CLAUDE_CONFIG_DIR`는 `pass_env`로 넘길 때만, 아니면 자식 HOME의 `.claude`). 기록은 블로킹 읽기라 목록은 `spawn_blocking`에서
-- 가짜 claude는 `PORCHR_FAKE_HISTORY`일 때만 기록을 읽고 쓴다 (`$CLAUDE_CONFIG_DIR`, 없으면 `$HOME/.claude`): 첫 글부터 기록, fork는 앞 대화를 베낀다, 없는 대화를 `--resume`하면 진짜처럼 바로 끝난다, `sessions/<pid>.json`, `export_conversation`. **e2e는 `HOME`과 `CLAUDE_CONFIG_DIR`를 `/tmp` 아래 빈 폴더로 둔다**: 코어는 그 자리를 읽으니, 가짜 claude로 코어를 띄우는 다른 시험(porchr-ui `ui_tmux.sh` 등)도 `HOME`을 빈 임시 폴더로 줘야 사용자의 진짜 `~/.claude`를 읽지 않는다 (진짜 기록 폴더가 읽히면 가짜 세션의 대화가 "없음"이라 이어 가기가 `AGENT_SESSION_MISSING`으로 막힌다)
+- 가짜 claude는 `PORCHR_FAKE_HISTORY`일 때만 기록을 읽고 쓴다 (`$CLAUDE_CONFIG_DIR`, 없으면 `$HOME/.claude`): 첫 글부터 기록, fork는 앞 대화를 베낀다, 없는 대화를 `--resume`하면 진짜처럼 바로 끝난다, `sessions/<pid>.json`, `export_conversation`. **e2e는 `HOME`과 `CLAUDE_CONFIG_DIR`를 시험 임시 폴더(`$TMPDIR`) 아래 빈 폴더로 둔다**: 코어는 그 자리를 읽으니, 가짜 claude로 코어를 띄우는 다른 시험(porchr-ui `ui_tmux.sh` 등)도 `HOME`을 빈 임시 폴더로 줘야 사용자의 진짜 `~/.claude`를 읽지 않는다 (진짜 기록 폴더가 읽히면 가짜 세션의 대화가 "없음"이라 이어 가기가 `AGENT_SESSION_MISSING`으로 막힌다)
 - "하나에만"의 스냅숏(`Hub::holdings`)은 목록의 세션과 목록에 없지만 porchr 프로세스가 아직 붙은 세션(지우는 중)이다. 띄우기 문이 막은 같은 까닭은 세션에 한 번만 (`Session::note_launch_block`), 우편함·이어 가기는 그 까닭을 또 남기지 않는다
 - RPC: `agent_session.list` `session.adopt`(기록을 못 읽으면 id + `cwd`) `session.fork`, 오류 `AGENT_SESSION_NOT_FOUND`·`MISSING`·`TAKEN`·`OPEN`. CLI `porchr agent-sessions`, `porchr new --agent-session <id|이름> [--fork] [--cwd 폴더]`(taken 3, open_elsewhere 4), `porchr fork`
 

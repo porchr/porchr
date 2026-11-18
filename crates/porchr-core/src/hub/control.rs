@@ -6,6 +6,7 @@
 //!   되지 않는다: 제목을 받기 전·받지 못하면 이름 없음 (로드맵 U-b2). 사용자 이름이 늘 이긴다
 //! - 이름 알리기: 사용자가 이름을 바꾸면 CLI에도 (프로세스가 없으면 다음에 띄운 뒤). CLI 쪽에서 바꾼 이름은 세션이 받는다
 //!   ([`Session`]의 `agent_title_changed`)
+//! - 구독 사용률 새로 고침 (로드맵 U-g, porchr#14): UI가 세션을 구독할 때·`usage.get` 때 떠 있는 CLI 하나에 묻는다 ([`Hub::refresh_usage`])
 
 use super::{rpc_err, Hub};
 use crate::adapter::{wait_answer, Author, ControlAnswer, ControlError, ControlReply, ControlRequest, ControlResult};
@@ -34,6 +35,15 @@ pub const TITLE_WAIT: Duration = Duration::from_secs(60);
 pub const RENAME_WAIT: Duration = Duration::from_secs(10);
 /// 이어가기로 띄운 뒤 CLI가 이어 온 이름(`session_title_changed`)을 알릴 때까지 기다리는 동안 (이름이 없는 대화면 알리지 않아서 다 기다린다)
 pub const RESUME_NAME_WAIT: Duration = Duration::from_secs(3);
+
+/// 구독 사용률: 에이전트마다 다시 묻기까지의 간격 (마지막으로 물은 때·받은 값에서, 로드맵 U-g). 시험은 `PORCHR_TEST_USAGE_REFRESH_MS`로 줄인다
+pub const USAGE_REFRESH_GAP: Duration = Duration::from_secs(30);
+/// 구독 사용률: CLI의 답을 기다리는 동안 (실제 claude는 1초 안: CLI가 사용량 엔드포인트를 부른다)
+pub const USAGE_WAIT: Duration = Duration::from_secs(10);
+
+fn usage_gap_ms() -> u64 {
+    std::env::var("PORCHR_TEST_USAGE_REFRESH_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(USAGE_REFRESH_GAP.as_millis() as u64)
+}
 
 /// 답을 받으면 `then`. 이미 답이 있으면(못 한다, 못 보냈다) 바로, 아니면 따로 도는 작업에서 기다린다 (턴 끝·이름 바꾸기를 막지 않게).
 /// tokio 밖이면 기다릴 수 없어 "답 없음"으로 본다 (기다리는 쪽의 상태를 남겨 두지 않게: 보낸 이름, 묻는 중)
@@ -204,6 +214,73 @@ impl Hub {
                 }
             }
         });
+    }
+
+    /// 구독 사용률 새로 고침 (로드맵 U-g, porchr#14). 에이전트가 알리는 값은 그 CLI가 API를 부를 때만 와서, porchr 세션이 쉬는 동안 바깥에서
+    /// 쓴 몫이 안 보인다. 그래서 UI가 세션을 구독할 때(`subscribed`: 붙을 때·세션을 바꿀 때, 그 세션의 에이전트)·`usage.get` 때(None: 떠 있는
+    /// 에이전트마다) 떠 있는 에이전트 프로세스에 묻는다: 구독한 세션의 프로세스가 먼저, 그다음 같은 에이전트의 떠 있는 다른 세션의 것 차례로
+    /// (보내지 못했거나 거절·답이 없으면 다음 것에, 합치기 전 검토 R5. 사용률이 없는 답이면 거기서 멈춘다: 같은 계정이다). 사용률만 위해 띄우지 않는다 (띄우면 사용자 훅이 돈다). 에이전트마다
+    /// [`USAGE_REFRESH_GAP`] 안에는 다시 묻지 않는다 (마지막으로 물은 때·받은 값에서). 아무 프로세스에도 보내지 못했으면 그 차례를 되돌린다.
+    /// 답은 따로 도는 작업에서 기다린다 (부른 쪽의 답을 늦추지 않는다: 기다릴 쪽은 돌려준 작업을 기다린다). 오면 앞 값과 합쳐 바뀌었으면
+    /// `usage.changed`. 모르는 모양·실패는 알려 온 값 그대로 두고 코어 기록에 한 번만. 세션 이벤트로는 남기지 않는다 (그 대화의 일이 아니다.
+    /// 원본에는 요청·답이 남는다). tokio 밖이면 묻지 않는다
+    pub(crate) fn refresh_usage(&self, subscribed: Option<&Arc<Session>>) -> Vec<tokio::task::JoinHandle<()>> {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else { return vec![] };
+        let running: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().filter(|s| s.has_process()).cloned().collect();
+        let agents: std::collections::BTreeSet<String> = match subscribed {
+            Some(s) => [s.agent.clone()].into(),
+            None => running.iter().map(|s| s.agent.clone()).collect(),
+        };
+        let mut tasks = vec![];
+        for agent in agents {
+            let first = subscribed.filter(|s| s.agent == agent && s.has_process()).cloned();
+            let first_id = first.as_ref().map(|f| f.id.clone());
+            let rest = running.iter().filter(|s| s.agent == agent && first_id.as_deref() != Some(s.id.as_str())).cloned();
+            let candidates: Vec<Arc<Session>> = first.into_iter().chain(rest).collect();
+            if candidates.is_empty() {
+                continue;
+            }
+            let asked_at = crate::log::now_ms();
+            if !self.usage.claim_ask(&agent, asked_at, usage_gap_ms()) {
+                continue;
+            }
+            let (usage, changes) = (self.usage.clone(), self.changes_tx.clone());
+            tasks.push(rt.spawn(async move {
+                let mut sent = false;
+                for s in candidates {
+                    let Some(answer) = s.with_process(|p| p.control(ControlRequest::Usage, &Author::porchr())) else { continue };
+                    let r = wait_answer(answer, USAGE_WAIT).await;
+                    let why = match &r {
+                        Ok(ControlReply::Usage(Some(got))) => {
+                            usage.note_asked(&agent, got, crate::log::now_ms(), asked_at, &s.id, |u| {
+                                let _ = changes.send(crate::session::SessionChange::Usage(Box::new(u.clone())));
+                            });
+                            return;
+                        }
+                        // 못 하는 어댑터: 조용히 (보낸 것이 아니다)
+                        Err(ControlError::Unsupported) => continue,
+                        // 답은 왔는데 사용률이 없다 (모르는 모양, 구독 한도가 없는 로그인): 다른 프로세스도 같은 계정이라 묻지 않는다 (다시 본 검토 N1)
+                        Ok(ControlReply::Usage(None)) => {
+                            if usage.first_failure(&agent) {
+                                plog!("{}", t!("usage.ask_failed", agent = agent, id = s.id, error = t!("usage.ask_unknown_answer")));
+                            }
+                            return;
+                        }
+                        Err(ControlError::Refused { message, .. }) => message.clone(),
+                        Err(ControlError::NoAnswer) => t!("usage.ask_no_answer").into_owned(),
+                        Ok(other) => format!("{other:?}"),
+                    };
+                    sent = true;
+                    if usage.first_failure(&agent) {
+                        plog!("{}", t!("usage.ask_failed", agent = agent, id = s.id, error = why));
+                    }
+                }
+                if !sent {
+                    usage.release_ask(&agent, asked_at);
+                }
+            }));
+        }
+        tasks
     }
 
     /// 사용자 이름(지웠으면 그때 보이는 자동 이름)을 CLI에도 알린다 (CLI 쪽 이름도 porchr와 같게). CLI에 마지막으로 알린 이름과 같거나,
@@ -506,6 +583,96 @@ pub(crate) mod tests {
 
     fn modes_sent(agent: &Scripted) -> Vec<String> {
         agent.calls().into_iter().filter_map(|r| if let ControlRequest::SetPermissionMode { mode } = r { Some(mode) } else { None }).collect()
+    }
+
+    /// 로드맵 U-g (porchr#14): 구독할 때·`usage.get` 때 떠 있는 CLI 하나에 묻는다. 구독한 세션에 프로세스가 없으면 다른 세션의 것, 하나도
+    /// 없으면 묻지 않고 띄우지도 않는다. 간격 안에는 한 번. 답은 앞 값과 합쳐 바뀌었으면 `usage.changed` (출처 get_usage, 답한 세션).
+    /// 모르는 모양이면 값을 바꾸지 않는다
+    #[tokio::test]
+    async fn usage_is_refreshed_from_a_running_cli_without_launching_one() {
+        use porchr_proto::{RateLimit, RateWindow};
+        let five = |u: f64| RateLimit {
+            five_hour: Some(u),
+            windows: vec![RateWindow { name: "five_hour".into(), utilization: Some(u), resets_at: Some(1794733800), status: None }],
+            ..Default::default()
+        };
+        let agent = Scripted::new(move |req| match req {
+            ControlRequest::Usage => Ok(ControlReply::Usage(Some(five(0.45)))),
+            _ => Err(ControlError::Unsupported),
+        });
+        let (hub, root) = hub_with(&agent);
+        std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\n").unwrap();
+        let cwd = root.join("work");
+        let a = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+        let b = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+        let mut changes = hub.changes_tx.subscribe();
+        let asks = || agent.calls().iter().filter(|c| **c == ControlRequest::Usage).count();
+        hub.refresh_usage(Some(&a));
+        hub.refresh_usage(None);
+        assert_eq!(asks(), 0, "떠 있는 CLI가 없으면 묻지 않는다");
+        assert!(agent.specs.lock().unwrap().is_empty(), "사용률만 위해 띄우지 않는다");
+        // A만 떠 있다: B를 구독해도 A의 CLI에 묻는다
+        hub.prompt(&a, "질문".into(), &Author::user(None)).unwrap();
+        hub.refresh_usage(Some(&b));
+        let changed = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(crate::session::SessionChange::Usage(u)) = changes.recv().await {
+                    return *u;
+                }
+            }
+        })
+        .await
+        .expect("usage.changed");
+        assert_eq!((changed.session_id.as_str(), changed.source, changed.rate_limit.five_hour), (a.id.as_str(), porchr_proto::rpc::UsageSource::GetUsage, Some(0.45)));
+        assert_eq!(hub.usage().agents, [changed]);
+        assert_eq!(agent.calls.lock().unwrap().iter().filter(|(c, _)| *c == ControlRequest::Usage).map(|(_, by)| by.clone()).collect::<Vec<_>>(), [Author::porchr()], "porchr가 물었다");
+        // 간격 안에는 다시 묻지 않는다 (구독이든 usage.get이든)
+        hub.refresh_usage(Some(&a));
+        hub.refresh_usage(Some(&b));
+        hub.refresh_usage(None);
+        assert_eq!(asks(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+
+        // 모르는 모양: 값을 바꾸지 않는다 (알려 온 값 그대로). 같은 계정이라 떠 있는 다른 claude에는 묻지 않는다 (다시 본 검토 N1)
+        let agent = Scripted::new(|req| match req {
+            ControlRequest::Usage => Ok(ControlReply::Usage(None)),
+            _ => Err(ControlError::Unsupported),
+        });
+        let (hub, root) = hub_with(&agent);
+        std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\n").unwrap();
+        let a = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let other = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        hub.prompt(&a, "질문".into(), &Author::user(None)).unwrap();
+        hub.prompt(&other, "질문".into(), &Author::user(None)).unwrap();
+        for t in hub.refresh_usage(None) {
+            t.await.unwrap();
+        }
+        assert_eq!(agent.calls().iter().filter(|c| **c == ControlRequest::Usage).count(), 1, "usage.get이면 떠 있는 에이전트마다");
+        assert!(hub.usage().agents.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+
+        // 구독한 세션의 CLI가 거절하면 떠 있는 다른 세션의 CLI에 (합치기 전 검토 R5: 옛 판과 새 판 claude가 섞여 떠 있을 때)
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let k = n.clone();
+        let agent = Scripted::new(move |req| match req {
+            ControlRequest::Usage if k.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 => {
+                Err(ControlError::Refused { message: "Unsupported control request subtype: get_usage".into(), code: None })
+            }
+            ControlRequest::Usage => Ok(ControlReply::Usage(Some(five(0.5)))),
+            _ => Err(ControlError::Unsupported),
+        });
+        let (hub, root) = hub_with(&agent);
+        std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\n").unwrap();
+        let a = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let c = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        hub.prompt(&a, "질문".into(), &Author::user(None)).unwrap();
+        hub.prompt(&c, "질문".into(), &Author::user(None)).unwrap();
+        for t in hub.refresh_usage(Some(&a)) {
+            t.await.unwrap();
+        }
+        assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 2, "거절 뒤 다음 것에");
+        assert_eq!(hub.usage().agents.iter().map(|u| (u.session_id.clone(), u.rate_limit.five_hour)).collect::<Vec<_>>(), [(c.id.clone(), Some(0.5))]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// 차례: 띄운 모드(manual = default)의 다음부터, CLI가 거절한 것은 건너뛰고 `skipped`에. 정한 모드는 그것만 (거절이면 AGENT_REFUSED),

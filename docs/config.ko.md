@@ -37,7 +37,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 | `index.sqlite` | 검색 색인. 지워도 된다: `porchr stop` 뒤 `porchr reindex`가 세션 기록에서 다시 만든다 |
 | `commands.json` | 에이전트·폴더마다 기억한 슬래시 명령 목록 (첫 질문 전 자동완성에 쓴다) |
 | `folder-order.json` | 세션 트리에서 옮긴 폴더 차례 (`porchr ls`도 같은 차례). 적히지 않은 폴더는 그 뒤에 이름순 |
-| `usage.json` | 에이전트마다 어느 세션에서든 에이전트 CLI가 마지막으로 알린 구독 사용률 (`porchr usage`, 머리줄). 코어를 끄고 지워도 된다: 에이전트가 다음에 알리면 다시 찬다 |
+| `usage.json` | 에이전트마다 어느 세션에서든 에이전트 CLI가 마지막으로 알린 구독 사용률, 또는 코어가 떠 있는 claude에 물어 받은 값 (`source`: `event`·`get_usage`. `porchr usage`, 머리줄). 코어를 끄고 지워도 된다: 에이전트가 다음에 알리면 다시 찬다 |
 
 그 밖의 변수 (개발·진단용):
 

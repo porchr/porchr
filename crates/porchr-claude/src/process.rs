@@ -39,11 +39,12 @@ enum ControlKind {
     GenerateTitle,
     RenameSession,
     ExportConversation,
+    Usage,
 }
 
 /// 제어 요청 → Claude Code의 요청 (subtype, 칸)
 fn claude_request(req: &ControlRequest) -> (ControlKind, &'static str, Value) {
-    use crate::normalize::{EXPORT_CONVERSATION, FILE_SUGGESTIONS, GENERATE_SESSION_TITLE, RENAME_SESSION, SET_PERMISSION_MODE};
+    use crate::normalize::{EXPORT_CONVERSATION, FILE_SUGGESTIONS, GENERATE_SESSION_TITLE, GET_USAGE, RENAME_SESSION, SET_PERMISSION_MODE};
     match req {
         ControlRequest::FileSuggestions { query } => (ControlKind::FileSuggestions, FILE_SUGGESTIONS, json!({"query": query})),
         ControlRequest::SetPermissionMode { mode } => (ControlKind::SetPermissionMode, SET_PERMISSION_MODE, json!({"mode": mode})),
@@ -52,6 +53,8 @@ fn claude_request(req: &ControlRequest) -> (ControlKind, &'static str, Value) {
         ControlRequest::RenameSession { title } => (ControlKind::RenameSession, RENAME_SESSION, json!({"title": title})),
         // 인자 없음 (2.1.325)
         ControlRequest::ExportConversation => (ControlKind::ExportConversation, EXPORT_CONVERSATION, json!({})),
+        // 한도 값만 (사용량 미터처럼 쓰는 쪽을 위한 갈래, 2.1.327 설명)
+        ControlRequest::Usage => (ControlKind::Usage, GET_USAGE, json!({"skip_behaviors": true})),
     }
 }
 
@@ -76,6 +79,7 @@ fn control_reply(kind: ControlKind, v: &Value) -> ControlResult {
             text: body["text"].as_str().map(String::from),
             default_filename: body["default_filename"].as_str().map(String::from),
         },
+        ControlKind::Usage => ControlReply::Usage(crate::normalize::usage_answer(body)),
     })
 }
 
@@ -135,6 +139,11 @@ impl ClaudeProcess {
     /// 띄울 때 한 번, 그 뒤로는 effort가 바뀔 수 있을 때만 묻는다: 답에 병합된 설정 전부가 와서 크다(이 Mac 56KB)
     pub fn request_settings(&self) -> Result<()> {
         self.send(crate::normalize::porchr_request(crate::normalize::GET_SETTINGS), &Author::porchr())
+    }
+
+    /// 문맥 창 크기를 묻는다 (`get_context_usage` `summary`, 로드맵 U-g). 답은 normalize.rs가 받아 첫 답부터 문맥 사용량을 낸다
+    pub fn request_context_usage(&self) -> Result<()> {
+        self.send(crate::normalize::porchr_request(crate::normalize::GET_CONTEXT_USAGE), &Author::porchr())
     }
 
     /// 띄우자마자 `initialize`를 묻는다. 답의 슬래시 명령 목록(설명·인자 힌트·별칭)은 normalize.rs가 받는다.
@@ -516,6 +525,50 @@ mod tests {
         r.line(json!({"type": "control_response", "response": {"subtype": "error", "request_id": rb, "error": "export_conversation is not available on this connection"}}).to_string().as_bytes());
         assert_eq!(a.await.unwrap(), Ok(ControlReply::Conversation { text: Some(text.into()), default_filename: Some("2026-11-15-x.txt".into()) }));
         assert_eq!(b.await.unwrap(), Err(ControlError::Refused { message: "export_conversation is not available on this connection".into(), code: None }));
+    }
+
+    /// 로드맵 U-g: `get_usage`는 `skip_behaviors: true`로 묻고, 답(2.1.327 녹화 `control_usage.jsonl`: 값은 바꿨다)의 창 둘만 사용률로 바꾼다
+    /// (쓴 비율 ÷ 100, ISO → 초, 상태·추가 사용량은 비운다). 다른 칸(null 창·`extra_usage`·`limits[]`·`spend`)은 건너뛰고, 모르는 모양은 None,
+    /// 거절은 CLI의 글 그대로. 답은 이벤트가 되지 않는다
+    #[tokio::test]
+    async fn get_usage_asks_for_plan_limits_and_turns_the_answer_into_a_rate_limit() {
+        let sink = Arc::new(Seen::default());
+        let dyn_sink: Arc<dyn AgentSink> = sink.clone();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let waiters = Waiters::default();
+        let p = ClaudeProcess::new(tx.clone(), Arc::new(AtomicBool::new(false)), Arc::new(Notify::new())).with_waiters(waiters.clone());
+        let asks: Vec<_> = (0..4).map(|_| p.control(ControlRequest::Usage, &Author::porchr())).collect();
+        let rids: Vec<String> = (0..4)
+            .map(|_| {
+                let (rid, req, by) = sent_request(&mut rx);
+                assert_eq!((req, by), (json!({"subtype": "get_usage", "skip_behaviors": true}), Author::porchr()));
+                rid
+            })
+            .collect();
+        let recorded = include_str!("../../../fixtures/claude/control_usage.jsonl")
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap()["msg"].clone())
+            .find(|m| m["type"] == "control_response" && m["response"]["response"]["rate_limits"].is_object())
+            .expect("녹화의 get_usage 답");
+        let answer = |rid: &str, body: Value| json!({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": body}});
+        let mut r = Reader { sink: dyn_sink, weak: tx.downgrade(), norm: ClaudeNormalizer::new("/w".into(), Arc::new(AtomicBool::new(false))), waiters, child: None };
+        r.line(answer(&rids[0], recorded["response"]["response"].clone()).to_string().as_bytes());
+        r.line(answer(&rids[1], json!({"rate_limits_available": false, "rate_limits": {}})).to_string().as_bytes());
+        r.line(answer(&rids[2], json!({"rate_limits": {"five_hour": {"used": 3}, "limits": [], "extra_usage": {"utilization": 5}}})).to_string().as_bytes());
+        r.line(json!({"type": "control_response", "response": {"subtype": "error", "request_id": rids[3], "error": "Unsupported control request subtype: get_usage"}}).to_string().as_bytes());
+        let mut asks = asks.into_iter();
+        let w = |name: &str, u: f64, t: u64| porchr_proto::RateWindow { name: name.into(), utilization: Some(u), resets_at: Some(t), status: None };
+        let want = porchr_proto::RateLimit {
+            five_hour: Some(0.09),
+            seven_day: Some(0.22),
+            windows: vec![w("five_hour", 0.09, 1794733800), w("seven_day", 0.22, 1795021200)],
+            ..Default::default()
+        };
+        assert_eq!(asks.next().unwrap().await.unwrap(), Ok(ControlReply::Usage(Some(want))));
+        assert_eq!(asks.next().unwrap().await.unwrap(), Ok(ControlReply::Usage(None)), "한도 값이 없는 계정");
+        assert_eq!(asks.next().unwrap().await.unwrap(), Ok(ControlReply::Usage(None)), "모르는 모양");
+        assert_eq!(asks.next().unwrap().await.unwrap(), Err(ControlError::Refused { message: "Unsupported control request subtype: get_usage".into(), code: None }));
+        assert!(sink.events.lock().unwrap().is_empty(), "답은 이벤트가 아니다: {:?}", sink.events.lock().unwrap());
     }
 
     /// 권한 모드를 바꾼 답은 채우기 전에 머리줄을 고친다 (CLI의 `status` 줄은 답 뒤에 오고, 같은 모드면 다시 내지 않는다).

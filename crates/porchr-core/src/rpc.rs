@@ -152,6 +152,11 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                     // 응답을 먼저 보내고, 그다음에 지난 이벤트와 새 이벤트를 보낸다
                     let result = to_value(SubscribeResult { session_id: session.id.clone(), last_seq }).unwrap_or(Value::Null);
                     let _ = tx.send(ok_line(id, result)).await;
+                    // 붙을 때·세션을 바꿀 때 구독 사용률을 새로 고친다 (로드맵 U-g: 떠 있는 CLI에 묻고 답은 usage.changed로). porchr CLI의
+                    // 구독(`porchr prompt --wait`·`porchr events`)은 사용량을 보는 화면이 아니라 묻지 않는다 (합치기 전 검토 R2)
+                    if client.as_deref() != Some(porchr_proto::rpc::CLI_CLIENT) {
+                        hub.refresh_usage(Some(&session));
+                    }
                     if let Some(old) = subs.remove(&session.id) {
                         old.abort();
                     }
@@ -319,7 +324,24 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             to_value(hub.reorder(&a, &b)?)
         }
         method::FOLDER_ORDER => to_value(hub.folder_order()),
-        method::USAGE_GET => to_value(hub.usage()),
+        // 떠 있는 CLI에 새 값을 묻는다 (로드맵 U-g). 기본은 지금 값을 바로 돌려주고 새 값은 usage.changed로, `wait`면 답을 기다린 뒤
+        // (`porchr usage`: 한 번 찍고 끝나서, 합치기 전 검토 R3). 옛 클라이언트의 인자 없음·모르는 칸은 기본으로
+        method::USAGE_GET => {
+            let wait = serde_json::from_value::<porchr_proto::rpc::UsageGetParams>(params).map(|p| p.wait).unwrap_or(false);
+            if !wait {
+                let now = to_value(hub.usage());
+                hub.refresh_usage(None);
+                return now;
+            }
+            let asks = hub.refresh_usage(None);
+            let _ = tokio::time::timeout(crate::hub::USAGE_WAIT, async {
+                for a in asks {
+                    let _ = a.await;
+                }
+            })
+            .await;
+            to_value(hub.usage())
+        }
         method::FOLDER_REORDER => {
             let p: porchr_proto::rpc::FolderReorderParams = parse(params)?;
             to_value(hub.folder_reorder(&p.cwd, &p.with)?)

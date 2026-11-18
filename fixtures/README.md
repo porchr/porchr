@@ -24,6 +24,7 @@
 | `markdown.jsonl` | 도구 없이 Markdown 답 하나 (제목, 굵게·인라인 코드, 목록, 번호 목록, rust 코드 블록, 표, 인용). 스트리밍 조각 경계 그대로 (2026-11-02, P1 단계 2) |
 | `subagent_image.jsonl` | **Claude Code 2.1.318** (2026-11-06, 철학 갭 고치기-1). Agent 도구(Explore)가 비동기로 돈다: 서브에이전트의 assistant·user 메시지는 흘려 보내지 않고 `parent_tool_use_id`·`agent_id`를 붙여 완성된 메시지로만 온다. 끝나면 `task_notification`(handback). 같은 턴에 `Read dot.png` → 도구 결과에 `image` 조각(base64) |
 | `control_initialize.jsonl` | 질문 없이 제어 요청만: `initialize`(명령·모델 목록), `mcp_status`(0.5초엔 비어 있고 2.6초엔 다 붙음). **계정 정보는 가렸다** (2026-11-02). 가짜 claude는 `initialize`에 이 녹화의 답(명령 88개)으로 답한다 (2026-11-04, F5) |
+| `control_usage.jsonl` | **Claude Code 2.1.327** (2026-11-19, 로드맵 U-g). 질문 전에 제어 요청 `get_context_usage {detail: "summary"}`와 `get_usage {skip_behaviors: true}`. **가렸다:** `get_context_usage` 답은 맨 위 값과 칸 셋만 남겼다(메모리 파일 경로·MCP 도구·스킬·격자는 이 컴퓨터의 것), `get_usage` 답은 쓴 비율·풀리는 때·나눔 비율을 바꿨다 (모양·칸 이름은 그대로) |
 
 2026-11-02 녹화는 Claude Code 2.1.316이고 (P1 단계 1의 두 녹화는 porchr 코어의 `raw.jsonl`을 가린 것), 경로·계정·이메일을 가렸고, 스트리밍 도구 입력 조각(`input_json_delta`)은 비웠다 (완성된 입력은 `assistant` 메시지에 있다).
 

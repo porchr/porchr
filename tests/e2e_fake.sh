@@ -8,7 +8,7 @@
 #       /clear 새 세션(ADR-0033: 턴 끝에서 가르기, 프로세스·MCP 보드 요청 넘기기, 다시 띄우면 세션마다 자기 대화)
 #       Claude Code 자체 세션끼리 메시지(ADR-0035 결정 10: 되돌림은 겹치지 않고, 받은 글로 연 턴에 받은 글이 보인다)
 #       사용량 한도 자동 이어 가기(로드맵 P4-4b: 기다리기·이어 가기·상한·취소·코어 다시 띄우기·끄기)
-#       구독 사용량 모으기(로드맵 U-c: usage.get·usage.changed·usage.json·porchr usage, 모델 표시 이름 modelName)
+#       구독 사용량 모으기(로드맵 U-c: usage.get·usage.changed·usage.json·porchr usage, 모델 표시 이름 modelName), 머리줄 ctx를 첫 답부터·구독 사용량 새로 고침(로드맵 U-g: get_context_usage, 구독·usage.get 때 get_usage)
 #       에이전트 세션 이어받기·fork(ADR-0038: 목록, 이어받기·앞 대화, taken, 다른 곳에서 열림 → fork, session.fork, 다시 fork, 기록 없음, 출처와 옛 세션 채우기 porchr#10)
 # 섞인 세션(옛 porchr로 쓰고 새 porchr로 이어가기)은 PORCHR_OLD_BIN=<이 묶음 전 porchr 바이너리>일 때만 (이름이 porchr여야 데몬을 띄운다)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
@@ -25,6 +25,9 @@ export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
 export PORCHR_FAKE_ARGV_LOG="$TMP/argv.log" PORCHR_FAKE_ENV_LOG="$TMP/env.log"
 # 사용자의 실제 설정(~/.config/porchr/config.toml)이 시험에 끼어들지 않게 한다
 export PORCHR_CONFIG="$TMP/config.toml"
+# 구독 사용량 새로 고침(로드맵 U-g: 구독·usage.get 때 떠 있는 claude에 get_usage)의 간격을 길게: 다른 장면의 사용량 값·받은 때·제어 요청 수를
+# 흔들지 않게. 그 장면만 줄인다 (받은 값이 없을 때의 첫 묻기는 그대로 일어난다)
+export PORCHR_TEST_USAGE_REFRESH_MS=3600000
 # 에이전트 기록 (ADR-0038): 코어는 띄운 claude가 보는 자리를 읽는다 (CLAUDE_CONFIG_DIR는 자식에게 빼므로 $HOME/.claude). 사용자의 진짜
 # ~/.claude를 시험이 읽거나 쓰지 않게 HOME과 CLAUDE_CONFIG_DIR를 $TMPDIR 아래 시험 폴더의 빈 폴더 하나로. 가짜 claude는 거기에 기록을 쓴다 (첫 글부터)
 export HOME="$TMP/home" CLAUDE_CONFIG_DIR="$TMP/home/.claude" PORCHR_FAKE_HISTORY=1
@@ -639,7 +642,7 @@ m = l["mcpServers"][0]
 assert m["name"] == "porchr" and m["instructions"].startswith("porchr context board:") and "language of the conversation" in m["instructions"], m
 assert [t["name"] for t in m["tools"]] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"], "main에는 세션 조율 도구 넷과 흐름 넘기기도 (ADR-0035·0036)"
 assert m["allowedTools"] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_wait", "flow_handoff"], m["allowedTools"]
-assert l["controlRequests"] == ["initialize", "mcp_status", "get_settings", "interrupt", "file_suggestions", "set_permission_mode", "generate_session_title", "rename_session", "export_conversation"], l["controlRequests"]
+assert l["controlRequests"] == ["initialize", "mcp_status", "get_settings", "get_context_usage", "interrupt", "file_suggestions", "set_permission_mode", "generate_session_title", "rename_session", "export_conversation", "get_usage"], l["controlRequests"]
 outs = [e["payload"] for e in evs if e["kind"] == "agent_output"]
 assert any(o["kind"] == "stderr" and o["text"] == "가짜 경고: 무엇" for o in outs), outs
 assert any(o["kind"] == "task_notification" for o in outs), outs
@@ -1469,7 +1472,7 @@ while True:
 PY
 }
 # 그 세션(대화 id)에 가짜 claude가 받은 제어 요청 (띄울 때 늘 보내는 셋은 빼고)
-controls() { python3 -I -c 'import json,sys; print(" ".join(r["subtype"] for r in map(json.loads,open(sys.argv[1])) if r["session"]==sys.argv[2] and r["subtype"] not in ("initialize","mcp_status","get_settings")))' "$TMP/control.log" "$1" 2>/dev/null || true; }
+controls() { python3 -I -c 'import json,sys; print(" ".join(r["subtype"] for r in map(json.loads,open(sys.argv[1])) if r["session"]==sys.argv[2] and r["subtype"] not in ("initialize","mcp_status","get_settings","get_context_usage","get_usage")))' "$TMP/control.log" "$1" 2>/dev/null || true; }
 # 원본의 in 줄 중 그 제어 요청: "by client 요청" 줄마다
 raw_controls() { python3 -I - "$TMP/state/sessions/$1/raw.jsonl" "$2" <<'PY'
 import json, sys
@@ -1804,6 +1807,155 @@ PY
 "$BIN" stop > /dev/null
 unset PORCHR_FAKE_USAGE_FILE PORCHR_FAKE_ANSWER_MODEL
 pass "구독 사용량: 모든 세션에서 에이전트마다 마지막 값(usage.get), 값이 다를 때만 usage.changed(/clear 다시 내기는 모으지 않는다), 창은 five_hour·seven_day·이름순, 코어를 다시 띄워도 남는다(porchr usage), modelName, 머리줄 모델 = 지금 답하는 모델, 문맥은 답마다 터미널 셈법"
+
+# 머리줄 ctx를 첫 답부터 (로드맵 U-g, porchr#13): claude를 띄우면 어댑터가 get_context_usage {detail: summary}로 문맥 창 크기를 먼저 안다.
+# 그래서 새 프로세스의 첫 답에서 usage_update가 턴 끝 앞에 나온다 (다시 띄운 프로세스도). 턴 끝 modelUsage.contextWindow가 오면 그것이 이긴다:
+# 가짜는 get_context_usage에 200000, 녹화의 result는 1000000이라 둘이 갈린다. 이 요청을 모르는 CLI면 오류 답을 조용히 넘기고 지금처럼 턴 끝에
+"$BIN" stop > /dev/null
+sstate() { rpc session.list '{}' | python3 -I -c 'import json,sys; print(next(i["state"] for i in json.load(sys.stdin) if i["sessionId"] == sys.argv[1]))' "$1"; }
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_CONTEXT_WINDOW=200000
+CX="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$CX" "하나" --wait > /dev/null
+"$BIN" close "$CX" > /dev/null
+wait_for '[ "$(sstate "$CX")" = exited ]' || fail "close 뒤 프로세스가 끝난다: $(sstate "$CX")"
+"$BIN" prompt "$CX" "둘" --wait > /dev/null
+"$BIN" events "$CX" > "$TMP/ctx-early.jsonl"
+python3 -I - "$TMP/ctx-early.jsonl" <<'PY' || fail "새 프로세스마다 첫 답부터 ctx (위 오류)"
+import json, sys
+ev = [json.loads(l) for l in open(sys.argv[1])]
+launches = [i for i, e in enumerate(ev) if e["kind"] == "agent_launch"]
+assert len(launches) == 2, launches
+for k, start in enumerate(launches):
+    end = next(i for i, e in enumerate(ev) if i > start and e["kind"] == "turn_ended")
+    # 턴 끝의 값은 result에서 turn_ended 바로 앞에 나온다: 첫 답의 것은 비용이 없고, 턴 끝의 것은 비용과 contextWindow
+    ctx = [(e["payload"]["used"], e["payload"]["size"], "cost" in e["payload"]) for e in ev[start:end] if e["kind"] == "usage_update"]
+    assert len(ctx) >= 2 and ctx[0][1:] == (200000, False), (k, "첫 답에서 get_context_usage의 창으로", ctx)
+    assert ctx[-1][1:] == (1000000, True), (k, "턴 끝 contextWindow가 이긴다", ctx)
+assert not [e for e in ev if e["kind"] == "agent_output" and "get_context_usage" in json.dumps(e)], "답은 이벤트가 되지 않는다"
+PY
+[ "$(raw_controls "$CX" get_context_usage | sort | uniq -c | tr -s ' ')" = ' 2 porchr None {"detail": "summary"}' ] || fail "띄울 때마다 한 번, summary만: $(raw_controls "$CX" get_context_usage)"
+# 이 요청을 모르는 CLI: 오류 답은 조용히 넘기고 지금처럼 턴 끝에 처음 (코어는 자기 환경을 claude에 넘긴다: 다시 띄운다)
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_OLD_CLI=1
+CO="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$CO" "하나" --wait > /dev/null
+"$BIN" events "$CO" > "$TMP/ctx-old.jsonl"
+python3 -I - "$TMP/ctx-old.jsonl" <<'PY' || fail "모르는 CLI면 지금처럼 (위 오류)"
+import json, sys
+ev = [json.loads(l) for l in open(sys.argv[1])]
+end = next(i for i, e in enumerate(ev) if e["kind"] == "turn_ended")
+ctx = [(e["payload"]["size"], "cost" in e["payload"]) for e in ev[:end] if e["kind"] == "usage_update"]
+assert ctx == [(1000000, True)], ("창을 모르면 턴 끝(result)에서 처음", ctx)
+assert not [e for e in ev if e["kind"] == "agent_output" and "get_context_usage" in json.dumps(e)], "오류 답도 조용히"
+PY
+"$BIN" stop > /dev/null
+unset PORCHR_FAKE_CONTEXT_WINDOW PORCHR_FAKE_OLD_CLI
+pass "ctx: 띄울 때 get_context_usage summary로 창 크기 → 새·다시 띄운 프로세스 모두 첫 답부터, 턴 끝 contextWindow가 이긴다, 모르는 CLI는 조용히"
+
+# 구독 사용량 새로 고침 (로드맵 U-g, porchr#14): UI가 세션을 구독할 때(events.subscribe)·usage.get 때 코어가 떠 있는 claude 하나에
+# get_usage {skip_behaviors: true}를 묻고 답을 코어 값에 합친다 (쓴 비율 0~100 → 0~1, ISO → 유닉스 초, 답에 없는 창 상태·추가 사용량은 앞 값).
+# 에이전트마다 마지막으로 물은 때·마지막 rate_limit 이벤트에서 간격(진짜 30초, 시험은 PORCHR_TEST_USAGE_REFRESH_MS)이 지났을 때만,
+# 구독한 세션의 claude가 없으면 떠 있는 다른 claude에, 하나도 없으면 묻지 않는다 (사용량만 위해 띄우지 않는다). 세션 이벤트로는 남기지 않는다
+"$BIN" stop > /dev/null
+GU_FILE="$TMP/get-usage.json"; rm -f "$GU_FILE"
+export PORCHR_TEST_USAGE_REFRESH_MS=1500 PORCHR_FAKE_USAGE_FILE="$USAGE_FILE" PORCHR_FAKE_GET_USAGE_FILE="$GU_FILE"
+usage_info 0.31 0.42
+G1="$("$BIN" new --cwd "$SANDBOX")"
+G2="$("$BIN" new --cwd "$SANDBOX")"
+# 가짜 get_usage는 GU_FILE이 없으면 rate_limit_event와 같은 계정 값으로 답한다 (진짜처럼 같은 서버 값)
+"$BIN" prompt "$G1" "사용량 하나" --wait > /dev/null
+python3 -I - "$PORCHR_SOCKET" > "$TMP/ug-notes.jsonl" <<'PY' &
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+buf = b""
+while True:
+    chunk = s.recv(65536)
+    if not chunk:
+        break
+    buf += chunk
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        m = json.loads(line)
+        if m.get("method") == "usage.changed":
+            print(json.dumps(m["params"], ensure_ascii=False), flush=True)
+PY
+GLISTEN=$!
+sleep 0.3
+ug_notes() { grep -c . "$TMP/ug-notes.jsonl" || true; }
+gu_asks() { raw_controls "$1" get_usage | wc -l | tr -d ' '; }
+# 바깥에서 쓴 몫: 5시간 창이 45%로 (풀리는 때는 같다), 7일 창은 같은 값
+python3 -I - "$GU_FILE" <<'PY'
+import json, sys, time
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".647499+00:00"
+win = lambda u, t: {"utilization": u, "resets_at": iso(t), "limit_dollars": None, "used_dollars": None, "remaining_dollars": None, "locked_reason": None}
+json.dump({"session": {"total_cost_usd": 0}, "subscription_type": "max", "rate_limits_available": True,
+           "rate_limits": {"five_hour": win(45, 1794733800), "seven_day": win(42, 1795021200), "seven_day_opus": None,
+                           "extra_usage": {"is_enabled": False, "utilization": None}, "limits": []}, "behaviors": None}, open(sys.argv[1], "w"))
+PY
+sleep 1.6
+BEFORE="$(gu_asks "$G1")"
+# 구독한 세션(G2)에는 claude가 없다: 떠 있는 다른 claude(G1)에 묻는다. 답을 기다리지 않고 구독에 답한다
+rpc events.subscribe "{\"sessionId\": \"$G2\"}" > /dev/null || fail "events.subscribe"
+wait_for '[ "$(ug_notes)" -ge 1 ]' || fail "구독하면 get_usage 값으로 usage.changed: $(cat "$TMP/ug-notes.jsonl")"
+[ "$(gu_asks "$G1")" = "$((BEFORE + 1))" ] || fail "G1의 claude에 한 번: $BEFORE → $(gu_asks "$G1")"
+[ "$(raw_controls "$G1" get_usage | tail -1)" = 'porchr None {"skip_behaviors": true}' ] || fail "묻는 모양: $(raw_controls "$G1" get_usage | tail -1)"
+python3 -I - "$(tail -1 "$TMP/ug-notes.jsonl")" "$G1" <<'PY' || fail "합친 값 (위 오류): $(tail -1 "$TMP/ug-notes.jsonl")"
+import json, sys
+n, g1 = json.loads(sys.argv[1]), sys.argv[2]
+assert (n["agent"], n["sessionId"], n["source"]) == ("claude", g1, "get_usage"), n
+rl = n["rateLimit"]
+assert (rl["fiveHour"], rl["sevenDay"]) == (0.45, 0.42), rl
+# 답에 없는 것은 앞 값 (같은 창·같은 풀리는 때의 상태, 맨 위 상태·추가 사용량)
+assert (rl["status"], rl["resetsAt"], rl["limitType"], rl["overageStatus"], rl["overageDisabledReason"], rl["usingOverage"]) == ("allowed", 1794733800, "five_hour", "rejected", "org_level_disabled_until", False), rl
+w = {x["name"]: x for x in rl["windows"]}
+assert [x["name"] for x in rl["windows"]] == ["five_hour", "seven_day"], rl["windows"]
+assert w["five_hour"] == {"name": "five_hour", "utilization": 0.45, "resetsAt": 1794733800, "status": "allowed"}, w
+assert w["seven_day"] == {"name": "seven_day", "utilization": 0.42, "resetsAt": 1795021200, "status": "allowed_warning"}, w
+PY
+# 간격 안의 두 번째 구독·usage.get은 묻지 않는다
+rpc events.subscribe "{\"sessionId\": \"$G1\"}" > /dev/null
+U="$(rpc usage.get '{}')"
+sleep 0.5
+[ "$(gu_asks "$G1")" = "$((BEFORE + 1))" ] || fail "간격 안에는 다시 묻지 않는다: $(gu_asks "$G1")"
+grep -q '"source": "get_usage"' <<<"$U" || fail "usage.get에 출처: $U"
+[ "$(grep 'get_usage' "$TMP/state/sessions/$G1/events.jsonl" | grep -vc '"kind":"agent_launch"')" = 0 ] || fail "get_usage는 세션 이벤트로 남지 않는다 (원본에만, agent_launch의 controlRequests 목록 빼고)"
+# usage.get도 계기다: 지금 값을 바로 돌려주고, 새 값은 usage.changed로
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["rate_limits"]["five_hour"]["utilization"]=50; json.dump(d, open(sys.argv[1],"w"))' "$GU_FILE"
+sleep 1.6
+U="$(rpc usage.get '{}')"
+grep -q '"fiveHour": 0.45' <<<"$U" || fail "usage.get은 답을 기다리지 않는다: $U"
+wait_for '[ "$(ug_notes)" -ge 2 ]' || fail "usage.get 뒤 새 값: $(cat "$TMP/ug-notes.jsonl")"
+grep -q '"fiveHour": 0.5,' <<<"$(tail -1 "$TMP/ug-notes.jsonl")" || fail "50%: $(tail -1 "$TMP/ug-notes.jsonl")"
+grep -q '"source":"get_usage"' "$TMP/state/usage.json" || fail "usage.json에 출처: $(cat "$TMP/state/usage.json")"
+# porchr CLI의 구독(porchr events --follow, porchr prompt --wait)은 묻지 않는다 (사용량을 보는 화면이 아니다, 합치기 전 검토 R2)
+sleep 1.6
+N0="$(gu_asks "$G1")"
+"$BIN" events "$G2" --follow > /dev/null 2>&1 &
+CLI_FOLLOW=$!
+sleep 0.5
+kill "$CLI_FOLLOW" 2>/dev/null || true
+wait "$CLI_FOLLOW" 2>/dev/null || true
+[ "$(gu_asks "$G1")" = "$N0" ] || fail "CLI 구독은 묻지 않는다: $N0 → $(gu_asks "$G1")"
+# porchr usage는 물은 답을 기다렸다가 찍는다 (usage.get {wait: true}, 합치기 전 검토 R3). 출처도
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["rate_limits"]["five_hour"]["utilization"]=55; json.dump(d, open(sys.argv[1],"w"))' "$GU_FILE"
+UT="$("$BIN" usage)"
+grep -q "five_hour *55%" <<<"$UT" && grep -q "get_usage" <<<"$UT" || fail "porchr usage는 새로 물은 값과 출처: $UT"
+[ "$(gu_asks "$G1")" = "$((N0 + 1))" ] || fail "porchr usage가 물었다: $(gu_asks "$G1")"
+# 떠 있는 claude가 없으면 묻지 않고 띄우지도 않는다
+"$BIN" close "$G1" > /dev/null
+wait_for '[ "$(sstate "$G1")" = exited ]' || fail "close 뒤: $(sstate "$G1")"
+N1="$(gu_asks "$G1")"; L1="$(grep -c '"kind":"agent_launch"' "$TMP/state/sessions/$G1/events.jsonl")"
+sleep 1.6
+rpc events.subscribe "{\"sessionId\": \"$G1\"}" > /dev/null
+rpc usage.get '{}' > /dev/null
+sleep 0.5
+[ "$(gu_asks "$G1")" = "$N1" ] && [ "$(grep -c '"kind":"agent_launch"' "$TMP/state/sessions/$G1/events.jsonl")" = "$L1" ] || fail "claude가 없으면 묻지도 띄우지도 않는다"
+[ "$(sstate "$G1")" = exited ] || fail "G1은 끝난 그대로: $(sstate "$G1")"
+kill "$GLISTEN" 2>/dev/null || true
+"$BIN" stop > /dev/null
+export PORCHR_TEST_USAGE_REFRESH_MS=3600000
+unset PORCHR_FAKE_USAGE_FILE PORCHR_FAKE_GET_USAGE_FILE
+pass "구독 사용량 새로 고침: 구독·usage.get 때 떠 있는 claude에 get_usage(간격 안에는 한 번, 다른 세션의 claude도, CLI 구독은 묻지 않는다, 없으면 묻지 않고 띄우지 않는다), 답은 합쳐 usage.changed(출처 get_usage), porchr usage는 답을 기다린다, 세션 이벤트에 없음"
 
 # 에이전트 세션 이어받기·fork (ADR-0038). 바깥(터미널)의 Claude Code 세션은 기록 파일을 손으로 쓴다 (진짜 2.1.325 줄 모양을 줄인 것).
 # porchr 밖에서 열고 있는 프로세스는 살아 있는 sleep의 pid로 sessions/<pid>.json을 쓴다 (procStart = `LC_ALL=C TZ=UTC ps -o lstart=` 글)

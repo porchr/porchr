@@ -424,7 +424,11 @@ pub fn usage_text(r: &porchr_proto::rpc::UsageResult, now_ms: u64) -> String {
     let mut out = String::new();
     for a in &r.agents {
         let u = &a.rate_limit;
-        out.push_str(&format!("{}\n", t!("text.usage.agent", agent = a.agent, time = local_time(a.ts), session = short_id(&a.session_id))));
+        let source = match a.source {
+            porchr_proto::rpc::UsageSource::Event => t!("text.usage.source_event"),
+            porchr_proto::rpc::UsageSource::GetUsage => t!("text.usage.source_get_usage"),
+        };
+        out.push_str(&format!("{}\n", t!("text.usage.agent", agent = a.agent, time = local_time(a.ts), session = short_id(&a.session_id), source = source)));
         match (&u.status, &u.limit_type) {
             (Some(s), Some(l)) => out.push_str(&format!("  {}\n", t!("text.usage.status_limit", status = s, limit = l))),
             (Some(s), None) => out.push_str(&format!("  {}\n", t!("text.usage.status", status = s))),
@@ -554,6 +558,7 @@ mod tests {
                 rate_limit: RateLimit { windows: vec![w("five_hour", 1794733800), w("seven_day", 1795021200)], ..Default::default() },
                 ts: 1794718990400,
                 session_id: "3575b887".into(),
+                source: Default::default(),
             }],
         };
         let after_five = 1794733800 * 1000 + 1;
@@ -583,12 +588,12 @@ mod tests {
             overage_disabled_reason: Some("org_level_disabled_until".into()),
             using_overage: Some(false),
         };
-        let one = |rate_limit: RateLimit| UsageResult { agents: vec![AgentUsage { agent: "claude".into(), rate_limit, ts: 1794718990400, session_id: "3575b887-7e39-4ef8".into() }] };
+        let one = |rate_limit: RateLimit| UsageResult { agents: vec![AgentUsage { agent: "claude".into(), rate_limit, ts: 1794718990400, session_id: "3575b887-7e39-4ef8".into(), source: Default::default() }] };
         let (got, at) = (local_time(1794718990400), |s: u64| local_time(s * 1000));
         assert_eq!(
             usage_text(&one(rate.clone()), 1794718990400),
             format!(
-                "claude  받은 때 {got} · 세션 3575b887\n  상태 allowed (가장 가까운 한도 five_hour)\n  five_hour         9%  풀리는 때 {}  allowed\n  seven_day_opus   88%  풀리는 때 {}  allowed_warning\n  추가 사용량: rejected (org_level_disabled_until)\n",
+                "claude  받은 때 {got} · 세션 3575b887 · 에이전트가 알린 값 (rate_limit)\n  상태 allowed (가장 가까운 한도 five_hour)\n  five_hour         9%  풀리는 때 {}  allowed\n  seven_day_opus   88%  풀리는 때 {}  allowed_warning\n  추가 사용량: rejected (org_level_disabled_until)\n",
                 at(1794733800),
                 at(1795021200)
             )
@@ -597,7 +602,7 @@ mod tests {
         let old = RateLimit { status: Some("allowed_warning".into()), five_hour: Some(0.5), seven_day: Some(0.25), overage_status: Some("allowed".into()), using_overage: Some(true), ..Default::default() };
         assert_eq!(
             usage_text(&one(old), 1794718990400),
-            format!("claude  받은 때 {got} · 세션 3575b887\n  상태 allowed_warning\n  five_hour   50%\n  seven_day   25%\n  추가 사용량: allowed · 지금 쓰는 중\n")
+            format!("claude  받은 때 {got} · 세션 3575b887 · 에이전트가 알린 값 (rate_limit)\n  상태 allowed_warning\n  five_hour   50%\n  seven_day   25%\n  추가 사용량: allowed · 지금 쓰는 중\n")
         );
     }
 

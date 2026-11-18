@@ -452,15 +452,28 @@ fn ms_of(t: std::time::SystemTime) -> Option<u64> {
     t.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
 }
 
-/// `2026-11-15T06:25:21.647Z` → 유닉스 밀리초 (UTC만)
-fn parse_iso_ms(s: &str) -> Option<u64> {
+/// `2026-11-15T06:25:21.647Z`·`2026-11-18T19:50:00.647499+00:00` → 유닉스 밀리초 (끝이 `Z`이거나 `±HH:MM`, 밀리초 아래는 버린다)
+pub(crate) fn parse_iso_ms(s: &str) -> Option<u64> {
+    let (s, offset_min) = match s.strip_suffix('Z') {
+        Some(body) => (body, 0),
+        None => {
+            let at = s.len().checked_sub(6).filter(|i| s.is_char_boundary(*i))?;
+            let (body, off) = s.split_at(at);
+            let ob = off.as_bytes();
+            if !matches!(ob[0], b'+' | b'-') || ob[3] != b':' {
+                return None;
+            }
+            let hm = off.get(1..3)?.parse::<i64>().ok()? * 60 + off.get(4..6)?.parse::<i64>().ok()?;
+            (body, if ob[0] == b'-' { -hm } else { hm })
+        }
+    };
     let b = s.as_bytes();
-    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || !s.ends_with('Z') {
+    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
         return None;
     }
     let n = |r: std::ops::Range<usize>| s.get(r).and_then(|x| x.parse::<i64>().ok());
     let (y, mo, d, h, mi, sec) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
-    let frac = s.get(19..s.len() - 1).filter(|f| f.starts_with('.')).map(|f| &f[1..]).unwrap_or("");
+    let frac = s.get(19..).filter(|f| f.starts_with('.')).map(|f| &f[1..]).unwrap_or("");
     let ms = frac.get(..frac.len().min(3)).map(|f| format!("{f:0<3}")).and_then(|f| f.parse::<i64>().ok()).unwrap_or(0);
     // 날짜 → 날 수 (Howard Hinnant days_from_civil)
     let (y2, m2) = if mo <= 2 { (y - 1, mo + 9) } else { (y, mo - 3) };
@@ -469,7 +482,7 @@ fn parse_iso_ms(s: &str) -> Option<u64> {
     let doy = (153 * m2 + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 719468;
-    let total = ((days * 24 + h) * 60 + mi) * 60 + sec;
+    let total = ((days * 24 + h) * 60 + mi - offset_min) * 60 + sec;
     u64::try_from(total * 1000 + ms).ok()
 }
 
@@ -674,6 +687,13 @@ mod tests {
         assert_eq!(parse_iso_ms("1970-01-01T00:00:01.5Z"), Some(1500));
         assert_eq!(parse_iso_ms("2026-11-15T06:25:21.647Z"), Some(1_794_723_921_647));
         assert_eq!(parse_iso_ms("2026-11-15 06:25:21"), None);
+        // 시간대가 붙은 글 (get_usage 답, 로드맵 U-g): 마이크로초는 밀리초까지
+        assert_eq!(parse_iso_ms("2026-11-18T19:50:00.647499+00:00"), Some(1_795_031_400_647));
+        assert_eq!(parse_iso_ms("2026-11-19T04:50:00+09:00"), Some(1_795_031_400_000));
+        assert_eq!(parse_iso_ms("2026-11-18T14:20:00-05:30"), Some(1_795_031_400_000));
+        assert_eq!(parse_iso_ms("2026-11-18T19:50:00"), None, "시간대가 없으면 모른다");
+        assert_eq!(parse_iso_ms("2026-11-18T19:50:00*00:00"), None);
+        assert_eq!(parse_iso_ms("시각 없음"), None);
     }
 
     #[test]

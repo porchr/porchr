@@ -224,8 +224,8 @@ help.search.json:
   en: "One JSON line per result (to pipe into fzf or jq)"
   ko: "결과마다 JSON 한 줄 (fzf·jq로 잇는다)"
 help.usage:
-  en: "The latest subscription usage per agent, as the agent CLI last reported it in any session (the core collects it): each limit window's use, reset time and state, overage, when it came and from which session"
-  ko: "에이전트마다 가장 최근 구독 사용률 (어느 세션에서든 에이전트 CLI가 마지막으로 알린 값, 코어가 모은다): 한도 창마다 쓴 비율·풀리는 때·상태, 추가 사용량, 받은 때와 세션"
+  en: "The latest subscription usage per agent, as the agent CLI last reported it in any session or answered when the core asked it (the core collects it): each limit window's use, reset time and state, overage, when it came, from which session and how"
+  ko: "에이전트마다 가장 최근 구독 사용률 (어느 세션에서든 에이전트 CLI가 마지막으로 알린 값이나 코어가 물어 받은 값, 코어가 모은다): 한도 창마다 쓴 비율·풀리는 때·상태, 추가 사용량, 받은 때·세션·출처"
 help.usage.json:
   en: "Print the usage.get result (UsageResult) as one JSON line"
   ko: "usage.get 결과(UsageResult) 그대로 JSON 한 줄"
@@ -813,8 +813,14 @@ text.usage.none:
   en: "(no usage received yet: no agent has reported it. It comes with an agent's answer)"
   ko: "(받은 사용량이 없다: 에이전트가 아직 한 번도 알리지 않았다. 에이전트가 답할 때 온다)"
 text.usage.agent:
-  en: "%{agent}  received %{time} · session %{session}"
-  ko: "%{agent}  받은 때 %{time} · 세션 %{session}"
+  en: "%{agent}  received %{time} · session %{session} · %{source}"
+  ko: "%{agent}  받은 때 %{time} · 세션 %{session} · %{source}"
+text.usage.source_event:
+  en: "reported by the agent (rate_limit)"
+  ko: "에이전트가 알린 값 (rate_limit)"
+text.usage.source_get_usage:
+  en: "asked by the core (get_usage)"
+  ko: "코어가 물은 값 (get_usage)"
 text.usage.status:
   en: "status %{status}"
   ko: "상태 %{status}"

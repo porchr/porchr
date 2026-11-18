@@ -90,6 +90,9 @@ pub struct Session {
     /// 띄우기를 막은 마지막 까닭 (ADR-0038: 다른 세션이 가졌다·기록이 없다·다른 곳에서 열렸다). 같은 까닭은 세션에 한 번만 남긴다 (검토 R9).
     /// 띄우면 지운다
     launch_block: Mutex<Option<String>>,
+    /// 지금 프로세스가 아는 에이전트 기록의 길이 (ADR-0038 "추가 (2026-11-18)"): 띄우기 바로 전의 길이, 그 뒤 보낼 때 바깥에서 더한 턴이
+    /// 없었으면 그때의 길이. 그 뒤로 porchr 밖에서 더한 대화 턴이 있으면 보내기 전에 다시 띄운다. 모르면 없다 (보지 않는다)
+    record_mark: Mutex<Option<u64>>,
     /// 권한 모드 바꾸기는 세션마다 하나씩 (`session.permission_mode.set`, 로드맵 U-b): 빨리 여러 번 눌러도 한 칸씩 간다
     pub(crate) mode_lock: tokio::sync::Mutex<()>,
     /// 이번 턴을 연 글 (사용자 글, 우편함·흐름 글은 틀 없는 글). 에이전트가 스스로 연 턴·이어 가는 턴은 없다. 첫 질문이면 CLI에 제목을 묻는다
@@ -285,6 +288,7 @@ impl Session {
             auto: Mutex::new(Default::default()),
             suggestions_ready: Default::default(),
             launch_block: Default::default(),
+            record_mark: Default::default(),
             mode_lock: Default::default(),
             turn_prompt: Default::default(),
             names: Default::default(),
@@ -609,6 +613,32 @@ impl Session {
         true
     }
 
+    /// 지금 프로세스가 아는 에이전트 기록의 길이 ([`Self::record_mark`] 칸)
+    pub(crate) fn record_mark(&self) -> Option<u64> {
+        *self.record_mark.lock().unwrap()
+    }
+
+    pub fn set_record_mark(&self, len: Option<u64>) {
+        *self.record_mark.lock().unwrap() = len;
+    }
+
+    /// 지금 프로세스에 도는 백그라운드 작업이 있다 (에이전트가 알린 목록)
+    pub(crate) fn has_background_tasks(&self) -> bool {
+        self.inner.lock().unwrap().agent_state.background_tasks.as_ref().is_some_and(|t| !t.is_empty())
+    }
+
+    /// 쉬는 프로세스를 물린다 (바깥에서 더한 턴을 잇게 다시 띄우기 전, ADR-0038 "추가 (2026-11-18)"): 떼어 내고 프로세스 동안의 이름 맞추기를
+    /// 끝낸다. 상태는 그대로다 (곧 다시 띄운다). 떼어 낸 프로세스 (닫는 것은 부르는 쪽이)
+    pub(crate) fn retire_process(&self) -> Option<Box<dyn AgentProcess>> {
+        let p = self.process.lock().unwrap().take();
+        if p.is_some() {
+            self.end_process_names();
+            self.close_pending(&t!("session.closed_process_restarted"));
+            self.set_record_mark(None);
+        }
+        p
+    }
+
     /// 막은 까닭을 잊는다 (띄웠거나 보냈다: 다음에 막히면 다시 남긴다)
     pub(crate) fn clear_launch_block(&self) {
         self.launch_block.lock().unwrap().take();
@@ -770,6 +800,8 @@ impl Session {
     /// 다른 세션에서 넘어온 프로세스를 둔다 (ADR-0033). 턴 밖이다
     pub fn adopt_process(&self, p: Box<dyn AgentProcess>) {
         *self.process.lock().unwrap() = Some(p);
+        // 새 대화다: 기록은 그 프로세스가 처음부터 썼다
+        self.set_record_mark(Some(0));
         self.set_state(SessionState::Idle);
     }
 
@@ -1692,6 +1724,7 @@ impl AgentSink for Session {
 
     fn exited(&self, code: Option<i32>) {
         self.process.lock().unwrap().take();
+        self.set_record_mark(None);
         self.end_process_names();
         self.close_pending(&t!("session.closed_process_exited"));
         if self.state().in_turn() {

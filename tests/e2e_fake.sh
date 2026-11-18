@@ -1979,6 +1979,33 @@ kill "$SLEEPER3"; wait "$SLEEPER3" 2>/dev/null || true
 trap 'kill "$SLEEPER" 2>/dev/null || true; cleanup' EXIT
 pass "떠 있어도 보낼 때마다: 다른 곳에서 열려 있으면 보내지 않는다(pid, fork), 떠 있는 claude 그대로, 닫으면 같은 프로세스로"
 
+# 떠 있는 동안 바깥(터미널, entrypoint cli)에서 그 대화에 턴을 더했다: 떠 있는 claude는 기록을 다시 읽지 않으니, 보내기 전에 쉬던 claude를
+# 이어 가기로 다시 띄운다 (한 번만, 그 뒤로는 같은 프로세스). porchr 쪽 줄(sdk-cli)만 늘면 다시 띄우지 않는다
+N0="$(argv_n)"
+python3 -I -c 'import json,sys; open(sys.argv[1],"a").write(json.dumps({"type":"user","message":{"role":"user","content":"바깥에서 더한 턴"},"entrypoint":"cli","sessionId":sys.argv[2],"uuid":"outside-1"})+"\n")' "$REC_A1" "$A1"
+"$BIN" prompt "$P1" "바깥 턴 뒤에 묻는다" --wait > /dev/null || fail "바깥 턴 뒤에도 보낸다"
+[ "$(argv_n)" = "$((N0 + 1))" ] || fail "바깥 턴이 있으면 다시 띄운다: $(argv_n) (전 $N0)"
+tail -1 "$PORCHR_FAKE_ARGV_LOG" | grep -qF -- "\"--resume\", \"$A1\"" || fail "이어 가기로 다시 띄운다: $(tail -1 "$PORCHR_FAKE_ARGV_LOG")"
+"$BIN" prompt "$P1" "그 뒤의 질문" --wait > /dev/null
+[ "$(argv_n)" = "$((N0 + 1))" ] || fail "다시 띄운 뒤로는 같은 프로세스 (porchr 쪽 줄만 늘었다)"
+grep -q "쉬던 에이전트를 다시 띄운다" "$TMP/state/logs/core.log" || fail "코어 기록에 다시 띄운 까닭"
+# 새로 연 대화도 (띄울 때 기록이 없었다: 처음부터 본다)
+FR="$("$BIN" new --cwd "$OUTA")"
+"$BIN" prompt "$FR" "새 대화의 첫 질문" --wait > /dev/null
+N0="$(argv_n)"
+REC_FR="$(find "$CLAUDE_CONFIG_DIR/projects" -name "$FR.jsonl")"
+[ -n "$REC_FR" ] || fail "새 대화의 기록"
+python3 -I -c 'import json,sys; open(sys.argv[1],"a").write(json.dumps({"type":"assistant","message":{"role":"assistant","content":"바깥 답"},"entrypoint":"cli"})+"\n")' "$REC_FR"
+"$BIN" prompt "$FR" "바깥 뒤" --wait > /dev/null
+[ "$(argv_n)" = "$((N0 + 1))" ] && tail -1 "$PORCHR_FAKE_ARGV_LOG" | grep -qF -- "\"--resume\", \"$FR\"" || fail "새 대화도 바깥 턴이 있으면 이어 가기로 다시 띄운다"
+# fork한 대화는 앞 대화의 줄을 그 entrypoint째(터미널 대화면 cli) 베껴 만든다: 그것을 바깥 턴으로 보지 않는다 (같은 프로세스로 둘째 질문)
+FK="$("$BIN" fork "$P1")" || fail "porchr fork: $FK"
+N0="$(argv_n)"
+"$BIN" prompt "$FK" "fork 첫 질문" --wait > /dev/null
+"$BIN" prompt "$FK" "fork 둘째 질문" --wait > /dev/null
+[ "$(argv_n)" = "$((N0 + 1))" ] || fail "fork는 첫 턴 끝 뒤부터 본다: 베낀 앞 대화 줄로 다시 띄우지 않는다 ($(argv_n), 전 $N0)"
+pass "떠 있는 동안 바깥에서 더한 턴: 보내기 전에 이어 가기로 다시 띄운다(한 번, 새 대화도), porchr 쪽 줄만 늘면 그대로, fork가 베낀 줄은 바깥 턴이 아니다"
+
 # porchr 세션 fork (session.fork): 같은 폴더의 새 main, 띄우지 않는다, 다음 질문 때 --resume A --fork-session --session-id B,
 # 첫 턴 끝에 가르지 않는다, 서로를 가리키는 session_forked, 이름은 앞 세션 이름
 "$BIN" stop > /dev/null

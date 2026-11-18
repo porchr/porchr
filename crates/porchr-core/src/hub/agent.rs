@@ -420,6 +420,104 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// "추가 (2026-11-18)": 떠 있는 claude는 바깥에서 더한 턴을 모른다. 보내기 전에 띄울 때 적은 기록 길이 뒤로 바깥 턴이 있나 보고, 없으면
+    /// 그 길이로 옮긴다. 있으면 쉬던 프로세스를 물리고(표준 입력을 닫고, 그 끝남은 세션에 닿지 않는다) 이어 가기로 다시 띄운 뒤 보낸다.
+    /// 백그라운드 작업이 돌면 다시 띄우지 않고 CHANGED. 모르면 그대로 보낸다
+    #[tokio::test]
+    async fn outside_turns_restart_the_idle_agent_before_sending() {
+        let (agent, hub, root) = setup();
+        let ui = Author::user(None);
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        agent.history.lock().unwrap().record_len = None;
+        hub.prompt(&s, "첫 질문".into(), &ui).unwrap();
+        turn_end(&agent.sink(0), &s.id);
+        assert_eq!(s.record_mark(), Some(0), "새 대화는 이 프로세스가 처음부터 쓴다 (기록 길이를 몰라도)");
+        let spawns = || agent.specs.lock().unwrap().len();
+        let last_prompt = || agent.prompts.lock().unwrap().last().cloned();
+
+        agent.history.lock().unwrap().outside = Some((false, 150));
+        hub.prompt(&s, "둘째".into(), &ui).unwrap();
+        turn_end(&agent.sink(0), &s.id);
+        assert_eq!((spawns(), s.record_mark(), agent.history.lock().unwrap().outside_asked.clone()), (1, Some(150), vec![0]), "바깥 턴이 없으면 그 길이로 옮긴다");
+
+        // 바깥에서 턴을 더했다: 물리고 다시 띄운 뒤 보낸다
+        {
+            let mut h = agent.history.lock().unwrap();
+            h.outside = Some((true, 220));
+            h.record_len = Some(220);
+            h.presence.insert(s.id.clone(), crate::adapter::Presence::Present);
+        }
+        hub.prompt(&s, "셋째".into(), &ui).unwrap();
+        assert_eq!(spawns(), 2, "다시 띄웠다");
+        let spec = agent.specs.lock().unwrap()[1].clone();
+        assert_eq!((spec.agent_session_id.as_str(), spec.resume), (s.id.as_str(), true), "이어 가기로 (바깥 턴까지 잇는다)");
+        assert_eq!(agent.closed.load(std::sync::atomic::Ordering::SeqCst), 1, "쉬던 프로세스의 표준 입력을 닫았다");
+        assert_eq!((last_prompt().as_deref(), s.state().in_turn(), s.record_mark()), (Some("셋째"), true, Some(220)), "새 프로세스로 보냈다");
+        // 물린 프로세스의 늦은 이벤트·끝남은 새 턴에 닿지 않는다
+        let old = agent.sink(0);
+        old.event(EventBody::TurnEnded(TurnEnded::new("end_turn", false)));
+        old.event(EventBody::SessionState(porchr_proto::SessionStatePatch { permission_mode: Some("plan".into()), ..Default::default() }));
+        old.exited(Some(0));
+        assert!(s.has_process() && s.state().in_turn(), "물린 프로세스가 끝나도 세션은 그대로 (새 턴이 돈다)");
+        assert_ne!(s.cli_mode().as_deref(), Some("plan"), "물린 프로세스의 상태는 세션에 오지 않는다");
+        assert!(last_error(&s).is_none(), "다시 띄우는 것은 오류가 아니다");
+        turn_end(&agent.sink(1), &s.id);
+
+        // 백그라운드 작업이 돈다: 다시 띄우지 않고 CHANGED (세션에도 같은 글), 끝나면 다시 띄운다
+        let task = porchr_proto::BackgroundTask { task_id: "t1".into(), task_type: "local_bash".into(), description: None, subagent_type: None, parent_task_id: None, tool_call_id: None, progress: None };
+        agent.sink(1).event(EventBody::SessionState(porchr_proto::SessionStatePatch { background_tasks: Some(vec![task]), ..Default::default() }));
+        let e = hub.prompt(&s, "넷째".into(), &ui).unwrap_err();
+        assert_eq!(e.code, code::AGENT_SESSION_CHANGED);
+        assert!(e.message.contains(&s.id) && e.message.contains("porchr close"), "{}", e.message);
+        assert_eq!((spawns(), last_error(&s).as_deref()), (2, Some(e.message.as_str())));
+        agent.sink(1).event(EventBody::SessionState(porchr_proto::SessionStatePatch { background_tasks: Some(vec![]), ..Default::default() }));
+        hub.prompt(&s, "다섯째".into(), &ui).unwrap();
+        assert_eq!((spawns(), last_prompt().as_deref()), (3, Some("다섯째")));
+        turn_end(&agent.sink(2), &s.id);
+
+        // 모른다: 그대로 보낸다
+        agent.history.lock().unwrap().outside = None;
+        hub.prompt(&s, "모른다".into(), &ui).unwrap();
+        assert_eq!((spawns(), last_prompt().as_deref()), (3, Some("모른다")));
+        turn_end(&agent.sink(2), &s.id);
+
+        // 다시 띄우지 못했다 (그 사이 기록이 지워졌다): 프로세스가 없는 세션은 끝난 것으로
+        {
+            let mut h = agent.history.lock().unwrap();
+            h.outside = Some((true, 300));
+            h.presence.insert(s.id.clone(), crate::adapter::Presence::Absent);
+        }
+        assert_eq!(hub.prompt(&s, "지워졌다".into(), &ui).unwrap_err().code, code::AGENT_SESSION_MISSING);
+        assert_eq!((s.has_process(), s.state()), (false, porchr_proto::SessionState::Exited));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// fork한 대화는 첫 글 때 앞 대화의 줄을 그 entrypoint째 베껴 만든다: 첫 턴 끝까지는 보지 않고, 첫 턴 끝의 길이부터 본다
+    #[tokio::test]
+    async fn a_forked_conversation_is_marked_at_its_first_turn_end() {
+        let (agent, hub, root) = setup();
+        let ui = Author::user(None);
+        let a = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        hub.prompt(&a, "앞 대화".into(), &ui).unwrap();
+        turn_end(&agent.sink(0), &a.id);
+        agent.history.lock().unwrap().presence.insert(a.id.clone(), crate::adapter::Presence::Present);
+        let b = hub.resolve(&hub.fork(&a).unwrap().session_id).unwrap();
+        {
+            let mut h = agent.history.lock().unwrap();
+            h.record_len = Some(5000);
+            h.outside = Some((true, 5000));
+            h.outside_asked.clear();
+        }
+        hub.prompt(&b, "fork에서".into(), &ui).unwrap();
+        assert_eq!((agent.specs.lock().unwrap().len(), b.record_mark()), (2, None), "fork는 첫 턴 끝까지 보지 않는다");
+        turn_end(&agent.sink(1), &b.id);
+        assert_eq!(b.record_mark(), Some(5000), "첫 턴 끝의 길이 (베낀 앞 대화 줄은 그 앞이다)");
+        agent.history.lock().unwrap().outside = Some((false, 5200));
+        hub.prompt(&b, "둘째".into(), &ui).unwrap();
+        assert_eq!((agent.specs.lock().unwrap().len(), agent.history.lock().unwrap().outside_asked.clone()), (2, vec![5000]), "같은 프로세스로, 첫 턴 끝 뒤부터 본다");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// 결정 3: 두 세션이 같은 대화를 가리키면 나중에 만든 세션이 가지고, 다른 쪽은 띄우지 않는다 (TAKEN, 가진 세션 id)
     #[tokio::test]
     async fn of_two_sessions_on_one_conversation_only_the_later_one_starts() {

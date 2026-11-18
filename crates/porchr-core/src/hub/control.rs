@@ -254,6 +254,8 @@ pub(crate) mod tests {
         held: Mutex<Vec<tokio::sync::oneshot::Sender<ControlResult>>>,
         /// 에이전트 기록 흉내 (ADR-0038)
         pub history: Mutex<FakeHistory>,
+        /// 표준 입력을 닫은 수
+        pub closed: std::sync::atomic::AtomicUsize,
     }
 
     /// 시험이 정하는 에이전트 기록: 대화마다 기록이 있나(없으면 모름), 열린 곳(None이면 모름), 목록
@@ -263,6 +265,11 @@ pub(crate) mod tests {
         pub open: Option<std::collections::BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>>,
         pub entries: Vec<crate::adapter::HistoryEntry>,
         pub unreadable: Option<String>,
+        /// `record_len`의 답 (None이면 모름)
+        pub record_len: Option<u64>,
+        /// `outside_turns_since`의 답 (None이면 모름)과 물은 `since`
+        pub outside: Option<(bool, u64)>,
+        pub outside_asked: Vec<u64>,
     }
 
     impl Scripted {
@@ -278,6 +285,7 @@ pub(crate) mod tests {
                 hang: Default::default(),
                 held: Default::default(),
                 history: Default::default(),
+                closed: Default::default(),
             })
         }
 
@@ -315,7 +323,9 @@ pub(crate) mod tests {
         fn interrupt(&self, _: &Author) -> anyhow::Result<()> {
             Ok(())
         }
-        fn close_input(&self) {}
+        fn close_input(&self) {
+            self.0.closed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         fn kill(&self) {}
         fn control(&self, req: ControlRequest, by: &Author) -> ControlAnswer {
             self.0.calls.lock().unwrap().push((req.clone(), by.clone()));
@@ -405,6 +415,14 @@ pub(crate) mod tests {
         }
         fn history_presence(&self, _: &crate::adapter::HistoryScope, conversation: &str, _: &std::path::Path) -> crate::adapter::Presence {
             self.0.history.lock().unwrap().presence.get(conversation).copied().unwrap_or(crate::adapter::Presence::Unknown)
+        }
+        fn record_len(&self, _: &crate::adapter::HistoryScope, _: &str, _: &std::path::Path) -> Option<u64> {
+            self.0.history.lock().unwrap().record_len
+        }
+        fn outside_turns_since(&self, _: &crate::adapter::HistoryScope, _: &str, _: &std::path::Path, since: u64) -> Option<(bool, u64)> {
+            let mut h = self.0.history.lock().unwrap();
+            h.outside_asked.push(since);
+            h.outside
         }
         fn open_sessions(&self, _: &crate::adapter::HistoryScope, only: Option<&str>) -> Option<std::collections::BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {
             let mut open = self.0.history.lock().unwrap().open.clone()?;

@@ -133,12 +133,13 @@ impl Store {
         }
     }
 
-    /// 기록의 `since` 바이트 뒤로 porchr가 띄우는 claude(`-p`, 기록 줄의 `entrypoint` = [`PORCHR_ENTRYPOINT`])가 아닌 곳에서 대화 줄
-    /// (`user`·`assistant`)을 덧붙였나와 지금 길이. Claude Code는 떠 있는 `-p` 프로세스가 기록 파일을 다시 읽지 않아, 터미널에서 같은 대화에
-    /// 더한 턴을 모른다 (2.1.326 [조사]). 파일이 줄었으면(다시 쓰였다) 더한 것으로 본다. 파일이 없으면 더하지 않았다. 읽지 못하면 없다.
-    /// `since`가 줄 가운데여도 그 조각은 JSON이 아니라 건너뛴다 (그 앞은 이미 본 것)
-    pub fn outside_turns_since(&self, id: &str, cwd: &Path, since: u64) -> Option<(bool, u64)> {
-        use std::io::{Read, Seek, SeekFrom};
+    /// 기록의 `since` 바이트 뒤로 porchr가 띄우는 claude가 아닌 곳에서 대화 줄(`user`·`assistant`)을 덧붙였나와, 다음에 볼 자리 (다 쓰인 마지막
+    /// 줄의 끝: 반만 쓰인 줄은 다음에 처음부터 본다). porchr의 claude는 기록 줄의 `entrypoint`가 `own`이다 (보통 [`PORCHR_ENTRYPOINT`]).
+    /// Claude Code는 떠 있는 `-p` 프로세스가 기록 파일을 다시 읽지 않아, 터미널에서 같은 대화에 더한 턴을 모른다 (2.1.326 [조사]).
+    /// 파일이 줄었으면(다시 쓰였다) 더한 것으로 본다. 파일이 없으면 더하지 않았다. 읽지 못하면 없다. 줄마다 읽고 찾으면 멈춘다, porchr의
+    /// 줄(`own`이 든 줄)·`entrypoint`가 없는 줄은 풀지 않는다. 다른 `claude -p`(같은 `entrypoint`)가 더한 턴은 가르지 못한다
+    pub fn outside_turns_since(&self, id: &str, cwd: &Path, since: u64, own: &str) -> Option<(bool, u64)> {
+        use std::io::{BufRead, Seek, SeekFrom};
         let p = match self.locate(id, Some(cwd)) {
             Located::Found(p) => p,
             Located::Missing => return Some((false, 0)),
@@ -150,12 +151,26 @@ impl Store {
             return Some((true, len));
         }
         f.seek(SeekFrom::Start(since)).ok()?;
-        let mut buf = Vec::with_capacity((len - since) as usize);
-        f.take(len - since).read_to_end(&mut buf).ok()?;
-        let outside = buf.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice::<Value>(l).ok()).any(|v| {
-            matches!(v["type"].as_str(), Some("user" | "assistant")) && v["entrypoint"].as_str().is_some_and(|e| e != PORCHR_ENTRYPOINT)
-        });
-        Some((outside, len))
+        let mut r = std::io::BufReader::new(f.take(len - since));
+        let own_mark = format!("\"{own}\"");
+        let (mut at, mut line) = (since, Vec::new());
+        loop {
+            line.clear();
+            let n = r.read_until(b'\n', &mut line).ok()?;
+            if n == 0 || line.last() != Some(&b'\n') {
+                // 끝, 또는 아직 다 쓰이지 않은 줄: 그 앞까지 봤다
+                return Some((false, at));
+            }
+            at += n as u64;
+            let has = |w: &[u8]| line.windows(w.len()).any(|x| x == w);
+            if !has(b"entrypoint") || has(own_mark.as_bytes()) {
+                continue;
+            }
+            let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
+            if matches!(v["type"].as_str(), Some("user" | "assistant")) && v["entrypoint"].as_str().is_some_and(|e| e != own) {
+                return Some((true, at));
+            }
+        }
     }
 
     /// 그 id의 기록 파일 (대화 줄이 있는 것을 먼저: 같은 id가 두 폴더에 있으면). `projects/`를 읽지 못하면 모름
@@ -223,7 +238,7 @@ impl Store {
     }
 }
 
-/// porchr가 띄우는 claude(`claude -p`, `CLAUDE_CODE_ENTRYPOINT`를 넘기지 않는다)가 기록 줄에 적는 `entrypoint`. 터미널은 `cli` [조사, 2.1.326]
+/// porchr가 띄우는 claude(`claude -p`, `CLAUDE_CODE_ENTRYPOINT`를 넘기지 않으면)가 기록 줄에 적는 `entrypoint`. 터미널은 `cli` [조사, 2.1.326]
 pub const PORCHR_ENTRYPOINT: &str = "sdk-cli";
 
 enum Located {
@@ -785,7 +800,7 @@ mod tests {
         let at_launch = s.record_len(A, &work).unwrap();
         assert_eq!(at_launch, std::fs::metadata(&p).unwrap().len());
         assert_eq!(s.record_len(B, &work), Some(0), "기록이 아직 없다");
-        assert_eq!(s.outside_turns_since(B, &work, 0), Some((false, 0)));
+        assert_eq!(s.outside_turns_since(B, &work, 0, PORCHR_ENTRYPOINT), Some((false, 0)));
         let append = |v: Value| {
             use std::io::Write;
             writeln!(std::fs::OpenOptions::new().append(true).open(&p).unwrap(), "{v}").unwrap();
@@ -794,17 +809,24 @@ mod tests {
         append(json!({"type": "ai-title", "aiTitle": "제목"}));
         append(ours("user", "porchr 둘째"));
         append(answer("2026-11-18T03:00:00.000Z"));
-        let (outside, now) = s.outside_turns_since(A, &work, at_launch).unwrap();
+        let (outside, now) = s.outside_turns_since(A, &work, at_launch, PORCHR_ENTRYPOINT).unwrap();
         assert!(!outside, "정보 줄, porchr의 줄, entrypoint 없는 줄은 바깥 턴이 아니다");
         assert_eq!(now, std::fs::metadata(&p).unwrap().len());
         append(user(json!("암호는 파인애플이야"), "/w", "2026-11-18T03:01:00.000Z"));
-        assert_eq!(s.outside_turns_since(A, &work, now).map(|r| r.0), Some(true), "터미널(cli)에서 더한 턴");
-        assert_eq!(s.outside_turns_since(A, &work, at_launch).map(|r| r.0), Some(true));
+        let ow = PORCHR_ENTRYPOINT;
+        assert_eq!(s.outside_turns_since(A, &work, now, ow).map(|r| r.0), Some(true), "터미널(cli)에서 더한 턴");
+        assert_eq!(s.outside_turns_since(A, &work, at_launch, ow).map(|r| r.0), Some(true));
+        assert_eq!(s.outside_turns_since(A, &work, now, "cli").map(|r| r.0), Some(false), "porchr의 claude가 다른 entrypoint로 뜨면 그것이 제 줄");
         let len = std::fs::metadata(&p).unwrap().len();
-        assert_eq!(s.outside_turns_since(A, &work, len).map(|r| r.0), Some(false), "그 뒤로는 없다");
-        assert_eq!(s.outside_turns_since(A, &work, len + 10).map(|r| r.0), Some(true), "줄었으면 다시 쓰였다");
-        assert_eq!(s.outside_turns_since(A, &work, 3).map(|r| r.0), Some(true), "줄 가운데서 시작해도 그 조각은 건너뛴다");
-        assert_eq!(Store::at(lab.root.join("없음")).outside_turns_since(A, &work, 0), None, "읽지 못하면 모름");
+        assert_eq!(s.outside_turns_since(A, &work, len, ow), Some((false, len)), "그 뒤로는 없다");
+        assert_eq!(s.outside_turns_since(A, &work, len + 10, ow).map(|r| r.0), Some(true), "줄었으면 다시 쓰였다");
+        assert_eq!(s.outside_turns_since(A, &work, 3, ow).map(|r| r.0), Some(true), "줄 가운데서 시작해도 그 조각은 건너뛴다");
+        // 반만 쓰인 바깥 줄: 지금은 못 보고, 다음 자리는 그 줄의 처음이라 다 쓰인 뒤에 본다
+        std::fs::OpenOptions::new().append(true).open(&p).map(|mut f| std::io::Write::write_all(&mut f, br#"{"type":"user","entrypoint":"cli","mess"#)).unwrap().unwrap();
+        assert_eq!(s.outside_turns_since(A, &work, len, ow), Some((false, len)), "반만 쓰인 줄은 다음에");
+        std::fs::OpenOptions::new().append(true).open(&p).map(|mut f| std::io::Write::write_all(&mut f, b"age\":\"x\"}\n")).unwrap().unwrap();
+        assert_eq!(s.outside_turns_since(A, &work, len, ow).map(|r| r.0), Some(true), "다 쓰인 뒤에 본다");
+        assert_eq!(Store::at(lab.root.join("없음")).outside_turns_since(A, &work, 0, ow), None, "읽지 못하면 모름");
     }
 
     /// sessions/<pid>.json: 살아 있고 procStart가 같은 것만, 이 어댑터가 띄운 자식은 빼고, `<숫자>.json`만, 읽지 못하는 파일은 건너뛴다

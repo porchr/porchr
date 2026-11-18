@@ -230,6 +230,11 @@ impl Hub {
         let adapter = self.adapter(&a.agent)?.clone();
         // 확인하고 만들 때까지 앞 세션이 턴을 열지 못하게
         let _one = a.prompt_lock.lock().unwrap();
+        // 지우기가 이미 목록에서 뺀 세션은 fork하지 않는다. 지우기는 휴지통으로 옮기기 전에 이 잠금을 기다려서, 도는 fork가 앞 세션에 쓰는
+        // session_forked·forkedTo는 옮기기 전에 다 쓰인다 (porchr#10)
+        if !self.listed(a) {
+            return Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.session_not_found", key = a.id)));
+        }
         if a.state().in_turn() {
             return Err(rpc_err(code::SESSION_BUSY, t!("hub.fork_busy", id = a.id)));
         }
@@ -849,6 +854,54 @@ mod tests {
         let n = hub.create("claude", work.to_str().unwrap(), None).unwrap();
         assert!(meta(&n).origins_filled && n.info().adopted_from.is_none() && n.info().forked_to.is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// porchr#10: fork와 그 앞 세션 지우기가 겹쳐도 앞 세션의 forkedTo가 빠진 채 굳지 않는다 (이벤트엔 있고 session.json엔 없으면 originsFilled라
+    /// 다시 채우지도 않는다). 도는 fork(질문 잠금 안)가 끝나야 지우기가 휴지통으로 옮기고, 지우기가 이미 목록에서 뺀 세션은 fork하지 않는다
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_fork_and_deleting_the_session_it_forks_do_not_cross() {
+        let (agent, hub, root) = setup();
+        let ui = Author::user(None);
+        let work = root.join("work");
+        let a = hub.create("claude", work.to_str().unwrap(), Some("manual".into())).unwrap();
+        hub.prompt(&a, "질문".into(), &ui).unwrap();
+        turn_end(&agent.sink(0), &a.id);
+        agent.sink(0).exited(Some(0));
+        // fork가 질문 잠금 안에서 그 대화의 기록을 보는 동안(가짜 기록을 쥐어 멈춘다) 앞 세션을 지운다
+        let history = agent.history.lock().unwrap();
+        let (h, s) = (hub.clone(), a.clone());
+        let fork = std::thread::spawn(move || h.fork(&s));
+        while a.prompt_lock.try_lock().is_ok() {
+            std::thread::yield_now();
+        }
+        let (h, s) = (hub.clone(), a.clone());
+        let delete = tokio::spawn(async move { h.delete(&s, porchr_proto::rpc::DeleteChildren::With).await });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        drop(history);
+        let b = fork.join().unwrap().expect("이미 돌던 fork는 끝난다").session_id;
+        let trash = delete.await.unwrap().unwrap().trash;
+        let events = std::fs::read_to_string(trash.join("events.jsonl")).unwrap();
+        assert!(events.contains(&format!(r#""forkedTo":"{b}""#)), "앞 세션 끝의 session_forked");
+        assert_eq!(crate::store::read_meta(&trash).unwrap().forked_to, vec![b.clone()], "이벤트에 있는 fork는 session.json에도");
+
+        // 지우기가 이미 목록에서 뺀 세션: fork하지 않는다 (아무것도 만들지 않는다)
+        let c = hub.create("claude", work.to_str().unwrap(), Some("manual".into())).unwrap();
+        hub.prompt(&c, "질문".into(), &ui).unwrap();
+        turn_end(&agent.sink(1), &c.id);
+        hub.sessions.lock().unwrap().remove(&c.id);
+        let n = hub.list().len();
+        assert_eq!(hub.fork(&c).unwrap_err().code, code::SESSION_NOT_FOUND);
+        assert_eq!((hub.list().len(), c.info().forked_to.len()), (n, 0));
+        // 여러 스레드 런타임: 뒤 작업이 그사이 세션 폴더에 쓸 수 있다
+        let mut removed = std::fs::remove_dir_all(&root);
+        for _ in 0..50 {
+            if removed.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            removed = std::fs::remove_dir_all(&root);
+        }
+        removed.unwrap();
     }
 
     /// 검토 R1: 지우는 중인 세션(목록에서 뺐지만 claude가 아직 그 대화에 쓴다)의 대화도 가진 것으로 센다: 이어받기는 만들지 않고

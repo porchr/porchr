@@ -1252,6 +1252,9 @@ impl Hub {
 
     /// 목록에서 이미 뺀 세션을 지운다. 옮기지 못하면 목록에 되돌린다. 돌려주는 값: 옮긴 곳
     async fn delete_removed(&self, s: &Arc<Session>) -> Result<PathBuf, RpcError> {
+        // 도는 fork가 끝나기를 기다린다 (질문 잠금 안에서 이 세션 끝에 session_forked를 쓰고 forkedTo에 더한다): 옮긴 뒤에 쓰면 이벤트만
+        // 휴지통에 남고 session.json에는 빠진다 (porchr#10). 목록에서 뺀 뒤라 그 뒤의 fork는 하지 않는다. 이 잠금은 띄우기·보내기 동안만 쥔다
+        drop(s.prompt_lock.lock().unwrap());
         // 턴이 돌고 있으면 먼저 멈춘다. 입력만 닫으면 claude는 지금 턴을 끝까지 마친 뒤에야 끝난다
         // (실제 claude로 잼: 4초 넘게 걸리고 그동안 사용량도 쓴다, 2026-11-03)
         // 사용자는 지우라고 했고, 멈추는 것은 porchr가 정한 것이다 (원본 by: porchr)

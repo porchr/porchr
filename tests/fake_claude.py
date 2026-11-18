@@ -57,8 +57,8 @@
   - `generate_session_title {description, persist}`: `{"title"}`. 진짜처럼 늘 제목을 짓는다 (로드맵 U-b2). 이름을 붙였으면 그 이름.
     아니면 PORCHR_FAKE_TITLES가 있으면 `제목: <글 앞 20글자>`, 없으면 글의 첫 줄(Markdown 제목 표시 `## ` 빼고) 앞 60글자
     (진짜는 요약한 제목을 짓는다. 시험이 세션을 그 글로 알아보게). 빈 글이거나 PORCHR_FAKE_NO_TITLE이면 null
-  - `get_context_usage {detail}` (로드맵 U-g, 2.1.327 모양을 줄인 것): [`context_usage_answer`]. PORCHR_FAKE_OLD_CLI면 모르는 CLI처럼
-    오류로 답한다
+  - `get_context_usage {detail}`·`get_usage {skip_behaviors}` (로드맵 U-g, 2.1.327 모양을 줄인 것): [`context_usage_answer`]·
+    [`get_usage_answer`]. PORCHR_FAKE_OLD_CLI면 둘 다 모르는 CLI처럼 오류로 답한다
   - `rename_session {title}`: `system/session_title_changed`를 낸 뒤 response 칸 없는 성공. PORCHR_FAKE_NAME_DIR가 있으면
     `<대화 id>.name`에 남기고, `--resume`으로 뜰 때 그 파일이 있으면 턴 없이 `session_title_changed`를 낸다 (다른 곳에서 바꾼 이름)
   - user 메시지 `/rename 이름`: 진짜 터미널의 `/rename`처럼 이름을 붙인다 (`session_title_changed` → 글 → result)
@@ -258,6 +258,34 @@ def context_usage_answer():
             "totalTokens": total, "maxTokens": window, "rawMaxTokens": window, "autocompactSource": "model-default",
             "percentage": round(total / window * 100), "gridRows": [], "model": MODEL, "memoryFiles": [], "mcpTools": [], "agents": [],
             "autoCompactThreshold": window - 33000, "isAutoCompactEnabled": True, "apiUsage": None}
+
+
+def iso(ts):
+    """유닉스 초 → 진짜 get_usage 답의 시각 글 (`2026-11-18T19:50:00.647499+00:00`: 마이크로초가 붙는다)"""
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ts)) + ".647499+00:00"
+
+
+def get_usage_answer():
+    """제어 요청 get_usage `{skip_behaviors: true}`의 답 (Claude Code 2.1.327 실제 답을 줄인 것). PORCHR_FAKE_GET_USAGE_FILE(JSON 파일,
+    물을 때마다 읽는다)이 있으면 그 내용을 답 그대로, 없으면 rate_limit_event와 같은 값 (쓴 비율은 0~100, 풀리는 때는 ISO 글)"""
+    path = os.environ.get("PORCHR_FAKE_GET_USAGE_FILE")
+    if path:
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            pass
+    # 파일이 없으면 rate_limit_event와 같은 계정 값 (진짜처럼 같은 서버 값): 창마다 쓴 비율 × 100, 풀리는 때는 ISO 글
+    windows = usage_event()["rate_limit_info"].get("unifiedWindows") or {}
+    win = lambda x: {"utilization": round(x["utilization"] * 100) if isinstance(x.get("utilization"), (int, float)) else None,
+                     "resets_at": iso(x["resetsAt"]) if isinstance(x.get("resetsAt"), int) else None,
+                     "limit_dollars": None, "used_dollars": None, "remaining_dollars": None, "locked_reason": None}
+    limits = {"seven_day_opus": None, "seven_day_sonnet": None, **{name: win(x) for name, x in windows.items()}}
+    return {"session": {"total_cost_usd": 0, "model_usage": {}}, "subscription_type": "max", "rate_limits_available": True,
+            "rate_limits": {**limits,
+                            "extra_usage": {"is_enabled": False, "monthly_limit": 0, "used_credits": 0, "utilization": None, "currency": "USD"},
+                            "limits": []},
+            "behaviors": None}
 
 
 def answering(msg):
@@ -612,11 +640,13 @@ def control(m):
     elif sub == "rename_session":
         set_name(req.get("title") or "")
         reply_ok(m)
-    elif sub == "get_context_usage" and os.environ.get("PORCHR_FAKE_OLD_CLI"):
+    elif sub in ("get_context_usage", "get_usage") and os.environ.get("PORCHR_FAKE_OLD_CLI"):
         # 이 요청을 모르는 CLI (진짜는 모르는 subtype에 오류로 답한다)
         reply_err(m, f"Unsupported control request subtype: {sub}")
     elif sub == "get_context_usage":
         reply_ok(m, context_usage_answer())
+    elif sub == "get_usage":
+        reply_ok(m, get_usage_answer())
     else:
         return False
     return True

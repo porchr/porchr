@@ -510,6 +510,9 @@ usage.read_failed:
 usage.write_failed:
   en: "could not write the subscription usage %{path}: %{error}"
   ko: "구독 사용량을 쓰지 못했다 %{path}: %{error}"
+usage.ask_failed:
+  en: "could not get the subscription usage from %{agent} (session %{id}), keeping the value it reported: %{error} (logged once while the core runs)"
+  ko: "%{agent}에 구독 사용량을 묻지 못해 알려 온 값 그대로 둔다 (세션 %{id}): %{error} (코어가 뜬 동안 한 번만 남긴다)"
 
 # ── setup.rs ──
 setup.read_failed:

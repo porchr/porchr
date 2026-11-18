@@ -152,6 +152,8 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                     // 응답을 먼저 보내고, 그다음에 지난 이벤트와 새 이벤트를 보낸다
                     let result = to_value(SubscribeResult { session_id: session.id.clone(), last_seq }).unwrap_or(Value::Null);
                     let _ = tx.send(ok_line(id, result)).await;
+                    // 붙을 때·세션을 바꿀 때 구독 사용률을 새로 고친다 (로드맵 U-g: 떠 있는 CLI에 묻고 답은 usage.changed로)
+                    hub.refresh_usage(Some(&session));
                     if let Some(old) = subs.remove(&session.id) {
                         old.abort();
                     }
@@ -319,7 +321,12 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             to_value(hub.reorder(&a, &b)?)
         }
         method::FOLDER_ORDER => to_value(hub.folder_order()),
-        method::USAGE_GET => to_value(hub.usage()),
+        // 지금 값을 바로 돌려주고, 떠 있는 CLI에 물은 새 값은 usage.changed로 (로드맵 U-g)
+        method::USAGE_GET => {
+            let now = to_value(hub.usage());
+            hub.refresh_usage(None);
+            now
+        }
         method::FOLDER_REORDER => {
             let p: porchr_proto::rpc::FolderReorderParams = parse(params)?;
             to_value(hub.folder_reorder(&p.cwd, &p.with)?)

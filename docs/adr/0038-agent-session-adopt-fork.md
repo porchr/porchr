@@ -80,3 +80,10 @@
   - 있으면 쉬던 porchr claude를 물리고(표준 입력을 닫는다, 10초 안에 안 끝나면 강제로) 이어 가기로 다시 띄운 뒤 보낸다: 갈라지기 전에 다시 띄우면 `--resume`이 바깥 턴까지 잇는다 [조사]. 물린 프로세스의 원본 줄은 남기고 이벤트·끝남은 세션에 넘기지 않는다. 다시 띄운 까닭은 코어 기록에. 다시 띄우지 못하면 그 세션은 프로세스가 끝난 것으로 둔다. **예외:** 물린 프로세스가 끝나며 낸 원본 줄(쉬던 프로세스라 드물다)은 새 실행의 머리줄 뒤에 붙는다 (끝나기를 기다리지 않고 바로 다시 띄운다: 보내는 길이 잠금을 쥐고 있다)
   - 그 claude가 백그라운드 작업을 돌리고 있으면 다시 띄우지 않는다 (그 작업이 끝난다): 보내지 않고 `AGENT_SESSION_CHANGED`(1031), 세션에도 같은 글. 끝나도 되면 `porchr close` 뒤 보낸다. 작업이 끝나기를 기다리면 그 claude가 작업 끝에 스스로 턴을 열며 바깥 턴 없이 쓸 수 있다 (기록이 갈라진다: 그 CLI의 동작이라 porchr는 막지 않는다)
   - 기록을 못 읽으면 그대로 보낸다. 이미 갈라진 기록은 고치지 않는다
+
+## 추가 (2026-11-18): 코어가 출처를 남긴다 ([porchr#10](https://github.com/cocozzang/porchr/issues/10))
+이어받은 세션의 출처는 맨 앞 이벤트에만 있었고, fork로 이어받은 세션은 첫 턴 끝에 `forkAgentSession`이 지워지면 세션 정보에 흔적이 없었다. 앞 세션 쪽의 fork도 대화 끝의 이어짐 줄에만 있었다.
+
+- `session.json`·`SessionInfo`(더하기만): `adoptedFrom { agentSessionId, fork, title }`(이벤트 `agent_session_adopted`의 값에서 폴더를 뺀 것), 앞 세션의 `forkedTo`(fork해 간 세션들, 연 차례, 그 세션을 지워도 빼지 않는다: `clearedTo`와 같다). fork하면 바뀐 앞 세션을 `sessions.changed`로 알린다
+- fork한 세션과 `/clear`로 갈린 새 세션은 앞 세션의 `adoptedFrom`을 잇지 않는다 (fork한 세션의 출처는 `forkedFrom`, `/clear`는 새 대화)
+- 이 칸이 생기기 전의 세션: `session.json` `originsFilled`가 없으면 코어가 열 때 이벤트(첫 `agent_session_adopted`, `session_forked`의 `forkedTo` 모두)에서 한 번 채우고 `originsFilled`를 쓴다. 이 칸을 모르는 코어가 다시 쓰면 빠지니 그때 다시 채운다. 큰 기록도 그 종류가 든 줄만 풀어 읽는다

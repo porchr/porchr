@@ -44,6 +44,76 @@ pub fn meta_format(dir: &Path) -> Option<u32> {
     serde_json::from_slice::<FormatOnly>(&bytes).ok()?.format
 }
 
+/// 이벤트 원본에서 찾은 세션의 출처 (porchr#10): 첫 `agent_session_adopted`(폴더 빼고), `session_forked`의 `forkedTo` 모두 (차례대로)
+#[derive(Debug, Default, PartialEq)]
+pub struct Origins {
+    pub adopted_from: Option<porchr_proto::AdoptedFrom>,
+    pub forked_to: Vec<String>,
+}
+
+/// `events.jsonl`에서 출처 이벤트를 찾는다. 세션 기록은 수십 MB일 수 있어 줄마다 JSON을 풀지 않고 그 종류(`"kind":"…"`)가 든 줄만 푼다
+/// (글 안의 따옴표는 `\"`로 적혀 이 모양에 맞지 않는다. 이벤트 안의 JSON 값이 맞으면 풀어 보고 그 종류가 아니면 둔다). 읽을 수 없는 줄은
+/// 건너뛴다. 파일이 없으면 빈 것
+pub fn read_origins(dir: &Path) -> Result<Origins> {
+    let path = dir.join("events.jsonl");
+    let file = match File::open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Origins::default()),
+        Err(e) => return Err(e.into()),
+    };
+    let adopted = memchr::memmem::Finder::new(br#""kind":"agent_session_adopted""#);
+    let forked = memchr::memmem::Finder::new(br#""kind":"session_forked""#);
+    let mut rd = BufReader::with_capacity(1 << 20, file);
+    let mut line = Vec::new();
+    let mut out = Origins::default();
+    let mut offset = 0u64;
+    loop {
+        line.clear();
+        let n = rd.read_until(b'\n', &mut line)?;
+        if n == 0 {
+            break;
+        }
+        let start = offset;
+        offset += n as u64;
+        let maybe_adopted = out.adopted_from.is_none() && adopted.find(&line).is_some();
+        if !maybe_adopted && forked.find(&line).is_none() {
+            continue;
+        }
+        match serde_json::from_slice::<Event>(&line) {
+            Ok(Event { body: EventBody::AgentSessionAdopted(a), .. }) if out.adopted_from.is_none() => {
+                out.adopted_from = Some(porchr_proto::AdoptedFrom { agent_session_id: a.agent_session_id, fork: a.fork, title: a.title });
+            }
+            Ok(Event { body: EventBody::SessionForked(porchr_proto::SessionForked { forked_to: Some(to), .. }), .. }) => out.forked_to.push(to),
+            Ok(_) => {}
+            Err(e) => plog!("{}", t!("store.skip_bad_line", path = path.display(), offset = start, error = e)),
+        }
+    }
+    Ok(out)
+}
+
+/// 출처 칸(`adoptedFrom`·`forkedTo`)이 생기기 전의 세션(`originsFilled`가 없다)이면 이벤트에서 채워 `session.json`에 쓴다 (porchr#10, 한 번만).
+/// 이미 적힌 `adoptedFrom`은 둔다. `forkedTo`는 이벤트의 차례에, 적혀 있지만 이벤트에 없는 것을 뒤에 붙인다. 채웠으면 true.
+/// 이벤트를 읽지 못하면 메타는 그대로 (다음에 다시), 쓰지 못하면 메모리의 메타는 채운 채로 오류
+pub fn fill_origins(dir: &Path, meta: &mut SessionMeta) -> Result<bool> {
+    if meta.origins_filled {
+        return Ok(false);
+    }
+    let found = read_origins(dir)?;
+    if meta.adopted_from.is_none() {
+        meta.adopted_from = found.adopted_from;
+    }
+    let mut to = found.forked_to;
+    for id in std::mem::take(&mut meta.forked_to) {
+        if !to.contains(&id) {
+            to.push(id);
+        }
+    }
+    meta.forked_to = to;
+    meta.origins_filled = true;
+    write_meta(dir, meta)?;
+    Ok(true)
+}
+
 /// P0의 `session.json`인가 (필드가 snake_case다: `session_id`)
 pub fn is_p0_meta(dir: &Path) -> bool {
     fs::read(dir.join("session.json"))
@@ -335,6 +405,54 @@ mod tests {
         let (_log, rd) = JsonlEventLog::open(&dir, "s", index.clone()).unwrap();
         assert_eq!(index.last_checkpoint("s").unwrap().map(|c| c.seq), Some(193));
         assert_eq!(rd.read_after(198).unwrap().len(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// porchr#10: 옛 세션의 출처는 이벤트에서 (첫 agent_session_adopted, session_forked의 forkedTo 모두 차례대로). 그 종류가 든 줄만 풀고,
+    /// 글 안의 같은 글자·forkedFrom·깨진 줄은 건너뛴다. 채우면 session.json에 쓰고 다음에는 읽지 않는다
+    #[test]
+    fn origins_are_filled_once_from_the_events() {
+        use porchr_proto::{AdoptedFrom, AgentSessionAdopted, SessionForked};
+        let dir = tmp();
+        let (mut log, _) = JsonlEventLog::open(&dir, "s", Arc::new(NoIndex)).unwrap();
+        let adopted = |id: &str| EventBody::AgentSessionAdopted(AgentSessionAdopted { agent_session_id: id.into(), cwd: "/w".into(), fork: true, title: Some("바깥".into()) });
+        let forked = |from: Option<&str>, to: Option<&str>| EventBody::SessionForked(SessionForked { forked_from: from.map(String::from), forked_to: to.map(String::from) });
+        log.append(adopted("c1")).unwrap();
+        log.append(msg(1)).unwrap();
+        log.append(EventBody::UserMessageChunk(ContentChunk::text(r#"{"kind":"session_forked","payload":{"forkedTo":"글"}}"#, None))).unwrap();
+        log.append(forked(None, Some("b1"))).unwrap();
+        log.append(forked(Some("앞"), None)).unwrap();
+        log.append(adopted("c2")).unwrap();
+        log.append(forked(None, Some("b2"))).unwrap();
+        drop(log);
+        let mut f = OpenOptions::new().append(true).open(dir.join("events.jsonl")).unwrap();
+        f.write_all(b"{\"seq\":9,\"kind\":\"session_forked\",\"payload\n").unwrap();
+        drop(f);
+        let first = Some(AdoptedFrom { agent_session_id: "c1".into(), fork: true, title: Some("바깥".into()) });
+        assert_eq!(read_origins(&dir).unwrap(), Origins { adopted_from: first.clone(), forked_to: vec!["b1".into(), "b2".into()] });
+        assert_eq!(read_origins(&dir.join("없는 폴더")).unwrap(), Origins::default(), "이벤트가 없으면 빈 것");
+
+        // 이 코어가 이미 더한 forkedTo는 이벤트 차례 뒤에 (이벤트에 없는 것만), 이미 적힌 adoptedFrom은 둔다
+        let mut meta: SessionMeta = serde_json::from_value(serde_json::json!({"format": 1, "sessionId": "s", "agent": "claude", "cwd": "/w", "createdTs": 0, "started": true, "forkedTo": ["b2", "b3"]})).unwrap();
+        assert!(fill_origins(&dir, &mut meta).unwrap());
+        assert_eq!((meta.adopted_from.clone(), meta.forked_to.clone(), meta.origins_filled), (first.clone(), vec!["b1".into(), "b2".into(), "b3".into()], true));
+        let json = |m: &SessionMeta| serde_json::to_value(m).unwrap();
+        assert_eq!(json(&read_meta(&dir).unwrap()), json(&meta), "session.json에 쓴다");
+        // 한 번만: 다음에는 이벤트를 읽지 않는다 (읽을 수 없게 해 둬도 그대로)
+        fs::rename(dir.join("events.jsonl"), dir.join("events.away")).unwrap();
+        fs::create_dir(dir.join("events.jsonl")).unwrap();
+        let mut again = read_meta(&dir).unwrap();
+        assert!(!fill_origins(&dir, &mut again).unwrap());
+        assert_eq!(json(&again), json(&meta));
+        // 읽지 못하면 메타는 그대로 (다음에 다시)
+        let mut old = SessionMeta { origins_filled: false, adopted_from: None, forked_to: vec![], ..meta.clone() };
+        assert!(fill_origins(&dir, &mut old).is_err());
+        assert!(!old.origins_filled && old.adopted_from.is_none());
+        let mut kept = SessionMeta { origins_filled: false, adopted_from: Some(AdoptedFrom { agent_session_id: "적힌 것".into(), fork: false, title: None }), ..meta };
+        fs::remove_dir(dir.join("events.jsonl")).unwrap();
+        fs::rename(dir.join("events.away"), dir.join("events.jsonl")).unwrap();
+        assert!(fill_origins(&dir, &mut kept).unwrap());
+        assert_eq!(kept.adopted_from.map(|a| a.agent_session_id).as_deref(), Some("적힌 것"));
         fs::remove_dir_all(&dir).unwrap();
     }
 

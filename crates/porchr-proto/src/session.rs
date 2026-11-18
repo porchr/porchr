@@ -285,9 +285,16 @@ pub struct SessionInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session_id: Option<String>,
     /// 이 세션을 fork로 연 앞 porchr 세션 (`session.fork`, ADR-0038). porchr 밖의 에이전트 세션을 fork해 이어받았으면 없다
-    /// (`agent_session_adopted` 이벤트에 있다)
+    /// (`adoptedFrom`에 있다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<String>,
+    /// 이 세션이 이어받은 에이전트 세션 (`session.adopt`, ADR-0038, porchr#10): 이벤트 `agent_session_adopted`와 같은 값.
+    /// 이어받지 않았으면 없다. `/clear`로 갈린 새 세션은 이어받지 않는다 (새 대화다). 옛 코어는 보내지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adopted_from: Option<AdoptedFrom>,
+    /// 이 세션을 fork해 간 porchr 세션들 (`session.fork`, 연 차례, porchr#10). 그 세션이 지워져도 남는다. 옛 코어는 보내지 않는다
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forked_to: Vec<String>,
     /// 부모 세션 (ADR-0018·0035 결정 1). 있으면 sub, 없으면 main. 깊이는 한 단계라 부모는 늘 main이다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
@@ -311,6 +318,21 @@ pub struct SessionInfo {
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
+}
+
+/// 이어받은 에이전트 세션 (`SessionInfo.adoptedFrom`·`session.json` `adoptedFrom`, porchr#10). 이벤트 `agent_session_adopted`의 값에서
+/// 폴더를 뺀 것이다 (폴더는 그 세션의 `cwd`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AdoptedFrom {
+    /// 이어받은 에이전트 세션 (Claude session id). `fork`면 fork한 원래 세션이다 (이 세션의 대화는 새 id로 간다)
+    pub agent_session_id: String,
+    /// 이어 가지 않고 fork해서 이어받았다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork: bool,
+    /// 이어받을 때 그 에이전트 세션의 이름 (CLI가 보이던 이름 그대로). 없으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 impl SessionInfo {

@@ -390,6 +390,8 @@ impl Session {
             cleared_to: g.meta.cleared_to.clone(),
             agent_session_id: g.meta.agent_session_id.clone(),
             forked_from: g.meta.forked_from.clone(),
+            adopted_from: g.meta.adopted_from.clone(),
+            forked_to: g.meta.forked_to.clone(),
             parent_session_id: g.meta.parent_session_id.clone(),
             spawned_by: g.meta.spawned_by.clone(),
             queued_messages: self.queued.load(Ordering::SeqCst),
@@ -712,6 +714,18 @@ impl Session {
         {
             let mut g = self.inner.lock().unwrap();
             g.meta.cleared_to.push(id.to_string());
+        }
+        if let Err(e) = self.save_meta() {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+        self.notify_changed();
+    }
+
+    /// 이 세션을 fork해 새 세션을 열었다: `forked_to`에 더하고 목록에 알린다 (`session.fork`, porchr#10). 그 세션을 지워도 빼지 않는다
+    pub fn note_forked_to(&self, id: &str) {
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.meta.forked_to.push(id.to_string());
         }
         if let Err(e) = self.save_meta() {
             plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
@@ -1989,6 +2003,9 @@ mod tests {
             agent_session_id: None,
             fork_agent_session: None,
             forked_from: None,
+            adopted_from: None,
+            forked_to: vec![],
+            origins_filled: false,
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: None,

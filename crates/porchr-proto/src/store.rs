@@ -178,6 +178,18 @@ pub struct SessionMeta {
     /// 이 세션을 fork로 연 앞 porchr 세션 (`session.fork`, ADR-0038)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<String>,
+    /// 이 세션이 이어받은 에이전트 세션 (`session.adopt`, ADR-0038, porchr#10). 이벤트 `agent_session_adopted`와 같은 값 (폴더 빼고).
+    /// fork로 이어받았으면 첫 턴 끝에 `forkAgentSession`이 지워져도 이것은 남는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adopted_from: Option<crate::AdoptedFrom>,
+    /// 이 세션을 fork해 간 porchr 세션들 (`session.fork`, 연 차례, porchr#10)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forked_to: Vec<String>,
+    /// `adoptedFrom`·`forkedTo`를 다 적었다 (porchr#10). 이 칸이 생기기 전(2026-11-18) 세션은 없다(`false`): 코어가 열 때 그 세션의
+    /// 이벤트(`agent_session_adopted`·`session_forked`)에서 한 번 채우고 `true`로 쓴다. 이 칸을 모르는 옛 코어가 다시 쓰면 빠지니
+    /// 다음에 다시 채운다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub origins_filled: bool,
     /// 이 세션을 `/clear`로 연 앞 세션 (ADR-0033)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleared_from: Option<String>,

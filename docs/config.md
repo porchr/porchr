@@ -37,7 +37,7 @@ In the state folder:
 | `index.sqlite` | Search index. It can be deleted: `porchr stop`, then `porchr reindex` rebuilds it from the sessions |
 | `commands.json` | Slash command lists remembered per agent and folder (for completion before the first prompt) |
 | `folder-order.json` | The folder order you set in the session tree (`porchr ls` uses it too). Folders not in it follow by name |
-| `usage.json` | The latest subscription usage per agent, as the agent CLI last reported it from any session (`porchr usage`, the header line). It can be deleted with the core stopped: it fills again when the agent next reports |
+| `usage.json` | The latest subscription usage per agent, as the agent CLI last reported it from any session or answered when the core asked a running claude (`source`: `event` or `get_usage`; `porchr usage`, the header line). It can be deleted with the core stopped: it fills again when the agent next reports |
 
 Other variables, for development and diagnosis:
 

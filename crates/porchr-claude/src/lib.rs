@@ -235,12 +235,14 @@ fn launch_record(bin: &str, spec: &SpawnSpec, args: Vec<LaunchArgs>, env: &Child
             "initialize",
             "mcp_status",
             normalize::GET_SETTINGS,
+            normalize::GET_CONTEXT_USAGE,
             "interrupt",
             normalize::FILE_SUGGESTIONS,
             normalize::SET_PERMISSION_MODE,
             normalize::GENERATE_SESSION_TITLE,
             normalize::RENAME_SESSION,
             normalize::EXPORT_CONVERSATION,
+            normalize::GET_USAGE,
         ]
         .map(String::from)
         .to_vec(),
@@ -486,7 +488,10 @@ mod tests {
         assert_eq!(session(&SpawnSpec { fork_from: None, ..spec.clone() }), ["--resume", "B"]);
         assert_eq!(session(&SpawnSpec { fork_from: None, resume: false, ..spec.clone() }), ["--session-id", "B"]);
         let env = child_env(std::iter::empty(), &[]);
-        assert!(launch_record("claude", &spec, launch_args(&spec), &env).control_requests.contains(&"export_conversation".to_string()));
+        let asks = launch_record("claude", &spec, launch_args(&spec), &env).control_requests;
+        assert!(asks.contains(&"export_conversation".to_string()));
+        // 로드맵 U-g: 문맥 창 크기(띄울 때 늘)와 구독 사용률(코어가 물을 때)도 적는다 (ADR-0023)
+        assert!(asks.contains(&"get_context_usage".to_string()) && asks.contains(&"get_usage".to_string()), "{asks:?}");
     }
 
     /// 기록 자리는 띄우는 claude가 보는 곳: `CLAUDE_CONFIG_DIR`는 `CLAUDE*`라 빼므로 `pass_env`로 넘길 때만 그것, 아니면 자식 HOME의 .claude

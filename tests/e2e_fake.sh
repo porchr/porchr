@@ -2167,13 +2167,14 @@ for sid in sys.argv[2:]:
     json.dump(m, open(p, "w"), ensure_ascii=False, indent=2)
 PY
 }
-filled_logs() { grep -c "출처를 이벤트에서 채웠다" "$TMP/state/logs/core.log" || true; }
+filled_logs() { grep -c "이벤트에서 출처를 살폈다" "$TMP/state/logs/core.log" || true; }
 strip_origins "$P1" "$F1" "$P3" "$FK" "$Q1" "$N1"
 L0="$(filled_logs)"
 "$BIN" ls > /dev/null
 origins_check || fail "옛 session.json을 열면 이벤트에서 채운다 (위 오류)"
-[ "$(filled_logs)" = "$((L0 + 1))" ] || fail "채웠다는 코어 기록 한 줄: $(grep "출처를" "$TMP/state/logs/core.log")"
-grep "출처를 이벤트에서 채웠다" "$TMP/state/logs/core.log" | tail -1 | grep -q "세션 6개의" || fail "채운 세션 수: $(grep "출처를" "$TMP/state/logs/core.log" | tail -1)"
+[ "$(filled_logs)" = "$((L0 + 1))" ] || fail "살폈다는 코어 기록 한 줄: $(grep "출처를" "$TMP/state/logs/core.log")"
+# 살핀 수와 출처가 있던 수 (P1·F1·P3은 이어받았다, FK·Q1은 forkedFrom뿐, N1은 없다)
+grep "이벤트에서 출처를 살폈다" "$TMP/state/logs/core.log" | tail -1 | grep -q "옛 세션 6개의 .*출처가 있던 세션 3개" || fail "살핀 세션 수·출처가 있던 수: $(grep "출처를" "$TMP/state/logs/core.log" | tail -1)"
 python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["originsFilled"] is True and len(m["forkedTo"]) == 4 and m["adoptedFrom"]["agentSessionId"] == sys.argv[2], m' \
   "$TMP/state/sessions/$P1/session.json" "$A1" || fail "채운 것을 session.json에 쓴다"
 # 다시 띄워도 이벤트를 다시 읽지 않는다: 이벤트에 fork 하나를 덧붙여도 그대로. 칸이 또 빠지면(옛 코어가 다시 썼다) 그때 다시 채운다

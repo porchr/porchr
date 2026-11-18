@@ -206,8 +206,8 @@ impl Hub {
         };
         let mut sessions = BTreeMap::new();
         let mut skipped_old = 0;
-        // 출처 칸이 생기기 전의 세션을 채운 수와 걸린 시간 (porchr#10)
-        let (mut filled, mut fill_time) = (0, std::time::Duration::ZERO);
+        // 출처 칸이 생기기 전의 세션: 이벤트를 살펴 채운 수, 그 가운데 출처가 있던 수, 걸린 시간 (porchr#10)
+        let (mut checked, mut with_origin, mut fill_time) = (0, 0, std::time::Duration::ZERO);
         if let Ok(rd) = std::fs::read_dir(paths.sessions_dir()) {
             for ent in rd.flatten() {
                 let dir = ent.path();
@@ -239,7 +239,12 @@ impl Hub {
                 if !meta.origins_filled {
                     let t0 = std::time::Instant::now();
                     match store::fill_origins(&dir, &mut meta) {
-                        Ok(_) => filled += 1,
+                        Ok(_) => {
+                            checked += 1;
+                            if meta.adopted_from.is_some() || !meta.forked_to.is_empty() {
+                                with_origin += 1;
+                            }
+                        }
                         // 기록만 남기고 그대로 연다 (다음에 코어가 뜰 때 다시)
                         Err(e) => plog!("{}", t!("hub.origins_fill_failed", id = meta.session_id, error = format!("{e:#}"))),
                     }
@@ -256,8 +261,8 @@ impl Hub {
         if skipped_old > 0 {
             plog!("{}", t!("hub.skipped_p0", n = skipped_old));
         }
-        if filled > 0 {
-            plog!("{}", t!("hub.origins_filled", n = filled, ms = fill_time.as_millis()));
+        if checked > 0 {
+            plog!("{}", t!("hub.origins_checked", n = checked, found = with_origin, ms = fill_time.as_millis()));
         }
         // 부모가 없거나 부모가 sub인 세션은 main으로 올린다 (휴지통에서 sub만 되돌렸을 때 등). 트리가 없는 부모를 그리지 않게
         let lost: Vec<(Arc<Session>, String)> = sessions

@@ -42,6 +42,8 @@
 
 더 자세히: [ADR-0029](docs/adr/0029-install-and-release.md)
 
+문제가 생기면: [docs/troubleshooting.ko.md](docs/troubleshooting.ko.md) (터미널이 한글을 엉뚱한 기호로 그릴 때 등)
+
 ## 처음 써 보기
 
 ```sh

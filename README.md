@@ -42,6 +42,8 @@ You need [Claude Code](https://code.claude.com/docs) installed and logged in. po
 
 More: [ADR-0029](docs/adr/0029-install-and-release.md) (design records are in Korean).
 
+If something goes wrong: [docs/troubleshooting.md](docs/troubleshooting.md) (for example, when the terminal draws Hangul as unrelated symbols).
+
 ## Quick start
 
 ```sh

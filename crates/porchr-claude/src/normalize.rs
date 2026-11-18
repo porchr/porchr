@@ -137,6 +137,9 @@ pub const FILE_SUGGESTIONS: &str = "file_suggestions";
 pub const SET_PERMISSION_MODE: &str = "set_permission_mode";
 pub const GENERATE_SESSION_TITLE: &str = "generate_session_title";
 pub const RENAME_SESSION: &str = "rename_session";
+/// 구독 사용률 (로드맵 U-g, Claude Code 2.1.327, 실험 기능이라 CLI가 "답 모양이 바뀔 수 있다"고 적었다). 첫 질문 전에도·턴 도중에도 1초 안에
+/// 답한다 (실제 claude). 답 → [`usage_answer`]
+pub const GET_USAGE: &str = "get_usage";
 /// 앞 대화를 터미널 `/export`와 같은 글로 (ADR-0038, Claude Code 2.1.325: `-p`에서도 첫 글 전에 된다, 모델 호출 없음, 마지막 압축 뒤만)
 pub const EXPORT_CONVERSATION: &str = "export_conversation";
 
@@ -1446,6 +1449,32 @@ fn rate_limit(v: &Value) -> EventBody {
         overage_disabled_reason: str_of(info, "overageDisabledReason").map(String::from),
         using_overage: info["isUsingOverage"].as_bool(),
     })
+}
+
+/// `get_usage` 답 → 구독 사용률 (로드맵 U-g). `rate_limits`의 창마다(`{utilization: 0~100, resets_at: ISO}`, `resets_at` 칸이 있고 쓴 비율이
+/// 수인 것만: null 창·`extra_usage`·`limits[]`는 건너뛴다) 쓴 비율 ÷ 100과 풀리는 때(초 아래는 버린다: `rate_limit_event`의 `resetsAt`과 같은 초).
+/// 창 차례는 [`window_rank`]. CLI가 주지 않는 칸(창마다 상태, 맨 위 상태·가장 가까운 한도·추가 사용량)은 비운다: 코어가 앞 값과 합친다.
+/// `rate_limits_available`이 false이거나 창이 하나도 없으면(모르는 모양) None
+pub fn usage_answer(body: &Value) -> Option<RateLimit> {
+    if body["rate_limits_available"].as_bool() == Some(false) {
+        return None;
+    }
+    let mut windows: Vec<RateWindow> = body["rate_limits"]
+        .as_object()?
+        .iter()
+        .filter_map(|(name, w)| {
+            let w = w.as_object().filter(|w| w.contains_key("resets_at"))?;
+            let utilization = w.get("utilization")?.as_f64()? / 100.0;
+            let resets_at = w.get("resets_at").and_then(Value::as_str).and_then(crate::history::parse_iso_ms).map(|ms| ms / 1000);
+            Some(RateWindow { name: name.clone(), utilization: Some(utilization), resets_at, status: None })
+        })
+        .collect();
+    if windows.is_empty() {
+        return None;
+    }
+    windows.sort_by(|a, b| window_rank(&a.name).cmp(&window_rank(&b.name)));
+    let of = |name: &str| windows.iter().find(|w| w.name == name).and_then(|w| w.utilization);
+    Some(RateLimit { five_hour: of("five_hour"), seven_day: of("seven_day"), windows: windows.clone(), ..Default::default() })
 }
 
 /// `initialize` 답 `models[]`의 한 줄 (로드맵 U-c)
@@ -2875,6 +2904,7 @@ mod tests {
         ("ask_user_question", &[1194]),
         ("background_tasks", &[0, 0]),
         ("control_initialize", &[]),
+        ("control_usage", &[]),
         ("exit_plan_mode", &[3303]),
         ("interrupt", &[863, 16]),
         ("markdown", &[1256]),

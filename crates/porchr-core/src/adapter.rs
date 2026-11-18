@@ -12,7 +12,7 @@
 //! 세션을 가르고 중계가 새 세션을 가리킨다 (ADR-0033). 어댑터는 턴 끝마다 그 턴의 대화 id를 [`AgentSink::conversation`]으로 알린다
 //!
 //! 제어 요청 (로드맵 U-b): 코어가 CLI에 묻고 답을 기다리는 것 ([`ControlRequest`]: 파일 후보, 권한 모드 바꾸기, 세션 제목, 이름 알리기,
-//! 앞 대화 내보내기).
+//! 앞 대화 내보내기, 구독 사용률).
 //! [`AgentProcess::control`]은 보내기만 하고 기다릴 것([`ControlAnswer`])을 돌려준다. 어댑터는 출력을 읽는 쪽에서 그 요청의 답을 받으면
 //! 채우고, 프로세스가 끝나면 기다리던 것을 모두 "답 없음"으로 채운다. 할 수 없는 어댑터는 기본 구현 그대로 ("못 한다")
 //!
@@ -192,10 +192,13 @@ pub enum ControlRequest {
     RenameSession { title: String },
     /// 지금 대화(이어 온 앞 대화)를 그 CLI가 내보내는 글로 (ADR-0038, Claude `export_conversation` = 터미널 `/export`). 모델 호출 없음
     ExportConversation,
+    /// 구독 사용률 (로드맵 U-g, Claude `get_usage {skip_behaviors: true}`: CLI가 그 회사의 사용량 엔드포인트를 부른다, 모델 호출 없음).
+    /// porchr는 그 엔드포인트를 직접 부르지 않는다 (PHILOSOPHY 7번)
+    Usage,
 }
 
 /// 제어 요청의 답
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ControlReply {
     /// 파일 후보: CLI가 준 차례 그대로 (폴더는 끝 `/`, 없으면 빈 목록)와 그 경로의 기준 폴더 (CLI가 실었으면, 그 프로세스의 지금 폴더)
     FileSuggestions { paths: Vec<String>, cwd: Option<String> },
@@ -207,6 +210,9 @@ pub enum ControlReply {
     Renamed,
     /// 내보낸 대화: CLI가 준 글 그대로와 권하는 파일 이름 (답에 없으면 없다)
     Conversation { text: Option<String>, default_filename: Option<String> },
+    /// 구독 사용률: 창마다 쓴 비율(0~1)·풀리는 때, `five_hour`·`seven_day`. CLI가 주지 않는 칸(창 상태, 맨 위 상태·가장 가까운 한도·추가
+    /// 사용량)은 비어 있다. 답 모양을 모르면 None (CLI가 실험 기능이라 적은 모양이 바뀔 수 있다)
+    Usage(Option<porchr_proto::RateLimit>),
 }
 
 /// 제어 요청이 답을 받지 못했다

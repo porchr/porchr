@@ -101,9 +101,21 @@ pub const USAGE_LIMIT_CONTINUE: &str =
 /// effort를 묻는 제어 요청 (로드맵 8b3). 답의 `applied.effort`가 다음 메시지가 쓸 값이다
 pub const GET_SETTINGS: &str = "get_settings";
 
-/// porchr가 묻는 제어 요청 한 줄. 요청 id는 `porchr-<subtype>-<uuid>`
+/// 문맥 창 크기를 묻는 제어 요청 (로드맵 U-g, porchr#13). `detail: "summary"`만 쓴다: 마지막 답의 사용량과 로컬 짐작으로 답하고 토큰 세기
+/// API를 부르지 않는다 (`full`은 부른다, Claude Code 2.1.327 설명). 첫 질문 전에도 1초 안에 답한다 (실제 claude). 답의 `model`·`rawMaxTokens`만 쓴다
+pub const GET_CONTEXT_USAGE: &str = "get_context_usage";
+
+/// porchr가 묻는 제어 요청 한 줄. 요청 id는 `porchr-<subtype>-<uuid>`. 칸은 [`request_fields`]
 pub fn porchr_request(subtype: &str) -> Value {
-    porchr_request_with(subtype, json!({})).1
+    porchr_request_with(subtype, request_fields(subtype)).1
+}
+
+/// porchr가 스스로 묻는 제어 요청의 칸 (`get_context_usage`는 `summary`만)
+fn request_fields(subtype: &str) -> Value {
+    match subtype {
+        GET_CONTEXT_USAGE => json!({"detail": "summary"}),
+        _ => json!({}),
+    }
 }
 
 /// 칸이 있는 제어 요청 한 줄과 그 요청 id (`fields`는 `request`에 `subtype`과 같이 든다)
@@ -116,6 +128,9 @@ pub fn porchr_request_with(subtype: &str, fields: Value) -> (String, Value) {
     }
     (rid.clone(), json!({"type": "control_request", "request_id": rid, "request": req}))
 }
+
+/// porchr가 보낸 `get_context_usage`의 요청 id 앞부분 ([`porchr_request_with`]의 모양)
+const CONTEXT_USAGE_RID: &str = "porchr-get-context-usage-";
 
 /// 코어가 묻고 답을 기다리는 제어 요청 (로드맵 U-b, Claude Code 2.1.323으로 모양을 봤다 2026-11-14). 답은 `process.rs`가 받는다
 pub const FILE_SUGGESTIONS: &str = "file_suggestions";
@@ -365,11 +380,15 @@ struct ModelNow {
 
 /// 문맥 사용량 (로드맵 U-c): Claude Code 터미널 상태줄의 `context_window.used_percentage`와 같은 셈. 쓴 토큰 = 본 에이전트의 마지막 답
 /// usage의 `input + cache_creation + cache_read` (출력은 빼고, `iterations`가 있으면 마지막 것), 창 = 그 답을 한 모델의
-/// `result.modelUsage[모델].contextWindow` (2.1.325로 맞대 보았다). 답마다 바뀐다. 프로세스마다 새로
+/// `result.modelUsage[모델].contextWindow` (2.1.325로 맞대 보았다). 답마다 바뀐다. 프로세스마다 새로.
+/// 창 크기는 띄울 때(그리고 effort를 다시 묻는 때) 묻는 `get_context_usage`의 답으로 먼저 안다 (로드맵 U-g, porchr#13): 그래서 첫 답부터 낸다.
+/// 나중에 안 값이 이긴다 (턴 끝 `contextWindow`가 오면 그것)
 #[derive(Debug, Default)]
 struct ContextUsage {
-    /// 모델마다 이 프로세스에서 마지막으로 안 문맥 창 크기 (`result`에서 배운다)
+    /// 모델마다 이 프로세스에서 마지막으로 안 문맥 창 크기 (`get_context_usage` 답과 `result`에서 배운다)
     windows: HashMap<String, u64>,
+    /// 모델 이름 없이 받은 `get_context_usage` 답의 창: 창을 모르는 모델의 답에 쓴다
+    unnamed: Option<u64>,
     /// 본 에이전트의 마지막 답: (모델, 문맥에 든 토큰)
     last: Option<(String, u64)>,
     /// 마지막 `result`의 누적 비용. 답마다 내는 값에도 싣는다 (받는 쪽이 마지막 값만 보아도 비용이 비지 않게)
@@ -534,6 +553,7 @@ impl ClaudeNormalizer {
                 let mut outs: Vec<Out> = self.init(v).into_iter().map(Out::Event).collect();
                 if before.is_some() && before.as_deref() != str_of(v, "model") {
                     outs.push(Out::Request(GET_SETTINGS));
+                    outs.push(Out::Request(GET_CONTEXT_USAGE));
                 }
                 outs
             }
@@ -604,6 +624,10 @@ impl ClaudeNormalizer {
             // 우리가 보낸 initialize의 답 (명령 목록이 든 답은 이것뿐이다). 지금 권한 모드(`current_permission_mode`, 2.1.323)도
             // 온다: 첫 턴 전에도 머리줄에 실제 모드 (로드맵 U-b)
             // 모델 목록(`models[]`)도 이 답에만 온다: `init`이 먼저 왔으면 그 모델의 표시 이름을 여기서 낸다 (로드맵 U-c)
+            // 우리가 보낸 get_context_usage의 답 (로드맵 U-g): 문맥 창 크기. 오류 답(이 요청을 모르는 CLI)은 조용히 넘긴다 (제어 줄)
+            (Some("control_response"), _) if str_of(&v["response"], "request_id").is_some_and(|r| r.starts_with(CONTEXT_USAGE_RID)) => {
+                self.context_window_answer(&v["response"]).map(|u| Out::Event(EventBody::UsageUpdate(u))).into_iter().collect()
+            }
             (Some("control_response"), _) if v["response"]["response"]["commands"].is_array() => {
                 let r = &v["response"]["response"];
                 self.init_commands = Some(initialize_commands(&r["commands"]));
@@ -661,9 +685,10 @@ impl ClaudeNormalizer {
                     }
                     outs.push(Out::Event(e));
                 }
-                // `/effort`·`/model` 뒤의 턴이 끝났다: effort를 다시 묻는다
+                // `/effort`·`/model` 뒤의 턴이 끝났다: effort와 문맥 창 크기(`/model`이면 모델이 바뀌었다)를 다시 묻는다
                 if self.settings_asks.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
                     outs.push(Out::Request(GET_SETTINGS));
+                    outs.push(Out::Request(GET_CONTEXT_USAGE));
                 }
                 outs
             }
@@ -1035,7 +1060,7 @@ impl ClaudeNormalizer {
     }
 
     /// 본 에이전트의 답(서브에이전트·`<synthetic>`은 빼고)의 문맥 사용량 ([`ContextUsage`]). 그 모델의 창을 아직 모르면
-    /// (이 프로세스에서 `result`를 받기 전) 기억만 하고 내지 않는다
+    /// (`get_context_usage` 답도 `result`도 받기 전) 기억만 하고 내지 않는다
     fn answer_context(&mut self, v: &Value) -> Option<UsageUpdate> {
         let m = &v["message"];
         let model = str_of(m, "model").filter(|m| !m.is_empty() && *m != "<synthetic>")?;
@@ -1072,10 +1097,27 @@ impl ClaudeNormalizer {
         self.context_update()
     }
 
+    /// `get_context_usage` 답 (로드맵 U-g): 그 모델의 창 크기 `rawMaxTokens`(없으면 `maxTokens`, `summary`에서는 둘이 같다)를 배우고, 본 에이전트의
+    /// 답이 이미 있으면 그것으로 낸다. 쓴 토큰(`totalTokens`)은 쓰지 않는다: 쓴 토큰은 답의 usage (상태줄 셈법). 오류 답·모르는 모양은 없다
+    fn context_window_answer(&mut self, r: &Value) -> Option<UsageUpdate> {
+        if str_of(r, "subtype") != Some("success") {
+            return None;
+        }
+        let body = &r["response"];
+        let size = body["rawMaxTokens"].as_u64().or_else(|| body["maxTokens"].as_u64()).filter(|w| *w > 0)?;
+        match str_of(body, "model").filter(|m| !m.is_empty()) {
+            Some(m) => {
+                self.context.windows.insert(m.to_string(), size);
+            }
+            None => self.context.unnamed = Some(size),
+        }
+        self.context_update()
+    }
+
     /// 본 에이전트의 마지막 답과 그 모델의 창으로 낼 값. 창을 모르거나 앞에 낸 값과 같으면 없다
     fn context_update(&mut self) -> Option<UsageUpdate> {
         let (model, used) = self.context.last.clone()?;
-        let size = *self.context.windows.get(&model)?;
+        let size = self.context.windows.get(&model).copied().or(self.context.unnamed)?;
         let now = UsageUpdate { used, size, cost: self.context.cost.clone() };
         if self.context.sent.as_ref() == Some(&now) {
             return None;
@@ -1704,6 +1746,46 @@ mod tests {
         let mut n = norm();
         n.on_out(&answer("claude-opus-5-5[1m]", usage(1, 0, 9), None));
         assert_eq!(ctx(&n.on_out(&result(json!({"claude-opus-5-5": {"contextWindow": 1_000_000}}), 0.1))), [(10, 1_000_000, Some(0.1))]);
+    }
+
+    /// 로드맵 U-g (porchr#13): 띄울 때 묻는 `get_context_usage` 답의 창(`rawMaxTokens`, 없으면 `maxTokens`)으로 첫 답부터 낸다. 나중에 안 값이
+    /// 이긴다 (턴 끝 `contextWindow`). 첫 답 전에는 내지 않는다. 오류 답·모르는 모양은 조용히 넘기고 배우지 않는다.
+    /// 답 모양은 Claude Code 2.1.327 실제 답 (칸 몇을 뺐다: 진짜는 31KB쯤)
+    #[test]
+    fn context_window_from_get_context_usage_before_the_first_turn_end() {
+        let answer = |m: &str, read: u64| {
+            json!({"type": "assistant", "message": {"id": "msg_1", "model": m, "role": "assistant", "content": [],
+                   "usage": {"input_tokens": 2, "cache_creation_input_tokens": 0, "cache_read_input_tokens": read, "output_tokens": 4}}, "parent_tool_use_id": null, "session_id": "s"})
+        };
+        let window = |body: Value| json!({"type": "control_response", "response": {"subtype": "success", "request_id": "porchr-get-context-usage-1", "response": body}});
+        let ctx = |outs: &[Out]| -> Vec<(u64, u64, Option<f64>)> {
+            events(outs).into_iter().filter_map(|e| if let B::UsageUpdate(u) = e { Some((u.used, u.size, u.cost.as_ref().map(|c| c.amount))) } else { None }).collect()
+        };
+        let mut n = norm();
+        let real = json!({"categories": [{"id": "system_prompt", "name": "System prompt", "tokens": 2657, "color": "promptBorder", "kind": "used"}],
+                          "totalTokens": 13308, "maxTokens": 200_000, "rawMaxTokens": 200_000, "autocompactSource": "model-default", "percentage": 7,
+                          "gridRows": [], "model": "claude-opus-5-5", "memoryFiles": [], "mcpTools": [], "agents": [], "autoCompactThreshold": 167_000,
+                          "isAutoCompactEnabled": true, "apiUsage": null});
+        assert!(n.on_out(&window(real)).is_empty(), "첫 답 전에는 창만 배운다 (totalTokens는 쓰지 않는다)");
+        assert_eq!(ctx(&n.on_out(&answer("claude-opus-5-5", 998))), [(1000, 200_000, None)], "첫 답부터");
+        let result = json!({"type": "result", "subtype": "success", "is_error": false, "total_cost_usd": 0.5, "usage": {}, "modelUsage": {"claude-opus-5-5": {"contextWindow": 1_000_000}}});
+        assert_eq!(ctx(&n.on_out(&result)), [(1000, 1_000_000, Some(0.5))], "턴 끝 contextWindow가 이긴다");
+        // 답이 있은 뒤 온 답(`/model` 뒤 다시 물은 것)은 바로 낸다. rawMaxTokens가 먼저
+        assert_eq!(ctx(&n.on_out(&window(json!({"model": "claude-opus-5-5", "maxTokens": 1, "rawMaxTokens": 400_000})))), [(1000, 400_000, Some(0.5))]);
+        // 다른 모델의 창은 그 모델이 답할 때. rawMaxTokens가 없으면 maxTokens
+        assert!(ctx(&n.on_out(&window(json!({"model": "claude-sonnet-5-5", "maxTokens": 200_000})))).is_empty());
+        assert_eq!(ctx(&n.on_out(&answer("claude-sonnet-5-5", 98))), [(100, 200_000, Some(0.5))]);
+        // 모델 이름이 없는 답: 창을 모르는 모델의 답에 쓴다
+        let mut n = norm();
+        assert!(n.on_out(&window(json!({"rawMaxTokens": 300_000}))).is_empty());
+        assert_eq!(ctx(&n.on_out(&answer("claude-x", 8))), [(10, 300_000, None)]);
+        // 오류 답(이 요청을 모르는 CLI)·모르는 모양: 조용하고 배우지 않는다
+        let mut n = norm();
+        let err = json!({"type": "control_response", "response": {"subtype": "error", "request_id": "porchr-get-context-usage-2", "error": "Unsupported control request subtype: get_context_usage"}});
+        assert!(n.on_out(&err).is_empty());
+        assert!(n.on_out(&window(json!({"model": "claude-opus-5-5", "maxTokens": "big"}))).is_empty());
+        assert!(n.on_out(&window(json!({"model": "claude-opus-5-5", "rawMaxTokens": 0}))).is_empty());
+        assert!(ctx(&n.on_out(&answer("claude-opus-5-5", 8))).is_empty(), "창을 모르면 첫 답에도 내지 않는다");
     }
 
     #[test]
@@ -2552,15 +2634,17 @@ mod tests {
         let result = json!({"type": "result", "subtype": "success", "is_error": false, "num_turns": 0, "result": "Set effort level to medium (this session only)"});
         assert!(!n.on_out(&result).iter().any(|o| matches!(o, Out::Request(_))));
         asks.store(SETTINGS_ASKS, Ordering::SeqCst);
-        assert!(n.on_out(&result).iter().any(|o| matches!(o, Out::Request(GET_SETTINGS))));
-        assert!(n.on_out(&result).iter().any(|o| matches!(o, Out::Request(GET_SETTINGS))), "둘째 턴 끝에도");
+        // 문맥 창 크기도 같이 다시 묻는다 (로드맵 U-g: `/model`이면 모델이 바뀌었다)
+        let requests = |outs: Vec<Out>| outs.into_iter().filter_map(|o| if let Out::Request(r) = o { Some(r) } else { None }).collect::<Vec<_>>();
+        assert_eq!(requests(n.on_out(&result)), [GET_SETTINGS, GET_CONTEXT_USAGE]);
+        assert_eq!(requests(n.on_out(&result)), [GET_SETTINGS, GET_CONTEXT_USAGE], "둘째 턴 끝에도");
         assert!(!n.on_out(&result).iter().any(|o| matches!(o, Out::Request(_))), "그다음은 묻지 않는다");
         // init의 모델이 바뀌면 묻는다. 처음 init은 띄울 때 이미 물었다
         let init = |m: &str| json!({"type": "system", "subtype": "init", "model": m, "tools": [], "mcp_servers": []});
         let mut n = norm();
         assert!(!n.on_out(&init("claude-opus-5-5")).iter().any(|o| matches!(o, Out::Request(_))));
         assert!(!n.on_out(&init("claude-opus-5-5")).iter().any(|o| matches!(o, Out::Request(_))));
-        assert!(n.on_out(&init("claude-sonnet-5-5")).iter().any(|o| matches!(o, Out::Request(GET_SETTINGS))));
+        assert_eq!(requests(n.on_out(&init("claude-sonnet-5-5"))), [GET_SETTINGS, GET_CONTEXT_USAGE]);
     }
 
     #[test]
@@ -2574,6 +2658,10 @@ mod tests {
         let r = porchr_request(GET_SETTINGS);
         assert_eq!(r["request"], json!({"subtype": "get_settings"}));
         assert!(r["request_id"].as_str().unwrap().starts_with("porchr-get-settings-"));
+        // 문맥 창 크기는 summary만 (full은 토큰 세기 API를 부른다, 로드맵 U-g)
+        let r = porchr_request(GET_CONTEXT_USAGE);
+        assert_eq!(r["request"], json!({"subtype": "get_context_usage", "detail": "summary"}));
+        assert!(r["request_id"].as_str().unwrap().starts_with(CONTEXT_USAGE_RID));
     }
 
     /// 로드맵 U-b: `initialize` 답의 `current_permission_mode`는 첫 턴 전의 머리줄 모드 (그 뒤 첫 `init`은 같은 모드를 다시 내지 않는다,

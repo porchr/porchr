@@ -10,6 +10,8 @@
 //! - 띄운 뒤 1·3·8초에 제어 요청 `mcp_status`를 보내 MCP 연결 상태를 고친다 (`init`은 턴을 시작할 때만 와서 첫 턴의 pending이 남는다)
 //! - 띄우자마자, 그리고 `/effort`·`/model` 질문 뒤 턴 끝 둘(먼저 끝나는 것이 Claude Code가 스스로 연 턴일 수 있다)과 `init`의 모델이 바뀌면 제어 요청 `get_settings`를 보내
 //!   다음 메시지가 쓸 effort(`applied.effort`)를 받는다. `init`에는 effort가 없다 (로드맵 8b3)
+//! - 같은 때 제어 요청 `get_context_usage {detail: "summary"}`도 보내 문맥 창 크기(`rawMaxTokens`)를 먼저 안다: 머리줄 ctx가 첫 답부터 보인다
+//!   (로드맵 U-g, porchr#13. 전에는 턴 끝 `result.modelUsage[].contextWindow`에서만 배워 첫 턴이 끝나야 보였다)
 //! - 띄울 때마다 porchr가 더한 것(인자 갈래, 뺀 환경 변수 이름, MCP 서버·안내 글)을 `agent_launch`로 남긴다 (ADR-0023)
 //! - 턴 끝(`result`)마다 그 턴의 `session_id`를 코어에 알린다 (`conversation`). `/clear`(별칭 `/reset`·`/new`) 뒤에는 Claude가 같은
 //!   프로세스에서 새 id로 새 대화를 열어 그 턴의 `result`부터 새 id가 온다: 코어가 그 턴 끝에서 새 세션으로 가른다 (ADR-0033).
@@ -392,8 +394,9 @@ impl AgentAdapter for ClaudeAdapter {
         if let Err(e) = process.request_initialize() {
             porchr_core::plog!("{}", t!("claude.initialize_failed", id = spec.session_id, error = format!("{e:#}")));
         }
-        // effort (로드맵 8b3). 못 보냈으면 initialize도 못 보낸 것이라 위에서 남겼다
+        // effort (로드맵 8b3)와 문맥 창 크기 (로드맵 U-g). 못 보냈으면 initialize도 못 보낸 것이라 위에서 남겼다
         let _ = process.request_settings();
+        let _ = process.request_context_usage();
         process.spawn_mcp_status(&MCP_STATUS_AT);
         Ok(Box::new(process))
     }

@@ -8,7 +8,7 @@
 #       /clear 새 세션(ADR-0033: 턴 끝에서 가르기, 프로세스·MCP 보드 요청 넘기기, 다시 띄우면 세션마다 자기 대화)
 #       Claude Code 자체 세션끼리 메시지(ADR-0035 결정 10: 되돌림은 겹치지 않고, 받은 글로 연 턴에 받은 글이 보인다)
 #       사용량 한도 자동 이어 가기(로드맵 P4-4b: 기다리기·이어 가기·상한·취소·코어 다시 띄우기·끄기)
-#       구독 사용량 모으기(로드맵 U-c: usage.get·usage.changed·usage.json·porchr usage, 모델 표시 이름 modelName)
+#       구독 사용량 모으기(로드맵 U-c: usage.get·usage.changed·usage.json·porchr usage, 모델 표시 이름 modelName), 머리줄 ctx를 첫 답부터(로드맵 U-g: get_context_usage)
 #       에이전트 세션 이어받기·fork(ADR-0038: 목록, 이어받기·앞 대화, taken, 다른 곳에서 열림 → fork, session.fork, 다시 fork, 기록 없음, 출처와 옛 세션 채우기 porchr#10)
 # 섞인 세션(옛 porchr로 쓰고 새 porchr로 이어가기)은 PORCHR_OLD_BIN=<이 묶음 전 porchr 바이너리>일 때만 (이름이 porchr여야 데몬을 띄운다)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
@@ -1804,6 +1804,50 @@ PY
 "$BIN" stop > /dev/null
 unset PORCHR_FAKE_USAGE_FILE PORCHR_FAKE_ANSWER_MODEL
 pass "구독 사용량: 모든 세션에서 에이전트마다 마지막 값(usage.get), 값이 다를 때만 usage.changed(/clear 다시 내기는 모으지 않는다), 창은 five_hour·seven_day·이름순, 코어를 다시 띄워도 남는다(porchr usage), modelName, 머리줄 모델 = 지금 답하는 모델, 문맥은 답마다 터미널 셈법"
+
+# 머리줄 ctx를 첫 답부터 (로드맵 U-g, porchr#13): claude를 띄우면 어댑터가 get_context_usage {detail: summary}로 문맥 창 크기를 먼저 안다.
+# 그래서 새 프로세스의 첫 답에서 usage_update가 턴 끝 앞에 나온다 (다시 띄운 프로세스도). 턴 끝 modelUsage.contextWindow가 오면 그것이 이긴다:
+# 가짜는 get_context_usage에 200000, 녹화의 result는 1000000이라 둘이 갈린다. 이 요청을 모르는 CLI면 오류 답을 조용히 넘기고 지금처럼 턴 끝에
+"$BIN" stop > /dev/null
+sstate() { rpc session.list '{}' | python3 -I -c 'import json,sys; print(next(i["state"] for i in json.load(sys.stdin) if i["sessionId"] == sys.argv[1]))' "$1"; }
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_CONTEXT_WINDOW=200000
+CX="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$CX" "하나" --wait > /dev/null
+"$BIN" close "$CX" > /dev/null
+wait_for '[ "$(sstate "$CX")" = exited ]' || fail "close 뒤 프로세스가 끝난다: $(sstate "$CX")"
+"$BIN" prompt "$CX" "둘" --wait > /dev/null
+"$BIN" events "$CX" > "$TMP/ctx-early.jsonl"
+python3 -I - "$TMP/ctx-early.jsonl" <<'PY' || fail "새 프로세스마다 첫 답부터 ctx (위 오류)"
+import json, sys
+ev = [json.loads(l) for l in open(sys.argv[1])]
+launches = [i for i, e in enumerate(ev) if e["kind"] == "agent_launch"]
+assert len(launches) == 2, launches
+for k, start in enumerate(launches):
+    end = next(i for i, e in enumerate(ev) if i > start and e["kind"] == "turn_ended")
+    # 턴 끝의 값은 result에서 turn_ended 바로 앞에 나온다: 첫 답의 것은 비용이 없고, 턴 끝의 것은 비용과 contextWindow
+    ctx = [(e["payload"]["used"], e["payload"]["size"], "cost" in e["payload"]) for e in ev[start:end] if e["kind"] == "usage_update"]
+    assert len(ctx) >= 2 and ctx[0][1:] == (200000, False), (k, "첫 답에서 get_context_usage의 창으로", ctx)
+    assert ctx[-1][1:] == (1000000, True), (k, "턴 끝 contextWindow가 이긴다", ctx)
+assert not [e for e in ev if e["kind"] == "agent_output" and "get_context_usage" in json.dumps(e)], "답은 이벤트가 되지 않는다"
+PY
+[ "$(raw_controls "$CX" get_context_usage | sort | uniq -c | tr -s ' ')" = ' 2 porchr None {"detail": "summary"}' ] || fail "띄울 때마다 한 번, summary만: $(raw_controls "$CX" get_context_usage)"
+# 이 요청을 모르는 CLI: 오류 답은 조용히 넘기고 지금처럼 턴 끝에 처음 (코어는 자기 환경을 claude에 넘긴다: 다시 띄운다)
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_OLD_CLI=1
+CO="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$CO" "하나" --wait > /dev/null
+"$BIN" events "$CO" > "$TMP/ctx-old.jsonl"
+python3 -I - "$TMP/ctx-old.jsonl" <<'PY' || fail "모르는 CLI면 지금처럼 (위 오류)"
+import json, sys
+ev = [json.loads(l) for l in open(sys.argv[1])]
+end = next(i for i, e in enumerate(ev) if e["kind"] == "turn_ended")
+ctx = [(e["payload"]["size"], "cost" in e["payload"]) for e in ev[:end] if e["kind"] == "usage_update"]
+assert ctx == [(1000000, True)], ("창을 모르면 턴 끝(result)에서 처음", ctx)
+assert not [e for e in ev if e["kind"] == "agent_output" and "get_context_usage" in json.dumps(e)], "오류 답도 조용히"
+PY
+"$BIN" stop > /dev/null
+unset PORCHR_FAKE_CONTEXT_WINDOW PORCHR_FAKE_OLD_CLI
+pass "ctx: 띄울 때 get_context_usage summary로 창 크기 → 새·다시 띄운 프로세스 모두 첫 답부터, 턴 끝 contextWindow가 이긴다, 모르는 CLI는 조용히"
 
 # 에이전트 세션 이어받기·fork (ADR-0038). 바깥(터미널)의 Claude Code 세션은 기록 파일을 손으로 쓴다 (진짜 2.1.325 줄 모양을 줄인 것).
 # porchr 밖에서 열고 있는 프로세스는 살아 있는 sleep의 pid로 sessions/<pid>.json을 쓴다 (procStart = `LC_ALL=C TZ=UTC ps -o lstart=` 글)

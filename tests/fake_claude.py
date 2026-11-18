@@ -57,6 +57,8 @@
   - `generate_session_title {description, persist}`: `{"title"}`. 진짜처럼 늘 제목을 짓는다 (로드맵 U-b2). 이름을 붙였으면 그 이름.
     아니면 PORCHR_FAKE_TITLES가 있으면 `제목: <글 앞 20글자>`, 없으면 글의 첫 줄(Markdown 제목 표시 `## ` 빼고) 앞 60글자
     (진짜는 요약한 제목을 짓는다. 시험이 세션을 그 글로 알아보게). 빈 글이거나 PORCHR_FAKE_NO_TITLE이면 null
+  - `get_context_usage {detail}` (로드맵 U-g, 2.1.327 모양을 줄인 것): [`context_usage_answer`]. PORCHR_FAKE_OLD_CLI면 모르는 CLI처럼
+    오류로 답한다
   - `rename_session {title}`: `system/session_title_changed`를 낸 뒤 response 칸 없는 성공. PORCHR_FAKE_NAME_DIR가 있으면
     `<대화 id>.name`에 남기고, `--resume`으로 뜰 때 그 파일이 있으면 턴 없이 `session_title_changed`를 낸다 (다른 곳에서 바꾼 이름)
   - user 메시지 `/rename 이름`: 진짜 터미널의 `/rename`처럼 이름을 붙인다 (`session_title_changed` → 글 → result)
@@ -244,6 +246,18 @@ def fixture_model(path):
 
 MODEL = fixture_model(os.environ.get("PORCHR_FAKE_FIXTURE", ""))
 ANSWER_MODEL = os.environ.get("PORCHR_FAKE_ANSWER_MODEL") or MODEL
+
+
+def context_usage_answer():
+    """제어 요청 get_context_usage `{detail: "summary"}`의 답 (Claude Code 2.1.327 실제 답을 줄인 것: 진짜는 칸마다 쓴 토큰·격자가
+    더 붙어 31KB쯤이다). `model`은 init 모델, 창 크기는 `maxTokens` = `rawMaxTokens` = PORCHR_FAKE_CONTEXT_WINDOW (기본 1000000)"""
+    window = int(os.environ.get("PORCHR_FAKE_CONTEXT_WINDOW") or 1000000)
+    total = 13308
+    return {"categories": [{"id": "system_prompt", "name": "System prompt", "tokens": 2657, "color": "promptBorder", "kind": "used"},
+                           {"id": "free_space", "name": "Free space", "tokens": window - total, "color": "promptBorder", "kind": "free"}],
+            "totalTokens": total, "maxTokens": window, "rawMaxTokens": window, "autocompactSource": "model-default",
+            "percentage": round(total / window * 100), "gridRows": [], "model": MODEL, "memoryFiles": [], "mcpTools": [], "agents": [],
+            "autoCompactThreshold": window - 33000, "isAutoCompactEnabled": True, "apiUsage": None}
 
 
 def answering(msg):
@@ -598,6 +612,11 @@ def control(m):
     elif sub == "rename_session":
         set_name(req.get("title") or "")
         reply_ok(m)
+    elif sub == "get_context_usage" and os.environ.get("PORCHR_FAKE_OLD_CLI"):
+        # 이 요청을 모르는 CLI (진짜는 모르는 subtype에 오류로 답한다)
+        reply_err(m, f"Unsupported control request subtype: {sub}")
+    elif sub == "get_context_usage":
+        reply_ok(m, context_usage_answer())
     else:
         return False
     return True

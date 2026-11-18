@@ -137,6 +137,11 @@ impl ClaudeProcess {
         self.send(crate::normalize::porchr_request(crate::normalize::GET_SETTINGS), &Author::porchr())
     }
 
+    /// 문맥 창 크기를 묻는다 (`get_context_usage` `summary`, 로드맵 U-g). 답은 normalize.rs가 받아 첫 답부터 문맥 사용량을 낸다
+    pub fn request_context_usage(&self) -> Result<()> {
+        self.send(crate::normalize::porchr_request(crate::normalize::GET_CONTEXT_USAGE), &Author::porchr())
+    }
+
     /// 띄우자마자 `initialize`를 묻는다. 답의 슬래시 명령 목록(설명·인자 힌트·별칭)은 normalize.rs가 받는다.
     /// 첫 질문보다 먼저 표준 입력에 쓴다. claude는 질문 없이 답한다 (p1-plan 10장 ②)
     pub fn request_initialize(&self) -> Result<()> {

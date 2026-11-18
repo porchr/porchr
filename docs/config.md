@@ -111,6 +111,7 @@ Read only by porchr-ui (the core accepts the table without looking inside).
 | `theme` | string | `"terminal"` | Theme name. See [Themes](#themes) |
 | `icons` | `"plain"`, `"nerd"` | `"plain"` | `nerd` uses Nerd Font glyphs (session states, tree folders, tools, block markers, the agent line). The terminal decides the font |
 | `transparent` | bool | `false` | Don't paint the theme's background (`Normal`'s bg). Floating windows, the selected line and search highlights keep theirs. The window opacity is the terminal's (Ghostty `background-opacity`): a terminal doesn't make painted cells transparent, so a theme that paints its background (catppuccin) hides it |
+| `hyperlinks` | `"auto"`, `"always"`, `"never"` | `"auto"` | Links in the conversation pane (link text with the visible address, links in tables, bare `http(s)://` addresses) as OSC 8 hyperlinks you can Cmd+click. `auto`: on in the terminals Claude Code treats as supporting hyperlinks (Ghostty, iTerm2, WezTerm, kitty, VS Code, Alacritty, …, and inside tmux 3.4+); `FORCE_HYPERLINK=0`·`1` overrides. Inside tmux the outer terminal needs the `hyperlinks` feature in tmux.conf (`set -as terminal-features ',xterm-ghostty:hyperlinks'`, see the porchr-ui README "In tmux") |
 
 ### [board]
 
@@ -359,6 +360,8 @@ theme = "catppuccin-mocha"
 icons = "nerd"
 # true: don't paint the theme's background (so the terminal's background opacity shows)
 transparent = false
+# OSC 8 links in the conversation pane: "auto" (by terminal), "always", "never"
+hyperlinks = "auto"
 
 [board]
 # Added to every session's context board, after the four default sections

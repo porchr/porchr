@@ -21,11 +21,23 @@ pub struct ProcessSink {
     pending: Mutex<Option<(String, Option<String>)>>,
     /// 이번 턴이 사용량 한도로 끝났다 (어댑터가 턴 끝 앞에 알린다, 로드맵 P4-4b)
     limit: Mutex<Option<UsageLimitHit>>,
+    /// 코어가 이 프로세스를 물렸다 (바깥에서 더한 턴을 잇게 다시 띄웠다, ADR-0038 "추가 (2026-11-18)"): 세션에는 새 프로세스가 붙었으니
+    /// 이 프로세스의 원본 줄만 남기고 이벤트·요청·끝남은 세션에 넘기지 않는다 (끝나면 중계를 잊기만 한다)
+    retired: std::sync::atomic::AtomicBool,
 }
 
 impl ProcessSink {
     pub fn new(hub: Weak<Hub>, launch_id: String, target: Arc<Session>) -> Self {
-        Self { hub, launch_id, target: Mutex::new(target), pending: Mutex::new(None), limit: Mutex::new(None) }
+        Self { hub, launch_id, target: Mutex::new(target), pending: Mutex::new(None), limit: Mutex::new(None), retired: Default::default() }
+    }
+
+    /// 이 프로세스를 물린다 ([`Self::retired`])
+    pub(crate) fn retire(&self) {
+        self.retired.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn is_retired(&self) -> bool {
+        self.retired.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// 이 프로세스가 지금 붙은 세션
@@ -44,6 +56,9 @@ impl AgentSink for ProcessSink {
     }
 
     fn event(&self, mut body: EventBody) {
+        if self.is_retired() {
+            return;
+        }
         // 실행 id는 코어가 채운다 (어댑터마다 잊지 않게)
         if let EventBody::AgentLaunch(l) = &mut body {
             l.launch_id.get_or_insert_with(|| self.launch_id.clone());
@@ -100,20 +115,36 @@ impl AgentSink for ProcessSink {
     }
 
     fn permission_requested(&self, request: PermissionRequest, agent_data: Value) {
+        if self.is_retired() {
+            return;
+        }
         self.target().permission_requested(request, agent_data);
     }
 
     fn elicitation_requested(&self, request: ElicitationRequest, agent_data: Value) {
+        if self.is_retired() {
+            return;
+        }
         self.target().elicitation_requested(request, agent_data);
     }
 
     fn request_withdrawn(&self, request_id: &str) {
+        if self.is_retired() {
+            return;
+        }
         self.target().request_withdrawn(request_id);
     }
 
     fn exited(&self, code: Option<i32>) {
         let target = self.target();
         let hub = self.hub.upgrade();
+        if self.is_retired() {
+            crate::plog!("{}", t!("hub.retired_exited", id = target.id, code = format!("{code:?}")));
+            if let Some(hub) = hub {
+                hub.forget_route(&self.launch_id);
+            }
+            return;
+        }
         // 턴 도중에 끝났으면 그 턴의 끝도 부모에게 보고한다 (process_exited)
         let parent = match &hub {
             Some(h) if target.state().in_turn() => h.report_turn_end(&target, &porchr_proto::TurnEnded::new("process_exited", true)),
@@ -145,6 +176,9 @@ impl AgentSink for ProcessSink {
     }
 
     fn agent_title_changed(&self, title: &str) {
+        if self.is_retired() {
+            return;
+        }
         self.target().agent_title_changed(title);
     }
 }

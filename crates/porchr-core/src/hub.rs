@@ -140,8 +140,11 @@ pub(crate) fn holders(held: &[Held]) -> Vec<claim::Holder<'_>> {
 
 /// 띄우기 문이 막은 오류 (ADR-0038): 그 세션에 이미 까닭을 남겼다 (우편함·이어 가기가 같은 까닭을 또 남기지 않게, 검토 R9)
 pub(crate) fn launch_blocked(code: i64) -> bool {
-    matches!(code, code::AGENT_SESSION_MISSING | code::AGENT_SESSION_OPEN | code::AGENT_SESSION_TAKEN)
+    matches!(code, code::AGENT_SESSION_MISSING | code::AGENT_SESSION_OPEN | code::AGENT_SESSION_TAKEN | code::AGENT_SESSION_CHANGED)
 }
+
+/// 물린 프로세스가 표준 입력을 닫아도 끝나지 않으면 강제로 끝내기까지 (바깥에서 더한 턴을 잇게 다시 띄울 때)
+const RETIRE_KILL_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// `AGENT_SESSION_OPEN`의 글: 어디서 열려 있나와 고를 것 (닫고 다시, fork)
 pub(crate) fn open_text(conversation: &str, at: &porchr_proto::rpc::AgentSessionOpen) -> String {
@@ -622,12 +625,45 @@ impl Hub {
             None => gate::Elsewhere::Unknown,
             Some(mut by) => by.remove(&c).map_or(gate::Elsewhere::Closed, gate::Elsewhere::Open),
         };
-        match gate::send(open) {
-            gate::Gate::Open(at) => Err(Self::block(s, code::AGENT_SESSION_OPEN, t!("hub.agent_session_open_send", id = c, pid = at.pid, kind = or_dash(&at.kind), entrypoint = or_dash(&at.entrypoint), cwd = or_dash(&at.cwd)).into_owned())),
-            _ => {
-                s.clear_launch_block();
-                Ok(())
+        if let gate::Gate::Open(at) = gate::send(open) {
+            return Err(Self::block(s, code::AGENT_SESSION_OPEN, t!("hub.agent_session_open_send", id = c, pid = at.pid, kind = or_dash(&at.kind), entrypoint = or_dash(&at.entrypoint), cwd = or_dash(&at.cwd)).into_owned()));
+        }
+        // 바깥에서 더한 턴: 떠 있는 claude는 기록 파일을 다시 읽지 않아 그 턴을 모른다. 그대로 보내면 기록이 두 갈래가 되고 그 뒤로는 양쪽이
+        // 저마다 제 갈래를 잇는다 [조사, Claude Code 2.1.326]. 보내기 전에 다시 띄우면 이어 가기가 바깥 턴까지 잇는다
+        let outside = s.record_mark().and_then(|since| adapter.outside_turns_since(&self.history_scope(), &c, &s.cwd, since));
+        match outside {
+            Some((false, len)) => s.set_record_mark(Some(len)),
+            Some((true, _)) if s.has_background_tasks() => {
+                return Err(Self::block(s, code::AGENT_SESSION_CHANGED, t!("hub.agent_session_changed_busy", id = c).into_owned()));
             }
+            Some((true, _)) => {
+                plog!("{}", t!("hub.agent_session_changed_relaunch", id = s.id, conversation = c));
+                self.retire_process(s);
+                return self.ensure_process(s);
+            }
+            None => {}
+        }
+        s.clear_launch_block();
+        Ok(())
+    }
+
+    /// 쉬는 프로세스를 물린다 (바깥에서 더한 턴을 잇게 다시 띄우기 전): 그 중계가 세션에 끝남·이벤트를 넘기지 않게 하고, 떼어 내서 표준 입력을
+    /// 닫는다. 곧 끝나지 않으면 조금 뒤 강제로 끝낸다 (기다리지 않는다: 보내는 길은 잠금을 쥐고 있다)
+    fn retire_process(&self, s: &Arc<Session>) {
+        let routes: Vec<Arc<crate::route::ProcessSink>> = self.routes.lock().unwrap().values().filter_map(Weak::upgrade).collect();
+        for r in routes.iter().filter(|r| Arc::ptr_eq(&r.target(), s)) {
+            r.retire();
+        }
+        let Some(p) = s.retire_process() else { return };
+        p.close_input();
+        match tokio::runtime::Handle::try_current() {
+            Ok(rt) => {
+                rt.spawn(async move {
+                    tokio::time::sleep(RETIRE_KILL_AFTER).await;
+                    p.kill();
+                });
+            }
+            Err(_) => p.kill(),
         }
     }
 
@@ -687,6 +723,8 @@ impl Hub {
                 pair::Launch::Resume(c) => (c, true, None),
                 pair::Launch::Fork { from, to } => (to, true, Some(from)),
             };
+            // 이 프로세스가 아는 기록의 길이: 띄우기 바로 전 (그 뒤로 바깥에서 더한 턴을 보낼 때 본다, ADR-0038 "추가 (2026-11-18)")
+            let record_mark = adapter.record_len(&scope, &agent_session_id, &s.cwd);
             let spec = SpawnSpec {
                 session_id: s.id.clone(),
                 agent_session_id,
@@ -717,6 +755,7 @@ impl Hub {
             if let Err(e) = s.set_process(p, decided) {
                 plog!("{}", t!("session.meta_save_failed", id = s.id, error = format!("{e:#}")));
             }
+            s.set_record_mark(record_mark);
             // 프로세스가 없을 때 바꾼 이름을 알린다 (로드맵 U-b. 이어가기면 CLI가 이어 온 이름을 본 뒤)
             self.tell_cli_name_after_launch(s);
             if let Some(m) = shared {

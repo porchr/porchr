@@ -129,6 +129,14 @@ pub fn porchr_request_with(subtype: &str, fields: Value) -> (String, Value) {
     (rid.clone(), json!({"type": "control_request", "request_id": rid, "request": req}))
 }
 
+/// 모델 id 끝의 `[…]`를 뗀 이름 (`claude-opus-5-5[1m]` → `claude-opus-5-5`). 없으면 그대로
+fn base_model(m: &str) -> &str {
+    match m.rfind('[') {
+        Some(i) if i > 0 && m.ends_with(']') => &m[..i],
+        _ => m,
+    }
+}
+
 /// porchr가 보낸 `get_context_usage`의 요청 id 앞부분 ([`porchr_request_with`]의 모양)
 const CONTEXT_USAGE_RID: &str = "porchr-get-context-usage-";
 
@@ -1109,8 +1117,10 @@ impl ClaudeNormalizer {
         let body = &r["response"];
         let size = body["rawMaxTokens"].as_u64().or_else(|| body["maxTokens"].as_u64()).filter(|w| *w > 0)?;
         match str_of(body, "model").filter(|m| !m.is_empty()) {
+            // 끝의 `[…]`(`[1m]` 같은 창 표시)를 뗀 이름으로도: 답의 `message.model`과 표기가 달라도 맞게 (합치기 전 검토 R1)
             Some(m) => {
                 self.context.windows.insert(m.to_string(), size);
+                self.context.windows.entry(base_model(m).to_string()).or_insert(size);
             }
             None => self.context.unnamed = Some(size),
         }
@@ -1120,7 +1130,8 @@ impl ClaudeNormalizer {
     /// 본 에이전트의 마지막 답과 그 모델의 창으로 낼 값. 창을 모르거나 앞에 낸 값과 같으면 없다
     fn context_update(&mut self) -> Option<UsageUpdate> {
         let (model, used) = self.context.last.clone()?;
-        let size = self.context.windows.get(&model).copied().or(self.context.unnamed)?;
+        let windows = &self.context.windows;
+        let size = windows.get(&model).or_else(|| windows.get(base_model(&model))).copied().or(self.context.unnamed)?;
         let now = UsageUpdate { used, size, cost: self.context.cost.clone() };
         if self.context.sent.as_ref() == Some(&now) {
             return None;
@@ -1804,6 +1815,14 @@ mod tests {
         // 다른 모델의 창은 그 모델이 답할 때. rawMaxTokens가 없으면 maxTokens
         assert!(ctx(&n.on_out(&window(json!({"model": "claude-sonnet-5-5", "maxTokens": 200_000})))).is_empty());
         assert_eq!(ctx(&n.on_out(&answer("claude-sonnet-5-5", 98))), [(100, 200_000, Some(0.5))]);
+        // 표기가 달라도 (`[1m]` 같은 창 표시): 뗀 이름으로 맞댄다 (합치기 전 검토 R1)
+        let mut n = norm();
+        assert!(n.on_out(&window(json!({"model": "claude-opus-5-5[1m]", "rawMaxTokens": 1_000_000}))).is_empty());
+        assert_eq!(ctx(&n.on_out(&answer("claude-opus-5-5", 8))), [(10, 1_000_000, None)]);
+        let mut n = norm();
+        assert!(n.on_out(&window(json!({"model": "claude-opus-5-5", "rawMaxTokens": 1_000_000}))).is_empty());
+        assert_eq!(ctx(&n.on_out(&answer("claude-opus-5-5[1m]", 8))), [(10, 1_000_000, None)]);
+        assert_eq!((base_model("claude-opus-5-5[1m]"), base_model("opus"), base_model("[x]")), ("claude-opus-5-5", "opus", "[x]"));
         // 모델 이름이 없는 답: 창을 모르는 모델의 답에 쓴다
         let mut n = norm();
         assert!(n.on_out(&window(json!({"rawMaxTokens": 300_000}))).is_empty());

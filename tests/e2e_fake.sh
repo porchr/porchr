@@ -104,22 +104,10 @@ LAST="$(wc -l < "$TMP/all.jsonl" | tr -d ' ')"
 "$BIN" events "$SID" --after "$((LAST - 2))" > "$TMP/tail.jsonl"
 [ "$(wc -l < "$TMP/tail.jsonl" | tr -d ' ')" = 2 ] || fail "--after 뒤의 이벤트가 2개가 아니다"
 pass "저장소: seq 1~$LAST 빈틈없음, --after로 이어받기"
-# 이번 턴의 응답 길이 (로드맵 U-e, porchr#8): Claude Code 진행 줄과 같은 셈으로 턴마다 0부터 세어 묶어 낸다. 턴 1의 'ok'는 2글자지만
-# 출력 4토큰이라 16, 턴 2는 서명·글·출력 토큰으로 663 (녹음 시험의 표와 같다). 글 출력에는 빈 상태 줄이 끼지 않는다
-python3 -I -c '
-import json,sys
-turns,now=[],[]
-for l in open(sys.argv[1]):
-    e=json.loads(l)
-    if e["kind"]=="session_state" and "turnChars" in e["payload"]:
-        assert e["payload"]=={"turnChars":e["payload"]["turnChars"]}, e
-        now.append(e["payload"]["turnChars"])
-    elif e["kind"]=="turn_ended":
-        turns.append(now); now=[]
-assert now==[] and [t[-1] for t in turns if t]==[16,663] and all(t==sorted(set(t)) for t in turns), turns
-' "$TMP/all.jsonl" || fail "턴마다 응답 길이(turnChars)가 늘어나기만 하고 턴의 마지막 값이 16, 663이어야 한다"
-grep -qx '\[상태\] *' "$TMP/turn1.txt" "$TMP/follow.txt" && fail "응답 길이만 든 상태가 빈 상태 줄로 찍혔다"
-pass "세션 상태 turnChars: 턴마다 0부터 센 응답 길이, 글 출력에는 찍지 않음"
+# 도는 턴의 응답 길이 (porchr#8)는 기록에 남지 않는 알림이다 (session.turn_progress): 저장한 이벤트에 없고 글 출력에도 빈 상태 줄이 끼지 않는다
+grep -q 'turnChars' "$TMP/all.jsonl" && fail "응답 길이가 이벤트 기록에 남았다"
+grep -qx '\[상태\] *' "$TMP/turn1.txt" "$TMP/follow.txt" && fail "빈 상태 줄이 찍혔다"
+pass "응답 길이는 이벤트 기록에 남지 않음, 글 출력에 빈 상태 줄 없음"
 
 # 슬래시 명령 (ui-overhaul 17장): initialize의 설명·인자 힌트, 새 세션은 첫 질문 전에 기억한 목록을 받는다
 python3 -I -c '

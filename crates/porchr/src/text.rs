@@ -35,7 +35,7 @@ impl Printer {
             }
             EventBody::SessionState(p) => {
                 let parts = state_parts(p);
-                // 글로 보일 칸이 없는 상태(이번 턴의 응답 길이 `turnChars`만, 모델 표시 이름만)는 찍지 않는다: 글·생각 사이에 빈 상태 줄이 끼지 않게
+                // 글로 보일 칸이 없는 상태(모델 표시 이름만)는 찍지 않는다: 글·생각 사이에 빈 상태 줄이 끼지 않게
                 let s = t!("text.state", parts = parts.join(", ")).into_owned();
                 if !parts.is_empty() && self.last_state.as_deref() != Some(s.as_str()) {
                     self.in_thought = false;
@@ -97,7 +97,7 @@ fn first_text(content: Option<&Vec<ToolCallContent>>) -> String {
         .unwrap_or_default()
 }
 
-/// 상태 줄에 보일 칸들 (`[상태] …`). 이번 턴의 응답 길이(`turnChars`, porchr-ui 진행 줄의 토큰 수)는 글로 보이지 않는다
+/// 상태 줄에 보일 칸들 (`[상태] …`). 모델 표시 이름은 글로 보이지 않는다 (모델 id가 보인다)
 fn state_parts(p: &porchr_proto::SessionStatePatch) -> Vec<String> {
     let mut parts = vec![];
     if let Some(s) = p.state {
@@ -618,14 +618,13 @@ mod tests {
         assert_eq!(summary(&EventBody::SessionState(p)), "[상태] effort 없음, 백그라운드 작업 없음");
     }
 
-    /// 로드맵 U-e (porchr#8): 이번 턴의 응답 길이만 든 상태는 상태 줄이 되지 않는다 (응답을 받는 동안 0.5초마다 온다)
+    /// 글로 보일 칸이 없는 상태(모델 표시 이름만)는 상태 줄이 되지 않는다
     #[test]
-    fn turn_chars_alone_is_not_a_state_line() {
+    fn a_state_without_shown_fields_is_not_a_state_line() {
         ko();
         use porchr_proto::SessionStatePatch;
-        assert!(state_parts(&SessionStatePatch { turn_chars: Some(1234), ..Default::default() }).is_empty());
         assert!(state_parts(&SessionStatePatch { model_name: Some("Opus 5.5".into()), ..Default::default() }).is_empty());
-        let p = SessionStatePatch { tools: Some(3), turn_chars: Some(1234), ..Default::default() };
+        let p = SessionStatePatch { tools: Some(3), model_name: Some("Opus 5.5".into()), ..Default::default() };
         assert_eq!(summary(&EventBody::SessionState(p)), "[상태] 도구 3개");
     }
 

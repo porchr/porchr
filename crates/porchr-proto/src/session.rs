@@ -74,13 +74,6 @@ pub struct SessionStatePatch {
     /// 다음 메시지가 쓸 effort (로드맵 8b3). 에이전트가 알려 준 값만 싣는다 (짐작하지 않는다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<AppliedEffort>,
-    /// 이번 턴의 응답 길이 (로드맵 U-e): Claude Code 터미널이 진행 줄에 세는 값과 같은 셈이고 글자 단위다 (porchr-ui 진행 줄의 `↓ 1.2k tokens`, 4로 나누면 토큰).
-    /// 셈 (Claude Code 2.1.327): 흘려 받은 글·도구 입력 조각은 글자 수(UTF-16 단위), 생각은 짐작 토큰(가려진 생각의 `estimated_tokens`, 없으면 생각 글 글자 수 ÷ 4) × 4.
-    /// 짐작이 없던 생각 블록은 서명 길이 × 0.75를 더하고, 메시지 끝에 출력 토큰이 오면 그 메시지가 시작할 때 값 + 출력 토큰 × 4까지 올린다. 서브에이전트 안쪽은 세지 않는다.
-    /// 턴 동안 늘어나기만 하고 다음 턴은 0부터 다시 센다. 조각마다 오지 않고 묶어서 온다 (0.5초에 한 번까지, 그리고 블록·메시지가 끝날 때).
-    /// 에이전트가 조각을 흘려 보내지 않으면 오지 않는다. 받는 쪽은 턴 동안 온 값만 쓴다 (턴 밖에 온 값은 낡았다)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_chars: Option<u64>,
 }
 
 /// 백그라운드 작업 하나. 값은 에이전트가 준 그대로 (Claude Code `system/background_tasks_changed`의 한 줄)

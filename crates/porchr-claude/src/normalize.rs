@@ -62,7 +62,7 @@ const STATUS_TYPES: &[&str] = &["tool_progress", "rate_limit_event", "conversati
 
 /// 같은 내용인 스트리밍 줄 (ADR-0023 예외 4 "같은 내용"): 글·생각 조각 말고는 메시지 틀이고, 도구 입력은 마지막 `tool_use`에 전부 온다.
 /// 도구 입력·서명 조각과 메시지 틀(`message_start`·`content_block_start`·`message_delta`의 출력 토큰)은 이벤트로 넘기지 않고 이번 턴의
-/// 응답 길이로만 센다 ([`TurnChars`])
+/// 응답 길이로만 센다 ([`TurnChars`], 이벤트가 아닌 알림)
 const STREAM_FRAMES: &[&str] = &["message_start", "message_delta", "message_stop", "content_block_start", "content_block_stop"];
 const STREAM_DELTAS: &[&str] = &["text_delta", "thinking_delta", "signature_delta", "input_json_delta"];
 
@@ -89,6 +89,8 @@ pub enum Out {
     UsageLimited(UsageLimitHit),
     /// CLI가 세션 이름이 바뀌었다고 알렸다 (`system/session_title_changed`의 `title`, 로드맵 U-b)
     TitleChanged(String),
+    /// 이번 턴의 응답 길이가 바뀌었다 ([`TurnChars`], 코어의 알림 `session.turn_progress`). 이벤트가 아니다 (기록에 남지 않는다)
+    TurnProgress(u64),
 }
 
 /// Claude Code 터미널이 사용량 한도가 풀린 뒤 이어 갈 때 보내는 글 (2.1.322 실행 파일과 Claude Code 세션 기록에서 같은 글, porchr#1).
@@ -222,10 +224,10 @@ impl Tasks {
     }
 }
 
-/// 이번 턴의 응답 길이를 묶어 내는 간격 (세션 상태 `turnChars`, 로드맵 U-e)
+/// 이번 턴의 응답 길이를 묶어 내는 간격 ([`TurnChars`])
 const TURN_CHARS_EVERY: Duration = Duration::from_millis(500);
 
-/// 이번 턴의 응답 길이 (세션 상태 `turnChars`, 로드맵 U-e, porchr#8): Claude Code 터미널이 진행 줄 `↓ 1.2k tokens`에 세는 값과 같은 셈이다
+/// 이번 턴의 응답 길이 (porchr#8, 코어의 알림 `session.turn_progress`): Claude Code 터미널이 진행 줄 `↓ 1.2k tokens`에 세는 값과 같은 셈이다
 /// (Claude Code 2.1.327의 셈을 옮겼다). 글자 단위이고 porchr-ui가 4로 나눠 토큰으로 보인다. 본 에이전트의 흘려 받은 줄만 센다:
 /// - 글·도구 입력 조각(`text_delta`·`input_json_delta`): 글자 수를 더한다 (UTF-16 단위, Claude Code는 JS 글의 `length`로 센다)
 /// - 생각 조각(`thinking_delta`): 짐작 토큰 `estimated_tokens`(가려진 생각은 글이 비어 이것만 온다), 없으면 생각 글의 `ceil(글자 수 / 4)`를
@@ -234,7 +236,7 @@ const TURN_CHARS_EVERY: Duration = Duration::from_millis(500);
 /// - `message_delta.usage.output_tokens`: "그 메시지(API 호출)가 시작할 때 값 + 출력 토큰 × 4"까지 올린다. 그 뒤 그 메시지의 생각·서명으로는 올리지 않는다
 ///
 /// 줄어들지 않는다. 메시지가 시작하기 전(`message_start` 전)의 생각·서명·출력 토큰은 세지 않는다 (Claude Code도 같다).
-/// 조각마다 내지 않고 묶어 낸다: 이벤트 기록이 부풀지 않게. 시각은 부르는 쪽이 준다 (시험)
+/// 조각마다 내지 않고 묶어 낸다 (알림이 잦지 않게). 시각은 부르는 쪽이 준다 (시험)
 #[derive(Debug, Default)]
 struct TurnChars {
     /// 이번 턴의 응답 길이 (Claude Code의 `responseLength`)
@@ -332,11 +334,6 @@ impl TurnChars {
     }
 }
 
-/// 이번 턴의 응답 길이만 든 세션 상태
-fn turn_chars_state(n: u64) -> EventBody {
-    EventBody::SessionState(SessionStatePatch { turn_chars: Some(n), ..Default::default() })
-}
-
 /// 이 프로세스에서 머리줄(`session_state`)로 낸 칸 (낸 적이 없으면 None). 같은 값은 다시 내지 않는다. 프로세스마다 새로 시작해서, 다시 띄운
 /// 프로세스의 첫 `init`은 칸 전부를 낸다 (앞 실행의 도구 수·MCP 서버가 머리줄에 남지 않게, `initialize`·`mcp_status` 답이 먼저 왔어도)
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -406,7 +403,7 @@ pub struct ClaudeNormalizer {
     streamed: HashSet<String>,
     /// 흘려 받는 중인 메시지 id (`message_start`). 조각에 `api_message_id`가 없을 때 쓴다
     streaming_id: Option<String>,
-    /// 이번 턴의 응답 길이 (로드맵 U-e). 턴 끝(`result`)에 0부터
+    /// 이번 턴의 응답 길이 (porchr#8). 턴 끝(`result`)에 0부터
     turn_chars: TurnChars,
     /// 백그라운드 작업 목록 (로드맵 8b3)
     tasks: Tasks,
@@ -569,7 +566,7 @@ impl ClaudeNormalizer {
             (Some("system"), Some("hook_response")) if !hook_is_empty(v) => {
                 ev(agent_output(AgentOutputKind::Hook, source_of(v), hook_text(v), v.clone()))
             }
-            (Some("stream_event"), _) => self.stream_event(v, sub, now).into_iter().map(Out::Event).collect(),
+            (Some("stream_event"), _) => self.stream_event(v, sub, now),
             (Some("assistant"), _) => {
                 // 사용량 한도 오류로 멈춘 본 에이전트 (2.1.322: `model: "<synthetic>"`, 글은 Claude Code의 한도 안내 그대로 보인다).
                 // 사용량 한도인 것만 (`api_error: usage_limit_reached` 또는 구독 한도 정보가 rejected): 다른 429는 아니다 (합치기 전 검토 R6)
@@ -897,9 +894,9 @@ impl ClaudeNormalizer {
     }
 
     /// 글·생각 조각 (흘려 받은 메시지 id를 기억한다). 본 에이전트(`sub`가 아닌)의 줄은 이번 턴의 응답 길이로도 센다 ([`TurnChars`])
-    fn stream_event(&mut self, v: &Value, sub: bool, now: Instant) -> Vec<EventBody> {
+    fn stream_event(&mut self, v: &Value, sub: bool, now: Instant) -> Vec<Out> {
         let ev = &v["event"];
-        let chars = |n: Option<u64>| n.map(turn_chars_state).into_iter().collect::<Vec<_>>();
+        let chars = |n: Option<u64>| n.map(Out::TurnProgress).into_iter().collect::<Vec<_>>();
         match str_of(ev, "type") {
             Some("message_start") => {
                 self.streaming_id = str_of(&ev["message"], "id").map(String::from);
@@ -936,8 +933,8 @@ impl ClaudeNormalizer {
                         self.streamed.insert(format!("{id}/{kind}"));
                     }
                     match text.filter(|t| !t.is_empty()) {
-                        Some(t) if kind == "text" => out.push(EventBody::AgentMessageChunk(ContentChunk::text(t, message_id))),
-                        Some(t) => out.push(EventBody::AgentThoughtChunk(ContentChunk::text(t, message_id))),
+                        Some(t) if kind == "text" => out.push(Out::Event(EventBody::AgentMessageChunk(ContentChunk::text(t, message_id)))),
+                        Some(t) => out.push(Out::Event(EventBody::AgentThoughtChunk(ContentChunk::text(t, message_id)))),
                         None => {}
                     }
                 }
@@ -1524,9 +1521,7 @@ mod tests {
     fn init_emits_full_state_then_only_changes_and_commands_once() {
         let outs = run("multiturn");
         let evs = events(&outs);
-        // 이번 턴의 응답 길이(`turnChars`)는 머리줄 칸이 아니다 (따로 본다: `turn_chars_*`)
-        let states: Vec<&SessionStatePatch> =
-            evs.iter().filter_map(|e| if let B::SessionState(p) = e { Some(p) } else { None }).filter(|p| p.turn_chars.is_none()).collect();
+        let states: Vec<&SessionStatePatch> = evs.iter().filter_map(|e| if let B::SessionState(p) = e { Some(p) } else { None }).collect();
         assert_eq!(states.len(), 2, "{states:?}");
         assert_eq!(states[0].login.as_deref(), Some("subscription"));
         assert_eq!(states[0].permission_mode.as_deref(), Some("default"));
@@ -2602,9 +2597,9 @@ mod tests {
         assert!(n.on_out(&json!({"type": "system", "subtype": "session_title_changed"})).is_empty(), "이름이 없으면 알릴 것이 없다");
     }
 
-    /// 이번 턴의 응답 길이만 모은다 (로드맵 U-e)
+    /// 이번 턴의 응답 길이만 모은다 (porchr#8)
     fn turn_chars(outs: &[Out]) -> Vec<u64> {
-        patches(outs).into_iter().filter_map(|p| p.turn_chars).collect()
+        outs.iter().filter_map(|o| if let Out::TurnProgress(n) = o { Some(*n) } else { None }).collect()
     }
 
     /// 본 에이전트의 조각 하나 (`kind`: text·thinking·input·signature)
@@ -2650,7 +2645,7 @@ mod tests {
         Duration::from_millis(n)
     }
 
-    /// 로드맵 U-e (porchr#8): 글·도구 입력은 UTF-16 글자 수, 생각 글은 블록마다 `ceil(글자 수 / 4) × 4`. 처음 센 것은 바로, 그 뒤는 0.5초에 한 번까지
+    /// porchr#8: 글·도구 입력은 UTF-16 글자 수, 생각 글은 블록마다 `ceil(글자 수 / 4) × 4`. 처음 센 것은 바로, 그 뒤는 0.5초에 한 번까지
     #[test]
     fn turn_chars_count_text_tool_input_and_thinking_text() {
         let t0 = Instant::now();
@@ -2744,6 +2739,30 @@ mod tests {
         assert!(n.on_out_at(&delta("input", "{\"x\""), t0 + ms(70)).is_empty(), "블록 끝에 낸 때에서도 0.5초를 센다");
         assert_eq!(turn_chars(&n.on_out_at(&output_tokens(3), t0 + ms(75))), Vec::<u64>::new(), "서브에이전트의 메시지 틀은 본 메시지의 시작 값을 바꾸지 않았다");
         assert_eq!(turn_chars(&n.on_out_at(&frame("message_stop"), t0 + ms(80))), [12], "0 + 3 × 4 > 9, 메시지가 끝나도 낸다");
+    }
+
+    /// 검토 R3: 서브에이전트의 메시지 틀은 본 메시지의 셈(메시지·블록 시작 값, 짐작)을 바꾸지 않고, 그 블록·메시지 끝에 밀린 값을 내지 않는다
+    #[test]
+    fn turn_chars_subagent_frames_do_not_touch_the_main_message() {
+        let t0 = Instant::now();
+        let mut n = norm();
+        n.on_out_at(&frame("message_start"), t0);
+        n.on_out_at(&frame("content_block_start"), t0);
+        assert_eq!(turn_chars(&n.on_out_at(&estimated(Some(10)), t0)), [40]);
+        // 서브에이전트 블록이 시작해도 본 블록은 짐작이 있던 블록이다: 서명은 짐작을 올리기만 한다 (블록을 갈랐다면 서명 6자를 더해 46)
+        n.on_out_at(&sub_of(frame("content_block_start")), t0 + ms(10));
+        n.on_out_at(&delta("signature", "abcdefgh"), t0 + ms(20));
+        assert!(turn_chars(&n.on_out_at(&frame("content_block_stop"), t0 + ms(30))).is_empty(), "값이 그대로라 내지 않는다");
+        // 서브에이전트 메시지가 시작해도 본 메시지의 시작 값은 0 그대로 (40으로 바꿨다면 끝 값이 40 + 15 × 4 = 100)
+        n.on_out_at(&sub_of(frame("message_start")), t0 + ms(40));
+        n.on_out_at(&frame("content_block_start"), t0 + ms(50));
+        assert!(turn_chars(&n.on_out_at(&delta("text", "ab"), t0 + ms(60))).is_empty(), "42는 0.5초 안이라 밀려 있다");
+        for f in ["content_block_stop", "message_stop"] {
+            assert!(turn_chars(&n.on_out_at(&sub_of(frame(f)), t0 + ms(70))).is_empty(), "서브에이전트의 {f}는 밀린 값을 내지 않는다");
+        }
+        n.on_out_at(&sub_of(output_tokens(99)), t0 + ms(80));
+        n.on_out_at(&output_tokens(15), t0 + ms(90));
+        assert_eq!(turn_chars(&n.on_out_at(&frame("message_stop"), t0 + ms(100))), [60], "본 메시지의 출력 토큰만: 0 + 15 × 4");
     }
 
     /// 턴이 끝나면(`result`) 다음 턴은 0부터 센다. 턴 끝에 0을 따로 내지 않는다

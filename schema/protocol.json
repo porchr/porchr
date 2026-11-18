@@ -60,6 +60,9 @@
     "SessionRemoved": {
       "$ref": "#/$defs/SessionRemoved"
     },
+    "TurnProgress": {
+      "$ref": "#/$defs/TurnProgress"
+    },
     "RenameParams": {
       "$ref": "#/$defs/RenameParams"
     },
@@ -1344,15 +1347,6 @@
             }
           ],
           "description": "다음 메시지가 쓸 effort (로드맵 8b3). 에이전트가 알려 준 값만 싣는다 (짐작하지 않는다)"
-        },
-        "turnChars": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0,
-          "description": "이번 턴의 응답 길이 (로드맵 U-e): Claude Code 터미널이 진행 줄에 세는 값과 같은 셈이고 글자 단위다 (porchr-ui 진행 줄의 `↓ 1.2k tokens`, 4로 나누면 토큰).\n셈 (Claude Code 2.1.327): 흘려 받은 글·도구 입력 조각은 글자 수(UTF-16 단위), 생각은 짐작 토큰(가려진 생각의 `estimated_tokens`, 없으면 생각 글 글자 수 ÷ 4) × 4.\n짐작이 없던 생각 블록은 서명 길이 × 0.75를 더하고, 메시지 끝에 출력 토큰이 오면 그 메시지가 시작할 때 값 + 출력 토큰 × 4까지 올린다. 서브에이전트 안쪽은 세지 않는다.\n턴 동안 늘어나기만 하고 다음 턴은 0부터 다시 센다. 조각마다 오지 않고 묶어서 온다 (0.5초에 한 번까지, 그리고 블록·메시지가 끝날 때).\n에이전트가 조각을 흘려 보내지 않으면 오지 않는다. 받는 쪽은 턴 동안 온 값만 쓴다 (턴 밖에 온 값은 낡았다)"
         }
       },
       "description": "세션 상태 이벤트. 바뀐 필드만 담는다"
@@ -3538,6 +3532,25 @@
         "sessionId"
       ],
       "description": "`sessions.removed` 알림"
+    },
+    "TurnProgress": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "turnChars": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "이번 턴의 응답 길이: Claude Code 터미널이 진행 줄에 세는 값과 같은 셈이고 글자 단위다 (4로 나누면 토큰).\n셈 (Claude Code 2.1.327): 흘려 받은 글·도구 입력 조각은 글자 수(UTF-16 단위), 생각은 짐작 토큰(가려진 생각의 `estimated_tokens`, 없으면 생각 글 글자 수 ÷ 4) × 4.\n짐작이 없던 생각 블록은 서명 길이 × 0.75를 더하고, 메시지 끝에 출력 토큰이 오면 그 메시지가 시작할 때 값 + 출력 토큰 × 4까지 올린다. 서브에이전트 안쪽은 세지 않는다.\n알려진 차이: 턴 안에서 대화를 압축하면 Claude Code 터미널은 셈을 0으로 되돌리고 압축 요약 글자도 센다. porchr는 압축의 흘림 줄을 받지 못해 따르지 않는다"
+        }
+      },
+      "required": [
+        "sessionId",
+        "turnChars"
+      ],
+      "description": "`session.turn_progress` 알림 (porchr#8)"
     },
     "RenameParams": {
       "type": "object",

@@ -356,6 +356,12 @@ pub trait AgentSink: Send + Sync {
     fn agent_title_changed(&self, title: &str) {
         let _ = title;
     }
+
+    /// 도는 턴의 응답 길이가 바뀌었다 (porchr#8, 알림 `session.turn_progress`의 `turnChars`). 기록에 남기지 않고, 그 세션을 구독한 연결에만
+    /// 알린다. 어댑터가 묶어서 부른다 (조각마다 부르지 않는다). 턴 동안 늘어나기만 하고, 턴이 끝나면 코어가 쥔 값을 지운다
+    fn turn_progress(&self, chars: u64) {
+        let _ = chars;
+    }
 }
 
 /// 사용량 한도로 끝난 턴 ([`AgentSink::usage_limited`])

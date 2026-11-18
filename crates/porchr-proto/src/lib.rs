@@ -60,6 +60,7 @@ pub fn protocol_schema() -> serde_json::Value {
         rpc::DeleteParams,
         rpc::DeleteResult,
         rpc::SessionRemoved,
+        rpc::TurnProgress,
         rpc::RenameParams,
         rpc::FileSuggestionsParams,
         rpc::FileSuggestionsResult,

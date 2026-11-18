@@ -1756,8 +1756,7 @@ impl Want {
 
 /// `session_state`의 `state` 밖의 칸을 합친다 (온 칸만 바꾼다). 칸을 빠짐없이 풀어서, 칸이 늘면 여기서 컴파일이 멈춘다
 fn merge_agent_state(into: &mut SessionStatePatch, p: &SessionStatePatch) {
-    // 이번 턴의 응답 길이(`turn_chars`, 로드맵 U-e)는 그 턴 동안만 뜻이 있어 합치지 않는다 (`/clear`로 가른 새 세션에 옮기지 않는다)
-    let SessionStatePatch { state: _, model, model_name, permission_mode, login, tools, mcp_servers, agent_version, background_tasks, effort, turn_chars: _ } = p;
+    let SessionStatePatch { state: _, model, model_name, permission_mode, login, tools, mcp_servers, agent_version, background_tasks, effort } = p;
     fn take<T: Clone>(into: &mut Option<T>, from: &Option<T>) {
         if from.is_some() {
             into.clone_from(from);

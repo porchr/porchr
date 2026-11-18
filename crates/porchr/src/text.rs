@@ -35,7 +35,7 @@ impl Printer {
             }
             EventBody::SessionState(p) => {
                 let parts = state_parts(p);
-                // 글로 보일 칸이 없는 상태(이번 턴에 받은 글자 수 `turnChars`만, 모델 표시 이름만)는 찍지 않는다: 글·생각 사이에 빈 상태 줄이 끼지 않게
+                // 글로 보일 칸이 없는 상태(이번 턴의 응답 길이 `turnChars`만, 모델 표시 이름만)는 찍지 않는다: 글·생각 사이에 빈 상태 줄이 끼지 않게
                 let s = t!("text.state", parts = parts.join(", ")).into_owned();
                 if !parts.is_empty() && self.last_state.as_deref() != Some(s.as_str()) {
                     self.in_thought = false;
@@ -97,7 +97,7 @@ fn first_text(content: Option<&Vec<ToolCallContent>>) -> String {
         .unwrap_or_default()
 }
 
-/// 상태 줄에 보일 칸들 (`[상태] …`). 이번 턴에 받은 글자 수(`turnChars`, porchr-ui 진행 줄의 토큰 수)는 글로 보이지 않는다
+/// 상태 줄에 보일 칸들 (`[상태] …`). 이번 턴의 응답 길이(`turnChars`, porchr-ui 진행 줄의 토큰 수)는 글로 보이지 않는다
 fn state_parts(p: &porchr_proto::SessionStatePatch) -> Vec<String> {
     let mut parts = vec![];
     if let Some(s) = p.state {
@@ -618,7 +618,7 @@ mod tests {
         assert_eq!(summary(&EventBody::SessionState(p)), "[상태] effort 없음, 백그라운드 작업 없음");
     }
 
-    /// 로드맵 U-e (porchr#8): 이번 턴에 받은 글자 수만 든 상태는 상태 줄이 되지 않는다 (글을 받는 동안 0.5초마다 온다)
+    /// 로드맵 U-e (porchr#8): 이번 턴의 응답 길이만 든 상태는 상태 줄이 되지 않는다 (응답을 받는 동안 0.5초마다 온다)
     #[test]
     fn turn_chars_alone_is_not_a_state_line() {
         ko();

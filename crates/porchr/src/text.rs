@@ -97,6 +97,12 @@ fn first_text(content: Option<&Vec<ToolCallContent>>) -> String {
         .unwrap_or_default()
 }
 
+/// 사람에게 보이는 권한 모드 이름: Claude Code 안쪽 값 `default`(stream-json `init`·settings.json)는 `manual`로.
+/// Claude Code 2.1.327의 `--permission-mode` 고르기와 터미널 모드 줄(`⏸ manual mode on`)이 쓰는 이름이다. 기록은 받은 그대로 둔다
+pub(crate) fn mode_name(mode: &str) -> &str {
+    if mode == "default" { "manual" } else { mode }
+}
+
 /// 상태 줄에 보일 칸들 (`[상태] …`). 모델 표시 이름은 글로 보이지 않는다 (모델 id가 보인다)
 fn state_parts(p: &porchr_proto::SessionStatePatch) -> Vec<String> {
     let mut parts = vec![];
@@ -110,7 +116,7 @@ fn state_parts(p: &porchr_proto::SessionStatePatch) -> Vec<String> {
         parts.push(if l == "subscription" { t!("text.state.login_subscription") } else { t!("text.state.login", login = l) }.into_owned());
     }
     if let Some(m) = &p.permission_mode {
-        parts.push(if m == "bypassPermissions" { t!("text.state.permission_mode_bypass", mode = m) } else { t!("text.state.permission_mode", mode = m) }.into_owned());
+        parts.push(if m == "bypassPermissions" { t!("text.state.permission_mode_bypass", mode = m) } else { t!("text.state.permission_mode", mode = mode_name(m)) }.into_owned());
     }
     if let Some(t) = p.tools {
         parts.push(t!("text.state.tools", n = t).into_owned());
@@ -626,6 +632,17 @@ mod tests {
         assert!(state_parts(&SessionStatePatch { model_name: Some("Opus 5.5".into()), ..Default::default() }).is_empty());
         let p = SessionStatePatch { tools: Some(3), model_name: Some("Opus 5.5".into()), ..Default::default() };
         assert_eq!(summary(&EventBody::SessionState(p)), "[상태] 도구 3개");
+    }
+
+    /// Claude Code 안쪽 값 default는 사람에게 manual로 (`--permission-mode`의 고르기·터미널 모드 줄 이름). 다른 모드는 받은 그대로
+    #[test]
+    fn default_mode_is_shown_as_manual() {
+        ko();
+        use porchr_proto::SessionStatePatch;
+        let p = |m: &str| EventBody::SessionState(SessionStatePatch { permission_mode: Some(m.into()), ..Default::default() });
+        assert_eq!(summary(&p("default")), "[상태] 권한 모드 manual");
+        assert_eq!(summary(&p("manual")), "[상태] 권한 모드 manual");
+        assert_eq!(summary(&p("plan")), "[상태] 권한 모드 plan");
     }
 
     /// 로드맵 U-b2 검토 R7: 이름 없음으로 바뀌면 출처를 말하지 않는다

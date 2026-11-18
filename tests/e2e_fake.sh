@@ -392,7 +392,7 @@ answer allow "$SID7" || fail "녹화의 Write 권한 요청에 답해야 한다"
 wait "$P"
 grep -q "\[권한 요청\] 계획 승인 (승인 (편집은 물어본다) / 승인하고 이번 세션 동안 편집은 묻지 않기 / 거절 (계획을 이어 간다))" "$TMP/plan.txt" || fail "계획 승인의 답 셋이 보여야 한다: $(cat "$TMP/plan.txt")"
 grep -q '"updatedPermissions":\[{"destination":"session","mode":"acceptEdits","type":"setMode"}\]' "$TMP/state/sessions/$SID7/raw.jsonl" || fail "승인 답에 setMode acceptEdits를 실어야 한다"
-grep -q "권한 모드 default" "$TMP/plan.txt" || fail "승인 뒤 권한 모드가 바뀐 것이 상태로 보여야 한다: $(cat "$TMP/plan.txt")"
+grep -q "권한 모드 manual" "$TMP/plan.txt" || fail "승인 뒤 권한 모드가 바뀐 것이 상태로 보여야 한다 (Claude Code의 default는 manual로): $(cat "$TMP/plan.txt")"
 pass "계획 승인 → 답 셋, 편집은 묻지 않기 = setMode acceptEdits, 권한 모드 변화가 상태로"
 
 # 색인 (ADR-0013): 파일이 생기고, 코어가 돌 때는 reindex를 거절하고, 끄면 다시 만든다

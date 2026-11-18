@@ -1989,7 +1989,16 @@ tail -1 "$PORCHR_FAKE_ARGV_LOG" | grep -qF -- "\"--resume\", \"$A1\"" || fail "�
 "$BIN" prompt "$P1" "그 뒤의 질문" --wait > /dev/null
 [ "$(argv_n)" = "$((N0 + 1))" ] || fail "다시 띄운 뒤로는 같은 프로세스 (porchr 쪽 줄만 늘었다)"
 grep -q "쉬던 에이전트를 다시 띄운다" "$TMP/state/logs/core.log" || fail "코어 기록에 다시 띄운 까닭"
-pass "떠 있는 동안 바깥에서 더한 턴: 보내기 전에 이어 가기로 다시 띄운다(한 번), porchr 쪽 줄만 늘면 그대로"
+# 새로 연 대화도 (띄울 때 기록이 없었다: 처음부터 본다)
+FR="$("$BIN" new --cwd "$OUTA")"
+"$BIN" prompt "$FR" "새 대화의 첫 질문" --wait > /dev/null
+N0="$(argv_n)"
+REC_FR="$(find "$CLAUDE_CONFIG_DIR/projects" -name "$FR.jsonl")"
+[ -n "$REC_FR" ] || fail "새 대화의 기록"
+python3 -I -c 'import json,sys; open(sys.argv[1],"a").write(json.dumps({"type":"assistant","message":{"role":"assistant","content":"바깥 답"},"entrypoint":"cli"})+"\n")' "$REC_FR"
+"$BIN" prompt "$FR" "바깥 뒤" --wait > /dev/null
+[ "$(argv_n)" = "$((N0 + 1))" ] && tail -1 "$PORCHR_FAKE_ARGV_LOG" | grep -qF -- "\"--resume\", \"$FR\"" || fail "새 대화도 바깥 턴이 있으면 이어 가기로 다시 띄운다"
+pass "떠 있는 동안 바깥에서 더한 턴: 보내기 전에 이어 가기로 다시 띄운다(한 번, 새 대화도), porchr 쪽 줄만 늘면 그대로"
 
 # porchr 세션 fork (session.fork): 같은 폴더의 새 main, 띄우지 않는다, 다음 질문 때 --resume A --fork-session --session-id B,
 # 첫 턴 끝에 가르지 않는다, 서로를 가리키는 session_forked, 이름은 앞 세션 이름

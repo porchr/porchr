@@ -723,8 +723,9 @@ impl Hub {
                 pair::Launch::Resume(c) => (c, true, None),
                 pair::Launch::Fork { from, to } => (to, true, Some(from)),
             };
-            // 이 프로세스가 아는 기록의 길이: 띄우기 바로 전 (그 뒤로 바깥에서 더한 턴을 보낼 때 본다, ADR-0038 "추가 (2026-11-18)")
-            let record_mark = adapter.record_len(&scope, &agent_session_id, &s.cwd);
+            // 이 프로세스가 아는 기록의 길이: 띄우기 바로 전 (그 뒤로 바깥에서 더한 턴을 보낼 때 본다, ADR-0038 "추가 (2026-11-18)"). 새 대화·
+            // fork한 대화는 이 프로세스가 처음부터 쓴다 (기록 자리가 아직 없어도)
+            let record_mark = if resume && fork_from.is_none() { adapter.record_len(&scope, &agent_session_id, &s.cwd) } else { Some(0) };
             let spec = SpawnSpec {
                 session_id: s.id.clone(),
                 agent_session_id,

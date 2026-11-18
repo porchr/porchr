@@ -428,17 +428,17 @@ mod tests {
         let (agent, hub, root) = setup();
         let ui = Author::user(None);
         let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
-        agent.history.lock().unwrap().record_len = Some(100);
+        agent.history.lock().unwrap().record_len = None;
         hub.prompt(&s, "첫 질문".into(), &ui).unwrap();
         turn_end(&agent.sink(0), &s.id);
-        assert_eq!(s.record_mark(), Some(100), "띄우기 바로 전의 길이");
+        assert_eq!(s.record_mark(), Some(0), "새 대화는 이 프로세스가 처음부터 쓴다 (기록 길이를 몰라도)");
         let spawns = || agent.specs.lock().unwrap().len();
         let last_prompt = || agent.prompts.lock().unwrap().last().cloned();
 
         agent.history.lock().unwrap().outside = Some((false, 150));
         hub.prompt(&s, "둘째".into(), &ui).unwrap();
         turn_end(&agent.sink(0), &s.id);
-        assert_eq!((spawns(), s.record_mark(), agent.history.lock().unwrap().outside_asked.clone()), (1, Some(150), vec![100]), "바깥 턴이 없으면 그 길이로 옮긴다");
+        assert_eq!((spawns(), s.record_mark(), agent.history.lock().unwrap().outside_asked.clone()), (1, Some(150), vec![0]), "바깥 턴이 없으면 그 길이로 옮긴다");
 
         // 바깥에서 턴을 더했다: 물리고 다시 띄운 뒤 보낸다
         {

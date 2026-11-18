@@ -830,11 +830,26 @@ pub struct AgentUsage {
     /// 에이전트 이름 (`claude`)
     pub agent: String,
     pub rate_limit: crate::RateLimit,
-    /// 그 값을 받은 때 (그 `rate_limit` 이벤트의 `ts`, 밀리초). 코어가 다시 뜨면 그 값을 처음 받은 때
+    /// 그 값을 받은 때 (그 `rate_limit` 이벤트의 `ts`, 또는 코어가 물은 답을 받은 때, 밀리초). 코어가 다시 뜨면 그 값을 처음 받은 때
     /// (같은 값을 다시 받은 때는 남기지 않는다: `usage.json`은 값이 바뀔 때만 쓴다)
     pub ts: u64,
-    /// 그 값을 알린 세션
+    /// 그 값을 알린 세션 (코어가 물었으면 답한 에이전트 프로세스의 세션)
     pub session_id: String,
+    /// 그 값을 어디서 받았나 (로드맵 U-g). 옛 코어·옛 `usage.json`에는 없다: 그때는 모두 에이전트가 알린 이벤트였다
+    #[serde(default)]
+    pub source: UsageSource,
+}
+
+/// 구독 사용률을 받은 곳 (로드맵 U-g)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageSource {
+    /// 에이전트가 API 응답마다 알린 값 (`rate_limit` 이벤트. Claude: `rate_limit_event`, 응답 머리글의 계정 값이 바뀌었을 때만 온다)
+    #[default]
+    Event,
+    /// 코어가 떠 있는 에이전트 CLI에 물은 값 (Claude: 제어 요청 `get_usage`, claude.ai 사용량 엔드포인트의 값). UI가 세션을 구독할 때·
+    /// `usage.get` 때 묻는다. 답에 없는 칸(창마다 상태·추가 사용량)은 앞 값이다
+    GetUsage,
 }
 
 /// `sessions.removed` 알림

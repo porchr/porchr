@@ -12,7 +12,7 @@
 //! 그 값이 처음 온 때·세션이다. 쓰지 못했으면 다음에 받을 때(같은 값이어도) 다시 쓴다. 다시 만들 수 있는 것이라 읽지 못하면 비우고
 //! 시작한다 (`commands.json`과 같은 대접): 파일이 없는 것만 조용히, 다른 읽기 오류·깨진 내용은 코어 기록에 남긴다.
 
-use porchr_proto::rpc::{AgentUsage, UsageResult};
+use porchr_proto::rpc::{AgentUsage, UsageResult, UsageSource};
 use porchr_proto::RateLimit;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -56,7 +56,7 @@ impl UsageStore {
     pub fn note(&self, agent: &str, rate_limit: &RateLimit, ts: u64, session_id: &str, changed: impl FnOnce(&AgentUsage)) {
         let mut g = self.agents.lock().unwrap();
         let same = g.latest.get(agent).is_some_and(|u| u.rate_limit == *rate_limit);
-        let now = AgentUsage { agent: agent.to_string(), rate_limit: rate_limit.clone(), ts, session_id: session_id.to_string() };
+        let now = AgentUsage { agent: agent.to_string(), rate_limit: rate_limit.clone(), ts, session_id: session_id.to_string(), source: UsageSource::Event };
         g.latest.insert(agent.to_string(), now.clone());
         if same && !g.unsaved {
             return;
@@ -121,10 +121,10 @@ mod tests {
         let u = UsageStore::memory();
         assert_eq!(u.get(), UsageResult { agents: vec![] }, "받은 적 없으면 빈 목록");
         let first = note(&u, "claude", &rate(0.09), 10, "s1");
-        assert_eq!(first, [AgentUsage { agent: "claude".into(), rate_limit: rate(0.09), ts: 10, session_id: "s1".into() }], "처음 값은 바뀐 것");
+        assert_eq!(first, [AgentUsage { agent: "claude".into(), rate_limit: rate(0.09), ts: 10, session_id: "s1".into(), source: UsageSource::Event }], "처음 값은 바뀐 것");
         // 다른 세션이 같은 값: 알리지 않고 받은 때·세션만 고친다
         assert!(note(&u, "claude", &rate(0.09), 20, "s2").is_empty());
-        assert_eq!(u.get().agents, [AgentUsage { agent: "claude".into(), rate_limit: rate(0.09), ts: 20, session_id: "s2".into() }]);
+        assert_eq!(u.get().agents, [AgentUsage { agent: "claude".into(), rate_limit: rate(0.09), ts: 20, session_id: "s2".into(), source: UsageSource::Event }]);
         // 값이 다르면 알린다 (창 하나의 상태만 달라도)
         let mut warn = rate(0.09);
         warn.windows[1].status = Some("allowed_warning".into());
@@ -149,7 +149,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         assert!(note(&u, "claude", &rate(0.09), 20, "s2").is_empty(), "같은 값: 알리지 않는다");
         let saved: UsageResult = serde_json::from_slice(&std::fs::read(&path).expect("다음에 받을 때 다시 쓴다")).unwrap();
-        assert_eq!(saved.agents, [AgentUsage { agent: "claude".into(), rate_limit: rate(0.09), ts: 20, session_id: "s2".into() }]);
+        assert_eq!(saved.agents, [AgentUsage { agent: "claude".into(), rate_limit: rate(0.09), ts: 20, session_id: "s2".into(), source: UsageSource::Event }]);
         // 쓴 뒤에는 같은 값이면 다시 쓰지 않는다
         note(&u, "claude", &rate(0.09), 30, "s3");
         let saved: UsageResult = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -185,7 +185,7 @@ mod tests {
             assert_eq!(u.get().agents[0].ts, 20);
         }
         let u = UsageStore::open(path.clone());
-        assert_eq!(u.get().agents, [AgentUsage { agent: "claude".into(), rate_limit: rate(0.09), ts: 10, session_id: "s1".into() }]);
+        assert_eq!(u.get().agents, [AgentUsage { agent: "claude".into(), rate_limit: rate(0.09), ts: 10, session_id: "s1".into(), source: UsageSource::Event }]);
         assert!(note(&u, "claude", &rate(0.09), 30, "s3").is_empty(), "다시 뜬 코어도 같은 값은 알리지 않는다");
         assert!(!dir.join("usage.json.tmp").exists(), "임시 파일을 남기지 않는다");
         std::fs::write(&path, b"not json").unwrap();

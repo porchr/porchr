@@ -127,6 +127,13 @@ pub mod notify {
     /// 한 에이전트의 가장 최근 구독 사용률이 바뀌었다 (어느 세션이든 값이 다른 `rate_limit` 이벤트). 모든 연결에.
     /// params: [`AgentUsage`](crate::rpc::AgentUsage)
     pub const USAGE_CHANGED: &str = "usage.changed";
+    /// 도는 턴의 응답 길이 (porchr#8, porchr-ui 진행 줄의 `↓ 1.2k tokens`). 그 세션을 `events.subscribe`한 연결에만 보낸다.
+    /// 이벤트가 아니다: seq가 없고 기록(`events.jsonl`)에 남지 않는다 (원본 `raw.jsonl`에는 흘려 받은 줄이 다 남는다).
+    /// 조각마다 오지 않고 묶어서 온다 (0.5초에 한 번까지, 그리고 블록·메시지가 끝날 때). 턴 동안 늘어나기만 하고 다음 턴은 0부터 다시 센다.
+    /// 구독하면 지난 이벤트를 다 보낸 뒤, 턴이 도는 중이고 값이 있으면 그 값을 한 번 보낸다 (긴 도구 실행 중에 붙어도 숫자가 보이게).
+    /// 턴 끝에 0을 따로 보내지 않는다. 받는 쪽은 턴 동안 온 값만 쓴다: 이벤트와 차례가 섞일 수 있어 턴이 끝난 뒤에 온 값은 버린다.
+    /// 에이전트가 조각을 흘려 보내지 않으면 오지 않는다. params: [`TurnProgress`](crate::rpc::TurnProgress)
+    pub const TURN_PROGRESS: &str = "session.turn_progress";
 }
 
 pub mod code {
@@ -835,6 +842,18 @@ pub struct AgentUsage {
 #[serde(rename_all = "camelCase")]
 pub struct SessionRemoved {
     pub session_id: String,
+}
+
+/// `session.turn_progress` 알림 (porchr#8)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnProgress {
+    pub session_id: String,
+    /// 이번 턴의 응답 길이: Claude Code 터미널이 진행 줄에 세는 값과 같은 셈이고 글자 단위다 (4로 나누면 토큰).
+    /// 셈 (Claude Code 2.1.327): 흘려 받은 글·도구 입력 조각은 글자 수(UTF-16 단위), 생각은 짐작 토큰(가려진 생각의 `estimated_tokens`, 없으면 생각 글 글자 수 ÷ 4) × 4.
+    /// 짐작이 없던 생각 블록은 서명 길이 × 0.75를 더하고, 메시지 끝에 출력 토큰이 오면 그 메시지가 시작할 때 값 + 출력 토큰 × 4까지 올린다. 서브에이전트 안쪽은 세지 않는다.
+    /// 알려진 차이: 턴 안에서 대화를 압축하면 Claude Code 터미널은 셈을 0으로 되돌리고 압축 요약 글자도 센다. porchr는 압축의 흘림 줄을 받지 못해 따르지 않는다
+    pub turn_chars: u64,
 }
 
 /// `flows.removed` 알림

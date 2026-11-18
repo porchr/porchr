@@ -129,6 +129,13 @@ impl AgentSink for ProcessSink {
         self.target().permission_requested(request, agent_data);
     }
 
+    fn turn_progress(&self, chars: u64) {
+        if self.is_retired() {
+            return;
+        }
+        self.target().turn_progress(chars);
+    }
+
     fn elicitation_requested(&self, request: ElicitationRequest, agent_data: Value) {
         if self.is_retired() {
             return;

@@ -145,6 +145,8 @@ impl Hub {
         let id = uuid::Uuid::new_v4().to_string();
         let pair = if p.fork { Pair::adopted_fork(&conversation, &id) } else { Pair::adopted(&conversation) };
         let w = pair.fields();
+        // 출처는 맨 앞 이벤트 agent_session_adopted와 같은 값 (폴더 빼고, porchr#10)
+        let adopted = porchr_proto::AgentSessionAdopted { agent_session_id: conversation.clone(), cwd: entry.cwd.clone(), fork: p.fork, title: entry.title.clone() };
         let meta = SessionMeta {
             format: SESSION_FORMAT,
             session_id: id.clone(),
@@ -168,16 +170,16 @@ impl Hub {
             agent_session_id: w.agent_session_id,
             fork_agent_session: w.fork_agent_session,
             forked_from: None,
-            adopted_from: None,
+            adopted_from: Some(porchr_proto::AdoptedFrom { agent_session_id: adopted.agent_session_id.clone(), fork: adopted.fork, title: adopted.title.clone() }),
             forked_to: vec![],
-            origins_filled: false,
+            origins_filled: true,
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: None,
             spawned_by: None,
         };
         let s = self.open_new_session(meta)?;
-        s.emit(EventBody::AgentSessionAdopted(porchr_proto::AgentSessionAdopted { agent_session_id: conversation.clone(), cwd: entry.cwd.clone(), fork: p.fork, title: entry.title.clone() }));
+        s.emit(EventBody::AgentSessionAdopted(adopted));
         self.list_new_session(&s);
         drop(one);
         let how = if p.fork { "fork" } else { "resume" };
@@ -267,9 +269,10 @@ impl Hub {
             agent_session_id: w.agent_session_id,
             fork_agent_session: w.fork_agent_session,
             forked_from: Some(a.id.clone()),
+            // 출처는 앞 porchr 세션이다: 앞 세션이 이어받은 세션이어도 그 adoptedFrom은 잇지 않는다 (porchr#10)
             adopted_from: None,
             forked_to: vec![],
-            origins_filled: false,
+            origins_filled: true,
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: None,
@@ -280,6 +283,7 @@ impl Hub {
         b.emit(forked(Some(&a.id), None));
         self.list_new_session(&b);
         a.emit(forked(None, Some(&b.id)));
+        a.note_forked_to(&b.id);
         plog!("{}", t!("hub.forked", id = b.id, from = a.id, agent_id = from));
         Ok(ForkResult { session_id: b.id.clone(), forked_from: a.id.clone() })
     }
@@ -789,6 +793,61 @@ mod tests {
         let spec = agent.specs.lock().unwrap()[1].clone();
         assert_eq!((spec.agent_session_id, spec.fork_from), (b.id.clone(), Some(a.id.clone())));
         assert!(agent.calls().iter().any(|c| matches!(c, ControlRequest::GenerateTitle { description } if description == "갈래 질문")), "{:?}", agent.calls());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// porchr#10 출처: 이어받기·fork로 이어받기는 adoptedFrom(맨 앞 agent_session_adopted와 같은 값, 폴더 빼고, 첫 턴 끝에 forkAgentSession을
+    /// 지워도 남는다), fork는 새 세션 forkedFrom·앞 세션 forkedTo(연 차례, 목록에 알린다, 지워도 남는다). fork한 세션과 `/clear`로 갈린 새 세션은
+    /// adoptedFrom을 잇지 않는다. 코어가 만든 세션은 다 적었다(originsFilled)
+    #[tokio::test]
+    async fn sessions_keep_where_they_came_from() {
+        use crate::session::SessionChange;
+        use porchr_proto::AdoptedFrom;
+        let (agent, hub, root) = setup();
+        let ui = Author::user(None);
+        let work = root.join("work");
+        agent.history.lock().unwrap().entries = vec![entry(E1, &work, Some("바깥 세션"), true, 1), entry(E2, &work, None, false, 2)];
+        let from = |id: &str, fork: bool, title: Option<&str>| Some(AdoptedFrom { agent_session_id: id.into(), fork, title: title.map(String::from) });
+        let meta = |s: &crate::session::Session| crate::store::read_meta(s.dir()).unwrap();
+        let p = hub.resolve(hub.adopt(adopt_params(E1, false)).await.unwrap().session_id.as_deref().unwrap()).unwrap();
+        let f = hub.resolve(hub.adopt(adopt_params(E2, true)).await.unwrap().session_id.as_deref().unwrap()).unwrap();
+        assert_eq!((p.info().adopted_from, f.info().adopted_from), (from(E1, false, Some("바깥 세션")), from(E2, true, None)));
+        let EventBody::AgentSessionAdopted(ev) = &p.read_after(0).unwrap()[0].body else { panic!("맨 앞은 agent_session_adopted") };
+        assert_eq!(from(&ev.agent_session_id, ev.fork, ev.title.as_deref()), p.info().adopted_from, "이벤트와 같은 값");
+        assert!(meta(&p).origins_filled && meta(&p).adopted_from == p.info().adopted_from);
+        hub.prompt(&f, "fork에서".into(), &ui).unwrap();
+        turn_end(&agent.sink(1), &f.id);
+        assert_eq!(f.pair(), Pair::Continue(f.id.clone()), "첫 턴 끝: forkAgentSession을 지웠다");
+        assert_eq!((f.info().adopted_from, meta(&f).adopted_from), (from(E2, true, None), from(E2, true, None)), "그래도 출처는 남는다");
+
+        // porchr 세션 fork: 앞 세션의 forkedTo에 연 차례로, 바뀐 앞 세션을 목록에 알린다
+        let mut changes = hub.changes_tx.subscribe();
+        let b1 = hub.resolve(&hub.fork(&p).unwrap().session_id).unwrap();
+        let b2 = hub.resolve(&hub.fork(&p).unwrap().session_id).unwrap();
+        assert_eq!(p.info().forked_to, vec![b1.id.clone(), b2.id.clone()]);
+        let mut told = vec![];
+        while let Ok(c) = changes.try_recv() {
+            if let SessionChange::Updated(i) = c {
+                told.push((i.session_id.clone(), i.forked_to.clone()));
+            }
+        }
+        assert!(told.contains(&(p.id.clone(), vec![b1.id.clone()])) && told.contains(&(p.id.clone(), vec![b1.id.clone(), b2.id.clone()])), "{told:?}");
+        let bi = b1.info();
+        assert_eq!((bi.forked_from.as_deref(), bi.adopted_from, bi.forked_to.len()), (Some(p.id.as_str()), None, 0), "fork한 세션은 앞 세션의 adoptedFrom을 잇지 않는다");
+        assert!(meta(&b1).origins_filled);
+        hub.delete(&b1, porchr_proto::rpc::DeleteChildren::With).await.unwrap();
+        assert_eq!((p.info().forked_to.len(), meta(&p).forked_to), (2, vec![b1.id.clone(), b2.id.clone()]), "지운 세션도 forkedTo에 남는다");
+
+        // `/clear`로 갈린 새 세션은 새 대화: adoptedFrom을 잇지 않는다
+        hub.prompt(&p, "/clear".into(), &ui).unwrap();
+        let x = uuid::Uuid::new_v4().to_string();
+        turn_end(&agent.sink(0), &x);
+        let c = hub.resolve(&x).unwrap();
+        assert_eq!((c.info().cleared_from.as_deref(), c.info().adopted_from), (Some(p.id.as_str()), None));
+        assert!(meta(&c).origins_filled && meta(&c).adopted_from.is_none());
+        assert_eq!(p.info().adopted_from, from(E1, false, Some("바깥 세션")), "앞 세션은 그대로");
+        let n = hub.create("claude", work.to_str().unwrap(), None).unwrap();
+        assert!(meta(&n).origins_filled && n.info().adopted_from.is_none() && n.info().forked_to.is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }
 

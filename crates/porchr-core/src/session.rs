@@ -721,6 +721,18 @@ impl Session {
         self.notify_changed();
     }
 
+    /// 이 세션을 fork해 새 세션을 열었다: `forked_to`에 더하고 목록에 알린다 (`session.fork`, porchr#10). 그 세션을 지워도 빼지 않는다
+    pub fn note_forked_to(&self, id: &str) {
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.meta.forked_to.push(id.to_string());
+        }
+        if let Err(e) = self.save_meta() {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+        self.notify_changed();
+    }
+
     /// 사용자가 정한 이름으로 바꾼다 (`session.rename`, None이면 지워 자동 이름으로. 다듬은 이름을 받는다). 보이는 이름이 그대로면
     /// 아무것도 하지 않는다: 이름 창을 고치지 않고 닫아도 자동 이름을 사용자 이름으로 굳히지 않게. 사용자 이름이 없는데 지우라는 것도 같다.
     /// 바꿨으면 저장하고 `session_renamed`를 남기고 목록에 알린다. 저장하지 못하면 되돌리고 오류

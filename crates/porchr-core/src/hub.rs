@@ -484,9 +484,10 @@ impl Hub {
             agent_session_id: None,
             fork_agent_session: None,
             forked_from: None,
+            // 새 세션은 출처가 없다: 다 적었다 (porchr#10)
             adopted_from: None,
             forked_to: vec![],
-            origins_filled: false,
+            origins_filled: true,
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: parent.as_ref().map(|p| p.id.clone()),
@@ -957,9 +958,10 @@ impl Hub {
             agent_session_id: Some(new_id.to_string()),
             fork_agent_session: None,
             forked_from: None,
+            // 새 대화다: 앞 세션이 이어받은 세션이어도 그 adoptedFrom은 잇지 않는다 (porchr#10)
             adopted_from: None,
             forked_to: vec![],
-            origins_filled: false,
+            origins_filled: true,
             cleared_from: Some(old.id.clone()),
             cleared_to: vec![],
             // 앞 세션이 sub면 새 세션도 같은 main의 sub (ADR-0018 "추가 (2026-11-11)"). 아래에서 그 main이 목록에 있는지 본다

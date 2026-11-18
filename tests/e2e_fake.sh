@@ -9,7 +9,7 @@
 #       Claude Code 자체 세션끼리 메시지(ADR-0035 결정 10: 되돌림은 겹치지 않고, 받은 글로 연 턴에 받은 글이 보인다)
 #       사용량 한도 자동 이어 가기(로드맵 P4-4b: 기다리기·이어 가기·상한·취소·코어 다시 띄우기·끄기)
 #       구독 사용량 모으기(로드맵 U-c: usage.get·usage.changed·usage.json·porchr usage, 모델 표시 이름 modelName)
-#       에이전트 세션 이어받기·fork(ADR-0038: 목록, 이어받기·앞 대화, taken, 다른 곳에서 열림 → fork, session.fork, 다시 fork, 기록 없음)
+#       에이전트 세션 이어받기·fork(ADR-0038: 목록, 이어받기·앞 대화, taken, 다른 곳에서 열림 → fork, session.fork, 다시 fork, 기록 없음, 출처 porchr#10)
 # 섞인 세션(옛 porchr로 쓰고 새 porchr로 이어가기)은 PORCHR_OLD_BIN=<이 묶음 전 porchr 바이너리>일 때만 (이름이 porchr여야 데몬을 띄운다)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
 set -euo pipefail
@@ -2098,6 +2098,55 @@ N1="$("$BIN" new --cwd "$OUTB")"
 set +e; "$BIN" fork "$N1" > /dev/null 2> "$TMP/fork-none.err"; FC=$?; set -e
 [ "$FC" = 1 ] && grep -q "대화가 없" "$TMP/fork-none.err" || fail "대화가 없는 세션의 fork: $FC $(cat "$TMP/fork-none.err")"
 pass "fork: 첫 턴 전에 끝나면 다시 fork, 대화가 없는 세션은 fork하지 않는다"
+
+# 출처 (porchr#10): 이어받은 세션은 adoptedFrom(이벤트 agent_session_adopted의 값에서 폴더를 뺀 것), fork한 세션은 forkedFrom, 앞 세션은
+# forkedTo(연 차례, 늘면 앞 세션의 sessions.changed). fork로 이어받은 세션은 첫 턴 끝에 forkAgentSession이 지워져도 남는다. fork한 세션을
+# 지워도 앞 세션의 forkedTo에서 빼지 않는다. 다른 새 세션은 출처가 없다. 코어가 쓴 session.json에는 originsFilled
+python3 -I - "$PORCHR_SOCKET" "$P1" > "$TMP/forked-to.txt" <<'PY' &
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(15)
+buf = b""
+while True:
+    chunk = s.recv(65536)
+    if not chunk:
+        sys.exit(1)
+    buf += chunk
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        m = json.loads(line)
+        if m.get("method") == "sessions.changed" and m["params"]["sessionId"] == sys.argv[2] and len(m["params"].get("forkedTo", [])) == 4:
+            print(json.dumps(m["params"]["forkedTo"]), flush=True)
+            sys.exit(0)
+PY
+LISTEN=$!
+sleep 0.3
+Q3="$("$BIN" fork "$P1")" || fail "porchr fork: $Q3"
+wait "$LISTEN" || fail "fork하면 앞 세션의 sessions.changed에 forkedTo가 는다: $(cat "$TMP/forked-to.txt")"
+[ "$(cat "$TMP/forked-to.txt")" = "[\"$FK\", \"$Q1\", \"$Q2\", \"$Q3\"]" ] || fail "sessions.changed의 forkedTo (연 차례): $(cat "$TMP/forked-to.txt")"
+"$BIN" rm "$Q3" > /dev/null || fail "fork한 세션 지우기"
+origins_check() {  # session.list의 출처 칸이 이 장면의 값인가 (그대로면 0)
+  python3 -I - "$(rpc session.list '{}')" "$P1" "$A1" "$F1" "$A2" "$P3" "$A3" "$FK" "$Q1" "$Q2" "$Q3" "$N1" <<'PY'
+import json, sys
+by = {s["sessionId"]: s for s in json.loads(sys.argv[1])}
+p1, a1, f1, a2, p3, a3, fk, q1, q2, q3, n1 = sys.argv[2:]
+o = lambda i: {k: by[i][k] for k in ("adoptedFrom", "forkedFrom", "forkedTo") if k in by[i]}
+assert q3 not in by, "지운 세션"
+assert o(p1) == {"adoptedFrom": {"agentSessionId": a1, "title": "바깥 세션"}, "forkedTo": [fk, q1, q2, q3]}, ("이어받기, 지운 세션도 forkedTo에", o(p1))
+assert o(f1) == {"adoptedFrom": {"agentSessionId": a2, "fork": True, "title": "열린 세션 자동 제목"}}, ("fork로 이어받기: 첫 턴 끝 뒤에도", o(f1))
+assert o(p3) == {"adoptedFrom": {"agentSessionId": a3, "title": "Other Folder Session"}}, ("이름으로 이어받기", o(p3))
+assert o(q1) == {"forkedFrom": p1} and o(fk) == {"forkedFrom": p1}, ("fork한 세션은 앞 세션의 adoptedFrom을 잇지 않는다", o(q1), o(fk))
+assert o(n1) == {}, o(n1)
+PY
+}
+origins_check || fail "session.list의 출처 (위 오류)"
+python3 -I - "$TMP/state/sessions" "$P1" "$F1" "$Q1" "$N1" "$A1" <<'PY' || fail "session.json의 출처 (위 오류)"
+import json, os, sys
+root, p1, f1, q1, n1, a1 = sys.argv[1:]
+m = lambda i: json.load(open(os.path.join(root, i, "session.json")))
+assert all(m(i).get("originsFilled") is True for i in (p1, f1, q1, n1)), [m(i).get("originsFilled") for i in (p1, f1, q1, n1)]
+assert m(p1)["adoptedFrom"] == {"agentSessionId": a1, "title": "바깥 세션"} and len(m(p1)["forkedTo"]) == 4, m(p1)
+PY
+pass "출처: 이어받기·fork로 이어받기 adoptedFrom(첫 턴 끝 뒤에도), fork forkedFrom·앞 세션 forkedTo(연 차례, sessions.changed, 지워도 남는다), session.json에 originsFilled"
 
 # 기록이 없으면(CLI가 지웠다) 띄우기 전에 AGENT_SESSION_MISSING: 띄우지 않고 같은 글을 세션에도. fork도 같다
 S9="$("$BIN" new --cwd "$OUTB")"

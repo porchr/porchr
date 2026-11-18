@@ -729,7 +729,7 @@ impl Hub {
             forked_from: None,
             adopted_from: None,
             forked_to: vec![],
-            origins_filled: false,
+            origins_filled: true,
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: None,
@@ -869,6 +869,7 @@ mod tests {
         assert_eq!((b.cwd.clone(), b.parent_id(), b.permission_mode().0.as_deref()), (a.cwd.clone(), None, Some("auto")), "같은 폴더의 main, 앞 단계의 권한 모드");
         let m = store::read_meta(b.dir()).unwrap();
         assert_eq!((m.title.as_deref(), m.title_source), (None, None), "보고의 첫 줄은 이름이 되지 않는다 (CLI 제목만, 로드맵 U-b2)");
+        assert!(m.origins_filled && m.adopted_from.is_none(), "새 대화: 출처가 없다는 것까지 적었다 (porchr#10)");
         assert_eq!((b.info().flow_step, b.info().flow_step_name.as_deref()), (Some(2), Some("분석")));
         let sent = ad.sent_to(&b.id);
         assert_eq!(sent.len(), 1, "다음 main은 보고로 첫 턴을 연다");

@@ -95,6 +95,20 @@ pub trait AgentAdapter: Send + Sync {
         Presence::Unknown
     }
 
+    /// 그 대화 기록의 지금 길이 (띄우기 바로 전에 적어 둔다, ADR-0038 "추가 (2026-11-18)"). 기록이 아직 없으면 0, 읽지 못하면(못 하는 어댑터)
+    /// 없다
+    fn record_len(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path) -> Option<u64> {
+        let _ = (scope, conversation, cwd);
+        None
+    }
+
+    /// 기록의 `since` 바이트 뒤로 porchr가 띄우는 이 CLI의 프로세스가 아닌 곳(터미널 등)에서 대화 턴을 더했나와 지금 길이. 기록이 줄었으면
+    /// (다시 쓰였다) 더한 것으로 본다. 읽지 못하면 없다 ("모름": 그대로 보낸다)
+    fn outside_turns_since(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path, since: u64) -> Option<(bool, u64)> {
+        let _ = (scope, conversation, cwd, since);
+        None
+    }
+
     /// porchr 밖에서 그 CLI의 대화를 열고 있는 프로세스, 대화 id마다 (이 어댑터가 띄운 살아 있는 자식은 빼고, 결정 4). `only`면 그 대화만 본다
     /// (띄우기 전: 다른 대화의 프로세스를 살펴보지 않게). 읽지 못하면 없다 ("모름")
     fn open_sessions(&self, scope: &HistoryScope, only: Option<&str>) -> Option<BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {

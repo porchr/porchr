@@ -308,6 +308,14 @@ impl AgentAdapter for ClaudeAdapter {
         self.store(scope).map_or(Presence::Unknown, |s| s.presence(conversation, cwd))
     }
 
+    fn record_len(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path) -> Option<u64> {
+        self.store(scope)?.record_len(conversation, cwd)
+    }
+
+    fn outside_turns_since(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path, since: u64) -> Option<(bool, u64)> {
+        self.store(scope)?.outside_turns_since(conversation, cwd, since)
+    }
+
     fn open_sessions(&self, scope: &HistoryScope, only: Option<&str>) -> Option<std::collections::BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {
         let own = self.children.lock().unwrap().clone();
         self.store(scope)?.open_sessions(&own, only)

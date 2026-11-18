@@ -185,6 +185,9 @@ pub mod code {
     pub const AGENT_SESSION_TAKEN: i64 = 1029;
     /// 그 에이전트 세션이 porchr 밖(터미널 등)에서 열려 있어 이어 가지 않는다 (ADR-0038: 같이 이으면 대화가 섞인다). 글에 어디서
     pub const AGENT_SESSION_OPEN: i64 = 1030;
+    /// porchr의 에이전트가 떠 있는 동안 그 대화에 porchr 밖에서 턴을 더했는데, 그 에이전트가 백그라운드 작업을 돌리고 있어 다시 띄우지 않고
+    /// 보내지 않았다 (ADR-0038 "추가 (2026-11-18)": 다시 띄우면 바깥 턴까지 잇지만 그 작업이 끝난다). 작업이 끝난 뒤 다시 보내거나 닫고 보낸다
+    pub const AGENT_SESSION_CHANGED: i64 = 1031;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

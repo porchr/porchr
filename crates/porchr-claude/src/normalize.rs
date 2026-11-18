@@ -1119,8 +1119,9 @@ impl ClaudeNormalizer {
         match str_of(body, "model").filter(|m| !m.is_empty()) {
             // 끝의 `[…]`(`[1m]` 같은 창 표시)를 뗀 이름으로도: 답의 `message.model`과 표기가 달라도 맞게 (합치기 전 검토 R1)
             Some(m) => {
+                // 마지막 답이 지금 모델의 것이다: 뗀 이름도 덮는다 (`/model`로 `[1m]` 판에 바꾼 뒤, 다시 본 검토 N2)
                 self.context.windows.insert(m.to_string(), size);
-                self.context.windows.entry(base_model(m).to_string()).or_insert(size);
+                self.context.windows.insert(base_model(m).to_string(), size);
             }
             None => self.context.unnamed = Some(size),
         }
@@ -1823,6 +1824,11 @@ mod tests {
         assert!(n.on_out(&window(json!({"model": "claude-opus-5-5", "rawMaxTokens": 1_000_000}))).is_empty());
         assert_eq!(ctx(&n.on_out(&answer("claude-opus-5-5[1m]", 8))), [(10, 1_000_000, None)]);
         assert_eq!((base_model("claude-opus-5-5[1m]"), base_model("opus"), base_model("[x]")), ("claude-opus-5-5", "opus", "[x]"));
+        // `/model`로 `[1m]` 판에 바꾼 뒤 다시 물은 답: 뗀 이름의 창도 새 값 (다시 본 검토 N2)
+        let mut n = norm();
+        n.on_out(&window(json!({"model": "claude-opus-5-5", "rawMaxTokens": 200_000})));
+        assert_eq!(ctx(&n.on_out(&answer("claude-opus-5-5", 8))), [(10, 200_000, None)]);
+        assert_eq!(ctx(&n.on_out(&window(json!({"model": "claude-opus-5-5[1m]", "rawMaxTokens": 1_000_000})))), [(10, 1_000_000, None)]);
         // 모델 이름이 없는 답: 창을 모르는 모델의 답에 쓴다
         let mut n = norm();
         assert!(n.on_out(&window(json!({"rawMaxTokens": 300_000}))).is_empty());

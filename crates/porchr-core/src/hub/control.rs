@@ -219,7 +219,7 @@ impl Hub {
     /// 구독 사용률 새로 고침 (로드맵 U-g, porchr#14). 에이전트가 알리는 값은 그 CLI가 API를 부를 때만 와서, porchr 세션이 쉬는 동안 바깥에서
     /// 쓴 몫이 안 보인다. 그래서 UI가 세션을 구독할 때(`subscribed`: 붙을 때·세션을 바꿀 때, 그 세션의 에이전트)·`usage.get` 때(None: 떠 있는
     /// 에이전트마다) 떠 있는 에이전트 프로세스에 묻는다: 구독한 세션의 프로세스가 먼저, 그다음 같은 에이전트의 떠 있는 다른 세션의 것 차례로
-    /// (보내지 못했거나 거절·답이 없으면 다음 것에, 합치기 전 검토 R5). 사용률만 위해 띄우지 않는다 (띄우면 사용자 훅이 돈다). 에이전트마다
+    /// (보내지 못했거나 거절·답이 없으면 다음 것에, 합치기 전 검토 R5. 사용률이 없는 답이면 거기서 멈춘다: 같은 계정이다). 사용률만 위해 띄우지 않는다 (띄우면 사용자 훅이 돈다). 에이전트마다
     /// [`USAGE_REFRESH_GAP`] 안에는 다시 묻지 않는다 (마지막으로 물은 때·받은 값에서). 아무 프로세스에도 보내지 못했으면 그 차례를 되돌린다.
     /// 답은 따로 도는 작업에서 기다린다 (부른 쪽의 답을 늦추지 않는다: 기다릴 쪽은 돌려준 작업을 기다린다). 오면 앞 값과 합쳐 바뀌었으면
     /// `usage.changed`. 모르는 모양·실패는 알려 온 값 그대로 두고 코어 기록에 한 번만. 세션 이벤트로는 남기지 않는다 (그 대화의 일이 아니다.
@@ -259,7 +259,13 @@ impl Hub {
                         }
                         // 못 하는 어댑터: 조용히 (보낸 것이 아니다)
                         Err(ControlError::Unsupported) => continue,
-                        Ok(ControlReply::Usage(None)) => t!("usage.ask_unknown_answer").into_owned(),
+                        // 답은 왔는데 사용률이 없다 (모르는 모양, 구독 한도가 없는 로그인): 다른 프로세스도 같은 계정이라 묻지 않는다 (다시 본 검토 N1)
+                        Ok(ControlReply::Usage(None)) => {
+                            if usage.first_failure(&agent) {
+                                plog!("{}", t!("usage.ask_failed", agent = agent, id = s.id, error = t!("usage.ask_unknown_answer")));
+                            }
+                            return;
+                        }
                         Err(ControlError::Refused { message, .. }) => message.clone(),
                         Err(ControlError::NoAnswer) => t!("usage.ask_no_answer").into_owned(),
                         Ok(other) => format!("{other:?}"),
@@ -627,7 +633,7 @@ pub(crate) mod tests {
         assert_eq!(asks(), 1);
         std::fs::remove_dir_all(root).unwrap();
 
-        // 모르는 모양: 값을 바꾸지 않는다 (알려 온 값 그대로)
+        // 모르는 모양: 값을 바꾸지 않는다 (알려 온 값 그대로). 같은 계정이라 떠 있는 다른 claude에는 묻지 않는다 (다시 본 검토 N1)
         let agent = Scripted::new(|req| match req {
             ControlRequest::Usage => Ok(ControlReply::Usage(None)),
             _ => Err(ControlError::Unsupported),
@@ -635,7 +641,9 @@ pub(crate) mod tests {
         let (hub, root) = hub_with(&agent);
         std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\n").unwrap();
         let a = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let other = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
         hub.prompt(&a, "질문".into(), &Author::user(None)).unwrap();
+        hub.prompt(&other, "질문".into(), &Author::user(None)).unwrap();
         for t in hub.refresh_usage(None) {
             t.await.unwrap();
         }

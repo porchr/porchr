@@ -111,7 +111,7 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 | `theme` | 글 | `"terminal"` | 테마 이름. [테마](#테마) 참고 |
 | `icons` | `"plain"`, `"nerd"` | `"plain"` | `nerd`면 Nerd Font 글리프를 쓴다 (세션 상태, 트리 폴더, 도구, 블록 머리표, 에이전트 줄). 글꼴은 터미널이 정한다 |
 | `transparent` | bool | `false` | 테마의 바탕색(`Normal`의 bg)을 칠하지 않는다. 떠 있는 창·고른 줄·찾기 칠하기의 바탕은 그대로. 창의 불투명도는 터미널이 정한다 (Ghostty `background-opacity`): 터미널은 칠한 칸에 투명도를 주지 않아서 바탕을 칠하는 테마(catppuccin)에서는 비치지 않는다 |
-| `hyperlinks` | `"auto"`, `"always"`, `"never"` | `"auto"` | 대화 창 링크(링크 글과 보이는 주소, 표 안 링크, 글 속 맨 `http(s)://` 주소)를 Cmd+클릭으로 여는 OSC 8 하이퍼링크로. `auto`: Claude Code가 하이퍼링크를 쓰는 터미널에서 켠다 (Ghostty·iTerm2·WezTerm·kitty·VS Code·Alacritty 등, tmux 3.4 이상 안). `FORCE_HYPERLINK=0`·`1`이 먼저. tmux 안이면 바깥 터미널에 `hyperlinks` 기능이 있어야 한다 (tmux.conf `set -as terminal-features ',xterm-ghostty:hyperlinks'`, porchr-ui README "tmux에서") |
+| `hyperlinks` | `"auto"`, `"always"`, `"never"` | `"auto"` | 대화 창 링크(링크 글과 보이는 주소, 표 안 링크, 글 속 맨 `http(s)://` 주소)를 Cmd+클릭으로 여는 OSC 8 하이퍼링크로. `auto`: Claude Code가 하이퍼링크를 쓰는 터미널에서 켠다 (Ghostty·iTerm2·WezTerm·kitty·VS Code·Alacritty 등, tmux 3.4 이상 안). `FORCE_HYPERLINK=0`·`1`이 먼저. `true`·`false`는 `always`·`never`로 읽는다. tmux 안이면 바깥 터미널에 `hyperlinks` 기능이 있어야 한다 (tmux.conf `set -as terminal-features ',xterm-ghostty:hyperlinks'`, porchr-ui README "tmux에서") |
 
 ### [board]
 

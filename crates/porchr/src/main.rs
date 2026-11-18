@@ -794,7 +794,7 @@ async fn cmd_ls(paths: &Paths) -> Result<()> {
     let folders = c.call_as::<_, FolderOrder>(method::FOLDER_ORDER, json!({})).await.map(|o| o.folders).unwrap_or_default();
     for i in tree_order(list, &folders) {
         let mode = match i.permission_mode.as_deref() {
-            Some(m) => m.to_string(),
+            Some(m) => text::mode_name(m).to_string(),
             // 세션 옵션이 없으면 claude를 처음 띄울 때 정한다 (ADR-0024)
             None if !i.started => t!("cli.ls.mode_at_launch").into_owned(),
             None => t!("cli.ls.mode_cli").into_owned(),

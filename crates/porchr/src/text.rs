@@ -33,9 +33,11 @@ impl Printer {
                     self.in_thought = true;
                 }
             }
-            EventBody::SessionState(_) => {
-                let s = summary(&ev.body);
-                if self.last_state.as_deref() != Some(s.as_str()) {
+            EventBody::SessionState(p) => {
+                let parts = state_parts(p);
+                // 글로 보일 칸이 없는 상태(이번 턴에 받은 글자 수 `turnChars`만, 모델 표시 이름만)는 찍지 않는다: 글·생각 사이에 빈 상태 줄이 끼지 않게
+                let s = t!("text.state", parts = parts.join(", ")).into_owned();
+                if !parts.is_empty() && self.last_state.as_deref() != Some(s.as_str()) {
                     self.in_thought = false;
                     self.last_state = Some(s.clone());
                     self.line(s);
@@ -95,52 +97,55 @@ fn first_text(content: Option<&Vec<ToolCallContent>>) -> String {
         .unwrap_or_default()
 }
 
+/// 상태 줄에 보일 칸들 (`[상태] …`). 이번 턴에 받은 글자 수(`turnChars`, porchr-ui 진행 줄의 토큰 수)는 글로 보이지 않는다
+fn state_parts(p: &porchr_proto::SessionStatePatch) -> Vec<String> {
+    let mut parts = vec![];
+    if let Some(s) = p.state {
+        parts.push(s.name().into());
+    }
+    if let Some(m) = &p.model {
+        parts.push(t!("text.state.model", model = m).into_owned());
+    }
+    if let Some(l) = &p.login {
+        parts.push(if l == "subscription" { t!("text.state.login_subscription") } else { t!("text.state.login", login = l) }.into_owned());
+    }
+    if let Some(m) = &p.permission_mode {
+        parts.push(if m == "bypassPermissions" { t!("text.state.permission_mode_bypass", mode = m) } else { t!("text.state.permission_mode", mode = m) }.into_owned());
+    }
+    if let Some(t) = p.tools {
+        parts.push(t!("text.state.tools", n = t).into_owned());
+    }
+    if let Some(m) = &p.mcp_servers {
+        let waiting = m.iter().filter(|s| s.status == "pending").count();
+        parts.push(if waiting > 0 { t!("text.state.mcp_connecting", n = m.len(), connecting = waiting) } else { t!("text.state.mcp", n = m.len()) }.into_owned());
+    }
+    if let Some(v) = &p.agent_version {
+        parts.push(format!("CLI {v}"));
+    }
+    if let Some(e) = &p.effort {
+        parts.push(match &e.level {
+            Some(l) => t!("text.state.effort", level = l),
+            None => t!("text.state.effort_none"),
+        }.into_owned());
+    }
+    // 작업마다 종류(서브에이전트면 그 종류)와 설명, 받은 그대로 (로드맵 8b3)
+    if let Some(b) = &p.background_tasks {
+        parts.push(if b.is_empty() {
+            t!("text.state.background_none").into_owned()
+        } else {
+            let tasks: Vec<String> = b
+                .iter()
+                .map(|t| format!("{} {}", t.subagent_type.as_deref().unwrap_or(&t.task_type), t.description.as_deref().unwrap_or("")).trim_end().to_string())
+                .collect();
+            t!("text.state.background", n = b.len(), tasks = tasks.join(" · ")).into_owned()
+        });
+    }
+    parts
+}
+
 fn summary(b: &EventBody) -> String {
     match b {
-        EventBody::SessionState(p) => {
-            let mut parts = vec![];
-            if let Some(s) = p.state {
-                parts.push(s.name().into());
-            }
-            if let Some(m) = &p.model {
-                parts.push(t!("text.state.model", model = m).into_owned());
-            }
-            if let Some(l) = &p.login {
-                parts.push(if l == "subscription" { t!("text.state.login_subscription") } else { t!("text.state.login", login = l) }.into_owned());
-            }
-            if let Some(m) = &p.permission_mode {
-                parts.push(if m == "bypassPermissions" { t!("text.state.permission_mode_bypass", mode = m) } else { t!("text.state.permission_mode", mode = m) }.into_owned());
-            }
-            if let Some(t) = p.tools {
-                parts.push(t!("text.state.tools", n = t).into_owned());
-            }
-            if let Some(m) = &p.mcp_servers {
-                let waiting = m.iter().filter(|s| s.status == "pending").count();
-                parts.push(if waiting > 0 { t!("text.state.mcp_connecting", n = m.len(), connecting = waiting) } else { t!("text.state.mcp", n = m.len()) }.into_owned());
-            }
-            if let Some(v) = &p.agent_version {
-                parts.push(format!("CLI {v}"));
-            }
-            if let Some(e) = &p.effort {
-                parts.push(match &e.level {
-                    Some(l) => t!("text.state.effort", level = l),
-                    None => t!("text.state.effort_none"),
-                }.into_owned());
-            }
-            // 작업마다 종류(서브에이전트면 그 종류)와 설명, 받은 그대로 (로드맵 8b3)
-            if let Some(b) = &p.background_tasks {
-                parts.push(if b.is_empty() {
-                    t!("text.state.background_none").into_owned()
-                } else {
-                    let tasks: Vec<String> = b
-                        .iter()
-                        .map(|t| format!("{} {}", t.subagent_type.as_deref().unwrap_or(&t.task_type), t.description.as_deref().unwrap_or("")).trim_end().to_string())
-                        .collect();
-                    t!("text.state.background", n = b.len(), tasks = tasks.join(" · ")).into_owned()
-                });
-            }
-            t!("text.state", parts = parts.join(", ")).into_owned()
-        }
+        EventBody::SessionState(p) => t!("text.state", parts = state_parts(p).join(", ")).into_owned(),
         EventBody::UserMessageChunk(c) => format!("> {}", c.as_text().unwrap_or("")),
         EventBody::ToolCall(t) if t.parent_tool_call_id().is_some() => t!("text.subagent_tool", title = t.title).into_owned(),
         EventBody::ToolCall(t) => t!("text.tool", title = t.title).into_owned(),
@@ -611,6 +616,17 @@ mod tests {
         assert_eq!(summary(&EventBody::SessionState(p)), "[상태] effort xhigh, 백그라운드 작업 2개: general-purpose 번역 · local_bash Build core");
         let p = SessionStatePatch { effort: Some(AppliedEffort { level: None }), background_tasks: Some(vec![]), ..Default::default() };
         assert_eq!(summary(&EventBody::SessionState(p)), "[상태] effort 없음, 백그라운드 작업 없음");
+    }
+
+    /// 로드맵 U-e (porchr#8): 이번 턴에 받은 글자 수만 든 상태는 상태 줄이 되지 않는다 (글을 받는 동안 0.5초마다 온다)
+    #[test]
+    fn turn_chars_alone_is_not_a_state_line() {
+        ko();
+        use porchr_proto::SessionStatePatch;
+        assert!(state_parts(&SessionStatePatch { turn_chars: Some(1234), ..Default::default() }).is_empty());
+        assert!(state_parts(&SessionStatePatch { model_name: Some("Opus 5.5".into()), ..Default::default() }).is_empty());
+        let p = SessionStatePatch { tools: Some(3), turn_chars: Some(1234), ..Default::default() };
+        assert_eq!(summary(&EventBody::SessionState(p)), "[상태] 도구 3개");
     }
 
     /// 로드맵 U-b2 검토 R7: 이름 없음으로 바뀌면 출처를 말하지 않는다

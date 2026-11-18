@@ -2102,9 +2102,12 @@ pass "fork: 첫 턴 전에 끝나면 다시 fork, 대화가 없는 세션은 for
 # 출처 (porchr#10): 이어받은 세션은 adoptedFrom(이벤트 agent_session_adopted의 값에서 폴더를 뺀 것), fork한 세션은 forkedFrom, 앞 세션은
 # forkedTo(연 차례, 늘면 앞 세션의 sessions.changed). fork로 이어받은 세션은 첫 턴 끝에 forkAgentSession이 지워져도 남는다. fork한 세션을
 # 지워도 앞 세션의 forkedTo에서 빼지 않는다. 다른 새 세션은 출처가 없다. 코어가 쓴 session.json에는 originsFilled
-python3 -I - "$PORCHR_SOCKET" "$P1" > "$TMP/forked-to.txt" <<'PY' &
+# 듣는 연결: 코어는 연결을 받자마자 목록 알림을 구독한다. 요청 하나의 답을 받은 뒤 ready 파일을 쓴다 (셸은 그것을 기다린다)
+rm -f "$TMP/forked-to.ready"
+python3 -I - "$PORCHR_SOCKET" "$P1" "$TMP/forked-to.ready" > "$TMP/forked-to.txt" <<'PY' &
 import json, socket, sys
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(15)
+s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": "session.list", "params": {}}) + "\n").encode())
 buf = b""
 while True:
     chunk = s.recv(65536)
@@ -2114,12 +2117,15 @@ while True:
     while b"\n" in buf:
         line, buf = buf.split(b"\n", 1)
         m = json.loads(line)
+        if m.get("id") == 1:
+            open(sys.argv[3], "w").write("ready")
         if m.get("method") == "sessions.changed" and m["params"]["sessionId"] == sys.argv[2] and len(m["params"].get("forkedTo", [])) == 4:
             print(json.dumps(m["params"]["forkedTo"]), flush=True)
             sys.exit(0)
 PY
 LISTEN=$!
-sleep 0.3
+for _ in $(seq 1 100); do [ -s "$TMP/forked-to.ready" ] && break; sleep 0.05; done
+[ -s "$TMP/forked-to.ready" ] || fail "목록 알림을 듣는 연결이 붙지 못했다"
 Q3="$("$BIN" fork "$P1")" || fail "porchr fork: $Q3"
 wait "$LISTEN" || fail "fork하면 앞 세션의 sessions.changed에 forkedTo가 는다: $(cat "$TMP/forked-to.txt")"
 [ "$(cat "$TMP/forked-to.txt")" = "[\"$FK\", \"$Q1\", \"$Q2\", \"$Q3\"]" ] || fail "sessions.changed의 forkedTo (연 차례): $(cat "$TMP/forked-to.txt")"

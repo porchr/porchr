@@ -642,7 +642,7 @@ fn cmd_raw(paths: &Paths, key: &str) -> Result<()> {
 /// 입력을 보내는 명령(질문, 답, 멈추기, 이름 바꾸기)의 연결: hello로 이름을 알린다. 원본 입력 줄의 `client`가 된다 (ADR-0031 Q3)
 async fn connect_named(paths: &Paths, autostart: bool) -> Result<Client> {
     let mut c = Client::connect(paths, autostart).await?;
-    c.hello("porchr-cli").await?;
+    c.hello(porchr_proto::rpc::CLI_CLIENT).await?;
     Ok(c)
 }
 
@@ -652,7 +652,7 @@ async fn cmd_status(paths: &Paths, json: bool) -> Result<()> {
     }
     match Client::connect(paths, false).await {
         Ok(mut c) => {
-            let h = c.hello("porchr-cli").await?;
+            let h = c.hello(porchr_proto::rpc::CLI_CLIENT).await?;
             let list: Vec<SessionInfo> = c.call_as(method::SESSION_LIST, json!({})).await?;
             let running = list.iter().filter(|i| i.state.in_turn()).count();
             println!("{}", t!("cli.status.running", version = h.core_version, protocol = h.protocol, agents = h.agents.join(", ")));
@@ -683,7 +683,7 @@ async fn cmd_status_json(paths: &Paths) -> Result<()> {
     // 붙었으면 돌고 있다. 말이 통하지 않아도(판이 다른 코어 등) running이고 까닭은 error에 (설치 스크립트가 지우기를 멈추게)
     if let Ok(mut c) = Client::connect(paths, false).await {
         out["core"] = json!({ "running": true });
-        match c.hello("porchr-cli").await {
+        match c.hello(porchr_proto::rpc::CLI_CLIENT).await {
             Ok(h) => {
                 out["core"]["version"] = json!(h.core_version);
                 out["core"]["protocol"] = json!(h.protocol);
@@ -1054,7 +1054,8 @@ fn handoff_state(h: &porchr_proto::FlowHandoffInfo) -> String {
 async fn cmd_usage(paths: &Paths, json: bool) -> Result<()> {
     use porchr_proto::rpc::UsageResult;
     let mut c = Client::connect(paths, true).await?;
-    let r: UsageResult = c.call_as(method::USAGE_GET, json!({})).await.map_err(usage_error)?;
+    // 떠 있는 claude에 물은 새 값을 기다렸다가 (로드맵 U-g: 한 번 찍고 끝나서. 옛 코어는 인자를 보지 않는다)
+    let r: UsageResult = c.call_as(method::USAGE_GET, porchr_proto::rpc::UsageGetParams { wait: true }).await.map_err(usage_error)?;
     if json {
         println!("{}", serde_json::to_string(&r)?);
     } else {
@@ -1215,7 +1216,8 @@ async fn find_elicitation(c: &mut Client, session: &str, request: Option<&str>) 
 }
 
 async fn cmd_events(paths: &Paths, session: String, after: u64, follow: bool, text_out: bool) -> Result<()> {
-    let mut c = Client::connect(paths, true).await?;
+    // 이름을 댄다: 코어는 porchr CLI의 구독으로는 구독 사용량을 새로 고치지 않는다 (로드맵 U-g)
+    let mut c = connect_named(paths, true).await?;
     let r: SubscribeResult =
         c.call_as(method::EVENTS_SUBSCRIBE, SubscribeParams { session_id: session, after_seq: Some(after) }).await?;
     if !follow && r.last_seq <= after {

@@ -34,6 +34,7 @@ mod flow;
 mod mailbox;
 mod tree;
 pub use tree::clean_title;
+pub use control::USAGE_WAIT;
 pub use mailbox::{MAX_RUNNING_SUBS, RATE_MAX, RATE_WINDOW_MS};
 
 pub struct Hub {

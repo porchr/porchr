@@ -98,7 +98,9 @@ pub mod method {
     /// 세션을 넘어 찾는다 (ADR-0026). params: [`SearchParams`](crate::rpc::SearchParams), result: [`SearchResult`](crate::rpc::SearchResult)
     pub const SEARCH_QUERY: &str = "search.query";
     /// 에이전트마다 가장 최근의 구독 사용률 (로드맵 U-c): 코어가 모든 세션의 `rate_limit` 이벤트에서 모은다 (코어가 다시 떠도 남는다).
-    /// 에이전트가 아직 한 번도 알리지 않았으면 그 에이전트는 없다. 인자 없음, result: [`UsageResult`]
+    /// 에이전트가 아직 한 번도 알리지 않았으면 그 에이전트는 없다. 부르면 코어가 떠 있는 에이전트 CLI에 새 값을 묻는다 (로드맵 U-g, 간격 안에는
+    /// 묻지 않는다): 기본은 지금 값을 바로 돌려주고 새 값은 `usage.changed`로, `wait`면 물은 답을 몇 초까지 기다린 뒤 돌려준다.
+    /// params: [`UsageGetParams`] (없어도 된다), result: [`UsageResult`]
     pub const USAGE_GET: &str = "usage.get";
     /// 처음 실행 창의 답과 새 세션에 넘길 권한 모드 (ADR-0024). 인자 없음, 결과 `SetupResult`
     pub const SETUP_GET: &str = "setup.get";
@@ -231,11 +233,15 @@ pub struct Notification {
     pub params: Value,
 }
 
+/// porchr CLI가 `core.hello`에 대는 이름. 코어는 이 이름의 연결이 세션을 구독할 때는 구독 사용률을 새로 고치지 않는다 (로드맵 U-g: `porchr prompt
+/// --wait`·`porchr events`는 사용량을 보는 화면이 아니다. `porchr usage`는 `usage.get`으로 묻는다)
+pub const CLI_CLIENT: &str = "porchr-cli";
+
 /// `core.hello`. 클라이언트는 붙자마자 보내고, 프로토콜 버전이 다르면 사용자에게 알린다 (ADR-0012)
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HelloParams {
-    /// 예: "porchr-ui", "porchr-cli"
+    /// 예: "porchr-ui", [`CLI_CLIENT`]
     pub client: String,
     pub version: String,
     /// 클라이언트가 아는 프로토콜 버전
@@ -813,6 +819,16 @@ pub struct ForkResult {
     pub session_id: String,
     /// fork한 앞 세션
     pub forked_from: String,
+}
+
+/// `usage.get`의 인자 (로드맵 U-g). 옛 클라이언트의 `{}`도 된다
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageGetParams {
+    /// 떠 있는 에이전트 CLI에 물은 답을 기다렸다가 돌려준다 (CLI `porchr usage`: 한 번 찍고 끝나서). 묻지 않으면(간격 안, 떠 있는 CLI가 없다)
+    /// 바로 돌려준다. 기본은 기다리지 않는다 (UI는 `usage.changed`를 받는다)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wait: bool,
 }
 
 /// `usage.get`의 결과

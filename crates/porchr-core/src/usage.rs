@@ -68,9 +68,13 @@ impl UsageStore {
     }
 
     /// 코어가 CLI에 물어 받은 값 (로드맵 U-g): 앞 값과 합친다 ([`merge`]). 받은 때·세션은 답을 받은 때와 답한 프로세스의 세션. 나머지는
-    /// [`Self::note`]와 같다 (내용이 앞 값과 다를 때만 쓰고 `changed`)
-    pub fn note_asked(&self, agent: &str, got: &RateLimit, ts: u64, session_id: &str, changed: impl FnOnce(&AgentUsage)) {
+    /// [`Self::note`]와 같다 (내용이 앞 값과 다를 때만 쓰고 `changed`). 물은 뒤(`asked_at` 뒤)에 에이전트가 알린 값이 이미 왔으면 그것이 더
+    /// 새롭다: 답은 버린다 (도는 턴의 이벤트를 늦게 온 답이 되돌리지 않게, 합치기 전 검토 R4)
+    pub fn note_asked(&self, agent: &str, got: &RateLimit, ts: u64, asked_at: u64, session_id: &str, changed: impl FnOnce(&AgentUsage)) {
         let mut g = self.agents.lock().unwrap();
+        if g.latest.get(agent).is_some_and(|u| u.source == UsageSource::Event && u.ts >= asked_at) {
+            return;
+        }
         let rate_limit = merge(g.latest.get(agent).map(|u| &u.rate_limit), got);
         let now = AgentUsage { agent: agent.to_string(), rate_limit, ts, session_id: session_id.to_string(), source: UsageSource::GetUsage };
         self.put(&mut g, now, changed);
@@ -86,6 +90,14 @@ impl UsageStore {
         }
         g.asked.insert(agent.to_string(), now_ms);
         true
+    }
+
+    /// 물으려다 아무 프로세스에도 보내지 못했다: `claim_ask`가 적은 그 물은 때를 지운다 (다음 계기에 다시 묻게, 합치기 전 검토 R5)
+    pub fn release_ask(&self, agent: &str, asked_at: u64) {
+        let mut g = self.agents.lock().unwrap();
+        if g.asked.get(agent) == Some(&asked_at) {
+            g.asked.remove(agent);
+        }
     }
 
     /// 그 에이전트에 묻기가 실패했다: 코어가 뜬 동안 처음이면 true (코어 기록에 한 번만 남긴다)
@@ -123,14 +135,18 @@ fn window_rank(name: &str) -> (u8, &str) {
     }
 }
 
-/// 코어가 물은 답(`got`)을 앞 값(`prev`)과 합친다 (로드맵 U-g). 답의 창(쓴 비율·풀리는 때)이 이긴다. 답이 주지 않는 것은 앞 값에서:
+/// 코어가 물은 답(`got`)을 앞 값(`prev`)과 합친다 (로드맵 U-g). 답의 창(쓴 비율·풀리는 때)이 이긴다. 받는 창은 `five_hour`·`seven_day`와 앞 값에
+/// 이미 있는 창뿐이다 (그 밖은 실험 엔드포인트의 다른 칸일 수 있다: 이벤트가 알린 창 목록이 기준, 합치기 전 검토 R6). 답이 주지 않는 것은 앞 값에서:
 /// - 창마다 상태: 같은 창이고 풀리는 때가 같을 때만 (창이 풀려 새로 시작했으면 앞 상태는 낡았다)
 /// - 답에 없는 창: 앞 값 그대로 (다음 이벤트가 통째로 바꾼다)
 /// - 맨 위 상태·풀리는 때: 가장 가까운 한도(`limitType`)의 창이 답에 있고 풀리는 때가 바뀌었으면 상태는 비우고 풀리는 때는 그 창의 새 값,
 ///   아니면 앞 값
 /// - 가장 가까운 한도의 종류·추가 사용량: 앞 값
 fn merge(prev: Option<&RateLimit>, got: &RateLimit) -> RateLimit {
-    let Some(prev) = prev else { return got.clone() };
+    let known = |name: &str| matches!(name, "five_hour" | "seven_day") || prev.is_some_and(|p| p.windows.iter().any(|w| w.name == name));
+    let mut got = got.clone();
+    got.windows.retain(|w| known(&w.name));
+    let Some(prev) = prev else { return got };
     let before = |name: &str| prev.windows.iter().find(|p| p.name == name);
     let renewed = |w: &RateWindow| before(&w.name).is_some_and(|p| p.resets_at != w.resets_at);
     let mut windows: Vec<RateWindow> = got
@@ -260,17 +276,32 @@ mod tests {
         note(&u, "claude", &rate(0.09), 10, "s1");
         let mut seen = vec![];
         // 이벤트와 같은 값(같은 계정 값): 알리지 않고 받은 때·세션·출처만
-        u.note_asked("claude", &asked(&[("five_hour", 0.09, 1794733800), ("seven_day", 0.22, 1795021200)]), 20, "s2", |a| seen.push(a.clone()));
+        u.note_asked("claude", &asked(&[("five_hour", 0.09, 1794733800), ("seven_day", 0.22, 1795021200)]), 20, 15, "s2", |a| seen.push(a.clone()));
         assert!(seen.is_empty());
         let now = &u.get().agents[0];
         assert_eq!((now.ts, now.session_id.as_str(), now.source, &now.rate_limit), (20, "s2", UsageSource::GetUsage, &rate(0.09)));
         // 바깥에서 쓴 몫: 알린다
-        u.note_asked("claude", &asked(&[("five_hour", 0.45, 1794733800), ("seven_day", 0.22, 1795021200)]), 30, "s2", |a| seen.push(a.clone()));
+        u.note_asked("claude", &asked(&[("five_hour", 0.45, 1794733800), ("seven_day", 0.22, 1795021200)]), 30, 25, "s2", |a| seen.push(a.clone()));
         assert_eq!(seen.iter().map(|a| (a.rate_limit.five_hour, a.source)).collect::<Vec<_>>(), [(Some(0.45), UsageSource::GetUsage)]);
         assert_eq!(seen[0].rate_limit.windows[0].status.as_deref(), Some("allowed"), "창 상태는 앞 값");
         // 그 뒤 이벤트는 통째로 바꾼다
         note(&u, "claude", &rate(0.46), 40, "s1");
         assert_eq!(u.get().agents[0].source, UsageSource::Event);
+        // 물은 뒤(35)에 이벤트(40)가 이미 왔으면 늦게 온 답은 버린다 (합치기 전 검토 R4)
+        u.note_asked("claude", &asked(&[("five_hour", 0.44, 1794733800)]), 50, 35, "s2", |a| seen.push(a.clone()));
+        assert_eq!((u.get().agents[0].rate_limit.five_hour, u.get().agents[0].ts), (Some(0.46), 40));
+        assert_eq!(seen.len(), 1);
+    }
+
+    /// 합치기 전 검토 R6: 답의 창은 five_hour·seven_day와 앞 값에 이미 있는 창만 받는다 (실험 엔드포인트의 다른 칸이 들락날락하지 않게)
+    #[test]
+    fn asked_values_only_refresh_known_windows() {
+        let got = asked(&[("five_hour", 0.1, 1794733800), ("tangelo", 0.3, 1795021200)]);
+        assert_eq!(merge(None, &got).windows.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["five_hour"]);
+        let mut prev = rate(0.09);
+        prev.windows.push(RateWindow { name: "tangelo".into(), utilization: Some(0.2), resets_at: Some(1795021200), status: None });
+        let names: Vec<(String, Option<f64>)> = merge(Some(&prev), &got).windows.into_iter().map(|w| (w.name, w.utilization)).collect();
+        assert_eq!(names, [("five_hour".into(), Some(0.1)), ("seven_day".into(), Some(0.22)), ("tangelo".into(), Some(0.3))], "이벤트가 알린 창이면 받는다");
     }
 
     #[test]
@@ -284,6 +315,12 @@ mod tests {
         note(&u, "claude", &rate(0.1), 1_100_000, "s1");
         assert!(!u.claim_ask("claude", 1_110_000, 30_000));
         assert!(u.claim_ask("claude", 1_130_000, 30_000));
+        // 보내지 못했으면 그 차례를 되돌린다 (다른 때 적은 것은 그대로, 합치기 전 검토 R5)
+        assert!(u.claim_ask("codex", 1_200_000, 30_000));
+        u.release_ask("codex", 1_199_999);
+        assert!(!u.claim_ask("codex", 1_200_001, 30_000), "다른 때의 되돌리기는 하지 않는다");
+        u.release_ask("codex", 1_200_000);
+        assert!(u.claim_ask("codex", 1_200_002, 30_000));
         // 실패는 에이전트마다 한 번만 기록에
         assert!(u.first_failure("claude"));
         assert!(!u.first_failure("claude"));

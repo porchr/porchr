@@ -25,6 +25,9 @@ export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
 export PORCHR_FAKE_ARGV_LOG="$TMP/argv.log" PORCHR_FAKE_ENV_LOG="$TMP/env.log"
 # 사용자의 실제 설정(~/.config/porchr/config.toml)이 시험에 끼어들지 않게 한다
 export PORCHR_CONFIG="$TMP/config.toml"
+# 구독 사용량 새로 고침(로드맵 U-g: 구독·usage.get 때 떠 있는 claude에 get_usage)의 간격을 길게: 다른 장면의 사용량 값·받은 때·제어 요청 수를
+# 흔들지 않게. 그 장면만 줄인다 (받은 값이 없을 때의 첫 묻기는 그대로 일어난다)
+export PORCHR_TEST_USAGE_REFRESH_MS=3600000
 # 에이전트 기록 (ADR-0038): 코어는 띄운 claude가 보는 자리를 읽는다 (CLAUDE_CONFIG_DIR는 자식에게 빼므로 $HOME/.claude). 사용자의 진짜
 # ~/.claude를 시험이 읽거나 쓰지 않게 HOME과 CLAUDE_CONFIG_DIR를 $TMPDIR 아래 시험 폴더의 빈 폴더 하나로. 가짜 claude는 거기에 기록을 쓴다 (첫 글부터)
 export HOME="$TMP/home" CLAUDE_CONFIG_DIR="$TMP/home/.claude" PORCHR_FAKE_HISTORY=1
@@ -1469,7 +1472,7 @@ while True:
 PY
 }
 # 그 세션(대화 id)에 가짜 claude가 받은 제어 요청 (띄울 때 늘 보내는 셋은 빼고)
-controls() { python3 -I -c 'import json,sys; print(" ".join(r["subtype"] for r in map(json.loads,open(sys.argv[1])) if r["session"]==sys.argv[2] and r["subtype"] not in ("initialize","mcp_status","get_settings")))' "$TMP/control.log" "$1" 2>/dev/null || true; }
+controls() { python3 -I -c 'import json,sys; print(" ".join(r["subtype"] for r in map(json.loads,open(sys.argv[1])) if r["session"]==sys.argv[2] and r["subtype"] not in ("initialize","mcp_status","get_settings","get_context_usage","get_usage")))' "$TMP/control.log" "$1" 2>/dev/null || true; }
 # 원본의 in 줄 중 그 제어 요청: "by client 요청" 줄마다
 raw_controls() { python3 -I - "$TMP/state/sessions/$1/raw.jsonl" "$2" <<'PY'
 import json, sys
@@ -1915,7 +1918,7 @@ U="$(rpc usage.get '{}')"
 sleep 0.5
 [ "$(gu_asks "$G1")" = "$((BEFORE + 1))" ] || fail "간격 안에는 다시 묻지 않는다: $(gu_asks "$G1")"
 grep -q '"source": "get_usage"' <<<"$U" || fail "usage.get에 출처: $U"
-grep -q 'get_usage' "$TMP/state/sessions/$G1/events.jsonl" && fail "get_usage는 세션 이벤트로 남지 않는다 (원본에만)"
+[ "$(grep 'get_usage' "$TMP/state/sessions/$G1/events.jsonl" | grep -vc '"kind":"agent_launch"')" = 0 ] || fail "get_usage는 세션 이벤트로 남지 않는다 (원본에만, agent_launch의 controlRequests 목록 빼고)"
 # usage.get도 계기다: 지금 값을 바로 돌려주고, 새 값은 usage.changed로
 python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["rate_limits"]["five_hour"]["utilization"]=50; json.dump(d, open(sys.argv[1],"w"))' "$GU_FILE"
 sleep 1.6
@@ -1923,9 +1926,21 @@ U="$(rpc usage.get '{}')"
 grep -q '"fiveHour": 0.45' <<<"$U" || fail "usage.get은 답을 기다리지 않는다: $U"
 wait_for '[ "$(ug_notes)" -ge 2 ]' || fail "usage.get 뒤 새 값: $(cat "$TMP/ug-notes.jsonl")"
 grep -q '"fiveHour": 0.5,' <<<"$(tail -1 "$TMP/ug-notes.jsonl")" || fail "50%: $(tail -1 "$TMP/ug-notes.jsonl")"
-# 출처는 usage.json·porchr usage에도
 grep -q '"source":"get_usage"' "$TMP/state/usage.json" || fail "usage.json에 출처: $(cat "$TMP/state/usage.json")"
-grep -q "get_usage" <<<"$("$BIN" usage)" || fail "porchr usage에 출처: $("$BIN" usage)"
+# porchr CLI의 구독(porchr events --follow, porchr prompt --wait)은 묻지 않는다 (사용량을 보는 화면이 아니다, 합치기 전 검토 R2)
+sleep 1.6
+N0="$(gu_asks "$G1")"
+"$BIN" events "$G2" --follow > /dev/null 2>&1 &
+CLI_FOLLOW=$!
+sleep 0.5
+kill "$CLI_FOLLOW" 2>/dev/null || true
+wait "$CLI_FOLLOW" 2>/dev/null || true
+[ "$(gu_asks "$G1")" = "$N0" ] || fail "CLI 구독은 묻지 않는다: $N0 → $(gu_asks "$G1")"
+# porchr usage는 물은 답을 기다렸다가 찍는다 (usage.get {wait: true}, 합치기 전 검토 R3). 출처도
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["rate_limits"]["five_hour"]["utilization"]=55; json.dump(d, open(sys.argv[1],"w"))' "$GU_FILE"
+UT="$("$BIN" usage)"
+grep -q "five_hour *55%" <<<"$UT" && grep -q "get_usage" <<<"$UT" || fail "porchr usage는 새로 물은 값과 출처: $UT"
+[ "$(gu_asks "$G1")" = "$((N0 + 1))" ] || fail "porchr usage가 물었다: $(gu_asks "$G1")"
 # 떠 있는 claude가 없으면 묻지 않고 띄우지도 않는다
 "$BIN" close "$G1" > /dev/null
 wait_for '[ "$(sstate "$G1")" = exited ]' || fail "close 뒤: $(sstate "$G1")"
@@ -1938,8 +1953,9 @@ sleep 0.5
 [ "$(sstate "$G1")" = exited ] || fail "G1은 끝난 그대로: $(sstate "$G1")"
 kill "$GLISTEN" 2>/dev/null || true
 "$BIN" stop > /dev/null
-unset PORCHR_TEST_USAGE_REFRESH_MS PORCHR_FAKE_USAGE_FILE PORCHR_FAKE_GET_USAGE_FILE
-pass "구독 사용량 새로 고침: 구독·usage.get 때 떠 있는 claude에 get_usage(간격 안에는 한 번, 다른 세션의 claude도, 없으면 묻지 않고 띄우지 않는다), 답은 합쳐 usage.changed(출처 get_usage), 세션 이벤트에 없음"
+export PORCHR_TEST_USAGE_REFRESH_MS=3600000
+unset PORCHR_FAKE_USAGE_FILE PORCHR_FAKE_GET_USAGE_FILE
+pass "구독 사용량 새로 고침: 구독·usage.get 때 떠 있는 claude에 get_usage(간격 안에는 한 번, 다른 세션의 claude도, CLI 구독은 묻지 않는다, 없으면 묻지 않고 띄우지 않는다), 답은 합쳐 usage.changed(출처 get_usage), porchr usage는 답을 기다린다, 세션 이벤트에 없음"
 
 # 에이전트 세션 이어받기·fork (ADR-0038). 바깥(터미널)의 Claude Code 세션은 기록 파일을 손으로 쓴다 (진짜 2.1.325 줄 모양을 줄인 것).
 # porchr 밖에서 열고 있는 프로세스는 살아 있는 sleep의 pid로 sessions/<pid>.json을 쓴다 (procStart = `LC_ALL=C TZ=UTC ps -o lstart=` 글)

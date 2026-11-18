@@ -218,37 +218,63 @@ impl Hub {
 
     /// 구독 사용률 새로 고침 (로드맵 U-g, porchr#14). 에이전트가 알리는 값은 그 CLI가 API를 부를 때만 와서, porchr 세션이 쉬는 동안 바깥에서
     /// 쓴 몫이 안 보인다. 그래서 UI가 세션을 구독할 때(`subscribed`: 붙을 때·세션을 바꿀 때, 그 세션의 에이전트)·`usage.get` 때(None: 떠 있는
-    /// 에이전트마다) 떠 있는 에이전트 프로세스 하나에 묻는다: 구독한 세션의 프로세스가 있으면 그것, 없으면 같은 에이전트의 떠 있는 다른 세션의 것.
-    /// 사용률만 위해 띄우지 않는다 (띄우면 사용자 훅이 돈다). 에이전트마다 [`USAGE_REFRESH_GAP`] 안에는 다시 묻지 않는다 (마지막으로 물은 때·
-    /// 받은 값에서). 답은 기다리지 않는다 (부른 쪽의 답을 늦추지 않는다): 오면 앞 값과 합쳐 바뀌었으면 `usage.changed`. 모르는 모양·실패는
-    /// 알려 온 값 그대로 두고 코어 기록에 한 번만. 세션 이벤트로는 남기지 않는다 (그 대화의 일이 아니다. 원본에는 요청·답이 남는다)
-    pub(crate) fn refresh_usage(&self, subscribed: Option<&Arc<Session>>) {
+    /// 에이전트마다) 떠 있는 에이전트 프로세스에 묻는다: 구독한 세션의 프로세스가 먼저, 그다음 같은 에이전트의 떠 있는 다른 세션의 것 차례로
+    /// (보내지 못했거나 거절·답이 없으면 다음 것에, 합치기 전 검토 R5). 사용률만 위해 띄우지 않는다 (띄우면 사용자 훅이 돈다). 에이전트마다
+    /// [`USAGE_REFRESH_GAP`] 안에는 다시 묻지 않는다 (마지막으로 물은 때·받은 값에서). 아무 프로세스에도 보내지 못했으면 그 차례를 되돌린다.
+    /// 답은 따로 도는 작업에서 기다린다 (부른 쪽의 답을 늦추지 않는다: 기다릴 쪽은 돌려준 작업을 기다린다). 오면 앞 값과 합쳐 바뀌었으면
+    /// `usage.changed`. 모르는 모양·실패는 알려 온 값 그대로 두고 코어 기록에 한 번만. 세션 이벤트로는 남기지 않는다 (그 대화의 일이 아니다.
+    /// 원본에는 요청·답이 남는다). tokio 밖이면 묻지 않는다
+    pub(crate) fn refresh_usage(&self, subscribed: Option<&Arc<Session>>) -> Vec<tokio::task::JoinHandle<()>> {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else { return vec![] };
         let running: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().filter(|s| s.has_process()).cloned().collect();
         let agents: std::collections::BTreeSet<String> = match subscribed {
             Some(s) => [s.agent.clone()].into(),
             None => running.iter().map(|s| s.agent.clone()).collect(),
         };
+        let mut tasks = vec![];
         for agent in agents {
-            let pick = subscribed.filter(|s| s.agent == agent && s.has_process()).cloned().or_else(|| running.iter().find(|s| s.agent == agent).cloned());
-            let Some(s) = pick else { continue };
-            if !self.usage.claim_ask(&agent, crate::log::now_ms(), usage_gap_ms()) {
+            let first = subscribed.filter(|s| s.agent == agent && s.has_process()).cloned();
+            let first_id = first.as_ref().map(|f| f.id.clone());
+            let rest = running.iter().filter(|s| s.agent == agent && first_id.as_deref() != Some(s.id.as_str())).cloned();
+            let candidates: Vec<Arc<Session>> = first.into_iter().chain(rest).collect();
+            if candidates.is_empty() {
                 continue;
             }
-            let Some(answer) = s.with_process(|p| p.control(ControlRequest::Usage, &Author::porchr())) else { continue };
+            let asked_at = crate::log::now_ms();
+            if !self.usage.claim_ask(&agent, asked_at, usage_gap_ms()) {
+                continue;
+            }
             let (usage, changes) = (self.usage.clone(), self.changes_tx.clone());
-            when_answered(answer, USAGE_WAIT, move |r| match r {
-                Ok(ControlReply::Usage(Some(got))) => usage.note_asked(&agent, &got, crate::log::now_ms(), &s.id, |u| {
-                    let _ = changes.send(crate::session::SessionChange::Usage(Box::new(u.clone())));
-                }),
-                // 못 하는 어댑터: 조용히
-                Err(ControlError::Unsupported) => {}
-                other => {
+            tasks.push(rt.spawn(async move {
+                let mut sent = false;
+                for s in candidates {
+                    let Some(answer) = s.with_process(|p| p.control(ControlRequest::Usage, &Author::porchr())) else { continue };
+                    let r = wait_answer(answer, USAGE_WAIT).await;
+                    let why = match &r {
+                        Ok(ControlReply::Usage(Some(got))) => {
+                            usage.note_asked(&agent, got, crate::log::now_ms(), asked_at, &s.id, |u| {
+                                let _ = changes.send(crate::session::SessionChange::Usage(Box::new(u.clone())));
+                            });
+                            return;
+                        }
+                        // 못 하는 어댑터: 조용히 (보낸 것이 아니다)
+                        Err(ControlError::Unsupported) => continue,
+                        Ok(ControlReply::Usage(None)) => t!("usage.ask_unknown_answer").into_owned(),
+                        Err(ControlError::Refused { message, .. }) => message.clone(),
+                        Err(ControlError::NoAnswer) => t!("usage.ask_no_answer").into_owned(),
+                        Ok(other) => format!("{other:?}"),
+                    };
+                    sent = true;
                     if usage.first_failure(&agent) {
-                        plog!("{}", t!("usage.ask_failed", agent = agent, id = s.id, error = format!("{other:?}")));
+                        plog!("{}", t!("usage.ask_failed", agent = agent, id = s.id, error = why));
                     }
                 }
-            });
+                if !sent {
+                    usage.release_ask(&agent, asked_at);
+                }
+            }));
         }
+        tasks
     }
 
     /// 사용자 이름(지웠으면 그때 보이는 자동 이름)을 CLI에도 알린다 (CLI 쪽 이름도 porchr와 같게). CLI에 마지막으로 알린 이름과 같거나,
@@ -610,10 +636,34 @@ pub(crate) mod tests {
         std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\n").unwrap();
         let a = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
         hub.prompt(&a, "질문".into(), &Author::user(None)).unwrap();
-        hub.refresh_usage(None);
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        for t in hub.refresh_usage(None) {
+            t.await.unwrap();
+        }
         assert_eq!(agent.calls().iter().filter(|c| **c == ControlRequest::Usage).count(), 1, "usage.get이면 떠 있는 에이전트마다");
         assert!(hub.usage().agents.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+
+        // 구독한 세션의 CLI가 거절하면 떠 있는 다른 세션의 CLI에 (합치기 전 검토 R5: 옛 판과 새 판 claude가 섞여 떠 있을 때)
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let k = n.clone();
+        let agent = Scripted::new(move |req| match req {
+            ControlRequest::Usage if k.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 => {
+                Err(ControlError::Refused { message: "Unsupported control request subtype: get_usage".into(), code: None })
+            }
+            ControlRequest::Usage => Ok(ControlReply::Usage(Some(five(0.5)))),
+            _ => Err(ControlError::Unsupported),
+        });
+        let (hub, root) = hub_with(&agent);
+        std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\n").unwrap();
+        let a = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let c = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        hub.prompt(&a, "질문".into(), &Author::user(None)).unwrap();
+        hub.prompt(&c, "질문".into(), &Author::user(None)).unwrap();
+        for t in hub.refresh_usage(Some(&a)) {
+            t.await.unwrap();
+        }
+        assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 2, "거절 뒤 다음 것에");
+        assert_eq!(hub.usage().agents.iter().map(|u| (u.session_id.clone(), u.rate_limit.five_hour)).collect::<Vec<_>>(), [(c.id.clone(), Some(0.5))]);
         std::fs::remove_dir_all(root).unwrap();
     }
 

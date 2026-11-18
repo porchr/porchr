@@ -186,6 +186,9 @@
     "SetupSetParams": {
       "$ref": "#/$defs/SetupSetParams"
     },
+    "UsageGetParams": {
+      "$ref": "#/$defs/UsageGetParams"
+    },
     "UsageResult": {
       "$ref": "#/$defs/UsageResult"
     },
@@ -3214,7 +3217,7 @@
       "properties": {
         "client": {
           "type": "string",
-          "description": "예: \"porchr-ui\", \"porchr-cli\""
+          "description": "예: \"porchr-ui\", [`CLI_CLIENT`]"
         },
         "version": {
           "type": "string"
@@ -5492,6 +5495,16 @@
         "choice"
       ],
       "description": "`setup.set`"
+    },
+    "UsageGetParams": {
+      "type": "object",
+      "properties": {
+        "wait": {
+          "type": "boolean",
+          "description": "떠 있는 에이전트 CLI에 물은 답을 기다렸다가 돌려준다 (CLI `porchr usage`: 한 번 찍고 끝나서). 묻지 않으면(간격 안, 떠 있는 CLI가 없다)\n바로 돌려준다. 기본은 기다리지 않는다 (UI는 `usage.changed`를 받는다)"
+        }
+      },
+      "description": "`usage.get`의 인자 (로드맵 U-g). 옛 클라이언트의 `{}`도 된다"
     },
     "UsageResult": {
       "type": "object",

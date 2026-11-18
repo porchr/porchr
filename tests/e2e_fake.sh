@@ -1998,7 +1998,13 @@ REC_FR="$(find "$CLAUDE_CONFIG_DIR/projects" -name "$FR.jsonl")"
 python3 -I -c 'import json,sys; open(sys.argv[1],"a").write(json.dumps({"type":"assistant","message":{"role":"assistant","content":"바깥 답"},"entrypoint":"cli"})+"\n")' "$REC_FR"
 "$BIN" prompt "$FR" "바깥 뒤" --wait > /dev/null
 [ "$(argv_n)" = "$((N0 + 1))" ] && tail -1 "$PORCHR_FAKE_ARGV_LOG" | grep -qF -- "\"--resume\", \"$FR\"" || fail "새 대화도 바깥 턴이 있으면 이어 가기로 다시 띄운다"
-pass "떠 있는 동안 바깥에서 더한 턴: 보내기 전에 이어 가기로 다시 띄운다(한 번, 새 대화도), porchr 쪽 줄만 늘면 그대로"
+# fork한 대화는 앞 대화의 줄을 그 entrypoint째(터미널 대화면 cli) 베껴 만든다: 그것을 바깥 턴으로 보지 않는다 (같은 프로세스로 둘째 질문)
+FK="$("$BIN" fork "$P1")" || fail "porchr fork: $FK"
+N0="$(argv_n)"
+"$BIN" prompt "$FK" "fork 첫 질문" --wait > /dev/null
+"$BIN" prompt "$FK" "fork 둘째 질문" --wait > /dev/null
+[ "$(argv_n)" = "$((N0 + 1))" ] || fail "fork는 첫 턴 끝 뒤부터 본다: 베낀 앞 대화 줄로 다시 띄우지 않는다 ($(argv_n), 전 $N0)"
+pass "떠 있는 동안 바깥에서 더한 턴: 보내기 전에 이어 가기로 다시 띄운다(한 번, 새 대화도), porchr 쪽 줄만 늘면 그대로, fork가 베낀 줄은 바깥 턴이 아니다"
 
 # porchr 세션 fork (session.fork): 같은 폴더의 새 main, 띄우지 않는다, 다음 질문 때 --resume A --fork-session --session-id B,
 # 첫 턴 끝에 가르지 않는다, 서로를 가리키는 session_forked, 이름은 앞 세션 이름

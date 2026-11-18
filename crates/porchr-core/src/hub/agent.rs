@@ -453,8 +453,13 @@ mod tests {
         assert_eq!((spec.agent_session_id.as_str(), spec.resume), (s.id.as_str(), true), "이어 가기로 (바깥 턴까지 잇는다)");
         assert_eq!(agent.closed.load(std::sync::atomic::Ordering::SeqCst), 1, "쉬던 프로세스의 표준 입력을 닫았다");
         assert_eq!((last_prompt().as_deref(), s.state().in_turn(), s.record_mark()), (Some("셋째"), true, Some(220)), "새 프로세스로 보냈다");
-        agent.sink(0).exited(Some(0));
-        assert!(s.has_process() && s.state().in_turn(), "물린 프로세스가 끝나도 세션은 그대로");
+        // 물린 프로세스의 늦은 이벤트·끝남은 새 턴에 닿지 않는다
+        let old = agent.sink(0);
+        old.event(EventBody::TurnEnded(TurnEnded::new("end_turn", false)));
+        old.event(EventBody::SessionState(porchr_proto::SessionStatePatch { permission_mode: Some("plan".into()), ..Default::default() }));
+        old.exited(Some(0));
+        assert!(s.has_process() && s.state().in_turn(), "물린 프로세스가 끝나도 세션은 그대로 (새 턴이 돈다)");
+        assert_ne!(s.cli_mode().as_deref(), Some("plan"), "물린 프로세스의 상태는 세션에 오지 않는다");
         assert!(last_error(&s).is_none(), "다시 띄우는 것은 오류가 아니다");
         turn_end(&agent.sink(1), &s.id);
 
@@ -474,6 +479,42 @@ mod tests {
         agent.history.lock().unwrap().outside = None;
         hub.prompt(&s, "모른다".into(), &ui).unwrap();
         assert_eq!((spawns(), last_prompt().as_deref()), (3, Some("모른다")));
+        turn_end(&agent.sink(2), &s.id);
+
+        // 다시 띄우지 못했다 (그 사이 기록이 지워졌다): 프로세스가 없는 세션은 끝난 것으로
+        {
+            let mut h = agent.history.lock().unwrap();
+            h.outside = Some((true, 300));
+            h.presence.insert(s.id.clone(), crate::adapter::Presence::Absent);
+        }
+        assert_eq!(hub.prompt(&s, "지워졌다".into(), &ui).unwrap_err().code, code::AGENT_SESSION_MISSING);
+        assert_eq!((s.has_process(), s.state()), (false, porchr_proto::SessionState::Exited));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// fork한 대화는 첫 글 때 앞 대화의 줄을 그 entrypoint째 베껴 만든다: 첫 턴 끝까지는 보지 않고, 첫 턴 끝의 길이부터 본다
+    #[tokio::test]
+    async fn a_forked_conversation_is_marked_at_its_first_turn_end() {
+        let (agent, hub, root) = setup();
+        let ui = Author::user(None);
+        let a = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        hub.prompt(&a, "앞 대화".into(), &ui).unwrap();
+        turn_end(&agent.sink(0), &a.id);
+        agent.history.lock().unwrap().presence.insert(a.id.clone(), crate::adapter::Presence::Present);
+        let b = hub.resolve(&hub.fork(&a).unwrap().session_id).unwrap();
+        {
+            let mut h = agent.history.lock().unwrap();
+            h.record_len = Some(5000);
+            h.outside = Some((true, 5000));
+            h.outside_asked.clear();
+        }
+        hub.prompt(&b, "fork에서".into(), &ui).unwrap();
+        assert_eq!((agent.specs.lock().unwrap().len(), b.record_mark()), (2, None), "fork는 첫 턴 끝까지 보지 않는다");
+        turn_end(&agent.sink(1), &b.id);
+        assert_eq!(b.record_mark(), Some(5000), "첫 턴 끝의 길이 (베낀 앞 대화 줄은 그 앞이다)");
+        agent.history.lock().unwrap().outside = Some((false, 5200));
+        hub.prompt(&b, "둘째".into(), &ui).unwrap();
+        assert_eq!((agent.specs.lock().unwrap().len(), agent.history.lock().unwrap().outside_asked.clone()), (2, vec![5000]), "같은 프로세스로, 첫 턴 끝 뒤부터 본다");
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -170,13 +170,13 @@ hub.agent_session_open_send:
   en: "did not send: agent conversation %{id} is also open outside porchr (pid %{pid}, %{kind}, %{entrypoint}, folder %{cwd}) while this session's agent is running. Sending here too would mix the two conversations: close that process and send again, or fork this session"
   ko: "보내지 않았다: 이 세션의 에이전트가 떠 있는데 에이전트 대화 %{id}이 porchr 밖에서도 열려 있다 (pid %{pid}, %{kind}, %{entrypoint}, 폴더 %{cwd}). 여기서도 보내면 두 대화가 섞인다: 그 프로세스를 닫고 다시 보내거나 이 세션을 fork한다"
 hub.agent_session_changed_busy:
-  en: "did not send: agent conversation %{id} got turns outside porchr while this session's agent was running, but that agent is running background tasks, so porchr didn't restart it (restarting picks up the outside turns but ends those tasks). Send again after they finish, or end the agent process now (porchr close) and send again"
-  ko: "보내지 않았다: 이 세션의 에이전트가 떠 있는 동안 에이전트 대화 %{id}에 porchr 밖에서 턴을 더했는데, 그 에이전트가 백그라운드 작업을 돌리고 있어 다시 띄우지 않았다 (다시 띄우면 바깥 턴까지 잇지만 그 작업이 끝난다). 작업이 끝난 뒤 다시 보내거나, 지금 에이전트 프로세스를 끝내고(porchr close) 다시 보낸다"
+  en: "did not send: agent conversation %{id} got turns outside porchr while this session's agent was running, and that agent doesn't know them. porchr didn't restart it because it is running background tasks (restarting ends them). If they can end, end the agent process (porchr close) and send again: it restarts with the outside turns. If you wait for them instead, the agent may start a turn of its own when they finish and write without the outside turns"
+  ko: "보내지 않았다: 이 세션의 에이전트가 떠 있는 동안 에이전트 대화 %{id}에 porchr 밖에서 턴을 더했고, 그 에이전트는 그 턴을 모른다. 백그라운드 작업을 돌리고 있어 다시 띄우지 않았다 (다시 띄우면 그 작업이 끝난다). 끝나도 되면 에이전트 프로세스를 끝내고(porchr close) 다시 보낸다: 바깥 턴까지 잇게 다시 뜬다. 작업이 끝나기를 기다리면, 끝날 때 그 에이전트가 스스로 턴을 열어 바깥 턴 없이 쓸 수 있다"
 hub.agent_session_changed_relaunch:
   en: "session %{id}: agent conversation %{conversation} got turns outside porchr while the agent was running; restarting the idle agent so it continues with them"
   ko: "세션 %{id}: 에이전트가 떠 있는 동안 에이전트 대화 %{conversation}에 porchr 밖에서 턴을 더했다. 그 턴까지 잇게 쉬던 에이전트를 다시 띄운다"
 hub.retired_exited:
-  en: "session %{id}: the agent process porchr restarted it from ended (code %{code})"
+  en: "session %{id}: the old agent process that porchr replaced when restarting has ended (code %{code})"
   ko: "세션 %{id}: 다시 띄우며 물린 에이전트 프로세스가 끝났다 (코드 %{code})"
 hub.agent_session_taken:
   en: "did not start: agent conversation %{id} goes with porchr session %{owner} (one agent session goes with one porchr session only, the one made later)"
@@ -393,6 +393,9 @@ session.closed_withdrawn:
 session.closed_process_exited:
   en: "closed because the agent process exited"
   ko: "에이전트 프로세스가 끝나서 닫았다"
+session.closed_process_restarted:
+  en: "closed because porchr restarted the agent process (to pick up turns added outside porchr)"
+  ko: "porchr가 에이전트 프로세스를 다시 띄워서 닫았다 (porchr 밖에서 더한 턴을 잇게)"
 session.turn_interrupted:
   en: "session %{id}: the previous core stopped mid-turn; closing the turn as core_restarted"
   ko: "세션 %{id}: 지난 코어가 턴 도중에 끝났다. 턴을 core_restarted로 닫는다"

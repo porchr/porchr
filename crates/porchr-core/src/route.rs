@@ -79,6 +79,11 @@ impl AgentSink for ProcessSink {
             // fork한 대화의 첫 턴 끝: 그 뒤로는 그 대화를 잇는다. 가르지 않는다 (턴 끝을 알리기 전에 적는다: 턴 끝을 본 UI가 대화 id를 안다)
             Some(((next, pair::Step::ForkTook(_)), _)) => {
                 target.set_pair(&next);
+                // 그 뒤로 바깥에서 더한 턴은 지금 길이 뒤부터 본다 (fork한 대화는 첫 글 때 앞 대화의 줄을 그 entrypoint째 베껴 만든다:
+                // 바깥 턴으로 보지 않게, ADR-0038 "추가 (2026-11-18)")
+                if let Some(h) = &hub {
+                    h.mark_record_now(&target);
+                }
                 target.event(body);
             }
             Some(((_, pair::Step::Split(new_id)), trigger)) => {
@@ -87,7 +92,10 @@ impl AgentSink for ProcessSink {
                 target.event(body);
                 match &hub {
                     Some(hub) => hub.split(self, &target, &new_id, trigger.as_deref()),
-                    None => target.set_agent_session_id(&new_id),
+                    None => {
+                        target.set_agent_session_id(&new_id);
+                        target.set_record_mark(Some(0));
+                    }
                 }
             }
         }

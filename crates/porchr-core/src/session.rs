@@ -618,7 +618,7 @@ impl Session {
         *self.record_mark.lock().unwrap()
     }
 
-    pub(crate) fn set_record_mark(&self, len: Option<u64>) {
+    pub fn set_record_mark(&self, len: Option<u64>) {
         *self.record_mark.lock().unwrap() = len;
     }
 
@@ -633,7 +633,7 @@ impl Session {
         let p = self.process.lock().unwrap().take();
         if p.is_some() {
             self.end_process_names();
-            self.close_pending(&t!("session.closed_process_exited"));
+            self.close_pending(&t!("session.closed_process_restarted"));
             self.set_record_mark(None);
         }
         p

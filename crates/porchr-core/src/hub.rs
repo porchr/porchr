@@ -639,12 +639,19 @@ impl Hub {
             Some((true, _)) => {
                 plog!("{}", t!("hub.agent_session_changed_relaunch", id = s.id, conversation = c));
                 self.retire_process(s);
-                return self.ensure_process(s);
+                // 다시 띄우지 못했으면 프로세스가 끝난 세션이다 (까닭은 띄우는 문·띄우기가 세션에 남겼다)
+                return self.ensure_process(s).inspect_err(|_| s.set_state(porchr_proto::SessionState::Exited));
             }
             None => {}
         }
         s.clear_launch_block();
         Ok(())
+    }
+
+    /// 지금 프로세스가 아는 기록의 길이를 지금 길이로 적는다 (fork한 대화의 첫 턴 끝: 그 대화는 그 프로세스만 써 왔다)
+    pub(crate) fn mark_record_now(&self, s: &Session) {
+        let Ok(adapter) = self.adapter(&s.agent) else { return };
+        s.set_record_mark(adapter.record_len(&self.history_scope(), s.held_pair().conversation(), &s.cwd));
     }
 
     /// 쉬는 프로세스를 물린다 (바깥에서 더한 턴을 잇게 다시 띄우기 전): 그 중계가 세션에 끝남·이벤트를 넘기지 않게 하고, 떼어 내서 표준 입력을
@@ -723,9 +730,14 @@ impl Hub {
                 pair::Launch::Resume(c) => (c, true, None),
                 pair::Launch::Fork { from, to } => (to, true, Some(from)),
             };
-            // 이 프로세스가 아는 기록의 길이: 띄우기 바로 전 (그 뒤로 바깥에서 더한 턴을 보낼 때 본다, ADR-0038 "추가 (2026-11-18)"). 새 대화·
-            // fork한 대화는 이 프로세스가 처음부터 쓴다 (기록 자리가 아직 없어도)
-            let record_mark = if resume && fork_from.is_none() { adapter.record_len(&scope, &agent_session_id, &s.cwd) } else { Some(0) };
+            // 이 프로세스가 아는 기록의 길이: 띄우기 바로 전 (그 뒤로 바깥에서 더한 턴을 보낼 때 본다, ADR-0038 "추가 (2026-11-18)"). 새 대화는
+            // 이 프로세스가 처음부터 쓴다 (기록 자리가 아직 없어도). fork한 대화는 첫 글 때 앞 대화의 줄을 그 entrypoint째 베껴 만들어서
+            // 첫 턴 끝에 그때의 길이로 적는다 (그때까지는 보지 않는다)
+            let record_mark = match (resume, &fork_from) {
+                (false, _) => Some(0),
+                (true, None) => adapter.record_len(&scope, &agent_session_id, &s.cwd),
+                (true, Some(_)) => None,
+            };
             let spec = SpawnSpec {
                 session_id: s.id.clone(),
                 agent_session_id,
@@ -909,6 +921,8 @@ impl Hub {
         let keep = |why: String| {
             plog!("{}", t!("hub.split_skipped", id = old.id, agent_id = new_id, why = why));
             old.set_agent_session_id(new_id);
+            // 새 대화는 그 프로세스가 처음부터 쓴다 (기록 길이를 앞 대화의 것으로 두지 않는다)
+            old.set_record_mark(Some(0));
         };
         if !crate::board::is_session_id(new_id) {
             return keep(t!("hub.split_bad_id").into_owned());

@@ -859,6 +859,8 @@ mod tests {
     /// porchr#10: fork와 그 앞 세션 지우기가 겹쳐도 앞 세션의 forkedTo가 빠진 채 굳지 않는다 (이벤트엔 있고 session.json엔 없으면 originsFilled라
     /// 다시 채우지도 않는다). 도는 fork(질문 잠금 안)가 끝나야 지우기가 휴지통으로 옮기고, 지우기가 이미 목록에서 뺀 세션은 fork하지 않는다
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    // 가짜 기록의 잠금을 일부러 쥔 채 기다려 fork(다른 스레드)를 질문 잠금 안에 세운다
+    #[allow(clippy::await_holding_lock)]
     async fn a_fork_and_deleting_the_session_it_forks_do_not_cross() {
         let (agent, hub, root) = setup();
         let ui = Author::user(None);

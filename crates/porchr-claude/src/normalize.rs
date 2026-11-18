@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// porchr가 표준 입력에 보낸 user 메시지의 글 (보낸 차례). `--replay-user-messages`의 되돌림과 맞대어 같은 내용을 가른다 (로드맵 P4-4).
 /// `process.rs`가 보낼 때 넣고 이 모듈이 맞는 되돌림을 보면 뺀다
@@ -59,7 +60,8 @@ const STATUS_SYSTEM: &[&str] = &[
 /// 글이 없는 신호 (2026-11-14 더함, 사용자 결정 "command_lifecycle 추천대로"). 받은 글은 되돌림(`peer_message`)으로 보인다
 const STATUS_TYPES: &[&str] = &["tool_progress", "rate_limit_event", "conversation_reset", "command_lifecycle"];
 
-/// 같은 내용인 스트리밍 줄 (ADR-0023 예외 4 "같은 내용"): 글·생각 조각 말고는 메시지 틀이고, 도구 입력은 마지막 `tool_use`에 전부 온다
+/// 같은 내용인 스트리밍 줄 (ADR-0023 예외 4 "같은 내용"): 글·생각 조각 말고는 메시지 틀이고, 도구 입력은 마지막 `tool_use`에 전부 온다.
+/// 도구 입력 조각(`input_json_delta`)은 이벤트로 넘기지 않고 이번 턴에 받은 글자 수로만 센다 ([`TurnChars`])
 const STREAM_FRAMES: &[&str] = &["message_start", "message_delta", "message_stop", "content_block_start", "content_block_stop"];
 const STREAM_DELTAS: &[&str] = &["text_delta", "thinking_delta", "signature_delta", "input_json_delta"];
 
@@ -219,6 +221,46 @@ impl Tasks {
     }
 }
 
+/// 이번 턴에 받은 글자 수를 묶어 내는 간격 (세션 상태 `turnChars`, 로드맵 U-e)
+const TURN_CHARS_EVERY: Duration = Duration::from_millis(500);
+
+/// 이번 턴에 흘려 받은 글자 수 (세션 상태 `turnChars`, 로드맵 U-e, porchr#8). porchr-ui 진행 줄이 Claude Code 터미널처럼 4로 나눠
+/// `↓ 1.2k tokens`로 보인다. 본 에이전트의 글·생각·도구 입력 조각(`text_delta`·`thinking_delta`·`input_json_delta`)을 UTF-16 단위로
+/// 더한다 (Claude Code는 JS 글의 `length`로 센다). 조각마다 내지 않고 묶어 낸다: 이벤트 기록이 부풀지 않게. 시각은 부르는 쪽이 준다 (시험)
+#[derive(Debug, Default)]
+struct TurnChars {
+    /// 이번 턴에 센 글자 수
+    count: u64,
+    /// 마지막으로 낸 값과 그 시각 (이번 턴에 낸 적이 없으면 0, None)
+    sent: u64,
+    sent_at: Option<Instant>,
+}
+
+impl TurnChars {
+    /// 조각 하나를 더한다. 이번 턴에 처음 세었거나 앞으로 낸 때에서 [`TURN_CHARS_EVERY`]가 지났으면 낼 값
+    fn add(&mut self, text: &str, now: Instant) -> Option<u64> {
+        self.count += text.encode_utf16().count() as u64;
+        if self.sent_at.is_some_and(|t| now.saturating_duration_since(t) < TURN_CHARS_EVERY) {
+            return None;
+        }
+        self.send(now)
+    }
+
+    /// 블록·메시지가 끝났다: 앞으로 낸 값과 다르면 바로 낸다 (긴 도구 실행 동안 숫자가 덜 센 채로 멈추지 않게)
+    fn send(&mut self, now: Instant) -> Option<u64> {
+        if self.count == 0 || self.count == self.sent {
+            return None;
+        }
+        (self.sent, self.sent_at) = (self.count, Some(now));
+        Some(self.count)
+    }
+}
+
+/// 이번 턴에 받은 글자 수만 든 세션 상태
+fn turn_chars_state(n: u64) -> EventBody {
+    EventBody::SessionState(SessionStatePatch { turn_chars: Some(n), ..Default::default() })
+}
+
 /// 이 프로세스에서 머리줄(`session_state`)로 낸 칸 (낸 적이 없으면 None). 같은 값은 다시 내지 않는다. 프로세스마다 새로 시작해서, 다시 띄운
 /// 프로세스의 첫 `init`은 칸 전부를 낸다 (앞 실행의 도구 수·MCP 서버가 머리줄에 남지 않게, `initialize`·`mcp_status` 답이 먼저 왔어도)
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -288,6 +330,8 @@ pub struct ClaudeNormalizer {
     streamed: HashSet<String>,
     /// 흘려 받는 중인 메시지 id (`message_start`). 조각에 `api_message_id`가 없을 때 쓴다
     streaming_id: Option<String>,
+    /// 이번 턴에 받은 글자 수 (로드맵 U-e). 턴 끝(`result`)에 0부터
+    turn_chars: TurnChars,
     /// 백그라운드 작업 목록 (로드맵 8b3)
     tasks: Tasks,
     /// 마지막으로 낸 effort (`get_settings` 답, 로드맵 8b3)
@@ -325,6 +369,7 @@ impl ClaudeNormalizer {
             interrupt_sent,
             streamed: HashSet::new(),
             streaming_id: None,
+            turn_chars: TurnChars::default(),
             tasks: Tasks::default(),
             effort: None,
             settings_asks: Arc::new(AtomicU8::new(0)),
@@ -373,13 +418,18 @@ impl ClaudeNormalizer {
     }
 
     pub fn on_out(&mut self, v: &Value) -> Vec<Out> {
+        self.on_out_at(v, Instant::now())
+    }
+
+    /// 받은 줄 하나를 `now`에 받은 것으로 바꾼다 (이번 턴에 받은 글자 수를 묶는 시각, 시험은 시각을 넣는다)
+    pub(crate) fn on_out_at(&mut self, v: &Value, now: Instant) -> Vec<Out> {
         // porchr가 보낸 글의 되돌림: 같은 내용 (ADR-0023 예외 4, 로드맵 P4-4). 보낸 글은 porchr가 이미 남겼다
         // (`user_message_chunk`·`session_message`, 원본 `in` 줄)
         if self.take_own_echo(v) {
             return vec![];
         }
         let parent = str_of(v, "parent_tool_use_id").map(String::from);
-        let mut outs = self.dispatch(v, parent.is_some());
+        let mut outs = self.dispatch(v, parent.is_some(), now);
         // 모르면 보인다 (ADR-0023)
         if outs.is_empty() && !is_listed(v) {
             outs.push(Out::Event(agent_output(AgentOutputKind::Unlisted, source_of(v), None, v.clone())));
@@ -392,7 +442,7 @@ impl ClaudeNormalizer {
         outs
     }
 
-    fn dispatch(&mut self, v: &Value, sub: bool) -> Vec<Out> {
+    fn dispatch(&mut self, v: &Value, sub: bool, now: Instant) -> Vec<Out> {
         let ev = |b: EventBody| vec![Out::Event(b)];
         // stdout의 JSON 아닌 줄 (process.rs가 `{"_raw": 줄}`로 넘긴다)
         if let Some(line) = str_of(v, "_raw") {
@@ -443,7 +493,7 @@ impl ClaudeNormalizer {
             (Some("system"), Some("hook_response")) if !hook_is_empty(v) => {
                 ev(agent_output(AgentOutputKind::Hook, source_of(v), hook_text(v), v.clone()))
             }
-            (Some("stream_event"), _) => self.stream_event(v).into_iter().map(Out::Event).collect(),
+            (Some("stream_event"), _) => self.stream_event(v, sub, now).into_iter().map(Out::Event).collect(),
             (Some("assistant"), _) => {
                 // 사용량 한도 오류로 멈춘 본 에이전트 (2.1.322: `model: "<synthetic>"`, 글은 Claude Code의 한도 안내 그대로 보인다).
                 // 사용량 한도인 것만 (`api_error: usage_limit_reached` 또는 구독 한도 정보가 rejected): 다른 429는 아니다 (합치기 전 검토 R6)
@@ -770,30 +820,41 @@ impl ClaudeNormalizer {
         self.streamed.contains(key)
     }
 
-    /// 글·생각 조각 (흘려 받은 메시지 id를 기억한다)
-    fn stream_event(&mut self, v: &Value) -> Vec<EventBody> {
+    /// 글·생각 조각 (흘려 받은 메시지 id를 기억한다). 본 에이전트(`sub`가 아닌)의 조각은 이번 턴에 받은 글자 수로도 센다 ([`TurnChars`])
+    fn stream_event(&mut self, v: &Value, sub: bool, now: Instant) -> Vec<EventBody> {
         let ev = &v["event"];
         match str_of(ev, "type") {
             Some("message_start") => {
                 self.streaming_id = str_of(&ev["message"], "id").map(String::from);
                 vec![]
             }
+            Some("content_block_stop" | "message_stop") if !sub => self.turn_chars.send(now).map(turn_chars_state).into_iter().collect(),
             Some("content_block_delta") => {
-                let message_id = str_of(v, "api_message_id").map(String::from).or_else(|| self.streaming_id.clone());
                 let delta = &ev["delta"];
                 let (kind, text) = match str_of(delta, "type") {
                     Some("text_delta") => ("text", str_of(delta, "text")),
                     Some("thinking_delta") => ("thinking", str_of(delta, "thinking")),
+                    // 도구 입력 조각은 이벤트로 넘기지 않는다 (입력은 마지막 `tool_use`에 전부 온다). 글자 수만 센다
+                    Some("input_json_delta") => ("input", str_of(delta, "partial_json")),
                     _ => return vec![],
                 };
-                if let Some(id) = &message_id {
-                    self.streamed.insert(format!("{id}/{kind}"));
+                let mut out = vec![];
+                if kind != "input" {
+                    let message_id = str_of(v, "api_message_id").map(String::from).or_else(|| self.streaming_id.clone());
+                    if let Some(id) = &message_id {
+                        self.streamed.insert(format!("{id}/{kind}"));
+                    }
+                    match text.filter(|t| !t.is_empty()) {
+                        Some(t) if kind == "text" => out.push(EventBody::AgentMessageChunk(ContentChunk::text(t, message_id))),
+                        Some(t) => out.push(EventBody::AgentThoughtChunk(ContentChunk::text(t, message_id))),
+                        None => {}
+                    }
                 }
-                match text.filter(|t| !t.is_empty()) {
-                    Some(t) if kind == "text" => vec![EventBody::AgentMessageChunk(ContentChunk::text(t, message_id))],
-                    Some(t) => vec![EventBody::AgentThoughtChunk(ContentChunk::text(t, message_id))],
-                    None => vec![],
+                // 서브에이전트 안쪽(`parent_tool_use_id`가 있는 줄)은 세지 않는다
+                if !sub {
+                    out.extend(self.turn_chars.add(text.unwrap_or(""), now).map(turn_chars_state));
                 }
+                out
             }
             _ => vec![],
         }
@@ -874,6 +935,8 @@ impl ClaudeNormalizer {
         }));
         self.streamed.clear();
         self.streaming_id = None;
+        // 다음 턴은 0부터 센다 (턴 끝에 0을 따로 내지 않는다: 받는 쪽은 턴 동안 온 값만 쓴다)
+        self.turn_chars = TurnChars::default();
         out
     }
 
@@ -1364,7 +1427,9 @@ mod tests {
     fn init_emits_full_state_then_only_changes_and_commands_once() {
         let outs = run("multiturn");
         let evs = events(&outs);
-        let states: Vec<&SessionStatePatch> = evs.iter().filter_map(|e| if let B::SessionState(p) = e { Some(p) } else { None }).collect();
+        // 이번 턴에 받은 글자 수(`turnChars`)는 머리줄 칸이 아니다 (따로 본다: `turn_chars_*`)
+        let states: Vec<&SessionStatePatch> =
+            evs.iter().filter_map(|e| if let B::SessionState(p) = e { Some(p) } else { None }).filter(|p| p.turn_chars.is_none()).collect();
         assert_eq!(states.len(), 2, "{states:?}");
         assert_eq!(states[0].login.as_deref(), Some("subscription"));
         assert_eq!(states[0].permission_mode.as_deref(), Some("default"));
@@ -2438,5 +2503,128 @@ mod tests {
         assert!(is_listed(&changed), "상태 신호 목록 (흐린 줄이 아니다)");
         assert_eq!(n.on_out(&changed), [Out::TitleChanged("Login fix".into())]);
         assert!(n.on_out(&json!({"type": "system", "subtype": "session_title_changed"})).is_empty(), "이름이 없으면 알릴 것이 없다");
+    }
+
+    /// 이번 턴에 받은 글자 수만 모은다 (로드맵 U-e)
+    fn turn_chars(outs: &[Out]) -> Vec<u64> {
+        patches(outs).into_iter().filter_map(|p| p.turn_chars).collect()
+    }
+
+    /// 본 에이전트의 조각 하나 (`kind`: text·thinking·input)
+    fn delta(kind: &str, text: &str) -> Value {
+        let (ty, field) = match kind {
+            "text" => ("text_delta", "text"),
+            "thinking" => ("thinking_delta", "thinking"),
+            _ => ("input_json_delta", "partial_json"),
+        };
+        let mut d = json!({"type": ty});
+        d[field] = json!(text);
+        json!({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": d}, "parent_tool_use_id": null, "session_id": "s"})
+    }
+
+    fn frame(t: &str) -> Value {
+        json!({"type": "stream_event", "event": {"type": t, "index": 0}, "parent_tool_use_id": null, "session_id": "s"})
+    }
+
+    fn sub_of(mut v: Value) -> Value {
+        v["parent_tool_use_id"] = json!("toolu_1");
+        v
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// 로드맵 U-e (porchr#8): 글·생각·도구 입력 조각을 UTF-16 단위로 더하고, 처음 센 것은 바로, 그 뒤는 0.5초에 한 번까지 낸다
+    #[test]
+    fn turn_chars_count_text_thinking_and_tool_input_in_utf16() {
+        let t0 = Instant::now();
+        let mut n = norm();
+        assert_eq!(turn_chars(&n.on_out_at(&delta("thinking", "생각"), t0)), [2], "이번 턴에 처음 센 조각은 바로 낸다");
+        let outs = n.on_out_at(&delta("text", "a😀"), t0 + ms(100));
+        assert!(turn_chars(&outs).is_empty(), "0.5초 안은 묶는다");
+        assert!(matches!(events(&outs)[..], [B::AgentMessageChunk(_)]), "글 조각은 그대로 낸다: {outs:?}");
+        assert!(n.on_out_at(&delta("input", "{\"a\":"), t0 + ms(200)).is_empty(), "도구 입력 조각은 이벤트가 되지 않고 세기만 한다");
+        assert!(n.on_out_at(&delta("text", ""), t0 + ms(499)).is_empty());
+        // 생각 2 + 글 3(😀는 UTF-16 둘) + 도구 입력 5 + 2
+        assert_eq!(turn_chars(&n.on_out_at(&delta("input", "1}"), t0 + ms(500))), [12], "앞으로 낸 때에서 0.5초가 지났다");
+        assert!(turn_chars(&n.on_out_at(&delta("text", "b"), t0 + ms(900))).is_empty());
+        assert_eq!(turn_chars(&n.on_out_at(&delta("text", "c"), t0 + ms(1000))), [14]);
+        let sig = json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "signature_delta", "signature": "abcd"}}, "parent_tool_use_id": null});
+        assert!(n.on_out_at(&sig, t0 + ms(2000)).is_empty(), "서명 조각은 세지 않는다");
+    }
+
+    /// 서브에이전트 안쪽은 세지 않는다. 블록·메시지가 끝나면 앞으로 낸 값과 다를 때 바로 낸다. 0은 내지 않는다
+    #[test]
+    fn turn_chars_skip_subagent_and_flush_at_block_end() {
+        let t0 = Instant::now();
+        let mut n = norm();
+        assert!(turn_chars(&n.on_out_at(&frame("content_block_stop"), t0)).is_empty(), "센 것이 없으면(0) 내지 않는다");
+        let outs = n.on_out_at(&sub_of(delta("text", "안쪽 글")), t0);
+        assert!(turn_chars(&outs).is_empty(), "서브에이전트 안쪽 조각은 세지 않는다: {outs:?}");
+        assert!(n.on_out_at(&sub_of(delta("input", "{}")), t0).is_empty());
+        assert!(n.on_out_at(&sub_of(frame("content_block_stop")), t0).is_empty());
+        assert_eq!(turn_chars(&n.on_out_at(&delta("text", "abc"), t0 + ms(10))), [3]);
+        assert!(turn_chars(&n.on_out_at(&delta("text", "de"), t0 + ms(20))).is_empty());
+        assert!(n.on_out_at(&sub_of(delta("text", "안쪽")), t0 + ms(30)).iter().all(|o| !matches!(o, Out::Event(B::SessionState(_)))));
+        assert_eq!(turn_chars(&n.on_out_at(&frame("content_block_stop"), t0 + ms(40))), [5], "블록이 끝나면 0.5초 안이어도 낸다");
+        assert!(n.on_out_at(&frame("content_block_stop"), t0 + ms(50)).is_empty(), "앞으로 낸 값과 같으면 내지 않는다");
+        assert!(n.on_out_at(&frame("message_stop"), t0 + ms(60)).is_empty());
+        assert!(n.on_out_at(&delta("input", "{\"x\""), t0 + ms(70)).is_empty(), "블록 끝에 낸 때에서도 0.5초를 센다");
+        assert_eq!(turn_chars(&n.on_out_at(&frame("message_stop"), t0 + ms(80))), [9], "메시지가 끝나도 낸다");
+    }
+
+    /// 턴이 끝나면(`result`) 다음 턴은 0부터 센다. 턴 끝에 0을 따로 내지 않는다
+    #[test]
+    fn turn_chars_start_from_zero_each_turn() {
+        let t0 = Instant::now();
+        let mut n = norm();
+        assert_eq!(turn_chars(&n.on_out_at(&delta("text", "첫 턴의 글"), t0)), [6]);
+        assert!(turn_chars(&n.on_out_at(&delta("text", "더"), t0 + ms(100))).is_empty());
+        let end = n.on_out_at(&json!({"type": "result", "subtype": "success", "session_id": "s"}), t0 + ms(200));
+        assert!(turn_chars(&end).is_empty(), "턴 끝에는 내지 않는다 (남은 1글자도): {end:?}");
+        assert_eq!(turn_chars(&n.on_out_at(&delta("text", "ab"), t0 + ms(300))), [2], "다음 턴은 0부터, 처음 센 조각은 바로");
+    }
+
+    /// 녹음 전부를 받은 시각대로 돌린다: 턴마다 값은 늘어나기만 하고, 마지막 값은 본 에이전트의 조각 글자 수(UTF-16) 전부, 조각보다 적게 낸다
+    #[test]
+    fn turn_chars_from_recordings() {
+        let t0 = Instant::now();
+        let (mut deltas, mut sent, mut turns) = (0, 0, 0);
+        for path in fixture_paths() {
+            let flag = Arc::new(AtomicBool::new(false));
+            let mut n = ClaudeNormalizer::new(PathBuf::from("/work/sandbox"), flag.clone());
+            let (mut want, mut got): (u64, Vec<u64>) = (0, vec![]);
+            for line in recorded_lines(&path) {
+                let r: Value = serde_json::from_str(&line).unwrap();
+                match r["dir"].as_str() {
+                    Some("out") => {}
+                    Some("in") if r["msg"]["request"]["subtype"] == "interrupt" => {
+                        flag.store(true, Ordering::SeqCst);
+                        continue;
+                    }
+                    _ => continue,
+                }
+                let v = &r["msg"];
+                let d = &v["event"]["delta"];
+                if v["type"] == "stream_event" && v["parent_tool_use_id"].is_null() {
+                    if let Some(t) = ["text", "thinking", "partial_json"].iter().find_map(|k| d[*k].as_str()) {
+                        want += t.encode_utf16().count() as u64;
+                        deltas += 1;
+                    }
+                }
+                let at = t0 + Duration::from_secs_f64(r["t"].as_f64().unwrap_or(0.0));
+                got.extend(turn_chars(&n.on_out_at(v, at)));
+                if v["type"] == "result" {
+                    let name = path.display();
+                    assert!(got.windows(2).all(|w| w[0] < w[1]), "{name}: 턴 동안 늘어나기만 한다 {got:?}");
+                    assert_eq!(got.last().copied().unwrap_or(0), want, "{name}: 턴의 마지막 값 = 받은 글자 수 전부");
+                    (sent, turns) = (sent + got.len(), turns + usize::from(want > 0));
+                    (want, got) = (0, vec![]);
+                }
+            }
+        }
+        eprintln!("조각 {deltas}, 낸 글자 수 {sent}, 센 턴 {turns}");
+        assert!(turns > 10 && sent < deltas / 2, "묶어 낸다: 조각 {deltas}, 낸 것 {sent}, 턴 {turns}");
     }
 }

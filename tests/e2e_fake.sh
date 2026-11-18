@@ -104,6 +104,21 @@ LAST="$(wc -l < "$TMP/all.jsonl" | tr -d ' ')"
 "$BIN" events "$SID" --after "$((LAST - 2))" > "$TMP/tail.jsonl"
 [ "$(wc -l < "$TMP/tail.jsonl" | tr -d ' ')" = 2 ] || fail "--after 뒤의 이벤트가 2개가 아니다"
 pass "저장소: seq 1~$LAST 빈틈없음, --after로 이어받기"
+# 이번 턴에 받은 글자 수 (로드맵 U-e, porchr#8): 녹화의 글 조각('ok', '바나나')을 턴마다 0부터 세어 그 턴 끝 앞에 낸다. 글 출력에는 빈 상태 줄이 끼지 않는다
+python3 -I -c '
+import json,sys
+turns,now=[],[]
+for l in open(sys.argv[1]):
+    e=json.loads(l)
+    if e["kind"]=="session_state" and "turnChars" in e["payload"]:
+        assert e["payload"]=={"turnChars":e["payload"]["turnChars"]}, e
+        now.append(e["payload"]["turnChars"])
+    elif e["kind"]=="turn_ended":
+        turns.append(now); now=[]
+assert turns==[[2],[3]] and now==[], turns
+' "$TMP/all.jsonl" || fail "턴마다 받은 글자 수(turnChars)가 한 번씩 와야 한다"
+grep -qx '\[상태\] *' "$TMP/turn1.txt" "$TMP/follow.txt" && fail "글자 수만 든 상태가 빈 상태 줄로 찍혔다"
+pass "세션 상태 turnChars: 턴마다 0부터 센 받은 글자 수, 글 출력에는 찍지 않음"
 
 # 슬래시 명령 (ui-overhaul 17장): initialize의 설명·인자 힌트, 새 세션은 첫 질문 전에 기억한 목록을 받는다
 python3 -I -c '

@@ -896,6 +896,7 @@ dependencies = [
  "anyhow",
  "ignore",
  "libc",
+ "memchr",
  "porchr-client",
  "porchr-proto",
  "rust-i18n",

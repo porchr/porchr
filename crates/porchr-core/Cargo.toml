@@ -19,6 +19,7 @@ uuid.workspace = true
 zstd.workspace = true
 rust-i18n.workspace = true
 ignore.workspace = true
+memchr.workspace = true
 
 [dev-dependencies]
 # 기한 시험: 시계를 멈추고 돌린다 (권한 모드 바꾸기 15초)

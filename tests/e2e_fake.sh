@@ -9,7 +9,7 @@
 #       Claude Code 자체 세션끼리 메시지(ADR-0035 결정 10: 되돌림은 겹치지 않고, 받은 글로 연 턴에 받은 글이 보인다)
 #       사용량 한도 자동 이어 가기(로드맵 P4-4b: 기다리기·이어 가기·상한·취소·코어 다시 띄우기·끄기)
 #       구독 사용량 모으기(로드맵 U-c: usage.get·usage.changed·usage.json·porchr usage, 모델 표시 이름 modelName)
-#       에이전트 세션 이어받기·fork(ADR-0038: 목록, 이어받기·앞 대화, taken, 다른 곳에서 열림 → fork, session.fork, 다시 fork, 기록 없음, 출처 porchr#10)
+#       에이전트 세션 이어받기·fork(ADR-0038: 목록, 이어받기·앞 대화, taken, 다른 곳에서 열림 → fork, session.fork, 다시 fork, 기록 없음, 출처와 옛 세션 채우기 porchr#10)
 # 섞인 세션(옛 porchr로 쓰고 새 porchr로 이어가기)은 PORCHR_OLD_BIN=<이 묶음 전 porchr 바이너리>일 때만 (이름이 porchr여야 데몬을 띄운다)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
 set -euo pipefail
@@ -2147,6 +2147,48 @@ assert all(m(i).get("originsFilled") is True for i in (p1, f1, q1, n1)), [m(i).g
 assert m(p1)["adoptedFrom"] == {"agentSessionId": a1, "title": "바깥 세션"} and len(m(p1)["forkedTo"]) == 4, m(p1)
 PY
 pass "출처: 이어받기·fork로 이어받기 adoptedFrom(첫 턴 끝 뒤에도), fork forkedFrom·앞 세션 forkedTo(연 차례, sessions.changed, 지워도 남는다), session.json에 originsFilled"
+
+# 옛 세션 (porchr#10): 출처 칸이 없는 session.json(그 칸을 모르는 코어가 쓴 것)은 코어가 열 때 이벤트에서 한 번 채운다. 다음에는 다시 읽지 않는다
+"$BIN" stop > /dev/null
+strip_origins() {
+  python3 -I - "$TMP/state/sessions" "$@" <<'PY'
+import json, os, sys
+for sid in sys.argv[2:]:
+    p = os.path.join(sys.argv[1], sid, "session.json")
+    m = json.load(open(p))
+    for k in ("adoptedFrom", "forkedTo", "originsFilled"):
+        m.pop(k, None)
+    json.dump(m, open(p, "w"), ensure_ascii=False, indent=2)
+PY
+}
+filled_logs() { grep -c "출처를 이벤트에서 채웠다" "$TMP/state/logs/core.log" || true; }
+strip_origins "$P1" "$F1" "$P3" "$FK" "$Q1" "$N1"
+L0="$(filled_logs)"
+"$BIN" ls > /dev/null
+origins_check || fail "옛 session.json을 열면 이벤트에서 채운다 (위 오류)"
+[ "$(filled_logs)" = "$((L0 + 1))" ] || fail "채웠다는 코어 기록 한 줄: $(grep "출처를" "$TMP/state/logs/core.log")"
+grep "출처를 이벤트에서 채웠다" "$TMP/state/logs/core.log" | tail -1 | grep -q "세션 6개의" || fail "채운 세션 수: $(grep "출처를" "$TMP/state/logs/core.log" | tail -1)"
+python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["originsFilled"] is True and len(m["forkedTo"]) == 4 and m["adoptedFrom"]["agentSessionId"] == sys.argv[2], m' \
+  "$TMP/state/sessions/$P1/session.json" "$A1" || fail "채운 것을 session.json에 쓴다"
+# 다시 띄워도 이벤트를 다시 읽지 않는다: 이벤트에 fork 하나를 덧붙여도 그대로. 칸이 또 빠지면(옛 코어가 다시 썼다) 그때 다시 채운다
+"$BIN" stop > /dev/null
+FAKE_TO=ffffffff-0001-4001-8001-000000000001
+python3 -I - "$TMP/state/sessions/$P1/events.jsonl" "$P1" "$FAKE_TO" <<'PY'
+import json, sys
+path, sid, to = sys.argv[1:]
+last = json.loads(open(path).read().splitlines()[-1])["seq"]
+# 코어가 쓰는 모양 그대로 (serde_json: 띄어쓰기 없이)
+open(path, "a").write(json.dumps({"seq": last + 1, "sessionId": sid, "ts": 1, "kind": "session_forked", "payload": {"forkedTo": to}}, separators=(",", ":")) + "\n")
+PY
+"$BIN" ls > /dev/null
+origins_check || fail "originsFilled면 다시 읽지 않는다 (위 오류)"
+[ "$(filled_logs)" = "$((L0 + 1))" ] || fail "다시 띄우면 채우지 않는다"
+"$BIN" stop > /dev/null
+strip_origins "$P1"
+"$BIN" ls > /dev/null
+python3 -I -c 'import json,sys; t=[s for s in json.loads(sys.argv[1]) if s["sessionId"]==sys.argv[2]][0]["forkedTo"]; assert t[-1]==sys.argv[3] and len(t)==5, t' \
+  "$(rpc session.list '{}')" "$P1" "$FAKE_TO" || fail "칸이 또 빠지면 다시 채운다"
+pass "옛 세션: 출처 칸이 없으면 열 때 이벤트(agent_session_adopted·session_forked)에서 한 번 채워 session.json에 쓴다, 다음에는 다시 읽지 않는다"
 
 # 기록이 없으면(CLI가 지웠다) 띄우기 전에 AGENT_SESSION_MISSING: 띄우지 않고 같은 글을 세션에도. fork도 같다
 S9="$("$BIN" new --cwd "$OUTB")"

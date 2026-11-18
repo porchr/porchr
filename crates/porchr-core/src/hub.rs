@@ -206,6 +206,8 @@ impl Hub {
         };
         let mut sessions = BTreeMap::new();
         let mut skipped_old = 0;
+        // 출처 칸이 생기기 전의 세션을 채운 수와 걸린 시간 (porchr#10)
+        let (mut filled, mut fill_time) = (0, std::time::Duration::ZERO);
         if let Ok(rd) = std::fs::read_dir(paths.sessions_dir()) {
             for ent in rd.flatten() {
                 let dir = ent.path();
@@ -233,6 +235,16 @@ impl Hub {
                     skipped_old += 1;
                     continue;
                 }
+                let mut meta = meta;
+                if !meta.origins_filled {
+                    let t0 = std::time::Instant::now();
+                    match store::fill_origins(&dir, &mut meta) {
+                        Ok(_) => filled += 1,
+                        // 기록만 남기고 그대로 연다 (다음에 코어가 뜰 때 다시)
+                        Err(e) => plog!("{}", t!("hub.origins_fill_failed", id = meta.session_id, error = format!("{e:#}"))),
+                    }
+                    fill_time += t0.elapsed();
+                }
                 match Session::open(meta, dir.clone(), &ch, index.clone()) {
                     Ok(s) => {
                         sessions.insert(s.id.clone(), s);
@@ -243,6 +255,9 @@ impl Hub {
         }
         if skipped_old > 0 {
             plog!("{}", t!("hub.skipped_p0", n = skipped_old));
+        }
+        if filled > 0 {
+            plog!("{}", t!("hub.origins_filled", n = filled, ms = fill_time.as_millis()));
         }
         // 부모가 없거나 부모가 sub인 세션은 main으로 올린다 (휴지통에서 sub만 되돌렸을 때 등). 트리가 없는 부모를 그리지 않게
         let lost: Vec<(Arc<Session>, String)> = sessions
@@ -2720,6 +2735,41 @@ mod tests {
         let plain = hub.resolve("bbbb2222").unwrap();
         hub.prompt(&plain, "이어서".into(), &Author::user(None)).unwrap();
         assert_eq!(adapter.spec(1).agent_session_id, plain.id, "원본에 대화 id가 없으면 세션 id");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// porchr#10: 출처 칸이 없는 옛 session.json은 코어가 뜰 때 이벤트에서 한 번 채워 쓴다. 이벤트를 읽지 못하는 세션은 기록만 남기고
+    /// 다른 세션은 이어 간다
+    #[test]
+    fn old_sessions_get_their_origins_from_their_events_at_start() {
+        use porchr_proto::{AdoptedFrom, AgentSessionAdopted, Event, SessionForked};
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let (a, b, bad) = ("aaaa1111-0000-4000-8000-000000000001", "bbbb2222-0000-4000-8000-000000000002", "cccc3333-0000-4000-8000-000000000003");
+        for id in [a, b, bad] {
+            let dir = paths.sessions_dir().join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            let old = serde_json::json!({"format": SESSION_FORMAT, "sessionId": id, "agent": "claude", "cwd": cwd, "createdTs": 0, "started": true, "agentSessionId": id});
+            std::fs::write(dir.join("session.json"), old.to_string()).unwrap();
+        }
+        let line = |seq: u64, id: &str, body: EventBody| serde_json::to_string(&Event { seq, session_id: id.into(), ts: 1, body }).unwrap() + "\n";
+        let adopted = EventBody::AgentSessionAdopted(AgentSessionAdopted { agent_session_id: "c1".into(), cwd: cwd.to_string_lossy().into_owned(), fork: false, title: Some("바깥".into()) });
+        let forked = |to: &str| EventBody::SessionForked(SessionForked { forked_from: None, forked_to: Some(to.into()) });
+        std::fs::write(paths.sessions_dir().join(a).join("events.jsonl"), line(1, a, adopted) + &line(2, a, forked(b)) + &line(3, a, forked("지운 세션"))).unwrap();
+        std::fs::write(paths.sessions_dir().join(b).join("events.jsonl"), line(1, b, EventBody::SessionForked(SessionForked { forked_from: Some(a.into()), forked_to: None }))).unwrap();
+        std::fs::create_dir(paths.sessions_dir().join(bad).join("events.jsonl")).unwrap();
+
+        let hub = Hub::load(paths.clone(), vec![Arc::new(Captured::default())], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let ai = hub.resolve(a).unwrap().info();
+        assert_eq!(ai.adopted_from, Some(AdoptedFrom { agent_session_id: "c1".into(), fork: false, title: Some("바깥".into()) }));
+        assert_eq!(ai.forked_to, vec![b.to_string(), "지운 세션".into()], "지운 세션도 차례대로");
+        let bi = hub.resolve(b).unwrap().info();
+        assert_eq!((bi.adopted_from, bi.forked_to.len()), (None, 0));
+        let meta = |id: &str| store::read_meta(&paths.sessions_dir().join(id)).unwrap();
+        assert!(meta(a).origins_filled && meta(b).origins_filled && meta(a).forked_to.len() == 2, "session.json에 쓴다");
+        assert!(!meta(bad).origins_filled, "읽지 못한 세션은 그대로 (다음에 다시)");
+        drop(hub);
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

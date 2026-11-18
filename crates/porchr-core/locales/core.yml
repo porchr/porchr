@@ -49,6 +49,12 @@ hub.meta_read_failed:
 hub.restore_failed:
   en: "could not restore the session %{path}: %{error}"
   ko: "세션을 복원하지 못했다 %{path}: %{error}"
+hub.origins_filled:
+  en: "filled in where %{n} older sessions came from (adoptedFrom, forkedTo) from their events (%{ms} ms)"
+  ko: "옛 세션 %{n}개의 출처를 이벤트에서 채웠다 (adoptedFrom·forkedTo, %{ms}ms)"
+hub.origins_fill_failed:
+  en: "session %{id}: could not fill in where it came from from its events (trying again at the next start): %{error}"
+  ko: "세션 %{id}: 이벤트에서 출처를 채우지 못했다 (다음에 코어가 뜰 때 다시 한다): %{error}"
 hub.skipped_p0:
   en: "skipping %{n} sessions in the old (P0) format (the folders are kept)"
   ko: "옛 형식(P0) 세션 %{n}개는 건너뛴다 (폴더는 그대로 둔다)"

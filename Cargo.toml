@@ -40,5 +40,7 @@ agent-client-protocol-schema = "1.15"
 rust-i18n = "4.2"
 # 세션 폴더의 파일 후보 (로드맵 U-b, session.file_suggestions): .gitignore를 따르는 폴더 훑기
 ignore = "0.4"
+# 옛 세션의 출처 채우기 (porchr#10): 큰 이벤트 원본에서 그 종류가 든 줄만 찾는다 (이미 serde_json 등이 쓰는 crate)
+memchr = "2"
 # Claude Code 기록 폴더 이름 (ADR-0038): 시작 폴더를 NFC로 바꾼 뒤 센다
 unicode-normalization = "0.1"

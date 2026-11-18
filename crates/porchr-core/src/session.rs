@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 /// 세션 목록의 변화. 모든 연결에 알린다 (`sessions.changed`, `sessions.removed`). 한 채널로 보내서 순서가 지켜진다
 #[derive(Debug, Clone)]
@@ -74,6 +74,8 @@ pub struct Session {
     queued: AtomicU32,
     /// 이번 턴에 에이전트가 낸 마지막 글 (서브에이전트 안쪽은 빼고)
     turn_text: Mutex<TurnText>,
+    /// 도는 턴의 응답 길이 (porchr#8, 알림 `session.turn_progress`). 기록에 남기지 않는다. 턴이 시작하거나 쉼·끝남이 되면 비운다
+    progress: watch::Sender<Option<u64>>,
     /// 마지막으로 끝난 턴. 코어가 다시 뜨면 비어 있고, 처음 물을 때 기록에서 찾는다
     last_result: Mutex<Option<porchr_proto::rpc::TurnResult>>,
     /// 이번 턴을 연 부모(이 sub를 띄운 세션)의 글이 있었다: 턴이 끝나면 마지막 글을 그 세션 우편함에 넣는다 (ADR-0035 결정 4).
@@ -281,6 +283,7 @@ impl Session {
             inbox: Mutex::new(crate::inbox::Inbox::load(&inbox_dir)),
             queued: AtomicU32::new(0),
             turn_text: Mutex::new(TurnText::default()),
+            progress: watch::channel(None).0,
             last_result: Mutex::new(None),
             report_to: Mutex::new(None),
             closing: std::sync::atomic::AtomicBool::new(false),
@@ -1193,6 +1196,7 @@ impl Session {
     /// 새 턴: 마지막 글을 비우고 끝 보고할 곳을 둔다
     fn reset_turn(&self, report_to: Option<String>) {
         *self.turn_text.lock().unwrap() = TurnText::default();
+        self.clear_progress();
         *self.turn_prompt.lock().unwrap() = None;
         *self.report_to.lock().unwrap() = report_to;
     }
@@ -1200,6 +1204,20 @@ impl Session {
     /// 이번 턴을 연 부모의 글이 있었으면 그 세션 (한 번만 준다)
     pub fn take_report_to(&self) -> Option<String> {
         self.report_to.lock().unwrap().take()
+    }
+
+    /// 도는 턴의 응답 길이 (porchr#8). 턴이 돌지 않거나 아직 값이 없으면 None
+    pub fn turn_chars(&self) -> Option<u64> {
+        *self.progress.borrow()
+    }
+
+    /// 응답 길이가 바뀌는 것을 본다 (구독한 연결에 알린다, `rpc.rs`)
+    pub(crate) fn watch_progress(&self) -> watch::Receiver<Option<u64>> {
+        self.progress.subscribe()
+    }
+
+    fn clear_progress(&self) {
+        self.progress.send_if_modified(|v| v.take().is_some());
     }
 
     /// 이번 턴에 에이전트가 지금까지 낸 마지막 글 (없으면 None)
@@ -1461,6 +1479,10 @@ impl Session {
                 plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
             }
         }
+        // 턴이 쉼·끝남이 됐다: 응답 길이를 지운다. 쉼을 알리기 전에 (그 이벤트를 본 연결이 낡은 값을 받지 않게)
+        if state_changed && matches!(self.state(), SessionState::Idle | SessionState::Exited) {
+            self.clear_progress();
+        }
         if let Some(ev) = &ev {
             match &ev.body {
                 EventBody::TurnEnded(t) => {
@@ -1716,6 +1738,16 @@ impl AgentSink for Session {
             self.emit(closed_event(p.request_id, is_elicitation, "agent", &t!("session.closed_withdrawn")));
             self.resume_if_no_pending();
         }
+    }
+
+    /// 도는 턴의 값만 쥔다. 턴 밖에서 온 값(에이전트가 스스로 연 턴의 첫 이벤트 앞)은 버린다: 쉬는 세션의 진행 줄은 보이지 않고,
+    /// 값은 늘 이번 턴의 누적이라 턴이 열린 뒤의 값이 그때까지를 다 담는다. 상태는 값의 잠금 안에서 본다: 다른 스레드가 쉼으로 바꾸고
+    /// 지우는 것(상태를 바꾼 뒤 이 잠금으로 지운다)과 엇갈려도 낡은 값이 남지 않게
+    fn turn_progress(&self, chars: u64) {
+        self.progress.send_if_modified(|v| {
+            let in_turn = matches!(self.state(), SessionState::Running | SessionState::AwaitingPermission);
+            in_turn && v.replace(chars) != Some(chars)
+        });
     }
 
     fn agent_title_changed(&self, title: &str) {
@@ -2001,6 +2033,32 @@ mod tests {
             assert_eq!((m.user_title.as_deref(), m.order), (g.meta.user_title.as_deref(), g.meta.order), "{round}번째: 파일이 메모리와 같다");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// porchr#8 검토 R2: 도는 턴의 응답 길이는 이벤트가 아니다 (seq가 늘지 않고, id 없는 글 조각 사이에 와도 이번 턴의 글이 끊기지 않는다).
+    /// 도는 턴에만 쥐고 턴이 끝나면 지운다
+    #[test]
+    fn turn_progress_is_not_an_event_and_is_cleared_at_the_turn_end() {
+        let dirs = crate::testdir::TestDirs::new("porchr-session-test");
+        let s = Session::open(meta(true), dirs.dir(), &channels(), Arc::new(NoIndex)).unwrap();
+        s.turn_progress(9);
+        assert_eq!(s.turn_chars(), None, "턴이 돌지 않는 세션(프로세스 없음)에 온 값은 버린다");
+        s.set_state(SessionState::Idle);
+        s.turn_progress(9);
+        assert_eq!(s.turn_chars(), None, "쉬는 세션에 온 값도");
+        let chunk = |t: &str| EventBody::AgentMessageChunk(ContentChunk::text(t, None));
+        s.event(chunk("바나"));
+        assert_eq!(s.state(), SessionState::Running, "에이전트가 턴을 열었다");
+        let seq = s.last_seq();
+        s.turn_progress(8);
+        s.turn_progress(16);
+        assert_eq!((s.last_seq(), s.turn_chars()), (seq, Some(16)), "기록에 남지 않는다");
+        s.event(chunk("나"));
+        assert_eq!(s.turn_text().as_deref(), Some("바나나"), "글 조각 사이에 와도 이번 턴의 글이 이어진다");
+        s.event(EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+        assert_eq!((s.state(), s.turn_chars()), (SessionState::Idle, None), "턴이 끝나면 지운다");
+        s.event(chunk("다음 턴"));
+        assert_eq!(s.turn_chars(), None, "다음 턴은 비어서 시작한다");
     }
 
     /// 검토 R2의 차례 그대로: 한쪽이 메타를 복사해 둔 사이 다른 쪽이 다른 칸을 고쳐 저장하고, 그 뒤에 앞쪽이 저장한다

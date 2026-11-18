@@ -2256,6 +2256,33 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
+    /// porchr#8 검토 R3: `/clear`로 가른 새 세션에 앞 턴의 응답 길이가 가지 않는다. 프로세스가 넘어간 뒤의 값은 새 세션에만
+    #[test]
+    fn turn_progress_does_not_cross_a_clear_split() {
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let a = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        hub.prompt(&a, "첫 질문".into(), &Author::user(None)).unwrap();
+        let sink = adapter.sink(0);
+        turn_end(&sink, &a.id, None);
+        hub.prompt(&a, "/clear".into(), &Author::user(None)).unwrap();
+        sink.turn_progress(120);
+        assert_eq!(a.turn_chars(), Some(120));
+        let new_id = uuid::Uuid::new_v4().to_string();
+        turn_end(&sink, &new_id, Some("clear"));
+        let b = hub.resolve(&new_id).expect("새 세션");
+        assert_eq!((a.turn_chars(), b.turn_chars()), (None, None), "앞 턴의 값은 어디에도 남지 않는다");
+        sink.turn_progress(5);
+        assert_eq!(b.turn_chars(), None, "쉬는 새 세션에 온 값은 버린다");
+        hub.prompt(&b, "다음 질문".into(), &Author::user(None)).unwrap();
+        sink.turn_progress(7);
+        assert_eq!((a.turn_chars(), b.turn_chars()), (None, Some(7)), "프로세스가 넘어간 새 세션에만");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
     #[test]
     fn clear_splits_at_the_turn_end_into_a_new_session_that_gets_the_process() {
         use porchr_proto::{SessionStatePatch, ValueOrigin};

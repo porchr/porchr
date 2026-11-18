@@ -10,7 +10,7 @@ use anyhow::Result;
 use porchr_proto::rpc::{
     code, method, notify, BoardAddParams, BoardItemResult, BoardRemoveParams, BoardResult, BoardSectionAddParams, BoardSectionRemoveParams, BoardSectionResult, BoardSectionUpdateParams, BoardUpdateParams, CreateParams, CreateResult, DeleteResult, ElicitationRespondParams, ElicitationRespondResult, HelloResult, Notification, PermissionRespondParams,
     PermissionRespondResult, PromptParams, PromptResult, Request, Response, RpcError, SearchParams, SessionRef, SessionRemoved, SubscribeParams,
-    SubscribeResult, JSONRPC,
+    SubscribeResult, TurnProgress, JSONRPC,
 };
 use porchr_proto::{Event, PROTOCOL_VERSION};
 use serde::de::DeserializeOwned;
@@ -456,40 +456,64 @@ fn subscribe(hub: &Hub, params: Value) -> Result<Subscription, RpcError> {
 }
 
 /// 저장소에서 `after` 다음 것을 먼저 보내고, 이어서 실시간 이벤트를 보낸다.
-/// 버스에서 밀리거나(lagged) 번호가 비면 저장소에서 다시 채운다 (ADR-0004: 유실은 seq로 메운다)
+/// 버스에서 밀리거나(lagged) 번호가 비면 저장소에서 다시 채운다 (ADR-0004: 유실은 seq로 메운다).
+/// 도는 턴의 응답 길이(`session.turn_progress`, porchr#8)도 이 구독에 보낸다: 지난 이벤트를 다 보낸 뒤 값이 있으면 지금 값을 한 번, 그 뒤로는
+/// 바뀔 때마다. 기록에 없는 알림이라 seq로 맞추지 않고 늘 지금 값을 보낸다 (밀린 값은 건너뛴다). 둘 다 와 있으면 이벤트가 먼저다
 fn spawn_forwarder(session: Arc<Session>, mut rx: broadcast::Receiver<Event>, after: u64, tx: mpsc::Sender<String>) -> JoinHandle<()> {
     tokio::spawn(async move {
+        let mut progress = session.watch_progress();
         let mut sent = after;
         if !send_backlog(&session, &mut sent, &tx).await {
             return;
         }
+        let now = *progress.borrow_and_update();
+        if let Some(chars) = now {
+            if !send_progress(&session, chars, &tx).await {
+                return;
+            }
+        }
         loop {
-            match rx.recv().await {
-                Ok(ev) => {
-                    if ev.session_id != session.id || ev.seq <= sent {
-                        continue;
+            tokio::select! {
+                biased;
+                r = rx.recv() => match r {
+                    Ok(ev) => {
+                        if ev.session_id != session.id || ev.seq <= sent {
+                            continue;
+                        }
+                        if ev.seq > sent + 1 && !send_backlog(&session, &mut sent, &tx).await {
+                            return;
+                        }
+                        if ev.seq <= sent {
+                            continue;
+                        }
+                        if tx.send(notification(notify::EVENT, &ev)).await.is_err() {
+                            return;
+                        }
+                        sent = ev.seq;
                     }
-                    if ev.seq > sent + 1 && !send_backlog(&session, &mut sent, &tx).await {
-                        return;
+                    Err(RecvError::Lagged(n)) => {
+                        plog!("{}", t!("rpc.subscriber_lagged", id = session.id, n = n));
+                        if !send_backlog(&session, &mut sent, &tx).await {
+                            return;
+                        }
                     }
-                    if ev.seq <= sent {
-                        continue;
+                    Err(RecvError::Closed) => return,
+                },
+                Ok(()) = progress.changed() => {
+                    let now = *progress.borrow_and_update();
+                    if let Some(chars) = now {
+                        if !send_progress(&session, chars, &tx).await {
+                            return;
+                        }
                     }
-                    if tx.send(notification(notify::EVENT, &ev)).await.is_err() {
-                        return;
-                    }
-                    sent = ev.seq;
                 }
-                Err(RecvError::Lagged(n)) => {
-                    plog!("{}", t!("rpc.subscriber_lagged", id = session.id, n = n));
-                    if !send_backlog(&session, &mut sent, &tx).await {
-                        return;
-                    }
-                }
-                Err(RecvError::Closed) => return,
             }
         }
     })
+}
+
+async fn send_progress(session: &Session, turn_chars: u64, tx: &mpsc::Sender<String>) -> bool {
+    tx.send(notification(notify::TURN_PROGRESS, &TurnProgress { session_id: session.id.clone(), turn_chars })).await.is_ok()
 }
 
 async fn send_backlog(session: &Session, sent: &mut u64, tx: &mpsc::Sender<String>) -> bool {
@@ -513,6 +537,64 @@ async fn send_backlog(session: &Session, sent: &mut u64, tx: &mpsc::Sender<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapter::AgentSink;
+    use porchr_proto::{ContentChunk, EventBody};
+
+    /// 구독 forwarder가 보낸 다음 줄 (0.3초 안에 없으면 None)
+    async fn next_line(rx: &mut mpsc::Receiver<String>) -> Option<Value> {
+        let line = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await.ok()??;
+        Some(serde_json::from_str(&line).unwrap())
+    }
+
+    /// porchr#8 (검토 R2·R3): 도는 턴의 응답 길이는 그 세션을 구독한 연결에 지난 이벤트 뒤 지금 값을 한 번, 그 뒤로는 바뀔 때마다 간다.
+    /// 이벤트가 아니고(seq가 없다), 턴이 끝난 뒤 붙는 연결은 받지 않는다 (낡은 값)
+    #[tokio::test]
+    async fn turn_progress_goes_to_subscribers_after_the_backlog() {
+        let dirs = crate::testdir::TestDirs::new("porchr-rpc-test");
+        let ch = crate::session::Channels {
+            events: broadcast::channel(64).0,
+            changes: broadcast::channel(64).0,
+            commands: Arc::new(crate::commands::CommandCache::memory()),
+            usage: Arc::new(crate::usage::UsageStore::memory()),
+            board_sections: Default::default(),
+        };
+        let meta = serde_json::from_value(json!({"sessionId": "s1", "agent": "claude", "cwd": "/", "createdTs": 0, "started": true})).unwrap();
+        let s = Session::open(meta, dirs.dir(), &ch, Arc::new(crate::index::NoIndex)).unwrap();
+        s.set_state(porchr_proto::SessionState::Idle);
+        s.event(EventBody::AgentMessageChunk(ContentChunk::text("a", None)));
+        s.turn_progress(40);
+        let last = s.last_seq();
+        let (tx, mut rx) = mpsc::channel(64);
+        let fwd = spawn_forwarder(s.clone(), ch.events.subscribe(), 0, tx);
+        for seq in 1..=last {
+            let l = next_line(&mut rx).await.expect("지난 이벤트");
+            assert_eq!((l["method"].as_str(), l["params"]["seq"].as_u64()), (Some("event"), Some(seq)));
+        }
+        let progress = |n: u64| json!({"jsonrpc": "2.0", "method": "session.turn_progress", "params": {"sessionId": "s1", "turnChars": n}});
+        assert_eq!(next_line(&mut rx).await, Some(progress(40)), "지난 이벤트 뒤에 지금 값을 한 번");
+        s.turn_progress(41);
+        assert_eq!(next_line(&mut rx).await, Some(progress(41)));
+        s.turn_progress(41);
+        assert_eq!(next_line(&mut rx).await, None, "같은 값은 다시 보내지 않는다");
+        s.event(EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+        let mut after_end = vec![];
+        while let Some(l) = next_line(&mut rx).await {
+            after_end.push(l["method"].as_str().unwrap_or_default().to_string());
+        }
+        assert!(!after_end.is_empty() && after_end.iter().all(|m| m == "event"), "턴 끝 뒤로는 이벤트뿐: {after_end:?}");
+        assert_eq!(s.last_seq(), last + after_end.len() as u64, "응답 길이는 seq를 쓰지 않았다");
+        fwd.abort();
+        // 턴이 끝난 뒤 붙는 연결: 지난 이벤트만
+        let (tx, mut rx) = mpsc::channel(64);
+        let fwd = spawn_forwarder(s.clone(), ch.events.subscribe(), 0, tx);
+        let mut methods = vec![];
+        while let Some(l) = next_line(&mut rx).await {
+            methods.push(l["method"].as_str().unwrap_or_default().to_string());
+        }
+        assert_eq!(methods.len() as u64, s.last_seq());
+        assert!(methods.iter().all(|m| m == "event"), "낡은 값은 보내지 않는다: {methods:?}");
+        fwd.abort();
+    }
 
     #[test]
     fn board_params_errors_follow_who_asked() {

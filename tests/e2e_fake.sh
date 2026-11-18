@@ -212,6 +212,56 @@ grep -q "^ok" "$TMP/cancel2.txt" || fail "중단 뒤 다음 턴이 돌아야 한
 [ "$(grep -c "세션 $SID3: claude 시작" "$TMP/state/logs/core.log")" = 1 ] || fail "중단 뒤에도 같은 프로세스여야 한다"
 pass "S4 턴 도중 cancel → cancelled, 같은 프로세스로 다음 턴"
 
+# 도는 턴의 응답 길이 (porchr#8): 그 세션을 구독한 연결에 기록에 남지 않는 알림 session.turn_progress로 온다 (이벤트가 아니다).
+# 줄 사이가 0.05초라 알림마다 사이가 넉넉하다. 턴이 끝난 뒤 붙는 연결은 낡은 값을 받지 않는다
+# progress_sub <세션> turn|late <준비 파일>: turn은 지금부터 구독해 턴 끝까지, late는 처음부터 구독해 1초 조용할 때까지 받은 값을 찍는다
+progress_sub() {
+  python3 -I - "$PORCHR_SOCKET" "$1" "$2" "$3" <<'PY'
+import json, socket, sys
+sock, sid, mode, ready = sys.argv[1:5]
+s = socket.socket(socket.AF_UNIX); s.connect(sock); s.settimeout(30 if mode == "turn" else 1)
+params = {"sessionId": sid} if mode == "turn" else {"sessionId": sid, "afterSeq": 0}
+s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": "events.subscribe", "params": params}) + "\n").encode())
+buf, got = b"", []
+try:
+    while True:
+        chunk = s.recv(65536)
+        if not chunk:
+            sys.exit(1)
+        buf += chunk
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            m = json.loads(line)
+            if m.get("id") == 1:
+                open(ready, "w").write("ok")
+            elif m.get("method") == "session.turn_progress":
+                assert m["params"]["sessionId"] == sid and set(m["params"]) == {"sessionId", "turnChars"}, m
+                got.append(m["params"]["turnChars"])
+            elif m.get("method") == "event":
+                assert "turnChars" not in json.dumps(m["params"]), m
+                if mode == "turn" and m["params"]["kind"] == "turn_ended":
+                    print(json.dumps(got))
+                    sys.exit(0)
+except socket.timeout:
+    if mode == "turn":
+        sys.exit(1)
+print(json.dumps(got))
+PY
+}
+SIDP="$("$BIN" new --cwd "$SANDBOX")"
+rm -f "$TMP/progress.ready"
+progress_sub "$SIDP" turn "$TMP/progress.ready" > "$TMP/progress.txt" &
+PS=$!
+for _ in $(seq 1 100); do [ -s "$TMP/progress.ready" ] && break; sleep 0.05; done
+"$BIN" prompt "$SIDP" "1부터 400까지 써줘" --wait > /dev/null
+wait "$PS" || fail "구독한 연결이 턴 끝까지 받아야 한다"
+python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])); assert len(v) >= 2 and v == sorted(set(v)) and v[-1] == 863, v' "$TMP/progress.txt" \
+  || fail "응답 길이 알림은 늘어나기만 하고 턴의 마지막 값이 863 (녹음 시험의 표): $(cat "$TMP/progress.txt")"
+progress_sub "$SIDP" late "$TMP/progress.ready" > "$TMP/progress-late.txt" || fail "턴이 끝난 뒤 붙는 연결"
+[ "$(cat "$TMP/progress-late.txt")" = "[]" ] || fail "턴이 끝난 뒤 붙는 연결은 낡은 값을 받지 않는다: $(cat "$TMP/progress-late.txt")"
+"$BIN" events "$SIDP" | grep -q turnChars && fail "응답 길이가 이벤트 기록에 남았다"
+pass "응답 길이 알림 session.turn_progress: 구독한 연결에 늘어나며 오고, 기록에 남지 않고, 턴 뒤에 붙으면 오지 않음"
+
 # 권한을 기다리는 중에 중단 → 에이전트가 요청을 거두고(control_cancel_request) 턴이 cancelled로 끝난다
 "$BIN" stop > /dev/null
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/permission_stdio.jsonl" PORCHR_FAKE_DELAY=0.002

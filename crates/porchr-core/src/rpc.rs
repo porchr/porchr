@@ -458,7 +458,8 @@ fn subscribe(hub: &Hub, params: Value) -> Result<Subscription, RpcError> {
 /// 저장소에서 `after` 다음 것을 먼저 보내고, 이어서 실시간 이벤트를 보낸다.
 /// 버스에서 밀리거나(lagged) 번호가 비면 저장소에서 다시 채운다 (ADR-0004: 유실은 seq로 메운다).
 /// 도는 턴의 응답 길이(`session.turn_progress`, porchr#8)도 이 구독에 보낸다: 지난 이벤트를 다 보낸 뒤 값이 있으면 지금 값을 한 번, 그 뒤로는
-/// 바뀔 때마다. 기록에 없는 알림이라 seq로 맞추지 않고 늘 지금 값을 보낸다 (밀린 값은 건너뛴다). 둘 다 와 있으면 이벤트가 먼저다
+/// 바뀔 때마다. 기록에 없는 알림이라 seq로 맞추지 않고 늘 지금 값을 보낸다 (밀린 값은 건너뛴다). 둘 다 와 있으면 이벤트가 먼저다:
+/// 값보다 그 턴을 연 상태(`running`)가 먼저 가야 받는 쪽이 턴 밖의 값으로 버리지 않는다
 fn spawn_forwarder(session: Arc<Session>, mut rx: broadcast::Receiver<Event>, after: u64, tx: mpsc::Sender<String>) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut progress = session.watch_progress();
@@ -466,12 +467,8 @@ fn spawn_forwarder(session: Arc<Session>, mut rx: broadcast::Receiver<Event>, af
         if !send_backlog(&session, &mut sent, &tx).await {
             return;
         }
-        let now = *progress.borrow_and_update();
-        if let Some(chars) = now {
-            if !send_progress(&session, chars, &tx).await {
-                return;
-            }
-        }
+        // 지금 값은 바로 보내지 않고 보낼 것으로 표시만 한다: 지난 이벤트를 읽은 뒤에 턴이 열렸으면 그 이벤트가 버스에 와 있다. 루프가 그것을 먼저 보낸다
+        progress.mark_changed();
         loop {
             tokio::select! {
                 biased;
@@ -540,6 +537,39 @@ mod tests {
     use crate::adapter::AgentSink;
     use porchr_proto::{ContentChunk, EventBody};
 
+    /// 쉬는 세션 하나 (프로세스 없이)와 그 이벤트 버스
+    fn idle_session(dirs: &crate::testdir::TestDirs) -> (Arc<Session>, crate::session::Channels) {
+        let ch = crate::session::Channels {
+            events: broadcast::channel(256).0,
+            changes: broadcast::channel(64).0,
+            commands: Arc::new(crate::commands::CommandCache::memory()),
+            usage: Arc::new(crate::usage::UsageStore::memory()),
+            board_sections: Default::default(),
+        };
+        let meta = serde_json::from_value(json!({"sessionId": "s1", "agent": "claude", "cwd": "/", "createdTs": 0, "started": true})).unwrap();
+        let s = Session::open(meta, dirs.dir(), &ch, Arc::new(crate::index::NoIndex)).unwrap();
+        s.set_state(porchr_proto::SessionState::Idle);
+        (s, ch)
+    }
+
+    fn chunk(t: &str) -> EventBody {
+        EventBody::AgentMessageChunk(ContentChunk::text(t, None))
+    }
+
+    fn turn_ended() -> EventBody {
+        EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false))
+    }
+
+    /// 보낸 줄 하나를 짧게: 응답 길이는 `progress`, 이벤트는 종류(상태 이벤트면 `state:<상태>`)
+    fn label(l: &Value) -> String {
+        match (l["method"].as_str(), l["params"]["kind"].as_str()) {
+            (Some("session.turn_progress"), _) => "progress".into(),
+            (Some("event"), Some("session_state")) => format!("state:{}", l["params"]["payload"]["state"].as_str().unwrap_or("-")),
+            (Some("event"), Some(k)) => k.to_string(),
+            _ => l.to_string(),
+        }
+    }
+
     /// 구독 forwarder가 보낸 다음 줄 (0.3초 안에 없으면 None)
     async fn next_line(rx: &mut mpsc::Receiver<String>) -> Option<Value> {
         let line = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await.ok()??;
@@ -551,17 +581,8 @@ mod tests {
     #[tokio::test]
     async fn turn_progress_goes_to_subscribers_after_the_backlog() {
         let dirs = crate::testdir::TestDirs::new("porchr-rpc-test");
-        let ch = crate::session::Channels {
-            events: broadcast::channel(64).0,
-            changes: broadcast::channel(64).0,
-            commands: Arc::new(crate::commands::CommandCache::memory()),
-            usage: Arc::new(crate::usage::UsageStore::memory()),
-            board_sections: Default::default(),
-        };
-        let meta = serde_json::from_value(json!({"sessionId": "s1", "agent": "claude", "cwd": "/", "createdTs": 0, "started": true})).unwrap();
-        let s = Session::open(meta, dirs.dir(), &ch, Arc::new(crate::index::NoIndex)).unwrap();
-        s.set_state(porchr_proto::SessionState::Idle);
-        s.event(EventBody::AgentMessageChunk(ContentChunk::text("a", None)));
+        let (s, ch) = idle_session(&dirs);
+        s.event(chunk("a"));
         s.turn_progress(40);
         let last = s.last_seq();
         let (tx, mut rx) = mpsc::channel(64);
@@ -576,7 +597,7 @@ mod tests {
         assert_eq!(next_line(&mut rx).await, Some(progress(41)));
         s.turn_progress(41);
         assert_eq!(next_line(&mut rx).await, None, "같은 값은 다시 보내지 않는다");
-        s.event(EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+        s.event(turn_ended());
         let mut after_end = vec![];
         while let Some(l) = next_line(&mut rx).await {
             after_end.push(l["method"].as_str().unwrap_or_default().to_string());
@@ -605,5 +626,60 @@ mod tests {
         let bad = json!({"sessionId": 3});
         let e = parse_in::<porchr_proto::rpc::SessionRef>(bad.clone(), board_lang_of(&bad)).unwrap_err();
         assert!(e.message.starts_with("인자가 잘못됐다: "), "그 밖에는 글 언어: {}", e.message);
+    }
+
+    /// 검토 R6: 이벤트와 값이 같이 와 있으면 이벤트가 먼저 간다. 그 턴을 연 `running`보다 값이 먼저 가면 받는 쪽이 턴 밖의 값으로 버린다
+    /// (고르는 차례를 정하지 않으면 반쯤 값이 먼저 간다: 20번 돌린다)
+    #[tokio::test]
+    async fn turn_progress_waits_for_the_events_already_on_the_bus() {
+        let dirs = crate::testdir::TestDirs::new("porchr-rpc-test");
+        let (s, ch) = idle_session(&dirs);
+        let (tx, mut rx) = mpsc::channel(256);
+        let fwd = spawn_forwarder(s.clone(), ch.events.subscribe(), s.last_seq(), tx);
+        assert_eq!(next_line(&mut rx).await, None, "지난 이벤트가 없다: forwarder가 기다린다");
+        for turn in 1..=20u64 {
+            // await 없이: 턴을 여는 이벤트(running, 글 조각)와 값이 같이 와 있다
+            s.event(chunk("글"));
+            s.turn_progress(turn);
+            let mut seen = vec![];
+            for _ in 0..3 {
+                seen.push(label(&next_line(&mut rx).await.expect("줄")));
+            }
+            assert_eq!(seen, ["state:running", "agent_message_chunk", "progress"], "{turn}번째 턴");
+            s.event(turn_ended());
+            for want in ["turn_ended", "state:idle"] {
+                assert_eq!(label(&next_line(&mut rx).await.expect("줄")), want);
+            }
+        }
+        assert_eq!(next_line(&mut rx).await, None, "턴 끝 뒤에 값이 가지 않는다");
+        fwd.abort();
+    }
+
+    /// 검토 R7: 구독하며 지난 이벤트를 보내는 사이에 턴이 열려도, 그 턴의 값은 아직 보내지 않은 `running`보다 먼저 가지 않는다.
+    /// 자리 하나짜리 통로로 지난 이벤트 보내기를 멈춰 두고 그 사이에 턴을 연다
+    #[tokio::test]
+    async fn turn_progress_after_the_backlog_waits_for_a_turn_opened_meanwhile() {
+        let dirs = crate::testdir::TestDirs::new("porchr-rpc-test");
+        let (s, ch) = idle_session(&dirs);
+        s.event(chunk("지난 턴"));
+        s.event(turn_ended());
+        let backlog = s.last_seq();
+        assert!(backlog >= 3, "{backlog}");
+        let (tx, mut rx) = mpsc::channel(1);
+        let fwd = spawn_forwarder(s.clone(), ch.events.subscribe(), 0, tx);
+        let first = next_line(&mut rx).await.expect("지난 이벤트");
+        assert_eq!(first["params"]["seq"].as_u64(), Some(1));
+        // forwarder는 지난 이벤트를 다 읽어 두고 보내다가 통로가 차서 멈췄다. 그 사이 턴이 열리고 값이 왔다
+        s.event(chunk("새 턴"));
+        s.turn_progress(30);
+        let mut seen = vec![];
+        while let Some(l) = next_line(&mut rx).await {
+            seen.push(label(&l));
+        }
+        let at = |x: &str| seen.iter().rposition(|l| l == x);
+        // 첫 줄 뒤의 지난 이벤트(seq 2부터)와 새 턴의 이벤트가 `last_seq - 1`개, 값이 하나
+        assert_eq!(seen.len() as u64, s.last_seq(), "{seen:?}");
+        assert!(at("state:running") < at("progress") && at("progress") == Some(seen.len() - 1), "새 턴의 running 뒤에 값: {seen:?}");
+        fwd.abort();
     }
 }

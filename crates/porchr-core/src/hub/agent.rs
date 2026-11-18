@@ -457,8 +457,10 @@ mod tests {
         let old = agent.sink(0);
         old.event(EventBody::TurnEnded(TurnEnded::new("end_turn", false)));
         old.event(EventBody::SessionState(porchr_proto::SessionStatePatch { permission_mode: Some("plan".into()), ..Default::default() }));
+        old.turn_progress(999);
         old.exited(Some(0));
         assert!(s.has_process() && s.state().in_turn(), "물린 프로세스가 끝나도 세션은 그대로 (새 턴이 돈다)");
+        assert_eq!(s.turn_chars(), None, "물린 프로세스의 응답 길이는 새 턴에 닿지 않는다 (porchr#8)");
         assert_ne!(s.cli_mode().as_deref(), Some("plan"), "물린 프로세스의 상태는 세션에 오지 않는다");
         assert!(last_error(&s).is_none(), "다시 띄우는 것은 오류가 아니다");
         turn_end(&agent.sink(1), &s.id);

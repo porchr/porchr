@@ -19,7 +19,7 @@ The design records (ADR) linked below are in Korean.
 | User Lua file | `init.lua` next to the config file | moves with the config file |
 | User themes | `themes/*.toml` next to the config file | moves with the config file |
 | State folder | `~/.local/state/porchr/` | `PORCHR_STATE_DIR` |
-| Data folder (installed plugins in `plugins/<name>/`, the install script's list `install.toml`) | `~/.local/share/porchr/` | `PORCHR_DATA_DIR`, otherwise `$XDG_DATA_HOME/porchr` |
+| Data folder (installed plugins in `plugins/<name>/`, the screen bundle in `plugins/porchr-code/`, the install script's list `install.toml`) | `~/.local/share/porchr/` | `PORCHR_DATA_DIR`, otherwise `$XDG_DATA_HOME/porchr` |
 | Core socket | `$TMPDIR/porchr/core.sock` | `PORCHR_SOCKET` (103 bytes at most) |
 
 - `XDG_STATE_HOME` is not read.
@@ -45,6 +45,7 @@ Other variables, for development and diagnosis:
 |---|---|
 | `PORCHR_CLAUDE_BIN` | The claude executable the core runs (default: `claude` on `PATH`) |
 | `PORCHR_BIN`, `PORCHR_UI_BIN` | The `porchr` and `porchr-ui` to run (default: the one next to the running program, otherwise `PATH`) |
+| `PORCHR_SCREEN_DIR` | The screen bundle folder porchr-ui loads instead of the installed porchr-code. `porchr ui --screen <folder>` wins over it ([Plugins](#plugins)) |
 | `PORCHR_UI_KEYLOG=<file>` | porchr-ui writes every terminal key event it receives to that file. It records what you type, so turn it on only to diagnose keys |
 | `PORCHR_UI_CLIPBOARD=off` | porchr-ui doesn't touch the system clipboard (the screen tests use it) |
 
@@ -103,13 +104,14 @@ Read only by porchr-ui (the core accepts the table without looking inside).
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
-| `plugins` | list of strings | (no key) the installed porchr-nvim | Plugins to load, in order. An entry is the name of an installed plugin, or a path (it contains `/`, starts with `~` or `.`, or ends in `.lua`): a plugin folder with `porchr-plugin.toml`, or a `.lua` file. Relative paths start from the config file's folder. `[]` loads no plugins (the built-in keymap; `init.lua` is still read). Once you write the list, porchr-nvim isn't added by itself: include `"porchr-nvim"` to keep it |
+| `plugins` | list of strings | (no key) the installed porchr-nvim | Plugins to load, in order. An entry is the name of an installed plugin, or a path (it contains `/`, starts with `~` or `.`, or ends in `.lua`): a plugin folder with `porchr-plugin.toml`, or a `.lua` file. Relative paths start from the config file's folder. `[]` loads none of them (the built-in keymap; the screen bundle and `init.lua` are still read). Once you write the list, porchr-nvim isn't added by itself: include `"porchr-nvim"` to keep it. This list doesn't turn off the screen bundle (that is `disable`). See [Plugins](#plugins) |
+| `disable` | list of strings | `[]` | Plugins of the screen bundle not to load: `"porchr-code.theme"` turns off one (`<bundle>.<folder>`), `"porchr-code"` the whole bundle. It is in the config file, not in Lua, because porchr-ui needs it before it loads any plugin |
 | `notify` | `"bell"`, `"osc9"`, `"osc777"`, `"off"` | `"bell"` | How porchr-ui tells you about a new permission request, question, or plan approval, and the end of a turn. `bell` rings the terminal bell (tmux marks the window in its window list). `osc9` (Ghostty, iTerm2, …) and `osc777` (Ghostty, rxvt-style terminals) ask the terminal for a desktop notification; inside tmux they need `set -g allow-passthrough on` |
 | `notify_scope` | `"this"`, `"all"` | `"this"` | `this`: only the session this porchr-ui shows. `all`: every session |
 | `notify_turn_end` | bool | `true` | `false`: no notification at the end of a turn. In the session you are looking at, a turn you stopped isn't notified. In other sessions (`notify_scope = "all"`), a turn ends when the session goes from running to idle |
 | `input` | `"show"`, `"hide"` | `"show"` | Whether the input box is shown at start. `porchr ui --input show\|hide` wins. A hidden input box comes back with `input.toggle` (porchr-nvim `<leader>ui`) |
-| `theme` | string | `"terminal"` | Theme name. See [Themes](#themes) |
-| `icons` | `"plain"`, `"nerd"` | `"plain"` | `nerd` uses Nerd Font glyphs (session states, tree folders, tools, block markers, the agent line). The terminal decides the font |
+| `theme` | string | (no key) `porchr.opt.theme`; porchr-code sets `"terminal"` | Theme name. See [Themes](#themes) |
+| `icons` | string (icon set name) | (no key) `porchr.opt.icons`, otherwise `"plain"` | `plain` is built into porchr-ui. `nerd` (Nerd Font glyphs for session states, tree folders, tools, block markers, the agent line) comes with porchr-code's `theme` plugin; the terminal decides the font. A set no plugin defines gives a warning, and porchr-ui uses `plain` |
 | `transparent` | bool | `false` | Don't paint the theme's background (`Normal`'s bg). Floating windows, the selected line and search highlights keep theirs. The window opacity is the terminal's (Ghostty `background-opacity`): a terminal doesn't make painted cells transparent, so a theme that paints its background (catppuccin) hides it |
 | `hyperlinks` | `"auto"`, `"always"`, `"never"` | `"auto"` | Links in the conversation pane (link text with the visible address, links in tables, bare `http(s)://` addresses) as OSC 8 hyperlinks you can Cmd+click. `auto`: on in the terminals Claude Code treats as supporting hyperlinks (Ghostty, iTerm2, WezTerm, kitty, VS Code, Alacritty, …, and inside tmux 3.4+); `FORCE_HYPERLINK=0`·`1` overrides. `true`·`false` are read as `always`·`never`. Inside tmux the outer terminal needs the `hyperlinks` feature in tmux.conf (`set -as terminal-features ',xterm-ghostty:hyperlinks'`, see the porchr-ui README "In tmux") |
 
@@ -162,8 +164,8 @@ Flows: hand off a step to the next main session with a fresh context ([ADR-0036]
 
 One rule for everything ([ADR-0022](adr/0022-defaults-and-user-layers.md)): defaults come first and your settings go on top, so yours always win. When two places set the same thing, the one read later wins. The layers, in reading order:
 
-1. porchr built-ins (core defaults, porchr-ui's built-in keymap, option defaults, built-in themes)
-2. the default plugin (porchr-nvim)
+1. porchr built-ins (core defaults, porchr-ui's built-in keymap, option defaults, its colorless default look, the `plain` icons; porchr-ui has no built-in color theme)
+2. the default plugins: one keymap plugin (porchr-nvim) and the screen bundle (porchr-code)
 3. plugins you chose (`[ui] plugins` in order, then `--plugin`)
 4. your settings (the config file, `init.lua`, your themes folder)
 5. what you give at launch or choose while running (`--permission-mode`, `--input`, a theme picked with `<leader>uC`)
@@ -185,25 +187,50 @@ The first one found wins:
 
 ### Plugins
 
-porchr-ui loads, in this order:
+porchr-ui draws the screen; plugins decide how it looks and how you operate it. Plugins come from two places:
 
-1. With `porchr ui --no-plugins`: nothing (only the built-in keymap; `init.lua` isn't read either)
-2. `[ui] plugins` if the key is there; otherwise the installed porchr-nvim, unless `--plugin` is given
-3. `--plugin <folder|file.lua>` (may be repeated)
+- **Plugins you choose**: `[ui] plugins` (without the key, the installed porchr-nvim) and `--plugin`. One of them can be a keymap plugin.
+- **The screen bundle**: a folder of plugins that together make the screen. The default is porchr-code. Today it holds one plugin, `theme` (the themes and the `nerd` icons); the other parts of the screen (layout, session tree, board, header line, …) move into it one by one, and until then porchr-ui draws them itself.
+
+porchr-ui loads, in this order (a later one wins, see [What wins](#what-wins)):
+
+1. The keymap plugin (only one, see below)
+2. The screen bundle, in the order of its `plugins`
+3. The other plugins you chose: `[ui] plugins` in order, then `--plugin <folder|file.lua>` (may be repeated)
 4. `init.lua` next to the config file
 
+Which ones:
+
+- `[ui] plugins` if the key is there; otherwise the installed porchr-nvim, unless `--plugin` is given. Neither turns off the screen bundle: `[ui] disable` does.
+- `porchr ui --no-keymap`: no keymap plugin; porchr-ui's built-in keymap. The screen bundle, the other plugins, and `init.lua` still load.
+- `porchr ui --no-plugins`: nothing. No screen bundle, no `init.lua` either: porchr-ui's colorless minimal screen with the built-in keymap.
+
+**Keymap plugin.** A plugin whose manifest says `kind = "keymap"` takes the key input and decides how you operate porchr-ui; porchr-nvim is one (`style = "nvim"`). porchr-ui loads only one: if two are listed, it loads the later one and skips the earlier one with a notice. It loads first, wherever it is in the list. There is no separate setting for the way you operate: it is the keymap plugin you load. Lua `porchr.style()` returns its `style` (nil without a keymap plugin).
+
+**Screen bundle.** porchr-ui looks for it apart from the keymap plugin. The first found is used:
+
+1. `porchr ui --screen <folder>`, otherwise the environment variable `PORCHR_SCREEN_DIR`
+2. `plugins/porchr-code/` in the data folder
+3. `../share/porchr/plugins/porchr-code/` next to the porchr-ui executable
+
+If none is found, porchr-ui runs without it, so there is no theme (the colorless default, see [Themes](#themes)). A bundle that can't be read, or a `--screen` / `PORCHR_SCREEN_DIR` folder that isn't a bundle, gives a warning. A bundle has `porchr-bundle.toml` at its top: `name`, `version`, `api` (the plugin API, as in a plugin manifest), `plugins` (the plugin folders to load, in this order), `keymaps` (keymap plugin folders the bundle carries; they don't load with `plugins`). A plugin in a bundle is named `<bundle>.<folder>`, for example `porchr-code.theme`, in notices, in the theme picker, and in `[ui] disable`.
+
+**Manifest.** A plugin folder has `porchr-plugin.toml`: `name`, `version`, `api`, `entry` (the start file, default `init.lua`), and optionally `kind`: `"keymap"` (a keymap plugin: key input only), `"screen"`, or `"theme"`; without it, any other plugin. `style` is for keymap plugins only: the name of the way of operating, for example `"nvim"`.
+
 - A name is looked up first in `plugins/<name>/` in the data folder (the install script puts it there), then in `../share/porchr/plugins/<name>/` next to the porchr-ui executable (Homebrew; both the path it was started from and the path with links resolved). If both have it, the first one that loads wins; if that one has an older plugin API or a broken manifest, porchr-ui says so and uses the next.
-- A plugin whose manifest `api` isn't the one porchr-ui knows (now `3`) is skipped with a warning. The same start file is loaded only once.
-- Everything loads into one Lua state, in order. If a plugin fails while loading (a Lua error), porchr-ui shows a warning, undoes only what that plugin registered and goes on with the next one (the other plugins keep working). If none loads, it runs with the built-in keymap. For `init.lua`, see [init.lua](#initlua).
+- A plugin or bundle whose `api` isn't the one porchr-ui knows (now `3`) is skipped with a warning. The same start file is loaded only once.
+- Everything loads into one Lua state, in order. If a plugin fails while loading (a Lua error), porchr-ui shows a warning, undoes only what that plugin registered and goes on with the next one (the other plugins keep working). If every plugin you chose (outside the screen bundle) fails, it says it runs with the built-in keymap. For `init.lua`, see [init.lua](#initlua).
 - Plugins and the plugin API are described in [porchr-ui](https://github.com/porchr/porchr-ui) ([ADR-0039](adr/0039-ui-engine-plugin-screens.md)).
 
 ### Theme, icons, and the rest
 
 | Setting | Order (left wins) |
 |---|---|
-| Theme | `<leader>uC` (until porchr-ui closes) > `[ui] theme` > `porchr.opt.theme` (plugins, `init.lua`) > `terminal` |
-| Theme files with the same name | your `themes/` > a plugin's `themes/` > built-in |
+| Theme | `<leader>uC` (until porchr-ui closes) > `[ui] theme` > `porchr.opt.theme` (porchr-code's `theme` plugin sets `terminal`; `init.lua` can change it) > no theme: porchr-ui's colorless default |
+| Theme files with the same name | your `themes/` > a plugin's `themes/` (there are no built-in ones) |
+| One highlight name | `porchr.hl.set` in a plugin or `init.lua` (a later one wins) > the theme file > porchr-ui's default > a plugin's default (`porchr.hl.set(name, { …, default = true })`) |
 | Icons | `[ui] icons` > `porchr.opt.icons` > `plain` |
+| Keymap plugin | `--no-keymap` (none) > the later one when two are listed |
 | Input box at start | `--input` > `[ui] input` > `show` |
 | `porchr.opt.*` | `init.lua` > plugins (a later one wins) > porchr-ui defaults |
 | Keymaps (same mode, keys, and window) | `init.lua` > plugins (a later one wins) > built-in keymap |
@@ -211,12 +238,12 @@ porchr-ui loads, in this order:
 ## init.lua
 
 - `init.lua` next to the config file (default `~/.config/porchr/init.lua`).
-- porchr-ui reads it every time it starts, after the default plugin and the plugins you chose, so what it sets wins ([ADR-0027](adr/0027-user-lua-and-options.md)). You don't need to write `[ui] plugins` to change one key.
+- porchr-ui reads it every time it starts, after the keymap plugin, the screen bundle, and the plugins you chose, so what it sets wins ([ADR-0027](adr/0027-user-lua-and-options.md)). You don't need to write `[ui] plugins` to change one key.
 - porchr never creates it. Create it yourself when you need it.
 - If it fails (a Lua error), porchr-ui shows a warning and runs without it. The plugins still load.
-- `--no-plugins` skips it. With `[ui] plugins = []` it is still read.
+- `--no-plugins` skips it. With `[ui] plugins = []` or `--no-keymap` it is still read.
 - It uses the same `porchr` Lua API (Lua 5.4) as plugins: the top comment of [`src/plugin.rs`](https://github.com/porchr/porchr-ui/blob/main/src/plugin.rs) (in Korean). The API can change until it is published as stable.
-- Mode names such as `"normal"` come from the plugin. porchr-nvim defines `normal`, `insert`, `replace`, `visual`, `vline`, `vblock`.
+- Mode names such as `"normal"` come from the keymap plugin. porchr-nvim defines `normal`, `insert`, `replace`, `visual`, `vline`, `vblock`.
 
 ```lua
 -- The leader key is a comma instead of Space (key names such as <leader>ac then mean ",ac")
@@ -230,6 +257,9 @@ porchr.opt.tree_scope = "all"
 
 -- Stay in INSERT after sending (porchr-nvim turns this on)
 porchr.opt.normal_after_submit = false
+
+-- Your own color for one highlight name; it stays when you switch themes
+porchr.hl.set("Accent", { fg = "magenta", bold = true })
 ```
 
 - **The leader key** is an option here, not in `config.toml` (keys and options live in `init.lua`, [ADR-0027](adr/0027-user-lua-and-options.md)): `porchr.opt.leader = ","` as above. Key names are written like LazyVim's docs (`<leader>ac`); the keymap list (`<leader>sk`) says in its title what the leader is (`<leader> = Space`).
@@ -239,7 +269,7 @@ porchr.opt.normal_after_submit = false
 
 ## porchr.opt
 
-Set them in a plugin or `init.lua`. porchr-ui reads them once, after the plugins and `init.lua` have loaded; a later change has no effect until the next start. The porchr-nvim column is what porchr-nvim sets (— means it keeps the porchr-ui default), so with the default plugin that is the value in effect.
+Set them in a plugin or `init.lua`. porchr-ui reads them once, after the plugins and `init.lua` have loaded; a later change has no effect until the next start. The porchr-nvim column is what porchr-nvim sets (— means it keeps the porchr-ui default), so with the default plugins that is the value in effect, except `theme`, which the screen bundle porchr-code sets.
 
 | Option | porchr-ui default | porchr-nvim | What it does |
 |---|---|---|---|
@@ -254,6 +284,7 @@ Set them in a plugin or `init.lua`. porchr-ui reads them once, after the plugins
 | `board_width` | `36` (24–80) | — | Context board width in columns |
 | `board_open` | `false` | — | Open the context board at start |
 | `transcript_padding_top` | `1` (0–3) | — | Blank lines above the conversation pane only (`0` for none); the session tree and the context board still reach the top of the screen. The padding shrinks when the conversation pane would get lower than 3 lines, and the notices at its top right move down with it |
+| `mouse` | `true` | — | porchr-ui takes the mouse: a click moves the focus to that window, a click on a button in a plugin window runs its action, and the wheel scrolls the window under it. The terminal's own text selection (drag to copy) then needs Shift+drag (Ghostty). Drag to select inside the conversation pane and the input box isn't there yet: use Shift+drag, or visual mode and `y`. `false` turns it off |
 | `clipboard` | `""` | `"unnamedplus"` | `"unnamedplus"`: `y` `d` `c` `x` also go to the system clipboard and `p` takes from it (pbcopy·pbpaste on this computer; over SSH, OSC 52 to the terminal, which can't be read back) |
 | `autoindent` | `false` | `true` | New lines (`o` `O`, a line break in INSERT) follow the indentation of the line above. A line left with only indentation is cleared, `cc` `S` keep the indentation, and BS in leading spaces deletes `shiftwidth` spaces |
 | `shiftwidth` | `2` (1–16) | `2` | Spaces for `>>` `<<`, indenting in INSERT, and BS in leading spaces. Indentation is always spaces |
@@ -264,24 +295,26 @@ Set them in a plugin or `init.lua`. porchr-ui reads them once, after the plugins
 | `incsearch` | `true` | — | Move to matches while typing |
 | `wrapscan` | `true` | — | Searches wrap around the end |
 | `completion` | `{ ghost = true, auto_show = false, min_length = 2, docs = true }` | — | `ghost`: show the rest of the first word candidate dimmed (Tab takes it). `auto_show`: open the word menu while typing (by default only when you open it). `min_length` (1–10): from how many characters. `docs`: the slash command description window. Fields you leave out keep their defaults |
-| `theme` | `"terminal"` | — | A plugin's default theme. `[ui] theme` wins |
-| `icons` | `"plain"` | — | A plugin's default icons. `[ui] icons` wins |
+| `theme` | none | — | A plugin's default theme; porchr-code's `theme` plugin sets `"terminal"`. `[ui] theme` wins. With no theme at all, the colorless default |
+| `icons` | `"plain"` | — | A plugin's default icon set (`plain`, or a set a plugin defines with `porchr.icons.set`, such as porchr-code's `nerd`). `[ui] icons` wins |
 
 A number outside the range in parentheses is clamped to it.
 
 ## Themes
 
-- Built in: `terminal` (default; the terminal's 16 ANSI colors, so it follows your terminal's theme), `catppuccin-mocha`, `catppuccin-latte` (24-bit colors; they paint the whole screen with their background).
-- Your theme files: `themes/*.toml` next to the config file (`~/.config/porchr/themes/`). porchr-ui also reads `themes/*.toml` in each plugin folder. A theme's name is its `name`, otherwise the file name.
+- porchr-ui itself has no color theme. Without one it draws with its colorless default (bold, reverse, and dim only).
+- The default themes come with the `theme` plugin of the screen bundle porchr-code (`theme/themes/*.toml`): `terminal` (the default it sets; the terminal's 16 ANSI colors, so it follows your terminal's theme, plus Claude Code's 256-color values for a few names), `catppuccin-mocha`, `catppuccin-latte` (24-bit colors; they paint the whole screen with their background).
+- Your theme files: `themes/*.toml` next to the config file (`~/.config/porchr/themes/`). porchr-ui also reads `themes/*.toml` in the folder of each plugin it loads (a plugin turned off with `[ui] disable` brings none). A theme's name is its `name`, otherwise the file name.
 - Theme files are read when porchr-ui starts.
-- To keep a theme, write `[ui] theme = "<name>"`. `<leader>uC` (porchr-nvim, action `theme.pick`) previews each theme as you move the cursor; Enter picks, Esc goes back. The pick lasts only until porchr-ui closes, because porchr doesn't write to `~/.config`.
-- A theme name that doesn't exist gives a warning, and porchr-ui uses `terminal`.
+- To keep a theme, write `[ui] theme = "<name>"`. `<leader>uC` (porchr-nvim, action `theme.pick`) previews each theme as you move the cursor; Enter picks, Esc goes back. The pick lasts only until porchr-ui closes, because porchr doesn't write to `~/.config`. The picker shows where each theme comes from (`User`, or `Plugin porchr-code.theme`).
+- A theme name that doesn't exist gives a warning, and porchr-ui uses the colorless default.
 
-The full format and the list of highlight names are in the top comment of [`src/theme.rs`](https://github.com/porchr/porchr-ui/blob/main/src/theme.rs) (in Korean). The built-in files in [`themes/`](https://github.com/porchr/porchr-ui/tree/main/themes) are a good start to copy; a copy with the same name replaces the built-in one.
+The full format and the list of porchr-ui's highlight names are in the top comment of [`src/theme.rs`](https://github.com/porchr/porchr-ui/blob/main/src/theme.rs) (in Korean). The default theme files in porchr-code's [`theme/themes/`](https://github.com/porchr/porchr-code/tree/main/theme/themes) are a good start to copy; a copy with the same name in your `themes/` replaces that theme.
 
 ```toml
 name = "my-theme"           # without it, the file name
 background = "dark"         # "dark" | "light" (shown in the picker)
+desc = { en = "My colors", ko = "내 색" }  # optional: the picker's description (one string, or one per language)
 
 [palette]                   # optional color names, used in [hl]
 base = "#1e1e2e"
@@ -295,11 +328,13 @@ AgentBusy = { link = "Warn", bold = false }  # follow it, with a change
 ```
 
 - Highlight names work like nvim highlight groups. The basic names (`Normal`, `NormalFloat`, `Dim`, `Accent`, `Attention`, `Ok`, `Warn`, `Error`, `Info`, `Visual`, `Search`, `CurSearch`, `Yank`) are the base, and the other names (`TreeFolder`, `MdCode`, `AgentBusy`, `BoardSection`, …) follow them by default. A theme can set only the basic names.
-- Colors: `#rrggbb`, ANSI names (`red`, `bright-red`, `dark-gray`, …), 0–255, palette names, `none` (the terminal's default color). Styles: `bold` `italic` `underline` `strikethrough` `reverse` (`false` removes one that came through `link`).
-- A name you write replaces its default entirely (like nvim's `nvim_set_hl`). An unknown name or color skips that entry with a warning; a file that can't be read is skipped with a warning.
+- `[hl]` can also name highlights porchr-ui doesn't know, such as those of a component plugin, as long as the name has the form of a highlight name (`[A-Z][A-Za-z0-9]*`).
+- Colors: `#rrggbb`, ANSI names (`red`, `bright-red`, `dark-gray`, …), 0–255, palette names, `none` (the terminal's default color). Styles: `bold` `italic` `underline` `undercurl` (drawn as an underline) `strikethrough` `reverse` `dim` (`false` removes one that came through `link`), and `sp` for the underline color.
+- A name you write replaces its default entirely (like nvim's `nvim_set_hl`). A name not in the form of a highlight name, or an unknown color, skips that entry with a warning; a file that can't be read is skipped with a warning.
 - If `Normal` has a background, the whole screen is painted with it. Floating windows use `NormalFloat`.
+- For each highlight name, the first of these wins: `porchr.hl.set` in a plugin or `init.lua`, the theme file, porchr-ui's default, a plugin's default (`porchr.hl.set(name, { …, default = true })`). So a color you set with `porchr.hl.set` in `init.lua` stays when you switch themes.
 
-Icons: `[ui] icons = "nerd"` in a terminal with a Nerd Font, otherwise the default `plain`.
+Icons: `[ui] icons` names an icon set. `plain` (the default) is built into porchr-ui; `nerd` comes with porchr-code's `theme` plugin (`porchr.icons.set("nerd", { … })`), for a terminal with a Nerd Font. The order is `[ui] icons` > `porchr.opt.icons` > `plain`. A set no plugin defines gives a warning, and porchr-ui uses `plain`.
 
 ## Language
 
@@ -347,8 +382,11 @@ pass_env = ["ANTHROPIC_BASE_URL"]
 auto_continue_at_usage_limit = false
 
 [ui]
-# Without this key, the installed porchr-nvim. Writing the list replaces it
+# Without this key, the installed porchr-nvim. Writing the list replaces it (the screen bundle porchr-code loads either way)
 plugins = ["porchr-nvim"]
+# Turn off one plugin of the screen bundle ("<bundle>.<folder>") or the whole bundle ("porchr-code").
+# With porchr-code.theme off, its themes (catppuccin-mocha below too) and the nerd icons go with it
+# disable = ["porchr-code.theme"]
 # Desktop notification (inside tmux: set -g allow-passthrough on)
 notify = "osc9"
 # Every session, not only the one on screen

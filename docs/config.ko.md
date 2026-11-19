@@ -19,7 +19,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 | 사용자 Lua 파일 | 설정 파일 옆의 `init.lua` | 설정 파일을 따라간다 |
 | 사용자 테마 | 설정 파일 옆의 `themes/*.toml` | 설정 파일을 따라간다 |
 | 상태 폴더 | `~/.local/state/porchr/` | `PORCHR_STATE_DIR` |
-| 데이터 폴더 (깐 플러그인 `plugins/<이름>/`, 설치 스크립트가 깐 것 목록 `install.toml`) | `~/.local/share/porchr/` | `PORCHR_DATA_DIR`, 없으면 `$XDG_DATA_HOME/porchr` |
+| 데이터 폴더 (깐 플러그인 `plugins/<이름>/`, 화면 묶음 `plugins/porchr-code/`, 설치 스크립트가 깐 것 목록 `install.toml`) | `~/.local/share/porchr/` | `PORCHR_DATA_DIR`, 없으면 `$XDG_DATA_HOME/porchr` |
 | 코어 소켓 | `$TMPDIR/porchr/core.sock` | `PORCHR_SOCKET` (103바이트까지) |
 
 - `XDG_STATE_HOME`은 보지 않는다.
@@ -45,6 +45,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 |---|---|
 | `PORCHR_CLAUDE_BIN` | 코어가 띄우는 claude 실행 파일 (기본: `PATH`의 `claude`) |
 | `PORCHR_BIN`, `PORCHR_UI_BIN` | 띄울 `porchr`와 `porchr-ui` (기본: 지금 실행 파일 옆의 것, 없으면 `PATH`) |
+| `PORCHR_SCREEN_DIR` | 깐 porchr-code 대신 porchr-ui가 읽을 화면 묶음 폴더. `porchr ui --screen <폴더>`가 먼저다 ([플러그인](#플러그인)) |
 | `PORCHR_UI_KEYLOG=<파일>` | porchr-ui가 받은 터미널 키 이벤트를 모두 그 파일에 적는다. 친 글자가 그대로 남으니 키를 진단할 때만 켠다 |
 | `PORCHR_UI_CLIPBOARD=off` | porchr-ui가 시스템 클립보드를 건드리지 않는다 (화면 시험이 쓴다) |
 
@@ -103,13 +104,14 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
-| `plugins` | 글 목록 | (키가 없으면) 깐 porchr-nvim | 읽을 플러그인, 차례대로. 항목은 깐 플러그인의 이름이거나 경로다 (`/`가 들었거나, `~`·`.`로 시작하거나, `.lua`로 끝나면 경로): `porchr-plugin.toml`이 있는 플러그인 폴더나 `.lua` 파일. 상대 경로는 설정 파일이 있는 폴더에서 시작한다. `[]`면 플러그인을 읽지 않는다 (내장 키맵. `init.lua`는 읽는다). 목록을 적으면 porchr-nvim이 저절로 들어가지 않는다: 쓰려면 `"porchr-nvim"`도 적는다 |
+| `plugins` | 글 목록 | (키가 없으면) 깐 porchr-nvim | 읽을 플러그인, 차례대로. 항목은 깐 플러그인의 이름이거나 경로다 (`/`가 들었거나, `~`·`.`로 시작하거나, `.lua`로 끝나면 경로): `porchr-plugin.toml`이 있는 플러그인 폴더나 `.lua` 파일. 상대 경로는 설정 파일이 있는 폴더에서 시작한다. `[]`면 이 플러그인들을 하나도 읽지 않는다 (내장 키맵. 화면 묶음과 `init.lua`는 읽는다). 목록을 적으면 porchr-nvim이 저절로 들어가지 않는다: 쓰려면 `"porchr-nvim"`도 적는다. 이 목록은 화면 묶음을 끄지 않는다 (끄는 것은 `disable`). [플러그인](#플러그인) 참고 |
+| `disable` | 글 목록 | `[]` | 읽지 않을 화면 묶음의 플러그인: `"porchr-code.theme"`는 하나를(`<묶음>.<폴더>`), `"porchr-code"`는 묶음 전체를 끈다. porchr-ui가 플러그인을 읽기 전에 알아야 해서 Lua가 아니라 설정 파일에 둔다 |
 | `notify` | `"bell"`, `"osc9"`, `"osc777"`, `"off"` | `"bell"` | 새 권한 요청·질문·계획 승인과 턴 끝을 porchr-ui가 알리는 법. `bell`은 터미널 벨이다 (tmux는 창 목록에 표시한다). `osc9`(Ghostty, iTerm2 …)·`osc777`(Ghostty, rxvt 계열)은 터미널에 데스크톱 알림을 부탁한다. tmux 안에서는 `set -g allow-passthrough on`이 있어야 한다 |
 | `notify_scope` | `"this"`, `"all"` | `"this"` | `this`: 이 porchr-ui가 보는 세션만. `all`: 모든 세션 |
 | `notify_turn_end` | bool | `true` | `false`면 턴 끝은 알리지 않는다. 보는 세션에서 사용자가 멈춘 턴은 알리지 않는다. 다른 세션(`notify_scope = "all"`)은 세션이 턴 중에서 쉼으로 바뀔 때가 턴 끝이다 |
 | `input` | `"show"`, `"hide"` | `"show"` | 켤 때 입력창을 보일지. `porchr ui --input show\|hide`가 먼저다. 숨긴 입력창은 `input.toggle`(porchr-nvim `<leader>ui`)로 다시 띄운다 |
-| `theme` | 글 | `"terminal"` | 테마 이름. [테마](#테마) 참고 |
-| `icons` | `"plain"`, `"nerd"` | `"plain"` | `nerd`면 Nerd Font 글리프를 쓴다 (세션 상태, 트리 폴더, 도구, 블록 머리표, 에이전트 줄). 글꼴은 터미널이 정한다 |
+| `theme` | 글 | (키가 없으면) `porchr.opt.theme`. porchr-code가 `"terminal"`로 놓는다 | 테마 이름. [테마](#테마) 참고 |
+| `icons` | 글 (아이콘 세트 이름) | (키가 없으면) `porchr.opt.icons`, 그것도 없으면 `"plain"` | `plain`은 porchr-ui에 있다. `nerd`(세션 상태, 트리 폴더, 도구, 블록 머리표, 에이전트 줄에 Nerd Font 글리프)는 porchr-code의 `theme` 플러그인이 가져온다. 글꼴은 터미널이 정한다. 어느 플러그인도 정하지 않은 세트 이름이면 알리고 `plain`으로 돈다 |
 | `transparent` | bool | `false` | 테마의 바탕색(`Normal`의 bg)을 칠하지 않는다. 떠 있는 창·고른 줄·찾기 칠하기의 바탕은 그대로. 창의 불투명도는 터미널이 정한다 (Ghostty `background-opacity`): 터미널은 칠한 칸에 투명도를 주지 않아서 바탕을 칠하는 테마(catppuccin)에서는 비치지 않는다 |
 | `hyperlinks` | `"auto"`, `"always"`, `"never"` | `"auto"` | 대화 창 링크(링크 글과 보이는 주소, 표 안 링크, 글 속 맨 `http(s)://` 주소)를 Cmd+클릭으로 여는 OSC 8 하이퍼링크로. `auto`: Claude Code가 하이퍼링크를 쓰는 터미널에서 켠다 (Ghostty·iTerm2·WezTerm·kitty·VS Code·Alacritty 등, tmux 3.4 이상 안). `FORCE_HYPERLINK=0`·`1`이 먼저. `true`·`false`는 `always`·`never`로 읽는다. tmux 안이면 바깥 터미널에 `hyperlinks` 기능이 있어야 한다 (tmux.conf `set -as terminal-features ',xterm-ghostty:hyperlinks'`, porchr-ui README "tmux에서") |
 
@@ -162,8 +164,8 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 
 규칙은 하나다 ([ADR-0022](adr/0022-defaults-and-user-layers.md)): 기본값이 먼저 깔리고 사용자 설정이 그 위에 얹혀서, 사용자 설정이 늘 이긴다. 두 곳이 같은 것을 정하면 뒤에 읽은 것이 이긴다. 읽는 차례대로 층은 이렇다:
 
-1. porchr 내장 (코어 기본값, porchr-ui 내장 키맵·옵션 기본값·내장 테마)
-2. 기본 플러그인 (porchr-nvim)
+1. porchr 내장 (코어 기본값, porchr-ui 내장 키맵·옵션 기본값·색 없는 기본 모양·`plain` 아이콘. porchr-ui에 내장 색 테마는 없다)
+2. 기본 플러그인: 조작 플러그인 하나(porchr-nvim)와 화면 묶음(porchr-code)
 3. 사용자가 고른 플러그인 (`[ui] plugins` 차례대로, 그다음 `--plugin`)
 4. 사용자 설정 (설정 파일, `init.lua`, 사용자 테마 폴더)
 5. 띄울 때 준 것과 도는 동안 고른 것 (`--permission-mode`, `--input`, `<leader>uC`로 고른 테마)
@@ -185,25 +187,50 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 
 ### 플러그인
 
-porchr-ui는 이 차례로 읽는다:
+porchr-ui는 화면을 그리고, 화면 모양과 조작하는 법은 플러그인이 정한다. 플러그인은 두 곳에서 온다:
 
-1. `porchr ui --no-plugins`면 아무것도 (내장 키맵만. `init.lua`도 읽지 않는다)
-2. `[ui] plugins` 키가 있으면 그 목록, 없으면 깐 porchr-nvim (`--plugin`을 주면 켜지 않는다)
-3. `--plugin <폴더|파일.lua>` (여러 번 줄 수 있다)
+- **사용자가 고른 플러그인**: `[ui] plugins`(키가 없으면 깐 porchr-nvim)와 `--plugin`. 이 가운데 하나가 조작 플러그인일 수 있다.
+- **화면 묶음**: 모여서 화면을 이루는 플러그인들의 폴더. 기본은 porchr-code다. 지금은 플러그인 `theme`(테마와 `nerd` 아이콘) 하나뿐이고, 화면의 다른 부분(배치, 세션 트리, 보드, 머리줄 …)은 하나씩 그리로 옮겨 간다. 그때까지는 porchr-ui가 직접 그린다.
+
+porchr-ui는 이 차례로 읽는다 (뒤의 것이 이긴다, [무엇이 이기나](#무엇이-이기나)):
+
+1. 조작 플러그인 (하나만, 아래 참고)
+2. 화면 묶음 (그 `plugins` 차례대로)
+3. 그 밖에 고른 플러그인: `[ui] plugins` 차례대로, 그다음 `--plugin <폴더|파일.lua>` (여러 번 줄 수 있다)
 4. 설정 파일 옆의 `init.lua`
 
+무엇을 읽나:
+
+- `[ui] plugins` 키가 있으면 그 목록, 없으면 깐 porchr-nvim (`--plugin`을 주면 켜지 않는다). 둘 다 화면 묶음을 끄지 않는다: 끄는 것은 `[ui] disable`이다.
+- `porchr ui --no-keymap`: 조작 플러그인 없이 porchr-ui 내장 키맵. 화면 묶음, 그 밖의 플러그인, `init.lua`는 읽는다.
+- `porchr ui --no-plugins`: 아무것도 읽지 않는다. 화면 묶음도 `init.lua`도 없다: porchr-ui의 색 없는 최소판과 내장 키맵.
+
+**조작 플러그인.** 매니페스트에 `kind = "keymap"`이라고 적힌 플러그인이 키 입력을 받아 porchr-ui를 조작하는 법을 정한다. porchr-nvim이 그렇다 (`style = "nvim"`). porchr-ui는 하나만 읽는다: 둘을 적으면 뒤의 것을 읽고 앞의 것은 알리고 건너뛴다. 목록 어디에 있든 맨 먼저 읽는다. 조작 방식을 따로 고르는 설정은 없다: 읽은 조작 플러그인이 곧 조작 방식이다. Lua `porchr.style()`은 그 `style`을 돌려준다 (조작 플러그인이 없으면 nil).
+
+**화면 묶음.** porchr-ui는 조작 플러그인과 따로 찾는다. 먼저 찾은 것을 쓴다:
+
+1. `porchr ui --screen <폴더>`, 없으면 환경 변수 `PORCHR_SCREEN_DIR`
+2. 데이터 폴더의 `plugins/porchr-code/`
+3. porchr-ui 실행 파일 옆 `../share/porchr/plugins/porchr-code/`
+
+찾지 못하면 화면 묶음 없이 돈다. 그러면 테마가 없다 (색 없는 기본, [테마](#테마) 참고). 읽지 못하는 묶음이나, 묶음이 아닌 `--screen`·`PORCHR_SCREEN_DIR` 폴더는 알린다. 묶음 폴더 맨 위에는 `porchr-bundle.toml`이 있다: `name`, `version`, `api`(플러그인 매니페스트와 같은 플러그인 API), `plugins`(읽을 플러그인 폴더, 이 차례로), `keymaps`(묶음에 든 조작 플러그인 폴더. `plugins`와 같이 읽지 않는다). 묶음 안 플러그인 이름은 `<묶음>.<폴더>`다. 예: `porchr-code.theme`. 알림, 테마 고르기 창, `[ui] disable`에 이 이름을 쓴다.
+
+**매니페스트.** 플러그인 폴더에는 `porchr-plugin.toml`이 있다: `name`, `version`, `api`, `entry`(시작 파일, 기본 `init.lua`), 그리고 없어도 되는 `kind`: `"keymap"`(조작 플러그인: 키 입력만), `"screen"`, `"theme"`. 없으면 그 밖의 플러그인이다. `style`은 조작 플러그인만 쓴다: 조작 모양의 이름, 예 `"nvim"`.
+
 - 이름은 데이터 폴더의 `plugins/<이름>/`(설치 스크립트가 까는 곳)에서 먼저, 그다음 porchr-ui 실행 파일 옆 `../share/porchr/plugins/<이름>/`(Homebrew. 부른 경로와 링크를 푼 경로 둘 다)에서 찾는다. 둘 다 있으면 읽을 수 있는 앞의 것이다. 앞의 것이 옛 플러그인 API거나 매니페스트가 망가졌으면 알리고 다음 것을 쓴다.
-- 매니페스트의 `api`가 porchr-ui가 아는 것(지금 `3`)이 아닌 플러그인은 알리고 건너뛴다. 같은 시작 파일은 한 번만 읽는다.
-- 모두 Lua 상태 하나에 차례로 읽는다. 읽다가 고장 난(Lua 오류) 플러그인은 알리고 그것이 등록한 것만 되돌린 뒤 다음 것을 읽는다 (다른 플러그인은 그대로 돈다). 하나도 읽지 못하면 내장 키맵으로 돈다. `init.lua`는 [init.lua](#initlua) 참고.
+- `api`가 porchr-ui가 아는 것(지금 `3`)이 아닌 플러그인이나 묶음은 알리고 건너뛴다. 같은 시작 파일은 한 번만 읽는다.
+- 모두 Lua 상태 하나에 차례로 읽는다. 읽다가 고장 난(Lua 오류) 플러그인은 알리고 그것이 등록한 것만 되돌린 뒤 다음 것을 읽는다 (다른 플러그인은 그대로 돈다). 고른 플러그인(화면 묶음 밖)이 모두 고장 나면 내장 키맵으로 돈다고 알린다. `init.lua`는 [init.lua](#initlua) 참고.
 - 플러그인과 플러그인 API는 [porchr-ui](https://github.com/porchr/porchr-ui/blob/main/README.ko.md)에 있다 ([ADR-0039](adr/0039-ui-engine-plugin-screens.md)).
 
 ### 테마·아이콘과 그 밖
 
 | 설정 | 차례 (왼쪽이 이긴다) |
 |---|---|
-| 테마 | `<leader>uC` (porchr-ui를 닫을 때까지) > `[ui] theme` > `porchr.opt.theme` (플러그인, `init.lua`) > `terminal` |
-| 이름이 같은 테마 파일 | 사용자 `themes/` > 플러그인 `themes/` > 내장 |
+| 테마 | `<leader>uC` (porchr-ui를 닫을 때까지) > `[ui] theme` > `porchr.opt.theme` (porchr-code의 `theme` 플러그인이 `terminal`로 놓는다. `init.lua`가 바꿀 수 있다) > 테마 없음: porchr-ui의 색 없는 기본 |
+| 이름이 같은 테마 파일 | 사용자 `themes/` > 플러그인 `themes/` (내장 테마 파일은 없다) |
+| 이름표 하나 | 플러그인이나 `init.lua`의 `porchr.hl.set` (뒤의 것이 이긴다) > 테마 파일 > porchr-ui 기본값 > 플러그인 기본값 (`porchr.hl.set(이름, { …, default = true })`) |
 | 아이콘 | `[ui] icons` > `porchr.opt.icons` > `plain` |
+| 조작 플러그인 | `--no-keymap` (없음) > 둘을 적으면 뒤의 것 |
 | 켤 때 입력창 | `--input` > `[ui] input` > `show` |
 | `porchr.opt.*` | `init.lua` > 플러그인 (뒤 것이 이긴다) > porchr-ui 기본값 |
 | 키맵 (같은 모드·키·창) | `init.lua` > 플러그인 (뒤 것이 이긴다) > 내장 키맵 |
@@ -211,12 +238,12 @@ porchr-ui는 이 차례로 읽는다:
 ## init.lua
 
 - 설정 파일 옆의 `init.lua` (기본 `~/.config/porchr/init.lua`).
-- porchr-ui가 켤 때마다 기본 플러그인과 고른 플러그인 뒤에 읽는다. 그래서 여기서 정한 것이 이긴다 ([ADR-0027](adr/0027-user-lua-and-options.md)). 키 하나 바꾸려고 `[ui] plugins`를 적지 않아도 된다.
+- porchr-ui가 켤 때마다 조작 플러그인, 화면 묶음, 고른 플러그인 뒤에 읽는다. 그래서 여기서 정한 것이 이긴다 ([ADR-0027](adr/0027-user-lua-and-options.md)). 키 하나 바꾸려고 `[ui] plugins`를 적지 않아도 된다.
 - porchr는 이 파일을 만들지 않는다. 필요하면 직접 만든다.
 - 고장 나면(Lua 오류) porchr-ui는 알리고 이 파일만 빼고 돈다. 플러그인은 그대로 읽는다.
-- `--no-plugins`면 읽지 않는다. `[ui] plugins = []`여도 읽는다.
+- `--no-plugins`면 읽지 않는다. `[ui] plugins = []`나 `--no-keymap`이어도 읽는다.
 - 플러그인과 같은 `porchr` Lua API(Lua 5.4)를 쓴다: [`src/plugin.rs`](https://github.com/porchr/porchr-ui/blob/main/src/plugin.rs) 맨 위 주석. API는 안정판으로 공개할 때까지 바뀔 수 있다.
-- `"normal"` 같은 모드 이름은 플러그인이 정한다. porchr-nvim은 `normal`, `insert`, `replace`, `visual`, `vline`, `vblock`을 정한다.
+- `"normal"` 같은 모드 이름은 조작 플러그인이 정한다. porchr-nvim은 `normal`, `insert`, `replace`, `visual`, `vline`, `vblock`을 정한다.
 
 ```lua
 -- leader 키를 Space 대신 쉼표로 (그러면 <leader>ac 같은 키 이름은 ",ac")
@@ -230,6 +257,9 @@ porchr.opt.tree_scope = "all"
 
 -- 보낸 뒤에도 INSERT에 남는다 (porchr-nvim은 이것을 켠다)
 porchr.opt.normal_after_submit = false
+
+-- 이름표 하나에 내 색을 준다. 테마를 바꿔도 남는다
+porchr.hl.set("Accent", { fg = "magenta", bold = true })
 ```
 
 - **leader 키**는 `config.toml`이 아니라 여기의 옵션이다 (키·옵션은 `init.lua`, [ADR-0027](adr/0027-user-lua-and-options.md)): 위처럼 `porchr.opt.leader = ","`. 키 이름은 LazyVim 문서처럼 `<leader>ac`로 쓰고, 키맵 목록(`<leader>sk`) 제목에 leader가 무엇인지 보인다 (`<leader> = Space`).
@@ -239,7 +269,7 @@ porchr.opt.normal_after_submit = false
 
 ## porchr.opt
 
-플러그인이나 `init.lua`에서 정한다. porchr-ui는 플러그인과 `init.lua`를 다 읽은 뒤 한 번 읽는다. 그 뒤에 바꾼 것은 다음에 켤 때까지 먹지 않는다. porchr-nvim 칸은 porchr-nvim이 정한 값이다 (—는 porchr-ui 기본값 그대로). 기본 플러그인을 쓰면 이 값이 실제 값이다.
+플러그인이나 `init.lua`에서 정한다. porchr-ui는 플러그인과 `init.lua`를 다 읽은 뒤 한 번 읽는다. 그 뒤에 바꾼 것은 다음에 켤 때까지 먹지 않는다. porchr-nvim 칸은 porchr-nvim이 정한 값이다 (—는 porchr-ui 기본값 그대로). 기본 플러그인을 쓰면 이 값이 실제 값이다. `theme`만은 화면 묶음 porchr-code가 정한다.
 
 | 옵션 | porchr-ui 기본값 | porchr-nvim | 하는 일 |
 |---|---|---|---|
@@ -254,6 +284,7 @@ porchr.opt.normal_after_submit = false
 | `board_width` | `36` (24~80) | — | 맥락 보드 폭 (칸) |
 | `board_open` | `false` | — | 켤 때 맥락 보드를 열어 둔다 |
 | `transcript_padding_top` | `1` (0~3) | — | 대화 창 위에만 두는 빈 줄 수 (`0`이면 없음). 세션 트리·맥락 보드는 그대로 화면 위 끝까지 닿는다. 대화 창이 3줄보다 낮아지면 여백을 줄이고, 대화 칸 오른쪽 위 알림 창도 같이 내려온다 |
+| `mouse` | `true` | — | porchr-ui가 마우스를 받는다: 누르면 그 창으로 포커스가 가고, 플러그인 창의 버튼을 누르면 그 동작을 하고, 휠은 그 아래 창을 스크롤한다. 그래서 터미널의 글 고르기(끌어서 복사)는 Shift+끌기가 된다 (Ghostty). 대화 창·입력창 안에서 끌어서 고르기는 아직 없다: Shift+끌기나 visual 모드의 `y`를 쓴다. `false`면 끈다 |
 | `clipboard` | `""` | `"unnamedplus"` | `"unnamedplus"`면 `y` `d` `c` `x`가 시스템 클립보드에도 넣고 `p`가 거기서 꺼낸다 (이 컴퓨터에서는 pbcopy·pbpaste, SSH면 OSC 52로 터미널에. OSC 52로는 읽지 못한다) |
 | `autoindent` | `false` | `true` | 새 줄(`o` `O`, INSERT 줄바꿈)이 윗줄 들여쓰기를 따른다. 들여쓰기만 두고 나간 줄은 비우고, `cc` `S`는 들여쓰기를 남기고, 줄 앞 공백에서 BS는 `shiftwidth`만큼 지운다 |
 | `shiftwidth` | `2` (1~16) | `2` | `>>` `<<`, INSERT 들여쓰기, 줄 앞 공백 BS의 칸 수. 들여쓰기는 늘 공백이다 |
@@ -264,24 +295,26 @@ porchr.opt.normal_after_submit = false
 | `incsearch` | `true` | — | 치는 동안 찾은 곳으로 따라간다 |
 | `wrapscan` | `true` | — | 찾기가 끝에서 처음으로 돈다 |
 | `completion` | `{ ghost = true, auto_show = false, min_length = 2, docs = true }` | — | `ghost`: 첫 낱말 후보의 남은 글자를 흐리게 (Tab으로 받는다). `auto_show`: 쓰는 대로 낱말 메뉴를 띄운다 (기본은 손으로 열 때만). `min_length`(1~10): 몇 글자부터. `docs`: 슬래시 명령 설명 창. 적지 않은 칸은 기본값 그대로다 |
-| `theme` | `"terminal"` | — | 플러그인이 정하는 기본 테마. `[ui] theme`가 먼저다 |
-| `icons` | `"plain"` | — | 플러그인이 정하는 기본 아이콘. `[ui] icons`가 먼저다 |
+| `theme` | 없음 | — | 플러그인이 정하는 기본 테마. porchr-code의 `theme` 플러그인이 `"terminal"`로 놓는다. `[ui] theme`가 먼저다. 테마가 하나도 없으면 색 없는 기본 |
+| `icons` | `"plain"` | — | 플러그인이 정하는 기본 아이콘 세트 (`plain`, 또는 플러그인이 `porchr.icons.set`으로 정한 세트. 예: porchr-code의 `nerd`). `[ui] icons`가 먼저다 |
 
 괄호 안 범위를 벗어난 숫자는 그 범위 끝으로 맞춘다.
 
 ## 테마
 
-- 내장: `terminal`(기본. 터미널의 ANSI 16색이라 터미널 테마를 따른다), `catppuccin-mocha`, `catppuccin-latte`(24비트 색. 화면 전체를 자기 바탕색으로 칠한다).
-- 사용자 테마 파일: 설정 파일 옆의 `themes/*.toml` (`~/.config/porchr/themes/`). 플러그인 폴더마다 있는 `themes/*.toml`도 읽는다. 테마 이름은 `name`, 없으면 파일 이름이다.
+- porchr-ui 자체에는 색 테마가 없다. 테마가 없으면 색 없는 기본(굵게·뒤집기·흐리게만)으로 그린다.
+- 기본 테마는 화면 묶음 porchr-code의 `theme` 플러그인에 있다 (`theme/themes/*.toml`): `terminal`(그 플러그인이 놓는 기본. 터미널의 ANSI 16색이라 터미널 테마를 따르고, 몇 이름표만 Claude Code의 256색 값), `catppuccin-mocha`, `catppuccin-latte`(24비트 색. 화면 전체를 자기 바탕색으로 칠한다).
+- 사용자 테마 파일: 설정 파일 옆의 `themes/*.toml` (`~/.config/porchr/themes/`). 읽은 플러그인의 폴더마다 있는 `themes/*.toml`도 읽는다 (`[ui] disable`로 끈 플러그인의 테마는 없다). 테마 이름은 `name`, 없으면 파일 이름이다.
 - 테마 파일은 porchr-ui를 띄울 때 읽는다.
-- 늘 쓸 테마는 `[ui] theme = "<이름>"`으로 적는다. `<leader>uC`(porchr-nvim, 동작 `theme.pick`)는 커서를 옮기면 그 테마로 미리 보인다. Enter 정하기, Esc 되돌리기. 고른 것은 porchr-ui를 닫을 때까지만 간다. porchr는 `~/.config`에 쓰지 않기 때문이다.
-- 없는 테마 이름이면 알리고 `terminal`로 돈다.
+- 늘 쓸 테마는 `[ui] theme = "<이름>"`으로 적는다. `<leader>uC`(porchr-nvim, 동작 `theme.pick`)는 커서를 옮기면 그 테마로 미리 보인다. Enter 정하기, Esc 되돌리기. 고른 것은 porchr-ui를 닫을 때까지만 간다. porchr는 `~/.config`에 쓰지 않기 때문이다. 고르기 창에는 테마마다 출처가 보인다 (`사용자`, 또는 `플러그인 porchr-code.theme`).
+- 없는 테마 이름이면 알리고 색 없는 기본으로 돈다.
 
-형식 전부와 이름표 목록은 [`src/theme.rs`](https://github.com/porchr/porchr-ui/blob/main/src/theme.rs) 맨 위 주석에 있다. [`themes/`](https://github.com/porchr/porchr-ui/tree/main/themes)의 내장 파일을 복사해 시작하면 된다. 같은 이름으로 두면 내장 테마 대신 쓴다.
+형식 전부와 porchr-ui 이름표 목록은 [`src/theme.rs`](https://github.com/porchr/porchr-ui/blob/main/src/theme.rs) 맨 위 주석에 있다. porchr-code [`theme/themes/`](https://github.com/porchr/porchr-code/tree/main/theme/themes)의 기본 테마 파일을 복사해 시작하면 된다. 같은 이름으로 사용자 `themes/`에 두면 그 테마 대신 쓴다.
 
 ```toml
 name = "my-theme"           # 없으면 파일 이름
 background = "dark"         # "dark" | "light" (고르기 창에 보인다)
+desc = { en = "My colors", ko = "내 색" }  # 선택: 고르기 창의 설명 (글 하나도, 언어마다도 된다)
 
 [palette]                   # 선택. [hl]에서 쓰는 색 이름
 base = "#1e1e2e"
@@ -295,11 +328,13 @@ AgentBusy = { link = "Warn", bold = false }  # 따라가면서 조금 바꾼다
 ```
 
 - 이름표는 nvim highlight group과 같은 것이다. 기본 이름표(`Normal`, `NormalFloat`, `Dim`, `Accent`, `Attention`, `Ok`, `Warn`, `Error`, `Info`, `Visual`, `Search`, `CurSearch`, `Yank`)가 바탕이고, 다른 이름표(`TreeFolder`, `MdCode`, `AgentBusy`, `BoardSection` …)는 기본으로 그것을 따라간다. 테마는 기본 이름표만 정해도 된다.
-- 색: `#rrggbb`, ANSI 이름(`red`, `bright-red`, `dark-gray` …), 0~255, palette 이름, `none`(터미널 기본색). 꾸밈: `bold` `italic` `underline` `strikethrough` `reverse` (`false`면 `link`로 따라온 꾸밈을 뺀다).
-- 적은 이름표는 기본값을 통째로 바꾼다 (nvim `nvim_set_hl`과 같다). 모르는 이름표나 색은 그 항목만 건너뛰고 알린다. 읽지 못하는 파일은 건너뛰고 알린다.
+- `[hl]`에는 porchr-ui가 모르는 이름표(부품 플러그인의 이름표 등)도 적는다. 이름이 이름표 꼴(`[A-Z][A-Za-z0-9]*`)이면 된다.
+- 색: `#rrggbb`, ANSI 이름(`red`, `bright-red`, `dark-gray` …), 0~255, palette 이름, `none`(터미널 기본색). 꾸밈: `bold` `italic` `underline` `undercurl`(밑줄로 그린다) `strikethrough` `reverse` `dim` (`false`면 `link`로 따라온 꾸밈을 뺀다), 밑줄 색은 `sp`.
+- 적은 이름표는 기본값을 통째로 바꾼다 (nvim `nvim_set_hl`과 같다). 이름표 꼴이 아닌 이름이나 모르는 색은 그 항목만 건너뛰고 알린다. 읽지 못하는 파일은 건너뛰고 알린다.
 - `Normal`에 바탕색이 있으면 화면 전체를 그 색으로 칠한다. 떠 있는 창은 `NormalFloat`를 쓴다.
+- 이름표마다 이 가운데 앞의 것이 이긴다: 플러그인이나 `init.lua`의 `porchr.hl.set`, 테마 파일, porchr-ui 기본값, 플러그인 기본값(`porchr.hl.set(이름, { …, default = true })`). 그래서 `init.lua`에서 `porchr.hl.set`으로 바꾼 색은 테마를 바꿔도 남는다.
 
-아이콘: Nerd Font가 있는 터미널이면 `[ui] icons = "nerd"`, 아니면 기본 `plain`.
+아이콘: `[ui] icons`는 아이콘 세트 이름이다. `plain`(기본)은 porchr-ui에 있고, `nerd`는 porchr-code의 `theme` 플러그인이 정한다 (`porchr.icons.set("nerd", { … })`. Nerd Font가 있는 터미널용). 차례는 `[ui] icons` > `porchr.opt.icons` > `plain`. 어느 플러그인도 정하지 않은 세트 이름이면 알리고 `plain`으로 돈다.
 
 ## 글 언어
 
@@ -347,8 +382,11 @@ pass_env = ["ANTHROPIC_BASE_URL"]
 auto_continue_at_usage_limit = false
 
 [ui]
-# 이 키가 없으면 깐 porchr-nvim. 목록을 적으면 이것으로 바뀐다
+# 이 키가 없으면 깐 porchr-nvim. 목록을 적으면 이것으로 바뀐다 (화면 묶음 porchr-code는 어느 쪽이든 읽는다)
 plugins = ["porchr-nvim"]
+# 화면 묶음의 플러그인 하나("<묶음>.<폴더>")나 묶음 전체("porchr-code")를 끈다.
+# porchr-code.theme을 끄면 그 테마(아래 catppuccin-mocha도)와 nerd 아이콘도 같이 없어진다
+# disable = ["porchr-code.theme"]
 # 데스크톱 알림 (tmux 안에서는 set -g allow-passthrough on)
 notify = "osc9"
 # 보는 세션만이 아니라 모든 세션

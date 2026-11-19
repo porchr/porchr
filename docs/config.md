@@ -190,7 +190,7 @@ The first one found wins:
 porchr-ui draws the screen; plugins decide how it looks and how you operate it. Plugins come from two places:
 
 - **Plugins you choose**: `[ui] plugins` (without the key, the installed porchr-nvim) and `--plugin`. One of them can be a keymap plugin.
-- **The screen bundle**: a folder of plugins that together make the screen. The default is porchr-code. Today it holds one plugin, `theme` (the themes and the `nerd` icons); the other parts of the screen (layout, session tree, board, header line, …) move into it one by one, and until then porchr-ui draws them itself.
+- **The screen bundle**: a folder of plugins that together make the screen. The default is porchr-code. Today it holds `theme` (the themes and the `nerd` icons), `layout` (where the panes go) and `tree` (the session tree); the other parts of the screen (board, header line, answer pane, pickers, …) move into it one by one, and until then porchr-ui draws them itself.
 
 porchr-ui loads, in this order (a later one wins, see [What wins](#what-wins)):
 
@@ -278,9 +278,9 @@ Set them in a plugin or `init.lua`. porchr-ui reads them once, after the plugins
 | `builtin_keys` | `true` | `false` | `false` turns off porchr-ui's built-in global keys (Ctrl+Q etc., Tab) and the default keys of the conversation pane, session tree, and context board. Unbound keys do nothing. The input box editing keys (Enter to send, BS, arrows, …) stay |
 | `timeoutlen` | `300` | `300` | Milliseconds after the first key of a multi-key binding until the which-key window opens |
 | `hintline` | `true` | `false` | The bottom hint line |
-| `tree_width` | `32` (16–80) | — | Session tree width in columns |
+| `tree_width` | `32` (16–80) | — | Session tree width in columns. The three `tree_*` options belong to porchr-code's `tree` plugin (it reads them when it first draws, so they work from `init.lua`), not to porchr-ui |
 | `tree_open` | `false` | — | Open the session tree at start (focus doesn't move to it) |
-| `tree_scope` | `"under"` | — | What the session tree shows at start: `"under"` the folder porchr-ui was started in (`--cwd`) and the folders under it, `"all"` every session. `tree.scope` (porchr-nvim: `H` in the tree) switches it until porchr-ui closes. Another value gives a warning |
+| `tree_scope` | `"under"` | — | What the session tree shows at start: `"under"` the folder porchr-ui was started in (`--cwd`) and the folders under it, `"all"` every session. `tree.scope` (`H` in the tree with porchr-nvim) switches it until porchr-ui closes. Another value gives a warning |
 | `board_width` | `36` (24–80) | — | Context board width in columns |
 | `board_open` | `false` | — | Open the context board at start |
 | `transcript_padding_top` | `1` (0–3) | — | Blank lines above the conversation pane only (`0` for none); the session tree and the context board still reach the top of the screen. The padding shrinks when the conversation pane would get lower than 3 lines, and the notices at its top right move down with it |

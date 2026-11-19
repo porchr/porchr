@@ -190,7 +190,7 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 porchr-ui는 화면을 그리고, 화면 모양과 조작하는 법은 플러그인이 정한다. 플러그인은 두 곳에서 온다:
 
 - **사용자가 고른 플러그인**: `[ui] plugins`(키가 없으면 깐 porchr-nvim)와 `--plugin`. 이 가운데 하나가 조작 플러그인일 수 있다.
-- **화면 묶음**: 모여서 화면을 이루는 플러그인들의 폴더. 기본은 porchr-code다. 지금은 플러그인 `theme`(테마와 `nerd` 아이콘) 하나뿐이고, 화면의 다른 부분(배치, 세션 트리, 보드, 머리줄 …)은 하나씩 그리로 옮겨 간다. 그때까지는 porchr-ui가 직접 그린다.
+- **화면 묶음**: 모여서 화면을 이루는 플러그인들의 폴더. 기본은 porchr-code다. 지금은 `theme`(테마와 `nerd` 아이콘), `layout`(창 자리), `tree`(세션 트리)가 있고, 화면의 다른 부분(보드, 머리줄, 답 창, 고르기 창 …)은 하나씩 그리로 옮겨 간다. 그때까지는 porchr-ui가 직접 그린다.
 
 porchr-ui는 이 차례로 읽는다 (뒤의 것이 이긴다, [무엇이 이기나](#무엇이-이기나)):
 
@@ -278,9 +278,9 @@ porchr.hl.set("Accent", { fg = "magenta", bold = true })
 | `builtin_keys` | `true` | `false` | `false`면 porchr-ui 내장 전역 키(Ctrl+Q 등, Tab)와 대화 창·세션 트리·맥락 보드 기본 키를 끈다. 묶지 않은 키는 아무것도 하지 않는다. 입력창 글 편집 키(Enter 보내기, BS, 화살표 …)는 남는다 |
 | `timeoutlen` | `300` | `300` | 여러 키 묶음의 앞 키를 누르고 which-key 창이 뜰 때까지의 밀리초 |
 | `hintline` | `true` | `false` | 바닥 안내 줄 |
-| `tree_width` | `32` (16~80) | — | 세션 트리 폭 (칸) |
+| `tree_width` | `32` (16~80) | — | 세션 트리 폭 (칸). `tree_*` 셋은 porchr-ui가 아니라 porchr-code `tree` 플러그인의 옵션이다 (처음 그릴 때 읽어서 `init.lua`에서 정해도 된다) |
 | `tree_open` | `false` | — | 켤 때 세션 트리를 열어 둔다 (포커스는 옮기지 않는다) |
-| `tree_scope` | `"under"` | — | 켤 때 세션 트리가 보이는 범위: `"under"`는 porchr-ui를 띄운 폴더(`--cwd`)와 그 아래 폴더, `"all"`은 모든 세션. `tree.scope`(porchr-nvim: 트리에서 `H`)가 porchr-ui를 닫을 때까지 바꾼다. 다른 값이면 알린다 |
+| `tree_scope` | `"under"` | — | 켤 때 세션 트리가 보이는 범위: `"under"`는 porchr-ui를 띄운 폴더(`--cwd`)와 그 아래 폴더, `"all"`은 모든 세션. `tree.scope`(porchr-nvim을 쓰면 트리에서 `H`)가 porchr-ui를 닫을 때까지 바꾼다. 다른 값이면 알린다 |
 | `board_width` | `36` (24~80) | — | 맥락 보드 폭 (칸) |
 | `board_open` | `false` | — | 켤 때 맥락 보드를 열어 둔다 |
 | `transcript_padding_top` | `1` (0~3) | — | 대화 창 위에만 두는 빈 줄 수 (`0`이면 없음). 세션 트리·맥락 보드는 그대로 화면 위 끝까지 닿는다. 대화 창이 3줄보다 낮아지면 여백을 줄이고, 대화 칸 오른쪽 위 알림 창도 같이 내려온다 |

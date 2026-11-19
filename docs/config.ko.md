@@ -279,6 +279,7 @@ porchr.hl.set("Accent", { fg = "magenta", bold = true })
 | `timeoutlen` | `300` | `300` | 여러 키 묶음의 앞 키를 누르고 which-key 창이 뜰 때까지의 밀리초 |
 | `hintline` | `true` | `false` | 바닥 안내 줄. `hintline`·`header_buttons`는 porchr-ui가 아니라 porchr-code `statusline` 플러그인의 옵션이다 (그릴 때 읽어서 `init.lua`에서 정해도 된다) |
 | `header_buttons` | `true` | — | 머리줄 양 끝의 세션 트리(`◧`)·맥락 보드(`◨`) 버튼 (누르면 열고 닫는다) |
+| `input_title` | `true` | — | 입력창 제목에 모드와 누르는 중인 키 (` 입력 · NORMAL · d2 `, porchr-code `statusline` 플러그인의 옵션). `false`면 그 플러그인은 입력창 제목을 정하지 않는다: `init.lua`에서 `porchr.win.set_config("input", { title = … })`로 직접 정할 때 |
 | `tree_width` | `32` (16~80) | — | 세션 트리 폭 (칸). `tree_*` 셋은 porchr-ui가 아니라 porchr-code `tree` 플러그인의 옵션이다 (처음 그릴 때 읽어서 `init.lua`에서 정해도 된다) |
 | `tree_open` | `false` | — | 켤 때 세션 트리를 열어 둔다 (포커스는 옮기지 않는다) |
 | `tree_scope` | `"under"` | — | 켤 때 세션 트리가 보이는 범위: `"under"`는 porchr-ui를 띄운 폴더(`--cwd`)와 그 아래 폴더, `"all"`은 모든 세션. `tree.scope`(porchr-nvim을 쓰면 트리에서 `H`)가 porchr-ui를 닫을 때까지 바꾼다. 다른 값이면 알린다 |

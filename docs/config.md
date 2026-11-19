@@ -279,6 +279,7 @@ Set them in a plugin or `init.lua`. porchr-ui reads them once, after the plugins
 | `timeoutlen` | `300` | `300` | Milliseconds after the first key of a multi-key binding until the which-key window opens |
 | `hintline` | `true` | `false` | The bottom hint line. `hintline` and `header_buttons` belong to porchr-code's `statusline` plugin (it reads them when it draws, so they work from `init.lua`), not to porchr-ui |
 | `header_buttons` | `true` | — | Buttons at the two ends of the header line that open and close the session tree (`◧`) and the context board (`◨`) with a click |
+| `input_title` | `true` | — | The mode and the keys being pressed in the input box title (` Input · NORMAL · d2 `, an option of porchr-code's `statusline` plugin). `false`: that plugin leaves the input box title alone, for when your `init.lua` sets it with `porchr.win.set_config("input", { title = … })` |
 | `tree_width` | `32` (16–80) | — | Session tree width in columns. The three `tree_*` options belong to porchr-code's `tree` plugin (it reads them when it first draws, so they work from `init.lua`), not to porchr-ui |
 | `tree_open` | `false` | — | Open the session tree at start (focus doesn't move to it) |
 | `tree_scope` | `"under"` | — | What the session tree shows at start: `"under"` the folder porchr-ui was started in (`--cwd`) and the folders under it, `"all"` every session. `tree.scope` (`H` in the tree with porchr-nvim) switches it until porchr-ui closes. Another value gives a warning |

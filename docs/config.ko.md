@@ -193,9 +193,9 @@ porchr-ui는 이 차례로 읽는다:
 4. 설정 파일 옆의 `init.lua`
 
 - 이름은 데이터 폴더의 `plugins/<이름>/`(설치 스크립트가 까는 곳)에서 먼저, 그다음 porchr-ui 실행 파일 옆 `../share/porchr/plugins/<이름>/`(Homebrew. 부른 경로와 링크를 푼 경로 둘 다)에서 찾는다. 둘 다 있으면 읽을 수 있는 앞의 것이다. 앞의 것이 옛 플러그인 API거나 매니페스트가 망가졌으면 알리고 다음 것을 쓴다.
-- 매니페스트의 `api`가 porchr-ui가 아는 것(지금 `2`)이 아닌 플러그인은 알리고 건너뛴다. 같은 시작 파일은 한 번만 읽는다.
-- 모두 Lua 상태 하나에 읽는다. 플러그인 하나라도 고장 나면 porchr-ui는 플러그인을 모두 버리고 내장 키맵으로 돈다. `init.lua`만 고장 났으면 [init.lua](#initlua) 참고.
-- 플러그인과 플러그인 API는 [porchr-ui](https://github.com/porchr/porchr-ui/blob/main/README.ko.md)에 있다 ([ADR-0016](adr/0016-ui-plugin-boundary.md)).
+- 매니페스트의 `api`가 porchr-ui가 아는 것(지금 `3`)이 아닌 플러그인은 알리고 건너뛴다. 같은 시작 파일은 한 번만 읽는다.
+- 모두 Lua 상태 하나에 차례로 읽는다. 읽다가 고장 난(Lua 오류) 플러그인은 알리고 그것이 등록한 것만 되돌린 뒤 다음 것을 읽는다 (다른 플러그인은 그대로 돈다). 하나도 읽지 못하면 내장 키맵으로 돈다. `init.lua`는 [init.lua](#initlua) 참고.
+- 플러그인과 플러그인 API는 [porchr-ui](https://github.com/porchr/porchr-ui/blob/main/README.ko.md)에 있다 ([ADR-0039](adr/0039-ui-engine-plugin-screens.md)).
 
 ### 테마·아이콘과 그 밖
 

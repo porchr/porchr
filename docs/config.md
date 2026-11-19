@@ -277,7 +277,8 @@ Set them in a plugin or `init.lua`. porchr-ui reads them once, after the plugins
 | `hangul_keys` | `false` | `true` | In modes that don't take text, a Korean (Dubeolsik) jamo works as the QWERTY key in the same place (`ㅓ` = `j`) |
 | `builtin_keys` | `true` | `false` | `false` turns off porchr-ui's built-in global keys (Ctrl+Q etc., Tab) and the default keys of the conversation pane, session tree, and context board. Unbound keys do nothing. The input box editing keys (Enter to send, BS, arrows, …) stay |
 | `timeoutlen` | `300` | `300` | Milliseconds after the first key of a multi-key binding until the which-key window opens |
-| `hintline` | `true` | `false` | The bottom hint line |
+| `hintline` | `true` | `false` | The bottom hint line. `hintline` and `header_buttons` belong to porchr-code's `statusline` plugin (it reads them when it draws, so they work from `init.lua`), not to porchr-ui |
+| `header_buttons` | `true` | — | Buttons at the two ends of the header line that open and close the session tree (`◧`) and the context board (`◨`) with a click |
 | `tree_width` | `32` (16–80) | — | Session tree width in columns. The three `tree_*` options belong to porchr-code's `tree` plugin (it reads them when it first draws, so they work from `init.lua`), not to porchr-ui |
 | `tree_open` | `false` | — | Open the session tree at start (focus doesn't move to it) |
 | `tree_scope` | `"under"` | — | What the session tree shows at start: `"under"` the folder porchr-ui was started in (`--cwd`) and the folders under it, `"all"` every session. `tree.scope` (`H` in the tree with porchr-nvim) switches it until porchr-ui closes. Another value gives a warning |

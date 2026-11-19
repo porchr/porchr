@@ -277,7 +277,8 @@ porchr.hl.set("Accent", { fg = "magenta", bold = true })
 | `hangul_keys` | `false` | `true` | 글을 받지 않는 모드에서 한글(두벌식) 자모를 같은 자리의 QWERTY 키로 친다 (`ㅓ` = `j`) |
 | `builtin_keys` | `true` | `false` | `false`면 porchr-ui 내장 전역 키(Ctrl+Q 등, Tab)와 대화 창·세션 트리·맥락 보드 기본 키를 끈다. 묶지 않은 키는 아무것도 하지 않는다. 입력창 글 편집 키(Enter 보내기, BS, 화살표 …)는 남는다 |
 | `timeoutlen` | `300` | `300` | 여러 키 묶음의 앞 키를 누르고 which-key 창이 뜰 때까지의 밀리초 |
-| `hintline` | `true` | `false` | 바닥 안내 줄 |
+| `hintline` | `true` | `false` | 바닥 안내 줄. `hintline`·`header_buttons`는 porchr-ui가 아니라 porchr-code `statusline` 플러그인의 옵션이다 (그릴 때 읽어서 `init.lua`에서 정해도 된다) |
+| `header_buttons` | `true` | — | 머리줄 양 끝의 세션 트리(`◧`)·맥락 보드(`◨`) 버튼 (누르면 열고 닫는다) |
 | `tree_width` | `32` (16~80) | — | 세션 트리 폭 (칸). `tree_*` 셋은 porchr-ui가 아니라 porchr-code `tree` 플러그인의 옵션이다 (처음 그릴 때 읽어서 `init.lua`에서 정해도 된다) |
 | `tree_open` | `false` | — | 켤 때 세션 트리를 열어 둔다 (포커스는 옮기지 않는다) |
 | `tree_scope` | `"under"` | — | 켤 때 세션 트리가 보이는 범위: `"under"`는 porchr-ui를 띄운 폴더(`--cwd`)와 그 아래 폴더, `"all"`은 모든 세션. `tree.scope`(porchr-nvim을 쓰면 트리에서 `H`)가 porchr-ui를 닫을 때까지 바꾼다. 다른 값이면 알린다 |

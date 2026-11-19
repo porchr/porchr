@@ -193,9 +193,9 @@ porchr-ui loads, in this order:
 4. `init.lua` next to the config file
 
 - A name is looked up first in `plugins/<name>/` in the data folder (the install script puts it there), then in `../share/porchr/plugins/<name>/` next to the porchr-ui executable (Homebrew; both the path it was started from and the path with links resolved). If both have it, the first one that loads wins; if that one has an older plugin API or a broken manifest, porchr-ui says so and uses the next.
-- A plugin whose manifest `api` isn't the one porchr-ui knows (now `2`) is skipped with a warning. The same start file is loaded only once.
-- Everything loads into one Lua state. If a plugin fails, porchr-ui drops all plugins and runs with the built-in keymap. If only `init.lua` fails, see [init.lua](#initlua).
-- Plugins and the plugin API are described in [porchr-ui](https://github.com/porchr/porchr-ui) ([ADR-0016](adr/0016-ui-plugin-boundary.md)).
+- A plugin whose manifest `api` isn't the one porchr-ui knows (now `3`) is skipped with a warning. The same start file is loaded only once.
+- Everything loads into one Lua state, in order. If a plugin fails while loading (a Lua error), porchr-ui shows a warning, undoes only what that plugin registered and goes on with the next one (the other plugins keep working). If none loads, it runs with the built-in keymap. For `init.lua`, see [init.lua](#initlua).
+- Plugins and the plugin API are described in [porchr-ui](https://github.com/porchr/porchr-ui) ([ADR-0039](adr/0039-ui-engine-plugin-screens.md)).
 
 ### Theme, icons, and the rest
 

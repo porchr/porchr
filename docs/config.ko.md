@@ -106,9 +106,9 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 |---|---|---|---|
 | `plugins` | 글 목록 | (키가 없으면) 깐 porchr-nvim | 읽을 플러그인, 차례대로. 항목은 깐 플러그인의 이름이거나 경로다 (`/`가 들었거나, `~`·`.`로 시작하거나, `.lua`로 끝나면 경로): `porchr-plugin.toml`이 있는 플러그인 폴더나 `.lua` 파일. 상대 경로는 설정 파일이 있는 폴더에서 시작한다. `[]`면 이 플러그인들을 하나도 읽지 않는다 (내장 키맵. 화면 묶음과 `init.lua`는 읽는다). 목록을 적으면 porchr-nvim이 저절로 들어가지 않는다: 쓰려면 `"porchr-nvim"`도 적는다. 이 목록은 화면 묶음을 끄지 않는다 (끄는 것은 `disable`). [플러그인](#플러그인) 참고 |
 | `disable` | 글 목록 | `[]` | 읽지 않을 화면 묶음의 플러그인: `"porchr-code.theme"`는 하나를(`<묶음>.<폴더>`), `"porchr-code"`는 묶음 전체를 끈다. porchr-ui가 플러그인을 읽기 전에 알아야 해서 Lua가 아니라 설정 파일에 둔다 |
-| `notify` | `"bell"`, `"osc9"`, `"osc777"`, `"off"` | `"bell"` | 새 권한 요청·질문·계획 승인과 턴 끝을 porchr-ui가 알리는 법. `bell`은 터미널 벨이다 (tmux는 창 목록에 표시한다). `osc9`(Ghostty, iTerm2 …)·`osc777`(Ghostty, rxvt 계열)은 터미널에 데스크톱 알림을 부탁한다. tmux 안에서는 `set -g allow-passthrough on`이 있어야 한다 |
-| `notify_scope` | `"this"`, `"all"` | `"this"` | `this`: 이 porchr-ui가 보는 세션만. `all`: 모든 세션 |
-| `notify_turn_end` | bool | `true` | `false`면 턴 끝은 알리지 않는다. 보는 세션에서 사용자가 멈춘 턴은 알리지 않는다. 다른 세션(`notify_scope = "all"`)은 세션이 턴 중에서 쉼으로 바뀔 때가 턴 끝이다 |
+| `notify` | `"bell"`, `"osc9"`, `"osc777"`, `"off"` | `"bell"` | 새 권한 요청·질문·계획 승인과 턴 끝을 porchr-ui가 알리는 법 (턴 끝을 언제·어떤 글로 알릴지는 화면 묶음 porchr-code의 notify 플러그인이 정하고 porchr-ui는 이 방법으로 내보낸다: `porchr.desktop_notify`). `bell`은 터미널 벨이다 (tmux는 창 목록에 표시한다). `osc9`(Ghostty, iTerm2 …)·`osc777`(Ghostty, rxvt 계열)은 터미널에 데스크톱 알림을 부탁한다. tmux 안에서는 `set -g allow-passthrough on`이 있어야 한다 |
+| `notify_scope` | `"this"`, `"all"` | `"this"` | `this`: 이 porchr-ui가 보는 세션만. `all`: 모든 세션 (턴 끝은 porchr-code notify 플러그인이 이 값을 따른다) |
+| `notify_turn_end` | bool | `true` | `false`면 턴 끝은 알리지 않는다. 보는 세션에서 사용자가 멈춘 턴은 알리지 않는다. 다른 세션(`notify_scope = "all"`)은 세션이 턴 중에서 쉼으로 바뀔 때가 턴 끝이다. 턴 끝 알림을 내는 porchr-code notify 플러그인이 따른다 (`porchr.state().notify`로 읽는다: 그 플러그인을 끄면 턴 끝은 알리지 않는다) |
 | `input` | `"show"`, `"hide"` | `"show"` | 켤 때 입력창을 보일지. `porchr ui --input show\|hide`가 먼저다. 숨긴 입력창은 `input.toggle`(porchr-nvim `<leader>ui`)로 다시 띄운다 |
 | `theme` | 글 | (키가 없으면) `porchr.opt.theme`. porchr-code가 `"terminal"`로 놓는다 | 테마 이름. [테마](#테마) 참고 |
 | `icons` | 글 (아이콘 세트 이름) | (키가 없으면) `porchr.opt.icons`, 그것도 없으면 `"plain"` | `plain`은 porchr-ui에 있다. `nerd`(세션 상태, 트리 폴더, 도구, 블록 머리표, 에이전트 줄에 Nerd Font 글리프)는 porchr-code의 `theme` 플러그인이 가져온다. 글꼴은 터미널이 정한다. 어느 플러그인도 정하지 않은 세트 이름이면 알리고 `plain`으로 돈다 |

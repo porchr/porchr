@@ -1,6 +1,8 @@
-//! 처음 실행 창의 답 (ADR-0024, 비공개 설계 기록 `first-run.md` 3장).
+//! 처음 실행 창의 답 (ADR-0024).
 //!
-//! - 답은 `<state>/setup.json`에 둔다. 코어만 읽고 쓴다 (`setup.get`·`setup.set`). `~/.config`에는 쓰지 않는다 (ADR-0009)
+//! - 답은 `<state>/setup.json`에 둔다. 코어만 읽고 쓴다 (`setup.get`·`setup.set`·`setup.keymap.set`). `~/.config`에는 쓰지 않는다 (ADR-0009)
+//! - 답은 둘: 에이전트마다 새 세션의 권한 모드, 그리고 조작 플러그인(UI의 키 조작을 맡는 플러그인) 이름 하나. 한쪽을 남겨도 다른 쪽은 그대로다.
+//!   조작 플러그인은 이름만 둔다: 깔렸는지·이름을 어떻게 찾는지는 UI가 안다
 //! - 매번 읽는다 (설정 파일과 같다): 손으로 고치거나 지워도 다음 세션부터 바로 맞는다
 //! - 새 세션에 넘길 모드는 세션 옵션 → 설정 파일 → 이 답 → 없음 순서로 정한다. 세션 옵션은 세션이 이미 갖고 있어서
 //!   여기서는 뒤의 셋만 본다 ([`effective`])
@@ -8,10 +10,11 @@
 use crate::adapter::AgentAdapter;
 use crate::config::Config;
 use anyhow::{Context, Result};
-use porchr_proto::{AgentSetup, EffectiveMode, ValueOrigin, SETUP_CHOICES};
+use porchr_proto::{valid_keymap_name, AgentSetup, EffectiveMode, ValueOrigin, SETUP_CHOICES};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Mutex;
 
 pub const FILE_NAME: &str = "setup.json";
 const FORMAT: u32 = 1;
@@ -23,7 +26,24 @@ struct SetupFile {
     format: u32,
     #[serde(default)]
     agents: BTreeMap<String, Answer>,
+    /// 조작 플러그인 답. 없으면 아직 고르지 않았다 (이 칸이 없는 옛 파일도 그대로 읽는다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    keymap: Option<KeymapAnswer>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KeymapAnswer {
+    /// 조작 플러그인 이름 (`porchr-nvim`, `porchr-code.keymap` …: [`porchr_proto::SetupResult::keymap`])
+    name: String,
+    /// 답한 시각 (유닉스 밀리초). 손으로 쓴 파일에는 없을 수 있다
+    #[serde(default)]
+    ts: u64,
+}
+
+/// 읽고 고쳐 쓰기를 하나씩: 권한 모드 답과 조작 플러그인 답이 같은 때 와도(처음 실행 창이 둘을 잇달아 보낸다) 한쪽이 다른 쪽을
+/// 지우지 않게, 같은 임시 파일을 둘이 같이 쓰지 않게
+static WRITE: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,9 +78,35 @@ pub fn answer(path: &Path, agent: &str) -> Result<Option<String>> {
 
 /// 답을 남긴다. 읽지 못하는 파일이면 새로 쓴다 (`porchr setup`·처음 실행 창에서 다시 고르면 고쳐진다)
 pub fn save(path: &Path, agent: &str, choice: &str, ts: u64) -> Result<()> {
+    update(path, |f| {
+        f.agents.insert(agent.into(), Answer { permission_mode: choice.into(), ts });
+    })
+}
+
+/// 조작 플러그인 답. 받을 수 없는 이름(손으로 고친 파일 등)이면 기록에 남기고 없는 것으로 본다 (다시 묻는다)
+pub fn keymap(path: &Path) -> Result<Option<String>> {
+    let f = read(path)?;
+    Ok(f.keymap.and_then(|k| {
+        if valid_keymap_name(&k.name) {
+            Some(k.name)
+        } else {
+            plog!("{}", t!("setup.unknown_keymap", value = shown_name(&k.name)));
+            None
+        }
+    }))
+}
+
+/// 조작 플러그인 답을 남긴다. 이름은 부르는 쪽이 [`valid_keymap_name`]으로 본 것. 읽지 못하는 파일이면 [`save`]처럼 새로 쓴다
+pub fn save_keymap(path: &Path, name: &str, ts: u64) -> Result<()> {
+    update(path, |f| f.keymap = Some(KeymapAnswer { name: name.into(), ts }))
+}
+
+/// 파일을 읽어 고치고 바꿔 쓴다 (임시 파일 → 이름 바꾸기). 고치지 않은 답은 그대로 남는다
+fn update(path: &Path, change: impl FnOnce(&mut SetupFile)) -> Result<()> {
+    let _one = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut f = read(path).unwrap_or_default();
     f.format = FORMAT;
-    f.agents.insert(agent.into(), Answer { permission_mode: choice.into(), ts });
+    change(&mut f);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -68,6 +114,16 @@ pub fn save(path: &Path, agent: &str, choice: &str, ts: u64) -> Result<()> {
     std::fs::write(&tmp, serde_json::to_vec_pretty(&f)?)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+/// 기록·오류 글에 보일 이름: 따옴표 안에 제어 문자·앞뒤 공백이 보이게, 너무 길면 앞부분만
+pub fn shown_name(name: &str) -> String {
+    const MAX: usize = 80;
+    if name.chars().count() <= MAX {
+        return format!("{name:?}");
+    }
+    let head: String = name.chars().take(MAX).collect();
+    format!("{head:?}…")
 }
 
 /// 설정 파일의 기본 모드 (`[claude] default_permission_mode`). 다른 에이전트는 아직 칸이 없다
@@ -162,6 +218,76 @@ mod tests {
         assert!(answer(&p, "claude").is_err(), "읽지 못하면 오류 (조용히 넘기지 않는다)");
         save(&p, "claude", "bypass", 2).unwrap();
         assert_eq!(answer(&p, "claude").unwrap().as_deref(), Some("bypass"), "망가진 파일도 새 답으로 덮는다");
+    }
+
+    #[test]
+    fn keymap_answer_roundtrips_and_the_two_answers_keep_each_other() {
+        let t = dirs();
+        let p = t.dir().join("state/setup.json");
+        assert_eq!(keymap(&p).unwrap(), None, "파일이 없으면 아직 고르지 않았다");
+        save_keymap(&p, "porchr-nvim", 5).unwrap();
+        assert_eq!(keymap(&p).unwrap().as_deref(), Some("porchr-nvim"));
+        assert_eq!(answer(&p, "claude").unwrap(), None, "조작 플러그인 답만 남기면 권한 모드 답은 없다");
+        save(&p, "claude", "auto", 6).unwrap();
+        assert_eq!(keymap(&p).unwrap().as_deref(), Some("porchr-nvim"), "권한 모드 답을 남겨도 조작 플러그인 답이 남는다");
+        save_keymap(&p, "porchr-code.keymap", 7).unwrap();
+        assert_eq!(answer(&p, "claude").unwrap().as_deref(), Some("auto"), "조작 플러그인 답을 남겨도 권한 모드 답이 남는다");
+        assert_eq!(keymap(&p).unwrap().as_deref(), Some("porchr-code.keymap"), "다시 고르면 바꾼다");
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"format": 1, "agents": {"claude": {"permissionMode": "auto", "ts": 6}}, "keymap": {"name": "porchr-code.keymap", "ts": 7}})
+        );
+        assert!(!p.with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn answers_written_at_the_same_time_both_stay() {
+        let t = dirs();
+        let p = t.dir().join("setup.json");
+        for round in 0..20u64 {
+            let (a, b) = (p.clone(), p.clone());
+            let x = std::thread::spawn(move || save(&a, "claude", "manual", round).unwrap());
+            let y = std::thread::spawn(move || save_keymap(&b, "porchr-nvim", round).unwrap());
+            x.join().unwrap();
+            y.join().unwrap();
+            assert_eq!(answer(&p, "claude").unwrap().as_deref(), Some("manual"), "{round}번째");
+            assert_eq!(keymap(&p).unwrap().as_deref(), Some("porchr-nvim"), "{round}번째");
+            std::fs::remove_file(&p).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_old_file_without_keymap_and_names_it_cannot_take() {
+        let t = dirs();
+        let d = t.dir();
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("setup.json");
+        std::fs::write(&p, r#"{"format":1,"agents":{"claude":{"permissionMode":"auto","ts":1}}}"#).unwrap();
+        assert_eq!(keymap(&p).unwrap(), None, "칸이 없는 옛 파일: 아직 고르지 않았다");
+        assert_eq!(answer(&p, "claude").unwrap().as_deref(), Some("auto"));
+        save_keymap(&p, "porchr-nvim", 2).unwrap();
+        assert_eq!(answer(&p, "claude").unwrap().as_deref(), Some("auto"), "옛 파일에 더해도 권한 모드 답은 그대로");
+        for bad in ["", " porchr-nvim", "porchr-nvim\n", "a\u{7}b", "x".repeat(porchr_proto::SETUP_KEYMAP_MAX + 1).as_str()] {
+            let body = serde_json::json!({"format": 1, "agents": {"claude": {"permissionMode": "auto"}}, "keymap": {"name": bad}});
+            std::fs::write(&p, body.to_string()).unwrap();
+            assert_eq!(keymap(&p).unwrap(), None, "받을 수 없는 이름은 없는 것으로 (다시 묻는다): {bad:?}");
+            assert_eq!(answer(&p, "claude").unwrap().as_deref(), Some("auto"), "권한 모드 답은 그대로 읽는다");
+        }
+        std::fs::write(&p, r#"{"format":1,"keymap":{"name":"porchr-nvim"}}"#).unwrap();
+        assert_eq!(keymap(&p).unwrap().as_deref(), Some("porchr-nvim"), "손으로 쓴 파일에 ts가 없어도 읽는다");
+        std::fs::write(&p, "{망가짐").unwrap();
+        assert!(keymap(&p).is_err(), "읽지 못하면 오류 (권한 모드 답과 같다)");
+        save_keymap(&p, "porchr-nvim", 3).unwrap();
+        assert_eq!(keymap(&p).unwrap().as_deref(), Some("porchr-nvim"), "망가진 파일도 새 답으로 덮는다");
+    }
+
+    #[test]
+    fn shown_name_shows_hidden_characters_and_cuts_long_names() {
+        assert_eq!(shown_name("porchr-nvim"), "\"porchr-nvim\"");
+        assert_eq!(shown_name(" a\n"), "\" a\\n\"");
+        let long = shown_name(&"가".repeat(300));
+        assert!(long.ends_with("\"…") && long.chars().count() == 80 + 3, "{long}");
     }
 
     #[test]

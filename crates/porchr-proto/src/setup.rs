@@ -13,6 +13,11 @@ pub const SETUP_CHOICES: [&str; 3] = ["manual", "auto", "bypass"];
 pub struct SetupResult {
     /// 에이전트마다 (0.1.0은 claude 하나)
     pub agents: Vec<AgentSetup>,
+    /// 처음 실행 창에서 고른 조작 플러그인 (UI의 키 조작을 맡는 플러그인)의 이름: 설치한 플러그인이면 그 이름(`porchr-nvim`), 화면 묶음 안의 것이면
+    /// `<묶음>.<폴더>`(`porchr-code.keymap`). 없으면 아직 고르지 않았다. 코어는 이름만 남긴다: 어떤 조작 플러그인이 깔렸는지, 그 이름을 어떻게
+    /// 찾는지는 UI(porchr-ui)가 안다. 설정 파일 `[ui] plugins`·UI의 `--plugin`이 이것보다 먼저다 (UI가 본다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keymap: Option<String>,
 }
 
 impl SetupResult {
@@ -118,4 +123,20 @@ pub struct SetupSetParams {
     pub agent: String,
     /// `manual` | `auto` | `bypass`
     pub choice: String,
+}
+
+/// 조작 플러그인 이름의 가장 긴 길이 (바이트). 이름은 비지 않고, 제어 문자·앞뒤 공백이 없다 ([`valid_keymap_name`])
+pub const SETUP_KEYMAP_MAX: usize = 200;
+
+/// 처음 실행 창의 조작 플러그인 답으로 받을 수 있는 이름인가 (`setup.keymap.set`). 깔렸는지는 보지 않는다 (코어는 플러그인을 모른다)
+pub fn valid_keymap_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= SETUP_KEYMAP_MAX && name.trim() == name && !name.chars().any(char::is_control)
+}
+
+/// `setup.keymap.set` (처음 실행 창의 조작 플러그인 답)
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupKeymapParams {
+    /// 조작 플러그인 이름 ([`SetupResult::keymap`])
+    pub keymap: String,
 }

@@ -82,6 +82,12 @@ hub.setup_write_failed:
 hub.setup_saved:
   en: "first-run answer: %{agent} = %{choice}"
   ko: "처음 실행 답: %{agent} = %{choice}"
+hub.bad_setup_keymap:
+  en: "not a keymap plugin name it can take: %{name} (not empty, no control characters or spaces at either end, at most %{max} bytes)"
+  ko: "조작 플러그인 이름으로 받을 수 없다: %{name} (비지 않고, 제어 문자·앞뒤 공백 없이, %{max}바이트까지)"
+hub.setup_keymap_saved:
+  en: "first-run answer: keymap plugin = %{name}"
+  ko: "처음 실행 답: 조작 플러그인 = %{name}"
 hub.cwd_not_dir:
   en: "must be a folder with an absolute path: %{path}"
   ko: "절대 경로의 폴더여야 한다: %{path}"
@@ -530,6 +536,9 @@ setup.open_failed:
 setup.unknown_answer:
   en: "unknown first-run answer for %{agent}: %{value} (treated as unanswered; it asks again)"
   ko: "처음 실행 답의 %{agent} 값을 모른다: %{value} (없는 것으로 보고 다시 묻는다)"
+setup.unknown_keymap:
+  en: "the keymap plugin in the first-run answers is not a name it can take: %{value} (treated as unanswered; it asks again)"
+  ko: "처음 실행 답의 조작 플러그인이 받을 수 없는 이름이다: %{value} (없는 것으로 보고 다시 묻는다)"
 
 # ── config.rs: 설정 파일 ──
 config.read_failed:

@@ -102,6 +102,7 @@ pub fn protocol_schema() -> serde_json::Value {
         FlowInfo,
         SetupResult,
         SetupSetParams,
+        SetupKeymapParams,
         rpc::UsageGetParams,
         rpc::UsageResult,
         rpc::AgentUsage,

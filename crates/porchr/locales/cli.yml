@@ -230,11 +230,14 @@ help.usage.json:
   en: "Print the usage.get result (UsageResult) as one JSON line"
   ko: "usage.get 결과(UsageResult) 그대로 JSON 한 줄"
 help.setup:
-  en: "Choose the permission mode new sessions start with (the first-run dialog, ADR-0024; the same answer as the porchr-ui dialog and porchr-nvim `<leader>ap`). Order: session option (new --permission-mode) > config file [claude] default_permission_mode > this answer > none (claude's own settings)"
-  ko: "새 세션을 어떤 권한 모드로 띄울지 고른다 (처음 실행 창, ADR-0024. porchr-ui의 창·porchr-nvim `<leader>ap`와 같은 답). 순서: 세션 옵션(new --permission-mode) > 설정 파일 [claude] default_permission_mode > 이 답 > 없음(claude 자기 설정)"
+  en: "Choose the permission mode new sessions start with (the first-run dialog, ADR-0024; the same answer as the porchr-ui dialog and porchr-nvim `<leader>ap`). Order: session option (new --permission-mode) > config file [claude] default_permission_mode > this answer > none (claude's own settings). It also shows the keymap plugin answer (set it with --keymap)"
+  ko: "새 세션을 어떤 권한 모드로 띄울지 고른다 (처음 실행 창, ADR-0024. porchr-ui의 창·porchr-nvim `<leader>ap`와 같은 답). 순서: 세션 옵션(new --permission-mode) > 설정 파일 [claude] default_permission_mode > 이 답 > 없음(claude 자기 설정). 조작 플러그인 답도 보인다 (--keymap으로 남긴다)"
 help.setup.permission_mode:
   en: "Choose right away without asking: manual | auto | bypass (for other modes, use the config file or new --permission-mode)"
   ko: "묻지 않고 바로 고른다: manual | auto | bypass (다른 모드는 설정 파일이나 new --permission-mode로)"
+help.setup.keymap:
+  en: "Save the keymap plugin answer (the UI plugin that takes the keys), as the porchr-ui first-run window does: the name of an installed plugin (porchr-nvim) or of one in the screen bundle (porchr-code.keymap). The core keeps only the name; porchr-ui checks that it is there. [ui] plugins in the config file and porchr ui --plugin come before it"
+  ko: "조작 플러그인(UI의 키 입력을 맡는 플러그인) 답을 남긴다 (porchr-ui 처음 실행 창과 같은 답): 설치한 플러그인 이름(porchr-nvim)이나 화면 묶음 안의 것(porchr-code.keymap). 코어는 이름만 남기고, 있는지는 porchr-ui가 본다. 설정 파일 [ui] plugins·porchr ui --plugin이 이것보다 먼저다"
 help.reindex:
   en: "Delete the index and rebuild it from the session records (the source). The core must be stopped"
   ko: "색인을 지우고 세션 기록(원본)에서 다시 만든다. 코어가 꺼져 있어야 한다"
@@ -884,3 +887,9 @@ text.setup.config_wins:
 text.setup.current:
   en: "(current)"
   ko: "(지금)"
+text.setup.keymap:
+  en: "keymap plugin (first-run answer): %{name}"
+  ko: "조작 플러그인 (처음 실행 답): %{name}"
+text.setup.keymap_not_chosen:
+  en: "not chosen yet (choose it in the porchr-ui first-run window or with porchr setup --keymap <name>)"
+  ko: "아직 고르지 않았다 (porchr-ui 처음 실행 창이나 porchr setup --keymap <이름>으로 고른다)"

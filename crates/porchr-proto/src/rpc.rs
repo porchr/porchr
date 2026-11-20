@@ -106,6 +106,8 @@ pub mod method {
     pub const SETUP_GET: &str = "setup.get";
     /// 처음 실행 창의 답을 남긴다. 인자 `SetupSetParams`, 결과 `SetupResult`
     pub const SETUP_SET: &str = "setup.set";
+    /// 처음 실행 창의 조작 플러그인 답을 남긴다 (로드맵 UP-7). 인자 `SetupKeymapParams`, 결과 `SetupResult`. 받을 수 없는 이름이면 `BAD_SETUP_KEYMAP`
+    pub const SETUP_KEYMAP_SET: &str = "setup.keymap.set";
 }
 
 pub mod notify {
@@ -197,6 +199,8 @@ pub mod code {
     /// porchr의 에이전트가 떠 있는 동안 그 대화에 porchr 밖에서 턴을 더했는데, 그 에이전트가 백그라운드 작업을 돌리고 있어 다시 띄우지 않고
     /// 보내지 않았다 (ADR-0038 "추가 (2026-11-18)": 다시 띄우면 바깥 턴까지 잇지만 그 작업이 끝난다). 작업이 끝난 뒤 다시 보내거나 닫고 보낸다
     pub const AGENT_SESSION_CHANGED: i64 = 1031;
+    /// 처음 실행 창의 조작 플러그인 답으로 받을 수 없는 이름 (빈 이름, 제어 문자·앞뒤 공백, 너무 긴 이름: [`crate::valid_keymap_name`])
+    pub const BAD_SETUP_KEYMAP: i64 = 1032;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

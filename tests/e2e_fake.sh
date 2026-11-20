@@ -318,6 +318,7 @@ grep -q "처음 실행 답: 아직 고르지 않았다" <<<"$R" || fail "답이 
 grep -q "새 세션: 넘기지 않는다" <<<"$R" || fail "답도 설정도 없으면 넘기지 않는다: $R"
 grep -q "1\. manual" <<<"$R" && grep -q "2\. auto" <<<"$R" && grep -q "3\. bypass" <<<"$R" || fail "셋을 manual → auto → bypass로: $R"
 grep -q "sandboxed container/VM" <<<"$R" || fail "bypass 줄에 Claude Code의 경고: $R"
+grep -q "조작 플러그인 (처음 실행 답): 아직 고르지 않았다" <<<"$R" || fail "조작 플러그인 답이 없으면 그렇게 보인다: $R"
 [ -e "$TMP/state/setup.json" ] && fail "입력 없이 끝나면 아무것도 기억하지 않는다"
 "$BIN" setup --permission-mode plan > /dev/null 2>&1 && fail "창에 없는 모드는 setup으로 고르지 않는다 (설정 파일·세션 옵션으로)"
 "$BIN" setup --permission-mode bypass > /dev/null || fail "setup --permission-mode bypass"
@@ -343,13 +344,25 @@ SID_S="$("$BIN" new --cwd "$SANDBOX" --permission-mode acceptEdits)"; "$BIN" pro
 tail -1 "$TMP/argv-setup.log" | grep -q -- '"--permission-mode", "acceptEdits"' || fail "세션 옵션이 가장 먼저다"
 printf "$KO" > "$PORCHR_CONFIG"
 "$BIN" setup --permission-mode manual > /dev/null
+# 조작 플러그인 답 (setup.keymap.set): 이름만 남기고, 권한 모드 답과 서로 지우지 않는다
+"$BIN" setup --keymap " porchr-nvim" > /dev/null 2>&1 && fail "앞뒤 공백이 있는 조작 플러그인 이름은 받지 않는다"
+R="$("$BIN" setup --keymap porchr-code.keymap)" || fail "setup --keymap"
+[ "$R" = "조작 플러그인 (처음 실행 답): porchr-code.keymap" ] || fail "setup --keymap은 남긴 답을 보인다: $R"
+R="$("$BIN" setup --permission-mode auto)"; grep -q "1\. manual" <<<"$R" && ! grep -q "조작 플러그인" <<<"$R" || fail "setup --permission-mode는 권한 모드 답만 보인다: $R"
+R="$("$BIN" setup < /dev/null)"; grep -q "조작 플러그인 (처음 실행 답): porchr-code.keymap" <<<"$R" || fail "setup은 조작 플러그인 답도 보인다: $R"
+python3 -I - "$TMP/state/setup.json" <<'PY' || fail "두 답이 setup.json에 같이: $(cat "$TMP/state/setup.json")"
+import json, sys
+f = json.load(open(sys.argv[1]))
+assert f["agents"]["claude"]["permissionMode"] == "auto" and f["keymap"]["name"] == "porchr-code.keymap", f
+PY
+"$BIN" setup --permission-mode manual > /dev/null
 "$BIN" stop > /dev/null
 "$BIN" prompt "$SID_EARLY" "again" --wait > /dev/null
 tail -1 "$TMP/argv-setup.log" | grep -q -- '"--resume"' || fail "이어가기여야 한다"
 tail -1 "$TMP/argv-setup.log" | grep -q -- '"--permission-mode", "bypassPermissions"' || fail "처음 띄울 때 정한 모드가 세션에 남는다 (답을 바꿔도): $(tail -1 "$TMP/argv-setup.log")"
 rm "$TMP/state/setup.json"
 "$BIN" rm "$SID_EARLY" > /dev/null; "$BIN" rm "$SID_C" > /dev/null; "$BIN" rm "$SID_S" > /dev/null
-pass "처음 실행 답: porchr setup, 세션 옵션 > 설정 파일 > 답 > 없음, 모드는 처음 띄울 때 정하고 남긴다, 출처는 agent_launch에"
+pass "처음 실행 답: porchr setup, 세션 옵션 > 설정 파일 > 답 > 없음, 모드는 처음 띄울 때 정하고 남긴다, 출처는 agent_launch에, 조작 플러그인 답(setup --keymap)"
 
 # "이번 세션 동안 허용" (allow_session): 권한 요청의 답 목록에 있고, 고르면 claude에 updatedPermissions로 간다
 "$BIN" stop > /dev/null

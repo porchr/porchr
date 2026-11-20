@@ -32,7 +32,7 @@ In the state folder:
 | `sessions/<id>/` | One session: `session.json`, `events.jsonl` (common events), `raw.jsonl` and compressed `raw.NNNN.jsonl.zst` (the raw log: lines exchanged with the agent CLI), `board.md` (context board), `inbox.jsonl` (mailbox messages not delivered yet; no file when empty) |
 | `flows/<id>/` | One flow: `flow.json` and one report `NN-name.md` per step ([flows](#flow)) |
 | `logs/core.log` | Core log. Config file problems the core finds are written here too |
-| `setup.json` | First-run answer (the permission mode for new sessions) |
+| `setup.json` | First-run answers: the permission mode for new sessions, and the keymap plugin (only its name; porchr-ui reads it). `porchr setup` shows both, `porchr setup --keymap <name>` sets the keymap plugin |
 | `trash/<id>/` | Deleted sessions (`porchr rm`, deleting in the session tree). To restore one, stop the core and move it back to `sessions/` |
 | `index.sqlite` | Search index. It can be deleted: `porchr stop`, then `porchr reindex` rebuilds it from the sessions |
 | `commands.json` | Slash command lists remembered per agent and folder (for completion before the first prompt) |
@@ -165,7 +165,7 @@ Flows: hand off a step to the next main session with a fresh context ([ADR-0036]
 One rule for everything ([ADR-0022](adr/0022-defaults-and-user-layers.md)): defaults come first and your settings go on top, so yours always win. When two places set the same thing, the one read later wins. The layers, in reading order:
 
 1. porchr built-ins (core defaults, porchr-ui's built-in keymap, option defaults, its colorless default look, the `plain` icons; porchr-ui has no built-in color theme)
-2. the default plugins: one keymap plugin (porchr-nvim) and the screen bundle (porchr-code)
+2. the default plugins: one keymap plugin (porchr-nvim, or the one picked in the first-run window) and the screen bundle (porchr-code)
 3. plugins you chose (`[ui] plugins` in order, then `--plugin`)
 4. your settings (the config file, `init.lua`, your themes folder)
 5. what you give at launch or choose while running (`--permission-mode`, `--input`, a theme picked with `<leader>uC`)
@@ -189,8 +189,8 @@ The first one found wins:
 
 porchr-ui draws the screen; plugins decide how it looks and how you operate it. Plugins come from two places:
 
-- **Plugins you choose**: `[ui] plugins` (without the key, the installed porchr-nvim) and `--plugin`. One of them can be a keymap plugin.
-- **The screen bundle**: a folder of plugins that together make the screen. The default is porchr-code. Today it holds `theme` (the themes and the `nerd` icons), `layout` (where the panes go), `tree` (the session tree), `board` (the context board), `statusline` (the header line, progress line, tasks line, hint line, input box title and the `/` search line), `transcript` (conversation decorations), `ask` (the answer pane), `confirm` (the confirm window), `pickers` (the which-key window, the completion menu, the picker `porchr.ui.select`, the list windows (keymap list, past notifications, theme picker, flow view, session info, subscription usage), the session picker, session search, rename, new-session folder picker and adopt windows, and the first-run window) and `notify` (the notification window and desktop notifications). When one of these plugins is off, porchr-ui draws a minimal, colorless version of the parts that answer or take your input (answer pane, confirm window, first-run window, completion menu, search line, status line, notifications); the tree, the board, the which-key window, the list windows and the session picker, session search, rename, folder picker and adopt windows are simply not there (their keys say no plugin registers them).
+- **Plugins you choose**: `[ui] plugins` and `--plugin` (with neither: the keymap plugin picked in the first-run window, else the installed porchr-nvim). One of them can be a keymap plugin.
+- **The screen bundle**: a folder of plugins that together make the screen. The default is porchr-code. Today it holds the keymap plugin `keymap` (the normal controls: Claude Code-like input without modes, loaded only when picked), `theme` (the themes and the `nerd` icons), `layout` (where the panes go), `tree` (the session tree), `board` (the context board), `statusline` (the header line, progress line, tasks line, hint line, input box title and the `/` search line), `transcript` (conversation decorations), `ask` (the answer pane), `confirm` (the confirm window), `pickers` (the which-key window, the completion menu, the picker `porchr.ui.select`, the list windows (keymap list, past notifications, theme picker, flow view, session info, subscription usage), the session picker, session search, rename, new-session folder picker and adopt windows, and the first-run window) and `notify` (the notification window and desktop notifications). When one of these plugins is off, porchr-ui draws a minimal, colorless version of the parts that answer or take your input (answer pane, confirm window, first-run window, completion menu, search line, status line, notifications); the tree, the board, the which-key window, the list windows and the session picker, session search, rename, folder picker and adopt windows are simply not there (their keys say no plugin registers them).
 
 porchr-ui loads, in this order (a later one wins, see [What wins](#what-wins)):
 
@@ -202,10 +202,11 @@ porchr-ui loads, in this order (a later one wins, see [What wins](#what-wins)):
 Which ones:
 
 - `[ui] plugins` if the key is there; otherwise the installed porchr-nvim, unless `--plugin` is given. Neither turns off the screen bundle: `[ui] disable` does.
+- The keymap plugin: with `--plugin` or `[ui] plugins`, the keymap plugin in that list (none there: the built-in keymap, `[ui] plugins = []` too) > the one picked in porchr-ui's first-run window (kept in `setup.json`, never in this file; it takes the default's place only) > the installed porchr-nvim. A keymap plugin turned off with `[ui] disable` doesn't load either way. The first-run window asks it before the permission mode on the first run, when neither `--plugin` nor `[ui] plugins` is given and at least two are installed (porchr-nvim, `porchr-code.keymap`); porchr-ui reloads its plugins when you pick. Pick again with `setup.keymap` (porchr-nvim `<leader>ak`, the normal controls `Ctrl+X k`) or `porchr setup --keymap <name>`. If the picked one is no longer installed, porchr-ui says so and uses porchr-nvim.
 - `porchr ui --no-keymap`: no keymap plugin; porchr-ui's built-in keymap. The screen bundle, the other plugins, and `init.lua` still load.
 - `porchr ui --no-plugins`: nothing. No screen bundle, no `init.lua` either: porchr-ui's colorless minimal screen with the built-in keymap.
 
-**Keymap plugin.** A plugin whose manifest says `kind = "keymap"` takes the key input and decides how you operate porchr-ui; porchr-nvim is one (`style = "nvim"`). porchr-ui loads only one: if two are listed, it loads the later one and skips the earlier one with a notice. It loads first, wherever it is in the list. There is no separate setting for the way you operate: it is the keymap plugin you load. Lua `porchr.style()` returns its `style` (nil without a keymap plugin).
+**Keymap plugin.** A plugin whose manifest says `kind = "keymap"` takes the key input and decides how you operate porchr-ui; porchr-nvim is one (`style = "nvim"`), the screen bundle's `porchr-code.keymap` another (`style = "normal"`: write it as `[ui] plugins = ["porchr-code.keymap"]`). porchr-ui loads only one: if two are listed, it loads the later one and skips the earlier one with a notice. It loads first, wherever it is in the list. There is no separate setting for the way you operate: it is the keymap plugin you load. Lua `porchr.style()` returns its `style` (nil without a keymap plugin).
 
 **Screen bundle.** porchr-ui looks for it apart from the keymap plugin. The first found is used:
 
@@ -215,7 +216,7 @@ Which ones:
 
 If none is found, porchr-ui runs without it, so there is no theme (the colorless default, see [Themes](#themes)). A bundle that can't be read, or a `--screen` / `PORCHR_SCREEN_DIR` folder that isn't a bundle, gives a warning. A bundle has `porchr-bundle.toml` at its top: `name`, `version`, `api` (the plugin API, as in a plugin manifest), `plugins` (the plugin folders to load, in this order), `keymaps` (keymap plugin folders the bundle carries; they don't load with `plugins`). A plugin in a bundle is named `<bundle>.<folder>`, for example `porchr-code.theme`, in notices, in the theme picker, and in `[ui] disable`.
 
-**Manifest.** A plugin folder has `porchr-plugin.toml`: `name`, `version`, `api`, `entry` (the start file, default `init.lua`), and optionally `kind`: `"keymap"` (a keymap plugin: key input only), `"screen"`, or `"theme"`; without it, any other plugin. `style` is for keymap plugins only: the name of the way of operating, for example `"nvim"`.
+**Manifest.** A plugin folder has `porchr-plugin.toml`: `name`, `version`, `api`, `entry` (the start file, default `init.lua`), and optionally `kind`: `"keymap"` (a keymap plugin: key input only), `"screen"`, or `"theme"`; without it, any other plugin. `style` is for keymap plugins only: the name of the way of operating, for example `"nvim"`. `description` (one line, or `{ en = "…", ko = "…" }`) is shown when picking a keymap plugin in the first-run window.
 
 - A name is looked up first in `plugins/<name>/` in the data folder (the install script puts it there), then in `../share/porchr/plugins/<name>/` next to the porchr-ui executable (Homebrew; both the path it was started from and the path with links resolved). If both have it, the first one that loads wins; if that one has an older plugin API or a broken manifest, porchr-ui says so and uses the next.
 - A plugin or bundle whose `api` isn't the one porchr-ui knows (now `3`) is skipped with a warning. The same start file is loaded only once.
@@ -384,7 +385,8 @@ pass_env = ["ANTHROPIC_BASE_URL"]
 auto_continue_at_usage_limit = false
 
 [ui]
-# Without this key, the installed porchr-nvim. Writing the list replaces it (the screen bundle porchr-code loads either way)
+# Without this key, the keymap plugin picked in the first-run window, else the installed porchr-nvim. Writing the list replaces it
+# (the screen bundle porchr-code loads either way). The normal controls: plugins = ["porchr-code.keymap"]
 plugins = ["porchr-nvim"]
 # Turn off one plugin of the screen bundle ("<bundle>.<folder>") or the whole bundle ("porchr-code").
 # With porchr-code.theme off, its themes (catppuccin-mocha below too) and the nerd icons go with it

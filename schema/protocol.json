@@ -186,6 +186,9 @@
     "SetupSetParams": {
       "$ref": "#/$defs/SetupSetParams"
     },
+    "SetupKeymapParams": {
+      "$ref": "#/$defs/SetupKeymapParams"
+    },
     "UsageGetParams": {
       "$ref": "#/$defs/UsageGetParams"
     },
@@ -5333,6 +5336,13 @@
             "$ref": "#/$defs/AgentSetup"
           },
           "description": "에이전트마다 (0.1.0은 claude 하나)"
+        },
+        "keymap": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "처음 실행 창에서 고른 조작 플러그인 (UI의 키 조작을 맡는 플러그인)의 이름: 설치한 플러그인이면 그 이름(`porchr-nvim`), 화면 묶음 안의 것이면\n`<묶음>.<폴더>`(`porchr-code.keymap`). 없으면 아직 고르지 않았다. 코어는 이름만 남긴다: 어떤 조작 플러그인이 깔렸는지, 그 이름을 어떻게\n찾는지는 UI(porchr-ui)가 안다. 설정 파일 `[ui] plugins`·UI의 `--plugin`이 이것보다 먼저다 (UI가 본다)"
         }
       },
       "required": [
@@ -5495,6 +5505,19 @@
         "choice"
       ],
       "description": "`setup.set`"
+    },
+    "SetupKeymapParams": {
+      "type": "object",
+      "properties": {
+        "keymap": {
+          "type": "string",
+          "description": "조작 플러그인 이름 ([`SetupResult::keymap`])"
+        }
+      },
+      "required": [
+        "keymap"
+      ],
+      "description": "`setup.keymap.set` (처음 실행 창의 조작 플러그인 답)"
     },
     "UsageGetParams": {
       "type": "object",

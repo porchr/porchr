@@ -421,7 +421,7 @@ impl Hub {
             a.errors = errors;
             agents.push(a);
         }
-        porchr_proto::SetupResult { agents }
+        porchr_proto::SetupResult { agents, keymap: None }
     }
 
     /// `setup.set`: 처음 실행 창의 답을 남기고 모든 연결에 알린다 (`setup.changed`)

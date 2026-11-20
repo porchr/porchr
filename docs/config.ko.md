@@ -312,7 +312,7 @@ porchr.hl.set("Accent", { fg = "magenta", bold = true })
 - 늘 쓸 테마는 `[ui] theme = "<이름>"`으로 적는다. `<leader>uC`(porchr-nvim. normal 조작은 `Ctrl+X T`. 동작 `theme.pick`)는 커서를 옮기면 그 테마로 미리 보인다. Enter 정하기, Esc 되돌리기. 고른 것은 porchr-ui를 닫을 때까지만 간다. porchr는 `~/.config`에 쓰지 않기 때문이다. 고르기 창에는 테마마다 출처가 보인다 (`사용자`, 또는 `플러그인 porchr-code.theme`).
 - 없는 테마 이름이면 알리고 색 없는 기본으로 돈다.
 
-형식 전부와 porchr-ui 이름표 목록은 [`src/theme.rs`](https://github.com/porchr/porchr-ui/blob/main/src/theme.rs) 맨 위 주석에 있다. porchr-code [`theme/themes/`](https://github.com/porchr/porchr-code/tree/main/theme/themes)의 기본 테마 파일을 복사해 시작하면 된다. 같은 이름으로 사용자 `themes/`에 두면 그 테마 대신 쓴다.
+형식 전부와 porchr-ui 이름표 목록은 porchr-ui [플러그인 API 설명서](https://github.com/porchr/porchr-ui/blob/main/docs/plugin-api.ko.md#테마-파일)에 있다. porchr-code [`theme/themes/`](https://github.com/porchr/porchr-code/tree/main/theme/themes)의 기본 테마 파일을 복사해 시작하면 된다. 같은 이름으로 사용자 `themes/`에 두면 그 테마 대신 쓴다.
 
 ```toml
 name = "my-theme"           # 없으면 파일 이름

@@ -312,7 +312,7 @@ A number outside the range in parentheses is clamped to it.
 - To keep a theme, write `[ui] theme = "<name>"`. `<leader>uC` (porchr-nvim; `Ctrl+X T` with the normal controls; action `theme.pick`) previews each theme as you move the cursor; Enter picks, Esc goes back. The pick lasts only until porchr-ui closes, because porchr doesn't write to `~/.config`. The picker shows where each theme comes from (`User`, or `Plugin porchr-code.theme`).
 - A theme name that doesn't exist gives a warning, and porchr-ui uses the colorless default.
 
-The full format and the list of porchr-ui's highlight names are in the top comment of [`src/theme.rs`](https://github.com/porchr/porchr-ui/blob/main/src/theme.rs) (in Korean). The default theme files in porchr-code's [`theme/themes/`](https://github.com/porchr/porchr-code/tree/main/theme/themes) are a good start to copy; a copy with the same name in your `themes/` replaces that theme.
+The full format and the list of porchr-ui's highlight names are in porchr-ui's [plugin API reference](https://github.com/porchr/porchr-ui/blob/main/docs/plugin-api.md#theme-files). The default theme files in porchr-code's [`theme/themes/`](https://github.com/porchr/porchr-code/tree/main/theme/themes) are a good start to copy; a copy with the same name in your `themes/` replaces that theme.
 
 ```toml
 name = "my-theme"           # without it, the file name

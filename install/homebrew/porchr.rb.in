@@ -1,7 +1,8 @@
-# porchr (코어·CLI), porchr-ui (UI 클라이언트·플러그인 플랫폼), 기본 플러그인 porchr-nvim을 formula 하나로 같이 깐다 (ADR-0011, ADR-0029 "추가 (2026-11-09)").
+# porchr (코어·CLI), porchr-ui (UI 클라이언트·그리는 엔진), 기본 플러그인 porchr-nvim, 화면 묶음 porchr-code를 formula 하나로 같이 깐다
+# (ADR-0011, ADR-0029 "추가 (2026-11-09)", ADR-0039).
 # install/package.sh가 이 틀로 porchr.rb를 만든다. 하나로 둔 까닭: Homebrew 6부터 다른 사람의 tap은 이름을 대고 깐 formula만 믿어서,
 # 같은 tap의 formula에 기대면 `brew install porchr/tap/porchr` 한 줄로 깔리지 않는다.
-# porchr-nvim은 <prefix>/share/porchr/plugins/porchr-nvim에 깔린다. porchr-ui는 실행 파일 옆 ../share/porchr/plugins에서도 찾는다.
+# porchr-nvim·porchr-code는 <prefix>/share/porchr/plugins/<이름>에 깔린다. porchr-ui는 실행 파일 옆 ../share/porchr/plugins에서도 찾는다.
 # brew upgrade는 도는 코어를 건드리지 않는다. brew uninstall은 기록과 설정을 남긴다
 class Porchr < Formula
   desc "Run coding agent CLIs apart from their UI"
@@ -35,17 +36,23 @@ class Porchr < Formula
     sha256 "@NVIM_SHA@"
   end
 
+  resource "porchr-code" do
+    url "@URL@/porchr-code-@CODE_VERSION@.tar.gz"
+    sha256 "@CODE_SHA@"
+  end
+
   def install
     bin.install "bin/porchr"
     resource("porchr-ui").stage { bin.install "bin/porchr-ui" }
     resource("porchr-nvim").stage { (share/"porchr/plugins/porchr-nvim").install Dir["*"] }
+    resource("porchr-code").stage { (share/"porchr/plugins/porchr-code").install Dir["*"] }
   end
 
   # brew가 그대로 보이는 글이라 설정 파일의 lang을 따르지 못한다: 영어 하나 (로드맵 8c. brew 자신의 글도 영어다)
   def caveats
     <<~EOS
       porchr uses an installed Claude Code (claude). If it's missing, install it from https://claude.com/claude-code and log in.
-      Start: porchr ui (the first time, it asks which permission mode new sessions use)
+      Start: porchr ui (the first time, it asks which controls to use (nvim-like or Claude Code-like) and which permission mode new sessions use)
       For Korean, put lang = "ko" at the top of ~/.config/porchr/config.toml.
 
       brew upgrade leaves a running core alone. The new core starts with the next porchr ui after porchr stop (when no turn is running).
@@ -57,5 +64,6 @@ class Porchr < Formula
     assert_match version.to_s, shell_output("#{bin}/porchr --version")
     assert_match "@UI_VERSION@", shell_output("#{bin}/porchr-ui --version")
     assert_path_exists share/"porchr/plugins/porchr-nvim/porchr-plugin.toml"
+    assert_path_exists share/"porchr/plugins/porchr-code/porchr-bundle.toml"
   end
 end

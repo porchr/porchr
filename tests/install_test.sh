@@ -13,6 +13,7 @@ BUNDLE="$(cd "$ROOT/.." && pwd)"
 . "$ROOT/tests/test_tmp.sh"
 TMP="$(test_tmp_new porchr-install-test "$ROOT/target/release/porchr")"
 REAL_CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+TMUX_BIN="$(command -v tmux || true)"
 CARGO_DIR="$(dirname "$(command -v cargo)")"
 echo "임시 폴더: $TMP"
 
@@ -37,7 +38,7 @@ RECEIPT="$H/.local/share/porchr/install.toml"
 
 pass() { echo "  ok  $*"; }
 fail() { echo "FAIL: $*"; [ -f "$TMP/out" ] && { echo "--- 마지막 출력"; cat "$TMP/out"; }; exit 1; }
-cleanup() { "$BIN/porchr" stop >/dev/null 2>&1 || true; test_tmp_done "$TMP" "${INSTALL_PASSED:-}"; }
+cleanup() { [ -z "$TMUX_BIN" ] || "$TMUX_BIN" -L "porchr-install-$$" kill-server >/dev/null 2>&1 || true; "$BIN/porchr" stop >/dev/null 2>&1 || true; test_tmp_done "$TMP" "${INSTALL_PASSED:-}"; }
 trap cleanup EXIT
 run() { # 설치 스크립트를 돌린다. 출력은 $TMP/out
   PORCHR_RELEASE_URL="file://$DIST" sh "$DIST/install.sh" "$@" > "$TMP/out" 2>&1
@@ -118,6 +119,30 @@ out_no_hangul || fail "영어 출력에 한글이 없다 (처음 깔기): $(cat 
 [ ! -e "$H/.local/state" ] || fail "깔기만으로는 기록 폴더가 생기지 않는다"
 [ -z "$(find "$H" -name '.*.new.*' -o -name '.*.old.*')" ] || fail "임시 파일이 남으면 안 된다"
 pass "처음 깔기 (curl … | sh): ~/.local/bin, 기본 플러그인, 깐 것 목록, PATH·claude 안내, 셸 설정·~/.config·기록은 그대로"
+
+# --- 깐 그대로 porchr ui: 처음 실행 창이 깔린 조작 플러그인 둘(porchr-nvim, porchr-code.keymap) 중에 고르게 하고,
+# 화면은 깐 화면 묶음이 그린다 (머리줄 양 끝의 트리·보드 버튼은 porchr-code statusline). 사용자 tmux에는 닿지 않는다 (따로 소켓, 설정 없음)
+if [ -n "$TMUX_BIN" ]; then
+  TMI=("$TMUX_BIN" -u -L "porchr-install-$$" -f /dev/null)
+  ui_screen() { "${TMI[@]}" capture-pane -p -t ui 2>/dev/null || true; }
+  wait_screen() { for _ in $(seq 1 100); do ui_screen | grep -qF -- "$1" && return 0; sleep 0.1; done; ui_screen > "$TMP/out"; return 1; }
+  "${TMI[@]}" new-session -d -s ui -x 120 -y 36 -c "$TMP/sandbox" \
+    env HOME="$H" PATH="$BASE_PATH" PORCHR_SOCKET="$PORCHR_SOCKET" PORCHR_CLAUDE_BIN="$PORCHR_CLAUDE_BIN" "$BIN/porchr" ui
+  wait_screen "How do you want to control porchr-ui?" || fail "깐 그대로 띄우면 처음 실행 창이 조작부터 묻는다"
+  ui_screen | grep -qF "porchr-code.keymap" && ui_screen | grep -qF "porchr-nvim" || { ui_screen > "$TMP/out"; fail "고를 것은 깐 조작 플러그인 둘"; }
+  "${TMI[@]}" send-keys -t ui Escape
+  wait_screen "permission mode" || fail "Esc면 권한 모드 쪽으로"
+  "${TMI[@]}" send-keys -t ui Escape
+  wait_screen "◧" || fail "깐 화면 묶음의 머리줄(트리 버튼 ◧)"
+  ui_screen | grep -qF "◨" || { ui_screen > "$TMP/out"; fail "깐 화면 묶음의 머리줄(보드 버튼 ◨)"; }
+  [ ! -e "$H/.local/state/porchr/setup.json" ] || fail "Esc만 눌렀으면 처음 실행 답을 남기지 않는다: $(cat "$H/.local/state/porchr/setup.json")"
+  "${TMI[@]}" kill-server >/dev/null 2>&1 || true
+  "$BIN/porchr" stop > /dev/null 2>&1 || true
+  [ ! -e "$H/.config" ] || fail "porchr ui가 ~/.config에 쓰면 안 된다"
+  pass "깐 그대로 porchr ui: 처음 실행 창이 깔린 조작 둘(porchr-nvim·porchr-code.keymap)을 묻고, 화면은 깐 porchr-code (머리줄 버튼)"
+else
+  echo "  --  tmux가 없어 깐 그대로 porchr ui 장면은 건너뛴다"
+fi
 
 # --- 글 언어 (로드맵 8c, ADR-0028·0032): 설정 파일이 없으면 영어 (로케일이 ko여도). 위 장면들도 영어로 본다.
 # porchr와 같은 설정 파일의 맨 위 lang = "ko"면 한국어, [표] 안의 lang은 보지 않는다

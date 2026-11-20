@@ -74,7 +74,7 @@ const WAIT_CHUNK: Duration = Duration::from_secs(20);
 /// 아는 MCP 프로토콜 버전. 에이전트가 이 중 하나를 달라고 하면 그것으로, 아니면 맨 앞 것으로 답한다
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-/// 서버 안내 (에이전트의 맥락에 들어간다. `context-board.md` 2장 조사 A).
+/// 서버 안내 (에이전트의 맥락에 들어간다).
 /// Claude에게 가는 글은 번역하지 않고 영어 하나다 (ADR-0028 결정 4). 항목은 대화의 언어로 적게 한다
 pub const INSTRUCTIONS: &str = "porchr context board: the place that collects this session's key context (what was decided, what the user has to decide, \
 what is left to do, what was learned). The user sees the board in a pane next to the conversation, and choosing an item jumps to the place in the \

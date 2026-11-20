@@ -6,7 +6,7 @@
 //! - `--prompt-suggestions true` (설정 `[claude] prompt_suggestions`, 기본 켬): 턴 끝에 `prompt_suggestion`(다음 질문 짐작)이 온다
 //! - 띄우자마자 제어 요청 `initialize`를 보내 슬래시 명령의 설명·인자 힌트·별칭을 받는다 (`init`에는 이름만 온다)
 //! - porchr MCP 서버(맥락 보드, ADR-0020): `--mcp-config <인라인 JSON>`으로 붙이고 그 도구는 `--allowedTools`로 묻지 않게 한다.
-//!   로컬 stdio 서버라 claude가 첫 턴 전에 기다려 붙인다 (`context-board.md` 2장)
+//!   로컬 stdio 서버라 claude가 첫 턴 전에 기다려 붙인다 (실제 claude로 확인했다)
 //! - 띄운 뒤 1·3·8초에 제어 요청 `mcp_status`를 보내 MCP 연결 상태를 고친다 (`init`은 턴을 시작할 때만 와서 첫 턴의 pending이 남는다)
 //! - 띄우자마자, 그리고 `/effort`·`/model` 질문 뒤 턴 끝 둘(먼저 끝나는 것이 Claude Code가 스스로 연 턴일 수 있다)과 `init`의 모델이 바뀌면 제어 요청 `get_settings`를 보내
 //!   다음 메시지가 쓸 effort(`applied.effort`)를 받는다. `init`에는 effort가 없다 (로드맵 8b3)

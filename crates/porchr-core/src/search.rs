@@ -643,7 +643,7 @@ mod tests {
 
     #[test]
     fn matches_inside_words_and_ignores_case() {
-        // search.md 2장 표: 조사가 붙은 말, 낱말 가운데, 대소문자
+        // 한국어 검색은 글자 그대로: 조사가 붙은 말, 낱말 가운데, 대소문자
         assert!(matches_all("맥락 보드를 오른쪽 창에", &terms("보드")));
         assert!(matches_all("확인작업 항목", &terms("작업")));
         assert!(matches_all("오른쪽 창에 둔다", &terms(r#""오른쪽 창""#)));

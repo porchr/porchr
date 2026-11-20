@@ -309,7 +309,7 @@ tail -1 "$TMP/argv-mode.log" | grep -q -- '"--resume"' || fail "이어가기여�
 tail -1 "$TMP/argv-mode.log" | grep -q -- '"--permission-mode", "auto"' || fail "이어가기도 같은 권한 모드로 떠야 한다"
 pass "이어가기도 같은 권한 모드"
 
-# 처음 실행 답 (ADR-0024, first-run.md 3장): 세션 옵션 > 설정 파일 > 처음 실행 답 > 없음. 모드는 claude를 처음 띄울 때 정한다
+# 처음 실행 답 (ADR-0024): 세션 옵션 > 설정 파일 > 처음 실행 답 > 없음. 모드는 claude를 처음 띄울 때 정한다
 "$BIN" stop > /dev/null
 export PORCHR_FAKE_ARGV_LOG="$TMP/argv-setup.log"
 SID_EARLY="$("$BIN" new --cwd "$SANDBOX")"
@@ -733,7 +733,7 @@ has "다시 만들었다" "$("$BIN" reindex)" || fail "reindex"
 R="$(search 바나나 --kind user,agent)"; [ "$(grep -c "${SID:0:8}" <<<"$R")" = 2 ] || fail "reindex 뒤에도 찾는다: $R"
 pass "검색: 지우면 빠지고, 색인 파일을 지워도 reindex로 다시 만든다"
 
-# 저장 형식 (ADR-0031, store-format.md): 실행마다 머리줄, CLI 줄은 바이트 그대로, 입력 줄을 보낸 주체(by·client),
+# 저장 형식 (ADR-0031): 실행마다 머리줄, CLI 줄은 바이트 그대로, 입력 줄을 보낸 주체(by·client),
 # 계정 정보는 라벨·색인에 없다, 하루 넘게 쓰지 않은 원본은 압축(ADR-0030), [store] raw_keep_days, 더 새 형식의 세션은 건너뛴다.
 # PORCHR_OLD_BIN(이 묶음 전 porchr)이 있으면 옛 porchr로 쓰고 새 porchr로 이어간 세션도 본다
 mtime_ago() { python3 -I -c 'import os,sys,time; t=time.time()-float(sys.argv[2])*86400; os.utime(sys.argv[1],(t,t))' "$1" "$2"; }

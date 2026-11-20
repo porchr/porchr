@@ -127,7 +127,7 @@ impl SearchIndex for NoIndex {
     }
 }
 
-/// 같은 시험 묶음을 구현마다 돌린다 (p1-plan 5장 계약 시험). 구현 crate의 시험에서 부른다
+/// 같은 시험 묶음을 구현마다 돌린다 (계약 시험). 구현 crate의 시험에서 부른다
 pub mod contract {
     use super::*;
 

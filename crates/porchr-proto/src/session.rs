@@ -61,7 +61,7 @@ pub struct SessionStatePatch {
     /// 에이전트가 쓸 수 있는 도구 수
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<u32>,
-    /// MCP 서버와 연결 상태. 첫 턴에는 `pending`일 수 있다 (post-p0-review 8-1)
+    /// MCP 서버와 연결 상태. 첫 턴에는 `pending`일 수 있다 (MCP 서버가 첫 턴 뒤에 붙을 수 있다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_servers: Option<Vec<McpServerStatus>>,
     /// 에이전트 CLI 버전 (예: Claude Code 2.1.316)

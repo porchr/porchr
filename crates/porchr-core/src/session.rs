@@ -1170,7 +1170,7 @@ impl Session {
     }
 
     /// 사용자가 보내지 않은 턴(에이전트가 스스로 시작한 턴. 백그라운드 작업이 끝났을 때 등)을 연다.
-    /// 상태를 running으로 두어서 사용자 글이 턴 중간에 끼어들지 않게 한다 (p0-prototype 9장)
+    /// 상태를 running으로 두어서 사용자 글이 턴 중간에 끼어들지 않게 한다 (프로토타입 때 실제 claude로 본 것)
     fn begin_agent_turn(&self) {
         // 한도가 풀리길 기다리던 중이면 그만둔다: 에이전트가 스스로 턴을 열었다 (로드맵 P4-4b 검토 R4)
         if let Some(ev) = crate::hub::autocontinue::take_waiting(&self.auto, porchr_proto::AutoContinueStop::AgentStarted) {
@@ -2256,7 +2256,7 @@ mod tests {
             s.begin_turn("첫 질문");
             AgentSink::event(&*s, EventBody::TurnEnded(TurnEnded::new("end_turn", false)));
             assert_eq!(s.state(), SessionState::Idle);
-            // 백그라운드 작업이 끝나서 claude가 스스로 턴을 시작했다 (p0-prototype 9장)
+            // 백그라운드 작업이 끝나서 claude가 스스로 턴을 시작했다 (실제 claude가 그렇게 한다)
             AgentSink::event(&*s, EventBody::AgentMessageChunk(ContentChunk::text("작업이 끝났다", None)));
             assert_eq!(s.state(), SessionState::Running, "사용자가 보내지 않은 턴도 running");
             s.elicitation_requested(question("q1"), Value::Null);

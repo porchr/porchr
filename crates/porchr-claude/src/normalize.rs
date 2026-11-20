@@ -1610,7 +1610,7 @@ mod tests {
         assert_eq!(states[0].permission_mode.as_deref(), Some("default"));
         assert_eq!(states[0].tools, Some(27));
         assert!(states[0].agent_version.is_some());
-        // 턴 2: MCP가 늦게 붙어 tools와 mcp_servers만 바뀐다 (post-p0-review 8-1)
+        // 턴 2: MCP가 늦게 붙어 tools와 mcp_servers만 바뀐다 (실제 claude가 그렇게 알린다)
         assert_eq!(states[1].model, None);
         assert_eq!(states[1].tools, Some(49));
         assert_eq!(states[1].mcp_servers.as_ref().map(Vec::len), Some(4));

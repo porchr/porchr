@@ -1,4 +1,4 @@
-//! 에이전트 경계 (p1-plan 3장). 에이전트 CLI마다 [`AgentAdapter`]를 하나 구현한다 (`porchr-claude`).
+//! 에이전트 경계. 에이전트 CLI마다 [`AgentAdapter`]를 하나 구현한다 (`porchr-claude`).
 //!
 //! 흐름:
 //! - 코어가 [`AgentAdapter::spawn`]으로 프로세스를 띄우고 [`AgentProcess`]를 받는다 (보내기, 권한 답, 중단, 강제 종료)

@@ -112,7 +112,7 @@ grep -q 'turnChars' "$TMP/all.jsonl" && fail "응답 길이가 이벤트 기록�
 grep -qx '\[상태\] *' "$TMP/turn1.txt" "$TMP/follow.txt" && fail "빈 상태 줄이 찍혔다"
 pass "응답 길이는 이벤트 기록에 남지 않음, 글 출력에 빈 상태 줄 없음"
 
-# 슬래시 명령 (ui-overhaul 17장): initialize의 설명·인자 힌트, 새 세션은 첫 질문 전에 기억한 목록을 받는다
+# 슬래시 명령: initialize의 설명·인자 힌트, 새 세션은 첫 질문 전에 기억한 목록을 받는다
 python3 -I -c '
 import json,sys
 ls=[json.loads(l) for l in open(sys.argv[1]) if "\"available_commands_update\"" in l]

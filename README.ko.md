@@ -51,7 +51,7 @@ cd ~/my-project
 porchr ui
 ```
 
-처음에는 porchr-ui가 새 세션을 어떤 권한 모드로 띄울지 묻는다: manual, auto, bypass (bypass 줄에는 Claude Code 자신의 경고가 있다). 추천 표시는 없다. 사용자가 고른다. 나중에 `porchr setup`이나 porchr-nvim `<leader>ap`으로 바꾼다. Esc는 아무것도 기억하지 않고 다음에 다시 묻는다. 그동안은 claude 자기 설정대로 돈다.
+처음에는 porchr-ui가, 조작 플러그인이 둘 이상 깔려 있으면 어떤 조작으로 쓸지(nvim식 porchr-nvim, 또는 화면 묶음의 normal 조작: Claude Code처럼 모드 없이. 나중에 `porchr setup --keymap <이름>`이나 porchr-ui에서 바꾼다) 먼저 묻고, 새 세션을 어떤 권한 모드로 띄울지 묻는다: manual, auto, bypass (bypass 줄에는 Claude Code 자신의 경고가 있다). 추천 표시는 없다. 사용자가 고른다. 나중에 `porchr setup`이나 porchr-nvim `<leader>ap`으로 바꾼다. Esc는 아무것도 기억하지 않고 다음에 다시 묻는다. 그동안은 claude 자기 설정대로 돈다.
 
 그다음 입력창에 질문을 쓰고 Enter. porchr-nvim(기본)에서는 `Space`를 누르고 잠깐 기다리면 다음 키가 뜨고, `<leader>sk`로 모든 키를 본다. porchr-ui 안내는 [그 README](https://github.com/porchr/porchr-ui/blob/main/README.ko.md), 키는 [porchr-nvim README](https://github.com/porchr/porchr-nvim/blob/main/README.ko.md)에 있다.
 
@@ -120,7 +120,7 @@ porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 기본 플�
   - 글자 그대로 찾는다 (낱말 가운데도, 대소문자는 가리지 않는다). 띄어 쓴 말은 모두 든 것, `"오른쪽 창"`처럼 따옴표로 묶으면 한 말. 최신 순, 기본 200개. 턴의 글은 그 턴이 끝나면 찾힌다. 빠진 것은 코어가 시작할 때 따라잡는다
   - `porchr search 보드 --here`, `porchr search "오른쪽 창" --kind agent,board --json`. 결과 줄은 `시각  id:seq  종류  앞뒤 글`이고 앞뒤 글은 porchr가 자른 요약이다 (원문은 그 메시지에서 본다). `porchr ui <id> --seq <n>`으로 열거나 porchr-ui 세션 찾기 창에서 Enter
   - 색인(`index.sqlite`)은 지워도 된다: `porchr stop` 뒤 `porchr reindex`가 세션 기록에서 다시 만든다
-- **처음 실행 답:** 새 세션의 권한 모드. `~/.local/state/porchr/setup.json`에 둔다 (`~/.config`에 쓰지 않는다, [ADR-0024](docs/adr/0024-first-run-permission-mode.md)). 순서는 세션 옵션 > `[claude] default_permission_mode` > 처음 실행 답 > 없음(claude 자기 설정. `claude -p`만으로는 manual이다). 창에 없는 모드(acceptEdits, plan, dontAsk)는 설정 파일이나 세션 옵션으로
+- **처음 실행 답:** 새 세션의 권한 모드 (와 porchr-ui가 읽을 조작 플러그인의 이름: `[ui] plugins`·`--plugin`이 먼저다). `~/.local/state/porchr/setup.json`에 둔다 (`~/.config`에 쓰지 않는다, [ADR-0024](docs/adr/0024-first-run-permission-mode.md)). 순서는 세션 옵션 > `[claude] default_permission_mode` > 처음 실행 답 > 없음(claude 자기 설정. `claude -p`만으로는 manual이다). 창에 없는 모드(acceptEdits, plan, dontAsk)는 설정 파일이나 세션 옵션으로
 - **글 언어:** 설정 파일 맨 위 `lang`을 CLI 글·도움말, 코어 기록·오류, 보드 기본 칸 제목(그 보드를 처음 쓸 때의 언어로), porchr-ui, porchr-nvim, 설치 스크립트가 따른다. 에이전트 출력은 번역하지 않는다. Claude에게 가는 글(MCP 안내 글·도구 설명·도구 결과, 우편함·흐름의 틀, 한도 뒤 이어 가는 글, 거절 글)은 영어 하나다 ([ADR-0028](docs/adr/0028-i18n.md), [ADR-0032](docs/adr/0032-i18n-no-locale.md))
 
 ## porchr가 claude에 더하는 것

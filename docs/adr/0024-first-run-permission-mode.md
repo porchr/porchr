@@ -84,3 +84,8 @@
 - **정한 것:** 세션에 정한 모드가 bypass인 세션을 바꾼 모드로 이어갈 때 `--allow-dangerously-skip-permissions`도 넘긴다. bypass를 켜지 않고 Shift+Tab 차례에만 넣는다 (Claude Code 2.1.325 `claude --help`). `agent_launch`의 갈래 `allow_bypass`, `origin`은 bypass로 정한 곳. README "porchr가 claude에 더하는 것" 표에 한 줄
 - 코어는 바꾼 모드로 띄울 때 정한 모드를 어댑터에 같이 주고(`SpawnSpec.chosen_permission_mode`), 그 CLI에서 무엇을 넘길지는 어댑터가 정한다
 
+
+## 추가 (2026-11-20): 처음 실행 창이 조작 플러그인도 묻는다 (로드맵 UP-7, porchr#22)
+- 처음 실행이고(이 창이 저절로 뜨는 때) 조작 플러그인을 적지 않았고 깔린 조작 플러그인이 둘 이상이면, 같은 창이 권한 모드 **앞에** 어떤 조작 플러그인(porchr-ui의 키 조작: porchr-nvim, porchr-code의 normal 조작 …)을 쓸지 묻는다. 고르면 porchr-ui가 그 플러그인으로 다시 읽은 뒤 권한 모드를 묻는다: 권한 모드 쪽의 키 안내가 고른 조작의 키로 보인다. 추천 표시 없음(이름 차례)·Esc는 기억하지 않음·다 보인 창에만·치던 글 뒤 첫 답 막기는 권한 모드 쪽과 같다
+- 답은 같은 답 파일 `<state>/setup.json`에 이름만 (`{"keymap": {"name": "porchr-code.keymap", "ts": …}}`), RPC `setup.keymap.set`·`setup.get`의 `keymap`, `porchr setup --keymap <이름>`. 코어는 어떤 조작 플러그인이 깔렸는지 모른다 (porchr-ui가 안다). 권한 모드 답과 조작 답은 서로 지우지 않는다
+- 이미 쓰던 사람(권한 모드 답이나 설정 파일 값이 있다)에게는 묻지 않는다: porchr-nvim 그대로. 바꾸려면 `setup.keymap`(porchr-nvim `<leader>ak`)이나 설정 파일 `[ui] plugins`

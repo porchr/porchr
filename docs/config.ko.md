@@ -189,7 +189,7 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 
 porchr-ui는 화면을 그리고, 화면 모양과 조작하는 법은 플러그인이 정한다. 플러그인은 두 곳에서 온다:
 
-- **사용자가 고른 플러그인**: `[ui] plugins`(키가 없으면 처음 실행 창에서 고른 조작 플러그인, 그것도 없으면 깐 porchr-nvim)와 `--plugin`. 이 가운데 하나가 조작 플러그인일 수 있다.
+- **사용자가 고른 플러그인**: `[ui] plugins`와 `--plugin` (둘 다 없으면 처음 실행 창에서 고른 조작 플러그인, 그것도 없으면 깐 porchr-nvim). 이 가운데 하나가 조작 플러그인일 수 있다.
 - **화면 묶음**: 모여서 화면을 이루는 플러그인들의 폴더. 기본은 porchr-code다. 지금은 조작 플러그인 `keymap`(normal 조작: Claude Code처럼 모드 없는 입력, 골랐을 때만 읽는다), `theme`(테마와 `nerd` 아이콘), `layout`(창 자리), `tree`(세션 트리), `board`(맥락 보드), `statusline`(머리줄·진행 줄·작업 줄·바닥 안내 줄·입력창 제목·`/` 찾기 줄), `transcript`(대화 창 꾸밈), `ask`(답 창), `confirm`(확인 창), `pickers`(which-key 창·자동완성 메뉴·고르기 창 `porchr.ui.select`·목록 창(키맵 목록·지난 알림·테마 고르기·흐름 보기·세션 정보·구독 사용량)·세션 고르기·세션 찾기·이름 바꾸기·폴더 골라 새 세션·에이전트 세션 이어받기 창·처음 실행 창), `notify`(알림 창·데스크톱 알림)가 있다. 이 플러그인 중 하나를 끄면 답하거나 입력을 받는 부분(답 창, 확인 창, 처음 실행 창, 자동완성 메뉴, 찾기 줄, 상태 줄, 알림)은 porchr-ui가 색 없는 최소판으로 그리고, 트리·보드·which-key 창·목록 창·세션 고르기·세션 찾기·이름 바꾸기·폴더 고르기·이어받기 창은 그냥 없다 (그 키는 등록한 플러그인이 없다고 알린다).
 
 porchr-ui는 이 차례로 읽는다 (뒤의 것이 이긴다, [무엇이 이기나](#무엇이-이기나)):
@@ -202,7 +202,7 @@ porchr-ui는 이 차례로 읽는다 (뒤의 것이 이긴다, [무엇이 이기
 무엇을 읽나:
 
 - `[ui] plugins` 키가 있으면 그 목록, 없으면 깐 porchr-nvim (`--plugin`을 주면 켜지 않는다). 둘 다 화면 묶음을 끄지 않는다: 끄는 것은 `[ui] disable`이다.
-- 조작 플러그인: `--plugin`·`[ui] plugins`에 적은 것 > porchr-ui 처음 실행 창에서 고른 것(`setup.json`에 둔다, 이 파일에는 쓰지 않는다) > 깐 porchr-nvim. 처음 실행 창은 처음 실행이고 조작 플러그인을 적지 않았고 깔린 것이 둘 이상이면(porchr-nvim, `porchr-code.keymap`) 권한 모드 앞에 이것을 묻고, 고르면 porchr-ui가 플러그인을 다시 읽는다. 다시 고르기는 `setup.keymap`(porchr-nvim `<leader>ak`, normal 조작 `Ctrl+X k`)이나 `porchr setup --keymap <이름>`. 고른 것이 더는 깔려 있지 않으면 알리고 porchr-nvim으로 돈다.
+- 조작 플러그인: `--plugin`·`[ui] plugins`를 적었으면 그 안의 조작 플러그인(없으면 내장 키맵, `[ui] plugins = []`도) > porchr-ui 처음 실행 창에서 고른 것(`setup.json`에 둔다, 이 파일에는 쓰지 않는다: 기본 자리만 바꾼다) > 깐 porchr-nvim. `[ui] disable`로 끈 조작 플러그인은 어느 쪽으로도 읽지 않는다. 처음 실행 창은 처음 실행이고 `--plugin`도 `[ui] plugins`도 없고 깔린 것이 둘 이상이면(porchr-nvim, `porchr-code.keymap`) 권한 모드 앞에 이것을 묻고, 고르면 porchr-ui가 플러그인을 다시 읽는다. 다시 고르기는 `setup.keymap`(porchr-nvim `<leader>ak`, normal 조작 `Ctrl+X k`)이나 `porchr setup --keymap <이름>`. 고른 것이 더는 깔려 있지 않으면 알리고 porchr-nvim으로 돈다.
 - `porchr ui --no-keymap`: 조작 플러그인 없이 porchr-ui 내장 키맵. 화면 묶음, 그 밖의 플러그인, `init.lua`는 읽는다.
 - `porchr ui --no-plugins`: 아무것도 읽지 않는다. 화면 묶음도 `init.lua`도 없다: porchr-ui의 색 없는 최소판과 내장 키맵.
 

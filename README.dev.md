@@ -1,6 +1,20 @@
 # 개발 안내 (porchr 코어)
 
-> 설계: 사용자·플러그인 제작자가 기대는 결정은 [`docs/adr/`](docs/adr/README.md), 나머지는 비공개 설계 기록(`p1-plan.md` 등, ADR-0010·0011·0013·0015)
+> 설계: 사용자·플러그인 제작자가 기대는 결정은 [`docs/adr/`](docs/adr/README.md). 거기 없는 번호(ADR-0010·0011·0013·0015 등)는 공개하지 않은 기록이다
+
+## 저장소
+
+네 저장소를 한 폴더에 나란히 둔다:
+
+| 저장소 | 무엇 |
+|---|---|
+| `porchr` (여기) | 코어 데몬·CLI·프로토콜, 설치 스크립트·묶기·릴리스 |
+| `porchr-ui` | 그리는 엔진 (ADR-0039). 이 저장소의 `porchr-proto`·`porchr-client`를 경로(`../porchr`)로 가져온다 |
+| `porchr-nvim` | nvim식 조작 플러그인 |
+| `porchr-code` | 기본 화면 묶음 (트리·보드·상태 줄·답 창·고르기 창·테마 …)과 normal 조작 플러그인 `keymap/` |
+
+- porchr-ui의 단위 시험은 `../porchr-nvim`·`../porchr-code`를 읽는다 (`PORCHR_NVIM_DIR`·`PORCHR_CODE_DIR`로 바꾼다)
+- 묶기(`install/package.sh`)와 설치 시험은 넷을 다 쓴다 (아래 "릴리스")
 
 ## crate
 
@@ -23,7 +37,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 
 - **공개 계약을 바꿨으면** `PORCHR_UPDATE_SCHEMA=1 cargo test -p porchr-proto --test schema`로 `schema/protocol.json`을 다시 쓴다. 무언가를 지웠으면 `PROTOCOL_VERSION`을 올려야 시험이 통과한다 (ADR-0012)
 - **임시 폴더는 다 지나면 지우고 실패하면 남긴다** (실패한 회차를 들여다보게. 돌 때마다 남기면 디스크를 채운다): 단위 시험은 `porchr-core`의 `testdir::TestDirs`(패닉 중이면 남긴다)나 시험 끝의 `remove_dir_all`, 스크립트(`e2e_fake.sh`·`install_test.sh`·porchr-ui `ui_tmux.sh`)는 `tests/test_tmp.sh`. 스크립트는 시작할 때 앞 회차가 SIGKILL로 끊겨(trap이 돌지 않아) 남긴 시험 코어를 끈다 (그 회차를 돌린 셸이 없는 폴더만, 폴더는 그대로. `porchr stop`이 5초 안에 끝나지 않으면 그 소켓을 쥔 프로세스를 끝낸다). 시험 폴더는 내장 디스크의 `$TMPDIR`에 둔다
-- 실제 claude 시험은 필요할 때만 하고 횟수를 적는다 (비공개 설계 기록 `p1-plan.md` 5장)
+- 실제 claude 시험은 필요할 때만 하고 횟수를 적는다 (구독 사용량이 든다)
 - 녹화(`fixtures/claude/`)를 새로 넣을 때는 경로·계정·이메일을 가린다 (`fixtures/README.md`)
 - 녹음 전부·검색 차분 시험은 사용자 기록으로도 돌릴 수 있다 (커밋하지 않는다): `PORCHR_TEST_SESSIONS_DIR=~/.local/state/porchr/sessions cargo test -p porchr-claude every_recorded` (원본 조각 전부, 압축 조각도), `… cargo test -p porchr-core recorded_raw -- --nocapture` (원본을 옛 방식과 같게 읽는지, ADR-0031), `… cargo test -p porchr-index-sqlite --test differential -- --nocapture` (events.jsonl)
 - `PORCHR_BIN=<다른 porchr> bash tests/e2e_fake.sh`로 다른 바이너리를 돌린다 (새 장면이 옛 빌드에서 실패하는지 볼 때)
@@ -60,8 +74,8 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 
 ## 세션 이름·트리 차례
 
-- 이름: `session.json`에 자동 이름 `title`(에이전트 CLI의 제목, 출처 `titleSource`)과 사용자가 바꾼 이름 `userTitle`을 따로 둔다. 사용자 이름이 늘 이기고, 지우면 자동 이름으로 돌아간다 (자동 이름이 없으면 이름 없음: 화면은 세션 id). 목록의 `title`·`titleSource`는 `Session::info`가 고른다. 첫 질문은 이름이 되지 않는다 (로드맵 U-b2. 그전 세션은 첫 질문의 앞부분이 출처 `prompt`로 남아 있을 수 있다). `/clear` 새 세션은 사용자 이름을 이어받지 않는다
-- CLI 제목 (로드맵 U-b·U-b2): 세션의 첫 질문을 보내자마자 (`Hub::send_prompt` → `Hub::title_after_prompt`, 턴이 도는 동안: Claude Code는 턴 도중에도 1초쯤에 답한다, 답은 따로 기다린다) `generate_session_title`을 묻고 받은 제목을 자동 이름(출처 `agent`)으로 둔다. 글은 그 턴을 연 글(`turn_prompt`, 슬래시 명령뿐인 질문·글로 열지 않은 턴은 빼고)이다. 답을 받지 못하면(답 없음·오류) 그 글을 기억해 두고 그 턴 끝이나 다음 질문을 보낼 때 같은 글로 다시, CLI가 제목 없음(`null`)으로 답하면 그 턴 끝에는 묻지 않고 다음 질문을 보낼 때 그 질문의 글로 다시 (짧은 첫 질문에 Claude Code 2.1.326이 `null`을 줬다. 합쳐 `TITLE_TRIES` 3번까지, `Session::take_title_request`·`title_answered`·`title_declined`·`title_unanswered`). 물은 것은 제목을 받았을 때 `session.json`의 `titleAsked`에 적는다 (`false`: 아직, `true`: 제목을 받았거나, 3번 다 받지 못했거나, 묻지 않고 지나갔다(못 하는 어댑터도), 칸이 없으면 그전 세션이라 이름이 없을 때만 묻는다). fork한 세션은 앞 세션의 이름으로 시작하고 첫 질문 때 다시 묻는다 (ADR-0038). `[claude] session_title = false`로 끈다 (물을 때 읽고, 읽지 못하면 묻지 않는다)
+- 이름: `session.json`에 자동 이름 `title`(에이전트 CLI의 제목, 출처 `titleSource`)과 사용자가 바꾼 이름 `userTitle`을 따로 둔다. 사용자 이름이 늘 이기고, 지우면 자동 이름으로 돌아간다 (자동 이름이 없으면 이름 없음: 화면은 세션 id). 목록의 `title`·`titleSource`는 `Session::info`가 고른다. 첫 질문은 이름이 되지 않는다 (그전 세션은 첫 질문의 앞부분이 출처 `prompt`로 남아 있을 수 있다). `/clear` 새 세션은 사용자 이름을 이어받지 않는다
+- CLI 제목: 세션의 첫 질문을 보내자마자 (`Hub::send_prompt` → `Hub::title_after_prompt`, 턴이 도는 동안: Claude Code는 턴 도중에도 1초쯤에 답한다, 답은 따로 기다린다) `generate_session_title`을 묻고 받은 제목을 자동 이름(출처 `agent`)으로 둔다. 글은 그 턴을 연 글(`turn_prompt`, 슬래시 명령뿐인 질문·글로 열지 않은 턴은 빼고)이다. 답을 받지 못하면(답 없음·오류) 그 글을 기억해 두고 그 턴 끝이나 다음 질문을 보낼 때 같은 글로 다시, CLI가 제목 없음(`null`)으로 답하면 그 턴 끝에는 묻지 않고 다음 질문을 보낼 때 그 질문의 글로 다시 (짧은 첫 질문에 Claude Code 2.1.326이 `null`을 줬다. 합쳐 `TITLE_TRIES` 3번까지, `Session::take_title_request`·`title_answered`·`title_declined`·`title_unanswered`). 물은 것은 제목을 받았을 때 `session.json`의 `titleAsked`에 적는다 (`false`: 아직, `true`: 제목을 받았거나, 3번 다 받지 못했거나, 묻지 않고 지나갔다(못 하는 어댑터도), 칸이 없으면 그전 세션이라 이름이 없을 때만 묻는다). fork한 세션은 앞 세션의 이름으로 시작하고 첫 질문 때 다시 묻는다 (ADR-0038). `[claude] session_title = false`로 끈다 (물을 때 읽고, 읽지 못하면 묻지 않는다)
 - CLI 쪽 이름: 사용자가 이름을 바꾸면 (`Hub::rename`) 프로세스가 있으면 `rename_session`을 보낸다. 알릴 이름은 사용자 이름, 지웠으면 그때 보이는 자동 이름이고, 사용자가 이름을 바꾼 적이 없으면 알리지 않는다. 고르기·적기·보내기는 세션의 이름 잠금 안에서 한 덩어리 (`Session::send_cli_name`: 두 곳에서 같이 바꿔도 마지막에 보낸 것이 적힌다). CLI에 마지막으로 알린 이름은 `session.json`의 `agentTitle`: 답 전에 적고 받지 못하면 되돌린다. 프로세스가 없었으면 다음에 띄운 뒤 알린다 (`Hub::tell_cli_name_after_launch`). 이어가기면 CLI가 이어 온 이름을 알릴 때까지(3초까지) 기다린 뒤 정하고, porchr에서 바꾼 이름이 이긴다
 - Claude Code는 첫 턴이 돌 때 대화 기록을 쓴다: 첫 질문 전에 알린 이름도 그 턴에 남는다. 질문 없이 끝난 새 대화면 남지 않아서 `agentTitle`을 띄울 때의 값으로 되돌린다 (`Session::end_process_names`, 2.1.323으로 확인)
 - CLI가 알린 이름(`session_title_changed`, `AgentSink::agent_title_changed`): porchr가 보냈고 답을 기다리는 이름이면 되돌림이다. `agentTitle`과 같으면 그대로. 아니면 사용자가 CLI 쪽에서 바꾼 것(`/rename`, 다른 곳에서 바꾼 뒤 이어가기)이라 사용자 이름으로 받고 `agentTitle`에 적는다 (다시 알리지 않는다)
@@ -72,7 +86,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - `porchr ls`도 같은 차례로 보인다 (`tree_order`)
 - RPC: `session.rename` `session.reorder` `folder.order` `folder.reorder`, 알림 `folders.changed` (이름·순서 값이 바뀌면 `sessions.changed`)
 
-## 제어 요청 (로드맵 U-b)
+## 제어 요청
 
 - 경계: `AgentProcess::control(ControlRequest, by)`는 보내기만 하고 기다릴 것(oneshot)을 돌려준다. 답은 경로 목록·바뀐 모드·제목·받음, 못 받으면 거절(CLI의 글·코드)·답 없음·못 한다 (`adapter.rs`). Claude 어댑터는 요청 id마다 기다리고 읽는 쪽이 그 id의 `control_response`를 넘긴다 (원본에는 그대로, 프로세스가 끝나면 남은 것은 답 없음, `porchr-claude/src/process.rs`)
 - `session.file_suggestions`: 프로세스가 있으면 CLI에 (2초), 그 프로세스에서 비지 않은 답(빈 글이 아닌 질문의)을 받은 적이 없는데 답이 비면 100ms마다 4번까지 다시 묻는다 (Claude Code는 첫 요청이 색인을 만들기 시작하고 답은 기다리지 않는다). 프로세스가 없거나 끝까지 비거나 답이 없으면 코어가 세션 폴더에서 (`files.rs`: `ignore` crate, 맨 위부터 넓이 우선으로 2만 항목까지, 5초 캐시, 훑기는 한 번에 하나, 물은 폴더 자신은 뺀다). 결과의 `cwd`는 후보 경로의 기준 폴더: CLI 후보면 CLI가 답에 실은 그 프로세스의 지금 폴더(Claude Code는 에이전트 셸이 작업 폴더 안에서 마지막으로 `cd`한 폴더라 세션 폴더와 다를 수 있다), 폴더에서 찾았으면 세션 폴더
@@ -88,14 +102,14 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - "하나에만"의 스냅숏(`Hub::holdings`)은 목록의 세션과 목록에 없지만 porchr 프로세스가 아직 붙은 세션(지우는 중)이다. 띄우기 문이 막은 같은 까닭은 세션에 한 번만 (`Session::note_launch_block`), 우편함·이어 가기는 그 까닭을 또 남기지 않는다
 - RPC: `agent_session.list` `session.adopt`(기록을 못 읽으면 id + `cwd`) `session.fork`, 오류 `AGENT_SESSION_NOT_FOUND`·`MISSING`·`TAKEN`·`OPEN`. CLI `porchr agent-sessions`, `porchr new --agent-session <id|이름> [--fork] [--cwd 폴더]`(taken 3, open_elsewhere 4), `porchr fork`
 
-## 구독 사용량·모델 표시 이름 (로드맵 U-c, 새로 고침·첫 답부터 ctx는 U-g)
+## 구독 사용량·모델 표시 이름
 
 - 값은 에이전트 CLI가 준 것뿐이다 (porchr는 회사 API를 부르지 않는다). Claude: API 응답마다 오는 `rate_limit_event` → `rate_limit` 이벤트 (`normalize.rs` `rate_limit`, 창 `windows`는 `five_hour`·`seven_day`·나머지 이름순: serde_json은 키를 이름순으로 두어 CLI의 차례가 남지 않는다. `preserve_order`는 켜지 않는다: 켜면 porchr가 쓰는 JSON의 키 차례가 모두 바뀐다)
 - 모으기: 어느 세션이든 에이전트가 알린 `rate_limit`을 남길 때마다(`Session`의 `AgentSink::event`) `usage.rs`의 `UsageStore::note`. `/clear`로 가른 새 세션 머리줄에 코어가 다시 내는 앞 세션의 값은 받은 값이 아니라 모으지 않는다 (그사이 다른 세션이 알린 새 값을 되돌리지 않게). 에이전트마다 가장 최근 값 하나. 내용이 앞 값과 다를 때만 `usage.changed`(`SessionChange::Usage`, 모든 연결)와 `<state>/usage.json` 쓰기(임시 파일 + rename), 같은 값이면 메모리의 받은 때·세션만 고친다 → 다시 뜬 코어의 받은 때·세션은 그 값이 처음 온 때·세션
 - 머리줄의 모델(`session_state.model`) = CLI가 알린 지금 답하는 모델 (`normalize.rs` `ModelNow`): 본 에이전트의 답(`message.model`, 서브에이전트·`<synthetic>`은 빼고)이 지금 모델과 다르면 그것, `init`의 모델이 그 프로세스의 앞 `init`과 달라지면(`/model`) 그것, 둘 다 아직 없으면 `get_settings` 답의 `applied.model`, 그 뒤에도 다시 물은 `applied.model`이 앞 답과 달라졌으면(`/model` 뒤 턴 끝) 그것. plan 모드에서 Claude Code는 별칭 규칙으로 답하는 모델을 바꾸는데(haiku → sonnet) `-p`의 `init`은 그대로라서, porchr는 그 규칙을 따라 만들지 않고 답을 본다. 모델이 바뀐 턴에 effort를 다시 묻는 것은 `init`의 모델 기준 그대로
 - 모델 표시 이름: `initialize` 답 `models[]`에서 그 모델의 줄 (`resolvedModel`이나 `value`가 같은 줄, `default` 줄은 맨 나중) → `session_state.modelName`. 모델이 바뀌면 이름을 모델과 같은 patch에 싣고, 이름이 없는 모델이면 이름 없이 모델만: 받는 쪽은 `model`이 온 patch의 `modelName`으로 바꾼다 (코어의 `merge_agent_state`도)
-- 문맥 사용량(`usage_update`) = Claude Code 터미널 상태줄의 셈 (`normalize.rs` `ContextUsage`, 2.1.325로 맞대 보았다): `used`는 본 에이전트의 마지막 답 usage의 `input + cache_creation + cache_read`(출력은 빼고, `iterations`가 있으면 마지막 것), `size`는 그 답을 한 모델의 창 크기(그 프로세스에서 마지막으로 안 값, 모르면 내지 않는다). 창 크기는 띄울 때·`get_settings`를 다시 묻는 때 같이 묻는 제어 요청 `get_context_usage {detail: "summary"}` 답의 `model`·`rawMaxTokens`(없으면 `maxTokens`, 모델 이름이 없으면 창을 모르는 모델의 답에)로 먼저 알고(로드맵 U-g, porchr#13: 그래서 첫 답부터), 턴 끝 `result.modelUsage[모델].contextWindow`가 오면 그것이 이긴다(칸 이름이 답의 모델 id와 다르면 칸의 `canonicalModel`로도 맞대고, `modelUsage`에 모델이 하나뿐이면 그 창). 답마다 내고(같은 값은 빼고) 턴 끝에는 누적 비용과 같이. `get_context_usage`의 오류 답(모르는 CLI)은 조용히 넘긴다
-- 새로 고침 (로드맵 U-g, porchr#14): `events.subscribe`(`core.hello`의 이름이 porchr CLI(`rpc::CLI_CLIENT`)인 연결은 빼고)·`usage.get`을 받으면(`rpc.rs`) `Hub::refresh_usage`(`hub/control.rs`)가 떠 있는 에이전트 프로세스에 `ControlRequest::Usage`(Claude `get_usage {skip_behaviors: true}`)를 묻는다. 구독한 세션의 프로세스가 먼저, 그다음 같은 에이전트의 떠 있는 다른 세션의 것 차례로(보내지 못했거나 거절·답이 없으면 다음 것), 하나도 없으면 묻지 않는다 (띄우지 않는다). 에이전트마다 `UsageStore::claim_ask`: 마지막으로 물은 때·받은 값의 `ts`에서 30초(`USAGE_REFRESH_GAP`, 시험은 `PORCHR_TEST_USAGE_REFRESH_MS`), 아무 데도 보내지 못했으면 `release_ask`. 답은 따로 도는 작업에서 기다리고(`usage.get {wait: true}`면 그 작업을 `USAGE_WAIT`까지 기다린 뒤 답한다: `porchr usage`) `UsageStore::note_asked`가 앞 값과 합친다(`merge`: 받는 창은 `five_hour`·`seven_day`와 앞 값에 있는 창만, 창마다 상태는 같은 창·같은 풀리는 때일 때만, 맨 위 상태는 가장 가까운 한도의 창이 풀렸으면 비운다, 답에 없는 창·가장 가까운 한도·추가 사용량은 앞 값) → 출처 `source: get_usage`. 물은 뒤에 이벤트 값이 이미 왔으면 답은 버린다. 모르는 모양(`ControlReply::Usage(None)`)·실패는 코어 기록에 에이전트마다 한 번(`first_failure`). 답 변환은 `normalize.rs` `usage_answer`(쓴 비율 ÷ 100, ISO → 초, 녹화 `fixtures/claude/control_usage.jsonl`). `get_context_usage` 답의 모델은 끝의 `[…]`를 뗀 이름으로도 맞댄다 (`base_model`)
+- 문맥 사용량(`usage_update`) = Claude Code 터미널 상태줄의 셈 (`normalize.rs` `ContextUsage`, 2.1.325로 맞대 보았다): `used`는 본 에이전트의 마지막 답 usage의 `input + cache_creation + cache_read`(출력은 빼고, `iterations`가 있으면 마지막 것), `size`는 그 답을 한 모델의 창 크기(그 프로세스에서 마지막으로 안 값, 모르면 내지 않는다). 창 크기는 띄울 때·`get_settings`를 다시 묻는 때 같이 묻는 제어 요청 `get_context_usage {detail: "summary"}` 답의 `model`·`rawMaxTokens`(없으면 `maxTokens`, 모델 이름이 없으면 창을 모르는 모델의 답에)로 먼저 알고(porchr#13: 그래서 첫 답부터), 턴 끝 `result.modelUsage[모델].contextWindow`가 오면 그것이 이긴다(칸 이름이 답의 모델 id와 다르면 칸의 `canonicalModel`로도 맞대고, `modelUsage`에 모델이 하나뿐이면 그 창). 답마다 내고(같은 값은 빼고) 턴 끝에는 누적 비용과 같이. `get_context_usage`의 오류 답(모르는 CLI)은 조용히 넘긴다
+- 새로 고침 (porchr#14): `events.subscribe`(`core.hello`의 이름이 porchr CLI(`rpc::CLI_CLIENT`)인 연결은 빼고)·`usage.get`을 받으면(`rpc.rs`) `Hub::refresh_usage`(`hub/control.rs`)가 떠 있는 에이전트 프로세스에 `ControlRequest::Usage`(Claude `get_usage {skip_behaviors: true}`)를 묻는다. 구독한 세션의 프로세스가 먼저, 그다음 같은 에이전트의 떠 있는 다른 세션의 것 차례로(보내지 못했거나 거절·답이 없으면 다음 것), 하나도 없으면 묻지 않는다 (띄우지 않는다). 에이전트마다 `UsageStore::claim_ask`: 마지막으로 물은 때·받은 값의 `ts`에서 30초(`USAGE_REFRESH_GAP`, 시험은 `PORCHR_TEST_USAGE_REFRESH_MS`), 아무 데도 보내지 못했으면 `release_ask`. 답은 따로 도는 작업에서 기다리고(`usage.get {wait: true}`면 그 작업을 `USAGE_WAIT`까지 기다린 뒤 답한다: `porchr usage`) `UsageStore::note_asked`가 앞 값과 합친다(`merge`: 받는 창은 `five_hour`·`seven_day`와 앞 값에 있는 창만, 창마다 상태는 같은 창·같은 풀리는 때일 때만, 맨 위 상태는 가장 가까운 한도의 창이 풀렸으면 비운다, 답에 없는 창·가장 가까운 한도·추가 사용량은 앞 값) → 출처 `source: get_usage`. 물은 뒤에 이벤트 값이 이미 왔으면 답은 버린다. 모르는 모양(`ControlReply::Usage(None)`)·실패는 코어 기록에 에이전트마다 한 번(`first_failure`). 답 변환은 `normalize.rs` `usage_answer`(쓴 비율 ÷ 100, ISO → 초, 녹화 `fixtures/claude/control_usage.jsonl`). `get_context_usage` 답의 모델은 끝의 `[…]`를 뗀 이름으로도 맞댄다 (`base_model`)
 - RPC: `usage.get`, 알림 `usage.changed`. CLI `porchr usage` (`--json`이면 `UsageResult` 그대로, 글에는 출처)
 - 가짜 claude는 API를 부르는 턴마다 result 앞에 진짜 모양의 `rate_limit_event`를 낸다 (녹화의 줄 대신). 값은 `PORCHR_FAKE_USAGE_FILE`(턴마다 읽는다: 코어를 다시 띄우지 않고 바꾼다), 없으면 실제 기록의 값. initialize 답에는 녹화의 `models[]`. `get_settings`의 `applied.model`·`/clear` 뒤 init·각본 턴의 답은 녹화의 첫 init 모델이고, `PORCHR_FAKE_ANSWER_MODEL`이면 plan 모드처럼 init은 그대로 두고 그 모델이 답한다 (`message.model`·`message_start`·`modelUsage` 칸 이름). `get_context_usage`는 init 모델과 창 `PORCHR_FAKE_CONTEXT_WINDOW`(기본 1000000), `get_usage`는 `PORCHR_FAKE_GET_USAGE_FILE`(답 그대로)이 없으면 `rate_limit_event`와 같은 계정 값, `PORCHR_FAKE_OLD_CLI`면 둘 다 모르는 CLI처럼 오류
 
@@ -109,11 +123,11 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 
 ## 릴리스 (ADR-0029)
 
-- **묶기·설치 시험:** 이 저장소와 `../porchr-ui`에서 `cargo build --release` → `bash tests/install_test.sh` (빈 HOME에서 `file://` 릴리스로 깔기·업그레이드·지우기·`--from-source`. 사용자 HOME·코어에는 닿지 않는다)
-- **손으로 묶기:** `install/package.sh --out dist --prebuilt` (이 컴퓨터 target만), 두 target은 `--target aarch64-apple-darwin --target x86_64-apple-darwin` (rustup으로 두 target의 표준 라이브러리가 있어야 한다. Homebrew rust에는 x86_64가 없다). 버전·프로토콜·플러그인 API를 소스와 `install/releases.toml`에 맞춰 보고, 맞지 않으면 묶지 않는다. 판 번호에 `-`가 든 개발 판은 목록에 없어도 묶는다
-- **내는 순서:** ① 세 저장소의 판을 올린다 (이 workspace, porchr-ui `Cargo.toml`, porchr-nvim 매니페스트) ② `install/releases.toml` 맨 위에 줄을 더한다 (시험한 Claude Code) ③ porchr-ui·porchr-nvim에 태그 `v<판>`을 push ④ 이 저장소에 태그 `v<판>`을 push하면 `.github/workflows/release.yml`이 macOS 두 target을 묶어 GitHub Release 초안을 만든다 ⑤ 릴리스 노트(시험한 Claude Code, 바뀐 기본값)를 적고 낸다 ⑥ 자산의 `porchr.rb`(porchr·porchr-ui·porchr-nvim을 같이 까는 formula 하나)를 tap 저장소(`porchr/homebrew-tap`)의 `Formula/`에 넣는다
-- **비밀값 훑기:** 내기 전에 세 저장소에서 `gitleaks git . --log-opts=--all` (2026-11-10 이력 전체 0건). 아는 오탐(녹화의 `api_message_id` 등)은 저장소마다 `.gitleaks.toml`에서 뺀다. 녹화에는 claude.ai 커넥터·스킬 이름 목록(`init`)이 남는다: 값이 아니라 이름이다
-- private인 동안 workflow는 secret `PORCHR_CHECKOUT_TOKEN`(세 저장소 읽기)이 있어야 옆 저장소를 받는다. public 뒤에는 필요 없다. private 저장소의 macOS 러너는 분 값이 비싸다 (GitHub 문서, macOS $0.062/분). public 저장소는 세지 않는다
+- **묶기·설치 시험:** 이 저장소와 `../porchr-ui`에서 `cargo build --release` → `bash tests/install_test.sh` (빈 HOME에서 `file://` 릴리스로 깔기·업그레이드·지우기·`--from-source`, porchr-nvim·porchr-code 폴더도. 사용자 HOME·코어에는 닿지 않는다). 묶기에 `../porchr-nvim`·`../porchr-code`도 나란히 있어야 한다 (`PORCHR_UI_DIR`·`PORCHR_NVIM_DIR`·`PORCHR_CODE_DIR`로 바꾼다)
+- **손으로 묶기:** `install/package.sh --out dist --prebuilt` (이 컴퓨터 target만), 두 target은 `--target aarch64-apple-darwin --target x86_64-apple-darwin` (rustup으로 두 target의 표준 라이브러리가 있어야 한다. Homebrew rust에는 x86_64가 없다). 버전·프로토콜·플러그인 API(porchr-nvim 매니페스트, porchr-code `porchr-bundle.toml`과 그 안 플러그인 매니페스트마다의 `api`)를 소스와 `install/releases.toml`에 맞춰 보고, 맞지 않으면 묶지 않는다. 판 번호에 `-`가 든 개발 판은 목록에 없어도 묶는다. 자산은 `porchr-<v>-<target>.tar.gz`, `porchr-ui-<v>-<target>.tar.gz`, `porchr-nvim-<v>.tar.gz`, `porchr-code-<v>.tar.gz`, `install.sh`, `release.toml`, `porchr.rb`, `SHA256SUMS` (`install/package.sh` 머리 주석)
+- **내는 순서:** ① 네 저장소의 판을 올린다 (이 workspace, porchr-ui `Cargo.toml`, porchr-nvim 매니페스트, porchr-code `porchr-bundle.toml`) ② `install/releases.toml` 맨 위에 줄을 더한다 (`porchr_code`도, 시험한 Claude Code) ③ porchr-ui·porchr-nvim·porchr-code에 태그 `v<판>`을 push ④ 이 저장소에 태그 `v<판>`을 push하면 `.github/workflows/release.yml`이 macOS 두 target을 묶어 GitHub Release 초안을 만든다 ⑤ 릴리스 노트(시험한 Claude Code, 바뀐 기본값)를 적고 낸다 ⑥ 자산의 `porchr.rb`(porchr·porchr-ui·porchr-nvim·porchr-code를 같이 까는 formula 하나)를 tap 저장소(`porchr/homebrew-tap`)의 `Formula/`에 넣는다
+- **비밀값 훑기:** 내기 전에 네 저장소에서 `gitleaks git . --log-opts=--all` (porchr·porchr-ui·porchr-nvim은 2026-11-10 이력 전체 0건). 아는 오탐(녹화의 `api_message_id` 등)은 저장소마다 `.gitleaks.toml`에서 뺀다. 녹화에는 claude.ai 커넥터·스킬 이름 목록(`init`)이 남는다: 값이 아니라 이름이다
+- private인 동안 workflow는 secret `PORCHR_CHECKOUT_TOKEN`(네 저장소 읽기)이 있어야 옆 저장소를 받는다. public 뒤에는 필요 없다. private 저장소의 macOS 러너는 분 값이 비싸다 (GitHub 문서, macOS $0.062/분). public 저장소는 세지 않는다
 - 업그레이드 때 도는 코어의 바이너리는 바꾸지 않는다: 설치 스크립트는 새 파일을 옆에 쓰고 이름을 바꾼다. 코어가 띄우는 `porchr mcp`는 코어가 뜰 때의 경로(링크를 풀지 않은 `current_exe`)라 brew가 옛 판 폴더를 지워도 깨지지 않는다 (2026-11-07 확인). 대신 그 경로에는 이제 새 바이너리가 있어서, 프로토콜을 바꾼 판으로 올린 뒤 옛 코어가 새로 띄운 claude에서는 보드 도구가 안 될 수 있다 (`porchr stop` 뒤 새 코어부터 된다. 판 차이 알림이 그것을 권한다)
 - porchr-ui가 코어 crate를 경로로 가져오는 동안은 porchr 판을 올리면 porchr-ui도 lock 파일만 고친 새 판으로 같이 태그한다 (`--locked`, `install/releases.toml` 머리 주석)
-- 설치 스크립트가 지키는 것 (검토 R1~R4, `tests/install_test.sh` 끝 장면): 바이너리 자리가 파일이 아니면 아무것도 바꾸지 않고 멈춘다, 플러그인 폴더는 깐 것 목록에 있고 `.git`이 없을 때만 바꾼다, 깐 것 목록이 없으면 지우지 않는다, 도는 코어는 목록에 있는 porchr로 묻는다, 본문은 끝 줄의 `main`이 불러서 받다가 끊겨도 반쯤 돌지 않는다
+- 설치 스크립트가 지키는 것 (`tests/install_test.sh` 끝 장면): 바이너리 자리가 파일이 아니면 아무것도 바꾸지 않고 멈춘다, 플러그인 폴더는 깐 것 목록에 있고 `.git`이 없을 때만 바꾼다, 깐 것 목록이 없으면 지우지 않는다, 도는 코어는 목록에 있는 porchr로 묻는다, 본문은 끝 줄의 `main`이 불러서 받다가 끊겨도 반쯤 돌지 않는다

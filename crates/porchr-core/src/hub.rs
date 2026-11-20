@@ -401,8 +401,9 @@ impl Hub {
         Ok(crate::setup::effective(adapter, None, answer.as_deref()))
     }
 
-    /// `setup.get`: 에이전트마다 처음 실행 창의 셋·답·설정 파일 값·새 세션에 넘길 모드. 설정 파일이나 답 파일을 읽지
-    /// 못해도 돈다 (까닭은 `errors`에): 그래야 창·`porchr setup`에서 다시 골라 고칠 수 있다
+    /// `setup.get`: 에이전트마다 처음 실행 창의 셋·답·설정 파일 값·새 세션에 넘길 모드, 그리고 조작 플러그인 답. 설정 파일이나
+    /// 답 파일을 읽지 못해도 돈다 (까닭은 에이전트마다 `errors`에, 조작 플러그인 답은 없는 것으로): 그래야 창·`porchr setup`에서
+    /// 다시 골라 고칠 수 있다
     pub fn setup_info(&self) -> porchr_proto::SetupResult {
         let (cfg, cfg_err) = match config::load(&self.paths.config) {
             Ok(c) => (Some(c), None),
@@ -421,7 +422,9 @@ impl Hub {
             a.errors = errors;
             agents.push(a);
         }
-        porchr_proto::SetupResult { agents, keymap: None }
+        // 읽지 못한 답 파일은 위 에이전트 `errors`가 이미 알린다 (같은 파일이다)
+        let keymap = crate::setup::keymap(&self.setup_path()).unwrap_or(None);
+        porchr_proto::SetupResult { agents, keymap }
     }
 
     /// `setup.set`: 처음 실행 창의 답을 남기고 모든 연결에 알린다 (`setup.changed`)
@@ -432,6 +435,21 @@ impl Hub {
         }
         crate::setup::save(&self.setup_path(), &p.agent, &p.choice, now_ms()).map_err(|e| rpc_err(code::INTERNAL, t!("hub.setup_write_failed", error = format!("{e:#}"))))?;
         plog!("{}", t!("hub.setup_saved", agent = p.agent, choice = p.choice));
+        let info = self.setup_info();
+        let _ = self.changes_tx.send(SessionChange::Setup(info.clone()));
+        Ok(info)
+    }
+
+    /// `setup.keymap.set`: 처음 실행 창의 조작 플러그인 답을 남기고 모든 연결에 알린다 (`setup.changed`). 이름만 본다:
+    /// 그 플러그인이 깔렸는지는 코어가 모른다 (UI가 본다)
+    pub fn setup_keymap_set(&self, p: porchr_proto::SetupKeymapParams) -> Result<porchr_proto::SetupResult, RpcError> {
+        if !porchr_proto::valid_keymap_name(&p.keymap) {
+            let name = crate::setup::shown_name(&p.keymap);
+            return Err(rpc_err(code::BAD_SETUP_KEYMAP, t!("hub.bad_setup_keymap", name = name, max = porchr_proto::SETUP_KEYMAP_MAX)));
+        }
+        crate::setup::save_keymap(&self.setup_path(), &p.keymap, now_ms())
+            .map_err(|e| rpc_err(code::INTERNAL, t!("hub.setup_write_failed", error = format!("{e:#}"))))?;
+        plog!("{}", t!("hub.setup_keymap_saved", name = p.keymap));
         let info = self.setup_info();
         let _ = self.changes_tx.send(SessionChange::Setup(info.clone()));
         Ok(info)
@@ -2955,6 +2973,43 @@ mod tests {
         assert_eq!(r.agents[0].answer.as_deref(), Some("auto"));
         assert!(r.agents[0].errors.iter().any(|e| e.contains("설정 파일")), "설정 파일 오류는 알린다: {:?}", r.agents[0].errors);
         assert!(matches!(changes.try_recv(), Ok(SessionChange::Setup(_))), "다른 연결에도 알린다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn keymap_answer_is_saved_next_to_the_mode_answer_and_broadcast() {
+        use porchr_proto::{SetupKeymapParams, SetupSetParams};
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        let paths = temp_paths();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let mut changes = hub.changes_tx.subscribe();
+        assert_eq!(hub.setup_info().keymap, None, "답이 없으면 아직 고르지 않았다");
+        let set = |k: &str| hub.setup_keymap_set(SetupKeymapParams { keymap: k.into() });
+        for bad in ["", " porchr-nvim", "porchr-nvim ", "a\tb", "a\nb"] {
+            let e = set(bad).unwrap_err();
+            assert_eq!(e.code, code::BAD_SETUP_KEYMAP, "{bad:?}");
+            assert!(e.message.contains("조작 플러그인") && e.message.contains(&format!("{bad:?}")), "이름을 따옴표로 보인다: {}", e.message);
+        }
+        assert_eq!(set(&"x".repeat(porchr_proto::SETUP_KEYMAP_MAX + 1)).unwrap_err().code, code::BAD_SETUP_KEYMAP, "너무 긴 이름");
+        assert!(changes.try_recv().is_err(), "거절하면 알리지 않는다");
+        assert!(!paths.state.join(crate::setup::FILE_NAME).exists(), "거절하면 쓰지 않는다");
+        let r = set("porchr-nvim").unwrap();
+        assert_eq!(r.keymap.as_deref(), Some("porchr-nvim"));
+        assert!(r.agents[0].needs_choice, "권한 모드 답은 아직 없다");
+        match changes.try_recv() {
+            Ok(SessionChange::Setup(info)) => assert_eq!(info.keymap.as_deref(), Some("porchr-nvim")),
+            other => panic!("모든 연결에 알린다 (setup.changed): {other:?}"),
+        }
+        let r = hub.setup_set(SetupSetParams { agent: "claude".into(), choice: "auto".into() }).unwrap();
+        assert_eq!((r.keymap.as_deref(), r.agents[0].answer.as_deref()), (Some("porchr-nvim"), Some("auto")), "권한 모드 답이 조작 플러그인 답을 지우지 않는다");
+        let r = set("porchr-code.keymap").unwrap();
+        assert_eq!((r.keymap.as_deref(), r.agents[0].answer.as_deref()), (Some("porchr-code.keymap"), Some("auto")), "조작 플러그인 답이 권한 모드 답을 지우지 않는다");
+        assert_eq!(hub.setup_info().keymap.as_deref(), Some("porchr-code.keymap"), "다시 고르면 바꾼다");
+        std::fs::write(paths.state.join(crate::setup::FILE_NAME), "{망가짐").unwrap();
+        let r = hub.setup_info();
+        assert_eq!(r.keymap, None, "읽지 못하면 없는 것으로");
+        assert!(r.agents[0].errors.iter().any(|e| e.contains(crate::setup::FILE_NAME)), "까닭은 에이전트 errors에: {:?}", r.agents[0].errors);
+        assert_eq!(set("porchr-nvim").unwrap().keymap.as_deref(), Some("porchr-nvim"), "망가진 파일도 다시 고르면 새로 쓴다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

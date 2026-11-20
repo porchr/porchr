@@ -452,6 +452,10 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             let p: porchr_proto::SetupSetParams = parse(params)?;
             to_value(hub.setup_set(p)?)
         }
+        method::SETUP_KEYMAP_SET => {
+            let p: porchr_proto::SetupKeymapParams = parse(params)?;
+            to_value(hub.setup_keymap_set(p)?)
+        }
         method::SHUTDOWN => {
             // 응답이 먼저 나가도록 조금 뒤에 끈다
             let hub = hub.clone();
@@ -637,6 +641,28 @@ mod tests {
         assert_eq!(methods.len() as u64, s.last_seq());
         assert!(methods.iter().all(|m| m == "event"), "낡은 값은 보내지 않는다: {methods:?}");
         fwd.abort();
+    }
+
+    /// `setup.keymap.set`: 메서드 갈래·인자 이름(camelCase)·결과의 `keymap`·거절 코드. `setup.get`도 같은 답을 낸다
+    #[tokio::test]
+    async fn setup_keymap_set_answers_and_setup_get_shows_it() {
+        let dirs = crate::testdir::TestDirs::new("porchr-rpc-test");
+        let root = dirs.dir();
+        let paths = porchr_client::paths::Paths { socket: root.join("core.sock"), state: root.join("state"), config: root.join("config.toml"), data: root.join("data") };
+        let hub = Hub::load(paths.clone(), vec![], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let user = Author::user(None);
+        let get = dispatch(&hub, method::SETUP_GET, json!({}), &user).await.unwrap();
+        assert!(get.get("keymap").is_none(), "고르지 않았으면 칸이 없다: {get}");
+        let e = dispatch(&hub, method::SETUP_KEYMAP_SET, json!({"keymap": ""}), &user).await.unwrap_err();
+        assert_eq!(e.code, porchr_proto::rpc::code::BAD_SETUP_KEYMAP);
+        let e = dispatch(&hub, method::SETUP_KEYMAP_SET, json!({"name": "porchr-nvim"}), &user).await.unwrap_err();
+        assert_eq!(e.code, porchr_proto::rpc::code::INVALID_PARAMS, "인자 이름은 keymap");
+        let r = dispatch(&hub, method::SETUP_KEYMAP_SET, json!({"keymap": "porchr-nvim"}), &user).await.unwrap();
+        assert_eq!(r["keymap"], "porchr-nvim", "{r}");
+        let get = dispatch(&hub, method::SETUP_GET, json!({}), &user).await.unwrap();
+        assert_eq!(get, r, "setup.get도 같은 답");
+        let f: Value = serde_json::from_slice(&std::fs::read(paths.state.join(crate::setup::FILE_NAME)).unwrap()).unwrap();
+        assert_eq!(f["keymap"]["name"], "porchr-nvim", "답은 state 폴더의 setup.json에: {f}");
     }
 
     #[test]

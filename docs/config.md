@@ -32,7 +32,7 @@ In the state folder:
 | `sessions/<id>/` | One session: `session.json`, `events.jsonl` (common events), `raw.jsonl` and compressed `raw.NNNN.jsonl.zst` (the raw log: lines exchanged with the agent CLI), `board.md` (context board), `inbox.jsonl` (mailbox messages not delivered yet; no file when empty) |
 | `flows/<id>/` | One flow: `flow.json` and one report `NN-name.md` per step ([flows](#flow)) |
 | `logs/core.log` | Core log. Config file problems the core finds are written here too |
-| `setup.json` | First-run answer (the permission mode for new sessions) |
+| `setup.json` | First-run answers: the permission mode for new sessions, and the keymap plugin (only its name; porchr-ui reads it). `porchr setup` shows both, `porchr setup --keymap <name>` sets the keymap plugin |
 | `trash/<id>/` | Deleted sessions (`porchr rm`, deleting in the session tree). To restore one, stop the core and move it back to `sessions/` |
 | `index.sqlite` | Search index. It can be deleted: `porchr stop`, then `porchr reindex` rebuilds it from the sessions |
 | `commands.json` | Slash command lists remembered per agent and folder (for completion before the first prompt) |

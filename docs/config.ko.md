@@ -32,7 +32,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 | `sessions/<id>/` | 세션 하나: `session.json`, `events.jsonl`(공통 이벤트), `raw.jsonl`과 압축한 `raw.NNNN.jsonl.zst`(원본: 에이전트 CLI와 주고받은 줄), `board.md`(맥락 보드), `inbox.jsonl`(아직 전하지 않은 우편함 글, 비면 없다) |
 | `flows/<id>/` | 흐름 하나: `flow.json`과 단계마다 보고 `NN-이름.md` ([흐름](#flow)) |
 | `logs/core.log` | 코어 기록. 코어가 찾은 설정 파일 문제도 여기에 적는다 |
-| `setup.json` | 처음 실행 답 (새 세션의 권한 모드) |
+| `setup.json` | 처음 실행 답: 새 세션의 권한 모드, 조작 플러그인(이름만, porchr-ui가 읽는다). `porchr setup`이 둘을 보이고, `porchr setup --keymap <이름>`이 조작 플러그인을 남긴다 |
 | `trash/<id>/` | 지운 세션 (`porchr rm`, 세션 트리에서 지우기). 되살리려면 코어를 끄고 `sessions/`로 되돌린다 |
 | `index.sqlite` | 검색 색인. 지워도 된다: `porchr stop` 뒤 `porchr reindex`가 세션 기록에서 다시 만든다 |
 | `commands.json` | 에이전트·폴더마다 기억한 슬래시 명령 목록 (첫 질문 전 자동완성에 쓴다) |

@@ -4,9 +4,9 @@ One decision per file. A decision is not edited in place: changes come as a new 
 
 결정 하나에 파일 하나. 결정을 바꿀 때는 새 ADR을 만들거나 파일 끝에 "추가 (날짜)"를 붙인다. **기록은 한국어로 쓴다.**
 
-These are the records that users and plugin authors rely on. Numbers are shared with porchr's private design notes, so numbers missing here (and names like `roadmap-review.md`, `sessions/…` inside the records) refer to notes that are not published.
+These are the records that users and plugin authors rely on. Numbers are shared with porchr's private design notes, so numbers missing here refer to notes that are not published, and so do the roadmap labels (`7-1b`, `UP-6a`) and review numbers (`R1`) inside the records.
 
-사용자와 플러그인 제작자가 기대는 결정만 여기에 둔다. 번호는 비공개 설계 기록과 하나로 이어 가서, 여기에 없는 번호(와 기록 안의 `roadmap-review.md`, `sessions/…` 같은 이름)는 공개하지 않은 기록이다.
+사용자와 플러그인 제작자가 기대는 결정만 여기에 둔다. 번호는 비공개 설계 기록과 하나로 이어 가서, 여기에 없는 번호와 기록 안의 로드맵 이름(`7-1b`, `UP-6a`)·검토 번호(`R1`)는 공개하지 않은 기록을 가리킨다.
 
 | No. | Decision | 결정 |
 |---|---|---|

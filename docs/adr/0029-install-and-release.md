@@ -69,3 +69,11 @@
 - **모양** (`porchr/install/homebrew/porchr.rb.in`, `porchr-ui.rb.in`은 지웠다): 본 내려받기는 그 target의 porchr 묶음, porchr-ui 묶음은 `on_arm`·`on_intel` 안의 `resource "porchr-ui"`, porchr-nvim 묶음은 `resource "porchr-nvim"`. `bin/porchr`·`bin/porchr-ui`, `share/porchr/plugins/porchr-nvim`. `depends_on`은 없다. brew 자리는 `Cellar/porchr/<판>/…`이고 porchr-ui가 실행 파일 옆 `../share/porchr/plugins`를 보는 길은 그대로다. 릴리스 자산의 formula는 `porchr.rb` 하나
 - **확인 [조사, 2026-11-09]:** 임시 로컬 tap(`porchrtest/tap`, file:// 주소, Homebrew 7.0.12)에서 `brew install porchrtest/tap/porchr` 한 줄이 믿음 목록에 그 formula 하나만 더하고 깔린다. `brew test`가 지나고, 깐 뒤에는 짧은 이름(`brew info porchr`)도 된다. 데이터 폴더가 빈 채로 brew의 `porchr ui`를 띄우면 brew share의 porchr-nvim이 켜진다. 끝난 뒤 지우고 untap, 믿음 목록은 시험 전(`laishulu/homebrew/macism` 하나)으로, 내려받기 캐시도 지웠다. 이 Mac은 arm64만 묶어서 intel 줄은 확인하지 않았다 (release workflow가 두 target을 묶는다)
 - 짧은 이름 `brew install porchr`는 homebrew-core에 들어간 뒤다 (지금 정하지 않아도 된다, 2026-11-08)
+
+## 추가 (2026-11-21): 화면 묶음 porchr-code도 같이 깐다 (ADR-0039)
+- [ADR-0039](0039-ui-engine-plugin-screens.md)로 porchr-ui는 그리는 엔진이 되고 화면(배치·트리·보드·머리줄·답 창·고르기 창·테마)과 normal 조작 플러그인은 화면 묶음 porchr-code에 있다. 그래서 **설치는 네 저장소를 서로 맞는 판으로 깐다:** porchr·porchr-ui·porchr-nvim·porchr-code
+- **자리:** 설치 스크립트는 `~/.local/share/porchr/plugins/porchr-code/`, Homebrew는 `<prefix>/share/porchr/plugins/porchr-code` (porchr-ui가 이름 `porchr-code`로 찾는 두 곳). 깐 것 목록·지우기·작업본(`.git`)은 그대로 두기는 porchr-nvim과 같다. 소스에서 깔기(`--from-source`·`--source-dir`)도 porchr-code를 나란히 둔다
+- **릴리스 자산:** `porchr-code-<판>.tar.gz` (git이 추적하는 파일). 판은 묶음 매니페스트 `porchr-bundle.toml`의 `version`, 릴리스 목록·`release.toml`에 `porchr_code`. release workflow는 그 줄의 판 태그를 받는다 (`--print-refs`의 `code=`)
+- **판 맞추기:** 묶음 매니페스트와 묶음 안 플러그인 매니페스트마다의 `api`가 porchr-ui `PLUGIN_API`와 같아야 묶는다. porchr-ui는 판이 다른 플러그인을 읽지 않아, 맞지 않은 채 깔면 트리 같은 화면이 빠진다
+- **처음 실행:** 깔린 조작 플러그인이 둘(porchr-nvim, `porchr-code.keymap`)이라 새로 깐 사람은 처음 실행 창에서 조작부터 고른다 (ADR-0039 "추가 (2026-11-20)"). 이미 쓰던 사람(권한 모드 답이 있다)에게는 묻지 않는다
+- **확인:** `tests/install_test.sh`가 묶음·Homebrew 틀·처음 깔기·소스에서 깔기·지우기·작업본을 보고, 빈 HOME에서 깐 그대로 `porchr ui`를 따로 tmux에 띄워 조작 둘을 묻는 처음 실행 창과 깐 화면 묶음의 머리줄을 본다. Homebrew로 실제로 까는 것은 이번에 다시 하지 않았다 (formula 틀의 resource 하나만 더했고 Ruby 문법만 봤다)

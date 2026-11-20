@@ -318,6 +318,9 @@ enum Cmd {
         // 묻지 않고 바로 고른다: manual | auto | bypass (다른 모드는 설정 파일이나 new --permission-mode로)
         #[arg(long, help = t!("help.setup.permission_mode").into_owned())]
         permission_mode: Option<String>,
+        // 조작 플러그인(UI의 키 조작을 맡는 플러그인) 답을 남긴다: porchr-nvim, porchr-code.keymap … 코어는 이름만 남긴다
+        #[arg(long, value_name = "NAME", help = t!("help.setup.keymap").into_owned())]
+        keymap: Option<String>,
     },
     // 색인을 지우고 세션 기록(원본)에서 다시 만든다. 코어가 꺼져 있어야 한다
     #[command(about = t!("help.reindex").into_owned())]
@@ -413,7 +416,7 @@ async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Cmd::Ls => cmd_ls(&paths).await,
-        Cmd::Setup { agent, permission_mode } => cmd_setup(&paths, agent, permission_mode).await,
+        Cmd::Setup { agent, permission_mode, keymap } => cmd_setup(&paths, agent, permission_mode, keymap).await,
         Cmd::Prompt { session, text, wait, json } => cmd_prompt(&paths, session, text.join(" "), wait, json).await,
         Cmd::Events { session, after, follow, text } => cmd_events(&paths, session, after, follow, text).await,
         Cmd::Send { session, text, from } => cmd_send(&paths, session, text.join(" "), from).await,
@@ -843,18 +846,35 @@ fn tree_order(list: Vec<SessionInfo>, folders: &[String]) -> Vec<SessionInfo> {
     out
 }
 
-async fn cmd_setup(paths: &Paths, agent: String, choice: Option<String>) -> Result<()> {
-    use porchr_proto::{SetupResult, SetupSetParams};
+/// `porchr setup`: 인자가 있으면 묻지 않고 남기고, 남긴 답을 보인다 (둘 다 주면 권한 모드 → 조작 플러그인 차례로 남긴다). 인자가 없으면
+/// 두 답을 보이고 권한 모드를 묻는다. 조작 플러그인은 묻지 않는다: 어떤 것이 깔렸는지는 porchr-ui가 안다 (그 처음 실행 창에서 고른다)
+async fn cmd_setup(paths: &Paths, agent: String, choice: Option<String>, keymap: Option<String>) -> Result<()> {
+    use porchr_proto::{SetupKeymapParams, SetupResult, SetupSetParams};
     let mut c = Client::connect(paths, true).await?;
-    if let Some(choice) = choice {
-        let r: SetupResult = c.call_as(method::SETUP_SET, SetupSetParams { agent: agent.clone(), choice }).await?;
-        let a = r.agent(&agent).with_context(|| t!("cli.setup.agent_unknown_to_core"))?;
-        print!("{}", text::setup_text(a));
+    if choice.is_some() || keymap.is_some() {
+        let (set_mode, set_keymap) = (choice.is_some(), keymap.is_some());
+        let mut r: Option<SetupResult> = None;
+        if let Some(choice) = choice {
+            r = Some(c.call_as(method::SETUP_SET, SetupSetParams { agent: agent.clone(), choice }).await?);
+        }
+        if let Some(keymap) = keymap {
+            r = Some(c.call_as(method::SETUP_KEYMAP_SET, SetupKeymapParams { keymap }).await?);
+        }
+        let r = r.expect("인자가 하나는 있다");
+        let mut parts = vec![];
+        if set_keymap {
+            parts.push(text::keymap_text(&r));
+        }
+        if set_mode {
+            let a = r.agent(&agent).with_context(|| t!("cli.setup.agent_unknown_to_core"))?;
+            parts.push(text::setup_text(a));
+        }
+        print!("{}", parts.join("\n"));
         return Ok(());
     }
     let r: SetupResult = c.call_as(method::SETUP_GET, json!({})).await?;
     let a = r.agent(&agent).with_context(|| t!("cli.setup.unknown_agent", agent = agent))?;
-    print!("{}", text::setup_text(a));
+    print!("{}\n{}", text::keymap_text(&r), text::setup_text(a));
     print!("\n{} ", t!("cli.setup.ask"));
     std::io::Write::flush(&mut std::io::stdout())?;
     let mut line = String::new();

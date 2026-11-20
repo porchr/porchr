@@ -517,6 +517,14 @@ pub fn setup_text(a: &porchr_proto::AgentSetup) -> String {
     out
 }
 
+/// `porchr setup`의 조작 플러그인 답 한 줄. 코어는 이름만 안다: 깔렸는지, 설정 파일 `[ui] plugins`에 밀리는지는 porchr-ui가 본다
+pub fn keymap_text(r: &porchr_proto::SetupResult) -> String {
+    match &r.keymap {
+        Some(name) => format!("{}\n", t!("text.setup.keymap", name = name)),
+        None => format!("{}\n", t!("text.setup.keymap", name = t!("text.setup.keymap_not_chosen"))),
+    }
+}
+
 /// 세션 id 앞 8글자
 fn short_id(id: &str) -> String {
     id.chars().take(8).collect()
@@ -774,5 +782,14 @@ mod tests {
         assert!(t.contains("새 세션: plan (설정 파일)") && t.contains("그것이 이긴다"), "{t}");
         a.errors = vec!["답 파일을 읽지 못했다".into()];
         assert!(setup_text(&a).starts_with("claude 권한 모드\n  ! 답 파일을 읽지 못했다\n"), "읽지 못한 것을 먼저 알린다");
+    }
+
+    #[test]
+    fn keymap_text_shows_the_name_or_where_to_choose_it() {
+        ko();
+        let mut r = porchr_proto::SetupResult { agents: vec![], keymap: None };
+        assert_eq!(keymap_text(&r), "조작 플러그인 (처음 실행 답): 아직 고르지 않았다 (porchr-ui 처음 실행 창이나 porchr setup --keymap <이름>으로 고른다)\n");
+        r.keymap = Some("porchr-code.keymap".into());
+        assert_eq!(keymap_text(&r), "조작 플러그인 (처음 실행 답): porchr-code.keymap\n");
     }
 }

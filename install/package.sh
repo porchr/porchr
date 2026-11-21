@@ -84,6 +84,9 @@ for m in "$CODE"/*/porchr-plugin.toml; do
   [ -f "$m" ] || die "porchr-code에 플러그인이 없다: $CODE"
   a="$(sed -n 's/^api *= *\([0-9][0-9]*\).*/\1/p' "$m" | head -1)"
   [ "$a" = "$UAPI" ] || die "porchr-code의 $(basename "$(dirname "$m")") 플러그인 API(${a:-없음})가 porchr-ui($UAPI)와 다르다"
+  # porchr-ui는 묶음 안 플러그인을 그 매니페스트의 판으로 부른다 (알림 "porchr-code.theme 0.1.0"): 묶음을 올리면 다 같이 올린다
+  v="$(sed -n 's/^version *= *"\(.*\)".*/\1/p' "$m" | head -1)"
+  [ "$v" = "$CV" ] || die "porchr-code의 $(basename "$(dirname "$m")") 플러그인 판(${v:-없음})이 묶음 판($CV)과 다르다 (porchr-bundle.toml을 올렸으면 묶음 안 매니페스트도)"
 done
 [ -z "$EXPECT" ] || [ "$EXPECT" = "$PV" ] || die "태그 판 $EXPECT 이 소스의 porchr 판 $PV 와 다르다 (Cargo.toml을 올렸나)"
 if [ -e "$OUT" ] && [ -n "$(ls -A "$OUT")" ]; then die "--out 폴더가 비어 있지 않다: $OUT"; fi

@@ -20,7 +20,8 @@ echo "임시 폴더: $TMP"
 DIST="$TMP/dist"
 # 묶을 화면 묶음 (아래에서 PORCHR_* 환경 변수를 지우기 전에 정해 두고, 묶기와 맞대기가 같은 폴더를 보게)
 CODE_SRC="${PORCHR_CODE_DIR:-$BUNDLE/porchr-code}"
-PORCHR_CODE_DIR="$CODE_SRC" bash "$ROOT/install/package.sh" --out "$DIST" --prebuilt > "$TMP/package.log"
+UI_SRC="${PORCHR_UI_DIR:-$BUNDLE/porchr-ui}"
+PORCHR_CODE_DIR="$CODE_SRC" PORCHR_UI_DIR="$UI_SRC" bash "$ROOT/install/package.sh" --out "$DIST" --prebuilt > "$TMP/package.log"
 PV="$(sed -n 's/^porchr = "\(.*\)"/\1/p' "$DIST/release.toml")"
 UV="$(sed -n 's/^porchr_ui = "\(.*\)"/\1/p' "$DIST/release.toml")"
 CV="$(sed -n 's/^porchr_code = "\(.*\)"/\1/p' "$DIST/release.toml")"
@@ -57,7 +58,7 @@ pass "묶음의 라이선스 파일 (porchr LICENSE, porchr-ui LICENSE·THIRD-PA
 
 # --- 화면 묶음 porchr-code (UP-9, ADR-0039): 릴리스 자산 하나, 판은 porchr-bundle.toml, 플러그인 API는 porchr-ui와 같다
 [ -n "$CV" ] && [ "$CV" = "$(sed -n 's/^version *= *"\(.*\)".*/\1/p' "$CODE_SRC/porchr-bundle.toml" | head -1)" ] || fail "release.toml의 porchr_code는 porchr-bundle.toml의 판: $(cat "$DIST/release.toml")"
-UAPI="$(sed -n 's/^pub const PLUGIN_API: u32 = \([0-9][0-9]*\);.*/\1/p' "$BUNDLE/porchr-ui/src/discover.rs")"
+UAPI="$(sed -n 's/^pub const PLUGIN_API: u32 = \([0-9][0-9]*\);.*/\1/p' "$UI_SRC/src/discover.rs")"
 grep -qx "plugin_api = $UAPI" "$DIST/release.toml" || fail "release.toml의 plugin_api는 porchr-ui PLUGIN_API($UAPI)"
 A="$DIST/porchr-code-$CV.tar.gz"
 [ -f "$A" ] || fail "porchr-code 묶음: $(ls "$DIST")"
@@ -69,13 +70,13 @@ grep -q "porchr-code-$CV.tar.gz" "$DIST/SHA256SUMS" || fail "SHA256SUMS에 porch
 # 판이 다른 화면 묶음은 묶지 않는다 (묶음 매니페스트도, 묶음 안 플러그인 매니페스트도)
 cp -R "$CODE_SRC" "$TMP/code-api"; rm -rf "$TMP/code-api/.git"
 sed -i '' 's/^api = .*/api = 99/' "$TMP/code-api/porchr-bundle.toml"
-PORCHR_CODE_DIR="$TMP/code-api" bash "$ROOT/install/package.sh" --out "$TMP/dist-api" --prebuilt > "$TMP/out" 2>&1 && fail "묶음 api가 porchr-ui와 다르면 멈춘다"
+PORCHR_UI_DIR="$UI_SRC" PORCHR_CODE_DIR="$TMP/code-api" bash "$ROOT/install/package.sh" --out "$TMP/dist-api" --prebuilt > "$TMP/out" 2>&1 && fail "묶음 api가 porchr-ui와 다르면 멈춘다"
 out_has "porchr-code" || fail "묶음 api 까닭: $(cat "$TMP/out")"
 sed -i '' "s/^api = .*/api = $UAPI/" "$TMP/code-api/porchr-bundle.toml"; sed -i '' 's/^api = .*/api = 99/' "$TMP/code-api/tree/porchr-plugin.toml"
-PORCHR_CODE_DIR="$TMP/code-api" bash "$ROOT/install/package.sh" --out "$TMP/dist-api2" --prebuilt > "$TMP/out" 2>&1 && fail "묶음 안 플러그인 api가 다르면 멈춘다"
+PORCHR_UI_DIR="$UI_SRC" PORCHR_CODE_DIR="$TMP/code-api" bash "$ROOT/install/package.sh" --out "$TMP/dist-api2" --prebuilt > "$TMP/out" 2>&1 && fail "묶음 안 플러그인 api가 다르면 멈춘다"
 out_has "tree" || fail "묶음 안 플러그인 api 까닭: $(cat "$TMP/out")"
 sed -i '' 's/^api = .*/api = '"$UAPI"'/' "$TMP/code-api/tree/porchr-plugin.toml"; sed -i '' 's/^version = .*/version = "9.9.9"/' "$TMP/code-api/board/porchr-plugin.toml"
-PORCHR_CODE_DIR="$TMP/code-api" bash "$ROOT/install/package.sh" --out "$TMP/dist-api3" --prebuilt > "$TMP/out" 2>&1 && fail "묶음 안 플러그인 판이 묶음 판과 다르면 멈춘다"
+PORCHR_UI_DIR="$UI_SRC" PORCHR_CODE_DIR="$TMP/code-api" bash "$ROOT/install/package.sh" --out "$TMP/dist-api3" --prebuilt > "$TMP/out" 2>&1 && fail "묶음 안 플러그인 판이 묶음 판과 다르면 멈춘다"
 out_has "board" || fail "묶음 안 플러그인 판 까닭: $(cat "$TMP/out")"
 rm -rf "$TMP/code-api" "$TMP/dist-api" "$TMP/dist-api2" "$TMP/dist-api3"
 # 릴리스 목록 한 줄: porchr_code도 소스와 맞춰 보고, release workflow가 받을 태그로 알린다

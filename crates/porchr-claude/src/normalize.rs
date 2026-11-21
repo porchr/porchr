@@ -845,7 +845,7 @@ impl ClaudeNormalizer {
         Some(SessionStatePatch { mcp_servers: Some(now), ..Default::default() })
     }
 
-    /// init은 턴마다 온다 (P0 보고서). 바뀐 필드만 낸다. 슬래시 명령 목록이 바뀌면 그것도 낸다
+    /// init은 턴마다 온다 (실제 claude가 그렇게 보낸다). 바뀐 필드만 낸다. 슬래시 명령 목록이 바뀌면 그것도 낸다
     fn init(&mut self, v: &Value) -> Vec<EventBody> {
         let mut mcp: Vec<McpServerStatus> = v["mcp_servers"]
             .as_array()

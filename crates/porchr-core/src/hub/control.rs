@@ -784,7 +784,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 조사 5: Claude Code는 첫 턴이 돌 때 대화 기록을 쓴다. 띄우기만 하고 질문 없이 끝난 프로세스 뒤에는 이어가지 않고 새로 연다.
+    /// 실제 claude로 조사한 것: Claude Code는 첫 턴이 돌 때 대화 기록을 쓴다. 띄우기만 하고 질문 없이 끝난 프로세스 뒤에는 이어가지 않고 새로 연다.
     /// 질문을 보낸 뒤로는 이어간다 (코어가 다시 떠도)
     #[tokio::test]
     async fn a_process_that_got_no_prompt_is_not_resumed() {

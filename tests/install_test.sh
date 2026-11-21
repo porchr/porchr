@@ -2,7 +2,8 @@
 # 설치 스크립트를 빈 HOME에서 돌려 본다 (ADR-0029 9번). 내려받기는 file:// 주소의 릴리스 자산으로 한다 (공개 주소는 0.1.0 날에 다시).
 # 확인: 처음 깔기(curl … | sh), 깔린 곳·버전·깐 것 목록, 셸 설정·~/.config·기록을 건드리지 않음, PATH·claude 안내,
 #       업그레이드 때 도는 코어와 도는 턴을 건드리지 않음, 링크는 건드리지 않음, 체크섬, Linux·버전 안내,
-#       도는 코어가 있으면 지우지 않음, 지우기는 깐 것만, --from-source --source-dir, Homebrew formula 하나(porchr.rb), 글 언어(설정 lang)
+#       도는 코어가 있으면 지우지 않음, 지우기는 깐 것만, --from-source --source-dir, Homebrew formula 하나(porchr.rb), 글 언어(설정 lang),
+#       화면 묶음 porchr-code도 같이 깔고 지움(플러그인 API 판이 porchr-ui와 맞아야 묶는다)
 # 사용자의 HOME·코어·tmux에는 닿지 않는다 (HOME, 소켓, 상태 폴더를 임시 폴더로).
 # 실행: bash tests/install_test.sh   (먼저 이 저장소와 ../porchr-ui에서 cargo build --release)
 set -euo pipefail
@@ -12,13 +13,18 @@ BUNDLE="$(cd "$ROOT/.." && pwd)"
 . "$ROOT/tests/test_tmp.sh"
 TMP="$(test_tmp_new porchr-install-test "$ROOT/target/release/porchr")"
 REAL_CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+TMUX_BIN="$(command -v tmux || true)"
 CARGO_DIR="$(dirname "$(command -v cargo)")"
 echo "임시 폴더: $TMP"
 
 DIST="$TMP/dist"
-bash "$ROOT/install/package.sh" --out "$DIST" --prebuilt > "$TMP/package.log"
+# 묶을 화면 묶음 (아래에서 PORCHR_* 환경 변수를 지우기 전에 정해 두고, 묶기와 맞대기가 같은 폴더를 보게)
+CODE_SRC="${PORCHR_CODE_DIR:-$BUNDLE/porchr-code}"
+UI_SRC="${PORCHR_UI_DIR:-$BUNDLE/porchr-ui}"
+PORCHR_CODE_DIR="$CODE_SRC" PORCHR_UI_DIR="$UI_SRC" bash "$ROOT/install/package.sh" --out "$DIST" --prebuilt > "$TMP/package.log"
 PV="$(sed -n 's/^porchr = "\(.*\)"/\1/p' "$DIST/release.toml")"
 UV="$(sed -n 's/^porchr_ui = "\(.*\)"/\1/p' "$DIST/release.toml")"
+CV="$(sed -n 's/^porchr_code = "\(.*\)"/\1/p' "$DIST/release.toml")"
 
 # 시험마다 새 HOME. 사용자의 porchr 환경 변수는 지운다 (기본 자리를 본다)
 H="$TMP/home"
@@ -30,11 +36,12 @@ BASE_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH="$BASE_PATH"
 BIN="$H/.local/bin"
 PLUG="$H/.local/share/porchr/plugins/porchr-nvim"
+CODE="$H/.local/share/porchr/plugins/porchr-code"
 RECEIPT="$H/.local/share/porchr/install.toml"
 
 pass() { echo "  ok  $*"; }
 fail() { echo "FAIL: $*"; [ -f "$TMP/out" ] && { echo "--- 마지막 출력"; cat "$TMP/out"; }; exit 1; }
-cleanup() { "$BIN/porchr" stop >/dev/null 2>&1 || true; test_tmp_done "$TMP" "${INSTALL_PASSED:-}"; }
+cleanup() { [ -z "$TMUX_BIN" ] || "$TMUX_BIN" -L "porchr-install-$$" kill-server >/dev/null 2>&1 || true; "$BIN/porchr" stop >/dev/null 2>&1 || true; test_tmp_done "$TMP" "${INSTALL_PASSED:-}"; }
 trap cleanup EXIT
 run() { # 설치 스크립트를 돌린다. 출력은 $TMP/out
   PORCHR_RELEASE_URL="file://$DIST" sh "$DIST/install.sh" "$@" > "$TMP/out" 2>&1
@@ -48,6 +55,35 @@ for a in "$DIST"/porchr-ui-*.tar.gz; do
 done
 for a in "$DIST"/porchr-[0-9]*.tar.gz; do tar -tzf "$a" | grep -q '/LICENSE$' || fail "porchr 묶음에 LICENSE가 없다: $a"; done
 pass "묶음의 라이선스 파일 (porchr LICENSE, porchr-ui LICENSE·THIRD-PARTY-NOTICES.md)"
+
+# --- 화면 묶음 porchr-code (UP-9, ADR-0039): 릴리스 자산 하나, 판은 porchr-bundle.toml, 플러그인 API는 porchr-ui와 같다
+[ -n "$CV" ] && [ "$CV" = "$(sed -n 's/^version *= *"\(.*\)".*/\1/p' "$CODE_SRC/porchr-bundle.toml" | head -1)" ] || fail "release.toml의 porchr_code는 porchr-bundle.toml의 판: $(cat "$DIST/release.toml")"
+UAPI="$(sed -n 's/^pub const PLUGIN_API: u32 = \([0-9][0-9]*\);.*/\1/p' "$UI_SRC/src/discover.rs")"
+grep -qx "plugin_api = $UAPI" "$DIST/release.toml" || fail "release.toml의 plugin_api는 porchr-ui PLUGIN_API($UAPI)"
+A="$DIST/porchr-code-$CV.tar.gz"
+[ -f "$A" ] || fail "porchr-code 묶음: $(ls "$DIST")"
+tar -tzf "$A" | grep -qx "porchr-code-$CV/porchr-bundle.toml" || fail "porchr-code 묶음 맨 위에 porchr-bundle.toml"
+tar -tzf "$A" | grep -qx "porchr-code-$CV/keymap/porchr-plugin.toml" || fail "porchr-code 묶음에 조작 플러그인 keymap/"
+tar -tzf "$A" | grep -qx "porchr-code-$CV/LICENSE" || fail "porchr-code 묶음에 LICENSE"
+tar -tzf "$A" | grep -q '/\.git/' && fail "porchr-code 묶음에 .git을 넣지 않는다"
+grep -q "porchr-code-$CV.tar.gz" "$DIST/SHA256SUMS" || fail "SHA256SUMS에 porchr-code 묶음"
+# 판이 다른 화면 묶음은 묶지 않는다 (묶음 매니페스트도, 묶음 안 플러그인 매니페스트도)
+cp -R "$CODE_SRC" "$TMP/code-api"; rm -rf "$TMP/code-api/.git"
+sed -i '' 's/^api = .*/api = 99/' "$TMP/code-api/porchr-bundle.toml"
+PORCHR_UI_DIR="$UI_SRC" PORCHR_CODE_DIR="$TMP/code-api" bash "$ROOT/install/package.sh" --out "$TMP/dist-api" --prebuilt > "$TMP/out" 2>&1 && fail "묶음 api가 porchr-ui와 다르면 멈춘다"
+out_has "porchr-code" || fail "묶음 api 까닭: $(cat "$TMP/out")"
+sed -i '' "s/^api = .*/api = $UAPI/" "$TMP/code-api/porchr-bundle.toml"; sed -i '' 's/^api = .*/api = 99/' "$TMP/code-api/tree/porchr-plugin.toml"
+PORCHR_UI_DIR="$UI_SRC" PORCHR_CODE_DIR="$TMP/code-api" bash "$ROOT/install/package.sh" --out "$TMP/dist-api2" --prebuilt > "$TMP/out" 2>&1 && fail "묶음 안 플러그인 api가 다르면 멈춘다"
+out_has "tree" || fail "묶음 안 플러그인 api 까닭: $(cat "$TMP/out")"
+sed -i '' 's/^api = .*/api = '"$UAPI"'/' "$TMP/code-api/tree/porchr-plugin.toml"; sed -i '' 's/^version = .*/version = "9.9.9"/' "$TMP/code-api/board/porchr-plugin.toml"
+PORCHR_UI_DIR="$UI_SRC" PORCHR_CODE_DIR="$TMP/code-api" bash "$ROOT/install/package.sh" --out "$TMP/dist-api3" --prebuilt > "$TMP/out" 2>&1 && fail "묶음 안 플러그인 판이 묶음 판과 다르면 멈춘다"
+out_has "board" || fail "묶음 안 플러그인 판 까닭: $(cat "$TMP/out")"
+rm -rf "$TMP/code-api" "$TMP/dist-api" "$TMP/dist-api2" "$TMP/dist-api3"
+# 릴리스 목록 한 줄: porchr_code도 소스와 맞춰 보고, release workflow가 받을 태그로 알린다
+printf '[[release]]\nporchr = "9.0.0"\nporchr_ui = "9.0.1"\nporchr_nvim = "9.0.2"\nporchr_code = "9.0.3"\nprotocol = 1\nplugin_api = 3\n' > "$TMP/releases.toml"
+PORCHR_RELEASE_LIST="$TMP/releases.toml" bash "$ROOT/install/package.sh" --print-refs 9.0.0 > "$TMP/out" 2>&1 || fail "--print-refs"
+out_has "ui=9.0.1" && out_has "nvim=9.0.2" && out_has "code=9.0.3" || fail "--print-refs는 porchr-code 판도: $(cat "$TMP/out")"
+pass "화면 묶음 porchr-code: 묶음 하나(porchr-bundle.toml·keymap/·LICENSE, .git 없음), release.toml porchr_code·plugin_api, API 판·묶음 안 플러그인 판이 다르면 묶지 않음, --print-refs code"
 # 한글 음절(UTF-8 첫 바이트 0xEA~0xED)이 없다: 영어로 도는 장면에서 m 없이 더한 한국어 글을 잡는다 (로드맵 8c 검토 R4)
 out_no_hangul() { ! LC_ALL=C grep -q "$(printf '[\352-\355]')" "$TMP/out"; }
 inode() { stat -f %i "$1"; }
@@ -57,11 +93,14 @@ inode() { stat -f %i "$1"; }
 grep -q 'depends_on' "$DIST/porchr.rb" && fail "formula는 다른 formula에 기대지 않는다"
 grep -q 'resource "porchr-ui"' "$DIST/porchr.rb" && grep -q 'resource "porchr-nvim"' "$DIST/porchr.rb" || fail "porchr-ui·porchr-nvim은 resource로"
 grep -q 'bin.install "bin/porchr-ui"' "$DIST/porchr.rb" || fail "porchr-ui도 bin에"
+grep -q 'resource "porchr-code"' "$DIST/porchr.rb" && grep -q 'share/"porchr/plugins/porchr-code"' "$DIST/porchr.rb" || fail "porchr-code도 resource로, 실행 파일 옆 share/porchr/plugins에"
+grep -A1 "porchr-code-$CV.tar.gz" "$DIST/porchr.rb" | grep -q "sha256 \"$(shasum -a 256 "$DIST/porchr-code-$CV.tar.gz" | cut -d' ' -f1)\"" || fail "porchr-code 묶음의 체크섬"
+grep -q 'porchr/plugins/porchr-code/porchr-bundle.toml' "$DIST/porchr.rb" || fail "brew test가 화면 묶음을 본다"
 HOST_TARGET="$(sed -n 's/^targets = \["\(.*\)"\]/\1/p' "$DIST/release.toml")"
 grep -qF "porchr-ui-$UV-$HOST_TARGET.tar.gz" "$DIST/porchr.rb" || fail "이 컴퓨터 target의 porchr-ui 묶음 주소"
 grep -A1 "porchr-ui-$UV-$HOST_TARGET.tar.gz" "$DIST/porchr.rb" | grep -q "sha256 \"$(shasum -a 256 "$DIST/porchr-ui-$UV-$HOST_TARGET.tar.gz" | cut -d' ' -f1)\"" || fail "porchr-ui 묶음의 체크섬"
 grep -q '@[A-Z_]*@' "$DIST/porchr.rb" && fail "틀의 자리가 남지 않는다"
-pass "Homebrew formula 하나 (porchr.rb: porchr-ui·porchr-nvim resource, depends_on 없음, 이 target의 체크섬)"
+pass "Homebrew formula 하나 (porchr.rb: porchr-ui·porchr-nvim·porchr-code resource, depends_on 없음, 이 target의 체크섬)"
 
 # --- 처음 깔기: 파이프로 (curl … | sh)
 cat "$DIST/install.sh" | sh -s -- --help > "$TMP/out" 2>&1 || fail "--help"
@@ -70,6 +109,9 @@ curl -fsSL "file://$DIST/install.sh" | PORCHR_RELEASE_URL="file://$DIST" sh > "$
 [ "$("$BIN/porchr" --version)" = "porchr $PV" ] || fail "~/.local/bin/porchr"
 [ "$("$BIN/porchr-ui" --version)" = "porchr-ui $UV" ] || fail "~/.local/bin/porchr-ui"
 [ -f "$PLUG/porchr-plugin.toml" ] && [ -f "$PLUG/init.lua" ] || fail "기본 플러그인이 porchr-ui가 찾는 곳에 깔려야 한다"
+[ -f "$CODE/porchr-bundle.toml" ] && [ -f "$CODE/tree/init.lua" ] && [ -f "$CODE/keymap/porchr-plugin.toml" ] || fail "화면 묶음 porchr-code가 porchr-ui가 찾는 곳에 깔려야 한다"
+grep -qF "\"$CODE\"," "$RECEIPT" && grep -q "^porchr_code = \"$CV\"" "$RECEIPT" || fail "깐 것 목록에 porchr-code: $(cat "$RECEIPT")"
+out_has "porchr-code $CV" || fail "깐 porchr-code 판을 알린다"
 [ "$("$BIN/porchr" ui --version)" = "porchr-ui $UV" ] || fail "porchr ui는 옆에 깐 porchr-ui를 띄운다"
 grep -q "^porchr = \"$PV\"" "$RECEIPT" && grep -qF "\"$BIN/porchr-ui\"," "$RECEIPT" && grep -qF "\"$PLUG\"," "$RECEIPT" || fail "깐 것 목록: $(cat "$RECEIPT")"
 out_has "Installed: porchr $PV, porchr-ui $UV" || fail "깐 버전을 알린다"
@@ -82,6 +124,33 @@ out_no_hangul || fail "영어 출력에 한글이 없다 (처음 깔기): $(cat 
 [ ! -e "$H/.local/state" ] || fail "깔기만으로는 기록 폴더가 생기지 않는다"
 [ -z "$(find "$H" -name '.*.new.*' -o -name '.*.old.*')" ] || fail "임시 파일이 남으면 안 된다"
 pass "처음 깔기 (curl … | sh): ~/.local/bin, 기본 플러그인, 깐 것 목록, PATH·claude 안내, 셸 설정·~/.config·기록은 그대로"
+
+# --- 깐 그대로 porchr ui: 처음 실행 창이 깔린 조작 플러그인 둘(porchr-nvim, porchr-code.keymap) 중에 고르게 하고,
+# 화면은 깐 화면 묶음이 그린다 (머리줄 양 끝의 트리·보드 버튼은 porchr-code statusline). 사용자 tmux에는 닿지 않는다 (따로 소켓, 설정 없음)
+if [ -n "$TMUX_BIN" ]; then
+  TMI=("$TMUX_BIN" -u -L "porchr-install-$$" -f /dev/null)
+  ui_screen() { "${TMI[@]}" capture-pane -p -t ui 2>/dev/null || true; }
+  wait_screen() { for _ in $(seq 1 100); do ui_screen | grep -qF -- "$1" && return 0; sleep 0.1; done; ui_screen > "$TMP/out"; return 1; }
+  wait_gone() { for _ in $(seq 1 100); do ui_screen | grep -qF -- "$1" || return 0; sleep 0.1; done; ui_screen > "$TMP/out"; return 1; }
+  "${TMI[@]}" new-session -d -s ui -x 120 -y 36 -c "$TMP/sandbox" \
+    env HOME="$H" PATH="$BASE_PATH" PORCHR_SOCKET="$PORCHR_SOCKET" PORCHR_CLAUDE_BIN="$PORCHR_CLAUDE_BIN" "$BIN/porchr" ui
+  wait_screen "How do you want to control porchr-ui?" || fail "깐 그대로 띄우면 처음 실행 창이 조작부터 묻는다"
+  ui_screen | grep -qF "porchr-code.keymap" && ui_screen | grep -qF "porchr-nvim" || { ui_screen > "$TMP/out"; fail "고를 것은 깐 조작 플러그인 둘"; }
+  ui_screen | grep -qF "Which permission mode should" && { ui_screen > "$TMP/out"; fail "조작 쪽이 먼저다 (권한 모드 질문은 아직 없다)"; }
+  "${TMI[@]}" send-keys -t ui Escape
+  wait_screen "Which permission mode should" || fail "Esc면 권한 모드 쪽으로"
+  "${TMI[@]}" send-keys -t ui Escape
+  wait_gone "First run" || fail "Esc면 처음 실행 창이 닫힌다"
+  ui_screen | grep -qF "◧" || { ui_screen > "$TMP/out"; fail "깐 화면 묶음의 머리줄(트리 버튼 ◧)"; }
+  ui_screen | grep -qF "◨" || { ui_screen > "$TMP/out"; fail "깐 화면 묶음의 머리줄(보드 버튼 ◨)"; }
+  [ ! -e "$H/.local/state/porchr/setup.json" ] || fail "Esc만 눌렀으면 처음 실행 답을 남기지 않는다: $(cat "$H/.local/state/porchr/setup.json")"
+  "${TMI[@]}" kill-server >/dev/null 2>&1 || true
+  "$BIN/porchr" stop > /dev/null 2>&1 || true
+  [ ! -e "$H/.config" ] || fail "porchr ui가 ~/.config에 쓰면 안 된다"
+  pass "깐 그대로 porchr ui: 처음 실행 창이 깔린 조작 둘(porchr-nvim·porchr-code.keymap)을 묻고, 화면은 깐 porchr-code (머리줄 버튼)"
+else
+  echo "  --  tmux가 없어 깐 그대로 porchr ui 장면은 건너뛴다"
+fi
 
 # --- 글 언어 (로드맵 8c, ADR-0028·0032): 설정 파일이 없으면 영어 (로케일이 ko여도). 위 장면들도 영어로 본다.
 # porchr와 같은 설정 파일의 맨 위 lang = "ko"면 한국어, [표] 안의 lang은 보지 않는다
@@ -120,6 +189,15 @@ out_has "The running core" && fail "코어가 없으면 그 말도 없다"
 out_no_hangul || fail "영어 출력에 한글이 없다 (다시 깔기): $(cat "$TMP/out")"
 pass "PATH에 있고 claude가 있으면 안내 없이"
 
+# --- porchr-code가 없던 설치에서 다시 깔기 (화면 묶음을 깔기 전의 설치 스크립트로 깐 사람): 깐 것 목록에 porchr-code가 없다
+rm -rf "$CODE"
+grep -v -e "^porchr_code = " -e "\"$CODE\"," "$RECEIPT" > "$RECEIPT.old" && mv "$RECEIPT.old" "$RECEIPT"
+grep -q "porchr-code" "$RECEIPT" && fail "옛 설치 흉내: 목록에 porchr-code가 없어야 한다"
+run || fail "옛 설치에서 다시 깔기"
+[ -f "$CODE/porchr-bundle.toml" ] || fail "옛 설치에서 다시 깔면 화면 묶음이 새로 깔린다"
+grep -qF "\"$CODE\"," "$RECEIPT" && grep -q "^porchr_code = \"$CV\"" "$RECEIPT" || fail "깐 것 목록에 porchr-code가 더해진다: $(cat "$RECEIPT")"
+pass "porchr-code가 없던 설치에서 다시 깔기: 화면 묶음이 새로 깔리고 깐 것 목록에 더해진다"
+
 # --- 업그레이드: 도는 코어와 도는 턴은 그대로 (ADR-0029 N1)
 # 같은 바이너리를 다음 판(…-next)인 척 묶는다 (판 번호는 release.toml과 묶음 이름으로만 고른다)
 NEXT="$TMP/dist-next"; NPV="$PV-next"; mkdir -p "$NEXT" "$TMP/repack"
@@ -127,7 +205,7 @@ T="$(sed -n 's/^targets = \["\(.*\)"\]/\1/p' "$DIST/release.toml")"
 tar -xzf "$DIST/porchr-$PV-$T.tar.gz" -C "$TMP/repack"
 mv "$TMP/repack/porchr-$PV-$T" "$TMP/repack/porchr-$NPV-$T"
 (cd "$TMP/repack" && COPYFILE_DISABLE=1 tar -czf "$NEXT/porchr-$NPV-$T.tar.gz" "porchr-$NPV-$T")
-cp "$DIST/porchr-ui-"*.tar.gz "$DIST/porchr-nvim-"*.tar.gz "$DIST/install.sh" "$NEXT/"
+cp "$DIST/porchr-ui-"*.tar.gz "$DIST/porchr-nvim-"*.tar.gz "$DIST/porchr-code-"*.tar.gz "$DIST/install.sh" "$NEXT/"
 sed "s/^porchr = \".*\"/porchr = \"$NPV\"/" "$DIST/release.toml" > "$NEXT/release.toml"
 (cd "$NEXT" && shasum -a 256 *.tar.gz release.toml install.sh > SHA256SUMS)
 export PORCHR_FAKE_DELAY=0.4
@@ -161,6 +239,7 @@ mkdir -p "$H/.config/porchr"; echo '[ui]' > "$H/.config/porchr/config.toml"
 echo "다른 것" > "$BIN/other-tool"
 run --uninstall || fail "지우기"
 [ ! -e "$BIN/porchr" ] && [ ! -e "$BIN/porchr-ui" ] && [ ! -e "$PLUG" ] && [ ! -e "$RECEIPT" ] || fail "깐 것을 지워야 한다"
+[ ! -e "$CODE" ] || fail "화면 묶음도 지워야 한다"
 [ -f "$BIN/other-tool" ] || fail "깔지 않은 것은 남긴다"
 [ -d "$H/.local/state/porchr/sessions" ] && [ -f "$H/.config/porchr/config.toml" ] || fail "기록과 설정은 남긴다"
 out_has "rm -rf ~/.local/state/porchr ~/.config/porchr" || fail "기록·설정까지 지우는 명령을 보여 준다"
@@ -200,6 +279,8 @@ pass "Linux는 --from-source 안내, --version이 다르면 멈춤, 모르는 �
 PATH="$CARGO_DIR:$BASE_PATH" CARGO_HOME="$REAL_CARGO_HOME" run --from-source --source-dir "$BUNDLE" || fail "--from-source"
 [ "$("$BIN/porchr" --version)" = "porchr $PV" ] && [ -f "$PLUG/porchr-plugin.toml" ] || fail "소스에서 깐 것"
 [ ! -e "$PLUG/.git" ] || fail "플러그인 폴더에 .git을 넣지 않는다"
+[ -f "$CODE/porchr-bundle.toml" ] && [ ! -e "$CODE/.git" ] || fail "소스에서도 화면 묶음을 (.git 없이) 깐다"
+grep -q "^porchr_code = \"$CV\"" "$RECEIPT" || fail "소스에서 깐 porchr-code 판: $(cat "$RECEIPT")"
 grep -q "^from = \"source:$BUNDLE\"" "$RECEIPT" || fail "깐 곳: $(cat "$RECEIPT")"
 run --uninstall || fail "지우기"
 pass "--from-source --source-dir (cargo build --release --locked)"
@@ -210,7 +291,7 @@ B2="$TMP/bundle"; mkdir -p "$B2/porchr/.git" "$B2/porchr-ui/src"; echo keep > "$
 (cd "$B2" && PORCHR_BIN_DIR=. PORCHR_RELEASE_URL="file://$DIST" sh "$DIST/install.sh" > "$TMP/out" 2>&1) && fail "바이너리 자리가 폴더면 멈춰야 한다"
 out_has "is not a file" || fail "R1 까닭: $(cat "$TMP/out")"
 [ -f "$B2/porchr/.git/HEAD" ] && [ -d "$B2/porchr-ui/src" ] || fail "R1 그 폴더를 건드리면 안 된다"
-[ ! -e "$PLUG" ] && [ ! -e "$RECEIPT" ] || fail "R1 멈췄으면 하나도 깔지 않는다"
+[ ! -e "$PLUG" ] && [ ! -e "$CODE" ] && [ ! -e "$RECEIPT" ] || fail "R1 멈췄으면 하나도 깔지 않는다"
 # R2: 플러그인 자리의 남의 폴더(깐 것 목록에 없거나 .git이 있는 것)는 건드리지 않는다
 mkdir -p "$PLUG/.git"; echo "-- 고치는 중" > "$PLUG/wip.lua"
 run || fail "R2 깔기"
@@ -225,12 +306,23 @@ out_has "a working copy (.git), left alone" || fail "R2 까닭"
 grep -qF "\"$PLUG\"," "$RECEIPT" && fail "R2 건너뛰면 그 폴더는 이제 사용자 것이라 깐 것 목록에서 빠진다"
 run --uninstall || fail "지우기"; [ -d "$PLUG/.git" ] || fail "R2 .git이 있으면 지우지 않는다"
 rm -rf "$PLUG"
+# 화면 묶음 자리의 작업본(.git)도 그대로: 개발 중인 porchr-code를 거기 둔 사람
+run || fail "깔기"; run --uninstall || fail "지우기"
+mkdir -p "$CODE/.git"; echo "-- 고치는 중" > "$CODE/wip.lua"
+run || fail "화면 묶음 작업본이 있을 때 깔기"
+[ -f "$CODE/wip.lua" ] && [ -d "$CODE/.git" ] || fail "화면 묶음 자리의 남의 폴더를 바꾸면 안 된다"
+out_has "skipped ~/.local/share/porchr/plugins/porchr-code: not installed by this script" || fail "건너뛴 화면 묶음을 알린다"
+grep -qF "\"$CODE\"," "$RECEIPT" && fail "건너뛴 화면 묶음은 깐 것 목록에 없다"
+run --uninstall || fail "지우기"; [ -d "$CODE/.git" ] || fail "화면 묶음 작업본은 지우지 않는다"
+rm -rf "$CODE"
 # 깐 것 목록이 없으면 이름만 보고 지우지 않는다 (ADR-0029: 깐 것만)
 run || fail "깔기"; rm "$RECEIPT"
 run --uninstall || fail "목록 없이 지우기"
 [ -x "$BIN/porchr" ] && [ -d "$PLUG" ] || fail "R2 목록이 없으면 아무것도 지우지 않는다"
+[ -d "$CODE" ] || fail "목록이 없으면 화면 묶음도 지우지 않는다"
 out_has "No install record" || fail "R2 손으로 지우는 법을 알린다"
-rm -rf "$BIN/porchr" "$BIN/porchr-ui" "$PLUG"
+out_has "rm -rf ~/.local/share/porchr/plugins/porchr-code" || fail "손으로 지우는 명령에 화면 묶음도"
+rm -rf "$BIN/porchr" "$BIN/porchr-ui" "$PLUG" "$CODE"
 # R3: 다 지우는 명령: PORCHR_CONFIG(파일)의 폴더를 지우라고 하지 않는다, 띄어쓰기가 든 경로는 따옴표
 run || fail "깔기"
 PORCHR_CONFIG="$H/.config/porchr.toml" PORCHR_STATE_DIR="$TMP/my state" run --uninstall || fail "R3 지우기"

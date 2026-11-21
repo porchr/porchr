@@ -1,4 +1,4 @@
-//! Claude stream-json 출력 → 공통 이벤트 (ADR-0014). 표: 비공개 설계 기록 `p0-prototype.md` 6장을 ACP 모양으로 옮겼다.
+//! Claude stream-json 출력 → 공통 이벤트 (ADR-0014). 프로토타입 때 짠 변환 표를 ACP 모양으로 옮겼다.
 //!
 //! 이 모듈은 상태가 거의 없는 변환만 한다. 제어 요청에 답하는 것은 `process.rs`가 한다.
 //!
@@ -845,7 +845,7 @@ impl ClaudeNormalizer {
         Some(SessionStatePatch { mcp_servers: Some(now), ..Default::default() })
     }
 
-    /// init은 턴마다 온다 (P0 보고서). 바뀐 필드만 낸다. 슬래시 명령 목록이 바뀌면 그것도 낸다
+    /// init은 턴마다 온다 (실제 claude가 그렇게 보낸다). 바뀐 필드만 낸다. 슬래시 명령 목록이 바뀌면 그것도 낸다
     fn init(&mut self, v: &Value) -> Vec<EventBody> {
         let mut mcp: Vec<McpServerStatus> = v["mcp_servers"]
             .as_array()
@@ -1610,7 +1610,7 @@ mod tests {
         assert_eq!(states[0].permission_mode.as_deref(), Some("default"));
         assert_eq!(states[0].tools, Some(27));
         assert!(states[0].agent_version.is_some());
-        // 턴 2: MCP가 늦게 붙어 tools와 mcp_servers만 바뀐다 (post-p0-review 8-1)
+        // 턴 2: MCP가 늦게 붙어 tools와 mcp_servers만 바뀐다 (실제 claude가 그렇게 알린다)
         assert_eq!(states[1].model, None);
         assert_eq!(states[1].tools, Some(49));
         assert_eq!(states[1].mcp_servers.as_ref().map(Vec::len), Some(4));

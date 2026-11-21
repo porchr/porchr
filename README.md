@@ -2,7 +2,7 @@ English · [한국어](README.ko.md)
 
 # porchr
 
-Run coding-agent CLIs apart from their UI. porchr starts the agent CLI you already use (today: Claude Code) in its headless data mode, keeps every session in a core daemon, and lets any UI connect to it. The default UI, [porchr-ui](https://github.com/porchr/porchr-ui), draws the conversation in your terminal with nvim-style keys from the default plugin [porchr-nvim](https://github.com/porchr/porchr-nvim).
+Run coding-agent CLIs apart from their UI. porchr starts the agent CLI you already use (today: Claude Code) in its headless data mode, keeps every session in a core daemon, and lets any UI connect to it. The default UI, [porchr-ui](https://github.com/porchr/porchr-ui), is a drawing engine for your terminal: the screen comes from the default screen bundle [porchr-code](https://github.com/porchr/porchr-code), and the keys from a control plugin you pick on the first run: nvim-style [porchr-nvim](https://github.com/porchr/porchr-nvim), or porchr-code's normal controls (Claude Code-like, without modes).
 
 - **Close the UI, the agent keeps working.** Open it again, or another UI, and continue where you were. Several sessions run at once; a session tree, a session picker, and notifications tell you which one waits for an answer.
 - **Nothing the agent prints is edited or dropped.** porchr changes only how messages look. What porchr adds to the agent's input is listed [below](#what-porchr-adds-to-claude) and recorded every time ([PHILOSOPHY.md](PHILOSOPHY.md)).
@@ -15,8 +15,11 @@ Run coding-agent CLIs apart from their UI. porchr starts the agent CLI you alrea
 | Repository | What it is |
 |---|---|
 | **porchr** (this one) | Core daemon and the `porchr` CLI, the install script, the design records |
-| [porchr-ui](https://github.com/porchr/porchr-ui) | Terminal UI and plugin platform (`porchr ui`) |
-| [porchr-nvim](https://github.com/porchr/porchr-nvim) | Default plugin: nvim/LazyVim-style keys for porchr-ui |
+| [porchr-ui](https://github.com/porchr/porchr-ui) | Terminal UI (`porchr ui`): the drawing engine and plugin platform. It draws the conversation and the input text; plugins define the rest of the screen and the keys |
+| [porchr-code](https://github.com/porchr/porchr-code) | Default screen bundle: layout, session tree, context board, status lines, answer pane, pickers, theme, and the normal control plugin (Claude Code-like, without modes) |
+| [porchr-nvim](https://github.com/porchr/porchr-nvim) | Control plugin: nvim/LazyVim-style keys (the default when none is picked) |
+
+How porchr-ui and its plugins split the work: [ADR-0039](docs/adr/0039-ui-engine-plugin-screens.md).
 
 ## Install
 
@@ -27,17 +30,17 @@ You need [Claude Code](https://code.claude.com/docs) installed and logged in. po
   curl -fsSL https://github.com/porchr/porchr/releases/latest/download/install.sh | sh
   ```
   To pick a version: `| sh -s -- --version 0.1.0`.
-  - It installs `~/.local/bin/porchr`, `~/.local/bin/porchr-ui`, and `~/.local/share/porchr/plugins/porchr-nvim/`, checking checksums. The list of what it installed is `~/.local/share/porchr/install.toml`.
-  - It doesn't touch your shell config, `~/.config`, or your records. If `~/.local/bin` isn't on your `PATH`, it shows the line to add. Symlinks already in place (for example a development build) are skipped.
-  - **Upgrade:** run it again. **A running core is never touched** (stopping it would cut off running turns). If the installed and the running versions differ, the install script, `porchr status`, and porchr-ui's agent line say so. Run `porchr stop` when no turn is running, and the next `porchr ui` starts the new core.
+  - It installs `~/.local/bin/porchr`, `~/.local/bin/porchr-ui`, and the plugins `~/.local/share/porchr/plugins/porchr-nvim/` and `~/.local/share/porchr/plugins/porchr-code/`, checking checksums. The list of what it installed is `~/.local/share/porchr/install.toml`.
+  - It doesn't touch your shell config, `~/.config`, or your records. If `~/.local/bin` isn't on your `PATH`, it shows the line to add. Symlinks already in place (for example a development build), plugin folders it didn't install, and git working copies (`.git`) are skipped.
+  - **Upgrade:** run it again. **A running core is never touched** (stopping it would cut off running turns). If the installed and the running versions differ, the install script, `porchr status`, and porchr-ui say so. Run `porchr stop` when no turn is running, and the next `porchr ui` starts the new core.
   - **Uninstall:** `curl -fsSL …/install.sh | sh -s -- --uninstall`. It removes only what it installed. Your records (`~/.local/state/porchr`) and settings (`~/.config/porchr`) stay, and it shows the commands to remove those too. It refuses while the core is running.
-  - **From source (the only way on Linux):** `curl -fsSL https://github.com/porchr/porchr/releases/latest/download/install.sh | sh -s -- --from-source` clones the three repositories at that version's tags and runs `cargo build --release --locked` (needs cargo and git). `--source-dir <folder>` builds the three repositories already cloned side by side in that folder.
+  - **From source (the only way on Linux):** `curl -fsSL https://github.com/porchr/porchr/releases/latest/download/install.sh | sh -s -- --from-source` clones the four repositories (porchr, porchr-ui, porchr-nvim, porchr-code) at that version's tags and runs `cargo build --release --locked` (needs cargo and git). `--source-dir <folder>` builds the four repositories already cloned side by side in that folder.
   - Gatekeeper: files downloaded with curl or brew get no quarantine flag, so the unsigned binaries run. An archive downloaded with a browser is quarantined and blocked; use the install script.
 - **Homebrew:**
   ```sh
   brew install porchr/tap/porchr
   ```
-  One formula installs porchr, porchr-ui, and porchr-nvim. `brew upgrade porchr` doesn't touch a running core either, and `brew uninstall porchr` keeps your records and settings. (The short `brew install porchr` needs homebrew-core, which comes later.)
+  One formula installs porchr, porchr-ui, porchr-nvim, and porchr-code (the plugins go in `<prefix>/share/porchr/plugins/`). `brew upgrade porchr` doesn't touch a running core either, and `brew uninstall porchr` keeps your records and settings. (The short `brew install porchr` needs homebrew-core, which comes later.)
 - Machine-readable state: `porchr status --json` (`{porchr, core: {running, version, protocol, agents}, sessions, inTurn, socket, state}`).
 
 More: [ADR-0029](docs/adr/0029-install-and-release.md) (design records are in Korean).
@@ -51,9 +54,9 @@ cd ~/my-project
 porchr ui
 ```
 
-The first time, porchr-ui asks how you want to control it when more than one control plugin is installed (nvim-style porchr-nvim, or the screen bundle's normal controls: Claude Code-like, without modes; change it later with `porchr setup --keymap <name>` or in porchr-ui), then which permission mode new sessions start with: manual, auto, or bypass (bypass shows Claude Code's own warning). There is no recommended choice; you pick. Change it later with `porchr setup`, or `<leader>ap` in porchr-nvim. Esc remembers nothing and asks again next time; until then claude's own settings apply.
+The first time, porchr-ui asks two things in one window. First, if two or more control plugins are installed (the install script and Homebrew install porchr-nvim and porchr-code's normal controls) and neither `[ui] plugins` nor `--plugin` names one, how you want to control it: nvim-style porchr-nvim, or porchr-code's normal controls (Claude Code-like, without modes). Then which permission mode new sessions start with: manual, auto, or bypass (bypass shows Claude Code's own warning). There is no recommended choice; you pick. Esc remembers nothing: for the controls porchr-ui keeps porchr-nvim, and for the permission mode it asks again at the next start (until then claude's own settings apply). Change them later with `porchr setup --keymap <name>` and `porchr setup`, or in porchr-ui: `<leader>ak` and `<leader>ap` with porchr-nvim, `Ctrl+X k` and `Ctrl+X p` with the normal controls.
 
-Then type a question in the input box and press Enter. With porchr-nvim (the default), press `Space` and wait a moment to see the keys, or `<leader>sk` for all of them. porchr-ui's guide is in [its README](https://github.com/porchr/porchr-ui), the keys in [porchr-nvim's](https://github.com/porchr/porchr-nvim).
+Then type a question in the input box and press Enter. With porchr-nvim, press `Space` and wait a moment to see the keys, or `<leader>sk` for all of them. With the normal controls, `?` in an empty input box lists the keys, and porchr's own features are under `Ctrl+X` (wait a moment to see them). porchr-ui's guide is in [its README](https://github.com/porchr/porchr-ui), the keys in [porchr-nvim's](https://github.com/porchr/porchr-nvim) and [porchr-code's](https://github.com/porchr/porchr-code) (which also describes the screen: session tree, context board, status lines, …).
 
 The same sessions from the shell:
 
@@ -81,11 +84,11 @@ lang = "en"                          # "en" or "ko". Without it, English (the sh
 default_permission_mode = "auto"     # wins over the first-run answer
 
 [ui]
-theme = "catppuccin-mocha"           # terminal (default) · catppuccin-mocha · catppuccin-latte · your own
+theme = "catppuccin-mocha"           # terminal (porchr-code's default) · catppuccin-mocha · catppuccin-latte · your own
 notify = "osc9"                      # bell (default) · osc9 · osc777 · off
 ```
 
-Keys and options of porchr-ui go in `~/.config/porchr/init.lua`, read after the default plugin ([ADR-0027](docs/adr/0027-user-lua-and-options.md)).
+Keys and options of porchr-ui go in `~/.config/porchr/init.lua`, read after the plugins ([ADR-0027](docs/adr/0027-user-lua-and-options.md)).
 
 ## What the core does
 
@@ -205,7 +208,7 @@ The same idea for the stored original ([ADR-0031](docs/adr/0031-store-format.md)
 
 ## What porchr doesn't do
 
-- Draw screens (that is porchr-ui and other UIs)
+- Draw screens (that is porchr-ui with its plugins, and other UIs)
 - Call LLM APIs directly or handle login tokens
 - Install, update, or configure Claude Code
 - Approve permission requests for you
@@ -217,7 +220,8 @@ Not in 0.1.0:
 
 - **native mode:** running an agent's own TUI in a PTY owned by the core, viewed with `porchr attach`
 - Other agent CLIs (Codex, Grok, …) through more adapters
-- A stable plugin API for porchr-ui (it may change until then)
+- A stable plugin API for porchr-ui (plugin API 3 may change until then; the reference is [porchr-ui docs/plugin-api.md](https://github.com/porchr/porchr-ui/blob/main/docs/plugin-api.md))
+- Images and sounds from porchr-ui plugins (backgrounds, picture boxes in the conversation, sounds on events) ([ADR-0039](docs/adr/0039-ui-engine-plugin-screens.md))
 - Choosing among several flow templates, approving a skipped step, going back to an earlier step, a git branch or worktree per flow: to be decided after real use ([ADR-0036](docs/adr/0036-flow-handoff.md)). The template today suggests names and an order; it doesn't enforce the order
 - A task DAG and task state model (porchr would then own what gets split off to whom): looked at again when there is a need ([ADR-0035](docs/adr/0035-session-orchestration.md))
 

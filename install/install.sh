@@ -1,13 +1,14 @@
 #!/bin/sh
-# porchr 설치 스크립트 (ADR-0011·0029). porchr(코어·CLI), porchr-ui, 기본 플러그인 porchr-nvim을 서로 맞는 버전으로 깐다.
+# porchr 설치 스크립트 (ADR-0011·0029). porchr(코어·CLI), porchr-ui, 기본 플러그인 porchr-nvim, 화면 묶음 porchr-code(ADR-0039)를
+# 서로 맞는 버전으로 깐다.
 #
 #   curl -fsSL https://github.com/porchr/porchr/releases/latest/download/install.sh | sh
 #   curl -fsSL https://github.com/porchr/porchr/releases/latest/download/install.sh | sh -s -- --version 0.1.0
 #   sh install.sh --from-source                  # cargo로 빌드해서 깐다 (Linux는 이것만, 바이너리가 없다)
-#   sh install.sh --from-source --source-dir DIR # DIR 안에 나란히 둔 porchr·porchr-ui·porchr-nvim을 빌드 (받지 않는다)
+#   sh install.sh --from-source --source-dir DIR # DIR 안에 나란히 둔 porchr·porchr-ui·porchr-nvim·porchr-code로 (받지 않는다)
 #   sh install.sh --uninstall                    # 깐 것만 지운다 (기록·설정은 남긴다)
 #
-# 깔리는 곳: ~/.local/bin/porchr, ~/.local/bin/porchr-ui, ~/.local/share/porchr/plugins/porchr-nvim/ (porchr-ui가 찾는 곳),
+# 깔리는 곳: ~/.local/bin/porchr, ~/.local/bin/porchr-ui, ~/.local/share/porchr/plugins/porchr-nvim/·porchr-code/ (porchr-ui가 찾는 곳),
 #   깐 것의 목록 ~/.local/share/porchr/install.toml (--uninstall은 여기 적힌 것만 지운다)
 # 업그레이드는 다시 돌리면 된다. 돌고 있는 코어는 건드리지 않는다 (끄면 도는 턴이 끊긴다). 새 코어는 사용자가 porchr stop 한 뒤부터
 # 건드리지 않는 것: 셸 설정 파일, ~/.config, 기록 (PHILOSOPHY.md 9번), 링크, 이 스크립트가 깔지 않은 플러그인 폴더와 .git이 있는 폴더.
@@ -46,14 +47,14 @@ m() { if [ "$KO" = 1 ]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
 usage() {
   if [ "$KO" = 1 ]; then
     cat <<'EOF'
-porchr 설치 스크립트: porchr, porchr-ui, porchr-nvim을 서로 맞는 버전으로 깐다
+porchr 설치 스크립트: porchr, porchr-ui, porchr-nvim, porchr-code를 서로 맞는 버전으로 깐다
 
   sh install.sh                      최신 릴리스 (macOS arm64·x86_64)
   sh install.sh --version 0.1.0      그 릴리스
-  sh install.sh --from-source        cargo로 빌드 (Linux는 이것만). --source-dir DIR: DIR의 porchr·porchr-ui·porchr-nvim으로
+  sh install.sh --from-source        cargo로 빌드 (Linux는 이것만). --source-dir DIR: DIR의 porchr·porchr-ui·porchr-nvim·porchr-code로
   sh install.sh --uninstall          깐 것만 지운다 (기록·설정은 남긴다)
 
-깔리는 곳: ~/.local/bin/{porchr,porchr-ui}, ~/.local/share/porchr/plugins/porchr-nvim/
+깔리는 곳: ~/.local/bin/{porchr,porchr-ui}, ~/.local/share/porchr/plugins/{porchr-nvim,porchr-code}/
 다시 돌리면 업그레이드다. 돌고 있는 코어는 건드리지 않는다 (도는 턴이 없을 때 porchr stop).
 셸 설정 파일, ~/.config, 기록은 건드리지 않고 claude(Claude Code)는 깔지 않는다.
 설치 스크립트의 글은 설정 파일(~/.config/porchr/config.toml) 맨 위 lang을 따른다.
@@ -61,14 +62,14 @@ EOF
     return 0
   fi
   cat <<'EOF'
-porchr installer: installs porchr, porchr-ui and porchr-nvim at matching versions
+porchr installer: installs porchr, porchr-ui, porchr-nvim and porchr-code at matching versions
 
   sh install.sh                      latest release (macOS arm64·x86_64)
   sh install.sh --version 0.1.0      that release
-  sh install.sh --from-source        build with cargo (the only way on Linux). --source-dir DIR: use porchr·porchr-ui·porchr-nvim in DIR
+  sh install.sh --from-source        build with cargo (the only way on Linux). --source-dir DIR: use porchr·porchr-ui·porchr-nvim·porchr-code in DIR
   sh install.sh --uninstall          remove only what this script installed (keeps history and settings)
 
-Installs to: ~/.local/bin/{porchr,porchr-ui}, ~/.local/share/porchr/plugins/porchr-nvim/
+Installs to: ~/.local/bin/{porchr,porchr-ui}, ~/.local/share/porchr/plugins/{porchr-nvim,porchr-code}/
 Run it again to upgrade. A running core is left alone (run porchr stop when no turn is running).
 Doesn't touch shell config files, ~/.config or history, and doesn't install claude (Claude Code).
 Messages follow lang at the top of the settings file (~/.config/porchr/config.toml): lang = "ko" for Korean.
@@ -111,7 +112,7 @@ uninstall() {
   if [ ! -f "$RECEIPT" ]; then
     say "$(m "깐 것 목록이 없다 ($(show "$RECEIPT")). 이 스크립트가 깐 것인지 알 수 없어서 아무것도 지우지 않는다. 지우려면 손으로:" \
       "No install record ($(show "$RECEIPT")). Can't tell whether this script installed these, so nothing was removed. To remove them by hand:")"
-    for f in "$BIN_DIR/porchr" "$BIN_DIR/porchr-ui" "$PLUGINS_DIR/porchr-nvim"; do
+    for f in "$BIN_DIR/porchr" "$BIN_DIR/porchr-ui" "$PLUGINS_DIR/porchr-nvim" "$PLUGINS_DIR/porchr-code"; do
       if [ -e "$f" ] || [ -L "$f" ]; then say "  rm -rf $(shq "$f")"; fi
     done
     return 0
@@ -133,7 +134,7 @@ uninstall() {
       */porchr|*/porchr-ui)
         if [ ! -f "$f" ]; then say "  $(m 건너뜀 skipped) $(show "$f"): $(m "파일이 아니다" "not a file")"; continue; fi
         rm -f "$f" ;;
-      */porchr-nvim)
+      */porchr-nvim|*/porchr-code)
         if [ ! -d "$f" ] || [ -e "$f/.git" ]; then say "  $(m 건너뜀 skipped) $(show "$f"): $(m "고치는 중인 폴더(.git)이거나 폴더가 아니다" "a working copy (.git) or not a folder")"; continue; fi
         rm -rf "$f" ;;
       *) say "  $(m 건너뜀 skipped) $(show "$f"): $(m "이 스크립트가 까는 이름이 아니다" "not a name this script installs")"; continue ;;
@@ -168,8 +169,9 @@ read_release() {
   PV=$(toml_get "$TMP/release.toml" porchr)
   UV=$(toml_get "$TMP/release.toml" porchr_ui)
   NV=$(toml_get "$TMP/release.toml" porchr_nvim)
+  CV=$(toml_get "$TMP/release.toml" porchr_code)
   CLAUDE_CODE=$(toml_get "$TMP/release.toml" claude_code)
-  [ -n "$PV" ] && [ -n "$UV" ] && [ -n "$NV" ] || die "$(m "릴리스 목록(release.toml)을 읽지 못했다" "Couldn't read the release list (release.toml)"): $BASE"
+  [ -n "$PV" ] && [ -n "$UV" ] && [ -n "$NV" ] && [ -n "$CV" ] || die "$(m "릴리스 목록(release.toml)을 읽지 못했다" "Couldn't read the release list (release.toml)"): $BASE"
   [ -z "$VERSION" ] || [ "$VERSION" = "$PV" ] || die "$(m "$BASE 는 porchr $PV 릴리스다" "$BASE is the porchr $PV release") (--version $VERSION)"
   # latest로 판을 알았으면 나머지는 그 판 주소로 받는다 (받는 사이에 새 릴리스가 나와도 섞이지 않게)
   if [ "$BASE" = "$LATEST" ]; then BASE=https://github.com/porchr/porchr/releases/download/v$PV; fi
@@ -193,7 +195,7 @@ fetch_binary() {
   grep -q "\"$TARGET\"" "$TMP/release.toml" || die "$(m "porchr $PV 릴리스에 $TARGET 바이너리가 없다" "The porchr $PV release has no $TARGET binaries")"
   say "$(m "porchr $PV 를 받는다" "Downloading porchr $PV") ($TARGET, $BASE)"
   fetch "$BASE/SHA256SUMS" "$TMP/SHA256SUMS"
-  for f in "porchr-$PV-$TARGET.tar.gz" "porchr-ui-$UV-$TARGET.tar.gz" "porchr-nvim-$NV.tar.gz"; do
+  for f in "porchr-$PV-$TARGET.tar.gz" "porchr-ui-$UV-$TARGET.tar.gz" "porchr-nvim-$NV.tar.gz" "porchr-code-$CV.tar.gz"; do
     fetch "$BASE/$f" "$TMP/$f"
     verify "$f"
     tar -xzf "$TMP/$f" -C "$TMP"
@@ -201,6 +203,7 @@ fetch_binary() {
   cp "$TMP/porchr-$PV-$TARGET/bin/porchr" "$STAGE/bin/porchr"
   cp "$TMP/porchr-ui-$UV-$TARGET/bin/porchr-ui" "$STAGE/bin/porchr-ui"
   cp -R "$TMP/porchr-nvim-$NV" "$STAGE/plugins/porchr-nvim"
+  cp -R "$TMP/porchr-code-$CV" "$STAGE/plugins/porchr-code"
   FROM=$BASE
 }
 
@@ -220,15 +223,15 @@ build_source() {
     read_release
     SRC=$TMP/src
     GIT=${PORCHR_GIT_URL:-https://github.com/porchr}
-    for pair in "porchr:$PV" "porchr-ui:$UV" "porchr-nvim:$NV"; do
+    for pair in "porchr:$PV" "porchr-ui:$UV" "porchr-nvim:$NV" "porchr-code:$CV"; do
       repo=${pair%%:*} ver=${pair#*:}
       say "$(m 받는다 Cloning): $repo v$ver ($GIT/$repo)"
       git clone -q --depth 1 --branch "v$ver" "$GIT/$repo.git" "$SRC/$repo" 2>/dev/null \
         || git clone -q --depth 1 --branch "v$ver" "$GIT/$repo" "$SRC/$repo" || die "$(m "받지 못했다" "Couldn't clone"): $GIT/$repo v$ver"
     done
   fi
-  for f in porchr/Cargo.toml porchr-ui/Cargo.toml porchr-nvim/porchr-plugin.toml; do
-    [ -f "$SRC/$f" ] || die "$(m "$SRC 에 $f 가 없다 (porchr·porchr-ui·porchr-nvim을 나란히 둔다)" "$f not found in $SRC (put porchr·porchr-ui·porchr-nvim side by side)")"
+  for f in porchr/Cargo.toml porchr-ui/Cargo.toml porchr-nvim/porchr-plugin.toml porchr-code/porchr-bundle.toml; do
+    [ -f "$SRC/$f" ] || die "$(m "$SRC 에 $f 가 없다 (porchr·porchr-ui·porchr-nvim·porchr-code를 나란히 둔다)" "$f not found in $SRC (put porchr·porchr-ui·porchr-nvim·porchr-code side by side)")"
   done
   say "$(m 빌드한다 Building): $(show "$SRC") (cargo build --release, $(m "몇 분 걸린다" "takes a few minutes"))"
   (cd "$SRC/porchr" && cargo build --release --locked -p porchr) || die "$(m "porchr를 빌드하지 못했다" "Couldn't build porchr")"
@@ -238,11 +241,14 @@ build_source() {
     [ -x "$b" ] || die "$(m "빌드한 $name 이 $b 에 없다 (cargo 설정의 build.target을 쓰면 그것을 빼고 다시)" "Built $name not found at $b (if your cargo config sets build.target, remove it and retry)")"
     cp "$b" "$STAGE/bin/$name"
   done
-  mkdir -p "$STAGE/plugins/porchr-nvim"
-  (cd "$SRC/porchr-nvim" && tar --exclude .git -cf - .) | (cd "$STAGE/plugins/porchr-nvim" && tar -xf -)
+  for p in porchr-nvim porchr-code; do
+    mkdir -p "$STAGE/plugins/$p"
+    (cd "$SRC/$p" && tar --exclude .git -cf - .) | (cd "$STAGE/plugins/$p" && tar -xf -)
+  done
   PV=$("$STAGE/bin/porchr" --version | sed 's/^porchr //')
   UV=$("$STAGE/bin/porchr-ui" --version | sed 's/^porchr-ui //')
   NV=$(toml_get "$STAGE/plugins/porchr-nvim/porchr-plugin.toml" version)
+  CV=$(toml_get "$STAGE/plugins/porchr-code/porchr-bundle.toml" version)
   CLAUDE_CODE=""
   FROM=source:$SRC
 }
@@ -301,12 +307,14 @@ install_staged() {
   put_bin "$STAGE/bin/porchr" "$BIN_DIR/porchr"
   put_bin "$STAGE/bin/porchr-ui" "$BIN_DIR/porchr-ui"
   put_plugin "$STAGE/plugins/porchr-nvim" "$PLUGINS_DIR/porchr-nvim"
+  put_plugin "$STAGE/plugins/porchr-code" "$PLUGINS_DIR/porchr-code"
 
   cat > "$RECEIPT.new.$$" <<EOF
 # $(m "porchr 설치 스크립트가 깐 것 (install.sh --uninstall이 읽는다)" "What the porchr installer installed (install.sh --uninstall reads this)")
 porchr = "$PV"
 porchr_ui = "$UV"
 porchr_nvim = "$NV"
+porchr_code = "$CV"
 from = "$FROM"
 installed_at = "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 files = [$INSTALLED
@@ -314,8 +322,8 @@ files = [$INSTALLED
 EOF
   mv -f "$RECEIPT.new.$$" "$RECEIPT"
 
-  say "$(m 깔았다 Installed): porchr $PV, porchr-ui $UV, porchr-nvim $NV"
-  say "  $(show "$BIN_DIR")/porchr, $(show "$BIN_DIR")/porchr-ui, $(show "$PLUGINS_DIR")/porchr-nvim/"
+  say "$(m 깔았다 Installed): porchr $PV, porchr-ui $UV, porchr-nvim $NV, porchr-code $CV"
+  say "  $(show "$BIN_DIR")/porchr, $(show "$BIN_DIR")/porchr-ui, $(show "$PLUGINS_DIR")/porchr-nvim/, $(show "$PLUGINS_DIR")/porchr-code/"
   [ -z "$CLAUDE_CODE" ] || say "  $(m "시험한 Claude Code" "Tested with Claude Code"): $CLAUDE_CODE"
 
   if [ "$CORE_RUNNING" = 1 ]; then
@@ -344,7 +352,7 @@ EOF
     say "$(m "claude(Claude Code)가 없다. porchr는 깔린 Claude Code를 쓴다: https://claude.com/claude-code 에서 깔고 로그인한다" \
       "claude (Claude Code) not found. porchr uses an installed Claude Code: install it from https://claude.com/claude-code and log in")"
   fi
-  say "$(m "시작: porchr ui  (처음 켜면 새 세션의 권한 모드를 묻는다)" "Start: porchr ui  (the first time, it asks which permission mode new sessions use)")"
+  say "$(m "시작: porchr ui  (처음 켜면 조작(nvim식·Claude Code식)과 새 세션의 권한 모드를 묻는다)" "Start: porchr ui  (the first time, it asks which controls to use (nvim-like or Claude Code-like) and which permission mode new sessions use)")"
 }
 
 main() {

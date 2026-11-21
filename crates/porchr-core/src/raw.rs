@@ -523,7 +523,7 @@ mod tests {
         d
     }
 
-    /// Q1 (store-format.md 6장): CLI 줄과 바이트까지 같다. 읽었다가 다시 쓰면 바뀌는 것들을 일부러 넣는다
+    /// CLI 줄과 바이트까지 같다 (ADR-0031). 읽었다가 다시 쓰면 바뀌는 것들을 일부러 넣는다
     #[test]
     fn msg_is_the_line_byte_for_byte() {
         let lines = [

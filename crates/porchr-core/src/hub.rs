@@ -474,7 +474,7 @@ impl Hub {
         if !cwd.is_absolute() || !cwd.is_dir() {
             return Err(rpc_err(code::BAD_CWD, t!("hub.cwd_not_dir", locale = loc, path = cwd.display())));
         }
-        // 설정 파일이 망가졌으면 만들 때 알린다 (모드는 세션 옵션이 없으면 처음 띄울 때 정한다, first-run.md 3장 4번)
+        // 설정 파일이 망가졌으면 만들 때 알린다 (모드는 세션 옵션이 없으면 처음 띄울 때 정한다, ADR-0024)
         self.config_in(lang)?;
         let parent = parent.map(|key| self.check_parent(key, &cwd, lang)).transpose()?;
         let (permission_mode, permission_origin) = match &parent {

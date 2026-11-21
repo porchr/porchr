@@ -2,7 +2,7 @@
 
 # porchr
 
-코딩 에이전트 CLI를 UI와 떼어서 부린다. porchr는 이미 쓰는 에이전트 CLI(지금은 Claude Code)를 헤드리스 데이터 모드로 띄우고, 모든 세션을 코어 데몬에 두고, 어느 UI든 거기에 붙게 한다. 기본 UI인 [porchr-ui](https://github.com/porchr/porchr-ui)가 터미널에 대화를 그리고, 기본 플러그인 [porchr-nvim](https://github.com/porchr/porchr-nvim)이 nvim식 키를 준다.
+코딩 에이전트 CLI를 UI와 떼어서 부린다. porchr는 이미 쓰는 에이전트 CLI(지금은 Claude Code)를 헤드리스 데이터 모드로 띄우고, 모든 세션을 코어 데몬에 두고, 어느 UI든 거기에 붙게 한다. 기본 UI인 [porchr-ui](https://github.com/porchr/porchr-ui)는 터미널에 그리는 엔진이다: 화면은 기본 화면 묶음 [porchr-code](https://github.com/porchr/porchr-code)가, 키는 처음 실행 때 고르는 조작 플러그인이 정한다 (nvim식 [porchr-nvim](https://github.com/porchr/porchr-nvim), 또는 porchr-code의 normal 조작: Claude Code처럼 모드 없이).
 
 - **UI를 꺼도 에이전트는 계속 돈다.** 다시 켜거나 다른 UI로 붙어서 하던 데서 잇는다. 여러 세션이 같이 돌고, 세션 트리·세션 고르기 창·알림이 어느 세션이 답을 기다리는지 알려 준다.
 - **에이전트가 낸 것은 고치지도 빼지도 않는다.** porchr가 바꾸는 것은 메시지가 보이는 모양뿐이다. porchr가 에이전트 입력에 더하는 것은 [아래 표](#porchr가-claude에-더하는-것)에 있고 띄울 때마다 기록에 남는다 ([PHILOSOPHY.ko.md](PHILOSOPHY.ko.md)).
@@ -15,8 +15,11 @@
 | 저장소 | 무엇 |
 |---|---|
 | **porchr** (여기) | 코어 데몬과 `porchr` CLI, 설치 스크립트, 설계 기록 |
-| [porchr-ui](https://github.com/porchr/porchr-ui) | 터미널 UI이자 플러그인 플랫폼 (`porchr ui`) |
-| [porchr-nvim](https://github.com/porchr/porchr-nvim) | 기본 플러그인: porchr-ui를 nvim/LazyVim식 키로 |
+| [porchr-ui](https://github.com/porchr/porchr-ui) | 터미널 UI (`porchr ui`): 그리는 엔진이자 플러그인 플랫폼. 대화 글과 입력 글을 그리고, 나머지 화면과 키는 플러그인이 정한다 |
+| [porchr-code](https://github.com/porchr/porchr-code) | 기본 화면 묶음: 배치, 세션 트리, 맥락 보드, 상태 줄, 답 창, 고르기 창, 테마, 그리고 normal 조작 플러그인 (Claude Code처럼 모드 없이) |
+| [porchr-nvim](https://github.com/porchr/porchr-nvim) | 조작 플러그인: nvim/LazyVim식 키 (고른 것이 없을 때의 기본) |
+
+porchr-ui와 플러그인이 일을 나누는 법: [ADR-0039](docs/adr/0039-ui-engine-plugin-screens.md)
 
 ## 설치
 
@@ -27,17 +30,17 @@
   curl -fsSL https://github.com/porchr/porchr/releases/latest/download/install.sh | sh
   ```
   판을 고르려면 `| sh -s -- --version 0.1.0`.
-  - `~/.local/bin/porchr`, `~/.local/bin/porchr-ui`, `~/.local/share/porchr/plugins/porchr-nvim/`에 깐다 (체크섬을 본다). 깐 것 목록은 `~/.local/share/porchr/install.toml`
-  - 셸 설정 파일, `~/.config`, 기록은 건드리지 않는다. `~/.local/bin`이 `PATH`에 없으면 더할 줄을 보여 준다. 이미 링크로 둔 것(개발 빌드 등)은 건너뛴다
-  - **업그레이드:** 다시 돌린다. **돌고 있는 코어는 건드리지 않는다** (끄면 도는 턴이 끊긴다). 깐 판과 도는 판이 다르면 설치 스크립트, `porchr status`, porchr-ui 에이전트 줄이 알린다. 도는 턴이 없을 때 `porchr stop` 하면 다음 `porchr ui`가 새 코어를 띄운다
+  - `~/.local/bin/porchr`, `~/.local/bin/porchr-ui`와 플러그인 `~/.local/share/porchr/plugins/porchr-nvim/`·`~/.local/share/porchr/plugins/porchr-code/`에 깐다 (체크섬을 본다). 깐 것 목록은 `~/.local/share/porchr/install.toml`
+  - 셸 설정 파일, `~/.config`, 기록은 건드리지 않는다. `~/.local/bin`이 `PATH`에 없으면 더할 줄을 보여 준다. 이미 링크로 둔 것(개발 빌드 등), 이 스크립트가 깔지 않은 플러그인 폴더, git 작업본(`.git`)은 건너뛴다
+  - **업그레이드:** 다시 돌린다. **돌고 있는 코어는 건드리지 않는다** (끄면 도는 턴이 끊긴다). 깐 판과 도는 판이 다르면 설치 스크립트, `porchr status`, porchr-ui가 알린다. 도는 턴이 없을 때 `porchr stop` 하면 다음 `porchr ui`가 새 코어를 띄운다
   - **지우기:** `curl -fsSL …/install.sh | sh -s -- --uninstall`. 깐 것만 지운다. 기록(`~/.local/state/porchr`)과 설정(`~/.config/porchr`)은 남기고 그것까지 지우는 명령을 보여 준다. 코어가 돌고 있으면 지우지 않고 멈춘다
-  - **소스에서 (Linux는 이것만):** `curl -fsSL https://github.com/porchr/porchr/releases/latest/download/install.sh | sh -s -- --from-source`는 세 저장소를 그 판의 태그로 받아 `cargo build --release --locked` 한다 (cargo·git이 있어야 한다). `--source-dir <폴더>`는 그 폴더에 나란히 받아 둔 세 저장소를 그대로 빌드한다
+  - **소스에서 (Linux는 이것만):** `curl -fsSL https://github.com/porchr/porchr/releases/latest/download/install.sh | sh -s -- --from-source`는 네 저장소(porchr, porchr-ui, porchr-nvim, porchr-code)를 그 판의 태그로 받아 `cargo build --release --locked` 한다 (cargo·git이 있어야 한다). `--source-dir <폴더>`는 그 폴더에 나란히 받아 둔 네 저장소를 그대로 빌드한다
   - Gatekeeper: curl·brew로 받은 파일에는 격리 표시가 붙지 않아 서명 없는 바이너리가 그대로 돈다. 브라우저로 받은 묶음은 격리 표시가 붙어 막힌다. 설치 스크립트를 쓴다
 - **Homebrew:**
   ```sh
   brew install porchr/tap/porchr
   ```
-  formula 하나가 porchr·porchr-ui·porchr-nvim을 같이 깐다. `brew upgrade porchr`도 도는 코어를 건드리지 않고, `brew uninstall porchr`도 기록과 설정을 남긴다. (짧은 이름 `brew install porchr`는 homebrew-core에 들어간 뒤다)
+  formula 하나가 porchr·porchr-ui·porchr-nvim·porchr-code를 같이 깐다 (플러그인은 `<prefix>/share/porchr/plugins/`에). `brew upgrade porchr`도 도는 코어를 건드리지 않고, `brew uninstall porchr`도 기록과 설정을 남긴다. (짧은 이름 `brew install porchr`는 homebrew-core에 들어간 뒤다)
 - 기계가 읽는 상태: `porchr status --json` (`{porchr, core: {running, version, protocol, agents}, sessions, inTurn, socket, state}`)
 
 더 자세히: [ADR-0029](docs/adr/0029-install-and-release.md)
@@ -51,9 +54,9 @@ cd ~/my-project
 porchr ui
 ```
 
-처음에는 porchr-ui가, 조작 플러그인이 둘 이상 깔려 있으면 어떤 조작으로 쓸지(nvim식 porchr-nvim, 또는 화면 묶음의 normal 조작: Claude Code처럼 모드 없이. 나중에 `porchr setup --keymap <이름>`이나 porchr-ui에서 바꾼다) 먼저 묻고, 새 세션을 어떤 권한 모드로 띄울지 묻는다: manual, auto, bypass (bypass 줄에는 Claude Code 자신의 경고가 있다). 추천 표시는 없다. 사용자가 고른다. 나중에 `porchr setup`이나 porchr-nvim `<leader>ap`으로 바꾼다. Esc는 아무것도 기억하지 않고 다음에 다시 묻는다. 그동안은 claude 자기 설정대로 돈다.
+처음에는 porchr-ui가 창 하나에서 둘을 묻는다. 먼저, 조작 플러그인이 둘 이상 깔려 있고(설치 스크립트와 Homebrew는 porchr-nvim과 porchr-code의 normal 조작을 깐다) `[ui] plugins`도 `--plugin`도 그것을 적지 않았으면 어떤 조작으로 쓸지: nvim식 porchr-nvim, 또는 porchr-code의 normal 조작 (Claude Code처럼 모드 없이). 그다음 새 세션을 어떤 권한 모드로 띄울지: manual, auto, bypass (bypass 줄에는 Claude Code 자신의 경고가 있다). 추천 표시는 없다. 사용자가 고른다. Esc는 아무것도 기억하지 않는다: 조작은 porchr-nvim 그대로이고, 권한 모드는 다음에 켤 때 다시 묻는다 (그동안은 claude 자기 설정대로 돈다). 나중에 `porchr setup --keymap <이름>`과 `porchr setup`으로, 또는 porchr-ui에서 바꾼다: porchr-nvim은 `<leader>ak`·`<leader>ap`, normal 조작은 `Ctrl+X k`·`Ctrl+X p`.
 
-그다음 입력창에 질문을 쓰고 Enter. porchr-nvim(기본)에서는 `Space`를 누르고 잠깐 기다리면 다음 키가 뜨고, `<leader>sk`로 모든 키를 본다. porchr-ui 안내는 [그 README](https://github.com/porchr/porchr-ui/blob/main/README.ko.md), 키는 [porchr-nvim README](https://github.com/porchr/porchr-nvim/blob/main/README.ko.md)에 있다.
+그다음 입력창에 질문을 쓰고 Enter. porchr-nvim에서는 `Space`를 누르고 잠깐 기다리면 다음 키가 뜨고, `<leader>sk`로 모든 키를 본다. normal 조작에서는 빈 입력창의 `?`가 키 목록이고, porchr 기능은 `Ctrl+X` 아래에 있다 (잠깐 기다리면 뜬다). porchr-ui 안내는 [그 README](https://github.com/porchr/porchr-ui/blob/main/README.ko.md), 키는 [porchr-nvim README](https://github.com/porchr/porchr-nvim/blob/main/README.ko.md)와 [porchr-code README](https://github.com/porchr/porchr-code/blob/main/README.ko.md)에 있다 (porchr-code README는 화면도 설명한다: 세션 트리, 맥락 보드, 상태 줄 …).
 
 셸에서도 같은 세션을 다룬다:
 
@@ -81,11 +84,11 @@ lang = "ko"                          # "en" 또는 "ko". 없으면 영어 (셸 �
 default_permission_mode = "auto"     # 처음 실행 답보다 이긴다
 
 [ui]
-theme = "catppuccin-mocha"           # terminal(기본) · catppuccin-mocha · catppuccin-latte · 내 테마
+theme = "catppuccin-mocha"           # terminal(porchr-code의 기본) · catppuccin-mocha · catppuccin-latte · 내 테마
 notify = "osc9"                      # bell(기본) · osc9 · osc777 · off
 ```
 
-porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 기본 플러그인 뒤에 읽는다 ([ADR-0027](docs/adr/0027-user-lua-and-options.md)).
+porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 플러그인 뒤에 읽는다 ([ADR-0027](docs/adr/0027-user-lua-and-options.md)).
 
 ## 코어가 하는 것
 
@@ -205,7 +208,7 @@ porchr는 Claude Code의 파일을 **읽기만 한다** (고쳐 쓰지 않는다
 
 ## 하지 않는 것
 
-- 화면 그리기 (porchr-ui와 다른 UI가 한다)
+- 화면 그리기 (porchr-ui와 그 플러그인, 다른 UI가 한다)
 - LLM API 직접 호출, 로그인 토큰 다루기
 - Claude Code 깔기·업데이트·설정
 - 사용자 대신 권한 요청 승인
@@ -217,7 +220,8 @@ porchr는 Claude Code의 파일을 **읽기만 한다** (고쳐 쓰지 않는다
 
 - **native 모드:** 코어가 쥔 PTY에서 에이전트의 원래 TUI를 돌리고 `porchr attach`로 본다
 - 다른 에이전트 CLI (Codex, Grok, …) 어댑터
-- porchr-ui의 안정된 플러그인 API (그때까지는 바뀔 수 있다)
+- porchr-ui의 안정된 플러그인 API (그때까지 플러그인 API 3은 바뀔 수 있다. 안내는 [porchr-ui docs/plugin-api.ko.md](https://github.com/porchr/porchr-ui/blob/main/docs/plugin-api.ko.md))
+- porchr-ui 플러그인의 그림과 소리 (배경, 대화 창 안의 그림 상자, 이벤트에 따른 소리) ([ADR-0039](docs/adr/0039-ui-engine-plugin-screens.md))
 - 흐름 틀 여러 개 가운데 고르기, 단계 건너뛰기 승인, 앞 단계로 돌아가기, 흐름마다 git 브랜치·worktree: 써 본 뒤 정한다 ([ADR-0036](docs/adr/0036-flow-handoff.md)). 지금 틀은 이름과 차례의 제안이고 차례를 강제하지 않는다
 - 작업 DAG·작업 상태 모델 (무엇을 나눠 맡길지를 porchr가 가지게 된다): 쓸 일이 생기면 다시 본다 ([ADR-0035](docs/adr/0035-session-orchestration.md))
 

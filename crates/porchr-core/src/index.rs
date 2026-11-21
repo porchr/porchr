@@ -127,7 +127,7 @@ impl SearchIndex for NoIndex {
     }
 }
 
-/// 같은 시험 묶음을 구현마다 돌린다 (p1-plan 5장 계약 시험). 구현 crate의 시험에서 부른다
+/// 같은 시험 묶음을 구현마다 돌린다 (계약 시험). 구현 crate의 시험에서 부른다
 pub mod contract {
     use super::*;
 
@@ -207,7 +207,7 @@ pub mod search_contract {
         assert!(idx.query(&q("보드")).unwrap().is_empty());
     }
 
-    /// 글자 그대로: 낱말 가운데, 조사가 붙은 말, 한두 글자 말, 묶은 말, 대소문자 (search.md 2장 표)
+    /// 글자 그대로: 낱말 가운데, 조사가 붙은 말, 한두 글자 말, 묶은 말, 대소문자 (한국어 검색은 낱말을 자르지 않고 글자 그대로 찾는다)
     fn finds_text_as_written(idx: &dyn SearchIndex) {
         idx.clear_docs().unwrap();
         let docs = [

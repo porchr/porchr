@@ -2,13 +2,13 @@
 
 ## Reporting a vulnerability
 
-**Don't open a public issue.** Report it privately with GitHub's "Report a vulnerability" button in the Security tab of the affected repository ([porchr](https://github.com/porchr/porchr/security), [porchr-ui](https://github.com/porchr/porchr-ui/security), [porchr-nvim](https://github.com/porchr/porchr-nvim/security)). If you are not sure which one, use porchr.
+**Don't open a public issue.** Report it privately with GitHub's "Report a vulnerability" button in the Security tab of the affected repository ([porchr](https://github.com/porchr/porchr/security), [porchr-ui](https://github.com/porchr/porchr-ui/security), [porchr-nvim](https://github.com/porchr/porchr-nvim/security), [porchr-code](https://github.com/porchr/porchr-code/security)). If you are not sure which one, use porchr.
 
 Please include the porchr version (`porchr --version`), what an attacker can do, and how to reproduce it. porchr has one maintainer, so replies are best effort; you will hear back before anything is published.
 
 ## Scope
 
-In scope: the core daemon (its socket, session files, the MCP server it gives Claude), the `porchr` CLI, the install script and release archives, porchr-ui (including how it loads plugins and `init.lua`), and porchr-nvim.
+In scope: the core daemon (its socket, session files, the MCP server it gives Claude), the `porchr` CLI, the install script and release archives, porchr-ui (including how it loads plugins and `init.lua`), porchr-nvim, and porchr-code.
 
 Not in scope:
 
@@ -24,13 +24,13 @@ Only the latest release gets fixes while porchr is 0.x.
 
 ## 취약점 신고
 
-**공개 이슈로 올리지 않는다.** 그 저장소 Security 탭의 "Report a vulnerability"(GitHub 비공개 신고)로 알린다 ([porchr](https://github.com/porchr/porchr/security), [porchr-ui](https://github.com/porchr/porchr-ui/security), [porchr-nvim](https://github.com/porchr/porchr-nvim/security)). 어느 저장소인지 모르겠으면 porchr로.
+**공개 이슈로 올리지 않는다.** 그 저장소 Security 탭의 "Report a vulnerability"(GitHub 비공개 신고)로 알린다 ([porchr](https://github.com/porchr/porchr/security), [porchr-ui](https://github.com/porchr/porchr-ui/security), [porchr-nvim](https://github.com/porchr/porchr-nvim/security), [porchr-code](https://github.com/porchr/porchr-code/security)). 어느 저장소인지 모르겠으면 porchr로.
 
 porchr 판(`porchr --version`), 공격하는 쪽이 무엇을 할 수 있는지, 재현하는 법을 적어 준다. 관리하는 사람이 한 명이라 답은 할 수 있는 만큼이다. 무엇이든 공개하기 전에 먼저 답한다.
 
 ## 범위
 
-범위 안: 코어 데몬(소켓, 세션 파일, Claude에게 주는 MCP 서버), `porchr` CLI, 설치 스크립트와 릴리스 묶음, porchr-ui(플러그인과 `init.lua`를 읽는 방식 포함), porchr-nvim.
+범위 안: 코어 데몬(소켓, 세션 파일, Claude에게 주는 MCP 서버), `porchr` CLI, 설치 스크립트와 릴리스 묶음, porchr-ui(플러그인과 `init.lua`를 읽는 방식 포함), porchr-nvim, porchr-code.
 
 범위 밖:
 

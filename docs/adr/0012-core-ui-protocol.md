@@ -5,9 +5,8 @@
 ## 맥락
 - ADR-0004는 P0 한정으로 Unix 소켓 + 줄 단위 JSON-RPC 2.0을 골랐다. P0에서 불편한 점이 없었다
 - 0.1.0에는 화면 프레임이 없다 (ADR-0010). gRPC의 큰 장점(`bytes` 필드, 흐름 제어)을 쓸 곳이 없다
-- Claude Code mod는 쓰지 않기로 해서, 계획 4장이 꼽은 gRPC의 단점 하나("mod는 gRPC를 못 쓴다")는 상관없어졌다
+- Claude Code mod는 쓰지 않기로 해서, 처음 계획이 꼽은 gRPC의 단점 하나("mod는 gRPC를 못 쓴다")는 상관없어졌다
 - 저장소를 나눠서(ADR-0011) 프로토콜이 `porchr`와 `porchr-ui` 사이의 공개 계약이 됐다. 스키마를 한 곳에 두는 법과 버전 규칙이 필요하다
-- 비교는 `post-p0-review.md` 7장 2번
 
 ## 결정
 - **전송:** ADR-0004 그대로. Unix 소켓(ADR-0008), 한 줄에 JSON-RPC 2.0 메시지 하나, 한 연결에 여러 요청, 이벤트는 알림으로 밀어 주고 `after_seq`로 메운다
@@ -21,13 +20,13 @@
 
 ## 근거
 - P0 그대로라 다시 짤 것이 적다
-- `nc`·`jq`로 바로 본다. 스크립트와 훅에서 쓰기 쉽다 (계획 8장 "조합 가능")
+- `nc`·`jq`로 바로 본다. 스크립트와 훅에서 쓰기 쉽다 ("조합 가능" 원칙)
 - 에이전트 쪽(Claude stream-json, ACP, MCP)도 JSON이라 같은 도구를 쓴다
 - porchr-ui는 `proto` crate 타입을 그대로 써서 코드 생성이 필요 없다. 다른 언어 UI는 JSON Schema로 타입을 만든다
 - codex app-server가 같은 길을 간다: Rust 타입이 원본이고 `schemars`로 JSON Schema, `ts-rs`로 TypeScript 타입을 만든다. herdr도 줄 단위 JSON에 공개 JSON Schema를 둔다
 
 ## 버린 대안
-- protobuf 원본 + gRPC·JSON 둘 다 (계획 4장의 원래 추천): 설정에 1~2주가 들고, 0.1.0에서는 장점 대부분을 안 쓴다. gRPC와 JSON 두 형식을 같이 시험해야 하고, Rust 타입이 생성 코드라 다루기 어렵다
+- protobuf 원본 + gRPC·JSON 둘 다 (처음 계획의 추천): 설정에 1~2주가 들고, 0.1.0에서는 장점 대부분을 안 쓴다. gRPC와 JSON 두 형식을 같이 시험해야 하고, Rust 타입이 생성 코드라 다루기 어렵다
 - msgpack-RPC (Neovim 방식): `nc`·`jq`로 못 보고, 0.1.0에는 실을 바이너리가 없다
 
 ## 결과

@@ -10,7 +10,7 @@
 //! # 둘 다 없으면 넘기지 않는다 (claude 자기 설정, ADR-0009·0024)
 //! # default_permission_mode = "auto"   # acceptEdits | auto | bypassPermissions | manual | dontAsk | plan
 //! # 턴이 끝나면 다음 질문을 짐작해 입력창에 흐리게 보인다 (claude --prompt-suggestions). 같은 모델로 만들어 사용량이
-//! # 조금 더 든다. 기본 true (사용자 결정 2026-11-04, ui-overhaul.md 17장)
+//! # 조금 더 든다. 기본 true (사용자 결정 2026-11-04)
 //! # prompt_suggestions = false
 //! # 세션의 첫 질문을 보내면 claude에 세션 제목을 한 번 물어 세션 이름으로 쓴다 (generate_session_title: 작은 모델 호출 하나,
 //! # Claude Code 기록에도 ai-title로 남는다). 첫 질문은 이름이 되지 않는다: 끄면 이름이 없고 화면은 세션 id. 사용자가 정한 이름이

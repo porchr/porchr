@@ -1,4 +1,4 @@
-//! 차분 시험 (search.md 7장): 실제 기록으로 만든 문서와 여러 검색어로, SQLite 검색 결과가
+//! 차분 시험: 실제 기록으로 만든 문서와 여러 검색어로, SQLite 검색 결과가
 //! 색인 없이 찾는 단순 구현(`search::matches_all` + 최신 순)과 같은지 본다. 정답 기준에 사람이 적은 예가 없다.
 //!
 //! - 기록: `fixtures/claude/*.jsonl` (녹음한 claude 출력을 porchr-claude로 이벤트로 바꾼 것)

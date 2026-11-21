@@ -5,8 +5,8 @@
 ## 맥락
 - ADR-0003은 공통 이벤트를 ACP `session/update` 모양으로 두자고 제안했다. 근거 하나는 "Grok이 원래 ACP라 어댑터가 작다"였는데, Grok이 0.1.0에서 빠졌다 (ADR-0010)
 - 이벤트 모양이 공개 계약이 됐다. 프로토콜(ADR-0012)로 다른 UI에, 플러그인 API(`porchr.on(event_kind, fn)`, ADR-0007)로 플러그인 제작자에게 나간다. 나중에 바꾸면 UI·저장소·플러그인이 다 바뀐다
-- ACP가 2026년에 자랐다: Rust·TS SDK 1.0, 레지스트리, 메시지 id, `usage_update`, 세션 설정 옵션, `session/resume`, elicitation이 v1에서 안정됐다. v2는 초안이다 (2026-07-20). 조사는 `post-p0-review.md` 7장 4번
-- P0에서 Claude stream-json → ACP 모양 변환을 이미 짰다 (`p0/crates/core/src/normalize.rs`, 표는 `p0-prototype.md` 6장)
+- ACP가 2026년에 자랐다: Rust·TS SDK 1.0, 레지스트리, 메시지 id, `usage_update`, 세션 설정 옵션, `session/resume`, elicitation이 v1에서 안정됐다. v2는 초안이다 (2026-07-20)
+- P0에서 Claude stream-json → ACP 모양 변환을 이미 짰다
 
 ## 결정
 - **봉투:** ADR-0003 그대로. `{seq, session_id, ts, kind, payload}`. seq는 세션마다 1부터 늘고 2^53을 넘지 않는다
@@ -22,11 +22,11 @@
 - **ACP의 성장:** Claude 고유 기능(질문, 모델 바꾸기, 슬래시 명령, 사용량) 대부분을 ACP 모양으로 담을 수 있어서 porchr 확장이 줄어든다
 - **나중의 길:** porchr가 ACP 서버가 되어 Zed·JetBrains가 porchr에 붙거나, ACP 에이전트를 직접 부리기 쉽다
 - 변환은 P0에서 이미 짰다
-- 타입을 우리가 가지면 ACP SDK의 버전 변경이 곧 우리 프로토콜 버전 변경이 되지 않는다 (`post-p0-review.md` 3장: 바꿀 수도 있는 의존은 가장자리에 둔다)
+- 타입을 우리가 가지면 ACP SDK의 버전 변경이 곧 우리 프로토콜 버전 변경이 되지 않는다 (바꿀 수도 있는 의존은 가장자리에 둔다)
 
 ## 버린 대안
 - Claude에 가까운 porchr 자체 모양: 0.1.0에는 가장 단순하지만, 다른 에이전트를 붙일 때 공개 계약을 다시 짜야 하고 벤더 중립 목표와 어긋난다
-- 정규화하지 않고 Claude 원본을 UI로: UI와 플러그인이 Claude 형식에 묶이고, Claude 버전이 바뀔 때마다 깨진다 (계획 11장 위험 1)
+- 정규화하지 않고 Claude 원본을 UI로: UI와 플러그인이 Claude 형식에 묶이고, Claude 버전이 바뀔 때마다 깨진다
 - ACP 메시지를 그대로 쓰기 (ADR-0003에서 버림): 여러 UI, 권한 공유, seq를 담을 곳이 없다
 - ACP Rust SDK 타입을 공개 계약에 그대로 쓰기: SDK 버전이 바뀔 때마다 우리 프로토콜 버전이 바뀐다
 
@@ -39,7 +39,7 @@
 ## 추가 (2026-11-02, P1 단계 1): 사용자에게 묻기
 - 에이전트의 질문(Claude `AskUserQuestion`)은 ACP v1 `elicitation/create`(form 모드) 모양의 porchr 이벤트 `elicitation_request`·`elicitation_resolved`로 낸다. 답은 `session.elicitation.respond`. 권한 요청처럼 여러 UI가 보고 아무나 답한다
 - 계획 승인(Claude `ExitPlanMode`)은 권한 요청으로 둔다 (승인 / 승인하고 편집은 묻지 않기 / 거절)
-- 근거와 실제 claude 확인: `p1-plan.md` 13장
+- 실제 claude로 확인했다 (녹화 `fixtures/claude/ask_user_question.jsonl`·`exit_plan_mode.jsonl`)
 
 ## 다시 볼 때
 - ACP v2가 안정될 때

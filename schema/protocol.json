@@ -1324,7 +1324,7 @@
           "items": {
             "$ref": "#/$defs/McpServerStatus"
           },
-          "description": "MCP 서버와 연결 상태. 첫 턴에는 `pending`일 수 있다 (post-p0-review 8-1)"
+          "description": "MCP 서버와 연결 상태. 첫 턴에는 `pending`일 수 있다 (MCP 서버가 첫 턴 뒤에 붙을 수 있다)"
         },
         "agentVersion": {
           "type": [

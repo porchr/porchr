@@ -40,7 +40,7 @@
             "string",
             "null"
           ],
-          "description": "CLI에 넘길 권한 모드 (ADR-0009). 세션 옵션이면 만들 때, 아니면 claude를 처음 띄울 때 정한다 (ADR-0024,\nfirst-run.md 3장 4번). 이어가기로 다시 띄울 때도 같은 값을 쓴다"
+          "description": "CLI에 넘길 권한 모드 (ADR-0009). 세션 옵션이면 만들 때, 아니면 claude를 처음 띄울 때 정한다 (ADR-0024).\n이어가기로 다시 띄울 때도 같은 값을 쓴다"
         },
         "permissionOrigin": {
           "anyOf": [

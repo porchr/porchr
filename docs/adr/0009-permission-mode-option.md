@@ -3,10 +3,10 @@
 - 상태: **확정** (2026-10-31 사용자 확인. ADR-0002의 "권한 모드는 인자로 바꾸지 않는다"를 대체한다). **예외: porchr 자기 보드 도구는 묻지 않는다 (0020, 2026-11-04)** **예외에 조율 도구 가운데 읽기만 하는 둘을 더함 (0035, 2026-11-11: "추가 (2026-11-11)")**
 
 ## 맥락
-- Orca는 기본으로 권한 우회 플래그를 붙인다 (계획 4장). herdr는 붙이지 않는다 (소스에 `dangerously-skip-permissions`, `bypassPermissions`가 없다, 2026-10-31 확인)
+- Orca는 기본으로 권한 우회 플래그를 붙인다. herdr는 붙이지 않는다 (소스에 `dangerously-skip-permissions`, `bypassPermissions`가 없다, 2026-10-31 확인)
 - 이 도구들에 익숙한 사용자는 확인 없이 도는 쪽을 편하게 여길 수 있다 (사용자 의견)
 - 반면 porchr는 오케스트레이션이라, 한 에이전트가 읽은 내용 속의 프롬프트 인젝션이 다른 에이전트의 명령 실행까지 관문 없이 이어질 수 있다. UI를 꺼도 에이전트가 돌아서(ADR-0001) 아무도 안 볼 때가 많다
-- 계획 8장 원칙: 기본값은 안전 쪽, 속도와 힘은 설정으로 켠다
+- 원칙: 기본값은 안전 쪽, 속도와 힘은 설정으로 켠다
 
 ## 결정
 - **기본은 넘기지 않는다.** 그러면 Claude settings.json(전역·프로젝트)이 정한다. 이 Mac은 전역이 `auto`라서 porchr 세션도 auto로 돈다
@@ -30,7 +30,7 @@
 - 인자를 아예 안 넘기기(ADR-0002 원래 결정): 세션마다 다르게 돌리고 싶을 때 settings.json을 고쳐야 한다
 
 ## 결과 (2026-10-31 확인)
-- 가짜 claude 시험: 세션 옵션 > 설정 > 없음 순서, 모르는 값·오타 거절, 이어가기도 같은 모드 (`p0/tests/e2e_fake.sh`)
+- 가짜 claude 시험: 세션 옵션 > 설정 > 없음 순서, 모르는 값·오타 거절, 이어가기도 같은 모드
 - 실제 claude: `manual`을 넘기면 `init`에 `default`로 나온다 (CLI의 manual = settings.json의 default). `bypassPermissions`는 다른 플래그 없이 켜졌다. 이 Mac은 settings.json에 `skipDangerousModePermissionPrompt: true`가 있어서, 다른 사용자도 그런지는 **[미확인]**
 - 어느 모드든 권한 응답 통로(2단계)는 필요하다. auto도 위험한 동작은 묻고, 질문(`AskUserQuestion`)과 계획 승인(`ExitPlanMode`)도 같은 통로로 온다
 

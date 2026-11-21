@@ -36,3 +36,34 @@ ghostty +show-face --string="한글⤷"
 ```
 
 macOS에서 `ghostty`가 `PATH`에 없으면 `/Applications/Ghostty.app/Contents/MacOS/ghostty`로 부른다.
+
+## 다음 질문 추천이 안 뜬다
+
+**증상:** 턴이 끝나도 빈 입력창에 흐린 다음 질문 추천(Tab으로 받는 글)이 뜨지 않는다. 잘 뜨다가 며칠씩 안 뜨기도 한다.
+
+**porchr가 버린 것이 아니다:** 추천은 Claude Code가 턴 끝에 만들어 보내는 줄(`prompt_suggestion`)이고, porchr-ui는 온 것을 그대로 보인다. 그 세션의 원본 기록에 그 줄이 없으면 Claude Code가 만들지 않은 것이다:
+
+```sh
+porchr raw <세션> | grep -c '"type":"prompt_suggestion"'
+```
+
+**원인 (Claude Code가 만들지 않는 때):** porchr는 claude를 띄울 때 `--prompt-suggestions true`를 넘긴다 (`[claude] prompt_suggestions = false`면 넘기지 않는다). 그래도 Claude Code 2.1.330은 이럴 때 추천을 만들지 않는다 (그 실행 파일에서 확인했다. 판이 바뀌면 달라질 수 있다):
+
+- **구독 사용량 상태가 `allowed`가 아닐 때:** 한도에 가까운 경고 구간(`allowed_warning`)이나 한도에 닿았을 때(`rejected`). 7일 창의 경고 구간이면 그 창이 풀릴 때까지 며칠씩 이어진다. 가장 흔한 까닭이다
+- 대화 앞머리 (Claude의 응답 메시지가 둘 되기 전: 도구를 쓰지 않은 첫 턴 끝 등), 직전 응답이 API 오류일 때
+- plan 모드일 때, 답을 기다리는 권한 요청이 있을 때
+- 그 턴이 추가 사용량(usage credits)으로 과금될 때
+- 프롬프트 캐시가 식었을 때 (직전 응답에서 캐시에 들지 않은 입력이나 새로 쓴 캐시가 많을 때 등)
+- 만든 추천을 Claude Code가 걸러 낼 때 (너무 짧거나 길다, 여러 문장, 꾸밈, 평가하는 말, Claude 자신의 말투 등), 모델이 뻔한 다음 질문이 없다고 볼 때
+
+**확인:** 사용량 상태는 `porchr usage`의 `상태` 줄이나 창 줄 끝으로 본다 (porchr-ui는 구독 사용량 창, 동작 `usage.view`). 설정 파일 `lang = "ko"`일 때:
+
+```
+claude  받은 때 11-22 07:56 · 세션 3f2a9c1b · 코어가 물은 값 (get_usage)
+  상태 allowed_warning (가장 가까운 한도 seven_day)
+  seven_day   81%  풀리는 때 11-26 02:00  allowed_warning
+```
+
+`allowed_warning`이나 `rejected`면 이 때문이다.
+
+**해결:** 사용량 창이 풀리면(`풀리는 때`) 다시 뜬다. Claude Code는 경고 구간(`allowed_warning`)에서도 추천을 만들게 하는 환경 변수 `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true`를 읽는다 (2.1.330). porchr는 이 변수를 정하지 않고, `CLAUDE*` 환경 변수는 claude에 넘기지 않는다. 쓰려면 설정 파일 `[claude] pass_env`에 그 이름을 적고, 코어를 띄우는 환경에 그 변수를 둔 뒤 코어를 다시 띄운다 (값은 코어의 환경에서 온다, [설정 안내](config.ko.md)). 추천 하나도 모델 호출이라, 한도에 가까운 때 사용량이 조금 더 든다.

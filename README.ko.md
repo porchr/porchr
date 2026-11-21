@@ -45,7 +45,7 @@ porchr-ui와 플러그인이 일을 나누는 법: [ADR-0039](docs/adr/0039-ui-e
 
 더 자세히: [ADR-0029](docs/adr/0029-install-and-release.md)
 
-문제가 생기면: [docs/troubleshooting.ko.md](docs/troubleshooting.ko.md) (터미널이 한글을 엉뚱한 기호로 그릴 때 등)
+문제가 생기면: [docs/troubleshooting.ko.md](docs/troubleshooting.ko.md) (터미널이 한글을 엉뚱한 기호로 그릴 때, 다음 질문 추천이 안 뜰 때 등)
 
 ## 처음 써 보기
 
@@ -136,7 +136,7 @@ PHILOSOPHY.ko.md 3번: porchr가 에이전트 입력에 더하는 것(인자, �
 | `replay_user_messages` | `--replay-user-messages` | 늘. Claude Code가 받은 user 메시지를 표준 출력에 되돌린다: 다른 Claude 세션이 `SendMessage`로 보낸 글은 이 되돌림으로만 출력에 실린다 (위 "세션 사이의 조율"). porchr가 보낸 질문·답의 되돌림은 이벤트로 내지 않는다 (원본에는 남는다) |
 | `permission_mode` | `--permission-mode <모드>` | 정한 모드가 있을 때. 세션 옵션(`porchr new --permission-mode`) → 설정 파일(`[claude] default_permission_mode`) → 처음 실행 답(`porchr setup`, porchr-ui 처음 실행 창) 순서, 셋 다 없으면 넘기지 않는다 ([ADR-0009](docs/adr/0009-permission-mode-option.md), [ADR-0024](docs/adr/0024-first-run-permission-mode.md)). 세션 옵션이 없으면 claude를 처음 띄울 때 정해 세션에 남긴다. 이어가기도 같은 모드이고, 세션 안에서 모드를 바꿨으면(Shift+Tab, 계획 모드 끝) claude가 마지막으로 알린 모드를 넘긴다 (Claude Code의 `--resume`이 마지막 모드를 잇는 것과 같게, claude의 `default`는 `manual`로). 갈래의 `origin`에 정한 곳(`session`·`config`·`setup`·`agent` = 세션 안에서 바꾼 것) |
 | `allow_bypass` | `--allow-dangerously-skip-permissions` | bypass로 정한 세션을 세션 안에서 바꾼 모드(Shift+Tab)로 이어갈 때만. bypass를 켜지 않고 Shift+Tab으로 다시 고를 수만 있게 둔다 (그렇게 띄운 프로세스만 bypass로 바꿀 수 있다). 갈래의 `origin`은 bypass로 정한 곳 |
-| `prompt_suggestions` | `--prompt-suggestions true` | 기본 켬. `[claude] prompt_suggestions = false`로 끈다 |
+| `prompt_suggestions` | `--prompt-suggestions true` | 기본 켬. `[claude] prompt_suggestions = false`로 끈다. Claude Code가 늘 만들지는 않는다 ([문제 해결](docs/troubleshooting.ko.md#다음-질문-추천이-안-뜬다)) |
 | `mcp_config` | `--mcp-config {"mcpServers":{"porchr":{"type":"stdio","command":<porchr>,"args":["mcp","--session",<id>,"--socket",<소켓>,"--launch",<실행 id>]}}}`, sub는 끝에 `"--sub"` | 늘 (맥락 보드·세션 조율·흐름). `--launch`는 이 실행의 id: `/clear` 뒤에도 도구가 그 프로세스가 지금 붙은 세션으로 간다. `--sub`면 `session_spawn`·`flow_handoff`를 내놓지 않는다 |
 | `allowed_tools` | `--allowedTools mcp__porchr__board_read,…board_add,…board_update,…board_remove,…session_list,…session_wait`, main은 사용자의 문이 켜져 있으면(기본) 끝에 `…flow_handoff` (보드 도구와 읽기만 하는 목록·기다리기는 묻지 않는다. 띄우기·보내기는 사용자의 권한 모드가 정한다, [ADR-0035](docs/adr/0035-session-orchestration.md) 결정 5. 흐름 넘기기는 그 승인이 곧 사용자의 답이다, [ADR-0036](docs/adr/0036-flow-handoff.md) 결정 8) | 늘 |
 | `session` | `--session-id <id>` 또는 `--resume <id>`, fork면 `--resume <앞 대화> --fork-session --session-id <id>` | 늘. id는 세션 id다 (`/clear`를 가르기 전의 섞인 세션: Claude의 마지막 대화, 이어받은 세션: 이어받은 대화, `agentSessionId`). fork는 `porchr fork`·`porchr new --agent-session … --fork`로 만든 세션이 첫 턴을 마칠 때까지 띄울 때마다 ([ADR-0038](docs/adr/0038-agent-session-adopt-fork.md)): 앞 대화를 이어받은 새 대화를 porchr 세션 id로 연다 (앞 대화에는 쓰지 않는다) |

@@ -36,3 +36,34 @@ ghostty +show-face --string="한글⤷"
 ```
 
 On macOS, if `ghostty` isn't on your `PATH`, run `/Applications/Ghostty.app/Contents/MacOS/ghostty`.
+
+## No next-prompt suggestion shows up
+
+**Symptom:** when a turn ends, the dim next-prompt suggestion (the text you take with Tab) doesn't appear in the empty input box. It may work for a while and then not show up for days.
+
+**porchr did not drop it:** the suggestion is a line Claude Code makes and sends at the end of a turn (`prompt_suggestion`), and porchr-ui shows what arrives as is. If the session's raw record has no such line, Claude Code didn't make one:
+
+```sh
+porchr raw <session> | grep -c '"type":"prompt_suggestion"'
+```
+
+**Cause (when Claude Code doesn't make one):** porchr passes `--prompt-suggestions true` when it starts claude (not with `[claude] prompt_suggestions = false`). Even so, Claude Code 2.1.330 makes no suggestion in these cases (checked in its executable; other versions may differ):
+
+- **The subscription usage state isn't `allowed`:** the warning zone close to a limit (`allowed_warning`), or a reached limit (`rejected`). In the warning zone of the 7-day window this lasts for days, until that window resets. This is the most common reason
+- Early in a conversation (before Claude's second response message: for example, at the end of a first turn that used no tools), or when the last response was an API error
+- In plan mode, or while a permission request is waiting for an answer
+- When the turn is billed to extra usage (usage credits)
+- When the prompt cache is cold (for example, much of the last response's input wasn't cached, or a lot of cache was newly written)
+- When Claude Code filters out the suggestion it made (too short or long, several sentences, formatting, evaluative words, Claude's own voice and so on), or the model sees no obvious next prompt
+
+**Check:** see the usage state in the `status` line of `porchr usage` (in porchr-ui, the subscription usage window, action `usage.view`):
+
+```
+claude  received 11-22 07:56 · session 3f2a9c1b · asked by the core (get_usage)
+  status allowed_warning (nearest limit seven_day)
+  seven_day   81%  resets 11-26 02:00  allowed_warning
+```
+
+If it is `allowed_warning` or `rejected`, that is why.
+
+**Fix:** suggestions come back once the usage window resets (the `resets` time). Claude Code reads an environment variable that makes suggestions in the warning zone (`allowed_warning`) too: `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true` (2.1.330). porchr doesn't set it, and it doesn't pass `CLAUDE*` environment variables to claude. To use it, list the name in `[claude] pass_env` in the config file, put the variable in the environment the core starts in, and restart the core (the value comes from the core's environment, see the [configuration guide](config.md)). Each suggestion is a model call too, so it uses a little more of your usage while you are close to a limit.

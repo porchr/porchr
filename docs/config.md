@@ -180,7 +180,7 @@ The first one found wins:
 4. None: porchr passes no `--permission-mode` and claude uses its own settings. Without a `defaultMode` there, `claude -p` (which porchr runs) starts in manual mode, unlike claude in a terminal ([ADR-0024](adr/0024-first-run-permission-mode.md))
 
 - Without a session option, the mode is decided when the session's claude starts for the first time and kept in the session; resuming it later uses the same mode. A change to the config file or the answer applies to sessions whose claude hasn't started yet.
-- Esc in the first-run window saves nothing: porchr-ui asks again at the next start, and until then claude's own settings apply.
+- Esc in the first-run window saves nothing. Without an answer or a config file value porchr-ui asks again at the next start, and until then claude's own settings apply. Esc on the controls page at start only skips it for now: the controls are asked only on a first run, so once you answer the permission mode they are not asked again.
 - The window offers three modes. For `acceptEdits`, `plan`, or `dontAsk`, use the config file or the session option.
 - The mode porchr passed and where it came from (`session`, `config`, `setup`) are in the `agent_launch` event.
 - porchr never turns on auto or bypass by itself ([ADR-0009](adr/0009-permission-mode-option.md), [PHILOSOPHY.md](../PHILOSOPHY.md) 8).

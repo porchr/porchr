@@ -56,14 +56,14 @@ porchr raw <세션> | grep -c '"type":"prompt_suggestion"'
 - 프롬프트 캐시가 식었을 때 (직전 응답에서 캐시에 들지 않은 입력이나 새로 쓴 캐시가 많을 때 등)
 - 만든 추천을 Claude Code가 걸러 낼 때 (너무 짧거나 길다, 여러 문장, 꾸밈, 평가하는 말, Claude 자신의 말투 등), 모델이 뻔한 다음 질문이 없다고 볼 때
 
-**확인:** 사용량 상태는 `porchr usage`의 `status` 줄로 본다 (porchr-ui는 구독 사용량 창, 동작 `usage.view`):
+**확인:** 사용량 상태는 `porchr usage`의 `상태` 줄이나 창 줄 끝으로 본다 (porchr-ui는 구독 사용량 창, 동작 `usage.view`). 설정 파일 `lang = "ko"`일 때:
 
 ```
-claude  received 11-22 07:56 · session 3f2a9c1b · asked by the core (get_usage)
-  status allowed_warning (nearest limit seven_day)
-  seven_day   81%  resets 11-26 02:00  allowed_warning
+claude  받은 때 11-22 07:56 · 세션 3f2a9c1b · 코어가 물은 값 (get_usage)
+  상태 allowed_warning (가장 가까운 한도 seven_day)
+  seven_day   81%  풀리는 때 11-26 02:00  allowed_warning
 ```
 
 `allowed_warning`이나 `rejected`면 이 때문이다.
 
-**해결:** 사용량 창이 풀리면(`resets` 시각) 다시 뜬다. Claude Code는 경고 구간(`allowed_warning`)에서도 추천을 만들게 하는 환경 변수 `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true`를 읽는다 (2.1.330). porchr는 이 변수를 정하지 않고, `CLAUDE*` 환경 변수는 claude에 넘기지 않는다. 쓰려면 설정 파일 `[claude] pass_env`에 그 이름을 적고, 코어를 띄우는 환경에 그 변수를 둔 뒤 코어를 다시 띄운다 (값은 코어의 환경에서 온다, [설정 안내](config.ko.md)). 추천 하나도 모델 호출이라, 한도에 가까운 때 사용량이 조금 더 든다.
+**해결:** 사용량 창이 풀리면(`풀리는 때`) 다시 뜬다. Claude Code는 경고 구간(`allowed_warning`)에서도 추천을 만들게 하는 환경 변수 `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true`를 읽는다 (2.1.330). porchr는 이 변수를 정하지 않고, `CLAUDE*` 환경 변수는 claude에 넘기지 않는다. 쓰려면 설정 파일 `[claude] pass_env`에 그 이름을 적고, 코어를 띄우는 환경에 그 변수를 둔 뒤 코어를 다시 띄운다 (값은 코어의 환경에서 온다, [설정 안내](config.ko.md)). 추천 하나도 모델 호출이라, 한도에 가까운 때 사용량이 조금 더 든다.

@@ -180,7 +180,7 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 4. 없음: porchr는 `--permission-mode`를 넘기지 않고 claude가 자기 설정을 쓴다. 거기에 `defaultMode`가 없으면 porchr가 띄우는 `claude -p`는 터미널의 claude와 달리 manual로 시작한다 ([ADR-0024](adr/0024-first-run-permission-mode.md))
 
 - 세션 옵션이 없으면 모드는 그 세션의 claude를 처음 띄울 때 정해 세션에 남긴다. 나중에 이어가도 같은 모드다. 설정 파일이나 답을 고치면 claude를 아직 띄우지 않은 세션부터 맞는다.
-- 처음 실행 창의 Esc는 아무것도 남기지 않는다: 다음에 켤 때 다시 묻고, 그동안은 claude 자기 설정이다.
+- 처음 실행 창의 Esc는 아무것도 남기지 않는다. 답도 설정 파일 값도 없으면 다음에 켤 때 다시 묻고, 그동안은 claude 자기 설정이다. 켤 때의 조작 쪽 Esc는 이번만 건너뛴다: 조작은 처음 실행에만 물으니 권한 모드에 답하면 다시 묻지 않는다.
 - 창에는 모드가 셋이다. `acceptEdits`, `plan`, `dontAsk`는 설정 파일이나 세션 옵션으로 쓴다.
 - porchr가 넘긴 모드와 정한 곳(`session`, `config`, `setup`)은 `agent_launch` 이벤트에 남는다.
 - porchr는 auto·bypass를 스스로 켜지 않는다 ([ADR-0009](adr/0009-permission-mode-option.md), [PHILOSOPHY.ko.md](../PHILOSOPHY.ko.md) 8번).

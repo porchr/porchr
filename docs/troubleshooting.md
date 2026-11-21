@@ -56,7 +56,7 @@ porchr raw <session> | grep -c '"type":"prompt_suggestion"'
 - When the prompt cache is cold (for example, much of the last response's input wasn't cached, or a lot of cache was newly written)
 - When Claude Code filters out the suggestion it made (too short or long, several sentences, formatting, evaluative words, Claude's own voice and so on), or the model sees no obvious next prompt
 
-**Check:** see the usage state in the `status` line of `porchr usage` (in porchr-ui, the subscription usage window, action `usage.view`):
+**Check:** see the usage state in the `status` line of `porchr usage`, or at the end of each window's line (in porchr-ui, the subscription usage window, action `usage.view`):
 
 ```
 claude  received 11-22 07:56 · session 3f2a9c1b · asked by the core (get_usage)

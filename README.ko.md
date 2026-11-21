@@ -54,7 +54,7 @@ cd ~/my-project
 porchr ui
 ```
 
-처음에는 porchr-ui가 창 하나에서 둘을 묻는다. 먼저, 조작 플러그인이 둘 이상 깔려 있고(설치 스크립트와 Homebrew는 porchr-nvim과 porchr-code의 normal 조작을 깐다) `[ui] plugins`도 `--plugin`도 그것을 적지 않았으면 어떤 조작으로 쓸지: nvim식 porchr-nvim, 또는 porchr-code의 normal 조작 (Claude Code처럼 모드 없이). 그다음 새 세션을 어떤 권한 모드로 띄울지: manual, auto, bypass (bypass 줄에는 Claude Code 자신의 경고가 있다). 추천 표시는 없다. 사용자가 고른다. Esc는 아무것도 기억하지 않는다: 조작은 porchr-nvim 그대로이고, 권한 모드는 다음에 켤 때 다시 묻는다 (그동안은 claude 자기 설정대로 돈다). 나중에 `porchr setup --keymap <이름>`과 `porchr setup`으로, 또는 porchr-ui에서 바꾼다: porchr-nvim은 `<leader>ak`·`<leader>ap`, normal 조작은 `Ctrl+X k`·`Ctrl+X p`.
+처음에는 porchr-ui가 창 하나에서 둘을 묻는다. 먼저, 조작 플러그인이 둘 이상 깔려 있고(설치 스크립트와 Homebrew는 porchr-nvim과 porchr-code의 normal 조작을 깐다) `[ui] plugins`도 `--plugin`도 그것을 적지 않았으면 어떤 조작으로 쓸지: nvim식 porchr-nvim, 또는 porchr-code의 normal 조작 (Claude Code처럼 모드 없이). 그다음 새 세션을 어떤 권한 모드로 띄울지: manual, auto, bypass (bypass 줄에는 Claude Code 자신의 경고가 있다). 추천 표시는 없다. 사용자가 고른다. Esc는 아무것도 기억하지 않는다: 조작은 이번에는 porchr-nvim 그대로이고 (조작은 처음 실행에만 물으니 권한 모드에 답하면 다시 묻지 않는다), 권한 모드는 다음에 켤 때 다시 묻는다 (그동안은 claude 자기 설정대로 돈다). 나중에 `porchr setup --keymap <이름>`과 `porchr setup`으로, 또는 porchr-ui에서 바꾼다: porchr-nvim은 `<leader>ak`·`<leader>ap`, normal 조작은 `Ctrl+X k`·`Ctrl+X p`.
 
 그다음 입력창에 질문을 쓰고 Enter. porchr-nvim에서는 `Space`를 누르고 잠깐 기다리면 다음 키가 뜨고, `<leader>sk`로 모든 키를 본다. normal 조작에서는 빈 입력창의 `?`가 키 목록이고, porchr 기능은 `Ctrl+X` 아래에 있다 (잠깐 기다리면 뜬다). porchr-ui 안내는 [그 README](https://github.com/porchr/porchr-ui/blob/main/README.ko.md), 키는 [porchr-nvim README](https://github.com/porchr/porchr-nvim/blob/main/README.ko.md)와 [porchr-code README](https://github.com/porchr/porchr-code/blob/main/README.ko.md)에 있다 (porchr-code README는 화면도 설명한다: 세션 트리, 맥락 보드, 상태 줄 …).
 

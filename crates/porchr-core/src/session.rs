@@ -22,7 +22,10 @@ use tokio::sync::{broadcast, watch};
 #[derive(Debug, Clone)]
 pub enum SessionChange {
     Updated(Box<SessionInfo>),
-    Removed(String),
+    /// 세션이 목록에서 없어졌다. 지우기로 없어졌으면 세션 폴더를 옮긴 곳 (`SessionRemoved.trashPath`)
+    Removed { session_id: String, trash: Option<String> },
+    /// 지우는 중인 세션을 지우지 못했다 (`sessions.delete_failed`, porchr#25): 표시를 푼 알림(`Updated`) 뒤에 보낸다
+    DeleteFailed(porchr_proto::rpc::SessionDeleteFailed),
     /// 맥락 보드가 바뀌었다 (`board.changed`)
     Board(porchr_proto::rpc::BoardChanged),
     /// 처음 실행 창의 답이 바뀌었다 (`setup.changed`)
@@ -60,6 +63,10 @@ pub struct Session {
     /// 지웠나 (`session.delete`). 이 잠금 안에서 목록 알림·메타 저장·휴지통 옮기기를 해서,
     /// 지운 뒤 늦게 오는 상태 변화(프로세스가 끝나는 이벤트 등)가 세션을 되살리지 않게 한다
     removed: Mutex<bool>,
+    /// 지우는 중이다 (`session.delete`를 받았고 뒤에서 지운다, porchr#25. `SessionInfo.deleting`). 코어가 세션 목록 잠금 안에서 켜고 끈다:
+    /// 그 잠금 안에서 "목록에 있고 지우는 중이 아니다"를 보는 쪽(sub 만들기·`/clear` 가르기·흐름 넘기기)과 엇갈리지 않게.
+    /// 메타(`session.json` `deleting`)에는 그 뒤에 적는다 ([`Self::save_deleting`])
+    deleting: std::sync::atomic::AtomicBool,
     /// 맥락 보드 (`board.md`, ADR-0020). 처음 읽을 때까지는 비어 있다
     board: Mutex<BoardFile>,
     /// 도구 호출 id → 그 `tool_call` 이벤트의 seq (보드 항목의 원래 메시지를 찾는다). 너무 커지면 비운다
@@ -248,6 +255,7 @@ impl Session {
         };
         let board_path = dir.join(board::FILE_NAME);
         let inbox_dir = dir.clone();
+        let deleting = meta.deleting;
         let s = Arc::new(Self {
             id: meta.session_id.clone(),
             agent: meta.agent.clone(),
@@ -276,6 +284,7 @@ impl Session {
             usage: ch.usage.clone(),
             last_commands: Mutex::new(None),
             removed: Mutex::new(false),
+            deleting: std::sync::atomic::AtomicBool::new(deleting),
             board: Mutex::new(BoardFile::new(board_path, ch.board_sections.clone())),
             tool_seqs: Mutex::new(HashMap::new()),
             search_lock: Mutex::new(()),
@@ -398,6 +407,7 @@ impl Session {
             flow_id: flow.as_ref().map(|f| f.0.clone()),
             flow_step: flow.as_ref().map(|f| f.1),
             flow_step_name: flow.map(|f| f.2),
+            deleting: self.deleting(),
         }
     }
 
@@ -442,7 +452,8 @@ impl Session {
         written
     }
 
-    /// 세션 폴더를 `dest`로 옮기고 지운 세션으로 표시한다. 옮기고 나서 `sessions.removed`를 알린다.
+    /// 세션 폴더를 `dest`로 옮기고 지운 세션으로 표시한다 (`sessions.removed`는 코어가 목록에서 뺀 뒤에 알린다).
+    /// 옮긴 `session.json`에서는 지우는 중 표시를 지운다: 휴지통에서 되돌린 세션을 다음 코어가 다시 지우지 않게.
     /// 열린 파일은 옮긴 뒤에도 그 파일에 쓴다 (같은 파일 시스템 안의 rename)
     pub fn move_to_trash(&self, dest: &Path) -> Result<()> {
         let mut removed = self.removed.lock().unwrap();
@@ -451,12 +462,37 @@ impl Session {
         }
         std::fs::rename(&self.dir, dest)?;
         *removed = true;
+        let mut meta = self.inner.lock().unwrap().meta.clone();
+        if meta.deleting {
+            meta.deleting = false;
+            if let Err(e) = store::write_meta(dest, &meta) {
+                plog!("{}", t!("session.trash_meta_failed", id = self.id, error = format!("{e:#}")));
+            }
+        }
         let note = serde_json::json!({"sessionId": self.id, "deletedTs": crate::log::now_ms(), "from": self.dir});
         if let Err(e) = std::fs::write(dest.join("deleted.json"), note.to_string()) {
             plog!("{}", t!("session.deleted_json_failed", id = self.id, error = e));
         }
-        let _ = self.changes_tx.send(SessionChange::Removed(self.id.clone()));
         Ok(())
+    }
+
+    /// 지우는 중인가 (`SessionInfo.deleting`, porchr#25)
+    pub fn deleting(&self) -> bool {
+        self.deleting.load(Ordering::SeqCst)
+    }
+
+    /// 지우는 중 표시를 켜고 끈다 (메모리만). 코어가 세션 목록 잠금 안에서 부른다. 적고 알리기는 [`Self::save_deleting`]
+    pub(crate) fn set_deleting(&self, on: bool) {
+        self.deleting.store(on, Ordering::SeqCst);
+    }
+
+    /// 지우는 중 표시를 `session.json`에 적고 목록에 알린다 (`sessions.changed`). 적지 못하면 그 까닭
+    pub(crate) fn save_deleting(&self) -> Result<()> {
+        let on = self.deleting();
+        self.inner.lock().unwrap().meta.deleting = on;
+        let saved = self.save_meta();
+        self.notify_changed();
+        saved
     }
 
     pub fn state(&self) -> SessionState {
@@ -2010,6 +2046,7 @@ mod tests {
             cleared_to: vec![],
             parent_session_id: None,
             spawned_by: None,
+            deleting: false,
         }
     }
 
@@ -2328,9 +2365,14 @@ mod tests {
         s.begin_turn("q");
         while changes.try_recv().is_ok() {}
         let dest = root.join("trash/s");
+        s.set_deleting(true);
+        s.save_deleting().unwrap();
+        assert!(store::read_meta(&dir).unwrap().deleting, "지우는 중 표시는 session.json에");
+        assert!(matches!(changes.try_recv(), Ok(SessionChange::Updated(i)) if i.deleting));
         s.move_to_trash(&dest).unwrap();
         assert!(!dir.exists() && dest.join("events.jsonl").exists() && dest.join("deleted.json").exists());
-        assert!(matches!(changes.try_recv(), Ok(SessionChange::Removed(id)) if id == "s"));
+        assert!(!store::read_meta(&dest).unwrap().deleting, "휴지통의 session.json에는 표시가 없다 (되돌려도 다시 지우지 않게)");
+        assert!(changes.try_recv().is_err(), "sessions.removed는 코어가 목록에서 뺀 뒤에 알린다");
         // 지운 뒤에 프로세스가 끝나는 이벤트가 늦게 와도: 목록 알림은 없고, 옛 폴더를 다시 만들지 않고, 옮긴 파일에 쓴다
         s.exited(Some(0));
         assert!(changes.try_recv().is_err(), "지운 세션의 상태 변화는 알리지 않는다");

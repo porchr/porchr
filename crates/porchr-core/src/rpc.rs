@@ -112,7 +112,8 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                     Ok(change) => {
                         let line = match change {
                             SessionChange::Updated(info) => notification(notify::SESSIONS_CHANGED, &info),
-                            SessionChange::Removed(session_id) => notification(notify::SESSIONS_REMOVED, &SessionRemoved { session_id }),
+                            SessionChange::Removed { session_id, trash } => notification(notify::SESSIONS_REMOVED, &SessionRemoved { session_id, trash_path: trash }),
+                            SessionChange::DeleteFailed(failed) => notification(notify::SESSIONS_DELETE_FAILED, &failed),
                             SessionChange::Board(changed) => notification(notify::BOARD_CHANGED, &changed),
                             SessionChange::Setup(info) => notification(notify::SETUP_CHANGED, &info),
                             SessionChange::Flow(info) => notification(notify::FLOWS_CHANGED, &info),
@@ -266,7 +267,8 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
         method::SESSION_DELETE => {
             let p: porchr_proto::rpc::DeleteParams = parse(params)?;
             let s = hub.resolve(&p.session_id)?;
-            let d = hub.delete(&s, p.children.unwrap_or_default()).await?;
+            // 받았다고 바로 답한다: 다 지우면 sessions.removed, 못 지우면 sessions.delete_failed (porchr#25)
+            let d = hub.delete(&s, p.children.unwrap_or_default())?;
             let result = |id: String, trash: std::path::PathBuf| DeleteResult { session_id: id, trash_path: trash.display().to_string(), deleted_subs: vec![], promoted_subs: vec![] };
             to_value(DeleteResult {
                 deleted_subs: d.deleted_subs.into_iter().map(|(id, t)| result(id, t)).collect(),

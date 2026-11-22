@@ -1,8 +1,10 @@
 //! 한 에이전트 대화는 porchr 세션 하나에만 (ADR-0038 결정 3).
 //!
-//! 스냅숏([`Holder`])은 목록의 porchr 세션과, 목록에 없지만 porchr가 띄운 프로세스가 아직 붙은 세션(지우는 중: 목록에서 뺐지만 그 claude가
-//! 턴 끝까지 그 대화에 쓴다)이다. 휴지통의 세션은 넣지 않는다.
-//! - 가진 세션([`owner`]): 그 대화를 가리키는 목록의 세션. 둘이 가리키면(손으로 되살린 세션 등) **나중에 만든** 세션 (만든 때가 같으면 id가 큰 쪽)
+//! 스냅숏([`Holder`])은 목록의 porchr 세션(지우는 중인 세션도, porchr#25)과, 목록에 없지만 porchr가 띄운 프로세스가 아직 붙은 세션(그 claude가
+//! 아직 그 대화에 쓴다)이다. 휴지통의 세션은 넣지 않는다.
+//! - 가진 세션([`owner`]): 그 대화를 가리키는 목록의 세션 (지우는 중인 세션은 빼고). 둘이 가리키면(손으로 되살린 세션 등) **나중에 만든** 세션
+//!   (만든 때가 같으면 id가 큰 쪽)
+//! - 지우는 세션: 그 대화를 가리키는 지우는 중인 세션. 다 지울 때까지 그 대화를 이어받지 않는다 (가진 세션이 따로 있으면 그쪽으로)
 //! - 쓰는 세션: porchr 프로세스가 지금 그 대화에 붙은 세션. 그 프로세스가 끝날 때까지 다른 세션은 그 대화를 띄우지도 이어받지도 않는다
 
 /// porchr 세션 하나와 그 세션이 가진 대화 ([`super::pair::Pair::conversation`])
@@ -11,8 +13,10 @@ pub(crate) struct Holder<'a> {
     pub session_id: &'a str,
     pub created_ts: u64,
     pub conversation: &'a str,
-    /// 세션 목록에 있다 (아니면 지우는 중)
+    /// 세션 목록에 있고 지우는 중이 아니다
     pub listed: bool,
+    /// 세션 목록에 있고 지우는 중이다 (porchr#25)
+    pub deleting: bool,
     /// porchr가 띄운 프로세스가 지금 붙어 있다
     pub live: bool,
 }
@@ -27,9 +31,14 @@ fn writer<'a>(holders: &[Holder<'a>], conversation: &str, me: Option<&str>) -> O
     holders.iter().filter(|h| h.live && h.conversation == conversation && Some(h.session_id) != me).map(|h| h.session_id).min()
 }
 
-/// 목록의 "가진 porchr 세션": 가진 세션, 없으면 지우는 중인 쓰는 세션
+/// 그 대화를 가리키는 지우는 중인 세션 (나중에 만든 것)
+fn deleting<'a>(holders: &[Holder<'a>], conversation: &str) -> Option<&'a str> {
+    holders.iter().filter(|h| h.deleting && h.conversation == conversation).max_by_key(|h| (h.created_ts, h.session_id)).map(|h| h.session_id)
+}
+
+/// 목록의 "가진 porchr 세션": 가진 세션, 없으면 지우는 세션, 그것도 없으면 쓰는 세션
 pub(crate) fn holder<'a>(holders: &[Holder<'a>], conversation: &str) -> Option<&'a str> {
-    owner(holders, conversation).or_else(|| writer(holders, conversation, None))
+    owner(holders, conversation).or_else(|| deleting(holders, conversation)).or_else(|| writer(holders, conversation, None))
 }
 
 /// 이어받기 (`session.adopt`)
@@ -39,15 +48,22 @@ pub(crate) enum Adopt<'a> {
     Free,
     /// 목록의 이 세션이 가졌다: 이어받지 않고 그 세션으로 간다
     Taken(&'a str),
-    /// 지우는 중인 이 세션의 프로세스가 아직 쓴다: 이어받지 않는다 (갈 세션이 없다: 끝난 뒤 다시)
+    /// 지우는 중인 이 세션이 가졌다: 이어받지 않는다 (갈 세션이 없다: 다 지운 뒤 다시, porchr#25)
+    Deleting(&'a str),
+    /// 목록에 없는 이 세션의 프로세스가 아직 쓴다: 이어받지 않는다 (갈 세션이 없다: 끝난 뒤 다시)
     Leaving(&'a str),
 }
 
 pub(crate) fn adopt<'a>(holders: &[Holder<'a>], conversation: &str) -> Adopt<'a> {
-    match (owner(holders, conversation), writer(holders, conversation, None)) {
-        (Some(s), _) => Adopt::Taken(s),
-        (None, Some(s)) => Adopt::Leaving(s),
-        (None, None) => Adopt::Free,
+    if let Some(s) = owner(holders, conversation) {
+        return Adopt::Taken(s);
+    }
+    if let Some(s) = deleting(holders, conversation) {
+        return Adopt::Deleting(s);
+    }
+    match writer(holders, conversation, None) {
+        Some(s) => Adopt::Leaving(s),
+        None => Adopt::Free,
     }
 }
 
@@ -103,11 +119,34 @@ mod tests {
     use super::*;
 
     fn h<'a>(session_id: &'a str, created_ts: u64, conversation: &'a str) -> Holder<'a> {
-        Holder { session_id, created_ts, conversation, listed: true, live: false }
+        Holder { session_id, created_ts, conversation, listed: true, deleting: false, live: false }
     }
 
     fn leaving<'a>(session_id: &'a str, created_ts: u64, conversation: &'a str) -> Holder<'a> {
         Holder { listed: false, live: true, ..h(session_id, created_ts, conversation) }
+    }
+
+    fn being_deleted<'a>(session_id: &'a str, created_ts: u64, conversation: &'a str, live: bool) -> Holder<'a> {
+        Holder { listed: false, deleting: true, live, ..h(session_id, created_ts, conversation) }
+    }
+
+    /// porchr#25: 지우는 중인 세션(목록에 남는다)이 가진 대화는 다 지울 때까지 이어받지 않는다 (claude를 이미 닫았어도). 목록에는 그 세션이
+    /// 가진 것으로, 가진 세션이 따로 있으면 이어받기는 그쪽으로. 그 claude가 아직 쓰면 다른 세션은 띄우지 않고, 닫았으면 띄운다
+    #[test]
+    fn a_conversation_of_a_session_being_deleted_is_not_free_until_it_is_gone() {
+        for live in [true, false] {
+            let hs = [being_deleted("old", 1, "A", live)];
+            assert_eq!(adopt(&hs, "A"), Adopt::Deleting("old"));
+            assert_eq!(holder(&hs, "A"), Some("old"));
+            assert_eq!(owner(&hs, "A"), None, "지우는 중인 세션은 가진 세션이 아니다");
+            let hs = [being_deleted("old", 1, "A", live), h("new", 5, "A")];
+            assert_eq!(adopt(&hs, "A"), Adopt::Taken("new"));
+            assert_eq!(holder(&hs, "A"), Some("new"));
+            let expected = if live { Launch::Busy("old") } else { Launch::Mine };
+            assert_eq!(launch(&hs, "new", "A"), expected, "쓰는 동안만 막는다 (live = {live})");
+            assert!(overlaps(&hs).is_empty());
+        }
+        assert_eq!(adopt(&[], "A"), Adopt::Free, "다 지우면 이어받는다");
     }
 
     #[test]

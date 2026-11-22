@@ -75,6 +75,8 @@
     `entrypoint: sdk-cli`)을 쓰고 정상으로 끝나면 지운다 (`/clear`면 `sessionId`를 고친다)
   - 제어 요청 `export_conversation`: 지금 대화(fork면 A)의 기록에서 `/export` 모양 글(`\n❯ 사용자 글\n\n⏺ 답\n`)과
     `default_filename`. PORCHR_FAKE_NO_EXPORT면 진짜의 거절 글로 오류
+- PORCHR_FAKE_EXIT_DELAY (초): 표준 입력이 닫힌 뒤 그만큼 기다렸다가 끝난다 (세션 지우기를 뒤에서, porchr#25: 진짜 claude는 입력을
+  닫으면 끝나기까지 몇 초 걸릴 수 있다. 코어가 그동안 막히지 않는지, 여럿을 같이 기다리는지). 기다리는 동안 stdout에 더 쓰지 않는다
 """
 import json
 import os
@@ -91,6 +93,8 @@ BLOCKED_PREFIXES = ("CLAUDE", "ANTHROPIC", "HERDR_", "ORCA_")
 BLOCKED_KEYS = ("TMUX", "TMUX_PANE")
 DELAY = float(os.environ.get("PORCHR_FAKE_DELAY", "0.002"))
 inbox = queue.Queue()
+# 표준 입력이 닫혔다 (PORCHR_FAKE_EXIT_DELAY)
+STDIN_CLOSED = [False]
 
 
 def log_start():
@@ -136,6 +140,7 @@ def stdin_reader():
                 threading.Thread(target=control, args=(m,), daemon=True).start()
             else:
                 inbox.put(m)
+    STDIN_CLOSED[0] = True
     inbox.put(None)
 
 
@@ -978,4 +983,8 @@ def main():
 try:
     main()
 finally:
+    # 입력이 닫혀 끝날 때만 늦춘다 (기록이 없어 바로 끝나는 --resume, 한도 뒤 끝내기는 그대로)
+    if STDIN_CLOSED[0] and os.environ.get("PORCHR_FAKE_EXIT_DELAY"):
+        sys.stdout.flush()
+        time.sleep(float(os.environ["PORCHR_FAKE_EXIT_DELAY"]))
     remove_pid_file()

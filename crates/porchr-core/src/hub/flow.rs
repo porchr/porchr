@@ -100,8 +100,9 @@ impl Hub {
         self.sessions.lock().unwrap().get(id).cloned()
     }
 
+    /// 목록에 있고 지우는 중이 아닌 세션인가 (porchr#25)
     fn is_listed(&self, s: &Arc<Session>) -> bool {
-        self.sessions.lock().unwrap().get(&s.id).is_some_and(|x| Arc::ptr_eq(x, s))
+        super::live_in(&self.sessions.lock().unwrap(), s)
     }
 
     /// 이 실행을 띄울 때 사용자의 문이 켜져 있었나 (그 프로세스의 묻지 않는 도구에 `flow_handoff`가 있다, 검토 R8)
@@ -157,6 +158,11 @@ impl Hub {
     ) -> Result<FlowHandoffResult, RpcError> {
         let loc = lang.code();
         let not_allowed = |m: std::borrow::Cow<str>| rpc_err(code::HANDOFF_NOT_ALLOWED, m);
+        // 지우는 중인 세션은 넘기지 않는다 (porchr#25). 에이전트 길은 실행 id로 찾을 때 막고, 사용자가 부르는 길(`porchr handoff`)은 여기서:
+        // 흐름 폴더·보고 파일을 쓰지 않게
+        if s.deleting() {
+            return Err(super::deleting_err(&s.id, lang));
+        }
         if let Some(main) = s.parent_id() {
             return Err(not_allowed(t!("flow.sub_cannot", locale = loc, id = s.id, main = main)));
         }
@@ -171,7 +177,14 @@ impl Hub {
         }
         // 이 단계에 아직 도는 일이 있으면 넘기지 않는다: 넘긴 뒤 sub의 끝 보고나 쌓인 글이 앞 단계 main의 턴을 다시 열어 같은 폴더에서
         // 다음 단계와 같이 일하게 된다 (검토 R2)
-        let subs = self.sessions.lock().unwrap().values().filter(|c| c.parent_id().as_deref() == Some(s.id.as_str()) && (c.state().in_turn() || c.info().queued_messages > 0)).count();
+        // 지우는 중인 sub는 세지 않는다: 보고하지도 글을 받지도 않는다 (porchr#25)
+        let subs = self
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|c| c.parent_id().as_deref() == Some(s.id.as_str()) && !c.deleting() && (c.state().in_turn() || c.info().queued_messages > 0))
+            .count();
         let queued = s.info().queued_messages;
         if subs > 0 || queued > 0 {
             return Err(not_allowed(t!("flow.busy", locale = loc, subs = subs, queued = queued)));
@@ -646,10 +659,10 @@ impl Hub {
                 return Start::Retry(format!("{e:#}"));
             }
         }
-        // 목록에 넣는다 (앞 단계가 아직 있을 때만, 한 잠금 안에서)
+        // 목록에 넣는다 (앞 단계가 아직 있고 지우는 중이 아닐 때만, 한 잠금 안에서)
         if created {
             let mut sessions = self.sessions.lock().unwrap();
-            if !sessions.get(&prev.id).is_some_and(|x| Arc::ptr_eq(x, prev)) {
+            if !super::live_in(&sessions, prev) {
                 drop(sessions);
                 discard(&next);
                 return Start::Drop(None);
@@ -686,7 +699,7 @@ impl Hub {
                 if created {
                     self.sessions.lock().unwrap().remove(&next.id);
                     discard(&next);
-                    let _ = self.changes_tx.send(SessionChange::Removed(next.id.clone()));
+                    let _ = self.changes_tx.send(SessionChange::Removed { session_id: next.id.clone(), trash: None });
                 }
                 return Start::Retry(why);
             }
@@ -706,6 +719,7 @@ impl Hub {
         let dir = self.paths.sessions_dir().join(id);
         let (permission_mode, permission_origin) = prev.permission_mode();
         let meta = SessionMeta {
+            deleting: false,
             format: SESSION_FORMAT,
             session_id: id.to_string(),
             agent: prev.agent.clone(),
@@ -886,6 +900,15 @@ mod tests {
         assert_eq!(hub.flow_handoff(&a, "또".into(), None, None, false, None, &user(), Lang::En).unwrap_err().code, code::HANDOFF_NOT_ALLOWED);
         let sub = hub.create_in("claude", cwd.join("sub").to_str().unwrap(), None, Some(&b.id)).unwrap();
         assert_eq!(hub.flow_handoff(&sub, "x".into(), None, None, false, None, &user(), Lang::En).unwrap_err().code, code::HANDOFF_NOT_ALLOWED);
+        // 지우는 중인 세션은 사용자가 넘겨도 SESSION_DELETING: 흐름도 보고 파일도 만들지 않는다 (porchr#25)
+        let c = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        c.set_deleting(true);
+        let flows_dir = paths.state.join("flows");
+        let before = (hub.flow_list().len(), std::fs::read_dir(&flows_dir).map(|d| d.count()).unwrap_or(0));
+        assert_eq!(hub.flow_handoff(&c, "지우는 중에 넘기기".into(), None, None, false, None, &user(), Lang::En).unwrap_err().code, code::SESSION_DELETING);
+        assert_eq!((hub.flow_list().len(), std::fs::read_dir(&flows_dir).map(|d| d.count()).unwrap_or(0)), before);
+        assert_eq!(c.info().flow_id, None);
+        c.set_deleting(false);
         // 코어를 다시 띄워도 흐름이 남는다
         drop(hub);
         let hub = Hub::load(paths.clone(), vec![Arc::new(Agent::default())], Arc::new(crate::index::NoIndex)).unwrap();

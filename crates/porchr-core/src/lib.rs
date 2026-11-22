@@ -22,6 +22,7 @@ pub mod files;
 pub mod flow;
 pub mod hub;
 pub mod inbox;
+pub mod limits;
 pub mod index;
 pub mod mcp;
 pub mod raw;

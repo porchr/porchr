@@ -85,6 +85,8 @@ pub struct Hub {
     tree_lock: Mutex<()>,
     /// 세션 폴더의 파일 후보 (`session.file_suggestions`의 폴더 쪽, 로드맵 U-b)
     folders: crate::files::FolderCache,
+    /// 지우는 세션의 에이전트 멈추기·닫기를 같이 하는 수 ([`DELETE_CLOSE_AT_ONCE`], porchr#25)
+    delete_slots: tokio::sync::Semaphore,
 }
 
 /// 설정 파일을 (다시) 읽었을 때: 글 언어를 맞추고 맥락 보드 칸을 돌려준다 (읽지 못하면 없음). 알릴 것은 코어 기록에
@@ -107,14 +109,37 @@ fn load_board_sections(config: &std::path::Path) -> Vec<crate::board::SectionDef
     }
 }
 
-/// `Hub::delete`의 결과
+/// `Hub::delete`의 결과. 받은 때는 옮길 곳·같이 지울 sub, 다 지운 뒤([`Hub::delete_and_wait`])에는 옮긴 곳·같이 지운 sub
 pub struct Deleted {
-    /// 세션 폴더를 옮긴 곳
+    /// 세션 폴더를 옮길 곳 (옮긴 곳)
     pub trash: PathBuf,
-    /// 같이 지운 sub와 옮긴 곳 (만든 차례)
+    /// 같이 지울 sub와 옮길 곳 (만든 차례)
     pub deleted_subs: Vec<(String, PathBuf)>,
-    /// main으로 올린 sub
+    /// main으로 올린 sub (받을 때 바로 올린다)
     pub promoted: Vec<String>,
+}
+
+/// 받은 지우기 하나를 뒤 작업에 넘긴다 (porchr#25)
+struct DeleteJob {
+    main: Arc<Session>,
+    /// main을 옮길 곳 (받을 때 정했다)
+    dest: PathBuf,
+    /// 같이 지울 sub와 옮길 곳 (만든 차례, `children: with`)
+    subs: Vec<(Arc<Session>, PathBuf)>,
+}
+
+/// 지우는 세션의 에이전트 멈추기·닫기를 같이 하는 수 (porchr#25). 세션마다 claude가 끝나기를 몇 초(길면 약 10초) 기다리는데, 여럿을 지우면
+/// 그 기다리기를 겹친다. 한꺼번에 수십 개를 끝내면 claude(node)가 같이 끝나며 CPU를 몰아 쓰니 이만큼씩
+pub const DELETE_CLOSE_AT_ONCE: usize = 8;
+
+/// 목록에 있고 지우는 중이 아닌가 (세션 목록 잠금을 쥔 채 본다: 지우는 중 표시는 그 잠금 안에서 켠다)
+pub(crate) fn live_in(sessions: &BTreeMap<String, Arc<Session>>, s: &Arc<Session>) -> bool {
+    sessions.get(&s.id).is_some_and(|x| Arc::ptr_eq(x, s)) && !s.deleting()
+}
+
+/// 지우는 중인 세션이라 받지 않는다 (`SESSION_DELETING`, porchr#25)
+pub(crate) fn deleting_err(id: &str, lang: porchr_proto::Lang) -> RpcError {
+    rpc_err(code::SESSION_DELETING, t!("hub.session_deleting", locale = lang.code(), id = id))
 }
 
 /// `search.query`의 결과 수: 기본과 가장 많이 (ADR-0026 4번)
@@ -131,12 +156,13 @@ pub(crate) struct Held {
     pub created_ts: u64,
     pub conversation: String,
     pub listed: bool,
+    pub deleting: bool,
     pub live: bool,
 }
 
 /// [`Hub::holdings`] → "하나에만" 규칙의 입력
 pub(crate) fn holders(held: &[Held]) -> Vec<claim::Holder<'_>> {
-    held.iter().map(|h| claim::Holder { session_id: &h.session_id, created_ts: h.created_ts, conversation: &h.conversation, listed: h.listed, live: h.live }).collect()
+    held.iter().map(|h| claim::Holder { session_id: &h.session_id, created_ts: h.created_ts, conversation: &h.conversation, listed: h.listed, deleting: h.deleting, live: h.live }).collect()
 }
 
 /// 띄우기 문이 막은 오류 (ADR-0038): 그 세션에 이미 까닭을 남겼다 (우편함·이어 가기가 같은 까닭을 또 남기지 않게, 검토 R9)
@@ -146,6 +172,15 @@ pub(crate) fn launch_blocked(code: i64) -> bool {
 
 /// 물린 프로세스가 표준 입력을 닫아도 끝나지 않으면 강제로 끝내기까지 (바깥에서 더한 턴을 잇게 다시 띄울 때)
 const RETIRE_KILL_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// 에이전트를 띄우지 못한 글. 열린 파일 한도에 닿았으면(porchr#31) 할 일을 같이: 떠 있는 쉬는 claude 수와 그것을 닫는 `porchr close`
+pub(crate) fn spawn_failed_text(e: &anyhow::Error, idle: usize, lang: porchr_proto::Lang) -> String {
+    let (loc, error) = (lang.code(), format!("{e:#}"));
+    if crate::limits::hit_open_files(e) {
+        return t!("hub.spawn_failed_open_files", locale = loc, error = error, n = idle).into_owned();
+    }
+    t!("hub.spawn_failed", locale = loc, error = error).into_owned()
+}
 
 /// `AGENT_SESSION_OPEN`의 글: 어디서 열려 있나와 고를 것 (닫고 다시, fork)
 pub(crate) fn open_text(conversation: &str, at: &porchr_proto::rpc::AgentSessionOpen) -> String {
@@ -194,7 +229,8 @@ impl Hub {
     /// 저장된 세션을 읽어 목록을 복원한다. P0 형식 세션은 건너뛴다
     pub fn load(paths: Paths, adapters: Vec<Arc<dyn AgentAdapter>>, index: Arc<dyn Index>) -> anyhow::Result<Arc<Self>> {
         let (events_tx, _) = broadcast::channel(1024);
-        let (changes_tx, _) = broadcast::channel(64);
+        // 세션을 여럿 같이 지우면 알림이 몰린다 (세션마다 지우는 중·상태·지움, porchr#25): 연결의 전달이 잠깐 밀려도 빠지지 않게 넉넉히
+        let (changes_tx, _) = broadcast::channel(1024);
         let commands = Arc::new(CommandCache::open(paths.state.join("commands.json")));
         let usage = Arc::new(UsageStore::open(paths.state.join("usage.json")));
         let board_sections = crate::board::Sections::new(load_board_sections(&paths.config));
@@ -304,6 +340,7 @@ impl Hub {
             launch_gates: Mutex::new(std::collections::HashSet::new()),
             tree_lock: Mutex::new(()),
             folders: Default::default(),
+            delete_slots: tokio::sync::Semaphore::new(DELETE_CLOSE_AT_ONCE),
         });
         hub.tag_flow_sessions();
         let _ = hub.log_overlaps();
@@ -502,6 +539,7 @@ impl Hub {
         let id = uuid::Uuid::new_v4().to_string();
         let dir = self.paths.sessions_dir().join(&id);
         let meta = SessionMeta {
+            deleting: false,
             format: SESSION_FORMAT,
             session_id: id.clone(),
             agent: adapter.name().into(),
@@ -541,16 +579,20 @@ impl Hub {
             s.emit(EventBody::AvailableCommandsUpdate(porchr_proto::AvailableCommandsUpdate { available_commands }));
         }
         {
-            // 부모가 아직 목록에 있을 때만 넣는다 (한 잠금 안에서). 그사이 부모를 지웠으면 만들지 않는다: 지우기가 sub를 다 모은 뒤라
-            // 넣으면 없는 부모를 가리키는 sub가 남는다
+            // 부모가 아직 목록에 있고 지우는 중이 아닐 때만 넣는다 (한 잠금 안에서). 그사이 부모를 지웠거나 지우기를 받았으면 만들지 않는다:
+            // 지우기가 sub를 다 모은 뒤라 넣으면 없는 부모를 가리키는 sub가 남는다
             let mut sessions = self.sessions.lock().unwrap();
             if let Some(p) = &parent {
-                if !sessions.get(&p.id).is_some_and(|x| Arc::ptr_eq(x, p)) {
+                if !live_in(&sessions, p) {
+                    let deleting = sessions.get(&p.id).is_some_and(|x| Arc::ptr_eq(x, p));
                     drop(sessions);
                     s.mark_removed();
                     let _ = std::fs::remove_dir_all(s.dir());
                     let _ = self.index.remove_session(&s.id);
-                    return Err(rpc_err(code::BAD_PARENT, t!("hub.parent_gone", locale = loc, id = p.id)));
+                    return Err(match deleting {
+                        true => rpc_err(code::SESSION_DELETING, t!("hub.parent_deleting", locale = loc, id = p.id)),
+                        false => rpc_err(code::BAD_PARENT, t!("hub.parent_gone", locale = loc, id = p.id)),
+                    });
                 }
             }
             sessions.insert(id, s.clone());
@@ -568,6 +610,10 @@ impl Hub {
     fn check_parent(&self, key: &str, cwd: &std::path::Path, lang: porchr_proto::Lang) -> Result<Arc<Session>, RpcError> {
         let loc = lang.code();
         let p = self.resolve_in(key, lang).map_err(|e| rpc_err(code::BAD_PARENT, t!("hub.parent_not_found", locale = loc, error = e.message)))?;
+        // 지우는 중인 세션 아래에는 sub를 띄우지 않는다 (porchr#25)
+        if p.deleting() {
+            return Err(rpc_err(code::SESSION_DELETING, t!("hub.parent_deleting", locale = loc, id = p.id)));
+        }
         if let Some(main) = p.parent_id() {
             return Err(rpc_err(code::BAD_PARENT, t!("hub.parent_is_sub", locale = loc, id = p.id, main = main)));
         }
@@ -621,10 +667,29 @@ impl Hub {
         }
     }
 
+    /// 받을 수 있는 세션인가: 목록에 없으면 `SESSION_NOT_FOUND`, 지우는 중이면 `SESSION_DELETING` (porchr#25)
+    pub(crate) fn check_live(&self, s: &Arc<Session>, lang: porchr_proto::Lang) -> Result<(), RpcError> {
+        if !self.sessions.lock().unwrap().get(&s.id).is_some_and(|x| Arc::ptr_eq(x, s)) {
+            return Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.already_deleted", locale = lang.code(), id = s.id)));
+        }
+        if s.deleting() {
+            return Err(deleting_err(&s.id, lang));
+        }
+        Ok(())
+    }
+
+    /// 목록의 세션 가운데 지우는 중이 아닌 것 (색인 따라잡기·원본 정리·보드 감시·사용률 묻기: 지우는 세션의 폴더는 곧 휴지통으로 간다)
+    fn live_sessions(&self) -> Vec<Arc<Session>> {
+        self.sessions.lock().unwrap().values().filter(|s| !s.deleting()).cloned().collect()
+    }
+
     /// 질문을 보낸다. 프로세스가 없으면 띄운다 (한 번 띄운 적이 있으면 이어가기로).
     pub fn prompt(&self, s: &Arc<Session>, text: String, by: &Author) -> Result<u64, RpcError> {
         // "턴이 도는 중인가 → 없으면 띄운다 → 턴을 연다"를 한 번에 (같이 오면 둘 다 띄우던 것, 검토 R7b)
         let _one_at_a_time = s.prompt_lock.lock().unwrap();
+        // 잠금 안에서 본다: 세션을 찾은 뒤 잠금을 잡기 전에 지우기를 받았으면 휴지통으로 가는 세션에 claude를 띄우지 않는다 (porchr#11).
+        // 지우기는 표시를 켠 뒤 이 잠금을 기다리므로, 먼저 잠금을 잡은 질문은 그 턴을 지우기가 멈춘다
+        self.check_live(s, porchr_client::lang::current())?;
         if s.state().in_turn() {
             return Err(rpc_err(code::SESSION_BUSY, t!("hub.busy")));
         }
@@ -803,7 +868,7 @@ impl Hub {
             self.routes.lock().unwrap().insert(launch_id.clone(), Arc::downgrade(&sink));
             let p = adapter.spawn(spec, sink).map_err(|e| {
                 self.forget_route(&launch_id);
-                let msg = t!("hub.spawn_failed", error = format!("{e:#}")).into_owned();
+                let msg = spawn_failed_text(&e, self.idle_processes(), porchr_client::lang::current());
                 s.emit(EventBody::error(msg.clone()));
                 rpc_err(code::INTERNAL, msg)
             })?;
@@ -821,6 +886,11 @@ impl Hub {
             }
         }
         Ok(())
+    }
+
+    /// 떠 있는 쉬는 에이전트 프로세스 수 (턴이 돌지 않는 세션의 것, 지우는 중인 세션은 빼고)
+    fn idle_processes(&self) -> usize {
+        self.live_sessions().iter().filter(|s| s.has_process() && !s.state().in_turn()).count()
     }
 
     /// 띄우는 길 (ADR-0038, [`crate::domain`]): 짝 상태 표가 새로·이어 가기·fork를 정하고(fork할 차례인데 fork한 대화의 기록이 이미 있으면
@@ -881,13 +951,21 @@ impl Hub {
         next
     }
 
-    /// "하나에만"을 볼 스냅숏: 목록의 세션과, 목록에 없지만 porchr가 띄운 프로세스가 아직 붙은 세션(지우는 중: 턴 끝을 기다리는 동안 그
-    /// claude가 그 대화에 쓴다, 검토 R1). 휴지통의 세션은 없다. 가진 대화는 옛 섞인 세션이면 원본의 마지막 대화 (검토 R5)
+    /// "하나에만"을 볼 스냅숏: 목록의 세션(지우는 중인 세션은 가진 세션이 아니라 지우는 중으로: 다 지울 때까지 그 대화를 놓지 않는다, porchr#25)과,
+    /// 목록에 없지만 porchr가 띄운 프로세스가 아직 붙은 세션(그 claude가 아직 그 대화에 쓴다). 휴지통의 세션은 없다.
+    /// 가진 대화는 옛 섞인 세션이면 원본의 마지막 대화
     pub(crate) fn holdings(&self) -> Vec<Held> {
         let live: Vec<Arc<Session>> = self.routes.lock().unwrap().values().filter_map(Weak::upgrade).map(|r| r.target()).collect();
         let listed: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
         let is_live = |s: &Arc<Session>| live.iter().any(|l| Arc::ptr_eq(l, s));
-        let held = |s: &Arc<Session>, listed: bool| Held { session_id: s.id.clone(), created_ts: s.created_ts, conversation: s.held_pair().conversation().to_string(), listed, live: is_live(s) };
+        let held = |s: &Arc<Session>, listed: bool| Held {
+            session_id: s.id.clone(),
+            created_ts: s.created_ts,
+            conversation: s.held_pair().conversation().to_string(),
+            listed: listed && !s.deleting(),
+            deleting: listed && s.deleting(),
+            live: is_live(s),
+        };
         let mut out: Vec<Held> = listed.iter().map(|s| held(s, true)).collect();
         for s in &live {
             if !listed.iter().any(|l| Arc::ptr_eq(l, s)) && !out.iter().any(|h| !h.listed && h.session_id == s.id) {
@@ -946,13 +1024,17 @@ impl Hub {
     }
 
     /// 보드 요청이 갈 세션 (ADR-0033). porchr MCP 서버가 준 실행 id가 있으면 그 프로세스가 지금 붙은 세션, 아니면 `key`
-    /// 그 프로세스가 지금 붙은 세션이 지워졌으면(지우는 중이면) 없는 세션이다: 띄울 때의 세션(`key`)으로 보내지 않는다 (검토 R1)
+    /// 그 프로세스가 지금 붙은 세션이 지워졌으면 없는 세션, 지우는 중이면 `SESSION_DELETING`이다: 띄울 때의 세션(`key`)으로 보내지 않는다
+    /// (지운 세션의 claude가 아직 쓰고 있어도). 지우는 세션의 에이전트는 보내기·sub 띄우기·흐름 넘기기·보드 쓰기를 하지 못한다 (porchr#25)
     pub fn board_target(&self, key: &str, launch_id: Option<&str>, lang: porchr_proto::Lang) -> Result<Arc<Session>, RpcError> {
         if let Some(target) = launch_id.and_then(|l| self.routes.lock().unwrap().get(l).and_then(Weak::upgrade)).map(|r| r.target()) {
-            if self.sessions.lock().unwrap().get(&target.id).is_some_and(|s| Arc::ptr_eq(s, &target)) {
-                return Ok(target);
+            if !self.sessions.lock().unwrap().get(&target.id).is_some_and(|s| Arc::ptr_eq(s, &target)) {
+                return Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.session_not_found", locale = lang.code(), key = target.id)));
             }
-            return Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.session_not_found", locale = lang.code(), key = target.id)));
+            if target.deleting() {
+                return Err(deleting_err(&target.id, lang));
+            }
+            return Ok(target);
         }
         self.resolve_in(key, lang)
     }
@@ -976,6 +1058,7 @@ impl Hub {
         }
         let (mode, origin) = old.permission_mode();
         let meta = SessionMeta {
+            deleting: false,
             format: SESSION_FORMAT,
             session_id: new_id.to_string(),
             agent: old.agent.clone(),
@@ -1042,17 +1125,17 @@ impl Hub {
             new.note_commands(&available_commands);
             new.emit(EventBody::AvailableCommandsUpdate(porchr_proto::AvailableCommandsUpdate { available_commands }));
         }
-        // 앞 세션이 아직 목록에 있을 때만 프로세스를 넘기고 새 세션을 목록에 넣는다 (한 잠금 안에서). 그사이 앞 세션을 지웠으면
-        // 가르지 않는다: 프로세스는 앞 세션에 남아 지우기가 끝낸다 (검토 R2)
+        // 앞 세션이 아직 목록에 있고 지우는 중이 아닐 때만 프로세스를 넘기고 새 세션을 목록에 넣는다 (한 잠금 안에서). 그사이 앞 세션을
+        // 지웠거나 지우기를 받았으면 가르지 않는다: 프로세스는 앞 세션에 남아 지우기가 끝낸다
         let moved = {
             let mut sessions = self.sessions.lock().unwrap();
-            if !sessions.get(&old.id).is_some_and(|s| Arc::ptr_eq(s, old)) {
+            if !live_in(&sessions, old) {
                 None
             } else {
                 // 목록에 먼저 넣는다: 앞 세션의 이어짐 이벤트를 본 UI가 바로 새 세션을 찾을 수 있게
                 sessions.insert(new.id.clone(), new.clone());
-                // 그 main을 그사이 지웠으면(지우는 중이면) 새 세션은 main이다: 지우기는 sub를 이미 모았다
-                let parent_gone = new.parent_id().is_some_and(|p| !sessions.contains_key(&p));
+                // 그 main을 그사이 지웠거나 지우는 중이면 새 세션은 main이다: 지우기는 sub를 이미 모았다
+                let parent_gone = new.parent_id().is_some_and(|p| sessions.get(&p).is_none_or(|ps| ps.deleting()));
                 Some((old.take_process(), parent_gone))
             }
         };
@@ -1217,68 +1300,147 @@ impl Hub {
         wait_no_process(s, 40).await;
     }
 
-    /// 세션을 지운다: 목록에서 빼고, (턴이 돌면 멈추고) 에이전트 프로세스를 끝내고, 세션 폴더를 휴지통으로 옮기고, 색인에서 지운다.
-    /// 옮기지 못하면 목록에 되돌린다. Claude Code 자신의 기록(`~/.claude/projects`)은 건드리지 않는다.
-    /// main이면 그 sub를 `children`대로 (ADR-0018 규칙 3): 같이 지운다(sub 먼저) / main만 지우고 sub는 부모를 지워 main으로 올린다.
-    /// 같이 지우다 sub 하나를 옮기지 못하면 거기서 멈추고 main을 목록에 되돌린다 (남은 sub는 그 main 아래 그대로)
-    pub async fn delete(&self, s: &Arc<Session>, children: porchr_proto::rpc::DeleteChildren) -> Result<Deleted, RpcError> {
+    /// 세션을 지운다 (porchr#25): 지우는 중으로 표시하고(`session.json`에 적고 목록에 알린다) 바로 돌아간다. 턴 멈추기·에이전트 프로세스 닫기·
+    /// 휴지통으로 옮기기·색인에서 빼기는 뒤 작업이 한다: 다 지우면 `sessions.removed`(옮긴 곳), 못 지우면 표시를 풀고 `sessions.delete_failed`.
+    /// Claude Code 자신의 기록(`~/.claude/projects`)은 건드리지 않는다.
+    /// main이면 그 sub를 `children`대로: 같이 지운다(sub도 지우는 중, 뒤 작업이 sub 먼저) / main만 지우고 sub는 받을 때
+    /// 바로 부모를 지워 main으로 올린다. 같이 지우다 sub 하나를 옮기지 못하면 거기서 멈추고 main과 남은 sub의 표시를 푼다 (남은 sub는 그 main
+    /// 아래 그대로). 이미 지우는 중이면 `SESSION_DELETING`
+    pub fn delete(&self, s: &Arc<Session>, children: porchr_proto::rpc::DeleteChildren) -> Result<Deleted, RpcError> {
+        let (accepted, job) = self.accept_delete(s, children)?;
+        // 허브가 없어지는 중이면(코어를 끈다) 띄우지 않는다: 지우는 중 표시가 남아 다음 코어가 마저 지운다
+        if let Some(hub) = self.me.upgrade() {
+            tokio::spawn(async move {
+                let _ = hub.run_delete(job).await;
+            });
+        }
+        Ok(accepted)
+    }
+
+    /// [`Self::delete`]를 하고 다 지울 때까지 기다린다 (띄우다 만 sub를 지울 때·시험). 결과는 옮긴 곳, 못 지웠으면 그 까닭 (그때 표시는 풀었다)
+    pub(crate) async fn delete_and_wait(&self, s: &Arc<Session>, children: porchr_proto::rpc::DeleteChildren) -> Result<Deleted, RpcError> {
+        let (accepted, job) = self.accept_delete(s, children)?;
+        let done = self.run_delete(job).await?;
+        Ok(Deleted { promoted: accepted.promoted, ..done })
+    }
+
+    /// 지우기를 받는다: 표시하고([`Self::mark_deleting`]), 옮길 곳을 정하고, 표시를 적고 알리고, main만 지우면 sub를 main으로 올린다
+    fn accept_delete(&self, s: &Arc<Session>, children: porchr_proto::rpc::DeleteChildren) -> Result<(Deleted, DeleteJob), RpcError> {
         use porchr_proto::rpc::DeleteChildren;
-        let subs = self.take_out(s, children)?;
-        let mut deleted_subs = vec![];
-        if children == DeleteChildren::With {
-            for (n, c) in subs.iter().enumerate() {
-                match self.delete_removed(c).await {
-                    Ok(dest) => deleted_subs.push((c.id.clone(), dest)),
-                    Err(e) => {
-                        // 못 옮긴 sub는 `delete_removed`가 되돌렸다. 남은 sub와 main도 되돌린다
-                        let mut sessions = self.sessions.lock().unwrap();
-                        for rest in &subs[n + 1..] {
-                            sessions.insert(rest.id.clone(), rest.clone());
-                        }
-                        sessions.insert(s.id.clone(), s.clone());
-                        return Err(rpc_err(e.code, t!("hub.sub_delete_failed", id = c.id, error = e.message)));
-                    }
-                }
+        let subs = self.mark_deleting(s, children)?;
+        let dest = self.trash_dest(&s.id);
+        let job_subs: Vec<(Arc<Session>, PathBuf)> = match children {
+            DeleteChildren::With => subs.iter().map(|c| (c.clone(), self.trash_dest(&c.id))).collect(),
+            DeleteChildren::Orphan => vec![],
+        };
+        // 적지 못해도 지운다 (그 까닭은 기록에): 그때 다 지우기 전에 코어가 꺼지면 다음 코어가 보통 세션으로 연다
+        for c in std::iter::once(s).chain(job_subs.iter().map(|(c, _)| c)) {
+            if let Err(e) = c.save_deleting() {
+                plog!("{}", t!("hub.deleting_save_failed", id = c.id, error = format!("{e:#}")));
             }
         }
-        let trash = self.delete_removed(s).await?;
         let mut promoted = vec![];
         if children == DeleteChildren::Orphan {
             for c in subs {
-                // 목록에 남은 것만 (그사이 지운 sub는 빼고)
-                if self.sessions.lock().unwrap().get(&c.id).is_some_and(|x| Arc::ptr_eq(x, &c)) {
-                    c.set_parent(None);
-                    plog!("{}", t!("hub.promoted", id = c.id, parent = s.id));
-                    promoted.push(c.id.clone());
-                }
+                c.set_parent(None);
+                plog!("{}", t!("hub.promoted", id = c.id, parent = s.id));
+                promoted.push(c.id.clone());
             }
         }
-        Ok(Deleted { trash, deleted_subs, promoted })
+        plog!("{}", t!("hub.delete_started", id = s.id, path = dest.display()));
+        let accepted = Deleted { trash: dest.clone(), deleted_subs: job_subs.iter().map(|(c, d)| (c.id.clone(), d.clone())).collect(), promoted };
+        Ok((accepted, DeleteJob { main: s.clone(), dest, subs: job_subs }))
     }
 
-    /// 지우기의 첫걸음: 목록에서 main을 빼면서 그 sub를 같은 잠금 안에서 모은다 (만든 차례). 같이 지우면 sub도 그 잠금 안에서 뺀다:
-    /// 차례를 기다리는 sub가 그사이 `/clear`로 갈려 새 main이 남거나 새 질문을 받지 않게 (검토 R2). 그 뒤로는 이 세션 아래에
-    /// sub가 생기지 않는다 (`create_in`·`split`이 부모가 목록에 있는지 같은 잠금으로 본다)
-    fn take_out(&self, s: &Arc<Session>, children: porchr_proto::rpc::DeleteChildren) -> Result<Vec<Arc<Session>>, RpcError> {
-        let mut sessions = self.sessions.lock().unwrap();
-        if sessions.remove(&s.id).is_none() {
+    /// 지우기의 첫걸음 (세션 목록 잠금 하나 안에서): main을 지우는 중으로 표시하고 그 sub를 모은다 (만든 차례). 같이 지우면 sub도 표시한다:
+    /// 차례를 기다리는 sub가 그사이 `/clear`로 갈려 새 main이 남거나 새 질문을 받지 않게. 그 뒤로는 이 세션 아래에 sub가 생기지
+    /// 않는다 (`create_in`·`split`이 같은 잠금 안에서 부모가 지우는 중인지 본다). 이미 따로 지우는 중인 sub는 그 지우기에 맡긴다 (그 지우기가
+    /// 실패해 표시가 풀렸는데 부모가 없어졌으면 main으로 올린다)
+    fn mark_deleting(&self, s: &Arc<Session>, children: porchr_proto::rpc::DeleteChildren) -> Result<Vec<Arc<Session>>, RpcError> {
+        let sessions = self.sessions.lock().unwrap();
+        if !sessions.get(&s.id).is_some_and(|x| Arc::ptr_eq(x, s)) {
             return Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.already_deleted", id = s.id)));
         }
-        let mut subs: Vec<Arc<Session>> = sessions.values().filter(|c| c.parent_id().as_deref() == Some(s.id.as_str())).cloned().collect();
+        if s.deleting() {
+            return Err(deleting_err(&s.id, porchr_client::lang::current()));
+        }
+        let mut subs: Vec<Arc<Session>> = sessions.values().filter(|c| c.parent_id().as_deref() == Some(s.id.as_str()) && !c.deleting()).cloned().collect();
         subs.sort_by_key(|c| c.created_ts);
+        s.set_deleting(true);
         if children == porchr_proto::rpc::DeleteChildren::With {
             for c in &subs {
-                sessions.remove(&c.id);
+                c.set_deleting(true);
             }
         }
         Ok(subs)
     }
 
-    /// 목록에서 이미 뺀 세션을 지운다. 옮기지 못하면 목록에 되돌린다. 돌려주는 값: 옮긴 곳
-    async fn delete_removed(&self, s: &Arc<Session>) -> Result<PathBuf, RpcError> {
-        // 도는 fork가 끝나기를 기다린다 (질문 잠금 안에서 이 세션 끝에 session_forked를 쓰고 forkedTo에 더한다): 옮긴 뒤에 쓰면 이벤트만
-        // 휴지통에 남고 session.json에는 빠진다 (porchr#10). 목록에서 뺀 뒤라 그 뒤의 fork는 하지 않는다. 이 잠금은 띄우기·보내기 동안만 쥔다
-        drop(s.prompt_lock.lock().unwrap());
+    /// 세션 폴더를 옮길 곳: 휴지통의 `<id>`, 이미 있으면 `<id>-<밀리초>`
+    fn trash_dest(&self, id: &str) -> PathBuf {
+        let trash = self.paths.trash_dir();
+        let dest = trash.join(id);
+        if dest.exists() {
+            return trash.join(format!("{id}-{}", now_ms()));
+        }
+        dest
+    }
+
+    /// 뒤 작업: sub 먼저 (에이전트 닫기는 같이 기다리고, 옮기기는 만든 차례로 하다 하나를 못 옮기면 멈춘다), 그다음 main.
+    /// 멈추면 남은 sub와 main도 표시를 풀고 `sessions.delete_failed`
+    async fn run_delete(&self, job: DeleteJob) -> Result<Deleted, RpcError> {
+        let DeleteJob { main, dest, subs } = job;
+        let all: Vec<Arc<Session>> = subs.iter().map(|(c, _)| c.clone()).collect();
+        self.stop_all_for_delete(&all).await;
+        let mut deleted_subs = vec![];
+        for (n, (c, planned)) in subs.iter().enumerate() {
+            match self.finish_delete(c, planned).await {
+                Ok(d) => deleted_subs.push((c.id.clone(), d)),
+                Err(e) => {
+                    // 표시를 푼 세션은 모두 끝 알림(delete_failed)을 받는다: 못 지운 sub, 남은 sub(그 sub의 코드), main 차례로
+                    self.fail_delete(c, e.code, e.message.clone());
+                    for (rest, _) in &subs[n + 1..] {
+                        self.fail_delete(rest, e.code, t!("hub.sub_delete_stopped", id = c.id).into_owned());
+                    }
+                    let msg = t!("hub.sub_delete_failed", id = c.id, error = e.message).into_owned();
+                    self.fail_delete(&main, e.code, msg.clone());
+                    return Err(rpc_err(e.code, msg));
+                }
+            }
+        }
+        self.stop_for_delete(&main).await;
+        match self.finish_delete(&main, &dest).await {
+            Ok(trash) => Ok(Deleted { trash, deleted_subs, promoted: vec![] }),
+            Err(e) => {
+                self.fail_delete(&main, e.code, e.message.clone());
+                Err(e)
+            }
+        }
+    }
+
+    /// 지울 세션들의 에이전트를 같이 멈춘다 ([`Self::stop_for_delete`], 한 번에 [`DELETE_CLOSE_AT_ONCE`]까지)
+    async fn stop_all_for_delete(&self, list: &[Arc<Session>]) {
+        let Some(hub) = self.me.upgrade() else {
+            for s in list {
+                self.stop_for_delete(s).await;
+            }
+            return;
+        };
+        let mut set = tokio::task::JoinSet::new();
+        for s in list {
+            let (hub, s) = (hub.clone(), s.clone());
+            set.spawn(async move { hub.stop_for_delete(&s).await });
+        }
+        while set.join_next().await.is_some() {}
+    }
+
+    /// 지울 세션의 에이전트를 멈춘다: 도는 fork·질문을 기다리고, 턴이 돌면 멈추고, 프로세스를 닫는다 (안 끝나면 강제로)
+    async fn stop_for_delete(&self, s: &Arc<Session>) {
+        let _slot = self.delete_slots.acquire().await;
+        // 도는 fork·질문이 끝나기를 기다린다: fork는 질문 잠금 안에서 이 세션 끝에 session_forked를 쓰고 forkedTo에 더한다. 옮긴 뒤에 쓰면
+        // 이벤트만 휴지통에 남고 session.json에는 빠진다 (porchr#10). 지우는 중 표시를 켠 뒤라 그 뒤의 fork·질문은 받지 않는다 (잠금 안에서
+        // 본다, porchr#11). 이 잠금은 띄우기·보내기 동안만 쥔다. 기다리는 동안 async 스레드를 막지 않게
+        let s2 = s.clone();
+        let _ = tokio::task::spawn_blocking(move || drop(s2.prompt_lock.lock())).await;
         // 턴이 돌고 있으면 먼저 멈춘다. 입력만 닫으면 claude는 지금 턴을 끝까지 마친 뒤에야 끝난다
         // (실제 claude로 잼: 4초 넘게 걸리고 그동안 사용량도 쓴다, 2026-11-03)
         // 사용자는 지우라고 했고, 멈추는 것은 porchr가 정한 것이다 (원본 by: porchr)
@@ -1286,24 +1448,98 @@ impl Hub {
             wait_turn_end(s, 60).await;
         }
         self.close(s).await;
-        let trash = self.paths.trash_dir();
-        let mut dest = trash.join(&s.id);
-        if dest.exists() {
-            dest = trash.join(format!("{}-{}", s.id, now_ms()));
-        }
-        if let Err(e) = s.move_to_trash(&dest) {
-            self.sessions.lock().unwrap().insert(s.id.clone(), s.clone());
-            return Err(rpc_err(code::TRASH_FAILED, t!("hub.trash_failed", error = format!("{e:#}"))));
-        }
-        // 둘은 따로 한다 (하나가 실패해도 다른 하나는 뺀다)
-        if let Err(e) = self.index.remove_session(&s.id) {
-            plog!("{}", t!("hub.index_remove_failed", id = s.id, error = format!("{e:#}")));
-        }
-        if let Err(e) = s.remove_search_docs() {
-            plog!("{}", t!("hub.search_remove_failed", id = s.id, error = format!("{e:#}")));
+    }
+
+    /// 휴지통으로 옮기고, 색인에서 지우고(async 스레드 밖에서), 목록에서 빼고 알린다(`sessions.removed`, 옮긴 곳: 다 지웠다). 돌려주는 값:
+    /// 옮긴 곳. 옮기지 못하면 그 까닭 (목록에 그대로, 표시는 부른 쪽이 푼다)
+    async fn finish_delete(&self, s: &Arc<Session>, planned: &std::path::Path) -> Result<PathBuf, RpcError> {
+        // 받은 뒤 그 이름이 생겼으면 (휴지통에서 되돌린 같은 세션을 또 지웠다 등) 다른 이름으로
+        let dest = if planned.exists() { self.trash_dest(&s.id) } else { planned.to_path_buf() };
+        s.move_to_trash(&dest).map_err(|e| rpc_err(code::TRASH_FAILED, t!("hub.trash_failed", error = format!("{e:#}"))))?;
+        // 둘은 따로 한다 (하나가 실패해도 다른 하나는 뺀다). SQLite는 블로킹이라 async 스레드 밖에서: 그동안 다른 요청을 막지 않게
+        let (index, s2) = (self.index.clone(), s.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Err(e) = index.remove_session(&s2.id) {
+                plog!("{}", t!("hub.index_remove_failed", id = s2.id, error = format!("{e:#}")));
+            }
+            if let Err(e) = s2.remove_search_docs() {
+                plog!("{}", t!("hub.search_remove_failed", id = s2.id, error = format!("{e:#}")));
+            }
+        })
+        .await;
+        let left: Vec<Arc<Session>> = {
+            let mut sessions = self.sessions.lock().unwrap();
+            if sessions.get(&s.id).is_some_and(|x| Arc::ptr_eq(x, s)) {
+                sessions.remove(&s.id);
+            }
+            // 따로 지우다 실패해 표시를 푼 sub: 부모가 없어졌으니 main으로
+            sessions.values().filter(|c| c.parent_id().as_deref() == Some(s.id.as_str()) && !c.deleting()).cloned().collect()
+        };
+        let _ = self.changes_tx.send(SessionChange::Removed { session_id: s.id.clone(), trash: Some(dest.display().to_string()) });
+        for c in left {
+            c.set_parent(None);
+            plog!("{}", t!("hub.promoted", id = c.id, parent = s.id));
         }
         plog!("{}", t!("hub.deleted", id = s.id, path = dest.display()));
         Ok(dest)
+    }
+
+    /// 지우지 못했다: 표시를 풀고(`sessions.changed`) `sessions.delete_failed`
+    fn fail_delete(&self, s: &Arc<Session>, code: i64, message: String) {
+        self.unmark_deleting(s);
+        plog!("{}", t!("hub.delete_failed", id = s.id, error = message));
+        let _ = self.changes_tx.send(SessionChange::DeleteFailed(porchr_proto::rpc::SessionDeleteFailed { session_id: s.id.clone(), code, message }));
+    }
+
+    /// 지우는 중 표시를 푼다 (적고 알린다). 부모가 그사이 없어졌으면 main으로 올린다
+    fn unmark_deleting(&self, s: &Arc<Session>) {
+        let orphan = {
+            let sessions = self.sessions.lock().unwrap();
+            s.set_deleting(false);
+            s.parent_id().filter(|p| !sessions.contains_key(p))
+        };
+        if let Err(e) = s.save_deleting() {
+            plog!("{}", t!("session.meta_save_failed", id = s.id, error = format!("{e:#}")));
+        }
+        if let Some(parent) = orphan {
+            s.set_parent(None);
+            plog!("{}", t!("hub.promoted", id = s.id, parent = parent));
+        }
+    }
+
+    /// 지난 코어가 지우다 꺼진 세션(`session.json` `deleting`)을 마저 지운다 (코어가 뜰 때, porchr#25). 받을 때와 같은 차례로: 지우는 중인 main과
+    /// 그 아래 지우는 중인 sub를 한 묶음으로 sub 먼저(만든 차례) 지우고, sub 하나를 못 지우면 거기서 멈춰 남은 sub와 main의 표시를 푼다
+    /// ([`Self::run_delete`]). 부모가 지우는 중이 아닌 sub는 따로. 묶음은 하나씩 (프로세스가 없어 빠르다). 못 지우면 표시를 풀고 코어 기록과
+    /// `sessions.delete_failed`로 알린다. 돌려주는 값: 마저 지울 세션 수
+    pub fn resume_deletes(&self) -> usize {
+        let left: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().filter(|s| s.deleting()).cloned().collect();
+        let n = left.len();
+        let Some(hub) = self.me.upgrade().filter(|_| n > 0) else { return n };
+        // 코어가 뜰 때 부모는 늘 목록의 main이다 (없거나 sub인 부모는 [`Self::load`]가 지웠다)
+        let deleting = |id: &str| left.iter().any(|x| x.id == id);
+        let mut mains: Vec<Arc<Session>> = left.iter().filter(|s| s.parent_id().is_none_or(|p| !deleting(&p))).cloned().collect();
+        mains.sort_by_key(|s| s.created_ts);
+        let jobs: Vec<DeleteJob> = mains
+            .into_iter()
+            .map(|main| {
+                let mut subs: Vec<Arc<Session>> = left.iter().filter(|c| c.parent_id().as_deref() == Some(main.id.as_str())).cloned().collect();
+                subs.sort_by_key(|c| c.created_ts);
+                let subs = subs.into_iter().map(|c| {
+                    let dest = self.trash_dest(&c.id);
+                    (c, dest)
+                });
+                DeleteJob { dest: self.trash_dest(&main.id), subs: subs.collect(), main }
+            })
+            .collect();
+        tokio::spawn(async move {
+            for job in jobs {
+                for s in job.subs.iter().map(|(c, _)| c).chain(std::iter::once(&job.main)) {
+                    plog!("{}", t!("hub.delete_resumed", id = s.id));
+                }
+                let _ = hub.run_delete(job).await;
+            }
+        });
+        n
     }
 
     // ── 맥락 보드 (ADR-0020) ───────────────────────────────
@@ -1479,7 +1715,7 @@ impl Hub {
     /// 보드 감시가 1초마다 하는 일: 한 번이라도 읽은 보드는 파일이 바뀌었으면 다시 읽어 알린다.
     /// 아직 읽지 않은 보드는 `board.md`가 바뀌었으면 검색 색인만 맞춘다
     pub fn refresh_boards(&self, by: &str) {
-        let all: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+        let all = self.live_sessions();
         for s in all {
             if let Some(board) = s.refresh_board_if_loaded() {
                 plog!("{}", t!("board.reloaded", id = s.id, count = board.items.len(), by = by));
@@ -1496,7 +1732,7 @@ impl Hub {
     /// 세션마다 검색 색인에 넣은 마지막 seq 뒤를 넣는다 (코어가 시작할 때. 색인을 처음 만들거나 스키마가 바뀌었으면 전부).
     /// 돌려주는 값: (세션 수, 넣은 문서 수)
     pub fn catch_up_search(&self) -> (usize, usize) {
-        let all: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+        let all = self.live_sessions();
         let mut docs = 0;
         for s in &all {
             match s.index_search() {
@@ -1512,7 +1748,7 @@ impl Hub {
 
     /// [`Self::catch_up_search`]를 뒤에서 돌린다 (코어를 막지 않게). 그동안 `search.query`는 `indexing`을 알린다
     /// 원본 정리 (ADR-0030): 하루 넘게 쓰지 않은 지금 조각을 닫고 압축하고, `[store] raw_keep_days`가 있으면 마지막으로 쓴 지 그보다
-    /// 오래된 압축 조각을 지운다. 목록에 있는 세션만 (읽지 못하는 형식의 세션은 손대지 않는다)
+    /// 오래된 압축 조각을 지운다. 목록에 있는 세션만 (읽지 못하는 형식의 세션·지우는 중인 세션은 손대지 않는다)
     pub fn maintain_raw(&self, now: std::time::SystemTime) {
         let keep = match config::load(&self.paths.config) {
             Ok(c) => match c.store.raw_keep_days {
@@ -1527,7 +1763,7 @@ impl Hub {
                 None
             }
         };
-        let sessions: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+        let sessions = self.live_sessions();
         let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         for s in sessions {
             // 코어를 끄는 중이면 세션 사이에서 멈춘다 (도는 조각 하나는 마친다)
@@ -1617,12 +1853,10 @@ impl Hub {
             Some(key) => Some(self.resolve(key)?.id.clone()),
             None => None,
         };
-        // 세션 이름·폴더는 지금 목록에서 (목록에 없는 세션의 문서는 내지 않는다)
+        // 세션 이름·폴더는 지금 목록에서 (목록에 없는 세션·지우는 중인 세션의 문서는 내지 않는다)
         let sessions: BTreeMap<String, (String, Option<String>)> = self
-            .sessions
-            .lock()
-            .unwrap()
-            .values()
+            .live_sessions()
+            .iter()
             .filter(|s| cwd.as_ref().is_none_or(|c| s.cwd.starts_with(c)))
             .filter(|s| only.as_ref().is_none_or(|id| *id == s.id))
             .map(|s| (s.id.clone(), (s.cwd.to_string_lossy().into_owned(), s.info().title)))
@@ -2599,11 +2833,11 @@ mod tests {
         hub.prompt(&a, "질문".into(), &Author::user(None)).unwrap();
         turn_end(&adapter.sink(0), &a.id, None);
         hub.prompt(&a, "/clear".into(), &Author::user(None)).unwrap();
-        // 지우기는 목록에서 먼저 뺀다 (Hub::delete)
-        hub.sessions.lock().unwrap().remove(&a.id);
+        // 지우기는 먼저 지우는 중으로 표시한다 (Hub::delete, porchr#25)
+        hub.mark_deleting(&a, porchr_proto::rpc::DeleteChildren::With).unwrap();
         let new_id = uuid::Uuid::new_v4().to_string();
         turn_end(&adapter.sink(0), &new_id, Some("clear"));
-        assert!(hub.list().is_empty(), "새 세션이 목록에 없다");
+        assert!(hub.list().len() == 1 && hub.resolve(&new_id).is_err(), "새 세션이 목록에 없다");
         assert!(!paths.sessions_dir().join(&new_id).exists(), "만들다 만 폴더도 남기지 않는다");
         assert!(a.has_process(), "프로세스는 앞 세션에 남는다 (지우기가 끝낸다)");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
@@ -2630,8 +2864,8 @@ mod tests {
         assert_eq!(b.parent_id().as_deref(), Some(main.id.as_str()), "같은 main의 sub");
         assert_eq!(store::read_meta(b.dir()).unwrap().parent_session_id.as_deref(), Some(main.id.as_str()));
         let sub2 = hub.create_in("claude", cwd, None, Some(&main.id)).unwrap();
-        // 지우기는 목록에서 main을 먼저 뺀다 (Hub::delete)
-        hub.sessions.lock().unwrap().remove(&main.id);
+        // main만 지우기를 받았다 (porchr#25: main은 지우는 중으로 목록에 남고, sub는 곧 main으로 올린다)
+        hub.mark_deleting(&main, porchr_proto::rpc::DeleteChildren::Orphan).unwrap();
         let c = new_session_of(&sub2, 1);
         assert_eq!(c.parent_id(), None, "main이 없으면 새 세션은 main");
         assert_eq!(store::read_meta(c.dir()).unwrap().parent_session_id, None);
@@ -2639,10 +2873,10 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// 검토 R2: 같이 지우기는 main과 sub를 한 잠금 안에서 목록에서 뺀다. 차례를 기다리는 sub가 그사이 `/clear`로 갈려도
-    /// 새 세션(새 main)이 생기지 않는다. main만 지우기는 sub를 목록에 둔다
+    /// porchr#25: 같이 지우기는 main과 sub를 한 잠금 안에서 지우는 중으로 표시한다 (목록에는 남는다). 차례를 기다리는 sub가
+    /// 그사이 `/clear`로 갈려도 새 세션(새 main)이 생기지 않고, 지우는 중인 main 아래에는 sub를 만들지 못한다. main만 지우기는 sub를 둔다
     #[test]
-    fn deleting_with_subs_takes_them_out_at_once_so_clear_cannot_split_one() {
+    fn deleting_with_subs_marks_them_at_once_so_clear_cannot_split_one() {
         use porchr_proto::rpc::DeleteChildren;
         let paths = temp_paths();
         let cwd = paths.state.parent().unwrap().to_path_buf();
@@ -2656,19 +2890,22 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(3));
         let b = hub.create_in("claude", cwd, None, Some(&main.id)).unwrap();
         hub.prompt(&b, "/clear".into(), &Author::user(None)).unwrap();
-        let subs = hub.take_out(&main, DeleteChildren::With).unwrap();
+        let subs = hub.mark_deleting(&main, DeleteChildren::With).unwrap();
         assert_eq!(subs.iter().map(|c| c.id.clone()).collect::<Vec<_>>(), vec![a.id.clone(), b.id.clone()], "만든 차례");
-        assert!(hub.list().is_empty(), "main과 sub 모두 목록에서 빠졌다");
+        assert!(hub.list().iter().all(|i| i.deleting) && hub.list().len() == 3, "main과 sub 모두 지우는 중으로 목록에 남는다");
         let new_id = uuid::Uuid::new_v4().to_string();
         turn_end(&adapter.sink(0), &new_id, Some("clear"));
-        assert!(hub.list().is_empty() && hub.resolve(&new_id).is_err(), "지우는 중인 sub는 가르지 않는다");
+        assert!(hub.list().len() == 3 && hub.resolve(&new_id).is_err(), "지우는 중인 sub는 가르지 않는다");
         assert!(b.has_process(), "프로세스는 그 sub에 남는다 (지우기가 끝낸다)");
-        // main만: sub는 목록에 남는다 (main을 지운 뒤 부모를 지운다)
+        let e = hub.create_in("claude", cwd, None, Some(&main.id)).err().expect("만들지 않는다");
+        assert_eq!(e.code, code::SESSION_DELETING, "지우는 중인 main 아래에는 sub를 만들지 않는다: {}", e.message);
+        assert_eq!(hub.list().len(), 3);
+        // main만: sub는 지우는 중이 아니다
         let main2 = hub.create("claude", cwd, None).unwrap();
         let c = hub.create_in("claude", cwd, None, Some(&main2.id)).unwrap();
-        assert_eq!(hub.take_out(&main2, DeleteChildren::Orphan).unwrap().len(), 1);
-        assert!(hub.list().iter().any(|i| i.session_id == c.id));
-        assert_eq!(hub.take_out(&main2, DeleteChildren::With).err().map(|e| e.code), Some(code::SESSION_NOT_FOUND), "두 번 지우지 않는다");
+        assert_eq!(hub.mark_deleting(&main2, DeleteChildren::Orphan).unwrap().len(), 1);
+        assert!(hub.list().iter().any(|i| i.session_id == c.id && !i.deleting));
+        assert_eq!(hub.mark_deleting(&main2, DeleteChildren::With).err().map(|e| e.code), Some(code::SESSION_DELETING), "두 번 지우지 않는다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
@@ -2711,6 +2948,7 @@ mod tests {
         ] {
             let dir = paths.sessions_dir().join(id);
             let meta = SessionMeta {
+                deleting: false,
                 format: SESSION_FORMAT,
                 session_id: id.into(),
                 agent: "claude".into(),
@@ -2811,6 +3049,7 @@ mod tests {
         for (id, created_ts, agent_session_id, raw) in [(old, 1, None, vec!["c2"]), (newer, 2, Some("c2"), vec![])] {
             let dir = paths.sessions_dir().join(id);
             let meta = SessionMeta {
+                deleting: false,
                 format: SESSION_FORMAT,
                 session_id: id.into(),
                 agent: "claude".into(),
@@ -3104,7 +3343,7 @@ mod tests {
         tick();
         let b1 = hub.create_in("claude", cwd, None, Some(&b.id)).unwrap();
         while changes.try_recv().is_ok() {}
-        let d = hub.delete(&a, DeleteChildren::With).await.unwrap();
+        let d = hub.delete_and_wait(&a, DeleteChildren::With).await.unwrap();
         assert_eq!(d.deleted_subs.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), vec![a1.id.clone(), a2.id.clone()], "만든 차례");
         assert!(d.promoted.is_empty() && d.trash.ends_with(&a.id));
         for (id, t) in &d.deleted_subs {
@@ -3112,20 +3351,367 @@ mod tests {
         }
         let mut removed = vec![];
         while let Ok(c) = changes.try_recv() {
-            if let SessionChange::Removed(id) = c {
+            if let SessionChange::Removed { session_id: id, .. } = c {
                 removed.push(id);
             }
         }
         assert_eq!(removed, vec![a1.id.clone(), a2.id.clone(), a.id.clone()], "지울 때마다 알린다");
         assert_eq!(ids(&hub), vec![(b.id.clone(), None), (b1.id.clone(), Some(b.id.clone()))]);
         // main만: sub는 부모를 지워 main으로 (session.json에도), 알림도
-        let d = hub.delete(&b, DeleteChildren::Orphan).await.unwrap();
+        let d = hub.delete_and_wait(&b, DeleteChildren::Orphan).await.unwrap();
         assert_eq!((d.deleted_subs.len(), d.promoted.clone()), (0, vec![b1.id.clone()]));
         assert_eq!(ids(&hub), vec![(b1.id.clone(), None)]);
         assert_eq!(store::read_meta(b1.dir()).unwrap().parent_session_id, None);
         assert!(std::iter::from_fn(|| changes.try_recv().ok()).any(|c| matches!(c, SessionChange::Updated(i) if i.session_id == b1.id && i.parent_session_id.is_none())));
         // 지운 main 아래에는 sub를 만들 수 없다
         assert_eq!(hub.create_in("claude", cwd, None, Some(&b.id)).err().map(|e| e.code), Some(code::BAD_PARENT));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 입력을 닫으면 조금 뒤에 끝나는 에이전트 (진짜 claude도 닫는 데 몇 초 걸릴 수 있다, porchr#25)
+    struct ClosesSlowly {
+        after: std::time::Duration,
+        spawns: std::sync::atomic::AtomicUsize,
+        sinks: Mutex<Vec<Arc<dyn crate::adapter::AgentSink>>>,
+    }
+    impl ClosesSlowly {
+        fn new(after: std::time::Duration) -> Self {
+            Self { after, spawns: Default::default(), sinks: Default::default() }
+        }
+        fn spawns(&self) -> usize {
+            self.spawns.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+    struct ClosingProcess {
+        sink: Arc<dyn crate::adapter::AgentSink>,
+        after: std::time::Duration,
+    }
+    impl crate::adapter::AgentProcess for ClosingProcess {
+        fn prompt(&self, _: &str, _: &Author) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn respond_permission(&self, _: &crate::adapter::Pending, _: &Answer, _: &Author) -> anyhow::Result<Option<String>> {
+            Ok(None)
+        }
+        fn respond_elicitation(&self, _: &crate::adapter::Pending, _: &ElicitationAnswer, _: &Author) -> anyhow::Result<Option<String>> {
+            Ok(None)
+        }
+        fn interrupt(&self, _: &Author) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn close_input(&self) {
+            let (sink, after) = (self.sink.clone(), self.after);
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                sink.exited(Some(0));
+            });
+        }
+        fn kill(&self) {}
+    }
+    impl AgentAdapter for ClosesSlowly {
+        fn name(&self) -> &'static str {
+            "claude"
+        }
+        fn version(&self) -> &'static str {
+            "1"
+        }
+        fn permission_modes(&self) -> &'static [&'static str] {
+            &["manual", "auto"]
+        }
+        fn setup_choices(&self) -> Vec<porchr_proto::PermissionChoice> {
+            vec![]
+        }
+        fn spawn(&self, _: SpawnSpec, sink: Arc<dyn crate::adapter::AgentSink>) -> anyhow::Result<Box<dyn crate::adapter::AgentProcess>> {
+            self.spawns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.sinks.lock().unwrap().push(sink.clone());
+            Ok(Box::new(ClosingProcess { sink, after: self.after }))
+        }
+    }
+
+    /// 알림을 `until`까지 모은다 (`secs`초 안에)
+    async fn changes_until(rx: &mut broadcast::Receiver<SessionChange>, secs: u64, mut until: impl FnMut(&[SessionChange]) -> bool) -> Vec<SessionChange> {
+        let mut got = vec![];
+        let end = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
+        while !until(&got) && tokio::time::Instant::now() < end {
+            if let Ok(Ok(c)) = tokio::time::timeout(std::time::Duration::from_millis(50), rx.recv()).await {
+                got.push(c);
+            }
+        }
+        got
+    }
+
+    /// porchr#25: 지우기는 지우는 중으로 표시하고(session.json·목록 알림) 바로 돌아간다. 지우는 동안 목록에 남고 질문·보내기·fork·권한 모드·
+    /// 다시 지우기·sub 띄우기는 SESSION_DELETING. 뒤 작업이 프로세스 닫기를 같이 기다리고 휴지통으로 옮긴 뒤 sessions.removed(옮긴 곳)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn delete_answers_at_once_and_finishes_in_the_background() {
+        use porchr_proto::rpc::DeleteChildren;
+        let paths = temp_paths();
+        let root = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&root).unwrap();
+        let adapter = Arc::new(ClosesSlowly::new(std::time::Duration::from_millis(400)));
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(MemIndex::default())).unwrap();
+        let cwd = root.to_str().unwrap();
+        let ui = Author::user(None);
+        let ss: Vec<Arc<Session>> = (0..3)
+            .map(|i| {
+                let s = hub.create("claude", cwd, None).unwrap();
+                hub.prompt(&s, "질문".into(), &ui).unwrap();
+                turn_end(&adapter.sinks.lock().unwrap()[i].clone(), &s.id, None);
+                s
+            })
+            .collect();
+        let keep = hub.create("claude", cwd, None).unwrap();
+        let mut changes = hub.changes_tx.subscribe();
+        let t0 = std::time::Instant::now();
+        let ds: Vec<Deleted> = ss.iter().map(|s| hub.delete(s, DeleteChildren::With).unwrap()).collect();
+        assert!(t0.elapsed() < std::time::Duration::from_millis(300), "받으면 바로 돌아간다: {:?}", t0.elapsed());
+        for (s, d) in ss.iter().zip(&ds) {
+            assert_eq!(d.trash, paths.trash_dir().join(&s.id), "옮길 곳");
+            assert!(s.deleting() && s.has_process(), "아직 지우는 중이다");
+            assert!(store::read_meta(s.dir()).unwrap().deleting, "session.json에 적었다 (코어가 꺼지면 다음 코어가 마저 지운다)");
+        }
+        let listed = hub.list();
+        assert_eq!(listed.iter().filter(|i| i.deleting).count(), 3, "지우는 동안 목록에 남는다");
+        assert!(!listed.iter().find(|i| i.session_id == keep.id).unwrap().deleting);
+        // 지우는 중인 세션은 받지 않는다
+        let s = &ss[0];
+        let lang = porchr_proto::Lang::En;
+        assert_eq!(hub.prompt(s, "또".into(), &ui).unwrap_err().code, code::SESSION_DELETING);
+        assert_eq!(hub.message_send(&ss[1], "글".into(), None, &ui, lang).unwrap_err().code, code::SESSION_DELETING);
+        assert_eq!(hub.message_send(&keep, "글".into(), Some(&ss[1]), &ui, lang).unwrap_err().code, code::SESSION_DELETING, "지우는 세션은 보내지도 않는다");
+        assert_eq!(hub.fork(&ss[2]).unwrap_err().code, code::SESSION_DELETING);
+        assert_eq!(hub.permission_mode_set(s, Some("auto".into()), &ui).await.unwrap_err().code, code::SESSION_DELETING);
+        assert_eq!(hub.delete(s, DeleteChildren::With).err().map(|e| e.code), Some(code::SESSION_DELETING));
+        assert_eq!(hub.create_in("claude", cwd, None, Some(&s.id)).err().map(|e| e.code), Some(code::SESSION_DELETING));
+        assert_eq!(hub.spawn(s, None, "일".into(), lang).await.err().map(|e| e.code), Some(code::SESSION_DELETING));
+        assert_eq!(adapter.spawns(), 3, "지우는 세션에 claude를 띄우지 않았다");
+        // 다 지우면 sessions.removed: 프로세스 닫기를 같이 기다린다 (차례로면 3 × 400ms)
+        let ids: Vec<String> = ss.iter().map(|s| s.id.clone()).collect();
+        let removed = |got: &[SessionChange]| got.iter().filter(|c| matches!(c, SessionChange::Removed { session_id, .. } if ids.contains(session_id))).count();
+        let got = changes_until(&mut changes, 5, |g| removed(g) == 3).await;
+        assert_eq!(removed(&got), 3);
+        assert!(t0.elapsed() < std::time::Duration::from_millis(1100), "프로세스 닫기를 같이 기다린다: {:?}", t0.elapsed());
+        assert!(!got.iter().any(|c| matches!(c, SessionChange::DeleteFailed(_))));
+        for s in &ss {
+            let dest = paths.trash_dir().join(&s.id);
+            assert!(got.iter().any(|c| matches!(c, SessionChange::Removed { session_id, trash } if *session_id == s.id && trash.as_deref() == Some(dest.display().to_string().as_str()))), "옮긴 곳과 함께");
+            assert!(!s.dir().exists() && dest.join("deleted.json").exists());
+            assert!(!store::read_meta(&dest).unwrap().deleting, "휴지통의 session.json에는 표시가 없다 (되돌려도 다시 지우지 않게)");
+        }
+        assert_eq!(hub.list().iter().map(|i| i.session_id.clone()).collect::<Vec<_>>(), vec![keep.id.clone()]);
+        assert_eq!(hub.prompt(s, "지운 뒤".into(), &ui).unwrap_err().code, code::SESSION_NOT_FOUND);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// porchr#11: 질문이 세션을 찾은 뒤 질문 잠금을 잡기 전에 지우기를 받았으면, 그 뒤 잠금을 잡은 질문은 claude를 띄우지 않는다
+    /// (SESSION_DELETING). 지우기도 그 잠금을 기다렸다가 마저 지운다 (porchr#10의 fork 재현 시험과 같은 꼴)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    // 질문 잠금을 일부러 쥔 채 기다려 질문(다른 스레드)을 잠금 앞에 세운다
+    #[allow(clippy::await_holding_lock)]
+    async fn a_prompt_waiting_for_the_lock_while_the_session_is_deleted_does_not_launch() {
+        let paths = temp_paths();
+        let root = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&root).unwrap();
+        let adapter = Arc::new(ClosesSlowly::new(std::time::Duration::from_millis(10)));
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(MemIndex::default())).unwrap();
+        let s = hub.create("claude", root.to_str().unwrap(), None).unwrap();
+        let lock = s.prompt_lock.lock().unwrap();
+        let (h, s2) = (hub.clone(), s.clone());
+        let prompt = std::thread::spawn(move || h.prompt(&s2, "지우는 사이에 온 질문".into(), &Author::user(None)));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let d = hub.delete(&s, porchr_proto::rpc::DeleteChildren::With).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(s.deleting() && s.dir().exists(), "지우기도 질문 잠금을 기다린다");
+        drop(lock);
+        let e = prompt.join().unwrap().unwrap_err();
+        assert_eq!(e.code, code::SESSION_DELETING, "{}", e.message);
+        for _ in 0..100 {
+            if hub.list().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(hub.list().is_empty() && d.trash.join("session.json").exists(), "지우기는 마저 끝난다");
+        assert_eq!(adapter.spawns(), 0, "휴지통으로 가는 세션에 claude를 띄우지 않았다");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// porchr#25: 못 지우면(휴지통으로 못 옮긴다) 표시를 풀고 알린다: sessions.changed 다음 sessions.delete_failed. 같이 지우다 sub를 못 옮기면
+    /// 거기서 멈추고 남은 sub와 main도 표시를 푼다. 표시를 푼 세션은 모두 delete_failed를 받는다 (못 지운 sub, 남은 sub, main 차례로, 코드는
+    /// 그 sub의 것). sub는 그 main 아래 그대로. 그 뒤 다시 지울 수 있다
+    #[tokio::test]
+    async fn a_delete_that_cannot_move_to_the_trash_unmarks_and_says_why() {
+        use porchr_proto::rpc::DeleteChildren;
+        let paths = temp_paths();
+        let root = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&root).unwrap();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(MemIndex::default())).unwrap();
+        let cwd = root.to_str().unwrap();
+        let a = hub.create("claude", cwd, None).unwrap();
+        let a1 = hub.create_in("claude", cwd, None, Some(&a.id)).unwrap();
+        // 만든 차례는 만든 시각(밀리초)으로 센다
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let a2 = hub.create_in("claude", cwd, None, Some(&a.id)).unwrap();
+        // 휴지통 자리에 파일이 있어 옮기지 못한다
+        std::fs::write(paths.trash_dir(), "").unwrap();
+        let mut changes = hub.changes_tx.subscribe();
+        let e = hub.delete_and_wait(&a, DeleteChildren::With).await.err().expect("못 지운다");
+        assert_eq!(e.code, code::TRASH_FAILED);
+        assert!(e.message.contains(&a1.id), "{}", e.message);
+        for x in [&a, &a1, &a2] {
+            assert!(!x.deleting() && !store::read_meta(x.dir()).unwrap().deleting, "{}", x.id);
+        }
+        assert!([&a1, &a2].iter().all(|x| x.parent_id().as_deref() == Some(a.id.as_str())), "sub는 그 main 아래 그대로");
+        assert_eq!(hub.list().len(), 3);
+        let mut seen = vec![];
+        while let Ok(c) = changes.try_recv() {
+            match c {
+                SessionChange::Updated(i) => seen.push(format!("changed {} {}", i.session_id, i.deleting)),
+                SessionChange::DeleteFailed(f) => {
+                    assert_eq!(f.code, code::TRASH_FAILED, "남은 sub·main도 멈추게 한 sub의 코드");
+                    if f.session_id == a2.id {
+                        assert!(f.message.contains(&a1.id), "남은 sub: 어느 sub 때문에 멈췄나: {}", f.message);
+                    }
+                    seen.push(format!("failed {}", f.session_id));
+                }
+                _ => {}
+            }
+        }
+        let at = |x: String| seen.iter().position(|y| *y == x).unwrap_or_else(|| panic!("{x}: {seen:?}"));
+        assert!(at(format!("changed {} true", a1.id)) < at(format!("changed {} false", a1.id)));
+        assert!(at(format!("changed {} false", a1.id)) < at(format!("failed {}", a1.id)), "표시를 푼 알림이 먼저");
+        assert!(at(format!("failed {}", a1.id)) < at(format!("changed {} false", a2.id)));
+        assert!(at(format!("changed {} false", a2.id)) < at(format!("failed {}", a2.id)), "남은 sub도 끝 알림을 받는다");
+        assert!(at(format!("failed {}", a2.id)) < at(format!("changed {} false", a.id)));
+        assert!(at(format!("changed {} false", a.id)) < at(format!("failed {}", a.id)));
+        assert_eq!(seen.iter().filter(|x| x.starts_with("failed")).count(), 3, "표시를 푼 세션마다 하나씩: {seen:?}");
+        std::fs::remove_file(paths.trash_dir()).unwrap();
+        let d = hub.delete_and_wait(&a, DeleteChildren::With).await.unwrap();
+        assert_eq!(d.deleted_subs.len(), 2);
+        assert!(hub.list().is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// porchr#25: 지우다 코어가 꺼지면(session.json에 deleting이 남았다) 다음 코어가 뜰 때 마저 지운다 (sub 먼저). 못 지우면 표시를 풀고 둔다
+    #[tokio::test]
+    async fn sessions_left_deleting_are_deleted_when_the_next_core_starts() {
+        use porchr_proto::rpc::DeleteChildren;
+        let paths = temp_paths();
+        let root = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&root).unwrap();
+        let cwd = root.to_str().unwrap();
+        let (a, a1, b, keep) = {
+            let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(MemIndex::default())).unwrap();
+            let a = hub.create("claude", cwd, None).unwrap();
+            let a1 = hub.create_in("claude", cwd, None, Some(&a.id)).unwrap();
+            let b = hub.create("claude", cwd, None).unwrap();
+            let keep = hub.create("claude", cwd, None).unwrap();
+            // 받고 뒤 작업이 돌기 전에 꺼졌다
+            let _ = hub.accept_delete(&a, DeleteChildren::With).unwrap();
+            let _ = hub.accept_delete(&b, DeleteChildren::With).unwrap();
+            (a.id.clone(), a1.id.clone(), b.id.clone(), keep.id.clone())
+        };
+        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(MemIndex::default())).unwrap();
+        let deleting = |hub: &Hub| hub.list().into_iter().filter(|i| i.deleting).map(|i| i.session_id).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(deleting(&hub), [a.clone(), a1.clone(), b.clone()].into_iter().collect(), "다음 코어도 지우는 중으로 연다");
+        assert_eq!(hub.prompt(&hub.resolve(&a).unwrap(), "질문".into(), &Author::user(None)).unwrap_err().code, code::SESSION_DELETING);
+        let mut changes = hub.changes_tx.subscribe();
+        assert_eq!(hub.resume_deletes(), 3);
+        let removed = |got: &[SessionChange]| got.iter().filter_map(|c| if let SessionChange::Removed { session_id, .. } = c { Some(session_id.clone()) } else { None }).collect::<Vec<_>>();
+        let got = changes_until(&mut changes, 5, |g| removed(g).len() == 3).await;
+        let order = removed(&got);
+        assert_eq!(order.len(), 3, "{order:?}");
+        assert!(order.iter().position(|x| *x == a1) < order.iter().position(|x| *x == a), "sub 먼저: {order:?}");
+        for id in [&a, &a1, &b] {
+            assert!(paths.trash_dir().join(id).join("deleted.json").exists() && !paths.sessions_dir().join(id).exists());
+        }
+        assert_eq!(hub.list().into_iter().map(|i| i.session_id).collect::<Vec<_>>(), vec![keep.clone()]);
+        // 못 지우면 표시를 풀고 둔다
+        let k = hub.resolve(&keep).unwrap();
+        let _ = hub.accept_delete(&k, DeleteChildren::With).unwrap();
+        drop((k, hub));
+        std::fs::remove_dir_all(paths.trash_dir()).unwrap();
+        std::fs::write(paths.trash_dir(), "").unwrap();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(MemIndex::default())).unwrap();
+        let mut changes = hub.changes_tx.subscribe();
+        assert_eq!(hub.resume_deletes(), 1);
+        let got = changes_until(&mut changes, 5, |g| g.iter().any(|c| matches!(c, SessionChange::DeleteFailed(_)))).await;
+        assert!(got.iter().any(|c| matches!(c, SessionChange::DeleteFailed(f) if f.session_id == keep && f.code == code::TRASH_FAILED)));
+        assert!(deleting(&hub).is_empty() && !store::read_meta(&paths.sessions_dir().join(&keep)).unwrap().deleting, "표시를 풀었다");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// porchr#31: 열린 파일 한도에 닿아 띄우지 못하면 할 일을 같이 알린다 (쉬는 claude 수, `porchr close`). 두 언어
+    #[test]
+    fn a_launch_that_hits_the_open_file_limit_says_what_to_do() {
+        use anyhow::Context;
+        let emfile = Err::<(), _>(std::io::Error::from_raw_os_error(libc::EMFILE)).context("claude").unwrap_err();
+        for lang in [porchr_proto::Lang::En, porchr_proto::Lang::Ko] {
+            let msg = spawn_failed_text(&emfile, 7, lang);
+            assert!(msg.contains("porchr close") && msg.contains('7') && msg.contains("os error"), "{lang:?}: {msg}");
+            let other = spawn_failed_text(&anyhow::anyhow!("no such file"), 7, lang);
+            assert!(!other.contains("porchr close") && other.contains("no such file"), "{lang:?}: {other}");
+        }
+        assert!(spawn_failed_text(&emfile, 7, porchr_proto::Lang::Ko).contains("열린 파일"));
+        assert!(spawn_failed_text(&emfile, 7, porchr_proto::Lang::En).contains("open file"));
+    }
+
+    /// porchr#25: 다음 코어가 마저 지울 때도 같이 지우던 차례로: 지우는 중인 main 아래 지우는 중인 sub 먼저, 하나를 못 지우면 거기서 멈추고
+    /// 남은 sub와 main의 표시를 푼다 (모두 delete_failed). 부모가 지우는 중이 아닌 sub와 다른 묶음은 따로 지운다
+    #[tokio::test]
+    async fn resuming_deletes_keeps_the_order_of_deleting_with_subs() {
+        use porchr_proto::rpc::DeleteChildren;
+        let paths = temp_paths();
+        let root = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&root).unwrap();
+        let cwd = root.to_str().unwrap();
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(3));
+        let (m, m1, m2, x, x1, b) = {
+            let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(MemIndex::default())).unwrap();
+            let m = hub.create("claude", cwd, None).unwrap();
+            let m1 = hub.create_in("claude", cwd, None, Some(&m.id)).unwrap();
+            tick();
+            let m2 = hub.create_in("claude", cwd, None, Some(&m.id)).unwrap();
+            let x = hub.create("claude", cwd, None).unwrap();
+            let x1 = hub.create_in("claude", cwd, None, Some(&x.id)).unwrap();
+            let b = hub.create("claude", cwd, None).unwrap();
+            // 받고 뒤 작업이 돌기 전에 꺼졌다: main과 sub를 같이, sub 하나만, 다른 main
+            for s in [&m, &x1, &b] {
+                let _ = hub.accept_delete(s, DeleteChildren::With).unwrap();
+            }
+            (m.id.clone(), m1.id.clone(), m2.id.clone(), x.id.clone(), x1.id.clone(), b.id.clone())
+        };
+        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(MemIndex::default())).unwrap();
+        // 첫 sub의 폴더가 없어 옮기지 못한다
+        std::fs::remove_dir_all(paths.sessions_dir().join(&m1)).unwrap();
+        let mut changes = hub.changes_tx.subscribe();
+        assert_eq!(hub.resume_deletes(), 5);
+        let ended = |got: &[SessionChange]| {
+            got.iter()
+                .filter_map(|c| match c {
+                    SessionChange::Removed { session_id, .. } => Some(format!("removed {session_id}")),
+                    SessionChange::DeleteFailed(f) => Some(format!("failed {}", f.session_id)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let got = changes_until(&mut changes, 5, |g| ended(g).len() == 5).await;
+        let ends = ended(&got);
+        assert_eq!(ends.len(), 5, "지우는 중이던 세션마다 끝 알림 하나: {ends:?}");
+        let at = |x: String| ends.iter().position(|y| *y == x).unwrap_or_else(|| panic!("{x}: {ends:?}"));
+        assert!(at(format!("failed {m1}")) < at(format!("failed {m2}")) && at(format!("failed {m2}")) < at(format!("failed {m}")), "sub 먼저, 멈추면 남은 sub·main: {ends:?}");
+        at(format!("removed {x1}"));
+        at(format!("removed {b}"));
+        for f in got.iter().filter_map(|c| if let SessionChange::DeleteFailed(f) = c { Some(f) } else { None }) {
+            assert_eq!(f.code, code::TRASH_FAILED);
+        }
+        for id in [&m, &m1, &m2] {
+            let s = hub.resolve(id).unwrap();
+            assert!(!s.deleting() && !store::read_meta(s.dir()).unwrap().deleting, "표시를 풀었다: {id}");
+        }
+        assert_eq!(hub.resolve(&m2).unwrap().parent_id().as_deref(), Some(m.as_str()), "남은 sub는 그 main 아래 그대로");
+        assert_eq!(hub.resolve(&m1).unwrap().parent_id().as_deref(), Some(m.as_str()));
+        assert!(hub.resolve(&x).is_ok() && hub.resolve(&x1).is_err() && hub.resolve(&b).is_err(), "다른 묶음은 지웠다");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -3149,6 +3735,7 @@ mod tests {
     fn session_in(paths: &Paths, id: &str, cwd: &str, question: &str, answers: &[&str]) {
         let dir = paths.sessions_dir().join(id);
         let meta = SessionMeta {
+            deleting: false,
             format: SESSION_FORMAT,
             session_id: id.into(),
             agent: "claude".into(),

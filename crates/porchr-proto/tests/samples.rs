@@ -142,6 +142,17 @@ pub fn bodies() -> Vec<EventBody> {
             num_turns: Some(1),
             cost_estimate_usd: Some(0.05),
             errors: Some(vec!["[ede_diagnostic] 예".into()]),
+            tokens: Some(TurnTokens {
+                models: vec![ModelTokens {
+                    model: "claude-opus-5-5".into(),
+                    input_tokens: 2,
+                    output_tokens: 37,
+                    cache_read_tokens: 15207,
+                    cache_write_tokens: 11143,
+                    cost_usd: Some(0.0929334),
+                }],
+                main_loop_only: false,
+            }),
         }),
         EventBody::AgentOutput(AgentOutput {
             kind: AgentOutputKind::TaskNotification,

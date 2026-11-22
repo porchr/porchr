@@ -207,6 +207,23 @@ pub struct SessionMeta {
     /// 이 칸이 있는 세션 폴더가 남아 있으면 지우다 코어가 꺼진 것이다: 다음 코어가 뜰 때 마저 지운다. 이 칸을 모르는 옛 코어는 보통 세션으로 읽는다
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleting: bool,
+    /// porchr에서 돈 이 세션의 턴의 토큰 합 (`SessionInfo.tokens`, porchr#28). 턴이 끝날 때마다 그 턴의 `turn_ended` `tokens`를 더한다.
+    /// 아직 센 턴이 없으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<crate::SessionTokens>,
+    /// `tokens`에 더한 마지막 `turn_ended`의 seq. 코어가 다시 뜰 때 이 뒤의 `turn_ended`(`tokens`를 적은 뒤 이 파일을 쓰기 전에 꺼졌다)를
+    /// 마저 더한다. 0이면 아직 더한 턴이 없다
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub tokens_seq: u64,
+    /// `tokens`를 다 셌다 (porchr#28). 이 칸이 생기기 전(2026-11-22) 세션은 없다(`false`): 코어가 열 때 그 세션의 원본(`raw*.jsonl`)에서
+    /// 에이전트 CLI가 알린 턴의 몫을 한 번 세어 채우고 `true`로 쓴다. 새 세션은 처음부터 `true`다. 이 칸을 모르는 옛 코어가 다시 쓰면
+    /// 빠지니 (그 코어가 돌린 턴은 `tokens`에 없다) 다음에 다시 센다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tokens_filled: bool,
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
 }
 
 fn schema_of(title: &str, version_key: &str, version: u32, roots: Vec<(&str, serde_json::Value)>, mut generator: schemars::SchemaGenerator) -> serde_json::Value {

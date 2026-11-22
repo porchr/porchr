@@ -224,6 +224,54 @@ pub struct RateWindow {
     pub status: Option<String>,
 }
 
+/// 한 모델의 토큰 (porchr#28): 에이전트 CLI가 턴 끝에 알린 값이다 (Claude: `result.model_usage_since_last_result[모델]`). 세션의 합은
+/// 턴마다 이것을 모델마다 더한 것이다
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelTokens {
+    /// 모델 id. 에이전트 CLI가 준 그대로 (Claude: `claude-opus-5-5`)
+    pub model: String,
+    /// 캐시를 거치지 않은 입력 토큰 (Claude `inputTokens`)
+    pub input_tokens: u64,
+    /// 출력 토큰, 생각 토큰도 든다 (Claude `outputTokens`)
+    pub output_tokens: u64,
+    /// 캐시에서 읽은 입력 토큰 (Claude `cacheReadInputTokens`)
+    pub cache_read_tokens: u64,
+    /// 캐시에 쓴 입력 토큰 (Claude `cacheCreationInputTokens`)
+    pub cache_write_tokens: u64,
+    /// 정가로 어림한 비용 (USD). 에이전트 CLI가 셈한 값이다 (Claude `costUSD`, `costBasis: "list"`): 구독 로그인이어도 청구액이 아니다.
+    /// 비용을 알린 턴이 없으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+}
+
+/// 한 턴의 토큰 (`TurnEnded.tokens`, porchr#28): 에이전트 CLI가 그 턴 끝에 알린 그 턴의 몫이다. Claude는 앞 `result` 뒤 늘어난 몫
+/// (`result.model_usage_since_last_result`: 모델마다, 서브에이전트·다른 모델의 몫도 든다)
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnTokens {
+    /// 모델마다 (에이전트 CLI가 준 차례)
+    pub models: Vec<ModelTokens>,
+    /// 에이전트 CLI가 모델마다의 몫을 알리지 않아 본 고리의 몫만 셌다 (그 칸이 없는 옛 Claude Code: `result.usage`를 그 턴에 답한 모델에).
+    /// 서브에이전트·다른 모델의 몫과 비용이 빠졌다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main_loop_only: bool,
+}
+
+/// 세션의 토큰 (`SessionInfo.tokens`·`session.json` `tokens`, porchr#28): porchr에서 돈 이 세션의 턴마다 [`TurnTokens`]를 모델마다
+/// 더한 것이다. 이어받은 앞 대화·fork한 앞 대화의 몫은 들지 않는다. `/clear`로 갈린 세션은 따로 센다
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTokens {
+    /// 더한 턴 수 (토큰을 알린 턴 끝)
+    pub turns: u64,
+    /// 모델마다 (처음 쓴 차례). 비용은 그 모델의 비용을 알린 턴만 더한다
+    pub models: Vec<ModelTokens>,
+    /// 본 고리의 몫만 센 턴이 하나라도 있다 ([`TurnTokens::main_loop_only`]): 그 턴의 서브에이전트·다른 모델의 몫과 비용이 빠졌다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main_loop_only: bool,
+}
+
 /// 세션 이름의 출처
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -320,6 +368,9 @@ pub struct SessionInfo {
     /// 옛 코어는 보내지 않는다 (그때는 다 지운 뒤에 `session.delete`에 답했고, 그동안 목록에서 빠져 있었다)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleting: bool,
+    /// porchr에서 돈 이 세션의 턴의 토큰 (porchr#28). 아직 센 턴이 없으면 없다. 옛 코어는 보내지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<SessionTokens>,
 }
 
 fn is_zero(n: &u32) -> bool {

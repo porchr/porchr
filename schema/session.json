@@ -196,6 +196,27 @@
         "deleting": {
           "type": "boolean",
           "description": "지우는 중이다 (`SessionInfo.deleting`, porchr#25). 코어가 지우기를 받으면 먼저 이 칸을 쓰고, 다 지우면 세션 폴더째 휴지통으로 간다.\n이 칸이 있는 세션 폴더가 남아 있으면 지우다 코어가 꺼진 것이다: 다음 코어가 뜰 때 마저 지운다. 이 칸을 모르는 옛 코어는 보통 세션으로 읽는다"
+        },
+        "tokens": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionTokens"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "porchr에서 돈 이 세션의 턴의 토큰 합 (`SessionInfo.tokens`, porchr#28). 턴이 끝날 때마다 그 턴의 `turn_ended` `tokens`를 더한다.\n아직 센 턴이 없으면 없다"
+        },
+        "tokensSeq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "`tokens`에 더한 마지막 `turn_ended`의 seq. 코어가 다시 뜰 때 이 뒤의 `turn_ended`(`tokens`를 적은 뒤 이 파일을 쓰기 전에 꺼졌다)를\n마저 더한다. 0이면 아직 더한 턴이 없다"
+        },
+        "tokensFilled": {
+          "type": "boolean",
+          "description": "`tokens`를 다 셌다 (porchr#28). 이 칸이 생기기 전(2026-11-22) 세션은 없다(`false`): 코어가 열 때 그 세션의 원본(`raw*.jsonl`)에서\n에이전트 CLI가 알린 턴의 몫을 한 번 세어 채우고 `true`로 쓴다. 새 세션은 처음부터 `true`다. 이 칸을 모르는 옛 코어가 다시 쓰면\n빠지니 (그 코어가 돌린 턴은 `tokens`에 없다) 다음에 다시 센다"
         }
       },
       "required": [
@@ -285,6 +306,82 @@
         "agentSessionId"
       ],
       "description": "이어받은 에이전트 세션 (`SessionInfo.adoptedFrom`·`session.json` `adoptedFrom`, porchr#10). 이벤트 `agent_session_adopted`의 값에서\n폴더를 뺀 것이다 (폴더는 그 세션의 `cwd`)"
+    },
+    "SessionTokens": {
+      "type": "object",
+      "properties": {
+        "turns": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "더한 턴 수 (토큰을 알린 턴 끝)"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelTokens"
+          },
+          "description": "모델마다 (처음 쓴 차례). 비용은 그 모델의 비용을 알린 턴만 더한다"
+        },
+        "mainLoopOnly": {
+          "type": "boolean",
+          "description": "본 고리의 몫만 센 턴이 하나라도 있다 ([`TurnTokens::main_loop_only`]): 그 턴의 서브에이전트·다른 모델의 몫과 비용이 빠졌다"
+        }
+      },
+      "required": [
+        "turns",
+        "models"
+      ],
+      "description": "세션의 토큰 (`SessionInfo.tokens`·`session.json` `tokens`, porchr#28): porchr에서 돈 이 세션의 턴마다 [`TurnTokens`]를 모델마다\n더한 것이다. 이어받은 앞 대화·fork한 앞 대화의 몫은 들지 않는다. `/clear`로 갈린 세션은 따로 센다"
+    },
+    "ModelTokens": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string",
+          "description": "모델 id. 에이전트 CLI가 준 그대로 (Claude: `claude-opus-5-5`)"
+        },
+        "inputTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "캐시를 거치지 않은 입력 토큰 (Claude `inputTokens`)"
+        },
+        "outputTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "출력 토큰, 생각 토큰도 든다 (Claude `outputTokens`)"
+        },
+        "cacheReadTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "캐시에서 읽은 입력 토큰 (Claude `cacheReadInputTokens`)"
+        },
+        "cacheWriteTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "캐시에 쓴 입력 토큰 (Claude `cacheCreationInputTokens`)"
+        },
+        "costUsd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "정가로 어림한 비용 (USD). 에이전트 CLI가 셈한 값이다 (Claude `costUSD`, `costBasis: \"list\"`): 구독 로그인이어도 청구액이 아니다.\n비용을 알린 턴이 없으면 없다"
+        }
+      },
+      "required": [
+        "model",
+        "inputTokens",
+        "outputTokens",
+        "cacheReadTokens",
+        "cacheWriteTokens"
+      ],
+      "description": "한 모델의 토큰 (porchr#28): 에이전트 CLI가 턴 끝에 알린 값이다 (Claude: `result.model_usage_since_last_result[모델]`). 세션의 합은\n턴마다 이것을 모델마다 더한 것이다"
     }
   }
 }

@@ -482,6 +482,7 @@ impl Session {
             flow_step: flow.as_ref().map(|f| f.1),
             flow_step_name: flow.map(|f| f.2),
             deleting: self.deleting(),
+            tokens: g.meta.tokens.clone(),
         }
     }
 
@@ -2300,6 +2301,9 @@ mod tests {
             adopted_from: None,
             forked_to: vec![],
             origins_filled: false,
+            tokens: None,
+            tokens_seq: 0,
+            tokens_filled: false,
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: None,

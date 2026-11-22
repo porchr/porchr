@@ -1090,6 +1090,7 @@ impl ClaudeNormalizer {
             num_turns: v["num_turns"].as_u64(),
             cost_estimate_usd: v["total_cost_usd"].as_f64(),
             errors: (!errors.is_empty()).then_some(errors),
+            tokens: None,
         }));
         self.streamed.clear();
         self.streaming_id = None;

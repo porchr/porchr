@@ -30,6 +30,8 @@ const INDEX_SCHEMA: i64 = 2;
 const DROP_ALL: &str = "DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS checkpoints; DROP TABLE IF EXISTS search_fts;
      DROP TABLE IF EXISTS search_docs; DROP TABLE IF EXISTS search_progress;";
 
+/// 검색 표. 모두 `IF NOT EXISTS`라 나중에 더한 색인(종류·시각: 보낸 글 목록)은 옛 색인 파일을 열 때 그 자리에서 만든다
+/// (문서를 다시 넣을 일이 아니라 스키마 번호는 그대로)
 const SEARCH_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS search_docs (
          id INTEGER PRIMARY KEY,
          session_id TEXT NOT NULL,
@@ -44,6 +46,8 @@ const SEARCH_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS search_docs (
      CREATE UNIQUE INDEX IF NOT EXISTS search_docs_message ON search_docs (session_id, seq) WHERE board_item IS NULL;
      CREATE INDEX IF NOT EXISTS search_docs_session ON search_docs (session_id);
      CREATE INDEX IF NOT EXISTS search_docs_ts ON search_docs (ts);
+     CREATE INDEX IF NOT EXISTS search_docs_kind_ts ON search_docs (kind, ts);
+     CREATE INDEX IF NOT EXISTS search_docs_session_kind_ts ON search_docs (session_id, kind, ts);
      CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5 (
          folded, content = 'search_docs', content_rowid = 'id', tokenize = 'trigram case_sensitive 1'
      );
@@ -60,6 +64,11 @@ const SEARCH_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS search_docs (
 
 /// trigram 색인으로 찾을 수 있는 가장 짧은 말 (글자 수)
 const TRIGRAM: usize = 3;
+
+/// 종류 하나를 골라 읽을 때, 색인에 든 세션의 이 몫(1/N) 넘게 고르면 세션마다 찾지 않고 종류·시각 색인을 최신 순으로 훑는다.
+/// 고른 세션이 많으면 훑다 일찍 멈추는 쪽이 빠르고(세션 500개: 26ms → 0.3ms), 적으면 세션마다 찾는 쪽이 빠르다. 종류가 둘 넘으면
+/// 그 색인이 최신 순을 주지 못해 오히려 느리다. 뜻은 같고 빠르기만 다르다 (SQLite는 통계 없이 세션이 많은 `IN` 목록도 세션 색인으로 풀었다)
+const SCAN_SHARE: usize = 4;
 
 pub struct SqliteIndex {
     conn: Mutex<Connection>,
@@ -233,9 +242,25 @@ impl SearchIndex for SqliteIndex {
     }
 
     fn query(&self, q: &SearchQuery) -> Result<Vec<SearchDoc>> {
-        if q.terms.is_empty() || q.limit == 0 || q.sessions.as_ref().is_some_and(Vec::is_empty) {
+        if q.terms.is_empty() {
             return Ok(vec![]);
         }
+        self.page(q, 0)
+    }
+
+    fn page(&self, q: &SearchQuery, offset: usize) -> Result<Vec<SearchDoc>> {
+        if q.limit == 0 || q.sessions.as_ref().is_some_and(Vec::is_empty) {
+            return Ok(vec![]);
+        }
+        let conn = self.conn.lock().unwrap();
+        let scan_by_time = q.kinds.len() == 1
+            && match &q.sessions {
+                Some(s) if s.len() > 1 => {
+                    let indexed: i64 = conn.query_row("SELECT COUNT(*) FROM search_progress", [], |r| r.get(0))?;
+                    s.len() * SCAN_SHARE >= usize::try_from(indexed).unwrap_or(usize::MAX)
+                }
+                _ => false,
+            };
         let (long, short): (Vec<&String>, Vec<&String>) = q.terms.iter().partition(|t| t.chars().count() >= TRIGRAM);
         let mut sql = String::from("SELECT session_id, kind, seq, board_item, ts, parent, text FROM search_docs WHERE 1");
         let mut args: Vec<SqlValue> = Vec::new();
@@ -248,16 +273,18 @@ impl SearchIndex for SqliteIndex {
             args.push(SqlValue::Text(t.clone()));
         }
         if let Some(sessions) = &q.sessions {
-            sql.push_str(&format!(" AND session_id IN ({})", vec!["?"; sessions.len()].join(", ")));
+            // `+`를 붙이면 SQLite가 이 조건에 세션 색인을 쓰지 않는다
+            let column = if scan_by_time { "+session_id" } else { "session_id" };
+            sql.push_str(&format!(" AND {column} IN ({})", vec!["?"; sessions.len()].join(", ")));
             args.extend(sessions.iter().map(|s| SqlValue::Text(s.clone())));
         }
         if !q.kinds.is_empty() {
             sql.push_str(&format!(" AND kind IN ({})", vec!["?"; q.kinds.len()].join(", ")));
             args.extend(q.kinds.iter().map(|k| SqlValue::Text(k.name().into())));
         }
-        sql.push_str(" ORDER BY ts DESC, session_id ASC, seq DESC NULLS LAST, board_item ASC NULLS LAST LIMIT ?");
+        sql.push_str(" ORDER BY ts DESC, session_id ASC, seq DESC NULLS LAST, board_item ASC NULLS LAST LIMIT ? OFFSET ?");
         args.push(SqlValue::Integer(to_i64(q.limit as u64)));
-        let conn = self.conn.lock().unwrap();
+        args.push(SqlValue::Integer(to_i64(offset as u64)));
         let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params_from_iter(args), |r| {
             Ok(SearchDoc {

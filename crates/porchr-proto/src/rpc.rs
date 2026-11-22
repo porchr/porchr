@@ -121,7 +121,9 @@ pub mod notify {
     /// 세션이 지워졌다. params: [`SessionRemoved`](crate::rpc::SessionRemoved)
     pub const SESSIONS_REMOVED: &str = "sessions.removed";
     /// 지우는 중인 세션을 지우지 못했다 (porchr#25): 코어는 지우는 중 표시를 풀고(`sessions.changed`가 먼저 간다) 세션을 목록에 둔다.
-    /// 모든 연결에. params: [`SessionDeleteFailed`](crate::rpc::SessionDeleteFailed)
+    /// 지우는 중 표시가 풀린 세션은 모두 이 알림을 받는다: 지우는 중인 세션의 끝 알림은 `sessions.removed`나 이것 하나다. 같이 지우다 sub
+    /// 하나를 못 지워 멈추면 그 sub, 아직 지우지 않은 남은 sub(만든 차례), main 차례로. 모든 연결에.
+    /// params: [`SessionDeleteFailed`](crate::rpc::SessionDeleteFailed)
     pub const SESSIONS_DELETE_FAILED: &str = "sessions.delete_failed";
     /// 맥락 보드가 바뀌었다 (RPC로, 또는 누가 `board.md`를 직접 고쳐서). 모든 연결에 보낸다.
     /// params: [`BoardChanged`](crate::rpc::BoardChanged)
@@ -898,7 +900,7 @@ pub struct SessionRemoved {
 #[serde(rename_all = "camelCase")]
 pub struct SessionDeleteFailed {
     pub session_id: String,
-    /// 까닭의 오류 코드 ([`code`]: 휴지통으로 옮기지 못하면 `TRASH_FAILED`, 같이 지우던 sub를 못 지워 멈췄으면 그 sub의 코드)
+    /// 까닭의 오류 코드 ([`code`]: 휴지통으로 옮기지 못하면 `TRASH_FAILED`. 같이 지우던 sub를 못 지워 멈춘 main·남은 sub는 그 sub의 코드)
     pub code: i64,
     /// 까닭 (코어 설정 `lang`의 글)
     pub message: String,

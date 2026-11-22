@@ -325,6 +325,9 @@ hub.deleted:
 hub.sub_delete_failed:
   en: "could not delete sub %{id} (the main and the remaining subs are kept): %{error}"
   ko: "sub %{id}를 지우지 못했다 (main과 남은 sub는 그대로): %{error}"
+hub.sub_delete_stopped:
+  en: "not deleted: deleting stopped because sub %{id}, deleted together with this session, could not be deleted"
+  ko: "지우지 않았다: 같이 지우던 sub %{id}를 지우지 못해 멈췄다"
 hub.promoted:
   en: "session %{id}: parent %{parent} was deleted, so it becomes a main"
   ko: "세션 %{id}: 부모 %{parent}를 지워 main으로 올렸다"

@@ -3604,7 +3604,7 @@
         "code": {
           "type": "integer",
           "format": "int64",
-          "description": "까닭의 오류 코드 ([`code`]: 휴지통으로 옮기지 못하면 `TRASH_FAILED`, 같이 지우던 sub를 못 지워 멈췄으면 그 sub의 코드)"
+          "description": "까닭의 오류 코드 ([`code`]: 휴지통으로 옮기지 못하면 `TRASH_FAILED`. 같이 지우던 sub를 못 지워 멈춘 main·남은 sub는 그 sub의 코드)"
         },
         "message": {
           "type": "string",

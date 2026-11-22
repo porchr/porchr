@@ -1385,7 +1385,8 @@ impl Hub {
         dest
     }
 
-    /// 뒤 작업: sub 먼저 (에이전트 닫기는 같이 기다리고, 옮기기는 만든 차례로 하다 하나를 못 옮기면 멈춘다), 그다음 main
+    /// 뒤 작업: sub 먼저 (에이전트 닫기는 같이 기다리고, 옮기기는 만든 차례로 하다 하나를 못 옮기면 멈춘다), 그다음 main.
+    /// 멈추면 남은 sub와 main도 표시를 풀고 `sessions.delete_failed`
     async fn run_delete(&self, job: DeleteJob) -> Result<Deleted, RpcError> {
         let DeleteJob { main, dest, subs } = job;
         let all: Vec<Arc<Session>> = subs.iter().map(|(c, _)| c.clone()).collect();
@@ -1395,9 +1396,10 @@ impl Hub {
             match self.finish_delete(c, planned).await {
                 Ok(d) => deleted_subs.push((c.id.clone(), d)),
                 Err(e) => {
+                    // 표시를 푼 세션은 모두 끝 알림(delete_failed)을 받는다: 못 지운 sub, 남은 sub(그 sub의 코드), main 차례로
                     self.fail_delete(c, e.code, e.message.clone());
                     for (rest, _) in &subs[n + 1..] {
-                        self.unmark_deleting(rest);
+                        self.fail_delete(rest, e.code, t!("hub.sub_delete_stopped", id = c.id).into_owned());
                     }
                     let msg = t!("hub.sub_delete_failed", id = c.id, error = e.message).into_owned();
                     self.fail_delete(&main, e.code, msg.clone());
@@ -3520,7 +3522,8 @@ mod tests {
     }
 
     /// porchr#25: 못 지우면(휴지통으로 못 옮긴다) 표시를 풀고 알린다: sessions.changed 다음 sessions.delete_failed. 같이 지우다 sub를 못 옮기면
-    /// 거기서 멈추고 main도 표시를 푼다 (그 sub와 main에 delete_failed, sub는 그 main 아래 그대로). 그 뒤 다시 지울 수 있다
+    /// 거기서 멈추고 남은 sub와 main도 표시를 푼다. 표시를 푼 세션은 모두 delete_failed를 받는다 (못 지운 sub, 남은 sub, main 차례로, 코드는
+    /// 그 sub의 것). sub는 그 main 아래 그대로. 그 뒤 다시 지울 수 있다
     #[tokio::test]
     async fn a_delete_that_cannot_move_to_the_trash_unmarks_and_says_why() {
         use porchr_proto::rpc::DeleteChildren;
@@ -3531,21 +3534,29 @@ mod tests {
         let cwd = root.to_str().unwrap();
         let a = hub.create("claude", cwd, None).unwrap();
         let a1 = hub.create_in("claude", cwd, None, Some(&a.id)).unwrap();
+        // 만든 차례는 만든 시각(밀리초)으로 센다
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let a2 = hub.create_in("claude", cwd, None, Some(&a.id)).unwrap();
         // 휴지통 자리에 파일이 있어 옮기지 못한다
         std::fs::write(paths.trash_dir(), "").unwrap();
         let mut changes = hub.changes_tx.subscribe();
         let e = hub.delete_and_wait(&a, DeleteChildren::With).await.err().expect("못 지운다");
         assert_eq!(e.code, code::TRASH_FAILED);
         assert!(e.message.contains(&a1.id), "{}", e.message);
-        assert!(!a.deleting() && !a1.deleting() && !store::read_meta(a.dir()).unwrap().deleting && !store::read_meta(a1.dir()).unwrap().deleting);
-        assert_eq!(a1.parent_id().as_deref(), Some(a.id.as_str()), "sub는 그 main 아래 그대로");
-        assert_eq!(hub.list().len(), 2);
+        for x in [&a, &a1, &a2] {
+            assert!(!x.deleting() && !store::read_meta(x.dir()).unwrap().deleting, "{}", x.id);
+        }
+        assert!([&a1, &a2].iter().all(|x| x.parent_id().as_deref() == Some(a.id.as_str())), "sub는 그 main 아래 그대로");
+        assert_eq!(hub.list().len(), 3);
         let mut seen = vec![];
         while let Ok(c) = changes.try_recv() {
             match c {
                 SessionChange::Updated(i) => seen.push(format!("changed {} {}", i.session_id, i.deleting)),
                 SessionChange::DeleteFailed(f) => {
-                    assert_eq!(f.code, code::TRASH_FAILED);
+                    assert_eq!(f.code, code::TRASH_FAILED, "남은 sub·main도 멈추게 한 sub의 코드");
+                    if f.session_id == a2.id {
+                        assert!(f.message.contains(&a1.id), "남은 sub: 어느 sub 때문에 멈췄나: {}", f.message);
+                    }
                     seen.push(format!("failed {}", f.session_id));
                 }
                 _ => {}
@@ -3554,11 +3565,14 @@ mod tests {
         let at = |x: String| seen.iter().position(|y| *y == x).unwrap_or_else(|| panic!("{x}: {seen:?}"));
         assert!(at(format!("changed {} true", a1.id)) < at(format!("changed {} false", a1.id)));
         assert!(at(format!("changed {} false", a1.id)) < at(format!("failed {}", a1.id)), "표시를 푼 알림이 먼저");
-        assert!(at(format!("failed {}", a1.id)) < at(format!("changed {} false", a.id)));
+        assert!(at(format!("failed {}", a1.id)) < at(format!("changed {} false", a2.id)));
+        assert!(at(format!("changed {} false", a2.id)) < at(format!("failed {}", a2.id)), "남은 sub도 끝 알림을 받는다");
+        assert!(at(format!("failed {}", a2.id)) < at(format!("changed {} false", a.id)));
         assert!(at(format!("changed {} false", a.id)) < at(format!("failed {}", a.id)));
+        assert_eq!(seen.iter().filter(|x| x.starts_with("failed")).count(), 3, "표시를 푼 세션마다 하나씩: {seen:?}");
         std::fs::remove_file(paths.trash_dir()).unwrap();
         let d = hub.delete_and_wait(&a, DeleteChildren::With).await.unwrap();
-        assert_eq!(d.deleted_subs.len(), 1);
+        assert_eq!(d.deleted_subs.len(), 2);
         assert!(hub.list().is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }

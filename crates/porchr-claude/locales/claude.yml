@@ -50,6 +50,9 @@ claude.stdin_closed:
 claude.stdout_read_error:
   en: "claude stdout read error: %{error}"
   ko: "claude stdout 읽기 오류: %{error}"
+claude.rewind_no_target:
+  en: "not sent: that prompt is not the last one sent to this claude, or claude has not echoed it back yet (local slash commands are never echoed)"
+  ko: "보내지 않았다: 그 글이 이 claude에 마지막으로 보낸 글이 아니거나, claude가 아직 그 글을 되돌려 알리지 않았다 (로컬 슬래시 명령은 되돌리지 않는다)"
 
 # ── normalize.rs: 권한 답 이름 ──
 claude.option_allow:

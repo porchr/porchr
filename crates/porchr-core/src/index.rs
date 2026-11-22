@@ -76,6 +76,9 @@ pub trait SearchIndex: Send + Sync {
     fn clear_docs(&self) -> Result<()>;
     /// 찾는다. 최대 `limit`개
     fn query(&self, q: &SearchQuery) -> Result<Vec<SearchDoc>>;
+    /// 같은 순서·거르기로 앞 `offset`개를 건너뛴 뒤 최대 `limit`개. [`Self::query`]와 달리 찾을 말이 없으면 말로 거르지 않고 모두
+    /// (보낸 글 목록은 찾는 말 없이 최신 순으로 읽고, 같은 글을 빼다 모자라면 다음 쪽을 읽는다)
+    fn page(&self, q: &SearchQuery, offset: usize) -> Result<Vec<SearchDoc>>;
 }
 
 /// 색인 없이 돈다. 시험용이고, SQLite를 열지 못했을 때도 쓴다
@@ -123,6 +126,9 @@ impl SearchIndex for NoIndex {
         Ok(())
     }
     fn query(&self, _: &SearchQuery) -> Result<Vec<SearchDoc>> {
+        anyhow::bail!("{}", t!("index.no_search_index"))
+    }
+    fn page(&self, _: &SearchQuery, _: usize) -> Result<Vec<SearchDoc>> {
         anyhow::bail!("{}", t!("index.no_search_index"))
     }
 }
@@ -199,6 +205,7 @@ pub mod search_contract {
         board_docs_are_replaced_per_session(idx);
         remove_and_clear(idx);
         keeps_the_whole_doc(idx);
+        pages_without_terms(idx);
     }
 
     fn empty_index(idx: &dyn SearchIndex) {
@@ -312,6 +319,29 @@ pub mod search_contract {
         idx.put_messages("s", std::slice::from_ref(&d), 42).unwrap();
         assert_eq!(idx.query(&q("그대로")).unwrap(), vec![d], "넣은 문서를 그대로 돌려준다");
     }
+
+    /// 찾을 말 없이 쪽으로 읽기 (보낸 글 목록): 같은 순서, 세션·종류 거르기, 건너뛰기
+    fn pages_without_terms(idx: &dyn SearchIndex) {
+        idx.clear_docs().unwrap();
+        idx.put_messages("b", &[msg("b", 1, 10, SearchKind::User, "첫 질문"), msg("b", 2, 20, SearchKind::Agent, "답"), msg("b", 3, 30, SearchKind::User, "둘째 질문")], 3).unwrap();
+        idx.put_messages("a", &[msg("a", 1, 30, SearchKind::User, "옆 질문"), msg("a", 2, 5, SearchKind::User, "옛 질문")], 2).unwrap();
+        idx.put_board("a", &[board("a", "b1", None, 40, "보드 질문")]).unwrap();
+        let users = SearchQuery { terms: vec![], sessions: None, kinds: vec![SearchKind::User], limit: 10 };
+        let page = |q: &SearchQuery, offset: usize| -> Vec<String> {
+            idx.page(q, offset).unwrap().into_iter().map(|d| format!("{}:{}", d.session_id, d.board_item_id.clone().or(d.seq.map(|s| s.to_string())).unwrap_or_default())).collect()
+        };
+        assert_eq!(page(&users, 0), ["a:1", "b:3", "b:1", "a:2"], "말이 없으면 그 종류 모두, 최신 순 (같은 때는 세션 id 차례)");
+        let two = SearchQuery { limit: 2, ..users.clone() };
+        assert_eq!(page(&two, 0), ["a:1", "b:3"]);
+        assert_eq!(page(&two, 2), ["b:1", "a:2"], "앞 쪽을 건너뛴다");
+        assert!(page(&two, 4).is_empty());
+        assert_eq!(page(&SearchQuery { sessions: Some(vec!["b".into()]), ..users.clone() }, 0), ["b:3", "b:1"]);
+        assert!(page(&SearchQuery { sessions: Some(vec![]), ..users.clone() }, 0).is_empty(), "빈 세션 목록이면 아무것도");
+        assert_eq!(page(&SearchQuery { terms: parse_query("둘째"), ..users.clone() }, 0), ["b:3"], "말이 있으면 query와 같이 거른다");
+        assert_eq!(page(&SearchQuery { kinds: vec![], ..users.clone() }, 0), ["a:b1", "a:1", "b:3", "b:2", "b:1", "a:2"], "종류도 없으면 모두");
+        assert!(page(&SearchQuery { limit: 0, ..users }, 0).is_empty());
+        assert!(idx.query(&SearchQuery { terms: vec![], sessions: None, kinds: vec![SearchKind::User], limit: 10 }).unwrap().is_empty(), "query는 그대로: 말이 없으면 아무것도");
+    }
 }
 
 /// 메모리 색인 (코어 시험용). 검색은 [`crate::search::matches_all`]로 모두 훑는다
@@ -381,6 +411,12 @@ pub(crate) mod mem {
             Ok(())
         }
         fn query(&self, q: &SearchQuery) -> Result<Vec<SearchDoc>> {
+            if q.terms.is_empty() {
+                return Ok(vec![]);
+            }
+            self.page(q, 0)
+        }
+        fn page(&self, q: &SearchQuery, offset: usize) -> Result<Vec<SearchDoc>> {
             let mut v: Vec<SearchDoc> = self
                 .docs
                 .lock()
@@ -388,12 +424,11 @@ pub(crate) mod mem {
                 .iter()
                 .filter(|d| q.sessions.as_ref().is_none_or(|s| s.contains(&d.session_id)))
                 .filter(|d| q.kinds.is_empty() || q.kinds.contains(&d.kind))
-                .filter(|d| crate::search::matches_all(&d.text, &q.terms))
+                .filter(|d| q.terms.is_empty() || crate::search::matches_all(&d.text, &q.terms))
                 .cloned()
                 .collect();
             v.sort_by(crate::search::newest_first);
-            v.truncate(q.limit);
-            Ok(v)
+            Ok(v.into_iter().skip(offset).take(q.limit).collect())
         }
     }
 }

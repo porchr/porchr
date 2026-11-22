@@ -86,6 +86,8 @@ pub fn protocol_schema() -> serde_json::Value {
         rpc::BoardSectionResult,
         rpc::SearchParams,
         rpc::SearchResult,
+        rpc::PromptHistoryParams,
+        rpc::PromptHistoryResult,
         rpc::MessageSendParams,
         rpc::MessageSendResult,
         rpc::SpawnParams,

@@ -187,3 +187,50 @@ fn sqlite_search_finds_exactly_what_a_full_scan_finds() {
     eprintln!("차분 시험: 문서 {}개, 검색어 {checked}개 (찾은 것이 있는 검색어 {with_hits}개)", all.len());
     assert!(with_hits > checked / 2, "찾은 것이 있는 검색어가 너무 적다: {with_hits}/{checked}");
 }
+
+/// 찾을 말 없이 쪽으로 읽기 (보낸 글 목록): 작은 쪽으로 끝까지 이어 읽은 것이 모두 훑어 최신 순으로 줄 세운 것과 같다
+#[test]
+fn sqlite_pages_without_terms_like_a_full_scan() {
+    let corpus = corpus();
+    let idx = SqliteIndex::open_in_memory().unwrap();
+    let search = idx.search();
+    let mut all = Vec::new();
+    for (id, docs, board) in &corpus {
+        search.put_messages(id, docs, docs.last().and_then(|d| d.seq).unwrap_or(0)).unwrap();
+        search.put_board(id, board).unwrap();
+        all.extend(docs.iter().cloned());
+        all.extend(board.iter().cloned());
+    }
+    let ids: Vec<String> = corpus.iter().map(|c| c.0.clone()).collect();
+    // SQLite는 고른 세션이 많으면 종류·시각 색인을 훑고 적으면 세션마다 찾는다: 두 길 모두 (세션 17개 가운데 9개, 2개, 1개)
+    assert!(ids.len() > 8, "{}", ids.len());
+    let cases = [
+        (None, vec![SearchKind::User]),
+        (Some(ids.iter().step_by(2).cloned().collect::<Vec<_>>()), vec![SearchKind::User]),
+        (Some(ids[..2].to_vec()), vec![SearchKind::User]),
+        (Some(vec![ids[0].clone()]), vec![SearchKind::User]),
+        (Some(ids.iter().step_by(2).cloned().collect::<Vec<_>>()), vec![SearchKind::User, SearchKind::Agent]),
+        (None, vec![]),
+    ];
+    for (sessions, kinds) in cases {
+        let mut want: Vec<SearchDoc> = all
+            .iter()
+            .filter(|d| sessions.as_ref().is_none_or(|s| s.contains(&d.session_id)))
+            .filter(|d| kinds.is_empty() || kinds.contains(&d.kind))
+            .cloned()
+            .collect();
+        want.sort_by(newest_first);
+        assert!(!want.is_empty(), "{sessions:?} {kinds:?}");
+        let q = SearchQuery { terms: vec![], sessions: sessions.clone(), kinds: kinds.clone(), limit: 7 };
+        let mut got = Vec::new();
+        loop {
+            let page = search.page(&q, got.len()).unwrap();
+            let last = page.len() < q.limit;
+            got.extend(page);
+            if last {
+                break;
+            }
+        }
+        assert_eq!(got, want, "{sessions:?} {kinds:?}");
+    }
+}

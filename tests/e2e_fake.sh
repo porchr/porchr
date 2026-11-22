@@ -11,6 +11,7 @@
 #       사용량 한도 자동 이어 가기(로드맵 P4-4b: 기다리기·이어 가기·상한·취소·코어 다시 띄우기·끄기)
 #       구독 사용량 모으기(로드맵 U-c: usage.get·usage.changed·usage.json·porchr usage, 모델 표시 이름 modelName), 머리줄 ctx를 첫 답부터·구독 사용량 새로 고침(로드맵 U-g: get_context_usage, 구독·usage.get 때 get_usage)
 #       에이전트 세션 이어받기·fork(ADR-0038: 목록, 이어받기·앞 대화, taken, 다른 곳에서 열림 → fork, session.fork, 다시 fork, 기록 없음, 출처와 옛 세션 채우기 porchr#10)
+#       보낸 글 목록(porchr#26: prompt_history.list, 사용자가 보낸 글만·이 세션 먼저·같은 글 하나·범위·찾는 말·턴이 도는 중에도)
 # 섞인 세션(옛 porchr로 쓰고 새 porchr로 이어가기)은 PORCHR_OLD_BIN=<이 묶음 전 porchr 바이너리>일 때만 (이름이 porchr여야 데몬을 띄운다)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
 set -euo pipefail
@@ -2537,6 +2538,83 @@ for i in $(seq 2 13); do
 done
 "$BIN" stop > /dev/null
 pass "열린 파일 soft 한도 64로 띄운 코어도 claude 열셋을 띄운다 (hard까지 올린다)"
+
+# 보낸 글 목록 (porchr#26, prompt_history.list): 사용자가 보낸 글만 (슬래시 명령·porchr send 포함. 다른 세션이 보낸 글·자동 이어 가기 글은
+# 뺀다), 기준 세션의 글이 먼저·새 것부터·같은 글은 앞의 하나, 범위 session·folder(기준 세션과 같은 폴더)·all, 찾는 말, 개수, 턴이 도는
+# 중에도 받은 글은 바로, 지운 세션의 글은 빠진다
+"$BIN" stop > /dev/null
+export PORCHR_SOCKET="$TMP/core-hist.sock" PORCHR_STATE_DIR="$TMP/state-hist"
+mkdir -p "$SANDBOX/hist-a" "$SANDBOX/hist-b" "$SANDBOX/hist-d"
+hist() { rpc prompt_history.list "$1"; }
+texts() { python3 -I -c 'import json,sys; print(json.dumps([i["text"] for i in json.loads(sys.argv[1])["items"]], ensure_ascii=False))' "$1"; }
+# ① 한도 뒤 이어 가기: 가짜 claude가 첫 턴을 한도로 끝내고, 코어가 Claude Code와 같은 글로 이어 간다 (그 글은 보낸 글이 아니다)
+export PORCHR_FAKE_LIMIT='{"times": 1, "resets_in": 1}' PORCHR_TEST_AUTO_CONTINUE_DELAY_MS=300
+HD="$("$BIN" new --cwd "$SANDBOX/hist-d")"
+"$BIN" prompt "$HD" "한도 전 글" --wait > /dev/null
+wait_for '[ "$(turns_of "$HD")" = 2 ]' || fail "보낸 글: 한도가 풀리면 porchr가 이어 간다"
+wait_state "$HD" idle || fail "보낸 글: 이어 간 턴이 끝난다"
+"$BIN" stop > /dev/null
+unset PORCHR_FAKE_LIMIT PORCHR_TEST_AUTO_CONTINUE_DELAY_MS
+# ② 세 세션: HA·HB는 같은 폴더, HC는 다른 폴더
+HA="$("$BIN" new --cwd "$SANDBOX/hist-a")"
+HB="$("$BIN" new --cwd "$SANDBOX/hist-a")"
+HC="$("$BIN" new --cwd "$SANDBOX/hist-b")"
+"$BIN" prompt "$HA" "첫째 글" --wait > /dev/null
+"$BIN" prompt "$HB" "옆 세션 글" --wait > /dev/null
+"$BIN" prompt "$HA" "/effort low" --wait > /dev/null
+"$BIN" prompt "$HC" "다른 폴더 글" --wait > /dev/null
+"$BIN" prompt "$HA" $'둘째\n여러 줄 글' --wait > /dev/null
+"$BIN" prompt "$HB" "첫째 글" --wait > /dev/null
+"$BIN" send "$HA" "CLI로 보낸 사용자 글" > /dev/null || fail "보낸 글: porchr send"
+wait_for '[ "$(turns_of "$HA")" = 4 ]' && wait_state "$HA" idle || fail "보낸 글: porchr send로 연 턴"
+"$BIN" send "$HA" "다른 세션이 보낸 글" --from "$HC" > /dev/null || fail "보낸 글: porchr send --from"
+wait_for '[ "$(turns_of "$HA")" = 5 ]' && wait_state "$HA" idle || fail "보낸 글: 다른 세션의 글로 연 턴"
+R="$(hist "{\"sessionId\":\"$HA\"}")" || fail "prompt_history.list: $R"
+[ "$(texts "$R")" = '["CLI로 보낸 사용자 글", "둘째\n여러 줄 글", "/effort low", "첫째 글", "옆 세션 글"]' ] || fail "기본 범위는 같은 폴더: 이 세션 글이 먼저 새 것부터, 같은 글은 하나, 다른 세션이 보낸 글은 빼고: $(texts "$R")"
+python3 -I - "$R" "$HA" "$SANDBOX/hist-a" <<'PY' || fail "보낸 글 한 줄의 칸: $R"
+import json, os, sys
+r, sid, cwd = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3]
+i = r["items"][0]
+# 세션의 폴더는 코어가 실제 경로로 둔다 ($TMPDIR의 /var → /private/var)
+assert i["sessionId"] == sid and i["cwd"] == os.path.realpath(cwd) and i["seq"] > 0 and i["ts"] > 1_700_000_000_000, i
+assert r["items"][-1]["sessionId"] != sid, r
+assert not r.get("more") and not r.get("indexing"), r
+PY
+R="$(hist "{\"sessionId\":\"$HA\",\"scope\":\"session\"}")" || fail "범위 session"
+[ "$(texts "$R")" = '["CLI로 보낸 사용자 글", "둘째\n여러 줄 글", "/effort low", "첫째 글"]' ] || fail "범위 session은 이 세션 글만: $(texts "$R")"
+R="$(hist "{\"sessionId\":\"$HA\",\"scope\":\"all\"}")" || fail "범위 all"
+[ "$(texts "$R")" = '["CLI로 보낸 사용자 글", "둘째\n여러 줄 글", "/effort low", "첫째 글", "다른 폴더 글", "옆 세션 글", "한도 전 글"]' ] || fail "범위 all: 이 세션 글 다음 다른 세션 글이 새 것부터, 한도 뒤 이어 간 글은 빼고: $(texts "$R")"
+R="$(hist "{\"sessionId\":\"$HB\",\"scope\":\"folder\"}")" || fail "HB 기준"
+[ "$(texts "$R")" = '["첫째 글", "옆 세션 글", "CLI로 보낸 사용자 글", "둘째\n여러 줄 글", "/effort low"]' ] || fail "기준 세션이 바뀌면 그 세션 글이 먼저: $(texts "$R")"
+R="$(hist "{\"sessionId\":\"$HA\",\"scope\":\"all\",\"query\":\"글 첫째\"}")" || fail "찾는 말"
+[ "$(texts "$R")" = '["첫째 글"]' ] || fail "찾는 말은 띄어 쓴 말이 모두 든 글: $(texts "$R")"
+R="$(hist "{\"sessionId\":\"$HA\",\"scope\":\"all\",\"query\":\"EFFORT\"}")" || fail "찾는 말 대소문자"
+[ "$(texts "$R")" = '["/effort low"]' ] || fail "찾는 말은 대소문자를 가리지 않는다: $(texts "$R")"
+R="$(hist "{\"sessionId\":\"$HA\",\"limit\":2}")" || fail "개수"
+[ "$(texts "$R")" = '["CLI로 보낸 사용자 글", "둘째\n여러 줄 글"]' ] && grep -q '"more": true' <<<"$R" || fail "개수를 넘으면 more: $R"
+hist "{\"sessionId\":\"$HA\",\"scope\":\"everywhere\"}" > /dev/null && fail "모르는 범위는 오류"
+hist "{\"sessionId\":\"없는세션\"}" > /dev/null && fail "없는 세션은 오류"
+pass "보낸 글 목록: 사용자가 보낸 글만, 이 세션 먼저·새 것부터·같은 글 하나, 범위 session·folder·all, 찾는 말, 개수"
+# ③ 턴이 도는 중에도 코어가 받은 글은 바로 든다 (색인은 턴이 끝나야 따라잡는다)
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_DELAY=0.3
+"$BIN" prompt "$HA" "도는 중 보낸 글" > /dev/null || fail "보낸 글: 턴 시작"
+wait_state "$HA" running || fail "보낸 글: 턴이 돈다"
+R="$(hist "{\"sessionId\":\"$HA\",\"scope\":\"session\"}")" || fail "도는 중 목록"
+wait_state "$HA" running || fail "보낸 글: 목록을 받은 뒤에도 턴이 돌고 있어야 시험이 뜻이 있다"
+[ "$(texts "$R")" = '["도는 중 보낸 글", "CLI로 보낸 사용자 글", "둘째\n여러 줄 글", "/effort low", "첫째 글"]' ] || fail "턴이 도는 중에도 받은 글은 맨 앞: $(texts "$R")"
+"$BIN" cancel "$HA" > /dev/null 2>&1 || true
+for _ in $(seq 1 100); do grep "$HA" <<<"$("$BIN" ls)" | grep -q " idle " && break; sleep 0.1; done
+unset PORCHR_FAKE_DELAY
+"$BIN" stop > /dev/null
+# ④ 지운 세션의 글은 빠진다 (porchr rm은 코어를 띄우지 않는다: 새 코어는 ls로)
+"$BIN" ls > /dev/null
+"$BIN" rm "$HB" > /dev/null || fail "보낸 글: HB 지우기"
+R="$(hist "{\"sessionId\":\"$HA\"}")" || fail "지운 뒤 목록"
+[ "$(texts "$R")" = '["도는 중 보낸 글", "CLI로 보낸 사용자 글", "둘째\n여러 줄 글", "/effort low", "첫째 글"]' ] || fail "지운 세션의 글은 빠진다: $(texts "$R")"
+"$BIN" stop > /dev/null
+export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$TMP/state"
+pass "보낸 글 목록: 턴이 도는 중에도 받은 글은 바로, 지운 세션의 글은 빠진다"
 
 E2E_PASSED=1
 echo "PASS"

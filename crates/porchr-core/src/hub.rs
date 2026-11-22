@@ -31,6 +31,7 @@ pub(crate) mod agent;
 pub(crate) mod autocontinue;
 mod control;
 mod flow;
+mod history;
 mod mailbox;
 mod tree;
 pub use tree::clean_title;

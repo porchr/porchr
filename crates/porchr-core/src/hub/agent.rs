@@ -1092,4 +1092,42 @@ mod tests {
         assert_eq!(spec.chosen_permission_mode, Some(("bypassPermissions".into(), Some(Opt))), "bypass로 정한 세션: 정한 모드도 같이");
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    /// porchr#28: 세션의 토큰 합은 porchr에서 돈 그 세션의 턴만. fork한 세션·이어받은 세션은 앞 대화의 몫 없이 첫 턴부터 (그 첫 턴 끝의
+    /// 몫은 에이전트가 그 턴의 것만 알린다: Claude Code는 이어 가거나 fork해 띄운 프로세스의 첫 턴 끝에도 앞 result 뒤의 몫만 싣는다),
+    /// fork해 온 세션의 합은 그대로
+    #[tokio::test]
+    async fn a_fork_and_an_adopted_session_count_only_their_own_turns() {
+        use porchr_proto::{ModelTokens, TurnTokens};
+        let (agent, hub, root) = setup();
+        let ui = Author::user(None);
+        let work = root.join("work");
+        let tokens = |n: u64| TurnTokens {
+            models: vec![ModelTokens { model: "opus".into(), input_tokens: n, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost_usd: Some(n as f64) }],
+            main_loop_only: false,
+        };
+        let end = |sink: &std::sync::Arc<dyn AgentSink>, conversation: &str, n: u64| {
+            sink.conversation(conversation, None);
+            sink.event(EventBody::TurnEnded(TurnEnded { tokens: Some(tokens(n)), ..TurnEnded::new("end_turn", false) }));
+        };
+        let sum = |s: &crate::session::Session| s.info().tokens.map(|t| (t.turns, t.models[0].input_tokens));
+        let a = hub.create("claude", work.to_str().unwrap(), Some("manual".into())).unwrap();
+        hub.prompt(&a, "앞 대화".into(), &ui).unwrap();
+        end(&agent.sink(0), &a.id, 100);
+        agent.history.lock().unwrap().presence.insert(a.id.clone(), Presence::Present);
+        let b = hub.resolve(&hub.fork(&a).unwrap().session_id).unwrap();
+        assert_eq!(sum(&b), None, "fork한 세션은 앞 대화의 몫 없이");
+        hub.prompt(&b, "fork에서".into(), &ui).unwrap();
+        end(&agent.sink(1), &b.id, 7);
+        assert_eq!((sum(&a), sum(&b)), (Some((1, 100)), Some((1, 7))));
+
+        agent.history.lock().unwrap().entries = vec![entry(E1, &work, Some("바깥"), false, 1)];
+        let c = hub.resolve(hub.adopt(adopt_params(E1, false)).await.unwrap().session_id.as_deref().unwrap()).unwrap();
+        assert_eq!(sum(&c), None, "이어받은 세션도");
+        hub.prompt(&c, "이어서".into(), &ui).unwrap();
+        let sink = agent.sinks.lock().unwrap().last().unwrap().clone();
+        end(&sink, E1, 3);
+        assert_eq!(sum(&c), Some((1, 3)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

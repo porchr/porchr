@@ -30,6 +30,8 @@ pub(crate) struct RewindPlan {
     text: String,
     /// 되돌려도 된다며 멈춘 사용자 (되감기 요청을 보낸 주체로 원본에 남는다)
     by: Author,
+    /// 이 턴의 잡아 두기 세대: 답은 그 잡아 두기에만 (그사이 풀리고 다른 턴이 잡아 두었으면 그것을 건드리지 않는다)
+    gen: u64,
 }
 
 impl Hub {
@@ -49,8 +51,8 @@ impl Hub {
         if self.stopping.load(Ordering::SeqCst) || !self.listed(s) || s.deleting() || s.closing.load(Ordering::SeqCst) || !s.has_process() {
             return None;
         }
-        s.hold_for_rewind();
-        Some(RewindPlan { prompt_seq: c.prompt_seq, text: c.text, by })
+        let gen = s.hold_for_rewind();
+        Some(RewindPlan { prompt_seq: c.prompt_seq, text: c.text, by, gen })
     }
 
     /// 그 턴의 `turn_ended`를 남긴 뒤: 에이전트에 되감기를 묻는다. 답은 따로 도는 작업에서 기다린다 (답을 읽는 것은 턴 끝을 넘긴 그 읽는 쪽이다)
@@ -58,7 +60,7 @@ impl Hub {
         plog!("{}", t!("rewind.asking", id = s.id));
         let answer = s.with_process(|p| p.control(ControlRequest::RewindPrompt { text: plan.text.clone() }, &plan.by));
         let Some(hub) = self.me.upgrade() else {
-            s.end_rewind();
+            s.end_rewind(plan.gen, None);
             return;
         };
         match answer {
@@ -70,21 +72,35 @@ impl Hub {
         }
     }
 
-    /// 되감기 답: 되감았으면 `turn_rewound`, 아니면 기록에만. 그다음 쉼으로 두고 기다리던 우편함 글을 전한다
+    /// 되감기 답: 아직 이 턴의 잡아 두기면 되감았을 때 `turn_rewound`, 그다음 쉼으로 두고 기다리던 우편함 글을 전한다. 되감지 못했으면 기록에만.
+    /// 잡아 두기가 그사이 풀렸으면(에이전트가 스스로 턴을 열었다, 프로세스가 끝났다) 늦은 답: 다른 잡아 두기를 건드리지 않고, 되감았으면
+    /// 세션에도 알린다 (에이전트는 그 글을 모르는데 대화 창에는 남는다)
     fn rewind_answered(&self, s: &Arc<Session>, plan: RewindPlan, r: ControlResult) {
-        match r {
-            Ok(ControlReply::Rewound { .. }) if s.rewind_superseded() || !s.rewind_held() => plog!("{}", t!("rewind.late", id = s.id)),
+        let rewound = match &r {
+            // 에이전트가 돌려준 글 그대로. 주지 않았으면 porchr가 보낸 글
             Ok(ControlReply::Rewound { text }) => {
-                // 에이전트가 돌려준 글 그대로. 주지 않았으면 porchr가 보낸 글
-                let text = text.filter(|t| !t.is_empty()).unwrap_or(plan.text);
-                s.emit(EventBody::TurnRewound(TurnRewound { prompt_seq: plan.prompt_seq, text }));
-                plog!("{}", t!("rewind.done", id = s.id, seq = plan.prompt_seq));
+                let text = text.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| plan.text.clone());
+                Some(EventBody::TurnRewound(TurnRewound { prompt_seq: plan.prompt_seq, text }))
             }
-            Ok(other) => plog!("{}", t!("rewind.failed", id = s.id, error = format!("{other:?}"))),
-            Err(e) => plog!("{}", t!("rewind.failed", id = s.id, error = format!("{e:?}"))),
+            _ => None,
+        };
+        let in_time = s.end_rewind(plan.gen, rewound);
+        match (r, in_time) {
+            (Ok(ControlReply::Rewound { .. }), true) => {
+                plog!("{}", t!("rewind.done", id = s.id, seq = plan.prompt_seq));
+                // 그 글로 세션 제목을 아직 받지 못했으면 다음 질문의 글로 묻는다
+                s.forget_title_text(&plan.text);
+            }
+            (Ok(ControlReply::Rewound { .. }), false) => {
+                plog!("{}", t!("rewind.late", id = s.id));
+                s.emit(EventBody::error(t!("rewind.late_notice", seq = plan.prompt_seq).into_owned()));
+            }
+            (Ok(other), _) => plog!("{}", t!("rewind.failed", id = s.id, error = format!("{other:?}"))),
+            (Err(e), _) => plog!("{}", t!("rewind.failed", id = s.id, error = format!("{e:?}"))),
         }
-        s.end_rewind();
-        self.deliver_logged(s);
+        if in_time {
+            self.deliver_logged(s);
+        }
     }
 }
 
@@ -114,6 +130,13 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         panic!("쉼이 되지 않았다: {:?}", s.state());
+    }
+
+    /// 늦게 온 되감음을 알리는 오류 이벤트 수
+    fn late_notices(s: &Session) -> usize {
+        let want = t!("rewind.late_notice", seq = 0).into_owned();
+        let head = want.split("0").next().unwrap().to_string();
+        s.read_after(0).unwrap().iter().filter(|e| matches!(&e.body, EventBody::Error(x) if x.message.starts_with(&head))).count()
     }
 
     fn rewinds(agent: &Scripted) -> Vec<String> {
@@ -336,7 +359,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// 답을 기다리는 동안: 에이전트가 스스로 턴을 열면 앞 턴은 쉼으로 닫고 새 턴 (늦게 온 되감음은 남기지 않는다), 프로세스가 끝나면 턴 끝을
+    /// 답을 기다리는 동안: 에이전트가 스스로 턴을 열면 앞 턴은 쉼으로 닫고 새 턴 (늦게 온 되감음은 남기지 않고 세션에 알린다), 프로세스가 끝나면 턴 끝을
     /// 또 남기지 않는다. 코어가 그사이 죽었으면 다음 코어는 그 턴을 끊긴 턴으로 보지 않는다
     #[tokio::test]
     async fn an_agent_turn_or_an_exit_while_waiting_does_not_confuse_the_turns() {
@@ -360,6 +383,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(s.state(), SessionState::Running, "새 턴은 그대로 돈다");
         assert!(!s.read_after(0).unwrap().iter().any(|e| matches!(e.body, EventBody::TurnRewound(_))), "늦게 온 되감음은 남기지 않는다");
+        assert_eq!(late_notices(&s), 1, "에이전트는 그 글을 모르는데 대화 창에는 남는다고 알린다");
         agent.sink(0).event(EventBody::TurnEnded(TurnEnded::new("end_turn", false)));
         // 답을 기다리는 동안 프로세스가 끝났다
         hub.prompt(&s, "둘".into(), &ui).unwrap();
@@ -375,6 +399,86 @@ mod tests {
         s.rewind_settled(REWIND_WAIT).await;
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(s.state(), SessionState::Exited, "끝난 세션을 쉼으로 되돌리지 않는다");
+        let _ = std::fs::remove_dir_all(root);
+    }
+    /// 잡아 두기마다 세대가 있다: A의 답을 기다리는 동안 에이전트가 턴을 열어 A가 풀리고, 그 턴이 끝난 뒤 B를 멈춰 잡아 두었는데 A의 늦은 답이
+    /// 오면, A의 turn_rewound를 남기지 않고(알리기만) B의 잡아 두기를 풀지 않는다. B의 답이 B를 되감는다. A가 답 없이 시간이 다 되어도 같다
+    #[tokio::test(start_paused = true)]
+    async fn a_late_answer_does_not_touch_the_next_hold() {
+        let agent = Scripted::new(|r| match r {
+            ControlRequest::RewindPrompt { .. } => Ok(ControlReply::Rewound { text: None }),
+            _ => Err(ControlError::Unsupported),
+        });
+        let (hub, root) = hub_with(&agent);
+        std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\n").unwrap();
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let ui = Author::user(None);
+        let stop = |text: &str| {
+            hub.prompt(&s, text.into(), &ui).unwrap();
+            let seq = s.turn_start_seq();
+            agent.sink(0).event(thought("생각"));
+            hub.cancel(&s, true, &ui).unwrap();
+            agent.sink(0).event(cancelled());
+            seq
+        };
+        let agent_turn = || {
+            agent.sink(0).event(EventBody::AgentMessageChunk(ContentChunk::text("에이전트가 스스로", None)));
+            agent.sink(0).event(EventBody::TurnEnded(TurnEnded::new("end_turn", false)));
+        };
+        let rewound = |s: &Session| s.read_after(0).unwrap().iter().filter_map(|e| if let EventBody::TurnRewound(r) = &e.body { Some(r.prompt_seq) } else { None }).collect::<Vec<_>>();
+        // A는 400ms 뒤에 되감았다고 답한다, B는 1500ms 뒤에
+        *agent.delay.lock().unwrap() = Duration::from_millis(400);
+        let _a = stop("A");
+        agent_turn();
+        *agent.delay.lock().unwrap() = Duration::from_millis(1500);
+        let b = stop("B");
+        assert!(s.rewind_held());
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(rewound(&s).is_empty(), "A의 늦은 답은 turn_rewound를 남기지 않는다");
+        assert_eq!(late_notices(&s), 1, "알리기만");
+        assert!(s.rewind_held() && s.state() == SessionState::Running, "B는 아직 답을 기다린다");
+        s.rewind_settled(REWIND_WAIT).await;
+        idle(&s).await;
+        assert_eq!(rewound(&s), [b], "B의 답은 B를 되감는다");
+        // C는 답이 없다 (5초 뒤 시간이 다 된다). 3초 뒤 D를 멈추고 D는 2.5초 뒤(C의 시간이 다 된 뒤)에 답한다
+        agent.hang.store(true, Ordering::SeqCst);
+        let _c = stop("C");
+        agent_turn();
+        agent.hang.store(false, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        *agent.delay.lock().unwrap() = Duration::from_millis(2500);
+        let d = stop("D");
+        tokio::time::sleep(Duration::from_millis(2200)).await;
+        assert!(s.rewind_held() && s.state() == SessionState::Running, "C가 시간이 다 되어도 D의 잡아 두기는 그대로");
+        idle(&s).await;
+        assert_eq!(rewound(&s), [b, d]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 되감을 턴의 끝에는 그 글로 세션 제목을 다시 묻지 않는다. 보낼 때 물어 답을 받지 못했으면 되감은 뒤 다음 질문의 글로 묻는다
+    #[tokio::test]
+    async fn the_rewound_prompt_is_not_asked_again_for_the_title() {
+        let agent = Scripted::new(|r| match r {
+            ControlRequest::RewindPrompt { .. } => Ok(ControlReply::Rewound { text: None }),
+            ControlRequest::GenerateTitle { .. } => Err(ControlError::NoAnswer),
+            _ => Err(ControlError::Unsupported),
+        });
+        let (hub, root) = hub_with(&agent);
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let ui = Author::user(None);
+        let titles = |agent: &Scripted| agent.calls().into_iter().filter_map(|r| if let ControlRequest::GenerateTitle { description } = r { Some(description) } else { None }).collect::<Vec<_>>();
+        hub.prompt(&s, "되감을 첫 질문".into(), &ui).unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(titles(&agent), ["되감을 첫 질문"], "보낼 때 묻는다 (답은 받지 못했다)");
+        agent.sink(0).event(thought("생각"));
+        hub.cancel(&s, true, &ui).unwrap();
+        agent.sink(0).event(cancelled());
+        s.rewind_settled(REWIND_WAIT).await;
+        idle(&s).await;
+        assert_eq!(titles(&agent), ["되감을 첫 질문"], "그 턴 끝에 다시 묻지 않는다");
+        hub.prompt(&s, "다음 질문".into(), &ui).unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(titles(&agent), ["되감을 첫 질문", "다음 질문"], "다음 질문의 글로");
         let _ = std::fs::remove_dir_all(root);
     }
 }

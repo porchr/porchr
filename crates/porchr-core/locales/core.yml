@@ -811,3 +811,6 @@ rewind.failed:
 rewind.late:
   en: "session %{id}: the agent rewound the stopped turn after it had started another turn: not marking it rewound"
   ko: "세션 %{id}: 에이전트가 다른 턴을 시작한 뒤에 멈춘 턴을 되감았다: 되감았다고 남기지 않는다"
+rewind.late_notice:
+  en: "The agent rewound the stopped prompt (seq %{seq}) out of its conversation, but the next turn had already started, so it was not taken out of the conversation view: the agent no longer knows that prompt"
+  ko: "에이전트가 멈춘 턴의 글(seq %{seq})을 대화에서 되감았지만 그사이 다음 턴이 열려 대화 창에서 빼지 않았다 (에이전트는 그 글을 모른다)"

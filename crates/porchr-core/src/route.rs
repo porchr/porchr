@@ -109,6 +109,7 @@ impl AgentSink for ProcessSink {
             }
         }
         // 그 턴 끝을 남긴 뒤 되감기를 묻는다. 답이 오면 turn_rewound·쉼·우편함 글
+        let rewinding = rewind.is_some();
         if let (Some(h), Some(plan)) = (&hub, rewind) {
             h.rewind_start(&target, plan);
         }
@@ -116,7 +117,10 @@ impl AgentSink for ProcessSink {
         // 때까지 제어 요청에 답하지 않는 CLI 판도 이름을 얻게, 묻는 중이거나 이미 받았으면 아무것도 하지 않는다), 흐름의 넘기기(승인했으면
         // 다음 단계를 띄운다, ADR-0036), 이 세션의 우편함 글을 전하고, 끝 보고를 넣은 부모에게도
         if let Some(hub) = hub {
-            hub.title_after_prompt(&target);
+            // 되감을 턴의 끝에는 그 글로 세션 제목을 다시 묻지 않는다 (에이전트가 모르게 될 글로 이름이 붙지 않게. 되감지 못하면 다음 질문 때)
+            if !rewinding {
+                hub.title_after_prompt(&target);
+            }
             hub.flow_after_turn(&target);
             hub.deliver_logged(&target);
             let now = self.target();

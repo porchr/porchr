@@ -14,7 +14,9 @@
 - 모델 (로드맵 U-c): get_settings 답의 `applied.model`, `/clear` 뒤의 init, 각본·MCP 호출·다른 세션의 글로 연 턴의 답은 녹화의 첫 init
   모델(실제 id, 없으면 `claude-opus-5-5`)이다 (진짜처럼: CLI가 정한 모델의 실제 id, `/clear`는 모델을 바꾸지 않는다).
   PORCHR_FAKE_ANSWER_MODEL이 있으면 plan 모드처럼 init은 그대로 두고 그 모델이 답한다: 본 에이전트 답의 `message.model`,
-  `message_start`, result `modelUsage`의 칸 이름이 그 모델 (Claude Code 2.1.325가 plan 모드에서 별칭 규칙으로 답하는 모델을 바꾼 모양)
+  `message_start`, result `modelUsage`·`model_usage_since_last_result`의 칸 이름이 그 모델 (Claude Code 2.1.325가 plan 모드에서 별칭 규칙으로 답하는 모델을 바꾼 모양)
+- 녹화의 result에 있는 그 턴의 몫 `model_usage_since_last_result`(Claude Code 2.1.327~, 모델마다 토큰·비용)는 그대로 낸다. PORCHR_FAKE_NO_TURN_USAGE면
+  그 칸을 빼고 낸다 (그 칸이 없던 옛 판: 턴의 몫은 본 고리의 `usage`뿐)
 - `--mcp-config`의 stdio 서버(porchr MCP)를 진짜 claude처럼 띄워 initialize·tools/list를 한다. 제어 요청 mcp_status에는
   그 서버를 connected로 답한다. PORCHR_FAKE_MCP_CALLS(JSON 목록 `[{"name": "board_add", "arguments": {...}}]`)가 있으면
   첫 턴 앞에 차례로 부른다: assistant tool_use를 내고, 곧바로 tools/call(`_meta."claudecode/toolUseId"`)을 하고, tool_result를 낸다
@@ -313,18 +315,22 @@ def get_usage_answer():
 
 
 def answering(msg):
-    """녹화의 줄을 답하는 모델로 (PORCHR_FAKE_ANSWER_MODEL): init은 그대로"""
+    """녹화의 줄을 답하는 모델로 (PORCHR_FAKE_ANSWER_MODEL): init은 그대로. PORCHR_FAKE_NO_TURN_USAGE면 result의 그 턴의 몫을 뺀다"""
+    t = msg.get("type")
+    if t == "result" and os.environ.get("PORCHR_FAKE_NO_TURN_USAGE"):
+        msg = {k: v for k, v in msg.items() if k != "model_usage_since_last_result"}
     if ANSWER_MODEL == MODEL:
         return msg
-    t = msg.get("type")
     if t == "assistant" and not msg.get("parent_tool_use_id") and (msg.get("message") or {}).get("model") == MODEL:
         return {**msg, "message": {**msg["message"], "model": ANSWER_MODEL}}
     if t == "stream_event" and (msg.get("event") or {}).get("type") == "message_start" and not msg.get("parent_tool_use_id"):
         ev = msg["event"]
         return {**msg, "event": {**ev, "message": {**ev["message"], "model": ANSWER_MODEL}}}
-    if t == "result" and isinstance(msg.get("modelUsage"), dict):
-        usage = {(ANSWER_MODEL if k == MODEL else k): ({**v, "canonicalModel": ANSWER_MODEL} if k == MODEL else v) for k, v in msg["modelUsage"].items()}
-        return {**msg, "modelUsage": usage}
+    if t == "result":
+        rename = lambda u: {(ANSWER_MODEL if k == MODEL else k): ({**v, "canonicalModel": ANSWER_MODEL} if k == MODEL else v) for k, v in u.items()}
+        for key in ("modelUsage", "model_usage_since_last_result"):
+            if isinstance(msg.get(key), dict):
+                msg = {**msg, key: rename(msg[key])}
     return msg
 
 

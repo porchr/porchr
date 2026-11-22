@@ -593,7 +593,7 @@ mod tests {
         main(&zero);
         assert_eq!(hub.folder_reorder(&zero, &b).unwrap().folders, [&*c, &*zero, &*a, &*b]);
         // main이 없어진 폴더는 차례에서 빠진다
-        hub.delete(&mc, porchr_proto::rpc::DeleteChildren::With).await.unwrap();
+        hub.delete_and_wait(&mc, porchr_proto::rpc::DeleteChildren::With).await.unwrap();
         assert_eq!(hub.folder_reorder(&a, &b).unwrap().folders, [&*zero, &*b, &*a]);
 
         // 거절: 같은 폴더, main이 없는 폴더 (sub만 있는 폴더, 없어진 폴더, 모르는 폴더). 아무것도 바꾸지 않는다

@@ -88,6 +88,11 @@ impl Hub {
             Self::check_mode(adapter.as_ref(), m)?;
         }
         let scope = self.history_scope();
+        // 그 대화를 가진 porchr 세션이 지우는 중이면 받지 않는다 (porchr#25: 다 지울 때까지 그 대화를 놓지 않는다). 기록을 찾기 전에도 본다
+        // (id를 그대로 주면 기록을 읽지 못해도 같은 답)
+        if let Some(e) = self.adopt_deleting(&self.holdings(), p.agent_session.trim()) {
+            return Err(e);
+        }
         // 찾기·하나에만·만들기는 하나씩 (같은 대화를 둘이 같이 이어받지 않게)
         let one = self.adopt_lock.lock().await;
         let (a2, sc, key) = (adapter.clone(), scope.clone(), p.agent_session.clone());
@@ -122,7 +127,9 @@ impl Hub {
             claim::Adopt::Taken(owner) => {
                 return Ok(AdoptResult { status: AdoptStatus::Taken, session_id: Some(owner.to_string()), agent_session_id: conversation, open: None });
             }
-            // 지우는 중인 세션의 claude가 아직 쓴다: 갈 세션이 없으니 taken이 아니라 오류 (그 프로세스가 끝난 뒤 다시, 검토 R1)
+            // 지우는 중인 세션이 가졌다: 갈 세션이 없으니 taken이 아니라 오류 (다 지운 뒤 다시, porchr#25)
+            claim::Adopt::Deleting(s) => return Err(rpc_err(code::SESSION_DELETING, t!("hub.adopt_deleting", id = conversation, session = s))),
+            // 목록에 없는 세션의 claude가 아직 쓴다: 갈 세션이 없으니 taken이 아니라 오류 (그 프로세스가 끝난 뒤 다시)
             claim::Adopt::Leaving(s) => return Err(rpc_err(code::AGENT_SESSION_TAKEN, t!("hub.adopt_leaving", id = conversation, session = s))),
         }
         // porchr 밖에서 열려 있으면 잇지 않는다 (fork는 읽기만 한다)
@@ -231,11 +238,9 @@ impl Hub {
         let adapter = self.adapter(&a.agent)?.clone();
         // 확인하고 만들 때까지 앞 세션이 턴을 열지 못하게
         let _one = a.prompt_lock.lock().unwrap();
-        // 지우기가 이미 목록에서 뺀 세션은 fork하지 않는다. 지우기는 휴지통으로 옮기기 전에 이 잠금을 기다려서, 도는 fork가 앞 세션에 쓰는
-        // session_forked·forkedTo는 옮기기 전에 다 쓰인다 (porchr#10)
-        if !self.listed(a) {
-            return Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.session_not_found", key = a.id)));
-        }
+        // 지운 세션(`SESSION_NOT_FOUND`)·지우는 중인 세션(`SESSION_DELETING`, porchr#25)은 fork하지 않는다. 지우기는 표시를 켠 뒤 휴지통으로
+        // 옮기기 전에 이 잠금을 기다려서, 도는 fork가 앞 세션에 쓰는 session_forked·forkedTo는 옮기기 전에 다 쓰인다 (porchr#10)
+        self.check_live(a, porchr_client::lang::current())?;
         if a.state().in_turn() {
             return Err(rpc_err(code::SESSION_BUSY, t!("hub.fork_busy", id = a.id)));
         }
@@ -293,6 +298,14 @@ impl Hub {
         a.note_forked_to(&b.id);
         plog!("{}", t!("hub.forked", id = b.id, from = a.id, agent_id = from));
         Ok(ForkResult { session_id: b.id.clone(), forked_from: a.id.clone() })
+    }
+
+    /// 이어받으려는 대화(`key`를 그대로 대화 id로 본다)를 지우는 중인 porchr 세션이 가졌으면 `SESSION_DELETING` (porchr#25)
+    fn adopt_deleting(&self, held: &[crate::hub::Held], key: &str) -> Option<RpcError> {
+        match claim::adopt(&holders(held), key) {
+            claim::Adopt::Deleting(s) => Some(rpc_err(code::SESSION_DELETING, t!("hub.adopt_deleting", id = key, session = s))),
+            _ => None,
+        }
     }
 
     /// 새 세션 폴더를 쓰고 연다 (목록에는 아직 넣지 않는다)
@@ -842,7 +855,7 @@ mod tests {
         let bi = b1.info();
         assert_eq!((bi.forked_from.as_deref(), bi.adopted_from, bi.forked_to.len()), (Some(p.id.as_str()), None, 0), "fork한 세션은 앞 세션의 adoptedFrom을 잇지 않는다");
         assert!(meta(&b1).origins_filled);
-        hub.delete(&b1, porchr_proto::rpc::DeleteChildren::With).await.unwrap();
+        hub.delete_and_wait(&b1, porchr_proto::rpc::DeleteChildren::With).await.unwrap();
         assert_eq!((p.info().forked_to.len(), meta(&p).forked_to), (2, vec![b1.id.clone(), b2.id.clone()]), "지운 세션도 forkedTo에 남는다");
 
         // `/clear`로 갈린 새 세션은 새 대화: adoptedFrom을 잇지 않는다
@@ -879,7 +892,7 @@ mod tests {
             std::thread::yield_now();
         }
         let (h, s) = (hub.clone(), a.clone());
-        let delete = tokio::spawn(async move { h.delete(&s, porchr_proto::rpc::DeleteChildren::With).await });
+        let delete = tokio::spawn(async move { h.delete_and_wait(&s, porchr_proto::rpc::DeleteChildren::With).await });
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         drop(history);
         let b = fork.join().unwrap().expect("이미 돌던 fork는 끝난다").session_id;
@@ -896,6 +909,14 @@ mod tests {
         let n = hub.list().len();
         assert_eq!(hub.fork(&c).unwrap_err().code, code::SESSION_NOT_FOUND);
         assert_eq!((hub.list().len(), c.info().forked_to.len()), (n, 0));
+        // 지우는 중인 세션 (porchr#25: 다 지울 때까지 목록에 남는다): SESSION_DELETING, 아무것도 만들지 않는다
+        let d = hub.create("claude", work.to_str().unwrap(), Some("manual".into())).unwrap();
+        hub.prompt(&d, "질문".into(), &ui).unwrap();
+        turn_end(&agent.sink(2), &d.id);
+        d.set_deleting(true);
+        let n = hub.list().len();
+        assert_eq!(hub.fork(&d).unwrap_err().code, code::SESSION_DELETING);
+        assert_eq!((hub.list().len(), d.info().forked_to.len()), (n, 0));
         // 여러 스레드 런타임: 뒤 작업이 그사이 세션 폴더에 쓸 수 있다
         let mut removed = std::fs::remove_dir_all(&root);
         for _ in 0..50 {
@@ -908,8 +929,8 @@ mod tests {
         removed.unwrap();
     }
 
-    /// 검토 R1: 지우는 중인 세션(목록에서 뺐지만 claude가 아직 그 대화에 쓴다)의 대화도 가진 것으로 센다: 이어받기는 만들지 않고
-    /// AGENT_SESSION_TAKEN(지우는 중, 화면이 갈 세션이 없다), 목록에는 그 세션, 같은 대화를 가리키는 다른 세션은 띄우지 않는다
+    /// porchr#25: 지우는 중인 세션(목록에 deleting으로 남고 claude가 아직 그 대화에 쓴다)의 대화도 가진 것으로 센다: 이어받기는
+    /// 만들지 않고 SESSION_DELETING(화면이 갈 세션이 없다), 목록에는 그 세션, 같은 대화를 가리키는 다른 세션은 띄우지 않는다
     #[tokio::test]
     async fn a_conversation_still_written_by_a_session_being_deleted_is_taken() {
         let (agent, hub, root) = setup();
@@ -924,9 +945,9 @@ mod tests {
         let p = hub.resolve(r.session_id.as_deref().unwrap()).unwrap();
         hub.prompt(&p, "긴 턴".into(), &ui).unwrap();
         let (h2, p2) = (hub.clone(), p.clone());
-        let del = tokio::spawn(async move { h2.delete(&p2, porchr_proto::rpc::DeleteChildren::Orphan).await.map(|_| ()) });
+        let del = tokio::spawn(async move { h2.delete_and_wait(&p2, porchr_proto::rpc::DeleteChildren::Orphan).await.map(|_| ()) });
         for _ in 0..100 {
-            if !hub.list().iter().any(|i| i.session_id == p.id) {
+            if hub.list().iter().any(|i| i.session_id == p.id && i.deleting) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -934,7 +955,7 @@ mod tests {
         assert!(p.has_process() && p.state().in_turn(), "지우기는 턴 끝을 기다린다: 앞 claude가 아직 E1에 쓴다");
         let n = agent.specs.lock().unwrap().len();
         let e = hub.adopt(adopt_params(E1, false)).await.unwrap_err();
-        assert_eq!(e.code, code::AGENT_SESSION_TAKEN);
+        assert_eq!(e.code, code::SESSION_DELETING);
         assert!(e.message.contains(&p.id), "{}", e.message);
         let l = hub.agent_session_list(AgentSessionListParams { agent: "claude".into(), cwd: None }).unwrap();
         assert_eq!(l.sessions[0].porchr_session_id.as_deref(), Some(p.id.as_str()), "목록에도 비지 않게");

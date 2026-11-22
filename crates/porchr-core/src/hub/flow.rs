@@ -100,8 +100,9 @@ impl Hub {
         self.sessions.lock().unwrap().get(id).cloned()
     }
 
+    /// 목록에 있고 지우는 중이 아닌 세션인가 (porchr#25)
     fn is_listed(&self, s: &Arc<Session>) -> bool {
-        self.sessions.lock().unwrap().get(&s.id).is_some_and(|x| Arc::ptr_eq(x, s))
+        super::live_in(&self.sessions.lock().unwrap(), s)
     }
 
     /// 이 실행을 띄울 때 사용자의 문이 켜져 있었나 (그 프로세스의 묻지 않는 도구에 `flow_handoff`가 있다, 검토 R8)
@@ -646,10 +647,10 @@ impl Hub {
                 return Start::Retry(format!("{e:#}"));
             }
         }
-        // 목록에 넣는다 (앞 단계가 아직 있을 때만, 한 잠금 안에서)
+        // 목록에 넣는다 (앞 단계가 아직 있고 지우는 중이 아닐 때만, 한 잠금 안에서)
         if created {
             let mut sessions = self.sessions.lock().unwrap();
-            if !sessions.get(&prev.id).is_some_and(|x| Arc::ptr_eq(x, prev)) {
+            if !super::live_in(&sessions, prev) {
                 drop(sessions);
                 discard(&next);
                 return Start::Drop(None);
@@ -686,7 +687,7 @@ impl Hub {
                 if created {
                     self.sessions.lock().unwrap().remove(&next.id);
                     discard(&next);
-                    let _ = self.changes_tx.send(SessionChange::Removed(next.id.clone()));
+                    let _ = self.changes_tx.send(SessionChange::Removed { session_id: next.id.clone(), trash: None });
                 }
                 return Start::Retry(why);
             }

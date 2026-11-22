@@ -280,6 +280,24 @@ hub.not_in_turn:
 hub.already_deleted:
   en: "no such session: %{id} (already deleted)"
   ko: "세션이 없다: %{id} (이미 지웠다)"
+hub.session_deleting:
+  en: "session %{id} is being deleted"
+  ko: "세션 %{id}를 지우는 중이다"
+hub.parent_deleting:
+  en: "the parent session %{id} is being deleted"
+  ko: "부모 세션 %{id}를 지우는 중이다"
+hub.adopt_deleting:
+  en: "porchr session %{session}, which has agent session %{id}, is being deleted (once it is gone, the agent session can be adopted)"
+  ko: "에이전트 세션 %{id}를 가진 porchr 세션 %{session}를 지우는 중이다 (다 지우면 이어받을 수 있다)"
+hub.delete_started:
+  en: "session %{id}: deleting in the background (to %{path})"
+  ko: "세션 %{id}: 뒤에서 지운다 (옮길 곳 %{path})"
+hub.delete_failed:
+  en: "session %{id}: could not delete it, so it stays in the list: %{error}"
+  ko: "세션 %{id}: 지우지 못해 목록에 남긴다: %{error}"
+hub.deleting_save_failed:
+  en: "session %{id}: could not write the deleting mark to session.json (deleting it anyway; if the core stops before it is done, the next core does not finish it): %{error}"
+  ko: "세션 %{id}: session.json에 지우는 중 표시를 적지 못했다 (그대로 지운다. 다 지우기 전에 코어가 꺼지면 다음 코어가 마저 지우지 않는다): %{error}"
 hub.trash_failed:
   en: "could not move the session folder to the trash: %{error}"
   ko: "세션 폴더를 휴지통으로 옮기지 못했다: %{error}"
@@ -414,6 +432,9 @@ session.turn_interrupted:
 session.deleted_json_failed:
   en: "session %{id}: could not write deleted.json (the deletion went through): %{error}"
   ko: "세션 %{id}: deleted.json을 쓰지 못했다 (지우기는 됐다): %{error}"
+session.trash_meta_failed:
+  en: "session %{id}: could not clear the deleting mark in session.json in the trash (the deletion went through; if you move it back, the next core deletes it again unless you remove `deleting` from session.json first): %{error}"
+  ko: "세션 %{id}: 휴지통의 session.json에서 지우는 중 표시를 지우지 못했다 (지우기는 됐다. 되돌린다면 먼저 session.json의 `deleting`을 지운다: 그대로 두면 다음 코어가 다시 지운다): %{error}"
 session.raw_seal_failed:
   en: "session %{id}: could not seal the raw chunk (keeps writing to it): %{error}"
   ko: "세션 %{id}: 원본 조각을 닫지 못했다 (그대로 쓴다): %{error}"

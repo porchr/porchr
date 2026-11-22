@@ -126,16 +126,10 @@ impl Hub {
         let Ok(_one) = tokio::time::timeout_at(deadline, s.mode_lock.lock()).await else { return Err(no_answer()) };
         {
             let _prompt = s.prompt_lock.lock().unwrap();
-            // 지웠거나 지우는 중인 세션에 claude를 띄우지 않는다 (띄우는 사이에 지웠으면 띄운 것을 닫는다, 우편함 전하기와 같다)
-            let gone = || rpc_err(code::SESSION_NOT_FOUND, t!("hub.session_not_found", key = s.id));
-            if !self.listed(s) {
-                return Err(gone());
-            }
+            // 지웠거나 지우는 중인 세션에 claude를 띄우지 않는다 (`SESSION_NOT_FOUND`·`SESSION_DELETING`, porchr#25). 지우기는 표시를 켠 뒤
+            // 이 잠금을 기다리므로 잠금 안에서 본 뒤에 띄운 것은 지우기가 닫는다
+            self.check_live(s, porchr_client::lang::current())?;
             self.ensure_process(s)?;
-            if !self.listed(s) {
-                s.with_process(|p| p.close_input());
-                return Err(gone());
-            }
             // 프로세스가 끝난 세션을 질문 없이 띄웠다: 프로세스가 있으니 쉬는 상태다 (질문으로 띄우면 턴이 열며 바뀐다)
             if s.state() == porchr_proto::SessionState::Exited && s.has_process() {
                 s.set_state(porchr_proto::SessionState::Idle);
@@ -226,7 +220,7 @@ impl Hub {
     /// 원본에는 요청·답이 남는다). tokio 밖이면 묻지 않는다
     pub(crate) fn refresh_usage(&self, subscribed: Option<&Arc<Session>>) -> Vec<tokio::task::JoinHandle<()>> {
         let Ok(rt) = tokio::runtime::Handle::try_current() else { return vec![] };
-        let running: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().filter(|s| s.has_process()).cloned().collect();
+        let running: Vec<Arc<Session>> = self.live_sessions().into_iter().filter(|s| s.has_process()).collect();
         let agents: std::collections::BTreeSet<String> = match subscribed {
             Some(s) => [s.agent.clone()].into(),
             None => running.iter().map(|s| s.agent.clone()).collect(),

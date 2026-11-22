@@ -23,9 +23,9 @@ pub const RATE_MAX: usize = 20;
 pub const RATE_WINDOW_MS: u64 = 10 * 60 * 1000;
 
 impl Hub {
-    /// 목록에 있는 세션인가 (지웠거나 지우는 중이 아니다)
+    /// 목록에 있고 지우는 중이 아닌 세션인가 (지우는 중인 세션은 목록에 남는다, porchr#25: 우편함 글로 턴을 열지도, 한도 뒤 이어 가지도 않는다)
     pub(super) fn listed(&self, s: &Arc<Session>) -> bool {
-        self.sessions.lock().unwrap().get(&s.id).is_some_and(|x| Arc::ptr_eq(x, s))
+        super::live_in(&self.sessions.lock().unwrap(), s)
     }
 
     fn get(&self, id: &str) -> Option<Arc<Session>> {
@@ -110,8 +110,15 @@ impl Hub {
             }
             self.check_rate(&f.id, lang)?;
         }
+        // 지우는 중인 세션은 받지도 보내지도 않는다 (porchr#25): 우편함에 넣지 않는다
+        if let Some(s) = std::iter::once(to).chain(from).find(|s| s.deleting()) {
+            return Err(super::deleting_err(&s.id, lang));
+        }
         // `/clear`로 갈린 세션에 보낸 글은 프로세스가 넘어간 세션으로 (끝 보고와 같다, 검토 R6)
         let to = &self.latest(to.clone());
+        if to.deleting() {
+            return Err(super::deleting_err(&to.id, lang));
+        }
         let held = from.is_some_and(|f| self.is_bypass(to) && !self.is_bypass(f));
         let letter = Letter { held, ..Letter::new(from.map(|f| f.id.clone()), user.client.clone().filter(|_| from.is_none()), SessionMessageKind::Message, text) };
         self.post(to, letter, from, lang)
@@ -354,7 +361,8 @@ impl Hub {
                 Ok((sub, sent))
             }
             Err(e) => {
-                let _ = self.delete(&sub, porchr_proto::rpc::DeleteChildren::With).await;
+                // 띄우다 만 sub는 다 지우고 답한다 (프로세스가 없어 곧 끝난다)
+                let _ = self.delete_and_wait(&sub, porchr_proto::rpc::DeleteChildren::With).await;
                 Err(e)
             }
         }

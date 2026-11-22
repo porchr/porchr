@@ -1491,6 +1491,26 @@ impl Hub {
         }
     }
 
+    /// 지난 코어가 지우다 꺼진 세션(`session.json` `deleting`)을 마저 지운다 (코어가 뜰 때, porchr#25). sub 먼저, 하나씩 (프로세스가 없어
+    /// 빠르다). 못 지우면 표시를 풀고 코어 기록에 남긴다 (`sessions.delete_failed`도). 돌려주는 값: 마저 지울 세션 수
+    pub fn resume_deletes(&self) -> usize {
+        let mut left: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().filter(|s| s.deleting()).cloned().collect();
+        let n = left.len();
+        let Some(hub) = self.me.upgrade().filter(|_| n > 0) else { return n };
+        left.sort_by_key(|s| (s.parent_id().is_none(), s.created_ts));
+        tokio::spawn(async move {
+            for s in left {
+                plog!("{}", t!("hub.delete_resumed", id = s.id));
+                let planned = hub.trash_dest(&s.id);
+                hub.stop_for_delete(&s).await;
+                if let Err(e) = hub.finish_delete(&s, &planned).await {
+                    hub.fail_delete(&s, e.code, e.message);
+                }
+            }
+        });
+        n
+    }
+
     // ── 맥락 보드 (ADR-0020) ───────────────────────────────
 
     /// `lang`: 오류 글의 언어 (Claude가 부르면 영어, `board_lang`)
@@ -3526,6 +3546,55 @@ mod tests {
         let d = hub.delete_and_wait(&a, DeleteChildren::With).await.unwrap();
         assert_eq!(d.deleted_subs.len(), 1);
         assert!(hub.list().is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// porchr#25: 지우다 코어가 꺼지면(session.json에 deleting이 남았다) 다음 코어가 뜰 때 마저 지운다 (sub 먼저). 못 지우면 표시를 풀고 둔다
+    #[tokio::test]
+    async fn sessions_left_deleting_are_deleted_when_the_next_core_starts() {
+        use porchr_proto::rpc::DeleteChildren;
+        let paths = temp_paths();
+        let root = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&root).unwrap();
+        let cwd = root.to_str().unwrap();
+        let (a, a1, b, keep) = {
+            let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(MemIndex::default())).unwrap();
+            let a = hub.create("claude", cwd, None).unwrap();
+            let a1 = hub.create_in("claude", cwd, None, Some(&a.id)).unwrap();
+            let b = hub.create("claude", cwd, None).unwrap();
+            let keep = hub.create("claude", cwd, None).unwrap();
+            // 받고 뒤 작업이 돌기 전에 꺼졌다
+            let _ = hub.accept_delete(&a, DeleteChildren::With).unwrap();
+            let _ = hub.accept_delete(&b, DeleteChildren::With).unwrap();
+            (a.id.clone(), a1.id.clone(), b.id.clone(), keep.id.clone())
+        };
+        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(MemIndex::default())).unwrap();
+        let deleting = |hub: &Hub| hub.list().into_iter().filter(|i| i.deleting).map(|i| i.session_id).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(deleting(&hub), [a.clone(), a1.clone(), b.clone()].into_iter().collect(), "다음 코어도 지우는 중으로 연다");
+        assert_eq!(hub.prompt(&hub.resolve(&a).unwrap(), "질문".into(), &Author::user(None)).unwrap_err().code, code::SESSION_DELETING);
+        let mut changes = hub.changes_tx.subscribe();
+        assert_eq!(hub.resume_deletes(), 3);
+        let removed = |got: &[SessionChange]| got.iter().filter_map(|c| if let SessionChange::Removed { session_id, .. } = c { Some(session_id.clone()) } else { None }).collect::<Vec<_>>();
+        let got = changes_until(&mut changes, 5, |g| removed(g).len() == 3).await;
+        let order = removed(&got);
+        assert_eq!(order.len(), 3, "{order:?}");
+        assert!(order.iter().position(|x| *x == a1) < order.iter().position(|x| *x == a), "sub 먼저: {order:?}");
+        for id in [&a, &a1, &b] {
+            assert!(paths.trash_dir().join(id).join("deleted.json").exists() && !paths.sessions_dir().join(id).exists());
+        }
+        assert_eq!(hub.list().into_iter().map(|i| i.session_id).collect::<Vec<_>>(), vec![keep.clone()]);
+        // 못 지우면 표시를 풀고 둔다
+        let k = hub.resolve(&keep).unwrap();
+        let _ = hub.accept_delete(&k, DeleteChildren::With).unwrap();
+        drop((k, hub));
+        std::fs::remove_dir_all(paths.trash_dir()).unwrap();
+        std::fs::write(paths.trash_dir(), "").unwrap();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(MemIndex::default())).unwrap();
+        let mut changes = hub.changes_tx.subscribe();
+        assert_eq!(hub.resume_deletes(), 1);
+        let got = changes_until(&mut changes, 5, |g| g.iter().any(|c| matches!(c, SessionChange::DeleteFailed(_)))).await;
+        assert!(got.iter().any(|c| matches!(c, SessionChange::DeleteFailed(f) if f.session_id == keep && f.code == code::TRASH_FAILED)));
+        assert!(deleting(&hub).is_empty() && !store::read_meta(&paths.sessions_dir().join(&keep)).unwrap().deleting, "표시를 풀었다");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

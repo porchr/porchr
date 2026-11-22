@@ -583,6 +583,8 @@ async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Resu
         Err(e) => plog!("{}", t!("cli.daemon.no_exe", error = e)),
     }
     hub.spawn_board_watch();
+    // 지난 코어가 지우다 꺼진 세션을 마저 지운다 (porchr#25). 그 세션에는 우편함 글을 전하지 않는다
+    hub.resume_deletes();
     // 지난 코어가 끝날 때 우편함에서 기다리던 글을 전한다 (ADR-0035 결정 2). MCP 서버를 붙인 뒤에 (띄우는 claude에 붙도록)
     // 지난 코어가 끝날 때 승인한 흐름 넘기기의 다음 단계를 먼저 띄운다 (그 첫 글은 우편함으로 간다, ADR-0036)
     hub.resume_flows();

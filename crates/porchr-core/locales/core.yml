@@ -292,6 +292,9 @@ hub.adopt_deleting:
 hub.delete_started:
   en: "session %{id}: deleting in the background (to %{path})"
   ko: "세션 %{id}: 뒤에서 지운다 (옮길 곳 %{path})"
+hub.delete_resumed:
+  en: "session %{id}: the previous core stopped while deleting it, so it is deleted now"
+  ko: "세션 %{id}: 지난 코어가 지우다 꺼져서 마저 지운다"
 hub.delete_failed:
   en: "session %{id}: could not delete it, so it stays in the list: %{error}"
   ko: "세션 %{id}: 지우지 못해 목록에 남긴다: %{error}"

@@ -281,6 +281,15 @@ impl EventReader for JsonlReader {
     }
 }
 
+/// 세션 폴더의 마지막 이벤트 seq (이벤트가 없으면 0)
+pub(crate) fn last_seq(dir: &Path) -> Result<u64> {
+    let path = dir.join("events.jsonl");
+    if !path.exists() {
+        return Ok(0);
+    }
+    last_seq_from_tail(&path)
+}
+
 /// 끝에서부터 읽어 마지막으로 읽히는 줄의 seq를 찾는다. 줄이 아주 길면 처음부터 읽는다
 fn last_seq_from_tail(path: &Path) -> Result<u64> {
     const TAIL: u64 = 256 * 1024;

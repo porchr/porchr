@@ -13,6 +13,7 @@
 #       에이전트 세션 이어받기·fork(ADR-0038: 목록, 이어받기·앞 대화, taken, 다른 곳에서 열림 → fork, session.fork, 다시 fork, 기록 없음, 출처와 옛 세션 채우기 porchr#10)
 #       보낸 글 목록(porchr#26: prompt_history.list, 사용자가 보낸 글만·이 세션 먼저·같은 글 하나·범위·찾는 말·턴이 도는 중에도)
 #       멈춘 턴 되감기(porchr#27: allowRewind로 멈춘 턴의 글을 되돌리는 조건, rewind_conversation 대상, turn_rewound, 되감지 못하면 그대로)
+#       세션별 토큰(porchr#28: 턴마다 model_usage_since_last_result를 더한다, turn_ended·session.json·SessionInfo, 다시 띄우기, 옛 세션 채우기, 옛 CLI)
 # 섞인 세션(옛 porchr로 쓰고 새 porchr로 이어가기)은 PORCHR_OLD_BIN=<이 묶음 전 porchr 바이너리>일 때만 (이름이 porchr여야 데몬을 띄운다)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
 set -euo pipefail
@@ -2719,6 +2720,109 @@ pass "멈춘 턴 되감기: CLI가 오류로 답하거나 되감지 못했다고
 "$BIN" stop > /dev/null
 unset PORCHR_FAKE_DELAY PORCHR_FAKE_CONTROL_LOG PORCHR_FAKE_OUT_LOG
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$STATE_BEFORE_RW"
+
+# 세션별 토큰 (porchr#28): 코어가 턴 끝마다 에이전트가 알린 그 턴의 몫(Claude `result.model_usage_since_last_result`: 앞 result 뒤 늘어난 몫,
+# 모델마다 입력·출력·캐시 읽기·캐시 쓰기·정가 어림 비용, 서브에이전트 몫 포함)을 그 턴의 turn_ended `tokens`에 싣고 세션마다 더해 session.json에
+# 두고 SessionInfo `tokens`로 준다. 코어를 다시 띄워도 같다. 그 칸이 없는 session.json(옛 코어가 쓴 것)은 코어가 뜰 때 원본(raw)에서 한 번
+# 채운다. 그 칸을 주지 않는 옛 Claude Code는 `result.usage`(본 고리의 몫만)를 그 턴의 모델에 더하고 비용 없이 `mainLoopOnly`
+"$BIN" stop > /dev/null
+STATE_BEFORE_TK="$PORCHR_STATE_DIR"
+export PORCHR_SOCKET="$TMP/core-tk.sock" PORCHR_STATE_DIR="$TMP/state-tk"
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
+mkdir -p "$SANDBOX/tk" "$SANDBOX/tk-old"
+TK="$("$BIN" new --cwd "$SANDBOX/tk")"
+"$BIN" prompt "$TK" "첫 턴" --wait > /dev/null || fail "토큰: 첫 턴"
+"$BIN" prompt "$TK" "둘째 턴" --wait > /dev/null || fail "토큰: 둘째 턴"
+# 녹화의 두 result에서 기대값: since = 두 model_usage_since_last_result의 모델마다 합, main = 두 usage의 합(본 고리, 녹화의 모델)
+tk_check() {  # tk_check <세션> <since|main> <무엇>: session.list의 tokens가 녹화의 두 턴 합인가
+  python3 -I - "$(rpc session.list '{}')" "$1" "$2" "$ROOT/fixtures/claude/multiturn.jsonl" <<'PY' || fail "토큰 $3 (위 오류)"
+import json, sys
+lst, sid, how, fx = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+results = [m["msg"] for m in map(json.loads, open(fx)) if m.get("dir") == "out" and m["msg"].get("type") == "result"]
+assert len(results) == 2, results
+want = {}
+for r in results:
+    if how == "since":
+        for model, u in r["model_usage_since_last_result"].items():
+            w = want.setdefault(model, {"inputTokens": 0, "outputTokens": 0, "cacheReadTokens": 0, "cacheWriteTokens": 0, "costUsd": 0.0})
+            w["inputTokens"] += u["inputTokens"]; w["outputTokens"] += u["outputTokens"]
+            w["cacheReadTokens"] += u["cacheReadInputTokens"]; w["cacheWriteTokens"] += u["cacheCreationInputTokens"]; w["costUsd"] += u["costUSD"]
+    else:
+        u = r["usage"]
+        w = want.setdefault("claude-opus-5-5", {"inputTokens": 0, "outputTokens": 0, "cacheReadTokens": 0, "cacheWriteTokens": 0})
+        w["inputTokens"] += u["input_tokens"]; w["outputTokens"] += u["output_tokens"]
+        w["cacheReadTokens"] += u["cache_read_input_tokens"]; w["cacheWriteTokens"] += u["cache_creation_input_tokens"]
+s = next(i for i in lst if i["sessionId"] == sid)
+t = s.get("tokens")
+assert t, ("SessionInfo에 tokens", s)
+assert t["turns"] == 2, t
+assert t.get("mainLoopOnly", False) == (how == "main"), ("mainLoopOnly는 본 고리의 몫만 센 턴이 있을 때만", t)
+got = {m["model"]: m for m in t["models"]}
+assert set(got) == set(want), (got, want)
+for model, w in want.items():
+    g = got[model]
+    for k in ("inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"):
+        assert g[k] == w[k], (model, k, g, w)
+    if "costUsd" in w:
+        assert abs(g["costUsd"] - w["costUsd"]) < 1e-9, (model, g, w)
+    else:
+        assert "costUsd" not in g, ("본 고리의 몫만 아는 턴은 비용을 모른다", g)
+PY
+}
+tk_check "$TK" since "두 턴 합 = 두 model_usage_since_last_result의 합"
+# 그 턴의 몫은 turn_ended에도 (녹화의 그 턴 그대로)
+"$BIN" events "$TK" > "$TMP/tk-ev.jsonl"
+python3 -I - "$TMP/tk-ev.jsonl" "$ROOT/fixtures/claude/multiturn.jsonl" <<'PY' || fail "토큰: turn_ended의 그 턴의 몫"
+import json, sys
+ends = [e["payload"] for e in map(json.loads, open(sys.argv[1])) if e["kind"] == "turn_ended"]
+results = [m["msg"] for m in map(json.loads, open(sys.argv[2])) if m.get("dir") == "out" and m["msg"].get("type") == "result"]
+assert len(ends) == 2, ends
+for e, r in zip(ends, results):
+    t = e.get("tokens")
+    assert t and not t.get("mainLoopOnly"), e
+    got = {m["model"]: m for m in t["models"]}
+    for model, u in r["model_usage_since_last_result"].items():
+        g = got[model]
+        assert (g["inputTokens"], g["outputTokens"], g["cacheReadTokens"], g["cacheWriteTokens"]) == \
+            (u["inputTokens"], u["outputTokens"], u["cacheReadInputTokens"], u["cacheCreationInputTokens"]), (g, u)
+        assert abs(g["costUsd"] - u["costUSD"]) < 1e-9, (g, u)
+PY
+python3 -I -c 'import json,sys; t=json.load(open(sys.argv[1])).get("tokens"); assert t and t["turns"] == 2, t' "$TMP/state-tk/sessions/$TK/session.json" \
+  || fail "토큰: 합은 session.json에"
+pass "세션별 토큰: 두 턴 합 = 두 model_usage_since_last_result의 합 (모델마다 토큰·비용), 턴마다 turn_ended에, session.json에"
+# 코어를 다시 띄워도 같다
+"$BIN" stop > /dev/null
+"$BIN" ls > /dev/null
+tk_check "$TK" since "코어를 다시 띄운 뒤"
+# 옛 코어가 쓴 session.json (tokens 칸을 모른다): 코어가 뜰 때 원본에서 한 번 채운다. 다음에 다시 띄워도 두 번 세지 않는다
+"$BIN" stop > /dev/null
+python3 -I - "$TMP/state-tk/sessions/$TK/session.json" <<'PY' || fail "토큰: session.json 고치기"
+import json, sys
+p = sys.argv[1]; m = json.load(open(p))
+for k in [k for k in m if k.lower().startswith("tokens")]:
+    del m[k]
+open(p, "w").write(json.dumps(m, ensure_ascii=False, separators=(",", ":")))
+PY
+"$BIN" ls > /dev/null
+tk_check "$TK" since "옛 session.json은 원본에서 채운다"
+"$BIN" stop > /dev/null
+"$BIN" ls > /dev/null
+tk_check "$TK" since "채운 뒤 다시 띄워도 두 번 세지 않는다"
+pass "세션별 토큰: 코어를 다시 띄워도 같다, tokens 칸이 없는 옛 session.json은 원본에서 한 번 채운다"
+# 그 턴의 몫을 주지 않는 옛 Claude Code: result.usage(본 고리)를 그 턴의 모델에, 비용 없이, mainLoopOnly
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_NO_TURN_USAGE=1
+TKO="$("$BIN" new --cwd "$SANDBOX/tk-old")"
+"$BIN" prompt "$TKO" "첫 턴" --wait > /dev/null || fail "토큰 옛 판: 첫 턴"
+"$BIN" prompt "$TKO" "둘째 턴" --wait > /dev/null || fail "토큰 옛 판: 둘째 턴"
+tk_check "$TKO" main "옛 판은 usage를 그 턴의 모델에 (mainLoopOnly)"
+"$BIN" stop > /dev/null
+"$BIN" ls > /dev/null
+tk_check "$TKO" main "옛 판도 코어를 다시 띄운 뒤"
+unset PORCHR_FAKE_NO_TURN_USAGE
+pass "세션별 토큰: 그 턴의 몫을 주지 않는 옛 CLI는 본 고리의 usage를 그 턴의 모델에 더하고 서브에이전트 빠짐(mainLoopOnly), 비용 없음"
+"$BIN" stop > /dev/null
+export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$STATE_BEFORE_TK"
 
 E2E_PASSED=1
 echo "PASS"

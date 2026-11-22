@@ -316,6 +316,23 @@ impl Session {
         let started = meta.started;
         // 지난 코어가 턴 도중에 죽었는지는 마지막 턴만 읽어서 본다 (권한 요청은 턴을 넘어가지 않는다)
         let last_turn = if started { reader.read_after(meta.turn_start_seq.saturating_sub(1))? } else { vec![] };
+        // 세션의 토큰 합 (porchr#28): 지난 코어가 턴 끝을 남긴 뒤 session.json을 쓰기 전에 꺼졌으면 그 턴 끝(`tokensSeq` 뒤)을 마저 더한다.
+        // 보통은 마지막 턴 안이라 읽은 것으로 본다. 다 세지 않은 세션(`tokensFilled`가 없다)은 코어가 원본에서 채운 뒤에 연다 (`Hub::load`)
+        if started && meta.tokens_filled {
+            let tail_from = meta.turn_start_seq.saturating_sub(1);
+            let after = if meta.tokens_seq >= tail_from {
+                None
+            } else {
+                // 읽지 못하면 세션은 그대로 연다 (다음에 코어가 뜰 때 다시)
+                reader.read_after(meta.tokens_seq).map_err(|e| plog!("{}", t!("session.tokens_catch_up_failed", id = meta.session_id, error = format!("{e:#}")))).ok()
+            };
+            let skipped = after.is_none() && meta.tokens_seq < tail_from;
+            if !skipped && crate::tokens::catch_up(&mut meta, after.as_deref().unwrap_or(&last_turn)) {
+                if let Err(e) = store::write_meta(&dir, &meta) {
+                    plog!("{}", t!("session.meta_save_failed", id = meta.session_id, error = format!("{e:#}")));
+                }
+            }
+        }
         // 마지막 활동 시각: 마지막 턴부터 (띄운 적 없는 세션은 이벤트가 적어 다 읽는다). 이름 바꾸기는 빼고 본다 (검토 R5)
         let updated_ts = if started {
             last_activity(&last_turn, file_ts, meta.created_ts)
@@ -482,6 +499,7 @@ impl Session {
             flow_step: flow.as_ref().map(|f| f.1),
             flow_step_name: flow.map(|f| f.2),
             deleting: self.deleting(),
+            tokens: g.meta.tokens.clone(),
         }
     }
 
@@ -1719,7 +1737,7 @@ impl Session {
 
     /// 이벤트에 seq를 붙여 저장하고, 구독자에게 나눠 준다
     pub fn emit(&self, body: EventBody) -> Option<Event> {
-        let (ev, state_changed, mode_changed) = {
+        let (ev, state_changed, mode_changed, tokens_changed) = {
             let mut g = self.inner.lock().unwrap();
             let mut changed = false;
             let mut mode_changed = false;
@@ -1748,15 +1766,17 @@ impl Session {
                     if is_activity(&ev.body) {
                         g.updated_ts = ev.ts;
                     }
-                    (Some(ev), changed, mode_changed)
+                    // 턴 끝에 에이전트가 알린 그 턴의 토큰을 세션 합에 (porchr#28): 남긴 턴 끝의 seq와 같이 적는다
+                    let tokens_changed = crate::tokens::note_turn_end(&mut g.meta, &ev);
+                    (Some(ev), changed, mode_changed, tokens_changed)
                 }
                 Err(e) => {
                     plog!("{}", t!("session.event_save_failed", id = self.id, error = format!("{e:#}")));
-                    (None, changed, mode_changed)
+                    (None, changed, mode_changed, false)
                 }
             }
         };
-        if mode_changed {
+        if mode_changed || tokens_changed {
             if let Err(e) = self.save_meta() {
                 plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
             }
@@ -1989,6 +2009,7 @@ impl AgentSink for Session {
             l.porchr_version.get_or_insert_with(|| crate::PORCHR_VERSION.to_string());
         }
         let ended = matches!(body, EventBody::TurnEnded(_));
+        let counted = matches!(&body, EventBody::TurnEnded(TurnEnded { tokens: Some(_), .. }));
         if let EventBody::AvailableCommandsUpdate(c) = &body {
             self.commands.put(&self.agent, &self.cwd, &c.available_commands);
             // 이 세션이 이미 같은 목록을 냈으면(새 세션에 낸 기억한 목록 등) 또 쓰지 않는다 (목록이 25KB쯤이다)
@@ -2018,8 +2039,13 @@ impl AgentSink for Session {
         if ended {
             self.close_pending(&t!("session.closed_turn_ended"));
             // 되감기 답을 기다리면 쉼은 답 뒤에 (porchr#27, [`Self::end_rewind`])
+            let idle_now = !self.rewind_held() && self.state() != SessionState::Idle;
             if !self.rewind_held() {
                 self.set_state(SessionState::Idle);
+            }
+            // 세션의 토큰 합이 바뀌었다 (porchr#28): 쉼 알림에 이미 든다. 쉼으로 바뀌지 않았으면 따로 알린다
+            if counted && !idle_now {
+                self.notify_changed();
             }
             // 턴 끝 뒤의 상태 이벤트까지 넣은 것으로 친다 (다음에 다시 읽지 않게)
             self.index_search_or_log();
@@ -2300,6 +2326,9 @@ mod tests {
             adopted_from: None,
             forked_to: vec![],
             origins_filled: false,
+            tokens: None,
+            tokens_seq: 0,
+            tokens_filled: false,
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: None,
@@ -2371,6 +2400,57 @@ mod tests {
         assert_eq!((s.state(), s.turn_chars()), (SessionState::Idle, None), "턴이 끝나면 지운다");
         s.event(chunk("다음 턴"));
         assert_eq!(s.turn_chars(), None, "다음 턴은 비어서 시작한다");
+    }
+
+    /// porchr#28: 턴 끝에 에이전트가 알린 그 턴의 몫을 세션 합에 더하고 `session.json`에 (더한 턴 끝의 seq와 같이) 쓴다. 쉼 알림의
+    /// `SessionInfo`에 이미 든다. 몫이 없는 턴 끝은 세지 않는다. 코어가 턴 끝을 남긴 뒤 `session.json`을 쓰기 전에 꺼졌으면 다시 열 때
+    /// `tokensSeq` 뒤의 턴 끝만 마저 더한다 (마지막 턴 안이든 그 앞이든). 다시 열어도 두 번 세지 않는다
+    #[test]
+    fn turn_tokens_add_up_and_survive_a_restart() {
+        use porchr_proto::{ModelTokens, TurnTokens};
+        let dirs = crate::testdir::TestDirs::new("porchr-session-test");
+        let dir = dirs.dir();
+        let ch = channels();
+        let mut changes = ch.changes.subscribe();
+        let s = Session::open(SessionMeta { tokens_filled: true, ..meta(true) }, dir.clone(), &ch, Arc::new(NoIndex)).unwrap();
+        let tokens = |model: &str, n: u64, cost: Option<f64>| TurnTokens {
+            models: vec![ModelTokens { model: model.into(), input_tokens: n, output_tokens: n, cache_read_tokens: n, cache_write_tokens: n, cost_usd: cost }],
+            main_loop_only: false,
+        };
+        let turn = |s: &Session, t: Option<TurnTokens>| {
+            s.event(EventBody::AgentMessageChunk(ContentChunk::text("글", None)));
+            s.event(EventBody::TurnEnded(TurnEnded { tokens: t, ..TurnEnded::new("end_turn", false) }));
+            // 턴 끝의 seq (그 뒤에 쉼 상태가 남는다)
+            s.read_after(0).unwrap().iter().rev().find(|e| matches!(e.body, EventBody::TurnEnded(_))).unwrap().seq
+        };
+        let first = turn(&s, Some(tokens("opus", 1, Some(0.5))));
+        let mut idle = None;
+        while let Ok(c) = changes.try_recv() {
+            if let SessionChange::Updated(i) = c {
+                if i.state == SessionState::Idle {
+                    idle = Some(i);
+                }
+            }
+        }
+        let t = idle.expect("쉼 알림").tokens.expect("쉼 알림에 합이 든다");
+        assert_eq!((t.turns, t.models[0].input_tokens, t.models[0].cost_usd), (1, 1, Some(0.5)));
+        let disk = store::read_meta(&dir).unwrap();
+        assert_eq!((disk.tokens.as_ref().map(|t| t.turns), disk.tokens_seq), (Some(1), first), "session.json에 더한 턴 끝과 같이");
+        turn(&s, None);
+        assert_eq!(s.info().tokens.unwrap().turns, 1, "몫이 없는 턴 끝은 세지 않는다");
+        let last = turn(&s, Some(tokens("haiku", 2, None)));
+        let whole = s.info().tokens.unwrap();
+        assert_eq!((whole.turns, whole.models.len()), (2, 2));
+        drop(s);
+        // 둘째 몫을 적은 뒤 session.json을 쓰기 전에 꺼진 코어: 마지막 턴이 그 턴일 때(읽은 마지막 턴으로), 그 뒤에 턴이 더 있을 때(그 뒤를 읽어)
+        for turn_start in [first, last] {
+            store::write_meta(&dir, &SessionMeta { turn_start_seq: turn_start, ..disk.clone() }).unwrap();
+            for _ in 0..2 {
+                let s = Session::open(store::read_meta(&dir).unwrap(), dir.clone(), &channels(), Arc::new(NoIndex)).unwrap();
+                assert_eq!(s.info().tokens.as_ref(), Some(&whole), "다시 열어도 같다 (턴 시작 {turn_start})");
+                assert_eq!(store::read_meta(&dir).unwrap().tokens.as_ref(), Some(&whole), "마저 더한 것을 쓴다");
+            }
+        }
     }
 
     /// 검토 R2의 차례 그대로: 한쪽이 메타를 복사해 둔 사이 다른 쪽이 다른 칸을 고쳐 저장하고, 그 뒤에 앞쪽이 저장한다

@@ -311,6 +311,12 @@ impl Reader {
             Ok(t) => serde_json::from_str(t).unwrap_or_else(|_| json!({ "_raw": t })),
             Err(_) => json!({ "_raw": String::from_utf8_lossy(line) }),
         };
+        // 턴 끝: 모델마다의 토큰을 CLI가 준 차례로 (porchr#28). 읽은 값은 그 차례를 잃는다
+        if v.get("type").and_then(Value::as_str) == Some("result") {
+            if let Ok(t) = std::str::from_utf8(line) {
+                self.norm.result_line(t);
+            }
+        }
         // 코어가 기다리는 제어 요청의 답 (로드맵 U-b): 다른 줄과 같이 원본에 남기고 normalize에도 넘긴 뒤 채운다
         let waiting = take_waiter(&self.waiters, &v).map(|w| (control_reply(w.kind, &v), w.tx));
         // 권한 모드가 바뀌었다: CLI의 `status` 줄은 답 뒤에 온다. 답을 채우기 전에 머리줄을 고친다 (같은 모드의 `status`는 다시 내지 않는다)

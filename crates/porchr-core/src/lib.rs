@@ -32,6 +32,7 @@ pub mod search;
 pub mod session;
 pub mod setup;
 pub mod store;
+pub mod tokens;
 pub mod usage;
 #[cfg(test)]
 pub(crate) mod testdir;

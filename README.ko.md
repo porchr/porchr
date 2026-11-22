@@ -125,6 +125,11 @@ porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 플러그�
   - 첫 질문을 되감아도 그 글을 보낼 때 지은 세션 이름은 남는다. 그 턴 끝에 그 글로 이름을 다시 묻지는 않는다 (이름을 아직 받지 못했으면 다음 질문의 글로 묻는다)
   - 답을 기다리는 동안 에이전트가 스스로 턴을 열면 멈춘 턴은 그대로 두고 새 턴이 돈다. 그 뒤에 되감았다는 답이 오면 대화 창에서 빼지 않고 세션에 오류 줄(`error`)로 알린다: Claude는 그 글을 모르는데 대화 창에는 남는다. 답이 기다리는 시간(5초)보다 늦게 와도 같다. 닫기·지우기로 claude가 끝나며 답했으면 그 뒤 턴이 열리지 않았으니 그대로 되감음(`turn_rewound`)을 남긴다
   - 되감지 못하면(그 요청을 모르는 Claude Code 판, 되감지 못했다는 답, 답이 없다, claude가 아직 그 글을 받았다고 되돌리지 않았다) 코어 기록에만 남기고 지금처럼 둔다: Claude가 그 글을 기억하는데 화면에서만 빼면 틀린 화면이 된다. `rewind_conversation`은 Claude Code 문서에 없는 요청이라(Claude Code 2.1.330으로 확인했다) 바뀌면 되감지 않는 쪽으로 물러선다
+- **세션별 토큰 ([porchr#28](https://github.com/cocozzang/porchr/issues/28)):** 코어가 porchr에서 돈 턴마다 에이전트 CLI가 그 턴 끝에 알린 몫을 세션마다 모델마다 더한다: 입력·출력·캐시 읽기·캐시 쓰기 토큰과 어림 비용. 턴의 몫은 그 턴의 `turn_ended` `tokens`, 세션의 합은 세션 목록(`SessionInfo`)과 `session.json`의 `tokens`(더한 턴 수 `turns`, 모델마다 처음 쓴 차례로)다. Claude Code는 턴 끝 `result`의 `model_usage_since_last_result`(앞 턴 끝 뒤 늘어난 몫: 서브에이전트·다른 모델의 몫과, 턴 끝 뒤의 다음 질문 추천처럼 그 사이에 쓴 몫도 든다)를 그대로 쓴다. 그 칸이 없는 옛 Claude Code는 `result.usage`(본 고리의 몫만)를 그 턴에 답한 모델에 비용 없이 더하고 `mainLoopOnly`(서브에이전트·다른 모델의 몫과 비용이 빠졌다)로 표시한다
+  - 비용은 Claude Code가 정가로 어림한 값(`costUSD`)이다. 구독 로그인이어도 청구액이 아니다 (Claude Code `/usage`의 `Estimated cost`와 같은 셈)
+  - 세는 범위는 그 세션에서 돈 턴뿐이다: 이어받은 앞 대화·fork한 앞 대화의 몫은 들지 않고 (이어 가거나 fork해 띄운 claude도 첫 턴 끝에 그 턴의 몫만 알린다), `/clear`로 갈린 세션은 따로 센다 (`/clear` 턴은 앞 세션에). 멈춘 턴은 멈출 때까지 쓴 몫이 든다. 턴 끝을 알리지 못하고 끝난 턴(턴 도중에 claude나 코어가 끝났다)의 몫은 들지 않는다
+  - 턴 끝마다 더해 `session.json`에 쓴다. 이 칸이 생기기 전의 세션은 코어가 뜰 때 원본(압축 조각도)에서 같은 셈으로 한 번 센다 (`tokensFilled`). `[store] raw_keep_days`로 지운 원본의 턴은 세지 못한다
+  - 머리줄·트리에는 보이지 않는다: 세션 정보 창에 보인다
 - **세션을 넘는 검색:** 질문·답·생각·도구 제목·질문 창(고른 답까지)·보드 항목·에이전트 출력·다른 세션이 보낸 글을 찾는다. 서브에이전트 안쪽도 찾는다. 도구 결과, porchr가 더한 것, 그림은 찾지 않는다
   - 글자 그대로 찾는다 (낱말 가운데도, 대소문자는 가리지 않는다). 띄어 쓴 말은 모두 든 것, `"오른쪽 창"`처럼 따옴표로 묶으면 한 말. 최신 순, 기본 200개. 턴의 글은 그 턴이 끝나면 찾힌다. 빠진 것은 코어가 시작할 때 따라잡는다
   - `porchr search 보드 --here`, `porchr search "오른쪽 창" --kind agent,board --json`. 결과 줄은 `시각  id:seq  종류  앞뒤 글`이고 앞뒤 글은 porchr가 자른 요약이다 (원문은 그 메시지에서 본다). `porchr ui <id> --seq <n>`으로 열거나 porchr-ui 세션 찾기 창에서 Enter
@@ -202,6 +207,7 @@ porchr는 Claude Code의 파일을 **읽기만 한다** (고쳐 쓰지 않는다
 | `events.jsonl`의 `turn_rewound` | `promptSeq`, `text` | 멈춘 턴을 Claude의 대화에서 되감았을 때 그 턴의 `turn_ended` 뒤에 하나. `text`는 Claude가 돌려준 글 그대로(`prefillText`), 주지 않았으면 porchr가 보낸 글. 그 턴의 이벤트는 그대로 남는다 |
 | `session.json` | `forkAgentSession`, `forkedFrom` | 다음에 띄울 때 fork할 대화 (fork한 대화의 첫 턴이 끝나면 지운다), fork로 연 앞 세션 |
 | `session.json` | `adoptedFrom`(`agentSessionId`·`fork`·`title`), `forkedTo`, `originsFilled` | 이어받은 대화 (`agent_session_adopted`의 값에서 폴더를 뺀 것, fork한 대화의 첫 턴이 끝나도 남는다), 이 세션을 fork해 간 세션들 (연 차례, 지워도 남는다), 두 칸을 다 적었다는 표시 (없으면 코어가 열 때 이벤트 `agent_session_adopted`·`session_forked`에서 한 번 채운다, porchr#10) |
+| `session.json` | `tokens`(`turns`·`models`·`mainLoopOnly`), `tokensSeq`, `tokensFilled` | porchr에서 돈 이 세션의 턴의 토큰 합 (턴마다 `turn_ended`의 `tokens`를 더한 것), 더한 마지막 `turn_ended`의 seq (코어가 다시 뜨면 그 뒤의 턴 끝만 마저 더한다), 다 셌다는 표시 (없으면 코어가 뜰 때 원본에서 한 번 센다, porchr#28) |
 | `events.jsonl`의 `session_message` | `messageId`, `fromSessionId`, `kind`(`message`·`result`·`handoff`), `text`, `sentTs`, 끝 보고면 `stopReason`·`isError` | 우편함 글로 연 턴 맨 앞에 글마다 하나. `text`는 보낸 글 그대로 (끝 보고는 sub의 마지막 글, 흐름 보고는 보고 파일의 글 그대로) |
 | `events.jsonl`의 `flow_handoff` | `flowId`, `from`·`to`(단계 번호·이름·세션), `by`(`agent`·`user`), `edited`, `reportPath` | 흐름의 앞 단계 세션 끝(넘긴 턴이 끝난 뒤)과 다음 단계 세션 맨 앞에 하나씩, 내용은 같다 |
 | `events.jsonl`의 `auto_continue` | `state`(`waiting`·`continued`·`stopped`), `resetsAt`, `limitType`, `continueAt`, `attempt`·`maxAttempts`, `continued`면 `text`(보낸 글 그대로), `stopped`면 `reason`(`max_attempts`·`too_far`·`cancelled`·`prompted`·`agent_started`·`slept`·`core_restarted`·`failed`) | 사용량 한도로 끝난 턴 뒤(기다리기, 또는 처음부터 이어 가지 않으면 그 까닭), 이어 간 턴 맨 앞(사용자 글 대신), 기다리기를 그만둘 때 ([ADR-0037](docs/adr/0037-usage-limit-auto-continue.md)) |

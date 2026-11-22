@@ -248,6 +248,8 @@ impl Hub {
         let mut skipped_old = 0;
         // 출처 칸이 생기기 전의 세션: 이벤트를 살펴 채운 수, 그 가운데 출처가 있던 수, 걸린 시간 (porchr#10)
         let (mut checked, mut with_origin, mut fill_time) = (0, 0, std::time::Duration::ZERO);
+        // 토큰 합을 모르던 코어가 쓴 세션: 원본에서 센 수와 걸린 시간 (porchr#28)
+        let (mut counted, mut count_time) = (0, std::time::Duration::ZERO);
         if let Ok(rd) = std::fs::read_dir(paths.sessions_dir()) {
             for ent in rd.flatten() {
                 let dir = ent.path();
@@ -290,6 +292,18 @@ impl Hub {
                     }
                     fill_time += t0.elapsed();
                 }
+                if !meta.tokens_filled {
+                    if let Some(a) = adapters.iter().find(|a| a.name() == meta.agent) {
+                        let t0 = std::time::Instant::now();
+                        match crate::tokens::fill(&dir, &mut meta, a.as_ref()) {
+                            Ok(true) => counted += 1,
+                            Ok(false) => {}
+                            // 기록만 남기고 그대로 연다 (다음에 코어가 뜰 때 다시)
+                            Err(e) => plog!("{}", t!("hub.tokens_fill_failed", id = meta.session_id, error = format!("{e:#}"))),
+                        }
+                        count_time += t0.elapsed();
+                    }
+                }
                 match Session::open(meta, dir.clone(), &ch, index.clone()) {
                     Ok(s) => {
                         sessions.insert(s.id.clone(), s);
@@ -303,6 +317,9 @@ impl Hub {
         }
         if checked > 0 {
             plog!("{}", t!("hub.origins_checked", n = checked, found = with_origin, ms = fill_time.as_millis()));
+        }
+        if counted > 0 {
+            plog!("{}", t!("hub.tokens_filled", n = counted, ms = count_time.as_millis()));
         }
         // 부모가 없거나 부모가 sub인 세션은 main으로 올린다 (휴지통에서 sub만 되돌렸을 때 등). 트리가 없는 부모를 그리지 않게
         let lost: Vec<(Arc<Session>, String)> = sessions
@@ -568,6 +585,9 @@ impl Hub {
             adopted_from: None,
             forked_to: vec![],
             origins_filled: true,
+            tokens: None,
+            tokens_seq: 0,
+            tokens_filled: true,
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: parent.as_ref().map(|p| p.id.clone()),
@@ -1088,6 +1108,9 @@ impl Hub {
             adopted_from: None,
             forked_to: vec![],
             origins_filled: true,
+            tokens: None,
+            tokens_seq: 0,
+            tokens_filled: true,
             cleared_from: Some(old.id.clone()),
             cleared_to: vec![],
             // 앞 세션이 sub면 새 세션도 같은 main의 sub (ADR-0018 "추가 (2026-11-11)"). 아래에서 그 main이 목록에 있는지 본다
@@ -2985,6 +3008,9 @@ mod tests {
                 adopted_from: None,
                 forked_to: vec![],
                 origins_filled: false,
+                tokens: None,
+                tokens_seq: 0,
+                tokens_filled: false,
                 cleared_from: None,
                 cleared_to: vec![],
                 parent_session_id: None,
@@ -3013,6 +3039,125 @@ mod tests {
         let plain = hub.resolve("bbbb2222").unwrap();
         hub.prompt(&plain, "이어서".into(), &Author::user(None)).unwrap();
         assert_eq!(adapter.spec(1).agent_session_id, plain.id, "원본에 대화 id가 없으면 세션 id");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// porchr#28: `/clear`로 갈린 세션은 토큰을 따로 센다. `/clear` 턴의 몫(Claude Code는 앞 턴 끝 뒤에 쓴 앞 대화 쪽 몫을 싣는다)은 그 턴 끝을
+    /// 남긴 앞 세션에, 갈린 뒤의 턴은 새 세션에. 새 세션은 처음부터 다 센 세션이다
+    #[test]
+    fn tokens_are_counted_apart_across_a_clear_split() {
+        use porchr_proto::{ModelTokens, TurnTokens};
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let end = |sink: &Arc<dyn crate::adapter::AgentSink>, conversation: &str, trigger: Option<&str>, n: u64| {
+            sink.conversation(conversation, trigger);
+            let t = TurnTokens { models: vec![ModelTokens { model: "opus".into(), input_tokens: n, ..Default::default() }], main_loop_only: false };
+            sink.event(EventBody::TurnEnded(porchr_proto::TurnEnded { tokens: Some(t), ..porchr_proto::TurnEnded::new("end_turn", false) }));
+        };
+        let sum = |s: &Session| s.info().tokens.map(|t| (t.turns, t.models[0].input_tokens));
+        let a = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        hub.prompt(&a, "첫 질문".into(), &Author::user(None)).unwrap();
+        let sink = adapter.sink(0);
+        end(&sink, &a.id, None, 10);
+        hub.prompt(&a, "/clear".into(), &Author::user(None)).unwrap();
+        let new_id = uuid::Uuid::new_v4().to_string();
+        end(&sink, &new_id, Some("clear"), 1);
+        let b = hub.resolve(&new_id).unwrap();
+        assert_eq!((sum(&a), sum(&b)), (Some((2, 11)), None), "/clear 턴의 몫은 앞 세션에");
+        hub.prompt(&b, "새 대화".into(), &Author::user(None)).unwrap();
+        end(&sink, &new_id, None, 5);
+        assert_eq!((sum(&a), sum(&b)), (Some((2, 11)), Some((1, 5))), "갈린 뒤의 턴은 새 세션에만");
+        let meta = store::read_meta(b.dir()).unwrap();
+        assert!(meta.tokens_filled && meta.tokens.is_some_and(|t| t.turns == 1));
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// porchr#28: 토큰 합을 모르던 코어가 쓴 세션(`tokensFilled`가 없다)은 코어가 뜰 때 원본(압축 조각도)에서 그 어댑터의 셈으로 한 번
+    /// 세어 쓴다. 그때까지의 이벤트에 든 턴의 몫은 더하지 않는다 (원본으로 셌다). 다시 떠도 두 번 세지 않는다. 셀 길이가 없는 어댑터의 세션은
+    /// 그대로, 원본을 읽지 못한 세션은 다음에 다시
+    #[test]
+    fn old_sessions_count_their_tokens_from_the_raw_records_once() {
+        use crate::adapter::RawTokens;
+        use porchr_proto::store::RunHeader;
+        use porchr_proto::{Event, ModelTokens, TurnTokens};
+        /// 시험용 셈: 원본 줄 `{"n": 수}`마다 그 수의 입력 토큰. 새 실행마다 실행 수를 모델 이름에
+        #[derive(Default)]
+        struct Counter {
+            runs: u32,
+        }
+        impl RawTokens for Counter {
+            fn run(&mut self, _: &RunHeader) {
+                self.runs += 1;
+            }
+            fn out(&mut self, msg: &str) -> Option<TurnTokens> {
+                let n = serde_json::from_str::<serde_json::Value>(msg).ok()?["n"].as_u64()?;
+                Some(TurnTokens { models: vec![ModelTokens { model: format!("run{}", self.runs), input_tokens: n, ..Default::default() }], main_loop_only: false })
+            }
+        }
+        #[derive(Default)]
+        struct Counts(Captured);
+        impl AgentAdapter for Counts {
+            fn name(&self) -> &'static str {
+                "claude"
+            }
+            fn version(&self) -> &'static str {
+                "1"
+            }
+            fn permission_modes(&self) -> &'static [&'static str] {
+                &["manual"]
+            }
+            fn setup_choices(&self) -> Vec<porchr_proto::PermissionChoice> {
+                vec![]
+            }
+            fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn crate::adapter::AgentSink>) -> anyhow::Result<Box<dyn crate::adapter::AgentProcess>> {
+                self.0.spawn(spec, sink)
+            }
+            fn raw_tokens(&self) -> Option<Box<dyn RawTokens>> {
+                Some(Box::new(Counter::default()))
+            }
+        }
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let (a, other, bad) = ("aaaa1111-0000-4000-8000-000000000001", "bbbb2222-0000-4000-8000-000000000002", "cccc3333-0000-4000-8000-000000000003");
+        for (id, agent) in [(a, "claude"), (other, "codex"), (bad, "claude")] {
+            let dir = paths.sessions_dir().join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            let old = serde_json::json!({"format": SESSION_FORMAT, "sessionId": id, "agent": agent, "cwd": cwd, "createdTs": 0, "started": true, "originsFilled": true});
+            std::fs::write(dir.join("session.json"), old.to_string()).unwrap();
+        }
+        let dir = paths.sessions_dir().join(a);
+        // 원본: 첫 실행은 압축 조각, 둘째 실행은 지금 조각. 턴 끝이 아닌 줄·들어간 줄은 세지 않는다
+        let run = serde_json::to_string(&RunHeader::new(1, "0.1.0", "claude", "1")).unwrap() + "\n";
+        let out = |n: u64| format!("{{\"ts\":1,\"dir\":\"out\",\"msg\":{{\"n\":{n}}}}}\n");
+        let first = format!("{run}{}{{\"ts\":1,\"dir\":\"in\",\"msg\":{{\"n\":1000}}}}\n{}", out(1), out(2));
+        std::fs::write(dir.join("raw.0001.jsonl.zst"), zstd::encode_all(first.as_bytes(), 3).unwrap()).unwrap();
+        std::fs::write(dir.join("raw.jsonl"), format!("{run}{}{{\"ts\":1,\"dir\":\"out\",\"msg\":{{\"x\":1}}}}\n", out(4))).unwrap();
+        // 그 세션의 이벤트에 턴의 몫이 있어도 (이 칸을 아는 코어가 돌린 뒤 옛 코어가 session.json을 다시 썼다) 원본으로만 센다
+        let ended = |seq: u64| {
+            let t = TurnTokens { models: vec![ModelTokens { model: "event".into(), input_tokens: 50, ..Default::default() }], main_loop_only: false };
+            serde_json::to_string(&Event { seq, session_id: a.into(), ts: 1, body: EventBody::TurnEnded(porchr_proto::TurnEnded { tokens: Some(t), ..porchr_proto::TurnEnded::new("end_turn", false) }) }).unwrap() + "\n"
+        };
+        std::fs::write(dir.join("events.jsonl"), ended(1) + &ended(2)).unwrap();
+        std::fs::create_dir(paths.sessions_dir().join(bad).join("raw.jsonl")).unwrap();
+
+        let want = Some(porchr_proto::SessionTokens {
+            turns: 3,
+            models: vec![ModelTokens { model: "run1".into(), input_tokens: 3, ..Default::default() }, ModelTokens { model: "run2".into(), input_tokens: 4, ..Default::default() }],
+            main_loop_only: false,
+        });
+        let meta = |id: &str| store::read_meta(&paths.sessions_dir().join(id)).unwrap();
+        for round in 0..2 {
+            let hub = Hub::load(paths.clone(), vec![Arc::new(Counts::default())], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+            assert_eq!(hub.resolve(a).unwrap().info().tokens, want, "{round}번째: 원본에서 센 합");
+            assert_eq!((meta(a).tokens, meta(a).tokens_seq, meta(a).tokens_filled), (want.clone(), 2, true), "{round}번째: session.json에, 지금의 마지막 이벤트까지 셌다");
+            assert!(!meta(other).tokens_filled, "어댑터가 없는 세션은 그대로");
+            assert!(!meta(bad).tokens_filled, "원본을 읽지 못한 세션은 그대로 (다음에 다시)");
+            drop(hub);
+        }
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
@@ -3086,6 +3231,9 @@ mod tests {
                 adopted_from: None,
                 forked_to: vec![],
                 origins_filled: false,
+                tokens: None,
+                tokens_seq: 0,
+                tokens_filled: false,
                 cleared_from: None,
                 cleared_to: vec![],
                 parent_session_id: None,
@@ -3772,6 +3920,9 @@ mod tests {
             adopted_from: None,
             forked_to: vec![],
             origins_filled: false,
+            tokens: None,
+            tokens_seq: 0,
+            tokens_filled: false,
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: None,

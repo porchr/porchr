@@ -87,3 +87,22 @@ fn cancel_params_read_old_session_ref() {
     let raw: RawEvent = serde_json::from_str(ev).unwrap();
     assert_eq!(raw.typed().unwrap().body, EventBody::TurnRewound(TurnRewound { prompt_seq: 4, text: "글".into() }));
 }
+
+/// 토큰 (porchr#28): 턴의 몫은 `turn_ended` `tokens`, 세션의 합은 `SessionInfo.tokens`. 칸 이름은 camelCase, 비용을 모르면·본 고리만이
+/// 아니면 빠진다. 칸이 없는 옛 줄도 읽는다
+#[test]
+fn tokens_wire_shape() {
+    let m = ModelTokens { model: "claude-opus-5-5".into(), input_tokens: 2, output_tokens: 4, cache_read_tokens: 13416, cache_write_tokens: 10620, cost_usd: None };
+    assert_eq!(
+        serde_json::to_string(&TurnTokens { models: vec![m.clone()], main_loop_only: true }).unwrap(),
+        r#"{"models":[{"model":"claude-opus-5-5","inputTokens":2,"outputTokens":4,"cacheReadTokens":13416,"cacheWriteTokens":10620}],"mainLoopOnly":true}"#
+    );
+    let s = SessionTokens { turns: 2, models: vec![ModelTokens { cost_usd: Some(0.5), ..m }], main_loop_only: false };
+    assert_eq!(
+        serde_json::to_string(&s).unwrap(),
+        r#"{"turns":2,"models":[{"model":"claude-opus-5-5","inputTokens":2,"outputTokens":4,"cacheReadTokens":13416,"cacheWriteTokens":10620,"costUsd":0.5}]}"#
+    );
+    let ev = r#"{"seq":9,"sessionId":"s","ts":1,"kind":"turn_ended","payload":{"stopReason":"end_turn","isError":false}}"#;
+    let raw: RawEvent = serde_json::from_str(ev).unwrap();
+    assert!(matches!(raw.typed().unwrap().body, EventBody::TurnEnded(TurnEnded { tokens: None, .. })), "옛 줄은 tokens 없이");
+}

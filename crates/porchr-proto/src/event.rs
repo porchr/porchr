@@ -266,11 +266,15 @@ pub struct TurnEnded {
     /// 에이전트가 턴 끝에 낸 오류 글 (Claude `result.errors`). 받은 그대로다 (ADR-0023)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub errors: Option<Vec<String>>,
+    /// 이 턴의 토큰: 에이전트 CLI가 그 턴 끝에 알린 몫 (porchr#28). 알리지 않았으면 없다 (로컬 명령의 턴, 옛 기록). 세션의 합은
+    /// `SessionInfo.tokens`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<crate::TurnTokens>,
 }
 
 impl TurnEnded {
     pub fn new(stop_reason: impl Into<String>, is_error: bool) -> Self {
-        Self { stop_reason: stop_reason.into(), is_error, num_turns: None, cost_estimate_usd: None, errors: None }
+        Self { stop_reason: stop_reason.into(), is_error, num_turns: None, cost_estimate_usd: None, errors: None, tokens: None }
     }
 }
 

@@ -115,6 +115,20 @@ pub trait AgentAdapter: Send + Sync {
         let _ = (scope, only);
         None
     }
+
+    /// 원본(`raw*`)에서 턴마다의 토큰을 다시 셀 것 (porchr#28): 토큰 합을 모르던 코어가 쓴 세션을 코어가 한 번 채울 때. 턴 끝에 내는
+    /// `turn_ended.tokens`와 같은 셈이어야 한다. 기본은 "셀 길이가 없다" (그 세션은 채우지 않는다)
+    fn raw_tokens(&self) -> Option<Box<dyn RawTokens>> {
+        None
+    }
+}
+
+/// 원본을 차례로 받아 턴마다의 토큰을 낸다 ([`AgentAdapter::raw_tokens`]). 코어가 원본 조각(압축 조각도)을 쓴 차례대로 넘긴다
+pub trait RawTokens {
+    /// 실행 머리줄 (CLI 프로세스 하나의 시작, `/clear`로 넘어온 실행은 `clearedFrom`)
+    fn run(&mut self, header: &porchr_proto::store::RunHeader);
+    /// CLI 표준 출력 한 줄 (원본 `msg` 그대로). 그 줄이 턴 끝이고 그 턴의 토큰을 알렸으면 그것
+    fn out(&mut self, msg: &str) -> Option<porchr_proto::TurnTokens>;
 }
 
 /// 에이전트 기록을 읽을 곳을 정하는 것: 띄우는 CLI가 보는 곳과 같게 (넘기는 환경 변수, 설정 `[claude] pass_env`)

@@ -452,40 +452,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Rm { sessions, keep_subs } => {
-            use porchr_proto::rpc::{DeleteChildren, DeleteParams};
-            let mut c = Client::connect(&paths, false).await?;
-            let mut failed = 0;
-            let children = Some(if keep_subs { DeleteChildren::Orphan } else { DeleteChildren::With });
-            // 앞에서 main과 같이 지운 sub를 또 주었으면 건너뛴다 (`porchr rm <main> <sub>`, 검토 R4). 앞 4글자 이상이면 앞부분도
-            let mut gone: Vec<String> = vec![];
-            for session in sessions {
-                if gone.iter().any(|g| *g == session || (session.len() >= 4 && g.starts_with(session.as_str()))) {
-                    continue;
-                }
-                match c.call_as::<_, DeleteResult>(method::SESSION_DELETE, DeleteParams { session_id: session.clone(), children }).await {
-                    Ok(r) => {
-                        println!("{}", t!("cli.rm.done", session = r.session_id, trash = r.trash_path));
-                        gone.push(r.session_id.clone());
-                        for sub in r.deleted_subs {
-                            println!("{}", t!("cli.rm.done_sub", session = sub.session_id, trash = sub.trash_path));
-                            gone.push(sub.session_id);
-                        }
-                        for sub in r.promoted_subs {
-                            println!("{}", t!("cli.rm.promoted", session = sub));
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("porchr: {session}: {e:#}");
-                        failed += 1;
-                    }
-                }
-            }
-            if failed > 0 {
-                bail!("{}", t!("cli.rm.failed", n = failed));
-            }
-            Ok(())
-        }
+        Cmd::Rm { sessions, keep_subs } => cmd_rm(&paths, sessions, keep_subs).await,
         Cmd::Search { words, here, cwd, session, kind, limit, json } => cmd_search(&paths, words, here, cwd, session, kind, limit, json).await,
         Cmd::Reindex => cmd_reindex(&paths).await,
         Cmd::Usage { json } => cmd_usage(&paths, json).await,
@@ -789,6 +756,126 @@ async fn cmd_agent_sessions(paths: &Paths, agent: String, all: bool, json: bool)
     Ok(())
 }
 
+/// `porchr rm`: 지우기를 모두 보내고(코어는 받으면 바로 답하고 뒤에서 지운다, porchr#25) 받은 차례로 다 지울 때까지 기다린다
+/// (`sessions.removed`·`sessions.delete_failed`). 옛 코어는 다 지운 뒤에 답했다 (그때 `sessions.removed`는 답보다 먼저 와 있다)
+async fn cmd_rm(paths: &Paths, sessions: Vec<String>, keep_subs: bool) -> Result<()> {
+    use porchr_proto::rpc::{DeleteChildren, DeleteParams};
+    let mut c = Client::connect(paths, false).await?;
+    let mut failed = 0;
+    let children = Some(if keep_subs { DeleteChildren::Orphan } else { DeleteChildren::With });
+    // 앞에서 main과 같이 지운 sub를 또 주었으면 건너뛴다 (`porchr rm <main> <sub>`). 앞 4글자 이상이면 앞부분도
+    let mut gone: Vec<String> = vec![];
+    let mut accepted: Vec<DeleteResult> = vec![];
+    for session in sessions {
+        if gone.iter().any(|g| *g == session || (session.len() >= 4 && g.starts_with(session.as_str()))) {
+            continue;
+        }
+        match c.call_as::<_, DeleteResult>(method::SESSION_DELETE, DeleteParams { session_id: session.clone(), children }).await {
+            Ok(r) => {
+                gone.push(r.session_id.clone());
+                gone.extend(r.deleted_subs.iter().map(|sub| sub.session_id.clone()));
+                accepted.push(r);
+            }
+            Err(e) => {
+                eprintln!("porchr: {session}: {e:#}");
+                failed += 1;
+            }
+        }
+    }
+    let mut ends = DeleteEnds::default();
+    for r in accepted {
+        // sub 먼저 지우므로 main이 끝났으면 같이 지운 sub의 끝도 이미 왔다
+        let main = ends.wait(&mut c, &r.session_id).await?;
+        if let Ok(trash) = &main {
+            println!("{}", t!("cli.rm.done", session = r.session_id, trash = trash.clone().unwrap_or_else(|| r.trash_path.clone())));
+        }
+        for sub in &r.deleted_subs {
+            // main을 못 지웠으면 그 앞에 지운 sub만
+            if let Some(Ok(trash)) = ends.end(&sub.session_id).or(main.is_ok().then_some(Ok(None))) {
+                println!("{}", t!("cli.rm.done_sub", session = sub.session_id, trash = trash.unwrap_or_else(|| sub.trash_path.clone())));
+            }
+        }
+        // main으로 올린 sub는 받을 때 올렸다 (main을 못 지워도 그대로)
+        for sub in &r.promoted_subs {
+            println!("{}", t!("cli.rm.promoted", session = sub));
+        }
+        if let Err((code, message)) = main {
+            eprintln!("porchr: {}: {}", r.session_id, t!("cli.rm.delete_failed", message = message, code = code));
+            failed += 1;
+        }
+    }
+    if failed > 0 {
+        bail!("{}", t!("cli.rm.failed", n = failed));
+    }
+    Ok(())
+}
+
+/// `porchr rm`이 기다리는 동안 알림이 없으면 이만큼마다 목록으로 본다 (알림이 밀려 빠졌을 때)
+const RM_CHECK_EVERY: Duration = Duration::from_secs(3);
+
+/// 지우기의 끝: 다 지웠다(옮긴 곳, 옛 코어는 없다) / 못 지웠다(오류 코드, 까닭)
+type DeleteEnd = std::result::Result<Option<String>, (i64, String)>;
+
+/// 세션마다 지우기의 끝 (`sessions.removed`·`sessions.delete_failed`)
+#[derive(Default)]
+struct DeleteEnds(BTreeMap<String, DeleteEnd>);
+
+impl DeleteEnds {
+    fn end(&self, id: &str) -> Option<DeleteEnd> {
+        self.0.get(id).cloned()
+    }
+
+    fn note(&mut self, n: porchr_proto::rpc::Notification) {
+        use porchr_proto::rpc::{notify, SessionDeleteFailed, SessionRemoved};
+        match n.method.as_str() {
+            notify::SESSIONS_REMOVED => {
+                if let Ok(r) = serde_json::from_value::<SessionRemoved>(n.params) {
+                    self.0.insert(r.session_id, Ok(r.trash_path));
+                }
+            }
+            notify::SESSIONS_DELETE_FAILED => {
+                if let Ok(f) = serde_json::from_value::<SessionDeleteFailed>(n.params) {
+                    self.0.insert(f.session_id, Err((f.code, f.message)));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 이 세션의 끝을 기다린다. 알림이 한동안 없으면 목록을 본다: 없으면 다 지웠고, 있는데 지우는 중이 아니면 못 지웠다
+    async fn wait(&mut self, c: &mut Client, id: &str) -> Result<DeleteEnd> {
+        loop {
+            if let Some(end) = self.end(id) {
+                return Ok(end);
+            }
+            match tokio::time::timeout(RM_CHECK_EVERY, c.next_notification()).await {
+                Ok(Ok(Some(n))) => self.note(n),
+                Ok(Ok(None)) => bail!("{}", t!("cli.rm.core_gone", session = id)),
+                Ok(Err(e)) => return Err(e),
+                Err(_) => {
+                    let list: Vec<SessionInfo> = c.call_as(method::SESSION_LIST, json!({})).await?;
+                    // 목록을 묻는 사이 온 알림이 먼저다 (옮긴 곳·까닭이 있다)
+                    while let Ok(Ok(Some(n))) = tokio::time::timeout(Duration::ZERO, c.next_notification()).await {
+                        self.note(n);
+                    }
+                    if self.end(id).is_some() {
+                        continue;
+                    }
+                    match list.iter().find(|i| i.session_id == id) {
+                        None => {
+                            self.0.insert(id.to_string(), Ok(None));
+                        }
+                        Some(i) if !i.deleting => {
+                            self.0.insert(id.to_string(), Err((porchr_proto::rpc::code::INTERNAL, t!("cli.rm.not_deleted").into_owned())));
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
 async fn cmd_ls(paths: &Paths) -> Result<()> {
     let mut c = Client::connect(paths, true).await?;
     let list: Vec<SessionInfo> = c.call_as(method::SESSION_LIST, json!({})).await?;
@@ -804,16 +891,7 @@ async fn cmd_ls(paths: &Paths) -> Result<()> {
             None if !i.started => t!("cli.ls.mode_at_launch").into_owned(),
             None => t!("cli.ls.mode_cli").into_owned(),
         };
-        let mut pending = String::new();
-        if !i.pending_permissions.is_empty() {
-            pending.push_str(&format!(" {}", t!("cli.ls.pending_permissions", n = i.pending_permissions.len())));
-        }
-        if !i.pending_elicitations.is_empty() {
-            pending.push_str(&format!(" {}", t!("cli.ls.pending_questions", n = i.pending_elicitations.len())));
-        }
-        if i.queued_messages > 0 {
-            pending.push_str(&format!(" {}", t!("cli.ls.queued", n = i.queued_messages)));
-        }
+        let pending = ls_marks(&i);
         let title = i.title.as_deref().map(|t| format!("  \"{t}\"")).unwrap_or_default();
         let parent = i.parent_session_id.as_deref().map(|p| format!(" {}", t!("cli.ls.parent", id = p.get(..8).unwrap_or(p)))).unwrap_or_default();
         let flow = match (i.flow_step, i.flow_step_name.as_deref()) {
@@ -824,6 +902,25 @@ async fn cmd_ls(paths: &Paths) -> Result<()> {
         println!("{}  {:<19} {:<6} {mode_label}={:<17} seq={:<5} {}{}{}{}{}", i.session_id, i.state.name(), i.agent, mode, i.last_seq, i.cwd, parent, flow, pending, title);
     }
     Ok(())
+}
+
+/// `porchr ls` 줄 끝의 표시: 기다리는 권한·질문, 우편함, 지우는 중 (앞에 한 칸씩)
+fn ls_marks(i: &SessionInfo) -> String {
+    let mut marks = String::new();
+    if !i.pending_permissions.is_empty() {
+        marks.push_str(&format!(" {}", t!("cli.ls.pending_permissions", n = i.pending_permissions.len())));
+    }
+    if !i.pending_elicitations.is_empty() {
+        marks.push_str(&format!(" {}", t!("cli.ls.pending_questions", n = i.pending_elicitations.len())));
+    }
+    if i.queued_messages > 0 {
+        marks.push_str(&format!(" {}", t!("cli.ls.queued", n = i.queued_messages)));
+    }
+    // 지우는 중 (porchr#25): 다 지우면 목록에서 빠진다
+    if i.deleting {
+        marks.push_str(&format!(" {}", t!("cli.ls.deleting")));
+    }
+    marks
 }
 
 /// 목록 차례: 세션 트리와 같다 (모든 UI가 같은 차례). 폴더(main의 `cwd`)는 폴더 차례(`folder.order`)에 적힌 것이 그 차례로, 나머지는 그 뒤에
@@ -1426,6 +1523,32 @@ mod ls_tests {
             flow_step_name: None,
             deleting: false,
         }
+    }
+
+    /// porchr#25: 지우는 중인 세션은 줄 끝에 표시 (두 언어)
+    #[test]
+    fn a_session_being_deleted_is_marked() {
+        assert_eq!(super::ls_marks(&info("a", 1, None)), "");
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        let deleting = SessionInfo { deleting: true, queued_messages: 2, ..info("a", 1, None) };
+        assert_eq!(super::ls_marks(&deleting), " 우편함=2 지우는중");
+        assert_eq!(t!("cli.ls.deleting", locale = "en"), "deleting");
+    }
+
+    /// `porchr rm`이 기다리는 끝: sessions.removed(옮긴 곳, 옛 코어는 없다)·sessions.delete_failed(코드·까닭)
+    #[test]
+    fn rm_reads_the_end_of_each_deletion() {
+        use porchr_proto::rpc::{notify, Notification};
+        let n = |method: &str, params: serde_json::Value| Notification { jsonrpc: "2.0".into(), method: method.into(), params };
+        let mut ends = super::DeleteEnds::default();
+        ends.note(n(notify::SESSIONS_REMOVED, serde_json::json!({"sessionId": "a", "trashPath": "/t/a"})));
+        ends.note(n(notify::SESSIONS_REMOVED, serde_json::json!({"sessionId": "old"})));
+        ends.note(n(notify::SESSIONS_DELETE_FAILED, serde_json::json!({"sessionId": "b", "code": 1015, "message": "못 옮겼다"})));
+        ends.note(n(notify::SESSIONS_CHANGED, serde_json::json!({"sessionId": "c"})));
+        assert_eq!(ends.end("a"), Some(Ok(Some("/t/a".into()))));
+        assert_eq!(ends.end("old"), Some(Ok(None)), "옛 코어는 옮긴 곳을 보내지 않는다 (답의 옮길 곳을 쓴다)");
+        assert_eq!(ends.end("b"), Some(Err((1015, "못 옮겼다".into()))));
+        assert_eq!(ends.end("c"), None);
     }
 
     /// 세션 `id`: 폴더 `cwd`, 순서 값 `order` (None이면 옛 코어: 만든 시각 `created`로)

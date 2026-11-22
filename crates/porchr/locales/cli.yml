@@ -279,6 +279,15 @@ cli.rm.promoted:
 cli.rm.failed:
   en: "could not remove %{n}"
   ko: "%{n}개를 지우지 못했다"
+cli.rm.delete_failed:
+  en: "%{message} (code %{code})"
+  ko: "%{message} (코드 %{code})"
+cli.rm.not_deleted:
+  en: "the core could not delete it (see the core log)"
+  ko: "코어가 지우지 못했다 (코어 기록을 본다)"
+cli.rm.core_gone:
+  en: "%{session}: the core went away while deleting it (the next core finishes the deletion when it starts)"
+  ko: "%{session}: 지우는 동안 코어가 꺼졌다 (다음 코어가 뜰 때 마저 지운다)"
 cli.board.file:
   en: "(file: %{path})"
   ko: "(파일: %{path})"
@@ -408,6 +417,9 @@ cli.ls.queued:
 cli.ls.flow_step:
   en: "step=%{n}(%{name})"
   ko: "단계=%{n}(%{name})"
+cli.ls.deleting:
+  en: "deleting"
+  ko: "지우는중"
 cli.handoff.file_failed:
   en: "could not read %{path}"
   ko: "%{path} 를 읽지 못했다"

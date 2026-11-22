@@ -658,7 +658,7 @@ m = l["mcpServers"][0]
 assert m["name"] == "porchr" and m["instructions"].startswith("porchr context board:") and "language of the conversation" in m["instructions"], m
 assert [t["name"] for t in m["tools"]] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"], "main에는 세션 조율 도구 넷과 흐름 넘기기도 (ADR-0035·0036)"
 assert m["allowedTools"] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_wait", "flow_handoff"], m["allowedTools"]
-assert l["controlRequests"] == ["initialize", "mcp_status", "get_settings", "get_context_usage", "interrupt", "file_suggestions", "set_permission_mode", "generate_session_title", "rename_session", "export_conversation", "get_usage"], l["controlRequests"]
+assert l["controlRequests"] == ["initialize", "mcp_status", "get_settings", "get_context_usage", "interrupt", "file_suggestions", "set_permission_mode", "generate_session_title", "rename_session", "export_conversation", "get_usage", "rewind_conversation"], l["controlRequests"]
 outs = [e["payload"] for e in evs if e["kind"] == "agent_output"]
 assert any(o["kind"] == "stderr" and o["text"] == "가짜 경고: 무엇" for o in outs), outs
 assert any(o["kind"] == "task_notification" for o in outs), outs

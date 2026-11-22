@@ -47,7 +47,7 @@ fn usage_gap_ms() -> u64 {
 
 /// 답을 받으면 `then`. 이미 답이 있으면(못 한다, 못 보냈다) 바로, 아니면 따로 도는 작업에서 기다린다 (턴 끝·이름 바꾸기를 막지 않게).
 /// tokio 밖이면 기다릴 수 없어 "답 없음"으로 본다 (기다리는 쪽의 상태를 남겨 두지 않게: 보낸 이름, 묻는 중)
-fn when_answered(mut answer: ControlAnswer, limit: Duration, then: impl FnOnce(ControlResult) + Send + 'static) {
+pub(super) fn when_answered(mut answer: ControlAnswer, limit: Duration, then: impl FnOnce(ControlResult) + Send + 'static) {
     match answer.try_recv() {
         Ok(r) => then(r),
         Err(tokio::sync::oneshot::error::TryRecvError::Closed) => then(Err(ControlError::NoAnswer)),

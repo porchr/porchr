@@ -459,6 +459,9 @@ session.run_header_failed:
 session.agent_started_turn:
   en: "session %{id}: the agent started a turn on its own"
   ko: "세션 %{id}: 에이전트가 스스로 턴을 시작했다"
+session.rewind_superseded:
+  en: "session %{id}: the agent started a turn while porchr waited for the rewind answer: the stopped turn will not be marked rewound"
+  ko: "세션 %{id}: 되감기 답을 기다리는 동안 에이전트가 턴을 시작했다: 멈춘 턴을 되감았다고 남기지 않는다"
 session.meta_save_failed:
   en: "session %{id}: could not save the metadata: %{error}"
   ko: "세션 %{id}: 메타를 저장하지 못했다: %{error}"
@@ -791,3 +794,20 @@ auto.continued:
 auto.failed:
   en: "could not continue automatically after the usage limit reset: %{error}"
   ko: "사용량 한도가 풀린 뒤 자동으로 이어 가지 못했다: %{error}"
+
+# ── hub/rewind.rs: 멈춘 턴 되감기 (porchr#27) ──
+rewind.asking:
+  en: "session %{id}: the stopped turn only thought before the user stopped it: asking the agent to rewind its conversation to before that prompt"
+  ko: "세션 %{id}: 사용자가 멈춘 턴은 생각만 했다: 에이전트에 대화를 그 글 앞으로 되감아 달라고 묻는다"
+rewind.queued:
+  en: "session %{id}: not rewinding the stopped turn: %{n} queued message(s) will start the next turn"
+  ko: "세션 %{id}: 멈춘 턴을 되감지 않는다: 쌓인 글 %{n}개로 다음 턴을 연다"
+rewind.done:
+  en: "session %{id}: the agent rewound its conversation to before the stopped prompt (seq %{seq})"
+  ko: "세션 %{id}: 에이전트가 대화를 멈춘 글(seq %{seq}) 앞으로 되감았다"
+rewind.failed:
+  en: "session %{id}: the agent did not rewind the stopped turn, keeping it as is: %{error}"
+  ko: "세션 %{id}: 에이전트가 멈춘 턴을 되감지 않았다, 그대로 둔다: %{error}"
+rewind.late:
+  en: "session %{id}: the agent rewound the stopped turn after it had started another turn: not marking it rewound"
+  ko: "세션 %{id}: 에이전트가 다른 턴을 시작한 뒤에 멈춘 턴을 되감았다: 되감았다고 남기지 않는다"

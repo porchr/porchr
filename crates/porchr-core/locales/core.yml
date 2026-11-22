@@ -797,8 +797,8 @@ auto.failed:
 
 # ── hub/rewind.rs: 멈춘 턴 되감기 (porchr#27) ──
 rewind.asking:
-  en: "session %{id}: the stopped turn only thought before the user stopped it: asking the agent to rewind its conversation to before that prompt"
-  ko: "세션 %{id}: 사용자가 멈춘 턴은 생각만 했다: 에이전트에 대화를 그 글 앞으로 되감아 달라고 묻는다"
+  en: "session %{id}: the user stopped the turn before any agent text or tool call: asking the agent to rewind its conversation to before that prompt"
+  ko: "세션 %{id}: 사용자가 에이전트의 글·도구 호출 전에 턴을 멈췄다: 에이전트에 대화를 그 글 앞으로 되감아 달라고 묻는다"
 rewind.queued:
   en: "session %{id}: not rewinding the stopped turn: %{n} queued message(s) will start the next turn"
   ko: "세션 %{id}: 멈춘 턴을 되감지 않는다: 쌓인 글 %{n}개로 다음 턴을 연다"

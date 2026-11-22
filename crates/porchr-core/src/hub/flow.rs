@@ -172,7 +172,14 @@ impl Hub {
         }
         // 이 단계에 아직 도는 일이 있으면 넘기지 않는다: 넘긴 뒤 sub의 끝 보고나 쌓인 글이 앞 단계 main의 턴을 다시 열어 같은 폴더에서
         // 다음 단계와 같이 일하게 된다 (검토 R2)
-        let subs = self.sessions.lock().unwrap().values().filter(|c| c.parent_id().as_deref() == Some(s.id.as_str()) && (c.state().in_turn() || c.info().queued_messages > 0)).count();
+        // 지우는 중인 sub는 세지 않는다: 보고하지도 글을 받지도 않는다 (porchr#25)
+        let subs = self
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|c| c.parent_id().as_deref() == Some(s.id.as_str()) && !c.deleting() && (c.state().in_turn() || c.info().queued_messages > 0))
+            .count();
         let queued = s.info().queued_messages;
         if subs > 0 || queued > 0 {
             return Err(not_allowed(t!("flow.busy", locale = loc, subs = subs, queued = queued)));

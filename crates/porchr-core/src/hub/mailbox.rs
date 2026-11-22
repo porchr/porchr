@@ -342,7 +342,8 @@ impl Hub {
             .lock()
             .unwrap()
             .values()
-            .filter(|c| c.parent_id().as_deref() == Some(parent.id.as_str()) && (c.state().in_turn() || c.info().queued_messages > 0))
+            // 지우는 중인 sub는 세지 않는다 (곧 없어진다, porchr#25)
+            .filter(|c| c.parent_id().as_deref() == Some(parent.id.as_str()) && !c.deleting() && (c.state().in_turn() || c.info().queued_messages > 0))
             .count();
         if running as u32 >= max {
             return Err(rpc_err(code::SUB_LIMIT, t!("mail.sub_limit", locale = loc, n = running, max = max)));
@@ -806,7 +807,11 @@ mod tests {
         assert_eq!(hub.list().iter().filter(|i| i.parent_session_id.as_deref() == Some(main.id.as_str())).count(), 1, "상한이면 만들지 않는다");
         ad.reply(&s1.id, "끝");
         ad.reply(&main.id, "보고 받음");
-        hub.spawn(&main, None, "둘".into(), KO).await.expect("하나가 끝나면 띄운다");
+        let (s2, _) = hub.spawn(&main, None, "둘".into(), KO).await.expect("하나가 끝나면 띄운다");
+        // 지우는 중인 sub는 세지 않는다 (곧 없어지고 보고하지도 않는다, porchr#25)
+        assert_eq!(hub.spawn(&main, None, "셋".into(), KO).await.err().map(|e| e.code), Some(code::SUB_LIMIT));
+        s2.set_deleting(true);
+        hub.spawn(&main, None, "셋".into(), KO).await.expect("지우는 중인 sub 옆에는 띄운다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 }

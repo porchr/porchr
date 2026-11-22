@@ -40,11 +40,14 @@ enum ControlKind {
     RenameSession,
     ExportConversation,
     Usage,
+    Rewind,
 }
 
-/// 제어 요청 → Claude Code의 요청 (subtype, 칸)
+/// 제어 요청 → Claude Code의 요청 (subtype, 칸). 되감기는 대상 uuid를 [`ClaudeProcess::control`]이 채운다
 fn claude_request(req: &ControlRequest) -> (ControlKind, &'static str, Value) {
-    use crate::normalize::{EXPORT_CONVERSATION, FILE_SUGGESTIONS, GENERATE_SESSION_TITLE, GET_USAGE, RENAME_SESSION, SET_PERMISSION_MODE};
+    use crate::normalize::{
+        EXPORT_CONVERSATION, FILE_SUGGESTIONS, GENERATE_SESSION_TITLE, GET_USAGE, RENAME_SESSION, REWIND_CONVERSATION, SET_PERMISSION_MODE,
+    };
     match req {
         ControlRequest::FileSuggestions { query } => (ControlKind::FileSuggestions, FILE_SUGGESTIONS, json!({"query": query})),
         ControlRequest::SetPermissionMode { mode } => (ControlKind::SetPermissionMode, SET_PERMISSION_MODE, json!({"mode": mode})),
@@ -55,6 +58,7 @@ fn claude_request(req: &ControlRequest) -> (ControlKind, &'static str, Value) {
         ControlRequest::ExportConversation => (ControlKind::ExportConversation, EXPORT_CONVERSATION, json!({})),
         // 한도 값만 (사용량 미터처럼 쓰는 쪽을 위한 갈래, 2.1.327 설명)
         ControlRequest::Usage => (ControlKind::Usage, GET_USAGE, json!({"skip_behaviors": true})),
+        ControlRequest::RewindPrompt { .. } => (ControlKind::Rewind, REWIND_CONVERSATION, json!({})),
     }
 }
 
@@ -80,8 +84,17 @@ fn control_reply(kind: ControlKind, v: &Value) -> ControlResult {
             default_filename: body["default_filename"].as_str().map(String::from),
         },
         ControlKind::Usage => ControlReply::Usage(crate::normalize::usage_answer(body)),
+        // 되감지 못했다는 답도 성공 답으로 온다 (`rewound: false`, `error`·`reason`): 거절로
+        ControlKind::Rewind if body["rewound"].as_bool() != Some(true) => {
+            let message = body["error"].as_str().or(body["reason"].as_str()).map(String::from).unwrap_or_else(|| body.to_string());
+            return Err(ControlError::Refused { message, code: body["reason"].as_str().map(String::from) });
+        }
+        ControlKind::Rewind => ControlReply::Rewound { text: body["prefillText"].as_str().map(String::from) },
     })
 }
+
+/// 되감을 대상을 모른다: 그 글이 이 프로세스에 마지막으로 보낸 글이 아니거나 아직 되돌림을 보지 못했다 (로컬 명령은 되돌림이 없다)
+pub const NO_REWIND_TARGET: &str = "porchr_no_rewind_target";
 
 /// 이 줄이 기다리는 제어 요청의 답이면 그 요청을 꺼낸다
 fn take_waiter(waiters: &Waiters, v: &Value) -> Option<Waiter> {
@@ -237,7 +250,14 @@ impl AgentProcess for ClaudeProcess {
     }
 
     fn control(&self, req: ControlRequest, by: &Author) -> ControlAnswer {
-        let (kind, subtype, fields) = claude_request(&req);
+        let (kind, subtype, mut fields) = claude_request(&req);
+        // 되감기 (porchr#27): 대상은 그 글의 되돌림 uuid. 모르면 보내지 않는다 (앞 글을 되감지 않게)
+        if let ControlRequest::RewindPrompt { text } = &req {
+            match crate::normalize::take_rewind_target(&self.sent, text) {
+                Some(uuid) => fields = json!({"target_message_uuid": uuid}),
+                None => return answered(Err(ControlError::Refused { message: t!("claude.rewind_no_target").into_owned(), code: Some(NO_REWIND_TARGET.into()) })),
+            }
+        }
         let (rid, line) = crate::normalize::porchr_request_with(subtype, fields);
         let (tx, rx) = tokio::sync::oneshot::channel();
         {
@@ -569,6 +589,64 @@ mod tests {
         assert_eq!(asks.next().unwrap().await.unwrap(), Ok(ControlReply::Usage(None)), "모르는 모양");
         assert_eq!(asks.next().unwrap().await.unwrap(), Err(ControlError::Refused { message: "Unsupported control request subtype: get_usage".into(), code: None }));
         assert!(sink.events.lock().unwrap().is_empty(), "답은 이벤트가 아니다: {:?}", sink.events.lock().unwrap());
+    }
+
+    /// porchr#27: 되감기는 마지막으로 보낸 글의 되돌림 uuid로 묻는다 (Claude Code 2.1.330 모양). 되돌림을 아직 못 봤거나, 그 뒤 다른 글을
+    /// 보냈거나, 이미 그 uuid로 물었으면 보내지 않고 거절. `rewound: false` 답(`target_not_found`)과 오류 답(모르는 CLI)은 거절,
+    /// 끝나면 답 없음
+    #[tokio::test]
+    async fn rewind_asks_with_the_echo_uuid_of_the_last_prompt_only() {
+        let sink: Arc<dyn AgentSink> = Arc::new(Seen::default());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let waiters = Waiters::default();
+        let sent = crate::normalize::SentPrompts::default();
+        let p = ClaudeProcess::new(tx.clone(), Arc::new(AtomicBool::new(false)), Arc::new(Notify::new())).with_waiters(waiters.clone()).with_sent_prompts(sent.clone());
+        let norm = ClaudeNormalizer::new("/w".into(), Arc::new(AtomicBool::new(false))).with_sent_prompts(sent);
+        let mut r = Reader { sink, weak: tx.downgrade(), norm, waiters: waiters.clone(), child: None };
+        let echo = |text: &str, uuid: &str| json!({"type": "user", "message": {"role": "user", "content": text}, "session_id": "s", "parent_tool_use_id": null, "uuid": uuid, "isReplay": true});
+        let ui = Author::user(Some("porchr-ui".into()));
+        let rewind = |text: &str| ControlRequest::RewindPrompt { text: text.into() };
+        let refused_here = |a: ControlAnswer| async move { matches!(a.await.unwrap(), Err(ControlError::Refused { code: Some(c), .. }) if c == NO_REWIND_TARGET) };
+
+        p.prompt("하나", &ui).unwrap();
+        let _ = rx.try_recv();
+        assert!(refused_here(p.control(rewind("하나"), &ui)).await, "되돌림을 아직 못 봤다");
+        r.line(echo("하나", "uuid-1").to_string().as_bytes());
+        assert!(refused_here(p.control(rewind("다른 글"), &ui)).await, "마지막으로 보낸 글이 아니다");
+        assert!(rx.try_recv().is_err(), "보내지 않았다");
+        let a = p.control(rewind("하나"), &ui);
+        let (rid, req, by) = sent_request(&mut rx);
+        assert_eq!((req, by), (json!({"subtype": "rewind_conversation", "target_message_uuid": "uuid-1"}), ui.clone()));
+        assert!(rid.starts_with("porchr-rewind-conversation-"), "{rid}");
+        assert!(refused_here(p.control(rewind("하나"), &ui)).await, "한 번만 묻는다");
+        r.line(json!({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {"rewound": true, "targetMessageUuid": "uuid-1", "prefillText": "하나", "precedingAssistantUuid": null}}}).to_string().as_bytes());
+        assert_eq!(a.await.unwrap(), Ok(ControlReply::Rewound { text: Some("하나".into()) }));
+
+        // 둘을 보냈고 둘의 되돌림만 봤다: 둘만. 셋을 보내면 둘은 대상이 아니다
+        p.prompt("둘", &ui).unwrap();
+        r.line(echo("둘", "uuid-2").to_string().as_bytes());
+        p.prompt("셋", &ui).unwrap();
+        while rx.try_recv().is_ok() {}
+        assert!(refused_here(p.control(rewind("둘"), &ui)).await, "그 뒤 다른 글을 보냈다");
+        r.line(echo("셋", "uuid-3").to_string().as_bytes());
+        let a = p.control(rewind("셋"), &ui);
+        let (rid, _, _) = sent_request(&mut rx);
+        r.line(json!({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {"rewound": false, "prefillText": null, "precedingAssistantUuid": null, "error": "target not found", "reason": "target_not_found"}}}).to_string().as_bytes());
+        assert_eq!(a.await.unwrap(), Err(ControlError::Refused { message: "target not found".into(), code: Some("target_not_found".into()) }));
+
+        // 그 요청을 모르는 CLI, 끝난 프로세스
+        p.prompt("넷", &ui).unwrap();
+        r.line(echo("넷", "uuid-4").to_string().as_bytes());
+        while rx.try_recv().is_ok() {}
+        let a = p.control(rewind("넷"), &ui);
+        let (rid, _, _) = sent_request(&mut rx);
+        r.line(json!({"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": "Unsupported control request subtype: rewind_conversation"}}).to_string().as_bytes());
+        assert_eq!(a.await.unwrap(), Err(ControlError::Refused { message: "Unsupported control request subtype: rewind_conversation".into(), code: None }));
+        p.prompt("다섯", &ui).unwrap();
+        r.line(echo("다섯", "uuid-5").to_string().as_bytes());
+        let a = p.control(rewind("다섯"), &ui);
+        fail_waiters(&waiters);
+        assert_eq!(a.await.unwrap(), Err(ControlError::NoAnswer));
     }
 
     /// 권한 모드를 바꾼 답은 채우기 전에 머리줄을 고친다 (CLI의 `status` 줄은 답 뒤에 오고, 같은 모드면 다시 내지 않는다).

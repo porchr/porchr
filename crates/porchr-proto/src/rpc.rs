@@ -304,6 +304,20 @@ pub struct SessionRef {
     pub session_id: String,
 }
 
+/// `session.cancel`: 지금 턴을 멈춘다. 옛 클라이언트의 `{sessionId}`(`SessionRef`)도 그대로 읽는다
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelParams {
+    pub session_id: String,
+    /// 멈춘 턴의 사용자 글을 되돌려 받아도 된다 (멈춘 클라이언트의 입력창이 비었다). Claude Code 터미널이 멈춘 글을 입력창에 되돌리는 것과
+    /// 같은 조건이 모두 맞으면 코어가 에이전트의 대화를 그 글 앞으로 되감고, 그 턴의 `turn_ended` 뒤에 `turn_rewound`를 낸다:
+    /// 사용자가 `session.prompt`로 연 턴이다 (다른 세션이 보낸 글·자동 이어 가기로 연 턴은 아니다), 그 글 뒤 에이전트의 글·도구 호출이
+    /// 없다 (생각만 있으면 없는 것으로 본다), 쌓인 글(우편함)이 없다. 에이전트가 되감지 못하면(그 요청을 모르는 판, 되감지 못했다는 답)
+    /// 지금처럼 둔다: 에이전트가 그 글을 기억하는데 화면에서만 빼면 틀린 화면이 된다. 없으면 false (옛 클라이언트, CLI)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_rewind: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptParams {

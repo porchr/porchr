@@ -20,19 +20,39 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// porchr가 표준 입력에 보낸 user 메시지의 글 (보낸 차례). `--replay-user-messages`의 되돌림과 맞대어 같은 내용을 가른다 (로드맵 P4-4).
-/// `process.rs`가 보낼 때 넣고 이 모듈이 맞는 되돌림을 보면 뺀다
-pub type SentPrompts = Arc<Mutex<VecDeque<String>>>;
+/// porchr가 표준 입력에 보낸 user 메시지 ([`Sent`]). `process.rs`와 이 모듈이 같이 쥔다
+pub type SentPrompts = Arc<Mutex<Sent>>;
+
+/// porchr가 표준 입력에 보낸 user 메시지의 글
+#[derive(Debug, Default)]
+pub struct Sent {
+    /// 되돌림을 아직 보지 못한 글 (보낸 차례). `--replay-user-messages`의 되돌림과 맞대어 같은 내용을 가른다 (로드맵 P4-4).
+    /// `process.rs`가 보낼 때 넣고 이 모듈이 맞는 되돌림을 보면 뺀다
+    pub queue: VecDeque<String>,
+    /// 마지막으로 보낸 글과 그 되돌림의 uuid (porchr#27: `rewind_conversation`의 대상, 그 uuid가 Claude Code 대화의 그 사용자 글이다).
+    /// 그 글의 되돌림을 보았을 때만 있다. 다른 글을 보내면 지운다 (그 글의 되돌림을 아직 못 봤는데 앞 글을 되감지 않게)
+    pub last_echo: Option<(String, String)>,
+}
 
 /// 기억하는 보낸 글 수 (되돌림이 없는 로컬 명령의 글은 뒤 글의 되돌림이 올 때 같이 빠진다)
 const SENT_KEEP: usize = 64;
 
 /// 보낸 글 하나를 기억한다 (보내기 전에: 되돌림이 먼저 읽힐 수 있다)
 pub fn note_sent(sent: &SentPrompts, text: &str) {
-    let mut q = sent.lock().unwrap();
-    q.push_back(text.to_string());
-    while q.len() > SENT_KEEP {
-        q.pop_front();
+    let mut s = sent.lock().unwrap();
+    s.last_echo = None;
+    s.queue.push_back(text.to_string());
+    while s.queue.len() > SENT_KEEP {
+        s.queue.pop_front();
+    }
+}
+
+/// 마지막으로 보낸 글이 `text`이고 그 되돌림을 보았으면 그 uuid를 꺼낸다 (되감기는 한 번만: 꺼내면 지운다)
+pub fn take_rewind_target(sent: &SentPrompts, text: &str) -> Option<String> {
+    let mut s = sent.lock().unwrap();
+    match &s.last_echo {
+        Some((t, _)) if t == text => s.last_echo.take().map(|(_, uuid)| uuid),
+        _ => None,
     }
 }
 
@@ -150,6 +170,10 @@ pub const RENAME_SESSION: &str = "rename_session";
 pub const GET_USAGE: &str = "get_usage";
 /// 앞 대화를 터미널 `/export`와 같은 글로 (ADR-0038, Claude Code 2.1.325: `-p`에서도 첫 글 전에 된다, 모델 호출 없음, 마지막 압축 뒤만)
 pub const EXPORT_CONVERSATION: &str = "export_conversation";
+/// 대화를 사용자 글 하나 앞으로 되감는다 (porchr#27, Claude Code 2.1.330: 문서에 없는 요청, `-p`에서도 된다, 모델 호출 없음).
+/// `{target_message_uuid}` = 그 글의 되돌림 uuid. 답 `{rewound, targetMessageUuid, prefillText, precedingAssistantUuid}`, 되감지 못하면
+/// 성공 답에 `rewound: false`와 `error`·`reason` (`target_not_found`). 기록 jsonl의 그 줄은 지우지 않고 죽은 갈래로 남긴다
+pub const REWIND_CONVERSATION: &str = "rewind_conversation";
 
 /// `/effort`·`/model` 질문 뒤 effort를 다시 묻는 턴 끝 수. 둘이다: 백그라운드 작업이 끝나 Claude Code가 스스로 연 턴의
 /// `result`가 그 질문의 `result`보다 먼저 올 수 있다 (검토 R1). 둘째는 다음 턴 끝에 한 번 더 묻는다
@@ -477,7 +501,7 @@ impl ClaudeNormalizer {
             effort: None,
             settings_asks: Arc::new(AtomicU8::new(0)),
             reset_trigger: None,
-            sent: Arc::new(Mutex::new(VecDeque::new())),
+            sent: Arc::new(Mutex::new(Sent::default())),
             rejected: None,
             limit_hit: None,
             cli_auto_continue: None,
@@ -492,16 +516,20 @@ impl ClaudeNormalizer {
 
     /// porchr가 보낸 글의 되돌림인가: 되돌림이고, 다른 세션이 보낸 글이 아니고, 글이 porchr가 보낸 글 하나와 같다.
     /// 같으면 그 글과 그 앞의 것(되돌림이 없는 로컬 명령의 글)을 지운다. 로컬 명령 출력(`<local-command-stdout>…`)처럼 porchr가
-    /// 보내지 않은 되돌림은 같은 글이 없어 그대로 보인다 (그 줄은 인자와 상관없이 되돌림 표시가 붙어 온다, 합치기 전 검토 R1)
+    /// 보내지 않은 되돌림은 같은 글이 없어 그대로 보인다 (그 줄은 인자와 상관없이 되돌림 표시가 붙어 온다, 합치기 전 검토 R1).
+    /// 마지막으로 보낸 글의 되돌림이면 그 uuid를 둔다 (porchr#27, [`Sent::last_echo`])
     fn take_own_echo(&mut self, v: &Value) -> bool {
         if !is_replay(v) || str_of(&v["origin"], "kind") == Some("peer") {
             return false;
         }
         let Some(text) = v["message"]["content"].as_str() else { return false };
-        let mut q = self.sent.lock().unwrap();
-        match q.iter().position(|s| s == text) {
+        let mut s = self.sent.lock().unwrap();
+        match s.queue.iter().position(|q| q == text) {
             Some(i) => {
-                q.drain(..=i);
+                s.queue.drain(..=i);
+                if s.queue.is_empty() {
+                    s.last_echo = str_of(v, "uuid").map(|u| (text.to_string(), u.to_string()));
+                }
                 true
             }
             None => false,
@@ -2367,7 +2395,7 @@ mod tests {
         let stdout = "<local-command-stdout>Compacted</local-command-stdout>";
         assert_eq!(shown(&one(&mut n, replay(stdout, json!({})))), (K::CliText, Some(stdout.into())), "보낸 글 사이에 온 로컬 명령 출력");
         assert!(one(&mut n, replay("셋", json!({}))).is_empty());
-        assert!(n.sent.lock().unwrap().is_empty(), "{:?}", n.sent.lock().unwrap());
+        assert!(n.sent.lock().unwrap().queue.is_empty(), "{:?}", n.sent.lock().unwrap());
         // CLI가 스스로 넣은 글(예약 작업 등)은 되돌림이 아닌 user 줄처럼 보인다
         let evs = one(&mut n, replay("글", json!({"isSynthetic": true, "origin": {"kind": "task-notification", "subkind": "scheduled-trigger"}})));
         assert_eq!(shown(&evs), (K::CliText, Some("글".into())));
@@ -2938,6 +2966,7 @@ mod tests {
         ("permission_host_only", &[4153, 1948]),
         ("permission_stdio", &[2592, 1223]),
         ("resume", &[20]),
+        ("rewind", &[7731, 7731, 7731, 7731, 7731, 7731, 7731, 7731]),
         ("slash_commands", &[16, 0, 0]),
         ("subagent_image", &[5200]),
     ];

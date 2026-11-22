@@ -33,9 +33,11 @@ mod control;
 mod flow;
 mod history;
 mod mailbox;
+mod rewind;
 mod tree;
 pub use tree::clean_title;
 pub use control::USAGE_WAIT;
+pub use rewind::REWIND_WAIT;
 pub use mailbox::{MAX_RUNNING_SUBS, RATE_MAX, RATE_WINDOW_MS};
 
 pub struct Hub {
@@ -696,7 +698,8 @@ impl Hub {
         }
         self.ensure_sendable(s)?;
         self.auto_continue_preempt(s, by);
-        let turn = s.begin_turn(&text);
+        // 사용자의 질문으로 연 턴: 멈추면 되감을 수 있다 (porchr#27)
+        let turn = s.begin_prompt_turn(&text);
         self.send_prompt(s, &text, by).map(|()| turn)
     }
 
@@ -1261,7 +1264,13 @@ impl Hub {
     }
 
     /// 지금 턴을 멈춘다. 기다리던 권한 요청은 에이전트가 거두거나 턴이 끝날 때 닫힌다
-    pub fn cancel(&self, s: &Arc<Session>, by: &Author) -> Result<(), RpcError> {
+    /// 지금 턴을 멈춘다. `allow_rewind`: 멈춘 사용자의 입력창이 비었다 (`session.cancel`의 `allowRewind`): 그 턴이 생각만 했으면 에이전트의
+    /// 대화를 그 글 앞으로 되감는다 (porchr#27, [`rewind`])
+    pub fn cancel(&self, s: &Arc<Session>, allow_rewind: bool, by: &Author) -> Result<(), RpcError> {
+        // 되감기 답을 기다리는 중: 그 턴은 이미 끝났다 (멈출 것이 없다. 쉬는 claude에 멈추기를 보내면 다음 턴이 멈춘 것으로 끝난다)
+        if s.rewind_held() {
+            return Ok(());
+        }
         // 한도가 풀리길 기다리는 중이면 그 기다리기를 취소한다 (로드맵 P4-4b). 턴 밖이면 질문 잠금 안에서 본다: 이어 가는 턴을 여는 중이면
         // 그 턴이 열린 뒤 멈춘다 (검토 R5)
         let idle = {
@@ -1275,6 +1284,8 @@ impl Hub {
         if !s.state().in_turn() {
             return Err(rpc_err(code::NOT_IN_TURN, t!("hub.not_in_turn", state = s.state().name())));
         }
+        // 멈추기를 보내기 전에 적는다 (턴 끝이 먼저 읽힐 수 있다). 사용자가 멈췄을 때만: porchr가 멈추는 것(세션 지우기)은 되감지 않는다
+        s.note_cancel((allow_rewind && by.by == porchr_proto::store::InputBy::User).then(|| by.clone()));
         match s.with_process(|p| p.interrupt(by)) {
             Some(r) => r.map_err(|e| rpc_err(code::INTERNAL, format!("{e:#}"))),
             None => Err(rpc_err(code::NO_PROCESS, t!("hub.no_process"))),
@@ -1445,7 +1456,8 @@ impl Hub {
         // 턴이 돌고 있으면 먼저 멈춘다. 입력만 닫으면 claude는 지금 턴을 끝까지 마친 뒤에야 끝난다
         // (실제 claude로 잼: 4초 넘게 걸리고 그동안 사용량도 쓴다, 2026-11-03)
         // 사용자는 지우라고 했고, 멈추는 것은 porchr가 정한 것이다 (원본 by: porchr)
-        if s.state().in_turn() && s.with_process(|p| p.interrupt(&Author::porchr())).is_some_and(|r| r.is_ok()) {
+        // 되감기 답을 기다리는 세션은 턴이 이미 끝났다: 멈추지 않고 닫는다 (답은 오지 않는다)
+        if s.state().in_turn() && !s.rewind_held() && s.with_process(|p| p.interrupt(&Author::porchr())).is_some_and(|r| r.is_ok()) {
             wait_turn_end(s, 60).await;
         }
         self.close(s).await;

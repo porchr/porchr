@@ -198,6 +198,8 @@ pub fn bodies() -> Vec<EventBody> {
             overage_disabled_reason: Some("org_level_disabled_until".into()),
             using_overage: Some(false),
         }),
+        // 멈춘 턴을 되감았다 (porchr#27)
+        EventBody::TurnRewound(TurnRewound { prompt_seq: 41, text: "기억할 낱말은 파인애플".into() }),
         EventBody::error("에이전트를 띄우지 못했다"),
     ]
 }

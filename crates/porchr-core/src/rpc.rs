@@ -246,15 +246,17 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             to_value(ElicitationRespondResult { request_id })
         }
         method::SESSION_CANCEL => {
-            let p: SessionRef = parse(params)?;
+            let p: porchr_proto::rpc::CancelParams = parse(params)?;
             let s = hub.resolve(&p.session_id)?;
-            hub.cancel(&s, user)?;
+            hub.cancel(&s, p.allow_rewind, user)?;
             Ok(json!({}))
         }
         method::SESSION_LIST => to_value(hub.list()),
         method::SESSION_PROMPT => {
             let p: PromptParams = parse(params)?;
             let s = hub.resolve(&p.session_id)?;
+            // 멈춘 턴의 되감기 답을 기다리는 중이면 답 뒤에 받는다 (porchr#27: 그 답 전에는 다음 턴을 열지 않는다)
+            s.rewind_settled(crate::hub::REWIND_WAIT + std::time::Duration::from_secs(1)).await;
             let turn_id = hub.prompt(&s, p.text, user)?;
             to_value(PromptResult { turn_id })
         }

@@ -728,6 +728,9 @@ text.forked_to:
 text.forked:
   en: "[fork]"
   ko: "[fork]"
+text.turn_rewound:
+  en: "[rewound] the stopped turn was rewound out of the agent's conversation (the agent no longer knows this prompt): %{text}"
+  ko: "[되감음] 멈춘 턴을 에이전트의 대화에서 되감았다 (에이전트는 이 글을 모른다): %{text}"
 text.session_message:
   en: "[message from session %{id}] %{text}"
   ko: "[세션 %{id}가 보낸 글] %{text}"

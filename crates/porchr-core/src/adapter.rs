@@ -12,7 +12,7 @@
 //! 세션을 가르고 중계가 새 세션을 가리킨다 (ADR-0033). 어댑터는 턴 끝마다 그 턴의 대화 id를 [`AgentSink::conversation`]으로 알린다
 //!
 //! 제어 요청 (로드맵 U-b): 코어가 CLI에 묻고 답을 기다리는 것 ([`ControlRequest`]: 파일 후보, 권한 모드 바꾸기, 세션 제목, 이름 알리기,
-//! 앞 대화 내보내기, 구독 사용률).
+//! 앞 대화 내보내기, 구독 사용률, 멈춘 턴 되감기).
 //! [`AgentProcess::control`]은 보내기만 하고 기다릴 것([`ControlAnswer`])을 돌려준다. 어댑터는 출력을 읽는 쪽에서 그 요청의 답을 받으면
 //! 채우고, 프로세스가 끝나면 기다리던 것을 모두 "답 없음"으로 채운다. 할 수 없는 어댑터는 기본 구현 그대로 ("못 한다")
 //!
@@ -195,6 +195,11 @@ pub enum ControlRequest {
     /// 구독 사용률 (로드맵 U-g, Claude `get_usage {skip_behaviors: true}`: CLI가 그 회사의 사용량 엔드포인트를 부른다, 모델 호출 없음).
     /// porchr는 그 엔드포인트를 직접 부르지 않는다 (PHILOSOPHY 7번)
     Usage,
+    /// 에이전트의 대화를 사용자 글 `text`를 보내기 전으로 되감는다 (porchr#27, Claude `rewind_conversation`: 그 CLI 터미널이 멈춘 글을
+    /// 입력창에 되돌릴 때 하는 것). 그 뒤로 에이전트는 그 글과 그 뒤를 모른다. 모델 호출 없음. `text`는 이 프로세스에 마지막으로 보낸
+    /// 글이어야 하고, CLI가 그 글을 받았다고 알린 뒤에만 되감을 수 있다 (Claude: `--replay-user-messages` 되돌림의 uuid). 아니면 보내지 않고
+    /// 거절(`Refused`). CLI가 되감지 못했다고 답해도 거절
+    RewindPrompt { text: String },
 }
 
 /// 제어 요청의 답
@@ -213,6 +218,8 @@ pub enum ControlReply {
     /// 구독 사용률: 창마다 쓴 비율(0~1)·풀리는 때, `five_hour`·`seven_day`. CLI가 주지 않는 칸(창 상태, 맨 위 상태·가장 가까운 한도·추가
     /// 사용량)은 비어 있다. 답 모양을 모르면 None (CLI가 실험 기능이라 적은 모양이 바뀔 수 있다)
     Usage(Option<porchr_proto::RateLimit>),
+    /// 되감았다: CLI가 돌려준 그 글 (Claude `prefillText`, 답에 없으면 없다)
+    Rewound { text: Option<String> },
 }
 
 /// 제어 요청이 답을 받지 못했다

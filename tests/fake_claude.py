@@ -59,6 +59,10 @@
     (진짜는 요약한 제목을 짓는다. 시험이 세션을 그 글로 알아보게). 빈 글이거나 PORCHR_FAKE_NO_TITLE이면 null
   - `get_context_usage {detail}`·`get_usage {skip_behaviors}` (로드맵 U-g, 2.1.327 모양을 줄인 것): [`context_usage_answer`]·
     [`get_usage_answer`]. PORCHR_FAKE_OLD_CLI면 둘 다 모르는 CLI처럼 오류로 답한다
+  - `rewind_conversation {target_message_uuid}` (porchr#27, 2.1.330 모양, [`rewind_answer`]): 그 uuid가 이 프로세스가 되돌린 user 메시지의
+    것이면 `{rewound: true, targetMessageUuid, prefillText: 그 글, precedingAssistantUuid: null}`, 모르거나 이미 되감은 uuid는 성공 답에
+    `{rewound: false, …, error: "target not found", reason: "target_not_found"}`. PORCHR_FAKE_REWIND_FAIL이면 늘 그렇게,
+    PORCHR_FAKE_OLD_CLI면 모르는 CLI처럼 오류로 답한다. 대화를 기억하지 않으니 되감아도 다음 턴은 녹화의 다음 턴이다
   - `rename_session {title}`: `system/session_title_changed`를 낸 뒤 response 칸 없는 성공. PORCHR_FAKE_NAME_DIR가 있으면
     `<대화 id>.name`에 남기고, `--resume`으로 뜰 때 그 파일이 있으면 턴 없이 `session_title_changed`를 낸다 (다른 곳에서 바꾼 이름)
   - user 메시지 `/rename 이름`: 진짜 터미널의 `/rename`처럼 이름을 붙인다 (`session_title_changed` → 글 → result)
@@ -194,11 +198,26 @@ def out(m):
 REPLAY = "--replay-user-messages" in sys.argv
 
 
+# 되돌린 user 메시지의 uuid → 글 (rewind_conversation의 대상, porchr#27). 되감은 uuid는 뺀다
+ECHOES = {}
+
+
 def echo_user(m):
     """보낸 user 메시지를 되돌린다 (`--replay-user-messages`, 진짜처럼 uuid·시각을 붙인다)"""
     if REPLAY:
+        u = str(uuid.uuid4())
+        content = (m.get("message") or {}).get("content")
+        ECHOES[u] = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
         out({"type": "user", "message": m.get("message"), "session_id": "fake", "parent_tool_use_id": None,
-             "uuid": str(uuid.uuid4()), "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), "isReplay": True})
+             "uuid": u, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), "isReplay": True})
+
+
+def rewind_answer(req):
+    """rewind_conversation 답 (Claude Code 2.1.330 모양): 되돌린 글의 uuid면 되감는다, 모르거나 이미 되감은 uuid는 target_not_found"""
+    target = req.get("target_message_uuid")
+    if target in ECHOES and not os.environ.get("PORCHR_FAKE_REWIND_FAIL"):
+        return {"rewound": True, "targetMessageUuid": target, "prefillText": ECHOES.pop(target), "precedingAssistantUuid": None}
+    return {"rewound": False, "prefillText": None, "precedingAssistantUuid": None, "error": "target not found", "reason": "target_not_found"}
 
 
 def peer_turn(peer):
@@ -645,13 +664,15 @@ def control(m):
     elif sub == "rename_session":
         set_name(req.get("title") or "")
         reply_ok(m)
-    elif sub in ("get_context_usage", "get_usage") and os.environ.get("PORCHR_FAKE_OLD_CLI"):
+    elif sub in ("get_context_usage", "get_usage", "rewind_conversation") and os.environ.get("PORCHR_FAKE_OLD_CLI"):
         # 이 요청을 모르는 CLI (진짜는 모르는 subtype에 오류로 답한다)
         reply_err(m, f"Unsupported control request subtype: {sub}")
     elif sub == "get_context_usage":
         reply_ok(m, context_usage_answer())
     elif sub == "get_usage":
         reply_ok(m, get_usage_answer())
+    elif sub == "rewind_conversation":
+        reply_ok(m, rewind_answer(req))
     else:
         return False
     return True

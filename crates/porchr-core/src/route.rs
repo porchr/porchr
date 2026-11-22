@@ -74,6 +74,15 @@ impl AgentSink for ProcessSink {
         // 그 턴의 대화 id가 짝 상태를 바꾸나 (ADR-0033·0038, [`crate::domain::pair`]): 같다 / fork한 대화가 생겼다 / 새 대화(가르기)
         let change = self.pending.lock().unwrap().take();
         let step = change.map(|(id, trigger)| (pair::step(&target.pair(), pair::Event::TurnEnded { conversation: &id }), trigger));
+        // 멈춘 턴 되감기 (porchr#27): 되감을 턴이면 턴 끝을 남겨도 쉼으로 두지 않는다. 턴 끝을 남기기 전에 정한다 (그사이 다음 턴이 열리지
+        // 않게). 세션을 가르는 턴(새 대화)은 되감지 않는다
+        let rewind = match (&hub, &step) {
+            (Some(h), None | Some(((_, pair::Step::Same | pair::Step::Launch(_) | pair::Step::ForkTook(_)), _))) => h.rewind_plan(&target, ended),
+            _ => {
+                target.take_rewind();
+                None
+            }
+        };
         match step {
             None | Some(((_, pair::Step::Same | pair::Step::Launch(_)), _)) => target.event(body),
             // fork한 대화의 첫 턴 끝: 그 뒤로는 그 대화를 잇는다. 가르지 않는다 (턴 끝을 알리기 전에 적는다: 턴 끝을 본 UI가 대화 id를 안다)
@@ -99,11 +108,19 @@ impl AgentSink for ProcessSink {
                 }
             }
         }
+        // 그 턴 끝을 남긴 뒤 되감기를 묻는다. 답이 오면 turn_rewound·쉼·우편함 글
+        let rewinding = rewind.is_some();
+        if let (Some(h), Some(plan)) = (&hub, rewind) {
+            h.rewind_start(&target, plan);
+        }
         // 턴 끝 뒤 (잠금을 놓은 뒤): 세션 제목을 질문 때 묻지 못했거나 답을 받지 못했으면 이 턴의 글로 다시 (로드맵 U-b2 검토 R8: 턴이 끝날
         // 때까지 제어 요청에 답하지 않는 CLI 판도 이름을 얻게, 묻는 중이거나 이미 받았으면 아무것도 하지 않는다), 흐름의 넘기기(승인했으면
         // 다음 단계를 띄운다, ADR-0036), 이 세션의 우편함 글을 전하고, 끝 보고를 넣은 부모에게도
         if let Some(hub) = hub {
-            hub.title_after_prompt(&target);
+            // 되감을 턴의 끝에는 그 글로 세션 제목을 다시 묻지 않는다 (에이전트가 모르게 될 글로 이름이 붙지 않게. 되감지 못하면 다음 질문 때)
+            if !rewinding {
+                hub.title_after_prompt(&target);
+            }
             hub.flow_after_turn(&target);
             hub.deliver_logged(&target);
             let now = self.target();

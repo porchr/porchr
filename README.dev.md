@@ -114,6 +114,15 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - RPC: `usage.get`, 알림 `usage.changed`. CLI `porchr usage` (`--json`이면 `UsageResult` 그대로, 글에는 출처)
 - 가짜 claude는 API를 부르는 턴마다 result 앞에 진짜 모양의 `rate_limit_event`를 낸다 (녹화의 줄 대신). 값은 `PORCHR_FAKE_USAGE_FILE`(턴마다 읽는다: 코어를 다시 띄우지 않고 바꾼다), 없으면 실제 기록의 값. initialize 답에는 녹화의 `models[]`. `get_settings`의 `applied.model`·`/clear` 뒤 init·각본 턴의 답은 녹화의 첫 init 모델이고, `PORCHR_FAKE_ANSWER_MODEL`이면 plan 모드처럼 init은 그대로 두고 그 모델이 답한다 (`message.model`·`message_start`·`modelUsage` 칸 이름). `get_context_usage`는 init 모델과 창 `PORCHR_FAKE_CONTEXT_WINDOW`(기본 1000000), `get_usage`는 `PORCHR_FAKE_GET_USAGE_FILE`(답 그대로)이 없으면 `rate_limit_event`와 같은 계정 값, `PORCHR_FAKE_OLD_CLI`면 둘 다 모르는 CLI처럼 오류
 
+## 멈춘 턴 되감기 (porchr#27)
+
+- 조건·차례는 `hub/rewind.rs` 머리 주석. 되감을 수 있는 턴은 `Hub::prompt`가 `Session::begin_prompt_turn`으로 연 턴뿐이다 (`RewindCandidate`: 그 글의 seq·글, 에이전트 이벤트가 오면 `Session::note_for_rewind`가 막는다, `session.cancel`의 `allowRewind`는 `Hub::cancel`이 멈추기를 보내기 전에 `note_cancel`). 다른 턴 열기(`begin_turn`·우편함·자동 이어 가기·에이전트가 연 턴)는 `reset_turn`이 지운다
+- 턴 끝 (`route.rs` `ProcessSink::event`): `turn_ended`를 남기기 전에 `Hub::rewind_plan`이 정하고 `Session::hold_for_rewind` → `turn_ended`는 남지만 쉼이 되지 않는다 (상태는 running 그대로: 질문은 바쁨, 우편함 전하기·자동 이어 가기는 `in_turn`으로 막힌다). 남긴 뒤 `Hub::rewind_start`가 `ControlRequest::RewindPrompt`를 묻고 답을 따로 도는 작업에서 기다린다 (`REWIND_WAIT` 5초, 답을 읽는 것이 그 턴 끝을 넘긴 읽는 쪽이라 거기서 기다리면 막힌다). 답 → `turn_rewound` → `Session::end_rewind`(쉼) → 우편함 전하기. `session.prompt` RPC는 `Session::rewind_settled`로 답까지 기다린 뒤 받는다
+- 잡아 두기마다 세대가 있다 (`hold_for_rewind`가 돌려주고 `RewindPlan`에 든다): 답은 그 세대일 때만 `turn_rewound`·쉼을 남긴다 (`Session::end_rewind`, 그 잠금 안에서 남겨 풀기와 엇갈리지 않는다). 그사이 풀렸으면 늦은 답이고 푼 까닭(`RewindRelease`: 에이전트가 턴을 열었다·프로세스가 끝났다·시간이 지났다)과 그 뒤 턴이 열렸나(`reset_turn`이 적는다)를 본다: 프로세스가 끝나 풀렸고 턴이 열리지 않았으면 `turn_rewound`, 아니면 다른 턴의 잡아 두기를 건드리지 않고 되감았다는 답이면 까닭에 맞는 글로 세션에 `error`. 시간이 지나 풀린 뒤에도 답을 받는다 (프로세스가 끝날 때까지). 되감았다는 답이면 잡아 두기를 풀기 전에 그 글을 제목 물을 글에서 뺀다. 되감을 턴의 끝에는 세션 제목을 다시 묻지 않고, 되감으면 그 글로는 제목을 묻지 않는다 (`forget_title_text`)
+- 기다리는 동안: 에이전트가 스스로 턴을 열면 앞 턴을 쉼으로 닫고 새 턴 (잡아 두기를 푼다), 프로세스가 끝나면 턴 끝을 또 남기지 않는다, 멈추기는 할 일이 없다 (쉬는 claude에 `interrupt`를 보내면 다음 턴이 멈춘 것으로 끝난다), 세션 지우기는 멈추지 않고 닫는다. 코어가 그사이 죽으면 다음 코어는 `turn_ended`를 턴 끝으로 본다 (`scan_turn`)
+- Claude 어댑터: 마지막으로 보낸 글의 되돌림 uuid를 `normalize.rs` `Sent::last_echo`에 둔다 (되돌림이 그 글과 맞고 그 뒤 보낸 글이 없을 때만, 다른 글을 보내면 지운다). 그 uuid로 `rewind_conversation {target_message_uuid}`, 모르면 보내지 않고 거절 (`process.rs` `NO_REWIND_TARGET`). 답의 `rewound: false`(`target_not_found`)·오류 답은 거절
+- 가짜 claude: 되돌린 uuid에 진짜 모양으로 답한다 (되감은 uuid는 그다음 `target_not_found`). `PORCHR_FAKE_REWIND_FAIL`이면 늘 `rewound: false`, `PORCHR_FAKE_OLD_CLI`면 오류. 대화를 기억하지 않으니 되감아도 다음 턴은 녹화의 다음 턴이다 (녹화 `fixtures/claude/rewind.jsonl`: 턴마다 생각 30조각 뒤 글 30조각)
+
 ## 검색 (ADR-0026)
 
 - 색인에 넣는 곳은 `Session::index_search` 하나다: 넣은 마지막 seq 뒤를 JSONL에서 읽어 `search::message_docs`로 묶는다. 턴 끝(`turn_ended`를 알리기 전), 프로세스가 끝날 때, 코어 시작(`Hub::spawn_search_catch_up`, 뒤에서)에 부른다. 턴이 도는 중이면 마지막으로 끝난 턴까지만

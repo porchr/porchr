@@ -21,6 +21,8 @@
 //!   (사용자가 이름을 바꿀 때, 프로세스가 없었으면 띄운 뒤). 요청 id마다 기다리고 읽는 쪽이 그 답을 넘긴다 (원본에는 그대로 남는다).
 //!   `initialize` 답의 `current_permission_mode`는 첫 턴 전의 머리줄 권한 모드, `system/session_title_changed`는 코어에 알린다
 //! - 표준 에러 줄은 `agent_output`(stderr)으로 낸다
+//! - 멈춘 턴 되감기 (porchr#27): 코어가 되감기로 정한 턴이면 그 턴의 사용자 글의 되돌림 uuid로 `rewind_conversation`을 보낸다 (그 uuid는
+//!   마지막으로 보낸 글의 되돌림을 볼 때 기억한다, `normalize::Sent`). 되돌림을 아직 못 봤거나 그 뒤 다른 글을 보냈으면 보내지 않는다
 //! - fork (ADR-0038): `--resume <앞 대화> --fork-session --session-id <새 대화 = porchr 세션 id>`. 이어받은 세션은 띄우자마자 제어 요청
 //!   `export_conversation`으로 앞 대화를 받는다 (코어가 묻는다)
 //! - Claude Code 자기 기록(`projects/`·`sessions/`)은 읽기만 한다 (`history.rs`): 이어받기 목록, 이어 가기 전의 문
@@ -243,6 +245,7 @@ fn launch_record(bin: &str, spec: &SpawnSpec, args: Vec<LaunchArgs>, env: &Child
             normalize::RENAME_SESSION,
             normalize::EXPORT_CONVERSATION,
             normalize::GET_USAGE,
+            normalize::REWIND_CONVERSATION,
         ]
         .map(String::from)
         .to_vec(),

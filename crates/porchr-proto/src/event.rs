@@ -103,6 +103,12 @@ pub enum EventBody {
     /// porchr 세션을 fork했다 (`session.fork`, ADR-0038): 앞 세션 끝(`forkedTo`)과 새 세션 맨 앞(`forkedFrom`)에 하나씩.
     /// UI는 서로를 가리키는 한 줄로 그린다 (`session_cleared`와 같이)
     SessionForked(SessionForked),
+    /// 사용자가 멈춘 턴을 에이전트의 대화에서 되감았다 (`session.cancel`의 `allowRewind`). 그 턴의 `turn_ended` 뒤, 다음 턴이 열리기 전에
+    /// 온다. 에이전트는 그 글을 모른다. 이벤트·원본 기록은 지우지 않는다 (사용자 글·멈춤도 그대로 남는다). UI는 `promptSeq`의 이벤트부터
+    /// 이 이벤트 앞까지에서 그 턴의 대화만(`promptSeq`의 사용자 글, 생각, 빈 글, 멈춤 줄, 턴 끝) 대화 창에서 뺀다. 그 사이에 온 에이전트 CLI의
+    /// 다른 출력(표준 에러, 훅 출력 등: claude를 막 띄운 첫 질문이면 띄울 때의 출력이 사용자 글 뒤에 온다)과 porchr 줄은 남긴다. 멈춘
+    /// 클라이언트의 입력창이 아직 비었으면 글을 넣는다 (지난 이벤트를 다시 받을 때는 넣지 않는다)
+    TurnRewound(TurnRewound),
 }
 
 impl EventBody {
@@ -135,6 +141,7 @@ impl EventBody {
             Self::AgentSessionAdopted(_) => "agent_session_adopted",
             Self::PriorConversation(_) => "prior_conversation",
             Self::SessionForked(_) => "session_forked",
+            Self::TurnRewound(_) => "turn_rewound",
         }
     }
 
@@ -419,6 +426,17 @@ pub struct SessionForked {
     /// 새 세션 (앞 세션 끝의 이벤트)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_to: Option<String>,
+}
+
+/// 멈춘 턴을 에이전트의 대화에서 되감았다 (`turn_rewound`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnRewound {
+    /// 되감은 사용자 글의 첫 이벤트(`user_message_chunk`)의 seq
+    pub prompt_seq: u64,
+    /// 되돌린 글: 에이전트가 돌려준 그대로 (Claude `rewind_conversation` 답의 `prefillText`). 에이전트가 글을 주지 않았으면 porchr가
+    /// 에이전트에 보낸 사용자 글
+    pub text: String,
 }
 
 /// 사용량 한도 자동 이어 가기 (`auto_continue`, 로드맵 P4-4b)

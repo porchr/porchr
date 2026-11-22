@@ -27,6 +27,9 @@
     "SessionRef": {
       "$ref": "#/$defs/SessionRef"
     },
+    "CancelParams": {
+      "$ref": "#/$defs/CancelParams"
+    },
     "PromptParams": {
       "$ref": "#/$defs/PromptParams"
     },
@@ -695,6 +698,23 @@
             "payload"
           ],
           "description": "porchr 세션을 fork했다 (`session.fork`, ADR-0038): 앞 세션 끝(`forkedTo`)과 새 세션 맨 앞(`forkedFrom`)에 하나씩.\nUI는 서로를 가리키는 한 줄로 그린다 (`session_cleared`와 같이)"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "turn_rewound"
+            },
+            "payload": {
+              "$ref": "#/$defs/TurnRewound"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ],
+          "description": "사용자가 멈춘 턴을 에이전트의 대화에서 되감았다 (`session.cancel`의 `allowRewind`). 그 턴의 `turn_ended` 뒤, 다음 턴이 열리기 전에\n온다. 에이전트는 그 글을 모른다. 이벤트·원본 기록은 지우지 않는다 (사용자 글·멈춤도 그대로 남는다). UI는 `promptSeq`의 이벤트부터\n이 이벤트 앞까지에서 그 턴의 대화만(`promptSeq`의 사용자 글, 생각, 빈 글, 멈춤 줄, 턴 끝) 대화 창에서 뺀다. 그 사이에 온 에이전트 CLI의\n다른 출력(표준 에러, 훅 출력 등: claude를 막 띄운 첫 질문이면 띄울 때의 출력이 사용자 글 뒤에 온다)과 porchr 줄은 남긴다. 멈춘\n클라이언트의 입력창이 아직 비었으면 글을 넣는다 (지난 이벤트를 다시 받을 때는 넣지 않는다)"
         }
       ],
       "description": "이벤트 봉투. `seq`는 세션마다 1부터 늘어나는 정수이고 2^53을 넘지 않는다 (JavaScript 정밀도)."
@@ -2953,6 +2973,26 @@
       },
       "description": "porchr 세션 fork로 이어진 두 세션 (`session_forked`, ADR-0038). 앞 세션 쪽에는 `forkedTo`, 새 세션 쪽에는 `forkedFrom`만 있다"
     },
+    "TurnRewound": {
+      "type": "object",
+      "properties": {
+        "promptSeq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "되감은 사용자 글의 첫 이벤트(`user_message_chunk`)의 seq"
+        },
+        "text": {
+          "type": "string",
+          "description": "되돌린 글: 에이전트가 돌려준 그대로 (Claude `rewind_conversation` 답의 `prefillText`). 에이전트가 글을 주지 않았으면 porchr가\n에이전트에 보낸 사용자 글"
+        }
+      },
+      "required": [
+        "promptSeq",
+        "text"
+      ],
+      "description": "멈춘 턴을 에이전트의 대화에서 되감았다 (`turn_rewound`)"
+    },
     "SessionInfo": {
       "type": "object",
       "properties": {
@@ -3329,6 +3369,22 @@
         "sessionId"
       ],
       "description": "세션 id 하나만 받는 메서드용. 앞 4글자 이상이 겹치지 않으면 줄여 써도 된다"
+    },
+    "CancelParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "allowRewind": {
+          "type": "boolean",
+          "description": "멈춘 턴의 사용자 글을 되돌려 받아도 된다 (멈춘 클라이언트의 입력창이 비었다). Claude Code 터미널이 멈춘 글을 입력창에 되돌리는 것과\n같은 조건이 모두 맞으면 코어가 에이전트의 대화를 그 글 앞으로 되감고, 그 턴의 `turn_ended` 뒤에 `turn_rewound`를 낸다:\n사용자가 `session.prompt`로 연 턴이다 (다른 세션이 보낸 글·자동 이어 가기로 연 턴은 아니다), 그 글 뒤 에이전트의 글·도구 호출이\n없다 (생각만 있으면 없는 것으로 본다), 쌓인 글(우편함)이 없다. 에이전트가 되감지 못하면(그 요청을 모르는 판, 되감지 못했다는 답)\n지금처럼 둔다: 에이전트가 그 글을 기억하는데 화면에서만 빼면 틀린 화면이 된다. 없으면 false (옛 클라이언트, CLI)"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "description": "`session.cancel`: 지금 턴을 멈춘다. 옛 클라이언트의 `{sessionId}`(`SessionRef`)도 그대로 읽는다"
     },
     "PromptParams": {
       "type": "object",

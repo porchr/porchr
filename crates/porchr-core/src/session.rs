@@ -113,6 +113,69 @@ pub struct Session {
     names: Mutex<NameSync>,
     /// CLI에 세션 제목 묻기 (로드맵 U-b): 첫 질문의 글, 묻는 중, 답을 받지 못한 수
     title_ask: Mutex<TitleAsk>,
+    /// 멈춘 턴 되감기 (porchr#27): 이번 턴을 연 사용자 질문(`session.prompt`)과 그 뒤에 본 것. 다른 글로 연 턴·에이전트가 연 턴은 없다
+    rewind: Mutex<Option<RewindCandidate>>,
+    /// 되감기 답을 기다리는 잡아 두기 ([`RewindHold`]): 그 턴의 `turn_ended`는 남겼지만 쉼으로 두지 않는다 (그사이 다음 턴이 열리지 않게:
+    /// 질문·우편함 글·이어 가기). 답을 받거나 받지 못하면 그 세대일 때만 쉼으로 ([`Self::end_rewind`]). 에이전트가 스스로 턴을 열거나
+    /// 프로세스가 끝나거나 시간이 지나면 풀리고 그 까닭이 남는다: 그 뒤 온 늦은 답은 다른 잡아 두기를 건드리지 않는다. 이 잠금 안에서
+    /// `turn_rewound`·쉼을 남기고, 턴을 열 때([`Self::reset_turn`])도 이 잠금을 지난다 (엇갈리지 않게)
+    rewind_hold: Mutex<RewindHold>,
+    /// 다음 잡아 두기의 세대
+    rewind_gen: std::sync::atomic::AtomicU64,
+    /// 잡아 두기가 있나 (`session.prompt`가 답을 기다린다, [`Self::rewind_settled`])
+    rewind_waiting: watch::Sender<bool>,
+}
+
+/// 되감기 답을 기다리는 잡아 두기 (porchr#27)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum RewindHold {
+    #[default]
+    None,
+    /// 이 세대의 답을 기다린다
+    Held(u64),
+    /// 답 전에 풀렸다: 그 세대와 까닭, 그 뒤 턴이 열렸나
+    Released { gen: u64, why: RewindRelease, turn_opened: bool },
+}
+
+/// 되감기 답 전에 잡아 두기가 풀린 까닭
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RewindRelease {
+    /// 에이전트가 스스로 턴을 열었다
+    AgentTurn,
+    /// 프로세스가 끝났다 (닫기·지우기: claude는 받아 둔 요청에 답한 뒤 끝날 수 있다)
+    Exited,
+    /// 답이 제때 오지 않았다
+    TimedOut,
+}
+
+/// 되감기 답이 어디에 닿았나 ([`Session::end_rewind`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RewindEnd {
+    /// 잡아 두기를 풀며 받았다 (되감았으면 `turn_rewound`를 남겼다, 쉼이 됐다)
+    InTime,
+    /// 프로세스가 끝나 풀린 뒤에 왔지만 그 뒤 턴이 열리지 않았다: 되감았으면 `turn_rewound`를 남겼다
+    AfterExit,
+    /// 늦었다: 남기지 않았다. 시간이 지나 풀렸고 그 뒤 턴이 열리지 않았으면 `TimedOut`, 아니면(다음 턴이 열렸다) `NextTurn`
+    Late(RewindLate),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RewindLate {
+    NextTurn,
+    TimedOut,
+}
+
+/// 되감을 수 있는 턴 (porchr#27): 사용자가 `session.prompt`로 연 턴
+#[derive(Debug, Clone)]
+pub(crate) struct RewindCandidate {
+    /// 그 글의 `user_message_chunk`의 seq
+    pub prompt_seq: u64,
+    /// porchr가 에이전트에 보낸 그 글
+    pub text: String,
+    /// 그 글 뒤 에이전트의 글·도구 호출(또는 대화에 든 다른 글)이 왔다: 되감지 않는다
+    pub spoiled: bool,
+    /// 사용자가 되돌려 받아도 된다며 멈췄다 (`session.cancel`의 `allowRewind`): 그 사용자. 마지막 멈추기의 값
+    pub allowed_by: Option<crate::adapter::Author>,
 }
 
 /// 지금 프로세스와 세션 이름 맞추기 (로드맵 U-b)
@@ -312,6 +375,10 @@ impl Session {
             turn_prompt: Default::default(),
             names: Default::default(),
             title_ask: Default::default(),
+            rewind: Default::default(),
+            rewind_hold: Mutex::new(RewindHold::None),
+            rewind_gen: Default::default(),
+            rewind_waiting: watch::channel(false).0,
         });
         s.restore_holds();
         s.queued.store(s.inbox.lock().unwrap().queued() as u32, Ordering::SeqCst);
@@ -1204,6 +1271,20 @@ impl Session {
 
     /// 사용자 글로 턴을 연다: 턴 번호를 올리고, 글을 이벤트로 남기고, running으로 둔다
     pub fn begin_turn(&self, text: &str) -> u64 {
+        self.open_user_turn(text).0
+    }
+
+    /// 사용자의 질문(`session.prompt`)으로 턴을 연다 ([`Self::begin_turn`]): 이 턴은 멈추면 되감을 수 있다 (porchr#27)
+    pub fn begin_prompt_turn(&self, text: &str) -> u64 {
+        let (turn, seq) = self.open_user_turn(text);
+        if let Some(prompt_seq) = seq {
+            *self.rewind.lock().unwrap() = Some(RewindCandidate { prompt_seq, text: text.to_string(), spoiled: false, allowed_by: None });
+        }
+        turn
+    }
+
+    /// 사용자 글로 턴을 연다. 턴 번호와 그 글의 seq (남기지 못했으면 없다)
+    fn open_user_turn(&self, text: &str) -> (u64, Option<u64>) {
         self.reset_turn(None);
         *self.turn_prompt.lock().unwrap() = Some(text.to_string());
         let ev = self.emit(EventBody::UserMessageChunk(ContentChunk::text(text, None)));
@@ -1216,9 +1297,10 @@ impl Session {
             let over = held.len().saturating_sub(UNINDEXED_PROMPTS_MAX);
             held.drain(..over);
         }
-        let turn = self.mark_turn_start(ev.map(|e| e.seq), true);
+        let seq = ev.map(|e| e.seq);
+        let turn = self.mark_turn_start(seq, true);
         self.set_state(SessionState::Running);
-        turn
+        (turn, seq)
     }
 
     /// 사용자가 보내지 않은 턴(에이전트가 스스로 시작한 턴. 백그라운드 작업이 끝났을 때 등)을 연다.
@@ -1265,6 +1347,140 @@ impl Session {
         self.clear_progress();
         *self.turn_prompt.lock().unwrap() = None;
         *self.report_to.lock().unwrap() = report_to;
+        *self.rewind.lock().unwrap() = None;
+        // 풀린 잡아 두기의 늦은 답은 이 턴 뒤에 오면 남기지 않는다
+        if let RewindHold::Released { turn_opened, .. } = &mut *self.rewind_hold.lock().unwrap() {
+            *turn_opened = true;
+        }
+    }
+
+    // ── 멈춘 턴 되감기 (porchr#27) ─────────────────────────
+
+    /// 사용자가 멈췄다 (`session.cancel`, 멈추기를 보내기 전): 되돌려 받아도 되면 그 사용자, 아니면 없다. 되감을 수 있는 턴일 때만 남는다
+    pub(crate) fn note_cancel(&self, allowed_by: Option<crate::adapter::Author>) {
+        if let Some(c) = self.rewind.lock().unwrap().as_mut() {
+            c.allowed_by = allowed_by;
+        }
+    }
+
+    /// 이번 턴의 되감을 수 있는 질문을 꺼낸다 (턴 끝마다: 그 뒤로는 없다)
+    pub(crate) fn take_rewind(&self) -> Option<RewindCandidate> {
+        self.rewind.lock().unwrap().take()
+    }
+
+    /// 되감기 답을 기다린다: 이 턴의 `turn_ended`를 남겨도 쉼으로 두지 않는다. `turn_ended`를 남기기 전에 부른다. 이 잡아 두기의 세대
+    pub(crate) fn hold_for_rewind(&self) -> u64 {
+        let gen = self.rewind_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        *self.rewind_hold.lock().unwrap() = RewindHold::Held(gen);
+        self.rewind_waiting.send_replace(true);
+        gen
+    }
+
+    /// 되감기 답을 기다리는 중인가 (그 턴은 끝났다)
+    pub fn rewind_held(&self) -> bool {
+        matches!(*self.rewind_hold.lock().unwrap(), RewindHold::Held(_))
+    }
+
+    /// 잡아 두기를 푼다 (에이전트가 스스로 턴을 열었다, 프로세스가 끝났다): 그 답은 늦은 답이 된다. 잡아 두고 있었나
+    fn release_rewind(&self, why: RewindRelease) -> bool {
+        let held = {
+            let mut h = self.rewind_hold.lock().unwrap();
+            match *h {
+                RewindHold::Held(gen) => {
+                    *h = RewindHold::Released { gen, why, turn_opened: false };
+                    true
+                }
+                _ => false,
+            }
+        };
+        if held {
+            self.rewind_waiting.send_replace(false);
+        }
+        held
+    }
+
+    /// 세대 `gen`의 답이 제때 오지 않았다: 아직 그 잡아 두기면 풀고 쉼으로 (그 뒤 온 답은 늦은 답). 풀었나
+    pub(crate) fn time_out_rewind(&self, gen: u64) -> bool {
+        {
+            let mut h = self.rewind_hold.lock().unwrap();
+            if *h != RewindHold::Held(gen) {
+                return false;
+            }
+            if self.state().in_turn() {
+                self.set_state(SessionState::Idle);
+            }
+            *h = RewindHold::Released { gen, why: RewindRelease::TimedOut, turn_opened: false };
+        }
+        self.rewind_waiting.send_replace(false);
+        true
+    }
+
+    /// 세대 `gen`의 되감기 답을 받았거나 받지 못했다 (`rewound`: 되감았으면 그 이벤트). 아직 그 잡아 두기면 `rewound`를 남기고 쉼으로 푼다.
+    /// 프로세스가 끝나 풀렸고 그 뒤 턴이 열리지 않았으면 `rewound`만 남긴다 (에이전트는 되감은 갈래를 잇는다). 아니면 늦은 답: 아무것도
+    /// 남기지 않는다 (다른 잡아 두기를 건드리지 않는다)
+    pub(crate) fn end_rewind(&self, gen: u64, rewound: Option<EventBody>) -> RewindEnd {
+        let mut h = self.rewind_hold.lock().unwrap();
+        match *h {
+            RewindHold::Held(g) if g == gen => {
+                if let Some(ev) = rewound {
+                    self.emit(ev);
+                }
+                if self.state().in_turn() {
+                    self.set_state(SessionState::Idle);
+                }
+                *h = RewindHold::None;
+                drop(h);
+                self.rewind_waiting.send_replace(false);
+                RewindEnd::InTime
+            }
+            RewindHold::Released { gen: g, why, turn_opened } if g == gen => {
+                *h = RewindHold::None;
+                match (why, turn_opened) {
+                    (RewindRelease::Exited, false) => {
+                        if let Some(ev) = rewound {
+                            self.emit(ev);
+                        }
+                        RewindEnd::AfterExit
+                    }
+                    (RewindRelease::TimedOut, false) => RewindEnd::Late(RewindLate::TimedOut),
+                    _ => RewindEnd::Late(RewindLate::NextTurn),
+                }
+            }
+            // 그 뒤 다른 턴이 잡아 두었다 (다음 턴이 열렸다)
+            _ => RewindEnd::Late(RewindLate::NextTurn),
+        }
+    }
+
+    /// 되감기 답을 기다리는 중이면 끝날 때까지 (`limit`까지) 기다린다: 그사이 온 질문은 답 뒤에 받는다
+    pub async fn rewind_settled(&self, limit: std::time::Duration) {
+        let mut rx = self.rewind_waiting.subscribe();
+        let _ = tokio::time::timeout(limit, rx.wait_for(|held| !*held)).await;
+    }
+
+    /// 되감은 글로 세션 제목을 아직 묻지 않게 한다 (그 글을 보낼 때 물어 받지 못했으면 다음 질문 때 같은 글로 다시 묻는다: 에이전트가 모르는
+    /// 글로 이름이 붙지 않게, 다음 질문의 글로). 묻는 중인 것과 이미 받은 이름은 그대로
+    pub(crate) fn forget_title_text(&self, text: &str) {
+        let mut t = self.title_ask.lock().unwrap();
+        let rewound: String = text.chars().take(TITLE_DESCRIPTION_MAX).collect();
+        if !t.asking && t.description.as_deref() == Some(rewound.as_str()) {
+            t.description = None;
+        }
+    }
+
+    /// 에이전트의 이 이벤트가 되감기를 막나: 비지 않은 글, 도구 호출, 대화에 든 다른 글(다른 세션이 보낸 글, 백그라운드 작업 알림).
+    /// 생각, 멈춤 줄·훅·표준 에러 같은 출력은 막지 않는다 (Claude Code 터미널과 같다: 생각만 나왔으면 되감는다)
+    fn note_for_rewind(&self, body: &EventBody) {
+        let spoils = match body {
+            EventBody::AgentMessageChunk(c) => c.as_text().is_none_or(|t| !t.trim().is_empty()),
+            EventBody::ToolCall(_) | EventBody::ToolCallUpdate(_) | EventBody::Plan(_) => true,
+            EventBody::AgentOutput(o) => matches!(o.kind, porchr_proto::AgentOutputKind::PeerMessage | porchr_proto::AgentOutputKind::TaskNotification),
+            _ => false,
+        };
+        if spoils {
+            if let Some(c) = self.rewind.lock().unwrap().as_mut() {
+                c.spoiled = true;
+            }
+        }
     }
 
     /// 이번 턴을 연 부모의 글이 있었으면 그 세션 (한 번만 준다)
@@ -1780,10 +1996,16 @@ impl AgentSink for Session {
                 return;
             }
         }
-        // 턴 밖에서 에이전트의 출력이 오면 에이전트가 스스로 턴을 시작한 것이다
+        // 턴 밖에서 에이전트의 출력이 오면 에이전트가 스스로 턴을 시작한 것이다. 되감기 답을 기다리는 동안(앞 턴은 끝났다)도 그렇다:
+        // 앞 턴을 쉼으로 닫고 새 턴을 연다 (porchr#27, 그 답이 와도 되감음을 남기지 않는다)
+        if opens_turn(&body) && self.release_rewind(RewindRelease::AgentTurn) {
+            plog!("{}", t!("session.rewind_superseded", id = self.id));
+            self.set_state(SessionState::Idle);
+        }
         if opens_turn(&body) && self.state() == SessionState::Idle {
             self.begin_agent_turn();
         }
+        self.note_for_rewind(&body);
         let ev = self.emit(body);
         // 에이전트마다 가장 최근 구독 사용률 (로드맵 U-c): 어느 세션이든 에이전트가 알린 값만. 값이 바뀌었으면 모든 연결에.
         // 코어가 남기는 사용률(`/clear`로 가른 새 세션 머리줄에 다시 내는 앞 세션의 값)은 받은 값이 아니라 여기를 지나지 않는다
@@ -1795,7 +2017,10 @@ impl AgentSink for Session {
         }
         if ended {
             self.close_pending(&t!("session.closed_turn_ended"));
-            self.set_state(SessionState::Idle);
+            // 되감기 답을 기다리면 쉼은 답 뒤에 (porchr#27, [`Self::end_rewind`])
+            if !self.rewind_held() {
+                self.set_state(SessionState::Idle);
+            }
             // 턴 끝 뒤의 상태 이벤트까지 넣은 것으로 친다 (다음에 다시 읽지 않게)
             self.index_search_or_log();
         }
@@ -1838,7 +2063,9 @@ impl AgentSink for Session {
         self.set_record_mark(None);
         self.end_process_names();
         self.close_pending(&t!("session.closed_process_exited"));
-        if self.state().in_turn() {
+        // 되감기 답을 기다리던 턴은 이미 끝났다 (porchr#27): 턴 끝을 또 남기지 않는다. 답은 오지 않는다 (어댑터가 "답 없음"으로 채운다)
+        let rewind_held = self.release_rewind(RewindRelease::Exited);
+        if self.state().in_turn() && !rewind_held {
             self.emit(EventBody::TurnEnded(TurnEnded::new("process_exited", true)));
         }
         self.set_state(SessionState::Exited);
@@ -2018,6 +2245,8 @@ fn scan_turn(events: &[Event]) -> (Option<SessionState>, Vec<(String, bool)>) {
     for ev in events {
         match &ev.body {
             EventBody::SessionState(SessionStatePatch { state: Some(s), .. }) => last = Some(*s),
+            // 턴 끝 뒤 쉼을 남기기 전에 코어가 죽었다 (되감기 답을 기다리는 동안, porchr#27): 그 턴은 끝났다
+            EventBody::TurnEnded(_) => last = Some(SessionState::Idle),
             // 잡아 둔 우편함 글의 요청은 턴과 상관없다 (코어가 다시 뜨면 우편함에서 되살린다)
             EventBody::PermissionRequest(p) if crate::inbox::hold_letter(&p.request_id).is_none() => open.push((p.request_id.clone(), false)),
             EventBody::ElicitationRequest(p) => open.push((p.request_id.clone(), true)),
@@ -2381,6 +2610,27 @@ mod tests {
         // 한 번 더 다시 떠도 또 닫지 않는다
         let s = Session::open(m, dir.clone(), &ch, Arc::new(NoIndex)).unwrap();
         assert_eq!(s.last_seq(), last);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// porchr#27: 되감기 답을 기다리는 동안(턴 끝은 남겼고 쉼은 아직) 코어가 죽었다: 다음 코어는 그 턴을 끊긴 턴으로 닫지 않는다
+    #[test]
+    fn restart_while_waiting_for_a_rewind_does_not_end_the_turn_again() {
+        let dir = std::env::temp_dir().join(format!("porchr-session-test-{}", uuid::Uuid::new_v4()));
+        let ch = channels();
+        {
+            store::write_meta(&dir, &meta(true)).unwrap();
+            let s = Session::open(meta(false), dir.clone(), &ch, Arc::new(NoIndex)).unwrap();
+            s.begin_prompt_turn("q");
+            s.hold_for_rewind();
+            AgentSink::event(&*s, EventBody::TurnEnded(TurnEnded::new("cancelled", false)));
+            assert_eq!(s.state(), SessionState::Running, "답을 기다리는 동안은 쉼이 아니다");
+        }
+        let m = SessionMeta { started: true, ..store::read_meta(&dir).unwrap() };
+        let s = Session::open(m, dir.clone(), &ch, Arc::new(NoIndex)).unwrap();
+        assert_eq!(s.state(), SessionState::Exited);
+        let ends = s.read_after(0).unwrap().iter().filter(|e| matches!(e.body, EventBody::TurnEnded(_))).count();
+        assert_eq!(ends, 1, "턴 끝은 하나");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

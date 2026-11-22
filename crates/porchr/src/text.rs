@@ -335,6 +335,7 @@ fn summary(b: &EventBody) -> String {
             (None, Some(to)) => t!("text.forked_to", id = short_id(to)).into_owned(),
             (None, None) => t!("text.forked").into_owned(),
         },
+        EventBody::TurnRewound(r) => t!("text.turn_rewound", text = short(&r.text, 80)).into_owned(),
         EventBody::AgentMessageChunk(_) | EventBody::AgentThoughtChunk(_) => unreachable!(),
     }
 }

@@ -314,6 +314,12 @@ pub struct SessionInfo {
     /// 흐름 안의 단계 이름
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow_step_name: Option<String>,
+    /// 지우는 중이다 (`session.delete`를 받았다, porchr#25). 코어가 뒤에서 턴을 멈추고 에이전트 프로세스를 닫고 세션 폴더를 휴지통으로 옮긴다.
+    /// 다 지우면 `sessions.removed`, 못 지우면 이 칸을 풀어 알리고(`sessions.changed`) `sessions.delete_failed`. 그동안 이 세션은 질문·보내기·
+    /// 이어받기·fork·권한 모드 바꾸기·sub 띄우기·다시 지우기를 받지 않는다(`SESSION_DELETING`). 지우다 코어가 꺼지면 다음에 뜰 때 마저 지운다.
+    /// 옛 코어는 보내지 않는다 (그때는 다 지운 뒤에 `session.delete`에 답했고, 그동안 목록에서 빠져 있었다)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleting: bool,
 }
 
 fn is_zero(n: &u32) -> bool {

@@ -502,6 +502,7 @@ impl Hub {
         let id = uuid::Uuid::new_v4().to_string();
         let dir = self.paths.sessions_dir().join(&id);
         let meta = SessionMeta {
+            deleting: false,
             format: SESSION_FORMAT,
             session_id: id.clone(),
             agent: adapter.name().into(),
@@ -976,6 +977,7 @@ impl Hub {
         }
         let (mode, origin) = old.permission_mode();
         let meta = SessionMeta {
+            deleting: false,
             format: SESSION_FORMAT,
             session_id: new_id.to_string(),
             agent: old.agent.clone(),
@@ -2711,6 +2713,7 @@ mod tests {
         ] {
             let dir = paths.sessions_dir().join(id);
             let meta = SessionMeta {
+                deleting: false,
                 format: SESSION_FORMAT,
                 session_id: id.into(),
                 agent: "claude".into(),
@@ -2811,6 +2814,7 @@ mod tests {
         for (id, created_ts, agent_session_id, raw) in [(old, 1, None, vec!["c2"]), (newer, 2, Some("c2"), vec![])] {
             let dir = paths.sessions_dir().join(id);
             let meta = SessionMeta {
+                deleting: false,
                 format: SESSION_FORMAT,
                 session_id: id.into(),
                 agent: "claude".into(),
@@ -3149,6 +3153,7 @@ mod tests {
     fn session_in(paths: &Paths, id: &str, cwd: &str, question: &str, answers: &[&str]) {
         let dir = paths.sessions_dir().join(id);
         let meta = SessionMeta {
+            deleting: false,
             format: SESSION_FORMAT,
             session_id: id.into(),
             agent: "claude".into(),

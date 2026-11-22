@@ -1422,6 +1422,7 @@ mod ls_tests {
             flow_id: None,
             flow_step: None,
             flow_step_name: None,
+            deleting: false,
         }
     }
 

@@ -19,7 +19,10 @@ pub mod method {
     pub const SESSION_LIST: &str = "session.list";
     pub const SESSION_PROMPT: &str = "session.prompt";
     pub const SESSION_CLOSE: &str = "session.close";
-    /// 세션을 지운다: 에이전트를 멈추고, 목록·색인에서 빼고, 세션 폴더를 휴지통으로 옮긴다. params: [`SessionRef`]
+    /// 세션을 지운다: 지우는 중(`SessionInfo.deleting`)으로 표시하고 바로 답한다 (답 = 받았다, porchr#25). 턴 멈추기·에이전트 프로세스 닫기·
+    /// 세션 폴더를 휴지통으로 옮기기·색인에서 빼기는 코어가 뒤에서 한다 (여럿이면 프로세스 닫기를 같이 기다린다). 다 지우면 모든 연결에
+    /// `sessions.removed`, 못 지우면 표시를 풀고 `sessions.delete_failed`. 지우는 중인 세션은 `SESSION_DELETING`.
+    /// params: [`DeleteParams`], result: [`DeleteResult`]
     pub const SESSION_DELETE: &str = "session.delete";
     pub const SESSION_PERMISSION_RESPOND: &str = "session.permission.respond";
     pub const SESSION_ELICITATION_RESPOND: &str = "session.elicitation.respond";
@@ -117,6 +120,9 @@ pub mod notify {
     pub const SESSIONS_CHANGED: &str = "sessions.changed";
     /// 세션이 지워졌다. params: [`SessionRemoved`](crate::rpc::SessionRemoved)
     pub const SESSIONS_REMOVED: &str = "sessions.removed";
+    /// 지우는 중인 세션을 지우지 못했다 (porchr#25): 코어는 지우는 중 표시를 풀고(`sessions.changed`가 먼저 간다) 세션을 목록에 둔다.
+    /// 모든 연결에. params: [`SessionDeleteFailed`](crate::rpc::SessionDeleteFailed)
+    pub const SESSIONS_DELETE_FAILED: &str = "sessions.delete_failed";
     /// 맥락 보드가 바뀌었다 (RPC로, 또는 누가 `board.md`를 직접 고쳐서). 모든 연결에 보낸다.
     /// params: [`BoardChanged`](crate::rpc::BoardChanged)
     pub const BOARD_CHANGED: &str = "board.changed";
@@ -201,6 +207,9 @@ pub mod code {
     pub const AGENT_SESSION_CHANGED: i64 = 1031;
     /// 처음 실행 창의 조작 플러그인 답으로 받을 수 없는 이름 (빈 이름, 제어 문자·앞뒤 공백, 너무 긴 이름: [`crate::valid_keymap_name`])
     pub const BAD_SETUP_KEYMAP: i64 = 1032;
+    /// 지우는 중인 세션이다 (`SessionInfo.deleting`, porchr#25): 질문·보내기·이어받기·fork·권한 모드 바꾸기·sub 띄우기·다시 지우기를 받지 않는다.
+    /// 다 지우면 그 세션은 없다 (`SESSION_NOT_FOUND`), 못 지우면 표시가 풀리고 다시 받는다
+    pub const SESSION_DELETING: i64 = 1033;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -543,18 +552,20 @@ pub enum DeleteChildren {
     Orphan,
 }
 
-/// `session.delete`의 결과
+/// `session.delete`의 결과: 받았다 (porchr#25). 이 답이 올 때 세션(과 같이 지울 sub)은 지우는 중이고, 다 지운 것은 `sessions.removed`로 안다.
+/// 옛 코어는 다 지운 뒤에 답했다 (그때는 `sessions.removed`가 답보다 먼저 온다)
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteResult {
     /// 줄여 쓴 id를 풀어 준 전체 id
     pub session_id: String,
-    /// 세션 폴더를 옮긴 곳 (되살리려면 코어를 끄고 세션 폴더로 되돌린다)
+    /// 세션 폴더를 옮길 곳 (되살리려면 코어를 끄고 세션 폴더로 되돌린다). 그사이 그 이름이 생기면 다른 이름으로 옮긴다: 옮긴 곳은
+    /// `sessions.removed`의 `trashPath`
     pub trash_path: String,
-    /// 같이 지운 sub (`children: with`)
+    /// 같이 지울 sub (`children: with`): 모두 지우는 중이다
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deleted_subs: Vec<DeleteResult>,
-    /// main으로 올린 sub (`children: orphan`)
+    /// main으로 올린 sub (`children: orphan`): 받을 때 바로 올린다 (main을 못 지워도 그대로)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub promoted_subs: Vec<String>,
 }
@@ -877,6 +888,20 @@ pub enum UsageSource {
 #[serde(rename_all = "camelCase")]
 pub struct SessionRemoved {
     pub session_id: String,
+    /// 세션 폴더를 옮긴 곳 (지우기로 없어졌을 때, porchr#25). 옛 코어는 보내지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trash_path: Option<String>,
+}
+
+/// `sessions.delete_failed` 알림 (porchr#25)
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDeleteFailed {
+    pub session_id: String,
+    /// 까닭의 오류 코드 ([`code`]: 휴지통으로 옮기지 못하면 `TRASH_FAILED`, 같이 지우던 sub를 못 지워 멈췄으면 그 sub의 코드)
+    pub code: i64,
+    /// 까닭 (코어 설정 `lang`의 글)
+    pub message: String,
 }
 
 /// `session.turn_progress` 알림 (porchr#8)

@@ -706,6 +706,7 @@ impl Hub {
         let dir = self.paths.sessions_dir().join(id);
         let (permission_mode, permission_origin) = prev.permission_mode();
         let meta = SessionMeta {
+            deleting: false,
             format: SESSION_FORMAT,
             session_id: id.to_string(),
             agent: prev.agent.clone(),

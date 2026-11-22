@@ -148,6 +148,7 @@ impl Hub {
         // 출처는 맨 앞 이벤트 agent_session_adopted와 같은 값 (폴더 빼고, porchr#10)
         let adopted = porchr_proto::AgentSessionAdopted { agent_session_id: conversation.clone(), cwd: entry.cwd.clone(), fork: p.fork, title: entry.title.clone() };
         let meta = SessionMeta {
+            deleting: false,
             format: SESSION_FORMAT,
             session_id: id.clone(),
             agent: adapter.name().into(),
@@ -253,6 +254,7 @@ impl Hub {
         let (mode, origin) = a.permission_mode();
         let shown = a.info().title;
         let meta = SessionMeta {
+            deleting: false,
             format: SESSION_FORMAT,
             session_id: id.clone(),
             agent: a.agent.clone(),

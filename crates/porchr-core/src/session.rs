@@ -398,6 +398,7 @@ impl Session {
             flow_id: flow.as_ref().map(|f| f.0.clone()),
             flow_step: flow.as_ref().map(|f| f.1),
             flow_step_name: flow.map(|f| f.2),
+            deleting: g.meta.deleting,
         }
     }
 
@@ -2010,6 +2011,7 @@ mod tests {
             cleared_to: vec![],
             parent_session_id: None,
             spawned_by: None,
+            deleting: false,
         }
     }
 

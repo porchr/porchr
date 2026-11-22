@@ -112,7 +112,7 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                     Ok(change) => {
                         let line = match change {
                             SessionChange::Updated(info) => notification(notify::SESSIONS_CHANGED, &info),
-                            SessionChange::Removed(session_id) => notification(notify::SESSIONS_REMOVED, &SessionRemoved { session_id }),
+                            SessionChange::Removed(session_id) => notification(notify::SESSIONS_REMOVED, &SessionRemoved { session_id, trash_path: None }),
                             SessionChange::Board(changed) => notification(notify::BOARD_CHANGED, &changed),
                             SessionChange::Setup(info) => notification(notify::SETUP_CHANGED, &info),
                             SessionChange::Flow(info) => notification(notify::FLOWS_CHANGED, &info),

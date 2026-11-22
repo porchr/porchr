@@ -158,6 +158,11 @@ impl Hub {
     ) -> Result<FlowHandoffResult, RpcError> {
         let loc = lang.code();
         let not_allowed = |m: std::borrow::Cow<str>| rpc_err(code::HANDOFF_NOT_ALLOWED, m);
+        // 지우는 중인 세션은 넘기지 않는다 (porchr#25). 에이전트 길은 실행 id로 찾을 때 막고, 사용자가 부르는 길(`porchr handoff`)은 여기서:
+        // 흐름 폴더·보고 파일을 쓰지 않게
+        if s.deleting() {
+            return Err(super::deleting_err(&s.id, lang));
+        }
         if let Some(main) = s.parent_id() {
             return Err(not_allowed(t!("flow.sub_cannot", locale = loc, id = s.id, main = main)));
         }
@@ -895,6 +900,15 @@ mod tests {
         assert_eq!(hub.flow_handoff(&a, "또".into(), None, None, false, None, &user(), Lang::En).unwrap_err().code, code::HANDOFF_NOT_ALLOWED);
         let sub = hub.create_in("claude", cwd.join("sub").to_str().unwrap(), None, Some(&b.id)).unwrap();
         assert_eq!(hub.flow_handoff(&sub, "x".into(), None, None, false, None, &user(), Lang::En).unwrap_err().code, code::HANDOFF_NOT_ALLOWED);
+        // 지우는 중인 세션은 사용자가 넘겨도 SESSION_DELETING: 흐름도 보고 파일도 만들지 않는다 (porchr#25)
+        let c = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        c.set_deleting(true);
+        let flows_dir = paths.state.join("flows");
+        let before = (hub.flow_list().len(), std::fs::read_dir(&flows_dir).map(|d| d.count()).unwrap_or(0));
+        assert_eq!(hub.flow_handoff(&c, "지우는 중에 넘기기".into(), None, None, false, None, &user(), Lang::En).unwrap_err().code, code::SESSION_DELETING);
+        assert_eq!((hub.flow_list().len(), std::fs::read_dir(&flows_dir).map(|d| d.count()).unwrap_or(0)), before);
+        assert_eq!(c.info().flow_id, None);
+        c.set_deleting(false);
         // 코어를 다시 띄워도 흐름이 남는다
         drop(hub);
         let hub = Hub::load(paths.clone(), vec![Arc::new(Agent::default())], Arc::new(crate::index::NoIndex)).unwrap();

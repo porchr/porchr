@@ -75,6 +75,9 @@ pub struct Session {
     search_lock: Mutex<()>,
     /// 검색 색인에 보드를 넣을 때의 `board.md` 표시 (수정 시각, 크기). 아직 넣지 않았으면 None
     board_search_stamp: Mutex<Option<FileStamp>>,
+    /// 사용자가 보낸 글 가운데 검색 색인에 아직 넣지 않은 것 (도는 턴의 질문: 색인은 턴이 끝나야 넣는다). 보낸 글 목록이 색인과 같이 읽고
+    /// ([`Self::unindexed_prompts`]), 색인에 넣으면 뺀다. 코어가 다시 뜨면 비어 있다 (뜰 때 따라잡기가 기록에서 넣는다)
+    unindexed_prompts: Mutex<Vec<crate::search::SearchDoc>>,
     /// 세션 우편함 (`inbox.jsonl`, ADR-0035). 잠금 차례: `prompt_lock` → `inbox` → `inner`
     inbox: Mutex<crate::inbox::Inbox>,
     /// 우편함에서 전하기를 기다리는 글 수 (`info()`가 우편함 잠금 없이 읽는다)
@@ -200,6 +203,9 @@ fn file_stamp(path: &Path) -> FileStamp {
 /// 기억하는 도구 호출 수 (넘으면 비운다)
 const TOOL_SEQS_MAX: usize = 512;
 
+/// 색인에 아직 넣지 않은 보낸 글을 이만큼까지 둔다 (보낸 글 목록이 한 번에 주는 가장 많은 수)
+const UNINDEXED_PROMPTS_MAX: usize = 1000;
+
 struct Inner {
     log: Box<dyn EventLog>,
     state: SessionState,
@@ -289,6 +295,7 @@ impl Session {
             tool_seqs: Mutex::new(HashMap::new()),
             search_lock: Mutex::new(()),
             board_search_stamp: Mutex::new(None),
+            unindexed_prompts: Mutex::new(Vec::new()),
             inbox: Mutex::new(crate::inbox::Inbox::load(&inbox_dir)),
             queued: AtomicU32::new(0),
             turn_text: Mutex::new(TurnText::default()),
@@ -1200,6 +1207,15 @@ impl Session {
         self.reset_turn(None);
         *self.turn_prompt.lock().unwrap() = Some(text.to_string());
         let ev = self.emit(EventBody::UserMessageChunk(ContentChunk::text(text, None)));
+        // 보낸 글 목록에는 바로 (색인은 이 턴이 끝나야 넣는다). 문서는 색인에 넣을 때와 같이 만든다 (빈 글은 없다)
+        if let Some(ev) = &ev {
+            let docs = crate::search::message_docs(std::slice::from_ref(ev));
+            let mut held = self.unindexed_prompts.lock().unwrap();
+            held.extend(docs.into_iter().filter(|d| d.kind == porchr_proto::rpc::SearchKind::User));
+            // 색인에 넣지 못하는 동안(색인을 열지 못했다 등) 끝없이 쌓이지 않게: 오래된 것부터 버린다
+            let over = held.len().saturating_sub(UNINDEXED_PROMPTS_MAX);
+            held.drain(..over);
+        }
         let turn = self.mark_turn_start(ev.map(|e| e.seq), true);
         self.set_state(SessionState::Running);
         turn
@@ -1597,7 +1613,20 @@ impl Session {
         };
         let docs = crate::search::message_docs(&events);
         search.put_messages(&self.id, &docs, upto)?;
+        // 넣은 뒤에 뺀다: 보낸 글 목록은 여기서 빠진 글을 그 뒤에 읽는 색인에서 찾는다
+        self.unindexed_prompts.lock().unwrap().retain(|d| d.seq.is_some_and(|s| s > upto));
         Ok(docs.len())
+    }
+
+    /// 사용자가 보낸 글 가운데 검색 색인에 아직 들지 않은 것 (보낸 글 목록, porchr#26). 색인을 읽기 **전에** 부른다: 넣은 seq를 여기서 읽으니,
+    /// 그 뒤에 색인에 들어 여기서 빠진 글은 그 뒤에 읽는 색인에 있다 (둘 다에 있으면 읽는 쪽이 하나로 친다)
+    pub fn unindexed_prompts(&self) -> Result<Vec<crate::search::SearchDoc>> {
+        let held = self.unindexed_prompts.lock().unwrap().clone();
+        if held.is_empty() || *self.removed.lock().unwrap() {
+            return Ok(vec![]);
+        }
+        let upto = self.index.search().indexed_seq(&self.id)?;
+        Ok(held.into_iter().filter(|d| d.seq.is_some_and(|s| s > upto)).collect())
     }
 
     /// [`Self::index_search`]를 하고, 못 하면 코어 기록에 남긴다 (원본은 괜찮다)
@@ -2405,6 +2434,31 @@ mod tests {
 
     fn end_turn(s: &Session) {
         AgentSink::event(s, EventBody::TurnEnded(TurnEnded::new("end_turn", false)));
+    }
+
+    /// 보낸 글은 색인에 넣을 때까지 세션이 들고 있다 (보낸 글 목록이 도는 턴의 질문도 바로 준다). 넣으면 빼고, 넣지 못하는 동안에도 끝없이 쌓이지 않는다
+    #[test]
+    fn sent_prompts_are_held_until_indexed() {
+        let dir = temp_dir();
+        let s = Session::open(meta(false), dir.clone(), &channels(), Arc::new(MemIndex::default())).unwrap();
+        s.begin_turn("첫 질문");
+        s.begin_turn("  \n");
+        let held: Vec<String> = s.unindexed_prompts().unwrap().into_iter().map(|d| d.text).collect();
+        assert_eq!(held, ["첫 질문"], "빈 글은 색인처럼 넣지 않는다");
+        end_turn(&s);
+        assert!(s.unindexed_prompts().unwrap().is_empty() && s.unindexed_prompts.lock().unwrap().is_empty(), "색인에 넣으면 뺀다");
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // 색인이 없으면(열지 못했다) 넣은 seq가 끝이라 주지 않고, 들고 있는 것도 끝이 있다
+        let dir = temp_dir();
+        let s = Session::open(meta(false), dir.clone(), &channels(), Arc::new(crate::index::NoIndex)).unwrap();
+        for i in 0..UNINDEXED_PROMPTS_MAX + 3 {
+            s.begin_turn(&format!("질문 {i}"));
+        }
+        assert!(s.unindexed_prompts().unwrap().is_empty());
+        let held = s.unindexed_prompts.lock().unwrap().clone();
+        assert_eq!((held.len(), held[0].text.as_str()), (UNINDEXED_PROMPTS_MAX, "질문 3"), "오래된 것부터 버린다");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

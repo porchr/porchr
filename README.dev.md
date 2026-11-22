@@ -119,7 +119,8 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - 색인에 넣는 곳은 `Session::index_search` 하나다: 넣은 마지막 seq 뒤를 JSONL에서 읽어 `search::message_docs`로 묶는다. 턴 끝(`turn_ended`를 알리기 전), 프로세스가 끝날 때, 코어 시작(`Hub::spawn_search_catch_up`, 뒤에서)에 부른다. 턴이 도는 중이면 마지막으로 끝난 턴까지만
 - 보드는 `Hub::board_changed` 하나를 지난다 (RPC로 고칠 때, 밖에서 `board.md`를 고칠 때). 코어 시작·`reindex`는 `board.md`를 읽기만 한다
 - 찾는 뜻은 `search::matches_all`이 원본이다: 글을 `search::fold`(porchr-ui `/` 찾기와 같다)로 접어 글자 그대로 찾는다. SQLite는 접은 글을 trigram으로 색인하고, 한두 글자는 `instr`로 찾는다. 계약 시험(`index::search_contract`)과 차분 시험(`porchr-index-sqlite/tests/differential.rs`)이 같은 뜻인지 본다
-- 색인 스키마를 바꾸면 `porchr-index-sqlite`의 `INDEX_SCHEMA`를 올린다 (옛 색인은 지우고 새로 만든다)
+- 보낸 글 목록 (`prompt_history.list`, `hub/history.rs`, porchr#26): 검색 색인의 질문 문서(종류 `user`)를 찾는 말 없이 `SearchIndex::page`로 최신 순으로 읽고, 아직 색인에 들지 않은 받은 글(도는 턴의 질문)은 `Session::begin_turn`이 메모리에 둔 것(`Session::unindexed_prompts`, 색인에 넣으면 뺀다)과 합친다. 기록 파일은 다시 읽지 않는다 (입력창이 키마다 묻고 기다린다). 같은 글을 빼다 모자라면 다음 쪽. SQLite는 종류 하나에 세션을 많이(색인에 든 세션의 1/4 넘게) 고르면 `+session_id`로 세션 색인을 비켜 종류·시각 색인을 최신 순으로 훑는다 (통계 없이 세션이 많은 `IN` 목록도 세션 색인으로 풀어서)
+- 색인 스키마를 바꾸면 `porchr-index-sqlite`의 `INDEX_SCHEMA`를 올린다 (옛 색인은 지우고 새로 만든다). 색인(SQL index)을 더하기만 하면(`IF NOT EXISTS`) 올리지 않는다: 옛 파일은 열 때 만든다
 - 저장 형식 (ADR-0031): `session.json`·원본 줄의 모양은 `porchr-proto` `store`가 원본이고 `schema/raw.json`·`schema/session.json`에 스냅샷이 있다 (`PORCHR_UPDATE_SCHEMA=1 cargo test -p porchr-proto --test schema`). 지우거나 뜻을 바꾸면 `RAW_FORMAT`·`SESSION_FORMAT`을 올리고 옛 파일은 다시 쓰지 않고 읽을 때 옮긴다. e2e의 섞인 세션 장면은 `PORCHR_OLD_BIN=<그 전 porchr>`일 때만 돈다
 
 ## 릴리스 (ADR-0029)

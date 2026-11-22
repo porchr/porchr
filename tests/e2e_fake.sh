@@ -2572,10 +2572,11 @@ wait_for '[ "$(turns_of "$HA")" = 5 ]' && wait_state "$HA" idle || fail "보낸 
 R="$(hist "{\"sessionId\":\"$HA\"}")" || fail "prompt_history.list: $R"
 [ "$(texts "$R")" = '["CLI로 보낸 사용자 글", "둘째\n여러 줄 글", "/effort low", "첫째 글", "옆 세션 글"]' ] || fail "기본 범위는 같은 폴더: 이 세션 글이 먼저 새 것부터, 같은 글은 하나, 다른 세션이 보낸 글은 빼고: $(texts "$R")"
 python3 -I - "$R" "$HA" "$SANDBOX/hist-a" <<'PY' || fail "보낸 글 한 줄의 칸: $R"
-import json, sys
+import json, os, sys
 r, sid, cwd = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3]
 i = r["items"][0]
-assert i["sessionId"] == sid and i["cwd"] == cwd and i["seq"] > 0 and i["ts"] > 1_700_000_000_000, i
+# 세션의 폴더는 코어가 실제 경로로 둔다 ($TMPDIR의 /var → /private/var)
+assert i["sessionId"] == sid and i["cwd"] == os.path.realpath(cwd) and i["seq"] > 0 and i["ts"] > 1_700_000_000_000, i
 assert r["items"][-1]["sessionId"] != sid, r
 assert not r.get("more") and not r.get("indexing"), r
 PY
@@ -2606,7 +2607,8 @@ wait_state "$HA" running || fail "보낸 글: 목록을 받은 뒤에도 턴이 
 for _ in $(seq 1 100); do grep "$HA" <<<"$("$BIN" ls)" | grep -q " idle " && break; sleep 0.1; done
 unset PORCHR_FAKE_DELAY
 "$BIN" stop > /dev/null
-# ④ 지운 세션의 글은 빠진다
+# ④ 지운 세션의 글은 빠진다 (porchr rm은 코어를 띄우지 않는다: 새 코어는 ls로)
+"$BIN" ls > /dev/null
 "$BIN" rm "$HB" > /dev/null || fail "보낸 글: HB 지우기"
 R="$(hist "{\"sessionId\":\"$HA\"}")" || fail "지운 뒤 목록"
 [ "$(texts "$R")" = '["도는 중 보낸 글", "CLI로 보낸 사용자 글", "둘째\n여러 줄 글", "/effort low", "첫째 글"]' ] || fail "지운 세션의 글은 빠진다: $(texts "$R")"

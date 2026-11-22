@@ -2938,6 +2938,7 @@ mod tests {
         ("permission_host_only", &[4153, 1948]),
         ("permission_stdio", &[2592, 1223]),
         ("resume", &[20]),
+        ("rewind", &[7731, 7731, 7731, 7731, 7731, 7731, 7731, 7731]),
         ("slash_commands", &[16, 0, 0]),
         ("subagent_image", &[5200]),
     ];

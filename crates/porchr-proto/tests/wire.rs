@@ -19,7 +19,7 @@ fn every_kind_roundtrips_and_names_match() {
     let mut kinds: Vec<&str> = bodies.iter().map(|b| b.kind()).collect();
     kinds.sort();
     kinds.dedup();
-    assert_eq!(kinds.len(), 19, "종류마다 견본이 있어야 한다: {kinds:?}");
+    assert_eq!(kinds.len(), 20, "종류마다 견본이 있어야 한다: {kinds:?}");
     for body in bodies {
         let ev = samples::event(body);
         let s = serde_json::to_string(&ev).unwrap();
@@ -72,4 +72,18 @@ fn delete_params_read_old_session_ref() {
     assert!(serde_json::from_str::<rpc::DeleteParams>(r#"{"sessionId":"abcd","children":"later"}"#).is_err(), "모르는 값은 지우지 않는다");
     let r = rpc::DeleteResult { session_id: "a".into(), trash_path: "/t/a".into(), deleted_subs: vec![], promoted_subs: vec![] };
     assert_eq!(serde_json::to_string(&r).unwrap(), r#"{"sessionId":"a","trashPath":"/t/a"}"#, "sub가 없으면 옛 모양 그대로");
+}
+
+/// `session.cancel`: 옛 클라이언트의 `{sessionId}`는 되감지 않는 멈추기, `allowRewind`가 false면 보내지 않는다 (porchr#27)
+#[test]
+fn cancel_params_read_old_session_ref() {
+    let p: rpc::CancelParams = serde_json::from_str(r#"{"sessionId":"abcd"}"#).unwrap();
+    assert_eq!((p.session_id.as_str(), p.allow_rewind), ("abcd", false));
+    let p: rpc::CancelParams = serde_json::from_str(r#"{"sessionId":"abcd","allowRewind":true}"#).unwrap();
+    assert!(p.allow_rewind);
+    let r = rpc::CancelParams { session_id: "a".into(), allow_rewind: false };
+    assert_eq!(serde_json::to_string(&r).unwrap(), r#"{"sessionId":"a"}"#, "false면 옛 모양 그대로");
+    let ev = r#"{"seq":9,"sessionId":"s","ts":1,"kind":"turn_rewound","payload":{"promptSeq":4,"text":"글"}}"#;
+    let raw: RawEvent = serde_json::from_str(ev).unwrap();
+    assert_eq!(raw.typed().unwrap().body, EventBody::TurnRewound(TurnRewound { prompt_seq: 4, text: "글".into() }));
 }

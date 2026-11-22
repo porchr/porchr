@@ -49,6 +49,7 @@ pub fn protocol_schema() -> serde_json::Value {
         rpc::CreateParams,
         rpc::CreateResult,
         rpc::SessionRef,
+        rpc::CancelParams,
         rpc::PromptParams,
         rpc::PromptResult,
         rpc::PermissionRespondParams,

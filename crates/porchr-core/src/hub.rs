@@ -173,6 +173,15 @@ pub(crate) fn launch_blocked(code: i64) -> bool {
 /// 물린 프로세스가 표준 입력을 닫아도 끝나지 않으면 강제로 끝내기까지 (바깥에서 더한 턴을 잇게 다시 띄울 때)
 const RETIRE_KILL_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// 에이전트를 띄우지 못한 글. 열린 파일 한도에 닿았으면(porchr#31) 할 일을 같이: 떠 있는 쉬는 claude 수와 그것을 닫는 `porchr close`
+pub(crate) fn spawn_failed_text(e: &anyhow::Error, idle: usize, lang: porchr_proto::Lang) -> String {
+    let (loc, error) = (lang.code(), format!("{e:#}"));
+    if crate::limits::hit_open_files(e) {
+        return t!("hub.spawn_failed_open_files", locale = loc, error = error, n = idle).into_owned();
+    }
+    t!("hub.spawn_failed", locale = loc, error = error).into_owned()
+}
+
 /// `AGENT_SESSION_OPEN`의 글: 어디서 열려 있나와 고를 것 (닫고 다시, fork)
 pub(crate) fn open_text(conversation: &str, at: &porchr_proto::rpc::AgentSessionOpen) -> String {
     t!("hub.agent_session_open", id = conversation, pid = at.pid, kind = or_dash(&at.kind), entrypoint = or_dash(&at.entrypoint), cwd = or_dash(&at.cwd)).into_owned()
@@ -859,7 +868,7 @@ impl Hub {
             self.routes.lock().unwrap().insert(launch_id.clone(), Arc::downgrade(&sink));
             let p = adapter.spawn(spec, sink).map_err(|e| {
                 self.forget_route(&launch_id);
-                let msg = t!("hub.spawn_failed", error = format!("{e:#}")).into_owned();
+                let msg = spawn_failed_text(&e, self.idle_processes(), porchr_client::lang::current());
                 s.emit(EventBody::error(msg.clone()));
                 rpc_err(code::INTERNAL, msg)
             })?;
@@ -877,6 +886,11 @@ impl Hub {
             }
         }
         Ok(())
+    }
+
+    /// 떠 있는 쉬는 에이전트 프로세스 수 (턴이 돌지 않는 세션의 것, 지우는 중인 세션은 빼고)
+    fn idle_processes(&self) -> usize {
+        self.live_sessions().iter().filter(|s| s.has_process() && !s.state().in_turn()).count()
     }
 
     /// 띄우는 길 (ADR-0038, [`crate::domain`]): 짝 상태 표가 새로·이어 가기·fork를 정하고(fork할 차례인데 fork한 대화의 기록이 이미 있으면
@@ -3596,6 +3610,21 @@ mod tests {
         assert!(got.iter().any(|c| matches!(c, SessionChange::DeleteFailed(f) if f.session_id == keep && f.code == code::TRASH_FAILED)));
         assert!(deleting(&hub).is_empty() && !store::read_meta(&paths.sessions_dir().join(&keep)).unwrap().deleting, "표시를 풀었다");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// porchr#31: 열린 파일 한도에 닿아 띄우지 못하면 할 일을 같이 알린다 (쉬는 claude 수, `porchr close`). 두 언어
+    #[test]
+    fn a_launch_that_hits_the_open_file_limit_says_what_to_do() {
+        use anyhow::Context;
+        let emfile = Err::<(), _>(std::io::Error::from_raw_os_error(libc::EMFILE)).context("claude").unwrap_err();
+        for lang in [porchr_proto::Lang::En, porchr_proto::Lang::Ko] {
+            let msg = spawn_failed_text(&emfile, 7, lang);
+            assert!(msg.contains("porchr close") && msg.contains('7') && msg.contains("os error"), "{lang:?}: {msg}");
+            let other = spawn_failed_text(&anyhow::anyhow!("no such file"), 7, lang);
+            assert!(!other.contains("porchr close") && other.contains("no such file"), "{lang:?}: {other}");
+        }
+        assert!(spawn_failed_text(&emfile, 7, porchr_proto::Lang::Ko).contains("열린 파일"));
+        assert!(spawn_failed_text(&emfile, 7, porchr_proto::Lang::En).contains("open file"));
     }
 
     // ── 검색 색인 ──────────────────────────────────────────

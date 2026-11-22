@@ -247,6 +247,15 @@ hub.mode_undecided:
 hub.spawn_failed:
   en: "could not start the agent: %{error}"
   ko: "에이전트를 띄우지 못했다: %{error}"
+hub.spawn_failed_open_files:
+  en: "could not start the agent: the core reached its open file limit (%{error}). %{n} idle claude processes are running: end the ones you are not using with `porchr close <session>` (the next prompt starts it again), then send again"
+  ko: "에이전트를 띄우지 못했다: 코어가 열린 파일 한도에 닿았다 (%{error}). 쉬는 claude가 %{n}개 떠 있다: 쓰지 않는 세션의 것을 `porchr close <세션>`으로 끝내고(다음 질문 때 다시 띄운다) 다시 보낸다"
+limits.open_files_raised:
+  en: "raised the open file limit (soft) from %{from} to %{to}"
+  ko: "열린 파일 한도(soft)를 %{from}에서 %{to}로 올렸다"
+limits.open_files_failed:
+  en: "could not raise the open file limit (soft): %{error}"
+  ko: "열린 파일 한도(soft)를 올리지 못했다: %{error}"
 hub.exited_at_once:
   en: "the agent process exited right away"
   ko: "에이전트 프로세스가 바로 끝났다"

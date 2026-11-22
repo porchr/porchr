@@ -543,6 +543,8 @@ async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Resu
     let claude = porchr_claude::ClaudeAdapter::from_env();
     let claude_bin = claude.bin().to_string();
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(claude)];
+    // 열린 파일 soft 한도를 hard까지 올린다 (porchr#31): claude마다 파이프·기록 파일·MCP 연결을 쥐어, 터미널이 준 한도로는 수십 개에 닿는다
+    porchr_core::limits::raise_open_files_at_start();
     let hub = hub::Hub::load(paths.clone(), adapters, open_index(paths))?;
     // 에이전트에 porchr MCP 서버(맥락 보드 도구)를 붙인다: 이 바이너리의 `porchr mcp` (ADR-0020)
     match std::env::current_exe() {

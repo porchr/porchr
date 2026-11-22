@@ -1,7 +1,8 @@
 #!/bin/bash
 # 가짜 claude로 코어를 끝까지 돌려 본다. 사용량이 들지 않는다.
 # 확인: S1(CLI로), S2, S3, S4, S6, S7 일부, 권한 모드 옵션(ADR-0009), 처음 실행 답(ADR-0024: porchr setup, 정하는 순서, 처음 띄울 때 정하기),
-#       환경 변수 정리, 세션 지우기(session.delete),
+#       환경 변수 정리, 세션 지우기(session.delete. 뒤에서 지우기·지우는 중인 세션 막기·코어가 죽으면 마저 지우기 porchr#25·#11),
+#       열린 파일 한도(porchr#31: soft를 hard까지),
 #       에이전트 입출력 그대로(ADR-0023: agent_launch, pass_env, agent_output, 서브에이전트, 그림 결과, 거절 글)
 #       세션을 넘는 검색(ADR-0026: 턴이 끝나면 바로 찾힌다, 종류·범위, 보드, 서브에이전트, 에이전트 출력, 지우면 빠진다, reindex)
 #       저장 형식(ADR-0031: 실행 머리줄, 바이트 그대로, by·client, 계정 정보, 압축·raw_keep_days(ADR-0030), 모르는 형식, 섞인 세션)
@@ -2415,6 +2416,127 @@ P1B="$("$BIN" new --agent-session "$A2" --fork --cwd "$OUTB")" || fail "기록�
 [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["cwd"])' "$TMP/state/sessions/$P1B/session.json")" = "$OUTA/sub" ] || fail "기록에서 찾으면 --cwd는 쓰지 않는다"
 "$BIN" stop > /dev/null
 pass "기록을 못 읽으면 id와 --cwd로 이어받는다(--resume <id>, CLI가 알린다), 폴더가 없으면 --cwd를 알리고, 이름은 안 된다, 기록에서 찾으면 --cwd는 쓰지 않는다"
+
+# 세션 지우기를 뒤에서 (porchr#25·#11): session.delete는 지우는 중(deleting)으로 표시하고 바로 답한다. 뒤 작업이 claude를 닫고(여럿을 같이
+# 기다린다) 휴지통으로 옮긴 뒤 sessions.removed(옮긴 곳). 지우는 동안 목록에 deleting, 질문·보내기·이어받기·fork·권한 모드 바꾸기·
+# 다시 지우기는 SESSION_DELETING(1033). porchr rm은 다 지울 때까지 기다린다. 지우다 코어가 죽으면 다음에 뜰 때 마저 지운다
+"$BIN" stop > /dev/null
+# 가짜 claude가 입력이 닫힌 뒤 3초 있다가 끝난다 (진짜 claude도 닫는 데 몇 초 걸릴 수 있다)
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_DELAY=0.002 PORCHR_FAKE_EXIT_DELAY=3
+DS=()
+for i in 1 2 3 4; do DS+=("$("$BIN" new --cwd "$SANDBOX")"); done
+for s in "${DS[@]}"; do "$BIN" prompt "$s" "지울 세션" --wait > /dev/null || fail "지울 세션의 첫 턴"; done
+python3 -I - "$PORCHR_SOCKET" "$TMP/state/trash" "${DS[@]}" <<'PY' || fail "세션 지우기를 뒤에서 (위 오류)"
+import json, socket, sys, time
+sock, trash, ids = sys.argv[1], sys.argv[2], sys.argv[3:]
+gone, keep = ids[:3], ids[3]
+s = socket.socket(socket.AF_UNIX); s.connect(sock); s.settimeout(1)
+buf, nid, answers, removed, failed = b"", [0], {}, {}, []
+def send(method, params):
+    nid[0] += 1
+    s.sendall((json.dumps({"jsonrpc": "2.0", "id": nid[0], "method": method, "params": params}) + "\n").encode())
+    return nid[0]
+def pump(until, secs):
+    global buf
+    end = time.time() + secs
+    while not until() and time.time() < end:
+        try:
+            chunk = s.recv(65536)
+        except socket.timeout:
+            continue
+        assert chunk, "코어가 연결을 끊었다"
+        buf += chunk
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            m = json.loads(line)
+            if "id" in m:
+                answers[m["id"]] = m
+            elif m.get("method") == "sessions.removed":
+                removed[m["params"]["sessionId"]] = (time.time(), m["params"])
+            elif m.get("method") == "sessions.delete_failed":
+                failed.append(m["params"])
+    return until()
+def call(method, params, secs=5):
+    i = send(method, params)
+    assert pump(lambda: i in answers, secs), f"{method}: {secs}초 안에 답이 없다"
+    return answers.pop(i)
+t0 = time.time()
+reqs = [send("session.delete", {"sessionId": x}) for x in gone]
+assert pump(lambda: all(r in answers for r in reqs), 1.5), f"session.delete는 받으면 바로 답한다 (1.5초 안에 셋 다): {sorted(answers)}"
+took = time.time() - t0
+planned = {}
+for r, x in zip(reqs, gone):
+    res = answers.pop(r).get("result")
+    assert res and res["sessionId"] == x and res["trashPath"].startswith(trash + "/" + x), res
+    planned[x] = res["trashPath"]
+assert not any(x in removed for x in gone), "답은 다 지우기 전에 온다 (claude가 끝나는 데 3초)"
+ls = {i["sessionId"]: i for i in call("session.list", {})["result"]}
+assert all(ls[x].get("deleting") is True for x in gone), [ls[x] for x in gone]
+assert "deleting" not in ls[keep], ("지우지 않는 세션에는 칸이 없다", ls[keep])
+# 지우는 중인 세션은 받지 않는다 (porchr#11: 휴지통으로 가는 세션에 claude를 띄우지 않는다)
+for method, params in [("session.prompt", {"sessionId": gone[0], "text": "지우는 중에 질문"}),
+                       ("session.message.send", {"sessionId": gone[1], "text": "지우는 중에 보내기"}),
+                       ("session.fork", {"sessionId": gone[2]}),
+                       ("session.permission_mode.set", {"sessionId": gone[0], "mode": "plan"}),
+                       ("session.adopt", {"agent": "claude", "agentSession": gone[1]}),
+                       ("session.delete", {"sessionId": gone[2]})]:
+    e = call(method, params).get("error")
+    assert e and e["code"] == 1033, (method, e)
+# 다 지우면 sessions.removed (옮긴 곳과 함께). claude 닫기를 같이 기다린다: 차례로면 3 × 3초가 넘는다
+assert pump(lambda: all(x in removed for x in gone), 15), f"다 지우면 sessions.removed: {sorted(removed)} 실패 {failed}"
+assert not failed, failed
+last = max(removed[x][0] for x in gone) - t0
+assert last < 7, f"claude 닫기를 같이 기다린다 (셋에 {last:.1f}초)"
+for x in gone:
+    assert removed[x][1].get("trashPath") == planned[x], (removed[x][1], planned[x])
+ls = {i["sessionId"] for i in call("session.list", {})["result"]}
+assert not ls & set(gone) and keep in ls, ls
+print(f"      답 {took * 1000:.0f}ms, 셋 다 지움 {last:.1f}초")
+PY
+for s in "${DS[@]:0:3}"; do
+  [ -d "$TMP/state/sessions/$s" ] && fail "지운 세션 폴더가 남았다: $s"
+  [ -f "$TMP/state/trash/$s/deleted.json" ] || fail "휴지통에 deleted.json: $s"
+done
+LS="$("$BIN" ls)"; grep -q "${DS[3]}" <<<"$LS" || fail "지우지 않은 세션은 남는다: $LS"
+pass "세션 지우기를 뒤에서: 바로 답, 목록에 deleting, 질문·보내기·이어받기·fork·모드·다시 지우기는 1033, claude 닫기를 같이 기다림, sessions.removed에 옮긴 곳"
+T0="$(python3 -I -c 'import time; print(time.time())')"
+"$BIN" rm "${DS[3]}" > "$TMP/rm-wait.txt" || fail "porchr rm: $(cat "$TMP/rm-wait.txt")"
+TOOK="$(python3 -I -c 'import sys, time; print(time.time() - float(sys.argv[1]))' "$T0")"
+grep -q "^지움: ${DS[3]} → .*/state/trash/${DS[3]}$" "$TMP/rm-wait.txt" || fail "rm이 옮긴 곳을 알린다: $(cat "$TMP/rm-wait.txt")"
+[ -f "$TMP/state/trash/${DS[3]}/deleted.json" ] && [ ! -d "$TMP/state/sessions/${DS[3]}" ] || fail "rm이 끝나면 휴지통에 있다"
+python3 -I -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= 2.5 else 1)' "$TOOK" || fail "porchr rm은 claude가 끝나고 다 지울 때까지 기다린다 (${TOOK}초)"
+pass "porchr rm은 다 지울 때까지 기다린다"
+# 지우다 코어가 죽으면 (claude가 끝나기를 기다리는 동안) 다음에 뜰 때 마저 지운다
+export PORCHR_FAKE_EXIT_DELAY=8
+DK="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$DK" "코어가 죽는 동안 지울 세션" --wait > /dev/null
+rpc session.delete "{\"sessionId\":\"$DK\"}" > /dev/null || fail "지우기 받음"
+# 상태 폴더의 잠금 파일은 코어만 쥔다 (소켓에는 MCP 서버도 붙어 있다)
+CORE_PID="$(lsof -t -- "$PORCHR_STATE_DIR/core.lock" 2>/dev/null | head -1)"
+[ -n "$CORE_PID" ] || fail "코어 pid"
+kill -9 "$CORE_PID"
+for _ in $(seq 1 50); do kill -0 "$CORE_PID" 2>/dev/null || break; sleep 0.1; done
+unset PORCHR_FAKE_EXIT_DELAY
+[ -f "$TMP/state/sessions/$DK/session.json" ] || fail "claude가 끝나기 전에 죽었으니 세션 폴더는 아직 있다"
+python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("deleting") is True else 1)' "$TMP/state/sessions/$DK/session.json" || fail "지우는 중 표시는 session.json에 남는다 (다음 코어가 마저 지운다)"
+"$BIN" ls > /dev/null
+for _ in $(seq 1 100); do [ -f "$TMP/state/trash/$DK/deleted.json" ] && break; sleep 0.1; done
+[ -f "$TMP/state/trash/$DK/deleted.json" ] && [ ! -d "$TMP/state/sessions/$DK" ] || fail "다음에 뜬 코어가 마저 지운다"
+grep -q "$DK" <<<"$("$BIN" ls)" && fail "마저 지운 세션은 목록에 없다"
+"$BIN" stop > /dev/null
+pass "지우다 코어가 죽으면 다음에 뜰 때 마저 지운다"
+
+# 열린 파일 한도 (porchr#31): 코어는 뜰 때 열린 파일 soft 한도를 hard까지 올린다. soft 64로 띄운 코어도 claude가 떠 있는 세션 열셋을
+# 다룬다 (세션마다 파이프 셋·기록 파일 둘·MCP 연결 하나를 쥔다: 올리지 않으면 열 개쯤에서 claude를 못 띄운다)
+until_ok() { python3 -I -c 'import subprocess, sys; sys.exit(subprocess.run(sys.argv[2:], timeout=float(sys.argv[1]), stdout=subprocess.DEVNULL).returncode)' "$@"; }
+FD1="$(ulimit -Sn 64; "$BIN" new --cwd "$SANDBOX")" || fail "soft 64로 코어 띄우기"
+until_ok 20 "$BIN" prompt "$FD1" "열린 파일 1" --wait || fail "soft 64 코어의 첫 claude"
+for i in $(seq 2 13); do
+  FDS="$("$BIN" new --cwd "$SANDBOX")" || fail "세션 $i 만들기"
+  until_ok 20 "$BIN" prompt "$FDS" "열린 파일 $i" --wait || fail "soft 64로 띄운 코어가 claude ${i}개째를 못 띄운다 (한도를 올리지 않았다): $(tail -3 "$TMP/state/logs/core.log")"
+done
+"$BIN" stop > /dev/null
+pass "열린 파일 soft 한도 64로 띄운 코어도 claude 열셋을 띄운다 (hard까지 올린다)"
 
 E2E_PASSED=1
 echo "PASS"

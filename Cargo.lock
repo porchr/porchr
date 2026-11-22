@@ -870,6 +870,7 @@ dependencies = [
  "porchr-core",
  "porchr-proto",
  "rust-i18n",
+ "serde",
  "serde_json",
  "tokio",
  "unicode-normalization",

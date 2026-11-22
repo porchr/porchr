@@ -16,6 +16,8 @@
 //! - 턴 끝(`result`)마다 그 턴의 `session_id`를 코어에 알린다 (`conversation`). `/clear`(별칭 `/reset`·`/new`) 뒤에는 Claude가 같은
 //!   프로세스에서 새 id로 새 대화를 열어 그 턴의 `result`부터 새 id가 온다: 코어가 그 턴 끝에서 새 세션으로 가른다 (ADR-0033).
 //!   그 턴의 `conversation_reset.trigger`도 같이 알린다
+//! - 턴 끝(`result`)마다 그 턴의 토큰을 `turn_ended.tokens`로 낸다 (porchr#28, `tokens.rs`): `model_usage_since_last_result`(모델마다,
+//!   서브에이전트 몫도), 그 칸이 없는 옛 판은 `usage`(본 고리만). 토큰 합을 모르던 코어가 쓴 세션은 코어가 원본으로 같은 셈을 다시 한다
 //! - 코어가 묻고 답을 기다리는 제어 요청 (로드맵 U-b, `AgentProcess::control`): `file_suggestions`(입력창 `@` 후보, 사용자가 칠 때),
 //!   `set_permission_mode`(Shift+Tab, 사용자가 누를 때), `generate_session_title`(첫 질문을 보낼 때 한 번, persist), `rename_session`
 //!   (사용자가 이름을 바꿀 때, 프로세스가 없었으면 띄운 뒤). 요청 id마다 기다리고 읽는 쪽이 그 답을 넘긴다 (원본에는 그대로 남는다).
@@ -38,6 +40,7 @@ mod history;
 mod normalize;
 mod process;
 mod questions;
+mod tokens;
 mod tools;
 
 pub use normalize::{ClaudeNormalizer, Out};
@@ -329,6 +332,10 @@ impl AgentAdapter for ClaudeAdapter {
     fn open_sessions(&self, scope: &HistoryScope, only: Option<&str>) -> Option<std::collections::BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {
         let own = self.children.lock().unwrap().clone();
         self.store(scope)?.open_sessions(&own, only)
+    }
+
+    fn raw_tokens(&self) -> Option<Box<dyn porchr_core::adapter::RawTokens>> {
+        Some(Box::new(tokens::RawTokenCounter::default()))
     }
 
     fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>> {

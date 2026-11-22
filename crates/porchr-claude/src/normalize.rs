@@ -475,6 +475,10 @@ pub struct ClaudeNormalizer {
     limit_hit: Option<(u64, Option<String>)>,
     /// Claude Code 자기 설정 `autoContinueAtUsageLimit` (`get_settings` 답의 설정 파일들). 어디에도 없으면 None
     cli_auto_continue: Option<bool>,
+    /// 턴마다의 토큰 (porchr#28): 그 턴의 본 고리 모델을 따라가다 턴 끝에 그 턴의 몫을 `turn_ended.tokens`로
+    tokens: crate::tokens::TurnTokenCounter,
+    /// 다음 턴 끝 줄의 `model_usage_since_last_result` 모델 차례 (`process.rs`가 받은 줄 그대로에서 읽어 [`Self::result_line`]으로 넣는다)
+    since_order: Option<Vec<String>>,
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -505,7 +509,15 @@ impl ClaudeNormalizer {
             rejected: None,
             limit_hit: None,
             cli_auto_continue: None,
+            tokens: Default::default(),
+            since_order: None,
         }
+    }
+
+    /// 받은 턴 끝(`result`) 줄 그대로: 그 턴의 모델마다의 토큰을 CLI가 준 차례로 (읽은 `Value`는 이름 차례로 다시 늘어놓는다, porchr#28).
+    /// 그 줄을 [`Self::on_out`]에 넘기기 바로 전에 부른다
+    pub fn result_line(&mut self, line: &str) {
+        self.since_order = crate::tokens::since_order(line);
     }
 
     /// porchr가 보낸 글 (`process.rs`와 같이 쥔다)
@@ -589,6 +601,7 @@ impl ClaudeNormalizer {
                 // 모델이 바뀌면 effort도 바뀔 수 있다 (모델마다 기본값·지원이 다르다). 바뀜은 `init`의 모델로 본다: 답한 모델이
                 // 달라진 것(plan 모드)은 아니다
                 let before = self.model.init.clone();
+                self.tokens.init(str_of(v, "model"));
                 let mut outs: Vec<Out> = self.init(v).into_iter().map(Out::Event).collect();
                 if before.is_some() && before.as_deref() != str_of(v, "model") {
                     outs.push(Out::Request(GET_SETTINGS));
@@ -637,6 +650,9 @@ impl ClaudeNormalizer {
                 // 본 에이전트의 답이 쓴 모델이 머리줄의 모델, 그 답의 usage가 문맥 사용량 (로드맵 U-c)
                 let model = if sub { None } else { self.answered_by(v) };
                 let context = if sub { None } else { self.answer_context(v) };
+                if !sub {
+                    self.tokens.answer(str_of(&v["message"], "model"));
+                }
                 let mut outs: Vec<Out> = model.map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect();
                 outs.extend(self.assistant(v, sub).into_iter().map(Out::Event));
                 outs.extend(context.map(|u| Out::Event(EventBody::UsageUpdate(u))));
@@ -1090,7 +1106,7 @@ impl ClaudeNormalizer {
             num_turns: v["num_turns"].as_u64(),
             cost_estimate_usd: v["total_cost_usd"].as_f64(),
             errors: (!errors.is_empty()).then_some(errors),
-            tokens: None,
+            tokens: self.tokens.result(v, self.since_order.take().as_deref()),
         }));
         self.streamed.clear();
         self.streaming_id = None;
@@ -2971,6 +2987,135 @@ mod tests {
         ("slash_commands", &[16, 0, 0]),
         ("subagent_image", &[5200]),
     ];
+
+    /// 턴마다의 토큰 (porchr#28), 녹음 전부로 두 판: 그 턴의 몫을 알리는 판은 턴 끝마다 `turn_ended.tokens`가 그 result의
+    /// `model_usage_since_last_result` 그대로 (모델마다·비용·준 차례), 그 칸을 뺀 판(옛 Claude Code)은 `usage`를 그 턴에 답한 본 에이전트의
+    /// 모델에 비용 없이 `mainLoopOnly`. 원본으로 다시 세는 것(`RawTokenCounter`)도 같은 값을 낸다. 사용자 기록(`PORCHR_TEST_SESSIONS_DIR`)도
+    #[test]
+    fn turn_tokens_from_recordings() {
+        use porchr_core::adapter::RawTokens;
+        use porchr_proto::{ModelTokens, TurnTokens};
+        #[derive(serde::Deserialize)]
+        struct Line {
+            dir: String,
+            msg: Option<Box<serde_json::value::RawValue>>,
+        }
+        let (mut counted, mut with_since) = (0, 0);
+        for strip in [false, true] {
+            for path in fixture_paths().into_iter().chain(user_raw_paths()) {
+                let name = path.file_stem().unwrap().to_string_lossy().to_string();
+                let mut n = ClaudeNormalizer::new(PathBuf::from("/work/sandbox"), Arc::new(AtomicBool::new(false)));
+                let mut raw = crate::tokens::RawTokenCounter::default();
+                // 시험이 따로 따라가는 그 턴의 본 고리 모델 (옛 판의 기대값)
+                let (mut turn_model, mut now_model): (Option<String>, Option<String>) = (None, None);
+                for line in recorded_lines(&path) {
+                    let l: Line = serde_json::from_str(&line).unwrap();
+                    match l.dir.as_str() {
+                        "run" => {
+                            let h: porchr_proto::store::RunHeader = serde_json::from_str(&line).unwrap();
+                            // 새로 띄운 실행은 새 프로세스 (`/clear`로 넘어온 실행은 같은 프로세스가 잇는다)
+                            if h.cleared_from.is_none() {
+                                (turn_model, now_model) = (None, None);
+                                n = ClaudeNormalizer::new(PathBuf::from("/work/sandbox"), Arc::new(AtomicBool::new(false)));
+                            }
+                            raw.run(&h);
+                            continue;
+                        }
+                        "out" => {}
+                        _ => continue,
+                    }
+                    let Some(msg) = l.msg else { continue };
+                    let mut text = msg.get().to_string();
+                    let Ok(mut v) = serde_json::from_str::<Value>(&text) else { continue };
+                    let is_result = v["type"] == "result";
+                    if strip && is_result && v.get("model_usage_since_last_result").is_some() {
+                        v.as_object_mut().unwrap().remove("model_usage_since_last_result");
+                        text = v.to_string();
+                    }
+                    let ours = raw.out(&text);
+                    if is_result {
+                        n.result_line(&text);
+                    }
+                    let live: Vec<Option<TurnTokens>> = n.on_out(&v).into_iter().filter_map(|o| match o {
+                        Out::Event(B::TurnEnded(t)) => Some(t.tokens),
+                        _ => None,
+                    }).collect();
+                    match (v["type"].as_str(), v["subtype"].as_str()) {
+                        (Some("system"), Some("init")) => now_model = v["model"].as_str().map(String::from).or(now_model),
+                        (Some("assistant"), _) if v["parent_tool_use_id"].is_null() => {
+                            if let Some(m) = v["message"]["model"].as_str().filter(|m| !m.is_empty() && *m != "<synthetic>") {
+                                (turn_model, now_model) = (Some(m.to_string()), Some(m.to_string()));
+                            }
+                        }
+                        _ => {}
+                    }
+                    if !is_result {
+                        assert_eq!(ours, None, "{name}: 턴 끝 줄만");
+                        continue;
+                    }
+                    assert_eq!(live.len(), 1, "{name}: 턴 끝 하나");
+                    let got = live[0].clone();
+                    assert_eq!(ours, got, "{name}: 원본으로 다시 센 것이 실시간과 같다");
+                    let model = turn_model.take().or(now_model.clone());
+                    match (v.get("model_usage_since_last_result"), &got) {
+                        (Some(since), _) => {
+                            with_since += 1;
+                            let since = since.as_object().unwrap();
+                            let want: Vec<&String> = since.keys().filter(|k| {
+                                let u = &since[*k];
+                                ["inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"].iter().any(|f| u[*f].as_u64().unwrap_or(0) > 0)
+                                    || u["costUSD"].as_f64().is_some_and(|c| c > 0.0)
+                            }).collect();
+                            let Some(t) = got else {
+                                assert!(want.is_empty(), "{name}: 몫이 있으면 tokens {since:?}");
+                                continue;
+                            };
+                            assert!(!t.main_loop_only, "{name}");
+                            // 준 차례: 받은 줄에서 그 칸 뒤의 이름 자리
+                            let at = text.find("model_usage_since_last_result").unwrap();
+                            let pos = |m: &str| text[at..].find(&format!("\"{m}\"")).unwrap();
+                            assert!(t.models.windows(2).all(|w| pos(&w[0].model) < pos(&w[1].model)), "{name}: 준 차례 {t:?}");
+                            assert_eq!(t.models.len(), want.len(), "{name}: 모두 0인 모델만 빠진다");
+                            for m in &t.models {
+                                let u = &since[&m.model];
+                                assert_eq!(
+                                    (m.input_tokens, m.output_tokens, m.cache_read_tokens, m.cache_write_tokens, m.cost_usd),
+                                    (
+                                        u["inputTokens"].as_u64().unwrap_or(0),
+                                        u["outputTokens"].as_u64().unwrap_or(0),
+                                        u["cacheReadInputTokens"].as_u64().unwrap_or(0),
+                                        u["cacheCreationInputTokens"].as_u64().unwrap_or(0),
+                                        u["costUSD"].as_f64()
+                                    ),
+                                    "{name}: {}",
+                                    m.model
+                                );
+                            }
+                            counted += 1;
+                        }
+                        (None, got) => {
+                            let u = &v["usage"];
+                            let f = |k: &str| u[k].as_u64().unwrap_or(0);
+                            let want = ModelTokens {
+                                model: model.unwrap_or_else(|| "?".into()),
+                                input_tokens: f("input_tokens"),
+                                output_tokens: f("output_tokens"),
+                                cache_read_tokens: f("cache_read_input_tokens"),
+                                cache_write_tokens: f("cache_creation_input_tokens"),
+                                cost_usd: None,
+                            };
+                            let zero = want.input_tokens + want.output_tokens + want.cache_read_tokens + want.cache_write_tokens == 0;
+                            let want = (!zero).then(|| TurnTokens { models: vec![want], main_loop_only: true });
+                            assert_eq!(got, &want, "{name}: 옛 판은 본 고리의 usage를 그 턴의 모델에");
+                            counted += usize::from(want.is_some());
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("센 턴 {counted}, 몫을 알린 턴 끝 {with_since}");
+        assert!(counted > 30 && with_since > 20, "녹음에 턴이 있다: {counted} {with_since}");
+    }
 
     /// 녹음 전부를 받은 시각대로 돌린다: 턴마다 값은 늘어나기만 하고, 턴의 마지막 값은 위 표와 같고, 조각보다 적게 낸다.
     /// 사용자 기록(`PORCHR_TEST_SESSIONS_DIR`)은 늘어나기만 하는지만 보고 턴 끝 값을 찍는다

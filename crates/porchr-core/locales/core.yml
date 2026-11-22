@@ -814,3 +814,6 @@ rewind.late:
 rewind.late_notice:
   en: "The agent rewound the stopped prompt (seq %{seq}) out of its conversation, but the next turn had already started, so it was not taken out of the conversation view: the agent no longer knows that prompt"
   ko: "에이전트가 멈춘 턴의 글(seq %{seq})을 대화에서 되감았지만 그사이 다음 턴이 열려 대화 창에서 빼지 않았다 (에이전트는 그 글을 모른다)"
+rewind.late_timeout_notice:
+  en: "The agent rewound the stopped prompt (seq %{seq}) out of its conversation only after porchr had stopped waiting for its answer, so it was not taken out of the conversation view: the agent no longer knows that prompt"
+  ko: "에이전트가 멈춘 턴의 글(seq %{seq})을 기다리는 시간이 지난 뒤에 대화에서 되감아 대화 창에서 빼지 않았다 (에이전트는 그 글을 모른다)"

@@ -100,6 +100,9 @@ pub mod method {
     pub const BOARD_SECTION_REMOVE: &str = "board.section_remove";
     /// 세션을 넘어 찾는다 (ADR-0026). params: [`SearchParams`](crate::rpc::SearchParams), result: [`SearchResult`](crate::rpc::SearchResult)
     pub const SEARCH_QUERY: &str = "search.query";
+    /// 사용자가 보낸 글 (입력창에서 앞·뒤 보낸 글 불러오기, 보낸 글 찾기 창). 기준 세션의 글이 먼저 온다.
+    /// params: [`PromptHistoryParams`](crate::rpc::PromptHistoryParams), result: [`PromptHistoryResult`](crate::rpc::PromptHistoryResult)
+    pub const PROMPT_HISTORY_LIST: &str = "prompt_history.list";
     /// 에이전트마다 가장 최근의 구독 사용률 (로드맵 U-c): 코어가 모든 세션의 `rate_limit` 이벤트에서 모은다 (코어가 다시 떠도 남는다).
     /// 에이전트가 아직 한 번도 알리지 않았으면 그 에이전트는 없다. 부르면 코어가 떠 있는 에이전트 CLI에 새 값을 묻는다 (로드맵 U-g, 간격 안에는
     /// 묻지 않는다): 기본은 지금 값을 바로 돌려주고 새 값은 `usage.changed`로, `wait`면 물은 답을 몇 초까지 기다린 뒤 돌려준다.
@@ -1362,6 +1365,72 @@ pub struct SearchSpan {
     pub end: usize,
 }
 
+/// `prompt_history.list`의 범위
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptHistoryScope {
+    /// 기준 세션에서 보낸 글만
+    Session,
+    /// 기준 세션과 폴더(`cwd`)가 같은 세션들에서 보낸 글 (그 아래 폴더는 넣지 않는다). 입력창의 앞·뒤 보낸 글이 쓴다
+    #[default]
+    Folder,
+    /// 모든 세션
+    All,
+}
+
+/// `prompt_history.list`: 사용자가 porchr로 보낸 글. 넣는 것은 사용자가 보내 코어가 받은 글 그대로다 (어느 클라이언트로 보냈든,
+/// 슬래시 명령도). 다른 세션·에이전트가 보낸 글(세션 우편함·흐름 보고·CLI 자체의 세션끼리 메시지)과 사용량 한도 뒤 porchr가 이어 간 글은
+/// 사용자가 보낸 글이 아니라 넣지 않는다. 에이전트 CLI가 따로 남기는 기록(Claude Code `~/.claude/history.jsonl`)은 읽지 않는다
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptHistoryParams {
+    /// 기준 세션 (앞 4글자 이상이 겹치지 않으면 줄여 써도 된다): 이 세션의 글이 먼저 오고, 범위 `folder`의 폴더는 이 세션의 폴더다
+    pub session_id: String,
+    /// 없으면 `folder`
+    #[serde(default)]
+    pub scope: PromptHistoryScope,
+    /// 찾는 말 (`search.query`와 같은 뜻: 글자 그대로, 대소문자는 가리지 않는다, 띄어 쓴 말은 모두 든 것, `"…"`는 한 말).
+    /// 없거나 비었으면 모두
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// 최대 수. 없으면 100, 많아야 1000
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+/// `prompt_history.list`의 결과
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptHistoryResult {
+    /// 기준 세션의 글(새 것부터) 다음 범위 안 다른 세션들의 글(새 것부터, 같은 때면 세션 id 차례). 같은 글(글자 하나까지 같은)은 앞의 하나만.
+    /// 코어가 받은 글은 그 `session.prompt`의 답 뒤 바로 든다 (턴이 도는 중이어도). 지우는 중이거나 지운 세션의 글은 없다
+    pub items: Vec<PromptHistoryItem>,
+    /// `limit`보다 더 있다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
+    /// 코어가 아직 색인을 따라잡는 중이라 덜 찾았을 수 있다 (색인을 처음 만들거나 다시 만들 때)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub indexing: bool,
+}
+
+/// 사용자가 보낸 글 하나
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptHistoryItem {
+    pub session_id: String,
+    /// 그 글의 이벤트(`user_message_chunk`) seq
+    pub seq: u64,
+    /// 보낸 시각 (유닉스 밀리초)
+    pub ts: u64,
+    /// 보낸 글 그대로 (자르지 않는다, 줄바꿈도 그대로)
+    pub text: String,
+    /// 그 세션이 일한 폴더
+    pub cwd: String,
+    /// 세션 이름 (세션 목록의 `title`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1381,6 +1450,21 @@ mod tests {
         assert_eq!((p.cwd.as_deref(), p.session_id.as_deref(), p.limit), (Some("/w"), Some("b4ca"), Some(10)));
         let p: SearchParams = serde_json::from_value(json!({"query": "x"})).unwrap();
         assert!(p.kinds.is_empty() && p.limit.is_none());
+    }
+
+    #[test]
+    fn prompt_history_params_default_to_the_folder_and_reject_unknown_scopes() {
+        let p: PromptHistoryParams = serde_json::from_value(json!({"sessionId": "b4ca"})).unwrap();
+        assert_eq!((p.session_id.as_str(), p.scope, p.query.as_deref(), p.limit), ("b4ca", PromptHistoryScope::Folder, None, None));
+        let p: PromptHistoryParams = serde_json::from_value(json!({"sessionId": "b4ca", "scope": "all", "query": "보드", "limit": 5})).unwrap();
+        assert_eq!((p.scope, p.query.as_deref(), p.limit), (PromptHistoryScope::All, Some("보드"), Some(5)));
+        assert!(serde_json::from_value::<PromptHistoryParams>(json!({"sessionId": "b4ca", "scope": "everywhere"})).is_err(), "모르는 범위는 받지 않는다");
+        let r = PromptHistoryResult {
+            items: vec![PromptHistoryItem { session_id: "s".into(), seq: 3, ts: 1, text: "첫 줄\n둘째 줄".into(), cwd: "/w".into(), title: None }],
+            more: false,
+            indexing: false,
+        };
+        assert_eq!(serde_json::to_value(r).unwrap(), json!({"items": [{"sessionId": "s", "seq": 3, "ts": 1, "text": "첫 줄\n둘째 줄", "cwd": "/w"}]}));
     }
 
     #[test]

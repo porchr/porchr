@@ -906,13 +906,14 @@ mod tests {
         hub.prompt(&c, "질문".into(), &ui).unwrap();
         turn_end(&agent.sink(1), &c.id);
         hub.sessions.lock().unwrap().remove(&c.id);
+        // 지운 세션처럼: 목록에서 빠진 세션은 휴지통으로 옮겨 지운 세션이다 (그 claude의 늦은 작업이 정리 뒤에 세션 폴더를 다시 만들지 않게)
+        c.mark_removed();
         let n = hub.list().len();
         assert_eq!(hub.fork(&c).unwrap_err().code, code::SESSION_NOT_FOUND);
         assert_eq!((hub.list().len(), c.info().forked_to.len()), (n, 0));
-        // 지우는 중인 세션 (porchr#25: 다 지울 때까지 목록에 남는다): SESSION_DELETING, 아무것도 만들지 않는다
+        // 지우는 중인 세션 (porchr#25: 다 지울 때까지 목록에 남는다): SESSION_DELETING, 아무것도 만들지 않는다. 지우는 중인지는 대화를 보기
+        // 전에 보므로 질문 없이 표시만 한다 (질문하면 claude를 띄워 늦은 작업이 정리 뒤에 세션 폴더를 다시 만들 수 있다)
         let d = hub.create("claude", work.to_str().unwrap(), Some("manual".into())).unwrap();
-        hub.prompt(&d, "질문".into(), &ui).unwrap();
-        turn_end(&agent.sink(2), &d.id);
         d.set_deleting(true);
         let n = hub.list().len();
         assert_eq!(hub.fork(&d).unwrap_err().code, code::SESSION_DELETING);

@@ -12,6 +12,7 @@
 #       구독 사용량 모으기(로드맵 U-c: usage.get·usage.changed·usage.json·porchr usage, 모델 표시 이름 modelName), 머리줄 ctx를 첫 답부터·구독 사용량 새로 고침(로드맵 U-g: get_context_usage, 구독·usage.get 때 get_usage)
 #       에이전트 세션 이어받기·fork(ADR-0038: 목록, 이어받기·앞 대화, taken, 다른 곳에서 열림 → fork, session.fork, 다시 fork, 기록 없음, 출처와 옛 세션 채우기 porchr#10)
 #       보낸 글 목록(porchr#26: prompt_history.list, 사용자가 보낸 글만·이 세션 먼저·같은 글 하나·범위·찾는 말·턴이 도는 중에도)
+#       멈춘 턴 되감기(porchr#27: allowRewind로 멈춘 턴의 글을 되돌리는 조건, rewind_conversation 대상, turn_rewound, 되감지 못하면 그대로)
 # 섞인 세션(옛 porchr로 쓰고 새 porchr로 이어가기)은 PORCHR_OLD_BIN=<이 묶음 전 porchr 바이너리>일 때만 (이름이 porchr여야 데몬을 띄운다)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
 set -euo pipefail
@@ -2615,6 +2616,109 @@ R="$(hist "{\"sessionId\":\"$HA\"}")" || fail "지운 뒤 목록"
 "$BIN" stop > /dev/null
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$TMP/state"
 pass "보낸 글 목록: 턴이 도는 중에도 받은 글은 바로, 지운 세션의 글은 빠진다"
+
+# 멈춘 턴의 글을 입력창으로 (porchr#27): 사용자가 멈추며 allowRewind(입력창이 비었다)를 실었고, session.prompt로 연 턴이고, 그 글 뒤 에이전트
+# 글·도구 호출이 없고(생각만은 없는 것으로 본다), 쌓인 글이 없으면 코어가 claude의 대화를 그 글 앞으로 되감고(제어 요청 rewind_conversation,
+# 대상은 그 글의 되돌림 uuid) 그 턴의 turn_ended 뒤에 turn_rewound(promptSeq·text)를 낸다. 이벤트·원본·보낸 글 목록에는 그대로 남는다.
+# 아니면 지금처럼 둔다: 글이 나온 뒤, allowRewind 없이(CLI), 받은 글로 연 턴, 쌓인 글이 있을 때, 되감기를 모르는 CLI, 되감지 못했다는 답
+"$BIN" stop > /dev/null
+STATE_BEFORE_RW="$PORCHR_STATE_DIR"
+export PORCHR_SOCKET="$TMP/core-rw.sock" PORCHR_STATE_DIR="$TMP/state-rw"
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/rewind.jsonl" PORCHR_FAKE_DELAY=0.03
+export PORCHR_FAKE_CONTROL_LOG="$TMP/control-rw.log" PORCHR_FAKE_OUT_LOG="$TMP/fake-out-rw.log"
+mkdir -p "$SANDBOX/rw" "$SANDBOX/rw-from"
+RW="$("$BIN" new --cwd "$SANDBOX/rw")"
+RWF="$("$BIN" new --cwd "$SANDBOX/rw-from")"
+ev_count() { "$BIN" events "$1" | grep -c "\"kind\":\"$2\"" || true; }
+# 그 종류의 이벤트가 n개보다 많아질 때까지 (최대 10초)
+wait_more() { for _ in $(seq 200); do [ "$(ev_count "$1" "$2")" -gt "$3" ] && return 0; sleep 0.05; done; return 1; }
+rewinds_asked() { grep -c '"subtype": "rewind_conversation"' "$TMP/control-rw.log" 2>/dev/null || true; }
+cancel_rw() { rpc session.cancel "{\"sessionId\":\"$1\",\"allowRewind\":true}" > /dev/null; }
+# 생각이 나오는 동안(글은 아직) 멈춘다: 이 세션의 생각 조각이 하나 더 나오면 멈추기
+stop_in_thought() {
+  local t0 m0; t0="$(ev_count "$1" agent_thought_chunk)"; m0="$(ev_count "$1" agent_message_chunk)"
+  wait_more "$1" agent_thought_chunk "$t0" || fail "되감기 $3: 생각이 나온다"
+  [ "$(ev_count "$1" agent_message_chunk)" = "$m0" ] || fail "되감기 $3: 아직 글이 없어야 시험이 뜻이 있다"
+  $2 "$1" > /dev/null || fail "되감기 $3: 멈추기"
+  wait_state "$1" idle || fail "되감기 $3: 멈춘 뒤 쉼"
+}
+# ① 생각만 나온 뒤 멈춤 → 되감는다
+"$BIN" prompt "$RW" "기억할 낱말은 파인애플" > /dev/null || fail "되감기 ①: 질문"
+stop_in_thought "$RW" cancel_rw ①
+[ "$(ev_count "$RW" turn_rewound)" = 1 ] || fail "되감기 ①: 생각만 나온 턴을 allowRewind로 멈추면 turn_rewound: $("$BIN" events "$RW" | tail -5)"
+"$BIN" events "$RW" > "$TMP/rw-ev1.jsonl"
+python3 -I - "$TMP/rw-ev1.jsonl" "$TMP/fake-out-rw.log" "$TMP/control-rw.log" <<'PY' || fail "되감기 ①: 이벤트·되감은 대상"
+import json, sys
+evs = [json.loads(l) for l in open(sys.argv[1])]
+users = [e for e in evs if e["kind"] == "user_message_chunk" and e["payload"]["content"].get("text") == "기억할 낱말은 파인애플"]
+assert len(users) == 1, "사용자 글은 이벤트에 남는다"
+rw = [e for e in evs if e["kind"] == "turn_rewound"]
+assert len(rw) == 1 and rw[0]["payload"]["text"] == "기억할 낱말은 파인애플", rw
+assert rw[0]["payload"]["promptSeq"] == users[0]["seq"], ("promptSeq는 그 글의 user_message_chunk", rw, users[0]["seq"])
+ends = [e for e in evs if e["kind"] == "turn_ended" and e["seq"] > users[0]["seq"]]
+assert ends and ends[0]["payload"]["stopReason"] == "cancelled" and ends[0]["seq"] < rw[0]["seq"], ("turn_rewound는 그 턴의 turn_ended 뒤", ends, rw)
+assert not [e for e in evs if e["kind"] == "user_message_chunk" and e["seq"] > users[0]["seq"]], "되감은 뒤 다음 글은 아직 없다"
+# 되감은 대상은 그 글의 되돌림(--replay-user-messages) uuid
+replays = [m for m in map(json.loads, open(sys.argv[2])) if m.get("type") == "user" and m.get("isReplay")
+           and json.dumps(m.get("message"), ensure_ascii=False).find("기억할 낱말은 파인애플") >= 0]
+asks = [r for r in map(json.loads, open(sys.argv[3])) if r["subtype"] == "rewind_conversation"]
+assert len(replays) == 1 and len(asks) == 1, (replays, asks)
+assert asks[0]["request"]["target_message_uuid"] == replays[0]["uuid"], (asks, replays)
+PY
+grep -q 'rewind_conversation' "$TMP/state-rw/sessions/$RW/raw.jsonl" || fail "되감기 ①: 보낸 제어 요청은 원본에 남는다"
+R="$(rpc prompt_history.list "{\"sessionId\":\"$RW\",\"scope\":\"session\"}")" || fail "되감기 ①: 보낸 글 목록"
+grep -q "기억할 낱말은 파인애플" <<<"$R" || fail "되감기 ①: 되돌린 글은 보냈던 글이라 보낸 글 목록에 남는다: $R"
+"$BIN" prompt "$RW" "다음 질문" --wait > "$TMP/rw2.txt" || fail "되감기 ①: 되감은 뒤 다음 턴"
+grep -q "답 2의 줄 30" "$TMP/rw2.txt" || fail "되감기 ①: 되감은 뒤 다음 턴이 끝까지: $(tail -3 "$TMP/rw2.txt")"
+pass "멈춘 턴 되감기: 생각만 나온 턴을 allowRewind로 멈추면 그 글의 되돌림 uuid로 되감고 turn_ended 뒤 turn_rewound, 기록·원본·보낸 글 목록에는 남는다"
+# ② 글이 나온 뒤 멈춤 → 그대로 (코어는 되감기를 묻지도 않는다)
+M0="$(ev_count "$RW" agent_message_chunk)"
+"$BIN" prompt "$RW" "글이 나온 뒤 멈춤" > /dev/null || fail "되감기 ②: 질문"
+wait_more "$RW" agent_message_chunk "$M0" || fail "되감기 ②: 글이 나온다"
+cancel_rw "$RW" || fail "되감기 ②: 멈추기"
+wait_state "$RW" idle || fail "되감기 ②: 쉼"
+[ "$(ev_count "$RW" turn_rewound)" = 1 ] && [ "$(rewinds_asked)" = 1 ] || fail "되감기 ②: 글이 나온 뒤 멈추면 되감지 않는다"
+# ③ allowRewind 없이 (porchr cancel) → 그대로
+"$BIN" prompt "$RW" "allowRewind 없이" > /dev/null || fail "되감기 ③: 질문"
+stop_in_thought "$RW" "$BIN cancel" ③
+[ "$(ev_count "$RW" turn_rewound)" = 1 ] && [ "$(rewinds_asked)" = 1 ] || fail "되감기 ③: allowRewind 없이 멈추면 되감지 않는다"
+# ④ 다른 세션이 보낸 글로 연 턴 → 그대로
+"$BIN" send "$RW" "받은 글로 연 턴" --from "$RWF" > /dev/null || fail "되감기 ④: 보내기"
+stop_in_thought "$RW" cancel_rw ④
+[ "$(ev_count "$RW" turn_rewound)" = 1 ] && [ "$(rewinds_asked)" = 1 ] || fail "되감기 ④: 받은 글로 연 턴은 되감지 않는다"
+# ⑤ 쌓인 글이 있을 때 → 그대로, 쌓인 글로 다음 턴
+"$BIN" prompt "$RW" "쌓인 글이 있을 때" > /dev/null || fail "되감기 ⑤: 질문"
+T0="$(ev_count "$RW" agent_thought_chunk)"
+wait_more "$RW" agent_thought_chunk "$T0" || fail "되감기 ⑤: 생각이 나온다"
+"$BIN" send "$RW" "쌓인 글" --from "$RWF" > /dev/null || fail "되감기 ⑤: 턴 중에 보내기"
+E0="$(ev_count "$RW" turn_ended)"
+cancel_rw "$RW" || fail "되감기 ⑤: 멈추기"
+wait_more "$RW" turn_ended "$((E0 + 1))" || fail "되감기 ⑤: 쌓인 글로 다음 턴이 끝난다"
+wait_state "$RW" idle || fail "되감기 ⑤: 쉼"
+[ "$(ev_count "$RW" turn_rewound)" = 1 ] && [ "$(rewinds_asked)" = 1 ] || fail "되감기 ⑤: 쌓인 글이 있으면 되감지 않는다"
+pass "멈춘 턴 되감기: 글이 나온 뒤·allowRewind 없이·받은 글로 연 턴·쌓인 글이 있을 때는 되감지 않는다"
+# ⑥ 되감기를 모르는 CLI (오류 답) → 그대로, 다음 턴은 돈다. 코어를 다시 띄워도 앞의 turn_rewound는 기록에 있다
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_OLD_CLI=1
+"$BIN" prompt "$RW" "되감기를 모르는 CLI" > /dev/null || fail "되감기 ⑥: 질문"
+stop_in_thought "$RW" cancel_rw ⑥
+[ "$(rewinds_asked)" = 2 ] || fail "되감기 ⑥: 조건이 맞으면 되감기를 묻는다 ($(rewinds_asked))"
+[ "$(ev_count "$RW" turn_rewound)" = 1 ] || fail "되감기 ⑥: CLI가 오류로 답하면 되감지 않는다"
+"$BIN" prompt "$RW" "그다음 질문" --wait > "$TMP/rw6.txt" || fail "되감기 ⑥: 다음 턴"
+grep -q "답 2의 줄 30" "$TMP/rw6.txt" || fail "되감기 ⑥: 되감지 못한 뒤 다음 턴: $(tail -3 "$TMP/rw6.txt")"
+unset PORCHR_FAKE_OLD_CLI
+# ⑦ 되감지 못했다는 답 (rewound: false, 진짜의 target_not_found 모양) → 그대로
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_REWIND_FAIL=1
+"$BIN" prompt "$RW" "되감지 못했다는 답" > /dev/null || fail "되감기 ⑦: 질문"
+stop_in_thought "$RW" cancel_rw ⑦
+[ "$(rewinds_asked)" = 3 ] && [ "$(ev_count "$RW" turn_rewound)" = 1 ] || fail "되감기 ⑦: rewound false면 되감지 않는다 ($(rewinds_asked))"
+"$BIN" prompt "$RW" "그다음 질문 둘" --wait > /dev/null || fail "되감기 ⑦: 다음 턴"
+unset PORCHR_FAKE_REWIND_FAIL
+pass "멈춘 턴 되감기: CLI가 오류로 답하거나 되감지 못했다고 답하면 그대로, 다음 턴은 돈다, 앞의 turn_rewound는 다시 띄운 코어의 기록에도"
+"$BIN" stop > /dev/null
+unset PORCHR_FAKE_DELAY PORCHR_FAKE_CONTROL_LOG PORCHR_FAKE_OUT_LOG
+export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$STATE_BEFORE_RW"
 
 E2E_PASSED=1
 echo "PASS"

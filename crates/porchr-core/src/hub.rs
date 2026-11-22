@@ -1507,21 +1507,36 @@ impl Hub {
         }
     }
 
-    /// 지난 코어가 지우다 꺼진 세션(`session.json` `deleting`)을 마저 지운다 (코어가 뜰 때, porchr#25). sub 먼저, 하나씩 (프로세스가 없어
-    /// 빠르다). 못 지우면 표시를 풀고 코어 기록에 남긴다 (`sessions.delete_failed`도). 돌려주는 값: 마저 지울 세션 수
+    /// 지난 코어가 지우다 꺼진 세션(`session.json` `deleting`)을 마저 지운다 (코어가 뜰 때, porchr#25). 받을 때와 같은 차례로: 지우는 중인 main과
+    /// 그 아래 지우는 중인 sub를 한 묶음으로 sub 먼저(만든 차례) 지우고, sub 하나를 못 지우면 거기서 멈춰 남은 sub와 main의 표시를 푼다
+    /// ([`Self::run_delete`]). 부모가 지우는 중이 아닌 sub는 따로. 묶음은 하나씩 (프로세스가 없어 빠르다). 못 지우면 표시를 풀고 코어 기록과
+    /// `sessions.delete_failed`로 알린다. 돌려주는 값: 마저 지울 세션 수
     pub fn resume_deletes(&self) -> usize {
-        let mut left: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().filter(|s| s.deleting()).cloned().collect();
+        let left: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().filter(|s| s.deleting()).cloned().collect();
         let n = left.len();
         let Some(hub) = self.me.upgrade().filter(|_| n > 0) else { return n };
-        left.sort_by_key(|s| (s.parent_id().is_none(), s.created_ts));
+        // 코어가 뜰 때 부모는 늘 목록의 main이다 (없거나 sub인 부모는 [`Self::load`]가 지웠다)
+        let deleting = |id: &str| left.iter().any(|x| x.id == id);
+        let mut mains: Vec<Arc<Session>> = left.iter().filter(|s| s.parent_id().is_none_or(|p| !deleting(&p))).cloned().collect();
+        mains.sort_by_key(|s| s.created_ts);
+        let jobs: Vec<DeleteJob> = mains
+            .into_iter()
+            .map(|main| {
+                let mut subs: Vec<Arc<Session>> = left.iter().filter(|c| c.parent_id().as_deref() == Some(main.id.as_str())).cloned().collect();
+                subs.sort_by_key(|c| c.created_ts);
+                let subs = subs.into_iter().map(|c| {
+                    let dest = self.trash_dest(&c.id);
+                    (c, dest)
+                });
+                DeleteJob { dest: self.trash_dest(&main.id), subs: subs.collect(), main }
+            })
+            .collect();
         tokio::spawn(async move {
-            for s in left {
-                plog!("{}", t!("hub.delete_resumed", id = s.id));
-                let planned = hub.trash_dest(&s.id);
-                hub.stop_for_delete(&s).await;
-                if let Err(e) = hub.finish_delete(&s, &planned).await {
-                    hub.fail_delete(&s, e.code, e.message);
+            for job in jobs {
+                for s in job.subs.iter().map(|(c, _)| c).chain(std::iter::once(&job.main)) {
+                    plog!("{}", t!("hub.delete_resumed", id = s.id));
                 }
+                let _ = hub.run_delete(job).await;
             }
         });
         n
@@ -3639,6 +3654,65 @@ mod tests {
         }
         assert!(spawn_failed_text(&emfile, 7, porchr_proto::Lang::Ko).contains("열린 파일"));
         assert!(spawn_failed_text(&emfile, 7, porchr_proto::Lang::En).contains("open file"));
+    }
+
+    /// porchr#25: 다음 코어가 마저 지울 때도 같이 지우던 차례로: 지우는 중인 main 아래 지우는 중인 sub 먼저, 하나를 못 지우면 거기서 멈추고
+    /// 남은 sub와 main의 표시를 푼다 (모두 delete_failed). 부모가 지우는 중이 아닌 sub와 다른 묶음은 따로 지운다
+    #[tokio::test]
+    async fn resuming_deletes_keeps_the_order_of_deleting_with_subs() {
+        use porchr_proto::rpc::DeleteChildren;
+        let paths = temp_paths();
+        let root = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&root).unwrap();
+        let cwd = root.to_str().unwrap();
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(3));
+        let (m, m1, m2, x, x1, b) = {
+            let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(MemIndex::default())).unwrap();
+            let m = hub.create("claude", cwd, None).unwrap();
+            let m1 = hub.create_in("claude", cwd, None, Some(&m.id)).unwrap();
+            tick();
+            let m2 = hub.create_in("claude", cwd, None, Some(&m.id)).unwrap();
+            let x = hub.create("claude", cwd, None).unwrap();
+            let x1 = hub.create_in("claude", cwd, None, Some(&x.id)).unwrap();
+            let b = hub.create("claude", cwd, None).unwrap();
+            // 받고 뒤 작업이 돌기 전에 꺼졌다: main과 sub를 같이, sub 하나만, 다른 main
+            for s in [&m, &x1, &b] {
+                let _ = hub.accept_delete(s, DeleteChildren::With).unwrap();
+            }
+            (m.id.clone(), m1.id.clone(), m2.id.clone(), x.id.clone(), x1.id.clone(), b.id.clone())
+        };
+        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(MemIndex::default())).unwrap();
+        // 첫 sub의 폴더가 없어 옮기지 못한다
+        std::fs::remove_dir_all(paths.sessions_dir().join(&m1)).unwrap();
+        let mut changes = hub.changes_tx.subscribe();
+        assert_eq!(hub.resume_deletes(), 5);
+        let ended = |got: &[SessionChange]| {
+            got.iter()
+                .filter_map(|c| match c {
+                    SessionChange::Removed { session_id, .. } => Some(format!("removed {session_id}")),
+                    SessionChange::DeleteFailed(f) => Some(format!("failed {}", f.session_id)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let got = changes_until(&mut changes, 5, |g| ended(g).len() == 5).await;
+        let ends = ended(&got);
+        assert_eq!(ends.len(), 5, "지우는 중이던 세션마다 끝 알림 하나: {ends:?}");
+        let at = |x: String| ends.iter().position(|y| *y == x).unwrap_or_else(|| panic!("{x}: {ends:?}"));
+        assert!(at(format!("failed {m1}")) < at(format!("failed {m2}")) && at(format!("failed {m2}")) < at(format!("failed {m}")), "sub 먼저, 멈추면 남은 sub·main: {ends:?}");
+        at(format!("removed {x1}"));
+        at(format!("removed {b}"));
+        for f in got.iter().filter_map(|c| if let SessionChange::DeleteFailed(f) = c { Some(f) } else { None }) {
+            assert_eq!(f.code, code::TRASH_FAILED);
+        }
+        for id in [&m, &m1, &m2] {
+            let s = hub.resolve(id).unwrap();
+            assert!(!s.deleting() && !store::read_meta(s.dir()).unwrap().deleting, "표시를 풀었다: {id}");
+        }
+        assert_eq!(hub.resolve(&m2).unwrap().parent_id().as_deref(), Some(m.as_str()), "남은 sub는 그 main 아래 그대로");
+        assert_eq!(hub.resolve(&m1).unwrap().parent_id().as_deref(), Some(m.as_str()));
+        assert!(hub.resolve(&x).is_ok() && hub.resolve(&x1).is_err() && hub.resolve(&b).is_err(), "다른 묶음은 지웠다");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     // ── 검색 색인 ──────────────────────────────────────────

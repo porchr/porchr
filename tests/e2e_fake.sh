@@ -630,6 +630,35 @@ for _ in $(seq 1 40); do "$BIN" board "$SIDU" --json | grep -q '"source": *"sess
 pass "맥락 보드: 설정에서 칸을 빼도 항목이 있는 세션에서는 세션 칸으로 남는다"
 printf "$KO" > "$PORCHR_CONFIG"
 
+# 맥락 보드 끄기 ([board] enabled = false): 보드 도구 넷·보드 안내 글 없이 띄운다 (세션 조율·흐름 도구는 그대로). 끈 서버에 보드
+# 도구를 불러도(진짜 claude는 목록에 없는 도구를 부르지 않는다) 보드를 고치지 않고 도구 오류다. 코어를 다시 띄우지 않아도 다음에 띄울 때부터
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_ARGV_LOG="$TMP/argv-board-off.log" PORCHR_FAKE_MCP_LOG="$TMP/mcp-board-off.log"
+export PORCHR_FAKE_MCP_CALLS='[{"name":"board_add","arguments":{"kind":"todo","text":"끈 보드에 적기"}},{"name":"session_list","arguments":{}}]'
+printf "$KO"'[board]\nenabled = false\n' > "$PORCHR_CONFIG"
+SIDO="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$SIDO" "보드 끄기 시험" --wait > "$TMP/board-off.txt"
+unset PORCHR_FAKE_MCP_CALLS PORCHR_FAKE_MCP_LOG
+grep -q -- '\\"--launch\\",\\"[^\\]*\\",\\"--no-board\\"' "$TMP/argv-board-off.log" || fail "보드를 끄면 MCP 서버에 --no-board: $(cat "$TMP/argv-board-off.log")"
+grep -q -- '"--allowedTools", "mcp__porchr__session_list,mcp__porchr__session_wait,mcp__porchr__flow_handoff"' "$TMP/argv-board-off.log" || fail "보드를 끄면 묻지 않는 도구에 보드 넷이 없다: $(cat "$TMP/argv-board-off.log")"
+[ -f "$TMP/state/sessions/$SIDO/board.md" ] && fail "끈 보드에는 쓰지 않는다: $(cat "$TMP/state/sessions/$SIDO/board.md")"
+"$BIN" events "$SIDO" > "$TMP/board-off.jsonl"
+python3 -I - "$TMP/board-off.jsonl" "$TMP/mcp-board-off.log" <<'PY' || fail "보드를 끈 agent_launch·MCP 도구 목록·도구 오류: $(head -c 3000 "$TMP/board-off.jsonl")"
+import json, sys
+evs = [json.loads(l) for l in open(sys.argv[1])]
+m = [e["payload"] for e in evs if e["kind"] == "agent_launch"][0]["mcpServers"][0]
+assert m["instructions"].startswith("porchr sessions:") and "board" not in m["instructions"].split("porchr flow:")[0].replace("conversation, board and record", ""), m["instructions"][:300]
+assert [t["name"] for t in m["tools"]] == ["session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"], m["tools"]
+assert m["allowedTools"] == ["session_list", "session_wait", "flow_handoff"], m["allowedTools"]
+listed = [json.loads(l) for l in open(sys.argv[2])]
+assert [r["tools"] for r in listed if "tools" in r][0] == ["session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"], listed
+upd = {e["payload"]["toolCallId"]: e["payload"] for e in evs if e["kind"] == "tool_call_update"}
+assert upd["toolu_fake_0_0"]["status"] == "failed" and "turned off" in json.dumps(upd["toolu_fake_0_0"]), upd["toolu_fake_0_0"]
+assert upd["toolu_fake_0_1"]["status"] == "completed", ("세션 조율 도구는 그대로", upd["toolu_fake_0_1"])
+PY
+printf "$KO" > "$PORCHR_CONFIG"
+pass "맥락 보드 끄기: [board] enabled = false면 보드 도구·안내 글 없이 띄우고, 보드 도구는 도구 오류 (세션 조율·흐름은 그대로)"
+
 # 에이전트 입출력 그대로 (ADR-0023): porchr가 더한 것(agent_launch), [claude] pass_env, 표준 에러·작업 알림(agent_output),
 # 서브에이전트 안쪽 출력(부모 표시), 그림 결과, 이유 없이 거절하면 보낸 글(sentMessage)
 "$BIN" stop > /dev/null

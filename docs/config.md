@@ -62,6 +62,7 @@ If the file doesn't exist, every value is its default. The file has one top-leve
 | `[claude] prompt_suggestions`, `pass_env` | core | The next time the core starts a claude process. A running process keeps what it started with (`porchr close <session>` ends it; the next prompt starts a new one) |
 | `[claude] auto_continue_at_usage_limit` | core | The next turn that ends at a usage limit |
 | `[claude] session_title` | core | The next prompt |
+| `[board] enabled` | core | The next time the core starts a claude process. A running process keeps what it started with (`porchr close <session>` ends it) |
 | `[board] sections` | core | About a second later, in open boards too |
 | `[store] raw_keep_days` | core | When the core starts, then every hour |
 | `[orchestration]` | core | The next request (send, spawn, a sub's turn end) |
@@ -119,6 +120,7 @@ Read only by porchr-ui (the core accepts the table without looking inside).
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
+| `enabled` | true / false | `true` | Give Claude the context board. With `false`, the core starts claude without the four board tools (`board_read`, `board_add`, `board_update`, `board_remove`) and without the board part of the MCP instructions; the session coordination and flow tools stay. You can still open and edit a board yourself |
 | `sections` | list of `{ name, desc }` | `[]` | Sections added to every session's context board, after the four default ones (Decisions, Open questions, To do, Notes). `desc` (optional) tells Claude when to use the section. Claude writes in these sections but doesn't create sections |
 
 - `name`: not empty, up to 40 characters, not starting with `#`, no `<!--` or `-->`, and not the name of a default section (in either language, or `decision` `question` `todo` `note`). A bad entry or a repeated name is skipped and noted in `logs/core.log`.
@@ -406,6 +408,8 @@ transparent = false
 hyperlinks = "auto"
 
 [board]
+# Give Claude the context board (board tools and instructions). false: leave them out
+enabled = true
 # Added to every session's context board, after the four default sections
 sections = [
   { name = "Requirements", desc = "Features and conditions the user asked for" },

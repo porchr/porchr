@@ -98,8 +98,17 @@ pub struct ClaudeConfig {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoardConfig {
+    /// 에이전트에 맥락 보드를 주나 (기본 켬). 끄면 claude를 띄울 때 보드 도구 넷과 보드 안내 글을 뺀다. 띄울 때마다 읽는다
+    pub enabled: Option<bool>,
     #[serde(default)]
     pub sections: Vec<crate::board::SectionDef>,
+}
+
+impl BoardConfig {
+    /// 에이전트에 맥락 보드를 주나 (기본 켬)
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -215,6 +224,9 @@ mod tests {
         let c: Config = toml::from_str("[board]\nsections = [{ name = \"요구사항\", desc = \"요구한 것\" }, { name = \"위험\" }]\n").unwrap();
         assert_eq!(c.board.sections.len(), 2);
         assert_eq!(c.board.sections[0].desc.as_deref(), Some("요구한 것"));
+        assert!(c.board.enabled() && toml::from_str::<Config>("").unwrap().board.enabled(), "맥락 보드는 기본 켬");
+        assert!(!toml::from_str::<Config>("[board]\nenabled = false\n").unwrap().board.enabled());
+        assert!(toml::from_str::<Config>("[board]\nenable = false\n").is_err());
         assert_eq!(toml::from_str::<Config>("").unwrap().store.raw_keep_days, None, "기본은 지우지 않는다");
         assert_eq!(toml::from_str::<Config>("[store]\nraw_keep_days = 90\n").unwrap().store.raw_keep_days, Some(90));
         assert!(toml::from_str::<Config>("[store]\nraw_keep_day = 90\n").is_err());

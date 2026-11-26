@@ -62,6 +62,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 | `[claude] prompt_suggestions`, `pass_env` | 코어 | 코어가 claude 프로세스를 다음에 띄울 때. 도는 프로세스는 띄울 때 받은 것 그대로다 (`porchr close <세션>`으로 끝내면 다음 질문 때 새로 띄운다) |
 | `[claude] auto_continue_at_usage_limit` | 코어 | 다음에 사용량 한도로 끝나는 턴부터 |
 | `[claude] session_title` | 코어 | 다음 질문부터 |
+| `[board] enabled` | 코어 | 코어가 claude 프로세스를 다음에 띄울 때. 도는 프로세스는 띄울 때 받은 것 그대로다 (`porchr close <세션>`으로 끝낸다) |
 | `[board] sections` | 코어 | 1초쯤 뒤, 열린 보드에도 |
 | `[store] raw_keep_days` | 코어 | 코어가 뜰 때, 그 뒤 한 시간마다 |
 | `[orchestration]` | 코어 | 다음 요청부터 (보내기·띄우기, sub의 턴 끝) |
@@ -119,6 +120,7 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
+| `enabled` | true / false | `true` | Claude에게 맥락 보드를 준다. `false`면 코어가 보드 도구 넷(`board_read`·`board_add`·`board_update`·`board_remove`)과 MCP 안내 글의 보드 부분 없이 claude를 띄운다. 세션 조율·흐름 도구는 그대로다. 보드를 직접 열고 고치는 것은 그대로 된다 |
 | `sections` | `{ name, desc }` 목록 | `[]` | 모든 세션의 맥락 보드에 더하는 칸. 기본 넷(결정, 정할 것, 할 일, 메모) 뒤에 온다. `desc`(없어도 된다)는 Claude에게 언제 쓰는 칸인지 알려 준다. Claude는 이 칸에 적지만 칸을 만들지는 않는다 |
 
 - `name`: 비어 있지 않고, 40자까지, `#`로 시작하지 않고, `<!--`·`-->`가 없고, 기본 칸 이름(두 언어 모두, 또 `decision` `question` `todo` `note`)과 같지 않아야 한다. 잘못된 항목이나 겹친 이름은 건너뛰고 `logs/core.log`에 적는다.
@@ -406,6 +408,8 @@ transparent = false
 hyperlinks = "auto"
 
 [board]
+# Claude에게 맥락 보드(보드 도구·안내 글)를 준다. false면 뺀다
+enabled = true
 # 모든 세션의 맥락 보드에 더하는 칸 (기본 넷 뒤에)
 sections = [
   { name = "요구사항", desc = "사용자가 요구한 기능·조건" },

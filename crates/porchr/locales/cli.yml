@@ -253,6 +253,9 @@ help.mcp.launch:
 help.mcp.sub:
   en: "server of a sub session: no session_spawn (one level)"
   ko: "sub 세션의 서버: session_spawn을 내놓지 않는다 (한 단계)"
+help.mcp.no_board:
+  en: "the context board is turned off ([board] enabled = false): no board tools or board instructions"
+  ko: "맥락 보드를 껐다 ([board] enabled = false): 보드 도구·보드 안내 글이 없다"
 help.ui:
   en: "Start the UI (runs porchr-ui and passes every argument through: `porchr ui [session] [--seq <n>] [--cwd <folder>] [--permission-mode <mode>] [--input show|hide] [--plugin <path>] [--screen <folder>] [--no-keymap] [--no-plugins]`, see `porchr-ui --help`)"
   ko: "UI를 띄운다 (porchr-ui를 실행한다. 인자는 모두 그대로 넘긴다: `porchr ui [세션] [--seq <n>] [--cwd <폴더>] [--permission-mode <모드>] [--input show|hide] [--plugin <경로>] [--screen <폴더>] [--no-keymap] [--no-plugins]`, `porchr-ui --help`)"

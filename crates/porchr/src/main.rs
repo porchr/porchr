@@ -339,6 +339,9 @@ enum Cmd {
         // sub 세션의 서버: session_spawn을 내놓지 않는다 (ADR-0035)
         #[arg(long, help = t!("help.mcp.sub").into_owned())]
         sub: bool,
+        // 맥락 보드를 껐다 (설정 `[board] enabled = false`): 보드 도구·보드 안내 글이 없다
+        #[arg(long, help = t!("help.mcp.no_board").into_owned())]
+        no_board: bool,
     },
     // UI를 띄운다 (porchr-ui를 실행한다. 인자는 모두 그대로 넘긴다: help.ui)
     #[command(about = t!("help.ui").into_owned())]
@@ -382,10 +385,10 @@ async fn main() {
 
 async fn run(cli: Cli) -> Result<()> {
     // MCP 서버는 코어 소켓만 쓴다 (에이전트가 띄우므로 환경 변수가 적을 수 있다)
-    if let Cmd::Mcp { session, socket, launch, sub } = cli.cmd {
+    if let Cmd::Mcp { session, socket, launch, sub, no_board } = cli.cmd {
         // MCP 서버가 하는 말(안내 글·도구 설명·결과·오류)은 모두 Claude에게 간다: 늘 영어 (ADR-0028 결정 4)
         porchr_client::lang::set(porchr_client::lang::Lang::En);
-        return porchr_core::mcp::serve_stdio(session, socket, launch, sub).await;
+        return porchr_core::mcp::serve_stdio(session, socket, launch, sub, !no_board).await;
     }
     let paths = Paths::from_env()?;
     match cli.cmd {

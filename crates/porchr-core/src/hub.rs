@@ -382,8 +382,13 @@ impl Hub {
         if sub {
             args.push("--sub".into());
         }
-        // 흐름 틀과 사용자의 문: 설정을 띄울 때마다 읽는다 (읽지 못하면 기본 틀·문 켬)
-        let cfg = config::load(&self.paths.config).map(|c| c.flow).unwrap_or_default();
+        // 흐름 틀과 사용자의 문, 맥락 보드를 주나: 설정을 띄울 때마다 읽는다 (읽지 못하면 기본 틀·문 켬·보드 켬)
+        let cfg = config::load(&self.paths.config).unwrap_or_default();
+        let board = cfg.board.enabled();
+        if !board {
+            args.push("--no-board".into());
+        }
+        let cfg = cfg.flow;
         let flow = crate::mcp::FlowGuide { template: crate::flow::template(&cfg, porchr_client::lang::current()), gate: cfg.gate() };
         if !sub && flow.gate {
             self.launch_gates.lock().unwrap().insert(launch_id.to_string());
@@ -394,10 +399,10 @@ impl Hub {
             args,
             // 보드 넷과 목록·기다리기만 묻지 않는다. 띄우기·보내기는 사용자의 권한 모드가 정한다 (ADR-0035 결정 5).
             // 사용자의 문이 켜져 있으면 main의 흐름 넘기기도 (그 승인이 곧 사용자의 답이다, ADR-0036 결정 8)
-            allowed_tools: crate::mcp::allowed_tools(sub, flow.gate).into_iter().map(String::from).collect(),
+            allowed_tools: crate::mcp::allowed_tools(sub, flow.gate, board).into_iter().map(String::from).collect(),
             // MCP 서버는 initialize 때 같은 방법으로 안내 글을 만든다 (그사이 칸·설정이 바뀌면 다를 수 있다)
-            instructions: Some(crate::mcp::instructions(&s.board_get().map(|b| b.sections()).unwrap_or_default(), sub, &flow)),
-            tools: crate::mcp::launch_tools(sub),
+            instructions: Some(crate::mcp::instructions(&board.then(|| s.board_get().map(|b| b.sections()).unwrap_or_default()).unwrap_or_default(), sub, &flow, board)),
+            tools: crate::mcp::launch_tools(sub, board),
         })
     }
 
@@ -2600,6 +2605,33 @@ mod tests {
         hub.prompt(&b, "다음 질문".into(), &Author::user(None)).unwrap();
         sink.turn_progress(7);
         assert_eq!((a.turn_chars(), b.turn_chars()), (None, Some(7)), "프로세스가 넘어간 새 세션에만");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 설정 `[board] enabled = false`: 띄울 때 MCP 서버에 `--no-board`, 묻지 않는 도구·도구 목록·안내 글에 보드가 없다 (세션 조율·흐름은
+    /// 그대로). 설정은 띄울 때마다 읽는다: 코어를 다시 띄우지 않아도 다음에 띄우는 claude부터
+    #[test]
+    fn board_off_launches_without_board_tools() {
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        hub.enable_mcp("/bin/porchr".into());
+        let on = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        hub.prompt(&on, "첫 질문".into(), &Author::user(None)).unwrap();
+        let m = adapter.spec(0).mcp.expect("porchr MCP 서버");
+        assert!(!m.args.iter().any(|a| a == "--no-board") && m.allowed_tools[0] == "board_read" && m.tools[0].name == "board_read");
+        std::fs::write(&paths.config, "[board]\nenabled = false\n").unwrap();
+        let off = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        hub.prompt(&off, "첫 질문".into(), &Author::user(None)).unwrap();
+        let m = adapter.spec(1).mcp.expect("보드를 꺼도 세션 조율·흐름 도구는 붙인다");
+        assert_eq!(m.args.last().map(String::as_str), Some("--no-board"), "{:?}", m.args);
+        assert_eq!(m.allowed_tools, ["session_list", "session_wait", "flow_handoff"]);
+        assert_eq!(m.tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"]);
+        let ins = m.instructions.unwrap();
+        assert!(ins.starts_with("porchr sessions:") && ins.contains("porchr flow:") && !ins.contains("context board"), "{ins}");
+        assert!(!paths.state.join("sessions").join(&off.id).join("board.md").exists());
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

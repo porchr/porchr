@@ -1,6 +1,6 @@
 //! 세션 이름과 세션 트리의 차례: `session.rename`, `session.reorder`, `folder.order`·`folder.reorder`.
 //!
-//! - 이름: 자동 이름(`title`, 에이전트 CLI의 제목: 첫 질문을 보내면 묻는다. 첫 질문은 이름이 되지 않는다, 로드맵 U-b2)과 사용자가 바꾼 이름(`userTitle`)을 `session.json`에
+//! - 이름: 자동 이름(`title`, 에이전트 CLI의 제목: 첫 질문을 보내면 묻는다. 첫 질문은 이름이 되지 않는다)과 사용자가 바꾼 이름(`userTitle`)을 `session.json`에
 //!   따로 둔다. 사용자 이름이 늘 이긴다. 바꾼 이름은 CLI에도 알린다 (`hub/control.rs`)
 //! - 순서 값: 세션마다 `session.json`의 `order` (없으면 만든 시각). 같은 묶음(같은 폴더의 main끼리, 같은 main의 sub끼리) 안에서 큰 것이 위
 //! - 폴더 차례: 상태 폴더의 `folder-order.json` 하나. 거기 적힌 폴더가 그 차례로 위에, 나머지는 그 뒤에 이름순(바이트 순)
@@ -37,7 +37,7 @@ pub fn clean_title(t: Option<&str>) -> Option<String> {
 
 impl Hub {
     /// `session.rename`: 사용자가 정한 이름으로 바꾼다 (None·빈 이름이면 지워 자동 이름으로). 바뀐 뒤의 세션.
-    /// 보이는 이름이 그대로면 아무것도 하지 않는다 ([`Session::rename`]). 바뀌었으면 에이전트 CLI에도 알린다 (로드맵 U-b: 프로세스가 없으면
+    /// 보이는 이름이 그대로면 아무것도 하지 않는다 ([`Session::rename`]). 바뀌었으면 에이전트 CLI에도 알린다 (프로세스가 없으면
     /// 다음에 띄운 뒤, [`Hub::tell_cli_name`]). `by`: 바꾼 사용자 (원본 `in` 줄)
     pub fn rename(&self, s: &Arc<Session>, title: Option<String>, by: &Author) -> Result<SessionInfo, RpcError> {
         let renamed = s.rename(clean_title(title.as_deref())).map_err(|e| rpc_err(code::INTERNAL, t!("hub.rename_failed", error = format!("{e:#}"))))?;
@@ -63,7 +63,7 @@ impl Hub {
             return Err(rpc_err(code::INVALID_PARAMS, t!("hub.reorder_other_group", a = a.id, b = b.id)));
         }
         let _one = self.tree_lock.lock().unwrap();
-        // 그 묶음 전부: 같은 값이 있으면 묶음 안의 다른 세션 값도 올려야 자리가 한 칸만 바뀐다 (검토 R1)
+        // 그 묶음 전부: 같은 값이 있으면 묶음 안의 다른 세션 값도 올려야 자리가 한 칸만 바뀐다
         let group: Vec<Arc<Session>> = {
             let sessions = self.sessions.lock().unwrap();
             let parent = a.parent_id();
@@ -285,7 +285,7 @@ mod tests {
         assert_eq!(hub.rename(&s, None, &Author::user(None)).unwrap().title, None);
         assert_eq!((s.last_seq(), changed_titles(&mut rx, &s.id).len()), (seq, 0), "바뀐 것이 없으면 이벤트도 알림도 없다");
 
-        // 첫 질문은 이름이 되지 않는다 (로드맵 U-b2). CLI 제목이 자동 이름 (출처 agent, session.json에도)
+        // 첫 질문은 이름이 되지 않는다. CLI 제목이 자동 이름 (출처 agent, session.json에도)
         s.begin_turn("## 첫 질문\n본문");
         assert_eq!((s.info().title, s.info().title_source), (None, None));
         s.set_agent_title("첫 제목".into()).unwrap();
@@ -334,7 +334,7 @@ mod tests {
         // 지우면 그사이 정해진 자동 이름
         assert_eq!(hub.rename(&t, None, &Author::user(None)).unwrap().title.as_deref(), Some("나중 제목"));
         hub.rename(&t, Some("마지막 이름".into()), &Author::user(None)).unwrap();
-        // CLI 제목이 없는 세션(꺼졌다·답을 받지 못했다)에서 사용자 이름을 지우면 이름 없음 (화면은 세션 id, 로드맵 U-b2)
+        // CLI 제목이 없는 세션(꺼졌다·답을 받지 못했다)에서 사용자 이름을 지우면 이름 없음 (화면은 세션 id)
         let u = hub.create("claude", &cwd, None).unwrap();
         u.begin_turn("제목을 못 받은 질문");
         hub.rename(&u, Some("잠깐 이름".into()), &Author::user(None)).unwrap();
@@ -357,7 +357,7 @@ mod tests {
         (a.info().order, &a.id) > (b.info().order, &b.id)
     }
 
-    /// 맞바꾸기 전에 묶음을 화면 차례(`(order, id)`가 큰 것이 위)로 놓고 같은 값을 차례대로 다른 값으로 올린다 (검토 R1:
+    /// 맞바꾸기 전에 묶음을 화면 차례(`(order, id)`가 큰 것이 위)로 놓고 같은 값을 차례대로 다른 값으로 올린다 (전에는
     /// 같은 값이 셋 이상이면 한 칸이 아니라 더 뛰었다)
     #[test]
     fn equal_order_values_move_one_place_only() {
@@ -379,7 +379,7 @@ mod tests {
         v.into_iter().map(|s| s.id.clone()).collect()
     }
 
-    /// 검토 R1: 같은 값이 넷이어도 이웃과 한 칸만 바뀌고, 바뀐 세션은 모두 저장·알린다. 코어를 다시 띄워도 그 차례
+    /// 같은 값이 넷이어도 이웃과 한 칸만 바뀌고, 바뀐 세션은 모두 저장·알린다. 코어를 다시 띄워도 그 차례
     #[test]
     fn reorder_moves_one_place_even_with_many_equal_values() {
         let paths = temp_paths();
@@ -479,7 +479,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// 검토 R6: 이름·순서 칸이 생기기 전의 `session.json` (`title`만): 자동 이름(첫 질문), 순서 값은 만든 시각. 바꾸면 새 칸에 적고 옛 칸은 그대로
+    /// 이름·순서 칸이 생기기 전의 `session.json` (`title`만): 자동 이름(첫 질문), 순서 값은 만든 시각. 바꾸면 새 칸에 적고 옛 칸은 그대로
     #[test]
     fn an_old_session_json_with_only_a_title_reads_and_renames() {
         porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
@@ -517,7 +517,7 @@ mod tests {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// 검토 R6: 이름을 저장하지 못하면 오류이고 아무것도 바뀌지 않는다 (이름, 이벤트, 알림, 파일)
+    /// 이름을 저장하지 못하면 오류이고 아무것도 바뀌지 않는다 (이름, 이벤트, 알림, 파일)
     #[test]
     fn a_rename_that_cannot_be_saved_changes_nothing() {
         porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
@@ -540,7 +540,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// 검토 R6: reorder에서 둘째 세션을 저장하지 못하면 먼저 적은 세션을 되돌린다 (메모리와 파일)
+    /// reorder에서 둘째 세션을 저장하지 못하면 먼저 적은 세션을 되돌린다 (메모리와 파일)
     #[test]
     fn a_reorder_whose_second_save_fails_reverts_the_first() {
         porchr_client::lang::pin(porchr_client::lang::Lang::Ko);

@@ -1,5 +1,5 @@
 _version: 2
-# porchr-index-sqlite 글 (ADR-0028·0032). 키 하나에 en·ko를 같이 둔다. 값은 늘 큰따옴표로 쓴다
+# porchr-index-sqlite 글. 키 하나에 en·ko를 같이 둔다. 값은 늘 큰따옴표로 쓴다
 index.open_failed:
   en: "cannot open the index: %{path}"
   ko: "색인을 열 수 없다: %{path}"

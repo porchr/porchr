@@ -48,12 +48,12 @@ pub struct Hub {
     adapters: BTreeMap<&'static str, Arc<dyn AgentAdapter>>,
     index: Arc<dyn Index>,
     commands: Arc<CommandCache>,
-    /// 에이전트마다 가장 최근 구독 사용률 (`usage.get`, 로드맵 U-c)
+    /// 에이전트마다 가장 최근 구독 사용률 (`usage.get`)
     usage: Arc<UsageStore>,
     sessions: Mutex<BTreeMap<String, Arc<Session>>>,
-    /// porchr 바이너리. 있으면 에이전트에 porchr MCP 서버(`porchr mcp`, 맥락 보드 도구)를 붙인다 (ADR-0020)
+    /// porchr 바이너리. 있으면 에이전트에 porchr MCP 서버(`porchr mcp`, 맥락 보드 도구)를 붙인다
     mcp_bin: OnceLock<PathBuf>,
-    /// 설정 파일의 맥락 보드 칸 (ADR-0021). 보드 감시가 설정 파일이 바뀌면 고친다
+    /// 설정 파일의 맥락 보드 칸. 보드 감시가 설정 파일이 바뀌면 고친다
     board_sections: crate::board::Sections,
     /// 코어가 시작하며 검색 색인을 따라잡는 중 (`search.query` 결과의 `indexing`)
     search_catching_up: std::sync::atomic::AtomicBool,
@@ -62,17 +62,17 @@ pub struct Hub {
     raw_wake: Notify,
     /// 자기 자신 (에이전트 프로세스의 중계가 세션을 가를 때 부른다)
     me: Weak<Hub>,
-    /// 도는 에이전트 프로세스의 중계, 실행 id(`launchId`)마다. MCP 보드 요청을 그 프로세스가 지금 붙은 세션으로 보낸다 (ADR-0033)
+    /// 도는 에이전트 프로세스의 중계, 실행 id(`launchId`)마다. MCP 보드 요청을 그 프로세스가 지금 붙은 세션으로 보낸다
     routes: Mutex<HashMap<String, Weak<crate::route::ProcessSink>>>,
     /// 코어를 끄는 중 (우편함 글을 전하지 않는다: 끄며 끝나는 프로세스가 새 턴을 띄우지 않게)
     stopping: std::sync::atomic::AtomicBool,
-    /// 보낸 세션마다 최근에 보낸 시각 (잦기 제한, ADR-0035 결정 6)
+    /// 보낸 세션마다 최근에 보낸 시각 (잦기 제한)
     sends: Mutex<HashMap<String, std::collections::VecDeque<u64>>>,
     /// sub 띄우기는 하나씩 (같이 도는 sub 상한을 세고 만들기까지)
     spawn_lock: tokio::sync::Mutex<()>,
-    /// 이어받기는 하나씩 (찾기·"하나에만"·만들기까지: 같은 에이전트 세션을 둘이 같이 이어받지 않게, ADR-0038)
+    /// 이어받기는 하나씩 (찾기·"하나에만"·만들기까지: 같은 에이전트 세션을 둘이 같이 이어받지 않게)
     adopt_lock: tokio::sync::Mutex<()>,
-    /// 흐름들 (`flows/<id>/flow.json`이 원본, ADR-0036). 짧게 쥔다: 쥔 채 세션의 `prompt_lock`·우편함을 잡지 않는다
+    /// 흐름들 (`flows/<id>/flow.json`이 원본). 짧게 쥔다: 쥔 채 세션의 `prompt_lock`·우편함을 잡지 않는다
     flows: Mutex<crate::flow::Flows>,
     /// 넘기기가 바뀌었다 (`flow.wait`를 깨운다)
     flow_wake: Notify,
@@ -86,7 +86,7 @@ pub struct Hub {
     launch_gates: Mutex<std::collections::HashSet<String>>,
     /// 세션 트리의 차례 바꾸기는 하나씩 (`session.reorder`·`folder.reorder`가 읽고 맞바꾸고 적기까지)
     tree_lock: Mutex<()>,
-    /// 세션 폴더의 파일 후보 (`session.file_suggestions`의 폴더 쪽, 로드맵 U-b)
+    /// 세션 폴더의 파일 후보 (`session.file_suggestions`의 폴더 쪽)
     folders: crate::files::FolderCache,
     /// 지우는 세션의 에이전트 멈추기·닫기를 같이 하는 수 ([`DELETE_CLOSE_AT_ONCE`], porchr#25)
     delete_slots: tokio::sync::Semaphore,
@@ -145,7 +145,7 @@ pub(crate) fn deleting_err(id: &str, lang: porchr_proto::Lang) -> RpcError {
     rpc_err(code::SESSION_DELETING, t!("hub.session_deleting", locale = lang.code(), id = id))
 }
 
-/// `search.query`의 결과 수: 기본과 가장 많이 (ADR-0026 4번)
+/// `search.query`의 결과 수: 기본과 가장 많이
 pub const SEARCH_LIMIT: usize = 200;
 pub const SEARCH_LIMIT_MAX: usize = 1000;
 
@@ -168,7 +168,7 @@ pub(crate) fn holders(held: &[Held]) -> Vec<claim::Holder<'_>> {
     held.iter().map(|h| claim::Holder { session_id: &h.session_id, created_ts: h.created_ts, conversation: &h.conversation, listed: h.listed, deleting: h.deleting, live: h.live }).collect()
 }
 
-/// 띄우기 문이 막은 오류 (ADR-0038): 그 세션에 이미 까닭을 남겼다 (우편함·이어 가기가 같은 까닭을 또 남기지 않게, 검토 R9)
+/// 띄우기 문이 막은 오류: 그 세션에 이미 까닭을 남겼다 (우편함·이어 가기가 같은 까닭을 또 남기지 않게)
 pub(crate) fn launch_blocked(code: i64) -> bool {
     matches!(code, code::AGENT_SESSION_MISSING | code::AGENT_SESSION_OPEN | code::AGENT_SESSION_TAKEN | code::AGENT_SESSION_CHANGED)
 }
@@ -201,7 +201,7 @@ pub(crate) fn is_same_or_under(dir: &std::path::Path, base: &std::path::Path) ->
     real(dir).starts_with(real(base))
 }
 
-/// 보드 요청의 글 언어: Claude(MCP 서버, `by = "agent"`)에게는 영어 하나, 그 밖에는 설정의 글 언어 (ADR-0028 결정 4)
+/// 보드 요청의 글 언어: Claude(MCP 서버, `by = "agent"`)에게는 영어 하나, 그 밖에는 설정의 글 언어
 pub(crate) fn board_lang(by: Option<&str>) -> porchr_proto::Lang {
     match by {
         Some("agent") => porchr_proto::Lang::En,
@@ -229,7 +229,7 @@ fn op_err(e: OpError, by: Option<&str>) -> RpcError {
 }
 
 impl Hub {
-    /// 저장된 세션을 읽어 목록을 복원한다. P0 형식 세션은 건너뛴다
+    /// 저장된 세션을 읽어 목록을 복원한다. 처음 프로토타입 형식 세션은 건너뛴다
     pub fn load(paths: Paths, adapters: Vec<Arc<dyn AgentAdapter>>, index: Arc<dyn Index>) -> anyhow::Result<Arc<Self>> {
         let (events_tx, _) = broadcast::channel(1024);
         // 세션을 여럿 같이 지우면 알림이 몰린다 (세션마다 지우는 중·상태·지움, porchr#25): 연결의 전달이 잠깐 밀려도 빠지지 않게 넉넉히
@@ -256,7 +256,7 @@ impl Hub {
                 if !dir.is_dir() {
                     continue;
                 }
-                // 형식부터 본다: 더 새 형식이면 나머지 모양이 달라도(칸을 지웠어도) 그렇다고 알린다 (L6, 검토 R5)
+                // 형식부터 본다: 더 새 형식이면 나머지 모양이 달라도(칸을 지웠어도) 그렇다고 알린다
                 if let Some(format) = store::meta_format(&dir).filter(|&f| f > SESSION_FORMAT) {
                     let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     plog!("{}", t!("hub.newer_format", id = id, format = format, max = SESSION_FORMAT));
@@ -375,9 +375,9 @@ impl Hub {
     fn mcp_spec(&self, s: &Session, launch_id: &str) -> Option<McpServerSpec> {
         let bin = self.mcp_bin.get()?;
         let socket = self.paths.socket.to_string_lossy().into_owned();
-        // sub의 서버는 session_spawn을 내놓지 않는다 (깊이 한 단계, ADR-0035 결정 3)
+        // sub의 서버는 session_spawn을 내놓지 않는다 (깊이 한 단계)
         let sub = s.parent_id().is_some();
-        // --launch: `/clear`로 프로세스가 새 세션에 넘어가도 보드·조율 요청이 지금 세션으로 가게 (ADR-0033)
+        // --launch: `/clear`로 프로세스가 새 세션에 넘어가도 보드·조율 요청이 지금 세션으로 가게
         let mut args = vec!["mcp".into(), "--session".into(), s.id.clone(), "--socket".into(), socket, "--launch".into(), launch_id.into()];
         if sub {
             args.push("--sub".into());
@@ -397,8 +397,8 @@ impl Hub {
             name: crate::mcp::SERVER_NAME.into(),
             command: bin.clone(),
             args,
-            // 보드 넷과 목록·기다리기만 묻지 않는다. 띄우기·보내기는 사용자의 권한 모드가 정한다 (ADR-0035 결정 5).
-            // 사용자의 문이 켜져 있으면 main의 흐름 넘기기도 (그 승인이 곧 사용자의 답이다, ADR-0036 결정 8)
+            // 보드 넷과 목록·기다리기만 묻지 않는다. 띄우기·보내기는 사용자의 권한 모드가 정한다.
+            // 사용자의 문이 켜져 있으면 main의 흐름 넘기기도 (그 승인이 곧 사용자의 답이다)
             allowed_tools: crate::mcp::allowed_tools(sub, flow.gate, board).into_iter().map(String::from).collect(),
             // MCP 서버는 initialize 때 같은 방법으로 안내 글을 만든다 (그사이 칸·설정이 바뀌면 다를 수 있다)
             instructions: Some(crate::mcp::instructions(&board.then(|| s.board_get().map(|b| b.sections()).unwrap_or_default()).unwrap_or_default(), sub, &flow, board)),
@@ -450,7 +450,7 @@ impl Hub {
         self.paths.state.join(crate::setup::FILE_NAME)
     }
 
-    /// 세션 옵션이 없을 때 넘길 모드: 설정 파일 → 처음 실행 답 → 없음 (ADR-0024). claude를 처음 띄울 때 부른다.
+    /// 세션 옵션이 없을 때 넘길 모드: 설정 파일 → 처음 실행 답 → 없음. claude를 처음 띄울 때 부른다.
     /// 설정 파일 값이 있으면 답 파일은 읽지 않는다 (망가져 있어도 띄운다)
     fn default_permission_mode(&self, adapter: &dyn AgentAdapter) -> Result<Option<porchr_proto::EffectiveMode>, RpcError> {
         let cfg = self.config()?;
@@ -521,14 +521,14 @@ impl Hub {
         self.create_in(agent, cwd, permission_mode, None)
     }
 
-    /// `parent`(세션 id나 겹치지 않는 앞부분)가 있으면 그 세션의 sub로 만든다 (ADR-0018·0035 결정 1): 부모는 main이어야 하고,
+    /// `parent`(세션 id나 겹치지 않는 앞부분)가 있으면 그 세션의 sub로 만든다: 부모는 main이어야 하고,
     /// 폴더는 부모 폴더이거나 그 아래, 권한 모드는 부모 것 그대로 (다른 모드를 주면 거절한다)
     pub fn create_in(&self, agent: &str, cwd: &str, permission_mode: Option<String>, parent: Option<&str>) -> Result<Arc<Session>, RpcError> {
         self.create_session(agent, cwd, permission_mode, parent, false, porchr_client::lang::current())
     }
 
-    /// `spawned`: 에이전트가 조율 도구로 띄운 sub (`spawnedBy` = 부모, ADR-0035 결정 4)
-    /// `lang`: 오류 글의 언어 (porchr MCP 서버가 부르면 영어, ADR-0028 결정 4)
+    /// `spawned`: 에이전트가 조율 도구로 띄운 sub (`spawnedBy` = 부모)
+    /// `lang`: 오류 글의 언어 (porchr MCP 서버가 부르면 영어)
     fn create_session(&self, agent: &str, cwd: &str, permission_mode: Option<String>, parent: Option<&str>, spawned: bool, lang: porchr_proto::Lang) -> Result<Arc<Session>, RpcError> {
         let loc = lang.code();
         let adapter = self.adapter(agent)?.clone();
@@ -536,11 +536,11 @@ impl Hub {
         if !cwd.is_absolute() || !cwd.is_dir() {
             return Err(rpc_err(code::BAD_CWD, t!("hub.cwd_not_dir", locale = loc, path = cwd.display())));
         }
-        // 설정 파일이 망가졌으면 만들 때 알린다 (모드는 세션 옵션이 없으면 처음 띄울 때 정한다, ADR-0024)
+        // 설정 파일이 망가졌으면 만들 때 알린다 (모드는 세션 옵션이 없으면 처음 띄울 때 정한다)
         self.config_in(lang)?;
         let parent = parent.map(|key| self.check_parent(key, &cwd, lang)).transpose()?;
         let (permission_mode, permission_origin) = match &parent {
-            // sub는 부모의 모드를 이어받는다 (부모가 세션 안에서 바꿨으면 그 모드, 로드맵 U-b3). 부모가 아직 정하지 않았으면 sub도 처음 띄울 때
+            // sub는 부모의 모드를 이어받는다 (부모가 세션 안에서 바꿨으면 그 모드). 부모가 아직 정하지 않았으면 sub도 처음 띄울 때
             // 정한다 (그때 부모 것이 있으면 그것)
             Some(p) => {
                 let (mode, origin) = Self::mode_for_sub(adapter.as_ref(), p);
@@ -634,7 +634,7 @@ impl Hub {
         Ok(s)
     }
 
-    /// sub의 부모로 쓸 수 있나 (ADR-0018 규칙 1·2): 있는 세션 · main(깊이 한 단계) · `cwd`가 그 폴더이거나 그 아래
+    /// sub의 부모로 쓸 수 있나: 있는 세션 · main(깊이 한 단계) · `cwd`가 그 폴더이거나 그 아래
     fn check_parent(&self, key: &str, cwd: &std::path::Path, lang: porchr_proto::Lang) -> Result<Arc<Session>, RpcError> {
         let loc = lang.code();
         let p = self.resolve_in(key, lang).map_err(|e| rpc_err(code::BAD_PARENT, t!("hub.parent_not_found", locale = loc, error = e.message)))?;
@@ -661,7 +661,7 @@ impl Hub {
         }
     }
 
-    /// 에이전트마다 가장 최근 구독 사용률 (`usage.get`, 로드맵 U-c)
+    /// 에이전트마다 가장 최근 구독 사용률 (`usage.get`)
     pub fn usage(&self) -> porchr_proto::rpc::UsageResult {
         self.usage.get()
     }
@@ -713,7 +713,7 @@ impl Hub {
 
     /// 질문을 보낸다. 프로세스가 없으면 띄운다 (한 번 띄운 적이 있으면 이어가기로).
     pub fn prompt(&self, s: &Arc<Session>, text: String, by: &Author) -> Result<u64, RpcError> {
-        // "턴이 도는 중인가 → 없으면 띄운다 → 턴을 연다"를 한 번에 (같이 오면 둘 다 띄우던 것, 검토 R7b)
+        // "턴이 도는 중인가 → 없으면 띄운다 → 턴을 연다"를 한 번에 (같이 오면 둘 다 띄우던 것)
         let _one_at_a_time = s.prompt_lock.lock().unwrap();
         // 잠금 안에서 본다: 세션을 찾은 뒤 잠금을 잡기 전에 지우기를 받았으면 휴지통으로 가는 세션에 claude를 띄우지 않는다 (porchr#11).
         // 지우기는 표시를 켠 뒤 이 잠금을 기다리므로, 먼저 잠금을 잡은 질문은 그 턴을 지우기가 멈춘다
@@ -733,7 +733,7 @@ impl Hub {
         match s.with_process(|p| p.prompt(text, by)) {
             Some(Ok(())) => {
                 s.note_prompted();
-                // 첫 질문이면 그 글로 CLI에 세션 제목을 묻는다 (로드맵 U-b2: 턴 끝까지 기다리지 않는다)
+                // 첫 질문이면 그 글로 CLI에 세션 제목을 묻는다 (턴 끝까지 기다리지 않는다)
                 self.title_after_prompt(s);
                 Ok(())
             }
@@ -749,7 +749,7 @@ impl Hub {
     }
 
     /// 질문·글을 보내기 전 (사용자 질문, 우편함 글, 한도 뒤 이어 가기. `prompt_lock`을 쥔 채): 프로세스가 없으면 띄우고 (문은
-    /// [`Self::ensure_process`]), 이미 떠 있으면 그 대화를 porchr 밖에서 연 프로세스가 있나 본다 (ADR-0038 "추가 (2026-11-18)"): Claude Code는
+    /// [`Self::ensure_process`]), 이미 떠 있으면 그 대화를 porchr 밖에서 연 프로세스가 있나 본다: Claude Code는
     /// porchr의 claude가 떠 있는 동안 다른 곳에서 같은 대화를 `--resume`해도 막지 않아서, 그대로 보내면 한 대화에 두 프로세스가 같이 쓴다.
     /// 열려 있으면 보내지 않고 `AGENT_SESSION_OPEN` (세션에도 같은 글의 `error`, 띄울 때와 같다). 떠 있는 프로세스는 그대로 둔다
     fn ensure_sendable(&self, s: &Arc<Session>) -> Result<(), RpcError> {
@@ -830,8 +830,8 @@ impl Hub {
             let way = self.launch_way(s, adapter.as_ref(), &scope)?;
             // 처음 띄우는 세션은 여기서 모드를 정한다 (설정 파일 → 처음 실행 답 → 없음). 읽지 못하면 띄우지 않는다:
             // 사용자가 적은 모드를 모른 채 다른 모드로 띄우지 않게. 정한 것은 띄운 뒤에야 세션에 남긴다 (못 띄우면 다음에 다시 정한다)
-            // sub는 부모가 정한 모드를 따른다 (ADR-0035 결정 1). 부모도 아직 정하지 않았으면 같은 순서로 정하고, 띄운 뒤 부모에게도
-            // 적는다: 그 사이 설정이 바뀌어도 부모가 다른 모드로 뜨지 않게 (검토 R3)
+            // sub는 부모가 정한 모드를 따른다. 부모도 아직 정하지 않았으면 같은 순서로 정하고, 띄운 뒤 부모에게도
+            // 적는다: 그 사이 설정이 바뀌어도 부모가 다른 모드로 뜨지 않게
             let parent_decided = if s.permission_undecided() { self.parent_mode(s) } else { None };
             let share_with_parent = parent_decided.is_none() && s.permission_undecided() && s.parent_id().is_some();
             let decided = if let Some(m) = parent_decided {
@@ -845,8 +845,8 @@ impl Hub {
             } else {
                 None
             };
-            // 이어가기면 세션 안에서 바꾼 모드를 잇는다 (로드맵 U-b2, 출처 `agent`). 처음 띄우는 대화는 정한 모드로. 띄우는 인자가 받지 않는
-            // 이름이면(CLI가 모르는 새 모드를 알렸다) 정한 모드로: 그 모드로는 띄우지 못하고, 못 뜬 프로세스는 모드를 다시 알리지 않는다 (검토 R4)
+            // 이어가기면 세션 안에서 바꾼 모드를 잇는다 (출처 `agent`). 처음 띄우는 대화는 정한 모드로. 띄우는 인자가 받지 않는
+            // 이름이면(CLI가 모르는 새 모드를 알렸다) 정한 모드로: 그 모드로는 띄우지 못하고, 못 뜬 프로세스는 모드를 다시 알리지 않는다
             let changed = s
                 .changed_permission_mode(|m| adapter.canonical_permission_mode(m))
                 .map(|m| adapter.launch_permission_mode(&m))
@@ -856,7 +856,7 @@ impl Hub {
                 (None, Some(m)) => (Some(m.clone()), Some(porchr_proto::ValueOrigin::Agent)),
                 (None, None) => s.permission_mode(),
             };
-            // 바꾼 모드로 띄우면 정한 모드를 어댑터에 같이 준다 (로드맵 U-b3: bypass로 정한 세션은 bypass를 다시 고를 수 있게)
+            // 바꾼 모드로 띄우면 정한 모드를 어댑터에 같이 준다 (bypass로 정한 세션은 bypass를 다시 고를 수 있게)
             let chosen_permission_mode = match (&decided, &changed, s.permission_mode()) {
                 (None, Some(_), (Some(m), origin)) => Some((m, origin)),
                 _ => None,
@@ -867,7 +867,7 @@ impl Hub {
                 pair::Launch::Resume(c) => (c, true, None),
                 pair::Launch::Fork { from, to } => (to, true, Some(from)),
             };
-            // 이 프로세스가 아는 기록의 길이: 띄우기 바로 전 (그 뒤로 바깥에서 더한 턴을 보낼 때 본다, ADR-0038 "추가 (2026-11-18)"). 새 대화는
+            // 이 프로세스가 아는 기록의 길이: 띄우기 바로 전 (그 뒤로 바깥에서 더한 턴을 보낼 때 본다). 새 대화는
             // 이 프로세스가 처음부터 쓴다 (기록 자리가 아직 없어도). fork한 대화는 첫 글 때 앞 대화의 줄을 그 entrypoint째 베껴 만들어서
             // 첫 턴 끝에 그때의 길이로 적는다 (그때까지는 보지 않는다)
             let record_mark = match (resume, &fork_from) {
@@ -892,7 +892,7 @@ impl Hub {
             s.begin_run(adapter.name(), adapter.version(), &launch_id, None);
             s.begin_process_mode(spec.permission_mode.clone());
             s.begin_process_names(spec.resume);
-            // 어댑터는 세션이 아니라 이 프로세스의 중계에 넘긴다: `/clear`로 새 세션에 넘어갈 수 있다 (ADR-0033)
+            // 어댑터는 세션이 아니라 이 프로세스의 중계에 넘긴다: `/clear`로 새 세션에 넘어갈 수 있다
             let sink = Arc::new(crate::route::ProcessSink::new(self.me.clone(), launch_id.clone(), s.clone()));
             self.routes.lock().unwrap().insert(launch_id.clone(), Arc::downgrade(&sink));
             let p = adapter.spawn(spec, sink).map_err(|e| {
@@ -906,7 +906,7 @@ impl Hub {
                 plog!("{}", t!("session.meta_save_failed", id = s.id, error = format!("{e:#}")));
             }
             s.set_record_mark(record_mark);
-            // 프로세스가 없을 때 바꾼 이름을 알린다 (로드맵 U-b. 이어가기면 CLI가 이어 온 이름을 본 뒤)
+            // 프로세스가 없을 때 바꾼 이름을 알린다 (이어가기면 CLI가 이어 온 이름을 본 뒤)
             self.tell_cli_name_after_launch(s);
             if let Some(m) = shared {
                 if let Some(parent) = s.parent_id().and_then(|p| self.sessions.lock().unwrap().get(&p).cloned()) {
@@ -922,7 +922,7 @@ impl Hub {
         self.live_sessions().iter().filter(|s| s.has_process() && !s.state().in_turn()).count()
     }
 
-    /// 띄우는 길 (ADR-0038, [`crate::domain`]): 짝 상태 표가 새로·이어 가기·fork를 정하고(fork할 차례인데 fork한 대화의 기록이 이미 있으면
+    /// 띄우는 길 ([`crate::domain`]): 짝 상태 표가 새로·이어 가기·fork를 정하고(fork할 차례인데 fork한 대화의 기록이 이미 있으면
     /// 그 대화를 잇는다), 이어 가기면 "하나에만"(다른 세션이 가진 대화 → `AGENT_SESSION_TAKEN`)과 문(기록이 없다 → `AGENT_SESSION_MISSING`,
     /// porchr 밖에서 열려 있다 → `AGENT_SESSION_OPEN`), fork면 fork할 대화의 기록을 본다. 모르면 띄운다. 막으면 세션에도 같은 글의 `error`
     fn launch_way(&self, s: &Arc<Session>, adapter: &dyn AgentAdapter, scope: &HistoryScope) -> Result<pair::Launch, RpcError> {
@@ -967,8 +967,8 @@ impl Hub {
         Ok(way)
     }
 
-    /// fork할 차례인데 fork한 대화의 기록이 이미 있으면(첫 턴 도중에 끝났다) 그 대화가 생긴 것으로 적는다 (띄우기 전, 그 세션을 fork하기 전,
-    /// 검토 R6). 고친 짝 상태
+    /// fork할 차례인데 fork한 대화의 기록이 이미 있으면(첫 턴 도중에 끝났다) 그 대화가 생긴 것으로 적는다 (띄우기 전, 그 세션을 fork하기 전).
+    /// 고친 짝 상태
     pub(crate) fn settle_fork(&self, s: &Session, adapter: &dyn AgentAdapter, scope: &HistoryScope, now: pair::Pair) -> pair::Pair {
         let pair::Pair::Fork { to, .. } = &now else { return now };
         if adapter.history_presence(scope, to, &s.cwd) != Presence::Present {
@@ -1004,7 +1004,7 @@ impl Hub {
         out
     }
 
-    /// 같은 에이전트 대화를 가리키는 세션들을 코어 기록에 (코어가 뜰 때, ADR-0038 결정 3: 나중에 만든 세션이 가지고 나머지는 띄우지 않는다).
+    /// 같은 에이전트 대화를 가리키는 세션들을 코어 기록에 (코어가 뜰 때, 나중에 만든 세션이 가지고 나머지는 띄우지 않는다).
     /// 남긴 줄
     fn log_overlaps(&self) -> Vec<String> {
         let held = self.holdings();
@@ -1030,7 +1030,7 @@ impl Hub {
         Some(mode.map(|mode| porchr_proto::EffectiveMode { mode, origin: origin.unwrap_or(porchr_proto::ValueOrigin::Session) }))
     }
 
-    /// sub가 이어받을 부모의 모드 (ADR-0035 결정 1, 로드맵 U-b3): 부모가 지금 도는(떠 있지 않으면 이어가면 뜰) 모드. 부모가 세션 안에서
+    /// sub가 이어받을 부모의 모드: 부모가 지금 도는(떠 있지 않으면 이어가면 뜰) 모드. 부모가 세션 안에서
     /// 바꿨으면 그 모드 (출처 `agent`, [`Session::current_changed_permission_mode`]: 부모 claude가 떠 있으면 질문 전이어도 CLI가 알린 지금
     /// 모드), 다만 sub가 이어받지 않는 모드(Claude 계획 모드)이거나 띄우는 인자가 받지 않는 이름이면 부모에게 정한 모드. 바꾼 적이 없으면
     /// 정한 모드와 그 출처
@@ -1052,7 +1052,7 @@ impl Hub {
         self.launch_gates.lock().unwrap().remove(launch_id);
     }
 
-    /// 보드 요청이 갈 세션 (ADR-0033). porchr MCP 서버가 준 실행 id가 있으면 그 프로세스가 지금 붙은 세션, 아니면 `key`
+    /// 보드 요청이 갈 세션. porchr MCP 서버가 준 실행 id가 있으면 그 프로세스가 지금 붙은 세션, 아니면 `key`
     /// 그 프로세스가 지금 붙은 세션이 지워졌으면 없는 세션, 지우는 중이면 `SESSION_DELETING`이다: 띄울 때의 세션(`key`)으로 보내지 않는다
     /// (지운 세션의 claude가 아직 쓰고 있어도). 지우는 세션의 에이전트는 보내기·sub 띄우기·흐름 넘기기·보드 쓰기를 하지 못한다 (porchr#25)
     pub fn board_target(&self, key: &str, launch_id: Option<&str>, lang: porchr_proto::Lang) -> Result<Arc<Session>, RpcError> {
@@ -1068,7 +1068,7 @@ impl Hub {
         self.resolve_in(key, lang)
     }
 
-    /// 에이전트가 새 대화(`new_id`)를 열었다: 그 턴 끝에서 같은 폴더의 새 세션으로 가른다 (ADR-0033). `/clear` 턴은 통째로 앞 세션에
+    /// 에이전트가 새 대화(`new_id`)를 열었다: 그 턴 끝에서 같은 폴더의 새 세션으로 가른다. `/clear` 턴은 통째로 앞 세션에
     /// 남았다. 새 세션의 id는 에이전트의 새 대화 id이고, 폴더·에이전트·권한 모드를 이어받고, 도는 프로세스가 넘어간다.
     /// 가를 수 없으면(이미 있는 id, 세션 id로 쓸 수 없는 글, 폴더를 못 만들었다) 앞 세션에 그 대화 id만 적는다 (다음에 띄우면 그것으로 이어간다)
     pub(crate) fn split(&self, sink: &crate::route::ProcessSink, old: &Arc<Session>, new_id: &str, trigger: Option<&str>) {
@@ -1096,7 +1096,7 @@ impl Hub {
             started: true,
             permission_mode: mode,
             permission_origin: origin,
-            // 프로세스는 그대로 넘어간다: 지금 모드도 같이 (로드맵 U-b2)
+            // 프로세스는 그대로 넘어간다: 지금 모드도 같이
             agent_permission_mode: old.agent_permission_mode(),
             turns: 0,
             turn_start_seq: 0,
@@ -1118,12 +1118,12 @@ impl Hub {
             tokens_filled: true,
             cleared_from: Some(old.id.clone()),
             cleared_to: vec![],
-            // 앞 세션이 sub면 새 세션도 같은 main의 sub (ADR-0018 "추가 (2026-11-11)"). 아래에서 그 main이 목록에 있는지 본다
+            // 앞 세션이 sub면 새 세션도 같은 main의 sub. 아래에서 그 main이 목록에 있는지 본다
             parent_session_id: old.parent_id(),
             // 에이전트가 띄운 sub면 끝 보고도 이어 간다 (부모 우편함으로)
             spawned_by: old.spawned_by(),
         };
-        // 만들다 만 새 세션은 남기지 않는다 (다음 코어가 읽으면 같은 대화를 잇는 세션이 둘이 된다, 검토 R3)
+        // 만들다 만 새 세션은 남기지 않는다 (다음 코어가 읽으면 같은 대화를 잇는 세션이 둘이 된다)
         let discard = |dir: &std::path::Path| {
             let _ = std::fs::remove_dir_all(dir);
             let _ = self.index.remove_session(new_id);
@@ -1187,9 +1187,9 @@ impl Hub {
         let _ = self.changes_tx.send(SessionChange::Updated(Box::new(new.info())));
         old.note_cleared_to(&new.id);
         old.emit(cleared(None, Some(&new.id)));
-        // 흐름의 단계면 새 세션이 그 단계를 잇는다 (ADR-0036 "추가")
+        // 흐름의 단계면 새 세션이 그 단계를 잇는다
         self.flow_follow_clear(old, &new);
-        // 첫 글이 `/clear`였으면 Claude는 앞 대화를 남기지 않았다 (이어가면 "No conversation found", 실제 claude 2.1.322, 검토 R7):
+        // 첫 글이 `/clear`였으면 Claude는 앞 대화를 남기지 않았다 (이어가면 "No conversation found", 실제 claude 2.1.322):
         // 다음에 띄울 때 이어가지 않고 그 id로 새로 연다
         if old.forget_unsaved_conversation() {
             old.set_state(SessionState::Idle);
@@ -1206,11 +1206,11 @@ impl Hub {
             (None, 0) => rpc_err(code::PERMISSION_NOT_FOUND, t!("hub.no_permission_pending")),
             (None, _) => rpc_err(code::PERMISSION_NOT_FOUND, t!("hub.many_pending", ids = ids.join(", "))),
         })?;
-        // 잡아 둔 우편함 글은 코어가 답한다 (에이전트 프로세스가 없어도 된다, ADR-0035 결정 6)
+        // 잡아 둔 우편함 글은 코어가 답한다 (에이전트 프로세스가 없어도 된다)
         if crate::inbox::hold_letter(&pending.request_id).is_some() {
             return self.answer_hold(s, pending, p);
         }
-        // 흐름 넘기기의 사용자의 문도 코어가 답한다 (ADR-0036 결정 3)
+        // 흐름 넘기기의 사용자의 문도 코어가 답한다
         if crate::flow::gate_handoff(&pending.request_id).is_some() {
             return self.answer_flow_gate(s, pending, p);
         }
@@ -1299,8 +1299,8 @@ impl Hub {
         if s.rewind_held() {
             return Ok(());
         }
-        // 한도가 풀리길 기다리는 중이면 그 기다리기를 취소한다 (로드맵 P4-4b). 턴 밖이면 질문 잠금 안에서 본다: 이어 가는 턴을 여는 중이면
-        // 그 턴이 열린 뒤 멈춘다 (검토 R5)
+        // 한도가 풀리길 기다리는 중이면 그 기다리기를 취소한다. 턴 밖이면 질문 잠금 안에서 본다: 이어 가는 턴을 여는 중이면
+        // 그 턴이 열린 뒤 멈춘다
         let idle = {
             let _one = s.prompt_lock.lock().unwrap();
             !s.state().in_turn()
@@ -1322,12 +1322,12 @@ impl Hub {
 
     /// 에이전트 프로세스를 끝낸다. 표준 입력을 닫고 기다렸다가, 안 끝나면 강제로 끝낸다
     pub async fn close(&self, s: &Arc<Session>) {
-        // 사용자가 프로세스를 닫았다: 한도가 풀려도 다시 띄워 이어 가지 않는다 (로드맵 P4-4b). 코어를 끄는 중이면 그대로 둔다:
+        // 사용자가 프로세스를 닫았다: 한도가 풀려도 다시 띄워 이어 가지 않는다. 코어를 끄는 중이면 그대로 둔다:
         // 다음 코어가 세션을 읽을 때 "코어가 다시 떴다"로 남긴다
         if !self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
             self.auto_continue_stop(s, porchr_proto::AutoContinueStop::Cancelled);
         }
-        // 그 프로세스가 끝날 때까지 우편함 글을 전하지 않고, 끝나도 다시 띄우지 않는다 (검토 R2. 끝나면 표시를 지운다)
+        // 그 프로세스가 끝날 때까지 우편함 글을 전하지 않고, 끝나도 다시 띄우지 않는다 (끝나면 표시를 지운다)
         s.closing.store(true, std::sync::atomic::Ordering::SeqCst);
         if s.with_process(|p| p.close_input()).is_none() {
             s.closing.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1583,7 +1583,7 @@ impl Hub {
         n
     }
 
-    // ── 맥락 보드 (ADR-0020) ───────────────────────────────
+    // ── 맥락 보드 ───────────────────────────────
 
     /// `lang`: 오류 글의 언어 (Claude가 부르면 영어, `board_lang`)
     pub fn board_get(&self, s: &Arc<Session>, lang: porchr_proto::Lang) -> Result<(PathBuf, Board), RpcError> {
@@ -1603,7 +1603,7 @@ impl Hub {
     }
 
     /// 고친다. 도구 호출에서 글을 바꾸거나 정할 것을 정하면(정할 것 → 다른 칸) 원래 메시지를 그 도구 호출로 옮긴다 (정한 자리).
-    /// 칸만 옮기는 것(메모 → 사용자 칸 등, ADR-0021)은 그 말을 한 자리가 그대로라 옮기지 않는다
+    /// 칸만 옮기는 것(메모 → 사용자 칸 등)은 그 말을 한 자리가 그대로라 옮기지 않는다
     pub async fn board_update(&self, s: &Arc<Session>, p: BoardUpdateParams) -> Result<BoardItem, RpcError> {
         let was_question = s.board_get().ok().and_then(|b| b.get(&p.id).map(|i| i.kind == porchr_proto::BoardKind::Question)).unwrap_or(false);
         let resolves = was_question && p.kind.as_ref().is_some_and(|k| *k != porchr_proto::BoardKind::Question);
@@ -1618,7 +1618,7 @@ impl Hub {
         self.board_op(s, Op::Remove { id: p.id }, p.by)
     }
 
-    /// 다른 세션(`/clear` 앞 세션)의 보드 항목을 `s`에 복사한다 (ADR-0033). 원래 메시지는 그 세션의 그 메시지 그대로 (`seqSession`).
+    /// 다른 세션(`/clear` 앞 세션)의 보드 항목을 `s`에 복사한다. 원래 메시지는 그 세션의 그 메시지 그대로 (`seqSession`).
     /// 이 세션에 없는 칸(앞 세션의 세션 칸)은 같은 이름·설명으로 만든다. 같은 글·같은 원래 메시지의 항목이 이미 있으면 건너뛴다
     pub fn board_copy(&self, s: &Arc<Session>, p: porchr_proto::rpc::BoardCopyParams) -> Result<porchr_proto::rpc::BoardCopyResult, RpcError> {
         let lang = board_lang(p.by.as_deref());
@@ -1635,7 +1635,7 @@ impl Hub {
             .collect::<Result<_, _>>()?;
         let mut board = read(s)?;
         let (mut items, mut skipped) = (vec![], vec![]);
-        // 하다가 멈춰도 이미 고친 것(더한 항목·만든 칸)은 알린다 (검토 R4)
+        // 하다가 멈춰도 이미 고친 것(더한 항목·만든 칸)은 알린다
         let mut changed = false;
         let copy_all = || -> Result<(), RpcError> {
             for it in picked {
@@ -1647,7 +1647,7 @@ impl Hub {
                     skipped.push(src_id);
                     continue;
                 }
-                // 앞 세션의 세션 칸이 이 세션에 없으면 만든다 (사용자가 고른 것이다. Claude는 칸을 만들지 않는다, ADR-0021)
+                // 앞 세션의 세션 칸이 이 세션에 없으면 만든다 (사용자가 고른 것이다. Claude는 칸을 만들지 않는다)
                 if it.kind.is_custom() && board.section(&it.kind).is_none() {
                     let desc = src.section(&it.kind).and_then(|sec| sec.desc);
                     match s.board_apply_section(SectionOp::Add { name: it.kind.name().to_string(), desc }) {
@@ -1700,7 +1700,7 @@ impl Hub {
         Ok(item)
     }
 
-    /// 이 세션의 칸을 더하거나 고치거나 지운다 (ADR-0021). 돌려주는 값: (칸, 지울 때 메모로 옮긴 수)
+    /// 이 세션의 칸을 더하거나 고치거나 지운다. 돌려주는 값: (칸, 지울 때 메모로 옮긴 수)
     pub fn board_section(&self, s: &Arc<Session>, op: SectionOp, by: Option<String>) -> Result<(porchr_proto::BoardSection, Option<usize>), RpcError> {
         let (sec, moved, board) = match s.board_apply_section(op) {
             Ok(Ok(x)) => x,
@@ -1727,7 +1727,7 @@ impl Hub {
     }
 
     /// 1초마다 한 번이라도 읽은 보드 파일을 보고, 누가 고쳤으면(nvim 등) 다시 읽어 모든 연결에 알린다.
-    /// 설정 파일도 본다: `[board] sections`가 바뀌면 열린 보드마다 칸을 다시 맞춰 알린다 (`by = "config"`, ADR-0021)
+    /// 설정 파일도 본다: `[board] sections`가 바뀌면 열린 보드마다 칸을 다시 맞춰 알린다 (`by = "config"`)
     pub fn spawn_board_watch(self: &Arc<Self>) {
         let hub = Arc::downgrade(self);
         tokio::spawn(async move {
@@ -1768,7 +1768,7 @@ impl Hub {
         }
     }
 
-    // ── 검색 (ADR-0026) ────────────────────────────────────
+    // ── 검색 ────────────────────────────────────
 
     /// 세션마다 검색 색인에 넣은 마지막 seq 뒤를 넣는다 (코어가 시작할 때. 색인을 처음 만들거나 스키마가 바뀌었으면 전부).
     /// 돌려주는 값: (세션 수, 넣은 문서 수)
@@ -1788,7 +1788,7 @@ impl Hub {
     }
 
     /// [`Self::catch_up_search`]를 뒤에서 돌린다 (코어를 막지 않게). 그동안 `search.query`는 `indexing`을 알린다
-    /// 원본 정리 (ADR-0030): 하루 넘게 쓰지 않은 지금 조각을 닫고 압축하고, `[store] raw_keep_days`가 있으면 마지막으로 쓴 지 그보다
+    /// 원본 정리: 하루 넘게 쓰지 않은 지금 조각을 닫고 압축하고, `[store] raw_keep_days`가 있으면 마지막으로 쓴 지 그보다
     /// 오래된 압축 조각을 지운다. 목록에 있는 세션만 (읽지 못하는 형식의 세션·지우는 중인 세션은 손대지 않는다)
     pub fn maintain_raw(&self, now: std::time::SystemTime) {
         let keep = match config::load(&self.paths.config) {
@@ -1858,7 +1858,7 @@ impl Hub {
     }
 
     /// 원본 정리를 멈추고, 도는 정리(조각 하나)가 끝날 때까지 기다린다. 코어 잠금을 놓기 전에 부른다:
-    /// 그래야 꺼진 코어의 정리가 새 코어와 같은 폴더를 같이 압축하지 않는다 (검토 R1)
+    /// 그래야 꺼진 코어의 정리가 새 코어와 같은 폴더를 같이 압축하지 않는다
     pub async fn stop_raw_maintenance(&self, task: tokio::task::JoinHandle<()>) {
         self.raw_stop.store(true, std::sync::atomic::Ordering::SeqCst);
         self.raw_wake.notify_one();
@@ -1879,7 +1879,7 @@ impl Hub {
         });
     }
 
-    /// `search.query` (ADR-0026 4·6번): 최신 순, 메시지 하나에 한 줄, 앞뒤 글과 칠할 자리
+    /// `search.query`: 최신 순, 메시지 하나에 한 줄, 앞뒤 글과 칠할 자리
     pub fn search(&self, p: SearchParams) -> Result<SearchResult, RpcError> {
         let terms = crate::search::parse_query(&p.query);
         if terms.is_empty() {
@@ -2132,7 +2132,7 @@ mod tests {
         assert!(check_answers(&schema, &c(vec![("q1", s("내 답"))])).is_ok());
     }
 
-    // ── 처음 실행 답 (ADR-0024) ─────────────────────────────
+    // ── 처음 실행 답 ─────────────────────────────
 
     /// 띄우지는 않는 claude 흉내 (처음 실행 셋과 모드만)
     struct ModesOnly;
@@ -2159,7 +2159,7 @@ mod tests {
 
     #[test]
     fn board_io_errors_for_claude_have_no_korean_inside() {
-        // 검토 R3: 바깥 글만 영어이고 안쪽 글(경로 문맥 등)은 글 언어로 만들어져 있었다
+        // 전에는 바깥 글만 영어이고 안쪽 글(경로 문맥 등)은 글 언어로 만들어져 있었다
         porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
         let io = std::io::Error::new(std::io::ErrorKind::IsADirectory, "Is a directory (os error 21)");
         let e = anyhow::Error::new(io).context("/s/board.md 를 읽지 못했다");
@@ -2171,7 +2171,7 @@ mod tests {
 
     #[test]
     fn claude_board_requests_get_english_lookup_errors() {
-        // 글 언어가 ko여도 Claude(MCP, by = agent)가 부른 보드 요청의 오류는 영어 하나 (ADR-0028 결정 4)
+        // 글 언어가 ko여도 Claude(MCP, by = agent)가 부른 보드 요청의 오류는 영어 하나
         porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
         let hub = Hub::load(temp_paths(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
         let err = |r: Result<Arc<Session>, RpcError>| r.err().expect("없는 세션").message;
@@ -2206,7 +2206,7 @@ mod tests {
         std::fs::write(&paths.config, "[claude]\ndefault_permission_mode = \"yolo\"\n").unwrap();
         assert_eq!(hub.default_permission_mode(&ModesOnly).unwrap_err().code, code::BAD_PERMISSION_MODE, "설정 파일의 모르는 모드는 띄울 때 거절");
         std::fs::write(&paths.config, "[claude]\ndefault_permision_mode = \"plan\"\n").unwrap();
-        assert!(hub.setup_info().agents[0].errors.iter().any(|e| e.contains("설정 파일")), "setup.get은 돌고 설정 파일 오류를 알린다 (검토 R3로 바꿈)");
+        assert!(hub.setup_info().agents[0].errors.iter().any(|e| e.contains("설정 파일")), "setup.get은 돌고 설정 파일 오류를 알린다");
         assert_eq!(hub.default_permission_mode(&ModesOnly).unwrap_err().code, code::BAD_CONFIG, "설정 파일을 읽지 못하면 띄우지 않는다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
@@ -2232,7 +2232,7 @@ mod tests {
         }
     }
 
-    /// ADR-0031 Q2: CLI를 띄울 때마다 원본에 실행 머리줄 하나가 그 실행의 줄보다 먼저 (띄우지 못해도 띄우려 한 사실은 남는다)
+    /// CLI를 띄울 때마다 원본에 실행 머리줄 하나가 그 실행의 줄보다 먼저 (띄우지 못해도 띄우려 한 사실은 남는다)
     #[test]
     fn every_launch_writes_a_run_header_first() {
         use porchr_proto::store::{RawDir, RunHeader, RAW_FORMAT};
@@ -2254,7 +2254,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// ADR-0030: 하루 넘게 쓰지 않은 원본은 닫고 압축한다. raw_keep_days는 고를 때만, 그보다 오래된 압축 조각만 지운다
+    /// 하루 넘게 쓰지 않은 원본은 닫고 압축한다. raw_keep_days는 고를 때만, 그보다 오래된 압축 조각만 지운다
     #[test]
     fn raw_maintenance_compresses_idle_segments_and_prunes_only_when_asked() {
         let paths = temp_paths();
@@ -2291,7 +2291,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// 검토 R1: 원본 정리를 멈추면 도는 정리가 끝난 뒤에야 돌아오고, 그 뒤로는 돌지 않는다
+    /// 원본 정리를 멈추면 도는 정리가 끝난 뒤에야 돌아오고, 그 뒤로는 돌지 않는다
     /// (코어가 잠금을 놓은 뒤 남은 정리가 새 코어와 같은 폴더를 압축하지 않게)
     #[tokio::test(flavor = "multi_thread")]
     async fn stopping_raw_maintenance_waits_for_the_running_pass() {
@@ -2387,7 +2387,7 @@ mod tests {
         }
     }
 
-    // ── `/clear` 새 세션 (ADR-0033) ────────────────────────
+    // ── `/clear` 새 세션 ────────────────────────
 
     /// 띄울 때 받은 실행 정보와 sink를 시험이 쥐는 에이전트. 출력은 시험이 sink로 흉내 낸다
     #[derive(Default)]
@@ -2445,10 +2445,10 @@ mod tests {
         sink.event(EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
     }
 
-    /// 로드맵 9c (2026-11-11 07:48 끝 점검 중 코어 기록이 끊긴 것): 에이전트 출력(원본 줄·도구 호출·도구 결과·턴 끝, 가운데 `/clear`
+    /// 코어 기록이 끊긴 일 (2026-11-11 07:48): 에이전트 출력(원본 줄·도구 호출·도구 결과·턴 끝, 가운데 `/clear`
     /// 가르기 하나)과 MCP 보드 요청(실행 id로 세션 찾기 → 도구 호출 seq 기다리기)·보드 감시·목록·검색 색인이 한꺼번에 와도 잠금이
-    /// 서로 막지 않는다. 30초 안에 모두 끝나지 않으면 교착이다. 스레드가 panic하면 그 panic을 그대로 올린다 (교착으로 가리지 않게,
-    /// 검토 R5), 서로 기다리는 곳도 30초면 그만둔다
+    /// 서로 막지 않는다. 30초 안에 모두 끝나지 않으면 교착이다. 스레드가 panic하면 그 panic을 그대로 올린다 (교착으로 가리지 않게),
+    /// 서로 기다리는 곳도 30초면 그만둔다
     #[test]
     fn agent_output_and_board_requests_at_once_do_not_lock_up() {
         use std::time::Instant;
@@ -2581,7 +2581,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// porchr#8 검토 R3: `/clear`로 가른 새 세션에 앞 턴의 응답 길이가 가지 않는다. 프로세스가 넘어간 뒤의 값은 새 세션에만
+    /// porchr#8: `/clear`로 가른 새 세션에 앞 턴의 응답 길이가 가지 않는다. 프로세스가 넘어간 뒤의 값은 새 세션에만
     #[test]
     fn turn_progress_does_not_cross_a_clear_split() {
         let paths = temp_paths();
@@ -2705,7 +2705,7 @@ mod tests {
         assert_eq!(hub.board_target(&a.id, Some(&spec.launch_id), en).unwrap().id, b.id);
         assert_eq!(hub.board_target(&a.id, None, en).unwrap().id, a.id);
         assert_eq!(hub.board_target(&a.id, Some("모르는 실행"), en).unwrap().id, a.id);
-        // 그 프로세스의 세션을 지우는 중이면 없는 세션이다: 띄울 때의 세션(앞 세션)에 적지 않는다 (검토 R1)
+        // 그 프로세스의 세션을 지우는 중이면 없는 세션이다: 띄울 때의 세션(앞 세션)에 적지 않는다
         let listed = hub.sessions.lock().unwrap().remove(&b.id).unwrap();
         assert_eq!(hub.board_target(&a.id, Some(&spec.launch_id), en).err().map(|e| e.code), Some(code::SESSION_NOT_FOUND));
         hub.sessions.lock().unwrap().insert(b.id.clone(), listed);
@@ -2713,7 +2713,7 @@ mod tests {
         // 새 세션의 질문은 넘어온 프로세스로 (다시 띄우지 않는다)
         hub.prompt(&b, "새 대화의 첫 질문".into(), &Author::user(None)).unwrap();
         assert_eq!(adapter.specs.lock().unwrap().len(), 1);
-        assert_eq!(b.info().title, None, "첫 글은 이름이 되지 않는다 (CLI 제목만, 로드맵 U-b2)");
+        assert_eq!(b.info().title, None, "첫 글은 이름이 되지 않는다 (CLI 제목만)");
         turn_end(&sink, &new_id, None);
         assert_eq!(hub.list().len(), 2);
         // 앞 세션으로 돌아가 보내면 앞 대화를 잇는 새 프로세스
@@ -2735,7 +2735,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// 로드맵 U-c: 어느 세션의 `rate_limit`이든 에이전트마다 가장 최근 값으로 모은다. 값이 다를 때만 `usage.changed`, `/clear`로 가른
+    /// 어느 세션의 `rate_limit`이든 에이전트마다 가장 최근 값으로 모은다. 값이 다를 때만 `usage.changed`, `/clear`로 가른
     /// 새 세션에 다시 내는 앞 세션의 값은 받은 값이 아니라 모으지 않는다. 코어가 다시 떠도 남는다 (`usage.json`).
     /// 가른 새 세션의 머리줄: 모델 표시 이름은 그 모델의 것 (이름 없는 모델로 바뀌었으면 앞 이름을 넘기지 않는다)
     #[test]
@@ -2780,7 +2780,7 @@ mod tests {
         let state = ev.iter().find_map(|e| if let EventBody::SessionState(p) = &e.body { Some(p.clone()) } else { None }).unwrap();
         assert_eq!((state.model.as_deref(), state.model_name.as_deref()), (Some("claude-x"), None), "이름 없는 모델로 바뀌면 앞 이름을 지운다");
         assert!(usage_changes(&mut changes).is_empty(), "/clear의 다시 내기는 같은 값");
-        assert_eq!(hub.usage().agents[0].session_id, b.id, "다시 내기는 받은 값이 아니다: 받은 세션은 b 그대로 (검토 R1)");
+        assert_eq!(hub.usage().agents[0].session_id, b.id, "다시 내기는 받은 값이 아니다: 받은 세션은 b 그대로");
         // 코어가 다시 떠도 남는다: 내용이 마지막으로 바뀐 때의 값·세션
         drop((sa, sb, c, a, b));
         drop(hub);
@@ -2791,7 +2791,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// 합치기 전 검토 R1: `/clear` 가르기가 새 세션에 다시 내는 앞 세션의 사용률은 받은 값이 아니다. A가 옛 값, B가 새 값을 알린 뒤
+    /// `/clear` 가르기가 새 세션에 다시 내는 앞 세션의 사용률은 받은 값이 아니다. A가 옛 값, B가 새 값을 알린 뒤
     /// A에서 `/clear`(API 호출 없음)해도 `usage.get`·`usage.json`은 B의 새 값 그대로, 알림도 없다
     #[test]
     fn clear_copy_does_not_roll_back_newer_usage() {
@@ -2867,7 +2867,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// 첫 글이 `/clear`면 Claude는 앞 대화를 남기지 않는다 (실제 claude 2.1.322): 앞 세션은 다음에 이어가지 않고 그 id로 새로 연다 (검토 R7)
+    /// 첫 글이 `/clear`면 Claude는 앞 대화를 남기지 않는다 (실제 claude 2.1.322): 앞 세션은 다음에 이어가지 않고 그 id로 새로 연다
     #[test]
     fn a_session_whose_first_prompt_was_clear_starts_fresh_next_time() {
         let paths = temp_paths();
@@ -2889,7 +2889,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// 가르는 사이 앞 세션을 지웠으면 가르지 않는다: 프로세스는 앞 세션에 남아 지우기가 끝낸다 (검토 R2)
+    /// 가르는 사이 앞 세션을 지웠으면 가르지 않는다: 프로세스는 앞 세션에 남아 지우기가 끝낸다
     #[test]
     fn no_split_when_the_old_session_is_being_deleted() {
         let paths = temp_paths();
@@ -2911,7 +2911,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// sub에서 `/clear`: 새 세션도 같은 main의 sub. 그 main을 지우는 중이면 새 세션은 main (ADR-0018 "추가 (2026-11-11)")
+    /// sub에서 `/clear`: 새 세션도 같은 main의 sub. 그 main을 지우는 중이면 새 세션은 main
     #[test]
     fn clear_in_a_sub_keeps_the_parent_unless_the_main_is_gone() {
         let paths = temp_paths();
@@ -2977,7 +2977,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// 검토 R3: 부모가 모드를 정하기 전에 sub가 먼저 뜨면, sub가 정한 모드를 부모에게도 적는다. 그 뒤 설정이 바뀌어도 부모는 같은 모드로
+    /// 부모가 모드를 정하기 전에 sub가 먼저 뜨면, sub가 정한 모드를 부모에게도 적는다. 그 뒤 설정이 바뀌어도 부모는 같은 모드로
     #[test]
     fn a_sub_that_launches_first_decides_the_mode_for_its_parent_too() {
         use porchr_proto::ValueOrigin;
@@ -3228,7 +3228,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// ADR-0038 결정 3과 검토 R5: 코어가 뜰 때 겹친 짝(같은 대화를 가리키는 세션)을 코어 기록에 남기고, 먼저 만든 쪽은 띄우지 않는다.
+    /// 코어가 뜰 때 겹친 짝(같은 대화를 가리키는 세션)을 코어 기록에 남기고, 먼저 만든 쪽은 띄우지 않는다.
     /// 옛 섞인 세션(`agentSessionId` 없음)의 대화는 원본의 마지막 대화로 맞대고, 그 세션을 fork하면 그 대화를 fork한다
     #[test]
     fn overlapping_pairs_are_logged_at_start_and_old_mixed_sessions_count_their_last_conversation() {
@@ -3332,7 +3332,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// 검토 R7b: 두 연결이 같은 세션에 동시에 질문해도 CLI는 한 번만 띄운다 (실행 머리줄도 하나, 나중 질문은 "턴이 도는 중")
+    /// 두 연결이 같은 세션에 동시에 질문해도 CLI는 한 번만 띄운다 (실행 머리줄도 하나, 나중 질문은 "턴이 도는 중")
     #[test]
     fn concurrent_prompts_spawn_once() {
         let paths = temp_paths();
@@ -3366,7 +3366,7 @@ mod tests {
         let s = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         hub.setup_set(SetupSetParams { agent: "claude".into(), choice: "bypass".into() }).unwrap();
         assert!(hub.prompt(&s, "hi".into(), &Author::user(None)).is_err(), "ModesOnly는 띄우지 못한다");
-        assert_eq!(s.permission_mode(), (None, None), "띄우지 못하면 정한 모드를 남기지 않는다 (검토 R1)");
+        assert_eq!(s.permission_mode(), (None, None), "띄우지 못하면 정한 모드를 남기지 않는다");
         assert!(s.permission_undecided(), "다음에 띄울 때 다시 정한다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
@@ -3379,10 +3379,10 @@ mod tests {
         std::fs::create_dir_all(&paths.state).unwrap();
         let answer_file = paths.state.join(crate::setup::FILE_NAME);
         std::fs::write(&answer_file, r#"{"agents":{"claude":{"permissionMode":"auto"}}}"#).unwrap();
-        assert_eq!(hub.setup_info().agents[0].answer.as_deref(), Some("auto"), "손으로 쓴 파일에 ts가 없어도 읽는다 (검토 R2)");
+        assert_eq!(hub.setup_info().agents[0].answer.as_deref(), Some("auto"), "손으로 쓴 파일에 ts가 없어도 읽는다");
         std::fs::write(&answer_file, "{망가짐").unwrap();
         std::fs::write(&paths.config, "[claude]\ndefault_permission_mode = \"plan\"\n").unwrap();
-        assert_eq!(hub.default_permission_mode(&ModesOnly).unwrap().unwrap().origin, ValueOrigin::Config, "설정 파일이 이기면 답 파일은 읽지 않는다 (검토 R2)");
+        assert_eq!(hub.default_permission_mode(&ModesOnly).unwrap().unwrap().origin, ValueOrigin::Config, "설정 파일이 이기면 답 파일은 읽지 않는다");
         std::fs::remove_file(&paths.config).unwrap();
         assert_eq!(hub.default_permission_mode(&ModesOnly).unwrap_err().code, code::BAD_CONFIG, "설정 파일 값이 없으면 망가진 답으로 띄우지 않는다");
         let a = hub.setup_info().agents.remove(0);
@@ -3401,7 +3401,7 @@ mod tests {
         let mut changes = hub.changes_tx.subscribe();
         std::fs::create_dir_all(paths.config.parent().unwrap()).unwrap();
         std::fs::write(&paths.config, "[claude]\nnope = 1\n").unwrap();
-        let r = hub.setup_set(SetupSetParams { agent: "claude".into(), choice: "auto".into() }).expect("답은 남았으니 성공이다 (검토 R3)");
+        let r = hub.setup_set(SetupSetParams { agent: "claude".into(), choice: "auto".into() }).expect("답은 남았으니 성공이다");
         assert_eq!(r.agents[0].answer.as_deref(), Some("auto"));
         assert!(r.agents[0].errors.iter().any(|e| e.contains("설정 파일")), "설정 파일 오류는 알린다: {:?}", r.agents[0].errors);
         assert!(matches!(changes.try_recv(), Ok(SessionChange::Setup(_))), "다른 연결에도 알린다");
@@ -3464,7 +3464,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    // ── main·sub (ADR-0018·0035 결정 1) ─────────────────────
+    // ── main·sub ─────────────────────
 
     #[test]
     fn sub_rules_parent_mode_and_reload() {

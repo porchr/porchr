@@ -1,12 +1,12 @@
-//! 에이전트 CLI에 제어 요청을 묻는 일 (로드맵 U-b, 어댑터 경계는 [`crate::adapter::AgentProcess::control`]).
+//! 에이전트 CLI에 제어 요청을 묻는 일 (어댑터 경계는 [`crate::adapter::AgentProcess::control`]).
 //!
 //! - `session.file_suggestions`: 입력창 `@` 후보. 프로세스가 있으면 CLI에 묻고, 없거나 답이 비면 코어가 세션 폴더에서 찾는다 ([`crate::files`])
 //! - `session.permission_mode.set`: 세션 안에서 권한 모드 바꾸기 (그 CLI 터미널의 Shift+Tab). 프로세스가 없으면 띄운 뒤 바꾼다
 //! - 세션 이름 = CLI 제목: 첫 질문을 보내면 한 번 CLI에 제목을 묻는다 (`[claude] session_title`, 기본 켬, 턴이 도는 동안). 첫 질문은 이름이
-//!   되지 않는다: 제목을 받기 전·받지 못하면 이름 없음 (로드맵 U-b2). 사용자 이름이 늘 이긴다
+//!   되지 않는다: 제목을 받기 전·받지 못하면 이름 없음. 사용자 이름이 늘 이긴다
 //! - 이름 알리기: 사용자가 이름을 바꾸면 CLI에도 (프로세스가 없으면 다음에 띄운 뒤). CLI 쪽에서 바꾼 이름은 세션이 받는다
 //!   ([`Session`]의 `agent_title_changed`)
-//! - 구독 사용률 새로 고침 (로드맵 U-g, porchr#14): UI가 세션을 구독할 때·`usage.get` 때 떠 있는 CLI 하나에 묻는다 ([`Hub::refresh_usage`])
+//! - 구독 사용률 새로 고침 (porchr#14): UI가 세션을 구독할 때·`usage.get` 때 떠 있는 CLI 하나에 묻는다 ([`Hub::refresh_usage`])
 
 use super::{rpc_err, Hub};
 use crate::adapter::{wait_answer, Author, ControlAnswer, ControlError, ControlReply, ControlRequest, ControlResult};
@@ -36,7 +36,7 @@ pub const RENAME_WAIT: Duration = Duration::from_secs(10);
 /// 이어가기로 띄운 뒤 CLI가 이어 온 이름(`session_title_changed`)을 알릴 때까지 기다리는 동안 (이름이 없는 대화면 알리지 않아서 다 기다린다)
 pub const RESUME_NAME_WAIT: Duration = Duration::from_secs(3);
 
-/// 구독 사용률: 에이전트마다 다시 묻기까지의 간격 (마지막으로 물은 때·받은 값에서, 로드맵 U-g). 시험은 `PORCHR_TEST_USAGE_REFRESH_MS`로 줄인다
+/// 구독 사용률: 에이전트마다 다시 묻기까지의 간격 (마지막으로 물은 때·받은 값에서). 시험은 `PORCHR_TEST_USAGE_REFRESH_MS`로 줄인다
 pub const USAGE_REFRESH_GAP: Duration = Duration::from_secs(30);
 /// 구독 사용률: CLI의 답을 기다리는 동안 (실제 claude는 1초 안: CLI가 사용량 엔드포인트를 부른다)
 pub const USAGE_WAIT: Duration = Duration::from_secs(10);
@@ -114,7 +114,7 @@ impl Hub {
     /// 차례대로 보내 보고 CLI가 거절한 것은 건너뛴다 (bypass는 그렇게 띄웠을 때만, auto는 계정에서 켜졌을 때만이라 CLI가 정한다).
     /// 세션마다 하나씩: 지금 모드는 읽는 쪽이 고친다 (바꾸기 답을 넘기기 전에 머리줄을 고친다) → 빨리 여러 번 눌러도 한 칸씩 간다. 기한은 누른
     /// 때부터라 답 없는 CLI에 여러 번 눌러도 모두 [`MODE_WAIT`] 안에 끝난다. 프로세스가 없으면 띄운 뒤 바꾼다 (질문 없이 띄운다: 첫 질문 전에
-    /// 모드를 고르는 흐름). 바꾼 모드는 CLI가 알리면 세션에 남고, 이어가기로 다시 띄울 때 그 모드로 뜬다 (로드맵 U-b2, `Session::changed_permission_mode`)
+    /// 모드를 고르는 흐름). 바꾼 모드는 CLI가 알리면 세션에 남고, 이어가기로 다시 띄울 때 그 모드로 뜬다 (`Session::changed_permission_mode`)
     pub async fn permission_mode_set(&self, s: &Arc<Session>, mode: Option<String>, by: &Author) -> Result<PermissionModeSetResult, RpcError> {
         let adapter = self.adapter(&s.agent)?.clone();
         let what = "permission mode";
@@ -177,9 +177,9 @@ impl Hub {
     }
 
     /// 질문을 보낸 뒤: 세션의 첫 질문이면 CLI에 제목을 묻는다 (porchr가 스스로, [`Session::take_title_request`]). 턴이 도는 동안 물어서
-    /// 첫 턴이 길어도 곧 이름이 생긴다 (Claude Code 2.1.325는 턴 도중에도 1초쯤에 답하고 대화 기록에 남긴다, 로드맵 U-b2). 받은 제목(다듬어
+    /// 첫 턴이 길어도 곧 이름이 생긴다 (Claude Code 2.1.325는 턴 도중에도 1초쯤에 답하고 대화 기록에 남긴다). 받은 제목(다듬어
     /// 비지 않으면)은 자동 이름(출처 `agent`), 없으면(null) 다음 질문의 글로 다시 (그때까지 이름 없음: 세션 id). 답을 받지 못하면 그 턴 끝이나 다음 질문에 다시
-    /// ([`crate::session::TITLE_TRIES`]번까지, 턴 끝에서도 이것을 부른다: 검토 R8). 설정(`[claude] session_title`)은 물을 때 읽고, 읽지 못하면 묻지 않는다
+    /// ([`crate::session::TITLE_TRIES`]번까지, 턴 끝에서도 이것을 부른다). 설정(`[claude] session_title`)은 물을 때 읽고, 읽지 못하면 묻지 않는다
     pub(crate) fn title_after_prompt(&self, s: &Arc<Session>) {
         let enabled = || crate::config::load(&self.paths.config).map(|c| c.claude.session_title()).unwrap_or(false);
         let Some(description) = s.take_title_request(enabled) else { return };
@@ -210,10 +210,10 @@ impl Hub {
         });
     }
 
-    /// 구독 사용률 새로 고침 (로드맵 U-g, porchr#14). 에이전트가 알리는 값은 그 CLI가 API를 부를 때만 와서, porchr 세션이 쉬는 동안 바깥에서
+    /// 구독 사용률 새로 고침 (porchr#14). 에이전트가 알리는 값은 그 CLI가 API를 부를 때만 와서, porchr 세션이 쉬는 동안 바깥에서
     /// 쓴 몫이 안 보인다. 그래서 UI가 세션을 구독할 때(`subscribed`: 붙을 때·세션을 바꿀 때, 그 세션의 에이전트)·`usage.get` 때(None: 떠 있는
     /// 에이전트마다) 떠 있는 에이전트 프로세스에 묻는다: 구독한 세션의 프로세스가 먼저, 그다음 같은 에이전트의 떠 있는 다른 세션의 것 차례로
-    /// (보내지 못했거나 거절·답이 없으면 다음 것에, 합치기 전 검토 R5. 사용률이 없는 답이면 거기서 멈춘다: 같은 계정이다). 사용률만 위해 띄우지 않는다 (띄우면 사용자 훅이 돈다). 에이전트마다
+    /// (보내지 못했거나 거절·답이 없으면 다음 것에. 사용률이 없는 답이면 거기서 멈춘다: 같은 계정이다). 사용률만 위해 띄우지 않는다 (띄우면 사용자 훅이 돈다). 에이전트마다
     /// [`USAGE_REFRESH_GAP`] 안에는 다시 묻지 않는다 (마지막으로 물은 때·받은 값에서). 아무 프로세스에도 보내지 못했으면 그 차례를 되돌린다.
     /// 답은 따로 도는 작업에서 기다린다 (부른 쪽의 답을 늦추지 않는다: 기다릴 쪽은 돌려준 작업을 기다린다). 오면 앞 값과 합쳐 바뀌었으면
     /// `usage.changed`. 모르는 모양·실패는 알려 온 값 그대로 두고 코어 기록에 한 번만. 세션 이벤트로는 남기지 않는다 (그 대화의 일이 아니다.
@@ -253,7 +253,7 @@ impl Hub {
                         }
                         // 못 하는 어댑터: 조용히 (보낸 것이 아니다)
                         Err(ControlError::Unsupported) => continue,
-                        // 답은 왔는데 사용률이 없다 (모르는 모양, 구독 한도가 없는 로그인): 다른 프로세스도 같은 계정이라 묻지 않는다 (다시 본 검토 N1)
+                        // 답은 왔는데 사용률이 없다 (모르는 모양, 구독 한도가 없는 로그인): 다른 프로세스도 같은 계정이라 묻지 않는다
                         Ok(ControlReply::Usage(None)) => {
                             if usage.first_failure(&agent) {
                                 plog!("{}", t!("usage.ask_failed", agent = agent, id = s.id, error = t!("usage.ask_unknown_answer")));
@@ -323,7 +323,7 @@ pub(crate) mod tests {
         pub report_mode: std::sync::atomic::AtomicBool,
         pub hang: std::sync::atomic::AtomicBool,
         held: Mutex<Vec<tokio::sync::oneshot::Sender<ControlResult>>>,
-        /// 에이전트 기록 흉내 (ADR-0038)
+        /// 에이전트 기록 흉내
         pub history: Mutex<FakeHistory>,
         /// 표준 입력을 닫은 수
         pub closed: std::sync::atomic::AtomicUsize,
@@ -579,7 +579,7 @@ pub(crate) mod tests {
         agent.calls().into_iter().filter_map(|r| if let ControlRequest::SetPermissionMode { mode } = r { Some(mode) } else { None }).collect()
     }
 
-    /// 로드맵 U-g (porchr#14): 구독할 때·`usage.get` 때 떠 있는 CLI 하나에 묻는다. 구독한 세션에 프로세스가 없으면 다른 세션의 것, 하나도
+    /// porchr#14: 구독할 때·`usage.get` 때 떠 있는 CLI 하나에 묻는다. 구독한 세션에 프로세스가 없으면 다른 세션의 것, 하나도
     /// 없으면 묻지 않고 띄우지도 않는다. 간격 안에는 한 번. 답은 앞 값과 합쳐 바뀌었으면 `usage.changed` (출처 get_usage, 답한 세션).
     /// 모르는 모양이면 값을 바꾸지 않는다
     #[tokio::test]
@@ -627,7 +627,7 @@ pub(crate) mod tests {
         assert_eq!(asks(), 1);
         std::fs::remove_dir_all(root).unwrap();
 
-        // 모르는 모양: 값을 바꾸지 않는다 (알려 온 값 그대로). 같은 계정이라 떠 있는 다른 claude에는 묻지 않는다 (다시 본 검토 N1)
+        // 모르는 모양: 값을 바꾸지 않는다 (알려 온 값 그대로). 같은 계정이라 떠 있는 다른 claude에는 묻지 않는다
         let agent = Scripted::new(|req| match req {
             ControlRequest::Usage => Ok(ControlReply::Usage(None)),
             _ => Err(ControlError::Unsupported),
@@ -645,7 +645,7 @@ pub(crate) mod tests {
         assert!(hub.usage().agents.is_empty());
         std::fs::remove_dir_all(root).unwrap();
 
-        // 구독한 세션의 CLI가 거절하면 떠 있는 다른 세션의 CLI에 (합치기 전 검토 R5: 옛 판과 새 판 claude가 섞여 떠 있을 때)
+        // 구독한 세션의 CLI가 거절하면 떠 있는 다른 세션의 CLI에 (옛 판과 새 판 claude가 섞여 떠 있을 때)
         let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let k = n.clone();
         let agent = Scripted::new(move |req| match req {
@@ -708,7 +708,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 검토 R4: 빨리 여러 번 눌러도 (CLI의 답이 늦어도) 한 칸씩. 지금 모드는 읽는 쪽만 고친다 (바꾸기 답을 넘기기 전에 머리줄을 고친다).
+    /// 빨리 여러 번 눌러도 (CLI의 답이 늦어도) 한 칸씩. 지금 모드는 읽는 쪽만 고친다 (바꾸기 답을 넘기기 전에 머리줄을 고친다).
     /// 그 사이 CLI가 스스로 알린 모드(계획 승인 뒤 `status`)는 덮지 않는다
     #[tokio::test]
     async fn quick_presses_go_one_step_each_and_the_cli_status_is_not_overwritten() {
@@ -731,7 +731,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 검토 R4: 띄운 직후에는 CLI가 지금 모드를 알릴 때까지(`initialize` 답) 기다린다. 알리지 않으면 띄울 때 넘긴 모드로 본다
+    /// 띄운 직후에는 CLI가 지금 모드를 알릴 때까지(`initialize` 답) 기다린다. 알리지 않으면 띄울 때 넘긴 모드로 본다
     #[tokio::test(start_paused = true)]
     async fn a_fresh_process_waits_for_the_cli_to_tell_its_mode() {
         let agent = Scripted::new(mode_script(false));
@@ -757,7 +757,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 검토 R5: 기한은 누른 때부터. 답 없는 CLI에 세 번 눌러도 모두 15초 안에 답 없음으로 끝난다 (줄 서 기다린 것까지 넣어)
+    /// 기한은 누른 때부터. 답 없는 CLI에 세 번 눌러도 모두 15초 안에 답 없음으로 끝난다 (줄 서 기다린 것까지 넣어)
     #[tokio::test(start_paused = true)]
     async fn queued_presses_to_a_silent_cli_all_end_within_the_deadline() {
         let agent = Scripted::new(mode_script(false));
@@ -804,7 +804,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 로드맵 U-b2: 이어가기로 다시 띄우면 세션 안에서 바꾼 모드(CLI가 마지막으로 알린 것, 세션 메타라 코어가 다시 떠도)를 넘긴다 (출처 `agent`,
+    /// 이어가기로 다시 띄우면 세션 안에서 바꾼 모드(CLI가 마지막으로 알린 것, 세션 메타라 코어가 다시 떠도)를 넘긴다 (출처 `agent`,
     /// CLI가 알린 `default`는 띄울 이름 `manual`로). 질문 없이 끝난 프로세스 뒤(새 대화)와 정한 모드로 되돌린 뒤에는 정한 모드와 그 출처로
     #[tokio::test]
     async fn a_resumed_process_keeps_the_mode_changed_in_the_session() {
@@ -835,7 +835,7 @@ pub(crate) mod tests {
         t.exited(Some(0));
         hub.prompt(&t, "다음".into(), &ui).unwrap();
         assert_eq!(last(), (true, Some("manual".into()), Some(Agent)), "CLI의 default는 띄울 이름 manual로");
-        // 검토 R4: 띄우는 인자가 받지 않는 모드(CLI가 모르는 새 모드를 알렸다)면 정한 모드로
+        // 띄우는 인자가 받지 않는 모드(CLI가 모르는 새 모드를 알렸다)면 정한 모드로
         agent.sinks.lock().unwrap().last().unwrap().event(mode_patch("someNewMode"));
         assert_eq!(t.agent_permission_mode().as_deref(), Some("someNewMode"));
         t.exited(Some(0));
@@ -844,7 +844,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 로드맵 U-b3: 바꾼 모드로 이어가면 세션에 정한 모드와 그 출처를 어댑터에 같이 준다 (Claude는 bypass로 정한 세션이면 bypass를 다시
+    /// 바꾼 모드로 이어가면 세션에 정한 모드와 그 출처를 어댑터에 같이 준다 (Claude는 bypass로 정한 세션이면 bypass를 다시
     /// 고를 수 있게 한다). 정한 모드로 띄우면 없다
     #[tokio::test]
     async fn a_launch_in_a_changed_mode_carries_the_chosen_mode() {
@@ -863,7 +863,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 로드맵 U-b3: sub는 부모가 지금 도는(이어가면 뜰) 모드를 이어받는다 (출처 agent). 부모가 계획 모드면 부모에게 정한 모드, 바꾼 적이
+    /// sub는 부모가 지금 도는(이어가면 뜰) 모드를 이어받는다 (출처 agent). 부모가 계획 모드면 부모에게 정한 모드, 바꾼 적이
     /// 없으면 정한 모드와 그 출처. 다른 모드를 주면 거절은 그대로 (견주는 것은 이어받을 모드). 질문 전의 부모도 claude가 떠 있으면 그 지금 모드
     #[tokio::test]
     async fn a_sub_inherits_the_parents_current_mode() {
@@ -930,7 +930,7 @@ pub(crate) mod tests {
         tokio::time::sleep(Duration::from_millis(60)).await;
     }
 
-    /// 세션 이름 = CLI 제목 (로드맵 U-b2): 첫 질문을 보내면 턴 끝을 기다리지 않고 곧 묻는다 (porchr가 스스로, 글 그대로). 답을 받기 전에는
+    /// 세션 이름 = CLI 제목: 첫 질문을 보내면 턴 끝을 기다리지 않고 곧 묻는다 (porchr가 스스로, 글 그대로). 답을 받기 전에는
     /// 이름이 없다 (첫 질문은 이름이 되지 않는다). 받은 제목은 자동 이름(출처 agent)이고 session_renamed. 설정으로 끄면 묻지 않고 이름도 없다
     /// (고치면 다음 질문부터), 설정 파일을 읽지 못해도 묻지 않는다
     #[tokio::test]
@@ -965,7 +965,7 @@ pub(crate) mod tests {
         settle().await;
         assert_eq!(titles(&agent).len(), 1, "꺼져 있으면 묻지 않는다");
         assert_eq!(off.info().title, None, "이름 없음 (화면은 세션 id)");
-        // 검토 R8: 설정 파일을 읽지 못하면 묻지 않는다 (새 세션은 만들 수 없어서 미리 만들어 둔 세션)
+        // 설정 파일을 읽지 못하면 묻지 않는다 (새 세션은 만들 수 없어서 미리 만들어 둔 세션)
         std::fs::write(&hub.paths.config, "").unwrap();
         let broken = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
         std::fs::write(&hub.paths.config, "[claude]\nsession_titel = true\n").unwrap();
@@ -976,7 +976,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 답을 받지 못하면 그 턴 끝(검토 R8: 턴이 끝날 때까지 답하지 않는 CLI 판)과 다음 질문을 보낼 때 첫 질문의 글로 다시 (첫 턴이 한도·오류로
+    /// 답을 받지 못하면 그 턴 끝(턴이 끝날 때까지 답하지 않는 CLI 판)과 다음 질문을 보낼 때 첫 질문의 글로 다시 (첫 턴이 한도·오류로
     /// 끝났어도 같다), 물은 것은 답을 받았을 때 적는다. 그동안 이름은 없다. 묻는 중이거나 받은 뒤에는 턴 끝에 다시 묻지 않는다
     #[tokio::test]
     async fn a_missing_answer_asks_again_at_the_next_prompt() {
@@ -1102,7 +1102,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 검토 R3: 이어가기로 띄울 때 porchr에서 바꾼 이름(B)이 있으면 CLI가 이어 온 이름(Z)을 알릴 때까지 기다렸다가 B를 알린다 (porchr가
+    /// 이어가기로 띄울 때 porchr에서 바꾼 이름(B)이 있으면 CLI가 이어 온 이름(Z)을 알릴 때까지 기다렸다가 B를 알린다 (porchr가
     /// 이긴다, 양쪽이 같아진다). porchr에서 바꾼 것이 없으면 Z를 사용자 이름으로 받는다
     #[tokio::test]
     async fn on_resume_the_name_is_decided_after_the_cli_tells_what_it_resumed() {
@@ -1133,7 +1133,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 검토 R1: 첫 질문 전에 알린 이름은 Claude Code가 그 턴이 돌 때 기록한다 (2.1.323으로 확인). 질문 없이 끝나면 남지 않아 다음에 띄울 때 다시
+    /// 첫 질문 전에 알린 이름은 Claude Code가 그 턴이 돌 때 기록한다 (2.1.323으로 확인). 질문 없이 끝나면 남지 않아 다음에 띄울 때 다시
     /// 알린다. 질문을 보낸 뒤 끝나면 그대로다
     #[tokio::test]
     async fn a_name_told_to_a_process_that_got_no_prompt_is_told_again() {

@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -I
-"""porchr 시험용 가짜 claude (P0에서 옮김). 사용량 없이 코어를 끝까지 돌려 보려고 쓴다.
+"""porchr 시험용 가짜 claude (프로토타입에서 옮김). 사용량 없이 코어를 끝까지 돌려 보려고 쓴다.
 
 - 녹화 파일(PORCHR_FAKE_FIXTURE)의 턴을 차례로 다시 낸다. user 메시지 하나 = 녹화의 다음 턴
 - 녹화에 control_request가 있으면, 그 뒤는 control_response를 받은 다음에 낸다
@@ -7,11 +7,11 @@
   control_response와 result(error_during_execution, aborted_streaming)를 낸다
 - `--prompt-suggestions true`로 띄웠고 PORCHR_FAKE_SUGGESTION이 있으면 턴마다 끝에 그 글로 prompt_suggestion을 낸다
 - 제어 요청 initialize에는 같은 폴더의 `control_initialize.jsonl`에 녹화된 답(슬래시 명령 목록, 모델 목록 `models[]`)으로 답한다.
-  녹화된 답에 `models[]`가 없으면 진짜(Claude Code 2.1.32x)의 목록 몇 줄을 넣는다 (로드맵 U-c: 머리줄의 모델 표시 이름)
-- API를 부르는 턴(녹화의 턴, 각본 턴, 다른 세션의 글로 연 턴)마다 result 바로 앞에 `rate_limit_event`를 진짜 모양으로 낸다 (로드맵 U-c,
-  Claude Code 2.1.32x 기록): 녹화의 `rate_limit_event` 줄은 쓰지 않는다. `rate_limit_info`는 PORCHR_FAKE_USAGE_FILE(JSON 파일, 턴마다
+  녹화된 답에 `models[]`가 없으면 진짜(Claude Code 2.1.32x)의 목록 몇 줄을 넣는다 (머리줄의 모델 표시 이름)
+- API를 부르는 턴(녹화의 턴, 각본 턴, 다른 세션의 글로 연 턴)마다 result 바로 앞에 `rate_limit_event`를 진짜 모양으로 낸다
+  (Claude Code 2.1.32x 기록): 녹화의 `rate_limit_event` 줄은 쓰지 않는다. `rate_limit_info`는 PORCHR_FAKE_USAGE_FILE(JSON 파일, 턴마다
   읽는다: 시험이 코어를 다시 띄우지 않고 값을 바꾼다)이 있으면 그 내용 그대로(키 차례도), 없으면 실제 기록의 값
-- 모델 (로드맵 U-c): get_settings 답의 `applied.model`, `/clear` 뒤의 init, 각본·MCP 호출·다른 세션의 글로 연 턴의 답은 녹화의 첫 init
+- 모델: get_settings 답의 `applied.model`, `/clear` 뒤의 init, 각본·MCP 호출·다른 세션의 글로 연 턴의 답은 녹화의 첫 init
   모델(실제 id, 없으면 `claude-opus-5-5`)이다 (진짜처럼: CLI가 정한 모델의 실제 id, `/clear`는 모델을 바꾸지 않는다).
   PORCHR_FAKE_ANSWER_MODEL이 있으면 plan 모드처럼 init은 그대로 두고 그 모델이 답한다: 본 에이전트 답의 `message.model`,
   `message_start`, result `modelUsage`·`model_usage_since_last_result`의 칸 이름이 그 모델 (Claude Code 2.1.325가 plan 모드에서 별칭 규칙으로 답하는 모델을 바꾼 모양)
@@ -21,45 +21,45 @@
   그 서버를 connected로 답한다. PORCHR_FAKE_MCP_CALLS(JSON 목록 `[{"name": "board_add", "arguments": {...}}]`)가 있으면
   첫 턴 앞에 차례로 부른다: assistant tool_use를 내고, 곧바로 tools/call(`_meta."claudecode/toolUseId"`)을 하고, tool_result를 낸다
 - 줄 사이 간격: PORCHR_FAKE_DELAY (초, 기본 0.002)
-- PORCHR_FAKE_STDERR가 있으면 띄우자마자 그 글을 표준 에러에 한 줄 쓴다 (코어가 agent_output으로 보이는지, ADR-0023)
+- PORCHR_FAKE_STDERR가 있으면 띄우자마자 그 글을 표준 에러에 한 줄 쓴다 (코어가 agent_output으로 보이는지)
 - 받은 argv를 PORCHR_FAKE_ARGV_LOG에, 막혀야 할 환경 변수가 새어 들어왔으면 PORCHR_FAKE_ENV_LOG에 남긴다
-- 표준 출력에 쓴 줄을 PORCHR_FAKE_OUT_LOG에 그대로 남긴다 (원본이 바이트까지 같은지, ADR-0031)
-- PORCHR_FAKE_ACCOUNT_EMAIL이 있으면 initialize 답의 계정 이메일을 그것으로 (라벨·색인에 베끼지 않는지, ADR-0031)
+- 표준 출력에 쓴 줄을 PORCHR_FAKE_OUT_LOG에 그대로 남긴다 (원본이 바이트까지 같은지)
+- PORCHR_FAKE_ACCOUNT_EMAIL이 있으면 initialize 답의 계정 이메일을 그것으로 (라벨·색인에 베끼지 않는지)
 - 제어 요청 get_settings에는 진짜처럼 `applied.effort`가 든 답을 한다 (값은 PORCHR_FAKE_EFFORT, 기본 high).
-  user 메시지가 `/effort 값`이면 녹화의 턴을 쓰지 않고 진짜처럼 effort를 바꾸고 로컬 명령 답·result를 낸다 (로드맵 8b3)
-- PORCHR_FAKE_ODD_LINES가 있으면 띄우자마자 표준 출력에 UTF-8이 아닌 줄·빈 줄·CRLF 줄, 표준 에러에 UTF-8이 아닌 줄을 쓴다 (검토 R8)
+  user 메시지가 `/effort 값`이면 녹화의 턴을 쓰지 않고 진짜처럼 effort를 바꾸고 로컬 명령 답·result를 낸다
+- PORCHR_FAKE_ODD_LINES가 있으면 띄우자마자 표준 출력에 UTF-8이 아닌 줄·빈 줄·CRLF 줄, 표준 에러에 UTF-8이 아닌 줄을 쓴다
 - 진짜처럼 내는 줄의 `session_id`는 argv의 대화 id(`--session-id`·`--resume`)다 (녹화의 id가 아니라)
-- user 메시지가 `/clear`(`/reset`·`/new`)이면 녹화의 턴을 쓰지 않고 진짜처럼 새 대화를 연다 (ADR-0033, Claude Code 2.1.319 녹화 모양):
+- user 메시지가 `/clear`(`/reset`·`/new`)이면 녹화의 턴을 쓰지 않고 진짜처럼 새 대화를 연다 (Claude Code 2.1.319 녹화 모양):
   `conversation_reset`(앞 id) → `background_tasks_changed`(앞 id) → `SessionStart:clear` 훅·`init`·`result`(새 id). 그 뒤 줄은 새 id.
   그 뒤 첫 턴 앞에 PORCHR_FAKE_MCP_CALLS_AFTER_CLEAR(모양은 PORCHR_FAKE_MCP_CALLS와 같다)를 부른다
-- 세션마다 다른 턴 (로드맵 P4-2a, 세션 우편함): PORCHR_FAKE_SCRIPT_DIR가 있으면 user 메시지마다 `<폴더 이름>.<n>.json`
+- 세션마다 다른 턴 (세션 우편함): PORCHR_FAKE_SCRIPT_DIR가 있으면 user 메시지마다 `<폴더 이름>.<n>.json`
   (n = 이 프로세스가 받은 user 메시지 차례, 0부터)을 찾는다. 있으면 녹화의 턴 대신 그 각본으로 한 턴:
   `{"calls": [MCP 호출 …], "sleep": 초, "reply": "마지막 글"}`. 호출 인자의 "$spawned"는 앞 session_spawn이 띄운 세션 id.
-  같은 폴더에 프로세스가 여럿 뜨면(흐름의 단계마다 새 main, 로드맵 P4-3a) `<폴더 이름>.g<k>.<n>.json`을 먼저 찾는다
+  같은 폴더에 프로세스가 여럿 뜨면(흐름의 단계마다 새 main) `<폴더 이름>.g<k>.<n>.json`을 먼저 찾는다
   (k = 그 폴더에서 이 프로세스가 몇째로 떴나, 0부터. 각본 폴더의 `<폴더 이름>.proc.<k>` 파일로 센다)
 - PORCHR_FAKE_PROMPT_LOG: 받은 user 메시지를 `{"cwd": 폴더 이름, "text": 글}`로 남긴다 (porchr가 전한 글 그대로인지)
 - PORCHR_FAKE_MCP_LOG: MCP 서버의 도구 목록(`{"cwd", "tools"}`)과 도구 결과(`{"cwd", "name", "text", "isError"}`)를 남긴다
 - `--replay-user-messages`로 띄우면 진짜처럼(Claude Code 2.1.322) 받은 user 메시지를 턴 맨 앞에 `isReplay: true`로 되돌리고,
-  권한·질문의 답(control_response)도 그대로 되돌린다. 로컬 명령(`/effort`, `/clear`)은 되돌리지 않는다 (로드맵 P4-4)
+  권한·질문의 답(control_response)도 그대로 되돌린다. 로컬 명령(`/effort`, `/clear`)은 되돌리지 않는다
 - PORCHR_FAKE_PEER(`{"name": 보낸 세션 이름, "body": 글, "reply": 마지막 글}`)가 있으면 첫 턴이 끝난 뒤 진짜처럼 다른 Claude
   세션의 글(`SendMessage`)로 스스로 한 턴을 연다: `command_lifecycle` started → (되돌리기를 켰으면) `origin.kind = "peer"`인
   되돌림 → 답 → result → `command_lifecycle` completed (2.1.322 녹화 모양)
 - PORCHR_FAKE_LIMIT(`{"times": n, "resets_in": 초, "type": 한도 종류, "settings": {get_settings의 사용자 설정에 더할 것},
-  "once_file": 경로, "exit": true}`)가 있으면 처음 n번의 user 메시지를 사용량 한도로 끝낸다 (로드맵 P4-4b, 2026-11-11 실제
+  "once_file": 경로, "exit": true}`)가 있으면 처음 n번의 user 메시지를 사용량 한도로 끝낸다 (2026-11-11 실제
   porchr 세션(2.1.322) 모양): 되돌림 → `rate_limit_event` rejected(`resetsAt` = 지금 + resets_in) → 한도 오류의 합성 assistant 메시지 →
   오류 result. 녹화의 턴은 쓰지 않는다. once_file이 있으면 그 파일이 없을 때만 한도로 끝내고 끝낸 뒤 만든다 (다시 뜬 프로세스는 한도가
   없다), exit면 한도 턴 뒤 프로세스를 끝낸다
-- 제어 요청 넷 (로드맵 U-b, Claude Code 2.1.323 모양): 턴 밖에서도 턴 도중에도 답한다. 받은 제어 요청은 PORCHR_FAKE_CONTROL_LOG에
+- 제어 요청 넷 (Claude Code 2.1.323 모양): 턴 밖에서도 턴 도중에도 답한다. 받은 제어 요청은 PORCHR_FAKE_CONTROL_LOG에
   `{"cwd", "session", "subtype", "request"}`로 남긴다
   - `file_suggestions {query}`: 진짜처럼 색인을 그 프로세스의 첫 요청이 만들기 시작하고 답은 기다리지 않는다: 첫 요청부터 0.05초 동안은
     빈 목록(빈 query면 폴더 맨 위). 그 뒤로는 폴더(숨은 것 빼고)에서 query가 든 경로 15개까지, 폴더는 끝 `/`
   - `set_permission_mode {mode}`: `{"mode"}`로 답하고(`manual`은 `default`), 모드가 바뀌었으면 그 뒤에 `system/status`. bypass는
     `--permission-mode bypassPermissions`·`--allow-dangerously-skip-permissions`로 띄웠을 때만(아니면 `bypass_not_launched`),
     PORCHR_FAKE_NO_AUTO면 auto도 거절, 모르는 이름은 `invalid_mode`. initialize 답의 `current_permission_mode`는 띄운 모드
-  - `generate_session_title {description, persist}`: `{"title"}`. 진짜처럼 늘 제목을 짓는다 (로드맵 U-b2). 이름을 붙였으면 그 이름.
+  - `generate_session_title {description, persist}`: `{"title"}`. 진짜처럼 늘 제목을 짓는다. 이름을 붙였으면 그 이름.
     아니면 PORCHR_FAKE_TITLES가 있으면 `제목: <글 앞 20글자>`, 없으면 글의 첫 줄(Markdown 제목 표시 `## ` 빼고) 앞 60글자
     (진짜는 요약한 제목을 짓는다. 시험이 세션을 그 글로 알아보게). 빈 글이거나 PORCHR_FAKE_NO_TITLE이면 null
-  - `get_context_usage {detail}`·`get_usage {skip_behaviors}` (로드맵 U-g, 2.1.327 모양을 줄인 것): [`context_usage_answer`]·
+  - `get_context_usage {detail}`·`get_usage {skip_behaviors}` (2.1.327 모양을 줄인 것): [`context_usage_answer`]·
     [`get_usage_answer`]. PORCHR_FAKE_OLD_CLI면 둘 다 모르는 CLI처럼 오류로 답한다
   - `rewind_conversation {target_message_uuid}` (porchr#27, 2.1.330 모양, [`rewind_answer`]): 그 uuid가 이 프로세스가 되돌린 user 메시지의
     것이면 `{rewound: true, targetMessageUuid, prefillText: 그 글, precedingAssistantUuid: null}`, 모르거나 이미 되감은 uuid는 성공 답에
@@ -68,7 +68,7 @@
   - `rename_session {title}`: `system/session_title_changed`를 낸 뒤 response 칸 없는 성공. PORCHR_FAKE_NAME_DIR가 있으면
     `<대화 id>.name`에 남기고, `--resume`으로 뜰 때 그 파일이 있으면 턴 없이 `session_title_changed`를 낸다 (다른 곳에서 바꾼 이름)
   - user 메시지 `/rename 이름`: 진짜 터미널의 `/rename`처럼 이름을 붙인다 (`session_title_changed` → 글 → result)
-- 에이전트 기록 (ADR-0038, Claude Code 2.1.325 모양을 줄인 것): PORCHR_FAKE_HISTORY가 있을 때만 (없으면 기록을 읽지도 쓰지도 않는다:
+- 에이전트 기록 (Claude Code 2.1.325 모양을 줄인 것): PORCHR_FAKE_HISTORY가 있을 때만 (없으면 기록을 읽지도 쓰지도 않는다:
   사용자의 진짜 `~/.claude`에 쓰지 않게). 자리는 진짜처럼 `$CLAUDE_CONFIG_DIR`, 없으면 `$HOME/.claude`
   - 첫 글(`/clear` 빼고)을 받으면 `projects/<폴더 이름>/<대화 id>.jsonl`을 만들고 user 줄(`cwd`·`gitBranch`·`entrypoint: sdk-cli`)을, 턴의
     result에 assistant 줄을 덧붙인다. 폴더 이름은 진짜 규칙 (realpath → NFC → 영문·숫자 밖의 UTF-16 글자마다 `-`, 200자 넘으면 해시).
@@ -141,7 +141,7 @@ def stdin_reader():
                 m = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            # 세션 제목은 턴과 따로 답한다: 진짜 claude(2.1.325)는 턴 도중에도 1초쯤에 답한다 (로드맵 U-b2). 각본 턴의 기다림 동안에도
+            # 세션 제목은 턴과 따로 답한다: 진짜 claude(2.1.325)는 턴 도중에도 1초쯤에 답한다. 각본 턴의 기다림 동안에도
             if is_title_request(m):
                 threading.Thread(target=control, args=(m,), daemon=True).start()
             else:
@@ -182,7 +182,7 @@ OUT_LOCK = threading.Lock()
 def out(m):
     if "session_id" in m:
         m = {**m, "session_id": SESSION[0]}
-    # 진짜 claude처럼 system/init은 지금 모드를 알린다 (녹음의 모드가 아니라, 로드맵 U-b2: 코어가 이 값을 다시 띄울 때 잇는다)
+    # 진짜 claude처럼 system/init은 지금 모드를 알린다 (녹음의 모드가 아니다. 코어가 이 값을 다시 띄울 때 잇는다)
     if m.get("type") == "system" and m.get("subtype") == "init" and "permissionMode" in m:
         m = {**m, "permissionMode": MODE[0]}
     if m.get("type") == "result" and not m.get("is_error") and isinstance(m.get("result"), str):
@@ -368,7 +368,7 @@ def arg_of(flag):
     return sys.argv[sys.argv.index(flag) + 1] if flag in sys.argv else None
 
 
-# 권한 모드 (로드맵 U-b): 띄운 모드, 없으면 default. manual은 default로 받는다
+# 권한 모드: 띄운 모드, 없으면 default. manual은 default로 받는다
 MODES = ("default", "acceptEdits", "plan", "bypassPermissions", "auto", "dontAsk", "manual")
 MODE = [{"manual": "default"}.get(arg_of("--permission-mode"), arg_of("--permission-mode") or "default")]
 BYPASS_OK = MODE[0] == "bypassPermissions" or "--allow-dangerously-skip-permissions" in sys.argv
@@ -378,7 +378,7 @@ NAME = [None]
 INDEX_AT = [None]
 
 
-# ── 에이전트 기록 (ADR-0038): PORCHR_FAKE_HISTORY일 때만 ──
+# ── 에이전트 기록: PORCHR_FAKE_HISTORY일 때만 ──
 HISTORY = bool(os.environ.get("PORCHR_FAKE_HISTORY"))
 CONFIG_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
 # fork (`--resume A --fork-session --session-id B`): 대화 id는 B (argv_session), B 기록은 첫 글 때 A를 베껴 만든다

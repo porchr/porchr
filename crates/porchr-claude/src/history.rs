@@ -1,4 +1,4 @@
-//! Claude Code 자기 기록 읽기 (ADR-0038: 이어받기 목록, 이어 가기 전의 문). **읽기만 한다** (PHILOSOPHY 9번). 문서에 없는 형식이라
+//! Claude Code 자기 기록 읽기 (이어받기 목록, 이어 가기 전의 문). **읽기만 한다** (에이전트의 파일을 고쳐 쓰지 않는다). 문서에 없는 형식이라
 //! 못 읽으면 물러선다: 목록은 비고(`unreadable`)·센다(`skipped`), 있나·열림은 "모름".
 //!
 //! 자리 ([`Store::for_child`]): 띄우는 claude가 보는 곳과 같게. 자식 환경에 `CLAUDE_CONFIG_DIR`가 남으면(`[claude] pass_env`, 기본은
@@ -8,7 +8,7 @@
 //! - 목록 (Claude Code·Agent SDK `listSessions`가 하는 것): 기록 폴더 바로 아래 `<uuid>.jsonl` 보통 파일만, 파일마다 앞 64KB·뒤 64KB.
 //!   시작 폴더 = 앞부분 첫 `cwd`, 이름 = 마지막 `custom-title`, 없으면 마지막 `ai-title`, 브랜치 = 뒤부분 마지막 `gitBranch`(없으면 앞부분),
 //!   고친 때 = (마지막 메시지 시각, mtime) 중 이른 쪽, 대화 줄(user·assistant)이 없는 파일은 "없음". 빼는 것: `isSidechain`, `teamName`.
-//!   `entrypoint`가 `sdk-cli`인 세션(porchr가 만든 세션)은 빼지 않는다 (ADR-0038 결정 2)
+//!   `entrypoint`가 `sdk-cli`인 세션(porchr가 만든 세션)은 빼지 않는다
 //! - `sessions/<pid>.json`: 도는 프로세스 (`-p`도 쓴다). Claude Code처럼 `kill(pid, 0)`이 되고 `procStart`가 지금 `ps -o lstart=` 글과 같을
 //!   때만 살아 있다고 본다 ([`Store::open_sessions`])
 
@@ -204,7 +204,7 @@ impl Store {
     }
 
     /// porchr 밖에서 대화를 열고 있는 프로세스, 대화 id마다 (`own`: 이 어댑터가 띄운 살아 있는 자식 pid는 뺀다). `only`면 그 대화의 파일만
-    /// 프로세스를 살펴본다 (`kill 0`·`ps`, 검토 R4). 같은 대화를 여럿이 열면 pid가 작은 것. 파일마다 읽지 못하면 그 파일은 건너뛴다.
+    /// 프로세스를 살펴본다 (`kill 0`·`ps`). 같은 대화를 여럿이 열면 pid가 작은 것. 파일마다 읽지 못하면 그 파일은 건너뛴다.
     /// `sessions/`가 없으면 빈 것, 읽지 못하면 없다 ("모름")
     pub fn open_sessions(&self, own: &HashSet<u32>, only: Option<&str>) -> Option<BTreeMap<String, AgentSessionOpen>> {
         let dir = self.root.join("sessions");
@@ -386,7 +386,7 @@ fn edges(path: &Path) -> std::io::Result<(Summary, std::fs::Metadata, bool)> {
     Ok((sum, meta, true))
 }
 
-/// 줄 단위로 끝까지 (큰 기록의 앞·뒤에 대화 줄이나 시작 폴더가 없을 때만, 검토 R2). `f`가 true면 그만
+/// 줄 단위로 끝까지 (큰 기록의 앞·뒤에 대화 줄이나 시작 폴더가 없을 때만). `f`가 true면 그만
 fn each_line(path: &Path, mut f: impl FnMut(&[u8]) -> bool) -> std::io::Result<()> {
     use std::io::BufRead;
     let mut rd = std::io::BufReader::with_capacity(1 << 16, std::fs::File::open(path)?);
@@ -687,7 +687,7 @@ mod tests {
         assert_eq!(parse_iso_ms("1970-01-01T00:00:01.5Z"), Some(1500));
         assert_eq!(parse_iso_ms("2026-11-15T06:25:21.647Z"), Some(1_794_723_921_647));
         assert_eq!(parse_iso_ms("2026-11-15 06:25:21"), None);
-        // 시간대가 붙은 글 (get_usage 답, 로드맵 U-g): 마이크로초는 밀리초까지
+        // 시간대가 붙은 글 (get_usage 답): 마이크로초는 밀리초까지
         assert_eq!(parse_iso_ms("2026-11-18T19:50:00.647499+00:00"), Some(1_795_031_400_647));
         assert_eq!(parse_iso_ms("2026-11-19T04:50:00+09:00"), Some(1_795_031_400_000));
         assert_eq!(parse_iso_ms("2026-11-18T14:20:00-05:30"), Some(1_795_031_400_000));
@@ -883,7 +883,7 @@ mod tests {
         assert!(Store::for_child(&env(&[])).is_none());
     }
 
-    /// 검토 R2: 128KB 넘는 기록의 앞·뒤 64KB에 대화 줄이 없어도(앞뒤가 큰 그림·도구 결과 줄) 대화가 있으면 "없음"이 아니다:
+    /// 128KB 넘는 기록의 앞·뒤 64KB에 대화 줄이 없어도(앞뒤가 큰 그림·도구 결과 줄) 대화가 있으면 "없음"이 아니다:
     /// 있나·id로 찾기는 대화 줄이 나올 때까지 줄 단위로 읽는다. 목록은 Claude Code처럼 앞뒤만
     #[test]
     fn big_records_with_huge_edge_lines_are_not_missing() {
@@ -916,7 +916,7 @@ mod tests {
         assert_eq!(s.presence(B, &work), Presence::Absent);
     }
 
-    /// 검토 R4: 물은 대화만 본다 (다른 대화의 파일은 pid를 살펴보지 않는다)
+    /// 물은 대화만 본다 (다른 대화의 파일은 pid를 살펴보지 않는다)
     #[test]
     fn open_sessions_can_look_at_one_conversation() {
         let lab = Lab::new();

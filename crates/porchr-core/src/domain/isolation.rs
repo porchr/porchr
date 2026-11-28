@@ -1,4 +1,4 @@
-//! domain 모듈은 파일·잠금·프로세스·tokio·번역 글을 모른다 (ADR-0038 결정 10). 이 파일만 빼고 `src/domain/`의 소스를 읽어
+//! domain 모듈은 파일·잠금·프로세스·tokio·번역 글을 모른다. 이 파일만 빼고 `src/domain/`의 소스를 읽어
 //! 주석을 뗀 코드에 그런 것을 쓰는 말이 있으면 실패한다 (새 파일도 저절로 본다)
 
 /// 쓰면 안 되는 것: 코어의 다른 층(허브·저장·세션·원본·설정·RPC), 비동기·잠금·스레드·파일·프로세스·환경, 번역 글·코어 기록
@@ -49,7 +49,7 @@ fn domain_knows_no_files_locks_processes_or_texts() {
         seen += 1;
         let code = code_only(&std::fs::read_to_string(&path).unwrap());
         for word in BANNED {
-            assert!(!has_word(&code, word), "src/domain/{name}이 `{word}`를 쓴다: domain은 파일·잠금·프로세스·tokio·번역 글을 모른다 (ADR-0038 결정 10)");
+            assert!(!has_word(&code, word), "src/domain/{name}이 `{word}`를 쓴다: domain은 파일·잠금·프로세스·tokio·번역 글을 모른다");
         }
     }
     assert!(seen >= 4, "mod·pair·claim·gate를 읽었다: {seen}");

@@ -1,4 +1,4 @@
-//! 사용량 한도 자동 이어 가기 (로드맵 P4-4b, porchr#1). Claude Code 터미널의 자동 이어 가기(2.1.234+)를 따라간다: porchr는
+//! 사용량 한도 자동 이어 가기 (porchr#1). Claude Code 터미널의 자동 이어 가기(2.1.234+)를 따라간다: porchr는
 //! `claude -p`로 띄워서 Claude Code가 이것을 하지 않는다.
 //!
 //! - 어댑터가 턴 끝 앞에 "이 턴은 사용량 한도로 끝났다"([`UsageLimitHit`])를 알리면, 그 턴 끝 뒤(우편함 글을 전한 뒤에도 쉬고 있으면)
@@ -10,8 +10,8 @@
 //!   이어 간 턴의 권한 요청은 그대로 사람에게
 //! - 기록: 이벤트 `auto_continue`(기다리기·이어 갔다(보낸 글 그대로)·그만둠과 까닭), 원본 `in` 줄(`by: porchr`). 화면은 알림 줄만
 //! - 기다리기는 벽시계로 잰다 (잠든 동안 멈추는 시계로 재면 깨어난 뒤 한참 늦는다): 몇 초마다 깨어 시각을 본다. 기다리는 스레드는 시작한
-//!   tokio 런타임에 들어가서 이어 간다 (프로세스를 다시 띄우는 어댑터가 tokio에 기댄다, 합치기 전 검토 R1)
-//! - "잇달아": 한도가 아닌 까닭으로 턴이 끝나면 다시 센다 (이어 간 턴이 보통으로 끝났다 = 이어 가기가 됐다, 검토 R8)
+//!   tokio 런타임에 들어가서 이어 간다 (프로세스를 다시 띄우는 어댑터가 tokio에 기댄다)
+//! - "잇달아": 한도가 아닌 까닭으로 턴이 끝나면 다시 센다 (이어 간 턴이 보통으로 끝났다 = 이어 가기가 됐다)
 //! - 잠금 차례: `prompt_lock` → `auto` (`auto`를 쥔 채 다른 잠금을 잡지 않는다. 이벤트는 놓은 뒤에 낸다)
 
 use super::Hub;
@@ -49,7 +49,7 @@ pub struct AutoState {
 struct Wait {
     /// 낡은 기다리기를 가른다 (새 한도 턴이 기다리기를 바꾸면 앞 것은 아무것도 하지 않고 끝난다)
     id: u64,
-    /// 한도로 끝난 턴이 부모(이 sub를 띄운 세션)의 글로 연 턴이었으면 그 부모: 이어 간 턴이 끝나면 다시 보고한다 (검토 R2)
+    /// 한도로 끝난 턴이 부모(이 sub를 띄운 세션)의 글로 연 턴이었으면 그 부모: 이어 간 턴이 끝나면 다시 보고한다
     report_to: Option<String>,
     resets_at: u64,
     limit_type: Option<String>,
@@ -96,11 +96,11 @@ impl Hub {
         if !setting.or(hit.cli_setting).unwrap_or(true) {
             return;
         }
-        // 넘긴 흐름 단계: 다음 단계가 일을 잇는다 (앞 단계까지 이어 가면 두 단계가 같이 일한다, 검토 R9)
+        // 넘긴 흐름 단계: 다음 단계가 일을 잇는다 (앞 단계까지 이어 가면 두 단계가 같이 일한다)
         if self.flow_handed_off(s) {
             return;
         }
-        // 턴 열기와 겹치지 않게 질문 잠금 안에서 본다: 그 사이 사용자·우편함 글이 턴을 열었으면 기다리지 않는다 (검토 R3)
+        // 턴 열기와 겹치지 않게 질문 잠금 안에서 본다: 그 사이 사용자·우편함 글이 턴을 열었으면 기다리지 않는다
         let _one = s.prompt_lock.lock().unwrap();
         let now = now_ms();
         let resets_ms = hit.resets_at.saturating_mul(1000);
@@ -118,7 +118,7 @@ impl Hub {
             // 앞 기다리기가 남아 있으면 (에이전트가 스스로 연 턴이 또 한도로 끝났다) 그것은 그만둔다
             let mut evs: Vec<EventBody> = st.waiting.take().map(|old| stopped(&old, AutoContinueStop::AgentStarted)).into_iter().collect();
             if s.state().in_turn() {
-                // 같은 턴 끝에 우편함 글로, 또는 그 사이 사용자 글로 다음 턴이 열렸다: 그 턴이 끝날 때 다시 본다 (기록은 남긴다, 검토 R9)
+                // 같은 턴 끝에 우편함 글로, 또는 그 사이 사용자 글로 다음 턴이 열렸다: 그 턴이 끝날 때 다시 본다 (기록은 남긴다)
                 evs.push(stopped(&w, AutoContinueStop::Prompted));
                 (evs, None)
             } else if resets_ms > now + TOO_FAR_MS {
@@ -140,7 +140,7 @@ impl Hub {
         let Some(w) = wait else { return };
         plog!("{}", t!("auto.waiting", id = s.id, at = w.continue_at, n = w.attempt));
         let (hub, sess) = (Arc::downgrade(self), Arc::downgrade(s));
-        // 이어 갈 때 프로세스를 다시 띄울 수 있다: 어댑터는 tokio 런타임 안에서 띄운다 (검토 R1)
+        // 이어 갈 때 프로세스를 다시 띄울 수 있다: 어댑터는 tokio 런타임 안에서 띄운다
         let rt = tokio::runtime::Handle::try_current().ok();
         let spawned = std::thread::Builder::new().name("auto-continue".into()).spawn(move || wait_then_continue(hub, sess, w.id, w.continue_at, rt));
         if let Err(e) = spawned {
@@ -151,7 +151,7 @@ impl Hub {
         }
     }
 
-    /// 한도가 아닌 까닭으로 턴이 끝났다: 잇달아 이어 간 수를 다시 센다 (검토 R8)
+    /// 한도가 아닌 까닭으로 턴이 끝났다: 잇달아 이어 간 수를 다시 센다
     pub(crate) fn auto_continue_turn_ok(&self, s: &Arc<Session>) {
         s.auto.lock().unwrap().sent = 0;
     }
@@ -205,7 +205,7 @@ impl Hub {
             }
             st.waiting.take().unwrap()
         };
-        // 잠금을 잡는 사이에 지웠거나 닫았을 수 있다 (지우기·닫기는 기다리기가 아직 있을 때만 그만둠을 남긴다, 검토 R5)
+        // 잠금을 잡는 사이에 지웠거나 닫았을 수 있다 (지우기·닫기는 기다리기가 아직 있을 때만 그만둠을 남긴다)
         if gone(self) {
             return;
         }
@@ -220,7 +220,7 @@ impl Hub {
         }
         if let Err(e) = self.ensure_sendable(s) {
             s.emit(stopped(&w, AutoContinueStop::Failed));
-            // 띄우기 문이 막았으면 그 까닭은 세션에 이미 있다 (검토 R9)
+            // 띄우기 문이 막았으면 그 까닭은 세션에 이미 있다
             if !super::launch_blocked(e.code) {
                 s.emit(EventBody::error(t!("auto.failed", error = e.message).into_owned()));
             }

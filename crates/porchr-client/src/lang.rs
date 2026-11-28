@@ -1,13 +1,13 @@
-//! 글의 언어 (ADR-0028·0032). 설정 파일 맨 위 `lang = "ko" | "en"` 하나만 보고, 없으면 영어다 (로케일은 보지 않는다).
+//! 글의 언어. 설정 파일 맨 위 `lang = "ko" | "en"` 하나만 보고, 없으면 영어다 (로케일은 보지 않는다).
 //! 코어·CLI·porchr-ui가 이 값을 같이 쓴다. 고른 언어는 프로세스 하나에 하나다 (`rust_i18n`의 전역 값).
 //! 번역 파일은 crate마다 `locales/*.yml` (`_version: 2`, 키 하나에 en·ko를 같이) 이고 `t!("키")`로 읽는다.
-//! Claude에게 가는 글(MCP 안내 글·도구 설명·거절 글)은 번역하지 않고 영어 하나다 (ADR-0028 결정 4)
+//! Claude에게 가는 글(MCP 안내 글·도구 설명·거절 글)은 번역하지 않고 영어 하나다
 
 use std::path::Path;
 
 pub use porchr_proto::Lang;
 
-/// 시험이 언어를 못 박았나 ([`pin`]). 묻기와 바꾸기를 한 잠금 안에서 해서, 다른 스레드의 `set`이 `pin` 사이에 끼지 않는다 (검토 R6)
+/// 시험이 언어를 못 박았나 ([`pin`]). 묻기와 바꾸기를 한 잠금 안에서 해서, 다른 스레드의 `set`이 `pin` 사이에 끼지 않는다
 static PINNED: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
 
 fn pinned() -> std::sync::MutexGuard<'static, bool> {
@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn setting_values() {
-        assert_eq!(from_setting(None), (Lang::En, None), "없으면 영어 (ADR-0032)");
+        assert_eq!(from_setting(None), (Lang::En, None), "없으면 영어");
         assert_eq!(from_setting(Some(&toml::Value::String("ko".into()))), (Lang::Ko, None));
         assert_eq!(from_setting(Some(&toml::Value::String("en".into()))), (Lang::En, None));
         let (l, w) = from_setting(Some(&toml::Value::String("ko_KR".into())));

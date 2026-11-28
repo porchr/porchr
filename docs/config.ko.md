@@ -7,9 +7,7 @@ porchr는 사용자가 직접 쓰는 파일 둘을 읽는다:
 - **`config.toml`**: 코어, `porchr` CLI, porchr-ui의 설정 (TOML)
 - **`init.lua`**: porchr-ui의 키와 옵션 (Lua, 플러그인과 같은 API)
 
-porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않고, 설치 스크립트도 그렇다 ([PHILOSOPHY.ko.md](../PHILOSOPHY.ko.md) 9번). 처음 실행 때 고른 권한 모드처럼 porchr 안에서 고른 것은 대신 상태 폴더에 둔다. 이 파일들이 없으면 porchr는 기본값으로 돈다.
-
-아래에서 가리키는 설계 기록(ADR)은 한국어다.
+porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않고, 설치 스크립트도 그렇다. 처음 실행 때 고른 권한 모드처럼 porchr 안에서 고른 것은 대신 상태 폴더에 둔다. 이 파일들이 없으면 porchr는 기본값으로 돈다.
 
 ## 파일 자리
 
@@ -22,7 +20,8 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 | 데이터 폴더 (깐 플러그인 `plugins/<이름>/`, 화면 묶음 `plugins/porchr-code/`, 설치 스크립트가 깐 것 목록 `install.toml`) | `~/.local/share/porchr/` | `PORCHR_DATA_DIR`, 없으면 `$XDG_DATA_HOME/porchr` |
 | 코어 소켓 | `$TMPDIR/porchr/core.sock` | `PORCHR_SOCKET` (103바이트까지) |
 
-- `XDG_STATE_HOME`은 보지 않는다.
+- `XDG_STATE_HOME`·`XDG_RUNTIME_DIR`는 보지 않는다. `TMPDIR`가 없으면(Linux에서 흔하다) 소켓은 `/tmp/porchr/core.sock`이다.
+- 소켓 폴더는 `0700`, 소켓은 `0600`으로 만든다: 내 사용자만 붙는다.
 - 코어는 뒤에서 돈다. 코어가 필요한 첫 porchr 명령(`porchr ui`, `porchr new` …)이 코어를 띄우고, 코어는 그 명령의 환경 변수를 그대로 갖는다. 모든 porchr 명령에 같은 변수를 쓴다. 바꿨으면 `porchr stop`(도는 턴이 없을 때) 뒤에 다시 띄운다.
 
 상태 폴더 안:
@@ -32,6 +31,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 | `sessions/<id>/` | 세션 하나: `session.json`, `events.jsonl`(공통 이벤트), `raw.jsonl`과 압축한 `raw.NNNN.jsonl.zst`(원본: 에이전트 CLI와 주고받은 줄), `board.md`(맥락 보드), `inbox.jsonl`(아직 전하지 않은 우편함 글, 비면 없다) |
 | `flows/<id>/` | 흐름 하나: `flow.json`과 단계마다 보고 `NN-이름.md` ([흐름](#flow)) |
 | `logs/core.log` | 코어 기록. 코어가 찾은 설정 파일 문제도 여기에 적는다 |
+| `core.lock` | 도는 코어가 쥔다: 상태 폴더 하나에 코어 하나다. 같은 상태 폴더로, 또는 상태 폴더가 달라도 같은 소켓으로 띄운 둘째 코어는 뜨지 않는다 (소켓 옆에도 잠금 `core.sock.lock`이 있다). 따로 띄우려면 `PORCHR_STATE_DIR`·`PORCHR_SOCKET`을 둘 다 따로 둔다 |
 | `setup.json` | 처음 실행 답: 새 세션의 권한 모드, 조작 플러그인(이름만, porchr-ui가 읽는다). `porchr setup`이 둘을 보이고, `porchr setup --keymap <이름>`이 조작 플러그인을 남긴다 |
 | `trash/<id>/` | 지운 세션 (`porchr rm`, 세션 트리에서 지우기). 되살리려면 코어를 끄고 `sessions/`로 되돌린다 |
 | `index.sqlite` | 검색 색인. 지워도 된다: `porchr stop` 뒤 `porchr reindex`가 세션 기록에서 다시 만든다 |
@@ -95,9 +95,9 @@ Claude Code 세션의 설정이다.
 | `prompt_suggestions` | bool | `true` | `--prompt-suggestions true`를 넘긴다: 턴이 끝나면 claude가 다음 질문을 짐작하고, porchr-ui가 빈 입력창에 흐리게 보인다 (Tab으로 받는다). 같은 모델이 만들어서 사용량이 조금 더 든다. `false`면 끈다. 사용량 경고 구간 등에서는 Claude Code가 만들지 않는다 ([문제 해결](troubleshooting.ko.md#다음-질문-추천이-안-뜬다)) |
 | `pass_env` | 이름 목록 | `[]` | porchr가 빼는 환경 변수라도 claude에 넘길 이름. porchr는 claude의 환경에서 `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`을 뺀다. 코어를 띄운 곳의 변수가 물려 들어가지 않게, API 키가 구독 로그인을 대신하지 않게 하려는 것이다. 이름은 정확히 같아야 한다 (패턴은 안 된다). 다른 변수는 원래 넘어간다. 값은 코어의 환경에서 온다. `CLAUDE_CONFIG_DIR`를 넘기면 porchr가 읽는 Claude Code 기록 자리(이어받기 목록·이어 가기 전 확인)도 그 폴더가 된다 (넘기지 않으면 `~/.claude`, [README](../README.ko.md#porchr가-읽는-claude-code-파일)) |
 | `session_title` | bool | `true` | 세션의 첫 질문을 보내자마자 claude에 세션 제목을 한 번 물어(`generate_session_title`, 턴이 도는 동안, 1초쯤에 답한다) 세션 이름으로 쓴다 (답을 받지 못하면 다시, claude가 제목 없음으로 답하면(짧은 질문 등) 다음 질문의 글로 다시, 합쳐 3번까지). 작은 모델 호출 하나라 사용량이 조금 든다. Claude Code 자기 기록에도 그 제목이 남는다 (`ai-title`). 사용자가 정한 이름(`porchr rename`, porchr-ui)이 늘 이긴다. 슬래시 명령뿐인 질문은 건너뛰고 다음 질문의 글로 묻는다. 첫 질문 자체는 이름이 되지 않는다: `false`이거나 제목이 오지 않으면 이름이 없고 세션 id를 보인다. 파일을 읽지 못하면(설정 오류) 묻지 않는다 |
-| `auto_continue_at_usage_limit` | bool | Claude Code 설정 `autoContinueAtUsageLimit`, 그것도 없으면 `true` | 턴이 구독 사용량 한도(5시간 등)로 끝나면 한도가 풀리길 기다렸다가 1분 뒤 Claude Code 터미널이 그때 보내는 글로 이어 간다 (`claude -p`는 스스로 하지 않는다). 잇달아 3번까지(글을 보내면 다시 센다), 24시간 넘게 남은 한도는 기다리지 않는다, 다른 글이 먼저 가거나 턴 멈추기(`porchr cancel`, porchr-ui 턴 멈추기 키)·프로세스 닫기·코어 다시 띄우기로 기다리기가 끝난다. 이 키가 없으면 Claude Code 자기 설정을 따른다 (Claude Code처럼 어느 설정 파일이든 `false`면 끔). `auto_continue` 이벤트로 남는다 ([ADR-0037](adr/0037-usage-limit-auto-continue.md)) |
+| `auto_continue_at_usage_limit` | bool | Claude Code 설정 `autoContinueAtUsageLimit`, 그것도 없으면 `true` | 턴이 구독 사용량 한도(5시간 등)로 끝나면 한도가 풀리길 기다렸다가 1분 뒤 Claude Code 터미널이 그때 보내는 글로 이어 간다 (`claude -p`는 스스로 하지 않는다). 잇달아 3번까지(글을 보내거나 한도가 아닌 까닭으로 턴이 끝나면 다시 센다), 24시간 넘게 남은 한도는 기다리지 않는다, 다른 글이 먼저 가거나 턴 멈추기(`porchr cancel`, porchr-ui 턴 멈추기 키)·프로세스 닫기·코어 다시 띄우기로 기다리기가 끝난다. 이 키가 없으면 Claude Code 자기 설정을 Claude Code가 읽는 대로 따른다: 프로젝트·local 설정 파일의 `false`면 끄고, 그 밖에는 관리 설정 > `--settings` > 사용자 설정 차례다. `auto_continue` 이벤트로 남는다 |
 
-뺀 이름과 넘긴 이름(값은 남기지 않는다)은 claude를 띄울 때마다 그 세션의 `agent_launch` 이벤트에 남는다 (`porchr events <세션>`). porchr가 claude 입력에 더하는 것 전부는 코어 README의 [porchr가 claude에 더하는 것](../README.ko.md#porchr가-claude에-더하는-것)에 있다 ([ADR-0023](adr/0023-agent-io-as-is.md)).
+뺀 이름과 넘긴 이름(값은 남기지 않는다)은 claude를 띄울 때마다 그 세션의 `agent_launch` 이벤트에 남는다 (`porchr events <세션>`). porchr가 claude 입력에 더하는 것 전부는 코어 README의 [porchr가 claude에 더하는 것](../README.ko.md#porchr가-claude에-더하는-것)에 있다.
 
 ### [ui]
 
@@ -126,6 +126,7 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 - `name`: 비어 있지 않고, 40자까지, `#`로 시작하지 않고, `<!--`·`-->`가 없고, 기본 칸 이름(두 언어 모두, 또 `decision` `question` `todo` `note`)과 같지 않아야 한다. 잘못된 항목이나 겹친 이름은 건너뛰고 `logs/core.log`에 적는다.
 - 항목에는 `name`과 `desc`만 쓴다. 다른 키는 모르는 키다 (위 "잘못 썼을 때").
 - 이 세션에만 둘 칸은 보드에서 더한다 (porchr-nvim: 보드에서 `A`).
+- `sections`에서 칸을 빼도 잃는 것은 없다: 항목이 있는 보드에서는 그 세션의 칸으로 남고, 빈 보드에서는 사라진다.
 
 ### [store]
 
@@ -133,13 +134,13 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 |---|---|---|---|
 | `raw_keep_days` | 정수, 1 이상 | 없음 (지우지 않는다) | 마지막으로 쓴 지 이 날수가 지난 압축 원본 조각(`raw.NNNN.jsonl.zst`)을 지운다 |
 
-- 원본은 에이전트 CLI와 주고받은 줄 전부다. 하루 넘게 쓰지 않은 부분은 이 설정과 상관없이 늘 압축한다.
+- 원본은 에이전트 CLI와 주고받은 줄 전부다. 하루 넘게 쓰지 않은 부분은 이 설정과 상관없이 늘 압축한다. 지금 쓰는 조각은 그 세션에 도는 claude 프로세스가 없을 때만(`porchr close <세션>` 뒤, 코어를 다시 띄운 뒤) 닫는다. 압축 조각의 시각은 그 조각을 마지막으로 쓴 때이고, `raw_keep_days`는 그 시각부터 센다.
 - `events.jsonl`과 `session.json`은 지우지 않는다. `0`이면 아무것도 지우지 않는다 (`logs/core.log`에 적는다). 지운 것은 `logs/core.log`에 적는다.
-- 원본은 `porchr raw <세션>`으로 본다 ([ADR-0030](adr/0030-raw-log-retention.md), [ADR-0031](adr/0031-store-format.md)).
+- 원본은 `porchr raw <세션>`으로 본다.
 
 ### [orchestration]
 
-세션 사이의 조율: sub 세션([ADR-0018](adr/0018-main-sub-sessions.md))과 세션 우편함 ([ADR-0035](adr/0035-session-orchestration.md)).
+세션 사이의 조율: sub 세션과 세션 우편함 ([README](../README.ko.md#코어가-하는-것)).
 
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
@@ -147,12 +148,12 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 | `notify_parent` | bool | `true` | 에이전트가 `session_spawn`으로 띄운 sub의 턴(그 main이 보낸 글로 연 턴)이 끝나면 마지막 글 그대로를 main 우편함에 넣는다. main이 쉬고 있으면 그 글로 턴을 시작한다. `false`면 넣지 않는다 (main은 `session_wait`로만 받는다) |
 | `max_running_subs` | 정수 | `4` | main 하나에 같이 도는 sub 수 (턴 중이거나 우편함에 전할 글이 있는 sub). 넘으면 `session_spawn`이 도구 오류로 답하고 sub를 만들지 않는다 |
 
-- 받는 세션만 우회(bypass) 모드면 다른 세션이 보낸 글은 잡아 두고 그 세션의 권한 요청으로 묻는다 (`porchr allow <세션>`이면 전하고, `deny`면 버린다). 설정으로 바꾸지 않는다.
-- 보낸 세션마다 10분에 20개까지, 아직 전하지 않은 같은 글은 버리고, 한 우편함에 50개까지다. 설정으로 바꾸지 않는다.
+- 받는 세션만 우회(bypass) 모드면 다른 세션이 보낸 글은 잡아 두고 그 세션의 권한 요청으로 묻는다 (`porchr allow <세션>`이면 전하고, `deny`면 버린다). 이 요청은 턴이 끝나도 닫히지 않고, 코어가 다시 뜨면 되살아난다. 설정으로 바꾸지 않는다.
+- 보낸 세션마다 10분에 20개까지(`session_spawn`도 하나로 센다), 같은 세션이 보내 아직 전하지 않은 같은 글은 거절하고(`DUPLICATE_MESSAGE`), 한 우편함에 50개까지다. 설정으로 바꾸지 않는다.
 
 ### [flow]
 
-흐름: 단계를 새 맥락의 다음 main 세션으로 넘긴다 ([ADR-0036](adr/0036-flow-handoff.md)).
+흐름: 단계를 새 맥락의 다음 main 세션으로 넘긴다 ([README](../README.ko.md#코어가-하는-것)).
 
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
@@ -164,7 +165,7 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 
 ## 무엇이 이기나
 
-규칙은 하나다 ([ADR-0022](adr/0022-defaults-and-user-layers.md)): 기본값이 먼저 깔리고 사용자 설정이 그 위에 얹혀서, 사용자 설정이 늘 이긴다. 두 곳이 같은 것을 정하면 뒤에 읽은 것이 이긴다. 읽는 차례대로 층은 이렇다:
+규칙은 하나다: 기본값이 먼저 깔리고 사용자 설정이 그 위에 얹혀서, 사용자 설정이 늘 이긴다. 두 곳이 같은 것을 정하면 뒤에 읽은 것이 이긴다. 읽는 차례대로 층은 이렇다:
 
 1. porchr 내장 (코어 기본값, porchr-ui 내장 키맵·옵션 기본값·색 없는 기본 모양·`plain` 아이콘. porchr-ui에 내장 색 테마는 없다)
 2. 기본 플러그인: 조작 플러그인 하나(porchr-nvim, 또는 처음 실행 창에서 고른 것)와 화면 묶음(porchr-code)
@@ -179,13 +180,13 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 1. 세션 옵션: `porchr new --permission-mode <모드>`, 또는 porchr-ui가 만드는 세션에는 `porchr ui --permission-mode <모드>`
 2. `[claude] default_permission_mode`
 3. 처음 실행 답: `manual`, `auto`, `bypass`(= `bypassPermissions`). `setup.json`에 둔다. porchr-ui 처음 실행 창(답도 설정 파일 값도 없으면 켤 때 뜬다), `porchr setup`(번호로 고르기, 또는 `porchr setup --permission-mode manual|auto|bypass`), porchr-nvim `<leader>ap`(normal 조작 `Ctrl+X p`)에서 고른다
-4. 없음: porchr는 `--permission-mode`를 넘기지 않고 claude가 자기 설정을 쓴다. 거기에 `defaultMode`가 없으면 porchr가 띄우는 `claude -p`는 터미널의 claude와 달리 manual로 시작한다 ([ADR-0024](adr/0024-first-run-permission-mode.md))
+4. 없음: porchr는 `--permission-mode`를 넘기지 않고 claude가 자기 설정을 쓴다. 거기에 `defaultMode`가 없으면 porchr가 띄우는 `claude -p`는 터미널의 claude와 달리 manual로 시작한다
 
-- 세션 옵션이 없으면 모드는 그 세션의 claude를 처음 띄울 때 정해 세션에 남긴다. 나중에 이어가도 같은 모드다. 설정 파일이나 답을 고치면 claude를 아직 띄우지 않은 세션부터 맞는다.
+- 세션 옵션이 없으면 모드는 그 세션의 claude를 처음 띄울 때 정해 세션에 남긴다. 나중에 이어가도 같은 모드다. 다만 세션 안에서 모드를 바꿨으면(Shift+Tab, 계획 모드 끝) claude가 마지막으로 알린 모드로 잇는다. 설정 파일이나 답을 고치면 claude를 아직 띄우지 않은 세션부터 맞는다.
 - 처음 실행 창의 Esc는 아무것도 남기지 않는다. 답도 설정 파일 값도 없으면 다음에 켤 때 다시 묻고, 그동안은 claude 자기 설정이다. 켤 때의 조작 쪽 Esc는 이번만 건너뛴다: 조작은 처음 실행에만 물으니 권한 모드에 답하면 다시 묻지 않는다.
 - 창에는 모드가 셋이다. `acceptEdits`, `plan`, `dontAsk`는 설정 파일이나 세션 옵션으로 쓴다.
-- porchr가 넘긴 모드와 정한 곳(`session`, `config`, `setup`)은 `agent_launch` 이벤트에 남는다.
-- porchr는 auto·bypass를 스스로 켜지 않는다 ([ADR-0009](adr/0009-permission-mode-option.md), [PHILOSOPHY.ko.md](../PHILOSOPHY.ko.md) 8번).
+- porchr가 넘긴 모드와 정한 곳(`session`, `config`, `setup`, 세션 안에서 바꿨으면 `agent`)은 `agent_launch` 이벤트에 남는다. `porchr ls`는 세션마다 모드를 보인다 (`권한모드=`): porchr가 넘기는 모드, `띄울때정함`(claude를 처음 띄울 때 정한다), `CLI설정`(넘기지 않는다).
+- porchr는 auto·bypass를 스스로 켜지 않는다.
 
 ### 플러그인
 
@@ -204,7 +205,7 @@ porchr-ui는 이 차례로 읽는다 (뒤의 것이 이긴다, [무엇이 이기
 무엇을 읽나:
 
 - `[ui] plugins` 키가 있으면 그 목록, 없으면 처음 실행 창에서 고른 조작 플러그인, 그것도 없으면 깐 porchr-nvim (`--plugin`을 주면 그 둘은 켜지 않는다). `[ui] plugins`도 `--plugin`도 화면 묶음을 끄지 않는다: 끄는 것은 `[ui] disable`이다.
-- 조작 플러그인: `--plugin`·`[ui] plugins`를 적었으면 그 안의 조작 플러그인(없으면 내장 키맵, `[ui] plugins = []`도) > porchr-ui 처음 실행 창에서 고른 것(`setup.json`에 둔다, 이 파일에는 쓰지 않는다: 기본 자리만 바꾼다) > 깐 porchr-nvim. `[ui] disable`로 끈 조작 플러그인은 어느 쪽으로도 읽지 않는다. 처음 실행 창은 처음 실행이고 `--plugin`도 `[ui] plugins`도 없고 깔린 것이 둘 이상이면(porchr-nvim, `porchr-code.keymap`) 권한 모드 앞에 이것을 묻고, 고르면 porchr-ui가 플러그인을 다시 읽는다. 다시 고르기는 `setup.keymap`(porchr-nvim `<leader>ak`, normal 조작 `Ctrl+X k`)이나 `porchr setup --keymap <이름>`. 고른 것이 더는 깔려 있지 않으면 알리고 porchr-nvim으로 돈다.
+- 조작 플러그인: `--plugin`·`[ui] plugins`를 적었으면 그 안의 조작 플러그인(없으면 내장 키맵, `[ui] plugins = []`도) > porchr-ui 처음 실행 창에서 고른 것(`setup.json`에 둔다, 이 파일에는 쓰지 않는다: 기본 자리만 바꾼다) > 깐 porchr-nvim. `[ui] disable`로 끈 조작 플러그인은 어느 쪽으로도 읽지 않는다. 처음 실행 창은 처음 실행이고 `--plugin`도 `[ui] plugins`도 없고 깔린 것이 둘 이상이면(porchr-nvim, `porchr-code.keymap`) 권한 모드 앞에 이것을 묻고, 고르면 porchr-ui가 플러그인을 다시 읽는다. 설정 파일에 `[claude] default_permission_mode`가 있으면 켤 때 창이 뜨지 않아 조작도 묻지 않는다 (`[ui] plugins`에 다른 것을 적거나 `porchr setup --keymap`으로 고르지 않았으면 porchr-nvim). 다시 고르기는 `setup.keymap`(porchr-nvim `<leader>ak`, normal 조작 `Ctrl+X k`)이나 `porchr setup --keymap <이름>`. 고른 것이 더는 깔려 있지 않으면 알리고 porchr-nvim으로 돈다.
 - `porchr ui --no-keymap`: 조작 플러그인 없이 porchr-ui 내장 키맵. 화면 묶음, 그 밖의 플러그인, `init.lua`는 읽는다.
 - `porchr ui --no-plugins`: 아무것도 읽지 않는다. 화면 묶음도 `init.lua`도 없다: porchr-ui의 색 없는 최소판과 내장 키맵.
 
@@ -223,7 +224,7 @@ porchr-ui는 이 차례로 읽는다 (뒤의 것이 이긴다, [무엇이 이기
 - 이름은 데이터 폴더의 `plugins/<이름>/`(설치 스크립트가 까는 곳)에서 먼저, 그다음 porchr-ui 실행 파일 옆 `../share/porchr/plugins/<이름>/`(Homebrew. 부른 경로와 링크를 푼 경로 둘 다)에서 찾는다. 둘 다 있으면 읽을 수 있는 앞의 것이다. 앞의 것이 옛 플러그인 API거나 매니페스트가 망가졌으면 알리고 다음 것을 쓴다.
 - `api`가 porchr-ui가 아는 것(지금 `3`)이 아닌 플러그인이나 묶음은 알리고 건너뛴다. 같은 시작 파일은 한 번만 읽는다.
 - 모두 Lua 상태 하나에 차례로 읽는다. 읽다가 고장 난(Lua 오류) 플러그인은 알리고 그것이 등록한 것만 되돌린 뒤 다음 것을 읽는다 (다른 플러그인은 그대로 돈다). 고른 플러그인(화면 묶음 밖)이 모두 고장 나면 내장 키맵으로 돈다고 알린다. `init.lua`는 [init.lua](#initlua) 참고.
-- 플러그인 API 안내는 [porchr-ui docs/plugin-api.ko.md](https://github.com/porchr/porchr-ui/blob/main/docs/plugin-api.ko.md)에 있다 ([ADR-0039](adr/0039-ui-engine-plugin-screens.md)).
+- 플러그인 API 안내는 [porchr-ui docs/plugin-api.ko.md](https://github.com/porchr/porchr-ui/blob/main/docs/plugin-api.ko.md)에 있다.
 
 ### 테마·아이콘과 그 밖
 
@@ -241,7 +242,7 @@ porchr-ui는 이 차례로 읽는다 (뒤의 것이 이긴다, [무엇이 이기
 ## init.lua
 
 - 설정 파일 옆의 `init.lua` (기본 `~/.config/porchr/init.lua`).
-- porchr-ui가 켤 때마다 조작 플러그인, 화면 묶음, 고른 플러그인 뒤에 읽는다. 그래서 여기서 정한 것이 이긴다 ([ADR-0027](adr/0027-user-lua-and-options.md)). 키 하나 바꾸려고 `[ui] plugins`를 적지 않아도 된다.
+- porchr-ui가 켤 때마다 조작 플러그인, 화면 묶음, 고른 플러그인 뒤에 읽는다. 그래서 여기서 정한 것이 이긴다. 키 하나 바꾸려고 `[ui] plugins`를 적지 않아도 된다.
 - porchr는 이 파일을 만들지 않는다. 필요하면 직접 만든다.
 - 고장 나면(Lua 오류) porchr-ui는 알리고 이 파일만 빼고 돈다. 플러그인은 그대로 읽는다.
 - `--no-plugins`면 읽지 않는다. `[ui] plugins = []`나 `--no-keymap`이어도 읽는다.
@@ -265,7 +266,7 @@ porchr.opt.normal_after_submit = false
 porchr.hl.set("Accent", { fg = "magenta", bold = true })
 ```
 
-- **leader 키**는 `config.toml`이 아니라 여기의 옵션이다 (키·옵션은 `init.lua`, [ADR-0027](adr/0027-user-lua-and-options.md)): 위처럼 `porchr.opt.leader = ","`. 키 이름은 LazyVim 문서처럼 `<leader>ac`로 쓰고, 키맵 목록(`<leader>sk`) 제목에 leader가 무엇인지 보인다 (`<leader> = Space`).
+- **leader 키**는 `config.toml`이 아니라 여기의 옵션이다 (키·옵션은 `init.lua`): 위처럼 `porchr.opt.leader = ","`. 키 이름은 LazyVim 문서처럼 `<leader>ac`로 쓰고, 키맵 목록(`<leader>sk`) 제목에 leader가 무엇인지 보인다 (`<leader> = Space`).
 - `porchr.keymap.set(모드, 키, 동작, 설명)`: 키는 vim 표기(`"gg"`, `"<leader>c"`, `"<C-d>"`). 동작은 동작 이름, `"mode.<이름>"`, 또는 Lua 함수. 넷째 인자는 표 `{ desc = "…", win = "tree", hidden = true }`여도 된다.
 - 모든 키와 그 동작은 `<leader>sk`(porchr-nvim)로 본다. 동작 이름은 `src/plugin.rs` 맨 위 주석과 [`src/keymap.rs`](https://github.com/porchr/porchr-ui/blob/main/src/keymap.rs)의 `Action::name`에 있다.
 - [porchr-nvim README.ko.md](https://github.com/porchr/porchr-nvim/blob/main/README.ko.md) "한·중·일 입력기"에 INSERT를 나가면 macOS 입력기를 영문으로 바꾸는 `init.lua` 예가 있다.
@@ -353,6 +354,7 @@ AgentBusy = { link = "Warn", bold = false }  # 따라가면서 조금 바꾼다
 - porchr-ui: 화면 글, 알림, 처음 실행 창, 데스크톱 알림, `--help`
 - porchr-nvim·porchr-code: 키 설명(which-key 창, 키맵 목록), 묶음 이름, porchr-code 창의 글, 알림. 플러그인은 `porchr.lang()`으로 언어를 읽는다
 - 설치 스크립트(`install.sh`). 같은 설정 파일을 읽고, 없으면 영어다
+- porchr가 이벤트의 도구 호출 몇에 붙이는 제목(질문, 계획 승인, porchr 도구). 그때의 언어로 남는다. 다른 도구의 제목은 도구 이름과 입력이다
 
 `lang`을 따르지 않는 것:
 
@@ -362,9 +364,7 @@ AgentBusy = { link = "Warn", bold = false }  # 따라가면서 조금 바꾼다
 
 고치면 코어는 저장한 뒤 1초쯤 뒤 새 글부터 새 언어로 쓴다 (기록에 이미 남은 글은 그대로). CLI와 설치 스크립트는 다음 실행부터, porchr-ui와 그 플러그인은 다음에 porchr-ui를 띄울 때부터다.
 
-`board.md`는 처음 쓸 때의 언어를 지킨다. 읽을 때 porchr는 그 파일 언어의 제목과 영어 이름 `decision` `question` `todo` `note`를 기본 칸으로 안다. 그래서 `lang`을 바꿔도 옛 보드가 깨지지 않는다.
-
-설계 기록: [ADR-0028](adr/0028-i18n.md), [ADR-0032](adr/0032-i18n-no-locale.md).
+`board.md`는 처음 쓸 때의 언어를 지킨다. 그 언어는 맨 위 줄(`# Context board`·`# 맥락 보드`)로 안다 (없으면 칸 제목으로). 읽을 때 porchr는 그 파일 언어의 제목과 영어 이름 `decision` `question` `todo` `note`를 기본 칸으로 안다. 그래서 `lang`을 바꿔도 옛 보드가 깨지지 않는다.
 
 ## 전체 예
 

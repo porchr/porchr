@@ -1,5 +1,5 @@
 #!/bin/sh
-# porchr 설치 스크립트 (ADR-0011·0029). porchr(코어·CLI), porchr-ui, 기본 플러그인 porchr-nvim, 화면 묶음 porchr-code(ADR-0039)를
+# porchr 설치 스크립트. porchr(코어·CLI), porchr-ui, 기본 플러그인 porchr-nvim, 화면 묶음 porchr-code를
 # 서로 맞는 버전으로 깐다.
 #
 #   curl -fsSL https://github.com/porchr/porchr/releases/latest/download/install.sh | sh
@@ -11,8 +11,8 @@
 # 깔리는 곳: ~/.local/bin/porchr, ~/.local/bin/porchr-ui, ~/.local/share/porchr/plugins/porchr-nvim/·porchr-code/ (porchr-ui가 찾는 곳),
 #   깐 것의 목록 ~/.local/share/porchr/install.toml (--uninstall은 여기 적힌 것만 지운다)
 # 업그레이드는 다시 돌리면 된다. 돌고 있는 코어는 건드리지 않는다 (끄면 도는 턴이 끊긴다). 새 코어는 사용자가 porchr stop 한 뒤부터
-# 건드리지 않는 것: 셸 설정 파일, ~/.config, 기록 (PHILOSOPHY.md 9번), 링크, 이 스크립트가 깔지 않은 플러그인 폴더와 .git이 있는 폴더.
-# claude(Claude Code)는 깔지 않는다 (7번)
+# 건드리지 않는 것: 셸 설정 파일, ~/.config, 기록 (사용자의 설정·기록은 고쳐 쓰지 않는다), 링크, 이 스크립트가 깔지 않은 플러그인 폴더와 .git이 있는 폴더.
+# claude(Claude Code)는 깔지 않는다 (사용자와 에이전트 회사 사이에 끼지 않는다)
 #
 # 환경 변수: PORCHR_RELEASE_URL (릴리스 자산이 있는 주소, file:// 도 된다), PORCHR_BIN_DIR (기본 ~/.local/bin),
 #   PORCHR_DATA_DIR·XDG_DATA_HOME (porchr-ui와 같다), PORCHR_GIT_URL (--from-source가 받는 곳, 기본 https://github.com/porchr)
@@ -24,7 +24,7 @@ say() { printf '%s\n' "$*"; }
 die() { printf '%s: %s\n' "$(m 'porchr 설치' 'porchr install')" "$*" >&2; exit 1; }
 has() { command -v "$1" >/dev/null 2>&1; }
 
-# 글 언어 (로드맵 8c, ADR-0028·0032): porchr와 같은 설정 파일의 맨 위 lang = "ko"면 한국어, 아니면 영어. 로케일은 보지 않는다.
+# 글 언어: porchr와 같은 설정 파일의 맨 위 lang = "ko"면 한국어, 아니면 영어. 로케일은 보지 않는다.
 # 설정 파일 자리는 porchr와 같다 (PORCHR_CONFIG > XDG_CONFIG_HOME/porchr > ~/.config/porchr). 첫 [표] 앞의 lang 줄만 본다
 KO=0
 pick_lang() {

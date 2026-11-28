@@ -1,4 +1,4 @@
-//! 흐름 (ADR-0036): 단계를 새 맥락의 다음 main 세션으로 이어받는다. 흐름 = 단계들의 사슬, 단계 하나 = main 세션 하나.
+//! 흐름: 단계를 새 맥락의 다음 main 세션으로 이어받는다. 흐름 = 단계들의 사슬, 단계 하나 = main 세션 하나.
 //!
 //! 원본은 코어 상태 폴더의 흐름 파일(`flows/<id>/flow.json`)과 단계마다 보고 Markdown(`NN-이름.md`)이다. 여기 타입은 그것을
 //! 클라이언트에 보이는 모양이다 (`flow.get`·`flow.list`·`flows.changed`, 이벤트 `flow_handoff`)
@@ -105,7 +105,7 @@ pub struct FlowStepRef {
     pub session_id: String,
 }
 
-/// 이벤트 `flow_handoff` (ADR-0036 결정 7): 앞 단계 세션 끝(넘긴 턴이 끝난 뒤)과 다음 단계 세션 맨 앞에 하나씩, 내용은 같다.
+/// 이벤트 `flow_handoff`: 앞 단계 세션 끝(넘긴 턴이 끝난 뒤)과 다음 단계 세션 맨 앞에 하나씩, 내용은 같다.
 /// 어느 쪽인지는 이벤트가 든 세션이 `from`인지 `to`인지로 안다. UI는 서로를 가리키는 한 줄로 그린다
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

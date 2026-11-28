@@ -1,6 +1,6 @@
-//! 이벤트 저장 (ADR-0013). 세션 폴더(`~/.local/state/porchr/sessions/<id>/`)마다:
+//! 이벤트 저장. 세션 폴더(`~/.local/state/porchr/sessions/<id>/`)마다:
 //! - `events.jsonl`: 공통 이벤트 (seq가 붙은 봉투). **원본이다.** 붙여 쓰기만 한다
-//! - `raw.jsonl`: CLI와 주고받은 원본 전부 (`crate::raw`, ADR-0031)
+//! - `raw.jsonl`: CLI와 주고받은 원본 전부 (`crate::raw`)
 //! - `session.json`: 세션 메타
 //!
 //! "N번 이후 읽기"는 색인의 체크포인트에서 시작한다. 색인이 없으면 처음부터 읽는다.
@@ -17,7 +17,7 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// `session.json`의 모양과 형식은 저장 형식 계약(porchr-proto `store`, ADR-0031)에 있다
+/// `session.json`의 모양과 형식은 저장 형식 계약(porchr-proto `store`)에 있다
 pub use porchr_proto::store::{SessionMeta, SESSION_FORMAT};
 
 pub fn write_meta(dir: &Path, meta: &SessionMeta) -> Result<()> {
@@ -114,7 +114,7 @@ pub fn fill_origins(dir: &Path, meta: &mut SessionMeta) -> Result<bool> {
     Ok(true)
 }
 
-/// P0의 `session.json`인가 (필드가 snake_case다: `session_id`)
+/// 프로토타입의 `session.json`인가 (필드가 snake_case다: `session_id`)
 pub fn is_p0_meta(dir: &Path) -> bool {
     fs::read(dir.join("session.json"))
         .ok()
@@ -129,7 +129,7 @@ pub trait EventLog: Send {
     fn append_raw(&mut self, io: RawIo<'_>) -> Result<()>;
     /// 원본의 실행 머리줄 (CLI를 띄울 때마다)
     fn append_run(&mut self, header: &porchr_proto::store::RunHeader) -> Result<()>;
-    /// 원본의 지금 조각을 닫는다 (ADR-0030). 닫은 파일
+    /// 원본의 지금 조각을 닫는다. 닫은 파일
     fn seal_raw(&mut self) -> Result<Option<PathBuf>>;
 }
 

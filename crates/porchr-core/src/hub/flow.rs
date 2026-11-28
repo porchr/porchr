@@ -1,11 +1,11 @@
-//! 흐름 (ADR-0036): 단계를 새 맥락의 다음 main 세션으로 넘긴다.
+//! 흐름: 단계를 새 맥락의 다음 main 세션으로 넘긴다.
 //!
 //! - 넘기기를 청하면 보고를 흐름 폴더의 보고 파일에 쓴다. 에이전트가 넘기고 사용자의 문이 켜져 있으면 그 세션에 권한 요청
 //!   ([`flow::GATE_PREFIX`])을 내고 답을 기다린다 (승인 · 고쳐서 승인 · 거절). 사용자가 넘기거나 문이 꺼져 있으면 바로 승인이다
 //! - 승인한 넘기기는 그 단계의 턴이 끝난 뒤(턴 밖이면 바로) 다음 단계를 띄운다: 같은 폴더에 새 main(권한 모드는 앞 단계 것),
 //!   맨 앞에 `flow_handoff` 이벤트, 앞 단계 끝에도 하나, 첫 글은 보고 파일의 글 그대로를 우편함의 전달 길로 (보낸 세션은 앞 단계)
 //! - 다음 단계 세션 id는 띄우기 전에 흐름 파일에 먼저 적고, 첫 글을 우편함에 넣은 뒤에 넘김을 끝낸 것으로 적는다: 그 사이 코어가
-//!   죽으면 다시 뜰 때 그 세션을 잇는다 (첫 글을 잃거나 다음 단계가 둘 생기지 않게, 검토 R1)
+//!   죽으면 다시 뜰 때 그 세션을 잇는다 (첫 글을 잃거나 다음 단계가 둘 생기지 않게)
 //! - 거절하면 넘기기와 보고 파일을 지우고(첫 단계뿐이었으면 흐름도), 답하기 전에 그 턴이 끝나면 닫힌 것으로 지운다
 //! - 잠금: 흐름 잠금은 짧게 쥐고, 쥔 채 세션의 `prompt_lock`·우편함·세션 목록을 잡지 않는다
 
@@ -105,7 +105,7 @@ impl Hub {
         super::live_in(&self.sessions.lock().unwrap(), s)
     }
 
-    /// 이 실행을 띄울 때 사용자의 문이 켜져 있었나 (그 프로세스의 묻지 않는 도구에 `flow_handoff`가 있다, 검토 R8)
+    /// 이 실행을 띄울 때 사용자의 문이 켜져 있었나 (그 프로세스의 묻지 않는 도구에 `flow_handoff`가 있다)
     fn launched_with_gate(&self, launch_id: Option<&str>) -> bool {
         launch_id.is_some_and(|l| self.launch_gates.lock().unwrap().contains(l))
     }
@@ -141,7 +141,7 @@ impl Hub {
         self.handoff_result(handoff_id).is_some_and(|r| r.status == HandoffStatus::Awaiting)
     }
 
-    /// `flow.handoff` (ADR-0036 결정 2~4): 이 단계(`s`, main)의 보고를 쓰고 넘기기를 건다. `agent`: 에이전트가 넘긴다 (문이 켜져 있으면
+    /// `flow.handoff`: 이 단계(`s`, main)의 보고를 쓰고 넘기기를 건다. `agent`: 에이전트가 넘긴다 (문이 켜져 있으면
     /// 사용자에게 묻는다: 그 턴 안이어야 한다). 사용자가 넘기거나 문이 꺼져 있으면 바로 승인이고, 턴 밖이면 바로 다음 단계를 띄운다.
     /// `launch_id`: porchr MCP 서버가 준 실행 id (띄울 때 문이 켜져 있었으면 지금 꺼져 있어도 묻는다). `lang`: 오류 글의 언어
     #[allow(clippy::too_many_arguments)]
@@ -170,13 +170,13 @@ impl Hub {
             return Err(not_allowed(t!("flow.empty_report", locale = loc)));
         }
         let cfg = self.flow_config_in(lang)?;
-        // 띄울 때 문이 켜져 있었으면 그 프로세스는 묻지 않고 부른다: 지금 꺼져 있어도 사용자에게 묻는다 (검토 R8)
+        // 띄울 때 문이 켜져 있었으면 그 프로세스는 묻지 않고 부른다: 지금 꺼져 있어도 사용자에게 묻는다
         let gated = agent && (cfg.gate() || self.launched_with_gate(launch_id));
         if gated && !s.state().in_turn() {
             return Err(not_allowed(t!("flow.not_in_turn", locale = loc)));
         }
         // 이 단계에 아직 도는 일이 있으면 넘기지 않는다: 넘긴 뒤 sub의 끝 보고나 쌓인 글이 앞 단계 main의 턴을 다시 열어 같은 폴더에서
-        // 다음 단계와 같이 일하게 된다 (검토 R2)
+        // 다음 단계와 같이 일하게 된다
         // 지우는 중인 sub는 세지 않는다: 보고하지도 글을 받지도 않는다 (porchr#25)
         let subs = self
             .sessions
@@ -206,7 +206,7 @@ impl Hub {
                 }
             };
             let st = f.step_of(&s.id).cloned().expect("이 세션의 단계");
-            // `/clear` 앞의 세션: 이 단계는 갈린 새 세션이 잇는다 (검토 R3)
+            // `/clear` 앞의 세션: 이 단계는 갈린 새 세션이 잇는다
             if st.session_id != s.id {
                 return Err(not_allowed(t!("flow.cleared_away", locale = loc, id = st.session_id)));
             }
@@ -216,7 +216,7 @@ impl Hub {
             if let Some(h) = &st.handoff {
                 return Err(not_allowed(t!("flow.pending", locale = loc, id = h.id)));
             }
-            // 묻지 않는 넘기기는 틀 안에서만: 넘기기가 끝없이 이어지지 않게 (검토 R13)
+            // 묻지 않는 넘기기는 틀 안에서만: 넘기기가 끝없이 이어지지 않게
             if agent && !gated && st.index as usize >= template.len() {
                 return Err(not_allowed(t!("flow.past_template", locale = loc, n = template.len())));
             }
@@ -276,7 +276,7 @@ impl Hub {
             self.flow_proposed.lock().unwrap().insert(handoff_id.clone(), report);
         }
         if let Some(r) = request {
-            // 턴을 열지 않는 길로 넣는다. 그 사이 턴이 끝났으면 넘기기도 닫는다 (검토 R6)
+            // 턴을 열지 않는 길로 넣는다. 그 사이 턴이 끝났으면 넘기기도 닫는다
             if !s.add_turn_request(r) {
                 self.drop_handoff(&handoff_id, HandoffStatus::Withdrawn, None);
                 return Ok(self.handoff_result(&handoff_id).unwrap_or(result));
@@ -309,7 +309,7 @@ impl Hub {
     }
 
     /// `flow.wait`를 부른 쪽이 기다리는 도중에 연결을 닫았다 (도구 호출을 거뒀다, `porchr handoff --agent`가 끝났다): 아직 답을
-    /// 기다리면 넘기기와 문을 거둔다. 에이전트가 모르는 사이에 나중의 승인으로 다음 단계가 생기지 않게 (검토 R12)
+    /// 기다리면 넘기기와 문을 거둔다. 에이전트가 모르는 사이에 나중의 승인으로 다음 단계가 생기지 않게
     pub fn flow_abandon(&self, handoff_id: &str) {
         if self.awaiting(handoff_id) {
             self.drop_handoff(handoff_id, HandoffStatus::Withdrawn, None);
@@ -327,7 +327,7 @@ impl Hub {
                 return Err(e);
             }
         };
-        // 넘기기가 이미 없다 (그 사이 턴이 끝났다): 문을 되돌리지 않고 닫는다 (검토 R5)
+        // 넘기기가 이미 없다 (그 사이 턴이 끝났다): 문을 되돌리지 않고 닫는다
         if !self.awaiting(&handoff_id) {
             return Err(self.gate_gone(s, pending));
         }
@@ -504,14 +504,14 @@ impl Hub {
         }
     }
 
-    /// `/clear`로 갈린 세션이 흐름의 단계면 새 세션이 그 단계를 잇는다 (흐름 파일의 그 단계 세션을 바꾸고 앞 세션은 `earlierSessions`에, 검토 R3)
+    /// `/clear`로 갈린 세션이 흐름의 단계면 새 세션이 그 단계를 잇는다 (흐름 파일의 그 단계 세션을 바꾸고 앞 세션은 `earlierSessions`에)
     pub(super) fn flow_follow_clear(&self, old: &Session, new: &Arc<Session>) {
         let moved = {
             let mut flows = self.flows.lock().unwrap();
             flows.of_session_mut(&old.id).and_then(|f| {
                 let flow_id = f.file.flow_id.clone();
                 // 이미 넘긴 단계(다음 단계가 있다)는 끝났다: 그 세션의 `/clear`는 단계를 옮기지 않고 흐름 밖의 새 세션이 된다
-                // (옮기면 흐름 보기·앞 단계 보드 가져오기가 빈 새 세션으로 간다, 로드맵 P4-3b 검토)
+                // (옮기면 흐름 보기·앞 단계 보드 가져오기가 빈 새 세션으로 간다)
                 let index = f.step_of(&old.id).map(|st| st.index)?;
                 if f.file.steps.iter().any(|x| x.index == index + 1) {
                     return None;
@@ -564,7 +564,7 @@ impl Hub {
 
     /// [`Self::start_next`]의 몸통 (띄우는 중 표시를 쥔 채)
     fn start_next_once(&self, prev: &Arc<Session>, handoff_id: &str) -> Start {
-        // 다시 본다: 표시를 쥐기 전에 다른 쪽이 이미 띄웠을 수 있다 (검토 R7)
+        // 다시 본다: 표시를 쥐기 전에 다른 쪽이 이미 띄웠을 수 있다
         let found = {
             let flows = self.flows.lock().unwrap();
             flows.of_handoff(handoff_id).and_then(|(f, st)| {
@@ -576,13 +576,13 @@ impl Hub {
         if !self.is_listed(prev) {
             return Start::Drop(None);
         }
-        // 보고가 없으면 되풀이해도 안 된다: 넘기기를 닫는다 (검토 R10)
+        // 보고가 없으면 되풀이해도 안 된다: 넘기기를 닫는다
         let report = match std::fs::read_to_string(&report_path) {
             Ok(t) if !t.trim().is_empty() => t,
             Ok(_) => return Start::Drop(Some(t!("flow.report_gone", path = report_path.display(), error = "empty").into_owned())),
             Err(e) => return Start::Drop(Some(t!("flow.report_gone", path = report_path.display(), error = e).into_owned())),
         };
-        // 다음 단계 세션 id를 먼저 적는다: 띄우다 코어가 죽으면 다시 뜰 때 그 세션을 잇는다 (검토 R1)
+        // 다음 단계 세션 id를 먼저 적는다: 띄우다 코어가 죽으면 다시 뜰 때 그 세션을 잇는다
         let next_id = match &h.next_session_id {
             Some(id) => id.clone(),
             None => {
@@ -728,7 +728,7 @@ impl Hub {
             started: false,
             permission_mode,
             permission_origin,
-            // 다음 단계는 새 대화: 앞 단계에서 바꾼 모드는 잇지 않는다 (로드맵 U-b2)
+            // 다음 단계는 새 대화: 앞 단계에서 바꾼 모드는 잇지 않는다
             agent_permission_mode: None,
             turns: 0,
             turn_start_seq: 0,
@@ -885,7 +885,7 @@ mod tests {
         let b = hub.resolve(&st[1].2).unwrap();
         assert_eq!((b.cwd.clone(), b.parent_id(), b.permission_mode().0.as_deref()), (a.cwd.clone(), None, Some("auto")), "같은 폴더의 main, 앞 단계의 권한 모드");
         let m = store::read_meta(b.dir()).unwrap();
-        assert_eq!((m.title.as_deref(), m.title_source), (None, None), "보고의 첫 줄은 이름이 되지 않는다 (CLI 제목만, 로드맵 U-b2)");
+        assert_eq!((m.title.as_deref(), m.title_source), (None, None), "보고의 첫 줄은 이름이 되지 않는다 (CLI 제목만)");
         assert!(m.origins_filled && m.adopted_from.is_none(), "새 대화: 출처가 없다는 것까지 적었다 (porchr#10)");
         assert_eq!((b.info().flow_step, b.info().flow_step_name.as_deref()), (Some(2), Some("분석")));
         let sent = ad.sent_to(&b.id);
@@ -1008,7 +1008,7 @@ mod tests {
         hub.flow_handoff(s, report.into(), None, None, agent, None, &user(), Lang::En)
     }
 
-    /// 턴 도중 프로세스가 끝나도 그 턴의 끝으로 본다: 승인한 넘기기는 다음 단계를, 답을 기다리던 넘기기는 닫는다 (검토 R15)
+    /// 턴 도중 프로세스가 끝나도 그 턴의 끝으로 본다: 승인한 넘기기는 다음 단계를, 답을 기다리던 넘기기는 닫는다
     #[test]
     fn a_process_exit_ends_the_turn_for_the_handoff() {
         let (paths, cwd, ad, hub) = setup("");
@@ -1028,7 +1028,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// 도는 sub나 쌓인 글이 있으면 넘기지 않는다 (검토 R2), `/clear`로 갈린 새 세션이 단계를 잇는다 (검토 R3)
+    /// 도는 sub나 쌓인 글이 있으면 넘기지 않는다, `/clear`로 갈린 새 세션이 단계를 잇는다
     #[test]
     fn busy_steps_do_not_hand_off_and_clear_carries_the_step() {
         let (paths, cwd, ad, hub) = setup("");
@@ -1058,7 +1058,7 @@ mod tests {
         assert!(handoff(&hub, &b, "옛 세션에서", false).unwrap_err().message.contains(&new_id), "앞 세션은 넘기지 못한다");
         let r = handoff(&hub, &c, "갈린 세션에서", false).unwrap();
         assert_eq!((r.flow_id.as_str(), r.from.index), (f.flow_id.as_str(), 2), "같은 흐름의 단계 2에서 넘긴다");
-        // 넘긴 앞 단계 세션의 /clear: 단계는 그 세션에 남고, 갈린 새 세션은 흐름 밖이다 (로드맵 P4-3b 검토)
+        // 넘긴 앞 단계 세션의 /clear: 단계는 그 세션에 남고, 갈린 새 세션은 흐름 밖이다
         hub.prompt(&a, "/clear".into(), &user()).unwrap();
         let after = uuid::Uuid::new_v4().to_string();
         ad.sink(&a.id).conversation(&after, Some("clear"));
@@ -1070,7 +1070,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// 넘기기가 이미 닫힌 뒤 온 답은 문을 되돌리지 않는다 (검토 R5). 턴 밖이면 문을 넣지 않는다 (검토 R6)
+    /// 넘기기가 이미 닫힌 뒤 온 답은 문을 되돌리지 않는다. 턴 밖이면 문을 넣지 않는다
     #[test]
     fn a_late_answer_does_not_bring_the_gate_back() {
         let (paths, cwd, _ad, hub) = setup("");
@@ -1093,7 +1093,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// 같이 불러도 다음 단계는 하나 (검토 R7). 띄우다 코어가 죽으면 다시 뜰 때 적어 둔 세션을 잇는다 (검토 R1)
+    /// 같이 불러도 다음 단계는 하나. 띄우다 코어가 죽으면 다시 뜰 때 적어 둔 세션을 잇는다
     #[test]
     fn the_next_step_is_started_once_even_across_a_crash() {
         let (paths, cwd, ad, hub) = setup("");
@@ -1136,7 +1136,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// 보고 파일이 없어지면 넘기기를 닫는다 (검토 R10). 기다리던 쪽이 연결을 닫으면 거둔다 (검토 R12). 지운 단계는 넘기지 않는다
+    /// 보고 파일이 없어지면 넘기기를 닫는다. 기다리던 쪽이 연결을 닫으면 거둔다. 지운 단계는 넘기지 않는다
     #[tokio::test]
     async fn lost_reports_abandoned_waits_and_deleted_steps_close_the_handoff() {
         let (paths, cwd, ad, hub) = setup("");
@@ -1165,7 +1165,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// 문 없이는 틀 안에서만 넘긴다 (검토 R13). 띄울 때 문이 켜져 있던 프로세스는 문을 꺼도 묻는다 (검토 R8)
+    /// 문 없이는 틀 안에서만 넘긴다. 띄울 때 문이 켜져 있던 프로세스는 문을 꺼도 묻는다
     #[test]
     fn gate_off_stays_inside_the_template_and_launch_time_gate_still_asks() {
         let (paths, cwd, ad, hub) = setup("[flow]\ngate = false\nsteps = [{ name = \"하나\" }, { name = \"둘\" }]\n");

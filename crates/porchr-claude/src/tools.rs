@@ -1,4 +1,4 @@
-//! Claude 도구 호출 → ACP 도구 호출의 제목·종류·위치·diff (ADR-0014).
+//! Claude 도구 호출 → ACP 도구 호출의 제목·종류·위치·diff.
 
 use porchr_proto::{ContentBlock, Diff, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, ToolCallContent, ToolCallLocation, ToolKind};
 use serde_json::Value;
@@ -83,15 +83,15 @@ pub fn describe(name: &str, input: &Value, cwd: &Path) -> ToolDesc {
     ToolDesc { title: short(&title), kind, locations, content }
 }
 
-/// porchr 맥락 보드 도구의 제목 (ADR-0020): `보드 + 결정: 글`, `보드 b3 → 결정: 글`, `보드 b3 끝`, `보드 - b3`, `보드 읽기`.
-/// 글 언어(설정 `lang`)로 쓴다 (ADR-0028). Claude가 읽는 글이 아니라 사람이 보는 도구 제목이다
+/// porchr 맥락 보드 도구의 제목: `보드 + 결정: 글`, `보드 b3 → 결정: 글`, `보드 b3 끝`, `보드 - b3`, `보드 읽기`.
+/// 글 언어(설정 `lang`)로 쓴다. Claude가 읽는 글이 아니라 사람이 보는 도구 제목이다
 fn board_title(tool: &str, input: &Value) -> String {
     board_title_in(tool, input, porchr_core::lang::current())
 }
 
 fn board_title_in(tool: &str, input: &Value, lang: porchr_core::lang::Lang) -> String {
     let loc = lang.code();
-    // 기본 넷은 칸 제목(결정 …), 사용자 칸은 그 이름 (ADR-0021)
+    // 기본 넷은 칸 제목(결정 …), 사용자 칸은 그 이름
     let kind = |v: &Value| s(v, "kind").filter(|k| !k.trim().is_empty()).map(|k| porchr_proto::BoardKind::from_name(k).title(lang).to_string());
     let id = s(input, "id").unwrap_or("?");
     match tool {
@@ -117,7 +117,7 @@ fn board_title_in(tool: &str, input: &Value, lang: porchr_core::lang::Lang) -> S
     }
 }
 
-/// porchr 세션 조율 도구의 제목 (ADR-0035): `sub 띄우기: 글`, `세션 1a2b3c4d에 보내기: 글`, `세션 2개 기다리기`, `세션 목록`.
+/// porchr 세션 조율 도구의 제목: `sub 띄우기: 글`, `세션 1a2b3c4d에 보내기: 글`, `세션 2개 기다리기`, `세션 목록`.
 /// 글 언어로 쓴다 (사람이 보는 도구 제목이다). 보낸 글 전부는 도구 입력(rawInput)에 그대로 있다
 fn session_title(tool: &str, input: &Value, lang: porchr_core::lang::Lang) -> String {
     let loc = lang.code();
@@ -140,7 +140,7 @@ fn session_title(tool: &str, input: &Value, lang: porchr_core::lang::Lang) -> St
     }
 }
 
-/// 흐름 넘기기 도구의 제목 (ADR-0036): `흐름 넘기기 → 다음 단계: 보고 첫 줄`. 보고 전부는 도구 입력(rawInput)에 그대로 있다
+/// 흐름 넘기기 도구의 제목: `흐름 넘기기 → 다음 단계: 보고 첫 줄`. 보고 전부는 도구 입력(rawInput)에 그대로 있다
 fn flow_title(input: &Value, lang: porchr_core::lang::Lang) -> String {
     let loc = lang.code();
     let text = short(s(input, "report").unwrap_or("").lines().find(|l| !l.trim().is_empty()).unwrap_or(""));

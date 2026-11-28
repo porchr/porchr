@@ -1,10 +1,10 @@
-//! 맥락 보드 (porchr 확장, ADR-0020). 세션마다 하나. 원본은 세션 폴더의 `board.md`이고, 이 타입은 그것을 읽은 모양이다.
+//! 맥락 보드 (porchr 확장). 세션마다 하나. 원본은 세션 폴더의 `board.md`이고, 이 타입은 그것을 읽은 모양이다.
 
 use crate::Lang;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// 보드 항목의 칸. 기본 넷(결정·정할 것·할 일·메모)과 사용자 칸(ADR-0021: 설정 파일 `[board] sections`, 세션의 board.md 제목).
+/// 보드 항목의 칸. 기본 넷(결정·정할 것·할 일·메모)과 사용자 칸(설정 파일 `[board] sections`, 세션의 board.md 제목).
 /// 통신에서는 글 하나다: 기본 넷은 영어 이름(`decision` …), 사용자 칸은 그 이름(`요구사항`). 받는 쪽은 모르는 이름도 사용자 칸으로 받는다
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BoardKind {
@@ -35,7 +35,7 @@ impl BoardKind {
         }
     }
 
-    /// `board.md`의 칸 제목 (사용자 칸은 이름). 보드 파일은 처음 만들 때의 언어로 쓴다 (ADR-0028 결정 4)
+    /// `board.md`의 칸 제목 (사용자 칸은 이름). 보드 파일은 처음 만들 때의 언어로 쓴다
     pub fn title(&self, lang: Lang) -> &str {
         match (self, lang) {
             (Self::Decision, Lang::Ko) => "결정",
@@ -114,9 +114,9 @@ impl JsonSchema for BoardKind {
 
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         // 기본 넷(과 옛 받는 쪽만 쓰던 unknown)을 적어 두고, 그 밖의 글(사용자 칸 이름)도 받는다.
-        // 열거에서 값을 지우지 않았으니 더하기만 한 변경이다 (ADR-0012)
+        // 열거에서 값을 지우지 않았으니 더하기만 한 변경이다
         schemars::json_schema!({
-            "description": "칸: decision·question·todo·note(기본 넷), 그 밖의 글은 사용자 칸 이름 (ADR-0021). unknown은 옛 받는 쪽이 모르는 값을 부르던 이름이라 보내지 않는다",
+            "description": "칸: decision·question·todo·note(기본 넷), 그 밖의 글은 사용자 칸 이름. unknown은 옛 받는 쪽이 모르는 값을 부르던 이름이라 보내지 않는다",
             "anyOf": [
                 {"type": "string", "enum": ["decision", "question", "todo", "note", "unknown"]},
                 {"type": "string"}
@@ -135,7 +135,7 @@ pub enum SectionSource {
     Config,
     /// 이 세션의 board.md 제목 (이 세션만)
     Session,
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (ADR-0012)
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값
     #[serde(other)]
     Unknown,
 }
@@ -176,7 +176,7 @@ pub struct BoardItem {
     /// 원래 메시지: 이 세션 이벤트의 seq. 사용자가 손으로 더한 항목에는 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
-    /// 원래 메시지가 다른 세션에 있으면 그 세션 id (`seq`는 그 세션의 이벤트). 앞 세션에서 복사한 항목 (`board.copy`, ADR-0033).
+    /// 원래 메시지가 다른 세션에 있으면 그 세션 id (`seq`는 그 세션의 이벤트). 앞 세션에서 복사한 항목 (`board.copy`).
     /// 없으면 이 세션
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seq_session: Option<String>,
@@ -187,7 +187,7 @@ pub struct BoardItem {
 #[serde(rename_all = "camelCase")]
 pub struct Board {
     pub items: Vec<BoardItem>,
-    /// 칸 (기본 넷 → 설정 칸 → 세션 칸, ADR-0021). 비어 있으면(옛 코어) 기본 넷
+    /// 칸 (기본 넷 → 설정 칸 → 세션 칸). 비어 있으면(옛 코어) 기본 넷
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sections: Vec<BoardSection>,
 }

@@ -25,14 +25,17 @@
 | `subagent_image.jsonl` | **Claude Code 2.1.318** (2026-11-06). Agent 도구(Explore)가 비동기로 돈다: 서브에이전트의 assistant·user 메시지는 흘려 보내지 않고 `parent_tool_use_id`·`agent_id`를 붙여 완성된 메시지로만 온다. 끝나면 `task_notification`(handback). 같은 턴에 `Read dot.png` → 도구 결과에 `image` 조각(base64) |
 | `control_initialize.jsonl` | 질문 없이 제어 요청만: `initialize`(명령·모델 목록), `mcp_status`(0.5초엔 비어 있고 2.6초엔 다 붙음). **계정 정보는 가렸다** (2026-11-02). 가짜 claude는 `initialize`에 이 녹화의 답(명령 88개)으로 답한다 (2026-11-04, 슬래시 명령 자동완성) |
 | `control_usage.jsonl` | **Claude Code 2.1.327** (2026-11-19). 질문 전에 제어 요청 `get_context_usage {detail: "summary"}`와 `get_usage {skip_behaviors: true}`. **가렸다:** `get_context_usage` 답은 맨 위 값과 칸 셋만 남겼다(메모리 파일 경로·MCP 도구·스킬·격자는 이 컴퓨터의 것), `get_usage` 답은 쓴 비율·풀리는 때·나눔 비율을 바꿨다 (모양·칸 이름은 그대로) |
+| `background_tasks.jsonl` | 만든 녹화 (줄 모양은 Claude Code 2.1.319 기록에서 옮김): 첫 턴이 끝나도 백그라운드 작업 둘이 남고, 둘째 턴에서 끝난다 |
+| `peer_message.jsonl` | **Claude Code 2.1.322** (2026-11-12). 쉬던 세션이 다른 Claude 세션의 `SendMessage`로 스스로 턴을 연다. `--replay-user-messages`라 porchr가 보낸 질문과 받은 글이 user 줄(`isReplay`)로 되돌아온다. 흘려 받는 조각·훅·`init`·`rate_limit`은 뺐고 생각 블록의 서명은 비웠다 |
+| `rewind.jsonl` | 손으로 만든 녹화 (줄 모양은 Claude Code 2.1.330을 따랐다): 턴마다 생각 30조각 뒤 글 30조각. 턴 도중 멈추기·되감기 시험 |
 
 2026-11-02 녹화는 Claude Code 2.1.316이고 (`allow_session_bash.jsonl`·`ask_two_questions.jsonl`은 porchr 코어의 `raw.jsonl`을 가린 것), 경로·계정·이메일을 가렸고, 스트리밍 도구 입력 조각(`input_json_delta`)은 비웠다 (완성된 입력은 `assistant` 메시지에 있다).
 
 2026-11-06 녹화(`subagent_image.jsonl`)는 Claude Code 2.1.318이고, 같은 방법으로 가렸다 (작업 폴더 → `/work/sandbox`, 임시 폴더 → `/tmp/claude/…`, 홈 → `/Users/user`). 녹음 하나만 새로 했고 옛 녹화는 다시 하지 않았다.
 
-## 녹음 전부 돌리기 (ADR-0023)
+## 녹음 전부 돌리기
 
-`porchr-claude`의 `every_recorded_line_is_an_event_or_listed`가 이 폴더의 녹화를 모두 돌려, claude가 낸 줄이 모두 이벤트가 되거나 예외 목록(`normalize.rs` `is_listed`)에 드는지 본다. 사용자 기록도 돌리려면:
+`porchr-claude`의 `every_recorded_line_is_an_event_or_listed`가 이 폴더의 녹화를 모두 돌려, claude가 낸 줄이 모두 이벤트가 되거나 예외 목록(`normalize.rs` `is_listed`, 코어 README "porchr가 claude 출력에서 손대는 것")에 드는지 본다. 흘려 받은 글·생각 조각을 이은 것이 최종 메시지의 블록과 같은지도 본다. 사용자 기록도 돌리려면:
 
 ```
 PORCHR_TEST_SESSIONS_DIR=~/.local/state/porchr/sessions cargo test -p porchr-claude every_recorded_line -- --nocapture

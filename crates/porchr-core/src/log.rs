@@ -1,9 +1,9 @@
 //! 코어 로그. 데몬은 표준 에러를 로그 파일(`~/.local/state/porchr/logs/core.log`)로 보낸다 (손으로 `porchr daemon`을 띄우면 그 터미널).
 //!
-//! 데몬은 [`use_background_writer`]로 줄을 뒤 스레드에 넘긴다 (로드맵 9c): 표준 에러가 터미널이면 그 터미널이 받지 않을 때
+//! 데몬은 [`use_background_writer`]로 줄을 뒤 스레드에 넘긴다: 표준 에러가 터미널이면 그 터미널이 받지 않을 때
 //! (tmux 패인에서 Ctrl+S, 멈춘 터미널 등) `eprintln!`이 막히고, 기록을 남기던 스레드가 쥔 잠금째 코어가 멈춘다.
 //! 뒤 스레드가 막혀 줄이 쌓이면 새 줄은 버리고 센다. 버린 수는 그다음에 넘기는 줄과 같이, 버린 자리에 한 줄로 남긴다 (끝낼 때
-//! 남은 수도). panic 글도 같은 길로 간다 (기본 hook은 그 자리에서 써서 잠금을 쥔 채 막힐 수 있다, 검토 R1)
+//! 남은 수도). panic 글도 같은 길로 간다 (기본 hook은 그 자리에서 써서 잠금을 쥔 채 막힐 수 있다)
 
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};

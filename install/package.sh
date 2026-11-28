@@ -1,5 +1,5 @@
 #!/bin/bash
-# 릴리스 자산을 만든다 (ADR-0029). release workflow와 설치 시험(tests/install_test.sh)이 같이 쓴다.
+# 릴리스 자산을 만든다. release workflow와 설치 시험(tests/install_test.sh)이 같이 쓴다.
 #
 #   install/package.sh --out dist --target aarch64-apple-darwin --target x86_64-apple-darwin   # 빌드해서 묶기 (release workflow)
 #   install/package.sh --out dist --prebuilt     # 이미 빌드한 target/release(이 컴퓨터의 target)를 묶기 (설치 시험)
@@ -15,8 +15,8 @@
 #   porchr-<v>-<target>.tar.gz      bin/porchr
 #   porchr-ui-<v>-<target>.tar.gz   bin/porchr-ui
 #   porchr-nvim-<v>.tar.gz          porchr-nvim 저장소의 파일 (git이 추적하는 것)
-#   porchr-code-<v>.tar.gz          화면 묶음 porchr-code 저장소의 파일 (git이 추적하는 것, ADR-0039)
-#   install.sh                      설치 스크립트 (릴리스 자산 주소로 내려받는다, ADR-0029 N3)
+#   porchr-code-<v>.tar.gz          화면 묶음 porchr-code 저장소의 파일 (git이 추적하는 것)
+#   install.sh                      설치 스크립트 (릴리스 자산 주소로 내려받는다)
 #   release.toml                    이 릴리스의 버전 묶음·프로토콜·플러그인 API·시험한 Claude Code·target (설치 스크립트가 읽는다)
 #   porchr.rb                       tap(porchr/homebrew-tap)에 넣을 Homebrew formula 하나 (porchr·porchr-ui·porchr-nvim·porchr-code. macOS target 둘이 다 있을 때 완전하다)
 #   SHA256SUMS
@@ -151,7 +151,7 @@ export COPYFILE_DISABLE=1
 pack() { # 폴더 이름 → $OUT/<이름>.tar.gz (만든 사람의 계정 이름이 묶음에 남지 않게)
   tar -C "$WORK" --uid 0 --gid 0 --uname root --gname wheel -czf "$OUT/$1.tar.gz" "$1"
 }
-# 저장소의 라이선스 파일을 묶음에: LICENSE, 있으면 THIRD-PARTY-NOTICES.md (porchr-ui: Neovim·Vim에서 옮긴 코드, 로드맵 9)
+# 저장소의 라이선스 파일을 묶음에: LICENSE, 있으면 THIRD-PARTY-NOTICES.md (porchr-ui: Neovim·Vim에서 옮긴 코드)
 license() { for f in LICENSE THIRD-PARTY-NOTICES.md; do [ -f "$1/$f" ] && cp "$1/$f" "$2/"; done; return 0; }
 for t in "${TARGETS[@]}"; do
   d="porchr-$PV-$t"; mkdir -p "$WORK/$d/bin"; cp "$(core_bin "$t")" "$WORK/$d/bin/porchr"; license "$ROOT" "$WORK/$d"; pack "$d"
@@ -175,7 +175,7 @@ pack "$d"
 cp "$ROOT/install/install.sh" "$OUT/install.sh"
 chmod 755 "$OUT/install.sh"
 
-# release.toml은 릴리스 자산이고 release workflow가 릴리스 노트로도 쓴다: 영어로 (로드맵 8c 검토 R1)
+# release.toml은 릴리스 자산이고 release workflow가 릴리스 노트로도 쓴다: 영어로
 targets_toml="$(printf '"%s", ' "${TARGETS[@]}")"
 cat > "$OUT/release.toml" <<EOF
 # Versions in this release (written by install/package.sh, read by install.sh)

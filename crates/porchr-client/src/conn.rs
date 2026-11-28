@@ -1,4 +1,4 @@
-//! 코어 소켓에 붙는다. 코어가 없으면 `porchr daemon`을 따로 띄운다 (ADR-0001).
+//! 코어 소켓에 붙는다. 코어가 없으면 `porchr daemon`을 따로 띄운다.
 //! 사용자가 일부러 끈 코어를 클라이언트가 혼자 되살리지는 않는다: `autostart`는 부르는 쪽이 정한다.
 
 use crate::paths::Paths;

@@ -544,7 +544,7 @@
             "kind",
             "payload"
           ],
-          "description": "에이전트 CLI가 낸 것 가운데 메시지 모양이 아닌 것 (ADR-0023). 백그라운드 작업 알림, 훅 출력, CLI가 넣은\n사용자 쪽 글, 표준 에러, porchr가 모르는 출력 전부. UI는 흐린 한 줄로 그리고 펴면 전부 보인다"
+          "description": "에이전트 CLI가 낸 것 가운데 메시지 모양이 아닌 것. 백그라운드 작업 알림, 훅 출력, CLI가 넣은\n사용자 쪽 글, 표준 에러, porchr가 모르는 출력 전부. UI는 흐린 한 줄로 그리고 펴면 전부 보인다"
         },
         {
           "type": "object",
@@ -561,7 +561,7 @@
             "kind",
             "payload"
           ],
-          "description": "porchr가 에이전트 CLI를 띄우며 더한 것 (ADR-0023, PHILOSOPHY.md 3번): 인자, 뺀 환경 변수 이름, MCP 서버와 안내 글.\n띄울 때마다 남긴다. porchr-ui는 대화에 그리지 않는다 (사용자는 기록과 코어 README로 확인한다, ADR-0025)"
+          "description": "porchr가 에이전트 CLI를 띄우며 더한 것: 인자, 뺀 환경 변수 이름, MCP 서버와 안내 글.\n띄울 때마다 남긴다. porchr-ui는 대화에 그리지 않는다 (사용자는 기록과 코어 README로 확인한다)"
         },
         {
           "type": "object",
@@ -578,7 +578,7 @@
             "kind",
             "payload"
           ],
-          "description": "에이전트가 새 대화를 열어(Claude `/clear`) porchr 세션이 갈렸다 (ADR-0033). 앞 세션 끝(`clearedTo`)과 새 세션 맨 앞\n(`clearedFrom`)에 하나씩. UI는 서로를 가리키는 한 줄로 그린다"
+          "description": "에이전트가 새 대화를 열어(Claude `/clear`) porchr 세션이 갈렸다. 앞 세션 끝(`clearedTo`)과 새 세션 맨 앞\n(`clearedFrom`)에 하나씩. UI는 서로를 가리키는 한 줄로 그린다"
         },
         {
           "type": "object",
@@ -595,7 +595,7 @@
             "kind",
             "payload"
           ],
-          "description": "다른 porchr 세션이 보낸 글이 이 세션에 닿았다 (세션 우편함, ADR-0035 결정 2). 그 글로 턴을 시작할 때 턴 맨 앞에 글마다 하나\n(쌓인 글은 한 턴에 묶는다). 에이전트에는 porchr가 붙인 틀과 같이 간다 (틀은 README \"porchr가 claude에 더하는 것\", 보낸 줄은 원본에)"
+          "description": "다른 porchr 세션이 보낸 글이 이 세션에 닿았다 (세션 우편함). 그 글로 턴을 시작할 때 턴 맨 앞에 글마다 하나\n(쌓인 글은 한 턴에 묶는다). 에이전트에는 porchr가 붙인 틀과 같이 간다 (틀은 README \"porchr가 claude에 더하는 것\", 보낸 줄은 원본에)"
         },
         {
           "type": "object",
@@ -612,7 +612,7 @@
             "kind",
             "payload"
           ],
-          "description": "흐름의 단계가 다음 단계로 넘어갔다 (ADR-0036 결정 7). 앞 단계 세션 끝(넘긴 턴이 끝난 뒤)과 다음 단계 세션 맨 앞에 하나씩"
+          "description": "흐름의 단계가 다음 단계로 넘어갔다. 앞 단계 세션 끝(넘긴 턴이 끝난 뒤)과 다음 단계 세션 맨 앞에 하나씩"
         },
         {
           "type": "object",
@@ -629,7 +629,7 @@
             "kind",
             "payload"
           ],
-          "description": "사용량 한도로 멈춘 턴을 한도가 풀리면 porchr가 이어 간다 (로드맵 P4-4b, Claude Code 터미널의 자동 이어 가기를 따라간다):\n기다리기 시작(`waiting`), 이어 갔다(`continued`, 보낸 글 그대로), 이어 가지 않는다(`stopped`, 까닭). UI는 대화의 한 줄로 그린다"
+          "description": "사용량 한도로 멈춘 턴을 한도가 풀리면 porchr가 이어 간다 (Claude Code 터미널의 자동 이어 가기를 따라간다):\n기다리기 시작(`waiting`), 이어 갔다(`continued`, 보낸 글 그대로), 이어 가지 않는다(`stopped`, 까닭). UI는 대화의 한 줄로 그린다"
         },
         {
           "type": "object",
@@ -663,7 +663,7 @@
             "kind",
             "payload"
           ],
-          "description": "이 세션이 porchr 밖에서 만든 에이전트 세션을 이어받았다 (`session.adopt`, ADR-0038). 이어받은 세션 맨 앞에 하나"
+          "description": "이 세션이 porchr 밖에서 만든 에이전트 세션을 이어받았다 (`session.adopt`). 이어받은 세션 맨 앞에 하나"
         },
         {
           "type": "object",
@@ -680,7 +680,7 @@
             "kind",
             "payload"
           ],
-          "description": "에이전트 CLI가 내보낸 앞 대화 (ADR-0038, Claude 제어 요청 `export_conversation`): 이어받은 세션에서 porchr 밖의 대화를 보이려고.\n글은 CLI가 준 그대로다 (PHILOSOPHY 1번). UI는 블록 하나로 그린다 (\"Claude Code가 내보낸 앞 대화\")"
+          "description": "에이전트 CLI가 내보낸 앞 대화 (Claude 제어 요청 `export_conversation`): 이어받은 세션에서 porchr 밖의 대화를 보이려고.\n글은 CLI가 준 그대로다 (에이전트 출력은 편집하지 않는다). UI는 블록 하나로 그린다 (\"Claude Code가 내보낸 앞 대화\")"
         },
         {
           "type": "object",
@@ -697,7 +697,7 @@
             "kind",
             "payload"
           ],
-          "description": "porchr 세션을 fork했다 (`session.fork`, ADR-0038): 앞 세션 끝(`forkedTo`)과 새 세션 맨 앞(`forkedFrom`)에 하나씩.\nUI는 서로를 가리키는 한 줄로 그린다 (`session_cleared`와 같이)"
+          "description": "porchr 세션을 fork했다 (`session.fork`): 앞 세션 끝(`forkedTo`)과 새 세션 맨 앞(`forkedFrom`)에 하나씩.\nUI는 서로를 가리키는 한 줄로 그린다 (`session_cleared`와 같이)"
         },
         {
           "type": "object",
@@ -732,7 +732,7 @@
           ]
         },
         "_meta": {
-          "description": "ACP `_meta`. porchr 확장: `_meta.porchr.parentToolCallId` = 서브에이전트 안쪽 글이면 부모 도구 호출 id (ADR-0023)"
+          "description": "ACP `_meta`. porchr 확장: `_meta.porchr.parentToolCallId` = 서브에이전트 안쪽 글이면 부모 도구 호출 id"
         }
       },
       "required": [
@@ -792,7 +792,7 @@
           "required": [
             "type"
           ],
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다"
         }
       ]
     },
@@ -931,7 +931,7 @@
         {
           "type": "string",
           "const": "unknown",
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다"
         }
       ]
     },
@@ -949,7 +949,7 @@
         {
           "type": "string",
           "const": "unknown",
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다"
         }
       ]
     },
@@ -1011,7 +1011,7 @@
           "required": [
             "type"
           ],
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다"
         }
       ]
     },
@@ -1169,7 +1169,7 @@
         {
           "type": "string",
           "const": "unknown",
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다"
         }
       ]
     },
@@ -1186,7 +1186,7 @@
         {
           "type": "string",
           "const": "unknown",
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다"
         }
       ]
     },
@@ -1314,14 +1314,14 @@
             "string",
             "null"
           ],
-          "description": "지금 답하는 모델 (로드맵 U-c): 본 에이전트의 마지막 답이 쓴 모델, 아직 답이 없으면 CLI가 정한 모델.\ninit 모델이 바뀌면(`/model`) 그것"
+          "description": "지금 답하는 모델: 본 에이전트의 마지막 답이 쓴 모델, 아직 답이 없으면 CLI가 정한 모델.\ninit 모델이 바뀌면(`/model`) 그것"
         },
         "modelName": {
           "type": [
             "string",
             "null"
           ],
-          "description": "지금 모델의 표시 이름 (로드맵 U-c, 머리줄 `[Opus 5.5]`): 에이전트 CLI가 준 이름 그대로 (Claude: `initialize` 답 `models[]`에서\n`model`과 같은 모델의 `displayName`). CLI가 이름을 주지 않는 모델이면 없다 (받는 쪽은 `model`을 보인다).\n`model`이 든 patch의 이름은 같은 patch의 `model_name`이다 (없으면 그 모델의 이름은 없다). `model_name`만 든 patch는 이름만 바꾼다"
+          "description": "지금 모델의 표시 이름 (머리줄 `[Opus 5.5]`): 에이전트 CLI가 준 이름 그대로 (Claude: `initialize` 답 `models[]`에서\n`model`과 같은 모델의 `displayName`). CLI가 이름을 주지 않는 모델이면 없다 (받는 쪽은 `model`을 보인다).\n`model`이 든 patch의 이름은 같은 patch의 `model_name`이다 (없으면 그 모델의 이름은 없다). `model_name`만 든 patch는 이름만 바꾼다"
         },
         "permissionMode": {
           "type": [
@@ -1370,7 +1370,7 @@
           "items": {
             "$ref": "#/$defs/BackgroundTask"
           },
-          "description": "지금 도는 백그라운드 작업 전부 (로드맵 8b3). 바뀔 때마다 통째로 온다. 빈 목록이면 없다.\n프로세스가 끝나면(`state: exited`) 받는 쪽은 빈 목록으로 본다 (코어가 다시 뜬 때처럼 빈 목록이 오지 않을 수 있다)"
+          "description": "지금 도는 백그라운드 작업 전부. 바뀔 때마다 통째로 온다. 빈 목록이면 없다.\n프로세스가 끝나면(`state: exited`) 받는 쪽은 빈 목록으로 본다 (코어가 다시 뜬 때처럼 빈 목록이 오지 않을 수 있다)"
         },
         "effort": {
           "anyOf": [
@@ -1381,7 +1381,7 @@
               "type": "null"
             }
           ],
-          "description": "다음 메시지가 쓸 effort (로드맵 8b3). 에이전트가 알려 준 값만 싣는다 (짐작하지 않는다)"
+          "description": "다음 메시지가 쓸 effort. 에이전트가 알려 준 값만 싣는다 (짐작하지 않는다)"
         }
       },
       "description": "세션 상태 이벤트. 바뀐 필드만 담는다"
@@ -1411,7 +1411,7 @@
         {
           "type": "string",
           "const": "unknown",
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다"
         }
       ]
     },
@@ -1605,7 +1605,7 @@
         {
           "type": "string",
           "const": "unknown",
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다"
         }
       ]
     },
@@ -1641,7 +1641,7 @@
             "string",
             "null"
           ],
-          "description": "에이전트에 실제로 보낸 글 (거절할 때). 답한 쪽이 말을 쓰지 않았으면 porchr 기본 글이다 (ADR-0023, PHILOSOPHY.md 3번)"
+          "description": "에이전트에 실제로 보낸 글 (거절할 때). 답한 쪽이 말을 쓰지 않았으면 porchr 기본 글이다 (porchr가 더한 입력도 보이게)"
         }
       },
       "required": [
@@ -1667,7 +1667,7 @@
         {
           "type": "string",
           "const": "unknown",
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다"
         }
       ]
     },
@@ -1714,7 +1714,7 @@
         {
           "type": "string",
           "const": "unknown",
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다"
         }
       ]
     },
@@ -1768,7 +1768,7 @@
         {
           "type": "string",
           "const": "unknown",
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다"
         }
       ]
     },
@@ -1826,7 +1826,7 @@
           "required": [
             "type"
           ],
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다"
         }
       ],
       "description": "입력 칸 하나. ACP `ElicitationPropertySchema`. 지금 쓰는 것만 옮겼다 (string, number, array)"
@@ -2017,7 +2017,7 @@
             "string",
             "null"
           ],
-          "description": "에이전트에 실제로 보낸 글 (답하지 않을 때). porchr 기본 글이다 (ADR-0023, PHILOSOPHY.md 3번)"
+          "description": "에이전트에 실제로 보낸 글 (답하지 않을 때). porchr 기본 글이다 (porchr가 더한 입력도 보이게)"
         }
       },
       "required": [
@@ -2046,7 +2046,7 @@
         {
           "type": "string",
           "const": "unknown",
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다"
         }
       ],
       "description": "답한 방법. ACP `ElicitationAction`"
@@ -2103,7 +2103,7 @@
           "items": {
             "type": "string"
           },
-          "description": "에이전트가 턴 끝에 낸 오류 글 (Claude `result.errors`). 받은 그대로다 (ADR-0023)"
+          "description": "에이전트가 턴 끝에 낸 오류 글 (Claude `result.errors`). 받은 그대로다"
         },
         "tokens": {
           "anyOf": [
@@ -2229,7 +2229,7 @@
           "items": {
             "$ref": "#/$defs/RateWindow"
           },
-          "description": "한도 창마다 (로드맵 U-c): `five_hour`, `seven_day`, 나머지 이름순 (정해진 차례. Claude: `unifiedWindows`).\n옛 기록(U-c 전)에는 없다: 받는 쪽은 `fiveHour`·`sevenDay`를 쓴다"
+          "description": "한도 창마다: `five_hour`, `seven_day`, 나머지 이름순 (정해진 차례. Claude: `unifiedWindows`).\n옛 기록에는 없다: 받는 쪽은 `fiveHour`·`sevenDay`를 쓴다"
         },
         "limitType": {
           "type": [
@@ -2297,7 +2297,7 @@
       "required": [
         "name"
       ],
-      "description": "한도 창 하나 (로드맵 U-c). 값은 에이전트가 준 그대로"
+      "description": "한도 창 하나. 값은 에이전트가 준 그대로"
     },
     "ErrorEvent": {
       "type": "object",
@@ -2351,7 +2351,7 @@
         "source",
         "raw"
       ],
-      "description": "에이전트 CLI가 낸 것 가운데 메시지 모양이 아닌 것 (ADR-0023)"
+      "description": "에이전트 CLI가 낸 것 가운데 메시지 모양이 아닌 것"
     },
     "AgentOutputKind": {
       "oneOf": [
@@ -2373,7 +2373,7 @@
         {
           "type": "string",
           "const": "interrupted",
-          "description": "에이전트 CLI가 넣은 중단 글 (`[Request interrupted by user]`). 받은 그대로 보인다 (ADR-0025)"
+          "description": "에이전트 CLI가 넣은 중단 글 (`[Request interrupted by user]`). 받은 그대로 보인다"
         },
         {
           "type": "string",
@@ -2388,17 +2388,17 @@
         {
           "type": "string",
           "const": "unlisted",
-          "description": "porchr 목록에 없는 출력 (새 종류 등). 상태 신호 목록(ADR-0023 예외 4)에 올릴 때까지 이것으로 보인다"
+          "description": "porchr 목록에 없는 출력 (새 종류 등). 상태 신호 목록에 올릴 때까지 이것으로 보인다"
         },
         {
           "type": "string",
           "const": "peer_message",
-          "description": "에이전트 CLI 자체의 세션끼리 메시지로 받은 글 (Claude Code의 `SendMessage`, porchr 우편함이 아니다. ADR-0035 결정 10).\n`text`는 보낸 글 그대로, CLI가 모델에 준 글 전부(그 CLI가 붙인 틀 포함)는 `raw`에. 보낸 세션은 `_meta.porchr.peer`"
+          "description": "에이전트 CLI 자체의 세션끼리 메시지로 받은 글 (Claude Code의 `SendMessage`, porchr 우편함이 아니다).\n`text`는 보낸 글 그대로, CLI가 모델에 준 글 전부(그 CLI가 붙인 틀 포함)는 `raw`에. 보낸 세션은 `_meta.porchr.peer`"
         },
         {
           "type": "string",
           "const": "unknown",
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다"
         }
       ]
     },
@@ -2457,21 +2457,21 @@
             "string",
             "null"
           ],
-          "description": "띄운 porchr의 버전 (ADR-0031). 2026-11-07 전 기록에는 없다 (모름)"
+          "description": "띄운 porchr의 버전. 2026-11-07 전 기록에는 없다 (모름)"
         },
         "launchId": {
           "type": [
             "string",
             "null"
           ],
-          "description": "이 실행(띄운 프로세스 하나)의 id. 원본 실행 머리줄의 `launchId`와 같다 (ADR-0033). 2026-11-10 전 기록에는 없다"
+          "description": "이 실행(띄운 프로세스 하나)의 id. 원본 실행 머리줄의 `launchId`와 같다. 2026-11-10 전 기록에는 없다"
         },
         "clearedFrom": {
           "type": [
             "string",
             "null"
           ],
-          "description": "새로 띄운 것이 아니라 이 세션에서 `/clear`로 넘어온 프로세스다 (ADR-0033). 그 세션에서 띄울 때의 기록을 그대로 옮긴 것"
+          "description": "새로 띄운 것이 아니라 이 세션에서 `/clear`로 넘어온 프로세스다. 그 세션에서 띄울 때의 기록을 그대로 옮긴 것"
         }
       },
       "required": [
@@ -2480,7 +2480,7 @@
         "resume",
         "args"
       ],
-      "description": "porchr가 에이전트 CLI를 띄우며 더한 것 (ADR-0023)"
+      "description": "porchr가 에이전트 CLI를 띄우며 더한 것"
     },
     "LaunchArgs": {
       "type": "object",
@@ -2504,7 +2504,7 @@
               "type": "null"
             }
           ],
-          "description": "이 갈래의 값을 정한 곳 (`permission_mode`: 세션 옵션·설정 파일·처음 실행 답, ADR-0024)"
+          "description": "이 갈래의 값을 정한 곳 (`permission_mode`: 세션 옵션·설정 파일·처음 실행 답)"
         }
       },
       "required": [
@@ -2533,15 +2533,15 @@
         {
           "type": "string",
           "const": "agent",
-          "description": "세션 안에서 바꾼 모드: 이어가기로 다시 띄울 때 에이전트 CLI가 마지막으로 알린 모드를 넘겼다 (세션 메타 `agentPermissionMode`, 로드맵 U-b2),\n또는 sub가 부모가 세션 안에서 바꾼 지금 모드를 이어받았다 (로드맵 U-b3)"
+          "description": "세션 안에서 바꾼 모드: 이어가기로 다시 띄울 때 에이전트 CLI가 마지막으로 알린 모드를 넘겼다 (세션 메타 `agentPermissionMode`),\n또는 sub가 부모가 세션 안에서 바꾼 지금 모드를 이어받았다"
         },
         {
           "type": "string",
           "const": "unknown",
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
         }
       ],
-      "description": "값을 정한 곳 (ADR-0024 정하는 순서)"
+      "description": "값을 정한 곳"
     },
     "LaunchMcpServer": {
       "type": "object",
@@ -2629,7 +2629,7 @@
           "description": "에이전트가 알린 까닭 그대로 (Claude `conversation_reset.trigger`: `clear`). 알리지 않았으면 없다"
         }
       },
-      "description": "`/clear`로 갈린 두 세션을 잇는다 (ADR-0033). 앞 세션 쪽에는 `clearedTo`, 새 세션 쪽에는 `clearedFrom`만 있다"
+      "description": "`/clear`로 갈린 두 세션을 잇는다. 앞 세션 쪽에는 `clearedTo`, 새 세션 쪽에는 `clearedFrom`만 있다"
     },
     "SessionMessage": {
       "type": "object",
@@ -2647,7 +2647,7 @@
         },
         "text": {
           "type": "string",
-          "description": "보낸 글 그대로. 끝 보고면 sub가 그 턴에 낸 마지막 글 그대로 (줄이거나 고쳐 쓰지 않는다, PHILOSOPHY 1번)"
+          "description": "보낸 글 그대로. 끝 보고면 sub가 그 턴에 낸 마지막 글 그대로 (줄이거나 고쳐 쓰지 않는다)"
         },
         "sentTs": {
           "type": "integer",
@@ -2674,7 +2674,7 @@
         "text",
         "sentTs"
       ],
-      "description": "세션 우편함에서 닿은 글 하나 (ADR-0035)"
+      "description": "세션 우편함에서 닿은 글 하나"
     },
     "SessionMessageKind": {
       "oneOf": [
@@ -2686,17 +2686,17 @@
         {
           "type": "string",
           "const": "result",
-          "description": "sub의 끝 보고: 부모가 보낸 글로 시작한 sub의 턴이 끝났고, 그 마지막 글이다 (ADR-0035 결정 4)"
+          "description": "sub의 끝 보고: 부모가 보낸 글로 시작한 sub의 턴이 끝났고, 그 마지막 글이다"
         },
         {
           "type": "string",
           "const": "handoff",
-          "description": "흐름의 앞 단계 보고: 다음 단계 main의 첫 글 (ADR-0036 결정 4). 보낸 세션은 앞 단계 세션"
+          "description": "흐름의 앞 단계 보고: 다음 단계 main의 첫 글. 보낸 세션은 앞 단계 세션"
         },
         {
           "type": "string",
           "const": "unknown",
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다"
         }
       ],
       "description": "우편함 글의 종류"
@@ -2732,7 +2732,7 @@
         "by",
         "reportPath"
       ],
-      "description": "이벤트 `flow_handoff` (ADR-0036 결정 7): 앞 단계 세션 끝(넘긴 턴이 끝난 뒤)과 다음 단계 세션 맨 앞에 하나씩, 내용은 같다.\n어느 쪽인지는 이벤트가 든 세션이 `from`인지 `to`인지로 안다. UI는 서로를 가리키는 한 줄로 그린다"
+      "description": "이벤트 `flow_handoff`: 앞 단계 세션 끝(넘긴 턴이 끝난 뒤)과 다음 단계 세션 맨 앞에 하나씩, 내용은 같다.\n어느 쪽인지는 이벤트가 든 세션이 `from`인지 `to`인지로 안다. UI는 서로를 가리키는 한 줄로 그린다"
     },
     "FlowStepRef": {
       "type": "object",
@@ -2824,7 +2824,7 @@
             "string",
             "null"
           ],
-          "description": "`continued`: porchr가 에이전트에 보낸 글 그대로 (그 CLI가 자기 터미널에서 보내는 글, PHILOSOPHY 3번)"
+          "description": "`continued`: porchr가 에이전트에 보낸 글 그대로 (그 CLI가 자기 터미널에서 보내는 글)"
         },
         "reason": {
           "anyOf": [
@@ -2843,7 +2843,7 @@
         "resetsAt",
         "maxAttempts"
       ],
-      "description": "사용량 한도 자동 이어 가기 (`auto_continue`, 로드맵 P4-4b)"
+      "description": "사용량 한도 자동 이어 가기 (`auto_continue`)"
     },
     "AutoContinueState": {
       "oneOf": [
@@ -2950,7 +2950,7 @@
         {
           "type": "string",
           "const": "prompt",
-          "description": "porchr가 첫 질문의 앞부분으로 정했다. 로드맵 U-b2(2026-11-14) 전에 이름이 붙은 세션만: 그 뒤로는 첫 질문이 이름이 되지 않는다"
+          "description": "porchr가 첫 질문의 앞부분으로 정했다. 옛 판(2026-11-14 전)에서 이름이 붙은 세션만: 그 뒤로는 첫 질문이 이름이 되지 않는다"
         },
         {
           "type": "string",
@@ -2965,7 +2965,7 @@
         {
           "type": "string",
           "const": "unknown",
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다"
         }
       ],
       "description": "세션 이름의 출처"
@@ -2997,7 +2997,7 @@
         "agentSessionId",
         "cwd"
       ],
-      "description": "porchr 밖에서 만든 에이전트 세션을 이어받았다 (`agent_session_adopted`, ADR-0038)"
+      "description": "porchr 밖에서 만든 에이전트 세션을 이어받았다 (`agent_session_adopted`)"
     },
     "PriorConversation": {
       "type": "object",
@@ -3031,7 +3031,7 @@
       "required": [
         "agentSessionId"
       ],
-      "description": "에이전트 CLI가 내보낸 앞 대화 (`prior_conversation`, ADR-0038)"
+      "description": "에이전트 CLI가 내보낸 앞 대화 (`prior_conversation`)"
     },
     "SessionForked": {
       "type": "object",
@@ -3051,7 +3051,7 @@
           "description": "새 세션 (앞 세션 끝의 이벤트)"
         }
       },
-      "description": "porchr 세션 fork로 이어진 두 세션 (`session_forked`, ADR-0038). 앞 세션 쪽에는 `forkedTo`, 새 세션 쪽에는 `forkedFrom`만 있다"
+      "description": "porchr 세션 fork로 이어진 두 세션 (`session_forked`). 앞 세션 쪽에는 `forkedTo`, 새 세션 쪽에는 `forkedFrom`만 있다"
     },
     "TurnRewound": {
       "type": "object",
@@ -3107,7 +3107,7 @@
             "string",
             "null"
           ],
-          "description": "porchr가 CLI에 넘기는 권한 모드. 없으면 CLI 자기 설정(Claude settings.json)을 따른다 (ADR-0009)"
+          "description": "porchr가 CLI에 넘기는 권한 모드. 없으면 CLI 자기 설정(Claude settings.json)을 따른다"
         },
         "pendingPermissions": {
           "type": "array",
@@ -3127,7 +3127,7 @@
             "string",
             "null"
           ],
-          "description": "사람이 알아보는 이름: 사용자가 바꾼 이름, 없으면 자동 이름(에이전트 CLI가 만든 제목, 로드맵 U-b2 전 세션은 첫 질문의 앞부분일 수 있다).\n없으면 이름이 없다 (아직 제목을 받지 못했다, 꺼져 있다): 화면은 세션 id"
+          "description": "사람이 알아보는 이름: 사용자가 바꾼 이름, 없으면 자동 이름(에이전트 CLI가 만든 제목, 옛 판 세션은 첫 질문의 앞부분일 수 있다).\n없으면 이름이 없다 (아직 제목을 받지 못했다, 꺼져 있다): 화면은 세션 id"
         },
         "titleSource": {
           "anyOf": [
@@ -3163,7 +3163,7 @@
             "string",
             "null"
           ],
-          "description": "이 세션을 `/clear`로 연 앞 세션 (ADR-0033)"
+          "description": "이 세션을 `/clear`로 연 앞 세션"
         },
         "clearedTo": {
           "type": "array",
@@ -3177,14 +3177,14 @@
             "string",
             "null"
           ],
-          "description": "에이전트가 이 세션에 쓰는 대화 id (Claude session id, ADR-0033). 보통 세션 id와 같고, `/clear`가 섞인 옛 세션·이어받은 세션\n(ADR-0038)은 다를 수 있다. 아직 띄우지 않았으면 없다. fork한 세션은 fork한 대화 id를 받기 전까지 없다. 옛 코어는 보내지 않는다"
+          "description": "에이전트가 이 세션에 쓰는 대화 id (Claude session id). 보통 세션 id와 같고, `/clear`가 섞인 옛 세션·이어받은 세션은\n다를 수 있다. 아직 띄우지 않았으면 없다. fork한 세션은 fork한 대화 id를 받기 전까지 없다. 옛 코어는 보내지 않는다"
         },
         "forkedFrom": {
           "type": [
             "string",
             "null"
           ],
-          "description": "이 세션을 fork로 연 앞 porchr 세션 (`session.fork`, ADR-0038). porchr 밖의 에이전트 세션을 fork해 이어받았으면 없다\n(`adoptedFrom`에 있다)"
+          "description": "이 세션을 fork로 연 앞 porchr 세션 (`session.fork`). porchr 밖의 에이전트 세션을 fork해 이어받았으면 없다\n(`adoptedFrom`에 있다)"
         },
         "adoptedFrom": {
           "anyOf": [
@@ -3195,7 +3195,7 @@
               "type": "null"
             }
           ],
-          "description": "이 세션이 이어받은 에이전트 세션 (`session.adopt`, ADR-0038, porchr#10): 이벤트 `agent_session_adopted`와 같은 값.\n이어받지 않았으면 없다. `/clear`로 갈린 새 세션은 이어받지 않는다 (새 대화다). 옛 코어는 보내지 않는다"
+          "description": "이 세션이 이어받은 에이전트 세션 (`session.adopt`, porchr#10): 이벤트 `agent_session_adopted`와 같은 값.\n이어받지 않았으면 없다. `/clear`로 갈린 새 세션은 이어받지 않는다 (새 대화다). 옛 코어는 보내지 않는다"
         },
         "forkedTo": {
           "type": "array",
@@ -3209,27 +3209,27 @@
             "string",
             "null"
           ],
-          "description": "부모 세션 (ADR-0018·0035 결정 1). 있으면 sub, 없으면 main. 깊이는 한 단계라 부모는 늘 main이다"
+          "description": "부모 세션. 있으면 sub, 없으면 main. 깊이는 한 단계라 부모는 늘 main이다"
         },
         "spawnedBy": {
           "type": [
             "string",
             "null"
           ],
-          "description": "에이전트가 조율 도구로 띄운 sub면 띄운 세션 (ADR-0035 결정 4)"
+          "description": "에이전트가 조율 도구로 띄운 sub면 띄운 세션"
         },
         "queuedMessages": {
           "type": "integer",
           "format": "uint32",
           "minimum": 0,
-          "description": "우편함에서 전하기를 기다리는 글 수 (턴이 끝나면 전한다, ADR-0035 결정 2). 사용자의 허락을 기다리며 잡아 둔 글은 빼고 센다\n(그것은 `pendingPermissions`에 있다)"
+          "description": "우편함에서 전하기를 기다리는 글 수 (턴이 끝나면 전한다). 사용자의 허락을 기다리며 잡아 둔 글은 빼고 센다\n(그것은 `pendingPermissions`에 있다)"
         },
         "flowId": {
           "type": [
             "string",
             "null"
           ],
-          "description": "이 세션이 단계인 흐름 (ADR-0036). 원본은 흐름 파일이다 (`flow.get`)"
+          "description": "이 세션이 단계인 흐름. 원본은 흐름 파일이다 (`flow.get`)"
         },
         "flowStep": {
           "type": [
@@ -3408,7 +3408,7 @@
         "version",
         "protocol"
       ],
-      "description": "`core.hello`. 클라이언트는 붙자마자 보내고, 프로토콜 버전이 다르면 사용자에게 알린다 (ADR-0012)"
+      "description": "`core.hello`. 클라이언트는 붙자마자 보내고, 프로토콜 버전이 다르면 사용자에게 알린다"
     },
     "HelloResult": {
       "type": "object",
@@ -3450,14 +3450,14 @@
             "string",
             "null"
           ],
-          "description": "없으면 porchr 설정의 기본값, 그것도 없으면 CLI 자기 설정을 따른다 (ADR-0009).\nsub는 부모의 권한 모드를 이어받는다: 주려면 부모와 같은 값이어야 한다 (ADR-0035 결정 1)"
+          "description": "없으면 porchr 설정의 기본값, 그것도 없으면 CLI 자기 설정을 따른다.\nsub는 부모의 권한 모드를 이어받는다: 주려면 부모와 같은 값이어야 한다"
         },
         "parentSessionId": {
           "type": [
             "string",
             "null"
           ],
-          "description": "이 세션을 부모로 sub를 만든다 (ADR-0018). 앞 4글자 이상이 겹치지 않으면 줄여 써도 된다.\n부모는 main이어야 하고, `cwd`는 부모의 폴더이거나 그 아래여야 한다 (아니면 `BAD_PARENT`)"
+          "description": "이 세션을 부모로 sub를 만든다. 앞 4글자 이상이 겹치지 않으면 줄여 써도 된다.\n부모는 main이어야 하고, `cwd`는 부모의 폴더이거나 그 아래여야 한다 (아니면 `BAD_PARENT`)"
         }
       },
       "required": [
@@ -3701,7 +3701,7 @@
               "type": "null"
             }
           ],
-          "description": "main을 지울 때 그 sub를 어떻게 하나 (ADR-0018 규칙 3). 없으면 `with`. sub를 지울 때는 보지 않는다"
+          "description": "main을 지울 때 그 sub를 어떻게 하나. 없으면 `with`. sub를 지울 때는 보지 않는다"
         }
       },
       "required": [
@@ -4088,7 +4088,7 @@
           "items": {
             "$ref": "#/$defs/BoardSection"
           },
-          "description": "칸 (기본 넷 → 설정 칸 → 세션 칸, ADR-0021). 비어 있으면(옛 코어) 기본 넷"
+          "description": "칸 (기본 넷 → 설정 칸 → 세션 칸). 비어 있으면(옛 코어) 기본 넷"
         }
       },
       "required": [
@@ -4135,7 +4135,7 @@
             "string",
             "null"
           ],
-          "description": "원래 메시지가 다른 세션에 있으면 그 세션 id (`seq`는 그 세션의 이벤트). 앞 세션에서 복사한 항목 (`board.copy`, ADR-0033).\n없으면 이 세션"
+          "description": "원래 메시지가 다른 세션에 있으면 그 세션 id (`seq`는 그 세션의 이벤트). 앞 세션에서 복사한 항목 (`board.copy`).\n없으면 이 세션"
         }
       },
       "required": [
@@ -4145,7 +4145,7 @@
       ]
     },
     "BoardKind": {
-      "description": "칸: decision·question·todo·note(기본 넷), 그 밖의 글은 사용자 칸 이름 (ADR-0021). unknown은 옛 받는 쪽이 모르는 값을 부르던 이름이라 보내지 않는다",
+      "description": "칸: decision·question·todo·note(기본 넷), 그 밖의 글은 사용자 칸 이름. unknown은 옛 받는 쪽이 모르는 값을 부르던 이름이라 보내지 않는다",
       "anyOf": [
         {
           "type": "string",
@@ -4210,7 +4210,7 @@
         {
           "type": "string",
           "const": "unknown",
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
         }
       ],
       "description": "칸이 어디서 왔나"
@@ -4262,7 +4262,7 @@
             "string",
             "null"
           ],
-          "description": "porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가\n지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때, ADR-0033). 없으면 `sessionId` 그대로"
+          "description": "porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가\n지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때). 없으면 `sessionId` 그대로"
         }
       },
       "required": [
@@ -4328,7 +4328,7 @@
             "string",
             "null"
           ],
-          "description": "porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가\n지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때, ADR-0033). 없으면 `sessionId` 그대로"
+          "description": "porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가\n지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때). 없으면 `sessionId` 그대로"
         }
       },
       "required": [
@@ -4357,7 +4357,7 @@
             "string",
             "null"
           ],
-          "description": "porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가\n지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때, ADR-0033). 없으면 `sessionId` 그대로"
+          "description": "porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가\n지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때). 없으면 `sessionId` 그대로"
         }
       },
       "required": [
@@ -4383,7 +4383,7 @@
             "string",
             "null"
           ],
-          "description": "porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가\n지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때, ADR-0033). 없으면 `sessionId` 그대로"
+          "description": "porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가\n지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때). 없으면 `sessionId` 그대로"
         }
       },
       "required": [
@@ -4686,10 +4686,10 @@
         {
           "type": "string",
           "const": "unknown",
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)"
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다"
         }
       ],
-      "description": "검색 결과의 종류 (ADR-0026). `porchr search --kind`의 값도 이 이름이다"
+      "description": "검색 결과의 종류. `porchr search --kind`의 값도 이 이름이다"
     },
     "SearchResult": {
       "type": "object",
@@ -4755,7 +4755,7 @@
             "string",
             "null"
           ],
-          "description": "서브에이전트 안쪽에서 나왔으면 부모 도구 호출 id (ADR-0023). 결과 줄에 `↳`"
+          "description": "서브에이전트 안쪽에서 나왔으면 부모 도구 호출 id. 결과 줄에 `↳`"
         },
         "boardItemId": {
           "type": [
@@ -4766,7 +4766,7 @@
         },
         "snippet": {
           "type": "string",
-          "description": "찾은 곳 앞뒤 글. porchr가 자른 요약이다 (ADR-0023 예외 3번, 원문은 그 메시지로 가서 본다). 줄바꿈은 빈칸으로 바꾼다"
+          "description": "찾은 곳 앞뒤 글. porchr가 자른 요약이다 (원문은 그 메시지로 가서 본다). 줄바꿈은 빈칸으로 바꾼다"
         },
         "matches": {
           "type": "array",
@@ -4948,7 +4948,7 @@
             "string",
             "null"
           ],
-          "description": "porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id. 코어는 보낸 세션을 그 프로세스가 지금 붙은 세션으로 본다\n(`/clear`로 넘어갔을 때, ADR-0033)"
+          "description": "porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id. 코어는 보낸 세션을 그 프로세스가 지금 붙은 세션으로 본다\n(`/clear`로 넘어갔을 때)"
         }
       },
       "required": [
@@ -5000,7 +5000,7 @@
         {
           "type": "string",
           "const": "held",
-          "description": "받는 세션이 우회(bypass) 모드라 사용자의 허락을 기다린다 (받는 세션의 권한 요청, ADR-0035 결정 6)"
+          "description": "받는 세션이 우회(bypass) 모드라 사용자의 허락을 기다린다 (받는 세션의 권한 요청)"
         },
         {
           "type": "string",
@@ -5037,7 +5037,7 @@
         "parentSessionId",
         "text"
       ],
-      "description": "`session.spawn`: `parentSessionId` 아래 sub를 만들고 `text`를 첫 글로 보낸다. 폴더는 부모 폴더이거나 그 아래(상대 경로는 부모 폴더에서),\n권한 모드는 부모 것 그대로 (ADR-0035 결정 1). 부모가 sub면 `BAD_PARENT`, 같이 도는 sub가 상한이면 `SUB_LIMIT`"
+      "description": "`session.spawn`: `parentSessionId` 아래 sub를 만들고 `text`를 첫 글로 보낸다. 폴더는 부모 폴더이거나 그 아래(상대 경로는 부모 폴더에서),\n권한 모드는 부모 것 그대로. 부모가 sub면 `BAD_PARENT`, 같이 도는 sub가 상한이면 `SUB_LIMIT`"
     },
     "SpawnResult": {
       "type": "object",
@@ -5178,7 +5178,7 @@
             "string",
             "null"
           ],
-          "description": "기다리는 세션 (porchr MCP 서버가 준다). 돌려준 sub의 끝 보고가 이 세션의 우편함에서 아직 기다리면 뺀다 (두 번 받지 않게, ADR-0035 결정 4).\n빼는 것은 기다린 것이 끝났거나(`done`) `consume`일 때, 그리고 기다리는 세션이 기다리기를 시작한 그 턴 안일 때만이다"
+          "description": "기다리는 세션 (porchr MCP 서버가 준다). 돌려준 sub의 끝 보고가 이 세션의 우편함에서 아직 기다리면 뺀다 (두 번 받지 않게).\n빼는 것은 기다린 것이 끝났거나(`done`) `consume`일 때, 그리고 기다리는 세션이 기다리기를 시작한 그 턴 안일 때만이다"
         },
         "consume": {
           "type": "boolean",
@@ -5769,7 +5769,7 @@
               "type": "null"
             }
           ],
-          "description": "에이전트 자신의 경고 (bypass. `-p`에서는 에이전트의 경고 창이 뜨지 않아 이 창이 전한다, ADR-0024 P4)"
+          "description": "에이전트 자신의 경고 (bypass. `-p`에서는 에이전트의 경고 창이 뜨지 않아 이 창이 전한다)"
         }
       },
       "required": [
@@ -5865,7 +5865,7 @@
           "description": "떠 있는 에이전트 CLI에 물은 답을 기다렸다가 돌려준다 (CLI `porchr usage`: 한 번 찍고 끝나서). 묻지 않으면(간격 안, 떠 있는 CLI가 없다)\n바로 돌려준다. 기본은 기다리지 않는다 (UI는 `usage.changed`를 받는다)"
         }
       },
-      "description": "`usage.get`의 인자 (로드맵 U-g). 옛 클라이언트의 `{}`도 된다"
+      "description": "`usage.get`의 인자. 옛 클라이언트의 `{}`도 된다"
     },
     "UsageResult": {
       "type": "object",
@@ -5905,7 +5905,7 @@
         },
         "source": {
           "$ref": "#/$defs/UsageSource",
-          "description": "그 값을 어디서 받았나 (로드맵 U-g). 옛 코어·옛 `usage.json`에는 없다: 그때는 모두 에이전트가 알린 이벤트였다",
+          "description": "그 값을 어디서 받았나. 옛 코어·옛 `usage.json`에는 없다: 그때는 모두 에이전트가 알린 이벤트였다",
           "default": "event"
         }
       },
@@ -5930,7 +5930,7 @@
           "description": "코어가 떠 있는 에이전트 CLI에 물은 값 (Claude: 제어 요청 `get_usage`, claude.ai 사용량 엔드포인트의 값). UI가 세션을 구독할 때·\n`usage.get` 때 묻는다. 답에 없는 칸(창마다 상태·추가 사용량)은 앞 값이다"
         }
       ],
-      "description": "구독 사용률을 받은 곳 (로드맵 U-g)"
+      "description": "구독 사용률을 받은 곳"
     },
     "AgentSessionListParams": {
       "type": "object",
@@ -6109,14 +6109,14 @@
             "string",
             "null"
           ],
-          "description": "없으면 새 세션처럼 정한다 (설정 파일 → 처음 실행 답, ADR-0024)"
+          "description": "없으면 새 세션처럼 정한다 (설정 파일 → 처음 실행 답)"
         },
         "cwd": {
           "type": [
             "string",
             "null"
           ],
-          "description": "에이전트 기록을 읽지 못해 그 세션의 시작 폴더를 모를 때 쓸 폴더 (절대 경로). `agentSession`이 그 CLI의 id일 때만 쓴다 (이름은 기록을\n읽어야 맞댄다). 기록에서 찾으면 쓰지 않는다 (ADR-0038 \"추가\")"
+          "description": "에이전트 기록을 읽지 못해 그 세션의 시작 폴더를 모를 때 쓸 폴더 (절대 경로). `agentSession`이 그 CLI의 id일 때만 쓴다 (이름은 기록을\n읽어야 맞댄다). 기록에서 찾으면 쓰지 않는다"
         }
       },
       "required": [

@@ -8,7 +8,7 @@ pub fn bodies() -> Vec<EventBody> {
         EventBody::UserMessageChunk(ContentChunk::text("README를 요약해줘", None)),
         EventBody::AgentMessageChunk(ContentChunk::text("안녕", Some("msg_1".into()))),
         EventBody::AgentThoughtChunk(ContentChunk::text("생각", Some("msg_1".into()))),
-        // 서브에이전트 안쪽 글 (ADR-0023): 부모 도구 호출 id
+        // 서브에이전트 안쪽 글: 부모 도구 호출 id
         EventBody::AgentMessageChunk(ContentChunk {
             content: ContentBlock::text("두 파일이 있다"),
             message_id: Some("msg_2".into()),
@@ -32,7 +32,7 @@ pub fn bodies() -> Vec<EventBody> {
             content: Some(vec![ToolCallContent::Content { content: ContentBlock::text("ok") }]),
             ..Default::default()
         }),
-        // 그림 결과와 모르는 조각(원래 JSON은 rawOutput, ADR-0023)
+        // 그림 결과와 모르는 조각(원래 JSON은 rawOutput)
         EventBody::ToolCallUpdate(ToolCallUpdate {
             tool_call_id: "toolu_3".into(),
             status: Some(ToolCallStatus::Completed),
@@ -62,7 +62,7 @@ pub fn bodies() -> Vec<EventBody> {
             mcp_servers: Some(vec![McpServerStatus { name: "claude.ai Google Drive".into(), status: "pending".into() }]),
             ..Default::default()
         }),
-        // 백그라운드 작업·effort (로드맵 8b3): Claude Code 2.1.319 기록의 모양
+        // 백그라운드 작업·effort: Claude Code 2.1.319 기록의 모양
         EventBody::SessionState(SessionStatePatch {
             background_tasks: Some(vec![
                 BackgroundTask {
@@ -189,12 +189,12 @@ pub fn bodies() -> Vec<EventBody> {
             launch_id: Some("5d1c0b8e-6f3a-4c2d-9e7b-1a2b3c4d5e6f".into()),
             cleared_from: None,
         }),
-        // `/clear`로 갈린 세션 (ADR-0033): 앞 세션 끝과 새 세션 맨 앞
+        // `/clear`로 갈린 세션: 앞 세션 끝과 새 세션 맨 앞
         EventBody::SessionCleared(SessionCleared { cleared_from: None, cleared_to: Some("5cc15978-2144-4a8d-bf4f-51561fa43bf9".into()), trigger: Some("clear".into()) }),
         EventBody::SessionCleared(SessionCleared { cleared_from: Some("0195a2ae-4af5-4544-8295-dd4f2c97f8a8".into()), cleared_to: None, trigger: Some("clear".into()) }),
         EventBody::PromptSuggestion(PromptSuggestion { suggestion: "시험도 돌려 줘".into() }),
         EventBody::RateLimit(RateLimit { status: Some("allowed".into()), five_hour: Some(0.04), seven_day: Some(0.09), resets_at: Some(1793457600), ..Default::default() }),
-        // 한도 창마다 (로드맵 U-c)
+        // 한도 창마다
         EventBody::RateLimit(RateLimit {
             status: Some("allowed".into()),
             five_hour: Some(0.09),

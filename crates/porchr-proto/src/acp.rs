@@ -1,9 +1,9 @@
-//! ACP v1 `session/update`의 모양을 porchr 타입으로 옮긴 것 (ADR-0014).
+//! ACP v1 `session/update`의 모양을 porchr 타입으로 옮긴 것.
 //!
 //! - ACP 스키마 v1(`agentclientprotocol.com`)의 필드 이름과 값을 그대로 쓴다 (camelCase).
 //! - ACP SDK 타입을 공개 계약에 그대로 쓰지 않는다. SDK 버전이 바뀔 때마다 우리 프로토콜 버전이
 //!   바뀌지 않게 하려는 것이다. 대신 시험(`tests/acp_shape.rs`)에서 ACP SDK로 모양이 맞는지 본다.
-//! - 지금 쓰는 것만 옮겼다. 필요해지면 더한다 (더하기만 하면 프로토콜 버전은 그대로다, ADR-0012).
+//! - 지금 쓰는 것만 옮겼다. 필요해지면 더한다 (더하기만 하면 프로토콜 버전은 그대로다).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ pub struct ContentChunk {
     pub content: ContentBlock,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
-    /// ACP `_meta`. porchr 확장: `_meta.porchr.parentToolCallId` = 서브에이전트 안쪽 글이면 부모 도구 호출 id (ADR-0023)
+    /// ACP `_meta`. porchr 확장: `_meta.porchr.parentToolCallId` = 서브에이전트 안쪽 글이면 부모 도구 호출 id
     #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<Value>,
 }
@@ -46,7 +46,7 @@ pub enum ContentBlock {
     Text(TextContent),
     Image(ImageContent),
     ResourceLink(ResourceLink),
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다
     #[serde(other)]
     Unknown,
 }
@@ -133,7 +133,7 @@ pub struct ToolCallUpdate {
     pub meta: Option<Value>,
 }
 
-/// `_meta.porchr.parentToolCallId` (서브에이전트 안쪽에서 나온 것의 부모 도구 호출 id, ADR-0023)
+/// `_meta.porchr.parentToolCallId` (서브에이전트 안쪽에서 나온 것의 부모 도구 호출 id)
 pub fn parent_of(meta: Option<&Value>) -> Option<&str> {
     meta?.pointer("/porchr/parentToolCallId")?.as_str()
 }
@@ -165,7 +165,7 @@ pub enum ToolKind {
     Fetch,
     SwitchMode,
     Other,
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다
     #[serde(other)]
     Unknown,
 }
@@ -177,7 +177,7 @@ pub enum ToolCallStatus {
     InProgress,
     Completed,
     Failed,
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다
     #[serde(other)]
     Unknown,
 }
@@ -191,7 +191,7 @@ pub enum ToolCallContent {
         #[serde(rename = "terminalId")]
         terminal_id: String,
     },
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다
     #[serde(other)]
     Unknown,
 }
@@ -233,7 +233,7 @@ pub enum PlanEntryPriority {
     High,
     Medium,
     Low,
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다
     #[serde(other)]
     Unknown,
 }
@@ -244,7 +244,7 @@ pub enum PlanEntryStatus {
     Pending,
     InProgress,
     Completed,
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다
     #[serde(other)]
     Unknown,
 }
@@ -359,7 +359,7 @@ pub enum PermissionOptionKind {
     AllowAlways,
     RejectOnce,
     RejectAlways,
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다
     #[serde(other)]
     Unknown,
 }
@@ -396,7 +396,7 @@ pub struct ElicitationSchema {
 pub enum ElicitationSchemaType {
     #[default]
     Object,
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다
     #[serde(other)]
     Unknown,
 }
@@ -410,7 +410,7 @@ pub enum ElicitationProperty {
     Number(NumberProperty),
     /// 여러 개 고르기
     Array(MultiSelectProperty),
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다
     #[serde(other)]
     Unknown,
 }
@@ -536,7 +536,7 @@ pub enum ElicitationAction {
     Decline,
     /// 닫혔다 (답하기 전에 턴이 끝났거나 에이전트가 거뒀다)
     Cancel,
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다
     #[serde(other)]
     Unknown,
 }

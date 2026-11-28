@@ -1,5 +1,5 @@
 _version: 2
-# porchr-claude 글 (ADR-0028·0032): 처음 실행 고르기, 권한 답 이름, 도구 제목, 어댑터 기록. 키 하나에 en·ko를 같이 둔다. 값은 늘 큰따옴표로 쓴다
+# porchr-claude 글: 처음 실행 고르기, 권한 답 이름, 도구 제목, 어댑터 기록. 키 하나에 en·ko를 같이 둔다. 값은 늘 큰따옴표로 쓴다
 # Claude에게 가는 글(거절 글·모르는 제어 요청의 답)과 Claude Code가 낸 글(bypass 경고 원문)은 여기 두지 않는다
 
 # ── lib.rs: 처음 실행 창 ──
@@ -100,7 +100,7 @@ claude.more_questions:
   en: "%{first} (and %{n} more)"
   ko: "%{first} (외 질문 %{n}개)"
 
-# ── tools.rs: 맥락 보드 도구 제목 (ADR-0020) ──
+# ── tools.rs: 맥락 보드 도구 제목 ──
 claude.board_read:
   en: "Read board"
   ko: "보드 읽기"
@@ -120,7 +120,7 @@ claude.board_remove:
   en: "Board - %{id}"
   ko: "보드 - %{id}"
 
-# ── tools.rs: 세션 조율 도구 제목 (ADR-0035) ──
+# ── tools.rs: 세션 조율 도구 제목 ──
 claude.session_list:
   en: "List porchr sessions"
   ko: "세션 목록"

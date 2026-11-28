@@ -1,4 +1,4 @@
-//! 흐름 파일 (ADR-0036 결정 5): 흐름마다 상태 폴더의 `flows/<id>/`에 흐름 파일(`flow.json`)과 단계마다 보고 Markdown(`NN-이름.md`).
+//! 흐름 파일: 흐름마다 상태 폴더의 `flows/<id>/`에 흐름 파일(`flow.json`)과 단계마다 보고 Markdown(`NN-이름.md`).
 //! 이것이 원본이다 (UI가 없어도 읽고 고칠 수 있다). 코어는 뜰 때 읽고, 바뀔 때마다 통째로 다시 쓴다 (임시 파일 → 이름 바꾸기).
 //!
 //! - 단계 하나 = main 세션 하나. 단계 이름은 넘길 때 붙인다: 흐름 틀(설정 `[flow] steps`, 없으면 기본 틀)의 차례, 또는 넘기는 쪽이 준 이름
@@ -231,7 +231,7 @@ impl Flows {
     }
 }
 
-/// 기본 틀: 사용자의 여섯 단계 (ADR-0036 결정 6). 이름은 글 언어, 할 일(desc)은 에이전트에게 가는 글이라 영어 하나 (ADR-0028 결정 4)
+/// 기본 틀: 사용자의 여섯 단계. 이름은 글 언어, 할 일(desc)은 에이전트에게 가는 글이라 영어 하나
 pub fn default_template(lang: porchr_proto::Lang) -> Vec<FlowTemplateStep> {
     let loc = lang.code();
     let step = |name: std::borrow::Cow<str>, desc: &str| FlowTemplateStep { name: name.into_owned(), desc: Some(desc.to_string()) };
@@ -304,7 +304,7 @@ pub fn report_file_name(index: u32, name: &str) -> String {
     format!("{index:02}-{slug}.md")
 }
 
-/// 사용자의 문: 그 세션의 권한 요청 (답 창을 그대로 쓴다, ADR-0036 결정 3). 제목·답 이름은 사용자 글 언어, 보고는 그대로 보인다
+/// 사용자의 문: 그 세션의 권한 요청 (답 창을 그대로 쓴다). 제목·답 이름은 사용자 글 언어, 보고는 그대로 보인다
 pub fn gate_request(flow: &Flow, step: &StepRec, h: &HandoffRec, report: &str, next_index: u32) -> PermissionRequest {
     use porchr_proto::{ContentBlock, PermissionOption, PermissionOptionKind, ToolCallContent, ToolCallUpdate, ToolKind};
     let request_id = format!("{GATE_PREFIX}{}", h.id);

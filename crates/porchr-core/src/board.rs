@@ -1,4 +1,4 @@
-//! 맥락 보드 (ADR-0020): 세션 폴더의 `board.md`가 원본이다. 이 모듈은 그 파일을 읽고(parse), 쓰고(render),
+//! 맥락 보드: 세션 폴더의 `board.md`가 원본이다. 이 모듈은 그 파일을 읽고(parse), 쓰고(render),
 //! 밖에서 고친 것을 알아챈다([`BoardFile::refresh`]).
 //!
 //! ```markdown
@@ -15,13 +15,13 @@
 //! ```
 //!
 //! - 칸은 `## 제목`(결정·정할 것·할 일·메모, Decisions·Open questions·To do·Notes, 또는 decision·question·todo·note), 항목은 `- `(또는 `* `, `1. `) 줄
-//! - **언어 (ADR-0028 결정 4):** 보드는 처음 쓸 때의 글 언어(설정 `lang`)로 쓰고, 그 뒤로는 그 언어를 지킨다 (맨 위 `# 맥락 보드`·`# Context board`로 알아본다).
+//! - **언어:** 보드는 처음 쓸 때의 글 언어(설정 `lang`)로 쓰고, 그 뒤로는 그 언어를 지킨다 (맨 위 `# 맥락 보드`·`# Context board`로 알아본다).
 //!   읽을 때는 두 언어의 제목·표시를 다 안다
-//! - **사용자 칸 (ADR-0021):** 기본 넷이 아닌 `## 제목`은 그 세션의 칸이다 (설명은 제목 바로 아래 `<!-- 설명: … -->`).
+//! - **사용자 칸:** 기본 넷이 아닌 `## 제목`은 그 세션의 칸이다 (설명은 제목 바로 아래 `<!-- 설명: … -->`).
 //!   설정 파일 `[board] sections`의 칸은 `## 요구사항 <!-- 설정 -->`(영어 보드는 `<!-- config -->`, 설명은 `<!-- desc: … -->`)으로 쓴다. 설정에서 빠진 칸은 항목이 있으면 그 세션의 칸으로 남고,
 //!   비어 있으면 사라진다. 칸 순서는 기본 넷 → 설정 칸 → 세션 칸
 //! - 줄 끝 `<!-- b3 seq:120 -->`: 항목 id와 원래 메시지(이벤트 seq). Markdown으로 그리면 안 보이고 nvim에서는 보인다.
-//!   원래 메시지가 다른 세션에 있으면(`/clear` 앞 세션에서 복사한 항목, ADR-0033) `<!-- b3 seq:120 session:<그 세션 id> -->`
+//!   원래 메시지가 다른 세션에 있으면(`/clear` 앞 세션에서 복사한 항목) `<!-- b3 seq:120 session:<그 세션 id> -->`
 //! - 너그럽게 읽는다: id 표시가 없는 줄은 새 항목, 형식을 벗어난 줄은 메모로 둔다.
 //!   새 id를 붙였으면 파일을 다시 쓴다 (id가 바뀌지 않게)
 
@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
 
-/// 설정 파일의 칸 하나 (`[board] sections = [{ name = "요구사항", desc = "…" }]`, ADR-0021)
+/// 설정 파일의 칸 하나 (`[board] sections = [{ name = "요구사항", desc = "…" }]`)
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SectionDef {
@@ -311,7 +311,7 @@ pub fn parse_in(md: &str, defs: &[SectionDef], lang: Lang) -> Parsed {
         item: BoardItem { id: String::new(), kind: BoardKind::Note, text, detail: None, done: false, seq: None, seq_session: None },
         details: vec![],
     };
-    // 칸 제목은 그 파일의 언어로 읽는다 (다른 언어의 제목은 사용자 칸, 검토 R1)
+    // 칸 제목은 그 파일의 언어로 읽는다 (다른 언어의 제목은 사용자 칸)
     let found = detect_lang(md);
     let file_lang = found.unwrap_or(lang);
     for line in md.lines() {
@@ -543,14 +543,14 @@ pub fn text_in(board: &Board, with_seq: bool, lang: Lang) -> String {
 #[derive(Debug, Clone)]
 pub enum Op {
     Add { kind: BoardKind, text: String, detail: Option<String>, seq: Option<u64> },
-    /// 다른 세션의 항목을 그대로 더한다 (`board.copy`, ADR-0033): 칸·글·자세히·끝 표시·원래 메시지(`seq`·`seq_session`). id는 새로
+    /// 다른 세션의 항목을 그대로 더한다 (`board.copy`): 칸·글·자세히·끝 표시·원래 메시지(`seq`·`seq_session`). id는 새로
     Copy(BoardItem),
     /// `seq`: 있으면 원래 메시지를 바꾼다 (이 세션의 이벤트로)
     Update { id: String, kind: Option<BoardKind>, text: Option<String>, detail: Option<String>, done: Option<bool>, seq: Option<u64> },
     Remove { id: String },
 }
 
-/// 보드를 고치지 못한 까닭. 글은 [`OpError::message`]로 언어를 골라 만든다 (Claude에게는 영어, ADR-0028 결정 4)
+/// 보드를 고치지 못한 까닭. 글은 [`OpError::message`]로 언어를 골라 만든다 (Claude에게는 영어)
 #[derive(Debug, Clone, PartialEq)]
 pub enum OpError {
     NotFound(String),
@@ -592,7 +592,7 @@ impl OpError {
     }
 }
 
-/// 칸을 고치는 일 하나 (이 세션의 칸, ADR-0021)
+/// 칸을 고치는 일 하나 (이 세션의 칸)
 #[derive(Debug, Clone)]
 pub enum SectionOp {
     Add { name: String, desc: Option<String> },
@@ -870,7 +870,7 @@ impl BoardFile {
         std::fs::write(&tmp, render(&self.board, lang)).with_context(|| t!("board.write_failed", path = tmp.display()))?;
         std::fs::rename(&tmp, &self.path).with_context(|| t!("board.write_failed", path = self.path.display()))?;
         self.lang = Some(lang);
-        // 처음 쓸 때 언어가 정해진다: 읽을 때 다른 언어로 만든 기본 칸 제목을 파일과 맞춘다 (검토 R4)
+        // 처음 쓸 때 언어가 정해진다: 읽을 때 다른 언어로 만든 기본 칸 제목을 파일과 맞춘다
         for sec in self.board.sections.iter_mut().filter(|sec| !sec.kind.is_custom()) {
             sec.title = sec.kind.title(lang).to_string();
         }
@@ -909,7 +909,7 @@ mod tests {
         b.sections.iter().map(|s| (s.title.clone(), s.source, s.desc.clone())).collect()
     }
 
-    /// 앞 세션에서 복사한 항목: 원래 메시지가 있는 세션도 줄 끝 표시에 (ADR-0033)
+    /// 앞 세션에서 복사한 항목: 원래 메시지가 있는 세션도 줄 끝 표시에
     #[test]
     fn items_can_point_at_a_message_in_another_session() {
         let sid = "0195a2ae-4af5-4544-8295-dd4f2c97f8a8";
@@ -940,7 +940,7 @@ mod tests {
         ko();
         let mut d = item("b1", BoardKind::Decision, "권한 모드는 settings.json을 따른다");
         d.seq = Some(120);
-        d.detail = Some("ADR-0009\n사용자 결정".into());
+        d.detail = Some("settings.json 확인\n사용자와 정함".into());
         let mut q = item("b2", BoardKind::Question, "보드를 프로젝트마다 둘지");
         q.done = true;
         let t = item("b3", BoardKind::Todo, "MCP 서버 붙이기");
@@ -948,7 +948,7 @@ mod tests {
         n.done = true;
         let board = plain(vec![d, q, t, n]);
         let md = render(&board, Lang::Ko);
-        assert!(md.contains("## 결정\n\n- 권한 모드는 settings.json을 따른다 <!-- b1 seq:120 -->\n  ADR-0009\n  사용자 결정\n"), "{md}");
+        assert!(md.contains("## 결정\n\n- 권한 모드는 settings.json을 따른다 <!-- b1 seq:120 -->\n  settings.json 확인\n  사용자와 정함\n"), "{md}");
         assert!(md.contains("- [x] 보드를 프로젝트마다 둘지 <!-- b2 -->"), "{md}");
         assert!(md.contains("- [ ] MCP 서버 붙이기 <!-- b3 -->"), "{md}");
         assert!(md.contains("- [x] 로컬 MCP는 첫 턴에 붙는다 <!-- b4 -->"), "메모도 끝 표시는 남긴다: {md}");
@@ -981,7 +981,7 @@ mod tests {
         assert_eq!(third.id, "b11", "겹친 id는 뒤의 것을 바꾼다");
         assert_eq!(get("넷째").kind, BoardKind::Todo);
         assert_eq!(get("아무 형식도 아닌 줄").kind, BoardKind::Note);
-        assert!(b.items.iter().all(|i| i.text != "기타"), "모르는 칸 제목은 이제 그 세션의 칸이다 (ADR-0021)");
+        assert!(b.items.iter().all(|i| i.text != "기타"), "모르는 칸 제목은 이제 그 세션의 칸이다");
         assert_eq!(names(b).last().unwrap(), &("기타".to_string(), SectionSource::Session, None));
         let unk = get("모르는 칸의 항목");
         assert_eq!(unk.kind, custom("기타"));
@@ -1157,7 +1157,7 @@ mod tests {
         apply(&mut b, &mut next, Op::Add { kind: BoardKind::Question, text: "where to keep it".into(), detail: None, seq: Some(3) }).unwrap();
         apply_section(&mut b, SectionOp::Add { name: "Risks".into(), desc: Some("what may break".into()) }).unwrap();
         let md = render(&b, Lang::En);
-        assert!(md.starts_with("# Context board\n\n<!-- porchr context board (ADR-0020). You may edit it"), "{md}");
+        assert!(md.starts_with("# Context board\n\n<!-- porchr context board. You may edit it"), "{md}");
         for want in ["\n## Decisions\n", "\n## Open questions\n\n- [ ] where to keep it <!-- b1 seq:3 -->\n", "\n## To do\n", "\n## Notes\n", "\n## 요구사항 <!-- config -->\n", "\n## Risks\n\n<!-- desc: what may break -->\n"] {
             assert!(md.contains(want), "{want:?} in {md}");
         }
@@ -1192,7 +1192,7 @@ mod tests {
 
     #[test]
     fn heading_titles_are_read_in_the_board_file_language() {
-        // 검토 R1: main에서는 "Notes"·"To do"를 한국어 보드의 사용자 칸 이름으로 쓸 수 있었다.
+        // main에서는 "Notes"·"To do"를 한국어 보드의 사용자 칸 이름으로 쓸 수 있었다.
         // 영어 제목을 어느 보드에서나 기본 칸으로 읽으면 그 칸이 기본 칸에 섞이고 다시 쓸 때 제목·설명이 사라진다
         ko();
         let md = "# 맥락 보드\n\n## 메모\n- 기본 메모 <!-- b1 -->\n\n## Notes\n<!-- 설명: 회의 메모 -->\n- 회의 <!-- b2 -->\n\n## To do <!-- 설정 -->\n- 설정 칸 항목 <!-- b3 -->\n";
@@ -1213,7 +1213,7 @@ mod tests {
 
     #[test]
     fn first_write_in_another_language_retitles_the_sections() {
-        // 검토 R4: 없는 보드를 한 언어로 읽은 뒤 다른 언어로 처음 쓰면, 파일과 메모리의 기본 칸 제목이 어긋났다
+        // 없는 보드를 한 언어로 읽은 뒤 다른 언어로 처음 쓰면, 파일과 메모리의 기본 칸 제목이 어긋났다
         ko();
         let dir = std::env::temp_dir().join(format!("porchr-board-relang-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

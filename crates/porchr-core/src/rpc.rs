@@ -1,4 +1,4 @@
-//! 코어 ⇄ 클라이언트: Unix 소켓 + 줄 단위 JSON-RPC 2.0 (ADR-0012).
+//! 코어 ⇄ 클라이언트: Unix 소켓 + 줄 단위 JSON-RPC 2.0.
 //! 한 연결에서 여러 요청을 받고, 구독한 세션의 이벤트는 알림으로 밀어 준다.
 //! 유실은 seq로 메운다: 구독자가 밀리거나 번호가 비면 저장소에서 다시 읽는다.
 //! 느린 클라이언트: 그 연결의 전달만 기다린다(연결마다 보낼 줄 1024개). 그동안 버스에서 밀리면 저장소에서 다시 채운다.
@@ -74,7 +74,7 @@ fn parse_in<T: DeserializeOwned>(params: Value, lang: porchr_proto::Lang) -> Res
 /// `session.wait` 한 번에 기다리는 가장 긴 시간 (porchr MCP 서버는 이보다 짧게 나눠 부르며 진행 알림을 보낸다)
 const WAIT_MAX_MS: u64 = 30 * 60 * 1000;
 
-/// 조율 요청의 글 언어: porchr MCP 서버가 부르면(실행 id가 있다) Claude에게 가는 글이라 영어 하나, 아니면 설정의 글 언어 (ADR-0028 결정 4)
+/// 조율 요청의 글 언어: porchr MCP 서버가 부르면(실행 id가 있다) Claude에게 가는 글이라 영어 하나, 아니면 설정의 글 언어
 fn mcp_lang(launch_id: Option<&str>) -> porchr_proto::Lang {
     match launch_id {
         Some(_) => porchr_proto::Lang::En,
@@ -82,7 +82,7 @@ fn mcp_lang(launch_id: Option<&str>) -> porchr_proto::Lang {
     }
 }
 
-/// 보드 요청의 글 언어 (`by = "agent"`면 영어, ADR-0028 결정 4). 인자를 읽기 전에 정해서 인자 오류·세션 찾기 오류도 같은 언어다
+/// 보드 요청의 글 언어 (`by = "agent"`면 영어). 인자를 읽기 전에 정해서 인자 오류·세션 찾기 오류도 같은 언어다
 fn board_lang_of(params: &Value) -> porchr_proto::Lang {
     crate::hub::board_lang(params.get("by").and_then(Value::as_str))
 }
@@ -132,7 +132,7 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
         })
     };
     let mut subs: HashMap<String, JoinHandle<()>> = HashMap::new();
-    // 이 연결이 hello에서 알린 이름. 이 연결로 온 입력(질문, 답, 멈추기)은 원본에 by: user, client: 이 이름 (ADR-0031 Q3)
+    // 이 연결이 hello에서 알린 이름. 이 연결로 온 입력(질문, 답, 멈추기)은 원본에 by: user, client: 이 이름
     let mut client: Option<String> = None;
     let mut lines = BufReader::new(rd).lines();
     while let Some(line) = lines.next_line().await? {
@@ -153,8 +153,8 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                     // 응답을 먼저 보내고, 그다음에 지난 이벤트와 새 이벤트를 보낸다
                     let result = to_value(SubscribeResult { session_id: session.id.clone(), last_seq }).unwrap_or(Value::Null);
                     let _ = tx.send(ok_line(id, result)).await;
-                    // 붙을 때·세션을 바꿀 때 구독 사용률을 새로 고친다 (로드맵 U-g: 떠 있는 CLI에 묻고 답은 usage.changed로). porchr CLI의
-                    // 구독(`porchr prompt --wait`·`porchr events`)은 사용량을 보는 화면이 아니라 묻지 않는다 (합치기 전 검토 R2)
+                    // 붙을 때·세션을 바꿀 때 구독 사용률을 새로 고친다 (떠 있는 CLI에 묻고 답은 usage.changed로). porchr CLI의
+                    // 구독(`porchr prompt --wait`·`porchr events`)은 사용량을 보는 화면이 아니라 묻지 않는다
                     if client.as_deref() != Some(porchr_proto::rpc::CLI_CLIENT) {
                         hub.refresh_usage(Some(&session));
                     }
@@ -184,11 +184,11 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                     }
                 }
                 let author = Author::user(client.clone());
-                // 흐름 넘기기를 기다리다 연결이 닫히면 그 넘기기를 거둔다 (검토 R12)
+                // 흐름 넘기기를 기다리다 연결이 닫히면 그 넘기기를 거둔다
                 let abandon = (m == method::FLOW_WAIT).then(|| req.params.get("handoffId").and_then(Value::as_str).map(String::from)).flatten();
                 let reply = if m == method::SESSION_WAIT || m == method::FLOW_WAIT {
                     // 오래 기다리는 요청: 부른 쪽이 연결을 닫으면(MCP 서버가 취소했다) 그만둔다. 그래야 취소된 기다리기가 끝 보고를 빼지
-                    // 않는다 (검토 R1). 다음 요청이 와 있으면 읽지 않고 그대로 둔다
+                    // 않는다. 다음 요청이 와 있으면 읽지 않고 그대로 둔다
                     tokio::select! {
                         r = dispatch(&hub, m, req.params, &author) => r,
                         _ = closed(lines.get_mut()) => {
@@ -328,8 +328,8 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             to_value(hub.reorder(&a, &b)?)
         }
         method::FOLDER_ORDER => to_value(hub.folder_order()),
-        // 떠 있는 CLI에 새 값을 묻는다 (로드맵 U-g). 기본은 지금 값을 바로 돌려주고 새 값은 usage.changed로, `wait`면 답을 기다린 뒤
-        // (`porchr usage`: 한 번 찍고 끝나서, 합치기 전 검토 R3). 옛 클라이언트의 인자 없음·모르는 칸은 기본으로
+        // 떠 있는 CLI에 새 값을 묻는다. 기본은 지금 값을 바로 돌려주고 새 값은 usage.changed로, `wait`면 답을 기다린 뒤
+        // (`porchr usage`: 한 번 찍고 끝나서). 옛 클라이언트의 인자 없음·모르는 칸은 기본으로
         method::USAGE_GET => {
             let wait = serde_json::from_value::<porchr_proto::rpc::UsageGetParams>(params).map(|p| p.wait).unwrap_or(false);
             if !wait {
@@ -363,7 +363,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
                 return Err(rpc_err(code::INVALID_PARAMS, t!("rpc.wait_nothing", locale = lang.code())));
             }
             let from = p.from_session_id.as_deref().map(|f| hub.board_target(f, p.launch_id.as_deref(), lang)).transpose()?;
-            // 자기 턴은 기다리는 동안 끝나지 않는다 (검토 R10)
+            // 자기 턴은 기다리는 동안 끝나지 않는다
             if from.as_ref().is_some_and(|f| targets.iter().any(|t| t.id == f.id)) {
                 return Err(rpc_err(code::INVALID_PARAMS, t!("rpc.wait_self", locale = lang.code())));
             }
@@ -491,7 +491,7 @@ fn subscribe(hub: &Hub, params: Value) -> Result<Subscription, RpcError> {
 }
 
 /// 저장소에서 `after` 다음 것을 먼저 보내고, 이어서 실시간 이벤트를 보낸다.
-/// 버스에서 밀리거나(lagged) 번호가 비면 저장소에서 다시 채운다 (ADR-0004: 유실은 seq로 메운다).
+/// 버스에서 밀리거나(lagged) 번호가 비면 저장소에서 다시 채운다 (유실은 seq로 메운다).
 /// 도는 턴의 응답 길이(`session.turn_progress`, porchr#8)도 이 구독에 보낸다: 지난 이벤트를 다 보낸 뒤 값이 있으면 지금 값을 한 번, 그 뒤로는
 /// 바뀔 때마다. 기록에 없는 알림이라 seq로 맞추지 않고 늘 지금 값을 보낸다 (밀린 값은 건너뛴다). 둘 다 와 있으면 이벤트가 먼저다:
 /// 값보다 그 턴을 연 상태(`running`)가 먼저 가야 받는 쪽이 턴 밖의 값으로 버리지 않는다
@@ -611,7 +611,7 @@ mod tests {
         Some(serde_json::from_str(&line).unwrap())
     }
 
-    /// porchr#8 (검토 R2·R3): 도는 턴의 응답 길이는 그 세션을 구독한 연결에 지난 이벤트 뒤 지금 값을 한 번, 그 뒤로는 바뀔 때마다 간다.
+    /// porchr#8: 도는 턴의 응답 길이는 그 세션을 구독한 연결에 지난 이벤트 뒤 지금 값을 한 번, 그 뒤로는 바뀔 때마다 간다.
     /// 이벤트가 아니고(seq가 없다), 턴이 끝난 뒤 붙는 연결은 받지 않는다 (낡은 값)
     #[tokio::test]
     async fn turn_progress_goes_to_subscribers_after_the_backlog() {
@@ -685,7 +685,7 @@ mod tests {
         assert!(e.message.starts_with("인자가 잘못됐다: "), "그 밖에는 글 언어: {}", e.message);
     }
 
-    /// 검토 R6: 이벤트와 값이 같이 와 있으면 이벤트가 먼저 간다. 그 턴을 연 `running`보다 값이 먼저 가면 받는 쪽이 턴 밖의 값으로 버린다
+    /// 이벤트와 값이 같이 와 있으면 이벤트가 먼저 간다. 그 턴을 연 `running`보다 값이 먼저 가면 받는 쪽이 턴 밖의 값으로 버린다
     /// (고르는 차례를 정하지 않으면 반쯤 값이 먼저 간다: 20번 돌린다)
     #[tokio::test]
     async fn turn_progress_waits_for_the_events_already_on_the_bus() {
@@ -712,7 +712,7 @@ mod tests {
         fwd.abort();
     }
 
-    /// 검토 R7: 구독하며 지난 이벤트를 보내는 사이에 턴이 열려도, 그 턴의 값은 아직 보내지 않은 `running`보다 먼저 가지 않는다.
+    /// 구독하며 지난 이벤트를 보내는 사이에 턴이 열려도, 그 턴의 값은 아직 보내지 않은 `running`보다 먼저 가지 않는다.
     /// 자리 하나짜리 통로로 지난 이벤트 보내기를 멈춰 두고 그 사이에 턴을 연다
     #[tokio::test]
     async fn turn_progress_after_the_backlog_waits_for_a_turn_opened_meanwhile() {

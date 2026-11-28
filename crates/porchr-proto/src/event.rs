@@ -1,4 +1,4 @@
-//! 이벤트 봉투와 종류 (ADR-0014).
+//! 이벤트 봉투와 종류.
 //!
 //! 봉투: `{seq, sessionId, ts, kind, payload}`. `kind`와 `payload`는 ACP v1 `session/update`를 따르고,
 //! ACP에 없는 것은 porchr 확장이다. 받는 쪽은 모르는 `kind`를 무시한다 ([`RawEvent::typed`]).
@@ -25,7 +25,7 @@ pub struct Event {
 }
 
 /// 종류를 아직 풀지 않은 이벤트. 클라이언트는 이것으로 받고 [`RawEvent::typed`]로 푼다.
-/// 모르는 종류(더 새 코어가 보낸 것)는 `None`이라 무시하면 된다 (ADR-0012 버전 규칙).
+/// 모르는 종류(더 새 코어가 보낸 것)는 `None`이라 무시하면 된다 (버전 규칙).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RawEvent {
@@ -76,31 +76,31 @@ pub enum EventBody {
     /// 에이전트가 짐작한 사용자의 다음 질문 (Claude `--prompt-suggestions`). 턴이 끝난 뒤에 올 때가 있다.
     /// UI는 입력창이 비었을 때 흐리게 보인다. 다음 턴이 시작되면 낡은 것이다
     PromptSuggestion(PromptSuggestion),
-    /// 에이전트 CLI가 낸 것 가운데 메시지 모양이 아닌 것 (ADR-0023). 백그라운드 작업 알림, 훅 출력, CLI가 넣은
+    /// 에이전트 CLI가 낸 것 가운데 메시지 모양이 아닌 것. 백그라운드 작업 알림, 훅 출력, CLI가 넣은
     /// 사용자 쪽 글, 표준 에러, porchr가 모르는 출력 전부. UI는 흐린 한 줄로 그리고 펴면 전부 보인다
     AgentOutput(AgentOutput),
-    /// porchr가 에이전트 CLI를 띄우며 더한 것 (ADR-0023, PHILOSOPHY.md 3번): 인자, 뺀 환경 변수 이름, MCP 서버와 안내 글.
-    /// 띄울 때마다 남긴다. porchr-ui는 대화에 그리지 않는다 (사용자는 기록과 코어 README로 확인한다, ADR-0025)
+    /// porchr가 에이전트 CLI를 띄우며 더한 것: 인자, 뺀 환경 변수 이름, MCP 서버와 안내 글.
+    /// 띄울 때마다 남긴다. porchr-ui는 대화에 그리지 않는다 (사용자는 기록과 코어 README로 확인한다)
     AgentLaunch(AgentLaunch),
-    /// 에이전트가 새 대화를 열어(Claude `/clear`) porchr 세션이 갈렸다 (ADR-0033). 앞 세션 끝(`clearedTo`)과 새 세션 맨 앞
+    /// 에이전트가 새 대화를 열어(Claude `/clear`) porchr 세션이 갈렸다. 앞 세션 끝(`clearedTo`)과 새 세션 맨 앞
     /// (`clearedFrom`)에 하나씩. UI는 서로를 가리키는 한 줄로 그린다
     SessionCleared(SessionCleared),
-    /// 다른 porchr 세션이 보낸 글이 이 세션에 닿았다 (세션 우편함, ADR-0035 결정 2). 그 글로 턴을 시작할 때 턴 맨 앞에 글마다 하나
+    /// 다른 porchr 세션이 보낸 글이 이 세션에 닿았다 (세션 우편함). 그 글로 턴을 시작할 때 턴 맨 앞에 글마다 하나
     /// (쌓인 글은 한 턴에 묶는다). 에이전트에는 porchr가 붙인 틀과 같이 간다 (틀은 README "porchr가 claude에 더하는 것", 보낸 줄은 원본에)
     SessionMessage(SessionMessage),
-    /// 흐름의 단계가 다음 단계로 넘어갔다 (ADR-0036 결정 7). 앞 단계 세션 끝(넘긴 턴이 끝난 뒤)과 다음 단계 세션 맨 앞에 하나씩
+    /// 흐름의 단계가 다음 단계로 넘어갔다. 앞 단계 세션 끝(넘긴 턴이 끝난 뒤)과 다음 단계 세션 맨 앞에 하나씩
     FlowHandoff(crate::FlowHandoff),
-    /// 사용량 한도로 멈춘 턴을 한도가 풀리면 porchr가 이어 간다 (로드맵 P4-4b, Claude Code 터미널의 자동 이어 가기를 따라간다):
+    /// 사용량 한도로 멈춘 턴을 한도가 풀리면 porchr가 이어 간다 (Claude Code 터미널의 자동 이어 가기를 따라간다):
     /// 기다리기 시작(`waiting`), 이어 갔다(`continued`, 보낸 글 그대로), 이어 가지 않는다(`stopped`, 까닭). UI는 대화의 한 줄로 그린다
     AutoContinue(AutoContinue),
     /// 세션 이름이 바뀌었다 (`session.rename`). 기록용이다: UI는 대화에 그리지 않아도 된다
     SessionRenamed(SessionRenamed),
-    /// 이 세션이 porchr 밖에서 만든 에이전트 세션을 이어받았다 (`session.adopt`, ADR-0038). 이어받은 세션 맨 앞에 하나
+    /// 이 세션이 porchr 밖에서 만든 에이전트 세션을 이어받았다 (`session.adopt`). 이어받은 세션 맨 앞에 하나
     AgentSessionAdopted(AgentSessionAdopted),
-    /// 에이전트 CLI가 내보낸 앞 대화 (ADR-0038, Claude 제어 요청 `export_conversation`): 이어받은 세션에서 porchr 밖의 대화를 보이려고.
-    /// 글은 CLI가 준 그대로다 (PHILOSOPHY 1번). UI는 블록 하나로 그린다 ("Claude Code가 내보낸 앞 대화")
+    /// 에이전트 CLI가 내보낸 앞 대화 (Claude 제어 요청 `export_conversation`): 이어받은 세션에서 porchr 밖의 대화를 보이려고.
+    /// 글은 CLI가 준 그대로다 (에이전트 출력은 편집하지 않는다). UI는 블록 하나로 그린다 ("Claude Code가 내보낸 앞 대화")
     PriorConversation(PriorConversation),
-    /// porchr 세션을 fork했다 (`session.fork`, ADR-0038): 앞 세션 끝(`forkedTo`)과 새 세션 맨 앞(`forkedFrom`)에 하나씩.
+    /// porchr 세션을 fork했다 (`session.fork`): 앞 세션 끝(`forkedTo`)과 새 세션 맨 앞(`forkedFrom`)에 하나씩.
     /// UI는 서로를 가리키는 한 줄로 그린다 (`session_cleared`와 같이)
     SessionForked(SessionForked),
     /// 사용자가 멈춘 턴을 에이전트의 대화에서 되감았다 (`session.cancel`의 `allowRewind`). 그 턴의 `turn_ended` 뒤, 다음 턴이 열리기 전에
@@ -197,7 +197,7 @@ pub struct PermissionResolved {
     /// 답한 쪽이 쓴 말 (거절 이유 등)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// 에이전트에 실제로 보낸 글 (거절할 때). 답한 쪽이 말을 쓰지 않았으면 porchr 기본 글이다 (ADR-0023, PHILOSOPHY.md 3번)
+    /// 에이전트에 실제로 보낸 글 (거절할 때). 답한 쪽이 말을 쓰지 않았으면 porchr 기본 글이다 (porchr가 더한 입력도 보이게)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_message: Option<String>,
 }
@@ -229,7 +229,7 @@ impl ElicitationRequest {
 pub enum ElicitationMode {
     /// 양식 (`requestedSchema`)
     Form,
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다
     #[serde(other)]
     Unknown,
 }
@@ -246,7 +246,7 @@ pub struct ElicitationResolved {
     pub by: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// 에이전트에 실제로 보낸 글 (답하지 않을 때). porchr 기본 글이다 (ADR-0023, PHILOSOPHY.md 3번)
+    /// 에이전트에 실제로 보낸 글 (답하지 않을 때). porchr 기본 글이다 (porchr가 더한 입력도 보이게)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_message: Option<String>,
 }
@@ -263,7 +263,7 @@ pub struct TurnEnded {
     /// API 가격으로 환산한 참고값. 구독이면 청구액이 아니다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_estimate_usd: Option<f64>,
-    /// 에이전트가 턴 끝에 낸 오류 글 (Claude `result.errors`). 받은 그대로다 (ADR-0023)
+    /// 에이전트가 턴 끝에 낸 오류 글 (Claude `result.errors`). 받은 그대로다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub errors: Option<Vec<String>>,
     /// 이 턴의 토큰: 에이전트 CLI가 그 턴 끝에 알린 몫 (porchr#28). 알리지 않았으면 없다 (로컬 명령의 턴, 옛 기록). 세션의 합은
@@ -278,7 +278,7 @@ impl TurnEnded {
     }
 }
 
-/// 에이전트 CLI가 낸 것 가운데 메시지 모양이 아닌 것 (ADR-0023)
+/// 에이전트 CLI가 낸 것 가운데 메시지 모양이 아닌 것
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentOutput {
@@ -307,23 +307,23 @@ pub enum AgentOutputKind {
     Hook,
     /// 에이전트 CLI가 넣은 사용자 쪽 글 (스킬 본문, 압축 요약 등)
     CliText,
-    /// 에이전트 CLI가 넣은 중단 글 (`[Request interrupted by user]`). 받은 그대로 보인다 (ADR-0025)
+    /// 에이전트 CLI가 넣은 중단 글 (`[Request interrupted by user]`). 받은 그대로 보인다
     Interrupted,
     /// 에이전트 CLI의 표준 에러 한 줄
     Stderr,
     /// porchr가 답하지 못한 제어 요청. porchr가 보낸 답은 `_meta.porchr.reply`
     UnsupportedRequest,
-    /// porchr 목록에 없는 출력 (새 종류 등). 상태 신호 목록(ADR-0023 예외 4)에 올릴 때까지 이것으로 보인다
+    /// porchr 목록에 없는 출력 (새 종류 등). 상태 신호 목록에 올릴 때까지 이것으로 보인다
     Unlisted,
-    /// 에이전트 CLI 자체의 세션끼리 메시지로 받은 글 (Claude Code의 `SendMessage`, porchr 우편함이 아니다. ADR-0035 결정 10).
+    /// 에이전트 CLI 자체의 세션끼리 메시지로 받은 글 (Claude Code의 `SendMessage`, porchr 우편함이 아니다).
     /// `text`는 보낸 글 그대로, CLI가 모델에 준 글 전부(그 CLI가 붙인 틀 포함)는 `raw`에. 보낸 세션은 `_meta.porchr.peer`
     PeerMessage,
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다
     #[serde(other)]
     Unknown,
 }
 
-/// porchr가 에이전트 CLI를 띄우며 더한 것 (ADR-0023)
+/// porchr가 에이전트 CLI를 띄우며 더한 것
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentLaunch {
@@ -347,18 +347,18 @@ pub struct AgentLaunch {
     /// 띄운 뒤 porchr가 보내는 제어 요청 (모델이 읽는 글은 아니다. 예: `initialize`, `mcp_status`)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub control_requests: Vec<String>,
-    /// 띄운 porchr의 버전 (ADR-0031). 2026-11-07 전 기록에는 없다 (모름)
+    /// 띄운 porchr의 버전. 2026-11-07 전 기록에는 없다 (모름)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub porchr_version: Option<String>,
-    /// 이 실행(띄운 프로세스 하나)의 id. 원본 실행 머리줄의 `launchId`와 같다 (ADR-0033). 2026-11-10 전 기록에는 없다
+    /// 이 실행(띄운 프로세스 하나)의 id. 원본 실행 머리줄의 `launchId`와 같다. 2026-11-10 전 기록에는 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<String>,
-    /// 새로 띄운 것이 아니라 이 세션에서 `/clear`로 넘어온 프로세스다 (ADR-0033). 그 세션에서 띄울 때의 기록을 그대로 옮긴 것
+    /// 새로 띄운 것이 아니라 이 세션에서 `/clear`로 넘어온 프로세스다. 그 세션에서 띄울 때의 기록을 그대로 옮긴 것
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleared_from: Option<String>,
 }
 
-/// `/clear`로 갈린 두 세션을 잇는다 (ADR-0033). 앞 세션 쪽에는 `clearedTo`, 새 세션 쪽에는 `clearedFrom`만 있다
+/// `/clear`로 갈린 두 세션을 잇는다. 앞 세션 쪽에는 `clearedTo`, 새 세션 쪽에는 `clearedFrom`만 있다
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionCleared {
@@ -387,7 +387,7 @@ pub struct SessionRenamed {
     pub previous: Option<String>,
 }
 
-/// porchr 밖에서 만든 에이전트 세션을 이어받았다 (`agent_session_adopted`, ADR-0038)
+/// porchr 밖에서 만든 에이전트 세션을 이어받았다 (`agent_session_adopted`)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSessionAdopted {
@@ -403,7 +403,7 @@ pub struct AgentSessionAdopted {
     pub title: Option<String>,
 }
 
-/// 에이전트 CLI가 내보낸 앞 대화 (`prior_conversation`, ADR-0038)
+/// 에이전트 CLI가 내보낸 앞 대화 (`prior_conversation`)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PriorConversation {
@@ -420,7 +420,7 @@ pub struct PriorConversation {
     pub error: Option<String>,
 }
 
-/// porchr 세션 fork로 이어진 두 세션 (`session_forked`, ADR-0038). 앞 세션 쪽에는 `forkedTo`, 새 세션 쪽에는 `forkedFrom`만 있다
+/// porchr 세션 fork로 이어진 두 세션 (`session_forked`). 앞 세션 쪽에는 `forkedTo`, 새 세션 쪽에는 `forkedFrom`만 있다
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionForked {
@@ -443,7 +443,7 @@ pub struct TurnRewound {
     pub text: String,
 }
 
-/// 사용량 한도 자동 이어 가기 (`auto_continue`, 로드맵 P4-4b)
+/// 사용량 한도 자동 이어 가기 (`auto_continue`)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoContinue {
@@ -461,7 +461,7 @@ pub struct AutoContinue {
     pub attempt: Option<u32>,
     /// 이어 가기 상한 (이만큼 이어 가면 멈춘다)
     pub max_attempts: u32,
-    /// `continued`: porchr가 에이전트에 보낸 글 그대로 (그 CLI가 자기 터미널에서 보내는 글, PHILOSOPHY 3번)
+    /// `continued`: porchr가 에이전트에 보낸 글 그대로 (그 CLI가 자기 터미널에서 보내는 글)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     /// `stopped`의 까닭
@@ -507,7 +507,7 @@ pub enum AutoContinueStop {
     Unknown,
 }
 
-/// 세션 우편함에서 닿은 글 하나 (ADR-0035)
+/// 세션 우편함에서 닿은 글 하나
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMessage {
@@ -516,7 +516,7 @@ pub struct SessionMessage {
     /// 보낸 세션
     pub from_session_id: String,
     pub kind: SessionMessageKind,
-    /// 보낸 글 그대로. 끝 보고면 sub가 그 턴에 낸 마지막 글 그대로 (줄이거나 고쳐 쓰지 않는다, PHILOSOPHY 1번)
+    /// 보낸 글 그대로. 끝 보고면 sub가 그 턴에 낸 마지막 글 그대로 (줄이거나 고쳐 쓰지 않는다)
     pub text: String,
     /// 보낸 시각 (유닉스 밀리초). 받는 세션이 바빴으면 이 이벤트보다 앞이다
     pub sent_ts: u64,
@@ -534,11 +534,11 @@ pub struct SessionMessage {
 pub enum SessionMessageKind {
     /// 보낸 글 (`session_spawn`의 첫 글, `session_send`)
     Message,
-    /// sub의 끝 보고: 부모가 보낸 글로 시작한 sub의 턴이 끝났고, 그 마지막 글이다 (ADR-0035 결정 4)
+    /// sub의 끝 보고: 부모가 보낸 글로 시작한 sub의 턴이 끝났고, 그 마지막 글이다
     Result,
-    /// 흐름의 앞 단계 보고: 다음 단계 main의 첫 글 (ADR-0036 결정 4). 보낸 세션은 앞 단계 세션
+    /// 흐름의 앞 단계 보고: 다음 단계 main의 첫 글. 보낸 세션은 앞 단계 세션
     Handoff,
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다
     #[serde(other)]
     Unknown,
 }
@@ -561,7 +561,7 @@ pub struct LaunchArgs {
     /// `mcp_config`, `allowed_tools`. 에이전트마다 더할 수 있다
     pub group: String,
     pub args: Vec<String>,
-    /// 이 갈래의 값을 정한 곳 (`permission_mode`: 세션 옵션·설정 파일·처음 실행 답, ADR-0024)
+    /// 이 갈래의 값을 정한 곳 (`permission_mode`: 세션 옵션·설정 파일·처음 실행 답)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<crate::ValueOrigin>,
 }

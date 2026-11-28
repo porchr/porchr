@@ -1,4 +1,4 @@
-//! porchr 세션과 에이전트 대화의 짝 상태 표 (ADR-0033·0038).
+//! porchr 세션과 에이전트 대화의 짝 상태 표.
 //!
 //! 짝 상태는 session.json 칸 `started`·`agentSessionId`·`forkAgentSession`에서 읽는다 ([`Pair::of`]):
 //!
@@ -18,7 +18,7 @@
 //! | Fork(A → B) | B 기록이 있다 (띄우기·fork 전에 본다) | Continue(B) | fork한 대화가 생겼다 (첫 턴 도중에 끝났다: B는 이미 있다) |
 //! | Fresh(C)·Continue(C) | B 기록이 있다 | 그대로 | 없음 |
 //! | Fresh(C)·Continue(C) | 턴 끝 C | 그대로 | 없음 |
-//! | Fresh(C)·Continue(C) | 턴 끝 X ≠ C | 그대로 | X로 가르기 (`/clear`, ADR-0033) |
+//! | Fresh(C)·Continue(C) | 턴 끝 X ≠ C | 그대로 | X로 가르기 (`/clear`) |
 //! | Fork(A → B) | 턴 끝 B | Continue(B) | fork한 대화가 생겼다: `forkAgentSession`을 지운다, 가르지 않는다 |
 //! | Fork(A → B) | 턴 끝 X ≠ B | Fork(A → B) | X로 가르기 (첫 글이 `/clear`: B는 아직 없다) |
 //!
@@ -85,7 +85,7 @@ pub(crate) enum Step {
     Same,
     /// fork한 대화가 생겼다 (이 id): 그 뒤로는 그 대화를 잇는다. 가르지 않는다
     ForkTook(String),
-    /// 에이전트가 새 대화(이 id)를 열었다: 그 턴 끝에서 그 id의 새 세션으로 가른다 (ADR-0033)
+    /// 에이전트가 새 대화(이 id)를 열었다: 그 턴 끝에서 그 id의 새 세션으로 가른다
     Split(String),
 }
 
@@ -214,7 +214,7 @@ mod tests {
         let end = |p: &Pair, c| step(p, Event::TurnEnded { conversation: c });
         let cont = Pair::Continue("C".into());
         assert_eq!(end(&cont, "C"), (cont.clone(), Step::Same));
-        assert_eq!(end(&cont, "X"), (cont.clone(), Step::Split("X".into())), "/clear (ADR-0033)");
+        assert_eq!(end(&cont, "X"), (cont.clone(), Step::Split("X".into())), "/clear");
         assert_eq!(end(&Pair::Fresh("S".into()), "X").1, Step::Split("X".into()));
         let fork = Pair::Fork { from: "A".into(), to: "B".into() };
         assert_eq!(end(&fork, "B"), (Pair::Continue("B".into()), Step::ForkTook("B".into())), "fork한 대화가 생겼다: 가르지 않는다");

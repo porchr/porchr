@@ -1,7 +1,7 @@
-//! 색인 경계 (ADR-0013). **원본은 JSONL이고, 색인은 지우고 다시 만들 수 있다.**
+//! 색인 경계. **원본은 JSONL이고, 색인은 지우고 다시 만들 수 있다.**
 //!
 //! - [`Index`]: 세션 목록과 seq → 파일 위치 체크포인트. 구현은 `porchr-index-sqlite`
-//! - [`SearchIndex`]: 세션을 넘는 검색 (ADR-0026). [`Index::search`]로 얻는다
+//! - [`SearchIndex`]: 세션을 넘는 검색. [`Index::search`]로 얻는다
 //!
 //! 색인이 없거나 깨져도 코어는 돈다. 느려질 뿐이다 ([`NoIndex`]).
 
@@ -58,7 +58,7 @@ pub struct SearchQuery {
     pub limit: usize,
 }
 
-/// 검색 색인 (ADR-0026). **원본이 아니다:** 지우면 코어가 JSONL과 `board.md`에서 다시 채운다.
+/// 검색 색인. **원본이 아니다:** 지우면 코어가 JSONL과 `board.md`에서 다시 채운다.
 ///
 /// 찾는 뜻은 [`crate::search::matches_all`]과 같아야 한다: 글을 [`crate::search::fold`]로 접은 것에 말이 모두
 /// 글자 그대로 들어 있으면 찾는다 (낱말 가운데도, 한 글자 말도). 순서는 최신 순: 시각 내림차순, 같으면 세션 id

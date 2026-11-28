@@ -1,16 +1,16 @@
 //! porchr 사용자 설정 (`~/.config/porchr/config.toml`). 파일이 없으면 기본값이다. 코어는 이 파일을 만들지 않는다.
 //!
 //! ```toml
-//! # 글 언어: "ko" | "en". 없으면 영어 (로케일은 보지 않는다, ADR-0032). 코어·CLI·porchr-ui가 같이 읽는다.
+//! # 글 언어: "ko" | "en". 없으면 영어 (로케일은 보지 않는다). 코어·CLI·porchr-ui가 같이 읽는다.
 //! # 고치면 코어는 1초쯤 뒤 새 글부터 그 언어로 쓴다 (이미 기록에 남은 글은 그대로)
 //! # lang = "ko"
 //!
 //! [claude]
-//! # 새 세션의 권한 모드. 적으면 처음 실행 답(`porchr setup`, porchr-ui 처음 실행 창)보다 먼저다 (ADR-0024).
-//! # 둘 다 없으면 넘기지 않는다 (claude 자기 설정, ADR-0009·0024)
+//! # 새 세션의 권한 모드. 적으면 처음 실행 답(`porchr setup`, porchr-ui 처음 실행 창)보다 먼저다.
+//! # 둘 다 없으면 넘기지 않는다 (claude 자기 설정)
 //! # default_permission_mode = "auto"   # acceptEdits | auto | bypassPermissions | manual | dontAsk | plan
 //! # 턴이 끝나면 다음 질문을 짐작해 입력창에 흐리게 보인다 (claude --prompt-suggestions). 같은 모델로 만들어 사용량이
-//! # 조금 더 든다. 기본 true (사용자 결정 2026-11-04)
+//! # 조금 더 든다. 기본 true
 //! # prompt_suggestions = false
 //! # 세션의 첫 질문을 보내면 claude에 세션 제목을 한 번 물어 세션 이름으로 쓴다 (generate_session_title: 작은 모델 호출 하나,
 //! # Claude Code 기록에도 ai-title로 남는다). 첫 질문은 이름이 되지 않는다: 끄면 이름이 없고 화면은 세션 id. 사용자가 정한 이름이
@@ -21,21 +21,21 @@
 //! # 적지 않으면 Claude Code 설정 `autoContinueAtUsageLimit`를 따르고, 그것도 없으면 켬 (Claude Code 기본값). 고치면 다음 한도부터
 //! # auto_continue_at_usage_limit = false
 //! # porchr는 claude에 CLAUDE*·ANTHROPIC*·HERDR_*·ORCA_*·TMUX·TMUX_PANE을 넘기지 않는다 (코어를 띄운 곳의 것이 물려 들어가지
-//! # 않게, API 키로 돌지 않게). 그래도 넘길 이름을 적는다 (ADR-0023). 뺀 이름과 넘긴 이름은 agent_launch 이벤트에 남는다 (`porchr events`, 대화 창에는 그리지 않는다: ADR-0025)
+//! # 않게, API 키로 돌지 않게). 그래도 넘길 이름을 적는다. 뺀 이름과 넘긴 이름은 agent_launch 이벤트에 남는다 (`porchr events`, 대화 창에는 그리지 않는다)
 //! # pass_env = ["ANTHROPIC_BASE_URL", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"]
 //!
 //! [store]
-//! # 원본(CLI와 주고받은 줄, 세션 폴더의 raw.*)을 마지막으로 쓴 지 N일이 지나면 지운다 (ADR-0030). 기본은 지우지 않는다.
+//! # 원본(CLI와 주고받은 줄, 세션 폴더의 raw.*)을 마지막으로 쓴 지 N일이 지나면 지운다. 기본은 지우지 않는다.
 //! # 하루 넘게 쓰지 않은 원본은 늘 압축한다 (raw.NNNN.jsonl.zst). events.jsonl·session.json은 지우지 않는다
 //! # raw_keep_days = 90
 //!
 //! [board]
-//! # 모든 세션의 맥락 보드에 더하는 칸 (기본 넷 뒤에, ADR-0021). desc는 Claude에게 언제 쓰는 칸인지 알려 준다.
+//! # 모든 세션의 맥락 보드에 더하는 칸 (기본 넷 뒤에). desc는 Claude에게 언제 쓰는 칸인지 알려 준다.
 //! # 고치면 코어를 다시 띄우지 않아도 1초쯤 뒤 열린 보드에 보인다
 //! # sections = [{ name = "요구사항", desc = "사용자가 요구한 기능·조건" }, { name = "위험" }]
 //!
 //! [orchestration]
-//! # 세션 사이의 조율 (ADR-0035). 고치면 다음 요청부터 따른다 (코어를 다시 띄우지 않아도 된다)
+//! # 세션 사이의 조율. 고치면 다음 요청부터 따른다 (코어를 다시 띄우지 않아도 된다)
 //! # 다른 세션의 에이전트가 session_send로 보낸 글을 받나: "accept"(기본) | "refuse" (모든 세션). 사용자의 porchr send,
 //! # sub를 띄울 때의 첫 글, sub의 끝 보고는 이것과 상관없다
 //! # inbound = "refuse"
@@ -45,7 +45,7 @@
 //! # max_running_subs = 4
 //!
 //! [flow]
-//! # 흐름 (ADR-0036): 단계를 새 맥락의 다음 main 세션으로 넘긴다. 고치면 다음 요청부터 따른다
+//! # 흐름: 단계를 새 맥락의 다음 main 세션으로 넘긴다. 고치면 다음 요청부터 따른다
 //! # 에이전트가 flow_handoff로 넘기려 하면 사용자에게 묻는다 (승인 · 고쳐서 승인 · 거절). 기본 true.
 //! # 끄면 묻지 않고 넘기고, flow_handoff는 사용자의 권한 모드를 따른다 (다음에 띄우는 claude부터)
 //! # gate = false
@@ -86,11 +86,11 @@ pub struct Config {
 pub struct ClaudeConfig {
     pub default_permission_mode: Option<String>,
     pub prompt_suggestions: Option<bool>,
-    /// 첫 질문을 보내면 CLI에 세션 제목을 묻는다 (로드맵 U-b·U-b2). 없으면 켬
+    /// 첫 질문을 보내면 CLI에 세션 제목을 묻는다. 없으면 켬
     pub session_title: Option<bool>,
-    /// 사용량 한도로 멈춘 세션을 한도가 풀리면 이어 간다 (로드맵 P4-4b). 없으면 Claude Code 자기 설정 `autoContinueAtUsageLimit`, 그것도 없으면 켬
+    /// 사용량 한도로 멈춘 세션을 한도가 풀리면 이어 간다. 없으면 Claude Code 자기 설정 `autoContinueAtUsageLimit`, 그것도 없으면 켬
     pub auto_continue_at_usage_limit: Option<bool>,
-    /// 빼는 환경 변수라도 claude에 넘길 이름 (ADR-0023)
+    /// 빼는 환경 변수라도 claude에 넘길 이름
     #[serde(default)]
     pub pass_env: Vec<String>,
 }
@@ -114,11 +114,11 @@ impl BoardConfig {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoreConfig {
-    /// 마지막으로 쓴 지 이 날수가 지난 압축 원본 조각을 지운다. 없으면 지우지 않는다 (ADR-0030)
+    /// 마지막으로 쓴 지 이 날수가 지난 압축 원본 조각을 지운다. 없으면 지우지 않는다
     pub raw_keep_days: Option<u32>,
 }
 
-/// `[orchestration]` (ADR-0035 결정 11)
+/// `[orchestration]`
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OrchestrationConfig {
@@ -127,7 +127,7 @@ pub struct OrchestrationConfig {
     pub max_running_subs: Option<u32>,
 }
 
-/// `[flow]` (ADR-0036 결정 3·6)
+/// `[flow]`
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlowConfig {
@@ -210,7 +210,7 @@ mod tests {
         assert!(c.claude.pass_env.is_empty());
         let c: Config = toml::from_str("[claude]\npass_env = [\"ANTHROPIC_BASE_URL\"]\n").unwrap();
         assert_eq!(c.claude.pass_env, vec!["ANTHROPIC_BASE_URL"]);
-        // 사용량 한도 자동 이어 가기 (로드맵 P4-4b): 적지 않으면 None (Claude Code 설정을 따른다)
+        // 사용량 한도 자동 이어 가기: 적지 않으면 None (Claude Code 설정을 따른다)
         assert_eq!(c.claude.auto_continue_at_usage_limit, None);
         let c: Config = toml::from_str("[claude]\nauto_continue_at_usage_limit = false\n").unwrap();
         assert_eq!(c.claude.auto_continue_at_usage_limit, Some(false));

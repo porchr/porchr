@@ -1,5 +1,4 @@
-# porchr (코어·CLI), porchr-ui (UI 클라이언트·그리는 엔진), 기본 플러그인 porchr-nvim, 화면 묶음 porchr-code를 formula 하나로 같이 깐다
-# (ADR-0011, ADR-0029 "추가 (2026-11-09)", ADR-0039).
+# porchr (코어·CLI), porchr-ui (UI 클라이언트·그리는 엔진), 기본 플러그인 porchr-nvim, 화면 묶음 porchr-code를 formula 하나로 같이 깐다.
 # install/package.sh가 이 틀로 porchr.rb를 만든다. 하나로 둔 까닭: Homebrew 6부터 다른 사람의 tap은 이름을 대고 깐 formula만 믿어서,
 # 같은 tap의 formula에 기대면 `brew install porchr/tap/porchr` 한 줄로 깔리지 않는다.
 # porchr-nvim·porchr-code는 <prefix>/share/porchr/plugins/<이름>에 깔린다. porchr-ui는 실행 파일 옆 ../share/porchr/plugins에서도 찾는다.
@@ -48,7 +47,7 @@ class Porchr < Formula
     resource("porchr-code").stage { (share/"porchr/plugins/porchr-code").install Dir["*"] }
   end
 
-  # brew가 그대로 보이는 글이라 설정 파일의 lang을 따르지 못한다: 영어 하나 (로드맵 8c. brew 자신의 글도 영어다)
+  # brew가 그대로 보이는 글이라 설정 파일의 lang을 따르지 못한다: 영어 하나 (brew 자신의 글도 영어다)
   def caveats
     <<~EOS
       porchr uses an installed Claude Code (claude). If it's missing, install it from https://claude.com/claude-code and log in.

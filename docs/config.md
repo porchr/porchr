@@ -134,7 +134,7 @@ Read only by porchr-ui (the core accepts the table without looking inside).
 |---|---|---|---|
 | `raw_keep_days` | integer, 1 or more | none (never delete) | Delete compressed raw log chunks (`raw.NNNN.jsonl.zst`) last written more than this many days ago |
 
-- The raw log is every line exchanged with the agent CLI. A part unused for a day is always compressed, whatever this setting says. The chunk being written is closed only while the session has no claude process running (after `porchr close <session>`, or with the core stopped). A compressed chunk keeps the time of its last write, and `raw_keep_days` counts from it.
+- The raw log is every line exchanged with the agent CLI. A part unused for a day is always compressed, whatever this setting says. The chunk being written is closed only while the session has no claude process running (after `porchr close <session>`, or after the core restarts). A compressed chunk keeps the time of its last write, and `raw_keep_days` counts from it.
 - `events.jsonl` and `session.json` are never deleted. `0` deletes nothing (noted in `logs/core.log`). What was deleted is written in `logs/core.log`.
 - Read a raw log with `porchr raw <session>`.
 
@@ -149,7 +149,7 @@ Coordination between sessions: sub sessions and the session mailbox ([README](..
 | `max_running_subs` | integer | `4` | How many subs of one main run at once (in a turn, or with messages waiting in their inbox). Above it, `session_spawn` answers with a tool error and creates nothing |
 
 - When only the receiving session runs in bypass mode, a message from another session is held and asked as that session's permission request (`porchr allow <session>` delivers it, `deny` drops it). The request doesn't close at the end of a turn and comes back after a core restart. Not configurable.
-- Each sending session can send 20 messages in 10 minutes (a `session_spawn` counts as one), an identical message that is still waiting is dropped, and an inbox holds at most 50. Not configurable.
+- Each sending session can send 20 messages in 10 minutes (a `session_spawn` counts as one), an identical message that is still waiting is refused (`DUPLICATE_MESSAGE`), and an inbox holds at most 50. Not configurable.
 
 ### [flow]
 

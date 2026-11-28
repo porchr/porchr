@@ -302,7 +302,7 @@ grep -qF "\"$PLUG\"," "$RECEIPT" && fail "건너뛴 플러그인은 깐 것 목�
 # 깐 뒤에 .git이 생긴 것(그 자리에서 고치기 시작)도 다시 깔기·지우기가 건드리지 않는다
 rm -rf "$PLUG"; run || fail "깔기"; mkdir -p "$PLUG/.git"
 run || fail "다시 깔기"; [ -d "$PLUG/.git" ] || fail ".git이 생긴 플러그인 폴더는 바꾸지 않는다"
-out_has "a working copy (.git), left alone" || fail "까닭"
+out_has "a working copy (.git), left alone" || fail ".git 작업본이라 건너뛴 까닭"
 grep -qF "\"$PLUG\"," "$RECEIPT" && fail "건너뛰면 그 폴더는 이제 사용자 것이라 깐 것 목록에서 빠진다"
 run --uninstall || fail "지우기"; [ -d "$PLUG/.git" ] || fail ".git이 있으면 지우지 않는다"
 rm -rf "$PLUG"
@@ -346,7 +346,7 @@ sed '$d' "$DIST/install.sh" | PORCHR_RELEASE_URL="file://$DIST" sh > "$TMP/out" 
 mkdir -p "$TMP/notempty/zz"
 bash "$ROOT/install/package.sh" --out "$TMP/notempty" --prebuilt > "$TMP/out" 2>&1 && fail "비어 있지 않은 --out이면 멈춘다"
 bash "$ROOT/install/package.sh" --out "$TMP/dist-x" --prebuilt --expect-version 9.9.9 > "$TMP/out" 2>&1 && fail "태그 판이 소스 판과 다르면 멈춘다"
-out_has "9.9.9" || fail "까닭"
+out_has "9.9.9" || fail "태그 판이 다른 까닭"
 pass "바이너리 자리가 폴더면 멈춤, 남의 플러그인 폴더·.git은 그대로, 목록 없으면 지우지 않음, 다 지우는 명령, 다른 bin 폴더의 도는 코어, 인자 충돌, 끊긴 스크립트, 묶기"
 
 INSTALL_PASSED=1

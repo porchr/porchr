@@ -11,6 +11,8 @@ Changes that go against these rules are not merged, however useful. The ones peo
 - Agent output is shown as it is: no trimming, dropping, or rewording. Only how it looks may change; the few exceptions are listed in [What porchr touches in claude's output](README.md#what-porchr-touches-in-claudes-output).
 - Anything porchr adds to the agent's input must be listed in the README tables and recorded in `agent_launch`.
 - porchr never approves for the user and never writes the user's or the agent's config files.
+- A problem in an agent's output belongs to that agent CLI: porchr doesn't patch it up. Report it to the CLI's maker.
+- A problem a third-party plugin causes (a hard-to-read screen, output it cuts differently) is for that plugin's author and users. porchr answers for the core, porchr-ui and the default plugins it installs.
 
 What porchr stays out of is also in the README: [What porchr doesn't do](README.md#what-porchr-doesnt-do).
 
@@ -71,6 +73,8 @@ porchr는 초기이고 관리하는 사람이 한 명이다. 고장 신고·질�
 - 에이전트 출력은 그대로 보인다. 자르거나 빼거나 고쳐 쓰지 않는다. 바꿀 수 있는 것은 보이는 모양뿐이다. 몇 안 되는 예외는 README [porchr가 claude 출력에서 손대는 것](README.ko.md#porchr가-claude-출력에서-손대는-것)에 있다
 - porchr가 에이전트 입력에 더하는 것은 README 표에 적고 `agent_launch`에 남긴다
 - porchr는 사용자 대신 승인하지 않고, 사용자·에이전트의 설정 파일을 고쳐 쓰지 않는다
+- 에이전트 출력의 문제는 그 에이전트 CLI의 몫이다. porchr가 고쳐 주지 않는다. 그 CLI를 만든 곳에 알린다
+- 제3자 플러그인이 일으킨 문제(읽기 어려운 화면, 출력을 다르게 자르는 것)는 그 플러그인 제작자와 사용자의 몫이다. porchr가 책임지는 것은 코어·porchr-ui·porchr가 깔아 주는 기본 플러그인이다
 
 porchr가 하지 않는 일은 README의 [하지 않는 것](README.ko.md#하지-않는-것)에도 있다.
 

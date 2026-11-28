@@ -149,7 +149,7 @@ Coordination between sessions: sub sessions and the session mailbox ([README](..
 | `max_running_subs` | integer | `4` | How many subs of one main run at once (in a turn, or with messages waiting in their inbox). Above it, `session_spawn` answers with a tool error and creates nothing |
 
 - When only the receiving session runs in bypass mode, a message from another session is held and asked as that session's permission request (`porchr allow <session>` delivers it, `deny` drops it). The request doesn't close at the end of a turn and comes back after a core restart. Not configurable.
-- Each sending session can send 20 messages in 10 minutes (a `session_spawn` counts as one), an identical message that is still waiting is refused (`DUPLICATE_MESSAGE`), and an inbox holds at most 50. Not configurable.
+- Each sending session can send 20 messages in 10 minutes (a `session_spawn` counts as one), an identical message from the same session that is still waiting is refused (`DUPLICATE_MESSAGE`), and an inbox holds at most 50. Not configurable.
 
 ### [flow]
 

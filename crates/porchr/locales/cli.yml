@@ -1,5 +1,5 @@
 _version: 2
-# porchr CLI 글 (ADR-0028·0032). 키 하나에 en·ko를 같이 둔다. 값은 늘 큰따옴표로 쓴다
+# porchr CLI 글. 키 하나에 en·ko를 같이 둔다. 값은 늘 큰따옴표로 쓴다
 # help.* = clap 도움말, cli.* = main.rs의 글, text.* = text.rs(이벤트 요약·검색 줄·setup)
 # 기계가 읽는 출력(JSON, 세션 id, 원본 줄)과 에이전트가 보낸 글은 여기 두지 않는다
 
@@ -86,8 +86,8 @@ help.send.from:
   en: "Send as the agent of this session (porchr frames it as a message from that session; for agents that cannot use the porchr MCP tools). Without it the sender is you"
   ko: "이 세션의 에이전트가 보낸 글로 (porchr가 그 세션이 보낸 글로 틀을 붙인다. porchr MCP 도구를 쓰지 못하는 에이전트가 셸에서). 없으면 보낸 이는 사용자"
 help.handoff:
-  en: "Hand off this flow step to the next one (ADR-0036): you hand it off yourself, so porchr does not ask. If the session is idle porchr starts the next step at once, if it is in a turn after that turn: a new main session in the same folder whose first message is the report"
-  ko: "흐름의 이 단계를 다음 단계로 넘긴다 (ADR-0036): 직접 넘기니 묻지 않는다. 세션이 쉬면 바로, 턴 중이면 그 턴이 끝난 뒤 같은 폴더에 새 main을 만들고 첫 글로 보고를 넣는다"
+  en: "Hand off this flow step to the next one: you hand it off yourself, so porchr does not ask. If the session is idle porchr starts the next step at once, if it is in a turn after that turn: a new main session in the same folder whose first message is the report"
+  ko: "흐름의 이 단계를 다음 단계로 넘긴다: 직접 넘기니 묻지 않는다. 세션이 쉬면 바로, 턴 중이면 그 턴이 끝난 뒤 같은 폴더에 새 main을 만들고 첫 글로 보고를 넣는다"
 help.handoff.session:
   en: "The step's main session (a unique prefix of 4 or more characters is enough)"
   ko: "넘기는 단계의 main 세션 (겹치지 않으면 앞 4글자 이상만 써도 된다)"
@@ -110,8 +110,8 @@ help.handoff.agent:
   en: "Hand off as the session's agent: porchr asks the user (for agents that cannot use the porchr MCP tools, from within their turn)"
   ko: "그 세션의 에이전트가 넘긴 것으로: 사용자에게 묻는다 (porchr MCP 도구를 쓰지 못하는 에이전트가 자기 턴 안에서)"
 help.flow:
-  en: "Flows (ADR-0036): steps of a large piece of work, each step in a fresh main session"
-  ko: "흐름 (ADR-0036): 큰 일을 단계로 나눠 단계마다 새 맥락의 main 세션에서"
+  en: "Flows: steps of a large piece of work, each step in a fresh main session"
+  ko: "흐름: 큰 일을 단계로 나눠 단계마다 새 맥락의 main 세션에서"
 help.flow.ls:
   en: "List flows (oldest first): each step's name, session and state"
   ko: "흐름 목록 (만든 차례): 단계마다 이름·세션·상태"
@@ -137,8 +137,8 @@ help.events.text:
   en: "Show human-readable text. It is a summary (a thought is one line, tool results are cut at 80 characters). For everything, use JSON lines (without --text)"
   ko: "사람이 읽는 글로 보여 준다. 요약이다 (생각은 한 줄, 도구 결과는 80자). 전부는 --text 없이 JSON 줄로 본다"
 help.raw:
-  en: "Print what was exchanged with the CLI, exactly as the stored lines. Compressed chunks are unpacked too, in order (ADR-0030, 0031). Reads the files without the core"
-  ko: "CLI와 주고받은 원본을 저장된 줄 그대로 출력한다. 압축한 조각도 풀어서 차례대로 (ADR-0030·0031). 코어 없이 파일을 읽는다"
+  en: "Print what was exchanged with the CLI, exactly as the stored lines. Compressed chunks are unpacked too, in order. Reads the files without the core"
+  ko: "CLI와 주고받은 원본을 저장된 줄 그대로 출력한다. 압축한 조각도 풀어서 차례대로. 코어 없이 파일을 읽는다"
 help.raw.session:
   en: "Session id or its beginning (4 or more characters)"
   ko: "세션 id 또는 앞부분 (4글자 이상)"
@@ -230,8 +230,8 @@ help.usage.json:
   en: "Print the usage.get result (UsageResult) as one JSON line"
   ko: "usage.get 결과(UsageResult) 그대로 JSON 한 줄"
 help.setup:
-  en: "Choose the permission mode new sessions start with (the first-run dialog, ADR-0024; the same answer as the porchr-ui dialog and porchr-nvim `<leader>ap`). Order: session option (new --permission-mode) > config file [claude] default_permission_mode > this answer > none (claude's own settings). It also shows the keymap plugin answer (set it with --keymap)"
-  ko: "새 세션을 어떤 권한 모드로 띄울지 고른다 (처음 실행 창, ADR-0024. porchr-ui의 창·porchr-nvim `<leader>ap`와 같은 답). 순서: 세션 옵션(new --permission-mode) > 설정 파일 [claude] default_permission_mode > 이 답 > 없음(claude 자기 설정). 조작 플러그인 답도 보인다 (--keymap으로 남긴다)"
+  en: "Choose the permission mode new sessions start with (the first-run dialog; the same answer as the porchr-ui dialog and porchr-nvim `<leader>ap`). Order: session option (new --permission-mode) > config file [claude] default_permission_mode > this answer > none (claude's own settings). It also shows the keymap plugin answer (set it with --keymap)"
+  ko: "새 세션을 어떤 권한 모드로 띄울지 고른다 (처음 실행 창. porchr-ui의 창·porchr-nvim `<leader>ap`와 같은 답). 순서: 세션 옵션(new --permission-mode) > 설정 파일 [claude] default_permission_mode > 이 답 > 없음(claude 자기 설정). 조작 플러그인 답도 보인다 (--keymap으로 남긴다)"
 help.setup.permission_mode:
   en: "Choose right away without asking: manual | auto | bypass (for other modes, use the config file or new --permission-mode)"
   ko: "묻지 않고 바로 고른다: manual | auto | bypass (다른 모드는 설정 파일이나 new --permission-mode로)"

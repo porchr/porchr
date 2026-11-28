@@ -1,5 +1,5 @@
 _version: 2
-# 맥락 보드 글 (ADR-0020·0021·0028). Claude에게 가는 글은 여기 두지 않는다 (mcp.rs의 영어 상수)
+# 맥락 보드 글. Claude에게 가는 글은 여기 두지 않는다 (mcp.rs의 영어 상수)
 board.config_duplicate:
   en: "[board] sections: duplicate section name %{name}"
   ko: "[board] sections: 겹친 칸 이름 %{name}"
@@ -19,8 +19,8 @@ board.name_builtin:
   en: "same name as a built-in section: %{name}"
   ko: "기본 칸과 같은 이름이다: %{name}"
 board.header_note:
-  en: "porchr context board (ADR-0020). You may edit it: sections are \"## Title\", items are \"- \" lines, details are lines indented by two spaces. Keep the markers at line ends (b1 seq:120)"
-  ko: "porchr 맥락 보드 (ADR-0020). 고쳐도 된다: 칸은 \"## 제목\", 항목은 \"- \" 줄, 자세히는 두 칸 들여 쓴 줄. 줄 끝의 표시(b1 seq:120)는 지우지 않는다"
+  en: "porchr context board. You may edit it: sections are \"## Title\", items are \"- \" lines, details are lines indented by two spaces. Keep the markers at line ends (b1 seq:120)"
+  ko: "porchr 맥락 보드. 고쳐도 된다: 칸은 \"## 제목\", 항목은 \"- \" 줄, 자세히는 두 칸 들여 쓴 줄. 줄 끝의 표시(b1 seq:120)는 지우지 않는다"
 board.text_custom:
   en: "User sections: %{names}"
   ko: "사용자 칸: %{names}"

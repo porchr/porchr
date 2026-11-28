@@ -1,8 +1,8 @@
-//! Claude stream-json 출력 → 공통 이벤트 (ADR-0014). 프로토타입 때 짠 변환 표를 ACP 모양으로 옮겼다.
+//! Claude stream-json 출력 → 공통 이벤트. 프로토타입 때 짠 변환 표를 ACP 모양으로 옮겼다.
 //!
 //! 이 모듈은 상태가 거의 없는 변환만 한다. 제어 요청에 답하는 것은 `process.rs`가 한다.
 //!
-//! **빠짐없이 (ADR-0023):** 받은 줄은 이벤트가 되거나, [`is_listed`]의 목록(상태 신호·같은 내용·제어)에 든다.
+//! **빠짐없이:** 받은 줄은 이벤트가 되거나, [`is_listed`]의 목록(상태 신호·같은 내용·제어)에 든다.
 //! 목록에 없는데 이벤트가 되지 않은 줄은 `agent_output`(unlisted)으로 낸다. 자르지 않는다.
 //! 서브에이전트 안쪽 출력(`parent_tool_use_id`)도 같은 길로 내고 `_meta.porchr.parentToolCallId`를 붙인다.
 
@@ -26,7 +26,7 @@ pub type SentPrompts = Arc<Mutex<Sent>>;
 /// porchr가 표준 입력에 보낸 user 메시지의 글
 #[derive(Debug, Default)]
 pub struct Sent {
-    /// 되돌림을 아직 보지 못한 글 (보낸 차례). `--replay-user-messages`의 되돌림과 맞대어 같은 내용을 가른다 (로드맵 P4-4).
+    /// 되돌림을 아직 보지 못한 글 (보낸 차례). `--replay-user-messages`의 되돌림과 맞대어 같은 내용을 가른다.
     /// `process.rs`가 보낼 때 넣고 이 모듈이 맞는 되돌림을 보면 뺀다
     pub queue: VecDeque<String>,
     /// 마지막으로 보낸 글과 그 되돌림의 uuid (porchr#27: `rewind_conversation`의 대상, 그 uuid가 Claude Code 대화의 그 사용자 글이다).
@@ -56,7 +56,7 @@ pub fn take_rewind_target(sent: &SentPrompts, text: &str) -> Option<String> {
     }
 }
 
-/// 상태 신호인 `system` 줄 (ADR-0023 예외 4 "상태"). 글로 보이지 않고 화면 상태로만 쓴다
+/// 상태 신호인 `system` 줄 (예외 목록 "상태"). 글로 보이지 않고 화면 상태로만 쓴다
 const STATUS_SYSTEM: &[&str] = &[
     "status",
     "init",
@@ -69,18 +69,18 @@ const STATUS_SYSTEM: &[&str] = &[
     "background_tasks_changed",
     "commands_changed",
     "hook_started",
-    // 2.1.319: git 상태가 바뀌었다 (`kind`: push·rebase …, `cwd`). 글이 없는 신호 (2026-11-10 더함, 사용자 결정)
+    // 2.1.319: git 상태가 바뀌었다 (`kind`: push·rebase …, `cwd`). 글이 없는 신호 (2026-11-10 더함)
     "vcs_state_changed",
     // 2.1.323: 세션 이름이 바뀌었다 (`title`: `rename_session`·`/rename`의 이름, `--resume`하면 붙인 이름). 글이 없는 신호이고
-    // 코어에 알린다 (`Out::TitleChanged`, 2026-11-14 더함, 로드맵 U-b)
+    // 코어에 알린다 (`Out::TitleChanged`, 2026-11-14 더함)
     "session_title_changed",
 ];
 
 /// 상태 신호인 줄 종류 (`type`). `command_lifecycle`: 2.1.322, 줄 서 있던 글(다른 세션이 보낸 글 등)을 꺼내고(`started`) 끝냈다(`completed`).
-/// 글이 없는 신호 (2026-11-14 더함, 사용자 결정 "command_lifecycle 추천대로"). 받은 글은 되돌림(`peer_message`)으로 보인다
+/// 글이 없는 신호 (2026-11-14 더함). 받은 글은 되돌림(`peer_message`)으로 보인다
 const STATUS_TYPES: &[&str] = &["tool_progress", "rate_limit_event", "conversation_reset", "command_lifecycle"];
 
-/// 같은 내용인 스트리밍 줄 (ADR-0023 예외 4 "같은 내용"): 글·생각 조각 말고는 메시지 틀이고, 도구 입력은 마지막 `tool_use`에 전부 온다.
+/// 같은 내용인 스트리밍 줄 (예외 목록 "같은 내용"): 글·생각 조각 말고는 메시지 틀이고, 도구 입력은 마지막 `tool_use`에 전부 온다.
 /// 도구 입력·서명 조각과 메시지 틀(`message_start`·`content_block_start`·`message_delta`의 출력 토큰)은 이벤트로 넘기지 않고 이번 턴의
 /// 응답 길이로만 센다 ([`TurnChars`], 이벤트가 아닌 알림)
 const STREAM_FRAMES: &[&str] = &["message_start", "message_delta", "message_stop", "content_block_start", "content_block_stop"];
@@ -103,25 +103,25 @@ pub enum Out {
     Unsupported { request_id: Value, subtype: String },
     /// porchr가 묻는 제어 요청 (이 subtype, [`porchr_request`]): 표준 입력에 보낸다. 답은 다시 이 모듈이 받는다
     Request(&'static str),
-    /// 턴 끝의 대화 id (`result.session_id`)와 그 턴의 `conversation_reset.trigger`. 그 턴의 `turn_ended` 바로 앞에 온다 (ADR-0033)
+    /// 턴 끝의 대화 id (`result.session_id`)와 그 턴의 `conversation_reset.trigger`. 그 턴의 `turn_ended` 바로 앞에 온다
     Conversation { agent_session_id: String, trigger: Option<String> },
-    /// 이번 턴이 사용량 한도로 끝났다 (로드맵 P4-4b). 그 턴의 `turn_ended` 바로 앞에 온다
+    /// 이번 턴이 사용량 한도로 끝났다. 그 턴의 `turn_ended` 바로 앞에 온다
     UsageLimited(UsageLimitHit),
-    /// CLI가 세션 이름이 바뀌었다고 알렸다 (`system/session_title_changed`의 `title`, 로드맵 U-b)
+    /// CLI가 세션 이름이 바뀌었다고 알렸다 (`system/session_title_changed`의 `title`)
     TitleChanged(String),
     /// 이번 턴의 응답 길이가 바뀌었다 ([`TurnChars`], 코어의 알림 `session.turn_progress`). 이벤트가 아니다 (기록에 남지 않는다)
     TurnProgress(u64),
 }
 
 /// Claude Code 터미널이 사용량 한도가 풀린 뒤 이어 갈 때 보내는 글 (2.1.322 실행 파일과 Claude Code 세션 기록에서 같은 글, porchr#1).
-/// porchr는 `-p`라 Claude Code가 하지 않는 이것을 같은 글로 한다 (로드맵 P4-4b)
+/// porchr는 `-p`라 Claude Code가 하지 않는 이것을 같은 글로 한다
 pub const USAGE_LIMIT_CONTINUE: &str =
     "Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.";
 
-/// effort를 묻는 제어 요청 (로드맵 8b3). 답의 `applied.effort`가 다음 메시지가 쓸 값이다
+/// effort를 묻는 제어 요청. 답의 `applied.effort`가 다음 메시지가 쓸 값이다
 pub const GET_SETTINGS: &str = "get_settings";
 
-/// 문맥 창 크기를 묻는 제어 요청 (로드맵 U-g, porchr#13). `detail: "summary"`만 쓴다: 마지막 답의 사용량과 로컬 짐작으로 답하고 토큰 세기
+/// 문맥 창 크기를 묻는 제어 요청 (porchr#13). `detail: "summary"`만 쓴다: 마지막 답의 사용량과 로컬 짐작으로 답하고 토큰 세기
 /// API를 부르지 않는다 (`full`은 부른다, Claude Code 2.1.327 설명). 첫 질문 전에도 1초 안에 답한다 (실제 claude). 답의 `model`·`rawMaxTokens`만 쓴다
 pub const GET_CONTEXT_USAGE: &str = "get_context_usage";
 
@@ -160,15 +160,15 @@ fn base_model(m: &str) -> &str {
 /// porchr가 보낸 `get_context_usage`의 요청 id 앞부분 ([`porchr_request_with`]의 모양)
 const CONTEXT_USAGE_RID: &str = "porchr-get-context-usage-";
 
-/// 코어가 묻고 답을 기다리는 제어 요청 (로드맵 U-b, Claude Code 2.1.323으로 모양을 봤다 2026-11-14). 답은 `process.rs`가 받는다
+/// 코어가 묻고 답을 기다리는 제어 요청 (Claude Code 2.1.323으로 모양을 봤다 2026-11-14). 답은 `process.rs`가 받는다
 pub const FILE_SUGGESTIONS: &str = "file_suggestions";
 pub const SET_PERMISSION_MODE: &str = "set_permission_mode";
 pub const GENERATE_SESSION_TITLE: &str = "generate_session_title";
 pub const RENAME_SESSION: &str = "rename_session";
-/// 구독 사용률 (로드맵 U-g, Claude Code 2.1.327, 실험 기능이라 CLI가 "답 모양이 바뀔 수 있다"고 적었다). 첫 질문 전에도·턴 도중에도 1초 안에
+/// 구독 사용률 (Claude Code 2.1.327, 실험 기능이라 CLI가 "답 모양이 바뀔 수 있다"고 적었다). 첫 질문 전에도·턴 도중에도 1초 안에
 /// 답한다 (실제 claude). 답 → [`usage_answer`]
 pub const GET_USAGE: &str = "get_usage";
-/// 앞 대화를 터미널 `/export`와 같은 글로 (ADR-0038, Claude Code 2.1.325: `-p`에서도 첫 글 전에 된다, 모델 호출 없음, 마지막 압축 뒤만)
+/// 앞 대화를 터미널 `/export`와 같은 글로 (Claude Code 2.1.325: `-p`에서도 첫 글 전에 된다, 모델 호출 없음, 마지막 압축 뒤만)
 pub const EXPORT_CONVERSATION: &str = "export_conversation";
 /// 대화를 사용자 글 하나 앞으로 되감는다 (porchr#27, Claude Code 2.1.330: 문서에 없는 요청, `-p`에서도 된다, 모델 호출 없음).
 /// `{target_message_uuid}` = 그 글의 되돌림 uuid. 답 `{rewound, targetMessageUuid, prefillText, precedingAssistantUuid}`, 되감지 못하면
@@ -176,7 +176,7 @@ pub const EXPORT_CONVERSATION: &str = "export_conversation";
 pub const REWIND_CONVERSATION: &str = "rewind_conversation";
 
 /// `/effort`·`/model` 질문 뒤 effort를 다시 묻는 턴 끝 수. 둘이다: 백그라운드 작업이 끝나 Claude Code가 스스로 연 턴의
-/// `result`가 그 질문의 `result`보다 먼저 올 수 있다 (검토 R1). 둘째는 다음 턴 끝에 한 번 더 묻는다
+/// `result`가 그 질문의 `result`보다 먼저 올 수 있다. 둘째는 다음 턴 끝에 한 번 더 묻는다
 pub const SETTINGS_ASKS: u8 = 2;
 
 /// effort가 바뀔 수 있는 슬래시 명령 (`/effort`, `/model`)인가. 이 질문 뒤 턴이 끝나면 effort를 다시 묻는다
@@ -184,7 +184,7 @@ pub fn changes_effort(text: &str) -> bool {
     matches!(text.split_whitespace().next(), Some("/effort" | "/model"))
 }
 
-/// 백그라운드 작업 목록 (로드맵 8b3). `background_tasks_changed`가 지금 목록 전부를 주고, 띄운 도구 호출은 `task_started`,
+/// 백그라운드 작업 목록. `background_tasks_changed`가 지금 목록 전부를 주고, 띄운 도구 호출은 `task_started`,
 /// 진행은 `task_progress`에서 붙인다. 바뀔 때만 세션 상태로 낸다
 #[derive(Debug, Default)]
 struct Tasks {
@@ -395,7 +395,7 @@ struct InitSummary {
     agent_version: Option<String>,
 }
 
-/// 머리줄의 모델 (로드맵 U-c). 보이는 모델 = CLI가 알린 지금 답하는 모델. 차례: 본 에이전트의 답(`message.model`, 서브에이전트·
+/// 머리줄의 모델. 보이는 모델 = CLI가 알린 지금 답하는 모델. 차례: 본 에이전트의 답(`message.model`, 서브에이전트·
 /// `<synthetic>`은 빼고)이 지금 모델과 다르면 그것, `init`의 모델이 그 프로세스의 앞 `init`과 달라지면(`/model`) 그것, 그 프로세스에서
 /// 둘 다 아직 없으면 `get_settings` 답의 `applied.model`. 그 뒤에도 다시 물은 `applied.model`이 앞 답과 달라졌으면(`/model` 뒤 턴 끝에 다시
 /// 묻는다) `init`의 모델이 바뀐 것처럼 그것으로. plan 모드의 별칭 규칙(haiku로 띄워도 plan에서는 sonnet이 답한다, Claude Code
@@ -413,10 +413,10 @@ struct ModelNow {
     applied: Option<String>,
 }
 
-/// 문맥 사용량 (로드맵 U-c): Claude Code 터미널 상태줄의 `context_window.used_percentage`와 같은 셈. 쓴 토큰 = 본 에이전트의 마지막 답
+/// 문맥 사용량: Claude Code 터미널 상태줄의 `context_window.used_percentage`와 같은 셈. 쓴 토큰 = 본 에이전트의 마지막 답
 /// usage의 `input + cache_creation + cache_read` (출력은 빼고, `iterations`가 있으면 마지막 것), 창 = 그 답을 한 모델의
 /// `result.modelUsage[모델].contextWindow` (2.1.325로 맞대 보았다). 답마다 바뀐다. 프로세스마다 새로.
-/// 창 크기는 띄울 때(그리고 effort를 다시 묻는 때) 묻는 `get_context_usage`의 답으로 먼저 안다 (로드맵 U-g, porchr#13): 그래서 첫 답부터 낸다.
+/// 창 크기는 띄울 때(그리고 effort를 다시 묻는 때) 묻는 `get_context_usage`의 답으로 먼저 안다 (porchr#13): 그래서 첫 답부터 낸다.
 /// 나중에 안 값이 이긴다 (턴 끝 `contextWindow`가 오면 그것)
 #[derive(Debug, Default)]
 struct ContextUsage {
@@ -434,15 +434,15 @@ struct ContextUsage {
 
 pub struct ClaudeNormalizer {
     cwd: PathBuf,
-    /// 머리줄의 모델 (로드맵 U-c)
+    /// 머리줄의 모델
     model: ModelNow,
-    /// 문맥 사용량 (로드맵 U-c)
+    /// 문맥 사용량
     context: ContextUsage,
     /// 마지막으로 낸 머리줄 칸 (`init`, `status`·`initialize`의 권한 모드, `mcp_status`)
     last_init: Option<InitSummary>,
     /// `initialize` 답의 슬래시 명령 (설명·인자 힌트·별칭). 없으면 `init`의 이름만 쓴다
     init_commands: Option<Vec<AvailableCommand>>,
-    /// `initialize` 답의 모델 목록 (머리줄의 모델 표시 이름, 로드맵 U-c). 답을 받기 전에는 None
+    /// `initialize` 답의 모델 목록 (머리줄의 모델 표시 이름). 답을 받기 전에는 None
     models: Option<Vec<ModelChoice>>,
     /// 마지막 `init`의 슬래시 명령 이름과 스킬 이름. `init`을 보기 전에는 목록을 내지 않는다
     /// (띄우는 것은 질문을 보낼 때라 `init`이 곧 온다. 스킬 표시가 없는 목록을 한 번 더 쓰지 않게)
@@ -453,23 +453,23 @@ pub struct ClaudeNormalizer {
     /// 코어가 interrupt를 보냈으면 true. 다음 result를 cancelled로 바꾸고 내린다
     interrupt_sent: Arc<AtomicBool>,
     /// 이번 턴에 조각으로 흘려 받은 `<메시지 id>/text`·`<메시지 id>/thinking`. 그 메시지의 같은 종류 블록은
-    /// 조각을 이은 것과 같아서 다시 내지 않는다 (ADR-0023 예외 4). 흘려 받지 않은 블록(로컬 명령 출력, 서브에이전트)은 낸다
+    /// 조각을 이은 것과 같아서 다시 내지 않는다 (예외 목록). 흘려 받지 않은 블록(로컬 명령 출력, 서브에이전트)은 낸다
     streamed: HashSet<String>,
     /// 흘려 받는 중인 메시지 id (`message_start`). 조각에 `api_message_id`가 없을 때 쓴다
     streaming_id: Option<String>,
     /// 이번 턴의 응답 길이 (porchr#8). 턴 끝(`result`)에 0부터
     turn_chars: TurnChars,
-    /// 백그라운드 작업 목록 (로드맵 8b3)
+    /// 백그라운드 작업 목록
     tasks: Tasks,
-    /// 마지막으로 낸 effort (`get_settings` 답, 로드맵 8b3)
+    /// 마지막으로 낸 effort (`get_settings` 답)
     effort: Option<AppliedEffort>,
     /// effort를 다시 물을 턴 끝 수: `/effort`·`/model` 질문을 보내면 `process.rs`가 [`SETTINGS_ASKS`]로 둔다. 턴 끝마다 하나씩 쓴다
     settings_asks: Arc<AtomicU8>,
-    /// 이번 턴의 `conversation_reset.trigger` (`/clear` 등, ADR-0033). 턴 끝에 대화 id와 같이 알리고 비운다
+    /// 이번 턴의 `conversation_reset.trigger` (`/clear` 등). 턴 끝에 대화 id와 같이 알리고 비운다
     reset_trigger: Option<String>,
     /// porchr가 보낸 글 (`process.rs`와 같이 쥔다, [`SentPrompts`])
     sent: SentPrompts,
-    /// 이번 턴에 본 `rate_limit_event` `rejected`의 (풀리는 시각, 종류) (로드맵 P4-4b)
+    /// 이번 턴에 본 `rate_limit_event` `rejected`의 (풀리는 시각, 종류)
     rejected: Option<(u64, Option<String>)>,
     /// 이번 턴의 본 에이전트가 사용량 한도 오류(`error: "rate_limit"`)로 멈췄다: (풀리는 시각, 종류)
     limit_hit: Option<(u64, Option<String>)>,
@@ -528,7 +528,7 @@ impl ClaudeNormalizer {
 
     /// porchr가 보낸 글의 되돌림인가: 되돌림이고, 다른 세션이 보낸 글이 아니고, 글이 porchr가 보낸 글 하나와 같다.
     /// 같으면 그 글과 그 앞의 것(되돌림이 없는 로컬 명령의 글)을 지운다. 로컬 명령 출력(`<local-command-stdout>…`)처럼 porchr가
-    /// 보내지 않은 되돌림은 같은 글이 없어 그대로 보인다 (그 줄은 인자와 상관없이 되돌림 표시가 붙어 온다, 합치기 전 검토 R1).
+    /// 보내지 않은 되돌림은 같은 글이 없어 그대로 보인다 (그 줄은 인자와 상관없이 되돌림 표시가 붙어 온다).
     /// 마지막으로 보낸 글의 되돌림이면 그 uuid를 둔다 (porchr#27, [`Sent::last_echo`])
     fn take_own_echo(&mut self, v: &Value) -> bool {
         if !is_replay(v) || str_of(&v["origin"], "kind") == Some("peer") {
@@ -566,14 +566,14 @@ impl ClaudeNormalizer {
 
     /// 받은 줄 하나를 `now`에 받은 것으로 바꾼다 (이번 턴의 응답 길이를 묶는 시각, 시험은 시각을 넣는다)
     pub(crate) fn on_out_at(&mut self, v: &Value, now: Instant) -> Vec<Out> {
-        // porchr가 보낸 글의 되돌림: 같은 내용 (ADR-0023 예외 4, 로드맵 P4-4). 보낸 글은 porchr가 이미 남겼다
+        // porchr가 보낸 글의 되돌림: 같은 내용. 보낸 글은 porchr가 이미 남겼다
         // (`user_message_chunk`·`session_message`, 원본 `in` 줄)
         if self.take_own_echo(v) {
             return vec![];
         }
         let parent = str_of(v, "parent_tool_use_id").map(String::from);
         let mut outs = self.dispatch(v, parent.is_some(), now);
-        // 모르면 보인다 (ADR-0023)
+        // 모르면 보인다 (출력은 버리지 않는다)
         if outs.is_empty() && !is_listed(v) {
             outs.push(Out::Event(agent_output(AgentOutputKind::Unlisted, source_of(v), None, v.clone())));
         }
@@ -609,7 +609,7 @@ impl ClaudeNormalizer {
                 }
                 outs
             }
-            // 백그라운드 작업 (로드맵 8b3): 목록은 통째로, 띄운 도구 호출·진행은 붙인다
+            // 백그라운드 작업: 목록은 통째로, 띄운 도구 호출·진행은 붙인다
             (Some("system"), Some("background_tasks_changed")) => self.tasks.set(&v["tasks"]).map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect(),
             (Some("system"), Some(s @ ("task_started" | "task_progress"))) => {
                 self.tasks.note(v, s == "task_progress").map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect()
@@ -641,13 +641,13 @@ impl ClaudeNormalizer {
             (Some("stream_event"), _) => self.stream_event(v, sub, now),
             (Some("assistant"), _) => {
                 // 사용량 한도 오류로 멈춘 본 에이전트 (2.1.322: `model: "<synthetic>"`, 글은 Claude Code의 한도 안내 그대로 보인다).
-                // 사용량 한도인 것만 (`api_error: usage_limit_reached` 또는 구독 한도 정보가 rejected): 다른 429는 아니다 (합치기 전 검토 R6)
+                // 사용량 한도인 것만 (`api_error: usage_limit_reached` 또는 구독 한도 정보가 rejected): 다른 429는 아니다
                 let info = &v["api_error_params"]["rate_limit_info"];
                 let usage = str_of(v, "api_error") == Some("usage_limit_reached") || str_of(info, "status") == Some("rejected");
                 if !sub && str_of(v, "error") == Some("rate_limit") && usage {
                     self.limit_hit = info["resetsAt"].as_u64().map(|t| (t, str_of(info, "rateLimitType").map(String::from))).or_else(|| self.rejected.clone());
                 }
-                // 본 에이전트의 답이 쓴 모델이 머리줄의 모델, 그 답의 usage가 문맥 사용량 (로드맵 U-c)
+                // 본 에이전트의 답이 쓴 모델이 머리줄의 모델, 그 답의 usage가 문맥 사용량
                 let model = if sub { None } else { self.answered_by(v) };
                 let context = if sub { None } else { self.answer_context(v) };
                 if !sub {
@@ -658,7 +658,7 @@ impl ClaudeNormalizer {
                 outs.extend(context.map(|u| Out::Event(EventBody::UsageUpdate(u))));
                 outs
             }
-            // 되돌림 (`--replay-user-messages`, 로드맵 P4-4): porchr가 보낸 것은 on_out이 먼저 뺐다. 다른 세션·서브에이전트가 보낸 글이면 받은 글.
+            // 되돌림 (`--replay-user-messages`): porchr가 보낸 것은 on_out이 먼저 뺐다. 다른 세션·서브에이전트가 보낸 글이면 받은 글.
             // 그 밖의 되돌림(CLI가 스스로 넣은 글, 로컬 명령 출력)은 되돌림이 아닌 user 줄과 같이 다룬다
             (Some("user"), _) if is_replay(v) && str_of(&v["origin"], "kind") == Some("peer") => ev(peer_message(v)),
             (Some("user"), _) => user_message(v).into_iter().map(Out::Event).collect(),
@@ -677,9 +677,9 @@ impl ClaudeNormalizer {
                 None => vec![],
             },
             // 우리가 보낸 initialize의 답 (명령 목록이 든 답은 이것뿐이다). 지금 권한 모드(`current_permission_mode`, 2.1.323)도
-            // 온다: 첫 턴 전에도 머리줄에 실제 모드 (로드맵 U-b)
-            // 모델 목록(`models[]`)도 이 답에만 온다: `init`이 먼저 왔으면 그 모델의 표시 이름을 여기서 낸다 (로드맵 U-c)
-            // 우리가 보낸 get_context_usage의 답 (로드맵 U-g): 문맥 창 크기. 오류 답(이 요청을 모르는 CLI)은 조용히 넘긴다 (제어 줄)
+            // 온다: 첫 턴 전에도 머리줄에 실제 모드
+            // 모델 목록(`models[]`)도 이 답에만 온다: `init`이 먼저 왔으면 그 모델의 표시 이름을 여기서 낸다
+            // 우리가 보낸 get_context_usage의 답: 문맥 창 크기. 오류 답(이 요청을 모르는 CLI)은 조용히 넘긴다 (제어 줄)
             (Some("control_response"), _) if str_of(&v["response"], "request_id").is_some_and(|r| r.starts_with(CONTEXT_USAGE_RID)) => {
                 self.context_window_answer(&v["response"]).map(|u| Out::Event(EventBody::UsageUpdate(u))).into_iter().collect()
             }
@@ -691,7 +691,7 @@ impl ClaudeNormalizer {
                 let state = (!p.is_empty()).then(|| Out::Event(EventBody::SessionState(p)));
                 state.into_iter().chain(self.commands_event().map(Out::Event)).collect()
             }
-            // 세션 이름이 바뀌었다: 글이 없는 상태 신호 (STATUS_SYSTEM). 코어에 알린다 (로드맵 U-b)
+            // 세션 이름이 바뀌었다: 글이 없는 상태 신호 (STATUS_SYSTEM). 코어에 알린다
             (Some("system"), Some("session_title_changed")) => match str_of(v, "title") {
                 Some(t) => vec![Out::TitleChanged(t.to_string())],
                 None => vec![],
@@ -700,10 +700,10 @@ impl ClaudeNormalizer {
             (Some("control_response"), _) if v["response"]["response"]["mcpServers"].is_array() => {
                 self.mcp_status(&v["response"]["response"]["mcpServers"]).map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect()
             }
-            // 우리가 보낸 get_settings의 답: 다음 메시지가 쓸 effort (로드맵 8b3). 그 프로세스에서 `init`도 답도 아직 없으면 머리줄의
+            // 우리가 보낸 get_settings의 답: 다음 메시지가 쓸 effort. 그 프로세스에서 `init`도 답도 아직 없으면 머리줄의
             // 모델은 CLI가 정한 모델 `applied.model` (띄울 때 이미 `claude-opus-5-5` 같은 실제 id다. `effective.model`은 설정 파일의 별칭이라
             // 쓰지 않는다). 다시 물은 답(`/effort`·`/model` 뒤, 모델이 바뀐 턴)은 `applied.model`이 앞 답과 달라졌을 때만(`/model`) 머리줄을
-            // 바꾼다: 같으면 `init`·답으로 정한 모델(plan 모드에서 답한 모델)을 덮지 않는다 (합치기 전 검토 R3)
+            // 바꾼다: 같으면 `init`·답으로 정한 모델(plan 모드에서 답한 모델)을 덮지 않는다
             (Some("control_response"), _) if v["response"]["response"]["applied"].is_object() => {
                 let applied = &v["response"]["response"]["applied"];
                 self.cli_auto_continue = auto_continue_setting(&v["response"]["response"]["sources"]);
@@ -717,14 +717,14 @@ impl ClaudeNormalizer {
                 }
                 (!p.is_empty()).then(|| Out::Event(EventBody::SessionState(p))).into_iter().collect()
             }
-            // 새 대화를 열었다 (`/clear`). 글이 없는 상태 신호: 까닭만 기억해 턴 끝에 대화 id와 같이 알린다 (ADR-0033)
+            // 새 대화를 열었다 (`/clear`). 글이 없는 상태 신호: 까닭만 기억해 턴 끝에 대화 id와 같이 알린다
             (Some("conversation_reset"), _) => {
                 self.reset_trigger = str_of(v, "trigger").map(String::from);
                 vec![]
             }
             (Some("result"), _) => {
                 let trigger = self.reset_trigger.take();
-                // 사용량 한도로 끝난 턴 (로드맵 P4-4b): 본 에이전트가 한도 오류로 멈췄거나, 결과가 그렇다고 하면 그 턴에 본 rejected
+                // 사용량 한도로 끝난 턴: 본 에이전트가 한도 오류로 멈췄거나, 결과가 그렇다고 하면 그 턴에 본 rejected
                 let rejected = self.rejected.take();
                 let hit = self.limit_hit.take().or_else(|| rejected.filter(|_| str_of(v, "api_error") == Some("usage_limit_reached")));
                 let mut outs: Vec<Out> = vec![];
@@ -757,7 +757,7 @@ impl ClaudeNormalizer {
         let req = &v["request"];
         let subtype = str_of(req, "subtype").unwrap_or("");
         if subtype != "can_use_tool" {
-            // 무엇을 물었고 porchr가 무엇이라 답했는지 보이게 한다 (ADR-0023)
+            // 무엇을 물었고 porchr가 무엇이라 답했는지 보이게 한다 (porchr가 에이전트에 보낸 것은 사용자가 확인할 수 있다)
             let mut shown = agent_output(AgentOutputKind::UnsupportedRequest, format!("control_request/{subtype}"), Some(subtype.to_string()), v.clone());
             if let EventBody::AgentOutput(a) = &mut shown {
                 a.meta = Some(json!({"porchr": {"reply": unsupported_reply(&rid, subtype)}}));
@@ -838,7 +838,7 @@ impl ClaudeNormalizer {
         Some(name)
     }
 
-    /// 머리줄의 모델을 바꾼다 (로드맵 U-c). 바뀌었으면 모델과 표시 이름을 한 patch로: 이름이 없는 모델이면 이름 없이
+    /// 머리줄의 모델을 바꾼다. 바뀌었으면 모델과 표시 이름을 한 patch로: 이름이 없는 모델이면 이름 없이
     /// (받는 쪽은 `model`이 든 patch의 `model_name`으로 바꾼다)
     fn show_model(&mut self, model: &str) -> Option<SessionStatePatch> {
         if self.model.shown.as_deref() == Some(model) {
@@ -1153,7 +1153,7 @@ impl ClaudeNormalizer {
         self.context_update()
     }
 
-    /// `get_context_usage` 답 (로드맵 U-g): 그 모델의 창 크기 `rawMaxTokens`(없으면 `maxTokens`, `summary`에서는 둘이 같다)를 배우고, 본 에이전트의
+    /// `get_context_usage` 답: 그 모델의 창 크기 `rawMaxTokens`(없으면 `maxTokens`, `summary`에서는 둘이 같다)를 배우고, 본 에이전트의
     /// 답이 이미 있으면 그것으로 낸다. 쓴 토큰(`totalTokens`)은 쓰지 않는다: 쓴 토큰은 답의 usage (상태줄 셈법). 오류 답·모르는 모양은 없다
     fn context_window_answer(&mut self, r: &Value) -> Option<UsageUpdate> {
         if str_of(r, "subtype") != Some("success") {
@@ -1162,9 +1162,9 @@ impl ClaudeNormalizer {
         let body = &r["response"];
         let size = body["rawMaxTokens"].as_u64().or_else(|| body["maxTokens"].as_u64()).filter(|w| *w > 0)?;
         match str_of(body, "model").filter(|m| !m.is_empty()) {
-            // 끝의 `[…]`(`[1m]` 같은 창 표시)를 뗀 이름으로도: 답의 `message.model`과 표기가 달라도 맞게 (합치기 전 검토 R1)
+            // 끝의 `[…]`(`[1m]` 같은 창 표시)를 뗀 이름으로도: 답의 `message.model`과 표기가 달라도 맞게
             Some(m) => {
-                // 마지막 답이 지금 모델의 것이다: 뗀 이름도 덮는다 (`/model`로 `[1m]` 판에 바꾼 뒤, 다시 본 검토 N2)
+                // 마지막 답이 지금 모델의 것이다: 뗀 이름도 덮는다 (`/model`로 `[1m]` 판에 바꾼 뒤)
                 self.context.windows.insert(m.to_string(), size);
                 self.context.windows.insert(base_model(m).to_string(), size);
             }
@@ -1275,7 +1275,7 @@ fn content_blocks(v: &Value) -> impl Iterator<Item = &Value> {
     v["message"]["content"].as_array().into_iter().flatten()
 }
 
-/// 이벤트가 되지 않아도 되는 줄인가: ADR-0023 예외 4 목록 (상태 신호·같은 내용·제어).
+/// 이벤트가 되지 않아도 되는 줄인가: 예외 목록 (상태 신호·같은 내용·제어).
 /// 여기 없는 줄이 이벤트가 되지 않으면 [`ClaudeNormalizer::on_out`]이 `agent_output`(unlisted)으로 낸다
 pub fn is_listed(v: &Value) -> bool {
     match (str_of(v, "type"), str_of(v, "subtype")) {
@@ -1305,10 +1305,10 @@ fn is_replay(v: &Value) -> bool {
     v["isReplay"].as_bool() == Some(true)
 }
 
-/// 다른 Claude 세션이 `SendMessage`로 보낸 글의 되돌림 (`origin.kind = "peer"`): 받은 글 (ADR-0035 결정 10, 로드맵 P4-4).
+/// 다른 Claude 세션이 `SendMessage`로 보낸 글의 되돌림 (`origin.kind = "peer"`): 받은 글.
 /// 글은 보낸 글 그대로(`origin.body`), 없으면 모델이 받은 글 전부. 모델이 받은 글 전부(Claude Code가 붙인 틀 포함)는 원래 줄(`raw`)에 있다.
 /// 보낸 세션의 이름·주소는 보낸 쪽이 댄 것 그대로다 (Claude Code: "a label, not an identity proof").
-/// 같은 세션 안 백그라운드 서브에이전트가 보낸 글도 같은 종류로 온다: 그때는 `task`(그 작업 id), 끝 보고면 `handback` (합치기 전 검토 R5)
+/// 같은 세션 안 백그라운드 서브에이전트가 보낸 글도 같은 종류로 온다: 그때는 `task`(그 작업 id), 끝 보고면 `handback`
 fn peer_message(v: &Value) -> EventBody {
     let o = &v["origin"];
     let text = str_of(o, "body").map(String::from).or_else(|| message_text(v));
@@ -1457,7 +1457,7 @@ fn result_content(content: &Value) -> (Vec<ToolCallContent>, Option<Value>) {
 
 /// `get_settings` 답의 설정 파일들(`sources[].settings`)에서 Claude Code 자기 설정 `autoContinueAtUsageLimit`.
 /// Claude Code처럼: 사용자(`userSettings`) < `--settings`(`flagSettings`) < 관리(`policySettings`) 차례로 덮어쓰고, 프로젝트·local
-/// 파일은 끄기만 한다 (그 `false`가 이긴다, `true`는 보지 않는다). 어디에도 없으면 None (Claude Code 기본값은 켬). 모르는 곳은 보지 않는다 (검토 R7)
+/// 파일은 끄기만 한다 (그 `false`가 이긴다, `true`는 보지 않는다). 어디에도 없으면 None (Claude Code 기본값은 켬). 모르는 곳은 보지 않는다
 fn auto_continue_setting(sources: &Value) -> Option<bool> {
     let value = |name: &str| {
         sources.as_array().into_iter().flatten().filter(|s| str_of(s, "source") == Some(name)).find_map(|s| s["settings"]["autoContinueAtUsageLimit"].as_bool())
@@ -1468,7 +1468,7 @@ fn auto_continue_setting(sources: &Value) -> Option<bool> {
     ["policySettings", "flagSettings", "userSettings"].iter().find_map(|n| value(n))
 }
 
-/// 한도 창의 차례 (로드맵 U-c): `five_hour`, `seven_day`, 나머지는 이름순. serde_json이 객체 키를 이름순으로 두어
+/// 한도 창의 차례: `five_hour`, `seven_day`, 나머지는 이름순. serde_json이 객체 키를 이름순으로 두어
 /// (`preserve_order`를 켜지 않는다: 켜면 porchr가 쓰는 JSON의 키 차례가 모두 바뀐다) CLI가 준 차례는 남지 않는다.
 /// 시험 빌드는 dev 의존성이 `preserve_order`를 켤 수 있어 여기서 늘 다시 줄 세운다
 fn window_rank(name: &str) -> (u8, &str) {
@@ -1479,7 +1479,7 @@ fn window_rank(name: &str) -> (u8, &str) {
     }
 }
 
-/// `rate_limit_event`의 `rate_limit_info` 그대로 (로드맵 U-c). 창(`unifiedWindows`)은 [`window_rank`] 차례
+/// `rate_limit_event`의 `rate_limit_info` 그대로. 창(`unifiedWindows`)은 [`window_rank`] 차례
 fn rate_limit(v: &Value) -> EventBody {
     let info = &v["rate_limit_info"];
     let windows = &info["unifiedWindows"];
@@ -1508,7 +1508,7 @@ fn rate_limit(v: &Value) -> EventBody {
     })
 }
 
-/// `get_usage` 답 → 구독 사용률 (로드맵 U-g). `rate_limits`의 창마다(`{utilization: 0~100, resets_at: ISO}`, `resets_at` 칸이 있고 쓴 비율이
+/// `get_usage` 답 → 구독 사용률. `rate_limits`의 창마다(`{utilization: 0~100, resets_at: ISO}`, `resets_at` 칸이 있고 쓴 비율이
 /// 수인 것만: null 창·`extra_usage`·`limits[]`는 건너뛴다) 쓴 비율 ÷ 100과 풀리는 때(초 아래는 버린다: `rate_limit_event`의 `resetsAt`과 같은 초).
 /// 창 차례는 [`window_rank`]. CLI가 주지 않는 칸(창마다 상태, 맨 위 상태·가장 가까운 한도·추가 사용량)은 비운다: 코어가 앞 값과 합친다.
 /// `rate_limits_available`이 false이거나 창이 하나도 없으면(모르는 모양) None
@@ -1534,7 +1534,7 @@ pub fn usage_answer(body: &Value) -> Option<RateLimit> {
     Some(RateLimit { five_hour: of("five_hour"), seven_day: of("seven_day"), windows: windows.clone(), ..Default::default() })
 }
 
-/// `initialize` 답 `models[]`의 한 줄 (로드맵 U-c)
+/// `initialize` 답 `models[]`의 한 줄
 #[derive(Debug, Clone, PartialEq)]
 struct ModelChoice {
     /// 고르는 이름 (`default`, `opus`, `claude-opus-4-8`)
@@ -1572,7 +1572,7 @@ mod tests {
     use super::*;
     use porchr_proto::EventBody as B;
 
-    /// P0 0단계 녹화를 그대로 흘려 넣는다. 녹화의 "in" interrupt는 코어가 보낸 것으로 친다.
+    /// `fixtures/claude` 녹화를 그대로 흘려 넣는다. 녹화의 "in" interrupt는 코어가 보낸 것으로 친다.
     pub(crate) fn run(name: &str) -> Vec<Out> {
         let path = format!("{}/../../fixtures/claude/{name}.jsonl", env!("CARGO_MANIFEST_DIR"));
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
@@ -1613,7 +1613,7 @@ mod tests {
         evs.iter().filter_map(|e| if let B::TurnEnded(t) = e { Some(t.stop_reason.clone()) } else { None }).collect()
     }
 
-    /// `/clear` (ADR-0033): `conversation_reset`은 글 없는 신호, 턴 끝에 그 턴의 대화 id와 까닭을 `turn_ended` 바로 앞에 알린다
+    /// `/clear`: `conversation_reset`은 글 없는 신호, 턴 끝에 그 턴의 대화 id와 까닭을 `turn_ended` 바로 앞에 알린다
     #[test]
     fn turn_end_reports_the_conversation_id_with_the_reset_trigger() {
         let mut n = ClaudeNormalizer::new("/w".into(), Arc::new(AtomicBool::new(false)));
@@ -1779,7 +1779,7 @@ mod tests {
         assert!(evs.iter().all(|e| !matches!(e, B::TurnEnded(t) if t.stop_reason == "cancelled" && t.is_error)));
     }
 
-    /// 녹화(부분 메시지 모드): 문맥 사용량은 본 에이전트 답의 usage `input + cache_creation + cache_read` (출력은 빼고, 로드맵 U-c).
+    /// 녹화(부분 메시지 모드): 문맥 사용량은 본 에이전트 답의 usage `input + cache_creation + cache_read` (출력은 빼고).
     /// 첫 턴은 창을 `result`에서 배워 그때 내고, 둘째 턴부터는 답마다 (같은 답이 둘로 와도 한 번), 턴 끝에는 그 턴의 누적 비용과
     #[test]
     fn usage_update_comes_before_turn_end() {
@@ -1796,7 +1796,7 @@ mod tests {
         assert_eq!(u.cost.as_ref().map(|c| c.currency.as_str()), Some("USD"));
     }
 
-    /// 로드맵 U-c: 문맥 사용량 = Claude Code 터미널 상태줄의 셈 (2.1.325로 맞대 보았다). 본 에이전트의 답마다, 창은 그 답을 한 모델의 것
+    /// 문맥 사용량 = Claude Code 터미널 상태줄의 셈 (2.1.325로 맞대 보았다). 본 에이전트의 답마다, 창은 그 답을 한 모델의 것
     #[test]
     fn context_usage_follows_the_terminal_status_line() {
         let mut n = norm();
@@ -1834,7 +1834,7 @@ mod tests {
         assert_eq!(ctx(&n.on_out(&result(json!({"claude-opus-5-5": {"contextWindow": 1_000_000}}), 0.1))), [(10, 1_000_000, Some(0.1))]);
     }
 
-    /// 로드맵 U-g (porchr#13): 띄울 때 묻는 `get_context_usage` 답의 창(`rawMaxTokens`, 없으면 `maxTokens`)으로 첫 답부터 낸다. 나중에 안 값이
+    /// porchr#13: 띄울 때 묻는 `get_context_usage` 답의 창(`rawMaxTokens`, 없으면 `maxTokens`)으로 첫 답부터 낸다. 나중에 안 값이
     /// 이긴다 (턴 끝 `contextWindow`). 첫 답 전에는 내지 않는다. 오류 답·모르는 모양은 조용히 넘기고 배우지 않는다.
     /// 답 모양은 Claude Code 2.1.327 실제 답 (칸 몇을 뺐다: 진짜는 31KB쯤)
     #[test]
@@ -1861,7 +1861,7 @@ mod tests {
         // 다른 모델의 창은 그 모델이 답할 때. rawMaxTokens가 없으면 maxTokens
         assert!(ctx(&n.on_out(&window(json!({"model": "claude-sonnet-5-5", "maxTokens": 200_000})))).is_empty());
         assert_eq!(ctx(&n.on_out(&answer("claude-sonnet-5-5", 98))), [(100, 200_000, Some(0.5))]);
-        // 표기가 달라도 (`[1m]` 같은 창 표시): 뗀 이름으로 맞댄다 (합치기 전 검토 R1)
+        // 표기가 달라도 (`[1m]` 같은 창 표시): 뗀 이름으로 맞댄다
         let mut n = norm();
         assert!(n.on_out(&window(json!({"model": "claude-opus-5-5[1m]", "rawMaxTokens": 1_000_000}))).is_empty());
         assert_eq!(ctx(&n.on_out(&answer("claude-opus-5-5", 8))), [(10, 1_000_000, None)]);
@@ -1869,7 +1869,7 @@ mod tests {
         assert!(n.on_out(&window(json!({"model": "claude-opus-5-5", "rawMaxTokens": 1_000_000}))).is_empty());
         assert_eq!(ctx(&n.on_out(&answer("claude-opus-5-5[1m]", 8))), [(10, 1_000_000, None)]);
         assert_eq!((base_model("claude-opus-5-5[1m]"), base_model("opus"), base_model("[x]")), ("claude-opus-5-5", "opus", "[x]"));
-        // `/model`로 `[1m]` 판에 바꾼 뒤 다시 물은 답: 뗀 이름의 창도 새 값 (다시 본 검토 N2)
+        // `/model`로 `[1m]` 판에 바꾼 뒤 다시 물은 답: 뗀 이름의 창도 새 값
         let mut n = norm();
         n.on_out(&window(json!({"model": "claude-opus-5-5", "rawMaxTokens": 200_000})));
         assert_eq!(ctx(&n.on_out(&answer("claude-opus-5-5", 8))), [(10, 200_000, None)]);
@@ -1937,7 +1937,7 @@ mod tests {
         }
     }
 
-    /// 로드맵 U-c: `rate_limit_info`의 칸 그대로, 창은 `five_hour`·`seven_day`·나머지 이름순 (줄 모양은 Claude Code 2.1.32x 실제 기록)
+    /// `rate_limit_info`의 칸 그대로, 창은 `five_hour`·`seven_day`·나머지 이름순 (줄 모양은 Claude Code 2.1.32x 실제 기록)
     #[test]
     fn rate_limit_keeps_every_window_in_a_fixed_order() {
         let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1794733800,"rateLimitType":"five_hour","overageStatus":"rejected","overageDisabledReason":"org_level_disabled_until","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.09,"resetsAt":1794733800,"status":"allowed"},"seven_day":{"utilization":0.22,"resetsAt":1795021200,"status":"allowed"}}},"uuid":"u","session_id":"s"}"#;
@@ -1972,7 +1972,7 @@ mod tests {
         patches(outs).into_iter().map(|p| (p.model, p.model_name)).filter(|(m, n)| m.is_some() || n.is_some()).collect()
     }
 
-    /// 로드맵 U-c: 머리줄의 모델 표시 이름 = `initialize` 답 `models[]`에서 `init` 모델의 `displayName` (`resolvedModel`이나 `value`가
+    /// 머리줄의 모델 표시 이름 = `initialize` 답 `models[]`에서 `init` 모델의 `displayName` (`resolvedModel`이나 `value`가
     /// 같은 줄, `default` 줄은 맨 나중에). 둘 중 어느 것이 먼저 와도, 모델이 바뀌면 다시, 이름이 없는 모델이면 이름 없이 모델만
     #[test]
     fn model_name_from_initialize_models() {
@@ -2014,7 +2014,7 @@ mod tests {
         assert_eq!(model_names(&n.on_out(&init("claude-opus-5-5"))), [(s("claude-opus-5-5"), None)]);
     }
 
-    /// 로드맵 U-c: 머리줄의 모델 = CLI가 알린 지금 답하는 모델. plan 모드에서 Claude Code는 별칭 규칙으로 답하는 모델을 바꾸는데
+    /// 머리줄의 모델 = CLI가 알린 지금 답하는 모델. plan 모드에서 Claude Code는 별칭 규칙으로 답하는 모델을 바꾸는데
     /// (haiku로 띄워도 sonnet이 답한다) `-p`의 `init`은 그대로 haiku다 (2.1.325로 확인): 본 에이전트의 답이 쓴 모델이 이기고, `init`은
     /// 그 프로세스의 앞 `init`과 달라졌을 때만(`/model`), 둘 다 없으면 `get_settings` 답의 `applied.model`
     #[test]
@@ -2067,7 +2067,7 @@ mod tests {
         assert!(model_names(&n.on_out(&settings("claude-opus-5-5"))).is_empty());
     }
 
-    /// 합치기 전 검토 R3: `/model` 뒤 다시 물은 `get_settings`의 `applied.model`이 앞 답과 달라졌으면 `init`의 모델이 바뀐 것처럼
+    /// `/model` 뒤 다시 물은 `get_settings`의 `applied.model`이 앞 답과 달라졌으면 `init`의 모델이 바뀐 것처럼
     /// 그 모델로 (다음 질문의 `init`까지 옛 모델이 남지 않게). plan 모드에서 답한 모델은 그대로: 그때 `applied.model`은 바뀌지 않는다
     #[test]
     fn a_changed_applied_model_shows_at_once() {
@@ -2228,8 +2228,8 @@ mod tests {
         }
     }
 
-    /// ADR-0023 시험: 녹음해 둔 claude 출력 전부를 돌려, 모든 줄이 이벤트가 되거나 예외 목록(is_listed)에 드는지 본다.
-    /// 흘려 받은 글·생각 조각을 이은 것이 최종 메시지의 블록과 같은지도 본다 (예외 4 "같은 내용"의 근거)
+    /// 녹음해 둔 claude 출력 전부를 돌려, 모든 줄이 이벤트가 되거나 예외 목록(is_listed)에 드는지 본다.
+    /// 흘려 받은 글·생각 조각을 이은 것이 최종 메시지의 블록과 같은지도 본다 (예외 목록 "같은 내용"의 근거)
     #[test]
     fn every_recorded_line_is_an_event_or_listed() {
         use std::collections::BTreeMap;
@@ -2346,7 +2346,7 @@ mod tests {
         let [B::ToolCallUpdate(u)] = evs.as_slice() else { panic!("{evs:?}") };
         assert_eq!(u.content.as_ref().unwrap()[0], tools::text_content(long), "자르지 않는다");
         assert!(u.raw_output.is_none());
-        // ToolSearch: tool_reference 조각 → 원래 내용 전부를 rawOutput에 (기록 3번, 전에는 빈 결과로 보였다)
+        // ToolSearch: tool_reference 조각 → 원래 내용 전부를 rawOutput에 (전에는 빈 결과로 보였다)
         let content = json!([{"type": "tool_reference", "tool_name": "WebFetch"}, {"type": "text", "text": "불러왔다"}]);
         let evs = one(&mut n, json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t2", "content": content.clone()}]}}));
         let [B::ToolCallUpdate(u)] = evs.as_slice() else { panic!("{evs:?}") };
@@ -2354,14 +2354,14 @@ mod tests {
         assert_eq!(u.content.as_ref().unwrap().len(), 1, "글 조각은 내용으로");
     }
 
-    /// 로드맵 P4-4: `--replay-user-messages`의 되돌림. Claude Code 2.1.322 실제 녹화 (쉬던 세션이 다른 Claude 세션의 `SendMessage`로 턴을 연다)
+    /// `--replay-user-messages`의 되돌림. Claude Code 2.1.322 실제 녹화 (쉬던 세션이 다른 Claude 세션의 `SendMessage`로 턴을 연다)
     #[test]
     fn replayed_peer_message_is_shown_and_own_echo_is_not() {
         use porchr_proto::AgentOutputKind as K;
         let outs = run("peer_message");
         let evs = events(&outs);
         let outputs: Vec<&AgentOutput> = evs.iter().filter_map(|e| if let B::AgentOutput(a) = e { Some(a) } else { None }).collect();
-        // porchr가 보낸 첫 질문의 되돌림은 이벤트가 되지 않는다 (같은 내용). 되돌림에서 나온 것은 받은 글 하나뿐 (검토 R3: 이름표가 아니라 원래 줄로 본다)
+        // porchr가 보낸 첫 질문의 되돌림은 이벤트가 되지 않는다 (같은 내용). 되돌림에서 나온 것은 받은 글 하나뿐 (이름표가 아니라 원래 줄로 본다)
         let replayed: Vec<_> = outputs.iter().filter(|a| a.raw["isReplay"] == true).collect();
         assert_eq!(replayed.len(), 1, "{outputs:?}");
         assert!(!outputs.iter().any(|a| a.text.as_deref().is_some_and(|t| t.contains("Reply with just the word: ready"))), "보낸 질문이 겹쳐 보인다");
@@ -2378,7 +2378,7 @@ mod tests {
         assert_eq!(ends.len(), 2);
         assert!(ends[0] < peer_at && peer_at < ends[1]);
         assert!(evs[peer_at..].iter().any(|e| matches!(e, B::AgentMessageChunk(_))));
-        // command_lifecycle(줄 서 있던 글을 꺼내고 끝낸 신호, 글 없음)는 상태 신호다: 이벤트가 되지 않는다 (점검 B 고칠 것 3, 로드맵 P4-4b)
+        // command_lifecycle(줄 서 있던 글을 꺼내고 끝낸 신호, 글 없음)는 상태 신호다: 이벤트가 되지 않는다
         assert!(!outputs.iter().any(|a| a.source == "command_lifecycle"), "{outputs:?}");
         assert_eq!(outputs.iter().filter(|a| a.kind == K::Unlisted).count(), 0, "{outputs:?}");
     }
@@ -2398,7 +2398,7 @@ mod tests {
             [B::AgentOutput(a)] => (a.kind, a.text.clone()),
             other => panic!("{other:?}"),
         };
-        // porchr가 보내지 않은 되돌림은 보인다 (검토 R1: 로컬 명령 출력은 인자와 상관없이 되돌림 표시가 붙어 온다)
+        // porchr가 보내지 않은 되돌림은 보인다 (로컬 명령 출력은 인자와 상관없이 되돌림 표시가 붙어 온다)
         assert_eq!(shown(&one(&mut n, replay("글", json!({})))), (K::CliText, Some("글".into())));
         // 보낸 글의 되돌림은 같은 내용
         note_sent(&n.sent, "글");
@@ -2427,7 +2427,7 @@ mod tests {
         let [B::AgentOutput(a)] = evs.as_slice() else { panic!("{evs:?}") };
         assert_eq!((a.kind, a.text.as_deref()), (K::PeerMessage, Some("틀\n글")));
         assert_eq!(a.meta.as_ref().unwrap()["porchr"]["peer"], json!({"cli": "Claude Code", "from": "uds:/x.sock"}));
-        // 같은 세션 안 백그라운드 서브에이전트가 보낸 글·끝 보고 (검토 R5)
+        // 같은 세션 안 백그라운드 서브에이전트가 보낸 글·끝 보고
         let evs = one(&mut n, replay("보고", json!({"isSynthetic": true, "origin": {"kind": "peer", "from": "agent:a1", "name": "검토", "senderTaskId": "a1", "handback": true, "body": "보고"}})));
         let [B::AgentOutput(a)] = evs.as_slice() else { panic!("{evs:?}") };
         assert_eq!(a.meta.as_ref().unwrap()["porchr"]["peer"], json!({"cli": "Claude Code", "name": "검토", "from": "agent:a1", "task": "a1", "handback": true}));
@@ -2439,7 +2439,7 @@ mod tests {
         assert!(one(&mut n, echo).is_empty());
     }
 
-    /// 검토 R1: 이 묶음 전(인자 없이) 녹음한 `/compact`의 로컬 명령 출력 줄은 되돌림 표시가 붙어 있다. 그래도 보인다
+    /// 전에(인자 없이) 녹음한 `/compact`의 로컬 명령 출력 줄은 되돌림 표시가 붙어 있다. 그래도 보인다
     #[test]
     fn local_command_output_marked_as_replay_stays_visible() {
         use porchr_proto::AgentOutputKind as K;
@@ -2510,7 +2510,7 @@ mod tests {
         assert!(matches!(evs.last(), Some(B::TurnEnded(t)) if t.errors.is_none()));
     }
 
-    /// 녹화에서 나온 ACP 종류 이벤트를 모두 ACP SDK로 읽고 다시 써서 같은지 본다 (ADR-0014)
+    /// 녹화에서 나온 ACP 종류 이벤트를 모두 ACP SDK로 읽고 다시 써서 같은지 본다
     #[test]
     fn all_recorded_acp_events_match_acp_v1() {
         use agent_client_protocol_schema::v1 as acp;
@@ -2575,7 +2575,7 @@ mod tests {
         outs.iter().filter_map(|o| if let Out::Event(B::SessionState(p)) = o { Some(p.clone()) } else { None }).collect()
     }
 
-    /// 백그라운드 작업 목록 (로드맵 8b3). 줄 모양은 이 Mac 기록(Claude Code 2.1.319)에서 옮겼다
+    /// 백그라운드 작업 목록. 줄 모양은 이 Mac 기록(Claude Code 2.1.319)에서 옮겼다
     #[test]
     fn background_tasks_follow_the_list_with_tool_and_progress() {
         let mut n = norm();
@@ -2653,7 +2653,7 @@ mod tests {
         assert_eq!(recorded_task_lists("background_tasks"), vec![vec![b.clone()], vec![b.clone(), a], vec![b, a2.clone()], vec![a2], vec![]]);
     }
 
-    /// 사용량 한도 (로드맵 P4-4b, porchr#1): 2026-11-11 실제 porchr 세션(Claude Code 2.1.322)이 5시간 한도에 걸린 세 줄을 줄인 모양.
+    /// 사용량 한도 (porchr#1): 2026-11-11 실제 porchr 세션(Claude Code 2.1.322)이 5시간 한도에 걸린 세 줄을 줄인 모양.
     /// rejected → 한도 오류의 합성 assistant 메시지 → 오류 결과. 그 턴의 `turn_ended` 바로 앞에 한도를 알린다
     #[test]
     fn usage_limit_turn_is_reported_before_turn_end() {
@@ -2701,11 +2701,11 @@ mod tests {
         n.on_out(&settings(json!([{"source": "userSettings", "settings": {"autoContinueAtUsageLimit": true}}])));
         n.on_out(&limited);
         assert!(n.on_out(&result).iter().any(|o| matches!(o, Out::UsageLimited(h) if h.cli_setting == Some(true))));
-        // 사용자 false라도 관리 설정 true가 이긴다 (덮어쓰는 차례), 프로젝트의 true는 켜지 못한다 (검토 R7)
+        // 사용자 false라도 관리 설정 true가 이긴다 (덮어쓰는 차례), 프로젝트의 true는 켜지 못한다
         assert_eq!(auto_continue_setting(&json!([{"source": "userSettings", "settings": {"autoContinueAtUsageLimit": false}}, {"source": "policySettings", "settings": {"autoContinueAtUsageLimit": true}}])), Some(true));
         assert_eq!(auto_continue_setting(&json!([{"source": "userSettings", "settings": {"autoContinueAtUsageLimit": false}}, {"source": "projectSettings", "settings": {"autoContinueAtUsageLimit": true}}])), Some(false));
         assert_eq!(auto_continue_setting(&json!([{"source": "localSettings", "settings": {"autoContinueAtUsageLimit": true}}])), None);
-        // 사용량 한도가 아닌 429는 한도로 보지 않는다 (검토 R6)
+        // 사용량 한도가 아닌 429는 한도로 보지 않는다
         let mut other429 = limited.clone();
         other429["api_error"] = json!("rate_limit_error");
         other429["api_error_params"] = json!({});
@@ -2715,7 +2715,7 @@ mod tests {
         assert!(!n.on_out(&plain).iter().any(|o| matches!(o, Out::UsageLimited(_))), "다른 429");
     }
 
-    /// effort (로드맵 8b3): `get_settings` 답의 `applied.effort`만 믿는다. 답 모양은 실제 claude 2.1.319로 확인했다 (2026-11-10)
+    /// effort: `get_settings` 답의 `applied.effort`만 믿는다. 답 모양은 실제 claude 2.1.319로 확인했다 (2026-11-10)
     #[test]
     fn effort_comes_from_get_settings_answer() {
         let asks = Arc::new(AtomicU8::new(0));
@@ -2729,11 +2729,11 @@ mod tests {
         assert!(patches(&n.on_out(&answer(json!({"model": "m"})))).iter().all(|p| p.effort.is_none()), "effort 칸을 모르는 CLI는 모르는 것");
         // 이 CLI가 get_settings를 모르면 오류 답: 조용하다 (제어 줄)
         assert!(n.on_out(&json!({"type": "control_response", "response": {"subtype": "error", "request_id": "porchr-get-settings-2", "error": "get_settings is not available on this connection"}})).is_empty());
-        // `/effort`·`/model` 질문 뒤 턴 끝 둘에서 다시 묻는다 (먼저 온 것이 Claude Code가 스스로 연 턴일 수 있다, 검토 R1)
+        // `/effort`·`/model` 질문 뒤 턴 끝 둘에서 다시 묻는다 (먼저 온 것이 Claude Code가 스스로 연 턴일 수 있다)
         let result = json!({"type": "result", "subtype": "success", "is_error": false, "num_turns": 0, "result": "Set effort level to medium (this session only)"});
         assert!(!n.on_out(&result).iter().any(|o| matches!(o, Out::Request(_))));
         asks.store(SETTINGS_ASKS, Ordering::SeqCst);
-        // 문맥 창 크기도 같이 다시 묻는다 (로드맵 U-g: `/model`이면 모델이 바뀌었다)
+        // 문맥 창 크기도 같이 다시 묻는다 (`/model`이면 모델이 바뀌었다)
         let requests = |outs: Vec<Out>| outs.into_iter().filter_map(|o| if let Out::Request(r) = o { Some(r) } else { None }).collect::<Vec<_>>();
         assert_eq!(requests(n.on_out(&result)), [GET_SETTINGS, GET_CONTEXT_USAGE]);
         assert_eq!(requests(n.on_out(&result)), [GET_SETTINGS, GET_CONTEXT_USAGE], "둘째 턴 끝에도");
@@ -2757,13 +2757,13 @@ mod tests {
         let r = porchr_request(GET_SETTINGS);
         assert_eq!(r["request"], json!({"subtype": "get_settings"}));
         assert!(r["request_id"].as_str().unwrap().starts_with("porchr-get-settings-"));
-        // 문맥 창 크기는 summary만 (full은 토큰 세기 API를 부른다, 로드맵 U-g)
+        // 문맥 창 크기는 summary만 (full은 토큰 세기 API를 부른다)
         let r = porchr_request(GET_CONTEXT_USAGE);
         assert_eq!(r["request"], json!({"subtype": "get_context_usage", "detail": "summary"}));
         assert!(r["request_id"].as_str().unwrap().starts_with(CONTEXT_USAGE_RID));
     }
 
-    /// 로드맵 U-b: `initialize` 답의 `current_permission_mode`는 첫 턴 전의 머리줄 모드 (그 뒤 첫 `init`은 같은 모드를 다시 내지 않는다,
+    /// `initialize` 답의 `current_permission_mode`는 첫 턴 전의 머리줄 모드 (그 뒤 첫 `init`은 같은 모드를 다시 내지 않는다,
     /// `mcp_status` 답과 같은 식). `session_title_changed`는 글 없는 상태 신호이고 코어에 알린다
     #[test]
     fn initialize_mode_and_title_signal() {
@@ -2928,7 +2928,7 @@ mod tests {
         assert_eq!(turn_chars(&n.on_out_at(&frame("message_stop"), t0 + ms(80))), [12], "0 + 3 × 4 > 9, 메시지가 끝나도 낸다");
     }
 
-    /// 검토 R3: 서브에이전트의 메시지 틀은 본 메시지의 셈(메시지·블록 시작 값, 짐작)을 바꾸지 않고, 그 블록·메시지 끝에 밀린 값을 내지 않는다
+    /// 서브에이전트의 메시지 틀은 본 메시지의 셈(메시지·블록 시작 값, 짐작)을 바꾸지 않고, 그 블록·메시지 끝에 밀린 값을 내지 않는다
     #[test]
     fn turn_chars_subagent_frames_do_not_touch_the_main_message() {
         let t0 = Instant::now();

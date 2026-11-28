@@ -1,36 +1,36 @@
-//! Claude Code 어댑터 (ADR-0002, ADR-0014). 설치된 `claude` CLI를 stream-json으로 띄운다.
+//! Claude Code 어댑터. 설치된 `claude` CLI를 stream-json으로 띄운다.
 //!
 //! - 실행 명령: `claude -p --input-format stream-json --output-format stream-json --verbose
 //!   --include-partial-messages --permission-prompt-tool stdio [--permission-mode M] (--session-id ID | --resume ID)`
-//! - 권한 모드는 사용자가 켰을 때만 넘긴다. 아니면 Claude settings.json이 정한다 (ADR-0009)
+//! - 권한 모드는 사용자가 켰을 때만 넘긴다. 아니면 Claude settings.json이 정한다
 //! - `--prompt-suggestions true` (설정 `[claude] prompt_suggestions`, 기본 켬): 턴 끝에 `prompt_suggestion`(다음 질문 짐작)이 온다
 //! - 띄우자마자 제어 요청 `initialize`를 보내 슬래시 명령의 설명·인자 힌트·별칭을 받는다 (`init`에는 이름만 온다)
-//! - porchr MCP 서버(맥락 보드, ADR-0020): `--mcp-config <인라인 JSON>`으로 붙이고 그 도구는 `--allowedTools`로 묻지 않게 한다.
+//! - porchr MCP 서버(맥락 보드): `--mcp-config <인라인 JSON>`으로 붙이고 그 도구는 `--allowedTools`로 묻지 않게 한다.
 //!   로컬 stdio 서버라 claude가 첫 턴 전에 기다려 붙인다 (실제 claude로 확인했다)
 //! - 띄운 뒤 1·3·8초에 제어 요청 `mcp_status`를 보내 MCP 연결 상태를 고친다 (`init`은 턴을 시작할 때만 와서 첫 턴의 pending이 남는다)
 //! - 띄우자마자, 그리고 `/effort`·`/model` 질문 뒤 턴 끝 둘(먼저 끝나는 것이 Claude Code가 스스로 연 턴일 수 있다)과 `init`의 모델이 바뀌면 제어 요청 `get_settings`를 보내
-//!   다음 메시지가 쓸 effort(`applied.effort`)를 받는다. `init`에는 effort가 없다 (로드맵 8b3)
+//!   다음 메시지가 쓸 effort(`applied.effort`)를 받는다. `init`에는 effort가 없다
 //! - 같은 때 제어 요청 `get_context_usage {detail: "summary"}`도 보내 문맥 창 크기(`rawMaxTokens`)를 먼저 안다: 머리줄 ctx가 첫 답부터 보인다
-//!   (로드맵 U-g, porchr#13. 전에는 턴 끝 `result.modelUsage[].contextWindow`에서만 배워 첫 턴이 끝나야 보였다)
-//! - 띄울 때마다 porchr가 더한 것(인자 갈래, 뺀 환경 변수 이름, MCP 서버·안내 글)을 `agent_launch`로 남긴다 (ADR-0023)
+//!   (porchr#13. 전에는 턴 끝 `result.modelUsage[].contextWindow`에서만 배워 첫 턴이 끝나야 보였다)
+//! - 띄울 때마다 porchr가 더한 것(인자 갈래, 뺀 환경 변수 이름, MCP 서버·안내 글)을 `agent_launch`로 남긴다
 //! - 턴 끝(`result`)마다 그 턴의 `session_id`를 코어에 알린다 (`conversation`). `/clear`(별칭 `/reset`·`/new`) 뒤에는 Claude가 같은
-//!   프로세스에서 새 id로 새 대화를 열어 그 턴의 `result`부터 새 id가 온다: 코어가 그 턴 끝에서 새 세션으로 가른다 (ADR-0033).
+//!   프로세스에서 새 id로 새 대화를 열어 그 턴의 `result`부터 새 id가 온다: 코어가 그 턴 끝에서 새 세션으로 가른다.
 //!   그 턴의 `conversation_reset.trigger`도 같이 알린다
 //! - 턴 끝(`result`)마다 그 턴의 토큰을 `turn_ended.tokens`로 낸다 (porchr#28, `tokens.rs`): `model_usage_since_last_result`(모델마다,
 //!   서브에이전트 몫도), 그 칸이 없는 옛 판은 `usage`(본 고리만). 토큰 합을 모르던 코어가 쓴 세션은 코어가 원본으로 같은 셈을 다시 한다
-//! - 코어가 묻고 답을 기다리는 제어 요청 (로드맵 U-b, `AgentProcess::control`): `file_suggestions`(입력창 `@` 후보, 사용자가 칠 때),
+//! - 코어가 묻고 답을 기다리는 제어 요청 (`AgentProcess::control`): `file_suggestions`(입력창 `@` 후보, 사용자가 칠 때),
 //!   `set_permission_mode`(Shift+Tab, 사용자가 누를 때), `generate_session_title`(첫 질문을 보낼 때 한 번, persist), `rename_session`
 //!   (사용자가 이름을 바꿀 때, 프로세스가 없었으면 띄운 뒤). 요청 id마다 기다리고 읽는 쪽이 그 답을 넘긴다 (원본에는 그대로 남는다).
 //!   `initialize` 답의 `current_permission_mode`는 첫 턴 전의 머리줄 권한 모드, `system/session_title_changed`는 코어에 알린다
 //! - 표준 에러 줄은 `agent_output`(stderr)으로 낸다
 //! - 멈춘 턴 되감기 (porchr#27): 코어가 되감기로 정한 턴이면 그 턴의 사용자 글의 되돌림 uuid로 `rewind_conversation`을 보낸다 (그 uuid는
 //!   마지막으로 보낸 글의 되돌림을 볼 때 기억한다, `normalize::Sent`). 되돌림을 아직 못 봤거나 그 뒤 다른 글을 보냈으면 보내지 않는다
-//! - fork (ADR-0038): `--resume <앞 대화> --fork-session --session-id <새 대화 = porchr 세션 id>`. 이어받은 세션은 띄우자마자 제어 요청
+//! - fork: `--resume <앞 대화> --fork-session --session-id <새 대화 = porchr 세션 id>`. 이어받은 세션은 띄우자마자 제어 요청
 //!   `export_conversation`으로 앞 대화를 받는다 (코어가 묻는다)
 //! - Claude Code 자기 기록(`projects/`·`sessions/`)은 읽기만 한다 (`history.rs`): 이어받기 목록, 이어 가기 전의 문
 //! - 쓰지 않는 것: `--bare` (OAuth를 안 읽는다)
 
-// 글 두 언어 (ADR-0028·0032): locales/*.yml, 고르는 것은 porchr_core::lang (코어와 같은 프로세스의 값)
+// 글 두 언어: locales/*.yml, 고르는 것은 porchr_core::lang (코어와 같은 프로세스의 값)
 rust_i18n::i18n!("locales", fallback = "en");
 
 #[macro_use]
@@ -60,11 +60,11 @@ use tokio::sync::{mpsc, Notify};
 /// `claude --permission-mode`가 받는 값 (Claude Code 2.1.316 `--help`). settings.json의 "default"는 여기 없다
 pub const PERMISSION_MODES: &[&str] = &["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"];
 
-/// Claude Code 터미널의 Shift+Tab 차례 (2.1.323, 로드맵 U-b). bypass는 그렇게 띄운 프로세스만, auto는 계정에서 켜졌을 때만 되고
+/// Claude Code 터미널의 Shift+Tab 차례 (2.1.323). bypass는 그렇게 띄운 프로세스만, auto는 계정에서 켜졌을 때만 되고
 /// 그것은 CLI가 정한다 (안 되면 `set_permission_mode`를 거절한다 → 코어가 건너뛴다). 차례 밖(`dontAsk`)이면 다음은 `default`
 pub const PERMISSION_MODE_CYCLE: &[&str] = &["default", "acceptEdits", "plan", "bypassPermissions", "auto"];
 
-/// bypass 경고 (ADR-0024 P4): Claude Code가 대화형으로 bypass를 켤 때 띄우는 창의 글 그대로. `-p`에서는 이 창이 뜨지 않아
+/// bypass 경고: Claude Code가 대화형으로 bypass를 켤 때 띄우는 창의 글 그대로. `-p`에서는 이 창이 뜨지 않아
 /// porchr의 처음 실행 창이 대신 전한다. Claude Code 2.1.319 실행 파일의 `BypassPermissionsModeDialog`에서 옮겼다
 /// (2026-11-07). 버전이 바뀌면 다시 본다
 const BYPASS_WARNING_FROM: &str = "Claude Code 2.1.319";
@@ -137,8 +137,8 @@ const MCP_STATUS_AT: [u64; 3] = [1, 3, 8];
 const RUN_ARGS: [&str; 9] =
     ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"];
 
-/// 표준 입력의 user 메시지를 표준 출력에 되돌리게 하는 인자 (늘 넘긴다, 로드맵 P4-4). 다른 Claude 세션이 `SendMessage`로 보낸 글도
-/// 이 되돌림(`origin.kind = "peer"`)으로만 출력에 실린다 [조사: Claude Code 2.1.322]. 없으면 받은 글이 보이지 않는다 (ADR-0035 결정 10).
+/// 표준 입력의 user 메시지를 표준 출력에 되돌리게 하는 인자 (늘 넘긴다). 다른 Claude 세션이 `SendMessage`로 보낸 글도
+/// 이 되돌림(`origin.kind = "peer"`)으로만 출력에 실린다 [조사: Claude Code 2.1.322]. 없으면 받은 글이 보이지 않는다.
 /// porchr가 보낸 것의 되돌림(질문·권한 답)은 normalize.rs가 같은 내용으로 본다
 const REPLAY_ARGS: [&str; 1] = ["--replay-user-messages"];
 
@@ -165,7 +165,7 @@ fn launch_args(spec: &SpawnSpec) -> Vec<LaunchArgs> {
     if let Some(mode) = &spec.permission_mode {
         groups.push(LaunchArgs { origin: spec.permission_origin, ..group("permission_mode", ["--permission-mode", mode]) });
     }
-    // bypass로 정한 세션을 세션 안에서 바꾼 모드로 다시 띄운다: bypass는 켜지 않고 Shift+Tab 차례에만 남긴다 (로드맵 U-b3. 그렇게 띄운
+    // bypass로 정한 세션을 세션 안에서 바꾼 모드로 다시 띄운다: bypass는 켜지 않고 Shift+Tab 차례에만 남긴다 (그렇게 띄운
     // 프로세스만 bypass로 바꿀 수 있다: 이것이 없으면 그 세션은 bypass로 돌아갈 길이 없다)
     if let Some((chosen, origin)) = &spec.chosen_permission_mode {
         if chosen == "bypassPermissions" && spec.permission_mode.as_deref() != Some("bypassPermissions") {
@@ -178,7 +178,7 @@ fn launch_args(spec: &SpawnSpec) -> Vec<LaunchArgs> {
     if let Some(m) = &spec.mcp {
         groups.extend(mcp_args(m));
     }
-    // 세션 id와 같다. 다른 것은 `/clear`가 섞인 옛 세션의 마지막 대화, 이어받은 세션(그 대화)뿐이다 (ADR-0033·0038).
+    // 세션 id와 같다. 다른 것은 `/clear`가 섞인 옛 세션의 마지막 대화, 이어받은 세션(그 대화)뿐이다.
     // fork면 앞 대화를 이어받은 새 대화를 porchr 세션 id로 연다
     match &spec.fork_from {
         Some(from) => groups.push(group("session", ["--resume", from, "--fork-session", "--session-id", &spec.agent_session_id])),
@@ -215,7 +215,7 @@ fn child_env(from: impl Iterator<Item = (OsString, OsString)>, pass_env: &[Strin
     ChildEnv { vars, removed, passed }
 }
 
-/// `agent_launch` 이벤트 (ADR-0023)
+/// `agent_launch` 이벤트
 fn launch_record(bin: &str, spec: &SpawnSpec, args: Vec<LaunchArgs>, env: &ChildEnv) -> AgentLaunch {
     AgentLaunch {
         agent: "claude".into(),
@@ -290,7 +290,7 @@ impl AgentAdapter for ClaudeAdapter {
         if mode == "default" { "manual" } else { mode }.to_string()
     }
 
-    /// 계획 모드 sub는 계획만 세우고 일을 하지 못한다 (로드맵 U-b3)
+    /// 계획 모드 sub는 계획만 세우고 일을 하지 못한다
     fn sub_inherits_permission_mode(&self, mode: &str) -> bool {
         mode != "plan"
     }
@@ -406,7 +406,7 @@ impl AgentAdapter for ClaudeAdapter {
         if let Err(e) = process.request_initialize() {
             porchr_core::plog!("{}", t!("claude.initialize_failed", id = spec.session_id, error = format!("{e:#}")));
         }
-        // effort (로드맵 8b3)와 문맥 창 크기 (로드맵 U-g). 못 보냈으면 initialize도 못 보낸 것이라 위에서 남겼다
+        // effort와 문맥 창 크기. 못 보냈으면 initialize도 못 보낸 것이라 위에서 남겼다
         let _ = process.request_settings();
         let _ = process.request_context_usage();
         process.spawn_mcp_status(&MCP_STATUS_AT);
@@ -416,7 +416,7 @@ impl AgentAdapter for ClaudeAdapter {
 
 #[cfg(test)]
 mod i18n_tests {
-    // 번역 파일 검사: 두 언어·같은 %{이름}·쓰는 키가 다 있다·쓰지 않는 키 없음 (ADR-0028)
+    // 번역 파일 검사: 두 언어·같은 %{이름}·쓰는 키가 다 있다·쓰지 않는 키 없음
     porchr_client::i18n_check_tests!();
 }
 
@@ -437,7 +437,7 @@ mod tests {
         }
     }
 
-    /// 로드맵 U-b3: bypass로 정한 세션을 바꾼 모드로 띄우면 bypass를 켜지 않고 고를 수만 있게 (`--allow-dangerously-skip-permissions`,
+    /// bypass로 정한 세션을 바꾼 모드로 띄우면 bypass를 켜지 않고 고를 수만 있게 (`--allow-dangerously-skip-permissions`,
     /// 출처는 정한 모드의 출처). 정한 모드가 bypass가 아니거나 bypass로 띄우면 없다
     #[test]
     fn a_bypass_session_resumed_in_another_mode_can_pick_bypass_again() {
@@ -465,7 +465,7 @@ mod tests {
         assert!(!a.sub_inherits_permission_mode("plan") && a.sub_inherits_permission_mode("acceptEdits"), "계획 모드는 sub가 이어받지 않는다");
     }
 
-    /// 로드맵 U-b2: CLI가 알린 모드를 다시 띄울 때 넘기는 이름. `--permission-mode`는 `default`를 받지 않는다 (2.1.325 `claude --help`)
+    /// CLI가 알린 모드를 다시 띄울 때 넘기는 이름. `--permission-mode`는 `default`를 받지 않는다 (2.1.325 `claude --help`)
     #[test]
     fn modes_the_cli_reports_go_back_as_launch_names() {
         use porchr_core::adapter::AgentAdapter;
@@ -476,7 +476,7 @@ mod tests {
         assert_eq!(a.canonical_permission_mode(&a.launch_permission_mode("default")), "default", "오간다");
     }
 
-    /// ADR-0038: fork면 `--resume <앞 대화> --fork-session --session-id <새 대화>` (갈래 session 하나), 이어가기·새로는 그대로
+    /// fork면 `--resume <앞 대화> --fork-session --session-id <새 대화>` (갈래 session 하나), 이어가기·새로는 그대로
     #[test]
     fn a_fork_resumes_the_old_conversation_into_the_new_id() {
         let spec = SpawnSpec {
@@ -500,7 +500,7 @@ mod tests {
         let env = child_env(std::iter::empty(), &[]);
         let asks = launch_record("claude", &spec, launch_args(&spec), &env).control_requests;
         assert!(asks.contains(&"export_conversation".to_string()));
-        // 로드맵 U-g: 문맥 창 크기(띄울 때 늘)와 구독 사용률(코어가 물을 때)도 적는다 (ADR-0023)
+        // 문맥 창 크기(띄울 때 늘)와 구독 사용률(코어가 물을 때)도 적는다
         assert!(asks.contains(&"get_context_usage".to_string()) && asks.contains(&"get_usage".to_string()), "{asks:?}");
     }
 
@@ -545,10 +545,10 @@ mod tests {
         let names: Vec<&str> = groups.iter().map(|g| g.group.as_str()).collect();
         assert_eq!(names, ["run", "replay_user_messages", "permission_mode", "prompt_suggestions", "mcp_config", "allowed_tools", "session"]);
         assert_eq!(groups[0].args[0], "-p");
-        assert_eq!(groups[1].args, ["--replay-user-messages"], "받은 세션끼리 메시지가 출력에 실리게 (로드맵 P4-4)");
+        assert_eq!(groups[1].args, ["--replay-user-messages"], "받은 세션끼리 메시지가 출력에 실리게");
         assert_eq!(groups[2].origin, Some(porchr_proto::ValueOrigin::Setup), "권한 모드 갈래에 정한 곳");
         assert!(groups.iter().filter(|g| g.group != "permission_mode").all(|g| g.origin.is_none()));
-        assert_eq!(groups.last().unwrap().args, ["--resume", "c2"], "이어갈 대화는 세션의 대화 id (ADR-0033)");
+        assert_eq!(groups.last().unwrap().args, ["--resume", "c2"], "이어갈 대화는 세션의 대화 id");
         let vars = [("PATH", "/bin"), ("ANTHROPIC_API_KEY", "비밀"), ("ANTHROPIC_BASE_URL", "http://proxy"), ("CLAUDECODE", "1")]
             .into_iter()
             .map(|(k, v)| (OsString::from(k), OsString::from(v)));

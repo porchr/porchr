@@ -1,10 +1,10 @@
-//! 처음 실행 창 (ADR-0024): 에이전트마다 어떤 권한 모드로 띄울지. 답은 코어가 state 폴더에 두고 RPC로 읽고 쓴다.
-//! 어느 UI도 특별하지 않다 (PHILOSOPHY.md 10번): porchr-ui의 창, porchr-nvim `<leader>ap`, `porchr setup`이 같은 RPC를 쓴다
+//! 처음 실행 창: 에이전트마다 어떤 권한 모드로 띄울지. 답은 코어가 state 폴더에 두고 RPC로 읽고 쓴다.
+//! 어느 UI도 특별하지 않다 (모든 UI는 코어의 클라이언트다): porchr-ui의 창, porchr-nvim `<leader>ap`, `porchr setup`이 같은 RPC를 쓴다
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// 창의 답 셋 (ADR-0024 P1). 순서는 더 묻는 쪽부터. 에이전트 CLI의 값으로 바꾸는 것은 어댑터다
+/// 창의 답 셋. 순서는 더 묻는 쪽부터. 에이전트 CLI의 값으로 바꾸는 것은 어댑터다
 pub const SETUP_CHOICES: [&str; 3] = ["manual", "auto", "bypass"];
 
 /// `setup.get`·`setup.set`의 결과, `setup.changed` 알림
@@ -59,7 +59,7 @@ pub struct PermissionChoice {
     pub mode: String,
     /// 그 모드가 하는 일 한 줄 (porchr의 말)
     pub description: String,
-    /// 에이전트 자신의 경고 (bypass. `-p`에서는 에이전트의 경고 창이 뜨지 않아 이 창이 전한다, ADR-0024 P4)
+    /// 에이전트 자신의 경고 (bypass. `-p`에서는 에이전트의 경고 창이 뜨지 않아 이 창이 전한다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_warning: Option<AgentWarning>,
 }
@@ -86,7 +86,7 @@ pub struct EffectiveMode {
     pub origin: ValueOrigin,
 }
 
-/// 값을 정한 곳 (ADR-0024 정하는 순서)
+/// 값을 정한 곳
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ValueOrigin {
@@ -96,10 +96,10 @@ pub enum ValueOrigin {
     Config,
     /// 처음 실행 창의 답 (state 폴더)
     Setup,
-    /// 세션 안에서 바꾼 모드: 이어가기로 다시 띄울 때 에이전트 CLI가 마지막으로 알린 모드를 넘겼다 (세션 메타 `agentPermissionMode`, 로드맵 U-b2),
-    /// 또는 sub가 부모가 세션 안에서 바꾼 지금 모드를 이어받았다 (로드맵 U-b3)
+    /// 세션 안에서 바꾼 모드: 이어가기로 다시 띄울 때 에이전트 CLI가 마지막으로 알린 모드를 넘겼다 (세션 메타 `agentPermissionMode`),
+    /// 또는 sub가 부모가 세션 안에서 바꾼 지금 모드를 이어받았다
     Agent,
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (ADR-0012)
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값
     #[serde(other)]
     Unknown,
 }

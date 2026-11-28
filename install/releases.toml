@@ -1,17 +1,17 @@
-# 릴리스 목록 (ADR-0011·0029). porchr 릴리스마다 서로 맞는 네 저장소의 버전을 한 줄(`[[release]]`)로 적는다. 위가 최신이다.
+# 릴리스 목록. porchr 릴리스마다 서로 맞는 네 저장소의 버전을 한 줄(`[[release]]`)로 적는다. 위가 최신이다.
 #
 # - 태그 `v<porchr>`를 달면 release workflow(.github/workflows/release.yml)가 이 줄의 버전으로 porchr-ui·porchr-nvim·porchr-code의
 #   태그(`v<버전>`)를 받아 같이 묶는다. 넷 다 0.1.0에서 시작하고 그 뒤로는 따로 올린다
-# - `porchr_code`: 화면 묶음 porchr-code의 판 (porchr-bundle.toml의 version, ADR-0039)
+# - `porchr_code`: 화면 묶음 porchr-code의 판 (porchr-bundle.toml의 version)
 # - `protocol`(porchr-proto PROTOCOL_VERSION)과 `plugin_api`(porchr-ui PLUGIN_API, porchr-nvim 매니페스트 api, porchr-code 묶음과
 #   묶음 안 플러그인 매니페스트의 api)는 install/package.sh가 소스와 맞는지 본다. 맞지 않으면 묶지 않는다
-# - `claude_code`: 이 릴리스를 시험한 Claude Code 버전 (ADR-0029 8번. 실행 중에 검사하지는 않는다). README와 릴리스 노트에도 적는다
+# - `claude_code`: 이 릴리스를 시험한 Claude Code 버전 (실행 중에 검사하지는 않는다). README와 릴리스 노트에도 적는다
 # - 판 번호에 `-`가 든 것(0.1.0-dev.0 같은 개발 판)은 이 목록에 없어도 묶는다 (설치 시험용)
-# - **porchr-ui가 코어 crate를 경로로 가져오는 동안(ADR-0029 6번 전)은** porchr 판을 올리면 porchr-ui의 Cargo.lock도 바뀐다.
-#   그래서 porchr만 올려도 porchr-ui를 lock 파일만 고친 새 판으로 같이 태그한다 (`cargo build --locked`가 멈춘다. 검토 R6).
-#   git 태그 의존으로 바꾸면(로드맵 9) 따로 올릴 수 있다
+# - **porchr-ui가 코어 crate를 경로로 가져오는 동안은** porchr 판을 올리면 porchr-ui의 Cargo.lock도 바뀐다.
+#   그래서 porchr만 올려도 porchr-ui를 lock 파일만 고친 새 판으로 같이 태그한다 (`cargo build --locked`가 멈춘다).
+#   git 태그 의존으로 바꾸면 따로 올릴 수 있다
 #
-# 첫 줄은 0.1.0 때 더한다 (로드맵 10). 모양:
+# 첫 줄은 0.1.0 때 더한다. 모양:
 #
 # [[release]]
 # porchr = "0.1.0"

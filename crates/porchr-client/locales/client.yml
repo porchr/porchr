@@ -1,5 +1,5 @@
 _version: 2
-# porchr-client 글 (ADR-0028·0032). 키 하나에 en·ko를 같이 둔다. 값은 늘 큰따옴표로 쓴다
+# porchr-client 글. 키 하나에 en·ko를 같이 둔다. 값은 늘 큰따옴표로 쓴다
 lang.unknown:
   en: "lang must be \"ko\" or \"en\": %{value} (using en)"
   ko: "lang은 \"ko\"나 \"en\"이다: %{value} (en으로 간다)"

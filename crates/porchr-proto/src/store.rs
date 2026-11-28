@@ -1,12 +1,12 @@
-//! 저장 형식 (ADR-0013·0030·0031). 세션 폴더(`<state>/sessions/<id>/`) 파일의 모양. **사용자가 `jq`·`grep`으로 보는 계약이다.**
+//! 저장 형식. 세션 폴더(`<state>/sessions/<id>/`) 파일의 모양. **사용자가 `jq`·`grep`으로 보는 계약이다.**
 //!
 //! - `session.json`: [`SessionMeta`]. 형식 [`SESSION_FORMAT`]
-//! - 원본 `raw.jsonl`(지금 쓰는 조각)과 `raw.NNNN.jsonl.zst`(하루 넘게 쓰지 않아 압축한 조각, ADR-0030): 줄마다 [`RawLine`].
+//! - 원본 `raw.jsonl`(지금 쓰는 조각)과 `raw.NNNN.jsonl.zst`(하루 넘게 쓰지 않아 압축한 조각): 줄마다 [`RawLine`].
 //!   CLI를 띄울 때마다 실행 머리줄 [`RunHeader`]가 먼저 오고, 다음 머리줄까지(또는 조각 끝까지)의 줄은 그 실행의 것이다.
 //!   머리줄 없는 줄은 형식 1이다 (2026-11-07 전 porchr. 쓴 porchr 버전은 모른다)
 //! - `events.jsonl`: 줄마다 [`crate::Event`]. 형식은 [`crate::PROTOCOL_VERSION`]을 따른다
 //!
-//! **버전 규칙 (프로토콜과 같다, ADR-0031):** 더하기만 한 변경(새 선택 필드, 열거형의 새 값)은 번호를 그대로 둔다. 읽는 쪽은
+//! **버전 규칙 (프로토콜과 같다):** 더하기만 한 변경(새 선택 필드, 열거형의 새 값)은 번호를 그대로 둔다. 읽는 쪽은
 //! 모르는 필드를 무시한다. 지우거나 뜻을 바꾸면 번호를 올리고, 옛 파일은 다시 쓰지 않고 읽을 때 옮긴다.
 //! `tests/schema.rs`가 `schema/raw.json`·`schema/session.json`으로 잡는다.
 
@@ -18,7 +18,7 @@ use std::path::PathBuf;
 /// 원본(`raw.*`)의 형식. 1 = 실행 머리줄이 없고 `msg`를 읽었다가 다시 쓴 옛 형식, 2 = 실행 머리줄 + `msg`는 주고받은 줄 그대로
 pub const RAW_FORMAT: u32 = 2;
 
-/// `session.json`의 형식. P0 세션은 이 필드가 없다(0) → 코어가 건너뛴다
+/// `session.json`의 형식. 프로토타입 세션은 이 필드가 없다(0) → 코어가 건너뛴다
 pub const SESSION_FORMAT: u32 = 1;
 
 /// 원본 한 줄의 방향
@@ -46,7 +46,7 @@ pub enum InputBy {
     User,
     /// porchr가 스스로 보낸 것 (`initialize`, `mcp_status`, 모르는 제어 요청의 답, 세션을 지울 때 턴 멈추기)
     Porchr,
-    /// 다른 porchr 세션의 에이전트가 보낸 것 (세션 우편함: 받은 글, sub의 끝 보고, ADR-0035). 보낸 세션은 `fromSession`
+    /// 다른 porchr 세션의 에이전트가 보낸 것 (세션 우편함: 받은 글, sub의 끝 보고). 보낸 세션은 `fromSession`
     Agent,
     /// 읽는 쪽만 쓴다: 이 버전이 모르는 값
     #[serde(other)]
@@ -67,7 +67,7 @@ pub struct RawLine {
     /// hello를 하지 않은 연결이면 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
-    /// `by: agent`인 줄만: 보낸 세션 (ADR-0035). 이 칸이 생기기 전(2026-11-11) 줄에는 없다
+    /// `by: agent`인 줄만: 보낸 세션. 이 칸이 생기기 전(2026-11-11) 줄에는 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_session: Option<String>,
     /// 주고받은 줄 그대로 (바이트까지 같다). stdout의 JSON 아닌 줄은 `{"_raw": 줄}`, stderr 줄은 JSON 문자열
@@ -90,11 +90,11 @@ pub struct RunHeader {
     pub adapter: String,
     /// 어댑터 버전
     pub adapter_version: String,
-    /// 이 실행(띄운 CLI 프로세스 하나)의 id. 같은 프로세스의 `agent_launch` 이벤트(`launchId`)와 같다 (ADR-0033).
+    /// 이 실행(띄운 CLI 프로세스 하나)의 id. 같은 프로세스의 `agent_launch` 이벤트(`launchId`)와 같다.
     /// 이 칸이 생기기 전(2026-11-10) 머리줄에는 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<String>,
-    /// 새로 띄운 것이 아니라 이 세션에서 `/clear`로 넘어온 실행이다 (ADR-0033). 이 머리줄 뒤의 줄은 그 세션 원본의
+    /// 새로 띄운 것이 아니라 이 세션에서 `/clear`로 넘어온 실행이다. 이 머리줄 뒤의 줄은 그 세션 원본의
     /// 같은 `launchId` 실행에 이어진다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleared_from: Option<String>,
@@ -127,8 +127,8 @@ pub struct SessionMeta {
     pub cwd: PathBuf,
     pub created_ts: u64,
     pub started: bool,
-    /// CLI에 넘길 권한 모드 (ADR-0009). 세션 옵션이면 만들 때, 아니면 claude를 처음 띄울 때 정한다 (ADR-0024).
-    /// 이어가기로 다시 띄울 때도 같은 값을 쓴다
+    /// CLI에 넘길 권한 모드. 세션 옵션이면 만들 때, 아니면 claude를 처음 띄울 때 정한다.
+    /// 이어가기로 다시 띄울 때는 `agentPermissionMode`가 이것과 다르면 그것을 넘긴다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
     /// 그 값을 정한 곳. 이 칸이 생기기 전(2026-11-07) 세션은 없다
@@ -136,7 +136,7 @@ pub struct SessionMeta {
     pub permission_origin: Option<crate::ValueOrigin>,
     /// 에이전트 CLI가 마지막으로 알린 권한 모드 (그 CLI의 이름: Claude `default`·`acceptEdits`·`plan`·…). 세션 안에서 바꾼 모드(Claude Code
     /// Shift+Tab, 계획 모드 끝)도 여기에 남는다. 이어가기로 다시 띄울 때 `permissionMode`와 다르면 이것을 넘긴다 (Claude Code `--resume`이
-    /// 마지막 모드를 잇는 것과 같게, 로드맵 U-b2). 없으면 이 칸이 생기기 전(2026-11-14) 세션이거나 아직 알린 적이 없다
+    /// 마지막 모드를 잇는 것과 같게). 없으면 이 칸이 생기기 전(2026-11-14) 세션이거나 아직 알린 적이 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_permission_mode: Option<String>,
     /// 보낸 질문 수 (턴 번호)
@@ -145,7 +145,7 @@ pub struct SessionMeta {
     /// 마지막 턴이 시작된 seq. 코어가 다시 뜰 때 이 턴만 읽어서 닫을지 본다
     #[serde(default)]
     pub turn_start_seq: u64,
-    /// 사람이 알아보는 자동 이름: 에이전트 CLI가 만든 제목 (로드맵 U-b2 전 세션은 첫 질문의 앞부분일 수 있다). 없으면 화면은 세션 id
+    /// 사람이 알아보는 자동 이름: 에이전트 CLI가 만든 제목 (옛 판 세션은 첫 질문의 앞부분일 수 있다). 없으면 화면은 세션 id
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// 자동 이름(`title`)의 출처 (`prompt`·`agent`). 없으면 `prompt` (이 칸이 생기기 전(2026-11-14) 세션)
@@ -154,11 +154,11 @@ pub struct SessionMeta {
     /// 사용자가 바꾼 이름 (`session.rename`). 있으면 자동 이름 대신 이것을 보인다. 지우면(빈 이름) 자동 이름으로 돌아간다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_title: Option<String>,
-    /// 에이전트 CLI에 마지막으로 알린 세션 이름 (Claude `rename_session`, 또는 CLI가 알린 이름을 사용자 이름으로 받았을 때, 로드맵 U-b).
+    /// 에이전트 CLI에 마지막으로 알린 세션 이름 (Claude `rename_session`, 또는 CLI가 알린 이름을 사용자 이름으로 받았을 때).
     /// 같으면 다시 보내지 않는다. 사용자가 이름을 바꾼 적이 없으면 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_title: Option<String>,
-    /// 에이전트 CLI에 세션 제목을 물었나 (Claude `generate_session_title`, 첫 질문을 보낼 때 한 번, 로드맵 U-b·U-b2). `false`면 아직,
+    /// 에이전트 CLI에 세션 제목을 물었나 (Claude `generate_session_title`, 첫 질문을 보낼 때 한 번). `false`면 아직,
     /// `true`면 물었거나 묻지 않고 지나갔다 (사용자 이름이 있었다, 꺼져 있었다). 없으면 이 칸이 생기기 전(2026-11-14) 세션이라 이름이 없을
     /// 때만 묻는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -166,19 +166,19 @@ pub struct SessionMeta {
     /// 세션 트리의 순서 값 (세션 목록의 `order`와 같다). 없으면 `createdTs` (사용자가 옮긴 적이 없다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u64>,
-    /// 에이전트가 이 세션에 쓰는 대화 id (Claude session id). 다시 띄울 때 이것으로 이어간다 (ADR-0033).
+    /// 에이전트가 이 세션에 쓰는 대화 id (Claude session id). 다시 띄울 때 이것으로 이어간다.
     /// 처음 띄울 때 적는다 (세션 id와 같다). 세션 id와 다른 것은 이 칸이 생기기 전(2026-11-10)에 `/clear`가 섞인 세션뿐이다
     /// (마지막 대화 id). 없으면(그전 세션) 다시 띄울 때 원본에서 찾아 적는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session_id: Option<String>,
-    /// 다음에 띄울 때 이 에이전트 대화를 fork한다 (ADR-0038: `session.fork`나 fork로 이어받은 세션). fork한 대화 id를 받으면
+    /// 다음에 띄울 때 이 에이전트 대화를 fork한다 (`session.fork`나 fork로 이어받은 세션). fork한 대화 id를 받으면
     /// (`agentSessionId`) 지운다: 그 뒤로는 그 대화를 잇는다. 첫 턴 전에 프로세스가 끝나면 다음에도 다시 fork한다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork_agent_session: Option<String>,
-    /// 이 세션을 fork로 연 앞 porchr 세션 (`session.fork`, ADR-0038)
+    /// 이 세션을 fork로 연 앞 porchr 세션 (`session.fork`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<String>,
-    /// 이 세션이 이어받은 에이전트 세션 (`session.adopt`, ADR-0038, porchr#10). 이벤트 `agent_session_adopted`와 같은 값 (폴더 빼고).
+    /// 이 세션이 이어받은 에이전트 세션 (`session.adopt`, porchr#10). 이벤트 `agent_session_adopted`와 같은 값 (폴더 빼고).
     /// fork로 이어받았으면 첫 턴 끝에 `forkAgentSession`이 지워져도 이것은 남는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adopted_from: Option<crate::AdoptedFrom>,
@@ -190,16 +190,16 @@ pub struct SessionMeta {
     /// 다음에 다시 채운다
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub origins_filled: bool,
-    /// 이 세션을 `/clear`로 연 앞 세션 (ADR-0033)
+    /// 이 세션을 `/clear`로 연 앞 세션
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleared_from: Option<String>,
     /// 이 세션에서 `/clear`로 연 세션들 (연 차례). 앞 세션으로 돌아가 이어가다 또 `/clear`하면 늘어난다
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cleared_to: Vec<String>,
-    /// 부모 세션 (ADR-0018·0035 결정 1). 있으면 sub. main을 "main만" 지우면 sub에서 이 칸을 지운다
+    /// 부모 세션. 있으면 sub. main을 "main만" 지우면 sub에서 이 칸을 지운다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
-    /// 에이전트가 조율 도구(`session_spawn`)로 띄운 sub면 띄운 세션 (ADR-0035 결정 4). 부모가 보낸 글로 시작한 턴이 끝나면 그 마지막 글을
+    /// 에이전트가 조율 도구(`session_spawn`)로 띄운 sub면 띄운 세션. 부모가 보낸 글로 시작한 턴이 끝나면 그 마지막 글을
     /// 이 세션의 우편함에 넣는다. `/clear`로 갈린 새 세션도 이어받는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawned_by: Option<String>,

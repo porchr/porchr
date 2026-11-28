@@ -9,14 +9,14 @@
 //! 어댑터는 세션 상태(idle/running…)를 직접 바꾸지 않는다. 세션이 이벤트를 보고 바꾼다.
 //!
 //! sink는 세션이 아니라 그 프로세스의 중계([`crate::route::ProcessSink`])다: 에이전트가 새 대화를 열면(`/clear`) 코어가
-//! 세션을 가르고 중계가 새 세션을 가리킨다 (ADR-0033). 어댑터는 턴 끝마다 그 턴의 대화 id를 [`AgentSink::conversation`]으로 알린다
+//! 세션을 가르고 중계가 새 세션을 가리킨다. 어댑터는 턴 끝마다 그 턴의 대화 id를 [`AgentSink::conversation`]으로 알린다
 //!
-//! 제어 요청 (로드맵 U-b): 코어가 CLI에 묻고 답을 기다리는 것 ([`ControlRequest`]: 파일 후보, 권한 모드 바꾸기, 세션 제목, 이름 알리기,
+//! 제어 요청: 코어가 CLI에 묻고 답을 기다리는 것 ([`ControlRequest`]: 파일 후보, 권한 모드 바꾸기, 세션 제목, 이름 알리기,
 //! 앞 대화 내보내기, 구독 사용률, 멈춘 턴 되감기).
 //! [`AgentProcess::control`]은 보내기만 하고 기다릴 것([`ControlAnswer`])을 돌려준다. 어댑터는 출력을 읽는 쪽에서 그 요청의 답을 받으면
 //! 채우고, 프로세스가 끝나면 기다리던 것을 모두 "답 없음"으로 채운다. 할 수 없는 어댑터는 기본 구현 그대로 ("못 한다")
 //!
-//! 에이전트 기록 (ADR-0038, 이어받기·fork): 그 CLI 자기 기록을 읽기만 한다 ([`AgentAdapter::history_list`]·[`AgentAdapter::history_find`]·
+//! 에이전트 기록 (이어받기·fork): 그 CLI 자기 기록을 읽기만 한다 ([`AgentAdapter::history_list`]·[`AgentAdapter::history_find`]·
 //! [`AgentAdapter::history_presence`]·[`AgentAdapter::open_sessions`]). 자리는 띄우는 CLI가 보는 곳과 같다 ([`HistoryScope`]: 넘기는 환경 변수가
 //! 바꾼다). 블로킹 파일 읽기다: 코어는 런타임 스레드를 오래 막지 않게 부른다. 할 수 없는 어댑터는 기본 구현 그대로 ("모름")
 
@@ -32,18 +32,18 @@ pub trait AgentAdapter: Send + Sync {
     /// 세션을 만들 때 쓰는 이름 (예: "claude")
     fn name(&self) -> &'static str;
 
-    /// 어댑터 버전 (원본의 실행 머리줄 `adapterVersion`, ADR-0031)
+    /// 어댑터 버전 (원본의 실행 머리줄 `adapterVersion`)
     fn version(&self) -> &'static str;
 
-    /// CLI에 넘길 수 있는 권한 모드 (ADR-0009). 모르는 값은 세션을 만들 때 거절한다
+    /// CLI에 넘길 수 있는 권한 모드. 모르는 값은 세션을 만들 때 거절한다
     fn permission_modes(&self) -> &'static [&'static str];
 
-    /// 처음 실행 창의 셋(manual → auto → bypass)을 이 CLI의 모드로 (ADR-0024). 하는 일 한 줄과 에이전트 자신의 경고를 같이
+    /// 처음 실행 창의 셋(manual → auto → bypass)을 이 CLI의 모드로. 하는 일 한 줄과 에이전트 자신의 경고를 같이
     fn setup_choices(&self) -> Vec<porchr_proto::PermissionChoice>;
 
     fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>>;
 
-    /// 그 CLI 터미널에서 권한 모드를 바꾸는 키(Claude Code Shift+Tab)의 차례 (로드맵 U-b). 비면 차례가 없다:
+    /// 그 CLI 터미널에서 권한 모드를 바꾸는 키(Claude Code Shift+Tab)의 차례. 비면 차례가 없다:
     /// `session.permission_mode.set`에 모드를 줘야 한다
     fn permission_mode_cycle(&self) -> &'static [&'static str] {
         &[]
@@ -59,7 +59,7 @@ pub trait AgentAdapter: Send + Sync {
         mode.to_string()
     }
 
-    /// 부모가 세션 안에서 바꾼 이 모드(CLI의 이름)를 sub가 이어받아도 되나 (로드맵 U-b3). 안 되면 sub는 부모에게 정한 모드로 뜬다
+    /// 부모가 세션 안에서 바꾼 이 모드(CLI의 이름)를 sub가 이어받아도 되나. 안 되면 sub는 부모에게 정한 모드로 뜬다
     /// (Claude: 계획 모드면 안 된다: 계획 모드 sub는 일을 하지 못한다). 기본은 된다
     fn sub_inherits_permission_mode(&self, _mode: &str) -> bool {
         true
@@ -70,7 +70,7 @@ pub trait AgentAdapter: Send + Sync {
         next_in_cycle(self.permission_mode_cycle(), &self.canonical_permission_mode(current))
     }
 
-    /// 그 CLI 자기 기록에 있는 세션 목록 (ADR-0038, 이어받기 고르는 곳). 되도록 다 보이지만 빠질 수 있다. 차례는 아무렇게나 (코어가 정렬한다).
+    /// 그 CLI 자기 기록에 있는 세션 목록 (이어받기 고르는 곳). 되도록 다 보이지만 빠질 수 있다. 차례는 아무렇게나 (코어가 정렬한다).
     /// 기본은 "읽는 길이 없다"
     fn history_list(&self, scope: &HistoryScope) -> HistoryList {
         let _ = scope;
@@ -89,13 +89,13 @@ pub trait AgentAdapter: Send + Sync {
         false
     }
 
-    /// 그 대화의 기록 파일이 있나 (이어 가거나 fork하기 전, 결정 6). `cwd`: 그 대화를 시작한 것으로 보이는 폴더 (먼저 볼 곳). 기본은 "모름"
+    /// 그 대화의 기록 파일이 있나 (이어 가거나 fork하기 전). `cwd`: 그 대화를 시작한 것으로 보이는 폴더 (먼저 볼 곳). 기본은 "모름"
     fn history_presence(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path) -> Presence {
         let _ = (scope, conversation, cwd);
         Presence::Unknown
     }
 
-    /// 그 대화 기록의 지금 길이 (띄우기 바로 전에 적어 둔다, ADR-0038 "추가 (2026-11-18)"). 기록이 아직 없으면 0, 읽지 못하면(못 하는 어댑터)
+    /// 그 대화 기록의 지금 길이 (띄우기 바로 전에 적어 둔다). 기록이 아직 없으면 0, 읽지 못하면(못 하는 어댑터)
     /// 없다
     fn record_len(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path) -> Option<u64> {
         let _ = (scope, conversation, cwd);
@@ -109,7 +109,7 @@ pub trait AgentAdapter: Send + Sync {
         None
     }
 
-    /// porchr 밖에서 그 CLI의 대화를 열고 있는 프로세스, 대화 id마다 (이 어댑터가 띄운 살아 있는 자식은 빼고, 결정 4). `only`면 그 대화만 본다
+    /// porchr 밖에서 그 CLI의 대화를 열고 있는 프로세스, 대화 id마다 (이 어댑터가 띄운 살아 있는 자식은 빼고). `only`면 그 대화만 본다
     /// (띄우기 전: 다른 대화의 프로세스를 살펴보지 않게). 읽지 못하면 없다 ("모름")
     fn open_sessions(&self, scope: &HistoryScope, only: Option<&str>) -> Option<BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {
         let _ = (scope, only);
@@ -193,7 +193,7 @@ pub fn next_in_cycle(cycle: &[&str], current: &str) -> Vec<String> {
     }
 }
 
-/// 코어가 CLI에 묻는 제어 요청 (로드맵 U-b). CLI에 매이지 않은 모양이고 어댑터가 그 CLI의 요청으로 바꾼다
+/// 코어가 CLI에 묻는 제어 요청. CLI에 매이지 않은 모양이고 어댑터가 그 CLI의 요청으로 바꾼다
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlRequest {
     /// 입력창 `@` 뒤의 글로 파일 후보 (그 CLI 터미널의 `@` 후보와 같게). 모델 호출 없음
@@ -204,10 +204,10 @@ pub enum ControlRequest {
     GenerateTitle { description: String },
     /// 세션 이름을 CLI에 알린다 (그 CLI 쪽 이름도 porchr와 같게)
     RenameSession { title: String },
-    /// 지금 대화(이어 온 앞 대화)를 그 CLI가 내보내는 글로 (ADR-0038, Claude `export_conversation` = 터미널 `/export`). 모델 호출 없음
+    /// 지금 대화(이어 온 앞 대화)를 그 CLI가 내보내는 글로 (Claude `export_conversation` = 터미널 `/export`). 모델 호출 없음
     ExportConversation,
-    /// 구독 사용률 (로드맵 U-g, Claude `get_usage {skip_behaviors: true}`: CLI가 그 회사의 사용량 엔드포인트를 부른다, 모델 호출 없음).
-    /// porchr는 그 엔드포인트를 직접 부르지 않는다 (PHILOSOPHY 7번)
+    /// 구독 사용률 (Claude `get_usage {skip_behaviors: true}`: CLI가 그 회사의 사용량 엔드포인트를 부른다, 모델 호출 없음).
+    /// porchr는 그 엔드포인트를 직접 부르지 않는다 (회사와 사용자 사이에 끼지 않는다)
     Usage,
     /// 에이전트의 대화를 사용자 글 `text`를 보내기 전으로 되감는다 (porchr#27, Claude `rewind_conversation`: 그 CLI 터미널이 멈춘 글을
     /// 입력창에 되돌릴 때 하는 것). 그 뒤로 에이전트는 그 글과 그 뒤를 모른다. 모델 호출 없음. `text`는 이 프로세스에 마지막으로 보낸
@@ -270,7 +270,7 @@ pub async fn wait_answer(answer: ControlAnswer, limit: std::time::Duration) -> C
 #[derive(Debug, Clone)]
 pub struct SpawnSpec {
     pub session_id: String,
-    /// 에이전트에 넘길 대화 id (ADR-0033): 처음이면 이 id로 새 대화를 열고, 이어가기면 이 대화를 잇는다.
+    /// 에이전트에 넘길 대화 id: 처음이면 이 id로 새 대화를 열고, 이어가기면 이 대화를 잇는다.
     /// 세션 id와 같다. 다른 것은 `/clear`가 섞인 옛 세션뿐이다 (그 마지막 대화)
     pub agent_session_id: String,
     /// 이 실행의 id (`agent_launch.launchId`, 원본 실행 머리줄). MCP 서버에도 넘긴다: 보드 요청을 그 프로세스가 지금 붙은 세션으로
@@ -278,22 +278,22 @@ pub struct SpawnSpec {
     pub cwd: PathBuf,
     /// 전에 띄운 적이 있으면 이어가기로 띄운다
     pub resume: bool,
-    /// 있으면 이 대화를 fork해 `agent_session_id`(새 대화 id = porchr 세션 id)로 연다 (ADR-0038. Claude: `--resume <이것> --fork-session
+    /// 있으면 이 대화를 fork해 `agent_session_id`(새 대화 id = porchr 세션 id)로 연다 (Claude: `--resume <이것> --fork-session
     /// --session-id <agent_session_id>`). 그때 `resume`도 켠다
     pub fork_from: Option<String>,
-    /// 없으면 CLI 자기 설정을 따른다 (ADR-0009). 세션 옵션 → 설정 파일 → 처음 실행 답 순서로 정한다 (ADR-0024)
+    /// 없으면 CLI 자기 설정을 따른다. 세션 옵션 → 설정 파일 → 처음 실행 답 순서로 정한다
     pub permission_mode: Option<String>,
     /// 그 값을 정한 곳 (`agent_launch` 기록용). 옛 세션은 모른다
     pub permission_origin: Option<porchr_proto::ValueOrigin>,
-    /// 세션 안에서 바꾼 모드(`permission_mode`, 출처 `agent`)로 띄울 때 세션에 정한 모드와 그 출처 (로드맵 U-b3). 어댑터는 정한 모드를
+    /// 세션 안에서 바꾼 모드(`permission_mode`, 출처 `agent`)로 띄울 때 세션에 정한 모드와 그 출처. 어댑터는 정한 모드를
     /// 그 프로세스에서도 고를 수 있게 둔다 (Claude: bypass로 정한 세션이면 `--allow-dangerously-skip-permissions`: 켜지 않고 Shift+Tab
     /// 차례에만 넣는다). 정한 모드로 띄우면 없다
     pub chosen_permission_mode: Option<(String, Option<porchr_proto::ValueOrigin>)>,
     /// 턴이 끝나면 다음 질문을 짐작해 낸다 (`prompt_suggestion` 이벤트, 설정 `[claude] prompt_suggestions`)
     pub prompt_suggestions: bool,
-    /// porchr MCP 서버 (맥락 보드 도구, ADR-0020). 있으면 띄울 때 붙이고, 그 도구는 권한을 묻지 않게 한다
+    /// porchr MCP 서버 (맥락 보드 도구). 있으면 띄울 때 붙이고, 그 도구는 권한을 묻지 않게 한다
     pub mcp: Option<McpServerSpec>,
-    /// 어댑터가 빼는 환경 변수라도 넘길 이름 (설정 `[claude] pass_env`, ADR-0023). 사용자 설정이 이긴다 (ADR-0022)
+    /// 어댑터가 빼는 환경 변수라도 넘길 이름 (설정 `[claude] pass_env`). 사용자 설정이 이긴다
     pub pass_env: Vec<String>,
 }
 
@@ -306,19 +306,19 @@ pub struct McpServerSpec {
     pub args: Vec<String>,
     /// 권한을 묻지 않고 쓰게 할 도구 (서버 안의 이름)
     pub allowed_tools: Vec<String>,
-    /// 기록용 (`agent_launch`, ADR-0023): 서버가 에이전트에 줄 안내 글 전문 (띄울 때 코어가 만든 것)
+    /// 기록용 (`agent_launch`): 서버가 에이전트에 줄 안내 글 전문 (띄울 때 코어가 만든 것)
     pub instructions: Option<String>,
     /// 기록용: 도구 이름·설명·입력 모양
     pub tools: Vec<porchr_proto::LaunchMcpTool>,
 }
 
 pub trait AgentProcess: Send + Sync {
-    // `by`: 그 입력을 보낸 주체. 표준 입력에 쓴 줄과 같이 원본에 남긴다 (`RawIo::In`, ADR-0031 Q3)
+    // `by`: 그 입력을 보낸 주체. 표준 입력에 쓴 줄과 같이 원본에 남긴다 (`RawIo::In`)
 
     /// 사용자 글을 보낸다. 턴이 끝나면 sink에 `turn_ended`가 온다
     fn prompt(&self, text: &str, by: &Author) -> Result<()>;
 
-    /// 권한 요청에 답한다. 에이전트에 글(거절 이유 등)을 보냈으면 그 글을 돌려준다 (이벤트에 남는다, ADR-0023)
+    /// 권한 요청에 답한다. 에이전트에 글(거절 이유 등)을 보냈으면 그 글을 돌려준다 (이벤트에 남는다)
     fn respond_permission(&self, pending: &Pending, answer: &Answer, by: &Author) -> Result<Option<String>>;
 
     /// 에이전트의 질문에 답한다. 에이전트에 글을 보냈으면 그 글을 돌려준다
@@ -333,7 +333,7 @@ pub trait AgentProcess: Send + Sync {
     /// 바로 끝낸다 (표준 입력을 닫아도 안 끝날 때)
     fn kill(&self);
 
-    /// 제어 요청을 보낸다 (로드맵 U-b). 보내기만 하고 바로 돌아온다: 답은 돌려준 것으로 기다린다 ([`wait_answer`]).
+    /// 제어 요청을 보낸다. 보내기만 하고 바로 돌아온다: 답은 돌려준 것으로 기다린다 ([`wait_answer`]).
     /// 턴 도중에도 보낼 수 있다. 기본은 "이 어댑터는 못 한다"
     fn control(&self, req: ControlRequest, by: &Author) -> ControlAnswer {
         let _ = (req, by);
@@ -344,10 +344,10 @@ pub trait AgentProcess: Send + Sync {
 /// 어댑터가 세션에 넘기는 것. 세션([`crate::session::Session`])이 구현한다.
 ///
 /// **sink의 메서드를 [`AgentAdapter::spawn`]이나 [`AgentProcess`]의 메서드 안에서 (같은 호출 안에서 바로) 부르지 않는다.** 코어는 그 세션의
-/// 질문 잠금을 쥔 채 띄우고 보내며, 턴 끝(`turn_ended`)을 받으면 그 잠금으로 우편함 글을 전한다 (ADR-0035): 같은 호출 안에서 알리면
-/// 막힌다. 출력을 읽는 쪽(따로 도는 작업)에서 알린다 (검토 R9)
+/// 질문 잠금을 쥔 채 띄우고 보내며, 턴 끝(`turn_ended`)을 받으면 그 잠금으로 우편함 글을 전한다: 같은 호출 안에서 알리면
+/// 막힌다. 출력을 읽는 쪽(따로 도는 작업)에서 알린다
 pub trait AgentSink: Send + Sync {
-    /// CLI와 주고받은 줄 (ADR-0013·0031: 원본). 주고받은 글 그대로 넘긴다
+    /// CLI와 주고받은 줄 (원본). 주고받은 글 그대로 넘긴다
     fn raw(&self, io: RawIo<'_>);
 
     /// 공통 이벤트. `turn_ended`를 받으면 세션이 남은 권한 요청을 닫고 idle로 둔다
@@ -367,18 +367,18 @@ pub trait AgentSink: Send + Sync {
 
     /// 턴 끝: 에이전트가 그 턴에 쓴 대화 id (Claude `result.session_id`)와, 그 턴에 새 대화를 열었다면 그 까닭
     /// (Claude `conversation_reset.trigger`). 그 턴의 `turn_ended`보다 **먼저** 부른다. 지금 세션의 대화 id와 다르면 코어가
-    /// 그 턴 끝에서 세션을 가른다 (ADR-0033). 대화 id를 모르면 부르지 않는다
+    /// 그 턴 끝에서 세션을 가른다. 대화 id를 모르면 부르지 않는다
     fn conversation(&self, agent_session_id: &str, trigger: Option<&str>) {
         let _ = (agent_session_id, trigger);
     }
 
-    /// 이번 턴이 사용량 한도로 끝났다 (로드맵 P4-4b). 그 턴의 `turn_ended`보다 **먼저** 부른다. 코어는 그 턴 끝 뒤에 한도가 풀리길
+    /// 이번 턴이 사용량 한도로 끝났다. 그 턴의 `turn_ended`보다 **먼저** 부른다. 코어는 그 턴 끝 뒤에 한도가 풀리길
     /// 기다렸다가 `continue_text`로 이어 간다 (설정과 규칙은 `porchr-core/src/hub/autocontinue.rs`)
     fn usage_limited(&self, hit: UsageLimitHit) {
         let _ = hit;
     }
 
-    /// CLI가 세션 이름이 바뀌었다고 알렸다 (로드맵 U-b, Claude `session_title_changed`): porchr가 알린 이름이든, 사용자가 CLI 쪽에서
+    /// CLI가 세션 이름이 바뀌었다고 알렸다 (Claude `session_title_changed`): porchr가 알린 이름이든, 사용자가 CLI 쪽에서
     /// 바꾼 것이든(`/rename`, 다른 곳에서 바꾼 뒤 이어가기). 코어가 porchr가 알린 이름과 맞대 가른다
     fn agent_title_changed(&self, title: &str) {
         let _ = title;
@@ -415,7 +415,7 @@ pub enum RawIo<'a> {
     Err(&'a [u8]),
 }
 
-/// 입력을 보낸 주체 (ADR-0031 Q3): 사용자(어느 클라이언트로), porchr 자신, 다른 세션의 에이전트(세션 우편함, ADR-0035)
+/// 입력을 보낸 주체: 사용자(어느 클라이언트로), porchr 자신, 다른 세션의 에이전트(세션 우편함)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Author {
     pub by: InputBy,

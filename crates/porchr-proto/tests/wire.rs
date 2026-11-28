@@ -41,7 +41,7 @@ fn unknown_kind_is_ignored_not_an_error() {
 
 #[test]
 fn unknown_fields_are_ignored() {
-    // 더 새 코어가 선택 필드를 더해도 옛 클라이언트가 읽는다 (ADR-0012)
+    // 더 새 코어가 선택 필드를 더해도 옛 클라이언트가 읽는다
     let s = r#"{"seq":2,"sessionId":"s","ts":1,"kind":"turn_ended","payload":{"stopReason":"end_turn","isError":false,"newField":true}}"#;
     let raw: RawEvent = serde_json::from_str(s).unwrap();
     assert!(matches!(raw.typed().unwrap().body, EventBody::TurnEnded(_)));
@@ -49,7 +49,7 @@ fn unknown_fields_are_ignored() {
 
 #[test]
 fn unknown_enum_values_keep_the_event() {
-    // 더 새 코어가 새 도구 종류·상태·내용 종류를 보내도 이벤트를 통째로 버리지 않는다 (ADR-0012)
+    // 더 새 코어가 새 도구 종류·상태·내용 종류를 보내도 이벤트를 통째로 버리지 않는다
     let s = r#"{"seq":3,"sessionId":"s","ts":1,"kind":"tool_call","payload":{"toolCallId":"t","title":"x","kind":"teleport","status":"paused","content":[{"type":"hologram","x":1},{"type":"content","content":{"type":"audio","data":"","mimeType":"audio/wav"}}]}}"#;
     let raw: RawEvent = serde_json::from_str(s).unwrap();
     let Some(Event { body: EventBody::ToolCall(t), .. }) = raw.typed() else { panic!("이벤트가 살아 있어야 한다") };
@@ -62,7 +62,7 @@ fn unknown_enum_values_keep_the_event() {
     assert!(matches!(raw.typed().unwrap().body, EventBody::SessionState(SessionStatePatch { state: Some(SessionState::Unknown), .. })));
 }
 
-/// `session.delete`: 옛 클라이언트의 `{sessionId}`는 "같이 지우기"로, `children`은 snake_case (ADR-0018 규칙 3)
+/// `session.delete`: 옛 클라이언트의 `{sessionId}`는 "같이 지우기"로, `children`은 snake_case
 #[test]
 fn delete_params_read_old_session_ref() {
     let p: rpc::DeleteParams = serde_json::from_str(r#"{"sessionId":"abcd"}"#).unwrap();

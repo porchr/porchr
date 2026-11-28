@@ -1,14 +1,14 @@
-//! [`porchr_core::index::Index`]의 SQLite 구현 (ADR-0013).
+//! [`porchr_core::index::Index`]의 SQLite 구현.
 //!
 //! **원본이 아니다.** 지워도 코어가 다시 채운다 (`porchr reindex`, 세션을 열 때 따라잡기).
 //! 그래서 색인 스키마가 바뀌면 옮기지 않고 지우고 새로 만든다.
 //!
-//! 검색 (ADR-0026): `search_docs`에 원래 글(`text`)과 접은 글(`folded`, `search::fold`)을 두고, FTS5 `trigram`
+//! 검색: `search_docs`에 원래 글(`text`)과 접은 글(`folded`, `search::fold`)을 두고, FTS5 `trigram`
 //! 표가 접은 글을 색인한다. 세 글자 이상인 말은 `MATCH`, 한두 글자인 말은 접은 글에서 `instr`로 찾는다
 //! (trigram은 세 글자보다 짧은 말을 색인으로 못 찾는다). 접기는 Rust가 해서 SQLite의 대소문자 규칙
 //! (`LIKE`는 ASCII만 가린다)과 상관없이 [`porchr_core::search::matches_all`]과 같은 뜻으로 찾는다.
 
-// 글 두 언어 (ADR-0028·0032): locales/*.yml, 고르는 것은 porchr_core::lang (코어와 같은 프로세스의 값)
+// 글 두 언어: locales/*.yml, 고르는 것은 porchr_core::lang (코어와 같은 프로세스의 값)
 rust_i18n::i18n!("locales", fallback = "en");
 
 #[macro_use]
@@ -303,7 +303,7 @@ impl SearchIndex for SqliteIndex {
 
 #[cfg(test)]
 mod i18n_tests {
-    // 번역 파일 검사: 두 언어·같은 %{이름}·쓰는 키가 다 있다·쓰지 않는 키 없음 (ADR-0028)
+    // 번역 파일 검사: 두 언어·같은 %{이름}·쓰는 키가 다 있다·쓰지 않는 키 없음
     porchr_client::i18n_check_tests!();
 }
 

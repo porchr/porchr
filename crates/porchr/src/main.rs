@@ -1,6 +1,6 @@
-//! porchr 바이너리: 코어 데몬(`porchr daemon`)과 CLI. 설계: `docs/adr/`
+//! porchr 바이너리: 코어 데몬(`porchr daemon`)과 CLI.
 
-// 글 두 언어 (ADR-0028·0032): locales/cli.yml, 고르는 것은 porchr_client::lang (설정 파일 맨 위 lang > 영어)
+// 글 두 언어: locales/cli.yml, 고르는 것은 porchr_client::lang (설정 파일 맨 위 lang > 영어)
 rust_i18n::i18n!("locales", fallback = "en");
 
 #[macro_use]
@@ -34,7 +34,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-// clap 도움말은 번역 파일의 help.* (ADR-0028). 글 언어는 Cli::parse 앞에서 고른다 (main)
+// clap 도움말은 번역 파일의 help.*. 글 언어는 Cli::parse 앞에서 고른다 (main)
 #[derive(Subcommand)]
 enum FlowCmd {
     // 흐름 목록 (만든 차례): 단계마다 이름·세션·상태
@@ -90,17 +90,17 @@ enum Cmd {
         // 안 주면 claude를 처음 띄울 때 설정 파일의 default_permission_mode → `porchr setup`의 답 → 없음(Claude 설정) 순서로 정한다
         #[arg(long, help = t!("help.new.permission_mode").into_owned())]
         permission_mode: Option<String>,
-        // 이 세션(main)의 sub로 만든다 (ADR-0018)
+        // 이 세션(main)의 sub로 만든다
         #[arg(long, value_name = "SESSION", help = t!("help.new.parent").into_owned())]
         parent: Option<String>,
-        // porchr 밖의 에이전트 세션을 이어받는다 (ADR-0038): id나 그 CLI가 그 이름으로 여는 이름. 폴더는 그 세션을 시작한 폴더
+        // porchr 밖의 에이전트 세션을 이어받는다: id나 그 CLI가 그 이름으로 여는 이름. 폴더는 그 세션을 시작한 폴더
         #[arg(long, value_name = "ID|NAME", conflicts_with = "parent", help = t!("help.new.agent_session").into_owned())]
         agent_session: Option<String>,
         // 이어 가지 않고 fork해서 이어받는다 (다른 곳에서 열려 있을 때)
         #[arg(long, requires = "agent_session", help = t!("help.new.fork").into_owned())]
         fork: bool,
     },
-    // 에이전트 CLI 자기 기록에 있는 세션 (이어받기 고르는 곳, ADR-0038): 지금 폴더와 그 아래에서 시작한 것
+    // 에이전트 CLI 자기 기록에 있는 세션 (이어받기 고르는 곳): 지금 폴더와 그 아래에서 시작한 것
     #[command(about = t!("help.agent_sessions").into_owned())]
     AgentSessions {
         // 폴더와 상관없이 모두
@@ -112,7 +112,7 @@ enum Cmd {
         #[arg(long, default_value = "claude")]
         agent: String,
     },
-    // porchr 세션을 fork한다 (ADR-0038): 같은 폴더의 새 세션, 다음 질문 때 그 대화를 이어받은 새 대화로 뜬다. 새 세션 id를 출력한다
+    // porchr 세션을 fork한다: 같은 폴더의 새 세션, 다음 질문 때 그 대화를 이어받은 새 대화로 뜬다. 새 세션 id를 출력한다
     #[command(about = t!("help.fork").into_owned())]
     Fork {
         // fork할 세션 (앞 4글자 이상)
@@ -138,7 +138,7 @@ enum Cmd {
         #[arg(long, help = t!("help.prompt.json").into_owned())]
         json: bool,
     },
-    // 세션에 글을 보낸다 (세션 우편함, ADR-0035): 세션이 쉬면 그 글로 턴을 시작하고, 턴 중이면 그 턴이 끝난 뒤에 전한다
+    // 세션에 글을 보낸다 (세션 우편함): 세션이 쉬면 그 글로 턴을 시작하고, 턴 중이면 그 턴이 끝난 뒤에 전한다
     #[command(about = t!("help.send").into_owned())]
     Send {
         // 받는 세션 (앞 4글자 이상)
@@ -150,7 +150,7 @@ enum Cmd {
         #[arg(long, value_name = "SESSION", help = t!("help.send.from").into_owned())]
         from: Option<String>,
     },
-    // 흐름의 이 단계를 다음 단계로 넘긴다 (ADR-0036): 사용자가 넘기면 묻지 않는다. 쉬는 세션이면 바로, 턴 중이면 그 턴이 끝난 뒤에
+    // 흐름의 이 단계를 다음 단계로 넘긴다: 사용자가 넘기면 묻지 않는다. 쉬는 세션이면 바로, 턴 중이면 그 턴이 끝난 뒤에
     // 같은 폴더에 새 main을 만들고 첫 글로 보고를 넣는다
     #[command(about = t!("help.handoff").into_owned())]
     Handoff {
@@ -176,7 +176,7 @@ enum Cmd {
         #[arg(long, help = t!("help.handoff.agent").into_owned())]
         agent: bool,
     },
-    // 흐름 (ADR-0036): 목록, 흐름 하나의 단계
+    // 흐름: 목록, 흐름 하나의 단계
     #[command(about = t!("help.flow").into_owned())]
     Flow {
         #[command(subcommand)]
@@ -196,7 +196,7 @@ enum Cmd {
         #[arg(long, help = t!("help.events.text").into_owned())]
         text: bool,
     },
-    // CLI와 주고받은 원본을 저장된 줄 그대로 출력한다. 압축한 조각도 풀어서 차례대로 (ADR-0030·0031). 코어 없이 파일을 읽는다
+    // CLI와 주고받은 원본을 저장된 줄 그대로 출력한다. 압축한 조각도 풀어서 차례대로. 코어 없이 파일을 읽는다
     #[command(about = t!("help.raw").into_owned())]
     Raw {
         // 세션 id 또는 앞부분 (4글자 이상)
@@ -302,14 +302,14 @@ enum Cmd {
         #[arg(long, help = t!("help.search.json").into_owned())]
         json: bool,
     },
-    // 에이전트마다 가장 최근 구독 사용률 (로드맵 U-c): 어느 세션에서든 에이전트 CLI가 마지막으로 알린 값. 코어가 모은다
+    // 에이전트마다 가장 최근 구독 사용률: 어느 세션에서든 에이전트 CLI가 마지막으로 알린 값. 코어가 모은다
     #[command(about = t!("help.usage").into_owned())]
     Usage {
         // `usage.get` 결과(UsageResult) 그대로 JSON 한 줄
         #[arg(long, help = t!("help.usage.json").into_owned())]
         json: bool,
     },
-    // 새 세션을 어떤 권한 모드로 띄울지 고른다 (처음 실행 창, ADR-0024. porchr-ui의 창·porchr-nvim `<leader>ap`와 같은 답).
+    // 새 세션을 어떤 권한 모드로 띄울지 고른다 (처음 실행 창. porchr-ui의 창·porchr-nvim `<leader>ap`와 같은 답).
     // 순서: 세션 옵션(new --permission-mode) > 설정 파일 [claude] default_permission_mode > 이 답 > 없음(claude 자기 설정)
     #[command(about = t!("help.setup").into_owned())]
     Setup {
@@ -333,10 +333,10 @@ enum Cmd {
         // 코어 소켓
         #[arg(long, help = t!("help.mcp.socket").into_owned())]
         socket: PathBuf,
-        // 이 서버를 띄운 에이전트 프로세스의 실행 id. 보드 요청에 실어 코어가 그 프로세스가 지금 붙은 세션으로 보낸다 (ADR-0033)
+        // 이 서버를 띄운 에이전트 프로세스의 실행 id. 보드 요청에 실어 코어가 그 프로세스가 지금 붙은 세션으로 보낸다
         #[arg(long, help = t!("help.mcp.launch").into_owned())]
         launch: Option<String>,
-        // sub 세션의 서버: session_spawn을 내놓지 않는다 (ADR-0035)
+        // sub 세션의 서버: session_spawn을 내놓지 않는다 (깊이는 한 단계)
         #[arg(long, help = t!("help.mcp.sub").into_owned())]
         sub: bool,
         // 맥락 보드를 껐다 (설정 `[board] enabled = false`): 보드 도구·보드 안내 글이 없다
@@ -353,7 +353,7 @@ enum Cmd {
 
 #[tokio::main]
 async fn main() {
-    // 글 언어: 설정 파일 맨 위 lang (ADR-0032, 로케일은 보지 않는다). `--help`도 그 언어로 보이게 parse 앞에서 고른다.
+    // 글 언어: 설정 파일 맨 위 lang (로케일은 보지 않는다). `--help`도 그 언어로 보이게 parse 앞에서 고른다.
     // 경로를 모르면(HOME이 없는 등) 영어 그대로
     let lang_warning = Paths::from_env().ok().and_then(|p| porchr_client::lang::apply(&p.config));
     let cli = match Cli::try_parse() {
@@ -386,7 +386,7 @@ async fn main() {
 async fn run(cli: Cli) -> Result<()> {
     // MCP 서버는 코어 소켓만 쓴다 (에이전트가 띄우므로 환경 변수가 적을 수 있다)
     if let Cmd::Mcp { session, socket, launch, sub, no_board } = cli.cmd {
-        // MCP 서버가 하는 말(안내 글·도구 설명·결과·오류)은 모두 Claude에게 간다: 늘 영어 (ADR-0028 결정 4)
+        // MCP 서버가 하는 말(안내 글·도구 설명·결과·오류)은 모두 Claude에게 간다: 늘 영어
         porchr_client::lang::set(porchr_client::lang::Lang::En);
         return porchr_core::mcp::serve_stdio(session, socket, launch, sub, !no_board).await;
     }
@@ -484,10 +484,10 @@ async fn run(cli: Cli) -> Result<()> {
     }
 }
 
-/// 소켓 자리를 쥔다 (로드맵 9c). 소켓 옆 잠금 파일(`core.sock.lock`)을 코어가 사는 동안 쥔다: 상태 폴더가 달라도 같은 소켓을
+/// 소켓 자리를 쥔다. 소켓 옆 잠금 파일(`core.sock.lock`)을 코어가 사는 동안 쥔다: 상태 폴더가 달라도 같은 소켓을
 /// 쓰려는 코어는 여기서 그만둔다 (소켓을 지우면 도는 코어에 UI·MCP 누구도 닿지 못한다). 쥐었으면 남은 소켓(깨진 symlink도)은 죽은
 /// 코어가 남긴 것이라 지운다. 붙어 보지 않는다: 동시에 뜬 두 코어·받지 못하는 멈춘 코어·Linux에서 끝없이 기다리는 connect를
-/// 잘못 다루지 않게 (검토 R4)
+/// 잘못 다루지 않게
 fn claim_socket(path: &std::path::Path) -> Result<std::fs::File> {
     let mut lock_path = path.as_os_str().to_owned();
     lock_path.push(".lock");
@@ -501,7 +501,7 @@ fn claim_socket(path: &std::path::Path) -> Result<std::fs::File> {
     Ok(lock)
 }
 
-/// 색인을 연다. 열지 못하면 색인 없이 돈다 (느려질 뿐이다, ADR-0013)
+/// 색인을 연다. 열지 못하면 색인 없이 돈다 (느려질 뿐이다)
 fn open_index(paths: &Paths) -> Arc<dyn Index> {
     match porchr_index_sqlite::SqliteIndex::open(&paths.index_db()) {
         Ok(i) => Arc::new(i),
@@ -522,10 +522,10 @@ async fn run_daemon(paths: Paths) -> Result<()> {
     let listener = tokio::net::UnixListener::bind(&paths.socket)
         .with_context(|| t!("cli.daemon.socket_failed", path = paths.socket.display()))?;
     fs::set_permissions(&paths.socket, fs::Permissions::from_mode(0o600))?;
-    // 여기부터 코어 기록(panic 글도)은 뒤 스레드가 쓴다: 띄운 터미널이 받지 않아도 코어가 멈추지 않는다 (로드맵 9c)
+    // 여기부터 코어 기록(panic 글도)은 뒤 스레드가 쓴다: 띄운 터미널이 받지 않아도 코어가 멈추지 않는다
     porchr_core::log::use_background_writer();
     let served = serve_daemon(&paths, listener).await;
-    // 끝내는 차례 (검토 R2·R3): 기록을 비우고 → 소켓을 지우고 → 바로 잠금을 놓는다 (`porchr stop`은 소켓이 없어지면 끝난 것으로
+    // 끝내는 차례: 기록을 비우고 → 소켓을 지우고 → 바로 잠금을 놓는다 (`porchr stop`은 소켓이 없어지면 끝난 것으로
     // 보고, 곧이어 뜨는 코어가 잠금에 막히지 않게). 오류로 끝나도 같은 차례로, 오류 글도 뒤 스레드로 (그 자리에서 쓰면 막힌 터미널에
     // 잠금을 쥔 채 멈출 수 있다)
     if let Err(e) = &served {
@@ -549,7 +549,7 @@ async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Resu
     // 열린 파일 soft 한도를 hard까지 올린다 (porchr#31): claude마다 파이프·기록 파일·MCP 연결을 쥐어, 터미널이 준 한도로는 수십 개에 닿는다
     porchr_core::limits::raise_open_files_at_start();
     let hub = hub::Hub::load(paths.clone(), adapters, open_index(paths))?;
-    // 에이전트에 porchr MCP 서버(맥락 보드 도구)를 붙인다: 이 바이너리의 `porchr mcp` (ADR-0020)
+    // 에이전트에 porchr MCP 서버(맥락 보드 도구)를 붙인다: 이 바이너리의 `porchr mcp`
     match std::env::current_exe() {
         Ok(exe) => hub.enable_mcp(exe),
         Err(e) => plog!("{}", t!("cli.daemon.no_exe", error = e)),
@@ -557,11 +557,11 @@ async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Resu
     hub.spawn_board_watch();
     // 지난 코어가 지우다 꺼진 세션을 마저 지운다 (porchr#25). 그 세션에는 우편함 글을 전하지 않는다
     hub.resume_deletes();
-    // 지난 코어가 끝날 때 우편함에서 기다리던 글을 전한다 (ADR-0035 결정 2). MCP 서버를 붙인 뒤에 (띄우는 claude에 붙도록)
-    // 지난 코어가 끝날 때 승인한 흐름 넘기기의 다음 단계를 먼저 띄운다 (그 첫 글은 우편함으로 간다, ADR-0036)
+    // 지난 코어가 끝날 때 우편함에서 기다리던 글을 전한다. MCP 서버를 붙인 뒤에 (띄우는 claude에 붙도록)
+    // 지난 코어가 끝날 때 승인한 흐름 넘기기의 다음 단계를 먼저 띄운다 (그 첫 글은 우편함으로 간다)
     hub.resume_flows();
     hub.deliver_waiting();
-    // 검색 색인: 지난번 뒤에 쌓인 것(색인을 지웠거나 스키마가 바뀌었으면 전부)을 뒤에서 넣는다 (ADR-0026)
+    // 검색 색인: 지난번 뒤에 쌓인 것(색인을 지웠거나 스키마가 바뀌었으면 전부)을 뒤에서 넣는다
     hub.spawn_search_catch_up();
     let raw_maintenance = hub.spawn_raw_maintenance();
     let (version, protocol, pid) = (env!("CARGO_PKG_VERSION"), porchr_proto::PROTOCOL_VERSION, std::process::id());
@@ -574,7 +574,7 @@ async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Resu
         _ = term.recv() => plog!("{}", t!("cli.daemon.sigterm")),
     }
     hub.shutdown_all().await;
-    // 원본 정리가 끝난 뒤에야 (돌아가서) 소켓을 지우고 잠금을 놓는다 (다음 코어와 같이 압축하지 않게, ADR-0030)
+    // 원본 정리가 끝난 뒤에야 (돌아가서) 소켓을 지우고 잠금을 놓는다 (다음 코어와 같이 압축하지 않게)
     hub.stop_raw_maintenance(raw_maintenance).await;
     plog!("{}", t!("cli.daemon.stopped"));
     Ok(())
@@ -583,7 +583,7 @@ async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Resu
 /// 원본을 저장된 줄 그대로 (조각 차례대로). 세션은 세션 폴더 이름(id)이나 겹치지 않는 앞부분으로 찾는다
 fn cmd_raw(paths: &Paths, key: &str) -> Result<()> {
     use std::io::Write;
-    // 세션 폴더 이름만 받는다 (`../x`·절대 경로로 세션 폴더 밖을 읽지 않게, 검토 R9)
+    // 세션 폴더 이름만 받는다 (`../x`·절대 경로로 세션 폴더 밖을 읽지 않게)
     if key.is_empty() || key.starts_with('.') || key.contains('/') {
         bail!("{}", t!("cli.raw.bad_key", key = key));
     }
@@ -616,7 +616,7 @@ fn cmd_raw(paths: &Paths, key: &str) -> Result<()> {
     }
 }
 
-/// 입력을 보내는 명령(질문, 답, 멈추기, 이름 바꾸기)의 연결: hello로 이름을 알린다. 원본 입력 줄의 `client`가 된다 (ADR-0031 Q3)
+/// 입력을 보내는 명령(질문, 답, 멈추기, 이름 바꾸기)의 연결: hello로 이름을 알린다. 원본 입력 줄의 `client`가 된다
 async fn connect_named(paths: &Paths, autostart: bool) -> Result<Client> {
     let mut c = Client::connect(paths, autostart).await?;
     c.hello(porchr_proto::rpc::CLI_CLIENT).await?;
@@ -697,7 +697,7 @@ async fn cmd_stop(paths: &Paths) -> Result<()> {
     bail!("{}", t!("cli.stop.timeout"))
 }
 
-/// `porchr new --agent-session` (ADR-0038). 이어받았으면 새 세션 id. 이미 가진 porchr 세션이 있으면 그 세션 id를 찍고 종료 코드 3,
+/// `porchr new --agent-session`. 이어받았으면 새 세션 id. 이미 가진 porchr 세션이 있으면 그 세션 id를 찍고 종료 코드 3,
 /// porchr 밖에서 열려 있으면 어디서와 고를 것을 알리고 종료 코드 4 (둘 다 아무것도 만들지 않았다)
 async fn cmd_adopt(paths: &Paths, agent: String, key: String, fork: bool, permission_mode: Option<String>, cwd: Option<String>) -> Result<()> {
     use porchr_proto::rpc::{AdoptParams, AdoptResult, AdoptStatus};
@@ -892,7 +892,7 @@ async fn cmd_ls(paths: &Paths) -> Result<()> {
     for i in tree_order(list, &folders) {
         let mode = match i.permission_mode.as_deref() {
             Some(m) => text::mode_name(m).to_string(),
-            // 세션 옵션이 없으면 claude를 처음 띄울 때 정한다 (ADR-0024)
+            // 세션 옵션이 없으면 claude를 처음 띄울 때 정한다
             None if !i.started => t!("cli.ls.mode_at_launch").into_owned(),
             None => t!("cli.ls.mode_cli").into_owned(),
         };
@@ -930,7 +930,7 @@ fn ls_marks(i: &SessionInfo) -> String {
 
 /// 목록 차례: 세션 트리와 같다 (모든 UI가 같은 차례). 폴더(main의 `cwd`)는 폴더 차례(`folder.order`)에 적힌 것이 그 차례로, 나머지는 그 뒤에
 /// 이름순. 폴더 안의 main과 main 안의 sub는 순서 값이 큰 것이 위 (같으면 세션 id가 큰 것이, 옛 코어는 순서 값 대신 만든 시각) 그 sub는
-/// main 바로 뒤 (ADR-0018). 목록에 없는 부모를 가리키는 sub는 main처럼
+/// main 바로 뒤. 목록에 없는 부모를 가리키는 sub는 main처럼
 fn tree_order(list: Vec<SessionInfo>, folders: &[String]) -> Vec<SessionInfo> {
     let ids: std::collections::HashSet<String> = list.iter().map(|i| i.session_id.clone()).collect();
     let parent_of = |i: &SessionInfo| i.parent_session_id.clone().filter(|p| ids.contains(p));
@@ -1108,7 +1108,7 @@ async fn cmd_send(paths: &Paths, session: String, text: String, from: Option<Str
     Ok(())
 }
 
-// ── 흐름 (ADR-0036) ────────────────────────────────────
+// ── 흐름 ────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
 async fn cmd_handoff(paths: &Paths, session: String, report: Vec<String>, file: Option<PathBuf>, last: bool, next: Option<String>, step: Option<String>, agent: bool) -> Result<()> {
@@ -1178,7 +1178,7 @@ fn handoff_state(h: &porchr_proto::FlowHandoffInfo) -> String {
 async fn cmd_usage(paths: &Paths, json: bool) -> Result<()> {
     use porchr_proto::rpc::UsageResult;
     let mut c = Client::connect(paths, true).await?;
-    // 떠 있는 claude에 물은 새 값을 기다렸다가 (로드맵 U-g: 한 번 찍고 끝나서. 옛 코어는 인자를 보지 않는다)
+    // 떠 있는 claude에 물은 새 값을 기다렸다가 (한 번 찍고 끝나서. 옛 코어는 인자를 보지 않는다)
     let r: UsageResult = c.call_as(method::USAGE_GET, porchr_proto::rpc::UsageGetParams { wait: true }).await.map_err(usage_error)?;
     if json {
         println!("{}", serde_json::to_string(&r)?);
@@ -1188,7 +1188,7 @@ async fn cmd_usage(paths: &Paths, json: bool) -> Result<()> {
     Ok(())
 }
 
-/// `usage.get`의 오류: 그 메서드를 모르는 옛 코어면 날것 오류 대신 코어를 다시 띄우라고 (합치기 전 검토 R6). 다른 오류는 그대로
+/// `usage.get`의 오류: 그 메서드를 모르는 옛 코어면 날것 오류 대신 코어를 다시 띄우라고. 다른 오류는 그대로
 fn usage_error(e: anyhow::Error) -> anyhow::Error {
     if e.to_string().ends_with(&format!(" {})", porchr_proto::rpc::code::METHOD_NOT_FOUND)) {
         return anyhow::anyhow!("{}", t!("cli.usage.old_core"));
@@ -1340,7 +1340,7 @@ async fn find_elicitation(c: &mut Client, session: &str, request: Option<&str>) 
 }
 
 async fn cmd_events(paths: &Paths, session: String, after: u64, follow: bool, text_out: bool) -> Result<()> {
-    // 이름을 댄다: 코어는 porchr CLI의 구독으로는 구독 사용량을 새로 고치지 않는다 (로드맵 U-g)
+    // 이름을 댄다: 코어는 porchr CLI의 구독으로는 구독 사용량을 새로 고치지 않는다
     let mut c = connect_named(paths, true).await?;
     let r: SubscribeResult =
         c.call_as(method::EVENTS_SUBSCRIBE, SubscribeParams { session_id: session, after_seq: Some(after) }).await?;
@@ -1380,7 +1380,7 @@ async fn cmd_events(paths: &Paths, session: String, after: u64, follow: bool, te
     Ok(())
 }
 
-/// 알림의 이벤트를 푼다. 모르는 종류(더 새 코어)는 None (ADR-0012)
+/// 알림의 이벤트를 푼다. 모르는 종류(더 새 코어)는 None
 fn typed_event(params: serde_json::Value) -> Option<Event> {
     serde_json::from_value::<RawEvent>(params).ok()?.typed()
 }
@@ -1449,9 +1449,9 @@ async fn cmd_reindex(paths: &Paths) -> Result<()> {
 mod daemon_tests {
     use super::claim_socket;
 
-    /// 로드맵 9c: 다른 상태 폴더로 띄운 코어(`PORCHR_STATE_DIR`만 바꾼 것)가 기본 소켓을 쓰면, 그 상태 폴더의 잠금은 쥐어도
-    /// 소켓은 도는 다른 코어의 것이다. 지우면 그 코어는 돌면서도 아무도 닿지 못한다. 소켓 옆 잠금 파일로 가른다 (검토 R4:
-    /// 붙어 보면 동시에 뜬 두 코어, 받지 못하는 멈춘 코어, Linux에서 끝없이 기다리는 connect를 잘못 다룬다)
+    /// 다른 상태 폴더로 띄운 코어(`PORCHR_STATE_DIR`만 바꾼 것)가 기본 소켓을 쓰면, 그 상태 폴더의 잠금은 쥐어도
+    /// 소켓은 도는 다른 코어의 것이다. 지우면 그 코어는 돌면서도 아무도 닿지 못한다. 소켓 옆 잠금 파일로 가른다
+    /// (붙어 보면 동시에 뜬 두 코어, 받지 못하는 멈춘 코어, Linux에서 끝없이 기다리는 connect를 잘못 다룬다)
     #[test]
     fn a_socket_that_a_running_core_holds_is_not_taken_over() {
         let dir = std::env::temp_dir().join(format!("porchr-sock-{}-{}", std::process::id(), porchr_core::now_ms()));
@@ -1563,7 +1563,7 @@ mod ls_tests {
     }
 
     /// 모든 UI와 같은 차례: 폴더(폴더 차례에 적힌 것 → 나머지는 이름순) → 그 안의 main(순서 값이 큰 것이 위, 같으면 세션 id가 큰 것이 위)
-    /// → 그 main의 sub(같은 규칙)는 main 바로 뒤 (ADR-0018). 없는 부모를 가리키는 sub는 main처럼
+    /// → 그 main의 sub(같은 규칙)는 main 바로 뒤. 없는 부모를 가리키는 sub는 main처럼
     #[test]
     fn ls_follows_the_tree_order() {
         let list = vec![
@@ -1591,7 +1591,7 @@ mod handoff_tests {
         TurnResult { turn_start_seq: 1, seq: 5, stop_reason: stop.into(), is_error: false, text: text.map(String::from) }
     }
 
-    /// 합치기 전 검토 R6: `usage.get`을 모르는 옛 코어면 날것 오류(`unknown method … (code -32601)`) 대신 코어를 다시 띄우라는 안내.
+    /// `usage.get`을 모르는 옛 코어면 날것 오류(`unknown method … (code -32601)`) 대신 코어를 다시 띄우라는 안내.
     /// 다른 오류는 그대로
     #[test]
     fn usage_on_an_old_core_says_to_restart_it() {
@@ -1604,7 +1604,7 @@ mod handoff_tests {
         assert_eq!(super::usage_error(anyhow::anyhow!("x (코드 -32603)")).to_string(), "x (코드 -32603)");
     }
 
-    /// 점검 B 고칠 것 2 (로드맵 P4-4b): 끝난 턴이 사용자 멈춤으로 글 없이 끝났는데 "아직 끝난 턴이 없다"고 했다
+    /// 끝난 턴이 사용자 멈춤으로 글 없이 끝났는데 "아직 끝난 턴이 없다"고 했다
     #[test]
     fn last_report_tells_no_turn_from_a_turn_without_text() {
         porchr_client::lang::pin(porchr_client::lang::Lang::Ko);

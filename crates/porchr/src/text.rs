@@ -1,5 +1,5 @@
 //! 이벤트를 사람이 읽는 글로 찍는다 (`--text`, `prompt --wait`). **요약이다**: 생각은 한 줄, 도구 결과·에이전트 출력은 80자.
-//! 받은 것 전부는 JSON 줄(`events`, `prompt --wait --json`)로 본다 (ADR-0023 예외 1 "앞부분만 보이기", 원문은 JSON 모드).
+//! 받은 것 전부는 JSON 줄(`events`, `prompt --wait --json`)로 본다 (앞부분만 보이는 예외, 원문은 JSON 모드).
 
 use porchr_proto::{AgentOutputKind, ContentBlock, Event, EventBody, PlanEntryStatus, ToolCallContent};
 use std::io::Write;
@@ -8,7 +8,7 @@ use std::io::Write;
 pub struct Printer {
     mid_line: bool,
     in_thought: bool,
-    /// 마지막으로 찍은 상태 줄. 같은 글이면 다시 찍지 않는다 (백그라운드 작업의 도구 호출 id·진행 수만 바뀐 것 등, 로드맵 8b3)
+    /// 마지막으로 찍은 상태 줄. 같은 글이면 다시 찍지 않는다 (백그라운드 작업의 도구 호출 id·진행 수만 바뀐 것 등)
     last_state: Option<String>,
 }
 
@@ -134,7 +134,7 @@ fn state_parts(p: &porchr_proto::SessionStatePatch) -> Vec<String> {
             None => t!("text.state.effort_none"),
         }.into_owned());
     }
-    // 작업마다 종류(서브에이전트면 그 종류)와 설명, 받은 그대로 (로드맵 8b3)
+    // 작업마다 종류(서브에이전트면 그 종류)와 설명, 받은 그대로
     if let Some(b) = &p.background_tasks {
         parts.push(if b.is_empty() {
             t!("text.state.background_none").into_owned()
@@ -209,8 +209,8 @@ fn summary(b: &EventBody) -> String {
             let body = o.text.clone().unwrap_or_else(|| o.raw.to_string());
             let label = match o.kind {
                 AgentOutputKind::Interrupted => t!("text.interrupted").into_owned(),
-                // CLI 자체의 세션끼리 메시지로 받은 글 (로드맵 P4-4): 보낸 세션은 보낸 쪽이 댄 이름, 없으면 주소.
-                // 같은 세션 안 백그라운드 서브에이전트가 보낸 글·끝 보고면 그렇게 (검토 R5)
+                // CLI 자체의 세션끼리 메시지로 받은 글: 보낸 세션은 보낸 쪽이 댄 이름, 없으면 주소.
+                // 같은 세션 안 백그라운드 서브에이전트가 보낸 글·끝 보고면 그렇게
                 AgentOutputKind::PeerMessage => {
                     let peer = o.meta.as_ref().map(|m| &m["porchr"]["peer"]);
                     let field = |k: &str| peer.and_then(|p| p[k].as_str()).filter(|s| !s.is_empty()).map(String::from);
@@ -235,7 +235,7 @@ fn summary(b: &EventBody) -> String {
         EventBody::AgentLaunch(l) => {
             let args: usize = l.args.iter().map(|g| g.args.len()).sum();
             let how = match (&l.cleared_from, l.resume) {
-                // 새로 띄운 것이 아니라 /clear로 넘어온 프로세스 (ADR-0033)
+                // 새로 띄운 것이 아니라 /clear로 넘어온 프로세스
                 (Some(from), _) => t!("text.launch.cleared_from", id = short_id(from)),
                 (None, true) => t!("text.launch.resume"),
                 (None, false) => t!("text.launch.new"),
@@ -281,7 +281,7 @@ fn summary(b: &EventBody) -> String {
             let (from_id, to_id) = (short_id(&from.session_id), short_id(&to.session_id));
             t!("text.flow_handoff", from = from.index, from_name = from.name, from_id = from_id, to = to.index, to_name = to.name, to_id = to_id, notes = notes).into_owned()
         }
-        // 사용량 한도 자동 이어 가기 (로드맵 P4-4b): 보낸 글은 그대로 (PHILOSOPHY 3번)
+        // 사용량 한도 자동 이어 가기: 보낸 글은 그대로 (porchr가 더한 입력도 사용자가 본다)
         EventBody::AutoContinue(a) => {
             use porchr_proto::{AutoContinueState as S, AutoContinueStop as R};
             let resets = local_time(a.resets_at * 1000);
@@ -313,7 +313,7 @@ fn summary(b: &EventBody) -> String {
             };
             match r.title.as_deref() {
                 Some(title) => t!("text.renamed", title = title, source = source, previous = r.previous.as_deref().unwrap_or("-")).into_owned(),
-                // 이름 없음으로 (자동 이름이 없는데 사용자 이름을 지웠다, 로드맵 U-b2): 출처를 말하지 않는다
+                // 이름 없음으로 (자동 이름이 없는데 사용자 이름을 지웠다): 출처를 말하지 않는다
                 None => t!("text.renamed_none", previous = r.previous.as_deref().unwrap_or("-")).into_owned(),
             }
         }
@@ -325,7 +325,7 @@ fn summary(b: &EventBody) -> String {
                 t!("text.adopted", id = a.agent_session_id, cwd = a.cwd, title = title).into_owned()
             }
         }
-        // 앞 대화는 CLI가 준 글 그대로 (PHILOSOPHY 1번)
+        // 앞 대화는 CLI가 준 글 그대로 (에이전트 출력은 편집하지 않는다)
         EventBody::PriorConversation(p) => match (&p.text, &p.error) {
             (Some(text), _) => t!("text.prior_conversation", id = short_id(&p.agent_session_id), text = text).into_owned(),
             (None, error) => t!("text.prior_conversation_failed", id = short_id(&p.agent_session_id), error = error.as_deref().unwrap_or("-")).into_owned(),
@@ -340,7 +340,7 @@ fn summary(b: &EventBody) -> String {
     }
 }
 
-// ── porchr search (ADR-0026 6번) ───────────────────────────
+// ── porchr search ───────────────────────────
 
 use porchr_proto::rpc::{SearchHit, SearchKind};
 
@@ -415,9 +415,9 @@ pub fn local_time(ms: u64) -> String {
     format!("{:02}-{:02} {:02}:{:02}", tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
 }
 
-/// `porchr usage` (로드맵 U-c): 에이전트마다 받은 때·세션, 상태, 한도 창마다 쓴 비율·풀리는 때·상태, 추가 사용량.
+/// `porchr usage`: 에이전트마다 받은 때·세션, 상태, 한도 창마다 쓴 비율·풀리는 때·상태, 추가 사용량.
 /// 창 이름·상태 값은 에이전트 CLI가 준 그대로 (모르는 창도 보인다). 창이 없는 값(옛 CLI)이면 5시간·7일 칸.
-/// 풀리는 때가 `now_ms`보다 앞인 창은 "지남"을 붙인다: 받은 뒤 답이 없었으면 그 창의 값은 옛 값이다 (합치기 전 검토 R6)
+/// 풀리는 때가 `now_ms`보다 앞인 창은 "지남"을 붙인다: 받은 뒤 답이 없었으면 그 창의 값은 옛 값이다
 pub fn usage_text(r: &porchr_proto::rpc::UsageResult, now_ms: u64) -> String {
     if r.agents.is_empty() {
         return format!("{}\n", t!("text.usage.none"));
@@ -473,7 +473,7 @@ pub fn usage_text(r: &porchr_proto::rpc::UsageResult, now_ms: u64) -> String {
     out
 }
 
-/// `porchr setup`: 처음 실행 창과 같은 것을 글로 (ADR-0024). 셋은 manual → auto → bypass, bypass에는 Claude Code의 경고 원문
+/// `porchr setup`: 처음 실행 창과 같은 것을 글로. 셋은 manual → auto → bypass, bypass에는 Claude Code의 경고 원문
 pub fn setup_text(a: &porchr_proto::AgentSetup) -> String {
     use porchr_proto::ValueOrigin;
     let mut out = format!("{}\n", t!("text.setup.title", agent = a.agent));
@@ -555,7 +555,7 @@ mod tests {
         porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
     }
 
-    /// 합치기 전 검토 R6: 풀리는 때가 지난 창은 그렇다고 (받은 뒤 한동안 답이 없으면 옛 값이다)
+    /// 풀리는 때가 지난 창은 그렇다고 (받은 뒤 한동안 답이 없으면 옛 값이다)
     #[test]
     fn usage_text_marks_windows_whose_reset_has_passed() {
         use porchr_proto::rpc::{AgentUsage, UsageResult};
@@ -659,7 +659,7 @@ mod tests {
         assert_eq!(summary(&p("plan")), "[상태] 권한 모드 plan");
     }
 
-    /// 로드맵 U-b2 검토 R7: 이름 없음으로 바뀌면 출처를 말하지 않는다
+    /// 이름 없음으로 바뀌면 출처를 말하지 않는다
     #[test]
     fn renamed_to_no_name_says_the_id_shows() {
         ko();

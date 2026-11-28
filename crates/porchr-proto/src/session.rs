@@ -15,7 +15,7 @@ pub enum SessionState {
     AwaitingPermission,
     /// 프로세스가 끝났다. 다음 질문 때 이어가기로 다시 띄운다
     Exited,
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다
     #[serde(other)]
     Unknown,
 }
@@ -44,11 +44,11 @@ impl SessionState {
 pub struct SessionStatePatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<SessionState>,
-    /// 지금 답하는 모델 (로드맵 U-c): 본 에이전트의 마지막 답이 쓴 모델, 아직 답이 없으면 CLI가 정한 모델.
+    /// 지금 답하는 모델: 본 에이전트의 마지막 답이 쓴 모델, 아직 답이 없으면 CLI가 정한 모델.
     /// init 모델이 바뀌면(`/model`) 그것
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// 지금 모델의 표시 이름 (로드맵 U-c, 머리줄 `[Opus 5.5]`): 에이전트 CLI가 준 이름 그대로 (Claude: `initialize` 답 `models[]`에서
+    /// 지금 모델의 표시 이름 (머리줄 `[Opus 5.5]`): 에이전트 CLI가 준 이름 그대로 (Claude: `initialize` 답 `models[]`에서
     /// `model`과 같은 모델의 `displayName`). CLI가 이름을 주지 않는 모델이면 없다 (받는 쪽은 `model`을 보인다).
     /// `model`이 든 patch의 이름은 같은 patch의 `model_name`이다 (없으면 그 모델의 이름은 없다). `model_name`만 든 patch는 이름만 바꾼다
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -67,11 +67,11 @@ pub struct SessionStatePatch {
     /// 에이전트 CLI 버전 (예: Claude Code 2.1.316)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_version: Option<String>,
-    /// 지금 도는 백그라운드 작업 전부 (로드맵 8b3). 바뀔 때마다 통째로 온다. 빈 목록이면 없다.
+    /// 지금 도는 백그라운드 작업 전부. 바뀔 때마다 통째로 온다. 빈 목록이면 없다.
     /// 프로세스가 끝나면(`state: exited`) 받는 쪽은 빈 목록으로 본다 (코어가 다시 뜬 때처럼 빈 목록이 오지 않을 수 있다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_tasks: Option<Vec<BackgroundTask>>,
-    /// 다음 메시지가 쓸 effort (로드맵 8b3). 에이전트가 알려 준 값만 싣는다 (짐작하지 않는다)
+    /// 다음 메시지가 쓸 effort. 에이전트가 알려 준 값만 싣는다 (짐작하지 않는다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<AppliedEffort>,
 }
@@ -150,7 +150,7 @@ pub enum Decision {
     Deny,
     /// 답하기 전에 요청이 없어졌다 (에이전트가 거뒀거나 턴이 끝났다). 클라이언트가 보낼 수는 없다
     Cancelled,
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다
     #[serde(other)]
     Unknown,
 }
@@ -189,8 +189,8 @@ pub struct RateLimit {
     /// 지금 가장 가까운 한도가 풀리는 때. 유닉스 시각 (초)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<u64>,
-    /// 한도 창마다 (로드맵 U-c): `five_hour`, `seven_day`, 나머지 이름순 (정해진 차례. Claude: `unifiedWindows`).
-    /// 옛 기록(U-c 전)에는 없다: 받는 쪽은 `fiveHour`·`sevenDay`를 쓴다
+    /// 한도 창마다: `five_hour`, `seven_day`, 나머지 이름순 (정해진 차례. Claude: `unifiedWindows`).
+    /// 옛 기록에는 없다: 받는 쪽은 `fiveHour`·`sevenDay`를 쓴다
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<RateWindow>,
     /// 지금 가장 가까운 한도의 창 이름 (Claude `rateLimitType`: `five_hour` 등)
@@ -207,7 +207,7 @@ pub struct RateLimit {
     pub using_overage: Option<bool>,
 }
 
-/// 한도 창 하나 (로드맵 U-c). 값은 에이전트가 준 그대로
+/// 한도 창 하나. 값은 에이전트가 준 그대로
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RateWindow {
@@ -276,13 +276,13 @@ pub struct SessionTokens {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TitleSource {
-    /// porchr가 첫 질문의 앞부분으로 정했다. 로드맵 U-b2(2026-11-14) 전에 이름이 붙은 세션만: 그 뒤로는 첫 질문이 이름이 되지 않는다
+    /// porchr가 첫 질문의 앞부분으로 정했다. 옛 판(2026-11-14 전)에서 이름이 붙은 세션만: 그 뒤로는 첫 질문이 이름이 되지 않는다
     Prompt,
     /// 에이전트 CLI가 만든 제목 (Claude Code의 세션 제목)
     Agent,
     /// 사용자가 바꿨다 (`session.rename`). 자동 이름보다 늘 이긴다
     User,
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다
     #[serde(other)]
     Unknown,
 }
@@ -299,7 +299,7 @@ pub struct SessionInfo {
     pub created_ts: u64,
     /// 에이전트 프로세스를 한 번이라도 띄웠나 (그렇다면 다음엔 이어가기로 띄운다)
     pub started: bool,
-    /// porchr가 CLI에 넘기는 권한 모드. 없으면 CLI 자기 설정(Claude settings.json)을 따른다 (ADR-0009)
+    /// porchr가 CLI에 넘기는 권한 모드. 없으면 CLI 자기 설정(Claude settings.json)을 따른다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -307,7 +307,7 @@ pub struct SessionInfo {
     /// 답을 기다리는 에이전트의 질문
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_elicitations: Vec<PendingElicitation>,
-    /// 사람이 알아보는 이름: 사용자가 바꾼 이름, 없으면 자동 이름(에이전트 CLI가 만든 제목, 로드맵 U-b2 전 세션은 첫 질문의 앞부분일 수 있다).
+    /// 사람이 알아보는 이름: 사용자가 바꾼 이름, 없으면 자동 이름(에이전트 CLI가 만든 제목, 옛 판 세션은 첫 질문의 앞부분일 수 있다).
     /// 없으면 이름이 없다 (아직 제목을 받지 못했다, 꺼져 있다): 화면은 세션 id
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -322,38 +322,38 @@ pub struct SessionInfo {
     /// 마지막 활동 시각 (유닉스 밀리초): 마지막 이벤트. 옛 코어는 보내지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_ts: Option<u64>,
-    /// 이 세션을 `/clear`로 연 앞 세션 (ADR-0033)
+    /// 이 세션을 `/clear`로 연 앞 세션
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleared_from: Option<String>,
     /// 이 세션에서 `/clear`로 연 세션들 (연 차례)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cleared_to: Vec<String>,
-    /// 에이전트가 이 세션에 쓰는 대화 id (Claude session id, ADR-0033). 보통 세션 id와 같고, `/clear`가 섞인 옛 세션·이어받은 세션
-    /// (ADR-0038)은 다를 수 있다. 아직 띄우지 않았으면 없다. fork한 세션은 fork한 대화 id를 받기 전까지 없다. 옛 코어는 보내지 않는다
+    /// 에이전트가 이 세션에 쓰는 대화 id (Claude session id). 보통 세션 id와 같고, `/clear`가 섞인 옛 세션·이어받은 세션은
+    /// 다를 수 있다. 아직 띄우지 않았으면 없다. fork한 세션은 fork한 대화 id를 받기 전까지 없다. 옛 코어는 보내지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session_id: Option<String>,
-    /// 이 세션을 fork로 연 앞 porchr 세션 (`session.fork`, ADR-0038). porchr 밖의 에이전트 세션을 fork해 이어받았으면 없다
+    /// 이 세션을 fork로 연 앞 porchr 세션 (`session.fork`). porchr 밖의 에이전트 세션을 fork해 이어받았으면 없다
     /// (`adoptedFrom`에 있다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<String>,
-    /// 이 세션이 이어받은 에이전트 세션 (`session.adopt`, ADR-0038, porchr#10): 이벤트 `agent_session_adopted`와 같은 값.
+    /// 이 세션이 이어받은 에이전트 세션 (`session.adopt`, porchr#10): 이벤트 `agent_session_adopted`와 같은 값.
     /// 이어받지 않았으면 없다. `/clear`로 갈린 새 세션은 이어받지 않는다 (새 대화다). 옛 코어는 보내지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adopted_from: Option<AdoptedFrom>,
     /// 이 세션을 fork해 간 porchr 세션들 (`session.fork`, 연 차례, porchr#10). 그 세션이 지워져도 남는다. 옛 코어는 보내지 않는다
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forked_to: Vec<String>,
-    /// 부모 세션 (ADR-0018·0035 결정 1). 있으면 sub, 없으면 main. 깊이는 한 단계라 부모는 늘 main이다
+    /// 부모 세션. 있으면 sub, 없으면 main. 깊이는 한 단계라 부모는 늘 main이다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
-    /// 에이전트가 조율 도구로 띄운 sub면 띄운 세션 (ADR-0035 결정 4)
+    /// 에이전트가 조율 도구로 띄운 sub면 띄운 세션
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawned_by: Option<String>,
-    /// 우편함에서 전하기를 기다리는 글 수 (턴이 끝나면 전한다, ADR-0035 결정 2). 사용자의 허락을 기다리며 잡아 둔 글은 빼고 센다
+    /// 우편함에서 전하기를 기다리는 글 수 (턴이 끝나면 전한다). 사용자의 허락을 기다리며 잡아 둔 글은 빼고 센다
     /// (그것은 `pendingPermissions`에 있다)
     #[serde(default, skip_serializing_if = "is_zero")]
     pub queued_messages: u32,
-    /// 이 세션이 단계인 흐름 (ADR-0036). 원본은 흐름 파일이다 (`flow.get`)
+    /// 이 세션이 단계인 흐름. 원본은 흐름 파일이다 (`flow.get`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow_id: Option<String>,
     /// 흐름 안의 단계 번호 (1부터)

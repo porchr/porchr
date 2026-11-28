@@ -1,4 +1,4 @@
-# porchr 코어 워크스페이스 (ADR-0011: 코어 소스만 둔다. UI는 porchr-ui 저장소)
+# porchr 코어 워크스페이스 (코어 소스만 둔다. UI는 porchr-ui 저장소)
 [workspace]
 resolver = "2"
 members = [
@@ -33,14 +33,14 @@ serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "io-util", "io-std", "sync", "time", "signal"] }
 toml = "0.8"
 uuid = { version = "1", features = ["v4"] }
-# 원본 압축 (ADR-0030). zstdcat으로 그대로 풀린다
+# 원본 압축. zstdcat으로 그대로 풀린다
 zstd = "0.13"
 agent-client-protocol-schema = "1.15"
-# 화면·CLI 글 두 언어 (ADR-0028·0032). 언어마다 YAML이 아니라 한 파일에 en·ko를 같이 둔다 (_version: 2)
+# 화면·CLI 글 두 언어. 언어마다 YAML이 아니라 한 파일에 en·ko를 같이 둔다 (_version: 2)
 rust-i18n = "4.2"
-# 세션 폴더의 파일 후보 (로드맵 U-b, session.file_suggestions): .gitignore를 따르는 폴더 훑기
+# 세션 폴더의 파일 후보 (session.file_suggestions): .gitignore를 따르는 폴더 훑기
 ignore = "0.4"
 # 옛 세션의 출처 채우기 (porchr#10): 큰 이벤트 원본에서 그 종류가 든 줄만 찾는다 (이미 serde_json 등이 쓰는 crate)
 memchr = "2"
-# Claude Code 기록 폴더 이름 (ADR-0038): 시작 폴더를 NFC로 바꾼 뒤 센다
+# Claude Code 기록 폴더 이름: 시작 폴더를 NFC로 바꾼 뒤 센다
 unicode-normalization = "0.1"

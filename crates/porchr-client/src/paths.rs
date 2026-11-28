@@ -1,4 +1,4 @@
-//! 파일 위치 (ADR-0008). porchr는 `~/.config`에 아무것도 쓰지 않는다 (dotfiles가 관리한다).
+//! 파일 위치. porchr는 `~/.config`에 아무것도 쓰지 않는다 (dotfiles가 관리한다).
 //!
 //! | 종류 | 기본 위치 | 바꾸는 환경 변수 |
 //! |---|---|---|
@@ -21,7 +21,7 @@ pub struct Paths {
     pub state: PathBuf,
     /// 사용자 설정 파일. 읽기만 하고 만들지 않는다
     pub config: PathBuf,
-    /// 설치한 플러그인 등 (ADR-0011: 설치 스크립트가 여기에 깐다)
+    /// 설치한 플러그인 등 (설치 스크립트가 여기에 깐다)
     pub data: PathBuf,
 }
 
@@ -63,7 +63,7 @@ impl Paths {
         self.state.join("trash")
     }
 
-    /// 다시 만들 수 있는 색인 (ADR-0013). 지워도 된다
+    /// 다시 만들 수 있는 색인. 지워도 된다
     pub fn index_db(&self) -> PathBuf {
         self.state.join("index.sqlite")
     }

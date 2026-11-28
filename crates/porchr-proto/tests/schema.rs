@@ -1,6 +1,6 @@
-//! 공개 계약의 JSON Schema 스냅샷 (ADR-0012).
+//! 공개 계약의 JSON Schema 스냅샷.
 //!
-//! - `schema/protocol.json`(프로토콜), `schema/raw.json`·`schema/session.json`(저장 형식, ADR-0031)과 지금 타입에서 뽑은 스키마가 같아야 한다
+//! - `schema/protocol.json`(프로토콜), `schema/raw.json`·`schema/session.json`(저장 형식)과 지금 타입에서 뽑은 스키마가 같아야 한다
 //! - 바꿨으면 `PORCHR_UPDATE_SCHEMA=1 cargo test -p porchr-proto --test schema`로 다시 쓴다
 //! - 단, 무언가를 **지웠는데** 번호(`PROTOCOL_VERSION`, `store::RAW_FORMAT`, `store::SESSION_FORMAT`)가 그대로면 다시 쓰지 않고 실패한다 (버전 규칙)
 
@@ -92,7 +92,7 @@ fn schema_snapshot_is_current() {
     check_snapshot("protocol.json", protocol_schema(), "protocolVersion", PROTOCOL_VERSION, "PROTOCOL_VERSION");
 }
 
-/// 저장 형식 (ADR-0031): 원본 줄과 session.json도 같은 규칙
+/// 저장 형식: 원본 줄과 session.json도 같은 규칙
 #[test]
 fn store_schema_snapshots_are_current() {
     check_snapshot("raw.json", store::raw_schema(), "rawFormat", store::RAW_FORMAT, "store::RAW_FORMAT");

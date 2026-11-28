@@ -1,9 +1,9 @@
-//! porchr 코어에 붙는다 (ADR-0001, ADR-0012). porchr CLI와 porchr-ui가 같이 쓴다.
-//! - `paths`: 소켓·상태·설정·플러그인 위치 (ADR-0008)
+//! porchr 코어에 붙는다. porchr CLI와 porchr-ui가 같이 쓴다.
+//! - `paths`: 소켓·상태·설정·플러그인 위치
 //! - `client`: 요청을 하나씩 보내는 클라이언트 (CLI)
 //! - `mux`: 요청 여러 개와 알림을 동시에 다루는 클라이언트 (UI)
 //!
-//! JSON-RPC 틀은 이 crate와 코어의 RPC 모듈 안에만 둔다. 전송을 바꾸면 여기만 고친다 (ADR-0012).
+//! JSON-RPC 틀은 이 crate와 코어의 RPC 모듈 안에만 둔다. 전송을 바꾸면 여기만 고친다.
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -21,7 +21,7 @@ pub use conn::{porchr_bin, porchr_ui_bin, sibling_or_path};
 use porchr_proto::rpc::HelloResult;
 use porchr_proto::PROTOCOL_VERSION;
 
-/// 코어와 프로토콜 버전이 맞는가 (ADR-0012: 숫자가 같으면 맞다. 더하기만 한 변경은 숫자를 바꾸지 않는다)
+/// 코어와 프로토콜 버전이 맞는가 (숫자가 같으면 맞다. 더하기만 한 변경은 숫자를 바꾸지 않는다)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Compat {
     Ok,
@@ -55,7 +55,7 @@ impl Compat {
     }
 }
 
-/// 도는 코어와 깐 porchr 바이너리의 버전이 다르다 (ADR-0029: 업그레이드는 도는 코어를 건드리지 않는다).
+/// 도는 코어와 깐 porchr 바이너리의 버전이 다르다 (업그레이드는 도는 코어를 건드리지 않는다).
 /// 프로토콜이 같으면 같이 돈다. 알리기만 하고, 코어를 끌지는 사용자가 정한다 (끄면 도는 턴이 끊긴다)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionGap {
@@ -75,7 +75,7 @@ impl VersionGap {
     }
 }
 
-/// `porchr --version`을 기다리는 시간. 넘으면 모르는 것으로 한다 (porchr-ui의 켜기·다시 붙기를 막지 않게, 검토 U2)
+/// `porchr --version`을 기다리는 시간. 넘으면 모르는 것으로 한다 (porchr-ui의 켜기·다시 붙기를 막지 않게)
 const VERSION_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// 깐 porchr 바이너리([`porchr_bin`])의 버전. `porchr --version`의 `porchr <버전>`에서 읽는다. 실행하지 못하거나 늦으면 None

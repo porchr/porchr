@@ -1,4 +1,4 @@
-//! 에이전트 프로세스 하나의 sink (ADR-0033). 어댑터는 출력을 이것에 넘기고, 이것은 그 프로세스가 **지금 붙은** 세션에 넘긴다.
+//! 에이전트 프로세스 하나의 sink. 어댑터는 출력을 이것에 넘기고, 이것은 그 프로세스가 **지금 붙은** 세션에 넘긴다.
 //!
 //! 에이전트가 새 대화를 열면(Claude `/clear`: 턴 끝의 대화 id가 바뀐다) 코어가 그 턴 끝에서 세션을 가르고([`crate::hub::Hub::split`]),
 //! 이것이 가리키는 세션을 새 세션으로 바꾼다. 그 뒤의 원본 줄·이벤트는 새 세션 폴더에 간다 (한 줄이 두 파일에 나뉘지 않는다).
@@ -19,9 +19,9 @@ pub struct ProcessSink {
     target: Mutex<Arc<Session>>,
     /// 이번 턴 끝에 어댑터가 알린 대화 id와 까닭. `turn_ended`를 받을 때 쓴다
     pending: Mutex<Option<(String, Option<String>)>>,
-    /// 이번 턴이 사용량 한도로 끝났다 (어댑터가 턴 끝 앞에 알린다, 로드맵 P4-4b)
+    /// 이번 턴이 사용량 한도로 끝났다 (어댑터가 턴 끝 앞에 알린다)
     limit: Mutex<Option<UsageLimitHit>>,
-    /// 코어가 이 프로세스를 물렸다 (바깥에서 더한 턴을 잇게 다시 띄웠다, ADR-0038 "추가 (2026-11-18)"): 세션에는 새 프로세스가 붙었으니
+    /// 코어가 이 프로세스를 물렸다 (바깥에서 더한 턴을 잇게 다시 띄웠다): 세션에는 새 프로세스가 붙었으니
     /// 이 프로세스의 원본 줄만 남기고 이벤트·요청·끝남은 세션에 넘기지 않는다 (끝나면 중계를 잊기만 한다)
     retired: std::sync::atomic::AtomicBool,
 }
@@ -68,10 +68,10 @@ impl AgentSink for ProcessSink {
             target.event(body);
             return;
         };
-        // 턴 끝 앞: 부모의 글로 연 sub 턴이면 마지막 글을 부모 우편함에 (ADR-0035 결정 4). 기다리는 쪽이 이 턴이 끝난 것을 볼 때는 이미 있다
+        // 턴 끝 앞: 부모의 글로 연 sub 턴이면 마지막 글을 부모 우편함에. 기다리는 쪽이 이 턴이 끝난 것을 볼 때는 이미 있다
         let hub = self.hub.upgrade();
         let parent = hub.as_ref().and_then(|h| h.report_turn_end(&target, ended));
-        // 그 턴의 대화 id가 짝 상태를 바꾸나 (ADR-0033·0038, [`crate::domain::pair`]): 같다 / fork한 대화가 생겼다 / 새 대화(가르기)
+        // 그 턴의 대화 id가 짝 상태를 바꾸나 ([`crate::domain::pair`]): 같다 / fork한 대화가 생겼다 / 새 대화(가르기)
         let change = self.pending.lock().unwrap().take();
         let step = change.map(|(id, trigger)| (pair::step(&target.pair(), pair::Event::TurnEnded { conversation: &id }), trigger));
         // 멈춘 턴 되감기 (porchr#27): 되감을 턴이면 턴 끝을 남겨도 쉼으로 두지 않는다. 턴 끝을 남기기 전에 정한다 (그사이 다음 턴이 열리지
@@ -89,7 +89,7 @@ impl AgentSink for ProcessSink {
             Some(((next, pair::Step::ForkTook(_)), _)) => {
                 target.set_pair(&next);
                 // 그 뒤로 바깥에서 더한 턴은 지금 길이 뒤부터 본다 (fork한 대화는 첫 글 때 앞 대화의 줄을 그 entrypoint째 베껴 만든다:
-                // 바깥 턴으로 보지 않게, ADR-0038 "추가 (2026-11-18)")
+                // 바깥 턴으로 보지 않게)
                 if let Some(h) = &hub {
                     h.mark_record_now(&target);
                 }
@@ -113,9 +113,9 @@ impl AgentSink for ProcessSink {
         if let (Some(h), Some(plan)) = (&hub, rewind) {
             h.rewind_start(&target, plan);
         }
-        // 턴 끝 뒤 (잠금을 놓은 뒤): 세션 제목을 질문 때 묻지 못했거나 답을 받지 못했으면 이 턴의 글로 다시 (로드맵 U-b2 검토 R8: 턴이 끝날
+        // 턴 끝 뒤 (잠금을 놓은 뒤): 세션 제목을 질문 때 묻지 못했거나 답을 받지 못했으면 이 턴의 글로 다시 (턴이 끝날
         // 때까지 제어 요청에 답하지 않는 CLI 판도 이름을 얻게, 묻는 중이거나 이미 받았으면 아무것도 하지 않는다), 흐름의 넘기기(승인했으면
-        // 다음 단계를 띄운다, ADR-0036), 이 세션의 우편함 글을 전하고, 끝 보고를 넣은 부모에게도
+        // 다음 단계를 띄운다), 이 세션의 우편함 글을 전하고, 끝 보고를 넣은 부모에게도
         if let Some(hub) = hub {
             // 되감을 턴의 끝에는 그 글로 세션 제목을 다시 묻지 않는다 (에이전트가 모르게 될 글로 이름이 붙지 않게. 되감지 못하면 다음 질문 때)
             if !rewinding {
@@ -130,8 +130,8 @@ impl AgentSink for ProcessSink {
             if let Some(p) = &parent {
                 hub.deliver_logged(p);
             }
-            // 사용량 한도로 끝난 턴: 우편함 글로 다음 턴이 열리지 않았으면 한도가 풀리길 기다렸다가 이어 간다 (로드맵 P4-4b).
-            // 끝 보고를 받은 부모는 이어 간 턴이 끝나면 다시 보고를 받는다 (검토 R2). 한도가 아닌 턴 끝이면 잇달아 센 수를 다시 센다 (검토 R8)
+            // 사용량 한도로 끝난 턴: 우편함 글로 다음 턴이 열리지 않았으면 한도가 풀리길 기다렸다가 이어 간다.
+            // 끝 보고를 받은 부모는 이어 간 턴이 끝나면 다시 보고를 받는다. 한도가 아닌 턴 끝이면 잇달아 센 수를 다시 센다
             match self.limit.lock().unwrap().take() {
                 Some(hit) => hub.auto_continue_after_turn(&now, hit, parent.as_ref().map(|p| p.id.clone())),
                 None => hub.auto_continue_turn_ok(&now),
@@ -183,7 +183,7 @@ impl AgentSink for ProcessSink {
             _ => None,
         };
         target.exited(code);
-        // 사용자가 닫은 프로세스면 다시 띄우지 않는다 (글은 우편함에 남는다, 검토 R2)
+        // 사용자가 닫은 프로세스면 다시 띄우지 않는다 (글은 우편함에 남는다)
         let closed_by_user = target.closing.swap(false, std::sync::atomic::Ordering::SeqCst);
         if let Some(hub) = hub {
             hub.forget_route(&self.launch_id);

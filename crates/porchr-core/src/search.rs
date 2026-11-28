@@ -1,4 +1,4 @@
-//! 세션을 넘는 검색 (ADR-0026): 검색어 풀기, 앞뒤 글 자르기.
+//! 세션을 넘는 검색: 검색어 풀기, 앞뒤 글 자르기.
 //!
 //! - 글자 그대로 찾는다 (낱말 가운데도). 대소문자는 [`fold`]로 접어서 가리지 않는다 (porchr-ui `/` 찾기와 같은 접기)
 //! - 저장·찾기는 [`crate::index::SearchIndex`]가 한다. 이 모듈은 색인 구현과 상관없는 순수 함수다
@@ -150,7 +150,7 @@ pub fn newest_first(a: &SearchDoc, b: &SearchDoc) -> std::cmp::Ordering {
         .then_with(|| some_first(&a.board_item_id, &b.board_item_id, |x, y| x.cmp(y)))
 }
 
-/// 이벤트를 메시지마다 검색 문서로 묶는다 (ADR-0026 2번). 넣는 것: 질문, 답, 생각, 도구 제목(마지막 제목),
+/// 이벤트를 메시지마다 검색 문서로 묶는다. 넣는 것: 질문, 답, 생각, 도구 제목(마지막 제목),
 /// 질문 창(물음 + 고른 답), 서브에이전트 안쪽 글·생각·도구 제목, `agent_output`, 턴 오류 글.
 /// 넣지 않는 것: 도구 결과, `agent_launch`, porchr가 보낸 글(`sentMessage`), 그림.
 /// 묶는 법은 porchr-ui 대화 화면과 같다: 같은 `messageId`의 조각은 한 블록, `messageId`가 없으면 이어진 조각끼리
@@ -237,11 +237,11 @@ pub fn message_docs(events: &[Event]) -> Vec<SearchDoc> {
                     (None, serde_json::Value::String(s)) => s.clone(),
                     (None, raw) => raw.to_string(),
                 };
-                // CLI 자체의 세션끼리 메시지로 받은 글은 다른 세션이 보낸 글 (우편함 글과 같이 찾힌다, 로드맵 P4-4 검토 R7)
+                // CLI 자체의 세션끼리 메시지로 받은 글은 다른 세션이 보낸 글 (우편함 글과 같이 찾힌다)
                 let kind = if o.kind == porchr_proto::AgentOutputKind::PeerMessage { SearchKind::Message } else { SearchKind::Output };
                 docs.push(new_doc(ev, kind, porchr_proto::parent_of(o.meta.as_ref()), text));
             }
-            // 다른 세션이 보낸 글 (세션 우편함, ADR-0035): 글 그대로, 글마다 한 문서
+            // 다른 세션이 보낸 글 (세션 우편함): 글 그대로, 글마다 한 문서
             EventBody::SessionMessage(m) => {
                 open = None;
                 docs.push(new_doc(ev, SearchKind::Message, None, m.text.clone()));
@@ -274,7 +274,7 @@ pub fn board_docs(session_id: &str, board: &porchr_proto::Board, ts: u64) -> Vec
         .map(|i| SearchDoc {
             session_id: session_id.into(),
             kind: SearchKind::Board,
-            // 원래 메시지가 다른 세션에 있는 항목(복사한 것, ADR-0033)은 이 세션의 seq가 아니다: 보드 항목으로만 찾는다
+            // 원래 메시지가 다른 세션에 있는 항목(복사한 것)은 이 세션의 seq가 아니다: 보드 항목으로만 찾는다
             seq: i.seq.filter(|_| i.seq_session.is_none()),
             board_item_id: Some(i.id.clone()),
             ts,

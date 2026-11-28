@@ -15,7 +15,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdout};
 use tokio::sync::{mpsc, Notify};
 
-/// 사용자가 이유를 쓰지 않고 거절했을 때 claude에 보내는 글. 모델이 읽으므로 `permission_resolved.sentMessage`에 남긴다 (ADR-0023)
+/// 사용자가 이유를 쓰지 않고 거절했을 때 claude에 보내는 글. 모델이 읽으므로 `permission_resolved.sentMessage`에 남긴다
 pub const DEFAULT_DENY_MESSAGE: &str = "The user declined (porchr)";
 /// 질문에 답하지 않았을 때 claude에 보내는 글 (`elicitation_resolved.sentMessage`)
 pub const DECLINE_MESSAGE: &str = "The user did not answer the question (porchr)";
@@ -23,7 +23,7 @@ pub const DECLINE_MESSAGE: &str = "The user did not answer the question (porchr)
 /// 표준 입력에 쓸 줄과 그 입력을 보낸 주체. 원본에는 쓰는 쪽([`writer_loop`])이 쓸 때 남긴다
 pub type Outgoing = (String, Author);
 
-/// 답을 기다리는 제어 요청 (로드맵 U-b): 요청 id → 무슨 요청이었나와 채울 곳. 읽는 쪽이 그 id의 `control_response`를 받으면 채우고,
+/// 답을 기다리는 제어 요청: 요청 id → 무슨 요청이었나와 채울 곳. 읽는 쪽이 그 id의 `control_response`를 받으면 채우고,
 /// 프로세스가 끝나면 남은 것을 모두 "답 없음"으로 채운다
 pub type Waiters = Arc<Mutex<HashMap<String, Waiter>>>;
 
@@ -117,11 +117,11 @@ pub struct ClaudeProcess {
     tx: Mutex<Option<mpsc::UnboundedSender<Outgoing>>>,
     interrupt_sent: Arc<AtomicBool>,
     kill: Arc<Notify>,
-    /// `/effort`·`/model` 질문을 보냈다: 뒤의 턴 끝에서 normalize.rs가 effort를 다시 묻는다 (로드맵 8b3, [`crate::normalize::SETTINGS_ASKS`])
+    /// `/effort`·`/model` 질문을 보냈다: 뒤의 턴 끝에서 normalize.rs가 effort를 다시 묻는다 ([`crate::normalize::SETTINGS_ASKS`])
     settings_asks: Arc<AtomicU8>,
-    /// 보낸 글: normalize.rs가 되돌림과 맞댄다 (로드맵 P4-4, [`crate::normalize::SentPrompts`])
+    /// 보낸 글: normalize.rs가 되돌림과 맞댄다 ([`crate::normalize::SentPrompts`])
     sent: crate::normalize::SentPrompts,
-    /// 답을 기다리는 제어 요청 (읽는 쪽과 같이 쥔다, 로드맵 U-b)
+    /// 답을 기다리는 제어 요청 (읽는 쪽과 같이 쥔다)
     waiters: Waiters,
 }
 
@@ -148,13 +148,13 @@ impl ClaudeProcess {
         self
     }
 
-    /// 다음 메시지가 쓸 effort를 묻는다 (`get_settings`, 로드맵 8b3). 답은 normalize.rs가 `session_state`로 낸다.
+    /// 다음 메시지가 쓸 effort를 묻는다 (`get_settings`). 답은 normalize.rs가 `session_state`로 낸다.
     /// 띄울 때 한 번, 그 뒤로는 effort가 바뀔 수 있을 때만 묻는다: 답에 병합된 설정 전부가 와서 크다(이 Mac 56KB)
     pub fn request_settings(&self) -> Result<()> {
         self.send(crate::normalize::porchr_request(crate::normalize::GET_SETTINGS), &Author::porchr())
     }
 
-    /// 문맥 창 크기를 묻는다 (`get_context_usage` `summary`, 로드맵 U-g). 답은 normalize.rs가 받아 첫 답부터 문맥 사용량을 낸다
+    /// 문맥 창 크기를 묻는다 (`get_context_usage` `summary`). 답은 normalize.rs가 받아 첫 답부터 문맥 사용량을 낸다
     pub fn request_context_usage(&self) -> Result<()> {
         self.send(crate::normalize::porchr_request(crate::normalize::GET_CONTEXT_USAGE), &Author::porchr())
     }
@@ -185,7 +185,7 @@ impl ClaudeProcess {
         });
     }
 
-    /// 표준 입력에 한 줄 보낸다. 원본에는 쓰는 쪽이 표준 입력에 쓸 때 글 그대로 남긴다 (닫혀서 못 보낸 것은 남지 않는다, 검토 R8b)
+    /// 표준 입력에 한 줄 보낸다. 원본에는 쓰는 쪽이 표준 입력에 쓸 때 글 그대로 남긴다 (닫혀서 못 보낸 것은 남지 않는다)
     fn send(&self, msg: Value, by: &Author) -> Result<()> {
         let g = self.tx.lock().unwrap();
         let tx = g.as_ref().with_context(|| t!("claude.stdin_already_closed"))?;
@@ -195,7 +195,7 @@ impl ClaudeProcess {
 
 impl AgentProcess for ClaudeProcess {
     fn prompt(&self, text: &str, by: &Author) -> Result<()> {
-        // 보내기 전에 둔다: 보낸 뒤에 두면 그 턴의 result를 먼저 읽을 수 있다 (검토 R1)
+        // 보내기 전에 둔다: 보낸 뒤에 두면 그 턴의 result를 먼저 읽을 수 있다
         if crate::normalize::changes_effort(text) {
             self.settings_asks.store(crate::normalize::SETTINGS_ASKS, Ordering::SeqCst);
         }
@@ -287,7 +287,7 @@ pub async fn writer_loop<W: AsyncWrite + Unpin>(mut stdin: W, mut rx: mpsc::Unbo
     }
 }
 
-/// 이 어댑터가 띄운 살아 있는 claude의 pid (ADR-0038: porchr 밖에서 열린 대화를 볼 때 뺀다). 프로세스가 끝나면 읽는 쪽이 지운다
+/// 이 어댑터가 띄운 살아 있는 claude의 pid (porchr 밖에서 열린 대화를 볼 때 뺀다). 프로세스가 끝나면 읽는 쪽이 지운다
 pub type Children = Arc<Mutex<std::collections::HashSet<u32>>>;
 
 /// 읽는 쪽이 쥐는 것: 넘길 곳, 표준 입력(약한 핸들: 그래야 close_input으로 닫힌다), 변환, 답을 기다리는 제어 요청, 끝나면 지울 자식 pid
@@ -317,7 +317,7 @@ impl Reader {
                 self.norm.result_line(t);
             }
         }
-        // 코어가 기다리는 제어 요청의 답 (로드맵 U-b): 다른 줄과 같이 원본에 남기고 normalize에도 넘긴 뒤 채운다
+        // 코어가 기다리는 제어 요청의 답: 다른 줄과 같이 원본에 남기고 normalize에도 넘긴 뒤 채운다
         let waiting = take_waiter(&self.waiters, &v).map(|w| (control_reply(w.kind, &v), w.tx));
         // 권한 모드가 바뀌었다: CLI의 `status` 줄은 답 뒤에 온다. 답을 채우기 전에 머리줄을 고친다 (같은 모드의 `status`는 다시 내지 않는다)
         if let Some((Ok(ControlReply::PermissionMode(mode)), _)) = &waiting {
@@ -343,7 +343,7 @@ impl Reader {
                 Out::UsageLimited(hit) => sink.usage_limited(hit),
                 Out::TitleChanged(title) => sink.agent_title_changed(&title),
                 Out::TurnProgress(chars) => sink.turn_progress(chars),
-                // 모르는 제어 요청: 오류로 답한다. 무엇을 물었고 무엇이라 답했는지는 normalize가 agent_output으로 낸다 (ADR-0023)
+                // 모르는 제어 요청: 오류로 답한다. 무엇을 물었고 무엇이라 답했는지는 normalize가 agent_output으로 낸다
                 Out::Unsupported { request_id, subtype } => {
                     let line = crate::normalize::unsupported_reply(&request_id, &subtype).to_string();
                     if let Some(tx) = weak.upgrade() {
@@ -360,8 +360,8 @@ impl Reader {
     }
 }
 
-/// 표준 출력을 줄마다 읽는다. 바이트로 읽어서 UTF-8이 아닌 줄에도 멈추지 않는다 (멈추면 파이프가 차서 claude가 막힌다, 검토 R8).
-/// 끝나면 표준 에러를 다 읽을 때까지(2초까지) 기다린 뒤 `exited`: 늦은 표준 에러 줄이 다음 실행의 머리줄 뒤로 가지 않게 (검토 R7a)
+/// 표준 출력을 줄마다 읽는다. 바이트로 읽어서 UTF-8이 아닌 줄에도 멈추지 않는다 (멈추면 파이프가 차서 claude가 막힌다).
+/// 끝나면 표준 에러를 다 읽을 때까지(2초까지) 기다린 뒤 `exited`: 늦은 표준 에러 줄이 다음 실행의 머리줄 뒤로 가지 않게
 pub async fn reader_loop(mut child: Child, stdout: ChildStdout, kill: Arc<Notify>, stderr_done: tokio::task::JoinHandle<()>, mut r: Reader) {
     let mut rd = BufReader::new(stdout);
     // read_until은 select에서 끊겨도 읽은 것을 buf에 둔다: 줄을 다 다룬 뒤에만 비운다
@@ -395,7 +395,7 @@ pub async fn reader_loop(mut child: Child, stdout: ChildStdout, kill: Arc<Notify
         children.lock().unwrap().remove(pid);
     }
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), stderr_done).await;
-    // 도는 백그라운드 작업도 프로세스와 같이 없어진다 (로드맵 8b3)
+    // 도는 백그라운드 작업도 프로세스와 같이 없어진다
     for out in r.norm.on_exit() {
         if let Out::Event(body) = out {
             r.sink.event(body);
@@ -432,7 +432,7 @@ mod tests {
         fn exited(&self, _: Option<i32>) {}
     }
 
-    /// `/effort`·`/model` 질문을 보내면 다시 물을 턴 끝 수를 채운다 (normalize.rs가 쓴다, 로드맵 8b3)
+    /// `/effort`·`/model` 질문을 보내면 다시 물을 턴 끝 수를 채운다 (normalize.rs가 쓴다)
     #[test]
     fn effort_commands_fill_the_settings_asks() {
         let (tx, _rx) = mpsc::unbounded_channel();
@@ -444,7 +444,7 @@ mod tests {
         assert_eq!(asks.load(Ordering::SeqCst), crate::normalize::SETTINGS_ASKS);
     }
 
-    /// 검토 R8b: 입력 줄은 표준 입력에 쓸 때 원본에 남긴다. 표준 입력이 닫힌 뒤 보내려 한 것은 남기지 않는다
+    /// 입력 줄은 표준 입력에 쓸 때 원본에 남긴다. 표준 입력이 닫힌 뒤 보내려 한 것은 남기지 않는다
     #[tokio::test]
     async fn input_lines_are_recorded_when_written_to_stdin() {
         let sink = Arc::new(Rec::default());
@@ -489,7 +489,7 @@ mod tests {
         (v["request_id"].as_str().unwrap().to_string(), v["request"].clone(), by)
     }
 
-    /// 로드맵 U-b: 제어 요청은 요청 id마다 기다린다. 늦게 보낸 것의 답이 먼저 와도 제 답을 받고, 오류는 CLI의 글·코드 그대로,
+    /// 제어 요청은 요청 id마다 기다린다. 늦게 보낸 것의 답이 먼저 와도 제 답을 받고, 오류는 CLI의 글·코드 그대로,
     /// 프로세스가 끝나면 남은 것은 "답 없음". 표준 입력에 쓰는 줄은 그 CLI의 요청 모양이고 보낸 주체가 같이 간다
     #[tokio::test]
     async fn control_requests_wait_for_their_own_answers() {
@@ -532,7 +532,7 @@ mod tests {
         assert!(waiters.lock().unwrap().is_empty());
     }
 
-    /// ADR-0038: `export_conversation`은 인자 없이 묻고, 답의 글·파일 이름은 그대로 넘긴다. 거절은 CLI의 글 그대로
+    /// `export_conversation`은 인자 없이 묻고, 답의 글·파일 이름은 그대로 넘긴다. 거절은 CLI의 글 그대로
     #[tokio::test]
     async fn export_conversation_asks_without_fields_and_hands_the_text_over() {
         let sink: Arc<dyn AgentSink> = Arc::new(Seen::default());
@@ -553,7 +553,7 @@ mod tests {
         assert_eq!(b.await.unwrap(), Err(ControlError::Refused { message: "export_conversation is not available on this connection".into(), code: None }));
     }
 
-    /// 로드맵 U-g: `get_usage`는 `skip_behaviors: true`로 묻고, 답(2.1.327 녹화 `control_usage.jsonl`: 값은 바꿨다)의 창 둘만 사용률로 바꾼다
+    /// `get_usage`는 `skip_behaviors: true`로 묻고, 답(2.1.327 녹화 `control_usage.jsonl`: 값은 바꿨다)의 창 둘만 사용률로 바꾼다
     /// (쓴 비율 ÷ 100, ISO → 초, 상태·추가 사용량은 비운다). 다른 칸(null 창·`extra_usage`·`limits[]`·`spend`)은 건너뛰고, 모르는 모양은 None,
     /// 거절은 CLI의 글 그대로. 답은 이벤트가 되지 않는다
     #[tokio::test]

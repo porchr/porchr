@@ -1,4 +1,4 @@
-//! 세션 폴더의 파일 후보 (`session.file_suggestions`의 `source: folder`, 로드맵 U-b): 에이전트 프로세스가 없거나 CLI의 답이 비었을 때
+//! 세션 폴더의 파일 후보 (`session.file_suggestions`의 `source: folder`): 에이전트 프로세스가 없거나 CLI의 답이 비었을 때
 //! 코어가 찾는다. 모델 호출도, CLI를 띄우는 일도 없다.
 //!
 //! - Claude Code의 `@` 후보와 같게: 폴더 기준 상대 경로, 폴더는 끝 `/`, git 폴더면 `.gitignore`를 따른다, [`LIMIT`]개까지
@@ -160,7 +160,7 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// 검토 R6: 상한은 맨 위부터 채운다 (큰 하위 폴더가 먼저 와도 그 뒤의 맨 위 항목이 빠지지 않는다). 읽을 수 없는 폴더는 건너뛴다
+    /// 상한은 맨 위부터 채운다 (큰 하위 폴더가 먼저 와도 그 뒤의 맨 위 항목이 빠지지 않는다). 읽을 수 없는 폴더는 건너뛴다
     #[test]
     fn the_cap_fills_from_the_top_and_unreadable_folders_are_skipped() {
         let root = temp_tree();

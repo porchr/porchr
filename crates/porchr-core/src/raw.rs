@@ -1,9 +1,9 @@
-//! 원본 (ADR-0013·0030·0031): CLI와 주고받은 줄을 세션 폴더에 붙여 쓴다. 모양은 porchr-proto `store`.
+//! 원본: CLI와 주고받은 줄을 세션 폴더에 붙여 쓴다. 모양은 porchr-proto `store`.
 //!
 //! - 줄마다 `{"ts","dir","by"?,"client"?,"msg"}`. **`msg`는 주고받은 줄 그대로다** (읽었다가 다시 쓰지 않는다. 키 순서·띄어쓰기·
 //!   이스케이프·숫자 표기까지 같다). 겉봉은 타입으로 만들고 `msg` 자리에 줄을 끼운다
 //! - stdout의 JSON 아닌 줄은 `{"_raw": 줄}`, stderr 줄은 JSON 문자열로 든다. UTF-8이 아닌 줄은 `{"_raw": 고친 글, "_rawHex": 바이트}`
-//! - 조각 (ADR-0030): 지금 쓰는 `raw.jsonl`과, 하루 넘게 쓰지 않아 닫고 압축한 `raw.NNNN.jsonl.zst`. 읽는 차례는 번호 순서,
+//! - 조각: 지금 쓰는 `raw.jsonl`과, 하루 넘게 쓰지 않아 닫고 압축한 `raw.NNNN.jsonl.zst`. 읽는 차례는 번호 순서,
 //!   마지막에 `raw.jsonl`. 실행 머리줄은 조각마다 다시 본다 (조각은 늘 머리줄로 시작한다. 머리줄 없이 시작한 조각은 옛 porchr의 것)
 
 use crate::adapter::RawIo;
@@ -19,7 +19,7 @@ use std::sync::Arc;
 /// 지금 쓰는 조각
 pub const ACTIVE: &str = "raw.jsonl";
 
-/// 이만큼 쓰지 않은 지금 조각을 닫고 압축한다 (ADR-0030 "하루 넘게 쓰지 않은 원본")
+/// 이만큼 쓰지 않은 지금 조각을 닫고 압축한다 (하루 넘게 쓰지 않은 원본)
 pub const SEAL_AFTER: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
 /// zstd 단계. 19: 이 Mac의 가장 큰 원본 5.7MB가 0.9초에 8.8배 (2026-11-07). 하루에 한 번 뒤에서 돈다
@@ -39,12 +39,12 @@ struct Head<'a> {
 }
 
 /// 한 줄이 JSON 값 하나인가 (그래야 겉봉에 그대로 끼워도 겉봉이 JSON이다). 줄바꿈이 들어 있으면 한 줄이 아니다.
-/// 이벤트 쪽(어댑터가 `serde_json::Value`로 읽는다)과 같은 뜻으로 본다: 짝 없는 서로게이트·너무 깊은 것은 JSON이 아니다 (검토 R8)
+/// 이벤트 쪽(어댑터가 `serde_json::Value`로 읽는다)과 같은 뜻으로 본다: 짝 없는 서로게이트·너무 깊은 것은 JSON이 아니다
 fn is_json_line(s: &str) -> bool {
     !s.contains('\n') && serde_json::from_str::<serde_json::Value>(s).is_ok()
 }
 
-/// UTF-8이 아닌 줄: 고친 글(`\u{fffd}`)과 원래 바이트(16진)를 같이 둔다. JSON에는 바이트를 그대로 넣을 수 없다 (검토 R8)
+/// UTF-8이 아닌 줄: 고친 글(`\u{fffd}`)과 원래 바이트(16진)를 같이 둔다. JSON에는 바이트를 그대로 넣을 수 없다
 fn not_utf8(bytes: &[u8]) -> Cow<'static, str> {
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     Cow::Owned(serde_json::json!({ "_raw": String::from_utf8_lossy(bytes), "_rawHex": hex }).to_string())
@@ -125,7 +125,7 @@ impl RawWriter {
         if !std::fs::metadata(&active).is_ok_and(|m| m.len() > 0) {
             return Ok(None);
         }
-        // 끝 줄이 끊긴 채로 닫지 않는다 (쓰는 쪽이 열 때 하는 것과 같다, 검토 R4)
+        // 끝 줄이 끊긴 채로 닫지 않는다 (쓰는 쪽이 열 때 하는 것과 같다)
         ensure_trailing_newline(&mut OpenOptions::new().read(true).append(true).open(&active)?)?;
         let n = sealed(&self.dir)?.keys().next_back().map_or(1, |n| n + 1);
         let dest = sealed_path(&self.dir, n, false);
@@ -133,7 +133,7 @@ impl RawWriter {
         Ok(Some(dest))
     }
 
-    /// 실행 머리줄 (Q2): CLI를 띄우기 바로 전에 한 줄. 다음 머리줄까지의 줄은 이 실행의 것이다
+    /// 실행 머리줄: CLI를 띄우기 바로 전에 한 줄. 다음 머리줄까지의 줄은 이 실행의 것이다
     pub fn append_run(&mut self, header: &RunHeader) -> Result<()> {
         let mut line = serde_json::to_string(header)?;
         line.push('\n');
@@ -194,7 +194,7 @@ fn open_listed(paths: &[PathBuf]) -> std::io::Result<Vec<Opened>> {
     paths.iter().map(|p| Ok(Opened { path: p.clone(), file: File::open(p)?, active: p.file_name().is_some_and(|n| n == ACTIVE) })).collect()
 }
 
-/// 세션 폴더의 조각을 연다. 고르고 여는 사이에 코어가 조각을 닫거나 압축하면(이름이 바뀐다) 다시 고른다 (검토 R6):
+/// 세션 폴더의 조각을 연다. 고르고 여는 사이에 코어가 조각을 닫거나 압축하면(이름이 바뀐다) 다시 고른다:
 /// 연 파일은 이름이 바뀌어도 그대로 읽히니, 열고 나서 다시 고른 목록이 같으면 그 목록이 맞다
 fn open_segments(dir: &Path) -> Result<Vec<Opened>> {
     let mut last_err = None;
@@ -211,8 +211,8 @@ fn open_segments(dir: &Path) -> Result<Vec<Opened>> {
     Err(last_err.map(Into::into).unwrap_or_else(|| anyhow::anyhow!("{}", t!("raw.keeps_changing", path = dir.display()))))
 }
 
-/// 조각 하나의 줄을 차례로 (압축 조각은 풀면서). 줄은 바이트 그대로 (UTF-8이 아니어도, 검토 R2).
-/// 지금 쓰는 조각의 줄바꿈 없는 끝 줄(쓰는 중)은 뺀다. 닫은 조각은 끝 줄도 낸다 (검토 R4)
+/// 조각 하나의 줄을 차례로 (압축 조각은 풀면서). 줄은 바이트 그대로 (UTF-8이 아니어도).
+/// 지금 쓰는 조각의 줄바꿈 없는 끝 줄(쓰는 중)은 뺀다. 닫은 조각은 끝 줄도 낸다
 fn for_each_line_in(seg: Opened, f: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
     let mut rd: Box<dyn BufRead> = if seg.path.extension().is_some_and(|x| x == "zst") {
         Box::new(BufReader::new(zstd::stream::read::Decoder::new(seg.file)?))
@@ -252,7 +252,7 @@ pub enum Record {
     Line { line: RawLine, run: Option<Arc<RunHeader>> },
 }
 
-/// 읽으며 건너뛴 것 (조용히 깨지지 않게 알린다, L6)
+/// 읽으며 건너뛴 것 (조용히 깨지지 않게 알린다)
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ReadReport {
     /// 더 새 porchr가 쓴 실행(모르는 형식)의 줄
@@ -263,7 +263,7 @@ pub struct ReadReport {
     pub bad_lines: usize,
 }
 
-/// 먼저 보는 칸: 방향과 (머리줄이면) 형식. 더 새 형식이면 나머지 모양이 달라도 모르는 형식으로 알린다 (검토 R5)
+/// 먼저 보는 칸: 방향과 (머리줄이면) 형식. 더 새 형식이면 나머지 모양이 달라도 모르는 형식으로 알린다
 #[derive(Deserialize)]
 struct DirOnly {
     dir: RawDir,
@@ -329,7 +329,7 @@ pub fn read(dir: &Path, f: impl FnMut(Record)) -> Result<ReadReport> {
     read_opened(open_segments(dir)?, f)
 }
 
-/// 원본에서 에이전트가 마지막으로 쓴 대화 id (Claude `session_id`, ADR-0033): 마지막 턴 끝(`result`)의 것, 턴 끝이 없으면 마지막
+/// 원본에서 에이전트가 마지막으로 쓴 대화 id (Claude `session_id`): 마지막 턴 끝(`result`)의 것, 턴 끝이 없으면 마지막
 /// `system/init`의 것. 표준 출력 줄만 본다. 이 칸이 생기기 전 세션을 처음 다시 띄울 때 한 번 부른다 (`/clear`가 섞인 세션은 마지막 대화로)
 pub fn last_agent_session_id(dir: &Path) -> Result<Option<String>> {
     #[derive(Deserialize)]
@@ -427,7 +427,7 @@ fn compress_one(src: &Path, dst: &Path, stop: &dyn Fn() -> bool) -> Result<()> {
         Ok(())
     })();
     if r.is_err() {
-        // 어느 단계에서 실패해도 임시 파일은 남기지 않는다 (검토 R3: 디스크가 거의 찼을 때 자리를 잡아먹지 않게)
+        // 어느 단계에서 실패해도 임시 파일은 남기지 않는다 (디스크가 거의 찼을 때 자리를 잡아먹지 않게)
         let _ = std::fs::remove_file(&tmp);
         return r;
     }
@@ -478,7 +478,7 @@ pub fn compress_sealed(dir: &Path, stop: &dyn Fn() -> bool) -> (Vec<PathBuf>, Ve
     (done, errors)
 }
 
-/// 마지막으로 쓴 지 `keep_days`일이 지난 압축 조각을 지운다 (`[store] raw_keep_days`, ADR-0030. 기본은 지우지 않는다).
+/// 마지막으로 쓴 지 `keep_days`일이 지난 압축 조각을 지운다 (`[store] raw_keep_days`. 기본은 지우지 않는다).
 /// 지금 조각과 압축 중인 조각은 지우지 않는다. 지운 조각
 pub fn prune(dir: &Path, keep_days: u32, now: std::time::SystemTime) -> Result<Vec<PathBuf>> {
     let keep = std::time::Duration::from_secs(u64::from(keep_days) * 24 * 3600);
@@ -523,7 +523,7 @@ mod tests {
         d
     }
 
-    /// CLI 줄과 바이트까지 같다 (ADR-0031). 읽었다가 다시 쓰면 바뀌는 것들을 일부러 넣는다
+    /// CLI 줄과 바이트까지 같다. 읽었다가 다시 쓰면 바뀌는 것들을 일부러 넣는다
     #[test]
     fn msg_is_the_line_byte_for_byte() {
         let lines = [
@@ -578,7 +578,7 @@ mod tests {
         (v, rep)
     }
 
-    /// L5·L19: 옛 porchr로 쓰고 새 porchr로 이어간 세션. 압축 조각 + 지금 조각, 조각마다 머리줄을 다시 본다
+    /// 옛 porchr로 쓰고 새 porchr로 이어간 세션. 압축 조각 + 지금 조각, 조각마다 머리줄을 다시 본다
     #[test]
     fn mixed_session_lines_know_their_run() {
         let dir = tmp();
@@ -609,7 +609,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// L6: 더 새 porchr가 쓴 실행은 건너뛰고 알린다. 모르는 필드는 무시하고 읽는다
+    /// 더 새 porchr가 쓴 실행은 건너뛰고 알린다. 모르는 필드는 무시하고 읽는다
     #[test]
     fn unknown_format_runs_are_skipped_and_reported() {
         let dir = tmp();
@@ -626,7 +626,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// 검토 R2: UTF-8이 아닌 줄(끊긴 한글 등) 하나가 그 뒤 줄·조각을 막지 않는다
+    /// UTF-8이 아닌 줄(끊긴 한글 등) 하나가 그 뒤 줄·조각을 막지 않는다
     #[test]
     fn a_non_utf8_line_does_not_stop_reading() {
         let dir = tmp();
@@ -648,7 +648,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// 검토 R4: 닫은 조각의 끝 줄은 줄바꿈이 없어도 쓰는 중이 아니다 (빠뜨리지 않고 알린다). 닫을 때 줄바꿈을 붙인다
+    /// 닫은 조각의 끝 줄은 줄바꿈이 없어도 쓰는 중이 아니다 (빠뜨리지 않고 알린다). 닫을 때 줄바꿈을 붙인다
     #[test]
     fn a_cut_last_line_in_a_sealed_segment_is_not_dropped() {
         let dir = tmp();
@@ -671,7 +671,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// 검토 R5: 더 새 형식이면 머리줄의 나머지 모양이 달라도(칸을 지웠어도) 모르는 형식으로 알린다
+    /// 더 새 형식이면 머리줄의 나머지 모양이 달라도(칸을 지웠어도) 모르는 형식으로 알린다
     #[test]
     fn a_newer_header_with_a_different_shape_is_still_unknown_format() {
         let dir = tmp();
@@ -697,7 +697,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// L18 (6-1 방식 차분 시험): 녹음과 사용자 기록(PORCHR_TEST_SESSIONS_DIR)을 새 읽기로 읽은 것이 옛 방식(줄을 JSON으로 읽기)과 같다.
+    /// 옛 기록 차분 시험: 녹음과 사용자 기록(PORCHR_TEST_SESSIONS_DIR)을 새 읽기로 읽은 것이 옛 방식(줄을 JSON으로 읽기)과 같다.
     /// 쓰기 쪽도: 녹음한 msg를 CLI 줄로 다시 써 넣고 읽으면 같은 값
     #[test]
     fn recorded_raw_reads_the_same_as_before() {
@@ -711,7 +711,7 @@ mod tests {
                 }
             }
         }
-        // P0 녹음기 파일(`{"t","dir":"meta"…}`)은 porchr가 저장한 원본이 아니다
+        // 프로토타입 녹음기 파일(`{"t","dir":"meta"…}`)은 porchr가 저장한 원본이 아니다
         let first_has_ts = |segs: &Vec<PathBuf>| {
             let mut ok = None;
             let _ = for_each_line_in(open_listed(&segs[..1]).unwrap().remove(0), &mut |t| {
@@ -785,7 +785,7 @@ mod tests {
         t
     }
 
-    /// ADR-0030: 닫고 압축하면 풀었을 때 바이트가 같고 시각은 마지막으로 쓴 때. 다시 쓰면 새 조각, 읽는 차례는 그대로
+    /// 닫고 압축하면 풀었을 때 바이트가 같고 시각은 마지막으로 쓴 때. 다시 쓰면 새 조각, 읽는 차례는 그대로
     #[test]
     fn seal_compress_then_write_a_new_segment() {
         let dir = tmp();
@@ -845,7 +845,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// 검토 R3: 압축이 어느 단계에서 실패해도 임시 파일을 남기지 않는다 (디스크가 거의 찼을 때 남은 자리를 잡아먹지 않게)
+    /// 압축이 어느 단계에서 실패해도 임시 파일을 남기지 않는다 (디스크가 거의 찼을 때 남은 자리를 잡아먹지 않게)
     #[test]
     fn failed_compression_leaves_no_temp_file() {
         let dir = tmp();
@@ -878,7 +878,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// 검토 R8: 받은 줄은 바이트로. UTF-8이 아니면 고친 글과 원래 바이트(16진)를 같이, \r·빈 줄도 그대로 남긴다.
+    /// 받은 줄은 바이트로. UTF-8이 아니면 고친 글과 원래 바이트(16진)를 같이, \r·빈 줄도 그대로 남긴다.
     /// JSON인지는 이벤트 쪽(serde_json::Value)과 같은 뜻으로 본다 (짝 없는 서로게이트 등은 `_raw`)
     #[test]
     fn odd_cli_lines_are_kept() {

@@ -30,13 +30,13 @@ pub enum SessionChange {
     Board(porchr_proto::rpc::BoardChanged),
     /// 처음 실행 창의 답이 바뀌었다 (`setup.changed`)
     Setup(porchr_proto::SetupResult),
-    /// 흐름이 생기거나 바뀌었다 (`flows.changed`, ADR-0036)
+    /// 흐름이 생기거나 바뀌었다 (`flows.changed`)
     Flow(Box<porchr_proto::FlowInfo>),
     /// 흐름이 없어졌다 (`flows.removed`)
     FlowRemoved(String),
     /// 세션 트리의 폴더 차례가 바뀌었다 (`folders.changed`)
     Folders(porchr_proto::rpc::FolderOrder),
-    /// 한 에이전트의 가장 최근 구독 사용률이 바뀌었다 (`usage.changed`, 로드맵 U-c)
+    /// 한 에이전트의 가장 최근 구독 사용률이 바뀌었다 (`usage.changed`)
     Usage(Box<porchr_proto::rpc::AgentUsage>),
 }
 
@@ -48,9 +48,9 @@ pub struct Session {
     dir: PathBuf,
     inner: Mutex<Inner>,
     reader: Arc<dyn EventReader>,
-    /// 세션마다 에이전트 프로세스는 하나만 (ADR-0002)
+    /// 세션마다 에이전트 프로세스는 하나만
     process: Mutex<Option<Box<dyn AgentProcess>>>,
-    /// 질문 하나씩 (`Hub::prompt`): 두 연결이 같이 보내도 CLI를 두 번 띄우지 않는다 (검토 R7b)
+    /// 질문 하나씩 (`Hub::prompt`): 두 연결이 같이 보내도 CLI를 두 번 띄우지 않는다
     pub(crate) prompt_lock: Mutex<()>,
     events_tx: broadcast::Sender<Event>,
     changes_tx: broadcast::Sender<SessionChange>,
@@ -67,7 +67,7 @@ pub struct Session {
     /// 그 잠금 안에서 "목록에 있고 지우는 중이 아니다"를 보는 쪽(sub 만들기·`/clear` 가르기·흐름 넘기기)과 엇갈리지 않게.
     /// 메타(`session.json` `deleting`)에는 그 뒤에 적는다 ([`Self::save_deleting`])
     deleting: std::sync::atomic::AtomicBool,
-    /// 맥락 보드 (`board.md`, ADR-0020). 처음 읽을 때까지는 비어 있다
+    /// 맥락 보드 (`board.md`). 처음 읽을 때까지는 비어 있다
     board: Mutex<BoardFile>,
     /// 도구 호출 id → 그 `tool_call` 이벤트의 seq (보드 항목의 원래 메시지를 찾는다). 너무 커지면 비운다
     tool_seqs: Mutex<HashMap<String, u64>>,
@@ -78,7 +78,7 @@ pub struct Session {
     /// 사용자가 보낸 글 가운데 검색 색인에 아직 넣지 않은 것 (도는 턴의 질문: 색인은 턴이 끝나야 넣는다). 보낸 글 목록이 색인과 같이 읽고
     /// ([`Self::unindexed_prompts`]), 색인에 넣으면 뺀다. 코어가 다시 뜨면 비어 있다 (뜰 때 따라잡기가 기록에서 넣는다)
     unindexed_prompts: Mutex<Vec<crate::search::SearchDoc>>,
-    /// 세션 우편함 (`inbox.jsonl`, ADR-0035). 잠금 차례: `prompt_lock` → `inbox` → `inner`
+    /// 세션 우편함 (`inbox.jsonl`). 잠금 차례: `prompt_lock` → `inbox` → `inner`
     inbox: Mutex<crate::inbox::Inbox>,
     /// 우편함에서 전하기를 기다리는 글 수 (`info()`가 우편함 잠금 없이 읽는다)
     queued: AtomicU32,
@@ -88,30 +88,30 @@ pub struct Session {
     progress: watch::Sender<Option<u64>>,
     /// 마지막으로 끝난 턴. 코어가 다시 뜨면 비어 있고, 처음 물을 때 기록에서 찾는다
     last_result: Mutex<Option<porchr_proto::rpc::TurnResult>>,
-    /// 이번 턴을 연 부모(이 sub를 띄운 세션)의 글이 있었다: 턴이 끝나면 마지막 글을 그 세션 우편함에 넣는다 (ADR-0035 결정 4).
-    /// 코어가 다시 뜰 때 그런 턴이 도중에 끊겼으면 여기에 남겨 코어가 `core_restarted`로 보고한다 (검토 R7)
+    /// 이번 턴을 연 부모(이 sub를 띄운 세션)의 글이 있었다: 턴이 끝나면 마지막 글을 그 세션 우편함에 넣는다.
+    /// 코어가 다시 뜰 때 그런 턴이 도중에 끊겼으면 여기에 남겨 코어가 `core_restarted`로 보고한다
     report_to: Mutex<Option<String>>,
-    /// 사용자가 프로세스를 닫았다 (`session.close`): 그 프로세스가 끝날 때까지 우편함 글을 전하지 않고, 끝나도 다시 띄우지 않는다 (검토 R2)
+    /// 사용자가 프로세스를 닫았다 (`session.close`): 그 프로세스가 끝날 때까지 우편함 글을 전하지 않고, 끝나도 다시 띄우지 않는다
     pub(crate) closing: std::sync::atomic::AtomicBool,
-    /// 이 세션이 단계인 흐름 (흐름 id, 단계 번호, 단계 이름, ADR-0036). 원본은 흐름 파일이고 코어가 붙인다
+    /// 이 세션이 단계인 흐름 (흐름 id, 단계 번호, 단계 이름). 원본은 흐름 파일이고 코어가 붙인다
     flow: Mutex<Option<(String, u32, String)>>,
-    /// 사용량 한도 자동 이어 가기 (로드맵 P4-4b): 기다리기와 잇달아 이어 간 수. 코어가 다시 뜨면 비어 있다
+    /// 사용량 한도 자동 이어 가기: 기다리기와 잇달아 이어 간 수. 코어가 다시 뜨면 비어 있다
     pub(crate) auto: Mutex<crate::hub::autocontinue::AutoState>,
-    /// 지금 프로세스가 파일 후보에 비지 않은 답을 준 적이 있다 (색인이 있다, 로드맵 U-b). 띄울 때마다 지운다
+    /// 지금 프로세스가 파일 후보에 비지 않은 답을 준 적이 있다 (색인이 있다). 띄울 때마다 지운다
     suggestions_ready: std::sync::atomic::AtomicBool,
-    /// 띄우기를 막은 마지막 까닭 (ADR-0038: 다른 세션이 가졌다·기록이 없다·다른 곳에서 열렸다). 같은 까닭은 세션에 한 번만 남긴다 (검토 R9).
+    /// 띄우기를 막은 마지막 까닭 (다른 세션이 가졌다·기록이 없다·다른 곳에서 열렸다). 같은 까닭은 세션에 한 번만 남긴다.
     /// 띄우면 지운다
     launch_block: Mutex<Option<String>>,
-    /// 지금 프로세스가 아는 에이전트 기록의 길이 (ADR-0038 "추가 (2026-11-18)"): 띄우기 바로 전의 길이, 그 뒤 보낼 때 바깥에서 더한 턴이
+    /// 지금 프로세스가 아는 에이전트 기록의 길이: 띄우기 바로 전의 길이, 그 뒤 보낼 때 바깥에서 더한 턴이
     /// 없었으면 그때의 길이. 그 뒤로 porchr 밖에서 더한 대화 턴이 있으면 보내기 전에 다시 띄운다. 모르면 없다 (보지 않는다)
     record_mark: Mutex<Option<u64>>,
-    /// 권한 모드 바꾸기는 세션마다 하나씩 (`session.permission_mode.set`, 로드맵 U-b): 빨리 여러 번 눌러도 한 칸씩 간다
+    /// 권한 모드 바꾸기는 세션마다 하나씩 (`session.permission_mode.set`): 빨리 여러 번 눌러도 한 칸씩 간다
     pub(crate) mode_lock: tokio::sync::Mutex<()>,
     /// 이번 턴을 연 글 (사용자 글, 우편함·흐름 글은 틀 없는 글). 에이전트가 스스로 연 턴·이어 가는 턴은 없다. 첫 질문이면 CLI에 제목을 묻는다
     turn_prompt: Mutex<Option<String>>,
-    /// 지금 프로세스와 세션 이름 맞추기 (로드맵 U-b). 알릴 이름 고르기·적기·보내기도 이 잠금 안에서 한 덩어리로 한다
+    /// 지금 프로세스와 세션 이름 맞추기. 알릴 이름 고르기·적기·보내기도 이 잠금 안에서 한 덩어리로 한다
     names: Mutex<NameSync>,
-    /// CLI에 세션 제목 묻기 (로드맵 U-b): 첫 질문의 글, 묻는 중, 답을 받지 못한 수
+    /// CLI에 세션 제목 묻기: 첫 질문의 글, 묻는 중, 답을 받지 못한 수
     title_ask: Mutex<TitleAsk>,
     /// 멈춘 턴 되감기 (porchr#27): 이번 턴을 연 사용자 질문(`session.prompt`)과 그 뒤에 본 것. 다른 글로 연 턴·에이전트가 연 턴은 없다
     rewind: Mutex<Option<RewindCandidate>>,
@@ -178,7 +178,7 @@ pub(crate) struct RewindCandidate {
     pub allowed_by: Option<crate::adapter::Author>,
 }
 
-/// 지금 프로세스와 세션 이름 맞추기 (로드맵 U-b)
+/// 지금 프로세스와 세션 이름 맞추기
 #[derive(Debug, Default)]
 struct NameSync {
     /// 보냈고 아직 답을 받지 못한 이름: CLI가 답 앞에 알리는(`session_title_changed`) 그 이름은 되돌림이다
@@ -192,7 +192,7 @@ struct NameSync {
     heard: Option<String>,
 }
 
-/// CLI에 세션 제목 묻기 (로드맵 U-b)
+/// CLI에 세션 제목 묻기
 #[derive(Debug, Default)]
 struct TitleAsk {
     /// 첫 질문의 글 (앞 4000글자): 그 턴이 한도·오류로 끝났거나 답을 받지 못해 다음 턴 끝에 다시 물을 때 쓴다. 코어가 다시 뜨면 비어 있다
@@ -231,7 +231,7 @@ struct TurnText {
 
 impl TurnText {
     /// 이벤트 하나를 본다: 에이전트 글 조각(서브에이전트 안쪽은 빼고)은 잇고, 다른 이벤트는 id 없는 조각의 이음을 끊는다.
-    /// 이름 바꾸기는 턴과 상관없는 기록이라 건너뛴다 (검토 R5)
+    /// 이름 바꾸기는 턴과 상관없는 기록이라 건너뛴다
     fn feed(&mut self, body: &EventBody) {
         match body {
             EventBody::AgentMessageChunk(c) if c.parent_tool_call_id().is_none() => self.add(c),
@@ -277,11 +277,11 @@ struct Inner {
     /// 마지막 이벤트 시각 (밀리초). 열 때는 이벤트 파일의 수정 시각
     updated_ts: u64,
     /// 이 코어에서 낸 에이전트 상태(`session_state`의 `state` 밖의 칸)를 합친 것, 마지막 사용률, 마지막 실행 기록.
-    /// `/clear`로 가른 새 세션의 머리줄·에이전트 줄을 채운다 (ADR-0033). 코어가 다시 뜨면 비어 있다 (그때는 프로세스도 없다)
+    /// `/clear`로 가른 새 세션의 머리줄·에이전트 줄을 채운다. 코어가 다시 뜨면 비어 있다 (그때는 프로세스도 없다)
     agent_state: SessionStatePatch,
     rate: Option<RateLimit>,
     launch: Option<AgentLaunch>,
-    /// 지금 프로세스의 권한 모드 (로드맵 U-b): CLI가 알린 마지막 모드(`session_state.permissionMode`: `initialize` 답, `status`, 바꾸기 답).
+    /// 지금 프로세스의 권한 모드: CLI가 알린 마지막 모드(`session_state.permissionMode`: `initialize` 답, `status`, 바꾸기 답).
     /// 아직 알리지 않았으면 없다. 띄울 때마다 지운다
     cli_mode: Option<String>,
     /// 지금 프로세스를 띄울 때 넘긴 권한 모드 (CLI가 아직 알리지 않았을 때)
@@ -293,15 +293,15 @@ pub struct Channels {
     pub changes: broadcast::Sender<SessionChange>,
     /// 에이전트가 낸 슬래시 명령 목록을 기억한다 (commands.rs)
     pub commands: Arc<CommandCache>,
-    /// 에이전트마다 가장 최근 구독 사용률을 모은다 (usage.rs, 로드맵 U-c)
+    /// 에이전트마다 가장 최근 구독 사용률을 모은다 (usage.rs)
     pub usage: Arc<UsageStore>,
-    /// 설정 파일의 맥락 보드 칸 (모든 세션, ADR-0021)
+    /// 설정 파일의 맥락 보드 칸 (모든 세션)
     pub board_sections: board::Sections,
 }
 
 impl Session {
     pub fn open(mut meta: SessionMeta, dir: PathBuf, ch: &Channels, index: Arc<dyn Index>) -> Result<Arc<Self>> {
-        // 더 새 코어가 적은 모르는 출처는 없는 것으로 (보내지도, `unknown`으로 다시 적지도 않는다, 검토 R10)
+        // 더 새 코어가 적은 모르는 출처는 없는 것으로 (보내지도, `unknown`으로 다시 적지도 않는다)
         if meta.title_source == Some(TitleSource::Unknown) {
             meta.title_source = None;
         }
@@ -333,7 +333,7 @@ impl Session {
                 }
             }
         }
-        // 마지막 활동 시각: 마지막 턴부터 (띄운 적 없는 세션은 이벤트가 적어 다 읽는다). 이름 바꾸기는 빼고 본다 (검토 R5)
+        // 마지막 활동 시각: 마지막 턴부터 (띄운 적 없는 세션은 이벤트가 적어 다 읽는다). 이름 바꾸기는 빼고 본다
         let updated_ts = if started {
             last_activity(&last_turn, file_ts, meta.created_ts)
         } else {
@@ -402,7 +402,7 @@ impl Session {
         if started {
             let (last_state, open_requests) = scan_turn(&last_turn);
             if last_state.is_some_and(|x| x.in_turn()) {
-                // 끊긴 턴: 그 턴의 마지막 글을 결과로 (검토 R10), 부모의 글로 연 sub 턴이면 코어가 뜬 뒤 보고한다 (검토 R7)
+                // 끊긴 턴: 그 턴의 마지막 글을 결과로, 부모의 글로 연 sub 턴이면 코어가 뜬 뒤 보고한다
                 let mut text = TurnText::default();
                 for e in &last_turn {
                     text.feed(&e.body);
@@ -417,7 +417,7 @@ impl Session {
                 }
             }
             s.close_interrupted(last_state, open_requests);
-            // 지난 코어가 한도가 풀리길 기다리던 중이었다: 기다리기는 되살리지 않는다 (로드맵 P4-4b, Claude Code와 같다)
+            // 지난 코어가 한도가 풀리길 기다리던 중이었다: 기다리기는 되살리지 않는다 (Claude Code와 같다)
             let last_auto = last_turn.iter().rev().find_map(|e| if let EventBody::AutoContinue(a) = &e.body { Some(a.clone()) } else { None });
             if let Some(a) = last_auto.filter(|a| a.state == porchr_proto::AutoContinueState::Waiting) {
                 s.emit(EventBody::AutoContinue(porchr_proto::AutoContinue {
@@ -524,7 +524,7 @@ impl Session {
     }
 
     /// 메타를 저장한다: `removed` 잠금 안에서 `inner`의 지금 메타를 복사해 쓴다. 저장이 한 줄로 서서, 먼저 복사해 둔 낡은 메타가 나중에
-    /// 써져 그사이 다른 쪽이 고친 칸을 되돌리는 일이 없다 (검토 R2). 잠금 차례 `removed → inner`는 [`Self::notify_changed`]와 같다:
+    /// 써져 그사이 다른 쪽이 고친 칸을 되돌리는 일이 없다. 잠금 차례 `removed → inner`는 [`Self::notify_changed`]와 같다:
     /// `inner`를 쥔 채 부르지 않는다. 지운 세션이면 저장하지 않는다 (옛 폴더를 다시 만들지 않게)
     fn save_meta(&self) -> Result<()> {
         self.save_meta_or(|_| {})
@@ -626,7 +626,7 @@ impl Session {
         &self.dir
     }
 
-    /// 원본의 지금 조각을 `after`보다 오래 쓰지 않았으면 닫는다 (ADR-0030). CLI 프로세스가 있으면 닫지 않는다: 그래야 조각이 늘
+    /// 원본의 지금 조각을 `after`보다 오래 쓰지 않았으면 닫는다. CLI 프로세스가 있으면 닫지 않는다: 그래야 조각이 늘
     /// 실행 머리줄로 시작한다 (다음 쓰기는 다음에 띄울 때의 머리줄). 닫은 파일
     pub fn seal_raw_if_idle(&self, now: std::time::SystemTime, after: std::time::Duration) -> Option<PathBuf> {
         let process = self.process.lock().unwrap();
@@ -647,8 +647,8 @@ impl Session {
         }
     }
 
-    /// 원본에 실행 머리줄을 쓴다 (ADR-0031 Q2). CLI를 띄우기 바로 전에 부른다: 띄우지 못해도 띄우려 한 사실이 남는다.
-    /// `cleared_from`: 새로 띄운 것이 아니라 그 세션에서 `/clear`로 넘어온 실행 (ADR-0033)
+    /// 원본에 실행 머리줄을 쓴다. CLI를 띄우기 바로 전에 부른다: 띄우지 못해도 띄우려 한 사실이 남는다.
+    /// `cleared_from`: 새로 띄운 것이 아니라 그 세션에서 `/clear`로 넘어온 실행
     pub fn begin_run(&self, adapter: &str, adapter_version: &str, launch_id: &str, cleared_from: Option<&str>) {
         let header = porchr_proto::store::RunHeader {
             launch_id: Some(launch_id.to_string()),
@@ -660,12 +660,12 @@ impl Session {
         }
     }
 
-    /// 에이전트가 이 세션에 쓰는 대화 id (ADR-0033). 적지 않았으면 세션 id
+    /// 에이전트가 이 세션에 쓰는 대화 id. 적지 않았으면 세션 id
     pub fn agent_session_id(&self) -> String {
         self.inner.lock().unwrap().meta.agent_session_id.clone().unwrap_or_else(|| self.id.clone())
     }
 
-    /// 띄울 때 넘길 대화 id (ADR-0033). 처음 띄우는 세션은 세션 id. 이 칸이 없는 옛 세션은 원본에서 에이전트의 마지막 대화 id를
+    /// 띄울 때 넘길 대화 id. 처음 띄우는 세션은 세션 id. 이 칸이 없는 옛 세션은 원본에서 에이전트의 마지막 대화 id를
     /// 한 번 찾아 적는다 (`/clear`가 섞인 세션은 마지막 대화로 이어간다. 못 찾으면 세션 id)
     pub fn agent_session_for_launch(&self) -> String {
         let (known, started) = {
@@ -702,7 +702,7 @@ impl Session {
         id
     }
 
-    /// 짝 상태 (ADR-0038, [`crate::domain::pair`]): session.json 칸 그대로 (적지 않은 대화 id는 세션 id). 턴 끝·"하나에만"을 볼 때
+    /// 짝 상태 ([`crate::domain::pair`]): session.json 칸 그대로 (적지 않은 대화 id는 세션 id). 턴 끝·"하나에만"을 볼 때
     pub(crate) fn pair(&self) -> crate::domain::pair::Pair {
         let g = self.inner.lock().unwrap();
         crate::domain::pair::Pair::of(crate::domain::pair::Fields {
@@ -724,7 +724,7 @@ impl Session {
     }
 
     /// "하나에만"·fork에 쓰는 짝 상태: 칸 그대로, 다만 칸이 없는 옛 섞인 세션(`started`, `agentSessionId` 없음)은 원본의 마지막 대화를 한 번
-    /// 찾아 적는다 ([`Self::agent_session_for_launch`], 검토 R5). 띄운 적 없는 세션에는 적지 않는다
+    /// 찾아 적는다 ([`Self::agent_session_for_launch`]). 띄운 적 없는 세션에는 적지 않는다
     pub(crate) fn held_pair(&self) -> crate::domain::pair::Pair {
         let legacy = {
             let g = self.inner.lock().unwrap();
@@ -760,7 +760,7 @@ impl Session {
         self.inner.lock().unwrap().agent_state.background_tasks.as_ref().is_some_and(|t| !t.is_empty())
     }
 
-    /// 쉬는 프로세스를 물린다 (바깥에서 더한 턴을 잇게 다시 띄우기 전, ADR-0038 "추가 (2026-11-18)"): 떼어 내고 프로세스 동안의 이름 맞추기를
+    /// 쉬는 프로세스를 물린다 (바깥에서 더한 턴을 잇게 다시 띄우기 전): 떼어 내고 프로세스 동안의 이름 맞추기를
     /// 끝낸다. 상태는 그대로다 (곧 다시 띄운다). 떼어 낸 프로세스 (닫는 것은 부르는 쪽이)
     pub(crate) fn retire_process(&self) -> Option<Box<dyn AgentProcess>> {
         let p = self.process.lock().unwrap().take();
@@ -792,7 +792,7 @@ impl Session {
         self.notify_changed();
     }
 
-    /// 에이전트가 이 세션의 대화 id를 바꿨다 (새 세션으로 가르지 못할 때만, ADR-0033). 다음에 띄우면 이것으로 이어간다
+    /// 에이전트가 이 세션의 대화 id를 바꿨다 (새 세션으로 가르지 못할 때만). 다음에 띄우면 이것으로 이어간다
     pub fn set_agent_session_id(&self, id: &str) {
         {
             let mut g = self.inner.lock().unwrap();
@@ -803,7 +803,7 @@ impl Session {
         }
     }
 
-    /// 아직 띄우지 않았고 모드도 정하지 않았으면 이 모드로 정해 둔다 (sub가 먼저 떠서 정한 것을 부모에게, 검토 R3). 정했으면 true
+    /// 아직 띄우지 않았고 모드도 정하지 않았으면 이 모드로 정해 둔다 (sub가 먼저 떠서 정한 것을 부모에게). 정했으면 true
     pub fn decide_mode_if_undecided(&self, m: &porchr_proto::EffectiveMode) -> bool {
         {
             let mut g = self.inner.lock().unwrap();
@@ -820,7 +820,7 @@ impl Session {
         true
     }
 
-    /// 부모 세션 (ADR-0018). 있으면 sub
+    /// 부모 세션. 있으면 sub
     pub fn parent_id(&self) -> Option<String> {
         self.inner.lock().unwrap().meta.parent_session_id.clone()
     }
@@ -837,7 +837,7 @@ impl Session {
         self.notify_changed();
     }
 
-    /// `/clear`로 새 세션을 열었다: `cleared_to`에 더하고 목록에 알린다 (ADR-0033)
+    /// `/clear`로 새 세션을 열었다: `cleared_to`에 더하고 목록에 알린다
     pub fn note_cleared_to(&self, id: &str) {
         {
             let mut g = self.inner.lock().unwrap();
@@ -883,7 +883,7 @@ impl Session {
                 m.user_title = old;
             }
         })?;
-        // 자동 이름이 없으면(CLI 제목을 받지 못했다) 출처는 자동 이름 자리인 agent (로드맵 U-b2: 첫 질문은 이름이 되지 않는다)
+        // 자동 이름이 없으면(CLI 제목을 받지 못했다) 출처는 자동 이름 자리인 agent (첫 질문은 이름이 되지 않는다)
         let renamed = porchr_proto::SessionRenamed { title, source: source.unwrap_or(TitleSource::Agent), previous };
         self.emit(EventBody::SessionRenamed(renamed.clone()));
         self.notify_changed();
@@ -907,7 +907,7 @@ impl Session {
         Ok(())
     }
 
-    /// 새 세션에 옮길 에이전트 상태: 합친 `session_state`(state 밖), 마지막 사용률, 마지막 실행 기록 (ADR-0033)
+    /// 새 세션에 옮길 에이전트 상태: 합친 `session_state`(state 밖), 마지막 사용률, 마지막 실행 기록
     pub fn agent_snapshot(&self) -> (SessionStatePatch, Option<RateLimit>, Option<AgentLaunch>) {
         let g = self.inner.lock().unwrap();
         (g.agent_state.clone(), g.rate.clone(), g.launch.clone())
@@ -942,7 +942,7 @@ impl Session {
         self.process.lock().unwrap().take()
     }
 
-    /// 다른 세션에서 넘어온 프로세스를 둔다 (ADR-0033). 턴 밖이다
+    /// 다른 세션에서 넘어온 프로세스를 둔다. 턴 밖이다
     pub fn adopt_process(&self, p: Box<dyn AgentProcess>) {
         *self.process.lock().unwrap() = Some(p);
         // 새 대화다: 기록은 그 프로세스가 처음부터 썼다
@@ -952,7 +952,7 @@ impl Session {
 
     /// 띄운 프로세스를 둔다. `decided`: 처음 띄울 때 정한 권한 모드 (띄운 뒤에야 세션에 남긴다).
     /// `started`는 켜지 않는다: 첫 질문을 보냈을 때 켠다 ([`Self::note_prompted`]). Claude Code는 첫 턴이 돌 때 대화 기록을 쓰므로, 띄우기만
-    /// 하고(권한 모드 바꾸기 등) 질문 없이 끝난 프로세스의 대화는 이어갈 수 없다 (로드맵 U-b)
+    /// 하고(권한 모드 바꾸기 등) 질문 없이 끝난 프로세스의 대화는 이어갈 수 없다
     pub fn set_process(&self, p: Box<dyn AgentProcess>, decided: Option<porchr_proto::EffectiveMode>) -> Result<()> {
         *self.process.lock().unwrap() = Some(p);
         self.clear_launch_block();
@@ -1000,12 +1000,12 @@ impl Session {
         self.inner.lock().unwrap().launch_mode.clone()
     }
 
-    /// 에이전트 CLI가 마지막으로 알린 권한 모드 (세션 메타 `agentPermissionMode`, 로드맵 U-b2)
+    /// 에이전트 CLI가 마지막으로 알린 권한 모드 (세션 메타 `agentPermissionMode`)
     pub fn agent_permission_mode(&self) -> Option<String> {
         self.inner.lock().unwrap().meta.agent_permission_mode.clone()
     }
 
-    /// 이어가기로 다시 띄울 때 넘길, 세션 안에서 바꾼 모드 (로드맵 U-b2: Claude Code `--resume`이 대화 기록의 마지막 모드를 잇는 것과 같게).
+    /// 이어가기로 다시 띄울 때 넘길, 세션 안에서 바꾼 모드 (Claude Code `--resume`이 대화 기록의 마지막 모드를 잇는 것과 같게).
     /// 이어갈 대화가 있고(`started`), 세션에 정한 모드가 있고(정한 모드가 없으면 porchr는 모드를 넘기지 않으니 CLI가 스스로 잇는다),
     /// CLI가 마지막으로 알린 모드가 그것과 다를 때만. `canonical`: 정한 모드를 CLI의 이름으로 (Claude `manual` → `default`)
     pub fn changed_permission_mode(&self, canonical: impl Fn(&str) -> String) -> Option<String> {
@@ -1014,7 +1014,7 @@ impl Session {
         (g.meta.started && canonical(chosen) != last).then(|| last.to_string())
     }
 
-    /// sub가 이어받을, 세션 안에서 바꾼 지금 모드 (ADR-0035 결정 1). 프로세스가 떠 있고 CLI가 그 프로세스의 모드를 알렸으면 그 모드:
+    /// sub가 이어받을, 세션 안에서 바꾼 지금 모드. 프로세스가 떠 있고 CLI가 그 프로세스의 모드를 알렸으면 그 모드:
     /// 질문 전이어도 (질문을 보내기 전의 main에서 모드를 바꾼 뒤 sub를 만들면 sub는 부모 머리줄의 모드로 떠야 한다). 떠 있지 않으면 이어가면
     /// 뜰 모드 ([`Self::changed_permission_mode`]: 질문 전 세션을 다시 띄우면 새 대화라 정한 모드). 정한 모드와 같거나 정한 모드가 없으면 없다
     pub fn current_changed_permission_mode(&self, canonical: impl Fn(&str) -> String) -> Option<String> {
@@ -1027,9 +1027,9 @@ impl Session {
         self.changed_permission_mode(canonical)
     }
 
-    // ── 세션 이름과 에이전트 CLI (로드맵 U-b) ───────────────
+    // ── 세션 이름과 에이전트 CLI ───────────────
 
-    /// 질문을 보낸 뒤 (턴이 도는 동안 묻는다, 로드맵 U-b2): 세션의 첫 질문의 제목을 CLI에 물을 글 (그 턴을 연 글: 사용자 글, 우편함·흐름
+    /// 질문을 보낸 뒤 (턴이 도는 동안 묻는다): 세션의 첫 질문의 제목을 CLI에 물을 글 (그 턴을 연 글: 사용자 글, 우편함·흐름
     /// 턴은 틀 없는 글, 앞 4000글자). 슬래시 명령뿐인 질문·글로 열지 않은 턴은 건너뛰고 다음 질문에. 답을 받지 못했으면 다음 질문에 같은
     /// 글로 다시. CLI가 제목 없음(null)으로 답했으면 다음 질문의 글로 다시 (짧은 첫 질문 "점검 시작해줘"에 Claude Code 2.1.326이 null을
     /// 줬다). 모두 [`TITLE_TRIES`]번까지. 물은 것은 제목을 받았을 때 적는다 ([`Self::title_answered`]). 묻지 않고 지나가면(사용자 이름이 있다, `enabled`가 꺼졌다·
@@ -1058,7 +1058,7 @@ impl Session {
         }
         let skip = {
             let g = self.inner.lock().unwrap();
-            // fork한 세션의 자동 이름은 앞 대화의 것이다: 이 대화의 CLI 제목을 다시 묻는다 (ADR-0038)
+            // fork한 세션의 자동 이름은 앞 대화의 것이다: 이 대화의 CLI 제목을 다시 묻는다
             let inherited = g.meta.forked_from.is_some() || g.meta.fork_agent_session.is_some();
             g.meta.user_title.is_some() || (g.meta.title_source == Some(TitleSource::Agent) && !inherited)
         };
@@ -1271,7 +1271,7 @@ impl Session {
         }
     }
 
-    /// 지금 프로세스가 파일 후보에 비지 않은 답을 준 적이 있나 (로드맵 U-b, `Hub::file_suggestions`)
+    /// 지금 프로세스가 파일 후보에 비지 않은 답을 준 적이 있나 (`Hub::file_suggestions`)
     pub fn suggestions_ready(&self) -> bool {
         self.suggestions_ready.load(Ordering::SeqCst)
     }
@@ -1324,7 +1324,7 @@ impl Session {
     /// 사용자가 보내지 않은 턴(에이전트가 스스로 시작한 턴. 백그라운드 작업이 끝났을 때 등)을 연다.
     /// 상태를 running으로 두어서 사용자 글이 턴 중간에 끼어들지 않게 한다 (프로토타입 때 실제 claude로 본 것)
     fn begin_agent_turn(&self) {
-        // 한도가 풀리길 기다리던 중이면 그만둔다: 에이전트가 스스로 턴을 열었다 (로드맵 P4-4b 검토 R4)
+        // 한도가 풀리길 기다리던 중이면 그만둔다: 에이전트가 스스로 턴을 열었다
         if let Some(ev) = crate::hub::autocontinue::take_waiting(&self.auto, porchr_proto::AutoContinueStop::AgentStarted) {
             self.emit(ev);
         }
@@ -1335,7 +1335,7 @@ impl Session {
         self.set_state(SessionState::Running);
     }
 
-    /// 사용량 한도가 풀려 porchr가 이어 가는 턴을 연다 (로드맵 P4-4b): 사용자 글 대신 `auto_continue`(보낸 글 그대로)를 남기고 running으로
+    /// 사용량 한도가 풀려 porchr가 이어 가는 턴을 연다: 사용자 글 대신 `auto_continue`(보낸 글 그대로)를 남기고 running으로
     pub fn begin_auto_turn(&self, ev: porchr_proto::AutoContinue, report_to: Option<String>) -> u64 {
         self.reset_turn(report_to);
         let first = self.emit(EventBody::AutoContinue(ev)).map(|e| e.seq);
@@ -1344,7 +1344,7 @@ impl Session {
         turn
     }
 
-    /// 우편함의 글로 턴을 연다 (ADR-0035 결정 2): 글마다 `session_message`를 남기고 running으로 둔다.
+    /// 우편함의 글로 턴을 연다: 글마다 `session_message`를 남기고 running으로 둔다.
     /// `report_to`: 이 턴이 끝나면 마지막 글을 보고할 세션 (이 sub를 띄운 세션의 글로 연 턴)
     pub fn begin_mail_turn(&self, letters: &[crate::inbox::Letter], report_to: Option<String>) -> u64 {
         self.reset_turn(report_to);
@@ -1541,7 +1541,7 @@ impl Session {
         if let Some(r) = self.last_result.lock().unwrap().clone() {
             return Some(r);
         }
-        // 지금 턴부터 보고, 없으면(코어가 다시 뜬 뒤 첫 턴이 도는 중) 기록 전부에서 (한 번만, 검토 R10)
+        // 지금 턴부터 보고, 없으면(코어가 다시 뜬 뒤 첫 턴이 도는 중) 기록 전부에서 (한 번만)
         let from = self.turn_start_seq().saturating_sub(1);
         let found = self.reader.read_after(from).ok().and_then(|evs| result_in(&evs)).or_else(|| self.reader.read_after(0).ok().and_then(|evs| result_in(&evs)));
         if found.is_some() {
@@ -1553,7 +1553,7 @@ impl Session {
         found
     }
 
-    // ── 우편함 (ADR-0035) ──────────────────────────────────
+    // ── 우편함 ──────────────────────────────────
 
     /// 우편함을 다룬다. 다룬 뒤 기다리는 글 수를 맞추고, 바뀌었으면 목록에 알린다
     pub fn with_inbox<T>(&self, f: impl FnOnce(&mut crate::inbox::Inbox) -> T) -> T {
@@ -1666,7 +1666,7 @@ impl Session {
         self.set_state(SessionState::AwaitingPermission);
     }
 
-    /// 코어가 이 턴에 내는 권한 요청 (흐름의 사용자의 문, ADR-0036): 턴 안일 때만 넣고 답 대기로 둔다 (턴을 열지 않는다).
+    /// 코어가 이 턴에 내는 권한 요청 (흐름의 사용자의 문): 턴 안일 때만 넣고 답 대기로 둔다 (턴을 열지 않는다).
     /// 넣은 뒤 그 사이에 턴이 끝났으면(턴 끝이 대기 목록을 비웠다) false
     pub fn add_turn_request(&self, request: PermissionRequest) -> bool {
         let id = request.request_id.clone();
@@ -1749,7 +1749,7 @@ impl Session {
             }
             if let EventBody::SessionState(SessionStatePatch { permission_mode: Some(m), .. }) = &body {
                 g.cli_mode = Some(m.clone());
-                // 다시 띄울 때 이을 모드 (로드맵 U-b2): 바뀌었을 때만 적는다
+                // 다시 띄울 때 이을 모드: 바뀌었을 때만 적는다
                 if g.meta.agent_permission_mode.as_ref() != Some(m) {
                     g.meta.agent_permission_mode = Some(m.clone());
                     mode_changed = true;
@@ -1815,7 +1815,7 @@ impl Session {
         ev
     }
 
-    // ── 검색 색인 (ADR-0026) ───────────────────────────────
+    // ── 검색 색인 ───────────────────────────────
 
     /// 검색 색인에 넣은 마지막 seq 뒤를 넣는다. 턴이 끝날 때, 코어가 시작할 때 부른다 (같은 함수).
     /// 턴이 도는 중이면 마지막으로 끝난 턴까지만 (도는 턴의 글은 그 턴이 끝나야 찾힌다). 돌려주는 값: 넣은 문서 수
@@ -2004,7 +2004,7 @@ impl AgentSink for Session {
     }
 
     fn event(&self, mut body: EventBody) {
-        // porchr 버전은 코어가 채운다 (어댑터마다 잊지 않게, ADR-0031 C)
+        // porchr 버전은 코어가 채운다 (어댑터마다 잊지 않게)
         if let EventBody::AgentLaunch(l) = &mut body {
             l.porchr_version.get_or_insert_with(|| crate::PORCHR_VERSION.to_string());
         }
@@ -2028,9 +2028,9 @@ impl AgentSink for Session {
         }
         self.note_for_rewind(&body);
         let ev = self.emit(body);
-        // 에이전트마다 가장 최근 구독 사용률 (로드맵 U-c): 어느 세션이든 에이전트가 알린 값만. 값이 바뀌었으면 모든 연결에.
+        // 에이전트마다 가장 최근 구독 사용률: 어느 세션이든 에이전트가 알린 값만. 값이 바뀌었으면 모든 연결에.
         // 코어가 남기는 사용률(`/clear`로 가른 새 세션 머리줄에 다시 내는 앞 세션의 값)은 받은 값이 아니라 여기를 지나지 않는다
-        // (그사이 다른 세션이 알린 새 값을 옛 값으로 되돌리지 않게, 합치기 전 검토 R1)
+        // (그사이 다른 세션이 알린 새 값을 옛 값으로 되돌리지 않게)
         if let Some(Event { ts, body: EventBody::RateLimit(r), .. }) = &ev {
             self.usage.note(&self.agent, r, *ts, &self.id, |u| {
                 let _ = self.changes_tx.send(SessionChange::Usage(Box::new(u.clone())));
@@ -2127,7 +2127,7 @@ fn merge_agent_state(into: &mut SessionStatePatch, p: &SessionStatePatch) {
         }
     }
     take(&mut into.model, model);
-    // 모델 표시 이름은 그 모델의 것 (로드맵 U-c): 모델이 온 patch의 이름으로 바꾼다 (이름이 없는 모델이면 지운다). 이름만 오면 이름만
+    // 모델 표시 이름은 그 모델의 것: 모델이 온 patch의 이름으로 바꾼다 (이름이 없는 모델이면 지운다). 이름만 오면 이름만
     if model.is_some() {
         into.model_name.clone_from(model_name);
     } else {
@@ -2166,7 +2166,7 @@ fn closed_event(request_id: String, is_elicitation: bool, by: &str, why: &str) -
 }
 
 /// 턴 밖에서 오면 에이전트가 턴을 시작했다고 보는 이벤트 (상태·사용량 같은 것은 턴 밖에서도 온다).
-/// CLI 자체의 세션끼리 메시지로 받은 글도 연다: 그 글이 그 턴의 맨 앞이 된다 (로드맵 P4-4, 합치기 전 검토 R2)
+/// CLI 자체의 세션끼리 메시지로 받은 글도 연다: 그 글이 그 턴의 맨 앞이 된다
 fn opens_turn(body: &EventBody) -> bool {
     matches!(
         body,
@@ -2193,7 +2193,7 @@ pub(crate) fn read_board_file(path: &Path) -> Result<porchr_proto::Board> {
     }
 }
 
-/// 마지막 활동 시각을 올리는 이벤트인가: 이름 바꾸기(`session_renamed`)는 기록일 뿐 활동이 아니다 (검토 R5: 최근 순 목록에서 이름만 바꾼
+/// 마지막 활동 시각을 올리는 이벤트인가: 이름 바꾸기(`session_renamed`)는 기록일 뿐 활동이 아니다 (최근 순 목록에서 이름만 바꾼
 /// 세션이 위로 가지 않게)
 fn is_activity(body: &EventBody) -> bool {
     !matches!(body, EventBody::SessionRenamed(_))
@@ -2237,7 +2237,7 @@ fn result_in(events: &[Event]) -> Option<porchr_proto::rpc::TurnResult> {
     })
 }
 
-/// 잡아 둔 우편함 글의 권한 요청 (받는 세션이 우회 모드, ADR-0035 결정 6). 제목·답 이름은 사용자 글 언어, 글은 보낸 그대로 보인다
+/// 잡아 둔 우편함 글의 권한 요청 (받는 세션이 우회 모드). 제목·답 이름은 사용자 글 언어, 글은 보낸 그대로 보인다
 pub fn hold_request(l: &crate::inbox::Letter, sender_title: Option<&str>) -> PermissionRequest {
     use porchr_proto::{ContentBlock, PermissionOption, PermissionOptionKind, ToolCallContent, ToolCallUpdate, ToolKind};
     let from = l.from.as_deref().unwrap_or("?");
@@ -2357,7 +2357,7 @@ mod tests {
         }
     }
 
-    /// 검토 R2: 메타 저장은 저장하는 때의 메타를 쓴다. 두 쪽이 다른 칸을 같이 고쳐도, 먼저 복사해 둔 낡은 메타가 나중에 써져
+    /// 메타 저장은 저장하는 때의 메타를 쓴다. 두 쪽이 다른 칸을 같이 고쳐도, 먼저 복사해 둔 낡은 메타가 나중에 써져
     /// 다른 쪽이 고친 칸을 되돌리지 않는다 (이름 복사 → 순서 값 복사·쓰기 → 이름 쓰기가 순서 값을 되돌렸다)
     #[test]
     fn concurrent_meta_saves_do_not_lose_a_field() {
@@ -2376,7 +2376,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// porchr#8 검토 R2: 도는 턴의 응답 길이는 이벤트가 아니다 (seq가 늘지 않고, id 없는 글 조각 사이에 와도 이번 턴의 글이 끊기지 않는다).
+    /// porchr#8: 도는 턴의 응답 길이는 이벤트가 아니다 (seq가 늘지 않고, id 없는 글 조각 사이에 와도 이번 턴의 글이 끊기지 않는다).
     /// 도는 턴에만 쥐고 턴이 끝나면 지운다
     #[test]
     fn turn_progress_is_not_an_event_and_is_cleared_at_the_turn_end() {
@@ -2453,7 +2453,7 @@ mod tests {
         }
     }
 
-    /// 검토 R2의 차례 그대로: 한쪽이 메타를 복사해 둔 사이 다른 쪽이 다른 칸을 고쳐 저장하고, 그 뒤에 앞쪽이 저장한다
+    /// 옛 판이 칸을 되돌린 차례 그대로: 한쪽이 메타를 복사해 둔 사이 다른 쪽이 다른 칸을 고쳐 저장하고, 그 뒤에 앞쪽이 저장한다
     #[test]
     fn a_save_after_another_save_keeps_the_other_field() {
         let dir = std::env::temp_dir().join(format!("porchr-session-test-{}", uuid::Uuid::new_v4()));
@@ -2467,7 +2467,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// 로드맵 U-b: CLI에 제목을 묻는 것은 세션의 첫 질문(슬래시 명령뿐인 질문·글로 열지 않은 턴은 빼고)의 글로. 그 턴이 한도·오류로 끝났으면
+    /// CLI에 제목을 묻는 것은 세션의 첫 질문(슬래시 명령뿐인 질문·글로 열지 않은 턴은 빼고)의 글로. 그 턴이 한도·오류로 끝났으면
     /// 다음 턴 끝에 그 글로 묻는다. 물은 것은 답을 받았을 때 적고, 답을 받지 못하면 다음 턴 끝에 다시 (3번까지). 사용자 이름이 있거나 꺼져
     /// 있으면 묻지 않고 지나간다 (다시 보지 않는다). 이 칸이 생기기 전 세션은 묻지 않는다. 글은 앞 4000글자
     #[test]
@@ -2482,7 +2482,7 @@ mod tests {
         s.begin_agent_turn();
         assert_eq!(s.take_title_request(|| true), None, "에이전트가 스스로 연 턴");
         s.begin_turn("/tmp/a.txt 봐줘");
-        assert_eq!((s.info().title, s.info().title_source), (None, None), "첫 질문은 이름이 되지 않는다 (로드맵 U-b2)");
+        assert_eq!((s.info().title, s.info().title_source), (None, None), "첫 질문은 이름이 되지 않는다");
         assert_eq!(s.take_title_request(|| true).as_deref(), Some("/tmp/a.txt 봐줘"), "질문을 보낼 때 그 글로 (경로로 시작하는 글은 슬래시 명령이 아니다)");
         s.begin_turn("둘째");
         assert_eq!(s.take_title_request(|| true), None, "묻는 중에는 또 묻지 않는다");
@@ -2572,7 +2572,7 @@ mod tests {
         assert_eq!(s.take_title_request(|| true).as_deref(), Some("둘째 질문"));
     }
 
-    /// 검토 R5: 이름 바꾸기는 활동이 아니다. 마지막 활동 시각(`updatedTs`)을 올리지 않고(코어를 다시 띄워도), 턴 중간에 와도
+    /// 이름 바꾸기는 활동이 아니다. 마지막 활동 시각(`updatedTs`)을 올리지 않고(코어를 다시 띄워도), 턴 중간에 와도
     /// 글 조각 잇기를 끊지 않는다
     #[test]
     fn renaming_is_not_activity() {
@@ -2605,7 +2605,7 @@ mod tests {
         }
     }
 
-    /// 검토 R10: 더 새 코어가 적은 모르는 출처는 없는 것으로 다룬다 (`unknown`은 받는 쪽만 쓴다): 보내지도 다시 적지도 않는다
+    /// 더 새 코어가 적은 모르는 출처는 없는 것으로 다룬다 (`unknown`은 받는 쪽만 쓴다): 보내지도 다시 적지도 않는다
     #[test]
     fn an_unknown_title_source_is_treated_as_none() {
         let dir = std::env::temp_dir().join(format!("porchr-session-test-{}", uuid::Uuid::new_v4()));
@@ -2637,7 +2637,7 @@ mod tests {
             s.elicitation_requested(question("q1"), Value::Null);
             assert_eq!(s.state(), SessionState::AwaitingPermission);
             assert_eq!(s.info().pending_elicitations.len(), 1);
-            assert_eq!(s.info().title, None, "첫 질문은 이름이 되지 않는다 (로드맵 U-b2)");
+            assert_eq!(s.info().title, None, "첫 질문은 이름이 되지 않는다");
         }
         let m = store::read_meta(&dir).unwrap();
         assert_eq!(m.turns, 1, "스스로 시작한 턴은 턴 번호를 올리지 않는다");
@@ -2848,7 +2848,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// 로드맵 P4-4 검토 R2: 쉬는 세션에 다른 CLI 세션이 보낸 글이 오면 그 글로 턴이 열리고, 그 글이 턴의 맨 앞이다
+    /// 쉬는 세션에 다른 CLI 세션이 보낸 글이 오면 그 글로 턴이 열리고, 그 글이 턴의 맨 앞이다
     #[test]
     fn peer_message_opens_the_turn_it_starts() {
         let dir = temp_dir();

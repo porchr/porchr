@@ -1,4 +1,4 @@
-//! JSON-RPC 2.0 봉투와 메서드 (ADR-0012). 전송: Unix 소켓, 한 줄에 메시지 하나.
+//! JSON-RPC 2.0 봉투와 메서드. 전송: Unix 소켓, 한 줄에 메시지 하나.
 //!
 //! 이름은 메서드 `영역.동작`, 필드는 camelCase다.
 
@@ -27,10 +27,10 @@ pub mod method {
     pub const SESSION_PERMISSION_RESPOND: &str = "session.permission.respond";
     pub const SESSION_ELICITATION_RESPOND: &str = "session.elicitation.respond";
     pub const SESSION_CANCEL: &str = "session.cancel";
-    /// 다른 세션에 글을 보낸다 (세션 우편함, ADR-0035 결정 2). 받는 세션이 쉬면 그 글로 턴을 시작하고, 턴 중이면 그 턴 뒤에 전한다.
+    /// 다른 세션에 글을 보낸다 (세션 우편함). 받는 세션이 쉬면 그 글로 턴을 시작하고, 턴 중이면 그 턴 뒤에 전한다.
     /// params: [`MessageSendParams`], result: [`MessageSendResult`]
     pub const SESSION_MESSAGE_SEND: &str = "session.message.send";
-    /// 에이전트가 sub를 띄운다 (`session_spawn`, ADR-0035 결정 3): main 아래 sub를 만들고 첫 글을 우편함으로 보낸다.
+    /// 에이전트가 sub를 띄운다 (`session_spawn`): main 아래 sub를 만들고 첫 글을 우편함으로 보낸다.
     /// params: [`SpawnParams`], result: [`SpawnResult`]
     pub const SESSION_SPAWN: &str = "session.spawn";
     /// 세션의 마지막 턴 결과 (끝 까닭과 마지막 글 그대로)와 지금 상태. params: [`SessionRef`], result: [`SessionResult`]
@@ -41,11 +41,11 @@ pub mod method {
     /// 세션 이름을 바꾼다 (사용자가 정한 이름은 자동 이름보다 늘 이긴다). 빈 이름이면 자동 이름으로 되돌린다.
     /// params: [`RenameParams`], result: [`crate::SessionInfo`]
     pub const SESSION_RENAME: &str = "session.rename";
-    /// 입력창의 `@경로` 후보 (로드맵 U-b): 에이전트 CLI의 파일 후보(Claude Code `file_suggestions`, 그 터미널의 `@` 후보와 같다).
+    /// 입력창의 `@경로` 후보: 에이전트 CLI의 파일 후보(Claude Code `file_suggestions`, 그 터미널의 `@` 후보와 같다).
     /// 프로세스가 없거나 CLI의 답이 비면 코어가 세션 폴더에서 찾는다. 모델 호출은 없다.
     /// params: [`FileSuggestionsParams`], result: [`FileSuggestionsResult`]
     pub const SESSION_FILE_SUGGESTIONS: &str = "session.file_suggestions";
-    /// 에이전트의 권한 모드를 세션 안에서 바꾼다 (로드맵 U-b, Shift+Tab). `mode`가 없으면 그 CLI 터미널의 차례로 다음 모드
+    /// 에이전트의 권한 모드를 세션 안에서 바꾼다 (Shift+Tab). `mode`가 없으면 그 CLI 터미널의 차례로 다음 모드
     /// (Claude Code: default → acceptEdits → plan → bypassPermissions → auto → default), CLI가 거절한 모드는 건너뛴다.
     /// 프로세스가 없으면 띄운 뒤 바꾼다. 바뀐 모드는 `session_state.permissionMode`로도 온다.
     /// params: [`PermissionModeSetParams`], result: [`PermissionModeSetResult`]
@@ -55,24 +55,24 @@ pub mod method {
     pub const SESSION_REORDER: &str = "session.reorder";
     /// 세션 트리의 폴더 차례. 인자 없음, result: [`FolderOrder`]
     pub const FOLDER_ORDER: &str = "folder.order";
-    /// 에이전트 CLI 자기 기록에 있는 세션 목록 (ADR-0038, 이어받기 고르는 곳): Claude Code `~/.claude/projects/` 기록을 읽기만 한다.
+    /// 에이전트 CLI 자기 기록에 있는 세션 목록 (이어받기 고르는 곳): Claude Code `~/.claude/projects/` 기록을 읽기만 한다.
     /// 되도록 다 보이지만 빠질 수 있다 (늘 되는 길은 id·이름으로 `session.adopt`). params: [`AgentSessionListParams`],
     /// result: [`AgentSessionListResult`]
     pub const AGENT_SESSION_LIST: &str = "agent_session.list";
-    /// porchr 밖에서 만든 에이전트 세션을 새 porchr 세션(main)으로 이어받는다 (ADR-0038). 한 에이전트 세션은 porchr 세션 하나에만
+    /// porchr 밖에서 만든 에이전트 세션을 새 porchr 세션(main)으로 이어받는다. 한 에이전트 세션은 porchr 세션 하나에만
     /// (휴지통의 세션은 세지 않는다), 다른 곳에서 열려 있으면 이어받지 않고 알린다 (`fork`로 다시 부르면 fork한다). 이어받으면 코어가
     /// 바로 띄워 앞 대화를 받아 `prior_conversation`으로 남긴다 (모델 호출 없음). params: [`AdoptParams`], result: [`AdoptResult`]
     pub const SESSION_ADOPT: &str = "session.adopt";
-    /// porchr 세션을 fork한다 (ADR-0038): 같은 폴더에 새 porchr 세션(main)을 만들고, 그 에이전트 대화를 이어받은 새 대화로 간다 (앞 세션은
+    /// porchr 세션을 fork한다: 같은 폴더에 새 porchr 세션(main)을 만들고, 그 에이전트 대화를 이어받은 새 대화로 간다 (앞 세션은
     /// 그대로). 앞 세션이 턴 도중이면 `SESSION_BUSY`. 새 세션은 다음 질문 때 fork로 뜬다. params: [`SessionRef`], result: [`ForkResult`]
     pub const SESSION_FORK: &str = "session.fork";
     /// 폴더 둘의 자리를 맞바꾼다. params: [`FolderReorderParams`], result: [`FolderOrder`]
     pub const FOLDER_REORDER: &str = "folder.reorder";
-    /// 흐름 목록 (ADR-0036). 인자 없음, result: [`FlowListResult`]
+    /// 흐름 목록. 인자 없음, result: [`FlowListResult`]
     pub const FLOW_LIST: &str = "flow.list";
     /// 흐름 하나 (흐름 id나 그 단계 세션으로)와 흐름 틀·사용자의 문. params: [`FlowGetParams`], result: [`FlowGetResult`]
     pub const FLOW_GET: &str = "flow.get";
-    /// 단계를 넘긴다 (ADR-0036 결정 2~4): 보고를 흐름 폴더에 쓰고, 에이전트가 넘기면 사용자에게 묻는다(문이 켜져 있으면), 사용자가
+    /// 단계를 넘긴다: 보고를 흐름 폴더에 쓰고, 에이전트가 넘기면 사용자에게 묻는다(문이 켜져 있으면), 사용자가
     /// 넘기면 묻지 않는다. 승인하면 그 단계의 턴이 끝난 뒤 같은 폴더에 다음 main을 만들고 첫 글로 보고를 넣는다.
     /// params: [`FlowHandoffParams`], result: [`FlowHandoffResult`]
     pub const FLOW_HANDOFF: &str = "flow.handoff";
@@ -80,10 +80,10 @@ pub mod method {
     pub const FLOW_WAIT: &str = "flow.wait";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const EVENTS_UNSUBSCRIBE: &str = "events.unsubscribe";
-    /// 맥락 보드를 읽는다 (ADR-0020). params: [`BoardGetParams`](crate::rpc::BoardGetParams) ([`SessionRef`](crate::rpc::SessionRef)에
+    /// 맥락 보드를 읽는다. params: [`BoardGetParams`](crate::rpc::BoardGetParams) ([`SessionRef`](crate::rpc::SessionRef)에
     /// 칸을 더한 것), result: [`BoardResult`](crate::rpc::BoardResult)
     pub const BOARD_GET: &str = "board.get";
-    /// 다른 세션(`/clear` 앞 세션)의 보드 항목을 이 세션에 복사한다 (ADR-0033). params: [`BoardCopyParams`](crate::rpc::BoardCopyParams),
+    /// 다른 세션(`/clear` 앞 세션)의 보드 항목을 이 세션에 복사한다. params: [`BoardCopyParams`](crate::rpc::BoardCopyParams),
     /// result: [`BoardCopyResult`](crate::rpc::BoardCopyResult)
     pub const BOARD_COPY: &str = "board.copy";
     /// 항목을 더한다. params: [`BoardAddParams`](crate::rpc::BoardAddParams), result: [`BoardItemResult`](crate::rpc::BoardItemResult)
@@ -92,27 +92,27 @@ pub mod method {
     pub const BOARD_UPDATE: &str = "board.update";
     /// 항목을 지운다. params: [`BoardRemoveParams`](crate::rpc::BoardRemoveParams), result: [`BoardItemResult`](crate::rpc::BoardItemResult) (지운 항목)
     pub const BOARD_REMOVE: &str = "board.remove";
-    /// 이 세션에 칸을 더한다 (ADR-0021). params: [`BoardSectionAddParams`](crate::rpc::BoardSectionAddParams), result: [`BoardSectionResult`](crate::rpc::BoardSectionResult)
+    /// 이 세션에 칸을 더한다. params: [`BoardSectionAddParams`](crate::rpc::BoardSectionAddParams), result: [`BoardSectionResult`](crate::rpc::BoardSectionResult)
     pub const BOARD_SECTION_ADD: &str = "board.section_add";
     /// 이 세션의 칸 이름·설명을 바꾼다 (세션 칸만). params: [`BoardSectionUpdateParams`](crate::rpc::BoardSectionUpdateParams), result: [`BoardSectionResult`](crate::rpc::BoardSectionResult)
     pub const BOARD_SECTION_UPDATE: &str = "board.section_update";
     /// 이 세션의 칸을 지운다 (세션 칸만, 항목은 메모로 옮긴다). params: [`BoardSectionRemoveParams`](crate::rpc::BoardSectionRemoveParams), result: [`BoardSectionResult`](crate::rpc::BoardSectionResult)
     pub const BOARD_SECTION_REMOVE: &str = "board.section_remove";
-    /// 세션을 넘어 찾는다 (ADR-0026). params: [`SearchParams`](crate::rpc::SearchParams), result: [`SearchResult`](crate::rpc::SearchResult)
+    /// 세션을 넘어 찾는다. params: [`SearchParams`](crate::rpc::SearchParams), result: [`SearchResult`](crate::rpc::SearchResult)
     pub const SEARCH_QUERY: &str = "search.query";
     /// 사용자가 보낸 글 (입력창에서 앞·뒤 보낸 글 불러오기, 보낸 글 찾기 창). 기준 세션의 글이 먼저 온다.
     /// params: [`PromptHistoryParams`](crate::rpc::PromptHistoryParams), result: [`PromptHistoryResult`](crate::rpc::PromptHistoryResult)
     pub const PROMPT_HISTORY_LIST: &str = "prompt_history.list";
-    /// 에이전트마다 가장 최근의 구독 사용률 (로드맵 U-c): 코어가 모든 세션의 `rate_limit` 이벤트에서 모은다 (코어가 다시 떠도 남는다).
-    /// 에이전트가 아직 한 번도 알리지 않았으면 그 에이전트는 없다. 부르면 코어가 떠 있는 에이전트 CLI에 새 값을 묻는다 (로드맵 U-g, 간격 안에는
+    /// 에이전트마다 가장 최근의 구독 사용률: 코어가 모든 세션의 `rate_limit` 이벤트에서 모은다 (코어가 다시 떠도 남는다).
+    /// 에이전트가 아직 한 번도 알리지 않았으면 그 에이전트는 없다. 부르면 코어가 떠 있는 에이전트 CLI에 새 값을 묻는다 (간격 안에는
     /// 묻지 않는다): 기본은 지금 값을 바로 돌려주고 새 값은 `usage.changed`로, `wait`면 물은 답을 몇 초까지 기다린 뒤 돌려준다.
     /// params: [`UsageGetParams`] (없어도 된다), result: [`UsageResult`]
     pub const USAGE_GET: &str = "usage.get";
-    /// 처음 실행 창의 답과 새 세션에 넘길 권한 모드 (ADR-0024). 인자 없음, 결과 `SetupResult`
+    /// 처음 실행 창의 답과 새 세션에 넘길 권한 모드. 인자 없음, 결과 `SetupResult`
     pub const SETUP_GET: &str = "setup.get";
     /// 처음 실행 창의 답을 남긴다. 인자 `SetupSetParams`, 결과 `SetupResult`
     pub const SETUP_SET: &str = "setup.set";
-    /// 처음 실행 창의 조작 플러그인 답을 남긴다 (로드맵 UP-7). 인자 `SetupKeymapParams`, 결과 `SetupResult`. 받을 수 없는 이름이면 `BAD_SETUP_KEYMAP`
+    /// 처음 실행 창의 조작 플러그인 답을 남긴다. 인자 `SetupKeymapParams`, 결과 `SetupResult`. 받을 수 없는 이름이면 `BAD_SETUP_KEYMAP`
     pub const SETUP_KEYMAP_SET: &str = "setup.keymap.set";
 }
 
@@ -176,9 +176,9 @@ pub mod code {
     pub const BAD_SETUP_CHOICE: i64 = 1014;
     /// 설정 파일을 읽지 못했다
     pub const BAD_CONFIG: i64 = 1015;
-    /// sub 세션의 부모로 쓸 수 없다: 없는 세션 · 부모가 sub다(깊이 한 단계) · 폴더가 부모 폴더 밖이다 (ADR-0018)
+    /// sub 세션의 부모로 쓸 수 없다: 없는 세션 · 부모가 sub다(깊이 한 단계) · 폴더가 부모 폴더 밖이다
     pub const BAD_PARENT: i64 = 1016;
-    /// 받는 세션이 다른 세션의 글을 받지 않는다 (설정 `[orchestration] inbound = "refuse"`, ADR-0035 결정 6)
+    /// 받는 세션이 다른 세션의 글을 받지 않는다 (설정 `[orchestration] inbound = "refuse"`)
     pub const INBOUND_REFUSED: i64 = 1017;
     /// 보낸 세션이 짧은 사이에 글을 너무 많이 보냈다 (고리 막기)
     pub const RATE_LIMITED: i64 = 1018;
@@ -186,9 +186,9 @@ pub mod code {
     pub const DUPLICATE_MESSAGE: i64 = 1019;
     /// 받는 세션의 우편함이 찼다
     pub const INBOX_FULL: i64 = 1020;
-    /// main 하나에 같이 도는 sub가 상한만큼 있다 (설정 `[orchestration] max_running_subs`, ADR-0035 결정 8)
+    /// main 하나에 같이 도는 sub가 상한만큼 있다 (설정 `[orchestration] max_running_subs`)
     pub const SUB_LIMIT: i64 = 1021;
-    /// 넘길 수 없다 (ADR-0036 결정 2): sub, 이미 넘긴 단계, 넘기기가 이미 걸려 있다, 빈 보고
+    /// 넘길 수 없다: sub, 이미 넘긴 단계, 넘기기가 이미 걸려 있다, 빈 보고
     pub const HANDOFF_NOT_ALLOWED: i64 = 1022;
     /// 그런 흐름이나 넘기기가 없다
     pub const FLOW_NOT_FOUND: i64 = 1023;
@@ -200,15 +200,15 @@ pub mod code {
     pub const AGENT_UNSUPPORTED: i64 = 1026;
     /// 그런 에이전트 세션이 에이전트 기록에 없다 (`session.adopt`의 id·이름). 이름이 여럿에 맞으면 `SESSION_AMBIGUOUS`
     pub const AGENT_SESSION_NOT_FOUND: i64 = 1027;
-    /// 이 porchr 세션의 에이전트 대화 기록이 없어 이어 가거나 fork하지 못한다 (ADR-0038: Claude Code가 오래된 기록을 지웠다
+    /// 이 porchr 세션의 에이전트 대화 기록이 없어 이어 가거나 fork하지 못한다 (Claude Code가 오래된 기록을 지웠다
     /// `cleanupPeriodDays` 등). 띄우기 전에 알린다. porchr 기록(대화·보드)은 그대로다
     pub const AGENT_SESSION_MISSING: i64 = 1028;
-    /// 그 에이전트 세션을 다른 porchr 세션이 가지고 있다 (ADR-0038: 한 에이전트 세션은 porchr 세션 하나에만). 글에 그 세션 id
+    /// 그 에이전트 세션을 다른 porchr 세션이 가지고 있다 (한 에이전트 세션은 porchr 세션 하나에만). 글에 그 세션 id
     pub const AGENT_SESSION_TAKEN: i64 = 1029;
-    /// 그 에이전트 세션이 porchr 밖(터미널 등)에서 열려 있어 이어 가지 않는다 (ADR-0038: 같이 이으면 대화가 섞인다). 글에 어디서
+    /// 그 에이전트 세션이 porchr 밖(터미널 등)에서 열려 있어 이어 가지 않는다 (같이 이으면 대화가 섞인다). 글에 어디서
     pub const AGENT_SESSION_OPEN: i64 = 1030;
     /// porchr의 에이전트가 떠 있는 동안 그 대화에 porchr 밖에서 턴을 더했는데, 그 에이전트가 백그라운드 작업을 돌리고 있어 다시 띄우지 않고
-    /// 보내지 않았다 (ADR-0038 "추가 (2026-11-18)": 다시 띄우면 바깥 턴까지 잇지만 그 작업이 끝난다). 작업이 끝난 뒤 다시 보내거나 닫고 보낸다
+    /// 보내지 않았다 (다시 띄우면 바깥 턴까지 잇지만 그 작업이 끝난다). 작업이 끝난 뒤 다시 보내거나 닫고 보낸다
     pub const AGENT_SESSION_CHANGED: i64 = 1031;
     /// 처음 실행 창의 조작 플러그인 답으로 받을 수 없는 이름 (빈 이름, 제어 문자·앞뒤 공백, 너무 긴 이름: [`crate::valid_keymap_name`])
     pub const BAD_SETUP_KEYMAP: i64 = 1032;
@@ -251,11 +251,11 @@ pub struct Notification {
     pub params: Value,
 }
 
-/// porchr CLI가 `core.hello`에 대는 이름. 코어는 이 이름의 연결이 세션을 구독할 때는 구독 사용률을 새로 고치지 않는다 (로드맵 U-g: `porchr prompt
+/// porchr CLI가 `core.hello`에 대는 이름. 코어는 이 이름의 연결이 세션을 구독할 때는 구독 사용률을 새로 고치지 않는다 (`porchr prompt
 /// --wait`·`porchr events`는 사용량을 보는 화면이 아니다. `porchr usage`는 `usage.get`으로 묻는다)
 pub const CLI_CLIENT: &str = "porchr-cli";
 
-/// `core.hello`. 클라이언트는 붙자마자 보내고, 프로토콜 버전이 다르면 사용자에게 알린다 (ADR-0012)
+/// `core.hello`. 클라이언트는 붙자마자 보내고, 프로토콜 버전이 다르면 사용자에게 알린다
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HelloParams {
@@ -281,11 +281,11 @@ pub struct CreateParams {
     pub agent: String,
     /// 절대 경로
     pub cwd: String,
-    /// 없으면 porchr 설정의 기본값, 그것도 없으면 CLI 자기 설정을 따른다 (ADR-0009).
-    /// sub는 부모의 권한 모드를 이어받는다: 주려면 부모와 같은 값이어야 한다 (ADR-0035 결정 1)
+    /// 없으면 porchr 설정의 기본값, 그것도 없으면 CLI 자기 설정을 따른다.
+    /// sub는 부모의 권한 모드를 이어받는다: 주려면 부모와 같은 값이어야 한다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
-    /// 이 세션을 부모로 sub를 만든다 (ADR-0018). 앞 4글자 이상이 겹치지 않으면 줄여 써도 된다.
+    /// 이 세션을 부모로 sub를 만든다. 앞 4글자 이상이 겹치지 않으면 줄여 써도 된다.
     /// 부모는 main이어야 하고, `cwd`는 부모의 폴더이거나 그 아래여야 한다 (아니면 `BAD_PARENT`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
@@ -343,7 +343,7 @@ pub struct MessageSendParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_session_id: Option<String>,
     /// porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id. 코어는 보낸 세션을 그 프로세스가 지금 붙은 세션으로 본다
-    /// (`/clear`로 넘어갔을 때, ADR-0033)
+    /// (`/clear`로 넘어갔을 때)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<String>,
 }
@@ -356,7 +356,7 @@ pub enum MessageStatus {
     Delivered,
     /// 받는 세션이 턴 중이라 우편함에서 기다린다 (그 턴이 끝나면 전한다)
     Queued,
-    /// 받는 세션이 우회(bypass) 모드라 사용자의 허락을 기다린다 (받는 세션의 권한 요청, ADR-0035 결정 6)
+    /// 받는 세션이 우회(bypass) 모드라 사용자의 허락을 기다린다 (받는 세션의 권한 요청)
     Held,
     /// 받는 쪽만 쓴다: 이 버전이 모르는 값
     #[serde(other)]
@@ -377,7 +377,7 @@ pub struct MessageSendResult {
 }
 
 /// `session.spawn`: `parentSessionId` 아래 sub를 만들고 `text`를 첫 글로 보낸다. 폴더는 부모 폴더이거나 그 아래(상대 경로는 부모 폴더에서),
-/// 권한 모드는 부모 것 그대로 (ADR-0035 결정 1). 부모가 sub면 `BAD_PARENT`, 같이 도는 sub가 상한이면 `SUB_LIMIT`
+/// 권한 모드는 부모 것 그대로. 부모가 sub면 `BAD_PARENT`, 같이 도는 sub가 상한이면 `SUB_LIMIT`
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SpawnParams {
@@ -457,7 +457,7 @@ pub struct WaitParams {
     /// 하나만 끝나도 돌아온다 (없으면 모두 끝날 때까지)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub any: bool,
-    /// 기다리는 세션 (porchr MCP 서버가 준다). 돌려준 sub의 끝 보고가 이 세션의 우편함에서 아직 기다리면 뺀다 (두 번 받지 않게, ADR-0035 결정 4).
+    /// 기다리는 세션 (porchr MCP 서버가 준다). 돌려준 sub의 끝 보고가 이 세션의 우편함에서 아직 기다리면 뺀다 (두 번 받지 않게).
     /// 빼는 것은 기다린 것이 끝났거나(`done`) `consume`일 때, 그리고 기다리는 세션이 기다리기를 시작한 그 턴 안일 때만이다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_session_id: Option<String>,
@@ -555,7 +555,7 @@ pub struct SubscribeResult {
 pub struct DeleteParams {
     /// 앞 4글자 이상이 겹치지 않으면 줄여 써도 된다
     pub session_id: String,
-    /// main을 지울 때 그 sub를 어떻게 하나 (ADR-0018 규칙 3). 없으면 `with`. sub를 지울 때는 보지 않는다
+    /// main을 지울 때 그 sub를 어떻게 하나. 없으면 `with`. sub를 지울 때는 보지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub children: Option<DeleteChildren>,
 }
@@ -800,11 +800,11 @@ pub struct AdoptParams {
     /// 이어 가지 않고 fork한다: 원래 세션은 그대로 두고 그 대화를 이어받은 새 대화로 (다른 곳에서 열려 있을 때 고르는 것)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fork: bool,
-    /// 없으면 새 세션처럼 정한다 (설정 파일 → 처음 실행 답, ADR-0024)
+    /// 없으면 새 세션처럼 정한다 (설정 파일 → 처음 실행 답)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
     /// 에이전트 기록을 읽지 못해 그 세션의 시작 폴더를 모를 때 쓸 폴더 (절대 경로). `agentSession`이 그 CLI의 id일 때만 쓴다 (이름은 기록을
-    /// 읽어야 맞댄다). 기록에서 찾으면 쓰지 않는다 (ADR-0038 "추가")
+    /// 읽어야 맞댄다). 기록에서 찾으면 쓰지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
 }
@@ -855,7 +855,7 @@ pub struct ForkResult {
     pub forked_from: String,
 }
 
-/// `usage.get`의 인자 (로드맵 U-g). 옛 클라이언트의 `{}`도 된다
+/// `usage.get`의 인자. 옛 클라이언트의 `{}`도 된다
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageGetParams {
@@ -885,12 +885,12 @@ pub struct AgentUsage {
     pub ts: u64,
     /// 그 값을 알린 세션 (코어가 물었으면 답한 에이전트 프로세스의 세션)
     pub session_id: String,
-    /// 그 값을 어디서 받았나 (로드맵 U-g). 옛 코어·옛 `usage.json`에는 없다: 그때는 모두 에이전트가 알린 이벤트였다
+    /// 그 값을 어디서 받았나. 옛 코어·옛 `usage.json`에는 없다: 그때는 모두 에이전트가 알린 이벤트였다
     #[serde(default)]
     pub source: UsageSource,
 }
 
-/// 구독 사용률을 받은 곳 (로드맵 U-g)
+/// 구독 사용률을 받은 곳
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UsageSource {
@@ -1096,7 +1096,7 @@ pub struct BoardAddParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     /// porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가
-    /// 지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때, ADR-0033). 없으면 `sessionId` 그대로
+    /// 지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때). 없으면 `sessionId` 그대로
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<String>,
 }
@@ -1123,7 +1123,7 @@ pub struct BoardUpdateParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     /// porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가
-    /// 지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때, ADR-0033). 없으면 `sessionId` 그대로
+    /// 지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때). 없으면 `sessionId` 그대로
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<String>,
 }
@@ -1137,7 +1137,7 @@ pub struct BoardRemoveParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     /// porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가
-    /// 지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때, ADR-0033). 없으면 `sessionId` 그대로
+    /// 지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때). 없으면 `sessionId` 그대로
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<String>,
 }
@@ -1150,7 +1150,7 @@ pub struct BoardGetParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     /// porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가
-    /// 지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때, ADR-0033). 없으면 `sessionId` 그대로
+    /// 지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때). 없으면 `sessionId` 그대로
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<String>,
 }
@@ -1250,7 +1250,7 @@ pub struct BoardChanged {
     pub by: String,
 }
 
-/// 검색 결과의 종류 (ADR-0026). `porchr search --kind`의 값도 이 이름이다
+/// 검색 결과의 종류. `porchr search --kind`의 값도 이 이름이다
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchKind {
@@ -1270,7 +1270,7 @@ pub enum SearchKind {
     Output,
     /// 다른 세션이 보낸 글 (세션 우편함의 받은 글·끝 보고, `session_message`. CLI 자체의 세션끼리 메시지로 받은 글 `agent_output` `peer_message`도)
     Message,
-    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다 (ADR-0012)
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다
     #[serde(other)]
     Unknown,
 }
@@ -1359,13 +1359,13 @@ pub struct SearchHit {
     /// 세션 이름 (세션 목록의 `title`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// 서브에이전트 안쪽에서 나왔으면 부모 도구 호출 id (ADR-0023). 결과 줄에 `↳`
+    /// 서브에이전트 안쪽에서 나왔으면 부모 도구 호출 id. 결과 줄에 `↳`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_tool_call_id: Option<String>,
     /// 보드 항목이면 그 id
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board_item_id: Option<String>,
-    /// 찾은 곳 앞뒤 글. porchr가 자른 요약이다 (ADR-0023 예외 3번, 원문은 그 메시지로 가서 본다). 줄바꿈은 빈칸으로 바꾼다
+    /// 찾은 곳 앞뒤 글. porchr가 자른 요약이다 (원문은 그 메시지로 가서 본다). 줄바꿈은 빈칸으로 바꾼다
     pub snippet: String,
     /// `snippet` 안에서 찾은 말의 자리 (칠할 곳)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1461,7 +1461,7 @@ mod tests {
             "limit": 10
         }))
         .unwrap();
-        assert_eq!(p.kinds, vec![SearchKind::Agent, SearchKind::Board, SearchKind::Unknown], "모르는 종류는 Unknown으로 받는다 (ADR-0012)");
+        assert_eq!(p.kinds, vec![SearchKind::Agent, SearchKind::Board, SearchKind::Unknown], "모르는 종류는 Unknown으로 받는다");
         assert_eq!((p.cwd.as_deref(), p.session_id.as_deref(), p.limit), (Some("/w"), Some("b4ca"), Some(10)));
         let p: SearchParams = serde_json::from_value(json!({"query": "x"})).unwrap();
         assert!(p.kinds.is_empty() && p.limit.is_none());

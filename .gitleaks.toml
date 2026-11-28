@@ -1,4 +1,4 @@
-# gitleaks 설정 (공개 전 점검 R3①, 로드맵 9): 기본 규칙 + 아는 오탐만 뺀다.
+# gitleaks 설정 (공개 전 점검): 기본 규칙 + 아는 오탐만 뺀다.
 # 돌리기: gitleaks git . --log-opts=--all
 [extend]
 useDefault = true

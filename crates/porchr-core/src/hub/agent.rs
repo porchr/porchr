@@ -1,4 +1,4 @@
-//! 에이전트 세션 이어받기와 fork (ADR-0038). 규칙은 [`crate::domain`]에 있고 여기는 사실을 모아 묻고 결정대로 한다.
+//! 에이전트 세션 이어받기와 fork. 규칙은 [`crate::domain`]에 있고 여기는 사실을 모아 묻고 결정대로 한다.
 //!
 //! - `agent_session.list`: 그 CLI 자기 기록의 세션 목록 + 가진 porchr 세션("하나에만") + porchr 밖에서 열고 있는 프로세스
 //! - `session.adopt`: id·이름으로 찾기 → 가진 세션이 있으면 `taken` → porchr 밖에서 열려 있으면(fork가 아니면) `open_elsewhere` →
@@ -79,7 +79,7 @@ impl Hub {
         Ok(AgentSessionListResult { sessions, skipped: list.skipped, unreadable: None })
     }
 
-    /// `session.adopt` (ADR-0038 결정 1·3·4). 만들면 바로 띄워 앞 대화를 받은 뒤 돌아온다 (그 뒤 프로세스는 쉬며 남는다)
+    /// `session.adopt`. 만들면 바로 띄워 앞 대화를 받은 뒤 돌아온다 (그 뒤 프로세스는 쉬며 남는다)
     pub async fn adopt(&self, p: AdoptParams) -> Result<AdoptResult, RpcError> {
         let adapter = self.adapter(&p.agent)?.clone();
         // 설정 파일이 망가졌으면 알린다 (새 세션과 같이)
@@ -103,7 +103,7 @@ impl Hub {
                 let list = hits.iter().map(|e| t!("hub.adopt_ambiguous_line", id = e.agent_session_id, cwd = e.cwd, modified = local_minute(e.modified_ts))).collect::<Vec<_>>().join("\n");
                 return Err(rpc_err(code::SESSION_AMBIGUOUS, t!("hub.adopt_ambiguous", key = p.agent_session.trim(), list = list)));
             }
-            // 기록을 읽지 못했다: 그 CLI의 id이고 시작 폴더를 줬으면 그 폴더로 잇는다 (검토 R3: 그 CLI가 다른 폴더의 대화도 찾는다, 없으면 그 CLI가
+            // 기록을 읽지 못했다: 그 CLI의 id이고 시작 폴더를 줬으면 그 폴더로 잇는다 (그 CLI가 다른 폴더의 대화도 찾는다, 없으면 그 CLI가
             // 알린다). 이름은 기록을 읽어야 맞댄다
             HistoryFind::Unreadable(why) => match (&p.cwd, adapter.is_agent_session_id(p.agent_session.trim())) {
                 (Some(cwd), true) => crate::adapter::HistoryEntry {
@@ -233,7 +233,7 @@ impl Hub {
         s.emit(EventBody::PriorConversation(ev));
     }
 
-    /// `session.fork` (ADR-0038 결정 5ⓐ): 같은 폴더의 새 main. 그 에이전트 대화는 앞 세션의 대화를 이어받은 새 대화 (id = 새 세션 id)이고
+    /// `session.fork`: 같은 폴더의 새 main. 그 에이전트 대화는 앞 세션의 대화를 이어받은 새 대화 (id = 새 세션 id)이고
     /// 다음 질문 때 fork로 뜬다 (지금은 띄우지 않는다). 권한 모드·지금 모드는 `/clear` 가르기처럼 이어받고, 이름은 앞 세션이 보이는 이름을
     /// 자동 이름으로 (첫 질문 때 CLI 제목을 다시 묻는다). 앞 세션이 턴 도중이면 `SESSION_BUSY`, 이어받을 대화가 없거나 그 기록이 없으면
     /// `AGENT_SESSION_MISSING`
@@ -248,9 +248,9 @@ impl Hub {
             return Err(rpc_err(code::SESSION_BUSY, t!("hub.fork_busy", id = a.id)));
         }
         let scope = self.history_scope();
-        // 아직 fork할 차례인 세션이 첫 턴 도중에 끊겼으면 그 대화(이미 쓴 것)를 fork한다 (검토 R6)
+        // 아직 fork할 차례인 세션이 첫 턴 도중에 끊겼으면 그 대화(이미 쓴 것)를 fork한다
         let source = self.settle_fork(a, adapter.as_ref(), &scope, a.held_pair());
-        // 아직 대화가 없다(INVALID_PARAMS)와 기록이 지워졌다(MISSING)를 가른다 (검토 R12)
+        // 아직 대화가 없다(INVALID_PARAMS)와 기록이 지워졌다(MISSING)를 가른다
         let no_conversation = || rpc_err(code::INVALID_PARAMS, t!("hub.fork_no_conversation", id = a.id));
         let Some(from) = source.fork_source().map(String::from) else { return Err(no_conversation()) };
         if adapter.history_presence(&scope, &from, &a.cwd) == Presence::Absent {
@@ -360,7 +360,7 @@ mod tests {
         (agent, hub, root)
     }
 
-    /// 결정 4·6: 이어 가기 전에 기록과 열린 곳을 본다. 기록이 없으면 MISSING, porchr 밖에서 열려 있으면 OPEN (띄우지 않고 세션에도 같은 글),
+    /// 이어 가기 전에 기록과 열린 곳을 본다. 기록이 없으면 MISSING, porchr 밖에서 열려 있으면 OPEN (띄우지 않고 세션에도 같은 글),
     /// 모르면 띄운다. 새 대화는 보지 않는다
     #[tokio::test]
     async fn resuming_is_gated_by_the_record_and_by_who_has_it_open() {
@@ -401,7 +401,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// "추가 (2026-11-18)": porchr의 claude가 떠 있어도 보낼 때마다 다른 곳에서 열렸나 본다 (Claude Code는 떠 있는 대화를 다른 곳에서
+    /// porchr의 claude가 떠 있어도 보낼 때마다 다른 곳에서 열렸나 본다 (Claude Code는 떠 있는 대화를 다른 곳에서
     /// `--resume`해도 막지 않는다). 열려 있으면 질문은 OPEN(보내지 않고 턴을 열지 않는다, 세션에도 같은 글은 한 번), 우편함 글은 남는다,
     /// 떠 있는 프로세스는 그대로. 닫았거나 모르면 보낸다
     #[tokio::test]
@@ -456,7 +456,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// "추가 (2026-11-18)": 떠 있는 claude는 바깥에서 더한 턴을 모른다. 보내기 전에 띄울 때 적은 기록 길이 뒤로 바깥 턴이 있나 보고, 없으면
+    /// 떠 있는 claude는 바깥에서 더한 턴을 모른다. 보내기 전에 띄울 때 적은 기록 길이 뒤로 바깥 턴이 있나 보고, 없으면
     /// 그 길이로 옮긴다. 있으면 쉬던 프로세스를 물리고(표준 입력을 닫고, 그 끝남은 세션에 닿지 않는다) 이어 가기로 다시 띄운 뒤 보낸다.
     /// 백그라운드 작업이 돌면 다시 띄우지 않고 CHANGED. 모르면 그대로 보낸다
     #[tokio::test]
@@ -556,7 +556,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 결정 3: 두 세션이 같은 대화를 가리키면 나중에 만든 세션이 가지고, 다른 쪽은 띄우지 않는다 (TAKEN, 가진 세션 id)
+    /// 두 세션이 같은 대화를 가리키면 나중에 만든 세션이 가지고, 다른 쪽은 띄우지 않는다 (TAKEN, 가진 세션 id)
     #[tokio::test]
     async fn of_two_sessions_on_one_conversation_only_the_later_one_starts() {
         let (agent, hub, root) = setup();
@@ -576,7 +576,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 결정 5: fork할 차례면 fork로 띄운다 (fork할 대화의 기록이 없으면 MISSING). 첫 턴 끝까지는 띄울 때마다 다시 fork, 첫 턴 끝에
+    /// fork할 차례면 fork로 띄운다 (fork할 대화의 기록이 없으면 MISSING). 첫 턴 끝까지는 띄울 때마다 다시 fork, 첫 턴 끝에
     /// fork한 대화(= 세션 id)가 오면 forkAgentSession을 지우고 가르지 않는다. fork한 대화의 기록이 이미 있으면(첫 턴 도중에 끝났다) 그것을 잇는다
     #[tokio::test]
     async fn a_fork_launches_as_fork_until_its_first_turn_ends() {
@@ -590,7 +590,7 @@ mod tests {
         agent.history.lock().unwrap().presence.insert("A".into(), Presence::Absent);
         let e = hub.prompt(&b, "질문".into(), &ui).unwrap_err();
         assert_eq!(e.code, code::AGENT_SESSION_MISSING);
-        assert!(e.message.contains('A') && e.message.contains("fork") && !e.message.contains("이어 가지 않았다") && !e.message.contains("did not resume"), "fork의 글 (검토 R12): {}", e.message);
+        assert!(e.message.contains('A') && e.message.contains("fork") && !e.message.contains("이어 가지 않았다") && !e.message.contains("did not resume"), "fork의 글: {}", e.message);
 
         // 다른 곳에서 열려 있어도 fork는 된다 (읽기만 한다)
         {
@@ -688,7 +688,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 결정 1: 새 main(폴더 = 시작 폴더, 이름 = CLI 이름, 출처 agent), 맨 앞 agent_session_adopted, 바로 --resume으로 띄워 앞 대화를
+    /// 새 main(폴더 = 시작 폴더, 이름 = CLI 이름, 출처 agent), 맨 앞 agent_session_adopted, 바로 --resume으로 띄워 앞 대화를
     /// export_conversation으로 받아 prior_conversation (글 그대로), 프로세스는 쉬며 남는다. 이름(대소문자·앞뒤 공백 무시)으로도
     #[tokio::test]
     async fn adopting_makes_a_main_in_the_start_folder_with_the_prior_conversation() {
@@ -717,7 +717,7 @@ mod tests {
         assert_eq!((prior.agent_session_id.as_str(), prior.text.as_deref(), prior.default_filename.as_deref(), prior.error), (E1, Some("\n❯ 바깥 질문\n"), Some("x.txt"), None));
         assert!(agent.calls().contains(&ControlRequest::ExportConversation));
 
-        // 결정 3: 이미 가졌으면 그 세션 (아무것도 만들지 않는다)
+        // 이미 가졌으면 그 세션 (아무것도 만들지 않는다)
         let n = hub.list().len();
         let t = hub.adopt(adopt_params(E1, false)).await.unwrap();
         assert_eq!((t.status, t.session_id.as_deref()), (AdoptStatus::Taken, Some(s.id.as_str())));
@@ -730,7 +730,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 결정 4·5ⓑ: porchr 밖에서 열려 있으면 만들지 않고 열린 곳을 알린다. fork면 이어받는다: fork할 차례로 만들고 바로 fork로 띄운다
+    /// porchr 밖에서 열려 있으면 만들지 않고 열린 곳을 알린다. fork면 이어받는다: fork할 차례로 만들고 바로 fork로 띄운다
     #[tokio::test]
     async fn an_open_session_is_adopted_only_by_fork() {
         let (agent, hub, root) = setup();
@@ -781,7 +781,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 결정 5ⓐ: 같은 폴더의 새 main, 띄우지 않는다, 다음 질문 때 fork. 모드·지금 모드·이름은 앞 세션 것, 서로를 가리키는 session_forked.
+    /// 같은 폴더의 새 main, 띄우지 않는다, 다음 질문 때 fork. 모드·지금 모드·이름은 앞 세션 것, 서로를 가리키는 session_forked.
     /// 턴 도중이면 BUSY, 대화가 없거나 기록이 없으면 MISSING
     #[tokio::test]
     async fn forking_a_session_makes_a_main_that_forks_at_its_first_prompt() {
@@ -790,7 +790,7 @@ mod tests {
         let work = root.join("work");
         let a = hub.create("claude", work.to_str().unwrap(), Some("acceptEdits".into())).unwrap();
         let e = hub.fork(&a).unwrap_err();
-        assert_eq!(e.code, code::INVALID_PARAMS, "아직 대화가 없다는 기록이 지워졌다(MISSING)와 다르다 (검토 R12)");
+        assert_eq!(e.code, code::INVALID_PARAMS, "아직 대화가 없다는 기록이 지워졌다(MISSING)와 다르다");
         assert!(e.message.contains(&a.id), "{}", e.message);
         hub.prompt(&a, "질문".into(), &ui).unwrap();
         assert_eq!(hub.fork(&a).unwrap_err().code, code::SESSION_BUSY, "턴 도중");
@@ -799,7 +799,7 @@ mod tests {
         agent.history.lock().unwrap().presence.insert(a.id.clone(), Presence::Absent);
         let e = hub.fork(&a).unwrap_err();
         assert_eq!(e.code, code::AGENT_SESSION_MISSING);
-        assert!(e.message.contains("30") && e.message.contains("fork") && !e.message.contains("이어 가지 않았다") && !e.message.contains("did not resume"), "fork의 글 (검토 R12): {}", e.message);
+        assert!(e.message.contains("30") && e.message.contains("fork") && !e.message.contains("이어 가지 않았다") && !e.message.contains("did not resume"), "fork의 글: {}", e.message);
         agent.history.lock().unwrap().presence.clear();
 
         let r = hub.fork(&a).unwrap();
@@ -995,7 +995,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 검토 R6: 첫 턴 도중에 끊긴 fork 세션 B(B 기록은 있다)를 fork하면 B를 fork한다 (A를 fork하면 B의 첫 턴을 잃는다). B는 B를 잇는다
+    /// 첫 턴 도중에 끊긴 fork 세션 B(B 기록은 있다)를 fork하면 B를 fork한다 (A를 fork하면 B의 첫 턴을 잃는다). B는 B를 잇는다
     #[tokio::test]
     async fn forking_an_interrupted_fork_forks_what_it_already_wrote() {
         let (agent, hub, root) = setup();
@@ -1009,7 +1009,7 @@ mod tests {
     }
 
     /// 우편함으로 띄울 때 막히면 (TAKEN·OPEN·MISSING): 보낸 글(`session.message.send`)은 빼고 보낸 쪽에 그 오류, 쌓인 글을 뒤에서 전할 때
-    /// (턴 끝·코어 시작)는 글이 우편함에 남는다. 같은 까닭은 세션에 한 번만 남긴다 (검토 R9)
+    /// (턴 끝·코어 시작)는 글이 우편함에 남는다. 같은 까닭은 세션에 한 번만 남긴다
     #[tokio::test]
     async fn a_blocked_launch_keeps_queued_letters_and_says_why_once() {
         let (agent, hub, root) = setup();
@@ -1038,7 +1038,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 검토 R3: 기록을 읽지 못하면 id(그 CLI의 id 모양)와 폴더(`cwd`)로 이어받는다: 그 폴더의 세션, `--resume <id>` (없으면 CLI가 알린다).
+    /// 기록을 읽지 못하면 id(그 CLI의 id 모양)와 폴더(`cwd`)로 이어받는다: 그 폴더의 세션, `--resume <id>` (없으면 CLI가 알린다).
     /// 폴더가 없으면 오류에 "폴더를 주면". 이름은 기록을 읽을 때만. 기록에서 찾으면 준 폴더는 쓰지 않는다
     #[tokio::test]
     async fn an_id_with_a_folder_is_adopted_when_the_records_cannot_be_read() {
@@ -1070,7 +1070,7 @@ mod tests {
     }
 
     /// fork한 세션은 앞 세션의 지금 모드로 뜬다 (세션 안에서 바꾼 모드, 출처 agent. bypass로 정한 세션이면 정한 모드도 같이: Claude는
-    /// allow_bypass 갈래) — 이어 가기(로드맵 U-b2·U-b3)와 같다
+    /// allow_bypass 갈래) — 이어 가기와 같다
     #[tokio::test]
     async fn a_fork_starts_in_the_current_mode_of_the_session_it_came_from() {
         let (agent, hub, root) = setup();

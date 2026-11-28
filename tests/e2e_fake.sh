@@ -1,20 +1,20 @@
 #!/bin/bash
 # 가짜 claude로 코어를 끝까지 돌려 본다. 사용량이 들지 않는다.
-# 확인: S1(CLI로), S2, S3, S4, S6, S7 일부, 권한 모드 옵션(ADR-0009), 처음 실행 답(ADR-0024: porchr setup, 정하는 순서, 처음 띄울 때 정하기),
+# 확인: 질문과 글(CLI로), 여러 턴, 권한 요청, 턴 중단, 옆 클라이언트, 코어 재시작 일부, 권한 모드 옵션, 처음 실행 답(porchr setup, 정하는 순서, 처음 띄울 때 정하기),
 #       환경 변수 정리, 세션 지우기(session.delete. 뒤에서 지우기·지우는 중인 세션 막기·코어가 죽으면 마저 지우기 porchr#25·#11),
 #       열린 파일 한도(porchr#31: soft를 hard까지),
-#       에이전트 입출력 그대로(ADR-0023: agent_launch, pass_env, agent_output, 서브에이전트, 그림 결과, 거절 글)
-#       세션을 넘는 검색(ADR-0026: 턴이 끝나면 바로 찾힌다, 종류·범위, 보드, 서브에이전트, 에이전트 출력, 지우면 빠진다, reindex)
-#       저장 형식(ADR-0031: 실행 머리줄, 바이트 그대로, by·client, 계정 정보, 압축·raw_keep_days(ADR-0030), 모르는 형식, 섞인 세션)
-#       /clear 새 세션(ADR-0033: 턴 끝에서 가르기, 프로세스·MCP 보드 요청 넘기기, 다시 띄우면 세션마다 자기 대화)
-#       Claude Code 자체 세션끼리 메시지(ADR-0035 결정 10: 되돌림은 겹치지 않고, 받은 글로 연 턴에 받은 글이 보인다)
-#       사용량 한도 자동 이어 가기(로드맵 P4-4b: 기다리기·이어 가기·상한·취소·코어 다시 띄우기·끄기)
-#       구독 사용량 모으기(로드맵 U-c: usage.get·usage.changed·usage.json·porchr usage, 모델 표시 이름 modelName), 머리줄 ctx를 첫 답부터·구독 사용량 새로 고침(로드맵 U-g: get_context_usage, 구독·usage.get 때 get_usage)
-#       에이전트 세션 이어받기·fork(ADR-0038: 목록, 이어받기·앞 대화, taken, 다른 곳에서 열림 → fork, session.fork, 다시 fork, 기록 없음, 출처와 옛 세션 채우기 porchr#10)
+#       에이전트 입출력 그대로(agent_launch, pass_env, agent_output, 서브에이전트, 그림 결과, 거절 글)
+#       세션을 넘는 검색(턴이 끝나면 바로 찾힌다, 종류·범위, 보드, 서브에이전트, 에이전트 출력, 지우면 빠진다, reindex)
+#       저장 형식(실행 머리줄, 바이트 그대로, by·client, 계정 정보, 압축·raw_keep_days, 모르는 형식, 섞인 세션)
+#       /clear 새 세션(턴 끝에서 가르기, 프로세스·MCP 보드 요청 넘기기, 다시 띄우면 세션마다 자기 대화)
+#       Claude Code 자체 세션끼리 메시지(되돌림은 겹치지 않고, 받은 글로 연 턴에 받은 글이 보인다)
+#       사용량 한도 자동 이어 가기(기다리기·이어 가기·상한·취소·코어 다시 띄우기·끄기)
+#       구독 사용량 모으기(usage.get·usage.changed·usage.json·porchr usage, 모델 표시 이름 modelName), 머리줄 ctx를 첫 답부터·구독 사용량 새로 고침(get_context_usage, 구독·usage.get 때 get_usage)
+#       에이전트 세션 이어받기·fork(목록, 이어받기·앞 대화, taken, 다른 곳에서 열림 → fork, session.fork, 다시 fork, 기록 없음, 출처와 옛 세션 채우기 porchr#10)
 #       보낸 글 목록(porchr#26: prompt_history.list, 사용자가 보낸 글만·이 세션 먼저·같은 글 하나·범위·찾는 말·턴이 도는 중에도)
 #       멈춘 턴 되감기(porchr#27: allowRewind로 멈춘 턴의 글을 되돌리는 조건, rewind_conversation 대상, turn_rewound, 되감지 못하면 그대로)
 #       세션별 토큰(porchr#28: 턴마다 model_usage_since_last_result를 더한다, turn_ended·session.json·SessionInfo, 다시 띄우기, 옛 세션 채우기, 옛 CLI)
-# 섞인 세션(옛 porchr로 쓰고 새 porchr로 이어가기)은 PORCHR_OLD_BIN=<이 묶음 전 porchr 바이너리>일 때만 (이름이 porchr여야 데몬을 띄운다)
+# 섞인 세션(옛 porchr로 쓰고 새 porchr로 이어가기)은 PORCHR_OLD_BIN=<옛 판 porchr 바이너리>일 때만 (이름이 porchr여야 데몬을 띄운다)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -29,14 +29,14 @@ export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
 export PORCHR_FAKE_ARGV_LOG="$TMP/argv.log" PORCHR_FAKE_ENV_LOG="$TMP/env.log"
 # 사용자의 실제 설정(~/.config/porchr/config.toml)이 시험에 끼어들지 않게 한다
 export PORCHR_CONFIG="$TMP/config.toml"
-# 구독 사용량 새로 고침(로드맵 U-g: 구독·usage.get 때 떠 있는 claude에 get_usage)의 간격을 길게: 다른 장면의 사용량 값·받은 때·제어 요청 수를
+# 구독 사용량 새로 고침(구독·usage.get 때 떠 있는 claude에 get_usage)의 간격을 길게: 다른 장면의 사용량 값·받은 때·제어 요청 수를
 # 흔들지 않게. 그 장면만 줄인다 (받은 값이 없을 때의 첫 묻기는 그대로 일어난다)
 export PORCHR_TEST_USAGE_REFRESH_MS=3600000
-# 에이전트 기록 (ADR-0038): 코어는 띄운 claude가 보는 자리를 읽는다 (CLAUDE_CONFIG_DIR는 자식에게 빼므로 $HOME/.claude). 사용자의 진짜
+# 에이전트 기록: 코어는 띄운 claude가 보는 자리를 읽는다 (CLAUDE_CONFIG_DIR는 자식에게 빼므로 $HOME/.claude). 사용자의 진짜
 # ~/.claude를 시험이 읽거나 쓰지 않게 HOME과 CLAUDE_CONFIG_DIR를 $TMPDIR 아래 시험 폴더의 빈 폴더 하나로. 가짜 claude는 거기에 기록을 쓴다 (첫 글부터)
 export HOME="$TMP/home" CLAUDE_CONFIG_DIR="$TMP/home/.claude" PORCHR_FAKE_HISTORY=1
 mkdir -p "$HOME"
-# 글을 맞대는 시험은 한국어로 (ADR-0032: lang이 없으면 영어). 설정을 쓸 때마다 맨 위에 둔다
+# 글을 맞대는 시험은 한국어로 (lang이 없으면 영어). 설정을 쓸 때마다 맨 위에 둔다
 KO='lang = "ko"\n'
 printf "$KO" > "$PORCHR_CONFIG"
 # 코어가 자식에게 넘기면 안 되는 변수를 일부러 심는다
@@ -57,7 +57,7 @@ STATUS="$("$BIN" status)"; grep -q "꺼져 있음" <<<"$STATUS" || fail "처음�
 SID="$("$BIN" new --cwd "$SANDBOX")"
 STATUS="$("$BIN" status)"; grep -q "실행 중" <<<"$STATUS" || fail "new가 코어를 자동으로 띄워야 한다"
 pass "new가 코어를 자동으로 띄움 (세션 ${SID:0:8})"
-# 설치 스크립트가 읽는 모양 (ADR-0029)
+# 설치 스크립트가 읽는 모양
 python3 - "$("$BIN" status --json)" "$("$BIN" --version)" "$PORCHR_SOCKET" <<'PY' || fail "porchr status --json"
 import json, sys
 s, ver, sock = json.loads(sys.argv[1]), sys.argv[2].split()[1], sys.argv[3]
@@ -65,7 +65,7 @@ assert s["porchr"] == ver and s["core"]["running"] and s["core"]["version"] == v
 assert s["core"]["protocol"] >= 1 and s["core"]["agents"] == ["claude"] and s["sessions"] == 1 and s["inTurn"] == 0, s
 assert s["socket"] == sock, s
 PY
-# 붙기만 하고 말이 통하지 않는 코어(판이 다른 코어 등)도 돌고 있는 것으로 (설치 스크립트가 지우기를 멈추게, 검토 R4)
+# 붙기만 하고 말이 통하지 않는 코어(판이 다른 코어 등)도 돌고 있는 것으로 (설치 스크립트가 지우기를 멈추게)
 python3 -I -c '
 import os, socket, sys
 p = sys.argv[1]
@@ -83,7 +83,7 @@ trap cleanup EXIT
 grep -q '"running":true' <<<"$MJ" && grep -q '"error":' <<<"$MJ" || fail "붙었으면 running, 까닭은 error: $MJ"
 pass "porchr status --json (설치 스크립트가 읽는다, 말이 통하지 않는 코어도 running)"
 
-# S6: 옆 클라이언트가 같은 이벤트를 받는다
+# 옆 클라이언트가 같은 이벤트를 받는다
 "$BIN" events "$SID" --follow --text > "$TMP/follow.txt" &
 FOLLOW=$!
 sleep 0.3
@@ -95,12 +95,12 @@ wait "$FOLLOW" 2>/dev/null || true
 
 grep -q "^ok" "$TMP/turn1.txt" || fail "턴 1 답에 ok가 없다: $(cat "$TMP/turn1.txt")"
 grep -q "구독 로그인" "$TMP/turn1.txt" || fail "턴 1에 구독 로그인 상태가 보여야 한다"
-pass "S1 질문 → 글이 흘러나오고 구독 로그인이 보임"
+pass "질문 → 글이 흘러나오고 구독 로그인이 보임"
 grep -q "바나나" "$TMP/turn2.txt" || fail "턴 2 답에 바나나가 없다"
-pass "S2 두 번째 턴 (세션 id 앞 8글자로 보냄)"
+pass "두 번째 턴 (세션 id 앞 8글자로 보냄)"
 grep -q "바나나" "$TMP/follow.txt" || fail "follow 클라이언트가 턴 2를 못 받았다"
 [ "$(grep -c '\[턴 끝\]' "$TMP/follow.txt")" = 2 ] || fail "follow 클라이언트의 턴 끝이 2개가 아니다"
-pass "S6 옆 클라이언트도 같은 이벤트를 받음"
+pass "옆 클라이언트도 같은 이벤트를 받음"
 
 # 저장소에서 다시 읽기
 "$BIN" events "$SID" > "$TMP/all.jsonl"
@@ -139,7 +139,7 @@ grep -qv '^\[\]$' "$TMP/env.log" && fail "막아야 할 환경 변수가 새어 
 pass "CLAUDE*·ANTHROPIC*·HERDR_*·ORCA_*·TMUX가 자식에게 안 넘어감"
 
 # 세션 이름 (session.rename): 사용자가 정한 이름이 자동 이름(CLI 제목)을 이기고, 이름 없이 부르면 자동 이름으로. 코어를 다시 띄워도 남는다.
-# 가짜 claude의 제목은 첫 질문의 첫 줄이다 (진짜는 요약한 제목, 로드맵 U-b2: porchr는 첫 질문을 이름으로 쓰지 않고 CLI 제목만)
+# 가짜 claude의 제목은 첫 질문의 첫 줄이다 (진짜는 요약한 제목. porchr는 첫 질문을 이름으로 쓰지 않고 CLI 제목만)
 NAME="$("$BIN" rename "${SID:0:8}" "  바나나" 세션 " ")"; [ "$NAME" = "바나나 세션" ] || fail "porchr rename은 다듬은 새 이름을 찍는다: $NAME"
 grep "$SID" <<<"$("$BIN" ls)" | grep -q '"바나나 세션"$' || fail "porchr ls에 바꾼 이름: $("$BIN" ls)"
 "$BIN" events "$SID" --text > "$TMP/renamed.txt"
@@ -150,7 +150,7 @@ AUTO="$("$BIN" rename "$SID")"; [[ "$AUTO" == "암호는 '바나나'야"* ]] || 
 "$BIN" rename 없는세션 이름 > /dev/null 2>&1 && fail "없는 세션의 이름은 바꾸지 못한다"
 pass "porchr rename: 새 이름을 찍고 ls·이벤트에 보인다, 이름 없이 부르면 자동 이름으로"
 
-# S7 일부: 코어를 다시 띄우면 세션이 돌아오고, 다음 질문은 --resume으로 띄운다
+# 코어를 다시 띄우면 세션이 돌아오고, 다음 질문은 --resume으로 띄운다
 "$BIN" stop > /dev/null
 LS="$("$BIN" ls)"; grep "$SID" <<<"$LS" | grep -q exited || fail "재시작 뒤 세션이 exited로 돌아와야 한다: $LS"
 grep "$SID" <<<"$LS" | grep -q '"바나나 세션"$' || fail "바꾼 이름은 코어를 다시 띄워도 남는다: $LS"
@@ -162,7 +162,7 @@ sed -n 2p "$TMP/argv.log" | grep -q -- '"--resume"' || fail "재시작 뒤 프�
 grep -q -- '"--permission-prompt-tool", "stdio"' "$TMP/argv.log" || fail "--permission-prompt-tool stdio가 없다"
 grep -q -- '"--prompt-suggestions", "true"' "$TMP/argv.log" || fail "다음 질문 추천(--prompt-suggestions)은 기본으로 켠다"
 grep -q -- '--permission-mode' "$TMP/argv.log" && fail "--permission-mode를 넘기면 안 된다 (settings.json이 정한다)"
-pass "S7 코어 재시작 → 세션 복원 → --resume으로 이어감"
+pass "코어 재시작 → 세션 복원 → --resume으로 이어감"
 
 # 도우미: 권한 요청이 올 때까지 기다렸다가 답한다 / 상태가 될 때까지 기다린다 (최대 5초)
 answer() {
@@ -181,7 +181,7 @@ wait_state() {
   return 1
 }
 
-# S3: 권한 요청 → 다른 클라이언트가 허용/거절 → claude에 그대로 간다
+# 권한 요청 → 다른 클라이언트가 허용/거절 → claude에 그대로 간다
 "$BIN" stop > /dev/null
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/permission_stdio.jsonl"
 SID2="$("$BIN" new --cwd "$SANDBOX")"
@@ -201,9 +201,9 @@ answer deny "$SID2" --message "그건 안 돼" || fail "deny가 성공해야 한
 wait "$P"
 grep -q "\[권한\] deny (porchr-cli) 그건 안 돼" "$TMP/perm2.txt" || fail "거절이 이유와 함께 보여야 한다: $(cat "$TMP/perm2.txt")"
 grep -q '"behavior":"deny","message":"그건 안 돼"' "$TMP/state/sessions/$SID2/raw.jsonl" || fail "claude에 deny와 이유를 보내야 한다"
-pass "S3 권한 요청 → awaiting_permission → 다른 클라이언트가 allow/deny → claude에 전달"
+pass "권한 요청 → awaiting_permission → 다른 클라이언트가 allow/deny → claude에 전달"
 
-# S4: 턴 도중 중단 → cancelled, 같은 프로세스로 다음 턴
+# 턴 도중 중단 → cancelled, 같은 프로세스로 다음 턴
 "$BIN" stop > /dev/null
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/interrupt.jsonl" PORCHR_FAKE_DELAY=0.05
 SID3="$("$BIN" new --cwd "$SANDBOX")"
@@ -217,7 +217,7 @@ grep -q "\[턴 끝\] cancelled" "$TMP/cancel1.txt" || fail "중단된 턴은 can
 "$BIN" prompt "$SID3" "'ok'라고만 답해." --wait > "$TMP/cancel2.txt"
 grep -q "^ok" "$TMP/cancel2.txt" || fail "중단 뒤 다음 턴이 돌아야 한다: $(cat "$TMP/cancel2.txt")"
 [ "$(grep -c "세션 $SID3: claude 시작" "$TMP/state/logs/core.log")" = 1 ] || fail "중단 뒤에도 같은 프로세스여야 한다"
-pass "S4 턴 도중 cancel → cancelled, 같은 프로세스로 다음 턴"
+pass "턴 도중 cancel → cancelled, 같은 프로세스로 다음 턴"
 
 # 도는 턴의 응답 길이 (porchr#8): 그 세션을 구독한 연결에 기록에 남지 않는 알림 session.turn_progress로 온다 (이벤트가 아니다).
 # 줄 사이가 0.05초라 알림마다 사이가 넉넉하다. 턴이 끝난 뒤 붙는 연결은 낡은 값을 받지 않는다
@@ -282,7 +282,7 @@ grep -q "\[권한\] cancelled (agent)" "$TMP/cancel3.txt" || fail "에이전트�
 grep -q "\[턴 끝\] cancelled" "$TMP/cancel3.txt" || fail "턴이 cancelled로 끝나야 한다"
 LS="$("$BIN" ls)"; grep "$SID4" <<<"$LS" | grep -q "권한대기" && fail "남은 권한 요청이 없어야 한다"
 pass "권한 대기 중 cancel → 요청이 cancelled로 닫히고 턴도 cancelled"
-# 그 턴은 에이전트 글 없이 끝났다: handoff --last는 거절하고 까닭은 "끝난 턴에 글이 없다" (점검 B 고칠 것 2, 로드맵 P4-4b)
+# 그 턴은 에이전트 글 없이 끝났다: handoff --last는 거절하고 까닭은 "끝난 턴에 글이 없다"
 OUT="$("$BIN" handoff "$SID4" --last 2>&1)" && fail "글 없이 끝난 턴은 넘기지 않는다: $OUT"
 grep -q "마지막으로 끝난 턴(cancelled)에 에이전트 글이 없다" <<<"$OUT" || fail "거절 까닭: $OUT"
 SIDN="$("$BIN" new --cwd "$SANDBOX")"
@@ -291,7 +291,7 @@ grep -q "아직 끝난 턴이 없다" <<<"$OUT" || fail "거절 까닭 (턴 없�
 "$BIN" rm "$SIDN" > /dev/null
 pass "handoff --last 거절 까닭: 끝난 턴이 없다 / 끝난 턴(cancelled)에 에이전트 글이 없다"
 
-# 권한 모드 옵션 (ADR-0009): 세션 옵션 > porchr 설정 > 없음(settings.json)
+# 권한 모드 옵션: 세션 옵션 > porchr 설정 > 없음(settings.json)
 "$BIN" stop > /dev/null
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_ARGV_LOG="$TMP/argv-mode.log"
 printf "$KO"'[claude]\ndefault_permission_mode = "plan"\n' > "$PORCHR_CONFIG"
@@ -313,7 +313,7 @@ tail -1 "$TMP/argv-mode.log" | grep -q -- '"--resume"' || fail "이어가기여�
 tail -1 "$TMP/argv-mode.log" | grep -q -- '"--permission-mode", "auto"' || fail "이어가기도 같은 권한 모드로 떠야 한다"
 pass "이어가기도 같은 권한 모드"
 
-# 처음 실행 답 (ADR-0024): 세션 옵션 > 설정 파일 > 처음 실행 답 > 없음. 모드는 claude를 처음 띄울 때 정한다
+# 처음 실행 답: 세션 옵션 > 설정 파일 > 처음 실행 답 > 없음. 모드는 claude를 처음 띄울 때 정한다
 "$BIN" stop > /dev/null
 export PORCHR_FAKE_ARGV_LOG="$TMP/argv-setup.log"
 SID_EARLY="$("$BIN" new --cwd "$SANDBOX")"
@@ -415,7 +415,7 @@ grep -q '"updatedPermissions":\[{"destination":"session","mode":"acceptEdits","t
 grep -q "권한 모드 manual" "$TMP/plan.txt" || fail "승인 뒤 권한 모드가 바뀐 것이 상태로 보여야 한다 (Claude Code의 default는 manual로): $(cat "$TMP/plan.txt")"
 pass "계획 승인 → 답 셋, 편집은 묻지 않기 = setMode acceptEdits, 권한 모드 변화가 상태로"
 
-# 색인 (ADR-0013): 파일이 생기고, 코어가 돌 때는 reindex를 거절하고, 끄면 다시 만든다
+# 색인: 파일이 생기고, 코어가 돌 때는 reindex를 거절하고, 끄면 다시 만든다
 [ -s "$TMP/state/index.sqlite" ] || fail "색인 파일이 있어야 한다"
 "$BIN" reindex > /dev/null 2>&1 && fail "코어가 돌 때는 reindex를 거절해야 한다"
 "$BIN" stop > /dev/null
@@ -426,14 +426,14 @@ LS="$("$BIN" ls)"; grep -q "$SID5" <<<"$LS" || fail "색인을 지우고 다시 
 head -1 "$TMP/after3.jsonl" | grep -q '"seq":4' || fail "색인을 다시 만든 뒤에도 --after가 맞아야 한다"
 pass "색인: 파일 생성, 코어가 돌 때 reindex 거절, 지우고 다시 만들어도 세션·이어받기 그대로"
 
-# P0 형식(format 없음) 세션은 건너뛰고 폴더는 그대로 둔다
+# 프로토타입 형식(format 없음) 세션은 건너뛰고 폴더는 그대로 둔다
 "$BIN" stop > /dev/null
 mkdir -p "$TMP/state/sessions/p0-old"
 printf '{"session_id":"p0-old","agent":"claude","cwd":"/","created_ts":0,"started":true}' > "$TMP/state/sessions/p0-old/session.json"
-LS="$("$BIN" ls)"; grep -q "p0-old" <<<"$LS" && fail "P0 형식 세션은 목록에 없어야 한다"
-[ -f "$TMP/state/sessions/p0-old/session.json" ] || fail "P0 폴더는 그대로 둬야 한다"
-grep -q "옛 형식(P0) 세션 1개는 건너뛴다" "$TMP/state/logs/core.log" || fail "건너뛴 것을 로그에 남겨야 한다"
-pass "P0 형식 세션은 건너뛰고 폴더는 그대로"
+LS="$("$BIN" ls)"; grep -q "p0-old" <<<"$LS" && fail "프로토타입 형식 세션은 목록에 없어야 한다"
+[ -f "$TMP/state/sessions/p0-old/session.json" ] || fail "프로토타입 폴더는 그대로 둬야 한다"
+grep -q "옛 프로토타입 형식 세션 1개는 건너뛴다" "$TMP/state/logs/core.log" || fail "건너뛴 것을 로그에 남겨야 한다"
+pass "프로토타입 형식 세션은 건너뛰고 폴더는 그대로"
 
 # 세션 지우기 (session.delete): 도는 에이전트를 멈추고, 목록·색인에서 빼고, 세션 폴더를 휴지통으로. 모든 연결에 sessions.removed
 "$BIN" stop > /dev/null
@@ -486,7 +486,7 @@ LS="$("$BIN" ls)"; grep -qE "$SID8|$SID9" <<<"$LS" && fail "코어를 다시 띄
 [ -d "$TMP/state/sessions/$SID8" ] && fail "늦게 온 상태 변화가 옛 폴더를 다시 만들면 안 된다"
 pass "세션 지우기: 도는 에이전트 멈춤, 휴지통으로, 목록·색인에서 뺌, sessions.removed, 재시작해도 안 돌아옴"
 
-# 맥락 보드 (ADR-0020): 코어가 porchr MCP 서버를 붙여 띄우고, 에이전트의 도구 호출이 board.md에 들어가고,
+# 맥락 보드: 코어가 porchr MCP 서버를 붙여 띄우고, 에이전트의 도구 호출이 board.md에 들어가고,
 # 원래 메시지는 그 도구 호출 자리다. 밖에서 고친 것도 다시 읽어 알린다. MCP 상태는 mcp_status로 고친다
 "$BIN" stop > /dev/null
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_ARGV_LOG="$TMP/argv-board.log"
@@ -518,7 +518,7 @@ sleep 0.3
 "$BIN" prompt "$SIDB" "보드 시험" --wait > "$TMP/board1.txt"
 unset PORCHR_FAKE_MCP_CALLS
 grep -q -- '"--mcp-config", "{\\"mcpServers\\":{\\"porchr\\":{\\"args\\":\[\\"mcp\\",\\"--session\\",\\"'"$SIDB"'\\",\\"--socket\\"' "$TMP/argv-board.log" || fail "porchr MCP 서버를 --mcp-config로 붙여야 한다: $(cat "$TMP/argv-board.log")"
-grep -q -- '"--allowedTools", "mcp__porchr__board_read,mcp__porchr__board_add,mcp__porchr__board_update,mcp__porchr__board_remove,mcp__porchr__session_list,mcp__porchr__session_wait,mcp__porchr__flow_handoff"' "$TMP/argv-board.log" || fail "보드 도구와 세션 목록·기다리기, 문이 켜져 있으면 main의 흐름 넘기기는 묻지 않게 넘겨야 한다 (띄우기·보내기는 사용자의 권한 모드, ADR-0035 결정 5·ADR-0036 결정 8)"
+grep -q -- '"--allowedTools", "mcp__porchr__board_read,mcp__porchr__board_add,mcp__porchr__board_update,mcp__porchr__board_remove,mcp__porchr__session_list,mcp__porchr__session_wait,mcp__porchr__flow_handoff"' "$TMP/argv-board.log" || fail "보드 도구와 세션 목록·기다리기, 문이 켜져 있으면 main의 흐름 넘기기는 묻지 않게 넘겨야 한다 (띄우기·보내기는 사용자의 권한 모드)"
 grep -q "\[도구\] 보드 + 정할 것: 시험 도구를 무엇으로 할지" "$TMP/board1.txt" || fail "보드 도구 호출이 짧은 제목으로 보여야 한다: $(cat "$TMP/board1.txt")"
 grep -q "\[도구\] 보드 b1 → 결정: 시험은 pytest로" "$TMP/board1.txt" || fail "보드 고치기 제목: $(cat "$TMP/board1.txt")"
 "$BIN" board "$SIDB" --json > "$TMP/board.json"
@@ -556,7 +556,7 @@ done
 grep -q '"mcpServers":\[{"name":"porchr","status":"connected"}\]' <<<"$("$BIN" events "$SIDB")" || fail "mcp_status 답으로 MCP 상태를 고쳐야 한다"
 grep -q '"subtype":"mcp_status"' "$TMP/state/sessions/$SIDB/raw.jsonl" || fail "mcp_status를 물어야 한다"
 pass "MCP 상태: 띄운 뒤 mcp_status로 고친다"
-# effort (로드맵 8b3): 띄울 때 get_settings, `/effort`의 턴이 끝나면 다시 묻는다. 그 밖의 턴에는 묻지 않는다
+# effort: 띄울 때 get_settings, `/effort`의 턴이 끝나면 다시 묻는다. 그 밖의 턴에는 묻지 않는다
 for _ in $(seq 1 60); do
   grep -q '"effort":{"level":"high"}' <<<"$("$BIN" events "$SIDB")" && break
   sleep 0.1
@@ -575,7 +575,7 @@ pass "effort: 띄울 때 get_settings, /effort 뒤 턴 끝에서 다시 묻는�
 "$BIN" board "$SIDB" > /dev/null 2>&1 && fail "지운 세션의 보드는 없다"
 pass "맥락 보드: 세션을 지우면 board.md도 휴지통으로"
 
-# 맥락 보드 사용자 칸 (ADR-0021): 설정 칸(코어를 다시 띄우지 않아도), 에이전트가 사용자 칸에 적기, 없는 칸은 도구 오류,
+# 맥락 보드 사용자 칸: 설정 칸(코어를 다시 띄우지 않아도), 에이전트가 사용자 칸에 적기, 없는 칸은 도구 오류,
 # 세션 칸 RPC(더하기·이름 바꾸기·지우기 → 메모로), 설정에서 빼면 항목이 있는 칸은 세션 칸으로 남는다
 rpc() {
   python3 -I - "$PORCHR_SOCKET" "$1" "$2" <<'PY'
@@ -659,7 +659,7 @@ PY
 printf "$KO" > "$PORCHR_CONFIG"
 pass "맥락 보드 끄기: [board] enabled = false면 보드 도구·안내 글 없이 띄우고, 보드 도구는 도구 오류 (세션 조율·흐름은 그대로)"
 
-# 에이전트 입출력 그대로 (ADR-0023): porchr가 더한 것(agent_launch), [claude] pass_env, 표준 에러·작업 알림(agent_output),
+# 에이전트 입출력 그대로: porchr가 더한 것(agent_launch), [claude] pass_env, 표준 에러·작업 알림(agent_output),
 # 서브에이전트 안쪽 출력(부모 표시), 그림 결과, 이유 없이 거절하면 보낸 글(sentMessage)
 "$BIN" stop > /dev/null
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/subagent_image.jsonl" PORCHR_FAKE_ENV_LOG="$TMP/env-pass.log" PORCHR_FAKE_STDERR="가짜 경고: 무엇"
@@ -686,7 +686,7 @@ for k in ["ANTHROPIC_API_KEY", "CLAUDECODE", "HERDR_PANE_ID", "ORCA_PANE_KEY", "
 assert l["envPassed"] == ["ANTHROPIC_BASE_URL"], l["envPassed"]
 m = l["mcpServers"][0]
 assert m["name"] == "porchr" and m["instructions"].startswith("porchr context board:") and "language of the conversation" in m["instructions"], m
-assert [t["name"] for t in m["tools"]] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"], "main에는 세션 조율 도구 넷과 흐름 넘기기도 (ADR-0035·0036)"
+assert [t["name"] for t in m["tools"]] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"], "main에는 세션 조율 도구 넷과 흐름 넘기기도"
 assert m["allowedTools"] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_wait", "flow_handoff"], m["allowedTools"]
 assert l["controlRequests"] == ["initialize", "mcp_status", "get_settings", "get_context_usage", "interrupt", "file_suggestions", "set_permission_mode", "generate_session_title", "rename_session", "export_conversation", "get_usage", "rewind_conversation"], l["controlRequests"]
 outs = [e["payload"] for e in evs if e["kind"] == "agent_output"]
@@ -717,7 +717,7 @@ grep -q "\[권한\] deny (porchr-cli) .*→ 에이전트에 보낸 글: The user
 pass "이유 없이 거절하면 porchr 기본 글을 보내고 그 글이 permission_resolved.sentMessage로 보인다"
 printf "$KO" > "$PORCHR_CONFIG"
 
-# 세션을 넘는 검색 (ADR-0026). 위에서 만든 세션들: SID(바나나 두 턴), SIDA(서브에이전트·표준 에러), SIDU(보드)
+# 세션을 넘는 검색. 위에서 만든 세션들: SID(바나나 두 턴), SIDA(서브에이전트·표준 에러), SIDU(보드)
 # 결과가 여러 줄이면 `| grep -q`가 먼저 닫혀 porchr가 SIGPIPE로 끝나고 pipefail에 걸린다: 출력을 받아 두고 본다
 search() { "$BIN" search "$@" 2>&1 || true; }
 has() { grep -q -- "$1" <<<"$2"; }
@@ -766,9 +766,9 @@ has "다시 만들었다" "$("$BIN" reindex)" || fail "reindex"
 R="$(search 바나나 --kind user,agent)"; [ "$(grep -c "${SID:0:8}" <<<"$R")" = 2 ] || fail "reindex 뒤에도 찾는다: $R"
 pass "검색: 지우면 빠지고, 색인 파일을 지워도 reindex로 다시 만든다"
 
-# 저장 형식 (ADR-0031): 실행마다 머리줄, CLI 줄은 바이트 그대로, 입력 줄을 보낸 주체(by·client),
-# 계정 정보는 라벨·색인에 없다, 하루 넘게 쓰지 않은 원본은 압축(ADR-0030), [store] raw_keep_days, 더 새 형식의 세션은 건너뛴다.
-# PORCHR_OLD_BIN(이 묶음 전 porchr)이 있으면 옛 porchr로 쓰고 새 porchr로 이어간 세션도 본다
+# 저장 형식: 실행마다 머리줄, CLI 줄은 바이트 그대로, 입력 줄을 보낸 주체(by·client),
+# 계정 정보는 라벨·색인에 없다, 하루 넘게 쓰지 않은 원본은 압축, [store] raw_keep_days, 더 새 형식의 세션은 건너뛴다.
+# PORCHR_OLD_BIN(옛 판 porchr)이 있으면 옛 porchr로 쓰고 새 porchr로 이어간 세션도 본다
 mtime_ago() { python3 -I -c 'import os,sys,time; t=time.time()-float(sys.argv[2])*86400; os.utime(sys.argv[1],(t,t))' "$1" "$2"; }
 mtime_of() { python3 -I -c 'import os,sys; print(int(os.stat(sys.argv[1]).st_mtime))' "$1"; }
 wait_for() { for _ in $(seq 100); do eval "$1" && return 0; sleep 0.1; done; return 1; }
@@ -818,7 +818,7 @@ LEAK="$(grep -rla "fake-user@example.com" "$TMP/state" | grep -v '/raw\.' || tru
 [ -z "$LEAK" ] || fail "계정 이메일을 원본 밖(라벨·이벤트·색인·로그)에 베꼈다: $LEAK"
 pass "agent_launch에 porchr 버전, 계정 이메일은 원본 안에만"
 
-# 압축 (ADR-0030): 하루 넘게 쓰지 않은 원본은 코어가 뜰 때 zstd 조각으로. 풀면 바이트가 같고, 시각은 마지막으로 쓴 때
+# 압축: 하루 넘게 쓰지 않은 원본은 코어가 뜰 때 zstd 조각으로. 풀면 바이트가 같고, 시각은 마지막으로 쓴 때
 "$BIN" stop > /dev/null   # 위 events가 띄운 코어의 뜰 때 정리는 이미 지났다
 cp "$D/raw.jsonl" "$TMP/raw-before.jsonl"
 mtime_ago "$D/raw.jsonl" 2
@@ -855,14 +855,14 @@ pass "raw_keep_days: 기본은 지우지 않고, 고르면 N일 지난 압축 �
 
 # 더 새 porchr가 쓴 세션(모르는 형식)은 건너뛰고 알린다 (L6)
 mkdir -p "$TMP/state/sessions/future-1"
-# 모양도 바뀌었다 (지금 칸을 지웠다): 그래도 "더 새 형식"으로 알린다 (검토 R5)
+# 모양도 바뀌었다 (지금 칸을 지웠다): 그래도 "더 새 형식"으로 알린다
 printf '{"format":99,"id":"future-1","agentName":"claude"}' > "$TMP/state/sessions/future-1/session.json"
 LS="$("$BIN" ls)"; grep -q "future-1" <<<"$LS" && fail "모르는 형식 세션은 목록에 없다"
 grep -q "future-1.*더 새 porchr" "$TMP/state/logs/core.log" || fail "모르는 형식을 건너뛴 것을 로그에: $(tail -3 "$TMP/state/logs/core.log")"
 "$BIN" stop > /dev/null
 pass "모르는 형식(더 새 porchr)의 세션은 건너뛰고 알린다"
 
-# CLI의 이상한 줄 (검토 R8): UTF-8이 아닌 줄에도 읽기를 멈추지 않고, 빈 줄·CRLF의 \r까지 원본에 남는다
+# CLI의 이상한 줄: UTF-8이 아닌 줄에도 읽기를 멈추지 않고, 빈 줄·CRLF의 \r까지 원본에 남는다
 unset PORCHR_FAKE_OUT_LOG
 export PORCHR_FAKE_ODD_LINES=1
 SIDO="$("$BIN" new --cwd "$SANDBOX")"
@@ -884,7 +884,7 @@ assert {"_raw": "\ufffd", "_rawHex": "c3"} in errs, errs
 PY
 pass "CLI의 UTF-8 아닌 줄·빈 줄·CRLF: 멈추지 않고 원본에 (UTF-8이 아니면 고친 글과 16진 바이트)"
 
-# 글 언어 (ADR-0028·0032): lang이 없으면 로케일이 ko여도 영어. 고친 lang은 코어를 다시 띄우지 않아도 따르고,
+# 글 언어: lang이 없으면 로케일이 ko여도 영어. 고친 lang은 코어를 다시 띄우지 않아도 따르고,
 # 보드는 처음 쓸 때의 언어를 지킨다
 "$BIN" stop > /dev/null
 : > "$PORCHR_CONFIG"
@@ -932,7 +932,7 @@ else
 fi
 unset PORCHR_FAKE_OUT_LOG PORCHR_FAKE_ACCOUNT_EMAIL
 
-# /clear 새 세션 (ADR-0033): 가짜 claude가 /clear에 진짜처럼 같은 프로세스에서 새 대화 id를 연다 → 코어가 그 턴 끝에서 같은 폴더의
+# /clear 새 세션: 가짜 claude가 /clear에 진짜처럼 같은 프로세스에서 새 대화 id를 연다 → 코어가 그 턴 끝에서 같은 폴더의
 # 새 세션(id = 새 대화 id)으로 가른다. 도는 프로세스가 넘어가고(다시 띄우지 않는다), MCP 보드 요청은 새 세션의 보드로,
 # 다시 띄우면 세션마다 자기 대화를 잇는다
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_ARGV_LOG="$TMP/argv-clear.log"
@@ -953,7 +953,7 @@ grep -q '"session_id": *"'"$NEWC"'"' "$TMP/state/sessions/$SIDC/raw.jsonl" || fa
 head -1 "$TMP/state/sessions/$NEWC/raw.jsonl" | grep -q '"dir":"run".*"clearedFrom":"'"$SIDC"'"' || fail "새 세션 원본은 넘어온 실행의 머리줄부터: $(head -1 "$TMP/state/sessions/$NEWC/raw.jsonl")"
 "$BIN" events "$SIDC" > "$TMP/ev-clear-a.jsonl"
 "$BIN" events "$NEWC" > "$TMP/ev-clear-b.jsonl"
-# 앞 세션 끝(마지막 턴 끝 뒤)에 이어짐. 그 뒤에는 상태 신호와 세션 이름(제목 답은 언제 와도 된다, 로드맵 U-b2)만
+# 앞 세션 끝(마지막 턴 끝 뒤)에 이어짐. 그 뒤에는 상태 신호와 세션 이름(제목 답은 언제 와도 된다)만
 python3 -I - "$TMP/ev-clear-a.jsonl" "$NEWC" <<'PY' || fail "앞 세션 끝에 이어짐: $(tail -3 "$TMP/ev-clear-a.jsonl")"
 import json, sys
 evs = [json.loads(l) for l in open(sys.argv[1])]
@@ -983,7 +983,7 @@ sed -n 3p "$TMP/argv-clear.log" | grep -q -- '"--resume", "'"$NEWC"'"' || fail "
 unset PORCHR_FAKE_MCP_CALLS_AFTER_CLEAR
 pass "/clear: 다시 띄우면 세션마다 자기 대화를 잇는다 (앞 세션이 /clear 앞으로 돌아가지 않는다)"
 
-# main·sub 세션 (ADR-0018·ADR-0035 결정 1): 사용자가 main 아래 sub를 만든다. 규칙 셋(부모가 있다 · 부모가 sub가 아니다 ·
+# main·sub 세션: 사용자가 main 아래 sub를 만든다. 규칙 셋(부모가 있다 · 부모가 sub가 아니다 ·
 # 폴더가 부모 폴더이거나 그 아래), sub는 부모의 권한 모드를 이어받고 다른 모드로 만들 수 없다, 코어를 다시 띄워도 그대로,
 # sub에서 /clear로 갈린 새 세션도 같은 main의 sub, main 지우기는 같이(기본) / main만(sub는 main으로 올린다)
 export PORCHR_FAKE_ARGV_LOG="$TMP/argv-sub.log"
@@ -1040,7 +1040,7 @@ SUB3="$("$BIN" new --cwd "$SANDBOX/sub" --parent "$MAIN2")"
 [ -z "$(meta_of "$SUB3" parentSessionId)" ] || fail "남은 sub는 main으로 올라간다 (부모를 지운다): $(cat "$TMP/state/sessions/$SUB3/session.json")"
 grep -q "main으로 올림: $SUB3" "$TMP/rm-main2.txt" || fail "rm이 main으로 올린 sub를 알린다: $(cat "$TMP/rm-main2.txt")"
 grep "^$SUB3 " <<<"$("$BIN" ls)" | grep -q "부모=" && fail "올린 sub는 ls에서도 main이다"
-# main과 그 sub를 같이 주어도 (sub는 main과 같이 지워졌다) 성공으로 끝난다 (검토 R4)
+# main과 그 sub를 같이 주어도 (sub는 main과 같이 지워졌다) 성공으로 끝난다
 MAIN4="$("$BIN" new --cwd "$SANDBOX")"
 SUB5="$("$BIN" new --cwd "$SANDBOX" --parent "$MAIN4")"
 "$BIN" rm "$MAIN4" "${SUB5:0:8}" > "$TMP/rm-main4.txt" 2>&1 || fail "rm <main> <그 sub>는 성공: $(cat "$TMP/rm-main4.txt")"
@@ -1056,7 +1056,7 @@ grep "^$SUB3 " <<<"$("$BIN" ls)" | grep -q "부모=" && fail "다시 띄워도 �
 "$BIN" stop > /dev/null
 pass "main·sub 지우기: 같이(기본) sub까지 휴지통으로 / main만(--keep-subs) sub는 main으로 올린다 / sub만 지우면 main은 그대로"
 
-# 세션 우편함·조율 도구 (ADR-0035 결정 2~11, 로드맵 P4-2a): 가짜 claude가 폴더마다 각본대로 porchr MCP 도구를 부른다.
+# 세션 우편함·조율 도구: 가짜 claude가 폴더마다 각본대로 porchr MCP 도구를 부른다.
 # main이 session_spawn → sub가 한 턴 → session_wait가 sub의 마지막 글을 그대로 / 기다리지 않고 끝낸 main은 sub가 끝나면 그 글로
 # 스스로 턴을 시작한다 / 도는 세션에 보낸 글은 그 턴 뒤에 / sub에는 session_spawn이 없다 / 같이 도는 sub 상한 / 받기 끔 /
 # 같은 글 되풀이 / 우회 모드 세션은 잡아 두고 사용자가 허락하면 전한다 / 코어를 다시 띄워도 우편함의 글이 남는다
@@ -1184,7 +1184,7 @@ grep -q -- '"--permission-mode", "bypassPermissions"' "$TMP/argv-mail.log" || fa
 unset PORCHR_FAKE_SCRIPT_DIR PORCHR_FAKE_PROMPT_LOG PORCHR_FAKE_MCP_LOG
 pass "우편함: 우회 모드 세션은 잡아 두고(답 대기) 허락하면 전한다, 우편함 파일이 원본이라 코어를 다시 띄워도 남는다"
 
-# 흐름 (ADR-0036, 로드맵 P4-3a): main이 flow_handoff(보고) → 코어가 사용자에게 묻는다(권한 요청 창을 다시 쓴다) → 승인하면 그 턴이
+# 흐름: main이 flow_handoff(보고) → 코어가 사용자에게 묻는다(권한 요청 창을 다시 쓴다) → 승인하면 그 턴이
 # 끝난 뒤 같은 폴더에 새 맥락의 다음 main이 생기고 첫 글이 보고 그대로 + porchr의 틀 / 흐름 파일·보고 파일이 원본 / 거절하면 그 턴이
 # 이어진다 / 보고 파일을 고쳐서 승인 / 코어를 다시 띄워도 흐름이 남는다 / sub는 넘기지 못한다 / 사용자가 직접 넘기기 / 문을 끄면 묻지 않는다
 # 단계마다 새 프로세스가 같은 폴더에 뜬다: 각본은 `<폴더>.g<몇째 프로세스>.<n>.json` (fake_claude.py)
@@ -1220,7 +1220,7 @@ prompts_of flow | sed -n 2p | grep -q 'Flow handoff' || fail "다음 main이 받
 prompts_of flow | sed -n 2p | grep -qF '# 요청 파악 보고\n- 목표: 흐름 시험\n- 남은 것: 분석' || fail "다음 main이 받은 첫 글에 보고 그대로: $(prompts_of flow)"
 prompts_of flow | sed -n 2p | grep -q 'step 2 \\"분석\\"' || fail "틀에 이 단계의 번호·이름: $(prompts_of flow)"
 [ "$(events_kinds "$F2" | cut -d' ' -f1)" = flow_handoff ] || fail "다음 세션 맨 앞에 이어짐 이벤트: $(events_kinds "$F2")"
-# session_renamed는 뺀다: 첫 질문을 보낼 때 물은 세션 제목의 답은 언제 와도 된다 (로드맵 U-b2)
+# session_renamed는 뺀다: 첫 질문을 보낼 때 물은 세션 제목의 답은 언제 와도 된다
 python3 -I -c 'import sys; k=[x for x in sys.argv[1].split() if x != "session_renamed"]; assert k[-1] == "flow_handoff" and max(i for i,x in enumerate(k) if x == "turn_ended") < k.index("flow_handoff"), k' "$(events_kinds "$F1")" || fail "앞 세션은 턴 끝 뒤에 이어짐 이벤트: $(events_kinds "$F1")"
 "$BIN" events "$F2" | grep '"kind":"session_message"' | grep -q '"fromSessionId":"'"$F1"'","kind":"handoff"' || fail "다음 main 기록에 받은 보고 이벤트: $("$BIN" events "$F2" | grep session_message)"
 grep '"dir":"in"' "$TMP/state/sessions/$F2/raw.jsonl" | grep '"type":"user"' | head -1 | grep -q '"by":"agent","fromSession":"'"$F1"'"' || fail "원본의 보낸 이는 앞 단계의 에이전트"
@@ -1306,7 +1306,7 @@ printf "$KO" > "$PORCHR_CONFIG"
 unset PORCHR_FAKE_SCRIPT_DIR PORCHR_FAKE_PROMPT_LOG PORCHR_FAKE_MCP_LOG
 pass "흐름: 문을 끄면 묻지 않고 넘긴다, 묻지 않는 도구에는 문이 켜졌을 때만 flow_handoff"
 
-# 사용량 한도 자동 이어 가기 (로드맵 P4-4b, porchr#1): 가짜 claude가 처음 몇 턴을 한도로 끝낸다 (PORCHR_FAKE_LIMIT) → 코어가 한도가
+# 사용량 한도 자동 이어 가기 (porchr#1): 가짜 claude가 처음 몇 턴을 한도로 끝낸다 (PORCHR_FAKE_LIMIT) → 코어가 한도가
 # 풀리길 기다렸다가 Claude Code 터미널과 같은 글로 이어 간다 (보낸 이 porchr). 잇달아 3번까지, 24시간 넘게 남으면 기다리지 않는다,
 # 사용자 글·취소·코어 다시 띄우기는 기다리기를 그만두게 한다, porchr 설정·Claude Code 설정으로 끈다
 "$BIN" stop > /dev/null
@@ -1383,7 +1383,7 @@ L4="$("$BIN" new --cwd "$SANDBOX")"
 "$BIN" prompt "$L4" "작업" --wait > /dev/null
 [ "$(autos "$L4")" = "stopped:too_far" ] || fail "24시간 넘게 남은 한도: $(autos "$L4")"
 pass "자동 이어 가기: 24시간 넘게 남은 한도는 기다리지 않는다"
-# ⑥ 기다리는 동안 claude 프로세스가 끝났다: 이어 갈 때 다시 띄운다 (이어가기로. 합치기 전 검토 R1: 기다리는 스레드에서 띄우면 tokio 밖이었다)
+# ⑥ 기다리는 동안 claude 프로세스가 끝났다: 이어 갈 때 다시 띄운다 (이어가기로. 기다리는 스레드에서 띄우면 tokio 밖이었다)
 "$BIN" stop > /dev/null
 export PORCHR_TEST_AUTO_CONTINUE_DELAY_MS=300 PORCHR_FAKE_LIMIT='{"times": 1, "resets_in": 1, "exit": true, "once_file": "'"$TMP"'/limit-once"}'
 L8="$("$BIN" new --cwd "$SANDBOX")"
@@ -1427,7 +1427,7 @@ printf "$KO" > "$PORCHR_CONFIG"
 unset PORCHR_FAKE_LIMIT PORCHR_TEST_AUTO_CONTINUE_DELAY_MS
 pass "자동 이어 가기: [claude] auto_continue_at_usage_limit > Claude Code autoContinueAtUsageLimit > 켬"
 
-# Claude Code 자체의 세션끼리 메시지 (ADR-0035 결정 10, 로드맵 P4-4): porchr는 claude를 --replay-user-messages로 띄운다.
+# Claude Code 자체의 세션끼리 메시지: porchr는 claude를 --replay-user-messages로 띄운다.
 # 가짜 claude는 진짜처럼 받은 user 메시지·권한 답을 되돌린다 → porchr가 보낸 것의 되돌림은 이벤트가 되지 않는다 (위 시험이 모두 그 위에서 돈다).
 # PORCHR_FAKE_PEER면 첫 턴 뒤 다른 Claude 세션의 글로 스스로 턴을 연다 → 받은 글이 agent_output(peer_message)으로 그 턴 맨 앞에
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
@@ -1454,12 +1454,12 @@ assert "<cross-session-message" in o["raw"]["message"]["content"], "CLI가 모�
 first_end = kinds.index("turn_ended")
 assert first_end < i < max(j for j, k in enumerate(kinds) if k == "turn_ended"), kinds
 assert kinds.index("agent_message_chunk", i) > i
-# porchr가 보낸 질문의 되돌림은 겹치지 않는다 (검토 R3: 이름표가 아니라 원래 줄로 본다): 되돌림에서 나온 출력은 받은 글뿐,
+# porchr가 보낸 질문의 되돌림은 겹치지 않는다 (이름표가 아니라 원래 줄로 본다): 되돌림에서 나온 출력은 받은 글뿐,
 # 보낸 질문의 글이 든 출력은 없다
 assert [o["kind"] for _, o in outs if isinstance(o["raw"], dict) and o["raw"].get("isReplay")] == ["peer_message"], outs
 assert not [o for _, o in outs if "첫 질문" in (o.get("text") or "")], outs
 assert kinds.count("user_message_chunk") == 1, kinds
-# command_lifecycle(started·completed)은 상태 신호: 원본에만 남고 출력이 되지 않는다 (점검 B 고칠 것 3, 로드맵 P4-4b)
+# command_lifecycle(started·completed)은 상태 신호: 원본에만 남고 출력이 되지 않는다
 assert not [o for _, o in outs if o["source"] == "command_lifecycle"], outs
 PY
 [ "$(grep -c '"type": *"command_lifecycle"' "$TMP/state/sessions/$SIDP/raw.jsonl" || true)" = 2 ] || fail "command_lifecycle은 원본에 그대로 둘"
@@ -1490,7 +1490,7 @@ assert seen >= 1 and not leaks, (seen, leaks[:5])
 PY
 pass "모든 시험 세션에서 porchr가 보낸 글(질문·우편함 글·흐름 보고)의 되돌림은 출력이 되지 않는다"
 
-# 제어 요청 넷 (로드맵 U-b, Claude Code 2.1.323 모양): 입력창 @ 후보(session.file_suggestions), 권한 모드 바꾸기(session.permission_mode.set,
+# 제어 요청 넷 (Claude Code 2.1.323 모양): 입력창 @ 후보(session.file_suggestions), 권한 모드 바꾸기(session.permission_mode.set,
 # Shift+Tab), 세션 이름 = CLI 제목(generate_session_title, 첫 질문의 턴 끝에 한 번), 이름 알리기(rename_session). 가짜 claude가 진짜 모양으로 답한다
 "$BIN" stop > /dev/null
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_CONTROL_LOG="$TMP/control.log" PORCHR_FAKE_NAME_DIR="$TMP/names" PORCHR_FAKE_TITLES=1 PORCHR_FAKE_ARGV_LOG="$TMP/argv-ub.log"
@@ -1598,7 +1598,7 @@ pass "session.permission_mode.set: 띄운 뒤 바꾸기, 차례·건너뛰기·�
 tail -1 "$TMP/argv-ub.log" | grep -q -- '"--session-id"' || fail "질문 없이 끝난 프로세스 뒤에도 --session-id: $(tail -1 "$TMP/argv-ub.log")"
 pass "띄우기만 하고 질문 없이 끝난 프로세스 뒤는 --session-id (대화 기록이 없다)"
 
-# 이어가기는 세션 안에서 바꾼 모드로 (로드맵 U-b2, Claude Code --resume처럼): CLI가 알린 default는 띄울 이름 manual로, 출처 agent
+# 이어가기는 세션 안에서 바꾼 모드로 (Claude Code --resume처럼): CLI가 알린 default는 띄울 이름 manual로, 출처 agent
 SM="$("$BIN" new --cwd "$FILES" --permission-mode auto)"
 "$BIN" prompt "$SM" "모드 시험" --wait > /dev/null
 R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SM\",\"mode\":\"manual\"}")"; [ "$R" = '{"mode": "default"}' ] || fail "manual로: $R"
@@ -1616,7 +1616,7 @@ assert (m["permissionMode"], m["agentPermissionMode"]) == ("auto", "default"), m
 PY
 pass "이어가기는 세션 안에서 바꾼 모드로 (출처 agent, CLI의 default는 manual로), 세션에 정한 모드는 그대로"
 
-# sub는 부모가 지금 도는 모드를 이어받는다 (로드맵 U-b3): SM은 auto로 정했고 지금 default(manual)
+# sub는 부모가 지금 도는 모드를 이어받는다: SM은 auto로 정했고 지금 default(manual)
 SMS="$("$BIN" new --cwd "$FILES" --parent "$SM")"
 python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); assert (m["permissionMode"], m["permissionOrigin"]) == ("manual", "agent"), m' "$TMP/state/sessions/$SMS/session.json" || fail "sub는 부모의 지금 모드 (출처 agent): $(cat "$TMP/state/sessions/$SMS/session.json")"
 "$BIN" new --cwd "$FILES" --parent "$SM" --permission-mode auto > /dev/null 2>&1 && fail "부모의 지금 모드와 다른 모드로 sub를 만들 수 없다 (정한 모드 auto여도)"
@@ -1624,7 +1624,7 @@ python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); assert (m["permi
 tail -1 "$TMP/argv-ub.log" | grep -q -- '"--permission-mode", "manual"' || fail "sub는 그 모드로 뜬다: $(tail -1 "$TMP/argv-ub.log")"
 pass "sub는 부모가 세션 안에서 바꾼 지금 모드를 이어받는다 (출처 agent)"
 
-# bypass로 정한 세션을 바꾼 모드로 이어가면 bypass는 켜지 않고 고를 수만 있게 (로드맵 U-b3, --allow-dangerously-skip-permissions)
+# bypass로 정한 세션을 바꾼 모드로 이어가면 bypass는 켜지 않고 고를 수만 있게 (--allow-dangerously-skip-permissions)
 SBP="$("$BIN" new --cwd "$FILES" --permission-mode bypassPermissions)"
 "$BIN" prompt "$SBP" "bypass 시험" --wait > /dev/null
 R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SBP\",\"mode\":\"manual\"}")"; [ "$R" = '{"mode": "default"}' ] || fail "manual로: $R"
@@ -1644,7 +1644,7 @@ assert not [a for a in launch[0]["args"] if a["group"] == "allow_bypass"], "처�
 PY
 pass "bypass로 정한 세션을 바꾼 모드로 이어가면 --allow-dangerously-skip-permissions (켜지 않고 다시 고를 수 있게)"
 
-# 세션 이름 = CLI 제목: 첫 질문을 보내면 한 번, porchr가 스스로 (by porchr), 글 그대로·persist. 첫 질문은 이름이 되지 않는다 (로드맵 U-b2)
+# 세션 이름 = CLI 제목: 첫 질문을 보내면 한 번, porchr가 스스로 (by porchr), 글 그대로·persist. 첫 질문은 이름이 되지 않는다
 wait_for '[ "$(title_of "$SF")" = "제목: 로그인이 5분 뒤 풀린다. 고쳐줘 agent" ]' || fail "자동 이름이 CLI 제목으로: $(title_of "$SF")"
 [ "$(raw_controls "$SF" generate_session_title)" = 'porchr None {"description": "로그인이 5분 뒤 풀린다. 고쳐줘", "persist": true}' ] || fail "원본: $(raw_controls "$SF" generate_session_title)"
 "$BIN" events "$SF" --text > "$TMP/sf.txt"  # 파일로: 제목은 턴 도중에 와서 그 줄이 앞쪽이다 (grep -q + pipefail이면 SIGPIPE)
@@ -1714,7 +1714,7 @@ grep -q '"subtype": *"session_title_changed"' "$TMP/state/sessions/$SF/raw.jsonl
 unset PORCHR_FAKE_CONTROL_LOG PORCHR_FAKE_NAME_DIR PORCHR_FAKE_TITLES
 pass "이름 알리기: 바꾸면 CLI에도(by user), 없으면 띄운 뒤(by porchr, 이어가기면 이어 온 이름을 본 뒤), CLI 쪽 이름은 사용자 이름으로 받고 되돌리지 않는다, 질문 없이 끝난 프로세스에 알린 이름은 다시, session_title_changed는 상태 신호"
 
-# 구독 사용량 모으기 (로드맵 U-c): 코어가 모든 세션의 rate_limit 이벤트에서 에이전트마다 가장 최근 값을 모은다 (usage.get).
+# 구독 사용량 모으기: 코어가 모든 세션의 rate_limit 이벤트에서 에이전트마다 가장 최근 값을 모은다 (usage.get).
 # 값이 다를 때만 모든 연결에 usage.changed, 같은 값이면 받은 때·세션만 고친다. 코어를 다시 띄워도 남는다 (<state>/usage.json).
 # 가짜 claude는 턴마다 진짜 모양의 rate_limit_event를 낸다 (값은 PORCHR_FAKE_USAGE_FILE, 턴마다 읽는다). 머리줄의 모델 표시 이름(modelName)도
 "$BIN" stop > /dev/null
@@ -1792,7 +1792,7 @@ wait_for '[ "$(usage_notes)" = 2 ]' || fail "값이 바뀌면 다시 usage.chang
 U="$(rpc usage.get '{}')"
 check_usage "$U" "$UA" "$(last_rate_ts "$UA")" 0.35 0.42 five_hour,seven_day,seven_day_opus || fail "바뀐 값, 창은 정해진 차례 (위 오류): $U"
 # 다른 세션(UB)이 새 값을 알린 뒤 UA에서 /clear: 가른 새 세션 머리줄에는 UA의 옛 값(0.35)을 다시 내지만, 받은 값이 아니라 모으지 않는다
-# (합치기 전 검토 R1: usage.get·usage.json이 옛 값으로 되돌아가지 않고 알림도 없다)
+# (usage.get·usage.json이 옛 값으로 되돌아가지 않고 알림도 없다)
 usage_info 0.40 0.42 opus
 "$BIN" prompt "$UB" "사용량 넷" --wait > /dev/null
 wait_for '[ "$(usage_notes)" = 3 ]' || fail "UB의 새 값: $(cat "$TMP/usage-notes.jsonl")"
@@ -1854,7 +1854,7 @@ PY
 unset PORCHR_FAKE_USAGE_FILE PORCHR_FAKE_ANSWER_MODEL
 pass "구독 사용량: 모든 세션에서 에이전트마다 마지막 값(usage.get), 값이 다를 때만 usage.changed(/clear 다시 내기는 모으지 않는다), 창은 five_hour·seven_day·이름순, 코어를 다시 띄워도 남는다(porchr usage), modelName, 머리줄 모델 = 지금 답하는 모델, 문맥은 답마다 터미널 셈법"
 
-# 머리줄 ctx를 첫 답부터 (로드맵 U-g, porchr#13): claude를 띄우면 어댑터가 get_context_usage {detail: summary}로 문맥 창 크기를 먼저 안다.
+# 머리줄 ctx를 첫 답부터 (porchr#13): claude를 띄우면 어댑터가 get_context_usage {detail: summary}로 문맥 창 크기를 먼저 안다.
 # 그래서 새 프로세스의 첫 답에서 usage_update가 턴 끝 앞에 나온다 (다시 띄운 프로세스도). 턴 끝 modelUsage.contextWindow가 오면 그것이 이긴다:
 # 가짜는 get_context_usage에 200000, 녹화의 result는 1000000이라 둘이 갈린다. 이 요청을 모르는 CLI면 오류 답을 조용히 넘기고 지금처럼 턴 끝에
 "$BIN" stop > /dev/null
@@ -1898,7 +1898,7 @@ PY
 unset PORCHR_FAKE_CONTEXT_WINDOW PORCHR_FAKE_OLD_CLI
 pass "ctx: 띄울 때 get_context_usage summary로 창 크기 → 새·다시 띄운 프로세스 모두 첫 답부터, 턴 끝 contextWindow가 이긴다, 모르는 CLI는 조용히"
 
-# 구독 사용량 새로 고침 (로드맵 U-g, porchr#14): UI가 세션을 구독할 때(events.subscribe)·usage.get 때 코어가 떠 있는 claude 하나에
+# 구독 사용량 새로 고침 (porchr#14): UI가 세션을 구독할 때(events.subscribe)·usage.get 때 코어가 떠 있는 claude 하나에
 # get_usage {skip_behaviors: true}를 묻고 답을 코어 값에 합친다 (쓴 비율 0~100 → 0~1, ISO → 유닉스 초, 답에 없는 창 상태·추가 사용량은 앞 값).
 # 에이전트마다 마지막으로 물은 때·마지막 rate_limit 이벤트에서 간격(진짜 30초, 시험은 PORCHR_TEST_USAGE_REFRESH_MS)이 지났을 때만,
 # 구독한 세션의 claude가 없으면 떠 있는 다른 claude에, 하나도 없으면 묻지 않는다 (사용량만 위해 띄우지 않는다). 세션 이벤트로는 남기지 않는다
@@ -1973,7 +1973,7 @@ grep -q '"fiveHour": 0.45' <<<"$U" || fail "usage.get은 답을 기다리지 않
 wait_for '[ "$(ug_notes)" -ge 2 ]' || fail "usage.get 뒤 새 값: $(cat "$TMP/ug-notes.jsonl")"
 grep -q '"fiveHour": 0.5,' <<<"$(tail -1 "$TMP/ug-notes.jsonl")" || fail "50%: $(tail -1 "$TMP/ug-notes.jsonl")"
 grep -q '"source":"get_usage"' "$TMP/state/usage.json" || fail "usage.json에 출처: $(cat "$TMP/state/usage.json")"
-# porchr CLI의 구독(porchr events --follow, porchr prompt --wait)은 묻지 않는다 (사용량을 보는 화면이 아니다, 합치기 전 검토 R2)
+# porchr CLI의 구독(porchr events --follow, porchr prompt --wait)은 묻지 않는다 (사용량을 보는 화면이 아니다)
 sleep 1.6
 N0="$(gu_asks "$G1")"
 "$BIN" events "$G2" --follow > /dev/null 2>&1 &
@@ -1982,7 +1982,7 @@ sleep 0.5
 kill "$CLI_FOLLOW" 2>/dev/null || true
 wait "$CLI_FOLLOW" 2>/dev/null || true
 [ "$(gu_asks "$G1")" = "$N0" ] || fail "CLI 구독은 묻지 않는다: $N0 → $(gu_asks "$G1")"
-# porchr usage는 물은 답을 기다렸다가 찍는다 (usage.get {wait: true}, 합치기 전 검토 R3). 출처도
+# porchr usage는 물은 답을 기다렸다가 찍는다 (usage.get {wait: true}). 출처도
 python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["rate_limits"]["five_hour"]["utilization"]=55; json.dump(d, open(sys.argv[1],"w"))' "$GU_FILE"
 UT="$("$BIN" usage)"
 grep -q "five_hour *55%" <<<"$UT" && grep -q "get_usage" <<<"$UT" || fail "porchr usage는 새로 물은 값과 출처: $UT"
@@ -2003,7 +2003,7 @@ export PORCHR_TEST_USAGE_REFRESH_MS=3600000
 unset PORCHR_FAKE_USAGE_FILE PORCHR_FAKE_GET_USAGE_FILE
 pass "구독 사용량 새로 고침: 구독·usage.get 때 떠 있는 claude에 get_usage(간격 안에는 한 번, 다른 세션의 claude도, CLI 구독은 묻지 않는다, 없으면 묻지 않고 띄우지 않는다), 답은 합쳐 usage.changed(출처 get_usage), porchr usage는 답을 기다린다, 세션 이벤트에 없음"
 
-# 에이전트 세션 이어받기·fork (ADR-0038). 바깥(터미널)의 Claude Code 세션은 기록 파일을 손으로 쓴다 (진짜 2.1.325 줄 모양을 줄인 것).
+# 에이전트 세션 이어받기·fork. 바깥(터미널)의 Claude Code 세션은 기록 파일을 손으로 쓴다 (진짜 2.1.325 줄 모양을 줄인 것).
 # porchr 밖에서 열고 있는 프로세스는 살아 있는 sleep의 pid로 sessions/<pid>.json을 쓴다 (procStart = `LC_ALL=C TZ=UTC ps -o lstart=` 글)
 "$BIN" stop > /dev/null 2>&1 || true
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_ARGV_LOG="$TMP/argv-adopt.log"
@@ -2214,7 +2214,7 @@ kill "$SLEEPER2"; wait "$SLEEPER2" 2>/dev/null || true
 "$BIN" prompt "$P1" "닫은 뒤 묻는다" --wait > /dev/null || fail "닫으면 다시 된다"
 pass "다시 띄울 때도: 다른 곳에서 열려 있으면 AGENT_SESSION_OPEN(pid, fork), 띄우지 않는다, 닫으면 된다"
 
-# porchr의 claude가 떠 있어도 보낼 때마다 (ADR-0038 "추가 (2026-11-18)": Claude Code는 떠 있는 대화를 터미널에서 다시 열어도 막지 않는다).
+# porchr의 claude가 떠 있어도 보낼 때마다 (Claude Code는 떠 있는 대화를 터미널에서 다시 열어도 막지 않는다).
 # 열려 있으면 보내지 않고, 떠 있는 claude는 그대로, 닫으면 같은 프로세스로 보낸다
 sleep 600 & SLEEPER3=$!
 trap 'kill "$SLEEPER" "$SLEEPER3" 2>/dev/null || true; cleanup' EXIT
@@ -2418,7 +2418,7 @@ kill "$SLEEPER" 2>/dev/null || true; wait "$SLEEPER" 2>/dev/null || true
 trap cleanup EXIT
 pass "기록이 없으면 띄우기 전에 MISSING(30일·보드, 세션에도), fork도, 기록을 모르면 띄우고 CLI 글이 그대로 보인다"
 
-# 기록을 읽지 못하면 id와 시작 폴더(--cwd)로 이어받는다 (검토 R3): 그 폴더의 세션, --resume <id> (대화가 없으면 CLI가 알린다).
+# 기록을 읽지 못하면 id와 시작 폴더(--cwd)로 이어받는다: 그 폴더의 세션, --resume <id> (대화가 없으면 CLI가 알린다).
 # 폴더가 없으면 --cwd를 알리는 오류, 이름으로는 안 된다. 기록에서 찾으면 --cwd는 쓰지 않는다
 A8=aaaaaaaa-0008-4008-8008-000000000008
 mv "$CLAUDE_CONFIG_DIR/projects" "$CLAUDE_CONFIG_DIR/projects.away"

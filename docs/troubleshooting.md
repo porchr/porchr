@@ -67,3 +67,11 @@ claude  received 11-22 07:56 · session 3f2a9c1b · asked by the core (get_usage
 If it is `allowed_warning` or `rejected`, that is why.
 
 **Fix:** suggestions come back once the usage window resets (the `resets` time). Claude Code reads an environment variable that makes suggestions in the warning zone (`allowed_warning`) too: `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true` (2.1.330). porchr doesn't set it, and it doesn't pass `CLAUDE*` environment variables to claude. To use it, list the name in `[claude] pass_env` in the config file, put the variable in the environment the core starts in, and restart the core (the value comes from the core's environment, see the [configuration guide](config.md)). Each suggestion is a model call too, so it uses a little more of your usage while you are close to a limit.
+
+## Search says there is no search index
+
+**Symptom:** `porchr search`, or session search in porchr-ui, answers `there is no search index (the core could not open it; see the core log)`.
+
+**Cause:** when the core started it couldn't open `index.sqlite` in the state folder, so it runs without one. The reason is in `logs/core.log`. Session records and boards are not affected: the index is built from them.
+
+**Fix:** run `porchr stop` when no turn is running, delete `index.sqlite` (and `index.sqlite-wal` and `index.sqlite-shm` next to it), then `porchr reindex`.

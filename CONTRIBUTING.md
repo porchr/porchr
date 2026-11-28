@@ -4,13 +4,15 @@ English below, [한국어](#한국어) after it.
 
 porchr is early and has one maintainer. Bug reports, questions, and ideas are very welcome as issues. For a larger change, open an issue first so we can agree on the shape before you write code.
 
-## Before anything: the philosophy
+## Before anything: what porchr won't change
 
-Read [PHILOSOPHY.md](PHILOSOPHY.md). Changes that go against it are not merged, however useful. The ones people run into most:
+Changes that go against these rules are not merged, however useful. The ones people run into most:
 
-- Agent output is shown as it is: no trimming, dropping, or rewording (1–2). Only how it looks may change.
-- Anything porchr adds to the agent's input must be listed in the README tables and recorded in `agent_launch` (3).
-- porchr never approves for the user and never writes the user's or the agent's config files (8–9).
+- Agent output is shown as it is: no trimming, dropping, or rewording. Only how it looks may change; the few exceptions are listed in [What porchr touches in claude's output](README.md#what-porchr-touches-in-claudes-output).
+- Anything porchr adds to the agent's input must be listed in the README tables and recorded in `agent_launch`.
+- porchr never approves for the user and never writes the user's or the agent's config files.
+
+What porchr stays out of is also in the README: [What porchr doesn't do](README.md#what-porchr-doesnt-do).
 
 ## Where a change goes
 
@@ -21,7 +23,7 @@ Read [PHILOSOPHY.md](PHILOSOPHY.md). Changes that go against it are not merged, 
 | [porchr-code](https://github.com/porchr/porchr-code) | The default screens, as plugins: layout, session tree, context board, status lines, answer pane, pickers, notifications, themes. Its `keymap/` is the normal control plugin |
 | [porchr-nvim](https://github.com/porchr/porchr-nvim) | Which key runs which porchr-ui action, nvim-style: **how to use it** |
 
-A new behavior usually needs an action or a reading API in porchr-ui, a screen part in porchr-code if it shows something, and keys: global keys in the control plugins (porchr-nvim, and porchr-code's `keymap/` for the normal controls), keys inside a screen part's own window in that screen plugin, for each control style ([ADR-0039](docs/adr/0039-ui-engine-plugin-screens.md), which replaced ADR-0016). The plugin API is described in [porchr-ui docs/plugin-api.md](https://github.com/porchr/porchr-ui/blob/main/docs/plugin-api.md).
+A new behavior usually needs an action or a reading API in porchr-ui, a screen part in porchr-code if it shows something, and keys: global keys in the control plugins (porchr-nvim, and porchr-code's `keymap/` for the normal controls), keys inside a screen part's own window in that screen plugin, for each control style. The plugin API is described in [porchr-ui docs/plugin-api.md](https://github.com/porchr/porchr-ui/blob/main/docs/plugin-api.md).
 
 ## Building and testing
 
@@ -40,7 +42,7 @@ cargo build && bash tests/e2e_fake.sh     # the whole core with a fake claude (n
 
 More (schema snapshots, recordings, install tests, release steps): [README.dev.md](README.dev.md) (in Korean).
 
-- If you change the public protocol, regenerate `schema/protocol.json` with `PORCHR_UPDATE_SCHEMA=1 cargo test -p porchr-proto --test schema`. Removing anything needs a new `PROTOCOL_VERSION` ([ADR-0012](docs/adr/0012-core-ui-protocol.md)).
+- If you change the public protocol, regenerate `schema/protocol.json` with `PORCHR_UPDATE_SCHEMA=1 cargo test -p porchr-proto --test schema`. Removing anything needs a new `PROTOCOL_VERSION`.
 - New recordings in `fixtures/claude/` must have paths, accounts, and emails masked (`fixtures/README.md`).
 - Tests against a real `claude` cost subscription usage; the fake one covers almost everything.
 
@@ -62,13 +64,15 @@ By contributing you agree that your contribution is licensed under [Apache-2.0](
 
 porchr는 초기이고 관리하는 사람이 한 명이다. 고장 신고·질문·제안은 이슈로 언제든 반긴다. 큰 변경은 코드를 쓰기 전에 이슈부터 열어 모양을 같이 정한다.
 
-### 먼저: 철학
+### 먼저: porchr가 지키는 것
 
-[PHILOSOPHY.ko.md](PHILOSOPHY.ko.md)를 먼저 읽는다. 여기에 어긋나는 변경은 쓸모가 있어도 합치지 않는다. 자주 닿는 것:
+여기에 어긋나는 변경은 쓸모가 있어도 합치지 않는다. 자주 닿는 것:
 
-- 에이전트 출력은 그대로 보인다. 자르거나 빼거나 고쳐 쓰지 않는다 (1~2번). 바꿀 수 있는 것은 보이는 모양뿐이다
-- porchr가 에이전트 입력에 더하는 것은 README 표에 적고 `agent_launch`에 남긴다 (3번)
-- porchr는 사용자 대신 승인하지 않고, 사용자·에이전트의 설정 파일을 고쳐 쓰지 않는다 (8~9번)
+- 에이전트 출력은 그대로 보인다. 자르거나 빼거나 고쳐 쓰지 않는다. 바꿀 수 있는 것은 보이는 모양뿐이다. 몇 안 되는 예외는 README [porchr가 claude 출력에서 손대는 것](README.ko.md#porchr가-claude-출력에서-손대는-것)에 있다
+- porchr가 에이전트 입력에 더하는 것은 README 표에 적고 `agent_launch`에 남긴다
+- porchr는 사용자 대신 승인하지 않고, 사용자·에이전트의 설정 파일을 고쳐 쓰지 않는다
+
+porchr가 하지 않는 일은 README의 [하지 않는 것](README.ko.md#하지-않는-것)에도 있다.
 
 ### 어디에 넣나
 
@@ -79,13 +83,13 @@ porchr는 초기이고 관리하는 사람이 한 명이다. 고장 신고·질�
 | [porchr-code](https://github.com/porchr/porchr-code) | 기본 화면 (플러그인으로): 배치, 세션 트리, 맥락 보드, 상태 줄, 답 창, 고르기 창, 알림, 테마. 그 안 `keymap/`은 normal 조작 플러그인 |
 | [porchr-nvim](https://github.com/porchr/porchr-nvim) | 어느 키가 porchr-ui의 어느 동작을 부르나, nvim식으로: **쓰는 법** |
 
-새 동작을 넣으면 보통 porchr-ui에 동작이나 읽기 API, 무언가를 보이면 porchr-code에 화면 부품, 그리고 키가 든다: 전역 키는 조작 플러그인(porchr-nvim, normal 조작은 porchr-code `keymap/`)에, 화면 부품 자기 창 안의 키는 그 화면 플러그인에 조작 모양마다 ([ADR-0039](docs/adr/0039-ui-engine-plugin-screens.md), ADR-0016을 대체했다). 플러그인 API 안내는 [porchr-ui docs/plugin-api.ko.md](https://github.com/porchr/porchr-ui/blob/main/docs/plugin-api.ko.md).
+새 동작을 넣으면 보통 porchr-ui에 동작이나 읽기 API, 무언가를 보이면 porchr-code에 화면 부품, 그리고 키가 든다: 전역 키는 조작 플러그인(porchr-nvim, normal 조작은 porchr-code `keymap/`)에, 화면 부품 자기 창 안의 키는 그 화면 플러그인에 조작 모양마다. 플러그인 API 안내는 [porchr-ui docs/plugin-api.ko.md](https://github.com/porchr/porchr-ui/blob/main/docs/plugin-api.ko.md).
 
 ### 빌드와 시험
 
 네 저장소를 나란히 받는다. porchr-ui는 `../porchr`를 가져와 빌드하고, 그 단위 시험은 `../porchr-nvim`·`../porchr-code`를 읽는다. Rust(1.85 이상)가 있어야 하고, e2e·화면 시험에는 `python3`(가짜 claude)과 `tmux`, nvim 맞대기 시험에는 `nvim`이 있어야 한다. 명령은 위 영어 쪽과 같다. 자세한 것(스키마 스냅샷, 녹화, 설치 시험, 릴리스 순서)은 [README.dev.md](README.dev.md).
 
-- 공개 프로토콜을 바꾸면 `PORCHR_UPDATE_SCHEMA=1 cargo test -p porchr-proto --test schema`로 `schema/protocol.json`을 다시 쓴다. 무언가를 지우면 `PROTOCOL_VERSION`을 올린다 ([ADR-0012](docs/adr/0012-core-ui-protocol.md))
+- 공개 프로토콜을 바꾸면 `PORCHR_UPDATE_SCHEMA=1 cargo test -p porchr-proto --test schema`로 `schema/protocol.json`을 다시 쓴다. 무언가를 지우면 `PROTOCOL_VERSION`을 올린다
 - `fixtures/claude/`에 녹화를 넣을 때는 경로·계정·이메일을 가린다 (`fixtures/README.md`)
 - 실제 `claude`로 하는 시험은 구독 사용량이 든다. 가짜 claude로 거의 다 본다
 

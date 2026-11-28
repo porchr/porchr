@@ -67,3 +67,11 @@ claude  받은 때 11-22 07:56 · 세션 3f2a9c1b · 코어가 물은 값 (get_u
 `allowed_warning`이나 `rejected`면 이 때문이다.
 
 **해결:** 사용량 창이 풀리면(`풀리는 때`) 다시 뜬다. Claude Code는 경고 구간(`allowed_warning`)에서도 추천을 만들게 하는 환경 변수 `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true`를 읽는다 (2.1.330). porchr는 이 변수를 정하지 않고, `CLAUDE*` 환경 변수는 claude에 넘기지 않는다. 쓰려면 설정 파일 `[claude] pass_env`에 그 이름을 적고, 코어를 띄우는 환경에 그 변수를 둔 뒤 코어를 다시 띄운다 (값은 코어의 환경에서 온다, [설정 안내](config.ko.md)). 추천 하나도 모델 호출이라, 한도에 가까운 때 사용량이 조금 더 든다.
+
+## 검색이 색인이 없다고 한다
+
+**증상:** `porchr search`나 porchr-ui의 세션 찾기가 `검색 색인이 없다 (코어가 색인을 열지 못했다. 코어 기록을 본다)`로 답한다.
+
+**원인:** 코어가 뜰 때 상태 폴더의 `index.sqlite`를 열지 못해 색인 없이 돈다. 까닭은 `logs/core.log`에 있다. 세션 기록과 보드는 그대로다: 색인은 그것으로 만든다.
+
+**해결:** 도는 턴이 없을 때 `porchr stop`, `index.sqlite`(옆의 `index.sqlite-wal`·`index.sqlite-shm`도)를 지운 뒤 `porchr reindex`.

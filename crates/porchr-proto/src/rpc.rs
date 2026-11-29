@@ -323,7 +323,32 @@ pub struct CancelParams {
 pub struct PromptParams {
     pub session_id: String,
     pub text: String,
+    /// 질문에 붙인 그림 (붙인 차례). 없으면 글만 (옛 클라이언트). 코어는 그림마다 파일을 세션 폴더 `images/`에 두고, 기록에는 글
+    /// `user_message_chunk` 뒤에 그림마다 `resource_link`(`uri` = 그 파일의 `file://` 주소, `name`, `mimeType`)인 `user_message_chunk`를
+    /// 하나씩 남긴다 (그림 바이트는 이벤트에 넣지 않는다). 에이전트에는 글 뒤에 그림 블록으로 간다 (Claude: stream-json 사용자 글의 base64
+    /// `image` 블록). 그림 하나라도 받을 수 없으면(형식·크기·base64) 질문 전체를 받지 않는다 (`INVALID_PARAMS`, 턴을 열지 않는다)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<PromptImage>,
 }
+
+/// 질문에 붙인 그림 하나 (`session.prompt`의 `images`)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptImage {
+    /// 그림 파일 바이트 그대로의 base64 (표준 알파벳, `=` 채움). 코어는 다시 인코딩하거나 줄이지 않는다
+    pub data: String,
+    /// [`PROMPT_IMAGE_TYPES`] 가운데 하나. 바이트의 형식(파일 머리)과 맞아야 한다
+    pub mime_type: String,
+    /// 글 안 자리 글의 이름 (글의 `[Image #1]`이면 `Image #1`). 기록의 `resource_link` `name`이 된다. 없으면 차례대로 `Image #1`, `Image #2` …
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// 질문에 붙일 수 있는 그림 형식 (Claude가 받는 것과 같다)
+pub const PROMPT_IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/// 질문에 붙이는 그림 하나의 크기 한도 (base64를 푼 바이트). 넘으면 코어가 질문을 받지 않는다
+pub const PROMPT_IMAGE_MAX_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

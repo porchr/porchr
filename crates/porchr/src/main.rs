@@ -1002,7 +1002,7 @@ async fn cmd_prompt(paths: &Paths, session: String, text: String, wait: bool, js
             c.call_as(method::EVENTS_SUBSCRIBE, SubscribeParams { session_id: sid.clone(), after_seq: None }).await?;
         sid = r.session_id;
     }
-    let r: PromptResult = c.call_as(method::SESSION_PROMPT, PromptParams { session_id: sid.clone(), text }).await?;
+    let r: PromptResult = c.call_as(method::SESSION_PROMPT, PromptParams { session_id: sid.clone(), text, images: vec![] }).await?;
     if !wait {
         println!("turn {}", r.turn_id);
         return Ok(());

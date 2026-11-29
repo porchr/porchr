@@ -3512,12 +3512,44 @@
         },
         "text": {
           "type": "string"
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptImage"
+          },
+          "description": "질문에 붙인 그림 (붙인 차례). 없으면 글만 (옛 클라이언트). 코어는 그림마다 파일을 세션 폴더 `images/`에 두고, 기록에는 글\n`user_message_chunk` 뒤에 그림마다 `resource_link`(`uri` = 그 파일의 `file://` 주소, `name`, `mimeType`)인 `user_message_chunk`를\n하나씩 남긴다 (그림 바이트는 이벤트에 넣지 않는다). 에이전트에는 글 뒤에 그림 블록으로 간다 (Claude: stream-json 사용자 글의 base64\n`image` 블록). 그림 하나라도 받을 수 없으면(형식·크기·base64) 질문 전체를 받지 않는다 (`INVALID_PARAMS`, 턴을 열지 않는다)"
         }
       },
       "required": [
         "sessionId",
         "text"
       ]
+    },
+    "PromptImage": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "string",
+          "description": "그림 파일 바이트 그대로의 base64 (표준 알파벳, `=` 채움). 코어는 다시 인코딩하거나 줄이지 않는다"
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "[`PROMPT_IMAGE_TYPES`] 가운데 하나. 바이트의 형식(파일 머리)과 맞아야 한다"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "글 안 자리 글의 이름 (글의 `[Image #1]`이면 `Image #1`). 기록의 `resource_link` `name`이 된다. 없으면 차례대로 `Image #1`, `Image #2` …"
+        }
+      },
+      "required": [
+        "data",
+        "mimeType"
+      ],
+      "description": "질문에 붙인 그림 하나 (`session.prompt`의 `images`)"
     },
     "PromptResult": {
       "type": "object",

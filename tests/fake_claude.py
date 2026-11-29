@@ -37,7 +37,8 @@
   `{"calls": [MCP 호출 …], "sleep": 초, "reply": "마지막 글"}`. 호출 인자의 "$spawned"는 앞 session_spawn이 띄운 세션 id.
   같은 폴더에 프로세스가 여럿 뜨면(흐름의 단계마다 새 main) `<폴더 이름>.g<k>.<n>.json`을 먼저 찾는다
   (k = 그 폴더에서 이 프로세스가 몇째로 떴나, 0부터. 각본 폴더의 `<폴더 이름>.proc.<k>` 파일로 센다)
-- PORCHR_FAKE_PROMPT_LOG: 받은 user 메시지를 `{"cwd": 폴더 이름, "text": 글}`로 남긴다 (porchr가 전한 글 그대로인지)
+- PORCHR_FAKE_PROMPT_LOG: 받은 user 메시지를 `{"cwd": 폴더 이름, "text": 글}`로 남긴다 (porchr가 전한 글 그대로인지). 그림이 든 질문
+  (`content`가 [글 블록, base64 `image` 블록 …] 배열)은 글 블록을 이은 것이 `text`, 그림 블록마다 `{"mediaType", "sha256": 푼 바이트의 sha256}`이 `images`
 - PORCHR_FAKE_MCP_LOG: MCP 서버의 도구 목록(`{"cwd", "tools"}`)과 도구 결과(`{"cwd", "name", "text", "isError"}`)를 남긴다
 - `--replay-user-messages`로 띄우면 진짜처럼(Claude Code 2.1.322) 받은 user 메시지를 턴 맨 앞에 `isReplay: true`로 되돌리고,
   권한·질문의 답(control_response)도 그대로 되돌린다. 로컬 명령(`/effort`, `/clear`)은 되돌리지 않는다
@@ -84,6 +85,8 @@
 - PORCHR_FAKE_EXIT_DELAY (초): 표준 입력이 닫힌 뒤 그만큼 기다렸다가 끝난다 (세션 지우기를 뒤에서, porchr#25: 진짜 claude는 입력을
   닫으면 끝나기까지 몇 초 걸릴 수 있다. 코어가 그동안 막히지 않는지, 여럿을 같이 기다리는지). 기다리는 동안 stdout에 더 쓰지 않는다
 """
+import base64
+import hashlib
 import json
 import os
 import queue
@@ -204,12 +207,27 @@ REPLAY = "--replay-user-messages" in sys.argv
 ECHOES = {}
 
 
+def user_parts(content):
+    """user 메시지 내용 → (글, 그림 블록 요약). 그림이 든 질문은 [글 블록, base64 image 블록 …] 배열로 온다 (진짜는 되돌림도 같은 배열)"""
+    if isinstance(content, str):
+        return content, []
+    if not isinstance(content, list):
+        return str(content or ""), []
+    blocks = [b for b in content if isinstance(b, dict)]
+    text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+    images = []
+    for b in blocks:
+        if b.get("type") == "image":
+            src = b.get("source") or {}
+            images.append({"mediaType": src.get("media_type"), "sha256": hashlib.sha256(base64.b64decode(src.get("data", ""))).hexdigest()})
+    return text, images
+
+
 def echo_user(m):
     """보낸 user 메시지를 되돌린다 (`--replay-user-messages`, 진짜처럼 uuid·시각을 붙인다)"""
     if REPLAY:
         u = str(uuid.uuid4())
-        content = (m.get("message") or {}).get("content")
-        ECHOES[u] = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+        ECHOES[u] = user_parts((m.get("message") or {}).get("content"))[0]
         out({"type": "user", "message": m.get("message"), "session_id": "fake", "parent_tool_use_id": None,
              "uuid": u, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), "isReplay": True})
 
@@ -947,10 +965,10 @@ def main():
         m = inbox.get()
         if m is None:
             return
-        text = str((m.get("message") or {}).get("content", "")) if m.get("type") == "user" else ""
+        text, images = user_parts((m.get("message") or {}).get("content", "")) if m.get("type") == "user" else ("", [])
         script = None
         if m.get("type") == "user":
-            log_line("PORCHR_FAKE_PROMPT_LOG", {"text": text})
+            log_line("PORCHR_FAKE_PROMPT_LOG", {"text": text, **({"images": images} if images else {})})
             # 진짜는 첫 글이 /clear면 그 대화를 남기지 않는다 (/clear 뒤 새 대화는 다음 글부터)
             if text.split()[:1] not in (["/clear"], ["/reset"], ["/new"]):
                 record_prompt(text)
@@ -978,7 +996,7 @@ def main():
             out({"type": "assistant", "message": {"id": "fake-rename", "role": "assistant", "content": [{"type": "text", "text": f"Session renamed to: {name}"}]}})
             out({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "result": f"Session renamed to: {name}"})
         elif m.get("type") == "user" and text.startswith("/effort "):
-            effort[0] = m["message"]["content"].split()[1]
+            effort[0] = text.split()[1]
             out({"type": "assistant", "message": {"id": "fake-effort", "role": "assistant", "content": [{"type": "text", "text": f"Set effort level to {effort[0]} (this session only)"}]}})
             out({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "result": f"Set effort level to {effort[0]} (this session only)"})
         elif m.get("type") == "user":

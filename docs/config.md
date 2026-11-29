@@ -115,6 +115,7 @@ Read only by porchr-ui (the core accepts the table without looking inside).
 | `icons` | string (icon set name) | (no key) `porchr.opt.icons`, otherwise `"plain"` | `plain` is built into porchr-ui. `nerd` (Nerd Font glyphs for session states, tree folders, tools, block markers, the status lines) comes with porchr-code's `theme` plugin; the terminal decides the font. A set no plugin defines gives a warning, and porchr-ui uses `plain` |
 | `transparent` | `true`, `false`, `"all"` | `false` | `true`: don't paint the theme's background (`Normal`'s bg). Floating windows, the selected line and search highlights keep theirs. `"all"`: floating windows' background (`NormalFloat`'s bg) isn't painted either; the selected line and search highlights still are. The window opacity is the terminal's (Ghostty `background-opacity`): a terminal doesn't make painted cells transparent, so a theme that paints its background (catppuccin) hides it |
 | `hyperlinks` | `"auto"`, `"always"`, `"never"` | `"auto"` | Links in the conversation pane (link text with the visible address, links in tables, bare `http(s)://` addresses) as OSC 8 hyperlinks you can Cmd+click. `auto`: on in the terminals Claude Code treats as supporting hyperlinks (Ghostty, iTerm2, WezTerm, kitty, VS Code, Alacritty, …, and inside tmux 3.4+); `FORCE_HYPERLINK=0`·`1` overrides. `true`·`false` are read as `always`·`never`. Inside tmux the outer terminal needs the `hyperlinks` feature in tmux.conf (`set -as terminal-features ',xterm-ghostty:hyperlinks'`, see the porchr-ui README "In tmux") |
+| `images` | `"auto"`, `"always"`, `"never"` | `"auto"` | Images that plugins place with `porchr.image` (kitty graphics protocol). `auto`: outside tmux porchr-ui asks the terminal at start; inside tmux it reads `allow-passthrough` (must be `on` or `all`) and the outer terminal's name from tmux, and draws when the outer terminal draws Unicode placeholders (Ghostty 1.4.0+, kitty 0.28.0+). `never`: no images (a blank box where one would be). `true`·`false` are read as `always`·`never`. Images under the text are drawn only outside tmux (see the porchr-ui README "Images in plugins") |
 
 ### [board]
 
@@ -406,6 +407,8 @@ icons = "nerd"
 transparent = false
 # OSC 8 links in the conversation pane: "auto" (by terminal), "always", "never"
 hyperlinks = "auto"
+# Plugin images (kitty graphics): "auto" (asks the terminal, or tmux inside tmux), "always", "never"
+images = "auto"
 
 [board]
 # Give Claude the context board (board tools and instructions). false: leave them out

@@ -178,6 +178,14 @@ pub(crate) struct RewindCandidate {
     pub allowed_by: Option<crate::adapter::Author>,
 }
 
+/// 잠금 안에서 남긴 이벤트 하나와 잠금 밖에서 할 일 ([`Session::emit_all`])
+struct Appended {
+    ev: Option<Event>,
+    state_changed: bool,
+    mode_changed: bool,
+    tokens_changed: bool,
+}
+
 /// 지금 프로세스와 세션 이름 맞추기
 #[derive(Debug, Default)]
 struct NameSync {
@@ -1306,10 +1314,12 @@ impl Session {
     fn open_user_turn(&self, text: &str, images: &[porchr_proto::ResourceLink]) -> (u64, Option<u64>) {
         self.reset_turn(None);
         *self.turn_prompt.lock().unwrap() = Some(text.to_string());
-        let ev = self.emit(EventBody::UserMessageChunk(ContentChunk::text(text, None)));
-        for link in images {
-            self.emit(EventBody::UserMessageChunk(ContentChunk { content: porchr_proto::ContentBlock::ResourceLink(link.clone()), message_id: None, meta: None }));
-        }
+        // 그림 조각은 글 조각과 한 번에 남긴다: 사이에 쉬는 에이전트의 출력이 끼면 화면이 그림을 다른 블록에 붙인다
+        let chunk = |content| EventBody::UserMessageChunk(ContentChunk { content, message_id: None, meta: None });
+        let bodies = std::iter::once(chunk(porchr_proto::ContentBlock::text(text)))
+            .chain(images.iter().map(|l| chunk(porchr_proto::ContentBlock::ResourceLink(l.clone()))))
+            .collect();
+        let ev = self.emit_all(bodies).into_iter().next().flatten();
         // 보낸 글 목록에는 바로 (색인은 이 턴이 끝나야 넣는다). 문서는 색인에 넣을 때와 같이 만든다 (빈 글은 없다)
         if let Some(ev) = &ev {
             let docs = crate::search::message_docs(std::slice::from_ref(ev));
@@ -1741,8 +1751,22 @@ impl Session {
 
     /// 이벤트에 seq를 붙여 저장하고, 구독자에게 나눠 준다
     pub fn emit(&self, body: EventBody) -> Option<Event> {
-        let (ev, state_changed, mode_changed, tokens_changed) = {
+        self.emit_all(vec![body]).pop().flatten()
+    }
+
+    /// 이벤트 여럿을 [`Self::emit`]처럼 남기되 한 잠금 안에서 잇달아 남긴다: seq가 이어져 다른 이벤트(에이전트 출력 등)가 사이에 끼지 않는다
+    /// (구독자에게도 seq 차례로 간다). 질문의 글 조각과 그 뒤 그림 조각 (porchr#30)
+    pub fn emit_all(&self, bodies: Vec<EventBody>) -> Vec<Option<Event>> {
+        let appended: Vec<Appended> = {
             let mut g = self.inner.lock().unwrap();
+            bodies.into_iter().map(|body| self.append_locked(&mut g, body)).collect()
+        };
+        appended.into_iter().map(|a| self.after_append(a)).collect()
+    }
+
+    /// [`Self::emit_all`]의 잠금 안: 세션 상태에 반영하고 기록에 붙인다
+    fn append_locked(&self, g: &mut Inner, body: EventBody) -> Appended {
+        let (ev, state_changed, mode_changed, tokens_changed) = {
             let mut changed = false;
             let mut mode_changed = false;
             if let EventBody::SessionState(SessionStatePatch { state: Some(s), .. }) = &body {
@@ -1780,6 +1804,12 @@ impl Session {
                 }
             }
         };
+        Appended { ev, state_changed, mode_changed, tokens_changed }
+    }
+
+    /// [`Self::emit_all`]의 잠금 밖: 남긴 이벤트 하나의 뒷일 (메타 저장, 턴 글·결과, 색인, 구독자에게 보내기)
+    fn after_append(&self, a: Appended) -> Option<Event> {
+        let Appended { ev, state_changed, mode_changed, tokens_changed } = a;
         if mode_changed || tokens_changed {
             if let Err(e) = self.save_meta() {
                 plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
@@ -2695,6 +2725,44 @@ mod tests {
         let s = Session::open(m, dir.clone(), &ch, Arc::new(NoIndex)).unwrap();
         assert_eq!(s.last_seq(), last);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// porchr#30: 질문의 글 조각과 그림 조각은 seq가 이어진다. 쉬는 에이전트가 같은 때 출력을 내도 그 사이에 끼지 않는다
+    #[test]
+    fn a_prompts_image_chunks_follow_its_text_with_nothing_in_between() {
+        let t = crate::testdir::TestDirs::new("porchr-session-test");
+        let dir = t.dir();
+        let s = Session::open(meta(false), dir.clone(), &channels(), Arc::new(NoIndex)).unwrap();
+        let link = |n: u32| porchr_proto::ResourceLink { uri: format!("file:///s/images/{n}.png"), name: format!("Image #{n}"), mime_type: Some("image/png".into()) };
+        let links = [link(1), link(2), link(3)];
+        let want: Vec<porchr_proto::ContentBlock> = links.iter().cloned().map(porchr_proto::ContentBlock::ResourceLink).collect();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let agent = {
+            let (s, stop) = (s.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    s.emit(EventBody::error("쉬는 에이전트의 출력"));
+                }
+            })
+        };
+        for i in 0..50 {
+            s.begin_prompt_turn(&format!("질문 {i}"), &links);
+            AgentSink::event(&*s, EventBody::TurnEnded(TurnEnded::new("end_turn", false)));
+        }
+        stop.store(true, Ordering::SeqCst);
+        agent.join().unwrap();
+        let evs = s.read_after(0).unwrap();
+        let mut prompts = 0;
+        for (i, e) in evs.iter().enumerate() {
+            let EventBody::UserMessageChunk(c) = &e.body else { continue };
+            let Some(_) = c.as_text() else { continue };
+            prompts += 1;
+            let next: Vec<porchr_proto::ContentBlock> =
+                evs[i + 1..i + 4].iter().filter_map(|e| if let EventBody::UserMessageChunk(c) = &e.body { Some(c.content.clone()) } else { None }).collect();
+            assert_eq!(next, want, "글 조각 바로 뒤 그림 조각 셋 (seq {})", e.seq);
+            assert_eq!(evs[i + 3].seq, e.seq + 3);
+        }
+        assert_eq!(prompts, 50);
     }
 
     /// porchr#27: 되감기 답을 기다리는 동안(턴 끝은 남겼고 쉼은 아직) 코어가 죽었다: 다음 코어는 그 턴을 끊긴 턴으로 닫지 않는다

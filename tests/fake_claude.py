@@ -41,7 +41,9 @@
   (`content`가 [글 블록, base64 `image` 블록 …] 배열)은 글 블록을 이은 것이 `text`, 그림 블록마다 `{"mediaType", "sha256": 푼 바이트의 sha256}`이 `images`
 - PORCHR_FAKE_MCP_LOG: MCP 서버의 도구 목록(`{"cwd", "tools"}`)과 도구 결과(`{"cwd", "name", "text", "isError"}`)를 남긴다
 - `--replay-user-messages`로 띄우면 진짜처럼(Claude Code 2.1.322) 받은 user 메시지를 턴 맨 앞에 `isReplay: true`로 되돌리고,
-  권한·질문의 답(control_response)도 그대로 되돌린다. 로컬 명령(`/effort`, `/clear`)은 되돌리지 않는다
+  권한·질문의 답(control_response)도 그대로 되돌린다. 로컬 명령(`/effort`, `/clear`)은 되돌리지 않는다.
+  PORCHR_FAKE_REPLAY_REENCODE면 그림 블록은 진짜가 큰 그림을 줄여 되돌리듯 다른 형식·데이터(`image/jpeg`, 작은 JPEG 머리)로 바꿔 되돌린다
+  (Claude Code 2.1.332: 7.2 MB PNG를 0.6 MB JPEG로)
 - PORCHR_FAKE_PEER(`{"name": 보낸 세션 이름, "body": 글, "reply": 마지막 글}`)가 있으면 첫 턴이 끝난 뒤 진짜처럼 다른 Claude
   세션의 글(`SendMessage`)로 스스로 한 턴을 연다: `command_lifecycle` started → (되돌리기를 켰으면) `origin.kind = "peer"`인
   되돌림 → 답 → result → `command_lifecycle` completed (2.1.322 녹화 모양)
@@ -227,8 +229,17 @@ def echo_user(m):
     """보낸 user 메시지를 되돌린다 (`--replay-user-messages`, 진짜처럼 uuid·시각을 붙인다)"""
     if REPLAY:
         u = str(uuid.uuid4())
-        ECHOES[u] = user_parts((m.get("message") or {}).get("content"))[0]
-        out({"type": "user", "message": m.get("message"), "session_id": "fake", "parent_tool_use_id": None,
+        message = m.get("message")
+        ECHOES[u] = user_parts((message or {}).get("content"))[0]
+        content = (message or {}).get("content")
+        if os.environ.get("PORCHR_FAKE_REPLAY_REENCODE") and isinstance(content, list):
+            def reencode(i, b):
+                if not (isinstance(b, dict) and b.get("type") == "image"):
+                    return b
+                jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00 re-encoded %d" % i
+                return {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(jpeg).decode()}}
+            message = {**message, "content": [reencode(i, b) for i, b in enumerate(content)]}
+        out({"type": "user", "message": message, "session_id": "fake", "parent_tool_use_id": None,
              "uuid": u, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), "isReplay": True})
 
 

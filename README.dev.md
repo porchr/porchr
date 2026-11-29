@@ -126,7 +126,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 ## 질문에 붙인 그림 (porchr#30)
 
 - 코어 `images.rs`: 받을 수 있나(`accept`: 형식·base64·한도·바이트 머리 `sniff`), 세션 폴더 `images/`에 쓰기(`save`: 폴더의 가장 큰 번호 + 1, 덮어쓰지 않는다), `file_uri`. `Hub::prompt_with_images`가 잠금 전에 `accept`, `ensure_sendable` 뒤 턴을 열기 전에 `save`, `Session::begin_prompt_turn`이 글 조각 뒤 `resource_link` 조각을 남긴다
-- 어댑터: `AgentProcess::prompt_with_images` (기본은 그림이 있으면 오류라 시험용 가짜 프로세스는 고치지 않아도 된다). Claude는 `process.rs` `user_content`, 되돌림은 `normalize.rs` `Sent::queue`에 보낸 `message.content`를 JSON 값으로 두고 맞댄다 (되감기 키 `last_echo`는 글)
+- 어댑터: `AgentProcess::prompt_with_images` (기본은 그림이 있으면 오류라 시험용 가짜 프로세스는 고치지 않아도 된다). Claude는 `process.rs` `user_content`, 되돌림은 `normalize.rs` `Sent::queue`에 보낸 `message.content`의 열쇠 `EchoKey`(글이면 글, 그림이 있으면 글 블록을 이은 글 + 그림 수: Claude Code가 큰 그림을 다시 인코딩해 되돌린다)를 두고 맞댄다 (되감기 키 `last_echo`는 글). 가짜 claude `PORCHR_FAKE_REPLAY_REENCODE`는 되돌림의 그림을 바꾼다
 - CLI `porchr prompt --image`는 `main.rs` `read_prompt_images` (`images::sniff`). 가짜 claude는 배열 내용을 받아 `PORCHR_FAKE_PROMPT_LOG`에 `images`(형식·sha256)를 남긴다
 
 ## 검색

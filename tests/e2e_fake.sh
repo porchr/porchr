@@ -2911,8 +2911,10 @@ PY
 [ "$(grep '"dir":"in"' "$TMP/state-img/sessions/$IM/raw.jsonl" | grep -c '"type":"user"' || true)" = 1 ] || fail "그림 ②: 받지 않은 질문은 claude에 가지 않는다"
 wait_state "$IM" idle || fail "그림 ②: 받지 않은 질문은 턴을 열지 않는다"
 pass "질문에 붙인 그림: 받을 수 없는 그림(base64 아님·목록 밖 형식·머리가 다름·한도 넘음)이 하나라도 있으면 INVALID_PARAMS, 턴·파일·보낸 줄 없음"
-# ③ 코어를 다시 띄운 뒤 RPC로 그림 셋: 번호는 폴더에서 이어진다 (2.jpg·3.gif·4.webp), 이름이 없으면 그 질문 안 차례로
+# ③ 코어를 다시 띄운 뒤 RPC로 그림 셋: 번호는 폴더에서 이어진다 (2.jpg·3.gif·4.webp), 이름이 없으면 그 질문 안 차례로. 이번 claude는 진짜가
+# 큰 그림을 줄여 되돌리듯 그림을 다른 형식·데이터로 되돌린다: 글과 그림 수가 같으니 자기 되돌림이다 (새지 않는다, 원본 out 줄에는 그대로)
 "$BIN" stop > /dev/null
+export PORCHR_FAKE_REPLAY_REENCODE=1
 "$BIN" ls > /dev/null
 PARAMS="$(python3 -I - "$IM" "$TMP/img" <<'PY'
 import base64, json, os, sys
@@ -2973,15 +2975,21 @@ assert len(prompts) == 2, prompts
 for p, (text, imgs) in zip(prompts, want):
     assert p["text"] == text, p
     assert p["images"] == [{"mediaType": mime, "sha256": hashlib.sha256(src[n]).hexdigest()} for n, mime, _, _ in imgs], p
-# 되돌림은 보낸 배열 그대로 왔고, agent_output으로 새지 않았다
+# 되돌림: ①은 보낸 배열 그대로, ③은 그림을 다른 형식·데이터로 바꿔 (글·그림 수는 같다). 둘 다 agent_output으로 새지 않았고, 바뀐 그림은 원본 out 줄에만
 replays = [m["message"]["content"] for m in fake_out if m.get("type") == "user" and m.get("isReplay")]
-assert replays == sent, replays
+assert len(replays) == 2 and replays[0] == sent[0], replays
+assert replays[1][0] == sent[1][0] and len(replays[1]) == len(sent[1]), replays[1]
+reencoded = [b["source"]["data"] for b in replays[1][1:]]
+assert all(b["source"]["media_type"] == "image/jpeg" for b in replays[1][1:]) and not set(reencoded) & set(b64.values()), replays[1]
 leaked = [e for e in evs if e["kind"] == "agent_output" and ("무슨 색" in json.dumps(e, ensure_ascii=False) or "그림 셋" in json.dumps(e, ensure_ascii=False))]
 assert not leaked, leaked
+assert all(d not in whole for d in reencoded), "바뀐 그림도 이벤트에 넣지 않는다"
+raw_whole = open(os.path.join(sdir, "raw.jsonl")).read()
+assert all(d in raw_whole for d in reencoded), "되돌린 줄은 원본에 그대로"
 PY
-pass "질문에 붙인 그림: 세션 폴더 images/<n>에 바이트 그대로(번호는 코어를 다시 띄워도 이어진다), 기록은 글 뒤 resource_link, claude에는 [글, base64 그림 …], 원본 in 줄 그대로, 되돌림은 새지 않음, CLI --image"
+pass "질문에 붙인 그림: 세션 폴더 images/<n>에 바이트 그대로(번호는 코어를 다시 띄워도 이어진다), 기록은 글 뒤 resource_link, claude에는 [글, base64 그림 …], 원본 in 줄 그대로, 되돌림은 그림을 다시 인코딩해 와도 새지 않음, CLI --image"
 "$BIN" stop > /dev/null
-unset PORCHR_FAKE_PROMPT_LOG PORCHR_FAKE_OUT_LOG
+unset PORCHR_FAKE_PROMPT_LOG PORCHR_FAKE_OUT_LOG PORCHR_FAKE_REPLAY_REENCODE
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$STATE_BEFORE_IMG"
 
 E2E_PASSED=1

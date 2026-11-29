@@ -218,7 +218,7 @@ impl AgentProcess for ClaudeProcess {
         }
         let content = user_content(text, images);
         // 되돌림이 보내기보다 먼저 읽힐 수 있어서 보내기 전에 기억한다
-        crate::normalize::note_sent_content(&self.sent, content.clone());
+        crate::normalize::note_sent_content(&self.sent, &content);
         self.send(json!({"type": "user", "message": {"role": "user", "content": content}}), by)
     }
 
@@ -478,7 +478,11 @@ mod tests {
             {"type": "image", "source": {"type": "base64", "media_type": "image/gif", "data": "R0lGODlh"}},
         ]);
         assert_eq!(sent(&mut rx), json!({"type": "user", "message": {"role": "user", "content": want}}));
-        assert_eq!(p.sent.lock().unwrap().queue.back(), Some(&want));
+        assert_eq!(
+            p.sent.lock().unwrap().queue.back(),
+            Some(&crate::normalize::EchoKey::WithImages { text: "[Image #1] 이것과 [Image #2]".into(), images: 2 }),
+            "되돌림과 맞댈 열쇠만 (base64는 붙들지 않는다)"
+        );
         p.prompt_with_images("", &images[..1], &Author::user(None)).unwrap();
         assert_eq!(sent(&mut rx)["message"]["content"], json!([{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}}]));
         p.prompt_with_images("글만", &[], &Author::user(None)).unwrap();

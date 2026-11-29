@@ -23,12 +23,12 @@ use std::time::{Duration, Instant};
 /// porchr가 표준 입력에 보낸 user 메시지 ([`Sent`]). `process.rs`와 이 모듈이 같이 쥔다
 pub type SentPrompts = Arc<Mutex<Sent>>;
 
-/// porchr가 표준 입력에 보낸 user 메시지의 내용 (`message.content`: 글이면 문자열, 그림을 붙였으면 [글 블록, 그림 블록 …] 배열)
+/// porchr가 표준 입력에 보낸 user 메시지 (`message.content`: 글이면 문자열, 그림을 붙였으면 [글 블록, 그림 블록 …] 배열)
 #[derive(Debug, Default)]
 pub struct Sent {
-    /// 되돌림을 아직 보지 못한 내용 (보낸 차례). `--replay-user-messages`의 되돌림과 맞대어 같은 내용을 가른다 (JSON 값으로: 그림을 붙인
-    /// 질문의 되돌림은 보낸 배열과 같다 [실제 claude 2.1.332]). `process.rs`가 보낼 때 넣고 이 모듈이 맞는 되돌림을 보면 뺀다
-    pub queue: VecDeque<Value>,
+    /// 되돌림을 아직 보지 못한 내용의 열쇠 (보낸 차례, [`EchoKey`]). `--replay-user-messages`의 되돌림과 맞대어 같은 내용을 가른다.
+    /// `process.rs`가 보낼 때 넣고 이 모듈이 맞는 되돌림을 보면 뺀다
+    pub queue: VecDeque<EchoKey>,
     /// 마지막으로 보낸 글과 그 되돌림의 uuid (porchr#27: `rewind_conversation`의 대상, 그 uuid가 Claude Code 대화의 그 사용자 글이다).
     /// 그 글의 되돌림을 보았을 때만 있다. 다른 글을 보내면 지운다 (그 글의 되돌림을 아직 못 봤는데 앞 글을 되감지 않게)
     pub last_echo: Option<(String, String)>,
@@ -37,28 +37,51 @@ pub struct Sent {
 /// 기억하는 보낸 글 수 (되돌림이 없는 로컬 명령의 글은 뒤 글의 되돌림이 올 때 같이 빠진다)
 const SENT_KEEP: usize = 64;
 
-/// 보낸 글 하나를 기억한다 ([`note_sent_content`]의 글만 판, 시험이 쓴다)
-#[cfg(test)]
-pub fn note_sent(sent: &SentPrompts, text: &str) {
-    note_sent_content(sent, Value::String(text.to_string()));
+/// 보낸 user 메시지와 그 되돌림을 맞대는 열쇠. 글만 보낸 질문(문자열)은 글 그대로. 그림을 붙인 질문(배열)은 글 블록을 이은 글과 그림 블록
+/// 수만 본다: Claude Code는 큰 그림을 줄여 다른 형식으로 다시 인코딩해 되돌린다 [실제 claude 2.1.332: 7.2 MB PNG를 0.6 MB JPEG로]. 그래서
+/// 그림 바이트·형식은 맞대지 않는다 (큰 base64를 붙들지도 않는다). 되돌린 줄은 원본(`out`)에 그대로 남는다
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EchoKey {
+    Text(String),
+    WithImages { text: String, images: usize },
 }
 
-/// 보낸 user 메시지의 내용(`message.content`: 글이면 문자열, 그림을 붙였으면 배열) 하나를 기억한다 (보내기 전에: 되돌림이 먼저 읽힐 수 있다)
-pub fn note_sent_content(sent: &SentPrompts, content: Value) {
-    let mut s = sent.lock().unwrap();
-    s.last_echo = None;
-    s.queue.push_back(content);
-    while s.queue.len() > SENT_KEEP {
-        s.queue.pop_front();
+impl EchoKey {
+    /// 내용(`message.content`)의 열쇠. 문자열·배열이 아니면 없다
+    pub fn of(content: &Value) -> Option<Self> {
+        match content {
+            Value::String(s) => Some(Self::Text(s.clone())),
+            Value::Array(blocks) => Some(Self::WithImages {
+                text: blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect(),
+                images: blocks.iter().filter(|b| b["type"] == "image").count(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// 되감기 열쇠 ([`Sent::last_echo`]): 그 글
+    fn text(&self) -> &str {
+        match self {
+            Self::Text(t) | Self::WithImages { text: t, .. } => t,
+        }
     }
 }
 
-/// 보낸 내용의 글: 문자열이면 그대로, 배열이면 글 블록을 이은 것 (그림 블록은 빼고)
-fn sent_text(content: &Value) -> String {
-    match content {
-        Value::String(s) => s.clone(),
-        Value::Array(blocks) => blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect(),
-        _ => String::new(),
+/// 보낸 글 하나를 기억한다 ([`note_sent_content`]의 글만 판, 시험이 쓴다)
+#[cfg(test)]
+pub fn note_sent(sent: &SentPrompts, text: &str) {
+    note_sent_content(sent, &Value::String(text.to_string()));
+}
+
+/// 보낸 user 메시지의 내용(`message.content`: 글이면 문자열, 그림을 붙였으면 배열) 하나를 기억한다 (보내기 전에: 되돌림이 먼저 읽힐 수 있다).
+/// 문자열·배열이 아니면 기억하지 않는다
+pub fn note_sent_content(sent: &SentPrompts, content: &Value) {
+    let Some(key) = EchoKey::of(content) else { return };
+    let mut s = sent.lock().unwrap();
+    s.last_echo = None;
+    s.queue.push_back(key);
+    while s.queue.len() > SENT_KEEP {
+        s.queue.pop_front();
     }
 }
 
@@ -549,17 +572,14 @@ impl ClaudeNormalizer {
         if !is_replay(v) || str_of(&v["origin"], "kind") == Some("peer") {
             return false;
         }
-        let content = &v["message"]["content"];
-        if !content.is_string() && !content.is_array() {
-            return false;
-        }
+        let Some(key) = EchoKey::of(&v["message"]["content"]) else { return false };
         let mut s = self.sent.lock().unwrap();
-        match s.queue.iter().position(|q| q == content) {
+        match s.queue.iter().position(|q| *q == key) {
             Some(i) => {
                 s.queue.drain(..=i);
                 if s.queue.is_empty() {
-                    // 되감기는 글로 찾는다: 그림을 붙인 질문도 그 글 블록 (porchr가 보낸 배열에는 글 블록이 많아야 하나)
-                    s.last_echo = str_of(v, "uuid").map(|u| (sent_text(content), u.to_string()));
+                    // 되감기는 글로 찾는다: 그림을 붙인 질문도 그 글 블록
+                    s.last_echo = str_of(v, "uuid").map(|u| (key.text().to_string(), u.to_string()));
                 }
                 true
             }
@@ -1604,7 +1624,7 @@ mod tests {
                 Some("out") => out.extend(n.on_out(&r["msg"])),
                 Some("in") if r["msg"]["request"]["subtype"] == "interrupt" => flag.store(true, Ordering::SeqCst),
                 // process.rs처럼 보낸 글을 기억한다 (되돌림과 맞댄다)
-                Some("in") if r["msg"]["type"] == "user" => note_sent_content(&n.sent, r["msg"]["message"]["content"].clone()),
+                Some("in") if r["msg"]["type"] == "user" => note_sent_content(&n.sent, &r["msg"]["message"]["content"]),
                 _ => {}
             }
         }
@@ -2264,7 +2284,7 @@ mod tests {
                 match r["dir"].as_str() {
                     Some("in") if r["msg"]["request"]["subtype"] == "interrupt" => flag.store(true, Ordering::SeqCst),
                     Some("in") if r["msg"]["type"] == "user" => {
-                        note_sent_content(&n.sent, r["msg"]["message"]["content"].clone());
+                        note_sent_content(&n.sent, &r["msg"]["message"]["content"]);
                         continue;
                     }
                     Some("out") => {}
@@ -2402,8 +2422,8 @@ mod tests {
         assert_eq!(outputs.iter().filter(|a| a.kind == K::Unlisted).count(), 0, "{outputs:?}");
     }
 
-    /// 그림을 붙인 질문의 되돌림 (porchr#30): 보낸 [글, 그림 …] 배열과 JSON 값으로 같으면 같은 내용 (실제 claude 2.1.332는 보낸 배열 그대로
-    /// 되돌린다). 되감기 대상은 그 글로 찾는다. 그림이 하나라도 다르면 보낸 것이 아니다
+    /// 그림을 붙인 질문의 되돌림 (porchr#30): 글 블록을 이은 글과 그림 블록 수가 같으면 같은 내용. Claude Code는 큰 그림을 줄여 다른 형식으로
+    /// 되돌린다 (실제 claude 2.1.332: 7.2 MB PNG → 0.6 MB JPEG, 작은 그림은 보낸 그대로). 되감기 대상은 그 글로 찾는다. 그림 수가 다르면 보낸 것이 아니다
     #[test]
     fn echoes_of_prompts_with_images_are_hidden_and_rewound_by_their_text() {
         let mut n = norm();
@@ -2413,8 +2433,8 @@ mod tests {
         ]);
         let replay = |c: &Value, uuid: &str| json!({"type": "user", "message": {"role": "user", "content": c}, "session_id": "s", "parent_tool_use_id": null, "uuid": uuid, "isReplay": true});
         assert!(!one(&mut n, replay(&content, "u0")).is_empty(), "보내지 않은 배열 되돌림은 보인다");
-        note_sent_content(&n.sent, content.clone());
-        // 키 차례가 달라도 같은 값
+        // 보낸 그대로 (키 차례가 달라도)
+        note_sent_content(&n.sent, &content);
         let reordered: Value = serde_json::from_str(
             r#"[{"text":"[Image #1] 무슨 색?","type":"text"},{"source":{"data":"iVBORw0KGgo=","media_type":"image/png","type":"base64"},"type":"image"}]"#,
         )
@@ -2422,16 +2442,29 @@ mod tests {
         assert!(one(&mut n, replay(&reordered, "u1")).is_empty());
         assert!(n.sent.lock().unwrap().queue.is_empty());
         assert_eq!(take_rewind_target(&n.sent, "[Image #1] 무슨 색?").as_deref(), Some("u1"), "되감기는 글로");
-        note_sent_content(&n.sent, content.clone());
-        let mut other = content.clone();
-        other[1]["source"]["data"] = json!("R0lGODlh");
-        assert!(!one(&mut n, replay(&other, "u2")).is_empty(), "그림이 다르면 보낸 것이 아니다");
-        assert!(one(&mut n, replay(&content, "u3")).is_empty());
+        // 줄여 다른 형식·데이터로 다시 인코딩한 되돌림도 자기 되돌림이다
+        note_sent_content(&n.sent, &content);
+        let mut shrunk = content.clone();
+        shrunk[1]["source"] = json!({"type": "base64", "media_type": "image/jpeg", "data": "/9j/4AAQ"});
+        assert!(one(&mut n, replay(&shrunk, "u2")).is_empty(), "다시 인코딩한 그림");
+        assert_eq!(take_rewind_target(&n.sent, "[Image #1] 무슨 색?").as_deref(), Some("u2"));
+        // 그림 수가 다르면 보낸 것이 아니다 (글만 같은 되돌림, 그림이 하나 더)
+        note_sent_content(&n.sent, &content);
+        assert!(!one(&mut n, replay(&json!([content[0].clone()]), "u3")).is_empty());
+        let mut more = content.clone();
+        more.as_array_mut().unwrap().push(content[1].clone());
+        assert!(!one(&mut n, replay(&more, "u4")).is_empty());
+        assert!(!one(&mut n, replay(&json!("[Image #1] 무슨 색?"), "u5")).is_empty(), "글만 되돌린 줄도 그림 든 질문의 것이 아니다");
+        assert!(take_rewind_target(&n.sent, "[Image #1] 무슨 색?").is_none());
+        assert!(one(&mut n, replay(&content, "u6")).is_empty());
         // 글 없이 그림만 보낸 질문: 되감기 글은 빈 글
         let only = json!([content[1].clone()]);
-        note_sent_content(&n.sent, only.clone());
-        assert!(one(&mut n, replay(&only, "u4")).is_empty());
-        assert_eq!(take_rewind_target(&n.sent, "").as_deref(), Some("u4"));
+        note_sent_content(&n.sent, &only);
+        assert!(one(&mut n, replay(&only, "u7")).is_empty());
+        assert_eq!(take_rewind_target(&n.sent, "").as_deref(), Some("u7"));
+        // 열쇠: 큰 base64를 붙들지 않는다
+        note_sent_content(&n.sent, &content);
+        assert_eq!(n.sent.lock().unwrap().queue.back(), Some(&EchoKey::WithImages { text: "[Image #1] 무슨 색?".into(), images: 1 }));
     }
 
     #[test]

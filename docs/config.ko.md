@@ -113,7 +113,7 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 | `input` | `"show"`, `"hide"` | `"show"` | 켤 때 입력창을 보일지. `porchr ui --input show\|hide`가 먼저다. 숨긴 입력창은 `input.toggle`(porchr-nvim `<leader>ui`, normal 조작 `Ctrl+X I`)로 다시 띄운다 |
 | `theme` | 글 | (키가 없으면) `porchr.opt.theme`. porchr-code가 `"terminal"`로 놓는다 | 테마 이름. [테마](#테마) 참고 |
 | `icons` | 글 (아이콘 세트 이름) | (키가 없으면) `porchr.opt.icons`, 그것도 없으면 `"plain"` | `plain`은 porchr-ui에 있다. `nerd`(세션 상태, 트리 폴더, 도구, 블록 머리표, 상태 줄에 Nerd Font 글리프)는 porchr-code의 `theme` 플러그인이 가져온다. 글꼴은 터미널이 정한다. 어느 플러그인도 정하지 않은 세트 이름이면 알리고 `plain`으로 돈다 |
-| `transparent` | bool | `false` | 테마의 바탕색(`Normal`의 bg)을 칠하지 않는다. 떠 있는 창·고른 줄·찾기 칠하기의 바탕은 그대로. 창의 불투명도는 터미널이 정한다 (Ghostty `background-opacity`): 터미널은 칠한 칸에 투명도를 주지 않아서 바탕을 칠하는 테마(catppuccin)에서는 비치지 않는다 |
+| `transparent` | `true`, `false`, `"all"` | `false` | `true`: 테마의 바탕색(`Normal`의 bg)을 칠하지 않는다. 떠 있는 창·고른 줄·찾기 칠하기의 바탕은 그대로. `"all"`: 떠 있는 창의 바탕(`NormalFloat`의 bg)도 칠하지 않는다. 고른 줄·찾기 칠하기는 그대로 칠한다. 창의 불투명도는 터미널이 정한다 (Ghostty `background-opacity`): 터미널은 칠한 칸에 투명도를 주지 않아서 바탕을 칠하는 테마(catppuccin)에서는 비치지 않는다 |
 | `hyperlinks` | `"auto"`, `"always"`, `"never"` | `"auto"` | 대화 창 링크(링크 글과 보이는 주소, 표 안 링크, 글 속 맨 `http(s)://` 주소)를 Cmd+클릭으로 여는 OSC 8 하이퍼링크로. `auto`: Claude Code가 하이퍼링크를 쓰는 터미널에서 켠다 (Ghostty·iTerm2·WezTerm·kitty·VS Code·Alacritty 등, tmux 3.4 이상 안). `FORCE_HYPERLINK=0`·`1`이 먼저. `true`·`false`는 `always`·`never`로 읽는다. tmux 안이면 바깥 터미널에 `hyperlinks` 기능이 있어야 한다 (tmux.conf `set -as terminal-features ',xterm-ghostty:hyperlinks'`, porchr-ui README "tmux에서") |
 
 ### [board]

@@ -123,6 +123,12 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - Claude 어댑터: 마지막으로 보낸 글의 되돌림 uuid를 `normalize.rs` `Sent::last_echo`에 둔다 (되돌림이 그 글과 맞고 그 뒤 보낸 글이 없을 때만, 다른 글을 보내면 지운다). 그 uuid로 `rewind_conversation {target_message_uuid}`, 모르면 보내지 않고 거절 (`process.rs` `NO_REWIND_TARGET`). 답의 `rewound: false`(`target_not_found`)·오류 답은 거절
 - 가짜 claude: 되돌린 uuid에 진짜 모양으로 답한다 (되감은 uuid는 그다음 `target_not_found`). `PORCHR_FAKE_REWIND_FAIL`이면 늘 `rewound: false`, `PORCHR_FAKE_OLD_CLI`면 오류. 대화를 기억하지 않으니 되감아도 다음 턴은 녹화의 다음 턴이다 (녹화 `fixtures/claude/rewind.jsonl`: 턴마다 생각 30조각 뒤 글 30조각)
 
+## 질문에 붙인 그림 (porchr#30)
+
+- 코어 `images.rs`: 받을 수 있나(`accept`: 형식·base64·한도·바이트 머리 `sniff`), 세션 폴더 `images/`에 쓰기(`save`: 폴더의 가장 큰 번호 + 1, 덮어쓰지 않는다), `file_uri`. `Hub::prompt_with_images`가 잠금 전에 `accept`, `ensure_sendable` 뒤 턴을 열기 전에 `save`, `Session::begin_prompt_turn`이 글 조각 뒤 `resource_link` 조각을 남긴다
+- 어댑터: `AgentProcess::prompt_with_images` (기본은 그림이 있으면 오류라 시험용 가짜 프로세스는 고치지 않아도 된다). Claude는 `process.rs` `user_content`, 되돌림은 `normalize.rs` `Sent::queue`에 보낸 `message.content`를 JSON 값으로 두고 맞댄다 (되감기 키 `last_echo`는 글)
+- CLI `porchr prompt --image`는 `main.rs` `read_prompt_images` (`images::sniff`). 가짜 claude는 배열 내용을 받아 `PORCHR_FAKE_PROMPT_LOG`에 `images`(형식·sha256)를 남긴다
+
 ## 검색
 
 - 색인에 넣는 곳은 `Session::index_search` 하나다: 넣은 마지막 seq 뒤를 JSONL에서 읽어 `search::message_docs`로 묶는다. 턴 끝(`turn_ended`를 알리기 전), 프로세스가 끝날 때, 코어 시작(`Hub::spawn_search_catch_up`, 뒤에서)에 부른다. 턴이 도는 중이면 마지막으로 끝난 턴까지만

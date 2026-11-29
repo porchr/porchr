@@ -61,6 +61,7 @@ porchr ui
 ```sh
 id=$(porchr new --cwd ~/my-project)
 porchr prompt "$id" --wait "README를 요약해 줘"      # 턴이 끝날 때까지 보여 준다
+porchr prompt "$id" "[Image #1] 여기 뭐가 이상해?" --image shot.png   # 그림 붙이기 (png·jpeg·gif·webp, 여러 번 써도 된다)
 porchr ls                                          # 세션 목록, 트리 차례 (폴더, 새 세션이 위, sub는 그 main 바로 뒤, 부모=)
 porchr rename "$id" 릴리스 노트                    # 이름을 바꾼다, claude에도 (이름 없이 부르면 자동 이름: claude가 지은 세션 제목, 없으면 이름 없음)
 porchr new --cwd ~/my-project --parent "$id"       # 그 세션(main) 아래 sub 세션 (폴더는 main 폴더이거나 그 아래, 권한 모드는 main의 지금 모드, 계획 모드면 main에 정한 모드)
@@ -96,11 +97,15 @@ porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 플러그�
 - **공통 이벤트:** Claude Code 어댑터가 stream-json을 ACP v1 `session/update` 모양의 이벤트로 바꾼다. 메시지 모양이 아닌 것(작업 알림, 훅 출력, 표준 에러, 모르는 종류)은 `agent_output` 이벤트로 낸다. 버리는 것은 없다. porchr가 손대는 곳은 목록으로 닫았다: [porchr가 claude 출력에서 손대는 것](#porchr가-claude-출력에서-손대는-것)
   - 이벤트는 한 줄에 `{seq, sessionId, ts, kind, payload}` 하나다: `seq`는 세션마다 1부터 하나씩 늘고 2^53을 넘지 않는다 (JavaScript 때문), `ts`는 밀리초, `messageId`가 같은 조각은 한 메시지다. ACP에 없는 것은 porchr 종류(`permission_request`, `turn_ended`, `session_state` 등)로 내거나 `_meta`에 담는다 (`_meta.porchr`, Claude Code에만 있는 것은 `_meta.claude`)
   - 권한 요청(`ExitPlanMode`의 계획 승인도)과 질문(`AskUserQuestion`에서 오는 `elicitation_request`, ACP `elicitation/create` form 모드 모양)은 그 세션을 보는 클라이언트 모두에 간다. 먼저 답한 쪽이 이기고(`session.permission.respond`, `session.elicitation.respond`) 모두 `*_resolved` 이벤트를 본다
-- **세션 폴더:** `~/.local/state/porchr/sessions/<id>/`에 `session.json`, `events.jsonl`(공통 이벤트), CLI와 주고받은 원본 줄, `board.md`. 원본은 `raw.jsonl`과, 하루 넘게 쓰지 않아 zstd로 압축한 조각 `raw.0001.jsonl.zst`, …이다. 지금 쓰는 조각은 그 세션에 도는 claude 프로세스가 없을 때만(`porchr close <세션>` 뒤, 코어를 다시 띄운 뒤) 닫고 압축한다
+- **세션 폴더:** `~/.local/state/porchr/sessions/<id>/`에 `session.json`, `events.jsonl`(공통 이벤트), CLI와 주고받은 원본 줄, `board.md`, `images/`(질문에 붙인 그림). 원본은 `raw.jsonl`과, 하루 넘게 쓰지 않아 zstd로 압축한 조각 `raw.0001.jsonl.zst`, …이다. 지금 쓰는 조각은 그 세션에 도는 claude 프로세스가 없을 때만(`porchr close <세션>` 뒤, 코어를 다시 띄운 뒤) 닫고 압축한다
   - `porchr raw <세션>`은 압축 조각까지 풀어서 원본을 차례대로 보여 준다. 코어 없이 된다 (`porchr raw <id> | jq -c 'select(.dir=="in")'`). 파일에는 `zstdcat`·`zstdgrep`이 된다
   - 원본은 기본으로 지우지 않는다. 디스크를 아끼려면 `[store] raw_keep_days = 90`: 마지막으로 쓴 지 그 날수가 지난 압축 조각만 지운다 (`events.jsonl`·`session.json`은 남는다)
   - 형식 (`schema/raw.json`, `schema/session.json`): 원본은 실행 머리줄의 `format`(지금 2), `session.json`은 `format`(지금 1), `events.jsonl`은 프로토콜 번호(지금 1)를 따른다. 더하기만 하면 번호는 그대로라 읽는 쪽은 모르는 것을 무시한다. 지우거나 뜻을 바꾸면 번호를 올리고, 옛 파일은 다시 쓰지 않고 읽을 때 옮긴다. 더 새 형식의 세션은 건너뛰고 코어 기록에 알린다. 더 새 형식의 실행 줄은 원본을 풀어 읽을 때 건너뛴다 (`porchr raw`는 그대로 낸다)
   - `events.jsonl`과 `raw.jsonl`은 붙여 쓰기만 한다 (`tail -f`가 된다). 쓰다가 꺼져 끊긴 줄은 읽을 때 건너뛴다. `session.json`은 통째로 바꾼다 (임시 파일에 쓰고 이름을 바꾼다)
+- **질문에 붙인 그림 ([porchr#30](https://github.com/cocozzang/porchr/issues/30)):** `session.prompt`가 `images`를 붙인 차례대로 받는다: `[{data, mimeType, name?}]`, `data`는 파일 바이트 그대로의 base64 (표준 알파벳, `=` 채움). 받는 것: `image/png`·`image/jpeg`·`image/gif`·`image/webp`, 하나에 32 MiB까지(푼 바이트), 바이트 머리가 `mimeType`과 맞아야 한다. 하나라도 받을 수 없으면 질문 전체를 받지 않는다 (`INVALID_PARAMS`: 턴을 열지 않고 파일도 쓰지 않는다). `porchr prompt --image <경로>`(여러 번)로 파일을 붙인다: 형식은 파일 머리로, 이름은 차례대로 `Image #1`, `Image #2` …
+  - **파일:** 턴을 열기 전에 코어가 그림마다 세션 폴더 `images/<n>.<확장자>`(`png`·`jpg`·`gif`·`webp`)에 받은 바이트 그대로 쓴다. `n`은 세션마다 1부터, 질문을 넘어 이어진다 (폴더의 가장 큰 번호 + 1). 쓰지 못하면 턴 없이 오류
+  - **기록:** 질문의 글 `user_message_chunk` 뒤에 그림마다 `resource_link`인 `user_message_chunk` 하나: `uri`는 그 파일의 `file://` 주소(절대 경로, 퍼센트 인코딩), `name`은 붙인 이름이나 그 질문 안 차례로 `Image #<k>`, `mimeType`. 그림 바이트는 이벤트에 넣지 않는다: 기록은 그 파일을 가리킨다
+  - **claude에는:** stream-json 사용자 글의 `content`가 `[글 블록, 그림 블록, …]`이 된다: 글 먼저 쓴 그대로(`[Image #1]`도 그대로), 그다음 그림마다 `{"type":"image","source":{"type":"base64","media_type":…,"data":…}}`를 차례대로, base64는 받은 그대로 (porchr는 그림을 줄이거나 다시 인코딩하지 않는다). 글이 없으면 글 블록도 없다. 원본의 `in` 줄은 보낸 줄 그대로다 (base64까지). Claude Code가 같은 배열을 되돌리면(`--replay-user-messages`) porchr가 보낸 것과 맞대 출력으로 다시 보이지 않는다
 - **맥락 보드:** 세션마다 `board.md` 하나, 칸 넷 (결정·정할 것·할 일·메모). Claude는 porchr MCP 도구로 적는다 (묻지 않는다: "porchr는 대신 승인하지 않는다"의 유일한 예외). 사람은 porchr-ui, `porchr board`, 아무 편집기로 고친다 (`nvim "$(porchr board <id> --path)"`, 코어가 1초 안에 다시 읽는다)
   - **끄기:** 설정 파일에 `[board] enabled = false`면 보드 도구와 보드 안내 글 없이 claude를 띄운다 (세션 조율·흐름 도구는 그대로). 코어가 claude 프로세스를 다음에 띄울 때부터다. 보드를 직접 열고 고치는 것은 그대로 된다.
   - **사용자 칸:** 보드 하나에 `## 위험` 제목을 더하거나 (porchr-nvim: 보드에서 `A`), 모든 세션의 칸을 설정 파일에: `[board] sections = [{ name = "요구사항", desc = "사용자가 요구한 기능·조건" }]`. `desc`가 Claude에게 언제 쓰는 칸인지 알려 준다. Claude는 사용자 칸에 적지만 칸을 만들지는 않는다
@@ -173,7 +178,7 @@ porchr가 에이전트 입력에 더하는 것(인자, 안내 글, 빼는 환경
 | 모르는 제어 요청의 답 | 오류 `porchr: <종류> is not supported` | claude가 porchr가 모르는 제어 요청을 보낼 때 | `agent_output`(`unsupported_request`)의 `_meta.porchr.reply` |
 | "이번 세션 동안" 답 | claude가 준 제안의 `destination`을 `session`으로 바꿔 돌려준다 (Claude 설정 파일에 쓰지 않는다) | 그 답을 고를 때 | 답 창의 답 이름 |
 
-사용자 글과 질문의 답은 받은 그대로 보낸다.
+사용자 글과 질문의 답은 받은 그대로 보낸다. 붙인 그림은 글 뒤에 Claude의 base64 `image` 블록으로, 받은 바이트 그대로 간다 (위 "질문에 붙인 그림").
 
 porchr-ui 대화 화면에는 이것을 두지 않는다 (가독성). `porchr events <세션>`(JSON 줄, 또는 `--text`)과 이 표로 본다.
 
@@ -231,6 +236,7 @@ porchr는 Claude Code의 파일을 **읽기만 한다** (고쳐 쓰지 않는다
 | `events.jsonl`의 `flow_handoff` | `flowId`, `from`·`to`(단계 번호·이름·세션), `by`(`agent`·`user`), `edited`, `reportPath` | 흐름의 앞 단계 세션 끝(넘긴 턴이 끝난 뒤)과 다음 단계 세션 맨 앞에 하나씩, 내용은 같다 |
 | `events.jsonl`의 `auto_continue` | `state`(`waiting`·`continued`·`stopped`), `resetsAt`, `limitType`, `continueAt`, `attempt`·`maxAttempts`, `continued`면 `text`(보낸 글 그대로), `stopped`면 `reason`(`max_attempts`·`too_far`·`cancelled`·`prompted`·`agent_started`·`slept`·`core_restarted`·`failed`) | 사용량 한도로 끝난 턴 뒤(기다리기, 또는 처음부터 이어 가지 않으면 그 까닭), 이어 간 턴 맨 앞(사용자 글 대신), 기다리기를 그만둘 때 |
 | 상태 폴더 `flows/<id>/` | `flow.json`(`flowId`, `cwd`, `createdTs`, 단계마다 `index`·`name`·`sessionId`·`startedTs`·`report`·넘기기 `handoff`), 단계마다 보고 `NN-이름.md` | 흐름의 원본. 넘기기를 청하면 보고 파일을 쓰고, 거절하면 넘기기와 보고 파일을 지운다 (첫 단계뿐이면 흐름 폴더도) |
+| 세션 폴더 `images/` | `<n>.<확장자>` | 질문에 붙인 그림, 받은 바이트 그대로. `events.jsonl`에서 그 질문의 글 바로 뒤 `resource_link`(`uri`·`name`·`mimeType`)인 `user_message_chunk`가 하나씩 가리킨다 |
 | 세션 폴더 `inbox.jsonl` | 아직 전하지 않은 우편함 글 (`id`, `ts`, `from`, `kind`, `text`, 잡아 두면 `held`) | 전하면 줄이 빠진다. 비면 파일이 없다 |
 | `session.json` | `spawnedBy` | 에이전트가 `session_spawn`으로 띄운 sub면 띄운 세션 (끝 보고를 보낼 곳) |
 

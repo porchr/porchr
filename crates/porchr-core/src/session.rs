@@ -1289,23 +1289,27 @@ impl Session {
 
     /// 사용자 글로 턴을 연다: 턴 번호를 올리고, 글을 이벤트로 남기고, running으로 둔다
     pub fn begin_turn(&self, text: &str) -> u64 {
-        self.open_user_turn(text).0
+        self.open_user_turn(text, &[]).0
     }
 
-    /// 사용자의 질문(`session.prompt`)으로 턴을 연다 ([`Self::begin_turn`]): 이 턴은 멈추면 되감을 수 있다 (porchr#27)
-    pub fn begin_prompt_turn(&self, text: &str) -> u64 {
-        let (turn, seq) = self.open_user_turn(text);
+    /// 사용자의 질문(`session.prompt`)으로 턴을 연다 ([`Self::begin_turn`]): 이 턴은 멈추면 되감을 수 있다 (porchr#27).
+    /// 붙인 그림이 있으면 글 조각 뒤에 그림마다 `resource_link` 조각 (세션 폴더 `images/`의 파일을 가리킨다, porchr#30)
+    pub fn begin_prompt_turn(&self, text: &str, images: &[porchr_proto::ResourceLink]) -> u64 {
+        let (turn, seq) = self.open_user_turn(text, images);
         if let Some(prompt_seq) = seq {
             *self.rewind.lock().unwrap() = Some(RewindCandidate { prompt_seq, text: text.to_string(), spoiled: false, allowed_by: None });
         }
         turn
     }
 
-    /// 사용자 글로 턴을 연다. 턴 번호와 그 글의 seq (남기지 못했으면 없다)
-    fn open_user_turn(&self, text: &str) -> (u64, Option<u64>) {
+    /// 사용자 글로 턴을 연다. 턴 번호와 그 글의 seq (남기지 못했으면 없다). 그림은 글 조각 뒤에 하나씩
+    fn open_user_turn(&self, text: &str, images: &[porchr_proto::ResourceLink]) -> (u64, Option<u64>) {
         self.reset_turn(None);
         *self.turn_prompt.lock().unwrap() = Some(text.to_string());
         let ev = self.emit(EventBody::UserMessageChunk(ContentChunk::text(text, None)));
+        for link in images {
+            self.emit(EventBody::UserMessageChunk(ContentChunk { content: porchr_proto::ContentBlock::ResourceLink(link.clone()), message_id: None, meta: None }));
+        }
         // 보낸 글 목록에는 바로 (색인은 이 턴이 끝나야 넣는다). 문서는 색인에 넣을 때와 같이 만든다 (빈 글은 없다)
         if let Some(ev) = &ev {
             let docs = crate::search::message_docs(std::slice::from_ref(ev));
@@ -2701,7 +2705,7 @@ mod tests {
         {
             store::write_meta(&dir, &meta(true)).unwrap();
             let s = Session::open(meta(false), dir.clone(), &ch, Arc::new(NoIndex)).unwrap();
-            s.begin_prompt_turn("q");
+            s.begin_prompt_turn("q", &[]);
             s.hold_for_rewind();
             AgentSink::event(&*s, EventBody::TurnEnded(TurnEnded::new("cancelled", false)));
             assert_eq!(s.state(), SessionState::Running, "답을 기다리는 동안은 쉼이 아니다");

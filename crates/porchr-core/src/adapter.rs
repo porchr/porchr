@@ -318,6 +318,16 @@ pub trait AgentProcess: Send + Sync {
     /// 사용자 글을 보낸다. 턴이 끝나면 sink에 `turn_ended`가 온다
     fn prompt(&self, text: &str, by: &Author) -> Result<()>;
 
+    /// 그림을 붙인 질문을 보낸다 (`session.prompt`의 `images`): 에이전트에는 글 뒤에 그림을 붙인 차례대로. 그림은 코어가 받아들인 것이다
+    /// (형식이 [`porchr_proto::rpc::PROMPT_IMAGE_TYPES`] 가운데 하나, `data`는 받은 base64 그대로이고 푼 바이트의 머리가 그 형식,
+    /// 한도 안). 줄이거나 다시 인코딩하지 않고 보낸다. 기본: 그림이 없으면 [`Self::prompt`], 있으면 "이 어댑터는 그림을 못 보낸다"
+    fn prompt_with_images(&self, text: &str, images: &[porchr_proto::rpc::PromptImage], by: &Author) -> Result<()> {
+        if images.is_empty() {
+            return self.prompt(text, by);
+        }
+        anyhow::bail!("{}", t!("adapter.images_unsupported"))
+    }
+
     /// 권한 요청에 답한다. 에이전트에 글(거절 이유 등)을 보냈으면 그 글을 돌려준다 (이벤트에 남는다)
     fn respond_permission(&self, pending: &Pending, answer: &Answer, by: &Author) -> Result<Option<String>>;
 

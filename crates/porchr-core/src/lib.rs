@@ -21,6 +21,7 @@ pub(crate) mod domain;
 pub mod files;
 pub mod flow;
 pub mod hub;
+pub mod images;
 pub mod inbox;
 pub mod limits;
 pub mod index;

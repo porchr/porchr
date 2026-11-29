@@ -713,6 +713,14 @@ impl Hub {
 
     /// 질문을 보낸다. 프로세스가 없으면 띄운다 (한 번 띄운 적이 있으면 이어가기로).
     pub fn prompt(&self, s: &Arc<Session>, text: String, by: &Author) -> Result<u64, RpcError> {
+        self.prompt_with_images(s, text, &[], by)
+    }
+
+    /// 그림을 붙인 질문을 보낸다 ([`Self::prompt`], porchr#30). 그림 하나라도 받을 수 없으면 턴을 열지 않고 `INVALID_PARAMS`
+    /// ([`crate::images::accept`]). 받으면 턴을 열기 전에 세션 폴더 `images/`에 쓰고 (못 쓰면 턴 없이 오류), 기록에는 글 조각 뒤에 그림마다
+    /// `resource_link` 조각, 에이전트에는 글 뒤에 그림 ([`AgentProcess::prompt_with_images`])
+    pub fn prompt_with_images(&self, s: &Arc<Session>, text: String, images: &[porchr_proto::rpc::PromptImage], by: &Author) -> Result<u64, RpcError> {
+        let bytes = crate::images::accept(images)?;
         // "턴이 도는 중인가 → 없으면 띄운다 → 턴을 연다"를 한 번에 (같이 오면 둘 다 띄우던 것)
         let _one_at_a_time = s.prompt_lock.lock().unwrap();
         // 잠금 안에서 본다: 세션을 찾은 뒤 잠금을 잡기 전에 지우기를 받았으면 휴지통으로 가는 세션에 claude를 띄우지 않는다 (porchr#11).
@@ -722,15 +730,26 @@ impl Hub {
             return Err(rpc_err(code::SESSION_BUSY, t!("hub.busy")));
         }
         self.ensure_sendable(s)?;
+        // 그림 파일은 보낼 수 있다고 본 뒤에 쓴다 (보내지 못할 질문의 파일을 남기지 않게). 번호는 이 잠금 안에서 정한다
+        let links = if images.is_empty() {
+            vec![]
+        } else {
+            crate::images::save(s.dir(), images, &bytes).map_err(|e| rpc_err(code::INTERNAL, t!("hub.images_write_failed", error = e.to_string())))?
+        };
         self.auto_continue_preempt(s, by);
         // 사용자의 질문으로 연 턴: 멈추면 되감을 수 있다 (porchr#27)
-        let turn = s.begin_prompt_turn(&text);
-        self.send_prompt(s, &text, by).map(|()| turn)
+        let turn = s.begin_prompt_turn(&text, &links);
+        self.send_prompt_with_images(s, &text, images, by).map(|()| turn)
     }
 
     /// 턴을 연 뒤 글을 보낸다. 못 보내면 턴을 닫는다 (보내지 못했으면 idle, 프로세스가 없으면 exited)
     fn send_prompt(&self, s: &Arc<Session>, text: &str, by: &Author) -> Result<(), RpcError> {
-        match s.with_process(|p| p.prompt(text, by)) {
+        self.send_prompt_with_images(s, text, &[], by)
+    }
+
+    /// [`Self::send_prompt`]에 그림을 붙여
+    fn send_prompt_with_images(&self, s: &Arc<Session>, text: &str, images: &[porchr_proto::rpc::PromptImage], by: &Author) -> Result<(), RpcError> {
+        match s.with_process(|p| p.prompt_with_images(text, images, by)) {
             Some(Ok(())) => {
                 s.note_prompted();
                 // 첫 질문이면 그 글로 CLI에 세션 제목을 묻는다 (턴 끝까지 기다리지 않는다)

@@ -43,6 +43,16 @@ enum ControlKind {
     Rewind,
 }
 
+/// 질문의 stream-json `message.content`: 그림이 없으면 글(문자열), 있으면 [글 블록, base64 `image` 블록 …] (빈 글이면 글 블록 없이)
+fn user_content(text: &str, images: &[porchr_proto::rpc::PromptImage]) -> Value {
+    if images.is_empty() {
+        return Value::String(text.to_string());
+    }
+    let text_block = (!text.is_empty()).then(|| json!({"type": "text", "text": text}));
+    let image_blocks = images.iter().map(|i| json!({"type": "image", "source": {"type": "base64", "media_type": i.mime_type, "data": i.data}}));
+    Value::Array(text_block.into_iter().chain(image_blocks).collect())
+}
+
 /// 제어 요청 → Claude Code의 요청 (subtype, 칸). 되감기는 대상 uuid를 [`ClaudeProcess::control`]이 채운다
 fn claude_request(req: &ControlRequest) -> (ControlKind, &'static str, Value) {
     use crate::normalize::{
@@ -195,13 +205,21 @@ impl ClaudeProcess {
 
 impl AgentProcess for ClaudeProcess {
     fn prompt(&self, text: &str, by: &Author) -> Result<()> {
+        self.prompt_with_images(text, &[], by)
+    }
+
+    /// 그림이 없으면 내용은 글 그대로(문자열). 있으면 [글 블록, base64 `image` 블록 …] 배열: 글 먼저, 그다음 붙인 차례대로 (Claude Code
+    /// 터미널이 보내는 차례와 같다). 그림 data는 받은 base64 그대로, 글 안의 `[Image #1]`도 그대로. 빈 글이면 글 블록을 넣지 않는다
+    /// (API가 빈 글 블록을 받지 않는다)
+    fn prompt_with_images(&self, text: &str, images: &[porchr_proto::rpc::PromptImage], by: &Author) -> Result<()> {
         // 보내기 전에 둔다: 보낸 뒤에 두면 그 턴의 result를 먼저 읽을 수 있다
         if crate::normalize::changes_effort(text) {
             self.settings_asks.store(crate::normalize::SETTINGS_ASKS, Ordering::SeqCst);
         }
+        let content = user_content(text, images);
         // 되돌림이 보내기보다 먼저 읽힐 수 있어서 보내기 전에 기억한다
-        crate::normalize::note_sent(&self.sent, text);
-        self.send(json!({"type": "user", "message": {"role": "user", "content": text}}), by)
+        crate::normalize::note_sent_content(&self.sent, content.clone());
+        self.send(json!({"type": "user", "message": {"role": "user", "content": content}}), by)
     }
 
     fn respond_permission(&self, pending: &Pending, answer: &Answer, by: &Author) -> Result<Option<String>> {
@@ -442,6 +460,29 @@ mod tests {
         assert_eq!(asks.load(Ordering::SeqCst), 0);
         p.prompt("/effort medium", &Author::user(None)).unwrap();
         assert_eq!(asks.load(Ordering::SeqCst), crate::normalize::SETTINGS_ASKS);
+    }
+
+    /// 그림을 붙인 질문 (porchr#30): [글 블록, base64 image 블록 …], 글 먼저 그다음 붙인 차례, data는 받은 그대로. 그림이 없으면 글
+    /// 그대로(문자열), 빈 글이면 글 블록 없이. 보낸 내용은 되돌림과 맞대려고 기억한다
+    #[test]
+    fn a_prompt_with_images_sends_the_text_then_base64_image_blocks() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let p = ClaudeProcess::new(tx, Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()));
+        let img = |data: &str, mime: &str| porchr_proto::rpc::PromptImage { data: data.into(), mime_type: mime.into(), name: Some("이름은 보내지 않는다".into()) };
+        let images = [img("iVBORw0KGgo=", "image/png"), img("R0lGODlh", "image/gif")];
+        let sent = |rx: &mut mpsc::UnboundedReceiver<Outgoing>| serde_json::from_str::<Value>(&rx.try_recv().unwrap().0).unwrap();
+        p.prompt_with_images("[Image #1] 이것과 [Image #2]", &images, &Author::user(None)).unwrap();
+        let want = json!([
+            {"type": "text", "text": "[Image #1] 이것과 [Image #2]"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/gif", "data": "R0lGODlh"}},
+        ]);
+        assert_eq!(sent(&mut rx), json!({"type": "user", "message": {"role": "user", "content": want}}));
+        assert_eq!(p.sent.lock().unwrap().queue.back(), Some(&want));
+        p.prompt_with_images("", &images[..1], &Author::user(None)).unwrap();
+        assert_eq!(sent(&mut rx)["message"]["content"], json!([{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}}]));
+        p.prompt_with_images("글만", &[], &Author::user(None)).unwrap();
+        assert_eq!(sent(&mut rx)["message"]["content"], json!("글만"));
     }
 
     /// 입력 줄은 표준 입력에 쓸 때 원본에 남긴다. 표준 입력이 닫힌 뒤 보내려 한 것은 남기지 않는다

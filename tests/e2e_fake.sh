@@ -14,6 +14,7 @@
 #       보낸 글 목록(porchr#26: prompt_history.list, 사용자가 보낸 글만·이 세션 먼저·같은 글 하나·범위·찾는 말·턴이 도는 중에도)
 #       멈춘 턴 되감기(porchr#27: allowRewind로 멈춘 턴의 글을 되돌리는 조건, rewind_conversation 대상, turn_rewound, 되감지 못하면 그대로)
 #       세션별 토큰(porchr#28: 턴마다 model_usage_since_last_result를 더한다, turn_ended·session.json·SessionInfo, 다시 띄우기, 옛 세션 채우기, 옛 CLI)
+#       질문에 붙인 그림(porchr#30: 세션 폴더 images/, 기록의 resource_link, claude에 base64 그림 블록, 원본 그대로, 되돌림, 받을 수 없는 그림, CLI --image)
 # 섞인 세션(옛 porchr로 쓰고 새 porchr로 이어가기)은 PORCHR_OLD_BIN=<옛 판 porchr 바이너리>일 때만 (이름이 porchr여야 데몬을 띄운다)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
 set -euo pipefail
@@ -2852,6 +2853,144 @@ unset PORCHR_FAKE_NO_TURN_USAGE
 pass "세션별 토큰: 그 턴의 몫을 주지 않는 옛 CLI는 본 고리의 usage를 그 턴의 모델에 더하고 서브에이전트 빠짐(mainLoopOnly), 비용 없음"
 "$BIN" stop > /dev/null
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$STATE_BEFORE_TK"
+
+# 질문에 붙인 그림 (porchr#30): session.prompt의 images. 코어는 그림마다 받은 바이트 그대로 세션 폴더 images/<n>.<확장자>에 두고 (n은 세션마다
+# 1부터, 질문과 코어 다시 띄우기를 넘어 이어진다), 기록에는 글 user_message_chunk 뒤에 그림마다 resource_link(file:// 주소, 이름, mimeType)를
+# 남긴다 (그림 바이트는 이벤트에 넣지 않는다. 이름이 없으면 그 질문 안 차례로 Image #k). claude에는 stream-json 사용자 글을 [글, base64 image
+# 블록 …] 배열로 보내고, 원본 in 줄은 보낸 줄 그대로(base64까지). 그 되돌림(같은 배열)은 agent_output으로 새지 않는다. 받을 수 없는 그림
+# (base64가 아니다·목록 밖 형식·바이트 머리가 mimeType과 다르다·한도 넘음)이 하나라도 있으면 질문 전체를 INVALID_PARAMS로 받지 않는다 (턴도 파일도 없다)
+"$BIN" stop > /dev/null
+STATE_BEFORE_IMG="$PORCHR_STATE_DIR"
+export PORCHR_SOCKET="$TMP/core-img.sock" PORCHR_STATE_DIR="$TMP/state-img"
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_PROMPT_LOG="$TMP/prompts-img.log" PORCHR_FAKE_OUT_LOG="$TMP/fake-out-img.log"
+mkdir -p "$SANDBOX/img" "$TMP/img"
+# 16×16 빨강 PNG, 머리만 맞는 JPEG·GIF·WebP, 그림이 아닌 글 파일
+python3 -I - "$TMP/img" <<'PY' || fail "그림: 시험 파일 만들기"
+import os, struct, sys, zlib
+d = sys.argv[1]
+def chunk(t, b):
+    return struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b) & 0xffffffff)
+raw = b"".join(b"\x00" + b"\xff\x00\x00" * 16 for _ in range(16))
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+files = {"red.png": png, "a.jpg": b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + bytes(range(40)), "b.gif": b"GIF89a\x01\x00\x01\x00" + bytes(20),
+         "c.webp": b"RIFF\x1a\x00\x00\x00WEBPVP8L" + bytes(14), "note.txt": "그림이 아닌 글\n".encode()}
+for name, b in files.items():
+    open(os.path.join(d, name), "wb").write(b)
+PY
+IM="$("$BIN" new --cwd "$SANDBOX/img")"
+# ① porchr prompt --image: 형식은 파일 머리로, 이름은 Image #1, 글은 쓴 그대로
+"$BIN" prompt "$IM" "[Image #1] 무슨 색?" --image "$TMP/img/red.png" --wait > "$TMP/img1.txt" || fail "그림 ①: porchr prompt --image: $(cat "$TMP/img1.txt")"
+[ "$(grep -c 'Image #1.*image/png.*images/1\.png' "$TMP/img1.txt" || true)" = 1 ] || fail "그림 ①: 글 출력에 그림 조각 한 줄: $(cat "$TMP/img1.txt")"
+# ② 받을 수 없는 그림 → 질문 전체를 받지 않는다 (턴·파일·보낸 줄 없음). 한도를 넘는 그림은 PNG 머리 + 0으로 한도 + 1바이트
+python3 -I - "$PORCHR_SOCKET" "$IM" "$TMP/img" <<'PY' || fail "그림 ②: 받을 수 없는 그림 (위 오류)"
+import base64, json, os, socket, sys
+sock, sid, d = sys.argv[1:4]
+b64 = lambda b: base64.b64encode(b).decode()
+png = open(os.path.join(d, "red.png"), "rb").read()
+big = b"\x89PNG\r\n\x1a\n" + bytes(32 * 1024 * 1024 + 1 - 8)
+cases = {
+    "base64가 아니다": [{"data": "%%%%", "mimeType": "image/png"}],
+    "목록 밖 형식": [{"data": b64(b"BM" + bytes(30)), "mimeType": "image/bmp"}],
+    "머리가 mimeType과 다르다": [{"data": b64(png), "mimeType": "image/jpeg"}],
+    "한도 넘음": [{"data": b64(big), "mimeType": "image/png"}],
+    "하나라도 받을 수 없으면 전체를": [{"data": b64(png), "mimeType": "image/png"}, {"data": "%%%%", "mimeType": "image/png"}],
+}
+s = socket.socket(socket.AF_UNIX); s.connect(sock); s.settimeout(30)
+f = s.makefile("rb")
+for i, (what, images) in enumerate(cases.items(), 1):
+    s.sendall((json.dumps({"jsonrpc": "2.0", "id": i, "method": "session.prompt", "params": {"sessionId": sid, "text": what, "images": images}}) + "\n").encode())
+    while True:
+        m = json.loads(f.readline())
+        if m.get("id") == i:
+            break
+    assert "error" in m and m["error"]["code"] == -32602 and m["error"]["message"], (what, m)
+    print("  거절:", what, "→", m["error"]["message"])
+PY
+[ "$(ls "$TMP/state-img/sessions/$IM/images")" = "1.png" ] || fail "그림 ②: 받지 않은 질문의 그림 파일은 남지 않는다: $(ls "$TMP/state-img/sessions/$IM/images")"
+[ "$("$BIN" events "$IM" | grep -c '"kind":"user_message_chunk"' || true)" = 2 ] || fail "그림 ②: 받지 않은 질문은 이벤트가 없다"
+[ "$(grep '"dir":"in"' "$TMP/state-img/sessions/$IM/raw.jsonl" | grep -c '"type":"user"' || true)" = 1 ] || fail "그림 ②: 받지 않은 질문은 claude에 가지 않는다"
+wait_state "$IM" idle || fail "그림 ②: 받지 않은 질문은 턴을 열지 않는다"
+pass "질문에 붙인 그림: 받을 수 없는 그림(base64 아님·목록 밖 형식·머리가 다름·한도 넘음)이 하나라도 있으면 INVALID_PARAMS, 턴·파일·보낸 줄 없음"
+# ③ 코어를 다시 띄운 뒤 RPC로 그림 셋: 번호는 폴더에서 이어진다 (2.jpg·3.gif·4.webp), 이름이 없으면 그 질문 안 차례로. 이번 claude는 진짜가
+# 큰 그림을 줄여 되돌리듯 그림을 다른 형식·데이터로 되돌린다: 글과 그림 수가 같으니 자기 되돌림이다 (새지 않는다, 원본 out 줄에는 그대로)
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_REPLAY_REENCODE=1
+"$BIN" ls > /dev/null
+PARAMS="$(python3 -I - "$IM" "$TMP/img" <<'PY'
+import base64, json, os, sys
+sid, d = sys.argv[1:3]
+b64 = lambda n: base64.b64encode(open(os.path.join(d, n), "rb").read()).decode()
+print(json.dumps({"sessionId": sid, "text": "그림 셋", "images": [
+    {"data": b64("a.jpg"), "mimeType": "image/jpeg"}, {"data": b64("b.gif"), "mimeType": "image/gif", "name": "다른 그림"},
+    {"data": b64("c.webp"), "mimeType": "image/webp"}]}))
+PY
+)" || fail "그림 ③: 인자 만들기"
+rpc session.prompt "$PARAMS" > /dev/null || fail "그림 ③: session.prompt images"
+for _ in $(seq 200); do [ "$("$BIN" events "$IM" | grep -c '"kind":"turn_ended"' || true)" = 2 ] && break; sleep 0.05; done
+wait_state "$IM" idle || fail "그림 ③: 턴 끝"
+# ④ 그림이 아닌 파일은 CLI가 보내지 않는다
+"$BIN" prompt "$IM" "글 파일" --image "$TMP/img/note.txt" > "$TMP/img4.txt" 2>&1 && fail "그림 ④: 그림이 아닌 파일은 오류: $(cat "$TMP/img4.txt")"
+"$BIN" events "$IM" > "$TMP/img-ev.jsonl"
+python3 -I - "$TMP/img-ev.jsonl" "$TMP/state-img/sessions/$IM" "$TMP/img" "$TMP/prompts-img.log" "$TMP/fake-out-img.log" <<'PY' || fail "그림: 기록·파일·원본·claude가 받은 것 (위 오류)"
+import base64, hashlib, json, os, sys, urllib.parse
+evs = [json.loads(l) for l in open(sys.argv[1])]
+sdir, d = sys.argv[2], sys.argv[3]
+prompts = [json.loads(l) for l in open(sys.argv[4])]
+fake_out = [json.loads(l) for l in open(sys.argv[5])]
+src = {n: open(os.path.join(d, n), "rb").read() for n in ("red.png", "a.jpg", "b.gif", "c.webp")}
+b64 = {n: base64.b64encode(b).decode() for n, b in src.items()}
+want = [("[Image #1] 무슨 색?", [("red.png", "image/png", "Image #1", "1.png")]),
+        ("그림 셋", [("a.jpg", "image/jpeg", "Image #1", "2.jpg"), ("b.gif", "image/gif", "다른 그림", "3.gif"), ("c.webp", "image/webp", "Image #3", "4.webp")])]
+# 기록: 글 조각 뒤에 그림마다 resource_link 조각 (바이트는 넣지 않는다)
+users = [e["payload"]["content"] for e in evs if e["kind"] == "user_message_chunk"]
+expect = []
+for text, imgs in want:
+    expect.append({"type": "text", "text": text})
+    for _, mime, name, _ in imgs:
+        expect.append({"type": "resource_link", "name": name, "mimeType": mime})
+assert len(users) == len(expect), users
+for got, w in zip(users, expect):
+    uri = got.pop("uri", None)
+    assert got == w, (got, w)
+    if w["type"] == "resource_link":
+        assert uri and uri.startswith("file:///"), uri
+        w["path"] = urllib.parse.unquote(uri[len("file://"):])
+links = [w for w in expect if w["type"] == "resource_link"]
+for w, (n, _, _, f) in zip(links, [i for _, imgs in want for i in imgs]):
+    assert os.path.samefile(w["path"], os.path.join(sdir, "images", f)), (w, f)
+    assert open(w["path"], "rb").read() == src[n], ("그림 파일은 받은 바이트 그대로", f)
+assert sorted(os.listdir(os.path.join(sdir, "images"))) == ["1.png", "2.jpg", "3.gif", "4.webp"], os.listdir(os.path.join(sdir, "images"))
+whole = open(sys.argv[1]).read()
+assert all(b not in whole for b in b64.values()), "그림 바이트는 이벤트에 넣지 않는다"
+# 원본 in 줄: 보낸 줄 그대로 [글, 그림 …] (base64까지)
+sent = []
+for r in map(json.loads, open(os.path.join(sdir, "raw.jsonl"))):
+    if r.get("dir") == "in" and r["msg"].get("type") == "user":
+        sent.append(r["msg"]["message"]["content"])
+assert len(sent) == 2, sent
+for content, (text, imgs) in zip(sent, want):
+    assert content == [{"type": "text", "text": text}] + [{"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64[n]}} for n, mime, _, _ in imgs], content
+# claude가 받은 것: 글 블록과 그림 블록 (형식·바이트)
+assert len(prompts) == 2, prompts
+for p, (text, imgs) in zip(prompts, want):
+    assert p["text"] == text, p
+    assert p["images"] == [{"mediaType": mime, "sha256": hashlib.sha256(src[n]).hexdigest()} for n, mime, _, _ in imgs], p
+# 되돌림: ①은 보낸 배열 그대로, ③은 그림을 다른 형식·데이터로 바꿔 (글·그림 수는 같다). 둘 다 agent_output으로 새지 않았고, 바뀐 그림은 원본 out 줄에만
+replays = [m["message"]["content"] for m in fake_out if m.get("type") == "user" and m.get("isReplay")]
+assert len(replays) == 2 and replays[0] == sent[0], replays
+assert replays[1][0] == sent[1][0] and len(replays[1]) == len(sent[1]), replays[1]
+reencoded = [b["source"]["data"] for b in replays[1][1:]]
+assert all(b["source"]["media_type"] == "image/jpeg" for b in replays[1][1:]) and not set(reencoded) & set(b64.values()), replays[1]
+leaked = [e for e in evs if e["kind"] == "agent_output" and ("무슨 색" in json.dumps(e, ensure_ascii=False) or "그림 셋" in json.dumps(e, ensure_ascii=False))]
+assert not leaked, leaked
+assert all(d not in whole for d in reencoded), "바뀐 그림도 이벤트에 넣지 않는다"
+raw_whole = open(os.path.join(sdir, "raw.jsonl")).read()
+assert all(d in raw_whole for d in reencoded), "되돌린 줄은 원본에 그대로"
+PY
+pass "질문에 붙인 그림: 세션 폴더 images/<n>에 바이트 그대로(번호는 코어를 다시 띄워도 이어진다), 기록은 글 뒤 resource_link, claude에는 [글, base64 그림 …], 원본 in 줄 그대로, 되돌림은 그림을 다시 인코딩해 와도 새지 않음, CLI --image"
+"$BIN" stop > /dev/null
+unset PORCHR_FAKE_PROMPT_LOG PORCHR_FAKE_OUT_LOG PORCHR_FAKE_REPLAY_REENCODE
+export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$STATE_BEFORE_IMG"
 
 E2E_PASSED=1
 echo "PASS"

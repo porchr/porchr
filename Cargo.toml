@@ -42,5 +42,7 @@ rust-i18n = "4.2"
 ignore = "0.4"
 # 옛 세션의 출처 채우기 (porchr#10): 큰 이벤트 원본에서 그 종류가 든 줄만 찾는다 (이미 serde_json 등이 쓰는 crate)
 memchr = "2"
+# 질문에 붙인 그림: base64를 풀어 형식·크기를 보고 파일에 쓴다 (코어), 파일을 읽어 보낸다 (CLI)
+base64 = "0.23"
 # Claude Code 기록 폴더 이름: 시작 폴더를 NFC로 바꾼 뒤 센다
 unicode-normalization = "0.1"

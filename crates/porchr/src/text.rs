@@ -152,7 +152,11 @@ fn state_parts(p: &porchr_proto::SessionStatePatch) -> Vec<String> {
 fn summary(b: &EventBody) -> String {
     match b {
         EventBody::SessionState(p) => t!("text.state", parts = state_parts(p).join(", ")).into_owned(),
-        EventBody::UserMessageChunk(c) => format!("> {}", c.as_text().unwrap_or("")),
+        // 질문에 붙인 그림: 기록은 세션 폴더의 그림 파일을 가리킨다 (porchr#30)
+        EventBody::UserMessageChunk(c) => match &c.content {
+            ContentBlock::ResourceLink(l) => t!("text.user_image", name = l.name, mime = l.mime_type.as_deref().unwrap_or("?"), uri = l.uri).into_owned(),
+            _ => format!("> {}", c.as_text().unwrap_or("")),
+        },
         EventBody::ToolCall(t) if t.parent_tool_call_id().is_some() => t!("text.subagent_tool", title = t.title).into_owned(),
         EventBody::ToolCall(t) => t!("text.tool", title = t.title).into_owned(),
         EventBody::ToolCallUpdate(u) => {
@@ -613,6 +617,16 @@ mod tests {
             usage_text(&one(old), 1794718990400),
             format!("claude  받은 때 {got} · 세션 3575b887 · 에이전트가 알린 값 (rate_limit)\n  상태 allowed_warning\n  five_hour   50%\n  seven_day   25%\n  추가 사용량: allowed · 지금 쓰는 중\n")
         );
+    }
+
+    #[test]
+    fn a_prompt_image_is_one_line_with_its_name_type_and_file() {
+        ko();
+        use porchr_proto::{ContentChunk, ResourceLink};
+        let link = ResourceLink { uri: "file:///s/images/1.png".into(), name: "Image #1".into(), mime_type: Some("image/png".into()) };
+        let chunk = ContentChunk { content: ContentBlock::ResourceLink(link), message_id: None, meta: None };
+        assert_eq!(summary(&EventBody::UserMessageChunk(chunk)), "> [그림] Image #1 (image/png) file:///s/images/1.png");
+        assert_eq!(summary(&EventBody::UserMessageChunk(ContentChunk::text("[Image #1] 무슨 색?", None))), "> [Image #1] 무슨 색?");
     }
 
     #[test]

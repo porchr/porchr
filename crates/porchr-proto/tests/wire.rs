@@ -88,6 +88,31 @@ fn cancel_params_read_old_session_ref() {
     assert_eq!(raw.typed().unwrap().body, EventBody::TurnRewound(TurnRewound { prompt_seq: 4, text: "글".into() }));
 }
 
+/// `session.prompt`의 그림 (porchr#30): 없으면 옛 모양 그대로, 있으면 camelCase. 기록의 그림 조각은 `resource_link`
+#[test]
+fn prompt_params_images() {
+    let p: rpc::PromptParams = serde_json::from_str(r#"{"sessionId":"abcd","text":"글"}"#).unwrap();
+    assert!(p.images.is_empty());
+    assert_eq!(serde_json::to_string(&p).unwrap(), r#"{"sessionId":"abcd","text":"글"}"#, "그림이 없으면 옛 모양 그대로");
+    let p = rpc::PromptParams {
+        session_id: "a".into(),
+        text: "[Image #1] 무엇?".into(),
+        images: vec![rpc::PromptImage { data: "iVBORw0KGgo=".into(), mime_type: "image/png".into(), name: Some("Image #1".into()) }],
+    };
+    assert_eq!(
+        serde_json::to_string(&p).unwrap(),
+        r#"{"sessionId":"a","text":"[Image #1] 무엇?","images":[{"data":"iVBORw0KGgo=","mimeType":"image/png","name":"Image #1"}]}"#
+    );
+    let ev = r#"{"seq":3,"sessionId":"s","ts":1,"kind":"user_message_chunk","payload":{"content":{"type":"resource_link","uri":"file:///state/sessions/s/images/1.png","name":"Image #1","mimeType":"image/png"}}}"#;
+    let raw: RawEvent = serde_json::from_str(ev).unwrap();
+    let EventBody::UserMessageChunk(c) = raw.typed().unwrap().body else { panic!("사용자 조각") };
+    assert_eq!(
+        c.content,
+        ContentBlock::ResourceLink(ResourceLink { uri: "file:///state/sessions/s/images/1.png".into(), name: "Image #1".into(), mime_type: Some("image/png".into()) })
+    );
+    assert!(rpc::PROMPT_IMAGE_TYPES.contains(&"image/webp"));
+}
+
 /// 토큰 (porchr#28): 턴의 몫은 `turn_ended` `tokens`, 세션의 합은 `SessionInfo.tokens`. 칸 이름은 camelCase, 비용을 모르면·본 고리만이
 /// 아니면 빠진다. 칸이 없는 옛 줄도 읽는다
 #[test]

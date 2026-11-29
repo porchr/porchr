@@ -6,6 +6,23 @@ _version: 2
 adapter.history_unsupported:
   en: "the %{agent} adapter cannot read the agent's own session records"
   ko: "%{agent} 어댑터는 에이전트 자기 기록을 읽지 못한다"
+adapter.images_unsupported:
+  en: "this agent adapter cannot send images"
+  ko: "이 에이전트 어댑터는 그림을 보내지 못한다"
+
+# ── images.rs ──
+images.unsupported_type:
+  en: "image %{n}: %{mime} is not an accepted type (%{types})"
+  ko: "그림 %{n}: 받는 형식(%{types})이 아니다: %{mime}"
+images.too_big:
+  en: "image %{n} is over the %{max} MiB limit"
+  ko: "그림 %{n}: 한도 %{max} MiB를 넘는다"
+images.not_base64:
+  en: "image %{n}: data is not base64 (standard alphabet, with = padding): %{error}"
+  ko: "그림 %{n}: data가 base64(표준 알파벳, = 채움)가 아니다: %{error}"
+images.type_mismatch:
+  en: "image %{n}: the bytes are not %{mime} (their header says %{found})"
+  ko: "그림 %{n}: 바이트가 mimeType과 다르다 (mimeType %{mime}, 바이트 머리로는 %{found})"
 
 # ── rpc.rs ──
 rpc.conn_error:
@@ -163,6 +180,9 @@ hub.session_ambiguous:
 hub.busy:
   en: "a turn is running; send after it ends"
   ko: "턴이 도는 중이다. 끝난 뒤에 보낸다"
+hub.images_write_failed:
+  en: "could not write the prompt's images to the session folder: %{error}"
+  ko: "질문의 그림을 세션 폴더에 쓰지 못했다: %{error}"
 hub.mode_no_cycle:
   en: "%{agent} has no next permission mode: give the mode"
   ko: "%{agent}에는 다음 권한 모드가 없다: 모드를 줘야 한다"

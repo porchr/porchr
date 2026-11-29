@@ -131,6 +131,9 @@ enum Cmd {
         // 질문
         #[arg(required = true, num_args = 1.., help = t!("help.prompt.text").into_owned())]
         text: Vec<String>,
+        // 질문에 붙일 그림 파일 (여러 번 써도 된다. 붙인 차례대로 Image #1, Image #2 …). 형식은 파일 머리로 (png·jpeg·gif·webp)
+        #[arg(long = "image", value_name = "PATH", help = t!("help.prompt.image").into_owned())]
+        images: Vec<PathBuf>,
         // 턴이 끝날 때까지 이벤트를 보여 준다
         #[arg(long, help = t!("help.prompt.wait").into_owned())]
         wait: bool,
@@ -420,7 +423,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Ls => cmd_ls(&paths).await,
         Cmd::Setup { agent, permission_mode, keymap } => cmd_setup(&paths, agent, permission_mode, keymap).await,
-        Cmd::Prompt { session, text, wait, json } => cmd_prompt(&paths, session, text.join(" "), wait, json).await,
+        Cmd::Prompt { session, text, images, wait, json } => cmd_prompt(&paths, session, text.join(" "), &images, wait, json).await,
         Cmd::Events { session, after, follow, text } => cmd_events(&paths, session, after, follow, text).await,
         Cmd::Send { session, text, from } => cmd_send(&paths, session, text.join(" "), from).await,
         Cmd::Handoff { session, report, file, last, next, step, agent } => cmd_handoff(&paths, session, report, file, last, next, step, agent).await,
@@ -993,7 +996,32 @@ async fn cmd_setup(paths: &Paths, agent: String, choice: Option<String>, keymap:
     Ok(())
 }
 
-async fn cmd_prompt(paths: &Paths, session: String, text: String, wait: bool, json_out: bool) -> Result<()> {
+/// `porchr prompt --image`: 파일마다 그림 하나. 형식은 바이트 머리로 보고(코어가 받는 형식만), 바이트 그대로 base64로, 이름은 차례대로
+/// `Image #k`. 코어에 보내기 전에 읽는다 (못 읽거나 그림이 아니면 질문을 보내지 않는다)
+fn read_prompt_images(files: &[PathBuf]) -> Result<Vec<porchr_proto::rpc::PromptImage>> {
+    use base64::Engine;
+    let max = porchr_proto::rpc::PROMPT_IMAGE_MAX_BYTES;
+    let mut images = vec![];
+    for (i, f) in files.iter().enumerate() {
+        let read_failed = || t!("cli.prompt.image_read_failed", path = f.display()).into_owned();
+        if fs::metadata(f).with_context(read_failed)?.len() > max as u64 {
+            bail!("{}", t!("cli.prompt.image_too_big", path = f.display(), max = max / (1024 * 1024)));
+        }
+        let bytes = fs::read(f).with_context(read_failed)?;
+        let Some(mime) = porchr_core::images::sniff(&bytes) else {
+            bail!("{}", t!("cli.prompt.image_unknown_type", path = f.display(), types = porchr_proto::rpc::PROMPT_IMAGE_TYPES.join(", ")));
+        };
+        images.push(porchr_proto::rpc::PromptImage {
+            data: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            mime_type: mime.into(),
+            name: Some(format!("Image #{}", i + 1)),
+        });
+    }
+    Ok(images)
+}
+
+async fn cmd_prompt(paths: &Paths, session: String, text: String, image_files: &[PathBuf], wait: bool, json_out: bool) -> Result<()> {
+    let images = read_prompt_images(image_files)?;
     let mut c = connect_named(paths, true).await?;
     let mut sid = session;
     if wait {
@@ -1002,7 +1030,7 @@ async fn cmd_prompt(paths: &Paths, session: String, text: String, wait: bool, js
             c.call_as(method::EVENTS_SUBSCRIBE, SubscribeParams { session_id: sid.clone(), after_seq: None }).await?;
         sid = r.session_id;
     }
-    let r: PromptResult = c.call_as(method::SESSION_PROMPT, PromptParams { session_id: sid.clone(), text }).await?;
+    let r: PromptResult = c.call_as(method::SESSION_PROMPT, PromptParams { session_id: sid.clone(), text, images }).await?;
     if !wait {
         println!("turn {}", r.turn_id);
         return Ok(());
@@ -1471,6 +1499,34 @@ mod daemon_tests {
         std::os::unix::fs::symlink(dir.join("없는 곳"), &sock).unwrap();
         let _held = claim_socket(&sock).unwrap();
         assert!(std::fs::symlink_metadata(&sock).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod prompt_image_tests {
+    use super::read_prompt_images;
+    use base64::Engine;
+
+    /// `porchr prompt --image`: 형식은 파일 머리로, 바이트 그대로 base64, 이름은 차례대로. 그림이 아니거나 못 읽으면 보내지 않는다
+    #[test]
+    fn image_files_become_prompt_images_in_order() {
+        let dir = std::env::temp_dir().join(format!("porchr-prompt-images-{}-{}", std::process::id(), porchr_core::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (png, gif) = (b"\x89PNG\r\n\x1a\n\0\0".as_slice(), b"GIF89a\x01\x00".as_slice());
+        // 확장자는 보지 않는다
+        std::fs::write(dir.join("a.gif"), png).unwrap();
+        std::fs::write(dir.join("b"), gif).unwrap();
+        std::fs::write(dir.join("note.txt"), "글").unwrap();
+        let images = read_prompt_images(&[dir.join("a.gif"), dir.join("b")]).unwrap();
+        let got: Vec<(&str, &str, Vec<u8>)> = images
+            .iter()
+            .map(|i| (i.mime_type.as_str(), i.name.as_deref().unwrap(), base64::engine::general_purpose::STANDARD.decode(&i.data).unwrap()))
+            .collect();
+        assert_eq!(got, [("image/png", "Image #1", png.to_vec()), ("image/gif", "Image #2", gif.to_vec())]);
+        assert!(read_prompt_images(&[dir.join("a.gif"), dir.join("note.txt")]).is_err(), "그림이 아닌 파일");
+        assert!(read_prompt_images(&[dir.join("없는 파일")]).is_err());
+        assert!(read_prompt_images(&[]).unwrap().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

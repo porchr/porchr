@@ -67,6 +67,9 @@ help.prompt.session:
 help.prompt.text:
   en: "The prompt"
   ko: "질문"
+help.prompt.image:
+  en: "Attach an image file to the prompt (repeatable; named Image #1, Image #2 … in order). The type comes from the file's header: png, jpeg, gif or webp, up to 32 MiB. The bytes go to the agent as they are"
+  ko: "질문에 그림 파일을 붙인다 (여러 번 써도 된다. 붙인 차례대로 Image #1, Image #2 …). 형식은 파일 머리로: png·jpeg·gif·webp, 32 MiB까지. 바이트 그대로 에이전트에 간다"
 help.prompt.wait:
   en: "Show events until the turn ends"
   ko: "턴이 끝날 때까지 이벤트를 보여 준다"
@@ -519,6 +522,15 @@ cli.setup.bad_number:
 cli.setup.saved:
   en: "saved %{choice}. New sessions use it (sessions already started stay as they are)"
   ko: "%{choice}(으)로 남겼다. 새 세션부터 쓴다 (이미 띄운 세션은 그대로)"
+cli.prompt.image_read_failed:
+  en: "could not read the image %{path}"
+  ko: "그림을 읽지 못했다: %{path}"
+cli.prompt.image_too_big:
+  en: "the image %{path} is over the %{max} MiB limit"
+  ko: "그림 %{path}: 한도 %{max} MiB를 넘는다"
+cli.prompt.image_unknown_type:
+  en: "%{path} is not an image porchr can attach (%{types})"
+  ko: "%{path}: 붙일 수 있는 그림(%{types})이 아니다"
 cli.prompt.ask_permission:
   en: "Allow? [y/N] (the agent keeps waiting even if you leave with Ctrl+C)"
   ko: "허용할까요? [y/N] (Ctrl+C로 나가도 에이전트는 기다린다)"
@@ -569,6 +581,9 @@ cli.reindex.done:
   ko: "색인을 다시 만들었다: 세션 %{n}개 (%{path})"
 
 # ── 이벤트 요약·검색 줄·setup (text.rs) ─────────
+text.user_image:
+  en: "> [image] %{name} (%{mime}) %{uri}"
+  ko: "> [그림] %{name} (%{mime}) %{uri}"
 text.subagent_message:
   en: "[subagent message] %{text}"
   ko: "[서브에이전트 글] %{text}"

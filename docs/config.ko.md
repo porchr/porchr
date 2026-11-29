@@ -402,7 +402,7 @@ input = "show"
 theme = "catppuccin-mocha"
 # Nerd Font가 있는 터미널에서만
 icons = "nerd"
-# true면 테마 바탕색을 칠하지 않는다 (터미널의 배경 투명도가 보이게)
+# true면 테마 바탕색을 칠하지 않는다 (터미널의 배경 투명도가 보이게). "all"이면 떠 있는 창 바탕도
 transparent = false
 # 대화 창 링크의 OSC 8: "auto"(터미널을 본다), "always", "never"
 hyperlinks = "auto"

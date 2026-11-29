@@ -402,7 +402,7 @@ input = "show"
 theme = "catppuccin-mocha"
 # Only in a terminal with a Nerd Font
 icons = "nerd"
-# true: don't paint the theme's background (so the terminal's background opacity shows)
+# true: don't paint the theme's background (so the terminal's background opacity shows). "all": floating windows' too
 transparent = false
 # OSC 8 links in the conversation pane: "auto" (by terminal), "always", "never"
 hyperlinks = "auto"

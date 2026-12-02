@@ -55,7 +55,7 @@ PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션�
 ```
 
 - **언제 돌리나: Claude Code를 올린 뒤, 공개·릴리스 전 점검 때.** 구독 사용량을 쓰므로 사람이 직접 돌릴 때만 (CI와 `e2e_fake.sh`는 부르지 않는다)
-- 끝에 실제 claude 프로세스·턴(result)·API 요청(대화 기록의 `api-request` 줄, 모델마다)·제목 묻기 수를 적는다. Claude Code 2.1.334에서 장면 전부(peer 빼고) 한 번: 프로세스 15·턴 19·API 요청 21 (haiku 14·sonnet 7)·제목 10
+- 끝에 실제 claude 프로세스·턴(result)·API 요청(대화 기록의 `api-request` 줄, 모델마다)·제목 묻기 수를 적는다. Claude Code 2.1.334에서 잰 것: 장면 전부(peer 빼고) 한 번 프로세스 15·턴 19·API 요청 21 (haiku 14·sonnet 7)·제목 10, 그 뒤 늘린 rewind 장면은 혼자 프로세스 3·턴 3·API 요청 3 (sonnet), peer 장면과 mode 장면을 같이 프로세스 7(+ 보내는 `claude -p` 하나)·턴 7·API 요청 11
 - 장면: `spec`(agent spec: 띄울 때 `--model`·`--effort`, `set_model`·`apply_flag_settings`·`get_settings`, 대화 기록으로 실제 API에 간 모델·effort) `mode`(권한 모드: 다음 모드·건너뛰기·이어 띄우기·bypass) `title`(세션 제목·`rename_session`) `files`(@ 후보의 기준 폴더와 에이전트 셸의 `cd`) `history`(porchr 밖 대화 목록·다른 곳에서 열림·fork·이어받기) `usage`(`rate_limit_event`) `rewind`(멈춘 턴 되감기) `peer`. 무엇을 맞대는지는 스크립트 머리 주석
 - 모델은 haiku·effort low (시험 설정 파일). spec 장면은 잠깐 sonnet·medium, rewind 장면은 sonnet·high (글을 쓰기 전에 오래 생각해야 그사이 멈출 수 있다)
 - `peer`는 `PORCHR_REAL_PEER=1`일 때만: 보내는 `claude -p`가 이 컴퓨터의 Claude 세션 목록(`ListAgents`)에서 이름으로 받는 세션을 고른다 (사용자의 다른 세션도 그 목록에 있다)

@@ -24,7 +24,8 @@
 #   history  porchr 밖 대화: 목록(agent-sessions), 다른 곳에서 열림(sessions/<pid>.json), fork 이어받기(export_conversation 앞 대화,
 #            --resume --fork-session --session-id), 이어받기(--resume), porchr fork
 #   usage    rate_limit_event → 구독 사용량 (porchr usage)
-#   rewind   멈춘 턴 되감기: 되돌림 uuid로 rewind_conversation, turn_rewound, 다음 턴이 그 글을 모른다
+#   rewind   멈춘 턴 되감기: 되돌림 uuid로 rewind_conversation, turn_rewound, 다음 턴이 그 글을 모른다 (닫고 이어 띄운 뒤에도),
+#            export_conversation은 되감은 갈래만, 첫 글을 되감은 대화의 목록 첫 글
 #   peer     다른 Claude 세션이 SendMessage로 보낸 글: 되돌림 origin.kind = "peer", command_lifecycle. PORCHR_REAL_PEER=1일 때만 (보내는
 #            claude가 이 컴퓨터의 Claude 세션 목록을 보고 이름으로 고른다: 사용자의 다른 세션이 그 목록에 있다)
 #
@@ -134,6 +135,23 @@ def info(sid):
 def events(sid):
     out = subprocess.run([BIN, "events", sid], capture_output=True, text=True, check=True).stdout
     return [json.loads(l) for l in out.splitlines() if l.strip()]
+
+
+REMOVED_COUNTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "removed-counts.jsonl")
+
+
+def session_counts(sid):
+    """그 세션의 claude 프로세스(agent_launch)·턴(원본 result)·제목 묻기 수"""
+    turns = titles = 0
+    for r in raw(sid):
+        m = r.get("msg")
+        if not isinstance(m, dict):
+            continue
+        if r.get("dir") == "out" and m.get("type") == "result":
+            turns += 1
+        if r.get("dir") == "in" and m.get("type") == "control_request" and m["request"].get("subtype") == "generate_session_title":
+            titles += 1
+    return {"processes": len(launches(sid)), "turns": turns, "titles": titles}
 
 
 def raw(sid):
@@ -291,20 +309,16 @@ def cmd(args):
         print(json.dumps(pid_json(args[1]), ensure_ascii=False))
     elif c == "transcript":
         print(transcript(args[1]) or "")
+    elif c == "keep_count":
+        # 세션을 휴지통으로 보내기 전에 그 셈을 남긴다 (끝 셈은 목록의 세션만 읽는다)
+        with open(REMOVED_COUNTS, "a", encoding="utf-8") as f:
+            f.write(json.dumps(session_counts(args[1])) + "\n")
     elif c == "count":
-        # 끝 셈: 시험 코어의 세션 전부 (원본·이벤트)와 이 시험 폴더의 Claude Code 대화 기록
-        procs = turns = titles = 0
-        for i in rpc("session.list", {})["result"]:
-            sid = i["sessionId"]
-            procs += len(launches(sid))
-            for r in raw(sid):
-                m = r.get("msg")
-                if not isinstance(m, dict):
-                    continue
-                if r.get("dir") == "out" and m.get("type") == "result":
-                    turns += 1
-                if r.get("dir") == "in" and m.get("type") == "control_request" and m["request"].get("subtype") == "generate_session_title":
-                    titles += 1
+        # 끝 셈: 시험 코어의 세션 전부 (원본·이벤트, 휴지통으로 보낸 것은 보내기 전에 남긴 셈)와 이 시험 폴더의 Claude Code 대화 기록
+        rows = [session_counts(i["sessionId"]) for i in rpc("session.list", {})["result"]]
+        if os.path.exists(REMOVED_COUNTS):
+            rows += [json.loads(l) for l in open(REMOVED_COUNTS, encoding="utf-8") if l.strip()]
+        procs, turns, titles = (sum(r[k] for r in rows) for k in ("processes", "turns", "titles"))
         reqs = {}
         for f in glob.glob(os.path.join(CLAUDE_HOME, "projects", args[1] + "*", "*.jsonl")):
             for l in open(f, encoding="utf-8"):
@@ -587,7 +601,7 @@ scene_usage() {
 
 # ── rewind ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 scene_rewind() {
-  local D S n R OUT
+  local D S n R OUT AGENT FK
   D="$(scene_dir rewind)"
   S="$("$BIN" new --cwd "$D" --permission-mode manual)" || { bad "porchr new"; return; }
   # 글을 쓰기 전에 오래 생각하는 턴이어야 그사이 멈출 수 있다 (haiku·low는 생각 없이 바로 쓰기도 한다): 이 세션만 sonnet·high
@@ -604,6 +618,22 @@ scene_rewind() {
     expect "rewind_conversation 답: rewound true, prefillText = 그 글" 'j and j[-1]["subtype"] == "success" and j[-1]["response"].get("rewound") is True and "lighthouse" in j[-1]["response"].get("prefillText", "")' "$(rc control_answers "$S" rewind_conversation)"
     OUT="$(ask "$S" "Did I ask you for anything before this message in this conversation? Answer with exactly one word: yes or no.")"
     grep -qiw no <<<"$OUT" && ok "되감은 뒤 다음 턴은 그 글을 모른다" || bad "되감은 뒤 다음 턴의 답: $OUT"
+    AGENT="$(rc info "$S" | python3 -I -c 'import json,sys; j=json.load(sys.stdin); print(j.get("agentSessionId") or j["sessionId"])')"
+    # 대화의 첫 글을 되감았다: Claude Code 기록 목록(porchr agent-sessions)의 첫 글에 무엇이 보이나
+    note "첫 글을 되감은 대화의 목록 첫 글: $(cd "$D" && "$BIN" agent-sessions --json | python3 -I -c "import json,sys; print([s.get('firstPrompt') for s in json.load(sys.stdin)['sessions'] if s['agentSessionId'] == '$AGENT'])")"
+    # 닫고 이어 띄운(--resume) 프로세스도 그 글을 모른다
+    "$BIN" close "$S" > /dev/null || bad "porchr close"
+    OUT="$(ask "$S" "Did I ever ask you to write a story in this conversation? Answer with exactly one word: yes or no.")"
+    grep -qiw no <<<"$OUT" && ok "닫고 이어 띄운(--resume) 뒤에도 그 글을 모른다" || bad "이어 띄운 뒤의 답: $OUT"
+    # export_conversation은 되감은 갈래만 내보낸다: 세션을 휴지통으로 보낸 뒤 그 대화를 fork로 이어받아 앞 대화를 본다
+    rc keep_count "$S"
+    "$BIN" rm "$S" > /dev/null || bad "porchr rm"
+    FK="$("$BIN" new --agent-session "$AGENT" --fork 2> "$TMP/rewind.err")" || bad "fork 이어받기: $(cat "$TMP/rewind.err")"
+    if [ -n "$FK" ]; then
+      wait_for 150 '[ "$(rc payloads "$FK" prior_conversation)" != "[]" ]' || true
+      expect "export_conversation은 되감은 갈래만 (그 글은 없고 뒤 질문은 있다)" \
+        'len(j) == 1 and "lighthouse" not in (j[0].get("text") or "") and "write a story" in (j[0].get("text") or "")' "$(rc payloads "$FK" prior_conversation)"
+    fi
   else
     note "되감지 못했다 (에이전트 글이 먼저 왔다): $(rc payloads "$S" turn_ended | cut -c1-200)"
     expect "되감지 못하면 멈춘 턴으로 끝난다" 'any(t.get("stopReason") == "cancelled" for t in j)' "$(rc payloads "$S" turn_ended)"

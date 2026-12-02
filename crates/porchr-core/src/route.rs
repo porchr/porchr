@@ -83,6 +83,13 @@ impl AgentSink for ProcessSink {
                 None
             }
         };
+        // 턴 중에 바꾼 agent spec: 이 턴 끝에 보낸다. 답을 받을 때까지 쉼으로 두지 않는다 (다음 질문이 앞 spec으로 돌지 않게). 턴 끝을
+        // 남기기 전에 정한다. 세션을 가르는 턴은 가르며 정한다 (보낼 것은 프로세스와 같이 새 세션으로 넘어간다: [`Hub::split`])
+        let limited = self.limit.lock().unwrap().is_some();
+        let mut spec = match (&hub, &step) {
+            (Some(h), None | Some(((_, pair::Step::Same | pair::Step::Launch(_) | pair::Step::ForkTook(_)), _))) => h.spec_plan(&target, !limited),
+            _ => None,
+        };
         match step {
             None | Some(((_, pair::Step::Same | pair::Step::Launch(_)), _)) => target.event(body),
             // fork한 대화의 첫 턴 끝: 그 뒤로는 그 대화를 잇는다. 가르지 않는다 (턴 끝을 알리기 전에 적는다: 턴 끝을 본 UI가 대화 id를 안다)
@@ -100,7 +107,7 @@ impl AgentSink for ProcessSink {
                 let _one = target.prompt_lock.lock().unwrap();
                 target.event(body);
                 match &hub {
-                    Some(hub) => hub.split(self, &target, &new_id, trigger.as_deref()),
+                    Some(hub) => spec = hub.split(self, &target, &new_id, trigger.as_deref(), !limited),
                     None => {
                         target.set_agent_session_id(&new_id);
                         target.set_record_mark(Some(0));
@@ -112,6 +119,10 @@ impl AgentSink for ProcessSink {
         let rewinding = rewind.is_some();
         if let (Some(h), Some(plan)) = (&hub, rewind) {
             h.rewind_start(&target, plan);
+        }
+        // 가른 턴: 프로세스가 붙은 세션(가른 새 세션, 가르지 못했으면 그대로)에 보낸다
+        if let (Some(h), Some(gen)) = (&hub, spec) {
+            h.spec_start(&self.target(), gen);
         }
         // 턴 끝 뒤 (잠금을 놓은 뒤): 세션 제목을 질문 때 묻지 못했거나 답을 받지 못했으면 이 턴의 글로 다시 (턴이 끝날
         // 때까지 제어 요청에 답하지 않는 CLI 판도 이름을 얻게, 묻는 중이거나 이미 받았으면 아무것도 하지 않는다), 흐름의 넘기기(승인했으면
@@ -212,5 +223,12 @@ impl AgentSink for ProcessSink {
             return;
         }
         self.target().agent_title_changed(title);
+    }
+
+    fn settings_reported(&self, model: Option<&str>, effort: Option<Option<&str>>) {
+        if self.is_retired() {
+            return;
+        }
+        self.target().settings_reported(model, effort);
     }
 }

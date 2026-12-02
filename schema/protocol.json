@@ -84,6 +84,12 @@
     "PermissionModeSetResult": {
       "$ref": "#/$defs/PermissionModeSetResult"
     },
+    "SpecSetParams": {
+      "$ref": "#/$defs/SpecSetParams"
+    },
+    "SpecSetResult": {
+      "$ref": "#/$defs/SpecSetResult"
+    },
     "ReorderParams": {
       "$ref": "#/$defs/ReorderParams"
     },
@@ -715,6 +721,40 @@
             "payload"
           ],
           "description": "사용자가 멈춘 턴을 에이전트의 대화에서 되감았다 (`session.cancel`의 `allowRewind`). 그 턴의 `turn_ended` 뒤, 다음 턴이 열리기 전에\n온다. 에이전트는 그 글을 모른다. 이벤트·원본 기록은 지우지 않는다 (사용자 글·멈춤도 그대로 남는다). UI는 `promptSeq`의 이벤트부터\n이 이벤트 앞까지에서 그 턴의 대화만(`promptSeq`의 사용자 글, 생각, 빈 글, 멈춤 줄, 턴 끝) 대화 창에서 뺀다. 그 사이에 온 에이전트 CLI의\n다른 출력(표준 에러, 훅 출력 등: claude를 막 띄운 첫 질문이면 띄울 때의 출력이 사용자 글 뒤에 온다)과 porchr 줄은 남긴다. 멈춘\n클라이언트의 입력창이 아직 비었으면 글을 넣는다 (지난 이벤트를 다시 받을 때는 넣지 않는다)"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "available_models"
+            },
+            "payload": {
+              "$ref": "#/$defs/AvailableModels"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ],
+          "description": "에이전트 CLI가 고를 수 있다고 알린 모델 (세션 spec 창의 모델·effort 목록). Claude: 제어 요청 `initialize` 답의 `models[]`.\n코어는 에이전트마다 마지막 목록을 기억해 새 세션을 만들 때 낸다 (아직 띄우지 않은 세션도 고를 수 있게). 에이전트를 띄우면 새 목록이 온다.\n받는 쪽은 그 세션의 마지막 것을 쓴다"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "agent_spec"
+            },
+            "payload": {
+              "$ref": "#/$defs/AgentSpecChanged"
+            }
+          },
+          "required": [
+            "kind",
+            "payload"
+          ],
+          "description": "세션의 agent spec(모델·effort·권한 모드)을 바꿨다 (`session.spec.set`)와 에이전트에 보낸 결과. 제어 요청은 에이전트의 대화 기록에\n남지 않아, 이것으로 어느 턴이 어떤 spec으로 돌았는지 안다. UI는 대화의 한 줄로 그린다 (예: `모델 → opus · effort high (사용자)`)"
         }
       ],
       "description": "이벤트 봉투. `seq`는 세션마다 1부터 늘어나는 정수이고 2^53을 넘지 않는다 (JavaScript 정밀도)."
@@ -2487,7 +2527,7 @@
       "properties": {
         "group": {
           "type": "string",
-          "description": "갈래 이름: `run`(돌리는 데 필요한 것), `session`(세션 id·이어가기), `permission_mode`, `prompt_suggestions`,\n`mcp_config`, `allowed_tools`. 에이전트마다 더할 수 있다"
+          "description": "갈래 이름: `run`(돌리는 데 필요한 것), `session`(세션 id·이어가기), `permission_mode`, `model`, `effort`, `prompt_suggestions`,\n`mcp_config`, `allowed_tools`. 에이전트마다 더할 수 있다"
         },
         "args": {
           "type": "array",
@@ -2504,7 +2544,7 @@
               "type": "null"
             }
           ],
-          "description": "이 갈래의 값을 정한 곳 (`permission_mode`: 세션 옵션·설정 파일·처음 실행 답)"
+          "description": "이 갈래의 값을 정한 곳 (`permission_mode`: 세션 옵션·설정 파일·처음 실행 답, `model`·`effort`: 세션에서 고른 값·설정 파일)"
         }
       },
       "required": [
@@ -2518,12 +2558,12 @@
         {
           "type": "string",
           "const": "session",
-          "description": "세션 옵션 (`porchr new --permission-mode`, `session.create`의 `permissionMode`)"
+          "description": "세션 옵션 (`porchr new --permission-mode`·`--model`·`--effort`, `session.create`의 `permissionMode`·`model`·`effort`, spec 창\n`session.spec.set`), 또는 sub·흐름 단계가 만들 때 물려받은 부모의 세션 옵션"
         },
         {
           "type": "string",
           "const": "config",
-          "description": "설정 파일 (`[claude] default_permission_mode`)"
+          "description": "설정 파일 (`[claude] default_permission_mode`·`default_model`·`default_effort`)"
         },
         {
           "type": "string",
@@ -3073,6 +3113,223 @@
       ],
       "description": "멈춘 턴을 에이전트의 대화에서 되감았다 (`turn_rewound`)"
     },
+    "AvailableModels": {
+      "type": "object",
+      "properties": {
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentModel"
+          },
+          "description": "그 CLI가 준 차례 그대로"
+        }
+      },
+      "required": [
+        "models"
+      ],
+      "description": "에이전트 CLI가 고를 수 있다고 알린 모델 (`available_models`)"
+    },
+    "AgentModel": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "string",
+          "description": "고를 때 넘기는 값 (Claude `value`: `default`·`opus`·`claude-opus-4-8` …, `--model`·`set_model`에 그대로)"
+        },
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "그 CLI가 보이는 이름 (Claude `displayName`)"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "그 CLI가 보이는 설명 (Claude `description`)"
+        },
+        "resolvedModel": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이 값이 가리키는 모델 id (Claude `resolvedModel`). 없으면 모른다"
+        },
+        "supportsEffort": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "effort를 받는가 (Claude `supportsEffort`). 없으면 모른다"
+        },
+        "effortLevels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "이 모델이 받는 effort, 그 CLI의 차례 (Claude `supportedEffortLevels`). 여기 없는 effort는 고를 수 없다"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "description": "에이전트 CLI가 고를 수 있다고 알린 모델 하나 (값은 그 CLI가 준 그대로)"
+    },
+    "AgentSpecChanged": {
+      "type": "object",
+      "properties": {
+        "phase": {
+          "$ref": "#/$defs/SpecPhase"
+        },
+        "spec": {
+          "$ref": "#/$defs/SpecValues",
+          "description": "바꾼 칸만: `requested`는 고른 값, `applied`는 에이전트에 보낸 값, `rejected`는 되돌린 뒤의 spec 값 (되돌린 칸에 값이 없으면 그 칸은\n빠진다: `rejected`에서 빠진 칸은 `failed`로 안다)"
+        },
+        "previous": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecValues"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`requested`: 바꾸기 전 값 (바꾼 칸만, 값이 없던 칸은 빠진다)"
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`requested`: 누가 바꿨나 (`permission_resolved.by`와 같다: \"porchr-ui\", \"porchr-cli\" …). 코어가 남긴 것은 \"core\" ([`SpecPhase::Requested`])"
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`requested`: 모델·effort가 에이전트에 언제 가나 (권한 모드만 바꿨으면 없다: 권한 모드는 바로 간다)"
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecValues"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`applied`: 보낸 뒤 에이전트가 알린 값 (Claude `get_settings`의 `applied.model`·`applied.effort`, 권한 모드는 `set_permission_mode`의 답).\n알리지 않은 칸은 빠진다"
+        },
+        "modelDiffers": {
+          "type": "boolean",
+          "description": "`applied`: 받아들였지만 알린 모델이 spec과 다르다 ([`crate::AgentSpec::model_differs`])"
+        },
+        "effortDiffers": {
+          "type": "boolean",
+          "description": "`applied`: 받아들였지만 알린 effort가 spec과 다르다 ([`crate::AgentSpec::effort_differs`])"
+        },
+        "failed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "`rejected`: 거절한 칸 (`model`·`effort`·`permission_mode`)"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`rejected`: 에이전트 CLI의 거절 글 그대로 (보내지 않았거나 답이 없었으면 porchr의 글)"
+        }
+      },
+      "required": [
+        "phase",
+        "spec"
+      ],
+      "description": "세션의 agent spec을 바꿨다와 그 결과 (`agent_spec`)"
+    },
+    "SpecPhase": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "requested",
+          "description": "사용자가 바꿨다 (`session.spec.set`). 세션의 spec은 이때 바뀐다. 코어도 남긴다 (`by` \"core\"): 턴 끝에 보낼 칸(`turn_end`)을\n보내기 전에 에이전트가 끝났으면 그 칸들을 `next_launch`로 (`spec`은 다음에 띄울 때 넘길 값, spec은 바뀌지 않는다)"
+        },
+        {
+          "type": "string",
+          "const": "applied",
+          "description": "에이전트에 보냈고 받아들였다 (바로, 또는 턴 끝에)"
+        },
+        {
+          "type": "string",
+          "const": "rejected",
+          "description": "에이전트가 거절했다 (모르는 모델 등): spec을 앞 값으로 되돌렸다"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
+        }
+      ],
+      "description": "`agent_spec`의 단계"
+    },
+    "SpecValues": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permissionMode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "spec 칸들의 값 (바꾼 칸만, `agent_spec` 이벤트)"
+    },
+    "SpecDelivery": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "now",
+          "description": "에이전트가 쉬고 있어 바로 보냈다 (그 결과가 `agent_spec`의 `applied`·`rejected`로 뒤따른다)"
+        },
+        {
+          "type": "string",
+          "const": "turn_end",
+          "description": "턴이 도는 중이라 그 턴이 끝나면 다음 질문보다 먼저 보낸다 ([`AgentSpec::pending`]): 한 턴이 한 spec으로 돌게"
+        },
+        {
+          "type": "string",
+          "const": "next_launch",
+          "description": "에이전트가 떠 있지 않다 (띄우기 전, 닫힘): 보내지 않고 다음에 띄울 때 실행 인자로 넘긴다"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
+        }
+      ],
+      "description": "바꾼 모델·effort가 에이전트에 언제 가나"
+    },
     "SessionInfo": {
       "type": "object",
       "properties": {
@@ -3261,6 +3518,17 @@
             }
           ],
           "description": "porchr에서 돈 이 세션의 턴의 토큰 (porchr#28). 아직 센 턴이 없으면 없다. 옛 코어는 보내지 않는다"
+        },
+        "spec": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "이 세션의 agent spec (모델·effort). 정한 것이 없으면 없다 (에이전트 CLI 자기 설정과 모델 기본값을 따른다). 옛 코어는 보내지 않는다"
         }
       },
       "required": [
@@ -3370,6 +3638,60 @@
       ],
       "description": "세션의 토큰 (`SessionInfo.tokens`·`session.json` `tokens`, porchr#28): porchr에서 돈 이 세션의 턴마다 [`TurnTokens`]를 모델마다\n더한 것이다. 이어받은 앞 대화·fork한 앞 대화의 몫은 들지 않는다. `/clear`로 갈린 세션은 따로 센다"
     },
+    "AgentSpec": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "넘기는 모델: 그 CLI가 받는 이름 그대로 (모델 목록의 `value`, Claude `--model`·`set_model`). 없으면 넘기지 않는다"
+        },
+        "modelOrigin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValueOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`model`을 정한 곳"
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "넘기는 effort (Claude `--effort`·설정 `effortLevel`: `low`·`medium`·`high`·`xhigh`·`max`). 없으면 넘기지 않는다"
+        },
+        "effortOrigin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValueOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`effort`를 정한 곳"
+        },
+        "pending": {
+          "type": "boolean",
+          "description": "턴이 도는 동안 바꿔서 아직 에이전트에 보내지 않았다: 그 턴이 끝나면 다음 질문보다 먼저 보낸다 (화면 \"턴 끝에 바뀜\")"
+        },
+        "modelDiffers": {
+          "type": "boolean",
+          "description": "맞대기: 에이전트가 받아들였지만 알린 모델이 spec과 다르다 (바쁠 때의 대체 모델 등). porchr가 다시 덮어쓰지 않는다: 화면은 두 값을 같이\n보인다 (알린 값은 `session_state.model`). 코어가 맞대는 때: 띄울 때·이어 갈 때, spec을 보낸 뒤, 에이전트가 바꿨다는 신호"
+        },
+        "effortDiffers": {
+          "type": "boolean",
+          "description": "맞대기: 에이전트가 받아들였지만 알린 effort가 spec과 다르다 (모델의 effort 상한, 조직 상한 등). 알린 값은 `session_state.effort`"
+        }
+      },
+      "description": "세션의 agent spec: porchr가 이 세션의 에이전트 CLI에 넘기는 모델·effort (권한 모드는 [`SessionInfo::permission_mode`]).\n\n- 무엇이 이기나: 세션에서 고른 값(`session.spec.set`, `session.create`의 `model`·`effort`) → 설정 파일(`[claude] default_model`·\n  `default_effort`) → 없음 (넘기지 않는다: 에이전트 CLI 자기 설정과 모델 기본값을 따른다)\n- 설정 파일 값은 그 세션의 에이전트를 처음 띄울 때 세션에 남는다 (설정 파일을 고치면 아직 띄우지 않은 세션부터 맞는다). 띄우기 전에는\n  띄울 때 쓸 설정 파일 값을 출처 `config`로 보인다\n- sub 세션·흐름 단계는 만들 때 부모의 spec을 물려받는다. 그 뒤 부모를 바꿔도 그대로다\n- 에이전트가 스스로 바꾼 값(바쁠 때의 대체 모델, effort 상한으로 잘린 값)은 넣지 않는다: 이어 갈 때도 spec으로 띄운다"
+    },
     "RpcError": {
       "type": "object",
       "properties": {
@@ -3458,6 +3780,20 @@
             "null"
           ],
           "description": "이 세션을 부모로 sub를 만든다. 앞 4글자 이상이 겹치지 않으면 줄여 써도 된다.\n부모는 main이어야 하고, `cwd`는 부모의 폴더이거나 그 아래여야 한다 (아니면 `BAD_PARENT`)"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "agent spec의 모델 (`porchr new --model`). 없으면 sub는 부모의 것, 아니면 설정 파일의 기본값, 그것도 없으면 넘기지 않는다"
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "agent spec의 effort (`porchr new --effort`). 없으면 `model`과 같은 차례"
         }
       },
       "required": [
@@ -4004,6 +4340,86 @@
         "error"
       ],
       "description": "CLI가 거절한 모드 하나"
+    },
+    "SpecSetParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "앞 4글자 이상이 겹치지 않으면 줄여 써도 된다"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "바꿀 모델 (그 CLI가 받는 이름: 모델 목록 `available_models`의 `value`)"
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "바꿀 effort (그 모델의 `effortLevels` 가운데 하나)"
+        },
+        "permissionMode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "바꿀 권한 모드 (`session.permission_mode.set`의 `mode`와 같다)"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "description": "`session.spec.set`"
+    },
+    "SpecSetResult": {
+      "type": "object",
+      "properties": {
+        "spec": {
+          "$ref": "#/$defs/AgentSpec",
+          "description": "바꾼 뒤 세션의 spec (바로 보냈으면 맞댄 뒤: `modelDiffers`·`effortDiffers`)"
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "모델·effort가 언제 에이전트에 가나 (모델·effort를 바꾸지 않았으면 없다)"
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecValues"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "바로 보냈으면 에이전트가 알린 값 (Claude `get_settings`의 `applied.model`·`applied.effort`)"
+        },
+        "permissionMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionModeSetResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "권한 모드를 바꿨으면 그 결과 (`session.permission_mode.set`과 같다)"
+        }
+      },
+      "required": [
+        "spec"
+      ],
+      "description": "`session.spec.set`의 결과"
     },
     "ReorderParams": {
       "type": "object",
@@ -6149,6 +6565,20 @@
             "null"
           ],
           "description": "에이전트 기록을 읽지 못해 그 세션의 시작 폴더를 모를 때 쓸 폴더 (절대 경로). `agentSession`이 그 CLI의 id일 때만 쓴다 (이름은 기록을\n읽어야 맞댄다). 기록에서 찾으면 쓰지 않는다"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이어받은 세션의 모델 (`session.create`의 `model`과 같다: 세션에서 고른 값, 출처 `session`, 이어 띄울 때 넘긴다). 없으면 새 세션처럼\n설정 파일 → 없음 (넘기지 않으면 그 CLI는 그 대화가 마지막으로 쓴 모델로 잇는다)"
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이어받은 세션의 effort (`session.create`의 `effort`와 같다)"
         }
       },
       "required": [

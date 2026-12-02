@@ -25,8 +25,17 @@
 - 받은 argv를 PORCHR_FAKE_ARGV_LOG에, 막혀야 할 환경 변수가 새어 들어왔으면 PORCHR_FAKE_ENV_LOG에 남긴다
 - 표준 출력에 쓴 줄을 PORCHR_FAKE_OUT_LOG에 그대로 남긴다 (원본이 바이트까지 같은지)
 - PORCHR_FAKE_ACCOUNT_EMAIL이 있으면 initialize 답의 계정 이메일을 그것으로 (라벨·색인에 베끼지 않는지)
-- 제어 요청 get_settings에는 진짜처럼 `applied.effort`가 든 답을 한다 (값은 PORCHR_FAKE_EFFORT, 기본 high).
-  user 메시지가 `/effort 값`이면 녹화의 턴을 쓰지 않고 진짜처럼 effort를 바꾸고 로컬 명령 답·result를 낸다
+- 제어 요청 get_settings에는 진짜처럼 `applied.model`·`applied.effort`가 든 답을 한다 (effort는 `--effort`, 없으면 PORCHR_FAKE_EFFORT,
+  기본 high). user 메시지가 `/effort 값`이면 녹화의 턴을 쓰지 않고 진짜처럼 effort를 바꾸고 로컬 명령 답·result를 낸다
+- 모델·effort는 진짜(Claude Code 2.1.33x)처럼: `--model`은 initialize 답 `models[]`의 `value`를 `resolvedModel`로 풀고,
+  `--model`·제어 요청 `set_model`·`/model 값`으로 정한 모델은 get_settings `applied.model`과 그 뒤 init의 `model`이 된다 (정하지 않으면
+  녹화의 첫 init). `set_model {model}`은 푼 모델로 `{"model"}` 답, 목록에 없으면 `Model '…' not found`(`not_found`) 오류,
+  model이 없으면 기본(`default`)으로. 이 프로세스가 턴을 끝낸 뒤의 `set_model`은 답보다 먼저 `/model` 로컬 명령 기록 줄을 낸다
+  (`isReplay`, `local_command_run {"command":"model","args":<보낸 이름>}`, 글 ``<local-command-stdout>Set model to `<이름> (<푼 id>)`</local-command-stdout>``).
+  `apply_flag_settings {settings}`는 늘 success(답 본문 없음)이고 `effortLevel`이 아는 단계면
+  고른 effort를, null이면 고른 것을 지우고(기본), 모르는 단계는 무시한다. settings가 객체가 아니면 오류.
+  알리는 effort(`applied.effort`)는 고른 effort를 지금 모델에 맞춘 것: 모델이 effort를 지원하지 않으면 null,
+  그 모델의 `supportedEffortLevels`에 없는 단계는 그 아래 단계로 (진짜 sonnet-4-6의 xhigh → high)
 - PORCHR_FAKE_ODD_LINES가 있으면 띄우자마자 표준 출력에 UTF-8이 아닌 줄·빈 줄·CRLF 줄, 표준 에러에 UTF-8이 아닌 줄을 쓴다
 - 진짜처럼 내는 줄의 `session_id`는 argv의 대화 id(`--session-id`·`--resume`)다 (녹화의 id가 아니라)
 - user 메시지가 `/clear`(`/reset`·`/new`)이면 녹화의 턴을 쓰지 않고 진짜처럼 새 대화를 연다 (Claude Code 2.1.319 녹화 모양):
@@ -192,8 +201,13 @@ def out(m):
     # 진짜 claude처럼 system/init은 지금 모드를 알린다 (녹음의 모드가 아니다. 코어가 이 값을 다시 띄울 때 잇는다)
     if m.get("type") == "system" and m.get("subtype") == "init" and "permissionMode" in m:
         m = {**m, "permissionMode": MODE[0]}
+    # 정한 모델(--model·set_model·/model)이 있으면 init도 그 모델 (진짜처럼)
+    if m.get("type") == "system" and m.get("subtype") == "init" and CUR_MODEL[0]:
+        m = {**m, "model": CUR_MODEL[0]}
     if m.get("type") == "result" and not m.get("is_error") and isinstance(m.get("result"), str):
         record_reply(m["result"])
+    if m.get("type") == "result":
+        TURNED[0] = True
     line = json.dumps(m, ensure_ascii=False)
     # 세션 제목 답은 다른 스레드가 쓴다 (stdin_reader): 줄이 섞이지 않게
     with OUT_LOCK:
@@ -313,7 +327,7 @@ def context_usage_answer():
     return {"categories": [{"id": "system_prompt", "name": "System prompt", "tokens": 2657, "color": "promptBorder", "kind": "used"},
                            {"id": "free_space", "name": "Free space", "tokens": window - total, "color": "promptBorder", "kind": "free"}],
             "totalTokens": total, "maxTokens": window, "rawMaxTokens": window, "autocompactSource": "model-default",
-            "percentage": round(total / window * 100), "gridRows": [], "model": MODEL, "memoryFiles": [], "mcpTools": [], "agents": [],
+            "percentage": round(total / window * 100), "gridRows": [], "model": current_model(), "memoryFiles": [], "mcpTools": [], "agents": [],
             "autoCompactThreshold": window - 33000, "isAutoCompactEnabled": True, "apiUsage": None}
 
 
@@ -648,6 +662,47 @@ def set_name(title):
             f.write(title)
 
 
+# 모델: 정한 모델 (--model·set_model·/model, 푼 이름). None이면 녹화의 첫 init (MODEL)
+CUR_MODEL = [None]
+# 이 프로세스가 턴을 끝낸 적이 있나 (첫 턴 뒤의 set_model은 /model 기록을 남긴다)
+TURNED = [False]
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+
+
+def model_list():
+    return initialize_response(CTX["fixture"]).get("models") or []
+
+
+def resolve_model(name):
+    """별칭(`value`) → `resolvedModel`, 목록의 풀린 이름이면 그대로. 모르면 None"""
+    for x in model_list():
+        if name == x.get("value"):
+            return x.get("resolvedModel") or name
+    for x in model_list():
+        if name == x.get("resolvedModel"):
+            return name
+    return None
+
+
+def current_model():
+    return CUR_MODEL[0] or MODEL
+
+
+def applied_effort():
+    """고른 effort를 지금 모델에 맞춘 값 (진짜처럼: 지원하지 않으면 None, 없는 단계는 그 아래로)"""
+    want = CTX["effort"][0]
+    info = next((x for x in model_list() if x.get("resolvedModel") == current_model()), None)
+    if info is None or want is None:
+        return want
+    if not info.get("supportsEffort"):
+        return None
+    levels = info.get("supportedEffortLevels") or []
+    if want in levels or want not in EFFORT_LEVELS:
+        return want
+    lower = [lv for lv in levels if lv in EFFORT_LEVELS and EFFORT_LEVELS.index(lv) < EFFORT_LEVELS.index(want)]
+    return lower[-1] if lower else (levels[0] if levels else None)
+
+
 # control()이 쓰는 것 (main이 채운다): 녹화 파일, MCP 서버, effort, 한도 설정
 CTX = {"fixture": "", "servers": [], "effort": ["high"], "limit": None}
 
@@ -664,7 +719,38 @@ def control(m):
         reply_ok(m, {"mcpServers": [{"name": s.name, "status": "connected"} for s in servers]})
     elif sub == "get_settings":
         reply_ok(m, {"effective": {"model": "opus"}, "sources": [{"source": "userSettings", "settings": {"model": "opus", **((limit or {}).get("settings") or {})}}],
-                     "applied": {"model": MODEL, "effort": effort[0], "advisor": None}})
+                     "applied": {"model": current_model(), "effort": applied_effort(), "advisor": None}})
+    elif sub == "set_model":
+        name = req.get("model", "default")
+        resolved = resolve_model(name) if isinstance(name, str) else None
+        if not isinstance(name, str):
+            out({"type": "control_response", "response": {"subtype": "error", "request_id": m.get("request_id"), "error": "set_model: model must be a string",
+                                                          "error_code": "invalid_request", "model": current_model()}})
+        elif resolved is None:
+            out({"type": "control_response", "response": {"subtype": "error", "request_id": m.get("request_id"), "error": f"Model '{name}' not found",
+                                                          "error_code": "not_found", "model": current_model()}})
+        else:
+            CUR_MODEL[0] = resolved
+            # 진짜(2.1.334)처럼 첫 턴 뒤면 /model 로컬 명령 기록: 그 출력을 되돌림 줄로 답보다 먼저 (다음 사용자 글 앞에 붙어 모델에게 간다)
+            if TURNED[0]:
+                said = f"{name} ({resolved})" if name != resolved else resolved
+                out({"type": "user", "message": {"role": "user", "content": f"<local-command-stdout>Set model to `{said}`</local-command-stdout>"},
+                     "session_id": "fake", "parent_tool_use_id": None, "uuid": str(uuid.uuid4()),
+                     "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), "isReplay": True,
+                     "local_command_run": {"command": "model", "args": name}})
+            reply_ok(m, {"model": resolved})
+    elif sub == "apply_flag_settings":
+        settings = req.get("settings")
+        if not isinstance(settings, dict):
+            reply_err(m, f"apply_flag_settings requires `settings` to be an object, got {type(settings).__name__.replace('str', 'string')}")
+        else:
+            if "effortLevel" in settings:
+                level = settings["effortLevel"]
+                if level is None:
+                    effort[0] = os.environ.get("PORCHR_FAKE_EFFORT", "high")
+                elif level in EFFORT_LEVELS:
+                    effort[0] = level
+            reply_ok(m)
     elif sub == "initialize":
         reply_ok(m, {**initialize_response(fixture), "current_permission_mode": MODE[0]})
     elif sub == "file_suggestions":
@@ -977,9 +1063,11 @@ def main():
     turns = load_turns(fixture)
     servers = start_mcp()
     threading.Thread(target=stdin_reader, daemon=True).start()
-    effort = [os.environ.get("PORCHR_FAKE_EFFORT", "high")]
+    effort = [arg_of("--effort") or os.environ.get("PORCHR_FAKE_EFFORT", "high")]
     limit = json.loads(os.environ.get("PORCHR_FAKE_LIMIT") or "null")
     CTX.update(fixture=fixture, servers=servers, effort=effort, limit=limit)
+    if arg_of("--model"):
+        CUR_MODEL[0] = resolve_model(arg_of("--model")) or arg_of("--model")
     # 다른 곳에서 붙인 이름: --resume으로 뜨면 턴 없이 알린다 (진짜처럼)
     name_dir = os.environ.get("PORCHR_FAKE_NAME_DIR")
     if name_dir and "--resume" in sys.argv:
@@ -1027,6 +1115,14 @@ def main():
             set_name(name)
             out({"type": "assistant", "message": {"id": "fake-rename", "role": "assistant", "content": [{"type": "text", "text": f"Session renamed to: {name}"}]}})
             out({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "result": f"Session renamed to: {name}"})
+        elif m.get("type") == "user" and text.startswith("/model "):
+            name = text.split()[1]
+            resolved = resolve_model(name)
+            if resolved:
+                CUR_MODEL[0] = resolved
+            said = f"Set model to {resolved}" if resolved else f"Model '{name}' not found"
+            out({"type": "assistant", "message": {"id": "fake-model", "role": "assistant", "content": [{"type": "text", "text": said}]}})
+            out({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "result": said})
         elif m.get("type") == "user" and text.startswith("/effort "):
             effort[0] = text.split()[1]
             out({"type": "assistant", "message": {"id": "fake-effort", "role": "assistant", "content": [{"type": "text", "text": f"Set effort level to {effort[0]} (this session only)"}]}})

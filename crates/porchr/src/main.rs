@@ -17,7 +17,7 @@ use porchr_core::adapter::AgentAdapter;
 use porchr_core::index::{Index, NoIndex};
 use porchr_core::{hub, plog, rpc};
 use porchr_proto::rpc::{
-    method, notify, BoardResult, CreateParams, CreateResult, DeleteResult, ElicitationRespondParams, ElicitationRespondResult, PermissionRespondParams,
+    method, notify, AdoptParams, BoardResult, CreateParams, CreateResult, DeleteResult, ElicitationRespondParams, ElicitationRespondResult, PermissionRespondParams,
     PermissionRespondResult, PromptParams, PromptResult, RenameParams, SearchKind, SearchParams, SearchResult, SessionRef, SubscribeParams, SubscribeResult,
     FolderOrder,
 };
@@ -93,6 +93,12 @@ enum Cmd {
         // 이 세션(main)의 sub로 만든다
         #[arg(long, value_name = "SESSION", help = t!("help.new.parent").into_owned())]
         parent: Option<String>,
+        // 이 세션의 에이전트에 넘길 모델 (그 CLI가 받는 이름: Claude `--model`). 안 주면 설정 파일 default_model → 없음(그 CLI 설정)
+        #[arg(long, help = t!("help.new.model").into_owned())]
+        model: Option<String>,
+        // 이 세션의 에이전트에 넘길 effort (Claude low, medium, high, xhigh, max). 안 주면 설정 파일 default_effort → 없음
+        #[arg(long, help = t!("help.new.effort").into_owned())]
+        effort: Option<String>,
         // porchr 밖의 에이전트 세션을 이어받는다: id나 그 CLI가 그 이름으로 여는 이름. 폴더는 그 세션을 시작한 폴더
         #[arg(long, value_name = "ID|NAME", conflicts_with = "parent", help = t!("help.new.agent_session").into_owned())]
         agent_session: Option<String>,
@@ -408,10 +414,11 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Daemon => run_daemon(paths).await,
         Cmd::Status { json } => cmd_status(&paths, json).await,
         Cmd::Stop => cmd_stop(&paths).await,
-        Cmd::New { agent_session: Some(key), agent, permission_mode, fork, cwd, .. } => {
+        Cmd::New { agent_session: Some(key), agent, permission_mode, fork, cwd, model, effort, .. } => {
             // 기록을 읽지 못할 때만 쓰는 시작 폴더 (절대 경로로)
             let cwd = cwd.map(|c| fs::canonicalize(&c).with_context(|| t!("cli.no_folder", path = c.display()))).transpose()?;
-            cmd_adopt(&paths, agent, key, fork, permission_mode, cwd.map(|c| c.to_string_lossy().into_owned())).await
+            let cwd = cwd.map(|c| c.to_string_lossy().into_owned());
+            cmd_adopt(&paths, AdoptParams { agent, agent_session: key, fork, permission_mode, cwd, model, effort }).await
         }
         Cmd::AgentSessions { all, json, agent } => cmd_agent_sessions(&paths, agent, all, json).await,
         Cmd::Fork { session } => {
@@ -420,12 +427,19 @@ async fn run(cli: Cli) -> Result<()> {
             println!("{}", r.session_id);
             Ok(())
         }
-        Cmd::New { cwd, agent, permission_mode, parent, .. } => {
+        Cmd::New { cwd, agent, permission_mode, parent, model, effort, .. } => {
             let cwd = cwd.unwrap_or_else(|| PathBuf::from("."));
             let cwd = fs::canonicalize(&cwd).with_context(|| t!("cli.no_folder", path = cwd.display()))?;
             let mut c = Client::connect(&paths, true).await?;
             let r: CreateResult = c
-                .call_as(method::SESSION_CREATE, CreateParams { agent, cwd: cwd.to_string_lossy().into_owned(), permission_mode, parent_session_id: parent })
+                .call_as(method::SESSION_CREATE, CreateParams {
+                    agent,
+                    cwd: cwd.to_string_lossy().into_owned(),
+                    permission_mode,
+                    parent_session_id: parent,
+                    model,
+                    effort,
+                })
                 .await?;
             println!("{}", r.session_id);
             Ok(())
@@ -741,10 +755,10 @@ async fn cmd_stop(paths: &Paths) -> Result<()> {
 
 /// `porchr new --agent-session`. 이어받았으면 새 세션 id. 이미 가진 porchr 세션이 있으면 그 세션 id를 찍고 종료 코드 3,
 /// porchr 밖에서 열려 있으면 어디서와 고를 것을 알리고 종료 코드 4 (둘 다 아무것도 만들지 않았다)
-async fn cmd_adopt(paths: &Paths, agent: String, key: String, fork: bool, permission_mode: Option<String>, cwd: Option<String>) -> Result<()> {
-    use porchr_proto::rpc::{AdoptParams, AdoptResult, AdoptStatus};
+async fn cmd_adopt(paths: &Paths, params: AdoptParams) -> Result<()> {
+    use porchr_proto::rpc::{AdoptResult, AdoptStatus};
     let mut c = Client::connect(paths, true).await?;
-    let r: AdoptResult = c.call_as(method::SESSION_ADOPT, AdoptParams { agent, agent_session: key, fork, permission_mode, cwd }).await?;
+    let r: AdoptResult = c.call_as(method::SESSION_ADOPT, params).await?;
     match r.status {
         AdoptStatus::Adopted | AdoptStatus::Forked => {
             println!("{}", r.session_id.unwrap_or_default());
@@ -1623,6 +1637,7 @@ mod ls_tests {
             flow_step_name: None,
             deleting: false,
             tokens: None,
+            spec: None,
         }
     }
 

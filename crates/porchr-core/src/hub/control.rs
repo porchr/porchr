@@ -116,14 +116,21 @@ impl Hub {
     /// 때부터라 답 없는 CLI에 여러 번 눌러도 모두 [`MODE_WAIT`] 안에 끝난다. 프로세스가 없으면 띄운 뒤 바꾼다 (질문 없이 띄운다: 첫 질문 전에
     /// 모드를 고르는 흐름). 바꾼 모드는 CLI가 알리면 세션에 남고, 이어가기로 다시 띄울 때 그 모드로 뜬다 (`Session::changed_permission_mode`)
     pub async fn permission_mode_set(&self, s: &Arc<Session>, mode: Option<String>, by: &Author) -> Result<PermissionModeSetResult, RpcError> {
+        let deadline = Instant::now() + MODE_WAIT;
+        let Ok(_one) = tokio::time::timeout_at(deadline, s.mode_lock.lock()).await else {
+            return Err(rpc_err(code::AGENT_NO_ANSWER, t!("hub.agent_no_answer", what = "permission mode")));
+        };
+        self.permission_mode_set_locked(s, mode, by, deadline).await
+    }
+
+    /// [`Self::permission_mode_set`]: 그 세션의 `mode_lock`을 쥔 채 (`session.spec.set`의 권한 모드 칸도 이것으로)
+    pub(crate) async fn permission_mode_set_locked(&self, s: &Arc<Session>, mode: Option<String>, by: &Author, deadline: Instant) -> Result<PermissionModeSetResult, RpcError> {
         let adapter = self.adapter(&s.agent)?.clone();
         let what = "permission mode";
         let no_answer = || rpc_err(code::AGENT_NO_ANSWER, t!("hub.agent_no_answer", what = what));
         if mode.is_none() && adapter.permission_mode_cycle().is_empty() {
             return Err(rpc_err(code::AGENT_UNSUPPORTED, t!("hub.mode_no_cycle", agent = adapter.name())));
         }
-        let deadline = Instant::now() + MODE_WAIT;
-        let Ok(_one) = tokio::time::timeout_at(deadline, s.mode_lock.lock()).await else { return Err(no_answer()) };
         {
             let _prompt = s.prompt_lock.lock().unwrap();
             // 지웠거나 지우는 중인 세션에 claude를 띄우지 않는다 (`SESSION_NOT_FOUND`·`SESSION_DELETING`, porchr#25). 지우기는 표시를 켠 뒤
@@ -413,6 +420,10 @@ pub(crate) mod tests {
                 if let Ok(ControlReply::PermissionMode(m)) = &r {
                     sink.event(mode_patch(m));
                 }
+                // 읽는 쪽처럼: 지금 값 답은 넘기기 전에 세션에 알린다
+                if let Ok(ControlReply::Settings { model, effort }) = &r {
+                    sink.settings_reported(model.as_deref(), effort.as_ref().map(|e| e.as_deref()));
+                }
                 let _ = tx.send(r);
             });
             rx
@@ -428,6 +439,9 @@ pub(crate) mod tests {
         }
         fn permission_modes(&self) -> &'static [&'static str] {
             &["manual", "auto", "acceptEdits", "plan", "bypassPermissions", "dontAsk"]
+        }
+        fn effort_levels(&self) -> &'static [&'static str] {
+            &["low", "medium", "high", "xhigh", "max"]
         }
         fn setup_choices(&self) -> Vec<porchr_proto::PermissionChoice> {
             vec![]

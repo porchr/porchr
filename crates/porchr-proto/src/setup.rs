@@ -90,9 +90,10 @@ pub struct EffectiveMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ValueOrigin {
-    /// 세션 옵션 (`porchr new --permission-mode`, `session.create`의 `permissionMode`)
+    /// 세션 옵션 (`porchr new --permission-mode`·`--model`·`--effort`, `session.create`의 `permissionMode`·`model`·`effort`, spec 창
+    /// `session.spec.set`), 또는 sub·흐름 단계가 만들 때 물려받은 부모의 세션 옵션
     Session,
-    /// 설정 파일 (`[claude] default_permission_mode`)
+    /// 설정 파일 (`[claude] default_permission_mode`·`default_model`·`default_effort`)
     Config,
     /// 처음 실행 창의 답 (state 폴더)
     Setup,

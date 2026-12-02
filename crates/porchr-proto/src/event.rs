@@ -109,6 +109,13 @@ pub enum EventBody {
     /// 다른 출력(표준 에러, 훅 출력 등: claude를 막 띄운 첫 질문이면 띄울 때의 출력이 사용자 글 뒤에 온다)과 porchr 줄은 남긴다. 멈춘
     /// 클라이언트의 입력창이 아직 비었으면 글을 넣는다 (지난 이벤트를 다시 받을 때는 넣지 않는다)
     TurnRewound(TurnRewound),
+    /// 에이전트 CLI가 고를 수 있다고 알린 모델 (세션 spec 창의 모델·effort 목록). Claude: 제어 요청 `initialize` 답의 `models[]`.
+    /// 코어는 에이전트마다 마지막 목록을 기억해 새 세션을 만들 때 낸다 (아직 띄우지 않은 세션도 고를 수 있게). 에이전트를 띄우면 새 목록이 온다.
+    /// 받는 쪽은 그 세션의 마지막 것을 쓴다
+    AvailableModels(AvailableModels),
+    /// 세션의 agent spec(모델·effort·권한 모드)을 바꿨다 (`session.spec.set`)와 에이전트에 보낸 결과. 제어 요청은 에이전트의 대화 기록에
+    /// 남지 않아, 이것으로 어느 턴이 어떤 spec으로 돌았는지 안다. UI는 대화의 한 줄로 그린다 (예: `모델 → opus · effort high (사용자)`)
+    AgentSpec(AgentSpecChanged),
 }
 
 impl EventBody {
@@ -142,6 +149,8 @@ impl EventBody {
             Self::PriorConversation(_) => "prior_conversation",
             Self::SessionForked(_) => "session_forked",
             Self::TurnRewound(_) => "turn_rewound",
+            Self::AvailableModels(_) => "available_models",
+            Self::AgentSpec(_) => "agent_spec",
         }
     }
 
@@ -443,6 +452,65 @@ pub struct TurnRewound {
     pub text: String,
 }
 
+/// 에이전트 CLI가 고를 수 있다고 알린 모델 (`available_models`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AvailableModels {
+    /// 그 CLI가 준 차례 그대로
+    pub models: Vec<crate::AgentModel>,
+}
+
+/// 세션의 agent spec을 바꿨다와 그 결과 (`agent_spec`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSpecChanged {
+    pub phase: SpecPhase,
+    /// 바꾼 칸만: `requested`는 고른 값, `applied`는 에이전트에 보낸 값, `rejected`는 되돌린 뒤의 spec 값 (되돌린 칸에 값이 없으면 그 칸은
+    /// 빠진다: `rejected`에서 빠진 칸은 `failed`로 안다)
+    pub spec: crate::SpecValues,
+    /// `requested`: 바꾸기 전 값 (바꾼 칸만, 값이 없던 칸은 빠진다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<crate::SpecValues>,
+    /// `requested`: 누가 바꿨나 (`permission_resolved.by`와 같다: "porchr-ui", "porchr-cli" …). 코어가 남긴 것은 "core" ([`SpecPhase::Requested`])
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// `requested`: 모델·effort가 에이전트에 언제 가나 (권한 모드만 바꿨으면 없다: 권한 모드는 바로 간다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<crate::SpecDelivery>,
+    /// `applied`: 보낸 뒤 에이전트가 알린 값 (Claude `get_settings`의 `applied.model`·`applied.effort`, 권한 모드는 `set_permission_mode`의 답).
+    /// 알리지 않은 칸은 빠진다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported: Option<crate::SpecValues>,
+    /// `applied`: 받아들였지만 알린 모델이 spec과 다르다 ([`crate::AgentSpec::model_differs`])
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_differs: bool,
+    /// `applied`: 받아들였지만 알린 effort가 spec과 다르다 ([`crate::AgentSpec::effort_differs`])
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub effort_differs: bool,
+    /// `rejected`: 거절한 칸 (`model`·`effort`·`permission_mode`)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
+    /// `rejected`: 에이전트 CLI의 거절 글 그대로 (보내지 않았거나 답이 없었으면 porchr의 글)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `agent_spec`의 단계
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SpecPhase {
+    /// 사용자가 바꿨다 (`session.spec.set`). 세션의 spec은 이때 바뀐다. 코어도 남긴다 (`by` "core"): 턴 끝에 보낼 칸(`turn_end`)을
+    /// 보내기 전에 에이전트가 끝났으면 그 칸들을 `next_launch`로 (`spec`은 다음에 띄울 때 넘길 값, spec은 바뀌지 않는다)
+    Requested,
+    /// 에이전트에 보냈고 받아들였다 (바로, 또는 턴 끝에)
+    Applied,
+    /// 에이전트가 거절했다 (모르는 모델 등): spec을 앞 값으로 되돌렸다
+    Rejected,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값
+    #[serde(other)]
+    Unknown,
+}
+
 /// 사용량 한도 자동 이어 가기 (`auto_continue`)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -557,11 +625,11 @@ impl SessionMessageKind {
 /// 인자 한 갈래
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LaunchArgs {
-    /// 갈래 이름: `run`(돌리는 데 필요한 것), `session`(세션 id·이어가기), `permission_mode`, `prompt_suggestions`,
+    /// 갈래 이름: `run`(돌리는 데 필요한 것), `session`(세션 id·이어가기), `permission_mode`, `model`, `effort`, `prompt_suggestions`,
     /// `mcp_config`, `allowed_tools`. 에이전트마다 더할 수 있다
     pub group: String,
     pub args: Vec<String>,
-    /// 이 갈래의 값을 정한 곳 (`permission_mode`: 세션 옵션·설정 파일·처음 실행 답)
+    /// 이 갈래의 값을 정한 곳 (`permission_mode`: 세션 옵션·설정 파일·처음 실행 답, `model`·`effort`: 세션에서 고른 값·설정 파일)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<crate::ValueOrigin>,
 }

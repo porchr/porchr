@@ -189,8 +189,8 @@ impl Hub {
             return self.deliver_in(&latest, lang);
         }
         let _one = s.prompt_lock.lock().unwrap();
-        // 잠금을 잡는 사이에 지웠을 수 있다
-        if !self.listed(s) || s.state().in_turn() || s.info().queued_messages == 0 {
+        // 잠금을 잡는 사이에 지웠을 수 있다. 바꾼 모델·effort의 답을 기다리는 중이면 그 뒤에 전한다 (보내기가 끝나며 다시 부른다)
+        if !self.listed(s) || s.state().in_turn() || s.spec_held() || s.info().queued_messages == 0 {
             return Ok(vec![]);
         }
         self.ensure_sendable(s).map_err(|e| Self::foreign(e, lang))?;
@@ -354,7 +354,7 @@ impl Hub {
             Some(c) if std::path::Path::new(c).is_absolute() => std::path::PathBuf::from(c),
             Some(c) => parent.cwd.join(c),
         };
-        let sub = self.create_session(&parent.agent, &dir.to_string_lossy(), None, Some(&parent.id), true, lang)?;
+        let sub = self.create_session(&parent.agent, &dir.to_string_lossy(), None, Default::default(), Some(&parent.id), true, lang)?;
         let letter = Letter::new(Some(parent.id.clone()), None, SessionMessageKind::Message, text);
         match self.post(&sub, letter, Some(parent), lang) {
             Ok(sent) => {

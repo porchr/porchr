@@ -211,6 +211,64 @@ pub fn bodies() -> Vec<EventBody> {
         }),
         // 멈춘 턴을 되감았다 (porchr#27)
         EventBody::TurnRewound(TurnRewound { prompt_seq: 41, text: "기억할 낱말은 파인애플".into() }),
+        // 고를 수 있는 모델 (Claude `initialize` 답의 `models[]`)
+        EventBody::AvailableModels(AvailableModels {
+            models: vec![
+                AgentModel {
+                    value: "default".into(),
+                    display_name: Some("Default (recommended)".into()),
+                    description: Some("Opus 5.5 · Best for everyday, complex tasks".into()),
+                    resolved_model: Some("claude-opus-5-5".into()),
+                    supports_effort: Some(true),
+                    effort_levels: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into(), "max".into()],
+                },
+                AgentModel {
+                    value: "sonnet[1m]".into(),
+                    display_name: Some("Sonnet (1M context)".into()),
+                    description: None,
+                    resolved_model: None,
+                    supports_effort: None,
+                    effort_levels: vec![],
+                },
+            ],
+        }),
+        // spec을 바꿨다: 턴 중이라 턴 끝에, 보낸 뒤 effort가 잘렸다, 거절해 되돌렸다
+        EventBody::AgentSpec(AgentSpecChanged {
+            phase: SpecPhase::Requested,
+            spec: SpecValues { model: Some("opus".into()), effort: Some("max".into()), permission_mode: None },
+            previous: Some(SpecValues { model: Some("sonnet".into()), effort: None, permission_mode: None }),
+            by: Some("porchr-ui".into()),
+            delivery: Some(SpecDelivery::TurnEnd),
+            reported: None,
+            model_differs: false,
+            effort_differs: false,
+            failed: vec![],
+            error: None,
+        }),
+        EventBody::AgentSpec(AgentSpecChanged {
+            phase: SpecPhase::Applied,
+            spec: SpecValues { model: Some("opus".into()), effort: Some("max".into()), permission_mode: None },
+            previous: None,
+            by: None,
+            delivery: None,
+            reported: Some(SpecValues { model: Some("claude-opus-5-5".into()), effort: Some("high".into()), permission_mode: None }),
+            model_differs: false,
+            effort_differs: true,
+            failed: vec![],
+            error: None,
+        }),
+        EventBody::AgentSpec(AgentSpecChanged {
+            phase: SpecPhase::Rejected,
+            spec: SpecValues { model: Some("sonnet".into()), effort: None, permission_mode: None },
+            previous: None,
+            by: None,
+            delivery: None,
+            reported: None,
+            model_differs: false,
+            effort_differs: false,
+            failed: vec!["model".into()],
+            error: Some("Unknown model: nope".into()),
+        }),
         EventBody::error("에이전트를 띄우지 못했다"),
     ]
 }

@@ -340,6 +340,8 @@ fn summary(b: &EventBody) -> String {
             (None, None) => t!("text.forked").into_owned(),
         },
         EventBody::TurnRewound(r) => t!("text.turn_rewound", text = short(&r.text, 80)).into_owned(),
+        EventBody::AvailableModels(m) => t!("text.models", n = m.models.len()).into_owned(),
+        EventBody::AgentSpec(c) => spec_summary(c),
         EventBody::AgentMessageChunk(_) | EventBody::AgentThoughtChunk(_) => unreachable!(),
     }
 }
@@ -533,6 +535,40 @@ pub fn keymap_text(r: &porchr_proto::SetupResult) -> String {
 /// 세션 id 앞 8글자
 fn short_id(id: &str) -> String {
     id.chars().take(8).collect()
+}
+
+/// spec 칸들을 `model opus · effort high · permission plan`처럼 (값이 없는 칸은 뺀다)
+fn spec_values(v: &porchr_proto::SpecValues) -> String {
+    let parts: Vec<String> = [("model", &v.model), ("effort", &v.effort), ("permission", &v.permission_mode)]
+        .into_iter()
+        .filter_map(|(k, v)| v.as_ref().map(|v| format!("{k} {v}")))
+        .collect();
+    if parts.is_empty() { "-".into() } else { parts.join(" · ") }
+}
+
+fn spec_summary(c: &porchr_proto::AgentSpecChanged) -> String {
+    use porchr_proto::{SpecDelivery, SpecPhase};
+    match c.phase {
+        SpecPhase::Requested => {
+            let when = match c.delivery {
+                Some(SpecDelivery::Now) | None => t!("text.spec_when_now"),
+                Some(SpecDelivery::TurnEnd) => t!("text.spec_when_turn_end"),
+                Some(SpecDelivery::NextLaunch) => t!("text.spec_when_next_launch"),
+                Some(SpecDelivery::Unknown) => "?".into(),
+            };
+            t!("text.spec_requested", values = spec_values(&c.spec), by = c.by.as_deref().unwrap_or("-"), when = when).into_owned()
+        }
+        SpecPhase::Applied => {
+            let reported = match &c.reported {
+                Some(r) if c.model_differs || c.effort_differs => t!("text.spec_reported", values = spec_values(r)).into_owned(),
+                _ => String::new(),
+            };
+            t!("text.spec_applied", values = spec_values(&c.spec), reported = reported).into_owned()
+        }
+        SpecPhase::Rejected | SpecPhase::Unknown => {
+            t!("text.spec_rejected", failed = c.failed.join(", "), values = spec_values(&c.spec), error = c.error.as_deref().unwrap_or("-")).into_owned()
+        }
+    }
 }
 
 #[cfg(test)]

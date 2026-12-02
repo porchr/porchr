@@ -60,6 +60,49 @@
           ],
           "description": "에이전트 CLI가 마지막으로 알린 권한 모드 (그 CLI의 이름: Claude `default`·`acceptEdits`·`plan`·…). 세션 안에서 바꾼 모드(Claude Code\nShift+Tab, 계획 모드 끝)도 여기에 남는다. 이어가기로 다시 띄울 때 `permissionMode`와 다르면 이것을 넘긴다 (Claude Code `--resume`이\n마지막 모드를 잇는 것과 같게). 없으면 이 칸이 생기기 전(2026-11-14) 세션이거나 아직 알린 적이 없다"
         },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "agent spec의 모델 ([`crate::AgentSpec`]): 세션에서 고른 값이면 고를 때(만들 때·`session.spec.set`), 설정 파일 값이면 에이전트를\n처음 띄울 때 정한다. 에이전트가 스스로 바꾼 모델은 넣지 않는다. 없으면 넘기지 않는다 (이 칸이 생기기 전(2026-12-02) 세션도)"
+        },
+        "modelOrigin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValueOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`model`을 정한 곳"
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "agent spec의 effort. `model`과 같다"
+        },
+        "effortOrigin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValueOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`effort`를 정한 곳"
+        },
+        "specDecided": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "agent spec(모델·effort)을 정했나. `true`: 칸이 비어 있어도 그것으로 정했다 (설정 파일 값을 다시 보지 않는다): 에이전트를 처음 띄울 때,\n또는 sub·흐름 단계·fork·`/clear`로 갈린 세션을 만들며 물려받을 때. `false`: 아직 (처음 띄울 때 설정 파일 값을 남긴다, 이어받은 대화도).\n없으면 이 칸이 생기기 전(2026-12-02) 세션: 띄운 적이 있으면(`started`) 정한 것으로 본다 (그때는 넘기지 않고 띄웠다)"
+        },
         "turns": {
           "type": "integer",
           "format": "uint64",
@@ -233,12 +276,12 @@
         {
           "type": "string",
           "const": "session",
-          "description": "세션 옵션 (`porchr new --permission-mode`, `session.create`의 `permissionMode`)"
+          "description": "세션 옵션 (`porchr new --permission-mode`·`--model`·`--effort`, `session.create`의 `permissionMode`·`model`·`effort`, spec 창\n`session.spec.set`), 또는 sub·흐름 단계가 만들 때 물려받은 부모의 세션 옵션"
         },
         {
           "type": "string",
           "const": "config",
-          "description": "설정 파일 (`[claude] default_permission_mode`)"
+          "description": "설정 파일 (`[claude] default_permission_mode`·`default_model`·`default_effort`)"
         },
         {
           "type": "string",

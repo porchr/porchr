@@ -58,7 +58,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 | 부분 | 읽는 쪽 | 고치면 |
 |---|---|---|
 | `lang` | 코어, CLI, porchr-ui, 설치 스크립트 | 코어: 1초쯤 뒤 새 글부터. CLI·설치 스크립트: 다음 실행부터. porchr-ui: 다음에 띄울 때부터 |
-| `[claude] default_permission_mode` | 코어 | 세션의 claude를 처음 띄울 때 |
+| `[claude] default_permission_mode`, `default_model`, `default_effort` | 코어 | 세션의 claude를 처음 띄울 때 (`default_model`·`default_effort`는 1초쯤 뒤 띄우기 전 세션의 spec에 보인다) |
 | `[claude] prompt_suggestions`, `pass_env` | 코어 | 코어가 claude 프로세스를 다음에 띄울 때. 도는 프로세스는 띄울 때 받은 것 그대로다 (`porchr close <세션>`으로 끝내면 다음 질문 때 새로 띄운다) |
 | `[claude] auto_continue_at_usage_limit` | 코어 | 다음에 사용량 한도로 끝나는 턴부터 |
 | `[claude] session_title` | 코어 | 다음 질문부터 |
@@ -73,7 +73,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 
 **잘못 썼을 때.** 키를 검사한다:
 
-- **코어** (맨 위, `[claude]`, `[board]`, `[store]`, `[orchestration]`, `[flow]`): 모르는 키(오타, `[ui]` 밖에 쓴 porchr-ui 키)나 모양이 틀린 값이 있으면 코어는 파일을 읽지 못한다. 고칠 때까지 새 세션을 만들지 못하고(`porchr new`, 세션 id 없는 `porchr ui`가 그 오류로 멈춘다), 권한 모드를 아직 정하지 않은 세션은 claude를 띄우지 않고, 다른 세션은 `[claude]` 기본값으로 claude를 띄운다. 설정 파일의 보드 칸은 빠지고 원본은 지우지 않는다. 이 둘은 `logs/core.log`에만 적는다.
+- **코어** (맨 위, `[claude]`, `[board]`, `[store]`, `[orchestration]`, `[flow]`): 모르는 키(오타, `[ui]` 밖에 쓴 porchr-ui 키)나 모양이 틀린 값이 있으면 코어는 파일을 읽지 못한다. 고칠 때까지 새 세션을 만들지 못하고(`porchr new`, 세션 id 없는 `porchr ui`가 그 오류로 멈춘다), 권한 모드를 아직 정하지 않은 세션은 claude를 띄우지 않고, 다른 세션은 `[claude]` 기본값으로 claude를 띄운다 (모델·effort를 아직 정하지 않은 세션은 `--model`·`--effort` 없이 띄우고 정하지 않은 채로 둔다: 고친 뒤 다음에 띄울 때 설정 파일 값으로 정한다). 설정 파일의 보드 칸은 빠지고 원본은 지우지 않는다. 이 둘은 `logs/core.log`에만 적는다.
 - **porchr-ui** (`[ui]`): `[ui]`에 모르는 키나 모양이 틀린 값이 있으면 porchr-ui는 `[ui]`를 읽지 못한다. 알리고 `[ui]` 전체를 기본값으로 돈다. 모르는 값(예: `notify = "loud"`)은 알리고 그 설정을 기본값으로 돈다 (`notify*` 키 셋은 한 설정으로 친다).
 - **`lang`**: `"en"`·`"ko"`가 아닌 값이면 영어로 돌고 알린다 (CLI는 출력하고, porchr-ui는 알림으로 보이고, 코어는 `logs/core.log`에 적는다).
 
@@ -92,6 +92,8 @@ Claude Code 세션의 설정이다.
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
 | `default_permission_mode` | `"manual"`, `"auto"`, `"acceptEdits"`, `"plan"`, `"dontAsk"`, `"bypassPermissions"` | 없음 | 새 세션의 권한 모드. `claude --permission-mode`로 넘긴다. 처음 실행 답보다 먼저고, 이 값이 있는 동안 처음 실행 창은 뜨지 않는다. 다른 값이면 그 세션의 claude를 띄우지 않고 오류를 알린다. [무엇이 이기나](#무엇이-이기나) 참고 |
+| `default_model` | 글 | 없음 | 새 세션의 모델. `claude --model`로 넘긴다. 값은 claude가 받는 이름 그대로다: 모델 목록(porchr-ui spec 창, `available_models` 이벤트)의 이름 (`opus`, `sonnet`, `haiku`, `claude-sonnet-4-6` …). 세션에서 고른 값이 먼저다. [모델·effort](#모델effort) 참고 |
+| `default_effort` | `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | 없음 | 새 세션의 effort. `claude --effort`로 넘긴다. 다른 값이면 그 세션의 claude를 띄우지 않고 오류를 알린다. 모델이 받지 않는 단계는 claude가 낮추거나 무시한다 (porchr는 spec을 그대로 두고 다르다고 보인다). [모델·effort](#모델effort) 참고 |
 | `prompt_suggestions` | bool | `true` | `--prompt-suggestions true`를 넘긴다: 턴이 끝나면 claude가 다음 질문을 짐작하고, porchr-ui가 빈 입력창에 흐리게 보인다 (Tab으로 받는다). 같은 모델이 만들어서 사용량이 조금 더 든다. `false`면 끈다. 사용량 경고 구간 등에서는 Claude Code가 만들지 않는다 ([문제 해결](troubleshooting.ko.md#다음-질문-추천이-안-뜬다)) |
 | `pass_env` | 이름 목록 | `[]` | porchr가 빼는 환경 변수라도 claude에 넘길 이름. porchr는 claude의 환경에서 `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`을 뺀다. 코어를 띄운 곳의 변수가 물려 들어가지 않게, API 키가 구독 로그인을 대신하지 않게 하려는 것이다. 이름은 정확히 같아야 한다 (패턴은 안 된다). 다른 변수는 원래 넘어간다. 값은 코어의 환경에서 온다. `CLAUDE_CONFIG_DIR`를 넘기면 porchr가 읽는 Claude Code 기록 자리(이어받기 목록·이어 가기 전 확인)도 그 폴더가 된다 (넘기지 않으면 `~/.claude`, [README](../README.ko.md#porchr가-읽는-claude-code-파일)) |
 | `session_title` | bool | `true` | 세션의 첫 질문을 보내자마자 claude에 세션 제목을 한 번 물어(`generate_session_title`, 턴이 도는 동안, 1초쯤에 답한다) 세션 이름으로 쓴다 (답을 받지 못하면 다시, claude가 제목 없음으로 답하면(짧은 질문 등) 다음 질문의 글로 다시, 합쳐 3번까지). 작은 모델 호출 하나라 사용량이 조금 든다. Claude Code 자기 기록에도 그 제목이 남는다 (`ai-title`). 사용자가 정한 이름(`porchr rename`, porchr-ui)이 늘 이긴다. 슬래시 명령뿐인 질문은 건너뛰고 다음 질문의 글로 묻는다. 첫 질문 자체는 이름이 되지 않는다: `false`이거나 제목이 오지 않으면 이름이 없고 세션 id를 보인다. 파일을 읽지 못하면(설정 오류) 묻지 않는다 |
@@ -209,6 +211,22 @@ input  = "none"
 - 창에는 모드가 셋이다. `acceptEdits`, `plan`, `dontAsk`는 설정 파일이나 세션 옵션으로 쓴다.
 - porchr가 넘긴 모드와 정한 곳(`session`, `config`, `setup`, 세션 안에서 바꿨으면 `agent`)은 `agent_launch` 이벤트에 남는다. `porchr ls`는 세션마다 모드를 보인다 (`권한모드=`): porchr가 넘기는 모드, `띄울때정함`(claude를 처음 띄울 때 정한다), `CLI설정`(넘기지 않는다).
 - porchr는 auto·bypass를 스스로 켜지 않는다.
+
+### 모델·effort
+
+세션의 모델·effort(세션 spec)는 칸마다 먼저 찾은 것이 이긴다:
+
+1. 세션에서 고른 값: `porchr new --model <모델> --effort <단계>`, porchr-ui의 spec 창(입력창 `/model`·`/effort`도 이 창을 연다), `session.spec.set`
+2. `[claude] default_model`·`default_effort`
+3. 없음: porchr는 `--model`·`--effort`를 넘기지 않고 claude가 자기 설정(Claude Code 설정 `model`·`effortLevel`)과 모델 기본값을 쓴다
+
+- porchr가 넘긴 값은 Claude Code 설정 `model`·`effortLevel`보다 이긴다: claude는 실행 인자를 설정 파일보다 먼저 본다. porchr는 Claude Code 설정 파일을 고치지 않는다.
+- 설정 파일 값은 그 세션의 claude를 처음 띄울 때 세션에 남는다. 나중에 이어 가도 같은 값이다. 설정 파일을 고치면 claude를 아직 띄우지 않은 세션부터 맞는다. 띄우기 전 세션의 spec은 띄울 때 쓸 설정 파일 값을 출처 `config`로 보인다.
+- sub 세션과 흐름의 다음 단계는 만들 때 부모(앞 단계)의 spec을 물려받는다. 부모가 아직 정하지 않았으면 그때 설정 파일 값으로 정해 둘 다에 남긴다. 그 뒤 부모를 바꿔도 sub는 그대로다. fork와 `/clear`로 갈린 세션도 같은 대화를 잇는 것이라 물려받는다. 새 main 세션(이어받기 포함)은 물려받지 않는다.
+- 도는 세션에서 spec을 바꾸면 claude가 쉬고 있을 때는 바로 보내고(제어 요청 `set_model`, `apply_flag_settings`), 턴이 도는 중이면 그 턴이 끝난 뒤 다음 질문보다 먼저 보낸다. claude가 떠 있지 않으면 다음에 띄울 때 실행 인자로 넘긴다. claude가 거절하면(모르는 모델) spec을 앞 값으로 되돌린다.
+- 세션에서 effort를 고를 때(`porchr new --effort`, spec 창, `session.spec.set`)는 모델 목록(`available_models`)이 그 모델의 단계를 알리면 그 단계만 받는다 (아니면 `BAD_SPEC`, 목록에 없거나 단계를 알리지 않는 모델은 위 다섯). Claude Code는 모르는 단계도 성공으로 답하고 조용히 버려서, 고른 값이 들어갔는지 알 수 없기 때문이다. 설정 파일 값과, 모델만 바꿔 spec의 effort가 새 모델에서 잘리는 경우는 아래처럼 다르다고만 보인다.
+- claude가 받아들였지만 다른 값을 알리면(effort를 받지 않는 모델, 모델의 effort 상한, 바쁠 때의 대체 모델, 세션 안에서 claude가 스스로 바꾼 모델) porchr는 spec을 그대로 두고 다르다고만 보인다 (`SessionInfo.spec.modelDiffers`·`effortDiffers`). 다시 덮어쓰지 않고, 이어 갈 때도 spec으로 띄운다.
+- porchr가 넘긴 값과 정한 곳(`session`, `config`)은 `agent_launch` 이벤트의 `model`·`effort` 갈래에, 바꾼 것과 그 결과는 `agent_spec` 이벤트에 남는다 (`porchr events <세션>`).
 
 ### 플러그인
 
@@ -400,6 +418,9 @@ lang = "ko"
 [claude]
 # 새 세션의 권한 모드. 처음 실행 답(porchr setup)보다 먼저다
 default_permission_mode = "auto"
+# 새 세션의 모델·effort (세션에서 고른 값이 먼저다)
+default_model = "sonnet"
+default_effort = "high"
 # 턴 끝의 다음 질문 추천을 끈다
 prompt_suggestions = false
 # claude에 세션 제목을 묻지 않는다 (세션은 이름 없이 id로 보인다)

@@ -230,7 +230,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
         method::HELLO => to_value(HelloResult { core_version: env!("CARGO_PKG_VERSION").into(), protocol: PROTOCOL_VERSION, agents: hub.agents() }),
         method::SESSION_CREATE => {
             let p: CreateParams = parse(params)?;
-            let s = hub.create_in(&p.agent, &p.cwd, p.permission_mode, p.parent_session_id.as_deref())?;
+            let s = hub.create_with_spec(&p.agent, &p.cwd, p.permission_mode, p.model, p.effort, p.parent_session_id.as_deref())?;
             to_value(CreateResult { session_id: s.id.clone() })
         }
         method::SESSION_PERMISSION_RESPOND => {
@@ -257,7 +257,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             let s = hub.resolve(&p.session_id)?;
             // 멈춘 턴의 되감기 답을 기다리는 중이면 답 뒤에 받는다 (porchr#27: 그 답 전에는 다음 턴을 열지 않는다)
             s.rewind_settled(crate::hub::REWIND_WAIT + std::time::Duration::from_secs(1)).await;
-            let turn_id = hub.prompt_with_images(&s, p.text, &p.images, user)?;
+            let turn_id = hub.prompt_after_spec(&s, p.text, &p.images, user).await?;
             to_value(PromptResult { turn_id })
         }
         method::SESSION_CLOSE => {
@@ -301,6 +301,11 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             let p: porchr_proto::rpc::FileSuggestionsParams = parse(params)?;
             let s = hub.resolve(&p.session_id)?;
             to_value(hub.file_suggestions(&s, &p.query, user).await)
+        }
+        method::SESSION_SPEC_SET => {
+            let p: porchr_proto::rpc::SpecSetParams = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            to_value(hub.spec_set(&s, p, user).await?)
         }
         method::SESSION_PERMISSION_MODE_SET => {
             let p: porchr_proto::rpc::PermissionModeSetParams = parse(params)?;
@@ -580,6 +585,8 @@ mod tests {
             commands: Arc::new(crate::commands::CommandCache::memory()),
             usage: Arc::new(crate::usage::UsageStore::memory()),
             board_sections: Default::default(),
+            spec_defaults: Default::default(),
+            models: Arc::new(crate::spec::ModelCache::memory()),
         };
         let meta = serde_json::from_value(json!({"sessionId": "s1", "agent": "claude", "cwd": "/", "createdTs": 0, "started": true})).unwrap();
         let s = Session::open(meta, dirs.dir(), &ch, Arc::new(crate::index::NoIndex)).unwrap();

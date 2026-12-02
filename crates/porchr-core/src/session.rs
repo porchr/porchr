@@ -2286,6 +2286,19 @@ impl Session {
         changed
     }
 
+    /// 다른 세션이 받은 알린 값을 넘겨받아 맞댄다 (`/clear`로 가른 새 세션: 같은 프로세스다)
+    pub(crate) fn carry_reported_from(&self, from: &Session) {
+        let reported = from.inner.lock().unwrap().reported.clone();
+        let changed = {
+            let mut g = self.inner.lock().unwrap();
+            g.reported = reported;
+            self.compare_spec(&mut g)
+        };
+        if changed {
+            self.notify_changed();
+        }
+    }
+
     /// 다시 맞대고 바뀌었으면 목록에 알린다 (모델 목록을 새로 받았을 때)
     fn recompare_spec(&self) {
         let changed = self.compare_spec(&mut self.inner.lock().unwrap());

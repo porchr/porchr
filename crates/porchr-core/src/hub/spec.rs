@@ -537,6 +537,44 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// `/clear`로 가르는 턴 중에 바꾼 spec은 프로세스와 같이 새 세션으로 간다: 가른 뒤 새 세션에 보내고, 앞 세션에는 pending이 남지
+    /// 않는다. 같은 프로세스가 알린 값도 새 세션으로 넘어가 맞댄다 (바꾼 것이 없어도)
+    #[tokio::test]
+    async fn a_change_during_a_clear_turn_follows_the_process_to_the_new_session() {
+        let (agent, _, hub, root) = setup("");
+        let s = new_session(&hub, &root);
+        let ui = Author::user(None);
+        hub.prompt(&s, "질문".into(), &ui).unwrap();
+        agent.sink(0).event(models());
+        turn_end(&agent, 0);
+        hub.spec_set(&s, set(&s, Some("sonnet"), None), &ui).await.unwrap();
+        hub.prompt(&s, "/clear".into(), &ui).unwrap();
+        let r = hub.spec_set(&s, set(&s, Some("opus"), None), &ui).await.unwrap();
+        assert_eq!(r.delivery, Some(SpecDelivery::TurnEnd));
+        let new_id = uuid::Uuid::new_v4().to_string();
+        agent.sink(0).conversation(&new_id, Some("clear"));
+        turn_end(&agent, 0);
+        let b = hub.resolve(&new_id).expect("가른 새 세션");
+        b.spec_settled(SPEC_WAIT).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(sent(&agent), ["model=sonnet", "settings", "model=opus", "settings"], "가른 뒤 새 세션의 claude에 보낸다");
+        assert!(!s.agent_spec().pending, "앞 세션에 pending이 남지 않는다: {:?}", s.agent_spec());
+        let a = b.agent_spec();
+        assert_eq!((a.model.as_deref(), a.pending, a.model_differs), (Some("opus"), false, false), "{a:?}");
+        assert_eq!(phases(&b), [SpecPhase::Applied]);
+        assert_eq!(b.reported_spec(), Some(values(Some("claude-opus-5-5"), None)));
+        assert_eq!(b.state(), SessionState::Idle);
+        // 바꾼 것 없이 또 가르면: 알린 값은 같은 프로세스의 것이라 새 세션도 안다
+        hub.prompt(&b, "/clear".into(), &ui).unwrap();
+        let third = uuid::Uuid::new_v4().to_string();
+        agent.sink(0).conversation(&third, Some("clear"));
+        turn_end(&agent, 0);
+        let c = hub.resolve(&third).expect("또 가른 세션");
+        assert_eq!(c.reported_spec(), b.reported_spec());
+        assert_eq!(sent(&agent).len(), 4, "보낼 것이 없다");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// 답이 없으면 spec은 그대로 (다음에 띄울 때 넘긴다), 세션에 오류, RPC는 `AGENT_NO_ANSWER`. 잡아 두기는 기한에 푼다
     #[tokio::test(start_paused = true)]
     async fn no_answer_keeps_the_spec_and_releases_the_hold() {

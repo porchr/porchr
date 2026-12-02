@@ -1313,6 +1313,9 @@ impl Hub {
             new.emit(EventBody::RateLimit(r));
         }
         self.emit_remembered_lists(&new);
+        // 프로세스와 그 턴에 바꾼 spec(턴 끝에 보낼 것)은 새 세션의 질문 잠금 안에서 넘긴다: 목록에 넣은 뒤 넘기기 전에 새 세션의 spec을
+        // 바꾸면 프로세스가 없는 세션으로 보고 보내지 않게 되기 때문이다
+        let _new_prompt = new.prompt_lock.lock().unwrap();
         // 앞 세션이 아직 목록에 있고 지우는 중이 아닐 때만 프로세스를 넘기고 새 세션을 목록에 넣는다 (한 잠금 안에서). 그사이 앞 세션을
         // 지웠거나 지우기를 받았으면 가르지 않는다: 프로세스는 앞 세션에 남아 지우기가 끝낸다
         let moved = {
@@ -1335,10 +1338,20 @@ impl Hub {
         if parent_gone {
             new.set_parent(None);
         }
+        // 턴 끝에 보낼 spec은 프로세스를 따라간다 (route가 가른 뒤 새 세션에 보낸다). 같은 프로세스가 알린 모델·effort도 넘긴다.
+        // 앞 세션에는 남기지 않는다: 그 세션의 다음 프로세스는 spec으로 띄운다
+        let pending = old.take_spec_pending();
         match process {
-            Some(p) => new.adopt_process(p),
+            Some(p) => {
+                new.adopt_process(p);
+                new.carry_reported_from(old);
+                if let Some(pending) = pending {
+                    new.add_spec_pending(pending);
+                }
+            }
             None => new.set_state(SessionState::Exited),
         }
+        drop(_new_prompt);
         sink.set_target(new.clone());
         let _ = self.changes_tx.send(SessionChange::Updated(Box::new(new.info())));
         old.note_cleared_to(&new.id);

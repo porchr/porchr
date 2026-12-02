@@ -3010,7 +3010,7 @@ grep -qF 'Login successful.' "$TMP/login.out" || fail "claude가 읽은 줄은 �
 grep -qF "auth login --email a@b.c" "$TMP/login.err" || fail "무엇을 띄우는지 표준 에러에 한 줄: $(cat "$TMP/login.err")"
 grep -qF "ANTHROPIC_API_KEY" "$TMP/login.err" || fail "뺀 환경 변수 이름도 그 줄에: $(cat "$TMP/login.err")"
 grep -q "꺼져 있음" <<<"$("$BIN" status)" || fail "porchr login은 코어를 띄우지 않는다"
-pass "porchr login: claude auth login을 이 터미널에서 (인자·입출력·종료 코드 그대로, 코어가 띄우는 claude와 같은 환경, 띄우는 명령과 뺀 이름을 한 줄), 코어는 띄우지 않는다"
+pass "porchr login: claude auth login을 이 터미널에서 (인자·입출력·종료 코드 그대로, 코어가 claude를 띄울 때와 같은 환경 규칙, 띄우는 명령과 뺀 이름을 한 줄), 코어는 띄우지 않는다"
 printf "$KO"'[claude]\npass_env = ["CLAUDE_CONFIG_DIR"]\n' > "$PORCHR_CONFIG"
 printf 'ok\n' | PORCHR_FAKE_ARGV_LOG="$LG_ARGV" PORCHR_FAKE_ENV_LOG="$LG_ENV" "$BIN" login > /dev/null 2>&1 || fail "pass_env가 있는 porchr login"
 [ "$(tail -1 "$LG_ENV")" = '["CLAUDE_CONFIG_DIR"]' ] || fail "[claude] pass_env로 넘긴 이름은 로그인에도 넘긴다: $(tail -1 "$LG_ENV")"

@@ -316,8 +316,8 @@ cli.login.run:
   en: "running %{command}"
   ko: "%{command} 를 띄운다"
 cli.login.run_removed:
-  en: "running %{command} (without %{names}: the same environment as the claude the core starts)"
-  ko: "%{command} 를 띄운다 (%{names} 는 빼고: 코어가 띄우는 claude와 같은 환경)"
+  en: "running %{command} (without %{names}: the same rule as when the core starts claude)"
+  ko: "%{command} 를 띄운다 (%{names} 는 빼고: 코어가 claude를 띄울 때와 같은 규칙)"
 cli.login.config_unreadable:
   en: "could not read the config file, so running without [claude] pass_env (as the core does): %{error}"
   ko: "설정 파일을 읽지 못해 [claude] pass_env 없이 띄운다 (코어도 그렇게 띄운다): %{error}"

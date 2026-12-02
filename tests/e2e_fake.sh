@@ -3354,13 +3354,14 @@ OUT="$("$BIN" spec "$SPC" --effort medium)" || fail "porchr spec 쉬는 세션: 
 code=0; "$BIN" spec "$SPC" --model no-such-model > /dev/null 2> "$TMP/spec-cli.err" || code=$?
 [ "$code" = 1 ] && grep -qF "Model 'no-such-model' not found" "$TMP/spec-cli.err" || fail "에이전트가 거절하면 종료 코드 1과 CLI의 글 그대로: $code $(cat "$TMP/spec-cli.err")"
 # porchr mode: 모드 없이 = 다음 모드 (manual → acceptEdits), 모드를 주면 spec 창과 같은 길 (agent_spec 이벤트가 남는다)
+n_spec="$(spec_evs "$SPC" | wc -l | tr -d ' ')"
 OUT="$("$BIN" mode "$SPC")" || fail "porchr mode 다음 모드: $OUT"
 [ "$OUT" = acceptEdits ] || fail "porchr mode는 바뀐 모드를 낸다: $OUT"
-n_spec="$(spec_evs "$SPC" | wc -l | tr -d ' ')"
+[ "$(spec_evs "$SPC" | wc -l | tr -d ' ')" = "$n_spec" ] || fail "다음 모드(Shift+Tab 길)는 agent_spec을 남기지 않는다: $(spec_evs "$SPC")"
 OUT="$("$BIN" mode "$SPC" plan)" || fail "porchr mode plan: $OUT"
 [ "$OUT" = plan ] || fail "porchr mode plan: $OUT"
 same "$(spec_evs "$SPC" | tail -1)" '{"phase":"applied","spec":{"permissionMode":"plan"},"reported":{"permissionMode":"plan"}}' || fail "모드를 주면 spec 창과 같은 길 (agent_spec): $(spec_evs "$SPC" | tail -2)"
-[ "$(spec_evs "$SPC" | wc -l | tr -d ' ')" = "$((n_spec + 2))" ] || fail "다음 모드(Shift+Tab 길)는 agent_spec을 남기지 않는다: $(spec_evs "$SPC")"
+[ "$(spec_evs "$SPC" | wc -l | tr -d ' ')" = "$((n_spec + 2))" ] || fail "모드를 주면 agent_spec 둘 (requested·applied): $(spec_evs "$SPC")"
 OUT="$("$BIN" mode "$SPC" 2> "$TMP/spec-cli.err")" || fail "porchr mode 건너뛰기: $OUT"
 [ "$OUT" = auto ] && grep -qF "bypassPermissions: Cannot set permission mode to bypassPermissions" "$TMP/spec-cli.err" || fail "CLI가 거절한 모드는 건너뛰고 표준 에러에 까닭: $OUT / $(cat "$TMP/spec-cli.err")"
 "$BIN" mode "$SPC" plan > /dev/null

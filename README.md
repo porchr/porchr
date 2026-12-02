@@ -89,6 +89,8 @@ notify = "osc9"                      # bell (default) · osc9 · osc777 · off
 
 Keys and options of porchr-ui go in `~/.config/porchr/init.lua`, read after the plugins.
 
+The lines worth adding to your terminal (Ghostty) and tmux config (images, notifications, Cmd+V screenshots and links inside tmux, Shift+Enter for a new line, …) are gathered in one table: [porchr-ui README "Recommended settings at a glance"](https://github.com/porchr/porchr-ui/blob/main/README.md#recommended-settings-at-a-glance). porchr doesn't change those settings.
+
 ## What the core does
 
 - **Sessions:** one agent process per session, owned by the core. UIs and the CLI connect over a Unix socket with JSON-RPC, and its JSON Schema is in `schema/` (the descriptions are in Korean: they come from the code's doc comments). Every client is equal: porchr-ui, the CLI, and `porchr mcp` use the same protocol.

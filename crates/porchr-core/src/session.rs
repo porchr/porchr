@@ -2494,10 +2494,16 @@ impl AgentSink for Session {
         // 되감기 답을 기다리던 턴은 이미 끝났다 (porchr#27): 턴 끝을 또 남기지 않는다. 답은 오지 않는다 (어댑터가 "답 없음"으로 채운다)
         let rewind_held = self.release_rewind(RewindRelease::Exited);
         let spec_held = self.release_spec();
+        // 턴 끝에 보낼 spec은 보낼 프로세스가 없다: 다음에 띄울 때 실행 인자로 간다 (목록에는 아래 상태 바꾸기로 알린다)
+        let had_pending = self.inner.lock().unwrap().spec_pending.take().is_some();
         if self.state().in_turn() && !rewind_held && !spec_held {
             self.emit(EventBody::TurnEnded(TurnEnded::new("process_exited", true)));
         }
+        let was = self.state();
         self.set_state(SessionState::Exited);
+        if had_pending && was == SessionState::Exited {
+            self.notify_changed();
+        }
         self.index_search_or_log();
         plog!("{}", t!("session.agent_exited", id = self.id, code = format!("{code:?}")));
     }

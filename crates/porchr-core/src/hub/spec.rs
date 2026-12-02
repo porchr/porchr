@@ -583,6 +583,33 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// 턴 중에 바꾼 뒤 claude가 끝나면(죽거나 세션을 닫아) 턴 끝에 보낼 것은 지운다: 다음에 띄울 때 실행 인자로 간다
+    #[tokio::test]
+    async fn pending_is_dropped_when_the_process_exits() {
+        let (agent, _, hub, root) = setup("");
+        let s = new_session(&hub, &root);
+        let ui = Author::user(None);
+        hub.prompt(&s, "질문".into(), &ui).unwrap();
+        let mut changes = hub.changes_tx.subscribe();
+        assert_eq!(hub.spec_set(&s, set(&s, Some("opus"), None), &ui).await.unwrap().delivery, Some(SpecDelivery::TurnEnd));
+        assert!(s.agent_spec().pending);
+        while changes.try_recv().is_ok() {}
+        s.exited(Some(1));
+        assert!(!s.agent_spec().pending, "{:?}", s.agent_spec());
+        let mut seen = vec![];
+        while let Ok(c) = changes.try_recv() {
+            if let crate::session::SessionChange::Updated(i) = c {
+                seen.push(i.spec.map(|x| x.pending));
+            }
+        }
+        assert!(seen.contains(&Some(false)), "목록에 알린다: {seen:?}");
+        hub.prompt(&s, "다시".into(), &ui).unwrap();
+        let launched = agent.specs.lock().unwrap().last().map(|x| x.model.clone()).unwrap();
+        assert_eq!(launched, Some(("opus".into(), ValueOrigin::Session)), "다음에 띄울 때 실행 인자로");
+        assert!(sent(&agent).is_empty(), "보내지 않는다");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// 답이 없으면 spec은 그대로 (다음에 띄울 때 넘긴다), 세션에 오류, RPC는 `AGENT_NO_ANSWER`. 잡아 두기는 기한에 푼다
     #[tokio::test(start_paused = true)]
     async fn no_answer_keeps_the_spec_and_releases_the_hold() {

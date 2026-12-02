@@ -452,10 +452,11 @@ scene_mode() {
   M="$("$BIN" mode "$A" 2> "$TMP/mode.err")" && [ "$M" = acceptEdits ] && ok "manual의 다음 모드: acceptEdits" || bad "manual의 다음 모드: $M $(cat "$TMP/mode.err")"
   M="$("$BIN" mode "$A" plan 2> "$TMP/mode.err")" && [ "$M" = plan ] && ok "모드를 주면 그 모드 (plan)" || bad "porchr mode plan: $M $(cat "$TMP/mode.err")"
   code=0; M="$("$BIN" mode "$A" 2> "$TMP/mode.err")" || code=$?
-  if [ "$code" = 0 ] && [ "$M" = auto ] && grep -q "bypassPermissions" "$TMP/mode.err"; then
+  # 다음은 auto (계정에서 auto가 꺼졌으면 Claude Code가 그것도 거절해 건너뛰고 default = manual)
+  if [ "$code" = 0 ] && grep -q "bypassPermissions" "$TMP/mode.err" && { [ "$M" = auto ] || { [ "$M" = manual ] && grep -q "^skipped auto\|^건너뜀 auto" "$TMP/mode.err"; }; }; then
     ok "bypass로 띄우지 않은 프로세스는 bypassPermissions를 거절하고 건너뛴다 → $M: $(cat "$TMP/mode.err")"
   else
-    bad "plan 다음에 bypassPermissions를 건너뛰고 auto여야 한다: $code $M $(cat "$TMP/mode.err")"
+    bad "plan 다음에 bypassPermissions를 건너뛰고 auto(꺼진 계정이면 manual)여야 한다: $code $M $(cat "$TMP/mode.err")"
   fi
   code=0; "$BIN" mode "$A" porchr-no-such-mode > /dev/null 2> "$TMP/mode.err" || code=$?
   [ "$code" = 1 ] && [ -s "$TMP/mode.err" ] && ok "모르는 모드는 CLI가 거절한다: $(cat "$TMP/mode.err")" || bad "모르는 모드: $code $(cat "$TMP/mode.err")"
@@ -538,7 +539,7 @@ j = json.loads(sys.argv[1])
 rel = [s["path"] for s in j["suggestions"] if not s["path"].startswith("/")]
 sys.exit(0 if j.get("cwd") and rel and all(os.path.exists(os.path.join(j["cwd"], p)) for p in rel) else 1)' "$1"; }
 scene_files() {
-  local D S R PW RID CMD
+  local D S R PW RID CMD DENIED=""
   D="$(scene_dir files)"; D="$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$D")"
   mkdir -p "$D/sub"; echo a > "$D/alpha.txt"; echo b > "$D/sub/beta.txt"
   S="$("$BIN" new --cwd "$D" --permission-mode manual)" || { bad "porchr new"; return; }
@@ -556,17 +557,19 @@ scene_files() {
   while kill -0 "$PW" 2>/dev/null; do
     while IFS=$'\t' read -r RID CMD; do
       [ -n "$RID" ] || continue
+      [[ " $DENIED " == *" $RID "* ]] && continue   # 한 번 거절한 요청은 다시 보지 않는다
       if [[ "$CMD" =~ ^cd\ (\./)?sub/?$ ]]; then
         "$BIN" allow "$S" --request "$RID" > /dev/null 2>&1
       else
         "$BIN" deny "$S" --request "$RID" > /dev/null 2>&1
+        DENIED="$DENIED $RID"
         bad "cd 턴의 다른 권한 요청을 거절했다: $CMD"
       fi
     done < <(rc pending_perms "$S")
     sleep 0.5
   done
   wait "$PW" || bad "cd 턴: $(tail -3 "$TMP/files-turn.txt")"
-  grep -q "Bash" "$TMP/files-turn.txt" || note "cd 턴에 Bash 도구가 보이지 않는다: $(tail -5 "$TMP/files-turn.txt")"
+  grep -v '^> ' "$TMP/files-turn.txt" | grep -c "Bash" > /dev/null || note "cd 턴에 Bash 도구가 보이지 않는다: $(tail -5 "$TMP/files-turn.txt")"
   R="$(suggest "$S" "")"
   python3 -I -c 'import json,sys; j=json.loads(sys.argv[1]); sys.exit(0 if j["source"] == "agent" and j.get("cwd") == sys.argv[2] + "/sub" else 1)' "$R" "$D" && paths_under_cwd "$R" \
     && ok "에이전트 셸이 cd한 뒤 빈 글의 후보는 그 폴더 기준 (cwd …/sub)" || bad "cd 뒤 빈 글 후보: $R"

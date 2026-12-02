@@ -142,6 +142,7 @@ PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션�
 - 기다리는 동안: 에이전트가 스스로 턴을 열면 앞 턴을 쉼으로 닫고 새 턴 (잡아 두기를 푼다), 프로세스가 끝나면 턴 끝을 또 남기지 않는다, 멈추기는 할 일이 없다 (쉬는 claude에 `interrupt`를 보내면 다음 턴이 멈춘 것으로 끝난다), 세션 지우기는 멈추지 않고 닫는다. 코어가 그사이 죽으면 다음 코어는 `turn_ended`를 턴 끝으로 본다 (`scan_turn`)
 - Claude 어댑터: 마지막으로 보낸 글의 되돌림 uuid를 `normalize.rs` `Sent::last_echo`에 둔다 (되돌림이 그 글과 맞고 그 뒤 보낸 글이 없을 때만, 다른 글을 보내면 지운다). 그 uuid로 `rewind_conversation {target_message_uuid}`, 모르면 보내지 않고 거절 (`process.rs` `NO_REWIND_TARGET`). 답의 `rewound: false`(`target_not_found`)·오류 답은 거절
 - 가짜 claude: 되돌린 uuid에 진짜 모양으로 답한다 (되감은 uuid는 그다음 `target_not_found`). `PORCHR_FAKE_REWIND_FAIL`이면 늘 `rewound: false`, `PORCHR_FAKE_OLD_CLI`면 오류. 대화를 기억하지 않으니 되감아도 다음 턴은 녹화의 다음 턴이다 (녹화 `fixtures/claude/rewind.jsonl`: 턴마다 생각 30조각 뒤 글 30조각)
+- 실제 Claude Code와는 `tests/real_claude.sh rewind`로 맞댄다. 2.1.334: 되감은 뒤 다음 턴도, 닫고 `--resume`한 프로세스도 그 글을 모르고, `export_conversation`은 되감은 갈래만 내보낸다. 대화의 첫 글을 되감아도 `porchr agent-sessions`의 첫 글은 그 글 그대로다 (기록 파일에 그 줄이 남는다)
 
 ## 질문에 붙인 그림 (porchr#30)
 

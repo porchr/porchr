@@ -692,7 +692,7 @@ m = l["mcpServers"][0]
 assert m["name"] == "porchr" and m["instructions"].startswith("porchr context board:") and "language of the conversation" in m["instructions"], m
 assert [t["name"] for t in m["tools"]] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"], "main에는 세션 조율 도구 넷과 흐름 넘기기도"
 assert m["allowedTools"] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_wait", "flow_handoff"], m["allowedTools"]
-assert l["controlRequests"] == ["initialize", "mcp_status", "get_settings", "get_context_usage", "interrupt", "file_suggestions", "set_permission_mode", "generate_session_title", "rename_session", "export_conversation", "get_usage", "rewind_conversation"], l["controlRequests"]
+assert l["controlRequests"] == ["initialize", "mcp_status", "get_settings", "get_context_usage", "interrupt", "file_suggestions", "set_permission_mode", "generate_session_title", "rename_session", "export_conversation", "get_usage", "rewind_conversation", "set_model", "apply_flag_settings"], l["controlRequests"]
 outs = [e["payload"] for e in evs if e["kind"] == "agent_output"]
 assert any(o["kind"] == "stderr" and o["text"] == "가짜 경고: 무엇" for o in outs), outs
 assert any(o["kind"] == "task_notification" for o in outs), outs
@@ -3177,7 +3177,7 @@ grep -q '"code": 1024' <<<"$OUT" || fail "거절은 AGENT_REFUSED: $OUT"
 grep -qF "Model 'no-such-model' not found" <<<"$OUT" || fail "거절 글은 claude의 글 그대로: $OUT"
 same "$(spec_of "$SP3")" '{"model":"sonnet","modelOrigin":"session","effort":"high","effortOrigin":"session"}' || fail "거절하면 앞 값으로 되돌린다: $(spec_of "$SP3")"
 same "$(spec_evs "$SP3" | tail -1)" "{\"phase\":\"rejected\",\"spec\":{\"model\":\"sonnet\"},\"failed\":[\"model\"],\"error\":\"Model 'no-such-model' not found\"}" || fail "agent_spec rejected: $(spec_evs "$SP3" | tail -1)"
-[ "$(spec_seq "$SP3" | awk '{print $NF}')" = "set_model=no-such-model" ] || fail "모델을 거절하면 effort·get_settings를 보내지 않는다: $(spec_seq "$SP3")"
+[ "$(spec_seq "$SP3" | awk '{print $(NF-2), $(NF-1), $NF}')" = "set_model=no-such-model apply_flag_settings=high get_settings" ] || fail "모델과 spec의 effort는 한 번에 보내고 답을 받은 뒤 지금 값을 묻는다 (거절해도): $(spec_seq "$SP3")"
 OUT="$(spec_set "{\"sessionId\":\"$SP3\",\"model\":\"claude-sonnet-4-6\",\"effort\":\"xhigh\"}")" || fail "잘리는 effort: $OUT"
 python3 -I -c '
 import json, sys

@@ -627,10 +627,7 @@ impl Hub {
                     Err(e) => return Start::Retry(format!("{e:#}")),
                 };
                 n.emit(EventBody::FlowHandoff(ev.clone()));
-                if let Some(available_commands) = self.commands.get(&n.agent, &n.cwd) {
-                    n.note_commands(&available_commands);
-                    n.emit(EventBody::AvailableCommandsUpdate(porchr_proto::AvailableCommandsUpdate { available_commands }));
-                }
+                self.emit_remembered_lists(&n);
                 (n, true)
             }
         };
@@ -718,7 +715,7 @@ impl Hub {
     fn new_step_session(&self, prev: &Arc<Session>, id: &str) -> anyhow::Result<Arc<Session>> {
         let dir = self.paths.sessions_dir().join(id);
         let (permission_mode, permission_origin) = prev.permission_mode();
-        let meta = SessionMeta {
+        let mut meta = SessionMeta {
             deleting: false,
             format: SESSION_FORMAT,
             session_id: id.to_string(),
@@ -734,6 +731,7 @@ impl Hub {
             model_origin: None,
             effort: None,
             effort_origin: None,
+            spec_decided: Some(false),
             turns: 0,
             turn_start_seq: 0,
             title: None,
@@ -756,6 +754,9 @@ impl Hub {
             parent_session_id: None,
             spawned_by: None,
         };
+        // 앞 단계의 agent spec을 물려받는다 (만들 때 정한다: 그 뒤 앞 단계를 바꿔도 그대로)
+        prev.shown_spec().write(&mut meta);
+        meta.spec_decided = Some(true);
         let opened = store::write_meta(&dir, &meta).and_then(|_| Session::open(meta, dir.clone(), &self.channels(), self.index.clone()));
         if opened.is_err() {
             let _ = std::fs::remove_dir_all(&dir);
@@ -866,7 +867,7 @@ mod tests {
     #[tokio::test]
     async fn approved_handoff_starts_the_next_main_after_the_turn_with_the_report() {
         let (paths, cwd, ad, hub) = setup("");
-        let a = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        let a = hub.create_with_spec("claude", cwd.to_str().unwrap(), Some("auto".into()), Some("opus".into()), None, None).unwrap();
         hub.prompt(&a, "요청".into(), &user()).unwrap();
         let r = hub.flow_handoff(&a, "# 보고\n그대로".into(), None, None, true, None, &user(), Lang::En).unwrap();
         assert_eq!((r.status, r.from.index, r.from.name.as_str(), r.next.index, r.next.name.as_str()), (HandoffStatus::Awaiting, 1, "요청 파악", 2, "분석"));
@@ -891,6 +892,7 @@ mod tests {
         let m = store::read_meta(b.dir()).unwrap();
         assert_eq!((m.title.as_deref(), m.title_source), (None, None), "보고의 첫 줄은 이름이 되지 않는다 (CLI 제목만)");
         assert!(m.origins_filled && m.adopted_from.is_none(), "새 대화: 출처가 없다는 것까지 적었다 (porchr#10)");
+        assert_eq!((m.model.as_deref(), m.model_origin, m.spec_decided), (Some("opus"), Some(porchr_proto::ValueOrigin::Session), Some(true)), "앞 단계의 agent spec");
         assert_eq!((b.info().flow_step, b.info().flow_step_name.as_deref()), (Some(2), Some("분석")));
         let sent = ad.sent_to(&b.id);
         assert_eq!(sent.len(), 1, "다음 main은 보고로 첫 턴을 연다");

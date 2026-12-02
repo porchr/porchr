@@ -41,6 +41,12 @@ pub trait AgentAdapter: Send + Sync {
     /// 처음 실행 창의 셋(manual → auto → bypass)을 이 CLI의 모드로. 하는 일 한 줄과 에이전트 자신의 경고를 같이
     fn setup_choices(&self) -> Vec<porchr_proto::PermissionChoice>;
 
+    /// CLI가 받는 effort 단계 (낮은 것부터, agent spec의 `effort`·설정 파일 `default_effort`). 모르는 값은 세션을 만들 때·spec을
+    /// 바꿀 때 거절한다 (`BAD_SPEC`). 모델마다 받는 단계는 그 CLI가 정한다 (모델 목록의 `effortLevels`). 비면 effort를 넘길 수 없다
+    fn effort_levels(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>>;
 
     /// 그 CLI 터미널에서 권한 모드를 바꾸는 키(Claude Code Shift+Tab)의 차례. 비면 차례가 없다:
@@ -206,6 +212,12 @@ pub enum ControlRequest {
     RenameSession { title: String },
     /// 지금 대화(이어 온 앞 대화)를 그 CLI가 내보내는 글로 (Claude `export_conversation` = 터미널 `/export`). 모델 호출 없음
     ExportConversation,
+    /// 모델을 바꾼다 (agent spec, 그 CLI가 받는 이름 그대로: 모델 목록의 `value`). 모델 호출 없음
+    SetModel { model: String },
+    /// effort를 바꾼다 (agent spec, [`AgentAdapter::effort_levels`]의 하나). 모델 호출 없음
+    SetEffort { effort: String },
+    /// 지금 모델·effort를 묻는다 (agent spec을 보낸 뒤 맞대기). 모델 호출 없음
+    Settings,
     /// 구독 사용률 (Claude `get_usage {skip_behaviors: true}`: CLI가 그 회사의 사용량 엔드포인트를 부른다, 모델 호출 없음).
     /// porchr는 그 엔드포인트를 직접 부르지 않는다 (회사와 사용자 사이에 끼지 않는다)
     Usage,
@@ -234,6 +246,12 @@ pub enum ControlReply {
     Usage(Option<porchr_proto::RateLimit>),
     /// 되감았다: CLI가 돌려준 그 글 (Claude `prefillText`, 답에 없으면 없다)
     Rewound { text: Option<String> },
+    /// 모델을 받았다: CLI가 알린 모델 (Claude는 푼 id, 답에 없으면 없다)
+    Model(Option<String>),
+    /// effort를 받았다 (CLI는 답만 한다: 모르는 단계를 조용히 넘기는 CLI도 있어 정말 바뀌었는지는 [`ControlReply::Settings`]로 본다)
+    Effort,
+    /// 지금 모델·effort (CLI가 알린 값). `effort`: 그 칸을 알리지 않았으면 None, effort가 없다고 알렸으면 Some(None)
+    Settings { model: Option<String>, effort: Option<Option<String>> },
 }
 
 /// 제어 요청이 답을 받지 못했다
@@ -283,6 +301,10 @@ pub struct SpawnSpec {
     pub fork_from: Option<String>,
     /// 없으면 CLI 자기 설정을 따른다. 세션 옵션 → 설정 파일 → 처음 실행 답 순서로 정한다
     pub permission_mode: Option<String>,
+    /// agent spec의 모델과 정한 곳 (`agent_launch`의 `model` 갈래). 없으면 넘기지 않는다 (CLI 자기 설정과 모델 기본값)
+    pub model: Option<(String, porchr_proto::ValueOrigin)>,
+    /// agent spec의 effort와 정한 곳 (`agent_launch`의 `effort` 갈래). 없으면 넘기지 않는다
+    pub effort: Option<(String, porchr_proto::ValueOrigin)>,
     /// 그 값을 정한 곳 (`agent_launch` 기록용). 옛 세션은 모른다
     pub permission_origin: Option<porchr_proto::ValueOrigin>,
     /// 세션 안에서 바꾼 모드(`permission_mode`, 출처 `agent`)로 띄울 때 세션에 정한 모드와 그 출처. 어댑터는 정한 모드를
@@ -398,6 +420,12 @@ pub trait AgentSink: Send + Sync {
     /// 알린다. 어댑터가 묶어서 부른다 (조각마다 부르지 않는다). 턴 동안 늘어나기만 하고, 턴이 끝나면 코어가 쥔 값을 지운다
     fn turn_progress(&self, chars: u64) {
         let _ = chars;
+    }
+
+    /// CLI가 지금 모델·effort를 알렸다 (Claude `get_settings` 답의 `applied`: 띄울 때·이어 갈 때, spec을 보낸 뒤, 모델이나 권한 모드가
+    /// 바뀐 신호 뒤). 코어가 세션 spec과 맞댄다 (`SessionInfo.spec.modelDiffers`·`effortDiffers`). `effort`: 그 칸을 알리지 않았으면 None
+    fn settings_reported(&self, model: Option<&str>, effort: Option<Option<&str>>) {
+        let _ = (model, effort);
     }
 }
 

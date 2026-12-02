@@ -9,6 +9,11 @@
 //! # 새 세션의 권한 모드. 적으면 처음 실행 답(`porchr setup`, porchr-ui 처음 실행 창)보다 먼저다.
 //! # 둘 다 없으면 넘기지 않는다 (claude 자기 설정)
 //! # default_permission_mode = "auto"   # acceptEdits | auto | bypassPermissions | manual | dontAsk | plan
+//! # 새 세션의 모델·effort (claude --model·--effort). 세션에서 고른 값(porchr new --model·--effort, spec 창)이 먼저고, 없으면 넘기지 않는다
+//! # (claude 자기 설정과 모델 기본값). 넘기면 Claude Code 설정 model·effortLevel보다 이긴다 (실행 인자가 먼저).
+//! # 그 세션의 claude를 처음 띄울 때 세션에 남는다: 고치면 아직 띄우지 않은 세션부터. 모르는 effort면 그 세션의 claude를 띄우지 않는다
+//! # default_model = "sonnet"   # 모델 목록의 이름 (opus, sonnet, haiku, claude-opus-4-8 …: claude가 받는 이름 그대로)
+//! # default_effort = "high"    # low | medium | high | xhigh | max
 //! # 턴이 끝나면 다음 질문을 짐작해 입력창에 흐리게 보인다 (claude --prompt-suggestions). 같은 모델로 만들어 사용량이
 //! # 조금 더 든다. 기본 true
 //! # prompt_suggestions = false
@@ -85,6 +90,10 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct ClaudeConfig {
     pub default_permission_mode: Option<String>,
+    /// 새 세션의 모델 (세션에서 고른 값이 없을 때). 처음 띄울 때 세션에 남는다
+    pub default_model: Option<String>,
+    /// 새 세션의 effort (세션에서 고른 값이 없을 때). 처음 띄울 때 세션에 남는다
+    pub default_effort: Option<String>,
     pub prompt_suggestions: Option<bool>,
     /// 첫 질문을 보내면 CLI에 세션 제목을 묻는다. 없으면 켬
     pub session_title: Option<bool>,
@@ -221,6 +230,9 @@ mod tests {
         let c: Config = toml::from_str("[claude]\ndefault_permission_mode = \"auto\"\n").unwrap();
         assert_eq!(c.claude.default_permission_mode.as_deref(), Some("auto"));
         assert!(toml::from_str::<Config>("[claude]\ndefault_permision_mode = \"auto\"\n").is_err());
+        let c: Config = toml::from_str("[claude]\ndefault_model = \"sonnet\"\ndefault_effort = \"high\"\n").unwrap();
+        assert_eq!((c.claude.default_model.as_deref(), c.claude.default_effort.as_deref()), (Some("sonnet"), Some("high")));
+        assert!(toml::from_str::<Config>("[claude]\nmodel = \"sonnet\"\n").is_err(), "칸 이름이 틀리면 설정 전체를 읽지 않는다");
         let c: Config = toml::from_str("[board]\nsections = [{ name = \"요구사항\", desc = \"요구한 것\" }, { name = \"위험\" }]\n").unwrap();
         assert_eq!(c.board.sections.len(), 2);
         assert_eq!(c.board.sections[0].desc.as_deref(), Some("요구한 것"));

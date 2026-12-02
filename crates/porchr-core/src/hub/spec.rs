@@ -1,0 +1,652 @@
+//! 세션 agent spec(모델·effort) 바꾸기 (`session.spec.set`)와 에이전트에 보내기.
+//!
+//! - 바꾸면 세션의 spec이 바로 바뀌고(출처 `session`) `agent_spec requested`를 남긴다. 에이전트가 떠 있지 않으면(띄우기 전, 닫힘) 보내지
+//!   않고 다음에 띄울 때 실행 인자로 (`next_launch`). 쉬면 바로 보낸다 (`now`). 턴이 도는 중이면 그 턴이 끝난 뒤 다음 질문보다 먼저
+//!   (`turn_end`, `spec.pending`): 한 턴이 한 spec으로 돌게 (Claude Code는 턴 중에 받은 모델을 그 턴의 다음 API 호출부터 쓴다)
+//! - 보내기: 모델을 바꿨으면 그 모델, effort를 바꿨거나 모델을 바꿨으면 spec의 effort (둘을 한 번에 쓴다). 두 답을 받은 뒤 지금 값을 물어
+//!   맞댄다 (답 전에 물으면 CLI가 처음 보는 모델을 서버에서 확인하는 동안의 앞 모델을 알린다). 그동안 세션은 다음 턴을 열지 않는다
+//!   (잡아 두기: 질문은 기다렸다가 받고, 우편함 글은 그 뒤에 전한다)
+//! - 거절한 칸은 앞 값으로 되돌리고 `agent_spec rejected` (CLI의 글 그대로), 받아들였으면 `agent_spec applied` (알린 값과 맞대기)
+//! - 권한 모드 칸은 `session.permission_mode.set`과 같은 길로 (모델·effort 뒤에)
+//! - 세션마다 하나씩 (`mode_lock`, 권한 모드 바꾸기와 같이): 두 클라이언트가 같이 불러도 보내기와 묻기가 섞이지 않는다
+
+use super::{rpc_err, Hub};
+use crate::adapter::{answered, wait_answer, Author, ControlAnswer, ControlError, ControlReply, ControlRequest};
+use crate::session::Session;
+use crate::spec::{Field, PendingSpec};
+use porchr_proto::rpc::{code, RpcError, SpecSetParams, SpecSetResult};
+use porchr_proto::{AgentSpecChanged, EventBody, SpecDelivery, SpecPhase, SpecValues};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::Instant;
+
+/// 바꾼 모델·effort의 답과 지금 값을 기다리는 동안 (넘으면 `AGENT_NO_ANSWER`, 그동안 세션은 다음 턴을 열지 않는다)
+pub const SPEC_WAIT: Duration = Duration::from_secs(15);
+
+/// 보낸 제어 요청: 보낸 값과 그 답
+struct Sent {
+    model: Option<(String, ControlAnswer)>,
+    effort: Option<(String, ControlAnswer)>,
+}
+
+fn spec_event(phase: SpecPhase, spec: SpecValues) -> AgentSpecChanged {
+    AgentSpecChanged {
+        phase,
+        spec,
+        previous: None,
+        by: None,
+        delivery: None,
+        reported: None,
+        model_differs: false,
+        effort_differs: false,
+        failed: vec![],
+        error: None,
+    }
+}
+
+impl Hub {
+    /// `session.spec.set`
+    pub async fn spec_set(&self, s: &Arc<Session>, p: SpecSetParams, by: &Author) -> Result<SpecSetResult, RpcError> {
+        let adapter = self.adapter(&s.agent)?.clone();
+        let lang = porchr_client::lang::current();
+        if p.model.is_none() && p.effort.is_none() && p.permission_mode.is_none() {
+            return Err(rpc_err(code::BAD_SPEC, t!("hub.spec_nothing")));
+        }
+        Self::check_spec(adapter.as_ref(), p.model.as_deref(), p.effort.as_deref(), lang)?;
+        if p.permission_mode.as_deref().is_some_and(|m| m.trim().is_empty()) {
+            return Err(rpc_err(code::BAD_SPEC, t!("hub.spec_empty", field = "permissionMode")));
+        }
+        let deadline = Instant::now() + SPEC_WAIT;
+        let Ok(_one) = tokio::time::timeout_at(deadline, s.mode_lock.lock()).await else {
+            return Err(rpc_err(code::AGENT_NO_ANSWER, t!("hub.agent_no_answer", what = "spec")));
+        };
+        let by_name = by.client.clone().unwrap_or_else(|| "client".into());
+        let mut result = SpecSetResult { spec: Default::default(), delivery: None, reported: None, permission_mode: None };
+        let requested = SpecValues { model: p.model.clone(), effort: p.effort.clone(), permission_mode: p.permission_mode.clone() };
+        let mode_before = || s.cli_mode().or_else(|| s.permission_mode().0);
+        if p.model.is_some() || p.effort.is_some() {
+            let sending = {
+                let _prompt = s.prompt_lock.lock().unwrap();
+                self.check_live(s, lang)?;
+                let before = s.change_spec(p.model.as_deref(), p.effort.as_deref()).map_err(|e| rpc_err(code::INTERNAL, format!("{e:#}")))?;
+                let change = PendingSpec {
+                    model: p.model.as_ref().map(|_| before.kept.model.clone()),
+                    effort: p.effort.as_ref().map(|_| before.kept.effort.clone()),
+                    by: by.clone(),
+                };
+                // 턴이 도는 중이면 그 턴 끝에. 턴 끝의 보내기가 도는 중이면 그것이 이어 보낸다. 되감기 답만 기다리면(그 턴은 끝났다) 바로
+                let delivery = if !s.has_process() || s.closing.load(Ordering::SeqCst) {
+                    SpecDelivery::NextLaunch
+                } else if s.spec_held() || (s.state().in_turn() && !s.rewind_held()) {
+                    SpecDelivery::TurnEnd
+                } else {
+                    SpecDelivery::Now
+                };
+                let previous = SpecValues {
+                    model: p.model.as_ref().and(before.shown.model().map(String::from)),
+                    effort: p.effort.as_ref().and(before.shown.effort().map(String::from)),
+                    permission_mode: p.permission_mode.as_ref().and_then(|_| mode_before()),
+                };
+                s.emit(EventBody::AgentSpec(AgentSpecChanged {
+                    previous: (!previous.is_empty()).then_some(previous),
+                    by: Some(by_name.clone()),
+                    delivery: Some(delivery),
+                    ..spec_event(SpecPhase::Requested, requested.clone())
+                }));
+                result.delivery = Some(delivery);
+                match delivery {
+                    SpecDelivery::TurnEnd => {
+                        s.add_spec_pending(change);
+                        None
+                    }
+                    SpecDelivery::Now => {
+                        let gen = s.hold_for_spec();
+                        let sent = self.spec_send(s, &change);
+                        Some((gen, change, sent))
+                    }
+                    _ => None,
+                }
+            };
+            s.changed();
+            if let Some((gen, change, sent)) = sending {
+                let outcome = self.spec_finish(s, change, sent, deadline).await;
+                if s.end_spec_hold(gen) {
+                    self.deliver_logged(s);
+                }
+                result.reported = outcome?;
+            }
+        } else {
+            s.emit(EventBody::AgentSpec(AgentSpecChanged {
+                previous: mode_before().map(|m| SpecValues { permission_mode: Some(m), ..Default::default() }),
+                by: Some(by_name),
+                ..spec_event(SpecPhase::Requested, requested)
+            }));
+        }
+        if let Some(mode) = p.permission_mode {
+            match self.permission_mode_set_locked(s, Some(mode.clone()), by, deadline).await {
+                Ok(r) => {
+                    s.emit(EventBody::AgentSpec(AgentSpecChanged {
+                        reported: Some(SpecValues { permission_mode: Some(r.mode.clone()), ..Default::default() }),
+                        ..spec_event(SpecPhase::Applied, SpecValues { permission_mode: Some(mode), ..Default::default() })
+                    }));
+                    result.permission_mode = Some(r);
+                }
+                Err(e) => {
+                    s.emit(EventBody::AgentSpec(AgentSpecChanged {
+                        failed: vec!["permission_mode".into()],
+                        error: Some(e.message.clone()),
+                        ..spec_event(SpecPhase::Rejected, SpecValues { permission_mode: mode_before(), ..Default::default() })
+                    }));
+                    return Err(e);
+                }
+            }
+        }
+        result.spec = s.agent_spec();
+        Ok(result)
+    }
+
+    /// 바꾼 칸을 보낸다 (`prompt_lock`을 쥔 채: 뒤에 오는 질문보다 먼저 쓴다). 모델을 바꾸면 spec의 effort도 다시
+    fn spec_send(&self, s: &Session, change: &PendingSpec) -> Sent {
+        let (model, effort) = s.spec_to_send(change);
+        let send = |req: ControlRequest| s.with_process(|p| p.control(req, &change.by)).unwrap_or_else(|| answered(Err(ControlError::NoAnswer)));
+        Sent {
+            model: model.map(|m| {
+                let a = send(ControlRequest::SetModel { model: m.clone() });
+                (m, a)
+            }),
+            effort: effort.map(|e| {
+                let a = send(ControlRequest::SetEffort { effort: e.clone() });
+                (e, a)
+            }),
+        }
+    }
+
+    /// 보낸 것의 답을 받는다: 거절한 칸은 되돌리고, 지금 값을 물어 맞댄 뒤 `applied`·`rejected`. 알린 값. 거절했으면 `AGENT_REFUSED`
+    /// (못 하는 에이전트면 `AGENT_UNSUPPORTED`), 답이 없으면 spec은 그대로 두고(다음에 띄울 때 넘긴다) `AGENT_NO_ANSWER`
+    async fn spec_finish(&self, s: &Arc<Session>, change: PendingSpec, sent: Sent, deadline: Instant) -> Result<Option<SpecValues>, RpcError> {
+        let (mut applied, mut rejected) = (SpecValues::default(), SpecValues::default());
+        let (mut failed, mut errors, mut silent): (Vec<String>, Vec<String>, Vec<&str>) = (vec![], vec![], vec![]);
+        let mut unsupported = false;
+        for (field, slot) in [(Field::Model, sent.model), (Field::Effort, sent.effort)] {
+            let Some((value, answer)) = slot else { continue };
+            let before = match field {
+                Field::Model => change.model.clone(),
+                Field::Effort => change.effort.clone(),
+            };
+            let error = match wait_answer(answer, deadline.saturating_duration_since(Instant::now())).await {
+                Ok(_) => {
+                    match field {
+                        Field::Model => applied.model = Some(value),
+                        Field::Effort => applied.effort = Some(value),
+                    }
+                    continue;
+                }
+                Err(ControlError::NoAnswer) => {
+                    silent.push(field.name());
+                    continue;
+                }
+                Err(ControlError::Refused { message, .. }) => message,
+                Err(ControlError::Unsupported) => {
+                    unsupported = true;
+                    t!("hub.agent_unsupported", agent = s.agent, what = field.name()).into_owned()
+                }
+            };
+            // 바꾼 칸만 되돌린다 (모델을 바꿔 다시 보낸 effort는 바꾸지 않은 값이다)
+            if let Some(before) = before {
+                let now = s.revert_spec(field, &value, before);
+                match field {
+                    Field::Model => rejected.model = now,
+                    Field::Effort => rejected.effort = now,
+                }
+            }
+            failed.push(field.name().into());
+            errors.push(error);
+        }
+        if !silent.is_empty() {
+            let msg = t!("hub.spec_no_answer", what = silent.join(", ")).into_owned();
+            s.emit(EventBody::error(msg.clone()));
+            return Err(rpc_err(code::AGENT_NO_ANSWER, msg));
+        }
+        // 맞대기: 지금 값을 묻는다 (답은 어댑터가 세션에도 알려 맞대기가 바뀐다)
+        let reported = match s.with_process(|p| p.control(ControlRequest::Settings, &change.by)) {
+            Some(a) => match wait_answer(a, deadline.saturating_duration_since(Instant::now())).await {
+                Ok(ControlReply::Settings { .. }) => s.reported_spec(),
+                _ => None,
+            },
+            None => None,
+        };
+        let changed_ok = (change.model.is_some() && applied.model.is_some()) || (change.effort.is_some() && applied.effort.is_some());
+        if changed_ok {
+            let (model_differs, effort_differs) = s.spec_differs();
+            s.emit(EventBody::AgentSpec(AgentSpecChanged { reported: reported.clone(), model_differs, effort_differs, ..spec_event(SpecPhase::Applied, applied) }));
+        }
+        if !failed.is_empty() {
+            let why = errors.join("; ");
+            s.emit(EventBody::AgentSpec(AgentSpecChanged { failed, error: Some(why.clone()), ..spec_event(SpecPhase::Rejected, rejected) }));
+            let code = if unsupported { code::AGENT_UNSUPPORTED } else { code::AGENT_REFUSED };
+            return Err(rpc_err(code, t!("hub.spec_refused", why = why)));
+        }
+        Ok(reported)
+    }
+
+    /// 턴 끝 (그 턴의 `turn_ended`를 남기기 전, [`crate::route::ProcessSink`]): 턴 중에 바꾼 spec이 있으면 보낸다. `hold`면 답을 받을 때까지
+    /// 세션을 쉼으로 두지 않는다 (다음 턴이 앞 spec으로 열리지 않게). 사용량 한도로 끝난 턴은 잡아 두지 않는다 (이어 가기는 한도가 풀린
+    /// 뒤라 답이 먼저 온다). 보낼 것이 없으면 None
+    pub(crate) fn spec_plan(&self, s: &Arc<Session>, hold: bool) -> Option<Option<u64>> {
+        if !s.has_spec_pending() || !s.has_process() || s.deleting() || s.closing.load(Ordering::SeqCst) || self.stopping.load(Ordering::SeqCst) {
+            return None;
+        }
+        Some(hold.then(|| s.hold_for_spec()))
+    }
+
+    /// 그 턴의 `turn_ended`를 남긴 뒤: 보낸다. 답은 따로 도는 작업에서 기다린다 (답을 읽는 것은 턴 끝을 넘긴 그 읽는 쪽이다)
+    pub(crate) fn spec_start(&self, s: &Arc<Session>, gen: Option<u64>) {
+        let (Some(hub), Ok(rt)) = (self.me.upgrade(), tokio::runtime::Handle::try_current()) else {
+            if gen.is_some_and(|g| s.end_spec_hold(g)) {
+                self.deliver_logged(s);
+            }
+            return;
+        };
+        let s = s.clone();
+        rt.spawn(async move { hub.spec_flush(&s, gen).await });
+    }
+
+    /// 턴 끝에 보낼 것을 다 보낸다: 그사이 또 바꾸면 그것도 이어서 (마지막으로 볼 때와 잡아 두기를 풀 때는 `prompt_lock` 안에서: 그 사이에
+    /// 바꾼 것을 놓치지 않게. 풀린 뒤에 바꾸면 쉬는 세션이라 바로 간다). 다 보내면 쉼으로 두고 기다리던 우편함 글을 전한다
+    async fn spec_flush(&self, s: &Arc<Session>, gen: Option<u64>) {
+        loop {
+            let next = {
+                let _prompt = s.prompt_lock.lock().unwrap();
+                match s.take_spec_pending() {
+                    Some(change) => {
+                        let sent = self.spec_send(s, &change);
+                        Some((change, sent))
+                    }
+                    None => {
+                        let ended = gen.is_some_and(|g| s.end_spec_hold(g));
+                        if ended {
+                            None
+                        } else {
+                            return;
+                        }
+                    }
+                }
+            };
+            let Some((change, sent)) = next else { break };
+            s.changed();
+            if let Err(e) = self.spec_finish(s, change, sent, Instant::now() + SPEC_WAIT).await {
+                plog!("{}", t!("hub.spec_send_failed", id = s.id, error = e.message));
+            }
+        }
+        self.deliver_logged(s);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::control::tests::{hub_with, Scripted};
+    use super::*;
+    use crate::adapter::{AgentSink, ControlResult};
+    use porchr_proto::{AgentModel, AvailableModels, SessionState, TurnEnded, ValueOrigin};
+    use std::sync::Mutex;
+
+    /// CLI가 쥔 지금 모델(푼 id)·effort
+    type Now = Arc<Mutex<(Option<String>, Option<String>)>>;
+
+    /// 이름을 푼 id로 (모델 목록의 `resolvedModel`과 같게)
+    fn resolve(model: &str) -> String {
+        match model {
+            "opus" => "claude-opus-5-5".into(),
+            "sonnet" => "claude-sonnet-5-5".into(),
+            m => m.into(),
+        }
+    }
+
+    /// Claude Code처럼 모델·effort를 받는 각본: 모델은 푼 id로 쥐고 답한다 (모르는 이름 `nope`은 그 CLI의 글로 거절), effort는 답만,
+    /// 지금 값 묻기는 쥔 값. 권한 모드는 bypass만 거절
+    fn spec_script(now: Now) -> impl Fn(&ControlRequest) -> ControlResult + Send + Sync + 'static {
+        move |req| match req {
+            ControlRequest::SetModel { model } if model == "nope" => Err(ControlError::Refused { message: "Model 'nope' not found".into(), code: Some("not_found".into()) }),
+            ControlRequest::SetModel { model } => {
+                let id = resolve(model);
+                now.lock().unwrap().0 = Some(id.clone());
+                Ok(ControlReply::Model(Some(id)))
+            }
+            ControlRequest::SetEffort { effort } => {
+                now.lock().unwrap().1 = Some(effort.clone());
+                Ok(ControlReply::Effort)
+            }
+            ControlRequest::Settings => {
+                let g = now.lock().unwrap();
+                Ok(ControlReply::Settings { model: g.0.clone(), effort: Some(g.1.clone()) })
+            }
+            ControlRequest::SetPermissionMode { mode } if mode == "bypassPermissions" => {
+                Err(ControlError::Refused { message: "Cannot set permission mode to bypassPermissions".into(), code: None })
+            }
+            ControlRequest::SetPermissionMode { mode } => Ok(ControlReply::PermissionMode(if mode == "manual" { "default".into() } else { mode.clone() })),
+            _ => Err(ControlError::Unsupported),
+        }
+    }
+
+    /// 시험용 코어와 세션 (제목 묻기는 끈다: 이 시험은 spec 요청만 센다). `config`는 `[claude]` 아래에 더할 줄
+    fn setup(config: &str) -> (Arc<Scripted>, Now, Arc<Hub>, std::path::PathBuf) {
+        let now: Now = Default::default();
+        let agent = Scripted::new(spec_script(now.clone()));
+        let (hub, root) = hub_with(&agent);
+        std::fs::write(&hub.paths.config, format!("[claude]\nsession_title = false\n{config}")).unwrap();
+        hub.reload_spec_defaults();
+        (agent, now, hub, root)
+    }
+
+    fn new_session(hub: &Hub, root: &std::path::Path) -> Arc<Session> {
+        hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap()
+    }
+
+    fn set(s: &Session, model: Option<&str>, effort: Option<&str>) -> SpecSetParams {
+        SpecSetParams { session_id: s.id.clone(), model: model.map(String::from), effort: effort.map(String::from), permission_mode: None }
+    }
+
+    /// 보낸 spec 요청 (차례대로)
+    fn sent(agent: &Scripted) -> Vec<String> {
+        agent
+            .calls()
+            .into_iter()
+            .filter_map(|r| match r {
+                ControlRequest::SetModel { model } => Some(format!("model={model}")),
+                ControlRequest::SetEffort { effort } => Some(format!("effort={effort}")),
+                ControlRequest::Settings => Some("settings".into()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn spec_events(s: &Session) -> Vec<AgentSpecChanged> {
+        s.read_after(0).unwrap().into_iter().filter_map(|e| if let EventBody::AgentSpec(a) = e.body { Some(a) } else { None }).collect()
+    }
+
+    fn phases(s: &Session) -> Vec<SpecPhase> {
+        spec_events(s).into_iter().map(|e| e.phase).collect()
+    }
+
+    fn shown(s: &Session) -> (Option<String>, Option<ValueOrigin>, Option<String>, Option<ValueOrigin>) {
+        let a = s.agent_spec();
+        (a.model, a.model_origin, a.effort, a.effort_origin)
+    }
+
+    fn values(model: Option<&str>, effort: Option<&str>) -> SpecValues {
+        SpecValues { model: model.map(String::from), effort: effort.map(String::from), permission_mode: None }
+    }
+
+    fn turn_end(agent: &Scripted, i: usize) {
+        agent.sink(i).event(EventBody::TurnEnded(TurnEnded::new("end_turn", false)));
+    }
+
+    fn models() -> EventBody {
+        let m = |value: &str| AgentModel {
+            value: value.into(),
+            display_name: None,
+            description: None,
+            resolved_model: Some(resolve(value)),
+            supports_effort: Some(true),
+            effort_levels: vec!["low".into(), "high".into()],
+        };
+        EventBody::AvailableModels(AvailableModels { models: vec![m("opus"), m("sonnet")] })
+    }
+
+    /// 띄우기 전에 바꾸면 보내지 않고 (띄우지도 않는다) 다음에 띄울 때 실행 인자로 (출처 session)
+    #[tokio::test]
+    async fn before_launch_a_change_goes_with_the_launch() {
+        let (agent, _, hub, root) = setup("");
+        let s = new_session(&hub, &root);
+        let ui = Author::user(Some("porchr-ui".into()));
+        let r = hub.spec_set(&s, set(&s, Some("opus"), Some("high")), &ui).await.unwrap();
+        assert_eq!(r.delivery, Some(SpecDelivery::NextLaunch));
+        assert_eq!(r.reported, None);
+        let ss = Some(ValueOrigin::Session);
+        assert_eq!(shown(&s), (Some("opus".into()), ss, Some("high".into()), ss));
+        assert!(agent.calls().is_empty() && agent.specs.lock().unwrap().is_empty(), "띄우지도 보내지도 않는다");
+        let ev = spec_events(&s);
+        assert_eq!(ev.len(), 1);
+        assert_eq!((ev[0].phase, ev[0].delivery, ev[0].by.as_deref()), (SpecPhase::Requested, Some(SpecDelivery::NextLaunch), Some("porchr-ui")));
+        assert_eq!(ev[0].spec, values(Some("opus"), Some("high")));
+        hub.prompt(&s, "질문".into(), &ui).unwrap();
+        let launched = agent.specs.lock().unwrap().last().map(|x| (x.model.clone(), x.effort.clone())).unwrap();
+        assert_eq!(launched, (Some(("opus".into(), ValueOrigin::Session)), Some(("high".into(), ValueOrigin::Session))));
+        assert!(sent(&agent).is_empty(), "실행 인자로 갔다: 제어 요청은 없다");
+        s.exited(Some(0));
+        hub.prompt(&s, "다음".into(), &ui).unwrap();
+        let resumed = agent.specs.lock().unwrap().last().map(|x| (x.resume, x.model.clone())).unwrap();
+        assert_eq!(resumed, (true, Some(("opus".into(), ValueOrigin::Session))), "이어 가기도 spec으로 (CLI는 대화의 마지막 모델로 잇는다)");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 쉬는 세션은 바로: 모델과 spec의 effort를 보내고, 두 답을 받은 뒤에야 지금 값을 묻는다 (그동안 잡아 둔다). 받아들였으면 applied
+    /// (알린 값, 모델은 목록으로 푼 id로 맞댄다). 모델만 바꿔도 effort를 다시 보낸다
+    #[tokio::test]
+    async fn an_idle_session_gets_the_change_now_and_settings_after_the_answers() {
+        let (agent, _, hub, root) = setup("");
+        let s = new_session(&hub, &root);
+        let ui = Author::user(Some("porchr-ui".into()));
+        hub.prompt(&s, "질문".into(), &ui).unwrap();
+        agent.sink(0).event(models());
+        turn_end(&agent, 0);
+        assert_eq!(s.state(), SessionState::Idle);
+        *agent.delay.lock().unwrap() = Duration::from_millis(80);
+        let (h, s2, ui2) = (hub.clone(), s.clone(), ui.clone());
+        let task = tokio::spawn(async move { h.spec_set(&s2, set(&s2, Some("opus"), Some("high")), &ui2).await });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(sent(&agent), ["model=opus", "effort=high"], "답 전에는 묻지 않는다");
+        assert!(s.spec_held(), "답을 기다리는 동안 잡아 둔다");
+        let r = task.await.unwrap().unwrap();
+        assert_eq!(sent(&agent), ["model=opus", "effort=high", "settings"]);
+        assert_eq!(r.delivery, Some(SpecDelivery::Now));
+        assert_eq!(r.reported, Some(values(Some("claude-opus-5-5"), Some("high"))));
+        assert!(!s.spec_held() && s.state() == SessionState::Idle);
+        let ev = spec_events(&s);
+        assert_eq!(ev.iter().map(|e| e.phase).collect::<Vec<_>>(), [SpecPhase::Requested, SpecPhase::Applied]);
+        assert_eq!(ev[0].delivery, Some(SpecDelivery::Now));
+        assert_eq!((&ev[1].spec, &ev[1].reported, ev[1].model_differs, ev[1].effort_differs), (&values(Some("opus"), Some("high")), &r.reported, false, false), "푼 id로 맞대면 같다");
+        assert!(!s.agent_spec().model_differs);
+
+        *agent.delay.lock().unwrap() = Duration::from_millis(5);
+        let r = hub.spec_set(&s, set(&s, Some("sonnet"), None), &ui).await.unwrap();
+        assert_eq!(sent(&agent)[3..], ["model=sonnet", "effort=high", "settings"], "모델을 바꾸면 spec의 effort도 다시");
+        assert_eq!(r.reported, Some(values(Some("claude-sonnet-5-5"), Some("high"))));
+        assert_eq!(spec_events(&s).last().map(|e| e.previous.clone()), Some(None), "applied에는 앞 값이 없다");
+        assert_eq!(spec_events(&s)[2].previous, Some(values(Some("opus"), None)), "requested의 앞 값은 바꾼 칸만");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// CLI가 바뀌었다고 알리면 (터미널의 `/model` 등) 다시 맞대서 다르다고 보인다. porchr는 덮어쓰지 않는다
+    #[tokio::test]
+    async fn a_model_changed_in_the_cli_shows_as_differing() {
+        let (agent, now, hub, root) = setup("");
+        let s = new_session(&hub, &root);
+        let ui = Author::user(None);
+        hub.prompt(&s, "질문".into(), &ui).unwrap();
+        agent.sink(0).event(models());
+        turn_end(&agent, 0);
+        hub.spec_set(&s, set(&s, Some("opus"), Some("high")), &ui).await.unwrap();
+        let n = agent.calls().len();
+        agent.sink(0).settings_reported(Some("claude-haiku-5-5"), Some(Some("low")));
+        let a = s.agent_spec();
+        assert!(a.model_differs && a.effort_differs, "{a:?}");
+        assert_eq!((a.model.as_deref(), a.effort.as_deref()), (Some("opus"), Some("high")), "spec은 그대로");
+        assert_eq!(agent.calls().len(), n, "다시 보내지 않는다");
+        // 사용자가 다시 고르면 맞는다
+        *now.lock().unwrap() = (Some("claude-haiku-5-5".into()), Some("low".into()));
+        hub.spec_set(&s, set(&s, Some("opus"), Some("high")), &ui).await.unwrap();
+        assert!(!s.agent_spec().model_differs && !s.agent_spec().effort_differs);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 거절: 바꾼 칸만 앞 값으로 되돌리고 rejected (CLI의 글 그대로, 실패한 칸), RPC는 `AGENT_REFUSED`. 받아들인 칸이 없으면 applied는 없다
+    #[tokio::test]
+    async fn a_refused_model_is_reverted_and_rejected() {
+        let (agent, _, hub, root) = setup("");
+        let s = new_session(&hub, &root);
+        let ui = Author::user(None);
+        hub.prompt(&s, "질문".into(), &ui).unwrap();
+        turn_end(&agent, 0);
+        hub.spec_set(&s, set(&s, Some("opus"), Some("high")), &ui).await.unwrap();
+        let e = hub.spec_set(&s, set(&s, Some("nope"), None), &ui).await.unwrap_err();
+        assert_eq!(e.code, code::AGENT_REFUSED);
+        assert!(e.message.contains("Model 'nope' not found"), "{}", e.message);
+        assert_eq!(sent(&agent)[3..], ["model=nope", "effort=high", "settings"]);
+        let ss = Some(ValueOrigin::Session);
+        assert_eq!(shown(&s), (Some("opus".into()), ss, Some("high".into()), ss), "앞 값으로");
+        assert_eq!(crate::store::read_meta(s.dir()).unwrap().model.as_deref(), Some("opus"), "세션 메타도");
+        let ev = spec_events(&s);
+        assert_eq!(ev.iter().map(|e| e.phase).collect::<Vec<_>>(), [SpecPhase::Requested, SpecPhase::Applied, SpecPhase::Requested, SpecPhase::Rejected]);
+        let rej = ev.last().unwrap();
+        assert_eq!((rej.failed.clone(), rej.error.as_deref(), rej.spec.clone()), (vec!["model".to_string()], Some("Model 'nope' not found"), values(Some("opus"), None)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 턴이 도는 중이면 그 턴 끝에 (pending, 앞뒤로 바꾼 것을 합친다). 그 턴 끝을 남긴 뒤 보내고, 답까지 쉼이 아니다: 그사이 온 질문은
+    /// 답 뒤에, 쌓인 우편함 글도 답 뒤에 전한다
+    #[tokio::test]
+    async fn a_change_during_a_turn_is_sent_at_its_end_before_the_next_turn() {
+        let (agent, _, hub, root) = setup("");
+        let s = new_session(&hub, &root);
+        let ui = Author::user(Some("porchr-ui".into()));
+        hub.prompt(&s, "질문".into(), &ui).unwrap();
+        assert!(s.state().in_turn());
+        let r = hub.spec_set(&s, set(&s, Some("opus"), None), &ui).await.unwrap();
+        assert_eq!((r.delivery, r.spec.pending), (Some(SpecDelivery::TurnEnd), true));
+        hub.spec_set(&s, set(&s, None, Some("max")), &ui).await.unwrap();
+        assert!(sent(&agent).is_empty(), "턴 중에는 보내지 않는다");
+        assert!(!s.agent_spec().model_differs, "보내기 전 칸은 맞대지 않는다");
+        hub.message_send(&s, "다음 글".into(), None, &ui, porchr_proto::Lang::En).unwrap();
+        *agent.delay.lock().unwrap() = Duration::from_millis(60);
+        turn_end(&agent, 0);
+        assert!(s.spec_held() && s.state().in_turn(), "답까지 쉼이 아니다");
+        assert_eq!(agent.prompts.lock().unwrap().len(), 1, "우편함 글은 답 뒤에");
+        s.spec_settled(SPEC_WAIT).await;
+        assert_eq!(sent(&agent), ["model=opus", "effort=max", "settings"], "합쳐 한 번에");
+        assert!(!s.agent_spec().pending);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(agent.prompts.lock().unwrap().len(), 2, "답 뒤에 우편함 글");
+        let kinds: Vec<&str> = s.read_after(0).unwrap().iter().map(|e| e.body.kind()).filter(|k| ["agent_spec", "turn_ended"].contains(k)).collect();
+        assert_eq!(kinds[..4], ["agent_spec", "agent_spec", "turn_ended", "agent_spec"]);
+        assert_eq!(phases(&s)[..3], [SpecPhase::Requested, SpecPhase::Requested, SpecPhase::Applied]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 답이 없으면 spec은 그대로 (다음에 띄울 때 넘긴다), 세션에 오류, RPC는 `AGENT_NO_ANSWER`. 잡아 두기는 기한에 푼다
+    #[tokio::test(start_paused = true)]
+    async fn no_answer_keeps_the_spec_and_releases_the_hold() {
+        let (agent, _, hub, root) = setup("");
+        let s = new_session(&hub, &root);
+        let ui = Author::user(None);
+        hub.prompt(&s, "질문".into(), &ui).unwrap();
+        turn_end(&agent, 0);
+        agent.hang.store(true, Ordering::SeqCst);
+        let e = hub.spec_set(&s, set(&s, Some("opus"), None), &ui).await.unwrap_err();
+        assert_eq!(e.code, code::AGENT_NO_ANSWER);
+        assert!(!s.spec_held() && s.state() == SessionState::Idle);
+        assert_eq!(s.agent_spec().model.as_deref(), Some("opus"));
+        assert!(s.read_after(0).unwrap().iter().any(|x| matches!(&x.body, EventBody::Error(m) if m.message == e.message)));
+        assert_eq!(phases(&s), [SpecPhase::Requested]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 받을 수 없는 값은 `BAD_SPEC` (이벤트도 보내기도 없다): 빈 값, 그 에이전트가 받지 않는 effort, 바꿀 것이 없다. 만들 때도
+    #[tokio::test]
+    async fn bad_values_are_refused_before_anything_happens() {
+        let (agent, _, hub, root) = setup("");
+        let s = new_session(&hub, &root);
+        let ui = Author::user(None);
+        for p in [set(&s, Some(" "), None), set(&s, None, Some("ultracode")), set(&s, None, None)] {
+            assert_eq!(hub.spec_set(&s, p, &ui).await.unwrap_err().code, code::BAD_SPEC);
+        }
+        let cwd = root.join("work");
+        let made = hub.create_with_spec("claude", cwd.to_str().unwrap(), None, None, Some("turbo".into()), None);
+        assert_eq!(made.err().map(|e| e.code), Some(code::BAD_SPEC));
+        assert!(spec_events(&s).is_empty() && agent.calls().is_empty());
+        // 설정 파일의 모르는 effort: 띄우지 않고 세션에 오류
+        std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\ndefault_effort = \"turbo\"\n").unwrap();
+        hub.reload_spec_defaults();
+        assert_eq!(hub.prompt(&s, "질문".into(), &ui).err().map(|e| e.code), Some(code::BAD_SPEC));
+        assert!(agent.specs.lock().unwrap().is_empty());
+        assert!(s.read_after(0).unwrap().iter().any(|x| matches!(&x.body, EventBody::Error(m) if m.message.contains("turbo"))));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 설정 파일 값: 정하기 전에는 보이기만 (출처 config, 고치면 따라간다), 처음 띄울 때 세션에 남긴다 (그 뒤 고쳐도 그대로). sub는 만들 때
+    /// 부모의 spec을 물려받고, 정하지 않은 부모는 그때 정해 둘 다 남긴다. 새 main은 물려받지 않는다
+    #[tokio::test]
+    async fn config_values_are_decided_at_launch_and_subs_inherit_at_creation() {
+        let (agent, _, hub, root) = setup("default_model = \"sonnet\"\ndefault_effort = \"medium\"\n");
+        let cwd = root.join("work");
+        let cfg = Some(ValueOrigin::Config);
+        let p = new_session(&hub, &root);
+        assert_eq!(shown(&p), (Some("sonnet".into()), cfg, Some("medium".into()), cfg), "띄우기 전에도 보인다");
+        let meta = crate::store::read_meta(p.dir()).unwrap();
+        assert_eq!((meta.model, meta.spec_decided), (None, Some(false)), "보이기만, 남기지 않는다");
+        std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\ndefault_model = \"opus\"\ndefault_effort = \"medium\"\n").unwrap();
+        hub.reload_spec_defaults();
+        assert_eq!(shown(&p).0.as_deref(), Some("opus"), "정하기 전에는 설정 파일을 따라간다");
+
+        let sub = hub.create_with_spec("claude", cwd.to_str().unwrap(), None, None, Some("high".into()), Some(&p.id)).unwrap();
+        assert_eq!(shown(&sub), (Some("opus".into()), cfg, Some("high".into()), Some(ValueOrigin::Session)), "고른 칸은 session, 나머지는 부모의 값과 출처");
+        let pm = crate::store::read_meta(p.dir()).unwrap();
+        assert_eq!((pm.model.as_deref(), pm.model_origin, pm.spec_decided), (Some("opus"), cfg, Some(true)), "정하지 않은 부모는 지금 정해 남긴다");
+        std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\ndefault_model = \"haiku\"\n").unwrap();
+        hub.reload_spec_defaults();
+        assert_eq!((shown(&p).0, shown(&sub).0), (Some("opus".into()), Some("opus".into())), "정한 뒤에는 설정 파일을 고쳐도 그대로");
+
+        let main2 = new_session(&hub, &root);
+        assert_eq!(shown(&main2), (Some("haiku".into()), cfg, None, None), "새 main은 물려받지 않는다");
+        let ui = Author::user(None);
+        hub.prompt(&main2, "질문".into(), &ui).unwrap();
+        let launched = agent.specs.lock().unwrap().last().map(|x| (x.model.clone(), x.effort.clone())).unwrap();
+        assert_eq!(launched, (Some(("haiku".into(), ValueOrigin::Config)), None));
+        let mm = crate::store::read_meta(main2.dir()).unwrap();
+        assert_eq!((mm.model.as_deref(), mm.spec_decided), (Some("haiku"), Some(true)), "처음 띄울 때 남긴다");
+        std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\n").unwrap();
+        hub.reload_spec_defaults();
+        assert_eq!(shown(&main2).0.as_deref(), Some("haiku"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 권한 모드 칸은 `session.permission_mode.set`과 같은 길로 (모델·effort 뒤에): 받아들이면 applied (CLI가 알린 모드), 거절하면
+    /// rejected(`permission_mode`)와 그 오류
+    #[tokio::test]
+    async fn the_permission_mode_field_goes_the_permission_mode_way() {
+        let (agent, _, hub, root) = setup("");
+        let s = new_session(&hub, &root);
+        let ui = Author::user(None);
+        hub.prompt(&s, "질문".into(), &ui).unwrap();
+        turn_end(&agent, 0);
+        let mut p = set(&s, None, None);
+        p.permission_mode = Some("acceptEdits".into());
+        let r = hub.spec_set(&s, p.clone(), &ui).await.unwrap();
+        assert_eq!(r.permission_mode.map(|m| m.mode).as_deref(), Some("acceptEdits"));
+        let ev = spec_events(&s);
+        assert_eq!(ev.iter().map(|e| e.phase).collect::<Vec<_>>(), [SpecPhase::Requested, SpecPhase::Applied]);
+        assert_eq!(ev[1].reported.as_ref().and_then(|r| r.permission_mode.as_deref()), Some("acceptEdits"));
+        p.permission_mode = Some("bypassPermissions".into());
+        assert!(hub.spec_set(&s, p, &ui).await.is_err());
+        let last = spec_events(&s).pop().unwrap();
+        assert_eq!((last.phase, last.failed), (SpecPhase::Rejected, vec!["permission_mode".to_string()]));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 두 클라이언트가 같이 바꿔도 보내기와 묻기가 섞이지 않는다 (세션마다 하나씩)
+    #[tokio::test]
+    async fn concurrent_changes_do_not_interleave() {
+        let (agent, _, hub, root) = setup("");
+        let s = new_session(&hub, &root);
+        let ui = Author::user(None);
+        hub.prompt(&s, "질문".into(), &ui).unwrap();
+        turn_end(&agent, 0);
+        *agent.delay.lock().unwrap() = Duration::from_millis(30);
+        let (a, b) = tokio::join!(hub.spec_set(&s, set(&s, Some("opus"), None), &ui), hub.spec_set(&s, set(&s, Some("sonnet"), None), &ui));
+        assert!(a.is_ok() && b.is_ok());
+        assert_eq!(sent(&agent), ["model=opus", "settings", "model=sonnet", "settings"]);
+        assert_eq!(s.agent_spec().model.as_deref(), Some("sonnet"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

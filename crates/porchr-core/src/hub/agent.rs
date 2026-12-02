@@ -169,6 +169,7 @@ impl Hub {
             model_origin: None,
             effort: None,
             effort_origin: None,
+            spec_decided: Some(false),
             turns: 0,
             turn_start_seq: 0,
             // 이름은 그 CLI가 보이는 이름 (출처 agent). CLI 쪽 사용자 이름(custom-title)은 이어 가면 CLI가 알리는 이름이다
@@ -265,7 +266,7 @@ impl Hub {
         let w = pair.fields();
         let (mode, origin) = a.permission_mode();
         let shown = a.info().title;
-        let meta = SessionMeta {
+        let mut meta = SessionMeta {
             deleting: false,
             format: SESSION_FORMAT,
             session_id: id.clone(),
@@ -280,6 +281,7 @@ impl Hub {
             model_origin: None,
             effort: None,
             effort_origin: None,
+            spec_decided: Some(false),
             turns: 0,
             turn_start_seq: 0,
             title: shown.clone(),
@@ -304,6 +306,9 @@ impl Hub {
             parent_session_id: None,
             spawned_by: None,
         };
+        // fork는 같은 대화를 잇는다: 앞 세션의 agent spec을 물려받는다 (만들 때 정한다)
+        a.shown_spec().write(&mut meta);
+        meta.spec_decided = Some(true);
         let b = self.open_new_session(meta)?;
         let forked = |from: Option<&str>, to: Option<&str>| EventBody::SessionForked(porchr_proto::SessionForked { forked_from: from.map(String::from), forked_to: to.map(String::from) });
         b.emit(forked(Some(&a.id), None));
@@ -335,10 +340,7 @@ impl Hub {
 
     /// 새 세션을 목록에 넣고 알린다. 첫 질문 전에도 슬래시 명령을 고를 수 있게 기억한 목록을 낸다
     fn list_new_session(&self, s: &Arc<Session>) {
-        if let Some(available_commands) = self.commands.get(&s.agent, &s.cwd) {
-            s.note_commands(&available_commands);
-            s.emit(EventBody::AvailableCommandsUpdate(porchr_proto::AvailableCommandsUpdate { available_commands }));
-        }
+        self.emit_remembered_lists(s);
         self.sessions.lock().unwrap().insert(s.id.clone(), s.clone());
         let _ = self.changes_tx.send(SessionChange::Updated(Box::new(s.info())));
     }
@@ -1078,7 +1080,7 @@ mod tests {
     }
 
     /// fork한 세션은 앞 세션의 지금 모드로 뜬다 (세션 안에서 바꾼 모드, 출처 agent. bypass로 정한 세션이면 정한 모드도 같이: Claude는
-    /// allow_bypass 갈래) — 이어 가기와 같다
+    /// allow_bypass 갈래) — 이어 가기와 같다. agent spec(모델·effort)도 앞 세션의 것을 만들 때 물려받는다
     #[tokio::test]
     async fn a_fork_starts_in_the_current_mode_of_the_session_it_came_from() {
         let (agent, hub, root) = setup();
@@ -1087,7 +1089,7 @@ mod tests {
             _ => Err(ControlError::Unsupported),
         });
         let ui = Author::user(None);
-        let a = hub.create("claude", root.join("work").to_str().unwrap(), Some("bypassPermissions".into())).unwrap();
+        let a = hub.create_with_spec("claude", root.join("work").to_str().unwrap(), Some("bypassPermissions".into()), Some("opus".into()), None, None).unwrap();
         hub.prompt(&a, "질문".into(), &ui).unwrap();
         turn_end(&agent.sink(0), &a.id);
         hub.permission_mode_set(&a, Some("default".into()), &ui).await.unwrap();
@@ -1098,6 +1100,8 @@ mod tests {
         assert_eq!(spec.fork_from.as_deref(), Some(a.id.as_str()));
         assert_eq!((spec.permission_mode.as_deref(), spec.permission_origin), (Some("manual"), Some(Agent)), "앞 세션의 지금 모드 (default는 띄울 이름 manual)");
         assert_eq!(spec.chosen_permission_mode, Some(("bypassPermissions".into(), Some(Opt))), "bypass로 정한 세션: 정한 모드도 같이");
+        assert_eq!(spec.model, Some(("opus".into(), Opt)), "agent spec도 앞 세션의 것 (값과 출처)");
+        assert_eq!(crate::store::read_meta(b.dir()).unwrap().spec_decided, Some(true));
         std::fs::remove_dir_all(root).unwrap();
     }
 

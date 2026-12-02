@@ -1,8 +1,12 @@
 //! Claude Code 어댑터. 설치된 `claude` CLI를 stream-json으로 띄운다.
 //!
 //! - 실행 명령: `claude -p --input-format stream-json --output-format stream-json --verbose
-//!   --include-partial-messages --permission-prompt-tool stdio [--permission-mode M] (--session-id ID | --resume ID)`
+//!   --include-partial-messages --permission-prompt-tool stdio [--permission-mode M] [--model M] [--effort E] (--session-id ID | --resume ID)`
 //! - 권한 모드는 사용자가 켰을 때만 넘긴다. 아니면 Claude settings.json이 정한다
+//! - 모델·effort(세션 agent spec)도 정했을 때만 넘긴다 (세션에서 고른 값 → 설정 파일 `[claude] default_model`·`default_effort`). 실행
+//!   인자라 Claude settings.json의 `model`·`effortLevel`보다 이긴다. 이어 갈 때도 넘긴다: 넘기지 않으면 Claude Code는 그 대화가 마지막으로
+//!   쓴 모델로 뜬다. 떠 있는 동안 바꾸면 제어 요청 `set_model`·`apply_flag_settings {effortLevel}`을 보내고 `get_settings`로 맞댄다
+//!   (턴이 도는 중이면 그 턴이 끝난 뒤, 다음 질문보다 먼저: 모델은 턴 중에 보내면 그 턴의 다음 API 호출부터 바뀐다)
 //! - `--prompt-suggestions true` (설정 `[claude] prompt_suggestions`, 기본 켬): 턴 끝에 `prompt_suggestion`(다음 질문 짐작)이 온다
 //! - 띄우자마자 제어 요청 `initialize`를 보내 슬래시 명령의 설명·인자 힌트·별칭을 받는다 (`init`에는 이름만 온다)
 //! - porchr MCP 서버(맥락 보드): `--mcp-config <인라인 JSON>`으로 붙이고 그 도구는 `--allowedTools`로 묻지 않게 한다.
@@ -59,6 +63,10 @@ use tokio::sync::{mpsc, Notify};
 
 /// `claude --permission-mode`가 받는 값 (Claude Code 2.1.316 `--help`). settings.json의 "default"는 여기 없다
 pub const PERMISSION_MODES: &[&str] = &["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"];
+
+/// `claude --effort`·`apply_flag_settings {effortLevel}`이 받는 effort (Claude Code 2.1.334 `--help`, 낮은 것부터). 이 밖의 값은 보내지
+/// 않는다: `apply_flag_settings`는 모르는 값도 성공으로 답하고 조용히 버리고, `ultracode`는 다른 모드를 켠다
+pub const EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 /// Claude Code 터미널의 Shift+Tab 차례 (2.1.323). bypass는 그렇게 띄운 프로세스만, auto는 계정에서 켜졌을 때만 되고
 /// 그것은 CLI가 정한다 (안 되면 `set_permission_mode`를 거절한다 → 코어가 건너뛴다). 차례 밖(`dontAsk`)이면 다음은 `default`
@@ -206,6 +214,12 @@ fn launch_args(spec: &SpawnSpec) -> Vec<LaunchArgs> {
             groups.push(LaunchArgs { origin: *origin, ..group("allow_bypass", ["--allow-dangerously-skip-permissions"]) });
         }
     }
+    if let Some((model, origin)) = &spec.model {
+        groups.push(LaunchArgs { origin: Some(*origin), ..group("model", ["--model", model]) });
+    }
+    if let Some((effort, origin)) = &spec.effort {
+        groups.push(LaunchArgs { origin: Some(*origin), ..group("effort", ["--effort", effort]) });
+    }
     if spec.prompt_suggestions {
         groups.push(group("prompt_suggestions", ["--prompt-suggestions", "true"]));
     }
@@ -283,6 +297,8 @@ fn launch_record(bin: &str, spec: &SpawnSpec, args: Vec<LaunchArgs>, env: &Child
             normalize::EXPORT_CONVERSATION,
             normalize::GET_USAGE,
             normalize::REWIND_CONVERSATION,
+            normalize::SET_MODEL,
+            normalize::APPLY_FLAG_SETTINGS,
         ]
         .map(String::from)
         .to_vec(),
@@ -304,6 +320,10 @@ impl AgentAdapter for ClaudeAdapter {
 
     fn permission_modes(&self) -> &'static [&'static str] {
         PERMISSION_MODES
+    }
+
+    fn effort_levels(&self) -> &'static [&'static str] {
+        EFFORT_LEVELS
     }
 
     fn setup_choices(&self) -> Vec<PermissionChoice> {
@@ -484,6 +504,8 @@ mod tests {
             fork_from: None,
             permission_mode: Some(mode.into()),
             permission_origin: Some(porchr_proto::ValueOrigin::Agent),
+            model: None,
+            effort: None,
             chosen_permission_mode: chosen.map(|c| (c.to_string(), Some(porchr_proto::ValueOrigin::Setup))),
             prompt_suggestions: false,
             mcp: None,
@@ -522,6 +544,8 @@ mod tests {
             fork_from: Some("A".into()),
             permission_mode: None,
             permission_origin: None,
+            model: None,
+            effort: None,
             chosen_permission_mode: None,
             prompt_suggestions: false,
             mcp: None,
@@ -595,6 +619,8 @@ mod tests {
             fork_from: None,
             permission_mode: Some("manual".into()),
             permission_origin: Some(porchr_proto::ValueOrigin::Setup),
+            model: Some(("sonnet".into(), porchr_proto::ValueOrigin::Session)),
+            effort: Some(("high".into(), porchr_proto::ValueOrigin::Config)),
             chosen_permission_mode: None,
             prompt_suggestions: true,
             mcp: Some(mcp()),
@@ -602,11 +628,15 @@ mod tests {
         };
         let groups = launch_args(&spec);
         let names: Vec<&str> = groups.iter().map(|g| g.group.as_str()).collect();
-        assert_eq!(names, ["run", "replay_user_messages", "permission_mode", "prompt_suggestions", "mcp_config", "allowed_tools", "session"]);
+        assert_eq!(names, ["run", "replay_user_messages", "permission_mode", "model", "effort", "prompt_suggestions", "mcp_config", "allowed_tools", "session"]);
         assert_eq!(groups[0].args[0], "-p");
         assert_eq!(groups[1].args, ["--replay-user-messages"], "받은 세션끼리 메시지가 출력에 실리게");
         assert_eq!(groups[2].origin, Some(porchr_proto::ValueOrigin::Setup), "권한 모드 갈래에 정한 곳");
-        assert!(groups.iter().filter(|g| g.group != "permission_mode").all(|g| g.origin.is_none()));
+        assert_eq!((groups[3].args.clone(), groups[3].origin), (vec!["--model".to_string(), "sonnet".into()], Some(porchr_proto::ValueOrigin::Session)), "모델 갈래와 정한 곳");
+        assert_eq!((groups[4].args.clone(), groups[4].origin), (vec!["--effort".to_string(), "high".into()], Some(porchr_proto::ValueOrigin::Config)), "effort 갈래와 정한 곳");
+        assert!(groups.iter().filter(|g| !["permission_mode", "model", "effort"].contains(&g.group.as_str())).all(|g| g.origin.is_none()));
+        let no_spec = launch_args(&SpawnSpec { model: None, effort: None, ..spec.clone() });
+        assert!(no_spec.iter().all(|g| g.group != "model" && g.group != "effort"), "정하지 않았으면 넘기지 않는다 (Claude Code 설정을 따른다)");
         assert_eq!(groups.last().unwrap().args, ["--resume", "c2"], "이어갈 대화는 세션의 대화 id");
         let vars = [("PATH", "/bin"), ("ANTHROPIC_API_KEY", "비밀"), ("ANTHROPIC_BASE_URL", "http://proxy"), ("CLAUDECODE", "1")]
             .into_iter()
@@ -622,6 +652,7 @@ mod tests {
         assert_eq!(rec.mcp_servers[0].instructions.as_deref(), Some("안내 글"));
         assert_eq!(rec.mcp_servers[0].tools.len(), 1);
         assert!(!serde_json::to_string(&rec).unwrap().contains("비밀"), "값은 남기지 않는다");
+        assert!(["set_model", "apply_flag_settings"].iter().all(|r| rec.control_requests.iter().any(|c| c == r)), "spec을 바꾸는 제어 요청도 적는다");
     }
 
     #[test]

@@ -267,6 +267,30 @@ hub.fork_no_conversation:
 hub.forked:
   en: "session %{id}: forked from session %{from} (agent conversation %{agent_id} is forked at the next prompt)"
   ko: "세션 %{id}: 세션 %{from}에서 fork했다 (에이전트 대화 %{agent_id}는 다음 질문 때 fork한다)"
+hub.spec_launch_refused:
+  en: "did not start the agent because the model or effort could not be used: %{error}"
+  ko: "모델이나 effort를 쓸 수 없어 띄우지 않았다: %{error}"
+hub.spec_empty:
+  en: "%{field} must not be empty"
+  ko: "%{field}가 비었다"
+hub.spec_bad_effort:
+  en: "%{agent} does not take the effort %{effort} (it takes %{levels})"
+  ko: "%{agent}는 effort %{effort}를 받지 않는다 (받는 것: %{levels})"
+hub.spec_nothing:
+  en: "nothing to change: give model, effort or permissionMode"
+  ko: "바꿀 칸이 없다: model, effort, permissionMode 가운데 하나를 준다"
+hub.spec_refused:
+  en: "the agent refused the change: %{why}"
+  ko: "에이전트가 바꾸기를 거절했다: %{why}"
+hub.spec_no_answer:
+  en: "the agent did not answer the %{what} change (the session keeps the new value; it is passed at the next launch)"
+  ko: "에이전트가 %{what} 바꾸기에 답하지 않았다 (세션에는 바꾼 값이 남고 다음에 띄울 때 넘긴다)"
+hub.spec_send_failed:
+  en: "session %{id}: the model or effort changed during the turn was not applied: %{error}"
+  ko: "세션 %{id}: 턴 중에 바꾼 모델·effort를 적용하지 못했다: %{error}"
+hub.spec_config_unreadable:
+  en: "session %{id}: starting the agent without the config file's model and effort because the config file cannot be read (they are applied at the next launch after it is fixed)"
+  ko: "세션 %{id}: 설정 파일을 읽지 못해 설정 파일의 모델·effort 없이 띄운다 (고친 뒤 다음에 띄울 때 넘긴다)"
 hub.mode_undecided:
   en: "did not start the agent because the permission mode could not be decided: %{error}"
   ko: "권한 모드를 정하지 못해 띄우지 않았다: %{error}"
@@ -576,6 +600,14 @@ commands.read_failed:
 commands.write_failed:
   en: "could not write the slash command cache %{path}: %{error}"
   ko: "슬래시 명령 기억 파일을 쓰지 못했다 %{path}: %{error}"
+
+# ── spec.rs: 세션 agent spec ──
+spec.models_read_failed:
+  en: "could not read the model list cache, starting empty %{path}: %{error}"
+  ko: "모델 목록 기억 파일을 읽지 못해 비운다 %{path}: %{error}"
+spec.models_write_failed:
+  en: "could not write the model list cache %{path}: %{error}"
+  ko: "모델 목록 기억 파일을 쓰지 못했다 %{path}: %{error}"
 
 # ── usage.rs ──
 usage.read_failed:

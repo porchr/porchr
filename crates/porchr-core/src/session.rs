@@ -60,6 +60,12 @@ pub struct Session {
     usage: Arc<UsageStore>,
     /// 이 세션이 마지막으로 낸 슬래시 명령 목록 (같은 목록을 또 쓰지 않는다. 코어가 다시 뜨면 비어 있다)
     last_commands: Mutex<Option<Vec<porchr_proto::AvailableCommand>>>,
+    /// 설정 파일의 agent spec 기본값 (모든 세션이 같이 본다, 띄우기 전 `SessionInfo.spec`)
+    spec_defaults: crate::spec::SpecDefaults,
+    /// 에이전트가 알린 모델 목록 기억 (모든 세션이 같이 쓴다, spec.rs)
+    models: Arc<crate::spec::ModelCache>,
+    /// 이 세션이 마지막으로 낸 모델 목록 (같은 목록을 또 쓰지 않는다)
+    last_models: Mutex<Option<Vec<porchr_proto::AgentModel>>>,
     /// 지웠나 (`session.delete`). 이 잠금 안에서 목록 알림·메타 저장·휴지통 옮기기를 해서,
     /// 지운 뒤 늦게 오는 상태 변화(프로세스가 끝나는 이벤트 등)가 세션을 되살리지 않게 한다
     removed: Mutex<bool>,
@@ -124,6 +130,13 @@ pub struct Session {
     rewind_gen: std::sync::atomic::AtomicU64,
     /// 잡아 두기가 있나 (`session.prompt`가 답을 기다린다, [`Self::rewind_settled`])
     rewind_waiting: watch::Sender<bool>,
+    /// agent spec 보내기의 잡아 두기 (그 세대): 바꾼 모델·effort를 보내고 답을 받을 때까지 다음 턴을 열지 않는다 (한 턴이 한 spec으로
+    /// 돌게: CLI는 처음 보는 모델을 서버에서 확인하느라 답이 늦을 수 있고, 그 전에 온 질문은 앞 모델로 돈다). 턴 끝에 잡았으면 그 턴의
+    /// `turn_ended`를 남겨도 쉼으로 두지 않는다 (되감기 잡아 두기와 같다). 에이전트가 스스로 턴을 열거나 프로세스가 끝나면 풀린다
+    spec_hold: Mutex<Option<u64>>,
+    spec_gen: std::sync::atomic::AtomicU64,
+    /// spec 잡아 두기가 있나 (`session.prompt`가 기다린다, [`Self::spec_settled`])
+    spec_waiting: watch::Sender<bool>,
 }
 
 /// 되감기 답을 기다리는 잡아 두기 (porchr#27)
@@ -294,6 +307,20 @@ struct Inner {
     cli_mode: Option<String>,
     /// 지금 프로세스를 띄울 때 넘긴 권한 모드 (CLI가 아직 알리지 않았을 때)
     launch_mode: Option<String>,
+    /// 턴이 도는 동안 바꿔서 아직 보내지 않은 spec 칸 (`SessionInfo.spec.pending`)
+    spec_pending: Option<crate::spec::PendingSpec>,
+    /// 지금 프로세스가 마지막으로 알린 모델·effort ([`AgentSink::settings_reported`]). 띄울 때마다 지운다
+    reported: Option<Reported>,
+    /// 맞대기 결과 (`SessionInfo.spec.modelDiffers`·`effortDiffers`)
+    model_differs: bool,
+    effort_differs: bool,
+}
+
+/// 에이전트가 알린 모델·effort (`effort`: 그 칸을 알리지 않았으면 None, effort가 없다고 알렸으면 Some(None))
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Reported {
+    model: Option<String>,
+    effort: Option<Option<String>>,
 }
 
 pub struct Channels {
@@ -305,6 +332,10 @@ pub struct Channels {
     pub usage: Arc<UsageStore>,
     /// 설정 파일의 맥락 보드 칸 (모든 세션)
     pub board_sections: board::Sections,
+    /// 설정 파일의 agent spec 기본값 (모든 세션)
+    pub spec_defaults: crate::spec::SpecDefaults,
+    /// 에이전트가 알린 모델 목록을 기억한다 (spec.rs)
+    pub models: Arc<crate::spec::ModelCache>,
 }
 
 impl Session {
@@ -367,6 +398,10 @@ impl Session {
                 launch: None,
                 cli_mode: None,
                 launch_mode: None,
+                spec_pending: None,
+                reported: None,
+                model_differs: false,
+                effort_differs: false,
             }),
             reader,
             process: Mutex::new(None),
@@ -377,6 +412,9 @@ impl Session {
             commands: ch.commands.clone(),
             usage: ch.usage.clone(),
             last_commands: Mutex::new(None),
+            spec_defaults: ch.spec_defaults.clone(),
+            models: ch.models.clone(),
+            last_models: Mutex::new(None),
             removed: Mutex::new(false),
             deleting: std::sync::atomic::AtomicBool::new(deleting),
             board: Mutex::new(BoardFile::new(board_path, ch.board_sections.clone())),
@@ -404,6 +442,9 @@ impl Session {
             rewind_hold: Mutex::new(RewindHold::None),
             rewind_gen: Default::default(),
             rewind_waiting: watch::channel(false).0,
+            spec_hold: Mutex::new(None),
+            spec_gen: Default::default(),
+            spec_waiting: watch::channel(false).0,
         });
         s.restore_holds();
         s.queued.store(s.inbox.lock().unwrap().queued() as u32, Ordering::SeqCst);
@@ -508,8 +549,87 @@ impl Session {
             flow_step_name: flow.map(|f| f.2),
             deleting: self.deleting(),
             tokens: g.meta.tokens.clone(),
-            spec: None,
+            spec: self.agent_spec_of(&g),
         }
+    }
+
+    /// 보이는 spec: 정했으면 세션에 남긴 값, 아직이면 세션에서 고른 값과 띄울 때 쓸 설정 파일 값. 비면 없다
+    fn agent_spec_of(&self, g: &Inner) -> Option<porchr_proto::AgentSpec> {
+        let f = self.shown_spec_of(g);
+        let pending = g.spec_pending.as_ref();
+        let spec = porchr_proto::AgentSpec {
+            model: f.model.as_ref().map(|(v, _)| v.clone()),
+            model_origin: f.model.as_ref().map(|(_, o)| *o),
+            effort: f.effort.as_ref().map(|(v, _)| v.clone()),
+            effort_origin: f.effort.as_ref().map(|(_, o)| *o),
+            pending: pending.is_some(),
+            // 아직 보내지 않은 칸은 맞대지 않는다 (CLI는 아직 앞 값이다)
+            model_differs: g.model_differs && pending.is_none_or(|p| p.model.is_none()),
+            effort_differs: g.effort_differs && pending.is_none_or(|p| p.effort.is_none()),
+        };
+        (!spec.is_empty()).then_some(spec)
+    }
+
+    fn shown_spec_of(&self, g: &Inner) -> crate::spec::SpecFields {
+        let f = crate::spec::SpecFields::of(&g.meta);
+        if crate::spec::decided(&g.meta) {
+            f
+        } else {
+            f.with_defaults(&self.spec_defaults.get(&self.agent))
+        }
+    }
+
+    /// 세션의 agent spec (`SessionInfo.spec`과 같다, 비면 빈 것)
+    pub fn agent_spec(&self) -> porchr_proto::AgentSpec {
+        let g = self.inner.lock().unwrap();
+        self.agent_spec_of(&g).unwrap_or_default()
+    }
+
+    /// 지금 보이는 spec 칸 (정하지 않았으면 설정 파일 값까지)
+    pub fn shown_spec(&self) -> crate::spec::SpecFields {
+        let g = self.inner.lock().unwrap();
+        self.shown_spec_of(&g)
+    }
+
+    /// 세션에 남긴 spec 칸 (설정 파일 값은 정한 뒤에만)
+    pub fn spec_fields(&self) -> crate::spec::SpecFields {
+        crate::spec::SpecFields::of(&self.inner.lock().unwrap().meta)
+    }
+
+    /// spec을 정했나 (설정 파일 값을 세션에 남겼나, 띄운 적이 있나)
+    pub fn spec_decided(&self) -> bool {
+        crate::spec::decided(&self.inner.lock().unwrap().meta)
+    }
+
+    /// 띄울 때 넘길 spec: 정했으면 세션 값, 아직이면 세션에서 고른 값과 `defaults`(띄울 때 읽은 설정 파일 값)
+    pub fn launch_spec(&self, defaults: &crate::spec::SpecDefault) -> crate::spec::SpecFields {
+        let g = self.inner.lock().unwrap();
+        let f = crate::spec::SpecFields::of(&g.meta);
+        if crate::spec::decided(&g.meta) {
+            f
+        } else {
+            f.with_defaults(defaults)
+        }
+    }
+
+    /// 아직 정하지 않았으면 지금 정해 남긴다 (sub를 만들 때 부모: 설정 파일 값). 정한 spec
+    pub fn decide_spec_now(&self, defaults: &crate::spec::SpecDefault) -> Result<crate::spec::SpecFields> {
+        let (f, changed) = {
+            let mut g = self.inner.lock().unwrap();
+            if crate::spec::decided(&g.meta) {
+                (crate::spec::SpecFields::of(&g.meta), false)
+            } else {
+                let f = crate::spec::SpecFields::of(&g.meta).with_defaults(defaults);
+                f.write(&mut g.meta);
+                g.meta.spec_decided = Some(true);
+                (f, true)
+            }
+        };
+        if changed {
+            self.save_meta()?;
+            self.notify_changed();
+        }
+        Ok(f)
     }
 
     /// 흐름의 단계로 붙인다 (없으면 뗀다). 바뀌었으면 목록에 알린다
@@ -523,6 +643,11 @@ impl Session {
         if changed {
             self.notify_changed();
         }
+    }
+
+    /// 목록에 알린다 (`sessions.changed`: spec을 바꿨다 등)
+    pub(crate) fn changed(&self) {
+        self.notify_changed();
     }
 
     fn notify_changed(&self) {
@@ -959,10 +1084,11 @@ impl Session {
         self.set_state(SessionState::Idle);
     }
 
-    /// 띄운 프로세스를 둔다. `decided`: 처음 띄울 때 정한 권한 모드 (띄운 뒤에야 세션에 남긴다).
+    /// 띄운 프로세스를 둔다. `decided`: 처음 띄울 때 정한 권한 모드 (띄운 뒤에야 세션에 남긴다). `spec`: 세션에 남길 agent spec
+    /// (아직 정하지 않은 세션을 설정 파일 값까지 넣어 띄웠다). 세션의 spec으로 띄웠으니 턴 끝에 보낼 것은 없다.
     /// `started`는 켜지 않는다: 첫 질문을 보냈을 때 켠다 ([`Self::note_prompted`]). Claude Code는 첫 턴이 돌 때 대화 기록을 쓰므로, 띄우기만
     /// 하고(권한 모드 바꾸기 등) 질문 없이 끝난 프로세스의 대화는 이어갈 수 없다
-    pub fn set_process(&self, p: Box<dyn AgentProcess>, decided: Option<porchr_proto::EffectiveMode>) -> Result<()> {
+    pub fn set_process(&self, p: Box<dyn AgentProcess>, decided: Option<porchr_proto::EffectiveMode>, spec: Option<&crate::spec::SpecFields>) -> Result<()> {
         *self.process.lock().unwrap() = Some(p);
         self.clear_launch_block();
         self.suggestions_ready.store(false, Ordering::SeqCst);
@@ -972,6 +1098,11 @@ impl Session {
                 g.meta.permission_mode = Some(m.mode);
                 g.meta.permission_origin = Some(m.origin);
             }
+            if let Some(spec) = spec.filter(|_| !crate::spec::decided(&g.meta)) {
+                spec.write(&mut g.meta);
+                g.meta.spec_decided = Some(true);
+            }
+            g.spec_pending = None;
         }
         self.save_meta()
     }
@@ -996,6 +1127,10 @@ impl Session {
         let mut g = self.inner.lock().unwrap();
         g.cli_mode = None;
         g.launch_mode = launch_mode;
+        // 새 프로세스는 아직 모델·effort를 알리지 않았다 (맞대기는 그 답부터)
+        g.reported = None;
+        g.model_differs = false;
+        g.effort_differs = false;
     }
 
     /// 지금 프로세스에서 CLI가 알린 마지막 권한 모드. 읽는 쪽만 고친다: 바꾸기 답은 넘기기 전에 머리줄(`session_state`)을 고쳐서,
@@ -1439,7 +1574,7 @@ impl Session {
             if *h != RewindHold::Held(gen) {
                 return false;
             }
-            if self.state().in_turn() {
+            if self.state().in_turn() && !self.spec_held() {
                 self.set_state(SessionState::Idle);
             }
             *h = RewindHold::Released { gen, why: RewindRelease::TimedOut, turn_opened: false };
@@ -1458,7 +1593,7 @@ impl Session {
                 if let Some(ev) = rewound {
                     self.emit(ev);
                 }
-                if self.state().in_turn() {
+                if self.state().in_turn() && !self.spec_held() {
                     self.set_state(SessionState::Idle);
                 }
                 *h = RewindHold::None;
@@ -2031,7 +2166,212 @@ impl Session {
     }
 }
 
+// ── agent spec: 바꾸기, 턴 끝에 보낼 것, 보내기 잡아 두기, 맞대기 ─────────
+
+/// spec을 바꾸기 전 값 ([`Session::change_spec`])
+#[derive(Debug, Clone)]
+pub(crate) struct SpecBefore {
+    /// 바꾸기 전에 보이던 값 (정하지 않은 세션이면 설정 파일 값까지: `agent_spec`의 `previous`)
+    pub shown: crate::spec::SpecFields,
+    /// 바꾸기 전 세션에 남긴 값 (거절하면 이것으로 되돌린다)
+    pub kept: crate::spec::SpecFields,
+}
+
+impl Session {
+    /// 모델·effort를 바꾼다 (`session.spec.set`, 출처 `session`): 세션에 남기고 바꾼 칸의 맞대기를 지운다 (다음 알림에서 다시 맞댄다).
+    /// 남기지 못하면 메모리를 되돌리고 그 까닭
+    pub(crate) fn change_spec(&self, model: Option<&str>, effort: Option<&str>) -> Result<SpecBefore> {
+        let before = {
+            let mut g = self.inner.lock().unwrap();
+            let before = SpecBefore { shown: self.shown_spec_of(&g), kept: crate::spec::SpecFields::of(&g.meta) };
+            let mut now = before.kept.clone();
+            if let Some(m) = model {
+                now.model = Some((m.to_string(), porchr_proto::ValueOrigin::Session));
+                g.model_differs = false;
+            }
+            if let Some(e) = effort {
+                now.effort = Some((e.to_string(), porchr_proto::ValueOrigin::Session));
+                g.effort_differs = false;
+            }
+            now.write(&mut g.meta);
+            before
+        };
+        let kept = before.kept.clone();
+        self.save_meta_or(|m| kept.write(m))?;
+        Ok(before)
+    }
+
+    /// 거절한 칸을 되돌린다: 그 칸이 아직 보낸 값이면 바꾸기 전 값으로 (그사이 다시 바꿨으면 그대로 둔다). 되돌린 뒤 그 칸의 값
+    pub(crate) fn revert_spec(&self, field: crate::spec::Field, sent: &str, before: Option<(String, porchr_proto::ValueOrigin)>) -> Option<String> {
+        let (now, changed) = {
+            let mut g = self.inner.lock().unwrap();
+            let mut f = crate::spec::SpecFields::of(&g.meta);
+            let slot = match field {
+                crate::spec::Field::Model => &mut f.model,
+                crate::spec::Field::Effort => &mut f.effort,
+            };
+            let changed = slot.as_ref().is_some_and(|(v, _)| v == sent);
+            if changed {
+                *slot = before;
+                f.write(&mut g.meta);
+                self.compare_spec(&mut g);
+            }
+            let now = match field {
+                crate::spec::Field::Model => f.model,
+                crate::spec::Field::Effort => f.effort,
+            };
+            (now.map(|(v, _)| v), changed)
+        };
+        if changed {
+            if let Err(e) = self.save_meta() {
+                plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+            }
+            self.notify_changed();
+        }
+        now
+    }
+
+    /// 턴이 도는 동안 바꾼 칸을 턴 끝에 보낼 것에 더한다 (`spec.pending`)
+    pub(crate) fn add_spec_pending(&self, p: crate::spec::PendingSpec) {
+        let mut g = self.inner.lock().unwrap();
+        let merged = match g.spec_pending.take() {
+            Some(old) => old.merge(p),
+            None => p,
+        };
+        g.spec_pending = Some(merged);
+    }
+
+    /// 턴 끝에 보낼 것을 꺼낸다
+    pub(crate) fn take_spec_pending(&self) -> Option<crate::spec::PendingSpec> {
+        self.inner.lock().unwrap().spec_pending.take()
+    }
+
+    pub(crate) fn has_spec_pending(&self) -> bool {
+        self.inner.lock().unwrap().spec_pending.is_some()
+    }
+
+    /// 보낼 값: 바꾼 칸의 지금 값. 모델을 바꾸면 spec의 effort도 다시 보낸다 (모델마다 받는 단계가 달라 CLI가 effort를 다시 정한다)
+    pub(crate) fn spec_to_send(&self, change: &crate::spec::PendingSpec) -> (Option<String>, Option<String>) {
+        let f = self.spec_fields();
+        let model = change.model.as_ref().and(f.model().map(String::from));
+        let effort = (change.effort.is_some() || model.is_some()).then(|| f.effort().map(String::from)).flatten();
+        (model, effort)
+    }
+
+    /// 지금 프로세스가 마지막으로 알린 모델·effort (`agent_spec`의 `reported`: 알리지 않은 칸은 빠진다)
+    pub(crate) fn reported_spec(&self) -> Option<porchr_proto::SpecValues> {
+        let g = self.inner.lock().unwrap();
+        let r = g.reported.as_ref()?;
+        Some(porchr_proto::SpecValues { model: r.model.clone(), effort: r.effort.clone().flatten(), permission_mode: None })
+    }
+
+    /// 맞대기 결과 (모델, effort)
+    pub(crate) fn spec_differs(&self) -> (bool, bool) {
+        let g = self.inner.lock().unwrap();
+        (g.model_differs, g.effort_differs)
+    }
+
+    /// 다시 맞댄다 (알린 값이 있을 때): spec 모델은 모델 목록으로 푼 id로, effort는 그대로. 바뀌었나
+    fn compare_spec(&self, g: &mut Inner) -> bool {
+        let Some(r) = g.reported.clone() else { return false };
+        let f = crate::spec::SpecFields::of(&g.meta);
+        let models = self.models.get(&self.agent).unwrap_or_default();
+        let model = match (f.model(), r.model.as_deref()) {
+            (Some(spec), Some(reported)) => crate::spec::model_differs(spec, reported, &models),
+            _ => false,
+        };
+        let effort = crate::spec::effort_differs(f.effort(), r.effort.as_ref().map(|e| e.as_deref()));
+        let changed = (model, effort) != (g.model_differs, g.effort_differs);
+        (g.model_differs, g.effort_differs) = (model, effort);
+        changed
+    }
+
+    /// 다시 맞대고 바뀌었으면 목록에 알린다 (모델 목록을 새로 받았을 때)
+    fn recompare_spec(&self) {
+        let changed = self.compare_spec(&mut self.inner.lock().unwrap());
+        if changed {
+            self.notify_changed();
+        }
+    }
+
+    /// 보내기를 잡아 둔다 (턴 끝이면 그 `turn_ended`를 남기기 전에). 그 세대
+    pub(crate) fn hold_for_spec(&self) -> u64 {
+        let gen = self.spec_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        *self.spec_hold.lock().unwrap() = Some(gen);
+        self.spec_waiting.send_replace(true);
+        gen
+    }
+
+    /// spec 보내기 답을 기다리는 중인가
+    pub fn spec_held(&self) -> bool {
+        *self.spec_waiting.borrow()
+    }
+
+    /// 그 턴은 끝났는데 답을 기다리며 쉼으로 두지 않았다 (되감기, spec 보내기)
+    pub fn turn_end_held(&self) -> bool {
+        self.rewind_held() || self.spec_held()
+    }
+
+    /// 잡아 두기를 푼다 (에이전트가 스스로 턴을 열었다, 프로세스가 끝났다). 잡아 두고 있었나
+    fn release_spec(&self) -> bool {
+        let held = self.spec_hold.lock().unwrap().take().is_some();
+        if held {
+            self.spec_waiting.send_replace(false);
+        }
+        held
+    }
+
+    /// 세대 `gen`의 보내기가 끝났다: 아직 그 잡아 두기면 풀고, 턴 끝에 잡았으면(턴이 도는 상태로 남았다) 쉼으로 (되감기 답도 기다리면
+    /// 그쪽이 쉼으로 둔다). 풀었나
+    pub(crate) fn end_spec_hold(&self, gen: u64) -> bool {
+        let mut h = self.spec_hold.lock().unwrap();
+        if *h != Some(gen) {
+            return false;
+        }
+        *h = None;
+        self.spec_waiting.send_replace(false);
+        if self.state().in_turn() && !*self.rewind_waiting.borrow() {
+            self.set_state(SessionState::Idle);
+        }
+        true
+    }
+
+    /// spec 보내기 답을 기다리는 중이면 끝날 때까지 (`limit`까지) 기다린다: 그사이 온 질문은 답 뒤에 받는다
+    pub async fn spec_settled(&self, limit: std::time::Duration) {
+        let mut rx = self.spec_waiting.subscribe();
+        let _ = tokio::time::timeout(limit, rx.wait_for(|held| !*held)).await;
+    }
+
+    /// 에이전트가 알린 모델 목록을 낸다: 기억해 두고, 이 세션이 같은 목록을 이미 냈으면 쓰지 않는다. 냈나
+    pub fn note_models(&self, models: &[porchr_proto::AgentModel]) -> bool {
+        let mut g = self.last_models.lock().unwrap();
+        if g.as_deref() == Some(models) {
+            return false;
+        }
+        *g = Some(models.to_vec());
+        true
+    }
+}
+
 impl AgentSink for Session {
+    fn settings_reported(&self, model: Option<&str>, effort: Option<Option<&str>>) {
+        let changed = {
+            let mut g = self.inner.lock().unwrap();
+            let mut r = g.reported.clone().unwrap_or_default();
+            if let Some(m) = model {
+                r.model = Some(m.to_string());
+            }
+            if let Some(e) = effort {
+                r.effort = Some(e.map(String::from));
+            }
+            g.reported = Some(r);
+            self.compare_spec(&mut g)
+        };
+        if changed {
+            self.notify_changed();
+        }
+    }
+
     fn raw(&self, io: RawIo<'_>) {
         if let Err(e) = self.inner.lock().unwrap().log.append_raw(io) {
             plog!("{}", t!("session.raw_save_failed", id = self.id, error = format!("{e:#}")));
@@ -2052,10 +2392,22 @@ impl AgentSink for Session {
                 return;
             }
         }
+        // 모델 목록: 에이전트마다 기억하고(새 세션에 낸다), 같은 목록은 또 쓰지 않는다. 새 목록으로 spec 모델을 다시 맞댄다
+        if let EventBody::AvailableModels(m) = &body {
+            self.models.put(&self.agent, &m.models);
+            if !self.note_models(&m.models) {
+                return;
+            }
+            self.recompare_spec();
+        }
         // 턴 밖에서 에이전트의 출력이 오면 에이전트가 스스로 턴을 시작한 것이다. 되감기 답을 기다리는 동안(앞 턴은 끝났다)도 그렇다:
         // 앞 턴을 쉼으로 닫고 새 턴을 연다 (porchr#27, 그 답이 와도 되감음을 남기지 않는다)
         if opens_turn(&body) && self.release_rewind(RewindRelease::AgentTurn) {
             plog!("{}", t!("session.rewind_superseded", id = self.id));
+            self.set_state(SessionState::Idle);
+        }
+        // spec 보내기 답을 기다리는 동안도 같다 (보낸 것은 이미 CLI에 갔다)
+        if opens_turn(&body) && self.release_spec() && self.state().in_turn() && !self.rewind_held() {
             self.set_state(SessionState::Idle);
         }
         if opens_turn(&body) && self.state() == SessionState::Idle {
@@ -2074,8 +2426,10 @@ impl AgentSink for Session {
         if ended {
             self.close_pending(&t!("session.closed_turn_ended"));
             // 되감기 답을 기다리면 쉼은 답 뒤에 (porchr#27, [`Self::end_rewind`])
-            let idle_now = !self.rewind_held() && self.state() != SessionState::Idle;
-            if !self.rewind_held() {
+            // spec 보내기 답을 기다리면 쉼은 답 뒤에 ([`Self::end_spec_hold`])
+            let held = self.turn_end_held();
+            let idle_now = !held && self.state() != SessionState::Idle;
+            if !held {
                 self.set_state(SessionState::Idle);
             }
             // 세션의 토큰 합이 바뀌었다 (porchr#28): 쉼 알림에 이미 든다. 쉼으로 바뀌지 않았으면 따로 알린다
@@ -2126,7 +2480,8 @@ impl AgentSink for Session {
         self.close_pending(&t!("session.closed_process_exited"));
         // 되감기 답을 기다리던 턴은 이미 끝났다 (porchr#27): 턴 끝을 또 남기지 않는다. 답은 오지 않는다 (어댑터가 "답 없음"으로 채운다)
         let rewind_held = self.release_rewind(RewindRelease::Exited);
-        if self.state().in_turn() && !rewind_held {
+        let spec_held = self.release_spec();
+        if self.state().in_turn() && !rewind_held && !spec_held {
             self.emit(EventBody::TurnEnded(TurnEnded::new("process_exited", true)));
         }
         self.set_state(SessionState::Exited);
@@ -2333,6 +2688,8 @@ mod tests {
             commands: Arc::new(CommandCache::memory()),
             usage: Arc::new(UsageStore::memory()),
             board_sections: Default::default(),
+            spec_defaults: Default::default(),
+            models: Arc::new(crate::spec::ModelCache::memory()),
         }
     }
 
@@ -2351,6 +2708,7 @@ mod tests {
             model_origin: None,
             effort: None,
             effort_origin: None,
+            spec_decided: Some(false),
             turns: 0,
             turn_start_seq: 0,
             title: None,

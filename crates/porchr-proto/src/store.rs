@@ -155,6 +155,11 @@ pub struct SessionMeta {
     /// `effort`를 정한 곳
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort_origin: Option<crate::ValueOrigin>,
+    /// agent spec(모델·effort)을 정했나. `true`: 칸이 비어 있어도 그것으로 정했다 (설정 파일 값을 다시 보지 않는다): 에이전트를 처음 띄울 때,
+    /// 또는 sub·흐름 단계·fork·`/clear`로 갈린 세션을 만들며 물려받을 때. `false`: 아직 (처음 띄울 때 설정 파일 값을 남긴다, 이어받은 대화도).
+    /// 없으면 이 칸이 생기기 전(2026-12-02) 세션: 띄운 적이 있으면(`started`) 정한 것으로 본다 (그때는 넘기지 않고 띄웠다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_decided: Option<bool>,
     /// 보낸 질문 수 (턴 번호)
     #[serde(default)]
     pub turns: u64,

@@ -149,6 +149,9 @@ pub enum Out {
     TitleChanged(String),
     /// 이번 턴의 응답 길이가 바뀌었다 ([`TurnChars`], 코어의 알림 `session.turn_progress`). 이벤트가 아니다 (기록에 남지 않는다)
     TurnProgress(u64),
+    /// CLI가 지금 모델·effort를 알렸다 (`get_settings` 답의 `applied`, 코어가 세션 agent spec과 맞댄다). `effort`: 그 칸이 없으면 None,
+    /// null이면(그 모델은 effort를 받지 않는다) Some(None)
+    SettingsReported { model: Option<String>, effort: Option<Option<String>> },
 }
 
 /// Claude Code 터미널이 사용량 한도가 풀린 뒤 이어 갈 때 보내는 글 (2.1.322 실행 파일과 Claude Code 세션 기록에서 같은 글, porchr#1).
@@ -212,6 +215,13 @@ pub const EXPORT_CONVERSATION: &str = "export_conversation";
 /// `{target_message_uuid}` = 그 글의 되돌림 uuid. 답 `{rewound, targetMessageUuid, prefillText, precedingAssistantUuid}`, 되감지 못하면
 /// 성공 답에 `rewound: false`와 `error`·`reason` (`target_not_found`). 기록 jsonl의 그 줄은 지우지 않고 죽은 갈래로 남긴다
 pub const REWIND_CONVERSATION: &str = "rewind_conversation";
+/// 모델을 바꾼다 (세션 agent spec, Claude Code 2.1.334). `{model}`: 모델 목록의 `value` 그대로. 답 `{model: <푼 id>}`, 모르는 모델이면
+/// 오류 답 `Model '…' not found` (`error_code: not_found`). 첫 턴이 지난 뒤면 CLI가 `/model` 로컬 명령 기록을 남기고(되돌림 줄
+/// `local_command_run`도 낸다) 그 글을 다음 사용자 글 앞에 붙여 모델에게 보낸다. 턴 중에 보내면 그 턴의 다음 API 호출부터 바뀐다
+pub const SET_MODEL: &str = "set_model";
+/// 세션의 flag 설정 층에 더한다 (Claude Code 2.1.334). porchr는 `{settings: {effortLevel}}`만 보낸다 (세션 agent spec의 effort). 설정
+/// 파일은 쓰지 않는다. 답은 성공뿐이다 (모르는 단계도 조용히 버린다): 정말 바뀌었는지는 `get_settings`로 본다. 턴 중에 보내면 다음 턴부터
+pub const APPLY_FLAG_SETTINGS: &str = "apply_flag_settings";
 
 /// `/effort`·`/model` 질문 뒤 effort를 다시 묻는 턴 끝 수. 둘이다: 백그라운드 작업이 끝나 Claude Code가 스스로 연 턴의
 /// `result`가 그 질문의 `result`보다 먼저 올 수 있다. 둘째는 다음 턴 끝에 한 번 더 묻는다
@@ -659,8 +669,9 @@ impl ClaudeNormalizer {
                 self.commands_event().map(Out::Event).into_iter().collect()
             }
             // 권한 모드가 바뀌었다 (세션 동안 허용, 계획 승인 뒤 등)
-            (Some("system"), Some("status")) => match str_of(v, "permissionMode") {
-                Some(mode) => self.mode_changed(mode).map(|p| Out::Event(EventBody::SessionState(p))).into_iter().collect(),
+            // CLI가 스스로 바꾼 권한 모드는 모델을 바꿀 수 있다 (계획 모드의 모델 등): 모델·effort를 다시 묻는다 (코어가 agent spec과 맞댄다)
+            (Some("system"), Some("status")) => match str_of(v, "permissionMode").and_then(|mode| self.mode_changed(mode)) {
+                Some(p) => vec![Out::Event(EventBody::SessionState(p)), Out::Request(GET_SETTINGS)],
                 None => vec![],
             },
             (Some("system"), Some("permission_denied")) => ev(EventBody::ToolCallUpdate(ToolCallUpdate {
@@ -728,7 +739,10 @@ impl ClaudeNormalizer {
                 let mut p = str_of(r, "current_permission_mode").and_then(|m| self.mode_changed(m)).unwrap_or_default();
                 p.model_name = self.models_listed(&r["models"]);
                 let state = (!p.is_empty()).then(|| Out::Event(EventBody::SessionState(p)));
-                state.into_iter().chain(self.commands_event().map(Out::Event)).collect()
+                // 고를 수 있는 모델: 그 CLI가 준 차례·값 그대로 (코어가 기억해 새 세션에도 낸다)
+                let models = agent_models(&r["models"]);
+                let models = (!models.is_empty()).then(|| Out::Event(EventBody::AvailableModels(porchr_proto::AvailableModels { models })));
+                state.into_iter().chain(self.commands_event().map(Out::Event)).chain(models).collect()
             }
             // 세션 이름이 바뀌었다: 글이 없는 상태 신호 (STATUS_SYSTEM). 코어에 알린다
             (Some("system"), Some("session_title_changed")) => match str_of(v, "title") {
@@ -754,7 +768,8 @@ impl ClaudeNormalizer {
                         (p.model, p.model_name) = (shown.model, shown.model_name);
                     }
                 }
-                (!p.is_empty()).then(|| Out::Event(EventBody::SessionState(p))).into_iter().collect()
+                let reported = Out::SettingsReported { model: str_of(applied, "model").map(String::from), effort: reported_effort(applied) };
+                (!p.is_empty()).then(|| Out::Event(EventBody::SessionState(p))).into_iter().chain([reported]).collect()
             }
             // 새 대화를 열었다 (`/clear`). 글이 없는 상태 신호: 까닭만 기억해 턴 끝에 대화 id와 같이 알린다
             (Some("conversation_reset"), _) => {
@@ -1598,6 +1613,33 @@ fn model_choices(v: &Value) -> Vec<ModelChoice> {
         .collect()
 }
 
+/// `initialize` 답의 `models[]` → 고를 수 있는 모델 (`available_models`). 값은 그대로, `value`가 글이 아닌 줄은 뺀다
+fn agent_models(v: &Value) -> Vec<porchr_proto::AgentModel> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            Some(porchr_proto::AgentModel {
+                value: str_of(m, "value")?.to_string(),
+                display_name: str_of(m, "displayName").map(String::from),
+                description: str_of(m, "description").map(String::from),
+                resolved_model: str_of(m, "resolvedModel").map(String::from),
+                supports_effort: m["supportsEffort"].as_bool(),
+                effort_levels: m["supportedEffortLevels"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect(),
+            })
+        })
+        .collect()
+}
+
+/// `get_settings` 답 `applied.effort`: 칸이 없으면 None(모른다), null이면 Some(None)(그 모델은 effort를 받지 않는다)
+pub(crate) fn reported_effort(applied: &Value) -> Option<Option<String>> {
+    match applied.get("effort")? {
+        Value::Null => Some(None),
+        Value::String(s) => Some(Some(s.clone())),
+        _ => None,
+    }
+}
+
 /// `init`의 모델 id(`claude-opus-5-5`)의 표시 이름: `resolvedModel`이나 `value`가 그 id인 줄의 `displayName`, 목록 차례로.
 /// `value = "default"` 줄은 맨 나중에 본다 (`Default (recommended)`보다 `Opus 5.5`). 맞는 줄이 없으면 None
 fn display_name(models: &[ModelChoice], model: &str) -> Option<String> {
@@ -2005,6 +2047,42 @@ mod tests {
         // 창이 없는 줄 (옛 CLI)
         let r = rate_of(&norm().on_out(&json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}})));
         assert_eq!(r, RateLimit { status: Some("allowed".into()), ..Default::default() });
+    }
+
+    /// 고를 수 있는 모델 (`available_models`): `initialize` 답의 `models[]` 그대로의 차례·값 (명령 목록 다음), `value`가 글이 아닌 줄만 뺀다.
+    /// 목록이 없거나 비면 내지 않는다
+    #[test]
+    fn available_models_from_initialize_answer() {
+        let models = json!([
+            {"value": "default", "displayName": "Default (recommended)", "description": "Opus 5.5", "resolvedModel": "claude-opus-5-5", "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+            {"value": "claude-haiku-4-5-20251001", "displayName": "Haiku 4.5", "resolvedModel": "claude-haiku-4-5-20251001"},
+            {"value": 7, "displayName": "값이 글이 아니다"},
+            {"value": "odd", "displayName": " "},
+        ]);
+        let answer = |m: Value| json!({"type": "control_response", "response": {"subtype": "success", "request_id": "porchr-init-1", "response": {"commands": [], "models": m}}});
+        let outs = norm().on_out(&answer(models));
+        let kinds: Vec<&str> = outs.iter().filter_map(|o| if let Out::Event(e) = o { Some(e.kind()) } else { None }).collect();
+        assert_eq!(kinds.last(), Some(&"available_models"), "명령 목록 다음: {kinds:?}");
+        let Some(Out::Event(B::AvailableModels(list))) = outs.last() else { panic!("{outs:?}") };
+        assert_eq!(list.models.iter().map(|m| m.value.as_str()).collect::<Vec<_>>(), ["default", "claude-haiku-4-5-20251001", "odd"]);
+        assert_eq!(list.models[0].effort_levels, ["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!((list.models[0].supports_effort, list.models[0].description.as_deref()), (Some(true), Some("Opus 5.5")));
+        assert_eq!((list.models[1].supports_effort, list.models[1].effort_levels.len()), (None, 0), "없는 칸은 모른다");
+        assert_eq!(list.models[2].display_name.as_deref(), Some(" "), "값은 그 CLI가 준 그대로");
+        for empty in [json!([]), Value::Null] {
+            assert!(!norm().on_out(&answer(empty)).iter().any(|o| matches!(o, Out::Event(B::AvailableModels(_)))));
+        }
+    }
+
+    /// CLI가 스스로 권한 모드를 바꾸면(`system/status`) 모델·effort를 다시 묻는다 (agent spec 맞대기). 같은 모드면 묻지 않는다
+    #[test]
+    fn mode_change_asks_settings_again() {
+        let mut n = norm();
+        let status = |m: &str| json!({"type": "system", "subtype": "status", "status": null, "permissionMode": m});
+        let asks = |outs: &[Out]| outs.iter().any(|o| matches!(o, Out::Request(GET_SETTINGS)));
+        assert!(asks(&n.on_out(&status("default"))));
+        assert!(!asks(&n.on_out(&status("default"))), "같은 모드");
+        assert!(asks(&n.on_out(&status("plan"))));
     }
 
     fn model_names(outs: &[Out]) -> Vec<(Option<String>, Option<String>)> {
@@ -2808,9 +2886,17 @@ mod tests {
         let answer = |applied: Value| json!({"type": "control_response", "response": {"subtype": "success", "request_id": "porchr-get-settings-1", "response": {"effective": {"model": "opus"}, "sources": [{"source": "userSettings", "settings": {}}], "applied": applied}}});
         let e = effort(&n.on_out(&answer(json!({"model": "claude-opus-5-5", "effort": "xhigh", "advisor": null}))));
         assert_eq!(e, vec![AppliedEffort { level: Some("xhigh".into()) }]);
-        assert!(n.on_out(&answer(json!({"model": "claude-opus-5-5", "effort": "xhigh"}))).is_empty(), "같으면 내지 않는다");
-        assert_eq!(effort(&n.on_out(&answer(json!({"model": "claude-haiku-4-5", "effort": null})))), vec![AppliedEffort { level: None }], "null = effort를 보내지 않는다");
-        assert!(patches(&n.on_out(&answer(json!({"model": "m"})))).iter().all(|p| p.effort.is_none()), "effort 칸을 모르는 CLI는 모르는 것");
+        let same = n.on_out(&answer(json!({"model": "claude-opus-5-5", "effort": "xhigh"})));
+        assert!(patches(&same).is_empty(), "같으면 머리줄은 내지 않는다");
+        // 알린 값은 늘 코어에 (agent spec 맞대기): 모델, effort (null이면 effort를 받지 않는 모델, 칸이 없으면 모른다)
+        let reported = |v: &[Out]| v.iter().find_map(|o| if let Out::SettingsReported { model, effort } = o { Some((model.clone(), effort.clone())) } else { None });
+        assert_eq!(reported(&same), Some((Some("claude-opus-5-5".into()), Some(Some("xhigh".into())))));
+        let null = n.on_out(&answer(json!({"model": "claude-haiku-4-5", "effort": null})));
+        assert_eq!(effort(&null), vec![AppliedEffort { level: None }], "null = effort를 보내지 않는다");
+        assert_eq!(reported(&null), Some((Some("claude-haiku-4-5".into()), Some(None))));
+        let unknown = n.on_out(&answer(json!({"model": "m"})));
+        assert!(patches(&unknown).iter().all(|p| p.effort.is_none()), "effort 칸을 모르는 CLI는 모르는 것");
+        assert_eq!(reported(&unknown), Some((Some("m".into()), None)));
         // 이 CLI가 get_settings를 모르면 오류 답: 조용하다 (제어 줄)
         assert!(n.on_out(&json!({"type": "control_response", "response": {"subtype": "error", "request_id": "porchr-get-settings-2", "error": "get_settings is not available on this connection"}})).is_empty());
         // `/effort`·`/model` 질문 뒤 턴 끝 둘에서 다시 묻는다 (먼저 온 것이 Claude Code가 스스로 연 턴일 수 있다)

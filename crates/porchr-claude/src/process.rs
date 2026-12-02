@@ -41,6 +41,9 @@ enum ControlKind {
     ExportConversation,
     Usage,
     Rewind,
+    SetModel,
+    SetEffort,
+    Settings,
 }
 
 /// 질문의 stream-json `message.content`: 그림이 없으면 글(문자열), 있으면 [글 블록, base64 `image` 블록 …] (빈 글이면 글 블록 없이)
@@ -56,7 +59,8 @@ fn user_content(text: &str, images: &[porchr_proto::rpc::PromptImage]) -> Value 
 /// 제어 요청 → Claude Code의 요청 (subtype, 칸). 되감기는 대상 uuid를 [`ClaudeProcess::control`]이 채운다
 fn claude_request(req: &ControlRequest) -> (ControlKind, &'static str, Value) {
     use crate::normalize::{
-        EXPORT_CONVERSATION, FILE_SUGGESTIONS, GENERATE_SESSION_TITLE, GET_USAGE, RENAME_SESSION, REWIND_CONVERSATION, SET_PERMISSION_MODE,
+        APPLY_FLAG_SETTINGS, EXPORT_CONVERSATION, FILE_SUGGESTIONS, GENERATE_SESSION_TITLE, GET_SETTINGS, GET_USAGE, RENAME_SESSION, REWIND_CONVERSATION,
+        SET_MODEL, SET_PERMISSION_MODE,
     };
     match req {
         ControlRequest::FileSuggestions { query } => (ControlKind::FileSuggestions, FILE_SUGGESTIONS, json!({"query": query})),
@@ -69,6 +73,10 @@ fn claude_request(req: &ControlRequest) -> (ControlKind, &'static str, Value) {
         // 한도 값만 (사용량 미터처럼 쓰는 쪽을 위한 갈래, 2.1.327 설명)
         ControlRequest::Usage => (ControlKind::Usage, GET_USAGE, json!({"skip_behaviors": true})),
         ControlRequest::RewindPrompt { .. } => (ControlKind::Rewind, REWIND_CONVERSATION, json!({})),
+        ControlRequest::SetModel { model } => (ControlKind::SetModel, SET_MODEL, json!({"model": model})),
+        // flag 층의 effort만 (다른 설정은 보내지 않는다)
+        ControlRequest::SetEffort { effort } => (ControlKind::SetEffort, APPLY_FLAG_SETTINGS, json!({"settings": {"effortLevel": effort}})),
+        ControlRequest::Settings => (ControlKind::Settings, GET_SETTINGS, json!({})),
     }
 }
 
@@ -100,6 +108,14 @@ fn control_reply(kind: ControlKind, v: &Value) -> ControlResult {
             return Err(ControlError::Refused { message, code: body["reason"].as_str().map(String::from) });
         }
         ControlKind::Rewind => ControlReply::Rewound { text: body["prefillText"].as_str().map(String::from) },
+        // 답: 모델 목록의 값을 푼 id
+        ControlKind::SetModel => ControlReply::Model(body["model"].as_str().map(String::from)),
+        // 답에 칸이 없다 (모르는 단계도 성공으로 답한다)
+        ControlKind::SetEffort => ControlReply::Effort,
+        ControlKind::Settings => ControlReply::Settings {
+            model: body["applied"]["model"].as_str().map(String::from),
+            effort: crate::normalize::reported_effort(&body["applied"]),
+        },
     })
 }
 
@@ -361,6 +377,7 @@ impl Reader {
                 Out::UsageLimited(hit) => sink.usage_limited(hit),
                 Out::TitleChanged(title) => sink.agent_title_changed(&title),
                 Out::TurnProgress(chars) => sink.turn_progress(chars),
+                Out::SettingsReported { model, effort } => sink.settings_reported(model.as_deref(), effort.as_ref().map(|e| e.as_deref())),
                 // 모르는 제어 요청: 오류로 답한다. 무엇을 물었고 무엇이라 답했는지는 normalize가 agent_output으로 낸다
                 Out::Unsupported { request_id, subtype } => {
                     let line = crate::normalize::unsupported_reply(&request_id, &subtype).to_string();
@@ -448,6 +465,31 @@ mod tests {
         fn elicitation_requested(&self, _: ElicitationRequest, _: Value) {}
         fn request_withdrawn(&self, _: &str) {}
         fn exited(&self, _: Option<i32>) {}
+    }
+
+    /// agent spec 제어 요청의 모양과 답 (Claude Code 2.1.334 실제 답 모양): set_model은 푼 id, apply_flag_settings는 칸 없는 성공,
+    /// get_settings는 `applied`의 모델·effort (null이면 effort를 받지 않는 모델), 모르는 모델은 CLI의 글 그대로 거절
+    #[test]
+    fn spec_control_requests_and_replies() {
+        let req = |r: ControlRequest| {
+            let (kind, subtype, fields) = claude_request(&r);
+            (kind, subtype, fields)
+        };
+        assert_eq!(req(ControlRequest::SetModel { model: "sonnet".into() }), (ControlKind::SetModel, "set_model", json!({"model": "sonnet"})));
+        assert_eq!(req(ControlRequest::SetEffort { effort: "low".into() }), (ControlKind::SetEffort, "apply_flag_settings", json!({"settings": {"effortLevel": "low"}})));
+        assert_eq!(req(ControlRequest::Settings), (ControlKind::Settings, "get_settings", json!({})));
+        let ok = |body: Value| json!({"type": "control_response", "response": {"subtype": "success", "request_id": "r", "response": body}});
+        assert_eq!(control_reply(ControlKind::SetModel, &ok(json!({"model": "claude-sonnet-5-5"}))), Ok(ControlReply::Model(Some("claude-sonnet-5-5".into()))));
+        let no_body = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "r"}});
+        assert_eq!(control_reply(ControlKind::SetEffort, &no_body), Ok(ControlReply::Effort));
+        let applied = |a: Value| ok(json!({"effective": {}, "sources": [], "applied": a}));
+        assert_eq!(
+            control_reply(ControlKind::Settings, &applied(json!({"model": "claude-haiku-4-5-20251001", "effort": null}))),
+            Ok(ControlReply::Settings { model: Some("claude-haiku-4-5-20251001".into()), effort: Some(None) })
+        );
+        assert_eq!(control_reply(ControlKind::Settings, &applied(json!({"model": "m"}))), Ok(ControlReply::Settings { model: Some("m".into()), effort: None }), "칸이 없으면 모른다");
+        let refused = json!({"type": "control_response", "response": {"subtype": "error", "request_id": "r", "error": "Model 'x' not found", "error_code": "not_found", "model": "claude-haiku-5-5"}});
+        assert_eq!(control_reply(ControlKind::SetModel, &refused), Err(ControlError::Refused { message: "Model 'x' not found".into(), code: Some("not_found".into()) }));
     }
 
     /// `/effort`·`/model` 질문을 보내면 다시 물을 턴 끝 수를 채운다 (normalize.rs가 쓴다)

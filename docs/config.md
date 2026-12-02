@@ -58,7 +58,7 @@ If the file doesn't exist, every value is its default. The file has one top-leve
 | Part | Read by | A change applies |
 |---|---|---|
 | `lang` | core, CLI, porchr-ui, install script | Core: about a second later, for new text. CLI and install script: the next run. porchr-ui: the next start |
-| `[claude] default_permission_mode` | core | When a session's claude starts for the first time |
+| `[claude] default_permission_mode`, `default_model`, `default_effort` | core | When a session's claude starts for the first time (`default_model` and `default_effort` show in the spec of sessions not started yet about a second later) |
 | `[claude] prompt_suggestions`, `pass_env` | core | The next time the core starts a claude process. A running process keeps what it started with (`porchr close <session>` ends it; the next prompt starts a new one) |
 | `[claude] auto_continue_at_usage_limit` | core | The next turn that ends at a usage limit |
 | `[claude] session_title` | core | The next prompt |
@@ -73,7 +73,7 @@ None of these needs a core restart.
 
 **Mistakes.** Keys are checked:
 
-- **Core** (the top level, `[claude]`, `[board]`, `[store]`, `[orchestration]`, `[flow]`): an unknown key (a typo, or a porchr-ui key outside `[ui]`) or a value of the wrong type means the core can't read the file. Until you fix it, new sessions can't be created (`porchr new`, and `porchr ui` without a session id, stop with the error), a session whose permission mode isn't decided yet doesn't start claude, and other sessions start claude with the `[claude]` defaults. Config board sections are left out and raw logs aren't deleted; these two are noted only in `logs/core.log`.
+- **Core** (the top level, `[claude]`, `[board]`, `[store]`, `[orchestration]`, `[flow]`): an unknown key (a typo, or a porchr-ui key outside `[ui]`) or a value of the wrong type means the core can't read the file. Until you fix it, new sessions can't be created (`porchr new`, and `porchr ui` without a session id, stop with the error), a session whose permission mode isn't decided yet doesn't start claude, and other sessions start claude with the `[claude]` defaults (a session whose model and effort aren't decided yet starts without `--model` and `--effort` and stays undecided: after the fix, the next launch decides them from the config file). Config board sections are left out and raw logs aren't deleted; these two are noted only in `logs/core.log`.
 - **porchr-ui** (`[ui]`): an unknown key or a value of the wrong type in `[ui]` means porchr-ui can't read `[ui]`. It shows a warning and uses the defaults for all of `[ui]`. A value it doesn't know (for example `notify = "loud"`) gives a warning, and that setting uses its defaults (the three `notify*` keys count as one setting).
 - **`lang`**: a value other than `"en"` or `"ko"` runs in English with a warning (the CLI prints it, porchr-ui shows it, the core writes it in `logs/core.log`).
 
@@ -92,6 +92,8 @@ For Claude Code sessions.
 | Key | Type | Default | What it does |
 |---|---|---|---|
 | `default_permission_mode` | `"manual"`, `"auto"`, `"acceptEdits"`, `"plan"`, `"dontAsk"`, `"bypassPermissions"` | none | Permission mode for new sessions, passed as `claude --permission-mode`. It wins over the first-run answer, and while it is set the first-run window doesn't open. Any other value stops the session's claude from starting, with an error. See [What wins](#what-wins) |
+| `default_model` | string | none | Model for new sessions, passed as `claude --model`. The value is the name claude takes, as is: a name from the model list (porchr-ui's spec window, the `available_models` event), such as `opus`, `sonnet`, `haiku`, `claude-opus-4-8`. A value chosen in the session wins. See [Model and effort](#model-and-effort) |
+| `default_effort` | `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | none | Effort for new sessions, passed as `claude --effort`. Any other value stops the session's claude from starting, with an error. claude lowers or ignores a level the model doesn't take (porchr keeps the spec and shows that they differ). See [Model and effort](#model-and-effort) |
 | `prompt_suggestions` | bool | `true` | Passes `--prompt-suggestions true`: at the end of a turn claude suggests the next prompt, and porchr-ui shows it dimmed in an empty input box (Tab takes it). The same model makes the suggestion, so it uses a little more of your usage. `false` turns it off. Claude Code doesn't make one in some cases, such as the usage warning zone ([troubleshooting](troubleshooting.md#no-next-prompt-suggestion-shows-up)) |
 | `pass_env` | list of names | `[]` | Environment variables to pass to claude although porchr removes them. porchr removes `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`, so that variables from wherever the core was started don't leak in and an API key doesn't replace your subscription login. Exact names, no patterns. Other variables are passed anyway. The values come from the core's environment. Passing `CLAUDE_CONFIG_DIR` also moves where porchr reads Claude Code's records (the adopt list, the checks before resuming) to that folder (otherwise `~/.claude`, [README](../README.md#claude-code-files-porchr-reads)) |
 | `session_title` | bool | `true` | Right after a session's first prompt is sent, porchr asks claude once for a session title (`generate_session_title`, while the turn runs; claude answers in about a second) and uses it as the session name (without an answer, it asks again; when claude answers with no title, say for a short prompt, it asks again with the next prompt's text; up to 3 times in all). It is one small model call, so it uses a little of your usage. Claude Code keeps the title in its own record too (`ai-title`). A name you give (`porchr rename`, porchr-ui) always wins. A prompt that is only a slash command is skipped and the next prompt is used. The first prompt itself never becomes the name: with `false`, or when no title comes, the session has no name and shows its id. If the file can't be read (a config error), porchr doesn't ask |
@@ -209,6 +211,21 @@ The first one found wins:
 - The window offers three modes. For `acceptEdits`, `plan`, or `dontAsk`, use the config file or the session option.
 - The mode porchr passed and where it came from (`session`, `config`, `setup`, or `agent` when it was changed in the session) are in the `agent_launch` event. `porchr ls` shows each session's mode (`mode=`): the mode porchr passes, `at_launch` (decided when its claude first starts), or `cli_settings` (none is passed).
 - porchr never turns on auto or bypass by itself.
+
+### Model and effort
+
+For a session's model and effort (the session spec), the first one found wins, field by field:
+
+1. A value chosen in the session: `porchr new --model <model> --effort <level>`, porchr-ui's spec window (`/model` and `/effort` in the input box open it too), `session.spec.set`
+2. `[claude] default_model` and `default_effort`
+3. None: porchr passes no `--model` or `--effort`, and claude uses its own settings (Claude Code settings `model` and `effortLevel`) and the model's default
+
+- A value porchr passes wins over the Claude Code settings `model` and `effortLevel`: claude reads its launch arguments before its settings files. porchr doesn't edit Claude Code settings files.
+- A config file value is kept in the session when its claude starts for the first time; resuming it later uses the same value. A change to the config file applies to sessions whose claude hasn't started yet. Before that, a session's spec shows the config file value it will start with, from `config`.
+- Sub sessions and the next step of a flow take their parent's (the previous step's) spec when they are created. If the parent hasn't decided yet, it is decided then from the config file and kept in both. Changing the parent later doesn't change the sub. A session split off by a fork or `/clear` continues the same conversation, so it takes the spec too. A new main session (adopting included) doesn't.
+- Changing the spec of a running session sends it right away when claude is idle (control requests `set_model` and `apply_flag_settings`); during a turn it is sent after that turn ends, before the next prompt. When claude isn't running, it is passed as launch arguments the next time claude starts. If claude refuses (an unknown model), the spec goes back to the previous value.
+- If claude accepts but reports a different value (a model that takes no effort, the model's effort ceiling, a fallback model when busy, a model claude switched to by itself in the session), porchr keeps the spec and only shows that they differ (`SessionInfo.spec.modelDiffers` and `effortDiffers`). It doesn't overwrite it, and resuming still starts with the spec.
+- The values porchr passed and where they came from (`session`, `config`) are in the `model` and `effort` groups of the `agent_launch` event; changes and their results are in `agent_spec` events (`porchr events <session>`).
 
 ### Plugins
 
@@ -400,6 +417,9 @@ lang = "en"
 [claude]
 # Permission mode for new sessions. Wins over the first-run answer (porchr setup)
 default_permission_mode = "auto"
+# Model and effort for new sessions (a value chosen in the session wins)
+default_model = "sonnet"
+default_effort = "high"
 # No next-prompt suggestions at the end of a turn
 prompt_suggestions = false
 # Don't ask claude for session titles (sessions then have no name and show their id)

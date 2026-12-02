@@ -3057,7 +3057,7 @@ export PORCHR_SOCKET="$TMP/core-spec.sock" PORCHR_STATE_DIR="$TMP/state-spec" PO
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_ARGV_LOG="$TMP/argv-spec.log" PORCHR_FAKE_SCRIPT_DIR="$TMP/script-spec"
 unset PORCHR_FAKE_LIMIT PORCHR_FAKE_DELAY PORCHR_FAKE_MCP_CALLS PORCHR_FAKE_MCP_CALLS_AFTER_CLEAR PORCHR_FAKE_PEER PORCHR_FAKE_OLD_CLI \
   PORCHR_FAKE_EXIT_DELAY PORCHR_FAKE_ANSWER_MODEL PORCHR_FAKE_EFFORT PORCHR_FAKE_CONTROL_LOG PORCHR_FAKE_PROMPT_LOG PORCHR_FAKE_MCP_LOG
-mkdir -p "$PORCHR_FAKE_SCRIPT_DIR" "$SANDBOX/spec" "$SANDBOX/spec-turn" "$SANDBOX/spec-sub" "$SANDBOX/spec-flow"
+mkdir -p "$PORCHR_FAKE_SCRIPT_DIR" "$SANDBOX/spec" "$SANDBOX/spec-turn" "$SANDBOX/spec-sub" "$SANDBOX/spec-flow" "$SANDBOX/spec-cli"
 : > "$PORCHR_FAKE_ARGV_LOG"
 SPS="$PORCHR_STATE_DIR/sessions"
 # session.list의 그 세션 spec / session.json의 spec 칸 / 그 세션의 agent_spec 이벤트 / 마지막 agent_launch의 model·effort 갈래
@@ -3329,6 +3329,44 @@ app = k.index(("agent_spec", "applied"))
 assert req < ends[0] < app < ends[1], k' || fail "requested는 턴 중에, applied는 그 턴 끝과 다음 턴 사이에: $("$BIN" events "$SP4" | python3 -I -c 'import json,sys; print(" ".join(json.loads(l)["kind"] for l in sys.stdin))')"
 spec_evs "$SP4" | head -1 | grep -qF '"delivery":"turn_end"' || fail "requested의 delivery turn_end: $(spec_evs "$SP4")"
 pass "spec.set: 턴 중이면 pending, 그 턴이 끝나면 다음 질문(우편함 글)보다 먼저 보낸다"
+
+# ⑭ CLI: porchr spec <세션> (칸이 없으면 보기, 있으면 session.spec.set: spec 창과 같은 길), porchr mode <세션> [모드] (모드가 없으면 Shift+Tab처럼
+#    다음 모드 = session.permission_mode.set, 모드를 주면 spec 창과 같은 길). 글 출력과 --json, 거절은 CLI의 글 그대로 종료 코드 1
+SPC="$("$BIN" new --cwd "$SANDBOX/spec-cli" --permission-mode manual)"
+OUT="$("$BIN" spec "${SPC:0:8}")" || fail "porchr spec 보기: $OUT"
+[ "$OUT" = "model haiku (설정 파일) · effort 넘기지 않음 · permission manual" ] || fail "porchr spec 보기 (띄우기 전: 설정 파일 값과 출처): $OUT"
+OUT="$("$BIN" spec "$SPC" --effort low)" || fail "porchr spec --effort: $OUT"
+[ "$OUT" = "$(printf 'model haiku (설정 파일) · effort low (세션 옵션)\n다음에 띄울 때 넘김')" ] || fail "porchr spec 바꾸기 (떠 있지 않으면 다음에 띄울 때): $OUT"
+code=0; "$BIN" spec "$SPC" --effort turbo > /dev/null 2> "$TMP/spec-cli.err" || code=$?
+[ "$code" = 1 ] && grep -q "turbo" "$TMP/spec-cli.err" || fail "받을 수 없는 effort는 종료 코드 1과 까닭: $code $(cat "$TMP/spec-cli.err")"
+same "$("$BIN" spec "$SPC" --json)" '{"spec":{"model":"haiku","modelOrigin":"config","effort":"low","effortOrigin":"session"},"permissionMode":"manual"}' || fail "porchr spec --json 보기: $("$BIN" spec "$SPC" --json)"
+"$BIN" prompt "$SPC" "하나" --wait > /dev/null
+OUT="$("$BIN" spec "$SPC" --model sonnet --json)" || fail "porchr spec --model --json: $OUT"
+python3 -I -c '
+import json, sys
+r = json.loads(sys.argv[1])
+assert r["delivery"] == "now" and r["reported"] == {"model": "claude-sonnet-5-5", "effort": "low"}, r
+assert r["spec"] == {"model": "sonnet", "modelOrigin": "session", "effort": "low", "effortOrigin": "session"}, r' "$OUT" || fail "porchr spec --json은 session.spec.set 결과 그대로: $OUT"
+OUT="$("$BIN" spec "$SPC" --effort medium)" || fail "porchr spec 쉬는 세션: $OUT"
+[ "$OUT" = "$(printf 'model sonnet (세션 옵션) · effort medium (세션 옵션)\n바로 보냄 · 에이전트가 알린 값 model claude-sonnet-5-5 · effort medium')" ] || fail "porchr spec 바로 보내면 알린 값도: $OUT"
+code=0; "$BIN" spec "$SPC" --model no-such-model > /dev/null 2> "$TMP/spec-cli.err" || code=$?
+[ "$code" = 1 ] && grep -qF "Model 'no-such-model' not found" "$TMP/spec-cli.err" || fail "에이전트가 거절하면 종료 코드 1과 CLI의 글 그대로: $code $(cat "$TMP/spec-cli.err")"
+# porchr mode: 모드 없이 = 다음 모드 (manual → acceptEdits), 모드를 주면 spec 창과 같은 길 (agent_spec 이벤트가 남는다)
+OUT="$("$BIN" mode "$SPC")" || fail "porchr mode 다음 모드: $OUT"
+[ "$OUT" = acceptEdits ] || fail "porchr mode는 바뀐 모드를 낸다: $OUT"
+n_spec="$(spec_evs "$SPC" | wc -l | tr -d ' ')"
+OUT="$("$BIN" mode "$SPC" plan)" || fail "porchr mode plan: $OUT"
+[ "$OUT" = plan ] || fail "porchr mode plan: $OUT"
+same "$(spec_evs "$SPC" | tail -1)" '{"phase":"applied","spec":{"permissionMode":"plan"},"reported":{"permissionMode":"plan"}}' || fail "모드를 주면 spec 창과 같은 길 (agent_spec): $(spec_evs "$SPC" | tail -2)"
+[ "$(spec_evs "$SPC" | wc -l | tr -d ' ')" = "$((n_spec + 2))" ] || fail "다음 모드(Shift+Tab 길)는 agent_spec을 남기지 않는다: $(spec_evs "$SPC")"
+OUT="$("$BIN" mode "$SPC" 2> "$TMP/spec-cli.err")" || fail "porchr mode 건너뛰기: $OUT"
+[ "$OUT" = auto ] && grep -qF "bypassPermissions: Cannot set permission mode to bypassPermissions" "$TMP/spec-cli.err" || fail "CLI가 거절한 모드는 건너뛰고 표준 에러에 까닭: $OUT / $(cat "$TMP/spec-cli.err")"
+"$BIN" mode "$SPC" plan > /dev/null
+same "$("$BIN" mode "$SPC" --json)" '{"mode":"auto","skipped":[{"mode":"bypassPermissions","error":"Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions"}]}' || fail "porchr mode --json은 session.permission_mode.set 결과 그대로"
+same "$("$BIN" mode "$SPC" manual --json)" '{"mode":"default"}' || fail "porchr mode 모드 --json은 바꾼 모드의 결과 (CLI가 답한 이름)"
+code=0; "$BIN" mode "$SPC" nosuch > /dev/null 2> "$TMP/spec-cli.err" || code=$?
+[ "$code" = 1 ] && grep -qF "Invalid permission mode: nosuch" "$TMP/spec-cli.err" || fail "CLI가 거절한 모드는 종료 코드 1과 CLI의 글 그대로: $code $(cat "$TMP/spec-cli.err")"
+pass "porchr spec (보기·바꾸기, 바로 보내면 알린 값, 거절은 CLI의 글), porchr mode (모드 없이 다음 모드·건너뛴 모드, 모드를 주면 spec 창과 같은 길)"
 "$BIN" stop > /dev/null
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$STATE_BEFORE_SPEC" PORCHR_CONFIG="$CONFIG_BEFORE_SPEC"
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"

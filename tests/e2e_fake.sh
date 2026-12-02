@@ -16,6 +16,8 @@
 #       세션별 토큰(porchr#28: 턴마다 model_usage_since_last_result를 더한다, turn_ended·session.json·SessionInfo, 다시 띄우기, 옛 세션 채우기, 옛 CLI)
 #       질문에 붙인 그림(porchr#30: 세션 폴더 images/, 기록의 resource_link, claude에 base64 그림 블록, 원본 그대로, 되돌림, 받을 수 없는 그림, CLI --image)
 #       로그인(porchr#6: porchr login은 claude auth login을 그대로, 같은 환경 규칙·pass_env, 종료 코드, 코어를 띄우지 않음)
+#       세션 agent spec(모델·effort: 설정 파일 기본값과 출처, 띄울 때·이어 갈 때 인자, 모델 목록 기억, session.spec.set을 보내는 때와 차례·거절·
+#       맞대기, sub·흐름 단계·fork 물려받기)
 # 섞인 세션(옛 porchr로 쓰고 새 porchr로 이어가기)은 PORCHR_OLD_BIN=<옛 판 porchr 바이너리>일 때만 (이름이 porchr여야 데몬을 띄운다)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
 set -euo pipefail
@@ -3036,6 +3038,276 @@ PORCHR_CLAUDE_BIN="$TMP/no-such-claude" "$BIN" login > /dev/null 2> "$TMP/login.
 grep -q "no-such-claude" "$TMP/login.err" || fail "claude가 없으면 찾은 이름을 알린다: $(cat "$TMP/login.err")"
 grep -q "꺼져 있음" <<<"$("$BIN" status)" || fail "porchr login은 코어를 띄우지 않는다 (실패해도)"
 pass "porchr login: claude의 종료 코드·표준 에러 그대로, 모르는 에이전트·claude가 없으면 알린다"
+
+# --- 세션 agent spec (모델·effort). 무엇이 이기나: 세션에서 고른 값 → 설정 파일 [claude] default_model·default_effort → 없음 (넘기지 않는다).
+#     설정 파일 값은 처음 띄울 때 세션에 남고 띄우기 전에는 출처 config로 보인다. 띄울 때 --model·--effort (agent_launch 갈래 model·effort와
+#     출처), 이어 갈 때도 spec으로. porchr new --model --effort, 받을 수 없는 값은 BAD_SPEC. 모델 목록 available_models (initialize 답의
+#     models[]: 코어가 에이전트마다 기억해 새 세션에 낸다, 코어를 다시 띄워도). session.spec.set: 떠 있지 않으면 다음에 띄울 때, 쉬면 바로
+#     set_model → apply_flag_settings → get_settings, 턴 중이면 그 턴 끝에 다음 질문보다 먼저, 거절하면 되돌림, 겹쳐 불러도 차례가 섞이지
+#     않는다. 맞대기 (effort 잘림, claude가 스스로 바꾼 모델: 덮어쓰지 않고 다르다고만). sub·흐름 단계·fork는 물려받는다 ---
+"$BIN" stop > /dev/null
+STATE_BEFORE_SPEC="$PORCHR_STATE_DIR" CONFIG_BEFORE_SPEC="$PORCHR_CONFIG"
+export PORCHR_SOCKET="$TMP/core-spec.sock" PORCHR_STATE_DIR="$TMP/state-spec" PORCHR_CONFIG="$TMP/config-spec.toml"
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_ARGV_LOG="$TMP/argv-spec.log" PORCHR_FAKE_SCRIPT_DIR="$TMP/script-spec"
+unset PORCHR_FAKE_LIMIT PORCHR_FAKE_DELAY PORCHR_FAKE_MCP_CALLS PORCHR_FAKE_MCP_CALLS_AFTER_CLEAR PORCHR_FAKE_PEER PORCHR_FAKE_OLD_CLI \
+  PORCHR_FAKE_EXIT_DELAY PORCHR_FAKE_ANSWER_MODEL PORCHR_FAKE_EFFORT PORCHR_FAKE_CONTROL_LOG PORCHR_FAKE_PROMPT_LOG PORCHR_FAKE_MCP_LOG
+mkdir -p "$PORCHR_FAKE_SCRIPT_DIR" "$SANDBOX/spec" "$SANDBOX/spec-turn" "$SANDBOX/spec-sub" "$SANDBOX/spec-flow"
+: > "$PORCHR_FAKE_ARGV_LOG"
+SPS="$PORCHR_STATE_DIR/sessions"
+# session.list의 그 세션 spec / session.json의 spec 칸 / 그 세션의 agent_spec 이벤트 / 마지막 agent_launch의 model·effort 갈래
+spec_of() { rpc session.list '{}' | python3 -I -c 'import json,sys; print(json.dumps(next(i for i in json.load(sys.stdin) if i["sessionId"]==sys.argv[1]).get("spec")))' "$1"; }
+smeta() { python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(json.dumps({k: m[k] for k in ("model","modelOrigin","effort","effortOrigin") if k in m}))' "$SPS/$1/session.json"; }
+spec_evs() { "$BIN" events "$1" | python3 -I -c 'import json,sys; [print(json.dumps(e["payload"], ensure_ascii=False, separators=(",", ":"))) for e in map(json.loads, sys.stdin) if e["kind"]=="agent_spec"]'; }
+launch_spec() { "$BIN" events "$1" | python3 -I -c '
+import json, sys
+l = [e["payload"] for e in map(json.loads, sys.stdin) if e["kind"] == "agent_launch"][-1]
+g = [a["group"] for a in l["args"]]
+assert "model" not in g or "effort" not in g or g.index("effort") == g.index("model") + 1, g
+assert all(g.index(x) < g.index("prompt_suggestions") for x in ("model", "effort") if x in g), g
+print(json.dumps([[a["group"], a["args"], a.get("origin")] for a in l["args"] if a["group"] in ("model", "effort")], ensure_ascii=False))'; }
+argv_of() { grep -F "$1" "$PORCHR_FAKE_ARGV_LOG" | tail -1; }
+argv_n() { grep -cF "$1" "$PORCHR_FAKE_ARGV_LOG" || true; }
+# 원본의 차례: in 제어 요청(모델·effort·설정 묻기)과 사용자 글(user), out 턴 끝(result)
+spec_seq() { python3 -I - "$SPS/$1/raw.jsonl" <<'PY'
+import json, sys
+seq = []
+for l in open(sys.argv[1]):
+    r = json.loads(l)
+    m = r.get("msg")
+    if not isinstance(m, dict):
+        continue
+    if r.get("dir") == "in" and m.get("type") == "control_request" and m["request"].get("subtype") in ("set_model", "apply_flag_settings", "get_settings"):
+        req = m["request"]
+        arg = req.get("model") if req["subtype"] == "set_model" else (req.get("settings") or {}).get("effortLevel") if req["subtype"] == "apply_flag_settings" else None
+        seq.append(req["subtype"] + (f"={arg}" if arg is not None else ""))
+    elif r.get("dir") == "in" and m.get("type") == "user":
+        seq.append("user")
+    elif r.get("dir") == "out" and m.get("type") == "result":
+        seq.append("result")
+print(" ".join(seq))
+PY
+}
+models_of() { "$BIN" events "$1" | python3 -I -c 'import json,sys; m=[e["payload"]["models"] for e in map(json.loads, sys.stdin) if e["kind"]=="available_models"]; print(json.dumps(m[-1], ensure_ascii=False) if m else "")'; }
+spec_ends() { "$BIN" events "$1" | grep -c '"kind":"turn_ended"' || true; }
+spec_set() { rpcu session.spec.set "$1"; }
+
+# ① 설정 파일 기본값: 띄우기 전에는 출처 config로 보이고 세션에 남지 않는다. 처음 띄울 때 --model·--effort로 넘기고 세션에 남긴다
+printf "$KO"'[claude]\ndefault_model = "sonnet"\ndefault_effort = "medium"\n' > "$PORCHR_CONFIG"
+SP1="$("$BIN" new --cwd "$SANDBOX/spec")"
+same "$(spec_of "$SP1")" '{"model":"sonnet","modelOrigin":"config","effort":"medium","effortOrigin":"config"}' || fail "띄우기 전 spec은 띄울 때 쓸 설정 파일 값을 출처 config로: $(spec_of "$SP1")"
+same "$(smeta "$SP1")" '{}' || fail "설정 파일 값은 만들 때가 아니라 처음 띄울 때 세션에 남는다: $(smeta "$SP1")"
+"$BIN" prompt "$SP1" "하나" --wait > /dev/null
+argv_of "$SP1" | grep -qF '"--model", "sonnet", "--effort", "medium"' || fail "띄울 때 --model·--effort: $(argv_of "$SP1")"
+same "$(launch_spec "$SP1")" '[["model",["--model","sonnet"],"config"],["effort",["--effort","medium"],"config"]]' || fail "agent_launch 갈래 model·effort와 출처: $(launch_spec "$SP1")"
+same "$(smeta "$SP1")" '{"model":"sonnet","modelOrigin":"config","effort":"medium","effortOrigin":"config"}' || fail "처음 띄울 때 설정 파일 값을 세션에 남긴다: $(smeta "$SP1")"
+same "$(spec_of "$SP1")" '{"model":"sonnet","modelOrigin":"config","effort":"medium","effortOrigin":"config"}' || fail "띄운 뒤 맞대기 (sonnet은 claude-sonnet-5-5로 풀려 같다): $(spec_of "$SP1")"
+python3 -I - "$(models_of "$SP1")" "$ROOT/fixtures/claude/control_initialize.jsonl" <<'PY' || fail "모델 목록: initialize 답의 models[] 그대로의 차례"
+import json, sys
+got = json.loads(sys.argv[1])
+rec = [json.loads(l).get("msg") or {} for l in open(sys.argv[2])]
+want = next(m["response"]["response"]["models"] for m in rec if m.get("type") == "control_response" and "models" in (m["response"].get("response") or {}))
+assert [m["value"] for m in got] == [m["value"] for m in want], got
+s46 = next(m for m in got if m["value"] == "claude-sonnet-4-6")
+assert s46 == {"value": "claude-sonnet-4-6", "displayName": "Sonnet 4.6", "description": "Efficient for routine tasks", "resolvedModel": "claude-sonnet-4-6",
+               "supportsEffort": True, "effortLevels": ["low", "medium", "high", "max"]}, s46
+h45 = next(m for m in got if m["value"] == "claude-haiku-4-5-20251001")
+assert "supportsEffort" not in h45 and "effortLevels" not in h45, h45
+PY
+[ -f "$PORCHR_STATE_DIR/models.json" ] || fail "모델 목록은 state 폴더 models.json에 남긴다"
+pass "spec: 설정 파일 기본값은 띄우기 전 출처 config로 보이고 처음 띄울 때 --model·--effort로 넘기며 세션에 남긴다, 모델 목록 available_models"
+
+# ② 설정 파일을 고치면 아직 띄우지 않은 세션부터: 띄운 세션은 그대로, 새 세션은 만들 때 기억한 모델 목록을 commands 다음에 받는다
+printf "$KO"'[claude]\ndefault_model = "haiku"\n' > "$PORCHR_CONFIG"
+SP2="$("$BIN" new --cwd "$SANDBOX/spec")"
+wait_for 'same "$(spec_of "$SP2")" "{\"model\":\"haiku\",\"modelOrigin\":\"config\"}"' || fail "설정 파일을 고치면 띄우기 전 세션의 spec이 따른다: $(spec_of "$SP2")"
+same "$(spec_of "$SP1")" '{"model":"sonnet","modelOrigin":"config","effort":"medium","effortOrigin":"config"}' || fail "띄운 세션의 spec은 설정 파일을 고쳐도 그대로: $(spec_of "$SP1")"
+python3 -I -c 'import sys; k=sys.argv[1].split(); assert k[:2] == ["available_commands_update", "available_models"], k' "$("$BIN" events "$SP2" | python3 -I -c 'import json,sys; print(" ".join(json.loads(l)["kind"] for l in sys.stdin))')" || fail "새 세션은 기억한 명령 목록 다음에 모델 목록: $("$BIN" events "$SP2" | head -3)"
+pass "spec: 설정 파일을 고치면 띄우기 전 세션부터 (띄운 세션은 그대로), 새 세션에 기억한 모델 목록"
+
+# ③ porchr new --model --effort (출처 session, 만들 때 세션에 남긴다), 코어를 다시 띄워도 모델 목록이 남는다, 받을 수 없는 값
+"$BIN" stop > /dev/null
+SP3="$("$BIN" new --cwd "$SANDBOX/spec" --model opus --effort high)"
+same "$(smeta "$SP3")" '{"model":"opus","modelOrigin":"session","effort":"high","effortOrigin":"session"}' || fail "porchr new --model --effort는 만들 때 세션에: $(smeta "$SP3")"
+same "$(spec_of "$SP3")" '{"model":"opus","modelOrigin":"session","effort":"high","effortOrigin":"session"}' || fail "세션에서 고른 값이 설정 파일보다 이긴다: $(spec_of "$SP3")"
+[ -n "$(models_of "$SP3")" ] || fail "코어를 다시 띄워도 기억한 모델 목록을 새 세션에 낸다"
+OUT="$("$BIN" new --cwd "$SANDBOX/spec" --effort turbo 2>&1)" && fail "모르는 effort로는 만들지 않는다"
+grep -q "turbo" <<<"$OUT" || fail "모르는 effort를 알린다: $OUT"
+OUT="$(rpc session.create "{\"agent\":\"claude\",\"cwd\":\"$SANDBOX/spec\",\"model\":\"\"}")" && fail "빈 모델로는 만들지 않는다"
+grep -q '"code": 1034' <<<"$OUT" || fail "빈 모델은 BAD_SPEC: $OUT"
+for bad in "{\"sessionId\":\"$SP3\"}" "{\"sessionId\":\"$SP3\",\"effort\":\"turbo\"}" "{\"sessionId\":\"$SP3\",\"model\":\"\"}"; do
+  OUT="$(spec_set "$bad")" && fail "session.spec.set $bad은 받지 않는다"
+  grep -q '"code": 1034' <<<"$OUT" || fail "session.spec.set $bad은 BAD_SPEC: $OUT"
+done
+same "$(spec_of "$SP3")" '{"model":"opus","modelOrigin":"session","effort":"high","effortOrigin":"session"}' || fail "받지 않은 값은 spec을 바꾸지 않는다: $(spec_of "$SP3")"
+[ -z "$(spec_evs "$SP3")" ] || fail "받지 않은 값은 agent_spec을 남기지 않는다: $(spec_evs "$SP3")"
+pass "spec: porchr new --model --effort (출처 session), 코어를 다시 띄워도 모델 목록, 빈 값·모르는 effort·바꿀 칸 없음은 BAD_SPEC"
+
+# ④ 떠 있지 않으면 다음에 띄울 때 실행 인자로 (보내지 않는다)
+OUT="$(spec_set "{\"sessionId\":\"$SP3\",\"effort\":\"low\"}")" || fail "띄우기 전 spec.set: $OUT"
+python3 -I -c '
+import json, sys
+r = json.loads(sys.argv[1])
+assert r["delivery"] == "next_launch" and "reported" not in r, r
+assert r["spec"] == {"model": "opus", "modelOrigin": "session", "effort": "low", "effortOrigin": "session"}, r' "$OUT" || fail "띄우기 전이면 next_launch: $OUT"
+same "$(spec_evs "$SP3")" '{"phase":"requested","spec":{"effort":"low"},"previous":{"effort":"high"},"by":"e2e","delivery":"next_launch"}' || fail "agent_spec requested (바꾼 칸만, 앞 값, 누가, 언제): $(spec_evs "$SP3")"
+"$BIN" prompt "$SP3" "셋 하나" --wait > /dev/null
+argv_of "$SP3" | grep -qF '"--model", "opus", "--effort", "low"' || fail "바꾼 spec으로 띄운다: $(argv_of "$SP3")"
+same "$(launch_spec "$SP3")" '[["model",["--model","opus"],"session"],["effort",["--effort","low"],"session"]]' || fail "세션에서 고른 값의 출처 session: $(launch_spec "$SP3")"
+[ "$(spec_seq "$SP3" | grep -o 'set_model\|apply_flag_settings' | wc -l | tr -d ' ')" = 0 ] || fail "다음에 띄울 때로 간 값은 제어 요청으로 보내지 않는다: $(spec_seq "$SP3")"
+pass "spec.set: 떠 있지 않으면 next_launch (requested 이벤트, 다음에 띄울 때 실행 인자로)"
+
+# ⑤ 쉬면 바로: set_model → apply_flag_settings(모델을 바꾸면 spec의 effort도) → get_settings, 답을 기다려 RPC에 답. effort만이면 set_model 없이
+OUT="$(spec_set "{\"sessionId\":\"$SP3\",\"model\":\"sonnet\"}")" || fail "쉬는 세션 spec.set: $OUT"
+python3 -I -c '
+import json, sys
+r = json.loads(sys.argv[1])
+assert r["delivery"] == "now", r
+assert r["spec"] == {"model": "sonnet", "modelOrigin": "session", "effort": "low", "effortOrigin": "session"}, r
+assert r["reported"] == {"model": "claude-sonnet-5-5", "effort": "low"}, r' "$OUT" || fail "쉬면 바로 보내고 알린 값: $OUT"
+[ "$(spec_seq "$SP3" | awk '{print $(NF-2), $(NF-1), $NF}')" = "set_model=sonnet apply_flag_settings=low get_settings" ] || fail "set_model → spec의 effort → get_settings 한 번: $(spec_seq "$SP3")"
+spec_evs "$SP3" | tail -2 | head -1 | grep -qF '"delivery":"now"' || fail "requested의 delivery now: $(spec_evs "$SP3")"
+same "$(spec_evs "$SP3" | tail -1)" '{"phase":"applied","spec":{"model":"sonnet","effort":"low"},"reported":{"model":"claude-sonnet-5-5","effort":"low"}}' || fail "agent_spec applied (보낸 값과 알린 값): $(spec_evs "$SP3" | tail -1)"
+spec_set "{\"sessionId\":\"$SP3\",\"effort\":\"high\"}" > /dev/null || fail "effort만 바꾸기"
+[ "$(spec_seq "$SP3" | awk '{print $(NF-2), $(NF-1), $NF}')" = "get_settings apply_flag_settings=high get_settings" ] || fail "effort만이면 set_model 없이: $(spec_seq "$SP3")"
+pass "spec.set: 쉬면 바로 set_model → apply_flag_settings → get_settings (모델을 바꾸면 effort도 다시), effort만이면 set_model 없이"
+
+# ⑥ 거절: CLI의 글 그대로 AGENT_REFUSED, spec을 앞 값으로 되돌리고 rejected. 받아들였지만 effort가 잘렸으면 spec은 그대로 effortDiffers
+OUT="$(spec_set "{\"sessionId\":\"$SP3\",\"model\":\"no-such-model\"}")" && fail "claude가 거절한 모델은 오류"
+grep -q '"code": 1024' <<<"$OUT" || fail "거절은 AGENT_REFUSED: $OUT"
+grep -qF "Model 'no-such-model' not found" <<<"$OUT" || fail "거절 글은 claude의 글 그대로: $OUT"
+same "$(spec_of "$SP3")" '{"model":"sonnet","modelOrigin":"session","effort":"high","effortOrigin":"session"}' || fail "거절하면 앞 값으로 되돌린다: $(spec_of "$SP3")"
+same "$(spec_evs "$SP3" | tail -1)" "{\"phase\":\"rejected\",\"spec\":{\"model\":\"sonnet\"},\"failed\":[\"model\"],\"error\":\"Model 'no-such-model' not found\"}" || fail "agent_spec rejected: $(spec_evs "$SP3" | tail -1)"
+[ "$(spec_seq "$SP3" | awk '{print $NF}')" = "set_model=no-such-model" ] || fail "모델을 거절하면 effort·get_settings를 보내지 않는다: $(spec_seq "$SP3")"
+OUT="$(spec_set "{\"sessionId\":\"$SP3\",\"model\":\"claude-sonnet-4-6\",\"effort\":\"xhigh\"}")" || fail "잘리는 effort: $OUT"
+python3 -I -c '
+import json, sys
+r = json.loads(sys.argv[1])
+assert r["spec"]["effort"] == "xhigh" and r["spec"].get("effortDiffers") is True and "modelDiffers" not in r["spec"], r
+assert r["reported"] == {"model": "claude-sonnet-4-6", "effort": "high"}, r' "$OUT" || fail "effort가 잘리면 spec은 그대로 두고 effortDiffers: $OUT"
+spec_evs "$SP3" | tail -1 | grep -qF '"effortDiffers":true' || fail "applied에도 effortDiffers: $(spec_evs "$SP3" | tail -1)"
+same "$(spec_of "$SP3")" '{"model":"claude-sonnet-4-6","modelOrigin":"session","effort":"xhigh","effortOrigin":"session","effortDiffers":true}' || fail "SessionInfo.spec.effortDiffers: $(spec_of "$SP3")"
+spec_set "{\"sessionId\":\"$SP3\",\"effort\":\"max\"}" > /dev/null || fail "받는 effort로"
+same "$(spec_of "$SP3")" '{"model":"claude-sonnet-4-6","modelOrigin":"session","effort":"max","effortOrigin":"session"}' || fail "다시 맞으면 effortDiffers가 사라진다: $(spec_of "$SP3")"
+pass "spec.set: 거절하면 AGENT_REFUSED(글 그대로)·되돌림·rejected, effort가 잘리면 spec은 그대로 effortDiffers"
+
+# ⑦ 두 클라이언트가 겹쳐 불러도 한 번의 보내기가 끝난 뒤 다음 것
+spec_set "{\"sessionId\":\"$SP3\",\"effort\":\"low\"}" > "$TMP/spec-a.out" &
+PA=$!
+spec_set "{\"sessionId\":\"$SP3\",\"effort\":\"medium\"}" > "$TMP/spec-b.out" &
+PB=$!
+wait "$PA" || fail "겹친 spec.set 하나: $(cat "$TMP/spec-a.out")"
+wait "$PB" || fail "겹친 spec.set 둘: $(cat "$TMP/spec-b.out")"
+TAIL="$(spec_seq "$SP3" | awk '{print $(NF-3), $(NF-2), $(NF-1), $NF}')"
+python3 -I -c '
+import sys
+t = sys.argv[1].split()
+assert t[1] == "get_settings" and t[3] == "get_settings" and {t[0], t[2]} == {"apply_flag_settings=low", "apply_flag_settings=medium"}, t' "$TAIL" || fail "겹쳐 불러도 보내기와 묻기가 섞이지 않는다: $TAIL"
+LAST="$(awk '{print $3}' <<<"$TAIL")"
+[ "$(spec_of "$SP3" | python3 -I -c 'import json,sys; print("apply_flag_settings=" + json.load(sys.stdin)["effort"])')" = "$LAST" ] || fail "spec은 나중에 보낸 값: $(spec_of "$SP3") / $TAIL"
+pass "spec.set: 두 클라이언트가 겹쳐 불러도 차례가 섞이지 않는다"
+
+# ⑧ claude가 스스로 바꾼 모델(/model)은 spec에 넣지 않고 덮어쓰지 않는다: 다음 init에서 맞대어 modelDiffers
+spec_set "{\"sessionId\":\"$SP3\",\"model\":\"sonnet\",\"effort\":\"low\"}" > /dev/null || fail "sonnet으로"
+N="$(spec_seq "$SP3" | wc -w | tr -d ' ')"
+"$BIN" prompt "$SP3" "/model haiku" --wait > /dev/null
+"$BIN" prompt "$SP3" "셋 둘" --wait > /dev/null
+wait_for 'spec_of "$SP3" | grep -q modelDiffers' || fail "claude가 모델을 바꾸면 맞대어 modelDiffers: $(spec_of "$SP3")"
+same "$(spec_of "$SP3")" '{"model":"sonnet","modelOrigin":"session","effort":"low","effortOrigin":"session","modelDiffers":true}' || fail "spec 모델은 그대로: $(spec_of "$SP3")"
+spec_seq "$SP3" | cut -d' ' -f$((N + 1))- | grep -q 'set_model\|apply_flag_settings' && fail "porchr가 다시 덮어쓰지 않는다: $(spec_seq "$SP3")"
+pass "맞대기: claude가 스스로 바꾼 모델은 spec에 넣지 않고 덮어쓰지 않는다 (modelDiffers)"
+
+# ⑨ 코어를 다시 띄워 이어 갈 때·닫힌 세션도 spec으로 띄운다 (닫혔으면 next_launch)
+N="$(argv_n "$SP1")"
+"$BIN" prompt "$SP1" "둘" --wait > /dev/null
+[ "$(argv_n "$SP1")" = $((N + 1)) ] || fail "SP1을 다시 띄웠다"
+argv_of "$SP1" | grep -qF '"--resume"' || fail "이어 가기: $(argv_of "$SP1")"
+argv_of "$SP1" | grep -qF '"--model", "sonnet", "--effort", "medium"' || fail "코어를 다시 띄워 이어 갈 때도 spec으로 (설정 파일을 고쳤어도): $(argv_of "$SP1")"
+"$BIN" close "$SP1" > /dev/null
+OUT="$(spec_set "{\"sessionId\":\"$SP1\",\"effort\":\"xhigh\"}")" || fail "닫힌 세션 spec.set: $OUT"
+grep -q '"delivery": "next_launch"' <<<"$OUT" || fail "닫힌 세션은 next_launch: $OUT"
+"$BIN" prompt "$SP1" "셋" --wait > /dev/null
+argv_of "$SP1" | grep -qF '"--model", "sonnet", "--effort", "xhigh"' || fail "닫힌 세션을 이어 갈 때 바꾼 spec으로: $(argv_of "$SP1")"
+same "$(launch_spec "$SP1")" '[["model",["--model","sonnet"],"config"],["effort",["--effort","xhigh"],"session"]]' || fail "칸마다 출처: $(launch_spec "$SP1")"
+pass "spec: 이어 갈 때도 spec으로 띄운다 (코어 다시 띄우기·닫힌 세션은 next_launch)"
+
+# ⑩ sub는 만들 때 부모의 spec을 물려받는다: 부모가 아직 정하지 않았으면 지금 정해 같이 (설정 파일 값). 그 뒤 부모를 바꿔도 그대로
+SPM="$("$BIN" new --cwd "$SANDBOX/spec-sub")"
+SUB1="$("$BIN" new --cwd "$SANDBOX/spec-sub" --parent "$SPM")"
+same "$(smeta "$SPM")" '{"model":"haiku","modelOrigin":"config"}' || fail "sub를 만들면 정하지 않은 부모도 지금 정한다: $(smeta "$SPM")"
+same "$(smeta "$SUB1")" '{"model":"haiku","modelOrigin":"config"}' || fail "sub는 부모의 spec을 물려받는다: $(smeta "$SUB1")"
+SUB2="$("$BIN" new --cwd "$SANDBOX/spec-sub" --parent "$SPM" --effort low)"
+same "$(smeta "$SUB2")" '{"model":"haiku","modelOrigin":"config","effort":"low","effortOrigin":"session"}' || fail "준 칸은 sub 자기 값, 나머지는 부모: $(smeta "$SUB2")"
+spec_set "{\"sessionId\":\"$SPM\",\"model\":\"opus\"}" > /dev/null || fail "부모 바꾸기"
+SUB3="$("$BIN" new --cwd "$SANDBOX/spec-sub" --parent "$SPM")"
+same "$(smeta "$SUB3")" '{"model":"opus","modelOrigin":"session"}' || fail "그 뒤 만든 sub는 바뀐 부모의 것: $(smeta "$SUB3")"
+same "$(smeta "$SUB1")" '{"model":"haiku","modelOrigin":"config"}' || fail "먼저 만든 sub는 부모를 바꿔도 그대로: $(smeta "$SUB1")"
+"$BIN" prompt "$SUB1" "sub 하나" --wait > /dev/null
+argv_of "$SUB1" | grep -qF '"--model", "haiku"' || fail "sub는 물려받은 spec으로 띄운다: $(argv_of "$SUB1")"
+argv_of "$SUB1" | grep -qF -- '--effort' && fail "정하지 않은 칸은 넘기지 않는다: $(argv_of "$SUB1")"
+pass "spec: sub는 만들 때 부모의 spec을 물려받는다 (정하지 않은 부모는 지금 정해 같이, 그 뒤 부모를 바꿔도 그대로)"
+
+# ⑪ 흐름 다음 단계·fork도 물려받는다
+SPF="$("$BIN" new --cwd "$SANDBOX/spec-flow" --model opus --effort high)"
+"$BIN" prompt "$SPF" "흐름 하나" --wait > /dev/null
+"$BIN" handoff "$SPF" "spec 보고" > /dev/null || fail "사용자가 넘기기"
+next_step() { rpc session.list '{}' | python3 -I -c 'import json,sys; print(" ".join(i["sessionId"] for i in json.load(sys.stdin) if i["cwd"].endswith("/spec-flow") and i["sessionId"]!=sys.argv[1] and not i.get("parentSessionId")))' "$SPF"; }
+wait_for '[ -n "$(next_step)" ]' || fail "넘기면 다음 단계 세션: $("$BIN" ls)"
+SPF2="$(next_step)"
+same "$(smeta "$SPF2")" '{"model":"opus","modelOrigin":"session","effort":"high","effortOrigin":"session"}' || fail "흐름 다음 단계는 앞 단계의 spec을 물려받는다: $(smeta "$SPF2")"
+wait_for '[ "$(spec_ends "$SPF2")" = 1 ]' || fail "다음 단계의 첫 턴"
+argv_of "$SPF2" | grep -qF '"--model", "opus", "--effort", "high"' || fail "다음 단계는 물려받은 spec으로 띄운다: $(argv_of "$SPF2")"
+OUT="$(rpc session.fork "{\"sessionId\":\"$SPF\"}")" || fail "fork: $OUT"
+FK="$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])["sessionId"])' "$OUT")"
+same "$(smeta "$FK")" '{"model":"opus","modelOrigin":"session","effort":"high","effortOrigin":"session"}' || fail "fork는 같은 대화를 잇는 것이라 물려받는다: $(smeta "$FK")"
+pass "spec: 흐름 다음 단계·fork는 앞 세션의 spec을 물려받는다"
+
+# ⑫ 띄울 때 맞대기: 받아들였지만 알린 effort가 다르면 (effort를 받지 않는 모델) effortDiffers. 설정 파일의 모르는 effort는 띄우지 않는다
+SPH="$("$BIN" new --cwd "$SANDBOX/spec" --model claude-haiku-4-5-20251001 --effort high)"
+"$BIN" prompt "$SPH" "넷" --wait > /dev/null
+wait_for 'spec_of "$SPH" | grep -q effortDiffers' || fail "띄울 때 맞대어 effortDiffers: $(spec_of "$SPH")"
+spec_of "$SPH" | grep -q modelDiffers && fail "풀린 이름이 같은 모델은 다르지 않다: $(spec_of "$SPH")"
+printf "$KO"'[claude]\ndefault_effort = "turbo"\n' > "$PORCHR_CONFIG"
+SPX="$("$BIN" new --cwd "$SANDBOX/spec")"
+OUT="$("$BIN" prompt "$SPX" "다섯" --wait 2>&1)" && fail "설정 파일의 모르는 effort로는 띄우지 않는다"
+grep -q "turbo" <<<"$OUT" || fail "설정 파일의 모르는 effort를 알린다: $OUT"
+[ "$(argv_n "$SPX")" = 0 ] || fail "claude를 띄우지 않는다: $(argv_of "$SPX")"
+printf "$KO"'[claude]\ndefault_model = "haiku"\n' > "$PORCHR_CONFIG"
+pass "맞대기: 띄울 때 effort가 다르면 effortDiffers, 설정 파일의 모르는 effort로는 띄우지 않는다"
+
+# ⑬ 턴 중이면 pending: 그 턴이 끝나면 다음 질문(우편함 글)보다 먼저 보낸다
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/permission_stdio.jsonl"
+script() { printf '%s' "$2" > "$PORCHR_FAKE_SCRIPT_DIR/$1.json"; }
+script spec-turn.1 '{"reply":"턴 뒤에 받은 글의 답"}'
+SP4="$("$BIN" new --cwd "$SANDBOX/spec-turn")"
+"$BIN" prompt "$SP4" "권한이 필요한 일" --wait > "$TMP/spec-turn.txt" &
+P=$!
+wait_state "$SP4" awaiting_permission || fail "권한 대기 턴: $("$BIN" ls)"
+OUT="$(spec_set "{\"sessionId\":\"$SP4\",\"effort\":\"max\"}")" || fail "턴 중 spec.set: $OUT"
+python3 -I -c '
+import json, sys
+r = json.loads(sys.argv[1])
+assert r["delivery"] == "turn_end" and "reported" not in r, r
+assert r["spec"] == {"model": "haiku", "modelOrigin": "config", "effort": "max", "effortOrigin": "session", "pending": True}, r' "$OUT" || fail "턴 중이면 turn_end, spec.pending: $OUT"
+same "$(spec_of "$SP4")" '{"model":"haiku","modelOrigin":"config","effort":"max","effortOrigin":"session","pending":true}' || fail "SessionInfo.spec.pending: $(spec_of "$SP4")"
+"$BIN" send "$SP4" "턴 뒤에 온 글" > /dev/null
+answer allow "$SP4" || fail "허락"
+wait "$P" || fail "첫 턴: $(cat "$TMP/spec-turn.txt")"
+wait_for '[ "$(spec_ends "$SP4")" = 2 ]' || fail "우편함 글의 턴: $("$BIN" ls)"
+[ "$(spec_seq "$SP4" | sed 's/^.*\(result .* result\)$/\1/')" = "result apply_flag_settings=max get_settings user result" ] || fail "턴이 끝나면 다음 질문보다 먼저 보낸다: $(spec_seq "$SP4")"
+same "$(spec_of "$SP4")" '{"model":"haiku","modelOrigin":"config","effort":"max","effortOrigin":"session"}' || fail "보낸 뒤 pending이 사라진다: $(spec_of "$SP4")"
+"$BIN" events "$SP4" | python3 -I -c '
+import json, sys
+k = [(e["kind"], e["payload"].get("phase")) for e in map(json.loads, sys.stdin)]
+ends = [i for i, x in enumerate(k) if x[0] == "turn_ended"]
+req = k.index(("agent_spec", "requested"))
+app = k.index(("agent_spec", "applied"))
+assert req < ends[0] < app < ends[1], k' || fail "requested는 턴 중에, applied는 그 턴 끝과 다음 턴 사이에: $("$BIN" events "$SP4" | python3 -I -c 'import json,sys; print(" ".join(json.loads(l)["kind"] for l in sys.stdin))')"
+spec_evs "$SP4" | head -1 | grep -qF '"delivery":"turn_end"' || fail "requested의 delivery turn_end: $(spec_evs "$SP4")"
+pass "spec.set: 턴 중이면 pending, 그 턴이 끝나면 다음 질문(우편함 글)보다 먼저 보낸다"
+"$BIN" stop > /dev/null
+export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$STATE_BEFORE_SPEC" PORCHR_CONFIG="$CONFIG_BEFORE_SPEC"
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
 
 E2E_PASSED=1
 echo "PASS"

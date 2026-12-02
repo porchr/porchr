@@ -92,7 +92,7 @@ Claude Code 세션의 설정이다.
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
 | `default_permission_mode` | `"manual"`, `"auto"`, `"acceptEdits"`, `"plan"`, `"dontAsk"`, `"bypassPermissions"` | 없음 | 새 세션의 권한 모드. `claude --permission-mode`로 넘긴다. 처음 실행 답보다 먼저고, 이 값이 있는 동안 처음 실행 창은 뜨지 않는다. 다른 값이면 그 세션의 claude를 띄우지 않고 오류를 알린다. [무엇이 이기나](#무엇이-이기나) 참고 |
-| `default_model` | 글 | 없음 | 새 세션의 모델. `claude --model`로 넘긴다. 값은 claude가 받는 이름 그대로다: 모델 목록(porchr-ui spec 창, `available_models` 이벤트)의 이름 (`opus`, `sonnet`, `haiku`, `claude-opus-4-8` …). 세션에서 고른 값이 먼저다. [모델·effort](#모델effort) 참고 |
+| `default_model` | 글 | 없음 | 새 세션의 모델. `claude --model`로 넘긴다. 값은 claude가 받는 이름 그대로다: 모델 목록(porchr-ui spec 창, `available_models` 이벤트)의 이름 (`opus`, `sonnet`, `haiku`, `claude-sonnet-4-6` …). 세션에서 고른 값이 먼저다. [모델·effort](#모델effort) 참고 |
 | `default_effort` | `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | 없음 | 새 세션의 effort. `claude --effort`로 넘긴다. 다른 값이면 그 세션의 claude를 띄우지 않고 오류를 알린다. 모델이 받지 않는 단계는 claude가 낮추거나 무시한다 (porchr는 spec을 그대로 두고 다르다고 보인다). [모델·effort](#모델effort) 참고 |
 | `prompt_suggestions` | bool | `true` | `--prompt-suggestions true`를 넘긴다: 턴이 끝나면 claude가 다음 질문을 짐작하고, porchr-ui가 빈 입력창에 흐리게 보인다 (Tab으로 받는다). 같은 모델이 만들어서 사용량이 조금 더 든다. `false`면 끈다. 사용량 경고 구간 등에서는 Claude Code가 만들지 않는다 ([문제 해결](troubleshooting.ko.md#다음-질문-추천이-안-뜬다)) |
 | `pass_env` | 이름 목록 | `[]` | porchr가 빼는 환경 변수라도 claude에 넘길 이름. porchr는 claude의 환경에서 `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`을 뺀다. 코어를 띄운 곳의 변수가 물려 들어가지 않게, API 키가 구독 로그인을 대신하지 않게 하려는 것이다. 이름은 정확히 같아야 한다 (패턴은 안 된다). 다른 변수는 원래 넘어간다. 값은 코어의 환경에서 온다. `CLAUDE_CONFIG_DIR`를 넘기면 porchr가 읽는 Claude Code 기록 자리(이어받기 목록·이어 가기 전 확인)도 그 폴더가 된다 (넘기지 않으면 `~/.claude`, [README](../README.ko.md#porchr가-읽는-claude-code-파일)) |

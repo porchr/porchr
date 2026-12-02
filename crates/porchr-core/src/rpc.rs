@@ -257,9 +257,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             let s = hub.resolve(&p.session_id)?;
             // 멈춘 턴의 되감기 답을 기다리는 중이면 답 뒤에 받는다 (porchr#27: 그 답 전에는 다음 턴을 열지 않는다)
             s.rewind_settled(crate::hub::REWIND_WAIT + std::time::Duration::from_secs(1)).await;
-            // 바꾼 모델·effort의 답을 기다리는 중이면 그 뒤에 받는다 (그 질문이 바꾼 spec으로 돌게)
-            s.spec_settled(crate::hub::SPEC_WAIT + std::time::Duration::from_secs(1)).await;
-            let turn_id = hub.prompt_with_images(&s, p.text, &p.images, user)?;
+            let turn_id = hub.prompt_after_spec(&s, p.text, &p.images, user).await?;
             to_value(PromptResult { turn_id })
         }
         method::SESSION_CLOSE => {

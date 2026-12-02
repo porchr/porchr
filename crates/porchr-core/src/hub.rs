@@ -794,9 +794,26 @@ impl Hub {
     /// ([`crate::images::accept`]). 받으면 턴을 열기 전에 세션 폴더 `images/`에 쓰고 (못 쓰면 턴 없이 오류), 기록에는 글 조각 뒤에 그림마다
     /// `resource_link` 조각, 에이전트에는 글 뒤에 그림 ([`AgentProcess::prompt_with_images`])
     pub fn prompt_with_images(&self, s: &Arc<Session>, text: String, images: &[porchr_proto::rpc::PromptImage], by: &Author) -> Result<u64, RpcError> {
-        let bytes = crate::images::accept(images)?;
+        self.prompt_unless_held(s, text, images, by, false).unwrap_or_else(|_| unreachable!("잡아 두기를 보지 않았다"))
+    }
+
+    /// [`Self::prompt_with_images`]. `wait_spec`이면 잠금 안에서 spec 보내기 답을 기다리는 중인지 보고, 그렇다면 보내지 않고 글을
+    /// 돌려준다 (잠금을 놓고 기다렸다가 다시: [`Self::prompt_after_spec`])
+    fn prompt_unless_held(&self, s: &Arc<Session>, text: String, images: &[porchr_proto::rpc::PromptImage], by: &Author, wait_spec: bool) -> Result<Result<u64, RpcError>, String> {
+        let bytes = match crate::images::accept(images) {
+            Ok(b) => b,
+            Err(e) => return Ok(Err(e)),
+        };
         // "턴이 도는 중인가 → 없으면 띄운다 → 턴을 연다"를 한 번에 (같이 오면 둘 다 띄우던 것)
         let _one_at_a_time = s.prompt_lock.lock().unwrap();
+        if wait_spec && s.spec_held() {
+            return Err(text);
+        }
+        Ok(self.prompt_locked(s, text, images, &bytes, by))
+    }
+
+    /// `prompt_lock`을 쥔 채 질문을 보낸다
+    fn prompt_locked(&self, s: &Arc<Session>, text: String, images: &[porchr_proto::rpc::PromptImage], bytes: &[Vec<u8>], by: &Author) -> Result<u64, RpcError> {
         // 잠금 안에서 본다: 세션을 찾은 뒤 잠금을 잡기 전에 지우기를 받았으면 휴지통으로 가는 세션에 claude를 띄우지 않는다 (porchr#11).
         // 지우기는 표시를 켠 뒤 이 잠금을 기다리므로, 먼저 잠금을 잡은 질문은 그 턴을 지우기가 멈춘다
         self.check_live(s, porchr_client::lang::current())?;
@@ -808,12 +825,28 @@ impl Hub {
         let links = if images.is_empty() {
             vec![]
         } else {
-            crate::images::save(s.dir(), images, &bytes).map_err(|e| rpc_err(code::INTERNAL, t!("hub.images_write_failed", error = e.to_string())))?
+            crate::images::save(s.dir(), images, bytes).map_err(|e| rpc_err(code::INTERNAL, t!("hub.images_write_failed", error = e.to_string())))?
         };
         self.auto_continue_preempt(s, by);
         // 사용자의 질문으로 연 턴: 멈추면 되감을 수 있다 (porchr#27)
         let turn = s.begin_prompt_turn(&text, &links);
         self.send_prompt_with_images(s, &text, images, by).map(|()| turn)
+    }
+
+    /// `session.prompt`: 바꾼 모델·effort의 답을 기다리는 중이면 그 뒤에 받는다 (그 질문이 바꾼 spec으로 돌게)
+    /// 기다린 뒤 잠금을 잡기 전에 다른 클라이언트의 spec 바꾸기가 먼저 잠금을 잡고 보냈으면 다시 기다린다 (쉬는 세션의 보내기는 상태가
+    /// 쉼이라 턴 검사에 걸리지 않는다). 기한(답 기다리기 + 1초)이 지나면 그대로 보낸다
+    pub async fn prompt_after_spec(&self, s: &Arc<Session>, text: String, images: &[porchr_proto::rpc::PromptImage], by: &Author) -> Result<u64, RpcError> {
+        let deadline = tokio::time::Instant::now() + SPEC_WAIT + Duration::from_secs(1);
+        let mut text = text;
+        loop {
+            s.spec_settled(deadline.saturating_duration_since(tokio::time::Instant::now())).await;
+            let last = tokio::time::Instant::now() >= deadline;
+            match self.prompt_unless_held(s, text, images, by, !last) {
+                Ok(r) => return r,
+                Err(back) => text = back,
+            }
+        }
     }
 
     /// 턴을 연 뒤 글을 보낸다. 못 보내면 턴을 닫는다 (보내지 못했으면 idle, 프로세스가 없으면 exited)

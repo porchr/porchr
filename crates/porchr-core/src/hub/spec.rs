@@ -610,6 +610,31 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// 질문(`session.prompt`)이 잡아 두기가 풀린 것을 본 뒤 잠금을 잡기 전에 spec 바꾸기가 먼저 잠금을 잡고 보냈으면: 그 답 뒤에 보낸다
+    /// (앞 모델로 턴을 열지 않게)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_prompt_that_lost_the_race_to_a_spec_change_waits_for_its_answer() {
+        let (agent, _, hub, root) = setup("");
+        let s = new_session(&hub, &root);
+        let ui = Author::user(None);
+        hub.prompt(&s, "질문".into(), &ui).unwrap();
+        turn_end(&agent, 0);
+        // 질문은 잡아 두기가 없는 것을 보고 잠금을 기다린다. 그사이 spec 바꾸기가 잠금 안에서 잡아 둔다
+        let gen = {
+            let _spec_set = s.prompt_lock.lock().unwrap();
+            let (h, s2, ui2) = (hub.clone(), s.clone(), ui.clone());
+            tokio::spawn(async move { h.prompt_after_spec(&s2, "다음".into(), &[], &ui2).await });
+            std::thread::sleep(Duration::from_millis(50));
+            s.hold_for_spec()
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(agent.prompts.lock().unwrap().len(), 1, "답 전에는 보내지 않는다");
+        assert!(s.end_spec_hold(gen));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(agent.prompts.lock().unwrap().len(), 2, "답 뒤에 보낸다");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// 답이 없으면 spec은 그대로 (다음에 띄울 때 넘긴다), 세션에 오류, RPC는 `AGENT_NO_ANSWER`. 잡아 두기는 기한에 푼다
     #[tokio::test(start_paused = true)]
     async fn no_answer_keeps_the_spec_and_releases_the_hold() {

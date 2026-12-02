@@ -142,8 +142,17 @@ fn login_command(bin: &str, vars: impl Iterator<Item = (OsString, OsString)>, pa
     let env = child_env(vars, pass_env);
     let mut command = std::process::Command::new(bin);
     command.args(["auth", "login"]).args(args).env_clear().envs(env.vars);
-    let shown = [bin, "auth", "login"].into_iter().chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
+    let shown = [bin, "auth", "login"].into_iter().chain(args.iter().map(String::as_str)).map(shell_word).collect::<Vec<_>>().join(" ");
     LoginCommand { command, shown, env_removed: env.removed }
+}
+
+/// 셸에 그대로 붙여 넣어도 같은 낱말이 되게 (빈칸·따옴표가 든 낱말만 작은따옴표로 싼다)
+fn shell_word(w: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "@%+=:,./_-".contains(c);
+    if !w.is_empty() && w.chars().all(plain) {
+        return w.to_string();
+    }
+    format!("'{}'", w.replace('\'', "'\\''"))
 }
 
 /// 자식에게 넘기지 않는 환경 변수 (프로토타입 때 실제 claude로 정했다)
@@ -560,6 +569,9 @@ mod tests {
         assert_eq!(l.shown, "claude auth login");
         assert_eq!(l.env_removed, ["ANTHROPIC_API_KEY", "TMUX"]);
         assert!(l.command.get_envs().any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v == Some("/c".as_ref())));
+        // 보이는 명령은 셸에 붙여 넣어도 같은 낱말로 (빈칸·따옴표·빈 인자)
+        let l = login_command("/my apps/claude", vars(), &[], &["--email".into(), "a b".into(), "it's".into(), "".into()]);
+        assert_eq!(l.shown, r"'/my apps/claude' auth login --email 'a b' 'it'\''s' ''");
     }
 
     #[test]

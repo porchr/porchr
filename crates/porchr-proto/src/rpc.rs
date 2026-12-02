@@ -884,6 +884,13 @@ pub struct AdoptParams {
     /// 읽어야 맞댄다). 기록에서 찾으면 쓰지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// 이어받은 세션의 모델 (`session.create`의 `model`과 같다: 세션에서 고른 값, 출처 `session`, 이어 띄울 때 넘긴다). 없으면 새 세션처럼
+    /// 설정 파일 → 없음 (넘기지 않으면 그 CLI는 그 대화가 마지막으로 쓴 모델로 잇는다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 이어받은 세션의 effort (`session.create`의 `effort`와 같다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// `session.adopt`의 결과

@@ -56,8 +56,8 @@ help.new.parent:
   en: "Create it as a sub of this session (a main; the first 4+ characters of its id are enough). The folder must be the parent's folder or under it, and the sub follows the parent's permission mode"
   ko: "이 세션(main)의 sub로 만든다 (id 앞 4글자 이상이면 된다). 폴더는 부모 폴더이거나 그 아래여야 하고, 권한 모드는 부모 것을 따른다"
 help.new.model:
-  en: "Model to pass to the agent (the name its CLI takes, as for claude --model: opus, sonnet, claude-sonnet-4-6 …). It beats the config file's default_model; if both are missing, porchr passes none (the CLI's own settings). A sub takes its parent's model unless given"
-  ko: "에이전트에 넘길 모델 (그 CLI가 받는 이름, claude --model처럼: opus, sonnet, claude-sonnet-4-6 …). 설정 파일의 default_model보다 이긴다. 둘 다 없으면 넘기지 않는다 (그 CLI 설정). sub는 주지 않으면 부모의 모델을 물려받는다"
+  en: "Model to pass to the agent (the name its CLI takes, as for claude --model: opus, sonnet, claude-sonnet-4-6 …). It beats the config file's default_model; if both are missing, porchr passes none (the CLI's own settings; an adopted session then goes on with the model its conversation last used). A sub takes its parent's model unless given"
+  ko: "에이전트에 넘길 모델 (그 CLI가 받는 이름, claude --model처럼: opus, sonnet, claude-sonnet-4-6 …). 설정 파일의 default_model보다 이긴다. 둘 다 없으면 넘기지 않는다 (그 CLI 설정, 이어받은 세션은 그 대화가 마지막으로 쓴 모델로 잇는다). sub는 주지 않으면 부모의 모델을 물려받는다"
 help.new.effort:
   en: "Effort to pass to the agent (claude: low, medium, high, xhigh, max). It beats the config file's default_effort; if both are missing, porchr passes none. A sub takes its parent's effort unless given"
   ko: "에이전트에 넘길 effort (claude: low, medium, high, xhigh, max). 설정 파일의 default_effort보다 이긴다. 둘 다 없으면 넘기지 않는다. sub는 주지 않으면 부모의 effort를 물려받는다"

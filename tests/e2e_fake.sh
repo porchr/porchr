@@ -2139,8 +2139,14 @@ tail -1 "$PORCHR_FAKE_ARGV_LOG" | grep -q -- '"--resume", "'"$A1"'"' || fail "�
 pass "이어받기: 새 main(폴더 = 시작 폴더, 이름 = CLI 이름), 맨 앞 agent_session_adopted, 바로 띄워 앞 대화(export_conversation 글 그대로), 질문은 그 대화로"
 
 # 이름으로 (CLI와 같게: custom-title, 없으면 ai-title, 대소문자·앞뒤 공백을 보지 않는다), 여럿이면 고르게, 없으면 없다
-P3="$("$BIN" new --agent-session "  other FOLDER session ")" || fail "이름으로 이어받기: $P3"
-[ "$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m["agentSessionId"], m["cwd"])' "$TMP/state/sessions/$P3/session.json")" = "$A3 $OUTB" ] || fail "이름으로 찾은 세션"
+# 이어받을 때도 --model·--effort는 새 세션처럼 세션 값 (출처 session, 바로 띄울 때 넘긴다)
+P3="$("$BIN" new --agent-session "  other FOLDER session " --model opus --effort high)" || fail "이름으로 이어받기: $P3"
+[ "$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m["agentSessionId"], m["cwd"], m.get("model"), m.get("modelOrigin"), m.get("effort"), m.get("effortOrigin"))' "$TMP/state/sessions/$P3/session.json")" = "$A3 $OUTB opus session high session" ] || fail "이름으로 찾은 세션, 고른 모델·effort: $(cat "$TMP/state/sessions/$P3/session.json")"
+"$BIN" events "$P3" | python3 -I -c '
+import json, sys
+l = [e["payload"] for e in map(json.loads, sys.stdin) if e["kind"] == "agent_launch"][-1]
+got = [[a["group"], a["args"], a.get("origin")] for a in l["args"] if a["group"] in ("model", "effort")]
+assert l["resume"] is True and got == [["model", ["--model", "opus"], "session"], ["effort", ["--effort", "high"], "session"]], (l["resume"], got)' || fail "이어받아 띄울 때 고른 모델·effort"
 set +e
 "$BIN" new --agent-session "같은 이름" > /dev/null 2> "$TMP/amb.err"; AC=$?
 "$BIN" new --agent-session aaaaaaaa-9999-4999-8999-999999999999 > /dev/null 2> "$TMP/nf.err"; NC=$?
@@ -2148,7 +2154,7 @@ set +e
 set -e
 [ "$AC" = 1 ] && grep -q "$A4" "$TMP/amb.err" && grep -q "$A5" "$TMP/amb.err" && grep -q "$OUTB" "$TMP/amb.err" || fail "이름이 여럿이면 id (폴더, 고친 때) 줄: $(cat "$TMP/amb.err")"
 [ "$NC" = 1 ] && [ "$NC2" = 1 ] && grep -q "없다" "$TMP/nf.err" && grep -q "없다" "$TMP/nf2.err" || fail "없는 id·이름: $(cat "$TMP/nf.err" "$TMP/nf2.err")"
-pass "이어받기 이름으로: custom → ai 제목, 대소문자·앞뒤 공백 무시, 여럿이면 id (폴더, 고친 때), 없으면 없다"
+pass "이어받기 이름으로: custom → ai 제목, 대소문자·앞뒤 공백 무시, 여럿이면 id (폴더, 고친 때), 없으면 없다. --model·--effort는 세션 값으로 띄울 때 넘긴다"
 
 # 한 에이전트 세션은 porchr 세션 하나에만: 이미 가진 세션이 있으면 그 세션 id (종료 코드 3), 아무것도 만들지 않는다
 NS="$("$BIN" ls | wc -l)"

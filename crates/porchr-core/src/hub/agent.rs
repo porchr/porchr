@@ -87,6 +87,11 @@ impl Hub {
         if let Some(m) = &p.permission_mode {
             Self::check_mode(adapter.as_ref(), m)?;
         }
+        // 고른 모델·effort도 새 세션처럼 (만들 때 세션에 남기고, 고르지 않은 칸은 처음 띄울 때 설정 파일 값)
+        let lang = porchr_client::lang::current();
+        Self::check_spec(adapter.as_ref(), p.model.as_deref(), p.effort.as_deref(), lang)?;
+        let default_model = self.config_in(lang).ok().and_then(|c| crate::spec::config_default(&c, adapter.name()).model);
+        self.check_effort_for_model(adapter.name(), p.model.as_deref().or(default_model.as_deref()), p.effort.as_deref(), lang)?;
         let scope = self.history_scope();
         // 그 대화를 가진 porchr 세션이 지우는 중이면 받지 않는다 (porchr#25: 다 지울 때까지 그 대화를 놓지 않는다). 기록을 찾기 전에도 본다
         // (id를 그대로 주면 기록을 읽지 못해도 같은 답)
@@ -154,7 +159,7 @@ impl Hub {
         let w = pair.fields();
         // 출처는 맨 앞 이벤트 agent_session_adopted와 같은 값 (폴더 빼고, porchr#10)
         let adopted = porchr_proto::AgentSessionAdopted { agent_session_id: conversation.clone(), cwd: entry.cwd.clone(), fork: p.fork, title: entry.title.clone() };
-        let meta = SessionMeta {
+        let mut meta = SessionMeta {
             deleting: false,
             format: SESSION_FORMAT,
             session_id: id.clone(),
@@ -194,6 +199,7 @@ impl Hub {
             parent_session_id: None,
             spawned_by: None,
         };
+        crate::spec::SpecFields::chosen(p.model.clone(), p.effort.clone()).write(&mut meta);
         let s = self.open_new_session(meta)?;
         s.emit(EventBody::AgentSessionAdopted(adopted));
         self.list_new_session(&s);
@@ -661,7 +667,7 @@ mod tests {
     }
 
     fn adopt_params(key: &str, fork: bool) -> AdoptParams {
-        AdoptParams { agent: "claude".into(), agent_session: key.into(), fork, permission_mode: None, cwd: None }
+        AdoptParams { agent: "claude".into(), agent_session: key.into(), fork, permission_mode: None, cwd: None, model: None, effort: None }
     }
 
     fn kinds(s: &crate::session::Session) -> Vec<&'static str> {
@@ -737,6 +743,28 @@ mod tests {
         let s3 = hub.resolve(by_name.session_id.as_deref().unwrap()).unwrap();
         assert_eq!(s3.agent_title(), None, "ai-title뿐이면 CLI 쪽 이름은 없다");
         assert_eq!(hub.adopt(adopt_params("없는 이름", false)).await.unwrap_err().code, code::AGENT_SESSION_NOT_FOUND);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 이어받을 때도 모델·effort를 고를 수 있다 (새 세션처럼: 만들 때 세션에 남기고 출처 session, 고르지 않은 칸은 띄울 때 설정 파일 값).
+    /// 받을 수 없는 값이면 아무것도 만들지 않는다
+    #[tokio::test]
+    async fn adopting_takes_a_chosen_model_and_effort() {
+        let (agent, hub, root) = setup();
+        let work = root.join("work");
+        std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\ndefault_effort = \"low\"\n").unwrap();
+        hub.reload_spec_defaults();
+        agent.history.lock().unwrap().entries = vec![entry(E1, &work, Some("바깥 세션"), true, 1), entry(E3, &work, None, false, 2)];
+        let bad = AdoptParams { effort: Some("ultracode".into()), ..adopt_params(E3, false) };
+        assert_eq!(hub.adopt(bad).await.unwrap_err().code, code::BAD_SPEC);
+        assert!(hub.list().is_empty() && agent.specs.lock().unwrap().is_empty(), "만들지도 띄우지도 않는다");
+        let r = hub.adopt(AdoptParams { model: Some("opus".into()), ..adopt_params(E1, false) }).await.unwrap();
+        let s = hub.resolve(r.session_id.as_deref().unwrap()).unwrap();
+        let spec = agent.specs.lock().unwrap()[0].clone();
+        use porchr_proto::ValueOrigin::{Config, Session as Opt};
+        assert_eq!((spec.resume, spec.model, spec.effort), (true, Some(("opus".into(), Opt)), Some(("low".into(), Config))), "이어 띄울 때 고른 모델과 설정 파일 effort");
+        let m = crate::store::read_meta(s.dir()).unwrap();
+        assert_eq!((m.model.as_deref(), m.model_origin, m.effort.as_deref(), m.spec_decided), (Some("opus"), Some(Opt), Some("low"), Some(true)));
         std::fs::remove_dir_all(root).unwrap();
     }
 

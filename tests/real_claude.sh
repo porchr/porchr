@@ -28,7 +28,7 @@
 #   peer     다른 Claude 세션이 SendMessage로 보낸 글: 되돌림 origin.kind = "peer", command_lifecycle. PORCHR_REAL_PEER=1일 때만 (보내는
 #            claude가 이 컴퓨터의 Claude 세션 목록을 보고 이름으로 고른다: 사용자의 다른 세션이 그 목록에 있다)
 #
-# 실행: cargo build && TMPDIR=<임시 폴더> bash tests/real_claude.sh [장면 …]   (다른 바이너리는 PORCHR_BIN=…, 다른 claude는 PORCHR_CLAUDE_BIN=…)
+# 실행: cargo build && bash tests/real_claude.sh [장면 …]   (다른 바이너리는 PORCHR_BIN=…, 다른 claude는 PORCHR_CLAUDE_BIN=…)
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${PORCHR_BIN:-$ROOT/target/debug/porchr}"

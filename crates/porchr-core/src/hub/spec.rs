@@ -656,6 +656,30 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// 턴 끝에 보낼 것을 claude가 끝나 버리면 대화에 남긴다: 그 칸을 다음에 띄울 때 넘긴다는 requested (by core, next_launch).
+    /// UI가 열어 둔 "턴 끝에" 줄을 닫을 수 있게
+    #[tokio::test]
+    async fn dropped_pending_is_recorded_as_going_with_the_next_launch() {
+        let (agent, _, hub, root) = setup("");
+        let s = new_session(&hub, &root);
+        let ui = Author::user(None);
+        hub.prompt(&s, "질문".into(), &ui).unwrap();
+        hub.spec_set(&s, set(&s, Some("opus"), None), &ui).await.unwrap();
+        hub.spec_set(&s, set(&s, None, Some("high")), &ui).await.unwrap();
+        s.exited(Some(1));
+        let kinds: Vec<&str> = s.read_after(0).unwrap().iter().map(|e| e.body.kind()).filter(|k| ["agent_spec", "turn_ended"].contains(k)).collect();
+        assert_eq!(kinds, ["agent_spec", "agent_spec", "turn_ended", "agent_spec"]);
+        let last = spec_events(&s).pop().unwrap();
+        assert_eq!((last.phase, last.delivery, last.by.as_deref()), (SpecPhase::Requested, Some(SpecDelivery::NextLaunch), Some("core")));
+        assert_eq!((last.spec, last.previous), (values(Some("opus"), Some("high")), None), "버린 칸들 (다음에 띄울 때 넘길 값)");
+        // 버릴 것이 없으면 남기지 않는다
+        hub.prompt(&s, "다시".into(), &ui).unwrap();
+        s.exited(Some(1));
+        assert_eq!(spec_events(&s).len(), 3);
+        assert!(agent.calls().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// 질문(`session.prompt`)이 잡아 두기가 풀린 것을 본 뒤 잠금을 잡기 전에 spec 바꾸기가 먼저 잠금을 잡고 보냈으면: 그 답 뒤에 보낸다
     /// (앞 모델로 턴을 열지 않게)
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

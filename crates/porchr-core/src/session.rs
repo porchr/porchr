@@ -2495,10 +2495,31 @@ impl AgentSink for Session {
         let rewind_held = self.release_rewind(RewindRelease::Exited);
         let spec_held = self.release_spec();
         // 턴 끝에 보낼 spec은 보낼 프로세스가 없다: 다음에 띄울 때 실행 인자로 간다 (목록에는 아래 상태 바꾸기로 알린다)
-        let had_pending = self.inner.lock().unwrap().spec_pending.take().is_some();
+        let dropped = self.inner.lock().unwrap().spec_pending.take();
         if self.state().in_turn() && !rewind_held && !spec_held {
             self.emit(EventBody::TurnEnded(TurnEnded::new("process_exited", true)));
         }
+        // 대화에도 남긴다: 그 칸들은 이제 다음에 띄울 때 간다 (턴 끝에 보낸다던 requested를 UI가 닫을 수 있게)
+        if let Some(p) = &dropped {
+            let f = self.spec_fields();
+            self.emit(EventBody::AgentSpec(porchr_proto::AgentSpecChanged {
+                phase: porchr_proto::SpecPhase::Requested,
+                spec: porchr_proto::SpecValues {
+                    model: p.model.as_ref().and(f.model().map(String::from)),
+                    effort: p.effort.as_ref().and(f.effort().map(String::from)),
+                    permission_mode: None,
+                },
+                previous: None,
+                by: Some("core".into()),
+                delivery: Some(porchr_proto::SpecDelivery::NextLaunch),
+                reported: None,
+                model_differs: false,
+                effort_differs: false,
+                failed: vec![],
+                error: None,
+            }));
+        }
+        let had_pending = dropped.is_some();
         let was = self.state();
         self.set_state(SessionState::Exited);
         if had_pending && was == SessionState::Exited {

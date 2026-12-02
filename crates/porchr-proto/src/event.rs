@@ -471,7 +471,7 @@ pub struct AgentSpecChanged {
     /// `requested`: 바꾸기 전 값 (바꾼 칸만, 값이 없던 칸은 빠진다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<crate::SpecValues>,
-    /// `requested`: 누가 바꿨나 (`permission_resolved.by`와 같다: "porchr-ui", "porchr-cli" …)
+    /// `requested`: 누가 바꿨나 (`permission_resolved.by`와 같다: "porchr-ui", "porchr-cli" …). 코어가 남긴 것은 "core" ([`SpecPhase::Requested`])
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     /// `requested`: 모델·effort가 에이전트에 언제 가나 (권한 모드만 바꿨으면 없다: 권한 모드는 바로 간다)
@@ -490,7 +490,7 @@ pub struct AgentSpecChanged {
     /// `rejected`: 거절한 칸 (`model`·`effort`·`permission_mode`)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<String>,
-    /// `rejected`: 에이전트 CLI의 거절 글 그대로
+    /// `rejected`: 에이전트 CLI의 거절 글 그대로 (보내지 않았거나 답이 없었으면 porchr의 글)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -499,7 +499,8 @@ pub struct AgentSpecChanged {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SpecPhase {
-    /// 사용자가 바꿨다 (`session.spec.set`). 세션의 spec은 이때 바뀐다
+    /// 사용자가 바꿨다 (`session.spec.set`). 세션의 spec은 이때 바뀐다. 코어도 남긴다 (`by` "core"): 턴 끝에 보낼 칸(`turn_end`)을
+    /// 보내기 전에 에이전트가 끝났으면 그 칸들을 `next_launch`로 (`spec`은 다음에 띄울 때 넘길 값, spec은 바뀌지 않는다)
     Requested,
     /// 에이전트에 보냈고 받아들였다 (바로, 또는 턴 끝에)
     Applied,

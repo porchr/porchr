@@ -117,6 +117,27 @@ Read only by porchr-ui (the core accepts the table without looking inside).
 | `hyperlinks` | `"auto"`, `"always"`, `"never"` | `"auto"` | Links in the conversation pane (link text with the visible address, links in tables, bare `http(s)://` addresses) as OSC 8 hyperlinks the terminal opens (Ghostty: Cmd+Shift+click while porchr-ui takes the mouse, the default; Cmd+click with the mouse off). `auto`: on in the terminals Claude Code treats as supporting hyperlinks (Ghostty, iTerm2, WezTerm, kitty, VS Code, Alacritty, …, and inside tmux 3.4+); `FORCE_HYPERLINK=0`·`1` overrides. `true`·`false` are read as `always`·`never`. Inside tmux the outer terminal needs the `hyperlinks` feature in tmux.conf (`set -as terminal-features ',xterm-ghostty:hyperlinks'`, see the porchr-ui README "In tmux") |
 | `images` | `"auto"`, `"always"`, `"never"` | `"auto"` | Images that plugins place with `porchr.image` (kitty graphics protocol). `auto`: outside tmux porchr-ui asks the terminal at start; inside tmux it reads `allow-passthrough` (must be `on` or `all`) and the outer terminal's name from tmux, and draws when the outer terminal draws Unicode placeholders (Ghostty 1.4.0+, kitty 0.28.0+). `never`: no images (a blank box where one would be). `true`·`false` are read as `always`·`never`. Inside tmux, images under the text (backgrounds) also need an outer terminal that knows relative placements (Ghostty 1.4.0+, kitty 0.31.0+; see the porchr-ui README "Images in plugins" and "In tmux") |
 
+### [ui.background]
+
+Background images: one under the whole screen, and one per window. Read by porchr-ui at start (and on `porchr.reload()`).
+
+| Key | Value |
+|---|---|
+| `screen` | The screen background: an image path, or `"none"` |
+| A window name | That window's background: an image path, `"none"` (no background there), or `"screen"` (the screen background shows there). Window names: `transcript`, `input`, and the screen plugins' windows (porchr-code: `tree`, `board`, `header`, `footer`, `progress`, `tasks`, `permission`, …), also a window another plugin adds |
+
+```toml
+[ui.background]
+screen = "~/Pictures/bg.png"
+tree   = "~/Pictures/tree.png"
+input  = "none"
+```
+
+- A window's background covers that window, border included. The screen background fills the rest: the windows that show it, the borders, and the blank rows between windows. So one image for the whole screen is `screen` alone, and the tree on its own is `screen` plus `tree`.
+- What you write here wins over what plugins set (`porchr.image.background` in a theme plugin, for example); keys you don't write are up to plugins. Without either: no screen background; windows show it, except the input box and floating windows (pickers, notifications, the completion menu …, and the tree and board when a narrow screen makes them float), so the text there stays readable. `input = "screen"` lets it show in the input box.
+- Image paths: PNG, GIF (it plays in a loop), JPEG or WebP; `~/` is your home folder, and a relative path starts from the config file's folder. A config image covers the whole place (`fit = "cover"`). A value porchr-ui doesn't know, or an image it can't read, gives a warning and leaves only that key out.
+- Backgrounds are images under the text, so they are drawn where those are: a terminal that draws kitty graphics, and inside tmux an outer terminal that knows relative placements (see `images` above). porchr-ui puts them under the text; with a theme that paints its background, over that color, otherwise under cells that have their own background color, so `transparent = true` keeps the selection and search highlights visible over the image.
+
 ### [board]
 
 | Key | Type | Default | What it does |
@@ -235,6 +256,7 @@ If none is found, porchr-ui runs without it, so there is no theme (the colorless
 | Theme files with the same name | your `themes/` > a plugin's `themes/` (there are no built-in ones) |
 | One highlight name | `porchr.hl.set` in a plugin or `init.lua` (a later one wins) > the theme file > porchr-ui's default > a plugin's default (`porchr.hl.set(name, { …, default = true })`) |
 | Icons | `[ui] icons` > `porchr.opt.icons` > `plain` |
+| Backgrounds (each key) | `[ui.background]` > a plugin's `porchr.image.background` > none (windows show the screen background, except the input box and floating windows) |
 | Keymap plugin | `--no-keymap` (none) > the later one when two are listed |
 | Input box at start | `--input` > `[ui] input` > `show` |
 | `porchr.opt.*` | `init.lua` > plugins (a later one wins) > porchr-ui defaults |
@@ -409,6 +431,12 @@ transparent = false
 hyperlinks = "auto"
 # Plugin images (kitty graphics): "auto" (asks the terminal, or tmux inside tmux), "always", "never"
 images = "auto"
+
+[ui.background]
+# One image under the whole screen; the tree gets its own; the input box stays clear (the default)
+screen = "~/Pictures/bg.png"
+tree = "~/Pictures/tree.png"
+input = "none"
 
 [board]
 # Give Claude the context board (board tools and instructions). false: leave them out

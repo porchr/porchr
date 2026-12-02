@@ -117,6 +117,27 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 | `hyperlinks` | `"auto"`, `"always"`, `"never"` | `"auto"` | 대화 창 링크(링크 글과 보이는 주소, 표 안 링크, 글 속 맨 `http(s)://` 주소)를 터미널이 여는 OSC 8 하이퍼링크로 (Ghostty: porchr-ui가 마우스를 받는 동안(기본)은 Cmd+Shift+클릭, 마우스를 끄면 Cmd+클릭). `auto`: Claude Code가 하이퍼링크를 쓰는 터미널에서 켠다 (Ghostty·iTerm2·WezTerm·kitty·VS Code·Alacritty 등, tmux 3.4 이상 안). `FORCE_HYPERLINK=0`·`1`이 먼저. `true`·`false`는 `always`·`never`로 읽는다. tmux 안이면 바깥 터미널에 `hyperlinks` 기능이 있어야 한다 (tmux.conf `set -as terminal-features ',xterm-ghostty:hyperlinks'`, porchr-ui README "tmux에서") |
 | `images` | `"auto"`, `"always"`, `"never"` | `"auto"` | 플러그인이 `porchr.image`로 놓는 그림 (kitty graphics protocol). `auto`: tmux 밖이면 켤 때 터미널에 묻고, tmux 안이면 tmux에 `allow-passthrough`(`on`이나 `all`이어야 한다)와 바깥 터미널 이름을 읽어 바깥 터미널이 유니코드 자리 글자를 그리면(Ghostty 1.4.0 이상, kitty 0.28.0 이상) 그린다. `never`: 그리지 않는다 (그림 자리는 빈 상자). `true`·`false`는 `always`·`never`로 읽는다. tmux 안 글 아래 그림(배경)은 상대 놓기를 아는 바깥 터미널도 있어야 한다 (Ghostty 1.4.0 이상, kitty 0.31.0 이상, porchr-ui README "플러그인 그림"·"tmux에서") |
 
+### [ui.background]
+
+배경 그림: 화면 전체 밑에 한 장, 창마다 한 장. porchr-ui가 켤 때(와 `porchr.reload()` 때) 읽는다.
+
+| 키 | 값 |
+|---|---|
+| `screen` | 화면 배경: 그림 경로나 `"none"` |
+| 창 이름 | 그 창의 배경: 그림 경로, `"none"`(그 자리에 배경 없음), `"screen"`(화면 배경이 비친다). 창 이름: `transcript`, `input`, 화면 플러그인의 창(porchr-code: `tree`, `board`, `header`, `footer`, `progress`, `tasks`, `permission` …), 다른 플러그인이 더한 창도 |
+
+```toml
+[ui.background]
+screen = "~/Pictures/bg.png"
+tree   = "~/Pictures/tree.png"
+input  = "none"
+```
+
+- 창 배경은 그 창을 테두리까지 덮는다. 나머지는 화면 배경이 채운다: 화면 배경이 비치는 창, 테두리, 창 사이 빈 줄. 그래서 화면 전체에 한 장이면 `screen`만, 트리만 따로면 `screen`과 `tree`.
+- 여기 적은 것이 플러그인이 정한 것(테마 플러그인의 `porchr.image.background` 등)을 이긴다. 적지 않은 키는 플러그인이 정한다. 둘 다 없으면: 화면 배경은 없고, 창은 화면 배경이 비치는데 입력창과 떠 있는 창(고르기 창·알림·자동완성 메뉴 …, 좁은 화면에서 떠 있는 창이 된 트리·보드도)은 비치지 않는다 (거기 글이 읽히게). `input = "screen"`이면 입력창에도 비친다.
+- 그림 경로: PNG·GIF(끝없이 돈다)·JPEG·WebP. `~/`는 홈 폴더, 상대 경로는 설정 파일이 있는 폴더 기준. 설정 파일 그림은 그 자리를 채운다 (`fit = "cover"`). porchr-ui가 모르는 값이나 읽지 못한 그림은 알리고 그 키만 뺀다.
+- 배경은 글 아래 그림이라 그것을 그리는 곳에서 그린다: kitty graphics를 그리는 터미널, tmux 안이면 상대 놓기를 아는 바깥 터미널 (위 `images`). porchr-ui가 글 밑에 놓는다: 바탕을 칠하는 테마면 그 색 위, 아니면 바탕색이 있는 칸 밑이라 `transparent = true`면 고른 줄·찾기 칠하기가 그림 위에 보인다.
+
 ### [board]
 
 | 키 | 모양 | 기본값 | 하는 일 |
@@ -235,6 +256,7 @@ porchr-ui는 이 차례로 읽는다 (뒤의 것이 이긴다, [무엇이 이기
 | 이름이 같은 테마 파일 | 사용자 `themes/` > 플러그인 `themes/` (내장 테마 파일은 없다) |
 | 이름표 하나 | 플러그인이나 `init.lua`의 `porchr.hl.set` (뒤의 것이 이긴다) > 테마 파일 > porchr-ui 기본값 > 플러그인 기본값 (`porchr.hl.set(이름, { …, default = true })`) |
 | 아이콘 | `[ui] icons` > `porchr.opt.icons` > `plain` |
+| 배경 (키마다) | `[ui.background]` > 플러그인의 `porchr.image.background` > 없음 (창은 화면 배경이 비친다, 입력창·떠 있는 창은 빼고) |
 | 조작 플러그인 | `--no-keymap` (없음) > 둘을 적으면 뒤의 것 |
 | 켤 때 입력창 | `--input` > `[ui] input` > `show` |
 | `porchr.opt.*` | `init.lua` > 플러그인 (뒤 것이 이긴다) > porchr-ui 기본값 |
@@ -409,6 +431,12 @@ transparent = false
 hyperlinks = "auto"
 # 플러그인 그림(kitty graphics): "auto"(터미널에 묻는다, tmux 안이면 tmux에 읽는다), "always", "never"
 images = "auto"
+
+[ui.background]
+# 화면 전체에 한 장, 트리는 따로, 입력창은 비우기 (기본값)
+screen = "~/Pictures/bg.png"
+tree = "~/Pictures/tree.png"
+input = "none"
 
 [board]
 # Claude에게 맥락 보드(보드 도구·안내 글)를 준다. false면 뺀다

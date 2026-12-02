@@ -119,6 +119,31 @@ impl ClaudeAdapter {
     fn store(&self, scope: &HistoryScope) -> Option<history::Store> {
         history::Store::for_child(&child_env(std::env::vars_os(), &scope.pass_env).vars)
     }
+
+    /// 로그인 명령 (`porchr login`): `<claude> auth login <인자…>`. 로그인은 사용자가 보는 터미널에서 돌아야 해서(브라우저를 열고
+    /// 기다리고, 코드를 붙여 넣게 할 때도 있다) 띄우는 쪽은 터미널을 가진 CLI다. 환경은 코어가 띄우는 claude와 같은 규칙
+    /// ([`is_blocked_env`]를 빼고 `pass_env`는 넘긴다): 그래야 porchr의 claude가 읽는 로그인 자리(`CLAUDE_CONFIG_DIR`가 빠지면
+    /// HOME의 것)에 쓴다. 표준 입출력과 폴더는 그대로 물려준다
+    pub fn login_command(&self, pass_env: &[String], args: &[String]) -> LoginCommand {
+        login_command(&self.bin, std::env::vars_os(), pass_env, args)
+    }
+}
+
+/// [`ClaudeAdapter::login_command`]
+pub struct LoginCommand {
+    pub command: std::process::Command,
+    /// 보이는 명령 줄 (인자를 띄어 이은 것)
+    pub shown: String,
+    /// 넘기지 않은 환경 변수 이름 (정렬)
+    pub env_removed: Vec<String>,
+}
+
+fn login_command(bin: &str, vars: impl Iterator<Item = (OsString, OsString)>, pass_env: &[String], args: &[String]) -> LoginCommand {
+    let env = child_env(vars, pass_env);
+    let mut command = std::process::Command::new(bin);
+    command.args(["auth", "login"]).args(args).env_clear().envs(env.vars);
+    let shown = [bin, "auth", "login"].into_iter().chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
+    LoginCommand { command, shown, env_removed: env.removed }
 }
 
 /// 자식에게 넘기지 않는 환경 변수 (프로토타입 때 실제 claude로 정했다)
@@ -422,7 +447,7 @@ mod i18n_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{child_env, is_blocked_env, launch_args, launch_record, mcp_args};
+    use super::{child_env, is_blocked_env, launch_args, launch_record, login_command, mcp_args};
     use porchr_core::adapter::{McpServerSpec, SpawnSpec};
     use std::ffi::OsString;
 
@@ -513,6 +538,28 @@ mod tests {
         assert!(crate::history::Store::for_child(&removed.vars).is_some());
         let passed = child_env(vars(), &["CLAUDE_CONFIG_DIR".into()]);
         assert_eq!(passed.passed, ["CLAUDE_CONFIG_DIR"]);
+    }
+
+    /// 로그인(`porchr login`)은 `auth login` 뒤에 사용자 인자 그대로, 환경은 띄우는 claude와 같은 규칙 (같은 로그인 자리에 쓰게)
+    #[test]
+    fn login_runs_auth_login_with_the_child_env() {
+        let vars = || {
+            [("HOME", "/h"), ("PATH", "/bin"), ("CLAUDE_CONFIG_DIR", "/c"), ("ANTHROPIC_API_KEY", "k"), ("TMUX", "t")]
+                .into_iter()
+                .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+        };
+        let l = login_command("/x/claude", vars(), &[], &["--email".into(), "a@b.c".into()]);
+        assert_eq!(l.command.get_program(), "/x/claude");
+        assert_eq!(l.command.get_args().collect::<Vec<_>>(), ["auth", "login", "--email", "a@b.c"]);
+        assert_eq!(l.shown, "/x/claude auth login --email a@b.c");
+        assert_eq!(l.env_removed, ["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "TMUX"]);
+        let env: Vec<_> = l.command.get_envs().map(|(k, v)| (k.to_os_string(), v.map(|v| v.to_os_string()))).collect();
+        assert!(env.contains(&("HOME".into(), Some("/h".into()))) && env.contains(&("PATH".into(), Some("/bin".into()))), "{env:?}");
+        assert!(!env.iter().any(|(k, _)| k == "ANTHROPIC_API_KEY" || k == "CLAUDE_CONFIG_DIR" || k == "TMUX"), "{env:?}");
+        let l = login_command("claude", vars(), &["CLAUDE_CONFIG_DIR".into()], &[]);
+        assert_eq!(l.shown, "claude auth login");
+        assert_eq!(l.env_removed, ["ANTHROPIC_API_KEY", "TMUX"]);
+        assert!(l.command.get_envs().any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v == Some("/c".as_ref())));
     }
 
     #[test]

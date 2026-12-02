@@ -325,6 +325,15 @@ enum Cmd {
         #[arg(long, value_name = "NAME", help = t!("help.setup.keymap").into_owned())]
         keymap: Option<String>,
     },
+    // 에이전트 CLI의 로그인을 이 터미널에서 돌린다 (Claude Code: `claude auth login`, 뒤 인자는 그대로). 환경은 코어가 띄우는 claude와
+    // 같은 규칙, 코어는 띄우지 않는다
+    #[command(about = t!("help.login").into_owned())]
+    Login {
+        #[arg(long, default_value = "claude", help = t!("help.login.agent").into_owned())]
+        agent: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, help = t!("help.login.args").into_owned())]
+        args: Vec<String>,
+    },
     // 색인을 지우고 세션 기록(원본)에서 다시 만든다. 코어가 꺼져 있어야 한다
     #[command(about = t!("help.reindex").into_owned())]
     Reindex,
@@ -475,6 +484,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Cmd::Login { agent, args } => cmd_login(&paths, &agent, &args),
         Cmd::Ui { args } => {
             use std::os::unix::process::CommandExt;
             let bin = porchr_client::porchr_ui_bin();
@@ -485,6 +495,35 @@ async fn run(cli: Cli) -> Result<()> {
             bail!("{}", t!("cli.ui.exec_failed", bin = bin.display(), error = err))
         }
     }
+}
+
+/// `porchr login`: 에이전트 CLI의 로그인을 이 터미널에서 그대로 (Claude Code `claude auth login`). 이 프로세스를 그 명령으로
+/// 바꾼다 (표준 입출력·Ctrl+C·종료 코드가 그대로 그것의 것). 환경은 코어가 띄우는 claude와 같은 규칙이고, 설정 파일을 읽지 못하면 코어처럼
+/// `pass_env` 없이. 무엇을 띄우는지(빼는 환경 변수 이름도) 표준 에러에 한 줄 남긴다. 코어는 띄우지 않는다
+fn cmd_login(paths: &Paths, agent: &str, args: &[String]) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    if agent != "claude" {
+        bail!("{}", t!("cli.login.unknown_agent", agent = agent));
+    }
+    let pass_env = match porchr_core::config::load(&paths.config) {
+        Ok(c) => c.claude.pass_env,
+        Err(e) => {
+            eprintln!("porchr: {}", t!("cli.login.config_unreadable", error = format!("{e:#}")));
+            vec![]
+        }
+    };
+    let claude = porchr_claude::ClaudeAdapter::from_env();
+    let mut login = claude.login_command(&pass_env, args);
+    if login.env_removed.is_empty() {
+        eprintln!("porchr: {}", t!("cli.login.run", command = login.shown));
+    } else {
+        eprintln!("porchr: {}", t!("cli.login.run_removed", command = login.shown, names = login.env_removed.join(" ")));
+    }
+    let err = login.command.exec();
+    if err.kind() == std::io::ErrorKind::NotFound {
+        bail!("{}", t!("cli.login.missing", bin = claude.bin()));
+    }
+    bail!("{}", t!("cli.login.exec_failed", bin = claude.bin(), error = err))
 }
 
 /// 소켓 자리를 쥔다. 소켓 옆 잠금 파일(`core.sock.lock`)을 코어가 사는 동안 쥔다: 상태 폴더가 달라도 같은 소켓을

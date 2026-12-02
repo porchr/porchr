@@ -941,12 +941,18 @@ def initialize_response(fixture):
 
 
 def fake_login():
-    """`claude auth login [인자…]` 흉내 (porchr login): 받은 인자를 한 줄 쓰고, 터미널에서 한 줄을 읽는다. 그 줄이 fail이면 1로 끝난다"""
+    """`claude auth login [인자…]` 흉내 (porchr login): 받은 인자를 한 줄 쓰고, 터미널에서 한 줄을 읽는다. 그 줄이 fail이면 1로 끝난다.
+    raw면 터미널을 raw 모드로 둔 채 0으로 끝난다 (끊긴 전체 화면 프롬프트처럼, 띄운 쪽이 모드를 되돌리나 볼 때)"""
     print("FAKE-LOGIN " + json.dumps(sys.argv[3:], ensure_ascii=False), flush=True)
     line = sys.stdin.readline().strip()
     if line == "fail":
         print("Login failed.", file=sys.stderr, flush=True)
         sys.exit(1)
+    if line == "raw":
+        import tty
+        tty.setraw(sys.stdin.fileno())
+        print("Left raw.", end="\r\n", flush=True)
+        sys.exit(0)
     print("Login successful.", flush=True)
     sys.exit(0)
 

@@ -1,0 +1,656 @@
+#!/bin/bash
+# 실제 Claude Code 맞대기 시험: 깔린 claude로 porchr 코어를 끝에서 끝으로 돌려, porchr가 기대는 Claude Code 동작(문서에 다 적히지 않은
+# 제어 요청·실행 인자·되돌림·기록 모양)이 지금 판에서도 그런지, 가짜 claude(tests/fake_claude.py 머리 주석)의 가정과 맞는지 본다.
+# 가짜는 진짜를 흉내 낸 것이라, Claude Code가 판을 올리며 바뀌면 e2e_fake.sh는 그대로 지나가고 진짜에서만 어긋난다.
+#
+# - 구독 사용량을 쓴다: 사람이 직접 돌릴 때만 (e2e_fake.sh·CI는 부르지 않는다). Claude Code를 올린 뒤, 공개·릴리스 전 점검 때.
+#   끝에 실제 claude 프로세스 수, 턴(result) 수, API 요청 수(대화 기록의 api-request 줄), 세션 제목 묻기 수를 적는다
+# - 모델은 haiku·effort low (시험 설정 파일 [claude] default_model·default_effort). spec 장면은 잠깐 sonnet·medium, rewind 장면은 sonnet·high
+#   (글을 쓰기 전에 오래 생각해야 그사이 멈출 수 있다)
+# - 장면 하나가 어긋나도 나머지를 돌린다 (돌 때마다 사용량이 든다). 어긋난 것을 끝에 모아 보이고 종료 코드 1
+# - 시험 코어는 임시 폴더의 소켓·상태 폴더·설정 파일로 띄운다 (사용자 코어·porchr 설정을 건드리지 않는다). claude는 사용자 HOME 그대로다
+#   (로그인이 거기 있다): Claude Code가 대화 기록을 ~/.claude/projects/<시험 폴더에서 지은 이름>/에 쓴다. 다 지나면 그 폴더들과 임시 폴더를
+#   지우고, 어긋나면 남긴다 (끝에 자리를 적는다). 사용자 Claude 설정 파일(~/.claude/settings.json·settings.local.json)이 시험 앞뒤로 같은지 본다
+# - Claude Code 세션 안에서 돌려도 된다: CLAUDE*·ANTHROPIC*·TMUX·TMUX_PANE을 빼고 시작한다
+#
+# 장면 (이름을 주면 그것만, 차례는 아래):
+#   spec     세션 agent spec: 띄울 때 --model·--effort, 쉴 때 바꾸면 set_model → apply_flag_settings → get_settings와 알린 값, 첫 턴 뒤
+#            set_model의 /model 기록 줄, 턴 중에 바꾸면 그 턴 끝에, 거절(모르는 모델)·막기(모르는 effort), 이어 띄울 때.
+#            실제로 API에 간 모델·effort를 대화 기록의 api-request 줄로 맞댄다
+#   mode     권한 모드: porchr mode의 다음 모드 차례·건너뛰기·모르는 모드·manual 이름, 이어 띄울 때(porchr가 바꾼 모드를 넘김 / 정한 모드가
+#            없으면 Claude Code가 대화 기록에서 이음), bypass로 정한 세션의 --allow-dangerously-skip-permissions
+#   title    세션 제목(generate_session_title: 답 모양, 짧은 질문의 null), rename_session이 ~/.claude/sessions/<pid>.json의 name과 대화 기록에
+#   files    @ 후보(file_suggestions)의 기준 폴더와 에이전트 셸의 cd
+#   history  porchr 밖 대화: 목록(agent-sessions), 다른 곳에서 열림(sessions/<pid>.json), fork 이어받기(export_conversation 앞 대화,
+#            --resume --fork-session --session-id), 이어받기(--resume), porchr fork
+#   usage    rate_limit_event → 구독 사용량 (porchr usage)
+#   rewind   멈춘 턴 되감기: 되돌림 uuid로 rewind_conversation, turn_rewound, 다음 턴이 그 글을 모른다
+#   peer     다른 Claude 세션이 SendMessage로 보낸 글: 되돌림 origin.kind = "peer", command_lifecycle. PORCHR_REAL_PEER=1일 때만 (보내는
+#            claude가 이 컴퓨터의 Claude 세션 목록을 보고 이름으로 고른다: 사용자의 다른 세션이 그 목록에 있다)
+#
+# 실행: cargo build && TMPDIR=<임시 폴더> bash tests/real_claude.sh [장면 …]   (다른 바이너리는 PORCHR_BIN=…, 다른 claude는 PORCHR_CLAUDE_BIN=…)
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BIN="${PORCHR_BIN:-$ROOT/target/debug/porchr}"
+ALL_SCENES=(spec mode title files history usage rewind peer)
+SCENES=("$@")
+[ ${#SCENES[@]} = 0 ] && SCENES=("${ALL_SCENES[@]}")
+for s in "${SCENES[@]}"; do
+  [[ " ${ALL_SCENES[*]} " == *" $s "* ]] || { echo "모르는 장면: $s (${ALL_SCENES[*]})"; exit 2; }
+done
+
+# 다른 Claude Code 세션·tmux 안에서 돌려도 자식 claude가 그 환경을 물려받지 않게 (코어도 빼지만 이 스크립트가 바로 띄우는 claude도 있다)
+for v in $(compgen -e); do
+  case "$v" in CLAUDE*|ANTHROPIC*) unset "$v" ;; esac
+done
+unset TMUX TMUX_PANE
+CLAUDE_BIN="${PORCHR_CLAUDE_BIN:-$(command -v claude || true)}"
+[ -x "$CLAUDE_BIN" ] || { echo "claude가 없다 (PATH, PORCHR_CLAUDE_BIN)"; exit 2; }
+[ -x "$BIN" ] || { echo "porchr가 없다: $BIN (cargo build)"; exit 2; }
+export PORCHR_CLAUDE_BIN="$CLAUDE_BIN"
+CLAUDE_HOME="$HOME/.claude"
+
+. "$ROOT/tests/test_tmp.sh"
+TMP="$(test_tmp_new porchr-real "$BIN")"
+SANDBOX="$TMP/sandbox"; mkdir -p "$SANDBOX"
+export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$TMP/state" PORCHR_DATA_DIR="$TMP/data" PORCHR_CONFIG="$TMP/config.toml"
+printf '[claude]\ndefault_model = "haiku"\ndefault_effort = "low"\n\n[board]\nenabled = false\n' > "$PORCHR_CONFIG"
+# Claude Code가 이 시험의 대화 기록을 쓰는 폴더 이름의 앞부분 (실제 경로 → 영문·숫자 밖의 글자마다 -)
+PROJECT_PREFIX="$(python3 -I -c 'import os,re,sys; print(re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(sys.argv[1])))' "$SANDBOX")"
+
+FAILED=()
+SCENE=""
+RAW_PROCS=0
+RAW_TURNS=0
+ok() { echo "  ok    $*"; }
+bad() { echo "  FAIL  $*"; FAILED+=("[$SCENE] $*"); }
+note() { echo "  note  $*"; }
+# expect <설명> <파이썬 식: j는 JSON 값, re 쓸 수 있다> <JSON 글>
+expect() {
+  if python3 -I -c 'import json, re, sys; j = json.loads(sys.argv[2]); sys.exit(0 if eval(sys.argv[1], {"j": j, "re": re}) else 1)' "$2" "$3" 2>/dev/null; then
+    ok "$1"
+  else
+    bad "$1: $(cut -c1-600 <<<"$3")"
+  fi
+}
+# 같은 값인가 (JSON)
+same() { python3 -I -c 'import json,sys; sys.exit(0 if json.loads(sys.argv[1]) == json.loads(sys.argv[2]) else 1)' "$1" "$2" 2>/dev/null; }
+# wait_for <번수> <조건 글>: 0.2초마다 (조건은 부른 쪽의 변수를 쓴다: 여기서 지역 변수를 두지 않는다)
+wait_for() { for _ in $(seq "$1"); do eval "$2" && return 0; sleep 0.2; done; return 1; }
+rc() { python3 -I "$TMP/rc.py" "$@"; }
+# 질문을 보내고 턴이 끝날 때까지 (3분까지). 출력은 사람이 읽는 글
+ask() { timeout 180 "$BIN" prompt "$1" "$2" --wait 2>&1; }
+scene_dir() { mkdir -p "$SANDBOX/$1"; echo "$SANDBOX/$1"; }
+settings_sum() { for f in "$CLAUDE_HOME/settings.json" "$CLAUDE_HOME/settings.local.json"; do [ -e "$f" ] && shasum -a 256 "$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$f")" || echo "없음 $f"; done; }
+
+cleanup() {
+  "$BIN" stop >/dev/null 2>&1 || true
+  [ -n "${HOLD_PID:-}" ] && kill "$HOLD_PID" 2>/dev/null
+  if [ "${REAL_PASSED:-}" = 1 ]; then
+    for d in "$CLAUDE_HOME/projects/$PROJECT_PREFIX"*; do
+      [ -d "$d" ] && rm -rf "$d"
+    done
+  else
+    echo "남긴 것: $TMP, $CLAUDE_HOME/projects/$PROJECT_PREFIX*"
+  fi
+  test_tmp_done "$TMP" "${REAL_PASSED:-}"
+}
+trap cleanup EXIT
+
+# 읽기 도우미: 세션·이벤트·원본·Claude Code 대화 기록 (porchr CLI와 코어 소켓으로 읽는다)
+cat > "$TMP/rc.py" <<'PY'
+import glob, json, os, socket, subprocess, sys, time
+
+BIN = os.environ.get("PORCHR_BIN_PATH")
+CLAUDE_HOME = os.path.expanduser("~/.claude")
+
+
+def rpc(method, params):
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(os.environ["PORCHR_SOCKET"])
+    s.settimeout(60)
+    for i, (m, p) in enumerate([("core.hello", {"client": "real-claude", "version": "0", "protocol": 1}), (method, params)], 1):
+        s.sendall((json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}) + "\n").encode())
+    buf = b""
+    while True:
+        chunk = s.recv(65536)
+        if not chunk:
+            raise SystemExit("코어가 끊었다")
+        buf += chunk
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            m = json.loads(line)
+            if m.get("id") == 2:
+                return m
+
+
+def info(sid):
+    for i in rpc("session.list", {})["result"]:
+        if i["sessionId"] == sid or i["sessionId"].startswith(sid):
+            return i
+    raise SystemExit(f"세션이 없다: {sid}")
+
+
+def events(sid):
+    out = subprocess.run([BIN, "events", sid], capture_output=True, text=True, check=True).stdout
+    return [json.loads(l) for l in out.splitlines() if l.strip()]
+
+
+def raw(sid):
+    out = subprocess.run([BIN, "raw", sid], capture_output=True, text=True, check=True).stdout
+    rows = []
+    for l in out.splitlines():
+        try:
+            rows.append(json.loads(l))
+        except ValueError:
+            pass
+    return rows
+
+
+def launches(sid):
+    return [e["payload"] for e in events(sid) if e["kind"] == "agent_launch"]
+
+
+def launch_view(l):
+    return {"resume": l.get("resume"), "groups": {a["group"]: [a["args"], a.get("origin")] for a in l["args"] if a["group"] not in ("mcp_config", "allowed_tools", "run")}}
+
+
+def state(sid):
+    st = {}
+    for e in events(sid):
+        if e["kind"] == "session_state":
+            st.update({k: v for k, v in e["payload"].items() if v is not None})
+    return st
+
+
+def transcript(agent_id):
+    hits = glob.glob(os.path.join(CLAUDE_HOME, "projects", "*", agent_id + ".jsonl"))
+    return hits[0] if hits else None
+
+
+def api_requests(agent_id):
+    path = transcript(agent_id)
+    if not path:
+        return []
+    out = []
+    for l in open(path, encoding="utf-8"):
+        if '"api-request"' not in l:
+            continue
+        d = json.loads(l)
+        if d.get("type") == "api-request":
+            p = d.get("params") or {}
+            out.append([p.get("model"), (p.get("output_config") or {}).get("effort"), d.get("querySource")])
+    return out
+
+
+def pid_json(agent_id):
+    for f in glob.glob(os.path.join(CLAUDE_HOME, "sessions", "*.json")):
+        try:
+            d = json.load(open(f, encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if d.get("sessionId") == agent_id:
+            pid = d.get("pid")
+            try:
+                os.kill(pid, 0)
+            except (OSError, TypeError):
+                continue
+            return d
+    return None
+
+
+def control_seq(sid, subtypes, since=0):
+    """원본 in·out의 차례: 제어 요청(그 subtype)과 답, user 글, result. since: 그 줄 수부터"""
+    seq, rows = [], raw(sid)
+    asked = {}
+    for r in rows[since:]:
+        m = r.get("msg")
+        if not isinstance(m, dict):
+            continue
+        if r.get("dir") == "in" and m.get("type") == "control_request" and m["request"].get("subtype") in subtypes:
+            req = m["request"]
+            asked[m.get("request_id")] = req["subtype"]
+            arg = req.get("model") if req["subtype"] == "set_model" else (req.get("settings") or {}).get("effortLevel") if req["subtype"] == "apply_flag_settings" else req.get("mode")
+            seq.append(req["subtype"] + (f"={arg}" if arg is not None else ""))
+        elif r.get("dir") == "out" and m.get("type") == "control_response" and (m.get("response") or {}).get("request_id") in asked:
+            resp = m["response"]
+            seq.append(f"<{asked[resp['request_id']]}:{resp.get('subtype')}>")
+        elif r.get("dir") == "in" and m.get("type") == "user":
+            seq.append("user")
+        elif r.get("dir") == "out" and m.get("type") == "result":
+            seq.append("result")
+    return seq
+
+
+def cmd(args):
+    c = args[0]
+    if c == "rpc":
+        m = rpc(args[1], json.loads(args[2]))
+        print(json.dumps(m.get("result", m.get("error")), ensure_ascii=False))
+        return 0 if "result" in m else 1
+    if c == "info":
+        print(json.dumps(info(args[1]), ensure_ascii=False))
+    elif c == "launch":
+        ls = launches(args[1])
+        n = int(args[2]) if len(args) > 2 else -1
+        print(json.dumps(launch_view(ls[n]) if ls else None, ensure_ascii=False))
+    elif c == "launch_mode":
+        # 마지막으로 띄운 프로세스가 처음 알린 권한 모드 (마지막 agent_launch 뒤 첫 session_state의 permissionMode)
+        evs, mode = events(args[1]), None
+        last = max((i for i, e in enumerate(evs) if e["kind"] == "agent_launch"), default=-1)
+        for e in evs[last + 1:]:
+            if e["kind"] == "session_state" and e["payload"].get("permissionMode"):
+                mode = e["payload"]["permissionMode"]
+                break
+        print(json.dumps(mode))
+    elif c == "launch_count":
+        print(len(launches(args[1])))
+    elif c == "state":
+        print(json.dumps(state(args[1]), ensure_ascii=False))
+    elif c == "kinds":
+        print(json.dumps([e["kind"] for e in events(args[1])]))
+    elif c == "payloads":
+        print(json.dumps([e["payload"] for e in events(args[1]) if e["kind"] == args[2]], ensure_ascii=False))
+    elif c == "api":
+        i = info(args[1])
+        agent = args[3] if len(args) > 3 else i.get("agentSessionId") or i["sessionId"]
+        reqs = api_requests(agent)
+        since = int(args[2]) if len(args) > 2 else 0
+        print(json.dumps(reqs[since:]))
+    elif c == "api_count":
+        i = info(args[1])
+        print(len(api_requests(i.get("agentSessionId") or i["sessionId"])))
+    elif c == "raw_count":
+        print(len(raw(args[1])))
+    elif c == "controls":
+        print(json.dumps(control_seq(args[1], args[3].split(","), int(args[2]))))
+    elif c == "control_answers":
+        # 그 subtype 제어 요청의 답(response 본문) 차례대로
+        rows, asked, out = raw(args[1]), set(), []
+        for r in rows:
+            m = r.get("msg")
+            if not isinstance(m, dict):
+                continue
+            if r.get("dir") == "in" and m.get("type") == "control_request" and m["request"].get("subtype") == args[2]:
+                asked.add(m.get("request_id"))
+            elif r.get("dir") == "out" and m.get("type") == "control_response" and (m.get("response") or {}).get("request_id") in asked:
+                out.append(m["response"])
+        print(json.dumps(out, ensure_ascii=False))
+    elif c == "replays":
+        # 그 세션의 claude가 낸 user 되돌림 줄 (isReplay)
+        print(json.dumps([r["msg"] for r in raw(args[1]) if r.get("dir") == "out" and isinstance(r.get("msg"), dict) and r["msg"].get("type") == "user" and r["msg"].get("isReplay")], ensure_ascii=False))
+    elif c == "out_types":
+        # claude가 낸 줄의 type(·subtype) 차례 (since 줄부터)
+        out = []
+        for r in raw(args[1])[int(args[2]):]:
+            m = r.get("msg")
+            if r.get("dir") == "out" and isinstance(m, dict):
+                out.append(m.get("type") + (":" + str(m.get("subtype")) if m.get("subtype") else ""))
+        print(json.dumps(out))
+    elif c == "pid_json":
+        print(json.dumps(pid_json(args[1]), ensure_ascii=False))
+    elif c == "transcript":
+        print(transcript(args[1]) or "")
+    elif c == "count":
+        # 끝 셈: 시험 코어의 세션 전부 (원본·이벤트)와 이 시험 폴더의 Claude Code 대화 기록
+        procs = turns = titles = 0
+        for i in rpc("session.list", {})["result"]:
+            sid = i["sessionId"]
+            procs += len(launches(sid))
+            for r in raw(sid):
+                m = r.get("msg")
+                if not isinstance(m, dict):
+                    continue
+                if r.get("dir") == "out" and m.get("type") == "result":
+                    turns += 1
+                if r.get("dir") == "in" and m.get("type") == "control_request" and m["request"].get("subtype") == "generate_session_title":
+                    titles += 1
+        reqs = {}
+        for f in glob.glob(os.path.join(CLAUDE_HOME, "projects", args[1] + "*", "*.jsonl")):
+            for l in open(f, encoding="utf-8"):
+                if '"api-request"' in l:
+                    d = json.loads(l)
+                    if d.get("type") == "api-request":
+                        k = (d.get("params") or {}).get("model")
+                        reqs[k] = reqs.get(k, 0) + 1
+        print(json.dumps({"processes": procs, "turns": turns, "titles": titles, "apiRequests": reqs}))
+    else:
+        raise SystemExit(f"모르는 명령: {c}")
+    return 0
+
+
+sys.exit(cmd(sys.argv[1:]))
+PY
+export PORCHR_BIN_PATH="$BIN"
+
+SETTINGS_BEFORE="$(settings_sum)"
+CLAUDE_VERSION="$("$CLAUDE_BIN" --version 2>/dev/null | head -1)"
+RAW_PROCS=$((RAW_PROCS + 1))
+echo "임시 폴더: $TMP"
+echo "claude: $CLAUDE_BIN ($CLAUDE_VERSION)"
+echo "porchr: $BIN ($("$BIN" --version))"
+
+# ── spec ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+scene_spec() {
+  local D S L A R ST OUT n code
+  D="$(scene_dir spec)"
+  S="$("$BIN" new --cwd "$D" --permission-mode manual)" || { bad "porchr new"; return; }
+  OUT="$(ask "$S" "Reply with exactly one word: apple")"
+  grep -qi apple <<<"$OUT" || bad "첫 턴의 답: $OUT"
+  L="$(rc launch "$S")"
+  expect "띄울 때 --model haiku --effort low (출처 config)" 'j["groups"].get("model") == [["--model", "haiku"], "config"] and j["groups"].get("effort") == [["--effort", "low"], "config"]' "$L"
+  ST="$(rc state "$S")"
+  expect "띄운 뒤 알린 값 (get_settings applied, init): 모델 claude-haiku-*, effort low" 'j.get("model", "").startswith("claude-haiku") and (j.get("effort") or {}).get("level") == "low"' "$ST"
+  expect "spec과 알린 값이 다르지 않다" 'not j["spec"].get("modelDiffers") and not j["spec"].get("effortDiffers")' "$(rc info "$S")"
+  A="$(rc api "$S")"
+  expect "API에 간 값: claude-haiku-* · low" 'len(j) >= 1 and all(m.startswith("claude-haiku") and e == "low" for m, e, _ in j)' "$A"
+  expect "initialize 답의 모델 목록 (available_models): 모델마다 value·effortLevels" 'len(j) == 1 and any(m.get("effortLevels") for m in j[0]["models"]) and all("value" in m for m in j[0]["models"])' "$(rc payloads "$S" available_models)"
+
+  # 쉬면 바로: set_model → apply_flag_settings → get_settings, 알린 값
+  n="$(rc raw_count "$S")"
+  R="$("$BIN" spec "$S" --model sonnet --effort medium --json)" || bad "쉬는 세션 porchr spec: $R"
+  expect "쉬면 바로 보내고 알린 값: claude-sonnet-* · medium" 'j["delivery"] == "now" and j["reported"]["model"].startswith("claude-sonnet") and j["reported"]["effort"] == "medium"' "$R"
+  expect "set_model → apply_flag_settings → 두 답 → get_settings" 'j[:2] == ["set_model=sonnet", "apply_flag_settings=medium"] and set(j[2:4]) == {"<set_model:success>", "<apply_flag_settings:success>"} and j[4:6] == ["get_settings", "<get_settings:success>"]' "$(rc controls "$S" "$n" set_model,apply_flag_settings,get_settings)"
+  expect "첫 턴 뒤 set_model은 /model 기록 줄(isReplay, local_command_run)을 낸다: porchr는 그대로 보인다 (agent_output cli_text)" \
+    'any(o.get("kind") == "cli_text" and ((o.get("raw") or {}).get("local_command_run") or {}).get("command") == "model" and "Set model to" in (o.get("text") or "") for o in j)' "$(rc payloads "$S" agent_output)"
+  n="$(rc api_count "$S")"
+  OUT="$(ask "$S" "Reply with exactly one word: banana")"
+  grep -qi banana <<<"$OUT" || bad "바꾼 뒤 턴의 답: $OUT"
+  expect "바꾼 뒤 턴이 API에 보낸 값: claude-sonnet-* · medium" 'len(j) >= 1 and all(m.startswith("claude-sonnet") and e == "medium" for m, e, _ in j)' "$(rc api "$S" "$n")"
+
+  # 턴 중에 바꾸면 그 턴 끝에, 다음 질문보다 먼저
+  n="$(rc api_count "$S")"
+  local nraw; nraw="$(rc raw_count "$S")"
+  timeout 180 "$BIN" prompt "$S" "Write the whole numbers from 1 to 150, one per line, and nothing else." --wait > "$TMP/spec-turn.txt" 2>&1 &
+  local PW=$!
+  wait_for 50 '[ "$(rc state "$S" | python3 -I -c "import json,sys; print(json.load(sys.stdin).get(\"state\"))")" = running ]' || note "턴이 도는 것을 보지 못했다"
+  R="$("$BIN" spec "$S" --model haiku --effort low --json)" || bad "턴 중 porchr spec: $R"
+  expect "턴이 도는 중이면 turn_end (spec.pending)" 'j["delivery"] == "turn_end" and j["spec"].get("pending") and "reported" not in j' "$R"
+  wait "$PW" || bad "숫자 턴: $(tail -3 "$TMP/spec-turn.txt")"
+  wait_for 75 '[ "$(rc info "$S" | python3 -I -c "import json,sys; print(bool(json.load(sys.stdin)[\"spec\"].get(\"pending\")))")" = False ]' || bad "턴 끝에 보낸 뒤 pending이 풀린다"
+  expect "턴이 도는 동안 API에 간 값은 앞 spec 그대로: claude-sonnet-* · medium" 'len(j) >= 1 and all(m.startswith("claude-sonnet") and e == "medium" for m, e, _ in j)' "$(rc api "$S" "$n")"
+  expect "턴 끝(result) 뒤에 set_model → apply_flag_settings → get_settings" \
+    'j.index("result") < j.index("set_model=haiku") and "apply_flag_settings=low" in j and j.index("set_model=haiku") < j.index("get_settings")' "$(rc controls "$S" "$nraw" set_model,apply_flag_settings,get_settings)"
+  expect "턴 끝에 보낸 값을 받아들였다 (agent_spec applied, 알린 값 claude-haiku-* · low)" \
+    'j[-1]["phase"] == "applied" and j[-1]["reported"]["model"].startswith("claude-haiku") and j[-1]["reported"].get("effort") == "low"' "$(rc payloads "$S" agent_spec)"
+  n="$(rc api_count "$S")"
+  OUT="$(ask "$S" "Reply with exactly one word: cherry")"
+  grep -qi cherry <<<"$OUT" || bad "턴 끝에 바꾼 뒤 턴의 답: $OUT"
+  expect "다음 턴이 API에 보낸 값: claude-haiku-* · low" 'len(j) >= 1 and all(m.startswith("claude-haiku") and e == "low" for m, e, _ in j)' "$(rc api "$S" "$n")"
+
+  # 거절·막기
+  code=0; "$BIN" spec "$S" --model porchr-no-such-model > /dev/null 2> "$TMP/spec.err" || code=$?
+  [ "$code" = 1 ] && grep -q "not found" "$TMP/spec.err" && ok "모르는 모델은 Claude Code가 거절한다 (not_found, 글 그대로): $(cat "$TMP/spec.err")" || bad "모르는 모델 거절: $code $(cat "$TMP/spec.err")"
+  expect "거절하면 spec은 앞 값 (haiku)" 'j["spec"]["model"] == "haiku"' "$(rc info "$S")"
+  expect "set_model 오류 답의 모양: error_code not_found, model은 지금 모델" \
+    'j[-1]["subtype"] == "error" and j[-1].get("error_code") == "not_found" and j[-1].get("model", "").startswith("claude-haiku")' "$(rc control_answers "$S" set_model)"
+  n="$(rc raw_count "$S")"
+  code=0; "$BIN" spec "$S" --effort turbo > /dev/null 2> "$TMP/spec.err" || code=$?
+  [ "$code" = 1 ] && ok "모르는 effort는 porchr가 막는다 (Claude Code는 받고 버린다)" || bad "모르는 effort: $code $(cat "$TMP/spec.err")"
+  expect "막은 effort는 보내지 않는다" 'j == []' "$(rc controls "$S" "$n" apply_flag_settings)"
+
+  # 이어 띄울 때 spec
+  "$BIN" close "$S"
+  n="$(rc api_count "$S")"
+  OUT="$(ask "$S" "Reply with exactly one word: date")"
+  grep -qi date <<<"$OUT" || bad "이어 띄운 턴의 답: $OUT"
+  L="$(rc launch "$S")"
+  expect "이어 띄울 때 --resume과 spec (--model haiku --effort low, 출처 session)" \
+    'j["resume"] and j["groups"].get("model") == [["--model", "haiku"], "session"] and j["groups"].get("effort") == [["--effort", "low"], "session"]' "$L"
+  expect "이어 띄운 턴이 API에 보낸 값: claude-haiku-* · low" 'len(j) >= 1 and all(m.startswith("claude-haiku") and e == "low" for m, e, _ in j)' "$(rc api "$S" "$n")"
+}
+
+# ── mode ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+scene_mode() {
+  local D A B C M OUT L code
+  D="$(scene_dir mode)"; mkdir -p "$D/a" "$D/b" "$D/c"
+  # 다음 모드 차례 (질문 없이: 프로세스만 띄운다)
+  A="$("$BIN" new --cwd "$D/a" --permission-mode manual)" || { bad "porchr new"; return; }
+  M="$("$BIN" mode "$A" 2> "$TMP/mode.err")" && [ "$M" = acceptEdits ] && ok "manual의 다음 모드: acceptEdits" || bad "manual의 다음 모드: $M $(cat "$TMP/mode.err")"
+  M="$("$BIN" mode "$A" plan 2> "$TMP/mode.err")" && [ "$M" = plan ] && ok "모드를 주면 그 모드 (plan)" || bad "porchr mode plan: $M $(cat "$TMP/mode.err")"
+  M="$("$BIN" mode "$A" 2> "$TMP/mode.err")"
+  if grep -q "bypassPermissions" "$TMP/mode.err"; then
+    ok "bypass로 띄우지 않은 프로세스는 bypassPermissions를 거절하고 건너뛴다 → $M: $(cat "$TMP/mode.err")"
+  else
+    bad "plan 다음에 bypassPermissions를 건너뛰어야 한다: $M $(cat "$TMP/mode.err")"
+  fi
+  code=0; "$BIN" mode "$A" porchr-no-such-mode > /dev/null 2> "$TMP/mode.err" || code=$?
+  [ "$code" = 1 ] && [ -s "$TMP/mode.err" ] && ok "모르는 모드는 CLI가 거절한다: $(cat "$TMP/mode.err")" || bad "모르는 모드: $code $(cat "$TMP/mode.err")"
+  OUT="$("$BIN" mode "$A" manual --json 2>&1)"
+  expect "manual이라는 이름을 Claude Code가 받는다 (답은 default)" 'j["mode"] == "default"' "$OUT"
+  expect "모드를 주면 agent_spec이 남는다 (plan, manual)" '[p["spec"].get("permissionMode") for p in j if p["phase"] == "applied"] == ["plan", "manual"]' "$(rc payloads "$A" agent_spec)"
+
+  # 정한 모드가 없는 세션: porchr는 --permission-mode를 넘기지 않는다. 세션 안에서 바꾼 모드는 Claude Code가 이어 띄울 때 대화 기록에서 잇는다
+  B="$("$BIN" new --cwd "$D/b")"
+  OUT="$(ask "$B" "Reply with exactly one word: kiwi")"
+  grep -qi kiwi <<<"$OUT" || bad "정한 모드 없는 세션의 첫 턴: $OUT"
+  expect "정한 모드가 없으면 --permission-mode를 넘기지 않는다" '"permission_mode" not in j["groups"]' "$(rc launch "$B")"
+  note "정한 모드가 없을 때 Claude Code가 알린 모드: $(rc state "$B" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("permissionMode"))')"
+  # 모드를 바꾼 뒤 그 모드로 턴이 돌았으면: Claude Code는 대화 기록의 user 줄마다 permissionMode를 적고 --resume에서 그것을 잇는다
+  M="$("$BIN" mode "$B" plan 2>&1)"; [ "$M" = plan ] || bad "porchr mode plan: $M"
+  OUT="$(ask "$B" "Reply with exactly one word: lemon")"
+  grep -qi lemon <<<"$OUT" || bad "plan 턴: $OUT"
+  "$BIN" close "$B"
+  OUT="$(ask "$B" "Reply with exactly one word: lime")"
+  grep -qi lime <<<"$OUT" || bad "이어 띄운 턴: $OUT"
+  L="$(rc launch "$B")"
+  expect "이어 띄워도 --permission-mode를 넘기지 않는다" 'j["resume"] and "permission_mode" not in j["groups"]' "$L"
+  expect "바꾼 모드(plan)로 턴이 돌았으면 Claude Code가 --resume에서 그 모드를 잇는다" 'j.get("permissionMode") == "plan"' "$(rc state "$B")"
+  # 모드를 바꾸고 턴 없이 닫으면: 바꾼 모드는 기록에 남지 않아 --resume은 기록의 마지막 user 줄 모드(plan)로 뜬다. 정한 모드가 없는 세션은
+  # porchr가 넘기지 않으니 바꾼 모드를 잃는다 (porchr#42)
+  M="$("$BIN" mode "$B" acceptEdits 2>&1)"; [ "$M" = acceptEdits ] || bad "porchr mode acceptEdits: $M"
+  "$BIN" close "$B"
+  "$BIN" mode "$B" plan > /dev/null 2>&1 || true   # 질문 없이 띄우기만 한다 (뜬 모드가 이미 plan이면 바꿀 것이 없다)
+  expect "턴 없이 바꾼 모드는 Claude Code 기록에 남지 않는다: --resume은 기록의 마지막 user 줄 모드(plan)로 뜬다 (porchr#42)" 'j == "plan"' "$(rc launch_mode "$B")"
+
+  # bypass로 정한 세션을 바꾼 모드로 이어 띄우면 --allow-dangerously-skip-permissions: bypass로 다시 바꿀 수 있다
+  C="$("$BIN" new --cwd "$D/c" --permission-mode bypassPermissions)"
+  OUT="$(ask "$C" "Reply with exactly one word: mango")"
+  grep -qi mango <<<"$OUT" || bad "bypass 세션의 첫 턴: $OUT"
+  expect "bypass로 정한 세션은 --permission-mode bypassPermissions로 띄운다" 'j["groups"].get("permission_mode", [None])[0] == ["--permission-mode", "bypassPermissions"]' "$(rc launch "$C")"
+  M="$("$BIN" mode "$C" plan 2>&1)"; [ "$M" = plan ] || bad "bypass 세션 porchr mode plan: $M"
+  "$BIN" close "$C"
+  OUT="$(ask "$C" "Reply with exactly one word: melon")"
+  grep -qi melon <<<"$OUT" || bad "bypass 세션 이어 띄운 턴: $OUT"
+  expect "바꾼 모드(plan, 출처 agent)와 --allow-dangerously-skip-permissions로 이어 띄운다" \
+    'j["resume"] and j["groups"].get("permission_mode") == [["--permission-mode", "plan"], "agent"] and j["groups"].get("allow_bypass", [None])[0] == ["--allow-dangerously-skip-permissions"]' "$(rc launch "$C")"
+  expect "그 프로세스는 plan으로 뜬다" 'j.get("permissionMode") == "plan"' "$(rc state "$C")"
+  M="$("$BIN" mode "$C" bypassPermissions 2> "$TMP/mode.err")" && [ "$M" = bypassPermissions ] && ok "--allow-dangerously-skip-permissions로 띄운 프로세스는 bypassPermissions로 바꿀 수 있다" || bad "bypass로 되돌리기: $M $(cat "$TMP/mode.err")"
+}
+
+# ── title ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+scene_title() {
+  local D S OUT I PJ NAME
+  D="$(scene_dir title)"
+  S="$("$BIN" new --cwd "$D" --permission-mode manual)" || { bad "porchr new"; return; }
+  ask "$S" "Reply with exactly one word: one" > /dev/null
+  ask "$S" "In one short sentence, explain why the sky looks blue during the day." > /dev/null
+  wait_for 50 '[ "$(rc control_answers "$S" generate_session_title | python3 -I -c "import json,sys; j=json.load(sys.stdin); print(any(isinstance((a.get(\"response\") or {}).get(\"title\"), str) for a in j))")" = True ]' || true
+  local ANS; ANS="$(rc control_answers "$S" generate_session_title)"
+  expect "generate_session_title 답의 모양: success와 title (글이나 null)" 'len(j) >= 1 and all(a["subtype"] == "success" and "title" in (a.get("response") or {}) and (a["response"]["title"] is None or isinstance(a["response"]["title"], str)) for a in j)' "$ANS"
+  note "제목 답 차례: $(python3 -I -c 'import json,sys; print([a["response"]["title"] for a in json.loads(sys.argv[1]) if a["subtype"] == "success"])' "$ANS" 2>/dev/null)"
+  I="$(rc info "$S")"
+  expect "받은 제목이 세션 이름 (출처 agent)" 'j.get("titleSource") == "agent" and j.get("title")' "$I"
+  local AGENT; AGENT="$(python3 -I -c 'import json,sys; j=json.loads(sys.argv[1]); print(j.get("agentSessionId") or j["sessionId"])' "$I")"
+  PJ="$(rc pid_json "$AGENT")"
+  expect "~/.claude/sessions/<pid>.json: 그 대화의 살아 있는 claude (pid·sessionId·procStart·kind·entrypoint)" 'j and all(k in j for k in ("pid", "sessionId", "procStart", "kind", "entrypoint"))' "$PJ"
+  note "pid 파일: kind=$(python3 -I -c 'import json,sys; j=json.loads(sys.argv[1]) or {}; print(j.get("kind"), "entrypoint=" + str(j.get("entrypoint")), "name=" + str(j.get("name")), "nameSource=" + str(j.get("nameSource")))' "$PJ")"
+  NAME="porchr-real-$(date +%s)"
+  "$BIN" rename "$S" "$NAME" > /dev/null || bad "porchr rename"
+  wait_for 50 '[ "$(rc pid_json "$AGENT" | python3 -I -c "import json,sys; print((json.load(sys.stdin) or {}).get(\"name\"))")" = "$NAME" ]' \
+    && ok "rename_session이 sessions/<pid>.json의 name에 남는다" || bad "rename_session 뒤 pid 파일 name: $(rc pid_json "$AGENT")"
+  local T; T="$(rc transcript "$AGENT")"
+  [ -n "$T" ] && grep -q "\"custom-title\"" "$T" && grep -qF "$NAME" "$T" && ok "rename_session이 대화 기록에 custom-title로 남는다" || bad "대화 기록의 custom-title: $T"
+  expect "rename_session 답은 success" 'j and j[-1]["subtype"] == "success"' "$(rc control_answers "$S" rename_session)"
+}
+
+# ── files ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+# 후보 (session.file_suggestions): JSON
+suggest() { rc rpc session.file_suggestions "$(python3 -I -c 'import json,sys; print(json.dumps({"sessionId": sys.argv[1], "query": sys.argv[2]}))' "$1" "$2")"; }
+suggest_source() { suggest "$1" "" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["source"])'; }
+# 후보의 상대 경로가 모두 그 답의 cwd 기준으로 있나 (porchr는 답의 cwd를 경로의 기준으로 쓴다. 사용자 스킬 파일은 절대 경로)
+paths_under_cwd() { python3 -I -c '
+import json, os, sys
+j = json.loads(sys.argv[1])
+rel = [s["path"] for s in j["suggestions"] if not s["path"].startswith("/")]
+sys.exit(0 if j.get("cwd") and rel and all(os.path.exists(os.path.join(j["cwd"], p)) for p in rel) else 1)' "$1"; }
+scene_files() {
+  local D S R PW
+  D="$(scene_dir files)"; D="$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$D")"
+  mkdir -p "$D/sub"; echo a > "$D/alpha.txt"; echo b > "$D/sub/beta.txt"
+  S="$("$BIN" new --cwd "$D" --permission-mode manual)" || { bad "porchr new"; return; }
+  R="$(suggest "$S" "")"
+  expect "띄우기 전에는 코어가 세션 폴더에서 (source folder)" 'j["source"] == "folder" and any(s["path"] == "alpha.txt" for s in j["suggestions"])' "$R"
+  "$BIN" mode "$S" manual > /dev/null 2>&1   # 질문 없이 띄운다
+  wait_for 25 '[ "$(suggest_source "$S")" = agent ]' || true
+  R="$(suggest "$S" "")"
+  python3 -I -c 'import json,sys; j=json.loads(sys.argv[1]); sys.exit(0 if j["source"] == "agent" and j.get("cwd") == sys.argv[2] else 1)' "$R" "$D" && paths_under_cwd "$R" \
+    && ok "띄운 뒤 후보는 Claude Code의 것 (source agent), 기준 폴더 cwd = 세션 폴더, 경로는 cwd 기준" || bad "띄운 뒤 후보: $R"
+  # 에이전트 셸이 cd하면 (권한을 물으면 허락한다)
+  timeout 180 "$BIN" prompt "$S" "Use the Bash tool to run exactly this command and nothing else: cd sub" --wait > "$TMP/files-turn.txt" 2>&1 &
+  PW=$!
+  while kill -0 "$PW" 2>/dev/null; do "$BIN" allow "$S" > /dev/null 2>&1; sleep 0.5; done
+  wait "$PW" || bad "cd 턴: $(tail -3 "$TMP/files-turn.txt")"
+  grep -q "Bash" "$TMP/files-turn.txt" || note "cd 턴에 Bash 도구가 보이지 않는다: $(tail -5 "$TMP/files-turn.txt")"
+  R="$(suggest "$S" "")"
+  python3 -I -c 'import json,sys; j=json.loads(sys.argv[1]); sys.exit(0 if j["source"] == "agent" and j.get("cwd") == sys.argv[2] + "/sub" else 1)' "$R" "$D" && paths_under_cwd "$R" \
+    && ok "에이전트 셸이 cd한 뒤 빈 글의 후보는 그 폴더 기준 (cwd …/sub)" || bad "cd 뒤 빈 글 후보: $R"
+  # 글자를 친 후보: 답마다 그 답의 cwd 기준이면 된다 (어느 폴더의 색인으로 답하는지는 판마다 달랐다: 관찰로 적는다)
+  local q
+  for q in alp bet; do
+    R="$(suggest "$S" "$q")"
+    paths_under_cwd "$R" && ok "cd 뒤 글자 후보 $q: 경로가 그 답의 cwd 기준 ($(python3 -I -c 'import json,sys; j=json.loads(sys.argv[1]); print(j.get("cwd"), [s["path"] for s in j["suggestions"] if not s["path"].startswith("/")])' "$R"))" \
+      || bad "cd 뒤 글자 후보 $q: $(cut -c1-300 <<<"$R")"
+  done
+}
+
+# ── history ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+scene_history() {
+  local D ID OUT L FK AD F2 code
+  D="$(scene_dir history)"; D="$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$D")"
+  ID="$(uuidgen | tr 'A-Z' 'a-z')"
+  OUT="$(cd "$D" && timeout 180 "$CLAUDE_BIN" -p "Reply with exactly one word: outside" --model haiku --effort low --session-id "$ID" --output-format json < /dev/null 2>&1)"
+  RAW_PROCS=$((RAW_PROCS + 1)); RAW_TURNS=$((RAW_TURNS + 1))
+  grep -qi outside <<<"$OUT" || { bad "porchr 밖 claude -p: $(cut -c1-300 <<<"$OUT")"; return; }
+  OUT="$(cd "$D" && "$BIN" agent-sessions --json)"
+  expect "porchr agent-sessions: porchr 밖 대화가 그 폴더 목록에 (첫 글)" "any(s[\"agentSessionId\"] == \"$ID\" and \"outside\" in (s.get(\"firstPrompt\") or \"\") for s in j[\"sessions\"])" "$OUT"
+  # 다른 곳에서 열림: 질문 없이 떠 있는 claude -p --resume
+  mkfifo "$TMP/hold.in"
+  (cd "$D" && exec "$CLAUDE_BIN" -p --input-format stream-json --output-format stream-json --verbose --resume "$ID" --model haiku < "$TMP/hold.in" > "$TMP/hold.out" 2> "$TMP/hold.err") &
+  HOLD_PID=$!
+  exec 7> "$TMP/hold.in"
+  RAW_PROCS=$((RAW_PROCS + 1))
+  wait_for 75 '[ "$(rc pid_json "$ID")" != null ]' && ok "질문 없이 떠 있는 claude -p --resume도 sessions/<pid>.json을 쓴다" || bad "떠 있는 claude의 pid 파일이 없다"
+  code=0; "$BIN" new --agent-session "$ID" > /dev/null 2> "$TMP/hist.err" || code=$?
+  [ "$code" = 4 ] && ok "다른 곳에서 열린 대화는 잇지 않는다 (종료 코드 4)" || bad "열린 대화 이어받기: $code $(cat "$TMP/hist.err")"
+  FK="$("$BIN" new --agent-session "$ID" --fork 2> "$TMP/hist.err")" || bad "fork 이어받기: $(cat "$TMP/hist.err")"
+  if [ -n "$FK" ]; then
+    wait_for 150 '[ "$(rc payloads "$FK" prior_conversation)" != "[]" ]' || true
+    expect "fork 이어받기: export_conversation 앞 대화에 그 글" 'len(j) == 1 and not j[0].get("error") and "outside" in (j[0].get("text") or "")' "$(rc payloads "$FK" prior_conversation)"
+    OUT="$(ask "$FK" "What single word did you reply with earlier in this conversation? Reply with just that word.")"
+    grep -qi outside <<<"$OUT" && ok "fork한 대화가 앞 대화를 안다" || bad "fork한 대화의 답: $OUT"
+    L="$(rc launch "$FK")"
+    expect "fork로 띄운다: --resume <앞 대화> --fork-session --session-id <porchr 세션>" \
+      "j[\"resume\"] and any(\"--fork-session\" in a and \"$ID\" in a for a, _ in j[\"groups\"].values())" "$L"
+    expect "fork한 대화 id는 porchr 세션 id" "j.get(\"agentSessionId\") == \"$FK\"" "$(rc info "$FK")"
+  fi
+  # 입력을 닫는다. 질문을 받지 않은 claude -p는 입력이 닫혀도 끝나지 않는다 (2.1.334): 10초 뒤 SIGTERM (porchr도 닫을 때 기한 뒤 끝낸다)
+  exec 7>&-
+  wait_for 50 '! kill -0 "$HOLD_PID" 2>/dev/null' || { note "질문 없이 떠 있던 claude -p는 입력을 닫아도 끝나지 않는다: SIGTERM"; kill "$HOLD_PID" 2>/dev/null; }
+  wait "$HOLD_PID" 2>/dev/null; HOLD_PID=""
+  wait_for 50 '[ "$(rc pid_json "$ID")" = null ]' || bad "떠 있던 claude가 끝났는데 pid 파일이 남았다"
+  AD="$("$BIN" new --agent-session "$ID" 2> "$TMP/hist.err")" || bad "이어받기: $(cat "$TMP/hist.err")"
+  if [ -n "$AD" ]; then
+    expect "이어받은 세션의 대화 id는 그 대화" "j.get(\"agentSessionId\") == \"$ID\"" "$(rc info "$AD")"
+    OUT="$(ask "$AD" "Reply with exactly one word: pear")"
+    grep -qi pear <<<"$OUT" || bad "이어받은 턴: $OUT"
+    expect "이어받으면 --resume <그 대화>로 띄운다" "j[\"resume\"] and any(\"$ID\" in a and \"--fork-session\" not in a for a, _ in j[\"groups\"].values())" "$(rc launch "$AD")"
+    F2="$("$BIN" fork "$AD" 2> "$TMP/hist.err")" || bad "porchr fork: $(cat "$TMP/hist.err")"
+    if [ -n "$F2" ]; then
+      OUT="$(ask "$F2" "What was the very first word you replied with in this conversation? Reply with just that word.")"
+      grep -qi outside <<<"$OUT" && ok "porchr fork한 세션이 앞 대화를 안다" || bad "porchr fork 세션의 답: $OUT"
+      expect "porchr fork: 새 대화 id = 새 세션 id" "j.get(\"agentSessionId\") == \"$F2\"" "$(rc info "$F2")"
+    fi
+  fi
+}
+
+# ── usage ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+scene_usage() {
+  local D S U
+  D="$(scene_dir usage)"
+  S="$("$BIN" new --cwd "$D" --permission-mode manual)" || { bad "porchr new"; return; }
+  ask "$S" "Reply with exactly one word: plum" > /dev/null
+  expect "턴마다 rate_limit_event → rate_limit 이벤트 (창 이름과 풀리는 때)" 'len(j) >= 1 and all(isinstance(r.get("windows"), list) and r["windows"] for r in j)' "$(rc payloads "$S" rate_limit)"
+  U="$("$BIN" usage --json)"
+  expect "porchr usage: claude의 값 (출처 event·get_usage)" 'any(a.get("agent") == "claude" and a.get("source") in ("event", "get_usage") for a in j.get("agents", []))' "$U"
+}
+
+# ── rewind ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+scene_rewind() {
+  local D S n R OUT
+  D="$(scene_dir rewind)"
+  S="$("$BIN" new --cwd "$D" --permission-mode manual)" || { bad "porchr new"; return; }
+  # 글을 쓰기 전에 오래 생각하는 턴이어야 그사이 멈출 수 있다 (haiku·low는 생각 없이 바로 쓰기도 한다): 이 세션만 sonnet·high
+  "$BIN" spec "$S" --model sonnet --effort high > /dev/null || bad "porchr spec"
+  "$BIN" mode "$S" manual > /dev/null 2>&1   # 먼저 띄워 둔다
+  n="$(rc replays "$S" | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)))')"
+  "$BIN" prompt "$S" "Before writing anything, work out carefully how many prime numbers are below 300. Then write a long story about a lighthouse keeper with that many words." > /dev/null || bad "질문"
+  # 되돌림(그 글의 uuid)이 오자마자 멈추며 되감기를 허락한다
+  wait_for 50 '[ "$(rc replays "$S" | python3 -I -c "import json,sys; print(len(json.load(sys.stdin)))")" -gt "$n" ]' || note "되돌림을 보지 못했다"
+  R="$(rc rpc session.cancel "{\"sessionId\":\"$S\",\"allowRewind\":true}")" || bad "session.cancel allowRewind: $R"
+  wait_for 75 '[ "$(rc payloads "$S" turn_rewound)" != "[]" ] || [ "$(rc state "$S" | python3 -I -c "import json,sys; print(json.load(sys.stdin).get(\"state\"))")" = idle ]' || true
+  if [ "$(rc payloads "$S" turn_rewound)" != "[]" ]; then
+    ok "멈춘 턴을 되감았다 (turn_rewound)"
+    expect "rewind_conversation 답: rewound true, prefillText = 그 글" 'j and j[-1]["subtype"] == "success" and j[-1]["response"].get("rewound") is True and "lighthouse" in j[-1]["response"].get("prefillText", "")' "$(rc control_answers "$S" rewind_conversation)"
+    OUT="$(ask "$S" "Did I ask you for anything before this message in this conversation? Answer with exactly one word: yes or no.")"
+    grep -qiw no <<<"$OUT" && ok "되감은 뒤 다음 턴은 그 글을 모른다" || bad "되감은 뒤 다음 턴의 답: $OUT"
+  else
+    note "되감지 못했다 (에이전트 글이 먼저 왔다): $(rc payloads "$S" turn_ended | cut -c1-200)"
+    expect "되감지 못하면 멈춘 턴으로 끝난다" 'any(t.get("stopReason") == "cancelled" for t in j)' "$(rc payloads "$S" turn_ended)"
+  fi
+}
+
+# ── peer ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+scene_peer() {
+  local D S NAME OUT AGENT
+  if [ "${PORCHR_REAL_PEER:-}" != 1 ]; then
+    note "건너뜀 (PORCHR_REAL_PEER=1일 때만)"
+    return
+  fi
+  D="$(scene_dir peer)"; mkdir -p "$D/sender"
+  S="$("$BIN" new --cwd "$D" --permission-mode manual)" || { bad "porchr new"; return; }
+  ask "$S" "Reply with exactly one word: ready" > /dev/null
+  NAME="porchr-real-peer-$(date +%s)"
+  "$BIN" rename "$S" "$NAME" > /dev/null
+  AGENT="$(rc info "$S" | python3 -I -c 'import json,sys; j=json.load(sys.stdin); print(j.get("agentSessionId") or j["sessionId"])')"
+  wait_for 50 '[ "$(rc pid_json "$AGENT" | python3 -I -c "import json,sys; print((json.load(sys.stdin) or {}).get(\"name\"))")" = "$NAME" ]' || { bad "받는 세션 이름이 pid 파일에 없다"; return; }
+  local nraw; nraw="$(rc raw_count "$S")"
+  OUT="$(cd "$D/sender" && timeout 180 "$CLAUDE_BIN" -p "Another Claude session on this machine is named exactly \"$NAME\". Use ListAgents to find the row with exactly that name, then use SendMessage to send it this message: ping from porchr real check. Send nothing to any other session; if no row has exactly that name, send nothing. Then reply with: done" --model haiku --effort low --allowedTools "ListAgents,SendMessage" --output-format json < /dev/null 2>&1)"
+  RAW_PROCS=$((RAW_PROCS + 1)); RAW_TURNS=$((RAW_TURNS + 1))
+  note "보낸 claude: $(cut -c1-200 <<<"$OUT")"
+  wait_for 300 '[ "$(rc payloads "$S" agent_output | python3 -I -c "import json,sys; print(any(o.get(\"kind\") == \"peer_message\" for o in json.load(sys.stdin)))")" = True ]' \
+    && ok "받은 글이 되돌림(origin.kind = peer)으로 와서 agent_output peer_message로 보인다" || { bad "받은 글이 오지 않았다"; return; }
+  wait_for 300 '[ "$(rc payloads "$S" turn_ended | python3 -I -c "import json,sys; print(len(json.load(sys.stdin)))")" -ge 2 ]' || bad "받은 글로 연 턴이 끝나지 않았다"
+  expect "command_lifecycle started → 되돌림 → result → completed" \
+    'j.index("command_lifecycle") < j.index("user") < j.index("result") < len(j) - 1 - j[::-1].index("command_lifecycle")' \
+    "$(rc out_types "$S" "$nraw" | python3 -I -c 'import json,sys; print(json.dumps([t.split(":")[0] for t in json.load(sys.stdin) if t.split(":")[0] in ("command_lifecycle", "user", "result")]))')"
+  expect "되돌림의 origin: kind peer, from, name" 'any((r.get("origin") or {}).get("kind") == "peer" and (r["origin"].get("from") or "") for r in j)' "$(rc replays "$S")"
+}
+
+for SCENE in "${SCENES[@]}"; do
+  echo "== $SCENE"
+  "scene_$SCENE"
+done
+
+SCENE="끝"
+[ "$(settings_sum)" = "$SETTINGS_BEFORE" ] && ok "사용자 Claude 설정 파일은 그대로" || bad "사용자 Claude 설정 파일이 바뀌었다: $SETTINGS_BEFORE → $(settings_sum)"
+COUNT="$(rc count "$PROJECT_PREFIX")"
+echo "실제 claude 셈 ($CLAUDE_VERSION): $COUNT, 이 스크립트가 바로 띄운 claude 프로세스 $RAW_PROCS (--version 포함)·그 턴 $RAW_TURNS"
+if [ ${#FAILED[@]} = 0 ]; then
+  REAL_PASSED=1
+  echo "PASS"
+else
+  echo "어긋난 것 ${#FAILED[@]}:"
+  printf '  %s\n' "${FAILED[@]}"
+  exit 1
+fi

@@ -730,6 +730,10 @@ impl Hub {
             permission_origin,
             // 다음 단계는 새 대화: 앞 단계에서 바꾼 모드는 잇지 않는다
             agent_permission_mode: None,
+            model: None,
+            model_origin: None,
+            effort: None,
+            effort_origin: None,
             turns: 0,
             turn_start_seq: 0,
             title: None,

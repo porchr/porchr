@@ -508,6 +508,7 @@ impl Session {
             flow_step_name: flow.map(|f| f.2),
             deleting: self.deleting(),
             tokens: g.meta.tokens.clone(),
+            spec: None,
         }
     }
 
@@ -2346,6 +2347,10 @@ mod tests {
             permission_mode: None,
             permission_origin: None,
             agent_permission_mode: None,
+            model: None,
+            model_origin: None,
+            effort: None,
+            effort_origin: None,
             turns: 0,
             turn_start_seq: 0,
             title: None,

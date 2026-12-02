@@ -371,10 +371,111 @@ pub struct SessionInfo {
     /// porchr에서 돈 이 세션의 턴의 토큰 (porchr#28). 아직 센 턴이 없으면 없다. 옛 코어는 보내지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<SessionTokens>,
+    /// 이 세션의 agent spec (모델·effort). 정한 것이 없으면 없다 (에이전트 CLI 자기 설정과 모델 기본값을 따른다). 옛 코어는 보내지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec: Option<AgentSpec>,
 }
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
+}
+
+/// 세션의 agent spec: porchr가 이 세션의 에이전트 CLI에 넘기는 모델·effort (권한 모드는 [`SessionInfo::permission_mode`]).
+///
+/// - 무엇이 이기나: 세션에서 고른 값(`session.spec.set`, `session.create`의 `model`·`effort`) → 설정 파일(`[claude] default_model`·
+///   `default_effort`) → 없음 (넘기지 않는다: 에이전트 CLI 자기 설정과 모델 기본값을 따른다)
+/// - 설정 파일 값은 그 세션의 에이전트를 처음 띄울 때 세션에 남는다 (설정 파일을 고치면 아직 띄우지 않은 세션부터 맞는다). 띄우기 전에는
+///   띄울 때 쓸 설정 파일 값을 출처 `config`로 보인다
+/// - sub 세션·흐름 단계는 만들 때 부모의 spec을 물려받는다. 그 뒤 부모를 바꿔도 그대로다
+/// - 에이전트가 스스로 바꾼 값(바쁠 때의 대체 모델, effort 상한으로 잘린 값)은 넣지 않는다: 이어 갈 때도 spec으로 띄운다
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSpec {
+    /// 넘기는 모델: 그 CLI가 받는 이름 그대로 (모델 목록의 `value`, Claude `--model`·`set_model`). 없으면 넘기지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// `model`을 정한 곳
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_origin: Option<crate::ValueOrigin>,
+    /// 넘기는 effort (Claude `--effort`·설정 `effortLevel`: `low`·`medium`·`high`·`xhigh`·`max`). 없으면 넘기지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// `effort`를 정한 곳
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_origin: Option<crate::ValueOrigin>,
+    /// 턴이 도는 동안 바꿔서 아직 에이전트에 보내지 않았다: 그 턴이 끝나면 다음 질문보다 먼저 보낸다 (화면 "턴 끝에 바뀜")
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
+    /// 맞대기: 에이전트가 받아들였지만 알린 모델이 spec과 다르다 (바쁠 때의 대체 모델 등). porchr가 다시 덮어쓰지 않는다: 화면은 두 값을 같이
+    /// 보인다 (알린 값은 `session_state.model`). 코어가 맞대는 때: 띄울 때·이어 갈 때, spec을 보낸 뒤, 에이전트가 바꿨다는 신호
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_differs: bool,
+    /// 맞대기: 에이전트가 받아들였지만 알린 effort가 spec과 다르다 (모델의 effort 상한, 조직 상한 등). 알린 값은 `session_state.effort`
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub effort_differs: bool,
+}
+
+impl AgentSpec {
+    /// 정한 것도, 보낼 것도, 다른 것도 없다 (세션 목록에서 뺀다)
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// spec 칸들의 값 (바꾼 칸만, `agent_spec` 이벤트)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SpecValues {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+}
+
+impl SpecValues {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// 바꾼 모델·effort가 에이전트에 언제 가나
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SpecDelivery {
+    /// 에이전트가 쉬고 있어 바로 보냈다 (그 결과가 `agent_spec`의 `applied`·`rejected`로 뒤따른다)
+    Now,
+    /// 턴이 도는 중이라 그 턴이 끝나면 다음 질문보다 먼저 보낸다 ([`AgentSpec::pending`]): 한 턴이 한 spec으로 돌게
+    TurnEnd,
+    /// 에이전트가 떠 있지 않다 (띄우기 전, 닫힘): 보내지 않고 다음에 띄울 때 실행 인자로 넘긴다
+    NextLaunch,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값
+    #[serde(other)]
+    Unknown,
+}
+
+/// 에이전트 CLI가 고를 수 있다고 알린 모델 하나 (값은 그 CLI가 준 그대로)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentModel {
+    /// 고를 때 넘기는 값 (Claude `value`: `default`·`opus`·`claude-opus-4-8` …, `--model`·`set_model`에 그대로)
+    pub value: String,
+    /// 그 CLI가 보이는 이름 (Claude `displayName`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// 그 CLI가 보이는 설명 (Claude `description`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 이 값이 가리키는 모델 id (Claude `resolvedModel`). 없으면 모른다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_model: Option<String>,
+    /// effort를 받는가 (Claude `supportsEffort`). 없으면 모른다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_effort: Option<bool>,
+    /// 이 모델이 받는 effort, 그 CLI의 차례 (Claude `supportedEffortLevels`). 여기 없는 effort는 고를 수 없다
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effort_levels: Vec<String>,
 }
 
 /// 이어받은 에이전트 세션 (`SessionInfo.adoptedFrom`·`session.json` `adoptedFrom`, porchr#10). 이벤트 `agent_session_adopted`의 값에서

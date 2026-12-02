@@ -50,6 +50,16 @@ pub mod method {
     /// 프로세스가 없으면 띄운 뒤 바꾼다. 바뀐 모드는 `session_state.permissionMode`로도 온다.
     /// params: [`PermissionModeSetParams`], result: [`PermissionModeSetResult`]
     pub const SESSION_PERMISSION_MODE_SET: &str = "session.permission_mode.set";
+    /// 세션의 agent spec(모델·effort·권한 모드)을 바꾼다 (spec 창, 입력창 `/model`·`/effort`): 모든 UI·CLI가 같은 길이다. 바꿀 칸만 준다.
+    /// 세션의 spec은 바로 바뀌고(`SessionInfo.spec`, 출처 `session`), 모델·effort는 그 에이전트의 상태에 따라 간다:
+    /// 떠 있지 않으면(띄우기 전, 닫힘) 보내지 않고 다음에 띄울 때 실행 인자로, 쉬는 중이면 바로 보내고 답을 기다린다, 턴이 도는 중이면 그 턴이
+    /// 끝난 뒤 다음 질문보다 먼저 보낸다 (`spec.pending`, 한 턴이 한 spec으로 돌게). Claude는 `set_model` → `apply_flag_settings
+    /// {"effortLevel"}` → `get_settings` 한 번이고, 모델을 바꾸면 effort가 그 모델 기본값으로 바뀌거나 잘릴 수 있어 spec의 effort를 다시 보낸다.
+    /// 권한 모드는 `session.permission_mode.set`과 같은 길로 바로 간다. 바로 보낸 것을 에이전트가 거절하면 spec을 앞 값으로 되돌리고
+    /// `AGENT_REFUSED`(CLI의 글 그대로). 받아들였지만 알린 값이 다르면 spec은 그대로 두고 `spec.modelDiffers`·`effortDiffers`.
+    /// 대화에는 `agent_spec` 이벤트가 남는다. 설정 파일은 고치지 않는다.
+    /// params: [`SpecSetParams`], result: [`SpecSetResult`]
+    pub const SESSION_SPEC_SET: &str = "session.spec.set";
     /// 세션 트리에서 세션 하나를 같은 묶음(같은 폴더의 main끼리, 같은 main의 sub끼리)의 다른 세션과 자리를 맞바꾼다 (순서 값을 맞바꾼다).
     /// 화면에서 이웃한 세션을 UI가 고른다. params: [`ReorderParams`], result: [`ReorderResult`]
     pub const SESSION_REORDER: &str = "session.reorder";
@@ -215,6 +225,8 @@ pub mod code {
     /// 지우는 중인 세션이다 (`SessionInfo.deleting`, porchr#25): 질문·보내기·이어받기·fork·권한 모드 바꾸기·sub 띄우기·다시 지우기를 받지 않는다.
     /// 다 지우면 그 세션은 없다 (`SESSION_NOT_FOUND`), 못 지우면 표시가 풀리고 다시 받는다
     pub const SESSION_DELETING: i64 = 1033;
+    /// spec 값을 받을 수 없다 (`session.spec.set`·`session.create`: 빈 값, 그 에이전트가 모르는 effort, 바꿀 칸이 없다)
+    pub const BAD_SPEC: i64 = 1034;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -289,6 +301,12 @@ pub struct CreateParams {
     /// 부모는 main이어야 하고, `cwd`는 부모의 폴더이거나 그 아래여야 한다 (아니면 `BAD_PARENT`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// agent spec의 모델 (`porchr new --model`). 없으면 sub는 부모의 것, 아니면 설정 파일의 기본값, 그것도 없으면 넘기지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// agent spec의 effort (`porchr new --effort`). 없으면 `model`과 같은 차례
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -693,6 +711,40 @@ pub struct PermissionModeSetResult {
     /// 다음 모드를 찾다가 CLI가 거절해 건너뛴 모드 (차례대로)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<SkippedMode>,
+}
+
+/// `session.spec.set`
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SpecSetParams {
+    /// 앞 4글자 이상이 겹치지 않으면 줄여 써도 된다
+    pub session_id: String,
+    /// 바꿀 모델 (그 CLI가 받는 이름: 모델 목록 `available_models`의 `value`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 바꿀 effort (그 모델의 `effortLevels` 가운데 하나)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// 바꿀 권한 모드 (`session.permission_mode.set`의 `mode`와 같다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+}
+
+/// `session.spec.set`의 결과
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SpecSetResult {
+    /// 바꾼 뒤 세션의 spec (바로 보냈으면 맞댄 뒤: `modelDiffers`·`effortDiffers`)
+    pub spec: crate::AgentSpec,
+    /// 모델·effort가 언제 에이전트에 가나 (모델·effort를 바꾸지 않았으면 없다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<crate::SpecDelivery>,
+    /// 바로 보냈으면 에이전트가 알린 값 (Claude `get_settings`의 `applied.model`·`applied.effort`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported: Option<crate::SpecValues>,
+    /// 권한 모드를 바꿨으면 그 결과 (`session.permission_mode.set`과 같다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionModeSetResult>,
 }
 
 /// CLI가 거절한 모드 하나

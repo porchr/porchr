@@ -142,6 +142,19 @@ pub struct SessionMeta {
     /// 마지막 모드를 잇는 것과 같게). 없으면 이 칸이 생기기 전(2026-11-14) 세션이거나 아직 알린 적이 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_permission_mode: Option<String>,
+    /// agent spec의 모델 ([`crate::AgentSpec`]): 세션에서 고른 값이면 고를 때(만들 때·`session.spec.set`), 설정 파일 값이면 에이전트를
+    /// 처음 띄울 때 정한다. 에이전트가 스스로 바꾼 모델은 넣지 않는다. 없으면 넘기지 않는다 (이 칸이 생기기 전(2026-12-02) 세션도)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// `model`을 정한 곳
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_origin: Option<crate::ValueOrigin>,
+    /// agent spec의 effort. `model`과 같다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// `effort`를 정한 곳
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_origin: Option<crate::ValueOrigin>,
     /// 보낸 질문 수 (턴 번호)
     #[serde(default)]
     pub turns: u64,

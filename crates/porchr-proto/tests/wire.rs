@@ -19,7 +19,7 @@ fn every_kind_roundtrips_and_names_match() {
     let mut kinds: Vec<&str> = bodies.iter().map(|b| b.kind()).collect();
     kinds.sort();
     kinds.dedup();
-    assert_eq!(kinds.len(), 20, "종류마다 견본이 있어야 한다: {kinds:?}");
+    assert_eq!(kinds.len(), 22, "종류마다 견본이 있어야 한다: {kinds:?}");
     for body in bodies {
         let ev = samples::event(body);
         let s = serde_json::to_string(&ev).unwrap();
@@ -130,4 +130,35 @@ fn tokens_wire_shape() {
     let ev = r#"{"seq":9,"sessionId":"s","ts":1,"kind":"turn_ended","payload":{"stopReason":"end_turn","isError":false}}"#;
     let raw: RawEvent = serde_json::from_str(ev).unwrap();
     assert!(matches!(raw.typed().unwrap().body, EventBody::TurnEnded(TurnEnded { tokens: None, .. })), "옛 줄은 tokens 없이");
+}
+
+/// agent spec: 세션 칸은 비면 빠지고, `session.spec.set`은 바꿀 칸만, `session.create`의 모델·effort는 없으면 옛 모양 그대로
+#[test]
+fn agent_spec_shapes() {
+    assert!(AgentSpec::default().is_empty());
+    let spec = AgentSpec {
+        model: Some("opus".into()),
+        model_origin: Some(ValueOrigin::Session),
+        effort: Some("high".into()),
+        effort_origin: Some(ValueOrigin::Config),
+        pending: true,
+        model_differs: false,
+        effort_differs: true,
+    };
+    assert_eq!(
+        serde_json::to_value(&spec).unwrap(),
+        serde_json::json!({"model": "opus", "modelOrigin": "session", "effort": "high", "effortOrigin": "config", "pending": true, "effortDiffers": true})
+    );
+    let p: rpc::SpecSetParams = serde_json::from_str(r#"{"sessionId":"abcd","effort":"max"}"#).unwrap();
+    assert_eq!((p.model, p.effort.as_deref(), p.permission_mode), (None, Some("max"), None));
+    let c = rpc::CreateParams { agent: "claude".into(), cwd: "/w".into(), permission_mode: None, parent_session_id: None, model: None, effort: None };
+    assert_eq!(serde_json::to_string(&c).unwrap(), r#"{"agent":"claude","cwd":"/w"}"#, "모델·effort가 없으면 옛 모양 그대로");
+    let ev = r#"{"seq":3,"sessionId":"s","ts":1,"kind":"agent_spec","payload":{"phase":"requested","spec":{"model":"opus"},"by":"porchr-ui","delivery":"turn_end"}}"#;
+    let raw: RawEvent = serde_json::from_str(ev).unwrap();
+    let EventBody::AgentSpec(c) = raw.typed().unwrap().body else { panic!("agent_spec") };
+    assert_eq!((c.phase, c.spec.model.as_deref(), c.delivery), (SpecPhase::Requested, Some("opus"), Some(SpecDelivery::TurnEnd)));
+    let ev = r#"{"seq":4,"sessionId":"s","ts":1,"kind":"agent_spec","payload":{"phase":"later","spec":{},"delivery":"someday"}}"#;
+    let raw: RawEvent = serde_json::from_str(ev).unwrap();
+    let EventBody::AgentSpec(c) = raw.typed().unwrap().body else { panic!("모르는 값은 Unknown으로") };
+    assert_eq!((c.phase, c.delivery), (SpecPhase::Unknown, Some(SpecDelivery::Unknown)));
 }

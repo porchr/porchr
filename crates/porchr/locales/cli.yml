@@ -773,6 +773,30 @@ text.forked_to:
 text.forked:
   en: "[fork]"
   ko: "[fork]"
+text.models:
+  en: "[models] %{n} models"
+  ko: "[모델] 모델 %{n}개"
+text.spec_requested:
+  en: "[spec] %{values} (%{by}, %{when})"
+  ko: "[spec] %{values} (%{by}, %{when})"
+text.spec_applied:
+  en: "[spec] the agent took %{values}%{reported}"
+  ko: "[spec] 에이전트가 받았다: %{values}%{reported}"
+text.spec_reported:
+  en: " · the agent reports %{values}"
+  ko: " · 에이전트가 알린 값 %{values}"
+text.spec_rejected:
+  en: "[spec] the agent refused (%{failed}), back to %{values}: %{error}"
+  ko: "[spec] 에이전트가 거절했다 (%{failed}), 앞 값으로 %{values}: %{error}"
+text.spec_when_now:
+  en: "sent now"
+  ko: "바로 보냄"
+text.spec_when_turn_end:
+  en: "sent when the turn ends"
+  ko: "턴 끝에 보냄"
+text.spec_when_next_launch:
+  en: "passed at the next launch"
+  ko: "다음에 띄울 때 넘김"
 text.turn_rewound:
   en: "[rewound] the stopped turn was rewound out of the agent's conversation (the agent no longer knows this prompt): %{text}"
   ko: "[되감음] 멈춘 턴을 에이전트의 대화에서 되감았다 (에이전트는 이 글을 모른다): %{text}"

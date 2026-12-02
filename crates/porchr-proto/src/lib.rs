@@ -68,6 +68,8 @@ pub fn protocol_schema() -> serde_json::Value {
         rpc::FileSuggestionsResult,
         rpc::PermissionModeSetParams,
         rpc::PermissionModeSetResult,
+        rpc::SpecSetParams,
+        rpc::SpecSetResult,
         rpc::ReorderParams,
         rpc::ReorderResult,
         rpc::FolderReorderParams,

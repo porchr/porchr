@@ -3332,6 +3332,8 @@ pass "spec.set: 턴 중이면 pending, 그 턴이 끝나면 다음 질문(우편
 
 # ⑭ CLI: porchr spec <세션> (칸이 없으면 보기, 있으면 session.spec.set: spec 창과 같은 길), porchr mode <세션> [모드] (모드가 없으면 Shift+Tab처럼
 #    다음 모드 = session.permission_mode.set, 모드를 주면 spec 창과 같은 길). 글 출력과 --json, 거절은 CLI의 글 그대로 종료 코드 1
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
 SPC="$("$BIN" new --cwd "$SANDBOX/spec-cli" --permission-mode manual)"
 OUT="$("$BIN" spec "${SPC:0:8}")" || fail "porchr spec 보기: $OUT"
 [ "$OUT" = "model haiku (설정 파일) · effort 넘기지 않음 · permission manual" ] || fail "porchr spec 보기 (띄우기 전: 설정 파일 값과 출처): $OUT"

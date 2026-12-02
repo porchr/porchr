@@ -479,9 +479,86 @@ pub fn usage_text(r: &porchr_proto::rpc::UsageResult, now_ms: u64) -> String {
     out
 }
 
+/// 값을 정한 곳 (`porchr setup`의 새 세션 줄, `porchr spec`)
+fn origin_name(o: porchr_proto::ValueOrigin) -> std::borrow::Cow<'static, str> {
+    use porchr_proto::ValueOrigin;
+    match o {
+        ValueOrigin::Session => t!("text.setup.origin.session"),
+        ValueOrigin::Config => t!("text.setup.origin.config"),
+        ValueOrigin::Setup => t!("text.setup.origin.setup"),
+        ValueOrigin::Agent => t!("text.setup.origin.agent"),
+        ValueOrigin::Unknown => t!("text.setup.origin.unknown"),
+    }
+}
+
+/// spec의 모델·effort 칸 둘: `model sonnet (세션 옵션) · effort 넘기지 않음`
+fn spec_fields(spec: &porchr_proto::AgentSpec) -> String {
+    let field = |name: &str, value: &Option<String>, origin: Option<porchr_proto::ValueOrigin>| match (value, origin) {
+        (Some(v), Some(o)) => format!("{name} {v} ({})", origin_name(o)),
+        (Some(v), None) => format!("{name} {v}"),
+        (None, _) => format!("{name} {}", t!("text.spec.not_passed")),
+    };
+    format!("{} · {}", field("model", &spec.model, spec.model_origin), field("effort", &spec.effort, spec.effort_origin))
+}
+
+/// spec 칸 끝의 표시: 턴 끝에 보냄, 에이전트가 알린 값과 다름 (앞에 ` · `씩)
+fn spec_marks(spec: &porchr_proto::AgentSpec) -> String {
+    let mut marks = String::new();
+    if spec.pending {
+        marks.push_str(&format!(" · {}", t!("text.spec_when_turn_end")));
+    }
+    if spec.model_differs {
+        marks.push_str(&format!(" · {}", t!("text.spec.model_differs")));
+    }
+    if spec.effort_differs {
+        marks.push_str(&format!(" · {}", t!("text.spec.effort_differs")));
+    }
+    marks
+}
+
+/// `porchr spec <세션>` 한 줄: 모델·effort와 정한 곳, 권한 모드 (정한 것, 없으면 띄울 때 정하나 CLI 자기 설정인가), 표시
+pub fn spec_show(i: &porchr_proto::SessionInfo) -> String {
+    let spec = i.spec.clone().unwrap_or_default();
+    let mode = match i.permission_mode.as_deref() {
+        Some(m) => mode_name(m).to_string(),
+        None if !i.started => t!("text.spec.mode_at_launch").into_owned(),
+        None => t!("text.spec.mode_cli").into_owned(),
+    };
+    format!("{} · permission {mode}{}", spec_fields(&spec), spec_marks(&spec))
+}
+
+/// `porchr spec <세션> --model …`의 결과 줄: 바꾼 뒤 spec(권한 모드를 바꿨으면 그 모드도), 모델·effort가 언제 가나와 바로 보냈으면 알린 값
+pub fn spec_set_lines(r: &porchr_proto::rpc::SpecSetResult) -> Vec<String> {
+    use porchr_proto::SpecDelivery;
+    let mut first = spec_fields(&r.spec);
+    if let Some(m) = &r.permission_mode {
+        first.push_str(&format!(" · permission {}", mode_name(&m.mode)));
+    }
+    let mut lines = vec![first];
+    if let Some(d) = r.delivery {
+        let mut second = match d {
+            SpecDelivery::Now => t!("text.spec_when_now"),
+            SpecDelivery::TurnEnd => t!("text.spec_when_turn_end"),
+            SpecDelivery::NextLaunch => t!("text.spec_when_next_launch"),
+            SpecDelivery::Unknown => "?".into(),
+        }
+        .into_owned();
+        if let Some(rep) = &r.reported {
+            second.push_str(&t!("text.spec_reported", values = spec_values(rep)));
+        }
+        let mut marks = spec_marks(&r.spec);
+        // 턴 끝에 보냄은 위 글이 이미 말한다
+        if d == SpecDelivery::TurnEnd {
+            marks = marks.replacen(&format!(" · {}", t!("text.spec_when_turn_end")), "", 1);
+        }
+        second.push_str(&marks);
+        lines.push(second);
+    }
+    lines
+}
+
 /// `porchr setup`: 처음 실행 창과 같은 것을 글로. 셋은 manual → auto → bypass, bypass에는 Claude Code의 경고 원문
 pub fn setup_text(a: &porchr_proto::AgentSetup) -> String {
-    use porchr_proto::ValueOrigin;
     let mut out = format!("{}\n", t!("text.setup.title", agent = a.agent));
     for e in &a.errors {
         out.push_str(&format!("  ! {e}\n"));
@@ -492,16 +569,7 @@ pub fn setup_text(a: &porchr_proto::AgentSetup) -> String {
     out.push_str(&format!("  {}\n", t!("text.setup.config", agent = a.agent, value = value)));
     let effective = match &a.effective {
         None => t!("text.setup.not_passed", agent = a.agent).into_owned(),
-        Some(e) => {
-            let from = match e.origin {
-                ValueOrigin::Session => t!("text.setup.origin.session"),
-                ValueOrigin::Config => t!("text.setup.origin.config"),
-                ValueOrigin::Setup => t!("text.setup.origin.setup"),
-                ValueOrigin::Agent => t!("text.setup.origin.agent"),
-                ValueOrigin::Unknown => t!("text.setup.origin.unknown"),
-            };
-            format!("{} ({from})", e.mode)
-        }
+        Some(e) => format!("{} ({})", e.mode, origin_name(e.origin)),
     };
     out.push_str(&format!("  {}\n", t!("text.setup.new_session", mode = effective)));
     if a.config_value.is_some() {

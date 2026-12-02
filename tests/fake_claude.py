@@ -86,6 +86,8 @@
     `default_filename`. PORCHR_FAKE_NO_EXPORT면 진짜의 거절 글로 오류
 - PORCHR_FAKE_EXIT_DELAY (초): 표준 입력이 닫힌 뒤 그만큼 기다렸다가 끝난다 (세션 지우기를 뒤에서, porchr#25: 진짜 claude는 입력을
   닫으면 끝나기까지 몇 초 걸릴 수 있다. 코어가 그동안 막히지 않는지, 여럿을 같이 기다리는지). 기다리는 동안 stdout에 더 쓰지 않는다
+- `auth login [인자…]`로 띄우면(porchr login) 턴을 돌리지 않는다: `FAKE-LOGIN <인자 JSON>`을 쓰고 표준 입력에서 한 줄을 읽어,
+  `fail`이면 표준 에러에 `Login failed.`를 쓰고 1로, 아니면 `Login successful.`을 쓰고 0으로 끝난다 (argv·환경 기록은 그대로 남긴다)
 """
 import base64
 import hashlib
@@ -938,8 +940,21 @@ def initialize_response(fixture):
     return {"commands": [], "models": MODELS_DEFAULT}
 
 
+def fake_login():
+    """`claude auth login [인자…]` 흉내 (porchr login): 받은 인자를 한 줄 쓰고, 터미널에서 한 줄을 읽는다. 그 줄이 fail이면 1로 끝난다"""
+    print("FAKE-LOGIN " + json.dumps(sys.argv[3:], ensure_ascii=False), flush=True)
+    line = sys.stdin.readline().strip()
+    if line == "fail":
+        print("Login failed.", file=sys.stderr, flush=True)
+        sys.exit(1)
+    print("Login successful.", flush=True)
+    sys.exit(0)
+
+
 def main():
     log_start()
+    if sys.argv[1:3] == ["auth", "login"]:
+        fake_login()
     exit_if_no_conversation()
     write_pid_file()
     GENERATION[0] = proc_generation()

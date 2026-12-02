@@ -19,7 +19,7 @@ use porchr_core::{hub, plog, rpc};
 use porchr_proto::rpc::{
     method, notify, AdoptParams, BoardResult, CreateParams, CreateResult, DeleteResult, ElicitationRespondParams, ElicitationRespondResult, PermissionRespondParams,
     PermissionRespondResult, PromptParams, PromptResult, RenameParams, SearchKind, SearchParams, SearchResult, SessionRef, SubscribeParams, SubscribeResult,
-    FolderOrder,
+    FolderOrder, PermissionModeSetParams, PermissionModeSetResult, SpecSetParams, SpecSetResult,
 };
 use porchr_proto::{
     Decision, ElicitationAction, ElicitationProperty, ElicitationRequest, ElicitationValue, Event, EventBody, RawEvent, SessionInfo,
@@ -251,6 +251,36 @@ enum Cmd {
     // 세션의 에이전트 프로세스를 끝낸다 (세션 기록은 남는다)
     #[command(about = t!("help.close").into_owned())]
     Close { session: String },
+    // 세션의 agent spec(모델·effort·권한 모드)을 본다. 칸을 주면 바꾼다 (`session.spec.set`: porchr-ui의 모델·effort·권한 모드 창과 같은 길)
+    #[command(about = t!("help.spec").into_owned(), long_about = format!("{}\n\n{}", t!("help.spec"), t!("help.spec.more")))]
+    Spec {
+        // 세션 id (앞 4글자 이상)
+        #[arg(help = t!("help.spec.session").into_owned())]
+        session: String,
+        #[arg(long, help = t!("help.spec.model").into_owned())]
+        model: Option<String>,
+        #[arg(long, help = t!("help.spec.effort").into_owned())]
+        effort: Option<String>,
+        #[arg(long, help = t!("help.spec.permission_mode").into_owned())]
+        permission_mode: Option<String>,
+        // 보기는 {spec, permissionMode}, 바꾸기는 session.spec.set 결과(SpecSetResult) 그대로 JSON 한 줄
+        #[arg(long, help = t!("help.spec.json").into_owned())]
+        json: bool,
+    },
+    // 세션의 권한 모드를 바꾸고 바뀐 모드를 출력한다. 모드가 없으면 다음 모드 (porchr-ui Shift+Tab: `session.permission_mode.set`),
+    // 있으면 그 모드 (`porchr spec --permission-mode`와 같은 길)
+    #[command(about = t!("help.mode").into_owned())]
+    Mode {
+        // 세션 id (앞 4글자 이상)
+        #[arg(help = t!("help.mode.session").into_owned())]
+        session: String,
+        // 바꿀 모드 (그 CLI의 이름, Claude Code manual(default) acceptEdits plan bypassPermissions auto dontAsk)
+        #[arg(help = t!("help.mode.mode").into_owned())]
+        mode: Option<String>,
+        // session.permission_mode.set 결과(PermissionModeSetResult) 그대로 JSON 한 줄
+        #[arg(long, help = t!("help.mode.json").into_owned())]
+        json: bool,
+    },
     // 세션 이름을 바꾼다 (claude에도 알린다): 사용자가 정한 이름은 자동 이름(claude가 지은 세션 제목)보다 늘 이긴다. 이름 없이 부르면 자동 이름으로 되돌린다 (자동 이름이 없으면 이름 없음).
     // 새 이름을 출력한다
     #[command(about = t!("help.rename").into_owned())]
@@ -470,6 +500,8 @@ async fn run(cli: Cli) -> Result<()> {
             c.call(method::SESSION_CLOSE, SessionRef { session_id: session }).await?;
             Ok(())
         }
+        Cmd::Spec { session, model, effort, permission_mode, json } => cmd_spec(&paths, session, SpecSetParams { session_id: String::new(), model, effort, permission_mode }, json).await,
+        Cmd::Mode { session, mode, json } => cmd_mode(&paths, session, mode, json).await,
         Cmd::Rename { session, title } => {
             // 프로세스가 있으면 코어가 에이전트 CLI에도 이름을 알린다 (입력 줄): hello로 이름을 알린다
             let mut c = connect_named(&paths, true).await?;
@@ -1004,6 +1036,74 @@ fn tree_order(list: Vec<SessionInfo>, folders: &[String]) -> Vec<SessionInfo> {
         out.extend(subs.iter().filter(|s| parent_of(s).as_deref() == Some(id.as_str())).cloned());
     }
     out
+}
+
+/// 세션 목록에서 전체 id나 겹치지 않는 앞부분(4글자 이상)으로 찾는다 (코어의 세션 찾기와 같은 규칙)
+fn find_session(list: Vec<SessionInfo>, key: &str) -> Result<SessionInfo> {
+    if let Some(i) = list.iter().position(|i| i.session_id == key) {
+        return Ok(list.into_iter().nth(i).expect("방금 찾았다"));
+    }
+    if key.chars().count() < 4 {
+        bail!("{}", t!("cli.session_not_found_short", key = key));
+    }
+    let mut found: Vec<SessionInfo> = list.into_iter().filter(|i| i.session_id.starts_with(key)).collect();
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => bail!("{}", t!("cli.session_not_found", key = key)),
+        _ => bail!("{}", t!("cli.session_ambiguous", key = key)),
+    }
+}
+
+/// `porchr spec`: 바꿀 칸이 없으면 세션 목록의 spec과 권한 모드를 보이고, 있으면 `session.spec.set` 결과
+async fn cmd_spec(paths: &Paths, session: String, mut p: SpecSetParams, json_out: bool) -> Result<()> {
+    let mut c = connect_named(paths, true).await?;
+    if p.model.is_none() && p.effort.is_none() && p.permission_mode.is_none() {
+        let list: Vec<SessionInfo> = c.call_as(method::SESSION_LIST, json!({})).await?;
+        let i = find_session(list, &session)?;
+        if json_out {
+            let mut out = serde_json::Map::new();
+            out.insert("spec".into(), serde_json::to_value(i.spec.clone().unwrap_or_default())?);
+            if let Some(m) = &i.permission_mode {
+                out.insert("permissionMode".into(), json!(m));
+            }
+            println!("{}", serde_json::Value::Object(out));
+        } else {
+            println!("{}", text::spec_show(&i));
+        }
+        return Ok(());
+    }
+    p.session_id = session;
+    let r: SpecSetResult = c.call_as(method::SESSION_SPEC_SET, p).await?;
+    if json_out {
+        println!("{}", serde_json::to_string(&r)?);
+    } else {
+        for line in text::spec_set_lines(&r) {
+            println!("{line}");
+        }
+    }
+    Ok(())
+}
+
+/// `porchr mode`: 모드가 없으면 다음 모드(`session.permission_mode.set`), 있으면 spec 창과 같은 길(`session.spec.set`의 권한 모드 칸).
+/// 출력은 바뀐 모드 (사람이 보는 이름: Claude `default`는 manual), CLI가 거절해 건너뛴 모드는 표준 에러에
+async fn cmd_mode(paths: &Paths, session: String, mode: Option<String>, json_out: bool) -> Result<()> {
+    let mut c = connect_named(paths, true).await?;
+    let r: PermissionModeSetResult = match mode {
+        Some(mode) => {
+            let r: SpecSetResult = c.call_as(method::SESSION_SPEC_SET, SpecSetParams { session_id: session, permission_mode: Some(mode), ..Default::default() }).await?;
+            r.permission_mode.context("session.spec.set: no permissionMode in the answer")?
+        }
+        None => c.call_as(method::SESSION_PERMISSION_MODE_SET, PermissionModeSetParams { session_id: session, mode: None }).await?,
+    };
+    if json_out {
+        println!("{}", serde_json::to_string(&r)?);
+        return Ok(());
+    }
+    for s in &r.skipped {
+        eprintln!("{}", t!("cli.mode.skipped", mode = s.mode, error = s.error));
+    }
+    println!("{}", text::mode_name(&r.mode));
+    Ok(())
 }
 
 /// `porchr setup`: 인자가 있으면 묻지 않고 남기고, 남긴 답을 보인다 (둘 다 주면 권한 모드 → 조작 플러그인 차례로 남긴다). 인자가 없으면
@@ -1639,6 +1739,43 @@ mod ls_tests {
             tokens: None,
             spec: None,
         }
+    }
+
+    /// `porchr spec <세션>` 보기: 코어처럼 전체 id, 겹치지 않는 앞부분(4글자 이상)
+    #[test]
+    fn spec_finds_a_session_like_the_core() {
+        let list = || vec![info("abcd1111", 1, None), info("abcd2222", 2, None), info("abc", 3, None)];
+        let id = |key: &str| super::find_session(list(), key).map(|i| i.session_id).map_err(|e| e.to_string());
+        assert_eq!(id("abcd1"), Ok("abcd1111".into()));
+        assert_eq!(id("abc"), Ok("abc".into()), "전체 id는 4글자보다 짧아도");
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        assert_eq!(id("abcd"), Err("abcd 로 시작하는 세션이 여러 개다".into()));
+        assert_eq!(id("ab"), Err("세션이 없다: ab (앞 4글자 이상을 쓴다)".into()));
+        assert_eq!(id("ffff"), Err("세션이 없다: ffff".into()));
+    }
+
+    /// `porchr spec` 줄: 모델·effort와 정한 곳, 권한 모드 (정하지 않았으면 띄울 때 정하나 CLI 자기 설정인가), 턴 끝·다름 표시
+    #[test]
+    fn spec_lines_show_values_origins_and_marks() {
+        use porchr_proto::{AgentSpec, ValueOrigin};
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        assert_eq!(crate::text::spec_show(&info("a", 1, None)), "model 넘기지 않음 · effort 넘기지 않음 · permission 띄울 때 정함");
+        let spec = AgentSpec {
+            model: Some("opus".into()),
+            model_origin: Some(ValueOrigin::Session),
+            effort: Some("high".into()),
+            effort_origin: Some(ValueOrigin::Config),
+            pending: true,
+            model_differs: true,
+            ..Default::default()
+        };
+        let i = SessionInfo { started: true, spec: Some(spec.clone()), ..info("a", 1, None) };
+        assert_eq!(
+            crate::text::spec_show(&i),
+            "model opus (세션 옵션) · effort high (설정 파일) · permission 넘기지 않음 (CLI 자기 설정) · 턴 끝에 보냄 · 에이전트가 알린 모델이 다르다"
+        );
+        let r = porchr_proto::rpc::SpecSetResult { spec, delivery: Some(porchr_proto::SpecDelivery::TurnEnd), reported: None, permission_mode: None };
+        assert_eq!(crate::text::spec_set_lines(&r), ["model opus (세션 옵션) · effort high (설정 파일)", "턴 끝에 보냄 · 에이전트가 알린 모델이 다르다"]);
     }
 
     /// porchr#25: 지우는 중인 세션은 줄 끝에 표시 (두 언어)

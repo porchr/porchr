@@ -37,12 +37,32 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 
 - **공개 계약을 바꿨으면** `PORCHR_UPDATE_SCHEMA=1 cargo test -p porchr-proto --test schema`로 `schema/protocol.json`을 다시 쓴다. 무언가를 지웠으면 `PROTOCOL_VERSION`을 올려야 시험이 통과한다
 - **임시 폴더는 다 지나면 지우고 실패하면 남긴다** (실패한 회차를 들여다보게. 돌 때마다 남기면 디스크를 채운다): 단위 시험은 `porchr-core`의 `testdir::TestDirs`(패닉 중이면 남긴다)나 시험 끝의 `remove_dir_all`, 스크립트(`e2e_fake.sh`·`install_test.sh`·porchr-ui `ui_tmux.sh`)는 `tests/test_tmp.sh`. 스크립트는 시작할 때 앞 회차가 SIGKILL로 끊겨(trap이 돌지 않아) 남긴 시험 코어를 끈다 (그 회차를 돌린 셸이 없는 폴더만, 폴더는 그대로. `porchr stop`이 5초 안에 끝나지 않으면 그 소켓을 쥔 프로세스를 끝낸다). 시험 폴더는 내장 디스크의 `$TMPDIR`에 둔다
-- 실제 claude 시험은 필요할 때만 하고 횟수를 적는다 (구독 사용량이 든다)
+- 실제 claude 시험은 필요할 때만 하고 횟수를 적는다 (구독 사용량이 든다). 맞대기 스크립트는 아래 "실제 Claude Code 맞대기"
 - 녹화(`fixtures/claude/`)를 새로 넣을 때는 경로·계정·이메일을 가린다 (`fixtures/README.md`)
 - 녹음 전부·검색 차분 시험은 사용자 기록으로도 돌릴 수 있다 (커밋하지 않는다): `PORCHR_TEST_SESSIONS_DIR=~/.local/state/porchr/sessions cargo test -p porchr-claude every_recorded` (원본 조각 전부, 압축 조각도), `… cargo test -p porchr-claude turn_tokens_from_recordings` (턴마다의 토큰: 그 칸이 있는 판·뺀 판, 원본으로 다시 센 것이 실시간과 같은지, porchr#28), `… cargo test -p porchr-core recorded_raw -- --nocapture` (원본을 옛 방식과 같게 읽는지), `… cargo test -p porchr-index-sqlite --test differential -- --nocapture` (events.jsonl)
 - `PORCHR_BIN=<다른 porchr> bash tests/e2e_fake.sh`로 다른 바이너리를 돌린다 (새 장면이 옛 빌드에서 실패하는지 볼 때)
 - 가짜 claude는 `--mcp-config`의 서버(`porchr mcp`)를 진짜처럼 띄운다. `PORCHR_FAKE_MCP_CALLS`로 첫 턴에 보드 도구를 부르게 한다 (`tests/fake_claude.py` 머리 주석)
 - 세션 여럿이 서로 다른 일을 하게 할 때(세션 우편함): `PORCHR_FAKE_SCRIPT_DIR`의 `<폴더 이름>.<n>.json` 각본이 그 폴더 세션의 n번째 user 메시지 차례를 정한다 (MCP 도구 호출·기다림·마지막 글). 같은 폴더에 프로세스가 여럿 뜨면(흐름의 단계마다 새 main) `<폴더 이름>.g<k>.<n>.json`(k = 그 폴더의 몇째 프로세스)을 먼저 찾는다. `PORCHR_FAKE_PROMPT_LOG`·`PORCHR_FAKE_MCP_LOG`가 받은 글·도구 결과를 남긴다
+
+### 실제 Claude Code 맞대기 (`tests/real_claude.sh`)
+
+가짜 claude(`tests/fake_claude.py`)는 진짜를 흉내 낸 것이라, Claude Code가 판을 올리며 동작을 바꾸면 `e2e_fake.sh`는 그대로 지나가고 진짜에서만 어긋난다. `tests/real_claude.sh`가 깔린 claude로 porchr 코어를 끝에서 끝으로 돌려 그 가정을 맞대 본다.
+
+```sh
+cargo build && bash tests/real_claude.sh                 # 장면 전부 (peer 빼고)
+bash tests/real_claude.sh spec mode                      # 장면 골라
+PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션이 보낸 글
+```
+
+- **언제 돌리나: Claude Code를 올린 뒤, 공개·릴리스 전 점검 때.** 구독 사용량을 쓰므로 사람이 직접 돌릴 때만 (CI와 `e2e_fake.sh`는 부르지 않는다)
+- 끝에 실제 claude 프로세스·턴(result)·API 요청(대화 기록의 `api-request` 줄, 모델마다)·제목 묻기 수를 적는다. Claude Code 2.1.334에서 잰 것: 장면 전부(peer 빼고) 한 번 프로세스 17·턴 20·API 요청 22 (haiku 14·sonnet 8)·제목 10 (스크립트가 바로 띄운 claude 3, 그 턴 1), peer 장면과 mode 장면을 같이 프로세스 7(+ 보내는 `claude -p` 하나)·턴 7·API 요청 11
+- 장면: `spec`(agent spec: 띄울 때 `--model`·`--effort`, `set_model`·`apply_flag_settings`·`get_settings`, 대화 기록으로 실제 API에 간 모델·effort) `mode`(권한 모드: 다음 모드·건너뛰기·이어 띄우기·bypass) `title`(세션 제목·`rename_session`) `files`(@ 후보의 기준 폴더와 에이전트 셸의 `cd`) `history`(porchr 밖 대화 목록·다른 곳에서 열림·fork·이어받기) `usage`(`rate_limit_event`) `rewind`(멈춘 턴 되감기) `peer`. 무엇을 맞대는지는 스크립트 머리 주석
+- 모델은 haiku·effort low (시험 설정 파일). spec 장면은 잠깐 sonnet·medium, rewind 장면은 sonnet·high (글을 쓰기 전에 오래 생각해야 그사이 멈출 수 있다)
+- `peer`는 `PORCHR_REAL_PEER=1`일 때만: 보내는 `claude -p`가 이 컴퓨터의 Claude 세션 목록(`ListAgents`)에서 이름으로 받는 세션을 고른다 (사용자의 다른 세션도 그 목록에 있다)
+- 시험 코어는 임시 폴더의 소켓·상태 폴더·설정 파일로 띄운다 (사용자 코어·porchr 설정을 건드리지 않는다). claude는 사용자 HOME 그대로라(로그인이 거기 있다) Claude Code가 대화 기록을 `~/.claude/projects/<시험 폴더에서 지은 이름>/`에 쓴다: 다 지나면 그 폴더들과 임시 폴더를 지우고, 어긋나면 남긴다 (끝에 자리를 적는다). 사용자 Claude 설정 파일(`~/.claude/settings.json`·`settings.local.json`)이 앞뒤로 같은지도 본다
+- `timeout`이 있어야 한다 (macOS는 `brew install coreutils`). 장면 하나가 어긋나도 나머지를 돌리고, 어긋난 것을 끝에 모아 종료 코드 1. rewind 장면은 모델이 글을 쓰기 전에 멈춰야 맞댈 수 있어서, 멈추기 전에 글이 오면 어긋남으로 끝난다 (그 장면만 다시 돌린다). Claude Code 세션 안에서 돌려도 된다 (`CLAUDE*`·`ANTHROPIC*`·`TMUX`·`TMUX_PANE`을 빼고 시작한다)
+- 어긋나면: Claude Code가 바뀐 것이면 어댑터(`porchr-claude`), 가짜 claude(`tests/fake_claude.py`), 이 문서의 그 절을 같이 고친다
+- 2.1.334에서 본 것: 질문 없이 띄운 `claude -p --resume`은 입력을 닫아도 끝나지 않는다 (스크립트가 SIGTERM으로 끝낸다). 정한 권한 모드가 없는 세션에서 턴 없이 바꾼 모드는 대화 기록에 남지 않아 `--resume`이 잇지 못한다 (porchr#42)
 
 ## 맥락 보드
 
@@ -89,7 +109,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 ## 제어 요청
 
 - 경계: `AgentProcess::control(ControlRequest, by)`는 보내기만 하고 기다릴 것(oneshot)을 돌려준다. 답은 경로 목록·바뀐 모드·제목·받음, 못 받으면 거절(CLI의 글·코드)·답 없음·못 한다 (`adapter.rs`). Claude 어댑터는 요청 id마다 기다리고 읽는 쪽이 그 id의 `control_response`를 넘긴다 (원본에는 그대로, 프로세스가 끝나면 남은 것은 답 없음, `porchr-claude/src/process.rs`)
-- `session.file_suggestions`: 프로세스가 있으면 CLI에 (2초), 그 프로세스에서 비지 않은 답(빈 글이 아닌 질문의)을 받은 적이 없는데 답이 비면 100ms마다 4번까지 다시 묻는다 (Claude Code는 첫 요청이 색인을 만들기 시작하고 답은 기다리지 않는다). 프로세스가 없거나 끝까지 비거나 답이 없으면 코어가 세션 폴더에서 (`files.rs`: `ignore` crate, 맨 위부터 넓이 우선으로 2만 항목까지, 5초 캐시, 훑기는 한 번에 하나, 물은 폴더 자신은 뺀다). 결과의 `cwd`는 후보 경로의 기준 폴더: CLI 후보면 CLI가 답에 실은 그 프로세스의 지금 폴더(Claude Code는 에이전트 셸이 작업 폴더 안에서 마지막으로 `cd`한 폴더라 세션 폴더와 다를 수 있다), 폴더에서 찾았으면 세션 폴더
+- `session.file_suggestions`: 프로세스가 있으면 CLI에 (2초), 그 프로세스에서 비지 않은 답(빈 글이 아닌 질문의)을 받은 적이 없는데 답이 비면 100ms마다 4번까지 다시 묻는다 (Claude Code는 첫 요청이 색인을 만들기 시작하고 답은 기다리지 않는다). 프로세스가 없거나 끝까지 비거나 답이 없으면 코어가 세션 폴더에서 (`files.rs`: `ignore` crate, 맨 위부터 넓이 우선으로 2만 항목까지, 5초 캐시, 훑기는 한 번에 하나, 물은 폴더 자신은 뺀다). 결과의 `cwd`는 후보 경로의 기준 폴더: CLI 후보면 CLI가 답에 실은 그 프로세스의 지금 폴더(Claude Code는 에이전트 셸이 작업 폴더 안에서 마지막으로 `cd`한 폴더라 세션 폴더와 다를 수 있다), 폴더에서 찾았으면 세션 폴더. Claude Code 2.1.334는 `cd` 뒤에도 답마다 기준 폴더가 다를 수 있다 (빈 글의 답은 `cd`한 폴더, 글자가 있는 답은 세션 폴더의 색인): 늘 그 답의 `cwd`로 푼다
 - `session.permission_mode.set`: 세션마다 하나씩(`Session::mode_lock`), 15초 기한은 누른 때부터 (앞 바꾸기를 기다리는 것도 넣어). 지금 모드는 그 프로세스에서 CLI가 알린 마지막 모드(`session_state.permissionMode`: `initialize` 답, `status`, 바꾸기 답): 읽는 쪽만 고치고, 어댑터는 바꾸기 답을 넘기기 전에 머리줄을 고친다 → 빨리 여러 번 눌러도 한 칸씩. 띄운 직후 아직 알리지 않았으면 3초까지 기다리고, 그래도 모르면 띄울 때 넘긴 모드. 다음 모드 차례는 어댑터가 준다 (`AgentAdapter::next_permission_modes`). 프로세스가 없으면 `ensure_process`로 띄운 뒤
 - 띄우기만 한 프로세스: `started`는 첫 질문을 보냈을 때 켠다 (`Hub::send_prompt` → `Session::note_prompted`). Claude Code는 첫 턴이 돌 때 대화 기록을 써서, 질문 없이 끝난 프로세스의 대화는 `--resume`할 수 없다
 - RPC는 연결마다 차례대로 답한다: 권한 모드 바꾸기가 claude를 띄우는 동안(몇 초) 같은 연결의 다음 요청은 기다린다
@@ -122,6 +142,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - 기다리는 동안: 에이전트가 스스로 턴을 열면 앞 턴을 쉼으로 닫고 새 턴 (잡아 두기를 푼다), 프로세스가 끝나면 턴 끝을 또 남기지 않는다, 멈추기는 할 일이 없다 (쉬는 claude에 `interrupt`를 보내면 다음 턴이 멈춘 것으로 끝난다), 세션 지우기는 멈추지 않고 닫는다. 코어가 그사이 죽으면 다음 코어는 `turn_ended`를 턴 끝으로 본다 (`scan_turn`)
 - Claude 어댑터: 마지막으로 보낸 글의 되돌림 uuid를 `normalize.rs` `Sent::last_echo`에 둔다 (되돌림이 그 글과 맞고 그 뒤 보낸 글이 없을 때만, 다른 글을 보내면 지운다). 그 uuid로 `rewind_conversation {target_message_uuid}`, 모르면 보내지 않고 거절 (`process.rs` `NO_REWIND_TARGET`). 답의 `rewound: false`(`target_not_found`)·오류 답은 거절
 - 가짜 claude: 되돌린 uuid에 진짜 모양으로 답한다 (되감은 uuid는 그다음 `target_not_found`). `PORCHR_FAKE_REWIND_FAIL`이면 늘 `rewound: false`, `PORCHR_FAKE_OLD_CLI`면 오류. 대화를 기억하지 않으니 되감아도 다음 턴은 녹화의 다음 턴이다 (녹화 `fixtures/claude/rewind.jsonl`: 턴마다 생각 30조각 뒤 글 30조각)
+- 실제 Claude Code와는 `tests/real_claude.sh rewind`로 맞댄다. 2.1.334: 되감은 뒤 다음 턴도, 닫고 `--resume`한 프로세스도 그 글을 모르고, `export_conversation`은 되감은 갈래만 내보낸다. 대화의 첫 글을 되감아도 `porchr agent-sessions`의 첫 글은 그 글 그대로다 (기록 파일에 그 줄이 남는다)
 
 ## 질문에 붙인 그림 (porchr#30)
 

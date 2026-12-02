@@ -206,7 +206,7 @@ input  = "none"
 3. 처음 실행 답: `manual`, `auto`, `bypass`(= `bypassPermissions`). `setup.json`에 둔다. porchr-ui 처음 실행 창(답도 설정 파일 값도 없으면 켤 때 뜬다), `porchr setup`(번호로 고르기, 또는 `porchr setup --permission-mode manual|auto|bypass`), porchr-nvim `<leader>ap`(normal 조작 `Ctrl+X p`)에서 고른다
 4. 없음: porchr는 `--permission-mode`를 넘기지 않고 claude가 자기 설정을 쓴다. 거기에 `defaultMode`가 없으면 porchr가 띄우는 `claude -p`는 터미널의 claude와 달리 manual로 시작한다
 
-- 세션 옵션이 없으면 모드는 그 세션의 claude를 처음 띄울 때 정해 세션에 남긴다. 나중에 이어가도 같은 모드다. 다만 세션 안에서 모드를 바꿨으면(Shift+Tab, 계획 모드 끝) claude가 마지막으로 알린 모드로 잇는다. 설정 파일이나 답을 고치면 claude를 아직 띄우지 않은 세션부터 맞는다.
+- 세션 옵션이 없으면 모드는 그 세션의 claude를 처음 띄울 때 정해 세션에 남긴다. 나중에 이어가도 같은 모드다. 다만 세션 안에서 모드를 바꿨으면(Shift+Tab, `porchr mode`, 계획 모드 끝) claude가 마지막으로 알린 모드로 잇는다. 설정 파일이나 답을 고치면 claude를 아직 띄우지 않은 세션부터 맞는다.
 - 처음 실행 창의 Esc는 아무것도 남기지 않는다. 답도 설정 파일 값도 없으면 다음에 켤 때 다시 묻고, 그동안은 claude 자기 설정이다. 켤 때의 조작 쪽 Esc는 이번만 건너뛴다: 조작은 처음 실행에만 물으니 권한 모드에 답하면 다시 묻지 않는다.
 - 창에는 모드가 셋이다. `acceptEdits`, `plan`, `dontAsk`는 설정 파일이나 세션 옵션으로 쓴다.
 - porchr가 넘긴 모드와 정한 곳(`session`, `config`, `setup`, 세션 안에서 바꿨으면 `agent`)은 `agent_launch` 이벤트에 남는다. `porchr ls`는 세션마다 모드를 보인다 (`권한모드=`): porchr가 넘기는 모드, `띄울때정함`(claude를 처음 띄울 때 정한다), `CLI설정`(넘기지 않는다).
@@ -216,7 +216,7 @@ input  = "none"
 
 세션의 모델·effort(세션 spec)는 칸마다 먼저 찾은 것이 이긴다:
 
-1. 세션에서 고른 값: `porchr new --model <모델> --effort <단계>`, porchr-ui의 spec 창(입력창 `/model`·`/effort`도 이 창을 연다), `session.spec.set`
+1. 세션에서 고른 값: `porchr new --model <모델> --effort <단계>`, porchr-ui의 spec 창(입력창 `/model`·`/effort`도 이 창을 연다), `porchr spec <세션> --model <모델> --effort <단계>`, `session.spec.set`
 2. `[claude] default_model`·`default_effort`
 3. 없음: porchr는 `--model`·`--effort`를 넘기지 않고 claude가 자기 설정(Claude Code 설정 `model`·`effortLevel`)과 모델 기본값을 쓴다
 
@@ -224,7 +224,7 @@ input  = "none"
 - 설정 파일 값은 그 세션의 claude를 처음 띄울 때 세션에 남는다. 나중에 이어 가도 같은 값이다. 설정 파일을 고치면 claude를 아직 띄우지 않은 세션부터 맞는다. 띄우기 전 세션의 spec은 띄울 때 쓸 설정 파일 값을 출처 `config`로 보인다.
 - sub 세션과 흐름의 다음 단계는 만들 때 부모(앞 단계)의 spec을 물려받는다. 부모가 아직 정하지 않았으면 그때 설정 파일 값으로 정해 둘 다에 남긴다. 그 뒤 부모를 바꿔도 sub는 그대로다. fork와 `/clear`로 갈린 세션도 같은 대화를 잇는 것이라 물려받는다. 새 main 세션(이어받기 포함)은 물려받지 않는다.
 - 도는 세션에서 spec을 바꾸면 claude가 쉬고 있을 때는 바로 보내고(제어 요청 `set_model`, `apply_flag_settings`), 턴이 도는 중이면 그 턴이 끝난 뒤 다음 질문보다 먼저 보낸다. claude가 떠 있지 않으면 다음에 띄울 때 실행 인자로 넘긴다. claude가 거절하면(모르는 모델) spec을 앞 값으로 되돌린다.
-- 세션에서 effort를 고를 때(`porchr new --effort`, spec 창, `session.spec.set`)는 모델 목록(`available_models`)이 그 모델의 단계를 알리면 그 단계만 받는다 (아니면 `BAD_SPEC`, 목록에 없거나 단계를 알리지 않는 모델은 위 다섯). Claude Code는 모르는 단계도 성공으로 답하고 조용히 버려서, 고른 값이 들어갔는지 알 수 없기 때문이다. 설정 파일 값과, 모델만 바꿔 spec의 effort가 새 모델에서 잘리는 경우는 아래처럼 다르다고만 보인다.
+- 세션에서 effort를 고를 때(`porchr new --effort`, spec 창, `porchr spec --effort`, `session.spec.set`)는 모델 목록(`available_models`)이 그 모델의 단계를 알리면 그 단계만 받는다 (아니면 `BAD_SPEC`, 목록에 없거나 단계를 알리지 않는 모델은 위 다섯). Claude Code는 모르는 단계도 성공으로 답하고 조용히 버려서, 고른 값이 들어갔는지 알 수 없기 때문이다. 설정 파일 값과, 모델만 바꿔 spec의 effort가 새 모델에서 잘리는 경우는 아래처럼 다르다고만 보인다.
 - claude가 받아들였지만 다른 값을 알리면(effort를 받지 않는 모델, 모델의 effort 상한, 바쁠 때의 대체 모델, 세션 안에서 claude가 스스로 바꾼 모델) porchr는 spec을 그대로 두고 다르다고만 보인다 (`SessionInfo.spec.modelDiffers`·`effortDiffers`). 다시 덮어쓰지 않고, 이어 갈 때도 spec으로 띄운다.
 - porchr가 넘긴 값과 정한 곳(`session`, `config`)은 `agent_launch` 이벤트의 `model`·`effort` 갈래에, 바꾼 것과 그 결과는 `agent_spec` 이벤트에 남는다 (`porchr events <세션>`).
 

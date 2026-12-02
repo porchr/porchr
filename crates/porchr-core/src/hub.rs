@@ -601,6 +601,7 @@ impl Hub {
         };
         // agent spec: 고른 칸은 그 값(출처 session). sub는 나머지를 부모의 spec에서 물려받고 만들 때 정한다: 부모가 아직 정하지 않았으면
         // 지금 설정 파일 값으로 정해 부모에게도 남긴다 (그 뒤 설정 파일을 고쳐도 둘이 같은 spec으로 뜬다). 새 main은 물려받지 않는다
+        let chosen_effort = chosen.1.clone();
         let chosen = crate::spec::SpecFields::chosen(chosen.0, chosen.1);
         let (spec, spec_decided) = match &parent {
             Some(p) => {
@@ -613,6 +614,9 @@ impl Hub {
             }
             None => (chosen, false),
         };
+        // 고른 effort는 그 세션이 뜰 모델이 받는 단계인가 (모델: 고른 것, sub는 물려받은 것, 아니면 설정 파일 값)
+        let default_model = crate::spec::config_default(&cfg, adapter.name()).model;
+        self.check_effort_for_model(adapter.name(), spec.model().or(default_model.as_deref()), chosen_effort.as_deref(), lang)?;
         let id = uuid::Uuid::new_v4().to_string();
         let dir = self.paths.sessions_dir().join(&id);
         let mut meta = SessionMeta {
@@ -1049,6 +1053,19 @@ impl Hub {
             }
         }
         Ok(())
+    }
+
+    /// 그 모델이 받는 effort인가: 모델 목록(에이전트가 알린 것, 기억한 것)에 그 모델의 단계가 있으면 그 단계로 (Claude는 모르는 단계도
+    /// 성공으로 답하고 조용히 버린다). 모델을 모르거나 목록이 단계를 알리지 않으면 [`Self::check_spec`]의 어댑터 단계만
+    pub(crate) fn check_effort_for_model(&self, agent: &str, model: Option<&str>, effort: Option<&str>, lang: porchr_proto::Lang) -> Result<(), RpcError> {
+        let (Some(model), Some(effort)) = (model, effort) else { return Ok(()) };
+        let models = self.models.get(agent).unwrap_or_default();
+        match crate::spec::model_effort_levels(model, &models) {
+            Some(levels) if !levels.iter().any(|l| l == effort) => {
+                Err(rpc_err(code::BAD_SPEC, t!("hub.spec_effort_not_for_model", locale = lang.code(), model = model, effort = effort, levels = levels.join(", "))))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// 떠 있는 쉬는 에이전트 프로세스 수 (턴이 돌지 않는 세션의 것, 지우는 중인 세션은 빼고)

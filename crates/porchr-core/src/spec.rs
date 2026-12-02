@@ -161,12 +161,21 @@ pub fn model_differs(spec: &str, reported: &str, models: &[AgentModel]) -> bool 
     if spec == reported {
         return false;
     }
-    let by_value = models.iter().find(|m| base(&m.value) == spec);
-    let by_id = models.iter().find(|m| m.resolved_model.as_deref().map(base) == Some(spec));
-    match by_value.or(by_id).and_then(|m| m.resolved_model.as_deref()) {
+    match find_model(spec, models).and_then(|m| m.resolved_model.as_deref()) {
         Some(resolved) => base(resolved) != reported,
         None => false,
     }
+}
+
+/// 모델 목록에서 그 모델의 칸: `value`로 먼저, 없으면 푼 id(`resolvedModel`)로 (끝의 `[…]`는 떼고)
+pub fn find_model<'a>(model: &str, models: &'a [AgentModel]) -> Option<&'a AgentModel> {
+    let model = base(model);
+    models.iter().find(|m| base(&m.value) == model).or_else(|| models.iter().find(|m| m.resolved_model.as_deref().map(base) == Some(model)))
+}
+
+/// 그 모델이 알린 effort 단계. 목록에 없는 모델이거나 단계를 알리지 않았으면 None (어댑터의 단계로 본다)
+pub fn model_effort_levels<'a>(model: &str, models: &'a [AgentModel]) -> Option<&'a [String]> {
+    find_model(model, models).map(|m| m.effort_levels.as_slice()).filter(|l| !l.is_empty())
 }
 
 /// 맞대기 (effort): spec에 effort가 있고 에이전트가 알렸는데(effort가 없다고 알린 것도) 다르면
@@ -255,6 +264,21 @@ mod tests {
         assert!(!model_differs("sonnet", "claude-haiku-5-5", &[]), "목록이 없으면 모른다");
         assert!(!model_differs("claude-opus-5-5", "claude-opus-5-5", &[]), "그대로 같으면 같다");
         assert!(model_differs("claude-sonnet-5-5", "claude-haiku-5-5", &list), "목록의 풀린 id로 준 값도 맞댄다");
+    }
+
+    /// 모델이 알린 단계 (Claude `supportedEffortLevels`): 이름이나 푼 id로 찾는다. 단계를 알리지 않은 모델(effort를 받지 않는
+    /// 모델 포함)과 목록에 없는 모델은 모른다
+    #[test]
+    fn effort_levels_come_from_the_model_list() {
+        let mut sonnet46 = model("claude-sonnet-4-6", Some("claude-sonnet-4-6"));
+        sonnet46.effort_levels = vec!["low".into(), "medium".into(), "high".into(), "max".into()];
+        let mut opus = model("opus", Some("claude-opus-5-5"));
+        opus.effort_levels = vec!["low".into(), "medium".into(), "high".into(), "xhigh".into(), "max".into()];
+        let list = vec![sonnet46, opus, model("claude-haiku-4-5-20251001", Some("claude-haiku-4-5-20251001"))];
+        assert_eq!(model_effort_levels("claude-sonnet-4-6", &list).map(|l| l.contains(&"xhigh".to_string())), Some(false));
+        assert_eq!(model_effort_levels("claude-opus-5-5[1m]", &list).map(|l| l.len()), Some(5), "푼 id로도, 꼬리는 떼고");
+        assert_eq!(model_effort_levels("claude-haiku-4-5-20251001", &list), None, "단계를 알리지 않았다");
+        assert_eq!(model_effort_levels("my-proxy-model", &list), None, "목록에 없다");
     }
 
     #[test]

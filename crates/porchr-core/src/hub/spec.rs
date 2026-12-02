@@ -54,6 +54,9 @@ impl Hub {
             return Err(rpc_err(code::BAD_SPEC, t!("hub.spec_nothing")));
         }
         Self::check_spec(adapter.as_ref(), p.model.as_deref(), p.effort.as_deref(), lang)?;
+        // 고른 effort는 그 모델(바꿀 모델, 아니면 지금 spec 모델, 그것도 없으면 CLI가 알린 모델)이 받는 단계인가
+        let target = p.model.clone().or_else(|| s.shown_spec().model().map(String::from)).or_else(|| s.reported_spec().and_then(|r| r.model));
+        self.check_effort_for_model(&s.agent, target.as_deref(), p.effort.as_deref(), lang)?;
         if p.permission_mode.as_deref().is_some_and(|m| m.trim().is_empty()) {
             return Err(rpc_err(code::BAD_SPEC, t!("hub.spec_empty", field = "permissionMode")));
         }
@@ -565,12 +568,28 @@ mod tests {
         let made = hub.create_with_spec("claude", cwd.to_str().unwrap(), None, None, Some("turbo".into()), None);
         assert_eq!(made.err().map(|e| e.code), Some(code::BAD_SPEC));
         assert!(spec_events(&s).is_empty() && agent.calls().is_empty());
+        // 모델 목록이 그 모델의 단계를 알리면 그 단계로 (Claude는 모르는 단계도 성공으로 답하고 버린다): 바꿀 모델, 지금 spec 모델, 만들 때
+        if let EventBody::AvailableModels(m) = models() {
+            hub.models.put("claude", &m.models);
+        }
+        let e = hub.spec_set(&s, set(&s, Some("opus"), Some("max")), &ui).await.unwrap_err();
+        assert_eq!(e.code, code::BAD_SPEC);
+        assert!(e.message.contains("low, high"), "{}", e.message);
+        assert!(hub.spec_set(&s, set(&s, Some("claude-sonnet-5-5"), Some("medium")), &ui).await.is_err(), "푼 id로도 찾는다");
+        hub.spec_set(&s, set(&s, Some("opus"), None), &ui).await.unwrap();
+        assert_eq!(hub.spec_set(&s, set(&s, None, Some("max")), &ui).await.unwrap_err().code, code::BAD_SPEC, "지금 spec 모델의 단계");
+        assert_eq!(hub.spec_set(&s, set(&s, Some("my-model"), Some("max")), &ui).await.unwrap().delivery, Some(SpecDelivery::NextLaunch), "목록에 없는 모델은 어댑터의 단계로");
+        let made = hub.create_with_spec("claude", cwd.to_str().unwrap(), None, Some("sonnet".into()), Some("xhigh".into()), None);
+        assert_eq!(made.err().map(|e| e.code), Some(code::BAD_SPEC));
+        assert!(hub.create_with_spec("claude", cwd.to_str().unwrap(), None, Some("sonnet".into()), Some("high".into()), None).is_ok());
+        assert!(agent.calls().is_empty());
         // 설정 파일의 모르는 effort: 띄우지 않고 세션에 오류
         std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\ndefault_effort = \"turbo\"\n").unwrap();
         hub.reload_spec_defaults();
-        assert_eq!(hub.prompt(&s, "질문".into(), &ui).err().map(|e| e.code), Some(code::BAD_SPEC));
+        let t = new_session(&hub, &root);
+        assert_eq!(hub.prompt(&t, "질문".into(), &ui).err().map(|e| e.code), Some(code::BAD_SPEC));
         assert!(agent.specs.lock().unwrap().is_empty());
-        assert!(s.read_after(0).unwrap().iter().any(|x| matches!(&x.body, EventBody::Error(m) if m.message.contains("turbo"))));
+        assert!(t.read_after(0).unwrap().iter().any(|x| matches!(&x.body, EventBody::Error(m) if m.message.contains("turbo"))));
         std::fs::remove_dir_all(root).unwrap();
     }
 

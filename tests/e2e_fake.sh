@@ -3171,14 +3171,22 @@ spec_set "{\"sessionId\":\"$SP3\",\"effort\":\"high\"}" > /dev/null || fail "eff
 [ "$(spec_seq "$SP3" | awk '{print $(NF-2), $(NF-1), $NF}')" = "get_settings apply_flag_settings=high get_settings" ] || fail "effort만이면 set_model 없이: $(spec_seq "$SP3")"
 pass "spec.set: 쉬면 바로 set_model → apply_flag_settings → get_settings (모델을 바꾸면 effort도 다시), effort만이면 set_model 없이"
 
-# ⑥ 거절: CLI의 글 그대로 AGENT_REFUSED, spec을 앞 값으로 되돌리고 rejected. 받아들였지만 effort가 잘렸으면 spec은 그대로 effortDiffers
+# ⑥ 거절: CLI의 글 그대로 AGENT_REFUSED, spec을 앞 값으로 되돌리고 rejected. 그 모델이 받지 않는 effort는 BAD_SPEC. 모델을 바꿔
+#    effort가 잘렸으면 spec은 그대로 effortDiffers
 OUT="$(spec_set "{\"sessionId\":\"$SP3\",\"model\":\"no-such-model\"}")" && fail "claude가 거절한 모델은 오류"
 grep -q '"code": 1024' <<<"$OUT" || fail "거절은 AGENT_REFUSED: $OUT"
 grep -qF "Model 'no-such-model' not found" <<<"$OUT" || fail "거절 글은 claude의 글 그대로: $OUT"
 same "$(spec_of "$SP3")" '{"model":"sonnet","modelOrigin":"session","effort":"high","effortOrigin":"session"}' || fail "거절하면 앞 값으로 되돌린다: $(spec_of "$SP3")"
 same "$(spec_evs "$SP3" | tail -1)" "{\"phase\":\"rejected\",\"spec\":{\"model\":\"sonnet\"},\"failed\":[\"model\"],\"error\":\"Model 'no-such-model' not found\"}" || fail "agent_spec rejected: $(spec_evs "$SP3" | tail -1)"
 [ "$(spec_seq "$SP3" | awk '{print $(NF-2), $(NF-1), $NF}')" = "set_model=no-such-model apply_flag_settings=high get_settings" ] || fail "모델과 spec의 effort는 한 번에 보내고 답을 받은 뒤 지금 값을 묻는다 (거절해도): $(spec_seq "$SP3")"
-OUT="$(spec_set "{\"sessionId\":\"$SP3\",\"model\":\"claude-sonnet-4-6\",\"effort\":\"xhigh\"}")" || fail "잘리는 effort: $OUT"
+# 그 모델이 알린 단계(supportedEffortLevels)에 없는 effort는 고를 수 없다 (Claude는 모르는 단계도 성공으로 답하고 버린다)
+OUT="$(spec_set "{\"sessionId\":\"$SP3\",\"model\":\"claude-sonnet-4-6\",\"effort\":\"xhigh\"}")" && fail "그 모델이 받지 않는 effort는 오류"
+grep -q '"code": 1034' <<<"$OUT" || fail "그 모델이 받지 않는 effort는 BAD_SPEC: $OUT"
+same "$(spec_of "$SP3")" '{"model":"sonnet","modelOrigin":"session","effort":"high","effortOrigin":"session"}' || fail "BAD_SPEC이면 spec은 그대로: $(spec_of "$SP3")"
+[ "$(spec_seq "$SP3" | awk '{print $(NF-2), $(NF-1), $NF}')" = "set_model=no-such-model apply_flag_settings=high get_settings" ] || fail "BAD_SPEC이면 보내지 않는다: $(spec_seq "$SP3")"
+# 모델만 바꿔 spec의 effort가 그 모델에서 잘리면 spec은 그대로 두고 effortDiffers
+spec_set "{\"sessionId\":\"$SP3\",\"effort\":\"xhigh\"}" > /dev/null || fail "sonnet은 xhigh를 받는다"
+OUT="$(spec_set "{\"sessionId\":\"$SP3\",\"model\":\"claude-sonnet-4-6\"}")" || fail "잘리는 effort: $OUT"
 python3 -I -c '
 import json, sys
 r = json.loads(sys.argv[1])
@@ -3188,7 +3196,7 @@ spec_evs "$SP3" | tail -1 | grep -qF '"effortDiffers":true' || fail "applied에�
 same "$(spec_of "$SP3")" '{"model":"claude-sonnet-4-6","modelOrigin":"session","effort":"xhigh","effortOrigin":"session","effortDiffers":true}' || fail "SessionInfo.spec.effortDiffers: $(spec_of "$SP3")"
 spec_set "{\"sessionId\":\"$SP3\",\"effort\":\"max\"}" > /dev/null || fail "받는 effort로"
 same "$(spec_of "$SP3")" '{"model":"claude-sonnet-4-6","modelOrigin":"session","effort":"max","effortOrigin":"session"}' || fail "다시 맞으면 effortDiffers가 사라진다: $(spec_of "$SP3")"
-pass "spec.set: 거절하면 AGENT_REFUSED(글 그대로)·되돌림·rejected, effort가 잘리면 spec은 그대로 effortDiffers"
+pass "spec.set: 거절하면 AGENT_REFUSED(글 그대로)·되돌림·rejected, 그 모델이 받지 않는 effort는 BAD_SPEC, 모델을 바꿔 effort가 잘리면 spec은 그대로 effortDiffers"
 
 # ⑦ 두 클라이언트가 겹쳐 불러도 한 번의 보내기가 끝난 뒤 다음 것
 spec_set "{\"sessionId\":\"$SP3\",\"effort\":\"low\"}" > "$TMP/spec-a.out" &

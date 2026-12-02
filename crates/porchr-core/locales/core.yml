@@ -276,6 +276,9 @@ hub.spec_empty:
 hub.spec_bad_effort:
   en: "%{agent} does not take the effort %{effort} (it takes %{levels})"
   ko: "%{agent}는 effort %{effort}를 받지 않는다 (받는 것: %{levels})"
+hub.spec_effort_not_for_model:
+  en: "The model %{model} does not take the effort %{effort} (it takes %{levels})"
+  ko: "모델 %{model}은 effort %{effort}를 받지 않는다 (받는 것: %{levels})"
 hub.spec_nothing:
   en: "nothing to change: give model, effort or permissionMode"
   ko: "바꿀 칸이 없다: model, effort, permissionMode 가운데 하나를 준다"

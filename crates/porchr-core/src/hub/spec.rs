@@ -7,7 +7,8 @@
 //!   맞댄다 (답 전에 물으면 CLI가 처음 보는 모델을 서버에서 확인하는 동안의 앞 모델을 알린다). 그동안 세션은 다음 턴을 열지 않는다
 //!   (잡아 두기: 질문은 기다렸다가 받고, 우편함 글은 그 뒤에 전한다)
 //! - 거절한 칸은 앞 값으로 되돌리고 `agent_spec rejected` (CLI의 글 그대로), 받아들였으면 `agent_spec applied` (알린 값과 맞대기)
-//! - 권한 모드 칸은 `session.permission_mode.set`과 같은 길로 (모델·effort 뒤에, 그것들이 거절돼도)
+//! - 권한 모드 칸은 `session.permission_mode.set`과 같은 길로 (모델·effort 뒤에, 그것들이 거절돼도). 모델·effort가 답 없이 기한을 다
+//!   썼으면 보내지 않는다 (남은 기한이 없다: 늦게 받은 CLI와 기록이 어긋나거나 끝난 claude를 다시 띄우지 않게)
 //! - 세션마다 하나씩 (`mode_lock`, 권한 모드 바꾸기와 같이): 두 클라이언트가 같이 불러도 보내기와 묻기가 섞이지 않는다
 
 use super::{rpc_err, Hub};
@@ -70,6 +71,7 @@ impl Hub {
         let mode_before = || s.cli_mode().or_else(|| s.permission_mode().0);
         // 모델·effort가 거절돼도 권한 모드 칸은 보낸다 (requested에 든 칸은 모두 결과 이벤트가 있게). RPC는 먼저 난 오류
         let mut failed: Option<RpcError> = None;
+        let mut unanswered = false;
         if p.model.is_some() || p.effort.is_some() {
             let sending = {
                 let _prompt = s.prompt_lock.lock().unwrap();
@@ -121,7 +123,10 @@ impl Hub {
                 }
                 match outcome {
                     Ok(reported) => result.reported = reported,
-                    Err(e) => failed = Some(e),
+                    Err(e) => {
+                        unanswered = e.code == code::AGENT_NO_ANSWER;
+                        failed = Some(e);
+                    }
                 }
             }
         } else {
@@ -131,7 +136,16 @@ impl Hub {
                 ..spec_event(SpecPhase::Requested, requested)
             }));
         }
-        if let Some(mode) = p.permission_mode {
+        let rejected_mode = |why: String| {
+            s.emit(EventBody::AgentSpec(AgentSpecChanged {
+                failed: vec!["permission_mode".into()],
+                error: Some(why),
+                ..spec_event(SpecPhase::Rejected, SpecValues { permission_mode: mode_before(), ..Default::default() })
+            }));
+        };
+        if let (Some(_), true) = (&p.permission_mode, unanswered) {
+            rejected_mode(t!("hub.spec_mode_not_sent").into_owned());
+        } else if let Some(mode) = p.permission_mode {
             match self.permission_mode_set_locked(s, Some(mode.clone()), by, deadline).await {
                 Ok(r) => {
                     s.emit(EventBody::AgentSpec(AgentSpecChanged {
@@ -141,11 +155,7 @@ impl Hub {
                     result.permission_mode = Some(r);
                 }
                 Err(e) => {
-                    s.emit(EventBody::AgentSpec(AgentSpecChanged {
-                        failed: vec!["permission_mode".into()],
-                        error: Some(e.message.clone()),
-                        ..spec_event(SpecPhase::Rejected, SpecValues { permission_mode: mode_before(), ..Default::default() })
-                    }));
+                    rejected_mode(e.message.clone());
                     failed.get_or_insert(e);
                 }
             }
@@ -803,6 +813,30 @@ mod tests {
         assert_eq!(ev.iter().map(|e| e.phase).collect::<Vec<_>>(), [SpecPhase::Requested, SpecPhase::Rejected, SpecPhase::Applied]);
         assert_eq!(ev[1].failed, ["model"]);
         assert_eq!(ev[2].reported.as_ref().and_then(|r| r.permission_mode.as_deref()), Some("acceptEdits"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 모델·effort가 답 없이 기한을 다 썼으면 권한 모드 칸은 보내지 않는다 (기한이 없다: 늦게 받은 CLI와 기록이 어긋나거나 끝난
+    /// claude를 다시 띄우지 않게). 그 칸은 보내지 않았다는 글로 rejected, 권한 모드는 그대로
+    #[tokio::test(start_paused = true)]
+    async fn no_answer_to_the_model_leaves_the_permission_mode_field_unsent() {
+        let (agent, _, hub, root) = setup("");
+        let s = new_session(&hub, &root);
+        let ui = Author::user(None);
+        hub.prompt(&s, "질문".into(), &ui).unwrap();
+        turn_end(&agent, 0);
+        let mode = s.permission_mode().0;
+        agent.hang.store(true, Ordering::SeqCst);
+        let mut p = set(&s, Some("opus"), None);
+        p.permission_mode = Some("acceptEdits".into());
+        assert_eq!(hub.spec_set(&s, p, &ui).await.unwrap_err().code, code::AGENT_NO_ANSWER);
+        assert!(!agent.calls().iter().any(|c| matches!(c, ControlRequest::SetPermissionMode { .. })), "권한 모드는 보내지 않는다: {:?}", agent.calls());
+        let ev = spec_events(&s);
+        assert_eq!(ev.iter().map(|e| e.phase).collect::<Vec<_>>(), [SpecPhase::Requested, SpecPhase::Rejected]);
+        assert_eq!(ev[1].failed, ["permission_mode"]);
+        assert!(ev[1].error.as_deref().is_some_and(|e| e.starts_with("not sent") || e.starts_with("보내지 않았다")), "{:?}", ev[1].error);
+        assert_eq!(ev[1].spec.permission_mode, s.cli_mode(), "그 CLI의 지금 모드");
+        assert_eq!((s.permission_mode().0, s.cli_mode().as_deref()), (mode, Some("default")), "권한 모드는 그대로");
         std::fs::remove_dir_all(root).unwrap();
     }
 

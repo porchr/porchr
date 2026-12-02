@@ -288,6 +288,9 @@ hub.spec_refused:
 hub.spec_no_answer:
   en: "the agent did not answer the %{what} change (the session keeps the new value; it is passed at the next launch)"
   ko: "에이전트가 %{what} 바꾸기에 답하지 않았다 (세션에는 바꾼 값이 남고 다음에 띄울 때 넘긴다)"
+hub.spec_mode_not_sent:
+  en: "not sent: the agent did not answer the model or effort change"
+  ko: "보내지 않았다: 에이전트가 모델·effort 바꾸기에 답하지 않았다"
 hub.spec_send_failed:
   en: "session %{id}: the model or effort changed during the turn was not applied: %{error}"
   ko: "세션 %{id}: 턴 중에 바꾼 모델·effort를 적용하지 못했다: %{error}"

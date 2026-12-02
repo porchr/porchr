@@ -55,7 +55,8 @@ pub mod method {
     /// 떠 있지 않으면(띄우기 전, 닫힘) 보내지 않고 다음에 띄울 때 실행 인자로, 쉬는 중이면 바로 보내고 답을 기다린다, 턴이 도는 중이면 그 턴이
     /// 끝난 뒤 다음 질문보다 먼저 보낸다 (`spec.pending`, 한 턴이 한 spec으로 돌게). Claude는 `set_model` → `apply_flag_settings
     /// {"effortLevel"}` → `get_settings` 한 번이고, 모델을 바꾸면 effort가 그 모델 기본값으로 바뀌거나 잘릴 수 있어 spec의 effort를 다시 보낸다.
-    /// 권한 모드는 `session.permission_mode.set`과 같은 길로 바로 간다. 바로 보낸 것을 에이전트가 거절하면 spec을 앞 값으로 되돌리고
+    /// 권한 모드는 `session.permission_mode.set`과 같은 길로 바로 간다 (모델·effort 뒤에, 그것들이 거절돼도. 답 없이 기한을 다 썼으면
+    /// 보내지 않고 `agent_spec rejected`의 `failed`에 `permission_mode`). 바로 보낸 것을 에이전트가 거절하면 spec을 앞 값으로 되돌리고
     /// `AGENT_REFUSED`(CLI의 글 그대로). 받아들였지만 알린 값이 다르면 spec은 그대로 두고 `spec.modelDiffers`·`effortDiffers`.
     /// 대화에는 `agent_spec` 이벤트가 남는다. 설정 파일은 고치지 않는다.
     /// params: [`SpecSetParams`], result: [`SpecSetResult`]

@@ -30,7 +30,9 @@
 - 모델·effort는 진짜(Claude Code 2.1.33x)처럼: `--model`은 initialize 답 `models[]`의 `value`를 `resolvedModel`로 풀고,
   `--model`·제어 요청 `set_model`·`/model 값`으로 정한 모델은 get_settings `applied.model`과 그 뒤 init의 `model`이 된다 (정하지 않으면
   녹화의 첫 init). `set_model {model}`은 푼 모델로 `{"model"}` 답, 목록에 없으면 `Model '…' not found`(`not_found`) 오류,
-  model이 없으면 기본(`default`)으로. `apply_flag_settings {settings}`는 늘 success(답 본문 없음)이고 `effortLevel`이 아는 단계면
+  model이 없으면 기본(`default`)으로. 이 프로세스가 턴을 끝낸 뒤의 `set_model`은 답보다 먼저 `/model` 로컬 명령 기록 줄을 낸다
+  (`isReplay`, `local_command_run {"command":"model","args":<보낸 이름>}`, 글 ``<local-command-stdout>Set model to `<이름> (<푼 id>)`</local-command-stdout>``).
+  `apply_flag_settings {settings}`는 늘 success(답 본문 없음)이고 `effortLevel`이 아는 단계면
   고른 effort를, null이면 고른 것을 지우고(기본), 모르는 단계는 무시한다. settings가 객체가 아니면 오류.
   알리는 effort(`applied.effort`)는 고른 effort를 지금 모델에 맞춘 것: 모델이 effort를 지원하지 않으면 null,
   그 모델의 `supportedEffortLevels`에 없는 단계는 그 아래 단계로 (진짜 sonnet-4-6의 xhigh → high)
@@ -204,6 +206,8 @@ def out(m):
         m = {**m, "model": CUR_MODEL[0]}
     if m.get("type") == "result" and not m.get("is_error") and isinstance(m.get("result"), str):
         record_reply(m["result"])
+    if m.get("type") == "result":
+        TURNED[0] = True
     line = json.dumps(m, ensure_ascii=False)
     # 세션 제목 답은 다른 스레드가 쓴다 (stdin_reader): 줄이 섞이지 않게
     with OUT_LOCK:
@@ -660,6 +664,8 @@ def set_name(title):
 
 # 모델: 정한 모델 (--model·set_model·/model, 푼 이름). None이면 녹화의 첫 init (MODEL)
 CUR_MODEL = [None]
+# 이 프로세스가 턴을 끝낸 적이 있나 (첫 턴 뒤의 set_model은 /model 기록을 남긴다)
+TURNED = [False]
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
 
@@ -725,6 +731,13 @@ def control(m):
                                                           "error_code": "not_found", "model": current_model()}})
         else:
             CUR_MODEL[0] = resolved
+            # 진짜(2.1.334)처럼 첫 턴 뒤면 /model 로컬 명령 기록: 그 출력을 되돌림 줄로 답보다 먼저 (다음 사용자 글 앞에 붙어 모델에게 간다)
+            if TURNED[0]:
+                said = f"{name} ({resolved})" if name != resolved else resolved
+                out({"type": "user", "message": {"role": "user", "content": f"<local-command-stdout>Set model to `{said}`</local-command-stdout>"},
+                     "session_id": "fake", "parent_tool_use_id": None, "uuid": str(uuid.uuid4()),
+                     "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), "isReplay": True,
+                     "local_command_run": {"command": "model", "args": name}})
             reply_ok(m, {"model": resolved})
     elif sub == "apply_flag_settings":
         settings = req.get("settings")

@@ -3167,9 +3167,19 @@ assert r["reported"] == {"model": "claude-sonnet-5-5", "effort": "low"}, r' "$OU
 [ "$(spec_seq "$SP3" | awk '{print $(NF-2), $(NF-1), $NF}')" = "set_model=sonnet apply_flag_settings=low get_settings" ] || fail "set_model → spec의 effort → get_settings 한 번: $(spec_seq "$SP3")"
 spec_evs "$SP3" | tail -2 | head -1 | grep -qF '"delivery":"now"' || fail "requested의 delivery now: $(spec_evs "$SP3")"
 same "$(spec_evs "$SP3" | tail -1)" '{"phase":"applied","spec":{"model":"sonnet","effort":"low"},"reported":{"model":"claude-sonnet-5-5","effort":"low"}}' || fail "agent_spec applied (보낸 값과 알린 값): $(spec_evs "$SP3" | tail -1)"
+# 첫 턴 뒤의 set_model은 Claude Code가 /model 로컬 명령으로 기록한다 (다음 사용자 글 앞에 붙어 모델에게 간다): 그 되돌림 줄은 그대로 보인다
+"$BIN" events "$SP3" > "$TMP/spec-model-record.jsonl"
+python3 -I - "$TMP/spec-model-record.jsonl" <<'PY' || fail "/model 기록 줄은 agent_output cli_text로 그대로: $(grep -c agent_output "$TMP/spec-model-record.jsonl")"
+import json, sys
+outs = [e["payload"] for e in map(json.loads, open(sys.argv[1])) if e["kind"] == "agent_output"]
+rec = [o for o in outs if "Set model to" in (o.get("text") or "")]
+assert len(rec) == 1, outs
+assert rec[0]["kind"] == "cli_text" and rec[0]["text"] == "<local-command-stdout>Set model to `sonnet (claude-sonnet-5-5)`</local-command-stdout>", rec
+assert rec[0]["raw"]["local_command_run"] == {"command": "model", "args": "sonnet"}, rec
+PY
 spec_set "{\"sessionId\":\"$SP3\",\"effort\":\"high\"}" > /dev/null || fail "effort만 바꾸기"
 [ "$(spec_seq "$SP3" | awk '{print $(NF-2), $(NF-1), $NF}')" = "get_settings apply_flag_settings=high get_settings" ] || fail "effort만이면 set_model 없이: $(spec_seq "$SP3")"
-pass "spec.set: 쉬면 바로 set_model → apply_flag_settings → get_settings (모델을 바꾸면 effort도 다시), effort만이면 set_model 없이"
+pass "spec.set: 쉬면 바로 set_model → apply_flag_settings → get_settings (모델을 바꾸면 effort도 다시), effort만이면 set_model 없이, 첫 턴 뒤 /model 기록은 그대로 보인다"
 
 # ⑥ 거절: CLI의 글 그대로 AGENT_REFUSED, spec을 앞 값으로 되돌리고 rejected. 그 모델이 받지 않는 effort는 BAD_SPEC. 모델을 바꿔
 #    effort가 잘렸으면 spec은 그대로 effortDiffers

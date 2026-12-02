@@ -2601,6 +2601,24 @@ mod tests {
         assert!(one(&mut n, echo).is_empty());
     }
 
+    /// 첫 턴 뒤의 `set_model`(spec 바꾸기)은 Claude Code가 `/model` 로컬 명령으로 기록하고 그 출력을 되돌림 줄로 낸다 (실제 claude
+    /// 2.1.334에서 받은 모양). 그 글은 다음 사용자 글 앞에 붙어 모델에게 가니 porchr가 보낸 글의 되돌림으로 먹지 않고 그대로 보인다
+    #[test]
+    fn the_model_record_set_model_leaves_stays_visible() {
+        use porchr_proto::AgentOutputKind as K;
+        let mut n = norm();
+        note_sent(&n.sent, "Reply with just: done");
+        let stdout = "<local-command-stdout>Set model to `sonnet (claude-sonnet-5-5)`</local-command-stdout>";
+        let line = json!({"type": "user", "message": {"role": "user", "content": stdout}, "session_id": "s", "parent_tool_use_id": null, "uuid": "af4e2a59", "timestamp": "2026-12-02T12:19:11.248Z", "isReplay": true, "local_command_run": {"command": "model", "args": "sonnet"}});
+        let evs = one(&mut n, line);
+        let [B::AgentOutput(a)] = evs.as_slice() else { panic!("{evs:?}") };
+        assert_eq!((a.kind, a.text.as_deref()), (K::CliText, Some(stdout)));
+        assert_eq!(a.raw["local_command_run"]["args"], "sonnet", "원래 줄 그대로");
+        let echo = json!({"type": "user", "message": {"role": "user", "content": "Reply with just: done"}, "session_id": "s", "parent_tool_use_id": null, "uuid": "u2", "isReplay": true});
+        assert!(one(&mut n, echo).is_empty(), "porchr가 보낸 글의 되돌림은 그대로 뺀다");
+        assert!(n.sent.lock().unwrap().queue.is_empty());
+    }
+
     /// 전에(인자 없이) 녹음한 `/compact`의 로컬 명령 출력 줄은 되돌림 표시가 붙어 있다. 그래도 보인다
     #[test]
     fn local_command_output_marked_as_replay_stays_visible() {

@@ -259,6 +259,15 @@ help.mcp.sub:
 help.mcp.no_board:
   en: "the context board is turned off ([board] enabled = false): no board tools or board instructions"
   ko: "맥락 보드를 껐다 ([board] enabled = false): 보드 도구·보드 안내 글이 없다"
+help.login:
+  en: "Run the agent CLI's login in this terminal (Claude Code: `claude auth login`; `/login` doesn't work inside porchr). The arguments after it go to that command as they are (`--email`, `--sso`, `--console`, see `claude auth login --help`). It uses this terminal's environment with the same rule as the claude the core starts (CLAUDE*, ANTHROPIC*, HERDR_*, ORCA_*, TMUX and TMUX_PANE are left out unless [claude] pass_env names them), so with the environment the core was started with, the login lands where porchr's claude reads it. It doesn't start the core"
+  ko: "에이전트 CLI의 로그인을 이 터미널에서 돌린다 (Claude Code: `claude auth login`. porchr 안의 `/login`은 되지 않는다). 뒤의 인자는 그 명령에 그대로 넘긴다 (`--email`, `--sso`, `--console`, `claude auth login --help`). 이 터미널의 환경에 코어가 claude를 띄울 때와 같은 규칙을 쓴다 (CLAUDE*·ANTHROPIC*·HERDR_*·ORCA_*·TMUX·TMUX_PANE은 [claude] pass_env에 적지 않으면 뺀다): 코어를 띄운 환경과 같으면 porchr의 claude가 읽는 자리에 로그인한다. 코어는 띄우지 않는다"
+help.login.agent:
+  en: "The agent whose CLI logs in (only claude for now)"
+  ko: "로그인할 에이전트 CLI (지금은 claude뿐)"
+help.login.args:
+  en: "Arguments for the agent CLI's login command, as they are"
+  ko: "에이전트 CLI 로그인 명령에 그대로 넘길 인자"
 help.ui:
   en: "Start the UI (runs porchr-ui and passes every argument through: `porchr ui [session] [--seq <n>] [--cwd <folder>] [--permission-mode <mode>] [--input show|hide] [--plugin <path>] [--screen <folder>] [--no-keymap] [--no-plugins]`, see `porchr-ui --help`)"
   ko: "UI를 띄운다 (porchr-ui를 실행한다. 인자는 모두 그대로 넘긴다: `porchr ui [세션] [--seq <n>] [--cwd <폴더>] [--permission-mode <모드>] [--input show|hide] [--plugin <경로>] [--screen <폴더>] [--no-keymap] [--no-plugins]`, `porchr-ui --help`)"
@@ -301,6 +310,24 @@ cli.ui.missing:
   en: "porchr-ui is not installed. The install script installs it too (cargo install porchr installs only the core)"
   ko: "porchr-ui가 없다. 설치 스크립트로 설치하면 같이 깔린다 (cargo install porchr는 코어만 깐다)"
 cli.ui.exec_failed:
+  en: "could not run %{bin}: %{error}"
+  ko: "%{bin} 를 실행하지 못했다: %{error}"
+cli.login.run:
+  en: "running %{command}"
+  ko: "%{command} 를 띄운다"
+cli.login.run_removed:
+  en: "running %{command} (without %{names}: the same rule as when the core starts claude)"
+  ko: "%{command} 를 띄운다 (%{names} 는 빼고: 코어가 claude를 띄울 때와 같은 규칙)"
+cli.login.config_unreadable:
+  en: "could not read the config file, so running without [claude] pass_env (as the core does): %{error}"
+  ko: "설정 파일을 읽지 못해 [claude] pass_env 없이 띄운다 (코어도 그렇게 띄운다): %{error}"
+cli.login.unknown_agent:
+  en: "no login for agent %{agent} (only claude)"
+  ko: "%{agent} 에이전트의 로그인은 없다 (claude뿐)"
+cli.login.missing:
+  en: "%{bin} not found: install Claude Code (or set PORCHR_CLAUDE_BIN)"
+  ko: "%{bin} 를 찾지 못했다: Claude Code를 깔아야 한다 (또는 PORCHR_CLAUDE_BIN)"
+cli.login.exec_failed:
   en: "could not run %{bin}: %{error}"
   ko: "%{bin} 를 실행하지 못했다: %{error}"
 cli.index_open_failed:

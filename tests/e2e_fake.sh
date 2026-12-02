@@ -15,6 +15,7 @@
 #       멈춘 턴 되감기(porchr#27: allowRewind로 멈춘 턴의 글을 되돌리는 조건, rewind_conversation 대상, turn_rewound, 되감지 못하면 그대로)
 #       세션별 토큰(porchr#28: 턴마다 model_usage_since_last_result를 더한다, turn_ended·session.json·SessionInfo, 다시 띄우기, 옛 세션 채우기, 옛 CLI)
 #       질문에 붙인 그림(porchr#30: 세션 폴더 images/, 기록의 resource_link, claude에 base64 그림 블록, 원본 그대로, 되돌림, 받을 수 없는 그림, CLI --image)
+#       로그인(porchr#6: porchr login은 claude auth login을 그대로, 같은 환경 규칙·pass_env, 종료 코드, 코어를 띄우지 않음)
 # 섞인 세션(옛 porchr로 쓰고 새 porchr로 이어가기)은 PORCHR_OLD_BIN=<옛 판 porchr 바이너리>일 때만 (이름이 porchr여야 데몬을 띄운다)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
 set -euo pipefail
@@ -2991,6 +2992,50 @@ pass "질문에 붙인 그림: 세션 폴더 images/<n>에 바이트 그대로(�
 "$BIN" stop > /dev/null
 unset PORCHR_FAKE_PROMPT_LOG PORCHR_FAKE_OUT_LOG PORCHR_FAKE_REPLAY_REENCODE
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$STATE_BEFORE_IMG"
+
+# --- 로그인 (porchr#6): porchr login은 Claude Code의 `claude auth login`을 이 터미널에서 그대로 띄운다 (인자도 그대로). 환경은 코어가 띄우는
+#     claude와 같은 규칙 (CLAUDE*·ANTHROPIC*·HERDR_*·ORCA_*·TMUX·TMUX_PANE은 빼고 [claude] pass_env는 넘긴다: 같은 로그인 자리에 쓰게).
+#     표준 입출력은 이 터미널 그대로, 종료 코드도 그대로, 코어는 띄우지 않는다. 가짜 claude는 auth login이면 한 줄을 읽고 fail이면 1로 끝난다 ---
+cp "$PORCHR_CONFIG" "$TMP/config-before-login.toml"
+LG_ARGV="$TMP/argv-login.log" LG_ENV="$TMP/env-login.log"
+: > "$LG_ARGV"; : > "$LG_ENV"
+grep -q "꺼져 있음" <<<"$("$BIN" status)" || fail "로그인 장면 앞: 코어가 꺼져 있어야 한다"
+code=0
+printf 'ok\n' | PORCHR_FAKE_ARGV_LOG="$LG_ARGV" PORCHR_FAKE_ENV_LOG="$LG_ENV" "$BIN" login --email a@b.c > "$TMP/login.out" 2> "$TMP/login.err" || code=$?
+[ "$code" = 0 ] || fail "porchr login이 0으로 끝나야 한다 ($code): $(cat "$TMP/login.err")"
+grep -qF 'FAKE-LOGIN ["--email", "a@b.c"]' "$TMP/login.out" || fail "claude auth login의 출력이 그대로 (인자도 그대로): $(cat "$TMP/login.out")"
+grep -qF 'Login successful.' "$TMP/login.out" || fail "claude가 읽은 줄은 이 터미널의 표준 입력"
+[ "$(tail -1 "$LG_ARGV")" = '["auth", "login", "--email", "a@b.c"]' ] || fail "claude에 auth login과 사용자 인자만: $(tail -1 "$LG_ARGV")"
+[ "$(tail -1 "$LG_ENV")" = '[]' ] || fail "코어가 claude에 넘기지 않는 환경 변수는 로그인에도 넘기지 않는다: $(tail -1 "$LG_ENV")"
+grep -qF "auth login --email a@b.c" "$TMP/login.err" || fail "무엇을 띄우는지 표준 에러에 한 줄: $(cat "$TMP/login.err")"
+grep -qF "ANTHROPIC_API_KEY" "$TMP/login.err" || fail "뺀 환경 변수 이름도 그 줄에: $(cat "$TMP/login.err")"
+grep -q "꺼져 있음" <<<"$("$BIN" status)" || fail "porchr login은 코어를 띄우지 않는다"
+pass "porchr login: claude auth login을 이 터미널에서 (인자·입출력·종료 코드 그대로, 코어가 claude를 띄울 때와 같은 환경 규칙, 띄우는 명령과 뺀 이름을 한 줄), 코어는 띄우지 않는다"
+printf "$KO"'[claude]\npass_env = ["CLAUDE_CONFIG_DIR"]\n' > "$PORCHR_CONFIG"
+printf 'ok\n' | PORCHR_FAKE_ARGV_LOG="$LG_ARGV" PORCHR_FAKE_ENV_LOG="$LG_ENV" "$BIN" login > /dev/null 2>&1 || fail "pass_env가 있는 porchr login"
+[ "$(tail -1 "$LG_ENV")" = '["CLAUDE_CONFIG_DIR"]' ] || fail "[claude] pass_env로 넘긴 이름은 로그인에도 넘긴다: $(tail -1 "$LG_ENV")"
+printf "$KO"'[claude]\nnope = 1\n' > "$PORCHR_CONFIG"
+printf 'ok\n' | PORCHR_FAKE_ARGV_LOG="$LG_ARGV" PORCHR_FAKE_ENV_LOG="$LG_ENV" "$BIN" login > /dev/null 2> "$TMP/login.err" || fail "설정 파일을 읽지 못해도 로그인은 띄운다: $(cat "$TMP/login.err")"
+[ "$(tail -1 "$LG_ENV")" = '[]' ] || fail "설정 파일을 읽지 못하면 코어처럼 pass_env 없이: $(tail -1 "$LG_ENV")"
+grep -q "pass_env" "$TMP/login.err" || fail "설정 파일을 읽지 못한 것을 알린다: $(cat "$TMP/login.err")"
+cp "$TMP/config-before-login.toml" "$PORCHR_CONFIG"
+pass "porchr login: [claude] pass_env로 넘긴 이름은 넘긴다, 설정 파일을 읽지 못하면 코어처럼 pass_env 없이 띄우고 알린다"
+code=0
+printf 'fail\n' | PORCHR_FAKE_ARGV_LOG="$LG_ARGV" "$BIN" login > /dev/null 2> "$TMP/login.err" || code=$?
+[ "$code" = 1 ] || fail "claude auth login의 종료 코드를 그대로 ($code)"
+grep -qF "Login failed." "$TMP/login.err" || fail "claude의 표준 에러도 그대로: $(cat "$TMP/login.err")"
+n="$(wc -l < "$LG_ARGV")"
+code=0
+"$BIN" login --agent nope > /dev/null 2> "$TMP/login.err" < /dev/null || code=$?
+[ "$code" != 0 ] || fail "모르는 에이전트는 오류"
+grep -q "nope" "$TMP/login.err" || fail "모르는 에이전트 이름을 알린다: $(cat "$TMP/login.err")"
+[ "$(wc -l < "$LG_ARGV")" = "$n" ] || fail "모르는 에이전트면 claude를 띄우지 않는다"
+code=0
+PORCHR_CLAUDE_BIN="$TMP/no-such-claude" "$BIN" login > /dev/null 2> "$TMP/login.err" < /dev/null || code=$?
+[ "$code" != 0 ] || fail "claude가 없으면 오류"
+grep -q "no-such-claude" "$TMP/login.err" || fail "claude가 없으면 찾은 이름을 알린다: $(cat "$TMP/login.err")"
+grep -q "꺼져 있음" <<<"$("$BIN" status)" || fail "porchr login은 코어를 띄우지 않는다 (실패해도)"
+pass "porchr login: claude의 종료 코드·표준 에러 그대로, 모르는 에이전트·claude가 없으면 알린다"
 
 E2E_PASSED=1
 echo "PASS"

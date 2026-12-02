@@ -93,6 +93,12 @@ enum Cmd {
         // 이 세션(main)의 sub로 만든다
         #[arg(long, value_name = "SESSION", help = t!("help.new.parent").into_owned())]
         parent: Option<String>,
+        // 이 세션의 에이전트에 넘길 모델 (그 CLI가 받는 이름: Claude `--model`). 안 주면 설정 파일 default_model → 없음(그 CLI 설정)
+        #[arg(long, conflicts_with = "agent_session", help = t!("help.new.model").into_owned())]
+        model: Option<String>,
+        // 이 세션의 에이전트에 넘길 effort (Claude low, medium, high, xhigh, max). 안 주면 설정 파일 default_effort → 없음
+        #[arg(long, conflicts_with = "agent_session", help = t!("help.new.effort").into_owned())]
+        effort: Option<String>,
         // porchr 밖의 에이전트 세션을 이어받는다: id나 그 CLI가 그 이름으로 여는 이름. 폴더는 그 세션을 시작한 폴더
         #[arg(long, value_name = "ID|NAME", conflicts_with = "parent", help = t!("help.new.agent_session").into_owned())]
         agent_session: Option<String>,
@@ -420,7 +426,7 @@ async fn run(cli: Cli) -> Result<()> {
             println!("{}", r.session_id);
             Ok(())
         }
-        Cmd::New { cwd, agent, permission_mode, parent, .. } => {
+        Cmd::New { cwd, agent, permission_mode, parent, model, effort, .. } => {
             let cwd = cwd.unwrap_or_else(|| PathBuf::from("."));
             let cwd = fs::canonicalize(&cwd).with_context(|| t!("cli.no_folder", path = cwd.display()))?;
             let mut c = Client::connect(&paths, true).await?;
@@ -430,8 +436,8 @@ async fn run(cli: Cli) -> Result<()> {
                     cwd: cwd.to_string_lossy().into_owned(),
                     permission_mode,
                     parent_session_id: parent,
-                    model: None,
-                    effort: None,
+                    model,
+                    effort,
                 })
                 .await?;
             println!("{}", r.session_id);

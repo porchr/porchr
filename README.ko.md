@@ -89,6 +89,8 @@ notify = "osc9"                      # bell(기본) · osc9 · osc777 · off
 
 porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 플러그인 뒤에 읽는다.
 
+터미널(Ghostty)과 tmux에 넣으면 좋은 줄(tmux 안 그림·알림·Cmd+V 화면 갈무리·링크, Shift+Enter 줄바꿈 등)은 한 표로 모아 두었다: [porchr-ui README "추천 설정 한눈에"](https://github.com/porchr/porchr-ui/blob/main/README.ko.md#추천-설정-한눈에). porchr는 이 설정들을 고치지 않는다.
+
 ## 코어가 하는 것
 
 - **세션:** 세션마다 에이전트 프로세스 하나를 코어가 쥔다. UI와 CLI는 Unix 소켓에 JSON-RPC로 붙고, JSON Schema는 `schema/`에 있다 (설명은 코드의 doc 주석에서 뽑아 한국어다). 클라이언트는 모두 같은 자격이다: porchr-ui, CLI, `porchr mcp`가 같은 프로토콜을 쓴다

@@ -583,6 +583,42 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// `/clear`로 가른 새 세션은 목록에 나오는 그때 이미 보낼 spec을 잡아 둔다: 가르자마자 다른 클라이언트가 새 세션에 질문해도
+    /// 그 턴은 spec 답 뒤에 열린다 (앞 모델로 턴을 열고 그 턴 중에 모델을 보내지 않게)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_prompt_right_after_the_split_waits_for_the_moved_spec() {
+        let (agent, _, hub, root) = setup("");
+        let s = new_session(&hub, &root);
+        let ui = Author::user(None);
+        hub.prompt(&s, "질문".into(), &ui).unwrap();
+        turn_end(&agent, 0);
+        hub.prompt(&s, "/clear".into(), &ui).unwrap();
+        hub.spec_set(&s, set(&s, Some("opus"), None), &ui).await.unwrap();
+        *agent.delay.lock().unwrap() = Duration::from_millis(60);
+        let new_id = uuid::Uuid::new_v4().to_string();
+        // 다른 클라이언트: 새 세션이 목록에 나오자마자 질문한다
+        let (h, id, ui2) = (hub.clone(), new_id.clone(), ui.clone());
+        let asker = tokio::spawn(async move {
+            let b = loop {
+                if let Ok(b) = h.resolve(&id) {
+                    break b;
+                }
+                std::hint::spin_loop();
+            };
+            h.prompt_after_spec(&b, "다음".into(), &[], &ui2).await
+        });
+        agent.sink(0).conversation(&new_id, Some("clear"));
+        turn_end(&agent, 0);
+        asker.await.unwrap().unwrap();
+        let b = hub.resolve(&new_id).unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(sent(&agent), ["model=opus", "settings"]);
+        let kinds: Vec<&str> = b.read_after(0).unwrap().iter().map(|e| e.body.kind()).filter(|k| ["agent_spec", "user_message_chunk"].contains(k)).collect();
+        assert_eq!(kinds, ["agent_spec", "user_message_chunk"], "spec 답(applied) 뒤에 질문");
+        assert!(b.state().in_turn(), "그 질문의 턴은 돈다 (spec 답이 쉼으로 바꾸지 않는다): {:?}", b.state());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// 턴 중에 바꾼 뒤 claude가 끝나면(죽거나 세션을 닫아) 턴 끝에 보낼 것은 지운다: 다음에 띄울 때 실행 인자로 간다
     #[tokio::test]
     async fn pending_is_dropped_when_the_process_exits() {

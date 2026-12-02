@@ -1254,13 +1254,17 @@ impl Hub {
 
     /// 에이전트가 새 대화(`new_id`)를 열었다: 그 턴 끝에서 같은 폴더의 새 세션으로 가른다. `/clear` 턴은 통째로 앞 세션에
     /// 남았다. 새 세션의 id는 에이전트의 새 대화 id이고, 폴더·에이전트·권한 모드를 이어받고, 도는 프로세스가 넘어간다.
-    /// 가를 수 없으면(이미 있는 id, 세션 id로 쓸 수 없는 글, 폴더를 못 만들었다) 앞 세션에 그 대화 id만 적는다 (다음에 띄우면 그것으로 이어간다)
-    pub(crate) fn split(&self, sink: &crate::route::ProcessSink, old: &Arc<Session>, new_id: &str, trigger: Option<&str>) {
+    /// 가를 수 없으면(이미 있는 id, 세션 id로 쓸 수 없는 글, 폴더를 못 만들었다) 앞 세션에 그 대화 id만 적는다 (다음에 띄우면 그것으로 이어간다).
+    /// 그 턴에 바꾼 spec(턴 끝에 보낼 것)은 프로세스가 붙은 세션(가른 새 세션, 가르지 못했으면 앞 세션)에서 [`Self::spec_plan`]을
+    /// 그 세션의 질문 잠금 안에서 정해 돌려준다 (`hold`면 잡아 둔다): 잠금을 놓은 뒤 온 질문이 앞 spec으로 턴을 열지 않게.
+    /// 부르는 쪽(route)은 앞 세션의 질문 잠금을 쥐고 있다
+    pub(crate) fn split(&self, sink: &crate::route::ProcessSink, old: &Arc<Session>, new_id: &str, trigger: Option<&str>, hold: bool) -> Option<Option<u64>> {
         let keep = |why: String| {
             plog!("{}", t!("hub.split_skipped", id = old.id, agent_id = new_id, why = why));
             old.set_agent_session_id(new_id);
             // 새 대화는 그 프로세스가 처음부터 쓴다 (기록 길이를 앞 대화의 것으로 두지 않는다)
             old.set_record_mark(Some(0));
+            self.spec_plan(old, hold)
         };
         if !crate::board::is_session_id(new_id) {
             return keep(t!("hub.split_bad_id").into_owned());
@@ -1374,16 +1378,20 @@ impl Hub {
         // 턴 끝에 보낼 spec은 프로세스를 따라간다 (route가 가른 뒤 새 세션에 보낸다). 같은 프로세스가 알린 모델·effort도 넘긴다.
         // 앞 세션에는 남기지 않는다: 그 세션의 다음 프로세스는 spec으로 띄운다
         let pending = old.take_spec_pending();
-        match process {
+        let spec = match process {
             Some(p) => {
                 new.adopt_process(p);
                 new.carry_reported_from(old);
                 if let Some(pending) = pending {
                     new.add_spec_pending(pending);
                 }
+                self.spec_plan(&new, hold)
             }
-            None => new.set_state(SessionState::Exited),
-        }
+            None => {
+                new.set_state(SessionState::Exited);
+                None
+            }
+        };
         drop(_new_prompt);
         sink.set_target(new.clone());
         let _ = self.changes_tx.send(SessionChange::Updated(Box::new(new.info())));
@@ -1399,6 +1407,7 @@ impl Hub {
             old.set_state(SessionState::Exited);
         }
         plog!("{}", t!("hub.split", old = old.id, new = new.id, trigger = trigger.unwrap_or("-")));
+        spec
     }
 
     /// 권한 요청에 답한다. 여러 클라이언트가 붙어 있으면 먼저 답한 쪽이 이긴다

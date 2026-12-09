@@ -975,11 +975,19 @@ impl Hub {
                 None
             };
             // 이어가기면 세션 안에서 바꾼 모드를 잇는다 (출처 `agent`). 처음 띄우는 대화는 정한 모드로. 띄우는 인자가 받지 않는
-            // 이름이면(CLI가 모르는 새 모드를 알렸다) 정한 모드로: 그 모드로는 띄우지 못하고, 못 뜬 프로세스는 모드를 다시 알리지 않는다
-            let changed = s
-                .changed_permission_mode(|m| adapter.canonical_permission_mode(m))
-                .map(|m| adapter.launch_permission_mode(&m))
-                .filter(|m| adapter.permission_modes().contains(&m.as_str()));
+            // 이름이면(CLI가 모르는 새 모드를 알렸다) 정한 모드로: 그 모드로는 띄우지 못하고, 못 뜬 프로세스는 모드를 다시 알리지 않는다.
+            // 정한 모드가 없는 세션은 CLI가 대화 기록에서 모드를 이으니, 기록에서 이어질 모드와 다를 때만 (턴 없이 바꾼 모드)
+            let resumed = match &way {
+                pair::Launch::New(_) => None,
+                pair::Launch::Resume(c) => Some(c.as_str()),
+                pair::Launch::Fork { from, .. } => Some(from.as_str()),
+            };
+            let changed = match (&decided, s.permission_mode().0, resumed) {
+                (None, None, Some(c)) => s.unrecorded_permission_mode(adapter.record_permission_mode(&scope, c, &s.cwd).as_deref()),
+                _ => s.changed_permission_mode(|m| adapter.canonical_permission_mode(m)),
+            }
+            .map(|m| adapter.launch_permission_mode(&m))
+            .filter(|m| adapter.permission_modes().contains(&m.as_str()));
             let (permission_mode, permission_origin) = match (&decided, &changed) {
                 (Some(m), _) => (Some(m.mode.clone()), Some(m.origin)),
                 (None, Some(m)) => (Some(m.clone()), Some(porchr_proto::ValueOrigin::Agent)),
@@ -2616,6 +2624,8 @@ mod tests {
     struct Captured {
         sinks: Mutex<Vec<Arc<dyn crate::adapter::AgentSink>>>,
         specs: Mutex<Vec<SpawnSpec>>,
+        /// 대화 기록에서 이어질 권한 모드 (`record_permission_mode`의 답, 없으면 모름)
+        record_mode: Mutex<Option<String>>,
     }
     impl Captured {
         fn sink(&self, i: usize) -> Arc<dyn crate::adapter::AgentSink> {
@@ -2655,6 +2665,9 @@ mod tests {
             self.specs.lock().unwrap().push(spec);
             self.sinks.lock().unwrap().push(sink);
             Ok(Box::new(NullProcess))
+        }
+        fn record_permission_mode(&self, _: &HistoryScope, _: &str, _: &std::path::Path) -> Option<String> {
+            self.record_mode.lock().unwrap().clone()
         }
     }
 
@@ -3224,6 +3237,52 @@ mod tests {
         assert_eq!(adapter.spec(1).permission_mode.as_deref(), Some("auto"), "설정이 바뀌어도 부모는 sub와 같은 모드로");
         hub.prompt(&other, "다른 main".into(), &Author::user(None)).unwrap();
         assert_eq!(adapter.spec(2).permission_mode.as_deref(), Some("manual"), "가족 밖의 main은 그때의 설정");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 정한 모드가 없는 세션: 처음에는 모드를 넘기지 않고, 이어 띄울 때 CLI가 마지막으로 알린 모드가 대화 기록에서 이어질 모드와 다를
+    /// 때만(턴 없이 바꾼 모드) 그 모드를 넘긴다 (출처 agent, 정한 모드는 어댑터에 주지 않는다). 같거나 기록의 모드를 모르면 넘기지 않는다.
+    /// 넘긴 모드를 세션에 정한 모드로 남기지 않는다
+    #[test]
+    fn an_undecided_session_resumes_with_a_mode_changed_without_a_turn() {
+        use porchr_proto::{SessionStatePatch, ValueOrigin};
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        let report = |i: usize, mode: &str| adapter.sink(i).event(EventBody::SessionState(SessionStatePatch { permission_mode: Some(mode.into()), ..Default::default() }));
+        let record = |mode: Option<&str>| *adapter.record_mode.lock().unwrap() = mode.map(String::from);
+        let launch = |i: usize, text: &str| {
+            hub.prompt(&a, text.into(), &Author::user(None)).unwrap();
+            let spec = adapter.spec(i);
+            (spec.resume, spec.permission_mode, spec.permission_origin, spec.chosen_permission_mode)
+        };
+        let end = |i: usize| {
+            turn_end(&adapter.sink(i), &a.id, None);
+            adapter.sink(i).exited(Some(0));
+        };
+        assert_eq!(launch(0, "첫"), (false, None, None, None), "정한 모드가 없으면 넘기지 않는다");
+        report(0, "manual");
+        end(0);
+        record(Some("manual"));
+        assert_eq!(launch(1, "둘"), (true, None, None, None), "알린 모드가 기록의 것과 같으면 넘기지 않는다 (CLI가 잇는다)");
+        report(1, "manual");
+        turn_end(&adapter.sink(1), &a.id, None);
+        report(1, "auto");
+        adapter.sink(1).exited(Some(0));
+        assert_eq!(launch(2, "셋"), (true, Some("auto".into()), Some(ValueOrigin::Agent), None), "턴 없이 바꾼 모드는 넘긴다");
+        report(2, "auto");
+        end(2);
+        record(Some("auto"));
+        assert_eq!(launch(3, "넷"), (true, None, None, None), "그 모드로 턴이 돌았으면 기록이 잇는다");
+        report(3, "manual");
+        adapter.sink(3).exited(Some(0));
+        record(None);
+        assert_eq!(launch(4, "다섯"), (true, None, None, None), "기록의 모드를 모르면 넘기지 않는다");
+        assert_eq!(a.permission_mode(), (None, None), "정한 모드로 남기지 않는다");
+        assert_eq!(store::read_meta(a.dir()).unwrap().permission_mode, None);
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

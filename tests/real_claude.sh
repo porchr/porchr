@@ -18,7 +18,8 @@
 #            set_model의 /model 기록 줄, 턴 중에 바꾸면 그 턴 끝에, 거절(모르는 모델)·막기(모르는 effort), 이어 띄울 때.
 #            실제로 API에 간 모델·effort를 대화 기록의 api-request 줄로 맞댄다
 #   mode     권한 모드: porchr mode의 다음 모드 차례·건너뛰기·모르는 모드·manual 이름, 이어 띄울 때(porchr가 바꾼 모드를 넘김 / 정한 모드가
-#            없으면 Claude Code가 대화 기록에서 이음), bypass로 정한 세션의 --allow-dangerously-skip-permissions
+#            없으면 Claude Code가 대화 기록에서 이음, 턴 없이 바꾼 모드는 기록에 없어 porchr가 넘김), bypass로 정한 세션의
+#            --allow-dangerously-skip-permissions
 #   title    세션 제목(generate_session_title: 답 모양, 짧은 질문의 null), rename_session이 ~/.claude/sessions/<pid>.json의 name과 대화 기록에
 #   files    @ 후보(file_suggestions)의 기준 폴더와 에이전트 셸의 cd
 #   history  porchr 밖 대화: 목록(agent-sessions), 다른 곳에서 열림(sessions/<pid>.json), fork 이어받기(export_conversation 앞 대화,
@@ -328,6 +329,20 @@ def cmd(args):
         print(json.dumps(pid_json(args[1]), ensure_ascii=False))
     elif c == "transcript":
         print(transcript(args[1]) or "")
+    elif c == "record_mode":
+        # Claude Code 대화 기록의 마지막 모드 줄 (글 질문 user 줄의 permissionMode, permission-mode 줄): --resume이 이을 모드
+        i = info(args[1])
+        path, mode = transcript(i.get("agentSessionId") or i["sessionId"]), None
+        for l in open(path, encoding="utf-8") if path else []:
+            if '"permissionMode"' not in l:
+                continue
+            d = json.loads(l)
+            if (d.get("type") == "user" and not d.get("isSidechain")) or d.get("type") == "permission-mode":
+                mode = d.get("permissionMode", mode)
+        print(json.dumps(mode))
+    elif c == "meta":
+        # 세션 메타 (session.json)
+        print(open(os.path.join(os.environ["PORCHR_STATE_DIR"], "sessions", info(args[1])["sessionId"], "session.json"), encoding="utf-8").read())
     elif c == "pending_perms":
         # 답하지 않은 권한 요청: 요청 id와 도구 입력의 명령 (탭으로 나눔, 명령이 없으면 도구 이름)
         evs = events(args[1])
@@ -465,6 +480,7 @@ scene_mode() {
   expect "모드를 주면 agent_spec이 남는다 (plan, manual)" '[p["spec"].get("permissionMode") for p in j if p["phase"] == "applied"] == ["plan", "manual"]' "$(rc payloads "$A" agent_spec)"
 
   # 정한 모드가 없는 세션: porchr는 --permission-mode를 넘기지 않는다. 세션 안에서 바꾼 모드는 Claude Code가 이어 띄울 때 대화 기록에서 잇는다
+  # (턴 없이 바꾼 모드만 porchr가 넘긴다)
   B="$("$BIN" new --cwd "$D/b")"
   OUT="$(ask "$B" "Reply with exactly one word: kiwi")"
   answer_is "$OUT" kiwi || bad "정한 모드 없는 세션의 첫 턴: $OUT"
@@ -478,14 +494,18 @@ scene_mode() {
   OUT="$(ask "$B" "Reply with exactly one word: lime")"
   answer_is "$OUT" lime || bad "이어 띄운 턴: $OUT"
   L="$(rc launch "$B")"
-  expect "이어 띄워도 --permission-mode를 넘기지 않는다" 'j["resume"] and "permission_mode" not in j["groups"]' "$L"
+  expect "바꾼 모드로 턴이 돌았으면 이어 띄워도 --permission-mode를 넘기지 않는다 (알린 모드와 기록의 모드가 같다)" 'j["resume"] and "permission_mode" not in j["groups"]' "$L"
   expect "바꾼 모드(plan)로 턴이 돌았으면 Claude Code가 --resume에서 그 모드를 잇는다" 'j.get("permissionMode") == "plan"' "$(rc state "$B")"
-  # 모드를 바꾸고 턴 없이 닫으면: 바꾼 모드는 기록에 남지 않아 --resume은 기록의 마지막 user 줄 모드(plan)로 뜬다. 정한 모드가 없는 세션은
-  # porchr가 넘기지 않으니 바꾼 모드를 잃는다 (porchr#42)
+  # 모드를 바꾸고 턴 없이 닫으면: 바꾼 모드는 기록에 남지 않는다 (--resume만으로는 기록의 마지막 user 줄 모드 plan으로 뜬다). porchr는 CLI가
+  # 마지막으로 알린 모드가 기록에서 이어질 모드와 다르니 그 모드를 넘긴다 (출처 agent, porchr#42)
   M="$("$BIN" mode "$B" acceptEdits 2>&1)"; [ "$M" = acceptEdits ] || bad "porchr mode acceptEdits: $M"
   "$BIN" close "$B"
-  "$BIN" mode "$B" plan > /dev/null 2>&1 || true   # 질문 없이 띄우기만 한다 (뜬 모드가 이미 plan이면 바꿀 것이 없다)
-  expect "턴 없이 바꾼 모드는 Claude Code 기록에 남지 않는다: --resume은 기록의 마지막 user 줄 모드(plan)로 뜬다 (porchr#42)" 'j == "plan"' "$(rc launch_mode "$B")"
+  expect "턴 없이 바꾼 모드는 Claude Code 기록에 남지 않는다 (기록의 마지막 모드 줄은 plan)" 'j == "plan"' "$(rc record_mode "$B")"
+  "$BIN" mode "$B" acceptEdits > /dev/null 2>&1 || true   # 질문 없이 띄우기만 한다 (뜬 모드가 이미 acceptEdits면 바꿀 것이 없다)
+  expect "턴 없이 바꾼 모드로 이어 띄운다: --resume과 --permission-mode acceptEdits (출처 agent)" \
+    'j["resume"] and j["groups"].get("permission_mode") == [["--permission-mode", "acceptEdits"], "agent"]' "$(rc launch "$B")"
+  expect "그 프로세스는 acceptEdits로 뜬다" 'j == "acceptEdits"' "$(rc launch_mode "$B")"
+  expect "넘긴 모드를 세션에 정한 모드로 남기지 않는다" 'j.get("permissionMode") is None' "$(rc meta "$B")"
 
   # bypass로 정한 세션을 바꾼 모드로 이어 띄우면 --allow-dangerously-skip-permissions: bypass로 다시 바꿀 수 있다
   C="$("$BIN" new --cwd "$D/c" --permission-mode bypassPermissions)"
@@ -532,12 +552,22 @@ scene_title() {
 # 후보 (session.file_suggestions): JSON
 suggest() { rc rpc session.file_suggestions "$(python3 -I -c 'import json,sys; print(json.dumps({"sessionId": sys.argv[1], "query": sys.argv[2]}))' "$1" "$2")"; }
 suggest_source() { suggest "$1" "" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["source"])'; }
-# 후보의 상대 경로가 모두 그 답의 cwd 기준으로 있나 (porchr는 답의 cwd를 경로의 기준으로 쓴다. 사용자 스킬 파일은 절대 경로)
+# 후보 경로가 그 답의 기준 폴더로 풀리나 (porchr는 답의 cwd를 상대 경로의 기준으로 쓰고 절대 경로는 그대로 둔다): 상대 경로는 그 답의 cwd
+# 밑에 있고, 절대 경로는 있는 파일 (Claude Code 2.1.335는 글자 후보에 ~/.claude/skills/…를 절대 경로로 섞는다). 상대 경로가 없어도 된다.
+# 둘째 인자 rel을 주면 상대 경로가 하나는 있어야 한다 (빈 글의 답: 그 폴더 맨 위). 출처(source)는 보지 않는다: 부르는 쪽이 본다
 paths_under_cwd() { python3 -I -c '
 import json, os, sys
 j = json.loads(sys.argv[1])
-rel = [s["path"] for s in j["suggestions"] if not s["path"].startswith("/")]
-sys.exit(0 if j.get("cwd") and rel and all(os.path.exists(os.path.join(j["cwd"], p)) for p in rel) else 1)' "$1"; }
+paths = [s["path"] for s in j["suggestions"]]
+rel = [p for p in paths if not p.startswith("/")]
+ok = bool(j.get("cwd")) and all(os.path.exists(p if p.startswith("/") else os.path.join(j["cwd"], p)) for p in paths)
+sys.exit(0 if ok and (rel or len(sys.argv) < 3) else 1)' "$@"; }
+# 답의 기준 폴더(세션 폴더 기준으로)와 상대 경로·절대 경로 수 (note)
+suggest_view() { python3 -I -c '
+import json, os, sys
+j = json.loads(sys.argv[1])
+paths = [s["path"] for s in j["suggestions"]]
+print("cwd", os.path.relpath(j["cwd"], sys.argv[2]) if j.get("cwd") else None, "상대", [p for p in paths if not p.startswith("/")], "절대", len([p for p in paths if p.startswith("/")]))' "$1" "$2"; }
 scene_files() {
   local D S R PW RID CMD DENIED=""
   D="$(scene_dir files)"; D="$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$D")"
@@ -548,7 +578,7 @@ scene_files() {
   "$BIN" mode "$S" manual > /dev/null 2>&1   # 질문 없이 띄운다
   wait_for 25 '[ "$(suggest_source "$S")" = agent ]' || true
   R="$(suggest "$S" "")"
-  python3 -I -c 'import json,sys; j=json.loads(sys.argv[1]); sys.exit(0 if j["source"] == "agent" and j.get("cwd") == sys.argv[2] else 1)' "$R" "$D" && paths_under_cwd "$R" \
+  python3 -I -c 'import json,sys; j=json.loads(sys.argv[1]); sys.exit(0 if j["source"] == "agent" and j.get("cwd") == sys.argv[2] else 1)' "$R" "$D" && paths_under_cwd "$R" rel \
     && ok "띄운 뒤 후보는 Claude Code의 것 (source agent), 기준 폴더 cwd = 세션 폴더, 경로는 cwd 기준" || bad "띄운 뒤 후보: $R"
   # 에이전트 셸이 cd하면 (권한을 물으면 허락한다)
   timeout 180 "$BIN" prompt "$S" "Use the Bash tool to run exactly this command and nothing else: cd sub" --wait > "$TMP/files-turn.txt" 2>&1 &
@@ -571,15 +601,20 @@ scene_files() {
   wait "$PW" || bad "cd 턴: $(tail -3 "$TMP/files-turn.txt")"
   grep -v '^> ' "$TMP/files-turn.txt" | grep -c "Bash" > /dev/null || note "cd 턴에 Bash 도구가 보이지 않는다: $(tail -5 "$TMP/files-turn.txt")"
   R="$(suggest "$S" "")"
-  python3 -I -c 'import json,sys; j=json.loads(sys.argv[1]); sys.exit(0 if j["source"] == "agent" and j.get("cwd") == sys.argv[2] + "/sub" else 1)' "$R" "$D" && paths_under_cwd "$R" \
+  python3 -I -c 'import json,sys; j=json.loads(sys.argv[1]); sys.exit(0 if j["source"] == "agent" and j.get("cwd") == sys.argv[2] + "/sub" else 1)' "$R" "$D" && paths_under_cwd "$R" rel \
     && ok "에이전트 셸이 cd한 뒤 빈 글의 후보는 그 폴더 기준 (cwd …/sub)" || bad "cd 뒤 빈 글 후보: $R"
-  # 글자를 친 후보: 답마다 그 답의 cwd 기준이면 된다 (어느 폴더의 색인으로 답하는지는 판마다 달랐다: 관찰로 적는다)
+  # 글자를 친 후보: 답마다 그 답의 cwd로 풀리면 된다. 어느 폴더의 색인으로 답하는지는 판마다, 회차마다 달랐다 (2.1.334는 세션 폴더,
+  # 2.1.335는 cd한 폴더이기도 세션 폴더이기도 했다): 기준 폴더는 note로 적는다. Claude Code의 답이어야 한다 (source agent: 비면 코어가
+  # 세션 폴더에서 대신 답해 그것으로는 지나가지 않게)
   local q
   for q in alp bet; do
     R="$(suggest "$S" "$q")"
-    paths_under_cwd "$R" && ok "cd 뒤 글자 후보 $q: 경로가 그 답의 cwd 기준 ($(python3 -I -c 'import json,sys; j=json.loads(sys.argv[1]); print(j.get("cwd"), [s["path"] for s in j["suggestions"] if not s["path"].startswith("/")])' "$R"))" \
-      || bad "cd 뒤 글자 후보 $q: $(cut -c1-300 <<<"$R")"
+    note "cd 뒤 글자 후보 $q: $(suggest_view "$R" "$D")"
+    python3 -I -c 'import json,sys; sys.exit(0 if json.loads(sys.argv[1])["source"] == "agent" else 1)' "$R" && paths_under_cwd "$R" \
+      && ok "cd 뒤 글자 후보 $q: Claude Code의 답 (source agent), 상대 경로는 그 답의 cwd 밑, 절대 경로는 있는 파일" || bad "cd 뒤 글자 후보 $q: $(cut -c1-300 <<<"$R")"
   done
+  python3 -I -c 'import json,os,sys; j=json.loads(sys.argv[1]); sys.exit(0 if j["source"] == "agent" and any(os.path.realpath(os.path.join(j["cwd"], s["path"])) == sys.argv[2] for s in j["suggestions"]) else 1)' "$R" "$D/sub/beta.txt" \
+    && ok "글자 후보 bet은 Claude Code의 답이고 그 답의 cwd로 풀면 sub/beta.txt" || bad "글자 후보 bet에 Claude Code의 sub/beta.txt가 없다: $(cut -c1-300 <<<"$R")"
 }
 
 # ── history ──────────────────────────────────────────────────────────────────────────────────────────────────────────

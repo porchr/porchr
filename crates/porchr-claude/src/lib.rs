@@ -245,6 +245,16 @@ struct ChildEnv {
     passed: Vec<String>,
 }
 
+/// porchr의 claude가 대화 기록에 적는 entrypoint: 보통 `sdk-cli`, `[claude] pass_env`로 CLAUDE_CODE_ENTRYPOINT를 넘기면 그 값
+fn own_entrypoint(scope: &HistoryScope) -> String {
+    let env = child_env(std::env::vars_os(), &scope.pass_env).vars;
+    env.iter()
+        .find(|(k, v)| k == "CLAUDE_CODE_ENTRYPOINT" && !v.is_empty())
+        .and_then(|(_, v)| v.to_str())
+        .unwrap_or(history::PORCHR_ENTRYPOINT)
+        .to_string()
+}
+
 fn child_env(from: impl Iterator<Item = (OsString, OsString)>, pass_env: &[String]) -> ChildEnv {
     let (mut vars, mut removed, mut passed) = (vec![], vec![], vec![]);
     for (k, v) in from {
@@ -377,10 +387,11 @@ impl AgentAdapter for ClaudeAdapter {
     }
 
     fn outside_turns_since(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path, since: u64) -> Option<(bool, u64)> {
-        // porchr의 claude가 기록에 적는 entrypoint: 보통 `sdk-cli`, `[claude] pass_env`로 CLAUDE_CODE_ENTRYPOINT를 넘기면 그 값
-        let env = child_env(std::env::vars_os(), &scope.pass_env).vars;
-        let own = env.iter().find(|(k, v)| k == "CLAUDE_CODE_ENTRYPOINT" && !v.is_empty()).and_then(|(_, v)| v.to_str()).unwrap_or(history::PORCHR_ENTRYPOINT);
-        self.store(scope)?.outside_turns_since(conversation, cwd, since, own)
+        self.store(scope)?.outside_turns_since(conversation, cwd, since, &own_entrypoint(scope))
+    }
+
+    fn record_permission_mode(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path) -> Option<porchr_core::adapter::RecordedMode> {
+        self.store(scope)?.last_permission_mode(conversation, cwd, &own_entrypoint(scope))
     }
 
     fn open_sessions(&self, scope: &HistoryScope, only: Option<&str>) -> Option<std::collections::BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {

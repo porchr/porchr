@@ -1150,12 +1150,25 @@ impl Session {
     }
 
     /// 이어가기로 다시 띄울 때 넘길, 세션 안에서 바꾼 모드 (Claude Code `--resume`이 대화 기록의 마지막 모드를 잇는 것과 같게).
-    /// 이어갈 대화가 있고(`started`), 세션에 정한 모드가 있고(정한 모드가 없으면 porchr는 모드를 넘기지 않으니 CLI가 스스로 잇는다),
+    /// 이어갈 대화가 있고(`started`), 세션에 정한 모드가 있고(정한 모드가 없는 세션은 [`Self::unrecorded_permission_mode`]),
     /// CLI가 마지막으로 알린 모드가 그것과 다를 때만. `canonical`: 정한 모드를 CLI의 이름으로 (Claude `manual` → `default`)
     pub fn changed_permission_mode(&self, canonical: impl Fn(&str) -> String) -> Option<String> {
         let g = self.inner.lock().unwrap();
         let (chosen, last) = (g.meta.permission_mode.as_deref()?, g.meta.agent_permission_mode.as_deref()?);
         (g.meta.started && canonical(chosen) != last).then(|| last.to_string())
+    }
+
+    /// 정한 모드가 없는 세션을 이어 띄울 때 넘길, 세션 안에서 바꾼 모드. porchr는 모드를 넘기지 않고 CLI가 대화 기록에서 잇게 두지만,
+    /// 턴 없이 바꾼 모드는 기록에 남지 않는다 (Claude Code): CLI가 마지막으로 알린 모드가 기록에서 이어질 모드(`recorded`: 어댑터가 읽은
+    /// 마지막 모드 줄, porchr의 claude가 쓴 것만)와 다를 때만 그 모드. 기록의 모드를 모르거나 porchr 밖에서 썼으면(`None`) 넘기지 않는다.
+    /// 정한 모드가 있는 세션은 [`Self::changed_permission_mode`]
+    pub fn unrecorded_permission_mode(&self, recorded: Option<&str>) -> Option<String> {
+        let g = self.inner.lock().unwrap();
+        if g.meta.permission_mode.is_some() {
+            return None;
+        }
+        let last = g.meta.agent_permission_mode.as_deref()?;
+        (recorded? != last).then(|| last.to_string())
     }
 
     /// sub가 이어받을, 세션 안에서 바꾼 지금 모드. 프로세스가 떠 있고 CLI가 그 프로세스의 모드를 알렸으면 그 모드:

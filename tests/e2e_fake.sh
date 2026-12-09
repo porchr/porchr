@@ -1648,6 +1648,68 @@ assert not [a for a in launch[0]["args"] if a["group"] == "allow_bypass"], "처�
 PY
 pass "bypass로 정한 세션을 바꾼 모드로 이어가면 --allow-dangerously-skip-permissions (켜지 않고 다시 고를 수 있게)"
 
+# 정한 모드가 없는 세션 (세션 옵션·설정 파일·처음 실행 답이 모두 없다): 처음에는 --permission-mode를 넘기지 않는다. 바꾼 모드로 턴이
+# 돌았으면 Claude Code가 --resume에서 대화 기록의 그 모드를 이으니 넘기지 않고, 턴 없이 바꾼 모드는 기록에 없어 porchr가 넘긴다 (출처 agent)
+SU="$("$BIN" new --cwd "$FILES")"
+"$BIN" prompt "$SU" "정한 모드 없음" --wait > /dev/null
+tail -1 "$TMP/argv-ub.log" | grep -q -- '--permission-mode' && fail "정한 모드가 없으면 넘기지 않는다: $(tail -1 "$TMP/argv-ub.log")"
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SU\",\"mode\":\"plan\"}")"; [ "$R" = '{"mode": "plan"}' ] || fail "plan으로: $R"
+"$BIN" prompt "$SU" "plan 턴" --wait > /dev/null
+"$BIN" close "$SU" > /dev/null
+"$BIN" prompt "$SU" "이어서" --wait > /dev/null
+tail -1 "$TMP/argv-ub.log" | grep -q -- '"--resume"' || fail "이어 띄운다: $(tail -1 "$TMP/argv-ub.log")"
+tail -1 "$TMP/argv-ub.log" | grep -q -- '--permission-mode' && fail "바꾼 모드로 턴이 돌았으면 기록이 그 모드를 잇는다 (넘기지 않는다): $(tail -1 "$TMP/argv-ub.log")"
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SU\",\"mode\":\"acceptEdits\"}")"; [ "$R" = '{"mode": "acceptEdits"}' ] || fail "acceptEdits로: $R"
+"$BIN" close "$SU" > /dev/null
+"$BIN" prompt "$SU" "턴 없이 바꾼 뒤" --wait > /dev/null
+tail -1 "$TMP/argv-ub.log" | grep -q -- '"--resume"' && tail -1 "$TMP/argv-ub.log" | grep -q -- '"--permission-mode", "acceptEdits"' || fail "턴 없이 바꾼 모드로 이어 띄운다: $(tail -1 "$TMP/argv-ub.log")"
+"$BIN" events "$SU" > "$TMP/pm-undecided.jsonl"
+python3 -I - "$TMP/pm-undecided.jsonl" "$TMP/state/sessions/$SU/session.json" <<'PY' || fail "정한 모드 없는 세션의 이어 띄우기: $(grep -c agent_launch "$TMP/pm-undecided.jsonl") $(cat "$TMP/state/sessions/$SU/session.json")"
+import json, sys
+evs = [json.loads(l) for l in open(sys.argv[1])]
+launches = [i for i, e in enumerate(evs) if e["kind"] == "agent_launch"]
+assert len(launches) == 3, launches
+def first_mode(i):
+    return next(e["payload"]["permissionMode"] for e in evs[i + 1:] if e["kind"] == "session_state" and e["payload"].get("permissionMode"))
+groups = [[a for a in evs[i]["payload"]["args"] if a["group"] == "permission_mode"] for i in launches]
+assert groups[:2] == [[], []], groups
+assert groups[2] == [{"group": "permission_mode", "args": ["--permission-mode", "acceptEdits"], "origin": "agent"}], groups
+assert [first_mode(i) for i in launches] == ["default", "plan", "acceptEdits"], [first_mode(i) for i in launches]
+m = json.load(open(sys.argv[2]))
+assert (m.get("permissionMode"), m.get("permissionOrigin"), m["agentPermissionMode"]) == (None, None, "acceptEdits"), m
+PY
+pass "정한 모드가 없는 세션: 바꾼 모드로 턴이 돌았으면 기록이 잇고(넘기지 않는다), 턴 없이 바꾼 모드는 넘긴다 (출처 agent), 정한 모드는 그대로 없다"
+
+# 그 뒤 porchr 밖(터미널)에서 그 대화를 이어 모드를 바꿨으면 porchr가 알던 모드는 낡았다: 넘기지 않고 Claude Code가 기록에서 잇게 둔다.
+# 터미널에서 plan으로 질문한 줄(entrypoint cli), 터미널에서 Shift+Tab만 눌러 남은 permission-mode 줄 둘 다
+REC_SU="$(python3 -I -c 'import glob,os,sys; print(glob.glob(os.path.join(sys.argv[1], ".claude/projects/*", sys.argv[2] + ".jsonl"))[0])' "$HOME" "$SU")"
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SU\",\"mode\":\"manual\"}")"; [ "$R" = '{"mode": "default"}' ] || fail "manual로: $R"
+"$BIN" close "$SU" > /dev/null
+python3 -I -c '
+import json, sys
+with open(sys.argv[1], "a") as f:
+    f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "터미널에서 plan으로"}, "permissionMode": "plan", "entrypoint": "cli", "sessionId": sys.argv[2], "isSidechain": False}) + "\n")
+    f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "터미널 답"}]}, "entrypoint": "cli", "sessionId": sys.argv[2]}) + "\n")
+' "$REC_SU" "$SU"
+"$BIN" prompt "$SU" "터미널에서 이은 뒤" --wait > /dev/null
+tail -1 "$TMP/argv-ub.log" | grep -q -- '"--resume"' || fail "이어 띄운다: $(tail -1 "$TMP/argv-ub.log")"
+tail -1 "$TMP/argv-ub.log" | grep -q -- '--permission-mode' && fail "터미널에서 모드를 바꿔 질문했으면 porchr가 알던 모드(manual)를 넘기지 않는다: $(tail -1 "$TMP/argv-ub.log")"
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SU\",\"mode\":\"acceptEdits\"}")"; [ "$R" = '{"mode": "acceptEdits"}' ] || fail "acceptEdits로: $R"
+"$BIN" close "$SU" > /dev/null
+python3 -I -c 'import json,sys; open(sys.argv[1],"a").write(json.dumps({"type":"permission-mode","permissionMode":"plan","sessionId":sys.argv[2]})+"\n")' "$REC_SU" "$SU"
+"$BIN" prompt "$SU" "터미널에서 모드만 바꾼 뒤" --wait > /dev/null
+tail -1 "$TMP/argv-ub.log" | grep -q -- '--permission-mode' && fail "터미널의 permission-mode 줄이 마지막이면 넘기지 않는다: $(tail -1 "$TMP/argv-ub.log")"
+"$BIN" events "$SU" > "$TMP/pm-outside.jsonl"
+python3 -I - "$TMP/pm-outside.jsonl" <<'PY' || fail "터미널에서 이은 뒤 뜬 모드: $(grep -c agent_launch "$TMP/pm-outside.jsonl")"
+import json, sys
+evs = [json.loads(l) for l in open(sys.argv[1])]
+launches = [i for i, e in enumerate(evs) if e["kind"] == "agent_launch"]
+assert len(launches) == 5, launches
+first = next(e["payload"]["permissionMode"] for e in evs[launches[3] + 1:] if e["kind"] == "session_state" and e["payload"].get("permissionMode"))
+assert first == "plan", first
+PY
+pass "정한 모드가 없는 세션을 porchr 밖에서 이어 모드를 바꿨으면 (터미널 질문 줄·permission-mode 줄) 넘기지 않고 기록이 잇는다"
+
 # 세션 이름 = CLI 제목: 첫 질문을 보내면 한 번, porchr가 스스로 (by porchr), 글 그대로·persist. 첫 질문은 이름이 되지 않는다
 wait_for '[ "$(title_of "$SF")" = "제목: 로그인이 5분 뒤 풀린다. 고쳐줘 agent" ]' || fail "자동 이름이 CLI 제목으로: $(title_of "$SF")"
 [ "$(raw_controls "$SF" generate_session_title)" = 'porchr None {"description": "로그인이 5분 뒤 풀린다. 고쳐줘", "persist": true}' ] || fail "원본: $(raw_controls "$SF" generate_session_title)"

@@ -114,7 +114,8 @@ impl Hub {
     /// 차례대로 보내 보고 CLI가 거절한 것은 건너뛴다 (bypass는 그렇게 띄웠을 때만, auto는 계정에서 켜졌을 때만이라 CLI가 정한다).
     /// 세션마다 하나씩: 지금 모드는 읽는 쪽이 고친다 (바꾸기 답을 넘기기 전에 머리줄을 고친다) → 빨리 여러 번 눌러도 한 칸씩 간다. 기한은 누른
     /// 때부터라 답 없는 CLI에 여러 번 눌러도 모두 [`MODE_WAIT`] 안에 끝난다. 프로세스가 없으면 띄운 뒤 바꾼다 (질문 없이 띄운다: 첫 질문 전에
-    /// 모드를 고르는 흐름). 바꾼 모드는 CLI가 알리면 세션에 남고, 이어가기로 다시 띄울 때 그 모드로 뜬다 (`Session::changed_permission_mode`)
+    /// 모드를 고르는 흐름). 바꾼 모드는 CLI가 알리면 세션에 남고, 이어가기로 다시 띄울 때 그 모드로 뜬다 (`Session::changed_permission_mode`,
+    /// 정한 모드가 없는 세션은 `Session::unrecorded_permission_mode`)
     pub async fn permission_mode_set(&self, s: &Arc<Session>, mode: Option<String>, by: &Author) -> Result<PermissionModeSetResult, RpcError> {
         let deadline = Instant::now() + MODE_WAIT;
         let Ok(_one) = tokio::time::timeout_at(deadline, s.mode_lock.lock()).await else {
@@ -348,6 +349,8 @@ pub(crate) mod tests {
         /// `outside_turns_since`의 답 (None이면 모름)과 물은 `since`
         pub outside: Option<(bool, u64)>,
         pub outside_asked: Vec<u64>,
+        /// `record_permission_mode`의 답 (None이면 모름)
+        pub record_mode: Option<crate::adapter::RecordedMode>,
     }
 
     impl Scripted {
@@ -508,6 +511,9 @@ pub(crate) mod tests {
             let mut h = self.0.history.lock().unwrap();
             h.outside_asked.push(since);
             h.outside
+        }
+        fn record_permission_mode(&self, _: &crate::adapter::HistoryScope, _: &str, _: &std::path::Path) -> Option<crate::adapter::RecordedMode> {
+            self.0.history.lock().unwrap().record_mode.clone()
         }
         fn open_sessions(&self, _: &crate::adapter::HistoryScope, only: Option<&str>) -> Option<std::collections::BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {
             let mut open = self.0.history.lock().unwrap().open.clone()?;

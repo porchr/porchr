@@ -572,6 +572,32 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// 정한 모드가 없는 세션의 fork는 턴 없이 바꾼 모드를 넘기지 않는다 (앞 대화의 모드를 CLI가 잇는지 보지 않았고, 만들 때 찍어 둔 모드는
+    /// 그 뒤 앞 세션에서 바뀌었을 수 있다). 같은 대화를 이어 띄우는 앞 세션은 넘긴다
+    #[tokio::test]
+    async fn a_fork_of_an_undecided_session_does_not_pass_the_changed_mode() {
+        let (agent, hub, root) = setup();
+        let ui = Author::user(None);
+        let a = hub.create("claude", root.join("work").to_str().unwrap(), None).unwrap();
+        hub.prompt(&a, "앞 대화".into(), &ui).unwrap();
+        turn_end(&agent.sink(0), &a.id);
+        agent.sink(0).event(EventBody::SessionState(porchr_proto::SessionStatePatch { permission_mode: Some("acceptEdits".into()), ..Default::default() }));
+        a.exited(Some(0));
+        {
+            let mut h = agent.history.lock().unwrap();
+            h.presence.insert(a.id.clone(), Presence::Present);
+            h.record_mode = Some(crate::adapter::RecordedMode { mode: "plan".into(), outside: false });
+        }
+        let b = hub.resolve(&hub.fork(&a).unwrap().session_id).unwrap();
+        assert_eq!(b.agent_permission_mode().as_deref(), Some("acceptEdits"), "만들 때 앞 세션의 알린 모드를 찍어 둔다");
+        hub.prompt(&b, "fork에서".into(), &ui).unwrap();
+        let mode = |i: usize| agent.specs.lock().unwrap()[i].clone();
+        assert!(mode(1).fork_from.is_some() && mode(1).permission_mode.is_none(), "fork는 넘기지 않는다: {:?}", mode(1).permission_mode);
+        hub.prompt(&a, "앞 세션 다시".into(), &ui).unwrap();
+        assert_eq!((mode(2).resume, mode(2).fork_from.is_none(), mode(2).permission_mode.as_deref()), (true, true, Some("acceptEdits")), "같은 대화를 이어 띄우면 넘긴다");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// 두 세션이 같은 대화를 가리키면 나중에 만든 세션이 가지고, 다른 쪽은 띄우지 않는다 (TAKEN, 가진 세션 id)
     #[tokio::test]
     async fn of_two_sessions_on_one_conversation_only_the_later_one_starts() {

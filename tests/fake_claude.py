@@ -82,9 +82,12 @@
   - user 메시지 `/rename 이름`: 진짜 터미널의 `/rename`처럼 이름을 붙인다 (`session_title_changed` → 글 → result)
 - 에이전트 기록 (Claude Code 2.1.325 모양을 줄인 것): PORCHR_FAKE_HISTORY가 있을 때만 (없으면 기록을 읽지도 쓰지도 않는다:
   사용자의 진짜 `~/.claude`에 쓰지 않게). 자리는 진짜처럼 `$CLAUDE_CONFIG_DIR`, 없으면 `$HOME/.claude`
-  - 첫 글(`/clear` 빼고)을 받으면 `projects/<폴더 이름>/<대화 id>.jsonl`을 만들고 user 줄(`cwd`·`gitBranch`·`entrypoint: sdk-cli`)을, 턴의
+  - 첫 글(`/clear` 빼고)을 받으면 `projects/<폴더 이름>/<대화 id>.jsonl`을 만들고 user 줄(`cwd`·`gitBranch`·`entrypoint: sdk-cli`,
+    `/`로 시작하지 않는 글이면 그때의 `permissionMode`)을, 턴의
     result에 assistant 줄을 덧붙인다. 폴더 이름은 진짜 규칙 (realpath → NFC → 영문·숫자 밖의 UTF-16 글자마다 `-`, 200자 넘으면 해시).
     `rename_session`·`/rename`은 `custom-title`, persist한 `generate_session_title`은 `ai-title` 줄
+  - `--resume <id>`(fork 빼고)를 `--permission-mode` 없이 띄우면 기록의 마지막 user 줄 `permissionMode`로 뜬다 (진짜처럼: 턴 없이 바꾼
+    모드는 기록에 없다)
   - `--resume <id>`인데 그 기록이 어느 폴더에도 없으면 진짜처럼 stdin을 읽지 않고 바로 끝난다: stdout에 `result`
     (`error_during_execution`, `errors: ["No conversation found with session ID: <id>"]`), stderr에 같은 글, 종료 코드 1
   - fork (`--resume A --fork-session --session-id B`): 대화 id는 B. B 기록은 첫 글 때 A의 대화 줄·`custom-title`을 베껴 만든다
@@ -531,9 +534,22 @@ def now_iso():
 
 def record_prompt(text):
     branch = os.environ.get("PORCHR_FAKE_GIT_BRANCH")
+    # 진짜처럼 글 질문 줄에 그때의 권한 모드 (Claude Code 2.1.335: 로컬 명령 줄·도구 결과 줄에는 없다)
+    mode = {} if text.startswith("/") else {"permissionMode": MODE[0]}
     append_record({"type": "user", "message": {"role": "user", "content": text}, "uuid": str(uuid.uuid4()), "timestamp": now_iso(),
                    "isSidechain": False, "userType": "external", "entrypoint": "sdk-cli", "cwd": os.getcwd(), "version": "fake",
-                   **({"gitBranch": branch} if branch else {})})
+                   **mode, **({"gitBranch": branch} if branch else {})})
+
+
+def resume_mode():
+    """`--resume <id>`(fork 빼고)를 `--permission-mode` 없이 띄우면 진짜처럼 기록의 마지막 user 줄 `permissionMode`로 뜬다 (Claude Code
+    2.1.334·2.1.335 맞대기: 턴 없이 바꾼 모드는 기록에 남지 않아 잇지 못한다). fork는 진짜에서 보지 않아 흉내 내지 않는다"""
+    if not HISTORY or "--resume" not in sys.argv or FORK_FROM or arg_of("--permission-mode"):
+        return
+    p = find_record(arg_of("--resume"))
+    modes = [m["permissionMode"] for m in record_lines(p) if m.get("type") == "user" and isinstance(m.get("permissionMode"), str)] if p else []
+    if modes and modes[-1] in MODES and (modes[-1] != "bypassPermissions" or BYPASS_OK):
+        MODE[0] = modes[-1]
 
 
 def record_reply(text):
@@ -1048,6 +1064,7 @@ def main():
     if sys.argv[1:3] == ["auth", "login"]:
         fake_login()
     exit_if_no_conversation()
+    resume_mode()
     write_pid_file()
     GENERATION[0] = proc_generation()
     if os.environ.get("PORCHR_FAKE_ODD_LINES"):

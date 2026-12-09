@@ -177,7 +177,7 @@ impl Hub {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::adapter::{AgentCheck, AgentProcess, AgentSink, BoxFuture, FetchedModels, SpawnSpec};
     use crate::hub::control::tests::{Scripted, ScriptedAdapter};
@@ -186,13 +186,14 @@ mod tests {
     use porchr_proto::AgentModel;
     use std::sync::Mutex;
 
-    /// 시험이 정하는 확인 결과와 부른 차례. `hold`면 목록 받기가 풀어 줄 때까지 기다린다
-    struct FakeCheck {
+    /// 시험이 정하는 확인 결과와 부른 차례. `hold`면 목록 받기가, `login_hold`면 로그인 확인이 풀어 줄 때까지 기다린다
+    pub(crate) struct FakeCheck {
         version: Mutex<Checked<Option<String>>>,
         login: Mutex<Checked<Option<bool>>>,
         models: Mutex<Checked<Option<FetchedModels>>>,
         calls: Mutex<Vec<&'static str>>,
         hold: tokio::sync::Semaphore,
+        pub(crate) login_hold: tokio::sync::Semaphore,
     }
 
     impl AgentCheck for FakeCheck {
@@ -204,7 +205,10 @@ mod tests {
         fn login<'a>(&'a self, _: &'a CheckEnv) -> BoxFuture<'a, Checked<Option<bool>>> {
             self.calls.lock().unwrap().push("login");
             let r = self.login.lock().unwrap().clone();
-            Box::pin(async move { r })
+            Box::pin(async move {
+                let _ = self.login_hold.acquire().await;
+                r
+            })
         }
         fn models<'a>(&'a self, _: &'a CheckEnv) -> BoxFuture<'a, Checked<Option<FetchedModels>>> {
             self.calls.lock().unwrap().push("models");
@@ -217,7 +221,7 @@ mod tests {
     }
 
     /// 세션은 각본대로 띄우고(Scripted) 확인은 FakeCheck로 하는 어댑터
-    struct Checking(ScriptedAdapter, FakeCheck);
+    pub(crate) struct Checking(ScriptedAdapter, pub(crate) FakeCheck);
 
     impl AgentAdapter for Checking {
         fn name(&self) -> &'static str {
@@ -247,7 +251,7 @@ mod tests {
         AgentModel { value: v.into(), display_name: None, description: None, resolved_model: None, supports_effort: None, effort_levels: vec![] }
     }
 
-    fn fetched(login: Option<bool>, values: &[&str]) -> Checked<Option<FetchedModels>> {
+    pub(crate) fn fetched(login: Option<bool>, values: &[&str]) -> Checked<Option<FetchedModels>> {
         Checked::Ran(Some(FetchedModels { login, models: values.iter().map(|v| model(v)).collect() }))
     }
 
@@ -256,7 +260,7 @@ mod tests {
     }
 
     /// 시험용 코어 (같은 `root`면 같은 상태 폴더: 코어를 다시 띄운 것)
-    fn hub_at(root: &std::path::Path, check: FakeCheck) -> (Arc<Hub>, Arc<Checking>) {
+    pub(crate) fn hub_at(root: &std::path::Path, check: FakeCheck) -> (Arc<Hub>, Arc<Checking>) {
         // 코어처럼 상태 폴더가 있다 (models.json을 쓴다)
         std::fs::create_dir_all(root.join("work")).unwrap();
         std::fs::create_dir_all(root.join("state")).unwrap();
@@ -265,17 +269,18 @@ mod tests {
         (hub, a)
     }
 
-    fn checks(version: Option<&str>, login: Option<bool>, models: Checked<Option<FetchedModels>>) -> FakeCheck {
+    pub(crate) fn checks(version: Option<&str>, login: Option<bool>, models: Checked<Option<FetchedModels>>) -> FakeCheck {
         FakeCheck {
             version: Mutex::new(Checked::Ran(version.map(String::from))),
             login: Mutex::new(Checked::Ran(login)),
             models: Mutex::new(models),
             calls: Default::default(),
             hold: tokio::sync::Semaphore::new(1000),
+            login_hold: tokio::sync::Semaphore::new(1000),
         }
     }
 
-    fn root() -> std::path::PathBuf {
+    pub(crate) fn root() -> std::path::PathBuf {
         std::env::temp_dir().join(format!("porchr-check-test-{}", uuid::Uuid::new_v4()))
     }
 

@@ -28,7 +28,7 @@ use std::time::Duration;
 use tokio::sync::{broadcast, Notify};
 
 pub(crate) mod agent;
-mod agent_check;
+pub(crate) mod agent_check;
 pub(crate) mod autocontinue;
 mod control;
 mod flow;

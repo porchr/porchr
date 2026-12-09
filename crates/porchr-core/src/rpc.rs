@@ -185,6 +185,16 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                     }
                 }
                 let author = Author::user(client.clone());
+                // 로그인 다시 보기는 에이전트 CLI를 띄워 답을 기다린다 (몇 초까지): 이 연결의 다음 요청(질문 보내기 등)을 막지 않게 따로
+                // 돌리고 답은 끝나면 보낸다 (응답은 id로 맞춘다)
+                if m == method::AGENTS_CHECK {
+                    let (hub, tx) = (hub.clone(), tx.clone());
+                    tokio::spawn(async move {
+                        let reply = dispatch(&hub, method::AGENTS_CHECK, req.params, &author).await;
+                        let _ = tx.send(match reply { Ok(v) => ok_line(id, v), Err(e) => err_line(id, e) }).await;
+                    });
+                    continue;
+                }
                 // 흐름 넘기기를 기다리다 연결이 닫히면 그 넘기기를 거둔다
                 let abandon = (m == method::FLOW_WAIT).then(|| req.params.get("handoffId").and_then(Value::as_str).map(String::from)).flatten();
                 let reply = if m == method::SESSION_WAIT || m == method::FLOW_WAIT {
@@ -664,6 +674,37 @@ mod tests {
         assert_eq!(methods.len() as u64, s.last_seq());
         assert!(methods.iter().all(|m| m == "event"), "낡은 값은 보내지 않는다: {methods:?}");
         fwd.abort();
+    }
+
+    /// 로그인 다시 보기(`agents.check`)는 에이전트 CLI의 답을 기다린다: 같은 연결의 다음 요청을 막지 않고, 답은 끝나면 그 id로 간다
+    #[tokio::test]
+    async fn agents_check_does_not_hold_the_connection() {
+        use crate::hub::agent_check::tests as ac;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let root = ac::root();
+        let check = ac::checks(Some("2.1.335"), Some(true), ac::fetched(Some(true), &["opus"]));
+        let (hub, a) = ac::hub_at(&root, check);
+        a.1.login_hold.forget_permits(1000);
+        let (client, server) = tokio::net::UnixStream::pair().unwrap();
+        tokio::spawn(handle_conn(hub.clone(), server));
+        let (rd, mut wr) = client.into_split();
+        let mut lines = BufReader::new(rd).lines();
+        wr.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"agents.check\",\"params\":{\"agent\":\"claude\"}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"agents.get\",\"params\":{}}\n").await.unwrap();
+        // 알림(id 없음)은 건너뛰고 응답만
+        let mut reply = async || loop {
+            let l = tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await.expect("답이 와야 한다").unwrap().unwrap();
+            let v: Value = serde_json::from_str(&l).unwrap();
+            if !v["id"].is_null() {
+                return v;
+            }
+        };
+        let first = reply().await;
+        assert_eq!(first["id"], 2, "로그인 확인을 기다리는 동안 다음 요청이 먼저 답한다: {first}");
+        a.1.login_hold.add_permits(1000);
+        let second = reply().await;
+        assert_eq!((second["id"].as_u64(), second["result"]["login"].as_bool(), second["result"]["loginChecked"].as_bool()), (Some(1), Some(true), Some(true)), "{second}");
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// `setup.keymap.set`: 메서드 갈래·인자 이름(camelCase)·결과의 `keymap`·거절 코드. `setup.get`도 같은 답을 낸다

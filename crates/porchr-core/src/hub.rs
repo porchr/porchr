@@ -59,6 +59,9 @@ pub struct Hub {
     board_sections: crate::board::Sections,
     /// 설정 파일의 agent spec 기본값 (띄우기 전 세션의 `SessionInfo.spec`). 보드 감시가 설정 파일이 바뀌면 고친다
     spec_defaults: crate::spec::SpecDefaults,
+    /// 아직 모드를 정하지 않은 세션을 지금 처음 띄우면 넘길 권한 모드 (설정 파일 → 처음 실행 답, 띄우기 전 세션의
+    /// `SessionInfo.launchPermissionMode`). 보드 감시가 설정 파일·답 파일이 바뀌면, `setup.set`이 답을 남기면 고친다
+    launch_modes: crate::setup::LaunchModes,
     /// 에이전트가 알린 모델 목록 (`<state>/models.json`)
     models: Arc<crate::spec::ModelCache>,
     /// 코어가 시작하며 검색 색인을 따라잡는 중 (`search.query` 결과의 `indexing`)
@@ -246,6 +249,8 @@ impl Hub {
         let spec_defaults = crate::spec::SpecDefaults::default();
         spec_defaults.set(config::load(&paths.config).ok().as_ref(), &adapters.iter().map(|a| a.name()).collect::<Vec<_>>());
         let models = Arc::new(crate::spec::ModelCache::open(paths.state.join("models.json")));
+        // 띄울 때의 권한 모드는 코어를 만든 뒤에 채운다 (설정 파일·답 파일을 띄울 때와 같은 길로 읽는다)
+        let launch_modes = crate::setup::LaunchModes::default();
         let ch = Channels {
             events: events_tx.clone(),
             changes: changes_tx.clone(),
@@ -253,6 +258,7 @@ impl Hub {
             usage: usage.clone(),
             board_sections: board_sections.clone(),
             spec_defaults: spec_defaults.clone(),
+            launch_modes: launch_modes.clone(),
             models: models.clone(),
         };
         let mut sessions = BTreeMap::new();
@@ -355,6 +361,7 @@ impl Hub {
             mcp_bin: OnceLock::new(),
             board_sections,
             spec_defaults,
+            launch_modes,
             models,
             search_catching_up: std::sync::atomic::AtomicBool::new(false),
             raw_stop: std::sync::atomic::AtomicBool::new(false),
@@ -377,6 +384,10 @@ impl Hub {
         });
         hub.tag_flow_sessions();
         let _ = hub.log_overlaps();
+        hub.launch_modes.set(hub.launch_modes_now());
+        for s in hub.live_sessions() {
+            hub.note_parent_launch_mode(&s);
+        }
         Ok(hub)
     }
 
@@ -476,6 +487,15 @@ impl Hub {
         Ok(crate::setup::effective(adapter, None, answer.as_deref()))
     }
 
+    /// 에이전트마다 아직 모드를 정하지 않은 세션을 지금 처음 띄우면 넘길 모드 ([`Self::default_permission_mode`] 그대로: 넘기지 않거나
+    /// 띄울 때 거절될 에이전트는 뺀다)
+    fn launch_modes_now(&self) -> BTreeMap<String, porchr_proto::EffectiveMode> {
+        self.adapters
+            .values()
+            .filter_map(|a| Some((a.name().to_string(), self.default_permission_mode(a.as_ref()).ok().flatten()?)))
+            .collect()
+    }
+
     /// `setup.get`: 에이전트마다 처음 실행 창의 셋·답·설정 파일 값·새 세션에 넘길 모드, 그리고 조작 플러그인 답. 설정 파일이나
     /// 답 파일을 읽지 못해도 돈다 (까닭은 에이전트마다 `errors`에, 조작 플러그인 답은 없는 것으로): 그래야 창·`porchr setup`에서
     /// 다시 골라 고칠 수 있다
@@ -510,6 +530,7 @@ impl Hub {
         }
         crate::setup::save(&self.setup_path(), &p.agent, &p.choice, now_ms()).map_err(|e| rpc_err(code::INTERNAL, t!("hub.setup_write_failed", error = format!("{e:#}"))))?;
         plog!("{}", t!("hub.setup_saved", agent = p.agent, choice = p.choice));
+        self.reload_spec_defaults();
         let info = self.setup_info();
         let _ = self.changes_tx.send(SessionChange::Setup(info.clone()));
         Ok(info)
@@ -685,6 +706,7 @@ impl Hub {
             }
             sessions.insert(id, s.clone());
         }
+        self.note_parent_launch_mode(&s);
         let _ = self.changes_tx.send(SessionChange::Updated(Box::new(s.info())));
         let mode = s.permission_mode().0.map(std::borrow::Cow::Owned).unwrap_or_else(|| t!("hub.mode_at_first_launch"));
         match &parent {
@@ -731,6 +753,7 @@ impl Hub {
             usage: self.usage.clone(),
             board_sections: self.board_sections.clone(),
             spec_defaults: self.spec_defaults.clone(),
+            launch_modes: self.launch_modes.clone(),
             models: self.models.clone(),
         }
     }
@@ -1056,6 +1079,8 @@ impl Hub {
                     parent.decide_mode_if_undecided(&m);
                 }
             }
+            // 이 세션(이나 sub가 먼저 떠서 그 부모)이 모드를 정했다: 아직 정하지 않은 sub가 띄울 때 따를 모드
+            self.refresh_sub_launch_modes();
         }
         Ok(())
     }
@@ -1222,6 +1247,26 @@ impl Hub {
         let adapter = self.adapter(&s.agent).ok()?;
         let (mode, origin) = Self::mode_for_sub(adapter.as_ref(), &parent);
         Some(mode.map(|mode| porchr_proto::EffectiveMode { mode, origin: origin.unwrap_or(porchr_proto::ValueOrigin::Session) }))
+    }
+
+    /// 아직 모드를 정하지 않은 sub가 띄울 때 따를 부모의 모드를 그 sub에 적는다 ([`Self::parent_mode`]: `SessionInfo.launchPermissionMode`).
+    /// 바뀌었나
+    fn note_parent_launch_mode(&self, s: &Session) -> bool {
+        if s.parent_id().is_none() || !s.permission_undecided() {
+            return false;
+        }
+        s.set_parent_launch_mode(self.parent_mode(s))
+    }
+
+    /// 아직 모드를 정하지 않은 sub마다 [`Self::note_parent_launch_mode`], 바뀐 sub는 목록에 알린다. 부모가 모드를 정하거나(처음 띄웠다,
+    /// 첫 질문을 보냈다) 세션 안에서 바꾸면(CLI가 알린 모드, 프로세스가 끝났다) sub가 띄울 때의 모드도 바뀐다: 띄운 뒤에 부르고, 보드 감시가
+    /// 1초마다 부른다
+    pub(crate) fn refresh_sub_launch_modes(&self) {
+        for s in self.live_sessions() {
+            if self.note_parent_launch_mode(&s) {
+                s.changed();
+            }
+        }
     }
 
     /// sub가 이어받을 부모의 모드: 부모가 지금 도는(떠 있지 않으면 이어가면 뜰) 모드. 부모가 세션 안에서
@@ -1948,18 +1993,21 @@ impl Hub {
     }
 
     /// 1초마다 한 번이라도 읽은 보드 파일을 보고, 누가 고쳤으면(nvim 등) 다시 읽어 모든 연결에 알린다.
-    /// 설정 파일도 본다: `[board] sections`가 바뀌면 열린 보드마다 칸을 다시 맞춰 알린다 (`by = "config"`)
+    /// 설정 파일도 본다: `[board] sections`가 바뀌면 열린 보드마다 칸을 다시 맞춰 알린다 (`by = "config"`). 설정 파일·처음 실행 답 파일이
+    /// 바뀌면 띄우기 전 세션이 보일 값을 다시 읽고 ([`Self::reload_spec_defaults`]), 아직 모드를 정하지 않은 sub가 따를 부모의 모드를 맞춘다
+    /// ([`Self::refresh_sub_launch_modes`])
     pub fn spawn_board_watch(self: &Arc<Self>) {
         let hub = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(1));
             let stamp = |p: &std::path::Path| std::fs::metadata(p).ok().map(|m| (m.modified().ok(), m.len()));
-            let mut config_stamp = None;
+            let (mut config_stamp, mut setup_stamp) = (None, None);
             let mut first = true;
             loop {
                 tick.tick().await;
                 let Some(hub) = hub.upgrade() else { return };
                 let now = stamp(&hub.paths.config);
+                let setup_now = stamp(&hub.setup_path());
                 let mut by = "file";
                 if first || now != config_stamp {
                     config_stamp = now;
@@ -1969,19 +2017,28 @@ impl Hub {
                         by = "config";
                     }
                     hub.reload_spec_defaults();
+                } else if setup_now != setup_stamp {
+                    // 처음 실행 답을 손으로 고쳤다 (`setup.set`은 남기며 바로 맞춘다)
+                    hub.reload_spec_defaults();
                 }
+                setup_stamp = setup_now;
+                hub.refresh_sub_launch_modes();
                 hub.refresh_boards(by);
             }
         });
     }
 
-    /// 설정 파일의 agent spec 기본값을 다시 읽는다 (읽지 못하면 없다). 바뀌었으면 아직 정하지 않은 세션을 목록에 알린다 (띄울 때 쓸 값)
+    /// 설정 파일의 agent spec 기본값(읽지 못하면 없다)과 띄울 때의 권한 모드(설정 파일 → 처음 실행 답, [`Self::launch_modes_now`])를 다시
+    /// 읽는다. 바뀌었으면 그것을 아직 정하지 않은 세션을 목록에 알린다 (띄울 때 쓸 값)
     fn reload_spec_defaults(&self) {
         let cfg = config::load(&self.paths.config).ok();
-        if self.spec_defaults.set(cfg.as_ref(), &self.adapters.keys().copied().collect::<Vec<_>>()) {
-            for s in self.live_sessions().into_iter().filter(|s| !s.spec_decided()) {
-                let _ = self.changes_tx.send(SessionChange::Updated(Box::new(s.info())));
-            }
+        let spec = self.spec_defaults.set(cfg.as_ref(), &self.adapters.keys().copied().collect::<Vec<_>>());
+        let mode = self.launch_modes.set(self.launch_modes_now());
+        if !spec && !mode {
+            return;
+        }
+        for s in self.live_sessions().into_iter().filter(|s| (spec && !s.spec_decided()) || (mode && s.permission_undecided())) {
+            let _ = self.changes_tx.send(SessionChange::Updated(Box::new(s.info())));
         }
     }
 
@@ -3285,6 +3342,34 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
+    /// 부모가 세션 안에서 모드를 바꾸면 아직 정하지 않은 sub가 띄울 때의 모드도 그것 (출처 agent): 코어가 맞추고 바뀌었을 때만 다시 알린다
+    #[test]
+    fn an_undecided_sub_follows_the_mode_its_parent_changed_in_the_session() {
+        use porchr_proto::{EffectiveMode, SessionStatePatch, ValueOrigin};
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let cwd = cwd.to_str().unwrap();
+        std::fs::write(&paths.config, "[claude]\ndefault_permission_mode = \"manual\"\n").unwrap();
+        hub.reload_spec_defaults();
+        let main = hub.create("claude", cwd, None).unwrap();
+        let sub = hub.create_in("claude", cwd, None, Some(&main.id)).unwrap();
+        hub.prompt(&main, "먼저".into(), &Author::user(None)).unwrap();
+        let mut changes = hub.changes_tx.subscribe();
+        adapter.sink(0).event(EventBody::SessionState(SessionStatePatch { permission_mode: Some("auto".into()), ..Default::default() }));
+        hub.refresh_sub_launch_modes();
+        let changed = Some(EffectiveMode { mode: "auto".into(), origin: ValueOrigin::Agent });
+        assert_eq!(sub.info().launch_permission_mode, changed);
+        assert_eq!(announced_launch_mode(&mut changes, &sub.id), Some(changed.clone()), "바뀌면 다시 알린다");
+        hub.refresh_sub_launch_modes();
+        assert_eq!(announced_launch_mode(&mut changes, &sub.id), None, "그대로면 알리지 않는다");
+        hub.prompt(&sub, "sub".into(), &Author::user(None)).unwrap();
+        assert_eq!(adapter.spec(1).permission_mode.as_deref(), Some("auto"), "띄울 때도 그 모드");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
     /// 부모가 모드를 정하기 전에 sub가 먼저 뜨면, sub가 정한 모드를 부모에게도 적는다. 그 뒤 설정이 바뀌어도 부모는 같은 모드로
     #[test]
     fn a_sub_that_launches_first_decides_the_mode_for_its_parent_too() {
@@ -4346,6 +4431,7 @@ mod tests {
             usage: Arc::new(UsageStore::memory()),
             board_sections: Default::default(),
             spec_defaults: Default::default(),
+            launch_modes: Default::default(),
             models: Arc::new(crate::spec::ModelCache::memory()),
         };
         let s = Session::open(meta, dir, &ch, Arc::new(crate::index::NoIndex)).unwrap();

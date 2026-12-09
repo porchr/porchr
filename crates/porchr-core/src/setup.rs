@@ -6,6 +6,7 @@
 //! - 매번 읽는다 (설정 파일과 같다): 손으로 고치거나 지워도 다음 세션부터 바로 맞는다
 //! - 새 세션에 넘길 모드는 세션 옵션 → 설정 파일 → 이 답 → 없음 순서로 정한다. 세션 옵션은 세션이 이미 갖고 있어서
 //!   여기서는 뒤의 셋만 본다 ([`effective`])
+//! - 아직 모드를 정하지 않은 세션은 띄우기 전에도 지금 처음 띄우면 넘길 모드를 보인다 ([`LaunchModes`]: 설정 파일·답 파일이 바뀌면 코어가 맞춘다)
 
 use crate::adapter::AgentAdapter;
 use crate::config::Config;
@@ -14,7 +15,7 @@ use porchr_proto::{valid_keymap_name, AgentSetup, EffectiveMode, ValueOrigin, SE
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 
 pub const FILE_NAME: &str = "setup.json";
 const FORMAT: u32 = 1;
@@ -141,6 +142,28 @@ pub fn effective(adapter: &dyn AgentAdapter, config_value: Option<&str>, answer:
     }
     let choice = answer?;
     adapter.setup_choices().into_iter().find(|c| c.choice == choice).map(|c| EffectiveMode { mode: c.mode, origin: ValueOrigin::Setup })
+}
+
+/// 모든 세션이 같이 보는, 아직 권한 모드를 정하지 않은 세션을 지금 처음 띄우면 넘길 모드 (에이전트마다 [`effective`]: 띄우기 전
+/// `SessionInfo.launchPermissionMode`). 코어가 설정 파일·답 파일을 다시 읽을 때 맞춘다. 넘기지 않을 에이전트(설정 값도 답도 없다), 띄울 때
+/// 거절될 에이전트(설정 파일·답 파일을 읽지 못한다, 모르는 모드)는 없다
+#[derive(Clone, Default)]
+pub struct LaunchModes(Arc<RwLock<BTreeMap<String, EffectiveMode>>>);
+
+impl LaunchModes {
+    pub fn get(&self, agent: &str) -> Option<EffectiveMode> {
+        self.0.read().unwrap().get(agent).cloned()
+    }
+
+    /// 다시 읽은 값으로. 바뀌었나
+    pub fn set(&self, now: BTreeMap<String, EffectiveMode>) -> bool {
+        let mut g = self.0.write().unwrap();
+        if *g == now {
+            return false;
+        }
+        *g = now;
+        true
+    }
 }
 
 /// `setup.get`의 에이전트 한 줄

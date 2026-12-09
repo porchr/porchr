@@ -297,7 +297,10 @@ impl ModelCache {
     pub fn put_fetched(&self, agent: &str, models: &[AgentModel], version: Option<&str>) -> bool {
         self.change(agent, |a| {
             a.login = Some(true);
-            a.version = version.map(String::from);
+            // 판을 모르면(늦거나 모양이 다른 답, 판 확인 전) 적어 둔 판을 그대로 둔다: 지우면 다음 코어 시작 때 또 받는다
+            if let Some(v) = version {
+                a.version = Some(v.to_string());
+            }
             replace_models(a, models)
         })
     }
@@ -467,6 +470,8 @@ mod tests {
         assert_eq!((c.login("claude"), c.version("claude").as_deref()), (Some(true), Some("2.1.335")));
         assert!(!c.put_fetched("claude", &[], Some("2.1.336")), "빈 목록은 목록을 바꾸지 않는다");
         assert_eq!((c.get("claude").unwrap().len(), c.version("claude").as_deref()), (1, Some("2.1.336")), "판은 적는다");
+        c.put_fetched("claude", &[model("opus", None)], None);
+        assert_eq!(c.version("claude").as_deref(), Some("2.1.336"), "판을 모르면 적어 둔 판 그대로");
         c.set_login("claude", false);
         assert_eq!((c.login("claude"), c.get("claude").unwrap().len(), c.version("claude").as_deref()), (Some(false), 1, Some("2.1.336")));
         assert!(!c.put("claude", &[model("opus", None)]), "같은 목록이면 바뀌지 않았다");

@@ -30,9 +30,13 @@ pub(crate) enum FetchReason {
     VersionChanged { recorded: Option<String>, now: String },
 }
 
-/// 로그인 안 됨이 아닐 때 목록을 받나: 목록이 없거나, 지금 판을 알고 적어 둔 판과 다르면. 판을 모르면 목록이 없을 때만
+/// 로그인 안 됨이 아닐 때 목록을 받나: 목록이 없거나, 지금 판을 알고 적어 둔 판과 다르면. 판을 모르면 목록이 없을 때만. 목록 없이 판만
+/// 적혀 있으면 그 판의 CLI는 목록을 주지 않았다: 같은 판이면 또 띄우지 않는다 (판이 바뀌면 다시)
 pub(crate) fn fetch_reason(have_list: bool, recorded: Option<&str>, now: Option<&str>) -> Option<FetchReason> {
     if !have_list {
+        if now.is_some() && recorded == now {
+            return None;
+        }
         return Some(FetchReason::NoList);
     }
     match now {
@@ -92,6 +96,10 @@ impl Hub {
         match fetch_reason(self.models.get(name).is_some(), recorded.as_deref(), version.as_deref()) {
             Some(FetchReason::NoList) => plog!("{}", t!("hub.check_no_list", agent = name)),
             Some(FetchReason::VersionChanged { recorded, now }) => plog!("{}", t!("hub.check_new_version", agent = name, from = or_dash(recorded.as_deref()), to = now)),
+            None if self.models.get(name).is_none() => {
+                plog!("{}", t!("hub.check_no_list_same_version", agent = name, version = or_dash(version.as_deref())));
+                return;
+            }
             None => {
                 plog!("{}", t!("hub.check_list_kept", agent = name, version = or_dash(version.as_deref())));
                 return;
@@ -119,10 +127,11 @@ impl Hub {
                 self.statuses.set_login(name, false);
                 plog!("{}", t!("hub.check_logged_out", agent = name));
             }
+            // 기억한 목록이 바뀌지 않았어도 세션에 낸다: 로그인하지 않은 CLI가 알린 줄어든 목록을 가진 세션이 있다 (세션마다 낸 목록과 같으면
+            // 내지 않는다)
             Checked::Ran(Some(got)) => {
-                if self.statuses.fetched(name, &got.models, version.as_deref()) {
-                    self.offer_models(name);
-                }
+                self.statuses.fetched(name, &got.models, version.as_deref());
+                self.offer_models(name);
             }
         }
     }
@@ -289,7 +298,9 @@ mod tests {
     #[test]
     fn when_to_fetch() {
         assert_eq!(fetch_reason(false, None, None), Some(FetchReason::NoList), "목록이 없으면 판을 몰라도");
-        assert_eq!(fetch_reason(false, Some("2.1.1"), Some("2.1.1")), Some(FetchReason::NoList));
+        assert_eq!(fetch_reason(false, Some("2.1.1"), Some("2.1.1")), None, "목록 없이 판만 적혀 있다: 그 판은 목록을 주지 않았다");
+        assert_eq!(fetch_reason(false, Some("2.1.1"), Some("2.1.2")), Some(FetchReason::NoList), "판이 바뀌면 다시");
+        assert_eq!(fetch_reason(false, Some("2.1.1"), None), Some(FetchReason::NoList), "판을 모르면 목록이 없을 때 받는다");
         assert_eq!(fetch_reason(true, Some("2.1.1"), Some("2.1.1")), None, "같은 판");
         assert_eq!(fetch_reason(true, Some("2.1.1"), Some("2.1.2")), Some(FetchReason::VersionChanged { recorded: Some("2.1.1".into()), now: "2.1.2".into() }));
         assert_eq!(fetch_reason(true, None, Some("2.1.2")), Some(FetchReason::VersionChanged { recorded: None, now: "2.1.2".into() }), "적어 둔 판이 없다 (옛 파일, 세션의 CLI가 알린 목록)");
@@ -415,6 +426,13 @@ mod tests {
         hub.fetch_models(a.clone(), Some("2.1.336".into())).await;
         assert_eq!(model_events(&fresh).len(), 2, "다르면 다시");
         assert_eq!(model_events(&later).len(), 2);
+        // 로그인하지 않은 CLI가 알린 줄어든 목록을 낸 세션 (그 CLI는 끝났다): 받은 목록이 기억한 목록과 같아도 낸다
+        use crate::adapter::AgentSink;
+        later.event(EventBody::AvailableModels(porchr_proto::AvailableModels { models: vec![model("haiku")], login: Some(false) }));
+        assert_eq!(model_events(&later).len(), 3);
+        hub.fetch_models(a.clone(), Some("2.1.336".into())).await;
+        assert_eq!(model_events(&later).len(), 4, "기억한 목록이 그대로여도 줄어든 목록을 낸 세션에는 낸다");
+        assert_eq!(model_events(&fresh).len(), 2, "같은 목록을 낸 세션에는 내지 않는다");
         std::fs::remove_dir_all(root).unwrap();
     }
 

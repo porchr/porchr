@@ -3095,6 +3095,9 @@ code=0
 printf 'fail\n' | PORCHR_FAKE_ARGV_LOG="$LG_ARGV" "$BIN" login > /dev/null 2> "$TMP/login.err" || code=$?
 [ "$code" = 1 ] || fail "claude auth login의 종료 코드를 그대로 ($code)"
 grep -qF "Login failed." "$TMP/login.err" || fail "claude의 표준 에러도 그대로: $(cat "$TMP/login.err")"
+code=0
+printf 'term\n' | PORCHR_FAKE_ARGV_LOG="$LG_ARGV" "$BIN" login > /dev/null 2> "$TMP/login.err" || code=$?
+[ "$code" = 143 ] || fail "신호로 끝나면 128+신호 ($code)"
 n="$(wc -l < "$LG_ARGV")"
 code=0
 "$BIN" login --agent nope > /dev/null 2> "$TMP/login.err" < /dev/null || code=$?
@@ -3552,7 +3555,16 @@ kill "$AG_LISTEN" 2>/dev/null || true
 wait "$AG_LISTEN" 2>/dev/null || true
 code=0; rpc agents.check '{"agent":"nope"}' > /dev/null || code=$?
 [ "$code" = 1 ] || fail "모르는 에이전트는 오류"
-pass "로그인 안 됨: 목록을 받지 않고 기억한 목록은 그대로 (세션의 줄어든 목록도), agents.check가 로그인을 다시 보고 로그인했으면 뒤에서 받는다, agents.changed"
+# porchr login이 성공하면 코어가 떠 있을 때 로그인을 다시 보게 한다 (가짜 claude의 auth login은 성공하면 로그아웃 표시를 지운다)
+touch "$PORCHR_FAKE_LOGGED_OUT_FILE"
+[ "$(rpc agents.check '{"agent":"claude"}' | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["login"])')" = False ] || fail "다시 로그아웃"
+N_PROBES="$(wc -l < "$PORCHR_FAKE_PROBE_LOG" | tr -d ' ')"
+code=0; printf 'ok\n' | PORCHR_FAKE_ARGV_LOG="$TMP/argv-login-ag.log" "$BIN" login > /dev/null 2> "$TMP/login-ag.err" || code=$?
+[ "$code" = 0 ] || fail "porchr login ($code): $(cat "$TMP/login-ag.err")"
+grep -q "코어에 알렸다: 로그인을 다시 봤다 (로그인됨)" "$TMP/login-ag.err" || fail "로그인이 성공하면 코어에 알리고 다시 본 로그인을 한 줄: $(cat "$TMP/login-ag.err")"
+[ "$(agent_field login)" = True ] || fail "porchr login 뒤 코어의 로그인: $(agent_status)"
+wait_for '[ "$(probes | tr " " "\n" | tail -n +$((N_PROBES + 1)) | tr "\n" " ")" = "auth models " ]' || fail "porchr login 뒤 코어가 auth status를 보고 목록을 받는다: $(probes)"
+pass "로그인 안 됨: 목록을 받지 않고 기억한 목록은 그대로 (세션의 줄어든 목록도), agents.check가 로그인을 다시 보고 로그인했으면 뒤에서 받는다, agents.changed, porchr login이 성공하면 코어가 다시 본다"
 "$BIN" stop > /dev/null
 PORCHR_CLAUDE_BIN="$TMP/no-such-claude" "$BIN" ls > /dev/null
 wait_for '[ "$(agent_field found)" = False ]' || fail "claude를 찾지 못하면 found false: $(agent_status)"

@@ -552,12 +552,22 @@ scene_title() {
 # 후보 (session.file_suggestions): JSON
 suggest() { rc rpc session.file_suggestions "$(python3 -I -c 'import json,sys; print(json.dumps({"sessionId": sys.argv[1], "query": sys.argv[2]}))' "$1" "$2")"; }
 suggest_source() { suggest "$1" "" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["source"])'; }
-# 후보의 상대 경로가 모두 그 답의 cwd 기준으로 있나 (porchr는 답의 cwd를 경로의 기준으로 쓴다. 사용자 스킬 파일은 절대 경로)
+# 후보 경로가 그 답의 기준 폴더로 풀리나 (porchr는 답의 cwd를 상대 경로의 기준으로 쓰고 절대 경로는 그대로 둔다): 상대 경로는 그 답의 cwd
+# 밑에 있고, 절대 경로는 있는 파일 (Claude Code 2.1.335는 글자 후보에 ~/.claude/skills/…를 절대 경로로 섞는다). 상대 경로가 없어도 된다.
+# 둘째 인자 rel을 주면 상대 경로가 하나는 있어야 한다 (빈 글의 답: 그 폴더 맨 위)
 paths_under_cwd() { python3 -I -c '
 import json, os, sys
 j = json.loads(sys.argv[1])
-rel = [s["path"] for s in j["suggestions"] if not s["path"].startswith("/")]
-sys.exit(0 if j.get("cwd") and rel and all(os.path.exists(os.path.join(j["cwd"], p)) for p in rel) else 1)' "$1"; }
+paths = [s["path"] for s in j["suggestions"]]
+rel = [p for p in paths if not p.startswith("/")]
+ok = bool(j.get("cwd")) and all(os.path.exists(p if p.startswith("/") else os.path.join(j["cwd"], p)) for p in paths)
+sys.exit(0 if ok and (rel or len(sys.argv) < 3) else 1)' "$@"; }
+# 답의 기준 폴더(세션 폴더 기준으로)와 상대 경로·절대 경로 수 (note)
+suggest_view() { python3 -I -c '
+import json, os, sys
+j = json.loads(sys.argv[1])
+paths = [s["path"] for s in j["suggestions"]]
+print("cwd", os.path.relpath(j["cwd"], sys.argv[2]) if j.get("cwd") else None, "상대", [p for p in paths if not p.startswith("/")], "절대", len([p for p in paths if p.startswith("/")]))' "$1" "$2"; }
 scene_files() {
   local D S R PW RID CMD DENIED=""
   D="$(scene_dir files)"; D="$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$D")"
@@ -568,7 +578,7 @@ scene_files() {
   "$BIN" mode "$S" manual > /dev/null 2>&1   # 질문 없이 띄운다
   wait_for 25 '[ "$(suggest_source "$S")" = agent ]' || true
   R="$(suggest "$S" "")"
-  python3 -I -c 'import json,sys; j=json.loads(sys.argv[1]); sys.exit(0 if j["source"] == "agent" and j.get("cwd") == sys.argv[2] else 1)' "$R" "$D" && paths_under_cwd "$R" \
+  python3 -I -c 'import json,sys; j=json.loads(sys.argv[1]); sys.exit(0 if j["source"] == "agent" and j.get("cwd") == sys.argv[2] else 1)' "$R" "$D" && paths_under_cwd "$R" rel \
     && ok "띄운 뒤 후보는 Claude Code의 것 (source agent), 기준 폴더 cwd = 세션 폴더, 경로는 cwd 기준" || bad "띄운 뒤 후보: $R"
   # 에이전트 셸이 cd하면 (권한을 물으면 허락한다)
   timeout 180 "$BIN" prompt "$S" "Use the Bash tool to run exactly this command and nothing else: cd sub" --wait > "$TMP/files-turn.txt" 2>&1 &
@@ -591,15 +601,18 @@ scene_files() {
   wait "$PW" || bad "cd 턴: $(tail -3 "$TMP/files-turn.txt")"
   grep -v '^> ' "$TMP/files-turn.txt" | grep -c "Bash" > /dev/null || note "cd 턴에 Bash 도구가 보이지 않는다: $(tail -5 "$TMP/files-turn.txt")"
   R="$(suggest "$S" "")"
-  python3 -I -c 'import json,sys; j=json.loads(sys.argv[1]); sys.exit(0 if j["source"] == "agent" and j.get("cwd") == sys.argv[2] + "/sub" else 1)' "$R" "$D" && paths_under_cwd "$R" \
+  python3 -I -c 'import json,sys; j=json.loads(sys.argv[1]); sys.exit(0 if j["source"] == "agent" and j.get("cwd") == sys.argv[2] + "/sub" else 1)' "$R" "$D" && paths_under_cwd "$R" rel \
     && ok "에이전트 셸이 cd한 뒤 빈 글의 후보는 그 폴더 기준 (cwd …/sub)" || bad "cd 뒤 빈 글 후보: $R"
-  # 글자를 친 후보: 답마다 그 답의 cwd 기준이면 된다 (어느 폴더의 색인으로 답하는지는 판마다 달랐다: 관찰로 적는다)
+  # 글자를 친 후보: 답마다 그 답의 cwd로 풀리면 된다. 어느 폴더의 색인으로 답하는지는 판마다, 회차마다 달랐다 (2.1.334는 세션 폴더,
+  # 2.1.335는 cd한 폴더이기도 세션 폴더이기도 했다): 기준 폴더는 note로 적는다
   local q
   for q in alp bet; do
     R="$(suggest "$S" "$q")"
-    paths_under_cwd "$R" && ok "cd 뒤 글자 후보 $q: 경로가 그 답의 cwd 기준 ($(python3 -I -c 'import json,sys; j=json.loads(sys.argv[1]); print(j.get("cwd"), [s["path"] for s in j["suggestions"] if not s["path"].startswith("/")])' "$R"))" \
-      || bad "cd 뒤 글자 후보 $q: $(cut -c1-300 <<<"$R")"
+    note "cd 뒤 글자 후보 $q: $(suggest_view "$R" "$D")"
+    paths_under_cwd "$R" && ok "cd 뒤 글자 후보 $q: 상대 경로는 그 답의 cwd 밑, 절대 경로는 있는 파일" || bad "cd 뒤 글자 후보 $q: $(cut -c1-300 <<<"$R")"
   done
+  python3 -I -c 'import json,os,sys; j=json.loads(sys.argv[1]); sys.exit(0 if any(os.path.realpath(os.path.join(j["cwd"], s["path"])) == sys.argv[2] for s in j["suggestions"]) else 1)' "$R" "$D/sub/beta.txt" \
+    && ok "글자 후보 bet을 그 답의 cwd로 풀면 sub/beta.txt" || bad "글자 후보 bet에 sub/beta.txt가 없다: $(cut -c1-300 <<<"$R")"
 }
 
 # ── history ──────────────────────────────────────────────────────────────────────────────────────────────────────────

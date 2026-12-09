@@ -1615,7 +1615,6 @@ fn model_choices(v: &Value) -> Vec<ModelChoice> {
         .collect()
 }
 
-/// `initialize` 답의 `models[]` → 고를 수 있는 모델 (`available_models`). 값은 그대로, `value`가 글이 아닌 줄은 뺀다
 /// `initialize` 답의 `account`로 로그인했나. 로그인하지 않은 Anthropic 계정만 false다: `tokenSource`가 `"none"`이고 `apiProvider`가
 /// `"firstParty"`이면서 `apiKeySource`가 없을 때 (Claude Code 2.1.335: 로그아웃이면 `{tokenSource: "none", apiProvider: "firstParty"}`,
 /// API 키면 `{tokenSource: "none", apiKeySource: "ANTHROPIC_API_KEY", apiProvider: "firstParty"}`, Bedrock·Vertex는 `{apiProvider}`만,
@@ -1628,6 +1627,7 @@ pub(crate) fn account_login(account: &Value) -> Option<bool> {
     Some(!logged_out)
 }
 
+/// `initialize` 답의 `models[]` → 고를 수 있는 모델 (`available_models`). 값은 그대로, `value`가 글이 아닌 줄은 뺀다
 pub(crate) fn agent_models(v: &Value) -> Vec<porchr_proto::AgentModel> {
     v.as_array()
         .into_iter()

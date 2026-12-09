@@ -18,7 +18,8 @@
 #            set_model의 /model 기록 줄, 턴 중에 바꾸면 그 턴 끝에, 거절(모르는 모델)·막기(모르는 effort), 이어 띄울 때.
 #            실제로 API에 간 모델·effort를 대화 기록의 api-request 줄로 맞댄다
 #   mode     권한 모드: porchr mode의 다음 모드 차례·건너뛰기·모르는 모드·manual 이름, 이어 띄울 때(porchr가 바꾼 모드를 넘김 / 정한 모드가
-#            없으면 Claude Code가 대화 기록에서 이음), bypass로 정한 세션의 --allow-dangerously-skip-permissions
+#            없으면 Claude Code가 대화 기록에서 이음, 턴 없이 바꾼 모드는 기록에 없어 porchr가 넘김), bypass로 정한 세션의
+#            --allow-dangerously-skip-permissions
 #   title    세션 제목(generate_session_title: 답 모양, 짧은 질문의 null), rename_session이 ~/.claude/sessions/<pid>.json의 name과 대화 기록에
 #   files    @ 후보(file_suggestions)의 기준 폴더와 에이전트 셸의 cd
 #   history  porchr 밖 대화: 목록(agent-sessions), 다른 곳에서 열림(sessions/<pid>.json), fork 이어받기(export_conversation 앞 대화,
@@ -328,6 +329,20 @@ def cmd(args):
         print(json.dumps(pid_json(args[1]), ensure_ascii=False))
     elif c == "transcript":
         print(transcript(args[1]) or "")
+    elif c == "record_mode":
+        # Claude Code 대화 기록의 마지막 모드 줄 (글 질문 user 줄의 permissionMode, permission-mode 줄): --resume이 이을 모드
+        i = info(args[1])
+        path, mode = transcript(i.get("agentSessionId") or i["sessionId"]), None
+        for l in open(path, encoding="utf-8") if path else []:
+            if '"permissionMode"' not in l:
+                continue
+            d = json.loads(l)
+            if (d.get("type") == "user" and not d.get("isSidechain")) or d.get("type") == "permission-mode":
+                mode = d.get("permissionMode", mode)
+        print(json.dumps(mode))
+    elif c == "meta":
+        # 세션 메타 (session.json)
+        print(open(os.path.join(os.environ["PORCHR_STATE_DIR"], "sessions", info(args[1])["sessionId"], "session.json"), encoding="utf-8").read())
     elif c == "pending_perms":
         # 답하지 않은 권한 요청: 요청 id와 도구 입력의 명령 (탭으로 나눔, 명령이 없으면 도구 이름)
         evs = events(args[1])
@@ -465,6 +480,7 @@ scene_mode() {
   expect "모드를 주면 agent_spec이 남는다 (plan, manual)" '[p["spec"].get("permissionMode") for p in j if p["phase"] == "applied"] == ["plan", "manual"]' "$(rc payloads "$A" agent_spec)"
 
   # 정한 모드가 없는 세션: porchr는 --permission-mode를 넘기지 않는다. 세션 안에서 바꾼 모드는 Claude Code가 이어 띄울 때 대화 기록에서 잇는다
+  # (턴 없이 바꾼 모드만 porchr가 넘긴다)
   B="$("$BIN" new --cwd "$D/b")"
   OUT="$(ask "$B" "Reply with exactly one word: kiwi")"
   answer_is "$OUT" kiwi || bad "정한 모드 없는 세션의 첫 턴: $OUT"
@@ -478,14 +494,18 @@ scene_mode() {
   OUT="$(ask "$B" "Reply with exactly one word: lime")"
   answer_is "$OUT" lime || bad "이어 띄운 턴: $OUT"
   L="$(rc launch "$B")"
-  expect "이어 띄워도 --permission-mode를 넘기지 않는다" 'j["resume"] and "permission_mode" not in j["groups"]' "$L"
+  expect "바꾼 모드로 턴이 돌았으면 이어 띄워도 --permission-mode를 넘기지 않는다 (알린 모드와 기록의 모드가 같다)" 'j["resume"] and "permission_mode" not in j["groups"]' "$L"
   expect "바꾼 모드(plan)로 턴이 돌았으면 Claude Code가 --resume에서 그 모드를 잇는다" 'j.get("permissionMode") == "plan"' "$(rc state "$B")"
-  # 모드를 바꾸고 턴 없이 닫으면: 바꾼 모드는 기록에 남지 않아 --resume은 기록의 마지막 user 줄 모드(plan)로 뜬다. 정한 모드가 없는 세션은
-  # porchr가 넘기지 않으니 바꾼 모드를 잃는다 (porchr#42)
+  # 모드를 바꾸고 턴 없이 닫으면: 바꾼 모드는 기록에 남지 않는다 (--resume만으로는 기록의 마지막 user 줄 모드 plan으로 뜬다). porchr는 CLI가
+  # 마지막으로 알린 모드가 기록에서 이어질 모드와 다르니 그 모드를 넘긴다 (출처 agent, porchr#42)
   M="$("$BIN" mode "$B" acceptEdits 2>&1)"; [ "$M" = acceptEdits ] || bad "porchr mode acceptEdits: $M"
   "$BIN" close "$B"
-  "$BIN" mode "$B" plan > /dev/null 2>&1 || true   # 질문 없이 띄우기만 한다 (뜬 모드가 이미 plan이면 바꿀 것이 없다)
-  expect "턴 없이 바꾼 모드는 Claude Code 기록에 남지 않는다: --resume은 기록의 마지막 user 줄 모드(plan)로 뜬다 (porchr#42)" 'j == "plan"' "$(rc launch_mode "$B")"
+  expect "턴 없이 바꾼 모드는 Claude Code 기록에 남지 않는다 (기록의 마지막 모드 줄은 plan)" 'j == "plan"' "$(rc record_mode "$B")"
+  "$BIN" mode "$B" acceptEdits > /dev/null 2>&1 || true   # 질문 없이 띄우기만 한다 (뜬 모드가 이미 acceptEdits면 바꿀 것이 없다)
+  expect "턴 없이 바꾼 모드로 이어 띄운다: --resume과 --permission-mode acceptEdits (출처 agent)" \
+    'j["resume"] and j["groups"].get("permission_mode") == [["--permission-mode", "acceptEdits"], "agent"]' "$(rc launch "$B")"
+  expect "그 프로세스는 acceptEdits로 뜬다" 'j == "acceptEdits"' "$(rc launch_mode "$B")"
+  expect "넘긴 모드를 세션에 정한 모드로 남기지 않는다" 'j.get("permissionMode") is None' "$(rc meta "$B")"
 
   # bypass로 정한 세션을 바꾼 모드로 이어 띄우면 --allow-dangerously-skip-permissions: bypass로 다시 바꿀 수 있다
   C="$("$BIN" new --cwd "$D/c" --permission-mode bypassPermissions)"

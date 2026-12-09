@@ -724,7 +724,7 @@ impl Hub {
         }
         if let Some(models) = self.models.get(&s.agent) {
             s.note_models(&models);
-            s.emit(EventBody::AvailableModels(porchr_proto::AvailableModels { models }));
+            s.emit(EventBody::AvailableModels(porchr_proto::AvailableModels { models, login: None }));
         }
     }
 

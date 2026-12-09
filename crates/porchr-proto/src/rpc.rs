@@ -119,6 +119,13 @@ pub mod method {
     /// 묻지 않는다): 기본은 지금 값을 바로 돌려주고 새 값은 `usage.changed`로, `wait`면 물은 답을 몇 초까지 기다린 뒤 돌려준다.
     /// params: [`UsageGetParams`] (없어도 된다), result: [`UsageResult`]
     pub const USAGE_GET: &str = "usage.get";
+    /// 에이전트 CLI의 상태 (찾음·판·로그인): 코어가 뜰 때 뒤에서 확인한다. 확인이 끝나기 전에는 지난번 로그인 값(없으면 모름)이고, 바뀌면
+    /// `agents.changed`로 알린다. 인자 없음, result: [`AgentsResult`]
+    pub const AGENTS_GET: &str = "agents.get";
+    /// 한 에이전트의 로그인을 다시 본다 (모델 창을 열었는데 로그인 안 됨, `porchr login`이 끝난 뒤). 로그인했으면 세션 없이 모델 목록을 받아
+    /// 둔다 (목록은 기다리지 않는다: 바뀌면 `agents.changed`). 확인을 하지 않는 에이전트면 지금 값을 그대로.
+    /// params: [`AgentCheckParams`], result: [`AgentStatus`] (다시 본 로그인)
+    pub const AGENTS_CHECK: &str = "agents.check";
     /// 처음 실행 창의 답과 새 세션에 넘길 권한 모드. 인자 없음, 결과 `SetupResult`
     pub const SETUP_GET: &str = "setup.get";
     /// 처음 실행 창의 답을 남긴다. 인자 `SetupSetParams`, 결과 `SetupResult`
@@ -153,6 +160,8 @@ pub mod notify {
     /// 한 에이전트의 가장 최근 구독 사용률이 바뀌었다 (어느 세션이든 값이 다른 `rate_limit` 이벤트). 모든 연결에.
     /// params: [`AgentUsage`](crate::rpc::AgentUsage)
     pub const USAGE_CHANGED: &str = "usage.changed";
+    /// 한 에이전트 CLI의 상태(찾음·판·로그인)가 바뀌었다. 모든 연결에. params: [`AgentStatus`](crate::rpc::AgentStatus)
+    pub const AGENTS_CHANGED: &str = "agents.changed";
     /// 도는 턴의 응답 길이 (porchr#8, porchr-ui 진행 줄의 `↓ 1.2k tokens`). 그 세션을 `events.subscribe`한 연결에만 보낸다.
     /// 이벤트가 아니다: seq가 없고 기록(`events.jsonl`)에 남지 않는다 (원본 `raw.jsonl`에는 흘려 받은 줄이 다 남는다).
     /// 조각마다 오지 않고 묶어서 온다 (0.5초에 한 번까지, 그리고 블록·메시지가 끝날 때). 턴 동안 늘어나기만 하고 다음 턴은 0부터 다시 센다.
@@ -985,6 +994,45 @@ pub enum UsageSource {
     /// 코어가 떠 있는 에이전트 CLI에 물은 값 (Claude: 제어 요청 `get_usage`, claude.ai 사용량 엔드포인트의 값). UI가 세션을 구독할 때·
     /// `usage.get` 때 묻는다. 답에 없는 칸(창마다 상태·추가 사용량)은 앞 값이다
     GetUsage,
+}
+
+/// `agents.get`의 결과
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentsResult {
+    /// 코어가 띄울 수 있는 에이전트마다 하나, 에이전트 이름순
+    pub agents: Vec<AgentStatus>,
+}
+
+/// `agents.check`의 인자
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCheckParams {
+    /// 에이전트 이름 (`claude`)
+    pub agent: String,
+}
+
+/// 에이전트 CLI의 상태 (`agents.get`, `agents.check`, `agents.changed` 알림). 코어가 뜰 때 뒤에서 확인한다 (Claude: `claude --version`,
+/// `claude auth status --json`, 목록이 없거나 판이 바뀌었을 때만 세션 없이 띄운 claude의 `initialize` 답). 세션의 CLI가 알린 것(모델 목록과 같이
+/// 온 로그인, 띄우지 못함)으로도 바뀐다. 확인하지 않는 에이전트는 모두 모름
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStatus {
+    /// 에이전트 이름 (`claude`)
+    pub agent: String,
+    /// 띄우는 실행 파일, 코어가 쓰는 이름이나 경로 그대로 (Claude: `PORCHR_CLAUDE_BIN`이 없으면 `claude`, 코어의 PATH에서 찾는다)
+    pub command: String,
+    /// 그 실행 파일을 띄웠나. `false`면 찾지 못했거나 실행하지 못했다 (설치 안 됨, 코어의 PATH에 없음, 경로가 틀림, 실행 권한 없음). 없으면
+    /// 아직 모른다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<bool>,
+    /// CLI 판 (Claude: `2.1.335`). 없으면 모른다 (확인 전, 늦거나 모양이 다른 답)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// 로그인했나. `false`는 로그인하지 않은 계정일 때만이다 (Claude: Anthropic 계정, API 키·Bedrock·Vertex는 `false`가 아니다). 없으면
+    /// 모른다 (확인한 적 없음). 코어가 다시 뜨면 확인이 끝날 때까지 지난번 값이다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<bool>,
 }
 
 /// `sessions.removed` 알림

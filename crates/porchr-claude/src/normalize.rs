@@ -741,7 +741,7 @@ impl ClaudeNormalizer {
                 let state = (!p.is_empty()).then(|| Out::Event(EventBody::SessionState(p)));
                 // 고를 수 있는 모델: 그 CLI가 준 차례·값 그대로 (코어가 기억해 새 세션에도 낸다)
                 let models = agent_models(&r["models"]);
-                let models = (!models.is_empty()).then(|| Out::Event(EventBody::AvailableModels(porchr_proto::AvailableModels { models })));
+                let models = (!models.is_empty()).then(|| Out::Event(EventBody::AvailableModels(porchr_proto::AvailableModels { models, login: None })));
                 state.into_iter().chain(self.commands_event().map(Out::Event)).chain(models).collect()
             }
             // 세션 이름이 바뀌었다: 글이 없는 상태 신호 (STATUS_SYSTEM). 코어에 알린다

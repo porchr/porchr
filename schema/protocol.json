@@ -216,6 +216,15 @@
     "AgentUsage": {
       "$ref": "#/$defs/AgentUsage"
     },
+    "AgentsResult": {
+      "$ref": "#/$defs/AgentsResult"
+    },
+    "AgentCheckParams": {
+      "$ref": "#/$defs/AgentCheckParams"
+    },
+    "AgentStatus": {
+      "$ref": "#/$defs/AgentStatus"
+    },
     "AgentSessionListParams": {
       "$ref": "#/$defs/AgentSessionListParams"
     },
@@ -3122,6 +3131,13 @@
             "$ref": "#/$defs/AgentModel"
           },
           "description": "그 CLI가 준 차례 그대로"
+        },
+        "login": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "그 목록을 알린 CLI가 로그인했나 (어댑터가 가른다. Claude: `initialize` 답의 `account`). `false`는 로그인하지 않은 계정이 받은 줄어든\n목록이다: 코어는 기억한 목록(새 세션에 내는 것)을 바꾸지 않고 에이전트 상태의 로그인만 바꾼다. 없으면 모른다 (코어가 기억한 목록을 낸 것도)"
         }
       },
       "required": [
@@ -6390,6 +6406,74 @@
         }
       ],
       "description": "구독 사용률을 받은 곳"
+    },
+    "AgentsResult": {
+      "type": "object",
+      "properties": {
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentStatus"
+          },
+          "description": "코어가 띄울 수 있는 에이전트마다 하나, 에이전트 이름순"
+        }
+      },
+      "required": [
+        "agents"
+      ],
+      "description": "`agents.get`의 결과"
+    },
+    "AgentStatus": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "에이전트 이름 (`claude`)"
+        },
+        "command": {
+          "type": "string",
+          "description": "띄우는 실행 파일, 코어가 쓰는 이름이나 경로 그대로 (Claude: `PORCHR_CLAUDE_BIN`이 없으면 `claude`, 코어의 PATH에서 찾는다)"
+        },
+        "found": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "그 실행 파일을 띄웠나. `false`면 찾지 못했거나 실행하지 못했다 (설치 안 됨, 코어의 PATH에 없음, 경로가 틀림, 실행 권한 없음). 없으면\n아직 모른다"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "CLI 판 (Claude: `2.1.335`). 없으면 모른다 (확인 전, 늦거나 모양이 다른 답)"
+        },
+        "login": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "로그인했나. `false`는 로그인하지 않은 계정일 때만이다 (Claude: Anthropic 계정, API 키·Bedrock·Vertex는 `false`가 아니다). 없으면\n모른다 (확인한 적 없음). 코어가 다시 뜨면 확인이 끝날 때까지 지난번 값이다"
+        }
+      },
+      "required": [
+        "agent",
+        "command"
+      ],
+      "description": "에이전트 CLI의 상태 (`agents.get`, `agents.check`, `agents.changed` 알림). 코어가 뜰 때 뒤에서 확인한다 (Claude: `claude --version`,\n`claude auth status --json`, 목록이 없거나 판이 바뀌었을 때만 세션 없이 띄운 claude의 `initialize` 답). 세션의 CLI가 알린 것(모델 목록과 같이\n온 로그인, 띄우지 못함)으로도 바뀐다. 확인하지 않는 에이전트는 모두 모름"
+    },
+    "AgentCheckParams": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "에이전트 이름 (`claude`)"
+        }
+      },
+      "required": [
+        "agent"
+      ],
+      "description": "`agents.check`의 인자"
     },
     "AgentSessionListParams": {
       "type": "object",

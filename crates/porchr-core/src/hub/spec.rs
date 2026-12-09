@@ -412,7 +412,7 @@ mod tests {
             supports_effort: Some(true),
             effort_levels: vec!["low".into(), "high".into()],
         };
-        EventBody::AvailableModels(AvailableModels { models: vec![m("opus"), m("sonnet")] })
+        EventBody::AvailableModels(AvailableModels { models: vec![m("opus"), m("sonnet")], login: None })
     }
 
     /// 띄우기 전에 바꾸면 보내지 않고 (띄우지도 않는다) 다음에 띄울 때 실행 인자로 (출처 session)

@@ -300,6 +300,24 @@ hub.spec_config_unreadable:
 hub.mode_undecided:
   en: "did not start the agent because the permission mode could not be decided: %{error}"
   ko: "권한 모드를 정하지 못해 띄우지 않았다: %{error}"
+hub.check_logged_out:
+  en: "%{agent}: not logged in, the model list is not fetched (the remembered list stays)"
+  ko: "%{agent}: 로그인하지 않았다. 모델 목록은 받지 않는다 (기억한 목록은 그대로)"
+hub.check_no_list:
+  en: "%{agent}: no remembered model list, getting it without a session"
+  ko: "%{agent}: 기억한 모델 목록이 없어 세션 없이 받는다"
+hub.check_new_version:
+  en: "%{agent}: the CLI version changed (%{from} → %{to}), getting the model list again without a session"
+  ko: "%{agent}: CLI 판이 바뀌어 (%{from} → %{to}) 세션 없이 모델 목록을 다시 받는다"
+hub.check_list_kept:
+  en: "%{agent}: keeping the remembered model list (version %{version})"
+  ko: "%{agent}: 기억한 모델 목록 그대로 (판 %{version})"
+hub.check_fetching:
+  en: "%{agent}: already getting the model list, not starting another"
+  ko: "%{agent}: 모델 목록을 받는 중이라 또 띄우지 않는다"
+hub.check_offered:
+  en: "%{agent}: gave the new model list to %{n} sessions"
+  ko: "%{agent}: 새 모델 목록을 세션 %{n}개에 냈다"
 hub.spawn_failed:
   en: "could not start the agent: %{error}"
   ko: "에이전트를 띄우지 못했다: %{error}"

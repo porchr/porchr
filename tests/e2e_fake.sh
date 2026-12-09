@@ -18,6 +18,7 @@
 #       로그인(porchr#6: porchr login은 claude auth login을 그대로, 같은 환경 규칙·pass_env, 종료 코드, 코어를 띄우지 않음)
 #       세션 agent spec(모델·effort: 설정 파일 기본값과 출처, 띄울 때·이어 갈 때 인자, 모델 목록 기억, session.spec.set을 보내는 때와 차례·거절·
 #       맞대기, sub·흐름 단계·fork 물려받기)
+#       에이전트 상태(porchr#43: agents.get·agents.check·agents.changed, 코어가 뜰 때 판·로그인·세션 없이 모델 목록, 로그인 안 됨·찾지 못함)
 # 섞인 세션(옛 porchr로 쓰고 새 porchr로 이어가기)은 PORCHR_OLD_BIN=<옛 판 porchr 바이너리>일 때만 (이름이 porchr여야 데몬을 띄운다)
 # 실행: bash tests/e2e_fake.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
 set -euo pipefail
@@ -3454,6 +3455,113 @@ pass "띄울 때의 권한 모드: 아직 정하지 않은 세션은 처음 실�
 "$BIN" stop > /dev/null
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$STATE_BEFORE_SPEC" PORCHR_CONFIG="$CONFIG_BEFORE_SPEC"
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
+
+# --- 에이전트 상태 (porchr#43: agents.get·agents.check·agents.changed). 코어가 뜰 때 뒤에서 claude --version → claude auth status --json →
+#     로그인 상태이면서 목록이 없거나 판이 바뀌었으면 세션 없이 목록을 받는다 (claude -p … --strict-mcp-config --settings {"disableAllHooks":true}를
+#     상태 폴더에서 띄우고 initialize만). 같은 판이면 받지 않는다, 로그인 안 됨이면 적고 받지 않는다 (있는 목록은 그대로), 세션의 claude가
+#     로그인하지 않고 알린 줄어든 목록도 기억한 목록을 덮지 않는다. agents.check는 로그인을 다시 보고 로그인했으면 뒤에서 받는다. 찾지 못하면
+#     found false. 가짜 claude는 확인 실행을 세션 띄우기 기록(ARGV_LOG)이 아니라 PORCHR_FAKE_PROBE_LOG에 남긴다 ---
+"$BIN" stop > /dev/null 2>&1 || true
+STATE_BEFORE_AG="$PORCHR_STATE_DIR" SOCKET_BEFORE_AG="$PORCHR_SOCKET" CONFIG_BEFORE_AG="$PORCHR_CONFIG"
+export PORCHR_SOCKET="$TMP/core-ag.sock" PORCHR_STATE_DIR="$TMP/state-ag" PORCHR_CONFIG="$TMP/config-ag.toml"
+export PORCHR_FAKE_PROBE_LOG="$TMP/probe.log" PORCHR_FAKE_LOGGED_OUT_FILE="$TMP/logged-out" PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
+printf "$KO" > "$PORCHR_CONFIG"
+: > "$PORCHR_FAKE_PROBE_LOG"; rm -f "$PORCHR_FAKE_LOGGED_OUT_FILE"
+AG_LOG="$PORCHR_STATE_DIR/logs/core.log"
+probes() { python3 -I -c '
+import json, sys
+def kind(a):
+    return "version" if a[:1] == ["--version"] else "auth" if a[:2] == ["auth", "status"] else "models" if "--strict-mcp-config" in a else "?"
+print(" ".join(kind(json.loads(l)["argv"]) for l in open(sys.argv[1])))' "$PORCHR_FAKE_PROBE_LOG"; }
+agent_status() { rpc agents.get '{}' | python3 -I -c 'import json,sys; a=json.load(sys.stdin)["agents"]; assert len(a)==1, a; print(json.dumps(a[0], sort_keys=True))'; }
+agent_field() { rpc agents.get '{}' | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["agents"][0].get(sys.argv[1]))' "$1"; }
+models_file() { python3 -I -c 'import json,sys; c=json.load(open(sys.argv[1]))["agents"]["claude"]; print(c.get("login"), c.get("version"), len(c.get("models") or []))' "$PORCHR_STATE_DIR/models.json" 2>/dev/null; }
+model_evs() { "$BIN" events "$1" | python3 -I -c 'import json,sys; [print(len(e["payload"]["models"]), e["payload"].get("login")) for e in map(json.loads, sys.stdin) if e["kind"]=="available_models"]'; }
+touch "$PORCHR_FAKE_ARGV_LOG"
+N_ARGV="$(wc -l < "$PORCHR_FAKE_ARGV_LOG" | tr -d ' ')"
+SAG="$("$BIN" new --cwd "$SANDBOX")"
+wait_for '[ "$(probes)" = "version auth models" ]' || fail "코어가 뜨면 판·로그인을 보고, 목록이 없으니 세션 없이 받는다: $(probes)"
+wait_for '[ "$(models_file)" = "True 2.1.999 13" ]' || fail "models.json에 로그인·판·목록: $(models_file)"
+same "$(agent_status)" '{"agent": "claude", "command": "'"$PORCHR_CLAUDE_BIN"'", "found": true, "login": true, "version": "2.1.999"}' || fail "agents.get: $(agent_status)"
+python3 -I - "$PORCHR_FAKE_PROBE_LOG" "$PORCHR_STATE_DIR" <<'PY' || fail "확인 실행의 인자·폴더·환경: $(cat "$PORCHR_FAKE_PROBE_LOG")"
+import json, os, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+state = os.path.realpath(sys.argv[2])
+assert [r["argv"] for r in rows] == [["--version"], ["auth", "status", "--json"],
+    ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--settings", '{"disableAllHooks":true}']], rows
+assert all(os.path.realpath(r["dir"]) == state for r in rows), "실행 폴더는 상태 폴더"
+assert all(r["leaked"] == [] for r in rows), "세션의 claude와 같은 환경 규칙"
+PY
+[ "$(wc -l < "$PORCHR_FAKE_ARGV_LOG" | tr -d ' ')" = "$N_ARGV" ] || fail "확인 실행은 세션을 띄운 것이 아니다"
+wait_for '[ "$(model_evs "$SAG")" = "13 None" ]' || fail "코어가 뜨자마자 만든 세션도 받은 목록을 받는다: $(model_evs "$SAG")"
+grep -q "세션 없이 모델 목록을 받는다: .*--strict-mcp-config --settings '{\"disableAllHooks\":true}' (폴더 $PORCHR_STATE_DIR" "$AG_LOG" || fail "띄운 인자와 폴더를 코어 기록에: $(grep 모델 "$AG_LOG")"
+grep -q "모델 목록을 받았다: 로그인 true, 모델 13개" "$AG_LOG" || fail "결과(로그인·모델 수)를 코어 기록에"
+grep -q "auth status --json: 종료 0, loggedIn true, apiProvider firstParty → 로그인 true" "$AG_LOG" || fail "auth status는 읽는 칸만 기록에: $(grep "auth status" "$AG_LOG")"
+grep -q "fake@example.com" "$AG_LOG" && fail "auth status 원문(이메일)을 기록에 남기지 않는다"
+pass "코어가 뜨면 뒤에서 판·로그인을 보고 목록이 없으니 세션 없이 받는다 (인자·상태 폴더·환경 규칙, 기록은 읽는 칸만), agents.get, 코어가 뜨자마자 만든 세션에도 목록"
+"$BIN" stop > /dev/null
+"$BIN" ls > /dev/null
+wait_for 'grep -q "기억한 모델 목록 그대로 (판 2.1.999)" "$AG_LOG"' || fail "다시 뜬 코어는 같은 판이면 목록을 받지 않는다: $(probes)"
+[ "$(probes)" = "version auth models version auth" ] || fail "같은 판이면 claude를 목록 받기로 띄우지 않는다: $(probes)"
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_VERSION=2.1.1000 PORCHR_FAKE_EXTRA_MODEL=claude-new-1
+"$BIN" ls > /dev/null
+wait_for '[ "$(models_file)" = "True 2.1.1000 14" ]' || fail "판이 바뀌면 다시 받는다: $(models_file) $(probes)"
+grep -q "CLI 판이 바뀌어 (2.1.999 → 2.1.1000)" "$AG_LOG" || fail "다시 받는 까닭을 기록에"
+[ "$(model_evs "$SAG")" = "13 None" ] || fail "손대지 않은 옛 세션의 기록에는 쓰지 않는다: $(model_evs "$SAG")"
+pass "다시 뜬 코어: 같은 판이면 목록을 받지 않고, 판이 바뀌면 다시 받는다 (손대지 않은 옛 세션에는 내지 않는다)"
+"$BIN" stop > /dev/null
+touch "$PORCHR_FAKE_LOGGED_OUT_FILE"; export PORCHR_FAKE_VERSION=2.1.1001
+"$BIN" ls > /dev/null
+wait_for '[ "$(agent_field login)" = False ]' || fail "로그인 안 됨: $(agent_status)"
+wait_for 'grep -q "로그인하지 않았다. 모델 목록은 받지 않는다" "$AG_LOG"' || fail "로그인 안 됨을 기록에"
+[ "$(probes)" = "version auth models version auth version auth models version auth" ] || fail "로그인 안 됨이면 판이 바뀌어도 띄우지 않는다: $(probes)"
+[ "$(models_file)" = "False 2.1.1000 14" ] || fail "로그인만 false, 목록·판은 그대로: $(models_file)"
+"$BIN" prompt "$SAG" "로그아웃 질문" --wait > /dev/null
+[ "$(model_evs "$SAG" | tail -1)" = "5 False" ] || fail "세션의 claude가 로그인하지 않고 알린 목록은 그 세션 이벤트에 그대로: $(model_evs "$SAG")"
+[ "$(models_file)" = "False 2.1.1000 14" ] || fail "줄어든 목록은 기억한 목록을 덮지 않는다: $(models_file)"
+S2="$("$BIN" new --cwd "$SANDBOX")"
+[ "$(model_evs "$S2")" = "14 None" ] || fail "새 세션에는 기억한 목록: $(model_evs "$S2")"
+same "$(rpc agents.check '{"agent":"claude"}')" '{"agent":"claude","command":"'"$PORCHR_CLAUDE_BIN"'","found":true,"version":"2.1.1001","login":false}' || fail "agents.check: 아직 로그인 안 됨"
+python3 -I - "$PORCHR_SOCKET" > "$TMP/agents-changed.log" <<'PY' &
+import json, socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(0.2)
+print("ready", flush=True)
+buf, end = b"", time.time() + 10
+while time.time() < end:
+    try:
+        chunk = s.recv(65536)
+    except socket.timeout:
+        continue
+    if not chunk:
+        break
+    buf += chunk
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        m = json.loads(line)
+        if m.get("method") == "agents.changed":
+            print(json.dumps(m["params"], sort_keys=True), flush=True)
+PY
+AG_LISTEN=$!
+wait_for 'grep -q ready "$TMP/agents-changed.log"' || fail "알림 듣기"
+rm -f "$PORCHR_FAKE_LOGGED_OUT_FILE"
+[ "$(rpc agents.check '{"agent":"claude"}' | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["login"])')" = True ] || fail "agents.check는 다시 본 로그인을 돌려준다"
+wait_for '[ "$(models_file)" = "True 2.1.1001 14" ]' || fail "로그인했으면 뒤에서 목록을 받는다: $(models_file) $(probes)"
+wait_for 'grep -q "\"login\": true" "$TMP/agents-changed.log"' || fail "agents.changed로 알린다: $(cat "$TMP/agents-changed.log")"
+kill "$AG_LISTEN" 2>/dev/null || true
+wait "$AG_LISTEN" 2>/dev/null || true
+code=0; rpc agents.check '{"agent":"nope"}' > /dev/null || code=$?
+[ "$code" = 1 ] || fail "모르는 에이전트는 오류"
+pass "로그인 안 됨: 목록을 받지 않고 기억한 목록은 그대로 (세션의 줄어든 목록도), agents.check가 로그인을 다시 보고 로그인했으면 뒤에서 받는다, agents.changed"
+"$BIN" stop > /dev/null
+PORCHR_CLAUDE_BIN="$TMP/no-such-claude" "$BIN" ls > /dev/null
+wait_for '[ "$(agent_field found)" = False ]' || fail "claude를 찾지 못하면 found false: $(agent_status)"
+[ "$(agent_field command)" = "$TMP/no-such-claude" ] || fail "command는 코어가 띄우는 이름 그대로: $(agent_status)"
+[ "$(agent_field login)" = True ] || fail "로그인은 지난 값 그대로"
+pass "claude를 찾지 못하면 found false (command는 띄우는 이름 그대로)"
+"$BIN" stop > /dev/null
+unset PORCHR_FAKE_VERSION PORCHR_FAKE_EXTRA_MODEL PORCHR_FAKE_PROBE_LOG PORCHR_FAKE_LOGGED_OUT_FILE
+export PORCHR_SOCKET="$SOCKET_BEFORE_AG" PORCHR_STATE_DIR="$STATE_BEFORE_AG" PORCHR_CONFIG="$CONFIG_BEFORE_AG"
 
 E2E_PASSED=1
 echo "PASS"

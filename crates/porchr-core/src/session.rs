@@ -2406,6 +2406,19 @@ impl Session {
         let _ = tokio::time::timeout(limit, rx.wait_for(|held| !*held)).await;
     }
 
+    /// 코어가 세션 없이 받은 새 목록을 낼까 (hub/agent_check.rs): 이 코어가 뜬 뒤 목록을 낸 적이 있고(기억한 목록이 없었으면 빈 목록으로
+    /// 적어 둔다) 낸 목록과 다르면 적고 true. 낸 적이 없는 세션(손대지 않은 옛 세션)은 false
+    pub(crate) fn offer_models(&self, models: &[porchr_proto::AgentModel]) -> bool {
+        let mut g = self.last_models.lock().unwrap();
+        match g.as_deref() {
+            Some(last) if last != models => {
+                *g = Some(models.to_vec());
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// 에이전트가 알린 모델 목록을 낸다: 기억해 두고, 이 세션이 같은 목록을 이미 냈으면 쓰지 않는다. 냈나
     pub fn note_models(&self, models: &[porchr_proto::AgentModel]) -> bool {
         let mut g = self.last_models.lock().unwrap();

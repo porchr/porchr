@@ -643,6 +643,8 @@ async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Resu
         Err(e) => plog!("{}", t!("cli.daemon.no_exe", error = e)),
     }
     hub.spawn_board_watch();
+    // 에이전트 CLI 확인 (판·로그인, 목록이 없거나 판이 바뀌었으면 세션 없이 모델 목록): 뒤에서, 기다리지 않는다
+    hub.spawn_agent_checks();
     // 지난 코어가 지우다 꺼진 세션을 마저 지운다 (porchr#25). 그 세션에는 우편함 글을 전하지 않는다
     hub.resume_deletes();
     // 지난 코어가 끝날 때 우편함에서 기다리던 글을 전한다. MCP 서버를 붙인 뒤에 (띄우는 claude에 붙도록)

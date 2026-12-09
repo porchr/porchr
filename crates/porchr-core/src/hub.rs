@@ -28,6 +28,7 @@ use std::time::Duration;
 use tokio::sync::{broadcast, Notify};
 
 pub(crate) mod agent;
+mod agent_check;
 pub(crate) mod autocontinue;
 mod control;
 mod flow;
@@ -66,6 +67,8 @@ pub struct Hub {
     models: Arc<crate::spec::ModelCache>,
     /// 에이전트 CLI의 상태 (찾음·판·로그인, `agents.get`)
     statuses: Arc<crate::agents::AgentStatuses>,
+    /// 세션 없이 모델 목록을 받는 중인 에이전트 (에이전트마다 한 번에 하나, hub/agent_check.rs)
+    fetching: Mutex<std::collections::HashSet<String>>,
     /// 코어가 시작하며 검색 색인을 따라잡는 중 (`search.query` 결과의 `indexing`)
     search_catching_up: std::sync::atomic::AtomicBool,
     /// 원본 정리를 멈췄다 (코어를 끌 때. 그 뒤로는 정리하지 않는다)
@@ -368,6 +371,7 @@ impl Hub {
             launch_modes,
             models,
             statuses,
+            fetching: Mutex::new(std::collections::HashSet::new()),
             search_catching_up: std::sync::atomic::AtomicBool::new(false),
             raw_stop: std::sync::atomic::AtomicBool::new(false),
             raw_wake: Notify::new(),
@@ -730,6 +734,9 @@ impl Hub {
         if let Some(models) = self.models.get(&s.agent) {
             s.note_models(&models);
             s.emit(EventBody::AvailableModels(porchr_proto::AvailableModels { models, login: None }));
+        } else {
+            // 목록이 없었다고 적어 둔다: 뒤에서 받은 목록을 이 세션에 낼 수 있게 (hub/agent_check.rs)
+            s.note_models(&[]);
         }
     }
 

@@ -335,6 +335,10 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
         }
         method::FOLDER_ORDER => to_value(hub.folder_order()),
         method::AGENTS_GET => to_value(hub.agent_statuses()),
+        method::AGENTS_CHECK => {
+            let p: porchr_proto::rpc::AgentCheckParams = parse(params)?;
+            to_value(hub.agent_check(&p.agent).await?)
+        }
         // 떠 있는 CLI에 새 값을 묻는다. 기본은 지금 값을 바로 돌려주고 새 값은 usage.changed로, `wait`면 답을 기다린 뒤
         // (`porchr usage`: 한 번 찍고 끝나서). 옛 클라이언트의 인자 없음·모르는 칸은 기본으로
         method::USAGE_GET => {

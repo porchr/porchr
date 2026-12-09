@@ -554,7 +554,7 @@ suggest() { rc rpc session.file_suggestions "$(python3 -I -c 'import json,sys; p
 suggest_source() { suggest "$1" "" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["source"])'; }
 # 후보 경로가 그 답의 기준 폴더로 풀리나 (porchr는 답의 cwd를 상대 경로의 기준으로 쓰고 절대 경로는 그대로 둔다): 상대 경로는 그 답의 cwd
 # 밑에 있고, 절대 경로는 있는 파일 (Claude Code 2.1.335는 글자 후보에 ~/.claude/skills/…를 절대 경로로 섞는다). 상대 경로가 없어도 된다.
-# 둘째 인자 rel을 주면 상대 경로가 하나는 있어야 한다 (빈 글의 답: 그 폴더 맨 위)
+# 둘째 인자 rel을 주면 상대 경로가 하나는 있어야 한다 (빈 글의 답: 그 폴더 맨 위). 출처(source)는 보지 않는다: 부르는 쪽이 본다
 paths_under_cwd() { python3 -I -c '
 import json, os, sys
 j = json.loads(sys.argv[1])
@@ -604,15 +604,17 @@ scene_files() {
   python3 -I -c 'import json,sys; j=json.loads(sys.argv[1]); sys.exit(0 if j["source"] == "agent" and j.get("cwd") == sys.argv[2] + "/sub" else 1)' "$R" "$D" && paths_under_cwd "$R" rel \
     && ok "에이전트 셸이 cd한 뒤 빈 글의 후보는 그 폴더 기준 (cwd …/sub)" || bad "cd 뒤 빈 글 후보: $R"
   # 글자를 친 후보: 답마다 그 답의 cwd로 풀리면 된다. 어느 폴더의 색인으로 답하는지는 판마다, 회차마다 달랐다 (2.1.334는 세션 폴더,
-  # 2.1.335는 cd한 폴더이기도 세션 폴더이기도 했다): 기준 폴더는 note로 적는다
+  # 2.1.335는 cd한 폴더이기도 세션 폴더이기도 했다): 기준 폴더는 note로 적는다. Claude Code의 답이어야 한다 (source agent: 비면 코어가
+  # 세션 폴더에서 대신 답해 그것으로는 지나가지 않게)
   local q
   for q in alp bet; do
     R="$(suggest "$S" "$q")"
     note "cd 뒤 글자 후보 $q: $(suggest_view "$R" "$D")"
-    paths_under_cwd "$R" && ok "cd 뒤 글자 후보 $q: 상대 경로는 그 답의 cwd 밑, 절대 경로는 있는 파일" || bad "cd 뒤 글자 후보 $q: $(cut -c1-300 <<<"$R")"
+    python3 -I -c 'import json,sys; sys.exit(0 if json.loads(sys.argv[1])["source"] == "agent" else 1)' "$R" && paths_under_cwd "$R" \
+      && ok "cd 뒤 글자 후보 $q: Claude Code의 답 (source agent), 상대 경로는 그 답의 cwd 밑, 절대 경로는 있는 파일" || bad "cd 뒤 글자 후보 $q: $(cut -c1-300 <<<"$R")"
   done
-  python3 -I -c 'import json,os,sys; j=json.loads(sys.argv[1]); sys.exit(0 if any(os.path.realpath(os.path.join(j["cwd"], s["path"])) == sys.argv[2] for s in j["suggestions"]) else 1)' "$R" "$D/sub/beta.txt" \
-    && ok "글자 후보 bet을 그 답의 cwd로 풀면 sub/beta.txt" || bad "글자 후보 bet에 sub/beta.txt가 없다: $(cut -c1-300 <<<"$R")"
+  python3 -I -c 'import json,os,sys; j=json.loads(sys.argv[1]); sys.exit(0 if j["source"] == "agent" and any(os.path.realpath(os.path.join(j["cwd"], s["path"])) == sys.argv[2] for s in j["suggestions"]) else 1)' "$R" "$D/sub/beta.txt" \
+    && ok "글자 후보 bet은 Claude Code의 답이고 그 답의 cwd로 풀면 sub/beta.txt" || bad "글자 후보 bet에 Claude Code의 sub/beta.txt가 없다: $(cut -c1-300 <<<"$R")"
 }
 
 # ── history ──────────────────────────────────────────────────────────────────────────────────────────────────────────

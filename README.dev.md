@@ -62,7 +62,7 @@ PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션�
 - 시험 코어는 임시 폴더의 소켓·상태 폴더·설정 파일로 띄운다 (사용자 코어·porchr 설정을 건드리지 않는다). claude는 사용자 HOME 그대로라(로그인이 거기 있다) Claude Code가 대화 기록을 `~/.claude/projects/<시험 폴더에서 지은 이름>/`에 쓴다: 다 지나면 그 폴더들과 임시 폴더를 지우고, 어긋나면 남긴다 (끝에 자리를 적는다). 사용자 Claude 설정 파일(`~/.claude/settings.json`·`settings.local.json`)이 앞뒤로 같은지도 본다
 - `timeout`이 있어야 한다 (macOS는 `brew install coreutils`). 장면 하나가 어긋나도 나머지를 돌리고, 어긋난 것을 끝에 모아 종료 코드 1. rewind 장면은 모델이 글을 쓰기 전에 멈춰야 맞댈 수 있어서, 멈추기 전에 글이 오면 어긋남으로 끝난다 (그 장면만 다시 돌린다). Claude Code 세션 안에서 돌려도 된다 (`CLAUDE*`·`ANTHROPIC*`·`TMUX`·`TMUX_PANE`을 빼고 시작한다)
 - 어긋나면: Claude Code가 바뀐 것이면 어댑터(`porchr-claude`), 가짜 claude(`tests/fake_claude.py`), 이 문서의 그 절을 같이 고친다
-- 2.1.334·2.1.335에서 본 것: 질문 없이 띄운 `claude -p --resume`은 입력을 닫아도 끝나지 않는다 (스크립트가 SIGTERM으로 끝낸다). Claude Code는 글 질문 user 줄마다 그때의 `permissionMode`를 적고 `--resume`(모드 인자 없이)은 기록의 마지막 그 줄의 모드로 뜬다. 턴 없이 바꾼 모드는 기록에 남지 않는다: 정한 권한 모드가 없는 세션은 CLI가 마지막으로 알린 모드가 기록의 것과 다르면 porchr가 그 모드를 넘긴다 (porchr#42, `mode` 장면이 기록의 모드·넘긴 인자·뜬 모드를 본다). `@` 후보의 기준 폴더는 판마다 달라서(아래 제어 요청 절) `files` 장면은 상대 경로가 그 답의 `cwd` 밑에 있고 절대 경로가 있는 파일인지만 보고, 글자 후보의 기준 폴더는 note로 적는다
+- 2.1.334·2.1.335에서 본 것: 질문 없이 띄운 `claude -p --resume`은 입력을 닫아도 끝나지 않는다 (스크립트가 SIGTERM으로 끝낸다). Claude Code는 글 질문 user 줄마다 그때의 `permissionMode`를 적고 `--resume`(모드 인자 없이)은 기록의 마지막 그 줄의 모드로 뜬다. 턴 없이 바꾼 모드는 기록에 남지 않는다: 정한 권한 모드가 없는 세션은 같은 대화를 이어 띄울 때 CLI가 마지막으로 알린 모드가 기록의 것과 다르면 porchr가 그 모드를 넘긴다 (그 마지막 모드 줄을 porchr의 claude가 썼을 때만: 터미널의 claude가 쓴 질문 줄·`permission-mode` 줄이면 넘기지 않는다. porchr#42, `mode` 장면이 기록의 모드·넘긴 인자·뜬 모드를 본다). `@` 후보의 기준 폴더는 판마다 달라서(아래 제어 요청 절) `files` 장면은 상대 경로가 그 답의 `cwd` 밑에 있고 절대 경로가 있는 파일인지만 보고, 글자 후보의 기준 폴더는 note로 적는다
 
 ## 맥락 보드
 

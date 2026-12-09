@@ -173,6 +173,36 @@ impl Store {
         }
     }
 
+    /// 그 대화를 `--resume`(`--permission-mode` 없이)으로 이으면 Claude Code가 뜰 권한 모드: 기록의 마지막 모드 줄. Claude Code는 글 질문
+    /// user 줄마다 그때의 `permissionMode`를 적고(도구 결과·로컬 명령 줄에는 없다), 터미널의 claude는 `permission-mode` 줄도 적는다.
+    /// `-p`는 그 줄을 쓰지 않는다 (2.1.335). 턴 없이 바꾼 모드는 기록에 남지 않아 `--resume`이 잇지 못한다 (2.1.334·2.1.335, 실제 맞대기
+    /// `tests/real_claude.sh mode`). 서브에이전트 줄(`isSidechain`)은 보지 않는다. 기록이 없거나 모드 줄이 없거나 읽지 못하면 없다
+    pub fn last_permission_mode(&self, id: &str, cwd: &Path) -> Option<String> {
+        use std::io::BufRead;
+        let Located::Found(p) = self.locate(id, Some(cwd)) else { return None };
+        let mut r = std::io::BufReader::new(std::fs::File::open(&p).ok()?);
+        let (mut last, mut line) = (None, Vec::new());
+        const KEY: &[u8] = b"\"permissionMode\"";
+        loop {
+            line.clear();
+            if r.read_until(b'\n', &mut line).ok()? == 0 {
+                return last;
+            }
+            if !line.windows(KEY.len()).any(|w| w == KEY) {
+                continue;
+            }
+            let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
+            let mode = match v["type"].as_str() {
+                Some("user") if v["isSidechain"] != true => v["permissionMode"].as_str(),
+                Some("permission-mode") => v["permissionMode"].as_str(),
+                _ => None,
+            };
+            if let Some(m) = mode {
+                last = Some(m.to_string());
+            }
+        }
+    }
+
     /// 그 id의 기록 파일 (대화 줄이 있는 것을 먼저: 같은 id가 두 폴더에 있으면). `projects/`를 읽지 못하면 모름
     fn locate(&self, id: &str, cwd: Option<&Path>) -> Located {
         let file = format!("{id}.jsonl");
@@ -847,6 +877,42 @@ mod tests {
         std::fs::OpenOptions::new().append(true).open(&p).map(|mut f| std::io::Write::write_all(&mut f, b"age\":\"x\"}\n")).unwrap().unwrap();
         assert_eq!(s.outside_turns_since(A, &work, len, ow).map(|r| r.0), Some(true), "다 쓰인 뒤에 본다");
         assert_eq!(Store::at(lab.root.join("없음")).outside_turns_since(A, &work, 0, ow), None, "읽지 못하면 모름");
+    }
+
+    /// 이어 띄우면 이어질 권한 모드: 기록의 마지막 모드 줄 (글 질문 user 줄의 `permissionMode`, 터미널 claude의 `permission-mode` 줄).
+    /// 도구 결과 줄(글 속의 "permissionMode"도), 서브에이전트 줄은 아니다. 기록이 없거나 모드 줄이 없거나 읽지 못하면 모름
+    #[test]
+    fn the_resumed_mode_is_the_last_mode_line_of_the_record() {
+        let lab = Lab::new();
+        let work = lab.root.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let prompt = |text: &str, mode: &str, side: bool| {
+            json!({"type": "user", "message": {"role": "user", "content": text}, "permissionMode": mode, "isSidechain": side, "entrypoint": "sdk-cli"})
+        };
+        let tool_result = json!({"type": "user", "isSidechain": false, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+            "content": "{\"type\":\"user\",\"permissionMode\":\"bypassPermissions\"}"}]}});
+        let p = lab.record(&project_dir_name(&work), A, &[
+            prompt("처음", "default", false),
+            answer("2026-12-09T01:00:00.000Z"),
+            prompt("계획만 세워줘", "plan", false),
+            prompt("서브에이전트", "acceptEdits", true),
+            tool_result,
+            answer("2026-12-09T01:01:00.000Z"),
+        ]);
+        let s = lab.store();
+        assert_eq!(s.last_permission_mode(A, &work).as_deref(), Some("plan"));
+        let append = |v: Value| {
+            use std::io::Write;
+            writeln!(std::fs::OpenOptions::new().append(true).open(&p).unwrap(), "{v}").unwrap();
+        };
+        append(json!({"type": "permission-mode", "permissionMode": "auto", "sessionId": A}));
+        assert_eq!(s.last_permission_mode(A, &work).as_deref(), Some("auto"), "터미널 claude의 permission-mode 줄");
+        append(prompt("다시", "acceptEdits", false));
+        assert_eq!(s.last_permission_mode(A, &work).as_deref(), Some("acceptEdits"), "마지막 줄이 이긴다");
+        lab.record("-elsewhere", B, &[user(json!("모드 없는 옛 기록"), "/e", "2026-12-09T01:00:00.000Z"), answer("2026-12-09T01:00:01.000Z")]);
+        assert_eq!(s.last_permission_mode(B, &work), None, "모드 줄이 없으면 모름 (다른 폴더에서 시작한 대화도 찾는다)");
+        assert_eq!(s.last_permission_mode("cccccccc-0000-4000-8000-000000000001", &work), None, "기록이 없다");
+        assert_eq!(Store::at(lab.root.join("없음")).last_permission_mode(A, &work), None, "읽지 못하면 모름");
     }
 
     /// sessions/<pid>.json: 살아 있고 procStart가 같은 것만, 이 어댑터가 띄운 자식은 빼고, `<숫자>.json`만, 읽지 못하는 파일은 건너뛴다

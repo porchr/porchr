@@ -383,6 +383,10 @@ impl AgentAdapter for ClaudeAdapter {
         self.store(scope)?.outside_turns_since(conversation, cwd, since, own)
     }
 
+    fn record_permission_mode(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path) -> Option<String> {
+        self.store(scope)?.last_permission_mode(conversation, cwd)
+    }
+
     fn open_sessions(&self, scope: &HistoryScope, only: Option<&str>) -> Option<std::collections::BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {
         let own = self.children.lock().unwrap().clone();
         self.store(scope)?.open_sessions(&own, only)

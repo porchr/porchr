@@ -115,6 +115,13 @@ pub trait AgentAdapter: Send + Sync {
         None
     }
 
+    /// 그 대화를 권한 모드 인자 없이 이어 띄우면 CLI가 기록에서 이을 권한 모드 (CLI의 이름). 기록에 모드가 없거나 읽지 못하면(못 하는
+    /// 어댑터) 없다: "모름" (코어는 정한 모드가 없는 세션에 모드를 넘기지 않는다)
+    fn record_permission_mode(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path) -> Option<String> {
+        let _ = (scope, conversation, cwd);
+        None
+    }
+
     /// porchr 밖에서 그 CLI의 대화를 열고 있는 프로세스, 대화 id마다 (이 어댑터가 띄운 살아 있는 자식은 빼고). `only`면 그 대화만 본다
     /// (띄우기 전: 다른 대화의 프로세스를 살펴보지 않게). 읽지 못하면 없다 ("모름")
     fn open_sessions(&self, scope: &HistoryScope, only: Option<&str>) -> Option<BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {

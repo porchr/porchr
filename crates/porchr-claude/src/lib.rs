@@ -32,6 +32,8 @@
 //! - fork: `--resume <앞 대화> --fork-session --session-id <새 대화 = porchr 세션 id>`. 이어받은 세션은 띄우자마자 제어 요청
 //!   `export_conversation`으로 앞 대화를 받는다 (코어가 묻는다)
 //! - Claude Code 자기 기록(`projects/`·`sessions/`)은 읽기만 한다 (`history.rs`): 이어받기 목록, 이어 가기 전의 문
+//! - 확인 (`check.rs`, 에이전트 상태): `claude --version`, `claude auth status --json`, 세션 없이 모델 목록 (`initialize`만 보내고 끈다).
+//!   코어가 뜰 때 뒤에서, `agents.check`로
 //! - 쓰지 않는 것: `--bare` (OAuth를 안 읽는다)
 
 // 글 두 언어: locales/*.yml, 고르는 것은 porchr_core::lang (코어와 같은 프로세스의 값)
@@ -40,6 +42,7 @@ rust_i18n::i18n!("locales", fallback = "en");
 #[macro_use]
 extern crate rust_i18n;
 
+mod check;
 mod history;
 mod normalize;
 mod process;
@@ -405,6 +408,11 @@ impl AgentAdapter for ClaudeAdapter {
 
     fn raw_tokens(&self) -> Option<Box<dyn porchr_core::adapter::RawTokens>> {
         Some(Box::new(tokens::RawTokenCounter::default()))
+    }
+
+    /// 판·로그인·세션 없이 모델 목록 (check.rs)
+    fn check(&self) -> Option<&dyn porchr_core::adapter::AgentCheck> {
+        Some(self)
     }
 
     fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>> {

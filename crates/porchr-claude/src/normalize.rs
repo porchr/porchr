@@ -1628,7 +1628,7 @@ pub(crate) fn account_login(account: &Value) -> Option<bool> {
     Some(!logged_out)
 }
 
-fn agent_models(v: &Value) -> Vec<porchr_proto::AgentModel> {
+pub(crate) fn agent_models(v: &Value) -> Vec<porchr_proto::AgentModel> {
     v.as_array()
         .into_iter()
         .flatten()

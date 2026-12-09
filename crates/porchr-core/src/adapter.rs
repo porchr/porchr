@@ -19,6 +19,9 @@
 //! 에이전트 기록 (이어받기·fork): 그 CLI 자기 기록을 읽기만 한다 ([`AgentAdapter::history_list`]·[`AgentAdapter::history_find`]·
 //! [`AgentAdapter::history_presence`]·[`AgentAdapter::open_sessions`]). 자리는 띄우는 CLI가 보는 곳과 같다 ([`HistoryScope`]: 넘기는 환경 변수가
 //! 바꾼다). 블로킹 파일 읽기다: 코어는 런타임 스레드를 오래 막지 않게 부른다. 할 수 없는 어댑터는 기본 구현 그대로 ("모름")
+//!
+//! 에이전트 CLI 확인 (판·로그인·세션 없이 모델 목록, 에이전트 상태 `agents.get`): [`AgentAdapter::check`]. 할 수 없는 어댑터는 기본 구현
+//! 그대로 ("하지 않음")
 
 use anyhow::Result;
 use porchr_proto::store::InputBy;
@@ -139,6 +142,64 @@ pub trait AgentAdapter: Send + Sync {
     fn raw_tokens(&self) -> Option<Box<dyn RawTokens>> {
         None
     }
+
+    /// 에이전트 CLI 확인 (판, 로그인, 세션 없이 모델 목록 받기). 기본은 "하지 않음": 에이전트 상태는 세션의 CLI가 알린 것으로만 바뀐다
+    fn check(&self) -> Option<&dyn AgentCheck> {
+        None
+    }
+}
+
+/// 에이전트 CLI 확인 ([`AgentAdapter::check`]). 코어가 뜰 때 뒤에서(코어 시작·세션 만들기를 기다리게 하지 않는다), `agents.check`로 부른다.
+/// 하는 일마다 그 CLI를 잠깐 띄운다: 띄운 인자와 결과(어느 계정인지 같은 원문은 빼고)는 어댑터가 코어 기록에 남긴다. 세션 프로세스와 같은 환경
+/// 규칙으로 띄운다 ([`CheckEnv`]). 코어가 한 에이전트에 [`AgentCheck::models`]를 둘 같이 부르지 않는다
+pub trait AgentCheck: Send + Sync {
+    /// CLI 판. 늦거나 모양이 다른 답이면 `Ran(None)`
+    fn version<'a>(&'a self, env: &'a CheckEnv) -> BoxFuture<'a, Checked<Option<String>>>;
+
+    /// 로그인했나. `false`는 로그인하지 않은 계정일 때만이다 (API 키 같은 다른 길로 쓰는 사용자는 `false`가 아니다). 모르면 `Ran(None)`
+    fn login<'a>(&'a self, env: &'a CheckEnv) -> BoxFuture<'a, Checked<Option<bool>>>;
+
+    /// 세션 없이 고를 수 있는 모델 목록과 그 답의 로그인. 받지 못했으면 `Ran(None)` (그 까닭은 어댑터가 기록에 남긴다)
+    fn models<'a>(&'a self, env: &'a CheckEnv) -> BoxFuture<'a, Checked<Option<FetchedModels>>>;
+}
+
+pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// 확인으로 띄우는 CLI의 자리 ([`AgentCheck`])
+#[derive(Debug, Clone)]
+pub struct CheckEnv {
+    /// 어댑터가 빼는 환경 변수라도 넘길 이름 (설정 `[claude] pass_env`): 세션의 CLI와 같은 환경
+    pub pass_env: Vec<String>,
+    /// 실행 폴더: porchr 상태 폴더 (프로젝트 설정·MCP 설정이 없는 곳)
+    pub dir: PathBuf,
+}
+
+/// 확인의 결과
+#[derive(Debug, Clone, PartialEq)]
+pub enum Checked<T> {
+    /// 그 실행 파일을 찾지 못했거나 실행하지 못했다 (설치 안 됨, 코어의 PATH에 없음, 경로가 틀림, 실행 권한 없음)
+    NotFound,
+    /// 띄웠다: 그 결과
+    Ran(T),
+}
+
+/// 세션 없이 받은 모델 목록 ([`AgentCheck::models`])
+#[derive(Debug, Clone, PartialEq)]
+pub struct FetchedModels {
+    /// 답한 CLI가 로그인했나 (`false`: 로그인하지 않은 계정이 받은 줄어든 목록이라 기억하지 않는다). 모르면 None
+    pub login: Option<bool>,
+    /// 그 CLI가 준 차례 그대로. 비면 목록을 주지 않는 판이다
+    pub models: Vec<porchr_proto::AgentModel>,
+}
+
+/// 실행 파일을 찾지 못했거나 실행할 권한이 없어 띄우지 못한 오류인가 (`spawn`의 오류, 안쪽 원인까지 본다)
+pub fn is_not_found(e: &anyhow::Error) -> bool {
+    e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(io_not_found)
+}
+
+/// 실행 파일을 찾지 못했거나 실행할 권한이 없다
+pub fn io_not_found(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied)
 }
 
 /// 원본을 차례로 받아 턴마다의 토큰을 낸다 ([`AgentAdapter::raw_tokens`]). 코어가 원본 조각(압축 조각도)을 쓴 차례대로 넘긴다

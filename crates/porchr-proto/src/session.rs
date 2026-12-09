@@ -374,6 +374,12 @@ pub struct SessionInfo {
     /// 이 세션의 agent spec (모델·effort). 정한 것이 없으면 없다 (에이전트 CLI 자기 설정과 모델 기본값을 따른다). 옛 코어는 보내지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec: Option<AgentSpec>,
+    /// 아직 권한 모드를 정하지 않은 세션(띄운 적이 없고 `permissionMode`가 없다)을 지금 처음 띄우면 넘길 모드와 그 값을 정한 곳:
+    /// 설정 파일(`[claude] default_permission_mode`) → 처음 실행 답, sub는 부모가 정한 모드가 있으면 그것. 화면이 대화 전에도 띄울 때의
+    /// 모드를 보이게 한다. 정한 세션(`permissionMode`가 있다), 넘기지 않을 세션(CLI 자기 설정), 띄운 적이 있는 세션은 없다. 설정 파일이나
+    /// 처음 실행 답이 바뀌면 다시 알린다. 옛 코어는 보내지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_permission_mode: Option<crate::EffectiveMode>,
 }
 
 fn is_zero(n: &u32) -> bool {

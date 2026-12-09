@@ -550,6 +550,7 @@ impl Session {
             deleting: self.deleting(),
             tokens: g.meta.tokens.clone(),
             spec: self.agent_spec_of(&g),
+            launch_permission_mode: None,
         }
     }
 

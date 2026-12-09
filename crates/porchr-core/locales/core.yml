@@ -319,8 +319,8 @@ hub.check_offered:
   en: "%{agent}: gave the new model list to %{n} sessions"
   ko: "%{agent}: 새 모델 목록을 세션 %{n}개에 냈다"
 hub.agent_not_found:
-  en: "%{name} (`%{command}`) was not found. Check that it is installed and on the core's PATH"
-  ko: "%{name}(`%{command}`)를 찾지 못했다. 설치했는지, 코어의 PATH에 있는지 확인"
+  en: "%{name} (%{command}) was not found. Check that it is installed and on the core's PATH"
+  ko: "%{name}(%{command})를 찾지 못했다. 설치했는지, 코어의 PATH에 있는지 확인"
 hub.spawn_failed:
   en: "could not start the agent: %{error}"
   ko: "에이전트를 띄우지 못했다: %{error}"

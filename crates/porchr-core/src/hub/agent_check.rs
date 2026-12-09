@@ -459,7 +459,7 @@ mod tests {
         let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
         let e = hub.prompt(&s, "질문".into(), &ui).unwrap_err();
         assert_eq!(e.message, crate::hub::not_found_text(a.as_ref(), porchr_client::lang::current()));
-        assert!(e.message.contains("Claude Code") && e.message.contains("`/nope/claude`") && e.message.contains("PATH"), "{}", e.message);
+        assert!(e.message.contains("Claude Code") && e.message.contains("(/nope/claude)") && e.message.contains("PATH"), "{}", e.message);
         assert!(s.read_after(0).unwrap().iter().any(|x| matches!(&x.body, EventBody::Error(m) if m.message == e.message)), "세션에도 같은 글");
         assert_eq!(status(&hub).found, Some(false));
         let gone = root.join("gone");

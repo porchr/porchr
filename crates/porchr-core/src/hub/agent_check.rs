@@ -468,6 +468,17 @@ mod tests {
         std::fs::remove_dir_all(&gone).unwrap();
         let e = hub.prompt(&t, "질문".into(), &ui).unwrap_err();
         assert_ne!(e.message, crate::hub::not_found_text(a.as_ref(), porchr_client::lang::current()), "세션 폴더가 없는 것은 CLI를 찾지 못한 것이 아니다");
+        // 들어갈 수 없는 세션 폴더 (실행 권한 없음): chdir도 PermissionDenied라 CLI를 찾지 못한 것으로 보지 않는다
+        use std::os::unix::fs::PermissionsExt;
+        let shut = root.join("shut");
+        std::fs::create_dir_all(&shut).unwrap();
+        let u = hub.create("claude", shut.to_str().unwrap(), Some("manual".into())).unwrap();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let before = status(&hub).found;
+        let e = hub.prompt(&u, "질문".into(), &ui).unwrap_err();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_ne!(e.message, crate::hub::not_found_text(a.as_ref(), porchr_client::lang::current()), "들어갈 수 없는 폴더는 CLI를 찾지 못한 것이 아니다");
+        assert_eq!(status(&hub).found, before, "에이전트 상태는 그대로");
         a.0.store(true, std::sync::atomic::Ordering::SeqCst);
         hub.prompt(&s, "다시".into(), &ui).unwrap();
         assert_eq!(status(&hub).found, Some(true), "띄우면 찾음");

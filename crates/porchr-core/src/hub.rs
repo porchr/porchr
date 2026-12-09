@@ -199,6 +199,14 @@ pub(crate) fn spawn_failed_text(e: &anyhow::Error, idle: usize, lang: porchr_pro
     t!("hub.spawn_failed", locale = loc, error = error).into_owned()
 }
 
+/// 그 폴더에 들어갈 수 있나 (실행 권한). 들어갈 수 없으면 자식의 chdir가 실행 파일의 권한 오류와 같은 PermissionDenied로 실패한다
+fn enterable(dir: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else { return false };
+    // SAFETY: 널로 끝나는 경로를 읽기만 한다
+    unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
+}
+
 /// 에이전트 CLI를 찾지 못한 글 (설치 안 됨, 코어의 PATH에 없음, 경로가 틀림, 실행 권한 없음): 무엇을 찾았나와 할 일
 pub(crate) fn not_found_text(adapter: &dyn AgentAdapter, lang: porchr_proto::Lang) -> String {
     t!("hub.agent_not_found", locale = lang.code(), name = adapter.display_name(), command = adapter.command()).into_owned()
@@ -1085,9 +1093,9 @@ impl Hub {
             self.routes.lock().unwrap().insert(launch_id.clone(), Arc::downgrade(&sink));
             let p = adapter.spawn(spec, sink).map_err(|e| {
                 self.forget_route(&launch_id);
-                // 실행 파일을 찾지 못했다·실행 권한이 없다: 모델 창 안내와 같은 글, 에이전트 상태는 찾지 못함. 세션 폴더가 없어도 같은
-                // 오류(NotFound)가 나니 그때는 가르지 않는다
-                let msg = if crate::adapter::is_not_found(&e) && s.cwd.is_dir() {
+                // 실행 파일을 찾지 못했다·실행 권한이 없다: 모델 창 안내와 같은 글, 에이전트 상태는 찾지 못함. 세션 폴더가 없거나 들어갈 수
+                // 없어도 같은 오류(NotFound·PermissionDenied: 자식의 chdir)가 나니 그때는 가르지 않는다
+                let msg = if crate::adapter::is_not_found(&e) && s.cwd.is_dir() && enterable(&s.cwd) {
                     self.statuses.not_found(adapter.name());
                     not_found_text(adapter.as_ref(), porchr_client::lang::current())
                 } else {

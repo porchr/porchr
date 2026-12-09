@@ -23,7 +23,7 @@ porchr-ui와 플러그인이 일을 나누는 법: [porchr-ui README](https://gi
 
 ## 설치
 
-[Claude Code](https://code.claude.com/docs)가 깔려 있고 로그인돼 있어야 한다. porchr는 그것을 깔지 않는다. `claude`가 없으면 알린다. 다시 로그인하려면(로그인이 끝났을 때) `porchr login`을 한다: Claude Code의 `claude auth login`을 이 터미널에서 그대로 띄운다 (뒤 인자도 그대로: `porchr login --email <주소>`, `--sso`, `--console`). porchr-ui 안에서는 porchr-nvim `<leader>al`, normal 조작 `Ctrl+X L`: `$EDITOR`처럼 화면을 넘겨 `porchr login`을 돌리고, 끝나면 Claude Code가 쓴 글을 읽을 수 있게 Enter를 기다렸다가 돌아온다. 로그인 화면과 자격 증명은 모두 Claude Code의 것이다: porchr는 띄우기만 한다. 이 터미널의 환경에 porchr가 claude를 띄울 때와 같은 규칙을 쓴다 (아래 "porchr가 claude에 더하는 것"의 환경 변수 빼기, `[claude] pass_env`): 코어를 띄운 환경과 같으면 porchr의 claude가 읽는 자리에 로그인한다 (`pass_env`로 넘기는 `CLAUDE_CONFIG_DIR` 같은 값은 이 터미널의 것이다). 무엇을 띄우는지와 뺀 환경 변수 이름은 표준 에러에 한 줄 남긴다. porchr 안의 `/login`은 되지 않는다. Claude Code가 다른 프로그램 아래에서 돌 때(`claude -p`) 그것을 막는다 (`/login isn't available in this environment.`): porchr는 그 글을 그대로 보인다. 로그인은 Claude Code가 모든 claude 프로세스에 같이 쓴다 (porchr가 띄운 것도). 이미 떠 있던 claude가 그래도 쓰지 못하면 그 세션의 프로세스를 끝내고(`porchr close <세션>`) 다시 보낸다.
+[Claude Code](https://code.claude.com/docs)가 깔려 있고 로그인돼 있어야 한다. porchr는 그것을 깔지 않는다. `claude`가 없으면 알린다. 다시 로그인하려면(로그인이 끝났을 때) `porchr login`을 한다: Claude Code의 `claude auth login`을 이 터미널에서 그대로 띄운다 (뒤 인자도 그대로: `porchr login --email <주소>`, `--sso`, `--console`). porchr-ui 안에서는 porchr-nvim `<leader>al`, normal 조작 `Ctrl+X L`: `$EDITOR`처럼 화면을 넘겨 `porchr login`을 돌리고, 끝나면 Claude Code가 쓴 글을 읽을 수 있게 Enter를 기다렸다가 돌아온다. 로그인 화면과 자격 증명은 모두 Claude Code의 것이다: porchr는 띄우기만 한다 (끝날 때까지 기다리고, 종료 코드는 그 명령의 것 그대로다). 로그인이 성공하면 코어가 떠 있을 때 코어가 로그인을 다시 보고 모델 목록을 받는다 (`agents.check`, 아래 "에이전트 상태". 다시 본 로그인을 표준 에러에 한 줄 남긴다). 이 터미널의 환경에 porchr가 claude를 띄울 때와 같은 규칙을 쓴다 (아래 "porchr가 claude에 더하는 것"의 환경 변수 빼기, `[claude] pass_env`): 코어를 띄운 환경과 같으면 porchr의 claude가 읽는 자리에 로그인한다 (`pass_env`로 넘기는 `CLAUDE_CONFIG_DIR` 같은 값은 이 터미널의 것이다). 무엇을 띄우는지와 뺀 환경 변수 이름은 표준 에러에 한 줄 남긴다. porchr 안의 `/login`은 되지 않는다. Claude Code가 다른 프로그램 아래에서 돌 때(`claude -p`) 그것을 막는다 (`/login isn't available in this environment.`): porchr는 그 글을 그대로 보인다. 로그인은 Claude Code가 모든 claude 프로세스에 같이 쓴다 (porchr가 띄운 것도). 이미 떠 있던 claude가 그래도 쓰지 못하면 그 세션의 프로세스를 끝내고(`porchr close <세션>`) 다시 보낸다.
 
 - **설치 스크립트 (macOS arm64·x86_64):**
   ```sh
@@ -148,6 +148,11 @@ porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 플러그�
   - 세는 범위는 그 세션에서 돈 턴뿐이다: 이어받은 앞 대화·fork한 앞 대화의 몫은 들지 않고 (이어 가거나 fork해 띄운 claude도 첫 턴 끝에 그 턴의 몫만 알린다), `/clear`로 갈린 세션은 따로 센다 (`/clear` 턴은 앞 세션에). 멈춘 턴은 멈출 때까지 쓴 몫이 든다. 턴 끝을 알리지 못하고 끝난 턴(턴 도중에 claude나 코어가 끝났다)의 몫은 들지 않는다
   - 턴 끝마다 더해 `session.json`에 쓴다. 이 칸이 생기기 전의 세션은 코어가 뜰 때 원본(압축 조각도)에서 같은 셈으로 한 번 센다 (`tokensFilled`). `[store] raw_keep_days`로 지운 원본의 턴은 세지 못한다
   - 머리줄·트리에는 보이지 않는다: 세션 정보 창에 보인다
+- **에이전트 상태 ([porchr#43](https://github.com/cocozzang/porchr/issues/43)):** 코어가 에이전트마다 CLI를 찾았나·판·로그인을 갖고, UI가 붙을 때(`agents.get`)와 바뀔 때(알림 `agents.changed`, 모든 연결에) 넘긴다. 코어가 뜰 때 뒤에서 확인한다 (코어 시작·세션 만들기를 기다리게 하지 않는다): `claude --version` → `claude auth status --json` → 로그인 안 됨이 아니면서 기억한 모델 목록이 없거나 그 목록을 받은 때의 판과 지금 판이 다르면 세션 없이 claude를 잠깐 띄워 모델 목록을 받는다 (아래 [세션 없이 띄우는 claude](#세션-없이-띄우는-claude)). 그래서 처음 설치·업데이트 뒤에도 claude를 띄우기 전부터 모델 창에 그 판의 목록이 보인다. 받기가 끝나기 전에 만든 세션에도 받은 목록을 낸다 (그 세션의 claude가 아직 뜨지 않았으면)
+  - 모델 목록과 로그인, 목록을 받은 때의 판은 에이전트마다 `~/.local/state/porchr/models.json`에 둔다 (`{"agents": {"claude": {"login", "version", "models"}}}`). 코어가 다시 뜨면 확인이 끝날 때까지 지난 로그인이다. 다시 만들 수 있는 것이라 깨졌으면 비우고 다시 받는다
+  - 로그인 안 됨은 로그인하지 않은 Anthropic 계정일 때만이다 (API 키·Bedrock·Vertex로 쓰면 아니다). 그때는 목록을 받지 않고, 세션의 claude가 로그인하지 않은 채 알린 줄어든 목록(별칭 5개)도 기억한 목록을 덮지 않는다 (그 세션의 이벤트에는 그대로 남는다: `available_models`의 `login: false`). `porchr login`이 성공한 뒤, 그리고 UI가 부르면(`agents.check`: 모델 창을 열었는데 로그인 안 됨일 때) 로그인을 다시 보고, 그사이 로그인했으면 목록을 받는다
+  - claude를 찾지 못하면(설치 안 됨, 코어의 PATH에 없음, `PORCHR_CLAUDE_BIN`이 틀림, 실행 권한 없음) `found: false`이고, 세션의 claude를 띄우지 못한 오류 글도 그렇게 알린다. 그 밖의 실패(늦은 답, 답 전에 끝남)는 코어 기록에만 남기고 있는 목록을 그대로 쓴다: 다음에 세션의 claude가 뜨면 목록은 저절로 새로 받는다
+  - 코어가 떠 있는 동안 Claude Code가 자동 업데이트되거나 터미널에서 계정을 바꾼 것은 잡지 않는다 (다음에 세션의 claude가 뜨면 목록이 갱신된다)
 - **세션을 넘는 검색:** 질문·답·생각·도구 제목·질문 창(고른 답까지)·보드 항목·에이전트 출력·다른 세션이 보낸 글을 찾는다. 서브에이전트 안쪽도 찾는다. 도구 결과, porchr가 더한 것, 그림은 찾지 않는다
   - 글자 그대로 찾는다 (낱말 가운데도, 대소문자는 가리지 않는다). 띄어 쓴 말은 모두 든 것, `"오른쪽 창"`처럼 따옴표로 묶으면 한 말. 최신 순, 기본 200개(`--limit`은 1000까지). 정규식·OR는 없다: `--json`을 `jq`·`grep`에 넘긴다. 턴의 글은 그 턴이 끝나면, 보드 항목은 바뀌면 바로 찾힌다. 빠진 것은 코어가 시작할 때 따라잡는다. 따라잡는 동안, 또는 색인 모양을 바꾼 판으로 올린 뒤 색인을 다시 만드는 동안은 덜 찾을 수 있다: `porchr search`가 알린다 (`search.query`의 `indexing: true`)
   - `porchr search 보드 --here`, `porchr search "오른쪽 창" --kind agent,board --json`. 결과 줄은 `시각  id:seq  종류  앞뒤 글`이고 앞뒤 글은 porchr가 자른 요약이다 (원문은 그 메시지에서 본다). `porchr ui <id> --seq <n>`으로 열거나 porchr-ui 세션 찾기 창에서 Enter
@@ -189,6 +194,16 @@ porchr가 에이전트 입력에 더하는 것(인자, 안내 글, 빼는 환경
 사용자 글과 질문의 답은 받은 그대로 보낸다. 붙인 그림은 글 뒤에 Claude의 base64 `image` 블록으로, 받은 바이트 그대로 간다 (위 "질문에 붙인 그림"). 예외는 porchr-ui 입력창의 `/model`·`/effort`다: claude에 글로 보내지 않고 모델·effort 창을 연다 (고르면 위 `set_model`·`apply_flag_settings`). `porchr prompt`로 보낸 같은 글은 그대로 claude에 간다.
 
 porchr-ui 대화 화면에는 이것을 두지 않는다 (가독성). `porchr events <세션>`(JSON 줄, 또는 `--text`)과 이 표로 본다.
+
+### 세션 없이 띄우는 claude
+
+코어는 세션과 따로 claude를 잠깐 띄워 판·로그인·고를 수 있는 모델 목록을 본다 (위 "에이전트 상태"). 질문은 보내지 않는다 (모델 호출 없음). 세션의 `agent_launch`가 아니라 코어 기록(`~/.local/state/porchr/logs/core.log`)에 띄운 명령 줄·폴더와 읽은 칸만 남는다 (`auth status`의 이메일·조직, `initialize` 답의 `account`는 남기지 않는다). 셋 다 환경은 세션의 claude와 같은 규칙(위 "환경 변수 빼기", `[claude] pass_env`)이고, 실행 폴더는 porchr 상태 폴더(`~/.local/state/porchr`: 프로젝트 설정·`.mcp.json`이 없는 곳)이며, 프로세스 그룹으로 띄워 코어가 멈추면 같이 끈다. 코드는 `crates/porchr-claude/src/check.rs`(무엇을), `crates/porchr-core/src/hub/agent_check.rs`(언제).
+
+| 띄우는 것 | 언제 | 읽는 것 |
+|---|---|---|
+| `claude --version` | 코어가 뜰 때마다 (뒤에서) | 판. 2초 안에 `x.y.z (Claude Code)` 꼴로 답하지 않으면 모른다 |
+| `claude auth status --json` | 코어가 뜰 때마다 `--version` 다음, `agents.check` (`porchr login`이 성공한 뒤, porchr-ui 모델 창을 열었는데 로그인 안 됨일 때) | `loggedIn`·`apiProvider`만. `loggedIn: false`이면서 `apiProvider: "firstParty"`면 로그인 안 됨: 목록을 받지 않는다. 대화를 열지 않고 훅도 돌지 않는다 |
+| `claude -p --input-format stream-json --output-format stream-json --verbose --strict-mcp-config --settings {"disableAllHooks":true}`, 표준 입력에 제어 요청 `initialize` 하나 | 로그인 안 됨이 아니면서: 코어가 뜰 때 기억한 모델 목록이 없거나 목록을 받은 때의 판과 지금 판이 다를 때 (판을 모르면 목록이 없을 때만), `agents.check`가 로그인을 확인했을 때. 한 번에 하나 | 답의 `models[]`와 `account`로 가른 로그인 (`tokenSource: "none"`이면서 `apiProvider: "firstParty"`이고 `apiKeySource`가 없으면 로그인 안 됨: 그 목록은 기억하지 않는다). 답을 받으면 표준 입력을 닫아 끝낸다. 10초 안에 답이 없거나 답 전에 끝나면 프로세스 그룹째 끄고 표준 에러 앞부분을 기록에 남긴다. 훅·MCP 서버는 이 실행에서만 인자로 끈다 (Claude 설정 파일은 고치지 않는다: 회사 관리 설정이 강제한 훅은 그래도 돌 수 있다). Claude Code 2.1.335에서 이 실행은 대화 기록(`~/.claude/projects/`)을 남기지 않았고 `~/.claude.json`의 `projects`에 상태 폴더 항목을 만들지 않았다 |
 
 ## porchr가 claude 출력에서 손대는 것
 

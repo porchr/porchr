@@ -99,7 +99,7 @@ Claude Code 세션의 설정이다.
 | `session_title` | bool | `true` | 세션의 첫 질문을 보내자마자 claude에 세션 제목을 한 번 물어(`generate_session_title`, 턴이 도는 동안, 1초쯤에 답한다) 세션 이름으로 쓴다 (답을 받지 못하면 다시, claude가 제목 없음으로 답하면(짧은 질문 등) 다음 질문의 글로 다시, 합쳐 3번까지). 작은 모델 호출 하나라 사용량이 조금 든다. Claude Code 자기 기록에도 그 제목이 남는다 (`ai-title`). 사용자가 정한 이름(`porchr rename`, porchr-ui)이 늘 이긴다. 슬래시 명령뿐인 질문은 건너뛰고 다음 질문의 글로 묻는다. 첫 질문 자체는 이름이 되지 않는다: `false`이거나 제목이 오지 않으면 이름이 없고 세션 id를 보인다. 파일을 읽지 못하면(설정 오류) 묻지 않는다 |
 | `auto_continue_at_usage_limit` | bool | Claude Code 설정 `autoContinueAtUsageLimit`, 그것도 없으면 `true` | 턴이 구독 사용량 한도(5시간 등)로 끝나면 한도가 풀리길 기다렸다가 1분 뒤 Claude Code 터미널이 그때 보내는 글로 이어 간다 (`claude -p`는 스스로 하지 않는다). 잇달아 3번까지(글을 보내거나 한도가 아닌 까닭으로 턴이 끝나면 다시 센다), 24시간 넘게 남은 한도는 기다리지 않는다, 다른 글이 먼저 가거나 턴 멈추기(`porchr cancel`, porchr-ui 턴 멈추기 키)·프로세스 닫기·코어 다시 띄우기로 기다리기가 끝난다. 이 키가 없으면 Claude Code 자기 설정을 Claude Code가 읽는 대로 따른다: 프로젝트·local 설정 파일의 `false`면 끄고, 그 밖에는 관리 설정 > `--settings` > 사용자 설정 차례다. `auto_continue` 이벤트로 남는다 |
 
-뺀 이름과 넘긴 이름(값은 남기지 않는다)은 claude를 띄울 때마다 그 세션의 `agent_launch` 이벤트에 남는다 (`porchr events <세션>`). porchr가 claude 입력에 더하는 것 전부는 코어 README의 [porchr가 claude에 더하는 것](../README.ko.md#porchr가-claude에-더하는-것)에 있다.
+뺀 이름과 넘긴 이름(값은 남기지 않는다)은 claude를 띄울 때마다 그 세션의 `agent_launch` 이벤트에 남는다 (`porchr events <세션>`). porchr가 claude 입력에 더하는 것 전부는 코어 README의 [porchr가 claude에 더하는 것](../README.ko.md#porchr가-claude에-더하는-것)에 있다. 코어가 세션 없이 잠깐 띄우는 claude(판·로그인·모델 목록 확인, [세션 없이 띄우는 claude](../README.ko.md#세션-없이-띄우는-claude))도 같은 규칙이다: `pass_env`로 API 키나 `CLAUDE_CONFIG_DIR`를 넘기면 그 로그인과 모델 목록을 본다 (그 실행은 코어 기록에만 남는다).
 
 ### [ui]
 

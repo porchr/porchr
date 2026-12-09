@@ -458,6 +458,10 @@ pub struct TurnRewound {
 pub struct AvailableModels {
     /// 그 CLI가 준 차례 그대로
     pub models: Vec<crate::AgentModel>,
+    /// 그 목록을 알린 CLI가 로그인했나 (어댑터가 가른다. Claude: `initialize` 답의 `account`). `false`는 로그인하지 않은 계정이 받은 줄어든
+    /// 목록이다: 코어는 기억한 목록(새 세션에 내는 것)을 바꾸지 않고 에이전트 상태의 로그인만 바꾼다. 없으면 모른다 (코어가 기억한 목록을 낸 것도)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<bool>,
 }
 
 /// 세션의 agent spec을 바꿨다와 그 결과 (`agent_spec`)

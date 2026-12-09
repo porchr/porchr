@@ -186,14 +186,63 @@ pub fn effort_differs(spec: Option<&str>, reported: Option<Option<&str>>) -> boo
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct ModelsFile {
+/// 에이전트 하나의 기억 (`models.json`의 `agents.<이름>`)
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentModels {
+    /// 마지막으로 안 로그인 (에이전트 상태 `login`: 코어가 다시 뜨면 확인이 끝날 때까지 이 값). 없으면 모른다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    login: Option<bool>,
+    /// 세션 없이 목록을 받은 때의 CLI 판 (판이 바뀌면 다시 받는다). 세션의 CLI가 알린 목록은 판을 건드리지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    /// 마지막으로 받은 목록 (로그인하지 않은 CLI가 알린 줄어든 목록은 넣지 않는다). 그 CLI가 준 차례 그대로
     #[serde(default)]
-    agents: BTreeMap<String, Vec<AgentModel>>,
+    models: Vec<AgentModel>,
+}
+
+#[derive(Debug, Default, Serialize)]
+struct ModelsFile {
+    agents: BTreeMap<String, AgentModels>,
+}
+
+/// 읽을 때: 에이전트마다 지금 모양이나 옛 모양(에이전트 → 목록)
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredAgent {
+    Old(Vec<AgentModel>),
+    Now(AgentModels),
+}
+
+#[derive(Deserialize)]
+struct StoredFile {
+    #[serde(default)]
+    agents: BTreeMap<String, StoredAgent>,
+}
+
+impl<'de> Deserialize<'de> for ModelsFile {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let f = StoredFile::deserialize(d)?;
+        let agents = f
+            .agents
+            .into_iter()
+            .map(|(name, a)| {
+                let a = match a {
+                    StoredAgent::Old(models) => AgentModels { models, ..Default::default() },
+                    StoredAgent::Now(a) => a,
+                };
+                (name, a)
+            })
+            .collect();
+        Ok(Self { agents })
+    }
 }
 
 /// 모델 목록 기억. 새 세션은 첫 질문을 보낼 때 에이전트를 띄워서 그 전에는 목록이 없다: 에이전트마다 마지막으로 받은 목록을
-/// `<state>/models.json`에 두고 새 세션을 만들 때 낸다 (코어가 다시 떠도). 다시 만들 수 있는 것이라 읽지 못하면 비우고 시작한다
+/// `<state>/models.json`에 두고 새 세션을 만들 때 낸다 (코어가 다시 떠도). 목록과 같이 로그인과, 세션 없이 목록을 받은 때의 CLI 판을 둔다
+/// (`{"agents": {"claude": {"login": true, "version": "2.1.335", "models": [...]}}}`, 옛 모양 `{"agents": {"claude": [...]}}`도 읽는다).
+/// 다시 만들 수 있는 것이라 읽지 못하면 비우고 시작한다 (목록이 없으니 다시 받는다). 쓰지 못하면 코어 기록에 남긴다 (판도 남지 않으니 다음
+/// 코어 시작 때 다시 받는다)
 pub struct ModelCache {
     /// 없으면 메모리에만 둔다 (시험)
     path: Option<PathBuf>,
@@ -216,26 +265,80 @@ impl ModelCache {
         Self { path: None, file: Mutex::new(ModelsFile::default()) }
     }
 
+    /// 기억한 목록. 없거나 비었으면 None
     pub fn get(&self, agent: &str) -> Option<Vec<AgentModel>> {
-        self.file.lock().unwrap().agents.get(agent).cloned()
+        self.file.lock().unwrap().agents.get(agent).map(|a| a.models.clone()).filter(|m| !m.is_empty())
     }
 
-    /// 에이전트가 알린 목록을 기억한다. 빈 목록은 기억하지 않는다. 바뀐 것이 없으면 파일을 쓰지 않는다
-    pub fn put(&self, agent: &str, models: &[AgentModel]) {
+    /// 마지막으로 안 로그인. 모르면 None
+    pub fn login(&self, agent: &str) -> Option<bool> {
+        self.file.lock().unwrap().agents.get(agent).and_then(|a| a.login)
+    }
+
+    /// 세션 없이 목록을 받은 때의 CLI 판. 받은 적이 없거나 그때 판을 몰랐으면 None
+    pub fn version(&self, agent: &str) -> Option<String> {
+        self.file.lock().unwrap().agents.get(agent).and_then(|a| a.version.clone())
+    }
+
+    /// 로그인한 CLI가 알린 목록 (세션의 CLI): 목록을 바꾸고 로그인을 true로. 판은 건드리지 않는다. 빈 목록은 기억하지 않는다 (로그인도).
+    /// 목록이 바뀌었나
+    pub fn put(&self, agent: &str, models: &[AgentModel]) -> bool {
         if models.is_empty() {
-            return;
+            return false;
         }
+        self.change(agent, |a| {
+            a.login = Some(true);
+            replace_models(a, models)
+        })
+    }
+
+    /// 세션 없이 받은 목록: 목록을 바꾸고(비었으면 그대로) 로그인을 true로, 그때의 판을 적는다 (목록이 비어도: 같은 판에서 매번 받지 않게).
+    /// 목록이 바뀌었나
+    pub fn put_fetched(&self, agent: &str, models: &[AgentModel], version: Option<&str>) -> bool {
+        self.change(agent, |a| {
+            a.login = Some(true);
+            // 판을 모르면(늦거나 모양이 다른 답, 판 확인 전) 적어 둔 판을 그대로 둔다: 지우면 다음 코어 시작 때 또 받는다
+            if let Some(v) = version {
+                a.version = Some(v.to_string());
+            }
+            replace_models(a, models)
+        })
+    }
+
+    /// 로그인만 바꾼다 (로그인하지 않은 CLI가 알린 목록, 로그인 확인). 목록은 그대로
+    pub fn set_login(&self, agent: &str, login: bool) {
+        self.change(agent, |a| {
+            a.login = Some(login);
+            false
+        });
+    }
+
+    /// 한 에이전트를 고치고 바뀌었으면 파일에 쓴다. `f`가 돌려준 값 (목록이 바뀌었나)
+    fn change(&self, agent: &str, f: impl FnOnce(&mut AgentModels) -> bool) -> bool {
         let mut g = self.file.lock().unwrap();
-        if g.agents.get(agent).is_some_and(|m| m == models) {
-            return;
+        let before = g.agents.get(agent).cloned();
+        let mut a = before.clone().unwrap_or_default();
+        let models_changed = f(&mut a);
+        if before.as_ref() == Some(&a) {
+            return false;
         }
-        g.agents.insert(agent.to_string(), models.to_vec());
+        g.agents.insert(agent.to_string(), a);
         if let Some(path) = &self.path {
             if let Err(e) = crate::commands::write_atomic(path, &serde_json::to_vec(&*g).unwrap_or_default()) {
                 plog!("{}", t!("spec.models_write_failed", path = path.display(), error = format!("{e:#}")));
             }
         }
+        models_changed
     }
+}
+
+/// 비지 않은 목록이면 바꾼다. 바뀌었나
+fn replace_models(a: &mut AgentModels, models: &[AgentModel]) -> bool {
+    if models.is_empty() || a.models == models {
+        return false;
+    }
+    a.models = models.to_vec();
+    true
 }
 
 #[cfg(test)]
@@ -333,8 +436,47 @@ mod tests {
         }
         let c = ModelCache::open(path.clone());
         assert_eq!(c.get("claude").unwrap()[0].value, "opus", "코어가 다시 떠도 남는다");
+        assert_eq!(c.login("claude"), Some(true), "목록을 알린 CLI는 로그인했다");
+        assert_eq!(c.version("claude"), None, "세션의 CLI가 알린 목록은 판을 적지 않는다");
         std::fs::write(&path, "not json").unwrap();
         assert!(ModelCache::open(path).get("claude").is_none(), "읽지 못하면 비우고 시작한다");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 옛 모양(에이전트 → 목록)도 읽고, 쓸 때는 지금 모양 `{"agents": {"claude": {"login", "version", "models"}}}`
+    #[test]
+    fn model_cache_reads_the_old_shape_and_writes_the_new_one() {
+        let dir = std::env::temp_dir().join(format!("porchr-models-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("models.json");
+        std::fs::write(&path, r#"{"agents":{"claude":[{"value":"opus","resolvedModel":"claude-opus-5-5"}],"other":[]}}"#).unwrap();
+        let c = ModelCache::open(path.clone());
+        assert_eq!(c.get("claude").unwrap()[0].resolved_model.as_deref(), Some("claude-opus-5-5"), "옛 모양의 목록");
+        assert_eq!((c.login("claude"), c.version("claude")), (None, None), "옛 모양은 로그인·판을 모른다");
+        assert!(c.get("other").is_none(), "빈 목록은 없는 것");
+        c.set_login("claude", false);
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(v["agents"]["claude"]["login"], false);
+        assert_eq!(v["agents"]["claude"]["models"][0]["value"], "opus", "로그인만 바꾸면 목록은 그대로");
+        assert!(v["agents"]["claude"].get("version").is_none(), "모르는 판은 쓰지 않는다");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 세션 없이 받은 목록: 로그인 true와 판을 적는다. 빈 목록이면 목록은 그대로 두고 판은 적는다. 로그인만 바꾸면 목록·판은 그대로
+    #[test]
+    fn fetched_lists_record_the_version_and_login_changes_keep_the_list() {
+        let c = ModelCache::memory();
+        assert!(c.put_fetched("claude", &[model("opus", None)], Some("2.1.335")));
+        assert_eq!((c.login("claude"), c.version("claude").as_deref()), (Some(true), Some("2.1.335")));
+        assert!(!c.put_fetched("claude", &[], Some("2.1.336")), "빈 목록은 목록을 바꾸지 않는다");
+        assert_eq!((c.get("claude").unwrap().len(), c.version("claude").as_deref()), (1, Some("2.1.336")), "판은 적는다");
+        c.put_fetched("claude", &[model("opus", None)], None);
+        assert_eq!(c.version("claude").as_deref(), Some("2.1.336"), "판을 모르면 적어 둔 판 그대로");
+        c.set_login("claude", false);
+        assert_eq!((c.login("claude"), c.get("claude").unwrap().len(), c.version("claude").as_deref()), (Some(false), 1, Some("2.1.336")));
+        assert!(!c.put("claude", &[model("opus", None)]), "같은 목록이면 바뀌지 않았다");
+        assert_eq!((c.login("claude"), c.version("claude").as_deref()), (Some(true), Some("2.1.336")), "세션의 CLI가 알리면 로그인 true, 판은 그대로");
+        assert!(c.put("claude", &[model("sonnet", None)]));
+        assert_eq!(c.get("claude").unwrap()[0].value, "sonnet");
     }
 }

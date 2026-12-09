@@ -28,6 +28,7 @@ use std::time::Duration;
 use tokio::sync::{broadcast, Notify};
 
 pub(crate) mod agent;
+pub(crate) mod agent_check;
 pub(crate) mod autocontinue;
 mod control;
 mod flow;
@@ -64,6 +65,10 @@ pub struct Hub {
     launch_modes: crate::setup::LaunchModes,
     /// 에이전트가 알린 모델 목록 (`<state>/models.json`)
     models: Arc<crate::spec::ModelCache>,
+    /// 에이전트 CLI의 상태 (찾음·판·로그인, `agents.get`)
+    statuses: Arc<crate::agents::AgentStatuses>,
+    /// 세션 없이 모델 목록을 받는 중인 에이전트 (에이전트마다 한 번에 하나, hub/agent_check.rs)
+    fetching: Mutex<std::collections::HashSet<String>>,
     /// 코어가 시작하며 검색 색인을 따라잡는 중 (`search.query` 결과의 `indexing`)
     search_catching_up: std::sync::atomic::AtomicBool,
     /// 원본 정리를 멈췄다 (코어를 끌 때. 그 뒤로는 정리하지 않는다)
@@ -194,6 +199,19 @@ pub(crate) fn spawn_failed_text(e: &anyhow::Error, idle: usize, lang: porchr_pro
     t!("hub.spawn_failed", locale = loc, error = error).into_owned()
 }
 
+/// 그 폴더에 들어갈 수 있나 (실행 권한). 들어갈 수 없으면 자식의 chdir가 실행 파일의 권한 오류와 같은 PermissionDenied로 실패한다
+fn enterable(dir: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else { return false };
+    // SAFETY: 널로 끝나는 경로를 읽기만 한다
+    unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
+}
+
+/// 에이전트 CLI를 찾지 못한 글 (설치 안 됨, 코어의 PATH에 없음, 경로가 틀림, 실행 권한 없음): 무엇을 찾았나와 할 일
+pub(crate) fn not_found_text(adapter: &dyn AgentAdapter, lang: porchr_proto::Lang) -> String {
+    t!("hub.agent_not_found", locale = lang.code(), name = adapter.display_name(), command = adapter.command()).into_owned()
+}
+
 /// `AGENT_SESSION_OPEN`의 글: 어디서 열려 있나와 고를 것 (닫고 다시, fork)
 pub(crate) fn open_text(conversation: &str, at: &porchr_proto::rpc::AgentSessionOpen) -> String {
     t!("hub.agent_session_open", id = conversation, pid = at.pid, kind = or_dash(&at.kind), entrypoint = or_dash(&at.entrypoint), cwd = or_dash(&at.cwd)).into_owned()
@@ -249,6 +267,8 @@ impl Hub {
         let spec_defaults = crate::spec::SpecDefaults::default();
         spec_defaults.set(config::load(&paths.config).ok().as_ref(), &adapters.iter().map(|a| a.name()).collect::<Vec<_>>());
         let models = Arc::new(crate::spec::ModelCache::open(paths.state.join("models.json")));
+        let named: Vec<(&str, String)> = adapters.iter().map(|a| (a.name(), a.command())).collect();
+        let statuses = Arc::new(crate::agents::AgentStatuses::new(&named, models.clone(), changes_tx.clone()));
         // 띄울 때의 권한 모드는 코어를 만든 뒤에 채운다 (설정 파일·답 파일을 띄울 때와 같은 길로 읽는다)
         let launch_modes = crate::setup::LaunchModes::default();
         let ch = Channels {
@@ -259,7 +279,7 @@ impl Hub {
             board_sections: board_sections.clone(),
             spec_defaults: spec_defaults.clone(),
             launch_modes: launch_modes.clone(),
-            models: models.clone(),
+            agents: statuses.clone(),
         };
         let mut sessions = BTreeMap::new();
         let mut skipped_old = 0;
@@ -363,6 +383,8 @@ impl Hub {
             spec_defaults,
             launch_modes,
             models,
+            statuses,
+            fetching: Mutex::new(std::collections::HashSet::new()),
             search_catching_up: std::sync::atomic::AtomicBool::new(false),
             raw_stop: std::sync::atomic::AtomicBool::new(false),
             raw_wake: Notify::new(),
@@ -724,7 +746,10 @@ impl Hub {
         }
         if let Some(models) = self.models.get(&s.agent) {
             s.note_models(&models);
-            s.emit(EventBody::AvailableModels(porchr_proto::AvailableModels { models }));
+            s.emit(EventBody::AvailableModels(porchr_proto::AvailableModels { models, login: None }));
+        } else {
+            // 목록이 없었다고 적어 둔다: 뒤에서 받은 목록을 이 세션에 낼 수 있게 (hub/agent_check.rs)
+            s.note_models(&[]);
         }
     }
 
@@ -754,13 +779,18 @@ impl Hub {
             board_sections: self.board_sections.clone(),
             spec_defaults: self.spec_defaults.clone(),
             launch_modes: self.launch_modes.clone(),
-            models: self.models.clone(),
+            agents: self.statuses.clone(),
         }
     }
 
     /// 에이전트마다 가장 최근 구독 사용률 (`usage.get`)
     pub fn usage(&self) -> porchr_proto::rpc::UsageResult {
         self.usage.get()
+    }
+
+    /// 에이전트 CLI의 상태 (`agents.get`): 에이전트 이름순
+    pub fn agent_statuses(&self) -> porchr_proto::rpc::AgentsResult {
+        self.statuses.get()
     }
 
     pub fn list(&self) -> Vec<SessionInfo> {
@@ -1063,10 +1093,18 @@ impl Hub {
             self.routes.lock().unwrap().insert(launch_id.clone(), Arc::downgrade(&sink));
             let p = adapter.spawn(spec, sink).map_err(|e| {
                 self.forget_route(&launch_id);
-                let msg = spawn_failed_text(&e, self.idle_processes(), porchr_client::lang::current());
+                // 실행 파일을 찾지 못했다·실행 권한이 없다: 모델 창 안내와 같은 글, 에이전트 상태는 찾지 못함. 세션 폴더가 없거나 들어갈 수
+                // 없어도 같은 오류(NotFound·PermissionDenied: 자식의 chdir)가 나니 그때는 가르지 않는다
+                let msg = if crate::adapter::is_not_found(&e) && s.cwd.is_dir() && enterable(&s.cwd) {
+                    self.statuses.not_found(adapter.name());
+                    not_found_text(adapter.as_ref(), porchr_client::lang::current())
+                } else {
+                    spawn_failed_text(&e, self.idle_processes(), porchr_client::lang::current())
+                };
                 s.emit(EventBody::error(msg.clone()));
                 rpc_err(code::INTERNAL, msg)
             })?;
+            self.statuses.found(adapter.name());
             let shared = decided.clone().filter(|_| share_with_parent);
             if let Err(e) = s.set_process(p, decided, spec_record.then_some(&spec_fields)) {
                 plog!("{}", t!("session.meta_save_failed", id = s.id, error = format!("{e:#}")));
@@ -4432,7 +4470,7 @@ mod tests {
             board_sections: Default::default(),
             spec_defaults: Default::default(),
             launch_modes: Default::default(),
-            models: Arc::new(crate::spec::ModelCache::memory()),
+            agents: Arc::new(crate::agents::AgentStatuses::memory(Arc::new(crate::spec::ModelCache::memory()))),
         };
         let s = Session::open(meta, dir, &ch, Arc::new(crate::index::NoIndex)).unwrap();
         s.begin_turn(question);

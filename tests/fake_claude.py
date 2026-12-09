@@ -99,7 +99,17 @@
 - PORCHR_FAKE_EXIT_DELAY (초): 표준 입력이 닫힌 뒤 그만큼 기다렸다가 끝난다 (세션 지우기를 뒤에서, porchr#25: 진짜 claude는 입력을
   닫으면 끝나기까지 몇 초 걸릴 수 있다. 코어가 그동안 막히지 않는지, 여럿을 같이 기다리는지). 기다리는 동안 stdout에 더 쓰지 않는다
 - `auth login [인자…]`로 띄우면(porchr login) 턴을 돌리지 않는다: `FAKE-LOGIN <인자 JSON>`을 쓰고 표준 입력에서 한 줄을 읽어,
-  `fail`이면 표준 에러에 `Login failed.`를 쓰고 1로, 아니면 `Login successful.`을 쓰고 0으로 끝난다 (argv·환경 기록은 그대로 남긴다)
+  `fail`이면 표준 에러에 `Login failed.`를 쓰고 1로, `term`·`int`면 SIGTERM·SIGINT로 죽고, 아니면 `Login successful.`을 쓰고 0으로 끝난다 (argv·환경 기록은 그대로 남긴다).
+  성공하면 PORCHR_FAKE_LOGGED_OUT_FILE을 지운다 (로그인했다)
+- 확인 실행 (코어가 뜰 때·`agents.check`, Claude Code 2.1.335 모양): 세션이 아니라 PORCHR_FAKE_ARGV_LOG·ENV_LOG에 남기지 않고(세션을
+  띄운 수를 세는 시험이 흔들리지 않게) PORCHR_FAKE_PROBE_LOG에 `{"argv", "dir": 실행 폴더, "leaked": 새어 들어온 막힐 환경 변수}`로 남긴다
+  - `--version`: `<PORCHR_FAKE_VERSION, 기본 2.1.999> (Claude Code)`
+  - `auth status --json`: 로그인이면 `{"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty", "email": …}`에 0,
+    PORCHR_FAKE_LOGGED_OUT_FILE이 있으면 `{"loggedIn": false, "authMethod": "none", "apiProvider": "firstParty"}`에 1로 끝난다
+  - 목록 받는 실행 (`--strict-mcp-config`이고 `--session-id`·`--resume`이 없다): 제어 요청 initialize에만 세션과 같은 답을 하고 표준 입력이
+    닫히면 끝난다 (MCP·기록·pid 파일 없음)
+- 로그아웃 (PORCHR_FAKE_LOGGED_OUT_FILE이 있다): initialize 답의 `account`는 `{tokenSource: "none", apiProvider: "firstParty"}`, `models[]`는
+  별칭 5개 (진짜처럼). 로그인이면 PORCHR_FAKE_EXTRA_MODEL(모델 값)을 `models[]` 끝에 더한다 (업데이트로 모델이 늘었다)
 """
 import base64
 import hashlib
@@ -107,6 +117,7 @@ import json
 import os
 import queue
 import re
+import signal
 import uuid
 import subprocess
 import sys
@@ -1023,8 +1034,33 @@ def play_script(servers, n, script):
          "stop_reason": "end_turn", "session_id": "fake", "total_cost_usd": 0, "usage": {"input_tokens": 0, "output_tokens": 0}})
 
 
+# 로그인하지 않은 claude의 initialize 답 models[] (Claude Code 2.1.335: 별칭 5개)
+MODELS_LOGGED_OUT = [{"value": v, "displayName": v.capitalize()} for v in ("default", "opus", "fable", "sonnet", "haiku")]
+
+
+def logged_out():
+    p = os.environ.get("PORCHR_FAKE_LOGGED_OUT_FILE")
+    return bool(p) and os.path.exists(p)
+
+
+def with_login(r):
+    """로그인 상태에 맞춘 initialize 답 (로그아웃이면 계정·목록이 진짜처럼 줄어든다, 로그인이면 PORCHR_FAKE_EXTRA_MODEL을 더한다)"""
+    r = dict(r)
+    if logged_out():
+        r["account"] = {"tokenSource": "none", "apiProvider": "firstParty"}
+        r["models"] = MODELS_LOGGED_OUT
+    elif os.environ.get("PORCHR_FAKE_EXTRA_MODEL"):
+        extra = os.environ["PORCHR_FAKE_EXTRA_MODEL"]
+        r["models"] = list(r.get("models") or []) + [{"value": extra, "resolvedModel": extra, "displayName": extra}]
+    return r
+
+
 def initialize_response(fixture):
-    """녹화된 initialize 답. 없으면 빈 목록"""
+    """녹화된 initialize 답 (로그인 상태에 맞춘다). 없으면 빈 목록"""
+    return with_login(recorded_initialize(fixture))
+
+
+def recorded_initialize(fixture):
     path = os.path.join(os.path.dirname(fixture), "control_initialize.jsonl")
     try:
         with open(path, encoding="utf-8") as f:
@@ -1050,16 +1086,62 @@ def fake_login():
     if line == "fail":
         print("Login failed.", file=sys.stderr, flush=True)
         sys.exit(1)
+    if line == "term":
+        os.kill(os.getpid(), signal.SIGTERM)
+    if line == "int":
+        # 파이썬의 SIGINT 처리기(KeyboardInterrupt)가 아니라 신호로 죽게
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        os.kill(os.getpid(), signal.SIGINT)
     if line == "raw":
         import tty
         tty.setraw(sys.stdin.fileno())
         print("Left raw.", end="\r\n", flush=True)
         sys.exit(0)
     print("Login successful.", flush=True)
+    p = os.environ.get("PORCHR_FAKE_LOGGED_OUT_FILE")
+    if p and os.path.exists(p):
+        os.remove(p)
+    sys.exit(0)
+
+
+def is_probe():
+    a = sys.argv[1:]
+    return a[:1] == ["--version"] or a[:2] == ["auth", "status"] or ("--strict-mcp-config" in a and "--session-id" not in a and "--resume" not in a)
+
+
+def probe_main():
+    """확인 실행: --version, auth status --json, 목록 받는 실행 (initialize에만 답한다)"""
+    a = sys.argv[1:]
+    log = os.environ.get("PORCHR_FAKE_PROBE_LOG")
+    if log:
+        leaked = sorted(k for k in os.environ if k.startswith(BLOCKED_PREFIXES) or k in BLOCKED_KEYS)
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"argv": a, "dir": os.getcwd(), "leaked": leaked}, ensure_ascii=False) + "\n")
+    if a[:1] == ["--version"]:
+        print(os.environ.get("PORCHR_FAKE_VERSION", "2.1.999") + " (Claude Code)", flush=True)
+        sys.exit(0)
+    if a[:2] == ["auth", "status"]:
+        out = logged_out()
+        v = {"loggedIn": not out, "authMethod": "none" if out else "claude.ai", "apiProvider": "firstParty"}
+        if not out:
+            v["email"] = "fake@example.com"
+        print(json.dumps(v, indent=2), flush=True)
+        sys.exit(1 if out else 0)
+    for line in sys.stdin:
+        try:
+            m = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if m.get("type") == "control_request" and (m.get("request") or {}).get("subtype") == "initialize":
+            r = initialize_response(os.environ.get("PORCHR_FAKE_FIXTURE", ""))
+            sys.stdout.write(json.dumps({"type": "control_response", "response": {"subtype": "success", "request_id": m.get("request_id"), "response": r}}) + "\n")
+            sys.stdout.flush()
     sys.exit(0)
 
 
 def main():
+    if is_probe():
+        probe_main()
     log_start()
     if sys.argv[1:3] == ["auth", "login"]:
         fake_login()

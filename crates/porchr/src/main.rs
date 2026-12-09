@@ -362,7 +362,7 @@ enum Cmd {
         keymap: Option<String>,
     },
     // 에이전트 CLI의 로그인을 이 터미널에서 돌린다 (Claude Code: `claude auth login`, 뒤 인자는 그대로). 환경은 코어가 띄우는 claude와
-    // 같은 규칙, 코어는 띄우지 않는다
+    // 같은 규칙. 성공하면 코어가 떠 있을 때 로그인을 다시 보게 한다 (코어는 띄우지 않는다)
     #[command(about = t!("help.login").into_owned())]
     Login {
         #[arg(long, default_value = "claude", help = t!("help.login.agent").into_owned())]
@@ -530,7 +530,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Login { agent, args } => cmd_login(&paths, &agent, &args),
+        Cmd::Login { agent, args } => cmd_login(&paths, &agent, &args).await,
         Cmd::Ui { args } => {
             use std::os::unix::process::CommandExt;
             let bin = porchr_client::porchr_ui_bin();
@@ -543,11 +543,13 @@ async fn run(cli: Cli) -> Result<()> {
     }
 }
 
-/// `porchr login`: 에이전트 CLI의 로그인을 이 터미널에서 그대로 (Claude Code `claude auth login`). 이 프로세스를 그 명령으로
-/// 바꾼다 (표준 입출력·Ctrl+C·종료 코드가 그대로 그것의 것). 환경은 코어가 띄우는 claude와 같은 규칙이고, 설정 파일을 읽지 못하면 코어처럼
-/// `pass_env` 없이. 무엇을 띄우는지(빼는 환경 변수 이름도) 표준 에러에 한 줄 남긴다. 코어는 띄우지 않는다
-fn cmd_login(paths: &Paths, agent: &str, args: &[String]) -> Result<()> {
-    use std::os::unix::process::CommandExt;
+/// `porchr login`: 에이전트 CLI의 로그인을 이 터미널에서 그대로 (Claude Code `claude auth login`). 자식으로 띄워 끝나기를 기다린다: 표준
+/// 입출력과 폴더는 그대로 물려주고, 기다리는 동안 이 프로세스는 Ctrl+C·Ctrl+\를 무시한다 (그 명령만 받는다). 종료 코드는 그 명령의 것
+/// 그대로이고, 그 명령이 신호로 끝났으면 이 프로세스도 같은 신호로 끝난다 (띄운 쪽이 exec 때처럼 신호 종료를 본다). 환경은 코어가 띄우는 claude와 같은 규칙이고, 설정 파일을 읽지 못하면 코어처럼 `pass_env` 없이. 무엇을
+/// 띄우는지(빼는 환경 변수 이름도) 표준 에러에 한 줄 남긴다. 성공하면 코어가 떠 있을 때 로그인을 다시 보게 한다 (`agents.check`: 로그인했으면
+/// 코어가 모델 목록을 받는다). 코어는 띄우지 않는다
+async fn cmd_login(paths: &Paths, agent: &str, args: &[String]) -> Result<()> {
+    use std::os::unix::process::ExitStatusExt;
     if agent != "claude" {
         bail!("{}", t!("cli.login.unknown_agent", agent = agent));
     }
@@ -565,11 +567,75 @@ fn cmd_login(paths: &Paths, agent: &str, args: &[String]) -> Result<()> {
     } else {
         eprintln!("porchr: {}", t!("cli.login.run_removed", command = login.shown, names = login.env_removed.join(" ")));
     }
-    let err = login.command.exec();
-    if err.kind() == std::io::ErrorKind::NotFound {
-        bail!("{}", t!("cli.login.missing", bin = claude.bin()));
+    let mut child = match login.command.spawn() {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("{}", t!("cli.login.missing", bin = claude.bin())),
+        Err(e) => bail!("{}", t!("cli.login.exec_failed", bin = claude.bin(), error = e)),
+    };
+    // 띄운 뒤에 무시한다: 무시한 신호는 자식에게 물려 들어가니 (띄우기 전에 무시하면 그 명령도 Ctrl+C를 받지 못한다)
+    let quiet = IgnoreInterrupts::now();
+    let status = tokio::task::spawn_blocking(move || child.wait()).await;
+    drop(quiet);
+    let status = status.context("wait")?.with_context(|| t!("cli.login.exec_failed", bin = claude.bin(), error = "wait"))?;
+    if status.success() {
+        tell_core_logged_in(paths, agent).await;
+        return Ok(());
     }
-    bail!("{}", t!("cli.login.exec_failed", bin = claude.bin(), error = err))
+    if let Some(sig) = status.signal() {
+        die_by(sig);
+    }
+    std::process::exit(status.code().unwrap_or(1))
+}
+
+/// 이 프로세스를 그 신호로 끝낸다: 처리기를 기본으로 되돌리고 자기에게 보낸다 (기본 처리가 끝내기가 아닌 신호면 128+신호로 끝낸다)
+fn die_by(sig: i32) -> ! {
+    // SAFETY: 이 프로세스의 그 신호 처리를 기본으로 되돌리고 자기에게 보낸다 (끝내려는 것이다)
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        libc::kill(libc::getpid(), sig);
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    std::process::exit(128 + sig)
+}
+
+/// 기다리는 동안 Ctrl+C(SIGINT)·Ctrl+\(SIGQUIT)를 무시하고, 버려지면 전대로 되돌린다
+struct IgnoreInterrupts {
+    int: libc::sighandler_t,
+    quit: libc::sighandler_t,
+}
+
+impl IgnoreInterrupts {
+    fn now() -> Self {
+        // SAFETY: 이 프로세스의 두 신호 처리만 바꾼다 (전 값은 되돌리려고 쥔다)
+        unsafe { Self { int: libc::signal(libc::SIGINT, libc::SIG_IGN), quit: libc::signal(libc::SIGQUIT, libc::SIG_IGN) } }
+    }
+}
+
+impl Drop for IgnoreInterrupts {
+    fn drop(&mut self) {
+        // SAFETY: 쥐어 둔 전 값으로 되돌린다
+        unsafe {
+            libc::signal(libc::SIGINT, self.int);
+            libc::signal(libc::SIGQUIT, self.quit);
+        }
+    }
+}
+
+/// 로그인이 성공했다고 코어에 알린다: 코어가 떠 있으면 로그인을 다시 보고, 로그인했으면 뒤에서 모델 목록을 받는다 (`agents.check`). 코어가
+/// 없으면 띄우지 않고 넘어간다. 다시 본 로그인을 한 줄 남긴다 (알리지 못했으면 그 까닭: 로그인은 이미 됐다)
+async fn tell_core_logged_in(paths: &Paths, agent: &str) {
+    let Ok(mut c) = Client::connect(paths, false).await else { return };
+    let params = porchr_proto::rpc::AgentCheckParams { agent: agent.to_string() };
+    let r = tokio::time::timeout(Duration::from_secs(15), c.call_as::<_, porchr_proto::rpc::AgentStatus>(method::AGENTS_CHECK, params)).await;
+    match r {
+        Ok(Ok(s)) => match s.login {
+            Some(true) => eprintln!("porchr: {}", t!("cli.login.core_logged_in")),
+            Some(false) => eprintln!("porchr: {}", t!("cli.login.core_logged_out")),
+            None => eprintln!("porchr: {}", t!("cli.login.core_unknown")),
+        },
+        Ok(Err(e)) => eprintln!("porchr: {}", t!("cli.login.core_check_failed", error = format!("{e:#}"))),
+        Err(_) => eprintln!("porchr: {}", t!("cli.login.core_check_failed", error = "timeout")),
+    }
 }
 
 /// 소켓 자리를 쥔다. 소켓 옆 잠금 파일(`core.sock.lock`)을 코어가 사는 동안 쥔다: 상태 폴더가 달라도 같은 소켓을
@@ -643,6 +709,8 @@ async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Resu
         Err(e) => plog!("{}", t!("cli.daemon.no_exe", error = e)),
     }
     hub.spawn_board_watch();
+    // 에이전트 CLI 확인 (판·로그인, 목록이 없거나 판이 바뀌었으면 세션 없이 모델 목록): 뒤에서, 기다리지 않는다
+    hub.spawn_agent_checks();
     // 지난 코어가 지우다 꺼진 세션을 마저 지운다 (porchr#25). 그 세션에는 우편함 글을 전하지 않는다
     hub.resume_deletes();
     // 지난 코어가 끝날 때 우편함에서 기다리던 글을 전한다. MCP 서버를 붙인 뒤에 (띄우는 claude에 붙도록)

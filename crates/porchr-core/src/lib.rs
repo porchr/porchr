@@ -14,6 +14,7 @@ extern crate rust_i18n;
 #[macro_use]
 pub mod log;
 pub mod adapter;
+pub mod agents;
 pub mod board;
 pub mod commands;
 pub mod config;

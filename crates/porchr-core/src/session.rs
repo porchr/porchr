@@ -38,6 +38,8 @@ pub enum SessionChange {
     Folders(porchr_proto::rpc::FolderOrder),
     /// 한 에이전트의 가장 최근 구독 사용률이 바뀌었다 (`usage.changed`)
     Usage(Box<porchr_proto::rpc::AgentUsage>),
+    /// 한 에이전트 CLI의 상태(찾음·판·로그인)가 바뀌었다 (`agents.changed`)
+    Agents(Box<porchr_proto::rpc::AgentStatus>),
 }
 
 pub struct Session {
@@ -69,6 +71,8 @@ pub struct Session {
     parent_launch_mode: Mutex<Option<Option<porchr_proto::EffectiveMode>>>,
     /// 에이전트가 알린 모델 목록 기억 (모든 세션이 같이 쓴다, spec.rs)
     models: Arc<crate::spec::ModelCache>,
+    /// 에이전트 CLI의 상태 (모든 세션이 같이 쓴다, agents.rs): 모델 목록과 같이 온 로그인
+    agents: Arc<crate::agents::AgentStatuses>,
     /// 이 세션이 마지막으로 낸 모델 목록 (같은 목록을 또 쓰지 않는다)
     last_models: Mutex<Option<Vec<porchr_proto::AgentModel>>>,
     /// 지웠나 (`session.delete`). 이 잠금 안에서 목록 알림·메타 저장·휴지통 옮기기를 해서,
@@ -341,8 +345,8 @@ pub struct Channels {
     pub spec_defaults: crate::spec::SpecDefaults,
     /// 설정 파일·처음 실행 답으로 정할 권한 모드 (모든 세션)
     pub launch_modes: crate::setup::LaunchModes,
-    /// 에이전트가 알린 모델 목록을 기억한다 (spec.rs)
-    pub models: Arc<crate::spec::ModelCache>,
+    /// 에이전트 CLI의 상태와 에이전트가 알린 모델 목록 기억 (agents.rs, spec.rs)
+    pub agents: Arc<crate::agents::AgentStatuses>,
 }
 
 impl Session {
@@ -422,7 +426,8 @@ impl Session {
             spec_defaults: ch.spec_defaults.clone(),
             launch_modes: ch.launch_modes.clone(),
             parent_launch_mode: Mutex::new(None),
-            models: ch.models.clone(),
+            models: ch.agents.models().clone(),
+            agents: ch.agents.clone(),
             last_models: Mutex::new(None),
             removed: Mutex::new(false),
             deleting: std::sync::atomic::AtomicBool::new(deleting),
@@ -2401,6 +2406,19 @@ impl Session {
         let _ = tokio::time::timeout(limit, rx.wait_for(|held| !*held)).await;
     }
 
+    /// 코어가 세션 없이 받은 새 목록을 낼까 (hub/agent_check.rs): 이 코어가 뜬 뒤 목록을 낸 적이 있고(기억한 목록이 없었으면 빈 목록으로
+    /// 적어 둔다) 낸 목록과 다르면 적고 true. 낸 적이 없는 세션(손대지 않은 옛 세션)은 false
+    pub(crate) fn offer_models(&self, models: &[porchr_proto::AgentModel]) -> bool {
+        let mut g = self.last_models.lock().unwrap();
+        match g.as_deref() {
+            Some(last) if last != models => {
+                *g = Some(models.to_vec());
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// 에이전트가 알린 모델 목록을 낸다: 기억해 두고, 이 세션이 같은 목록을 이미 냈으면 쓰지 않는다. 냈나
     pub fn note_models(&self, models: &[porchr_proto::AgentModel]) -> bool {
         let mut g = self.last_models.lock().unwrap();
@@ -2451,9 +2469,11 @@ impl AgentSink for Session {
                 return;
             }
         }
-        // 모델 목록: 에이전트마다 기억하고(새 세션에 낸다), 같은 목록은 또 쓰지 않는다. 새 목록으로 spec 모델을 다시 맞댄다
+        // 모델 목록: 에이전트마다 기억하고(새 세션에 낸다), 같은 목록은 또 쓰지 않는다. 새 목록으로 spec 모델을 다시 맞댄다.
+        // 로그인하지 않은 CLI가 알린 줄어든 목록(`login: false`)은 기억한 목록을 덮지 않고 에이전트 상태의 로그인만 바꾼다 (이 세션의
+        // 이벤트는 그대로 남긴다)
         if let EventBody::AvailableModels(m) = &body {
-            self.models.put(&self.agent, &m.models);
+            self.agents.session_models(&self.agent, &m.models, m.login);
             if !self.note_models(&m.models) {
                 return;
             }
@@ -2781,7 +2801,7 @@ mod tests {
             board_sections: Default::default(),
             spec_defaults: Default::default(),
             launch_modes: Default::default(),
-            models: Arc::new(crate::spec::ModelCache::memory()),
+            agents: Arc::new(crate::agents::AgentStatuses::memory(Arc::new(crate::spec::ModelCache::memory()))),
         }
     }
 

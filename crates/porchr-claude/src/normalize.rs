@@ -741,7 +741,9 @@ impl ClaudeNormalizer {
                 let state = (!p.is_empty()).then(|| Out::Event(EventBody::SessionState(p)));
                 // 고를 수 있는 모델: 그 CLI가 준 차례·값 그대로 (코어가 기억해 새 세션에도 낸다)
                 let models = agent_models(&r["models"]);
-                let models = (!models.is_empty()).then(|| Out::Event(EventBody::AvailableModels(porchr_proto::AvailableModels { models })));
+                // 그 목록을 알린 CLI가 로그인했나 (로그인하지 않은 계정이 받은 줄어든 목록이면 코어가 기억한 목록을 덮지 않는다)
+                let login = account_login(&r["account"]);
+                let models = (!models.is_empty()).then(|| Out::Event(EventBody::AvailableModels(porchr_proto::AvailableModels { models, login })));
                 state.into_iter().chain(self.commands_event().map(Out::Event)).chain(models).collect()
             }
             // 세션 이름이 바뀌었다: 글이 없는 상태 신호 (STATUS_SYSTEM). 코어에 알린다
@@ -1613,8 +1615,20 @@ fn model_choices(v: &Value) -> Vec<ModelChoice> {
         .collect()
 }
 
+/// `initialize` 답의 `account`로 로그인했나. 로그인하지 않은 Anthropic 계정만 false다: `tokenSource`가 `"none"`이고 `apiProvider`가
+/// `"firstParty"`이면서 `apiKeySource`가 없을 때 (Claude Code 2.1.335: 로그아웃이면 `{tokenSource: "none", apiProvider: "firstParty"}`,
+/// API 키면 `{tokenSource: "none", apiKeySource: "ANTHROPIC_API_KEY", apiProvider: "firstParty"}`, Bedrock·Vertex는 `{apiProvider}`만,
+/// claude.ai 로그인은 `tokenSource` 칸이 없다). 계정 칸이 있으면 그 밖은 true, 없으면(옛 판) 모른다
+pub(crate) fn account_login(account: &Value) -> Option<bool> {
+    let a = account.as_object()?;
+    let logged_out = a.get("tokenSource").and_then(Value::as_str) == Some("none")
+        && a.get("apiProvider").and_then(Value::as_str) == Some("firstParty")
+        && a.get("apiKeySource").is_none_or(Value::is_null);
+    Some(!logged_out)
+}
+
 /// `initialize` 답의 `models[]` → 고를 수 있는 모델 (`available_models`). 값은 그대로, `value`가 글이 아닌 줄은 뺀다
-fn agent_models(v: &Value) -> Vec<porchr_proto::AgentModel> {
+pub(crate) fn agent_models(v: &Value) -> Vec<porchr_proto::AgentModel> {
     v.as_array()
         .into_iter()
         .flatten()
@@ -2072,6 +2086,27 @@ mod tests {
         for empty in [json!([]), Value::Null] {
             assert!(!norm().on_out(&answer(empty)).iter().any(|o| matches!(o, Out::Event(B::AvailableModels(_)))));
         }
+        assert_eq!(list.login, None, "계정 칸이 없으면(옛 판) 로그인을 모른다");
+    }
+
+    /// 목록과 같이 로그인: `initialize` 답의 `account` (Claude Code 2.1.335 실제 모양). 로그인하지 않은 Anthropic 계정만 false다. API 키는
+    /// `tokenSource`가 `none`이어도 `apiKeySource`가 있어 false가 아니다
+    #[test]
+    fn the_models_login_comes_from_the_initialize_account() {
+        let login_of = |account: Value| {
+            let line = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "porchr-init-1", "response": {"commands": [], "models": [{"value": "default"}], "account": account}}});
+            let outs = norm().on_out(&line);
+            let Some(Out::Event(B::AvailableModels(list))) = outs.last() else { panic!("{outs:?}") };
+            list.login
+        };
+        assert_eq!(login_of(json!({"tokenSource": "none", "apiProvider": "firstParty"})), Some(false), "로그아웃");
+        assert_eq!(login_of(json!({"email": "a@b.c", "organization": "o", "subscriptionType": "Claude Max", "apiProvider": "firstParty"})), Some(true), "claude.ai 로그인");
+        assert_eq!(login_of(json!({"tokenSource": "none", "apiKeySource": "ANTHROPIC_API_KEY", "apiProvider": "firstParty"})), Some(true), "API 키");
+        assert_eq!(login_of(json!({"tokenSource": "ANTHROPIC_AUTH_TOKEN", "apiProvider": "firstParty"})), Some(true), "bearer 토큰");
+        assert_eq!(login_of(json!({"apiProvider": "bedrock"})), Some(true), "Bedrock");
+        assert_eq!(login_of(json!({"apiProvider": "vertex"})), Some(true), "Vertex");
+        assert_eq!(login_of(json!({"tokenSource": "none", "apiProvider": "bedrock"})), Some(true), "Anthropic 계정이 아니면 false가 아니다");
+        assert_eq!(login_of(Value::Null), None);
     }
 
     /// CLI가 스스로 권한 모드를 바꾸면(`system/status`) 모델·effort를 다시 묻는다 (agent spec 맞대기). 같은 모드면 묻지 않는다

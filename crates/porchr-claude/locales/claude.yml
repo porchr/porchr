@@ -142,3 +142,38 @@ claude.session_wait_one:
 claude.session_wait:
   en: "Wait for %{n} sessions"
   ko: "세션 %{n}개 기다리기"
+
+# ── check.rs: 확인 (판·로그인·세션 없이 모델 목록). 출력 원문(계정)은 남기지 않는다 ──
+claude.check_spawn_failed:
+  en: "could not run %{bin} (%{what}): %{error}"
+  ko: "%{bin} 를 실행하지 못했다 (%{what}): %{error}"
+claude.version:
+  en: "%{command}: version %{version} (%{ms} ms)"
+  ko: "%{command}: 판 %{version} (%{ms}ms)"
+claude.version_late:
+  en: "%{command}: no answer within %{secs} s, the version is unknown"
+  ko: "%{command}: %{secs}초 안에 답이 없어 판을 모른다"
+claude.version_odd:
+  en: "%{command}: not in the form `x.y.z (Claude Code)`, the version is unknown (exit %{code}, output %{out})"
+  ko: "%{command}: `x.y.z (Claude Code)` 꼴이 아니라 판을 모른다 (종료 %{code}, 출력 %{out})"
+claude.login_late:
+  en: "%{command}: no answer within %{secs} s, the login is unknown"
+  ko: "%{command}: %{secs}초 안에 답이 없어 로그인을 모른다"
+claude.login:
+  en: "%{command}: exit %{code}, loggedIn %{logged_in}, apiProvider %{provider} → login %{login} (%{ms} ms)"
+  ko: "%{command}: 종료 %{code}, loggedIn %{logged_in}, apiProvider %{provider} → 로그인 %{login} (%{ms}ms)"
+claude.models_start:
+  en: "getting the model list without a session: %{command} (folder %{dir}, pid %{pid}), sending only the initialize control request"
+  ko: "세션 없이 모델 목록을 받는다: %{command} (폴더 %{dir}, pid %{pid}), 제어 요청 initialize만 보낸다"
+claude.models_got:
+  en: "got the model list: login %{login}, %{n} models, Claude Code %{version} (%{ms} ms)"
+  ko: "모델 목록을 받았다: 로그인 %{login}, 모델 %{n}개, Claude Code %{version} (%{ms}ms)"
+claude.models_late:
+  en: "could not get the model list: no initialize answer within %{secs} s, the process group was stopped. Start of standard error: %{stderr}"
+  ko: "모델 목록을 받지 못했다: %{secs}초 안에 initialize 답이 없어 프로세스 그룹째 껐다. 표준 에러 앞부분: %{stderr}"
+claude.models_exited:
+  en: "could not get the model list: claude ended before the initialize answer (exit %{code}). Start of standard error: %{stderr}"
+  ko: "모델 목록을 받지 못했다: initialize 답 전에 claude가 끝났다 (종료 %{code}). 표준 에러 앞부분: %{stderr}"
+claude.models_refused:
+  en: "could not get the model list: the initialize answer was an error: %{error}"
+  ko: "모델 목록을 받지 못했다: initialize 답이 오류다: %{error}"

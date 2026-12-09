@@ -231,6 +231,7 @@ pub fn bodies() -> Vec<EventBody> {
                     effort_levels: vec![],
                 },
             ],
+            login: Some(true),
         }),
         // spec을 바꿨다: 턴 중이라 턴 끝에, 보낸 뒤 effort가 잘렸다, 거절해 되돌렸다
         EventBody::AgentSpec(AgentSpecChanged {

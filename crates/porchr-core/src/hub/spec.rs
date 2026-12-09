@@ -879,4 +879,36 @@ mod tests {
         assert_eq!(s.agent_spec().model.as_deref(), Some("sonnet"));
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    /// 세션의 CLI가 로그인하지 않고 알린 줄어든 목록(`login: false`)은 기억한 목록(새 세션에 내는 것)을 덮지 않고 에이전트 상태의 로그인만
+    /// 바꾼다 (`agents.changed`). 그 세션의 이벤트는 그대로 남는다. 로그인한 CLI가 알리면 목록과 로그인 true
+    #[tokio::test]
+    async fn a_list_from_a_logged_out_cli_keeps_the_remembered_one() {
+        let (agent, _, hub, root) = setup("");
+        let mut changes = hub.changes_tx.subscribe();
+        let ui = Author::user(None);
+        let s = new_session(&hub, &root);
+        hub.prompt(&s, "질문".into(), &ui).unwrap();
+        agent.sink(0).event(models());
+        assert_eq!(hub.models.get("claude").map(|m| m.len()), Some(2));
+        let alias = |v: &str| AgentModel { value: v.into(), display_name: None, description: None, resolved_model: None, supports_effort: None, effort_levels: vec![] };
+        let short = vec![alias("default"), alias("opus")];
+        agent.sink(0).event(EventBody::AvailableModels(AvailableModels { models: short.clone(), login: Some(false) }));
+        assert_eq!(hub.models.get("claude").map(|m| m.len()), Some(2), "기억한 목록은 그대로");
+        let status = hub.agent_statuses().agents.into_iter().next().unwrap();
+        assert_eq!((status.agent.as_str(), status.command.as_str(), status.login), ("claude", "claude", Some(false)));
+        let last = s.read_after(0).unwrap().into_iter().rev().find_map(|e| if let EventBody::AvailableModels(m) = e.body { Some(m) } else { None });
+        assert_eq!(last.map(|m| (m.models, m.login)), Some((short, Some(false))), "그 세션의 이벤트는 그대로");
+        let t = new_session(&hub, &root);
+        let first = t.read_after(0).unwrap().into_iter().find_map(|e| if let EventBody::AvailableModels(m) = e.body { Some(m) } else { None });
+        assert_eq!(first.map(|m| m.models.len()), Some(2), "새 세션에는 기억한 목록");
+        agent.sink(0).event(models());
+        assert_eq!(hub.agent_statuses().agents[0].login, Some(true), "로그인한 CLI가 알리면 다시 true");
+        let logins: Vec<Option<bool>> =
+            std::iter::from_fn(|| changes.try_recv().ok()).filter_map(|c| if let crate::session::SessionChange::Agents(a) = c { Some(a.login) } else { None }).collect();
+        assert_eq!(logins, [Some(true), Some(false), Some(true)], "바뀔 때마다 알린다");
+        let file: serde_json::Value = serde_json::from_slice(&std::fs::read(hub.paths.state.join("models.json")).unwrap()).unwrap();
+        assert_eq!((file["agents"]["claude"]["login"].as_bool(), file["agents"]["claude"]["models"].as_array().map(|m| m.len())), (Some(true), Some(2)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

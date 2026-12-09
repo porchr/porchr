@@ -64,6 +64,8 @@ pub struct Hub {
     launch_modes: crate::setup::LaunchModes,
     /// 에이전트가 알린 모델 목록 (`<state>/models.json`)
     models: Arc<crate::spec::ModelCache>,
+    /// 에이전트 CLI의 상태 (찾음·판·로그인, `agents.get`)
+    statuses: Arc<crate::agents::AgentStatuses>,
     /// 코어가 시작하며 검색 색인을 따라잡는 중 (`search.query` 결과의 `indexing`)
     search_catching_up: std::sync::atomic::AtomicBool,
     /// 원본 정리를 멈췄다 (코어를 끌 때. 그 뒤로는 정리하지 않는다)
@@ -249,6 +251,8 @@ impl Hub {
         let spec_defaults = crate::spec::SpecDefaults::default();
         spec_defaults.set(config::load(&paths.config).ok().as_ref(), &adapters.iter().map(|a| a.name()).collect::<Vec<_>>());
         let models = Arc::new(crate::spec::ModelCache::open(paths.state.join("models.json")));
+        let named: Vec<(&str, String)> = adapters.iter().map(|a| (a.name(), a.command())).collect();
+        let statuses = Arc::new(crate::agents::AgentStatuses::new(&named, models.clone(), changes_tx.clone()));
         // 띄울 때의 권한 모드는 코어를 만든 뒤에 채운다 (설정 파일·답 파일을 띄울 때와 같은 길로 읽는다)
         let launch_modes = crate::setup::LaunchModes::default();
         let ch = Channels {
@@ -259,7 +263,7 @@ impl Hub {
             board_sections: board_sections.clone(),
             spec_defaults: spec_defaults.clone(),
             launch_modes: launch_modes.clone(),
-            models: models.clone(),
+            agents: statuses.clone(),
         };
         let mut sessions = BTreeMap::new();
         let mut skipped_old = 0;
@@ -363,6 +367,7 @@ impl Hub {
             spec_defaults,
             launch_modes,
             models,
+            statuses,
             search_catching_up: std::sync::atomic::AtomicBool::new(false),
             raw_stop: std::sync::atomic::AtomicBool::new(false),
             raw_wake: Notify::new(),
@@ -754,13 +759,18 @@ impl Hub {
             board_sections: self.board_sections.clone(),
             spec_defaults: self.spec_defaults.clone(),
             launch_modes: self.launch_modes.clone(),
-            models: self.models.clone(),
+            agents: self.statuses.clone(),
         }
     }
 
     /// 에이전트마다 가장 최근 구독 사용률 (`usage.get`)
     pub fn usage(&self) -> porchr_proto::rpc::UsageResult {
         self.usage.get()
+    }
+
+    /// 에이전트 CLI의 상태 (`agents.get`): 에이전트 이름순
+    pub fn agent_statuses(&self) -> porchr_proto::rpc::AgentsResult {
+        self.statuses.get()
     }
 
     pub fn list(&self) -> Vec<SessionInfo> {
@@ -4432,7 +4442,7 @@ mod tests {
             board_sections: Default::default(),
             spec_defaults: Default::default(),
             launch_modes: Default::default(),
-            models: Arc::new(crate::spec::ModelCache::memory()),
+            agents: Arc::new(crate::agents::AgentStatuses::memory(Arc::new(crate::spec::ModelCache::memory()))),
         };
         let s = Session::open(meta, dir, &ch, Arc::new(crate::index::NoIndex)).unwrap();
         s.begin_turn(question);

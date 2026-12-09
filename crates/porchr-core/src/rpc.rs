@@ -120,6 +120,7 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                             SessionChange::FlowRemoved(flow_id) => notification(notify::FLOWS_REMOVED, &porchr_proto::rpc::FlowRemoved { flow_id }),
                             SessionChange::Folders(order) => notification(notify::FOLDERS_CHANGED, &order),
                             SessionChange::Usage(usage) => notification(notify::USAGE_CHANGED, &usage),
+                            SessionChange::Agents(status) => notification(notify::AGENTS_CHANGED, &status),
                         };
                         if tx.send(line).await.is_err() {
                             break;
@@ -333,6 +334,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             to_value(hub.reorder(&a, &b)?)
         }
         method::FOLDER_ORDER => to_value(hub.folder_order()),
+        method::AGENTS_GET => to_value(hub.agent_statuses()),
         // 떠 있는 CLI에 새 값을 묻는다. 기본은 지금 값을 바로 돌려주고 새 값은 usage.changed로, `wait`면 답을 기다린 뒤
         // (`porchr usage`: 한 번 찍고 끝나서). 옛 클라이언트의 인자 없음·모르는 칸은 기본으로
         method::USAGE_GET => {
@@ -587,7 +589,7 @@ mod tests {
             board_sections: Default::default(),
             spec_defaults: Default::default(),
             launch_modes: Default::default(),
-            models: Arc::new(crate::spec::ModelCache::memory()),
+            agents: Arc::new(crate::agents::AgentStatuses::memory(Arc::new(crate::spec::ModelCache::memory()))),
         };
         let meta = serde_json::from_value(json!({"sessionId": "s1", "agent": "claude", "cwd": "/", "createdTs": 0, "started": true})).unwrap();
         let s = Session::open(meta, dirs.dir(), &ch, Arc::new(crate::index::NoIndex)).unwrap();

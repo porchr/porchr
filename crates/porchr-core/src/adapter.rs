@@ -35,6 +35,11 @@ pub trait AgentAdapter: Send + Sync {
     /// 어댑터 버전 (원본의 실행 머리줄 `adapterVersion`)
     fn version(&self) -> &'static str;
 
+    /// 띄우는 실행 파일: 코어가 쓰는 이름이나 경로 그대로 (에이전트 상태 `command`). 기본은 에이전트 이름
+    fn command(&self) -> String {
+        self.name().to_string()
+    }
+
     /// CLI에 넘길 수 있는 권한 모드. 모르는 값은 세션을 만들 때 거절한다
     fn permission_modes(&self) -> &'static [&'static str];
 

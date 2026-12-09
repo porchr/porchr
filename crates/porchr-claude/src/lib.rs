@@ -328,6 +328,10 @@ impl AgentAdapter for ClaudeAdapter {
         env!("CARGO_PKG_VERSION")
     }
 
+    fn command(&self) -> String {
+        self.bin.clone()
+    }
+
     fn permission_modes(&self) -> &'static [&'static str] {
         PERMISSION_MODES
     }

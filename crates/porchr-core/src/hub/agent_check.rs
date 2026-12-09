@@ -417,4 +417,60 @@ mod tests {
         assert_eq!(model_events(&later).len(), 2);
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    /// 세션의 CLI를 띄우지 못한 까닭이 찾지 못함(실행 권한 없음도)이면 모델 창 안내와 같은 글이고 에이전트 상태는 찾지 못함. 세션 폴더가 없어
+    /// 난 같은 오류(NotFound)는 가르지 않는다. 띄우면 찾음
+    #[tokio::test]
+    async fn a_cli_that_cannot_be_found_says_what_to_check() {
+        struct Missing(std::sync::atomic::AtomicBool);
+        impl AgentAdapter for Missing {
+            fn name(&self) -> &'static str {
+                "claude"
+            }
+            fn version(&self) -> &'static str {
+                "1"
+            }
+            fn command(&self) -> String {
+                "/nope/claude".into()
+            }
+            fn display_name(&self) -> &'static str {
+                "Claude Code"
+            }
+            fn permission_modes(&self) -> &'static [&'static str] {
+                &["manual"]
+            }
+            fn setup_choices(&self) -> Vec<porchr_proto::PermissionChoice> {
+                vec![]
+            }
+            fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> anyhow::Result<Box<dyn AgentProcess>> {
+                if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+                    return ScriptedAdapter(Scripted::new(|_| Err(crate::adapter::ControlError::Unsupported))).spawn(spec, sink);
+                }
+                let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+                Err(anyhow::Error::new(denied).context("could not run /nope/claude"))
+            }
+        }
+        let root = root();
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        std::fs::create_dir_all(root.join("state")).unwrap();
+        let a = Arc::new(Missing(Default::default()));
+        let hub = Hub::load(paths(&root), vec![a.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let ui = crate::adapter::Author::user(None);
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let e = hub.prompt(&s, "질문".into(), &ui).unwrap_err();
+        assert_eq!(e.message, crate::hub::not_found_text(a.as_ref(), porchr_client::lang::current()));
+        assert!(e.message.contains("Claude Code") && e.message.contains("`/nope/claude`") && e.message.contains("PATH"), "{}", e.message);
+        assert!(s.read_after(0).unwrap().iter().any(|x| matches!(&x.body, EventBody::Error(m) if m.message == e.message)), "세션에도 같은 글");
+        assert_eq!(status(&hub).found, Some(false));
+        let gone = root.join("gone");
+        std::fs::create_dir_all(&gone).unwrap();
+        let t = hub.create("claude", gone.to_str().unwrap(), Some("manual".into())).unwrap();
+        std::fs::remove_dir_all(&gone).unwrap();
+        let e = hub.prompt(&t, "질문".into(), &ui).unwrap_err();
+        assert_ne!(e.message, crate::hub::not_found_text(a.as_ref(), porchr_client::lang::current()), "세션 폴더가 없는 것은 CLI를 찾지 못한 것이 아니다");
+        a.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        hub.prompt(&s, "다시".into(), &ui).unwrap();
+        assert_eq!(status(&hub).found, Some(true), "띄우면 찾음");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

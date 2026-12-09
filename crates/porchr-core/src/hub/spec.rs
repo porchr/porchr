@@ -904,9 +904,11 @@ mod tests {
         assert_eq!(first.map(|m| m.models.len()), Some(2), "새 세션에는 기억한 목록");
         agent.sink(0).event(models());
         assert_eq!(hub.agent_statuses().agents[0].login, Some(true), "로그인한 CLI가 알리면 다시 true");
-        let logins: Vec<Option<bool>> =
-            std::iter::from_fn(|| changes.try_recv().ok()).filter_map(|c| if let crate::session::SessionChange::Agents(a) = c { Some(a.login) } else { None }).collect();
-        assert_eq!(logins, [Some(true), Some(false), Some(true)], "바뀔 때마다 알린다");
+        let seen: Vec<(Option<bool>, Option<bool>)> = std::iter::from_fn(|| changes.try_recv().ok())
+            .filter_map(|c| if let crate::session::SessionChange::Agents(a) = c { Some((a.found, a.login)) } else { None })
+            .collect();
+        let found = Some(true);
+        assert_eq!(seen, [(found, None), (found, Some(true)), (found, Some(false)), (found, Some(true))], "띄우면 찾음, 그 뒤 로그인이 바뀔 때마다 알린다");
         let file: serde_json::Value = serde_json::from_slice(&std::fs::read(hub.paths.state.join("models.json")).unwrap()).unwrap();
         assert_eq!((file["agents"]["claude"]["login"].as_bool(), file["agents"]["claude"]["models"].as_array().map(|m| m.len())), (Some(true), Some(2)));
         std::fs::remove_dir_all(root).unwrap();

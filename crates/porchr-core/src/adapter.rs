@@ -43,6 +43,11 @@ pub trait AgentAdapter: Send + Sync {
         self.name().to_string()
     }
 
+    /// 사람에게 보이는 CLI 이름 (Claude: `Claude Code`, 찾지 못한 글). 기본은 에이전트 이름
+    fn display_name(&self) -> &'static str {
+        self.name()
+    }
+
     /// CLI에 넘길 수 있는 권한 모드. 모르는 값은 세션을 만들 때 거절한다
     fn permission_modes(&self) -> &'static [&'static str];
 

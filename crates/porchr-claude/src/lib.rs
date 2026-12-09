@@ -335,6 +335,10 @@ impl AgentAdapter for ClaudeAdapter {
         self.bin.clone()
     }
 
+    fn display_name(&self) -> &'static str {
+        "Claude Code"
+    }
+
     fn permission_modes(&self) -> &'static [&'static str] {
         PERMISSION_MODES
     }

@@ -199,6 +199,11 @@ pub(crate) fn spawn_failed_text(e: &anyhow::Error, idle: usize, lang: porchr_pro
     t!("hub.spawn_failed", locale = loc, error = error).into_owned()
 }
 
+/// 에이전트 CLI를 찾지 못한 글 (설치 안 됨, 코어의 PATH에 없음, 경로가 틀림, 실행 권한 없음): 무엇을 찾았나와 할 일
+pub(crate) fn not_found_text(adapter: &dyn AgentAdapter, lang: porchr_proto::Lang) -> String {
+    t!("hub.agent_not_found", locale = lang.code(), name = adapter.display_name(), command = adapter.command()).into_owned()
+}
+
 /// `AGENT_SESSION_OPEN`의 글: 어디서 열려 있나와 고를 것 (닫고 다시, fork)
 pub(crate) fn open_text(conversation: &str, at: &porchr_proto::rpc::AgentSessionOpen) -> String {
     t!("hub.agent_session_open", id = conversation, pid = at.pid, kind = or_dash(&at.kind), entrypoint = or_dash(&at.entrypoint), cwd = or_dash(&at.cwd)).into_owned()
@@ -1080,10 +1085,18 @@ impl Hub {
             self.routes.lock().unwrap().insert(launch_id.clone(), Arc::downgrade(&sink));
             let p = adapter.spawn(spec, sink).map_err(|e| {
                 self.forget_route(&launch_id);
-                let msg = spawn_failed_text(&e, self.idle_processes(), porchr_client::lang::current());
+                // 실행 파일을 찾지 못했다·실행 권한이 없다: 모델 창 안내와 같은 글, 에이전트 상태는 찾지 못함. 세션 폴더가 없어도 같은
+                // 오류(NotFound)가 나니 그때는 가르지 않는다
+                let msg = if crate::adapter::is_not_found(&e) && s.cwd.is_dir() {
+                    self.statuses.not_found(adapter.name());
+                    not_found_text(adapter.as_ref(), porchr_client::lang::current())
+                } else {
+                    spawn_failed_text(&e, self.idle_processes(), porchr_client::lang::current())
+                };
                 s.emit(EventBody::error(msg.clone()));
                 rpc_err(code::INTERNAL, msg)
             })?;
+            self.statuses.found(adapter.name());
             let shared = decided.clone().filter(|_| share_with_parent);
             if let Err(e) = s.set_process(p, decided, spec_record.then_some(&spec_fields)) {
                 plog!("{}", t!("session.meta_save_failed", id = s.id, error = format!("{e:#}")));

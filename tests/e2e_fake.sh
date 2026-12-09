@@ -3558,7 +3558,12 @@ PORCHR_CLAUDE_BIN="$TMP/no-such-claude" "$BIN" ls > /dev/null
 wait_for '[ "$(agent_field found)" = False ]' || fail "claude를 찾지 못하면 found false: $(agent_status)"
 [ "$(agent_field command)" = "$TMP/no-such-claude" ] || fail "command는 코어가 띄우는 이름 그대로: $(agent_status)"
 [ "$(agent_field login)" = True ] || fail "로그인은 지난 값 그대로"
-pass "claude를 찾지 못하면 found false (command는 띄우는 이름 그대로)"
+code=0; "$BIN" prompt "$S2" "찾지 못함 질문" > /dev/null 2> "$TMP/ag-prompt.err" || code=$?
+[ "$code" != 0 ] || fail "claude를 찾지 못하면 질문은 오류"
+NOT_FOUND="Claude Code(\`$TMP/no-such-claude\`)를 찾지 못했다. 설치했는지, 코어의 PATH에 있는지 확인"
+grep -qF "$NOT_FOUND" "$TMP/ag-prompt.err" || fail "띄우지 못한 까닭이 찾지 못함이면 모델 창 안내와 같은 글: $(cat "$TMP/ag-prompt.err")"
+"$BIN" events "$S2" | grep -qF "$NOT_FOUND" || fail "세션에도 같은 글 (error 이벤트)"
+pass "claude를 찾지 못하면 found false (command는 띄우는 이름 그대로), 세션을 띄우지 못한 글도 찾지 못함과 할 일"
 "$BIN" stop > /dev/null
 unset PORCHR_FAKE_VERSION PORCHR_FAKE_EXTRA_MODEL PORCHR_FAKE_PROBE_LOG PORCHR_FAKE_LOGGED_OUT_FILE
 export PORCHR_SOCKET="$SOCKET_BEFORE_AG" PORCHR_STATE_DIR="$STATE_BEFORE_AG" PORCHR_CONFIG="$CONFIG_BEFORE_AG"

@@ -2650,7 +2650,10 @@ mod tests {
             &["manual", "auto"]
         }
         fn setup_choices(&self) -> Vec<porchr_proto::PermissionChoice> {
-            vec![]
+            [("manual", "manual"), ("auto", "auto")]
+                .into_iter()
+                .map(|(c, m)| porchr_proto::PermissionChoice { choice: c.into(), mode: m.into(), description: String::new(), agent_warning: None })
+                .collect()
         }
         fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn crate::adapter::AgentSink>) -> anyhow::Result<Box<dyn crate::adapter::AgentProcess>> {
             sink.event(EventBody::AgentLaunch(porchr_proto::AgentLaunch {
@@ -3215,6 +3218,70 @@ mod tests {
         assert_eq!(hub.mark_deleting(&main2, DeleteChildren::Orphan).unwrap().len(), 1);
         assert!(hub.list().iter().any(|i| i.session_id == c.id && !i.deleting));
         assert_eq!(hub.mark_deleting(&main2, DeleteChildren::With).err().map(|e| e.code), Some(code::SESSION_DELETING), "두 번 지우지 않는다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 그 세션이 마지막으로 알린 `launchPermissionMode` (알린 것이 없으면 None)
+    fn announced_launch_mode(changes: &mut broadcast::Receiver<SessionChange>, id: &str) -> Option<Option<porchr_proto::EffectiveMode>> {
+        let mut last = None;
+        while let Ok(c) = changes.try_recv() {
+            if let SessionChange::Updated(i) = c {
+                if i.session_id == id {
+                    last = Some(i.launch_permission_mode);
+                }
+            }
+        }
+        last
+    }
+
+    /// 아직 권한 모드를 정하지 않은 세션은 지금 처음 띄우면 넘길 모드와 그 출처를 보인다 (`launchPermissionMode`, 띄울 때와 같은 길:
+    /// 설정 파일 → 처음 실행 답, 모르는 모드·읽지 못하는 설정 파일은 띄우지 않으니 없다). 답·설정 파일이 바뀌면 다시 알린다.
+    /// sub는 부모가 정했으면 부모의 모드. 정한 세션은 없다
+    #[test]
+    fn an_undecided_session_shows_the_mode_it_would_launch_with() {
+        use porchr_proto::{EffectiveMode, SetupSetParams, ValueOrigin};
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let cwd = cwd.to_str().unwrap();
+        let mode = |m: &str, origin| Some(EffectiveMode { mode: m.into(), origin });
+        let config = |mode: &str| {
+            std::fs::write(&paths.config, format!("[claude]\ndefault_permission_mode = \"{mode}\"\n")).unwrap();
+            hub.reload_spec_defaults();
+        };
+        let main = hub.create("claude", cwd, None).unwrap();
+        assert_eq!(main.info().launch_permission_mode, None, "설정 값도 답도 없으면 넘기지 않는다 (CLI 자기 설정)");
+        let mut changes = hub.changes_tx.subscribe();
+        hub.setup_set(SetupSetParams { agent: "claude".into(), choice: "auto".into() }).unwrap();
+        assert_eq!(main.info().launch_permission_mode, mode("auto", ValueOrigin::Setup), "처음 실행 답");
+        assert_eq!(announced_launch_mode(&mut changes, &main.id), Some(mode("auto", ValueOrigin::Setup)), "답이 바뀌면 다시 알린다");
+        config("manual");
+        assert_eq!(main.info().launch_permission_mode, mode("manual", ValueOrigin::Config), "설정 파일이 답보다 먼저");
+        assert_eq!(announced_launch_mode(&mut changes, &main.id), Some(mode("manual", ValueOrigin::Config)), "설정 파일이 바뀌면 다시 알린다");
+        config("yolo");
+        assert_eq!(main.info().launch_permission_mode, None, "모르는 모드는 띄울 때 거절한다");
+        assert_eq!(announced_launch_mode(&mut changes, &main.id), Some(None));
+        config("manual");
+        std::fs::write(&paths.config, "[claude]\nnope = 1\n").unwrap();
+        hub.reload_spec_defaults();
+        assert_eq!(main.info().launch_permission_mode, None, "읽지 못하는 설정 파일도 띄우지 않는다");
+        config("manual");
+        // sub: 부모가 아직이면 같은 순서로, 부모가 정했으면 부모의 모드 (그 뒤 설정 파일이 바뀌어도)
+        let sub = hub.create_in("claude", cwd, None, Some(&main.id)).unwrap();
+        assert!(sub.permission_undecided());
+        assert_eq!(sub.info().launch_permission_mode, mode("manual", ValueOrigin::Config));
+        hub.prompt(&main, "먼저".into(), &Author::user(None)).unwrap();
+        assert_eq!(adapter.spec(0).permission_mode.as_deref(), Some("manual"));
+        assert_eq!(main.info().launch_permission_mode, None, "정한 세션은 없다");
+        config("auto");
+        assert_eq!(hub.create("claude", cwd, None).unwrap().info().launch_permission_mode, mode("auto", ValueOrigin::Config), "새 main은 지금 설정 파일");
+        assert_eq!(sub.info().launch_permission_mode, mode("manual", ValueOrigin::Config), "sub는 부모가 정한 모드");
+        assert!(hub.list().iter().any(|i| i.session_id == sub.id && i.launch_permission_mode == mode("manual", ValueOrigin::Config)), "목록에도");
+        hub.prompt(&sub, "sub".into(), &Author::user(None)).unwrap();
+        assert_eq!(adapter.spec(1).permission_mode.as_deref(), Some("manual"), "띄울 때도 그 모드");
+        assert_eq!(sub.info().launch_permission_mode, None);
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

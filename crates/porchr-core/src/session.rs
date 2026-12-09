@@ -1159,8 +1159,9 @@ impl Session {
     }
 
     /// 정한 모드가 없는 세션을 이어 띄울 때 넘길, 세션 안에서 바꾼 모드. porchr는 모드를 넘기지 않고 CLI가 대화 기록에서 잇게 두지만,
-    /// 턴 없이 바꾼 모드는 기록에 남지 않는다 (Claude Code): CLI가 마지막으로 알린 모드가 기록에서 이어질 모드(`recorded`, 어댑터가 읽은
-    /// 것)와 다를 때만 그 모드. 기록의 모드를 모르면 넘기지 않는다. 정한 모드가 있는 세션은 [`Self::changed_permission_mode`]
+    /// 턴 없이 바꾼 모드는 기록에 남지 않는다 (Claude Code): CLI가 마지막으로 알린 모드가 기록에서 이어질 모드(`recorded`: 어댑터가 읽은
+    /// 마지막 모드 줄, porchr의 claude가 쓴 것만)와 다를 때만 그 모드. 기록의 모드를 모르거나 porchr 밖에서 썼으면(`None`) 넘기지 않는다.
+    /// 정한 모드가 있는 세션은 [`Self::changed_permission_mode`]
     pub fn unrecorded_permission_mode(&self, recorded: Option<&str>) -> Option<String> {
         let g = self.inner.lock().unwrap();
         if g.meta.permission_mode.is_some() {

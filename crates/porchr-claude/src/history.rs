@@ -12,7 +12,7 @@
 //! - `sessions/<pid>.json`: 도는 프로세스 (`-p`도 쓴다). Claude Code처럼 `kill(pid, 0)`이 되고 `procStart`가 지금 `ps -o lstart=` 글과 같을
 //!   때만 살아 있다고 본다 ([`Store::open_sessions`])
 
-use porchr_core::adapter::{HistoryEntry, HistoryFind, HistoryList, Presence};
+use porchr_core::adapter::{HistoryEntry, HistoryFind, HistoryList, Presence, RecordedMode};
 use porchr_proto::rpc::AgentSessionOpen;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -23,6 +23,8 @@ use unicode_normalization::UnicodeNormalization;
 
 /// 기록 파일마다 읽는 앞·뒤 크기 (Claude Code와 같다)
 pub const EDGE: u64 = 64 * 1024;
+/// 기록을 끝에서부터 읽을 때 한 번에 읽는 크기 ([`find_from_end`])
+const TAIL_BLOCK: usize = 256 * 1024;
 /// 첫 글의 길이 (넘으면 자르고 `…`)
 const PROMPT_MAX: usize = 200;
 /// 폴더 이름이 이보다 길면 자르고 해시를 붙인다
@@ -173,34 +175,29 @@ impl Store {
         }
     }
 
-    /// 그 대화를 `--resume`(`--permission-mode` 없이)으로 이으면 Claude Code가 뜰 권한 모드: 기록의 마지막 모드 줄. Claude Code는 글 질문
-    /// user 줄마다 그때의 `permissionMode`를 적고(도구 결과·로컬 명령 줄에는 없다), 터미널의 claude는 `permission-mode` 줄도 적는다.
-    /// `-p`는 그 줄을 쓰지 않는다 (2.1.335). 턴 없이 바꾼 모드는 기록에 남지 않아 `--resume`이 잇지 못한다 (2.1.334·2.1.335, 실제 맞대기
-    /// `tests/real_claude.sh mode`). 서브에이전트 줄(`isSidechain`)은 보지 않는다. 기록이 없거나 모드 줄이 없거나 읽지 못하면 없다
-    pub fn last_permission_mode(&self, id: &str, cwd: &Path) -> Option<String> {
-        use std::io::BufRead;
+    /// 그 대화 기록의 마지막 권한 모드 줄 (`--resume`을 `--permission-mode` 없이 하면 Claude Code가 잇는 모드)과 그 줄을 porchr 밖에서 썼나.
+    /// Claude Code는 글 질문 user 줄마다 그때의 `permissionMode`를 적고(도구 결과·로컬 명령 줄에는 없다), 터미널의 claude는 모드를 바꾸면
+    /// `permission-mode` 줄도 적는다 (`sessionId`마다 마지막 것). porchr의 `-p`는 그 줄을 쓰지 않는다 (2.1.335). 턴 없이 바꾼 모드는
+    /// 기록에 남지 않는다 (2.1.334·2.1.335, 실제 맞대기 `tests/real_claude.sh mode`). user 줄은 `entrypoint`가 `own`(porchr의 claude)이
+    /// 아니면 밖의 것이다. `permission-mode` 줄은 늘 밖의 것으로 본다 (그 대화 id가 아닌 `sessionId`의 줄은 보지 않는다). 서브에이전트 줄
+    /// (`isSidechain`)은 보지 않는다. 기록이 없거나 모드 줄이 없거나 읽지 못하면 없다. 끝에서부터 읽고 모드 줄을 찾으면 멈춘다 (그림이 든
+    /// 기록은 100MB도 넘는다)
+    pub fn last_permission_mode(&self, id: &str, cwd: &Path, own: &str) -> Option<RecordedMode> {
         let Located::Found(p) = self.locate(id, Some(cwd)) else { return None };
-        let mut r = std::io::BufReader::new(std::fs::File::open(&p).ok()?);
-        let (mut last, mut line) = (None, Vec::new());
         const KEY: &[u8] = b"\"permissionMode\"";
-        loop {
-            line.clear();
-            if r.read_until(b'\n', &mut line).ok()? == 0 {
-                return last;
-            }
+        let found = find_from_end(&p, TAIL_BLOCK, |line| {
             if !line.windows(KEY.len()).any(|w| w == KEY) {
-                continue;
+                return None;
             }
-            let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
-            let mode = match v["type"].as_str() {
-                Some("user") if v["isSidechain"] != true => v["permissionMode"].as_str(),
-                Some("permission-mode") => v["permissionMode"].as_str(),
+            let v: Value = serde_json::from_slice(line).ok()?;
+            let mode = v["permissionMode"].as_str()?.to_string();
+            match v["type"].as_str() {
+                Some("user") if v["isSidechain"] != true => Some(RecordedMode { mode, outside: v["entrypoint"].as_str() != Some(own) }),
+                Some("permission-mode") if v["sessionId"].as_str().is_none_or(|s| s == id) => Some(RecordedMode { mode, outside: true }),
                 _ => None,
-            };
-            if let Some(m) = mode {
-                last = Some(m.to_string());
             }
-        }
+        });
+        found.ok().flatten()
     }
 
     /// 그 id의 기록 파일 (대화 줄이 있는 것을 먼저: 같은 id가 두 폴더에 있으면). `projects/`를 읽지 못하면 모름
@@ -652,6 +649,41 @@ pub fn ps_start(pid: u32) -> Option<String> {
     (out.status.success() && !s.is_empty()).then_some(s)
 }
 
+/// 파일의 줄을 끝에서부터 `pick`에 준다 (마지막 줄부터, 줄바꿈 빼고). `pick`이 `Some`을 내면 거기서 멈추고 그것. 끝의 줄바꿈 없는 줄(아직
+/// 쓰는 중)도 주고, 빈 줄도 준다: 풀리지 않는 줄은 `pick`이 건너뛴다. 한 번에 `block` 바이트씩 읽고, 블록을 넘는 줄은 조각을 모았다가 한 번에
+/// 잇는다
+fn find_from_end<T>(path: &Path, block: usize, mut pick: impl FnMut(&[u8]) -> Option<T>) -> std::io::Result<Option<T>> {
+    let mut f = std::fs::File::open(path)?;
+    let mut end = f.metadata()?.len();
+    // 앞을 아직 읽지 못한 줄의 뒷조각들 (나중에 넣은 것이 파일에서 앞이다)
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+    let join = |head: &[u8], parts: &mut Vec<Vec<u8>>| {
+        let mut line = head.to_vec();
+        for p in parts.drain(..).rev() {
+            line.extend_from_slice(&p);
+        }
+        line
+    };
+    while end > 0 {
+        let start = end.saturating_sub(block.max(1) as u64);
+        let mut buf = vec![0u8; (end - start) as usize];
+        f.seek(SeekFrom::Start(start))?;
+        f.read_exact(&mut buf)?;
+        end = start;
+        let mut cut = buf.len();
+        while let Some(nl) = buf[..cut].iter().rposition(|&b| b == b'\n') {
+            let line = join(&buf[nl + 1..cut], &mut parts);
+            if let Some(v) = pick(&line) {
+                return Ok(Some(v));
+            }
+            cut = nl;
+        }
+        buf.truncate(cut);
+        parts.push(buf);
+    }
+    Ok(pick(&join(&[], &mut parts)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -879,40 +911,82 @@ mod tests {
         assert_eq!(Store::at(lab.root.join("없음")).outside_turns_since(A, &work, 0, ow), None, "읽지 못하면 모름");
     }
 
-    /// 이어 띄우면 이어질 권한 모드: 기록의 마지막 모드 줄 (글 질문 user 줄의 `permissionMode`, 터미널 claude의 `permission-mode` 줄).
-    /// 도구 결과 줄(글 속의 "permissionMode"도), 서브에이전트 줄은 아니다. 기록이 없거나 모드 줄이 없거나 읽지 못하면 모름
+    /// 이어 띄우면 이어질 권한 모드: 기록의 마지막 모드 줄 (글 질문 user 줄의 `permissionMode`, 터미널 claude의 `permission-mode` 줄)과
+    /// 그 줄을 porchr 밖에서 썼나 (user 줄은 entrypoint가 porchr의 것이 아니면, `permission-mode` 줄은 늘). 도구 결과 줄(글 속의
+    /// "permissionMode"도), 서브에이전트 줄, 다른 sessionId의 `permission-mode` 줄은 아니다. 기록이 없거나 모드 줄이 없거나 읽지 못하면 모름
     #[test]
     fn the_resumed_mode_is_the_last_mode_line_of_the_record() {
         let lab = Lab::new();
         let work = lab.root.join("work");
         std::fs::create_dir_all(&work).unwrap();
-        let prompt = |text: &str, mode: &str, side: bool| {
-            json!({"type": "user", "message": {"role": "user", "content": text}, "permissionMode": mode, "isSidechain": side, "entrypoint": "sdk-cli"})
+        let ow = PORCHR_ENTRYPOINT;
+        let prompt = |text: &str, mode: &str, side: bool, entry: &str| {
+            json!({"type": "user", "message": {"role": "user", "content": text}, "permissionMode": mode, "isSidechain": side, "entrypoint": entry})
         };
-        let tool_result = json!({"type": "user", "isSidechain": false, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
-            "content": "{\"type\":\"user\",\"permissionMode\":\"bypassPermissions\"}"}]}});
+        let tool_result = json!({"type": "user", "isSidechain": false, "entrypoint": ow, "message": {"role": "user", "content": [{"type": "tool_result",
+            "tool_use_id": "t1", "content": "{\"type\":\"user\",\"permissionMode\":\"bypassPermissions\"}"}]}});
         let p = lab.record(&project_dir_name(&work), A, &[
-            prompt("처음", "default", false),
+            prompt("처음", "default", false, ow),
             answer("2026-12-09T01:00:00.000Z"),
-            prompt("계획만 세워줘", "plan", false),
-            prompt("서브에이전트", "acceptEdits", true),
+            prompt("계획만 세워줘", "plan", false, ow),
+            prompt("서브에이전트", "acceptEdits", true, ow),
             tool_result,
             answer("2026-12-09T01:01:00.000Z"),
         ]);
         let s = lab.store();
-        assert_eq!(s.last_permission_mode(A, &work).as_deref(), Some("plan"));
+        let rec = |mode: &str, outside: bool| Some(RecordedMode { mode: mode.into(), outside });
+        assert_eq!(s.last_permission_mode(A, &work, ow), rec("plan", false), "porchr의 claude가 쓴 질문 줄");
         let append = |v: Value| {
             use std::io::Write;
             writeln!(std::fs::OpenOptions::new().append(true).open(&p).unwrap(), "{v}").unwrap();
         };
+        append(json!({"type": "permission-mode", "permissionMode": "auto", "sessionId": "dddddddd-0000-4000-8000-000000000009"}));
+        assert_eq!(s.last_permission_mode(A, &work, ow), rec("plan", false), "다른 대화 id의 permission-mode 줄은 보지 않는다");
         append(json!({"type": "permission-mode", "permissionMode": "auto", "sessionId": A}));
-        assert_eq!(s.last_permission_mode(A, &work).as_deref(), Some("auto"), "터미널 claude의 permission-mode 줄");
-        append(prompt("다시", "acceptEdits", false));
-        assert_eq!(s.last_permission_mode(A, &work).as_deref(), Some("acceptEdits"), "마지막 줄이 이긴다");
+        assert_eq!(s.last_permission_mode(A, &work, ow), rec("auto", true), "터미널 claude의 permission-mode 줄은 밖의 것");
+        append(prompt("다시", "acceptEdits", false, ow));
+        assert_eq!(s.last_permission_mode(A, &work, ow), rec("acceptEdits", false), "마지막 줄이 이긴다");
+        append(prompt("터미널에서", "plan", false, "cli"));
+        append(answer("2026-12-09T01:02:00.000Z"));
+        assert_eq!(s.last_permission_mode(A, &work, ow), rec("plan", true), "다른 entrypoint의 질문 줄은 밖의 것");
+        assert_eq!(s.last_permission_mode(A, &work, "cli"), rec("plan", false), "pass_env로 넘긴 CLAUDE_CODE_ENTRYPOINT가 porchr의 것");
         lab.record("-elsewhere", B, &[user(json!("모드 없는 옛 기록"), "/e", "2026-12-09T01:00:00.000Z"), answer("2026-12-09T01:00:01.000Z")]);
-        assert_eq!(s.last_permission_mode(B, &work), None, "모드 줄이 없으면 모름 (다른 폴더에서 시작한 대화도 찾는다)");
-        assert_eq!(s.last_permission_mode("cccccccc-0000-4000-8000-000000000001", &work), None, "기록이 없다");
-        assert_eq!(Store::at(lab.root.join("없음")).last_permission_mode(A, &work), None, "읽지 못하면 모름");
+        assert_eq!(s.last_permission_mode(B, &work, ow), None, "모드 줄이 없으면 모름 (다른 폴더에서 시작한 대화도 찾는다)");
+        assert_eq!(s.last_permission_mode("cccccccc-0000-4000-8000-000000000001", &work, ow), None, "기록이 없다");
+        assert_eq!(Store::at(lab.root.join("없음")).last_permission_mode(A, &work, ow), None, "읽지 못하면 모름");
+    }
+
+    /// 끝에서부터 줄 읽기: 블록 크기가 어떻든(줄이 블록을 넘어도) 줄을 그대로 마지막 줄부터 주고, 찾으면 멈춘다. 끝의 줄바꿈 없는 줄,
+    /// 빈 줄, 빈 파일도
+    #[test]
+    fn lines_from_the_end_are_whole_lines_whatever_the_block() {
+        let lab = Lab::new();
+        let p = lab.root.join("lines.txt");
+        let long = "가".repeat(40);
+        let text = format!("첫째\n\n{long}\nab\n끝 줄바꿈 없음");
+        std::fs::write(&p, &text).unwrap();
+        let want: Vec<String> = text.split('\n').rev().map(String::from).collect();
+        for block in [1, 2, 3, 5, 7, 64, 4096] {
+            let mut seen = vec![];
+            let none: Option<()> = find_from_end(&p, block, |l| {
+                seen.push(String::from_utf8(l.to_vec()).unwrap());
+                None
+            })
+            .unwrap();
+            assert_eq!((none, &seen), (None, &want), "블록 {block}");
+            let mut n = 0;
+            let found = find_from_end(&p, block, |l| {
+                n += 1;
+                (l == b"ab").then_some(n)
+            })
+            .unwrap();
+            assert_eq!(found, Some(2), "블록 {block}: 찾으면 멈춘다");
+        }
+        std::fs::write(&p, "").unwrap();
+        let mut calls = 0;
+        assert_eq!(find_from_end(&p, 3, |_| -> Option<()> { calls += 1; None }).unwrap(), None);
+        assert_eq!(calls, 1, "빈 파일은 빈 줄 하나");
+        assert!(find_from_end(&lab.root.join("없음"), 3, |_| Some(())).is_err());
     }
 
     /// sessions/<pid>.json: 살아 있고 procStart가 같은 것만, 이 어댑터가 띄운 자식은 빼고, `<숫자>.json`만, 읽지 못하는 파일은 건너뛴다

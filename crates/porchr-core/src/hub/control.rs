@@ -349,6 +349,8 @@ pub(crate) mod tests {
         /// `outside_turns_since`의 답 (None이면 모름)과 물은 `since`
         pub outside: Option<(bool, u64)>,
         pub outside_asked: Vec<u64>,
+        /// `record_permission_mode`의 답 (None이면 모름)
+        pub record_mode: Option<crate::adapter::RecordedMode>,
     }
 
     impl Scripted {
@@ -509,6 +511,9 @@ pub(crate) mod tests {
             let mut h = self.0.history.lock().unwrap();
             h.outside_asked.push(since);
             h.outside
+        }
+        fn record_permission_mode(&self, _: &crate::adapter::HistoryScope, _: &str, _: &std::path::Path) -> Option<crate::adapter::RecordedMode> {
+            self.0.history.lock().unwrap().record_mode.clone()
         }
         fn open_sessions(&self, _: &crate::adapter::HistoryScope, only: Option<&str>) -> Option<std::collections::BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {
             let mut open = self.0.history.lock().unwrap().open.clone()?;

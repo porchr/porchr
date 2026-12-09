@@ -204,7 +204,7 @@ input  = "none"
 1. 세션 옵션: `porchr new --permission-mode <모드>`, 또는 porchr-ui가 만드는 세션에는 `porchr ui --permission-mode <모드>`
 2. `[claude] default_permission_mode`
 3. 처음 실행 답: `manual`, `auto`, `bypass`(= `bypassPermissions`). `setup.json`에 둔다. porchr-ui 처음 실행 창(답도 설정 파일 값도 없으면 켤 때 뜬다), `porchr setup`(번호로 고르기, 또는 `porchr setup --permission-mode manual|auto|bypass`), porchr-nvim `<leader>ap`(normal 조작 `Ctrl+X p`)에서 고른다
-4. 없음: porchr는 `--permission-mode`를 넘기지 않고 claude가 자기 설정을 쓴다. 거기에 `defaultMode`가 없으면 porchr가 띄우는 `claude -p`는 터미널의 claude와 달리 manual로 시작한다. 대화를 이어 띄우면 Claude Code는 대화 기록의 모드를 잇는다 (보낸 질문마다 그때의 모드를 적는다). 세션 안에서 바꾸고(Shift+Tab, `porchr mode`, 계획 모드 끝) 그 뒤 질문을 보내지 않은 모드는 기록에 없어서, 예외 하나를 둔다: claude가 마지막으로 알린 모드가 기록에서 이어질 모드와 다르면 porchr가 그 모드를 넘긴다 (`origin` `agent`). 세션 안에서 바꾼 모드를 정한 것으로 본다. 세션에 정한 모드는 그대로 없다
+4. 없음: porchr는 `--permission-mode`를 넘기지 않고 claude가 자기 설정을 쓴다. 거기에 `defaultMode`가 없으면 porchr가 띄우는 `claude -p`는 터미널의 claude와 달리 manual로 시작한다. 대화를 이어 띄우면 Claude Code는 대화 기록의 모드를 잇는다 (보낸 질문마다 그때의 모드를 적는다). 세션 안에서 바꾸고(Shift+Tab, `porchr mode`, 계획 모드 끝) 그 뒤 질문을 보내지 않은 모드는 기록에 없어서, 예외 하나를 둔다: 같은 대화를 이어 띄울 때(fork는 아니다) claude가 마지막으로 알린 모드가 기록에서 이어질 모드와 다르면 porchr가 그 모드를 넘긴다 (`origin` `agent`). 세션 안에서 바꾼 모드를 정한 것으로 본다. 기록의 마지막 모드를 porchr 밖에서 적었으면(터미널의 claude로 그 대화를 이었거나 모드를 바꿨다) porchr가 알던 모드는 낡았으니 넘기지 않고 Claude Code가 기록에서 잇는다. 세션에 정한 모드는 그대로 없다
 
 - 세션 옵션이 없으면 모드는 그 세션의 claude를 처음 띄울 때 정해 세션에 남긴다. 나중에 이어가도 같은 모드다. 다만 세션 안에서 모드를 바꿨으면(Shift+Tab, `porchr mode`, 계획 모드 끝) claude가 마지막으로 알린 모드로 잇는다. 설정 파일이나 답을 고치면 claude를 아직 띄우지 않은 세션부터 맞는다.
 - 처음 실행 창의 Esc는 아무것도 남기지 않는다. 답도 설정 파일 값도 없으면 다음에 켤 때 다시 묻고, 그동안은 claude 자기 설정이다. 켤 때의 조작 쪽 Esc는 이번만 건너뛴다: 조작은 처음 실행에만 물으니 권한 모드에 답하면 다시 묻지 않는다.

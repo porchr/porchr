@@ -115,9 +115,9 @@ pub trait AgentAdapter: Send + Sync {
         None
     }
 
-    /// 그 대화를 권한 모드 인자 없이 이어 띄우면 CLI가 기록에서 이을 권한 모드 (CLI의 이름). 기록에 모드가 없거나 읽지 못하면(못 하는
-    /// 어댑터) 없다: "모름" (코어는 정한 모드가 없는 세션에 모드를 넘기지 않는다)
-    fn record_permission_mode(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path) -> Option<String> {
+    /// 그 대화 기록의 마지막 권한 모드 줄: 권한 모드 인자 없이 이어 띄우면 CLI가 잇는 모드와 그 줄을 porchr 밖에서 썼나. 기록에 모드 줄이
+    /// 없거나 읽지 못하면(못 하는 어댑터) 없다: "모름" (코어는 정한 모드가 없는 세션에 모드를 넘기지 않는다)
+    fn record_permission_mode(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path) -> Option<RecordedMode> {
         let _ = (scope, conversation, cwd);
         None
     }
@@ -151,6 +151,15 @@ pub struct HistoryScope {
 }
 
 /// 그 대화의 기록 파일
+/// 대화 기록의 마지막 권한 모드 줄 ([`AgentAdapter::record_permission_mode`])
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedMode {
+    /// 그 줄의 모드 (CLI의 이름): 권한 모드 인자 없이 이어 띄우면 CLI가 잇는 모드
+    pub mode: String,
+    /// porchr가 띄우는 이 CLI의 프로세스가 아닌 곳(터미널 등)이 쓴 줄인가
+    pub outside: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Presence {
     Present,

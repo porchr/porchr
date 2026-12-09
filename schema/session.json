@@ -58,7 +58,7 @@
             "string",
             "null"
           ],
-          "description": "에이전트 CLI가 마지막으로 알린 권한 모드 (그 CLI의 이름: Claude `default`·`acceptEdits`·`plan`·…). 세션 안에서 바꾼 모드(Claude Code\nShift+Tab, 계획 모드 끝)도 여기에 남는다. 이어가기로 다시 띄울 때 `permissionMode`와 다르면 이것을 넘긴다 (Claude Code `--resume`이\n마지막 모드를 잇는 것과 같게). `permissionMode`가 없는 세션은 CLI가 대화 기록에서 이을 모드와 다를 때 넘긴다 (턴 없이 바꾼 모드는\n기록에 남지 않는다). 없으면 이 칸이 생기기 전(2026-11-14) 세션이거나 아직 알린 적이 없다"
+          "description": "에이전트 CLI가 마지막으로 알린 권한 모드 (그 CLI의 이름: Claude `default`·`acceptEdits`·`plan`·…). 세션 안에서 바꾼 모드(Claude Code\nShift+Tab, 계획 모드 끝)도 여기에 남는다. 이어가기로 다시 띄울 때 `permissionMode`와 다르면 이것을 넘긴다 (Claude Code `--resume`이\n마지막 모드를 잇는 것과 같게). `permissionMode`가 없는 세션은 같은 대화를 이어 띄울 때 CLI가 대화 기록에서 이을 모드와 다르면 넘긴다\n(턴 없이 바꾼 모드는 기록에 남지 않는다. 기록의 마지막 모드를 porchr 밖에서 적었거나 fork면 넘기지 않는다). 없으면 이 칸이 생기기\n전(2026-11-14) 세션이거나 아직 알린 적이 없다"
         },
         "model": {
           "type": [

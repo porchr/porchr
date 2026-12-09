@@ -62,6 +62,11 @@ pub struct Session {
     last_commands: Mutex<Option<Vec<porchr_proto::AvailableCommand>>>,
     /// 설정 파일의 agent spec 기본값 (모든 세션이 같이 본다, 띄우기 전 `SessionInfo.spec`)
     spec_defaults: crate::spec::SpecDefaults,
+    /// 설정 파일·처음 실행 답으로 정할 권한 모드 (모든 세션이 같이 본다, 띄우기 전 `SessionInfo.launchPermissionMode`)
+    launch_modes: crate::setup::LaunchModes,
+    /// 아직 모드를 정하지 않은 sub가 띄울 때 따를 부모의 모드 (코어가 맞춘다: `Hub::refresh_sub_launch_modes`). 바깥 None = 부모도 아직
+    /// 정하지 않았다(또는 모른다): 띄울 때 main과 같은 순서로 정한다. 안쪽 None = 부모는 모드 없이 떴다: 넘기지 않는다
+    parent_launch_mode: Mutex<Option<Option<porchr_proto::EffectiveMode>>>,
     /// 에이전트가 알린 모델 목록 기억 (모든 세션이 같이 쓴다, spec.rs)
     models: Arc<crate::spec::ModelCache>,
     /// 이 세션이 마지막으로 낸 모델 목록 (같은 목록을 또 쓰지 않는다)
@@ -334,6 +339,8 @@ pub struct Channels {
     pub board_sections: board::Sections,
     /// 설정 파일의 agent spec 기본값 (모든 세션)
     pub spec_defaults: crate::spec::SpecDefaults,
+    /// 설정 파일·처음 실행 답으로 정할 권한 모드 (모든 세션)
+    pub launch_modes: crate::setup::LaunchModes,
     /// 에이전트가 알린 모델 목록을 기억한다 (spec.rs)
     pub models: Arc<crate::spec::ModelCache>,
 }
@@ -413,6 +420,8 @@ impl Session {
             usage: ch.usage.clone(),
             last_commands: Mutex::new(None),
             spec_defaults: ch.spec_defaults.clone(),
+            launch_modes: ch.launch_modes.clone(),
+            parent_launch_mode: Mutex::new(None),
             models: ch.models.clone(),
             last_models: Mutex::new(None),
             removed: Mutex::new(false),
@@ -550,7 +559,32 @@ impl Session {
             deleting: self.deleting(),
             tokens: g.meta.tokens.clone(),
             spec: self.agent_spec_of(&g),
+            launch_permission_mode: self.launch_permission_mode_of(&g),
         }
+    }
+
+    /// 아직 모드를 정하지 않았으면 지금 처음 띄울 때 넘길 모드와 정한 곳 (코어가 띄울 때와 같은 길: sub는 부모가 정했으면 부모의 모드,
+    /// 아니면 설정 파일 → 처음 실행 답). 정했거나 넘기지 않거나 띄울 때 거절되면 없다
+    fn launch_permission_mode_of(&self, g: &Inner) -> Option<porchr_proto::EffectiveMode> {
+        if !undecided(&g.meta) {
+            return None;
+        }
+        if g.meta.parent_session_id.is_some() {
+            if let Some(parent) = self.parent_launch_mode.lock().unwrap().clone() {
+                return parent;
+            }
+        }
+        self.launch_modes.get(&self.agent)
+    }
+
+    /// 아직 모드를 정하지 않은 sub가 띄울 때 따를 부모의 모드를 적는다 (`Hub::parent_mode`의 값). 바뀌었나
+    pub(crate) fn set_parent_launch_mode(&self, m: Option<Option<porchr_proto::EffectiveMode>>) -> bool {
+        let mut g = self.parent_launch_mode.lock().unwrap();
+        if *g == m {
+            return false;
+        }
+        *g = m;
+        true
     }
 
     /// 보이는 spec: 정했으면 세션에 남긴 값, 아직이면 세션에서 고른 값과 띄울 때 쓸 설정 파일 값. 비면 없다
@@ -737,8 +771,7 @@ impl Session {
 
     /// 아직 띄우지 않았고 모드도 정하지 않은 세션인가 (claude를 처음 띄울 때 설정 파일·처음 실행 답으로 정한다)
     pub fn permission_undecided(&self) -> bool {
-        let g = self.inner.lock().unwrap();
-        !g.meta.started && g.meta.permission_mode.is_none() && g.meta.permission_origin.is_none()
+        undecided(&self.inner.lock().unwrap().meta)
     }
 
 
@@ -941,7 +974,7 @@ impl Session {
     pub fn decide_mode_if_undecided(&self, m: &porchr_proto::EffectiveMode) -> bool {
         {
             let mut g = self.inner.lock().unwrap();
-            if g.meta.started || g.meta.permission_mode.is_some() || g.meta.permission_origin.is_some() {
+            if !undecided(&g.meta) {
                 return false;
             }
             g.meta.permission_mode = Some(m.mode.clone());
@@ -2642,6 +2675,11 @@ fn is_activity(body: &EventBody) -> bool {
     !matches!(body, EventBody::SessionRenamed(_))
 }
 
+/// 아직 띄운 적 없고 권한 모드도 정하지 않았나 ([`Session::permission_undecided`])
+fn undecided(m: &SessionMeta) -> bool {
+    !m.started && m.permission_mode.is_none() && m.permission_origin.is_none()
+}
+
 /// 코어가 세션을 열 때의 마지막 활동 시각: 읽은 이벤트 중 활동인 마지막 것. 읽은 이벤트가 없으면 이벤트 파일의 수정 시각, 이름 바꾸기만
 /// 있었으면 만든 시각
 fn last_activity(events: &[Event], file_ts: Option<u64>, created_ts: u64) -> u64 {
@@ -2742,6 +2780,7 @@ mod tests {
             usage: Arc::new(UsageStore::memory()),
             board_sections: Default::default(),
             spec_defaults: Default::default(),
+            launch_modes: Default::default(),
             models: Arc::new(crate::spec::ModelCache::memory()),
         }
     }

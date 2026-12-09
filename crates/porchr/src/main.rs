@@ -1066,6 +1066,9 @@ async fn cmd_spec(paths: &Paths, session: String, mut p: SpecSetParams, json_out
             if let Some(m) = &i.permission_mode {
                 out.insert("permissionMode".into(), json!(m));
             }
+            if let Some(m) = &i.launch_permission_mode {
+                out.insert("launchPermissionMode".into(), serde_json::to_value(m)?);
+            }
             println!("{}", serde_json::Value::Object(out));
         } else {
             println!("{}", text::spec_show(&i));
@@ -1738,6 +1741,7 @@ mod ls_tests {
             deleting: false,
             tokens: None,
             spec: None,
+            launch_permission_mode: None,
         }
     }
 
@@ -1760,6 +1764,16 @@ mod ls_tests {
         use porchr_proto::{AgentSpec, ValueOrigin};
         porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
         assert_eq!(crate::text::spec_show(&info("a", 1, None)), "model 넘기지 않음 · effort 넘기지 않음 · permission 띄울 때 정함");
+        // 띄울 때 넘길 모드를 코어가 알리면 그 모드와 정한 곳
+        let at_launch = |mode: &str, origin| SessionInfo { launch_permission_mode: Some(porchr_proto::EffectiveMode { mode: mode.into(), origin }), ..info("a", 1, None) };
+        assert_eq!(
+            crate::text::spec_show(&at_launch("auto", ValueOrigin::Config)),
+            "model 넘기지 않음 · effort 넘기지 않음 · permission auto (설정 파일, 띄울 때 정함)"
+        );
+        assert_eq!(
+            crate::text::spec_show(&at_launch("default", ValueOrigin::Setup)),
+            "model 넘기지 않음 · effort 넘기지 않음 · permission manual (처음 실행 답, 띄울 때 정함)"
+        );
         let spec = AgentSpec {
             model: Some("opus".into()),
             model_origin: Some(ValueOrigin::Session),

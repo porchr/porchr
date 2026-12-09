@@ -516,13 +516,15 @@ fn spec_marks(spec: &porchr_proto::AgentSpec) -> String {
     marks
 }
 
-/// `porchr spec <세션>` 한 줄: 모델·effort와 정한 곳, 권한 모드 (정한 것, 없으면 띄울 때 정하나 CLI 자기 설정인가), 표시
+/// `porchr spec <세션>` 한 줄: 모델·effort와 정한 곳, 권한 모드 (정한 것, 없으면 띄울 때 정하나 CLI 자기 설정인가: 띄울 때 넘길 모드를
+/// 코어가 알리면 그 모드와 정한 곳), 표시
 pub fn spec_show(i: &porchr_proto::SessionInfo) -> String {
     let spec = i.spec.clone().unwrap_or_default();
-    let mode = match i.permission_mode.as_deref() {
-        Some(m) => mode_name(m).to_string(),
-        None if !i.started => t!("text.spec.mode_at_launch").into_owned(),
-        None => t!("text.spec.mode_cli").into_owned(),
+    let mode = match (i.permission_mode.as_deref(), &i.launch_permission_mode) {
+        (Some(m), _) => mode_name(m).to_string(),
+        (None, Some(l)) if !i.started => t!("text.spec.mode_launch", mode = mode_name(&l.mode), origin = origin_name(l.origin)).into_owned(),
+        (None, None) if !i.started => t!("text.spec.mode_at_launch").into_owned(),
+        (None, _) => t!("text.spec.mode_cli").into_owned(),
     };
     format!("{} · permission {mode}{}", spec_fields(&spec), spec_marks(&spec))
 }

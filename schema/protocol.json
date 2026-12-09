@@ -3529,6 +3529,17 @@
             }
           ],
           "description": "이 세션의 agent spec (모델·effort). 정한 것이 없으면 없다 (에이전트 CLI 자기 설정과 모델 기본값을 따른다). 옛 코어는 보내지 않는다"
+        },
+        "launchPermissionMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EffectiveMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "아직 권한 모드를 정하지 않은 세션(띄운 적이 없고 `permissionMode`가 없다)을 지금 처음 띄우면 넘길 모드와 그 값을 정한 곳:\n설정 파일(`[claude] default_permission_mode`) → 처음 실행 답, sub는 부모가 정한 모드가 있으면 그것. 화면이 대화 전에도 띄울 때의\n모드를 보이게 한다. 정한 세션(`permissionMode`가 있다), 넘기지 않을 세션(CLI 자기 설정), 띄운 적이 있는 세션은 없다. 설정 파일이나\n처음 실행 답이 바뀌면 다시 알린다. 옛 코어는 보내지 않는다"
         }
       },
       "required": [
@@ -3691,6 +3702,23 @@
         }
       },
       "description": "세션의 agent spec: porchr가 이 세션의 에이전트 CLI에 넘기는 모델·effort (권한 모드는 [`SessionInfo::permission_mode`]).\n\n- 무엇이 이기나: 세션에서 고른 값(`session.spec.set`, `session.create`의 `model`·`effort`) → 설정 파일(`[claude] default_model`·\n  `default_effort`) → 없음 (넘기지 않는다: 에이전트 CLI 자기 설정과 모델 기본값을 따른다)\n- 설정 파일 값은 그 세션의 에이전트를 처음 띄울 때 세션에 남는다 (설정 파일을 고치면 아직 띄우지 않은 세션부터 맞는다). 띄우기 전에는\n  띄울 때 쓸 설정 파일 값을 출처 `config`로 보인다\n- sub 세션·흐름 단계는 만들 때 부모의 spec을 물려받는다. 그 뒤 부모를 바꿔도 그대로다\n- 에이전트가 스스로 바꾼 값(바쁠 때의 대체 모델, effort 상한으로 잘린 값)은 넣지 않는다: 이어 갈 때도 spec으로 띄운다"
+    },
+    "EffectiveMode": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "description": "에이전트 CLI에 넘기는 값"
+        },
+        "origin": {
+          "$ref": "#/$defs/ValueOrigin"
+        }
+      },
+      "required": [
+        "mode",
+        "origin"
+      ],
+      "description": "넘길 모드와 그 값을 정한 곳"
     },
     "RpcError": {
       "type": "object",
@@ -6257,23 +6285,6 @@
         "lines"
       ],
       "description": "에이전트가 자기 화면에 띄우는 글 그대로 (영어 원문, 번역하지 않는다)"
-    },
-    "EffectiveMode": {
-      "type": "object",
-      "properties": {
-        "mode": {
-          "type": "string",
-          "description": "에이전트 CLI에 넘기는 값"
-        },
-        "origin": {
-          "$ref": "#/$defs/ValueOrigin"
-        }
-      },
-      "required": [
-        "mode",
-        "origin"
-      ],
-      "description": "넘길 모드와 그 값을 정한 곳"
     },
     "SetupSetParams": {
       "type": "object",

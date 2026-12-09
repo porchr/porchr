@@ -586,6 +586,7 @@ mod tests {
             usage: Arc::new(crate::usage::UsageStore::memory()),
             board_sections: Default::default(),
             spec_defaults: Default::default(),
+            launch_modes: Default::default(),
             models: Arc::new(crate::spec::ModelCache::memory()),
         };
         let meta = serde_json::from_value(json!({"sessionId": "s1", "agent": "claude", "cwd": "/", "createdTs": 0, "started": true})).unwrap();

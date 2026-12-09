@@ -3488,7 +3488,7 @@ N_ARGV="$(wc -l < "$PORCHR_FAKE_ARGV_LOG" | tr -d ' ')"
 SAG="$("$BIN" new --cwd "$SANDBOX")"
 wait_for '[ "$(probes)" = "version auth models" ]' || fail "코어가 뜨면 판·로그인을 보고, 목록이 없으니 세션 없이 받는다: $(probes)"
 wait_for '[ "$(models_file)" = "True 2.1.999 13" ]' || fail "models.json에 로그인·판·목록: $(models_file)"
-same "$(agent_status)" '{"agent": "claude", "command": "'"$PORCHR_CLAUDE_BIN"'", "found": true, "login": true, "version": "2.1.999"}' || fail "agents.get: $(agent_status)"
+same "$(agent_status)" '{"agent": "claude", "command": "'"$PORCHR_CLAUDE_BIN"'", "found": true, "login": true, "loginChecked": true, "version": "2.1.999"}' || fail "agents.get: $(agent_status)"
 python3 -I - "$PORCHR_FAKE_PROBE_LOG" "$PORCHR_STATE_DIR" <<'PY' || fail "확인 실행의 인자·폴더·환경: $(cat "$PORCHR_FAKE_PROBE_LOG")"
 import json, os, sys
 rows = [json.loads(l) for l in open(sys.argv[1])]
@@ -3528,7 +3528,7 @@ wait_for 'grep -q "로그인하지 않았다. 모델 목록은 받지 않는다"
 [ "$(models_file)" = "False 2.1.1000 14" ] || fail "줄어든 목록은 기억한 목록을 덮지 않는다: $(models_file)"
 S2="$("$BIN" new --cwd "$SANDBOX")"
 [ "$(model_evs "$S2")" = "14 None" ] || fail "새 세션에는 기억한 목록: $(model_evs "$S2")"
-same "$(rpc agents.check '{"agent":"claude"}')" '{"agent":"claude","command":"'"$PORCHR_CLAUDE_BIN"'","found":true,"version":"2.1.1001","login":false}' || fail "agents.check: 아직 로그인 안 됨"
+same "$(rpc agents.check '{"agent":"claude"}')" '{"agent":"claude","command":"'"$PORCHR_CLAUDE_BIN"'","found":true,"version":"2.1.1001","login":false,"loginChecked":true}' || fail "agents.check: 아직 로그인 안 됨"
 python3 -I - "$PORCHR_SOCKET" > "$TMP/agents-changed.log" <<'PY' &
 import json, socket, sys, time
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(0.2)
@@ -3573,6 +3573,7 @@ PORCHR_CLAUDE_BIN="$TMP/no-such-claude" "$BIN" ls > /dev/null
 wait_for '[ "$(agent_field found)" = False ]' || fail "claude를 찾지 못하면 found false: $(agent_status)"
 [ "$(agent_field command)" = "$TMP/no-such-claude" ] || fail "command는 코어가 띄우는 이름 그대로: $(agent_status)"
 [ "$(agent_field login)" = True ] || fail "로그인은 지난 값 그대로"
+[ "$(agent_field loginChecked)" = None ] || fail "이 코어가 본 로그인이 아니다 (loginChecked 없음): $(agent_status)"
 code=0; "$BIN" prompt "$S2" "찾지 못함 질문" > /dev/null 2> "$TMP/ag-prompt.err" || code=$?
 [ "$code" != 0 ] || fail "claude를 찾지 못하면 질문은 오류"
 NOT_FOUND="Claude Code($TMP/no-such-claude)를 찾지 못했다. 설치했는지, 코어의 PATH에 있는지 확인"

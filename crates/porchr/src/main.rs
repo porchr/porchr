@@ -1066,6 +1066,9 @@ async fn cmd_spec(paths: &Paths, session: String, mut p: SpecSetParams, json_out
             if let Some(m) = &i.permission_mode {
                 out.insert("permissionMode".into(), json!(m));
             }
+            if let Some(m) = &i.launch_permission_mode {
+                out.insert("launchPermissionMode".into(), serde_json::to_value(m)?);
+            }
             println!("{}", serde_json::Value::Object(out));
         } else {
             println!("{}", text::spec_show(&i));

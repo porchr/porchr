@@ -58,7 +58,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 | 부분 | 읽는 쪽 | 고치면 |
 |---|---|---|
 | `lang` | 코어, CLI, porchr-ui, 설치 스크립트 | 코어: 1초쯤 뒤 새 글부터. CLI·설치 스크립트: 다음 실행부터. porchr-ui: 다음에 띄울 때부터 |
-| `[claude] default_permission_mode`, `default_model`, `default_effort` | 코어 | 세션의 claude를 처음 띄울 때 (`default_model`·`default_effort`는 1초쯤 뒤 띄우기 전 세션의 spec에 보인다) |
+| `[claude] default_permission_mode`, `default_model`, `default_effort` | 코어 | 세션의 claude를 처음 띄울 때 (1초쯤 뒤 띄우기 전 세션에 보인다: `default_model`·`default_effort`는 spec에, `default_permission_mode`는 띄울 때의 모드로) |
 | `[claude] prompt_suggestions`, `pass_env` | 코어 | 코어가 claude 프로세스를 다음에 띄울 때. 도는 프로세스는 띄울 때 받은 것 그대로다 (`porchr close <세션>`으로 끝내면 다음 질문 때 새로 띄운다) |
 | `[claude] auto_continue_at_usage_limit` | 코어 | 다음에 사용량 한도로 끝나는 턴부터 |
 | `[claude] session_title` | 코어 | 다음 질문부터 |
@@ -207,6 +207,7 @@ input  = "none"
 4. 없음: porchr는 `--permission-mode`를 넘기지 않고 claude가 자기 설정을 쓴다. 거기에 `defaultMode`가 없으면 porchr가 띄우는 `claude -p`는 터미널의 claude와 달리 manual로 시작한다. 대화를 이어 띄우면 Claude Code는 대화 기록의 모드를 잇는다 (보낸 질문마다 그때의 모드를 적는다). 세션 안에서 바꾸고(Shift+Tab, `porchr mode`, 계획 모드 끝) 그 뒤 질문을 보내지 않은 모드는 기록에 없어서, 예외 하나를 둔다: 같은 대화를 이어 띄울 때(fork는 아니다) claude가 마지막으로 알린 모드가 기록에서 이어질 모드와 다르면 porchr가 그 모드를 넘긴다 (`origin` `agent`). 세션 안에서 바꾼 모드를 정한 것으로 본다. 기록의 마지막 모드를 porchr 밖에서 적었으면(터미널의 claude로 그 대화를 이었거나 모드를 바꿨다) porchr가 알던 모드는 낡았으니 넘기지 않고 Claude Code가 기록에서 잇는다. 세션에 정한 모드는 그대로 없다
 
 - 세션 옵션이 없으면 모드는 그 세션의 claude를 처음 띄울 때 정해 세션에 남긴다. 나중에 이어가도 같은 모드다. 다만 세션 안에서 모드를 바꿨으면(Shift+Tab, `porchr mode`, 계획 모드 끝) claude가 마지막으로 알린 모드로 잇는다. 설정 파일이나 답을 고치면 claude를 아직 띄우지 않은 세션부터 맞는다.
+- 정하기 전에는 세션 목록이 그 세션을 지금 띄우면 넘길 모드와 정한 곳을 보인다 (`launchPermissionMode`: main이 이미 모드를 정한 sub는 main의 모드. 넘기지 않을 때, 설정 파일을 읽지 못하거나 모르는 모드라 claude를 띄우지 않을 때는 칸이 없다). 설정 파일과 답이 바뀌면 따라간다. `porchr spec <세션>`은 `permission auto (설정 파일, 띄울 때 정함)`처럼 보인다.
 - 처음 실행 창의 Esc는 아무것도 남기지 않는다. 답도 설정 파일 값도 없으면 다음에 켤 때 다시 묻고, 그동안은 claude 자기 설정이다. 켤 때의 조작 쪽 Esc는 이번만 건너뛴다: 조작은 처음 실행에만 물으니 권한 모드에 답하면 다시 묻지 않는다.
 - 창에는 모드가 셋이다. `acceptEdits`, `plan`, `dontAsk`는 설정 파일이나 세션 옵션으로 쓴다.
 - porchr가 넘긴 모드와 정한 곳(`session`, `config`, `setup`, 세션 안에서 바꿨으면 `agent`)은 `agent_launch` 이벤트에 남는다. `porchr ls`는 세션마다 모드를 보인다 (`권한모드=`): porchr가 넘기는 모드, `띄울때정함`(claude를 처음 띄울 때 정한다), `CLI설정`(넘기지 않는다).

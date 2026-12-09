@@ -854,6 +854,9 @@ text.spec.not_passed:
 text.spec.mode_at_launch:
   en: "decided at launch"
   ko: "띄울 때 정함"
+text.spec.mode_launch:
+  en: "%{mode} (%{origin}, decided at launch)"
+  ko: "%{mode} (%{origin}, 띄울 때 정함)"
 text.spec.mode_cli:
   en: "not passed (the CLI's own settings)"
   ko: "넘기지 않음 (CLI 자기 설정)"

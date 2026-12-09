@@ -3432,6 +3432,25 @@ same "$("$BIN" mode "$SPC" manual --json)" '{"mode":"default"}' || fail "porchr 
 code=0; "$BIN" mode "$SPC" nosuch > /dev/null 2> "$TMP/spec-cli.err" || code=$?
 [ "$code" = 1 ] && grep -qF "Invalid permission mode: nosuch" "$TMP/spec-cli.err" || fail "CLI가 거절한 모드는 종료 코드 1과 CLI의 글 그대로: $code $(cat "$TMP/spec-cli.err")"
 pass "porchr spec (보기·바꾸기, 바로 보내면 알린 값, 거절은 CLI의 글), porchr mode (모드 없이 다음 모드·건너뛴 모드, 모드를 주면 spec 창과 같은 길)"
+# 띄울 때의 권한 모드 (session.list launchPermissionMode): 아직 모드를 정하지 않은 세션은 지금 처음 띄우면 넘길 모드와 출처를 보인다
+# (설정 파일 → 처음 실행 답). 처음 실행 답은 setup.set이 바로, 설정 파일은 설정 감시가 다시 읽는다. 띄우면 정한 모드가 되고 이 칸은 없다
+SPL="$("$BIN" new --cwd "$SANDBOX/spec-cli")"
+launch_mode_of() { rpc session.list '{}' | python3 -I -c 'import json,sys; print(json.dumps(next(i for i in json.load(sys.stdin) if i["sessionId"]==sys.argv[1]).get("launchPermissionMode")))' "$1"; }
+[ "$(launch_mode_of "$SPL")" = null ] || fail "설정 값도 답도 없으면 넘기지 않는다: $(launch_mode_of "$SPL")"
+OUT="$("$BIN" spec "$SPL")"
+[ "$OUT" = "model haiku (설정 파일) · effort 넘기지 않음 · permission 띄울 때 정함" ] || fail "넘길 모드가 없으면 띄울 때 정한다고만: $OUT"
+"$BIN" setup --permission-mode auto > /dev/null
+same "$(launch_mode_of "$SPL")" '{"mode":"auto","origin":"setup"}' || fail "처음 실행 답을 남기면 바로: $(launch_mode_of "$SPL")"
+OUT="$("$BIN" spec "$SPL")"
+[ "$OUT" = "model haiku (설정 파일) · effort 넘기지 않음 · permission auto (처음 실행 답, 띄울 때 정함)" ] || fail "porchr spec은 띄울 때의 모드와 출처: $OUT"
+printf "$KO"'[claude]\ndefault_model = "haiku"\ndefault_permission_mode = "plan"\n' > "$PORCHR_CONFIG"
+wait_for 'same "$(launch_mode_of "$SPL")" '"'"'{"mode":"plan","origin":"config"}'"'" || fail "설정 파일이 답보다 먼저, 바뀌면 설정 감시가 다시 읽는다: $(launch_mode_of "$SPL")"
+same "$("$BIN" spec "$SPL" --json)" '{"spec":{"model":"haiku","modelOrigin":"config"},"launchPermissionMode":{"mode":"plan","origin":"config"}}' || fail "porchr spec --json: $("$BIN" spec "$SPL" --json)"
+"$BIN" prompt "$SPL" "하나" --wait > /dev/null
+tail -1 "$PORCHR_FAKE_ARGV_LOG" | grep -qF -- '"--permission-mode", "plan"' || fail "띄울 때도 그 모드: $(tail -1 "$PORCHR_FAKE_ARGV_LOG")"
+[ "$(launch_mode_of "$SPL")" = null ] || fail "띄워 정한 세션은 칸이 없다: $(launch_mode_of "$SPL")"
+printf "$KO"'[claude]\ndefault_model = "haiku"\n' > "$PORCHR_CONFIG"
+pass "띄울 때의 권한 모드: 아직 정하지 않은 세션은 처음 실행 답·설정 파일로 정할 모드와 출처를 보이고 바뀌면 따라간다 (porchr spec 줄과 --json도)"
 "$BIN" stop > /dev/null
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$STATE_BEFORE_SPEC" PORCHR_CONFIG="$CONFIG_BEFORE_SPEC"
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"

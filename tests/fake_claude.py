@@ -99,7 +99,7 @@
 - PORCHR_FAKE_EXIT_DELAY (초): 표준 입력이 닫힌 뒤 그만큼 기다렸다가 끝난다 (세션 지우기를 뒤에서, porchr#25: 진짜 claude는 입력을
   닫으면 끝나기까지 몇 초 걸릴 수 있다. 코어가 그동안 막히지 않는지, 여럿을 같이 기다리는지). 기다리는 동안 stdout에 더 쓰지 않는다
 - `auth login [인자…]`로 띄우면(porchr login) 턴을 돌리지 않는다: `FAKE-LOGIN <인자 JSON>`을 쓰고 표준 입력에서 한 줄을 읽어,
-  `fail`이면 표준 에러에 `Login failed.`를 쓰고 1로, `term`이면 SIGTERM으로, 아니면 `Login successful.`을 쓰고 0으로 끝난다 (argv·환경 기록은 그대로 남긴다).
+  `fail`이면 표준 에러에 `Login failed.`를 쓰고 1로, `term`·`int`면 SIGTERM·SIGINT로 죽고, 아니면 `Login successful.`을 쓰고 0으로 끝난다 (argv·환경 기록은 그대로 남긴다).
   성공하면 PORCHR_FAKE_LOGGED_OUT_FILE을 지운다 (로그인했다)
 - 확인 실행 (코어가 뜰 때·`agents.check`, Claude Code 2.1.335 모양): 세션이 아니라 PORCHR_FAKE_ARGV_LOG·ENV_LOG에 남기지 않고(세션을
   띄운 수를 세는 시험이 흔들리지 않게) PORCHR_FAKE_PROBE_LOG에 `{"argv", "dir": 실행 폴더, "leaked": 새어 들어온 막힐 환경 변수}`로 남긴다
@@ -1088,6 +1088,10 @@ def fake_login():
         sys.exit(1)
     if line == "term":
         os.kill(os.getpid(), signal.SIGTERM)
+    if line == "int":
+        # 파이썬의 SIGINT 처리기(KeyboardInterrupt)가 아니라 신호로 죽게
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        os.kill(os.getpid(), signal.SIGINT)
     if line == "raw":
         import tty
         tty.setraw(sys.stdin.fileno())

@@ -545,7 +545,7 @@ async fn run(cli: Cli) -> Result<()> {
 
 /// `porchr login`: 에이전트 CLI의 로그인을 이 터미널에서 그대로 (Claude Code `claude auth login`). 자식으로 띄워 끝나기를 기다린다: 표준
 /// 입출력과 폴더는 그대로 물려주고, 기다리는 동안 이 프로세스는 Ctrl+C·Ctrl+\를 무시한다 (그 명령만 받는다). 종료 코드는 그 명령의 것
-/// 그대로 (신호로 끝났으면 128+신호). 환경은 코어가 띄우는 claude와 같은 규칙이고, 설정 파일을 읽지 못하면 코어처럼 `pass_env` 없이. 무엇을
+/// 그대로이고, 그 명령이 신호로 끝났으면 이 프로세스도 같은 신호로 끝난다 (띄운 쪽이 exec 때처럼 신호 종료를 본다). 환경은 코어가 띄우는 claude와 같은 규칙이고, 설정 파일을 읽지 못하면 코어처럼 `pass_env` 없이. 무엇을
 /// 띄우는지(빼는 환경 변수 이름도) 표준 에러에 한 줄 남긴다. 성공하면 코어가 떠 있을 때 로그인을 다시 보게 한다 (`agents.check`: 로그인했으면
 /// 코어가 모델 목록을 받는다). 코어는 띄우지 않는다
 async fn cmd_login(paths: &Paths, agent: &str, args: &[String]) -> Result<()> {
@@ -581,8 +581,21 @@ async fn cmd_login(paths: &Paths, agent: &str, args: &[String]) -> Result<()> {
         tell_core_logged_in(paths, agent).await;
         return Ok(());
     }
-    let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
-    std::process::exit(code)
+    if let Some(sig) = status.signal() {
+        die_by(sig);
+    }
+    std::process::exit(status.code().unwrap_or(1))
+}
+
+/// 이 프로세스를 그 신호로 끝낸다: 처리기를 기본으로 되돌리고 자기에게 보낸다 (기본 처리가 끝내기가 아닌 신호면 128+신호로 끝낸다)
+fn die_by(sig: i32) -> ! {
+    // SAFETY: 이 프로세스의 그 신호 처리를 기본으로 되돌리고 자기에게 보낸다 (끝내려는 것이다)
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        libc::kill(libc::getpid(), sig);
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    std::process::exit(128 + sig)
 }
 
 /// 기다리는 동안 Ctrl+C(SIGINT)·Ctrl+\(SIGQUIT)를 무시하고, 버려지면 전대로 되돌린다

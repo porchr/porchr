@@ -3095,9 +3095,12 @@ code=0
 printf 'fail\n' | PORCHR_FAKE_ARGV_LOG="$LG_ARGV" "$BIN" login > /dev/null 2> "$TMP/login.err" || code=$?
 [ "$code" = 1 ] || fail "claude auth login의 종료 코드를 그대로 ($code)"
 grep -qF "Login failed." "$TMP/login.err" || fail "claude의 표준 에러도 그대로: $(cat "$TMP/login.err")"
-code=0
-printf 'term\n' | PORCHR_FAKE_ARGV_LOG="$LG_ARGV" "$BIN" login > /dev/null 2> "$TMP/login.err" || code=$?
-[ "$code" = 143 ] || fail "신호로 끝나면 128+신호 ($code)"
+# claude auth login이 신호로 끝나면 porchr login도 같은 신호로 끝난다 (띄운 쪽이 신호 종료를 본다: bash의 $?로는 exit 130과 같아 보여
+# 파이썬의 returncode로 가른다, 신호면 음수)
+login_status() { printf '%s\n' "$1" | PORCHR_FAKE_ARGV_LOG="$LG_ARGV" python3 -I -c 'import subprocess,sys; print(subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode)' "$BIN" login; }
+[ "$(login_status int)" = -2 ] || fail "claude가 SIGINT로 끝나면 porchr login도 SIGINT로: $(login_status int)"
+[ "$(login_status term)" = -15 ] || fail "claude가 SIGTERM으로 끝나면 porchr login도 SIGTERM으로: $(login_status term)"
+[ "$(login_status fail)" = 1 ] || fail "0이 아닌 종료 코드는 그대로"
 n="$(wc -l < "$LG_ARGV")"
 code=0
 "$BIN" login --agent nope > /dev/null 2> "$TMP/login.err" < /dev/null || code=$?
@@ -3109,7 +3112,7 @@ PORCHR_CLAUDE_BIN="$TMP/no-such-claude" "$BIN" login > /dev/null 2> "$TMP/login.
 [ "$code" != 0 ] || fail "claude가 없으면 오류"
 grep -q "no-such-claude" "$TMP/login.err" || fail "claude가 없으면 찾은 이름을 알린다: $(cat "$TMP/login.err")"
 grep -q "꺼져 있음" <<<"$("$BIN" status)" || fail "porchr login은 코어를 띄우지 않는다 (실패해도)"
-pass "porchr login: claude의 종료 코드·표준 에러 그대로, 모르는 에이전트·claude가 없으면 알린다"
+pass "porchr login: claude의 종료 코드·신호·표준 에러 그대로, 모르는 에이전트·claude가 없으면 알린다"
 
 # --- 세션 agent spec (모델·effort). 무엇이 이기나: 세션에서 고른 값 → 설정 파일 [claude] default_model·default_effort → 없음 (넘기지 않는다).
 #     설정 파일 값은 처음 띄울 때 세션에 남고 띄우기 전에는 출처 config로 보인다. 띄울 때 --model·--effort (agent_launch 갈래 model·effort와

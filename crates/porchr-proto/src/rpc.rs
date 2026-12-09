@@ -1030,9 +1030,13 @@ pub struct AgentStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// 로그인했나. `false`는 로그인하지 않은 계정일 때만이다 (Claude: Anthropic 계정, API 키·Bedrock·Vertex는 `false`가 아니다). 없으면
-    /// 모른다 (확인한 적 없음). 코어가 다시 뜨면 확인이 끝날 때까지 지난번 값이다
+    /// 모른다 (확인한 적 없음). 코어가 다시 뜨면 확인이 끝날 때까지 지난번 값이다 (`loginChecked`가 false)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<bool>,
+    /// `login`이 이 코어가 뜬 뒤 본 값인가 (Claude: `auth status`, 세션 없이 띄운 claude나 세션의 claude가 알린 `initialize` 답). false면
+    /// `login`은 지난번 코어가 적어 둔 값이다: 그사이 다른 곳에서 로그인했을 수 있다 (UI는 이 값만으로 주의 알림을 띄우지 않는다)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub login_checked: bool,
 }
 
 /// `sessions.removed` 알림

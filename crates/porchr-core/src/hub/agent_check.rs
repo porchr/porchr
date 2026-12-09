@@ -148,7 +148,7 @@ impl Hub {
                 }
             }
         }
-        Ok(self.statuses.one(agent).unwrap_or_else(|| AgentStatus { agent: agent.into(), command: adapter.command(), found: None, version: None, login: None }))
+        Ok(self.statuses.one(agent).unwrap_or_else(|| AgentStatus { agent: agent.into(), command: adapter.command(), found: None, version: None, login: None, login_checked: false }))
     }
 
     /// 세션 없이 받은 새 목록을 이미 있는 세션에 낸다: 이 코어가 뜬 뒤 목록을 낸 세션 가운데 지금 CLI 프로세스가 없고 낸 목록이 다른 것만
@@ -302,10 +302,10 @@ mod tests {
         let root = root();
         let (hub, a) = hub_at(&root, checks(Some("2.1.335"), Some(true), fetched(Some(true), &["default", "opus"])));
         let mut changes = hub.changes_tx.subscribe();
-        assert_eq!(status(&hub), AgentStatus { agent: "claude".into(), command: "/opt/bin/claude".into(), found: None, version: None, login: None });
+        assert_eq!(status(&hub), AgentStatus { agent: "claude".into(), command: "/opt/bin/claude".into(), found: None, version: None, login: None, login_checked: false });
         hub.startup_check(a.clone()).await;
         assert_eq!(calls(&a), ["version", "login", "models"]);
-        assert_eq!(status(&hub), AgentStatus { agent: "claude".into(), command: "/opt/bin/claude".into(), found: Some(true), version: Some("2.1.335".into()), login: Some(true) });
+        assert_eq!(status(&hub), AgentStatus { agent: "claude".into(), command: "/opt/bin/claude".into(), found: Some(true), version: Some("2.1.335".into()), login: Some(true), login_checked: true });
         assert_eq!(hub.models.get("claude").unwrap().len(), 2);
         assert_eq!(hub.models.version("claude").as_deref(), Some("2.1.335"));
         let sent = std::iter::from_fn(|| changes.try_recv().ok()).filter(|c| matches!(c, SessionChange::Agents(_))).count();

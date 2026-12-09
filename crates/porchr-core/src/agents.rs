@@ -5,8 +5,8 @@
 //! - 세션의 CLI가 알린 모델 목록과 같이 온 로그인 ([`AgentStatuses::session_models`])
 //! - 세션의 CLI를 띄웠다·찾지 못했다
 //!
-//! 로그인은 모델 목록 기억(`models.json`)에도 둔다: 코어가 다시 뜨면 확인이 끝날 때까지 그 값이다. 로그인하지 않은 CLI가 알린 줄어든 목록은
-//! 기억한 목록을 덮지 않고 로그인만 바꾼다.
+//! 로그인은 모델 목록 기억(`models.json`)에도 둔다: 코어가 다시 뜨면 확인이 끝날 때까지 그 값이다 (`login_checked`가 false: UI는 그 값만으로
+//! 주의 알림을 띄우지 않는다). 로그인하지 않은 CLI가 알린 줄어든 목록은 기억한 목록을 덮지 않고 로그인만 바꾼다.
 
 use crate::session::SessionChange;
 use crate::spec::ModelCache;
@@ -29,7 +29,7 @@ impl AgentStatuses {
         let map = agents
             .iter()
             .map(|(name, command)| {
-                let s = AgentStatus { agent: name.to_string(), command: command.clone(), found: None, version: None, login: models.login(name) };
+                let s = AgentStatus { agent: name.to_string(), command: command.clone(), found: None, version: None, login: models.login(name), login_checked: false };
                 (name.to_string(), s)
             })
             .collect();
@@ -87,7 +87,10 @@ impl AgentStatuses {
     /// 로그인을 알았다: 모델 목록 기억에도 남긴다 (목록은 그대로)
     pub fn set_login(&self, agent: &str, login: bool) {
         self.models.set_login(agent, login);
-        self.update(agent, |s| s.login = Some(login));
+        self.update(agent, |s| {
+            s.login = Some(login);
+            s.login_checked = true;
+        });
     }
 
     /// 세션의 CLI가 알린 모델 목록과 그 로그인. 로그인하지 않은 CLI가 알린 줄어든 목록(`login: false`)이면 기억한 목록은 그대로 두고 로그인만
@@ -101,7 +104,10 @@ impl AgentStatuses {
             return false;
         }
         let changed = self.models.put(agent, models);
-        self.update(agent, |s| s.login = Some(true));
+        self.update(agent, |s| {
+            s.login = Some(true);
+            s.login_checked = true;
+        });
         changed
     }
 
@@ -111,6 +117,7 @@ impl AgentStatuses {
         self.update(agent, |s| {
             s.found = Some(true);
             s.login = Some(true);
+            s.login_checked = true;
         });
         changed
     }
@@ -143,13 +150,17 @@ mod tests {
         let a = AgentStatuses::new(&[("claude", "claude".into()), ("aaa", "/bin/aaa".into())], models, tx);
         let all = a.get().agents;
         assert_eq!(all.iter().map(|s| s.agent.as_str()).collect::<Vec<_>>(), ["aaa", "claude"]);
-        assert_eq!(all[1], AgentStatus { agent: "claude".into(), command: "claude".into(), found: None, version: None, login: Some(false) }, "로그인은 지난 값");
+        assert_eq!(all[1], AgentStatus { agent: "claude".into(), command: "claude".into(), found: None, version: None, login: Some(false), login_checked: false }, "로그인은 지난 값 (이 코어에서 본 것이 아니다)");
         a.ran_version("claude", Some("2.1.335".into()));
         a.ran_version("claude", Some("2.1.335".into()));
         a.not_found("nope");
         let n = sent(&mut rx);
         assert_eq!(n.len(), 1, "같은 값은 알리지 않는다, 모르는 에이전트는 하지 않는다: {n:?}");
         assert_eq!((n[0].found, n[0].version.as_deref()), (Some(true), Some("2.1.335")));
+        assert!(!n[0].login_checked, "판만 본 동안 로그인은 지난 값");
+        a.set_login("claude", false);
+        let n = sent(&mut rx);
+        assert_eq!((n.len(), n[0].login, n[0].login_checked), (1, Some(false), true), "같은 값이어도 이 코어에서 봤으면 알린다");
     }
 
     /// 세션의 CLI가 알린 목록: 로그인하지 않은 CLI면 목록은 그대로 두고 로그인만 false, 아니면 목록과 로그인 true

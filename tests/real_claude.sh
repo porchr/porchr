@@ -20,7 +20,8 @@
 #   mode     권한 모드: porchr mode의 다음 모드 차례·건너뛰기·모르는 모드·manual 이름, 이어 띄울 때(porchr가 바꾼 모드를 넘김 / 정한 모드가
 #            없으면: plan은 Claude Code가 대화 기록에서 이음, 턴 없이 바꾼 모드와 acceptEdits·manual로 턴이 돈 모드는 porchr가 넘김),
 #            bypass로 정한 세션의 --allow-dangerously-skip-permissions, 정한 모드가 있어도 닫은 사이 porchr 밖에서 바꾼 모드로 이어
-#            띄움 (porchr 밖의 claude -p: CLAUDE_CODE_ENTRYPOINT=cli는 -p에서 sdk-cli가 된다, 그래서 밖의 줄은 다른 이름으로)
+#            띄움 (porchr 밖의 claude -p: CLAUDE_CODE_ENTRYPOINT=cli는 -p에서 sdk-cli가 된다, 그래서 밖의 줄은 다른 이름으로), 다시 붙이는
+#            옛 permission-mode 줄은 턴 안에서만 (닫을 때는 last-prompt·cost-state뿐: 2.1.335)
 #   title    세션 제목(generate_session_title: 답 모양, 짧은 질문의 null), rename_session이 ~/.claude/sessions/<pid>.json의 name과 대화 기록에
 #   files    @ 후보(file_suggestions)의 기준 폴더와 에이전트 셸의 cd
 #   history  porchr 밖 대화: 목록(agent-sessions), 다른 곳에서 열림(sessions/<pid>.json), fork 이어받기(export_conversation 앞 대화,
@@ -343,7 +344,7 @@ def cmd(args):
                         d = json.loads(l)
                     except ValueError:
                         continue
-                    out.append(d.get("type") + (":" + d["permissionMode"] if d.get("type") == "permission-mode" else ""))
+                    out.append(str(d.get("type")) + (":" + str(d.get("permissionMode")) if d.get("type") == "permission-mode" else ""))
         print(json.dumps(out))
     elif c == "record_question":
         # Claude Code 대화 기록의 마지막 글 질문 user 줄의 permissionMode와 entrypoint (porchr는 entrypoint로 porchr 밖의 줄을 가른다)

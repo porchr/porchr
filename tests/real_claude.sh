@@ -330,6 +330,21 @@ def cmd(args):
         print(json.dumps(pid_json(args[1]), ensure_ascii=False))
     elif c == "transcript":
         print(transcript(args[1]) or "")
+    elif c == "after_seen":
+        # 세션 메타 agentRecordSeen(porchr가 마지막으로 본 기록 길이) 뒤에 Claude Code 기록에 붙은 줄의 type (permission-mode 줄은 그 모드도)
+        i = info(args[1])
+        meta = json.load(open(os.path.join(os.environ["PORCHR_STATE_DIR"], "sessions", i["sessionId"], "session.json"), encoding="utf-8"))
+        path, out = transcript(i.get("agentSessionId") or i["sessionId"]), []
+        if path:
+            with open(path, "rb") as f:
+                f.seek(meta.get("agentRecordSeen") or 0)
+                for l in f.read().decode("utf-8", "replace").splitlines():
+                    try:
+                        d = json.loads(l)
+                    except ValueError:
+                        continue
+                    out.append(d.get("type") + (":" + d["permissionMode"] if d.get("type") == "permission-mode" else ""))
+        print(json.dumps(out))
     elif c == "record_question":
         # Claude Code 대화 기록의 마지막 글 질문 user 줄의 permissionMode와 entrypoint (porchr는 entrypoint로 porchr 밖의 줄을 가른다)
         i = info(args[1])
@@ -585,6 +600,23 @@ scene_mode() {
   expect "porchr에서 정한 모드로 되돌린 뒤 이어 띄우면 --permission-mode manual (출처 session)" \
     'j["resume"] and j["groups"].get("permission_mode") == [["--permission-mode", "manual"], "session"]' "$(rc launch "$E")"
   expect "그 프로세스는 default(manual)로 뜬다" 'j == "default"' "$(rc launch_mode "$E")"
+  # 터미널에서 Shift+Tab만 누르고 끝낸 것처럼 기록에 permission-mode 줄(acceptEdits)을 넣는다. 그 뒤 그 대화를 이은 claude는 (-p도) 그 줄을
+  # 옛 값 그대로 다시 붙인다: 턴 안에서 붙이면 porchr가 턴 끝에 적는 본 길이 앞이다. 끝날 때 붙이면 그 뒤라 porchr는 밖에서 바꾼 모드로 본다
+  "$BIN" close "$E"
+  python3 -I -c 'import json,sys; open(sys.argv[1],"a").write(json.dumps({"type":"permission-mode","permissionMode":"acceptEdits","sessionId":sys.argv[2]})+"\n")' "$(rc transcript "$AE")" "$AE"
+  OUT="$(ask "$E" "Reply with exactly one word: olive")"
+  answer_is "$OUT" olive || bad "모드 줄을 넣은 뒤 porchr에서 이어 띄운 턴: $OUT"
+  expect "밖의 permission-mode 줄(acceptEdits)로 이어 띄운다 (출처 agent)" \
+    'j["resume"] and j["groups"].get("permission_mode") == [["--permission-mode", "acceptEdits"], "agent"]' "$(rc launch "$E")"
+  M="$("$BIN" mode "$E" plan 2>&1)"; [ "$M" = plan ] || bad "porchr mode plan: $M"
+  OUT="$(ask "$E" "Reply with exactly one word: melon")"
+  answer_is "$OUT" melon || bad "plan 턴: $OUT"
+  note "porchr가 본 길이 뒤 (plan 턴 끝, 닫기 전): $(rc after_seen "$E")"
+  "$BIN" close "$E"
+  note "porchr가 본 길이 뒤 (닫은 뒤): $(rc after_seen "$E")"
+  "$BIN" mode "$E" plan > /dev/null 2>&1 || true   # 질문 없이 띄우기만 한다
+  expect "porchr에서 바꾼 plan으로 이어 띄운다: porchr의 claude가 다시 붙인 옛 acceptEdits 줄은 밖에서 바꾼 것이 아니다" \
+    'j["resume"] and j["groups"].get("permission_mode") == [["--permission-mode", "plan"], "agent"]' "$(rc launch "$E")"
 }
 
 # ── title ────────────────────────────────────────────────────────────────────────────────────────────────────────────

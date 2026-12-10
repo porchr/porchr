@@ -210,7 +210,7 @@ fn launch_args(spec: &SpawnSpec) -> Vec<LaunchArgs> {
     if let Some(mode) = &spec.permission_mode {
         groups.push(LaunchArgs { origin: spec.permission_origin, ..group("permission_mode", ["--permission-mode", mode]) });
     }
-    // bypass로 정한 세션을 세션 안에서 바꾼 모드로 다시 띄운다: bypass는 켜지 않고 Shift+Tab 차례에만 남긴다 (그렇게 띄운
+    // bypass로 정한 세션을 다른 모드(세션 안에서나 닫은 사이 porchr 밖에서 바꾼 모드)로 다시 띄운다: bypass는 켜지 않고 Shift+Tab 차례에만 남긴다 (그렇게 띄운
     // 프로세스만 bypass로 바꿀 수 있다: 이것이 없으면 그 세션은 bypass로 돌아갈 길이 없다)
     if let Some((chosen, origin)) = &spec.chosen_permission_mode {
         if chosen == "bypassPermissions" && spec.permission_mode.as_deref() != Some("bypassPermissions") {
@@ -248,14 +248,22 @@ struct ChildEnv {
     passed: Vec<String>,
 }
 
-/// porchr의 claude가 대화 기록에 적는 entrypoint: 보통 `sdk-cli`, `[claude] pass_env`로 CLAUDE_CODE_ENTRYPOINT를 넘기면 그 값
+/// porchr의 claude가 대화 기록에 적는 entrypoint: 보통 `sdk-cli`, `[claude] pass_env`로 CLAUDE_CODE_ENTRYPOINT를 넘기면 그 값으로
+/// `claude -p`가 적는 이름 ([`launched_entrypoint`])
 fn own_entrypoint(scope: &HistoryScope) -> String {
     let env = child_env(std::env::vars_os(), &scope.pass_env).vars;
-    env.iter()
-        .find(|(k, v)| k == "CLAUDE_CODE_ENTRYPOINT" && !v.is_empty())
-        .and_then(|(_, v)| v.to_str())
-        .unwrap_or(history::PORCHR_ENTRYPOINT)
-        .to_string()
+    launched_entrypoint(env.iter().find(|(k, _)| k == "CLAUDE_CODE_ENTRYPOINT").and_then(|(_, v)| v.to_str()))
+}
+
+/// 띄울 때의 CLAUDE_CODE_ENTRYPOINT 값으로 `claude -p`가 기록 줄에 적는 entrypoint. 없거나 비었으면 [`history::PORCHR_ENTRYPOINT`].
+/// Claude Code 2.1.335는 `-p`(대화형이 아닐 때) `cli`를 `sdk-cli`로, `local_agent`를 `local-agent`로 바꾸고 다른 값은 그대로 둔다
+fn launched_entrypoint(value: Option<&str>) -> String {
+    match value {
+        None | Some("") | Some("cli") => history::PORCHR_ENTRYPOINT,
+        Some("local_agent") => "local-agent",
+        Some(v) => v,
+    }
+    .to_string()
 }
 
 fn child_env(from: impl Iterator<Item = (OsString, OsString)>, pass_env: &[String]) -> ChildEnv {
@@ -697,6 +705,16 @@ mod tests {
         let w = c[2].agent_warning.as_ref().expect("bypass 줄에 Claude Code의 경고");
         assert!(w.lines.iter().any(|l| l.contains("sandboxed container/VM")));
         assert!(c[..2].iter().all(|c| c.agent_warning.is_none()));
+    }
+
+    /// porchr의 claude 줄을 가르는 entrypoint는 `claude -p`가 실제로 적는 이름이다: 넘긴 `cli`는 `-p`에서 `sdk-cli`가 된다 (그대로 두면
+    /// porchr 자기 줄을 porchr 밖의 줄로 본다)
+    #[test]
+    fn the_own_entrypoint_is_what_claude_p_writes() {
+        use super::launched_entrypoint as e;
+        assert_eq!([e(None), e(Some("")), e(Some("cli"))], ["sdk-cli"; 3]);
+        assert_eq!(e(Some("local_agent")), "local-agent");
+        assert_eq!(e(Some("claude-vscode")), "claude-vscode");
     }
 
     #[test]

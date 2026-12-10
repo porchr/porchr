@@ -1811,6 +1811,54 @@ assert firsts == ["acceptEdits", "plan", "acceptEdits"], firsts
 PY
 pass "정한 모드가 없는 세션을 닫은 사이 porchr 밖에서 바꾼 모드(터미널 질문 줄·permission-mode 줄)로 이어 띄우고, 다시 붙인 옛 줄은 보지 않는다"
 
+# 정한 모드가 있는 세션도 닫은 사이 porchr 밖에서 바꾼 모드로 이어 띄운다 (그 대화에서 마지막으로 고른 모드가 정한 모드를 이긴다, 출처 agent):
+# 터미널 질문 줄(acceptEdits). 밖에서 고른 bypass는 잇지 않는다 (porchr가 알던 모드 acceptEdits). 터미널 permission-mode 줄(plan). porchr에서
+# 정한 모드로 되돌리면 정한 모드(출처 session): 그 사이 porchr의 claude가 턴마다 다시 붙인 옛 permission-mode 줄(plan)은 보지 않는다
+SD="$("$BIN" new --cwd "$FILES" --permission-mode manual)"
+"$BIN" prompt "$SD" "정한 모드 manual" --wait > /dev/null
+"$BIN" close "$SD" > /dev/null
+REC_SD="$(python3 -I -c 'import glob,os,sys; print(glob.glob(os.path.join(sys.argv[1], ".claude/projects/*", sys.argv[2] + ".jsonl"))[0])' "$HOME" "$SD")"
+python3 -I -c '
+import json, sys
+with open(sys.argv[1], "a") as f:
+    f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "터미널에서 acceptEdits로"}, "permissionMode": "acceptEdits", "entrypoint": "cli", "sessionId": sys.argv[2], "isSidechain": False}) + "\n")
+    f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "터미널 답"}]}, "entrypoint": "cli", "sessionId": sys.argv[2]}) + "\n")
+' "$REC_SD" "$SD"
+"$BIN" prompt "$SD" "터미널에서 이은 뒤" --wait > /dev/null
+tail -1 "$TMP/argv-ub.log" | grep -q -- '"--permission-mode", "acceptEdits"' || fail "정한 모드가 있어도 터미널에서 바꿔 질문한 모드(acceptEdits)를 넘긴다 (정한 manual이 아니다): $(tail -1 "$TMP/argv-ub.log")"
+"$BIN" close "$SD" > /dev/null
+python3 -I -c 'import json,sys; open(sys.argv[1],"a").write(json.dumps({"type":"permission-mode","permissionMode":"bypassPermissions","sessionId":sys.argv[2]})+"\n")' "$REC_SD" "$SD"
+"$BIN" prompt "$SD" "터미널에서 bypass로 바꾼 뒤" --wait > /dev/null
+tail -1 "$TMP/argv-ub.log" | grep -q -- '"--permission-mode", "acceptEdits"' || fail "밖에서 고른 bypass는 잇지 않는다: porchr가 알던 모드(acceptEdits): $(tail -1 "$TMP/argv-ub.log")"
+tail -1 "$TMP/argv-ub.log" | grep -q -- 'bypassPermissions\|dangerously' && fail "manual로 정한 세션은 bypass를 넘기지도 고를 수 있게 하지도 않는다: $(tail -1 "$TMP/argv-ub.log")"
+"$BIN" close "$SD" > /dev/null
+python3 -I -c 'import json,sys; open(sys.argv[1],"a").write(json.dumps({"type":"permission-mode","permissionMode":"plan","sessionId":sys.argv[2]})+"\n")' "$REC_SD" "$SD"
+"$BIN" prompt "$SD" "터미널에서 모드만 바꾼 뒤" --wait > /dev/null
+tail -1 "$TMP/argv-ub.log" | grep -q -- '"--permission-mode", "plan"' || fail "정한 모드가 있어도 터미널에서 질문 없이 바꾼 모드(permission-mode 줄)를 넘긴다: $(tail -1 "$TMP/argv-ub.log")"
+[ "$(grep -c '"type": "permission-mode", "permissionMode": "plan"' "$REC_SD")" = 2 ] || fail "가짜 claude가 porchr 턴 중에 옛 permission-mode 줄(plan)을 다시 붙인다: $(grep -c '"type": "permission-mode"' "$REC_SD")"
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SD\",\"mode\":\"manual\"}")"; [ "$R" = '{"mode": "default"}' ] || fail "manual로: $R"
+"$BIN" close "$SD" > /dev/null
+"$BIN" prompt "$SD" "porchr에서 정한 모드로 되돌린 뒤" --wait > /dev/null
+tail -1 "$TMP/argv-ub.log" | grep -q -- '"--permission-mode", "manual"' || fail "다시 붙인 옛 permission-mode 줄(plan)이 아니라 정한 모드: $(tail -1 "$TMP/argv-ub.log")"
+"$BIN" events "$SD" > "$TMP/pm-decided-outside.jsonl"
+python3 -I - "$TMP/pm-decided-outside.jsonl" "$TMP/state/sessions/$SD/session.json" <<'PY' || fail "정한 모드가 있는 세션을 터미널에서 이은 뒤 뜬 모드: $(grep -c agent_launch "$TMP/pm-decided-outside.jsonl") $(cat "$TMP/state/sessions/$SD/session.json")"
+import json, sys
+evs = [json.loads(l) for l in open(sys.argv[1])]
+launches = [i for i, e in enumerate(evs) if e["kind"] == "agent_launch"]
+assert len(launches) == 5, launches
+groups = [[(a["args"], a["origin"]) for a in evs[i]["payload"]["args"] if a["group"] in ("permission_mode", "allow_bypass")] for i in launches]
+assert groups == [[(["--permission-mode", "manual"], "session")],
+                  [(["--permission-mode", "acceptEdits"], "agent")],
+                  [(["--permission-mode", "acceptEdits"], "agent")],
+                  [(["--permission-mode", "plan"], "agent")],
+                  [(["--permission-mode", "manual"], "session")]], groups
+firsts = [next(e["payload"]["permissionMode"] for e in evs[i + 1:] if e["kind"] == "session_state" and e["payload"].get("permissionMode")) for i in launches]
+assert firsts == ["default", "acceptEdits", "acceptEdits", "plan", "default"], firsts
+m = json.load(open(sys.argv[2]))
+assert (m["permissionMode"], m["permissionOrigin"]) == ("manual", "session"), m
+PY
+pass "정한 모드가 있는 세션도 닫은 사이 porchr 밖에서 바꾼 모드(터미널 질문 줄·permission-mode 줄)로 이어 띄우고 (출처 agent, 정한 모드는 그대로), 밖의 bypass와 다시 붙인 옛 줄은 보지 않는다"
+
 # 세션 이름 = CLI 제목: 첫 질문을 보내면 한 번, porchr가 스스로 (by porchr), 글 그대로·persist. 첫 질문은 이름이 되지 않는다
 wait_for '[ "$(title_of "$SF")" = "제목: 로그인이 5분 뒤 풀린다. 고쳐줘 agent" ]' || fail "자동 이름이 CLI 제목으로: $(title_of "$SF")"
 [ "$(raw_controls "$SF" generate_session_title)" = 'porchr None {"description": "로그인이 5분 뒤 풀린다. 고쳐줘", "persist": true}' ] || fail "원본: $(raw_controls "$SF" generate_session_title)"

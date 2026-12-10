@@ -128,7 +128,7 @@ pub trait AgentAdapter: Send + Sync {
         None
     }
 
-    /// 정한 모드가 없는 세션을 이어 띄우기 전: 그 대화 기록의 마지막 글 질문 줄의 모드와, 기록의 `since` 바이트 뒤에 porchr 밖(터미널 등)에서
+    /// 같은 대화를 이어 띄우기 전 (정한 모드가 있어도 없어도): 그 대화 기록의 마지막 글 질문 줄의 모드와, 기록의 `since` 바이트 뒤에 porchr 밖(터미널 등)에서
     /// 고른 모드 ([`RecordedMode`]). 기록이 없거나 읽지 못하면(못 하는 어댑터) 없다: "모름" (코어는 밖에서 바꾼 모드가 없는 것으로 본다)
     fn record_permission_mode(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path, since: u64) -> Option<RecordedMode> {
         let _ = (scope, conversation, cwd, since);

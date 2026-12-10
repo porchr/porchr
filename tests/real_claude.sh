@@ -19,7 +19,8 @@
 #            실제로 API에 간 모델·effort를 대화 기록의 api-request 줄로 맞댄다
 #   mode     권한 모드: porchr mode의 다음 모드 차례·건너뛰기·모르는 모드·manual 이름, 이어 띄울 때(porchr가 바꾼 모드를 넘김 / 정한 모드가
 #            없으면: plan은 Claude Code가 대화 기록에서 이음, 턴 없이 바꾼 모드와 acceptEdits·manual로 턴이 돈 모드는 porchr가 넘김),
-#            bypass로 정한 세션의 --allow-dangerously-skip-permissions
+#            bypass로 정한 세션의 --allow-dangerously-skip-permissions, 정한 모드가 있어도 닫은 사이 porchr 밖에서 바꾼 모드로 이어
+#            띄움 (porchr 밖의 claude -p: CLAUDE_CODE_ENTRYPOINT=cli는 -p에서 sdk-cli가 된다, 그래서 밖의 줄은 다른 이름으로)
 #   title    세션 제목(generate_session_title: 답 모양, 짧은 질문의 null), rename_session이 ~/.claude/sessions/<pid>.json의 name과 대화 기록에
 #   files    @ 후보(file_suggestions)의 기준 폴더와 에이전트 셸의 cd
 #   history  porchr 밖 대화: 목록(agent-sessions), 다른 곳에서 열림(sessions/<pid>.json), fork 이어받기(export_conversation 앞 대화,
@@ -329,6 +330,17 @@ def cmd(args):
         print(json.dumps(pid_json(args[1]), ensure_ascii=False))
     elif c == "transcript":
         print(transcript(args[1]) or "")
+    elif c == "record_question":
+        # Claude Code 대화 기록의 마지막 글 질문 user 줄의 permissionMode와 entrypoint (porchr는 entrypoint로 porchr 밖의 줄을 가른다)
+        i = info(args[1])
+        path, last = transcript(i.get("agentSessionId") or i["sessionId"]), None
+        for l in open(path, encoding="utf-8") if path else []:
+            if '"permissionMode"' not in l:
+                continue
+            d = json.loads(l)
+            if d.get("type") == "user" and not d.get("isSidechain"):
+                last = {"permissionMode": d.get("permissionMode"), "entrypoint": d.get("entrypoint")}
+        print(json.dumps(last))
     elif c == "record_mode":
         # Claude Code 대화 기록의 마지막 모드 줄 (글 질문 user 줄의 permissionMode, permission-mode 줄): --resume이 이을 모드
         i = info(args[1])
@@ -460,8 +472,8 @@ scene_spec() {
 
 # ── mode ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 scene_mode() {
-  local D A B C M OUT L code
-  D="$(scene_dir mode)"; mkdir -p "$D/a" "$D/b" "$D/c"
+  local D A B C E M OUT L code
+  D="$(scene_dir mode)"; mkdir -p "$D/a" "$D/b" "$D/c" "$D/e"
   # 다음 모드 차례 (질문 없이: 프로세스만 띄운다)
   A="$("$BIN" new --cwd "$D/a" --permission-mode manual)" || { bad "porchr new"; return; }
   M="$("$BIN" mode "$A" 2> "$TMP/mode.err")" && [ "$M" = acceptEdits ] && ok "manual의 다음 모드: acceptEdits" || bad "manual의 다음 모드: $M $(cat "$TMP/mode.err")"
@@ -540,6 +552,39 @@ scene_mode() {
     'j["resume"] and j["groups"].get("permission_mode") == [["--permission-mode", "plan"], "agent"] and j["groups"].get("allow_bypass", [None])[0] == ["--allow-dangerously-skip-permissions"]' "$(rc launch "$C")"
   expect "그 프로세스는 plan으로 뜬다" 'j.get("permissionMode") == "plan"' "$(rc state "$C")"
   M="$("$BIN" mode "$C" bypassPermissions 2> "$TMP/mode.err")" && [ "$M" = bypassPermissions ] && ok "--allow-dangerously-skip-permissions로 띄운 프로세스는 bypassPermissions로 바꿀 수 있다" || bad "bypass로 되돌리기: $M $(cat "$TMP/mode.err")"
+
+  # 정한 모드가 있는 세션도 닫은 사이 porchr 밖(터미널)에서 바꾼 모드로 이어 띄운다 (그 대화에서 마지막으로 고른 모드, 정한 모드는 그대로).
+  # porchr는 기록 줄의 entrypoint로 밖의 줄을 가른다 (porchr의 claude -p는 sdk-cli, 터미널은 cli: 2026-12-10 터미널 claude로 봤다).
+  # 터미널 대신 porchr 밖의 claude -p로 같은 대화를 이어 질문한다. 그런데 -p는 CLAUDE_CODE_ENTRYPOINT=cli를 sdk-cli로 바꿔 적어서
+  # (porchr가 [claude] pass_env로 cli를 넘겨도 제 줄을 sdk-cli로 보는 까닭) 밖의 줄은 porchr가 쓰지 않는 다른 이름으로 쓴다
+  E="$("$BIN" new --cwd "$D/e" --permission-mode manual)"
+  OUT="$(ask "$E" "Reply with exactly one word: cherry")"
+  answer_is "$OUT" cherry || bad "manual로 정한 세션의 첫 턴: $OUT"
+  "$BIN" close "$E"
+  local AE; AE="$(rc info "$E" | python3 -I -c 'import json,sys; j=json.load(sys.stdin); print(j.get("agentSessionId") or j["sessionId"])')"
+  outside_p() {  # <entrypoint> <모드> <낱말>: porchr 밖의 claude -p로 그 대화를 이어 질문한다
+    OUT="$(cd "$D/e" && CLAUDE_CODE_ENTRYPOINT="$1" timeout 180 "$CLAUDE_BIN" -p "Reply with exactly one word: $3" --resume "$AE" --permission-mode "$2" --model haiku --effort low --output-format json < /dev/null 2>&1)"
+    RAW_PROCS=$((RAW_PROCS + 1)); RAW_TURNS=$((RAW_TURNS + 1))
+    grep -qi "$3" <<<"$OUT" || bad "porchr 밖 claude -p --resume ($1): $(cut -c1-300 <<<"$OUT")"
+  }
+  outside_p cli plan apple
+  expect "CLAUDE_CODE_ENTRYPOINT=cli로 띄운 claude -p의 질문 줄은 entrypoint sdk-cli (porchr 제 줄과 같은 이름)" 'j == {"permissionMode": "plan", "entrypoint": "sdk-cli"}' "$(rc record_question "$E")"
+  outside_p porchr-real-outside acceptEdits lemon
+  expect "다른 이름으로 띄운 claude -p의 질문 줄: acceptEdits, entrypoint porchr-real-outside" 'j == {"permissionMode": "acceptEdits", "entrypoint": "porchr-real-outside"}' "$(rc record_question "$E")"
+  OUT="$(ask "$E" "Reply with exactly one word: peach")"  # 밖의 마지막 질문 줄이 acceptEdits다 (그 앞 sdk-cli 줄은 porchr 제 것으로 본다)
+  answer_is "$OUT" peach || bad "밖에서 이은 뒤 porchr에서 이어 띄운 턴: $OUT"
+  expect "정한 모드(manual)가 있어도 밖에서 바꾼 모드로 이어 띄운다: --resume과 --permission-mode acceptEdits (출처 agent)" \
+    'j["resume"] and j["groups"].get("permission_mode") == [["--permission-mode", "acceptEdits"], "agent"]' "$(rc launch "$E")"
+  expect "그 프로세스는 acceptEdits로 뜬다" 'j.get("permissionMode") == "acceptEdits"' "$(rc state "$E")"
+  expect "정한 모드는 세션에 그대로 (manual, session)" 'j.get("permissionMode") == "manual" and j.get("permissionOrigin") == "session"' "$(rc meta "$E")"
+  note "porchr의 턴 뒤 기록의 마지막 모드 줄: $(rc record_mode "$E")"
+  # porchr에서 정한 모드로 되돌리면 정한 모드로 이어 띄운다: 그 사이 porchr의 claude가 턴마다 다시 붙인 옛 줄은 밖에서 바꾼 것으로 보지 않는다
+  M="$("$BIN" mode "$E" manual 2>&1)"; [ "$M" = manual ] || bad "porchr mode manual: $M"
+  "$BIN" close "$E"
+  "$BIN" mode "$E" manual > /dev/null 2>&1 || true   # 질문 없이 띄우기만 한다
+  expect "porchr에서 정한 모드로 되돌린 뒤 이어 띄우면 --permission-mode manual (출처 session)" \
+    'j["resume"] and j["groups"].get("permission_mode") == [["--permission-mode", "manual"], "session"]' "$(rc launch "$E")"
+  expect "그 프로세스는 default(manual)로 뜬다" 'j == "default"' "$(rc launch_mode "$E")"
 }
 
 # ── title ────────────────────────────────────────────────────────────────────────────────────────────────────────────

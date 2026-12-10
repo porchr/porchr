@@ -1917,7 +1917,7 @@ mod handoff_tests {
     use porchr_proto::rpc::TurnResult;
 
     fn turn(stop: &str, text: Option<&str>) -> TurnResult {
-        TurnResult { turn_start_seq: 1, seq: 5, stop_reason: stop.into(), is_error: false, text: text.map(String::from) }
+        TurnResult { turn_start_seq: 1, seq: 5, stop_reason: stop.into(), is_error: false, end: Default::default(), text: text.map(String::from) }
     }
 
     /// `usage.get`을 모르는 옛 코어면 날것 오류(`unknown method … (code -32601)`) 대신 코어를 다시 띄우라는 안내.

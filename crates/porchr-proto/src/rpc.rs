@@ -89,6 +89,9 @@ pub mod method {
     pub const FLOW_HANDOFF: &str = "flow.handoff";
     /// 넘기기의 답을 기다린다 (`flow_handoff` 도구가 짧게 나눠 부른다). params: [`FlowWaitParams`], result: [`FlowHandoffResult`]
     pub const FLOW_WAIT: &str = "flow.wait";
+    /// 사용자가 흐름을 끝낸다 (흐름 보기의 끝 표시), `reopen`이면 다시 연다. 답을 기다리거나 승인한 넘기기가 있으면
+    /// `HANDOFF_NOT_ALLOWED`. params: [`FlowEndParams`], result: [`FlowInfo`](crate::FlowInfo)
+    pub const FLOW_END: &str = "flow.end";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const EVENTS_UNSUBSCRIBE: &str = "events.unsubscribe";
     /// 맥락 보드를 읽는다. params: [`BoardGetParams`](crate::rpc::BoardGetParams) ([`SessionRef`](crate::rpc::SessionRef)에
@@ -453,6 +456,39 @@ pub struct SpawnResult {
     pub message: MessageSendResult,
 }
 
+/// 턴이 끝난 까닭 (porchr가 나눈 것)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnEnd {
+    /// 보통 (`end_turn`, `max_tokens` 등 오류가 아닌 끝)
+    #[default]
+    Normal,
+    /// 사용량 한도로 끝났다 (에이전트 CLI가 알렸다)
+    UsageLimit,
+    /// 멈췄다 (`cancelled`: 사용자가 멈췄거나 porchr가 멈췄다)
+    Cancelled,
+    /// 오류로 끝났다 (프로세스가 끝났다, 코어가 다시 떴다 등)
+    Error,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값
+    #[serde(other)]
+    Unknown,
+}
+
+impl TurnEnd {
+    /// 턴 끝 이벤트에서
+    pub fn of(t: &crate::TurnEnded) -> Self {
+        if t.usage_limit {
+            Self::UsageLimit
+        } else if t.stop_reason == "cancelled" {
+            Self::Cancelled
+        } else if t.is_error {
+            Self::Error
+        } else {
+            Self::Normal
+        }
+    }
+}
+
 /// 끝난 턴 하나의 결과
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -464,6 +500,9 @@ pub struct TurnResult {
     pub stop_reason: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_error: bool,
+    /// 끝난 까닭을 porchr가 나눈 것 (`stopReason`·`isError`와 사용량 한도에서)
+    #[serde(default)]
+    pub end: TurnEnd,
     /// 에이전트가 그 턴에 낸 마지막 글 그대로 (서브에이전트 안쪽 글은 빼고). 글 없이 끝났으면 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -483,6 +522,10 @@ pub struct SessionResult {
     /// 마지막으로 끝난 턴 (아직 끝난 턴이 없으면 없다). 지금 턴이 도는 중이면 그 앞 턴이다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn: Option<TurnResult>,
+    /// `session.wait`만: 기다리는 동안(`sinceMs` 뒤) 끝난 턴과, 기다리는 세션의 우편함에 아직 있는 이 세션의 끝 보고의 턴. 끝난 차례대로.
+    /// 비었으면 기다리는 동안 끝난 턴이 없다 (`lastTurn`이 그 앞 턴)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<TurnResult>,
     /// 우편함에서 전하기를 기다리는 글 수
     #[serde(default)]
     pub queued_messages: u32,
@@ -517,6 +560,9 @@ pub struct WaitParams {
     /// 이 결과를 에이전트에게 돌려준다 (나눠 묻는 기다리기의 마지막 조각): 끝나지 않았어도 끝난 세션의 보고를 뺀다
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub consume: bool,
+    /// 기다리기를 시작한 시각 (유닉스 밀리초, 나눠 물어도 처음 시각). 이 뒤에 끝난 턴을 결과의 `turns`에 모두 준다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<String>,
 }
@@ -1108,10 +1154,29 @@ pub struct FlowGetResult {
     /// 찾은 흐름. 세션으로 물었는데 그 세션이 흐름에 없으면 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<crate::FlowInfo>,
-    /// 흐름 틀 (설정 `[flow] steps`, 없으면 기본 틀). 단계 이름을 붙일 때 쓴다
+    /// 흐름 틀 (설정 `[flow] steps`). 정하지 않았으면 비었다: 다음 단계 이름은 넘길 때 준 이름, 없으면 "단계 N"
     pub template: Vec<crate::FlowTemplateStep>,
     /// 사용자의 문 (설정 `[flow] gate`, 기본 켬): 에이전트가 넘기면 사용자에게 묻는다
     pub gate: bool,
+    /// 문을 껐을 때 묻지 않고 넘기는 흐름의 단계 수 상한 (설정 `[flow] max_steps`, 없으면 `[flow] steps`의 단계 수, 그것도 없으면 10):
+    /// 이 단계에 닿은 흐름에서는 에이전트가 넘기지 못한다 (사용자는 넘긴다)
+    #[serde(default)]
+    pub max_steps: u32,
+}
+
+/// `flow.end`: 흐름 id나 그 단계 세션
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowEndParams {
+    /// 흐름 id (앞 4글자 이상이 겹치지 않으면 줄여 써도 된다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_id: Option<String>,
+    /// 단계 세션 (앞 4글자 이상)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// 끝낸 흐름을 다시 연다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reopen: bool,
 }
 
 /// `flow.handoff`
@@ -1122,10 +1187,10 @@ pub struct FlowHandoffParams {
     pub session_id: String,
     /// 보고 (Markdown). 그대로 보고 파일이 되고 다음 main의 첫 글에 들어간다
     pub report: String,
-    /// 다음 단계 이름. 없으면 흐름 틀에서 이 단계 다음
+    /// 다음 단계 이름. 없으면 흐름 틀(설정 `[flow] steps`)에서 이 단계 다음, 틀이 없거나 끝났으면 "단계 N"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_step: Option<String>,
-    /// 이 세션이 아직 흐름에 없을 때 이 단계(1단계)의 이름. 없으면 흐름 틀의 첫 단계
+    /// 이 세션이 아직 흐름에 없을 때 이 단계(1단계)의 이름. 없으면 흐름 틀의 첫 단계, 틀이 없으면 "단계 1"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
     /// 에이전트가 넘긴다 (사용자의 문을 거친다). porchr MCP 서버가 부르면(`launchId`) 늘 에이전트다. MCP를 붙이지 못하는 에이전트는

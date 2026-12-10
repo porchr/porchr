@@ -951,7 +951,8 @@ mod tests {
             title: Some("sub 하나".into()),
             cwd: "/w/a".into(),
             parent_session_id: Some("s1".into()),
-            last_turn: text.map(|t| porchr_proto::rpc::TurnResult { turn_start_seq: 3, seq: 9, stop_reason: "end_turn".into(), is_error: false, text: Some(t.into()) }),
+            last_turn: text.map(|t| porchr_proto::rpc::TurnResult { turn_start_seq: 3, seq: 9, stop_reason: "end_turn".into(), is_error: false, end: Default::default(), text: Some(t.into()) }),
+            turns: vec![],
             queued_messages: 0,
             waiting: 0,
         }

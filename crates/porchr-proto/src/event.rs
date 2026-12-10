@@ -279,11 +279,14 @@ pub struct TurnEnded {
     /// `SessionInfo.tokens`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<crate::TurnTokens>,
+    /// 이 턴은 구독 사용량 한도로 끝났다: 에이전트 CLI가 그 턴 끝 앞에 알렸다 (porchr가 적는다)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub usage_limit: bool,
 }
 
 impl TurnEnded {
     pub fn new(stop_reason: impl Into<String>, is_error: bool) -> Self {
-        Self { stop_reason: stop_reason.into(), is_error, num_turns: None, cost_estimate_usd: None, errors: None, tokens: None }
+        Self { stop_reason: stop_reason.into(), is_error, num_turns: None, cost_estimate_usd: None, errors: None, tokens: None, usage_limit: false }
     }
 }
 

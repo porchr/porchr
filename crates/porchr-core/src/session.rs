@@ -2061,7 +2061,7 @@ impl Session {
                     let text = self.turn_text();
                     let turn_start_seq = self.turn_start_seq();
                     *self.last_result.lock().unwrap() =
-                        Some(porchr_proto::rpc::TurnResult { turn_start_seq, seq: ev.seq, stop_reason: t.stop_reason.clone(), is_error: t.is_error, text });
+                        Some(porchr_proto::rpc::TurnResult { turn_start_seq, seq: ev.seq, stop_reason: t.stop_reason.clone(), is_error: t.is_error, end: porchr_proto::rpc::TurnEnd::of(t), text });
                 }
                 body => self.turn_text.lock().unwrap().feed(body),
             }
@@ -2783,6 +2783,7 @@ fn result_in(events: &[Event]) -> Option<porchr_proto::rpc::TurnResult> {
         seq: events[end].seq,
         stop_reason: t.stop_reason.clone(),
         is_error: t.is_error,
+        end: porchr_proto::rpc::TurnEnd::of(t),
         text: (!text.text.is_empty()).then_some(text.text),
     })
 }

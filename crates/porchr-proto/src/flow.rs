@@ -18,6 +18,10 @@ pub struct FlowInfo {
     pub path: String,
     /// 단계 차례대로 (1부터)
     pub steps: Vec<FlowStepInfo>,
+    /// 사용자가 흐름을 끝낸 시각 (`flow.end`). 끝내지 않았으면(다시 열었으면) 없다. 끝난 흐름에서는 에이전트가 넘기지 못하고,
+    /// 사용자가 넘기면 다시 열린다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ts: Option<u64>,
 }
 
 impl FlowInfo {

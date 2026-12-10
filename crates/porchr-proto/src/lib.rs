@@ -105,6 +105,7 @@ pub fn protocol_schema() -> serde_json::Value {
         rpc::FlowHandoffParams,
         rpc::FlowWaitParams,
         rpc::FlowHandoffResult,
+        rpc::FlowEndParams,
         FlowInfo,
         SetupResult,
         SetupSetParams,

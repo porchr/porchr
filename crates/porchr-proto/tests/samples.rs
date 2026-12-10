@@ -142,6 +142,7 @@ pub fn bodies() -> Vec<EventBody> {
             num_turns: Some(1),
             cost_estimate_usd: Some(0.05),
             errors: Some(vec!["[ede_diagnostic] 예".into()]),
+            usage_limit: true,
             tokens: Some(TurnTokens {
                 models: vec![ModelTokens {
                     model: "claude-opus-5-5".into(),

@@ -379,6 +379,7 @@ impl Hub {
             cwd: info.cwd.clone(),
             parent_session_id: info.parent_session_id.clone(),
             last_turn: s.last_result(),
+            turns: vec![],
             queued_messages: info.queued_messages,
             waiting: info.waiting() as u32,
         }

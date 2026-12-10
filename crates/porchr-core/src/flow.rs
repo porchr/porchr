@@ -159,6 +159,7 @@ impl Flow {
                     }),
                 })
                 .collect(),
+            ended_ts: None,
         }
     }
 }

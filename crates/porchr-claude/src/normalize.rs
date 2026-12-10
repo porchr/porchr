@@ -1163,6 +1163,8 @@ impl ClaudeNormalizer {
             cost_estimate_usd: v["total_cost_usd"].as_f64(),
             errors: (!errors.is_empty()).then_some(errors),
             tokens: self.tokens.result(v, self.since_order.take().as_deref()),
+            // 사용량 한도로 끝난 턴은 코어가 적는다 (어댑터는 턴 끝 앞에 따로 알린다)
+            usage_limit: false,
         }));
         self.streamed.clear();
         self.streaming_id = None;

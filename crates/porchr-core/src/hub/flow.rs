@@ -126,7 +126,7 @@ impl Hub {
             }
         };
         let cfg = self.flow_config_in(lang)?;
-        Ok(FlowGetResult { flow, template: flow::template(&cfg, porchr_client::lang::current()), gate: cfg.gate() })
+        Ok(FlowGetResult { flow, template: flow::template(&cfg, porchr_client::lang::current()), gate: cfg.gate(), max_steps: 0 })
     }
 
     /// 넘기기 id → 지금 결과 (흐름 파일에 있으면 그것, 없으면 끝난 거절·닫힘)

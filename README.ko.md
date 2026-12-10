@@ -191,7 +191,7 @@ porchr가 에이전트 입력에 더하는 것(인자, 안내 글, 빼는 환경
 | 모르는 제어 요청의 답 | 오류 `porchr: <종류> is not supported` | claude가 porchr가 모르는 제어 요청을 보낼 때 | `agent_output`(`unsupported_request`)의 `_meta.porchr.reply` |
 | "이번 세션 동안" 답 | claude가 준 제안의 `destination`을 `session`으로 바꿔 돌려준다 (Claude 설정 파일에 쓰지 않는다) | 그 답을 고를 때 | 답 창의 답 이름 |
 
-사용자 글과 질문의 답은 받은 그대로 보낸다. 붙인 그림은 글 뒤에 Claude의 base64 `image` 블록으로, 받은 바이트 그대로 간다 (위 "질문에 붙인 그림"). 예외는 porchr-ui 입력창의 `/model`·`/effort`다: claude에 글로 보내지 않고 모델·effort 창을 연다 (고르면 위 `set_model`·`apply_flag_settings`). `porchr prompt`로 보낸 같은 글은 그대로 claude에 간다.
+사용자 글과 질문의 답은 받은 그대로 보낸다. 붙인 그림은 글 뒤에 Claude의 base64 `image` 블록으로, 받은 바이트 그대로 간다 (위 "질문에 붙인 그림"). 예외는 porchr-ui가 맡는 슬래시 명령이다 (화면 묶음 porchr-code의 표: `/model`·`/effort`·`/plan`·`/login`·`/status`·`/resume`(`/continue`)·`/branch`·`/tasks`(`/bashes`)·`/help`·`/exit`(`/quit`)): porchr-ui 입력창에 쓰면 claude에 글로 보내지 않고 같은 쓰임의 porchr 기능을 부른다 (`/model`·`/effort`는 모델·effort 창, 고르면 위 `set_model`·`apply_flag_settings`. `/plan`은 권한 모드를 바꾼다). 슬래시 메뉴에는 `(porchr)`로 보인다. `porchr prompt`로 보낸 같은 글은 그대로 claude에 간다.
 
 porchr-ui 대화 화면에는 이것을 두지 않는다 (가독성). `porchr events <세션>`(JSON 줄, 또는 `--text`)과 이 표로 본다.
 

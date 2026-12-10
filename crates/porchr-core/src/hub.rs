@@ -1397,9 +1397,9 @@ impl Hub {
             started: true,
             permission_mode: mode,
             permission_origin: origin,
-            // 프로세스는 그대로 넘어간다: 지금 모드도 같이
+            // 프로세스는 그대로 넘어간다: 지금 모드도 같이 (바꾼 적이 있으면 그것도: 정한 모드가 없는 세션이 이어 띄울 때 그 모드를 넘기게)
             agent_permission_mode: old.agent_permission_mode(),
-            agent_permission_changed: false,
+            agent_permission_changed: old.agent_permission_changed(),
             agent_record_seen: None,
             model: None,
             model_origin: None,
@@ -3549,6 +3549,39 @@ mod tests {
         end(&b, 9);
         record(Some("manual"), None);
         assert_eq!(launch(&b, 10, "b 셋"), passed("manual"), "그 뒤로는 알린 모드");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 정한 모드가 없는 세션에서 모드를 바꾼 뒤 `/clear`로 갈렸다: 새 세션도 바꾼 적이 있는 것으로 이어받아 이어 띄울 때 그 모드를 넘긴다.
+    /// 가른 턴 끝에는 앞 세션과 새 세션 둘 다 본 기록 길이를 적는다
+    #[test]
+    fn a_clear_split_keeps_the_changed_mode_of_an_undecided_session() {
+        use porchr_proto::{SessionStatePatch, ValueOrigin};
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        let report = |mode: &str| adapter.sink(0).event(EventBody::SessionState(SessionStatePatch { permission_mode: Some(mode.into()), ..Default::default() }));
+        *adapter.record_len_now.lock().unwrap() = Some(0);
+        hub.prompt(&a, "첫".into(), &Author::user(None)).unwrap();
+        report("auto");
+        report("manual");
+        turn_end(&adapter.sink(0), &a.id, None);
+        hub.prompt(&a, "/clear".into(), &Author::user(None)).unwrap();
+        *adapter.record_len_now.lock().unwrap() = Some(700);
+        let new_id = uuid::Uuid::new_v4().to_string();
+        turn_end(&adapter.sink(0), &new_id, Some("clear"));
+        let b = hub.resolve(&new_id).expect("갈린 새 세션");
+        assert!(b.agent_permission_changed(), "바꾼 적이 있다는 것도 넘어간다");
+        assert_eq!(store::read_meta(a.dir()).unwrap().agent_record_seen, Some(700), "가른 턴 끝에 앞 세션의 본 길이도 적는다");
+        assert_eq!(store::read_meta(b.dir()).unwrap().agent_record_seen, Some(700));
+        adapter.sink(0).exited(Some(0));
+        *adapter.record_mode.lock().unwrap() = Some(crate::adapter::RecordedMode { turn: Some("manual".into()), outside: None });
+        hub.prompt(&b, "이어서".into(), &Author::user(None)).unwrap();
+        let spec = adapter.spec(1);
+        assert_eq!((spec.resume, spec.permission_mode.as_deref(), spec.permission_origin), (true, Some("manual"), Some(ValueOrigin::Agent)), "말없이 Claude 설정 모드로 뜨지 않는다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

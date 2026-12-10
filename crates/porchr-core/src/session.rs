@@ -1214,6 +1214,11 @@ impl Session {
         (!kept).then_some(want)
     }
 
+    /// 띄운 CLI가 알린 권한 모드가 한 프로세스 안에서 바뀐 적이 있다 (세션 메타 `agentPermissionChanged`)
+    pub fn agent_permission_changed(&self) -> bool {
+        self.inner.lock().unwrap().meta.agent_permission_changed
+    }
+
     /// 정한 모드가 없는 세션을 porchr 밖에서 바꾼 모드로 띄웠다: 그 뒤로는 세션 안에서 바꾼 모드처럼 잇는다 (`agentPermissionChanged`)
     pub fn note_permission_changed(&self) {
         {

@@ -134,3 +134,77 @@ pub struct FlowTemplateStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desc: Option<String>,
 }
+
+/// 문을 껐을 때 묻지 않고 넘기는 흐름의 단계 수 상한 (설정 `[flow] max_steps_without_allow`): 단계 수(그 번호의 단계부터 에이전트는
+/// 묻지 않고 넘기지 못한다), 또는 `"unlimited"`(상한 없음: 단계가 사용자에게 보고할 때까지 묻지 않고 넘긴다). JSON·TOML 값은 수나 그 글
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum StepLimit {
+    /// 단계 수 (1 이상으로 쓴다)
+    Steps(u32),
+    /// 상한 없음
+    Unlimited(Unlimited),
+}
+
+/// [`StepLimit::Unlimited`]의 글 `"unlimited"`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Unlimited {
+    Unlimited,
+}
+
+impl StepLimit {
+    pub const UNLIMITED: Self = Self::Unlimited(Unlimited::Unlimited);
+
+    /// 단계 수 (상한이 없으면 None)
+    pub fn steps(self) -> Option<u32> {
+        match self {
+            Self::Steps(n) => Some(n),
+            Self::Unlimited(_) => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for StepLimit {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = StepLimit;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a number of steps or \"unlimited\"")
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<StepLimit, E> {
+                u32::try_from(v).map(StepLimit::Steps).map_err(|_| E::invalid_value(serde::de::Unexpected::Unsigned(v), &self))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<StepLimit, E> {
+                u32::try_from(v).map(StepLimit::Steps).map_err(|_| E::invalid_value(serde::de::Unexpected::Signed(v), &self))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<StepLimit, E> {
+                match v {
+                    "unlimited" => Ok(StepLimit::UNLIMITED),
+                    _ => Err(E::invalid_value(serde::de::Unexpected::Str(v), &self)),
+                }
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+#[cfg(test)]
+mod step_limit_tests {
+    use super::*;
+
+    #[test]
+    fn a_number_or_unlimited() {
+        assert_eq!(serde_json::from_str::<StepLimit>("6").unwrap(), StepLimit::Steps(6));
+        assert_eq!(serde_json::from_str::<StepLimit>("\"unlimited\"").unwrap(), StepLimit::UNLIMITED);
+        assert_eq!(serde_json::to_string(&StepLimit::UNLIMITED).unwrap(), "\"unlimited\"");
+        assert_eq!(serde_json::to_string(&StepLimit::Steps(3)).unwrap(), "3");
+        for bad in ["-1", "\"infinite\"", "true", "1.5"] {
+            let e = serde_json::from_str::<StepLimit>(bad).unwrap_err().to_string();
+            assert!(e.contains("a number of steps or \"unlimited\""), "{bad}: {e}");
+        }
+        assert_eq!(StepLimit::Steps(4).steps(), Some(4));
+        assert_eq!(StepLimit::UNLIMITED.steps(), None);
+    }
+}

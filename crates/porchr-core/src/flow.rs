@@ -4,7 +4,7 @@
 //! - 단계 하나 = main 세션 하나. 단계 이름은 넘길 때 붙인다: 넘기는 쪽이 준 이름, 없으면 흐름 틀(설정 `[flow] steps`)의 차례, 틀이 없거나
 //!   끝났으면 "Step N" (porchr가 붙이는 이름은 Claude에게 가는 글에 들어가서 영어 하나). 기본 틀은 없다: 지난 흐름의 단계 이름은 모두
 //!   넘기는 쪽이 붙인 작업 이름이었다
-//! - 문을 껐을 때 묻지 않는 넘기기는 [`max_steps`] 단계에서 멈춘다 (끝없이 이어지지 않게)
+//! - 문을 껐을 때 묻지 않는 넘기기는 [`limit_without_allow`] 단계에서 멈춘다 (끝없이 이어지지 않게, 사용자가 `"unlimited"`로 열면 멈추지 않는다)
 //! - 보고 파일은 넘기기를 청할 때 쓴다 (사용자가 승인 전에 고칠 수 있다). 다음 단계를 띄울 때 다시 읽어 그 글을 첫 글로 넣는다
 //! - 사용자의 문은 그 세션의 권한 요청(id [`GATE_PREFIX`] + 넘기기 id)이다: 답 창을 그대로 쓴다
 
@@ -248,18 +248,21 @@ pub fn template(config: &crate::config::FlowConfig) -> Vec<FlowTemplateStep> {
         .collect()
 }
 
-/// 묻지 않는 넘기기 상한의 기본 (설정 `[flow] max_steps`도 `[flow] steps`도 없을 때): 가장 길게 계획한 지난 흐름의 단계 수
-pub const DEFAULT_MAX_STEPS: u32 = 10;
+/// 묻지 않는 넘기기 상한의 기본 (설정 `[flow] max_steps_without_allow`도 `[flow] steps`도 없을 때): 가장 길게 계획한 지난 흐름의 단계 수
+pub const DEFAULT_STEPS_WITHOUT_ALLOW: u32 = 10;
 
-/// 문을 껐을 때 묻지 않고 넘기는 흐름의 단계 수 상한: 이 단계에 닿은 흐름에서는 에이전트가 넘기지 못한다.
-/// `[flow] max_steps`(1 이상으로) > 흐름 틀(`[flow] steps`)의 단계 수 > [`DEFAULT_MAX_STEPS`]. 둘 다 정했으면 작은 것
-pub fn max_steps(config: &crate::config::FlowConfig, template: &[FlowTemplateStep]) -> u32 {
+/// 문을 껐을 때 묻지 않고 넘기는 흐름의 단계 수 상한 (None: 상한 없음): 이 단계에 닿은 흐름에서는 에이전트가 넘기지 못한다.
+/// `[flow] max_steps_without_allow`(수는 1 이상으로, `"unlimited"`면 상한 없음) > 흐름 틀(`[flow] steps`)의 단계 수 >
+/// [`DEFAULT_STEPS_WITHOUT_ALLOW`]. 수와 틀을 둘 다 정했으면 작은 것
+pub fn limit_without_allow(config: &crate::config::FlowConfig, template: &[FlowTemplateStep]) -> Option<u32> {
+    use porchr_proto::StepLimit;
     let steps = (!template.is_empty()).then_some(template.len() as u32);
-    match (config.max_steps.map(|m| m.max(1)), steps) {
-        (Some(m), Some(t)) => m.min(t),
-        (Some(m), None) => m,
-        (None, Some(t)) => t,
-        (None, None) => DEFAULT_MAX_STEPS,
+    match (config.max_steps_without_allow, steps) {
+        (Some(StepLimit::Unlimited(_)), _) => None,
+        (Some(StepLimit::Steps(m)), Some(t)) => Some(m.max(1).min(t)),
+        (Some(StepLimit::Steps(m)), None) => Some(m.max(1)),
+        (None, Some(t)) => Some(t),
+        (None, None) => Some(DEFAULT_STEPS_WITHOUT_ALLOW),
     }
 }
 
@@ -364,17 +367,18 @@ mod tests {
 
     #[test]
     fn the_unasked_handoff_limit() {
-        let none = crate::config::FlowConfig::default();
+        use crate::config::FlowConfig;
+        use porchr_proto::StepLimit;
+        let with = |l: StepLimit| FlowConfig { max_steps_without_allow: Some(l), ..Default::default() };
         let three = tpl(&[("a", None), ("b", None), ("c", None)]);
-        assert_eq!(max_steps(&none, &[]), 10, "기본 10");
-        assert_eq!(max_steps(&none, &three), 3, "틀을 정하면 그 단계 수 (지금까지처럼)");
-        let two = crate::config::FlowConfig { max_steps: Some(2), ..Default::default() };
-        assert_eq!(max_steps(&two, &[]), 2);
-        assert_eq!(max_steps(&two, &three), 2, "둘 다 정하면 작은 것");
-        let twelve = crate::config::FlowConfig { max_steps: Some(12), ..Default::default() };
-        assert_eq!(max_steps(&twelve, &three), 3);
-        let zero = crate::config::FlowConfig { max_steps: Some(0), ..Default::default() };
-        assert_eq!(max_steps(&zero, &[]), 1, "0은 1로");
+        assert_eq!(limit_without_allow(&FlowConfig::default(), &[]), Some(10), "기본 10");
+        assert_eq!(limit_without_allow(&FlowConfig::default(), &three), Some(3), "틀을 정하면 그 단계 수 (지금까지처럼)");
+        assert_eq!(limit_without_allow(&with(StepLimit::Steps(2)), &[]), Some(2));
+        assert_eq!(limit_without_allow(&with(StepLimit::Steps(2)), &three), Some(2), "둘 다 정하면 작은 것");
+        assert_eq!(limit_without_allow(&with(StepLimit::Steps(12)), &three), Some(3));
+        assert_eq!(limit_without_allow(&with(StepLimit::Steps(0)), &[]), Some(1), "0은 1로");
+        assert_eq!(limit_without_allow(&with(StepLimit::UNLIMITED), &[]), None, "상한 없음");
+        assert_eq!(limit_without_allow(&with(StepLimit::UNLIMITED), &three), None, "틀을 정해도 상한 없음 (틀 뒤는 Step N)");
     }
 
     #[test]

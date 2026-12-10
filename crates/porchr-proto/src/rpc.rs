@@ -1158,8 +1158,11 @@ pub struct FlowGetResult {
     pub template: Vec<crate::FlowTemplateStep>,
     /// 사용자의 문 (설정 `[flow] gate`, 기본 켬): 에이전트가 넘기면 사용자에게 묻는다
     pub gate: bool,
-    /// 문을 껐을 때 묻지 않고 넘기는 흐름의 단계 수 상한 (설정 `[flow] max_steps`, 없으면 `[flow] steps`의 단계 수, 그것도 없으면 10):
-    /// 이 단계에 닿은 흐름에서는 에이전트가 넘기지 못한다 (사용자는 넘긴다)
+    /// 문을 껐을 때 묻지 않고 넘기는 흐름의 단계 수 상한 (설정 `[flow] max_steps_without_allow`, 없으면 `[flow] steps`의 단계 수, 그것도
+    /// 없으면 10, `"unlimited"`면 상한 없음): 이 단계에 닿은 흐름에서는 에이전트가 넘기지 못한다 (사용자는 넘긴다). 없으면 옛 코어
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_steps_without_allow: Option<crate::StepLimit>,
+    /// 옛 이름 (`maxStepsWithoutAllow`를 본다): 같은 상한의 수, 상한이 없으면 0
     #[serde(default)]
     pub max_steps: u32,
 }

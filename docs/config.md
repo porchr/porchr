@@ -181,11 +181,12 @@ Flows: hand off a step to the next main session with a fresh context ([README](.
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
-| `gate` | bool | `true` | When a step's main agent hands off with `flow_handoff`, ask you (as that session's permission request: approve · edit the report, then approve · reject). `false`: hand off without asking (up to `max_steps`), and `flow_handoff` follows your permission mode (while the gate is on it is one of the tools that don't ask: your approval is the answer; a claude started with the gate on still asks after you turn it off). A handoff you make yourself with `porchr handoff` never asks |
-| `max_steps` | integer (1 or more) | the number of `steps`, or `10` without them | With `gate = false`, how many steps a flow goes without asking: from that step on, an agent's `flow_handoff` is refused (the error names this key) and that step's first message tells it to report to you instead. You can still hand off (`porchr handoff`, porchr-ui). With both `max_steps` and `steps`, the smaller one |
+| `gate` | bool | `true` | When a step's main agent hands off with `flow_handoff`, ask you (as that session's permission request: approve · edit the report, then approve · reject). `false`: hand off without asking (up to `max_steps_without_allow`), and `flow_handoff` follows your permission mode (while the gate is on it is one of the tools that don't ask: your approval is the answer; a claude started with the gate on still asks after you turn it off). A handoff you make yourself with `porchr handoff` never asks |
+| `max_steps_without_allow` | integer (1 or more) or `"unlimited"` | the number of `steps`, or `10` without them | With `gate = false`, how many steps a flow goes without asking: from that step on, an agent's `flow_handoff` is refused (the error names this key) and that step's first message tells it to report to you instead. You can still hand off (`porchr handoff`, porchr-ui). With both a number and `steps`, the smaller one. `"unlimited"`: no limit, past `steps` too; the instructions tell the agent to keep handing off until the work you asked for is done, then report to you. It has no effect while the gate is on |
 | `steps` | list of `{ name, desc }` | none | A fixed flow template: step names and order, for when you want every flow to go the same way. A handoff without a next step name gets the name after the current one (then "Step N" past the end). `desc` goes into that step main's first message as "This step: …". It also goes into the instructions in place of the guide on how to split work into steps |
 
 - Without `steps`, a step's name is the one the handoff gives (`next_step`, `porchr handoff --next`), or "Step N" (English whatever `lang` is: step names go into the text porchr gives Claude). The instructions tell the agent to settle the steps and where to stop with you when a flow starts, and to split work by checkable results and decisions, with about half of the context window per step as a rough size.
+- **Handing off without ever asking:** `gate = false` plus `max_steps_without_allow = "unlimited"` lets the agents go step after step until one of them reports to you. With the gate off, `flow_handoff` follows your permission mode, so in Claude's bypass permissions mode nothing in a flow is asked at all. porchr then never stops such a flow by itself: end it (below) or stop the turn when you want it to stop.
 - You end a flow yourself (`porchr flow end <flow or session>`, Ctrl+E in porchr-ui's flow view): it shows as ended, and its agents no longer hand off (refused without asking). You can still hand off from it, which reopens it, or reopen it with `porchr flow end --reopen`.
 - A flow's source is `flows/<id>/` in the state folder (`flow.json`, one report `NN-name.md` per step). Edit the report file before approving and the edited text goes to the next step.
 
@@ -486,8 +487,8 @@ max_running_subs = 2
 [flow]
 # Ask you when an agent hands off (false: hand off without asking)
 gate = true
-# With gate = false, how many steps a flow goes without asking (default: the number of steps, or 10)
-max_steps = 6
+# With gate = false, how many steps a flow goes without asking (default: the number of steps, or 10; "unlimited" for no limit)
+max_steps_without_allow = 6
 # A fixed flow template (default: none; steps are named at handoff, or "Step N")
 steps = [{ name = "Survey", desc = "Find what exists and write it down." }, { name = "Build" }, { name = "Review" }]
 ```

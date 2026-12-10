@@ -1,7 +1,9 @@
 //! 흐름 파일: 흐름마다 상태 폴더의 `flows/<id>/`에 흐름 파일(`flow.json`)과 단계마다 보고 Markdown(`NN-이름.md`).
 //! 이것이 원본이다 (UI가 없어도 읽고 고칠 수 있다). 코어는 뜰 때 읽고, 바뀔 때마다 통째로 다시 쓴다 (임시 파일 → 이름 바꾸기).
 //!
-//! - 단계 하나 = main 세션 하나. 단계 이름은 넘길 때 붙인다: 흐름 틀(설정 `[flow] steps`, 없으면 기본 틀)의 차례, 또는 넘기는 쪽이 준 이름
+//! - 단계 하나 = main 세션 하나. 단계 이름은 넘길 때 붙인다: 넘기는 쪽이 준 이름, 없으면 흐름 틀(설정 `[flow] steps`)의 차례, 틀이 없거나
+//!   끝났으면 "단계 N". 기본 틀은 없다: 지난 흐름의 단계 이름은 모두 넘기는 쪽이 붙인 작업 이름이었다
+//! - 문을 껐을 때 묻지 않는 넘기기는 [`max_steps`] 단계에서 멈춘다 (끝없이 이어지지 않게)
 //! - 보고 파일은 넘기기를 청할 때 쓴다 (사용자가 승인 전에 고칠 수 있다). 다음 단계를 띄울 때 다시 읽어 그 글을 첫 글로 넣는다
 //! - 사용자의 문은 그 세션의 권한 요청(id [`GATE_PREFIX`] + 넘기기 id)이다: 답 창을 그대로 쓴다
 
@@ -232,32 +234,28 @@ impl Flows {
     }
 }
 
-/// 기본 틀: 사용자의 여섯 단계. 이름은 글 언어, 할 일(desc)은 에이전트에게 가는 글이라 영어 하나
-pub fn default_template(lang: porchr_proto::Lang) -> Vec<FlowTemplateStep> {
-    let loc = lang.code();
-    let step = |name: std::borrow::Cow<str>, desc: &str| FlowTemplateStep { name: name.into_owned(), desc: Some(desc.to_string()) };
-    vec![
-        step(t!("flow.step.request", locale = loc), "Pin down what the user wants: the goal, the constraints, what done looks like and what is out of scope."),
-        step(t!("flow.step.analysis", locale = loc), "Study the code and the context the request touches: what exists, how it works, what the change would affect."),
-        step(t!("flow.step.research", locale = loc), "Look up what the work depends on outside the code (docs, versions, prior art) and note the sources."),
-        step(t!("flow.step.approach", locale = loc), "Weigh ways to do it and settle one with the user: the choice, why, and what was rejected."),
-        step(t!("flow.step.plan", locale = loc), "Split the work into parts and an order (steps, sub sessions), with what each part needs."),
-        step(t!("flow.step.work", locale = loc), "Carry out the plan, test it, and report what was done and what is left."),
-    ]
-}
-
-/// 흐름 틀: 설정 `[flow] steps`(빈 이름은 뺀다), 없으면 기본 틀
-pub fn template(config: &crate::config::FlowConfig, lang: porchr_proto::Lang) -> Vec<FlowTemplateStep> {
-    let steps: Vec<FlowTemplateStep> = config
+/// 흐름 틀: 설정 `[flow] steps` (빈 이름은 뺀다). 정하지 않았으면 비었다
+pub fn template(config: &crate::config::FlowConfig) -> Vec<FlowTemplateStep> {
+    config
         .steps
         .iter()
         .filter(|s| !s.name.trim().is_empty())
         .map(|s| FlowTemplateStep { name: s.name.trim().to_string(), desc: s.desc.clone().filter(|d| !d.trim().is_empty()) })
-        .collect();
-    if steps.is_empty() {
-        default_template(lang)
-    } else {
-        steps
+        .collect()
+}
+
+/// 묻지 않는 넘기기 상한의 기본 (설정 `[flow] max_steps`도 `[flow] steps`도 없을 때): 가장 길게 계획한 지난 흐름의 단계 수
+pub const DEFAULT_MAX_STEPS: u32 = 10;
+
+/// 문을 껐을 때 묻지 않고 넘기는 흐름의 단계 수 상한: 이 단계에 닿은 흐름에서는 에이전트가 넘기지 못한다.
+/// `[flow] max_steps`(1 이상으로) > 흐름 틀(`[flow] steps`)의 단계 수 > [`DEFAULT_MAX_STEPS`]. 둘 다 정했으면 작은 것
+pub fn max_steps(config: &crate::config::FlowConfig, template: &[FlowTemplateStep]) -> u32 {
+    let steps = (!template.is_empty()).then_some(template.len() as u32);
+    match (config.max_steps.map(|m| m.max(1)), steps) {
+        (Some(m), Some(t)) => m.min(t),
+        (Some(m), None) => m,
+        (None, Some(t)) => t,
+        (None, None) => DEFAULT_MAX_STEPS,
     }
 }
 
@@ -347,14 +345,32 @@ mod tests {
     }
 
     #[test]
-    fn default_template_is_the_users_six_steps_in_both_languages() {
-        let ko: Vec<String> = default_template(Lang::Ko).into_iter().map(|s| s.name).collect();
-        assert_eq!(ko, ["요청 파악", "분석", "리서치", "처리 방향 검토", "오케스트레이션 계획", "작업 시작"], "사용자의 여섯 단계 이름 그대로");
-        let en = default_template(Lang::En);
-        assert_eq!(en.len(), 6);
-        assert_eq!(en[0].name, "Understand the request");
-        let hangul = |s: &str| s.chars().any(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c));
-        assert!(default_template(Lang::Ko).iter().all(|s| s.desc.as_deref().is_some_and(|d| !hangul(d))), "할 일은 에이전트에게 가는 글이라 영어 하나");
+    fn there_is_no_default_template_and_steps_are_numbered() {
+        let cfg = crate::config::FlowConfig::default();
+        let t = template(&cfg);
+        assert!(t.is_empty(), "기본 틀은 없다");
+        assert_eq!(first_name(&t, None, Lang::Ko), "단계 1");
+        assert_eq!(first_name(&t, Some("조사"), Lang::Ko), "조사");
+        assert_eq!(next_step(&t, "단계 1", 1, None, Lang::Ko), ("단계 2".to_string(), None), "준 이름이 없으면 단계 N");
+        assert_eq!(next_step(&t, "조사", 1, None, Lang::En), ("Step 2".to_string(), None));
+        assert_eq!(next_step(&t, "조사", 1, Some(" 설계 "), Lang::Ko), ("설계".to_string(), None), "준 이름이 먼저");
+        let blank = crate::config::FlowConfig { steps: vec![crate::config::FlowStepDef { name: " ".into(), desc: Some("x".into()) }], ..Default::default() };
+        assert!(template(&blank).is_empty(), "빈 이름은 뺀다");
+    }
+
+    #[test]
+    fn the_unasked_handoff_limit() {
+        let none = crate::config::FlowConfig::default();
+        let three = tpl(&[("a", None), ("b", None), ("c", None)]);
+        assert_eq!(max_steps(&none, &[]), 10, "기본 10");
+        assert_eq!(max_steps(&none, &three), 3, "틀을 정하면 그 단계 수 (지금까지처럼)");
+        let two = crate::config::FlowConfig { max_steps: Some(2), ..Default::default() };
+        assert_eq!(max_steps(&two, &[]), 2);
+        assert_eq!(max_steps(&two, &three), 2, "둘 다 정하면 작은 것");
+        let twelve = crate::config::FlowConfig { max_steps: Some(12), ..Default::default() };
+        assert_eq!(max_steps(&twelve, &three), 3);
+        let zero = crate::config::FlowConfig { max_steps: Some(0), ..Default::default() };
+        assert_eq!(max_steps(&zero, &[]), 1, "0은 1로");
     }
 
     #[test]

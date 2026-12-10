@@ -143,6 +143,8 @@ pub struct FlowConfig {
     pub gate: Option<bool>,
     #[serde(default)]
     pub steps: Vec<FlowStepDef>,
+    /// 문을 껐을 때(`gate = false`) 묻지 않고 넘기는 흐름의 단계 수 상한 (없으면 [`crate::flow::max_steps`]의 기본)
+    pub max_steps: Option<u32>,
 }
 
 /// 흐름 틀의 단계 하나

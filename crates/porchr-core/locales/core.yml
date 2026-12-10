@@ -777,24 +777,6 @@ flow.newer_format:
 flow.read_failed:
   en: "could not read flow %{path}: %{error}"
   ko: "흐름 %{path} 를 읽지 못했다: %{error}"
-flow.step.request:
-  en: "Understand the request"
-  ko: "요청 파악"
-flow.step.analysis:
-  en: "Analysis"
-  ko: "분석"
-flow.step.research:
-  en: "Research"
-  ko: "리서치"
-flow.step.approach:
-  en: "Review the approach"
-  ko: "처리 방향 검토"
-flow.step.plan:
-  en: "Orchestration plan"
-  ko: "오케스트레이션 계획"
-flow.step.work:
-  en: "Start the work"
-  ko: "작업 시작"
 flow.step_n:
   en: "Step %{n}"
   ko: "단계 %{n}"
@@ -865,8 +847,11 @@ flow.cleared_away:
   en: "this step goes on in session %{id} (after /clear): hand off from there"
   ko: "이 단계는 세션 %{id} 에서 이어진다 (/clear 뒤): 거기서 넘긴다"
 flow.past_template:
-  en: "the flow template has %{n} step(s) and this is the last or past it: without the user's approval ([flow] gate = false) an agent does not hand off further; report to the user instead (the user can hand off with porchr handoff)"
-  ko: "흐름 틀은 단계 %{n}개이고 이 단계는 그 마지막이거나 그 뒤다: 사용자의 승인 없이([flow] gate = false) 에이전트는 더 넘기지 않는다. 대신 사용자에게 보고한다 (사용자는 porchr handoff로 넘긴다)"
+  en: "the user's flow steps ([flow] steps) are %{n} and this is the last or past it: without the user's approval ([flow] gate = false) an agent does not hand off further; report to the user instead (the user can hand off from porchr)"
+  ko: "사용자의 흐름 단계([flow] steps)는 %{n}개이고 이 단계는 그 마지막이거나 그 뒤다: 사용자의 승인 없이([flow] gate = false) 에이전트는 더 넘기지 않는다. 대신 사용자에게 보고한다 (사용자는 porchr에서 넘긴다)"
+flow.past_limit:
+  en: "this is step %{index} of the flow and the user's limit for handing off without asking is %{n} step(s) ([flow] max_steps): an agent does not hand off further; report to the user instead (the user can hand off from porchr)"
+  ko: "이 단계는 흐름의 단계 %{index}이고 사용자가 정한 묻지 않고 넘기는 상한은 단계 %{n}개다([flow] max_steps): 에이전트는 더 넘기지 않는다. 대신 사용자에게 보고한다 (사용자는 porchr에서 넘긴다)"
 flow.gate_closed:
   en: "the handoff was already closed (its turn ended)"
   ko: "넘기기가 이미 닫혔다 (그 턴이 끝났다)"

@@ -159,6 +159,10 @@ impl AgentSink for ProcessSink {
                 Some(hit) => hub.auto_continue_after_turn(&now, hit, parent.as_ref().map(|p| p.id.clone())),
                 None => hub.auto_continue_turn_ok(&now, model_calls, turn_error),
             }
+            // 가른 턴: 그 턴을 연 앞 세션에 멈춰 둔 기다리기가 남지 않게 닫는다 (대화는 새 세션으로 갔다)
+            if !Arc::ptr_eq(&now, &target) {
+                hub.auto_continue_agent_turn_end(&target, None, true);
+            }
         }
     }
 

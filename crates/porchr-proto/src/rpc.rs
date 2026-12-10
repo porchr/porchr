@@ -1154,7 +1154,7 @@ pub struct FlowGetResult {
     /// 찾은 흐름. 세션으로 물었는데 그 세션이 흐름에 없으면 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<crate::FlowInfo>,
-    /// 흐름 틀 (설정 `[flow] steps`). 정하지 않았으면 비었다: 다음 단계 이름은 넘길 때 준 이름, 없으면 "단계 N"
+    /// 흐름 틀 (설정 `[flow] steps`). 정하지 않았으면 비었다: 다음 단계 이름은 넘길 때 준 이름, 없으면 "Step N"
     pub template: Vec<crate::FlowTemplateStep>,
     /// 사용자의 문 (설정 `[flow] gate`, 기본 켬): 에이전트가 넘기면 사용자에게 묻는다
     pub gate: bool,
@@ -1187,7 +1187,7 @@ pub struct FlowHandoffParams {
     pub session_id: String,
     /// 보고 (Markdown). 그대로 보고 파일이 되고 다음 main의 첫 글에 들어간다
     pub report: String,
-    /// 다음 단계 이름. 없으면 흐름 틀(설정 `[flow] steps`)에서 이 단계 다음, 틀이 없거나 끝났으면 "단계 N"
+    /// 다음 단계 이름. 없으면 흐름 틀(설정 `[flow] steps`)에서 이 단계 다음, 틀이 없거나 끝났으면 "Step N"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_step: Option<String>,
     /// 이 세션이 아직 흐름에 없을 때 이 단계(1단계)의 이름. 없으면 흐름 틀의 첫 단계, 틀이 없으면 "단계 1"

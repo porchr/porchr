@@ -6016,7 +6016,7 @@
           "items": {
             "$ref": "#/$defs/FlowTemplateStep"
           },
-          "description": "흐름 틀 (설정 `[flow] steps`). 정하지 않았으면 비었다: 다음 단계 이름은 넘길 때 준 이름, 없으면 \"단계 N\""
+          "description": "흐름 틀 (설정 `[flow] steps`). 정하지 않았으면 비었다: 다음 단계 이름은 넘길 때 준 이름, 없으면 \"Step N\""
         },
         "gate": {
           "type": "boolean",
@@ -6071,7 +6071,7 @@
             "string",
             "null"
           ],
-          "description": "다음 단계 이름. 없으면 흐름 틀(설정 `[flow] steps`)에서 이 단계 다음, 틀이 없거나 끝났으면 \"단계 N\""
+          "description": "다음 단계 이름. 없으면 흐름 틀(설정 `[flow] steps`)에서 이 단계 다음, 틀이 없거나 끝났으면 \"Step N\""
         },
         "step": {
           "type": [

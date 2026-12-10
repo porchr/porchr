@@ -275,7 +275,7 @@ pub fn first_name(template: &[FlowTemplateStep], given: Option<&str>) -> String 
 }
 
 /// 다음 단계의 이름과 할 일. 준 이름이 있으면 그것(틀에 같은 이름이 있으면 그 할 일). 없으면 틀에서 지금 단계 다음:
-/// 지금 단계 이름이 틀에 있으면 그 다음, 없으면 번호 차례(단계 n → 틀의 n+1째), 틀이 끝났으면 "단계 n+1"
+/// 지금 단계 이름이 틀에 있으면 그 다음, 없으면 번호 차례(단계 n → 틀의 n+1째), 틀이 끝났으면 "Step n+1"
 pub fn next_step(template: &[FlowTemplateStep], current_name: &str, current_index: u32, given: Option<&str>) -> (String, Option<String>) {
     let desc_of = |name: &str| template.iter().find(|s| s.name == name).and_then(|s| s.desc.clone());
     if let Some(g) = given.map(str::trim).filter(|g| !g.is_empty()) {
@@ -389,7 +389,7 @@ mod tests {
         assert_eq!(next_step(&t, "엉뚱한 이름", 1, None), ("설계".to_string(), None), "틀에 없는 이름이면 번호 차례");
         assert_eq!(next_step(&t, "조사", 1, Some("구현")), ("구현".to_string(), Some("만들기".to_string())), "준 이름이 틀에 있으면 그 할 일");
         assert_eq!(next_step(&t, "조사", 1, Some("마무리")), ("마무리".to_string(), None));
-            }
+    }
 
     #[test]
     fn report_file_names_are_safe() {

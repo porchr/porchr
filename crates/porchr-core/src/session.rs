@@ -1195,17 +1195,32 @@ impl Session {
 
     /// 이어가기로 다시 띄울 때 넘길, 세션 안에서 바꾼 모드 (Claude Code `--resume`이 대화 기록의 마지막 모드를 잇는 것과 같게).
     /// 이어갈 대화가 있고(`started`), 세션에 정한 모드가 있고(정한 모드가 없는 세션은 [`Self::undecided_resume_mode`]),
-    /// CLI가 마지막으로 알린 모드가 그것과 다를 때만. `canonical`: 정한 모드를 CLI의 이름으로 (Claude `manual` → `default`)
+    /// CLI가 마지막으로 알린 모드가 그것과 다를 때만. `canonical`: 정한 모드를 CLI의 이름으로 (Claude `manual` → `default`).
+    /// 같은 대화를 이어 띄울 때 porchr 밖에서 바꾼 모드까지 보는 것은 [`Self::decided_resume_mode`]
     pub fn changed_permission_mode(&self, canonical: impl Fn(&str) -> String) -> Option<String> {
         let g = self.inner.lock().unwrap();
         let (chosen, last) = (g.meta.permission_mode.as_deref()?, g.meta.agent_permission_mode.as_deref()?);
         (g.meta.started && canonical(chosen) != last).then(|| last.to_string())
     }
 
+    /// 정한 모드가 있는 세션을 같은 대화로 이어 띄울 때 정한 모드 대신 넘길 모드 (CLI의 이름). porchr 밖(터미널 등)에서 닫은 사이 바꾼 모드가
+    /// 있으면(`recorded.outside`: 이 대화에서 사용자가 마지막으로 고른 모드) 그것, 그것이 정한 모드와 같으면 없다 (정한 모드로 띄운다: 세션 안에서
+    /// 바꾼 모드보다 뒤에 고른 것이다). 밖에서 바꾼 모드가 없으면 세션 안에서 바꾼 모드 ([`Self::changed_permission_mode`]). 정한 모드는
+    /// 그대로 둔다: 넘긴 모드로 뜬 CLI가 그 모드를 알리면 그 뒤로는 세션 안에서 바꾼 모드처럼 잇는다. 정한 모드가 없는 세션은
+    /// [`Self::undecided_resume_mode`]
+    pub fn decided_resume_mode(&self, recorded: Option<&crate::adapter::RecordedMode>, canonical: impl Fn(&str) -> String) -> Option<String> {
+        let Some(outside) = recorded.and_then(|r| r.outside.clone()) else {
+            return self.changed_permission_mode(canonical);
+        };
+        let g = self.inner.lock().unwrap();
+        let chosen = g.meta.permission_mode.as_deref()?;
+        (canonical(chosen) != canonical(&outside)).then_some(outside)
+    }
+
     /// 정한 모드가 없는 세션을 같은 대화로 이어 띄울 때 넘길 모드 (CLI의 이름). porchr 밖(터미널 등)에서 닫은 사이 바꾼 모드가 있으면
     /// 그것(`recorded.outside`: 이 대화에서 사용자가 마지막으로 고른 모드), 없으면 세션 안에서 모드를 바꾼 적이 있을 때(`agentPermissionChanged`)
     /// CLI가 마지막으로 알린 모드. 바꾼 적이 없으면 넘기지 않는다 (CLI가 자기 설정 모드로 뜬다). 넘길 모드가 기록의 마지막 질문 줄의 모드이고
-    /// CLI가 그 모드를 스스로 잇는다면(`keeps`, Claude Code: plan) 넘기지 않는다. 정한 모드가 있는 세션은 [`Self::changed_permission_mode`]
+    /// CLI가 그 모드를 스스로 잇는다면(`keeps`, Claude Code: plan) 넘기지 않는다. 정한 모드가 있는 세션은 [`Self::decided_resume_mode`]
     pub fn undecided_resume_mode(&self, recorded: Option<&crate::adapter::RecordedMode>, keeps: impl Fn(&str) -> bool) -> Option<String> {
         let g = self.inner.lock().unwrap();
         if g.meta.permission_mode.is_some() {

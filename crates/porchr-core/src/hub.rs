@@ -1037,25 +1037,32 @@ impl Hub {
             } else {
                 None
             };
-            // 이어가기면 세션 안에서 바꾼 모드를 잇는다 (출처 `agent`). 처음 띄우는 대화는 정한 모드로. 띄우는 인자가 받지 않는
-            // 이름이면(CLI가 모르는 새 모드를 알렸다) 정한 모드로: 그 모드로는 띄우지 못하고, 못 뜬 프로세스는 모드를 다시 알리지 않는다.
-            // 정한 모드가 없는 세션도 같은 대화를 이어 띄울 때는 세션 안에서 바꾼 모드를 넘기고(Claude Code `-p`는 기록에서 plan만 잇는다),
-            // 닫은 사이 porchr 밖(터미널)에서 바꾼 모드가 기록에 있으면 그것을 넘긴다 (이 대화에서 마지막으로 고른 모드, porchr가 알던 모드는
-            // 낡았다). 밖에서 고른 bypass는 잇지 않는다 (bypass는 사용자가 porchr에서 정했을 때만 넘긴다). fork는 앞 대화의 모드를 CLI가
-            // 잇는지 보지 않았고, 만들 때 찍어 둔 모드가 그 뒤 앞 세션에서 바뀌었을 수 있어 넘기지 않는다. 알린 모드가 없으면 기록을 읽지 않는다
+            // 이어가기면 그 대화에서 사용자가 마지막으로 고른 모드를 잇는다 (출처 `agent`). 처음 띄우는 대화는 정한 모드로. 띄우는 인자가
+            // 받지 않는 이름이면(CLI가 모르는 새 모드를 알렸다) 정한 모드로: 그 모드로는 띄우지 못하고, 못 뜬 프로세스는 모드를 다시 알리지 않는다.
+            // 같은 대화를 이어 띄울 때는 닫은 사이 porchr 밖(터미널)에서 바꾼 모드가 기록에 있으면 그것을 넘기고 (porchr가 알던 모드는 낡았다:
+            // 정한 모드가 있어도 없어도), 없으면 세션 안에서 바꾼 모드를 넘긴다 (Claude Code `-p`는 기록에서 plan만 잇는다: 정한 모드가 없는
+            // 세션도). 밖에서 고른 bypass와 띄우는 인자가 받지 않는 모드는 밖에서 바꾼 것으로 보지 않는다 (bypass는 사용자가 porchr에서 정했을
+            // 때만 넘긴다). fork는 앞 대화의 모드를 CLI가 잇는지 보지 않았고, 만들 때 찍어 둔 모드가 그 뒤 앞 세션에서 바뀌었을 수 있어 넘기지
+            // 않는다. porchr가 띄운 CLI가 모드를 알린 적이 없으면 기록을 읽지 않는다
             let bypass = adapter.setup_choices().into_iter().find(|c| c.choice == "bypass").map(|c| c.mode);
+            let launchable = |m: &str| adapter.permission_modes().contains(&adapter.launch_permission_mode(m).as_str());
+            let canonical = |m: &str| adapter.canonical_permission_mode(m);
             let mut from_outside = false;
             let changed = match (&decided, s.permission_mode().0, &way) {
-                (None, None, pair::Launch::Resume(c)) if s.agent_permission_mode().is_some() => {
+                (None, chosen, pair::Launch::Resume(c)) if s.agent_permission_mode().is_some() => {
                     let mut recorded = adapter.record_permission_mode(&scope, c, &s.cwd, s.record_seen());
                     if let Some(r) = recorded.as_mut() {
-                        r.outside = r.outside.take().filter(|m| Some(m) != bypass.as_ref());
-                        from_outside = r.outside.is_some();
+                        r.outside = r.outside.take().filter(|m| Some(m) != bypass.as_ref() && launchable(m));
                     }
-                    s.undecided_resume_mode(recorded.as_ref(), |m| adapter.resume_keeps_permission_mode(m))
+                    if chosen.is_some() {
+                        s.decided_resume_mode(recorded.as_ref(), canonical)
+                    } else {
+                        from_outside = recorded.as_ref().is_some_and(|r| r.outside.is_some());
+                        s.undecided_resume_mode(recorded.as_ref(), |m| adapter.resume_keeps_permission_mode(m))
+                    }
                 }
                 (None, None, _) => None,
-                _ => s.changed_permission_mode(|m| adapter.canonical_permission_mode(m)),
+                _ => s.changed_permission_mode(canonical),
             }
             .map(|m| adapter.launch_permission_mode(&m))
             .filter(|m| adapter.permission_modes().contains(&m.as_str()));
@@ -1126,7 +1133,8 @@ impl Hub {
                 plog!("{}", t!("session.meta_save_failed", id = s.id, error = format!("{e:#}")));
             }
             s.set_record_mark(record_mark);
-            // porchr가 본 기록의 길이 (이어 띄울 때 그 뒤의 밖 모드 줄만 본다). 밖에서 바꾼 모드로 띄웠으면 그 뒤로는 세션 안에서 바꾼 모드처럼
+            // porchr가 본 기록의 길이 (이어 띄울 때 그 뒤의 밖 모드 줄만 본다). 정한 모드가 없는 세션을 밖에서 바꾼 모드로 띄웠으면 그 뒤로는
+            // 세션 안에서 바꾼 모드처럼 (정한 모드가 있는 세션은 CLI가 알린 그 모드가 정한 모드와 달라서 그대로 잇는다)
             s.note_record_seen(record_mark);
             if from_outside {
                 s.note_permission_changed();
@@ -3550,6 +3558,83 @@ mod tests {
         end(&b, 9);
         record(Some("manual"), None);
         assert_eq!(launch(&b, 10, "b 셋"), passed("manual"), "그 뒤로는 알린 모드");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 정한 모드가 있는 세션도 같은 대화를 이어 띄울 때 닫은 사이 porchr 밖에서 바꾼 모드가 기록에 있으면 그것을 넘긴다 (출처 agent, 정한
+    /// 모드는 어댑터에 같이 준다): 그 대화에서 사용자가 마지막으로 고른 모드가 이긴다. 밖의 모드가 정한 모드와 같으면 정한 모드로 (세션 안에서
+    /// 바꾼 모드보다 뒤에 골랐다). 밖에서 고른 bypass와 띄우는 인자가 받지 않는 모드는 보지 않는다 (세션 안에서 바꾼 모드, 없으면 정한 모드).
+    /// 기록은 porchr가 본 길이 뒤만 읽는다. 정한 모드는 그대로 둔다. 새 대화와 알린 모드가 없는 대화는 기록을 읽지 않는다
+    #[test]
+    fn a_decided_session_resumes_with_the_mode_changed_outside() {
+        use porchr_proto::{SessionStatePatch, ValueOrigin};
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let a = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        let b = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+        let report = |i: usize, mode: &str| adapter.sink(i).event(EventBody::SessionState(SessionStatePatch { permission_mode: Some(mode.into()), ..Default::default() }));
+        let record = |turn: Option<&str>, outside: Option<&str>| {
+            *adapter.record_mode.lock().unwrap() = Some(crate::adapter::RecordedMode { turn: turn.map(String::from), outside: outside.map(String::from) })
+        };
+        let reads = || adapter.record_reads.load(std::sync::atomic::Ordering::SeqCst);
+        let since = || adapter.record_since.lock().unwrap().last().copied();
+        let len = |n: u64| *adapter.record_len_now.lock().unwrap() = Some(n);
+        let launch = |s: &Arc<Session>, i: usize, text: &str| {
+            hub.prompt(s, text.into(), &Author::user(None)).unwrap();
+            let spec = adapter.spec(i);
+            (spec.resume, spec.permission_mode, spec.permission_origin, spec.chosen_permission_mode)
+        };
+        let end = |s: &Arc<Session>, i: usize| {
+            turn_end(&adapter.sink(i), &s.id, None);
+            adapter.sink(i).exited(Some(0));
+        };
+        let decided = (true, Some("auto".to_string()), Some(ValueOrigin::Session), None);
+        let passed = |m: &str| (true, Some(m.to_string()), Some(ValueOrigin::Agent), Some(("auto".to_string(), Some(ValueOrigin::Session))));
+        len(0);
+        record(None, Some("plan"));
+        assert_eq!(launch(&a, 0, "첫"), (false, Some("auto".into()), Some(ValueOrigin::Session), None), "새 대화는 정한 모드");
+        assert_eq!(reads(), 0, "새 대화는 기록을 읽지 않는다");
+        report(0, "auto");
+        len(100);
+        end(&a, 0);
+        record(Some("auto"), Some("acceptEdits"));
+        assert_eq!(launch(&a, 1, "둘"), passed("acceptEdits"), "닫은 사이 porchr 밖에서 바꾼 모드 (정한 auto가 아니다)");
+        assert_eq!((reads(), since()), (1, Some(100)), "porchr가 본 길이 뒤만 읽는다");
+        assert_eq!(a.permission_mode(), (Some("auto".into()), Some(ValueOrigin::Session)), "정한 모드는 그대로");
+        let meta = store::read_meta(a.dir()).unwrap();
+        assert_eq!((meta.permission_mode.as_deref(), meta.agent_permission_changed), (Some("auto"), false), "정한 모드도 바꾼 적 없음도 그대로");
+        report(1, "acceptEdits");
+        len(200);
+        end(&a, 1);
+        record(Some("acceptEdits"), None);
+        assert_eq!(launch(&a, 2, "셋"), passed("acceptEdits"), "그 뒤로는 CLI가 알린 모드 (세션 안에서 바꾼 모드처럼)");
+        report(2, "acceptEdits");
+        report(2, "plan");
+        adapter.sink(2).exited(Some(0));
+        record(Some("acceptEdits"), Some("bypassPermissions"));
+        assert_eq!(launch(&a, 3, "넷"), passed("plan"), "밖에서 고른 bypass는 잇지 않는다: 세션 안에서 바꾼 모드");
+        report(3, "plan");
+        adapter.sink(3).exited(Some(0));
+        record(Some("plan"), Some("someNewMode"));
+        assert_eq!(launch(&a, 4, "다섯"), passed("plan"), "띄우는 인자가 받지 않는 밖의 모드도 보지 않는다");
+        report(4, "plan");
+        adapter.sink(4).exited(Some(0));
+        record(Some("plan"), Some("auto"));
+        assert_eq!(launch(&a, 5, "여섯"), decided, "밖에서 정한 모드로 되돌렸으면 정한 모드 (세션 안에서 바꾼 plan보다 뒤에 골랐다)");
+        report(5, "auto");
+        adapter.sink(5).exited(Some(0));
+        record(Some("plan"), None);
+        assert_eq!(launch(&a, 6, "일곱"), decided, "그 뒤로도 정한 모드");
+        // 알린 모드가 없는 대화 (CLI가 모드를 알리기 전에 끝났다): 기록을 읽지 않는다
+        record(Some("auto"), Some("acceptEdits"));
+        assert!(!launch(&b, 7, "b 첫").0, "새 대화");
+        end(&b, 7);
+        let before = reads();
+        assert_eq!(launch(&b, 8, "b 둘"), (true, Some("manual".into()), Some(ValueOrigin::Session), None), "알린 모드가 없으면 정한 모드");
+        assert_eq!(reads(), before, "기록을 읽지 않는다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

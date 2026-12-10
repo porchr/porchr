@@ -132,6 +132,12 @@ impl AgentSink for ProcessSink {
             if !rewinding {
                 hub.title_after_prompt(&target);
             }
+            // 이 턴까지 본 기록의 길이 (그 턴 동안 CLI가 다시 붙인 옛 모드 줄 뒤). 가른 턴이면 그 턴이 돈 앞 세션의 대화와 프로세스가 붙은
+            // 새 세션의 대화 둘 다
+            hub.note_record_seen_now(&target);
+            if !Arc::ptr_eq(&self.target(), &target) {
+                hub.note_record_seen_now(&self.target());
+            }
             hub.flow_after_turn(&target);
             hub.deliver_logged(&target);
             let now = self.target();

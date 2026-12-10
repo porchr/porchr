@@ -138,12 +138,21 @@ pub struct SessionMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_origin: Option<crate::ValueOrigin>,
     /// 에이전트 CLI가 마지막으로 알린 권한 모드 (그 CLI의 이름: Claude `default`·`acceptEdits`·`plan`·…). 세션 안에서 바꾼 모드(Claude Code
-    /// Shift+Tab, 계획 모드 끝)도 여기에 남는다. 이어가기로 다시 띄울 때 `permissionMode`와 다르면 이것을 넘긴다 (Claude Code `--resume`이
-    /// 마지막 모드를 잇는 것과 같게). `permissionMode`가 없는 세션은 같은 대화를 이어 띄울 때 CLI가 대화 기록에서 이을 모드와 다르면 넘긴다
-    /// (턴 없이 바꾼 모드는 기록에 남지 않는다. 기록의 마지막 모드를 porchr 밖에서 적었거나 fork면 넘기지 않는다). 없으면 이 칸이 생기기
-    /// 전(2026-11-14) 세션이거나 아직 알린 적이 없다
+    /// Shift+Tab, 계획 모드 끝)도 여기에 남는다. 이어가기로 다시 띄울 때 `permissionMode`와 다르면 이것을 넘긴다 (Claude Code 터미널의
+    /// `--resume`이 마지막 모드를 잇는 것과 같게). `permissionMode`가 없는 세션은 모드를 바꾼 적이 있으면(`agentPermissionChanged`) 같은
+    /// 대화를 이어 띄울 때 이것을 넘긴다 (CLI가 대화 기록에서 스스로 잇는 모드면 넘기지 않는다. 닫은 뒤 porchr 밖에서 바꾼 모드가 있으면
+    /// 그것을, fork면 넘기지 않는다). 없으면 이 칸이 생기기 전(2026-11-14) 세션이거나 아직 알린 적이 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_permission_mode: Option<String>,
+    /// 띄운 CLI가 알린 권한 모드가 한 프로세스 안에서 바뀐 적이 있다 (Shift+Tab·`session.permission_mode.set`·계획 모드 끝), 또는 porchr 밖에서
+    /// 바꾼 모드로 이어 띄웠다. `permissionMode`가 없는 세션을 이어 띄울 때 `agentPermissionMode`를 넘길지 본다. 없으면 바꾼 적이 없다
+    /// (이 칸이 생기기 전(2026-12-10) 세션도)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_permission_changed: bool,
+    /// porchr가 마지막으로 본 에이전트 대화 기록의 길이 (바이트): 띄울 때와 턴이 끝날 때 적는다. 이어 띄울 때 그 뒤에 porchr 밖(터미널 등)에서
+    /// 적은 모드 줄을 닫은 사이 밖에서 바꾼 모드로 본다. 없으면 아직 띄우지 않았거나 길이를 몰랐다 (이 칸이 생기기 전(2026-12-10) 세션도)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_record_seen: Option<u64>,
     /// agent spec의 모델 ([`crate::AgentSpec`]): 세션에서 고른 값이면 고를 때(만들 때·`session.spec.set`), 설정 파일 값이면 에이전트를
     /// 처음 띄울 때 정한다. 에이전트가 스스로 바꾼 모델은 넣지 않는다. 없으면 넘기지 않는다 (이 칸이 생기기 전(2026-12-02) 세션도)
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -18,8 +18,8 @@
 #            set_model의 /model 기록 줄, 턴 중에 바꾸면 그 턴 끝에, 거절(모르는 모델)·막기(모르는 effort), 이어 띄울 때.
 #            실제로 API에 간 모델·effort를 대화 기록의 api-request 줄로 맞댄다
 #   mode     권한 모드: porchr mode의 다음 모드 차례·건너뛰기·모르는 모드·manual 이름, 이어 띄울 때(porchr가 바꾼 모드를 넘김 / 정한 모드가
-#            없으면 Claude Code가 대화 기록에서 이음, 턴 없이 바꾼 모드는 기록에 없어 porchr가 넘김), bypass로 정한 세션의
-#            --allow-dangerously-skip-permissions
+#            없으면: plan은 Claude Code가 대화 기록에서 이음, 턴 없이 바꾼 모드와 acceptEdits·manual로 턴이 돈 모드는 porchr가 넘김),
+#            bypass로 정한 세션의 --allow-dangerously-skip-permissions
 #   title    세션 제목(generate_session_title: 답 모양, 짧은 질문의 null), rename_session이 ~/.claude/sessions/<pid>.json의 name과 대화 기록에
 #   files    @ 후보(file_suggestions)의 기준 폴더와 에이전트 셸의 cd
 #   history  porchr 밖 대화: 목록(agent-sessions), 다른 곳에서 열림(sessions/<pid>.json), fork 이어받기(export_conversation 앞 대화,
@@ -479,14 +479,14 @@ scene_mode() {
   expect "manual이라는 이름을 Claude Code가 받는다 (답은 default)" 'j["mode"] == "default"' "$OUT"
   expect "모드를 주면 agent_spec이 남는다 (plan, manual)" '[p["spec"].get("permissionMode") for p in j if p["phase"] == "applied"] == ["plan", "manual"]' "$(rc payloads "$A" agent_spec)"
 
-  # 정한 모드가 없는 세션: porchr는 --permission-mode를 넘기지 않는다. 세션 안에서 바꾼 모드는 Claude Code가 이어 띄울 때 대화 기록에서 잇는다
-  # (턴 없이 바꾼 모드만 porchr가 넘긴다)
+  # 정한 모드가 없는 세션: porchr는 --permission-mode를 넘기지 않는다. 세션 안에서 바꾼 모드는 이어 띄울 때 porchr가 넘긴다: Claude Code -p는
+  # 대화 기록에서 plan만 잇는다 (plan으로 턴이 돌았으면 넘기지 않는다)
   B="$("$BIN" new --cwd "$D/b")"
   OUT="$(ask "$B" "Reply with exactly one word: kiwi")"
   answer_is "$OUT" kiwi || bad "정한 모드 없는 세션의 첫 턴: $OUT"
   expect "정한 모드가 없으면 --permission-mode를 넘기지 않는다" '"permission_mode" not in j["groups"]' "$(rc launch "$B")"
   note "정한 모드가 없을 때 Claude Code가 알린 모드: $(rc state "$B" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("permissionMode"))')"
-  # 모드를 바꾼 뒤 그 모드로 턴이 돌았으면: Claude Code는 대화 기록의 user 줄마다 permissionMode를 적고 --resume에서 그것을 잇는다
+  # 모드를 plan으로 바꾼 뒤 그 모드로 턴이 돌았으면: Claude Code는 대화 기록의 user 줄마다 permissionMode를 적고 --resume에서 plan은 잇는다
   M="$("$BIN" mode "$B" plan 2>&1)"; [ "$M" = plan ] || bad "porchr mode plan: $M"
   OUT="$(ask "$B" "Reply with exactly one word: lemon")"
   answer_is "$OUT" lemon || bad "plan 턴: $OUT"
@@ -494,7 +494,7 @@ scene_mode() {
   OUT="$(ask "$B" "Reply with exactly one word: lime")"
   answer_is "$OUT" lime || bad "이어 띄운 턴: $OUT"
   L="$(rc launch "$B")"
-  expect "바꾼 모드로 턴이 돌았으면 이어 띄워도 --permission-mode를 넘기지 않는다 (알린 모드와 기록의 모드가 같다)" 'j["resume"] and "permission_mode" not in j["groups"]' "$L"
+  expect "plan으로 턴이 돌았으면 이어 띄워도 --permission-mode를 넘기지 않는다 (기록이 plan을 잇는다)" 'j["resume"] and "permission_mode" not in j["groups"]' "$L"
   expect "바꾼 모드(plan)로 턴이 돌았으면 Claude Code가 --resume에서 그 모드를 잇는다" 'j.get("permissionMode") == "plan"' "$(rc state "$B")"
   # 모드를 바꾸고 턴 없이 닫으면: 바꾼 모드는 기록에 남지 않는다 (--resume만으로는 기록의 마지막 user 줄 모드 plan으로 뜬다). porchr는 CLI가
   # 마지막으로 알린 모드가 기록에서 이어질 모드와 다르니 그 모드를 넘긴다 (출처 agent, porchr#42)
@@ -506,6 +506,26 @@ scene_mode() {
     'j["resume"] and j["groups"].get("permission_mode") == [["--permission-mode", "acceptEdits"], "agent"]' "$(rc launch "$B")"
   expect "그 프로세스는 acceptEdits로 뜬다" 'j == "acceptEdits"' "$(rc launch_mode "$B")"
   expect "넘긴 모드를 세션에 정한 모드로 남기지 않는다" 'j.get("permissionMode") is None' "$(rc meta "$B")"
+  # acceptEdits·manual로 턴이 돌았어도: Claude Code -p는 기록에서 plan만 잇고 다른 모드는 자기 설정 모드로 뜬다 (2.1.335). porchr가 넘긴다
+  OUT="$(ask "$B" "Reply with exactly one word: pear")"
+  answer_is "$OUT" pear || bad "acceptEdits 턴: $OUT"
+  "$BIN" close "$B"
+  expect "acceptEdits로 턴이 돌았으면 기록의 마지막 모드 줄은 acceptEdits" 'j == "acceptEdits"' "$(rc record_mode "$B")"
+  OUT="$(ask "$B" "Reply with exactly one word: plum")"
+  answer_is "$OUT" plum || bad "acceptEdits 뒤 이어 띄운 턴: $OUT"
+  expect "acceptEdits로 턴이 돌았어도 이어 띄울 때 --permission-mode acceptEdits (출처 agent)" \
+    'j["resume"] and j["groups"].get("permission_mode") == [["--permission-mode", "acceptEdits"], "agent"]' "$(rc launch "$B")"
+  expect "그 프로세스는 acceptEdits로 뜬다" 'j.get("permissionMode") == "acceptEdits"' "$(rc state "$B")"
+  M="$("$BIN" mode "$B" manual 2>&1)"; [ "$M" = manual ] || bad "porchr mode manual: $M"
+  OUT="$(ask "$B" "Reply with exactly one word: grape")"
+  answer_is "$OUT" grape || bad "manual 턴: $OUT"
+  "$BIN" close "$B"
+  OUT="$(ask "$B" "Reply with exactly one word: fig")"
+  answer_is "$OUT" fig || bad "manual 뒤 이어 띄운 턴: $OUT"
+  expect "manual로 턴이 돌았어도 이어 띄울 때 --permission-mode manual (출처 agent): 말없이 Claude 설정 모드가 되지 않는다" \
+    'j["resume"] and j["groups"].get("permission_mode") == [["--permission-mode", "manual"], "agent"]' "$(rc launch "$B")"
+  expect "그 프로세스는 default(manual)로 뜬다" 'j.get("permissionMode") == "default"' "$(rc state "$B")"
+  expect "모드를 바꾼 적이 있다고 세션 메타에 남는다 (agentPermissionChanged)" 'j.get("agentPermissionChanged") is True and j.get("permissionMode") is None' "$(rc meta "$B")"
 
   # bypass로 정한 세션을 바꾼 모드로 이어 띄우면 --allow-dangerously-skip-permissions: bypass로 다시 바꿀 수 있다
   C="$("$BIN" new --cwd "$D/c" --permission-mode bypassPermissions)"

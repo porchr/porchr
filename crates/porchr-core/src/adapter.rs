@@ -128,11 +128,18 @@ pub trait AgentAdapter: Send + Sync {
         None
     }
 
-    /// 그 대화 기록의 마지막 권한 모드 줄: 권한 모드 인자 없이 이어 띄우면 CLI가 잇는 모드와 그 줄을 porchr 밖에서 썼나. 기록에 모드 줄이
-    /// 없거나 읽지 못하면(못 하는 어댑터) 없다: "모름" (코어는 정한 모드가 없는 세션에 모드를 넘기지 않는다)
-    fn record_permission_mode(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path) -> Option<RecordedMode> {
-        let _ = (scope, conversation, cwd);
+    /// 정한 모드가 없는 세션을 이어 띄우기 전: 그 대화 기록의 마지막 글 질문 줄의 모드와, 기록의 `since` 바이트 뒤에 porchr 밖(터미널 등)에서
+    /// 고른 모드 ([`RecordedMode`]). 기록이 없거나 읽지 못하면(못 하는 어댑터) 없다: "모름" (코어는 밖에서 바꾼 모드가 없는 것으로 본다)
+    fn record_permission_mode(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path, since: u64) -> Option<RecordedMode> {
+        let _ = (scope, conversation, cwd, since);
         None
+    }
+
+    /// 권한 모드 인자 없이 대화를 이어 띄우면 CLI가 기록의 마지막 글 질문 줄에서 이 모드(CLI의 이름)를 잇나 (Claude Code 2.1.335 `-p`:
+    /// plan만). 그러면 코어는 그 모드를 넘기지 않는다. 기본은 아니다
+    fn resume_keeps_permission_mode(&self, mode: &str) -> bool {
+        let _ = mode;
+        false
     }
 
     /// porchr 밖에서 그 CLI의 대화를 열고 있는 프로세스, 대화 id마다 (이 어댑터가 띄운 살아 있는 자식은 빼고). `only`면 그 대화만 본다
@@ -222,13 +229,15 @@ pub struct HistoryScope {
 }
 
 /// 그 대화의 기록 파일
-/// 대화 기록의 마지막 권한 모드 줄 ([`AgentAdapter::record_permission_mode`])
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 이어 띄울 모드를 정하려고 읽은 대화 기록의 모드 ([`AgentAdapter::record_permission_mode`], 이름은 그 CLI의 것)
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecordedMode {
-    /// 그 줄의 모드 (CLI의 이름): 권한 모드 인자 없이 이어 띄우면 CLI가 잇는 모드
-    pub mode: String,
-    /// porchr가 띄우는 이 CLI의 프로세스가 아닌 곳(터미널 등)이 쓴 줄인가
-    pub outside: bool,
+    /// 마지막 글 질문 줄의 모드: 모드 인자 없이 이어 띄울 때 CLI가 이 모드를 잇는지는 [`AgentAdapter::resume_keeps_permission_mode`].
+    /// 모드가 적힌 질문 줄이 없으면 없다
+    pub turn: Option<String>,
+    /// 기록의 `since` 바이트 뒤에 porchr가 띄우는 이 CLI의 프로세스가 아닌 곳(터미널 등)에서 고른 모드: 그 뒤에 밖에서 쓴 마지막 질문
+    /// 줄이나 모드만 바꾼 줄. 그 뒤의 마지막 질문 줄이 porchr의 것이면(그 턴 뒤에 끊겼다) 없다
+    pub outside: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

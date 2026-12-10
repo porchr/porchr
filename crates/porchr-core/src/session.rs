@@ -1575,10 +1575,9 @@ impl Session {
     /// 사용자가 보내지 않은 턴(에이전트가 스스로 시작한 턴. 백그라운드 작업이 끝났을 때 등)을 연다.
     /// 상태를 running으로 두어서 사용자 글이 턴 중간에 끼어들지 않게 한다 (프로토타입 때 실제 claude로 본 것)
     fn begin_agent_turn(&self) {
-        // 한도가 풀리길 기다리던 중이면 그만둔다: 에이전트가 스스로 턴을 열었다
-        if let Some(ev) = crate::hub::autocontinue::take_waiting(&self.auto, porchr_proto::AutoContinueStop::AgentStarted) {
-            self.emit(ev);
-        }
+        // 한도가 풀리길 기다리던 중이면 그 턴 끝까지 멈춰 둔다: 에이전트가 스스로 턴을 열었다. 그만둘지는 그 턴이 모델을 불렀나로 턴 끝에
+        // 정한다 (porchr#45: 백그라운드 작업 알림만 받고 모델을 부르지 않은 턴은 일을 잇지 않았다)
+        crate::hub::autocontinue::pause_waiting(&self.auto);
         self.reset_turn(None);
         let next_seq = self.last_seq() + 1;
         self.mark_turn_start(Some(next_seq), false);

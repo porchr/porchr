@@ -879,6 +879,9 @@ flow.gate_withdrawn:
 flow.report_gone:
   en: "could not hand off: the report %{path} cannot be read (%{error}). The handoff is closed; hand off again"
   ko: "넘기지 못했다: 보고 %{path} 를 읽을 수 없다 (%{error}). 넘기기를 닫았다. 다시 넘긴다"
+auto.kept:
+  en: "session %{id}: the turn the agent started on its own ended without calling the model, keeps waiting for the usage limit"
+  ko: "세션 %{id}: 에이전트가 스스로 연 턴이 모델을 부르지 않고 끝났다, 사용량 한도가 풀리길 계속 기다린다"
 auto.waiting:
   en: "session %{id}: usage limit reached, continuing automatically at %{at} (ms, attempt %{n})"
   ko: "세션 %{id}: 사용량 한도, %{at}(ms)에 자동으로 이어 간다 (%{n}번째)"

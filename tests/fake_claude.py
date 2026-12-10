@@ -86,8 +86,9 @@
     `/`로 시작하지 않는 글이면 그때의 `permissionMode`)을, 턴의
     result에 assistant 줄을 덧붙인다. 폴더 이름은 진짜 규칙 (realpath → NFC → 영문·숫자 밖의 UTF-16 글자마다 `-`, 200자 넘으면 해시).
     `rename_session`·`/rename`은 `custom-title`, persist한 `generate_session_title`은 `ai-title` 줄
-  - `--resume <id>`(fork 빼고)를 `--permission-mode` 없이 띄우면 기록의 마지막 user 줄 `permissionMode`로 뜬다 (진짜처럼: 턴 없이 바꾼
-    모드는 기록에 없다)
+  - `--resume <id>`(fork 빼고)를 `--permission-mode` 없이 띄우면 기록의 마지막 user 줄 `permissionMode`가 plan일 때만 plan으로 뜬다 (진짜
+    `-p`처럼: 다른 모드는 잇지 않는다, 턴 없이 바꾼 모드는 기록에 없다). 기록에 `permission-mode` 줄이 있으면 글 질문마다 그 마지막 줄을
+    옛 값 그대로 다시 붙인다 (진짜처럼)
   - `--resume <id>`인데 그 기록이 어느 폴더에도 없으면 진짜처럼 stdin을 읽지 않고 바로 끝난다: stdout에 `result`
     (`error_during_execution`, `errors: ["No conversation found with session ID: <id>"]`), stderr에 같은 글, 종료 코드 1
   - fork (`--resume A --fork-session --session-id B`): 대화 id는 B. B 기록은 첫 글 때 A의 대화 줄·`custom-title`을 베껴 만든다
@@ -550,16 +551,22 @@ def record_prompt(text):
     append_record({"type": "user", "message": {"role": "user", "content": text}, "uuid": str(uuid.uuid4()), "timestamp": now_iso(),
                    "isSidechain": False, "userType": "external", "entrypoint": "sdk-cli", "cwd": os.getcwd(), "version": "fake",
                    **mode, **({"gitBranch": branch} if branch else {})})
+    # 진짜처럼 기록에 permission-mode 줄(터미널 claude가 쓴 것)이 있으면 턴마다 그 마지막 줄을 옛 값 그대로 다시 붙인다 (2.1.335: 지금 모드가 아니다)
+    p = find_record(SESSION[0])
+    last = [m for m in record_lines(p) if m.get("type") == "permission-mode" and m.get("sessionId") == SESSION[0]] if p else []
+    if last:
+        append_record({"type": "permission-mode", "permissionMode": last[-1]["permissionMode"], "sessionId": SESSION[0]})
 
 
 def resume_mode():
-    """`--resume <id>`(fork 빼고)를 `--permission-mode` 없이 띄우면 진짜처럼 기록의 마지막 user 줄 `permissionMode`로 뜬다 (Claude Code
-    2.1.334·2.1.335 맞대기: 턴 없이 바꾼 모드는 기록에 남지 않아 잇지 못한다). fork는 진짜에서 보지 않아 흉내 내지 않는다"""
+    """`--resume <id>`(fork 빼고)를 `--permission-mode` 없이 띄우면 진짜 `-p`처럼 기록의 마지막 user 줄 `permissionMode`가 plan일 때만 plan으로
+    뜬다 (Claude Code 2.1.335 맞대기: 다른 모드는 잇지 않고 자기 설정 모드로, 턴 없이 바꾼 모드는 기록에 남지 않는다). fork는 진짜에서 보지
+    않아 흉내 내지 않는다"""
     if not HISTORY or "--resume" not in sys.argv or FORK_FROM or arg_of("--permission-mode"):
         return
     p = find_record(arg_of("--resume"))
     modes = [m["permissionMode"] for m in record_lines(p) if m.get("type") == "user" and isinstance(m.get("permissionMode"), str)] if p else []
-    if modes and modes[-1] in MODES and (modes[-1] != "bypassPermissions" or BYPASS_OK):
+    if modes and modes[-1] == "plan":
         MODE[0] = modes[-1]
 
 

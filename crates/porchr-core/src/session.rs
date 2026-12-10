@@ -1188,7 +1188,7 @@ impl Session {
     }
 
     /// 이어가기로 다시 띄울 때 넘길, 세션 안에서 바꾼 모드 (Claude Code `--resume`이 대화 기록의 마지막 모드를 잇는 것과 같게).
-    /// 이어갈 대화가 있고(`started`), 세션에 정한 모드가 있고(정한 모드가 없는 세션은 [`Self::unrecorded_permission_mode`]),
+    /// 이어갈 대화가 있고(`started`), 세션에 정한 모드가 있고(정한 모드가 없는 세션은 [`Self::undecided_resume_mode`]),
     /// CLI가 마지막으로 알린 모드가 그것과 다를 때만. `canonical`: 정한 모드를 CLI의 이름으로 (Claude `manual` → `default`)
     pub fn changed_permission_mode(&self, canonical: impl Fn(&str) -> String) -> Option<String> {
         let g = self.inner.lock().unwrap();
@@ -1196,17 +1196,56 @@ impl Session {
         (g.meta.started && canonical(chosen) != last).then(|| last.to_string())
     }
 
-    /// 정한 모드가 없는 세션을 이어 띄울 때 넘길, 세션 안에서 바꾼 모드. porchr는 모드를 넘기지 않고 CLI가 대화 기록에서 잇게 두지만,
-    /// 턴 없이 바꾼 모드는 기록에 남지 않는다 (Claude Code): CLI가 마지막으로 알린 모드가 기록에서 이어질 모드(`recorded`: 어댑터가 읽은
-    /// 마지막 모드 줄, porchr의 claude가 쓴 것만)와 다를 때만 그 모드. 기록의 모드를 모르거나 porchr 밖에서 썼으면(`None`) 넘기지 않는다.
-    /// 정한 모드가 있는 세션은 [`Self::changed_permission_mode`]
-    pub fn unrecorded_permission_mode(&self, recorded: Option<&str>) -> Option<String> {
+    /// 정한 모드가 없는 세션을 같은 대화로 이어 띄울 때 넘길 모드 (CLI의 이름). porchr 밖(터미널 등)에서 닫은 사이 바꾼 모드가 있으면
+    /// 그것(`recorded.outside`: 이 대화에서 사용자가 마지막으로 고른 모드), 없으면 세션 안에서 모드를 바꾼 적이 있을 때(`agentPermissionChanged`)
+    /// CLI가 마지막으로 알린 모드. 바꾼 적이 없으면 넘기지 않는다 (CLI가 자기 설정 모드로 뜬다). 넘길 모드가 기록의 마지막 질문 줄의 모드이고
+    /// CLI가 그 모드를 스스로 잇는다면(`keeps`, Claude Code: plan) 넘기지 않는다. 정한 모드가 있는 세션은 [`Self::changed_permission_mode`]
+    pub fn undecided_resume_mode(&self, recorded: Option<&crate::adapter::RecordedMode>, keeps: impl Fn(&str) -> bool) -> Option<String> {
         let g = self.inner.lock().unwrap();
         if g.meta.permission_mode.is_some() {
             return None;
         }
-        let last = g.meta.agent_permission_mode.as_deref()?;
-        (recorded? != last).then(|| last.to_string())
+        let want = match recorded.and_then(|r| r.outside.clone()) {
+            Some(m) => m,
+            None if g.meta.agent_permission_changed => g.meta.agent_permission_mode.clone()?,
+            None => return None,
+        };
+        let kept = recorded.and_then(|r| r.turn.as_deref()) == Some(want.as_str()) && keeps(&want);
+        (!kept).then_some(want)
+    }
+
+    /// 정한 모드가 없는 세션을 porchr 밖에서 바꾼 모드로 띄웠다: 그 뒤로는 세션 안에서 바꾼 모드처럼 잇는다 (`agentPermissionChanged`)
+    pub fn note_permission_changed(&self) {
+        {
+            let mut g = self.inner.lock().unwrap();
+            if g.meta.agent_permission_changed {
+                return;
+            }
+            g.meta.agent_permission_changed = true;
+        }
+        if let Err(e) = self.save_meta() {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+    }
+
+    /// porchr가 마지막으로 본 에이전트 대화 기록의 길이 (세션 메타 `agentRecordSeen`). 모르면 0 (처음부터 본다)
+    pub fn record_seen(&self) -> u64 {
+        self.inner.lock().unwrap().meta.agent_record_seen.unwrap_or(0)
+    }
+
+    /// 에이전트 대화 기록의 지금 길이를 porchr가 본 길이로 적는다 (띄울 때, 턴이 끝날 때). 모르면 그대로 둔다
+    pub fn note_record_seen(&self, len: Option<u64>) {
+        let Some(len) = len else { return };
+        {
+            let mut g = self.inner.lock().unwrap();
+            if g.meta.agent_record_seen == Some(len) {
+                return;
+            }
+            g.meta.agent_record_seen = Some(len);
+        }
+        if let Err(e) = self.save_meta() {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
     }
 
     /// sub가 이어받을, 세션 안에서 바꾼 지금 모드. 프로세스가 떠 있고 CLI가 그 프로세스의 모드를 알렸으면 그 모드:
@@ -1963,6 +2002,11 @@ impl Session {
                 }
             }
             if let EventBody::SessionState(SessionStatePatch { permission_mode: Some(m), .. }) = &body {
+                // 한 프로세스 안에서 바뀌었다 (띄운 뒤 처음 알린 것은 뜬 모드다): 정한 모드가 없는 세션도 이어 띄울 때 이 모드를 넘긴다
+                if g.cli_mode.as_ref().is_some_and(|c| c != m) && !g.meta.agent_permission_changed {
+                    g.meta.agent_permission_changed = true;
+                    mode_changed = true;
+                }
                 g.cli_mode = Some(m.clone());
                 // 다시 띄울 때 이을 모드: 바뀌었을 때만 적는다
                 if g.meta.agent_permission_mode.as_ref() != Some(m) {
@@ -2816,6 +2860,8 @@ mod tests {
             permission_mode: None,
             permission_origin: None,
             agent_permission_mode: None,
+            agent_permission_changed: false,
+            agent_record_seen: None,
             model: None,
             model_origin: None,
             effort: None,

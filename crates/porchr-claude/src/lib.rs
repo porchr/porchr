@@ -401,8 +401,14 @@ impl AgentAdapter for ClaudeAdapter {
         self.store(scope)?.outside_turns_since(conversation, cwd, since, &own_entrypoint(scope))
     }
 
-    fn record_permission_mode(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path) -> Option<porchr_core::adapter::RecordedMode> {
-        self.store(scope)?.last_permission_mode(conversation, cwd, &own_entrypoint(scope))
+    fn record_permission_mode(&self, scope: &HistoryScope, conversation: &str, cwd: &std::path::Path, since: u64) -> Option<porchr_core::adapter::RecordedMode> {
+        self.store(scope)?.recorded_permission_mode(conversation, cwd, &own_entrypoint(scope), since)
+    }
+
+    /// `-p --resume`은 기록의 마지막 질문 줄이 plan이면 plan으로 뜨고, 다른 모드는 잇지 않고 Claude 설정의 기본 모드로 뜬다 (2.1.335, 실제
+    /// 맞대기 `tests/real_claude.sh mode`. 터미널의 claude는 `permission-mode` 줄로 다른 모드도 잇는다)
+    fn resume_keeps_permission_mode(&self, mode: &str) -> bool {
+        mode == "plan"
     }
 
     fn open_sessions(&self, scope: &HistoryScope, only: Option<&str>) -> Option<std::collections::BTreeMap<String, porchr_proto::rpc::AgentSessionOpen>> {

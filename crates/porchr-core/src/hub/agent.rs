@@ -170,6 +170,8 @@ impl Hub {
             permission_mode: decided.as_ref().map(|m| m.mode.clone()),
             permission_origin: decided.as_ref().map(|m| m.origin),
             agent_permission_mode: None,
+            agent_permission_changed: false,
+            agent_record_seen: None,
             model: None,
             model_origin: None,
             effort: None,
@@ -283,6 +285,8 @@ impl Hub {
             permission_mode: mode,
             permission_origin: origin,
             agent_permission_mode: a.agent_permission_mode(),
+            agent_permission_changed: false,
+            agent_record_seen: None,
             model: None,
             model_origin: None,
             effort: None,
@@ -572,7 +576,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 정한 모드가 없는 세션의 fork는 턴 없이 바꾼 모드를 넘기지 않는다 (앞 대화의 모드를 CLI가 잇는지 보지 않았고, 만들 때 찍어 둔 모드는
+    /// 정한 모드가 없는 세션의 fork는 세션 안에서 바꾼 모드를 넘기지 않는다 (앞 대화의 모드를 CLI가 잇는지 보지 않았고, 만들 때 찍어 둔 모드는
     /// 그 뒤 앞 세션에서 바뀌었을 수 있다). 같은 대화를 이어 띄우는 앞 세션은 넘긴다
     #[tokio::test]
     async fn a_fork_of_an_undecided_session_does_not_pass_the_changed_mode() {
@@ -581,12 +585,14 @@ mod tests {
         let a = hub.create("claude", root.join("work").to_str().unwrap(), None).unwrap();
         hub.prompt(&a, "앞 대화".into(), &ui).unwrap();
         turn_end(&agent.sink(0), &a.id);
-        agent.sink(0).event(EventBody::SessionState(porchr_proto::SessionStatePatch { permission_mode: Some("acceptEdits".into()), ..Default::default() }));
+        for m in ["auto", "acceptEdits"] {
+            agent.sink(0).event(EventBody::SessionState(porchr_proto::SessionStatePatch { permission_mode: Some(m.into()), ..Default::default() }));
+        }
         a.exited(Some(0));
         {
             let mut h = agent.history.lock().unwrap();
             h.presence.insert(a.id.clone(), Presence::Present);
-            h.record_mode = Some(crate::adapter::RecordedMode { mode: "plan".into(), outside: false });
+            h.record_mode = Some(crate::adapter::RecordedMode { turn: Some("plan".into()), outside: None });
         }
         let b = hub.resolve(&hub.fork(&a).unwrap().session_id).unwrap();
         assert_eq!(b.agent_permission_mode().as_deref(), Some("acceptEdits"), "만들 때 앞 세션의 알린 모드를 찍어 둔다");

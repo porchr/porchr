@@ -7,6 +7,7 @@
 //! - 다음 단계 세션 id는 띄우기 전에 흐름 파일에 먼저 적고, 첫 글을 우편함에 넣은 뒤에 넘김을 끝낸 것으로 적는다: 그 사이 코어가
 //!   죽으면 다시 뜰 때 그 세션을 잇는다 (첫 글을 잃거나 다음 단계가 둘 생기지 않게)
 //! - 거절하면 넘기기와 보고 파일을 지우고(첫 단계뿐이었으면 흐름도), 답하기 전에 그 턴이 끝나면 닫힌 것으로 지운다
+//! - 흐름 끝: 사용자가 끝낸다(`flow.end`, 흐름 파일의 `endedTs`). 끝난 흐름에서는 에이전트가 넘기지 못하고, 사용자가 넘기면 다시 열린다
 //! - 잠금: 흐름 잠금은 짧게 쥐고, 쥔 채 세션의 `prompt_lock`·우편함·세션 목록을 잡지 않는다
 
 use super::{rpc_err, Hub};
@@ -129,6 +130,42 @@ impl Hub {
         Ok(FlowGetResult { flow, max_steps: flow::max_steps(&cfg, &template), template, gate: cfg.gate() })
     }
 
+    /// `flow.end`: 사용자가 흐름을 끝낸다 (`reopen`이면 다시 연다). 흐름 id(앞부분)나 그 단계 세션으로. 이미 그 상태면 그대로 답한다.
+    /// 답을 기다리거나 승인한 넘기기가 있으면 끝내지 않는다 (먼저 답하거나 다음 단계가 뜨길 기다린다)
+    pub fn flow_end(&self, key: Option<&str>, session: Option<&Arc<Session>>, reopen: bool, lang: Lang) -> Result<FlowInfo, RpcError> {
+        let loc = lang.code();
+        let info = {
+            let mut flows = self.flows.lock().unwrap();
+            let id = match (key, session) {
+                (Some(k), _) => flows.find(k).map(|f| f.id().to_string()).ok_or_else(|| rpc_err(code::FLOW_NOT_FOUND, t!("flow.not_found", locale = loc, key = k)))?,
+                (None, Some(s)) => flows.of_session(&s.id).map(|f| f.id().to_string()).ok_or_else(|| rpc_err(code::FLOW_NOT_FOUND, t!("flow.session_not_in_flow", locale = loc, id = s.id)))?,
+                (None, None) => return Err(rpc_err(code::INVALID_PARAMS, t!("flow.end_which", locale = loc))),
+            };
+            let f = flows.map.get_mut(&id).expect("찾은 흐름");
+            if !reopen {
+                if let Some(st) = f.file.steps.iter().find(|s| s.handoff.as_ref().is_some_and(|h| matches!(h.state, HandoffState::Awaiting | HandoffState::Approved))) {
+                    return Err(rpc_err(code::HANDOFF_NOT_ALLOWED, t!("flow.end_pending", locale = loc, index = st.index, name = st.name)));
+                }
+            }
+            if f.file.ended_ts.is_some() != reopen {
+                return Ok(f.info());
+            }
+            let before = f.clone();
+            f.file.ended_ts = (!reopen).then(crate::now_ms);
+            if let Err(e) = f.save() {
+                *f = before;
+                return Err(rpc_err(code::INTERNAL, t!("flow.save_failed", locale = loc, error = super::board_cause(&e, lang))));
+            }
+            match reopen {
+                true => plog!("{}", t!("flow.reopened_log", flow = id, by = "flow.end")),
+                false => plog!("{}", t!("flow.ended_log", flow = id)),
+            }
+            f.info()
+        };
+        self.flow_changed(info.clone());
+        Ok(info)
+    }
+
     /// 넘기기 id → 지금 결과 (흐름 파일에 있으면 그것, 없으면 끝난 거절·닫힘)
     fn handoff_result(&self, handoff_id: &str) -> Option<FlowHandoffResult> {
         if let Some((f, st)) = self.flows.lock().unwrap().of_handoff(handoff_id) {
@@ -216,6 +253,14 @@ impl Hub {
             }
             if let Some(h) = &st.handoff {
                 return Err(not_allowed(t!("flow.pending", locale = loc, id = h.id)));
+            }
+            // 사용자가 끝낸 흐름: 에이전트는 넘기지 못한다 (묻지도 않는다). 사용자가 넘기면 다시 열린다 (넘기기와 같이 적는다)
+            if f.file.ended_ts.is_some() {
+                if agent {
+                    return Err(not_allowed(t!("flow.ended", locale = loc)));
+                }
+                f.file.ended_ts = None;
+                plog!("{}", t!("flow.reopened_log", flow = f.id(), by = "flow.handoff"));
             }
             // 묻지 않는 넘기기는 상한까지만: 넘기기가 끝없이 이어지지 않게 (틀만 정했으면 그 단계 수, 지금까지처럼)
             if agent && !gated && st.index >= limit {
@@ -1204,6 +1249,44 @@ mod tests {
         answer(&hub, &b, "reject", None).unwrap();
         ad.end_turn(&b.id, "끝");
         assert_eq!(handoff(&hub, &b, "사용자 보고", false).unwrap().status, HandoffStatus::Done);
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 흐름 끝: 답을 기다리는 넘기기가 있으면 끝내지 않는다, 끝내면 흐름 파일·알림에 끝난 시각, 에이전트는 묻지 않고 거절, 사용자가 넘기거나
+    /// reopen이면 다시 열린다
+    #[test]
+    fn the_user_ends_and_reopens_a_flow() {
+        let (paths, cwd, ad, hub) = setup("");
+        let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        hub.prompt(&a, "요청".into(), &user()).unwrap();
+        let r = handoff(&hub, &a, "보고", true).unwrap();
+        assert_eq!(r.status, HandoffStatus::Awaiting);
+        let e = hub.flow_end(None, Some(&a), false, Lang::En).unwrap_err();
+        assert!(e.code == code::HANDOFF_NOT_ALLOWED && e.message.contains("step 1"), "답을 기다리는 넘기기가 있으면 끝내지 않는다: {}", e.message);
+        answer(&hub, &a, "approve", None).unwrap();
+        ad.end_turn(&a.id, "넘겼다");
+        let b = hub.resolve(&steps(&hub, &a)[1].2).unwrap();
+        ad.end_turn(&b.id, "받음");
+        assert!(hub.flow_end(None, None, false, Lang::En).is_err(), "흐름도 세션도 없으면");
+        assert_eq!(hub.flow_end(Some("없는흐름"), None, false, Lang::En).unwrap_err().code, code::FLOW_NOT_FOUND);
+        let f = hub.flow_end(None, Some(&b), false, Lang::En).unwrap();
+        let ended = f.ended_ts.expect("끝난 시각");
+        assert_eq!(hub.flow_end(Some(&f.flow_id[..8]), None, false, Lang::En).unwrap().ended_ts, Some(ended), "이미 끝났으면 그대로");
+        assert_eq!(hub.flow_list()[0].ended_ts, Some(ended));
+        let file: crate::flow::FlowFile = serde_json::from_str(&std::fs::read_to_string(std::path::Path::new(&f.path).join(crate::flow::FILE_NAME)).unwrap()).unwrap();
+        assert_eq!(file.ended_ts, Some(ended), "흐름 파일이 원본");
+        // 끝난 흐름: 에이전트는 묻지 않고 거절 (문 요청이 생기지 않는다)
+        hub.prompt(&b, "넘겨".into(), &user()).unwrap();
+        let e = handoff(&hub, &b, "더", true).unwrap_err();
+        assert!(e.code == code::HANDOFF_NOT_ALLOWED && e.message.contains("the user ended this flow"), "{}", e.message);
+        assert!(b.info().pending_permissions.is_empty(), "묻지 않는다");
+        ad.end_turn(&b.id, "못 넘겼다");
+        // reopen, 다시 끝내고 사용자가 넘기면 다시 열린다
+        assert_eq!(hub.flow_end(None, Some(&b), true, Lang::En).unwrap().ended_ts, None);
+        assert!(hub.flow_end(None, Some(&b), false, Lang::En).unwrap().ended_ts.is_some());
+        let r = handoff(&hub, &b, "사용자 보고", false).unwrap();
+        assert_eq!(r.status, HandoffStatus::Done);
+        assert_eq!(hub.flow_list()[0].ended_ts, None, "사용자가 넘기면 다시 열린다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

@@ -52,6 +52,16 @@ enum FlowCmd {
         #[arg(long, help = t!("help.flow.json").into_owned())]
         json: bool,
     },
+    // 흐름을 끝낸다 (흐름 보기의 끝 표시). 끝난 흐름에서는 에이전트가 넘기지 못한다
+    #[command(about = t!("help.flow.end").into_owned())]
+    End {
+        // 흐름 id나 그 단계 세션 id (앞 4글자 이상)
+        #[arg(help = t!("help.flow.show.key").into_owned())]
+        key: String,
+        // 끝낸 흐름을 다시 연다
+        #[arg(long, help = t!("help.flow.end.reopen").into_owned())]
+        reopen: bool,
+    },
 }
 
 #[derive(Parser)]
@@ -482,6 +492,7 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Handoff { session, report, file, last, next, step, agent } => cmd_handoff(&paths, session, report, file, last, next, step, agent).await,
         Cmd::Flow { cmd: FlowCmd::Ls { json } } => cmd_flow_ls(&paths, json).await,
         Cmd::Flow { cmd: FlowCmd::Show { key, json } } => cmd_flow_show(&paths, key, json).await,
+        Cmd::Flow { cmd: FlowCmd::End { key, reopen } } => cmd_flow_end(&paths, key, reopen).await,
         Cmd::Raw { session } => cmd_raw(&paths, &session),
         Cmd::Allow { session, request, for_session } => {
             let option = for_session.then(|| "allow_session".to_string());
@@ -1465,11 +1476,34 @@ async fn cmd_flow_ls(paths: &Paths, json: bool) -> Result<()> {
     let list: Vec<SessionInfo> = c.call_as(method::SESSION_LIST, json!({})).await?;
     let state = |id: &str| list.iter().find(|i| i.session_id == id).map(|i| i.state.name().to_string()).unwrap_or_else(|| t!("cli.flow.gone").into_owned());
     for f in &r.flows {
-        println!("{}  {}  {}", f.flow_id, f.cwd, t!("cli.flow.steps", n = f.steps.len()));
+        let ended = f.ended_ts.map(|_| format!("  {}", t!("cli.flow.ended"))).unwrap_or_default();
+        println!("{}  {}  {}{ended}", f.flow_id, f.cwd, t!("cli.flow.steps", n = f.steps.len()));
         for st in &f.steps {
             let handoff = st.handoff.as_ref().map(|h| format!("  {}", handoff_state(h))).unwrap_or_default();
             println!("  {}. {}  {} ({}){handoff}", st.index, st.name, short_id(&st.session_id), state(&st.session_id));
         }
+    }
+    Ok(())
+}
+
+/// `porchr flow end`: 흐름 id로 찾고, 없으면 그 단계 세션으로
+async fn cmd_flow_end(paths: &Paths, key: String, reopen: bool) -> Result<()> {
+    use porchr_proto::rpc::{code, FlowEndParams};
+    let mut c = Client::connect(paths, true).await?;
+    let by_flow = FlowEndParams { flow_id: Some(key.clone()), reopen, ..Default::default() };
+    let f: porchr_proto::FlowInfo = match c.call_as(method::FLOW_END, by_flow).await {
+        Ok(f) => f,
+        Err(e) if e.to_string().ends_with(&format!(" {})", code::FLOW_NOT_FOUND)) => {
+            c.call_as(method::FLOW_END, FlowEndParams { session_id: Some(key.clone()), reopen, ..Default::default() }).await.map_err(|e2| match e2.to_string().contains(&format!(" {})", code::SESSION_NOT_FOUND)) {
+                true => anyhow::anyhow!("{}", t!("cli.flow.not_in_flow", key = key)),
+                false => e2,
+            })?
+        }
+        Err(e) => return Err(e),
+    };
+    match f.ended_ts {
+        Some(_) => println!("{}", t!("cli.flow.ended_done", id = f.flow_id)),
+        None => println!("{}", t!("cli.flow.reopened", id = f.flow_id)),
     }
     Ok(())
 }
@@ -1491,6 +1525,9 @@ async fn cmd_flow_show(paths: &Paths, key: String, json: bool) -> Result<()> {
     let list: Vec<SessionInfo> = c.call_as(method::SESSION_LIST, json!({})).await?;
     println!("{}", t!("cli.flow.head", id = f.flow_id, cwd = f.cwd));
     println!("{}", t!("cli.flow.path", path = f.path));
+    if f.ended_ts.is_some() {
+        println!("{}", t!("cli.flow.ended_head"));
+    }
     for st in &f.steps {
         let state = list.iter().find(|i| i.session_id == st.session_id).map(|i| i.state.name().to_string()).unwrap_or_else(|| t!("cli.flow.gone").into_owned());
         println!("{}. {}  {} ({state})", st.index, st.name, st.session_id);

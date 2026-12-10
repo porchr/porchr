@@ -35,6 +35,9 @@ pub struct FlowFile {
     pub cwd: PathBuf,
     pub created_ts: u64,
     pub steps: Vec<StepRec>,
+    /// 사용자가 흐름을 끝낸 시각 (`flow.end`). 다시 열면(사용자가 넘기면) 없어진다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ts: Option<u64>,
 }
 
 /// 단계 하나
@@ -99,7 +102,7 @@ pub struct Flow {
 impl Flow {
     pub fn new(root: &Path, cwd: PathBuf, now: u64) -> Self {
         let flow_id = uuid::Uuid::new_v4().to_string();
-        Self { dir: root.join(&flow_id), file: FlowFile { format: FORMAT, flow_id, cwd, created_ts: now, steps: vec![] } }
+        Self { dir: root.join(&flow_id), file: FlowFile { format: FORMAT, flow_id, cwd, created_ts: now, steps: vec![], ended_ts: None } }
     }
 
     pub fn id(&self) -> &str {
@@ -161,7 +164,7 @@ impl Flow {
                     }),
                 })
                 .collect(),
-            ended_ts: None,
+            ended_ts: self.file.ended_ts,
         }
     }
 }
@@ -402,6 +405,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("porchr-flow-test-{}", uuid::Uuid::new_v4()));
         let mut f = Flow::new(&root, PathBuf::from("/w"), 1);
         f.file.steps.push(StepRec { index: 1, name: "요청 파악".into(), session_id: "s1".into(), started_ts: 1, earlier_sessions: vec!["s0".into()], report: Some("01-요청-파악.md".into()), handoff: None });
+        f.file.ended_ts = Some(7);
         f.save().unwrap();
         std::fs::create_dir_all(root.join("broken")).unwrap();
         std::fs::write(root.join("broken").join(FILE_NAME), "{망가짐").unwrap();
@@ -413,6 +417,10 @@ mod tests {
         assert_eq!(flows.find(&f.id()[..6]).map(Flow::id), Some(f.id()), "앞부분으로 찾는다");
         let info = again.info();
         assert_eq!(info.steps[0].report_path.as_deref(), Some(root.join(f.id()).join("01-요청-파악.md").to_str().unwrap()));
+        assert_eq!(info.ended_ts, Some(7), "끝난 시각도 흐름 파일에서");
+        // 옛 흐름 파일(끝난 시각 칸이 없다)도 읽는다
+        let old: FlowFile = serde_json::from_str(r#"{"format":1,"flowId":"x","cwd":"/w","createdTs":1,"steps":[]}"#).unwrap();
+        assert_eq!(old.ended_ts, None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

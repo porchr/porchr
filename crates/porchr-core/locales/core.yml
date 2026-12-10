@@ -852,6 +852,24 @@ flow.past_template:
 flow.past_limit:
   en: "this is step %{index} of the flow and the user's limit for handing off without asking is %{n} step(s) ([flow] max_steps): an agent does not hand off further; report to the user instead (the user can hand off from porchr)"
   ko: "이 단계는 흐름의 단계 %{index}이고 사용자가 정한 묻지 않고 넘기는 상한은 단계 %{n}개다([flow] max_steps): 에이전트는 더 넘기지 않는다. 대신 사용자에게 보고한다 (사용자는 porchr에서 넘긴다)"
+flow.ended:
+  en: "the user ended this flow: an agent does not hand off from it; report to the user instead (the user can reopen the flow or hand off from porchr)"
+  ko: "사용자가 이 흐름을 끝냈다: 에이전트는 넘기지 않는다. 대신 사용자에게 보고한다 (사용자는 흐름을 다시 열거나 porchr에서 넘긴다)"
+flow.end_pending:
+  en: "step %{index} \"%{name}\" has a handoff that is waiting for the user's answer or about to start the next step: answer it or let it finish first"
+  ko: "단계 %{index} \"%{name}\" 의 넘기기가 사용자의 답을 기다리거나 다음 단계를 띄우려는 중이다: 먼저 답하거나 끝나길 기다린다"
+flow.end_which:
+  en: "give a flow id or the session of one of its steps"
+  ko: "흐름 id나 그 단계 세션을 준다"
+flow.session_not_in_flow:
+  en: "session %{id} is not a step of a flow"
+  ko: "세션 %{id} 는 흐름의 단계가 아니다"
+flow.ended_log:
+  en: "flow %{flow} ended by the user"
+  ko: "흐름 %{flow} 를 사용자가 끝냈다"
+flow.reopened_log:
+  en: "flow %{flow} reopened (%{by})"
+  ko: "흐름 %{flow} 를 다시 열었다 (%{by})"
 flow.gate_closed:
   en: "the handoff was already closed (its turn ended)"
   ko: "넘기기가 이미 닫혔다 (그 턴이 끝났다)"

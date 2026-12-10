@@ -406,6 +406,12 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             let agent = p.agent || p.launch_id.is_some();
             to_value(hub.flow_handoff(&s, p.report, p.next_step.as_deref(), p.step.as_deref(), agent, p.launch_id.as_deref(), user, lang)?)
         }
+        method::FLOW_END => {
+            let p: porchr_proto::rpc::FlowEndParams = parse(params)?;
+            let lang = mcp_lang(None);
+            let s = p.session_id.as_deref().map(|id| hub.resolve(id)).transpose()?;
+            to_value(hub.flow_end(p.flow_id.as_deref(), s.as_ref(), p.reopen, lang)?)
+        }
         method::FLOW_WAIT => {
             let p: porchr_proto::rpc::FlowWaitParams = parse(params)?;
             let lang = mcp_lang(p.launch_id.as_deref());

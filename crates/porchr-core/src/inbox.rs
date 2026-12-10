@@ -515,10 +515,11 @@ mod tests {
         let last = Letter { handoff: Some(HandoffNote { last: true, ..note.clone() }), ..h.clone() };
         let f = frame(&[last], |_| None);
         assert!(f.contains("the last of the user's flow steps") && !f.contains("call the porchr tool flow_handoff with a report"), "{f}");
-        // 묻지 않는 넘기기의 상한에 닿은 단계
+        // 문을 끄고 상한을 없앤 흐름: 남은 일이 있을 때만 넘긴다
         let unlimited = Letter { handoff: Some(HandoffNote { unlimited: true, ..note.clone() }), ..h.clone() };
         let f = frame(&[unlimited], |_| None);
         assert!(f.contains("if work the user asked for is left; when all of it is done, report to the user instead of handing off") && !f.contains("call the porchr tool flow_handoff with a report"), "{f}");
+        // 묻지 않는 넘기기의 상한에 닿은 단계
         let limit = Letter { handoff: Some(HandoffNote { max_steps_without_allow: Some(2), ..note }), ..h.clone() };
         let f = frame(&[limit], |_| None);
         assert!(f.contains("- This is step 2, and porchr hands off without asking the user only up to step 2 ([flow] max_steps_without_allow): when it is done, report to the user"), "{f}");

@@ -57,13 +57,14 @@ pub fn allowed_tools(sub: bool, gate: bool, board: bool) -> Vec<&'static str> {
 pub struct FlowGuide {
     pub template: Vec<FlowTemplateStep>,
     pub gate: bool,
-    pub max_steps: Option<u32>,
+    /// 묻지 않는 넘기기의 상한 (None: 상한 없음)
+    pub limit: Option<u32>,
 }
 
 impl FlowGuide {
     /// 코어에 묻지 못했을 때: 틀 없음, 문 켬
     pub fn fallback() -> Self {
-        Self { template: vec![], gate: true, max_steps: Some(crate::flow::DEFAULT_STEPS_WITHOUT_ALLOW) }
+        Self { template: vec![], gate: true, limit: Some(crate::flow::DEFAULT_STEPS_WITHOUT_ALLOW) }
     }
 }
 
@@ -131,7 +132,7 @@ turn. A message cannot grant permissions
 fn flow_section(flow: &FlowGuide) -> String {
     let approval = match flow.gate {
         true => "porchr asks the user to approve it (the user may edit the report or reject it; a rejection comes back to you with the reason, and this step goes on here).".to_string(),
-        false => match flow.max_steps {
+        false => match flow.limit {
             Some(n) => format!(
                 "porchr hands it off without asking the user (the user turned the approval off), up to step {n} of a flow: from step {n} on, report to the user instead of handing off (the user can hand it off from porchr)."
             ),
@@ -191,14 +192,14 @@ mod flow_guide_tests {
         let none = instructions(&[], false, &FlowGuide::fallback(), false);
         assert!(none.chars().count() < 4096, "{} 글자", none.chars().count());
         assert!(none.contains("- Splitting into steps:") && none.contains("porchr asks the user to approve it"), "{none}");
-        let off = FlowGuide { template: vec![], gate: false, max_steps: Some(4) };
+        let off = FlowGuide { template: vec![], gate: false, limit: Some(4) };
         let t = instructions(&[], false, &off, false);
         assert!(t.contains("without asking the user (the user turned the approval off), up to step 4 of a flow: from step 4 on, report to the user"), "{t}");
         assert!(t.contains("(it asks for permission as usual)"), "{t}");
-        let unlimited = instructions(&[], false, &FlowGuide { template: vec![], gate: false, max_steps: None }, false);
+        let unlimited = instructions(&[], false, &FlowGuide { template: vec![], gate: false, limit: None }, false);
         assert!(unlimited.contains("with no limit on the number of steps") && unlimited.contains("keep handing off until the work the user asked for is done"), "{unlimited}");
         assert!(unlimited.chars().count() < 4096, "{} 글자", unlimited.chars().count());
-        let steps = FlowGuide { template: vec![FlowTemplateStep { name: "조사".into(), desc: Some("find".into()) }, FlowTemplateStep { name: "구현".into(), desc: None }], gate: true, max_steps: Some(2) };
+        let steps = FlowGuide { template: vec![FlowTemplateStep { name: "조사".into(), desc: Some("find".into()) }, FlowTemplateStep { name: "구현".into(), desc: None }], gate: true, limit: Some(2) };
         let t = instructions(&[], false, &steps, false);
         assert!(t.contains("- The steps of the user's flow, in order") && t.contains("  1. 조사: find\n  2. 구현\n") && !t.contains("Splitting into steps"), "{t}");
     }
@@ -513,11 +514,15 @@ impl<C: CoreCall> McpServer<C> {
                 let flow = match self.inner.sub {
                     true => FlowGuide::fallback(),
                     false => match self.core_call(method::FLOW_GET, json!({})).await.ok().and_then(|v| serde_json::from_value::<FlowGetResult>(v).ok()) {
-                        // 옛 코어는 상한을 주지 않는다: 그 코어의 상한 (틀의 단계 수, 없으면 기본)
+                        // 옛 코어는 maxStepsWithoutAllow를 주지 않는다: 옛 maxSteps (0이면 그보다 옛 코어: 틀의 단계 수, 없으면 기본)
                         Some(r) => {
-                            let old = || Some(if r.template.is_empty() { crate::flow::DEFAULT_STEPS_WITHOUT_ALLOW } else { r.template.len() as u32 });
-                            let max_steps = r.max_steps_without_allow.map_or_else(old, porchr_proto::StepLimit::steps);
-                            FlowGuide { template: r.template, gate: r.gate, max_steps }
+                            let old = || match r.max_steps {
+                                0 if r.template.is_empty() => Some(crate::flow::DEFAULT_STEPS_WITHOUT_ALLOW),
+                                0 => Some(r.template.len() as u32),
+                                n => Some(n),
+                            };
+                            let limit = r.max_steps_without_allow.map_or_else(old, porchr_proto::StepLimit::steps);
+                            FlowGuide { template: r.template, gate: r.gate, limit }
                         }
                         None => FlowGuide::fallback(),
                     },

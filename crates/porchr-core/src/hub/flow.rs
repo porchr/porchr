@@ -689,8 +689,10 @@ impl Hub {
             let cfg = self.flow_config();
             let template = flow::template(&cfg);
             let limit = flow::limit_without_allow(&cfg, &template);
-            // 상한이 없으면(사용자가 "unlimited"로 열었다) 틀의 마지막 단계 줄도 두지 않는다: 틀 뒤로도 이어 간다
-            let last = limit.is_some() && !template.is_empty() && to.index as usize >= template.len();
+            // 문을 끄고 상한이 없으면(사용자가 "unlimited"로 열었다) 틀의 마지막 단계 줄도 두지 않는다: 틀 뒤로도 이어 간다.
+            // 문이 켜져 있으면 상한은 쓰이지 않는다 (그때는 늘 묻는다)
+            let unlimited = limit.is_none() && !cfg.gate();
+            let last = !unlimited && !template.is_empty() && to.index as usize >= template.len();
             let note = HandoffNote {
                 flow_id: flow_id.clone(),
                 from_index: st.index,
@@ -703,6 +705,7 @@ impl Hub {
                 edited,
                 last,
                 max_steps_without_allow: limit.filter(|n| !last && !cfg.gate() && to.index >= *n),
+                unlimited,
                 report_path: ev.report_path.clone(),
             };
             let client = h.client.clone().filter(|_| h.by == HandoffBy::User);
@@ -1308,19 +1311,33 @@ mod tests {
             let next = hub.resolve(&steps(&hub, &a)[i as usize].2).unwrap();
             let first = ad.sent_to(&next.id)[0].0.clone();
             assert!(!first.contains("only up to step") && !first.contains("last of the user's flow steps"), "멈추라는 줄이 없다: {first}");
-            assert!(first.contains("call the porchr tool flow_handoff with a report"), "{first}");
+            assert!(first.contains("if work the user asked for is left") && first.contains("when all of it is done, report to the user instead"), "남은 일이 있을 때만 넘긴다: {first}");
             ad.end_turn(&next.id, "받음");
             cur = next;
         }
         assert_eq!(steps(&hub, &a).iter().map(|s| s.1.as_str()).collect::<Vec<_>>(), ["하나", "Step 2", "Step 3", "Step 4"]);
         let g = hub.flow_get(None, None, Lang::En).unwrap();
-        assert_eq!(g.max_steps_without_allow, Some(porchr_proto::StepLimit::UNLIMITED));
+        assert_eq!((g.max_steps_without_allow, g.max_steps), (Some(porchr_proto::StepLimit::UNLIMITED), 0));
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// 틀 없이 문을 끄면 묻지 않는 넘기기는 [flow] max_steps 단계까지: 그 단계의 첫 글에 넘기지 말라는 줄, 그 단계의 에이전트는 넘기지 못한다
+    /// 문이 켜져 있으면 "unlimited"는 쓰이지 않는다: 틀의 마지막 단계 줄이 그대로 있다
     #[test]
-    fn gate_off_without_a_template_stops_at_max_steps() {
+    fn unlimited_does_nothing_while_the_gate_is_on() {
+        let (paths, cwd, ad, hub) = setup("[flow]\nmax_steps_without_allow = \"unlimited\"\nsteps = [{ name = \"하나\" }, { name = \"둘\" }]\n");
+        let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        hub.prompt(&a, "일".into(), &user()).unwrap();
+        handoff(&hub, &a, "보고", false).unwrap();
+        ad.end_turn(&a.id, "넘겼다");
+        let b = hub.resolve(&steps(&hub, &a)[1].2).unwrap();
+        let first = ad.sent_to(&b.id)[0].0.clone();
+        assert!(first.contains("the last of the user's flow steps") && !first.contains("if work the user asked for is left"), "{first}");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 틀 없이 문을 끄면 묻지 않는 넘기기는 [flow] max_steps_without_allow 단계까지: 그 단계의 첫 글에 넘기지 말라는 줄, 그 단계의 에이전트는 넘기지 못한다
+    #[test]
+    fn gate_off_without_a_template_stops_at_the_limit() {
         let (paths, cwd, ad, hub) = setup("[flow]\ngate = false\nmax_steps_without_allow = 2\n");
         let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         hub.prompt(&a, "요청".into(), &user()).unwrap();

@@ -1349,7 +1349,7 @@ wait_for '[ "$(step_sessions "$G1" | wc -w | tr -d " ")" = 2 ]' || fail "문을 
 G2="$(step_sessions "$G1" | cut -d' ' -f2)"
 wait_for '[ "$(turns_of "$G2")" = 1 ]' || fail "둘째 단계가 첫 턴을 연다"
 prompts_of flowg | sed -n 2p | grep -q 'only up to step 2 (\[flow\] max_steps_without_allow)' || fail "상한에 닿는 단계의 첫 글에 넘기지 말고 보고하라는 줄: $(prompts_of flowg | sed -n 2p)"
-mcp_of flowg flow_handoff | sed -n 2p | grep -q '"isError": true' || fail "상한(max_steps)에 닿으면 묻지 않고 넘기지 않는다: $(mcp_of flowg flow_handoff)"
+mcp_of flowg flow_handoff | sed -n 2p | grep -q '"isError": true' || fail "상한(max_steps_without_allow)에 닿으면 묻지 않고 넘기지 않는다: $(mcp_of flowg flow_handoff)"
 mcp_of flowg flow_handoff | sed -n 2p | grep -q 'max_steps_without_allow' || fail "거절 글에 설정 이름: $(mcp_of flowg flow_handoff)"
 sleep 0.3
 [ "$(step_sessions "$G1" | wc -w | tr -d " ")" = 2 ] || fail "상한에서는 다음 단계가 생기지 않는다: $(step_sessions "$G1")"
@@ -1359,7 +1359,11 @@ script flowg.g1.1 '{"calls":[{"name":"flow_handoff","arguments":{"report":"상�
 script flowg.g2.0 '{"reply":"셋째 단계"}'
 "$BIN" prompt "$G2" "상한 없이 넘겨" --wait > /dev/null
 wait_for '[ "$(step_sessions "$G1" | wc -w | tr -d " ")" = 3 ]' || fail "unlimited면 상한 뒤로도 묻지 않고 넘긴다: $(mcp_of flowg flow_handoff | tail -1)"
+G3="$(step_sessions "$G1" | cut -d' ' -f3)"
+wait_for '[ "$(turns_of "$G3")" = 1 ]' || fail "셋째 단계가 첫 턴을 연다"
+prompts_of flowg | tail -1 | grep -q 'Flow handoff' || fail "마지막 글은 셋째 단계의 첫 글: $(prompts_of flowg | tail -1)"
 prompts_of flowg | tail -1 | grep -q 'only up to step' && fail "상한이 없으면 첫 글에 멈추라는 줄이 없다: $(prompts_of flowg | tail -1)"
+prompts_of flowg | tail -1 | grep -q 'if work the user asked for is left' || fail "상한이 없으면 남은 일이 있을 때만 넘기라는 줄: $(prompts_of flowg | tail -1)"
 allowed_of() { "$BIN" events "$1" | grep '"kind":"agent_launch"' | head -1 | python3 -I -c 'import json,sys; l=json.loads(sys.stdin.readline())["payload"]; print([a for g in l["args"] if g["group"]=="allowed_tools" for a in g["args"]][1])'; }
 grep -q "mcp__porchr__flow_handoff" <<<"$(allowed_of "$F1")" || fail "문이 켜져 있으면 flow_handoff는 묻지 않는다 (승인이 곧 답): $(allowed_of "$F1")"
 grep -q "mcp__porchr__flow_handoff" <<<"$(allowed_of "$G1")" && fail "문을 끄면 flow_handoff는 사용자의 권한 모드를 따른다: $(allowed_of "$G1")"

@@ -127,7 +127,9 @@ impl Hub {
         };
         let cfg = self.flow_config_in(lang)?;
         let template = flow::template(&cfg);
-        Ok(FlowGetResult { flow, max_steps: flow::max_steps(&cfg, &template), template, gate: cfg.gate() })
+        let limit = flow::limit_without_allow(&cfg, &template);
+        let max_steps_without_allow = Some(limit.map_or(porchr_proto::StepLimit::UNLIMITED, porchr_proto::StepLimit::Steps));
+        Ok(FlowGetResult { flow, max_steps_without_allow, max_steps: limit.unwrap_or(0), template, gate: cfg.gate() })
     }
 
     /// `flow.end`: 사용자가 흐름을 끝낸다 (`reopen`이면 다시 연다). 흐름 id(앞부분)나 그 단계 세션으로. 이미 그 상태면 그대로 답한다.
@@ -227,7 +229,7 @@ impl Hub {
             return Err(not_allowed(t!("flow.busy", locale = loc, subs = subs, queued = queued)));
         }
         let template = flow::template(&cfg);
-        let limit = flow::max_steps(&cfg, &template);
+        let limit = flow::limit_without_allow(&cfg, &template);
         let now = crate::now_ms();
         let handoff_id = format!("h{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let (info, result, request, new_tag) = {
@@ -262,11 +264,11 @@ impl Hub {
                 plog!("{}", t!("flow.reopened_log", flow = f.id(), by = "flow.handoff"));
             }
             // 묻지 않는 넘기기는 상한까지만: 넘기기가 끝없이 이어지지 않게 (틀만 정했으면 그 단계 수, 지금까지처럼)
-            if agent && !gated && st.index >= limit {
-                // 어느 설정이 막았나: 틀의 단계 수가 상한이면 틀 (max_steps가 더 커도)
-                return Err(not_allowed(match !template.is_empty() && limit as usize == template.len() {
-                    true => t!("flow.past_template", locale = loc, n = limit),
-                    false => t!("flow.past_limit", locale = loc, index = st.index, n = limit),
+            if let Some(n) = limit.filter(|n| agent && !gated && st.index >= *n) {
+                // 어느 설정이 막았나: 틀의 단계 수가 상한이면 틀 (max_steps_without_allow가 더 커도)
+                return Err(not_allowed(match !template.is_empty() && n as usize == template.len() {
+                    true => t!("flow.past_template", locale = loc, n = n),
+                    false => t!("flow.past_limit", locale = loc, index = st.index, n = n),
                 }));
             }
             let (next_step, next_desc) = flow::next_step(&template, &st.name, st.index, next);
@@ -686,8 +688,9 @@ impl Hub {
             // 틀의 마지막이거나, 문을 껐을 때 묻지 않는 넘기기의 상한에 닿은 단계
             let cfg = self.flow_config();
             let template = flow::template(&cfg);
-            let limit = flow::max_steps(&cfg, &template);
-            let last = !template.is_empty() && to.index as usize >= template.len();
+            let limit = flow::limit_without_allow(&cfg, &template);
+            // 상한이 없으면(사용자가 "unlimited"로 열었다) 틀의 마지막 단계 줄도 두지 않는다: 틀 뒤로도 이어 간다
+            let last = limit.is_some() && !template.is_empty() && to.index as usize >= template.len();
             let note = HandoffNote {
                 flow_id: flow_id.clone(),
                 from_index: st.index,
@@ -699,7 +702,7 @@ impl Hub {
                 gated: h.gated,
                 edited,
                 last,
-                max_steps: (!last && !cfg.gate() && to.index >= limit).then_some(limit),
+                max_steps_without_allow: limit.filter(|n| !last && !cfg.gate() && to.index >= *n),
                 report_path: ev.report_path.clone(),
             };
             let client = h.client.clone().filter(|_| h.by == HandoffBy::User);
@@ -1290,10 +1293,35 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
+    /// 상한 없음 (`max_steps_without_allow = "unlimited"`): 문을 끄면 틀을 정해도 단계 수와 상관없이 에이전트가 묻지 않고 넘기고, 첫 글에
+    /// 멈추라는 줄이 없다
+    #[test]
+    fn gate_off_and_unlimited_never_stops_handing_off() {
+        let (paths, cwd, ad, hub) = setup("[flow]\ngate = false\nmax_steps_without_allow = \"unlimited\"\nsteps = [{ name = \"하나\" }]\n");
+        let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        let mut cur = a.clone();
+        for i in 1..=3u32 {
+            hub.prompt(&cur, "일".into(), &user()).unwrap();
+            let r = handoff(&hub, &cur, "보고", true).unwrap();
+            assert_eq!(r.status, HandoffStatus::Approved, "단계 {i}도 묻지 않고 넘긴다");
+            ad.end_turn(&cur.id, "넘겼다");
+            let next = hub.resolve(&steps(&hub, &a)[i as usize].2).unwrap();
+            let first = ad.sent_to(&next.id)[0].0.clone();
+            assert!(!first.contains("only up to step") && !first.contains("last of the user's flow steps"), "멈추라는 줄이 없다: {first}");
+            assert!(first.contains("call the porchr tool flow_handoff with a report"), "{first}");
+            ad.end_turn(&next.id, "받음");
+            cur = next;
+        }
+        assert_eq!(steps(&hub, &a).iter().map(|s| s.1.as_str()).collect::<Vec<_>>(), ["하나", "Step 2", "Step 3", "Step 4"]);
+        let g = hub.flow_get(None, None, Lang::En).unwrap();
+        assert_eq!(g.max_steps_without_allow, Some(porchr_proto::StepLimit::UNLIMITED));
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
     /// 틀 없이 문을 끄면 묻지 않는 넘기기는 [flow] max_steps 단계까지: 그 단계의 첫 글에 넘기지 말라는 줄, 그 단계의 에이전트는 넘기지 못한다
     #[test]
     fn gate_off_without_a_template_stops_at_max_steps() {
-        let (paths, cwd, ad, hub) = setup("[flow]\ngate = false\nmax_steps = 2\n");
+        let (paths, cwd, ad, hub) = setup("[flow]\ngate = false\nmax_steps_without_allow = 2\n");
         let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         hub.prompt(&a, "요청".into(), &user()).unwrap();
         let r = handoff(&hub, &a, "보고", true).unwrap();
@@ -1301,12 +1329,12 @@ mod tests {
         ad.end_turn(&a.id, "넘겼다");
         let b = hub.resolve(&steps(&hub, &a)[1].2).unwrap();
         let first = ad.sent_to(&b.id)[0].0.clone();
-        assert!(first.contains("- This is step 2, and porchr hands off without asking the user only up to step 2 ([flow] max_steps)"), "{first}");
+        assert!(first.contains("- This is step 2, and porchr hands off without asking the user only up to step 2 ([flow] max_steps_without_allow)"), "{first}");
         assert!(!first.contains("This step:"), "틀이 없으면 할 일 줄이 없다: {first}");
         ad.end_turn(&b.id, "받음");
         hub.prompt(&b, "더".into(), &user()).unwrap();
         let e = handoff(&hub, &b, "더 보고", true).unwrap_err();
-        assert!(e.message.contains("step 2 of the flow") && e.message.contains("[flow] max_steps"), "{}", e.message);
+        assert!(e.message.contains("step 2 of the flow") && e.message.contains("[flow] max_steps_without_allow"), "{}", e.message);
         ad.end_turn(&b.id, "끝");
         // 사용자는 상한 뒤로도 넘긴다, 이름은 Step N
         let r = handoff(&hub, &b, "사용자 보고", false).unwrap();

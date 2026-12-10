@@ -436,7 +436,7 @@ impl Hub {
         }
         let cfg = cfg.flow;
         let template = crate::flow::template(&cfg);
-        let flow = crate::mcp::FlowGuide { max_steps: crate::flow::max_steps(&cfg, &template), template, gate: cfg.gate() };
+        let flow = crate::mcp::FlowGuide { max_steps: crate::flow::limit_without_allow(&cfg, &template), template, gate: cfg.gate() };
         if !sub && flow.gate {
             self.launch_gates.lock().unwrap().insert(launch_id.to_string());
         }

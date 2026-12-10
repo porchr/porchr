@@ -181,11 +181,12 @@ input  = "none"
 
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
-| `gate` | bool | `true` | 단계 main의 에이전트가 `flow_handoff`로 넘기려 하면 사용자에게 묻는다 (그 세션의 권한 요청: 승인 · 보고를 고쳐서 승인 · 거절). `false`면 묻지 않고 넘기고(`max_steps`까지), `flow_handoff`는 사용자의 권한 모드를 따른다 (켜져 있을 때는 묻지 않는 도구에 넣는다: 그 승인이 곧 사용자의 답이다. 켠 채 띄운 claude는 그 뒤 꺼도 묻는다). 사용자가 `porchr handoff`로 넘길 때는 이것과 상관없이 묻지 않는다 |
-| `max_steps` | 정수 (1 이상) | `steps`의 단계 수, 없으면 `10` | `gate = false`일 때 흐름이 묻지 않고 가는 단계 수: 그 단계부터는 에이전트의 `flow_handoff`를 거절하고(오류 글에 이 키 이름), 그 단계의 첫 글이 넘기지 말고 사용자에게 보고하라고 한다. 사용자는 그 뒤로도 넘긴다 (`porchr handoff`, porchr-ui). `max_steps`와 `steps`를 둘 다 적으면 작은 것 |
+| `gate` | bool | `true` | 단계 main의 에이전트가 `flow_handoff`로 넘기려 하면 사용자에게 묻는다 (그 세션의 권한 요청: 승인 · 보고를 고쳐서 승인 · 거절). `false`면 묻지 않고 넘기고(`max_steps_without_allow`까지), `flow_handoff`는 사용자의 권한 모드를 따른다 (켜져 있을 때는 묻지 않는 도구에 넣는다: 그 승인이 곧 사용자의 답이다. 켠 채 띄운 claude는 그 뒤 꺼도 묻는다). 사용자가 `porchr handoff`로 넘길 때는 이것과 상관없이 묻지 않는다 |
+| `max_steps_without_allow` | 정수 (1 이상) 또는 `"unlimited"` | `steps`의 단계 수, 없으면 `10` | `gate = false`일 때 흐름이 묻지 않고 가는 단계 수: 그 단계부터는 에이전트의 `flow_handoff`를 거절하고(오류 글에 이 키 이름), 그 단계의 첫 글이 넘기지 말고 사용자에게 보고하라고 한다. 사용자는 그 뒤로도 넘긴다 (`porchr handoff`, porchr-ui). 수와 `steps`를 둘 다 적으면 작은 것. `"unlimited"`면 상한이 없다 (`steps` 뒤로도): 안내 글이 사용자가 시킨 일이 끝날 때까지 넘기고 끝나면 사용자에게 보고하라고 한다. 문이 켜져 있으면 쓰이지 않는다 |
 | `steps` | `{ name, desc }`의 목록 | 없음 | 고정 흐름 틀: 흐름마다 같은 단계로 가고 싶을 때의 단계 이름과 차례. 넘길 때 다음 단계 이름을 주지 않으면 지금 단계의 다음 이름을 붙인다 (틀이 끝나면 "Step N"). `desc`는 그 단계 main의 첫 글에 "This step: …"로 들어간다. 안내 글에도 단계 나누는 기준 대신 이 단계들이 들어간다 |
 
 - `steps`가 없으면 단계 이름은 넘길 때 준 이름(`next_step`, `porchr handoff --next`), 없으면 "Step N"(`lang`과 상관없이 영어: 단계 이름은 porchr가 Claude에게 주는 글에 들어간다)이다. 안내 글은 흐름을 시작할 때 단계와 멈출 곳을 사용자와 정하고, 확인할 수 있는 결과와 사람이 정할 곳으로 나누라고 하고, 단계 크기는 맥락 창의 절반쯤을 짐작으로 준다.
+- **늘 묻지 않고 넘기기:** `gate = false`와 `max_steps_without_allow = "unlimited"`면 에이전트들이 한 단계가 사용자에게 보고할 때까지 단계를 이어 간다. 문을 끄면 `flow_handoff`는 사용자의 권한 모드를 따르니 Claude의 bypass 권한 모드면 흐름에서 묻는 것이 없다. porchr는 그런 흐름을 스스로 멈추지 않는다: 멈추려면 흐름을 끝내거나(아래) 턴을 멈춘다.
 - 흐름은 사용자가 끝낸다 (`porchr flow end <흐름이나 세션>`, porchr-ui 흐름 보기의 Ctrl+E): 끝으로 보이고, 그 흐름의 에이전트는 더 넘기지 못한다 (묻지 않고 거절). 사용자는 그 흐름에서 넘길 수 있고 넘기면 다시 열린다. `porchr flow end --reopen`으로도 다시 연다.
 - 흐름의 원본은 상태 폴더의 `flows/<id>/`(`flow.json`, 단계마다 보고 `NN-이름.md`)다. 승인하기 전에 보고 파일을 고치면 고친 글이 다음 단계로 간다.
 
@@ -486,8 +487,8 @@ max_running_subs = 2
 [flow]
 # 에이전트가 넘길 때 사용자에게 묻는다 (false면 묻지 않고 넘긴다)
 gate = true
-# gate = false일 때 흐름이 묻지 않고 가는 단계 수 (기본: steps의 단계 수, 없으면 10)
-max_steps = 6
+# gate = false일 때 흐름이 묻지 않고 가는 단계 수 (기본: steps의 단계 수, 없으면 10, "unlimited"면 상한 없음)
+max_steps_without_allow = 6
 # 고정 흐름 틀 (기본: 없음. 단계 이름은 넘길 때 주거나 "Step N")
 steps = [{ name = "조사", desc = "Find what exists and write it down." }, { name = "구현" }, { name = "검토" }]
 ```

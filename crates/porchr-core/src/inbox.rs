@@ -76,9 +76,10 @@ pub struct HandoffNote {
     /// 이 단계가 흐름 틀(설정 `[flow] steps`)의 마지막이거나 그 뒤다 (끝나면 넘기지 말고 사용자에게 보고하라고 쓴다)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub last: bool,
-    /// 이 단계가 묻지 않는 넘기기의 상한(설정 `[flow] max_steps`, 문을 껐을 때)에 닿았다: 그 상한 (끝나면 넘기지 말고 사용자에게 보고하라고 쓴다)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_steps: Option<u32>,
+    /// 이 단계가 묻지 않는 넘기기의 상한(설정 `[flow] max_steps_without_allow`, 문을 껐을 때)에 닿았다: 그 상한 (끝나면 넘기지 말고
+    /// 사용자에게 보고하라고 쓴다)
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "maxSteps")]
+    pub max_steps_without_allow: Option<u32>,
     pub report_path: String,
 }
 
@@ -376,10 +377,10 @@ The previous step {} \"{}\" (session {id}{at}) ended with the report below, {who
     }
     out.push_str(&format!("- The report is also saved at {}\n", h.report_path));
     // 틀의 마지막 단계나 묻지 않는 넘기기의 상한이면 넘기지 말고 사용자에게 (넘기기가 끝없이 이어지지 않게)
-    match (h.last, h.max_steps) {
+    match (h.last, h.max_steps_without_allow) {
         (true, _) => out.push_str("- This is the last of the user's flow steps: when it is done, report to the user instead of handing off (call flow_handoff only if the user asks for another step)\n"),
         (false, Some(n)) => out.push_str(&format!(
-            "- This is step {}, and porchr hands off without asking the user only up to step {n} ([flow] max_steps): when it is done, report to the user instead of handing off (the user can hand it off from porchr)\n",
+            "- This is step {}, and porchr hands off without asking the user only up to step {n} ([flow] max_steps_without_allow): when it is done, report to the user instead of handing off (the user can hand it off from porchr)\n",
             h.to_index
         )),
         (false, None) => out.push_str("- When this step is done, call the porchr tool flow_handoff with a report for the next step\n"),
@@ -490,7 +491,7 @@ mod tests {
             gated: true,
             edited: false,
             last: false,
-            max_steps: None,
+            max_steps_without_allow: None,
             report_path: "/s/flows/f/01-요청-파악.md".into(),
         };
         let h = Letter { handoff: Some(note.clone()), ..Letter::new(Some("s1".into()), None, SessionMessageKind::Handoff, "# 보고\n- 남은 것".into()) };
@@ -508,9 +509,9 @@ mod tests {
         let f = frame(&[last], |_| None);
         assert!(f.contains("the last of the user's flow steps") && !f.contains("call the porchr tool flow_handoff with a report"), "{f}");
         // 묻지 않는 넘기기의 상한에 닿은 단계
-        let limit = Letter { handoff: Some(HandoffNote { max_steps: Some(2), ..note }), ..h.clone() };
+        let limit = Letter { handoff: Some(HandoffNote { max_steps_without_allow: Some(2), ..note }), ..h.clone() };
         let f = frame(&[limit], |_| None);
-        assert!(f.contains("- This is step 2, and porchr hands off without asking the user only up to step 2 ([flow] max_steps): when it is done, report to the user"), "{f}");
+        assert!(f.contains("- This is step 2, and porchr hands off without asking the user only up to step 2 ([flow] max_steps_without_allow): when it is done, report to the user"), "{f}");
         assert!(!f.contains("call the porchr tool flow_handoff with a report"), "{f}");
         // 같이 온 다른 글은 뒤에 보통 틀로
         let f = frame(&[h, letter(Some("x"), "덧붙임")], |_| None);

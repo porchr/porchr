@@ -1339,7 +1339,7 @@ flow_py "$F1" 'assert "endedTs" not in f and f["steps"][4]["name"] == "Step 5", 
 pass "흐름: porchr flow end로 끝내면 끝 표시, 에이전트는 넘기지 못한다, --reopen·사용자가 넘기면 다시 열린다"
 
 # ⑦ 문을 끄면(설정 [flow] gate = false) 묻지 않고 넘긴다. 묻지 않는 도구 목록은 문이 켜졌을 때만 flow_handoff를 넣는다
-printf "$KO"'[flow]\ngate = false\nmax_steps = 2\n' > "$PORCHR_CONFIG"
+printf "$KO"'[flow]\ngate = false\nmax_steps_without_allow = 2\n' > "$PORCHR_CONFIG"
 script flowg.g0.0 '{"calls":[{"name":"flow_handoff","arguments":{"report":"문 없는 보고"}}],"reply":"넘겼다"}'
 script flowg.g1.0 '{"calls":[{"name":"flow_handoff","arguments":{"report":"상한 넘어 보고"}}],"reply":"받았다"}'
 G1="$("$BIN" new --cwd "$SANDBOX/flowg")"
@@ -1348,18 +1348,25 @@ G1="$("$BIN" new --cwd "$SANDBOX/flowg")"
 wait_for '[ "$(step_sessions "$G1" | wc -w | tr -d " ")" = 2 ]' || fail "문을 끄면 바로 넘긴다"
 G2="$(step_sessions "$G1" | cut -d' ' -f2)"
 wait_for '[ "$(turns_of "$G2")" = 1 ]' || fail "둘째 단계가 첫 턴을 연다"
-prompts_of flowg | sed -n 2p | grep -q 'only up to step 2 (\[flow\] max_steps)' || fail "상한에 닿는 단계의 첫 글에 넘기지 말고 보고하라는 줄: $(prompts_of flowg | sed -n 2p)"
+prompts_of flowg | sed -n 2p | grep -q 'only up to step 2 (\[flow\] max_steps_without_allow)' || fail "상한에 닿는 단계의 첫 글에 넘기지 말고 보고하라는 줄: $(prompts_of flowg | sed -n 2p)"
 mcp_of flowg flow_handoff | sed -n 2p | grep -q '"isError": true' || fail "상한(max_steps)에 닿으면 묻지 않고 넘기지 않는다: $(mcp_of flowg flow_handoff)"
-mcp_of flowg flow_handoff | sed -n 2p | grep -q 'max_steps' || fail "거절 글에 설정 이름: $(mcp_of flowg flow_handoff)"
+mcp_of flowg flow_handoff | sed -n 2p | grep -q 'max_steps_without_allow' || fail "거절 글에 설정 이름: $(mcp_of flowg flow_handoff)"
 sleep 0.3
 [ "$(step_sessions "$G1" | wc -w | tr -d " ")" = 2 ] || fail "상한에서는 다음 단계가 생기지 않는다: $(step_sessions "$G1")"
+# 상한 없음 ("unlimited"): 같은 단계의 에이전트가 이제 묻지 않고 넘긴다 (설정은 넘길 때 읽는다)
+printf "$KO"'[flow]\ngate = false\nmax_steps_without_allow = "unlimited"\n' > "$PORCHR_CONFIG"
+script flowg.g1.1 '{"calls":[{"name":"flow_handoff","arguments":{"report":"상한 없이 넘기는 보고"}}],"reply":"넘겼다"}'
+script flowg.g2.0 '{"reply":"셋째 단계"}'
+"$BIN" prompt "$G2" "상한 없이 넘겨" --wait > /dev/null
+wait_for '[ "$(step_sessions "$G1" | wc -w | tr -d " ")" = 3 ]' || fail "unlimited면 상한 뒤로도 묻지 않고 넘긴다: $(mcp_of flowg flow_handoff | tail -1)"
+prompts_of flowg | tail -1 | grep -q 'only up to step' && fail "상한이 없으면 첫 글에 멈추라는 줄이 없다: $(prompts_of flowg | tail -1)"
 allowed_of() { "$BIN" events "$1" | grep '"kind":"agent_launch"' | head -1 | python3 -I -c 'import json,sys; l=json.loads(sys.stdin.readline())["payload"]; print([a for g in l["args"] if g["group"]=="allowed_tools" for a in g["args"]][1])'; }
 grep -q "mcp__porchr__flow_handoff" <<<"$(allowed_of "$F1")" || fail "문이 켜져 있으면 flow_handoff는 묻지 않는다 (승인이 곧 답): $(allowed_of "$F1")"
 grep -q "mcp__porchr__flow_handoff" <<<"$(allowed_of "$G1")" && fail "문을 끄면 flow_handoff는 사용자의 권한 모드를 따른다: $(allowed_of "$G1")"
 printf "$KO" > "$PORCHR_CONFIG"
 "$BIN" stop > /dev/null
 unset PORCHR_FAKE_SCRIPT_DIR PORCHR_FAKE_PROMPT_LOG PORCHR_FAKE_MCP_LOG
-pass "흐름: 문을 끄면 묻지 않고 넘긴다 ([flow] max_steps 단계까지), 묻지 않는 도구에는 문이 켜졌을 때만 flow_handoff"
+pass "흐름: 문을 끄면 묻지 않고 넘긴다 ([flow] max_steps_without_allow 단계까지, unlimited면 상한 없이), 묻지 않는 도구에는 문이 켜졌을 때만 flow_handoff"
 
 # 사용량 한도 자동 이어 가기 (porchr#1): 가짜 claude가 처음 몇 턴을 한도로 끝낸다 (PORCHR_FAKE_LIMIT) → 코어가 한도가
 # 풀리길 기다렸다가 Claude Code 터미널과 같은 글로 이어 간다 (보낸 이 porchr). 잇달아 3번까지, 24시간 넘게 남으면 기다리지 않는다,

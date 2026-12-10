@@ -37,7 +37,7 @@ impl FlowInfo {
 pub struct FlowStepInfo {
     /// 단계 번호 (1부터)
     pub index: u32,
-    /// 단계 이름 (넘길 때 붙인다: 기본 틀이나 `[flow] steps`의 이름, 또는 넘기는 쪽이 준 이름)
+    /// 단계 이름 (넘길 때 붙인다: 넘기는 쪽이 준 이름, 없으면 설정 `[flow] steps`의 차례, 그것도 없으면 "Step N")
     pub name: String,
     /// 이 단계의 main 세션 (지웠으면 목록에 없다)
     pub session_id: String,
@@ -125,7 +125,7 @@ pub struct FlowHandoff {
     pub report_path: String,
 }
 
-/// 흐름 틀의 단계 하나 (기본 틀이나 설정 `[flow] steps`)
+/// 흐름 틀의 단계 하나 (설정 `[flow] steps`)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FlowTemplateStep {

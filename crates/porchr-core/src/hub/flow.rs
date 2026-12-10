@@ -226,7 +226,6 @@ impl Hub {
         if subs > 0 || queued > 0 {
             return Err(not_allowed(t!("flow.busy", locale = loc, subs = subs, queued = queued)));
         }
-        let names = porchr_client::lang::current();
         let template = flow::template(&cfg);
         let limit = flow::max_steps(&cfg, &template);
         let now = crate::now_ms();
@@ -238,7 +237,7 @@ impl Hub {
                 Some(id) => flows.map[id].clone(),
                 None => {
                     let mut f = Flow::new(&flows.root, s.cwd.clone(), now);
-                    let name = flow::first_name(&template, step, names);
+                    let name = flow::first_name(&template, step);
                     f.file.steps.push(StepRec { index: 1, name, session_id: s.id.clone(), started_ts: now, earlier_sessions: vec![], report: None, handoff: None });
                     f
                 }
@@ -264,12 +263,13 @@ impl Hub {
             }
             // 묻지 않는 넘기기는 상한까지만: 넘기기가 끝없이 이어지지 않게 (틀만 정했으면 그 단계 수, 지금까지처럼)
             if agent && !gated && st.index >= limit {
-                return Err(not_allowed(match cfg.max_steps.is_none() && !template.is_empty() {
+                // 어느 설정이 막았나: 틀의 단계 수가 상한이면 틀 (max_steps가 더 커도)
+                return Err(not_allowed(match !template.is_empty() && limit as usize == template.len() {
                     true => t!("flow.past_template", locale = loc, n = limit),
                     false => t!("flow.past_limit", locale = loc, index = st.index, n = limit),
                 }));
             }
-            let (next_step, next_desc) = flow::next_step(&template, &st.name, st.index, next, names);
+            let (next_step, next_desc) = flow::next_step(&template, &st.name, st.index, next);
             let file_name = flow::report_file_name(st.index, &st.name);
             let path = f.dir.join(&file_name);
             let discard = |f: &Flow| {
@@ -927,7 +927,7 @@ mod tests {
         let a = hub.create_with_spec("claude", cwd.to_str().unwrap(), Some("auto".into()), Some("opus".into()), None, None).unwrap();
         hub.prompt(&a, "요청".into(), &user()).unwrap();
         let r = hub.flow_handoff(&a, "# 보고\n그대로".into(), None, None, true, None, &user(), Lang::En).unwrap();
-        assert_eq!((r.status, r.from.index, r.from.name.as_str(), r.next.index, r.next.name.as_str()), (HandoffStatus::Awaiting, 1, "단계 1", 2, "단계 2"));
+        assert_eq!((r.status, r.from.index, r.from.name.as_str(), r.next.index, r.next.name.as_str()), (HandoffStatus::Awaiting, 1, "Step 1", 2, "Step 2"));
         assert_eq!(a.state(), SessionState::AwaitingPermission, "문은 그 세션의 답 대기");
         assert_eq!(std::fs::read_to_string(&r.report_path).unwrap(), "# 보고\n그대로", "보고 파일은 그대로");
         assert_eq!(a.info().flow_step, Some(1), "청하면 첫 단계가 된다");
@@ -943,14 +943,14 @@ mod tests {
         assert_eq!(steps(&hub, &a).len(), 1, "턴이 끝나기 전에는 다음 단계를 띄우지 않는다");
         ad.end_turn(&a.id, "넘겼다");
         let st = steps(&hub, &a);
-        assert_eq!(st.iter().map(|(i, n, _)| (*i, n.as_str())).collect::<Vec<_>>(), [(1, "단계 1"), (2, "단계 2")]);
+        assert_eq!(st.iter().map(|(i, n, _)| (*i, n.as_str())).collect::<Vec<_>>(), [(1, "Step 1"), (2, "Step 2")]);
         let b = hub.resolve(&st[1].2).unwrap();
         assert_eq!((b.cwd.clone(), b.parent_id(), b.permission_mode().0.as_deref()), (a.cwd.clone(), None, Some("auto")), "같은 폴더의 main, 앞 단계의 권한 모드");
         let m = store::read_meta(b.dir()).unwrap();
         assert_eq!((m.title.as_deref(), m.title_source), (None, None), "보고의 첫 줄은 이름이 되지 않는다 (CLI 제목만)");
         assert!(m.origins_filled && m.adopted_from.is_none(), "새 대화: 출처가 없다는 것까지 적었다 (porchr#10)");
         assert_eq!((m.model.as_deref(), m.model_origin, m.spec_decided), (Some("opus"), Some(porchr_proto::ValueOrigin::Session), Some(true)), "앞 단계의 agent spec");
-        assert_eq!((b.info().flow_step, b.info().flow_step_name.as_deref()), (Some(2), Some("단계 2")));
+        assert_eq!((b.info().flow_step, b.info().flow_step_name.as_deref()), (Some(2), Some("Step 2")));
         let sent = ad.sent_to(&b.id);
         assert_eq!(sent.len(), 1, "다음 main은 보고로 첫 턴을 연다");
         assert!(sent[0].0.starts_with("[porchr] Flow handoff") && sent[0].0.contains("\n# 보고\n그대로\n--- end ---"), "{}", sent[0].0);
@@ -978,7 +978,7 @@ mod tests {
         // 코어를 다시 띄워도 흐름이 남는다
         drop(hub);
         let hub = Hub::load(paths.clone(), vec![Arc::new(Agent::default())], Arc::new(crate::index::NoIndex)).unwrap();
-        assert_eq!(hub.resolve(&b.id).unwrap().info().flow_step_name.as_deref(), Some("단계 2"));
+        assert_eq!(hub.resolve(&b.id).unwrap().info().flow_step_name.as_deref(), Some("Step 2"));
         assert_eq!(hub.flow_list().len(), 1);
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
@@ -1115,7 +1115,7 @@ mod tests {
         ad.sink(&b.id).conversation(&new_id, Some("clear"));
         ad.end_turn(&b.id, "");
         let c = hub.resolve(&new_id).unwrap();
-        assert_eq!((c.info().flow_step, c.info().flow_step_name.as_deref()), (Some(2), Some("단계 2")), "갈린 새 세션이 단계를 잇는다");
+        assert_eq!((c.info().flow_step, c.info().flow_step_name.as_deref()), (Some(2), Some("Step 2")), "갈린 새 세션이 단계를 잇는다");
         let f = hub.flow_list().remove(0);
         assert_eq!((f.steps[1].session_id.as_str(), f.steps[1].earlier_session_ids.clone()), (new_id.as_str(), vec![b.id.clone()]));
         assert!(handoff(&hub, &b, "옛 세션에서", false).unwrap_err().message.contains(&new_id), "앞 세션은 넘기지 못한다");
@@ -1297,20 +1297,20 @@ mod tests {
         let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         hub.prompt(&a, "요청".into(), &user()).unwrap();
         let r = handoff(&hub, &a, "보고", true).unwrap();
-        assert_eq!((r.status, r.from.name.as_str(), r.next.name.as_str()), (HandoffStatus::Approved, "단계 1", "단계 2"));
+        assert_eq!((r.status, r.from.name.as_str(), r.next.name.as_str()), (HandoffStatus::Approved, "Step 1", "Step 2"));
         ad.end_turn(&a.id, "넘겼다");
         let b = hub.resolve(&steps(&hub, &a)[1].2).unwrap();
         let first = ad.sent_to(&b.id)[0].0.clone();
-        assert!(first.contains("- This is step 2, the last one porchr hands off without asking the user (the user's limit, [flow] max_steps = 2)"), "{first}");
+        assert!(first.contains("- This is step 2, and porchr hands off without asking the user only up to step 2 ([flow] max_steps)"), "{first}");
         assert!(!first.contains("This step:"), "틀이 없으면 할 일 줄이 없다: {first}");
         ad.end_turn(&b.id, "받음");
         hub.prompt(&b, "더".into(), &user()).unwrap();
         let e = handoff(&hub, &b, "더 보고", true).unwrap_err();
         assert!(e.message.contains("step 2 of the flow") && e.message.contains("[flow] max_steps"), "{}", e.message);
         ad.end_turn(&b.id, "끝");
-        // 사용자는 상한 뒤로도 넘긴다, 이름은 단계 N
+        // 사용자는 상한 뒤로도 넘긴다, 이름은 Step N
         let r = handoff(&hub, &b, "사용자 보고", false).unwrap();
-        assert_eq!((r.status, r.next.name.as_str()), (HandoffStatus::Done, "단계 3"));
+        assert_eq!((r.status, r.next.name.as_str()), (HandoffStatus::Done, "Step 3"));
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 }

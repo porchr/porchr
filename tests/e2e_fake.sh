@@ -1233,7 +1233,7 @@ grep "^$F1 " <<<"$("$BIN" ls)" | grep -q "권한대기=1" || fail "승인 질문
 "$BIN" events "$F1" | grep '"kind":"permission_request"' | grep -q '"requestId":"porchr-flow-' || fail "코어가 낸 질문은 porchr-flow- 요청: $("$BIN" events "$F1" | grep permission_request)"
 FD="$(flow_dir "$F1")"
 [ -d "$FD" ] || fail "넘기기를 청하면 흐름 폴더가 생긴다: $(ls "$TMP/state/flows" 2>&1)"
-[ "$(cat "$FD/01-단계-1.md")" = "$(printf '# 요청 파악 보고\n- 목표: 흐름 시험\n- 남은 것: 분석')" ] || fail "보고 파일은 에이전트가 쓴 보고 그대로: $(cat "$FD"/01-*.md 2>&1)"
+[ "$(cat "$FD/01-Step-1.md")" = "$(printf '# 요청 파악 보고\n- 목표: 흐름 시험\n- 남은 것: 분석')" ] || fail "보고 파일은 에이전트가 쓴 보고 그대로: $(cat "$FD"/01-*.md 2>&1)"
 answer allow "$F1" || fail "승인"
 wait "$P"
 mcp_of flow flow_handoff | head -1 | grep -q 'approved' || fail "승인하면 도구 결과가 그렇다고: $(mcp_of flow flow_handoff)"
@@ -1241,21 +1241,21 @@ wait_for '[ "$(step_sessions "$F1" | wc -w | tr -d " ")" = 2 ]' || fail "승인�
 F2="$(step_sessions "$F1" | cut -d' ' -f2)"
 [ "$(meta_of "$F2" cwd)" = "$(meta_of "$F1" cwd)" ] || fail "다음 main은 같은 폴더"
 [ -z "$(meta_of "$F2" parentSessionId)" ] || fail "다음 단계는 main (sub가 아니다)"
-flow_py "$F1" 'assert [s["name"] for s in f["steps"]] == ["단계 1", "단계 2"], f; assert f["steps"][0]["handoff"]["state"] == "done", f' || fail "흐름 파일: 단계 이름(틀이 없으면 단계 N)과 넘김 상태: $(cat "$FD/flow.json")"
+flow_py "$F1" 'assert [s["name"] for s in f["steps"]] == ["Step 1", "Step 2"], f; assert f["steps"][0]["handoff"]["state"] == "done", f' || fail "흐름 파일: 단계 이름(틀이 없으면 Step N, 영어 하나)과 넘김 상태: $(cat "$FD/flow.json")"
 wait_for '[ "$(turns_of "$F2")" = 1 ]' || fail "다음 main은 보고로 첫 턴을 연다"
 prompts_of flow | sed -n 2p | grep -q 'Flow handoff' || fail "다음 main이 받은 첫 글에 porchr의 틀: $(prompts_of flow)"
 prompts_of flow | sed -n 2p | grep -qF '# 요청 파악 보고\n- 목표: 흐름 시험\n- 남은 것: 분석' || fail "다음 main이 받은 첫 글에 보고 그대로: $(prompts_of flow)"
-prompts_of flow | sed -n 2p | grep -q 'step 2 \\"단계 2\\"' || fail "틀에 이 단계의 번호·이름: $(prompts_of flow)"
+prompts_of flow | sed -n 2p | grep -q 'step 2 \\"Step 2\\"' || fail "틀에 이 단계의 번호·이름: $(prompts_of flow)"
 prompts_of flow | sed -n 2p | grep -q 'This step:\|last step' && fail "틀이 없으면 할 일 줄·마지막 단계 줄이 없다: $(prompts_of flow | sed -n 2p)"
 [ "$(events_kinds "$F2" | cut -d' ' -f1)" = flow_handoff ] || fail "다음 세션 맨 앞에 이어짐 이벤트: $(events_kinds "$F2")"
 # session_renamed는 뺀다: 첫 질문을 보낼 때 물은 세션 제목의 답은 언제 와도 된다
 python3 -I -c 'import sys; k=[x for x in sys.argv[1].split() if x != "session_renamed"]; assert k[-1] == "flow_handoff" and max(i for i,x in enumerate(k) if x == "turn_ended") < k.index("flow_handoff"), k' "$(events_kinds "$F1")" || fail "앞 세션은 턴 끝 뒤에 이어짐 이벤트: $(events_kinds "$F1")"
 "$BIN" events "$F2" | grep '"kind":"session_message"' | grep -q '"fromSessionId":"'"$F1"'","kind":"handoff"' || fail "다음 main 기록에 받은 보고 이벤트: $("$BIN" events "$F2" | grep session_message)"
 grep '"dir":"in"' "$TMP/state/sessions/$F2/raw.jsonl" | grep '"type":"user"' | head -1 | grep -q '"by":"agent","fromSession":"'"$F1"'"' || fail "원본의 보낸 이는 앞 단계의 에이전트"
-grep "^$F2 " <<<"$("$BIN" ls)" | grep -q "단계=2(단계 2)" || fail "ls에 흐름의 단계: $("$BIN" ls)"
-OUT="$("$BIN" flow ls)"; grep -q "2\. 단계 2" <<<"$OUT" || fail "porchr flow ls: $OUT"
+grep "^$F2 " <<<"$("$BIN" ls)" | grep -q "단계=2(Step 2)" || fail "ls에 흐름의 단계: $("$BIN" ls)"
+OUT="$("$BIN" flow ls)"; grep -q "2\. Step 2" <<<"$OUT" || fail "porchr flow ls: $OUT"
 # 출력을 받아 두고 본다 (pipefail에서 grep -q가 먼저 닫으면 porchr가 SIGPIPE로 끝난다)
-OUT="$("$BIN" events "$F1" --text)"; grep -q '\[흐름\] 단계 1 "단계 1"' <<<"$OUT" || fail "events --text에 넘김 줄: $(tail -3 <<<"$OUT")"
+OUT="$("$BIN" events "$F1" --text)"; grep -q '\[흐름\] 단계 1 "Step 1"' <<<"$OUT" || fail "events --text에 넘김 줄: $(tail -3 <<<"$OUT")"
 pass "흐름: flow_handoff → 승인(코어가 내는 질문) → 턴 끝 뒤 같은 폴더의 다음 main, 첫 글은 틀 + 보고 그대로, 흐름 파일·보고 파일"
 
 # ② 거절하면 그 턴이 이어진다 (도구 결과로 거절과 까닭), 다음 단계는 생기지 않는다
@@ -1279,22 +1279,22 @@ script flow.g2.0 '{"reply":"셋째 단계"}'
 "$BIN" prompt "$F2" "다시 넘겨" --wait > /dev/null &
 P=$!
 wait_state "$F2" awaiting_permission || fail "셋째 넘기기도 승인을 기다린다"
-[ "$(cat "$FD/02-단계-2.md")" = "분석 보고 v2" ] || fail "보고 파일: $(cat "$FD"/02-*.md 2>&1)"
-printf '분석 보고 v2\n\n사용자가 고친 줄' > "$FD/02-단계-2.md"
+[ "$(cat "$FD/02-Step-2.md")" = "분석 보고 v2" ] || fail "보고 파일: $(cat "$FD"/02-*.md 2>&1)"
+printf '분석 보고 v2\n\n사용자가 고친 줄' > "$FD/02-Step-2.md"
 answer allow "$F2" || fail "고쳐서 승인"
 wait "$P"
 wait_for '[ "$(step_sessions "$F1" | wc -w | tr -d " ")" = 3 ]' || fail "고쳐서 승인해도 다음 단계: $(cat "$FD/flow.json")"
 F3="$(step_sessions "$F1" | cut -d' ' -f3)"
 wait_for '[ "$(turns_of "$F3")" = 1 ]' || fail "셋째 단계가 첫 턴을 연다"
 prompts_of flow | tail -1 | grep -qF '분석 보고 v2\n\n사용자가 고친 줄' || fail "다음 main은 고친 보고를 받는다: $(prompts_of flow | tail -1)"
-flow_py "$F1" 'assert f["steps"][1]["handoff"]["edited"] is True and f["steps"][2]["name"] == "단계 3", f' || fail "흐름 파일에 고쳤다는 표시, 다음 단계 이름: $(cat "$FD/flow.json")"
+flow_py "$F1" 'assert f["steps"][1]["handoff"]["edited"] is True and f["steps"][2]["name"] == "Step 3", f' || fail "흐름 파일에 고쳤다는 표시, 다음 단계 이름: $(cat "$FD/flow.json")"
 pass "흐름: 보고 파일을 고쳐서 승인하면 다음 main은 고친 보고를 받는다"
 
 # ④ 코어를 다시 띄워도 흐름이 남는다
 "$BIN" stop > /dev/null
-OUT="$("$BIN" flow ls)"; grep -q "3\. 단계 3" <<<"$OUT" || fail "다시 띄워도 흐름이 남는다: $OUT"
+OUT="$("$BIN" flow ls)"; grep -q "3\. Step 3" <<<"$OUT" || fail "다시 띄워도 흐름이 남는다: $OUT"
 grep "^$F3 " <<<"$("$BIN" ls)" | grep -q "단계=3" || fail "다시 띄워도 세션의 단계: $("$BIN" ls)"
-OUT="$("$BIN" flow show "$F2")"; grep -q "02-단계-2.md" <<<"$OUT" || fail "porchr flow show (세션으로 찾기)에 보고 파일: $OUT"
+OUT="$("$BIN" flow show "$F2")"; grep -q "02-Step-2.md" <<<"$OUT" || fail "porchr flow show (세션으로 찾기)에 보고 파일: $OUT"
 pass "흐름: 흐름 파일이 원본이라 코어를 다시 띄워도 남는다 (flow ls·show, ls의 단계)"
 
 # ⑤ sub는 넘기지 못한다 (도구가 없고, 코어도 거절한다)
@@ -1335,7 +1335,7 @@ flow_py "$F1" 'assert "endedTs" not in f, f' || fail "다시 열면 끝난 시�
 script flow.g4.0 '{"reply":"다섯째 단계"}'
 "$BIN" handoff "$F4" "끝낸 뒤 사용자가 넘긴 보고" > /dev/null || fail "끝난 흐름도 사용자는 넘긴다"
 wait_for '[ "$(step_sessions "$F1" | wc -w | tr -d " ")" = 5 ]' || fail "사용자가 넘기면 다시 열리고 다음 단계: $(cat "$FD/flow.json")"
-flow_py "$F1" 'assert "endedTs" not in f and f["steps"][4]["name"] == "단계 5", f' || fail "사용자가 넘기면 끝 표시가 없어진다: $(cat "$FD/flow.json")"
+flow_py "$F1" 'assert "endedTs" not in f and f["steps"][4]["name"] == "Step 5", f' || fail "사용자가 넘기면 끝 표시가 없어진다: $(cat "$FD/flow.json")"
 pass "흐름: porchr flow end로 끝내면 끝 표시, 에이전트는 넘기지 못한다, --reopen·사용자가 넘기면 다시 열린다"
 
 # ⑦ 문을 끄면(설정 [flow] gate = false) 묻지 않고 넘긴다. 묻지 않는 도구 목록은 문이 켜졌을 때만 flow_handoff를 넣는다
@@ -1348,7 +1348,7 @@ G1="$("$BIN" new --cwd "$SANDBOX/flowg")"
 wait_for '[ "$(step_sessions "$G1" | wc -w | tr -d " ")" = 2 ]' || fail "문을 끄면 바로 넘긴다"
 G2="$(step_sessions "$G1" | cut -d' ' -f2)"
 wait_for '[ "$(turns_of "$G2")" = 1 ]' || fail "둘째 단계가 첫 턴을 연다"
-prompts_of flowg | sed -n 2p | grep -q 'max_steps = 2' || fail "상한에 닿는 단계의 첫 글에 넘기지 말고 보고하라는 줄: $(prompts_of flowg | sed -n 2p)"
+prompts_of flowg | sed -n 2p | grep -q 'only up to step 2 (\[flow\] max_steps)' || fail "상한에 닿는 단계의 첫 글에 넘기지 말고 보고하라는 줄: $(prompts_of flowg | sed -n 2p)"
 mcp_of flowg flow_handoff | sed -n 2p | grep -q '"isError": true' || fail "상한(max_steps)에 닿으면 묻지 않고 넘기지 않는다: $(mcp_of flowg flow_handoff)"
 mcp_of flowg flow_handoff | sed -n 2p | grep -q 'max_steps' || fail "거절 글에 설정 이름: $(mcp_of flowg flow_handoff)"
 sleep 0.3
@@ -1485,6 +1485,7 @@ sleep 2
 [ "$(turns_of "$LC")" = 2 ] || fail "모델을 부른 턴 뒤에는 이어 가지 않는다: $(autos "$LC") 턴 $(turns_of "$LC")"
 [ "$(autos "$LC")" = "waiting stopped:agent_started" ] || fail "모델을 부른 스스로 연 턴은 기다리기를 그만둔다: $(autos "$LC")"
 pass "자동 이어 가기: 스스로 연 턴이 모델을 부르지 않고 끝나면 기다리기를 잇는다, 부르면 그만둔다 (porchr#45)"
+export PORCHR_TEST_AUTO_CONTINUE_DELAY_MS=600000
 # ⑤ 끄기: porchr 설정이 먼저, 없으면 Claude Code 설정 autoContinueAtUsageLimit (프로젝트 파일의 false도 끈다)
 "$BIN" stop > /dev/null
 export PORCHR_FAKE_LIMIT='{"times": 1, "resets_in": 1, "settings": {"autoContinueAtUsageLimit": false}}'

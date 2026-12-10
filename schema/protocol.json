@@ -2954,6 +2954,11 @@
         },
         {
           "type": "string",
+          "const": "handed_off",
+          "description": "이 세션은 흐름의 다음 단계로 넘겼다 (다음 단계가 일을 잇는다)"
+        },
+        {
+          "type": "string",
           "const": "slept",
           "description": "컴퓨터가 잠들어 이어 갈 시각보다 30분 넘게 늦었다 (사용자가 글을 보내야 이어 간다)"
         },
@@ -5850,7 +5855,7 @@
         },
         "name": {
           "type": "string",
-          "description": "단계 이름 (넘길 때 붙인다: 기본 틀이나 `[flow] steps`의 이름, 또는 넘기는 쪽이 준 이름)"
+          "description": "단계 이름 (넘길 때 붙인다: 넘기는 쪽이 준 이름, 없으면 설정 `[flow] steps`의 차례, 그것도 없으면 \"Step N\")"
         },
         "sessionId": {
           "type": "string",
@@ -6048,7 +6053,7 @@
       "required": [
         "name"
       ],
-      "description": "흐름 틀의 단계 하나 (기본 틀이나 설정 `[flow] steps`)"
+      "description": "흐름 틀의 단계 하나 (설정 `[flow] steps`)"
     },
     "FlowHandoffParams": {
       "type": "object",

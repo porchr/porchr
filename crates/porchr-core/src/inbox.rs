@@ -379,7 +379,7 @@ The previous step {} \"{}\" (session {id}{at}) ended with the report below, {who
     match (h.last, h.max_steps) {
         (true, _) => out.push_str("- This is the last of the user's flow steps: when it is done, report to the user instead of handing off (call flow_handoff only if the user asks for another step)\n"),
         (false, Some(n)) => out.push_str(&format!(
-            "- This is step {}, the last one porchr hands off without asking the user (the user's limit, [flow] max_steps = {n}): when it is done, report to the user instead of handing off (the user can hand it off from porchr)\n",
+            "- This is step {}, and porchr hands off without asking the user only up to step {n} ([flow] max_steps): when it is done, report to the user instead of handing off (the user can hand it off from porchr)\n",
             h.to_index
         )),
         (false, None) => out.push_str("- When this step is done, call the porchr tool flow_handoff with a report for the next step\n"),
@@ -510,7 +510,7 @@ mod tests {
         // 묻지 않는 넘기기의 상한에 닿은 단계
         let limit = Letter { handoff: Some(HandoffNote { max_steps: Some(2), ..note }), ..h.clone() };
         let f = frame(&[limit], |_| None);
-        assert!(f.contains("- This is step 2, the last one porchr hands off without asking the user (the user's limit, [flow] max_steps = 2)"), "{f}");
+        assert!(f.contains("- This is step 2, and porchr hands off without asking the user only up to step 2 ([flow] max_steps): when it is done, report to the user"), "{f}");
         assert!(!f.contains("call the porchr tool flow_handoff with a report"), "{f}");
         // 같이 온 다른 글은 뒤에 보통 틀로
         let f = frame(&[h, letter(Some("x"), "덧붙임")], |_| None);

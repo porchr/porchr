@@ -2,7 +2,8 @@
 //! 이것이 원본이다 (UI가 없어도 읽고 고칠 수 있다). 코어는 뜰 때 읽고, 바뀔 때마다 통째로 다시 쓴다 (임시 파일 → 이름 바꾸기).
 //!
 //! - 단계 하나 = main 세션 하나. 단계 이름은 넘길 때 붙인다: 넘기는 쪽이 준 이름, 없으면 흐름 틀(설정 `[flow] steps`)의 차례, 틀이 없거나
-//!   끝났으면 "단계 N". 기본 틀은 없다: 지난 흐름의 단계 이름은 모두 넘기는 쪽이 붙인 작업 이름이었다
+//!   끝났으면 "Step N" (porchr가 붙이는 이름은 Claude에게 가는 글에 들어가서 영어 하나). 기본 틀은 없다: 지난 흐름의 단계 이름은 모두
+//!   넘기는 쪽이 붙인 작업 이름이었다
 //! - 문을 껐을 때 묻지 않는 넘기기는 [`max_steps`] 단계에서 멈춘다 (끝없이 이어지지 않게)
 //! - 보고 파일은 넘기기를 청할 때 쓴다 (사용자가 승인 전에 고칠 수 있다). 다음 단계를 띄울 때 다시 읽어 그 글을 첫 글로 넣는다
 //! - 사용자의 문은 그 세션의 권한 요청(id [`GATE_PREFIX`] + 넘기기 id)이다: 답 창을 그대로 쓴다
@@ -263,18 +264,19 @@ pub fn max_steps(config: &crate::config::FlowConfig, template: &[FlowTemplateSte
 }
 
 /// 이름 없는 단계의 이름 (틀 밖)
-pub fn numbered(index: u32, lang: porchr_proto::Lang) -> String {
-    t!("flow.step_n", locale = lang.code(), n = index).into_owned()
+/// porchr가 붙이는 이름은 영어 하나: 다음 단계의 첫 글·도구 결과(Claude에게 가는 글)에 들어간다
+pub fn numbered(index: u32) -> String {
+    format!("Step {index}")
 }
 
-/// 첫 단계(아직 흐름에 없는 세션)의 이름: 준 이름 > 틀의 첫 단계 > "단계 1"
-pub fn first_name(template: &[FlowTemplateStep], given: Option<&str>, lang: porchr_proto::Lang) -> String {
-    given.map(str::trim).filter(|g| !g.is_empty()).map(String::from).or_else(|| template.first().map(|s| s.name.clone())).unwrap_or_else(|| numbered(1, lang))
+/// 첫 단계(아직 흐름에 없는 세션)의 이름: 준 이름 > 틀의 첫 단계 > "Step 1"
+pub fn first_name(template: &[FlowTemplateStep], given: Option<&str>) -> String {
+    given.map(str::trim).filter(|g| !g.is_empty()).map(String::from).or_else(|| template.first().map(|s| s.name.clone())).unwrap_or_else(|| numbered(1))
 }
 
 /// 다음 단계의 이름과 할 일. 준 이름이 있으면 그것(틀에 같은 이름이 있으면 그 할 일). 없으면 틀에서 지금 단계 다음:
 /// 지금 단계 이름이 틀에 있으면 그 다음, 없으면 번호 차례(단계 n → 틀의 n+1째), 틀이 끝났으면 "단계 n+1"
-pub fn next_step(template: &[FlowTemplateStep], current_name: &str, current_index: u32, given: Option<&str>, lang: porchr_proto::Lang) -> (String, Option<String>) {
+pub fn next_step(template: &[FlowTemplateStep], current_name: &str, current_index: u32, given: Option<&str>) -> (String, Option<String>) {
     let desc_of = |name: &str| template.iter().find(|s| s.name == name).and_then(|s| s.desc.clone());
     if let Some(g) = given.map(str::trim).filter(|g| !g.is_empty()) {
         return (g.to_string(), desc_of(g));
@@ -282,7 +284,7 @@ pub fn next_step(template: &[FlowTemplateStep], current_name: &str, current_inde
     let pos = template.iter().position(|s| s.name == current_name).map(|p| p + 1).unwrap_or(current_index as usize);
     match template.get(pos) {
         Some(s) => (s.name.clone(), s.desc.clone()),
-        None => (numbered(current_index + 1, lang), None),
+        None => (numbered(current_index + 1), None),
     }
 }
 
@@ -341,7 +343,6 @@ pub fn gate_request(flow: &Flow, step: &StepRec, h: &HandoffRec, report: &str, n
 #[cfg(test)]
 mod tests {
     use super::*;
-    use porchr_proto::Lang;
 
     fn tpl(names: &[(&str, Option<&str>)]) -> Vec<FlowTemplateStep> {
         names.iter().map(|(n, d)| FlowTemplateStep { name: n.to_string(), desc: d.map(String::from) }).collect()
@@ -352,11 +353,11 @@ mod tests {
         let cfg = crate::config::FlowConfig::default();
         let t = template(&cfg);
         assert!(t.is_empty(), "기본 틀은 없다");
-        assert_eq!(first_name(&t, None, Lang::Ko), "단계 1");
-        assert_eq!(first_name(&t, Some("조사"), Lang::Ko), "조사");
-        assert_eq!(next_step(&t, "단계 1", 1, None, Lang::Ko), ("단계 2".to_string(), None), "준 이름이 없으면 단계 N");
-        assert_eq!(next_step(&t, "조사", 1, None, Lang::En), ("Step 2".to_string(), None));
-        assert_eq!(next_step(&t, "조사", 1, Some(" 설계 "), Lang::Ko), ("설계".to_string(), None), "준 이름이 먼저");
+        assert_eq!(first_name(&t, None), "Step 1");
+        assert_eq!(first_name(&t, Some("조사")), "조사");
+        assert_eq!(next_step(&t, "Step 1", 1, None), ("Step 2".to_string(), None), "준 이름이 없으면 Step N (영어 하나)");
+        assert_eq!(next_step(&t, "조사", 1, None), ("Step 2".to_string(), None));
+        assert_eq!(next_step(&t, "조사", 1, Some(" 설계 ")), ("설계".to_string(), None), "준 이름이 먼저");
         let blank = crate::config::FlowConfig { steps: vec![crate::config::FlowStepDef { name: " ".into(), desc: Some("x".into()) }], ..Default::default() };
         assert!(template(&blank).is_empty(), "빈 이름은 뺀다");
     }
@@ -379,17 +380,16 @@ mod tests {
     #[test]
     fn steps_are_named_from_the_template_or_given() {
         let t = tpl(&[("조사", Some("찾기")), ("설계", None), ("구현", Some("만들기"))]);
-        assert_eq!(first_name(&t, None, Lang::Ko), "조사");
-        assert_eq!(first_name(&t, Some(" 따로 "), Lang::Ko), "따로");
-        assert_eq!(first_name(&[], None, Lang::Ko), "단계 1");
-        assert_eq!(next_step(&t, "조사", 1, None, Lang::Ko), ("설계".to_string(), None), "틀에서 다음");
-        assert_eq!(next_step(&t, "설계", 2, None, Lang::Ko), ("구현".to_string(), Some("만들기".to_string())));
-        assert_eq!(next_step(&t, "구현", 3, None, Lang::Ko), ("단계 4".to_string(), None), "틀이 끝나면 번호");
-        assert_eq!(next_step(&t, "엉뚱한 이름", 1, None, Lang::Ko), ("설계".to_string(), None), "틀에 없는 이름이면 번호 차례");
-        assert_eq!(next_step(&t, "조사", 1, Some("구현"), Lang::Ko), ("구현".to_string(), Some("만들기".to_string())), "준 이름이 틀에 있으면 그 할 일");
-        assert_eq!(next_step(&t, "조사", 1, Some("마무리"), Lang::En), ("마무리".to_string(), None));
-        assert_eq!(next_step(&t, "구현", 3, None, Lang::En).0, "Step 4");
-    }
+        assert_eq!(first_name(&t, None), "조사");
+        assert_eq!(first_name(&t, Some(" 따로 ")), "따로");
+        assert_eq!(first_name(&[], None), "Step 1");
+        assert_eq!(next_step(&t, "조사", 1, None), ("설계".to_string(), None), "틀에서 다음");
+        assert_eq!(next_step(&t, "설계", 2, None), ("구현".to_string(), Some("만들기".to_string())));
+        assert_eq!(next_step(&t, "구현", 3, None), ("Step 4".to_string(), None), "틀이 끝나면 번호");
+        assert_eq!(next_step(&t, "엉뚱한 이름", 1, None), ("설계".to_string(), None), "틀에 없는 이름이면 번호 차례");
+        assert_eq!(next_step(&t, "조사", 1, Some("구현")), ("구현".to_string(), Some("만들기".to_string())), "준 이름이 틀에 있으면 그 할 일");
+        assert_eq!(next_step(&t, "조사", 1, Some("마무리")), ("마무리".to_string(), None));
+            }
 
     #[test]
     fn report_file_names_are_safe() {

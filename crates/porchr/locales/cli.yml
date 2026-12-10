@@ -110,11 +110,11 @@ help.handoff.last:
   en: "The report is the last message of the session's last turn, as is"
   ko: "보고 = 그 세션의 마지막 턴의 마지막 글 그대로"
 help.handoff.next:
-  en: "Name of the next step (default: the next one in the flow template, [flow] steps)"
-  ko: "다음 단계 이름 (없으면 흐름 틀([flow] steps)에서 다음)"
+  en: "Name of the next step (default: the next one in your flow steps, [flow] steps; without them \"Step N\")"
+  ko: "다음 단계 이름 (없으면 흐름 틀([flow] steps)에서 다음, 틀이 없으면 \"Step N\")"
 help.handoff.step:
-  en: "Name of this step, only when the session is not in a flow yet (default: the first step of the template)"
-  ko: "이 세션이 아직 흐름에 없을 때 이 단계의 이름 (없으면 흐름 틀의 첫 단계)"
+  en: "Name of this step, only when the session is not in a flow yet (default: the first of your flow steps, without them \"Step 1\")"
+  ko: "이 세션이 아직 흐름에 없을 때 이 단계의 이름 (없으면 흐름 틀의 첫 단계, 틀이 없으면 \"Step 1\")"
 help.handoff.agent:
   en: "Hand off as the session's agent: porchr asks the user (for agents that cannot use the porchr MCP tools, from within their turn)"
   ko: "그 세션의 에이전트가 넘긴 것으로: 사용자에게 묻는다 (porchr MCP 도구를 쓰지 못하는 에이전트가 자기 턴 안에서)"
@@ -935,6 +935,9 @@ text.auto_continue.prompted:
 text.auto_continue.agent_started:
   en: "the agent started a turn on its own"
   ko: "에이전트가 스스로 턴을 열었다"
+text.auto_continue.handed_off:
+  en: "this flow step was handed off (the next step goes on with the work)"
+  ko: "이 흐름 단계는 넘겼다 (다음 단계가 일을 잇는다)"
 text.auto_continue.slept:
   en: "the computer was asleep past the time (send a message to continue)"
   ko: "컴퓨터가 잠든 사이 시각이 지났다 (글을 보내면 이어 간다)"

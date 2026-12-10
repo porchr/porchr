@@ -832,7 +832,8 @@ fn result_text(x: &SessionResult) -> String {
         ([], None) => format!("{head}: no turn has ended yet.{now}\n"),
         // 기다리는 동안 끝난 턴이 없다: 그 앞에 끝난 마지막 턴
         ([], Some(t)) => {
-            let which = if x.settled() { "its last turn, before this wait, ended" } else { "its previous turn ended" };
+            // (옛 코어는 turns를 주지 않는다: 기다리는 동안 끝났는지 말하지 않는다)
+            let which = if x.settled() { "its last turn ended" } else { "its previous turn ended" };
             format!("{head}: {which} {}.{now} Its last message, as is:\n{}\n", ended(t), text(t))
         }
         ([t], _) => format!("{head}: its turn ended {}.{now} Its last message, as is:\n{}\n", ended(t), text(t)),
@@ -847,14 +848,16 @@ fn result_text(x: &SessionResult) -> String {
     }
 }
 
-/// 턴이 끝난 까닭 (porchr가 나눈 것과 CLI의 stop reason)
+/// 턴이 끝난 까닭 (porchr가 나눈 것과 CLI의 stop reason). 옛 코어는 `end`를 주지 않는다(기본 normal): stop reason·오류로 가른다
 fn ended(t: &TurnResult) -> String {
     let stop = &t.stop_reason;
     match t.end {
-        TurnEnd::Normal => format!("normally ({stop})"),
         TurnEnd::UsageLimit => format!("at a usage limit ({stop})"),
         TurnEnd::Cancelled => format!("because it was stopped ({stop})"),
+        _ if stop == "cancelled" => format!("because it was stopped ({stop})"),
         TurnEnd::Error | TurnEnd::Unknown => format!("with an error ({stop})"),
+        TurnEnd::Normal if t.is_error => format!("with an error ({stop})"),
+        TurnEnd::Normal => format!("normally ({stop})"),
     }
 }
 
@@ -1215,7 +1218,7 @@ mod tests {
         let r = call(&s, "session_wait", json!({"session_ids": ["sub-1"]}), json!({})).await;
         assert_eq!(
             text(&r),
-            "1 of 1 session(s) finished their turns.\n\nsession sub-1 (sub, \"sub 하나\"): its last turn, before this wait, ended normally (end_turn). Its last message, as is:\n결과: 42\n그대로\n",
+            "1 of 1 session(s) finished their turns.\n\nsession sub-1 (sub, \"sub 하나\"): its last turn ended normally (end_turn). Its last message, as is:\n결과: 42\n그대로\n",
             "기다리는 동안 끝난 턴이 없으면 마지막 턴의 글 그대로"
         );
         assert!(s.core().last(method::SESSION_WAIT)["sinceMs"].as_u64().is_some_and(|t| t > 0), "기다리기를 시작한 시각을 준다");
@@ -1246,6 +1249,9 @@ mod tests {
         busy.turns = vec![];
         let t = wait_text(&WaitResult { done: false, results: vec![busy] }, Duration::from_secs(5));
         assert!(t.contains("its previous turn ended normally (end_turn). Now: still in a turn (running)."), "{t}");
+        // 옛 코어: end 칸이 없다 (기본 normal) → stop reason·오류로
+        let old = |stop: &str, err: bool| ended(&TurnResult { turn_start_seq: 1, seq: 2, stop_reason: stop.into(), is_error: err, end: TurnEnd::Normal, text: None });
+        assert_eq!((old("cancelled", false), old("process_exited", true), old("end_turn", false)), ("because it was stopped (cancelled)".into(), "with an error (process_exited)".into(), "normally (end_turn)".into()));
     }
 
     /// 흐름 넘기기: 사용자의 답을 기다리는 동안 코어에 짧게 나눠 묻고 진행 알림, 결과를 영어 글로

@@ -389,7 +389,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
                 return Err(rpc_err(code::INVALID_PARAMS, t!("rpc.wait_self", locale = lang.code())));
             }
             let timeout = Duration::from_millis(p.timeout_ms.unwrap_or(0).min(WAIT_MAX_MS));
-            to_value(hub.wait(&targets, timeout, p.any, from.as_ref(), p.consume).await)
+            to_value(hub.wait(&targets, timeout, p.any, from.as_ref(), p.consume, p.since_ms).await)
         }
         method::FLOW_LIST => to_value(porchr_proto::rpc::FlowListResult { flows: hub.flow_list() }),
         method::FLOW_GET => {

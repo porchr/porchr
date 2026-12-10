@@ -41,6 +41,9 @@ pub struct Letter {
     pub stop_reason: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_error: bool,
+    /// 끝 보고: 그 sub 턴은 사용량 한도로 끝났다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub usage_limit: bool,
     /// 끝 보고: 그 sub 턴이 시작된 seq (`session.wait`가 받아 간 보고를 찾는다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_start_seq: Option<u64>,
@@ -90,6 +93,7 @@ impl Letter {
             text,
             stop_reason: None,
             is_error: false,
+            usage_limit: false,
             turn_start_seq: None,
             held: false,
             handoff: None,
@@ -283,6 +287,11 @@ impl Inbox {
         Ok(Some(l))
     }
 
+    /// 그 sub가 보낸 끝 보고들의 턴 시작 seq (아직 전하지 않은 것, 온 차례)
+    pub fn result_starts(&self, from: &str) -> Vec<u64> {
+        self.letters.iter().filter(|l| l.kind == SessionMessageKind::Result && l.from.as_deref() == Some(from)).filter_map(|l| l.turn_start_seq).collect()
+    }
+
     /// `session.wait`가 받아 간 끝 보고를 뺀다 (그 sub의 그 턴). 뺐으면 true
     pub fn remove_result(&mut self, from: &str, turn_start_seq: u64) -> Result<bool> {
         let id = self
@@ -328,7 +337,8 @@ pub fn frame(letters: &[Letter], sender: impl Fn(&str) -> Option<Sender>) -> Str
         let head = match l.kind {
             SessionMessageKind::Result => {
                 let error = if l.is_error { ", with an error" } else { "" };
-                format!("--- result from sub session {id}{about}: its turn ended ({}{error}); its last message, as is ---", l.stop_reason.as_deref().unwrap_or("?"))
+                let limit = if l.usage_limit { " at a usage limit" } else { "" };
+                format!("--- result from sub session {id}{about}: its turn ended{limit} ({}{error}); its last message, as is ---", l.stop_reason.as_deref().unwrap_or("?"))
             }
             _ => format!("--- message from session {id}{about} ---"),
         };
@@ -458,6 +468,11 @@ mod tests {
         );
         let one = frame(&[letter(Some("x"), "")], |_| None);
         assert!(one.starts_with("[porchr] A message from another porchr session, delivered by porchr.") && one.contains("\n(no message)\n"), "{one}");
+        // 사용량 한도로 끝난 sub 턴은 그렇다고
+        let mut limited = Letter::new(Some("sub-1".into()), None, SessionMessageKind::Result, "You've hit your limit".into());
+        (limited.stop_reason, limited.is_error, limited.usage_limit) = (Some("end_turn".into()), true, true);
+        let f = frame(&[limited], |_| None);
+        assert!(f.contains("--- result from sub session sub-1: its turn ended at a usage limit (end_turn, with an error); its last message, as is ---"), "{f}");
         let hangul = |s: &str| s.chars().any(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c));
         assert!(!hangul(&frame(&[letter(Some("x"), "a")], |_| None)), "porchr가 붙이는 틀은 영어 하나");
     }

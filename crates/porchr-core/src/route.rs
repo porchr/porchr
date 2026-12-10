@@ -64,6 +64,10 @@ impl AgentSink for ProcessSink {
             l.launch_id.get_or_insert_with(|| self.launch_id.clone());
         }
         let target = self.target();
+        // 어댑터가 턴 끝 앞에 사용량 한도를 알렸다: 그 턴 끝에 적는다 (기록·끝 보고·session_wait가 끝난 까닭을 안다)
+        if let EventBody::TurnEnded(t) = &mut body {
+            t.usage_limit |= self.limit.lock().unwrap().is_some();
+        }
         let EventBody::TurnEnded(ended) = &body else {
             target.event(body);
             return;

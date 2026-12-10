@@ -276,6 +276,7 @@ impl Hub {
         let letter = Letter {
             stop_reason: Some(t.stop_reason.clone()),
             is_error: t.is_error,
+            usage_limit: t.usage_limit,
             turn_start_seq: Some(s.turn_start_seq()),
             ..Letter::new(Some(s.id.clone()), None, SessionMessageKind::Result, s.turn_text().unwrap_or_default())
         };
@@ -385,11 +386,26 @@ impl Hub {
         }
     }
 
+    /// 기다린 세션의 끝난 턴들 (`SessionResult.turns`): `from`(기다리는 세션)의 우편함에 아직 있는 그 세션의 끝 보고의 턴과,
+    /// `since_ms` 뒤에 끝난 턴. 끝난 차례
+    fn wait_turns(&self, s: &Session, from: Option<&Arc<Session>>, since_ms: Option<u64>) -> Vec<porchr_proto::rpc::TurnResult> {
+        let starts = from.map(|f| f.with_inbox(|ib| ib.result_starts(&s.id))).unwrap_or_default();
+        let mut turns: Vec<porchr_proto::rpc::TurnResult> = starts.iter().filter_map(|st| s.result_of_turn(*st)).collect();
+        for r in since_ms.map(|t| s.results_since(t)).unwrap_or_default() {
+            if !turns.iter().any(|x| x.turn_start_seq == r.turn_start_seq) {
+                turns.push(r);
+            }
+        }
+        turns.sort_by_key(|r| r.seq);
+        turns
+    }
+
     /// `session.wait`: 세션들이 끝날 때까지(턴 밖이고 우편함에 전할 글이 없다, `any`면 하나라도) `timeout`까지 기다린다.
-    /// `from`(기다리는 세션)의 우편함에 돌려준 sub 턴의 끝 보고가 아직 있으면 뺀다: 기다림이 받아 갔다
+    /// 세션마다 끝난 턴들(`turns`: 기다리는 동안(`since_ms` 뒤) 끝난 턴과 `from`의 우편함에 아직 있는 그 세션의 끝 보고)을 준다.
+    /// `from`(기다리는 세션)의 우편함에 돌려준 턴의 끝 보고가 아직 있으면 뺀다: 기다림이 받아 갔다 (`turns`의 것은 모두, 끝난 세션이면 마지막 턴도)
     /// 빼는 것은 끝났거나(`done`) `consume`(에이전트에게 돌려주는 마지막 조각)일 때, 그리고 기다리는 세션이 기다리기를 시작한 그 턴 안일
     /// 때만이다: 중간 조각이나 취소된 기다리기가 에이전트에게 주지 않은 보고를 빼지 않게
-    pub async fn wait(&self, targets: &[Arc<Session>], timeout: Duration, any: bool, from: Option<&Arc<Session>>, consume: bool) -> WaitResult {
+    pub async fn wait(&self, targets: &[Arc<Session>], timeout: Duration, any: bool, from: Option<&Arc<Session>>, consume: bool, since_ms: Option<u64>) -> WaitResult {
         // 먼저 구독하고 본다 (그 사이의 변화를 놓치지 않게)
         let mut rx = self.events_tx.subscribe();
         let from_turn = from.map(|f| f.turn_start_seq());
@@ -398,12 +414,15 @@ impl Hub {
             let settled: Vec<bool> = targets.iter().map(|s| s.settled()).collect();
             let done = if any { settled.iter().any(|&b| b) } else { settled.iter().all(|&b| b) };
             if done || tokio::time::Instant::now() >= deadline {
-                let results: Vec<SessionResult> = targets.iter().map(|s| self.result(s)).collect();
+                let results: Vec<SessionResult> = targets.iter().map(|s| SessionResult { turns: self.wait_turns(s, from, since_ms), ..self.result(s) }).collect();
                 let same_turn = from.is_some_and(|f| f.state().in_turn() && Some(f.turn_start_seq()) == from_turn);
                 if let Some(f) = from.filter(|_| (done || consume) && same_turn) {
                     for (r, ok) in results.iter().zip(&settled) {
-                        if let (true, Some(t)) = (ok, &r.last_turn) {
-                            if let Ok(true) = f.with_inbox(|ib| ib.remove_result(&r.session_id, t.turn_start_seq)) {
+                        let last = r.last_turn.as_ref().filter(|_| *ok);
+                        let mut starts: Vec<u64> = r.turns.iter().chain(last).map(|t| t.turn_start_seq).collect();
+                        starts.dedup();
+                        for st in starts {
+                            if let Ok(true) = f.with_inbox(|ib| ib.remove_result(&r.session_id, st)) {
                                 plog!("{}", t!("mail.report_taken", id = r.session_id, by = f.id));
                             }
                         }
@@ -593,11 +612,11 @@ mod tests {
         hub.prompt(&main, "다시 맡기고 기다려".into(), &user()).unwrap();
         let r = hub.message_send(&sub, "하나 더".into(), Some(&main), &user(), KO).unwrap();
         assert_eq!(r.status, MessageStatus::Delivered);
-        let w = hub.wait(std::slice::from_ref(&sub), Duration::from_millis(50), false, Some(&main), false).await;
+        let w = hub.wait(std::slice::from_ref(&sub), Duration::from_millis(50), false, Some(&main), false, None).await;
         assert!(!w.done, "sub가 도는 중이면 시간 제한까지");
         ad.reply(&sub.id, "둘째 결과");
         assert_eq!(main.info().queued_messages, 1, "main이 턴 중이라 끝 보고는 기다린다");
-        let w = hub.wait(std::slice::from_ref(&sub), Duration::from_secs(5), false, Some(&main), false).await;
+        let w = hub.wait(std::slice::from_ref(&sub), Duration::from_secs(5), false, Some(&main), false, None).await;
         assert!(w.done);
         assert_eq!(w.results[0].last_turn.as_ref().and_then(|t| t.text.as_deref()), Some("둘째 결과"));
         assert_eq!(main.info().queued_messages, 0, "기다림이 받아 간 보고는 우편함에서 뺀다");
@@ -619,7 +638,7 @@ mod tests {
         hub.message_send(&b, "다음 일".into(), Some(&a), &user(), KO).unwrap();
         let hub2 = hub.clone();
         let (b2, c2) = (b.clone(), c.clone());
-        let waiting = tokio::spawn(async move { hub2.wait(&[b2, c2], Duration::from_secs(5), false, None, false).await });
+        let waiting = tokio::spawn(async move { hub2.wait(&[b2, c2], Duration::from_secs(5), false, None, false, None).await });
         tokio::time::sleep(Duration::from_millis(50)).await;
         // 턴이 끝나면 기다리던 글로 바로 다음 턴: 기다림은 그 사이를 끝난 것으로 보지 않는다
         ad.reply(&b.id, "첫 턴 끝");
@@ -630,7 +649,7 @@ mod tests {
         assert!(r.done && r.results[0].last_turn.as_ref().unwrap().text.as_deref() == Some("다음 일 끝"), "{r:?}");
         assert!(r.results[1].last_turn.is_none(), "턴이 없던 세션은 결과 없이 끝난 것");
         hub.prompt(&b, "또".into(), &user()).unwrap();
-        let r = hub.wait(&[b.clone(), c.clone()], Duration::from_secs(5), true, None, false).await;
+        let r = hub.wait(&[b.clone(), c.clone()], Duration::from_secs(5), true, None, false, None).await;
         assert!(r.done, "하나라도 끝나면 (any)");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
@@ -668,6 +687,41 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
+    /// 잇단 턴: 기다리기 전에 끝나 우편함에 있는 보고의 턴과 기다리는 동안 끝난 턴을 모두 끝난 차례로 주고, 둘 다 우편함에서 뺀다
+    /// (앞 턴의 보고가 남으면 main이 그 보고로 턴을 또 열고, 흐름 넘기기가 우편함 때문에 거절된다)
+    #[tokio::test]
+    async fn wait_returns_every_turn_that_ended_and_takes_all_their_reports() {
+        let (paths, cwd, ad, hub) = setup();
+        let main = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        hub.prompt(&main, "맡기고 기다려".into(), &user()).unwrap();
+        let (sub, _) = hub.spawn(&main, None, "첫 일".into(), KO).await.unwrap();
+        hub.message_send(&sub, "둘째 일".into(), Some(&main), &user(), KO).unwrap();
+        ad.reply(&sub.id, "첫 결과");
+        assert_eq!(main.info().queued_messages, 1, "앞 턴의 보고는 기다리기 전에 우편함에");
+        assert_eq!(sub.state(), SessionState::Running, "둘째 글로 다음 턴");
+        let since = crate::now_ms();
+        let hub2 = hub.clone();
+        let (s2, m2) = (sub.clone(), main.clone());
+        let waiting = tokio::spawn(async move { hub2.wait(&[s2], Duration::from_secs(5), false, Some(&m2), false, Some(since)).await });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        ad.reply(&sub.id, "둘째 결과");
+        let w = waiting.await.unwrap();
+        assert!(w.done);
+        let texts: Vec<Option<&str>> = w.results[0].turns.iter().map(|t| t.text.as_deref()).collect();
+        assert_eq!(texts, [Some("첫 결과"), Some("둘째 결과")], "보고가 남은 앞 턴과 기다리는 동안 끝난 턴, 끝난 차례");
+        assert!(w.results[0].turns.iter().all(|t| t.end == porchr_proto::rpc::TurnEnd::Normal));
+        assert_eq!(main.info().queued_messages, 0, "두 보고 모두 뺀다");
+        ad.reply(&main.id, "main 끝");
+        assert_eq!(ad.sent_to(&main.id).len(), 1, "main이 보고로 턴을 또 열지 않는다");
+        // 보고의 턴은 그 시작 seq로 찾는다 (다시 연 세션이 기록에서 찾는 것은 session.rs 시험)
+        let r = sub.result_of_turn(w.results[0].turns[0].turn_start_seq).unwrap();
+        assert_eq!((r.text.as_deref(), r.seq), (Some("첫 결과"), w.results[0].turns[0].seq));
+        // 기다리기를 시작한 뒤 끝난 턴이 없으면 비었다 (마지막 턴은 lastTurn)
+        let w = hub.wait(std::slice::from_ref(&sub), Duration::from_millis(10), false, None, false, Some(crate::now_ms() + 1)).await;
+        assert!(w.results[0].turns.is_empty() && w.results[0].last_turn.is_some());
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
     /// 기다리기는 끝났거나 마지막 조각일 때, 그리고 기다리는 세션이 그 턴 안일 때만 끝 보고를 뺀다
     #[tokio::test]
     async fn wait_takes_a_report_only_when_it_returns_it_in_the_same_turn() {
@@ -679,10 +733,10 @@ mod tests {
         ad.reply(&a.id, "a 끝");
         assert_eq!(main.info().queued_messages, 1);
         let both = [a.clone(), b.clone()];
-        let w = hub.wait(&both, Duration::from_millis(20), false, Some(&main), false).await;
+        let w = hub.wait(&both, Duration::from_millis(20), false, Some(&main), false, None).await;
         assert!(!w.done);
         assert_eq!(main.info().queued_messages, 1, "중간 조각(끝나지 않았고 마지막도 아니다)은 빼지 않는다");
-        let w = hub.wait(&both, Duration::from_millis(20), false, Some(&main), true).await;
+        let w = hub.wait(&both, Duration::from_millis(20), false, Some(&main), true, None).await;
         assert!(!w.done && w.results[0].last_turn.is_some());
         assert_eq!(main.info().queued_messages, 0, "마지막 조각은 끝난 세션의 보고를 뺀다 (에이전트에게 돌려준다)");
         // 기다리는 세션의 턴이 끝났으면 (취소된 기다리기) 빼지 않는다
@@ -690,7 +744,7 @@ mod tests {
         hub.prompt(&main, "다시".into(), &user()).unwrap();
         let hub2 = hub.clone();
         let (b2, main2) = (b.clone(), main.clone());
-        let waiting = tokio::spawn(async move { hub2.wait(&[b2], Duration::from_secs(5), false, Some(&main2), false).await });
+        let waiting = tokio::spawn(async move { hub2.wait(&[b2], Duration::from_secs(5), false, Some(&main2), false, None).await });
         tokio::time::sleep(Duration::from_millis(30)).await;
         ad.reply(&main.id, "사용자가 멈춘 턴");
         hub.prompt(&main, "새 턴".into(), &user()).unwrap();

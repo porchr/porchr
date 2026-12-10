@@ -103,6 +103,8 @@ pub struct Session {
     progress: watch::Sender<Option<u64>>,
     /// 마지막으로 끝난 턴. 코어가 다시 뜨면 비어 있고, 처음 물을 때 기록에서 찾는다
     last_result: Mutex<Option<porchr_proto::rpc::TurnResult>>,
+    /// 이 코어에서 끝난 최근 턴들과 끝난 시각 (유닉스 밀리초), 오래된 차례. 기록에 따로 남기지 않는다 (원본은 이벤트 기록)
+    recent_results: Mutex<std::collections::VecDeque<(porchr_proto::rpc::TurnResult, u64)>>,
     /// 이번 턴을 연 부모(이 sub를 띄운 세션)의 글이 있었다: 턴이 끝나면 마지막 글을 그 세션 우편함에 넣는다.
     /// 코어가 다시 뜰 때 그런 턴이 도중에 끊겼으면 여기에 남겨 코어가 `core_restarted`로 보고한다
     report_to: Mutex<Option<String>>,
@@ -296,6 +298,9 @@ fn file_stamp(path: &Path) -> FileStamp {
 /// 기억하는 도구 호출 수 (넘으면 비운다)
 const TOOL_SEQS_MAX: usize = 512;
 
+/// 기억해 두는 최근 턴 결과 수 (`session.wait`가 기다리는 동안 끝난 턴을 모두 준다)
+const RECENT_RESULTS_MAX: usize = 32;
+
 /// 색인에 아직 넣지 않은 보낸 글을 이만큼까지 둔다 (보낸 글 목록이 한 번에 주는 가장 많은 수)
 const UNINDEXED_PROMPTS_MAX: usize = 1000;
 
@@ -441,6 +446,7 @@ impl Session {
             turn_text: Mutex::new(TurnText::default()),
             progress: watch::channel(None).0,
             last_result: Mutex::new(None),
+            recent_results: Mutex::new(Default::default()),
             report_to: Mutex::new(None),
             closing: std::sync::atomic::AtomicBool::new(false),
             flow: Mutex::new(None),
@@ -1798,6 +1804,23 @@ impl Session {
         found
     }
 
+    /// 이 코어에서 `since_ms`(유닉스 밀리초) 뒤에 끝난 턴들 (끝난 차례)
+    pub fn results_since(&self, since_ms: u64) -> Vec<porchr_proto::rpc::TurnResult> {
+        self.recent_results.lock().unwrap().iter().filter(|(_, ts)| *ts >= since_ms).map(|(r, _)| r.clone()).collect()
+    }
+
+    /// 그 턴(시작 seq)의 결과: 이 코어에서 끝난 최근 턴이면 기억에서, 아니면 기록에서 (그 턴 시작부터 첫 턴 끝까지). 아직 끝나지 않았으면 None
+    pub fn result_of_turn(&self, turn_start_seq: u64) -> Option<porchr_proto::rpc::TurnResult> {
+        if let Some((r, _)) = self.recent_results.lock().unwrap().iter().find(|(r, _)| r.turn_start_seq == turn_start_seq) {
+            return Some(r.clone());
+        }
+        let evs = self.reader.read_after(turn_start_seq.saturating_sub(1)).ok()?;
+        let end = evs.iter().position(|e| matches!(e.body, EventBody::TurnEnded(_)))?;
+        let mut r = result_in(&evs[..=end])?;
+        r.turn_start_seq = turn_start_seq;
+        Some(r)
+    }
+
     // ── 우편함 ──────────────────────────────────
 
     /// 우편함을 다룬다. 다룬 뒤 기다리는 글 수를 맞추고, 바뀌었으면 목록에 알린다
@@ -2060,8 +2083,15 @@ impl Session {
                 EventBody::TurnEnded(t) => {
                     let text = self.turn_text();
                     let turn_start_seq = self.turn_start_seq();
-                    *self.last_result.lock().unwrap() =
-                        Some(porchr_proto::rpc::TurnResult { turn_start_seq, seq: ev.seq, stop_reason: t.stop_reason.clone(), is_error: t.is_error, end: porchr_proto::rpc::TurnEnd::of(t), text });
+                    let r = porchr_proto::rpc::TurnResult { turn_start_seq, seq: ev.seq, stop_reason: t.stop_reason.clone(), is_error: t.is_error, end: porchr_proto::rpc::TurnEnd::of(t), text };
+                    {
+                        let mut recent = self.recent_results.lock().unwrap();
+                        if recent.len() >= RECENT_RESULTS_MAX {
+                            recent.pop_front();
+                        }
+                        recent.push_back((r.clone(), ev.ts));
+                    }
+                    *self.last_result.lock().unwrap() = Some(r);
                 }
                 body => self.turn_text.lock().unwrap().feed(body),
             }
@@ -3164,6 +3194,33 @@ mod tests {
             assert_eq!(s.last_result().unwrap().text.as_deref(), Some("앞 뒤"), "기록에서 찾는 마지막 글도 이어진다");
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    /// 끝난 턴의 결과: 최근 턴은 끝난 시각으로 고르고, 다시 연 세션(기억이 없다)도 턴 시작 seq로 기록에서 찾는다. 한도로 끝난 턴은 그 까닭
+    #[test]
+    fn turn_results_by_time_and_by_turn_start() {
+        let dir = std::env::temp_dir().join(format!("porchr-session-test-{}", uuid::Uuid::new_v4()));
+        let s = Session::open(meta(true), dir.clone(), &channels(), Arc::new(NoIndex)).unwrap();
+        let mut starts = vec![];
+        for (text, limit) in [("하나", false), ("둘", true), ("셋", false)] {
+            s.begin_turn("질문");
+            starts.push(s.turn_start_seq());
+            AgentSink::event(&*s, EventBody::AgentMessageChunk(ContentChunk::text(text, None)));
+            AgentSink::event(&*s, EventBody::TurnEnded(TurnEnded { usage_limit: limit, ..TurnEnded::new("end_turn", limit) }));
+        }
+        let texts = |v: Vec<porchr_proto::rpc::TurnResult>| v.into_iter().map(|r| (r.text.unwrap_or_default(), r.end)).collect::<Vec<_>>();
+        use porchr_proto::rpc::TurnEnd::{Normal, UsageLimit};
+        assert_eq!(texts(s.results_since(0)), [("하나".into(), Normal), ("둘".into(), UsageLimit), ("셋".into(), Normal)]);
+        assert!(s.results_since(crate::now_ms() + 1000).is_empty());
+        let mid = s.result_of_turn(starts[1]).unwrap();
+        drop(s);
+        let m = store::read_meta(&dir).unwrap();
+        let s = Session::open(m, dir.clone(), &channels(), Arc::new(NoIndex)).unwrap();
+        assert!(s.results_since(0).is_empty(), "다시 연 세션은 기억이 없다");
+        assert_eq!(s.result_of_turn(starts[1]), Some(mid), "기록에서 같은 결과");
+        assert_eq!(s.result_of_turn(starts[0]).and_then(|r| r.text).as_deref(), Some("하나"));
+        assert_eq!(s.result_of_turn(s.last_seq() + 5), None, "끝나지 않은(없는) 턴");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// 더 새 코어가 적은 모르는 출처는 없는 것으로 다룬다 (`unknown`은 받는 쪽만 쓴다): 보내지도 다시 적지도 않는다

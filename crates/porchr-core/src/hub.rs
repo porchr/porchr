@@ -3558,6 +3558,10 @@ mod tests {
         end(&b, 9);
         record(Some("manual"), None);
         assert_eq!(launch(&b, 10, "b 셋"), passed("manual"), "그 뒤로는 알린 모드");
+        report(10, "manual");
+        adapter.sink(10).exited(Some(0));
+        record(Some("manual"), Some("someNewMode"));
+        assert_eq!(launch(&b, 11, "b 넷"), passed("manual"), "띄우는 인자가 받지 않는 밖의 모드는 밖에서 바꾼 것으로 보지 않는다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

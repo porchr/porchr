@@ -207,14 +207,14 @@ input  = "none"
 1. 세션 옵션: `porchr new --permission-mode <모드>`, 또는 porchr-ui가 만드는 세션에는 `porchr ui --permission-mode <모드>`
 2. `[claude] default_permission_mode`
 3. 처음 실행 답: `manual`, `auto`, `bypass`(= `bypassPermissions`). `setup.json`에 둔다. porchr-ui 처음 실행 창(답도 설정 파일 값도 없으면 켤 때 뜬다), `porchr setup`(번호로 고르기, 또는 `porchr setup --permission-mode manual|auto|bypass`), porchr-nvim `<leader>ap`(normal 조작 `Ctrl+X p`)에서 고른다
-4. 없음: porchr는 `--permission-mode`를 넘기지 않고 claude가 자기 설정을 쓴다. 거기에 `defaultMode`가 없으면 porchr가 띄우는 `claude -p`는 터미널의 claude와 달리 manual로 시작한다. 대화를 이어 띄우면 `claude -p`는 대화 기록에서 plan만 잇는다 (마지막 질문을 plan으로 보냈을 때). 다른 모드는 자기 설정 모드로 돌아가고, 바꾼 뒤 질문을 보내지 않은 모드는 기록에 아예 없다. 그래서 같은 대화를 이어 띄울 때(fork는 아니다) porchr는 그 대화에서 마지막으로 고른 모드를 넘긴다 (`origin` `agent`): 세션 안에서 모드를 바꿨으면(Shift+Tab, `porchr mode`, 계획 모드 끝) claude가 마지막으로 알린 모드 (기록이 이미 잇는 plan은 빼고). 세션을 닫은 뒤 터미널의 claude에서 모드를 바꿨으면(질문과 같이, 또는 Shift+Tab만) porchr가 알던 모드보다 그 모드가 먼저다: porchr가 마지막으로 본 뒤(claude를 띄울 때와 턴이 끝날 때)에 적힌 대화 기록에서 읽는다. 거기서 고른 bypass는 잇지 않는다 (bypass는 porchr에서 정했을 때만 넘긴다). 모드를 바꾼 적이 없으면 넘기지 않는다. 세션에 정한 모드는 그대로 없다
+4. 없음: porchr는 `--permission-mode`를 넘기지 않고 claude가 자기 설정을 쓴다. 거기에 `defaultMode`가 없으면 porchr가 띄우는 `claude -p`는 터미널의 claude와 달리 manual로 시작한다. 대화를 이어 띄우면 `claude -p`는 대화 기록에서 plan만 잇는다 (마지막 질문을 plan으로 보냈을 때). 다른 모드는 자기 설정 모드로 돌아가고, 바꾼 뒤 질문을 보내지 않은 모드는 기록에 아예 없다. 그래서 같은 대화를 이어 띄울 때(fork는 아니다) porchr는 그 대화에서 마지막으로 고른 모드를 넘긴다 (`origin` `agent`): 세션 안에서 모드를 바꿨으면(Shift+Tab, `porchr mode`, 계획 모드 끝) claude가 마지막으로 알린 모드 (기록이 이미 잇는 plan은 빼고). 세션을 닫은 뒤 터미널의 claude에서 그 대화를 이어 썼으면 거기서 마지막으로 돈 모드(질문을 보낸 모드, 또는 질문 없이 Shift+Tab으로 고른 모드)가 porchr가 알던 모드보다 먼저다 (거기서 바꾸지 않았어도): porchr가 마지막으로 본 뒤(claude를 띄울 때와 턴이 끝날 때)에 적힌 대화 기록에서 읽는다. 거기서 고른 bypass는 잇지 않는다 (bypass는 porchr에서 정했을 때만 넘긴다). 모드를 바꾼 적이 없으면 넘기지 않는다. 세션에 정한 모드는 그대로 없다
 
 - 세션 옵션이 없으면 모드는 그 세션의 claude를 처음 띄울 때 정해 세션에 남긴다. 나중에 이어가도 같은 모드다. 다만 세션 안에서 모드를 바꿨으면(Shift+Tab, `porchr mode`, 계획 모드 끝) claude가 마지막으로 알린 모드로 잇는다. 설정 파일이나 답을 고치면 claude를 아직 띄우지 않은 세션부터 맞는다.
-- 정한 모드가 있는 세션(1~3)도 같은 대화를 이어 띄울 때(fork는 아니다) 그 대화에서 마지막으로 고른 모드로 잇는다: 세션을 닫은 뒤 터미널의 claude에서 모드를 바꿨으면(질문과 같이, 또는 Shift+Tab만) 그 모드가 정한 모드와 세션 안에서 바꾼 모드보다 먼저다 (`origin` `agent`). 4처럼 porchr가 마지막으로 본 뒤에 적힌 대화 기록에서 읽고, 거기서 고른 bypass는 잇지 않는다. 그 모드가 정한 모드와 같으면 늘 하듯 정한 모드를 넘긴다. 세션에 정한 모드는 그대로다.
+- 정한 모드가 있는 세션(1~3)도 같은 대화를 이어 띄울 때(fork는 아니다) 그 대화에서 마지막으로 고른 모드로 잇는다: 세션을 닫은 뒤 터미널의 claude에서 그 대화를 이어 썼으면 거기서 마지막으로 돈 모드(4처럼 질문의 모드나 Shift+Tab)가 정한 모드와 세션 안에서 바꾼 모드보다 먼저다 (`origin` `agent`). 4처럼 porchr가 마지막으로 본 뒤에 적힌 대화 기록에서 읽고, 거기서 고른 bypass는 잇지 않는다. 그 모드가 정한 모드와 같으면 늘 하듯 정한 모드를 넘긴다. 세션에 정한 모드는 그대로다.
 - 정하기 전에는 세션 목록이 그 세션을 지금 띄우면 넘길 모드와 정한 곳을 보인다 (`launchPermissionMode`: main이 이미 모드를 정한 sub는 main의 모드. 넘기지 않을 때, 설정 파일을 읽지 못하거나 모르는 모드라 claude를 띄우지 않을 때는 칸이 없다). 설정 파일과 답이 바뀌면 따라간다. `porchr spec <세션>`은 `permission auto (설정 파일, 띄울 때 정함)`처럼 보인다.
 - 처음 실행 창의 Esc는 아무것도 남기지 않는다. 답도 설정 파일 값도 없으면 다음에 켤 때 다시 묻고, 그동안은 claude 자기 설정이다. 켤 때의 조작 쪽 Esc는 이번만 건너뛴다: 조작은 처음 실행에만 물으니 권한 모드에 답하면 다시 묻지 않는다.
 - 창에는 모드가 셋이다. `acceptEdits`, `plan`, `dontAsk`는 설정 파일이나 세션 옵션으로 쓴다.
-- porchr가 넘긴 모드와 정한 곳(`session`, `config`, `setup`, 세션 안에서 바꿨으면 `agent`)은 `agent_launch` 이벤트에 남는다. `porchr ls`는 세션마다 모드를 보인다 (`권한모드=`): porchr가 넘기는 모드, `띄울때정함`(claude를 처음 띄울 때 정한다), `CLI설정`(넘기지 않는다).
+- porchr가 넘긴 모드와 정한 곳(`session`, `config`, `setup`, 세션 안에서나 터미널에서 바꿨으면 `agent`)은 `agent_launch` 이벤트에 남는다. `porchr ls`는 세션마다 모드를 보인다 (`권한모드=`): porchr가 넘기는 모드, `띄울때정함`(claude를 처음 띄울 때 정한다), `CLI설정`(넘기지 않는다).
 - porchr는 auto·bypass를 스스로 켜지 않는다.
 
 ### 모델·effort

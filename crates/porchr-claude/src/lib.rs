@@ -210,7 +210,7 @@ fn launch_args(spec: &SpawnSpec) -> Vec<LaunchArgs> {
     if let Some(mode) = &spec.permission_mode {
         groups.push(LaunchArgs { origin: spec.permission_origin, ..group("permission_mode", ["--permission-mode", mode]) });
     }
-    // bypass로 정한 세션을 세션 안에서 바꾼 모드로 다시 띄운다: bypass는 켜지 않고 Shift+Tab 차례에만 남긴다 (그렇게 띄운
+    // bypass로 정한 세션을 다른 모드(세션 안에서나 닫은 사이 porchr 밖에서 바꾼 모드)로 다시 띄운다: bypass는 켜지 않고 Shift+Tab 차례에만 남긴다 (그렇게 띄운
     // 프로세스만 bypass로 바꿀 수 있다: 이것이 없으면 그 세션은 bypass로 돌아갈 길이 없다)
     if let Some((chosen, origin)) = &spec.chosen_permission_mode {
         if chosen == "bypassPermissions" && spec.permission_mode.as_deref() != Some("bypassPermissions") {

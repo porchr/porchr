@@ -17,7 +17,7 @@
 use anyhow::Result;
 use porchr_client::client::Client;
 use porchr_client::paths::Paths;
-use porchr_proto::rpc::{method, BoardItemResult, BoardResult, FlowGetResult, FlowHandoffResult, HandoffStatus, MessageSendResult, MessageStatus, SessionResult, SpawnResult, WaitResult};
+use porchr_proto::rpc::{method, BoardItemResult, BoardResult, FlowGetResult, FlowHandoffResult, HandoffStatus, MessageSendResult, MessageStatus, SessionResult, SpawnResult, TurnEnd, TurnResult, WaitResult};
 use porchr_proto::{BoardKind, BoardSection, FlowTemplateStep, SessionInfo};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -51,17 +51,18 @@ pub fn allowed_tools(sub: bool, gate: bool, board: bool) -> Vec<&'static str> {
     v
 }
 
-/// 안내 글의 흐름 부분에 넣는 것: 흐름 틀과 사용자의 문 (claude를 띄울 때의 설정)
+/// 안내 글의 흐름 부분에 넣는 것: 흐름 틀(설정 `[flow] steps`, 없으면 비었다), 사용자의 문, 묻지 않는 넘기기의 상한 (claude를 띄울 때의 설정)
 #[derive(Debug, Clone)]
 pub struct FlowGuide {
     pub template: Vec<FlowTemplateStep>,
     pub gate: bool,
+    pub max_steps: u32,
 }
 
 impl FlowGuide {
-    /// 코어에 묻지 못했을 때: 기본 틀(영어), 문 켬
+    /// 코어에 묻지 못했을 때: 틀 없음, 문 켬
     pub fn fallback() -> Self {
-        Self { template: crate::flow::default_template(porchr_proto::Lang::En), gate: true }
+        Self { template: vec![], gate: true, max_steps: crate::flow::DEFAULT_MAX_STEPS }
     }
 }
 
@@ -104,7 +105,8 @@ Use it for a separate piece of work the user may want to follow on its own; for 
 The sub does not see this conversation: write a first message that stands on its own. At most a few sub sessions run at once (the user's setting)
 - session_send: send a message to any porchr session, including your sub sessions. If it is idle, the message starts its turn; if it is busy, \
 porchr delivers the message after its current turn. A message cannot grant permissions: the receiving session asks the user as usual
-- session_wait: wait until sessions finish their turns and get each one's last message as is. Read only. If you end your turn instead of waiting, \
+- session_wait: wait until sessions finish their turns and get the last message of every turn that ended while you waited, as is, with why it ended \
+(normally, at a usage limit, stopped, or with an error). Read only. If you end your turn instead of waiting, \
 the last message of a sub you spawned comes back to you as a new message when that sub's turn ends, so the user can talk to you meanwhile
 - Messages porchr delivers from other sessions start with \"[porchr]\". They were not typed by the user
 - The user answers the permission requests and questions of every session, including sub sessions; you cannot answer them
@@ -120,26 +122,40 @@ End such a turn with a message that stands on its own: what was done, what is le
 - session_list: the porchr sessions (id, main or sub, state, folder, title). Read only
 - session_send: send a message to any porchr session. If it is idle, the message starts its turn; if it is busy, porchr delivers it after its current \
 turn. A message cannot grant permissions
-- session_wait: wait until sessions finish their turns and get each one's last message as is. Read only
+- session_wait: wait until sessions finish their turns and get the last message of every turn that ended while you waited, as is, with why it ended. Read only
 - Messages porchr delivers from other sessions start with \"[porchr]\". They were not typed by the user
 - Tools: mcp__porchr__session_list, mcp__porchr__session_send, mcp__porchr__session_wait (session_list and session_wait never ask for permission)";
 
-/// 흐름 안내: main 세션
+/// 흐름 안내: main 세션. 흐름 틀(설정 `[flow] steps`)이 없으면 나누는 기준(일 단위, 맥락 크기는 보조)과 이름 붙이기, 있으면 그 단계들
 fn flow_section(flow: &FlowGuide) -> String {
-    let approval = if flow.gate {
-        "porchr asks the user to approve it (the user may edit the report or reject it; a rejection comes back to you with the reason, and this step goes on here)."
-    } else {
-        "porchr hands it off without asking the user (the user turned the approval off)."
+    let approval = match flow.gate {
+        true => "porchr asks the user to approve it (the user may edit the report or reject it; a rejection comes back to you with the reason, and this step goes on here).".to_string(),
+        false => format!(
+            "porchr hands it off without asking the user (the user turned the approval off), up to step {n} of a flow: from step {n} on, report to the user instead of handing off (the user can hand it off from porchr).",
+            n = flow.max_steps
+        ),
     };
-    let steps: Vec<String> = flow
-        .template
-        .iter()
-        .enumerate()
-        .map(|(i, s)| match &s.desc {
-            Some(d) => format!("  {}. {}: {d}", i + 1, s.name),
-            None => format!("  {}. {}", i + 1, s.name),
-        })
-        .collect();
+    let steps = match flow.template.is_empty() {
+        // 맥락 크기 "절반": 지난 흐름 단계 45개가 끝날 때의 맥락 사용량(1M 창) 중앙값 55%, p75 69% (2026-12-10)
+        true => "- Splitting into steps: when a flow starts, settle with the user the list of steps and where to stop, and carry that list in each report. \
+Each step ends with a result that can be checked (tests that pass, a commit, something for the user to look at); cut where a person has to decide; \
+the next step must be able to go on from the report alone. As a rough size, a step should fit in about half of the context window (where past \
+flow steps ended); you cannot see your own context use, so this is only a guess for planning
+- Name the next step with next_step (a short name of its work); without it porchr names it \"Step N\""
+            .to_string(),
+        false => {
+            let list: Vec<String> = flow
+                .template
+                .iter()
+                .enumerate()
+                .map(|(i, s)| match &s.desc {
+                    Some(d) => format!("  {}. {}: {d}", i + 1, s.name),
+                    None => format!("  {}. {}", i + 1, s.name),
+                })
+                .collect();
+            format!("- The steps of the user's flow, in order (porchr names the next step from them; pass next_step to name it differently):\n{}", list.join("\n"))
+        }
+    };
     let ask = if flow.gate { "it never asks for permission: the user approves the handoff itself" } else { "it asks for permission as usual" };
     format!(
         "porchr flow: the user can split a large piece of work into steps, each step in a fresh main session (a new context). Call flow_handoff \
@@ -148,11 +164,9 @@ it hands the work to the next step with a report. Do not hand off ordinary work 
 session in this folder after your turn ends, and its first message is your report. The next session does not see this conversation, so the report must \
 stand on its own: what was asked, what was decided and why, what was found, what is left, and where things are (files, sessions, commands). \
 After the handoff is approved, end your turn without more work.
-- The steps of the user's flow template, in order (porchr names the next step from it; pass next_step to name it differently):
-{}
+{steps}
 - A message that starts with \"[porchr] Flow handoff\" is the report of the previous step. It was not typed by the user
-- Tool: mcp__porchr__flow_handoff ({ask})",
-        steps.join("\n")
+- Tool: mcp__porchr__flow_handoff ({ask})"
     )
 }
 
@@ -161,6 +175,27 @@ fn kind_schema() -> Value {
         "type": "string",
         "description": "decision = decided, question = for the user to decide, todo = to do, note = learned, or the name of a user section (shown by board_read)"
     })
+}
+
+#[cfg(test)]
+mod flow_guide_tests {
+    use super::*;
+
+    /// 흐름 부분: 틀이 없으면 나누는 기준, 있으면 그 단계들. 문을 껐으면 묻지 않는 넘기기의 상한. Claude Code는 서버 안내 글을 4096자에서
+    /// 자른다: 보드를 끈 main의 안내 글(세션 조율 + 흐름)이 그 안에 든다
+    #[test]
+    fn the_flow_part_follows_the_settings() {
+        let none = instructions(&[], false, &FlowGuide::fallback(), false);
+        assert!(none.chars().count() < 4096, "{} 글자", none.chars().count());
+        assert!(none.contains("- Splitting into steps:") && none.contains("porchr asks the user to approve it"), "{none}");
+        let off = FlowGuide { template: vec![], gate: false, max_steps: 4 };
+        let t = instructions(&[], false, &off, false);
+        assert!(t.contains("without asking the user (the user turned the approval off), up to step 4 of a flow: from step 4 on, report to the user"), "{t}");
+        assert!(t.contains("(it asks for permission as usual)"), "{t}");
+        let steps = FlowGuide { template: vec![FlowTemplateStep { name: "조사".into(), desc: Some("find".into()) }, FlowTemplateStep { name: "구현".into(), desc: None }], gate: true, max_steps: 2 };
+        let t = instructions(&[], false, &steps, false);
+        assert!(t.contains("- The steps of the user's flow, in order") && t.contains("  1. 조사: find\n  2. 구현\n") && !t.contains("Splitting into steps"), "{t}");
+    }
 }
 
 /// 사용자 칸 이름들
@@ -277,7 +312,7 @@ pub fn tool_defs(sub: bool, board: bool) -> Value {
     }));
     tools.push(json!({
         "name": "session_wait",
-        "description": "Wait until porchr sessions finish their turns (and have no queued messages), then return each one's last message as is.",
+        "description": "Wait until porchr sessions finish their turns (and have no queued messages), then return the last message of every turn that ended while waiting (a session may do several turns in a row), as is, with why each ended.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -297,8 +332,8 @@ pub fn tool_defs(sub: bool, board: bool) -> Value {
                 "type": "object",
                 "properties": {
                     "report": {"type": "string", "description": "the report for the next step, in Markdown; the next session does not see this conversation, so make it stand on its own"},
-                    "next_step": {"type": "string", "description": "name of the next step (default: the step after this one in the user's flow template)"},
-                    "step": {"type": "string", "description": "name of this step, only when this session is not in a flow yet (default: the first step of the template)"}
+                    "next_step": {"type": "string", "description": "name of the next step, a short name of its work (default: the next of the user's flow steps if the user set them, otherwise \"Step N\")"},
+                    "step": {"type": "string", "description": "name of this step, only when this session is not in a flow yet (default: the first of the user's flow steps if set, otherwise \"Step 1\")"}
                 },
                 "required": ["report"]
             }
@@ -472,7 +507,8 @@ impl<C: CoreCall> McpServer<C> {
                 let flow = match self.inner.sub {
                     true => FlowGuide::fallback(),
                     false => match self.core_call(method::FLOW_GET, json!({})).await.ok().and_then(|v| serde_json::from_value::<FlowGetResult>(v).ok()) {
-                        Some(r) => FlowGuide { template: r.template, gate: r.gate },
+                        // 옛 코어는 상한을 주지 않는다 (0)
+                        Some(r) => FlowGuide { template: r.template, gate: r.gate, max_steps: if r.max_steps == 0 { crate::flow::DEFAULT_MAX_STEPS } else { r.max_steps } },
                         None => FlowGuide::fallback(),
                     },
                 };
@@ -701,12 +737,14 @@ impl<C: CoreCall> McpServer<C> {
     /// 코어에 짧게 나눠 기다리고, 그 사이 진행 알림을 보낸다 (요청에 progressToken이 있을 때)
     async fn wait(&self, ids: &[String], total: Duration, any: bool, progress: Option<Value>, notify: &Notify) -> Result<String, String> {
         let start = tokio::time::Instant::now();
+        // 기다리기를 시작한 시각: 나눠 물어도 처음 시각 뒤에 끝난 턴을 모두 받는다
+        let since_ms = crate::now_ms();
         loop {
             let left = total.saturating_sub(start.elapsed());
             let chunk = left.min(self.inner.wait_chunk);
             // 마지막 조각이면 끝나지 않았어도 결과를 돌려준다: 그때만 끝난 세션의 보고를 우편함에서 빼게 한다
             let last = left <= chunk;
-            let p = json!({"sessionIds": ids, "timeoutMs": chunk.as_millis() as u64, "any": any, "fromSessionId": self.inner.session, "consume": last});
+            let p = json!({"sessionIds": ids, "timeoutMs": chunk.as_millis() as u64, "any": any, "fromSessionId": self.inner.session, "consume": last, "sinceMs": since_ms});
             let r: WaitResult = serde_json::from_value(self.rpc(method::SESSION_WAIT, p).await?).map_err(unexpected)?;
             if r.done || last {
                 return Ok(wait_text(&r, total));
@@ -788,14 +826,38 @@ fn result_text(x: &SessionResult) -> String {
         now.push(format!("waiting for the user's answer ({})", x.waiting));
     }
     let now = if now.is_empty() { String::new() } else { format!(" Now: {}.", now.join(", ")) };
-    match &x.last_turn {
-        None => format!("session {} ({role}{title}): no turn has ended yet.{now}\n", x.session_id),
-        Some(t) => {
-            let error = if t.is_error { ", with an error" } else { "" };
-            let text = t.text.as_deref().unwrap_or("(it ended without a message)");
-            let which = if x.settled() { "its turn ended" } else { "its previous turn ended" };
-            format!("session {} ({role}{title}): {which} ({}{error}).{now} Its last message, as is:\n{text}\n", x.session_id, t.stop_reason)
+    let head = format!("session {} ({role}{title})", x.session_id);
+    let text = |t: &TurnResult| t.text.clone().unwrap_or_else(|| "(it ended without a message)".into());
+    match (x.turns.as_slice(), &x.last_turn) {
+        ([], None) => format!("{head}: no turn has ended yet.{now}\n"),
+        // 기다리는 동안 끝난 턴이 없다: 그 앞에 끝난 마지막 턴
+        ([], Some(t)) => {
+            // (옛 코어는 turns를 주지 않는다: 기다리는 동안 끝났는지 말하지 않는다)
+            let which = if x.settled() { "its last turn ended" } else { "its previous turn ended" };
+            format!("{head}: {which} {}.{now} Its last message, as is:\n{}\n", ended(t), text(t))
         }
+        ([t], _) => format!("{head}: its turn ended {}.{now} Its last message, as is:\n{}\n", ended(t), text(t)),
+        (turns, _) => {
+            let n = turns.len();
+            let mut out = format!("{head}: {n} turns ended.{now}\n");
+            for (i, t) in turns.iter().enumerate() {
+                out.push_str(&format!("[turn {} of {n}] it ended {}. Its last message, as is:\n{}\n", i + 1, ended(t), text(t)));
+            }
+            out
+        }
+    }
+}
+
+/// 턴이 끝난 까닭 (porchr가 나눈 것과 CLI의 stop reason). 옛 코어는 `end`를 주지 않는다(기본 normal): stop reason·오류로 가른다
+fn ended(t: &TurnResult) -> String {
+    let stop = &t.stop_reason;
+    match t.end {
+        TurnEnd::UsageLimit => format!("at a usage limit ({stop})"),
+        TurnEnd::Cancelled => format!("because it was stopped ({stop})"),
+        _ if stop == "cancelled" => format!("because it was stopped ({stop})"),
+        TurnEnd::Error | TurnEnd::Unknown => format!("with an error ({stop})"),
+        TurnEnd::Normal if t.is_error => format!("with an error ({stop})"),
+        TurnEnd::Normal => format!("normally ({stop})"),
     }
 }
 
@@ -951,7 +1013,8 @@ mod tests {
             title: Some("sub 하나".into()),
             cwd: "/w/a".into(),
             parent_session_id: Some("s1".into()),
-            last_turn: text.map(|t| porchr_proto::rpc::TurnResult { turn_start_seq: 3, seq: 9, stop_reason: "end_turn".into(), is_error: false, text: Some(t.into()) }),
+            last_turn: text.map(|t| porchr_proto::rpc::TurnResult { turn_start_seq: 3, seq: 9, stop_reason: "end_turn".into(), is_error: false, end: Default::default(), text: Some(t.into()) }),
+            turns: vec![],
             queued_messages: 0,
             waiting: 0,
         }
@@ -1061,8 +1124,9 @@ mod tests {
             }
         };
         assert_eq!(names(&s).await, [&TOOLS[..], &SESSION_TOOLS[..], &[FLOW_TOOL]].concat());
-        assert!(ins.contains("porchr flow:") && ins.contains("mcp__porchr__flow_handoff (it never asks for permission"), "main 안내 글에 흐름 (코어에 묻지 못하면 기본 틀, 문 켬)");
-        assert!(ins.contains("  1. Understand the request: Pin down") && ins.contains("  6. Start the work:"), "{ins}");
+        assert!(ins.contains("porchr flow:") && ins.contains("mcp__porchr__flow_handoff (it never asks for permission"), "main 안내 글에 흐름 (코어에 묻지 못하면 틀 없음, 문 켬)");
+        assert!(ins.contains("- Splitting into steps:") && ins.contains("about half of the context window") && ins.contains("porchr names it \"Step N\""), "틀이 없으면 나누는 기준과 이름: {ins}");
+        assert!(!ins.contains("The steps of the user's flow"), "{ins}");
         // sub의 서버는 session_spawn·flow_handoff를 내놓지 않고, 안내 글도 sub 것
         let sub = McpServer::build("s1".into(), None, true, true, FakeCore::new(Board::default()));
         assert_eq!(names(&sub).await, ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_send", "session_wait"]);
@@ -1154,14 +1218,40 @@ mod tests {
         let r = call(&s, "session_wait", json!({"session_ids": ["sub-1"]}), json!({})).await;
         assert_eq!(
             text(&r),
-            "1 of 1 session(s) finished their turns.\n\nsession sub-1 (sub, \"sub 하나\"): its turn ended (end_turn). Its last message, as is:\n결과: 42\n그대로\n",
-            "마지막 글 그대로"
+            "1 of 1 session(s) finished their turns.\n\nsession sub-1 (sub, \"sub 하나\"): its last turn ended normally (end_turn). Its last message, as is:\n결과: 42\n그대로\n",
+            "기다리는 동안 끝난 턴이 없으면 마지막 턴의 글 그대로"
         );
+        assert!(s.core().last(method::SESSION_WAIT)["sinceMs"].as_u64().is_some_and(|t| t > 0), "기다리기를 시작한 시각을 준다");
         assert_eq!(call(&s, "session_wait", json!({"session_ids": []}), json!({})).await["isError"], true);
         assert_eq!(call(&s, "session_wait", json!({"session_ids": ["a"], "return_when": "some"}), json!({})).await["isError"], true);
         call(&s, "session_wait", json!({"session_ids": ["a"], "return_when": "any", "timeout_seconds": 99999}), json!({})).await;
         assert_eq!(s.core().last(method::SESSION_WAIT)["any"], true);
         assert!(s.core().last(method::SESSION_WAIT)["timeoutMs"].as_u64().unwrap() <= WAIT_CHUNK.as_millis() as u64, "코어에는 짧게 나눠 묻는다");
+    }
+
+    /// 기다리는 동안 끝난 턴은 모두, 끝난 까닭과 같이 (글은 그대로)
+    #[test]
+    fn wait_text_lists_every_turn_that_ended() {
+        let turn = |start: u64, end: TurnEnd, stop: &str, text: Option<&str>| TurnResult { turn_start_seq: start, seq: start + 5, stop_reason: stop.into(), is_error: end == TurnEnd::Error, end, text: text.map(String::from) };
+        let mut r = result("sub-1", porchr_proto::SessionState::Idle, Some("둘째"));
+        r.turns = vec![turn(3, TurnEnd::Normal, "end_turn", Some("첫째\n둘째 줄"))];
+        let one = wait_text(&WaitResult { done: true, results: vec![r.clone()] }, Duration::from_secs(5));
+        assert!(one.ends_with("session sub-1 (sub, \"sub 하나\"): its turn ended normally (end_turn). Its last message, as is:\n첫째\n둘째 줄\n"), "{one}");
+        r.turns.push(turn(9, TurnEnd::UsageLimit, "end_turn", Some("You've hit your limit")));
+        r.turns.push(turn(20, TurnEnd::Cancelled, "cancelled", None));
+        r.turns.push(turn(30, TurnEnd::Error, "process_exited", Some("반쯤")));
+        let many = wait_text(&WaitResult { done: true, results: vec![r] }, Duration::from_secs(5));
+        assert!(many.contains("session sub-1 (sub, \"sub 하나\"): 4 turns ended.\n[turn 1 of 4] it ended normally (end_turn). Its last message, as is:\n첫째\n둘째 줄\n"), "{many}");
+        assert!(many.contains("[turn 2 of 4] it ended at a usage limit (end_turn). Its last message, as is:\nYou've hit your limit\n"), "{many}");
+        assert!(many.contains("[turn 3 of 4] it ended because it was stopped (cancelled). Its last message, as is:\n(it ended without a message)\n"), "{many}");
+        assert!(many.contains("[turn 4 of 4] it ended with an error (process_exited)"), "{many}");
+        let mut busy = result("sub-2", porchr_proto::SessionState::Running, Some("앞 턴"));
+        busy.turns = vec![];
+        let t = wait_text(&WaitResult { done: false, results: vec![busy] }, Duration::from_secs(5));
+        assert!(t.contains("its previous turn ended normally (end_turn). Now: still in a turn (running)."), "{t}");
+        // 옛 코어: end 칸이 없다 (기본 normal) → stop reason·오류로
+        let old = |stop: &str, err: bool| ended(&TurnResult { turn_start_seq: 1, seq: 2, stop_reason: stop.into(), is_error: err, end: TurnEnd::Normal, text: None });
+        assert_eq!((old("cancelled", false), old("process_exited", true), old("end_turn", false)), ("because it was stopped (cancelled)".into(), "with an error (process_exited)".into(), "normally (end_turn)".into()));
     }
 
     /// 흐름 넘기기: 사용자의 답을 기다리는 동안 코어에 짧게 나눠 묻고 진행 알림, 결과를 영어 글로

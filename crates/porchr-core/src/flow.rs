@@ -1,7 +1,10 @@
 //! 흐름 파일: 흐름마다 상태 폴더의 `flows/<id>/`에 흐름 파일(`flow.json`)과 단계마다 보고 Markdown(`NN-이름.md`).
 //! 이것이 원본이다 (UI가 없어도 읽고 고칠 수 있다). 코어는 뜰 때 읽고, 바뀔 때마다 통째로 다시 쓴다 (임시 파일 → 이름 바꾸기).
 //!
-//! - 단계 하나 = main 세션 하나. 단계 이름은 넘길 때 붙인다: 흐름 틀(설정 `[flow] steps`, 없으면 기본 틀)의 차례, 또는 넘기는 쪽이 준 이름
+//! - 단계 하나 = main 세션 하나. 단계 이름은 넘길 때 붙인다: 넘기는 쪽이 준 이름, 없으면 흐름 틀(설정 `[flow] steps`)의 차례, 틀이 없거나
+//!   끝났으면 "Step N" (porchr가 붙이는 이름은 Claude에게 가는 글에 들어가서 영어 하나). 기본 틀은 없다: 지난 흐름의 단계 이름은 모두
+//!   넘기는 쪽이 붙인 작업 이름이었다
+//! - 문을 껐을 때 묻지 않는 넘기기는 [`max_steps`] 단계에서 멈춘다 (끝없이 이어지지 않게)
 //! - 보고 파일은 넘기기를 청할 때 쓴다 (사용자가 승인 전에 고칠 수 있다). 다음 단계를 띄울 때 다시 읽어 그 글을 첫 글로 넣는다
 //! - 사용자의 문은 그 세션의 권한 요청(id [`GATE_PREFIX`] + 넘기기 id)이다: 답 창을 그대로 쓴다
 
@@ -33,6 +36,9 @@ pub struct FlowFile {
     pub cwd: PathBuf,
     pub created_ts: u64,
     pub steps: Vec<StepRec>,
+    /// 사용자가 흐름을 끝낸 시각 (`flow.end`). 다시 열면(사용자가 넘기면) 없어진다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ts: Option<u64>,
 }
 
 /// 단계 하나
@@ -97,7 +103,7 @@ pub struct Flow {
 impl Flow {
     pub fn new(root: &Path, cwd: PathBuf, now: u64) -> Self {
         let flow_id = uuid::Uuid::new_v4().to_string();
-        Self { dir: root.join(&flow_id), file: FlowFile { format: FORMAT, flow_id, cwd, created_ts: now, steps: vec![] } }
+        Self { dir: root.join(&flow_id), file: FlowFile { format: FORMAT, flow_id, cwd, created_ts: now, steps: vec![], ended_ts: None } }
     }
 
     pub fn id(&self) -> &str {
@@ -159,6 +165,7 @@ impl Flow {
                     }),
                 })
                 .collect(),
+            ended_ts: self.file.ended_ts,
         }
     }
 }
@@ -231,48 +238,45 @@ impl Flows {
     }
 }
 
-/// 기본 틀: 사용자의 여섯 단계. 이름은 글 언어, 할 일(desc)은 에이전트에게 가는 글이라 영어 하나
-pub fn default_template(lang: porchr_proto::Lang) -> Vec<FlowTemplateStep> {
-    let loc = lang.code();
-    let step = |name: std::borrow::Cow<str>, desc: &str| FlowTemplateStep { name: name.into_owned(), desc: Some(desc.to_string()) };
-    vec![
-        step(t!("flow.step.request", locale = loc), "Pin down what the user wants: the goal, the constraints, what done looks like and what is out of scope."),
-        step(t!("flow.step.analysis", locale = loc), "Study the code and the context the request touches: what exists, how it works, what the change would affect."),
-        step(t!("flow.step.research", locale = loc), "Look up what the work depends on outside the code (docs, versions, prior art) and note the sources."),
-        step(t!("flow.step.approach", locale = loc), "Weigh ways to do it and settle one with the user: the choice, why, and what was rejected."),
-        step(t!("flow.step.plan", locale = loc), "Split the work into parts and an order (steps, sub sessions), with what each part needs."),
-        step(t!("flow.step.work", locale = loc), "Carry out the plan, test it, and report what was done and what is left."),
-    ]
-}
-
-/// 흐름 틀: 설정 `[flow] steps`(빈 이름은 뺀다), 없으면 기본 틀
-pub fn template(config: &crate::config::FlowConfig, lang: porchr_proto::Lang) -> Vec<FlowTemplateStep> {
-    let steps: Vec<FlowTemplateStep> = config
+/// 흐름 틀: 설정 `[flow] steps` (빈 이름은 뺀다). 정하지 않았으면 비었다
+pub fn template(config: &crate::config::FlowConfig) -> Vec<FlowTemplateStep> {
+    config
         .steps
         .iter()
         .filter(|s| !s.name.trim().is_empty())
         .map(|s| FlowTemplateStep { name: s.name.trim().to_string(), desc: s.desc.clone().filter(|d| !d.trim().is_empty()) })
-        .collect();
-    if steps.is_empty() {
-        default_template(lang)
-    } else {
-        steps
+        .collect()
+}
+
+/// 묻지 않는 넘기기 상한의 기본 (설정 `[flow] max_steps`도 `[flow] steps`도 없을 때): 가장 길게 계획한 지난 흐름의 단계 수
+pub const DEFAULT_MAX_STEPS: u32 = 10;
+
+/// 문을 껐을 때 묻지 않고 넘기는 흐름의 단계 수 상한: 이 단계에 닿은 흐름에서는 에이전트가 넘기지 못한다.
+/// `[flow] max_steps`(1 이상으로) > 흐름 틀(`[flow] steps`)의 단계 수 > [`DEFAULT_MAX_STEPS`]. 둘 다 정했으면 작은 것
+pub fn max_steps(config: &crate::config::FlowConfig, template: &[FlowTemplateStep]) -> u32 {
+    let steps = (!template.is_empty()).then_some(template.len() as u32);
+    match (config.max_steps.map(|m| m.max(1)), steps) {
+        (Some(m), Some(t)) => m.min(t),
+        (Some(m), None) => m,
+        (None, Some(t)) => t,
+        (None, None) => DEFAULT_MAX_STEPS,
     }
 }
 
 /// 이름 없는 단계의 이름 (틀 밖)
-pub fn numbered(index: u32, lang: porchr_proto::Lang) -> String {
-    t!("flow.step_n", locale = lang.code(), n = index).into_owned()
+/// porchr가 붙이는 이름은 영어 하나: 다음 단계의 첫 글·도구 결과(Claude에게 가는 글)에 들어간다
+pub fn numbered(index: u32) -> String {
+    format!("Step {index}")
 }
 
-/// 첫 단계(아직 흐름에 없는 세션)의 이름: 준 이름 > 틀의 첫 단계 > "단계 1"
-pub fn first_name(template: &[FlowTemplateStep], given: Option<&str>, lang: porchr_proto::Lang) -> String {
-    given.map(str::trim).filter(|g| !g.is_empty()).map(String::from).or_else(|| template.first().map(|s| s.name.clone())).unwrap_or_else(|| numbered(1, lang))
+/// 첫 단계(아직 흐름에 없는 세션)의 이름: 준 이름 > 틀의 첫 단계 > "Step 1"
+pub fn first_name(template: &[FlowTemplateStep], given: Option<&str>) -> String {
+    given.map(str::trim).filter(|g| !g.is_empty()).map(String::from).or_else(|| template.first().map(|s| s.name.clone())).unwrap_or_else(|| numbered(1))
 }
 
 /// 다음 단계의 이름과 할 일. 준 이름이 있으면 그것(틀에 같은 이름이 있으면 그 할 일). 없으면 틀에서 지금 단계 다음:
-/// 지금 단계 이름이 틀에 있으면 그 다음, 없으면 번호 차례(단계 n → 틀의 n+1째), 틀이 끝났으면 "단계 n+1"
-pub fn next_step(template: &[FlowTemplateStep], current_name: &str, current_index: u32, given: Option<&str>, lang: porchr_proto::Lang) -> (String, Option<String>) {
+/// 지금 단계 이름이 틀에 있으면 그 다음, 없으면 번호 차례(단계 n → 틀의 n+1째), 틀이 끝났으면 "Step n+1"
+pub fn next_step(template: &[FlowTemplateStep], current_name: &str, current_index: u32, given: Option<&str>) -> (String, Option<String>) {
     let desc_of = |name: &str| template.iter().find(|s| s.name == name).and_then(|s| s.desc.clone());
     if let Some(g) = given.map(str::trim).filter(|g| !g.is_empty()) {
         return (g.to_string(), desc_of(g));
@@ -280,7 +284,7 @@ pub fn next_step(template: &[FlowTemplateStep], current_name: &str, current_inde
     let pos = template.iter().position(|s| s.name == current_name).map(|p| p + 1).unwrap_or(current_index as usize);
     match template.get(pos) {
         Some(s) => (s.name.clone(), s.desc.clone()),
-        None => (numbered(current_index + 1, lang), None),
+        None => (numbered(current_index + 1), None),
     }
 }
 
@@ -339,36 +343,52 @@ pub fn gate_request(flow: &Flow, step: &StepRec, h: &HandoffRec, report: &str, n
 #[cfg(test)]
 mod tests {
     use super::*;
-    use porchr_proto::Lang;
 
     fn tpl(names: &[(&str, Option<&str>)]) -> Vec<FlowTemplateStep> {
         names.iter().map(|(n, d)| FlowTemplateStep { name: n.to_string(), desc: d.map(String::from) }).collect()
     }
 
     #[test]
-    fn default_template_is_the_users_six_steps_in_both_languages() {
-        let ko: Vec<String> = default_template(Lang::Ko).into_iter().map(|s| s.name).collect();
-        assert_eq!(ko, ["요청 파악", "분석", "리서치", "처리 방향 검토", "오케스트레이션 계획", "작업 시작"], "사용자의 여섯 단계 이름 그대로");
-        let en = default_template(Lang::En);
-        assert_eq!(en.len(), 6);
-        assert_eq!(en[0].name, "Understand the request");
-        let hangul = |s: &str| s.chars().any(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c));
-        assert!(default_template(Lang::Ko).iter().all(|s| s.desc.as_deref().is_some_and(|d| !hangul(d))), "할 일은 에이전트에게 가는 글이라 영어 하나");
+    fn there_is_no_default_template_and_steps_are_numbered() {
+        let cfg = crate::config::FlowConfig::default();
+        let t = template(&cfg);
+        assert!(t.is_empty(), "기본 틀은 없다");
+        assert_eq!(first_name(&t, None), "Step 1");
+        assert_eq!(first_name(&t, Some("조사")), "조사");
+        assert_eq!(next_step(&t, "Step 1", 1, None), ("Step 2".to_string(), None), "준 이름이 없으면 Step N (영어 하나)");
+        assert_eq!(next_step(&t, "조사", 1, None), ("Step 2".to_string(), None));
+        assert_eq!(next_step(&t, "조사", 1, Some(" 설계 ")), ("설계".to_string(), None), "준 이름이 먼저");
+        let blank = crate::config::FlowConfig { steps: vec![crate::config::FlowStepDef { name: " ".into(), desc: Some("x".into()) }], ..Default::default() };
+        assert!(template(&blank).is_empty(), "빈 이름은 뺀다");
+    }
+
+    #[test]
+    fn the_unasked_handoff_limit() {
+        let none = crate::config::FlowConfig::default();
+        let three = tpl(&[("a", None), ("b", None), ("c", None)]);
+        assert_eq!(max_steps(&none, &[]), 10, "기본 10");
+        assert_eq!(max_steps(&none, &three), 3, "틀을 정하면 그 단계 수 (지금까지처럼)");
+        let two = crate::config::FlowConfig { max_steps: Some(2), ..Default::default() };
+        assert_eq!(max_steps(&two, &[]), 2);
+        assert_eq!(max_steps(&two, &three), 2, "둘 다 정하면 작은 것");
+        let twelve = crate::config::FlowConfig { max_steps: Some(12), ..Default::default() };
+        assert_eq!(max_steps(&twelve, &three), 3);
+        let zero = crate::config::FlowConfig { max_steps: Some(0), ..Default::default() };
+        assert_eq!(max_steps(&zero, &[]), 1, "0은 1로");
     }
 
     #[test]
     fn steps_are_named_from_the_template_or_given() {
         let t = tpl(&[("조사", Some("찾기")), ("설계", None), ("구현", Some("만들기"))]);
-        assert_eq!(first_name(&t, None, Lang::Ko), "조사");
-        assert_eq!(first_name(&t, Some(" 따로 "), Lang::Ko), "따로");
-        assert_eq!(first_name(&[], None, Lang::Ko), "단계 1");
-        assert_eq!(next_step(&t, "조사", 1, None, Lang::Ko), ("설계".to_string(), None), "틀에서 다음");
-        assert_eq!(next_step(&t, "설계", 2, None, Lang::Ko), ("구현".to_string(), Some("만들기".to_string())));
-        assert_eq!(next_step(&t, "구현", 3, None, Lang::Ko), ("단계 4".to_string(), None), "틀이 끝나면 번호");
-        assert_eq!(next_step(&t, "엉뚱한 이름", 1, None, Lang::Ko), ("설계".to_string(), None), "틀에 없는 이름이면 번호 차례");
-        assert_eq!(next_step(&t, "조사", 1, Some("구현"), Lang::Ko), ("구현".to_string(), Some("만들기".to_string())), "준 이름이 틀에 있으면 그 할 일");
-        assert_eq!(next_step(&t, "조사", 1, Some("마무리"), Lang::En), ("마무리".to_string(), None));
-        assert_eq!(next_step(&t, "구현", 3, None, Lang::En).0, "Step 4");
+        assert_eq!(first_name(&t, None), "조사");
+        assert_eq!(first_name(&t, Some(" 따로 ")), "따로");
+        assert_eq!(first_name(&[], None), "Step 1");
+        assert_eq!(next_step(&t, "조사", 1, None), ("설계".to_string(), None), "틀에서 다음");
+        assert_eq!(next_step(&t, "설계", 2, None), ("구현".to_string(), Some("만들기".to_string())));
+        assert_eq!(next_step(&t, "구현", 3, None), ("Step 4".to_string(), None), "틀이 끝나면 번호");
+        assert_eq!(next_step(&t, "엉뚱한 이름", 1, None), ("설계".to_string(), None), "틀에 없는 이름이면 번호 차례");
+        assert_eq!(next_step(&t, "조사", 1, Some("구현")), ("구현".to_string(), Some("만들기".to_string())), "준 이름이 틀에 있으면 그 할 일");
+        assert_eq!(next_step(&t, "조사", 1, Some("마무리")), ("마무리".to_string(), None));
     }
 
     #[test]
@@ -385,6 +405,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("porchr-flow-test-{}", uuid::Uuid::new_v4()));
         let mut f = Flow::new(&root, PathBuf::from("/w"), 1);
         f.file.steps.push(StepRec { index: 1, name: "요청 파악".into(), session_id: "s1".into(), started_ts: 1, earlier_sessions: vec!["s0".into()], report: Some("01-요청-파악.md".into()), handoff: None });
+        f.file.ended_ts = Some(7);
         f.save().unwrap();
         std::fs::create_dir_all(root.join("broken")).unwrap();
         std::fs::write(root.join("broken").join(FILE_NAME), "{망가짐").unwrap();
@@ -396,6 +417,10 @@ mod tests {
         assert_eq!(flows.find(&f.id()[..6]).map(Flow::id), Some(f.id()), "앞부분으로 찾는다");
         let info = again.info();
         assert_eq!(info.steps[0].report_path.as_deref(), Some(root.join(f.id()).join("01-요청-파악.md").to_str().unwrap()));
+        assert_eq!(info.ended_ts, Some(7), "끝난 시각도 흐름 파일에서");
+        // 옛 흐름 파일(끝난 시각 칸이 없다)도 읽는다
+        let old: FlowFile = serde_json::from_str(r#"{"format":1,"flowId":"x","cwd":"/w","createdTs":1,"steps":[]}"#).unwrap();
+        assert_eq!(old.ended_ts, None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

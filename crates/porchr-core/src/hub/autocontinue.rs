@@ -12,6 +12,11 @@
 //! - 기다리기는 벽시계로 잰다 (잠든 동안 멈추는 시계로 재면 깨어난 뒤 한참 늦는다): 몇 초마다 깨어 시각을 본다. 기다리는 스레드는 시작한
 //!   tokio 런타임에 들어가서 이어 간다 (프로세스를 다시 띄우는 어댑터가 tokio에 기댄다)
 //! - "잇달아": 한도가 아닌 까닭으로 턴이 끝나면 다시 센다 (이어 간 턴이 보통으로 끝났다 = 이어 가기가 됐다)
+//! - 에이전트가 스스로 연 턴(백그라운드 작업 알림 등)은 그 턴 끝에 정한다 (porchr#45): 턴이 열리면 기다리기를 멈춰 두기만 하고(그 턴 동안
+//!   이어 갈 시각이 오면 턴 끝까지 미룬다), 턴 끝에 모델을 불렀으면(`numTurns` > 0, 하던 일을 이었다) 그만두고(`agent_started`), 모델을
+//!   부르지 않고 오류 없이 끝났으면 그대로 잇는다 (이어 갈 시각이 지났으면 바로 이어 간다). 그 CLI가 `numTurns`를 알리지 않으면 그만둔다.
+//!   그 턴이 다시 한도로 끝났는데 새 기다리기를 걸지 않으면(설정 끔, 넘긴 단계) 앞 기다리기도 닫는다
+//! - 흐름의 다음 단계로 넘긴 단계는 이어 가지 않는다 (`handed_off`): 한도로 끝난 턴 뒤, 기다리는 동안 넘겼으면 이어 갈 때, 멈춰 둔 턴 끝에서
 //! - 잠금 차례: `prompt_lock` → `auto` (`auto`를 쥔 채 다른 잠금을 잡지 않는다. 이벤트는 놓은 뒤에 낸다)
 
 use super::Hub;
@@ -56,6 +61,10 @@ struct Wait {
     continue_at: u64,
     attempt: u32,
     text: String,
+    /// 에이전트가 스스로 연 턴이 도는 동안 멈춰 뒀다: 그 턴 끝에 정한다
+    paused: bool,
+    /// 멈춰 둔 동안 이어 갈 시각이 왔다 (기다리는 스레드는 끝났다): 이으면 바로 이어 간다
+    due: bool,
 }
 
 fn delay_ms() -> u64 {
@@ -85,19 +94,46 @@ pub(crate) fn take_waiting(auto: &std::sync::Mutex<AutoState>, reason: AutoConti
     Some(stopped(&w, reason))
 }
 
+/// 에이전트가 스스로 턴을 열었다: 기다리던 것이 있으면 그 턴 끝까지 멈춰 둔다 (기록에는 남기지 않는다. 그만둘지는 턴 끝에)
+pub(crate) fn pause_waiting(auto: &std::sync::Mutex<AutoState>) {
+    if let Some(w) = auto.lock().unwrap().waiting.as_mut() {
+        w.paused = true;
+    }
+}
+
+/// 멈춰 둔 기다리기를 그 턴 끝에 어떻게 했나
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AgentTurnEnd {
+    /// 멈춰 둔 기다리기가 없었다
+    Nothing,
+    /// 그대로 잇는다 (모델을 부르지 않은 턴)
+    Kept,
+    /// 그만뒀다 (모델을 불렀다, 오류, 알 수 없다)
+    Stopped,
+}
+
 impl Hub {
     /// 턴 끝 뒤 (우편함 글을 전한 뒤): 그 턴이 사용량 한도로 끝났으면 기다리기를 시작한다 ([`crate::route::ProcessSink`]가 부른다).
     /// `report_to`: 그 턴의 끝 보고를 받은 부모 (이어 간 턴이 끝나면 다시 보고한다)
     pub(crate) fn auto_continue_after_turn(self: &Arc<Self>, s: &Arc<Session>, hit: UsageLimitHit, report_to: Option<String>) {
+        // 새 기다리기를 걸지 않을 때도 에이전트가 스스로 연 턴 동안 멈춰 둔 앞 기다리기는 닫는다 (남으면 깨울 스레드 없이 남거나 뒤에 이어 간다)
+        let drop_old = |reason: AutoContinueStop| {
+            if let Some(ev) = take_waiting(&s.auto, reason) {
+                s.emit(ev);
+            }
+        };
         if !self.listed(s) || self.stopping.load(Ordering::SeqCst) {
+            s.auto.lock().unwrap().waiting = None;
             return;
         }
         let setting = self.config().map(|c| c.claude.auto_continue_at_usage_limit).unwrap_or(None);
         if !setting.or(hit.cli_setting).unwrap_or(true) {
+            drop_old(AutoContinueStop::AgentStarted);
             return;
         }
         // 넘긴 흐름 단계: 다음 단계가 일을 잇는다 (앞 단계까지 이어 가면 두 단계가 같이 일한다)
         if self.flow_handed_off(s) {
+            drop_old(AutoContinueStop::HandedOff);
             return;
         }
         // 턴 열기와 겹치지 않게 질문 잠금 안에서 본다: 그 사이 사용자·우편함 글이 턴을 열었으면 기다리지 않는다
@@ -114,6 +150,8 @@ impl Hub {
                 continue_at: resets_ms.max(now) + delay_ms(),
                 attempt: st.sent + 1,
                 text: hit.continue_text,
+                paused: false,
+                due: false,
             };
             // 앞 기다리기가 남아 있으면 (에이전트가 스스로 연 턴이 또 한도로 끝났다) 그것은 그만둔다
             let mut evs: Vec<EventBody> = st.waiting.take().map(|old| stopped(&old, AutoContinueStop::AgentStarted)).into_iter().collect();
@@ -139,10 +177,15 @@ impl Hub {
         }
         let Some(w) = wait else { return };
         plog!("{}", t!("auto.waiting", id = s.id, at = w.continue_at, n = w.attempt));
+        self.start_waiter(s, w.id, w.continue_at);
+    }
+
+    /// 기다리는 스레드를 띄운다 (이어 갈 시각이 지났으면 바로 이어 간다)
+    fn start_waiter(self: &Arc<Self>, s: &Arc<Session>, id: u64, continue_at: u64) {
         let (hub, sess) = (Arc::downgrade(self), Arc::downgrade(s));
         // 이어 갈 때 프로세스를 다시 띄울 수 있다: 어댑터는 tokio 런타임 안에서 띄운다
         let rt = tokio::runtime::Handle::try_current().ok();
-        let spawned = std::thread::Builder::new().name("auto-continue".into()).spawn(move || wait_then_continue(hub, sess, w.id, w.continue_at, rt));
+        let spawned = std::thread::Builder::new().name("auto-continue".into()).spawn(move || wait_then_continue(hub, sess, id, continue_at, rt));
         if let Err(e) = spawned {
             plog!("{}: {e}", s.id);
             if let Some(ev) = take_waiting(&s.auto, AutoContinueStop::Failed) {
@@ -151,9 +194,50 @@ impl Hub {
         }
     }
 
-    /// 한도가 아닌 까닭으로 턴이 끝났다: 잇달아 이어 간 수를 다시 센다
-    pub(crate) fn auto_continue_turn_ok(&self, s: &Arc<Session>) {
-        s.auto.lock().unwrap().sent = 0;
+    /// 한도가 아닌 까닭으로 턴이 끝났다: 에이전트가 스스로 연 턴 동안 멈춰 둔 기다리기를 정하고, 잇달아 이어 간 수를 다시 센다
+    /// (기다리기를 이으면 세지 않는다: 그 턴은 이어 가기가 아니었다). `model_calls`: 그 턴에 모델을 부른 수 (CLI가 알린 `numTurns`)
+    pub(crate) fn auto_continue_turn_ok(self: &Arc<Self>, s: &Arc<Session>, model_calls: Option<u64>, is_error: bool) {
+        if self.auto_continue_agent_turn_end(s, model_calls, is_error) != AgentTurnEnd::Kept {
+            s.auto.lock().unwrap().sent = 0;
+        }
+    }
+
+    /// 에이전트가 스스로 연 턴이 끝났다 (porchr#45): 모델을 부르지 않고(`numTurns` 0) 오류 없이 끝났으면 멈춰 둔 기다리기를 그대로 잇고
+    /// (그 턴 동안 이어 갈 시각이 왔으면 바로 이어 간다), 아니면 그만둔다 (`agent_started`: 하던 일을 이었다). 프로세스가 턴 도중에 끝나도
+    /// 부른다 (오류)
+    pub(crate) fn auto_continue_agent_turn_end(self: &Arc<Self>, s: &Arc<Session>, model_calls: Option<u64>, is_error: bool) -> AgentTurnEnd {
+        // 그 턴 동안 사용자가 이 단계를 넘겼으면 잇지 않는다 (흐름 잠금은 `auto` 잠금 밖에서)
+        let handed_off = self.flow_handed_off(s);
+        let (done, resume) = {
+            let mut st = s.auto.lock().unwrap();
+            match st.waiting.as_mut().filter(|w| w.paused) {
+                None => (AgentTurnEnd::Nothing, None),
+                Some(_) if handed_off => {
+                    let w = st.waiting.take().expect("멈춰 둔 기다리기");
+                    drop(st);
+                    s.emit(stopped(&w, AutoContinueStop::HandedOff));
+                    return AgentTurnEnd::Stopped;
+                }
+                Some(w) if model_calls == Some(0) && !is_error => {
+                    w.paused = false;
+                    let due = std::mem::take(&mut w.due);
+                    (AgentTurnEnd::Kept, due.then(|| (w.id, w.continue_at)))
+                }
+                Some(_) => {
+                    let w = st.waiting.take().expect("멈춰 둔 기다리기");
+                    drop(st);
+                    s.emit(stopped(&w, AutoContinueStop::AgentStarted));
+                    return AgentTurnEnd::Stopped;
+                }
+            }
+        };
+        if done == AgentTurnEnd::Kept {
+            plog!("{}", t!("auto.kept", id = s.id));
+        }
+        if let Some((id, at)) = resume {
+            self.start_waiter(s, id, at);
+        }
+        done
     }
 
     /// 이 세션이 다음 단계로 넘긴 흐름의 단계인가
@@ -198,13 +282,23 @@ impl Hub {
             return;
         }
         let _one = s.prompt_lock.lock().unwrap();
+        // `auto`를 쥐기 전에 본다 (`auto`를 쥔 채 다른 잠금을 잡지 않는다)
+        let handed_off = self.flow_handed_off(s);
         let w = {
             let mut st = s.auto.lock().unwrap();
-            if st.waiting.as_ref().map(|w| w.id) != Some(id) {
+            let Some(cur) = st.waiting.as_mut().filter(|w| w.id == id) else { return };
+            // 에이전트가 스스로 연 턴 동안 멈춰 뒀다: 그 턴 끝까지 미룬다 (턴이 끝나 쉼이 됐어도 턴 끝이 아직 정하지 않았으면, porchr#45)
+            if cur.paused {
+                cur.due = true;
                 return;
             }
             st.waiting.take().unwrap()
         };
+        // 기다리는 동안 사용자가 이 단계를 넘겼다: 다음 단계가 일을 잇는다
+        if handed_off {
+            s.emit(stopped(&w, AutoContinueStop::HandedOff));
+            return;
+        }
         // 잠금을 잡는 사이에 지웠거나 닫았을 수 있다 (지우기·닫기는 기다리기가 아직 있을 때만 그만둠을 남긴다)
         if gone(self) {
             return;
@@ -214,7 +308,8 @@ impl Hub {
             return;
         }
         if s.state().in_turn() {
-            // 에이전트가 스스로 연 턴 (사용자·우편함 글과 에이전트가 스스로 연 턴은 이미 기다리기를 그만두게 했다)
+            // 아직 턴 안이다 (사용자·우편함 글은 기다리기를 그만두게 했고, 에이전트가 스스로 연 턴은 위에서 미뤘다): 위 잠금 사이에 에이전트가
+            // 턴을 열었거나, 턴 끝의 spec 보내기·되감기가 쉼을 미루고 있다
             s.emit(stopped(&w, AutoContinueStop::AgentStarted));
             return;
         }

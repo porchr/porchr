@@ -428,14 +428,15 @@ impl Hub {
         if sub {
             args.push("--sub".into());
         }
-        // 흐름 틀과 사용자의 문, 맥락 보드를 주나: 설정을 띄울 때마다 읽는다 (읽지 못하면 기본 틀·문 켬·보드 켬)
+        // 흐름 틀과 사용자의 문, 맥락 보드를 주나: 설정을 띄울 때마다 읽는다 (읽지 못하면 틀 없음·문 켬·보드 켬)
         let cfg = config::load(&self.paths.config).unwrap_or_default();
         let board = cfg.board.enabled();
         if !board {
             args.push("--no-board".into());
         }
         let cfg = cfg.flow;
-        let flow = crate::mcp::FlowGuide { template: crate::flow::template(&cfg, porchr_client::lang::current()), gate: cfg.gate() };
+        let template = crate::flow::template(&cfg);
+        let flow = crate::mcp::FlowGuide { max_steps: crate::flow::max_steps(&cfg, &template), template, gate: cfg.gate() };
         if !sub && flow.gate {
             self.launch_gates.lock().unwrap().insert(launch_id.to_string());
         }

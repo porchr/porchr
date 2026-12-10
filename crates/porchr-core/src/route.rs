@@ -64,10 +64,16 @@ impl AgentSink for ProcessSink {
             l.launch_id.get_or_insert_with(|| self.launch_id.clone());
         }
         let target = self.target();
+        // 어댑터가 턴 끝 앞에 사용량 한도를 알렸다: 그 턴 끝에 적는다 (기록·끝 보고·session_wait가 끝난 까닭을 안다)
+        if let EventBody::TurnEnded(t) = &mut body {
+            t.usage_limit |= self.limit.lock().unwrap().is_some();
+        }
         let EventBody::TurnEnded(ended) = &body else {
             target.event(body);
             return;
         };
+        // 그 턴이 모델을 불렀나 (에이전트가 스스로 연 턴 동안 멈춰 둔 자동 이어 가기를 턴 끝에 정한다)
+        let (model_calls, turn_error) = (ended.num_turns, ended.is_error);
         // 턴 끝 앞: 부모의 글로 연 sub 턴이면 마지막 글을 부모 우편함에. 기다리는 쪽이 이 턴이 끝난 것을 볼 때는 이미 있다
         let hub = self.hub.upgrade();
         let parent = hub.as_ref().and_then(|h| h.report_turn_end(&target, ended));
@@ -151,7 +157,11 @@ impl AgentSink for ProcessSink {
             // 끝 보고를 받은 부모는 이어 간 턴이 끝나면 다시 보고를 받는다. 한도가 아닌 턴 끝이면 잇달아 센 수를 다시 센다
             match self.limit.lock().unwrap().take() {
                 Some(hit) => hub.auto_continue_after_turn(&now, hit, parent.as_ref().map(|p| p.id.clone())),
-                None => hub.auto_continue_turn_ok(&now),
+                None => hub.auto_continue_turn_ok(&now, model_calls, turn_error),
+            }
+            // 가른 턴: 그 턴을 연 앞 세션에 멈춰 둔 기다리기가 남지 않게 닫는다 (대화는 새 세션으로 갔다)
+            if !Arc::ptr_eq(&now, &target) {
+                hub.auto_continue_agent_turn_end(&target, None, true);
             }
         }
     }
@@ -206,6 +216,8 @@ impl AgentSink for ProcessSink {
             hub.forget_route(&self.launch_id);
             // 턴 도중에 끝났어도 넘기기는 그 턴의 끝으로 본다
             hub.flow_after_turn(&target);
+            // 에이전트가 스스로 연 턴 도중에 끝났으면 멈춰 둔 자동 이어 가기는 그만둔다 (오류로 끝난 턴)
+            hub.auto_continue_agent_turn_end(&target, None, true);
             // 도는 턴에 쌓인 우편함 글은 그 턴이 끝난 것이니 전한다 (프로세스를 다시 띄운다)
             if !closed_by_user {
                 hub.deliver_logged(&target);

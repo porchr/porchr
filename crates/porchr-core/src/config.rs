@@ -54,8 +54,10 @@
 //! # 에이전트가 flow_handoff로 넘기려 하면 사용자에게 묻는다 (승인 · 고쳐서 승인 · 거절). 기본 true.
 //! # 끄면 묻지 않고 넘기고, flow_handoff는 사용자의 권한 모드를 따른다 (다음에 띄우는 claude부터)
 //! # gate = false
-//! # 흐름 틀: 단계 이름과 차례 (넘길 때 다음 단계 이름을 따로 주지 않으면 이 차례로 붙인다). desc는 그 단계 main의 첫 글에 들어간다.
-//! # 적으면 기본 틀(요청 파악 → 분석 → 리서치 → 처리 방향 검토 → 오케스트레이션 계획 → 작업 시작)을 통째로 바꾼다
+//! # 문을 껐을 때 흐름이 묻지 않고 가는 단계 수 (기본: steps의 단계 수, 없으면 10)
+//! # max_steps = 6
+//! # 고정 흐름 틀: 단계 이름과 차례 (넘길 때 다음 단계 이름을 따로 주지 않으면 이 차례로 붙인다). desc는 그 단계 main의 첫 글에 들어간다.
+//! # 적지 않으면 틀이 없다: 단계 이름은 넘길 때 준 이름, 없으면 "Step N"
 //! # steps = [{ name = "조사", desc = "무엇이 있는지 찾아 정리한다" }, { name = "구현" }]
 //! ```
 
@@ -143,6 +145,8 @@ pub struct FlowConfig {
     pub gate: Option<bool>,
     #[serde(default)]
     pub steps: Vec<FlowStepDef>,
+    /// 문을 껐을 때(`gate = false`) 묻지 않고 넘기는 흐름의 단계 수 상한 (없으면 [`crate::flow::max_steps`]의 기본)
+    pub max_steps: Option<u32>,
 }
 
 /// 흐름 틀의 단계 하나
@@ -259,9 +263,9 @@ mod tests {
     #[test]
     fn flow_defaults_and_values() {
         let c: Config = toml::from_str("").unwrap();
-        assert!(c.flow.gate() && c.flow.steps.is_empty(), "문은 기본 켬, 틀은 기본 틀");
-        let c: Config = toml::from_str("[flow]\ngate = false\nsteps = [{ name = \"조사\", desc = \"찾아 정리\" }, { name = \"구현\" }]\n").unwrap();
-        assert!(!c.flow.gate());
+        assert!(c.flow.gate() && c.flow.steps.is_empty() && c.flow.max_steps.is_none(), "문은 기본 켬, 틀은 없다, 상한은 정하지 않았다");
+        let c: Config = toml::from_str("[flow]\ngate = false\nmax_steps = 4\nsteps = [{ name = \"조사\", desc = \"찾아 정리\" }, { name = \"구현\" }]\n").unwrap();
+        assert!(!c.flow.gate() && c.flow.max_steps == Some(4));
         assert_eq!(c.flow.steps.iter().map(|s| (s.name.as_str(), s.desc.as_deref())).collect::<Vec<_>>(), [("조사", Some("찾아 정리")), ("구현", None)]);
         assert!(toml::from_str::<Config>("[flow]\ngates = false\n").is_err());
         assert!(toml::from_str::<Config>("[flow]\nsteps = [{ nme = \"x\" }]\n").is_err());

@@ -66,7 +66,7 @@ If the file doesn't exist, every value is its default. The file has one top-leve
 | `[board] sections` | core | About a second later, in open boards too |
 | `[store] raw_keep_days` | core | When the core starts, then every hour |
 | `[orchestration]` | core | The next request (send, spawn, a sub's turn end) |
-| `[flow]` | core | The next handoff. The "tools that don't ask" set by `gate` and the flow template in the instructions: the next time the core starts a claude process |
+| `[flow]` | core | The next handoff. The "tools that don't ask" set by `gate`, and the flow steps and the limit in the instructions: the next time the core starts a claude process |
 | `[ui]` | porchr-ui | The next porchr-ui start |
 
 None of these needs a core restart.
@@ -181,10 +181,12 @@ Flows: hand off a step to the next main session with a fresh context ([README](.
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
-| `gate` | bool | `true` | When a step's main agent hands off with `flow_handoff`, ask you (as that session's permission request: approve · edit the report, then approve · reject). `false`: hand off without asking (an agent then stays inside the flow template), and `flow_handoff` follows your permission mode (while the gate is on it is one of the tools that don't ask: your approval is the answer; a claude started with the gate on still asks after you turn it off). A handoff you make yourself with `porchr handoff` never asks |
-| `steps` | list of `{ name, desc }` | the default template | The flow template: step names and order. A handoff without a next step name gets the name after the current one (then "Step N" past the end). `desc` goes into that step main's first message as "This step: …". Setting it replaces the default template entirely |
+| `gate` | bool | `true` | When a step's main agent hands off with `flow_handoff`, ask you (as that session's permission request: approve · edit the report, then approve · reject). `false`: hand off without asking (up to `max_steps`), and `flow_handoff` follows your permission mode (while the gate is on it is one of the tools that don't ask: your approval is the answer; a claude started with the gate on still asks after you turn it off). A handoff you make yourself with `porchr handoff` never asks |
+| `max_steps` | integer (1 or more) | the number of `steps`, or `10` without them | With `gate = false`, how many steps a flow goes without asking: from that step on, an agent's `flow_handoff` is refused (the error names this key) and that step's first message tells it to report to you instead. You can still hand off (`porchr handoff`, porchr-ui). With both `max_steps` and `steps`, the smaller one |
+| `steps` | list of `{ name, desc }` | none | A fixed flow template: step names and order, for when you want every flow to go the same way. A handoff without a next step name gets the name after the current one (then "Step N" past the end). `desc` goes into that step main's first message as "This step: …". It also goes into the instructions in place of the guide on how to split work into steps |
 
-- The default template has six steps: Understand the request → Analysis → Research → Review the approach → Orchestration plan → Start the work (names follow `lang`; what each does is English, since it goes to Claude). The template suggests names and an order; it doesn't enforce the order.
+- Without `steps`, a step's name is the one the handoff gives (`next_step`, `porchr handoff --next`), or "Step N" (English whatever `lang` is: step names go into the text porchr gives Claude). The instructions tell the agent to settle the steps and where to stop with you when a flow starts, and to split work by checkable results and decisions, with about half of the context window per step as a rough size.
+- You end a flow yourself (`porchr flow end <flow or session>`, Ctrl+E in porchr-ui's flow view): it shows as ended, and its agents no longer hand off (refused without asking). You can still hand off from it, which reopens it, or reopen it with `porchr flow end --reopen`.
 - A flow's source is `flows/<id>/` in the state folder (`flow.json`, one report `NN-name.md` per step). Edit the report file before approving and the edited text goes to the next step.
 
 ## What wins
@@ -484,7 +486,9 @@ max_running_subs = 2
 [flow]
 # Ask you when an agent hands off (false: hand off without asking)
 gate = true
-# The flow template (default: Understand the request → Analysis → Research → Review the approach → Orchestration plan → Start the work)
+# With gate = false, how many steps a flow goes without asking (default: the number of steps, or 10)
+max_steps = 6
+# A fixed flow template (default: none; steps are named at handoff, or "Step N")
 steps = [{ name = "Survey", desc = "Find what exists and write it down." }, { name = "Build" }, { name = "Review" }]
 ```
 

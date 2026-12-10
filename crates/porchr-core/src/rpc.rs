@@ -389,7 +389,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
                 return Err(rpc_err(code::INVALID_PARAMS, t!("rpc.wait_self", locale = lang.code())));
             }
             let timeout = Duration::from_millis(p.timeout_ms.unwrap_or(0).min(WAIT_MAX_MS));
-            to_value(hub.wait(&targets, timeout, p.any, from.as_ref(), p.consume).await)
+            to_value(hub.wait(&targets, timeout, p.any, from.as_ref(), p.consume, p.since_ms).await)
         }
         method::FLOW_LIST => to_value(porchr_proto::rpc::FlowListResult { flows: hub.flow_list() }),
         method::FLOW_GET => {
@@ -405,6 +405,12 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             // porchr MCP 서버가 부르면 늘 에이전트다 (사용자의 문을 거친다)
             let agent = p.agent || p.launch_id.is_some();
             to_value(hub.flow_handoff(&s, p.report, p.next_step.as_deref(), p.step.as_deref(), agent, p.launch_id.as_deref(), user, lang)?)
+        }
+        method::FLOW_END => {
+            let p: porchr_proto::rpc::FlowEndParams = parse(params)?;
+            let lang = mcp_lang(None);
+            let s = p.session_id.as_deref().map(|id| hub.resolve(id)).transpose()?;
+            to_value(hub.flow_end(p.flow_id.as_deref(), s.as_ref(), p.reopen, lang)?)
         }
         method::FLOW_WAIT => {
             let p: porchr_proto::rpc::FlowWaitParams = parse(params)?;

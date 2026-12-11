@@ -69,7 +69,7 @@ PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션�
 - 코어가 claude를 띄울 때 `--mcp-config`로 `porchr mcp --session <id> --socket <소켓> --launch <실행 id>`를 붙이고, 읽기만 하는 `session_list`·`session_wait`(와 문이 켜져 있으면 main의 `flow_handoff`)는 `--allowedTools`로 묻지 않게 한다. 요청마다 `launchId`가 실려서, `/clear`로 프로세스가 새 세션에 넘어가면 코어가 그 세션으로 본다 (`Hub::launch_target`, `crates/porchr-core/src/route.rs`). 서버가 지금 세션을 알 때는 `session.result`에 `launchId`를 실어 묻는다
 - 캔버스는 main 폴더의 `.porchr/canvas/` 아래 `.md`다 (`canvas::DIR`, sub는 main 세션의 폴더: `Hub::canvas_dir`). porchr는 거기에 쓰지 않는다: 에이전트가 자기 도구로 쓴다
 - 알림: `route.rs` `ProcessSink`가 프로세스마다 `canvas::Watch`로 고치는 도구 호출(`kind = edit`)을 보고, 경로가 캔버스 폴더 아래 `.md`이고 성공으로 끝나면 그 도구 호출의 끝을 세션에 남긴 뒤 `Hub::canvas_written` → 알림 `canvas.written`. 경로는 실제 경로로 풀어 맞댄다
-- 안내 글: `mcp.rs` `canvas_section`. 코어가 `porchr mcp`에 `--canvas <폴더>`와 (main이고 `[canvas] keep`이 있으면) `--canvas-keep <JSON>`을 넘긴다 (`Hub::canvas_guide`). Claude Code는 stdio 서버 안내 글을 4096자에서 자른다 (2.1.335 `$ss=4096`, `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`로 바뀐다): 넘으면 코어가 띄울 때 기록에 남긴다 (`mcp::CLAUDE_INSTRUCTIONS_CAP`). main의 세션 조율·흐름 글이 3796~3846자라 캔버스 글은 짧게, 쓰는 때를 앞에 둔다
+- 안내 글: `mcp.rs` `canvas_section`. 코어가 `porchr mcp`에 `--canvas <폴더>`와 (main이고 `[canvas] keep`이 있으면) `--canvas-keep <JSON>`을 넘긴다 (`Hub::canvas_guide`). Claude Code는 stdio 서버 안내 글을 4096자에서 자른다 (2.1.335 `$ss=4096`, `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`로 바뀐다): 넘으면 코어가 띄울 때 기록에 남긴다 (`mcp::CLAUDE_INSTRUCTIONS_CAP`). main의 세션 조율·흐름 글이 3796~3846자라 캔버스 글은 짧게, 자리와 쓰는 때를 첫 문장에 둔다 (끝이 잘려도 둘은 남게)
 - 하위 폴더 sub: `SpawnSpec.add_dirs` → Claude `--add-dir` (`Hub::canvas_add_dirs`). Claude Code(2.1.335)는 띄울 때 없는 폴더는 더하지 않는다 (그 폴더에 쓰면 권한을 묻는다, 실제 claude로 2026-12-12 확인)
 
 ## 세션 우편함·sub

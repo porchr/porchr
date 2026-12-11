@@ -428,20 +428,26 @@ impl Hub {
         })
     }
 
-    /// 세션의 캔버스 폴더: main 폴더(sub면 그 main 세션의 폴더, main이 목록에 없으면 자기 폴더)의 `.porchr/canvas`
-    pub fn canvas_dir(&self, s: &Session) -> PathBuf {
+    /// 세션의 main 폴더: sub면 그 main 세션의 폴더, main이 목록에 없으면 자기 폴더
+    fn main_cwd(&self, s: &Session) -> PathBuf {
         let main = s.parent_id().and_then(|p| self.sessions.lock().unwrap().get(&p).map(|m| m.cwd.clone()));
-        crate::canvas::dir_of(&main.unwrap_or_else(|| s.cwd.clone()))
+        main.unwrap_or_else(|| s.cwd.clone())
+    }
+
+    /// 세션의 캔버스 폴더: main 폴더의 `.porchr/canvas`
+    pub fn canvas_dir(&self, s: &Session) -> PathBuf {
+        crate::canvas::dir_of(&self.main_cwd(s))
     }
 
     /// 하위 폴더에서 도는 sub가 main 폴더의 캔버스를 쓰게 그 캔버스 폴더를 더한다 (`SpawnSpec.add_dirs`). 캔버스 안내를 껐으면, main이나
     /// 같은 폴더의 sub처럼 캔버스 폴더가 작업 폴더 안이면 없다. 폴더를 만들지는 않는다 (Claude Code는 띄울 때 없는 폴더를 더하지 않는다)
     fn canvas_add_dirs(&self, s: &Session, on: bool) -> Vec<PathBuf> {
-        let dir = self.canvas_dir(s);
-        if !on || dir.starts_with(&s.cwd) {
+        // 실제 경로로 맞댄다: 같은 폴더를 symlink 경로로 쓴 sub에 쓸모없는 --add-dir을 붙이지 않게 (캔버스 폴더는 아직 없을 수 있어 main 폴더로)
+        let main = self.main_cwd(s);
+        if !on || is_same_or_under(&main, &s.cwd) {
             return vec![];
         }
-        vec![dir]
+        vec![crate::canvas::dir_of(&main)]
     }
 
     /// 띄울 때 안내 글에 넣을 캔버스 (설정 `[canvas] enabled = false`면 없다). 늘 고쳐 둘 캔버스(`keep`)는 main에만: sub는 맡은 조각만 한다.
@@ -2821,7 +2827,7 @@ mod tests {
         // 캔버스: 폴더는 --canvas로, 안내 글 끝에. keep은 main에만 (JSON), 쓰지 못할 이름은 버린다
         let dir = cwd.join(".porchr/canvas").to_string_lossy().into_owned();
         assert_eq!(&m.args[m.args.len() - 2..], ["--canvas", dir.as_str()], "{:?}", m.args);
-        assert!(ins.ends_with(&format!("at {dir}/<name>.md (subfolders ok; shared by this folder's sessions)")), "{ins}");
+        assert!(ins.contains(&format!("\n\nporchr canvas: write a canvas (a Markdown file at {dir}/<name>.md that the user reads")), "{ins}");
         std::fs::write(&paths.config, "[canvas]\nkeep = [{ name = \"결정\", desc = \"사용자와 정한 것\" }, { name = \"../밖\" }]\n").unwrap();
         std::fs::create_dir_all(cwd.join("sub")).unwrap();
         let main = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
@@ -2901,9 +2907,30 @@ mod tests {
         );
         let last = main.read_after(0).unwrap().into_iter().rev().find(|e| matches!(&e.body, EventBody::ToolCallUpdate(u) if u.tool_call_id == "toolu_1"));
         assert!(last.is_some(), "도구 호출의 끝은 세션 기록에 (알림보다 먼저)");
-        let sub = hub.create_in("claude", cwd.join("sub").to_str().unwrap(), None, Some(&main.id)).unwrap();
+        let sub = hub.create_in("claude", cwd.join("sub").to_str().unwrap(), Some("auto".into()), Some(&main.id)).unwrap();
         assert_eq!(hub.canvas_dir(&sub), dir, "하위 폴더의 sub는 main 폴더의 캔버스");
         assert_eq!(hub.canvas_dir(&main), dir);
+        // 하위 폴더의 sub가 main 캔버스에 쓰면 sub 이름으로. 캔버스 안내를 꺼도 알린다 (에이전트가 쓴 파일을 알리는 것뿐)
+        std::fs::write(&paths.config, "[canvas]\nenabled = false\n").unwrap();
+        hub.prompt(&sub, "main 캔버스에 메모".into(), &Author::user(None)).unwrap();
+        let k = adapter.sink(1);
+        k.event(EventBody::ToolCall(porchr_proto::ToolCall {
+            tool_call_id: "toolu_3".into(),
+            title: "Edit".into(),
+            name: Some("Edit".into()),
+            kind: Some(porchr_proto::ToolKind::Edit),
+            status: Some(porchr_proto::ToolCallStatus::Pending),
+            content: vec![],
+            locations: vec![porchr_proto::ToolCallLocation { path: dir.join("f-1/계획.md").to_string_lossy().into(), line: None }],
+            raw_input: None,
+            raw_output: None,
+            meta: None,
+        }));
+        k.event(EventBody::ToolCallUpdate(porchr_proto::ToolCallUpdate { tool_call_id: "toolu_3".into(), status: Some(porchr_proto::ToolCallStatus::Completed), ..Default::default() }));
+        let got: Vec<(String, String)> = std::iter::from_fn(|| changes.try_recv().ok())
+            .filter_map(|c| if let SessionChange::Canvas(w) = c { Some((w.session_id, w.name)) } else { None })
+            .collect();
+        assert_eq!(got, [(sub.id.clone(), "f-1/계획".to_string())]);
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

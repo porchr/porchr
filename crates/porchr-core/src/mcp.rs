@@ -87,14 +87,14 @@ pub struct CanvasGuide {
 /// 넘으면 뒤가 잘린다: 코어가 띄울 때 기록에 남긴다
 pub const CLAUDE_INSTRUCTIONS_CAP: usize = 4096;
 
-/// 캔버스 안내: 쓰는 때(그 대화에서 시켰을 때, 사용자가 설정에 적은 캔버스)와 자리만. 쓰는 때를 앞에 둔다 (안내 글 끝이 잘려도 남게).
-/// main의 세션 조율·흐름 글이 이미 4096자에 가까워 짧게 쓴다. `desc`는 사용자 글 그대로
+/// 캔버스 안내: 쓰는 때(그 대화에서 시켰을 때, 사용자가 설정에 적은 캔버스)와 자리만. 둘을 첫 문장에 넣는다: main의 세션 조율·흐름
+/// 글이 이미 4096자에 가까워 안내 글 끝이 잘려도 자리와 쓰는 때가 같이 남게 (뒤 문장·`keep` 목록부터 잘린다). `desc`는 사용자 글 그대로
 fn canvas_section(c: &CanvasGuide) -> String {
     let dir = c.dir.trim_end_matches('/');
-    let listed = if c.keep.is_empty() { "" } else { ", and keep the canvases listed below up to date" };
+    let listed = if c.keep.is_empty() { "" } else { ", or to keep the canvases listed below up to date" };
     let mut out = format!(
-        "porchr canvas: write a canvas only when the user asks in this conversation{listed}. A canvas is a Markdown file the user reads in porchr, \
-at {dir}/<name>.md (subfolders ok; shared by this folder's sessions)"
+        "porchr canvas: write a canvas (a Markdown file at {dir}/<name>.md that the user reads in porchr) only when the user asks in this \
+conversation{listed}. Subfolders are fine; the sessions in this folder share the canvases"
     );
     for k in &c.keep {
         match &k.desc {
@@ -186,28 +186,30 @@ After the handoff is approved, end your turn without more work.
 mod flow_guide_tests {
     use super::*;
 
-    /// 캔버스 부분: 쓰는 때(시켰을 때, 설정의 keep)를 앞에, 자리(이름 = 캔버스 폴더 아래 경로)를 뒤에. keep은 사용자 글 그대로.
-    /// main의 안내 글(세션 조율 + 흐름 + 캔버스)은 keep이 없고 캔버스 폴더가 72자면 Claude Code가 자르는 4096자 안에 든다 (흐름 상한이
-    /// 없으면 끝 몇 글자가 넘는다: 쓰는 때는 앞이라 남는다)
+    /// 캔버스 부분: 첫 문장에 자리와 쓰는 때(시켰을 때, 설정의 keep). keep은 사용자 글 그대로. main의 안내 글(세션 조율 + 흐름 + 캔버스)은
+    /// 흐름 설정이 무엇이든 캔버스 폴더가 100자여도 첫 문장까지는 Claude Code가 자르는 4096자 안에 든다
     #[test]
     fn the_canvas_part_says_when_and_where() {
-        let dir = "/Volumes/workspace/dev/project/open-source-project/porchr/.porchr/canvas".to_string();
+        let dir = format!("/Users/someone/{}/.porchr/canvas", "p".repeat(70));
+        assert_eq!(dir.chars().count(), 100);
         let c = CanvasGuide { dir: dir.clone(), keep: vec![] };
-        for flow in [FlowGuide::fallback(), FlowGuide { template: vec![], gate: false, limit: Some(10) }] {
+        let first = "only when the user asks in this conversation.";
+        for flow in [FlowGuide::fallback(), FlowGuide { template: vec![], gate: false, limit: Some(10) }, FlowGuide { template: vec![], gate: false, limit: None }] {
             let t = instructions(false, &flow, Some(&c));
-            assert!(t.chars().count() < CLAUDE_INSTRUCTIONS_CAP, "{} 글자 (캔버스 없이 {})", t.chars().count(), instructions(false, &flow, None).chars().count());
+            let end = t[..t.find(first).expect(first) + first.len()].chars().count();
+            assert!(end < CLAUDE_INSTRUCTIONS_CAP, "첫 문장 끝 {end} 글자 (캔버스 없이 {})", instructions(false, &flow, None).chars().count());
         }
         let t = instructions(false, &FlowGuide::fallback(), Some(&c));
         let canvas = t.split("\n\nporchr canvas: ").nth(1).expect("캔버스는 끝에");
         assert_eq!(
             canvas,
-            format!("write a canvas only when the user asks in this conversation. A canvas is a Markdown file the user reads in porchr, at {dir}/<name>.md (subfolders ok; shared by this folder's sessions)")
+            format!("write a canvas (a Markdown file at {dir}/<name>.md that the user reads in porchr) only when the user asks in this conversation. Subfolders are fine; the sessions in this folder share the canvases")
         );
         let keep = |name: &str, desc: Option<&str>| crate::config::KeepCanvas { name: name.into(), desc: desc.map(String::from) };
         let c = CanvasGuide { dir: "/w/.porchr/canvas/".into(), keep: vec![keep("결정", Some("사용자와 정한 것")), keep("f-1/계획", None)] };
         let t = instructions(false, &FlowGuide::fallback(), Some(&c));
-        assert!(t.contains("porchr canvas: write a canvas only when the user asks in this conversation, and keep the canvases listed below up to date."), "{t}");
-        assert!(t.ends_with("at /w/.porchr/canvas/<name>.md (subfolders ok; shared by this folder's sessions)\n  - 결정: 사용자와 정한 것\n  - f-1/계획"), "{t}");
+        assert!(t.contains("porchr canvas: write a canvas (a Markdown file at /w/.porchr/canvas/<name>.md that the user reads in porchr) only when the user asks in this conversation, or to keep the canvases listed below up to date."), "끝 / 하나: {t}");
+        assert!(t.ends_with("share the canvases\n  - 결정: 사용자와 정한 것\n  - f-1/계획"), "{t}");
         let sub = instructions(true, &FlowGuide::fallback(), Some(&CanvasGuide { keep: vec![], ..c }));
         assert!(sub.starts_with("porchr sessions:") && sub.contains("\n\nporchr canvas: ") && !sub.contains("porchr flow:"), "{sub}");
         assert!(!instructions(false, &FlowGuide::fallback(), None).contains("canvas"), "캔버스를 끄면 없다");
@@ -958,7 +960,7 @@ mod tests {
         // 캔버스 안내를 받은 서버 (`--canvas`)
         let c = McpServer::new("s1".into(), FakeCore::new()).with_canvas(Some(CanvasGuide { dir: "/w/.porchr/canvas".into(), keep: vec![] }));
         let r = c.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}), &q).await.unwrap();
-        assert!(r["result"]["instructions"].as_str().unwrap().contains("\n\nporchr canvas: write a canvas only when the user asks"), "{r}");
+        assert!(r["result"]["instructions"].as_str().unwrap().contains("\n\nporchr canvas: write a canvas (a Markdown file at /w/.porchr/canvas/<name>.md"), "{r}");
         assert!(!ins.contains("porchr canvas"), "--canvas가 없으면 캔버스 안내가 없다");
         // Claude Code는 initialize 전에 server/discover를 떠본다. 모른다고 답하면 initialize로 넘어간다
         let r = s.handle(&json!({"jsonrpc": "2.0", "id": "probe", "method": "server/discover", "params": {}}), &q).await.unwrap();

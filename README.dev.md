@@ -11,7 +11,7 @@
 | `porchr` (여기) | 코어 데몬·CLI·프로토콜, 설치 스크립트·묶기·릴리스 |
 | `porchr-ui` | 그리는 엔진. 이 저장소의 `porchr-proto`·`porchr-client`를 경로(`../porchr`)로 가져온다 |
 | `porchr-nvim` | nvim식 조작 플러그인 |
-| `porchr-code` | 기본 화면 묶음 (트리·보드·상태 줄·답 창·고르기 창·테마 …)과 normal 조작 플러그인 `keymap/` |
+| `porchr-code` | 기본 화면 묶음 (트리·상태 줄·답 창·고르기 창·테마 …)과 normal 조작 플러그인 `keymap/` |
 
 - porchr-ui의 단위 시험은 `../porchr-nvim`·`../porchr-code`를 읽는다 (`PORCHR_NVIM_DIR`·`PORCHR_CODE_DIR`로 바꾼다)
 - 묶기(`install/package.sh`)와 설치 시험은 넷을 다 쓴다 (아래 "릴리스")
@@ -22,7 +22,7 @@
 |---|---|
 | `porchr-proto` | 공개 계약: 메시지·이벤트 타입 (ACP v1 모양 + porchr 확장), 프로토콜 버전 |
 | `porchr-client` | JSON-RPC 클라이언트(CLI는 `client`, UI는 `mux`), 파일 위치, 글 언어(`lang`), 버전 확인 (`Compat`). porchr CLI와 porchr-ui가 같이 쓴다 |
-| `porchr-core` | 세션, 허브, RPC 서버, JSONL 이벤트 저장, 경계 trait (`AgentAdapter`, `Index`·`SearchIndex`), 맥락 보드(`board.rs`, `board.md` 읽기·쓰기)와 porchr MCP 서버(`mcp.rs`, `porchr mcp`), 검색(`search.rs`: 검색어 풀기, 메시지로 묶기, 앞뒤 글), 세션 우편함(`inbox.rs`, `hub/mailbox.rs`), 흐름(`flow.rs`, `hub/flow.rs`), 사용량 한도 자동 이어 가기(`hub/autocontinue.rs`), 이어받기·fork(`hub/agent.rs`, 규칙은 `domain/`), 구독 사용량(`usage.rs`) |
+| `porchr-core` | 세션, 허브, RPC 서버, JSONL 이벤트 저장, 경계 trait (`AgentAdapter`, `Index`·`SearchIndex`), porchr MCP 서버(`mcp.rs`, `porchr mcp`), 캔버스(`canvas.rs`: 에이전트가 쓴 캔버스 알리기), 검색(`search.rs`: 검색어 풀기, 메시지로 묶기, 앞뒤 글), 세션 우편함(`inbox.rs`, `hub/mailbox.rs`), 흐름(`flow.rs`, `hub/flow.rs`), 사용량 한도 자동 이어 가기(`hub/autocontinue.rs`), 이어받기·fork(`hub/agent.rs`, 규칙은 `domain/`), 구독 사용량(`usage.rs`) |
 | `porchr-claude` | Claude Code 어댑터 (stream-json), Claude Code 기록 읽기 (`history.rs`, 읽기만) |
 | `porchr-index-sqlite` | 다시 만들 수 있는 색인 (SQLite): 세션 목록·체크포인트, 검색(FTS5 `trigram`) |
 | `porchr` | 바이너리: `porchr daemon`과 CLI |
@@ -41,7 +41,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 - 녹화(`fixtures/claude/`)를 새로 넣을 때는 경로·계정·이메일을 가린다 (`fixtures/README.md`)
 - 녹음 전부·검색 차분 시험은 사용자 기록으로도 돌릴 수 있다 (커밋하지 않는다): `PORCHR_TEST_SESSIONS_DIR=~/.local/state/porchr/sessions cargo test -p porchr-claude every_recorded` (원본 조각 전부, 압축 조각도), `… cargo test -p porchr-claude turn_tokens_from_recordings` (턴마다의 토큰: 그 칸이 있는 판·뺀 판, 원본으로 다시 센 것이 실시간과 같은지, porchr#28), `… cargo test -p porchr-core recorded_raw -- --nocapture` (원본을 옛 방식과 같게 읽는지), `… cargo test -p porchr-index-sqlite --test differential -- --nocapture` (events.jsonl)
 - `PORCHR_BIN=<다른 porchr> bash tests/e2e_fake.sh`로 다른 바이너리를 돌린다 (새 장면이 옛 빌드에서 실패하는지 볼 때)
-- 가짜 claude는 `--mcp-config`의 서버(`porchr mcp`)를 진짜처럼 띄운다. `PORCHR_FAKE_MCP_CALLS`로 첫 턴에 보드 도구를 부르게 한다 (`tests/fake_claude.py` 머리 주석)
+- 가짜 claude는 `--mcp-config`의 서버(`porchr mcp`)를 진짜처럼 띄운다. `PORCHR_FAKE_MCP_CALLS`로 첫 턴에 porchr 도구나 claude 자기 Write·Edit를 부르게 한다 (`tests/fake_claude.py` 머리 주석)
 - 세션 여럿이 서로 다른 일을 하게 할 때(세션 우편함): `PORCHR_FAKE_SCRIPT_DIR`의 `<폴더 이름>.<n>.json` 각본이 그 폴더 세션의 n번째 user 메시지 차례를 정한다 (MCP 도구 호출·기다림·마지막 글). 같은 폴더에 프로세스가 여럿 뜨면(흐름의 단계마다 새 main) `<폴더 이름>.g<k>.<n>.json`(k = 그 폴더의 몇째 프로세스)을 먼저 찾는다. `PORCHR_FAKE_PROMPT_LOG`·`PORCHR_FAKE_MCP_LOG`가 받은 글·도구 결과를 남긴다
 
 ### 실제 Claude Code 맞대기 (`tests/real_claude.sh`)
@@ -64,11 +64,13 @@ PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션�
 - 어긋나면: Claude Code가 바뀐 것이면 어댑터(`porchr-claude`), 가짜 claude(`tests/fake_claude.py`), 이 문서의 그 절을 같이 고친다
 - 2.1.334·2.1.335에서 본 것: 질문 없이 띄운 `claude -p --resume`은 입력을 닫아도 끝나지 않는다 (스크립트가 SIGTERM으로 끝낸다). Claude Code는 글 질문 user 줄마다 그때의 `permissionMode`를 적지만, `-p --resume`(모드 인자 없이)은 기록의 마지막 그 줄이 plan일 때만 plan으로 뜨고 다른 모드는 Claude 설정의 기본 모드로 뜬다 (2.1.335. 터미널의 `claude --resume`은 `permission-mode` 줄로 acceptEdits도 잇는다). 턴 없이 바꾼 모드는 기록에 남지 않는다. 터미널의 claude는 모드를 바꾸면(질문 없이 바꾸고 끝내도) `permission-mode` 줄을 쓰고, 그 뒤 그 대화를 이은 claude는 (`-p`도) 턴마다 그 줄을 옛 값 그대로 기록 끝에 다시 붙인다 (질문 없이 띄운 `-p`는 붙이지 않는다). 턴 안에서만 붙이고 끝날 때는 붙이지 않는다: `-p`가 닫힐 때 기록 끝에 붙는 것은 `last-prompt`·`cost-state`뿐이다 (2.1.335, `mode` 장면이 porchr가 본 길이 뒤에 붙은 줄을 적고 이어 띄울 모드를 본다. 끝날 때 옛 모드 줄을 붙이면 porchr는 그것을 닫은 사이 밖에서 바꾼 모드로 본다). 그래서 정한 권한 모드가 없는 세션은 모드를 바꾼 적이 있으면(세션 메타 `agentPermissionChanged`) 이어 띄울 때 CLI가 마지막으로 알린 모드를 넘기고, porchr가 마지막으로 본 기록 길이(`agentRecordSeen`: 띄울 때·턴 끝) 뒤에 밖에서 쓴 질문 줄·`permission-mode` 줄이 있으면 그 모드를 넘긴다 (porchr#42). 정한 권한 모드가 있는 세션도 같은 대화를 이어 띄울 때 밖에서 쓴 그 모드를 정한 모드·세션 안에서 바꾼 모드보다 먼저 넘긴다 (porchr#50). `mode` 장면이 기록의 모드·넘긴 인자·뜬 모드를 본다. 밖의 질문 줄은 터미널 대신 porchr 밖의 `claude -p --resume`으로 쓴다: `-p`는 `CLAUDE_CODE_ENTRYPOINT=cli`를 `sdk-cli`로 바꿔 적어서(2.1.335, 장면이 본다. porchr도 `[claude] pass_env`로 넘긴 `cli`를 제 줄 `sdk-cli`로 본다) porchr가 쓰지 않는 이름(`porchr-real-outside`)으로 띄운다. 터미널이 `cli`로 적는 것은 2026-12-10에 손으로 봤다. `@` 후보의 기준 폴더는 판마다 달라서(아래 제어 요청 절) `files` 장면은 상대 경로가 그 답의 `cwd` 밑에 있고 절대 경로가 있는 파일인지만 보고, 글자 후보의 기준 폴더는 note로 적는다
 
-## 맥락 보드
+## porchr MCP 서버·캔버스
 
-- 원본은 세션 폴더의 `board.md` (`porchr board <세션> --path`). nvim에서 고쳐도 코어가 1초 안에 다시 읽고 `board.changed`를 알린다
-- 코어가 claude를 띄울 때 `--mcp-config`로 `porchr mcp --session <id> --socket <소켓> --launch <실행 id>`를 붙이고, 보드 도구 넷은 `--allowedTools`로 묻지 않게 한다. 보드 요청마다 `launchId`가 실려서, `/clear`로 프로세스가 새 세션에 넘어가면 코어가 그 세션의 보드로 보낸다 (`crates/porchr-core/src/route.rs`)
-- RPC: `board.get` `board.add` `board.update` `board.remove` `board.copy` `board.section_add` `board.section_update` `board.section_remove`, 알림 `board.changed` (`porchr-proto/src/rpc.rs`)
+- 코어가 claude를 띄울 때 `--mcp-config`로 `porchr mcp --session <id> --socket <소켓> --launch <실행 id>`를 붙이고, 읽기만 하는 `session_list`·`session_wait`(와 문이 켜져 있으면 main의 `flow_handoff`)는 `--allowedTools`로 묻지 않게 한다. 요청마다 `launchId`가 실려서, `/clear`로 프로세스가 새 세션에 넘어가면 코어가 그 세션으로 본다 (`Hub::launch_target`, `crates/porchr-core/src/route.rs`). 서버가 지금 세션을 알 때는 `session.result`에 `launchId`를 실어 묻는다
+- 캔버스는 main 폴더의 `.porchr/canvas/` 아래 `.md`다 (`canvas::DIR`, sub는 main 세션의 폴더: `Hub::canvas_dir`). porchr는 거기에 쓰지 않는다: 에이전트가 자기 도구로 쓴다
+- 알림: `route.rs` `ProcessSink`가 프로세스마다 `canvas::Watch`로 고치는 도구 호출(`kind = edit`)을 보고, 경로가 캔버스 폴더 아래 `.md`이고 성공으로 끝나면 그 도구 호출의 끝을 세션에 남긴 뒤 `Hub::canvas_written` → 알림 `canvas.written`. 경로는 실제 경로로 풀어 맞댄다
+- 안내 글: `mcp.rs` `canvas_section`. 코어가 `porchr mcp`에 `--canvas <폴더>`와 (main이고 `[canvas] keep`이 있으면) `--canvas-keep <JSON>`을 넘긴다 (`Hub::canvas_guide`). Claude Code는 stdio 서버 안내 글을 4096자에서 자른다 (2.1.335 `$ss=4096`, `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`로 바뀐다): 넘으면 코어가 띄울 때 기록에 남긴다 (`mcp::CLAUDE_INSTRUCTIONS_CAP`). main의 세션 조율·흐름 글이 3796~3846자라 캔버스 글은 짧게, 자리와 쓰는 때를 첫 문장에 둔다 (끝이 잘려도 둘은 남게)
+- 하위 폴더 sub: `SpawnSpec.add_dirs` → Claude `--add-dir` (`Hub::canvas_add_dirs`). Claude Code(2.1.335)는 띄울 때 없는 폴더는 더하지 않는다 (그 폴더에 쓰면 권한을 묻는다, 실제 claude로 2026-12-12 확인)
 
 ## 세션 우편함·sub
 
@@ -153,7 +155,6 @@ PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션�
 ## 검색
 
 - 색인에 넣는 곳은 `Session::index_search` 하나다: 넣은 마지막 seq 뒤를 JSONL에서 읽어 `search::message_docs`로 묶는다. 턴 끝(`turn_ended`를 알리기 전), 프로세스가 끝날 때, 코어 시작(`Hub::spawn_search_catch_up`, 뒤에서)에 부른다. 턴이 도는 중이면 마지막으로 끝난 턴까지만
-- 보드는 `Hub::board_changed` 하나를 지난다 (RPC로 고칠 때, 밖에서 `board.md`를 고칠 때). 코어 시작·`reindex`는 `board.md`를 읽기만 한다
 - 찾는 뜻은 `search::matches_all`이 원본이다: 글을 `search::fold`(porchr-ui `/` 찾기와 같다)로 접어 글자 그대로 찾는다. SQLite는 접은 글을 trigram으로 색인하고, 한두 글자는 `instr`로 찾는다. 계약 시험(`index::search_contract`)과 차분 시험(`porchr-index-sqlite/tests/differential.rs`)이 같은 뜻인지 본다
 - 보낸 글 목록 (`prompt_history.list`, `hub/history.rs`, porchr#26): 검색 색인의 질문 문서(종류 `user`)를 찾는 말 없이 `SearchIndex::page`로 최신 순으로 읽고, 아직 색인에 들지 않은 받은 글(도는 턴의 질문)은 `Session::begin_turn`이 메모리에 둔 것(`Session::unindexed_prompts`, 색인에 넣으면 뺀다)과 합친다. 기록 파일은 다시 읽지 않는다 (입력창이 키마다 묻고 기다린다). 같은 글을 빼다 모자라면 다음 쪽. SQLite는 종류 하나에 세션을 많이(색인에 든 세션의 1/4 넘게) 고르면 `+session_id`로 세션 색인을 비켜 종류·시각 색인을 최신 순으로 훑는다 (통계 없이 세션이 많은 `IN` 목록도 세션 색인으로 풀어서)
 - 색인 스키마를 바꾸면 `porchr-index-sqlite`의 `INDEX_SCHEMA`를 올린다 (옛 색인은 지우고 새로 만든다). 색인(SQL index)을 더하기만 하면(`IF NOT EXISTS`) 올리지 않는다: 옛 파일은 열 때 만든다
@@ -166,6 +167,6 @@ PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션�
 - **내는 순서:** ① 네 저장소의 판을 올린다 (이 workspace, porchr-ui `Cargo.toml`, porchr-nvim 매니페스트, porchr-code `porchr-bundle.toml`과 그 안 플러그인 매니페스트 열하나: `package.sh`가 묶음 판과 같은지 본다) ② `install/releases.toml` 맨 위에 줄을 더한다 (`porchr_code`도, 시험한 Claude Code) ③ porchr-ui·porchr-nvim·porchr-code에 태그 `v<판>`을 push ④ 이 저장소에 태그 `v<판>`을 push하면 `.github/workflows/release.yml`이 macOS 두 target을 묶어 GitHub Release 초안을 만든다 ⑤ 릴리스 노트(시험한 Claude Code, 바뀐 기본값)를 적고 낸다 ⑥ 자산의 `porchr.rb`(porchr·porchr-ui·porchr-nvim·porchr-code를 같이 까는 formula 하나)를 tap 저장소(`porchr/homebrew-tap`)의 `Formula/`에 넣는다
 - **비밀값 훑기:** 내기 전에 네 저장소에서 `gitleaks git . --log-opts=--all` (porchr·porchr-ui·porchr-nvim은 2026-11-10 이력 전체 0건). 아는 오탐(녹화의 `api_message_id` 등)은 저장소마다 `.gitleaks.toml`에서 뺀다. 녹화에는 claude.ai 커넥터·스킬 이름 목록(`init`)이 남는다: 값이 아니라 이름이다
 - private인 동안 workflow는 secret `PORCHR_CHECKOUT_TOKEN`(네 저장소 읽기)이 있어야 옆 저장소를 받는다. public 뒤에는 필요 없다. private 저장소의 macOS 러너는 분 값이 비싸다 (GitHub 문서, macOS $0.062/분). public 저장소는 세지 않는다
-- 업그레이드 때 도는 코어의 바이너리는 바꾸지 않는다: 설치 스크립트는 새 파일을 옆에 쓰고 이름을 바꾼다. 코어가 띄우는 `porchr mcp`는 코어가 뜰 때의 경로(링크를 풀지 않은 `current_exe`)라 brew가 옛 판 폴더를 지워도 깨지지 않는다 (2026-11-07 확인). 대신 그 경로에는 이제 새 바이너리가 있어서, 프로토콜을 바꾼 판으로 올린 뒤 옛 코어가 새로 띄운 claude에서는 보드 도구가 안 될 수 있다 (`porchr stop` 뒤 새 코어부터 된다. 판 차이 알림이 그것을 권한다)
+- 업그레이드 때 도는 코어의 바이너리는 바꾸지 않는다: 설치 스크립트는 새 파일을 옆에 쓰고 이름을 바꾼다. 코어가 띄우는 `porchr mcp`는 코어가 뜰 때의 경로(링크를 풀지 않은 `current_exe`)라 brew가 옛 판 폴더를 지워도 깨지지 않는다 (2026-11-07 확인). 대신 그 경로에는 이제 새 바이너리가 있어서, 프로토콜을 바꾼 판으로 올린 뒤 옛 코어가 새로 띄운 claude에서는 porchr MCP 서버가 뜨지 않거나 도구가 안 될 수 있다 (옛 코어가 넘기는 인자를 새 판이 모르면: 맥락 보드를 지운 판은 `--no-board`. `porchr stop` 뒤 새 코어부터 된다. 판 차이 알림이 그것을 권한다)
 - porchr-ui가 코어 crate를 경로로 가져오는 동안은 porchr 판을 올리면 porchr-ui도 lock 파일만 고친 새 판으로 같이 태그한다 (`--locked`, `install/releases.toml` 머리 주석)
 - 설치 스크립트가 지키는 것 (`tests/install_test.sh` 끝 장면): 바이너리 자리가 파일이 아니면 아무것도 바꾸지 않고 멈춘다, 플러그인 폴더는 깐 것 목록에 있고 `.git`이 없을 때만 바꾼다, 깐 것 목록이 없으면 지우지 않는다, 도는 코어는 목록에 있는 porchr로 묻는다, 본문은 끝 줄의 `main`이 불러서 받다가 끊겨도 반쯤 돌지 않는다

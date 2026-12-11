@@ -75,9 +75,9 @@ out_has "porchr-code" || fail "묶음 api 까닭: $(cat "$TMP/out")"
 sed -i '' "s/^api = .*/api = $UAPI/" "$TMP/code-api/porchr-bundle.toml"; sed -i '' 's/^api = .*/api = 99/' "$TMP/code-api/tree/porchr-plugin.toml"
 PORCHR_UI_DIR="$UI_SRC" PORCHR_CODE_DIR="$TMP/code-api" bash "$ROOT/install/package.sh" --out "$TMP/dist-api2" --prebuilt > "$TMP/out" 2>&1 && fail "묶음 안 플러그인 api가 다르면 멈춘다"
 out_has "tree" || fail "묶음 안 플러그인 api 까닭: $(cat "$TMP/out")"
-sed -i '' 's/^api = .*/api = '"$UAPI"'/' "$TMP/code-api/tree/porchr-plugin.toml"; sed -i '' 's/^version = .*/version = "9.9.9"/' "$TMP/code-api/board/porchr-plugin.toml"
+sed -i '' 's/^api = .*/api = '"$UAPI"'/' "$TMP/code-api/tree/porchr-plugin.toml"; sed -i '' 's/^version = .*/version = "9.9.9"/' "$TMP/code-api/statusline/porchr-plugin.toml"
 PORCHR_UI_DIR="$UI_SRC" PORCHR_CODE_DIR="$TMP/code-api" bash "$ROOT/install/package.sh" --out "$TMP/dist-api3" --prebuilt > "$TMP/out" 2>&1 && fail "묶음 안 플러그인 판이 묶음 판과 다르면 멈춘다"
-out_has "board" || fail "묶음 안 플러그인 판 까닭: $(cat "$TMP/out")"
+out_has "statusline" || fail "묶음 안 플러그인 판 까닭: $(cat "$TMP/out")"
 rm -rf "$TMP/code-api" "$TMP/dist-api" "$TMP/dist-api2" "$TMP/dist-api3"
 # 릴리스 목록 한 줄: porchr_code도 소스와 맞춰 보고, release workflow가 받을 태그로 알린다
 printf '[[release]]\nporchr = "9.0.0"\nporchr_ui = "9.0.1"\nporchr_nvim = "9.0.2"\nporchr_code = "9.0.3"\nprotocol = 1\nplugin_api = 3\n' > "$TMP/releases.toml"
@@ -126,7 +126,7 @@ out_no_hangul || fail "영어 출력에 한글이 없다 (처음 깔기): $(cat 
 pass "처음 깔기 (curl … | sh): ~/.local/bin, 기본 플러그인, 깐 것 목록, PATH·claude 안내, 셸 설정·~/.config·기록은 그대로"
 
 # --- 깐 그대로 porchr ui: 처음 실행 창이 깔린 조작 플러그인 둘(porchr-nvim, porchr-code.keymap) 중에 고르게 하고,
-# 화면은 깐 화면 묶음이 그린다 (머리줄 양 끝의 트리·보드 버튼은 porchr-code statusline). 사용자 tmux에는 닿지 않는다 (따로 소켓, 설정 없음)
+# 화면은 깐 화면 묶음이 그린다 (머리줄 왼쪽 끝의 트리 버튼은 porchr-code statusline). 사용자 tmux에는 닿지 않는다 (따로 소켓, 설정 없음)
 if [ -n "$TMUX_BIN" ]; then
   TMI=("$TMUX_BIN" -u -L "porchr-install-$$" -f /dev/null)
   ui_screen() { "${TMI[@]}" capture-pane -p -t ui 2>/dev/null || true; }
@@ -142,7 +142,6 @@ if [ -n "$TMUX_BIN" ]; then
   "${TMI[@]}" send-keys -t ui Escape
   wait_gone "First run" || fail "Esc면 처음 실행 창이 닫힌다"
   ui_screen | grep -qF "◧" || { ui_screen > "$TMP/out"; fail "깐 화면 묶음의 머리줄(트리 버튼 ◧)"; }
-  ui_screen | grep -qF "◨" || { ui_screen > "$TMP/out"; fail "깐 화면 묶음의 머리줄(보드 버튼 ◨)"; }
   [ ! -e "$H/.local/state/porchr/setup.json" ] || fail "Esc만 눌렀으면 처음 실행 답을 남기지 않는다: $(cat "$H/.local/state/porchr/setup.json")"
   "${TMI[@]}" kill-server >/dev/null 2>&1 || true
   "$BIN/porchr" stop > /dev/null 2>&1 || true

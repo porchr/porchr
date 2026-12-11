@@ -15,7 +15,7 @@ extern crate rust_i18n;
 pub mod log;
 pub mod adapter;
 pub mod agents;
-pub mod board;
+pub mod canvas;
 pub mod commands;
 pub mod config;
 pub(crate) mod domain;

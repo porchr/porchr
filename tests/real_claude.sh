@@ -59,7 +59,7 @@ CLAUDE_HOME="$HOME/.claude"
 TMP="$(test_tmp_new porchr-real "$BIN")"
 SANDBOX="$TMP/sandbox"; mkdir -p "$SANDBOX"
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$TMP/state" PORCHR_DATA_DIR="$TMP/data" PORCHR_CONFIG="$TMP/config.toml"
-printf '[claude]\ndefault_model = "haiku"\ndefault_effort = "low"\n\n[board]\nenabled = false\n' > "$PORCHR_CONFIG"
+printf '[claude]\ndefault_model = "haiku"\ndefault_effort = "low"\n' > "$PORCHR_CONFIG"
 # Claude Code가 이 시험의 대화 기록을 쓰는 폴더 이름의 앞부분 (실제 경로 → 영문·숫자 밖의 글자마다 -)
 PROJECT_PREFIX="$(python3 -I -c 'import os,re,sys; print(re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(sys.argv[1])))' "$SANDBOX")"
 

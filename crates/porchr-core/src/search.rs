@@ -115,15 +115,13 @@ pub fn snippet(text: &str, terms: &[String]) -> (String, Vec<SearchSpan>) {
     (out.into_iter().collect(), spans)
 }
 
-/// 색인에 넣는 한 줄: 메시지 하나(화면의 블록 하나), 또는 보드 항목 하나
+/// 색인에 넣는 한 줄: 메시지 하나(화면의 블록 하나)
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchDoc {
     pub session_id: String,
     pub kind: SearchKind,
-    /// 그 블록의 첫 이벤트 seq. 보드 항목은 원래 메시지의 seq (없을 수 있다)
+    /// 그 블록의 첫 이벤트 seq
     pub seq: Option<u64>,
-    /// 보드 항목이면 그 id
-    pub board_item_id: Option<String>,
     /// 첫 이벤트의 시각 (밀리초)
     pub ts: u64,
     /// 서브에이전트 안쪽이면 부모 도구 호출 id
@@ -132,8 +130,8 @@ pub struct SearchDoc {
     pub text: String,
 }
 
-/// 검색 결과의 순서 (최신 순): 시각 내림차순, 같으면 세션 id 오름차순, seq 내림차순(없으면 뒤),
-/// 보드 항목 id 오름차순(메시지는 뒤). [`crate::index::SearchIndex`] 구현은 이 순서로 돌려준다
+/// 검색 결과의 순서 (최신 순): 시각 내림차순, 같으면 세션 id 오름차순, seq 내림차순(없으면 뒤).
+/// [`crate::index::SearchIndex`] 구현은 이 순서로 돌려준다
 pub fn newest_first(a: &SearchDoc, b: &SearchDoc) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     fn some_first<T: Ord>(a: &Option<T>, b: &Option<T>, inner: impl Fn(&T, &T) -> Ordering) -> Ordering {
@@ -147,7 +145,6 @@ pub fn newest_first(a: &SearchDoc, b: &SearchDoc) -> std::cmp::Ordering {
     b.ts.cmp(&a.ts)
         .then_with(|| a.session_id.cmp(&b.session_id))
         .then_with(|| some_first(&a.seq, &b.seq, |x, y| y.cmp(x)))
-        .then_with(|| some_first(&a.board_item_id, &b.board_item_id, |x, y| x.cmp(y)))
 }
 
 /// 이벤트를 메시지마다 검색 문서로 묶는다. 넣는 것: 질문, 답, 생각, 도구 제목(마지막 제목),
@@ -166,7 +163,6 @@ pub fn message_docs(events: &[Event]) -> Vec<SearchDoc> {
         session_id: ev.session_id.clone(),
         kind,
         seq: Some(ev.seq),
-        board_item_id: None,
         ts: ev.ts,
         parent_tool_call_id: parent.map(String::from),
         text,
@@ -264,28 +260,6 @@ pub fn message_docs(events: &[Event]) -> Vec<SearchDoc> {
     }
     docs.retain(|d| !d.text.trim().is_empty());
     docs
-}
-
-/// 보드 항목마다 검색 문서 하나 (한 줄 + 자세히). `ts`는 `board.md`를 고친 시각
-pub fn board_docs(session_id: &str, board: &porchr_proto::Board, ts: u64) -> Vec<SearchDoc> {
-    board
-        .items
-        .iter()
-        .map(|i| SearchDoc {
-            session_id: session_id.into(),
-            kind: SearchKind::Board,
-            // 원래 메시지가 다른 세션에 있는 항목(복사한 것)은 이 세션의 seq가 아니다: 보드 항목으로만 찾는다
-            seq: i.seq.filter(|_| i.seq_session.is_none()),
-            board_item_id: Some(i.id.clone()),
-            ts,
-            parent_tool_call_id: None,
-            text: match &i.detail {
-                Some(d) => format!("{}\n{d}", i.text),
-                None => i.text.clone(),
-            },
-        })
-        .filter(|d| !d.text.trim().is_empty())
-        .collect()
 }
 
 /// 질문 창의 글: 질문마다 한 줄 (`머리: 질문 → 고른 답`). 질문 글이 없으면 질문 창의 한 줄
@@ -402,7 +376,7 @@ mod tests {
         ]));
         assert_eq!(rows(&docs), vec![(SearchKind::User, Some(1), None, "보드를 만들어줘"), (SearchKind::Agent, Some(2), None, "맥락 보드를 만들었다")]);
         assert_eq!(docs[1].ts, 1001, "블록의 시각은 첫 조각의 시각");
-        assert!(docs.iter().all(|d| d.session_id == "s" && d.board_item_id.is_none()));
+        assert!(docs.iter().all(|d| d.session_id == "s"));
     }
 
     #[test]
@@ -584,29 +558,6 @@ mod tests {
             EventBody::error("porchr 오류"),
         ]));
         assert!(docs.is_empty(), "{docs:?}");
-    }
-
-    #[test]
-    fn board_items_are_one_doc_each_with_their_detail() {
-        let item = |id: &str, text: &str, detail: Option<&str>, seq: Option<u64>| BoardItem {
-            id: id.into(),
-            kind: BoardKind::Decision,
-            text: text.into(),
-            detail: detail.map(String::from),
-            done: false,
-            seq,
-            seq_session: None,
-        };
-        let board = Board { items: vec![item("b1", "trigram으로 찾는다", Some("unicode61은 낱말 가운데를 놓친다"), Some(12)), item("b2", "메모", None, None)], sections: vec![] };
-        let docs = board_docs("s", &board, 777);
-        assert_eq!(
-            docs.iter().map(|d| (d.kind, d.seq, d.board_item_id.as_deref(), d.ts, d.text.as_str())).collect::<Vec<_>>(),
-            vec![
-                (SearchKind::Board, Some(12), Some("b1"), 777, "trigram으로 찾는다\nunicode61은 낱말 가운데를 놓친다"),
-                (SearchKind::Board, None, Some("b2"), 777, "메모"),
-            ]
-        );
-        assert!(docs.iter().all(|d| d.session_id == "s" && d.parent_tool_call_id.is_none()));
     }
 
     #[test]

@@ -235,18 +235,9 @@ help.rm:
 help.rm.keep_subs:
   en: "When deleting a main, keep its subs and make them mains"
   ko: "main을 지울 때 그 sub는 남겨 main으로 올린다"
-help.board:
-  en: "Show the session's context board (source: sessions/<id>/board.md in the state folder; editing it in nvim is fine)"
-  ko: "세션의 맥락 보드를 보여 준다 (원본: 상태 폴더의 sessions/<id>/board.md, nvim에서 고쳐도 된다)"
-help.board.path:
-  en: "Print only the board file path (e.g. `nvim \"$(porchr board <id> --path)\"`)"
-  ko: "보드 파일 경로만 출력한다 (예: `nvim \"$(porchr board <id> --path)\"`)"
-help.board.json:
-  en: "Print as JSON"
-  ko: "JSON으로 출력한다"
 help.search:
-  en: "Search across sessions (prompts, answers, thoughts, tool titles, question dialogs, boards, agent output). Literal text, case-insensitive. Space-separated words must all appear; words in quotes like \"right pane\" must appear as one phrase, spaces included. Newest first"
-  ko: "세션을 넘어 찾는다 (질문·답·생각·도구 제목·질문 창·보드·에이전트 출력). 글자 그대로, 대소문자는 가리지 않는다. 띄어 쓴 말은 모두 든 것, \"오른쪽 창\"처럼 따옴표로 묶으면 띄어쓰기까지 한 말. 최신 순"
+  en: "Search across sessions (prompts, answers, thoughts, tool titles, question dialogs, agent output, received messages). Literal text, case-insensitive. Space-separated words must all appear; words in quotes like \"right pane\" must appear as one phrase, spaces included. Newest first"
+  ko: "세션을 넘어 찾는다 (질문·답·생각·도구 제목·질문 창·에이전트 출력·받은 글). 글자 그대로, 대소문자는 가리지 않는다. 띄어 쓴 말은 모두 든 것, \"오른쪽 창\"처럼 따옴표로 묶으면 띄어쓰기까지 한 말. 최신 순"
 help.search.more:
   en: "Open the message of a result's `id:seq` with `porchr ui <id> --seq <n>` (inside porchr-ui, the Search sessions window; in porchr-nvim, `<leader>sg`)"
   ko: "결과의 `id:seq`는 `porchr ui <id> --seq <n>`으로 그 메시지에서 연다 (porchr-ui 안에서는 세션 찾기 창, porchr-nvim은 `<leader>sg`)"
@@ -263,8 +254,8 @@ help.search.session:
   en: "Only this session (first 4 or more characters)"
   ko: "이 세션만 (앞 4글자 이상)"
 help.search.kind:
-  en: "Only these kinds (comma-separated): user, agent, thought, tool, ask, board, output, message"
-  ko: "이 종류만 (여럿은 쉼표로): user, agent, thought, tool, ask, board, output, message"
+  en: "Only these kinds (comma-separated): user, agent, thought, tool, ask, output, message"
+  ko: "이 종류만 (여럿은 쉼표로): user, agent, thought, tool, ask, output, message"
 help.search.limit:
   en: "Maximum number of results (default 200)"
   ko: "최대 결과 수 (기본 200)"
@@ -290,20 +281,23 @@ help.reindex:
   en: "Delete the index and rebuild it from the session records (the source). The core must be stopped"
   ko: "색인을 지우고 세션 기록(원본)에서 다시 만든다. 코어가 꺼져 있어야 한다"
 help.mcp:
-  en: "porchr MCP server (context board tools). The core attaches it when it starts an agent. Not a command for people to run"
-  ko: "porchr MCP 서버 (맥락 보드 도구). 코어가 에이전트를 띄울 때 붙인다. 사람이 부르는 명령이 아니다"
+  en: "porchr MCP server (session and flow tools). The core attaches it when it starts an agent. Not a command for people to run"
+  ko: "porchr MCP 서버 (세션 조율·흐름 도구). 코어가 에이전트를 띄울 때 붙인다. 사람이 부르는 명령이 아니다"
 help.mcp.socket:
   en: "Core socket"
   ko: "코어 소켓"
 help.mcp.launch:
-  en: "Launch id of the agent process that started this server (board requests go to the session that process is in now)"
-  ko: "이 서버를 띄운 에이전트 프로세스의 실행 id (보드 요청이 그 프로세스가 지금 붙은 세션으로 간다)"
+  en: "Launch id of the agent process that started this server (its requests go to the session that process is in now)"
+  ko: "이 서버를 띄운 에이전트 프로세스의 실행 id (요청이 그 프로세스가 지금 붙은 세션으로 간다)"
 help.mcp.sub:
   en: "server of a sub session: no session_spawn (one level)"
   ko: "sub 세션의 서버: session_spawn을 내놓지 않는다 (한 단계)"
-help.mcp.no_board:
-  en: "the context board is turned off ([board] enabled = false): no board tools or board instructions"
-  ko: "맥락 보드를 껐다 ([board] enabled = false): 보드 도구·보드 안내 글이 없다"
+help.mcp.canvas:
+  en: "canvas folder (.porchr/canvas in the main session's folder): the instructions say where canvases go and when to write them"
+  ko: "캔버스 폴더 (main 세션 폴더의 .porchr/canvas): 안내 글에 캔버스 자리와 쓰는 때를 넣는다"
+help.mcp.canvas_keep:
+  en: "canvases to keep up to date, as JSON [{\"name\", \"desc\"}] ([canvas] keep, main sessions only)"
+  ko: "늘 고쳐 둘 캔버스, JSON [{\"name\", \"desc\"}] ([canvas] keep, main 세션만)"
 help.login:
   en: "Run the agent CLI's login in this terminal (Claude Code: `claude auth login`; `/login` doesn't work inside porchr). The arguments after it go to that command as they are (`--email`, `--sso`, `--console`, see `claude auth login --help`). It uses this terminal's environment with the same rule as the claude the core starts (CLAUDE*, ANTHROPIC*, HERDR_*, ORCA_*, TMUX and TMUX_PANE are left out unless [claude] pass_env names them), so with the environment the core was started with, the login lands where porchr's claude reads it. The exit code is that command's (if it ends by a signal, so does this command). When it succeeds and the core is running, the core checks the login again and gets the model list. It doesn't start the core"
   ko: "에이전트 CLI의 로그인을 이 터미널에서 돌린다 (Claude Code: `claude auth login`. porchr 안의 `/login`은 되지 않는다). 뒤의 인자는 그 명령에 그대로 넘긴다 (`--email`, `--sso`, `--console`, `claude auth login --help`). 이 터미널의 환경에 코어가 claude를 띄울 때와 같은 규칙을 쓴다 (CLAUDE*·ANTHROPIC*·HERDR_*·ORCA_*·TMUX·TMUX_PANE은 [claude] pass_env에 적지 않으면 뺀다): 코어를 띄운 환경과 같으면 porchr의 claude가 읽는 자리에 로그인한다. 종료 코드는 그 명령의 것이다 (신호로 끝나면 이 명령도 같은 신호로 끝난다). 성공하면 코어가 떠 있을 때 코어가 로그인을 다시 보고 모델 목록을 받는다. 코어는 띄우지 않는다"
@@ -360,9 +354,6 @@ cli.rm.not_deleted:
 cli.rm.core_gone:
   en: "%{session}: the core went away while deleting it (the next core finishes the deletion when it starts)"
   ko: "%{session}: 지우는 동안 코어가 꺼졌다 (다음 코어가 뜰 때 마저 지운다)"
-cli.board.file:
-  en: "(file: %{path})"
-  ko: "(파일: %{path})"
 cli.ui.missing:
   en: "porchr-ui is not installed. The install script installs it too (cargo install porchr installs only the core)"
   ko: "porchr-ui가 없다. 설치 스크립트로 설치하면 같이 깔린다 (cargo install porchr는 코어만 깐다)"
@@ -412,8 +403,8 @@ cli.daemon.socket_in_use:
   en: "another core (with a different state folder) is using this socket: %{path}. Set PORCHR_SOCKET to run a second core"
   ko: "상태 폴더가 다른 코어가 이 소켓을 쓰고 있다: %{path}. 코어를 하나 더 띄우려면 PORCHR_SOCKET을 따로 둔다"
 cli.daemon.no_exe:
-  en: "not attaching the context board MCP, because the path of this binary is unknown: %{error}"
-  ko: "이 바이너리 경로를 몰라서 맥락 보드 MCP를 붙이지 않는다: %{error}"
+  en: "not attaching the porchr MCP server, because the path of this binary is unknown: %{error}"
+  ko: "이 바이너리 경로를 몰라서 porchr MCP 서버를 붙이지 않는다: %{error}"
 cli.daemon.started:
   en: "core started (version %{version}, protocol %{protocol}, pid %{pid}, socket %{socket}, %{sessions} sessions, claude: %{claude})"
   ko: "코어 시작 (버전 %{version}, 프로토콜 %{protocol}, pid %{pid}, 소켓 %{socket}, 세션 %{sessions}개, claude: %{claude})"
@@ -989,9 +980,6 @@ text.kind.tool:
 text.kind.ask:
   en: "ask"
   ko: "질문 창"
-text.kind.board:
-  en: "board"
-  ko: "보드"
 text.kind.output:
   en: "output"
   ko: "출력"

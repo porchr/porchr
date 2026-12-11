@@ -17,7 +17,7 @@ use porchr_core::adapter::AgentAdapter;
 use porchr_core::index::{Index, NoIndex};
 use porchr_core::{hub, plog, rpc};
 use porchr_proto::rpc::{
-    method, notify, AdoptParams, BoardResult, CreateParams, CreateResult, DeleteResult, ElicitationRespondParams, ElicitationRespondResult, PermissionRespondParams,
+    method, notify, AdoptParams, CreateParams, CreateResult, DeleteResult, ElicitationRespondParams, ElicitationRespondResult, PermissionRespondParams,
     PermissionRespondResult, PromptParams, PromptResult, RenameParams, SearchKind, SearchParams, SearchResult, SessionRef, SubscribeParams, SubscribeResult,
     FolderOrder, PermissionModeSetParams, PermissionModeSetResult, SpecSetParams, SpecSetResult,
 };
@@ -312,18 +312,7 @@ enum Cmd {
         #[arg(long, help = t!("help.rm.keep_subs").into_owned())]
         keep_subs: bool,
     },
-    // 세션의 맥락 보드를 보여 준다 (원본: 상태 폴더의 sessions/<id>/board.md, nvim에서 고쳐도 된다)
-    #[command(about = t!("help.board").into_owned())]
-    Board {
-        session: String,
-        // 보드 파일 경로만 출력한다 (예: `nvim "$(porchr board <id> --path)"`)
-        #[arg(long, conflicts_with = "json", help = t!("help.board.path").into_owned())]
-        path: bool,
-        // JSON으로 출력한다
-        #[arg(long, help = t!("help.board.json").into_owned())]
-        json: bool,
-    },
-    // 세션을 넘어 찾는다 (질문·답·생각·도구 제목·질문 창·보드·에이전트 출력). 글자 그대로, 대소문자는 가리지 않는다.
+    // 세션을 넘어 찾는다 (질문·답·생각·도구 제목·질문 창·에이전트 출력·받은 글). 글자 그대로, 대소문자는 가리지 않는다.
     // 띄어 쓴 말은 모두 든 것, "오른쪽 창"처럼 따옴표로 묶으면 띄어쓰기까지 한 말. 최신 순
     //
     // 결과의 `id:seq`는 `porchr ui <id> --seq <n>`으로 그 메시지에서 연다 (porchr-ui 안에서는 세션 찾기 창, porchr-nvim은 `<leader>sg`)
@@ -341,7 +330,7 @@ enum Cmd {
         // 이 세션만 (앞 4글자 이상)
         #[arg(long, help = t!("help.search.session").into_owned())]
         session: Option<String>,
-        // 이 종류만 (여럿은 쉼표로): user, agent, thought, tool, ask, board, output, message
+        // 이 종류만 (여럿은 쉼표로): user, agent, thought, tool, ask, output, message
         #[arg(long, value_delimiter = ',', help = t!("help.search.kind").into_owned())]
         kind: Vec<String>,
         // 최대 결과 수 (기본 200)
@@ -383,7 +372,7 @@ enum Cmd {
     // 색인을 지우고 세션 기록(원본)에서 다시 만든다. 코어가 꺼져 있어야 한다
     #[command(about = t!("help.reindex").into_owned())]
     Reindex,
-    // porchr MCP 서버 (맥락 보드 도구). 코어가 에이전트를 띄울 때 붙인다. 사람이 부르는 명령이 아니다
+    // porchr MCP 서버 (세션 조율·흐름 도구). 코어가 에이전트를 띄울 때 붙인다. 사람이 부르는 명령이 아니다
     #[command(hide = true, about = t!("help.mcp").into_owned())]
     Mcp {
         #[arg(long)]
@@ -391,15 +380,18 @@ enum Cmd {
         // 코어 소켓
         #[arg(long, help = t!("help.mcp.socket").into_owned())]
         socket: PathBuf,
-        // 이 서버를 띄운 에이전트 프로세스의 실행 id. 보드 요청에 실어 코어가 그 프로세스가 지금 붙은 세션으로 보낸다
+        // 이 서버를 띄운 에이전트 프로세스의 실행 id. 요청에 실어 코어가 그 프로세스가 지금 붙은 세션으로 보낸다
         #[arg(long, help = t!("help.mcp.launch").into_owned())]
         launch: Option<String>,
         // sub 세션의 서버: session_spawn을 내놓지 않는다 (깊이는 한 단계)
         #[arg(long, help = t!("help.mcp.sub").into_owned())]
         sub: bool,
-        // 맥락 보드를 껐다 (설정 `[board] enabled = false`): 보드 도구·보드 안내 글이 없다
-        #[arg(long, help = t!("help.mcp.no_board").into_owned())]
-        no_board: bool,
+        // 캔버스 폴더: 안내 글에 캔버스 자리와 쓰는 때를 넣는다 (없으면 캔버스 안내 없음)
+        #[arg(long, help = t!("help.mcp.canvas").into_owned())]
+        canvas: Option<String>,
+        // 늘 고쳐 둘 캔버스 (JSON `[{"name", "desc"}]`, main만)
+        #[arg(long, requires = "canvas", help = t!("help.mcp.canvas_keep").into_owned())]
+        canvas_keep: Option<String>,
     },
     // UI를 띄운다 (porchr-ui를 실행한다. 인자는 모두 그대로 넘긴다: help.ui)
     #[command(about = t!("help.ui").into_owned())]
@@ -443,10 +435,20 @@ async fn main() {
 
 async fn run(cli: Cli) -> Result<()> {
     // MCP 서버는 코어 소켓만 쓴다 (에이전트가 띄우므로 환경 변수가 적을 수 있다)
-    if let Cmd::Mcp { session, socket, launch, sub, no_board } = cli.cmd {
+    if let Cmd::Mcp { session, socket, launch, sub, canvas, canvas_keep } = cli.cmd {
         // MCP 서버가 하는 말(안내 글·도구 설명·결과·오류)은 모두 Claude에게 간다: 늘 영어
         porchr_client::lang::set(porchr_client::lang::Lang::En);
-        return porchr_core::mcp::serve_stdio(session, socket, launch, sub, !no_board).await;
+        // 읽지 못한 keep은 버리고 캔버스 안내는 준다 (표준 에러는 claude의 MCP 기록에 남는다)
+        let keep = match canvas_keep.as_deref().map(serde_json::from_str::<Vec<porchr_core::config::KeepCanvas>>) {
+            Some(Err(e)) => {
+                eprintln!("porchr mcp: --canvas-keep: {e}");
+                vec![]
+            }
+            Some(Ok(k)) => k,
+            None => vec![],
+        };
+        let canvas = canvas.map(|dir| porchr_core::mcp::CanvasGuide { dir, keep });
+        return porchr_core::mcp::serve_stdio(session, socket, launch, sub, canvas).await;
     }
     let paths = Paths::from_env()?;
     match cli.cmd {
@@ -528,19 +530,6 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Search { words, here, cwd, session, kind, limit, json } => cmd_search(&paths, words, here, cwd, session, kind, limit, json).await,
         Cmd::Reindex => cmd_reindex(&paths).await,
         Cmd::Usage { json } => cmd_usage(&paths, json).await,
-        Cmd::Board { session, path, json } => {
-            let mut c = Client::connect(&paths, true).await?;
-            let r: BoardResult = c.call_as(method::BOARD_GET, SessionRef { session_id: session }).await?;
-            if path {
-                println!("{}", r.path);
-            } else if json {
-                println!("{}", serde_json::to_string(&r)?);
-            } else {
-                print!("{}", porchr_core::board::text(&r.board, true));
-                println!("{}", t!("cli.board.file", path = r.path));
-            }
-            Ok(())
-        }
         Cmd::Login { agent, args } => cmd_login(&paths, &agent, &args).await,
         Cmd::Ui { args } => {
             use std::os::unix::process::CommandExt;
@@ -714,12 +703,12 @@ async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Resu
     // 열린 파일 soft 한도를 hard까지 올린다 (porchr#31): claude마다 파이프·기록 파일·MCP 연결을 쥐어, 터미널이 준 한도로는 수십 개에 닿는다
     porchr_core::limits::raise_open_files_at_start();
     let hub = hub::Hub::load(paths.clone(), adapters, open_index(paths))?;
-    // 에이전트에 porchr MCP 서버(맥락 보드 도구)를 붙인다: 이 바이너리의 `porchr mcp`
+    // 에이전트에 porchr MCP 서버(세션 조율·흐름 도구)를 붙인다: 이 바이너리의 `porchr mcp`
     match std::env::current_exe() {
         Ok(exe) => hub.enable_mcp(exe),
         Err(e) => plog!("{}", t!("cli.daemon.no_exe", error = e)),
     }
-    hub.spawn_board_watch();
+    hub.spawn_config_watch();
     // 에이전트 CLI 확인 (판·로그인, 목록이 없거나 판이 바뀌었으면 세션 없이 모델 목록): 뒤에서, 기다리지 않는다
     hub.spawn_agent_checks();
     // 지난 코어가 지우다 꺼진 세션을 마저 지운다 (porchr#25). 그 세션에는 우편함 글을 전하지 않는다

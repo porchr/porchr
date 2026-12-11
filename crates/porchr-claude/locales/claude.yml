@@ -100,25 +100,6 @@ claude.more_questions:
   en: "%{first} (and %{n} more)"
   ko: "%{first} (외 질문 %{n}개)"
 
-# ── tools.rs: 맥락 보드 도구 제목 ──
-claude.board_read:
-  en: "Read board"
-  ko: "보드 읽기"
-claude.board_add:
-  en: "Board + %{kind}: %{text}"
-  ko: "보드 + %{kind}: %{text}"
-claude.board_item:
-  en: "Board %{id}"
-  ko: "보드 %{id}"
-claude.board_done:
-  en: " done"
-  ko: " 끝"
-claude.board_reopen:
-  en: " reopened"
-  ko: " 다시 열기"
-claude.board_remove:
-  en: "Board - %{id}"
-  ko: "보드 - %{id}"
 
 # ── tools.rs: 세션 조율 도구 제목 ──
 claude.session_list:

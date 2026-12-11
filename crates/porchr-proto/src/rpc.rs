@@ -3,7 +3,6 @@
 //! 이름은 메서드 `영역.동작`, 필드는 camelCase다.
 
 use crate::acp::{ElicitationAction, ElicitationValue};
-use crate::board::{Board, BoardItem, BoardKind, BoardSection};
 use crate::session::Decision;
 use std::collections::BTreeMap;
 use schemars::JsonSchema;
@@ -33,7 +32,7 @@ pub mod method {
     /// 에이전트가 sub를 띄운다 (`session_spawn`): main 아래 sub를 만들고 첫 글을 우편함으로 보낸다.
     /// params: [`SpawnParams`], result: [`SpawnResult`]
     pub const SESSION_SPAWN: &str = "session.spawn";
-    /// 세션의 마지막 턴 결과 (끝 까닭과 마지막 글 그대로)와 지금 상태. params: [`SessionRef`], result: [`SessionResult`]
+    /// 세션의 마지막 턴 결과 (끝 까닭과 마지막 글 그대로)와 지금 상태. params: [`SessionResultParams`], result: [`SessionResult`]
     pub const SESSION_RESULT: &str = "session.result";
     /// 세션들의 턴이 끝날 때까지 기다린다 (`session_wait`). 시간 제한까지 기다리고 그때의 결과를 준다.
     /// params: [`WaitParams`], result: [`WaitResult`]
@@ -94,24 +93,6 @@ pub mod method {
     pub const FLOW_END: &str = "flow.end";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const EVENTS_UNSUBSCRIBE: &str = "events.unsubscribe";
-    /// 맥락 보드를 읽는다. params: [`BoardGetParams`](crate::rpc::BoardGetParams) ([`SessionRef`](crate::rpc::SessionRef)에
-    /// 칸을 더한 것), result: [`BoardResult`](crate::rpc::BoardResult)
-    pub const BOARD_GET: &str = "board.get";
-    /// 다른 세션(`/clear` 앞 세션)의 보드 항목을 이 세션에 복사한다. params: [`BoardCopyParams`](crate::rpc::BoardCopyParams),
-    /// result: [`BoardCopyResult`](crate::rpc::BoardCopyResult)
-    pub const BOARD_COPY: &str = "board.copy";
-    /// 항목을 더한다. params: [`BoardAddParams`](crate::rpc::BoardAddParams), result: [`BoardItemResult`](crate::rpc::BoardItemResult)
-    pub const BOARD_ADD: &str = "board.add";
-    /// 항목을 고친다. params: [`BoardUpdateParams`](crate::rpc::BoardUpdateParams), result: [`BoardItemResult`](crate::rpc::BoardItemResult)
-    pub const BOARD_UPDATE: &str = "board.update";
-    /// 항목을 지운다. params: [`BoardRemoveParams`](crate::rpc::BoardRemoveParams), result: [`BoardItemResult`](crate::rpc::BoardItemResult) (지운 항목)
-    pub const BOARD_REMOVE: &str = "board.remove";
-    /// 이 세션에 칸을 더한다. params: [`BoardSectionAddParams`](crate::rpc::BoardSectionAddParams), result: [`BoardSectionResult`](crate::rpc::BoardSectionResult)
-    pub const BOARD_SECTION_ADD: &str = "board.section_add";
-    /// 이 세션의 칸 이름·설명을 바꾼다 (세션 칸만). params: [`BoardSectionUpdateParams`](crate::rpc::BoardSectionUpdateParams), result: [`BoardSectionResult`](crate::rpc::BoardSectionResult)
-    pub const BOARD_SECTION_UPDATE: &str = "board.section_update";
-    /// 이 세션의 칸을 지운다 (세션 칸만, 항목은 메모로 옮긴다). params: [`BoardSectionRemoveParams`](crate::rpc::BoardSectionRemoveParams), result: [`BoardSectionResult`](crate::rpc::BoardSectionResult)
-    pub const BOARD_SECTION_REMOVE: &str = "board.section_remove";
     /// 세션을 넘어 찾는다. params: [`SearchParams`](crate::rpc::SearchParams), result: [`SearchResult`](crate::rpc::SearchResult)
     pub const SEARCH_QUERY: &str = "search.query";
     /// 사용자가 보낸 글 (입력창에서 앞·뒤 보낸 글 불러오기, 보낸 글 찾기 창). 기준 세션의 글이 먼저 온다.
@@ -149,9 +130,9 @@ pub mod notify {
     /// 하나를 못 지워 멈추면 그 sub, 아직 지우지 않은 남은 sub(만든 차례), main 차례로. 모든 연결에.
     /// params: [`SessionDeleteFailed`](crate::rpc::SessionDeleteFailed)
     pub const SESSIONS_DELETE_FAILED: &str = "sessions.delete_failed";
-    /// 맥락 보드가 바뀌었다 (RPC로, 또는 누가 `board.md`를 직접 고쳐서). 모든 연결에 보낸다.
-    /// params: [`BoardChanged`](crate::rpc::BoardChanged)
-    pub const BOARD_CHANGED: &str = "board.changed";
+    /// 에이전트가 자기 도구(Claude Code의 Write·Edit)로 캔버스를 썼다 (그 도구 호출이 끝난 뒤). 모든 연결에.
+    /// params: [`CanvasWritten`](crate::rpc::CanvasWritten)
+    pub const CANVAS_WRITTEN: &str = "canvas.written";
     /// 폴더 차례가 바뀌었다 (`folder.reorder`). 모든 연결에. params: [`FolderOrder`](crate::rpc::FolderOrder)
     pub const FOLDERS_CHANGED: &str = "folders.changed";
     /// 처음 실행 창의 답이 바뀌었다 (모든 연결에, 인자 `SetupResult`). 다른 UI에 떠 있던 창을 닫는다
@@ -191,10 +172,7 @@ pub mod code {
     pub const ELICITATION_NOT_FOUND: i64 = 1010;
     /// 세션 폴더를 휴지통으로 옮기지 못했다 (세션은 목록에 남는다)
     pub const TRASH_FAILED: i64 = 1011;
-    /// 보드에 그 id의 항목이 없다
-    pub const BOARD_ITEM_NOT_FOUND: i64 = 1012;
-    /// 맥락 보드에 그 칸이 없다
-    pub const BOARD_SECTION_NOT_FOUND: i64 = 1013;
+    // 1012·1013은 지운 맥락 보드의 것이었다 (다른 뜻으로 다시 쓰지 않는다)
     /// 처음 실행 창에 없는 답 (manual·auto·bypass만)
     pub const BAD_SETUP_CHOICE: i64 = 1014;
     /// 설정 파일을 읽지 못했다
@@ -224,7 +202,7 @@ pub mod code {
     /// 그런 에이전트 세션이 에이전트 기록에 없다 (`session.adopt`의 id·이름). 이름이 여럿에 맞으면 `SESSION_AMBIGUOUS`
     pub const AGENT_SESSION_NOT_FOUND: i64 = 1027;
     /// 이 porchr 세션의 에이전트 대화 기록이 없어 이어 가거나 fork하지 못한다 (Claude Code가 오래된 기록을 지웠다
-    /// `cleanupPeriodDays` 등). 띄우기 전에 알린다. porchr 기록(대화·보드)은 그대로다
+    /// `cleanupPeriodDays` 등). 띄우기 전에 알린다. porchr 기록(대화)은 그대로다
     pub const AGENT_SESSION_MISSING: i64 = 1028;
     /// 그 에이전트 세션을 다른 porchr 세션이 가지고 있다 (한 에이전트 세션은 porchr 세션 하나에만). 글에 그 세션 id
     pub const AGENT_SESSION_TAKEN: i64 = 1029;
@@ -333,6 +311,17 @@ pub struct CreateResult {
 #[serde(rename_all = "camelCase")]
 pub struct SessionRef {
     pub session_id: String,
+}
+
+/// `session.result`. 옛 클라이언트의 `{sessionId}`(`SessionRef`)도 그대로 읽는다
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionResultParams {
+    pub session_id: String,
+    /// porchr MCP 서버가 준다 ([`MessageSendParams::launch_id`]와 같다): 있으면 그 실행의 프로세스가 지금 붙은 세션
+    /// (`/clear`로 넘어갔으면 새 세션)의 결과다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_id: Option<String>,
 }
 
 /// `session.cancel`: 지금 턴을 멈춘다. 옛 클라이언트의 `{sessionId}`(`SessionRef`)도 그대로 읽는다
@@ -1270,189 +1259,21 @@ pub struct FlowHandoffResult {
     pub message: Option<String>,
 }
 
-/// `board.get`의 결과
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+/// `canvas.written` 알림. 캔버스는 세션의 main 폴더(sub면 그 main 세션의 폴더) 아래 `.porchr/canvas/`의 Markdown 파일(`.md`)이다.
+/// 같은 폴더의 세션이 같은 캔버스를 쓴다
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct BoardResult {
-    /// 줄여 쓴 id를 풀어 준 전체 id
+pub struct CanvasWritten {
+    /// 쓴 세션 (그 에이전트 프로세스가 지금 붙은 세션)
     pub session_id: String,
-    /// 원본 파일 (`board.md`). 아직 없을 수 있다 (항목을 처음 더할 때 생긴다)
+    /// 캔버스 폴더 (절대 경로, 세션 목록의 `cwd`와 같은 모양)
+    pub dir: String,
+    /// 캔버스 이름: 캔버스 폴더 아래 상대 경로에서 `.md`를 뺀 것, 나누개는 `/` (`f-1/계획` = `<dir>/f-1/계획.md`)
+    pub name: String,
+    /// 그 파일 (절대 경로, `<dir>/<name>.md`)
     pub path: String,
-    pub board: Board,
-}
-
-/// `board.add`
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardAddParams {
-    pub session_id: String,
-    pub kind: BoardKind,
-    /// 한 줄 (줄바꿈은 빈칸으로 바꾼다)
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-    /// 원래 메시지의 seq (대화 창에서 블록을 더할 때)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seq: Option<u64>,
-    /// 이 도구 호출에서 더한다 (porchr MCP 서버가 준다). 코어가 그 도구 호출 이벤트의 seq를 원래 메시지로 붙인다
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_call_id: Option<String>,
-    /// 누가 고쳤나 (예: "agent", "porchr-ui", "porchr-cli"). 없으면 "client"
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<String>,
-    /// porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가
-    /// 지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때). 없으면 `sessionId` 그대로
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub launch_id: Option<String>,
-}
-
-/// `board.update`. 준 필드만 바꾼다
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardUpdateParams {
-    pub session_id: String,
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<BoardKind>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    /// 빈 글이면 자세히를 지운다
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub done: Option<bool>,
-    /// 이 도구 호출에서 고친다 (porchr MCP 서버가 준다). 칸이나 글을 바꾸면 원래 메시지를 그 도구 호출 자리로 옮긴다
-    /// (정할 것이 정해진 자리). 끝 표시만 바꾸면 그대로 둔다
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_call_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<String>,
-    /// porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가
-    /// 지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때). 없으면 `sessionId` 그대로
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub launch_id: Option<String>,
-}
-
-/// `board.remove`
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardRemoveParams {
-    pub session_id: String,
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<String>,
-    /// porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가
-    /// 지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때). 없으면 `sessionId` 그대로
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub launch_id: Option<String>,
-}
-
-/// `board.get`
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardGetParams {
-    pub session_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<String>,
-    /// porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가
-    /// 지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때). 없으면 `sessionId` 그대로
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub launch_id: Option<String>,
-}
-
-/// `board.copy`: `fromSessionId` 보드의 항목을 `sessionId` 보드에 복사한다. 원래 메시지는 그 세션의 그 메시지 그대로다
-/// (`seqSession`). 칸이 이 세션에 없으면(앞 세션의 세션 칸) 같은 이름·설명으로 만든다. 끝 표시도 옮긴다.
-/// 이미 같은 항목(같은 글·같은 원래 메시지)이 있으면 건너뛴다
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardCopyParams {
-    pub session_id: String,
-    pub from_session_id: String,
-    /// 복사할 항목 id (`fromSessionId` 보드의). 준 차례대로 더한다
-    pub ids: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<String>,
-}
-
-/// `board.copy`의 결과
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardCopyResult {
-    pub session_id: String,
-    /// 더한 항목 (이 세션의 새 id)
-    pub items: Vec<BoardItem>,
-    /// 이미 있어서 건너뛴 항목 id (`fromSessionId` 보드의)
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skipped: Vec<String>,
-}
-
-/// `board.add`·`board.update`·`board.remove`의 결과
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardItemResult {
-    pub session_id: String,
-    pub item: BoardItem,
-}
-
-/// `board.section_add`
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardSectionAddParams {
-    pub session_id: String,
-    /// 칸 이름 (기본 넷의 이름·제목, 있는 칸과 겹치면 안 된다)
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub desc: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<String>,
-}
-
-/// `board.section_update`. 준 필드만 바꾼다 (이 세션의 칸만)
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardSectionUpdateParams {
-    pub session_id: String,
-    pub name: String,
-    /// 새 이름 (그 칸의 항목도 따라간다)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub new_name: Option<String>,
-    /// 빈 글이면 설명을 지운다
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub desc: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<String>,
-}
-
-/// `board.section_remove` (이 세션의 칸만. 항목은 메모로 옮긴다)
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardSectionRemoveParams {
-    pub session_id: String,
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<String>,
-}
-
-/// `board.section_*`의 결과
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardSectionResult {
-    pub session_id: String,
-    /// 더하거나 고치거나 지운 칸
-    pub section: BoardSection,
-    /// 지울 때 메모로 옮긴 항목 수
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub moved: Option<usize>,
-}
-
-/// `board.changed` 알림
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardChanged {
-    pub session_id: String,
-    pub board: Board,
-    /// 누가 고쳤나: RPC의 `by`, 파일을 직접 고쳤으면 "file"
-    pub by: String,
+    /// 쓴 도구 호출 (대화의 그 도구 블록)
+    pub tool_call_id: String,
 }
 
 /// 검색 결과의 종류. `porchr search --kind`의 값도 이 이름이다
@@ -1469,8 +1290,6 @@ pub enum SearchKind {
     Tool,
     /// 질문 창 (물음 + 고른 답)
     Ask,
-    /// 맥락 보드 항목 (한 줄 + 자세히)
-    Board,
     /// 에이전트 CLI의 출력(`agent_output`)과 턴 오류 글(`turn_ended.errors`)
     Output,
     /// 다른 세션이 보낸 글 (세션 우편함의 받은 글·끝 보고, `session_message`. CLI 자체의 세션끼리 메시지로 받은 글 `agent_output` `peer_message`도)
@@ -1482,13 +1301,12 @@ pub enum SearchKind {
 
 impl SearchKind {
     /// 보내는 쪽이 쓰는 값 전부
-    pub const ALL: [SearchKind; 8] = [
+    pub const ALL: [SearchKind; 7] = [
         SearchKind::User,
         SearchKind::Agent,
         SearchKind::Thought,
         SearchKind::Tool,
         SearchKind::Ask,
-        SearchKind::Board,
         SearchKind::Output,
         SearchKind::Message,
     ];
@@ -1500,7 +1318,6 @@ impl SearchKind {
             Self::Thought => "thought",
             Self::Tool => "tool",
             Self::Ask => "ask",
-            Self::Board => "board",
             Self::Output => "output",
             Self::Message => "message",
             Self::Unknown => "unknown",
@@ -1548,16 +1365,16 @@ pub struct SearchResult {
     pub indexing: bool,
 }
 
-/// 찾은 것 하나 (메시지 하나, 또는 보드 항목 하나)
+/// 찾은 것 하나 (메시지 하나)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {
     pub session_id: String,
-    /// 그 메시지 블록의 첫 이벤트 seq (UI는 이 seq로 블록을 찾는다). 보드 항목은 원래 메시지의 seq이고, 없으면 없다
+    /// 그 메시지 블록의 첫 이벤트 seq (UI는 이 seq로 블록을 찾는다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
     pub kind: SearchKind,
-    /// 그 메시지 첫 이벤트의 시각 (유닉스 밀리초). 보드 항목은 `board.md`를 고친 시각
+    /// 그 메시지 첫 이벤트의 시각 (유닉스 밀리초)
     pub ts: u64,
     /// 그 세션이 일한 폴더
     pub cwd: String,
@@ -1567,9 +1384,6 @@ pub struct SearchHit {
     /// 서브에이전트 안쪽에서 나왔으면 부모 도구 호출 id. 결과 줄에 `↳`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_tool_call_id: Option<String>,
-    /// 보드 항목이면 그 id
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub board_item_id: Option<String>,
     /// 찾은 곳 앞뒤 글. porchr가 자른 요약이다 (원문은 그 메시지로 가서 본다). 줄바꿈은 빈칸으로 바꾼다
     pub snippet: String,
     /// `snippet` 안에서 찾은 말의 자리 (칠할 곳)
@@ -1666,7 +1480,7 @@ mod tests {
             "limit": 10
         }))
         .unwrap();
-        assert_eq!(p.kinds, vec![SearchKind::Agent, SearchKind::Board, SearchKind::Unknown], "모르는 종류는 Unknown으로 받는다");
+        assert_eq!(p.kinds, vec![SearchKind::Agent, SearchKind::Unknown, SearchKind::Unknown], "모르는 종류(지운 board도)는 Unknown으로 받는다");
         assert_eq!((p.cwd.as_deref(), p.session_id.as_deref(), p.limit), (Some("/w"), Some("b4ca"), Some(10)));
         let p: SearchParams = serde_json::from_value(json!({"query": "x"})).unwrap();
         assert!(p.kinds.is_empty() && p.limit.is_none());
@@ -1701,19 +1515,18 @@ mod tests {
         let hit = SearchHit {
             session_id: "s".into(),
             seq: None,
-            kind: SearchKind::Board,
+            kind: SearchKind::Agent,
             ts: 1,
             cwd: "/w".into(),
             title: None,
             parent_tool_call_id: None,
-            board_item_id: Some("b3".into()),
             snippet: "결정".into(),
             matches: vec![SearchSpan { start: 0, end: 2 }],
         };
         let v = serde_json::to_value(SearchResult { hits: vec![hit], more: false, indexing: false }).unwrap();
         assert_eq!(
             v,
-            json!({"hits": [{"sessionId": "s", "kind": "board", "ts": 1, "cwd": "/w", "boardItemId": "b3", "snippet": "결정", "matches": [{"start": 0, "end": 2}]}]})
+            json!({"hits": [{"sessionId": "s", "kind": "agent", "ts": 1, "cwd": "/w", "snippet": "결정", "matches": [{"start": 0, "end": 2}]}]})
         );
     }
 }

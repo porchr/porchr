@@ -387,7 +387,7 @@ pub struct SpawnSpec {
     /// 에이전트에 넘길 대화 id: 처음이면 이 id로 새 대화를 열고, 이어가기면 이 대화를 잇는다.
     /// 세션 id와 같다. 다른 것은 `/clear`가 섞인 옛 세션뿐이다 (그 마지막 대화)
     pub agent_session_id: String,
-    /// 이 실행의 id (`agent_launch.launchId`, 원본 실행 머리줄). MCP 서버에도 넘긴다: 보드 요청을 그 프로세스가 지금 붙은 세션으로
+    /// 이 실행의 id (`agent_launch.launchId`, 원본 실행 머리줄). MCP 서버에도 넘긴다: 그 요청을 그 프로세스가 지금 붙은 세션으로
     pub launch_id: String,
     pub cwd: PathBuf,
     /// 전에 띄운 적이 있으면 이어가기로 띄운다
@@ -409,8 +409,11 @@ pub struct SpawnSpec {
     pub chosen_permission_mode: Option<(String, Option<porchr_proto::ValueOrigin>)>,
     /// 턴이 끝나면 다음 질문을 짐작해 낸다 (`prompt_suggestion` 이벤트, 설정 `[claude] prompt_suggestions`)
     pub prompt_suggestions: bool,
-    /// porchr MCP 서버 (맥락 보드 도구). 있으면 띄울 때 붙이고, 그 도구는 권한을 묻지 않게 한다
+    /// porchr MCP 서버 (세션 조율·흐름 도구). 있으면 띄울 때 붙이고, 읽기만 하는 도구는 권한을 묻지 않게 한다
     pub mcp: Option<McpServerSpec>,
+    /// 작업 폴더 밖에서 에이전트가 더 쓸 수 있는 폴더 (Claude: `--add-dir`). 권한 모드는 바꾸지 않는다: 하위 폴더에서 도는 sub가 main
+    /// 폴더의 캔버스 폴더를 쓰게
+    pub add_dirs: Vec<PathBuf>,
     /// 어댑터가 빼는 환경 변수라도 넘길 이름 (설정 `[claude] pass_env`). 사용자 설정이 이긴다
     pub pass_env: Vec<String>,
 }

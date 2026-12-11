@@ -58,18 +58,16 @@ pub struct SearchQuery {
     pub limit: usize,
 }
 
-/// 검색 색인. **원본이 아니다:** 지우면 코어가 JSONL과 `board.md`에서 다시 채운다.
+/// 검색 색인. **원본이 아니다:** 지우면 코어가 JSONL에서 다시 채운다.
 ///
 /// 찾는 뜻은 [`crate::search::matches_all`]과 같아야 한다: 글을 [`crate::search::fold`]로 접은 것에 말이 모두
 /// 글자 그대로 들어 있으면 찾는다 (낱말 가운데도, 한 글자 말도). 순서는 최신 순: 시각 내림차순, 같으면 세션 id
-/// 오름차순, seq 내림차순(없으면 뒤), 보드 항목 id 오름차순(메시지는 뒤)
+/// 오름차순, seq 내림차순(없으면 뒤)
 pub trait SearchIndex: Send + Sync {
     /// 이 세션의 메시지 문서를 넣고, 색인에 넣은 마지막 seq를 `upto`로 둔다 (한 번에). 같은 seq의 문서는 바꾼다
     fn put_messages(&self, session_id: &str, docs: &[SearchDoc], upto: u64) -> Result<()>;
     /// 이 세션에서 색인에 넣은 마지막 seq. 아직 없으면 0
     fn indexed_seq(&self, session_id: &str) -> Result<u64>;
-    /// 이 세션의 보드 문서를 통째로 바꾼다
-    fn put_board(&self, session_id: &str, docs: &[SearchDoc]) -> Result<()>;
     /// 이 세션의 문서와 넣은 seq를 지운다 (`session.delete`)
     fn remove_docs(&self, session_id: &str) -> Result<()>;
     /// 모두 지운다 (`porchr reindex`)
@@ -115,9 +113,6 @@ impl SearchIndex for NoIndex {
     }
     fn indexed_seq(&self, _: &str) -> Result<u64> {
         Ok(u64::MAX)
-    }
-    fn put_board(&self, _: &str, _: &[SearchDoc]) -> Result<()> {
-        Ok(())
     }
     fn remove_docs(&self, _: &str) -> Result<()> {
         Ok(())
@@ -176,24 +171,20 @@ pub mod search_contract {
     use crate::search::parse_query;
 
     fn msg(session: &str, seq: u64, ts: u64, kind: SearchKind, text: &str) -> SearchDoc {
-        SearchDoc { session_id: session.into(), kind, seq: Some(seq), board_item_id: None, ts, parent_tool_call_id: None, text: text.into() }
-    }
-
-    fn board(session: &str, id: &str, seq: Option<u64>, ts: u64, text: &str) -> SearchDoc {
-        SearchDoc { session_id: session.into(), kind: SearchKind::Board, seq, board_item_id: Some(id.into()), ts, parent_tool_call_id: None, text: text.into() }
+        SearchDoc { session_id: session.into(), kind, seq: Some(seq), ts, parent_tool_call_id: None, text: text.into() }
     }
 
     fn q(text: &str) -> SearchQuery {
         SearchQuery { terms: parse_query(text), sessions: None, kinds: vec![], limit: 200 }
     }
 
-    /// 찾은 것의 (세션, seq 또는 보드 항목 id)
+    /// 찾은 것의 (세션, seq)
+    fn id(d: &SearchDoc) -> String {
+        format!("{}:{}", d.session_id, d.seq.map(|s| s.to_string()).unwrap_or_default())
+    }
+
     fn found(idx: &dyn SearchIndex, query: &SearchQuery) -> Vec<String> {
-        idx.query(query)
-            .unwrap()
-            .into_iter()
-            .map(|d| format!("{}:{}", d.session_id, d.board_item_id.clone().or(d.seq.map(|s| s.to_string())).unwrap_or_default()))
-            .collect()
+        idx.query(query).unwrap().iter().map(id).collect()
     }
 
     pub fn run(idx: &dyn SearchIndex) {
@@ -202,7 +193,6 @@ pub mod search_contract {
         newest_first_and_limit(idx);
         filters_by_session_and_kind(idx);
         same_seq_replaces_and_progress_is_kept(idx);
-        board_docs_are_replaced_per_session(idx);
         remove_and_clear(idx);
         keeps_the_whole_doc(idx);
         pages_without_terms(idx);
@@ -245,17 +235,15 @@ pub mod search_contract {
         idx.clear_docs().unwrap();
         idx.put_messages("b", &[msg("b", 7, 100, SearchKind::Agent, "같은 말"), msg("b", 9, 100, SearchKind::Agent, "같은 말")], 9).unwrap();
         idx.put_messages("a", &[msg("a", 1, 100, SearchKind::Agent, "같은 말"), msg("a", 2, 300, SearchKind::Agent, "같은 말")], 2).unwrap();
-        idx.put_board("a", &[board("a", "b2", None, 100, "같은 말"), board("a", "b1", Some(1), 100, "같은 말")]).unwrap();
-        // 시각 내림차순 → 세션 id → seq 내림차순 (보드 항목은 seq가 없으면 뒤) → 보드 항목 id
-        assert_eq!(found(idx, &q("같은")), ["a:2", "a:b1", "a:1", "a:b2", "b:9", "b:7"]);
-        assert_eq!(found(idx, &SearchQuery { limit: 2, ..q("같은") }), ["a:2", "a:b1"]);
+        // 시각 내림차순 → 세션 id → seq 내림차순
+        assert_eq!(found(idx, &q("같은")), ["a:2", "a:1", "b:9", "b:7"]);
+        assert_eq!(found(idx, &SearchQuery { limit: 2, ..q("같은") }), ["a:2", "a:1"]);
     }
 
     fn filters_by_session_and_kind(idx: &dyn SearchIndex) {
         idx.clear_docs().unwrap();
         idx.put_messages("a", &[msg("a", 1, 10, SearchKind::User, "보드 질문"), msg("a", 2, 20, SearchKind::Thought, "보드 생각")], 2).unwrap();
-        idx.put_messages("b", &[msg("b", 1, 30, SearchKind::Agent, "보드 답")], 1).unwrap();
-        idx.put_board("b", &[board("b", "b1", None, 40, "보드 항목")]).unwrap();
+        idx.put_messages("b", &[msg("b", 1, 30, SearchKind::Agent, "보드 답"), msg("b", 2, 40, SearchKind::Output, "보드 출력")], 2).unwrap();
         let only = |sessions: Option<&[&str]>, kinds: &[SearchKind]| SearchQuery {
             sessions: sessions.map(|s| s.iter().map(|x| x.to_string()).collect()),
             kinds: kinds.to_vec(),
@@ -263,7 +251,7 @@ pub mod search_contract {
         };
         assert_eq!(found(idx, &only(Some(&["a"]), &[])), ["a:2", "a:1"]);
         assert_eq!(found(idx, &only(Some(&[]), &[])), Vec::<String>::new(), "빈 세션 목록이면 아무것도");
-        assert_eq!(found(idx, &only(None, &[SearchKind::Board, SearchKind::User])), ["b:b1", "a:1"]);
+        assert_eq!(found(idx, &only(None, &[SearchKind::Output, SearchKind::User])), ["b:2", "a:1"]);
         assert_eq!(found(idx, &only(Some(&["b"]), &[SearchKind::Agent])), ["b:1"]);
     }
 
@@ -279,22 +267,9 @@ pub mod search_contract {
         assert_eq!(idx.indexed_seq("s").unwrap(), 12, "넣을 문서가 없어도 넣은 seq는 간다");
     }
 
-    fn board_docs_are_replaced_per_session(idx: &dyn SearchIndex) {
-        idx.clear_docs().unwrap();
-        idx.put_messages("a", &[msg("a", 1, 10, SearchKind::Agent, "결정 이야기")], 1).unwrap();
-        idx.put_board("a", &[board("a", "b1", Some(1), 20, "결정: trigram")]).unwrap();
-        idx.put_board("b", &[board("b", "b1", None, 20, "결정: 다른 세션")]).unwrap();
-        idx.put_board("a", &[board("a", "b2", None, 30, "결정: 새 항목")]).unwrap();
-        assert_eq!(found(idx, &q("결정")), ["a:b2", "b:b1", "a:1"], "a의 옛 보드 항목만 빠진다");
-        idx.put_board("a", &[]).unwrap();
-        assert_eq!(found(idx, &q("결정")), ["b:b1", "a:1"]);
-        assert_eq!(idx.indexed_seq("a").unwrap(), 1, "보드는 넣은 seq를 바꾸지 않는다");
-    }
-
     fn remove_and_clear(idx: &dyn SearchIndex) {
         idx.clear_docs().unwrap();
-        idx.put_messages("a", &[msg("a", 1, 10, SearchKind::Agent, "지울 글")], 4).unwrap();
-        idx.put_board("a", &[board("a", "b1", None, 10, "지울 항목")]).unwrap();
+        idx.put_messages("a", &[msg("a", 1, 10, SearchKind::Agent, "지울 글"), msg("a", 2, 10, SearchKind::Output, "지울 항목")], 4).unwrap();
         idx.put_messages("b", &[msg("b", 1, 10, SearchKind::Agent, "남을 글")], 1).unwrap();
         idx.remove_docs("a").unwrap();
         assert_eq!(found(idx, &q("글")), ["b:1"]);
@@ -311,7 +286,6 @@ pub mod search_contract {
             session_id: "s".into(),
             kind: SearchKind::Thought,
             seq: Some(42),
-            board_item_id: None,
             ts: 1_762_400_000_000,
             parent_tool_call_id: Some("toolu_9".into()),
             text: "여러 줄\n글 그대로".into(),
@@ -325,10 +299,10 @@ pub mod search_contract {
         idx.clear_docs().unwrap();
         idx.put_messages("b", &[msg("b", 1, 10, SearchKind::User, "첫 질문"), msg("b", 2, 20, SearchKind::Agent, "답"), msg("b", 3, 30, SearchKind::User, "둘째 질문")], 3).unwrap();
         idx.put_messages("a", &[msg("a", 1, 30, SearchKind::User, "옆 질문"), msg("a", 2, 5, SearchKind::User, "옛 질문")], 2).unwrap();
-        idx.put_board("a", &[board("a", "b1", None, 40, "보드 질문")]).unwrap();
+        idx.put_messages("c", &[msg("c", 1, 40, SearchKind::Agent, "답 질문")], 1).unwrap();
         let users = SearchQuery { terms: vec![], sessions: None, kinds: vec![SearchKind::User], limit: 10 };
         let page = |q: &SearchQuery, offset: usize| -> Vec<String> {
-            idx.page(q, offset).unwrap().into_iter().map(|d| format!("{}:{}", d.session_id, d.board_item_id.clone().or(d.seq.map(|s| s.to_string())).unwrap_or_default())).collect()
+            idx.page(q, offset).unwrap().iter().map(id).collect()
         };
         assert_eq!(page(&users, 0), ["a:1", "b:3", "b:1", "a:2"], "말이 없으면 그 종류 모두, 최신 순 (같은 때는 세션 id 차례)");
         let two = SearchQuery { limit: 2, ..users.clone() };
@@ -338,7 +312,7 @@ pub mod search_contract {
         assert_eq!(page(&SearchQuery { sessions: Some(vec!["b".into()]), ..users.clone() }, 0), ["b:3", "b:1"]);
         assert!(page(&SearchQuery { sessions: Some(vec![]), ..users.clone() }, 0).is_empty(), "빈 세션 목록이면 아무것도");
         assert_eq!(page(&SearchQuery { terms: parse_query("둘째"), ..users.clone() }, 0), ["b:3"], "말이 있으면 query와 같이 거른다");
-        assert_eq!(page(&SearchQuery { kinds: vec![], ..users.clone() }, 0), ["a:b1", "a:1", "b:3", "b:2", "b:1", "a:2"], "종류도 없으면 모두");
+        assert_eq!(page(&SearchQuery { kinds: vec![], ..users.clone() }, 0), ["c:1", "a:1", "b:3", "b:2", "b:1", "a:2"], "종류도 없으면 모두");
         assert!(page(&SearchQuery { limit: 0, ..users }, 0).is_empty());
         assert!(idx.query(&SearchQuery { terms: vec![], sessions: None, kinds: vec![SearchKind::User], limit: 10 }).unwrap().is_empty(), "query는 그대로: 말이 없으면 아무것도");
     }
@@ -385,7 +359,7 @@ pub(crate) mod mem {
         fn put_messages(&self, session_id: &str, docs: &[SearchDoc], upto: u64) -> Result<()> {
             let mut g = self.docs.lock().unwrap();
             for d in docs {
-                g.retain(|x| !(x.session_id == session_id && x.board_item_id.is_none() && x.seq == d.seq));
+                g.retain(|x| !(x.session_id == session_id && x.seq == d.seq));
                 g.push(d.clone());
             }
             self.progress.lock().unwrap().insert(session_id.into(), upto);
@@ -393,12 +367,6 @@ pub(crate) mod mem {
         }
         fn indexed_seq(&self, session_id: &str) -> Result<u64> {
             Ok(self.progress.lock().unwrap().get(session_id).copied().unwrap_or(0))
-        }
-        fn put_board(&self, session_id: &str, docs: &[SearchDoc]) -> Result<()> {
-            let mut g = self.docs.lock().unwrap();
-            g.retain(|x| !(x.session_id == session_id && x.board_item_id.is_some()));
-            g.extend(docs.iter().cloned());
-            Ok(())
         }
         fn remove_docs(&self, session_id: &str) -> Result<()> {
             self.docs.lock().unwrap().retain(|x| x.session_id != session_id);

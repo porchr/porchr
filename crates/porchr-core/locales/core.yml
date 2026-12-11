@@ -1,5 +1,5 @@
 _version: 2
-# porchr-core 글: RPC 오류, 코어 기록, 코어가 이벤트에 쓰는 글. 맥락 보드 글은 board.yml
+# porchr-core 글: RPC 오류, 코어 기록, 코어가 이벤트에 쓰는 글
 # 키 하나에 en·ko를 같이 둔다. 값은 늘 큰따옴표로 쓴다
 
 # ── adapter.rs ──
@@ -114,6 +114,15 @@ hub.setup_keymap_saved:
 hub.cwd_not_dir:
   en: "must be a folder with an absolute path: %{path}"
   ko: "절대 경로의 폴더여야 한다: %{path}"
+hub.canvas_keep_dropped:
+  en: "session %{id}: not using \"%{name}\" from [canvas] keep (empty, or outside the canvas folder)"
+  ko: "세션 %{id}: [canvas] keep의 \"%{name}\"은 쓰지 않는다 (비었거나 캔버스 폴더 밖)"
+hub.mcp_instructions_long:
+  en: "session %{id}: the porchr MCP instructions are %{chars} characters; Claude Code cuts what comes after %{cap}"
+  ko: "세션 %{id}: porchr MCP 안내 글이 %{chars}자다. Claude Code는 %{cap}자 뒤를 자른다"
+hub.canvas_written:
+  en: "session %{id}: wrote canvas %{name} (%{path})"
+  ko: "세션 %{id}: 캔버스 %{name}을 썼다 (%{path})"
 hub.create_failed:
   en: "could not create the session: %{error}"
   ko: "세션을 만들지 못했다: %{error}"
@@ -196,11 +205,11 @@ hub.agent_unsupported:
   en: "%{agent} cannot do this in a session (%{what})"
   ko: "%{agent}는 세션 안에서 이것을 하지 못한다 (%{what})"
 hub.agent_session_missing:
-  en: "did not resume: the record of agent conversation %{id} is gone. The agent CLI may delete old records (Claude Code `cleanupPeriodDays`, 30 days by default). This session's porchr record and board are kept: continue in a new session and copy the board items over"
-  ko: "이어 가지 않았다: 에이전트 대화 %{id}의 기록이 없다. 그 CLI가 오래된 기록을 지울 수 있다 (Claude Code `cleanupPeriodDays`, 기본 30일). 이 세션의 porchr 기록·보드는 그대로다: 새 세션에서 이어 가고 보드 항목은 가져올 수 있다"
+  en: "did not resume: the record of agent conversation %{id} is gone. The agent CLI may delete old records (Claude Code `cleanupPeriodDays`, 30 days by default). This session's porchr record is kept: continue in a new session"
+  ko: "이어 가지 않았다: 에이전트 대화 %{id}의 기록이 없다. 그 CLI가 오래된 기록을 지울 수 있다 (Claude Code `cleanupPeriodDays`, 기본 30일). 이 세션의 porchr 기록은 그대로다: 새 세션에서 이어 간다"
 hub.fork_source_missing:
-  en: "did not fork: the record of agent conversation %{id} to fork from is gone. The agent CLI may delete old records (Claude Code `cleanupPeriodDays`, 30 days by default). The porchr records and boards are kept: start a new session and copy the board items over"
-  ko: "fork하지 않았다: fork할 에이전트 대화 %{id}의 기록이 없다. 그 CLI가 오래된 기록을 지울 수 있다 (Claude Code `cleanupPeriodDays`, 기본 30일). porchr 기록·보드는 그대로다: 새 세션을 열고 보드 항목은 가져올 수 있다"
+  en: "did not fork: the record of agent conversation %{id} to fork from is gone. The agent CLI may delete old records (Claude Code `cleanupPeriodDays`, 30 days by default). The porchr records are kept: start a new session"
+  ko: "fork하지 않았다: fork할 에이전트 대화 %{id}의 기록이 없다. 그 CLI가 오래된 기록을 지울 수 있다 (Claude Code `cleanupPeriodDays`, 기본 30일). porchr 기록은 그대로다: 새 세션을 연다"
 hub.agent_session_open:
   en: "did not resume: agent conversation %{id} is open outside porchr (pid %{pid}, %{kind}, %{entrypoint}, folder %{cwd}). Resuming it here too would mix the two conversations: close that process and send again, or fork this session"
   ko: "이어 가지 않았다: 에이전트 대화 %{id}이 porchr 밖에서 열려 있다 (pid %{pid}, %{kind}, %{entrypoint}, 폴더 %{cwd}). 여기서도 이으면 두 대화가 섞인다: 그 프로세스를 닫고 다시 보내거나 이 세션을 fork한다"
@@ -426,9 +435,6 @@ hub.split_exists:
 hub.split_old_gone:
   en: "the session was deleted meanwhile"
   ko: "그사이 세션을 지웠다"
-hub.copy_same_session:
-  en: "cannot copy board items into the same session"
-  ko: "같은 세션으로는 보드 항목을 복사하지 않는다"
 hub.search_catch_up_failed:
   en: "session %{id}: could not catch up the search index (the original is fine): %{error}"
   ko: "세션 %{id}: 검색 색인을 따라잡지 못했다 (원본은 괜찮다): %{error}"
@@ -468,9 +474,6 @@ hub.search_failed:
 hub.reindex_messages_failed:
   en: "session %{id}: could not add the messages to the search index: %{error}"
   ko: "세션 %{id}: 메시지를 검색 색인에 넣지 못했다: %{error}"
-hub.reindex_board_failed:
-  en: "session %{id}: could not add the board to the search index: %{error}"
-  ko: "세션 %{id}: 보드를 검색 색인에 넣지 못했다: %{error}"
 hub.unknown_option:
   en: "this request has no such option: %{id}"
   ko: "이 요청에 없는 답이다: %{id}"
@@ -501,9 +504,6 @@ hub.count_out_of_range:
 hub.answer_shape:
   en: "%{key}: the answer does not fit the field"
   ko: "%{key}: 답의 모양이 칸과 맞지 않는다"
-hub.tool_call_not_found:
-  en: "session %{id}: could not find the tool call %{tool} for the board item, using the last seq"
-  ko: "세션 %{id}: 보드 항목의 도구 호출 %{tool}을 찾지 못해 마지막 seq로 둔다"
 
 # ── session.rs ──
 session.closed_core_restarted:
@@ -566,12 +566,6 @@ session.event_save_failed:
 session.search_index_failed:
   en: "session %{id}: could not add to the search index (the original is fine): %{error}"
   ko: "세션 %{id}: 검색 색인에 넣지 못했다 (원본은 괜찮다): %{error}"
-session.removed:
-  en: "the session was deleted"
-  ko: "지운 세션이다"
-session.board_reload_failed:
-  en: "session %{id}: could not reload the board: %{error}"
-  ko: "세션 %{id}: 보드를 다시 읽지 못했다: %{error}"
 session.raw_save_failed:
   en: "session %{id}: could not save the raw log: %{error}"
   ko: "세션 %{id}: 원본을 저장하지 못했다: %{error}"

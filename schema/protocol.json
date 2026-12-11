@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "porchr protocol",
-  "protocolVersion": 1,
+  "protocolVersion": 2,
   "roots": {
     "Event": {
       "$ref": "#/$defs/Event"
@@ -102,44 +102,8 @@
     "FolderOrder": {
       "$ref": "#/$defs/FolderOrder"
     },
-    "BoardResult": {
-      "$ref": "#/$defs/BoardResult"
-    },
-    "BoardAddParams": {
-      "$ref": "#/$defs/BoardAddParams"
-    },
-    "BoardUpdateParams": {
-      "$ref": "#/$defs/BoardUpdateParams"
-    },
-    "BoardRemoveParams": {
-      "$ref": "#/$defs/BoardRemoveParams"
-    },
-    "BoardGetParams": {
-      "$ref": "#/$defs/BoardGetParams"
-    },
-    "BoardCopyParams": {
-      "$ref": "#/$defs/BoardCopyParams"
-    },
-    "BoardCopyResult": {
-      "$ref": "#/$defs/BoardCopyResult"
-    },
-    "BoardItemResult": {
-      "$ref": "#/$defs/BoardItemResult"
-    },
-    "BoardChanged": {
-      "$ref": "#/$defs/BoardChanged"
-    },
-    "BoardSectionAddParams": {
-      "$ref": "#/$defs/BoardSectionAddParams"
-    },
-    "BoardSectionUpdateParams": {
-      "$ref": "#/$defs/BoardSectionUpdateParams"
-    },
-    "BoardSectionRemoveParams": {
-      "$ref": "#/$defs/BoardSectionRemoveParams"
-    },
-    "BoardSectionResult": {
-      "$ref": "#/$defs/BoardSectionResult"
+    "CanvasWritten": {
+      "$ref": "#/$defs/CanvasWritten"
     },
     "SearchParams": {
       "$ref": "#/$defs/SearchParams"
@@ -164,6 +128,9 @@
     },
     "SpawnResult": {
       "$ref": "#/$defs/SpawnResult"
+    },
+    "SessionResultParams": {
+      "$ref": "#/$defs/SessionResultParams"
     },
     "SessionResult": {
       "$ref": "#/$defs/SessionResult"
@@ -4556,551 +4523,38 @@
       ],
       "description": "세션 트리의 폴더 차례 (`folder.order`의 결과, `folders.changed` 알림). 여기 있는 폴더가 이 차례로 위에, 없는 폴더는 그 뒤에 이름순.\n사용자가 폴더를 옮긴 적이 없으면 비었다 (모두 이름순)"
     },
-    "BoardResult": {
+    "CanvasWritten": {
       "type": "object",
       "properties": {
         "sessionId": {
           "type": "string",
-          "description": "줄여 쓴 id를 풀어 준 전체 id"
+          "description": "쓴 세션 (그 에이전트 프로세스가 지금 붙은 세션)"
+        },
+        "dir": {
+          "type": "string",
+          "description": "캔버스 폴더 (절대 경로, 세션 목록의 `cwd`와 같은 모양)"
+        },
+        "name": {
+          "type": "string",
+          "description": "캔버스 이름: 캔버스 폴더 아래 상대 경로에서 `.md`를 뺀 것, 나누개는 `/` (`f-1/계획` = `<dir>/f-1/계획.md`)"
         },
         "path": {
           "type": "string",
-          "description": "원본 파일 (`board.md`). 아직 없을 수 있다 (항목을 처음 더할 때 생긴다)"
+          "description": "그 파일 (절대 경로, `<dir>/<name>.md`)"
         },
-        "board": {
-          "$ref": "#/$defs/Board"
+        "toolCallId": {
+          "type": "string",
+          "description": "쓴 도구 호출 (대화의 그 도구 블록)"
         }
       },
       "required": [
         "sessionId",
+        "dir",
+        "name",
         "path",
-        "board"
+        "toolCallId"
       ],
-      "description": "`board.get`의 결과"
-    },
-    "Board": {
-      "type": "object",
-      "properties": {
-        "items": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/BoardItem"
-          }
-        },
-        "sections": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/BoardSection"
-          },
-          "description": "칸 (기본 넷 → 설정 칸 → 세션 칸). 비어 있으면(옛 코어) 기본 넷"
-        }
-      },
-      "required": [
-        "items"
-      ],
-      "description": "보드 전체. 항목은 칸 순서(`sections`), 칸 안에서는 파일 순서다"
-    },
-    "BoardItem": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string",
-          "description": "보드 안에서 겹치지 않는 id (예: `b3`)"
-        },
-        "kind": {
-          "$ref": "#/$defs/BoardKind"
-        },
-        "text": {
-          "type": "string",
-          "description": "한 줄"
-        },
-        "detail": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "자세히 (여러 줄일 수 있다)"
-        },
-        "done": {
-          "type": "boolean",
-          "description": "끝났다 (할 일), 정해졌다 (정할 것)"
-        },
-        "seq": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0,
-          "description": "원래 메시지: 이 세션 이벤트의 seq. 사용자가 손으로 더한 항목에는 없다"
-        },
-        "seqSession": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "원래 메시지가 다른 세션에 있으면 그 세션 id (`seq`는 그 세션의 이벤트). 앞 세션에서 복사한 항목 (`board.copy`).\n없으면 이 세션"
-        }
-      },
-      "required": [
-        "id",
-        "kind",
-        "text"
-      ]
-    },
-    "BoardKind": {
-      "description": "칸: decision·question·todo·note(기본 넷), 그 밖의 글은 사용자 칸 이름. unknown은 옛 받는 쪽이 모르는 값을 부르던 이름이라 보내지 않는다",
-      "anyOf": [
-        {
-          "type": "string",
-          "enum": [
-            "decision",
-            "question",
-            "todo",
-            "note",
-            "unknown"
-          ]
-        },
-        {
-          "type": "string"
-        }
-      ]
-    },
-    "BoardSection": {
-      "type": "object",
-      "properties": {
-        "kind": {
-          "$ref": "#/$defs/BoardKind"
-        },
-        "title": {
-          "type": "string",
-          "description": "칸 제목 (기본 넷은 \"결정\" 등, 사용자 칸은 이름)"
-        },
-        "desc": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "언제 쓰는 칸인가 (사용자 칸. Claude 안내 글에 들어간다)"
-        },
-        "source": {
-          "$ref": "#/$defs/SectionSource"
-        }
-      },
-      "required": [
-        "kind",
-        "title",
-        "source"
-      ],
-      "description": "보드의 칸 하나"
-    },
-    "SectionSource": {
-      "oneOf": [
-        {
-          "type": "string",
-          "const": "builtin",
-          "description": "기본 넷"
-        },
-        {
-          "type": "string",
-          "const": "config",
-          "description": "설정 파일 `[board] sections` (모든 세션)"
-        },
-        {
-          "type": "string",
-          "const": "session",
-          "description": "이 세션의 board.md 제목 (이 세션만)"
-        },
-        {
-          "type": "string",
-          "const": "unknown",
-          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
-        }
-      ],
-      "description": "칸이 어디서 왔나"
-    },
-    "BoardAddParams": {
-      "type": "object",
-      "properties": {
-        "sessionId": {
-          "type": "string"
-        },
-        "kind": {
-          "$ref": "#/$defs/BoardKind"
-        },
-        "text": {
-          "type": "string",
-          "description": "한 줄 (줄바꿈은 빈칸으로 바꾼다)"
-        },
-        "detail": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "seq": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0,
-          "description": "원래 메시지의 seq (대화 창에서 블록을 더할 때)"
-        },
-        "toolCallId": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "이 도구 호출에서 더한다 (porchr MCP 서버가 준다). 코어가 그 도구 호출 이벤트의 seq를 원래 메시지로 붙인다"
-        },
-        "by": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "누가 고쳤나 (예: \"agent\", \"porchr-ui\", \"porchr-cli\"). 없으면 \"client\""
-        },
-        "launchId": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가\n지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때). 없으면 `sessionId` 그대로"
-        }
-      },
-      "required": [
-        "sessionId",
-        "kind",
-        "text"
-      ],
-      "description": "`board.add`"
-    },
-    "BoardUpdateParams": {
-      "type": "object",
-      "properties": {
-        "sessionId": {
-          "type": "string"
-        },
-        "id": {
-          "type": "string"
-        },
-        "kind": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/BoardKind"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "text": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "detail": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "빈 글이면 자세히를 지운다"
-        },
-        "done": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "toolCallId": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "이 도구 호출에서 고친다 (porchr MCP 서버가 준다). 칸이나 글을 바꾸면 원래 메시지를 그 도구 호출 자리로 옮긴다\n(정할 것이 정해진 자리). 끝 표시만 바꾸면 그대로 둔다"
-        },
-        "by": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "launchId": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가\n지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때). 없으면 `sessionId` 그대로"
-        }
-      },
-      "required": [
-        "sessionId",
-        "id"
-      ],
-      "description": "`board.update`. 준 필드만 바꾼다"
-    },
-    "BoardRemoveParams": {
-      "type": "object",
-      "properties": {
-        "sessionId": {
-          "type": "string"
-        },
-        "id": {
-          "type": "string"
-        },
-        "by": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "launchId": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가\n지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때). 없으면 `sessionId` 그대로"
-        }
-      },
-      "required": [
-        "sessionId",
-        "id"
-      ],
-      "description": "`board.remove`"
-    },
-    "BoardGetParams": {
-      "type": "object",
-      "properties": {
-        "sessionId": {
-          "type": "string"
-        },
-        "by": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "launchId": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "porchr MCP 서버가 준다: 그 서버를 띄운 에이전트 프로세스의 실행 id (`agent_launch.launchId`). 코어는 이 요청을 그 프로세스가\n지금 붙은 세션으로 보낸다 (`/clear`로 프로세스가 새 세션으로 넘어갔을 때). 없으면 `sessionId` 그대로"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "description": "`board.get`"
-    },
-    "BoardCopyParams": {
-      "type": "object",
-      "properties": {
-        "sessionId": {
-          "type": "string"
-        },
-        "fromSessionId": {
-          "type": "string"
-        },
-        "ids": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "복사할 항목 id (`fromSessionId` 보드의). 준 차례대로 더한다"
-        },
-        "by": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "sessionId",
-        "fromSessionId",
-        "ids"
-      ],
-      "description": "`board.copy`: `fromSessionId` 보드의 항목을 `sessionId` 보드에 복사한다. 원래 메시지는 그 세션의 그 메시지 그대로다\n(`seqSession`). 칸이 이 세션에 없으면(앞 세션의 세션 칸) 같은 이름·설명으로 만든다. 끝 표시도 옮긴다.\n이미 같은 항목(같은 글·같은 원래 메시지)이 있으면 건너뛴다"
-    },
-    "BoardCopyResult": {
-      "type": "object",
-      "properties": {
-        "sessionId": {
-          "type": "string"
-        },
-        "items": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/BoardItem"
-          },
-          "description": "더한 항목 (이 세션의 새 id)"
-        },
-        "skipped": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "이미 있어서 건너뛴 항목 id (`fromSessionId` 보드의)"
-        }
-      },
-      "required": [
-        "sessionId",
-        "items"
-      ],
-      "description": "`board.copy`의 결과"
-    },
-    "BoardItemResult": {
-      "type": "object",
-      "properties": {
-        "sessionId": {
-          "type": "string"
-        },
-        "item": {
-          "$ref": "#/$defs/BoardItem"
-        }
-      },
-      "required": [
-        "sessionId",
-        "item"
-      ],
-      "description": "`board.add`·`board.update`·`board.remove`의 결과"
-    },
-    "BoardChanged": {
-      "type": "object",
-      "properties": {
-        "sessionId": {
-          "type": "string"
-        },
-        "board": {
-          "$ref": "#/$defs/Board"
-        },
-        "by": {
-          "type": "string",
-          "description": "누가 고쳤나: RPC의 `by`, 파일을 직접 고쳤으면 \"file\""
-        }
-      },
-      "required": [
-        "sessionId",
-        "board",
-        "by"
-      ],
-      "description": "`board.changed` 알림"
-    },
-    "BoardSectionAddParams": {
-      "type": "object",
-      "properties": {
-        "sessionId": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string",
-          "description": "칸 이름 (기본 넷의 이름·제목, 있는 칸과 겹치면 안 된다)"
-        },
-        "desc": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "by": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "sessionId",
-        "name"
-      ],
-      "description": "`board.section_add`"
-    },
-    "BoardSectionUpdateParams": {
-      "type": "object",
-      "properties": {
-        "sessionId": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "newName": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "새 이름 (그 칸의 항목도 따라간다)"
-        },
-        "desc": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "빈 글이면 설명을 지운다"
-        },
-        "by": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "sessionId",
-        "name"
-      ],
-      "description": "`board.section_update`. 준 필드만 바꾼다 (이 세션의 칸만)"
-    },
-    "BoardSectionRemoveParams": {
-      "type": "object",
-      "properties": {
-        "sessionId": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "by": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "sessionId",
-        "name"
-      ],
-      "description": "`board.section_remove` (이 세션의 칸만. 항목은 메모로 옮긴다)"
-    },
-    "BoardSectionResult": {
-      "type": "object",
-      "properties": {
-        "sessionId": {
-          "type": "string"
-        },
-        "section": {
-          "$ref": "#/$defs/BoardSection",
-          "description": "더하거나 고치거나 지운 칸"
-        },
-        "moved": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint",
-          "minimum": 0,
-          "description": "지울 때 메모로 옮긴 항목 수"
-        }
-      },
-      "required": [
-        "sessionId",
-        "section"
-      ],
-      "description": "`board.section_*`의 결과"
+      "description": "`canvas.written` 알림. 캔버스는 세션의 main 폴더(sub면 그 main 세션의 폴더) 아래 `.porchr/canvas/`의 Markdown 파일(`.md`)이다.\n같은 폴더의 세션이 같은 캔버스를 쓴다"
     },
     "SearchParams": {
       "type": "object",
@@ -5174,11 +4628,6 @@
         },
         {
           "type": "string",
-          "const": "board",
-          "description": "맥락 보드 항목 (한 줄 + 자세히)"
-        },
-        {
-          "type": "string",
           "const": "output",
           "description": "에이전트 CLI의 출력(`agent_output`)과 턴 오류 글(`turn_ended.errors`)"
         },
@@ -5232,7 +4681,7 @@
           ],
           "format": "uint64",
           "minimum": 0,
-          "description": "그 메시지 블록의 첫 이벤트 seq (UI는 이 seq로 블록을 찾는다). 보드 항목은 원래 메시지의 seq이고, 없으면 없다"
+          "description": "그 메시지 블록의 첫 이벤트 seq (UI는 이 seq로 블록을 찾는다)"
         },
         "kind": {
           "$ref": "#/$defs/SearchKind"
@@ -5241,7 +4690,7 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
-          "description": "그 메시지 첫 이벤트의 시각 (유닉스 밀리초). 보드 항목은 `board.md`를 고친 시각"
+          "description": "그 메시지 첫 이벤트의 시각 (유닉스 밀리초)"
         },
         "cwd": {
           "type": "string",
@@ -5260,13 +4709,6 @@
             "null"
           ],
           "description": "서브에이전트 안쪽에서 나왔으면 부모 도구 호출 id. 결과 줄에 `↳`"
-        },
-        "boardItemId": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "보드 항목이면 그 id"
         },
         "snippet": {
           "type": "string",
@@ -5287,7 +4729,7 @@
         "cwd",
         "snippet"
       ],
-      "description": "찾은 것 하나 (메시지 하나, 또는 보드 항목 하나)"
+      "description": "찾은 것 하나 (메시지 하나)"
     },
     "SearchSpan": {
       "type": "object",
@@ -5560,6 +5002,25 @@
         "message"
       ],
       "description": "`session.spawn`의 결과"
+    },
+    "SessionResultParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "launchId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "porchr MCP 서버가 준다 ([`MessageSendParams::launch_id`]와 같다): 있으면 그 실행의 프로세스가 지금 붙은 세션\n(`/clear`로 넘어갔으면 새 세션)의 결과다"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "description": "`session.result`. 옛 클라이언트의 `{sessionId}`(`SessionRef`)도 그대로 읽는다"
     },
     "SessionResult": {
       "type": "object",

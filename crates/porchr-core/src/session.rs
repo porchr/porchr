@@ -1,7 +1,6 @@
 //! 세션 하나: 저장, 상태, 기다리는 권한 요청, 에이전트 프로세스. [`AgentSink`]를 구현한다.
 
 use crate::adapter::{AgentProcess, AgentSink, Pending, PendingKind, RawIo};
-use crate::board::{self, BoardFile, Op, OpError};
 use crate::commands::CommandCache;
 use crate::usage::UsageStore;
 use crate::index::{Index, SessionRow};
@@ -12,7 +11,7 @@ use porchr_proto::{
     PermissionResolved, RateLimit, SessionInfo, SessionState, SessionStatePatch, TitleSource, TurnEnded,
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,10 +25,10 @@ pub enum SessionChange {
     Removed { session_id: String, trash: Option<String> },
     /// 지우는 중인 세션을 지우지 못했다 (`sessions.delete_failed`, porchr#25): 표시를 푼 알림(`Updated`) 뒤에 보낸다
     DeleteFailed(porchr_proto::rpc::SessionDeleteFailed),
-    /// 맥락 보드가 바뀌었다 (`board.changed`)
-    Board(porchr_proto::rpc::BoardChanged),
     /// 처음 실행 창의 답이 바뀌었다 (`setup.changed`)
     Setup(porchr_proto::SetupResult),
+    /// 에이전트가 캔버스를 썼다 (`canvas.written`)
+    Canvas(porchr_proto::rpc::CanvasWritten),
     /// 흐름이 생기거나 바뀌었다 (`flows.changed`)
     Flow(Box<porchr_proto::FlowInfo>),
     /// 흐름이 없어졌다 (`flows.removed`)
@@ -82,14 +81,8 @@ pub struct Session {
     /// 그 잠금 안에서 "목록에 있고 지우는 중이 아니다"를 보는 쪽(sub 만들기·`/clear` 가르기·흐름 넘기기)과 엇갈리지 않게.
     /// 메타(`session.json` `deleting`)에는 그 뒤에 적는다 ([`Self::save_deleting`])
     deleting: std::sync::atomic::AtomicBool,
-    /// 맥락 보드 (`board.md`). 처음 읽을 때까지는 비어 있다
-    board: Mutex<BoardFile>,
-    /// 도구 호출 id → 그 `tool_call` 이벤트의 seq (보드 항목의 원래 메시지를 찾는다). 너무 커지면 비운다
-    tool_seqs: Mutex<HashMap<String, u64>>,
     /// 검색 색인에 넣는 일은 한 번에 하나 (턴 끝과 코어 시작 따라잡기가 겹치지 않게, 지우기와도)
     search_lock: Mutex<()>,
-    /// 검색 색인에 보드를 넣을 때의 `board.md` 표시 (수정 시각, 크기). 아직 넣지 않았으면 None
-    board_search_stamp: Mutex<Option<FileStamp>>,
     /// 사용자가 보낸 글 가운데 검색 색인에 아직 넣지 않은 것 (도는 턴의 질문: 색인은 턴이 끝나야 넣는다). 보낸 글 목록이 색인과 같이 읽고
     /// ([`Self::unindexed_prompts`]), 색인에 넣으면 뺀다. 코어가 다시 뜨면 비어 있다 (뜰 때 따라잡기가 기록에서 넣는다)
     unindexed_prompts: Mutex<Vec<crate::search::SearchDoc>>,
@@ -288,15 +281,6 @@ impl TurnText {
     }
 }
 
-/// 파일 표시 (수정 시각, 크기). 파일이 없으면 None
-type FileStamp = Option<(Option<std::time::SystemTime>, u64)>;
-
-fn file_stamp(path: &Path) -> FileStamp {
-    std::fs::metadata(path).ok().map(|m| (m.modified().ok(), m.len()))
-}
-
-/// 기억하는 도구 호출 수 (넘으면 비운다)
-const TOOL_SEQS_MAX: usize = 512;
 
 /// 기억해 두는 최근 턴 결과 수 (`session.wait`가 기다리는 동안 끝난 턴을 모두 준다)
 const RECENT_RESULTS_MAX: usize = 32;
@@ -344,8 +328,6 @@ pub struct Channels {
     pub commands: Arc<CommandCache>,
     /// 에이전트마다 가장 최근 구독 사용률을 모은다 (usage.rs)
     pub usage: Arc<UsageStore>,
-    /// 설정 파일의 맥락 보드 칸 (모든 세션)
-    pub board_sections: board::Sections,
     /// 설정 파일의 agent spec 기본값 (모든 세션)
     pub spec_defaults: crate::spec::SpecDefaults,
     /// 설정 파일·처음 실행 답으로 정할 권한 모드 (모든 세션)
@@ -394,7 +376,6 @@ impl Session {
         } else {
             last_activity(&reader.read_after(0).unwrap_or_default(), file_ts, meta.created_ts)
         };
-        let board_path = dir.join(board::FILE_NAME);
         let inbox_dir = dir.clone();
         let deleting = meta.deleting;
         let s = Arc::new(Self {
@@ -436,10 +417,7 @@ impl Session {
             last_models: Mutex::new(None),
             removed: Mutex::new(false),
             deleting: std::sync::atomic::AtomicBool::new(deleting),
-            board: Mutex::new(BoardFile::new(board_path, ch.board_sections.clone())),
-            tool_seqs: Mutex::new(HashMap::new()),
             search_lock: Mutex::new(()),
-            board_search_stamp: Mutex::new(None),
             unindexed_prompts: Mutex::new(Vec::new()),
             inbox: Mutex::new(crate::inbox::Inbox::load(&inbox_dir)),
             queued: AtomicU32::new(0),
@@ -2109,13 +2087,6 @@ impl Session {
                 }
                 body => self.turn_text.lock().unwrap().feed(body),
             }
-            if let EventBody::ToolCall(t) = &ev.body {
-                let mut m = self.tool_seqs.lock().unwrap();
-                if m.len() >= TOOL_SEQS_MAX {
-                    m.clear();
-                }
-                m.entry(t.tool_call_id.clone()).or_insert(ev.seq);
-            }
             // 턴 끝을 알리기 전에 그 턴을 검색 색인에 넣는다: turn_ended를 본 클라이언트가 바로 찾아도 찾힌다
             if matches!(ev.body, EventBody::TurnEnded(_)) {
                 self.index_search_or_log();
@@ -2186,111 +2157,10 @@ impl Session {
         }
     }
 
-    /// 검색 색인의 보드 문서를 **지금의** 보드로 바꾼다 (보드가 바뀔 때, 코어가 시작할 때).
-    /// 한 번이라도 읽은 보드는 메모리의 것, 아니면 `board.md`를 읽기만 한다 (새 id를 쓰지 않는다).
-    /// 넣는 일은 한 번에 하나라, 늦게 닿은 부름도 옛 보드로 덮지 않는다
-    pub fn index_board(&self) -> Result<()> {
-        let _one = self.search_lock.lock().unwrap();
-        if *self.removed.lock().unwrap() {
-            return Ok(());
-        }
-        let path = self.board_path();
-        let stamp = file_stamp(&path);
-        let loaded = {
-            let b = self.board.lock().unwrap();
-            b.loaded().then(|| b.board().clone())
-        };
-        let board = match loaded {
-            Some(b) => b,
-            None => read_board_file(&path)?,
-        };
-        let ts = modified_ms(&path).unwrap_or_else(crate::log::now_ms);
-        self.index.search().put_board(&self.id, &crate::search::board_docs(&self.id, &board, ts))?;
-        *self.board_search_stamp.lock().unwrap() = Some(stamp);
-        Ok(())
-    }
-
-    /// 아직 읽지 않은 보드: 누가 `board.md`를 고쳤으면 검색 색인에 넣는다 (보드 감시가 1초마다 부른다.
-    /// 읽은 보드는 [`Self::refresh_board_if_loaded`]가 맡는다). 넣었으면 true
-    pub fn index_board_if_file_changed(&self) -> Result<bool> {
-        if self.board.lock().unwrap().loaded() {
-            return Ok(false);
-        }
-        let now = file_stamp(&self.board_path());
-        if *self.board_search_stamp.lock().unwrap() == Some(now) {
-            return Ok(false);
-        }
-        self.index_board()?;
-        Ok(true)
-    }
-
     /// 검색 색인에서 이 세션을 뺀다 (`session.delete`). 넣는 중이면 끝난 뒤에 뺀다
     pub fn remove_search_docs(&self) -> Result<()> {
         let _one = self.search_lock.lock().unwrap();
         self.index.search().remove_docs(&self.id)
-    }
-
-    // ── 맥락 보드 ──────────────────────────────────────────
-
-    /// 그 도구 호출의 `tool_call` 이벤트 seq (아직 안 왔으면 None)
-    pub fn tool_call_seq(&self, tool_call_id: &str) -> Option<u64> {
-        self.tool_seqs.lock().unwrap().get(tool_call_id).copied()
-    }
-
-    pub fn board_path(&self) -> PathBuf {
-        self.board.lock().unwrap().path().to_path_buf()
-    }
-
-    fn check_not_removed(&self) -> Result<()> {
-        if *self.removed.lock().unwrap() {
-            anyhow::bail!("{}", t!("session.removed"));
-        }
-        Ok(())
-    }
-
-    /// 보드를 읽는다 (파일이 바뀌었으면 다시 읽는다)
-    pub fn board_get(&self) -> Result<porchr_proto::Board> {
-        self.check_not_removed()?;
-        let mut b = self.board.lock().unwrap();
-        b.refresh()?;
-        Ok(b.board().clone())
-    }
-
-    /// 보드를 고친다. 돌려주는 값: (고친 항목, 고친 뒤 보드)
-    pub fn board_apply(&self, op: Op) -> Result<Result<(porchr_proto::BoardItem, porchr_proto::Board), OpError>> {
-        self.check_not_removed()?;
-        let mut b = self.board.lock().unwrap();
-        Ok(b.apply(op)?.map(|item| (item, b.board().clone())))
-    }
-
-    /// 칸을 고친다. 돌려주는 값: (칸, 메모로 옮긴 수, 고친 뒤 보드)
-    #[allow(clippy::type_complexity)]
-    pub fn board_apply_section(
-        &self,
-        op: board::SectionOp,
-    ) -> Result<Result<(porchr_proto::BoardSection, Option<usize>, porchr_proto::Board), OpError>> {
-        self.check_not_removed()?;
-        let mut b = self.board.lock().unwrap();
-        Ok(b.apply_section(op)?.map(|(sec, moved)| (sec, moved, b.board().clone())))
-    }
-
-    /// 한 번이라도 읽은 보드만: 누가 파일을 고쳤으면 다시 읽고 새 보드를 돌려준다 (코어가 1초마다 부른다)
-    pub fn refresh_board_if_loaded(&self) -> Option<porchr_proto::Board> {
-        if *self.removed.lock().unwrap() {
-            return None;
-        }
-        let mut b = self.board.lock().unwrap();
-        if !b.loaded() {
-            return None;
-        }
-        match b.refresh() {
-            Ok(true) => Some(b.board().clone()),
-            Ok(false) => None,
-            Err(e) => {
-                plog!("{}", t!("session.board_reload_failed", id = self.id, error = format!("{e:#}")));
-                None
-            }
-        }
     }
 
     /// 이 세션이 마지막으로 낸 슬래시 명령 목록을 바꾼다. 같으면 false
@@ -2767,21 +2637,6 @@ fn opens_turn(body: &EventBody) -> bool {
     ) || matches!(body, EventBody::AgentOutput(o) if o.kind == porchr_proto::AgentOutputKind::PeerMessage)
 }
 
-/// 파일을 고친 시각 (밀리초)
-pub(crate) fn modified_ms(path: &Path) -> Option<u64> {
-    let t = std::fs::metadata(path).ok()?.modified().ok()?;
-    Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64)
-}
-
-/// `board.md`를 읽기만 한다 (없으면 빈 보드). 칸 설정은 보지 않는다 (항목의 글만 쓴다)
-pub(crate) fn read_board_file(path: &Path) -> Result<porchr_proto::Board> {
-    match std::fs::read_to_string(path) {
-        Ok(md) => Ok(board::parse(&md, &[]).board),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(porchr_proto::Board::default()),
-        Err(e) => Err(anyhow::Error::new(e).context(t!("board.read_failed", path = path.display()))),
-    }
-}
-
 /// 마지막 활동 시각을 올리는 이벤트인가: 이름 바꾸기(`session_renamed`)는 기록일 뿐 활동이 아니다 (최근 순 목록에서 이름만 바꾼
 /// 세션이 위로 가지 않게)
 fn is_activity(body: &EventBody) -> bool {
@@ -2892,7 +2747,6 @@ mod tests {
             changes: broadcast::channel(64).0,
             commands: Arc::new(CommandCache::memory()),
             usage: Arc::new(UsageStore::memory()),
-            board_sections: Default::default(),
             spec_defaults: Default::default(),
             launch_modes: Default::default(),
             agents: Arc::new(crate::agents::AgentStatuses::memory(Arc::new(crate::spec::ModelCache::memory()))),
@@ -3299,7 +3153,7 @@ mod tests {
 
     #[test]
     fn restart_closes_a_turn_the_old_core_left_open() {
-        assert_eq!(PROTOCOL_VERSION, 1);
+        assert_eq!(PROTOCOL_VERSION, 2);
         let dir = std::env::temp_dir().join(format!("porchr-session-test-{}", uuid::Uuid::new_v4()));
         let ch = channels();
         {
@@ -3569,17 +3423,13 @@ mod tests {
         s.begin_turn("지울 세션의 글");
         end_turn(&s);
         assert_eq!(found(&idx, "지울").len(), 1);
-        // 보드에 항목이 있지만 아직 색인에 넣지 않았다
-        let op = board::Op::Add { kind: porchr_proto::BoardKind::Note, text: "지울 보드 글".into(), detail: None, seq: None };
-        s.board_apply(op).unwrap().unwrap();
         s.move_to_trash(&root.join("trash/s")).unwrap();
         s.remove_search_docs().unwrap();
         assert!(found(&idx, "지울").is_empty());
-        // 지운 뒤에 늦게 오는 턴 끝도, 보드 넣기도 다시 넣지 않는다
+        // 지운 뒤에 늦게 오는 턴 끝도 다시 넣지 않는다
         s.begin_turn("늦은 글");
         end_turn(&s);
         assert_eq!(s.index_search().unwrap(), 0);
-        s.index_board().unwrap();
         assert!(found(&idx, "글").is_empty(), "{:?}", found(&idx, "글"));
         std::fs::remove_dir_all(&root).unwrap();
     }

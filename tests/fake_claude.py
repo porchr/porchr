@@ -18,8 +18,10 @@
 - 녹화의 result에 있는 그 턴의 몫 `model_usage_since_last_result`(Claude Code 2.1.327~, 모델마다 토큰·비용)는 그대로 낸다. PORCHR_FAKE_NO_TURN_USAGE면
   그 칸을 빼고 낸다 (그 칸이 없던 옛 판: 턴의 몫은 본 고리의 `usage`뿐)
 - `--mcp-config`의 stdio 서버(porchr MCP)를 진짜 claude처럼 띄워 initialize·tools/list를 한다. 제어 요청 mcp_status에는
-  그 서버를 connected로 답한다. PORCHR_FAKE_MCP_CALLS(JSON 목록 `[{"name": "board_add", "arguments": {...}}]`)가 있으면
-  첫 턴 앞에 차례로 부른다: assistant tool_use를 내고, 곧바로 tools/call(`_meta."claudecode/toolUseId"`)을 하고, tool_result를 낸다
+  그 서버를 connected로 답한다. PORCHR_FAKE_MCP_CALLS(JSON 목록 `[{"name": "session_list", "arguments": {...}}]`)가 있으면
+  첫 턴 앞에 차례로 부른다: assistant tool_use를 내고, 곧바로 tools/call(`_meta."claudecode/toolUseId"`)을 하고, tool_result를 낸다.
+  목록에 `{"tool": "Write", "input": {"file_path", "content"}}`·`{"tool": "Edit", "input": {"file_path", "old_string", "new_string"}}`
+  줄이 있으면 그 자리에서 claude 자기 도구처럼 파일을 쓰거나 고친다 (tool_use → 파일 → tool_result)
 - 줄 사이 간격: PORCHR_FAKE_DELAY (초, 기본 0.002)
 - PORCHR_FAKE_STDERR가 있으면 띄우자마자 그 글을 표준 에러에 한 줄 쓴다 (코어가 agent_output으로 보이는지)
 - 받은 argv를 PORCHR_FAKE_ARGV_LOG에, 막혀야 할 환경 변수가 새어 들어왔으면 PORCHR_FAKE_ENV_LOG에 남긴다
@@ -986,10 +988,44 @@ def fill(v):
     return v
 
 
+def own_tool(turn_no, i, c):
+    """claude 자기 도구(`{"tool": "Write"|"Edit", "input": {...}}`)를 진짜처럼 쓴다: tool_use → 파일을 쓰거나 고친다 → tool_result
+    (Claude Code 2.1.33x의 결과 글). 쓰지 못하면 오류 결과"""
+    tid = f"toolu_fake_{turn_no}_{i}"
+    name, args = c["tool"], c["input"]
+    out({"type": "assistant", "message": {"id": f"msg_fake_{turn_no}_{i}", "role": "assistant", "model": ANSWER_MODEL,
+         "content": [{"type": "tool_use", "id": tid, "name": name, "input": args}]},
+         "parent_tool_use_id": None, "session_id": "fake"})
+    path = args["file_path"]
+    try:
+        if name == "Write":
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(args["content"])
+            text, err = f"File created successfully at: {path}", False
+        else:
+            with open(path, encoding="utf-8") as f:
+                body = f.read()
+            if args["old_string"] not in body:
+                raise ValueError("String to replace not found in file.")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(body.replace(args["old_string"], args["new_string"], 1))
+            text, err = f"The file {path} has been updated successfully.", False
+    except (OSError, ValueError) as e:
+        text, err = f"<tool_use_error>{e}</tool_use_error>", True
+    out({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": text, "is_error": err}]},
+         "parent_tool_use_id": None, "session_id": "fake"})
+    time.sleep(DELAY)
+
+
 def call_tools(servers, turn_no, calls):
-    """MCP 도구를 진짜 claude처럼 부른다: tool_use를 내자마자 tools/call (코어가 둘이 엇갈려 닿아도 맞춰야 한다)"""
+    """MCP 도구를 진짜 claude처럼 부른다: tool_use를 내자마자 tools/call (코어가 둘이 엇갈려 닿아도 맞춰야 한다).
+    `"tool"`이 있는 줄은 MCP가 아니라 claude 자기 도구다 ([`own_tool`])"""
     by_name = {s.name: s for s in servers}
     for i, c in enumerate(calls):
+        if "tool" in c:
+            own_tool(turn_no, i, c)
+            continue
         server_name = c.get("server", "porchr")
         s = by_name.get(server_name)
         if s is None:

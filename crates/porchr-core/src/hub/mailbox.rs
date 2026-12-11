@@ -136,7 +136,7 @@ impl Hub {
             if ib.letters().len() >= inbox::MAX_QUEUED {
                 return Err(rpc_err(code::INBOX_FULL, t!("mail.inbox_full", locale = loc, n = inbox::MAX_QUEUED)));
             }
-            ib.push(letter.clone()).map_err(|e| rpc_err(code::INTERNAL, t!("mail.write_failed", locale = loc, error = super::board_cause(&e, lang))))
+            ib.push(letter.clone()).map_err(|e| rpc_err(code::INTERNAL, t!("mail.write_failed", locale = loc, error = super::io_cause(&e, lang))))
         });
         pushed?;
         if let Some(f) = from {
@@ -178,12 +178,12 @@ impl Hub {
         // `/clear`로 갈린 세션: 기다리던 글은 프로세스가 넘어간 세션으로 넘긴다 (앞 대화를 잇는 claude를 하나 더 띄우지 않게)
         let latest = self.latest(s.clone());
         if !Arc::ptr_eq(&latest, s) {
-            let moved = s.with_inbox(|ib| ib.take_queued()).map_err(|e| rpc_err(code::INTERNAL, t!("mail.write_failed", locale = lang.code(), error = super::board_cause(&e, lang))))?;
+            let moved = s.with_inbox(|ib| ib.take_queued()).map_err(|e| rpc_err(code::INTERNAL, t!("mail.write_failed", locale = lang.code(), error = super::io_cause(&e, lang))))?;
             if !moved.is_empty() {
                 plog!("{}", t!("mail.forwarded", n = moved.len(), from = s.id, to = latest.id));
                 if let Err(e) = latest.with_inbox(|ib| ib.push_all(moved.clone())) {
                     let _ = s.with_inbox(|ib| ib.put_back(moved));
-                    return Err(rpc_err(code::INTERNAL, t!("mail.write_failed", locale = lang.code(), error = super::board_cause(&e, lang))));
+                    return Err(rpc_err(code::INTERNAL, t!("mail.write_failed", locale = lang.code(), error = super::io_cause(&e, lang))));
                 }
             }
             return self.deliver_in(&latest, lang);
@@ -212,7 +212,7 @@ impl Hub {
         }
         let batch = s
             .open_mail_turn(|letters| report_to.clone().filter(|_| letters.iter().any(|l| l.kind == SessionMessageKind::Message && l.from.as_ref().is_some_and(|f| parents.contains(f)))))
-            .map_err(|e| rpc_err(code::INTERNAL, t!("mail.write_failed", locale = lang.code(), error = super::board_cause(&e, lang))))?;
+            .map_err(|e| rpc_err(code::INTERNAL, t!("mail.write_failed", locale = lang.code(), error = super::io_cause(&e, lang))))?;
         let Some(batch) = batch else { return Ok(vec![]) };
         let (text, by) = match &batch[0].from {
             None => (batch[0].text.clone(), Author::user(batch[0].client.clone())),

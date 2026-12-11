@@ -72,6 +72,6 @@ If it is `allowed_warning` or `rejected`, that is why.
 
 **Symptom:** `porchr search`, or session search in porchr-ui, answers `there is no search index (the core could not open it; see the core log)`.
 
-**Cause:** when the core started it couldn't open `index.sqlite` in the state folder, so it runs without one. The reason is in `logs/core.log`. Session records and boards are not affected: the index is built from them.
+**Cause:** when the core started it couldn't open `index.sqlite` in the state folder, so it runs without one. The reason is in `logs/core.log`. Session records are not affected: the index is built from them.
 
 **Fix:** run `porchr stop` when no turn is running, delete `index.sqlite` (and `index.sqlite-wal` and `index.sqlite-shm` next to it), then `porchr reindex`.

@@ -8,7 +8,7 @@ use crate::hub::{rpc_err, Hub};
 use crate::session::{Session, SessionChange};
 use anyhow::Result;
 use porchr_proto::rpc::{
-    code, method, notify, BoardAddParams, BoardItemResult, BoardRemoveParams, BoardResult, BoardSectionAddParams, BoardSectionRemoveParams, BoardSectionResult, BoardSectionUpdateParams, BoardUpdateParams, CreateParams, CreateResult, DeleteResult, ElicitationRespondParams, ElicitationRespondResult, HelloResult, Notification, PermissionRespondParams,
+    code, method, notify, CreateParams, CreateResult, DeleteResult, ElicitationRespondParams, ElicitationRespondResult, HelloResult, Notification, PermissionRespondParams,
     PermissionRespondResult, PromptParams, PromptResult, Request, Response, RpcError, SearchParams, SessionRef, SessionRemoved, SubscribeParams,
     SubscribeResult, TurnProgress, JSONRPC,
 };
@@ -82,11 +82,6 @@ fn mcp_lang(launch_id: Option<&str>) -> porchr_proto::Lang {
     }
 }
 
-/// 보드 요청의 글 언어 (`by = "agent"`면 영어). 인자를 읽기 전에 정해서 인자 오류·세션 찾기 오류도 같은 언어다
-fn board_lang_of(params: &Value) -> porchr_proto::Lang {
-    crate::hub::board_lang(params.get("by").and_then(Value::as_str))
-}
-
 fn to_value<T: Serialize>(v: T) -> Result<Value, RpcError> {
     serde_json::to_value(v).map_err(|e| rpc_err(code::INTERNAL, e.to_string()))
 }
@@ -114,8 +109,8 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                             SessionChange::Updated(info) => notification(notify::SESSIONS_CHANGED, &info),
                             SessionChange::Removed { session_id, trash } => notification(notify::SESSIONS_REMOVED, &SessionRemoved { session_id, trash_path: trash }),
                             SessionChange::DeleteFailed(failed) => notification(notify::SESSIONS_DELETE_FAILED, &failed),
-                            SessionChange::Board(changed) => notification(notify::BOARD_CHANGED, &changed),
                             SessionChange::Setup(info) => notification(notify::SETUP_CHANGED, &info),
+                            SessionChange::Canvas(w) => notification(notify::CANVAS_WRITTEN, &w),
                             SessionChange::Flow(info) => notification(notify::FLOWS_CHANGED, &info),
                             SessionChange::FlowRemoved(flow_id) => notification(notify::FLOWS_REMOVED, &porchr_proto::rpc::FlowRemoved { flow_id }),
                             SessionChange::Folders(order) => notification(notify::FOLDERS_CHANGED, &order),
@@ -293,13 +288,13 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             let p: porchr_proto::rpc::MessageSendParams = parse(params)?;
             let lang = mcp_lang(p.launch_id.as_deref());
             let to = hub.resolve_in(&p.session_id, lang)?;
-            let from = p.from_session_id.as_deref().map(|f| hub.board_target(f, p.launch_id.as_deref(), lang)).transpose()?;
+            let from = p.from_session_id.as_deref().map(|f| hub.launch_target(f, p.launch_id.as_deref(), lang)).transpose()?;
             to_value(hub.message_send(&to, p.text, from.as_ref(), user, lang)?)
         }
         method::SESSION_SPAWN => {
             let p: porchr_proto::rpc::SpawnParams = parse(params)?;
             let lang = mcp_lang(p.launch_id.as_deref());
-            let parent = hub.board_target(&p.parent_session_id, p.launch_id.as_deref(), lang)?;
+            let parent = hub.launch_target(&p.parent_session_id, p.launch_id.as_deref(), lang)?;
             let (sub, message) = hub.spawn(&parent, p.cwd.as_deref(), p.text, lang).await?;
             to_value(porchr_proto::rpc::SpawnResult { session: sub.info(), message })
         }
@@ -372,8 +367,9 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             to_value(hub.folder_reorder(&p.cwd, &p.with)?)
         }
         method::SESSION_RESULT => {
-            let p: SessionRef = parse(params)?;
-            let s = hub.resolve(&p.session_id)?;
+            let p: porchr_proto::rpc::SessionResultParams = parse(params)?;
+            let lang = mcp_lang(p.launch_id.as_deref());
+            let s = hub.launch_target(&p.session_id, p.launch_id.as_deref(), lang)?;
             to_value(hub.result(&s))
         }
         method::SESSION_WAIT => {
@@ -383,7 +379,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             if targets.is_empty() {
                 return Err(rpc_err(code::INVALID_PARAMS, t!("rpc.wait_nothing", locale = lang.code())));
             }
-            let from = p.from_session_id.as_deref().map(|f| hub.board_target(f, p.launch_id.as_deref(), lang)).transpose()?;
+            let from = p.from_session_id.as_deref().map(|f| hub.launch_target(f, p.launch_id.as_deref(), lang)).transpose()?;
             // 자기 턴은 기다리는 동안 끝나지 않는다
             if from.as_ref().is_some_and(|f| targets.iter().any(|t| t.id == f.id)) {
                 return Err(rpc_err(code::INVALID_PARAMS, t!("rpc.wait_self", locale = lang.code())));
@@ -395,13 +391,13 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
         method::FLOW_GET => {
             let p: porchr_proto::rpc::FlowGetParams = parse(params)?;
             let lang = mcp_lang(p.launch_id.as_deref());
-            let s = p.session_id.as_deref().map(|id| hub.board_target(id, p.launch_id.as_deref(), lang)).transpose()?;
+            let s = p.session_id.as_deref().map(|id| hub.launch_target(id, p.launch_id.as_deref(), lang)).transpose()?;
             to_value(hub.flow_get(p.flow_id.as_deref(), s.as_ref(), lang)?)
         }
         method::FLOW_HANDOFF => {
             let p: porchr_proto::rpc::FlowHandoffParams = parse(params)?;
             let lang = mcp_lang(p.launch_id.as_deref());
-            let s = hub.board_target(&p.session_id, p.launch_id.as_deref(), lang)?;
+            let s = hub.launch_target(&p.session_id, p.launch_id.as_deref(), lang)?;
             // porchr MCP 서버가 부르면 늘 에이전트다 (사용자의 문을 거친다)
             let agent = p.agent || p.launch_id.is_some();
             to_value(hub.flow_handoff(&s, p.report, p.next_step.as_deref(), p.step.as_deref(), agent, p.launch_id.as_deref(), user, lang)?)
@@ -417,60 +413,6 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             let lang = mcp_lang(p.launch_id.as_deref());
             let timeout = Duration::from_millis(p.timeout_ms.unwrap_or(0).min(WAIT_MAX_MS));
             to_value(hub.flow_wait(&p.handoff_id, timeout, lang).await?)
-        }
-        method::BOARD_GET => {
-            let lang = board_lang_of(&params);
-            let p: porchr_proto::rpc::BoardGetParams = parse_in(params, lang)?;
-            let s = hub.board_target(&p.session_id, p.launch_id.as_deref(), lang)?;
-            let (path, board) = hub.board_get(&s, lang)?;
-            to_value(BoardResult { session_id: s.id.clone(), path: path.display().to_string(), board })
-        }
-        method::BOARD_ADD => {
-            let lang = board_lang_of(&params);
-            let p: BoardAddParams = parse_in(params, lang)?;
-            let s = hub.board_target(&p.session_id, p.launch_id.as_deref(), lang)?;
-            let item = hub.board_add(&s, p).await?;
-            to_value(BoardItemResult { session_id: s.id.clone(), item })
-        }
-        method::BOARD_UPDATE => {
-            let lang = board_lang_of(&params);
-            let p: BoardUpdateParams = parse_in(params, lang)?;
-            let s = hub.board_target(&p.session_id, p.launch_id.as_deref(), lang)?;
-            let item = hub.board_update(&s, p).await?;
-            to_value(BoardItemResult { session_id: s.id.clone(), item })
-        }
-        method::BOARD_REMOVE => {
-            let lang = board_lang_of(&params);
-            let p: BoardRemoveParams = parse_in(params, lang)?;
-            let s = hub.board_target(&p.session_id, p.launch_id.as_deref(), lang)?;
-            let item = hub.board_remove(&s, p)?;
-            to_value(BoardItemResult { session_id: s.id.clone(), item })
-        }
-        method::BOARD_COPY => {
-            let p: porchr_proto::rpc::BoardCopyParams = parse(params)?;
-            let s = hub.resolve(&p.session_id)?;
-            to_value(hub.board_copy(&s, p)?)
-        }
-        method::BOARD_SECTION_ADD => {
-            let lang = board_lang_of(&params);
-            let p: BoardSectionAddParams = parse_in(params, lang)?;
-            let s = hub.resolve_in(&p.session_id, lang)?;
-            let (section, moved) = hub.board_section_add(&s, p)?;
-            to_value(BoardSectionResult { session_id: s.id.clone(), section, moved })
-        }
-        method::BOARD_SECTION_UPDATE => {
-            let lang = board_lang_of(&params);
-            let p: BoardSectionUpdateParams = parse_in(params, lang)?;
-            let s = hub.resolve_in(&p.session_id, lang)?;
-            let (section, moved) = hub.board_section_update(&s, p)?;
-            to_value(BoardSectionResult { session_id: s.id.clone(), section, moved })
-        }
-        method::BOARD_SECTION_REMOVE => {
-            let lang = board_lang_of(&params);
-            let p: BoardSectionRemoveParams = parse_in(params, lang)?;
-            let s = hub.resolve_in(&p.session_id, lang)?;
-            let (section, moved) = hub.board_section_remove(&s, p)?;
-            to_value(BoardSectionResult { session_id: s.id.clone(), section, moved })
         }
         method::SEARCH_QUERY => {
             let p: SearchParams = parse(params)?;
@@ -606,7 +548,6 @@ mod tests {
             changes: broadcast::channel(64).0,
             commands: Arc::new(crate::commands::CommandCache::memory()),
             usage: Arc::new(crate::usage::UsageStore::memory()),
-            board_sections: Default::default(),
             spec_defaults: Default::default(),
             launch_modes: Default::default(),
             agents: Arc::new(crate::agents::AgentStatuses::memory(Arc::new(crate::spec::ModelCache::memory()))),
@@ -733,17 +674,6 @@ mod tests {
         assert_eq!(get, r, "setup.get도 같은 답");
         let f: Value = serde_json::from_slice(&std::fs::read(paths.state.join(crate::setup::FILE_NAME)).unwrap()).unwrap();
         assert_eq!(f["keymap"]["name"], "porchr-nvim", "답은 state 폴더의 setup.json에: {f}");
-    }
-
-    #[test]
-    fn board_params_errors_follow_who_asked() {
-        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
-        let bad = json!({"sessionId": 3, "by": "agent"});
-        let e = parse_in::<porchr_proto::rpc::SessionRef>(bad.clone(), board_lang_of(&bad)).unwrap_err();
-        assert!(e.message.starts_with("invalid params: "), "Claude에게는 영어: {}", e.message);
-        let bad = json!({"sessionId": 3});
-        let e = parse_in::<porchr_proto::rpc::SessionRef>(bad.clone(), board_lang_of(&bad)).unwrap_err();
-        assert!(e.message.starts_with("인자가 잘못됐다: "), "그 밖에는 글 언어: {}", e.message);
     }
 
     /// 이벤트와 값이 같이 와 있으면 이벤트가 먼저 간다. 그 턴을 연 `running`보다 값이 먼저 가면 받는 쪽이 턴 밖의 값으로 버린다

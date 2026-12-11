@@ -72,6 +72,6 @@ claude  받은 때 11-22 07:56 · 세션 3f2a9c1b · 코어가 물은 값 (get_u
 
 **증상:** `porchr search`나 porchr-ui의 세션 찾기가 `검색 색인이 없다 (코어가 색인을 열지 못했다. 코어 기록을 본다)`로 답한다.
 
-**원인:** 코어가 뜰 때 상태 폴더의 `index.sqlite`를 열지 못해 색인 없이 돈다. 까닭은 `logs/core.log`에 있다. 세션 기록과 보드는 그대로다: 색인은 그것으로 만든다.
+**원인:** 코어가 뜰 때 상태 폴더의 `index.sqlite`를 열지 못해 색인 없이 돈다. 까닭은 `logs/core.log`에 있다. 세션 기록은 그대로다: 색인은 그것으로 만든다.
 
 **해결:** 도는 턴이 없을 때 `porchr stop`, `index.sqlite`(옆의 `index.sqlite-wal`·`index.sqlite-shm`도)를 지운 뒤 `porchr reindex`.

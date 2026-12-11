@@ -23,8 +23,8 @@ use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::Mutex;
 
-/// 색인 스키마 버전. 바꾸면 옛 색인은 지우고 새로 만든다 (2: 검색 표, 2026-11-06)
-const INDEX_SCHEMA: i64 = 2;
+/// 색인 스키마 버전. 바꾸면 옛 색인은 지우고 새로 만든다 (2: 검색 표, 2026-11-06. 3: 맥락 보드 항목 칸을 뺐다)
+const INDEX_SCHEMA: i64 = 3;
 
 /// 지우고 새로 만들 때 지우는 것 전부 (옛 스키마의 것도)
 const DROP_ALL: &str = "DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS checkpoints; DROP TABLE IF EXISTS search_fts;
@@ -37,13 +37,12 @@ const SEARCH_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS search_docs (
          session_id TEXT NOT NULL,
          kind TEXT NOT NULL,
          seq INTEGER,
-         board_item TEXT,
          ts INTEGER NOT NULL,
          parent TEXT,
          text TEXT NOT NULL,
          folded TEXT NOT NULL
      );
-     CREATE UNIQUE INDEX IF NOT EXISTS search_docs_message ON search_docs (session_id, seq) WHERE board_item IS NULL;
+     CREATE UNIQUE INDEX IF NOT EXISTS search_docs_message ON search_docs (session_id, seq);
      CREATE INDEX IF NOT EXISTS search_docs_session ON search_docs (session_id);
      CREATE INDEX IF NOT EXISTS search_docs_ts ON search_docs (ts);
      CREATE INDEX IF NOT EXISTS search_docs_kind_ts ON search_docs (kind, ts);
@@ -179,8 +178,8 @@ fn opt_i64(v: Option<u64>) -> Option<i64> {
 
 fn insert_doc(tx: &rusqlite::Transaction, d: &SearchDoc) -> Result<()> {
     tx.execute(
-        "INSERT INTO search_docs (session_id, kind, seq, board_item, ts, parent, text, folded) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![d.session_id, d.kind.name(), opt_i64(d.seq), d.board_item_id, to_i64(d.ts), d.parent_tool_call_id, d.text, fold_str(&d.text)],
+        "INSERT INTO search_docs (session_id, kind, seq, ts, parent, text, folded) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![d.session_id, d.kind.name(), opt_i64(d.seq), to_i64(d.ts), d.parent_tool_call_id, d.text, fold_str(&d.text)],
     )?;
     Ok(())
 }
@@ -195,7 +194,7 @@ impl SearchIndex for SqliteIndex {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         for d in docs {
-            tx.execute("DELETE FROM search_docs WHERE session_id = ?1 AND seq = ?2 AND board_item IS NULL", params![session_id, opt_i64(d.seq)])?;
+            tx.execute("DELETE FROM search_docs WHERE session_id = ?1 AND seq = ?2", params![session_id, opt_i64(d.seq)])?;
             insert_doc(&tx, d)?;
         }
         tx.execute(
@@ -211,17 +210,6 @@ impl SearchIndex for SqliteIndex {
         let seq: Option<i64> =
             conn.query_row("SELECT seq FROM search_progress WHERE session_id = ?1", params![session_id], |r| r.get(0)).optional()?;
         Ok(seq.map(|s| s as u64).unwrap_or(0))
-    }
-
-    fn put_board(&self, session_id: &str, docs: &[SearchDoc]) -> Result<()> {
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
-        tx.execute("DELETE FROM search_docs WHERE session_id = ?1 AND board_item IS NOT NULL", params![session_id])?;
-        for d in docs {
-            insert_doc(&tx, d)?;
-        }
-        tx.commit()?;
-        Ok(())
     }
 
     fn remove_docs(&self, session_id: &str) -> Result<()> {
@@ -262,7 +250,7 @@ impl SearchIndex for SqliteIndex {
                 _ => false,
             };
         let (long, short): (Vec<&String>, Vec<&String>) = q.terms.iter().partition(|t| t.chars().count() >= TRIGRAM);
-        let mut sql = String::from("SELECT session_id, kind, seq, board_item, ts, parent, text FROM search_docs WHERE 1");
+        let mut sql = String::from("SELECT session_id, kind, seq, ts, parent, text FROM search_docs WHERE 1");
         let mut args: Vec<SqlValue> = Vec::new();
         if !long.is_empty() {
             sql.push_str(" AND id IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)");
@@ -282,7 +270,7 @@ impl SearchIndex for SqliteIndex {
             sql.push_str(&format!(" AND kind IN ({})", vec!["?"; q.kinds.len()].join(", ")));
             args.extend(q.kinds.iter().map(|k| SqlValue::Text(k.name().into())));
         }
-        sql.push_str(" ORDER BY ts DESC, session_id ASC, seq DESC NULLS LAST, board_item ASC NULLS LAST LIMIT ? OFFSET ?");
+        sql.push_str(" ORDER BY ts DESC, session_id ASC, seq DESC NULLS LAST LIMIT ? OFFSET ?");
         args.push(SqlValue::Integer(to_i64(q.limit as u64)));
         args.push(SqlValue::Integer(to_i64(offset as u64)));
         let mut stmt = conn.prepare_cached(&sql)?;
@@ -291,10 +279,9 @@ impl SearchIndex for SqliteIndex {
                 session_id: r.get(0)?,
                 kind: SearchKind::parse(&r.get::<_, String>(1)?).unwrap_or(SearchKind::Unknown),
                 seq: r.get::<_, Option<i64>>(2)?.map(|s| s as u64),
-                board_item_id: r.get(3)?,
-                ts: r.get::<_, i64>(4)? as u64,
-                parent_tool_call_id: r.get(5)?,
-                text: r.get(6)?,
+                ts: r.get::<_, i64>(3)? as u64,
+                parent_tool_call_id: r.get(4)?,
+                text: r.get(5)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -332,16 +319,15 @@ mod tests {
                 session_id: "s".into(),
                 kind: porchr_proto::rpc::SearchKind::Agent,
                 seq: Some(1),
-                board_item_id: None,
                 ts: 1,
                 parent_tool_call_id: None,
                 text: "남은 글".into(),
             };
             idx.search().put_messages("s", &[doc], 1).unwrap();
-            idx.conn.lock().unwrap().pragma_update(None, "user_version", 1).unwrap();
+            idx.conn.lock().unwrap().pragma_update(None, "user_version", 2).unwrap();
         }
         let idx = SqliteIndex::open(&path).unwrap();
-        assert_eq!(idx.search().indexed_seq("s").unwrap(), 0, "옛 스키마(1)의 색인은 지우고 새로 만든다");
+        assert_eq!(idx.search().indexed_seq("s").unwrap(), 0, "옛 스키마(2: 보드 항목 칸이 있던 것)의 색인은 지우고 새로 만든다");
         for ext in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
         }

@@ -359,7 +359,6 @@ pub fn kind_label(k: SearchKind) -> String {
         SearchKind::Thought => t!("text.kind.thought"),
         SearchKind::Tool => t!("text.kind.tool"),
         SearchKind::Ask => t!("text.kind.ask"),
-        SearchKind::Board => t!("text.kind.board"),
         SearchKind::Output => t!("text.kind.output"),
         SearchKind::Message => t!("text.kind.message"),
         SearchKind::Unknown => "?".into(),
@@ -376,15 +375,10 @@ fn pad(s: &str, cols: usize) -> String {
     format!("{s}{}", " ".repeat(cols.saturating_sub(width(s))))
 }
 
-/// 결과 한 줄: `시각  id:seq  종류  …앞뒤 글…`. 보드 항목은 원래 메시지가 없으면 `id:항목id`.
-/// 서브에이전트 안쪽이면 종류 앞에 `↳`. `color`면 찾은 말을 칠한다
+/// 결과 한 줄: `시각  id:seq  종류  …앞뒤 글…`. 서브에이전트 안쪽이면 종류 앞에 `↳`. `color`면 찾은 말을 칠한다
 pub fn search_line(h: &SearchHit, time: &str, color: bool) -> String {
     let id: String = h.session_id.chars().take(8).collect();
-    let at = match (h.seq, &h.board_item_id) {
-        (Some(seq), _) => seq.to_string(),
-        (None, Some(item)) => item.clone(),
-        (None, None) => "-".into(),
-    };
+    let at = h.seq.map_or_else(|| "-".into(), |seq| seq.to_string());
     let kind = format!("{}{}", if h.parent_tool_call_id.is_some() { "↳" } else { "" }, kind_label(h.kind));
     let mut snippet = String::new();
     let mut spans = h.matches.iter().peekable();
@@ -656,7 +650,6 @@ mod tests {
             cwd: "/w".into(),
             title: Some("세션".into()),
             parent_tool_call_id: None,
-            board_item_id: None,
             snippet: snippet.into(),
             matches,
         }
@@ -819,11 +812,8 @@ mod tests {
     }
 
     #[test]
-    fn board_item_without_a_message_shows_its_id_and_subagent_has_an_arrow() {
+    fn subagent_hit_has_an_arrow() {
         ko();
-        let mut b = hit(SearchKind::Board, None, "결정", vec![]);
-        b.board_item_id = Some("b3".into());
-        assert_eq!(search_line(&b, "t", false), "t  b4cac0f4:b3     보드     결정");
         let mut t = hit(SearchKind::Tool, Some(9), "Grep 보드", vec![]);
         t.parent_tool_call_id = Some("toolu_1".into());
         assert_eq!(search_line(&t, "t", false), "t  b4cac0f4:9      ↳도구    Grep 보드");
@@ -842,7 +832,7 @@ mod tests {
     fn every_kind_has_a_korean_label() {
         ko();
         let labels: Vec<String> = SearchKind::ALL.iter().map(|k| kind_label(*k)).collect();
-        assert_eq!(labels, ["질문", "답", "생각", "도구", "질문 창", "보드", "출력", "받은 글"]);
+        assert_eq!(labels, ["질문", "답", "생각", "도구", "질문 창", "출력", "받은 글"]);
     }
 
     #[test]
@@ -854,7 +844,6 @@ mod tests {
             t!("text.kind.thought", locale = "en"),
             t!("text.kind.tool", locale = "en"),
             t!("text.kind.ask", locale = "en"),
-            t!("text.kind.board", locale = "en"),
             t!("text.kind.output", locale = "en"),
             t!("text.kind.message", locale = "en"),
         ];

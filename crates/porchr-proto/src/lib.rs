@@ -10,7 +10,6 @@
 //! 지우거나 뜻을 바꾸면 버전을 올린다. `tests/schema.rs`가 스키마 변화를 잡는다.
 
 pub mod acp;
-mod board;
 mod event;
 mod flow;
 mod lang;
@@ -20,15 +19,14 @@ mod setup;
 pub mod store;
 
 pub use acp::*;
-pub use board::*;
 pub use event::*;
 pub use flow::*;
 pub use lang::Lang;
 pub use session::*;
 pub use setup::*;
 
-/// 프로토콜 버전. 처음 프로토타입은 0이었다.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// 프로토콜 버전. 처음 프로토타입은 0이었다. 2: 맥락 보드(`board.*` 메서드·`board.changed`·검색 종류 `board`)를 지웠다.
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// 공개 계약 전체의 JSON Schema. `schema/protocol.json`에 커밋하고 시험이 비교한다.
 pub fn protocol_schema() -> serde_json::Value {
@@ -74,19 +72,6 @@ pub fn protocol_schema() -> serde_json::Value {
         rpc::ReorderResult,
         rpc::FolderReorderParams,
         rpc::FolderOrder,
-        rpc::BoardResult,
-        rpc::BoardAddParams,
-        rpc::BoardUpdateParams,
-        rpc::BoardRemoveParams,
-        rpc::BoardGetParams,
-        rpc::BoardCopyParams,
-        rpc::BoardCopyResult,
-        rpc::BoardItemResult,
-        rpc::BoardChanged,
-        rpc::BoardSectionAddParams,
-        rpc::BoardSectionUpdateParams,
-        rpc::BoardSectionRemoveParams,
-        rpc::BoardSectionResult,
         rpc::SearchParams,
         rpc::SearchResult,
         rpc::PromptHistoryParams,
@@ -95,6 +80,7 @@ pub fn protocol_schema() -> serde_json::Value {
         rpc::MessageSendResult,
         rpc::SpawnParams,
         rpc::SpawnResult,
+        rpc::SessionResultParams,
         rpc::SessionResult,
         rpc::WaitParams,
         rpc::WaitResult,

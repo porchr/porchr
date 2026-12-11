@@ -156,7 +156,7 @@ impl Hub {
             f.file.ended_ts = (!reopen).then(crate::now_ms);
             if let Err(e) = f.save() {
                 *f = before;
-                return Err(rpc_err(code::INTERNAL, t!("flow.save_failed", locale = loc, error = super::board_cause(&e, lang))));
+                return Err(rpc_err(code::INTERNAL, t!("flow.save_failed", locale = loc, error = super::io_cause(&e, lang))));
             }
             match reopen {
                 true => plog!("{}", t!("flow.reopened_log", flow = id, by = "flow.end")),
@@ -307,7 +307,7 @@ impl Hub {
                 if existing.is_some() {
                     let _ = std::fs::remove_file(&path);
                 }
-                return Err(rpc_err(code::INTERNAL, t!("flow.save_failed", locale = loc, error = super::board_cause(&e, lang))));
+                return Err(rpc_err(code::INTERNAL, t!("flow.save_failed", locale = loc, error = super::io_cause(&e, lang))));
             }
             let st = f.step_of(&s.id).cloned().expect("이 세션의 단계");
             let request = gated.then(|| flow::gate_request(&f, &st, &h, &report, st.index + 1));
@@ -562,7 +562,7 @@ impl Hub {
             flows.of_session_mut(&old.id).and_then(|f| {
                 let flow_id = f.file.flow_id.clone();
                 // 이미 넘긴 단계(다음 단계가 있다)는 끝났다: 그 세션의 `/clear`는 단계를 옮기지 않고 흐름 밖의 새 세션이 된다
-                // (옮기면 흐름 보기·앞 단계 보드 가져오기가 빈 새 세션으로 간다)
+                // (옮기면 흐름 보기가 빈 새 세션으로 간다)
                 let index = f.step_of(&old.id).map(|st| st.index)?;
                 if f.file.steps.iter().any(|x| x.index == index + 1) {
                     return None;

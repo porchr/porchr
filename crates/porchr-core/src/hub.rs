@@ -2,7 +2,6 @@
 
 use crate::adapter::{AgentAdapter, Answer, Author, ElicitationAnswer, HistoryScope, McpServerSpec, Presence, SpawnSpec};
 use crate::domain::{claim, gate, pair};
-use crate::board::{Op, OpError, SectionOp};
 use crate::commands::CommandCache;
 use crate::usage::UsageStore;
 use crate::config;
@@ -11,13 +10,10 @@ use crate::session::{Channels, Session, SessionChange, Want};
 use crate::store::{self, SessionMeta, SESSION_FORMAT};
 use crate::log::now_ms;
 use porchr_client::paths::Paths;
-use porchr_proto::rpc::{
-    code, BoardAddParams, BoardChanged, BoardRemoveParams, BoardSectionAddParams, BoardSectionRemoveParams, BoardSectionUpdateParams,
-    BoardUpdateParams, ElicitationRespondParams, PermissionRespondParams, RpcError, SearchHit, SearchKind, SearchParams, SearchResult,
-};
+use porchr_proto::rpc::{code, ElicitationRespondParams, PermissionRespondParams, RpcError, SearchHit, SearchKind, SearchParams, SearchResult};
 use crate::index::SearchQuery;
 use porchr_proto::{
-    Board, BoardItem, Decision, ElicitationAction, ElicitationProperty, ElicitationResolved, ElicitationSchema, ElicitationValue, Event,
+    Decision, ElicitationAction, ElicitationProperty, ElicitationResolved, ElicitationSchema, ElicitationValue, Event,
     PermissionOption, PermissionOptionKind, PermissionResolved, SessionInfo, SessionState,
 };
 use porchr_proto::EventBody;
@@ -54,14 +50,12 @@ pub struct Hub {
     /// 에이전트마다 가장 최근 구독 사용률 (`usage.get`)
     usage: Arc<UsageStore>,
     sessions: Mutex<BTreeMap<String, Arc<Session>>>,
-    /// porchr 바이너리. 있으면 에이전트에 porchr MCP 서버(`porchr mcp`, 맥락 보드 도구)를 붙인다
+    /// porchr 바이너리. 있으면 에이전트에 porchr MCP 서버(`porchr mcp`, 세션 조율·흐름 도구와 안내 글)를 붙인다
     mcp_bin: OnceLock<PathBuf>,
-    /// 설정 파일의 맥락 보드 칸. 보드 감시가 설정 파일이 바뀌면 고친다
-    board_sections: crate::board::Sections,
-    /// 설정 파일의 agent spec 기본값 (띄우기 전 세션의 `SessionInfo.spec`). 보드 감시가 설정 파일이 바뀌면 고친다
+    /// 설정 파일의 agent spec 기본값 (띄우기 전 세션의 `SessionInfo.spec`). 설정 감시가 설정 파일이 바뀌면 고친다
     spec_defaults: crate::spec::SpecDefaults,
     /// 아직 모드를 정하지 않은 세션을 지금 처음 띄우면 넘길 권한 모드 (설정 파일 → 처음 실행 답, 띄우기 전 세션의
-    /// `SessionInfo.launchPermissionMode`). 보드 감시가 설정 파일·답 파일이 바뀌면, `setup.set`이 답을 남기면 고친다
+    /// `SessionInfo.launchPermissionMode`). 설정 감시가 설정 파일·답 파일이 바뀌면, `setup.set`이 답을 남기면 고친다
     launch_modes: crate::setup::LaunchModes,
     /// 에이전트가 알린 모델 목록 (`<state>/models.json`)
     models: Arc<crate::spec::ModelCache>,
@@ -76,7 +70,7 @@ pub struct Hub {
     raw_wake: Notify,
     /// 자기 자신 (에이전트 프로세스의 중계가 세션을 가를 때 부른다)
     me: Weak<Hub>,
-    /// 도는 에이전트 프로세스의 중계, 실행 id(`launchId`)마다. MCP 보드 요청을 그 프로세스가 지금 붙은 세션으로 보낸다
+    /// 도는 에이전트 프로세스의 중계, 실행 id(`launchId`)마다. MCP 요청을 그 프로세스가 지금 붙은 세션으로 보낸다
     routes: Mutex<HashMap<String, Weak<crate::route::ProcessSink>>>,
     /// 코어를 끄는 중 (우편함 글을 전하지 않는다: 끄며 끝나는 프로세스가 새 턴을 띄우지 않게)
     stopping: std::sync::atomic::AtomicBool,
@@ -106,24 +100,16 @@ pub struct Hub {
     delete_slots: tokio::sync::Semaphore,
 }
 
-/// 설정 파일을 (다시) 읽었을 때: 글 언어를 맞추고 맥락 보드 칸을 돌려준다 (읽지 못하면 없음). 알릴 것은 코어 기록에
-fn load_board_sections(config: &std::path::Path) -> Vec<crate::board::SectionDef> {
+/// 설정 파일을 (다시) 읽었을 때: 글 언어를 맞춘다. 알릴 것은 코어 기록에
+fn apply_config_lang(config: &std::path::Path) {
     if let Some(w) = porchr_client::lang::apply(config) {
         plog!("{w}");
     }
-    match config::load(config) {
-        Ok(c) => {
-            let (defs, warns) = crate::board::clean_defs(c.board.sections);
-            for w in warns {
-                plog!("{}", t!("board.config_warning", warning = w));
-            }
-            defs
-        }
-        Err(e) => {
-            plog!("{}", t!("board.config_unreadable", error = format!("{e:#}")));
-            vec![]
-        }
-    }
+}
+
+/// 세션 id로 쓸 수 있는 글 (uuid 모양: 영문·숫자·`-`)
+fn is_session_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// `Hub::delete`의 결과. 받은 때는 옮길 곳·같이 지울 sub, 다 지운 뒤([`Hub::delete_and_wait`])에는 옮긴 곳·같이 지운 sub
@@ -228,31 +214,13 @@ pub(crate) fn is_same_or_under(dir: &std::path::Path, base: &std::path::Path) ->
     real(dir).starts_with(real(base))
 }
 
-/// 보드 요청의 글 언어: Claude(MCP 서버, `by = "agent"`)에게는 영어 하나, 그 밖에는 설정의 글 언어
-pub(crate) fn board_lang(by: Option<&str>) -> porchr_proto::Lang {
-    match by {
-        Some("agent") => porchr_proto::Lang::En,
-        _ => porchr_client::lang::current(),
-    }
-}
-
-/// 보드 읽기·쓰기 오류의 안쪽 글. 안쪽 문맥(경로 등)은 글 언어로 만들어져 있어서, 다른 언어로 줄 때(Claude에게 영어)는
+/// 파일 읽기·쓰기 오류의 안쪽 글. 안쪽 문맥(경로 등)은 글 언어로 만들어져 있어서, 다른 언어로 줄 때(Claude에게 영어)는
 /// 맨 아래의 OS 오류만 싣는다 (OS 오류가 아니면 싣지 않는다)
-fn board_cause(e: &anyhow::Error, lang: porchr_proto::Lang) -> String {
+fn io_cause(e: &anyhow::Error, lang: porchr_proto::Lang) -> String {
     if lang == porchr_client::lang::current() {
         return format!("{e:#}");
     }
     e.root_cause().downcast_ref::<std::io::Error>().map(|io| io.to_string()).unwrap_or_default()
-}
-
-/// 보드 고치기 오류 → RPC 오류
-fn op_err(e: OpError, by: Option<&str>) -> RpcError {
-    let code = match e {
-        OpError::NotFound(_) => code::BOARD_ITEM_NOT_FOUND,
-        OpError::SectionNotFound(_) => code::BOARD_SECTION_NOT_FOUND,
-        _ => code::INVALID_PARAMS,
-    };
-    rpc_err(code, e.message(board_lang(by)))
 }
 
 impl Hub {
@@ -263,7 +231,7 @@ impl Hub {
         let (changes_tx, _) = broadcast::channel(1024);
         let commands = Arc::new(CommandCache::open(paths.state.join("commands.json")));
         let usage = Arc::new(UsageStore::open(paths.state.join("usage.json")));
-        let board_sections = crate::board::Sections::new(load_board_sections(&paths.config));
+        apply_config_lang(&paths.config);
         let spec_defaults = crate::spec::SpecDefaults::default();
         spec_defaults.set(config::load(&paths.config).ok().as_ref(), &adapters.iter().map(|a| a.name()).collect::<Vec<_>>());
         let models = Arc::new(crate::spec::ModelCache::open(paths.state.join("models.json")));
@@ -276,7 +244,6 @@ impl Hub {
             changes: changes_tx.clone(),
             commands: commands.clone(),
             usage: usage.clone(),
-            board_sections: board_sections.clone(),
             spec_defaults: spec_defaults.clone(),
             launch_modes: launch_modes.clone(),
             agents: statuses.clone(),
@@ -379,7 +346,6 @@ impl Hub {
             usage,
             sessions: Mutex::new(sessions),
             mcp_bin: OnceLock::new(),
-            board_sections,
             spec_defaults,
             launch_modes,
             models,
@@ -423,17 +389,13 @@ impl Hub {
         let socket = self.paths.socket.to_string_lossy().into_owned();
         // sub의 서버는 session_spawn을 내놓지 않는다 (깊이 한 단계)
         let sub = s.parent_id().is_some();
-        // --launch: `/clear`로 프로세스가 새 세션에 넘어가도 보드·조율 요청이 지금 세션으로 가게
+        // --launch: `/clear`로 프로세스가 새 세션에 넘어가도 조율 요청이 지금 세션으로 가게
         let mut args = vec!["mcp".into(), "--session".into(), s.id.clone(), "--socket".into(), socket, "--launch".into(), launch_id.into()];
         if sub {
             args.push("--sub".into());
         }
-        // 흐름 틀과 사용자의 문, 맥락 보드를 주나: 설정을 띄울 때마다 읽는다 (읽지 못하면 틀 없음·문 켬·보드 켬)
+        // 흐름 틀과 사용자의 문: 설정을 띄울 때마다 읽는다 (읽지 못하면 틀 없음·문 켬)
         let cfg = config::load(&self.paths.config).unwrap_or_default();
-        let board = cfg.board.enabled();
-        if !board {
-            args.push("--no-board".into());
-        }
         let cfg = cfg.flow;
         let template = crate::flow::template(&cfg);
         let flow = crate::mcp::FlowGuide { limit: crate::flow::limit_without_allow(&cfg, &template), template, gate: cfg.gate() };
@@ -444,12 +406,12 @@ impl Hub {
             name: crate::mcp::SERVER_NAME.into(),
             command: bin.clone(),
             args,
-            // 보드 넷과 목록·기다리기만 묻지 않는다. 띄우기·보내기는 사용자의 권한 모드가 정한다.
+            // 목록·기다리기만 묻지 않는다. 띄우기·보내기는 사용자의 권한 모드가 정한다.
             // 사용자의 문이 켜져 있으면 main의 흐름 넘기기도 (그 승인이 곧 사용자의 답이다)
-            allowed_tools: crate::mcp::allowed_tools(sub, flow.gate, board).into_iter().map(String::from).collect(),
-            // MCP 서버는 initialize 때 같은 방법으로 안내 글을 만든다 (그사이 칸·설정이 바뀌면 다를 수 있다)
-            instructions: Some(crate::mcp::instructions(&board.then(|| s.board_get().map(|b| b.sections()).unwrap_or_default()).unwrap_or_default(), sub, &flow, board)),
-            tools: crate::mcp::launch_tools(sub, board),
+            allowed_tools: crate::mcp::allowed_tools(sub, flow.gate).into_iter().map(String::from).collect(),
+            // MCP 서버는 initialize 때 같은 방법으로 안내 글을 만든다 (그사이 설정이 바뀌면 다를 수 있다)
+            instructions: Some(crate::mcp::instructions(sub, &flow)),
+            tools: crate::mcp::launch_tools(sub),
         })
     }
 
@@ -709,7 +671,7 @@ impl Hub {
         meta.spec_decided = Some(spec_decided);
         let s = store::write_meta(&dir, &meta)
             .and_then(|_| Session::open(meta, dir, &self.channels(), self.index.clone()))
-            .map_err(|e| rpc_err(code::INTERNAL, t!("hub.create_failed", locale = loc, error = board_cause(&e, lang))))?;
+            .map_err(|e| rpc_err(code::INTERNAL, t!("hub.create_failed", locale = loc, error = io_cause(&e, lang))))?;
         // 첫 질문 전에도 슬래시 명령을 고를 수 있게 기억한 목록을 낸다. 프로세스가 뜨면 에이전트가 새 목록을 낸다
         self.emit_remembered_lists(&s);
         {
@@ -779,7 +741,6 @@ impl Hub {
             changes: self.changes_tx.clone(),
             commands: self.commands.clone(),
             usage: self.usage.clone(),
-            board_sections: self.board_sections.clone(),
             spec_defaults: self.spec_defaults.clone(),
             launch_modes: self.launch_modes.clone(),
             agents: self.statuses.clone(),
@@ -807,7 +768,7 @@ impl Hub {
         self.resolve_in(key, porchr_client::lang::current())
     }
 
-    /// `resolve`, 오류 글은 그 언어로 (Claude가 부른 보드 요청은 영어: `board_lang`)
+    /// `resolve`, 오류 글은 그 언어로 (porchr MCP 서버가 부른 요청은 영어: rpc.rs `mcp_lang`)
     pub fn resolve_in(&self, key: &str, lang: porchr_proto::Lang) -> Result<Arc<Session>, RpcError> {
         let loc = lang.code();
         let sessions = self.sessions.lock().unwrap();
@@ -836,7 +797,7 @@ impl Hub {
         Ok(())
     }
 
-    /// 목록의 세션 가운데 지우는 중이 아닌 것 (색인 따라잡기·원본 정리·보드 감시·사용률 묻기: 지우는 세션의 폴더는 곧 휴지통으로 간다)
+    /// 목록의 세션 가운데 지우는 중이 아닌 것 (색인 따라잡기·원본 정리·설정 감시·사용률 묻기: 지우는 세션의 폴더는 곧 휴지통으로 간다)
     fn live_sessions(&self) -> Vec<Arc<Session>> {
         self.sessions.lock().unwrap().values().filter(|s| !s.deleting()).cloned().collect()
     }
@@ -1326,7 +1287,7 @@ impl Hub {
     }
 
     /// 아직 모드를 정하지 않은 sub마다 [`Self::note_parent_launch_mode`], 바뀐 sub는 목록에 알린다. 부모가 모드를 정하거나(처음 띄웠다,
-    /// 첫 질문을 보냈다) 세션 안에서 바꾸면(CLI가 알린 모드, 프로세스가 끝났다) sub가 띄울 때의 모드도 바뀐다: 띄운 뒤에 부르고, 보드 감시가
+    /// 첫 질문을 보냈다) 세션 안에서 바꾸면(CLI가 알린 모드, 프로세스가 끝났다) sub가 띄울 때의 모드도 바뀐다: 띄운 뒤에 부르고, 설정 감시가
     /// 1초마다 부른다
     pub(crate) fn refresh_sub_launch_modes(&self) {
         for s in self.live_sessions() {
@@ -1358,10 +1319,10 @@ impl Hub {
         self.launch_gates.lock().unwrap().remove(launch_id);
     }
 
-    /// 보드 요청이 갈 세션. porchr MCP 서버가 준 실행 id가 있으면 그 프로세스가 지금 붙은 세션, 아니면 `key`
+    /// porchr MCP 서버의 요청이 갈 세션. 서버가 준 실행 id가 있으면 그 프로세스가 지금 붙은 세션(`/clear`로 넘어갔으면 새 세션), 아니면 `key`.
     /// 그 프로세스가 지금 붙은 세션이 지워졌으면 없는 세션, 지우는 중이면 `SESSION_DELETING`이다: 띄울 때의 세션(`key`)으로 보내지 않는다
-    /// (지운 세션의 claude가 아직 쓰고 있어도). 지우는 세션의 에이전트는 보내기·sub 띄우기·흐름 넘기기·보드 쓰기를 하지 못한다 (porchr#25)
-    pub fn board_target(&self, key: &str, launch_id: Option<&str>, lang: porchr_proto::Lang) -> Result<Arc<Session>, RpcError> {
+    /// (지운 세션의 claude가 아직 쓰고 있어도). 지우는 세션의 에이전트는 보내기·sub 띄우기·흐름 넘기기를 하지 못한다 (porchr#25)
+    pub fn launch_target(&self, key: &str, launch_id: Option<&str>, lang: porchr_proto::Lang) -> Result<Arc<Session>, RpcError> {
         if let Some(target) = launch_id.and_then(|l| self.routes.lock().unwrap().get(l).and_then(Weak::upgrade)).map(|r| r.target()) {
             if !self.sessions.lock().unwrap().get(&target.id).is_some_and(|s| Arc::ptr_eq(s, &target)) {
                 return Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.session_not_found", locale = lang.code(), key = target.id)));
@@ -1388,7 +1349,7 @@ impl Hub {
             old.set_record_mark(Some(0));
             self.spec_plan(old, hold)
         };
-        if !crate::board::is_session_id(new_id) {
+        if !is_session_id(new_id) {
             return keep(t!("hub.split_bad_id").into_owned());
         }
         let dir = self.paths.sessions_dir().join(new_id);
@@ -1918,154 +1879,9 @@ impl Hub {
         n
     }
 
-    // ── 맥락 보드 ───────────────────────────────
-
-    /// `lang`: 오류 글의 언어 (Claude가 부르면 영어, `board_lang`)
-    pub fn board_get(&self, s: &Arc<Session>, lang: porchr_proto::Lang) -> Result<(PathBuf, Board), RpcError> {
-        let board = s.board_get().map_err(|e| rpc_err(code::INTERNAL, t!("board.get_failed", locale = lang.code(), error = board_cause(&e, lang))))?;
-        Ok((s.board_path(), board))
-    }
-
-    /// 항목을 더한다. 원래 메시지: `seq`를 주면 그것, 도구 호출에서 더하면 그 `tool_call` 이벤트
-    /// (MCP 호출이 에이전트 출력보다 먼저 닿을 수 있어서 1초까지 기다린다), 그것도 없으면 지금 마지막 seq
-    pub async fn board_add(&self, s: &Arc<Session>, p: BoardAddParams) -> Result<BoardItem, RpcError> {
-        let seq = match (p.seq, p.tool_call_id.as_deref()) {
-            (Some(seq), _) => Some(seq),
-            (None, Some(id)) => Some(tool_seq_or_last(s, id).await),
-            (None, None) => None,
-        };
-        self.board_op(s, Op::Add { kind: p.kind, text: p.text, detail: p.detail, seq }, p.by)
-    }
-
-    /// 고친다. 도구 호출에서 글을 바꾸거나 정할 것을 정하면(정할 것 → 다른 칸) 원래 메시지를 그 도구 호출로 옮긴다 (정한 자리).
-    /// 칸만 옮기는 것(메모 → 사용자 칸 등)은 그 말을 한 자리가 그대로라 옮기지 않는다
-    pub async fn board_update(&self, s: &Arc<Session>, p: BoardUpdateParams) -> Result<BoardItem, RpcError> {
-        let was_question = s.board_get().ok().and_then(|b| b.get(&p.id).map(|i| i.kind == porchr_proto::BoardKind::Question)).unwrap_or(false);
-        let resolves = was_question && p.kind.as_ref().is_some_and(|k| *k != porchr_proto::BoardKind::Question);
-        let seq = match p.tool_call_id.as_deref() {
-            Some(id) if p.text.is_some() || resolves => Some(tool_seq_or_last(s, id).await),
-            _ => None,
-        };
-        self.board_op(s, Op::Update { id: p.id, kind: p.kind, text: p.text, detail: p.detail, done: p.done, seq }, p.by)
-    }
-
-    pub fn board_remove(&self, s: &Arc<Session>, p: BoardRemoveParams) -> Result<BoardItem, RpcError> {
-        self.board_op(s, Op::Remove { id: p.id }, p.by)
-    }
-
-    /// 다른 세션(`/clear` 앞 세션)의 보드 항목을 `s`에 복사한다. 원래 메시지는 그 세션의 그 메시지 그대로 (`seqSession`).
-    /// 이 세션에 없는 칸(앞 세션의 세션 칸)은 같은 이름·설명으로 만든다. 같은 글·같은 원래 메시지의 항목이 이미 있으면 건너뛴다
-    pub fn board_copy(&self, s: &Arc<Session>, p: porchr_proto::rpc::BoardCopyParams) -> Result<porchr_proto::rpc::BoardCopyResult, RpcError> {
-        let lang = board_lang(p.by.as_deref());
-        let from = self.resolve(&p.from_session_id)?;
-        if from.id == s.id {
-            return Err(rpc_err(code::INVALID_PARAMS, t!("hub.copy_same_session")));
-        }
-        let read = |x: &Session| x.board_get().map_err(|e| rpc_err(code::INTERNAL, t!("board.get_failed", error = board_cause(&e, lang))));
-        let src = read(&from)?;
-        let picked: Vec<BoardItem> = p
-            .ids
-            .iter()
-            .map(|id| src.get(id).cloned().ok_or_else(|| rpc_err(code::BOARD_ITEM_NOT_FOUND, OpError::NotFound(id.clone()).message(lang))))
-            .collect::<Result<_, _>>()?;
-        let mut board = read(s)?;
-        let (mut items, mut skipped) = (vec![], vec![]);
-        // 하다가 멈춰도 이미 고친 것(더한 항목·만든 칸)은 알린다
-        let mut changed = false;
-        let copy_all = || -> Result<(), RpcError> {
-            for it in picked {
-            let src_id = it.id.clone();
-            // 원래 메시지가 있는 세션: 그 항목이 이미 다른 세션을 가리키면 그대로, 아니면 앞 세션. 이 세션이면 표시하지 않는다
-            let origin = it.seq.map(|_| it.seq_session.clone().unwrap_or_else(|| from.id.clone())).filter(|o| *o != s.id);
-            let it = BoardItem { seq_session: origin, ..it };
-                if board.items.iter().any(|b| b.text == crate::board::one_line(&it.text) && b.seq == it.seq && b.seq_session == it.seq_session) {
-                    skipped.push(src_id);
-                    continue;
-                }
-                // 앞 세션의 세션 칸이 이 세션에 없으면 만든다 (사용자가 고른 것이다. Claude는 칸을 만들지 않는다)
-                if it.kind.is_custom() && board.section(&it.kind).is_none() {
-                    let desc = src.section(&it.kind).and_then(|sec| sec.desc);
-                    match s.board_apply_section(SectionOp::Add { name: it.kind.name().to_string(), desc }) {
-                        Ok(Ok((_, _, b))) => {
-                            board = b;
-                            changed = true;
-                        }
-                        Ok(Err(e)) => return Err(op_err(e, p.by.as_deref())),
-                        Err(e) => return Err(rpc_err(code::INTERNAL, t!("board.apply_failed", error = board_cause(&e, lang)))),
-                    }
-                }
-                match s.board_apply(Op::Copy(it)) {
-                    Ok(Ok((item, b))) => {
-                        items.push(item);
-                        board = b;
-                        changed = true;
-                    }
-                    Ok(Err(e)) => return Err(op_err(e, p.by.as_deref())),
-                    Err(e) => return Err(rpc_err(code::INTERNAL, t!("board.apply_failed", error = board_cause(&e, lang)))),
-                }
-            }
-            Ok(())
-        };
-        let done = copy_all();
-        if changed {
-            self.board_changed(s, board, p.by.as_deref().unwrap_or("client"));
-        }
-        done.map(|()| porchr_proto::rpc::BoardCopyResult { session_id: s.id.clone(), items, skipped })
-    }
-
-    /// 보드가 바뀌었다: 검색 색인의 보드 문서를 바꾸고 모든 연결에 알린다 (`board.changed`)
-    pub fn board_changed(&self, s: &Arc<Session>, board: Board, by: &str) {
-        // 색인은 알림에 실린 보드가 아니라 지금의 보드로 (늦게 닿은 옛 보드가 덮지 않게)
-        if let Err(e) = s.index_board() {
-            plog!("{}", t!("board.index_failed", id = s.id, error = format!("{e:#}")));
-        }
-        let _ = self.changes_tx.send(SessionChange::Board(BoardChanged { session_id: s.id.clone(), board, by: by.into() }));
-    }
-
-    fn board_op(&self, s: &Arc<Session>, op: Op, by: Option<String>) -> Result<BoardItem, RpcError> {
-        let (item, board) = match s.board_apply(op) {
-            Ok(Ok(x)) => x,
-            Ok(Err(e)) => return Err(op_err(e, by.as_deref())),
-            Err(e) => {
-                let lang = board_lang(by.as_deref());
-                return Err(rpc_err(code::INTERNAL, t!("board.apply_failed", locale = lang.code(), error = board_cause(&e, lang))));
-            }
-        };
-        self.board_changed(s, board, by.as_deref().unwrap_or("client"));
-        Ok(item)
-    }
-
-    /// 이 세션의 칸을 더하거나 고치거나 지운다. 돌려주는 값: (칸, 지울 때 메모로 옮긴 수)
-    pub fn board_section(&self, s: &Arc<Session>, op: SectionOp, by: Option<String>) -> Result<(porchr_proto::BoardSection, Option<usize>), RpcError> {
-        let (sec, moved, board) = match s.board_apply_section(op) {
-            Ok(Ok(x)) => x,
-            Ok(Err(e)) => return Err(op_err(e, by.as_deref())),
-            Err(e) => {
-                let lang = board_lang(by.as_deref());
-                return Err(rpc_err(code::INTERNAL, t!("board.apply_failed", locale = lang.code(), error = board_cause(&e, lang))));
-            }
-        };
-        self.board_changed(s, board, by.as_deref().unwrap_or("client"));
-        Ok((sec, moved))
-    }
-
-    pub fn board_section_add(&self, s: &Arc<Session>, p: BoardSectionAddParams) -> Result<(porchr_proto::BoardSection, Option<usize>), RpcError> {
-        self.board_section(s, SectionOp::Add { name: p.name, desc: p.desc }, p.by)
-    }
-
-    pub fn board_section_update(&self, s: &Arc<Session>, p: BoardSectionUpdateParams) -> Result<(porchr_proto::BoardSection, Option<usize>), RpcError> {
-        self.board_section(s, SectionOp::Update { name: p.name, new_name: p.new_name, desc: p.desc }, p.by)
-    }
-
-    pub fn board_section_remove(&self, s: &Arc<Session>, p: BoardSectionRemoveParams) -> Result<(porchr_proto::BoardSection, Option<usize>), RpcError> {
-        self.board_section(s, SectionOp::Remove { name: p.name }, p.by)
-    }
-
-    /// 1초마다 한 번이라도 읽은 보드 파일을 보고, 누가 고쳤으면(nvim 등) 다시 읽어 모든 연결에 알린다.
-    /// 설정 파일도 본다: `[board] sections`가 바뀌면 열린 보드마다 칸을 다시 맞춰 알린다 (`by = "config"`). 설정 파일·처음 실행 답 파일이
-    /// 바뀌면 띄우기 전 세션이 보일 값을 다시 읽고 ([`Self::reload_spec_defaults`]), 아직 모드를 정하지 않은 sub가 따를 부모의 모드를 맞춘다
-    /// ([`Self::refresh_sub_launch_modes`])
-    pub fn spawn_board_watch(self: &Arc<Self>) {
+    /// 1초마다 설정 파일·처음 실행 답 파일을 본다. 설정 파일이 바뀌면 글 언어를 맞추고, 둘 중 하나가 바뀌면 띄우기 전 세션이 보일 값을
+    /// 다시 읽는다 ([`Self::reload_spec_defaults`]). 아직 모드를 정하지 않은 sub가 따를 부모의 모드를 맞춘다 ([`Self::refresh_sub_launch_modes`])
+    pub fn spawn_config_watch(self: &Arc<Self>) {
         let hub = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -2077,14 +1893,10 @@ impl Hub {
                 let Some(hub) = hub.upgrade() else { return };
                 let now = stamp(&hub.paths.config);
                 let setup_now = stamp(&hub.setup_path());
-                let mut by = "file";
                 if first || now != config_stamp {
                     config_stamp = now;
-                    let was_first = std::mem::take(&mut first);
-                    if hub.board_sections.set(load_board_sections(&hub.paths.config)) && !was_first {
-                        plog!("{}", t!("board.config_changed"));
-                        by = "config";
-                    }
+                    first = false;
+                    apply_config_lang(&hub.paths.config);
                     hub.reload_spec_defaults();
                 } else if setup_now != setup_stamp {
                     // 처음 실행 답을 손으로 고쳤다 (`setup.set`은 남기며 바로 맞춘다)
@@ -2092,7 +1904,6 @@ impl Hub {
                 }
                 setup_stamp = setup_now;
                 hub.refresh_sub_launch_modes();
-                hub.refresh_boards(by);
             }
         });
     }
@@ -2111,21 +1922,6 @@ impl Hub {
         }
     }
 
-    /// 보드 감시가 1초마다 하는 일: 한 번이라도 읽은 보드는 파일이 바뀌었으면 다시 읽어 알린다.
-    /// 아직 읽지 않은 보드는 `board.md`가 바뀌었으면 검색 색인만 맞춘다
-    pub fn refresh_boards(&self, by: &str) {
-        let all = self.live_sessions();
-        for s in all {
-            if let Some(board) = s.refresh_board_if_loaded() {
-                plog!("{}", t!("board.reloaded", id = s.id, count = board.items.len(), by = by));
-                self.board_changed(&s, board, by);
-            } else if let Err(e) = s.index_board_if_file_changed() {
-                // 아직 읽지 않은 보드는 알리지 않고(보는 UI가 없다) 검색 색인만 맞춘다
-                plog!("{}", t!("board.index_failed", id = s.id, error = format!("{e:#}")));
-            }
-        }
-    }
-
     // ── 검색 ────────────────────────────────────
 
     /// 세션마다 검색 색인에 넣은 마지막 seq 뒤를 넣는다 (코어가 시작할 때. 색인을 처음 만들거나 스키마가 바뀌었으면 전부).
@@ -2137,9 +1933,6 @@ impl Hub {
             match s.index_search() {
                 Ok(n) => docs += n,
                 Err(e) => plog!("{}", t!("hub.search_catch_up_failed", id = s.id, error = format!("{e:#}"))),
-            }
-            if let Err(e) = s.index_board() {
-                plog!("{}", t!("board.index_failed", id = s.id, error = format!("{e:#}")));
             }
         }
         (all.len(), docs)
@@ -2283,7 +2076,6 @@ impl Hub {
                     cwd,
                     title,
                     parent_tool_call_id: d.parent_tool_call_id,
-                    board_item_id: d.board_item_id,
                     snippet,
                     matches,
                 }
@@ -2329,16 +2121,6 @@ pub fn reindex(paths: &Paths, index: Arc<dyn Index>) -> anyhow::Result<usize> {
         };
         if let Err(e) = search() {
             plog!("{}", t!("hub.reindex_messages_failed", id = meta.session_id, error = format!("{e:#}")));
-        }
-        let board = || -> anyhow::Result<()> {
-            let board_path = dir.join(crate::board::FILE_NAME);
-            let board = crate::session::read_board_file(&board_path)?;
-            let ts = crate::session::modified_ms(&board_path).unwrap_or_else(now_ms);
-            index.search().put_board(&meta.session_id, &crate::search::board_docs(&meta.session_id, &board, ts))?;
-            Ok(())
-        };
-        if let Err(e) = board() {
-            plog!("{}", t!("hub.reindex_board_failed", id = meta.session_id, error = format!("{e:#}")));
         }
         index.put_session(&crate::index::SessionRow {
             session_id: meta.session_id.clone(),
@@ -2410,28 +2192,6 @@ fn check_answers(schema: &ElicitationSchema, content: &std::collections::BTreeMa
         }
     }
     Ok(())
-}
-
-/// 그 도구 호출의 seq. 1초 안에 안 오면 지금 마지막 seq
-async fn tool_seq_or_last(s: &Session, tool_call_id: &str) -> u64 {
-    match wait_tool_seq(s, tool_call_id).await {
-        Some(seq) => seq,
-        None => {
-            plog!("{}", t!("hub.tool_call_not_found", id = s.id, tool = tool_call_id));
-            s.last_seq()
-        }
-    }
-}
-
-/// 그 도구 호출의 `tool_call` 이벤트가 올 때까지 25ms 간격으로 1초까지 기다린다
-async fn wait_tool_seq(s: &Session, tool_call_id: &str) -> Option<u64> {
-    for _ in 0..40 {
-        if let Some(seq) = s.tool_call_seq(tool_call_id) {
-            return Some(seq);
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    s.tool_call_seq(tool_call_id)
 }
 
 /// 턴이 끝나거나 프로세스가 없어질 때까지 50ms 간격으로 `tries`번 본다
@@ -2516,27 +2276,26 @@ mod tests {
     }
 
     #[test]
-    fn board_io_errors_for_claude_have_no_korean_inside() {
+    fn io_errors_for_claude_have_no_korean_inside() {
         // 전에는 바깥 글만 영어이고 안쪽 글(경로 문맥 등)은 글 언어로 만들어져 있었다
         porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
         let io = std::io::Error::new(std::io::ErrorKind::IsADirectory, "Is a directory (os error 21)");
-        let e = anyhow::Error::new(io).context("/s/board.md 를 읽지 못했다");
-        assert_eq!(board_cause(&e, porchr_proto::Lang::En), "Is a directory (os error 21)");
-        assert_eq!(board_cause(&e, porchr_proto::Lang::Ko), "/s/board.md 를 읽지 못했다: Is a directory (os error 21)", "사람에게는 문맥까지");
+        let e = anyhow::Error::new(io).context("/s/inbox.jsonl 를 읽지 못했다");
+        assert_eq!(io_cause(&e, porchr_proto::Lang::En), "Is a directory (os error 21)");
+        assert_eq!(io_cause(&e, porchr_proto::Lang::Ko), "/s/inbox.jsonl 를 읽지 못했다: Is a directory (os error 21)", "사람에게는 문맥까지");
         let e = anyhow::anyhow!("지운 세션이다");
-        assert_eq!(board_cause(&e, porchr_proto::Lang::En), "", "OS 오류가 아니면 안쪽 글을 싣지 않는다");
+        assert_eq!(io_cause(&e, porchr_proto::Lang::En), "", "OS 오류가 아니면 안쪽 글을 싣지 않는다");
     }
 
     #[test]
-    fn claude_board_requests_get_english_lookup_errors() {
-        // 글 언어가 ko여도 Claude(MCP, by = agent)가 부른 보드 요청의 오류는 영어 하나
+    fn claude_requests_get_english_lookup_errors() {
+        // 글 언어가 ko여도 Claude(porchr MCP 서버)가 부른 요청의 오류는 영어 하나
         porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
         let hub = Hub::load(temp_paths(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
         let err = |r: Result<Arc<Session>, RpcError>| r.err().expect("없는 세션").message;
-        assert_eq!(err(hub.resolve_in("zzzzzzzz", board_lang(Some("agent")))), "no such session: zzzzzzzz");
-        assert_eq!(err(hub.resolve_in("zz", board_lang(Some("agent")))), "no such session: zz (use at least the first 4 characters)");
+        assert_eq!(err(hub.resolve_in("zzzzzzzz", porchr_proto::Lang::En)), "no such session: zzzzzzzz");
+        assert_eq!(err(hub.resolve_in("zz", porchr_proto::Lang::En)), "no such session: zz (use at least the first 4 characters)");
         assert_eq!(err(hub.resolve("zzzzzzzz")), "세션이 없다: zzzzzzzz", "사람(UI·CLI)에게는 글 언어");
-        assert_eq!(err(hub.resolve_in("zzzzzzzz", board_lang(Some("ui")))), "세션이 없다: zzzzzzzz");
     }
 
     #[test]
@@ -2826,11 +2585,11 @@ mod tests {
     }
 
     /// 코어 기록이 끊긴 일 (2026-11-11 07:48): 에이전트 출력(원본 줄·도구 호출·도구 결과·턴 끝, 가운데 `/clear`
-    /// 가르기 하나)과 MCP 보드 요청(실행 id로 세션 찾기 → 도구 호출 seq 기다리기)·보드 감시·목록·검색 색인이 한꺼번에 와도 잠금이
+    /// 가르기 하나)과 MCP 요청(실행 id로 세션 찾기 → 그 세션 결과)·설정 감시·목록·검색 색인이 한꺼번에 와도 잠금이
     /// 서로 막지 않는다. 30초 안에 모두 끝나지 않으면 교착이다. 스레드가 panic하면 그 panic을 그대로 올린다 (교착으로 가리지 않게),
     /// 서로 기다리는 곳도 30초면 그만둔다
     #[test]
-    fn agent_output_and_board_requests_at_once_do_not_lock_up() {
+    fn agent_output_and_mcp_requests_at_once_do_not_lock_up() {
         use std::time::Instant;
         const CALLS: usize = 300;
         let until = Instant::now() + Duration::from_secs(30);
@@ -2846,8 +2605,8 @@ mod tests {
         let (sink, launch) = (adapter.sink(0), adapter.spec(0).launch_id);
         let new_id = uuid::Uuid::new_v4().to_string();
         let tool = |i: usize| format!("toolu_{i:04}");
-        // 실제 claude처럼: MCP 요청은 그 도구 호출이 나온 뒤에 오고(`emitted`), 보드 도구의 결과는 MCP 답(`answered`) 뒤에 나온다.
-        // 답을 기다리는 동안에도 원본 줄과 다른 도구의 결과는 계속 나온다 (07:48에 Bash 결과 둘과 보드 요청이 같이 왔다)
+        // 실제 claude처럼: MCP 요청은 그 도구 호출이 나온 뒤에 오고(`emitted`), MCP 도구의 결과는 MCP 답(`answered`) 뒤에 나온다.
+        // 답을 기다리는 동안에도 원본 줄과 다른 도구의 결과는 계속 나온다 (07:48에 Bash 결과 둘과 MCP 요청이 같이 왔다)
         let emitted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let answered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
@@ -2861,8 +2620,8 @@ mod tests {
                 k.raw(crate::adapter::RawIo::Out(format!(r#"{{"type":"assistant","tool":"{id}"}}"#).as_bytes()));
                 k.event(EventBody::ToolCall(porchr_proto::ToolCall {
                     tool_call_id: id.clone(),
-                    title: "mcp__porchr__board_add".into(),
-                    name: Some("mcp__porchr__board_add".into()),
+                    title: "mcp__porchr__session_list".into(),
+                    name: Some("mcp__porchr__session_list".into()),
                     kind: None,
                     status: None,
                     content: vec![],
@@ -2896,39 +2655,29 @@ mod tests {
             }
         })));
 
-        // MCP 보드 요청: rpc.rs와 같이 실행 id로 지금 세션을 찾고, 도구 호출 자리에 더한다
-        let (h, key, ans) = (hub.clone(), a.id.clone(), answered);
+        // MCP 요청: rpc.rs와 같이 실행 id로 지금 세션을 찾고(`/clear` 뒤에는 새 세션), 그 세션 결과를 읽는다
+        let (h, key, ans, nid) = (hub.clone(), a.id.clone(), answered.clone(), new_id.clone());
         threads.push(("mcp", std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
             for i in (0..CALLS).step_by(5) {
                 while emitted.load(std::sync::atomic::Ordering::SeqCst) <= i {
                     waited("도구 호출");
                     std::thread::yield_now();
                 }
-                let s = h.board_target(&key, Some(&launch), porchr_proto::Lang::En).unwrap();
-                let add = BoardAddParams {
-                    session_id: key.clone(),
-                    kind: porchr_proto::BoardKind::Note,
-                    text: format!("항목 {i}"),
-                    detail: None,
-                    seq: None,
-                    tool_call_id: Some(tool(i)),
-                    by: Some("agent".into()),
-                    launch_id: Some(launch.clone()),
-                };
-                rt.block_on(h.board_add(&s, add)).unwrap();
+                let s = h.launch_target(&key, Some(&launch), porchr_proto::Lang::En).unwrap();
+                let r = h.result(&s);
+                assert!(r.session_id == key || r.session_id == nid, "{}", r.session_id);
                 ans.store(i + 1, std::sync::atomic::Ordering::SeqCst);
             }
         })));
 
-        // 보드 감시(1초마다 하는 일)와 UI 쪽 요청
+        // 설정 감시(1초마다 하는 일)와 UI 쪽 요청
         let (h, s0) = (hub.clone(), a.clone());
         threads.push(("watch", std::thread::spawn(move || {
             for _ in 0..CALLS {
-                h.refresh_boards("file");
+                h.refresh_sub_launch_modes();
                 let _ = h.list();
                 let _ = s0.info();
-                let _ = h.board_get(&s0, porchr_proto::Lang::En);
+                let _ = h.result(&s0);
             }
         })));
 
@@ -2954,10 +2703,9 @@ mod tests {
                 std::panic::resume_unwind(e);
             }
         }
-        // MCP 요청은 모두 들어갔다 (`/clear` 앞 세션과 새 세션의 보드에 나뉜다)
-        let b = hub.resolve(&new_id).unwrap();
-        let items = a.board_get().unwrap().items.len() + b.board_get().unwrap().items.len();
-        assert_eq!(items, CALLS / 5);
+        // MCP 요청은 모두 답을 받았다 (`/clear` 앞 세션과 새 세션으로 나뉜다)
+        assert_eq!(answered.load(std::sync::atomic::Ordering::SeqCst), CALLS - 4);
+        assert!(hub.resolve(&new_id).is_ok());
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
@@ -2988,30 +2736,25 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// 설정 `[board] enabled = false`: 띄울 때 MCP 서버에 `--no-board`, 묻지 않는 도구·도구 목록·안내 글에 보드가 없다 (세션 조율·흐름은
-    /// 그대로). 설정은 띄울 때마다 읽는다: 코어를 다시 띄우지 않아도 다음에 띄우는 claude부터
+    /// porchr MCP 서버: 세션 조율·흐름 도구만, 묻지 않는 도구는 읽기만 하는 목록·기다리기 (문이 켜져 있으면 main의 흐름 넘기기도).
+    /// 세션 폴더에 아무것도 만들지 않는다
     #[test]
-    fn board_off_launches_without_board_tools() {
+    fn mcp_server_launches_with_session_tools() {
         let paths = temp_paths();
         let cwd = paths.state.parent().unwrap().to_path_buf();
         std::fs::create_dir_all(&cwd).unwrap();
         let adapter = Arc::new(Captured::default());
         let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
         hub.enable_mcp("/bin/porchr".into());
-        let on = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
-        hub.prompt(&on, "첫 질문".into(), &Author::user(None)).unwrap();
+        let s = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        hub.prompt(&s, "첫 질문".into(), &Author::user(None)).unwrap();
         let m = adapter.spec(0).mcp.expect("porchr MCP 서버");
-        assert!(!m.args.iter().any(|a| a == "--no-board") && m.allowed_tools[0] == "board_read" && m.tools[0].name == "board_read");
-        std::fs::write(&paths.config, "[board]\nenabled = false\n").unwrap();
-        let off = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
-        hub.prompt(&off, "첫 질문".into(), &Author::user(None)).unwrap();
-        let m = adapter.spec(1).mcp.expect("보드를 꺼도 세션 조율·흐름 도구는 붙인다");
-        assert_eq!(m.args.last().map(String::as_str), Some("--no-board"), "{:?}", m.args);
+        assert_eq!(&m.args[..2], ["mcp", "--session"]);
         assert_eq!(m.allowed_tools, ["session_list", "session_wait", "flow_handoff"]);
         assert_eq!(m.tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"]);
         let ins = m.instructions.unwrap();
-        assert!(ins.starts_with("porchr sessions:") && ins.contains("porchr flow:") && !ins.contains("context board"), "{ins}");
-        assert!(!paths.state.join("sessions").join(&off.id).join("board.md").exists());
+        assert!(ins.starts_with("porchr sessions:") && ins.contains("porchr flow:") && !ins.contains("board"), "{ins}");
+        assert!(!paths.state.join("sessions").join(&s.id).join("board.md").exists());
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
@@ -3081,14 +2824,14 @@ mod tests {
         let raw_a = std::fs::read_to_string(a.dir().join("raw.jsonl")).unwrap();
         assert!(raw_a.lines().next().unwrap().contains(&spec.launch_id), "앞 세션 머리줄에도 실행 id");
 
-        // MCP 보드 요청: 실행 id로 그 프로세스가 지금 붙은 세션에. UI 요청은 받은 id 그대로
+        // MCP 요청: 실행 id로 그 프로세스가 지금 붙은 세션에. UI 요청은 받은 id 그대로
         let en = porchr_proto::Lang::En;
-        assert_eq!(hub.board_target(&a.id, Some(&spec.launch_id), en).unwrap().id, b.id);
-        assert_eq!(hub.board_target(&a.id, None, en).unwrap().id, a.id);
-        assert_eq!(hub.board_target(&a.id, Some("모르는 실행"), en).unwrap().id, a.id);
+        assert_eq!(hub.launch_target(&a.id, Some(&spec.launch_id), en).unwrap().id, b.id);
+        assert_eq!(hub.launch_target(&a.id, None, en).unwrap().id, a.id);
+        assert_eq!(hub.launch_target(&a.id, Some("모르는 실행"), en).unwrap().id, a.id);
         // 그 프로세스의 세션을 지우는 중이면 없는 세션이다: 띄울 때의 세션(앞 세션)에 적지 않는다
         let listed = hub.sessions.lock().unwrap().remove(&b.id).unwrap();
-        assert_eq!(hub.board_target(&a.id, Some(&spec.launch_id), en).err().map(|e| e.code), Some(code::SESSION_NOT_FOUND));
+        assert_eq!(hub.launch_target(&a.id, Some(&spec.launch_id), en).err().map(|e| e.code), Some(code::SESSION_NOT_FOUND));
         hub.sessions.lock().unwrap().insert(b.id.clone(), listed);
 
         // 새 세션의 질문은 넘어온 프로세스로 (다시 띄우지 않는다)
@@ -3101,11 +2844,11 @@ mod tests {
         hub.prompt(&a, "앞 대화로".into(), &Author::user(None)).unwrap();
         let again = adapter.spec(1);
         assert_eq!((again.agent_session_id.as_str(), again.resume), (a.id.as_str(), true));
-        assert_eq!(hub.board_target(&a.id, Some(&again.launch_id), en).unwrap().id, a.id);
+        assert_eq!(hub.launch_target(&a.id, Some(&again.launch_id), en).unwrap().id, a.id);
         // 프로세스가 끝나면 그 실행은 잊는다
         sink.exited(Some(0));
         assert!(!b.has_process());
-        assert_eq!(hub.board_target(&a.id, Some(&spec.launch_id), en).unwrap().id, a.id);
+        assert_eq!(hub.launch_target(&a.id, Some(&spec.launch_id), en).unwrap().id, a.id);
 
         // 저장: 코어가 다시 떠도 같다
         drop(hub);
@@ -3975,50 +3718,6 @@ mod tests {
     }
 
     #[test]
-    fn board_items_are_copied_from_the_session_before_clear() {
-        use porchr_proto::rpc::BoardCopyParams;
-        use porchr_proto::BoardKind;
-        let paths = temp_paths();
-        let cwd = paths.state.parent().unwrap().to_path_buf();
-        std::fs::create_dir_all(&cwd).unwrap();
-        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
-        let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
-        let b = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
-        hub.board_section_add(&a, porchr_proto::rpc::BoardSectionAddParams { session_id: a.id.clone(), name: "위험".into(), desc: Some("깨질 것".into()), by: None }).unwrap();
-        let op = |kind: BoardKind, text: &str, seq: Option<u64>| a.board_apply(Op::Add { kind, text: text.into(), detail: Some("까닭".into()), seq }).unwrap().unwrap().0;
-        let d = op(BoardKind::Decision, "검색은 trigram", Some(12));
-        let r = op(BoardKind::Custom("위험".into()), "느릴 수 있다", None);
-        let t = op(BoardKind::Todo, "시험 더하기", Some(30));
-        a.board_apply(Op::Update { id: t.id.clone(), kind: None, text: None, detail: None, done: Some(true), seq: None }).unwrap().unwrap();
-        let copy = |ids: Vec<String>| hub.board_copy(&b, BoardCopyParams { session_id: b.id.clone(), from_session_id: a.id.clone(), ids, by: Some("porchr-ui".into()) });
-        let res = copy(vec![d.id.clone(), r.id.clone(), t.id.clone()]).unwrap();
-        assert_eq!(res.items.len(), 3);
-        let got = b.board_get().unwrap();
-        let find = |text: &str| got.items.iter().find(|i| i.text == text).cloned().unwrap();
-        let dd = find("검색은 trigram");
-        assert_eq!((dd.kind, dd.seq, dd.seq_session.as_deref(), dd.detail.as_deref()), (BoardKind::Decision, Some(12), Some(a.id.as_str()), Some("까닭")));
-        let rr = find("느릴 수 있다");
-        assert_eq!((rr.seq, rr.seq_session.clone()), (None, None), "원래 메시지가 없으면 세션도 없다");
-        assert_eq!(got.section(&BoardKind::Custom("위험".into())).and_then(|s| s.desc).as_deref(), Some("깨질 것"), "앞 세션의 세션 칸을 만든다");
-        assert!(find("시험 더하기").done, "끝 표시도 옮긴다");
-        assert!(std::fs::read_to_string(b.board_path()).unwrap().contains(&format!("seq:12 session:{}", a.id)));
-        // 다시 복사하면 건너뛴다
-        let again = copy(vec![d.id.clone()]).unwrap();
-        assert_eq!((again.items.len(), again.skipped), (0, vec![d.id.clone()]));
-        // 이미 다른 세션을 가리키는 항목은 그 세션 그대로 (b → c)
-        let c = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
-        let res = hub.board_copy(&c, BoardCopyParams { session_id: c.id.clone(), from_session_id: b.id.clone(), ids: vec![dd.id.clone()], by: None }).unwrap();
-        assert_eq!(res.items[0].seq_session.as_deref(), Some(a.id.as_str()));
-        // 되돌려 a로 복사하면 a 자신의 메시지다: 다른 세션 표시가 없다
-        let res = hub.board_copy(&a, BoardCopyParams { session_id: a.id.clone(), from_session_id: c.id.clone(), ids: vec![res.items[0].id.clone()], by: None }).unwrap();
-        assert_eq!(res.skipped.len(), 1, "a에 이미 같은 항목이 있다");
-        assert_eq!(copy(vec!["b99".into()]).unwrap_err().code, code::BOARD_ITEM_NOT_FOUND);
-        assert_eq!(hub.board_copy(&a, BoardCopyParams { session_id: a.id.clone(), from_session_id: a.id.clone(), ids: vec![], by: None }).unwrap_err().code, code::INVALID_PARAMS);
-        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
-    }
-
-    /// 두 연결이 같은 세션에 동시에 질문해도 CLI는 한 번만 띄운다 (실행 머리줄도 하나, 나중 질문은 "턴이 도는 중")
-    #[test]
     fn concurrent_prompts_spawn_once() {
         let paths = temp_paths();
         let cwd = paths.state.parent().unwrap().to_path_buf();
@@ -4658,7 +4357,6 @@ mod tests {
             changes: broadcast::channel(8).0,
             commands: Arc::new(CommandCache::memory()),
             usage: Arc::new(UsageStore::memory()),
-            board_sections: Default::default(),
             spec_defaults: Default::default(),
             launch_modes: Default::default(),
             agents: Arc::new(crate::agents::AgentStatuses::memory(Arc::new(crate::spec::ModelCache::memory()))),
@@ -4756,7 +4454,6 @@ mod tests {
                 session_id: "gone".into(),
                 kind: SearchKind::Agent,
                 seq: Some(i),
-                board_item_id: None,
                 ts: u64::MAX / 2,
                 parent_tool_call_id: None,
                 text: "지운 세션의 보드".into(),
@@ -4806,7 +4503,6 @@ mod tests {
             session_id: "gone".into(),
             kind: porchr_proto::rpc::SearchKind::Agent,
             seq: Some(1),
-            board_item_id: None,
             ts: 0,
             parent_tool_call_id: None,
             text: "다시 만들기 전의 글".into(),
@@ -4817,113 +4513,23 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    const BOARD_MD: &str = "# 맥락 보드\n\n## 결정\n\n- 손으로 쓴 결정 <!-- b1 seq:1 -->\n  자세히 쓴 까닭\n";
-
+    /// 맥락 보드는 없앴다: 세션 폴더에 남은 옛 `board.md`는 읽지도 고치지도 않는다 (검색 색인에도 넣지 않는다)
     #[test]
-    fn core_start_reads_boards_into_the_search_index() {
+    fn an_old_board_md_is_left_alone() {
         let paths = temp_paths();
         session_with_turn(&paths, "aaaa1111", "질문");
-        let board = paths.sessions_dir().join("aaaa1111").join(crate::board::FILE_NAME);
-        std::fs::write(&board, BOARD_MD).unwrap();
+        let board = paths.sessions_dir().join("aaaa1111").join("board.md");
+        let md = "# 맥락 보드\n\n## 결정\n\n- 손으로 쓴 결정 <!-- b1 seq:1 -->\n  자세히 쓴 까닭\n";
+        std::fs::write(&board, md).unwrap();
         let idx = Arc::new(MemIndex::default());
         let hub = Hub::load(paths.clone(), vec![], idx.clone()).unwrap();
         hub.catch_up_search();
-        assert_eq!(found(&idx, "까닭"), ["aaaa1111"]);
-        assert_eq!(std::fs::read_to_string(&board).unwrap(), BOARD_MD, "색인에 넣으려고 board.md를 고쳐 쓰지 않는다");
-        // reindex도 보드를 넣는다
+        assert_eq!(found(&idx, "질문"), ["aaaa1111"]);
+        assert!(found(&idx, "까닭").is_empty());
         idx.clear_docs().unwrap();
         reindex(&paths, idx.clone()).unwrap();
-        assert_eq!(found(&idx, "손으로"), ["aaaa1111"]);
-        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
-    }
-
-    #[tokio::test]
-    async fn board_changes_are_searchable_at_once() {
-        let paths = temp_paths();
-        session_with_turn(&paths, "aaaa1111", "질문");
-        let idx = Arc::new(MemIndex::default());
-        let hub = Hub::load(paths.clone(), vec![], idx.clone()).unwrap();
-        let s = hub.resolve("aaaa1111").unwrap();
-        let add = BoardAddParams {
-            session_id: s.id.clone(),
-            kind: porchr_proto::BoardKind::Decision,
-            text: "검색은 trigram".into(),
-            detail: None,
-            seq: None,
-            tool_call_id: None,
-            by: None,
-            launch_id: None,
-        };
-        let item = hub.board_add(&s, add).await.unwrap();
-        assert_eq!(found(&idx, "trigram"), ["aaaa1111"]);
-        hub.board_remove(&s, BoardRemoveParams { session_id: s.id.clone(), id: item.id, by: None, launch_id: None }).unwrap();
-        assert!(found(&idx, "trigram").is_empty(), "지운 항목은 찾지 않는다");
-        // 밖에서 board.md를 고치면 보드 감시가 다시 읽는다: 그 길도 같은 곳을 지난다
-        std::fs::write(s.board_path(), BOARD_MD).unwrap();
-        let board = s.refresh_board_if_loaded().expect("다시 읽었다");
-        hub.board_changed(&s, board, "file");
-        assert_eq!(found(&idx, "까닭"), ["aaaa1111"]);
-        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
-    }
-
-    #[tokio::test]
-    async fn board_index_follows_the_board_now_not_an_older_snapshot() {
-        let paths = temp_paths();
-        session_with_turn(&paths, "aaaa1111", "질문");
-        let idx = Arc::new(MemIndex::default());
-        let hub = Hub::load(paths.clone(), vec![], idx.clone()).unwrap();
-        let s = hub.resolve("aaaa1111").unwrap();
-        let add = |text: &str| BoardAddParams {
-            session_id: s.id.clone(),
-            kind: porchr_proto::BoardKind::Note,
-            text: text.into(),
-            detail: None,
-            seq: None,
-            tool_call_id: None,
-            by: None,
-            launch_id: None,
-        };
-        hub.board_add(&s, add("먼저 더한 항목")).await.unwrap();
-        let older = s.board_get().unwrap();
-        hub.board_add(&s, add("나중 더한 항목")).await.unwrap();
-        // 두 보드 고치기가 고친 차례와 다르게 색인에 닿았다 (먼저 고친 쪽이 늦게 닿음)
-        hub.board_changed(&s, older, "client");
-        assert_eq!(found(&idx, "나중"), ["aaaa1111"], "늦게 닿은 옛 보드가 새 항목을 덮지 않는다");
-        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn editing_a_board_that_was_never_opened_is_searchable() {
-        let paths = temp_paths();
-        session_with_turn(&paths, "aaaa1111", "질문");
-        let idx = Arc::new(MemIndex::default());
-        let hub = Hub::load(paths.clone(), vec![], idx.clone()).unwrap();
-        hub.catch_up_search();
-        // 코어가 뜬 뒤 아무도 열지 않은 보드를 nvim으로 고쳤다
-        let board = paths.sessions_dir().join("aaaa1111").join(crate::board::FILE_NAME);
-        std::fs::write(&board, BOARD_MD).unwrap();
-        hub.refresh_boards("file");
-        assert_eq!(found(&idx, "까닭"), ["aaaa1111"]);
-        assert_eq!(std::fs::read_to_string(&board).unwrap(), BOARD_MD, "읽기만 한다");
-        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn reindex_goes_on_when_one_board_cannot_be_read() {
-        use std::os::unix::fs::PermissionsExt;
-        let paths = temp_paths();
-        session_with_turn(&paths, "aaaa1111", "첫 세션 글");
-        session_with_turn(&paths, "bbbb2222", "둘째 세션 글");
-        let bad = paths.sessions_dir().join("aaaa1111").join(crate::board::FILE_NAME);
-        std::fs::write(&bad, BOARD_MD).unwrap();
-        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let idx = Arc::new(MemIndex::default());
-        let n = reindex(&paths, idx.clone());
-        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(n.unwrap(), 2, "읽지 못한 보드가 있어도 끝까지 간다");
-        let mut sessions = found(&idx, "세션 글");
-        sessions.sort();
-        assert_eq!(sessions, ["aaaa1111", "bbbb2222"], "그 세션의 메시지도 넣는다");
+        assert!(found(&idx, "까닭").is_empty());
+        assert_eq!(std::fs::read_to_string(&board).unwrap(), md, "그대로 남는다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

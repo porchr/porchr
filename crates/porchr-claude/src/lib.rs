@@ -9,7 +9,7 @@
 //!   (턴이 도는 중이면 그 턴이 끝난 뒤, 다음 질문보다 먼저: 모델은 턴 중에 보내면 그 턴의 다음 API 호출부터 바뀐다)
 //! - `--prompt-suggestions true` (설정 `[claude] prompt_suggestions`, 기본 켬): 턴 끝에 `prompt_suggestion`(다음 질문 짐작)이 온다
 //! - 띄우자마자 제어 요청 `initialize`를 보내 슬래시 명령의 설명·인자 힌트·별칭을 받는다 (`init`에는 이름만 온다)
-//! - porchr MCP 서버(맥락 보드): `--mcp-config <인라인 JSON>`으로 붙이고 그 도구는 `--allowedTools`로 묻지 않게 한다.
+//! - porchr MCP 서버(세션 조율·흐름): `--mcp-config <인라인 JSON>`으로 붙이고 읽기만 하는 도구는 `--allowedTools`로 묻지 않게 한다.
 //!   로컬 stdio 서버라 claude가 첫 턴 전에 기다려 붙인다 (실제 claude로 확인했다)
 //! - 띄운 뒤 1·3·8초에 제어 요청 `mcp_status`를 보내 MCP 연결 상태를 고친다 (`init`은 턴을 시작할 때만 와서 첫 턴의 pending이 남는다)
 //! - 띄우자마자, 그리고 `/effort`·`/model` 질문 뒤 턴 끝 둘(먼저 끝나는 것이 Claude Code가 스스로 연 턴일 수 있다)과 `init`의 모델이 바뀌면 제어 요청 `get_settings`를 보내
@@ -526,9 +526,9 @@ mod tests {
             name: "porchr".into(),
             command: "/bin/porchr".into(),
             args: vec!["mcp".into(), "--session".into(), "s1".into()],
-            allowed_tools: vec!["board_read".into(), "board_add".into()],
+            allowed_tools: vec!["session_list".into(), "session_wait".into()],
             instructions: Some("안내 글".into()),
-            tools: vec![porchr_proto::LaunchMcpTool { name: "board_read".into(), description: "읽는다".into(), input_schema: None }],
+            tools: vec![porchr_proto::LaunchMcpTool { name: "session_list".into(), description: "목록".into(), input_schema: None }],
         }
     }
 
@@ -646,7 +646,7 @@ mod tests {
         let cfg: serde_json::Value = serde_json::from_str(&g[0].args[1]).unwrap();
         assert_eq!(cfg, serde_json::json!({"mcpServers": {"porchr": {"type": "stdio", "command": "/bin/porchr", "args": ["mcp", "--session", "s1"]}}}));
         assert_eq!(g[1].group, "allowed_tools");
-        assert_eq!(g[1].args, ["--allowedTools", "mcp__porchr__board_read,mcp__porchr__board_add"]);
+        assert_eq!(g[1].args, ["--allowedTools", "mcp__porchr__session_list,mcp__porchr__session_wait"]);
     }
 
     #[test]

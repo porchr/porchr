@@ -74,47 +74,12 @@ pub fn describe(name: &str, input: &Value, cwd: &Path) -> ToolDesc {
             let first = input["questions"].as_array().and_then(|q| q.first()).and_then(|q| s(q, "question")).unwrap_or("");
             (t!("claude.tool_question", question = short(first)).into_owned(), ToolKind::Other, vec![], vec![])
         }
-        n if n.starts_with("mcp__porchr__board_") => (board_title(&n["mcp__porchr__".len()..], input), ToolKind::Think, vec![], vec![]),
         n if n.starts_with("mcp__porchr__session_") => (session_title(&n["mcp__porchr__".len()..], input, porchr_core::lang::current()), ToolKind::Other, vec![], vec![]),
         "mcp__porchr__flow_handoff" => (flow_title(input, porchr_core::lang::current()), ToolKind::Other, vec![], vec![]),
         _ => (name.into(), ToolKind::Other, vec![], vec![]),
     };
     let locations = if path.is_empty() { vec![] } else { locations };
     ToolDesc { title: short(&title), kind, locations, content }
-}
-
-/// porchr 맥락 보드 도구의 제목: `보드 + 결정: 글`, `보드 b3 → 결정: 글`, `보드 b3 끝`, `보드 - b3`, `보드 읽기`.
-/// 글 언어(설정 `lang`)로 쓴다. Claude가 읽는 글이 아니라 사람이 보는 도구 제목이다
-fn board_title(tool: &str, input: &Value) -> String {
-    board_title_in(tool, input, porchr_core::lang::current())
-}
-
-fn board_title_in(tool: &str, input: &Value, lang: porchr_core::lang::Lang) -> String {
-    let loc = lang.code();
-    // 기본 넷은 칸 제목(결정 …), 사용자 칸은 그 이름
-    let kind = |v: &Value| s(v, "kind").filter(|k| !k.trim().is_empty()).map(|k| porchr_proto::BoardKind::from_name(k).title(lang).to_string());
-    let id = s(input, "id").unwrap_or("?");
-    match tool {
-        "board_read" => t!("claude.board_read", locale = loc).into_owned(),
-        "board_add" => t!("claude.board_add", locale = loc, kind = kind(input).unwrap_or_else(|| "?".into()), text = short(s(input, "text").unwrap_or(""))).into_owned(),
-        "board_update" => {
-            let mut t = t!("claude.board_item", locale = loc, id = id).into_owned();
-            if let Some(k) = kind(input) {
-                t.push_str(&format!(" → {k}"));
-            }
-            match input.get("done").and_then(Value::as_bool) {
-                Some(true) => t.push_str(&t!("claude.board_done", locale = loc)),
-                Some(false) => t.push_str(&t!("claude.board_reopen", locale = loc)),
-                None => {}
-            }
-            if let Some(text) = s(input, "text") {
-                t.push_str(&format!(": {}", short(text)));
-            }
-            t
-        }
-        "board_remove" => t!("claude.board_remove", locale = loc, id = id).into_owned(),
-        other => t!("claude.board_item", locale = loc, id = other).into_owned(),
-    }
 }
 
 /// porchr 세션 조율 도구의 제목: `sub 띄우기: 글`, `세션 1a2b3c4d에 보내기: 글`, `세션 2개 기다리기`, `세션 목록`.
@@ -200,16 +165,11 @@ mod tests {
     }
 
     #[test]
-    fn board_tools_have_short_titles() {
-        porchr_core::lang::pin(porchr_core::lang::Lang::Ko);
+    fn other_mcp_tools_keep_their_name() {
         let d = |n: &str, i: Value| describe(n, &i, Path::new("/w"));
-        assert_eq!(d("mcp__porchr__board_add", json!({"kind": "decision", "text": "시험은 pytest로"})).title, "보드 + 결정: 시험은 pytest로");
-        assert_eq!(d("mcp__porchr__board_update", json!({"id": "b2", "kind": "decision", "text": "정했다"})).title, "보드 b2 → 결정: 정했다");
-        assert_eq!(d("mcp__porchr__board_update", json!({"id": "b3", "done": true})).title, "보드 b3 끝");
-        assert_eq!(d("mcp__porchr__board_remove", json!({"id": "b3"})).title, "보드 - b3");
-        assert_eq!(d("mcp__porchr__board_read", json!({})).title, "보드 읽기");
-        assert_eq!(d("mcp__porchr__board_read", json!({})).kind, ToolKind::Think);
         assert_eq!(d("mcp__other__x", json!({})).title, "mcp__other__x");
+        // 지운 맥락 보드 도구 (옛 기록을 다시 읽을 때)도 다른 MCP 도구처럼 이름 그대로
+        assert_eq!(d("mcp__porchr__board_add", json!({"kind": "decision", "text": "x"})).title, "mcp__porchr__board_add");
     }
 
     #[test]
@@ -225,19 +185,6 @@ mod tests {
         assert_eq!(flow_title(&json!({"report": "\n# 요청 파악 보고\n- 목표"}), Lang::Ko), "흐름 넘기기: # 요청 파악 보고");
         assert_eq!(flow_title(&json!({"report": "보고", "next_step": "설계"}), Lang::Ko), "흐름 넘기기 → 설계: 보고");
         assert_eq!(flow_title(&json!({"report": "report"}), Lang::En), "Hand off flow step: report");
-    }
-
-    #[test]
-    fn board_tool_titles_follow_the_text_language() {
-        use porchr_core::lang::Lang;
-        let t = |n: &str, i: Value| board_title_in(n, &i, Lang::En);
-        assert_eq!(t("board_add", json!({"kind": "decision", "text": "시험은 pytest로"})), "Board + Decisions: 시험은 pytest로", "항목 글은 그대로");
-        assert_eq!(t("board_update", json!({"id": "b2", "kind": "todo", "done": true})), "Board b2 → To do done");
-        assert_eq!(t("board_update", json!({"id": "b2", "done": false})), "Board b2 reopened");
-        assert_eq!(t("board_remove", json!({"id": "b3"})), "Board - b3");
-        assert_eq!(t("board_read", json!({})), "Read board");
-        assert_eq!(t("board_add", json!({"kind": "요구사항", "text": "x"})), "Board + 요구사항: x", "사용자 칸은 그 이름");
-        assert_eq!(board_title_in("board_read", &json!({}), Lang::Ko), "보드 읽기");
     }
 
     #[test]

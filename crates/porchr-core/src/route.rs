@@ -2,7 +2,7 @@
 //!
 //! 에이전트가 새 대화를 열면(Claude `/clear`: 턴 끝의 대화 id가 바뀐다) 코어가 그 턴 끝에서 세션을 가르고([`crate::hub::Hub::split`]),
 //! 이것이 가리키는 세션을 새 세션으로 바꾼다. 그 뒤의 원본 줄·이벤트는 새 세션 폴더에 간다 (한 줄이 두 파일에 나뉘지 않는다).
-//! porchr MCP 서버는 띄울 때의 세션 id를 들고 있으니, 코어는 MCP 보드 요청을 이 실행 id(`launchId`)로 찾아 지금 세션에 보낸다
+//! porchr MCP 서버는 띄울 때의 세션 id를 들고 있으니, 코어는 MCP 요청을 이 실행 id(`launchId`)로 찾아 지금 세션에 보낸다
 
 use crate::adapter::{AgentSink, RawIo, UsageLimitHit};
 use crate::domain::pair;

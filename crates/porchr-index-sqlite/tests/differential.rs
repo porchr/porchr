@@ -58,8 +58,8 @@ fn user_events() -> Vec<(String, Vec<Event>)> {
     out
 }
 
-/// 세션마다 메시지 문서 + 보드 문서 하나 (seq 없는 것, 같은 시각)
-fn corpus() -> Vec<(String, Vec<SearchDoc>, Vec<SearchDoc>)> {
+/// 세션마다 메시지 문서
+fn corpus() -> Vec<(String, Vec<SearchDoc>)> {
     let dir = PathBuf::from(format!("{}/../../fixtures/claude", env!("CARGO_MANIFEST_DIR")));
     let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "jsonl")).collect();
     paths.sort();
@@ -70,19 +70,7 @@ fn corpus() -> Vec<(String, Vec<SearchDoc>, Vec<SearchDoc>)> {
         .into_iter()
         .map(|(id, events)| {
             let docs = message_docs(&events);
-            let board: Vec<SearchDoc> = docs
-                .iter()
-                .find(|d| d.kind == SearchKind::Agent)
-                .map(|d| SearchDoc {
-                    kind: SearchKind::Board,
-                    seq: None,
-                    board_item_id: Some("b1".into()),
-                    text: d.text.chars().take(100).collect(),
-                    ..d.clone()
-                })
-                .into_iter()
-                .collect();
-            (id, docs, board)
+            (id, docs)
         })
         .collect()
 }
@@ -156,11 +144,9 @@ fn sqlite_search_finds_exactly_what_a_full_scan_finds() {
     let idx = SqliteIndex::open_in_memory().unwrap();
     let search = idx.search();
     let mut all = Vec::new();
-    for (id, docs, board) in &corpus {
+    for (id, docs) in &corpus {
         search.put_messages(id, docs, docs.last().and_then(|d| d.seq).unwrap_or(0)).unwrap();
-        search.put_board(id, board).unwrap();
         all.extend(docs.iter().cloned());
-        all.extend(board.iter().cloned());
     }
     assert!(all.len() > 50, "기록이 너무 적다: {}", all.len());
     let ids: Vec<String> = corpus.iter().map(|c| c.0.clone()).collect();
@@ -171,12 +157,12 @@ fn sqlite_search_finds_exactly_what_a_full_scan_finds() {
         let q = SearchQuery {
             terms,
             sessions: (i % 4 == 1).then(|| ids.iter().step_by(2).cloned().collect()),
-            kinds: if i % 4 == 2 { vec![SearchKind::Agent, SearchKind::Tool, SearchKind::Board] } else { vec![] },
+            kinds: if i % 4 == 2 { vec![SearchKind::Agent, SearchKind::Tool, SearchKind::Output] } else { vec![] },
             limit: if i % 4 == 3 { 5 } else { 200 },
         };
         let want = reference(&all, &q);
         let got = search.query(&q).unwrap();
-        let key = |d: &SearchDoc| format!("{}:{:?}:{:?}", d.session_id, d.seq, d.board_item_id);
+        let key = |d: &SearchDoc| format!("{}:{:?}", d.session_id, d.seq);
         assert_eq!(got.iter().map(key).collect::<Vec<_>>(), want.iter().map(key).collect::<Vec<_>>(), "검색어 {text:?} ({q:?})");
         assert_eq!(got, want, "검색어 {text:?}: 문서가 넣은 그대로여야 한다");
         checked += 1;
@@ -195,11 +181,9 @@ fn sqlite_pages_without_terms_like_a_full_scan() {
     let idx = SqliteIndex::open_in_memory().unwrap();
     let search = idx.search();
     let mut all = Vec::new();
-    for (id, docs, board) in &corpus {
+    for (id, docs) in &corpus {
         search.put_messages(id, docs, docs.last().and_then(|d| d.seq).unwrap_or(0)).unwrap();
-        search.put_board(id, board).unwrap();
         all.extend(docs.iter().cloned());
-        all.extend(board.iter().cloned());
     }
     let ids: Vec<String> = corpus.iter().map(|c| c.0.clone()).collect();
     // SQLite는 고른 세션이 많으면 종류·시각 색인을 훑고 적으면 세션마다 찾는다: 두 길 모두 (세션 17개 가운데 9개, 2개, 1개)

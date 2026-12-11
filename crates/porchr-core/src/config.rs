@@ -34,11 +34,6 @@
 //! # 하루 넘게 쓰지 않은 원본은 늘 압축한다 (raw.NNNN.jsonl.zst). events.jsonl·session.json은 지우지 않는다
 //! # raw_keep_days = 90
 //!
-//! [board]
-//! # 모든 세션의 맥락 보드에 더하는 칸 (기본 넷 뒤에). desc는 Claude에게 언제 쓰는 칸인지 알려 준다.
-//! # 고치면 코어를 다시 띄우지 않아도 1초쯤 뒤 열린 보드에 보인다
-//! # sections = [{ name = "요구사항", desc = "사용자가 요구한 기능·조건" }, { name = "위험" }]
-//!
 //! [orchestration]
 //! # 세션 사이의 조율. 고치면 다음 요청부터 따른다 (코어를 다시 띄우지 않아도 된다)
 //! # 다른 세션의 에이전트가 session_send로 보낸 글을 받나: "accept"(기본) | "refuse" (모든 세션). 사용자의 porchr send,
@@ -75,8 +70,6 @@ pub struct Config {
     #[serde(default)]
     pub claude: ClaudeConfig,
     #[serde(default)]
-    pub board: BoardConfig,
-    #[serde(default)]
     pub store: StoreConfig,
     #[serde(default)]
     pub orchestration: OrchestrationConfig,
@@ -104,22 +97,6 @@ pub struct ClaudeConfig {
     /// 빼는 환경 변수라도 claude에 넘길 이름
     #[serde(default)]
     pub pass_env: Vec<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BoardConfig {
-    /// 에이전트에 맥락 보드를 주나 (기본 켬). 끄면 claude를 띄울 때 보드 도구 넷과 보드 안내 글을 뺀다. 띄울 때마다 읽는다
-    pub enabled: Option<bool>,
-    #[serde(default)]
-    pub sections: Vec<crate::board::SectionDef>,
-}
-
-impl BoardConfig {
-    /// 에이전트에 맥락 보드를 주나 (기본 켬)
-    pub fn enabled(&self) -> bool {
-        self.enabled.unwrap_or(true)
-    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -237,12 +214,8 @@ mod tests {
         let c: Config = toml::from_str("[claude]\ndefault_model = \"sonnet\"\ndefault_effort = \"high\"\n").unwrap();
         assert_eq!((c.claude.default_model.as_deref(), c.claude.default_effort.as_deref()), (Some("sonnet"), Some("high")));
         assert!(toml::from_str::<Config>("[claude]\nmodel = \"sonnet\"\n").is_err(), "칸 이름이 틀리면 설정 전체를 읽지 않는다");
-        let c: Config = toml::from_str("[board]\nsections = [{ name = \"요구사항\", desc = \"요구한 것\" }, { name = \"위험\" }]\n").unwrap();
-        assert_eq!(c.board.sections.len(), 2);
-        assert_eq!(c.board.sections[0].desc.as_deref(), Some("요구한 것"));
-        assert!(c.board.enabled() && toml::from_str::<Config>("").unwrap().board.enabled(), "맥락 보드는 기본 켬");
-        assert!(!toml::from_str::<Config>("[board]\nenabled = false\n").unwrap().board.enabled());
-        assert!(toml::from_str::<Config>("[board]\nenable = false\n").is_err());
+        // 맥락 보드는 없앴다: [board]는 받아들이지 않는다 (모르는 설정이라 설정 전체를 읽지 않는다)
+        assert!(toml::from_str::<Config>("[board]\nenabled = false\n").is_err());
         assert_eq!(toml::from_str::<Config>("").unwrap().store.raw_keep_days, None, "기본은 지우지 않는다");
         assert_eq!(toml::from_str::<Config>("[store]\nraw_keep_days = 90\n").unwrap().store.raw_keep_days, Some(90));
         assert!(toml::from_str::<Config>("[store]\nraw_keep_day = 90\n").is_err());

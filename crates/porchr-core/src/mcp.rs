@@ -1,15 +1,12 @@
-//! porchr MCP 서버: `porchr mcp --session <id> --socket <코어 소켓> [--launch <실행 id>] [--sub] [--no-board]`.
+//! porchr MCP 서버: `porchr mcp --session <id> --socket <코어 소켓> [--launch <실행 id>] [--sub]`.
 //! 요청마다 `launchId`(이 서버를 띄운 에이전트 프로세스의 실행 id)를 싣는다: `/clear`로 그 프로세스가 새 세션에 넘어가면 코어가
 //! 그 세션으로 본다
 //!
-//! 코어가 에이전트를 띄울 때 `--mcp-config`로 붙인다 (stdio, 한 줄에 JSON-RPC 메시지 하나). 도구는 둘로 나뉜다:
-//! - 맥락 보드 넷 (`board_*`): 코어 소켓의 `board.*`로 보드를 고친다. 도구 호출 id(`_meta."claudecode/toolUseId"`)를
-//!   넘겨서 코어가 그 도구 호출 자리를 항목의 원래 메시지로 붙인다
+//! 코어가 에이전트를 띄울 때 `--mcp-config`로 붙인다 (stdio, 한 줄에 JSON-RPC 메시지 하나). 도구:
 //! - 세션 조율 넷 (`session_*`): 목록 · sub 띄우기(main만, sub에는 내놓지 않는다: `--sub`) · 보내기 · 기다리기
-//! - 맥락 보드를 껐으면(설정 `[board] enabled = false` → `--no-board`) 보드 넷과 보드 안내 글이 없다. 불러도 보드를 고치지 않고 도구 오류다
 //! - 흐름 넘기기 (`flow_handoff`): main만. 사용자의 문이 켜져 있으면 답이 올 때까지 코어에 짧게 나눠 묻고 진행 알림을 보낸다
 //!
-//! 요청은 같이 다룬다: 오래 기다리는 `session_wait`가 보드 도구를 막지 않는다. `notifications/cancelled`가 오면 그 요청을 멈추고
+//! 요청은 같이 다룬다: 오래 기다리는 `session_wait`가 다른 도구를 막지 않는다. `notifications/cancelled`가 오면 그 요청을 멈추고
 //! 답하지 않는다. `session_wait`는 코어에 짧게 나눠 묻고, 그 사이 요청에 `progressToken`이 있으면 진행 알림을 보낸다 (Claude Code는
 //! stdio 서버가 30분 동안 답도 진행 알림도 없으면 끊는다. 2.1.322는 tools/call에 progressToken을 넣고 진행 알림마다 그 감시를 다시 건다).
 //! 포트를 열지 않는다.
@@ -17,8 +14,8 @@
 use anyhow::Result;
 use porchr_client::client::Client;
 use porchr_client::paths::Paths;
-use porchr_proto::rpc::{method, BoardItemResult, BoardResult, FlowGetResult, FlowHandoffResult, HandoffStatus, MessageSendResult, MessageStatus, SessionResult, SpawnResult, TurnEnd, TurnResult, WaitResult};
-use porchr_proto::{BoardKind, BoardSection, FlowTemplateStep, SessionInfo};
+use porchr_proto::rpc::{method, FlowGetResult, FlowHandoffResult, HandoffStatus, MessageSendResult, MessageStatus, SessionResult, SpawnResult, TurnEnd, TurnResult, WaitResult};
+use porchr_proto::{FlowTemplateStep, SessionInfo};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -26,25 +23,22 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-/// MCP 서버 이름. Claude에서 도구 이름은 `mcp__porchr__board_add` 같은 모양이 된다
+/// MCP 서버 이름. Claude에서 도구 이름은 `mcp__porchr__session_list` 같은 모양이 된다
 pub const SERVER_NAME: &str = "porchr";
-
-/// 맥락 보드 도구 (권한을 묻지 않게 넘긴다, porchr 자기 보드만 고치는 예외)
-pub const TOOLS: [&str; 4] = ["board_read", "board_add", "board_update", "board_remove"];
 
 /// 세션 조율 도구. sub에는 `session_spawn`이 없다
 pub const SESSION_TOOLS: [&str; 4] = ["session_list", "session_spawn", "session_send", "session_wait"];
 
-/// 권한을 묻지 않는 도구: 보드 넷과 읽기만 하는 목록·기다리기. 띄우기·보내기는 사용자의 권한 모드가 정한다
-pub const ALLOWED_TOOLS: [&str; 6] = ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_wait"];
+/// 권한을 묻지 않는 도구: 읽기만 하는 목록·기다리기. 띄우기·보내기는 사용자의 권한 모드가 정한다
+pub const ALLOWED_TOOLS: [&str; 2] = ["session_list", "session_wait"];
 
 /// 흐름 넘기기 도구 (main만)
 pub const FLOW_TOOL: &str = "flow_handoff";
 
 /// 권한을 묻지 않는 도구 (claude를 띄울 때): [`ALLOWED_TOOLS`]에, 사용자의 문이 켜져 있으면 main의 `flow_handoff`
-/// (그 승인이 곧 사용자의 답이다. 문을 껐으면 사용자의 권한 모드를 따른다). 보드를 껐으면 보드 넷은 없다
-pub fn allowed_tools(sub: bool, gate: bool, board: bool) -> Vec<&'static str> {
-    let mut v: Vec<&'static str> = ALLOWED_TOOLS.into_iter().filter(|t| board || !TOOLS.contains(t)).collect();
+/// (그 승인이 곧 사용자의 답이다. 문을 껐으면 사용자의 권한 모드를 따른다)
+pub fn allowed_tools(sub: bool, gate: bool) -> Vec<&'static str> {
+    let mut v: Vec<&'static str> = ALLOWED_TOOLS.to_vec();
     if !sub && gate {
         v.push(FLOW_TOOL);
     }
@@ -68,9 +62,6 @@ impl FlowGuide {
     }
 }
 
-/// 보드를 끈 서버에 보드 도구를 부르면 (도구 목록에 없으니 보통은 오지 않는다)
-const BOARD_OFF: &str = "The context board is turned off: the user turned it off in the porchr config ([board] enabled = false). Do not use the board tools.";
-
 /// `session_wait`의 기본·가장 긴 기다림 (초). 한 번의 도구 호출이 이보다 길면 다시 부르게 한다
 pub const WAIT_DEFAULT_SECS: u64 = 600;
 pub const WAIT_MAX_SECS: u64 = 1500;
@@ -81,25 +72,9 @@ const WAIT_CHUNK: Duration = Duration::from_secs(20);
 /// 아는 MCP 프로토콜 버전. 에이전트가 이 중 하나를 달라고 하면 그것으로, 아니면 맨 앞 것으로 답한다
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-/// 서버 안내 (에이전트의 맥락에 들어간다).
-/// Claude에게 가는 글은 번역하지 않고 영어 하나다. 항목은 대화의 언어로 적게 한다
-pub const INSTRUCTIONS: &str = "porchr context board: the place that collects this session's key context (what was decided, what the user has to decide, \
-what is left to do, what was learned). The user sees the board in a pane next to the conversation, and choosing an item jumps to the place in the \
-conversation where it was written. However long the conversation gets, the board alone should be enough.
-- Sections (kind): decision = decided with the user, question = for the user to decide (asked or to be asked), todo = remaining work, \
-note = a fact worth knowing later. The user can add sections (\"user sections\" below; sections added later show up in board_read). \
-For a user section, put its name in kind. Do not create new sections
-- When to write: when something is decided, decision; when you ask the user to decide something, question; when work remains, todo; \
-when you learn an important fact, note. When a question is decided, change its kind to decision with board_update and rewrite the text as what was decided. \
-Mark finished todos done=true
-- Only important things, one short line each. Write items in the language of the conversation with the user. Put longer text in detail. \
-Do not record minor progress (use TodoWrite for task lists within a turn)
-- After resuming or compacting, or whenever you are unsure what the board holds, read it first with board_read. The user edits the board too
-- Tools: mcp__porchr__board_read, mcp__porchr__board_add, mcp__porchr__board_update, mcp__porchr__board_remove (they never ask for permission)";
-
-/// 세션 조율 안내: main 세션
+/// 세션 조율 안내: main 세션. Claude에게 가는 글은 번역하지 않고 영어 하나다
 const SESSIONS_MAIN: &str = "porchr sessions: the user runs several porchr sessions side by side. Each one is an agent session the user can open, \
-answer and steer, with its own conversation, board and record. Work with other porchr sessions only through the session tools below: porchr records \
+answer and steer, with its own conversation and record. Work with other porchr sessions only through the session tools below: porchr records \
 what is sent and shows it to the user. For porchr sessions, do not use Claude Code's own ListAgents or SendMessage (the user does not see those messages in porchr).
 - session_list: the porchr sessions (id, main or sub, state, folder, title). Read only
 - session_spawn: start a sub session under this main session (this folder or a folder below it, this session's permission mode) with a first message. \
@@ -174,116 +149,41 @@ After the handoff is approved, end your turn without more work.
     )
 }
 
-fn kind_schema() -> Value {
-    json!({
-        "type": "string",
-        "description": "decision = decided, question = for the user to decide, todo = to do, note = learned, or the name of a user section (shown by board_read)"
-    })
-}
-
 #[cfg(test)]
 mod flow_guide_tests {
     use super::*;
 
     /// 흐름 부분: 틀이 없으면 나누는 기준, 있으면 그 단계들. 문을 껐으면 묻지 않는 넘기기의 상한. Claude Code는 서버 안내 글을 4096자에서
-    /// 자른다: 보드를 끈 main의 안내 글(세션 조율 + 흐름)이 그 안에 든다
+    /// 자른다: main의 안내 글(세션 조율 + 흐름)이 그 안에 든다
     #[test]
     fn the_flow_part_follows_the_settings() {
-        let none = instructions(&[], false, &FlowGuide::fallback(), false);
+        let none = instructions(false, &FlowGuide::fallback());
         assert!(none.chars().count() < 4096, "{} 글자", none.chars().count());
         assert!(none.contains("- Splitting into steps:") && none.contains("porchr asks the user to approve it"), "{none}");
         let off = FlowGuide { template: vec![], gate: false, limit: Some(4) };
-        let t = instructions(&[], false, &off, false);
+        let t = instructions(false, &off);
         assert!(t.contains("without asking the user (the user turned the approval off), up to step 4 of a flow: from step 4 on, report to the user"), "{t}");
         assert!(t.contains("(it asks for permission as usual)"), "{t}");
-        let unlimited = instructions(&[], false, &FlowGuide { template: vec![], gate: false, limit: None }, false);
+        let unlimited = instructions(false, &FlowGuide { template: vec![], gate: false, limit: None });
         assert!(unlimited.contains("with no limit on the number of steps") && unlimited.contains("keep handing off until the work the user asked for is done"), "{unlimited}");
         assert!(unlimited.chars().count() < 4096, "{} 글자", unlimited.chars().count());
         let steps = FlowGuide { template: vec![FlowTemplateStep { name: "조사".into(), desc: Some("find".into()) }, FlowTemplateStep { name: "구현".into(), desc: None }], gate: true, limit: Some(2) };
-        let t = instructions(&[], false, &steps, false);
+        let t = instructions(false, &steps);
         assert!(t.contains("- The steps of the user's flow, in order") && t.contains("  1. 조사: find\n  2. 구현\n") && !t.contains("Splitting into steps"), "{t}");
     }
 }
 
-/// 사용자 칸 이름들
-fn custom_names(sections: &[BoardSection]) -> Vec<String> {
-    sections.iter().filter(|s| s.kind.is_custom()).map(|s| s.kind.name().to_string()).collect()
-}
-
-/// 안내 글: 보드 고정 글 + 사용자 칸 (claude를 띄울 때의 칸) + 세션 조율 (main·sub) + 흐름 (main만).
-/// 보드를 껐으면(`board = false`) 보드 부분 없이 세션 조율부터
-pub fn instructions(sections: &[BoardSection], sub: bool, flow: &FlowGuide, board: bool) -> String {
-    let sessions = match sub {
+/// 안내 글: 세션 조율 (main·sub) + 흐름 (main만)
+pub fn instructions(sub: bool, flow: &FlowGuide) -> String {
+    match sub {
         true => SESSIONS_SUB.to_string(),
         false => format!("{SESSIONS_MAIN}\n\n{}", flow_section(flow)),
-    };
-    if !board {
-        return sessions;
     }
-    let custom: Vec<String> = sections
-        .iter()
-        .filter(|s| s.kind.is_custom())
-        .map(|s| match &s.desc {
-            Some(d) => format!("  - {} = {d}", s.kind.name()),
-            None => format!("  - {}", s.kind.name()),
-        })
-        .collect();
-    let board_text = match custom.is_empty() {
-        true => INSTRUCTIONS.to_string(),
-        false => format!(
-            "{INSTRUCTIONS}\n- User sections (put the name in kind as is). Write things that fit a user section there rather than in note or decision (move earlier note items there with board_update too):\n{}",
-            custom.join("\n")
-        ),
-    };
-    format!("{board_text}\n\n{sessions}")
 }
 
-/// `tools/list`의 도구 정의. sub에는 `session_spawn`이 없다. 보드를 껐으면 보드 넷이 없다
-pub fn tool_defs(sub: bool, board: bool) -> Value {
+/// `tools/list`의 도구 정의. sub에는 `session_spawn`이 없다
+pub fn tool_defs(sub: bool) -> Value {
     let mut tools = vec![
-        json!({
-            "name": "board_read",
-            "description": "Read the whole context board (item ids, sections, done marks, details).",
-            "inputSchema": {"type": "object", "properties": {}},
-            "annotations": {"readOnlyHint": true}
-        }),
-        json!({
-            "name": "board_add",
-            "description": "Add one item to the context board. The current place in the conversation becomes the item's original message. Returns the new item id.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "kind": kind_schema(),
-                    "text": {"type": "string", "description": "one short line, in the language of the conversation"},
-                    "detail": {"type": "string", "description": "details (optional, may span several lines)"}
-                },
-                "required": ["kind", "text"]
-            }
-        }),
-        json!({
-            "name": "board_update",
-            "description": "Change a context board item. Only the given fields change. When a question is decided, set kind to decision and text to what was decided; mark finished todos done=true.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string", "description": "item id (e.g. b3)"},
-                    "kind": kind_schema(),
-                    "text": {"type": "string"},
-                    "detail": {"type": "string", "description": "an empty string removes the details"},
-                    "done": {"type": "boolean"}
-                },
-                "required": ["id"]
-            }
-        }),
-        json!({
-            "name": "board_remove",
-            "description": "Remove a context board item (written by mistake or no longer true).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {"id": {"type": "string", "description": "item id (e.g. b3)"}},
-                "required": ["id"]
-            }
-        }),
         json!({
             "name": "session_list",
             "description": "List the porchr sessions: id, main or sub (and its main), state, folder, title. This session is marked.",
@@ -346,15 +246,12 @@ pub fn tool_defs(sub: bool, board: bool) -> Value {
             }
         }));
     }
-    if !board {
-        tools.retain(|t| !TOOLS.contains(&t["name"].as_str().unwrap_or_default()));
-    }
     Value::Array(tools)
 }
 
 /// `agent_launch`에 남길 도구 이름·설명·입력 모양 (`tools/list`와 같은 것)
-pub fn launch_tools(sub: bool, board: bool) -> Vec<porchr_proto::LaunchMcpTool> {
-    tool_defs(sub, board)
+pub fn launch_tools(sub: bool) -> Vec<porchr_proto::LaunchMcpTool> {
+    tool_defs(sub)
         .as_array()
         .into_iter()
         .flatten()
@@ -389,28 +286,13 @@ impl CoreCall for SocketCore {
     }
 }
 
-/// 이 프로세스가 도구 결과로 알린 사용자 칸 (board_read·도구 결과의 덧붙임). 처음 보드 도구 결과에 사용자 칸을 다 알리고, 그 뒤에 생긴 칸은
-/// 다음 결과에 한 번 덧붙인다. 안내 글은 믿지 않는다: `--resume`이면 Claude는 대화를 처음 시작할 때의 안내 글을 본다 (코어를 다시 띄워
-/// 새 안내 글을 줘도, 실제 claude 2.1.318로 확인 2026-11-05)
-#[derive(Default)]
-struct Announce {
-    announced: Vec<String>,
-    /// 처음 알리기를 했나
-    told: bool,
-    /// 코어가 답에 실어 준 세션 (보드가 있는 세션). `/clear`로 바뀌면 새 대화다: 사용자 칸 알리기를 처음부터
-    seen_session: Option<String>,
-}
-
 struct Inner<C> {
     session: String,
     /// 이 서버를 띄운 에이전트 프로세스의 실행 id (`--launch`). 코어 요청마다 싣는다
     launch: Option<String>,
     /// sub 세션의 서버 (`--sub`): `session_spawn`을 내놓지 않는다
     sub: bool,
-    /// 맥락 보드를 주나 (`--no-board`면 아니다): 보드 도구·보드 안내 글이 없다
-    board: bool,
     core: C,
-    announce: Mutex<Announce>,
     wait_chunk: Duration,
 }
 
@@ -436,15 +318,6 @@ fn tool_text(text: impl Into<String>, is_error: bool) -> Value {
     v
 }
 
-/// 칸: 기본 넷의 이름·제목이거나 사용자 칸 이름 (있는 칸인지는 코어가 본다: 없으면 칸 목록과 함께 오류)
-fn kind_arg(args: &Value) -> Result<Option<BoardKind>, String> {
-    match args.get("kind").and_then(Value::as_str) {
-        None => Ok(None),
-        Some(k) if k.trim().is_empty() => Err("kind is empty (decision, question, todo, note, or the name of a user section)".into()),
-        Some(k) => Ok(Some(BoardKind::from_name(k))),
-    }
-}
-
 fn str_arg(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(Value::as_str).map(String::from)
 }
@@ -455,11 +328,11 @@ fn unexpected(e: serde_json::Error) -> String {
 
 impl<C: CoreCall> McpServer<C> {
     pub fn new(session: String, core: C) -> Self {
-        Self::build(session, None, false, true, core)
+        Self::build(session, None, false, core)
     }
 
-    pub fn build(session: String, launch: Option<String>, sub: bool, board: bool, core: C) -> Self {
-        Self { inner: Arc::new(Inner { session, launch, sub, board, core, announce: Mutex::new(Announce::default()), wait_chunk: WAIT_CHUNK }) }
+    pub fn build(session: String, launch: Option<String>, sub: bool, core: C) -> Self {
+        Self { inner: Arc::new(Inner { session, launch, sub, core, wait_chunk: WAIT_CHUNK }) }
     }
 
     #[cfg(test)]
@@ -472,23 +345,12 @@ impl<C: CoreCall> McpServer<C> {
         &self.inner.core
     }
 
-    /// 코어에 묻는다: 실행 id를 싣는다. 답의 세션이 바뀌었으면(`/clear` 뒤 새 대화) 알린 사용자 칸을 잊는다
+    /// 코어에 묻는다: 실행 id를 싣는다
     async fn core_call(&self, method: &str, mut params: Value) -> Result<Value> {
         if let Some(l) = &self.inner.launch {
             params["launchId"] = json!(l);
         }
-        let v = self.inner.core.call(method, params).await?;
-        if let Some(sid) = v.get("sessionId").and_then(Value::as_str).filter(|_| method.starts_with("board.")) {
-            let mut a = self.inner.announce.lock().unwrap();
-            if a.seen_session.as_deref() != Some(sid) {
-                if a.seen_session.is_some() {
-                    a.announced.clear();
-                    a.told = false;
-                }
-                a.seen_session = Some(sid.to_string());
-            }
-        }
-        Ok(v)
+        self.inner.core.call(method, params).await
     }
 
     async fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
@@ -501,16 +363,7 @@ impl<C: CoreCall> McpServer<C> {
         let method = msg.get("method").and_then(Value::as_str)?;
         let result = match method {
             "initialize" => {
-                // 안내 글에 사용자 칸을 넣는다. 코어에 묻지 못하면 기본 안내 글. 보드를 껐으면 묻지 않는다
-                let sid = self.inner.session.clone();
-                let sections = match self.inner.board {
-                    false => vec![],
-                    true => match self.core_call(method::BOARD_GET, json!({"sessionId": sid})).await {
-                        Ok(v) => serde_json::from_value::<BoardResult>(v).map(|r| r.board.sections()).unwrap_or_default(),
-                        Err(_) => vec![],
-                    },
-                };
-                // 흐름 틀과 사용자의 문도 (main만 쓴다)
+                // 흐름 틀과 사용자의 문 (main만 쓴다). 코어에 묻지 못하면 틀 없음·문 켬
                 let flow = match self.inner.sub {
                     true => FlowGuide::fallback(),
                     false => match self.core_call(method::FLOW_GET, json!({})).await.ok().and_then(|v| serde_json::from_value::<FlowGetResult>(v).ok()) {
@@ -527,10 +380,10 @@ impl<C: CoreCall> McpServer<C> {
                         None => FlowGuide::fallback(),
                     },
                 };
-                Ok(initialize(&msg["params"], &instructions(&sections, self.inner.sub, &flow, self.inner.board)))
+                Ok(initialize(&msg["params"], &instructions(self.inner.sub, &flow)))
             }
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tool_defs(self.inner.sub, self.inner.board)})),
+            "tools/list" => Ok(json!({"tools": tool_defs(self.inner.sub)})),
             "tools/call" => Ok(self.call_tool(&msg["params"], notify).await),
             other => Err(json!({"code": -32601, "message": format!("Method not found: {other}")})),
         };
@@ -543,7 +396,6 @@ impl<C: CoreCall> McpServer<C> {
     async fn call_tool(&self, params: &Value, notify: &Notify) -> Value {
         let name = params.get("name").and_then(Value::as_str).unwrap_or("");
         let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-        let tool_call_id = params["_meta"].get("claudecode/toolUseId").and_then(Value::as_str).map(String::from);
         if name == FLOW_TOOL {
             let progress = params["_meta"].get("progressToken").cloned();
             return match self.handoff(&args, progress, notify).await {
@@ -558,99 +410,7 @@ impl<C: CoreCall> McpServer<C> {
                 Err(e) => tool_text(e, true),
             };
         }
-        if !self.inner.board && TOOLS.contains(&name) {
-            return tool_text(BOARD_OFF, true);
-        }
-        match self.run_tool(name, &args, tool_call_id).await {
-            Ok(text) => {
-                // 세션 중에 더한 칸은 안내 글에 없다 (claude를 띄울 때 정해진다). 다음 보드 도구 결과에 한 번 알린다
-                let note = if name == "board_read" { None } else { self.new_sections_note().await };
-                tool_text(note.map(|n| format!("{text}\n{n}")).unwrap_or(text), false)
-            }
-            Err(e) => tool_text(e, true),
-        }
-    }
-
-    async fn run_tool(&self, name: &str, args: &Value, tool_call_id: Option<String>) -> Result<String, String> {
-        let sid = self.inner.session.clone();
-        let item_of = |v: Value| serde_json::from_value::<BoardItemResult>(v).map(|r| r.item).map_err(unexpected);
-        match name {
-            "board_read" => {
-                let v = self.rpc(method::BOARD_GET, json!({"sessionId": sid, "by": "agent"})).await?;
-                let r: BoardResult = serde_json::from_value(v).map_err(unexpected)?;
-                // board_read는 칸 목록을 보여 준다
-                {
-                    let mut a = self.inner.announce.lock().unwrap();
-                    a.announced = custom_names(&r.board.sections());
-                    a.told = true;
-                }
-                Ok(crate::board::text_in(&r.board, false, porchr_proto::Lang::En))
-            }
-            "board_add" => {
-                let kind = kind_arg(args)?.ok_or("kind is missing (decision, question, todo, note, or the name of a user section)")?;
-                let text = str_arg(args, "text").ok_or("text is missing")?;
-                let mut p = json!({"sessionId": sid, "kind": kind.name(), "text": text, "by": "agent"});
-                if let Some(d) = str_arg(args, "detail") {
-                    p["detail"] = json!(d);
-                }
-                if let Some(t) = tool_call_id {
-                    p["toolCallId"] = json!(t);
-                }
-                let item = item_of(self.rpc(method::BOARD_ADD, p).await?)?;
-                Ok(format!("added: {} ({})", item.id, item.kind.name()))
-            }
-            "board_update" => {
-                let id = str_arg(args, "id").ok_or("id is missing")?;
-                let mut p = json!({"sessionId": sid, "id": id, "by": "agent"});
-                if let Some(k) = kind_arg(args)? {
-                    p["kind"] = json!(k.name());
-                }
-                for key in ["text", "detail"] {
-                    if let Some(v) = str_arg(args, key) {
-                        p[key] = json!(v);
-                    }
-                }
-                if let Some(d) = args.get("done").and_then(Value::as_bool) {
-                    p["done"] = json!(d);
-                }
-                if let Some(t) = tool_call_id {
-                    p["toolCallId"] = json!(t);
-                }
-                let item = item_of(self.rpc(method::BOARD_UPDATE, p).await?)?;
-                Ok(format!("updated: {} ({}{})", item.id, item.kind.name(), if item.done { ", done" } else { "" }))
-            }
-            "board_remove" => {
-                let id = str_arg(args, "id").ok_or("id is missing")?;
-                let item = item_of(self.rpc(method::BOARD_REMOVE, json!({"sessionId": sid, "id": id, "by": "agent"})).await?)?;
-                Ok(format!("removed: {}", item.id))
-            }
-            other => Err(format!("unknown tool: {other}")),
-        }
-    }
-
-    /// 알리지 않은 사용자 칸이 생겼으면 덧붙일 글 (알린 것으로 적는다)
-    async fn new_sections_note(&self) -> Option<String> {
-        let sid = self.inner.session.clone();
-        let v = self.core_call(method::BOARD_GET, json!({"sessionId": sid})).await.ok()?;
-        let sections = serde_json::from_value::<BoardResult>(v).ok()?.board.sections();
-        let mut a = self.inner.announce.lock().unwrap();
-        let fresh: Vec<&BoardSection> = sections.iter().filter(|s| s.kind.is_custom() && !a.announced.iter().any(|x| x == s.kind.name())).collect();
-        let first = !std::mem::replace(&mut a.told, true);
-        if fresh.is_empty() {
-            return None;
-        }
-        let list: Vec<String> = fresh
-            .iter()
-            .map(|s| match &s.desc {
-                Some(d) => format!("{} = {d}", s.kind.name()),
-                None => s.kind.name().to_string(),
-            })
-            .collect();
-        a.announced = custom_names(&sections);
-        Some(match first {
-            true => format!("(User sections on the board: {}. For things that fit, put that name in kind instead of note or decision, and move items already written that fit with board_update)", list.join(", ")),
-            false => format!("(The user added sections to the board: {}. Put that name in kind. Move items that fit with board_update)", list.join(", ")),
-        })
+        tool_text(format!("unknown tool: {name}"), true)
     }
 
     // ── 세션 조율 ───────────────────────────────
@@ -743,9 +503,9 @@ impl<C: CoreCall> McpServer<C> {
         Ok(handoff_text(&r, gated))
     }
 
-    /// 이 서버의 에이전트 프로세스가 지금 붙은 세션 (`/clear`로 바뀌었을 수 있다). 보드 읽기의 답에 실린 세션
+    /// 이 서버의 에이전트 프로세스가 지금 붙은 세션 (`/clear`로 바뀌었을 수 있다). 실행 id로 물은 세션 결과에 실린 세션
     async fn whoami(&self) -> Option<String> {
-        let v = self.core_call(method::BOARD_GET, json!({"sessionId": self.inner.session, "by": "agent"})).await.ok()?;
+        let v = self.core_call(method::SESSION_RESULT, json!({"sessionId": self.inner.session})).await.ok()?;
         v.get("sessionId").and_then(Value::as_str).map(String::from)
     }
 
@@ -977,22 +737,20 @@ where
 }
 
 /// 표준 입력·출력으로 MCP를 한다. 표준 입력이 닫히면 끝난다 (에이전트가 끝났다)
-pub async fn serve_stdio(session: String, socket: PathBuf, launch: Option<String>, sub: bool, board: bool) -> Result<()> {
+pub async fn serve_stdio(session: String, socket: PathBuf, launch: Option<String>, sub: bool) -> Result<()> {
     // 이 프로세스가 내는 글은 모두 Claude에게 간다: 영어 하나 (코어 연결 오류 글까지)
     porchr_client::lang::set(porchr_proto::Lang::En);
-    let server = McpServer::build(session, launch, sub, board, SocketCore::new(socket));
+    let server = McpServer::build(session, launch, sub, SocketCore::new(socket));
     serve(server, tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use porchr_proto::{Board, BoardItem};
 
     /// 받은 RPC를 적어 두고, 정해 둔 답을 낸다
     struct FakeCore {
         calls: Mutex<Vec<(String, Value)>>,
-        board: Mutex<Board>,
         /// 답에 싣는 세션 (`/clear`로 바뀌는 것을 흉내 낸다)
         sid: Mutex<String>,
         /// `session.wait`의 답 차례 (비면 끝난 답). 열려 있으면 그 Notify가 올 때까지 막는다
@@ -1003,8 +761,8 @@ mod tests {
     }
 
     impl FakeCore {
-        fn new(board: Board) -> Self {
-            Self { calls: Mutex::default(), board: Mutex::new(board), sid: Mutex::new("s1".into()), waits: Mutex::default(), gate: None, flow: Mutex::default() }
+        fn new() -> Self {
+            Self { calls: Mutex::default(), sid: Mutex::new("s1".into()), waits: Mutex::default(), gate: None, flow: Mutex::default() }
         }
         fn calls(&self) -> Vec<(String, Value)> {
             self.calls.lock().unwrap().clone()
@@ -1039,10 +797,7 @@ mod tests {
         async fn call(&self, method: &str, params: Value) -> Result<Value> {
             self.calls.lock().unwrap().push((method.to_string(), params.clone()));
             let sid = self.sid.lock().unwrap().clone();
-            let item = BoardItem { id: "b7".into(), kind: BoardKind::Decision, text: "x".into(), detail: None, done: params["done"] == json!(true), seq: None, seq_session: None };
             match method {
-                method::BOARD_GET => Ok(json!({"sessionId": sid, "path": "/p/board.md", "board": *self.board.lock().unwrap()})),
-                method::BOARD_REMOVE if params["id"] == "b9" => anyhow::bail!("no such item on the board: b9 (code 1012)"),
                 method::SESSION_LIST => {
                     let info = |id: &str, parent: Option<&str>, created: u64| {
                         json!({"sessionId": id, "agent": "claude", "cwd": "/w", "state": "idle", "lastSeq": 0, "createdTs": created, "started": true, "parentSessionId": parent, "queuedMessages": if parent.is_some() { 1 } else { 0 }})
@@ -1071,13 +826,14 @@ mod tests {
                     let next = { let mut f = self.flow.lock().unwrap(); (!f.is_empty()).then(|| f.remove(0)) };
                     Ok(next.unwrap_or_else(|| handoff("approved", None)))
                 }
-                _ => Ok(json!({"sessionId": sid, "item": item})),
+                // session.result: 실행 id로 찾은 지금 세션 (whoami)
+                _ => Ok(json!({"sessionId": sid})),
             }
         }
     }
 
     fn server() -> McpServer<FakeCore> {
-        McpServer::new("s1".into(), FakeCore::new(Board::default()))
+        McpServer::new("s1".into(), FakeCore::new())
     }
 
     fn quiet() -> Notify {
@@ -1101,33 +857,7 @@ mod tests {
         assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(r["result"]["serverInfo"]["name"], "porchr");
         let ins = r["result"]["instructions"].as_str().unwrap();
-        assert!(ins.contains("mcp__porchr__board_add") && ins.contains("mcp__porchr__session_spawn"), "보드와 세션 조율 안내");
-        assert!(!ins.contains("- User sections (put"), "사용자 칸이 없으면 기본 안내 글");
-        // 사용자 칸이 있으면 안내 글에 이름과 설명 (initialize 때 코어에 묻는다)
-        let mut b = Board { sections: BoardKind::ALL.into_iter().map(|k| BoardSection::builtin(k, porchr_proto::Lang::Ko)).collect(), ..Default::default() };
-        b.sections.push(BoardSection { kind: BoardKind::Custom("요구사항".into()), title: "요구사항".into(), desc: Some("사용자가 요구한 것".into()), source: porchr_proto::SectionSource::Config });
-        let s2 = McpServer::new("s1".into(), FakeCore::new(b));
-        let r = s2.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}), &q).await.unwrap();
-        assert!(r["result"]["instructions"].as_str().unwrap().contains("with board_update too):\n  - 요구사항 = 사용자가 요구한 것\n\nporchr sessions:"), "{r}");
-        assert_eq!(s2.core().calls()[0].0, method::BOARD_GET);
-        // 세션 중에 칸이 생기면 다음 보드 도구 결과에 한 번 덧붙인다
-        let r = call(&s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
-        assert_eq!(
-            text(&r),
-            "added: b7 (decision)\n(User sections on the board: 요구사항 = 사용자가 요구한 것. For things that fit, put that name in kind instead of note or decision, and move items already written that fit with board_update)",
-            "처음 보드 도구 결과에 사용자 칸을 다 알린다 (이어가기면 안내 글이 옛것이다)"
-        );
-        let r = call(&s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
-        assert_eq!(text(&r), "added: b7 (decision)", "알린 칸은 다시 알리지 않는다");
-        s2.core().board.lock().unwrap().sections.push(BoardSection { kind: BoardKind::Custom("위험".into()), title: "위험".into(), desc: Some("깨질 것".into()), source: porchr_proto::SectionSource::Session });
-        let r = call(&s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
-        assert_eq!(text(&r), "added: b7 (decision)\n(The user added sections to the board: 위험 = 깨질 것. Put that name in kind. Move items that fit with board_update)");
-        let r = call(&s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
-        assert_eq!(text(&r), "added: b7 (decision)", "한 번만");
-        // `/clear` 뒤: 코어가 다른 세션(새 대화)의 답을 준다 → 그 대화에는 사용자 칸을 처음부터 다시 알린다
-        *s2.core().sid.lock().unwrap() = "s2".into();
-        let r = call(&s2, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
-        assert!(text(&r).contains("(User sections on the board: 요구사항 = 사용자가 요구한 것, 위험 = 깨질 것."), "{r}");
+        assert!(ins.starts_with("porchr sessions:") && ins.contains("mcp__porchr__session_spawn") && !ins.contains("board"), "세션 조율 안내 (보드 없음): {ins}");
         let r = s.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2099-01-01"}}), &q).await.unwrap();
         assert_eq!(r["result"]["protocolVersion"], PROTOCOL_VERSIONS[0], "모르는 버전이면 아는 가장 새 버전");
         assert!(s.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), &q).await.is_none(), "알림에는 답하지 않는다");
@@ -1138,13 +868,15 @@ mod tests {
                 r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>()
             }
         };
-        assert_eq!(names(&s).await, [&TOOLS[..], &SESSION_TOOLS[..], &[FLOW_TOOL]].concat());
+        assert_eq!(names(&s).await, [&SESSION_TOOLS[..], &[FLOW_TOOL]].concat());
+        let r = call(&s, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
+        assert_eq!((r["isError"].as_bool(), text(&r)), (Some(true), "unknown tool: board_add"), "지운 보드 도구는 모르는 도구");
         assert!(ins.contains("porchr flow:") && ins.contains("mcp__porchr__flow_handoff (it never asks for permission"), "main 안내 글에 흐름 (코어에 묻지 못하면 틀 없음, 문 켬)");
         assert!(ins.contains("- Splitting into steps:") && ins.contains("about half of the context window") && ins.contains("porchr names it \"Step N\""), "틀이 없으면 나누는 기준과 이름: {ins}");
         assert!(!ins.contains("The steps of the user's flow"), "{ins}");
         // sub의 서버는 session_spawn·flow_handoff를 내놓지 않고, 안내 글도 sub 것
-        let sub = McpServer::build("s1".into(), None, true, true, FakeCore::new(Board::default()));
-        assert_eq!(names(&sub).await, ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_send", "session_wait"]);
+        let sub = McpServer::build("s1".into(), None, true, FakeCore::new());
+        assert_eq!(names(&sub).await, ["session_list", "session_send", "session_wait"]);
         let r = sub.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}), &q).await.unwrap();
         let ins = r["result"]["instructions"].as_str().unwrap();
         assert!(ins.contains("this one is a sub session") && !ins.contains("session_spawn:") && !ins.contains("porchr flow:"), "{ins}");
@@ -1160,16 +892,14 @@ mod tests {
     /// `--launch`로 띄우면 모든 코어 요청에 실행 id를 싣는다: `/clear`로 프로세스가 새 세션에 넘어가면 코어가 그 세션으로 보낸다
     #[tokio::test]
     async fn every_core_call_carries_the_launch_id() {
-        let s = McpServer::build("s1".into(), Some("L1".into()), false, true, FakeCore::new(Board::default()));
+        let s = McpServer::build("s1".into(), Some("L1".into()), false, FakeCore::new());
         s.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}), &quiet()).await.unwrap();
-        call(&s, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
-        call(&s, "board_read", json!({}), json!({})).await;
-        call(&s, "board_remove", json!({"id": "b7"}), json!({})).await;
+        call(&s, "session_list", json!({}), json!({})).await;
         call(&s, "session_send", json!({"session_id": "sub-1", "message": "delivered"}), json!({})).await;
         call(&s, "session_wait", json!({"session_ids": ["sub-1"]}), json!({})).await;
         call(&s, "session_spawn", json!({"message": "일"}), json!({})).await;
         let calls = s.core().calls();
-        assert!(calls.len() >= 7);
+        assert!(calls.len() >= 6);
         for (m, p) in &calls {
             assert_eq!(p["launchId"].as_str(), Some("L1"), "{m}: {p}");
         }
@@ -1177,36 +907,8 @@ mod tests {
         assert_eq!(s.core().last(method::SESSION_SPAWN)["parentSessionId"], "s1");
         assert_eq!(s.core().last(method::SESSION_WAIT)["fromSessionId"], "s1");
         let plain = server();
-        call(&plain, "board_read", json!({}), json!({})).await;
+        call(&plain, "session_list", json!({}), json!({})).await;
         assert!(plain.core().calls()[0].1.get("launchId").is_none(), "없으면 싣지 않는다");
-    }
-
-    #[tokio::test]
-    async fn tools_call_the_core() {
-        let s = server();
-        let r = call(&s, "board_add", json!({"kind": "decision", "text": "시험은 pytest로", "detail": "왜"}), json!({"claudecode/toolUseId": "toolu_1"})).await;
-        assert!(r.get("isError").is_none(), "{r}");
-        assert_eq!(text(&r), "added: b7 (decision)");
-        let (m, p) = &s.core().calls()[0];
-        assert_eq!(m, method::BOARD_ADD);
-        assert_eq!(p, &json!({"sessionId": "s1", "kind": "decision", "text": "시험은 pytest로", "detail": "왜", "toolCallId": "toolu_1", "by": "agent"}));
-        let r = call(&s, "board_update", json!({"id": "b7", "done": true, "kind": "todo"}), json!({"claudecode/toolUseId": "toolu_2"})).await;
-        assert_eq!(text(&r), "updated: b7 (decision, done)");
-        assert_eq!(s.core().last(method::BOARD_UPDATE), json!({"sessionId": "s1", "id": "b7", "kind": "todo", "done": true, "toolCallId": "toolu_2", "by": "agent"}));
-        let r = call(&s, "board_read", json!({}), json!({})).await;
-        assert_eq!(text(&r), "(the board is empty)\n");
-        // 사용자 칸 이름은 그대로 코어에 넘긴다 (있는 칸인지는 코어가 본다). 칸 제목은 영어 이름으로
-        call(&s, "board_add", json!({"kind": "요구사항", "text": "x"}), json!({})).await;
-        assert_eq!(s.core().last(method::BOARD_ADD)["kind"], "요구사항");
-        call(&s, "board_add", json!({"kind": "결정", "text": "x"}), json!({})).await;
-        assert_eq!(s.core().last(method::BOARD_ADD)["kind"], "decision");
-        // 잘못된 인자와 코어 오류는 도구 오류로
-        for (name, args) in [("board_add", json!({"kind": " ", "text": "x"})), ("board_add", json!({"kind": "note"})), ("nope", json!({}))] {
-            assert_eq!(call(&s, name, args, json!({})).await["isError"], true, "{name}");
-        }
-        let r = call(&s, "board_remove", json!({"id": "b9"}), json!({})).await;
-        assert_eq!(r["isError"], true);
-        assert!(text(&r).contains("b9"));
     }
 
     #[tokio::test]
@@ -1272,9 +974,9 @@ mod tests {
     /// 흐름 넘기기: 사용자의 답을 기다리는 동안 코어에 짧게 나눠 묻고 진행 알림, 결과를 영어 글로
     #[tokio::test]
     async fn flow_handoff_waits_for_the_user_with_progress_and_says_what_happened() {
-        let core = FakeCore::new(Board::default());
+        let core = FakeCore::new();
         core.flow.lock().unwrap().extend([handoff("awaiting", None), handoff("awaiting", None), handoff("approved", None)]);
-        let s = McpServer::build("s1".into(), Some("L1".into()), false, true, core).with_wait_chunk(Duration::from_millis(10));
+        let s = McpServer::build("s1".into(), Some("L1".into()), false, core).with_wait_chunk(Duration::from_millis(10));
         let (tx, mut rx) = mpsc::unbounded_channel();
         let msg = json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "flow_handoff", "arguments": {"report": "# 보고", "next_step": "설계"}, "_meta": {"progressToken": 9}}});
         let r = s.handle(&msg, &tx).await.unwrap();
@@ -1290,67 +992,35 @@ mod tests {
         assert_eq!(w["handoffId"], "h1");
         assert!(w["timeoutMs"].as_u64().unwrap() <= 10, "코어에는 짧게 나눠 묻는다");
         // 거절: 까닭과 함께, 이 단계가 이어진다
-        let core = FakeCore::new(Board::default());
+        let core = FakeCore::new();
         core.flow.lock().unwrap().extend([handoff("awaiting", None), handoff("rejected", Some("더 조사해"))]);
         let s = McpServer::new("s1".into(), core).with_wait_chunk(Duration::from_millis(10));
         let r = call(&s, "flow_handoff", json!({"report": "x"}), json!({})).await;
         assert!(text(&r).starts_with("The user rejected the handoff to step 2 \"분석\". The user said: 더 조사해 This step goes on in this session"), "{r}");
         // 문이 꺼져 있으면 바로 승인, 닫히면 그렇다고
-        let core = FakeCore::new(Board::default());
+        let core = FakeCore::new();
         core.flow.lock().unwrap().push(handoff("approved", None));
         let s = McpServer::new("s1".into(), core);
         assert!(text(&call(&s, "flow_handoff", json!({"report": "x"}), json!({})).await).starts_with("Handed off (the user turned the approval off)."));
-        let core = FakeCore::new(Board::default());
+        let core = FakeCore::new();
         core.flow.lock().unwrap().extend([handoff("awaiting", None), handoff("withdrawn", None)]);
         let s = McpServer::new("s1".into(), core).with_wait_chunk(Duration::from_millis(10));
         assert!(text(&call(&s, "flow_handoff", json!({"report": "x"}), json!({})).await).starts_with("The handoff was closed before the user answered"));
         // 빈 보고, sub는 코어에 묻지도 않는다
         assert_eq!(call(&s, "flow_handoff", json!({"report": " "}), json!({})).await["isError"], true);
-        let sub = McpServer::build("s1".into(), None, true, true, FakeCore::new(Board::default()));
+        let sub = McpServer::build("s1".into(), None, true, FakeCore::new());
         assert_eq!(call(&sub, "flow_handoff", json!({"report": "x"}), json!({})).await["isError"], true);
         assert!(sub.core().calls().is_empty());
         // 묻지 않는 도구: 문이 켜져 있을 때 main만
-        assert!(allowed_tools(false, true, true).contains(&FLOW_TOOL) && !allowed_tools(false, false, true).contains(&FLOW_TOOL) && !allowed_tools(true, true, true).contains(&FLOW_TOOL));
-    }
-
-    /// 보드를 끈 서버 (`--no-board`): 도구 목록·안내 글에 보드가 없고, 불러도 코어에 묻지 않고 도구 오류다. 세션 조율·흐름은 그대로
-    #[tokio::test]
-    async fn board_off_server() {
-        let q = quiet();
-        let list = |s: &McpServer<FakeCore>| {
-            let s = s.clone();
-            async move {
-                let r = s.handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), &quiet()).await.unwrap();
-                r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>()
-            }
-        };
-        for sub in [false, true] {
-            let s = McpServer::build("s1".into(), None, sub, false, FakeCore::new(Board::default()));
-            let r = s.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}), &q).await.unwrap();
-            let ins = r["result"]["instructions"].as_str().unwrap();
-            assert!(ins.starts_with("porchr sessions:") && !ins.contains("context board") && !ins.contains("board_"), "{ins}");
-            assert_eq!(ins.contains("porchr flow:"), !sub, "흐름은 main에만 그대로");
-            assert!(!s.core().calls().iter().any(|(m, _)| m.starts_with("board.")), "끄면 칸을 묻지 않는다");
-            let names = list(&s).await;
-            assert!(names.iter().all(|n| !n.starts_with("board_")) && names.contains(&"session_send".to_string()), "{names:?}");
-            assert_eq!(names, tool_defs(sub, false).as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>());
-            let r = call(&s, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
-            assert_eq!((r["isError"].as_bool(), text(&r)), (Some(true), BOARD_OFF));
-            assert!(!s.core().calls().iter().any(|(m, _)| m.starts_with("board.")), "불러도 보드를 고치지 않는다");
-            assert_eq!(instructions(&[], sub, &FlowGuide::fallback(), false), ins);
-            assert!(launch_tools(sub, false).iter().all(|t| !t.name.starts_with("board_")));
-            assert!(ins.is_ascii() && BOARD_OFF.is_ascii(), "Claude에게 가는 글은 영어 하나");
-        }
-        assert_eq!(allowed_tools(false, true, false), ["session_list", "session_wait", "flow_handoff"]);
-        assert_eq!(allowed_tools(true, true, false), ["session_list", "session_wait"]);
-        // 켜 둔 것은 그대로 (보드 넷이 앞)
-        assert_eq!(&allowed_tools(false, false, true)[..4], &TOOLS[..]);
+        assert_eq!(allowed_tools(false, true), ["session_list", "session_wait", "flow_handoff"]);
+        assert_eq!(allowed_tools(false, false), ["session_list", "session_wait"]);
+        assert_eq!(allowed_tools(true, true), ["session_list", "session_wait"]);
     }
 
     /// 오래 기다리면 코어에 나눠 묻고, 그 사이 진행 알림 (요청의 progressToken으로). 시간 제한이면 그렇다고 말하고 다시 부르게 한다
     #[tokio::test]
     async fn wait_sends_progress_between_chunks_and_times_out() {
-        let core = FakeCore::new(Board::default());
+        let core = FakeCore::new();
         let running = || WaitResult { done: false, results: vec![result("sub-1", porchr_proto::SessionState::Running, None)] };
         core.waits.lock().unwrap().extend([running(), running()]);
         let s = McpServer::new("s1".into(), core).with_wait_chunk(Duration::from_millis(10));
@@ -1363,19 +1033,19 @@ mod tests {
         assert_eq!((notes[0]["method"].as_str(), notes[0]["params"]["progressToken"].as_i64()), (Some("notifications/progress"), Some(7)));
         assert_eq!(notes[0]["params"]["message"], "waiting for 1 of 1 porchr session(s)");
         // 시간 제한
-        let core = FakeCore::new(Board::default());
+        let core = FakeCore::new();
         core.waits.lock().unwrap().extend((0..10).map(|_| running()));
         let s = McpServer::new("s1".into(), core).with_wait_chunk(Duration::from_millis(400));
         let r = call(&s, "session_wait", json!({"session_ids": ["sub-1"], "timeout_seconds": 0}), json!({})).await;
         assert!(text(&r).starts_with("timed out after 0s: 0 of 1 session(s) finished their turns. Call session_wait again") && text(&r).contains("no turn has ended yet. Now: still in a turn (running)."), "{r}");
     }
 
-    /// 요청은 같이 다룬다: 막힌 session_wait 동안에도 보드 도구가 답한다. 취소 알림이 오면 그 요청에는 답하지 않는다
+    /// 요청은 같이 다룬다: 막힌 session_wait 동안에도 다른 도구가 답한다. 취소 알림이 오면 그 요청에는 답하지 않는다
     #[tokio::test]
     async fn requests_run_together_and_cancelled_ones_get_no_answer() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         let gate = Arc::new(tokio::sync::Notify::new());
-        let core = FakeCore { gate: Some(gate.clone()), ..FakeCore::new(Board::default()) };
+        let core = FakeCore { gate: Some(gate.clone()), ..FakeCore::new() };
         let (client, server_io) = tokio::io::duplex(1 << 16);
         let (srd, swr) = tokio::io::split(server_io);
         let task = tokio::spawn(serve(McpServer::new("s1".into(), core), tokio::io::BufReader::new(srd), swr));
@@ -1384,9 +1054,9 @@ mod tests {
         let send = |v: Value| format!("{v}\n");
         let wait = |id: i64| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "session_wait", "arguments": {"session_ids": ["sub-1"]}}});
         cwr.write_all(send(wait(1)).as_bytes()).await.unwrap();
-        cwr.write_all(send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "board_read", "arguments": {}}})).as_bytes()).await.unwrap();
+        cwr.write_all(send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "session_list", "arguments": {}}})).as_bytes()).await.unwrap();
         let first: Value = serde_json::from_str(&tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await.unwrap().unwrap().unwrap()).unwrap();
-        assert_eq!(first["id"], 2, "막힌 기다리기보다 보드 읽기가 먼저 답한다: {first}");
+        assert_eq!(first["id"], 2, "막힌 기다리기보다 목록이 먼저 답한다: {first}");
         // 기다리기 1을 취소하고 2번째 기다리기를 연다 → 문을 열면 3만 답한다
         cwr.write_all(send(json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1, "reason": "user"}})).as_bytes()).await.unwrap();
         cwr.write_all(send(wait(3)).as_bytes()).await.unwrap();
@@ -1401,16 +1071,15 @@ mod tests {
 
     #[test]
     fn everything_claude_reads_is_english() {
-        // 안내 글·도구 설명·입력 설명은 영어 하나. 사용자 칸 이름·설명만 사용자 글 그대로
+        // 안내 글·도구 설명·입력 설명은 영어 하나
         let hangul = |s: &str| s.chars().any(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c) || ('\u{3131}'..='\u{318e}').contains(&c));
         let en = FlowGuide::fallback();
-        assert!(!hangul(&instructions(&[], false, &en, true)) && !hangul(&instructions(&[], true, &en, true)));
+        assert!(!hangul(&instructions(false, &en)) && !hangul(&instructions(true, &en)));
         for sub in [false, true] {
-            assert!(!hangul(&tool_defs(sub, true).to_string()));
-            for t in launch_tools(sub, true) {
+            assert!(!hangul(&tool_defs(sub).to_string()));
+            for t in launch_tools(sub) {
                 assert!(!hangul(&t.description), "{}", t.name);
             }
         }
-        assert!(INSTRUCTIONS.contains("Write items in the language of the conversation"), "항목은 대화의 언어로");
     }
 }

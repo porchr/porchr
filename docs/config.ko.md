@@ -125,7 +125,7 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 | 키 | 값 |
 |---|---|
 | `screen` | 화면 배경: 그림 경로나 `"none"` |
-| 창 이름 | 그 창의 배경: 그림 경로, `"none"`(그 자리에 배경 없음), `"screen"`(화면 배경이 비친다). 창 이름: `transcript`, `input`, 화면 플러그인의 창(porchr-code: `tree`, `board`, `header`, `footer`, `progress`, `tasks`, `permission` …), 다른 플러그인이 더한 창도 |
+| 창 이름 | 그 창의 배경: 그림 경로, `"none"`(그 자리에 배경 없음), `"screen"`(화면 배경이 비친다). 창 이름: `transcript`, `input`, 화면 플러그인의 창(porchr-code: `tree`, `header`, `footer`, `progress`, `tasks`, `permission` …), 다른 플러그인이 더한 창도 |
 
 ```toml
 [ui.background]
@@ -135,13 +135,13 @@ input  = "none"
 ```
 
 - 창 배경은 그 창을 테두리까지 덮는다. 나머지는 화면 배경이 채운다: 화면 배경이 비치는 창, 테두리, 창 사이 빈 줄. 그래서 화면 전체에 한 장이면 `screen`만, 트리만 따로면 `screen`과 `tree`.
-- 여기 적은 것이 플러그인이 정한 것(테마 플러그인의 `porchr.image.background` 등)을 이긴다. 적지 않은 키는 플러그인이 정한다. 둘 다 없으면: 화면 배경은 없고, 창은 화면 배경이 비치는데 입력창과 떠 있는 창(고르기 창·알림·자동완성 메뉴 …, 좁은 화면에서 떠 있는 창이 된 트리·보드도)은 비치지 않는다 (거기 글이 읽히게). `input = "screen"`이면 입력창에도 비친다.
+- 여기 적은 것이 플러그인이 정한 것(테마 플러그인의 `porchr.image.background` 등)을 이긴다. 적지 않은 키는 플러그인이 정한다. 둘 다 없으면: 화면 배경은 없고, 창은 화면 배경이 비치는데 입력창과 떠 있는 창(고르기 창·알림·자동완성 메뉴 …, 좁은 화면에서 떠 있는 창이 된 트리도)은 비치지 않는다 (거기 글이 읽히게). `input = "screen"`이면 입력창에도 비친다.
 - 그림 경로: PNG·GIF(끝없이 돈다)·JPEG·WebP. `~/`는 홈 폴더, 상대 경로는 설정 파일이 있는 폴더 기준. 설정 파일 그림은 그 자리를 채운다 (`fit = "cover"`). porchr-ui가 모르는 값이나 읽지 못한 그림은 알리고 그 키만 뺀다.
 - 배경은 글 아래 그림이라 그것을 그리는 곳에서 그린다: kitty graphics를 그리는 터미널, tmux 안이면 상대 놓기를 아는 바깥 터미널 (위 `images`). porchr-ui가 글 밑에 놓는다: 바탕을 칠하는 테마면 그 색 위, 아니면 바탕색이 있는 칸 밑이라 `transparent = true`면 고른 줄·찾기 칠하기가 그림 위에 보인다.
 
 ### [canvas]
 
-캔버스는 사용자가 시킬 때 에이전트가 프로젝트에 쓰는 Markdown 파일이다 (이슈 목록, 작업 계획, 대화 정리): main 세션 폴더의 `.porchr/canvas/<이름>.md`, 그 폴더의 세션이 모두 같이 본다 ([README](../README.ko.md#코어가-하는-것)). 에이전트가 자기 도구로 사용자의 권한 모드대로 쓰고, porchr는 쓰는 때와 자리만 알린다. 코어가 claude 프로세스를 띄울 때 읽는다.
+캔버스는 사용자가 시킬 때 에이전트가 프로젝트에 쓰는 Markdown 파일이다 (이슈 목록, 작업 계획, 대화 정리): main 세션 폴더의 `.porchr/canvas/<이름>.md`, 그 폴더의 세션이 모두 같이 본다 ([README](../README.ko.md#코어가-하는-것)). 에이전트가 자기 도구로 사용자의 권한 모드대로 쓰고, porchr는 쓰는 때와 자리만 알린다. porchr-ui는 캔버스를 읽기 전용으로 보이고 그 밖의 파일은 캔버스로 열지 않는다. 에이전트가 쓰면 알리거나 띄운다 (`porchr.opt.canvas_open`, [porchr.opt](#porchropt)). 코어가 claude 프로세스를 띄울 때 읽는다.
 
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
@@ -239,7 +239,7 @@ input  = "none"
 porchr-ui는 화면을 그리고, 화면 모양과 조작하는 법은 플러그인이 정한다. 플러그인은 두 곳에서 온다:
 
 - **사용자가 고른 플러그인**: `[ui] plugins`와 `--plugin` (둘 다 없으면 처음 실행 창에서 고른 조작 플러그인, 그것도 없으면 깐 porchr-nvim). 이 가운데 하나가 조작 플러그인일 수 있다.
-- **화면 묶음**: 모여서 화면을 이루는 플러그인들의 폴더. 기본은 porchr-code다. 지금은 조작 플러그인 `keymap`(normal 조작: Claude Code처럼 모드 없는 입력, 골랐을 때만 읽는다), `theme`(테마와 `nerd` 아이콘), `layout`(창 자리), `tree`(세션 트리), `board`(맥락 보드), `statusline`(머리줄·진행 줄·작업 줄·바닥 안내 줄·입력창 제목·`/` 찾기 줄), `transcript`(대화 창 꾸밈), `ask`(답 창), `confirm`(확인 창), `pickers`(which-key 창·자동완성 메뉴·고르기 창 `porchr.ui.select`·목록 창(키맵 목록·지난 알림·테마 고르기·흐름 보기·세션 정보·구독 사용량)·세션 고르기·세션 찾기·이름 바꾸기·폴더 골라 새 세션·에이전트 세션 이어받기 창·처음 실행 창), `notify`(알림 창·데스크톱 알림)가 있다. 이 플러그인 중 하나를 끄면 답하거나 입력을 받는 부분(답 창, 확인 창, 처음 실행 창, 자동완성 메뉴, 찾기 줄, 상태 줄, 알림)은 porchr-ui가 색 없는 최소판으로 그리고, 트리·보드·which-key 창·목록 창·세션 고르기·세션 찾기·이름 바꾸기·폴더 고르기·이어받기 창은 그냥 없다 (그 키는 등록한 플러그인이 없다고 알린다).
+- **화면 묶음**: 모여서 화면을 이루는 플러그인들의 폴더. 기본은 porchr-code다. 지금은 조작 플러그인 `keymap`(normal 조작: Claude Code처럼 모드 없는 입력, 골랐을 때만 읽는다), `theme`(테마와 `nerd` 아이콘), `layout`(창 자리), `tree`(세션 트리), `statusline`(머리줄·진행 줄·작업 줄·바닥 안내 줄·입력창 제목·`/` 찾기 줄), `transcript`(대화 창 꾸밈), `ask`(답 창), `confirm`(확인 창), `pickers`(which-key 창·자동완성 메뉴·고르기 창 `porchr.ui.select`·목록 창(키맵 목록·지난 알림·테마 고르기·흐름 보기·세션 정보·구독 사용량)·세션 고르기·세션 찾기·이름 바꾸기·폴더 골라 새 세션·에이전트 세션 이어받기 창·처음 실행 창), `notify`(알림 창·데스크톱 알림)가 있다. 이 플러그인 중 하나를 끄면 답하거나 입력을 받는 부분(답 창, 확인 창, 처음 실행 창, 자동완성 메뉴, 찾기 줄, 상태 줄, 알림)은 porchr-ui가 색 없는 최소판으로 그리고, 트리·which-key 창·목록 창·세션 고르기·세션 찾기·이름 바꾸기·폴더 고르기·이어받기 창은 그냥 없다 (그 키는 등록한 플러그인이 없다고 알린다).
 
 porchr-ui는 이 차례로 읽는다 (뒤의 것이 이긴다, [무엇이 이기나](#무엇이-이기나)):
 
@@ -326,17 +326,17 @@ porchr.hl.set("Accent", { fg = "magenta", bold = true })
 |---|---|---|---|
 | `leader` | `" "` | `" "` | 키맵의 `<leader>`가 가리키는 키 (예: `","`). 안내 글·which-key 창은 `<leader>`로 쓴다 |
 | `hangul_keys` | `false` | `true` | 글을 받지 않는 모드에서 한글(두벌식) 자모를 같은 자리의 QWERTY 키로 친다 (`ㅓ` = `j`) |
-| `builtin_keys` | `true` | `false` | `false`면 porchr-ui 내장 전역 키(Ctrl+Q 등, Tab)와 대화 창·세션 트리·맥락 보드 기본 키를 끈다. 묶지 않은 키는 아무것도 하지 않는다. 입력창 글 편집 키(Enter 보내기, BS, 화살표 …)는 남는다 |
+| `builtin_keys` | `true` | `false` | `false`면 porchr-ui 내장 전역 키(Ctrl+Q 등, Tab)와 대화 창·세션 트리 기본 키를 끈다. 묶지 않은 키는 아무것도 하지 않는다. 입력창 글 편집 키(Enter 보내기, BS, 화살표 …)는 남는다 |
 | `timeoutlen` | `300` | `300` | 여러 키 묶음의 앞 키를 누르고 which-key 창이 뜰 때까지의 밀리초 |
 | `hintline` | `true` | `false` | 바닥 안내 줄. `hintline`·`header_buttons`는 porchr-ui가 아니라 porchr-code `statusline` 플러그인의 옵션이다 (그릴 때 읽어서 `init.lua`에서 정해도 된다) |
-| `header_buttons` | `true` | — | 머리줄 양 끝의 세션 트리(`◧`)·맥락 보드(`◨`) 버튼 (누르면 열고 닫는다) |
+| `header_buttons` | `true` | — | 머리줄 왼쪽 끝의 세션 트리 버튼 `◧` (누르면 열고 닫는다) |
 | `input_title` | `true` | — | 입력창 제목에 모드와 누르는 중인 키 (` 입력 · NORMAL · d2 `, porchr-code `statusline` 플러그인의 옵션). `false`면 그 플러그인은 입력창 제목을 정하지 않는다: `init.lua`에서 `porchr.win.set_config("input", { title = … })`로 직접 정할 때 |
 | `tree_width` | `32` (16~80) | — | 세션 트리 폭 (칸). `tree_*` 셋은 porchr-ui가 아니라 porchr-code `tree` 플러그인의 옵션이다 (처음 그릴 때 읽어서 `init.lua`에서 정해도 된다) |
 | `tree_open` | `false` | — | 켤 때 세션 트리를 열어 둔다 (포커스는 옮기지 않는다) |
 | `tree_scope` | `"under"` | — | 켤 때 세션 트리가 보이는 범위: `"under"`는 porchr-ui를 띄운 폴더(`--cwd`)와 그 아래 폴더, `"all"`은 모든 세션. `tree.scope`(porchr-nvim을 쓰면 트리에서 `H`)가 porchr-ui를 닫을 때까지 바꾼다. 다른 값이면 알린다 |
-| `board_width` | `36` (24~80) | — | 맥락 보드 폭 (칸). `board_width`·`board_open`은 porchr-ui가 아니라 porchr-code `board` 플러그인의 옵션이다 (그릴 때 읽어서 `init.lua`에서 정해도 된다) |
-| `board_open` | `false` | — | 켤 때 맥락 보드를 열어 둔다 (그리로 가지는 않는다) |
-| `transcript_padding_top` | `1` (0~3) | — | 대화 창 위에만 두는 빈 줄 수 (`0`이면 없음). 세션 트리·맥락 보드는 그대로 화면 위 끝까지 닿는다. 대화 창이 3줄보다 낮아지면 여백을 줄이고, 대화 칸 오른쪽 위 알림 창도 같이 내려온다 |
+| `canvas_open` | `"notify"` | — | 지금 탭이 보이는 세션에서 에이전트가 캔버스를 쓰면: `"notify"`는 여는 키와 같이 알린다 (porchr-nvim `<leader>fc`, normal 조작 Ctrl+X E), `"split"`은 지금 window를 `canvas_split` 쪽에 나눠서, `"window"`는 지금 window에, `"tab"`은 맨 끝 새 탭에 (탭은 그대로). 그 탭에 이미 보이는 캔버스면 다시 그리기만 한다. 포커스는 그대로 |
+| `canvas_split` | `"right"` | — | `canvas_open = "split"`과 여는 키가 캔버스를 놓을 쪽: `"right"`, `"left"`, `"below"`, `"above"` |
+| `transcript_padding_top` | `1` (0~3) | — | 대화 창 위에만 두는 빈 줄 수 (`0`이면 없음). 세션 트리는 그대로 화면 위 끝까지 닿는다. 대화 창이 3줄보다 낮아지면 여백을 줄이고, 대화 칸 오른쪽 위 알림 창도 같이 내려온다 |
 | `mouse` | `true` | — | porchr-ui가 마우스를 받는다: 누르면 그 창으로 포커스가 가고, 플러그인 창의 버튼을 누르면 그 동작을 하고, 휠은 그 아래 창을 스크롤한다. 그래서 터미널의 글 고르기(끌어서 복사)는 Shift+끌기가 된다 (Ghostty). 대화 창·입력창 안에서 끌어서 고르기는 아직 없다: Shift+끌기나 visual 모드의 `y`를 쓴다. `false`면 끈다 |
 | `clipboard` | `""` | `"unnamedplus"` | `"unnamedplus"`면 `y` `d` `c` `x`가 시스템 클립보드에도 넣고 `p`가 거기서 꺼낸다 (이 컴퓨터에서는 pbcopy·pbpaste, SSH면 OSC 52로 터미널에. OSC 52로는 읽지 못한다) |
 | `autoindent` | `false` | `true` | 새 줄(`o` `O`, INSERT 줄바꿈)이 윗줄 들여쓰기를 따른다. 들여쓰기만 두고 나간 줄은 비우고, `cc` `S`는 들여쓰기를 남기고, 줄 앞 공백에서 BS는 `shiftwidth`만큼 지운다 |
@@ -380,7 +380,7 @@ TreeFolder = { link = "Info" }               # 다른 이름표를 따라간다
 AgentBusy = { link = "Warn", bold = false }  # 따라가면서 조금 바꾼다
 ```
 
-- 이름표는 nvim highlight group과 같은 것이다. 기본 이름표(`Normal`, `NormalFloat`, `Dim`, `Accent`, `Attention`, `Ok`, `Warn`, `Error`, `Info`, `Visual`, `Search`, `CurSearch`, `Yank`)가 바탕이고, 다른 이름표(`TreeFolder`, `MdCode`, `AgentBusy`, `BoardSection` …)는 기본으로 그것을 따라간다. 테마는 기본 이름표만 정해도 된다.
+- 이름표는 nvim highlight group과 같은 것이다. 기본 이름표(`Normal`, `NormalFloat`, `Dim`, `Accent`, `Attention`, `Ok`, `Warn`, `Error`, `Info`, `Visual`, `Search`, `CurSearch`, `Yank`)가 바탕이고, 다른 이름표(`TreeFolder`, `MdCode`, `AgentBusy`, `TreeCursor` …)는 기본으로 그것을 따라간다. 테마는 기본 이름표만 정해도 된다.
 - `[hl]`에는 porchr-ui가 모르는 이름표(부품 플러그인의 이름표 등)도 적는다. 이름이 이름표 꼴(`[A-Z][A-Za-z0-9]*`)이면 된다.
 - 색: `#rrggbb`, ANSI 이름(`red`, `bright-red`, `dark-gray` …), 0~255, palette 이름, `none`(터미널 기본색). 꾸밈: `bold` `italic` `underline` `undercurl`(밑줄로 그린다) `strikethrough` `reverse` `dim` (`false`면 `link`로 따라온 꾸밈을 뺀다), 밑줄 색은 `sp`.
 - 적은 이름표는 기본값을 통째로 바꾼다 (nvim `nvim_set_hl`과 같다). 이름표 꼴이 아닌 이름이나 모르는 색은 그 항목만 건너뛰고 알린다. 읽지 못하는 파일은 건너뛰고 알린다.

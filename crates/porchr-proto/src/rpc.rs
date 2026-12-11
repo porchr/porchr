@@ -93,7 +93,7 @@ pub mod method {
     pub const FLOW_END: &str = "flow.end";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const EVENTS_UNSUBSCRIBE: &str = "events.unsubscribe";
-    /// 세션을 넘어 찾는다.    /// 세션을 넘어 찾는다. params: [`SearchParams`](crate::rpc::SearchParams), result: [`SearchResult`](crate::rpc::SearchResult)
+    /// 세션을 넘어 찾는다. params: [`SearchParams`](crate::rpc::SearchParams), result: [`SearchResult`](crate::rpc::SearchResult)
     pub const SEARCH_QUERY: &str = "search.query";
     /// 사용자가 보낸 글 (입력창에서 앞·뒤 보낸 글 불러오기, 보낸 글 찾기 창). 기준 세션의 글이 먼저 온다.
     /// params: [`PromptHistoryParams`](crate::rpc::PromptHistoryParams), result: [`PromptHistoryResult`](crate::rpc::PromptHistoryResult)
@@ -130,7 +130,7 @@ pub mod notify {
     /// 하나를 못 지워 멈추면 그 sub, 아직 지우지 않은 남은 sub(만든 차례), main 차례로. 모든 연결에.
     /// params: [`SessionDeleteFailed`](crate::rpc::SessionDeleteFailed)
     pub const SESSIONS_DELETE_FAILED: &str = "sessions.delete_failed";
-    /// 폴더 차례가 바뀌었다    /// 에이전트가 자기 도구(Claude Code의 Write·Edit)로 캔버스를 썼다 (그 도구 호출이 끝난 뒤). 모든 연결에.
+    /// 에이전트가 자기 도구(Claude Code의 Write·Edit)로 캔버스를 썼다 (그 도구 호출이 끝난 뒤). 모든 연결에.
     /// params: [`CanvasWritten`](crate::rpc::CanvasWritten)
     pub const CANVAS_WRITTEN: &str = "canvas.written";
     /// 폴더 차례가 바뀌었다 (`folder.reorder`). 모든 연결에. params: [`FolderOrder`](crate::rpc::FolderOrder)

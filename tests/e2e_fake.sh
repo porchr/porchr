@@ -4,9 +4,9 @@
 #       환경 변수 정리, 세션 지우기(session.delete. 뒤에서 지우기·지우는 중인 세션 막기·코어가 죽으면 마저 지우기 porchr#25·#11),
 #       열린 파일 한도(porchr#31: soft를 hard까지),
 #       에이전트 입출력 그대로(agent_launch, pass_env, agent_output, 서브에이전트, 그림 결과, 거절 글)
-#       세션을 넘는 검색(턴이 끝나면 바로 찾힌다, 종류·범위, 보드, 서브에이전트, 에이전트 출력, 지우면 빠진다, reindex)
+#       세션을 넘는 검색(턴이 끝나면 바로 찾힌다, 종류·범위, 서브에이전트, 에이전트 출력, 지우면 빠진다, reindex)
 #       저장 형식(실행 머리줄, 바이트 그대로, by·client, 계정 정보, 압축·raw_keep_days, 모르는 형식, 섞인 세션)
-#       /clear 새 세션(턴 끝에서 가르기, 프로세스·MCP 보드 요청 넘기기, 다시 띄우면 세션마다 자기 대화)
+#       /clear 새 세션(턴 끝에서 가르기, 프로세스·MCP 요청·캔버스 알림 넘기기, 다시 띄우면 세션마다 자기 대화)
 #       Claude Code 자체 세션끼리 메시지(되돌림은 겹치지 않고, 받은 글로 연 턴에 받은 글이 보인다)
 #       사용량 한도 자동 이어 가기(기다리기·이어 가기·상한·취소·코어 다시 띄우기·끄기)
 #       구독 사용량 모으기(usage.get·usage.changed·usage.json·porchr usage, 모델 표시 이름 modelName), 머리줄 ctx를 첫 답부터·구독 사용량 새로 고침(get_context_usage, 구독·usage.get 때 get_usage)
@@ -674,7 +674,7 @@ grep -q "\[권한\] deny (porchr-cli) .*→ 에이전트에 보낸 글: The user
 pass "이유 없이 거절하면 porchr 기본 글을 보내고 그 글이 permission_resolved.sentMessage로 보인다"
 printf "$KO" > "$PORCHR_CONFIG"
 
-# 세션을 넘는 검색. 위에서 만든 세션들: SID(바나나 두 턴), SIDA(서브에이전트·표준 에러), SIDU(보드)
+# 세션을 넘는 검색. 위에서 만든 세션들: SID(바나나 두 턴), SIDA(서브에이전트·표준 에러)
 # 결과가 여러 줄이면 `| grep -q`가 먼저 닫혀 porchr가 SIGPIPE로 끝나고 pipefail에 걸린다: 출력을 받아 두고 본다
 search() { "$BIN" search "$@" 2>&1 || true; }
 has() { grep -q -- "$1" <<<"$2"; }
@@ -713,9 +713,7 @@ for e in map(json.loads, open(sys.argv[1])):
 [ -n "$INNER" ] || fail "서브에이전트 안쪽 도구가 없다"
 R="$(search "$INNER" --session "${SIDA:0:8}" --kind tool --json)"; has '"parentToolCallId"' "$R" || fail "서브에이전트 안쪽 도구 제목 ($INNER): $R"
 R="$(search "$INNER" --session "${SIDA:0:8}" --kind tool)"; has "↳도구" "$R" || fail "결과 줄에 ↳: $R"
-R="$(search "소켓 경로")"; has "${SIDU:0:8}:.*보드  *소켓 경로 길이" "$R" || fail "보드 항목을 찾는다: $R"
-pass "검색: 에이전트 출력, 서브에이전트 안쪽(↳), 보드 항목"
-"$BIN" rm "$SIDU" > /dev/null
+pass "검색: 에이전트 출력, 서브에이전트 안쪽(↳)"
 has "^찾은 것 없음$" "$(search "소켓 경로")" || fail "지운 세션은 찾지 않는다"
 "$BIN" stop > /dev/null
 rm -f "$TMP/state/index.sqlite"*
@@ -2607,7 +2605,7 @@ S9="$("$BIN" new --cwd "$OUTB")"
 rm "$(find "$CLAUDE_CONFIG_DIR/projects" -name "$S9.jsonl")"
 N0="$(argv_n)"
 set +e; "$BIN" prompt "$S9" "다시 묻는다" > "$TMP/missing.out" 2>&1; MC=$?; set -e
-[ "$MC" = 1 ] && grep -q "30일" "$TMP/missing.out" && grep -q "보드" "$TMP/missing.out" || fail "기록이 없으면 MISSING (30일, 보드): $(cat "$TMP/missing.out")"
+[ "$MC" = 1 ] && grep -q "30일" "$TMP/missing.out" && grep -q "새 세션에서" "$TMP/missing.out" || fail "기록이 없으면 MISSING (30일, 새 세션에서): $(cat "$TMP/missing.out")"
 [ "$(argv_n)" = "$N0" ] || fail "기록이 없으면 띄우지 않는다"
 "$BIN" events "$S9" --text | tail -2 | grep -q "30일" || fail "세션에도 같은 글"
 set +e; "$BIN" fork "$S9" > /dev/null 2> "$TMP/fork-missing.err"; FC=$?; set -e
@@ -2621,7 +2619,7 @@ grep -q "No conversation found with session ID: $S9" "$TMP/unknown.txt" || fail 
 "$BIN" stop > /dev/null
 kill "$SLEEPER" 2>/dev/null || true; wait "$SLEEPER" 2>/dev/null || true
 trap cleanup EXIT
-pass "기록이 없으면 띄우기 전에 MISSING(30일·보드, 세션에도), fork도, 기록을 모르면 띄우고 CLI 글이 그대로 보인다"
+pass "기록이 없으면 띄우기 전에 MISSING(30일·새 세션에서, 세션에도), fork도, 기록을 모르면 띄우고 CLI 글이 그대로 보인다"
 
 # 기록을 읽지 못하면 id와 시작 폴더(--cwd)로 이어받는다: 그 폴더의 세션, --resume <id> (대화가 없으면 CLI가 알린다).
 # 폴더가 없으면 --cwd를 알리는 오류, 이름으로는 안 된다. 기록에서 찾으면 --cwd는 쓰지 않는다

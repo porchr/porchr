@@ -491,19 +491,19 @@ LS="$("$BIN" ls)"; grep -qE "$SID8|$SID9" <<<"$LS" && fail "코어를 다시 띄
 [ -d "$TMP/state/sessions/$SID8" ] && fail "늦게 온 상태 변화가 옛 폴더를 다시 만들면 안 된다"
 pass "세션 지우기: 도는 에이전트 멈춤, 휴지통으로, 목록·색인에서 뺌, sessions.removed, 재시작해도 안 돌아옴"
 
-# 맥락 보드: 코어가 porchr MCP 서버를 붙여 띄우고, 에이전트의 도구 호출이 board.md에 들어가고,
-# 원래 메시지는 그 도구 호출 자리다. 밖에서 고친 것도 다시 읽어 알린다. MCP 상태는 mcp_status로 고친다
+# 캔버스: 코어가 porchr MCP 서버를 붙여 띄우고(보드 도구 없이, 안내 글에 캔버스 자리), 에이전트가 자기 Write·Edit로 main 폴더
+# `.porchr/canvas/` 아래 `.md`를 쓰면 도구 호출이 끝난 뒤 모든 연결에 canvas.written을 알린다. 캔버스 밖·`.md`가 아닌 것·실패한 도구는
+# 알리지 않는다. porchr는 `.porchr/` 아래에 다른 파일(.gitignore)을 만들지 않는다. MCP 상태는 mcp_status로 고친다
 "$BIN" stop > /dev/null
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_ARGV_LOG="$TMP/argv-board.log"
-export PORCHR_FAKE_MCP_CALLS='[{"name":"board_add","arguments":{"kind":"question","text":"시험 도구를 무엇으로 할지"}},{"name":"board_add","arguments":{"kind":"todo","text":"CI 붙이기","detail":"GitHub에 올린 뒤"}},{"name":"board_update","arguments":{"id":"b1","kind":"decision","text":"시험은 pytest로"}},{"name":"board_remove","arguments":{"id":"b9"}}]'
+CANVAS="$SANDBOX/.porchr/canvas"
+export PORCHR_FAKE_MCP_CALLS='[{"tool":"Write","input":{"file_path":"'"$CANVAS"'/plan/계획.md","content":"# 계획\n\n- 하나\n"}},{"tool":"Write","input":{"file_path":"'"$SANDBOX"'/notes.md","content":"캔버스 밖\n"}},{"tool":"Write","input":{"file_path":"'"$CANVAS"'/x.txt","content":"md가 아니다\n"}},{"tool":"Edit","input":{"file_path":"'"$CANVAS"'/plan/계획.md","old_string":"없는 글","new_string":"x"}},{"tool":"Edit","input":{"file_path":"'"$CANVAS"'/plan/계획.md","old_string":"- 하나","new_string":"- 하나\n- 둘"}}]'
 SIDB="$("$BIN" new --cwd "$SANDBOX")"
-B0="$("$BIN" board "$SIDB" 2>&1 || true)"; grep -q "보드가 비어 있다" <<<"$B0" || fail "새 세션의 보드는 비어 있다: $B0"
-[ -f "$TMP/state/sessions/$SIDB/board.md" ] && fail "읽기만 해서는 board.md를 만들지 않는다"
-# 다른 연결: 보드 알림을 받는다 (에이전트가 고친 것 3번, 그다음 파일을 직접 고친 것)
-python3 -I - "$PORCHR_SOCKET" "$SIDB" > "$TMP/board-notes.txt" <<'PY' &
+# 다른 연결: 캔버스 알림을 받는다 (위 다섯 도구 호출 가운데 첫째·다섯째만)
+python3 -I - "$PORCHR_SOCKET" "$SIDB" > "$TMP/canvas-notes.jsonl" <<'PY' &
 import json, socket, sys
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(20)
-buf = b""
+buf, got = b"", 0
 while True:
     chunk = s.recv(65536)
     if not chunk:
@@ -512,47 +512,63 @@ while True:
     while b"\n" in buf:
         line, buf = buf.split(b"\n", 1)
         m = json.loads(line)
-        if m.get("method") == "board.changed" and m["params"]["sessionId"] == sys.argv[2]:
-            p = m["params"]
-            print(p["by"], len(p["board"]["items"]), flush=True)
-            if p["by"] == "file":
+        if m.get("method") == "canvas.written" and m["params"]["sessionId"] == sys.argv[2]:
+            print(json.dumps(m["params"], ensure_ascii=False), flush=True)
+            got += 1
+            if got == 2:
                 sys.exit(0)
 PY
 LISTEN=$!
 sleep 0.3
-"$BIN" prompt "$SIDB" "보드 시험" --wait > "$TMP/board1.txt"
+"$BIN" prompt "$SIDB" "캔버스 시험" --wait > "$TMP/board1.txt"
 unset PORCHR_FAKE_MCP_CALLS
-grep -q -- '"--mcp-config", "{\\"mcpServers\\":{\\"porchr\\":{\\"args\\":\[\\"mcp\\",\\"--session\\",\\"'"$SIDB"'\\",\\"--socket\\"' "$TMP/argv-board.log" || fail "porchr MCP 서버를 --mcp-config로 붙여야 한다: $(cat "$TMP/argv-board.log")"
-grep -q -- '"--allowedTools", "mcp__porchr__board_read,mcp__porchr__board_add,mcp__porchr__board_update,mcp__porchr__board_remove,mcp__porchr__session_list,mcp__porchr__session_wait,mcp__porchr__flow_handoff"' "$TMP/argv-board.log" || fail "보드 도구와 세션 목록·기다리기, 문이 켜져 있으면 main의 흐름 넘기기는 묻지 않게 넘겨야 한다 (띄우기·보내기는 사용자의 권한 모드)"
-grep -q "\[도구\] 보드 + 정할 것: 시험 도구를 무엇으로 할지" "$TMP/board1.txt" || fail "보드 도구 호출이 짧은 제목으로 보여야 한다: $(cat "$TMP/board1.txt")"
-grep -q "\[도구\] 보드 b1 → 결정: 시험은 pytest로" "$TMP/board1.txt" || fail "보드 고치기 제목: $(cat "$TMP/board1.txt")"
-"$BIN" board "$SIDB" --json > "$TMP/board.json"
-"$BIN" events "$SIDB" > "$TMP/board-events.jsonl"
-python3 -I - "$TMP/board.json" "$TMP/board-events.jsonl" <<'PY' || fail "보드 항목·원래 메시지가 맞지 않다: $(cat "$TMP/board.json")"
-import json, sys
-b = json.load(open(sys.argv[1]))["board"]["items"]
-evs = [json.loads(l) for l in open(sys.argv[2])]
-seq_of = {e["payload"]["toolCallId"]: e["seq"] for e in evs if e["kind"] == "tool_call"}
-assert [(i["id"], i["kind"], i["text"]) for i in b] == [("b1", "decision", "시험은 pytest로"), ("b2", "todo", "CI 붙이기")], b
-assert b[0]["seq"] == seq_of["toolu_fake_0_2"], ("정할 것을 결정으로 옮기면 원래 메시지는 정한 자리", b[0], seq_of)
-assert b[1]["seq"] == seq_of["toolu_fake_0_1"] and b[1]["detail"] == "GitHub에 올린 뒤", b[1]
-# 없는 항목을 지우려 하면 도구 오류가 에이전트에 간다
-r = [e for e in evs if e["kind"] == "tool_call_update" and e["payload"]["toolCallId"] == "toolu_fake_0_3"]
-assert r and r[0]["payload"]["status"] == "failed" and "b9" in json.dumps(r[0], ensure_ascii=False), r
+wait "$LISTEN" || fail "캔버스를 쓰면 canvas.written이 와야 한다: $(cat "$TMP/canvas-notes.jsonl")"
+python3 -I - "$TMP/canvas-notes.jsonl" "$SIDB" "$SANDBOX" <<'PY' || fail "canvas.written (위 오류): $(cat "$TMP/canvas-notes.jsonl")"
+import json, os, sys
+notes = [json.loads(l) for l in open(sys.argv[1])]
+assert [(n["toolCallId"], n["name"]) for n in notes] == [("toolu_fake_0_0", "plan/계획"), ("toolu_fake_0_4", "plan/계획")], ("캔버스 밖·md가 아닌 것·실패한 Edit는 알리지 않는다", notes)
+n = notes[0]
+assert n["sessionId"] == sys.argv[2], n
+assert os.path.realpath(n["dir"]) == os.path.join(os.path.realpath(sys.argv[3]), ".porchr", "canvas"), n
+assert n["path"] == os.path.join(n["dir"], "plan", "계획.md"), n
 PY
-BOARD_MD="$("$BIN" board "$SIDB" --path)"
-[ "$BOARD_MD" = "$TMP/state/sessions/$SIDB/board.md" ] || fail "--path는 세션 폴더의 board.md다: $BOARD_MD"
-grep -q "^- 시험은 pytest로 <!-- b1 seq:[0-9]* -->$" "$BOARD_MD" || fail "board.md에 항목·id·seq가 있어야 한다: $(cat "$BOARD_MD")"
-grep -q "^  GitHub에 올린 뒤$" "$BOARD_MD" || fail "자세히는 두 칸 들여 쓴 줄이다"
-grep -q "^- b2 \[ \] CI 붙이기  (seq [0-9]*)$" <<<"$("$BIN" board "$SIDB")" || fail "porchr board가 항목을 보여 줘야 한다: $("$BIN" board "$SIDB")"
-pass "맥락 보드: --mcp-config·--allowedTools로 띄움, 도구 호출 → board.md, 원래 메시지 = 도구 호출 seq, 없는 id는 도구 오류"
-# nvim에서 고친 것처럼: 메모 칸에 id 없는 줄을 더한다 → 코어가 다시 읽고 id를 붙여 알린다
-python3 -I -c 'import sys; p=sys.argv[1]; s=open(p).read().replace("## 메모\n", "## 메모\n\n- 손으로 더한 메모\n"); open(p,"w").write(s)' "$BOARD_MD"
-wait "$LISTEN" || fail "파일을 고치면 board.changed(by=file)가 와야 한다: $(cat "$TMP/board-notes.txt")"
-[ "$(grep -c '^agent ' "$TMP/board-notes.txt")" = 3 ] || fail "에이전트가 고친 것 3번을 알려야 한다: $(cat "$TMP/board-notes.txt")"
-grep -q "^file 3$" "$TMP/board-notes.txt" || fail "파일을 고친 뒤 항목은 3개다: $(cat "$TMP/board-notes.txt")"
-grep -q "^- 손으로 더한 메모 <!-- b3 -->$" "$BOARD_MD" || fail "밖에서 더한 줄에 새 id를 붙여 써야 한다: $(cat "$BOARD_MD")"
-pass "맥락 보드: 파일을 직접 고치면 다시 읽고 새 줄에 id를 붙여 board.changed(by=file)"
+grep -qx -- "- 둘" "$CANVAS/plan/계획.md" || fail "에이전트가 자기 Edit로 고쳤다: $(cat "$CANVAS/plan/계획.md")"
+[ "$(find "$SANDBOX/.porchr" -type f | sort | tr '\n' ' ')" = "$CANVAS/plan/계획.md $CANVAS/x.txt " ] || fail "porchr는 .porchr/ 아래에 다른 파일을 만들지 않는다 (.gitignore도): $(find "$SANDBOX/.porchr" -type f)"
+grep -q -- '"--mcp-config", "{\\"mcpServers\\":{\\"porchr\\":{\\"args\\":\[\\"mcp\\",\\"--session\\",\\"'"$SIDB"'\\",\\"--socket\\"' "$TMP/argv-board.log" || fail "porchr MCP 서버를 --mcp-config로 붙여야 한다: $(cat "$TMP/argv-board.log")"
+grep -q -- '\\"--canvas\\",\\"[^\\]*/\.porchr/canvas\\"' "$TMP/argv-board.log" || fail "MCP 서버에 캔버스 폴더 (--canvas): $(cat "$TMP/argv-board.log")"
+grep -q -- '"--allowedTools", "mcp__porchr__session_list,mcp__porchr__session_wait,mcp__porchr__flow_handoff"' "$TMP/argv-board.log" || fail "묻지 않는 도구는 세션 목록·기다리기, 문이 켜져 있으면 main의 흐름 넘기기만 (보드 도구 없음, 캔버스는 사용자 권한 모드)"
+grep -q -- 'board\|--add-dir' "$TMP/argv-board.log" && fail "보드 도구·--no-board가 없고, 같은 폴더의 main에는 --add-dir이 없다: $(cat "$TMP/argv-board.log")"
+"$BIN" events "$SIDB" > "$TMP/board-events.jsonl"
+python3 -I - "$TMP/board-events.jsonl" <<'PY' || fail "캔버스 agent_launch (위 오류)"
+import json, sys
+evs = [json.loads(l) for l in open(sys.argv[1])]
+m = [e["payload"] for e in evs if e["kind"] == "agent_launch"][0]["mcpServers"][0]
+ins = m["instructions"]
+assert "porchr canvas:" in ins and "/.porchr/canvas" in ins and "board" not in ins.lower(), ins
+assert [t["name"] for t in m["tools"]] == ["session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"], m["tools"]
+upd = {e["payload"]["toolCallId"]: e["payload"].get("status") for e in evs if e["kind"] == "tool_call_update"}
+assert upd.get("toolu_fake_0_3") == "failed" and upd.get("toolu_fake_0_4") == "completed", upd
+PY
+"$BIN" board "$SIDB" > /dev/null 2>&1 && fail "porchr board는 없다"
+rpc() {
+  python3 -I - "$PORCHR_SOCKET" "$1" "$2" <<'PY'
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(10)
+s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": sys.argv[2], "params": json.loads(sys.argv[3])}) + "\n").encode())
+buf = b""
+while True:
+    buf += s.recv(65536)
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        m = json.loads(line)
+        if m.get("id") == 1:
+            print(json.dumps(m.get("result", m.get("error")), ensure_ascii=False))
+            sys.exit(0 if "result" in m else 1)
+PY
+}
+rpc board.get "{\"sessionId\":\"$SIDB\"}" > /dev/null && fail "보드 RPC는 없다"
+[ -f "$TMP/state/sessions/$SIDB/board.md" ] && fail "board.md를 만들지 않는다"
+pass "캔버스: 보드 도구 없이 --canvas로 띄움, 자기 Write·Edit로 캔버스 폴더의 .md를 쓰면 canvas.written (밖·md 아님·실패는 아니다), .porchr에 다른 파일 없음, 보드 CLI·RPC 없음"
 # MCP 상태: 띄운 뒤 mcp_status로 고친다 (가짜는 porchr를 connected로 답한다)
 for _ in $(seq 1 60); do
   grep -q '"mcpServers":\[{"name":"porchr","status":"connected"}\]' <<<"$("$BIN" events "$SIDB")" && break
@@ -576,93 +592,29 @@ grep -q '"effort":{"level":"low"}' <<<"$("$BIN" events "$SIDB")" || fail "/effor
 [ "$(grep -c '"subtype":"get_settings"' "$TMP/state/sessions/$SIDB/raw.jsonl")" = 2 ] || fail "get_settings는 띄울 때와 /effort 뒤 턴 끝에서 (아직 다음 턴이 없으니 두 번): $(grep -c get_settings "$TMP/state/sessions/$SIDB/raw.jsonl")"
 pass "effort: 띄울 때 get_settings, /effort 뒤 턴 끝에서 다시 묻는다"
 "$BIN" rm "$SIDB" > /dev/null
-[ -f "$TMP/state/trash/$SIDB/board.md" ] || fail "세션을 지우면 보드도 휴지통으로 간다"
-"$BIN" board "$SIDB" > /dev/null 2>&1 && fail "지운 세션의 보드는 없다"
-pass "맥락 보드: 세션을 지우면 board.md도 휴지통으로"
+[ -f "$CANVAS/plan/계획.md" ] || fail "세션을 지워도 캔버스는 남는다 (프로젝트 파일)"
+pass "캔버스: 세션을 지워도 캔버스 파일은 프로젝트 폴더에 남는다"
+rm -rf "$SANDBOX/.porchr" "$SANDBOX/notes.md"
 
-# 맥락 보드 사용자 칸: 설정 칸(코어를 다시 띄우지 않아도), 에이전트가 사용자 칸에 적기, 없는 칸은 도구 오류,
-# 세션 칸 RPC(더하기·이름 바꾸기·지우기 → 메모로), 설정에서 빼면 항목이 있는 칸은 세션 칸으로 남는다
-rpc() {
-  python3 -I - "$PORCHR_SOCKET" "$1" "$2" <<'PY'
-import json, socket, sys
-s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(10)
-s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": sys.argv[2], "params": json.loads(sys.argv[3])}) + "\n").encode())
-buf = b""
-while True:
-    buf += s.recv(65536)
-    while b"\n" in buf:
-        line, buf = buf.split(b"\n", 1)
-        m = json.loads(line)
-        if m.get("id") == 1:
-            print(json.dumps(m.get("result", m.get("error")), ensure_ascii=False))
-            sys.exit(0 if "result" in m else 1)
-PY
-}
+# 캔버스 끄기 ([canvas] enabled = false): 캔버스 안내 글·--canvas 없이 띄운다 (세션 조율·흐름은 그대로). 코어를 다시 띄우지 않아도
+# 다음에 띄울 때부터
 "$BIN" stop > /dev/null
-export PORCHR_FAKE_MCP_CALLS='[{"name":"board_add","arguments":{"kind":"요구사항","text":"한글 입력이 돼야 한다"}},{"name":"board_add","arguments":{"kind":"없는칸","text":"x"}},{"name":"board_add","arguments":{"kind":"note","text":"옮길 메모"}},{"name":"board_update","arguments":{"id":"b2","kind":"요구사항"}}]'
-SIDU="$("$BIN" new --cwd "$SANDBOX")"
-grep -q "사용자 칸" <<<"$("$BIN" board "$SIDU")" && fail "설정 칸이 없으면 사용자 칸도 없다"
-printf "$KO"'[board]\nsections = [{ name = "요구사항", desc = "사용자가 요구한 기능" }]\n' > "$PORCHR_CONFIG"
-for _ in $(seq 1 40); do grep -q "사용자 칸: 요구사항 (사용자가 요구한 기능)" <<<"$("$BIN" board "$SIDU")" && break; sleep 0.1; done
-grep -q "사용자 칸: 요구사항 (사용자가 요구한 기능)" <<<"$("$BIN" board "$SIDU")" || fail "설정 칸은 코어를 다시 띄우지 않아도 보인다: $("$BIN" board "$SIDU")"
-"$BIN" prompt "$SIDU" "사용자 칸 시험" --wait > "$TMP/board-u.txt"
-unset PORCHR_FAKE_MCP_CALLS
-grep -q "\[도구\] 보드 + 요구사항: 한글 입력이 돼야 한다" "$TMP/board-u.txt" || fail "에이전트가 사용자 칸에 적는다: $(cat "$TMP/board-u.txt")"
-grep -q "no such section: 없는칸 (sections: decision·question·todo·note·요구사항)" "$TMP/board-u.txt" || fail "없는 칸은 도구 오류 (칸 목록과 함께, Claude에게 가는 글은 영어 하나): $(cat "$TMP/board-u.txt")"
-BOARD_U="$("$BIN" board "$SIDU" --path)"
-grep -q "^## 요구사항 <!-- 설정 -->$" "$BOARD_U" || fail "설정 칸은 설정 표시와 함께 쓴다: $(cat "$BOARD_U")"
-grep -q "^- 한글 입력이 돼야 한다 <!-- b1 seq:[0-9]* -->$" "$BOARD_U" || fail "사용자 칸 항목: $(cat "$BOARD_U")"
-# 칸만 옮기면(메모 → 사용자 칸) 원래 메시지는 그 말을 적은 자리 그대로다
-ADD_SEQ="$("$BIN" events "$SIDU" | python3 -I -c 'import json,sys; print([e["seq"] for e in map(json.loads, sys.stdin) if e["kind"]=="tool_call" and e["payload"].get("title")=="보드 + 메모: 옮길 메모"][0])')"
-grep -q "^- 옮길 메모 <!-- b2 seq:$ADD_SEQ -->$" "$BOARD_U" || fail "칸만 옮기면 원래 메시지는 그대로 (seq $ADD_SEQ): $(cat "$BOARD_U")"
-pass "맥락 보드 사용자 칸: 설정 칸은 바로 보이고, 에이전트가 사용자 칸에 적고, 없는 칸은 도구 오류"
-rpc board.section_add "{\"sessionId\":\"$SIDU\",\"name\":\"위험\",\"desc\":\"깨질 수 있는 것\",\"by\":\"e2e\"}" > /dev/null || fail "세션 칸 더하기"
-grep -q "^## 위험$" "$BOARD_U" && grep -q "^<!-- 설명: 깨질 수 있는 것 -->$" "$BOARD_U" || fail "세션 칸은 board.md 제목과 설명 줄: $(cat "$BOARD_U")"
-rpc board.section_add "{\"sessionId\":\"$SIDU\",\"name\":\"결정\"}" > /dev/null && fail "기본 칸 이름은 받지 않는다"
-R="$(rpc board.section_update "{\"sessionId\":\"$SIDU\",\"name\":\"요구사항\",\"newName\":\"x\"}" || true)"
-grep -q "설정 파일" <<<"$R" || fail "설정 칸은 RPC로 고치지 않는다: $R"
-rpc board.add "{\"sessionId\":\"$SIDU\",\"kind\":\"위험\",\"text\":\"소켓 경로 길이\"}" > /dev/null || fail "세션 칸에 더하기"
-rpc board.section_update "{\"sessionId\":\"$SIDU\",\"name\":\"위험\",\"newName\":\"리스크\"}" > /dev/null || fail "세션 칸 이름 바꾸기"
-grep -q "^## 리스크$" "$BOARD_U" || fail "이름을 바꾸면 제목도: $(cat "$BOARD_U")"
-R="$(rpc board.section_remove "{\"sessionId\":\"$SIDU\",\"name\":\"리스크\"}")" || fail "세션 칸 지우기"
-grep -q '"moved": 1' <<<"$R" || fail "지우면 항목은 메모로 옮긴다: $R"
-M3="$(grep -A3 "^메모 (note)" <<<"$("$BIN" board "$SIDU")" || true)"; grep -q "소켓 경로 길이" <<<"$M3" || fail "옮긴 항목은 메모에: $("$BIN" board "$SIDU")"
-pass "맥락 보드 세션 칸: 더하기(제목·설명 줄), 기본 이름·설정 칸은 거절, 이름 바꾸기, 지우면 항목은 메모로"
-# 설정에서 칸을 빼면: 항목이 있으면 그 세션의 칸으로 남는다
-printf "$KO" > "$PORCHR_CONFIG"
-for _ in $(seq 1 40); do "$BIN" board "$SIDU" --json | grep -q '"source": *"session"' && break; sleep 0.1; done
-"$BIN" board "$SIDU" --json | python3 -I -c 'import json,sys; s=[x for x in json.load(sys.stdin)["board"]["sections"] if x["title"]=="요구사항"]; sys.exit(0 if s and s[0]["source"]=="session" else 1)' || fail "설정에서 뺀 칸은 항목이 있으면 세션 칸: $("$BIN" board "$SIDU" --json)"
-pass "맥락 보드: 설정에서 칸을 빼도 항목이 있는 세션에서는 세션 칸으로 남는다"
-printf "$KO" > "$PORCHR_CONFIG"
-
-# 맥락 보드 끄기 ([board] enabled = false): 보드 도구 넷·보드 안내 글 없이 띄운다 (세션 조율·흐름 도구는 그대로). 끈 서버에 보드
-# 도구를 불러도(진짜 claude는 목록에 없는 도구를 부르지 않는다) 보드를 고치지 않고 도구 오류다. 코어를 다시 띄우지 않아도 다음에 띄울 때부터
-"$BIN" stop > /dev/null
-export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_ARGV_LOG="$TMP/argv-board-off.log" PORCHR_FAKE_MCP_LOG="$TMP/mcp-board-off.log"
-export PORCHR_FAKE_MCP_CALLS='[{"name":"board_add","arguments":{"kind":"todo","text":"끈 보드에 적기"}},{"name":"session_list","arguments":{}}]'
-printf "$KO"'[board]\nenabled = false\n' > "$PORCHR_CONFIG"
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_ARGV_LOG="$TMP/argv-board-off.log"
+printf "$KO"'[canvas]\nenabled = false\n' > "$PORCHR_CONFIG"
 SIDO="$("$BIN" new --cwd "$SANDBOX")"
-"$BIN" prompt "$SIDO" "보드 끄기 시험" --wait > "$TMP/board-off.txt"
-unset PORCHR_FAKE_MCP_CALLS PORCHR_FAKE_MCP_LOG
-grep -q -- '\\"--launch\\",\\"[^\\]*\\",\\"--no-board\\"' "$TMP/argv-board-off.log" || fail "보드를 끄면 MCP 서버에 --no-board: $(cat "$TMP/argv-board-off.log")"
-grep -q -- '"--allowedTools", "mcp__porchr__session_list,mcp__porchr__session_wait,mcp__porchr__flow_handoff"' "$TMP/argv-board-off.log" || fail "보드를 끄면 묻지 않는 도구에 보드 넷이 없다: $(cat "$TMP/argv-board-off.log")"
-[ -f "$TMP/state/sessions/$SIDO/board.md" ] && fail "끈 보드에는 쓰지 않는다: $(cat "$TMP/state/sessions/$SIDO/board.md")"
+"$BIN" prompt "$SIDO" "캔버스 끄기 시험" --wait > "$TMP/board-off.txt"
+grep -q -- '--canvas' "$TMP/argv-board-off.log" && fail "캔버스를 끄면 MCP 서버에 --canvas가 없다: $(cat "$TMP/argv-board-off.log")"
+grep -q -- '"--allowedTools", "mcp__porchr__session_list,mcp__porchr__session_wait,mcp__porchr__flow_handoff"' "$TMP/argv-board-off.log" || fail "묻지 않는 도구는 그대로: $(cat "$TMP/argv-board-off.log")"
 "$BIN" events "$SIDO" > "$TMP/board-off.jsonl"
-python3 -I - "$TMP/board-off.jsonl" "$TMP/mcp-board-off.log" <<'PY' || fail "보드를 끈 agent_launch·MCP 도구 목록·도구 오류: $(head -c 3000 "$TMP/board-off.jsonl")"
+python3 -I - "$TMP/board-off.jsonl" <<'PY' || fail "캔버스를 끈 agent_launch (위 오류)"
 import json, sys
 evs = [json.loads(l) for l in open(sys.argv[1])]
 m = [e["payload"] for e in evs if e["kind"] == "agent_launch"][0]["mcpServers"][0]
-assert m["instructions"].startswith("porchr sessions:") and "board" not in m["instructions"].split("porchr flow:")[0].replace("conversation, board and record", ""), m["instructions"][:300]
+assert m["instructions"].startswith("porchr sessions:") and "canvas" not in m["instructions"], m["instructions"]
 assert [t["name"] for t in m["tools"]] == ["session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"], m["tools"]
-assert m["allowedTools"] == ["session_list", "session_wait", "flow_handoff"], m["allowedTools"]
-listed = [json.loads(l) for l in open(sys.argv[2])]
-assert [r["tools"] for r in listed if "tools" in r][0] == ["session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"], listed
-upd = {e["payload"]["toolCallId"]: e["payload"] for e in evs if e["kind"] == "tool_call_update"}
-assert upd["toolu_fake_0_0"]["status"] == "failed" and "turned off" in json.dumps(upd["toolu_fake_0_0"]), upd["toolu_fake_0_0"]
-assert upd["toolu_fake_0_1"]["status"] == "completed", ("세션 조율 도구는 그대로", upd["toolu_fake_0_1"])
 PY
 printf "$KO" > "$PORCHR_CONFIG"
-pass "맥락 보드 끄기: [board] enabled = false면 보드 도구·안내 글 없이 띄우고, 보드 도구는 도구 오류 (세션 조율·흐름은 그대로)"
+pass "캔버스 끄기: [canvas] enabled = false면 캔버스 안내 글·--canvas 없이 띄운다 (세션 조율·흐름은 그대로)"
 
 # 에이전트 입출력 그대로: porchr가 더한 것(agent_launch), [claude] pass_env, 표준 에러·작업 알림(agent_output),
 # 서브에이전트 안쪽 출력(부모 표시), 그림 결과, 이유 없이 거절하면 보낸 글(sentMessage)
@@ -690,9 +642,9 @@ for k in ["ANTHROPIC_API_KEY", "CLAUDECODE", "HERDR_PANE_ID", "ORCA_PANE_KEY", "
     assert k in l["envRemoved"], (k, l["envRemoved"])
 assert l["envPassed"] == ["ANTHROPIC_BASE_URL"], l["envPassed"]
 m = l["mcpServers"][0]
-assert m["name"] == "porchr" and m["instructions"].startswith("porchr context board:") and "language of the conversation" in m["instructions"], m
-assert [t["name"] for t in m["tools"]] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"], "main에는 세션 조율 도구 넷과 흐름 넘기기도"
-assert m["allowedTools"] == ["board_read", "board_add", "board_update", "board_remove", "session_list", "session_wait", "flow_handoff"], m["allowedTools"]
+assert m["name"] == "porchr" and m["instructions"].startswith("porchr sessions:") and "porchr canvas:" in m["instructions"], m
+assert [t["name"] for t in m["tools"]] == ["session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"], "main에는 세션 조율 도구 넷과 흐름 넘기기"
+assert m["allowedTools"] == ["session_list", "session_wait", "flow_handoff"], m["allowedTools"]
 assert l["controlRequests"] == ["initialize", "mcp_status", "get_settings", "get_context_usage", "interrupt", "file_suggestions", "set_permission_mode", "generate_session_title", "rename_session", "export_conversation", "get_usage", "rewind_conversation", "set_model", "apply_flag_settings"], l["controlRequests"]
 outs = [e["payload"] for e in evs if e["kind"] == "agent_output"]
 assert any(o["kind"] == "stderr" and o["text"] == "가짜 경고: 무엇" for o in outs), outs
@@ -889,28 +841,21 @@ assert {"_raw": "\ufffd", "_rawHex": "c3"} in errs, errs
 PY
 pass "CLI의 UTF-8 아닌 줄·빈 줄·CRLF: 멈추지 않고 원본에 (UTF-8이 아니면 고친 글과 16진 바이트)"
 
-# 글 언어: lang이 없으면 로케일이 ko여도 영어. 고친 lang은 코어를 다시 띄우지 않아도 따르고,
-# 보드는 처음 쓸 때의 언어를 지킨다
+# 글 언어: lang이 없으면 로케일이 ko여도 영어. 고친 lang은 코어를 다시 띄우지 않아도 따른다
 "$BIN" stop > /dev/null
 : > "$PORCHR_CONFIG"
 LANG=ko_KR.UTF-8 LC_ALL=ko_KR.UTF-8 "$BIN" --help > "$TMP/help-en.txt"
 grep -q "^porchr: run coding agent CLIs separately from their UI" "$TMP/help-en.txt" || fail "lang이 없으면 영어 도움말 (로케일이 ko여도): $(head -3 "$TMP/help-en.txt")"
 SIDE="$(LANG=ko_KR.UTF-8 LC_ALL=ko_KR.UTF-8 "$BIN" new --cwd "$SANDBOX")"
-rpc board.add "{\"sessionId\":\"$SIDE\",\"kind\":\"decision\",\"text\":\"first in English\"}" > /dev/null || fail "영어 보드에 더하기"
-R="$(rpc board.add "{\"sessionId\":\"$SIDE\",\"kind\":\"없는칸\",\"text\":\"x\"}" || true)"
-grep -q "no such section" <<<"$R" || fail "lang이 없으면 코어 글도 영어 (코어를 띄운 곳의 로케일이 ko여도): $R"
-BOARD_E="$("$BIN" board "$SIDE" --path)"
-head -1 "$BOARD_E" | grep -q "^# Context board$" || fail "lang이 없으면 보드는 영어로 시작한다: $(cat "$BOARD_E")"
-grep -q "^## Decisions$" "$BOARD_E" || fail "영어 칸 제목: $(cat "$BOARD_E")"
+R="$(rpc session.cancel '{"sessionId":"zzzzzzzz"}' || true)"
+grep -q "no such session: zzzzzzzz" <<<"$R" || fail "lang이 없으면 코어 글도 영어 (코어를 띄운 곳의 로케일이 ko여도): $R"
 printf "$KO" > "$PORCHR_CONFIG"
-for _ in $(seq 1 40); do rpc board.add "{\"sessionId\":\"$SIDE\",\"kind\":\"없는칸\",\"text\":\"x\"}" | grep -q "그런 칸이 없다" && break; sleep 0.1; done
-R="$(rpc board.add "{\"sessionId\":\"$SIDE\",\"kind\":\"없는칸\",\"text\":\"x\"}" || true)"
-grep -q "그런 칸이 없다" <<<"$R" || fail "고친 lang은 코어를 다시 띄우지 않아도 따른다: $R"
-rpc board.add "{\"sessionId\":\"$SIDE\",\"kind\":\"decision\",\"text\":\"한국어로 둘째\"}" > /dev/null || fail "한국어로 바꾼 뒤 더하기"
-{ grep -q "^## Decisions$" "$BOARD_E" && grep -q "^- 한국어로 둘째" "$BOARD_E" && ! grep -q "^## 결정" "$BOARD_E"; } || fail "보드는 처음 쓸 때의 언어를 지킨다: $(cat "$BOARD_E")"
+for _ in $(seq 1 40); do rpc session.cancel '{"sessionId":"zzzzzzzz"}' | grep -q "세션이 없다" && break; sleep 0.1; done
+R="$(rpc session.cancel '{"sessionId":"zzzzzzzz"}' || true)"
+grep -q "세션이 없다: zzzzzzzz" <<<"$R" || fail "고친 lang은 코어를 다시 띄우지 않아도 따른다: $R"
 grep -q "^porchr: 코딩 에이전트 CLI를 UI와 떼어 부린다" <<<"$("$BIN" --help)" || fail "lang = ko면 한국어 도움말"
 "$BIN" stop > /dev/null
-pass "글 언어: lang이 없으면 로케일이 ko여도 영어 (CLI·코어·보드), 고친 lang은 코어를 다시 띄우지 않아도, 보드는 처음 쓸 때의 언어를 지킨다"
+pass "글 언어: lang이 없으면 로케일이 ko여도 영어 (CLI·코어), 고친 lang은 코어를 다시 띄우지 않아도 따른다"
 
 if [ -n "${PORCHR_OLD_BIN:-}" ]; then
   SIDM="$("$PORCHR_OLD_BIN" new --cwd "$SANDBOX")"
@@ -938,10 +883,10 @@ fi
 unset PORCHR_FAKE_OUT_LOG PORCHR_FAKE_ACCOUNT_EMAIL
 
 # /clear 새 세션: 가짜 claude가 /clear에 진짜처럼 같은 프로세스에서 새 대화 id를 연다 → 코어가 그 턴 끝에서 같은 폴더의
-# 새 세션(id = 새 대화 id)으로 가른다. 도는 프로세스가 넘어가고(다시 띄우지 않는다), MCP 보드 요청은 새 세션의 보드로,
+# 새 세션(id = 새 대화 id)으로 가른다. 도는 프로세스가 넘어가고(다시 띄우지 않는다), MCP 요청은 새 세션으로, 캔버스 알림도 새 세션으로,
 # 다시 띄우면 세션마다 자기 대화를 잇는다
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_ARGV_LOG="$TMP/argv-clear.log"
-export PORCHR_FAKE_MCP_CALLS_AFTER_CLEAR='[{"name":"board_add","arguments":{"kind":"note","text":"clear 뒤에 적은 메모"}}]'
+export PORCHR_FAKE_MCP_CALLS_AFTER_CLEAR='[{"name":"session_list","arguments":{}},{"tool":"Write","input":{"file_path":"'"$SANDBOX"'/.porchr/canvas/clear 뒤.md","content":"clear 뒤에 쓴 캔버스\n"}}]'
 SIDC="$("$BIN" new --cwd "$SANDBOX")"
 "$BIN" prompt "$SIDC" "암호는 '바나나'야. 'ok'라고만 답해." --wait > /dev/null
 "$BIN" prompt "$SIDC" "/clear" --wait > "$TMP/clear.txt"
@@ -972,13 +917,33 @@ PY
 head -1 "$TMP/ev-clear-b.jsonl" | grep -q '"kind":"session_cleared".*"clearedFrom":"'"$SIDC"'"' || fail "새 세션 맨 앞에 이어짐: $(head -3 "$TMP/ev-clear-b.jsonl")"
 grep -q '"kind":"agent_launch".*"clearedFrom":"'"$SIDC"'"' "$TMP/ev-clear-b.jsonl" || fail "새 세션에도 넘어온 프로세스의 실행 기록"
 grep -q "$NEWC" <<<"$("$BIN" ls)" || fail "porchr ls에 새 세션"
+python3 -I - "$PORCHR_SOCKET" "$NEWC" > "$TMP/canvas-clear.jsonl" <<'PY' &
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(20)
+buf = b""
+while True:
+    chunk = s.recv(65536)
+    if not chunk:
+        sys.exit(1)
+    buf += chunk
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        m = json.loads(line)
+        if m.get("method") == "canvas.written":
+            print(json.dumps(m["params"], ensure_ascii=False), flush=True)
+            sys.exit(0 if m["params"]["sessionId"] == sys.argv[2] else 1)
+PY
+LISTEN=$!
+sleep 0.3
 "$BIN" prompt "$NEWC" "암호가 뭐였지? 단어 하나로만 답해." --wait > "$TMP/clear2.txt"
+wait "$LISTEN" || fail "clear 뒤 캔버스 알림은 프로세스가 지금 붙은 새 세션으로: $(cat "$TMP/canvas-clear.jsonl")"
+grep -q '"name": "clear 뒤"' "$TMP/canvas-clear.jsonl" || fail "캔버스 이름: $(cat "$TMP/canvas-clear.jsonl")"
+rm -rf "$SANDBOX/.porchr"
 [ "$(wc -l < "$TMP/argv-clear.log" | tr -d ' ')" = 1 ] || fail "새 세션은 넘어온 프로세스로 (다시 띄우지 않는다): $(cat "$TMP/argv-clear.log")"
 grep -q -- '\\"--launch\\"' "$TMP/argv-clear.log" || fail "porchr MCP 서버에 실행 id를 넘긴다"
-grep -q "clear 뒤에 적은 메모" <<<"$("$BIN" board "$NEWC")" || fail "MCP 보드 요청(--session 앞 세션)은 프로세스가 지금 붙은 새 세션 보드로: $("$BIN" board "$NEWC" 2>&1)"
-grep -q "clear 뒤에 적은 메모" <<<"$("$BIN" board "$SIDC" 2>&1 || true)" && fail "앞 세션 보드에 들어가면 안 된다"
+grep -q "This session: $NEWC\." <<<"$("$BIN" events "$NEWC")" || fail "MCP 요청(--session 앞 세션)은 프로세스가 지금 붙은 새 세션으로: $("$BIN" events "$NEWC" | grep -o 'porchr sessions ([^"]*' | head -3)"
 grep -q '"by":"user"' "$TMP/state/sessions/$NEWC/raw.jsonl" || fail "새 세션에 보낸 질문은 새 세션 원본에"
-pass "/clear: 그 턴 끝에서 같은 폴더의 새 세션(id = 새 대화 id)으로 가른다, 프로세스·MCP 보드 요청이 넘어간다, 앞뒤 이어짐 이벤트"
+pass "/clear: 그 턴 끝에서 같은 폴더의 새 세션(id = 새 대화 id)으로 가른다, 프로세스·MCP 요청·캔버스 알림이 넘어간다, 앞뒤 이어짐 이벤트"
 "$BIN" stop > /dev/null
 "$BIN" prompt "$SIDC" "앞 대화로" --wait > /dev/null
 "$BIN" prompt "$NEWC" "새 대화로" --wait > /dev/null
@@ -1088,6 +1053,8 @@ mkdir -p "$SANDBOX/orch/a" "$SANDBOX/orch2/b" "$SANDBOX/orch3/c" "$SANDBOX/orch3
 # ① 띄우고 기다리기: sub의 마지막 글이 그대로 돌아온다. 기다림이 받아 간 끝 보고는 main 우편함에 다시 넣지 않는다
 script orch.0 '{"calls":[{"name":"session_spawn","arguments":{"message":"a를 맡아 줘: 답은 42","cwd":"a"}},{"name":"session_wait","arguments":{"session_ids":["$spawned"]}}],"reply":"main 끝"}'
 script a.0 '{"sleep":0.4,"reply":"a 결과: 42\n두 줄째 그대로"}'
+# 늘 고쳐 둘 캔버스 ([canvas] keep): main 안내 글에만 사용자 글 그대로
+printf "$KO"'[canvas]\nkeep = [{ name = "결정", desc = "사용자와 정한 것" }, { name = "f-1/계획" }]\n' > "$PORCHR_CONFIG"
 ORCH="$("$BIN" new --cwd "$SANDBOX/orch")"
 "$BIN" prompt "$ORCH" "a에게 일을 맡겨" --wait > "$TMP/orch.txt"
 SUBA="$(sub_in "$ORCH" a)"
@@ -1118,6 +1085,23 @@ assert "session_spawn" not in tools and "session_send" in tools, tools
 assert "session_send" in l["mcpServers"][0]["instructions"], "안내 글에 조율 부분"
 ' || fail "sub의 agent_launch: 묻지 않는 도구는 목록·기다리기만, 도구 목록·안내 글"
 pass "우편함: session_spawn → sub 한 턴 → session_wait가 마지막 글을 그대로, 틀·보낸 이(agent·세션)·받은 글 이벤트, sub에는 띄우기가 없다"
+# 캔버스 자리는 main 폴더: 하위 폴더의 sub에는 main 폴더의 캔버스 폴더를 --add-dir로 (권한 모드는 그대로), 안내 글도 main 폴더의 캔버스.
+# 늘 고쳐 둘 캔버스는 main에만
+python3 -I - "$("$BIN" events "$ORCH" | grep '"kind":"agent_launch"' | head -1)" "$("$BIN" events "$SUBA" | grep '"kind":"agent_launch"' | head -1)" "$SANDBOX/orch" <<'PY' || fail "하위 폴더 sub의 캔버스 (위 오류)"
+import json, os, sys
+main, sub = (json.loads(a)["payload"] for a in sys.argv[1:3])
+want = os.path.join(os.path.realpath(sys.argv[3]), ".porchr", "canvas")
+groups = lambda l: {g["group"]: g["args"] for g in l["args"]}
+assert "add_dir" not in groups(main), groups(main)
+d = groups(sub)["add_dir"]
+assert d[0] == "--add-dir" and os.path.realpath(os.path.dirname(os.path.dirname(d[1]))) == os.path.realpath(sys.argv[3]) and d[1].endswith("/.porchr/canvas"), d
+mi, si = main["mcpServers"][0]["instructions"], sub["mcpServers"][0]["instructions"]
+assert "  - 결정: 사용자와 정한 것\n  - f-1/계획" in mi, mi
+assert "porchr canvas:" in si and d[1] in si and "사용자와 정한 것" not in si, si
+assert d[1] in mi, ("main과 sub의 캔버스 폴더가 같다", mi)
+PY
+printf "$KO" > "$PORCHR_CONFIG"
+pass "캔버스: 하위 폴더 sub에 main 폴더 캔버스의 --add-dir, 안내 글의 자리도 main 폴더, 늘 고쳐 둘 캔버스([canvas] keep)는 main 안내 글에만 사용자 글 그대로"
 
 # ①-2 기다리는 동안 sub가 잇달아 두 턴을 했다 (도는 sub에 글을 더 보냈다): session_wait는 두 턴의 글을 모두 끝난 까닭과 같이 준다.
 # 앞 턴의 끝 보고도 받아 가서 main 우편함에 남지 않는다 (남으면 main이 그 보고로 턴을 또 열고, 흐름 넘기기가 거절된다)

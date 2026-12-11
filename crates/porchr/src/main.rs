@@ -386,6 +386,12 @@ enum Cmd {
         // sub 세션의 서버: session_spawn을 내놓지 않는다 (깊이는 한 단계)
         #[arg(long, help = t!("help.mcp.sub").into_owned())]
         sub: bool,
+        // 캔버스 폴더: 안내 글에 캔버스 자리와 쓰는 때를 넣는다 (없으면 캔버스 안내 없음)
+        #[arg(long, help = t!("help.mcp.canvas").into_owned())]
+        canvas: Option<String>,
+        // 늘 고쳐 둘 캔버스 (JSON `[{"name", "desc"}]`, main만)
+        #[arg(long, requires = "canvas", help = t!("help.mcp.canvas_keep").into_owned())]
+        canvas_keep: Option<String>,
     },
     // UI를 띄운다 (porchr-ui를 실행한다. 인자는 모두 그대로 넘긴다: help.ui)
     #[command(about = t!("help.ui").into_owned())]
@@ -429,10 +435,20 @@ async fn main() {
 
 async fn run(cli: Cli) -> Result<()> {
     // MCP 서버는 코어 소켓만 쓴다 (에이전트가 띄우므로 환경 변수가 적을 수 있다)
-    if let Cmd::Mcp { session, socket, launch, sub } = cli.cmd {
+    if let Cmd::Mcp { session, socket, launch, sub, canvas, canvas_keep } = cli.cmd {
         // MCP 서버가 하는 말(안내 글·도구 설명·결과·오류)은 모두 Claude에게 간다: 늘 영어
         porchr_client::lang::set(porchr_client::lang::Lang::En);
-        return porchr_core::mcp::serve_stdio(session, socket, launch, sub).await;
+        // 읽지 못한 keep은 버리고 캔버스 안내는 준다 (표준 에러는 claude의 MCP 기록에 남는다)
+        let keep = match canvas_keep.as_deref().map(serde_json::from_str::<Vec<porchr_core::config::KeepCanvas>>) {
+            Some(Err(e)) => {
+                eprintln!("porchr mcp: --canvas-keep: {e}");
+                vec![]
+            }
+            Some(Ok(k)) => k,
+            None => vec![],
+        };
+        let canvas = canvas.map(|dir| porchr_core::mcp::CanvasGuide { dir, keep });
+        return porchr_core::mcp::serve_stdio(session, socket, launch, sub, canvas).await;
     }
     let paths = Paths::from_env()?;
     match cli.cmd {

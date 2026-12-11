@@ -34,6 +34,16 @@
 //! # 하루 넘게 쓰지 않은 원본은 늘 압축한다 (raw.NNNN.jsonl.zst). events.jsonl·session.json은 지우지 않는다
 //! # raw_keep_days = 90
 //!
+//! [canvas]
+//! # 캔버스: 사용자가 시킨 글(이슈 목록, 작업 계획, 대화 정리 …)을 에이전트가 main 세션 폴더의 .porchr/canvas/ 아래 Markdown 파일로
+//! # 쓴다 (에이전트 자기 Write·Edit, 사용자 권한 모드대로). porchr는 claude를 띄울 때 그 자리와 쓰는 때를 안내 글에 넣는다.
+//! # 띄울 때마다 읽는다 (고치면 다음에 띄우는 claude부터)
+//! # 캔버스 안내 글을 넣나. 끄면 안내 글도, 하위 폴더 sub에 넘기는 --add-dir도 없다. 기본 true
+//! # enabled = false
+//! # 늘 고쳐 둘 캔버스: name은 .porchr/canvas/ 아래 경로(.md 없이), desc는 무엇을 적을지 (사용자 글 그대로 안내 글에 들어간다).
+//! # main 세션에만 준다. 비어 있으면(기본) 에이전트는 그 대화에서 시킬 때만 쓴다
+//! # keep = [{ name = "결정", desc = "사용자와 정한 것" }, { name = "f-1/계획" }]
+//!
 //! [orchestration]
 //! # 세션 사이의 조율. 고치면 다음 요청부터 따른다 (코어를 다시 띄우지 않아도 된다)
 //! # 다른 세션의 에이전트가 session_send로 보낸 글을 받나: "accept"(기본) | "refuse" (모든 세션). 사용자의 porchr send,
@@ -71,6 +81,8 @@ pub struct Config {
     pub claude: ClaudeConfig,
     #[serde(default)]
     pub store: StoreConfig,
+    #[serde(default)]
+    pub canvas: CanvasConfig,
     #[serde(default)]
     pub orchestration: OrchestrationConfig,
     #[serde(default)]
@@ -113,6 +125,53 @@ pub struct OrchestrationConfig {
     pub inbound: Option<Inbound>,
     pub notify_parent: Option<bool>,
     pub max_running_subs: Option<u32>,
+}
+
+/// `[canvas]`
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CanvasConfig {
+    /// 캔버스 안내 글을 에이전트에 주나 (기본 켬). 끄면 안내 글과 하위 폴더 sub의 `--add-dir`을 뺀다
+    pub enabled: Option<bool>,
+    /// 늘 고쳐 둘 캔버스 (main 세션에만)
+    #[serde(default)]
+    pub keep: Vec<KeepCanvas>,
+}
+
+/// 늘 고쳐 둘 캔버스 하나
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeepCanvas {
+    /// 캔버스 이름: `.porchr/canvas/` 아래 경로, `.md` 없이 (`f-1/계획`)
+    pub name: String,
+    /// 무엇을 적을지 (사용자 글 그대로)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desc: Option<String>,
+}
+
+impl CanvasConfig {
+    /// 캔버스 안내 글을 주나 (기본 켬)
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
+    /// 쓸 수 있는 `keep`과 버린 이름 (코어 기록에). 이름은 앞뒤 빈칸과 끝의 `.md`를 떼고, 빈 이름·절대 경로·`.`·`..`·빈 마디가 든
+    /// 이름은 버린다 (캔버스 폴더 밖을 가리키지 않게). `desc`는 앞뒤 빈칸만 떼고 비면 없다
+    pub fn keep_cleaned(&self) -> (Vec<KeepCanvas>, Vec<String>) {
+        let (mut ok, mut dropped) = (vec![], vec![]);
+        for k in &self.keep {
+            let name = k.name.trim();
+            let name = name.strip_suffix(".md").unwrap_or(name);
+            let bad = name.is_empty() || name.starts_with('/') || name.split('/').any(|p| p.is_empty() || p == "." || p == "..");
+            if bad {
+                dropped.push(k.name.clone());
+                continue;
+            }
+            let desc = k.desc.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(String::from);
+            ok.push(KeepCanvas { name: name.to_string(), desc });
+        }
+        (ok, dropped)
+    }
 }
 
 /// `[flow]`
@@ -186,6 +245,19 @@ pub fn load(path: &Path) -> Result<Config> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn keep_canvases_stay_inside_the_canvas_folder() {
+        use super::{CanvasConfig, KeepCanvas};
+        let k = |name: &str, desc: Option<&str>| KeepCanvas { name: name.into(), desc: desc.map(String::from) };
+        let c = CanvasConfig {
+            enabled: None,
+            keep: vec![k(" 결정.md ", Some(" 사용자와 정한 것 ")), k("f-1/계획", Some("  ")), k("", None), k("/etc/x", None), k("../밖", None), k("a//b", None), k("a/./b", None)],
+        };
+        let (ok, dropped) = c.keep_cleaned();
+        assert_eq!(ok, [k("결정", Some("사용자와 정한 것")), k("f-1/계획", None)]);
+        assert_eq!(dropped, ["", "/etc/x", "../밖", "a//b", "a/./b"]);
+    }
+
     use super::*;
 
     #[test]
@@ -216,6 +288,10 @@ mod tests {
         assert!(toml::from_str::<Config>("[claude]\nmodel = \"sonnet\"\n").is_err(), "칸 이름이 틀리면 설정 전체를 읽지 않는다");
         // 맥락 보드는 없앴다: [board]는 받아들이지 않는다 (모르는 설정이라 설정 전체를 읽지 않는다)
         assert!(toml::from_str::<Config>("[board]\nenabled = false\n").is_err());
+        let c: Config = toml::from_str("[canvas]\nkeep = [{ name = \"결정\", desc = \"사용자와 정한 것\" }, { name = \"f-1/계획\" }]\n").unwrap();
+        assert!(c.canvas.enabled() && !toml::from_str::<Config>("[canvas]\nenabled = false\n").unwrap().canvas.enabled(), "캔버스 안내 글은 기본 켬");
+        assert_eq!(c.canvas.keep[1], KeepCanvas { name: "f-1/계획".into(), desc: None });
+        assert!(toml::from_str::<Config>("[canvas]\nkeep = [{ name = \"x\", description = \"y\" }]\n").is_err());
         assert_eq!(toml::from_str::<Config>("").unwrap().store.raw_keep_days, None, "기본은 지우지 않는다");
         assert_eq!(toml::from_str::<Config>("[store]\nraw_keep_days = 90\n").unwrap().store.raw_keep_days, Some(90));
         assert!(toml::from_str::<Config>("[store]\nraw_keep_day = 90\n").is_err());

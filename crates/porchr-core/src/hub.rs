@@ -394,13 +394,26 @@ impl Hub {
         if sub {
             args.push("--sub".into());
         }
-        // 흐름 틀과 사용자의 문: 설정을 띄울 때마다 읽는다 (읽지 못하면 틀 없음·문 켬)
+        // 흐름 틀과 사용자의 문, 캔버스: 설정을 띄울 때마다 읽는다 (읽지 못하면 틀 없음·문 켬·캔버스 안내 켬, keep 없음)
         let cfg = config::load(&self.paths.config).unwrap_or_default();
+        let canvas = self.canvas_guide(s, sub, &cfg.canvas);
+        if let Some(c) = &canvas {
+            args.extend(["--canvas".into(), c.dir.clone()]);
+            if !c.keep.is_empty() {
+                args.extend(["--canvas-keep".into(), serde_json::to_string(&c.keep).unwrap_or_default()]);
+            }
+        }
         let cfg = cfg.flow;
         let template = crate::flow::template(&cfg);
         let flow = crate::mcp::FlowGuide { limit: crate::flow::limit_without_allow(&cfg, &template), template, gate: cfg.gate() };
         if !sub && flow.gate {
             self.launch_gates.lock().unwrap().insert(launch_id.to_string());
+        }
+        let instructions = crate::mcp::instructions(sub, &flow, canvas.as_ref());
+        // Claude Code는 안내 글의 뒤를 자른다: 사용자가 알 수 있게 (설정 `[canvas] keep`이 길면 넘는다)
+        let chars = instructions.chars().count();
+        if chars > crate::mcp::CLAUDE_INSTRUCTIONS_CAP {
+            plog!("{}", t!("hub.mcp_instructions_long", id = s.id, chars = chars, cap = crate::mcp::CLAUDE_INSTRUCTIONS_CAP));
         }
         Some(McpServerSpec {
             name: crate::mcp::SERVER_NAME.into(),
@@ -410,7 +423,7 @@ impl Hub {
             // 사용자의 문이 켜져 있으면 main의 흐름 넘기기도 (그 승인이 곧 사용자의 답이다)
             allowed_tools: crate::mcp::allowed_tools(sub, flow.gate).into_iter().map(String::from).collect(),
             // MCP 서버는 initialize 때 같은 방법으로 안내 글을 만든다 (그사이 설정이 바뀌면 다를 수 있다)
-            instructions: Some(crate::mcp::instructions(sub, &flow)),
+            instructions: Some(instructions),
             tools: crate::mcp::launch_tools(sub),
         })
     }
@@ -419,6 +432,25 @@ impl Hub {
     pub fn canvas_dir(&self, s: &Session) -> PathBuf {
         let main = s.parent_id().and_then(|p| self.sessions.lock().unwrap().get(&p).map(|m| m.cwd.clone()));
         crate::canvas::dir_of(&main.unwrap_or_else(|| s.cwd.clone()))
+    }
+
+    /// 띄울 때 안내 글에 넣을 캔버스 (설정 `[canvas] enabled = false`면 없다). 늘 고쳐 둘 캔버스(`keep`)는 main에만: sub는 맡은 조각만 한다.
+    /// 쓰지 못할 `keep` 이름은 버리고 코어 기록에 남긴다
+    fn canvas_guide(&self, s: &Session, sub: bool, cfg: &config::CanvasConfig) -> Option<crate::mcp::CanvasGuide> {
+        if !cfg.enabled() {
+            return None;
+        }
+        let keep = match sub {
+            true => vec![],
+            false => {
+                let (keep, dropped) = cfg.keep_cleaned();
+                for name in dropped {
+                    plog!("{}", t!("hub.canvas_keep_dropped", id = s.id, name = name));
+                }
+                keep
+            }
+        };
+        Some(crate::mcp::CanvasGuide { dir: self.canvas_dir(s).to_string_lossy().into_owned(), keep })
     }
 
     /// 에이전트가 캔버스를 다 썼다: 코어 기록에 남기고 모든 연결에 알린다 (`canvas.written`)
@@ -2773,6 +2805,28 @@ mod tests {
         let ins = m.instructions.unwrap();
         assert!(ins.starts_with("porchr sessions:") && ins.contains("porchr flow:") && !ins.contains("board"), "{ins}");
         assert!(!paths.state.join("sessions").join(&s.id).join("board.md").exists());
+        // 캔버스: 폴더는 --canvas로, 안내 글 끝에. keep은 main에만 (JSON), 쓰지 못할 이름은 버린다
+        let dir = cwd.join(".porchr/canvas").to_string_lossy().into_owned();
+        assert_eq!(&m.args[m.args.len() - 2..], ["--canvas", dir.as_str()], "{:?}", m.args);
+        assert!(ins.ends_with(&format!("at {dir}/<name>.md (subfolders ok; shared by this folder's sessions)")), "{ins}");
+        std::fs::write(&paths.config, "[canvas]\nkeep = [{ name = \"결정\", desc = \"사용자와 정한 것\" }, { name = \"../밖\" }]\n").unwrap();
+        std::fs::create_dir_all(cwd.join("sub")).unwrap();
+        let main = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        hub.prompt(&main, "첫 질문".into(), &Author::user(None)).unwrap();
+        let m = adapter.spec(1).mcp.unwrap();
+        assert_eq!(&m.args[m.args.len() - 4..], ["--canvas", dir.as_str(), "--canvas-keep", r#"[{"name":"결정","desc":"사용자와 정한 것"}]"#], "{:?}", m.args);
+        assert!(m.instructions.unwrap().ends_with("\n  - 결정: 사용자와 정한 것"));
+        let sub = hub.create_in("claude", cwd.join("sub").to_str().unwrap(), Some("auto".into()), Some(&main.id)).unwrap();
+        hub.prompt(&sub, "첫 질문".into(), &Author::user(None)).unwrap();
+        let m = adapter.spec(2).mcp.unwrap();
+        assert_eq!(&m.args[m.args.len() - 3..], ["--sub", "--canvas", dir.as_str()], "sub: main 폴더의 캔버스, keep 없음: {:?}", m.args);
+        assert!(!m.instructions.unwrap().contains("사용자와 정한 것"));
+        // 끄면 캔버스 안내 없음
+        std::fs::write(&paths.config, "[canvas]\nenabled = false\n").unwrap();
+        let off = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        hub.prompt(&off, "첫 질문".into(), &Author::user(None)).unwrap();
+        let m = adapter.spec(3).mcp.unwrap();
+        assert!(!m.args.iter().any(|a| a.starts_with("--canvas")) && !m.instructions.unwrap().contains("canvas"), "{:?}", m.args);
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

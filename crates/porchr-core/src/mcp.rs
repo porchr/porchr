@@ -5,6 +5,8 @@
 //! 코어가 에이전트를 띄울 때 `--mcp-config`로 붙인다 (stdio, 한 줄에 JSON-RPC 메시지 하나). 도구:
 //! - 세션 조율 넷 (`session_*`): 목록 · sub 띄우기(main만, sub에는 내놓지 않는다: `--sub`) · 보내기 · 기다리기
 //! - 흐름 넘기기 (`flow_handoff`): main만. 사용자의 문이 켜져 있으면 답이 올 때까지 코어에 짧게 나눠 묻고 진행 알림을 보낸다
+//! - 캔버스는 도구가 없다 (에이전트 자기 Write·Edit로 쓴다): `--canvas <캔버스 폴더>`를 받으면 안내 글에 그 자리와 쓰는 때를 넣고,
+//!   `--canvas-keep <JSON>`(main만, 설정 `[canvas] keep`)이면 늘 고쳐 둘 캔버스도. 설정 `[canvas] enabled = false`면 코어가 둘 다 넘기지 않는다
 //!
 //! 요청은 같이 다룬다: 오래 기다리는 `session_wait`가 다른 도구를 막지 않는다. `notifications/cancelled`가 오면 그 요청을 멈추고
 //! 답하지 않는다. `session_wait`는 코어에 짧게 나눠 묻고, 그 사이 요청에 `progressToken`이 있으면 진행 알림을 보낸다 (Claude Code는
@@ -71,6 +73,37 @@ const WAIT_CHUNK: Duration = Duration::from_secs(20);
 
 /// 아는 MCP 프로토콜 버전. 에이전트가 이 중 하나를 달라고 하면 그것으로, 아니면 맨 앞 것으로 답한다
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// 안내 글의 캔버스 부분에 넣는 것 (claude를 띄울 때의 설정)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanvasGuide {
+    /// 캔버스 폴더 (main 폴더의 `.porchr/canvas`, 절대 경로)
+    pub dir: String,
+    /// 늘 고쳐 둘 캔버스 (main만, 설정 `[canvas] keep`에서 버릴 것을 버린 것)
+    pub keep: Vec<crate::config::KeepCanvas>,
+}
+
+/// Claude Code가 MCP 서버 안내 글을 자르는 길이 (글자, 2.1.335 기본값: 환경 변수 `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`로 바뀐다).
+/// 넘으면 뒤가 잘린다: 코어가 띄울 때 기록에 남긴다
+pub const CLAUDE_INSTRUCTIONS_CAP: usize = 4096;
+
+/// 캔버스 안내: 쓰는 때(그 대화에서 시켰을 때, 사용자가 설정에 적은 캔버스)와 자리만. 쓰는 때를 앞에 둔다 (안내 글 끝이 잘려도 남게).
+/// main의 세션 조율·흐름 글이 이미 4096자에 가까워 짧게 쓴다. `desc`는 사용자 글 그대로
+fn canvas_section(c: &CanvasGuide) -> String {
+    let dir = c.dir.trim_end_matches('/');
+    let listed = if c.keep.is_empty() { "" } else { ", and keep the canvases listed below up to date" };
+    let mut out = format!(
+        "porchr canvas: write a canvas only when the user asks in this conversation{listed}. A canvas is a Markdown file the user reads in porchr, \
+at {dir}/<name>.md (subfolders ok; shared by this folder's sessions)"
+    );
+    for k in &c.keep {
+        match &k.desc {
+            Some(d) => out.push_str(&format!("\n  - {}: {d}", k.name)),
+            None => out.push_str(&format!("\n  - {}", k.name)),
+        }
+    }
+    out
+}
 
 /// 세션 조율 안내: main 세션. Claude에게 가는 글은 번역하지 않고 영어 하나다
 const SESSIONS_MAIN: &str = "porchr sessions: the user runs several porchr sessions side by side. Each one is an agent session the user can open, \
@@ -153,32 +186,63 @@ After the handoff is approved, end your turn without more work.
 mod flow_guide_tests {
     use super::*;
 
-    /// 흐름 부분: 틀이 없으면 나누는 기준, 있으면 그 단계들. 문을 껐으면 묻지 않는 넘기기의 상한. Claude Code는 서버 안내 글을 4096자에서
-    /// 자른다: main의 안내 글(세션 조율 + 흐름)이 그 안에 든다
+    /// 캔버스 부분: 쓰는 때(시켰을 때, 설정의 keep)를 앞에, 자리(이름 = 캔버스 폴더 아래 경로)를 뒤에. keep은 사용자 글 그대로.
+    /// main의 안내 글(세션 조율 + 흐름 + 캔버스)은 keep이 없고 캔버스 폴더가 72자면 Claude Code가 자르는 4096자 안에 든다 (흐름 상한이
+    /// 없으면 끝 몇 글자가 넘는다: 쓰는 때는 앞이라 남는다)
+    #[test]
+    fn the_canvas_part_says_when_and_where() {
+        let dir = "/Volumes/workspace/dev/project/open-source-project/porchr/.porchr/canvas".to_string();
+        let c = CanvasGuide { dir: dir.clone(), keep: vec![] };
+        for flow in [FlowGuide::fallback(), FlowGuide { template: vec![], gate: false, limit: Some(10) }] {
+            let t = instructions(false, &flow, Some(&c));
+            assert!(t.chars().count() < CLAUDE_INSTRUCTIONS_CAP, "{} 글자 (캔버스 없이 {})", t.chars().count(), instructions(false, &flow, None).chars().count());
+        }
+        let t = instructions(false, &FlowGuide::fallback(), Some(&c));
+        let canvas = t.split("\n\nporchr canvas: ").nth(1).expect("캔버스는 끝에");
+        assert_eq!(
+            canvas,
+            format!("write a canvas only when the user asks in this conversation. A canvas is a Markdown file the user reads in porchr, at {dir}/<name>.md (subfolders ok; shared by this folder's sessions)")
+        );
+        let keep = |name: &str, desc: Option<&str>| crate::config::KeepCanvas { name: name.into(), desc: desc.map(String::from) };
+        let c = CanvasGuide { dir: "/w/.porchr/canvas/".into(), keep: vec![keep("결정", Some("사용자와 정한 것")), keep("f-1/계획", None)] };
+        let t = instructions(false, &FlowGuide::fallback(), Some(&c));
+        assert!(t.contains("porchr canvas: write a canvas only when the user asks in this conversation, and keep the canvases listed below up to date."), "{t}");
+        assert!(t.ends_with("at /w/.porchr/canvas/<name>.md (subfolders ok; shared by this folder's sessions)\n  - 결정: 사용자와 정한 것\n  - f-1/계획"), "{t}");
+        let sub = instructions(true, &FlowGuide::fallback(), Some(&CanvasGuide { keep: vec![], ..c }));
+        assert!(sub.starts_with("porchr sessions:") && sub.contains("\n\nporchr canvas: ") && !sub.contains("porchr flow:"), "{sub}");
+        assert!(!instructions(false, &FlowGuide::fallback(), None).contains("canvas"), "캔버스를 끄면 없다");
+    }
+
     #[test]
     fn the_flow_part_follows_the_settings() {
-        let none = instructions(false, &FlowGuide::fallback());
+        let none = instructions(false, &FlowGuide::fallback(), None);
         assert!(none.chars().count() < 4096, "{} 글자", none.chars().count());
         assert!(none.contains("- Splitting into steps:") && none.contains("porchr asks the user to approve it"), "{none}");
         let off = FlowGuide { template: vec![], gate: false, limit: Some(4) };
-        let t = instructions(false, &off);
+        let t = instructions(false, &off, None);
         assert!(t.contains("without asking the user (the user turned the approval off), up to step 4 of a flow: from step 4 on, report to the user"), "{t}");
         assert!(t.contains("(it asks for permission as usual)"), "{t}");
-        let unlimited = instructions(false, &FlowGuide { template: vec![], gate: false, limit: None });
+        let unlimited = instructions(false, &FlowGuide { template: vec![], gate: false, limit: None }, None);
         assert!(unlimited.contains("with no limit on the number of steps") && unlimited.contains("keep handing off until the work the user asked for is done"), "{unlimited}");
         assert!(unlimited.chars().count() < 4096, "{} 글자", unlimited.chars().count());
         let steps = FlowGuide { template: vec![FlowTemplateStep { name: "조사".into(), desc: Some("find".into()) }, FlowTemplateStep { name: "구현".into(), desc: None }], gate: true, limit: Some(2) };
-        let t = instructions(false, &steps);
+        let t = instructions(false, &steps, None);
         assert!(t.contains("- The steps of the user's flow, in order") && t.contains("  1. 조사: find\n  2. 구현\n") && !t.contains("Splitting into steps"), "{t}");
     }
 }
 
-/// 안내 글: 세션 조율 (main·sub) + 흐름 (main만)
-pub fn instructions(sub: bool, flow: &FlowGuide) -> String {
-    match sub {
+/// 안내 글: 세션 조율 (main·sub) + 흐름 (main만) + 캔버스 (주면). 캔버스는 끝에 둔다: 사용자가 적은 `keep`이 길어 Claude Code가
+/// 안내 글을 자르더라도(4096자) porchr의 고정 글이 먼저 들어가게
+pub fn instructions(sub: bool, flow: &FlowGuide, canvas: Option<&CanvasGuide>) -> String {
+    let mut out = match sub {
         true => SESSIONS_SUB.to_string(),
         false => format!("{SESSIONS_MAIN}\n\n{}", flow_section(flow)),
+    };
+    if let Some(c) = canvas {
+        out.push_str("\n\n");
+        out.push_str(&canvas_section(c));
     }
+    out
 }
 
 /// `tools/list`의 도구 정의. sub에는 `session_spawn`이 없다
@@ -292,6 +356,8 @@ struct Inner<C> {
     launch: Option<String>,
     /// sub 세션의 서버 (`--sub`): `session_spawn`을 내놓지 않는다
     sub: bool,
+    /// 캔버스 안내 (`--canvas`·`--canvas-keep`). 없으면 안내 글에 캔버스가 없다
+    canvas: Option<CanvasGuide>,
     core: C,
     wait_chunk: Duration,
 }
@@ -332,7 +398,13 @@ impl<C: CoreCall> McpServer<C> {
     }
 
     pub fn build(session: String, launch: Option<String>, sub: bool, core: C) -> Self {
-        Self { inner: Arc::new(Inner { session, launch, sub, core, wait_chunk: WAIT_CHUNK }) }
+        Self { inner: Arc::new(Inner { session, launch, sub, canvas: None, core, wait_chunk: WAIT_CHUNK }) }
+    }
+
+    /// 안내 글에 캔버스 부분을 넣는다 (나누기 전에만)
+    pub fn with_canvas(self, canvas: Option<CanvasGuide>) -> Self {
+        let i = Arc::try_unwrap(self.inner).ok().expect("아직 나누지 않았다");
+        Self { inner: Arc::new(Inner { canvas, ..i }) }
     }
 
     #[cfg(test)]
@@ -380,7 +452,7 @@ impl<C: CoreCall> McpServer<C> {
                         None => FlowGuide::fallback(),
                     },
                 };
-                Ok(initialize(&msg["params"], &instructions(self.inner.sub, &flow)))
+                Ok(initialize(&msg["params"], &instructions(self.inner.sub, &flow, self.inner.canvas.as_ref())))
             }
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": tool_defs(self.inner.sub)})),
@@ -737,10 +809,10 @@ where
 }
 
 /// 표준 입력·출력으로 MCP를 한다. 표준 입력이 닫히면 끝난다 (에이전트가 끝났다)
-pub async fn serve_stdio(session: String, socket: PathBuf, launch: Option<String>, sub: bool) -> Result<()> {
+pub async fn serve_stdio(session: String, socket: PathBuf, launch: Option<String>, sub: bool, canvas: Option<CanvasGuide>) -> Result<()> {
     // 이 프로세스가 내는 글은 모두 Claude에게 간다: 영어 하나 (코어 연결 오류 글까지)
     porchr_client::lang::set(porchr_proto::Lang::En);
-    let server = McpServer::build(session, launch, sub, SocketCore::new(socket));
+    let server = McpServer::build(session, launch, sub, SocketCore::new(socket)).with_canvas(canvas);
     serve(server, tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await
 }
 
@@ -883,6 +955,11 @@ mod tests {
         let r = call(&sub, "session_spawn", json!({"message": "x"}), json!({})).await;
         assert_eq!(r["isError"], true, "sub에서 불러도 띄우지 않는다");
         assert!(!sub.core().calls().iter().any(|(m, _)| m == method::SESSION_SPAWN));
+        // 캔버스 안내를 받은 서버 (`--canvas`)
+        let c = McpServer::new("s1".into(), FakeCore::new()).with_canvas(Some(CanvasGuide { dir: "/w/.porchr/canvas".into(), keep: vec![] }));
+        let r = c.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}), &q).await.unwrap();
+        assert!(r["result"]["instructions"].as_str().unwrap().contains("\n\nporchr canvas: write a canvas only when the user asks"), "{r}");
+        assert!(!ins.contains("porchr canvas"), "--canvas가 없으면 캔버스 안내가 없다");
         // Claude Code는 initialize 전에 server/discover를 떠본다. 모른다고 답하면 initialize로 넘어간다
         let r = s.handle(&json!({"jsonrpc": "2.0", "id": "probe", "method": "server/discover", "params": {}}), &q).await.unwrap();
         assert_eq!(r["error"]["code"], -32601);
@@ -1074,7 +1151,9 @@ mod tests {
         // 안내 글·도구 설명·입력 설명은 영어 하나
         let hangul = |s: &str| s.chars().any(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c) || ('\u{3131}'..='\u{318e}').contains(&c));
         let en = FlowGuide::fallback();
-        assert!(!hangul(&instructions(false, &en)) && !hangul(&instructions(true, &en)));
+        assert!(!hangul(&instructions(false, &en, None)) && !hangul(&instructions(true, &en, None)));
+        let c = CanvasGuide { dir: "/w/.porchr/canvas".into(), keep: vec![] };
+        assert!(!hangul(&instructions(false, &en, Some(&c))), "캔버스 부분도 (keep의 사용자 글만 그대로)");
         for sub in [false, true] {
             assert!(!hangul(&tool_defs(sub).to_string()));
             for t in launch_tools(sub) {

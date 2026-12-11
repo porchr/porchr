@@ -434,6 +434,16 @@ impl Hub {
         crate::canvas::dir_of(&main.unwrap_or_else(|| s.cwd.clone()))
     }
 
+    /// 하위 폴더에서 도는 sub가 main 폴더의 캔버스를 쓰게 그 캔버스 폴더를 더한다 (`SpawnSpec.add_dirs`). 캔버스 안내를 껐으면, main이나
+    /// 같은 폴더의 sub처럼 캔버스 폴더가 작업 폴더 안이면 없다. 폴더를 만들지는 않는다 (Claude Code는 띄울 때 없는 폴더를 더하지 않는다)
+    fn canvas_add_dirs(&self, s: &Session, on: bool) -> Vec<PathBuf> {
+        let dir = self.canvas_dir(s);
+        if !on || dir.starts_with(&s.cwd) {
+            return vec![];
+        }
+        vec![dir]
+    }
+
     /// 띄울 때 안내 글에 넣을 캔버스 (설정 `[canvas] enabled = false`면 없다). 늘 고쳐 둘 캔버스(`keep`)는 main에만: sub는 맡은 조각만 한다.
     /// 쓰지 못할 `keep` 이름은 버리고 코어 기록에 남긴다
     fn canvas_guide(&self, s: &Session, sub: bool, cfg: &config::CanvasConfig) -> Option<crate::mcp::CanvasGuide> {
@@ -1026,6 +1036,8 @@ impl Hub {
             let adapter = self.adapter(&s.agent)?;
             // 설정은 띄울 때마다 읽는다 (고치면 다음에 띄우는 프로세스부터). 읽지 못하면 기본값
             let cfg = config::load(&self.paths.config);
+            // 캔버스 안내를 주나 (읽지 못하면 켬): 하위 폴더 sub에 main 폴더의 캔버스 폴더를 더한다
+            let canvas_on = cfg.as_ref().map_or(true, |c| c.canvas.enabled());
             // 설정 파일의 agent spec 기본값 (아직 정하지 않은 세션만 쓴다). 읽지 못했으면 없다
             let spec_default = cfg.as_ref().ok().map(|c| crate::spec::config_default(c, adapter.name()));
             let claude = cfg.map(|c| c.claude).unwrap_or_default();
@@ -1117,6 +1129,7 @@ impl Hub {
                 chosen_permission_mode,
                 prompt_suggestions: claude.prompt_suggestions(),
                 mcp: self.mcp_spec(s, &launch_id),
+                add_dirs: self.canvas_add_dirs(s, canvas_on),
                 pass_env: claude.pass_env,
             };
             s.begin_run(adapter.name(), adapter.version(), &launch_id, None);
@@ -2821,12 +2834,21 @@ mod tests {
         let m = adapter.spec(2).mcp.unwrap();
         assert_eq!(&m.args[m.args.len() - 3..], ["--sub", "--canvas", dir.as_str()], "sub: main 폴더의 캔버스, keep 없음: {:?}", m.args);
         assert!(!m.instructions.unwrap().contains("사용자와 정한 것"));
+        // 하위 폴더의 sub만 main 폴더의 캔버스 폴더를 더 쓸 수 있게 (main·같은 폴더의 sub는 작업 폴더 안)
+        assert_eq!(adapter.spec(2).add_dirs, [cwd.join(".porchr/canvas")]);
+        assert!(adapter.spec(0).add_dirs.is_empty() && adapter.spec(1).add_dirs.is_empty());
+        let same = hub.create_in("claude", cwd.to_str().unwrap(), Some("auto".into()), Some(&main.id)).unwrap();
+        hub.prompt(&same, "첫 질문".into(), &Author::user(None)).unwrap();
+        assert!(adapter.spec(3).add_dirs.is_empty(), "같은 폴더의 sub");
         // 끄면 캔버스 안내 없음
         std::fs::write(&paths.config, "[canvas]\nenabled = false\n").unwrap();
         let off = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
         hub.prompt(&off, "첫 질문".into(), &Author::user(None)).unwrap();
-        let m = adapter.spec(3).mcp.unwrap();
+        let m = adapter.spec(4).mcp.unwrap();
         assert!(!m.args.iter().any(|a| a.starts_with("--canvas")) && !m.instructions.unwrap().contains("canvas"), "{:?}", m.args);
+        let sub = hub.create_in("claude", cwd.join("sub").to_str().unwrap(), Some("auto".into()), Some(&main.id)).unwrap();
+        hub.prompt(&sub, "첫 질문".into(), &Author::user(None)).unwrap();
+        assert!(adapter.spec(5).add_dirs.is_empty(), "캔버스를 끄면 --add-dir도 없다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

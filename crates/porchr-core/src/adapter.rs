@@ -411,6 +411,9 @@ pub struct SpawnSpec {
     pub prompt_suggestions: bool,
     /// porchr MCP 서버 (세션 조율·흐름 도구). 있으면 띄울 때 붙이고, 읽기만 하는 도구는 권한을 묻지 않게 한다
     pub mcp: Option<McpServerSpec>,
+    /// 작업 폴더 밖에서 에이전트가 더 쓸 수 있는 폴더 (Claude: `--add-dir`). 권한 모드는 바꾸지 않는다: 하위 폴더에서 도는 sub가 main
+    /// 폴더의 캔버스 폴더를 쓰게
+    pub add_dirs: Vec<PathBuf>,
     /// 어댑터가 빼는 환경 변수라도 넘길 이름 (설정 `[claude] pass_env`). 사용자 설정이 이긴다
     pub pass_env: Vec<String>,
 }

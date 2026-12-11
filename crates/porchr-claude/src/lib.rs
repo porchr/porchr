@@ -226,6 +226,11 @@ fn launch_args(spec: &SpawnSpec) -> Vec<LaunchArgs> {
     if spec.prompt_suggestions {
         groups.push(group("prompt_suggestions", ["--prompt-suggestions", "true"]));
     }
+    // 작업 폴더 밖에서 더 쓸 수 있는 폴더 (하위 폴더 sub의 main 캔버스 폴더)
+    if !spec.add_dirs.is_empty() {
+        let dirs = spec.add_dirs.iter().map(|d| d.to_string_lossy().into_owned());
+        groups.push(group("add_dir", std::iter::once("--add-dir".to_string()).chain(dirs)));
+    }
     if let Some(m) = &spec.mcp {
         groups.extend(mcp_args(m));
     }
@@ -550,6 +555,7 @@ mod tests {
             chosen_permission_mode: chosen.map(|c| (c.to_string(), Some(porchr_proto::ValueOrigin::Setup))),
             prompt_suggestions: false,
             mcp: None,
+            add_dirs: vec![],
             pass_env: vec![],
         };
         let allow = |s: &SpawnSpec| launch_args(s).into_iter().filter(|g| g.group == "allow_bypass").map(|g| (g.args, g.origin)).collect::<Vec<_>>();
@@ -590,6 +596,7 @@ mod tests {
             chosen_permission_mode: None,
             prompt_suggestions: false,
             mcp: None,
+            add_dirs: vec![],
             pass_env: vec![],
         };
         let session = |s: &SpawnSpec| launch_args(s).into_iter().find(|g| g.group == "session").unwrap().args;
@@ -665,6 +672,7 @@ mod tests {
             chosen_permission_mode: None,
             prompt_suggestions: true,
             mcp: Some(mcp()),
+            add_dirs: vec![],
             pass_env: vec!["ANTHROPIC_BASE_URL".into()],
         };
         let groups = launch_args(&spec);
@@ -677,6 +685,10 @@ mod tests {
         assert_eq!((groups[4].args.clone(), groups[4].origin), (vec!["--effort".to_string(), "high".into()], Some(porchr_proto::ValueOrigin::Config)), "effort 갈래와 정한 곳");
         assert!(groups.iter().filter(|g| !["permission_mode", "model", "effort"].contains(&g.group.as_str())).all(|g| g.origin.is_none()));
         let no_spec = launch_args(&SpawnSpec { model: None, effort: None, ..spec.clone() });
+        let sub = launch_args(&SpawnSpec { add_dirs: vec!["/w/.porchr/canvas".into()], ..spec.clone() });
+        let names: Vec<&str> = sub.iter().map(|g| g.group.as_str()).collect();
+        assert_eq!(names, ["run", "replay_user_messages", "permission_mode", "model", "effort", "prompt_suggestions", "add_dir", "mcp_config", "allowed_tools", "session"]);
+        assert_eq!(sub[6].args, ["--add-dir", "/w/.porchr/canvas"], "하위 폴더 sub: main 폴더의 캔버스 폴더");
         assert!(no_spec.iter().all(|g| g.group != "model" && g.group != "effort"), "정하지 않았으면 넘기지 않는다 (Claude Code 설정을 따른다)");
         assert_eq!(groups.last().unwrap().args, ["--resume", "c2"], "이어갈 대화는 세션의 대화 id");
         let vars = [("PATH", "/bin"), ("ANTHROPIC_API_KEY", "비밀"), ("ANTHROPIC_BASE_URL", "http://proxy"), ("CLAUDECODE", "1")]

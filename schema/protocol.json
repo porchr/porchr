@@ -102,6 +102,9 @@
     "FolderOrder": {
       "$ref": "#/$defs/FolderOrder"
     },
+    "CanvasWritten": {
+      "$ref": "#/$defs/CanvasWritten"
+    },
     "SearchParams": {
       "$ref": "#/$defs/SearchParams"
     },
@@ -4519,6 +4522,39 @@
         "folders"
       ],
       "description": "세션 트리의 폴더 차례 (`folder.order`의 결과, `folders.changed` 알림). 여기 있는 폴더가 이 차례로 위에, 없는 폴더는 그 뒤에 이름순.\n사용자가 폴더를 옮긴 적이 없으면 비었다 (모두 이름순)"
+    },
+    "CanvasWritten": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "쓴 세션 (그 에이전트 프로세스가 지금 붙은 세션)"
+        },
+        "dir": {
+          "type": "string",
+          "description": "캔버스 폴더 (절대 경로, 세션 목록의 `cwd`와 같은 모양)"
+        },
+        "name": {
+          "type": "string",
+          "description": "캔버스 이름: 캔버스 폴더 아래 상대 경로에서 `.md`를 뺀 것, 나누개는 `/` (`f-1/계획` = `<dir>/f-1/계획.md`)"
+        },
+        "path": {
+          "type": "string",
+          "description": "그 파일 (절대 경로, `<dir>/<name>.md`)"
+        },
+        "toolCallId": {
+          "type": "string",
+          "description": "쓴 도구 호출 (대화의 그 도구 블록)"
+        }
+      },
+      "required": [
+        "sessionId",
+        "dir",
+        "name",
+        "path",
+        "toolCallId"
+      ],
+      "description": "`canvas.written` 알림. 캔버스는 세션의 main 폴더(sub면 그 main 세션의 폴더) 아래 `.porchr/canvas/`의 Markdown 파일(`.md`)이다.\n같은 폴더의 세션이 같은 캔버스를 쓴다"
     },
     "SearchParams": {
       "type": "object",

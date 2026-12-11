@@ -110,6 +110,7 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                             SessionChange::Removed { session_id, trash } => notification(notify::SESSIONS_REMOVED, &SessionRemoved { session_id, trash_path: trash }),
                             SessionChange::DeleteFailed(failed) => notification(notify::SESSIONS_DELETE_FAILED, &failed),
                             SessionChange::Setup(info) => notification(notify::SETUP_CHANGED, &info),
+                            SessionChange::Canvas(w) => notification(notify::CANVAS_WRITTEN, &w),
                             SessionChange::Flow(info) => notification(notify::FLOWS_CHANGED, &info),
                             SessionChange::FlowRemoved(flow_id) => notification(notify::FLOWS_REMOVED, &porchr_proto::rpc::FlowRemoved { flow_id }),
                             SessionChange::Folders(order) => notification(notify::FOLDERS_CHANGED, &order),

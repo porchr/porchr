@@ -72,6 +72,7 @@ pub fn protocol_schema() -> serde_json::Value {
         rpc::ReorderResult,
         rpc::FolderReorderParams,
         rpc::FolderOrder,
+        rpc::CanvasWritten,
         rpc::SearchParams,
         rpc::SearchResult,
         rpc::PromptHistoryParams,

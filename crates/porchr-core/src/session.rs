@@ -27,6 +27,8 @@ pub enum SessionChange {
     DeleteFailed(porchr_proto::rpc::SessionDeleteFailed),
     /// 처음 실행 창의 답이 바뀌었다 (`setup.changed`)
     Setup(porchr_proto::SetupResult),
+    /// 에이전트가 캔버스를 썼다 (`canvas.written`)
+    Canvas(porchr_proto::rpc::CanvasWritten),
     /// 흐름이 생기거나 바뀌었다 (`flows.changed`)
     Flow(Box<porchr_proto::FlowInfo>),
     /// 흐름이 없어졌다 (`flows.removed`)

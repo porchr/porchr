@@ -130,7 +130,10 @@ pub mod notify {
     /// 하나를 못 지워 멈추면 그 sub, 아직 지우지 않은 남은 sub(만든 차례), main 차례로. 모든 연결에.
     /// params: [`SessionDeleteFailed`](crate::rpc::SessionDeleteFailed)
     pub const SESSIONS_DELETE_FAILED: &str = "sessions.delete_failed";
-    /// 폴더 차례가 바뀌었다    /// 폴더 차례가 바뀌었다 (`folder.reorder`). 모든 연결에. params: [`FolderOrder`](crate::rpc::FolderOrder)
+    /// 폴더 차례가 바뀌었다    /// 에이전트가 자기 도구(Claude Code의 Write·Edit)로 캔버스를 썼다 (그 도구 호출이 끝난 뒤). 모든 연결에.
+    /// params: [`CanvasWritten`](crate::rpc::CanvasWritten)
+    pub const CANVAS_WRITTEN: &str = "canvas.written";
+    /// 폴더 차례가 바뀌었다 (`folder.reorder`). 모든 연결에. params: [`FolderOrder`](crate::rpc::FolderOrder)
     pub const FOLDERS_CHANGED: &str = "folders.changed";
     /// 처음 실행 창의 답이 바뀌었다 (모든 연결에, 인자 `SetupResult`). 다른 UI에 떠 있던 창을 닫는다
     pub const SETUP_CHANGED: &str = "setup.changed";
@@ -1254,6 +1257,23 @@ pub struct FlowHandoffResult {
     /// 거절할 때 사용자가 쓴 말
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+}
+
+/// `canvas.written` 알림. 캔버스는 세션의 main 폴더(sub면 그 main 세션의 폴더) 아래 `.porchr/canvas/`의 Markdown 파일(`.md`)이다.
+/// 같은 폴더의 세션이 같은 캔버스를 쓴다
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CanvasWritten {
+    /// 쓴 세션 (그 에이전트 프로세스가 지금 붙은 세션)
+    pub session_id: String,
+    /// 캔버스 폴더 (절대 경로, 세션 목록의 `cwd`와 같은 모양)
+    pub dir: String,
+    /// 캔버스 이름: 캔버스 폴더 아래 상대 경로에서 `.md`를 뺀 것, 나누개는 `/` (`f-1/계획` = `<dir>/f-1/계획.md`)
+    pub name: String,
+    /// 그 파일 (절대 경로, `<dir>/<name>.md`)
+    pub path: String,
+    /// 쓴 도구 호출 (대화의 그 도구 블록)
+    pub tool_call_id: String,
 }
 
 /// 검색 결과의 종류. `porchr search --kind`의 값도 이 이름이다

@@ -415,6 +415,24 @@ impl Hub {
         })
     }
 
+    /// 세션의 캔버스 폴더: main 폴더(sub면 그 main 세션의 폴더, main이 목록에 없으면 자기 폴더)의 `.porchr/canvas`
+    pub fn canvas_dir(&self, s: &Session) -> PathBuf {
+        let main = s.parent_id().and_then(|p| self.sessions.lock().unwrap().get(&p).map(|m| m.cwd.clone()));
+        crate::canvas::dir_of(&main.unwrap_or_else(|| s.cwd.clone()))
+    }
+
+    /// 에이전트가 캔버스를 다 썼다: 코어 기록에 남기고 모든 연결에 알린다 (`canvas.written`)
+    pub(crate) fn canvas_written(&self, s: &Session, w: crate::canvas::Written) {
+        plog!("{}", t!("hub.canvas_written", id = s.id, name = w.name, path = w.path.display()));
+        let _ = self.changes_tx.send(SessionChange::Canvas(porchr_proto::rpc::CanvasWritten {
+            session_id: s.id.clone(),
+            dir: w.dir.to_string_lossy().into_owned(),
+            name: w.name,
+            path: w.path.to_string_lossy().into_owned(),
+            tool_call_id: w.tool_call_id,
+        }));
+    }
+
     pub fn agents(&self) -> Vec<String> {
         self.adapters.keys().map(|s| s.to_string()).collect()
     }
@@ -1073,7 +1091,7 @@ impl Hub {
             s.begin_process_mode(spec.permission_mode.clone());
             s.begin_process_names(spec.resume);
             // 어댑터는 세션이 아니라 이 프로세스의 중계에 넘긴다: `/clear`로 새 세션에 넘어갈 수 있다
-            let sink = Arc::new(crate::route::ProcessSink::new(self.me.clone(), launch_id.clone(), s.clone()));
+            let sink = Arc::new(crate::route::ProcessSink::new(self.me.clone(), launch_id.clone(), s.clone()).with_canvas(self.canvas_dir(s), s.cwd.clone()));
             self.routes.lock().unwrap().insert(launch_id.clone(), Arc::downgrade(&sink));
             let p = adapter.spawn(spec, sink).map_err(|e| {
                 self.forget_route(&launch_id);
@@ -2755,6 +2773,61 @@ mod tests {
         let ins = m.instructions.unwrap();
         assert!(ins.starts_with("porchr sessions:") && ins.contains("porchr flow:") && !ins.contains("board"), "{ins}");
         assert!(!paths.state.join("sessions").join(&s.id).join("board.md").exists());
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 캔버스: 에이전트가 자기 도구로 main 폴더 `.porchr/canvas/` 아래 `.md`를 다 쓰면 그 도구 호출의 끝을 세션에 남긴 뒤 모든 연결에
+    /// 알린다 (`canvas.written`). 하위 폴더의 sub는 main 폴더의 캔버스 폴더를 쓰고, main이 목록에 없으면 자기 폴더
+    #[test]
+    fn an_agent_writing_a_canvas_is_announced() {
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        let dir = cwd.join(".porchr/canvas");
+        std::fs::create_dir_all(cwd.join("sub")).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(MemIndex::default())).unwrap();
+        let mut changes = hub.changes_tx.subscribe();
+        let main = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        hub.prompt(&main, "계획을 캔버스에 써 줘".into(), &Author::user(None)).unwrap();
+        let k = adapter.sink(0);
+        let write = |id: &str, path: &std::path::Path| {
+            k.event(EventBody::ToolCall(porchr_proto::ToolCall {
+                tool_call_id: id.into(),
+                title: "Write".into(),
+                name: Some("Write".into()),
+                kind: Some(porchr_proto::ToolKind::Edit),
+                status: Some(porchr_proto::ToolCallStatus::Pending),
+                content: vec![],
+                locations: vec![porchr_proto::ToolCallLocation { path: path.to_string_lossy().into(), line: None }],
+                raw_input: None,
+                raw_output: None,
+                meta: None,
+            }));
+            // 에이전트가 쓴다
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "# 계획\n").unwrap();
+            k.event(EventBody::ToolCallUpdate(porchr_proto::ToolCallUpdate { tool_call_id: id.into(), status: Some(porchr_proto::ToolCallStatus::Completed), ..Default::default() }));
+        };
+        write("toolu_1", &dir.join("f-1/계획.md"));
+        write("toolu_2", &cwd.join("README.md"));
+        let got: Vec<porchr_proto::rpc::CanvasWritten> =
+            std::iter::from_fn(|| changes.try_recv().ok()).filter_map(|c| if let SessionChange::Canvas(w) = c { Some(w) } else { None }).collect();
+        assert_eq!(
+            got,
+            [porchr_proto::rpc::CanvasWritten {
+                session_id: main.id.clone(),
+                dir: dir.to_string_lossy().into(),
+                name: "f-1/계획".into(),
+                path: dir.join("f-1/계획.md").to_string_lossy().into(),
+                tool_call_id: "toolu_1".into(),
+            }],
+            "캔버스 밖은 알리지 않는다"
+        );
+        let last = main.read_after(0).unwrap().into_iter().rev().find(|e| matches!(&e.body, EventBody::ToolCallUpdate(u) if u.tool_call_id == "toolu_1"));
+        assert!(last.is_some(), "도구 호출의 끝은 세션 기록에 (알림보다 먼저)");
+        let sub = hub.create_in("claude", cwd.join("sub").to_str().unwrap(), None, Some(&main.id)).unwrap();
+        assert_eq!(hub.canvas_dir(&sub), dir, "하위 폴더의 sub는 main 폴더의 캔버스");
+        assert_eq!(hub.canvas_dir(&main), dir);
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

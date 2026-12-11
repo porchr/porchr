@@ -2,7 +2,8 @@
 //!
 //! 에이전트가 새 대화를 열면(Claude `/clear`: 턴 끝의 대화 id가 바뀐다) 코어가 그 턴 끝에서 세션을 가르고([`crate::hub::Hub::split`]),
 //! 이것이 가리키는 세션을 새 세션으로 바꾼다. 그 뒤의 원본 줄·이벤트는 새 세션 폴더에 간다 (한 줄이 두 파일에 나뉘지 않는다).
-//! porchr MCP 서버는 띄울 때의 세션 id를 들고 있으니, 코어는 MCP 요청을 이 실행 id(`launchId`)로 찾아 지금 세션에 보낸다
+//! porchr MCP 서버는 띄울 때의 세션 id를 들고 있으니, 코어는 MCP 요청을 이 실행 id(`launchId`)로 찾아 지금 세션에 보낸다.
+//! 에이전트가 자기 도구로 캔버스를 다 쓰면 그 도구 호출 이벤트를 세션에 남긴 뒤 알린다 ([`crate::canvas::Watch`])
 
 use crate::adapter::{AgentSink, RawIo, UsageLimitHit};
 use crate::domain::pair;
@@ -24,11 +25,18 @@ pub struct ProcessSink {
     /// 코어가 이 프로세스를 물렸다 (바깥에서 더한 턴을 잇게 다시 띄웠다): 세션에는 새 프로세스가 붙었으니
     /// 이 프로세스의 원본 줄만 남기고 이벤트·요청·끝남은 세션에 넘기지 않는다 (끝나면 중계를 잊기만 한다)
     retired: std::sync::atomic::AtomicBool,
+    /// 이 프로세스가 캔버스를 쓰나 본다 (캔버스 폴더는 띄울 때의 main 폴더: `/clear`로 넘어가도 같은 폴더다)
+    canvas: Option<crate::canvas::Watch>,
 }
 
 impl ProcessSink {
     pub fn new(hub: Weak<Hub>, launch_id: String, target: Arc<Session>) -> Self {
-        Self { hub, launch_id, target: Mutex::new(target), pending: Mutex::new(None), limit: Mutex::new(None), retired: Default::default() }
+        Self { hub, launch_id, target: Mutex::new(target), pending: Mutex::new(None), limit: Mutex::new(None), retired: Default::default(), canvas: None }
+    }
+
+    /// 이 프로세스가 캔버스 폴더 `dir`에 쓰는 것을 알린다 (상대 경로는 `cwd`에서 푼다)
+    pub fn with_canvas(self, dir: std::path::PathBuf, cwd: std::path::PathBuf) -> Self {
+        Self { canvas: Some(crate::canvas::Watch::new(dir, cwd)), ..self }
     }
 
     /// 이 프로세스를 물린다 ([`Self::retired`])
@@ -69,7 +77,12 @@ impl AgentSink for ProcessSink {
             t.usage_limit |= self.limit.lock().unwrap().is_some();
         }
         let EventBody::TurnEnded(ended) = &body else {
+            // 캔버스를 다 썼다: 그 도구 호출의 끝을 남긴 뒤 알린다 (알림을 받은 UI가 대화에서 그 블록을 찾는다)
+            let written = self.canvas.as_ref().and_then(|c| c.see(&body));
             target.event(body);
+            if let (Some(w), Some(hub)) = (written, self.hub.upgrade()) {
+                hub.canvas_written(&target, w);
+            }
             return;
         };
         // 그 턴이 모델을 불렀나 (에이전트가 스스로 연 턴 동안 멈춰 둔 자동 이어 가기를 턴 끝에 정한다)

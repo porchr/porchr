@@ -114,6 +114,9 @@ hub.setup_keymap_saved:
 hub.cwd_not_dir:
   en: "must be a folder with an absolute path: %{path}"
   ko: "절대 경로의 폴더여야 한다: %{path}"
+hub.canvas_written:
+  en: "session %{id}: wrote canvas %{name} (%{path})"
+  ko: "세션 %{id}: 캔버스 %{name}을 썼다 (%{path})"
 hub.create_failed:
   en: "could not create the session: %{error}"
   ko: "세션을 만들지 못했다: %{error}"

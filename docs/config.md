@@ -28,7 +28,7 @@ In the state folder:
 
 | Path | What |
 |---|---|
-| `sessions/<id>/` | One session: `session.json`, `events.jsonl` (common events), `raw.jsonl` and compressed `raw.NNNN.jsonl.zst` (the raw log: lines exchanged with the agent CLI), `board.md` (context board), `inbox.jsonl` (mailbox messages not delivered yet; no file when empty) |
+| `sessions/<id>/` | One session: `session.json`, `events.jsonl` (common events), `raw.jsonl` and compressed `raw.NNNN.jsonl.zst` (the raw log: lines exchanged with the agent CLI), `inbox.jsonl` (mailbox messages not delivered yet; no file when empty) |
 | `flows/<id>/` | One flow: `flow.json` and one report `NN-name.md` per step ([flows](#flow)) |
 | `logs/core.log` | Core log. Config file problems the core finds are written here too |
 | `core.lock` | Held by the running core: one core per state folder. A second core with the same state folder, or with another state folder on the same socket (the socket has its own lock, `core.sock.lock`), doesn't start: give it its own `PORCHR_STATE_DIR` and `PORCHR_SOCKET` |
@@ -62,8 +62,7 @@ If the file doesn't exist, every value is its default. The file has one top-leve
 | `[claude] prompt_suggestions`, `pass_env` | core | The next time the core starts a claude process. A running process keeps what it started with (`porchr close <session>` ends it; the next prompt starts a new one) |
 | `[claude] auto_continue_at_usage_limit` | core | The next turn that ends at a usage limit |
 | `[claude] session_title` | core | The next prompt |
-| `[board] enabled` | core | The next time the core starts a claude process. A running process keeps what it started with (`porchr close <session>` ends it) |
-| `[board] sections` | core | About a second later, in open boards too |
+| `[canvas] enabled`, `keep` | core | The next time the core starts a claude process. A running process keeps what it started with (`porchr close <session>` ends it) |
 | `[store] raw_keep_days` | core | When the core starts, then every hour |
 | `[orchestration]` | core | The next request (send, spawn, a sub's turn end) |
 | `[flow]` | core | The next handoff. The "tools that don't ask" set by `gate`, and the flow steps and the limit in the instructions: the next time the core starts a claude process |
@@ -73,7 +72,7 @@ None of these needs a core restart.
 
 **Mistakes.** Keys are checked:
 
-- **Core** (the top level, `[claude]`, `[board]`, `[store]`, `[orchestration]`, `[flow]`): an unknown key (a typo, or a porchr-ui key outside `[ui]`) or a value of the wrong type means the core can't read the file. Until you fix it, new sessions can't be created (`porchr new`, and `porchr ui` without a session id, stop with the error), a session whose permission mode isn't decided yet doesn't start claude, and other sessions start claude with the `[claude]` defaults (a session whose model and effort aren't decided yet starts without `--model` and `--effort` and stays undecided: after the fix, the next launch decides them from the config file). Config board sections are left out and raw logs aren't deleted; these two are noted only in `logs/core.log`.
+- **Core** (the top level, `[claude]`, `[canvas]`, `[store]`, `[orchestration]`, `[flow]`): an unknown key (a typo, or a porchr-ui key outside `[ui]`) or a value of the wrong type means the core can't read the file. Until you fix it, new sessions can't be created (`porchr new`, and `porchr ui` without a session id, stop with the error), a session whose permission mode isn't decided yet doesn't start claude, and other sessions start claude with the `[claude]` defaults (a session whose model and effort aren't decided yet starts without `--model` and `--effort` and stays undecided: after the fix, the next launch decides them from the config file). `[canvas] keep` is left out (the canvas part of the instructions stays) and raw logs aren't deleted (noted only in `logs/core.log`).
 - **porchr-ui** (`[ui]`): an unknown key or a value of the wrong type in `[ui]` means porchr-ui can't read `[ui]`. It shows a warning and uses the defaults for all of `[ui]`. A value it doesn't know (for example `notify = "loud"`) gives a warning, and that setting uses its defaults (the three `notify*` keys count as one setting).
 - **`lang`**: a value other than `"en"` or `"ko"` runs in English with a warning (the CLI prints it, porchr-ui shows it, the core writes it in `logs/core.log`).
 
@@ -140,17 +139,19 @@ input  = "none"
 - Image paths: PNG, GIF (it plays in a loop), JPEG or WebP; `~/` is your home folder, and a relative path starts from the config file's folder. A config image covers the whole place (`fit = "cover"`). A value porchr-ui doesn't know, or an image it can't read, gives a warning and leaves only that key out.
 - Backgrounds are images under the text, so they are drawn where those are: a terminal that draws kitty graphics, and inside tmux an outer terminal that knows relative placements (see `images` above). porchr-ui puts them under the text; with a theme that paints its background, over that color, otherwise under cells that have their own background color, so `transparent = true` keeps the selection and search highlights visible over the image.
 
-### [board]
+### [canvas]
+
+Canvases are Markdown files the agent writes in your project when you ask (an issue list, a work plan, a summary of the conversation): `.porchr/canvas/<name>.md` in the main session's folder, shared by every session in that folder ([README](../README.md#what-the-core-does)). The agent writes them with its own tools under your permission mode; porchr only tells it when and where. Read when the core starts a claude process.
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
-| `enabled` | true / false | `true` | Give Claude the context board. With `false`, the core starts claude without the four board tools (`board_read`, `board_add`, `board_update`, `board_remove`) and without the board part of the MCP instructions; the session coordination and flow tools stay. You can still open and edit a board yourself |
-| `sections` | list of `{ name, desc }` | `[]` | Sections added to every session's context board, after the four default ones (Decisions, Open questions, To do, Notes). `desc` (optional) tells Claude when to use the section. Claude writes in these sections but doesn't create sections |
+| `enabled` | true / false | `true` | Put the canvas part in porchr's MCP instructions (when to write a canvas, and where). With `false` it is left out, and a sub in a folder below its main gets no `--add-dir` for the main's canvas folder. Canvas files you or the agent already wrote stay; the core still reports a canvas the agent writes (`canvas.written`) |
+| `keep` | list of `{ name, desc }` | `[]` | Canvases a main session keeps up to date without being asked each time: `name` is the path below `.porchr/canvas/` without `.md` (`f-1/plan`), `desc` (optional) is what to write in it. Both go into the instructions as you wrote them. Subs don't get it. Empty: the agent writes a canvas only when you ask in that conversation |
 
-- `name`: not empty, up to 40 characters, not starting with `#`, no `<!--` or `-->`, and not the name of a default section (in either language, or `decision` `question` `todo` `note`). A bad entry or a repeated name is skipped and noted in `logs/core.log`.
+- `name`: spaces around it and a trailing `.md` are dropped. An empty name, an absolute path, or one with `.`, `..` or an empty part is skipped and noted in `logs/core.log` (a canvas stays inside the canvas folder).
 - An entry takes only `name` and `desc`. Any other key is an unknown key (see Mistakes above).
-- A section for one session only is added from the board itself (porchr-nvim: `A` in the board).
-- Removing a section from `sections` loses nothing: a board with items in it keeps it as that session's own section; in an empty board it goes away.
+- Claude Code (2.1.335) cuts porchr's MCP instructions after 4,096 characters, and a main's instructions without `keep` are already close to it: a long `keep` gets its end cut. The core log says so when a claude starts.
+- `[board]` (the context board's settings in earlier versions) is no longer accepted: delete it.
 
 ### [store]
 
@@ -396,7 +397,6 @@ Follows `lang`:
 
 - the `porchr` CLI: its text and `--help`
 - the core: its log and error messages
-- the context board's default section titles, when a board file is first written (Decisions · Open questions · To do · Notes, or 결정 · 정할 것 · 할 일 · 메모)
 - porchr-ui: screen text, notifications, the first-run window, desktop notifications, `--help`
 - porchr-nvim and porchr-code: key descriptions (the which-key window, the keymap list), group names, the text of porchr-code's windows, their notifications. Plugins read the language with `porchr.lang()`
 - the install script (`install.sh`). It reads the same config file; without one it is English
@@ -405,12 +405,10 @@ Follows `lang`:
 Never follows `lang`:
 
 - Agent output. It is never translated. porchr doesn't change the `LANG` it passes to claude, and Claude answers in whatever language it does
-- Text sent to Claude: the MCP instructions, tool descriptions, the porchr tools' results and errors, porchr's frame around mailbox messages and flow reports, the message that continues after a usage limit, and the text porchr sends when you decline a permission request or a question. These are English only. The instructions ask Claude to write board items in the language of the conversation
+- Text sent to Claude: the MCP instructions, tool descriptions, the porchr tools' results and errors, porchr's frame around mailbox messages and flow reports, the message that continues after a usage limit, and the text porchr sends when you decline a permission request or a question. These are English only
 - Homebrew's messages (brew shows them as they are)
 
 When you change it, the core uses the new language about a second after you save, for new text (text already in the records stays). The CLI and the install script use it from their next run, porchr-ui and its plugins from the next porchr-ui start.
-
-A `board.md` keeps the language it was first written in; porchr tells it from the top line (`# Context board` or `# 맥락 보드`; without one, from the section titles). When reading one, porchr knows the titles in that file's language and the English names `decision` `question` `todo` `note`, so changing `lang` doesn't break old boards.
 
 ## Complete example
 
@@ -464,13 +462,13 @@ screen = "~/Pictures/bg.png"
 tree = "~/Pictures/tree.png"
 input = "none"
 
-[board]
-# Give Claude the context board (board tools and instructions). false: leave them out
+[canvas]
+# Tell Claude when to write canvases and where (.porchr/canvas/ in the main session's folder). false: leave that out
 enabled = true
-# Added to every session's context board, after the four default sections
-sections = [
-  { name = "Requirements", desc = "Features and conditions the user asked for" },
-  { name = "Risks" },
+# Canvases a main session keeps up to date: the name is the path below .porchr/canvas/ without .md
+keep = [
+  { name = "decisions", desc = "what we decided together" },
+  { name = "f-1/plan" },
 ]
 
 [store]

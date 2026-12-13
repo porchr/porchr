@@ -9,7 +9,7 @@
 //! - [`clear`]: `/clear`로 세션을 가르기 (가를 수 있나, 새 세션의 main)
 //! - [`delete`]: 지우기에서 sub를 같이 지우나, main으로 올리나
 //!
-//! 규칙이 돌려주는 거절은 타입이다 (글은 Hub가 RPC 오류 code·글로 만든다)
+//! 규칙이 돌려주는 거절은 타입이다 (Hub가 오류 종류 `crate::fault::Kind`로 바꾸고, 글은 RPC 서버가 읽는 쪽의 언어로 만든다)
 
 pub(crate) mod claim;
 pub(crate) mod clear;

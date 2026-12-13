@@ -543,6 +543,21 @@ mod tests {
     use crate::adapter::AgentSink;
     use porchr_proto::{ContentChunk, EventBody};
 
+    #[test]
+    fn faults_go_to_the_agent_in_english_and_to_the_user_in_the_config_language() {
+        porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+        // porchr MCP 서버가 부른 요청은 실행 id(글)를 싣는다
+        assert!(from_mcp(&json!({ "sessionId": "a", "launchId": "l1" })));
+        assert!(!from_mcp(&json!({ "sessionId": "a" })));
+        assert!(!from_mcp(&json!({ "launchId": null })));
+        let line = |mcp| serde_json::from_str::<Response>(&fault_line(json!(1), Kind::SubLimit { n: 4, max: 4 }.into(), mcp)).unwrap().error.unwrap();
+        let (agent, user) = (line(true), line(false));
+        assert_eq!(agent.message, t!("mail.sub_limit", locale = "en", n = 4, max = 4));
+        assert_eq!(user.message, t!("mail.sub_limit", locale = "ko", n = 4, max = 4));
+        assert_eq!((agent.code, agent.data), (code::SUB_LIMIT, Some(json!({ "kind": "sub_limit" }))));
+        assert_eq!(reply_line(json!(2), Ok(json!({ "ok": true })), true), ok_line(json!(2), json!({ "ok": true })));
+    }
+
     /// 쉬는 세션 하나 (프로세스 없이)와 그 이벤트 버스
     fn idle_session(dirs: &crate::testdir::TestDirs) -> (Arc<Session>, crate::session::Channels) {
         let ch = crate::session::Channels {

@@ -161,7 +161,8 @@ pub enum Kind {
     MailWriteFailed(Cause),
     SubCannotSpawn { id: String, main: String },
     SubLimit { n: usize, max: u32 },
-    /// 받는 세션을 띄우지 못했다 (안쪽 까닭의 code 그대로). 안쪽 글은 설정의 글 언어로 만든 기록이라, 다른 언어로 줄 때는 code만 싣는다
+    /// 받는 세션을 띄우지 못했다 (안쪽 까닭의 code·종류 이름 그대로). 안쪽 글은 설정의 글 언어로 만든 기록이라, 다른 언어로 줄 때는
+    /// code만 싣는다
     LaunchFailed(Box<Fault>),
 
     // ── 흐름
@@ -296,7 +297,7 @@ impl Kind {
             MailWriteFailed(_) => (code::INTERNAL, "inbox_write_failed"),
             SubCannotSpawn { .. } => (code::BAD_PARENT, "sub_cannot_spawn"),
             SubLimit { .. } => (code::SUB_LIMIT, "sub_limit"),
-            LaunchFailed(inner) => (inner.code, "launch_failed"),
+            LaunchFailed(inner) => (inner.code, inner.kind.name()),
             FlowNotFound { .. } => (code::FLOW_NOT_FOUND, "flow_not_found"),
             HandoffNotFound { .. } => (code::FLOW_NOT_FOUND, "handoff_not_found"),
             SessionNotInFlow { .. } => (code::FLOW_NOT_FOUND, "session_not_in_flow"),

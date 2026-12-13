@@ -142,19 +142,15 @@ fn every_kind_has_text_in_both_languages() {
 }
 
 #[test]
-fn a_kind_name_means_one_code() {
+fn kind_names_are_unique_and_codes_fixed() {
+    // code가 그때마다 다른 종류: 기록 글(code를 받는다), 띄우지 못함(안쪽 까닭의 code·이름), spec 거절(하지 못한다·거절했다)
+    let varies = |k: &Kind| matches!(k, Kind::Recorded { .. } | Kind::LaunchFailed(_) | Kind::SpecRefused { .. });
     let mut seen: BTreeMap<&str, i64> = BTreeMap::new();
-    for k in samples() {
-        let (code, name) = (k.code(), k.name());
-        // 안쪽 까닭의 code를 따르는 종류
-        if matches!(k, Kind::LaunchFailed(_) | Kind::Recorded { .. }) {
-            continue;
-        }
-        if let Some(before) = seen.insert(name, code) {
-            assert_eq!(before, code, "{name}");
-        }
+    let all = samples();
+    for k in all.iter().filter(|k| !varies(k)) {
+        assert!(seen.insert(k.name(), k.code()).is_none(), "종류 이름이 겹친다: {}", k.name());
     }
-    assert_eq!(seen.len(), samples().len() - 2, "종류 이름이 겹친다");
+    assert_eq!(seen.len(), all.iter().filter(|k| !varies(k)).count());
 }
 
 #[test]
@@ -206,7 +202,8 @@ fn launch_failed_shows_the_inner_text_only_in_its_language() {
     assert_eq!(f.text(Lang::Ko, Lang::Ko), "터미널에서 열려 있다");
     let en = f.text(Lang::En, Lang::Ko);
     assert_eq!(en, t!("mail.launch_failed", locale = "en", code = code::AGENT_SESSION_OPEN));
-    assert_eq!(f.rpc(Lang::En, Lang::Ko).data, Some(serde_json::json!({ "kind": "launch_failed" })));
+    // 종류는 안쪽 까닭 그대로: 질문으로 와도 우편함으로 와도 같은 까닭은 같은 이름
+    assert_eq!(f.rpc(Lang::En, Lang::Ko).data, Some(serde_json::json!({ "kind": "agent_session_open" })));
 }
 
 #[test]

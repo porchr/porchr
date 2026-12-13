@@ -290,7 +290,7 @@ mod tests {
         let a = w.session("w");
         let err = w.hub.prompt_history(PromptHistoryParams { session_id: "zzzz9999".into(), scope: PromptHistoryScope::Folder, query: None, limit: None }).unwrap_err();
         assert_eq!(err.code, code::SESSION_NOT_FOUND);
-        w.hub.search_catching_up.store(true, std::sync::atomic::Ordering::SeqCst);
+        w.hub.maintenance.set_catching_up(true);
         assert!(w.hub.prompt_history(PromptHistoryParams { session_id: a.id.clone(), scope: PromptHistoryScope::All, query: None, limit: None }).unwrap().indexing);
     }
 

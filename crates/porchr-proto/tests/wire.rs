@@ -162,3 +162,15 @@ fn agent_spec_shapes() {
     let EventBody::AgentSpec(c) = raw.typed().unwrap().body else { panic!("모르는 값은 Unknown으로") };
     assert_eq!((c.phase, c.delivery), (SpecPhase::Unknown, Some(SpecDelivery::Unknown)));
 }
+
+#[test]
+fn rpc_error_data_is_optional() {
+    // 옛 코어처럼 data가 없는 오류도 읽고, 없으면 쓰지 않는다
+    let old: rpc::RpcError = serde_json::from_str(r#"{"code":1001,"message":"없다"}"#).unwrap();
+    assert_eq!(old.data, None);
+    assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"code":1001,"message":"없다"}"#);
+    let new = rpc::RpcError { code: 1016, message: "x".into(), data: Some(serde_json::json!({"kind": "parent_is_sub"})) };
+    let s = serde_json::to_string(&new).unwrap();
+    assert_eq!(s, r#"{"code":1016,"message":"x","data":{"kind":"parent_is_sub"}}"#);
+    assert_eq!(serde_json::from_str::<rpc::RpcError>(&s).unwrap(), new);
+}

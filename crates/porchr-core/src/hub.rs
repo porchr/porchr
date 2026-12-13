@@ -122,7 +122,7 @@ pub const SEARCH_LIMIT: usize = 200;
 pub const SEARCH_LIMIT_MAX: usize = 1000;
 
 pub fn rpc_err(code: i64, message: impl Into<String>) -> RpcError {
-    RpcError { code, message: message.into() }
+    RpcError { code, message: message.into(), data: None }
 }
 
 /// [`Hub::holdings`]의 세션 하나

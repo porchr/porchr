@@ -3723,7 +3723,11 @@
           "format": "int64"
         },
         "message": {
-          "type": "string"
+          "type": "string",
+          "description": "사람이 읽는 글 (사용자에게는 설정의 글 언어, porchr MCP 서버를 거쳐 에이전트에게는 영어)"
+        },
+        "data": {
+          "description": "오류의 종류: `{\"kind\": \"<이름>\"}`. `kind`는 같은 `code` 안에서도 까닭을 가르는 이름이다 (예: `BAD_PARENT`의 `parent_is_sub`·\n`sub_cwd_outside`). 클라이언트는 글 대신 `code`와 이 칸으로 가른다. 옛 코어는 싣지 않는다"
         }
       },
       "required": [

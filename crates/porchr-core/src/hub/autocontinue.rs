@@ -17,7 +17,7 @@
 //!   부르지 않고 오류 없이 끝났으면 그대로 잇는다 (이어 갈 시각이 지났으면 바로 이어 간다). 그 CLI가 `numTurns`를 알리지 않으면 그만둔다.
 //!   그 턴이 다시 한도로 끝났는데 새 기다리기를 걸지 않으면(설정 끔, 넘긴 단계) 앞 기다리기도 닫는다
 //! - 흐름의 다음 단계로 넘긴 단계는 이어 가지 않는다 (`handed_off`): 한도로 끝난 턴 뒤, 기다리는 동안 넘겼으면 이어 갈 때, 멈춰 둔 턴 끝에서
-//! - 잠금 차례: `prompt_lock` → `auto` (`auto`를 쥔 채 다른 잠금을 잡지 않는다. 이벤트는 놓은 뒤에 낸다)
+//! - 잠금: `prompt_lock`을 쥔 채 `auto`를 잡는다. `auto`를 쥔 채 세션 상태만 읽고(`inner`) 이벤트는 놓은 뒤에 낸다 (차례 전체는 `hub.rs` 머리 주석)
 
 use super::Hub;
 use crate::adapter::{Author, UsageLimitHit};
@@ -242,8 +242,7 @@ impl Hub {
 
     /// 이 세션이 다음 단계로 넘긴 흐름의 단계인가
     fn flow_handed_off(&self, s: &Arc<Session>) -> bool {
-        let flows = self.flows.lock().unwrap();
-        flows.of_session(&s.id).is_some_and(|f| f.step_of(&s.id).is_some_and(|st| f.file.steps.iter().any(|x| x.index == st.index + 1)))
+        self.flow.with(|flows| flows.of_session(&s.id).is_some_and(|f| f.step_of(&s.id).is_some_and(|st| f.file.steps.iter().any(|x| x.index == st.index + 1))))
     }
 
     /// 다른 글로 턴을 열기 전에 (`Hub::prompt`, 우편함 전하기): 기다리기를 그만두고, 사용자 글이면 이어 간 수를 다시 센다.
@@ -317,7 +316,7 @@ impl Hub {
             s.emit(stopped(&w, AutoContinueStop::Failed));
             // 띄우기 문이 막았으면 그 까닭은 세션에 이미 있다
             if !super::launch_blocked(e.code) {
-                s.emit(EventBody::error(t!("auto.failed", error = e.message).into_owned()));
+                s.emit(EventBody::error(t!("auto.failed", error = e.record_text()).into_owned()));
             }
             return;
         }
@@ -331,7 +330,7 @@ impl Hub {
         s.begin_auto_turn(AutoContinue { attempt: Some(w.attempt), text: Some(w.text.clone()), ..event(AutoContinueState::Continued, &w) }, w.report_to.clone());
         if let Err(e) = self.send_prompt(s, &w.text, &Author::porchr()) {
             s.emit(stopped(&w, AutoContinueStop::Failed));
-            s.emit(EventBody::error(t!("auto.failed", error = e.message).into_owned()));
+            s.emit(EventBody::error(t!("auto.failed", error = e.record_text()).into_owned()));
         }
     }
 }

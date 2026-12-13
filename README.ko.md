@@ -45,6 +45,8 @@ porchr-ui와 플러그인이 일을 나누는 법: [porchr-ui README](https://gi
 
 문제가 생기면: [docs/troubleshooting.ko.md](docs/troubleshooting.ko.md) (터미널이 한글을 엉뚱한 기호로 그릴 때, 다음 질문 추천이 안 뜰 때 등)
 
+세션 상태(쉼·도는 중·답 대기·끝남)가 무엇이고 무엇 때문에 바뀌나: [docs/session-states.ko.md](docs/session-states.ko.md)
+
 ## 처음 써 보기
 
 ```sh

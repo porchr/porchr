@@ -2,9 +2,9 @@
 //! 남길 `resource_link`를 만든다. 그림 바이트는 이벤트에 넣지 않는다 (기록은 그 파일을 가리킨다). 에이전트에는 받은 base64 그대로 간다
 //! (줄이거나 다시 인코딩하지 않는다)
 
-use crate::hub::rpc_err;
+use crate::fault::{Fault, Kind};
 use base64::Engine;
-use porchr_proto::rpc::{code, PromptImage, RpcError, PROMPT_IMAGE_MAX_BYTES, PROMPT_IMAGE_TYPES};
+use porchr_proto::rpc::{PromptImage, PROMPT_IMAGE_MAX_BYTES, PROMPT_IMAGE_TYPES};
 use porchr_proto::ResourceLink;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -40,28 +40,27 @@ pub fn extension(mime_type: &str) -> Option<&'static str> {
 
 /// 받아들인 그림의 바이트 (붙인 차례). 하나라도 받을 수 없으면(형식이 목록 밖, base64가 아니다, 한도 넘음, 바이트 머리가 `mimeType`과
 /// 다르다) `INVALID_PARAMS`: 몇째 그림이 왜인지
-pub(crate) fn accept(images: &[PromptImage]) -> Result<Vec<Vec<u8>>, RpcError> {
+pub(crate) fn accept(images: &[PromptImage]) -> Result<Vec<Vec<u8>>, Fault> {
     images.iter().enumerate().map(|(i, img)| accept_one(i + 1, img)).collect()
 }
 
-fn accept_one(n: usize, img: &PromptImage) -> Result<Vec<u8>, RpcError> {
-    let bad = |msg: std::borrow::Cow<str>| rpc_err(code::INVALID_PARAMS, msg);
+fn accept_one(n: usize, img: &PromptImage) -> Result<Vec<u8>, Fault> {
     let mime = img.mime_type.as_str();
     if !PROMPT_IMAGE_TYPES.contains(&mime) {
-        return Err(bad(t!("images.unsupported_type", n = n, mime = mime, types = PROMPT_IMAGE_TYPES.join(", "))));
+        return Err(Kind::ImageUnsupportedType { n, mime: mime.into(), types: PROMPT_IMAGE_TYPES.join(", ") }.into());
     }
-    let too_big = || bad(t!("images.too_big", n = n, max = PROMPT_IMAGE_MAX_BYTES / (1024 * 1024)));
+    let too_big = || Fault::from(Kind::ImageTooBig { n, max_mb: PROMPT_IMAGE_MAX_BYTES / (1024 * 1024) });
     // 푼 바이트가 한도를 넘을 만큼 긴 글은 풀지 않는다 (base64는 3바이트를 4글자로)
     if img.data.len() > PROMPT_IMAGE_MAX_BYTES.div_ceil(3) * 4 {
         return Err(too_big());
     }
-    let bytes = base64::engine::general_purpose::STANDARD.decode(&img.data).map_err(|e| bad(t!("images.not_base64", n = n, error = e.to_string())))?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(&img.data).map_err(|e| Fault::from(Kind::ImageNotBase64 { n, error: e.to_string() }))?;
     if bytes.len() > PROMPT_IMAGE_MAX_BYTES {
         return Err(too_big());
     }
     match sniff(&bytes) {
         Some(found) if found == mime => Ok(bytes),
-        found => Err(bad(t!("images.type_mismatch", n = n, mime = mime, found = found.unwrap_or("?")))),
+        found => Err(Kind::ImageTypeMismatch { n, mime: mime.into(), found: found.unwrap_or("?").into() }.into()),
     }
 }
 
@@ -139,6 +138,7 @@ pub fn file_uri(path: &Path) -> String {
 mod tests {
     use super::*;
     use crate::testdir::TestDirs;
+    use porchr_proto::rpc::code;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 
@@ -171,7 +171,7 @@ mod tests {
         let err = |images: &[PromptImage]| {
             let e = accept(images).unwrap_err();
             assert_eq!(e.code, code::INVALID_PARAMS, "{e:?}");
-            e.message
+            e.message()
         };
         assert!(err(&[img(b"BM\0\0", "image/bmp", None)]).contains("image/bmp"), "목록 밖 형식");
         assert!(err(&[img(PNG, "image/jpeg", None)]).contains("image/jpeg"), "머리가 mimeType과 다르다");
@@ -362,7 +362,7 @@ mod tests {
         let s = hub.create("claude", &cwd, None).unwrap();
         let e = hub.prompt_with_images(&s, "그림".into(), &[img(PNG, "image/png", None)], &Author::user(None)).unwrap_err();
         assert_eq!(e.code, code::INTERNAL);
-        assert!(e.message.contains(&*t!("adapter.images_unsupported")), "{}", e.message);
+        assert!(e.message().contains(&*t!("adapter.images_unsupported")), "{}", e.message());
         assert!(sent.lock().unwrap().is_empty());
         assert_eq!(s.state(), SessionState::Idle, "보내지 못했으면 쉼");
         // 그림 없는 질문은 기본 구현이 글로 보낸다

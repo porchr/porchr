@@ -243,7 +243,12 @@ pub struct Response {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RpcError {
     pub code: i64,
+    /// 사람이 읽는 글 (사용자에게는 설정의 글 언어, porchr MCP 서버를 거쳐 에이전트에게는 영어)
     pub message: String,
+    /// 오류의 종류: `{"kind": "<이름>"}`. `kind`는 같은 `code` 안에서도 까닭을 가르는 이름이다 (예: `BAD_PARENT`의 `parent_is_sub`·
+    /// `sub_cwd_outside`). 클라이언트는 글 대신 `code`와 이 칸으로 가른다. 옛 코어는 싣지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

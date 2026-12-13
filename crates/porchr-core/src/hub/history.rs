@@ -7,11 +7,12 @@
 //!   기록 파일은 다시 읽지 않는다: 입력창이 키를 누를 때마다 묻고 답을 기다린다
 //! - 순서: 기준 세션의 글(최신 순) 다음 범위 안 다른 세션들의 글(최신 순: 같은 때면 세션 id 차례). 같은 글은 앞의 하나만
 
-use super::{rpc_err, Hub};
+use super::Hub;
+use crate::fault::{Fault, Kind};
 use crate::index::SearchQuery;
 use crate::search::{matches_all, newest_first, parse_query, SearchDoc};
 use crate::session::Session;
-use porchr_proto::rpc::{code, PromptHistoryItem, PromptHistoryParams, PromptHistoryResult, PromptHistoryScope, RpcError, SearchKind};
+use porchr_proto::rpc::{PromptHistoryItem, PromptHistoryParams, PromptHistoryResult, PromptHistoryScope, SearchKind};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -47,7 +48,7 @@ impl Picked {
 impl Hub {
     /// `prompt_history.list`. 기준 세션이 목록에 없으면 `SESSION_NOT_FOUND`. 기준 세션을 지우는 중이면 그 세션의 글은 없고
     /// 범위 `folder`는 그 세션의 폴더 그대로다 (지우는 중·지운 세션의 글은 내지 않는다)
-    pub fn prompt_history(&self, p: PromptHistoryParams) -> Result<PromptHistoryResult, RpcError> {
+    pub fn prompt_history(&self, p: PromptHistoryParams) -> Result<PromptHistoryResult, Fault> {
         let base = self.resolve(&p.session_id)?;
         let limit = p.limit.unwrap_or(PROMPT_HISTORY_LIMIT).clamp(1, PROMPT_HISTORY_LIMIT_MAX);
         let terms = parse_query(p.query.as_deref().unwrap_or_default());
@@ -85,11 +86,11 @@ impl Hub {
     }
 
     /// 이 세션들의 보낸 글을 최신 순으로 `picked`에 더한다 (차면 멈춘다)
-    fn pick_prompts(&self, group: &[Arc<Session>], terms: &[String], picked: &mut Picked) -> Result<(), RpcError> {
+    fn pick_prompts(&self, group: &[Arc<Session>], terms: &[String], picked: &mut Picked) -> Result<(), Fault> {
         if group.is_empty() {
             return Ok(());
         }
-        let failed = |e: anyhow::Error| rpc_err(code::INTERNAL, t!("hub.search_failed", error = format!("{e:#}")));
+        let failed = |e: anyhow::Error| Fault::from(Kind::SearchFailed { error: format!("{e:#}") });
         // 색인보다 먼저 읽는다 (`Session::unindexed_prompts`)
         let mut fresh = Vec::new();
         for s in group {
@@ -135,6 +136,7 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use porchr_proto::rpc::code;
     use crate::adapter::{AgentAdapter, AgentProcess, AgentSink, SpawnSpec};
     use porchr_client::paths::Paths;
     use porchr_proto::EventBody;
@@ -290,7 +292,7 @@ mod tests {
         let a = w.session("w");
         let err = w.hub.prompt_history(PromptHistoryParams { session_id: "zzzz9999".into(), scope: PromptHistoryScope::Folder, query: None, limit: None }).unwrap_err();
         assert_eq!(err.code, code::SESSION_NOT_FOUND);
-        w.hub.search_catching_up.store(true, std::sync::atomic::Ordering::SeqCst);
+        w.hub.maintenance.set_catching_up(true);
         assert!(w.hub.prompt_history(PromptHistoryParams { session_id: a.id.clone(), scope: PromptHistoryScope::All, query: None, limit: None }).unwrap().indexing);
     }
 

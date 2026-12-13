@@ -3,14 +3,16 @@
 //! - 전하기는 어댑터의 보통 "질문 보내기" 하나로 한다: 받는 세션이 턴 밖이면 우편함의 글을 꺼내 porchr의 틀을 붙여 보낸다
 //! - 턴 끝: 부모(이 sub를 띄운 세션)의 글로 연 턴이면 `turn_ended`를 남기기 **전에** 마지막 글을 부모 우편함에 넣고, 남긴 뒤에 이 세션의
 //!   우편함을 전한다. 그래서 `session.wait`가 sub가 끝난 것을 볼 때는 보고가 이미 부모 우편함에 있고, 기다림이 그 보고를 뺀다
-//! - 잠금 차례: 세션의 `prompt_lock` → 우편함 → `auto`(자동 이어 가기, 쥔 채 다른 잠금을 잡지 않는다) → 세션 안쪽. 한 세션의 `prompt_lock`을 쥔 채 다른 세션의 `prompt_lock`을 잡지 않는다
+//! - 잠금: 세션의 `prompt_lock` → 우편함 → 세션 안쪽. 우편함을 쥔 채 글을 꺼내 턴을 연다. 한 세션의 `prompt_lock`을 쥔 채 다른 세션의
+//!   `prompt_lock`을 잡지 않는다 (차례 전체와 예외 하나는 `hub.rs` 머리 주석)
 
-use super::{rpc_err, Hub};
+use super::Hub;
 use crate::adapter::{Author, Pending};
+use crate::fault::{Cause, Fault, Kind};
 use crate::inbox::{self, Letter};
 use crate::session::Session;
-use porchr_proto::rpc::{code, MessageSendResult, MessageStatus, RpcError, SessionResult, WaitResult};
-use porchr_proto::{Decision, EventBody, Lang, PermissionResolved, SessionMessageKind, TurnEnded};
+use porchr_proto::rpc::{MessageSendResult, MessageStatus, SessionResult, WaitResult};
+use porchr_proto::{Decision, EventBody, PermissionResolved, SessionMessageKind, TurnEnded};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,6 +23,9 @@ pub const MAX_RUNNING_SUBS: u32 = 4;
 /// 잦기 제한: 보낸 세션 하나가 이 시간 안에 보낼 수 있는 글 수 (보내기 + 띄우기, 고리 막기)
 pub const RATE_MAX: usize = 20;
 pub const RATE_WINDOW_MS: u64 = 10 * 60 * 1000;
+
+mod coordination;
+pub(crate) use coordination::Coordination;
 
 impl Hub {
     /// 목록에 있고 지우는 중이 아닌 세션인가 (지우는 중인 세션은 목록에 남는다, porchr#25: 우편함 글로 턴을 열지도, 한도 뒤 이어 가지도 않는다)
@@ -68,75 +73,59 @@ impl Hub {
         out
     }
 
-    /// 조율 요청의 오류를 그 언어로: 다른 언어(MCP가 부르면 영어)면 코드만 싣는다 (안쪽 글은 사용자 글 언어라서)
-    fn foreign(e: RpcError, lang: Lang) -> RpcError {
-        if lang == porchr_client::lang::current() {
-            return e;
-        }
-        rpc_err(e.code, t!("mail.launch_failed", locale = lang.code(), code = e.code))
-    }
-
     /// 잦기 제한: 보낸 세션마다 [`RATE_WINDOW_MS`] 안에 [`RATE_MAX`]개까지
-    fn check_rate(&self, from: &str, lang: Lang) -> Result<(), RpcError> {
-        let now = crate::now_ms();
-        let mut sends = self.sends.lock().unwrap();
-        let q = sends.entry(from.to_string()).or_default();
-        while q.front().is_some_and(|&t| now.saturating_sub(t) > RATE_WINDOW_MS) {
-            q.pop_front();
-        }
-        if q.len() >= RATE_MAX {
-            return Err(rpc_err(code::RATE_LIMITED, t!("mail.rate_limited", locale = lang.code(), n = RATE_MAX, minutes = RATE_WINDOW_MS / 60_000)));
+    fn check_rate(&self, from: &str) -> Result<(), Fault> {
+        if !self.coordination.under_rate(from, crate::now_ms()) {
+            return Err(Kind::RateLimited.into());
         }
         Ok(())
     }
 
     fn note_send(&self, from: &str) {
-        self.sends.lock().unwrap().entry(from.to_string()).or_default().push_back(crate::now_ms());
+        self.coordination.note_send(from, crate::now_ms());
     }
 
     /// `session.message.send`. `from`이 있으면 그 세션의 에이전트가 보낸 글 (틀을 붙여 전한다), 없으면 사용자
-    /// (`user`의 클라이언트, 틀 없이). 받는 세션이 턴 밖이면 바로 그 글로 턴을 연다. `lang`: 오류 글의 언어 (porchr MCP 서버가 부르면 영어)
-    pub fn message_send(&self, to: &Arc<Session>, text: String, from: Option<&Arc<Session>>, user: &Author, lang: Lang) -> Result<MessageSendResult, RpcError> {
-        let loc = lang.code();
+    /// (`user`의 클라이언트, 틀 없이). 받는 세션이 턴 밖이면 바로 그 글로 턴을 연다
+    pub fn message_send(&self, to: &Arc<Session>, text: String, from: Option<&Arc<Session>>, user: &Author) -> Result<MessageSendResult, Fault> {
         if text.trim().is_empty() {
-            return Err(rpc_err(code::INVALID_PARAMS, t!("mail.empty", locale = loc)));
+            return Err(Kind::MailEmpty.into());
         }
         if from.is_some_and(|f| f.id == to.id) {
-            return Err(rpc_err(code::INVALID_PARAMS, t!("mail.to_self", locale = loc)));
+            return Err(Kind::MailToSelf.into());
         }
         if let Some(f) = from {
-            if self.config_in(lang)?.orchestration.refuses_inbound() {
-                return Err(rpc_err(code::INBOUND_REFUSED, t!("mail.inbound_refused", locale = loc)));
+            if self.config()?.orchestration.refuses_inbound() {
+                return Err(Kind::InboundRefused.into());
             }
-            self.check_rate(&f.id, lang)?;
+            self.check_rate(&f.id)?;
         }
         // 지우는 중인 세션은 받지도 보내지도 않는다 (porchr#25): 우편함에 넣지 않는다
         if let Some(s) = std::iter::once(to).chain(from).find(|s| s.deleting()) {
-            return Err(super::deleting_err(&s.id, lang));
+            return Err(Kind::Deleting { id: s.id.clone() }.into());
         }
         // `/clear`로 갈린 세션에 보낸 글은 프로세스가 넘어간 세션으로 (끝 보고와 같다)
         let to = &self.latest(to.clone());
         if to.deleting() {
-            return Err(super::deleting_err(&to.id, lang));
+            return Err(Kind::Deleting { id: to.id.clone() }.into());
         }
         let held = from.is_some_and(|f| self.is_bypass(to) && !self.is_bypass(f));
         let letter = Letter { held, ..Letter::new(from.map(|f| f.id.clone()), user.client.clone().filter(|_| from.is_none()), SessionMessageKind::Message, text) };
-        self.post(to, letter, from, lang)
+        self.post(to, letter, from)
     }
 
     /// 우편함에 넣고 (잡아 두면 권한 요청, 아니면) 전해 본다
-    fn post(&self, to: &Arc<Session>, letter: Letter, from: Option<&Arc<Session>>, lang: Lang) -> Result<MessageSendResult, RpcError> {
-        let loc = lang.code();
+    fn post(&self, to: &Arc<Session>, letter: Letter, from: Option<&Arc<Session>>) -> Result<MessageSendResult, Fault> {
         let pushed = to.with_inbox(|ib| {
             if let Some(f) = from {
                 if ib.has_same(&f.id, &letter.text) {
-                    return Err(rpc_err(code::DUPLICATE_MESSAGE, t!("mail.duplicate", locale = loc)));
+                    return Err(Fault::from(Kind::Duplicate));
                 }
             }
             if ib.letters().len() >= inbox::MAX_QUEUED {
-                return Err(rpc_err(code::INBOX_FULL, t!("mail.inbox_full", locale = loc, n = inbox::MAX_QUEUED)));
+                return Err(Kind::InboxFull.into());
             }
-            ib.push(letter.clone()).map_err(|e| rpc_err(code::INTERNAL, t!("mail.write_failed", locale = loc, error = super::io_cause(&e, lang))))
+            ib.push(letter.clone()).map_err(|e| Kind::MailWriteFailed(Cause::io(&e)).into())
         });
         pushed?;
         if let Some(f) = from {
@@ -148,7 +137,7 @@ impl Hub {
             plog!("{}", t!("mail.held", id = letter.id, from = letter.from.as_deref().unwrap_or("-"), to = to.id));
             return Ok(result(MessageStatus::Held, 0));
         }
-        match self.deliver_in(to, lang) {
+        match self.deliver(to) {
             Ok(ids) if ids.contains(&letter.id) => Ok(result(MessageStatus::Delivered, 0)),
             // 같이 온 다른 글의 전하기가 이 글까지 꺼내 갔다
             Ok(_) if !to.with_inbox(|ib| ib.contains(&letter.id)) => Ok(result(MessageStatus::Delivered, 0)),
@@ -165,12 +154,9 @@ impl Hub {
     }
 
     /// 우편함의 글을 전한다: 턴 밖이면 꺼내서 그 글로 턴을 연다 (쌓인 글은 묶는다, [`inbox::Inbox::take_batch`]). 전한 글 id.
-    /// 프로세스를 띄우지 못하면 글은 우편함에 남는다
-    pub(crate) fn deliver(&self, s: &Arc<Session>) -> Result<Vec<String>, RpcError> {
-        self.deliver_in(s, porchr_client::lang::current())
-    }
-
-    fn deliver_in(&self, s: &Arc<Session>, lang: Lang) -> Result<Vec<String>, RpcError> {
+    /// 프로세스를 띄우지 못하면 글은 우편함에 남는다. 띄우거나 보내지 못한 까닭은 [`Kind::LaunchFailed`]로 싼다 (안쪽 글은 설정의 글
+    /// 언어로 만든 기록이라, 에이전트에게는 code만)
+    pub(crate) fn deliver(&self, s: &Arc<Session>) -> Result<Vec<String>, Fault> {
         // 끄는 중, 지운 세션, 사용자가 닫는 중인 세션에는 전하지 않는다 (닫은 세션을 바로 다시 띄우지 않게)
         if self.stopping.load(Ordering::SeqCst) || !self.listed(s) || s.closing.load(Ordering::SeqCst) {
             return Ok(vec![]);
@@ -178,22 +164,22 @@ impl Hub {
         // `/clear`로 갈린 세션: 기다리던 글은 프로세스가 넘어간 세션으로 넘긴다 (앞 대화를 잇는 claude를 하나 더 띄우지 않게)
         let latest = self.latest(s.clone());
         if !Arc::ptr_eq(&latest, s) {
-            let moved = s.with_inbox(|ib| ib.take_queued()).map_err(|e| rpc_err(code::INTERNAL, t!("mail.write_failed", locale = lang.code(), error = super::io_cause(&e, lang))))?;
+            let moved = s.with_inbox(|ib| ib.take_queued()).map_err(|e| Fault::from(Kind::MailWriteFailed(Cause::io(&e))))?;
             if !moved.is_empty() {
                 plog!("{}", t!("mail.forwarded", n = moved.len(), from = s.id, to = latest.id));
                 if let Err(e) = latest.with_inbox(|ib| ib.push_all(moved.clone())) {
                     let _ = s.with_inbox(|ib| ib.put_back(moved));
-                    return Err(rpc_err(code::INTERNAL, t!("mail.write_failed", locale = lang.code(), error = super::io_cause(&e, lang))));
+                    return Err(Kind::MailWriteFailed(Cause::io(&e)).into());
                 }
             }
-            return self.deliver_in(&latest, lang);
+            return self.deliver(&latest);
         }
         let _one = s.prompt_lock.lock().unwrap();
         // 잠금을 잡는 사이에 지웠을 수 있다. 바꾼 모델·effort의 답을 기다리는 중이면 그 뒤에 전한다 (보내기가 끝나며 다시 부른다)
         if !self.listed(s) || s.state().in_turn() || s.spec_held() || s.info().queued_messages == 0 {
             return Ok(vec![]);
         }
-        self.ensure_sendable(s).map_err(|e| Self::foreign(e, lang))?;
+        self.ensure_sendable(s).map_err(|e| Fault::from(Kind::LaunchFailed(Box::new(e))))?;
         if !self.listed(s) {
             // 띄우는 사이에 지웠다: 지우기는 프로세스가 없어 그냥 지나갔다. 띄운 것을 닫는다
             s.with_process(|p| p.close_input());
@@ -212,7 +198,7 @@ impl Hub {
         }
         let batch = s
             .open_mail_turn(|letters| report_to.clone().filter(|_| letters.iter().any(|l| l.kind == SessionMessageKind::Message && l.from.as_ref().is_some_and(|f| parents.contains(f)))))
-            .map_err(|e| rpc_err(code::INTERNAL, t!("mail.write_failed", locale = lang.code(), error = super::io_cause(&e, lang))))?;
+            .map_err(|e| Fault::from(Kind::MailWriteFailed(Cause::io(&e))))?;
         let Some(batch) = batch else { return Ok(vec![]) };
         let (text, by) = match &batch[0].from {
             None => (batch[0].text.clone(), Author::user(batch[0].client.clone())),
@@ -234,8 +220,8 @@ impl Hub {
             if let Err(w) = s.with_inbox(|ib| ib.put_back(batch)) {
                 plog!("{}", t!("mail.put_back_failed", id = s.id, error = format!("{w:#}")));
             }
-            s.emit(EventBody::error(t!("mail.returned", n = n, error = e.message.clone()).into_owned()));
-            return Err(Self::foreign(e, lang));
+            s.emit(EventBody::error(t!("mail.returned", n = n, error = e.record_text()).into_owned()));
+            return Err(Kind::LaunchFailed(Box::new(e)).into());
         }
         Ok(ids)
     }
@@ -243,7 +229,7 @@ impl Hub {
     /// 전하다 실패하면 받는 세션의 기록과 코어 기록에 남긴다 (턴 끝·코어 시작에서 부른다: 답할 곳이 없다)
     pub(crate) fn deliver_logged(&self, s: &Arc<Session>) {
         if let Err(e) = self.deliver(s) {
-            let msg = t!("mail.deliver_failed", error = e.message).into_owned();
+            let msg = t!("mail.deliver_failed", error = e.record_text()).into_owned();
             plog!("{}: {msg}", s.id);
             // 띄우기 문이 막았으면 그 까닭은 세션에 이미 있다. 글은 우편함에 남는다
             if !super::launch_blocked(e.code) {
@@ -295,7 +281,7 @@ impl Hub {
     }
 
     /// 잡아 둔 글에 사용자가 답했다: 허락하면 다른 글처럼 기다리게 하고 전해 보고, 거절하면 버린다
-    pub(super) fn answer_hold(&self, s: &Arc<Session>, pending: Pending, p: porchr_proto::rpc::PermissionRespondParams) -> Result<String, RpcError> {
+    pub(super) fn answer_hold(&self, s: &Arc<Session>, pending: Pending, p: porchr_proto::rpc::PermissionRespondParams) -> Result<String, Fault> {
         let letter_id = inbox::hold_letter(&pending.request_id).unwrap_or_default().to_string();
         let options = pending.permission().map(|x| x.options.clone()).unwrap_or_default();
         let option = match super::choose_option(&options, p.option_id.as_deref(), p.decision) {
@@ -309,7 +295,7 @@ impl Hub {
         let done = s.with_inbox(|ib| if allow { ib.release(&letter_id).map(|_| ()) } else { ib.remove(&letter_id).map(|_| ()) });
         if let Err(e) = done {
             s.put_back_pending(pending);
-            return Err(rpc_err(code::INTERNAL, t!("mail.write_failed", error = format!("{e:#}"))));
+            return Err(Kind::MailWriteFailed(Cause::any(&e)).into());
         }
         s.emit(EventBody::PermissionResolved(PermissionResolved {
             request_id: pending.request_id.clone(),
@@ -328,16 +314,15 @@ impl Hub {
 
     /// 에이전트가 sub를 띄운다 (`session.spawn`): 부모는 main, 같이 도는 sub가 상한 밑, 폴더는 부모 폴더이거나 그 아래
     /// (상대 경로는 부모 폴더에서), 권한 모드는 부모 것. 첫 글은 부모가 보낸 우편함 글로 전한다. 전하지 못하면 만든 sub를 지운다
-    pub async fn spawn(&self, parent: &Arc<Session>, cwd: Option<&str>, text: String, lang: Lang) -> Result<(Arc<Session>, MessageSendResult), RpcError> {
-        let loc = lang.code();
-        let _one = self.spawn_lock.lock().await;
+    pub async fn spawn(&self, parent: &Arc<Session>, cwd: Option<&str>, text: String) -> Result<(Arc<Session>, MessageSendResult), Fault> {
+        let _one = self.coordination.one_spawn().await;
         if let Some(main) = parent.parent_id() {
-            return Err(rpc_err(code::BAD_PARENT, t!("mail.sub_cannot_spawn", locale = loc, id = parent.id, main = main)));
+            return Err(Kind::SubCannotSpawn { id: parent.id.clone(), main }.into());
         }
         if text.trim().is_empty() {
-            return Err(rpc_err(code::INVALID_PARAMS, t!("mail.empty", locale = loc)));
+            return Err(Kind::MailEmpty.into());
         }
-        let max = self.config_in(lang)?.orchestration.max_running_subs();
+        let max = self.config()?.orchestration.max_running_subs();
         let running = self
             .sessions
             .lock()
@@ -347,17 +332,17 @@ impl Hub {
             .filter(|c| c.parent_id().as_deref() == Some(parent.id.as_str()) && !c.deleting() && (c.state().in_turn() || c.info().queued_messages > 0))
             .count();
         if running as u32 >= max {
-            return Err(rpc_err(code::SUB_LIMIT, t!("mail.sub_limit", locale = loc, n = running, max = max)));
+            return Err(Kind::SubLimit { n: running, max }.into());
         }
-        self.check_rate(&parent.id, lang)?;
+        self.check_rate(&parent.id)?;
         let dir = match cwd.map(str::trim).filter(|c| !c.is_empty()) {
             None => parent.cwd.clone(),
             Some(c) if std::path::Path::new(c).is_absolute() => std::path::PathBuf::from(c),
             Some(c) => parent.cwd.join(c),
         };
-        let sub = self.create_session(&parent.agent, &dir.to_string_lossy(), None, Default::default(), Some(&parent.id), true, lang)?;
+        let sub = self.create_session(&parent.agent, &dir.to_string_lossy(), None, Default::default(), Some(&parent.id), true)?;
         let letter = Letter::new(Some(parent.id.clone()), None, SessionMessageKind::Message, text);
-        match self.post(&sub, letter, Some(parent), lang) {
+        match self.post(&sub, letter, Some(parent)) {
             Ok(sent) => {
                 plog!("{}", t!("mail.spawned", id = sub.id, parent = parent.id));
                 Ok((sub, sent))
@@ -455,9 +440,9 @@ mod tests {
     use super::*;
     use crate::adapter::{AgentAdapter, AgentProcess, AgentSink, Answer, ElicitationAnswer, SpawnSpec};
     use porchr_client::paths::Paths;
-    use porchr_proto::rpc::PermissionRespondParams;
+    use porchr_proto::rpc::{code, PermissionRespondParams};
     use porchr_proto::store::InputBy;
-    use porchr_proto::{ContentChunk, SessionState};
+    use porchr_proto::{ContentChunk, Lang, SessionState};
     use std::sync::Mutex;
 
     /// 보낸 글: (세션, 글, 보낸 이)
@@ -544,7 +529,10 @@ mod tests {
         Author::user(Some("porchr-cli".into()))
     }
 
-    const KO: Lang = Lang::Ko;
+    /// 에이전트(porchr MCP 서버)에게 가는 글: 영어
+    fn en(e: &Fault) -> String {
+        e.rpc(Lang::En, porchr_client::lang::current()).message
+    }
 
     #[test]
     fn a_busy_session_gets_its_mail_after_the_turn_bundled_and_framed() {
@@ -552,11 +540,11 @@ mod tests {
         let w = cwd.to_str().unwrap();
         let (a, b, c) = (hub.create("claude", w, None).unwrap(), hub.create("claude", w, None).unwrap(), hub.create("claude", w, None).unwrap());
         hub.prompt(&b, "b의 일".into(), &user()).unwrap();
-        let r = hub.message_send(&b, "a가 보낸 글".into(), Some(&a), &user(), KO).unwrap();
+        let r = hub.message_send(&b, "a가 보낸 글".into(), Some(&a), &user()).unwrap();
         assert_eq!((r.status, r.ahead), (MessageStatus::Queued, 0), "턴 중이면 기다린다");
-        let r = hub.message_send(&b, "c가 보낸 글".into(), Some(&c), &user(), KO).unwrap();
+        let r = hub.message_send(&b, "c가 보낸 글".into(), Some(&c), &user()).unwrap();
         assert_eq!((r.status, r.ahead), (MessageStatus::Queued, 1));
-        let r = hub.message_send(&b, "사용자가 보낸 글".into(), None, &user(), KO).unwrap();
+        let r = hub.message_send(&b, "사용자가 보낸 글".into(), None, &user()).unwrap();
         assert_eq!(r.status, MessageStatus::Queued);
         assert_eq!(b.info().queued_messages, 3);
         assert!(!b.settled());
@@ -578,7 +566,7 @@ mod tests {
         ad.reply(&b.id, "셋째 끝");
         assert!(b.settled() && !b.dir().join(inbox::FILE_NAME).exists(), "다 전하면 우편함 파일이 없다");
         // 쉬는 세션은 바로 그 글로 턴을 시작한다
-        let r = hub.message_send(&a, "바로".into(), Some(&b), &user(), KO).unwrap();
+        let r = hub.message_send(&a, "바로".into(), Some(&b), &user()).unwrap();
         assert_eq!(r.status, MessageStatus::Delivered);
         assert_eq!(a.state(), SessionState::Running);
         assert_eq!(a.info().title, None, "첫 글은 이름이 되지 않는다 (CLI 제목만)");
@@ -590,7 +578,7 @@ mod tests {
         let (paths, cwd, ad, hub) = setup();
         let main = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
         // 쉬는 main: sub의 끝 보고로 턴을 시작한다
-        let (sub, sent) = hub.spawn(&main, Some("sub"), "일을 맡아 줘".into(), KO).await.unwrap();
+        let (sub, sent) = hub.spawn(&main, Some("sub"), "일을 맡아 줘".into()).await.unwrap();
         assert_eq!(sent.status, MessageStatus::Delivered);
         assert_eq!((sub.parent_id(), sub.spawned_by()), (Some(main.id.clone()), Some(main.id.clone())));
         assert_eq!(sub.permission_mode().0.as_deref(), Some("auto"), "부모의 권한 모드");
@@ -610,7 +598,7 @@ mod tests {
         assert_eq!(ad.sent_to(&main.id).len(), 1, "사용자가 연 sub 턴은 main에 보고하지 않는다");
         // 기다리는 main: 기다림이 받아 가고 우편함에서 뺀다
         hub.prompt(&main, "다시 맡기고 기다려".into(), &user()).unwrap();
-        let r = hub.message_send(&sub, "하나 더".into(), Some(&main), &user(), KO).unwrap();
+        let r = hub.message_send(&sub, "하나 더".into(), Some(&main), &user()).unwrap();
         assert_eq!(r.status, MessageStatus::Delivered);
         let w = hub.wait(std::slice::from_ref(&sub), Duration::from_millis(50), false, Some(&main), false, None).await;
         assert!(!w.done, "sub가 도는 중이면 시간 제한까지");
@@ -623,9 +611,9 @@ mod tests {
         ad.reply(&main.id, "main 끝");
         assert_eq!(ad.sent_to(&main.id).len(), 2, "다시 전하지 않는다");
         // sub는 sub를 띄우지 못한다
-        let Err(e) = hub.spawn(&sub, None, "x".into(), Lang::En).await else { panic!("sub가 띄웠다") };
+        let Err(e) = hub.spawn(&sub, None, "x".into()).await else { panic!("sub가 띄웠다") };
         assert_eq!(e.code, code::BAD_PARENT);
-        assert!(e.message.contains("only main sessions"), "MCP가 부르면 영어: {}", e.message);
+        assert!(en(&e).contains("only main sessions"), "MCP가 부르면 영어: {}", en(&e));
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
@@ -635,7 +623,7 @@ mod tests {
         let w = cwd.to_str().unwrap();
         let (a, b, c) = (hub.create("claude", w, None).unwrap(), hub.create("claude", w, None).unwrap(), hub.create("claude", w, None).unwrap());
         hub.prompt(&b, "도는 턴".into(), &user()).unwrap();
-        hub.message_send(&b, "다음 일".into(), Some(&a), &user(), KO).unwrap();
+        hub.message_send(&b, "다음 일".into(), Some(&a), &user()).unwrap();
         let hub2 = hub.clone();
         let (b2, c2) = (b.clone(), c.clone());
         let waiting = tokio::spawn(async move { hub2.wait(&[b2, c2], Duration::from_secs(5), false, None, false, None).await });
@@ -661,12 +649,12 @@ mod tests {
         let a = hub.create("claude", w, None).unwrap();
         let byp = hub.create("claude", w, Some("bypassPermissions".into())).unwrap();
         let byp2 = hub.create("claude", w, Some("bypassPermissions".into())).unwrap();
-        let r = hub.message_send(&byp, "잡아 둘 글".into(), Some(&a), &user(), KO).unwrap();
+        let r = hub.message_send(&byp, "잡아 둘 글".into(), Some(&a), &user()).unwrap();
         assert_eq!(r.status, MessageStatus::Held);
         assert_eq!(byp.state(), SessionState::Idle, "잡아 두기는 턴을 열지 않는다");
         assert_eq!((byp.info().waiting(), byp.info().queued_messages), (1, 0), "답 대기 하나, 기다리는 글로는 세지 않는다");
         assert!(byp.settled());
-        let r = hub.message_send(&byp, "우회끼리".into(), Some(&byp2), &user(), KO).unwrap();
+        let r = hub.message_send(&byp, "우회끼리".into(), Some(&byp2), &user()).unwrap();
         assert_eq!(r.status, MessageStatus::Delivered, "보낸 세션도 우회 모드면 그대로 전한다");
         // 턴이 끝나도 잡아 둔 요청은 닫히지 않는다
         ad.reply(&byp.id, "우회끼리 끝");
@@ -681,7 +669,7 @@ mod tests {
         assert!(sent.last().unwrap().0.contains("잡아 둘 글"), "허락하면 전한다 (프로세스가 없으면 띄운다): {sent:?}");
         ad.reply(&byp.id, "끝");
         let a = hub.resolve(&a.id).unwrap();
-        hub.message_send(&byp, "버릴 글".into(), Some(&a), &user(), KO).unwrap();
+        hub.message_send(&byp, "버릴 글".into(), Some(&a), &user()).unwrap();
         hub.respond_permission(&byp, respond(Decision::Deny), &user()).unwrap();
         assert!(byp.settled() && byp.info().waiting() == 0 && !ad.sent_to(&byp.id).iter().any(|(t, _)| t.contains("버릴 글")), "거절하면 버린다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
@@ -694,8 +682,8 @@ mod tests {
         let (paths, cwd, ad, hub) = setup();
         let main = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         hub.prompt(&main, "맡기고 기다려".into(), &user()).unwrap();
-        let (sub, _) = hub.spawn(&main, None, "첫 일".into(), KO).await.unwrap();
-        hub.message_send(&sub, "둘째 일".into(), Some(&main), &user(), KO).unwrap();
+        let (sub, _) = hub.spawn(&main, None, "첫 일".into()).await.unwrap();
+        hub.message_send(&sub, "둘째 일".into(), Some(&main), &user()).unwrap();
         ad.reply(&sub.id, "첫 결과");
         assert_eq!(main.info().queued_messages, 1, "앞 턴의 보고는 기다리기 전에 우편함에");
         assert_eq!(sub.state(), SessionState::Running, "둘째 글로 다음 턴");
@@ -728,8 +716,8 @@ mod tests {
         let (paths, cwd, ad, hub) = setup();
         let main = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         hub.prompt(&main, "맡기고 기다려".into(), &user()).unwrap();
-        let (a, _) = hub.spawn(&main, None, "a".into(), KO).await.unwrap();
-        let (b, _) = hub.spawn(&main, None, "b".into(), KO).await.unwrap();
+        let (a, _) = hub.spawn(&main, None, "a".into()).await.unwrap();
+        let (b, _) = hub.spawn(&main, None, "b".into()).await.unwrap();
         ad.reply(&a.id, "a 끝");
         assert_eq!(main.info().queued_messages, 1);
         let both = [a.clone(), b.clone()];
@@ -761,7 +749,7 @@ mod tests {
         let w = cwd.to_str().unwrap();
         let (a, b) = (hub.create("claude", w, None).unwrap(), hub.create("claude", w, None).unwrap());
         hub.prompt(&b, "도는 턴".into(), &user()).unwrap();
-        hub.message_send(&b, "기다리는 글".into(), Some(&a), &user(), KO).unwrap();
+        hub.message_send(&b, "기다리는 글".into(), Some(&a), &user()).unwrap();
         ad.fail.store(true, Ordering::SeqCst);
         ad.reply(&b.id, "끝");
         assert_eq!(b.info().queued_messages, 1, "보내지 못한 글은 우편함에 되돌린다");
@@ -786,22 +774,22 @@ mod tests {
         let w = cwd.to_str().unwrap();
         let (old, new, x) = (hub.create("claude", w, None).unwrap(), hub.create("claude", w, None).unwrap(), hub.create("claude", w, None).unwrap());
         old.note_cleared_to(&new.id);
-        let r = hub.message_send(&old, "갈린 뒤의 글".into(), Some(&x), &user(), KO).unwrap();
+        let r = hub.message_send(&old, "갈린 뒤의 글".into(), Some(&x), &user()).unwrap();
         assert_eq!((r.session_id.as_str(), r.status), (new.id.as_str(), MessageStatus::Delivered), "이어진 세션으로");
         ad.reply(&new.id, "끝");
         // main이 /clear로 갈렸다: 새 main이 보낸 글로 연 sub 턴의 끝 보고는 새 main으로
         let main = hub.create("claude", w, None).unwrap();
-        let (sub, _) = hub.spawn(&main, None, "일".into(), KO).await.unwrap();
+        let (sub, _) = hub.spawn(&main, None, "일".into()).await.unwrap();
         ad.reply(&sub.id, "첫 일 끝");
         ad.reply(&main.id, "보고 받음");
         let main2 = hub.create("claude", w, None).unwrap();
         main.note_cleared_to(&main2.id);
-        hub.message_send(&sub, "새 main의 일".into(), Some(&main2), &user(), KO).unwrap();
+        hub.message_send(&sub, "새 main의 일".into(), Some(&main2), &user()).unwrap();
         ad.reply(&sub.id, "새 일 끝");
         assert!(ad.sent_to(&main2.id).iter().any(|(t, _)| t.contains("새 일 끝")), "새 main으로 보고: {:?}", ad.sent_to(&main2.id));
         ad.reply(&main2.id, "끝");
         // 지운 sub (지우며 멈춘 턴)
-        hub.message_send(&sub, "하나 더".into(), Some(&main2), &user(), KO).unwrap();
+        hub.message_send(&sub, "하나 더".into(), Some(&main2), &user()).unwrap();
         hub.sessions.lock().unwrap().remove(&sub.id);
         assert!(hub.report_turn_end(&sub, &TurnEnded::new("cancelled", false)).is_none(), "목록에서 뺀 sub는 보고하지 않는다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
@@ -813,7 +801,7 @@ mod tests {
     async fn a_sub_turn_cut_by_a_core_crash_is_reported_after_restart() {
         let (paths, cwd, ad, hub) = setup();
         let main = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
-        let (sub, _) = hub.spawn(&main, None, "긴 일".into(), KO).await.unwrap();
+        let (sub, _) = hub.spawn(&main, None, "긴 일".into()).await.unwrap();
         ad.sink(&sub.id).event(EventBody::AgentMessageChunk(ContentChunk::text("반쯤 했다", Some("m1".into()))));
         let (main_id, sub_id) = (main.id.clone(), sub.id.clone());
         drop((main, sub, hub));
@@ -836,37 +824,37 @@ mod tests {
         let (paths, cwd, ad, hub) = setup();
         let w = cwd.to_str().unwrap();
         let (a, b) = (hub.create("claude", w, None).unwrap(), hub.create("claude", w, None).unwrap());
-        assert_eq!(hub.message_send(&a, "x".into(), Some(&a), &user(), KO).unwrap_err().code, code::INVALID_PARAMS, "자기 자신에게는 못 보낸다");
+        assert_eq!(hub.message_send(&a, "x".into(), Some(&a), &user()).unwrap_err().code, code::INVALID_PARAMS, "자기 자신에게는 못 보낸다");
         hub.prompt(&b, "도는 턴".into(), &user()).unwrap();
-        hub.message_send(&b, "같은 글".into(), Some(&a), &user(), KO).unwrap();
-        let e = hub.message_send(&b, "같은 글".into(), Some(&a), &user(), Lang::En).unwrap_err();
+        hub.message_send(&b, "같은 글".into(), Some(&a), &user()).unwrap();
+        let e = hub.message_send(&b, "같은 글".into(), Some(&a), &user()).unwrap_err();
         assert_eq!(e.code, code::DUPLICATE_MESSAGE);
-        assert!(e.message.starts_with("the same message"), "{}", e.message);
-        hub.message_send(&b, "같은 글".into(), None, &user(), KO).unwrap();
+        assert!(en(&e).starts_with("the same message"), "{}", en(&e));
+        hub.message_send(&b, "같은 글".into(), None, &user()).unwrap();
         for i in 1..RATE_MAX {
-            hub.message_send(&b, format!("글 {i}"), Some(&a), &user(), KO).unwrap();
+            hub.message_send(&b, format!("글 {i}"), Some(&a), &user()).unwrap();
         }
-        assert_eq!(hub.message_send(&b, "하나 더".into(), Some(&a), &user(), KO).unwrap_err().code, code::RATE_LIMITED, "잦기 제한");
+        assert_eq!(hub.message_send(&b, "하나 더".into(), Some(&a), &user()).unwrap_err().code, code::RATE_LIMITED, "잦기 제한");
         ad.reply(&b.id, "끝");
         std::fs::write(&paths.config, "[orchestration]\ninbound = \"refuse\"\nmax_running_subs = 1\n").unwrap();
-        let e = hub.message_send(&a, "받기 끔".into(), Some(&b), &user(), Lang::En).unwrap_err();
+        let e = hub.message_send(&a, "받기 끔".into(), Some(&b), &user()).unwrap_err();
         assert_eq!(e.code, code::INBOUND_REFUSED);
-        assert!(e.message.contains("inbound = \"refuse\""), "{}", e.message);
-        hub.message_send(&a, "사용자는 보낸다".into(), None, &user(), KO).unwrap();
+        assert!(en(&e).contains("inbound = \"refuse\""), "{}", en(&e));
+        hub.message_send(&a, "사용자는 보낸다".into(), None, &user()).unwrap();
         // 같이 도는 sub 상한 (띄우기는 받기 끔과 상관없다)
         let main = hub.create("claude", w, None).unwrap();
-        let (s1, _) = hub.spawn(&main, None, "하나".into(), KO).await.unwrap();
-        let Err(e) = hub.spawn(&main, None, "둘".into(), Lang::En).await else { panic!("상한을 넘어 띄웠다") };
+        let (s1, _) = hub.spawn(&main, None, "하나".into()).await.unwrap();
+        let Err(e) = hub.spawn(&main, None, "둘".into()).await else { panic!("상한을 넘어 띄웠다") };
         assert_eq!(e.code, code::SUB_LIMIT);
-        assert!(e.message.contains("max_running_subs = 1"), "{}", e.message);
+        assert!(en(&e).contains("max_running_subs = 1"), "{}", en(&e));
         assert_eq!(hub.list().iter().filter(|i| i.parent_session_id.as_deref() == Some(main.id.as_str())).count(), 1, "상한이면 만들지 않는다");
         ad.reply(&s1.id, "끝");
         ad.reply(&main.id, "보고 받음");
-        let (s2, _) = hub.spawn(&main, None, "둘".into(), KO).await.expect("하나가 끝나면 띄운다");
+        let (s2, _) = hub.spawn(&main, None, "둘".into()).await.expect("하나가 끝나면 띄운다");
         // 지우는 중인 sub는 세지 않는다 (곧 없어지고 보고하지도 않는다, porchr#25)
-        assert_eq!(hub.spawn(&main, None, "셋".into(), KO).await.err().map(|e| e.code), Some(code::SUB_LIMIT));
+        assert_eq!(hub.spawn(&main, None, "셋".into()).await.err().map(|e| e.code), Some(code::SUB_LIMIT));
         s2.set_deleting(true);
-        hub.spawn(&main, None, "셋".into(), KO).await.expect("지우는 중인 sub 옆에는 띄운다");
+        hub.spawn(&main, None, "셋".into()).await.expect("지우는 중인 sub 옆에는 띄운다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 }

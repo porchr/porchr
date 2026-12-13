@@ -27,6 +27,31 @@
 | `porchr-index-sqlite` | 다시 만들 수 있는 색인 (SQLite): 세션 목록·체크포인트, 검색(FTS5 `trigram`) |
 | `porchr` | 바이너리: `porchr daemon`과 CLI |
 
+## 코어의 층·규칙·잠금·오류
+
+`porchr-core`는 층으로 나뉜다 (위가 아래를 부른다, 원본 주석은 `crates/porchr-core/src/hub.rs` 머리):
+
+| 층 | 어디 | 하는 것 |
+|---|---|---|
+| RPC·MCP 서버 | `rpc.rs`·`mcp.rs` | RPC 서버(`rpc.rs`)는 요청을 받아 Hub를 부르고, 오류의 글을 읽는 쪽의 언어로 만든다 (아래 "오류"). porchr MCP 서버(`mcp.rs`, 따로 뜨는 `porchr mcp`)는 에이전트의 도구 호출을 RPC 요청으로 바꾼다 |
+| Hub | `hub.rs`와 `hub/`의 `impl Hub` | 세션 목록과 그 잠금 안에서 보고 바꿔야 하는 것(지우는 중 표시 ↔ sub 만들기·`/clear` 가르기·흐름 넘기기), 세션·서브시스템·어댑터 사이를 부르는 길 |
+| 서브시스템 | `hub/<기능>/<이름>.rs` | 자기 상태와 잠금을 가진 struct. 흐름 `FlowSystem`(`hub/flow/system.rs`), 조율 `Coordination`(`hub/mailbox/coordination.rs`), 지우기 `Deletion`(`hub/delete/deletion.rs`), 정리 `Maintenance`(`hub/maintenance/state.rs`). 필드는 한 단계 안쪽 모듈에 있어 `impl Hub`도 메서드로만 쓴다 |
+| 세션 | `session.rs` | 한 세션의 기록·상태·프로세스 |
+| domain | `domain/` | 파일·잠금·프로세스·tokio·시계·번역 글을 모르는 세션 규칙. Hub가 사실을 모아 묻고 돌려받은 결정대로 한다 |
+
+**규칙 (`domain/`):** 규칙을 바꾸려면 여기부터 본다. 여기 규칙은 모두 단위 시험이 있다. 아직 Hub 안에 있는 규칙도 있다: 흐름 넘기기를 받지 않는 까닭(`hub/flow.rs`), 우편함의 받는 쪽 지키기(잦기 제한·같은 글·우편함 크기·sub 상한·받지 않기, `hub/mailbox.rs`). 이것들은 Hub 시험으로 본다
+
+- `state.rs`: 세션 상태 바뀜 표 (지금 상태 × 일어난 일 → 다음 상태). 세션의 상태는 `Session::on`으로만 바뀐다. 사람이 읽는 그림은 [docs/session-states.ko.md](docs/session-states.ko.md)
+- `sub.rs`: main·sub (부모는 main, 폴더는 부모 폴더나 그 아래, 권한 모드는 부모 것. 검사 차례: 지우는 중 → sub → 폴더)
+- `clear.rs`: `/clear` 뒤 새 세션으로 가르기 (새 대화 id가 세션 id로 쓸 수 있나, 이미 있나, 새 세션이 main인가)
+- `delete.rs`: main을 지울 때 그 sub (같이 지우기·남기기, 만든 차례)
+- `pair.rs`·`claim.rs`·`gate.rs`: 이어받기 (세션과 에이전트 대화의 짝, 한 대화는 세션 하나에만, 이어 가기·보내기 전의 문)
+- `isolation.rs`: 시험. domain 소스가 파일·잠금·프로세스·tokio·시계·번역 글을 쓰면 실패한다
+
+**잠금 차례:** 원본은 `hub.rs` 머리 주석 "잠금 차례" 하나다 (층 아홉, 바깥 → 안쪽, 지키는 규칙). 다른 파일의 주석은 그곳을 가리킨다. 새 잠금을 더하면 그 표에 층을 정해 넣는다. 흐름 파일처럼 짧게 쥐는 잠금은 닫힘으로만 연다 (`FlowSystem::with`: 쥔 채 다른 잠금을 잡는 코드를 쓸 자리가 없다)
+
+**오류 (`fault.rs`):** domain·서브시스템·Hub는 받지 않은 까닭의 종류(`Fault`: RPC code + `Kind`)만 돌려주고 글을 만들지 않는다. 글은 RPC 서버가 한 곳에서 만든다: 사용자에게는 설정의 글 언어, porchr MCP 서버를 거쳐 에이전트에게 가는 것(요청에 `launchId`가 있다)은 영어. RPC 오류의 `data.kind`에 종류 이름을 싣는다. 세션 기록·알림에도 남기는 글(띄우기 문이 막았다 등)은 기록의 다른 글처럼 그때 설정의 글 언어로 만들어 `Kind::Recorded`로 싣는다. 새 오류는 `Kind`에 종류를 더하고 `id()`(code·이름)와 `text()`(번역 키)에 한 줄씩, 시험의 견본(`fault/tests.rs`)에도 하나
+
 ## 시험
 
 ```sh

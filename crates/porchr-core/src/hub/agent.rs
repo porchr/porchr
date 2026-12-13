@@ -8,13 +8,14 @@
 //!   기록이 없다·porchr 밖에서 열려 있다면 띄우지 않는다
 //! - 턴 끝의 대화 id: fork한 대화가 생기면 `forkAgentSession`을 지우고 가르지 않는다 ([`crate::route`])
 
-use super::{holders, rpc_err, Hub};
+use super::{holders, Hub};
 use crate::adapter::{wait_answer, Author, ControlError, ControlReply, ControlRequest, HistoryFind, HistoryScope, Presence};
 use crate::domain::{claim, pair::Pair};
+use crate::fault::{Cause, Fault, Kind};
 use crate::session::{Session, SessionChange};
 use crate::store::{self, SessionMeta, SESSION_FORMAT};
-use porchr_proto::rpc::{code, AdoptParams, AdoptResult, AdoptStatus, AgentSessionEntry, AgentSessionListParams, AgentSessionListResult, ForkResult, RpcError};
-use porchr_proto::{EventBody, SessionState, TitleSource};
+use porchr_proto::rpc::{AdoptParams, AdoptResult, AdoptStatus, AgentSessionEntry, AgentSessionListParams, AgentSessionListResult, ForkResult};
+use porchr_proto::{EventBody, TitleSource};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,8 +34,8 @@ fn local_minute(ms: u64) -> String {
     format!("{:04}-{:02}-{:02} {:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
 }
 
-fn blocking_failed(e: tokio::task::JoinError) -> RpcError {
-    rpc_err(code::INTERNAL, e.to_string())
+fn blocking_failed(e: tokio::task::JoinError) -> Fault {
+    Fault::internal(e)
 }
 
 impl Hub {
@@ -45,11 +46,11 @@ impl Hub {
 
     /// `agent_session.list` (블로킹 파일 읽기: 런타임 스레드가 아니라 `spawn_blocking`에서 부른다). 고친 때가 늦은 것부터, `cwd`면 그 폴더나
     /// 그 아래에서 시작한 것만. 가진 porchr 세션은 목록의 세션(휴지통 것은 없다), 열림은 그 CLI의 도는 프로세스(porchr가 띄운 것은 빼고)
-    pub fn agent_session_list(&self, p: AgentSessionListParams) -> Result<AgentSessionListResult, RpcError> {
+    pub fn agent_session_list(&self, p: AgentSessionListParams) -> Result<AgentSessionListResult, Fault> {
         let adapter = self.adapter(&p.agent)?.clone();
         let base = p.cwd.map(PathBuf::from);
         if let Some(b) = base.as_ref().filter(|b| !b.is_absolute()) {
-            return Err(rpc_err(code::BAD_CWD, t!("hub.cwd_not_dir", path = b.display())));
+            return Err(Kind::CwdNotDir { path: b.display().to_string() }.into());
         }
         let scope = self.history_scope();
         let list = adapter.history_list(&scope);
@@ -80,7 +81,7 @@ impl Hub {
     }
 
     /// `session.adopt`. 만들면 바로 띄워 앞 대화를 받은 뒤 돌아온다 (그 뒤 프로세스는 쉬며 남는다)
-    pub async fn adopt(&self, p: AdoptParams) -> Result<AdoptResult, RpcError> {
+    pub async fn adopt(&self, p: AdoptParams) -> Result<AdoptResult, Fault> {
         let adapter = self.adapter(&p.agent)?.clone();
         // 설정 파일이 망가졌으면 알린다 (새 세션과 같이)
         self.config()?;
@@ -88,10 +89,9 @@ impl Hub {
             Self::check_mode(adapter.as_ref(), m)?;
         }
         // 고른 모델·effort도 새 세션처럼 (만들 때 세션에 남기고, 고르지 않은 칸은 처음 띄울 때 설정 파일 값)
-        let lang = porchr_client::lang::current();
-        Self::check_spec(adapter.as_ref(), p.model.as_deref(), p.effort.as_deref(), lang)?;
-        let default_model = self.config_in(lang).ok().and_then(|c| crate::spec::config_default(&c, adapter.name()).model);
-        self.check_effort_for_model(adapter.name(), p.model.as_deref().or(default_model.as_deref()), p.effort.as_deref(), lang)?;
+        Self::check_spec(adapter.as_ref(), p.model.as_deref(), p.effort.as_deref())?;
+        let default_model = self.config().ok().and_then(|c| crate::spec::config_default(&c, adapter.name()).model);
+        self.check_effort_for_model(adapter.name(), p.model.as_deref().or(default_model.as_deref()), p.effort.as_deref())?;
         let scope = self.history_scope();
         // 그 대화를 가진 porchr 세션이 지우는 중이면 받지 않는다 (porchr#25: 다 지울 때까지 그 대화를 놓지 않는다). 기록을 찾기 전에도 본다
         // (id를 그대로 주면 기록을 읽지 못해도 같은 답)
@@ -103,10 +103,10 @@ impl Hub {
         let (a2, sc, key) = (adapter.clone(), scope.clone(), p.agent_session.clone());
         let entry = match tokio::task::spawn_blocking(move || a2.history_find(&sc, &key)).await.map_err(blocking_failed)? {
             HistoryFind::Found(e) => e,
-            HistoryFind::NotFound => return Err(rpc_err(code::AGENT_SESSION_NOT_FOUND, t!("hub.adopt_not_found", key = p.agent_session.trim()))),
+            HistoryFind::NotFound => return Err(Kind::AdoptNotFound { key: p.agent_session.trim().into() }.into()),
             HistoryFind::Ambiguous(hits) => {
                 let list = hits.iter().map(|e| t!("hub.adopt_ambiguous_line", id = e.agent_session_id, cwd = e.cwd, modified = local_minute(e.modified_ts))).collect::<Vec<_>>().join("\n");
-                return Err(rpc_err(code::SESSION_AMBIGUOUS, t!("hub.adopt_ambiguous", key = p.agent_session.trim(), list = list)));
+                return Err(Kind::AdoptAmbiguous { key: p.agent_session.trim().into(), list }.into());
             }
             // 기록을 읽지 못했다: 그 CLI의 id이고 시작 폴더를 줬으면 그 폴더로 잇는다 (그 CLI가 다른 폴더의 대화도 찾는다, 없으면 그 CLI가
             // 알린다). 이름은 기록을 읽어야 맞댄다
@@ -121,7 +121,7 @@ impl Hub {
                     created_ts: None,
                     modified_ts: 0,
                 },
-                _ => return Err(rpc_err(code::AGENT_SESSION_NOT_FOUND, t!("hub.adopt_unreadable", key = p.agent_session.trim(), why = why))),
+                _ => return Err(Kind::AdoptUnreadable { key: p.agent_session.trim().into(), why: why.to_string() }.into()),
             },
         };
         let conversation = entry.agent_session_id.clone();
@@ -133,9 +133,9 @@ impl Hub {
                 return Ok(AdoptResult { status: AdoptStatus::Taken, session_id: Some(owner.to_string()), agent_session_id: conversation, open: None });
             }
             // 지우는 중인 세션이 가졌다: 갈 세션이 없으니 taken이 아니라 오류 (다 지운 뒤 다시, porchr#25)
-            claim::Adopt::Deleting(s) => return Err(rpc_err(code::SESSION_DELETING, t!("hub.adopt_deleting", id = conversation, session = s))),
+            claim::Adopt::Deleting(s) => return Err(Kind::AdoptDeleting { id: conversation.clone(), session: s.to_string() }.into()),
             // 목록에 없는 세션의 claude가 아직 쓴다: 갈 세션이 없으니 taken이 아니라 오류 (그 프로세스가 끝난 뒤 다시)
-            claim::Adopt::Leaving(s) => return Err(rpc_err(code::AGENT_SESSION_TAKEN, t!("hub.adopt_leaving", id = conversation, session = s))),
+            claim::Adopt::Leaving(s) => return Err(Kind::AdoptLeaving { id: conversation.clone(), session: s.to_string() }.into()),
         }
         // porchr 밖에서 열려 있으면 잇지 않는다 (fork는 읽기만 한다)
         if !p.fork {
@@ -147,7 +147,7 @@ impl Hub {
         }
         let cwd = PathBuf::from(&entry.cwd);
         if !cwd.is_absolute() || !cwd.is_dir() {
-            return Err(rpc_err(code::BAD_CWD, t!("hub.adopt_cwd_gone", id = conversation, cwd = entry.cwd)));
+            return Err(Kind::AdoptCwdGone { id: conversation, cwd: entry.cwd }.into());
         }
         // 권한 모드는 새 세션처럼 (세션 옵션 → 설정 파일 → 처음 실행 답). 바로 띄우니 지금 정한다
         let decided = match &p.permission_mode {
@@ -220,12 +220,12 @@ impl Hub {
             match self.ensure_process(s) {
                 Ok(()) => {
                     // 질문 없이 띄웠다: 프로세스가 있으니 쉬는 상태다
-                    if s.state() == SessionState::Exited && s.has_process() {
-                        s.set_state(SessionState::Idle);
+                    if s.has_process() {
+                        s.on(crate::domain::state::Happening::LaunchedIdle);
                     }
                     s.with_process(|p| p.control(ControlRequest::ExportConversation, &Author::porchr())).ok_or_else(|| t!("hub.export_no_answer").into_owned())
                 }
-                Err(e) => Err(e.message),
+                Err(e) => Err(e.record_text()),
             }
         };
         let result = match answer {
@@ -250,24 +250,24 @@ impl Hub {
     /// 다음 질문 때 fork로 뜬다 (지금은 띄우지 않는다). 권한 모드·지금 모드는 `/clear` 가르기처럼 이어받고, 이름은 앞 세션이 보이는 이름을
     /// 자동 이름으로 (첫 질문 때 CLI 제목을 다시 묻는다). 앞 세션이 턴 도중이면 `SESSION_BUSY`, 이어받을 대화가 없거나 그 기록이 없으면
     /// `AGENT_SESSION_MISSING`
-    pub fn fork(&self, a: &Arc<Session>) -> Result<ForkResult, RpcError> {
+    pub fn fork(&self, a: &Arc<Session>) -> Result<ForkResult, Fault> {
         let adapter = self.adapter(&a.agent)?.clone();
         // 확인하고 만들 때까지 앞 세션이 턴을 열지 못하게
         let _one = a.prompt_lock.lock().unwrap();
         // 지운 세션(`SESSION_NOT_FOUND`)·지우는 중인 세션(`SESSION_DELETING`, porchr#25)은 fork하지 않는다. 지우기는 표시를 켠 뒤 휴지통으로
         // 옮기기 전에 이 잠금을 기다려서, 도는 fork가 앞 세션에 쓰는 session_forked·forkedTo는 옮기기 전에 다 쓰인다 (porchr#10)
-        self.check_live(a, porchr_client::lang::current())?;
+        self.check_live(a)?;
         if a.state().in_turn() {
-            return Err(rpc_err(code::SESSION_BUSY, t!("hub.fork_busy", id = a.id)));
+            return Err(Kind::ForkBusy { id: a.id.clone() }.into());
         }
         let scope = self.history_scope();
         // 아직 fork할 차례인 세션이 첫 턴 도중에 끊겼으면 그 대화(이미 쓴 것)를 fork한다
         let source = self.settle_fork(a, adapter.as_ref(), &scope, a.held_pair());
         // 아직 대화가 없다(INVALID_PARAMS)와 기록이 지워졌다(MISSING)를 가른다
-        let no_conversation = || rpc_err(code::INVALID_PARAMS, t!("hub.fork_no_conversation", id = a.id));
+        let no_conversation = || Fault::from(Kind::ForkNoConversation { id: a.id.clone() });
         let Some(from) = source.fork_source().map(String::from) else { return Err(no_conversation()) };
         if adapter.history_presence(&scope, &from, &a.cwd) == Presence::Absent {
-            return Err(rpc_err(code::AGENT_SESSION_MISSING, t!("hub.fork_source_missing", id = from)));
+            return Err(Kind::ForkSourceMissing { id: from }.into());
         }
         let id = uuid::Uuid::new_v4().to_string();
         let Some(pair) = Pair::forked(&source, &id) else { return Err(no_conversation()) };
@@ -330,21 +330,21 @@ impl Hub {
     }
 
     /// 이어받으려는 대화(`key`를 그대로 대화 id로 본다)를 지우는 중인 porchr 세션이 가졌으면 `SESSION_DELETING` (porchr#25)
-    fn adopt_deleting(&self, held: &[crate::hub::Held], key: &str) -> Option<RpcError> {
+    fn adopt_deleting(&self, held: &[crate::hub::Held], key: &str) -> Option<Fault> {
         match claim::adopt(&holders(held), key) {
-            claim::Adopt::Deleting(s) => Some(rpc_err(code::SESSION_DELETING, t!("hub.adopt_deleting", id = key, session = s))),
+            claim::Adopt::Deleting(s) => Some(Kind::AdoptDeleting { id: key.into(), session: s.to_string() }.into()),
             _ => None,
         }
     }
 
     /// 새 세션 폴더를 쓰고 연다 (목록에는 아직 넣지 않는다)
-    fn open_new_session(&self, meta: SessionMeta) -> Result<Arc<Session>, RpcError> {
+    fn open_new_session(&self, meta: SessionMeta) -> Result<Arc<Session>, Fault> {
         let dir = self.paths.sessions_dir().join(&meta.session_id);
         store::write_meta(&dir, &meta)
             .and_then(|_| Session::open(meta, dir.clone(), &self.channels(), self.index.clone()))
             .map_err(|e| {
                 let _ = std::fs::remove_dir_all(&dir);
-                rpc_err(code::INTERNAL, t!("hub.create_failed", error = format!("{e:#}")))
+                Kind::CreateFailed(Cause::any(&e)).into()
             })
     }
 
@@ -395,8 +395,8 @@ mod tests {
 
         let e = hub.prompt(&s, "다시".into(), &ui).unwrap_err();
         assert_eq!(e.code, code::AGENT_SESSION_MISSING);
-        assert!(e.message.contains(&s.id) && e.message.contains("30"), "{}", e.message);
-        assert_eq!(last_error(&s).as_deref(), Some(e.message.as_str()), "세션에도 같은 글");
+        assert!(e.message().contains(&s.id) && e.message().contains("30"), "{}", e.message());
+        assert_eq!(last_error(&s).as_deref(), Some(e.message().as_str()), "세션에도 같은 글");
         assert_eq!(agent.specs.lock().unwrap().len(), 1, "띄우지 않는다");
 
         let at = AgentSessionOpen { pid: 4242, kind: Some("interactive".into()), entrypoint: Some("cli".into()), cwd: Some("/w".into()) };
@@ -407,7 +407,7 @@ mod tests {
         }
         let e = hub.prompt(&s, "다시".into(), &ui).unwrap_err();
         assert_eq!(e.code, code::AGENT_SESSION_OPEN);
-        assert!(["4242", "interactive", "cli", "/w", "fork"].iter().all(|w| e.message.contains(w)), "{}", e.message);
+        assert!(["4242", "interactive", "cli", "/w", "fork"].iter().all(|w| e.message().contains(w)), "{}", e.message());
         assert_eq!(agent.specs.lock().unwrap().len(), 1);
 
         // 다른 대화만 열려 있다 / 모른다: 띄운다
@@ -439,16 +439,16 @@ mod tests {
 
         let e = hub.prompt(&s, "둘째".into(), &ui).unwrap_err();
         assert_eq!(e.code, code::AGENT_SESSION_OPEN);
-        assert!(["4343", "interactive", "cli", "/w", "fork", &s.id].iter().all(|w| e.message.contains(w)), "{}", e.message);
+        assert!(["4343", "interactive", "cli", "/w", "fork", &s.id].iter().all(|w| e.message().contains(w)), "{}", e.message());
         assert_eq!((prompts(), s.state().in_turn(), s.has_process()), (before, false, true), "보내지 않고 턴도 열지 않는다, 떠 있는 프로세스는 그대로");
-        assert_eq!(last_error(&s).as_deref(), Some(e.message.as_str()), "세션에도 같은 글");
+        assert_eq!(last_error(&s).as_deref(), Some(e.message().as_str()), "세션에도 같은 글");
         assert_eq!(agent.specs.lock().unwrap().len(), 1, "다시 띄우지 않는다");
         let errors = |s: &crate::session::Session| s.read_after(0).unwrap().into_iter().filter(|e| matches!(e.body, EventBody::Error(_))).count();
         assert_eq!(hub.prompt(&s, "또".into(), &ui).unwrap_err().code, code::AGENT_SESSION_OPEN);
         assert_eq!(errors(&s), 1, "같은 까닭은 세션에 한 번만");
 
         // 바로 전하지 못한 우편함 글: 띄우기가 막혔을 때처럼 넣지 않고 보낸 쪽에 "전하지 못했다"
-        let e = hub.message_send(&s, "우편".into(), None, &ui, porchr_proto::Lang::En).unwrap_err();
+        let e = hub.message_send(&s, "우편".into(), None, &ui).unwrap_err();
         assert_eq!(e.code, code::AGENT_SESSION_OPEN);
         assert_eq!((s.info().queued_messages, prompts(), errors(&s)), (0, before, 1), "넣지 않는다, 세션의 글은 되풀이하지 않는다");
 
@@ -458,7 +458,7 @@ mod tests {
         hub.prompt(&s, "닫았다".into(), &ui).unwrap();
         assert_eq!(prompts(), before + 1);
         // 턴 도중에 온 글은 쌓인다. 그 사이 다시 열렸으면 턴 끝에 전하지 않고 남는다 (막은 까닭은 보낸 뒤 잊었으니 다시 남긴다)
-        assert_eq!(hub.message_send(&s, "우편".into(), None, &ui, porchr_proto::Lang::En).unwrap().status, porchr_proto::rpc::MessageStatus::Queued);
+        assert_eq!(hub.message_send(&s, "우편".into(), None, &ui).unwrap().status, porchr_proto::rpc::MessageStatus::Queued);
         agent.history.lock().unwrap().open = open_at();
         turn_end(&agent.sink(0), &s.id);
         assert_eq!((s.info().queued_messages, prompts(), errors(&s)), (1, before + 1, 2), "글은 우편함에 남는다");
@@ -526,8 +526,8 @@ mod tests {
         agent.sink(1).event(EventBody::SessionState(porchr_proto::SessionStatePatch { background_tasks: Some(vec![task]), ..Default::default() }));
         let e = hub.prompt(&s, "넷째".into(), &ui).unwrap_err();
         assert_eq!(e.code, code::AGENT_SESSION_CHANGED);
-        assert!(e.message.contains(&s.id) && e.message.contains("porchr close"), "{}", e.message);
-        assert_eq!((spawns(), last_error(&s).as_deref()), (2, Some(e.message.as_str())));
+        assert!(e.message().contains(&s.id) && e.message().contains("porchr close"), "{}", e.message());
+        assert_eq!((spawns(), last_error(&s).as_deref()), (2, Some(e.message().as_str())));
         agent.sink(1).event(EventBody::SessionState(porchr_proto::SessionStatePatch { background_tasks: Some(vec![]), ..Default::default() }));
         hub.prompt(&s, "다섯째".into(), &ui).unwrap();
         assert_eq!((spawns(), last_prompt().as_deref()), (3, Some("다섯째")));
@@ -617,7 +617,7 @@ mod tests {
         let (owner, other) = if (a.created_ts, &a.id) > (b.created_ts, &b.id) { (a, b) } else { (b, a) };
         let e = hub.prompt(&other, "질문".into(), &ui).unwrap_err();
         assert_eq!(e.code, code::AGENT_SESSION_TAKEN);
-        assert!(e.message.contains(&owner.id) && e.message.contains('C'), "{}", e.message);
+        assert!(e.message().contains(&owner.id) && e.message().contains('C'), "{}", e.message());
         assert!(agent.specs.lock().unwrap().is_empty());
         hub.prompt(&owner, "질문".into(), &ui).unwrap();
         assert_eq!(agent.specs.lock().unwrap()[0].agent_session_id, "C");
@@ -638,7 +638,7 @@ mod tests {
         agent.history.lock().unwrap().presence.insert("A".into(), Presence::Absent);
         let e = hub.prompt(&b, "질문".into(), &ui).unwrap_err();
         assert_eq!(e.code, code::AGENT_SESSION_MISSING);
-        assert!(e.message.contains('A') && e.message.contains("fork") && !e.message.contains("이어 가지 않았다") && !e.message.contains("did not resume"), "fork의 글: {}", e.message);
+        assert!(e.message().contains('A') && e.message().contains("fork") && !e.message().contains("이어 가지 않았다") && !e.message().contains("did not resume"), "fork의 글: {}", e.message());
 
         // 다른 곳에서 열려 있어도 fork는 된다 (읽기만 한다)
         {
@@ -842,7 +842,7 @@ mod tests {
             vec![entry(E1, &work, Some("같은 이름"), false, 1), entry(E2, &work, Some("같은 이름"), true, 2), entry(E3, &root.join("없는 폴더"), Some("사라진 폴더"), true, 3)];
         let e = hub.adopt(adopt_params("같은 이름", false)).await.unwrap_err();
         assert_eq!(e.code, code::SESSION_AMBIGUOUS);
-        assert!(e.message.contains(E1) && e.message.contains(E2) && e.message.contains(work.to_str().unwrap()), "{}", e.message);
+        assert!(e.message().contains(E1) && e.message().contains(E2) && e.message().contains(work.to_str().unwrap()), "{}", e.message());
         assert_eq!(hub.adopt(adopt_params("사라진 폴더", false)).await.unwrap_err().code, code::BAD_CWD);
         let r = hub.adopt(adopt_params(E1, false)).await.unwrap();
         let s = hub.resolve(r.session_id.as_deref().unwrap()).unwrap();
@@ -861,7 +861,7 @@ mod tests {
         let a = hub.create("claude", work.to_str().unwrap(), Some("acceptEdits".into())).unwrap();
         let e = hub.fork(&a).unwrap_err();
         assert_eq!(e.code, code::INVALID_PARAMS, "아직 대화가 없다는 기록이 지워졌다(MISSING)와 다르다");
-        assert!(e.message.contains(&a.id), "{}", e.message);
+        assert!(e.message().contains(&a.id), "{}", e.message());
         hub.prompt(&a, "질문".into(), &ui).unwrap();
         assert_eq!(hub.fork(&a).unwrap_err().code, code::SESSION_BUSY, "턴 도중");
         turn_end(&agent.sink(0), &a.id);
@@ -869,7 +869,7 @@ mod tests {
         agent.history.lock().unwrap().presence.insert(a.id.clone(), Presence::Absent);
         let e = hub.fork(&a).unwrap_err();
         assert_eq!(e.code, code::AGENT_SESSION_MISSING);
-        assert!(e.message.contains("30") && e.message.contains("fork") && !e.message.contains("이어 가지 않았다") && !e.message.contains("did not resume"), "fork의 글: {}", e.message);
+        assert!(e.message().contains("30") && e.message().contains("fork") && !e.message().contains("이어 가지 않았다") && !e.message().contains("did not resume"), "fork의 글: {}", e.message());
         agent.history.lock().unwrap().presence.clear();
 
         let r = hub.fork(&a).unwrap();
@@ -1033,7 +1033,7 @@ mod tests {
         let n = agent.specs.lock().unwrap().len();
         let e = hub.adopt(adopt_params(E1, false)).await.unwrap_err();
         assert_eq!(e.code, code::SESSION_DELETING);
-        assert!(e.message.contains(&p.id), "{}", e.message);
+        assert!(e.message().contains(&p.id), "{}", e.message());
         let l = hub.agent_session_list(AgentSessionListParams { agent: "claude".into(), cwd: None }).unwrap();
         assert_eq!(l.sessions[0].porchr_session_id.as_deref(), Some(p.id.as_str()), "목록에도 비지 않게");
         // 손으로 되살린 세션처럼 같은 대화를 가리키는 세션 (나중에 만들었다)
@@ -1088,7 +1088,7 @@ mod tests {
         s.set_pair(&Pair::adopted(E1));
         agent.history.lock().unwrap().presence.insert(E1.into(), Presence::Absent);
         let errors = |s: &crate::session::Session| s.read_after(0).unwrap().into_iter().filter(|e| matches!(e.body, EventBody::Error(_))).count();
-        let e = hub.message_send(&s, "보낸 글".into(), None, &ui, porchr_proto::Lang::En).unwrap_err();
+        let e = hub.message_send(&s, "보낸 글".into(), None, &ui).unwrap_err();
         assert_eq!(e.code, code::AGENT_SESSION_MISSING, "보낸 쪽에 그 까닭");
         assert_eq!(s.info().queued_messages, 0, "보낸 글은 빼고 답한다 (우편함에 남기면 아무도 다시 전하지 않는다)");
         s.with_inbox(|ib| ib.push(crate::inbox::Letter::new(None, None, porchr_proto::SessionMessageKind::Message, "쌓인 글".into()))).unwrap();
@@ -1118,7 +1118,7 @@ mod tests {
         agent.history.lock().unwrap().unreadable = Some("projects를 읽지 못했다".into());
         let e = hub.adopt(adopt_params(E1, false)).await.unwrap_err();
         assert_eq!(e.code, code::AGENT_SESSION_NOT_FOUND);
-        assert!(e.message.contains("projects를 읽지 못했다") && e.message.contains("cwd"), "폴더를 주면 id로 잇는다: {}", e.message);
+        assert!(e.message().contains("projects를 읽지 못했다") && e.message().contains("cwd"), "폴더를 주면 id로 잇는다: {}", e.message());
         assert_eq!(hub.adopt(with_cwd("바깥 세션", &work)).await.unwrap_err().code, code::AGENT_SESSION_NOT_FOUND, "이름은 기록을 읽을 때만");
         assert_eq!(hub.adopt(with_cwd(E1, std::path::Path::new("rel"))).await.unwrap_err().code, code::BAD_CWD);
         let r = hub.adopt(with_cwd(E1, &work)).await.unwrap();

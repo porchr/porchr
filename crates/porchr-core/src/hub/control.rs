@@ -8,10 +8,11 @@
 //!   ([`Session`]의 `agent_title_changed`)
 //! - 구독 사용률 새로 고침 (porchr#14): UI가 세션을 구독할 때·`usage.get` 때 떠 있는 CLI 하나에 묻는다 ([`Hub::refresh_usage`])
 
-use super::{rpc_err, Hub};
+use super::Hub;
 use crate::adapter::{wait_answer, Author, ControlAnswer, ControlError, ControlReply, ControlRequest, ControlResult};
+use crate::fault::{Fault, Kind};
 use crate::session::Session;
-use porchr_proto::rpc::{code, FileSuggestion, FileSuggestionSource, FileSuggestionsResult, PermissionModeSetResult, RpcError, SkippedMode};
+use porchr_proto::rpc::{FileSuggestion, FileSuggestionSource, FileSuggestionsResult, PermissionModeSetResult, SkippedMode};
 use std::sync::Arc;
 use std::time::Duration;
 // 기한은 tokio 시계로 (시험이 시계를 멈추고 돌릴 수 있게)
@@ -116,31 +117,31 @@ impl Hub {
     /// 때부터라 답 없는 CLI에 여러 번 눌러도 모두 [`MODE_WAIT`] 안에 끝난다. 프로세스가 없으면 띄운 뒤 바꾼다 (질문 없이 띄운다: 첫 질문 전에
     /// 모드를 고르는 흐름). 바꾼 모드는 CLI가 알리면 세션에 남고, 이어가기로 다시 띄울 때 그 모드로 뜬다 (`Session::changed_permission_mode`,
     /// 정한 모드가 없는 세션은 `Session::undecided_resume_mode`)
-    pub async fn permission_mode_set(&self, s: &Arc<Session>, mode: Option<String>, by: &Author) -> Result<PermissionModeSetResult, RpcError> {
+    pub async fn permission_mode_set(&self, s: &Arc<Session>, mode: Option<String>, by: &Author) -> Result<PermissionModeSetResult, Fault> {
         let deadline = Instant::now() + MODE_WAIT;
         let Ok(_one) = tokio::time::timeout_at(deadline, s.mode_lock.lock()).await else {
-            return Err(rpc_err(code::AGENT_NO_ANSWER, t!("hub.agent_no_answer", what = "permission mode")));
+            return Err(Kind::AgentNoAnswer { what: "permission mode".into() }.into());
         };
         self.permission_mode_set_locked(s, mode, by, deadline).await
     }
 
     /// [`Self::permission_mode_set`]: 그 세션의 `mode_lock`을 쥔 채 (`session.spec.set`의 권한 모드 칸도 이것으로)
-    pub(crate) async fn permission_mode_set_locked(&self, s: &Arc<Session>, mode: Option<String>, by: &Author, deadline: Instant) -> Result<PermissionModeSetResult, RpcError> {
+    pub(crate) async fn permission_mode_set_locked(&self, s: &Arc<Session>, mode: Option<String>, by: &Author, deadline: Instant) -> Result<PermissionModeSetResult, Fault> {
         let adapter = self.adapter(&s.agent)?.clone();
         let what = "permission mode";
-        let no_answer = || rpc_err(code::AGENT_NO_ANSWER, t!("hub.agent_no_answer", what = what));
+        let no_answer = || Fault::from(Kind::AgentNoAnswer { what: what.into() });
         if mode.is_none() && adapter.permission_mode_cycle().is_empty() {
-            return Err(rpc_err(code::AGENT_UNSUPPORTED, t!("hub.mode_no_cycle", agent = adapter.name())));
+            return Err(Kind::ModeNoCycle { agent: adapter.name().into() }.into());
         }
         {
             let _prompt = s.prompt_lock.lock().unwrap();
             // 지웠거나 지우는 중인 세션에 claude를 띄우지 않는다 (`SESSION_NOT_FOUND`·`SESSION_DELETING`, porchr#25). 지우기는 표시를 켠 뒤
             // 이 잠금을 기다리므로 잠금 안에서 본 뒤에 띄운 것은 지우기가 닫는다
-            self.check_live(s, porchr_client::lang::current())?;
+            self.check_live(s)?;
             self.ensure_process(s)?;
             // 프로세스가 끝난 세션을 질문 없이 띄웠다: 프로세스가 있으니 쉬는 상태다 (질문으로 띄우면 턴이 열며 바뀐다)
-            if s.state() == porchr_proto::SessionState::Exited && s.has_process() {
-                s.set_state(porchr_proto::SessionState::Idle);
+            if s.has_process() {
+                s.on(crate::domain::state::Happening::LaunchedIdle);
             }
         }
         let tries = match &mode {
@@ -154,7 +155,7 @@ impl Hub {
             match wait_answer(answer, deadline.saturating_duration_since(Instant::now())).await {
                 Ok(ControlReply::PermissionMode(got)) => return Ok(PermissionModeSetResult { mode: if got.is_empty() { m } else { got }, skipped }),
                 Err(ControlError::Refused { message, .. }) => skipped.push(SkippedMode { mode: m, error: message }),
-                Err(ControlError::Unsupported) => return Err(rpc_err(code::AGENT_UNSUPPORTED, t!("hub.agent_unsupported", agent = adapter.name(), what = what))),
+                Err(ControlError::Unsupported) => return Err(Kind::AgentUnsupported { agent: adapter.name().into(), what: what.into() }.into()),
                 Ok(_) | Err(ControlError::NoAnswer) => return Err(no_answer()),
             }
         }
@@ -163,7 +164,7 @@ impl Hub {
             [one] if mode.is_some() => one.error.clone(),
             all => all.iter().map(|x| format!("{}: {}", x.mode, x.error)).collect::<Vec<_>>().join("; "),
         };
-        Err(rpc_err(code::AGENT_REFUSED, t!("hub.mode_refused", why = why)))
+        Err(Kind::ModeRefused { why }.into())
     }
 
     /// 지금 모드: 그 프로세스에서 CLI가 알린 마지막 모드. 띄운 직후라 아직 알리지 않았으면 [`MODE_KNOWN_WAIT`]까지 기다리고(`initialize` 답),
@@ -312,6 +313,7 @@ impl Hub {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use porchr_proto::rpc::code;
     use crate::adapter::{AgentAdapter, AgentProcess, AgentSink, Answer, ControlAnswer, ControlError, ControlResult, ElicitationAnswer, Pending, SpawnSpec};
     use porchr_client::paths::Paths;
     use std::sync::Mutex;
@@ -711,7 +713,7 @@ pub(crate) mod tests {
 
         let e = hub.permission_mode_set(&s, Some("bypassPermissions".into()), &ui).await.unwrap_err();
         assert_eq!(e.code, code::AGENT_REFUSED);
-        assert!(e.message.ends_with("Cannot set permission mode to bypassPermissions"), "{}", e.message);
+        assert!(e.message().ends_with("Cannot set permission mode to bypassPermissions"), "{}", e.message());
         assert_eq!(hub.permission_mode_set(&s, Some("manual".into()), &ui).await.unwrap().mode, "default", "CLI가 답한 이름");
         // CLI가 스스로 바꾼 모드(계획 승인 뒤 등)에서 다음으로
         s.emit(mode_patch("plan"));
@@ -720,7 +722,7 @@ pub(crate) mod tests {
         agent.set_script(|_| Err(ControlError::Refused { message: "no".into(), code: None }));
         let e = next().await.unwrap_err();
         assert_eq!(e.code, code::AGENT_REFUSED);
-        assert!(e.message.contains("default: no; acceptEdits: no; plan: no; bypassPermissions: no"), "모드마다 글: {}", e.message);
+        assert!(e.message().contains("default: no; acceptEdits: no; plan: no; bypassPermissions: no"), "모드마다 글: {}", e.message());
         agent.set_script(|_| Err(ControlError::NoAnswer));
         assert_eq!(next().await.unwrap_err().code, code::AGENT_NO_ANSWER);
         agent.set_script(|_| Err(ControlError::Unsupported));

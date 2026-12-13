@@ -45,6 +45,8 @@ You need [Claude Code](https://code.claude.com/docs) installed and logged in. po
 
 If something goes wrong: [docs/troubleshooting.md](docs/troubleshooting.md) (for example, when the terminal draws Hangul as unrelated symbols, or no next-prompt suggestion shows up).
 
+What a session's state (idle, running, awaiting, exited) means and what changes it: [docs/session-states.md](docs/session-states.md).
+
 ## Quick start
 
 ```sh

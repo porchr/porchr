@@ -2,11 +2,11 @@
 //! 옮기기, 색인에서 빼기, 목록에서 빼기). sub를 어떻게 하나는 [`crate::domain::delete`], 같이 닫는 수와 옮길 곳은 지우기 서브시스템
 //! [`Deletion`]. 지우는 중 표시는 세션 목록 잠금 안에서 켠다 (sub 만들기·`/clear` 가르기·흐름 넘기기가 같은 잠금 안에서 본다)
 
-use super::{deleting_err, rpc_err, wait_turn_end, Hub};
+use super::{wait_turn_end, Hub};
 use crate::adapter::Author;
 use crate::domain::delete;
+use crate::fault::{Fault, Kind};
 use crate::session::{Session, SessionChange};
-use porchr_proto::rpc::{code, RpcError};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -43,7 +43,7 @@ impl Hub {
     /// main이면 그 sub를 `children`대로: 같이 지운다(sub도 지우는 중, 뒤 작업이 sub 먼저) / main만 지우고 sub는 받을 때
     /// 바로 부모를 지워 main으로 올린다. 같이 지우다 sub 하나를 옮기지 못하면 거기서 멈추고 main과 남은 sub의 표시를 푼다 (남은 sub는 그 main
     /// 아래 그대로). 이미 지우는 중이면 `SESSION_DELETING`
-    pub fn delete(&self, s: &Arc<Session>, children: porchr_proto::rpc::DeleteChildren) -> Result<Deleted, RpcError> {
+    pub fn delete(&self, s: &Arc<Session>, children: porchr_proto::rpc::DeleteChildren) -> Result<Deleted, Fault> {
         let (accepted, job) = self.accept_delete(s, children)?;
         // 허브가 없어지는 중이면(코어를 끈다) 띄우지 않는다: 지우는 중 표시가 남아 다음 코어가 마저 지운다
         if let Some(hub) = self.me.upgrade() {
@@ -55,14 +55,14 @@ impl Hub {
     }
 
     /// [`Self::delete`]를 하고 다 지울 때까지 기다린다 (띄우다 만 sub를 지울 때·시험). 결과는 옮긴 곳, 못 지웠으면 그 까닭 (그때 표시는 풀었다)
-    pub(crate) async fn delete_and_wait(&self, s: &Arc<Session>, children: porchr_proto::rpc::DeleteChildren) -> Result<Deleted, RpcError> {
+    pub(crate) async fn delete_and_wait(&self, s: &Arc<Session>, children: porchr_proto::rpc::DeleteChildren) -> Result<Deleted, Fault> {
         let (accepted, job) = self.accept_delete(s, children)?;
         let done = self.run_delete(job).await?;
         Ok(Deleted { promoted: accepted.promoted, ..done })
     }
 
     /// 지우기를 받는다: 표시하고([`Self::mark_deleting`]), 옮길 곳을 정하고, 표시를 적고 알리고, main만 지우면 sub를 main으로 올린다
-    pub(super) fn accept_delete(&self, s: &Arc<Session>, children: porchr_proto::rpc::DeleteChildren) -> Result<(Deleted, DeleteJob), RpcError> {
+    pub(super) fn accept_delete(&self, s: &Arc<Session>, children: porchr_proto::rpc::DeleteChildren) -> Result<(Deleted, DeleteJob), Fault> {
         let (with, orphans) = self.mark_deleting(s, children)?;
         let dest = self.deletion.trash_dest(&s.id);
         let job_subs: Vec<(Arc<Session>, PathBuf)> = with.iter().map(|c| (c.clone(), self.deletion.trash_dest(&c.id))).collect();
@@ -88,13 +88,13 @@ impl Hub {
     /// 차례를 기다리는 sub가 그사이 `/clear`로 갈려 새 main이 남거나 새 질문을 받지 않게. 그 뒤로는 이 세션 아래에 sub가 생기지
     /// 않는다 (`create_in`·`split`이 같은 잠금 안에서 부모가 지우는 중인지 본다). 이미 따로 지우는 중인 sub는 그 지우기에 맡긴다 (그 지우기가
     /// 실패해 표시가 풀렸는데 부모가 없어졌으면 main으로 올린다)
-    pub(super) fn mark_deleting(&self, s: &Arc<Session>, children: porchr_proto::rpc::DeleteChildren) -> Result<(Vec<Arc<Session>>, Vec<Arc<Session>>), RpcError> {
+    pub(super) fn mark_deleting(&self, s: &Arc<Session>, children: porchr_proto::rpc::DeleteChildren) -> Result<(Vec<Arc<Session>>, Vec<Arc<Session>>), Fault> {
         let sessions = self.sessions.lock().unwrap();
         if !sessions.get(&s.id).is_some_and(|x| Arc::ptr_eq(x, s)) {
-            return Err(rpc_err(code::SESSION_NOT_FOUND, t!("hub.already_deleted", id = s.id)));
+            return Err(Kind::AlreadyDeleted { id: s.id.clone() }.into());
         }
         if s.deleting() {
-            return Err(deleting_err(&s.id, porchr_client::lang::current()));
+            return Err(Kind::Deleting { id: s.id.clone() }.into());
         }
         let subs: Vec<&Arc<Session>> = sessions.values().filter(|c| c.parent_id().as_deref() == Some(s.id.as_str())).collect();
         let facts: Vec<delete::Sub<'_>> = subs.iter().map(|c| delete::Sub { id: &c.id, created_ts: c.created_ts, deleting: c.deleting() }).collect();
@@ -110,7 +110,7 @@ impl Hub {
 
     /// 뒤 작업: sub 먼저 (에이전트 닫기는 같이 기다리고, 옮기기는 만든 차례로 하다 하나를 못 옮기면 멈춘다), 그다음 main.
     /// 멈추면 남은 sub와 main도 표시를 풀고 `sessions.delete_failed`
-    async fn run_delete(&self, job: DeleteJob) -> Result<Deleted, RpcError> {
+    async fn run_delete(&self, job: DeleteJob) -> Result<Deleted, Fault> {
         let DeleteJob { main, dest, subs } = job;
         let all: Vec<Arc<Session>> = subs.iter().map(|(c, _)| c.clone()).collect();
         self.stop_all_for_delete(&all).await;
@@ -120,13 +120,13 @@ impl Hub {
                 Ok(d) => deleted_subs.push((c.id.clone(), d)),
                 Err(e) => {
                     // 표시를 푼 세션은 모두 끝 알림(delete_failed)을 받는다: 못 지운 sub, 남은 sub(그 sub의 코드), main 차례로
-                    self.fail_delete(c, e.code, e.message.clone());
+                    self.fail_delete(c, e.code, e.record_text());
                     for (rest, _) in &subs[n + 1..] {
                         self.fail_delete(rest, e.code, t!("hub.sub_delete_stopped", id = c.id).into_owned());
                     }
-                    let msg = t!("hub.sub_delete_failed", id = c.id, error = e.message).into_owned();
+                    let msg = t!("hub.sub_delete_failed", id = c.id, error = e.record_text()).into_owned();
                     self.fail_delete(&main, e.code, msg.clone());
-                    return Err(rpc_err(e.code, msg));
+                    return Err(Fault::recorded(e.code, "sub_delete_failed", msg));
                 }
             }
         }
@@ -134,7 +134,7 @@ impl Hub {
         match self.finish_delete(&main, &dest).await {
             Ok(trash) => Ok(Deleted { trash, deleted_subs, promoted: vec![] }),
             Err(e) => {
-                self.fail_delete(&main, e.code, e.message.clone());
+                self.fail_delete(&main, e.code, e.record_text());
                 Err(e)
             }
         }
@@ -176,10 +176,10 @@ impl Hub {
 
     /// 휴지통으로 옮기고, 색인에서 지우고(async 스레드 밖에서), 목록에서 빼고 알린다(`sessions.removed`, 옮긴 곳: 다 지웠다). 돌려주는 값:
     /// 옮긴 곳. 옮기지 못하면 그 까닭 (목록에 그대로, 표시는 부른 쪽이 푼다)
-    async fn finish_delete(&self, s: &Arc<Session>, planned: &std::path::Path) -> Result<PathBuf, RpcError> {
+    async fn finish_delete(&self, s: &Arc<Session>, planned: &std::path::Path) -> Result<PathBuf, Fault> {
         // 받은 뒤 그 이름이 생겼으면 (휴지통에서 되돌린 같은 세션을 또 지웠다 등) 다른 이름으로
         let dest = if planned.exists() { self.deletion.trash_dest(&s.id) } else { planned.to_path_buf() };
-        s.move_to_trash(&dest).map_err(|e| rpc_err(code::TRASH_FAILED, t!("hub.trash_failed", error = format!("{e:#}"))))?;
+        s.move_to_trash(&dest).map_err(|e| Fault::from(Kind::TrashFailed { error: format!("{e:#}") }))?;
         // 둘은 따로 한다 (하나가 실패해도 다른 하나는 뺀다). SQLite는 블로킹이라 async 스레드 밖에서: 그동안 다른 요청을 막지 않게
         let (index, s2) = (self.index.clone(), s.clone());
         let _ = tokio::task::spawn_blocking(move || {

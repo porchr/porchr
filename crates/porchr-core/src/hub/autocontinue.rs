@@ -317,7 +317,7 @@ impl Hub {
             s.emit(stopped(&w, AutoContinueStop::Failed));
             // 띄우기 문이 막았으면 그 까닭은 세션에 이미 있다
             if !super::launch_blocked(e.code) {
-                s.emit(EventBody::error(t!("auto.failed", error = e.message).into_owned()));
+                s.emit(EventBody::error(t!("auto.failed", error = e.record_text()).into_owned()));
             }
             return;
         }
@@ -331,7 +331,7 @@ impl Hub {
         s.begin_auto_turn(AutoContinue { attempt: Some(w.attempt), text: Some(w.text.clone()), ..event(AutoContinueState::Continued, &w) }, w.report_to.clone());
         if let Err(e) = self.send_prompt(s, &w.text, &Author::porchr()) {
             s.emit(stopped(&w, AutoContinueStop::Failed));
-            s.emit(EventBody::error(t!("auto.failed", error = e.message).into_owned()));
+            s.emit(EventBody::error(t!("auto.failed", error = e.record_text()).into_owned()));
         }
     }
 }

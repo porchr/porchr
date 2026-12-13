@@ -19,6 +19,7 @@ pub mod canvas;
 pub mod commands;
 pub mod config;
 pub(crate) mod domain;
+pub mod fault;
 pub mod files;
 pub mod flow;
 pub mod hub;

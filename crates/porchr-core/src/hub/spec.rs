@@ -11,11 +11,12 @@
 //!   썼으면 보내지 않는다 (남은 기한이 없다: 늦게 받은 CLI와 기록이 어긋나거나 끝난 claude를 다시 띄우지 않게)
 //! - 세션마다 하나씩 (`mode_lock`, 권한 모드 바꾸기와 같이): 두 클라이언트가 같이 불러도 보내기와 묻기가 섞이지 않는다
 
-use super::{rpc_err, Hub};
+use super::Hub;
 use crate::adapter::{answered, wait_answer, Author, ControlAnswer, ControlError, ControlReply, ControlRequest};
+use crate::fault::{Fault, Kind};
 use crate::session::Session;
 use crate::spec::{Field, PendingSpec};
-use porchr_proto::rpc::{code, RpcError, SpecSetParams, SpecSetResult};
+use porchr_proto::rpc::{code, SpecSetParams, SpecSetResult};
 use porchr_proto::{AgentSpecChanged, EventBody, SpecDelivery, SpecPhase, SpecValues};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -48,35 +49,34 @@ fn spec_event(phase: SpecPhase, spec: SpecValues) -> AgentSpecChanged {
 
 impl Hub {
     /// `session.spec.set`
-    pub async fn spec_set(&self, s: &Arc<Session>, p: SpecSetParams, by: &Author) -> Result<SpecSetResult, RpcError> {
+    pub async fn spec_set(&self, s: &Arc<Session>, p: SpecSetParams, by: &Author) -> Result<SpecSetResult, Fault> {
         let adapter = self.adapter(&s.agent)?.clone();
-        let lang = porchr_client::lang::current();
         if p.model.is_none() && p.effort.is_none() && p.permission_mode.is_none() {
-            return Err(rpc_err(code::BAD_SPEC, t!("hub.spec_nothing")));
+            return Err(Kind::SpecNothing.into());
         }
-        Self::check_spec(adapter.as_ref(), p.model.as_deref(), p.effort.as_deref(), lang)?;
+        Self::check_spec(adapter.as_ref(), p.model.as_deref(), p.effort.as_deref())?;
         // 고른 effort는 그 모델(바꿀 모델, 아니면 지금 spec 모델, 그것도 없으면 CLI가 알린 모델)이 받는 단계인가
         let target = p.model.clone().or_else(|| s.shown_spec().model().map(String::from)).or_else(|| s.reported_spec().and_then(|r| r.model));
-        self.check_effort_for_model(&s.agent, target.as_deref(), p.effort.as_deref(), lang)?;
+        self.check_effort_for_model(&s.agent, target.as_deref(), p.effort.as_deref())?;
         if p.permission_mode.as_deref().is_some_and(|m| m.trim().is_empty()) {
-            return Err(rpc_err(code::BAD_SPEC, t!("hub.spec_empty", field = "permissionMode")));
+            return Err(Kind::SpecEmpty { field: "permissionMode".into() }.into());
         }
         let deadline = Instant::now() + SPEC_WAIT;
         let Ok(_one) = tokio::time::timeout_at(deadline, s.mode_lock.lock()).await else {
-            return Err(rpc_err(code::AGENT_NO_ANSWER, t!("hub.agent_no_answer", what = "spec")));
+            return Err(Kind::AgentNoAnswer { what: "spec".into() }.into());
         };
         let by_name = by.client.clone().unwrap_or_else(|| "client".into());
         let mut result = SpecSetResult { spec: Default::default(), delivery: None, reported: None, permission_mode: None };
         let requested = SpecValues { model: p.model.clone(), effort: p.effort.clone(), permission_mode: p.permission_mode.clone() };
         let mode_before = || s.cli_mode().or_else(|| s.permission_mode().0);
         // 모델·effort가 거절돼도 권한 모드 칸은 보낸다 (requested에 든 칸은 모두 결과 이벤트가 있게). RPC는 먼저 난 오류
-        let mut failed: Option<RpcError> = None;
+        let mut failed: Option<Fault> = None;
         let mut unanswered = false;
         if p.model.is_some() || p.effort.is_some() {
             let sending = {
                 let _prompt = s.prompt_lock.lock().unwrap();
-                self.check_live(s, lang)?;
-                let before = s.change_spec(p.model.as_deref(), p.effort.as_deref()).map_err(|e| rpc_err(code::INTERNAL, format!("{e:#}")))?;
+                self.check_live(s)?;
+                let before = s.change_spec(p.model.as_deref(), p.effort.as_deref()).map_err(|e| Fault::internal(format!("{e:#}")))?;
                 let change = PendingSpec {
                     model: p.model.as_ref().map(|_| before.kept.model.clone()),
                     effort: p.effort.as_ref().map(|_| before.kept.effort.clone()),
@@ -155,7 +155,7 @@ impl Hub {
                     result.permission_mode = Some(r);
                 }
                 Err(e) => {
-                    rejected_mode(e.message.clone());
+                    rejected_mode(e.record_text());
                     failed.get_or_insert(e);
                 }
             }
@@ -185,7 +185,7 @@ impl Hub {
 
     /// 보낸 것의 답을 받는다: 거절한 칸은 되돌리고, 지금 값을 물어 맞댄 뒤 `applied`·`rejected`. 알린 값. 거절했으면 `AGENT_REFUSED`
     /// (못 하는 에이전트면 `AGENT_UNSUPPORTED`), 답이 없으면 spec은 그대로 두고(다음에 띄울 때 넘긴다) `AGENT_NO_ANSWER`
-    async fn spec_finish(&self, s: &Arc<Session>, change: PendingSpec, sent: Sent, deadline: Instant) -> Result<Option<SpecValues>, RpcError> {
+    async fn spec_finish(&self, s: &Arc<Session>, change: PendingSpec, sent: Sent, deadline: Instant) -> Result<Option<SpecValues>, Fault> {
         let (mut applied, mut rejected) = (SpecValues::default(), SpecValues::default());
         let (mut failed, mut errors, mut silent): (Vec<String>, Vec<String>, Vec<&str>) = (vec![], vec![], vec![]);
         let mut unsupported = false;
@@ -227,7 +227,7 @@ impl Hub {
         if !silent.is_empty() {
             let msg = t!("hub.spec_no_answer", what = silent.join(", ")).into_owned();
             s.emit(EventBody::error(msg.clone()));
-            return Err(rpc_err(code::AGENT_NO_ANSWER, msg));
+            return Err(Fault::recorded(code::AGENT_NO_ANSWER, "spec_no_answer", msg));
         }
         // 맞대기: 지금 값을 묻는다 (답은 어댑터가 세션에도 알려 맞대기가 바뀐다)
         let reported = match s.with_process(|p| p.control(ControlRequest::Settings, &change.by)) {
@@ -245,8 +245,7 @@ impl Hub {
         if !failed.is_empty() {
             let why = errors.join("; ");
             s.emit(EventBody::AgentSpec(AgentSpecChanged { failed, error: Some(why.clone()), ..spec_event(SpecPhase::Rejected, rejected) }));
-            let code = if unsupported { code::AGENT_UNSUPPORTED } else { code::AGENT_REFUSED };
-            return Err(rpc_err(code, t!("hub.spec_refused", why = why)));
+            return Err(Kind::SpecRefused { unsupported, why }.into());
         }
         Ok(reported)
     }
@@ -297,7 +296,7 @@ impl Hub {
             let Some((change, sent)) = next else { break };
             s.changed();
             if let Err(e) = self.spec_finish(s, change, sent, Instant::now() + SPEC_WAIT).await {
-                plog!("{}", t!("hub.spec_send_failed", id = s.id, error = e.message));
+                plog!("{}", t!("hub.spec_send_failed", id = s.id, error = e.record_text()));
             }
         }
         self.deliver_logged(s);
@@ -513,7 +512,7 @@ mod tests {
         hub.spec_set(&s, set(&s, Some("opus"), Some("high")), &ui).await.unwrap();
         let e = hub.spec_set(&s, set(&s, Some("nope"), None), &ui).await.unwrap_err();
         assert_eq!(e.code, code::AGENT_REFUSED);
-        assert!(e.message.contains("Model 'nope' not found"), "{}", e.message);
+        assert!(e.message().contains("Model 'nope' not found"), "{}", e.message());
         assert_eq!(sent(&agent)[3..], ["model=nope", "effort=high", "settings"]);
         let ss = Some(ValueOrigin::Session);
         assert_eq!(shown(&s), (Some("opus".into()), ss, Some("high".into()), ss), "앞 값으로");
@@ -539,7 +538,7 @@ mod tests {
         hub.spec_set(&s, set(&s, None, Some("max")), &ui).await.unwrap();
         assert!(sent(&agent).is_empty(), "턴 중에는 보내지 않는다");
         assert!(!s.agent_spec().model_differs, "보내기 전 칸은 맞대지 않는다");
-        hub.message_send(&s, "다음 글".into(), None, &ui, porchr_proto::Lang::En).unwrap();
+        hub.message_send(&s, "다음 글".into(), None, &ui).unwrap();
         *agent.delay.lock().unwrap() = Duration::from_millis(60);
         turn_end(&agent, 0);
         assert!(s.spec_held() && s.state().in_turn(), "답까지 쉼이 아니다");
@@ -718,7 +717,7 @@ mod tests {
         assert_eq!(e.code, code::AGENT_NO_ANSWER);
         assert!(!s.spec_held() && s.state() == SessionState::Idle);
         assert_eq!(s.agent_spec().model.as_deref(), Some("opus"));
-        assert!(s.read_after(0).unwrap().iter().any(|x| matches!(&x.body, EventBody::Error(m) if m.message == e.message)));
+        assert!(s.read_after(0).unwrap().iter().any(|x| matches!(&x.body, EventBody::Error(m) if m.message == e.message())));
         assert_eq!(phases(&s), [SpecPhase::Requested]);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -742,7 +741,7 @@ mod tests {
         }
         let e = hub.spec_set(&s, set(&s, Some("opus"), Some("max")), &ui).await.unwrap_err();
         assert_eq!(e.code, code::BAD_SPEC);
-        assert!(e.message.contains("low, high"), "{}", e.message);
+        assert!(e.message().contains("low, high"), "{}", e.message());
         assert!(hub.spec_set(&s, set(&s, Some("claude-sonnet-5-5"), Some("medium")), &ui).await.is_err(), "푼 id로도 찾는다");
         hub.spec_set(&s, set(&s, Some("opus"), None), &ui).await.unwrap();
         assert_eq!(hub.spec_set(&s, set(&s, None, Some("max")), &ui).await.unwrap_err().code, code::BAD_SPEC, "지금 spec 모델의 단계");

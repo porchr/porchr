@@ -5,10 +5,11 @@
 //! - 순서 값: 세션마다 `session.json`의 `order` (없으면 만든 시각). 같은 묶음(같은 폴더의 main끼리, 같은 main의 sub끼리) 안에서 큰 것이 위
 //! - 폴더 차례: 상태 폴더의 `folder-order.json` 하나. 거기 적힌 폴더가 그 차례로 위에, 나머지는 그 뒤에 이름순(바이트 순)
 
-use super::{rpc_err, Hub};
+use super::Hub;
 use crate::adapter::Author;
+use crate::fault::{Fault, Kind};
 use crate::session::{Session, SessionChange};
-use porchr_proto::rpc::{code, FolderOrder, ReorderResult, RpcError};
+use porchr_proto::rpc::{FolderOrder, ReorderResult};
 use porchr_proto::SessionInfo;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -39,8 +40,8 @@ impl Hub {
     /// `session.rename`: 사용자가 정한 이름으로 바꾼다 (None·빈 이름이면 지워 자동 이름으로). 바뀐 뒤의 세션.
     /// 보이는 이름이 그대로면 아무것도 하지 않는다 ([`Session::rename`]). 바뀌었으면 에이전트 CLI에도 알린다 (프로세스가 없으면
     /// 다음에 띄운 뒤, [`Hub::tell_cli_name`]). `by`: 바꾼 사용자 (원본 `in` 줄)
-    pub fn rename(&self, s: &Arc<Session>, title: Option<String>, by: &Author) -> Result<SessionInfo, RpcError> {
-        let renamed = s.rename(clean_title(title.as_deref())).map_err(|e| rpc_err(code::INTERNAL, t!("hub.rename_failed", error = format!("{e:#}"))))?;
+    pub fn rename(&self, s: &Arc<Session>, title: Option<String>, by: &Author) -> Result<SessionInfo, Fault> {
+        let renamed = s.rename(clean_title(title.as_deref())).map_err(|e| Fault::from(Kind::RenameFailed { error: format!("{e:#}") }))?;
         if renamed.is_some() {
             self.tell_cli_name(s, by);
         }
@@ -50,9 +51,9 @@ impl Hub {
     /// `session.reorder`: 같은 묶음(같은 폴더의 main끼리, 같은 main의 sub끼리)의 두 세션이 순서 값을 맞바꾼다. 둘 다 `order`에
     /// 적고 저장하고 두 세션의 `sessions.changed`를 알린다. 같은 세션이거나 다른 묶음이면 `INVALID_PARAMS`.
     /// 폴더는 UI처럼 `cwd` 글 그대로 맞댄다 (트리가 폴더를 그 글로 묶는다)
-    pub fn reorder(&self, a: &Arc<Session>, b: &Arc<Session>) -> Result<ReorderResult, RpcError> {
+    pub fn reorder(&self, a: &Arc<Session>, b: &Arc<Session>) -> Result<ReorderResult, Fault> {
         if a.id == b.id {
-            return Err(rpc_err(code::INVALID_PARAMS, t!("hub.reorder_same", id = a.id)));
+            return Err(Kind::ReorderSame { id: a.id.clone() }.into());
         }
         let same_group = match (a.parent_id(), b.parent_id()) {
             (None, None) => a.cwd.as_os_str() == b.cwd.as_os_str(),
@@ -60,7 +61,7 @@ impl Hub {
             _ => false,
         };
         if !same_group {
-            return Err(rpc_err(code::INVALID_PARAMS, t!("hub.reorder_other_group", a = a.id, b = b.id)));
+            return Err(Kind::ReorderOtherGroup { a: a.id.clone(), b: b.id.clone() }.into());
         }
         let _one = self.tree_lock.lock().unwrap();
         // 그 묶음 전부: 같은 값이 있으면 묶음 안의 다른 세션 값도 올려야 자리가 한 칸만 바뀐다
@@ -76,7 +77,7 @@ impl Hub {
                 .cloned()
                 .collect()
         };
-        let at = |id: &str| group.iter().position(|s| s.id == id).ok_or_else(|| rpc_err(code::SESSION_NOT_FOUND, t!("hub.session_not_found", key = id)));
+        let at = |id: &str| group.iter().position(|s| s.id == id).ok_or_else(|| Fault::from(Kind::SessionNotFound { key: id.into() }));
         let (ia, ib) = (at(&a.id)?, at(&b.id)?);
         let old: Vec<u64> = group.iter().map(|s| s.order()).collect();
         let new = reordered(&group.iter().zip(&old).map(|(s, &o)| (o, s.id.as_str())).collect::<Vec<_>>(), ia, ib);
@@ -90,7 +91,7 @@ impl Hub {
                 for (d, was) in done.into_iter().rev() {
                     let _ = d.set_order(was);
                 }
-                return Err(rpc_err(code::INTERNAL, t!("hub.order_save_failed", error = format!("{e:#}"))));
+                return Err(Kind::OrderSaveFailed { error: format!("{e:#}") }.into());
             }
             done.push((s, was));
         }
@@ -153,15 +154,15 @@ impl Hub {
 
     /// `folder.reorder`: 두 폴더의 자리를 맞바꾼다. 둘 다 main 세션이 있는 폴더(main의 `cwd` 글 그대로)여야 한다 (아니면
     /// `INVALID_PARAMS`). 지금 차례([`current_folders`])에서 두 자리를 바꿔 전부 적고 모든 연결에 `folders.changed`
-    pub fn folder_reorder(&self, cwd: &str, with: &str) -> Result<FolderOrder, RpcError> {
+    pub fn folder_reorder(&self, cwd: &str, with: &str) -> Result<FolderOrder, Fault> {
         if cwd == with {
-            return Err(rpc_err(code::INVALID_PARAMS, t!("hub.folder_reorder_same", cwd = cwd)));
+            return Err(Kind::FolderReorderSame { cwd: cwd.into() }.into());
         }
         let _one = self.tree_lock.lock().unwrap();
         let mains: BTreeSet<String> =
             self.sessions.lock().unwrap().values().filter(|s| s.parent_id().is_none()).map(|s| s.cwd.to_string_lossy().into_owned()).collect();
         if let Some(missing) = [cwd, with].into_iter().find(|f| !mains.contains(*f)) {
-            return Err(rpc_err(code::INVALID_PARAMS, t!("hub.folder_no_main", cwd = missing)));
+            return Err(Kind::FolderNoMain { cwd: missing.into() }.into());
         }
         let mut folders = current_folders(&self.folder_order().folders, &mains);
         let at = |f: &str| folders.iter().position(|x| x == f).expect("main이 있는 폴더는 지금 차례에 있다");
@@ -169,7 +170,7 @@ impl Hub {
         folders.swap(i, j);
         let order = FolderOrder { folders };
         write_folder_order(&self.folder_order_path(), &order)
-            .map_err(|e| rpc_err(code::INTERNAL, t!("hub.folder_order_save_failed", error = format!("{e:#}"))))?;
+            .map_err(|e| Fault::from(Kind::FolderOrderSaveFailed { error: format!("{e:#}") }))?;
         let _ = self.changes_tx.send(SessionChange::Folders(order.clone()));
         Ok(order)
     }
@@ -203,6 +204,7 @@ fn write_folder_order(path: &Path, order: &FolderOrder) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use porchr_proto::rpc::code;
     use crate::adapter::{AgentAdapter, AgentProcess, AgentSink, SpawnSpec};
     use crate::store;
     use porchr_client::paths::Paths;
@@ -465,10 +467,10 @@ mod tests {
         for (a, b, why) in [(&m1, &m3, "다른 폴더의 main"), (&m1, &s1, "main과 sub"), (&s1, &s3, "다른 main의 sub"), (&s3, &m2, "sub와 그 main")] {
             let e = hub.reorder(a, b).unwrap_err();
             assert_eq!(e.code, code::INVALID_PARAMS, "{why}");
-            assert!(e.message.contains("같은 묶음"), "{why}: {}", e.message);
+            assert!(e.message().contains("같은 묶음"), "{why}: {}", e.message());
         }
         let e = hub.reorder(&m1, &m1).unwrap_err();
-        assert_eq!((e.code, e.message.contains("같은 세션")), (code::INVALID_PARAMS, true), "{}", e.message);
+        assert_eq!((e.code, e.message().contains("같은 세션")), (code::INVALID_PARAMS, true), "{}", e.message());
         assert_eq!([&m1, &m2, &m3, &s1, &s3].iter().map(|s| s.info().order).collect::<Vec<_>>(), before);
 
         // 코어를 다시 띄워도 남는다
@@ -531,7 +533,7 @@ mod tests {
         if read_only(s.dir()) {
             let e = hub.rename(&s, Some("못 적는 이름".into()), &Author::user(None)).unwrap_err();
             assert_eq!(e.code, code::INTERNAL);
-            assert!(e.message.contains("세션 이름을 저장하지 못했다"), "{}", e.message);
+            assert!(e.message().contains("세션 이름을 저장하지 못했다"), "{}", e.message());
             assert_eq!((s.info().title, s.info().title_source), (before.title.clone(), before.title_source));
             assert_eq!((s.last_seq(), changed_titles(&mut rx, &s.id).len()), (seq, 0), "이벤트도 알림도 없다");
             assert_eq!(store::read_meta(s.dir()).unwrap().user_title, None);
@@ -556,7 +558,7 @@ mod tests {
         if read_only(second.dir()) {
             let e = hub.reorder(&a, &b).unwrap_err();
             assert_eq!(e.code, code::INTERNAL);
-            assert!(e.message.contains("세션 차례를 저장하지 못했다"), "{}", e.message);
+            assert!(e.message().contains("세션 차례를 저장하지 못했다"), "{}", e.message());
             assert_eq!((a.order(), b.order()), (100, 200), "메모리는 그대로");
             assert_eq!(store::read_meta(first.dir()).unwrap().order, Some(first_was), "먼저 적은 쪽 파일도 되돌렸다");
         }
@@ -598,11 +600,11 @@ mod tests {
 
         // 거절: 같은 폴더, main이 없는 폴더 (sub만 있는 폴더, 없어진 폴더, 모르는 폴더). 아무것도 바꾸지 않는다
         let e = hub.folder_reorder(&a, &a).unwrap_err();
-        assert_eq!((e.code, e.message.contains("같은 폴더")), (code::INVALID_PARAMS, true), "{}", e.message);
+        assert_eq!((e.code, e.message().contains("같은 폴더")), (code::INVALID_PARAMS, true), "{}", e.message());
         for (x, y) in [(&inner, &b), (&a, &c), (&a, &"/nowhere".to_string())] {
             let e = hub.folder_reorder(x, y).unwrap_err();
             assert_eq!(e.code, code::INVALID_PARAMS);
-            assert!(e.message.contains("main 세션이 없는 폴더"), "{}", e.message);
+            assert!(e.message().contains("main 세션이 없는 폴더"), "{}", e.message());
         }
         assert_eq!(hub.folder_order().folders, [&*zero, &*b, &*a]);
         assert_eq!(std::iter::from_fn(|| rx.try_recv().ok()).filter(|x| matches!(x, SessionChange::Folders(_))).count(), 2, "바꾼 두 번만 알렸다");

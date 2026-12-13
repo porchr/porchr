@@ -4,7 +4,8 @@
 //! 느린 클라이언트: 그 연결의 전달만 기다린다(연결마다 보낼 줄 1024개). 그동안 버스에서 밀리면 저장소에서 다시 채운다.
 
 use crate::adapter::Author;
-use crate::hub::{rpc_err, Hub};
+use crate::fault::{Fault, Kind};
+use crate::hub::Hub;
 use crate::session::{Session, SessionChange};
 use anyhow::Result;
 use porchr_proto::rpc::{
@@ -59,31 +60,39 @@ fn err_line(id: Value, e: RpcError) -> String {
     to_line(&Response { jsonrpc: JSONRPC.into(), id, result: None, error: Some(e) })
 }
 
+/// 받지 않은 까닭의 줄 (코어의 오류는 모두 여기서 글이 된다): 읽는 쪽의 언어로. porchr MCP 서버가 부른 요청(`launchId`를 싣는다)은
+/// 에이전트(Claude)에게 가는 글이라 영어 하나, 아니면 설정의 글 언어
+fn fault_line(id: Value, f: Fault, mcp: bool) -> String {
+    let own = porchr_client::lang::current();
+    let reader = if mcp { porchr_proto::Lang::En } else { own };
+    err_line(id, f.rpc(reader, own))
+}
+
+/// porchr MCP 서버가 부른 요청인가: 인자에 실행 id(`launchId`, 글)가 있다
+fn from_mcp(params: &Value) -> bool {
+    params.get("launchId").is_some_and(Value::is_string)
+}
+
+fn reply_line(id: Value, reply: Result<Value, Fault>, mcp: bool) -> String {
+    match reply {
+        Ok(v) => ok_line(id, v),
+        Err(f) => fault_line(id, f, mcp),
+    }
+}
+
 fn notification<T: Serialize>(method: &str, params: &T) -> String {
     to_line(&Notification { jsonrpc: JSONRPC.into(), method: method.into(), params: serde_json::to_value(params).unwrap_or(Value::Null) })
 }
 
-fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
-    parse_in(params, porchr_client::lang::current())
-}
-
-fn parse_in<T: DeserializeOwned>(params: Value, lang: porchr_proto::Lang) -> Result<T, RpcError> {
-    serde_json::from_value(params).map_err(|e| rpc_err(code::INVALID_PARAMS, t!("rpc.bad_params", locale = lang.code(), error = e)))
+fn parse<T: DeserializeOwned>(params: Value) -> Result<T, Fault> {
+    serde_json::from_value(params).map_err(|e| Kind::BadParams { error: e.to_string() }.into())
 }
 
 /// `session.wait` 한 번에 기다리는 가장 긴 시간 (porchr MCP 서버는 이보다 짧게 나눠 부르며 진행 알림을 보낸다)
 const WAIT_MAX_MS: u64 = 30 * 60 * 1000;
 
-/// 조율 요청의 글 언어: porchr MCP 서버가 부르면(실행 id가 있다) Claude에게 가는 글이라 영어 하나, 아니면 설정의 글 언어
-fn mcp_lang(launch_id: Option<&str>) -> porchr_proto::Lang {
-    match launch_id {
-        Some(_) => porchr_proto::Lang::En,
-        None => porchr_client::lang::current(),
-    }
-}
-
-fn to_value<T: Serialize>(v: T) -> Result<Value, RpcError> {
-    serde_json::to_value(v).map_err(|e| rpc_err(code::INTERNAL, e.to_string()))
+fn to_value<T: Serialize>(v: T) -> Result<Value, Fault> {
+    serde_json::to_value(v).map_err(Fault::internal)
 }
 
 async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
@@ -138,11 +147,12 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
         let req: Request = match serde_json::from_str(&line) {
             Ok(r) => r,
             Err(e) => {
-                let _ = tx.send(err_line(Value::Null, rpc_err(code::PARSE_ERROR, e.to_string()))).await;
+                let _ = tx.send(err_line(Value::Null, RpcError { code: code::PARSE_ERROR, message: e.to_string(), data: None })).await;
                 continue;
             }
         };
         let id = req.id.clone();
+        let mcp = from_mcp(&req.params);
         match req.method.as_str() {
             method::EVENTS_SUBSCRIBE => match subscribe(&hub, req.params) {
                 Ok((session, rx_events, after, last_seq)) => {
@@ -160,8 +170,8 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                     let key = session.id.clone();
                     subs.insert(key, spawn_forwarder(session, rx_events, after, tx.clone()));
                 }
-                Err(e) => {
-                    let _ = tx.send(err_line(id, e)).await;
+                Err(f) => {
+                    let _ = tx.send(fault_line(id, f, mcp)).await;
                 }
             },
             method::EVENTS_UNSUBSCRIBE => {
@@ -171,7 +181,7 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                     }
                     json!({})
                 });
-                let _ = tx.send(match reply { Ok(v) => ok_line(id, v), Err(e) => err_line(id, e) }).await;
+                let _ = tx.send(reply_line(id, reply, mcp)).await;
             }
             m => {
                 if m == method::HELLO {
@@ -186,7 +196,7 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                     let (hub, tx) = (hub.clone(), tx.clone());
                     tokio::spawn(async move {
                         let reply = dispatch(&hub, method::AGENTS_CHECK, req.params, &author).await;
-                        let _ = tx.send(match reply { Ok(v) => ok_line(id, v), Err(e) => err_line(id, e) }).await;
+                        let _ = tx.send(reply_line(id, reply, mcp)).await;
                     });
                     continue;
                 }
@@ -207,7 +217,7 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                 } else {
                     dispatch(&hub, m, req.params, &author).await
                 };
-                let _ = tx.send(match reply { Ok(v) => ok_line(id, v), Err(e) => err_line(id, e) }).await;
+                let _ = tx.send(reply_line(id, reply, mcp)).await;
             }
         }
     }
@@ -231,7 +241,7 @@ async fn closed<R: tokio::io::AsyncRead + Unpin>(rd: &mut BufReader<R>) {
 }
 
 /// `user`: 이 연결로 온 입력을 보낸 주체 (사용자, 이 연결의 클라이언트 이름)
-async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Result<Value, RpcError> {
+async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Result<Value, Fault> {
     match m {
         method::HELLO => to_value(HelloResult { core_version: env!("CARGO_PKG_VERSION").into(), protocol: PROTOCOL_VERSION, agents: hub.agents() }),
         method::SESSION_CREATE => {
@@ -286,16 +296,14 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
         }
         method::SESSION_MESSAGE_SEND => {
             let p: porchr_proto::rpc::MessageSendParams = parse(params)?;
-            let lang = mcp_lang(p.launch_id.as_deref());
-            let to = hub.resolve_in(&p.session_id, lang)?;
-            let from = p.from_session_id.as_deref().map(|f| hub.launch_target(f, p.launch_id.as_deref(), lang)).transpose()?;
-            to_value(hub.message_send(&to, p.text, from.as_ref(), user, lang)?)
+            let to = hub.resolve(&p.session_id)?;
+            let from = p.from_session_id.as_deref().map(|f| hub.launch_target(f, p.launch_id.as_deref())).transpose()?;
+            to_value(hub.message_send(&to, p.text, from.as_ref(), user)?)
         }
         method::SESSION_SPAWN => {
             let p: porchr_proto::rpc::SpawnParams = parse(params)?;
-            let lang = mcp_lang(p.launch_id.as_deref());
-            let parent = hub.launch_target(&p.parent_session_id, p.launch_id.as_deref(), lang)?;
-            let (sub, message) = hub.spawn(&parent, p.cwd.as_deref(), p.text, lang).await?;
+            let parent = hub.launch_target(&p.parent_session_id, p.launch_id.as_deref())?;
+            let (sub, message) = hub.spawn(&parent, p.cwd.as_deref(), p.text).await?;
             to_value(porchr_proto::rpc::SpawnResult { session: sub.info(), message })
         }
         method::SESSION_RENAME => {
@@ -322,7 +330,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             let p: porchr_proto::rpc::AgentSessionListParams = parse(params)?;
             let hub = hub.clone();
             // 에이전트 기록 읽기는 블로킹이다: 런타임 스레드를 막지 않게
-            tokio::task::spawn_blocking(move || hub.agent_session_list(p)).await.map_err(|e| crate::hub::rpc_err(code::INTERNAL, e.to_string()))?.and_then(to_value)
+            tokio::task::spawn_blocking(move || hub.agent_session_list(p)).await.map_err(Fault::internal)?.and_then(to_value)
         }
         method::SESSION_ADOPT => {
             let p: porchr_proto::rpc::AdoptParams = parse(params)?;
@@ -368,21 +376,19 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
         }
         method::SESSION_RESULT => {
             let p: porchr_proto::rpc::SessionResultParams = parse(params)?;
-            let lang = mcp_lang(p.launch_id.as_deref());
-            let s = hub.launch_target(&p.session_id, p.launch_id.as_deref(), lang)?;
+            let s = hub.launch_target(&p.session_id, p.launch_id.as_deref())?;
             to_value(hub.result(&s))
         }
         method::SESSION_WAIT => {
             let p: porchr_proto::rpc::WaitParams = parse(params)?;
-            let lang = mcp_lang(p.launch_id.as_deref());
-            let targets = p.session_ids.iter().map(|id| hub.resolve_in(id, lang)).collect::<Result<Vec<_>, _>>()?;
+            let targets = p.session_ids.iter().map(|id| hub.resolve(id)).collect::<Result<Vec<_>, _>>()?;
             if targets.is_empty() {
-                return Err(rpc_err(code::INVALID_PARAMS, t!("rpc.wait_nothing", locale = lang.code())));
+                return Err(Kind::WaitNothing.into());
             }
-            let from = p.from_session_id.as_deref().map(|f| hub.launch_target(f, p.launch_id.as_deref(), lang)).transpose()?;
+            let from = p.from_session_id.as_deref().map(|f| hub.launch_target(f, p.launch_id.as_deref())).transpose()?;
             // 자기 턴은 기다리는 동안 끝나지 않는다
             if from.as_ref().is_some_and(|f| targets.iter().any(|t| t.id == f.id)) {
-                return Err(rpc_err(code::INVALID_PARAMS, t!("rpc.wait_self", locale = lang.code())));
+                return Err(Kind::WaitSelf.into());
             }
             let timeout = Duration::from_millis(p.timeout_ms.unwrap_or(0).min(WAIT_MAX_MS));
             to_value(hub.wait(&targets, timeout, p.any, from.as_ref(), p.consume, p.since_ms).await)
@@ -390,40 +396,36 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
         method::FLOW_LIST => to_value(porchr_proto::rpc::FlowListResult { flows: hub.flow_list() }),
         method::FLOW_GET => {
             let p: porchr_proto::rpc::FlowGetParams = parse(params)?;
-            let lang = mcp_lang(p.launch_id.as_deref());
-            let s = p.session_id.as_deref().map(|id| hub.launch_target(id, p.launch_id.as_deref(), lang)).transpose()?;
-            to_value(hub.flow_get(p.flow_id.as_deref(), s.as_ref(), lang)?)
+            let s = p.session_id.as_deref().map(|id| hub.launch_target(id, p.launch_id.as_deref())).transpose()?;
+            to_value(hub.flow_get(p.flow_id.as_deref(), s.as_ref())?)
         }
         method::FLOW_HANDOFF => {
             let p: porchr_proto::rpc::FlowHandoffParams = parse(params)?;
-            let lang = mcp_lang(p.launch_id.as_deref());
-            let s = hub.launch_target(&p.session_id, p.launch_id.as_deref(), lang)?;
+            let s = hub.launch_target(&p.session_id, p.launch_id.as_deref())?;
             // porchr MCP 서버가 부르면 늘 에이전트다 (사용자의 문을 거친다)
             let agent = p.agent || p.launch_id.is_some();
-            to_value(hub.flow_handoff(&s, p.report, p.next_step.as_deref(), p.step.as_deref(), agent, p.launch_id.as_deref(), user, lang)?)
+            to_value(hub.flow_handoff(&s, p.report, p.next_step.as_deref(), p.step.as_deref(), agent, p.launch_id.as_deref(), user)?)
         }
         method::FLOW_END => {
             let p: porchr_proto::rpc::FlowEndParams = parse(params)?;
-            let lang = mcp_lang(None);
             let s = p.session_id.as_deref().map(|id| hub.resolve(id)).transpose()?;
-            to_value(hub.flow_end(p.flow_id.as_deref(), s.as_ref(), p.reopen, lang)?)
+            to_value(hub.flow_end(p.flow_id.as_deref(), s.as_ref(), p.reopen)?)
         }
         method::FLOW_WAIT => {
             let p: porchr_proto::rpc::FlowWaitParams = parse(params)?;
-            let lang = mcp_lang(p.launch_id.as_deref());
             let timeout = Duration::from_millis(p.timeout_ms.unwrap_or(0).min(WAIT_MAX_MS));
-            to_value(hub.flow_wait(&p.handoff_id, timeout, lang).await?)
+            to_value(hub.flow_wait(&p.handoff_id, timeout).await?)
         }
         method::SEARCH_QUERY => {
             let p: SearchParams = parse(params)?;
             let hub = hub.clone();
             // 색인을 읽는 동안 다른 요청을 막지 않게
-            tokio::task::spawn_blocking(move || hub.search(p)).await.map_err(|e| crate::hub::rpc_err(code::INTERNAL, e.to_string()))?.and_then(to_value)
+            tokio::task::spawn_blocking(move || hub.search(p)).await.map_err(Fault::internal)?.and_then(to_value)
         }
         method::PROMPT_HISTORY_LIST => {
             let p: porchr_proto::rpc::PromptHistoryParams = parse(params)?;
             let hub = hub.clone();
-            tokio::task::spawn_blocking(move || hub.prompt_history(p)).await.map_err(|e| crate::hub::rpc_err(code::INTERNAL, e.to_string()))?.and_then(to_value)
+            tokio::task::spawn_blocking(move || hub.prompt_history(p)).await.map_err(Fault::internal)?.and_then(to_value)
         }
         method::SETUP_GET => to_value(hub.setup_info()),
         method::SETUP_SET => {
@@ -443,14 +445,14 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             });
             Ok(json!({}))
         }
-        other => Err(rpc_err(code::METHOD_NOT_FOUND, t!("rpc.unknown_method", method = other))),
+        other => Err(Kind::UnknownMethod { method: other.into() }.into()),
     }
 }
 
 type Subscription = (Arc<Session>, broadcast::Receiver<Event>, u64, u64);
 
 /// 버스를 먼저 구독하고 나서 마지막 seq를 읽는다. 그래야 그 사이에 생긴 이벤트를 놓치지 않는다
-fn subscribe(hub: &Hub, params: Value) -> Result<Subscription, RpcError> {
+fn subscribe(hub: &Hub, params: Value) -> Result<Subscription, Fault> {
     let p: SubscribeParams = parse(params)?;
     let session = hub.resolve(&p.session_id)?;
     let rx = hub.events_tx.subscribe();

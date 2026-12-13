@@ -17,7 +17,8 @@
 
 use super::Hub;
 use crate::adapter::{AgentAdapter, CheckEnv, Checked};
-use porchr_proto::rpc::{AgentStatus, RpcError};
+use crate::fault::Fault;
+use porchr_proto::rpc::AgentStatus;
 use porchr_proto::EventBody;
 use std::sync::Arc;
 
@@ -138,7 +139,7 @@ impl Hub {
 
     /// `agents.check`: 로그인을 다시 본다. 로그인 안 됨이 아니면 뒤에서 목록을 받는다 (기다리지 않는다: 바뀌면 `agents.changed`). 확인을
     /// 하지 않는 에이전트면 지금 값 그대로. 다시 본 상태를 돌려준다
-    pub async fn agent_check(self: &Arc<Self>, agent: &str) -> Result<AgentStatus, RpcError> {
+    pub async fn agent_check(self: &Arc<Self>, agent: &str) -> Result<AgentStatus, Fault> {
         let adapter = self.adapter(agent)?.clone();
         if let Some(check) = adapter.check() {
             match check.login(&self.check_env()).await {
@@ -481,16 +482,16 @@ pub(crate) mod tests {
         let ui = crate::adapter::Author::user(None);
         let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
         let e = hub.prompt(&s, "질문".into(), &ui).unwrap_err();
-        assert_eq!(e.message, crate::hub::not_found_text(a.as_ref(), porchr_client::lang::current()));
-        assert!(e.message.contains("Claude Code") && e.message.contains("(/nope/claude)") && e.message.contains("PATH"), "{}", e.message);
-        assert!(s.read_after(0).unwrap().iter().any(|x| matches!(&x.body, EventBody::Error(m) if m.message == e.message)), "세션에도 같은 글");
+        assert_eq!(e.message(), crate::hub::not_found_text(a.as_ref()));
+        assert!(e.message().contains("Claude Code") && e.message().contains("(/nope/claude)") && e.message().contains("PATH"), "{}", e.message());
+        assert!(s.read_after(0).unwrap().iter().any(|x| matches!(&x.body, EventBody::Error(m) if m.message == e.message())), "세션에도 같은 글");
         assert_eq!(status(&hub).found, Some(false));
         let gone = root.join("gone");
         std::fs::create_dir_all(&gone).unwrap();
         let t = hub.create("claude", gone.to_str().unwrap(), Some("manual".into())).unwrap();
         std::fs::remove_dir_all(&gone).unwrap();
         let e = hub.prompt(&t, "질문".into(), &ui).unwrap_err();
-        assert_ne!(e.message, crate::hub::not_found_text(a.as_ref(), porchr_client::lang::current()), "세션 폴더가 없는 것은 CLI를 찾지 못한 것이 아니다");
+        assert_ne!(e.message(), crate::hub::not_found_text(a.as_ref()), "세션 폴더가 없는 것은 CLI를 찾지 못한 것이 아니다");
         // 들어갈 수 없는 세션 폴더 (실행 권한 없음): chdir도 PermissionDenied라 CLI를 찾지 못한 것으로 보지 않는다
         use std::os::unix::fs::PermissionsExt;
         let shut = root.join("shut");
@@ -500,7 +501,7 @@ pub(crate) mod tests {
         let before = status(&hub).found;
         let e = hub.prompt(&u, "질문".into(), &ui).unwrap_err();
         std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert_ne!(e.message, crate::hub::not_found_text(a.as_ref(), porchr_client::lang::current()), "들어갈 수 없는 폴더는 CLI를 찾지 못한 것이 아니다");
+        assert_ne!(e.message(), crate::hub::not_found_text(a.as_ref()), "들어갈 수 없는 폴더는 CLI를 찾지 못한 것이 아니다");
         assert_eq!(status(&hub).found, before, "에이전트 상태는 그대로");
         a.0.store(true, std::sync::atomic::Ordering::SeqCst);
         hub.prompt(&s, "다시".into(), &ui).unwrap();

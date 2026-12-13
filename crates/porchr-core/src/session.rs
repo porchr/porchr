@@ -2364,7 +2364,9 @@ impl Session {
         }
         *h = None;
         self.spec_waiting.send_replace(false);
-        self.on(Happening::HoldReleased { other_held: *self.rewind_waiting.borrow() });
+        // 값만 꺼낸다: watch 읽기 잠금을 쥔 채 이벤트를 남기지 않게
+        let other_held = *self.rewind_waiting.borrow();
+        self.on(Happening::HoldReleased { other_held });
         true
     }
 

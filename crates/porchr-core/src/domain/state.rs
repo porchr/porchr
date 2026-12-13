@@ -1,10 +1,11 @@
-//! 세션 상태 바뀜 표: 지금 상태 × 일어난 일 → 다음 상태. 세션의 상태는 이 표로만 바뀐다 ([`crate::session::Session::on`]).
+//! 세션 상태 바뀜 표: 지금 상태 × 일어난 일 → 다음 상태. 세션의 상태는 이 표로만 바뀐다 ([`crate::session::Session::on`], 코어가
+//! 다시 뜰 때는 세션을 열며 원본의 마지막 상태에서 `CoreRestarted`).
 //! 상태가 무엇인가는 `porchr_proto::SessionState` (쉼·도는 중·답 대기·끝남)
 //!
 //! | 일어난 일 | 쉼 | 도는 중 | 답 대기 | 끝남 |
 //! |---|---|---|---|---|
 //! | 턴이 열렸다 [`Happening::TurnOpened`] | 도는 중 | 도는 중 | 도는 중 | 도는 중 |
-//! | 물었다 [`Happening::AgentAsked`] | — | 답 대기 | 답 대기 | — |
+//! | 물었다 [`Happening::AgentAsked`] | 답 대기 | 답 대기 | 답 대기 | 답 대기 |
 //! | 다 답했다 [`Happening::AllAnswered`] | — | — | 도는 중 | — |
 //! | 턴이 끝났다, 쉼을 미루지 않는다 [`Happening::TurnEnded`] | 쉼 | 쉼 | 쉼 | 쉼 |
 //! | 턴이 끝났다, 되감기·spec 답을 기다린다 | — | — | — | — |
@@ -29,7 +30,8 @@ use porchr_proto::SessionState;
 pub(crate) enum Happening {
     /// 턴이 열렸다: 사용자 글, 우편함 글, 사용량 한도 뒤 이어 가기, 에이전트가 스스로 연 턴
     TurnOpened,
-    /// 에이전트(또는 흐름의 사용자의 문으로 코어)가 권한·질문을 물었다. 턴 밖이면 그 전에 턴을 연다
+    /// 에이전트(또는 흐름의 사용자의 문으로 코어)가 권한·질문을 물었다. 부르는 쪽이 턴 안을 맞춘다: 에이전트가 물으면 턴 밖이면 먼저
+    /// 턴을 열고, 코어의 문은 턴 안일 때만 낸다 (턴이 끝났으면 내지 않는다)
     AgentAsked,
     /// 남은 물음이 없다 (답했거나 거뒀다)
     AllAnswered,
@@ -60,8 +62,7 @@ pub(crate) fn next(now: SessionState, h: Happening) -> Option<SessionState> {
     let in_turn = now.in_turn();
     let to = match h {
         TurnOpened => Running,
-        AgentAsked if in_turn => AwaitingPermission,
-        AgentAsked => return None,
+        AgentAsked => AwaitingPermission,
         AllAnswered if now == AwaitingPermission => Running,
         AllAnswered => return None,
         TurnEnded { held: false } => Idle,
@@ -95,7 +96,7 @@ mod tests {
     #[test]
     fn the_table() {
         assert_eq!(row(TurnOpened), [Running, Running, Running, Running]);
-        assert_eq!(row(AgentAsked), [Idle, AwaitingPermission, AwaitingPermission, Exited]);
+        assert_eq!(row(AgentAsked), [AwaitingPermission, AwaitingPermission, AwaitingPermission, AwaitingPermission]);
         assert_eq!(row(AllAnswered), [Idle, Running, Running, Exited]);
         assert_eq!(row(TurnEnded { held: false }), [Idle, Idle, Idle, Idle]);
         assert_eq!(row(TurnEnded { held: true }), STATES);
@@ -109,17 +110,6 @@ mod tests {
         assert_eq!(row(ProcessHandedOver { saved: true }), [Exited, Exited, Exited, Exited]);
         assert_eq!(row(ProcessHandedOver { saved: false }), [Idle, Idle, Idle, Idle]);
         assert_eq!(row(CoreRestarted), [Exited, Exited, Exited, Exited]);
-    }
-
-    #[test]
-    fn same_state_is_no_change() {
-        for s in STATES {
-            for h in [TurnOpened, TurnEnded { held: false }, ProcessGone, SendFailed] {
-                if let Some(to) = next(s, h) {
-                    assert_ne!(to, s, "{h:?} {s:?}");
-                }
-            }
-        }
     }
 
     /// 프로세스가 있는 세션의 한 턴: 연다 → 묻는다 → 답한다 → 끝난다

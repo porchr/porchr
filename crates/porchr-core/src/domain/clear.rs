@@ -8,7 +8,7 @@
 //! - 앞 세션의 상태는 상태 표의 `ProcessHandedOver` ([`super::state`])
 
 /// 세션 id로 쓸 수 있는 글 (uuid 모양: 영문·숫자·`-`, 64자까지)
-pub(crate) fn is_session_id(s: &str) -> bool {
+fn is_session_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 

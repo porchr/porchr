@@ -7,7 +7,8 @@
 //! - 서브시스템: 자기 상태와 잠금을 가진 struct (필드는 그 모듈 밖에서 보이지 않고, Hub는 메서드로만 쓴다). 흐름
 //!   `FlowSystem` (hub/flow/system.rs), 조율 `Coordination` (hub/mailbox/coordination.rs), 지우기 `Deletion` (hub/delete/deletion.rs),
 //!   정리 `Maintenance` (hub/maintenance/state.rs)
-//! - 세션 (`session.rs`): 한 세션의 기록·상태·프로세스. 상태는 상태 표(`domain/state.rs`)로만 바뀐다 (`Session::on`)
+//! - 세션 (`session.rs`): 한 세션의 기록·상태·프로세스. 상태는 상태 표(`domain/state.rs`)로만 바뀐다 (`Session::on`, 코어가 다시 뜰
+//!   때는 세션을 열며 원본의 마지막 상태에서)
 //! - domain (`domain/`): 파일·잠금·프로세스·번역 글을 모르는 세션 규칙. Hub가 사실을 모아 묻고 결정대로 한다
 
 use crate::adapter::{AgentAdapter, Answer, Author, ElicitationAnswer, HistoryScope, McpServerSpec, Presence, SpawnSpec};
@@ -1478,7 +1479,7 @@ impl Hub {
                 // 그 main을 그사이 지웠거나 지우는 중이면 새 세션은 main이다: 지우기는 sub를 이미 모았다
                 let main = new.parent_id();
                 let main_live = main.as_ref().is_some_and(|p| sessions.get(p).is_some_and(|ps| !ps.deleting()));
-                let parent_gone = main.is_some() && clear::new_parent(main.as_deref(), main_live).is_none();
+                let parent_gone = clear::new_parent(main.as_deref(), main_live) != main.as_deref();
                 Some((old.take_process(), parent_gone))
             }
         };

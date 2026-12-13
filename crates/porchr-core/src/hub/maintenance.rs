@@ -23,7 +23,6 @@ impl Hub {
         (all.len(), docs)
     }
 
-    /// [`Self::catch_up_search`]를 뒤에서 돌린다 (코어를 막지 않게). 그동안 `search.query`는 `indexing`을 알린다
     /// 원본 정리: 하루 넘게 쓰지 않은 지금 조각을 닫고 압축하고, `[store] raw_keep_days`가 있으면 마지막으로 쓴 지 그보다
     /// 오래된 압축 조각을 지운다. 목록에 있는 세션만 (읽지 못하는 형식의 세션·지우는 중인 세션은 손대지 않는다)
     pub fn maintain_raw(&self, now: std::time::SystemTime) {
@@ -100,6 +99,7 @@ impl Hub {
         let _ = task.await;
     }
 
+    /// [`Self::catch_up_search`]를 뒤에서 돌린다 (코어를 막지 않게). 그동안 `search.query`는 `indexing`을 알린다
     pub fn spawn_search_catch_up(self: &Arc<Self>) {
         self.maintenance.set_catching_up(true);
         let hub = self.clone();

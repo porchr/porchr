@@ -111,3 +111,46 @@ impl FlowSystem {
         self.launch_gates.lock().unwrap().remove(launch_id);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use porchr_proto::rpc::{FlowStepName, HandoffStatus};
+
+    fn result(id: &str) -> FlowHandoffResult {
+        FlowHandoffResult {
+            handoff_id: id.into(),
+            flow_id: "f".into(),
+            status: HandoffStatus::Rejected,
+            from: porchr_proto::FlowStepRef { index: 1, name: "a".into(), session_id: "s".into() },
+            next: FlowStepName { index: 2, name: "b".into() },
+            report_path: "/r".into(),
+            next_session_id: None,
+            edited: false,
+            message: None,
+        }
+    }
+
+    #[test]
+    fn settled_handoffs_are_kept_up_to_a_limit() {
+        let dirs = crate::testdir::TestDirs::new("porchr-flowsys");
+        let f = FlowSystem::load(dirs.dir());
+        for n in 0..SETTLED_KEEP {
+            f.settle(&format!("h{n}"), result(&format!("h{n}")));
+        }
+        assert!(f.settled("h0").is_some() && f.settled(&format!("h{}", SETTLED_KEEP - 1)).is_some());
+        f.settle("new", result("new"));
+        assert!(f.settled("h0").is_none(), "차면 비우고 적는다");
+        assert_eq!(f.settled("new").map(|r| r.handoff_id), Some("new".to_string()));
+    }
+
+    #[test]
+    fn a_handoff_starts_once_at_a_time() {
+        let dirs = crate::testdir::TestDirs::new("porchr-flowsys");
+        let f = FlowSystem::load(dirs.dir());
+        assert!(f.begin_start("h"));
+        assert!(!f.begin_start("h"), "띄우는 중이면 다시 띄우지 않는다");
+        f.end_start("h");
+        assert!(f.begin_start("h"));
+    }
+}

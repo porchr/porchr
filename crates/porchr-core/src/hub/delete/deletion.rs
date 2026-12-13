@@ -31,3 +31,21 @@ impl Deletion {
         dest
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_taken_trash_name_gets_the_time() {
+        let dirs = crate::testdir::TestDirs::new("porchr-deletion");
+        let trash = dirs.dir();
+        let d = Deletion::new(trash.clone());
+        assert_eq!(d.trash_dest("s1"), trash.join("s1"));
+        std::fs::create_dir_all(trash.join("s1")).unwrap();
+        let other = d.trash_dest("s1");
+        let name = other.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("s1-") && name["s1-".len()..].parse::<u64>().is_ok(), "{name}");
+        assert_eq!(other.parent(), Some(trash.as_path()));
+    }
+}

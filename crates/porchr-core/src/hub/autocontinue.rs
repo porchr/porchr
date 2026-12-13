@@ -242,7 +242,7 @@ impl Hub {
 
     /// 이 세션이 다음 단계로 넘긴 흐름의 단계인가
     fn flow_handed_off(&self, s: &Arc<Session>) -> bool {
-        let flows = self.flows.lock().unwrap();
+        let flows = self.flow.flows();
         flows.of_session(&s.id).is_some_and(|f| f.step_of(&s.id).is_some_and(|st| f.file.steps.iter().any(|x| x.index == st.index + 1)))
     }
 

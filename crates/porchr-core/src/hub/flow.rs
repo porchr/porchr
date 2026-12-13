@@ -21,8 +21,8 @@ use porchr_proto::{Decision, EventBody, FlowHandoff, FlowInfo, FlowStepRef, Hand
 use std::sync::Arc;
 use std::time::Duration;
 
-/// 흐름 파일에 남지 않는 끝난 넘기기(거절·닫힘)를 기억해 두는 수 (기다리는 도구가 읽는다)
-const SETTLED_KEEP: usize = 256;
+mod system;
+pub(crate) use system::FlowSystem;
 
 /// 흐름 파일의 넘기기 → 결과
 fn result_of(f: &Flow, st: &StepRec, h: &HandoffRec) -> FlowHandoffResult {
@@ -76,13 +76,13 @@ impl Hub {
     /// 흐름이 바뀌었다: 모든 연결에 알리고 기다리는 쪽을 깨운다
     fn flow_changed(&self, info: FlowInfo) {
         let _ = self.changes_tx.send(SessionChange::Flow(Box::new(info)));
-        self.flow_wake.notify_waiters();
+        self.flow.wake();
     }
 
     /// 코어가 뜰 때: 흐름 파일대로 세션에 단계를 붙인다 (`/clear` 앞에 쓰던 세션도 그 단계)
     pub(super) fn tag_flow_sessions(&self) {
         let tags: Vec<(String, (String, u32, String))> = {
-            let flows = self.flows.lock().unwrap();
+            let flows = self.flow.flows();
             flows
                 .map
                 .values()
@@ -107,18 +107,18 @@ impl Hub {
 
     /// 이 실행을 띄울 때 사용자의 문이 켜져 있었나 (그 프로세스의 묻지 않는 도구에 `flow_handoff`가 있다)
     fn launched_with_gate(&self, launch_id: Option<&str>) -> bool {
-        launch_id.is_some_and(|l| self.launch_gates.lock().unwrap().contains(l))
+        launch_id.is_some_and(|l| self.flow.launch_gated(l))
     }
 
     /// `flow.list`
     pub fn flow_list(&self) -> Vec<FlowInfo> {
-        self.flows.lock().unwrap().infos()
+        self.flow.flows().infos()
     }
 
     /// `flow.get`: 흐름 id(앞부분)나 그 단계 세션으로. 둘 다 없으면 틀과 문만
     pub fn flow_get(&self, key: Option<&str>, session: Option<&Arc<Session>>, lang: Lang) -> Result<FlowGetResult, RpcError> {
         let flow = {
-            let flows = self.flows.lock().unwrap();
+            let flows = self.flow.flows();
             match (key, session) {
                 (Some(k), _) => Some(flows.find(k).map(Flow::info).ok_or_else(|| rpc_err(code::FLOW_NOT_FOUND, t!("flow.not_found", locale = lang.code(), key = k)))?),
                 (None, Some(s)) => flows.of_session(&s.id).map(Flow::info),
@@ -137,7 +137,7 @@ impl Hub {
     pub fn flow_end(&self, key: Option<&str>, session: Option<&Arc<Session>>, reopen: bool, lang: Lang) -> Result<FlowInfo, RpcError> {
         let loc = lang.code();
         let info = {
-            let mut flows = self.flows.lock().unwrap();
+            let mut flows = self.flow.flows();
             let id = match (key, session) {
                 (Some(k), _) => flows.find(k).map(|f| f.id().to_string()).ok_or_else(|| rpc_err(code::FLOW_NOT_FOUND, t!("flow.not_found", locale = loc, key = k)))?,
                 (None, Some(s)) => flows.of_session(&s.id).map(|f| f.id().to_string()).ok_or_else(|| rpc_err(code::FLOW_NOT_FOUND, t!("flow.session_not_in_flow", locale = loc, id = s.id)))?,
@@ -170,10 +170,10 @@ impl Hub {
 
     /// 넘기기 id → 지금 결과 (흐름 파일에 있으면 그것, 없으면 끝난 거절·닫힘)
     fn handoff_result(&self, handoff_id: &str) -> Option<FlowHandoffResult> {
-        if let Some((f, st)) = self.flows.lock().unwrap().of_handoff(handoff_id) {
+        if let Some((f, st)) = self.flow.flows().of_handoff(handoff_id) {
             return st.handoff.as_ref().map(|h| result_of(f, st, h));
         }
-        self.flow_settled.lock().unwrap().get(handoff_id).cloned()
+        self.flow.settled(handoff_id)
     }
 
     fn awaiting(&self, handoff_id: &str) -> bool {
@@ -233,7 +233,7 @@ impl Hub {
         let now = crate::now_ms();
         let handoff_id = format!("h{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let (info, result, request, new_tag) = {
-            let mut flows = self.flows.lock().unwrap();
+            let mut flows = self.flow.flows();
             let existing = flows.of_session(&s.id).map(|f| f.id().to_string());
             let mut f = match &existing {
                 Some(id) => flows.map[id].clone(),
@@ -324,7 +324,7 @@ impl Hub {
         self.flow_changed(info);
         // 에이전트가 낸 보고: 넘길 때 고쳤는지 맞대 본다
         if agent {
-            self.flow_proposed.lock().unwrap().insert(handoff_id.clone(), report);
+            self.flow.propose(&handoff_id, report);
         }
         if let Some(r) = request {
             // 턴을 열지 않는 길로 넣는다. 그 사이 턴이 끝났으면 넘기기도 닫는다
@@ -344,7 +344,7 @@ impl Hub {
     pub async fn flow_wait(&self, handoff_id: &str, timeout: Duration, lang: Lang) -> Result<FlowHandoffResult, RpcError> {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            let wake = self.flow_wake.notified();
+            let wake = self.flow.woken();
             tokio::pin!(wake);
             wake.as_mut().enable();
             let r = self.handoff_result(handoff_id).ok_or_else(|| rpc_err(code::FLOW_NOT_FOUND, t!("flow.handoff_not_found", locale = lang.code(), id = handoff_id)))?;
@@ -429,10 +429,10 @@ impl Hub {
 
     /// 승인: 보고 파일을 (답의 글로 바꾸고) 다시 읽어 확인하고, 고쳤는지 적는다. 답을 기다리는 넘기기만
     fn approve_handoff(&self, handoff_id: &str, replace: Option<String>) -> Result<(), RpcError> {
-        let proposed = self.flow_proposed.lock().unwrap().get(handoff_id).cloned();
+        let proposed = self.flow.proposed(handoff_id);
         let gone = || rpc_err(code::FLOW_NOT_FOUND, t!("flow.handoff_not_found", id = handoff_id));
         let info = {
-            let mut flows = self.flows.lock().unwrap();
+            let mut flows = self.flow.flows();
             let (fid, sid) = flows
                 .of_handoff(handoff_id)
                 .filter(|(_, st)| st.handoff.as_ref().is_some_and(|h| h.state == HandoffState::Awaiting))
@@ -473,7 +473,7 @@ impl Hub {
             Removed(String),
         }
         let (done, sid) = {
-            let mut flows = self.flows.lock().unwrap();
+            let mut flows = self.flow.flows();
             let Some((fid, sid)) = flows.of_handoff(handoff_id).map(|(f, st)| (f.id().to_string(), st.session_id.clone())) else { return };
             let f = flows.map.get_mut(&fid).expect("찾은 흐름");
             let st = f.step_of(&sid).cloned().expect("찾은 단계");
@@ -497,14 +497,10 @@ impl Hub {
                 }
                 After::Changed(f.info())
             };
-            let mut keep = self.flow_settled.lock().unwrap();
-            if keep.len() >= SETTLED_KEEP {
-                keep.clear();
-            }
-            keep.insert(handoff_id.to_string(), settled);
+            self.flow.settle(handoff_id, settled);
             (after, sid)
         };
-        self.flow_proposed.lock().unwrap().remove(handoff_id);
+        self.flow.forget_proposed(handoff_id);
         plog!("{}", t!("flow.dropped", id = handoff_id, status = format!("{status:?}")));
         let s = self.get_session(&sid);
         if let Some(s) = &s {
@@ -517,7 +513,7 @@ impl Hub {
                     s.set_flow(None);
                 }
                 let _ = self.changes_tx.send(SessionChange::FlowRemoved(fid));
-                self.flow_wake.notify_waiters();
+                self.flow.wake();
             }
         }
     }
@@ -525,7 +521,7 @@ impl Hub {
     /// 턴이 끝났다 (또는 턴 도중 프로세스가 끝났다): 답하기 전의 넘기기는 닫히고(문 요청은 턴 끝에 닫혔다), 승인한 넘기기는 다음 단계를 띄운다
     pub(crate) fn flow_after_turn(&self, s: &Arc<Session>) {
         let found = {
-            let flows = self.flows.lock().unwrap();
+            let flows = self.flow.flows();
             flows.of_session(&s.id).and_then(|f| f.step_of(&s.id)).and_then(|st| st.handoff.as_ref()).map(|h| (h.id.clone(), h.state))
         };
         match found {
@@ -538,7 +534,7 @@ impl Hub {
     /// 코어가 떴다: 답을 기다리던 넘기기는 닫혔고(그 턴은 끊겼다), 승인한 넘기기는 다음 단계를 띄운다 (띄우다 끊겼으면 그 세션을 잇는다)
     pub fn resume_flows(&self) {
         let todo: Vec<(String, HandoffState, String)> = {
-            let flows = self.flows.lock().unwrap();
+            let flows = self.flow.flows();
             flows
                 .map
                 .values()
@@ -558,7 +554,7 @@ impl Hub {
     /// `/clear`로 갈린 세션이 흐름의 단계면 새 세션이 그 단계를 잇는다 (흐름 파일의 그 단계 세션을 바꾸고 앞 세션은 `earlierSessions`에)
     pub(super) fn flow_follow_clear(&self, old: &Session, new: &Arc<Session>) {
         let moved = {
-            let mut flows = self.flows.lock().unwrap();
+            let mut flows = self.flow.flows();
             flows.of_session_mut(&old.id).and_then(|f| {
                 let flow_id = f.file.flow_id.clone();
                 // 이미 넘긴 단계(다음 단계가 있다)는 끝났다: 그 세션의 `/clear`는 단계를 옮기지 않고 흐름 밖의 새 세션이 된다
@@ -586,15 +582,15 @@ impl Hub {
     /// 승인한 넘기기의 다음 단계를 띄운다 (턴 끝, 프로세스 끝, 턴 밖의 승인·사용자 넘기기, 코어 시작에서). 같이 불러도 한 번만
     fn start_next(&self, prev: &Arc<Session>) {
         let id = {
-            let flows = self.flows.lock().unwrap();
+            let flows = self.flow.flows();
             flows.of_session(&prev.id).and_then(|f| f.step_of(&prev.id)).and_then(|st| st.handoff.as_ref()).filter(|h| h.state == HandoffState::Approved).map(|h| h.id.clone())
         };
         let Some(id) = id else { return };
-        if !self.flow_starting.lock().unwrap().insert(id.clone()) {
+        if !self.flow.begin_start(&id) {
             return;
         }
         let started = self.start_next_once(prev, &id);
-        self.flow_starting.lock().unwrap().remove(&id);
+        self.flow.end_start(&id);
         match started {
             Start::Started(next) => self.deliver_logged(&next),
             Start::Nothing => {}
@@ -617,7 +613,7 @@ impl Hub {
     fn start_next_once(&self, prev: &Arc<Session>, handoff_id: &str) -> Start {
         // 다시 본다: 표시를 쥐기 전에 다른 쪽이 이미 띄웠을 수 있다
         let found = {
-            let flows = self.flows.lock().unwrap();
+            let flows = self.flow.flows();
             flows.of_handoff(handoff_id).and_then(|(f, st)| {
                 let h = st.handoff.clone().filter(|h| h.state == HandoffState::Approved)?;
                 Some((f.id().to_string(), f.report_path(st).unwrap_or_default(), st.clone(), h))
@@ -639,7 +635,7 @@ impl Hub {
             None => {
                 let id = uuid::Uuid::new_v4().to_string();
                 let saved = {
-                    let mut flows = self.flows.lock().unwrap();
+                    let mut flows = self.flow.flows();
                     let Some(f) = flows.map.get_mut(&flow_id) else { return Start::Nothing };
                     let before = f.clone();
                     match f.step_of_mut(&st.session_id).and_then(|x| x.handoff.as_mut()).filter(|x| x.id == handoff_id) {
@@ -654,7 +650,7 @@ impl Hub {
                 id
             }
         };
-        let edited = h.edited || (h.by == HandoffBy::Agent && self.flow_proposed.lock().unwrap().get(handoff_id).is_some_and(|p| differs(p, &report)));
+        let edited = h.edited || (h.by == HandoffBy::Agent && self.flow.proposed(handoff_id).is_some_and(|p| differs(&p, &report)));
         let to = FlowStepRef { index: st.index + 1, name: h.next_step.clone(), session_id: next_id.clone() };
         let ev = FlowHandoff {
             flow_id: flow_id.clone(),
@@ -729,7 +725,7 @@ impl Hub {
         }
         // 흐름 파일: 다음 단계와 넘김 끝. 적지 못하면 만든 세션을 되돌린다 (다음에 같은 id로 다시 한다)
         let saved = {
-            let mut flows = self.flows.lock().unwrap();
+            let mut flows = self.flow.flows();
             match flows.map.get_mut(&flow_id) {
                 None => Err(t!("flow.not_found", key = flow_id).into_owned()),
                 Some(f) => {
@@ -767,7 +763,7 @@ impl Hub {
         self.flow_changed(info);
         // 앞 단계 끝: 이어짐
         prev.emit(EventBody::FlowHandoff(ev));
-        self.flow_proposed.lock().unwrap().remove(handoff_id);
+        self.flow.forget_proposed(handoff_id);
         plog!("{}", t!("flow.started", prev = prev.id, next = next.id, flow = flow_id, step = to.index, name = to.name));
         Start::Started(next)
     }
@@ -915,7 +911,7 @@ mod tests {
     }
 
     fn steps(hub: &Hub, s: &Session) -> Vec<(u32, String, String)> {
-        hub.flows.lock().unwrap().of_session(&s.id).map(|f| f.file.steps.iter().map(|x| (x.index, x.name.clone(), x.session_id.clone())).collect()).unwrap_or_default()
+        hub.flow.flows().of_session(&s.id).map(|f| f.file.steps.iter().map(|x| (x.index, x.name.clone(), x.session_id.clone())).collect()).unwrap_or_default()
     }
 
     fn gate_id(s: &Session) -> String {
@@ -1183,7 +1179,7 @@ mod tests {
         answer(&hub, &b, "approve", None).unwrap();
         let next_id = uuid::Uuid::new_v4().to_string();
         {
-            let mut flows = hub.flows.lock().unwrap();
+            let mut flows = hub.flow.flows();
             let f = flows.map.values_mut().next().unwrap();
             f.step_of_mut(&b.id).unwrap().handoff.as_mut().unwrap().next_session_id = Some(next_id.clone());
             f.save().unwrap();
@@ -1248,7 +1244,7 @@ mod tests {
         hub.prompt(&b, "더".into(), &user()).unwrap();
         assert!(handoff(&hub, &b, "더 보고", true).unwrap_err().message.contains("flow steps ([flow] steps) are 2"), "틀 밖으로는 묻지 않고 넘기지 않는다");
         // 띄울 때 문이 켜져 있던 실행이면 지금 꺼져 있어도 묻는다
-        hub.launch_gates.lock().unwrap().insert("L1".into());
+        hub.flow.gate_launch("L1");
         let r = hub.flow_handoff(&b, "더 보고".into(), None, None, true, Some("L1"), &user(), Lang::En).unwrap();
         assert_eq!(r.status, HandoffStatus::Awaiting);
         // 사용자는 틀 밖으로도 넘긴다

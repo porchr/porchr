@@ -81,18 +81,8 @@ pub struct Hub {
     spawn_lock: tokio::sync::Mutex<()>,
     /// 이어받기는 하나씩 (찾기·"하나에만"·만들기까지: 같은 에이전트 세션을 둘이 같이 이어받지 않게)
     adopt_lock: tokio::sync::Mutex<()>,
-    /// 흐름들 (`flows/<id>/flow.json`이 원본). 짧게 쥔다: 쥔 채 세션의 `prompt_lock`·우편함을 잡지 않는다
-    flows: Mutex<crate::flow::Flows>,
-    /// 넘기기가 바뀌었다 (`flow.wait`를 깨운다)
-    flow_wake: Notify,
-    /// 에이전트가 낸 넘기기 → 그때의 보고 (넘길 때 고쳤는지 맞대 본다)
-    flow_proposed: Mutex<HashMap<String, String>>,
-    /// 흐름 파일에 남지 않는 끝난 넘기기 (거절·닫힘)
-    flow_settled: Mutex<HashMap<String, porchr_proto::rpc::FlowHandoffResult>>,
-    /// 다음 단계를 띄우는 중인 넘기기 (턴 끝과 프로세스 끝이 같이 불러도 한 번만)
-    flow_starting: Mutex<std::collections::HashSet<String>>,
-    /// 띄울 때 사용자의 문이 켜져 있던 실행 id (그 프로세스는 `flow_handoff`를 묻지 않고 부른다: 그 뒤 문을 꺼도 사용자에게 묻는다)
-    launch_gates: Mutex<std::collections::HashSet<String>>,
+    /// 흐름 서브시스템: 흐름 파일들과 넘기기의 상태 (hub/flow/system.rs)
+    flow: flow::FlowSystem,
     /// 세션 트리의 차례 바꾸기는 하나씩 (`session.reorder`·`folder.reorder`가 읽고 맞바꾸고 적기까지)
     tree_lock: Mutex<()>,
     /// 세션 폴더의 파일 후보 (`session.file_suggestions`의 폴더 쪽)
@@ -330,7 +320,7 @@ impl Hub {
             plog!("{}", t!("hub.parent_lost", id = s.id, parent = parent));
             s.set_parent(None);
         }
-        let flows = crate::flow::Flows::load(paths.state.join("flows"));
+        let flow = flow::FlowSystem::load(paths.state.join("flows"));
         let hub = Arc::new_cyclic(|me| Self {
             paths,
             events_tx,
@@ -356,12 +346,7 @@ impl Hub {
             sends: Mutex::new(HashMap::new()),
             spawn_lock: tokio::sync::Mutex::new(()),
             adopt_lock: tokio::sync::Mutex::new(()),
-            flows: Mutex::new(flows),
-            flow_wake: Notify::new(),
-            flow_proposed: Mutex::new(HashMap::new()),
-            flow_settled: Mutex::new(HashMap::new()),
-            flow_starting: Mutex::new(std::collections::HashSet::new()),
-            launch_gates: Mutex::new(std::collections::HashSet::new()),
+            flow,
             tree_lock: Mutex::new(()),
             folders: Default::default(),
             delete_slots: tokio::sync::Semaphore::new(DELETE_CLOSE_AT_ONCE),
@@ -403,7 +388,7 @@ impl Hub {
         let template = crate::flow::template(&cfg);
         let flow = crate::mcp::FlowGuide { limit: crate::flow::limit_without_allow(&cfg, &template), template, gate: cfg.gate() };
         if !sub && flow.gate {
-            self.launch_gates.lock().unwrap().insert(launch_id.to_string());
+            self.flow.gate_launch(launch_id);
         }
         let instructions = crate::mcp::instructions(sub, &flow, canvas.as_ref());
         // Claude Code는 안내 글의 뒤를 자른다: 사용자가 알 수 있게 (설정 `[canvas] keep`이 길면 넘는다)
@@ -1376,7 +1361,7 @@ impl Hub {
     /// 프로세스가 끝났다: 그 실행의 중계를 잊는다
     pub(crate) fn forget_route(&self, launch_id: &str) {
         self.routes.lock().unwrap().remove(launch_id);
-        self.launch_gates.lock().unwrap().remove(launch_id);
+        self.flow.forget_launch(launch_id);
     }
 
     /// porchr MCP 서버의 요청이 갈 세션. 서버가 준 실행 id가 있으면 그 프로세스가 지금 붙은 세션(`/clear`로 넘어갔으면 새 세션), 아니면 `key`.

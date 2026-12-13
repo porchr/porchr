@@ -2,6 +2,7 @@
 
 use crate::adapter::{AgentProcess, AgentSink, Pending, PendingKind, RawIo};
 use crate::commands::CommandCache;
+use crate::domain::state::Happening;
 use crate::usage::UsageStore;
 use crate::index::{Index, SessionRow};
 use crate::store::{self, EventLog, EventReader, JsonlEventLog, SessionMeta};
@@ -489,8 +490,9 @@ impl Session {
             plog!("{}", t!("session.turn_interrupted", id = self.id));
             self.emit(EventBody::TurnEnded(TurnEnded::new("core_restarted", true)));
         }
-        if last_state.is_some() && last_state != Some(SessionState::Exited) {
-            self.emit(EventBody::SessionState(SessionStatePatch::state(SessionState::Exited)));
+        // 원본에 남은 마지막 상태에서 바꾼다 (메모리의 상태는 그 원본에서 읽은 것이다)
+        if let Some(to) = last_state.and_then(|s| crate::domain::state::next(s, Happening::CoreRestarted)) {
+            self.emit(EventBody::SessionState(SessionStatePatch::state(to)));
         }
     }
 
@@ -1103,7 +1105,7 @@ impl Session {
         *self.process.lock().unwrap() = Some(p);
         // 새 대화다: 기록은 그 프로세스가 처음부터 썼다
         self.set_record_mark(Some(0));
-        self.set_state(SessionState::Idle);
+        self.on(Happening::ProcessAdopted);
     }
 
     /// 띄운 프로세스를 둔다. `decided`: 처음 띄울 때 정한 권한 모드 (띄운 뒤에야 세션에 남긴다). `spec`: 세션에 남길 agent spec
@@ -1561,7 +1563,7 @@ impl Session {
         }
         let seq = ev.map(|e| e.seq);
         let turn = self.mark_turn_start(seq, true);
-        self.set_state(SessionState::Running);
+        self.on(Happening::TurnOpened);
         (turn, seq)
     }
 
@@ -1575,7 +1577,7 @@ impl Session {
         let next_seq = self.last_seq() + 1;
         self.mark_turn_start(Some(next_seq), false);
         plog!("{}", t!("session.agent_started_turn", id = self.id));
-        self.set_state(SessionState::Running);
+        self.on(Happening::TurnOpened);
     }
 
     /// 사용량 한도가 풀려 porchr가 이어 가는 턴을 연다: 사용자 글 대신 `auto_continue`(보낸 글 그대로)를 남기고 running으로
@@ -1583,7 +1585,7 @@ impl Session {
         self.reset_turn(report_to);
         let first = self.emit(EventBody::AutoContinue(ev)).map(|e| e.seq);
         let turn = self.mark_turn_start(first, true);
-        self.set_state(SessionState::Running);
+        self.on(Happening::TurnOpened);
         turn
     }
 
@@ -1598,7 +1600,7 @@ impl Session {
             first = first.or(ev.map(|e| e.seq));
         }
         let turn = self.mark_turn_start(first, true);
-        self.set_state(SessionState::Running);
+        self.on(Happening::TurnOpened);
         turn
     }
 
@@ -1667,9 +1669,7 @@ impl Session {
             if *h != RewindHold::Held(gen) {
                 return false;
             }
-            if self.state().in_turn() && !self.spec_held() {
-                self.set_state(SessionState::Idle);
-            }
+            self.on(Happening::HoldReleased { other_held: self.spec_held() });
             *h = RewindHold::Released { gen, why: RewindRelease::TimedOut, turn_opened: false };
         }
         self.rewind_waiting.send_replace(false);
@@ -1686,9 +1686,7 @@ impl Session {
                 if let Some(ev) = rewound {
                     self.emit(ev);
                 }
-                if self.state().in_turn() && !self.spec_held() {
-                    self.set_state(SessionState::Idle);
-                }
+                self.on(Happening::HoldReleased { other_held: self.spec_held() });
                 *h = RewindHold::None;
                 drop(h);
                 self.rewind_waiting.send_replace(false);
@@ -1923,7 +1921,7 @@ impl Session {
         self.inner.lock().unwrap().pending.insert(pending.request_id.clone(), pending);
         self.emit(event);
         self.notify_changed();
-        self.set_state(SessionState::AwaitingPermission);
+        self.on(Happening::AgentAsked);
     }
 
     /// 코어가 이 턴에 내는 권한 요청 (흐름의 사용자의 문): 턴 안일 때만 넣고 답 대기로 둔다 (턴을 열지 않는다).
@@ -1945,7 +1943,7 @@ impl Session {
             g.pending.contains_key(&id) && g.state.in_turn()
         };
         if still {
-            self.set_state(SessionState::AwaitingPermission);
+            self.on(Happening::AgentAsked);
         }
         still
     }
@@ -1969,8 +1967,8 @@ impl Session {
 
     /// 답이 끝났으면 권한 대기에서 running으로 돌린다
     pub fn resume_if_no_pending(&self) {
-        if !self.has_pending() && self.state() == SessionState::AwaitingPermission {
-            self.set_state(SessionState::Running);
+        if !self.has_pending() {
+            self.on(Happening::AllAnswered);
         }
     }
 
@@ -2173,7 +2171,16 @@ impl Session {
         true
     }
 
-    pub fn set_state(&self, state: SessionState) {
+    /// 상태를 바꿀 수 있는 일이 일어났다: 상태 표([`crate::domain::state`])대로 바꾼다. 세션 상태는 이 길로만 바뀐다
+    pub(crate) fn on(&self, h: Happening) {
+        if let Some(to) = crate::domain::state::next(self.state(), h) {
+            self.emit(EventBody::SessionState(SessionStatePatch::state(to)));
+        }
+    }
+
+    /// 시험이 세션을 그 상태로 둔다 (코어 코드는 [`Self::on`]으로만 바꾼다)
+    #[cfg(test)]
+    pub(crate) fn set_state(&self, state: SessionState) {
         if self.state() != state {
             self.emit(EventBody::SessionState(SessionStatePatch::state(state)));
         }
@@ -2357,9 +2364,7 @@ impl Session {
         }
         *h = None;
         self.spec_waiting.send_replace(false);
-        if self.state().in_turn() && !*self.rewind_waiting.borrow() {
-            self.set_state(SessionState::Idle);
-        }
+        self.on(Happening::HoldReleased { other_held: *self.rewind_waiting.borrow() });
         true
     }
 
@@ -2446,11 +2451,11 @@ impl AgentSink for Session {
         // 앞 턴을 쉼으로 닫고 새 턴을 연다 (porchr#27, 그 답이 와도 되감음을 남기지 않는다)
         if opens_turn(&body) && self.release_rewind(RewindRelease::AgentTurn) {
             plog!("{}", t!("session.rewind_superseded", id = self.id));
-            self.set_state(SessionState::Idle);
+            self.on(Happening::TurnPreempted);
         }
         // spec 보내기 답을 기다리는 동안도 같다 (보낸 것은 이미 CLI에 갔다)
-        if opens_turn(&body) && self.release_spec() && self.state().in_turn() && !self.rewind_held() {
-            self.set_state(SessionState::Idle);
+        if opens_turn(&body) && self.release_spec() {
+            self.on(Happening::HoldReleased { other_held: self.rewind_held() });
         }
         if opens_turn(&body) && self.state() == SessionState::Idle {
             self.begin_agent_turn();
@@ -2471,9 +2476,7 @@ impl AgentSink for Session {
             // spec 보내기 답을 기다리면 쉼은 답 뒤에 ([`Self::end_spec_hold`])
             let held = self.turn_end_held();
             let idle_now = !held && self.state() != SessionState::Idle;
-            if !held {
-                self.set_state(SessionState::Idle);
-            }
+            self.on(Happening::TurnEnded { held });
             // 세션의 토큰 합이 바뀌었다 (porchr#28): 쉼 알림에 이미 든다. 쉼으로 바뀌지 않았으면 따로 알린다
             if counted && !idle_now {
                 self.notify_changed();
@@ -2550,7 +2553,7 @@ impl AgentSink for Session {
         }
         let had_pending = dropped.is_some();
         let was = self.state();
-        self.set_state(SessionState::Exited);
+        self.on(Happening::ProcessGone);
         if had_pending && was == SessionState::Exited {
             self.notify_changed();
         }

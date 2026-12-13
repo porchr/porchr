@@ -1,6 +1,7 @@
 //! 코어 전체 상태: 에이전트 어댑터, 세션 목록, 이벤트 버스.
 
 use crate::adapter::{AgentAdapter, Answer, Author, ElicitationAnswer, HistoryScope, McpServerSpec, Presence, SpawnSpec};
+use crate::domain::state::Happening;
 use crate::domain::{claim, gate, pair};
 use crate::commands::CommandCache;
 use crate::usage::UsageStore;
@@ -14,7 +15,7 @@ use porchr_proto::rpc::{code, ElicitationRespondParams, PermissionRespondParams,
 use crate::index::SearchQuery;
 use porchr_proto::{
     Decision, ElicitationAction, ElicitationProperty, ElicitationResolved, ElicitationSchema, ElicitationValue, Event,
-    PermissionOption, PermissionOptionKind, PermissionResolved, SessionInfo, SessionState,
+    PermissionOption, PermissionOptionKind, PermissionResolved, SessionInfo,
 };
 use porchr_proto::EventBody;
 use std::collections::{BTreeMap, HashMap};
@@ -947,11 +948,11 @@ impl Hub {
                 Ok(())
             }
             Some(Err(e)) => {
-                s.set_state(SessionState::Idle);
+                s.on(Happening::SendFailed);
                 Err(rpc_err(code::INTERNAL, format!("{e:#}")))
             }
             None => {
-                s.set_state(SessionState::Exited);
+                s.on(Happening::ProcessGone);
                 Err(rpc_err(code::NO_PROCESS, t!("hub.exited_at_once")))
             }
         }
@@ -986,7 +987,7 @@ impl Hub {
                 plog!("{}", t!("hub.agent_session_changed_relaunch", id = s.id, conversation = c));
                 self.retire_process(s);
                 // 다시 띄우지 못했으면 프로세스가 끝난 세션이다 (까닭은 띄우는 문·띄우기가 세션에 남겼다)
-                return self.ensure_process(s).inspect_err(|_| s.set_state(porchr_proto::SessionState::Exited));
+                return self.ensure_process(s).inspect_err(|_| s.on(Happening::ProcessGone));
             }
             None => {}
         }
@@ -1542,7 +1543,7 @@ impl Hub {
                 self.spec_plan(&new, hold)
             }
             None => {
-                new.set_state(SessionState::Exited);
+                new.on(Happening::ProcessGone);
                 None
             }
         };
@@ -1555,11 +1556,8 @@ impl Hub {
         self.flow_follow_clear(old, &new);
         // 첫 글이 `/clear`였으면 Claude는 앞 대화를 남기지 않았다 (이어가면 "No conversation found", 실제 claude 2.1.322):
         // 다음에 띄울 때 이어가지 않고 그 id로 새로 연다
-        if old.forget_unsaved_conversation() {
-            old.set_state(SessionState::Idle);
-        } else {
-            old.set_state(SessionState::Exited);
-        }
+        let saved = !old.forget_unsaved_conversation();
+        old.on(Happening::ProcessHandedOver { saved });
         plog!("{}", t!("hub.split", old = old.id, new = new.id, trigger = trigger.unwrap_or("-")));
         spec
     }
@@ -2287,6 +2285,7 @@ async fn wait_no_process(s: &Session, tries: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use porchr_proto::SessionState;
 
     fn opt(id: &str, kind: PermissionOptionKind) -> PermissionOption {
         PermissionOption { option_id: id.into(), name: id.into(), kind }

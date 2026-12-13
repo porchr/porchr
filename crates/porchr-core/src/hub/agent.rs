@@ -14,7 +14,7 @@ use crate::domain::{claim, pair::Pair};
 use crate::session::{Session, SessionChange};
 use crate::store::{self, SessionMeta, SESSION_FORMAT};
 use porchr_proto::rpc::{code, AdoptParams, AdoptResult, AdoptStatus, AgentSessionEntry, AgentSessionListParams, AgentSessionListResult, ForkResult, RpcError};
-use porchr_proto::{EventBody, SessionState, TitleSource};
+use porchr_proto::{EventBody, TitleSource};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -220,8 +220,8 @@ impl Hub {
             match self.ensure_process(s) {
                 Ok(()) => {
                     // 질문 없이 띄웠다: 프로세스가 있으니 쉬는 상태다
-                    if s.state() == SessionState::Exited && s.has_process() {
-                        s.set_state(SessionState::Idle);
+                    if s.has_process() {
+                        s.on(crate::domain::state::Happening::LaunchedIdle);
                     }
                     s.with_process(|p| p.control(ControlRequest::ExportConversation, &Author::porchr())).ok_or_else(|| t!("hub.export_no_answer").into_owned())
                 }

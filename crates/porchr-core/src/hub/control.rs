@@ -139,8 +139,8 @@ impl Hub {
             self.check_live(s, porchr_client::lang::current())?;
             self.ensure_process(s)?;
             // 프로세스가 끝난 세션을 질문 없이 띄웠다: 프로세스가 있으니 쉬는 상태다 (질문으로 띄우면 턴이 열며 바뀐다)
-            if s.state() == porchr_proto::SessionState::Exited && s.has_process() {
-                s.set_state(porchr_proto::SessionState::Idle);
+            if s.has_process() {
+                s.on(crate::domain::state::Happening::LaunchedIdle);
             }
         }
         let tries = match &mode {

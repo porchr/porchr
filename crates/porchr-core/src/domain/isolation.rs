@@ -52,7 +52,7 @@ fn domain_knows_no_files_locks_processes_or_texts() {
             assert!(!has_word(&code, word), "src/domain/{name}이 `{word}`를 쓴다: domain은 파일·잠금·프로세스·tokio·번역 글을 모른다");
         }
     }
-    assert!(seen >= 4, "mod·pair·claim·gate를 읽었다: {seen}");
+    assert!(seen >= 5, "mod·pair·claim·gate·state를 읽었다: {seen}");
 }
 
 #[test]

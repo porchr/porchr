@@ -42,3 +42,6 @@ rpc.bad_response:
 rpc.send_failed:
   en: "could not send to the core: %{error}"
   ko: "코어에 보내지 못했다: %{error}"
+rpc.bad_line:
+  en: "could not read the answer from the core: %{error}"
+  ko: "코어의 답을 읽지 못했다: %{error}"

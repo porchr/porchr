@@ -22,6 +22,9 @@ pub const MAX_RUNNING_SUBS: u32 = 4;
 pub const RATE_MAX: usize = 20;
 pub const RATE_WINDOW_MS: u64 = 10 * 60 * 1000;
 
+mod coordination;
+pub(crate) use coordination::Coordination;
+
 impl Hub {
     /// 목록에 있고 지우는 중이 아닌 세션인가 (지우는 중인 세션은 목록에 남는다, porchr#25: 우편함 글로 턴을 열지도, 한도 뒤 이어 가지도 않는다)
     pub(super) fn listed(&self, s: &Arc<Session>) -> bool {
@@ -78,20 +81,14 @@ impl Hub {
 
     /// 잦기 제한: 보낸 세션마다 [`RATE_WINDOW_MS`] 안에 [`RATE_MAX`]개까지
     fn check_rate(&self, from: &str, lang: Lang) -> Result<(), RpcError> {
-        let now = crate::now_ms();
-        let mut sends = self.sends.lock().unwrap();
-        let q = sends.entry(from.to_string()).or_default();
-        while q.front().is_some_and(|&t| now.saturating_sub(t) > RATE_WINDOW_MS) {
-            q.pop_front();
-        }
-        if q.len() >= RATE_MAX {
+        if !self.coordination.under_rate(from, crate::now_ms()) {
             return Err(rpc_err(code::RATE_LIMITED, t!("mail.rate_limited", locale = lang.code(), n = RATE_MAX, minutes = RATE_WINDOW_MS / 60_000)));
         }
         Ok(())
     }
 
     fn note_send(&self, from: &str) {
-        self.sends.lock().unwrap().entry(from.to_string()).or_default().push_back(crate::now_ms());
+        self.coordination.note_send(from, crate::now_ms());
     }
 
     /// `session.message.send`. `from`이 있으면 그 세션의 에이전트가 보낸 글 (틀을 붙여 전한다), 없으면 사용자
@@ -330,7 +327,7 @@ impl Hub {
     /// (상대 경로는 부모 폴더에서), 권한 모드는 부모 것. 첫 글은 부모가 보낸 우편함 글로 전한다. 전하지 못하면 만든 sub를 지운다
     pub async fn spawn(&self, parent: &Arc<Session>, cwd: Option<&str>, text: String, lang: Lang) -> Result<(Arc<Session>, MessageSendResult), RpcError> {
         let loc = lang.code();
-        let _one = self.spawn_lock.lock().await;
+        let _one = self.coordination.one_spawn().await;
         if let Some(main) = parent.parent_id() {
             return Err(rpc_err(code::BAD_PARENT, t!("mail.sub_cannot_spawn", locale = loc, id = parent.id, main = main)));
         }

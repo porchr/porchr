@@ -75,10 +75,8 @@ pub struct Hub {
     routes: Mutex<HashMap<String, Weak<crate::route::ProcessSink>>>,
     /// 코어를 끄는 중 (우편함 글을 전하지 않는다: 끄며 끝나는 프로세스가 새 턴을 띄우지 않게)
     stopping: std::sync::atomic::AtomicBool,
-    /// 보낸 세션마다 최근에 보낸 시각 (잦기 제한)
-    sends: Mutex<HashMap<String, std::collections::VecDeque<u64>>>,
-    /// sub 띄우기는 하나씩 (같이 도는 sub 상한을 세고 만들기까지)
-    spawn_lock: tokio::sync::Mutex<()>,
+    /// 조율 서브시스템: 우편함 잦기 제한, sub 띄우기 차례 (hub/mailbox/coordination.rs)
+    coordination: mailbox::Coordination,
     /// 이어받기는 하나씩 (찾기·"하나에만"·만들기까지: 같은 에이전트 세션을 둘이 같이 이어받지 않게)
     adopt_lock: tokio::sync::Mutex<()>,
     /// 흐름 서브시스템: 흐름 파일들과 넘기기의 상태 (hub/flow/system.rs)
@@ -343,8 +341,7 @@ impl Hub {
             me: me.clone(),
             routes: Mutex::new(HashMap::new()),
             stopping: std::sync::atomic::AtomicBool::new(false),
-            sends: Mutex::new(HashMap::new()),
-            spawn_lock: tokio::sync::Mutex::new(()),
+            coordination: Default::default(),
             adopt_lock: tokio::sync::Mutex::new(()),
             flow,
             tree_lock: Mutex::new(()),

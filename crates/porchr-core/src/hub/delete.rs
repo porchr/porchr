@@ -32,7 +32,7 @@ pub(super) struct DeleteJob {
     subs: Vec<(Arc<Session>, PathBuf)>,
 }
 
-/// 지우는 세션의 에이전트 멈추기·닫기를 같이 하는 수 (porchr#25, [`Deletion`]). 세션마다 claude가 끝나기를 몇 초(길면 약 10초) 기다리는데, 여럿을 지우면
+/// 지우는 세션의 에이전트 멈추기·닫기를 같이 하는 수 (porchr#25, `Deletion`이 쓴다). 세션마다 claude가 끝나기를 몇 초(길면 약 10초) 기다리는데, 여럿을 지우면
 /// 그 기다리기를 겹친다. 한꺼번에 수십 개를 끝내면 claude(node)가 같이 끝나며 CPU를 몰아 쓰니 이만큼씩
 pub const DELETE_CLOSE_AT_ONCE: usize = 8;
 

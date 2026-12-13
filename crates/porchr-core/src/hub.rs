@@ -1,4 +1,14 @@
-//! 코어 전체 상태: 에이전트 어댑터, 세션 목록, 이벤트 버스.
+//! 코어 전체 상태: 에이전트 어댑터, 세션 목록, 이벤트 버스, 서브시스템 묶음과 그 사이를 부르는 길.
+//!
+//! 층 (위가 아래를 부른다):
+//! - RPC·MCP 서버 (`rpc.rs`·`mcp.rs`): 요청을 받아 Hub를 부른다
+//! - Hub (이 파일과 `hub/`의 `impl Hub`): 세션 목록과, 그 잠금 안에서 보고 바꿔야 하는 것(지우는 중 표시 ↔ sub 만들기·`/clear` 가르기·
+//!   흐름 넘기기), 세션·서브시스템·어댑터 사이를 부르는 길
+//! - 서브시스템: 자기 상태와 잠금을 가진 struct (필드는 그 모듈 밖에서 보이지 않고, Hub는 메서드로만 쓴다). 흐름
+//!   `FlowSystem` (hub/flow/system.rs), 조율 `Coordination` (hub/mailbox/coordination.rs), 지우기 `Deletion` (hub/delete/deletion.rs),
+//!   정리 `Maintenance` (hub/maintenance/state.rs)
+//! - 세션 (`session.rs`): 한 세션의 기록·상태·프로세스. 상태는 상태 표(`domain/state.rs`)로만 바뀐다 (`Session::on`)
+//! - domain (`domain/`): 파일·잠금·프로세스·번역 글을 모르는 세션 규칙. Hub가 사실을 모아 묻고 결정대로 한다
 
 use crate::adapter::{AgentAdapter, Answer, Author, ElicitationAnswer, HistoryScope, McpServerSpec, Presence, SpawnSpec};
 use crate::domain::state::Happening;

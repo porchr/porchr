@@ -32,8 +32,8 @@ stateDiagram-v2
 
 - **What opens a turn:** your message, a mailbox message from another session, the first message of a flow's next step, automatic continuation after a usage limit resets, and a turn the agent opens by itself (for example when a background task finishes)
 - **When "the turn ended" is not idle yet:** while porchr waits for the answer to a stopped-turn rewind or to an agent spec change, idle waits until that answer (the state stays as it is meanwhile). When the answer comes, the session becomes idle
-- **Idle and exited:** both are between turns and both take a message. The difference is the process: idle sends to the running process right away, exited starts it again first
-- **When the core starts again:** the previous core's processes ended with it, so every session that was idle, running or awaiting becomes exited. A turn that was running is recorded as ended with `core_restarted`
+- **Idle and exited:** both are between turns and both take a message. The difference is the process: idle usually sends to the running process right away. An idle session without a process is a new session not started yet, or the previous session at a `/clear` whose conversation was not saved: the next message starts a new process. Exited starts the process again first, resuming the conversation
+- **When the core starts again:** the previous core's processes ended with it, so a session that was ever started and was idle, running or awaiting becomes exited (a new session never started stays idle). A turn that was running is recorded as ended with `core_restarted`
 
 ## Table
 
@@ -55,7 +55,7 @@ Current state × what happened → next state. "—" means unchanged (a change t
 | Took over the previous session's process at `/clear` (new session) | Idle | Idle | Idle | Idle |
 | Handed the process over at `/clear`, the conversation was saved (previous session) | Exited | Exited | Exited | Exited |
 | Handed the process over at `/clear`, the conversation was not saved (previous session) | Idle | Idle | Idle | Idle |
-| The core started again | Exited | Exited | Exited | — |
+| The core started again (a session that was ever started) | Exited | Exited | Exited | — |
 
 When the agent asks outside a turn, a turn is opened first. The gate porchr raises for a flow handoff is raised only inside a turn.
 

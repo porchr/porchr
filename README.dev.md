@@ -33,13 +33,13 @@
 
 | 층 | 어디 | 하는 것 |
 |---|---|---|
-| RPC·MCP 서버 | `rpc.rs`·`mcp.rs` | 요청을 받아 Hub를 부르고, 오류의 글을 읽는 쪽의 언어로 만든다 (아래 "오류") |
+| RPC·MCP 서버 | `rpc.rs`·`mcp.rs` | RPC 서버(`rpc.rs`)는 요청을 받아 Hub를 부르고, 오류의 글을 읽는 쪽의 언어로 만든다 (아래 "오류"). porchr MCP 서버(`mcp.rs`, 따로 뜨는 `porchr mcp`)는 에이전트의 도구 호출을 RPC 요청으로 바꾼다 |
 | Hub | `hub.rs`와 `hub/`의 `impl Hub` | 세션 목록과 그 잠금 안에서 보고 바꿔야 하는 것(지우는 중 표시 ↔ sub 만들기·`/clear` 가르기·흐름 넘기기), 세션·서브시스템·어댑터 사이를 부르는 길 |
 | 서브시스템 | `hub/<기능>/<이름>.rs` | 자기 상태와 잠금을 가진 struct. 흐름 `FlowSystem`(`hub/flow/system.rs`), 조율 `Coordination`(`hub/mailbox/coordination.rs`), 지우기 `Deletion`(`hub/delete/deletion.rs`), 정리 `Maintenance`(`hub/maintenance/state.rs`). 필드는 한 단계 안쪽 모듈에 있어 `impl Hub`도 메서드로만 쓴다 |
 | 세션 | `session.rs` | 한 세션의 기록·상태·프로세스 |
 | domain | `domain/` | 파일·잠금·프로세스·tokio·시계·번역 글을 모르는 세션 규칙. Hub가 사실을 모아 묻고 돌려받은 결정대로 한다 |
 
-**규칙 (`domain/`):** 규칙을 바꾸려면 여기부터 본다. 단위 시험이 규칙마다 있다.
+**규칙 (`domain/`):** 규칙을 바꾸려면 여기부터 본다. 여기 규칙은 모두 단위 시험이 있다. 아직 Hub 안에 있는 규칙도 있다: 흐름 넘기기를 받지 않는 까닭(`hub/flow.rs`), 우편함의 받는 쪽 지키기(잦기 제한·같은 글·우편함 크기·sub 상한·받지 않기, `hub/mailbox.rs`). 이것들은 Hub 시험으로 본다
 
 - `state.rs`: 세션 상태 바뀜 표 (지금 상태 × 일어난 일 → 다음 상태). 세션의 상태는 `Session::on`으로만 바뀐다. 사람이 읽는 그림은 [docs/session-states.ko.md](docs/session-states.ko.md)
 - `sub.rs`: main·sub (부모는 main, 폴더는 부모 폴더나 그 아래, 권한 모드는 부모 것. 검사 차례: 지우는 중 → sub → 폴더)

@@ -87,7 +87,7 @@ pub struct Session {
     /// 사용자가 보낸 글 가운데 검색 색인에 아직 넣지 않은 것 (도는 턴의 질문: 색인은 턴이 끝나야 넣는다). 보낸 글 목록이 색인과 같이 읽고
     /// ([`Self::unindexed_prompts`]), 색인에 넣으면 뺀다. 코어가 다시 뜨면 비어 있다 (뜰 때 따라잡기가 기록에서 넣는다)
     unindexed_prompts: Mutex<Vec<crate::search::SearchDoc>>,
-    /// 세션 우편함 (`inbox.jsonl`). 잠금 차례: `prompt_lock` → `inbox` → `inner`
+    /// 세션 우편함 (`inbox.jsonl`). `prompt_lock` 안, 쥔 채 턴을 연다 (잠금 차례는 `hub.rs` 머리 주석)
     inbox: Mutex<crate::inbox::Inbox>,
     /// 우편함에서 전하기를 기다리는 글 수 (`info()`가 우편함 잠금 없이 읽는다)
     queued: AtomicU32,
@@ -683,7 +683,7 @@ impl Session {
     }
 
     /// 메타를 저장한다: `removed` 잠금 안에서 `inner`의 지금 메타를 복사해 쓴다. 저장이 한 줄로 서서, 먼저 복사해 둔 낡은 메타가 나중에
-    /// 써져 그사이 다른 쪽이 고친 칸을 되돌리는 일이 없다. 잠금 차례 `removed → inner`는 [`Self::notify_changed`]와 같다:
+    /// 써져 그사이 다른 쪽이 고친 칸을 되돌리는 일이 없다. `removed → inner`는 [`Self::notify_changed`]와 같다 (잠금 차례는 `hub.rs` 머리 주석):
     /// `inner`를 쥔 채 부르지 않는다. 지운 세션이면 저장하지 않는다 (옛 폴더를 다시 만들지 않게)
     fn save_meta(&self) -> Result<()> {
         self.save_meta_or(|_| {})

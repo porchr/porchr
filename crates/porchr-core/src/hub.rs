@@ -10,6 +10,33 @@
 //! - 세션 (`session.rs`): 한 세션의 기록·상태·프로세스. 상태는 상태 표(`domain/state.rs`)로만 바뀐다 (`Session::on`, 코어가 다시 뜰
 //!   때는 세션을 열며 원본의 마지막 상태에서)
 //! - domain (`domain/`): 파일·잠금·프로세스·번역 글을 모르는 세션 규칙. Hub가 사실을 모아 묻고 결정대로 한다
+//!
+//! 잠금 차례 (코어의 잠금은 이 차례로만 겹쳐 잡는다. 다른 파일의 잠금 주석은 여기를 가리킨다):
+//! 위 층의 잠금을 쥔 채 아래 층의 잠금을 잡을 수 있고, 거꾸로는 잡지 않는다. 같은 층끼리는 같이 쥐지 않는다.
+//! 1. 하나씩 하는 일 (tokio): sub 띄우기 차례 (`Coordination::one_spawn`: 상한 세기부터 첫 글 전하기까지, 실패하면 지우기까지),
+//!    세션의 `mode_lock` (권한 모드 바꾸기), `adopt_lock` (이어받기), 파일 후보 찾기 (`FolderCache`)
+//! 2. 지우기의 같이 닫는 자리 (`Deletion::slot`)
+//! 3. 세션의 `prompt_lock` (질문 하나씩), `tree_lock` (트리 차례 바꾸기)
+//! 4. 세션 목록 `sessions`, 중계 `routes`, 흐름 파일 (`FlowSystem::with`), 세션의 `inbox`·`names`·`title_ask`
+//! 5. 세션의 `auto` (자동 이어 가기)·`rewind_hold`·`spec_hold`·`process`
+//! 6. 세션의 `search_lock`·`progress`
+//! 7. 세션의 `removed`
+//! 8. 세션의 `flow` (단계 표시)·`inner`
+//! 9. 끝 잠금 (쥔 채 아무것도 잡지 않는다): 세션의 나머지 칸, 서브시스템의 작은 표 (`FlowSystem`의 넘기기 표·`Coordination`의 잦기
+//!    기록), `fetching`, 중계의 대상, 모델·사용량·명령 캐시, 설정 기본값, 색인 연결, 어댑터 안쪽
+//!
+//! 이 차례가 기대는 규칙:
+//! - 세션의 `inner`를 쥔 채 이벤트를 남기거나(`Session::emit`) 메타를 저장하지 않는다 (`emit`은 `inner` 안에서 기록에 붙이고, 뒷일은
+//!   놓은 뒤에 한다. 메타 저장은 `removed → inner`)
+//! - 세션 목록을 쥔 채 이벤트를 남기거나 세션의 `prompt_lock`·`inbox`·`removed`를 잡지 않는다. 지우는 중 표시는 이 잠금 안에서 켜고
+//!   끄며, 그 표시를 보고 세션을 넣는 일(sub 만들기·`/clear` 가르기·흐름의 다음 단계)은 같은 잠금 안에서 본다 (`live_in`)
+//! - 흐름 파일은 닫힘 안에서만 본다·바꾼다 (`FlowSystem::with`): 쥔 채 세션의 잠금·세션 목록을 잡지 않고, 알리기는 놓은 뒤에
+//! - `auto`(자동 이어 가기)를 쥔 채 이벤트를 남기지 않는다 (세션 상태만 읽는다)
+//! - `prompt_lock`을 쥔 채 에이전트의 답을 기다리지 않는다 (보내기만 잠금 안에서), async 작업에서는 `spawn_blocking`으로 기다린다
+//! - 다른 세션의 `prompt_lock`을 잡지 않는다. 예외 하나: `/clear` 가르기는 앞 세션의 `prompt_lock`을 쥔 채 새 세션의 것을 잡는다
+//!   (새 세션은 아직 목록에 없어 다른 쪽이 거꾸로 기다릴 수 없다)
+//! - watch 값은 꺼내 놓고 이벤트를 남긴다 (watch 읽기 잠금을 쥔 채 남기지 않는다)
+//! - 잠금은 이름 붙인 변수에 꺼낸 값으로 놓는다: `match x.lock().unwrap().take() { … }`는 match가 끝날 때까지 잠금을 쥔다
 
 use crate::adapter::{AgentAdapter, Answer, Author, ElicitationAnswer, HistoryScope, McpServerSpec, Presence, SpawnSpec};
 use crate::domain::state::Happening;
@@ -1424,7 +1451,8 @@ impl Hub {
         }
         self.emit_remembered_lists(&new);
         // 프로세스와 그 턴에 바꾼 spec(턴 끝에 보낼 것)은 새 세션의 질문 잠금 안에서 넘긴다: 목록에 넣은 뒤 넘기기 전에 새 세션의 spec을
-        // 바꾸면 프로세스가 없는 세션으로 보고 보내지 않게 되기 때문이다
+        // 바꾸면 프로세스가 없는 세션으로 보고 보내지 않게 되기 때문이다. 앞 세션의 `prompt_lock`을 쥔 채 잡는다: 다른 세션의 질문 잠금을
+        // 잡지 않는다는 규칙의 예외 하나다 (새 세션은 아직 목록에 없어 다른 쪽이 거꾸로 기다릴 수 없다, `hub.rs` 머리 주석 잠금 차례)
         let _new_prompt = new.prompt_lock.lock().unwrap();
         // 앞 세션이 아직 목록에 있고 지우는 중이 아닐 때만 프로세스를 넘기고 새 세션을 목록에 넣는다 (한 잠금 안에서). 그사이 앞 세션을
         // 지웠거나 지우기를 받았으면 가르지 않는다: 프로세스는 앞 세션에 남아 지우기가 끝낸다

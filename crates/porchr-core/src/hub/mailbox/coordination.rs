@@ -1,6 +1,7 @@
 //! 조율 서브시스템: 보낸 세션마다의 잦기 제한 기록과 sub 띄우기 차례, 그 잠금. Hub의 우편함 코드(`hub/mailbox.rs`)는 이 struct의 메서드로만
 //! 본다·바꾼다. 잠금: 잦기 기록은 짧게 쥐고 쥔 채 다른 잠금을 잡지 않는다. sub 띄우기 차례([`Coordination::one_spawn`])는 상한을 세고
-//! 만들기까지 쥔다 (그동안 세션 목록·부모의 잠금을 잡는다)
+//! 만들어 첫 글을 전하기까지(실패하면 지우기까지) 쥔다: 그동안 세션 목록·부모·새 sub의 잠금을 잡고, 다른 sub 띄우기는 기다린다.
+//! 차례 전체는 `hub.rs` 머리 주석
 
 use super::{RATE_MAX, RATE_WINDOW_MS};
 use std::collections::{HashMap, VecDeque};

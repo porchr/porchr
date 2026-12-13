@@ -1,13 +1,14 @@
 //! 흐름 서브시스템: 흐름 파일들과 넘기기의 상태, 그 잠금. Hub의 흐름 코드(`hub/flow.rs`)는 이 struct의 메서드로만 본다·바꾼다.
 //!
-//! 잠금: 여기 잠금은 모두 짧게 쥔다. 흐름 잠금([`FlowSystem::flows`])을 쥔 채 세션의 `prompt_lock`·우편함·세션 목록을 잡지 않는다.
-//! 흐름 잠금 안에서 끝난 넘기기를 적는다([`FlowSystem::settle`]: 흐름 → 끝난 넘기기 차례)
+//! 잠금: 여기 잠금은 모두 짧게 쥔다. 흐름 파일은 닫힘 안에서만 본다·바꾼다 ([`FlowSystem::with`]: 잠금을 돌려주지 않으니 쥔 채 세션의
+//! `prompt_lock`·우편함·세션 목록을 잡는 코드를 쓸 자리가 없다. 값을 돌려받아 잠금을 놓은 뒤에 알린다). 흐름 잠금 안에서 끝난 넘기기를
+//! 적는다 ([`FlowSystem::settle`]: 흐름 → 끝난 넘기기 차례). 차례 전체는 `hub.rs` 머리 주석
 
 use crate::flow::Flows;
 use porchr_proto::rpc::FlowHandoffResult;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 use tokio::sync::futures::Notified;
 use tokio::sync::Notify;
 
@@ -42,9 +43,9 @@ impl FlowSystem {
         }
     }
 
-    /// 흐름 파일들을 쥔다 (짧게: 쥔 채 세션의 잠금·세션 목록을 잡지 않는다)
-    pub(crate) fn flows(&self) -> MutexGuard<'_, Flows> {
-        self.flows.lock().unwrap()
+    /// 흐름 파일들을 잠금 안에서 본다·바꾼다. 닫힘이 돌려준 값만 밖으로 나온다 (닫힘 안에서 세션의 잠금·세션 목록을 잡지 않는다)
+    pub(crate) fn with<R>(&self, f: impl FnOnce(&mut Flows) -> R) -> R {
+        f(&mut self.flows.lock().unwrap())
     }
 
     /// 넘기기를 기다리는 쪽을 깨운다

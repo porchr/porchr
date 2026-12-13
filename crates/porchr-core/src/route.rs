@@ -168,7 +168,9 @@ impl AgentSink for ProcessSink {
             }
             // 사용량 한도로 끝난 턴: 우편함 글로 다음 턴이 열리지 않았으면 한도가 풀리길 기다렸다가 이어 간다.
             // 끝 보고를 받은 부모는 이어 간 턴이 끝나면 다시 보고를 받는다. 한도가 아닌 턴 끝이면 잇달아 센 수를 다시 센다
-            match self.limit.lock().unwrap().take() {
+            // 꺼낸 뒤 놓는다 (match 대상에 두면 match가 끝날 때까지 `limit`을 쥔 채 이어 가기를 정한다)
+            let hit = self.limit.lock().unwrap().take();
+            match hit {
                 Some(hit) => hub.auto_continue_after_turn(&now, hit, parent.as_ref().map(|p| p.id.clone())),
                 None => hub.auto_continue_turn_ok(&now, model_calls, turn_error),
             }

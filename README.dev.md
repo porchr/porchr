@@ -22,7 +22,7 @@
 |---|---|
 | `porchr-proto` | 공개 계약: 메시지·이벤트 타입 (ACP v1 모양 + porchr 확장), 프로토콜 버전 |
 | `porchr-client` | JSON-RPC 클라이언트(CLI는 `client`, UI는 `mux`), 파일 위치, 글 언어(`lang`), 버전 확인 (`Compat`). porchr CLI와 porchr-ui가 같이 쓴다 |
-| `porchr-core` | 세션, 허브, RPC 서버, JSONL 이벤트 저장, 경계 trait (`AgentAdapter`, `Index`·`SearchIndex`), porchr MCP 서버(`mcp.rs`, `porchr mcp`), 캔버스(`canvas.rs`: 에이전트가 쓴 캔버스 알리기), 검색(`search.rs`: 검색어 풀기, 메시지로 묶기, 앞뒤 글), 세션 우편함(`inbox.rs`, `hub/mailbox.rs`), 흐름(`flow.rs`, `hub/flow.rs`), 사용량 한도 자동 이어 가기(`hub/autocontinue.rs`), 이어받기·fork(`hub/agent.rs`, 규칙은 `domain/`), 구독 사용량(`usage.rs`) |
+| `porchr-core` | 세션, 허브, RPC 서버, JSONL 이벤트 저장, 경계 trait (`AgentAdapter`, `Index`·`SearchIndex`), porchr MCP 서버(`mcp.rs`, `porchr mcp`), 캔버스(`canvas.rs`: 에이전트가 쓴 캔버스 알리기), 검색(`search.rs`: 검색어 풀기, 메시지로 묶기, 앞뒤 글), 세션 우편함(`inbox.rs`, `hub/mailbox.rs`), 흐름(`flow.rs`, `hub/flow.rs`), 사용량 한도 자동 이어 가기(`hub/autocontinue.rs`), 이어받기·fork(`hub/agent.rs`, 규칙은 `domain/`), 구독 사용량(`usage.rs`), 코어 수명(`hub/lifecycle.rs`: porchr-ui 연결·drain, `awake.rs`: 턴이 도는 동안 잠자기 막기), 휴지통(`hub/trash.rs`) |
 | `porchr-claude` | Claude Code 어댑터 (stream-json), Claude Code 기록 읽기 (`history.rs`, 읽기만) |
 | `porchr-index-sqlite` | 다시 만들 수 있는 색인 (SQLite): 세션 목록·체크포인트, 검색(FTS5 `trigram`) |
 | `porchr` | 바이너리: `porchr daemon`과 CLI |
@@ -35,7 +35,7 @@
 |---|---|---|
 | RPC·MCP 서버 | `rpc.rs`·`mcp.rs` | RPC 서버(`rpc.rs`)는 요청을 받아 Hub를 부르고, 오류의 글을 읽는 쪽의 언어로 만든다 (아래 "오류"). porchr MCP 서버(`mcp.rs`, 따로 뜨는 `porchr mcp`)는 에이전트의 도구 호출을 RPC 요청으로 바꾼다 |
 | Hub | `hub.rs`와 `hub/`의 `impl Hub` | 세션 목록과 그 잠금 안에서 보고 바꿔야 하는 것(지우는 중 표시 ↔ sub 만들기·`/clear` 가르기·흐름 넘기기), 세션·서브시스템·어댑터 사이를 부르는 길 |
-| 서브시스템 | `hub/<기능>/<이름>.rs` | 자기 상태와 잠금을 가진 struct. 흐름 `FlowSystem`(`hub/flow/system.rs`), 조율 `Coordination`(`hub/mailbox/coordination.rs`), 지우기 `Deletion`(`hub/delete/deletion.rs`), 정리 `Maintenance`(`hub/maintenance/state.rs`). 필드는 한 단계 안쪽 모듈에 있어 `impl Hub`도 메서드로만 쓴다 |
+| 서브시스템 | `hub/<기능>/<이름>.rs` | 자기 상태와 잠금을 가진 struct. 흐름 `FlowSystem`(`hub/flow/system.rs`), 조율 `Coordination`(`hub/mailbox/coordination.rs`), 지우기 `Deletion`(`hub/delete/deletion.rs`), 정리 `Maintenance`(`hub/maintenance/state.rs`), 수명 `Lifecycle`(`hub/lifecycle/state.rs`: porchr-ui 연결 수·drain). 필드는 한 단계 안쪽 모듈에 있어 `impl Hub`도 메서드로만 쓴다 |
 | 세션 | `session.rs` | 한 세션의 기록·상태·프로세스 |
 | domain | `domain/` | 파일·잠금·프로세스·tokio·시계·번역 글을 모르는 세션 규칙. Hub가 사실을 모아 묻고 돌려받은 결정대로 한다 |
 
@@ -119,6 +119,14 @@ PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션�
 - 승인한 넘기기는 `route.rs`의 턴 끝(과 프로세스 끝)에서 `Hub::flow_after_turn`이 다음 단계를 띄운다. 첫 글은 우편함의 전달 길로 (종류 `handoff`, 틀은 `inbox::handoff_frame`). 코어가 뜰 때는 `Hub::resume_flows`가 우편함 전하기보다 먼저
 - RPC: `flow.list` `flow.get` `flow.handoff` `flow.wait`, 알림 `flows.changed` `flows.removed`
 
+## 코어 수명 (porchr#58·#59)
+
+- porchr-ui가 코어를 찾지 못해 띄우면 `porchr daemon --started-by porchr-ui` (`porchr-client` `MuxClient`, 숨은 인자). 코어는 `core.hello`의 `client`가 `rpc::UI_CLIENT`인 연결을 porchr-ui로 센다 (`hub::UiConn`, 연결이 닫히면 뺀다). 상태는 서브시스템 `Lifecycle`(`hub/lifecycle/state.rs`)
+- porchr-ui가 띄운 코어에서 마지막 porchr-ui 연결이 떨어지면 그때 설정 `[core] on_ui_quit`을 읽는다 (`hub/lifecycle.rs`, 읽지 못하면 기본 drain): `keep`은 기록만, `drain`·`stop`은 drain을 시작한다 (`stop`은 porchr-ui가 닫기 전에 `core.shutdown`을 부르니, 여기 오는 것은 그 전에 끊긴 때다). 사용자가 띄운 코어는 아무것도 하지 않는다
+- 수명 감시(`Hub::spawn_lifecycle_watch`): 1초마다·세션이 바뀔 때·drain을 시작할 때 깨어 `Hub::work`(도는 턴·답을 기다리는 턴·drain이 기다릴 일: 답을 기다리지 않는 도는 턴, 다음 단계를 띄우는 중인 넘기기 `FlowSystem::starting_any`)를 본다. drain 중이면 기다릴 일이 `DRAIN_QUIET`(2초) 동안 없을 때 코어를 끈다 (턴 끝 → 우편함 글·흐름 다음 단계로 새 턴이 열리는 사이를 넘기지 않게). 그사이 porchr-ui가 붙으면 `Lifecycle::attach`가 drain을 그만둔다
+- 잠자기 막기 (`awake.rs`): 같은 감시가 턴 중인 세션이 있고 `[core] prevent_idle_sleep`(1초마다 다시 읽는다)이면 macOS 전원 단언 `PreventUserIdleSystemSleep`("porchr: an agent turn is running")을 쥐고 없으면 놓는다. 단언은 프로세스가 끝나면 macOS가 거둔다. 다른 OS는 아무것도 하지 않는다
+- RPC: `core.on_ui_quit` (부른 연결이 porchr-ui면 그것이 닫힐 때, 아니면 마지막 porchr-ui가 닫힐 때 할 일 `drain`·`stop`·`keep`·`none`과 도는 턴·답을 기다리는 턴·`busy`·`startedByUi`·`uiClients`·`draining`. porchr-ui의 닫기와 `porchr status`가 부른다). e2e `tests/e2e_fake.sh`가 drain·다시 붙으면 그만·keep·stop인데 끊김·사용자가 띄운 코어와 `pmset -g assertions`를 본다
+
 ## 세션 이름·트리 차례
 
 - 이름: `session.json`에 자동 이름 `title`(에이전트 CLI의 제목, 출처 `titleSource`)과 사용자가 바꾼 이름 `userTitle`을 따로 둔다. 사용자 이름이 늘 이기고, 지우면 자동 이름으로 돌아간다 (자동 이름이 없으면 이름 없음: 화면은 세션 id). 목록의 `title`·`titleSource`는 `Session::info`가 고른다. 첫 질문은 이름이 되지 않는다 (그전 세션은 첫 질문의 앞부분이 출처 `prompt`로 남아 있을 수 있다). `/clear` 새 세션은 사용자 이름을 이어받지 않는다
@@ -148,6 +156,7 @@ PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션�
 - 가짜 claude는 `PORCHR_FAKE_HISTORY`일 때만 기록을 읽고 쓴다 (`$CLAUDE_CONFIG_DIR`, 없으면 `$HOME/.claude`): 첫 글부터 기록, fork는 앞 대화를 베낀다, 없는 대화를 `--resume`하면 진짜처럼 바로 끝난다, `sessions/<pid>.json`, `export_conversation`. **e2e는 `HOME`과 `CLAUDE_CONFIG_DIR`를 시험 임시 폴더(`$TMPDIR`) 아래 빈 폴더로 둔다**: 코어는 그 자리를 읽으니, 가짜 claude로 코어를 띄우는 다른 시험(porchr-ui `ui_tmux.sh` 등)도 `HOME`을 빈 임시 폴더로 줘야 사용자의 진짜 `~/.claude`를 읽지 않는다 (진짜 기록 폴더가 읽히면 가짜 세션의 대화가 "없음"이라 이어 가기가 `AGENT_SESSION_MISSING`으로 막힌다)
 - "하나에만"의 스냅숏(`Hub::holdings`)은 목록의 세션과 목록에 없지만 porchr 프로세스가 아직 붙은 세션이다. 지우는 중인 세션(목록에 `deleting`으로 남는다)은 가진 세션이 아니라 지우는 세션으로 센다: 다 지울 때까지 그 대화를 이어받지 않는다(`SESSION_DELETING`), 그 claude가 아직 떠 있으면 다른 세션도 띄우지 않는다. 띄우기 문이 막은 같은 까닭은 세션에 한 번만 (`Session::note_launch_block`), 우편함·이어 가기는 그 까닭을 또 남기지 않는다
 - 세션 지우기 (porchr#25): `Hub::delete`가 세션 목록 잠금 안에서 지우는 중(`Session::deleting`)으로 표시하고 `session.json`에 적은 뒤 답한다. 뒤 작업이 질문 잠금을 기다렸다가 턴을 멈추고 프로세스를 닫고(`DELETE_CLOSE_AT_ONCE`개씩 같이) 휴지통으로 옮기고 색인을 지운 뒤(`spawn_blocking`) 목록에서 빼고 `sessions.removed`. 지우는 세션은 목록에 남으니 "받을 수 있는 세션인가"는 `hub::live_in`(목록 잠금 안)·`Hub::check_live`(질문 잠금 안, `SESSION_NOT_FOUND`/`SESSION_DELETING`)로 본다. `session.json`에 `deleting`이 남은 세션은 다음 코어가 `Hub::resume_deletes`로 마저 지운다
+- 휴지통 (porchr#60): `hub/trash.rs`가 목록·크기(`trash.list`, 지운 때는 지울 때 남긴 `deleted.json`), 되살리기(`trash.restore`: 코어를 켠 채로 세션 목록 잠금 안에서 같은 세션 id를 보고 `sessions/<id>`로 옮긴 뒤 세션을 열어 목록에 넣는다, 부모가 목록에 없거나 sub·지우는 중이면 main으로, 열지 못하면 휴지통으로 되돌린다), 비우기(`trash.empty`: 항목 하나나 전부, 지우지 못한 것은 `failed`)를 맡는다. 항목은 폴더 이름이나 겹치지 않는 앞부분(4글자 이상). 파일 일은 블로킹이라 RPC 서버가 `spawn_blocking`으로 부른다. 오류 `TRASH_NOT_FOUND`·`TRASH_RESTORE_TAKEN`(앞부분이 여럿에 맞으면 `SESSION_AMBIGUOUS`). CLI `porchr trash [--json]`, `porchr trash restore <항목>`, `porchr trash empty <항목>|--all`
 - RPC: `agent_session.list` `session.adopt`(기록을 못 읽으면 id + `cwd`. 앞 대화를 받은 뒤 답한다: 30초(`EXPORT_WAIT`)까지 기다리고 못 받으면 `prior_conversation`의 `error`, 이어받기는 한 번에 하나씩) `session.fork`(띄우지 않고 바로 답한다), 오류 `AGENT_SESSION_NOT_FOUND`·`MISSING`·`TAKEN`·`OPEN`. CLI `porchr agent-sessions`, `porchr new --agent-session <id|이름> [--fork] [--cwd 폴더]`(taken 3, open_elsewhere 4), `porchr fork`
 
 ## 구독 사용량·모델 표시 이름

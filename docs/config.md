@@ -22,7 +22,7 @@ porchr only reads them. It never creates or rewrites them, and neither does the 
 
 - `XDG_STATE_HOME` and `XDG_RUNTIME_DIR` are not read. Without `TMPDIR` (common on Linux) the socket is `/tmp/porchr/core.sock`.
 - The socket's folder is made `0700` and the socket `0600`: only your user can connect.
-- The core runs in the background. The first porchr command that needs it (`porchr ui`, `porchr new`, …) starts it, and the core keeps that command's environment. Use the same variables for every porchr command. After changing them, run `porchr stop` (when no turn is running) and start again.
+- The core runs in the background. The first porchr command that needs it (`porchr ui`, `porchr new`, …) starts it, and the core keeps that command's environment. Use the same variables for every porchr command. After changing them, run `porchr stop` (when no turn is running) and start again. What a core porchr-ui started does when the last porchr-ui closes is [`[core] on_ui_quit`](#core).
 
 In the state folder:
 
@@ -33,7 +33,7 @@ In the state folder:
 | `logs/core.log` | Core log. Config file problems the core finds are written here too |
 | `core.lock` | Held by the running core: one core per state folder. A second core with the same state folder, or with another state folder on the same socket (the socket has its own lock, `core.sock.lock`), doesn't start: give it its own `PORCHR_STATE_DIR` and `PORCHR_SOCKET` |
 | `setup.json` | First-run answers: the permission mode for new sessions, and the keymap plugin (only its name; porchr-ui reads it). `porchr setup` shows both, `porchr setup --keymap <name>` sets the keymap plugin |
-| `trash/<id>/` | Deleted sessions (`porchr rm`, deleting in the session tree). To restore one, stop the core and move it back to `sessions/` |
+| `trash/<id>/` | Deleted sessions (`porchr rm`, deleting in the session tree), one folder each (`<id>-<ms>` when the same session was deleted again). `porchr trash` lists them with their size, `porchr trash restore <entry>` restores one while the core runs, `porchr trash empty <entry>` or `--all` deletes them for good ([README](../README.md#quick-start)) |
 | `index.sqlite` | Search index. It can be deleted: `porchr stop`, then `porchr reindex` rebuilds it from the sessions |
 | `commands.json` | Slash command lists remembered per agent and folder (for completion before the first prompt) |
 | `folder-order.json` | The folder order you set in the session tree (`porchr ls` uses it too). Folders not in it follow by name |
@@ -53,7 +53,7 @@ The install script has its own variables (`PORCHR_BIN_DIR`, `PORCHR_RELEASE_URL`
 
 ## config.toml
 
-If the file doesn't exist, every value is its default. The file has one top-level key (`lang`), six tables, and two lists (`[[defaults]]` and `[[pinned]]`, where each `[[…]]` header starts one entry). Each part is read by a different program:
+If the file doesn't exist, every value is its default. The file has one top-level key (`lang`), seven tables, and two lists (`[[defaults]]` and `[[pinned]]`, where each `[[…]]` header starts one entry). Each part is read by a different program:
 
 | Part | Read by | A change applies |
 |---|---|---|
@@ -65,6 +65,8 @@ If the file doesn't exist, every value is its default. The file has one top-leve
 | `[[defaults]]` | core | A main session: when its claude starts for the first time. A sub and a flow's next step: when they are created. About a second later, sessions not started yet show them (in their spec, and as the mode they would start with) |
 | `[[pinned]]` | core | About a second later (porchr-ui's model window follows) |
 | `[canvas] enabled`, `keep` | core | The next time the core starts a claude process. A running process keeps what it started with (`porchr close <session>` ends it) |
+| `[core] on_ui_quit` | core | Read each time the last porchr-ui closes |
+| `[core] prevent_idle_sleep` | core | About a second later |
 | `[store] raw_keep_days` | core | When the core starts, then every hour |
 | `[orchestration]` | core | The next request (send, spawn, a sub's turn end) |
 | `[flow]` | core | The next handoff. The "tools that don't ask" set by `gate`, and the flow steps and the limit in the instructions: the next time the core starts a claude process |
@@ -74,7 +76,7 @@ None of these needs a core restart.
 
 **Mistakes.** Keys are checked:
 
-- **Core** (the top level, `[claude]`, `[[defaults]]`, `[[pinned]]`, `[canvas]`, `[store]`, `[orchestration]`, `[flow]`): an unknown key (a typo, or a porchr-ui key outside `[ui]`), a value of the wrong type, a `[[defaults]]` entry without `agent` or with a relative `path`, or a `[[pinned]]` entry without `name` or `agent` means the core can't read the file. Until you fix it, new sessions can't be created (`porchr new`, and `porchr ui` without a session id, stop with the error), a session whose permission mode isn't decided yet doesn't start claude, and other sessions start claude with the `[claude]` defaults (a session whose model and effort aren't decided yet starts without `--model` and `--effort` and stays undecided: after the fix, the next launch decides them from the config file). `[canvas] keep` is left out (the canvas part of the instructions stays), the `[[pinned]]` list is empty, and raw logs aren't deleted (noted only in `logs/core.log`).
+- **Core** (the top level, `[claude]`, `[[defaults]]`, `[[pinned]]`, `[canvas]`, `[core]`, `[store]`, `[orchestration]`, `[flow]`): an unknown key (a typo, or a porchr-ui key outside `[ui]`), a value of the wrong type, a `[[defaults]]` entry without `agent` or with a relative `path`, or a `[[pinned]]` entry without `name` or `agent` means the core can't read the file. Until you fix it, new sessions can't be created (`porchr new`, and `porchr ui` without a session id, stop with the error), a session whose permission mode isn't decided yet doesn't start claude, and other sessions start claude with the `[claude]` defaults (a session whose model and effort aren't decided yet starts without `--model` and `--effort` and stays undecided: after the fix, the next launch decides them from the config file). `[canvas] keep` is left out (the canvas part of the instructions stays), the `[[pinned]]` list is empty, `[core]` uses its defaults, and raw logs aren't deleted (noted only in `logs/core.log`).
 - **porchr-ui** (`[ui]`): an unknown key or a value of the wrong type in `[ui]` means porchr-ui can't read `[ui]`. It shows a warning and uses the defaults for all of `[ui]`. A value it doesn't know (for example `notify = "loud"`) gives a warning, and that setting uses its defaults (the three `notify*` keys count as one setting).
 - **`lang`**: a value other than `"en"` or `"ko"` runs in English with a warning (the CLI prints it, porchr-ui shows it, the core writes it in `logs/core.log`).
 
@@ -236,6 +238,28 @@ Canvases are Markdown files the agent writes in your project when you ask (an is
 - An entry takes only `name` and `desc`. Any other key is an unknown key (see Mistakes above).
 - Claude Code (2.1.335) cuts porchr's MCP instructions after 4,096 characters, and a main's instructions without `keep` are already close to it: a long `keep` gets its end cut. The core log says so when a claude starts.
 - `[board]` (the context board's settings in earlier versions) is no longer accepted: delete it.
+
+### [core]
+
+The core's lifetime: what a core porchr-ui started does when the last porchr-ui closes, and keeping macOS awake while turns run.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `on_ui_quit` | `"drain"`, `"stop"`, `"keep"` | `"drain"` | When the last porchr-ui attached to a core porchr-ui started closes. `drain`: the core finishes its work in progress, then stops by itself. `stop`: porchr-ui stops the core too (if a turn is running, it asks first). `keep`: the core keeps running (as in earlier versions). Read each time the last porchr-ui closes |
+| `prevent_idle_sleep` | bool | `true` | While a turn runs (one waiting for your answer too), keep macOS from going to sleep when idle (idle sleep). `false` turns it off. A change applies about a second later |
+
+```toml
+[core]
+on_ui_quit = "keep"
+prevent_idle_sleep = false
+```
+
+- **Which core:** only a core porchr-ui started (porchr-ui, opened directly or with `porchr ui`, starts one when no core runs), and only when the last porchr-ui attached to it closes. While another porchr-ui is attached, nothing happens. A core you started yourself (`porchr daemon`) or a CLI command started (`porchr new`, …) doesn't follow `on_ui_quit` and keeps running until `porchr stop`.
+- **drain:** the work it waits for is turns running that don't wait for your answer, the next step of an approved flow being started, and mailbox messages delivered at a turn's end (the turn they open is work too). When there has been no such work for 2 seconds, the core stops. If a porchr-ui attaches meanwhile, it stops draining and the core stays. It doesn't wait for turns waiting for your answer (a permission request, a question) or for sessions waiting for a usage limit to reset: they stop when the core stops. Their conversations stay and go on next time, but the continue after a usage limit doesn't come back with the next core. Mailbox messages not delivered yet, and an approved handoff whose next step hasn't started, are done when the next core starts.
+- **stop:** if a turn is running (one waiting for your answer too), porchr-ui asks first: that work stops too, and answering no keeps porchr-ui open. If porchr-ui's connection is cut before it stops the core (the terminal closed, a signal), the core does what `drain` does.
+- **After closing:** with `drain` or `keep`, porchr-ui prints in the terminal that the core is still running, how many turns are left, and `porchr stop` to stop it now (with `drain` and no work to wait for, the core stops right away and that line isn't there). `porchr status` shows a core porchr-ui started (how many porchr-ui are attached, what happens when the last one closes) and a core that is draining; `porchr status --json` has `core.startedByUi`, `uiClients`, `draining`.
+- **prevent_idle_sleep:** any core, however it was started. While a session is in a turn, the core holds the power assertion `caffeinate -i` holds (PreventUserIdleSystemSleep), shown in `pmset -g assertions` as "porchr: an agent turn is running". The display still sleeps, and **closing a laptop's lid still puts the Mac to sleep** (except in clamshell mode with an external display and power connected). Other OSes (Linux, …) aren't kept awake yet. When the core ends, macOS drops the assertion.
+- `[core]` is new: an earlier porchr (also a core still running from before an upgrade) doesn't know it and can't read a config file that has it (see Mistakes above).
 
 ### [store]
 
@@ -603,6 +627,12 @@ keep = [
   { name = "decisions", desc = "what we decided together" },
   { name = "f-1/plan" },
 ]
+
+[core]
+# When the last porchr-ui closes, a core porchr-ui started: "drain" (default) finishes its work, then stops; "stop" stops with porchr-ui; "keep" stays
+on_ui_quit = "keep"
+# Keep macOS from idle sleep while turns run (default true)
+prevent_idle_sleep = true
 
 [store]
 # Delete compressed raw log chunks last written more than 90 days ago (default: never)

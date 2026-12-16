@@ -414,6 +414,9 @@ cli.daemon.no_exe:
 cli.daemon.started:
   en: "core started (version %{version}, protocol %{protocol}, pid %{pid}, socket %{socket}, %{sessions} sessions, claude: %{claude})"
   ko: "코어 시작 (버전 %{version}, 프로토콜 %{protocol}, pid %{pid}, 소켓 %{socket}, 세션 %{sessions}개, claude: %{claude})"
+cli.daemon.started_by_ui:
+  en: "started by porchr-ui: when the last porchr-ui closes, [core] on_ui_quit applies"
+  ko: "porchr-ui가 띄운 코어: 마지막 porchr-ui가 닫히면 [core] on_ui_quit을 따른다"
 cli.daemon.ctrl_c:
   en: "received Ctrl+C"
   ko: "Ctrl+C를 받았다"
@@ -441,6 +444,12 @@ cli.status.warning:
 cli.status.sessions:
   en: "sessions: %{n} (%{running} in a turn)"
   ko: "세션: %{n}개 (턴 도는 중 %{running}개)"
+cli.status.started_by_ui:
+  en: "started by porchr-ui (porchr-ui attached: %{n}; when the last one closes: %{then}, [core] on_ui_quit)"
+  ko: "porchr-ui가 띄운 코어 (붙은 porchr-ui %{n}개, 마지막이 닫히면: %{then}, [core] on_ui_quit)"
+cli.status.draining:
+  en: "the last porchr-ui closed: the core stops when its work is done (%{turns} turns running, %{waiting} of them waiting for an answer: those stop with the core). Stop it now: porchr stop"
+  ko: "마지막 porchr-ui가 닫혔다: 하던 일을 마치면 코어가 꺼진다 (도는 턴 %{turns}개, 그 가운데 답을 기다리는 턴 %{waiting}개는 코어가 꺼지며 멈춘다). 지금 끄려면: porchr stop"
 cli.status.off:
   en: "core: not running"
   ko: "코어: 꺼져 있음"

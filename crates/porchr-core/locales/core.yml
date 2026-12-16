@@ -414,6 +414,27 @@ hub.index_remove_failed:
 hub.search_remove_failed:
   en: "session %{id}: could not remove it from the search index (the original is in the trash; it will not show up in results): %{error}"
   ko: "세션 %{id}: 검색 색인에서 지우지 못했다 (원본은 휴지통에 있다. 결과에는 나오지 않는다): %{error}"
+hub.drain_started:
+  en: "the last porchr-ui closed: stopping the core once its work is done (%{turns} turns running, %{waiting} waiting for an answer: not waited for)"
+  ko: "마지막 porchr-ui가 닫혔다: 하던 일을 마치면 코어를 끈다 (도는 턴 %{turns}개, 답을 기다리는 턴 %{waiting}개는 기다리지 않는다)"
+hub.drain_cancelled:
+  en: "a porchr-ui attached: the core keeps running (drain cancelled)"
+  ko: "porchr-ui가 다시 붙었다: 코어를 끄지 않는다 (drain 그만둠)"
+hub.drain_done:
+  en: "the work is done: stopping the core (%{waiting} turns waiting for an answer stop with it)"
+  ko: "하던 일이 끝났다: 코어를 끈다 (답을 기다리던 턴 %{waiting}개는 같이 멈춘다)"
+hub.ui_quit_keep:
+  en: "the last porchr-ui closed: the core keeps running ([core] on_ui_quit = \"keep\")"
+  ko: "마지막 porchr-ui가 닫혔다: 코어를 남긴다 ([core] on_ui_quit = \"keep\")"
+hub.awake_on:
+  en: "preventing idle sleep while turns run (%{turns})"
+  ko: "턴이 도는 동안 잠자기를 막는다 (%{turns}개)"
+hub.awake_off:
+  en: "no turn running: idle sleep allowed again"
+  ko: "도는 턴이 없다: 잠자기 막기를 놓았다"
+hub.awake_failed:
+  en: "could not prevent idle sleep: %{error}"
+  ko: "잠자기를 막지 못했다: %{error}"
 hub.deleted:
   en: "session %{id} deleted → %{path}"
   ko: "세션 %{id} 지움 → %{path}"

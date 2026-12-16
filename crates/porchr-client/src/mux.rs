@@ -7,7 +7,7 @@
 //! - 읽지 못한 줄도 기다리는 쪽에 알린다: id가 읽히는 답은 그 요청을 오류로, 누구의 답인지 모르는 줄(JSON이 아니거나 id가 없는 답)은
 //!   기다리던 요청 모두를 오류로 끝낸다 (그 가운데 하나가 영원히 기다리지 않게)
 
-use crate::conn::connect_stream;
+use crate::conn::connect_stream_as;
 use crate::paths::Paths;
 use anyhow::{anyhow, bail, Context, Result};
 use porchr_proto::rpc::{method, HelloParams, HelloResult, Notification, Request, Response, RpcError, JSONRPC};
@@ -53,9 +53,10 @@ impl std::error::Error for CallError {}
 struct BadLine(String);
 
 impl MuxClient {
-    /// 붙고, 알림을 받는 채널을 같이 준다. 연결이 끊기면 채널이 닫힌다 (recv가 None)
+    /// 붙고, 알림을 받는 채널을 같이 준다. 연결이 끊기면 채널이 닫힌다 (recv가 None). 코어를 띄우면 porchr-ui가 띄운 코어다
+    /// (`porchr daemon --started-by porchr-ui`: 이 클라이언트는 porchr-ui가 쓴다)
     pub async fn connect(paths: &Paths, autostart: bool) -> Result<(Arc<Self>, Notes)> {
-        Ok(Self::over(connect_stream(paths, autostart).await?))
+        Ok(Self::over(connect_stream_as(paths, autostart, Some(porchr_proto::rpc::UI_CLIENT)).await?))
     }
 
     fn over(stream: UnixStream) -> (Arc<Self>, Notes) {

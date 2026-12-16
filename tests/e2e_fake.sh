@@ -3841,5 +3841,152 @@ pass "claude를 찾지 못하면 found false (command는 띄우는 이름 그대
 unset PORCHR_FAKE_VERSION PORCHR_FAKE_EXTRA_MODEL PORCHR_FAKE_PROBE_LOG PORCHR_FAKE_LOGGED_OUT_FILE
 export PORCHR_SOCKET="$SOCKET_BEFORE_AG" PORCHR_STATE_DIR="$STATE_BEFORE_AG" PORCHR_CONFIG="$CONFIG_BEFORE_AG"
 
+# --- 코어 수명 (porchr#58·#59): porchr-ui가 띄운 코어(`porchr daemon --started-by porchr-ui`)에서 마지막 porchr-ui 연결이 닫히면
+#     [core] on_ui_quit대로: drain(기본) 하던 일(답을 기다리지 않는 도는 턴)을 마치면 꺼진다 / 그사이 porchr-ui가 붙으면 그만 / keep 남긴다 /
+#     stop은 porchr-ui가 core.shutdown을 부르기 전에 끊기면 drain처럼. 사용자가 띄운 코어는 그대로. 답을 기다리는 턴은 기다리지 않는다.
+#     core.on_ui_quit(부른 연결 기준), porchr status. 턴이 도는 동안 macOS idle sleep을 막는다 (pmset -g assertions, 끄면 막지 않는다) ---
+"$BIN" stop > /dev/null 2>&1 || true
+STATE_BEFORE_LC="$PORCHR_STATE_DIR" SOCKET_BEFORE_LC="$PORCHR_SOCKET" CONFIG_BEFORE_LC="$PORCHR_CONFIG" FIXTURE_BEFORE_LC="$PORCHR_FAKE_FIXTURE"
+export PORCHR_SOCKET="$TMP/core-lc.sock" PORCHR_STATE_DIR="$TMP/state-lc" PORCHR_CONFIG="$TMP/config-lc.toml"
+export PORCHR_FAKE_SCRIPT_DIR="$TMP/lc-scripts" PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
+mkdir -p "$PORCHR_FAKE_SCRIPT_DIR" "$TMP/lc-work"
+printf "$KO" > "$PORCHR_CONFIG"
+printf '{"sleep": 3, "reply": "느린 턴 끝"}' > "$PORCHR_FAKE_SCRIPT_DIR/lc-work.0.json"
+LC_LOG="$TMP/lc-daemon.out"  # 직접 띄운 데몬은 기록을 표준 출력·에러에
+# porchr-ui 흉내: 붙어 core.hello(porchr-ui)를 하고 core.on_ui_quit을 물어 찍은 뒤 끝날 때까지 붙어 있다 (끝내면 연결이 닫힌다)
+cat > "$TMP/fake_ui.py" <<'PY'
+import json, socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+f = s.makefile("rwb")
+def call(i, m, p):
+    f.write((json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}) + "\n").encode()); f.flush()
+    while True:
+        r = json.loads(f.readline())
+        if r.get("id") == i:
+            return r
+call(1, "core.hello", {"client": "porchr-ui", "version": "0", "protocol": 2})
+print(json.dumps(call(2, "core.on_ui_quit", {}).get("result"), sort_keys=True), flush=True)
+while True:
+    time.sleep(1)
+PY
+ui_up() { python3 -I "$TMP/fake_ui.py" "$PORCHR_SOCKET" > "$TMP/ui-$1.out" 2>&1 & echo $!; }
+# 실패해도 흉내 porchr-ui·직접 띄운 코어가 남지 않게 (흉내는 이 시험 폴더의 fake_ui.py만)
+trap 'pkill -f "$TMP/fake_ui.py" 2>/dev/null || true; cleanup' EXIT
+ui_seen() { wait_for "[ -s \"$TMP/ui-$1.out\" ]"; }
+ui_q() { python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(*[r[k] for k in sys.argv[2:]])' "$TMP/ui-$1.out" "${@:2}"; }
+lc_daemon() { "$BIN" daemon "$@" >> "$TMP/lc-daemon.out" 2>&1 & LC_PID=$!; wait_for '[ -S "$PORCHR_SOCKET" ]' || fail "코어가 뜨지 않았다: $(tail -3 "$TMP/lc-daemon.out")"; }
+alive() { kill -0 "$LC_PID" 2>/dev/null; }
+gone_within() { for _ in $(seq $(( $1 * 10 ))); do alive || return 0; sleep 0.1; done; return 1; }
+q() { rpc core.on_ui_quit '{}' | python3 -I -c 'import json,sys; r=json.load(sys.stdin); print(*[r[k] for k in sys.argv[1:]])' "$@"; }
+awake_listed() { [ "$(pmset -g assertions | grep -F "pid $LC_PID(" | grep -F "porchr: an agent turn is running" | grep -c PreventUserIdleSystemSleep)" -ge 1 ]; }
+lclog() { grep -c "$1" "$LC_LOG" || true; }
+
+# drain: 도는 턴을 마치고 꺼진다. 그동안 잠자기를 막는다
+lc_daemon --started-by porchr-ui
+U1="$(ui_up 1)"; ui_seen 1 || fail "porchr-ui 흉내가 붙지 않았다"
+[ "$(ui_q 1 action startedByUi uiClients draining)" = "drain True 1 False" ] || fail "마지막 porchr-ui가 물으면 drain: $(cat "$TMP/ui-1.out")"
+[ "$(q action startedByUi uiClients)" = "drain True 1" ] || fail "porchr-ui가 아닌 연결은 마지막 porchr-ui가 닫힐 때 할 일: $(rpc core.on_ui_quit '{}')"
+U2="$(ui_up 2)"; ui_seen 2 || fail "둘째 porchr-ui"
+[ "$(ui_q 2 action uiClients)" = "none 2" ] || fail "다른 porchr-ui가 붙어 있으면 none: $(cat "$TMP/ui-2.out")"
+kill "$U2"; wait "$U2" 2>/dev/null || true
+wait_for '[ "$(q uiClients)" = 1 ]' || fail "닫힌 porchr-ui는 세지 않는다"
+grep -q "porchr-ui가 띄운 코어 (붙은 porchr-ui 1개, 마지막이 닫히면: drain" <<<"$("$BIN" status)" || fail "porchr status의 수명 줄: $("$BIN" status)"
+grep -q '"startedByUi":true' <<<"$("$BIN" status --json)" || fail "status --json startedByUi"
+LS1="$("$BIN" new --cwd "$TMP/lc-work")"
+"$BIN" prompt "$LS1" "느린 질문" --wait > "$TMP/lc-turn1.txt" 2>&1 &
+LP=$!
+wait_state "$LS1" running || fail "느린 턴이 돌아야 한다"
+wait_for 'awake_listed' || fail "턴이 도는 동안 잠자기를 막는다: $(pmset -g assertions | grep -i porchr)"
+[ "$(q turns waiting busy)" = "1 0 True" ] || fail "도는 턴 하나, busy: $(rpc core.on_ui_quit '{}')"
+kill "$U1"; wait "$U1" 2>/dev/null || true
+wait_for '[ "$(lclog "마지막 porchr-ui가 닫혔다: 하던 일을 마치면 코어를 끈다 (도는 턴 1개")" = 1 ]' || fail "drain 시작 기록: $(tail -5 "$LC_LOG")"
+alive || fail "도는 턴이 있으면 꺼지지 않는다"
+[ "$(q draining)" = True ] || fail "drain 중"
+grep -q "하던 일을 마치면 코어가 꺼진다" <<<"$("$BIN" status)" || fail "porchr status의 drain 줄: $("$BIN" status)"
+wait "$LP" || fail "느린 턴이 끝나야 한다: $(cat "$TMP/lc-turn1.txt")"
+grep -q "느린 턴 끝" "$TMP/lc-turn1.txt" || fail "턴은 끝까지 돌았다: $(cat "$TMP/lc-turn1.txt")"
+gone_within 6 || fail "하던 일이 끝나면 코어가 스스로 꺼진다"
+[ "$(lclog "하던 일이 끝났다: 코어를 끈다")" = 1 ] || fail "drain 끝 기록: $(tail -5 "$LC_LOG")"
+[ -S "$PORCHR_SOCKET" ] && fail "꺼진 코어는 소켓을 지운다"
+grep -qF "pid $LC_PID(" <<<"$(pmset -g assertions)" && fail "꺼진 코어의 잠자기 막기가 남았다"
+pass "drain: 마지막 porchr-ui가 닫혀도 도는 턴을 마치고 스스로 꺼진다, 다른 porchr-ui가 붙어 있으면 none, core.on_ui_quit·porchr status, 턴이 도는 동안 잠자기를 막는다"
+
+# 그사이 porchr-ui가 다시 붙으면 drain을 그만둔다. 턴이 끝나면 잠자기 막기를 놓는다
+lc_daemon --started-by porchr-ui
+U1="$(ui_up 3)"; ui_seen 3 || fail "porchr-ui 흉내"
+"$BIN" prompt "$LS1" "또 느린 질문" --wait > "$TMP/lc-turn2.txt" 2>&1 &
+LP=$!
+wait_state "$LS1" running || fail "느린 턴"
+kill "$U1"; wait "$U1" 2>/dev/null || true
+wait_for '[ "$(q draining)" = True ]' || fail "drain 시작"
+U2="$(ui_up 4)"; ui_seen 4 || fail "다시 붙기"
+[ "$(ui_q 4 draining action)" = "False drain" ] || fail "다시 붙으면 drain을 그만둔다: $(cat "$TMP/ui-4.out")"
+wait "$LP" || fail "턴이 끝나야 한다"
+wait_for '! awake_listed' || fail "턴이 끝나면 잠자기 막기를 놓는다"
+sleep 3
+alive || fail "drain을 그만둔 코어는 남는다"
+[ "$(lclog "porchr-ui가 다시 붙었다: 코어를 끄지 않는다")" -ge 1 ] || fail "그만둔 기록"
+kill "$U2"; wait "$U2" 2>/dev/null || true
+gone_within 6 || fail "하던 일이 없으면 마지막 porchr-ui가 닫힌 뒤 곧 꺼진다"
+pass "drain 중 porchr-ui가 다시 붙으면 그만두고, 다시 닫히면 하던 일이 없어 곧 꺼진다, 턴이 끝나면 잠자기 막기를 놓는다"
+
+# 답을 기다리는 턴은 기다리지 않는다 (코어가 꺼지며 멈춘다)
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/permission_stdio.jsonl"
+rm -f "$PORCHR_FAKE_SCRIPT_DIR/lc-work.0.json"
+lc_daemon --started-by porchr-ui
+U1="$(ui_up 5)"; ui_seen 5 || fail "porchr-ui 흉내"
+LS2="$("$BIN" new --cwd "$TMP/lc-work")"
+"$BIN" prompt "$LS2" "target.txt를 allowed로 바꿔줘" --wait > "$TMP/lc-perm.txt" 2>&1 &
+LP=$!
+wait_state "$LS2" awaiting_permission || fail "권한 요청을 기다려야 한다"
+[ "$(q turns waiting busy)" = "1 1 False" ] || fail "답을 기다리는 턴은 busy가 아니다: $(rpc core.on_ui_quit '{}')"
+wait_for 'awake_listed' || fail "답을 기다리는 턴도 잠자기를 막는다"
+kill "$U1"; wait "$U1" 2>/dev/null || true
+gone_within 6 || fail "답을 기다리는 턴만 남으면 꺼진다"
+wait "$LP" 2>/dev/null || true
+grep -q "답을 기다리던 턴 1개는 같이 멈춘다" "$LC_LOG" || fail "멈춘 턴 수 기록: $(tail -3 "$LC_LOG")"
+pass "drain은 사용자의 답을 기다리는 턴을 기다리지 않는다 (잠자기 막기는 그 턴에도)"
+
+# keep: 남긴다. stop: core.shutdown 없이 끊기면 drain처럼. 잠자기 막기를 끄면 막지 않는다
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
+printf "${KO}[core]\non_ui_quit = \"keep\"\nprevent_idle_sleep = false\n" > "$PORCHR_CONFIG"
+printf '{"sleep": 2, "reply": "느린 턴 끝"}' > "$PORCHR_FAKE_SCRIPT_DIR/lc-work.0.json"
+lc_daemon --started-by porchr-ui
+U1="$(ui_up 6)"; ui_seen 6 || fail "porchr-ui 흉내"
+[ "$(ui_q 6 action)" = keep ] || fail "keep: $(cat "$TMP/ui-6.out")"
+"$BIN" prompt "$LS1" "느린 질문 셋" --wait > /dev/null 2>&1 &
+LP=$!
+wait_state "$LS1" running || fail "느린 턴"
+sleep 1.5
+awake_listed && fail "prevent_idle_sleep = false면 막지 않는다"
+wait "$LP" || true
+kill "$U1"; wait "$U1" 2>/dev/null || true
+wait_for '[ "$(lclog "코어를 남긴다")" = 1 ]' || fail "keep 기록"
+sleep 3
+alive || fail "keep이면 코어가 남는다"
+printf "${KO}[core]\non_ui_quit = \"stop\"\n" > "$PORCHR_CONFIG"
+U1="$(ui_up 7)"; ui_seen 7 || fail "porchr-ui 흉내"
+[ "$(ui_q 7 action)" = stop ] || fail "stop: $(cat "$TMP/ui-7.out")"
+kill "$U1"; wait "$U1" 2>/dev/null || true
+gone_within 6 || fail "stop인데 core.shutdown 없이 끊기면 drain처럼 (하던 일이 없으니 곧 꺼진다)"
+pass "keep이면 코어를 남긴다, stop인데 porchr-ui가 끄기 전에 끊기면 drain처럼, prevent_idle_sleep = false면 잠자기를 막지 않는다"
+
+# 사용자가 띄운 코어(--started-by 없이, CLI가 띄운 코어도)는 porchr-ui가 닫혀도 그대로
+printf "$KO" > "$PORCHR_CONFIG"
+lc_daemon
+U1="$(ui_up 8)"; ui_seen 8 || fail "porchr-ui 흉내"
+[ "$(ui_q 8 action startedByUi)" = "none False" ] || fail "사용자가 띄운 코어: $(cat "$TMP/ui-8.out")"
+kill "$U1"; wait "$U1" 2>/dev/null || true
+sleep 3
+alive || fail "사용자가 띄운 코어는 남는다"
+grep -q "porchr-ui가 띄운 코어" <<<"$("$BIN" status)" && fail "사용자가 띄운 코어에는 수명 줄이 없다"
+"$BIN" stop > /dev/null
+gone_within 6 || fail "porchr stop"
+pass "사용자가 띄운 코어는 porchr-ui가 닫혀도 그대로 (core.on_ui_quit none, startedByUi false)"
+rm -rf "$PORCHR_FAKE_SCRIPT_DIR"
+unset PORCHR_FAKE_SCRIPT_DIR
+trap cleanup EXIT
+export PORCHR_SOCKET="$SOCKET_BEFORE_LC" PORCHR_STATE_DIR="$STATE_BEFORE_LC" PORCHR_CONFIG="$CONFIG_BEFORE_LC" PORCHR_FAKE_FIXTURE="$FIXTURE_BEFORE_LC"
+
 E2E_PASSED=1
 echo "PASS"

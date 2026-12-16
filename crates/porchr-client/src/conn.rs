@@ -11,12 +11,18 @@ use std::time::Duration;
 use tokio::net::UnixStream;
 
 pub async fn connect_stream(paths: &Paths, autostart: bool) -> Result<UnixStream> {
+    connect_stream_as(paths, autostart, None).await
+}
+
+/// [`connect_stream`]. 코어를 띄우면 `started_by`를 알린다 (`porchr daemon --started-by <이름>`: porchr-ui가 띄운 코어는 마지막 porchr-ui가
+/// 닫힐 때 설정 `[core] on_ui_quit`을 따른다)
+pub async fn connect_stream_as(paths: &Paths, autostart: bool, started_by: Option<&str>) -> Result<UnixStream> {
     match UnixStream::connect(&paths.socket).await {
         Ok(s) => return Ok(s),
         Err(e) if !autostart => bail!("{}", t!("conn.core_off", socket = paths.socket.display(), error = e)),
         Err(_) => {}
     }
-    start_daemon(paths)?;
+    start_daemon(paths, started_by)?;
     for _ in 0..100 {
         tokio::time::sleep(Duration::from_millis(50)).await;
         if let Ok(s) = UnixStream::connect(&paths.socket).await {
@@ -48,11 +54,15 @@ pub fn sibling_or_path(name: &str) -> PathBuf {
 }
 
 /// 터미널과 떨어지게 새 프로세스 그룹을 주고, 출력은 로그 파일로 보낸다
-fn start_daemon(paths: &Paths) -> Result<()> {
+fn start_daemon(paths: &Paths, started_by: Option<&str>) -> Result<()> {
     paths.ensure_dirs()?;
     let log = OpenOptions::new().create(true).append(true).open(paths.log_file())?;
-    std::process::Command::new(porchr_bin())
-        .arg("daemon")
+    let mut cmd = std::process::Command::new(porchr_bin());
+    cmd.arg("daemon");
+    if let Some(by) = started_by {
+        cmd.args(["--started-by", by]);
+    }
+    cmd
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)

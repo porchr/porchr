@@ -77,7 +77,11 @@ struct Cli {
 enum Cmd {
     // 코어 데몬을 포그라운드로 띄운다 (다른 명령은 코어가 없으면 알아서 띄운다)
     #[command(about = t!("help.daemon").into_owned())]
-    Daemon,
+    Daemon {
+        // 이 코어를 띄운 클라이언트 (porchr-ui가 코어를 찾지 못해 띄울 때 `porchr-ui`): 그러면 마지막 porchr-ui가 닫힐 때 설정 [core] on_ui_quit을 따른다
+        #[arg(long, hide = true, value_name = "CLIENT")]
+        started_by: Option<String>,
+    },
     // 코어가 돌고 있는지 본다
     #[command(about = t!("help.status").into_owned())]
     Status {
@@ -417,10 +421,10 @@ async fn main() {
         }
     };
     // 데몬은 코어가 설정 파일을 읽을 때 기록에 남기고, MCP 서버의 말은 모두 Claude에게 간다
-    if let Some(w) = lang_warning.filter(|_| !matches!(cli.cmd, Cmd::Daemon | Cmd::Mcp { .. })) {
+    if let Some(w) = lang_warning.filter(|_| !matches!(cli.cmd, Cmd::Daemon { .. } | Cmd::Mcp { .. })) {
         eprintln!("porchr: {w}");
     }
-    if !matches!(cli.cmd, Cmd::Daemon | Cmd::Mcp { .. }) {
+    if !matches!(cli.cmd, Cmd::Daemon { .. } | Cmd::Mcp { .. }) {
         // CLI 명령은 `| head`, `| grep -q`처럼 파이프가 먼저 닫혀도 panic 없이 조용히 끝난다.
         // 데몬은 그대로 둔다 (Rust 기본값: SIGPIPE 무시). 소켓 쓰기 오류로 죽으면 안 된다
         unsafe {
@@ -453,7 +457,7 @@ async fn run(cli: Cli) -> Result<()> {
     let paths = Paths::from_env()?;
     match cli.cmd {
         Cmd::Mcp { .. } => unreachable!("위에서 다뤘다"),
-        Cmd::Daemon => run_daemon(paths).await,
+        Cmd::Daemon { started_by } => run_daemon(paths, started_by.as_deref() == Some(porchr_proto::rpc::UI_CLIENT)).await,
         Cmd::Status { json } => cmd_status(&paths, json).await,
         Cmd::Stop => cmd_stop(&paths).await,
         Cmd::New { agent_session: Some(key), agent, permission_mode, fork, cwd, model, effort, .. } => {
@@ -666,7 +670,7 @@ fn open_index(paths: &Paths) -> Arc<dyn Index> {
     }
 }
 
-async fn run_daemon(paths: Paths) -> Result<()> {
+async fn run_daemon(paths: Paths, started_by_ui: bool) -> Result<()> {
     paths.ensure_dirs()?;
     let lock = OpenOptions::new().create(true).truncate(false).write(true).open(paths.lock_file())?;
     if lock.try_lock().is_err() {
@@ -678,7 +682,7 @@ async fn run_daemon(paths: Paths) -> Result<()> {
     fs::set_permissions(&paths.socket, fs::Permissions::from_mode(0o600))?;
     // 여기부터 코어 기록(panic 글도)은 뒤 스레드가 쓴다: 띄운 터미널이 받지 않아도 코어가 멈추지 않는다
     porchr_core::log::use_background_writer();
-    let served = serve_daemon(&paths, listener).await;
+    let served = serve_daemon(&paths, listener, started_by_ui).await;
     // 끝내는 차례: 기록을 비우고 → 소켓을 지우고 → 바로 잠금을 놓는다 (`porchr stop`은 소켓이 없어지면 끝난 것으로
     // 보고, 곧이어 뜨는 코어가 잠금에 막히지 않게). 오류로 끝나도 같은 차례로, 오류 글도 뒤 스레드로 (그 자리에서 쓰면 막힌 터미널에
     // 잠금을 쥔 채 멈출 수 있다)
@@ -696,7 +700,7 @@ async fn run_daemon(paths: Paths) -> Result<()> {
 }
 
 /// 소켓을 연 코어가 하는 일: 허브를 띄우고, 끝 신호까지 받고, 에이전트와 원본 정리를 끝낸다
-async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Result<()> {
+async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener, started_by_ui: bool) -> Result<()> {
     let claude = porchr_claude::ClaudeAdapter::from_env();
     let claude_bin = claude.bin().to_string();
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(claude)];
@@ -709,6 +713,11 @@ async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Resu
         Err(e) => plog!("{}", t!("cli.daemon.no_exe", error = e)),
     }
     hub.spawn_config_watch();
+    // porchr-ui가 띄운 코어: 마지막 porchr-ui가 닫힐 때 [core] on_ui_quit. 턴이 도는 동안 잠자기 막기, drain
+    if started_by_ui {
+        hub.set_started_by_ui();
+    }
+    hub.spawn_lifecycle_watch();
     // 에이전트 CLI 확인 (판·로그인, 목록이 없거나 판이 바뀌었으면 세션 없이 모델 목록): 뒤에서, 기다리지 않는다
     hub.spawn_agent_checks();
     // 지난 코어가 지우다 꺼진 세션을 마저 지운다 (porchr#25). 그 세션에는 우편함 글을 전하지 않는다
@@ -723,6 +732,9 @@ async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Resu
     let (version, protocol, pid) = (env!("CARGO_PKG_VERSION"), porchr_proto::PROTOCOL_VERSION, std::process::id());
     let started = t!("cli.daemon.started", version = version, protocol = protocol, pid = pid, socket = paths.socket.display(), sessions = hub.session_count(), claude = claude_bin);
     plog!("{started}");
+    if started_by_ui {
+        plog!("{}", t!("cli.daemon.started_by_ui"));
+    }
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {
         r = rpc::serve(hub.clone(), listener) => r?,
@@ -796,6 +808,12 @@ async fn cmd_status(paths: &Paths, json: bool) -> Result<()> {
                 println!("{}", t!("cli.status.warning", message = g.message()));
             }
             println!("{}", t!("cli.status.sessions", n = list.len(), running = running));
+            // 옛 코어는 모른다 (줄 없음)
+            if let Ok(q) = c.call_as::<_, porchr_proto::rpc::OnUiQuitResult>(method::CORE_ON_UI_QUIT, json!({})).await {
+                if let Some(line) = status_lifecycle_line(&q) {
+                    println!("{line}");
+                }
+            }
         }
         Err(_) => println!("{}", t!("cli.status.off")),
     }
@@ -832,9 +850,33 @@ async fn cmd_status_json(paths: &Paths) -> Result<()> {
             }
             Err(e) => out["core"]["error"] = json!(format!("{e:#}")),
         }
+        // porchr-ui가 띄운 코어인가·붙은 porchr-ui 수·drain 중인가 (옛 코어는 칸 없음)
+        if let Ok(q) = c.call_as::<_, porchr_proto::rpc::OnUiQuitResult>(method::CORE_ON_UI_QUIT, json!({})).await {
+            out["core"]["startedByUi"] = json!(q.started_by_ui);
+            out["core"]["uiClients"] = json!(q.ui_clients);
+            out["core"]["draining"] = json!(q.draining);
+        }
     }
     println!("{out}");
     Ok(())
+}
+
+/// `porchr status`의 수명 줄: porchr-ui가 띄운 코어면 붙은 porchr-ui 수와 마지막이 닫힐 때 할 일, drain 중이면 그것
+fn status_lifecycle_line(q: &porchr_proto::rpc::OnUiQuitResult) -> Option<String> {
+    use porchr_proto::rpc::UiQuitAction;
+    if q.draining {
+        return Some(t!("cli.status.draining", turns = q.turns, waiting = q.waiting).into_owned());
+    }
+    if !q.started_by_ui {
+        return None;
+    }
+    let then = match q.action {
+        UiQuitAction::Drain => "drain",
+        UiQuitAction::Stop => "stop",
+        UiQuitAction::Keep => "keep",
+        UiQuitAction::Unaffected | UiQuitAction::Unknown => "?",
+    };
+    Some(t!("cli.status.started_by_ui", n = q.ui_clients, then = then).into_owned())
 }
 
 async fn cmd_stop(paths: &Paths) -> Result<()> {

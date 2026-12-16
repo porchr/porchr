@@ -6560,7 +6560,7 @@
       "properties": {
         "action": {
           "$ref": "#/$defs/UiQuitAction",
-          "description": "부른 porchr-ui가 닫히면 코어가 할 일"
+          "description": "부른 porchr-ui가 닫히면 코어가 할 일 (porchr-ui가 아닌 연결이 부르면: 마지막 porchr-ui가 닫힐 때 할 일)"
         },
         "turns": {
           "type": "integer",

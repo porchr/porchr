@@ -97,6 +97,11 @@ impl FlowSystem {
         self.starting.lock().unwrap().remove(handoff_id);
     }
 
+    /// 다음 단계를 띄우는 중인 넘기기가 있다 (drain이 기다린다)
+    pub(crate) fn starting_any(&self) -> bool {
+        !self.starting.lock().unwrap().is_empty()
+    }
+
     /// 이 실행을 띄울 때 사용자의 문이 켜져 있었다
     pub(crate) fn gate_launch(&self, launch_id: &str) {
         self.launch_gates.lock().unwrap().insert(launch_id.to_string());

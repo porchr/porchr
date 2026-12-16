@@ -1544,7 +1544,7 @@ pub struct PromptHistoryItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct OnUiQuitResult {
-    /// 부른 porchr-ui가 닫히면 코어가 할 일
+    /// 부른 porchr-ui가 닫히면 코어가 할 일 (porchr-ui가 아닌 연결이 부르면: 마지막 porchr-ui가 닫힐 때 할 일)
     pub action: UiQuitAction,
     /// 지금 도는 턴 수 (사용자의 답을 기다리는 턴도)
     pub turns: u32,

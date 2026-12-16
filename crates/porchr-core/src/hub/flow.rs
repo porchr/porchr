@@ -945,6 +945,31 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
+    /// 앞 단계가 모드 없이 떴으면 다음 단계도 모드를 정하지 않고 만든다: 처음 띄울 때 흐름 단계로 정한다 (kind = "main" 항목은 맞지 않고,
+    /// 그 뒤에 적은 kind = "flow" 항목은 맞는다). 띄우기 전 보이는 모드도 같다
+    #[tokio::test]
+    async fn an_undecided_flow_step_is_decided_as_a_flow_step() {
+        let (paths, cwd, _, hub) = setup("");
+        let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        hub.prompt(&a, "첫".into(), &user()).unwrap();
+        assert_eq!(a.permission_mode(), (None, None), "모드 없이 떴다");
+        let b = hub.new_step_session(&a, &uuid::Uuid::new_v4().to_string()).unwrap();
+        b.set_flow(Some(("f".into(), 2, "Step 2".into())));
+        hub.sessions.lock().unwrap().insert(b.id.clone(), b.clone());
+        assert!(b.permission_undecided() && b.kind() == crate::config::SessionKind::Flow);
+        let rule = |kind: &str, mode: &str| format!("lang = \"ko\"\n[[defaults]]\nagent = \"claude\"\nkind = \"{kind}\"\npermission_mode = \"{mode}\"\n");
+        std::fs::write(&paths.config, rule("main", "auto")).unwrap();
+        hub.reload_spec_defaults();
+        assert_eq!(b.info().launch_permission_mode, None, "kind = main 항목은 흐름 단계에 맞지 않는다");
+        std::fs::write(&paths.config, rule("flow", "manual")).unwrap();
+        hub.reload_spec_defaults();
+        let manual = Some(porchr_proto::EffectiveMode { mode: "manual".into(), origin: porchr_proto::ValueOrigin::Config });
+        assert_eq!(b.info().launch_permission_mode, manual, "흐름 단계 항목");
+        hub.prompt(&b, "다음".into(), &user()).unwrap();
+        assert_eq!(b.permission_mode(), (Some("manual".into()), Some(porchr_proto::ValueOrigin::Config)), "띄울 때도 같다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
     #[tokio::test]
     async fn approved_handoff_starts_the_next_main_after_the_turn_with_the_report() {
         let (paths, cwd, ad, hub) = setup("");

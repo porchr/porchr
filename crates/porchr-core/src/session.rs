@@ -557,6 +557,9 @@ impl Session {
             tokens: g.meta.tokens.clone(),
             spec: self.agent_spec_of(&g, step),
             launch_permission_mode: self.launch_permission_mode_of(&g, step),
+            turn: None,
+            background_task_count: 0,
+            compactions: g.meta.compactions,
         }
     }
 
@@ -2845,6 +2848,9 @@ mod tests {
             tokens: None,
             tokens_seq: 0,
             tokens_filled: false,
+            compactions: 0,
+            compactions_seq: 0,
+            compactions_filled: false,
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: None,

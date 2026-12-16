@@ -690,6 +690,30 @@ fn claim_socket(path: &std::path::Path) -> Result<std::fs::File> {
     Ok(lock)
 }
 
+/// 잠금을 다른 코어가 쥐었다. 그 코어가 이 소켓의 코어이고(잠금 파일에 적은 소켓이 같고 소켓 파일이 있다) 소켓으로 받지 않으면 끄는 중이다
+/// (소켓을 닫고 에이전트를 닫는 중: drain으로 스스로 꺼지는 코어를 porchr-ui가 곧바로 다시 띄웠다): 잠금을 놓을 때까지 [`PREVIOUS_CORE_WAIT`]만큼
+/// 기다린다. 다른 소켓의 코어(같은 상태 폴더를 다른 `PORCHR_SOCKET`으로), 소켓을 적지 않은 옛 코어, 받거나 1초 안에 답하지 않는 코어면 바로 그만둔다
+async fn wait_previous_core(paths: &Paths, lock: &std::fs::File) -> Result<()> {
+    let holder = fs::read(paths.lock_file()).unwrap_or_default();
+    let same_socket = !holder.is_empty() && holder == paths.socket.as_os_str().as_encoded_bytes() && fs::symlink_metadata(&paths.socket).is_ok();
+    let running = !same_socket || matches!(tokio::time::timeout(Duration::from_secs(1), tokio::net::UnixStream::connect(&paths.socket)).await, Ok(Ok(_)) | Err(_));
+    if running {
+        bail!("{}", t!("cli.daemon.locked", path = paths.lock_file().display()));
+    }
+    eprintln!("porchr: {}", t!("cli.daemon.waiting_previous", path = paths.lock_file().display()));
+    let deadline = std::time::Instant::now() + PREVIOUS_CORE_WAIT;
+    while std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if lock.try_lock().is_ok() {
+            return Ok(());
+        }
+    }
+    bail!("{}", t!("cli.daemon.locked", path = paths.lock_file().display()))
+}
+
+/// 끄는 중인 앞 코어가 잠금을 놓기를 기다리는 가장 긴 때 (에이전트 프로세스를 하나씩 닫는다)
+const PREVIOUS_CORE_WAIT: Duration = Duration::from_secs(60);
+
 /// 색인을 연다. 열지 못하면 색인 없이 돈다 (느려질 뿐이다)
 fn open_index(paths: &Paths) -> Arc<dyn Index> {
     match porchr_index_sqlite::SqliteIndex::open(&paths.index_db()) {
@@ -705,7 +729,12 @@ async fn run_daemon(paths: Paths, started_by_ui: bool) -> Result<()> {
     paths.ensure_dirs()?;
     let lock = OpenOptions::new().create(true).truncate(false).write(true).open(paths.lock_file())?;
     if lock.try_lock().is_err() {
-        bail!("{}", t!("cli.daemon.locked", path = paths.lock_file().display()));
+        wait_previous_core(&paths, &lock).await?;
+    }
+    // 잠금 파일에 이 코어의 소켓을 적는다: 다음 코어가 "같은 소켓의 코어가 끄는 중"일 때만 기다리게 (`wait_previous_core`)
+    {
+        use std::io::Write;
+        let _ = lock.set_len(0).and_then(|_| (&lock).write_all(paths.socket.as_os_str().as_encoded_bytes()));
     }
     let socket_lock = claim_socket(&paths.socket)?;
     let listener = tokio::net::UnixListener::bind(&paths.socket)

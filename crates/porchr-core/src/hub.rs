@@ -14,7 +14,8 @@
 //! 잠금 차례 (코어의 잠금은 이 차례로만 겹쳐 잡는다. 다른 파일의 잠금 주석은 여기를 가리킨다):
 //! 위 층의 잠금을 쥔 채 아래 층의 잠금을 잡을 수 있고, 거꾸로는 잡지 않는다. 같은 층끼리는 같이 쥐지 않는다.
 //! 1. 하나씩 하는 일 (tokio): sub 띄우기 차례 (`Coordination::one_spawn`: 상한 세기부터 첫 글 전하기까지, 실패하면 지우기까지),
-//!    세션의 `mode_lock` (권한 모드 바꾸기), `adopt_lock` (이어받기), 파일 후보 찾기 (`FolderCache`)
+//!    세션의 `mode_lock` (권한 모드 바꾸기), `adopt_lock` (이어받기), 파일 후보 찾기 (`FolderCache`). 휴지통 일 (`Deletion::trash_one`:
+//!    되살리기·비우기, async 스레드 밖에서 쥔다)
 //! 2. 지우기의 같이 닫는 자리 (`Deletion::slot`)
 //! 3. 세션의 `prompt_lock` (질문 하나씩), `tree_lock` (트리 차례 바꾸기)
 //! 4. 세션 목록 `sessions`, 중계 `routes`, 흐름 파일 (`FlowSystem::with`), 세션의 `inbox`·`names`·`title_ask`

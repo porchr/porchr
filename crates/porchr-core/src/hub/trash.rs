@@ -33,7 +33,8 @@ fn read_entry(dir: &Path) -> TrashEntry {
     let session_id = meta.as_ref().map(|m| m.session_id.clone()).or(note_id).unwrap_or_else(|| entry.clone());
     TrashEntry {
         session_id,
-        title: meta.as_ref().and_then(|m| m.title.clone()).filter(|t| !t.is_empty()),
+        // 세션 목록의 이름과 같은 규칙: 사용자가 정한 이름 > 자동 이름 (에이전트 CLI 제목)
+        title: meta.as_ref().and_then(|m| m.user_title.clone().or_else(|| m.title.clone())).filter(|t| !t.is_empty()),
         cwd: meta.as_ref().map(|m| m.cwd.to_string_lossy().into_owned()),
         agent: meta.as_ref().map(|m| m.agent.clone()),
         parent_session_id: meta.as_ref().and_then(|m| m.parent_session_id.clone()),
@@ -76,41 +77,64 @@ impl Hub {
         }
     }
 
-    /// `trash.restore`: 세션 폴더를 `sessions/<세션 id>`로 옮기고 목록에 넣는다. 부모가 목록에 없거나 sub면 main으로 올린다
+    /// `trash.restore`: 세션 폴더를 `sessions/<세션 id>`로 옮기고 목록에 넣는다. 부모가 목록에 없거나 sub거나 지우는 중이면 main으로 올린다.
+    /// 휴지통 일은 하나씩 (`Deletion::trash_one`: 비우기와 겹쳐 반쯤 지운 폴더를 옮기지 않게)
     pub fn trash_restore(&self, key: &str) -> Result<TrashRestoreResult, Fault> {
+        let _one = self.deletion.trash_one();
         let dir = self.trash_find(key)?;
-        let meta = match store::read_meta(&dir) {
+        let mut meta = match store::read_meta(&dir) {
             Ok(m) if m.format == SESSION_FORMAT => m,
             Ok(m) => return Err(Kind::TrashRestoreFailed { error: t!("hub.trash_format", format = m.format, max = SESSION_FORMAT).into_owned() }.into()),
             Err(e) => return Err(Kind::TrashRestoreFailed { error: format!("{e:#}") }.into()),
         };
         let id = meta.session_id.clone();
         let dest = self.paths.sessions_dir().join(&id);
-        // 목록을 보고 옮기기까지 한 잠금 안에서: 같은 세션 id의 다른 항목을 같이 되살리지 않게 (rename은 같은 파일 시스템 안이라 바로 끝난다).
-        // 부모가 목록에 없거나 sub면(지우는 중이면) main으로 올린다: 정하기만 하고 적기는 잠금 밖에서 (세션 목록을 쥔 채 세션 메타를 적지 않는다)
-        let promoted_from = {
+        // 목록을 보고 옮기기까지 한 잠금 안에서: 같은 세션 id의 다른 항목을 같이 되살리지 않게 (rename은 같은 파일 시스템 안이라 바로 끝난다)
+        {
             let sessions = self.sessions.lock().unwrap();
             if sessions.contains_key(&id) || dest.exists() {
                 return Err(Kind::TrashRestoreTaken { id }.into());
             }
             std::fs::rename(&dir, &dest).map_err(|e| Fault::from(Kind::TrashRestoreFailed { error: e.to_string() }))?;
-            meta.parent_session_id.clone().filter(|p| sessions.get(p).is_none_or(|ps| ps.parent_id().is_some() || ps.deleting()))
-        };
-        let _ = std::fs::remove_file(dest.join(NOTE));
+        }
+        // 지우는 중 표시가 남은 기록(옮긴 뒤 지우지 못했다)은 지운다: 되살린 세션을 다음 코어가 다시 지우지 않게
+        if meta.deleting {
+            meta.deleting = false;
+            if let Err(e) = store::write_meta(&dest, &meta) {
+                let back = std::fs::rename(&dest, &dir);
+                plog!("{}", t!("hub.trash_restore_open_failed", id = id, error = format!("{e:#}"), back = back.is_ok()));
+                return Err(Kind::TrashRestoreFailed { error: format!("{e:#}") }.into());
+            }
+        }
+        self.fill_restored(&dest, &mut meta);
         let s = match Session::open(meta, dest.clone(), &self.channels(), self.index.clone()) {
             Ok(s) => s,
             Err(e) => {
-                // 열지 못했으면 휴지통으로 되돌린다 (목록에 없는 세션 폴더가 sessions/에 남아 다음 코어가 열지 않게)
+                // 열지 못했으면 휴지통으로 되돌린다 (목록에 없는 세션 폴더가 sessions/에 남아 다음 코어가 열지 않게, 쪽지는 그대로)
                 let back = std::fs::rename(&dest, &dir);
                 plog!("{}", t!("hub.trash_restore_open_failed", id = id, error = format!("{e:#}"), back = back.is_ok()));
                 return Err(Kind::TrashRestoreFailed { error: format!("{e:#}") }.into());
             }
         };
+        // 부모를 보고 목록에 넣기는 한 잠금 안에서 (지우는 중 표시를 보고 세션을 넣는 일, `hub.rs` 머리 주석). 올리기를 적는 것은 잠금 밖에서
+        let promoted_from = {
+            let mut sessions = self.sessions.lock().unwrap();
+            if sessions.contains_key(&id) {
+                // 그사이 같은 세션 id가 다른 길로 들어왔다: 휴지통으로 되돌린다
+                drop(sessions);
+                let back = std::fs::rename(&dest, &dir);
+                plog!("{}", t!("hub.trash_restore_open_failed", id = id, error = "taken", back = back.is_ok()));
+                return Err(Kind::TrashRestoreTaken { id }.into());
+            }
+            let lost = s.parent_id().filter(|p| sessions.get(p).is_none_or(|ps| ps.parent_id().is_some() || ps.deleting()));
+            sessions.insert(id.clone(), s.clone());
+            lost
+        };
+        let _ = std::fs::remove_file(dest.join(NOTE));
         if let Some(p) = &promoted_from {
             s.set_parent(None);
             plog!("{}", t!("hub.parent_lost", id = id, parent = p));
         }
-        self.sessions.lock().unwrap().insert(id.clone(), s.clone());
         self.tag_flow_sessions();
         self.note_parent_launch_mode(&s);
         let _ = self.log_overlaps();
@@ -122,8 +146,30 @@ impl Hub {
         Ok(TrashRestoreResult { session_id: id, promoted_from })
     }
 
+    /// 되살린 세션의 기록을 코어가 뜰 때처럼 채운다 ([`Hub::load`]: 출처·토큰·압축 횟수를 모르던 옛 코어가 지운 세션). 못 채우면 기록만
+    fn fill_restored(&self, dir: &Path, meta: &mut store::SessionMeta) {
+        if !meta.origins_filled {
+            if let Err(e) = store::fill_origins(dir, meta) {
+                plog!("{}", t!("hub.origins_fill_failed", id = meta.session_id, error = format!("{e:#}")));
+            }
+        }
+        if !meta.tokens_filled {
+            if let Some(a) = self.adapters.get(meta.agent.as_str()) {
+                if let Err(e) = crate::tokens::fill(dir, meta, a.as_ref()) {
+                    plog!("{}", t!("hub.tokens_fill_failed", id = meta.session_id, error = format!("{e:#}")));
+                }
+            }
+        }
+        if !meta.compactions_filled {
+            if let Err(e) = crate::compactions::fill(dir, meta) {
+                plog!("{}", t!("hub.compactions_fill_failed", id = meta.session_id, error = format!("{e:#}")));
+            }
+        }
+    }
+
     /// `trash.empty`: 항목 하나(`entry`)나 전부(`all`). 하나를 지우지 못해도 나머지는 지운다
     pub fn trash_empty(&self, p: &TrashEmptyParams) -> Result<TrashEmptyResult, Fault> {
+        let _one = self.deletion.trash_one();
         let dirs = match (&p.entry, p.all) {
             (Some(key), false) => vec![self.trash_find(key)?],
             (None, true) => self.trash_dirs(),

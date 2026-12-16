@@ -25,6 +25,15 @@ pub(crate) use state::Lifecycle;
 pub const DRAIN_QUIET: Duration = Duration::from_secs(2);
 /// 수명 감시가 깨어 보는 간격 (설정을 다시 읽는다)
 const WATCH_EVERY: Duration = Duration::from_secs(1);
+/// porchr-ui가 띄운 코어에 이만큼 지나도록 porchr-ui가 한 번도 붙지 않으면(띄운 porchr-ui가 붙기 전에 끝났다) 마지막 porchr-ui가 닫힌 것처럼
+/// 한다. 시험은 `PORCHR_TEST_NO_UI_WAIT_MS`
+const NO_UI_WAIT: Duration = Duration::from_secs(30);
+// 끝난 `session.wait`를 기다림으로 더 치는 때는 drain이 조용함을 보는 때보다 짧아야 한다: 기다림을 막 끝내고 일을 다시 하는 main을 그 사이에 끄지 않게
+const _: () = assert!(state::WAIT_GRACE.as_millis() < DRAIN_QUIET.as_millis());
+
+fn no_ui_wait() -> Duration {
+    std::env::var("PORCHR_TEST_NO_UI_WAIT_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(NO_UI_WAIT)
+}
 
 /// 지금 도는 일
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -68,8 +77,26 @@ impl Hub {
     }
 
     /// porchr-ui 연결이 떨어졌다: 마지막이고 porchr-ui가 띄운 코어면 `[core] on_ui_quit`대로 (읽지 못하면 기본 drain)
+    /// `core.shutdown`을 받았다: 곧 꺼진다 (그 뒤 끊기는 porchr-ui로 drain을 시작하지 않는다)
+    pub fn note_shutdown(&self) {
+        self.lifecycle.note_shutdown();
+    }
+
+    /// `session.wait` 하나를 적어 둔다 (drain이 sub의 답 기다림만 기다리는 main을 하던 일로 보지 않게). 버리면 지운다
+    pub(crate) fn note_wait(&self, waiter: &str, targets: &[Arc<crate::session::Session>]) -> state::WaitNote<'_> {
+        self.lifecycle.note_wait(waiter, targets.iter().map(|t| t.id.clone()).collect())
+    }
+
     fn ui_detached(&self) {
-        if !self.lifecycle.detach() || !self.lifecycle.started_by_ui() || self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.lifecycle.detach() {
+            self.last_ui_gone();
+        }
+    }
+
+    /// 마지막 porchr-ui가 닫혔다 (또는 porchr-ui가 띄운 코어에 끝내 붙지 않았다): porchr-ui가 띄운 코어면 `[core] on_ui_quit`대로
+    fn last_ui_gone(&self) {
+        let stopping = self.stopping.load(std::sync::atomic::Ordering::SeqCst) || self.lifecycle.shutdown_requested();
+        if !self.lifecycle.started_by_ui() || stopping {
             return;
         }
         match config::load(&self.paths.config).unwrap_or_default().core.on_ui_quit() {
@@ -97,25 +124,49 @@ impl Hub {
         OnUiQuitResult { action, turns: w.turns, waiting: w.waiting, background: w.background, busy: w.busy, started_by_ui, ui_clients: ui, draining: self.lifecycle.draining() }
     }
 
-    /// 지금 도는 일 (지우는 중인 세션은 빼고)
+    /// 지금 도는 일 (지우는 중인 세션은 빼고). 사용자의 답을 기다리는 턴: 권한 요청·질문을 기다리는 턴, 그리고 `session_wait`로 그런
+    /// 세션(이나 쉬는 세션)만 기다리는 턴 (main이 답을 기다리는 sub를 기다린다: 사용자가 답하기 전에는 끝나지 않는다). 되감기·spec 답을
+    /// 기다리는 턴(`turn_end_held`)은 에이전트의 답을 몇 초까지 기다리는 것이라 도는 턴이다
     pub(crate) fn work(&self) -> Work {
         let mut w = Work::default();
-        let mut running = false;
+        let mut running: Vec<String> = vec![];
+        let mut bg: std::collections::HashSet<String> = Default::default();
         for s in self.live_sessions() {
-            w.background += s.background_tasks();
+            let tasks = s.background_tasks();
+            if tasks > 0 {
+                bg.insert(s.id.clone());
+            }
+            w.background += tasks;
             let st = s.state();
             if !st.in_turn() {
                 continue;
             }
             w.turns += 1;
-            // 되감기 답을 기다리는 세션은 턴이 이미 끝났다 (사용자의 답을 기다린다)
-            if st == SessionState::AwaitingPermission || s.turn_end_held() {
+            if st == SessionState::AwaitingPermission {
                 w.waiting += 1;
             } else {
-                running = true;
+                running.push(s.id.clone());
             }
         }
-        w.busy = running || w.background > 0 || self.flow.starting_any();
+        // 막힌 턴: 기다리는 세션들이 모두 하는 일이 없다 (도는데 막히지 않은 턴도, 백그라운드 작업도 없다). 막힘은 막힘을 낳는다 (main이
+        // 막힌 세션을 기다린다): 더 늘지 않을 때까지 되풀이한다
+        let waits = self.lifecycle.waits();
+        let mut blocked: std::collections::HashSet<String> = Default::default();
+        loop {
+            let doing = |id: &String| -> bool { bg.contains(id) || (running.contains(id) && !blocked.contains(id)) };
+            let more: Vec<String> = running
+                .iter()
+                .filter(|id| !blocked.contains(*id) && waits.get(*id).is_some_and(|targets| !targets.iter().any(|t| t != *id && doing(t))))
+                .cloned()
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            blocked.extend(more);
+        }
+        w.waiting += blocked.len() as u32;
+        let running_now = running.len() > blocked.len();
+        w.busy = running_now || w.background > 0 || self.flow.starting_any();
         w
     }
 
@@ -129,6 +180,7 @@ impl Hub {
             let mut tick = tokio::time::interval(WATCH_EVERY);
             let mut prevent = true;
             let mut quiet_since: Option<Instant> = None;
+            let (born, mut no_ui_seen) = (Instant::now(), false);
             loop {
                 let mut read_config = false;
                 {
@@ -140,11 +192,16 @@ impl Hub {
                     }
                 }
                 let Some(h) = hub.upgrade() else { return };
-                if h.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                if h.stopping.load(std::sync::atomic::Ordering::SeqCst) || h.lifecycle.shutdown_requested() {
                     return;
                 }
                 if read_config {
                     prevent = config::load(&h.paths.config).map(|c| c.core.prevent_idle_sleep()).unwrap_or(true);
+                }
+                if !no_ui_seen && h.lifecycle.started_by_ui() && !h.lifecycle.ever_attached() && born.elapsed() >= no_ui_wait() {
+                    no_ui_seen = true;
+                    plog!("{}", t!("hub.no_ui_attached", secs = no_ui_wait().as_secs()));
+                    h.last_ui_gone();
                 }
                 let w = h.work();
                 match awake.set(prevent && w.turns > 0) {

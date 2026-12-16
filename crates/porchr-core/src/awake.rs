@@ -10,22 +10,37 @@ pub const NAME: &str = "porchr: an agent turn is running";
 #[derive(Default)]
 pub struct Awake {
     id: Option<u32>,
+    /// 켜려다 실패했다 (다시 끌 때까지 또 알리지 않는다: 1초마다 되풀이해 기록을 채우지 않게)
+    failed: bool,
 }
 
 impl Awake {
-    /// 켜고 끈다. 바뀌었으면 그 결과 (켰다·껐다 또는 켜지 못한 까닭), 그대로면 None
+    /// 켜고 끈다. 알릴 것이 있으면 그 결과 (켰다·껐다, 또는 켜지 못한 까닭: 끌 때까지 한 번만), 없으면 None (그대로, 이 OS는 막지 않는다)
     pub fn set(&mut self, on: bool) -> Option<Result<bool, String>> {
         match (on, self.id) {
-            (true, None) => Some(sys::hold(NAME).map(|id| {
-                self.id = id;
-                id.is_some()
-            })),
+            (true, None) => match sys::hold(NAME) {
+                Ok(Some(id)) => {
+                    self.id = Some(id);
+                    self.failed = false;
+                    Some(Ok(true))
+                }
+                Ok(None) => None,
+                Err(e) if !self.failed => {
+                    self.failed = true;
+                    Some(Err(e))
+                }
+                Err(_) => None,
+            },
             (false, Some(id)) => {
                 sys::release(id);
                 self.id = None;
                 Some(Ok(false))
             }
-            _ => None,
+            (false, None) => {
+                self.failed = false;
+                None
+            }
+            (true, Some(_)) => None,
         }
     }
 

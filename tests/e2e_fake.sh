@@ -3964,6 +3964,45 @@ alive || fail "백그라운드 작업이 남으면 꺼지지 않는다"
 gone_within 6 || fail "작업이 끝나면 꺼진다"
 pass "drain은 백그라운드 작업이 끝날 때까지 기다린다 (잠자기 막기는 턴에만)"
 
+# main이 사용자의 답을 기다리는 sub를 session_wait로 기다리면 그 main도 답을 기다리는 턴이다: drain이 끝난다
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/permission_stdio.jsonl"
+mkdir -p "$TMP/lc-orch/sub"
+printf '{"calls":[{"name":"session_spawn","arguments":{"message":"sub야 target.txt를 allowed로 바꿔줘","cwd":"sub"}},{"name":"session_wait","arguments":{"session_ids":["$spawned"]}}],"reply":"main 끝"}' > "$PORCHR_FAKE_SCRIPT_DIR/lc-orch.0.json"
+lc_daemon --started-by porchr-ui
+U1="$(ui_up 10)"; ui_seen 10 || fail "porchr-ui 흉내"
+LM="$("$BIN" new --cwd "$TMP/lc-orch")"
+"$BIN" prompt "$LM" "sub에게 맡기고 기다려" > /dev/null 2>&1 &
+LP=$!
+sub_of() { rpc session.list '{}' | python3 -I -c 'import json,sys; print(" ".join(i["sessionId"] for i in json.load(sys.stdin) if i.get("parentSessionId")==sys.argv[1]))' "$1"; }
+wait_for '[ -n "$(sub_of "$LM")" ]' || fail "main이 sub를 띄운다"
+LSUB="$(sub_of "$LM")"
+wait_state "$LSUB" awaiting_permission || fail "sub가 권한을 기다린다"
+wait_state "$LM" running || fail "main은 session_wait로 기다린다"
+wait_for '[ "$(q turns waiting busy)" = "2 2 False" ]' || fail "답을 기다리는 sub만 기다리는 main도 답을 기다리는 턴: $(rpc core.on_ui_quit '{}')"
+kill "$U1"; wait "$U1" 2>/dev/null || true
+# 끄기는 session_wait 도구 호출 중인 main의 claude를 닫는 데 몇 초 더 걸린다 (입력을 닫고 기다렸다 끝낸다)
+gone_within 12 || fail "답을 기다리는 sub를 기다리는 main만 남으면 꺼진다"
+wait "$LP" 2>/dev/null || true
+rm -f "$PORCHR_FAKE_SCRIPT_DIR/lc-orch.0.json"
+pass "main이 답을 기다리는 sub를 session_wait로 기다리면 drain은 그 main도 기다리지 않는다"
+
+# drain으로 꺼지는 사이(에이전트를 닫는 중) 다시 띄우면 새 코어가 앞 코어가 놓을 때까지 기다렸다 뜬다
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_EXIT_DELAY=4
+lc_daemon --started-by porchr-ui
+U1="$(ui_up 11)"; ui_seen 11 || fail "porchr-ui 흉내"
+"$BIN" prompt "$LS1" "닫기 늦은 claude" --wait > /dev/null || fail "턴"
+kill "$U1"; wait "$U1" 2>/dev/null || true
+OLD_PID="$LC_PID"
+wait_for '! rpc core.on_ui_quit "{}" > /dev/null 2>&1' || fail "drain이 소켓을 닫는다"
+kill -0 "$OLD_PID" 2>/dev/null || fail "앞 코어는 아직 claude를 닫는 중이어야 한다 (PORCHR_FAKE_EXIT_DELAY)"
+LSO="$("$BIN" ls 2>&1)" || fail "끄는 중인 코어 뒤에 CLI가 띄운 코어로 붙는다: $LSO"
+grep -q "$LS1" <<<"$LSO" || fail "새 코어의 목록: $LSO"
+kill -0 "$OLD_PID" 2>/dev/null && fail "새 코어가 붙을 때는 앞 코어가 끝났다"
+grep -q "앞 코어가 아직 끄는 중이다" "$PORCHR_STATE_DIR/logs/core.log" || fail "새 코어가 기다린 기록: $(tail -3 "$PORCHR_STATE_DIR/logs/core.log")"
+unset PORCHR_FAKE_EXIT_DELAY
+"$BIN" stop > /dev/null
+pass "drain으로 꺼지는 사이 다시 띄우면 새 코어가 앞 코어가 놓을 때까지 기다렸다 뜬다"
+
 # keep: 남긴다. stop: core.shutdown 없이 끊기면 drain처럼. 잠자기 막기를 끄면 막지 않는다
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
 printf "${KO}[core]\non_ui_quit = \"keep\"\nprevent_idle_sleep = false\n" > "$PORCHR_CONFIG"
@@ -4000,6 +4039,21 @@ grep -q "porchr-ui가 띄운 코어" <<<"$("$BIN" status)" && fail "사용자가
 "$BIN" stop > /dev/null
 gone_within 6 || fail "porchr stop"
 pass "사용자가 띄운 코어는 porchr-ui가 닫혀도 그대로 (core.on_ui_quit none, startedByUi false)"
+
+# porchr-ui가 띄웠는데 porchr-ui가 끝내 붙지 않은 코어(띄운 porchr-ui가 먼저 끝났다)는 마지막 porchr-ui가 닫힌 것처럼 한다
+PORCHR_TEST_NO_UI_WAIT_MS=1500 lc_daemon --started-by porchr-ui
+gone_within 8 || fail "porchr-ui가 붙지 않은 porchr-ui의 코어는 스스로 꺼진다"
+grep -q "porchr-ui가 띄운 코어인데 1초 안에 porchr-ui가 붙지 않았다" "$LC_LOG" || fail "붙지 않은 기록: $(tail -3 "$LC_LOG")"
+# 같은 상태 폴더를 다른 소켓으로 띄우면 앞 코어를 기다리지 않고 바로 그만둔다 (그 코어가 끄는 중인 이 소켓의 코어가 아니다)
+lc_daemon
+T0=$SECONDS
+code=0; PORCHR_SOCKET="$TMP/core-lc2.sock" "$BIN" daemon > "$TMP/lc-other.out" 2>&1 || code=$?
+[ "$code" = 1 ] && [ $((SECONDS - T0)) -le 3 ] || fail "다른 소켓의 둘째 코어는 바로 그만둔다 ($code, $((SECONDS - T0))초): $(cat "$TMP/lc-other.out")"
+grep -q "다른 코어가 이미 돌고 있다" "$TMP/lc-other.out" || fail "그만둔 까닭: $(cat "$TMP/lc-other.out")"
+[ -S "$TMP/core-lc2.sock" ] && fail "다른 소켓에 코어가 뜨지 않는다"
+"$BIN" stop > /dev/null
+gone_within 6 || fail "porchr stop"
+pass "porchr-ui가 끝내 붙지 않은 porchr-ui의 코어는 스스로 꺼진다, 같은 상태 폴더를 다른 소켓으로 띄우면 기다리지 않고 그만둔다"
 rm -rf "$PORCHR_FAKE_SCRIPT_DIR"
 unset PORCHR_FAKE_SCRIPT_DIR
 trap cleanup EXIT
@@ -4063,7 +4117,7 @@ pass "코어를 켠 채 되살리기: 목록·기록·검색·이어 가기, 부
 cp -R "$TRASH/$TO" "$TRASH/$TO-1"
 "$BIN" trash restore "$TO" > /dev/null || fail "되살리기"
 code=0; "$BIN" trash restore "$TO-1" > /dev/null 2> "$TMP/tr-err.txt" || code=$?
-[ "$code" = 1 ] && grep -q "세션 ${TO}가 이미 목록에 있다" "$TMP/tr-err.txt" || fail "같은 세션 id: $(cat "$TMP/tr-err.txt")"
+[ "$code" = 1 ] && grep -q "세션 ${TO}가 이미 있다" "$TMP/tr-err.txt" || fail "같은 세션 id: $(cat "$TMP/tr-err.txt")"
 [ -d "$TRASH/$TO-1" ] || fail "되살리지 않은 항목은 그대로"
 mkdir -p "$TRASH/oldentry-abc"; printf 'x%.0s' $(seq 100) > "$TRASH/oldentry-abc/raw.jsonl"
 cp -R "$TRASH/oldentry-abc" "$TRASH/oldentry-abd"

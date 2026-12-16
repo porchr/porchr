@@ -574,7 +574,7 @@ impl Hub {
             return;
         }
         let started = self.start_next_once(prev, &id);
-        self.flow.end_start(&id);
+        // 띄우는 중 표시는 첫 글을 전한 뒤에 푼다: 그 사이 코어 수명 감시(drain)가 하던 일이 없다고 보지 않게
         match started {
             Start::Started(next) => self.deliver_logged(&next),
             Start::Nothing => {}
@@ -591,6 +591,7 @@ impl Hub {
                 prev.emit(EventBody::error(msg));
             }
         }
+        self.flow.end_start(&id);
     }
 
     /// [`Self::start_next`]의 몸통 (띄우는 중 표시를 쥔 채)

@@ -393,6 +393,8 @@ impl Hub {
     pub async fn wait(&self, targets: &[Arc<Session>], timeout: Duration, any: bool, from: Option<&Arc<Session>>, consume: bool, since_ms: Option<u64>) -> WaitResult {
         // 먼저 구독하고 본다 (그 사이의 변화를 놓치지 않게)
         let mut rx = self.events_tx.subscribe();
+        // drain이 이 기다림(사용자의 답을 기다리는 sub만 기다리면)을 하던 일로 보지 않게 적어 둔다
+        let _noted = from.map(|f| self.note_wait(&f.id, targets));
         let from_turn = from.map(|f| f.turn_start_seq());
         let deadline = tokio::time::Instant::now() + timeout;
         loop {

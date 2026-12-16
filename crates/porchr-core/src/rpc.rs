@@ -460,7 +460,8 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             to_value(tokio::task::spawn_blocking(move || hub.trash_empty(&p)).await.map_err(Fault::internal)??)
         }
         method::SHUTDOWN => {
-            // 응답이 먼저 나가도록 조금 뒤에 끈다
+            // 응답이 먼저 나가도록 조금 뒤에 끈다. 그사이 끊기는 porchr-ui로 drain을 시작하지 않게 먼저 적는다
+            hub.note_shutdown();
             let hub = hub.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(100)).await;

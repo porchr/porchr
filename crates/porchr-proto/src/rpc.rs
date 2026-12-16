@@ -1551,7 +1551,12 @@ pub struct OnUiQuitResult {
     /// 그 가운데 사용자의 답(권한 요청·에이전트의 질문)을 기다리는 턴 수. `drain`은 이것을 기다리지 않는다: 하던 일이 끝나면 코어가 꺼지며 멈춘다
     #[serde(default)]
     pub waiting: u32,
-    /// `drain`이 기다릴 일이 있다: 답을 기다리지 않는 도는 턴, 전할 우편함 글, 승인된 흐름의 다음 단계
+    /// 에이전트가 남긴 백그라운드 작업 수 (턴이 끝난 세션의 것도, `SessionInfo.backgroundTaskCount`의 합). 코어가 꺼지면 같이 끝난다:
+    /// `drain`은 기다리고, `stop`이면 porchr-ui가 먼저 묻는다
+    #[serde(default)]
+    pub background: u32,
+    /// `drain`이 기다릴 일이 있다: 답을 기다리지 않는 도는 턴, 백그라운드 작업, 다음 단계를 띄우는 중인 흐름 넘기기 (턴 끝에 바로 전하는
+    /// 우편함 글·흐름의 다음 단계는 그 사이를 코어가 몇 초 더 본다)
     #[serde(default)]
     pub busy: bool,
     /// porchr-ui가 띄운 코어인가 (사용자가 띄운 `porchr daemon`이면 false: `[core] on_ui_quit`을 따르지 않는다)
@@ -1569,9 +1574,9 @@ pub struct OnUiQuitResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UiQuitAction {
-    /// 하던 일(도는 턴·우편함 글·승인된 흐름의 다음 단계)을 마치면 코어가 스스로 꺼진다
+    /// 하던 일(도는 턴·백그라운드 작업·우편함 글·승인된 흐름의 다음 단계)을 마치면 코어가 스스로 꺼진다
     Drain,
-    /// porchr-ui가 코어도 끈다 (`core.shutdown`, 도는 턴이 있으면 먼저 사용자에게 묻는다)
+    /// porchr-ui가 코어도 끈다 (`core.shutdown`, 도는 턴이나 백그라운드 작업이 있으면 먼저 사용자에게 묻는다)
     Stop,
     /// 코어를 남긴다
     Keep,

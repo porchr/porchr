@@ -3947,6 +3947,23 @@ wait "$LP" 2>/dev/null || true
 grep -q "답을 기다리던 턴 1개는 같이 멈춘다" "$LC_LOG" || fail "멈춘 턴 수 기록: $(tail -3 "$LC_LOG")"
 pass "drain은 사용자의 답을 기다리는 턴을 기다리지 않는다 (잠자기 막기는 그 턴에도)"
 
+# 백그라운드 작업이 남으면 drain은 기다린다 (잠자기는 막지 않는다: 턴이 아니다). 작업이 끝나면 꺼진다
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/background_tasks.jsonl"
+lc_daemon --started-by porchr-ui
+U1="$(ui_up 9)"; ui_seen 9 || fail "porchr-ui 흉내"
+LS3="$("$BIN" new --cwd "$TMP/lc-work")"
+"$BIN" prompt "$LS3" "빌드는 백그라운드로 돌리고, 서브에이전트에게 diff 검토를 맡겨줘" --wait > /dev/null
+wait_state "$LS3" idle || fail "첫 턴이 끝난다"
+[ "$(q turns background busy)" = "0 2 True" ] || fail "턴이 끝나도 남은 백그라운드 작업은 busy: $(rpc core.on_ui_quit '{}')"
+awake_listed && fail "백그라운드 작업만 남으면 잠자기를 막지 않는다"
+kill "$U1"; wait "$U1" 2>/dev/null || true
+wait_for '[ "$(q draining)" = True ]' || fail "drain 시작"
+sleep 3
+alive || fail "백그라운드 작업이 남으면 꺼지지 않는다"
+"$BIN" prompt "$LS3" "끝났어?" --wait > /dev/null || fail "drain 중에도 CLI로 질문한다"
+gone_within 6 || fail "작업이 끝나면 꺼진다"
+pass "drain은 백그라운드 작업이 끝날 때까지 기다린다 (잠자기 막기는 턴에만)"
+
 # keep: 남긴다. stop: core.shutdown 없이 끊기면 drain처럼. 잠자기 막기를 끄면 막지 않는다
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
 printf "${KO}[core]\non_ui_quit = \"keep\"\nprevent_idle_sleep = false\n" > "$PORCHR_CONFIG"

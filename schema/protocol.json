@@ -6575,9 +6575,16 @@
           "description": "그 가운데 사용자의 답(권한 요청·에이전트의 질문)을 기다리는 턴 수. `drain`은 이것을 기다리지 않는다: 하던 일이 끝나면 코어가 꺼지며 멈춘다",
           "default": 0
         },
+        "background": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "에이전트가 남긴 백그라운드 작업 수 (턴이 끝난 세션의 것도, `SessionInfo.backgroundTaskCount`의 합). 코어가 꺼지면 같이 끝난다:\n`drain`은 기다리고, `stop`이면 porchr-ui가 먼저 묻는다",
+          "default": 0
+        },
         "busy": {
           "type": "boolean",
-          "description": "`drain`이 기다릴 일이 있다: 답을 기다리지 않는 도는 턴, 전할 우편함 글, 승인된 흐름의 다음 단계",
+          "description": "`drain`이 기다릴 일이 있다: 답을 기다리지 않는 도는 턴, 백그라운드 작업, 다음 단계를 띄우는 중인 흐름 넘기기 (턴 끝에 바로 전하는\n우편함 글·흐름의 다음 단계는 그 사이를 코어가 몇 초 더 본다)",
           "default": false
         },
         "startedByUi": {
@@ -6609,12 +6616,12 @@
         {
           "type": "string",
           "const": "drain",
-          "description": "하던 일(도는 턴·우편함 글·승인된 흐름의 다음 단계)을 마치면 코어가 스스로 꺼진다"
+          "description": "하던 일(도는 턴·백그라운드 작업·우편함 글·승인된 흐름의 다음 단계)을 마치면 코어가 스스로 꺼진다"
         },
         {
           "type": "string",
           "const": "stop",
-          "description": "porchr-ui가 코어도 끈다 (`core.shutdown`, 도는 턴이 있으면 먼저 사용자에게 묻는다)"
+          "description": "porchr-ui가 코어도 끈다 (`core.shutdown`, 도는 턴이나 백그라운드 작업이 있으면 먼저 사용자에게 묻는다)"
         },
         {
           "type": "string",

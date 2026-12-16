@@ -896,7 +896,7 @@ async fn cmd_status_json(paths: &Paths) -> Result<()> {
 fn status_lifecycle_line(q: &porchr_proto::rpc::OnUiQuitResult) -> Option<String> {
     use porchr_proto::rpc::UiQuitAction;
     if q.draining {
-        return Some(t!("cli.status.draining", turns = q.turns, waiting = q.waiting).into_owned());
+        return Some(t!("cli.status.draining", turns = q.turns, background = q.background, waiting = q.waiting).into_owned());
     }
     if !q.started_by_ui {
         return None;

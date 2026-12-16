@@ -466,8 +466,8 @@ cli.status.started_by_ui:
   en: "started by porchr-ui (porchr-ui attached: %{n}; when the last one closes: %{then}, [core] on_ui_quit)"
   ko: "porchr-ui가 띄운 코어 (붙은 porchr-ui %{n}개, 마지막이 닫히면: %{then}, [core] on_ui_quit)"
 cli.status.draining:
-  en: "the last porchr-ui closed: the core stops when its work is done (%{turns} turns running, %{waiting} of them waiting for an answer: those stop with the core). Stop it now: porchr stop"
-  ko: "마지막 porchr-ui가 닫혔다: 하던 일을 마치면 코어가 꺼진다 (도는 턴 %{turns}개, 그 가운데 답을 기다리는 턴 %{waiting}개는 코어가 꺼지며 멈춘다). 지금 끄려면: porchr stop"
+  en: "the last porchr-ui closed: the core stops when its work is done (%{turns} turns running, %{background} background tasks; %{waiting} turns waiting for an answer stop with the core). Stop it now: porchr stop"
+  ko: "마지막 porchr-ui가 닫혔다: 하던 일을 마치면 코어가 꺼진다 (도는 턴 %{turns}개, 백그라운드 작업 %{background}개, 답을 기다리는 턴 %{waiting}개는 코어가 꺼지며 멈춘다). 지금 끄려면: porchr stop"
 cli.status.off:
   en: "core: not running"
   ko: "코어: 꺼져 있음"

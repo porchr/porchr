@@ -3,7 +3,8 @@
 //!
 //! - porchr-ui가 띄운 코어(`porchr daemon --started-by porchr-ui`)에서만 `on_ui_quit`을 따른다. 사용자가 띄운 코어는 그대로 둔다
 //! - drain: 마지막 porchr-ui 연결이 닫히면 시작한다 (`stop`이어도: porchr-ui가 `core.shutdown`을 부르기 전에 끊겼다). 하던 일 = 사용자의
-//!   답을 기다리지 않는 도는 턴, 다음 단계를 띄우는 중인 흐름 넘기기. 우편함 글·승인한 흐름 넘기기는 턴 끝에서 바로 전하고 띄우므로 그 사이를
+//!   답을 기다리지 않는 도는 턴, 에이전트가 남긴 백그라운드 작업(코어가 꺼지면 같이 끝난다: 끝나지 않는 작업이면 코어가 남는다), 다음 단계를
+//!   띄우는 중인 흐름 넘기기. 우편함 글·승인한 흐름 넘기기는 턴 끝에서 바로 전하고 띄우므로 그 사이를
 //!   [`DRAIN_QUIET`]만큼 조용한지로 본다 (전하지 못해 남은 글·넘기기는 다음 코어가 뜰 때 마저 한다). 사용자의 답을 기다리는 턴과 사용량
 //!   한도가 풀리길 기다리는 세션은 기다리지 않는다 (코어가 꺼지며 멈춘다). 그사이 porchr-ui가 붙으면 그만둔다
 //! - 잠자기 막기: 턴이 도는 세션(사용자의 답을 기다리는 턴도: 같은 턴의 다른 하위 에이전트는 돈다)이 하나라도 있으면 쥔다 ([`crate::awake`])
@@ -32,6 +33,8 @@ pub(crate) struct Work {
     pub turns: u32,
     /// 그 가운데 사용자의 답을 기다리는 턴
     pub waiting: u32,
+    /// 백그라운드 작업 (턴이 끝난 세션의 것도)
+    pub background: u32,
     /// drain이 기다릴 일이 있다
     pub busy: bool,
 }
@@ -74,7 +77,7 @@ impl Hub {
             config::OnUiQuit::Drain | config::OnUiQuit::Stop => {
                 if self.lifecycle.start_drain() {
                     let w = self.work();
-                    plog!("{}", t!("hub.drain_started", turns = w.turns, waiting = w.waiting));
+                    plog!("{}", t!("hub.drain_started", turns = w.turns, background = w.background, waiting = w.waiting));
                 }
             }
         }
@@ -91,7 +94,7 @@ impl Hub {
         } else {
             config::load(&self.paths.config).unwrap_or_default().core.on_ui_quit().action()
         };
-        OnUiQuitResult { action, turns: w.turns, waiting: w.waiting, busy: w.busy, started_by_ui, ui_clients: ui, draining: self.lifecycle.draining() }
+        OnUiQuitResult { action, turns: w.turns, waiting: w.waiting, background: w.background, busy: w.busy, started_by_ui, ui_clients: ui, draining: self.lifecycle.draining() }
     }
 
     /// 지금 도는 일 (지우는 중인 세션은 빼고)
@@ -99,6 +102,7 @@ impl Hub {
         let mut w = Work::default();
         let mut running = false;
         for s in self.live_sessions() {
+            w.background += s.background_tasks();
             let st = s.state();
             if !st.in_turn() {
                 continue;
@@ -111,7 +115,7 @@ impl Hub {
                 running = true;
             }
         }
-        w.busy = running || self.flow.starting_any();
+        w.busy = running || w.background > 0 || self.flow.starting_any();
         w
     }
 

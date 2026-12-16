@@ -442,8 +442,8 @@ hub.search_remove_failed:
   en: "session %{id}: could not remove it from the search index (the original is in the trash; it will not show up in results): %{error}"
   ko: "세션 %{id}: 검색 색인에서 지우지 못했다 (원본은 휴지통에 있다. 결과에는 나오지 않는다): %{error}"
 hub.drain_started:
-  en: "the last porchr-ui closed: stopping the core once its work is done (%{turns} turns running, %{waiting} waiting for an answer: not waited for)"
-  ko: "마지막 porchr-ui가 닫혔다: 하던 일을 마치면 코어를 끈다 (도는 턴 %{turns}개, 답을 기다리는 턴 %{waiting}개는 기다리지 않는다)"
+  en: "the last porchr-ui closed: stopping the core once its work is done (%{turns} turns running, %{background} background tasks; %{waiting} turns waiting for an answer are not waited for)"
+  ko: "마지막 porchr-ui가 닫혔다: 하던 일을 마치면 코어를 끈다 (도는 턴 %{turns}개, 백그라운드 작업 %{background}개, 답을 기다리는 턴 %{waiting}개는 기다리지 않는다)"
 hub.drain_cancelled:
   en: "a porchr-ui attached: the core keeps running (drain cancelled)"
   ko: "porchr-ui가 다시 붙었다: 코어를 끄지 않는다 (drain 그만둠)"

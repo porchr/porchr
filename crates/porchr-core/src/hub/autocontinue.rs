@@ -144,6 +144,12 @@ impl Hub {
         let resets_ms = hit.resets_at.saturating_mul(1000);
         let (evs, wait) = {
             let mut st = s.auto.lock().unwrap();
+            // 앞 기다리기를 에이전트가 스스로 연 턴 동안 멈춰 뒀는데 그 턴도 한도로 끝났다: 하던 일은 앞 기다리기의 것이다. 이어 간 턴이
+            // 그 턴을 연 것·끝 보고를 받을 부모를 잃지 않게 앞 기다리기에서 물려받는다
+            let (report_to, opener) = match &st.waiting {
+                Some(old) if old.paused && opener.0 == TurnOpener::Agent => (report_to.or_else(|| old.report_to.clone()), old.opener.clone()),
+                _ => (report_to, opener),
+            };
             let w = Wait {
                 id: NEXT_WAIT.fetch_add(1, Ordering::SeqCst),
                 report_to,

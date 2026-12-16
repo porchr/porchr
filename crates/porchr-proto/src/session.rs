@@ -404,7 +404,8 @@ pub struct TurnInfo {
     /// 턴을 연 글을 보낸 porchr 세션 (`opener`가 `session`·`flow`일 때. 글 여럿을 한 턴에 묶었으면 첫 글을 보낸 세션)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_session_id: Option<String>,
-    /// 끝난 턴이면 그 끝 까닭 (`turn_ended.stopReason`). 도는 중이거나, 턴 끝 없이 쉼으로 돌아왔으면(글을 보내지 못했다) 없다
+    /// 끝난 턴이면 그 끝 까닭 (`turn_ended.stopReason`). 도는 중이면 없다. 턴 끝 없이 쉼·끝남이 됐으면(턴을 연 글을 에이전트에 보내지 못했다:
+    /// 보낸 쪽은 오류를 받는다) 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<String>,
     /// 끝난 턴이 오류로 끝났다 (`turn_ended.isError`)

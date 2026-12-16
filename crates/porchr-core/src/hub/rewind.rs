@@ -438,6 +438,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// 답을 기다리는 동안 에이전트가 권한을 물었다: 글 출력처럼 에이전트가 스스로 연 턴이다 (앞 턴은 쉼으로 닫고, 새 턴은 에이전트가 열었다)
+    #[tokio::test]
+    async fn a_permission_request_while_waiting_opens_an_agent_turn() {
+        let agent = Scripted::new(|r| match r {
+            ControlRequest::RewindPrompt { .. } => Ok(ControlReply::Rewound { text: None }),
+            _ => Err(ControlError::Unsupported),
+        });
+        *agent.delay.lock().unwrap() = Duration::from_millis(80);
+        let (hub, root) = hub_with(&agent);
+        std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\n").unwrap();
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let ui = Author::user(None);
+        hub.prompt(&s, "하나".into(), &ui).unwrap();
+        agent.sink(0).event(thought("생각"));
+        hub.cancel(&s, true, &ui).unwrap();
+        agent.sink(0).event(cancelled());
+        assert!(s.rewind_held());
+        let request = porchr_proto::PermissionRequest {
+            request_id: "p1".into(),
+            tool_call: porchr_proto::ToolCallUpdate { tool_call_id: "t".into(), ..Default::default() },
+            options: vec![],
+            meta: None,
+        };
+        agent.sink(0).permission_requested(request, serde_json::Value::Null);
+        assert!(!s.rewind_held(), "잡아 두기를 푼다");
+        assert_eq!(s.state(), SessionState::AwaitingPermission);
+        let turn = s.info().turn.expect("턴");
+        assert_eq!((turn.opener, turn.stop_reason), (porchr_proto::TurnOpener::Agent, None), "에이전트가 연 새 턴");
+        s.rewind_settled(REWIND_WAIT).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(s.state(), SessionState::AwaitingPermission, "늦게 온 답이 새 턴을 쉼으로 되돌리지 않는다");
+        assert!(!s.read_after(0).unwrap().iter().any(|e| matches!(e.body, EventBody::TurnRewound(_))), "늦게 온 되감음은 남기지 않는다");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// 답이 [`REWIND_WAIT`]보다 늦게 왔다: 시간이 지나면 잡아 두기를 풀고 쉼으로, 그 뒤 "되감았다"고 하면 되감음을 남기지 않고 알린다
     #[tokio::test(start_paused = true)]
     async fn a_rewind_answer_after_the_wait_is_told() {

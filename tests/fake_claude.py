@@ -63,7 +63,7 @@
   "once_file": 경로, "exit": true}`)가 있으면 처음 n번의 user 메시지를 사용량 한도로 끝낸다 (2026-11-11 실제
   porchr 세션(2.1.322) 모양): 되돌림 → `rate_limit_event` rejected(`resetsAt` = 지금 + resets_in) → 한도 오류의 합성 assistant 메시지 →
   오류 result. 녹화의 턴은 쓰지 않는다. once_file이 있으면 그 파일이 없을 때만 한도로 끝내고 끝낸 뒤 만든다 (다시 뜬 프로세스는 한도가
-  없다), exit면 한도 턴 뒤 프로세스를 끝낸다. self_turn(`{"num_turns": n, "delay": 초, "sleep": 초, "reply": 글}`)이면 한도 턴 뒤
+  없다), exit면 한도 턴 뒤 프로세스를 끝낸다. self_turn(`{"num_turns": n, "delay": 초, "sleep": 초, "reply": 글, "limited": 한도 설정}`)이면 한도 턴 뒤
   에이전트가 스스로 한 턴을 연다 ([`self_turn`], porchr#45)
 - 제어 요청 넷 (Claude Code 2.1.323 모양): 턴 밖에서도 턴 도중에도 답한다. 받은 제어 요청은 PORCHR_FAKE_CONTROL_LOG에
   `{"cwd", "session", "subtype", "request"}`로 남긴다
@@ -412,8 +412,9 @@ def usage_event():
 
 
 def limit_turn(m, cfg):
-    """사용량 한도로 끝나는 턴 (Claude Code 2.1.322가 5시간 한도에 걸린 모양을 줄인 것)"""
-    echo_user(m)
+    """사용량 한도로 끝나는 턴 (Claude Code 2.1.322가 5시간 한도에 걸린 모양을 줄인 것). m이 None이면 되돌림 없이 (스스로 연 턴)"""
+    if m is not None:
+        echo_user(m)
     resets = int(time.time()) + int(cfg.get("resets_in", 0))
     info = {"status": "rejected", "resetsAt": resets, "rateLimitType": cfg.get("type", "five_hour"), "overageStatus": "rejected", "isUsingOverage": False}
     out({"type": "rate_limit_event", "rate_limit_info": {**info, "unifiedWindows": {"five_hour": {"utilization": 1, "resetsAt": resets, "status": "rejected"}}},
@@ -431,13 +432,17 @@ def limit_turn(m, cfg):
 def self_turn(cfg):
     """한도 턴 뒤 에이전트가 스스로 연 턴 (porchr#45, 2026-12-09 실제 porchr 세션(2.1.335) 모양을 줄인 것): 백그라운드 하위 에이전트의
     출력(`parent_tool_use_id`)이 턴 밖에 와서 턴이 열리고 → 작업 끝 알림 → result. num_turns가 0이면 본 에이전트는 모델을 부르지 않고
-    오류 없이 끝난다 (그 턴의 글 없음), 1 이상이면 본 에이전트가 답을 낸다"""
+    오류 없이 끝난다 (그 턴의 글 없음), 1 이상이면 본 에이전트가 답을 낸다. limited(한도 설정, `resets_in` 등)가 있으면 작업 끝 알림 뒤
+    본 에이전트의 모델 호출도 사용량 한도로 끝난다"""
     time.sleep(cfg.get("delay", 0.3))
     out({"type": "assistant", "message": {"id": str(uuid.uuid4()), "role": "assistant", "model": ANSWER_MODEL, "content": [{"type": "text", "text": "백그라운드 하위 에이전트의 글"}]},
          "parent_tool_use_id": "toolu_fake_bg", "session_id": "fake"})
     out({"type": "system", "subtype": "task_notification", "task_id": "fake-bg", "status": "failed", "summary": "Agent terminated early (fake)",
          "session_id": "fake", "uuid": str(uuid.uuid4())})
     time.sleep(cfg.get("sleep", 0))
+    if cfg.get("limited") is not None:
+        limit_turn(None, cfg["limited"])
+        return
     n = cfg.get("num_turns", 0)
     reply = ""
     if n:

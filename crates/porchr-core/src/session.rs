@@ -210,6 +210,8 @@ struct Appended {
     listed_changed: bool,
     /// 압축 횟수가 늘었다: 메타에 쓴다
     compactions_changed: bool,
+    /// 목록에 알릴 세션 정보: 바꾼 잠금 안에서 뜬 것
+    listed: Option<Box<SessionInfo>>,
 }
 
 /// 지금 프로세스와 세션 이름 맞추기
@@ -538,8 +540,13 @@ impl Session {
 
     pub fn info(&self) -> SessionInfo {
         let flow = self.flow.lock().unwrap().clone();
-        let step = flow.as_ref().map(|f| f.1);
         let g = self.inner.lock().unwrap();
+        self.info_of(&g, flow)
+    }
+
+    /// [`Self::info`]: `inner`를 쥔 채 (흐름 칸은 그 전에 읽은 것)
+    fn info_of(&self, g: &Inner, flow: Option<(String, u32, String)>) -> SessionInfo {
+        let step = flow.as_ref().map(|f| f.1);
         let (title, title_source) = shown_title(&g.meta);
         SessionInfo {
             session_id: self.id.clone(),
@@ -752,9 +759,14 @@ impl Session {
     }
 
     pub(crate) fn notify_changed(&self) {
+        self.send_changed(Box::new(self.info()));
+    }
+
+    /// 목록에 이 정보를 알린다 (지운 세션이면 알리지 않는다)
+    fn send_changed(&self, info: Box<SessionInfo>) {
         let removed = self.removed.lock().unwrap();
         if !*removed {
-            let _ = self.changes_tx.send(SessionChange::Updated(Box::new(self.info())));
+            let _ = self.changes_tx.send(SessionChange::Updated(info));
         }
     }
 
@@ -2013,6 +2025,15 @@ impl Session {
     }
 
     fn add_pending(&self, pending: Pending, event: EventBody) {
+        // 되감기·spec 보내기 답을 기다리는 동안(앞 턴은 끝났다) 에이전트가 물었다: 턴 밖의 출력처럼 에이전트가 스스로 턴을 연 것이다
+        // ([`AgentSink::event`]와 같다: 앞 턴을 쉼으로 닫고 새 턴)
+        if self.release_rewind(RewindRelease::AgentTurn) {
+            plog!("{}", t!("session.rewind_superseded", id = self.id));
+            self.on(Happening::TurnPreempted);
+        }
+        if self.release_spec() {
+            self.on(Happening::HoldReleased { other_held: self.rewind_held() });
+        }
         // 대기 목록에 먼저 넣고 나서 알린다. 빠른 UI가 이벤트를 보자마자 답해도 찾을 수 있게
         if !self.state().in_turn() {
             self.begin_agent_turn();
@@ -2100,9 +2121,22 @@ impl Session {
     /// 이벤트 여럿을 [`Self::emit`]처럼 남기되 한 잠금 안에서 잇달아 남긴다: seq가 이어져 다른 이벤트(에이전트 출력 등)가 사이에 끼지 않는다
     /// (구독자에게도 seq 차례로 간다). 질문의 글 조각과 그 뒤 그림 조각 (porchr#30)
     pub fn emit_all(&self, bodies: Vec<EventBody>) -> Vec<Option<Event>> {
+        // 목록 알림의 흐름 칸 (`inner`를 쥐기 전에 읽는다: `info`와 같은 차례)
+        let flow = self.flow.lock().unwrap().clone();
         let appended: Vec<Appended> = {
             let mut g = self.inner.lock().unwrap();
-            bodies.into_iter().map(|body| self.append_locked(&mut g, body)).collect()
+            bodies
+                .into_iter()
+                .map(|body| {
+                    let mut a = self.append_locked(&mut g, body);
+                    // 목록에 알릴 값은 바꾼 그 잠금 안에서 뜬다: 잠금을 놓은 뒤 뜨면 그사이 다른 스레드가 연 다음 턴(sub의 끝 보고로 연 턴
+                    // 등)을 달고 가서 쉼으로 바뀐 것(턴 끝)이 목록 알림에서 빠진다
+                    if a.state_changed || a.listed_changed {
+                        a.listed = Some(Box::new(self.info_of(&g, flow.clone())));
+                    }
+                    a
+                })
+                .collect()
         };
         appended.into_iter().map(|a| self.after_append(a)).collect()
     }
@@ -2145,10 +2179,14 @@ impl Session {
                     }
                     // 턴 끝에 에이전트가 알린 그 턴의 토큰을 세션 합에 (porchr#28): 남긴 턴 끝의 seq와 같이 적는다
                     let tokens_changed = crate::tokens::note_turn_end(&mut g.meta, &ev);
-                    // 턴 끝: 지금 턴에 끝 까닭을 적는다 (쉼을 알리기 전에: 그 목록을 본 화면이 끝난 턴을 안다)
+                    // 턴 끝: 지금 턴에 끝 까닭을 적는다 (쉼을 알리기 전에: 그 목록을 본 화면이 끝난 턴을 안다). 열린 턴의 첫 끝만: 턴을 열지
+                    // 않은 채 온 턴 끝(모델을 부르지 않은 CLI 안쪽 턴 등)이 끝난 턴의 까닭을 덮지 않게
+                    let in_turn = g.state.in_turn();
                     if let (EventBody::TurnEnded(t), Some(turn)) = (&ev.body, g.turn.as_mut()) {
-                        turn.stop_reason = Some(t.stop_reason.clone());
-                        turn.is_error = t.is_error;
+                        if in_turn && turn.stop_reason.is_none() {
+                            turn.stop_reason = Some(t.stop_reason.clone());
+                            turn.is_error = t.is_error;
+                        }
                     }
                     let compactions_changed = crate::compactions::note(&mut g.meta, &ev);
                     (Some(ev), changed, mode_changed, tokens_changed, compactions_changed)
@@ -2160,12 +2198,12 @@ impl Session {
             }
         };
         let listed_changed = compactions_changed || background_task_count(g) != tasks_before;
-        Appended { ev, state_changed, mode_changed, tokens_changed, listed_changed, compactions_changed }
+        Appended { ev, state_changed, mode_changed, tokens_changed, listed_changed, compactions_changed, listed: None }
     }
 
     /// [`Self::emit_all`]의 잠금 밖: 남긴 이벤트 하나의 뒷일 (메타 저장, 턴 글·결과, 색인, 구독자에게 보내기)
     fn after_append(&self, a: Appended) -> Option<Event> {
-        let Appended { ev, state_changed, mode_changed, tokens_changed, listed_changed, compactions_changed } = a;
+        let Appended { ev, state_changed, mode_changed, tokens_changed, listed_changed: _, compactions_changed, listed } = a;
         if mode_changed || tokens_changed || compactions_changed {
             if let Err(e) = self.save_meta() {
                 plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
@@ -2198,11 +2236,11 @@ impl Session {
             }
             let _ = self.events_tx.send(ev.clone());
         }
+        if let Some(info) = listed {
+            self.send_changed(info);
+        }
         if state_changed {
-            self.notify_changed();
             self.put_index_row();
-        } else if listed_changed {
-            self.notify_changed();
         }
         ev
     }
@@ -3044,6 +3082,10 @@ mod tests {
         let idle = idle_turns(&mut changes);
         assert_eq!(idle.last(), Some(&ended(TurnOpener::Session, Some("main1"), "cancelled", false)));
         assert_eq!(idle.len(), 3);
+
+        // 턴을 열지 않은 채 온 턴 끝(모델을 부르지 않은 CLI 안쪽 턴)은 끝난 턴의 까닭을 덮지 않는다
+        AgentSink::event(&*s, EventBody::TurnEnded(TurnEnded::new("error", true)));
+        assert_eq!(s.info().turn, ended(TurnOpener::Session, Some("main1"), "cancelled", false));
 
         // 글을 보내지 못해 턴 끝 없이 쉼으로: 끝 까닭이 없다
         s.begin_turn("못 보낸 글");

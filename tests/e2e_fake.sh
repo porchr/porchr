@@ -1504,6 +1504,14 @@ sleep 2
 [ "$(turns_of "$LC")" = 2 ] || fail "모델을 부른 턴 뒤에는 이어 가지 않는다: $(autos "$LC") 턴 $(turns_of "$LC")"
 [ "$(autos "$LC")" = "waiting stopped:agent_started" ] || fail "모델을 부른 스스로 연 턴은 기다리기를 그만둔다: $(autos "$LC")"
 [ "$(turn_of "$LC" | cut -d' ' -f1-2)" = "agent -" ] || fail "에이전트가 스스로 연 턴: $(turn_of "$LC")"
+# 기다리는 동안 에이전트가 스스로 연 턴도 한도로 끝났다: 하던 일은 사용자 턴의 것이라 이어 간 턴도 사용자가 연 턴
+"$BIN" stop > /dev/null
+export PORCHR_TEST_AUTO_CONTINUE_DELAY_MS=300 PORCHR_FAKE_LIMIT='{"times": 1, "resets_in": 1, "self_turn": {"limited": {"resets_in": 1}}}'
+LD="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$LD" "작업" --wait > /dev/null
+wait_for '[ "$(turns_of "$LD")" = 3 ]' || fail "스스로 연 턴도 한도로 끝나도 풀리면 이어 간다: $(autos "$LD") 턴 $(turns_of "$LD")"
+wait_state "$LD" idle || fail "이어 간 턴이 끝난다"
+[ "$(turn_of "$LD")" = "user - end_turn" ] || fail "스스로 연 턴도 한도로 끝났을 때 이어 간 턴은 멈춘 사용자 턴을 연 것 그대로: $(turn_of "$LD") / $(autos "$LD")"
 pass "자동 이어 가기: 스스로 연 턴이 모델을 부르지 않고 끝나면 기다리기를 잇는다, 부르면 그만둔다 (porchr#45)"
 export PORCHR_TEST_AUTO_CONTINUE_DELAY_MS=600000
 # ⑤ 끄기: porchr 설정이 먼저, 없으면 Claude Code 설정 autoContinueAtUsageLimit (프로젝트 파일의 false도 끈다)

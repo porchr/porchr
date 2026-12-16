@@ -3760,7 +3760,7 @@
             "string",
             "null"
           ],
-          "description": "끝난 턴이면 그 끝 까닭 (`turn_ended.stopReason`). 도는 중이거나, 턴 끝 없이 쉼으로 돌아왔으면(글을 보내지 못했다) 없다"
+          "description": "끝난 턴이면 그 끝 까닭 (`turn_ended.stopReason`). 도는 중이면 없다. 턴 끝 없이 쉼·끝남이 됐으면(턴을 연 글을 에이전트에 보내지 못했다:\n보낸 쪽은 오류를 받는다) 없다"
         },
         "isError": {
           "type": "boolean",

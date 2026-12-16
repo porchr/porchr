@@ -1139,8 +1139,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// fork한 세션은 앞 세션의 지금 모드로 뜬다 (세션 안에서 바꾼 모드, 출처 agent. bypass로 정한 세션이면 정한 모드도 같이: Claude는
-    /// allow_bypass 갈래) — 이어 가기와 같다. agent spec(모델·effort)도 앞 세션의 것을 만들 때 물려받는다
+    /// fork한 세션은 앞 세션의 지금 모드로 뜬다 (세션 안에서 바꾼 모드, 출처 agent) — 이어 가기와 같다. agent spec(모델·effort)도 앞 세션의 것을 만들 때 물려받는다
     #[tokio::test]
     async fn a_fork_starts_in_the_current_mode_of_the_session_it_came_from() {
         let (agent, hub, root) = setup();
@@ -1159,7 +1158,6 @@ mod tests {
         use porchr_proto::ValueOrigin::{Agent, Session as Opt};
         assert_eq!(spec.fork_from.as_deref(), Some(a.id.as_str()));
         assert_eq!((spec.permission_mode.as_deref(), spec.permission_origin), (Some("manual"), Some(Agent)), "앞 세션의 지금 모드 (default는 띄울 이름 manual)");
-        assert_eq!(spec.chosen_permission_mode, Some(("bypassPermissions".into(), Some(Opt))), "bypass로 정한 세션: 정한 모드도 같이");
         assert_eq!(spec.model, Some(("opus".into(), Opt)), "agent spec도 앞 세션의 것 (값과 출처)");
         assert_eq!(crate::store::read_meta(b.dir()).unwrap().spec_decided, Some(true));
         std::fs::remove_dir_all(root).unwrap();

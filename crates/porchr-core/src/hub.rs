@@ -1058,11 +1058,6 @@ impl Hub {
                 (None, Some(m)) => (Some(m.clone()), Some(porchr_proto::ValueOrigin::Agent)),
                 (None, None) => s.permission_mode(),
             };
-            // 바꾼 모드로 띄우면 정한 모드를 어댑터에 같이 준다 (bypass로 정한 세션은 bypass를 다시 고를 수 있게)
-            let chosen_permission_mode = match (&decided, &changed, s.permission_mode()) {
-                (None, Some(_), (Some(m), origin)) => Some((m, origin)),
-                _ => None,
-            };
             // agent spec (모델·effort): 정했으면 세션 값, 아직이면 세션에서 고른 값과 설정 파일 값 (띄운 뒤에야 세션에 남긴다)
             let (spec_fields, spec_record) = self.launch_spec(s, adapter.as_ref(), spec_default.as_ref())?;
             let launch_id = uuid::Uuid::new_v4().to_string();
@@ -1090,7 +1085,6 @@ impl Hub {
                 permission_origin,
                 model: spec_fields.model.clone(),
                 effort: spec_fields.effort.clone(),
-                chosen_permission_mode,
                 prompt_suggestions: claude.prompt_suggestions(),
                 mcp: self.mcp_spec(s, &launch_id),
                 add_dirs: self.canvas_add_dirs(s, canvas_on),
@@ -3068,25 +3062,25 @@ mod tests {
         let launch = |s: &Arc<Session>, i: usize, text: &str| {
             hub.prompt(s, text.into(), &Author::user(None)).unwrap();
             let spec = adapter.spec(i);
-            (spec.resume, spec.permission_mode, spec.permission_origin, spec.chosen_permission_mode)
+            (spec.resume, spec.permission_mode, spec.permission_origin)
         };
         let end = |s: &Arc<Session>, i: usize| {
             turn_end(&adapter.sink(i), &s.id, None);
             adapter.sink(i).exited(Some(0));
         };
-        let passed = |m: &str| (true, Some(m.to_string()), Some(ValueOrigin::Agent), None);
+        let passed = |m: &str| (true, Some(m.to_string()), Some(ValueOrigin::Agent));
         len(0);
-        assert_eq!(launch(&a, 0, "첫"), (false, None, None, None), "정한 모드가 없으면 넘기지 않는다");
+        assert_eq!(launch(&a, 0, "첫"), (false, None, None), "정한 모드가 없으면 넘기지 않는다");
         len(100);
         end(&a, 0);
-        assert_eq!(launch(&a, 1, "알린 모드 없음"), (true, None, None, None), "알린 모드가 없으면 기록을 읽지 않고 넘기지 않는다");
+        assert_eq!(launch(&a, 1, "알린 모드 없음"), (true, None, None), "알린 모드가 없으면 기록을 읽지 않고 넘기지 않는다");
         assert_eq!((reads(), store::read_meta(a.dir()).unwrap().agent_record_seen), (0, Some(100)), "띄울 때 본 길이를 적는다");
         report(1, "auto");
         len(250);
         end(&a, 1);
         assert_eq!(store::read_meta(a.dir()).unwrap().agent_record_seen, Some(250), "턴이 끝날 때 본 길이를 적는다");
         record(Some("auto"), None);
-        assert_eq!(launch(&a, 2, "둘"), (true, None, None, None), "바꾼 적이 없으면 넘기지 않는다 (CLI가 자기 설정 모드로 뜬다)");
+        assert_eq!(launch(&a, 2, "둘"), (true, None, None), "바꾼 적이 없으면 넘기지 않는다 (CLI가 자기 설정 모드로 뜬다)");
         assert_eq!((reads(), since()), (1, Some(250)), "porchr가 본 길이 뒤만 읽는다");
         report(2, "auto");
         assert!(!store::read_meta(a.dir()).unwrap().agent_permission_changed, "띄운 뒤 처음 알린 것은 뜬 모드다");
@@ -3099,7 +3093,7 @@ mod tests {
         report(3, "plan");
         end(&a, 3);
         record(Some("plan"), None);
-        assert_eq!(launch(&a, 4, "넷"), (true, None, None, None), "plan으로 턴이 돌았으면 CLI가 기록에서 잇는다");
+        assert_eq!(launch(&a, 4, "넷"), (true, None, None), "plan으로 턴이 돌았으면 CLI가 기록에서 잇는다");
         report(4, "plan");
         adapter.sink(4).exited(Some(0));
         record(Some("plan"), Some("acceptEdits"));
@@ -3115,7 +3109,7 @@ mod tests {
         assert_eq!(a.permission_mode(), (None, None), "정한 모드로 남기지 않는다");
         assert_eq!(store::read_meta(a.dir()).unwrap().permission_mode, None);
         // 바꾼 적이 없는 세션도 밖에서 바꾼 모드로 띄웠으면 그 뒤로는 세션 안에서 바꾼 모드처럼
-        assert_eq!(launch(&b, 8, "b 첫"), (false, None, None, None));
+        assert_eq!(launch(&b, 8, "b 첫"), (false, None, None));
         report(8, "auto");
         end(&b, 8);
         record(Some("auto"), Some("manual"));
@@ -3156,17 +3150,17 @@ mod tests {
         let launch = |s: &Arc<Session>, i: usize, text: &str| {
             hub.prompt(s, text.into(), &Author::user(None)).unwrap();
             let spec = adapter.spec(i);
-            (spec.resume, spec.permission_mode, spec.permission_origin, spec.chosen_permission_mode)
+            (spec.resume, spec.permission_mode, spec.permission_origin)
         };
         let end = |s: &Arc<Session>, i: usize| {
             turn_end(&adapter.sink(i), &s.id, None);
             adapter.sink(i).exited(Some(0));
         };
-        let decided = (true, Some("auto".to_string()), Some(ValueOrigin::Session), None);
-        let passed = |m: &str| (true, Some(m.to_string()), Some(ValueOrigin::Agent), Some(("auto".to_string(), Some(ValueOrigin::Session))));
+        let decided = (true, Some("auto".to_string()), Some(ValueOrigin::Session));
+        let passed = |m: &str| (true, Some(m.to_string()), Some(ValueOrigin::Agent));
         len(0);
         record(None, Some("plan"));
-        assert_eq!(launch(&a, 0, "첫"), (false, Some("auto".into()), Some(ValueOrigin::Session), None), "새 대화는 정한 모드");
+        assert_eq!(launch(&a, 0, "첫"), (false, Some("auto".into()), Some(ValueOrigin::Session)), "새 대화는 정한 모드");
         assert_eq!(reads(), 0, "새 대화는 기록을 읽지 않는다");
         report(0, "auto");
         len(100);
@@ -3204,7 +3198,7 @@ mod tests {
         assert!(!launch(&b, 7, "b 첫").0, "새 대화");
         end(&b, 7);
         let before = reads();
-        assert_eq!(launch(&b, 8, "b 둘"), (true, Some("manual".into()), Some(ValueOrigin::Session), None), "알린 모드가 없으면 정한 모드");
+        assert_eq!(launch(&b, 8, "b 둘"), (true, Some("manual".into()), Some(ValueOrigin::Session)), "알린 모드가 없으면 정한 모드");
         assert_eq!(reads(), before, "기록을 읽지 않는다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }

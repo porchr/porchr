@@ -875,11 +875,12 @@ impl Session {
         self.reader.read_after(after)
     }
 
-    /// 사용자 글(`seq` = 그 글 조각의 seq)에 붙여 보낸 그림: 기록에서 그 글 조각 바로 뒤에 이어진 그림 조각(`resource_link`) 그대로, 붙인
-    /// 차례로 (`open_user_turn`이 글 조각과 한 번에 남긴다). 그림을 붙인 적이 없는 세션(세션 폴더에 `images/`가 없다)은 기록을 읽지 않는다:
-    /// `prompt_history.list`가 글마다 부른다
-    pub fn prompt_images(&self, seq: u64) -> Result<Vec<porchr_proto::ResourceLink>> {
-        if !self.dir.join(crate::images::DIR).is_dir() {
+    /// 사용자 글(`seq` = 그 글 조각의 seq, `text` = 그 글)에 붙여 보낸 그림: 기록에서 그 글 조각 바로 뒤에 이어진 그림 조각(`resource_link`)
+    /// 그대로, 붙인 차례로 (`open_user_turn`이 글 조각과 한 번에 남긴다). `prompt_history.list`가 글마다 불러서, 그림을 붙였을 리 없는 글은
+    /// 기록을 읽지 않는다: 세션 폴더에 `images/`가 없고(그림을 받은 적이 없다) 글에 자리 글(`[Image #`)도 없다. `images/`를 지웠어도
+    /// 자리 글이 있으면 읽는다 (받는 쪽이 파일이 없다고 알리게)
+    pub fn prompt_images(&self, seq: u64, text: &str) -> Result<Vec<porchr_proto::ResourceLink>> {
+        if !self.dir.join(crate::images::DIR).is_dir() && !text.contains("[Image #") {
             return Ok(vec![]);
         }
         let mut out = vec![];

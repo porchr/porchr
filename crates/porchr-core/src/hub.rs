@@ -127,7 +127,7 @@ pub struct Hub {
     flow: flow::FlowSystem,
     /// 세션 트리의 차례 바꾸기는 하나씩 (`session.reorder`·`folder.reorder`가 읽고 맞바꾸고 적기까지)
     tree_lock: Mutex<()>,
-    /// 세션 폴더의 파일 후보 (`session.file_suggestions`의 폴더 쪽)
+    /// 세션 폴더 안 파일 후보의 훑은 목록 (`session.file_suggestions`)
     folders: crate::files::FolderCache,
     /// 지우기 서브시스템: 같이 닫는 수, 휴지통 자리 (hub/delete/deletion.rs)
     deletion: delete::Deletion,

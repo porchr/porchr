@@ -8,13 +8,15 @@
 //!   - 큰 폴더에서 막히지 않게 맨 위부터(넓이 우선) [`SCAN_MAX`]개까지만 훑고, 훑은 목록은 [`CACHE_FOR`] 동안 다시 쓴다 (글자를 칠 때마다
 //!     묻는다). 훑기는 한 번에 하나: 캐시가 지난 순간 여러 요청이 와도 한 번만 훑는다
 //! - **세션 폴더 밖** ([`level`]·[`list_level`]): `../`(세션 폴더 기준)·`/`·`~/`로 시작하면 그 폴더를 한 단계씩 연다 (루트 전체를 훑는
-//!   퍼지 찾기는 하지 않는다). 마지막 `/` 뒤 글로 그 폴더 안 이름을 거른다 (맞추는 차례는 안과 같다). `..`·`~` 하나만이면 `../`·`~/`로 본다.
-//!   `.gitignore`는 보지 않고, 숨은 것은 거를 글이 `.`으로 시작할 때만
+//!   퍼지 찾기는 하지 않는다). 마지막 `/` 뒤 글로 그 폴더 안 이름을 거른다 (앞부분 > 가운데 > 띄엄띄엄, 다음 이름순). `..`·`~` 하나만이나
+//!   끝 조각이 `..`면 그 폴더로 본다 (`../..`는 `../../`). `.gitignore`는 보지 않고, 숨은 것은 거를 글이 `.`으로 시작할 때만
+//! - 맞추기는 대소문자 없이, 이름과 친 글을 모두 NFC로 맞춰서 (macOS 파일 이름은 한글이 풀어 쓴 꼴(NFD)일 수 있다). 내는 경로는 이름 그대로
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use unicode_normalization::UnicodeNormalization;
 
 /// 후보 수 (Claude Code `file_suggestions`와 같다)
 pub const LIMIT: usize = 15;
@@ -61,9 +63,17 @@ pub fn scan_up_to(root: &Path, max: usize) -> Vec<String> {
     out
 }
 
-/// 맞는 단계 (작을수록 먼저). 맞지 않으면 None
+/// 맞출 글: NFC로 모아 쓰고 소문자로 (ASCII면 그대로 소문자만: 글자를 칠 때마다 2만 경로를 접는다)
+fn fold(s: &str) -> String {
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
+    s.nfc().collect::<String>().to_lowercase()
+}
+
+/// 맞는 단계 (작을수록 먼저). 맞지 않으면 None. `q`는 [`fold`]한 글
 fn rank(path: &str, q: &str) -> Option<u8> {
-    let p = path.to_lowercase();
+    let p = fold(path);
     if p.starts_with(q) {
         return Some(0);
     }
@@ -76,14 +86,14 @@ fn rank(path: &str, q: &str) -> Option<u8> {
 
 /// `query`에 맞는 후보 [`LIMIT`]개까지 (모듈 설명의 차례)
 pub fn suggest(paths: &[String], query: &str) -> Vec<String> {
-    let q = query.trim().to_lowercase();
+    let q = fold(query.trim());
     if q.is_empty() {
         let mut top: Vec<&String> = paths.iter().filter(|p| !p.trim_end_matches('/').contains('/')).collect();
         top.sort_by_key(|p| (p.to_lowercase(), (*p).clone()));
         return top.into_iter().take(LIMIT).cloned().collect();
     }
     // 물은 폴더 자신은 고를 것이 아니다 (`docs/`를 물으면 그 안의 것)
-    let itself = |p: &String| p.ends_with('/') && p.to_lowercase() == q;
+    let itself = |p: &String| p.ends_with('/') && fold(p) == q;
     let mut hits: Vec<(u8, usize, &String)> =
         paths.iter().filter(|p| !itself(p)).filter_map(|p| rank(p, &q).map(|r| (r, p.chars().count(), p))).collect();
     hits.sort();
@@ -119,7 +129,12 @@ pub fn level(query: &str, session_dir: &Path, home: Option<&Path>) -> Option<Lev
     };
     let cut = rest.rfind('/').map(|i| i + 1).unwrap_or(0);
     let (sub, partial) = rest.split_at(cut);
-    Some(Level { shown: q[..q.len() - partial.len()].to_string(), dir: normalize(&base.join(sub)), partial: partial.to_string() })
+    let shown = &q[..q.len() - partial.len()];
+    // 끝 조각이 `..`면 그 위 폴더 (`../..`를 치면 `/`를 치기 전에도 그 폴더를 연다)
+    if partial == ".." {
+        return Some(Level { shown: format!("{shown}../"), dir: normalize(&base.join(sub).join("..")), partial: String::new() });
+    }
+    Some(Level { shown: shown.to_string(), dir: normalize(&base.join(sub)), partial: partial.to_string() })
 }
 
 /// 경로의 `.`·`..`를 글자로 푼다 (파일을 보지 않는다: 링크는 그대로). 루트 위로는 가지 않는다
@@ -142,7 +157,7 @@ pub fn normalize(p: &Path) -> PathBuf {
 /// 큰 폴더에서 막히지 않게 [`SCAN_MAX`]개까지만 읽는다
 pub fn list_level(dir: &Path, partial: &str) -> Vec<(String, bool)> {
     let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
-    let q = partial.to_lowercase();
+    let q = fold(partial);
     let hidden = partial.starts_with('.');
     let mut hits: Vec<(u8, String, String, bool)> = vec![];
     for ent in rd.flatten().take(SCAN_MAX) {
@@ -156,7 +171,7 @@ pub fn list_level(dir: &Path, partial: &str) -> Vec<(String, bool)> {
             Ok(t) => t.is_dir(),
             Err(_) => false,
         };
-        hits.push((r, name.to_lowercase(), name, is_dir));
+        hits.push((r, fold(&name), name, is_dir));
     }
     hits.sort();
     hits.into_iter().take(LIMIT).map(|(_, _, n, d)| (n, d)).collect()
@@ -316,6 +331,8 @@ mod tests {
         assert_eq!(level("../po", s, h), lv("../", "/w", "po"));
         assert_eq!(level("../../other/sr", s, h), lv("../../other/", "/other", "sr"));
         assert_eq!(level("../../../../x", s, h), lv("../../../../", "/", "x"), "루트 위로는 가지 않는다");
+        assert_eq!(level("../..", s, h), lv("../../", "/", ""), "끝 조각이 ..면 그 위 폴더");
+        assert_eq!(level("~/dev/..", s, h), lv("~/dev/../", "/Users/me", ""));
         assert_eq!(level("~", s, h), lv("~/", "/Users/me", ""), "~만이면 ~/");
         assert_eq!(level("~/dev/p", s, h), lv("~/dev/", "/Users/me/dev", "p"));
         assert_eq!(level("~/dev/../x/", s, h), lv("~/dev/../x/", "/Users/me/x", ""));
@@ -338,6 +355,13 @@ mod tests {
         assert_eq!(names("."), [".git/", ".gitignore", ".secret/", "ignored.log", "README.md"], "숨은 것은 .으로 물을 때");
         assert_eq!(names("zzz"), Vec::<String>::new());
         assert!(list_level(&root.join("README.md"), "").is_empty(), "폴더가 아니면 빈 목록");
+        // macOS가 풀어 쓴 꼴(NFD)로 둔 한글 이름도 모아 쓴 꼴로 친 글에 맞는다 (내는 이름은 그대로)
+        let nfd: String = "한글.md".nfd().collect();
+        std::fs::write(root.join(&nfd), "x").unwrap();
+        assert_eq!(list_level(&root, "한"), [(nfd.clone(), false)]);
+        assert_eq!(suggest(&[nfd.clone()], "한글"), [nfd.clone()]);
+        let nfd_dir = format!("{nfd}/");
+        assert!(suggest(&[nfd_dir.clone()], "한글.md/").is_empty(), "물은 폴더 자신은 풀어 쓴 꼴이어도 뺀다");
         assert!(list_level(&root.join("없다"), "").is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }

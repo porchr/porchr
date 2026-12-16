@@ -60,10 +60,10 @@ fn when_answered(mut answer: ControlAnswer, limit: Duration, then: impl FnOnce(C
     }
 }
 
-/// 두 폴더가 같은가 (링크를 풀어 본다. 풀지 못하면 글자 그대로)
-fn same_dir(a: &Path, b: &Path) -> bool {
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    a == b || real(a) == real(b)
+/// 두 폴더가 같은가: 경로 글로만 본다 (끝 `/`는 빼고. 파일을 보지 않는다: 둘 다 실제 경로라 링크로만 다른 경우는 다르다고 보고 절대 경로로
+/// 넣는다, 그래도 맞다)
+fn same_dir(a: &str, b: &Path) -> bool {
+    Path::new(a.trim_end_matches('/')) == b
 }
 
 /// 폴더 경로 글: 폴더면 끝 `/`
@@ -106,12 +106,14 @@ fn finish_resume_wait(s: &Arc<Session>) {
 impl Hub {
     /// `session.file_suggestions`. 후보는 세션 폴더 기준 ([`crate::files`]: 안은 퍼지, `../`·`/`·`~/`는 한 단계씩). 넣을 글: 셸 폴더
     /// ([`Self::shell_cwd`])가 세션 폴더면 안의 후보는 세션 폴더 기준 상대 경로, 아니거나 모르면 절대 경로 (claude는 상대 `@경로`를 셸
-    /// 폴더 기준으로 푼다). 밖의 후보는 늘 절대 경로 (`..`·`~`를 푼 것)
+    /// 폴더 기준으로 푼다). 턴이 도는 중이면 셸이 보낼 때까지 옮겨 갈 수 있어 절대 경로. 밖의 후보는 늘 절대 경로 (`..`·`~`를 푼 것).
+    /// 밖의 후보와 턴이 도는 동안은 넣을 글이 셸 폴더에 매이지 않아 CLI에 묻지 않는다 (알고 있는 것만 `cwd`로)
     pub async fn file_suggestions(&self, s: &Arc<Session>, query: &str, by: &Author) -> FileSuggestionsResult {
         let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(std::path::PathBuf::from);
         let level = crate::files::level(query, &s.cwd, home.as_deref());
+        let in_turn = s.state().in_turn();
         let (shell, inside, outside) = tokio::join!(
-            self.shell_cwd(s, by),
+            self.shell_cwd(s, by, level.is_none() && !in_turn),
             async {
                 match &level {
                     Some(_) => vec![],
@@ -123,7 +125,7 @@ impl Hub {
                 tokio::task::spawn_blocking(move || crate::files::list_level(&l.dir, &l.partial)).await.unwrap_or_default()
             }
         );
-        let relative = shell.as_deref().is_some_and(|c| same_dir(Path::new(c), &s.cwd));
+        let relative = shell.as_deref().is_some_and(|c| same_dir(c, &s.cwd)) && !in_turn;
         let suggestions = match &level {
             Some(l) => outside.into_iter().map(|(name, dir)| suggestion(path_text(&l.dir.join(&name), dir), format!("{}{name}{}", l.shown, if dir { "/" } else { "" }))).collect(),
             None if relative => inside.into_iter().map(|path| FileSuggestion { path, label: None }).collect(),
@@ -134,11 +136,18 @@ impl Hub {
 
     /// 에이전트 CLI가 사용자 글의 상대 `@경로`를 푸는 폴더: 프로세스가 없으면 세션 폴더 (다음에 거기서 띄운다), 있으면 CLI에 빈 글로 물은
     /// 파일 후보 답의 지금 폴더 (Claude Code는 빈 글이면 그 폴더를 읽기만 한다: 빈 글이 아니면 답의 폴더가 파일 색인의 폴더일 수 있다).
-    /// 셸 폴더는 에이전트가 일할 때만 바뀌니 기록이 그대로인 동안은 다시 묻지 않는다. CLI가 답하지 못했거나 싣지 않았으면 모른다
-    async fn shell_cwd(&self, s: &Arc<Session>, by: &Author) -> Option<String> {
+    /// 셸 폴더는 에이전트가 일할 때만 바뀌니 기록이 그대로인 동안은 다시 묻지 않는다. CLI가 답하지 못했거나 싣지 않았으면 모른다 (모르는
+    /// 동안은 매번 묻는다). `ask`가 false면 묻지 않고 아는 것만
+    async fn shell_cwd(&self, s: &Arc<Session>, by: &Author, ask: bool) -> Option<String> {
         let seq = s.last_seq();
         if let Some(c) = s.known_shell_cwd(seq) {
             return Some(c);
+        }
+        if !s.has_process() {
+            return Some(s.cwd.display().to_string());
+        }
+        if !ask {
+            return None;
         }
         let Some(answer) = s.with_process(|p| p.control(ControlRequest::FileSuggestions { query: String::new() }, by)) else {
             return Some(s.cwd.display().to_string());
@@ -592,6 +601,11 @@ pub(crate) mod tests {
         (hub, root)
     }
 
+    /// 턴을 열지 않고 기록만 늘린다 (셸 폴더는 기록이 늘면 다시 묻는다. 에이전트 글은 쉬는 세션에서 스스로 연 턴이 된다)
+    fn grow(s: &Session) {
+        AgentSink::event(s, porchr_proto::EventBody::SessionState(porchr_proto::SessionStatePatch { tools: Some(1), ..Default::default() }));
+    }
+
     fn shown_of(r: &FileSuggestionsResult) -> Vec<(&str, Option<&str>)> {
         r.suggestions.iter().map(|s| (s.path.as_str(), s.label.as_deref())).collect()
     }
@@ -616,25 +630,40 @@ pub(crate) mod tests {
         assert_eq!(shown_of(&hub.file_suggestions(&s, "./MAIN", &ui).await), vec![("src/main.rs", None)], "앞 ./는 뗀다");
         assert!(agent.specs.lock().unwrap().is_empty() && agent.calls().is_empty(), "프로세스가 없으면 묻지도 띄우지도 않는다");
 
-        // 셸이 세션 폴더에 있다: CLI의 후보가 아니라 폴더 후보, 상대 경로. CLI에는 빈 글로 묻는다 (사용자가 친 것)
+        // 턴이 도는 동안은 셸이 보낼 때까지 옮겨 갈 수 있어 절대 경로, 셸 폴더도 묻지 않는다
         std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\n").unwrap();
         hub.prompt(&s, "질문".into(), &ui).unwrap();
-        // 띄운 뒤 알리는 것(지금 모드)이 기록에 든 뒤에 (기록이 늘면 셸 폴더를 다시 묻는다)
-        tokio::time::sleep(Duration::from_millis(50)).await;
         *shell.lock().unwrap() = Some(wd.clone());
+        let abs = format!("{wd}/src/main.rs");
         let r = hub.file_suggestions(&s, "main", &ui).await;
-        assert_eq!((shown_of(&r), r.source, r.cwd.as_deref()), (vec![("src/main.rs", None)], FileSuggestionSource::Folder, Some(wd.as_str())));
+        assert_eq!((shown_of(&r), r.source, r.cwd.as_deref()), (vec![(abs.as_str(), Some("src/main.rs"))], FileSuggestionSource::Folder, None));
+        assert!(agent.calls().is_empty(), "턴이 도는 동안은 묻지 않는다");
+        // 쉬면: 셸이 세션 폴더에 있어 상대 경로, CLI의 후보가 아니라 폴더 후보. CLI에는 빈 글로 묻는다 (사용자가 친 것)
+        AgentSink::event(&*s, porchr_proto::EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+        // 띄운 뒤 알리는 것(지금 모드)이 기록에 든 뒤에 (기록이 늘면 셸 폴더를 다시 묻는다)
+        for _ in 0..300 {
+            if s.read_after(0).unwrap().iter().any(|e| matches!(&e.body, porchr_proto::EventBody::SessionState(p) if p.permission_mode.is_some())) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let r = hub.file_suggestions(&s, "main", &ui).await;
+        assert_eq!((shown_of(&r), r.cwd.as_deref()), (vec![("src/main.rs", None)], Some(wd.as_str())));
         assert_eq!(agent.calls.lock().unwrap().clone(), vec![(ControlRequest::FileSuggestions { query: String::new() }, ui.clone())]);
+        let n = agent.calls().len();
         hub.file_suggestions(&s, "read", &ui).await;
-        assert_eq!(agent.calls().len(), 1, "기록이 그대로면 셸 폴더를 다시 묻지 않는다");
+        assert_eq!(agent.calls().len(), n, "기록이 그대로면 셸 폴더를 다시 묻지 않는다");
 
         // 셸이 다른 폴더로 갔다 (기록이 늘었다): 세션 폴더 안 후보도 절대 경로로 넣고, 보일 글은 세션 폴더 기준 그대로
         *shell.lock().unwrap() = Some("/w/sub".into());
-        AgentSink::event(&*s, porchr_proto::EventBody::AgentMessageChunk(porchr_proto::ContentChunk::text("cd 했다", None)));
+        grow(&s); // cd 했다
         let r = hub.file_suggestions(&s, "main", &ui).await;
-        let abs = format!("{wd}/src/main.rs");
         assert_eq!((shown_of(&r), r.cwd.as_deref()), (vec![(abs.as_str(), Some("src/main.rs"))], Some("/w/sub")));
-        assert_eq!(agent.calls().len(), 2);
+        assert_eq!(agent.calls().len(), n + 1);
+        // 밖의 후보는 셸 폴더를 묻지 않는다 (늘 절대 경로)
+        grow(&s); // 기록이 늘었다
+        let r = hub.file_suggestions(&s, "../", &ui).await;
+        assert_eq!((agent.calls().len(), r.cwd.as_deref()), (n + 1, None), "모르는 셸 폴더는 없다");
         let r = hub.file_suggestions(&s, "", &ui).await;
         let src = format!("{wd}/src/");
         assert_eq!(shown_of(&r)[1], (src.as_str(), Some("src/")), "폴더도 끝 /");
@@ -645,14 +674,14 @@ pub(crate) mod tests {
         let r = hub.file_suggestions(&s, "../oth", &ui).await;
         assert_eq!(shown_of(&r), vec![(other.as_str(), Some("../other/"))]);
         *shell.lock().unwrap() = Some(wd.clone());
-        AgentSink::event(&*s, porchr_proto::EventBody::AgentMessageChunk(porchr_proto::ContentChunk::text("돌아왔다", None)));
+        grow(&s); // 돌아왔다
         let inner = format!("{}/other/inner/", up.display());
         assert_eq!(shown_of(&hub.file_suggestions(&s, "../other/", &ui).await), vec![(inner.as_str(), Some("../other/inner/"))], "셸이 세션 폴더여도 밖은 절대 경로");
         assert_eq!(shown_of(&hub.file_suggestions(&s, &other, &ui).await), vec![(inner.as_str(), None)], "/로 물으면 보일 글이 넣을 글과 같다");
 
         // CLI가 답하지 못하거나 폴더를 싣지 않으면 모른다: 절대 경로, cwd 없음. 모르는 동안은 매번 묻는다
         *shell.lock().unwrap() = None;
-        AgentSink::event(&*s, porchr_proto::EventBody::AgentMessageChunk(porchr_proto::ContentChunk::text("또", None)));
+        grow(&s); // 또
         let r = hub.file_suggestions(&s, "main", &ui).await;
         assert_eq!((shown_of(&r), r.cwd.as_deref()), (vec![(abs.as_str(), Some("src/main.rs"))], None));
         let n = agent.calls().len();

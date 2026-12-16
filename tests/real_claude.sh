@@ -24,7 +24,7 @@
 #            띄움 (porchr 밖의 claude -p: CLAUDE_CODE_ENTRYPOINT=cli는 -p에서 sdk-cli가 된다, 그래서 밖의 줄은 다른 이름으로), 다시 붙이는
 #            옛 permission-mode 줄은 턴 안에서만 (닫을 때는 last-prompt·cost-state뿐: 2.1.335)
 #   title    세션 제목(generate_session_title: 답 모양, 짧은 질문의 null), rename_session이 ~/.claude/sessions/<pid>.json의 name과 대화 기록에
-#   files    @ 후보(file_suggestions)의 기준 폴더와 에이전트 셸의 cd
+#   files    @ 후보: 빈 글 file_suggestions 답의 cwd가 에이전트 셸의 cd를 따라가나, 절대 경로 @(작업 폴더 밖도)를 펼치나
 #   history  porchr 밖 대화: 목록(agent-sessions), 다른 곳에서 열림(sessions/<pid>.json), fork 이어받기(export_conversation 앞 대화,
 #            --resume --fork-session --session-id), 이어받기(--resume), porchr fork
 #   usage    rate_limit_event → 구독 사용량 (porchr usage)
@@ -654,70 +654,63 @@ scene_title() {
 # ── files ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 # 후보 (session.file_suggestions): JSON
 suggest() { rc rpc session.file_suggestions "$(python3 -I -c 'import json,sys; print(json.dumps({"sessionId": sys.argv[1], "query": sys.argv[2]}))' "$1" "$2")"; }
-suggest_source() { suggest "$1" "" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["source"])'; }
-# 후보 경로가 그 답의 기준 폴더로 풀리나 (porchr는 답의 cwd를 상대 경로의 기준으로 쓰고 절대 경로는 그대로 둔다): 상대 경로는 그 답의 cwd
-# 밑에 있고, 절대 경로는 있는 파일 (Claude Code 2.1.335는 글자 후보에 ~/.claude/skills/…를 절대 경로로 섞는다). 상대 경로가 없어도 된다.
-# 둘째 인자 rel을 주면 상대 경로가 하나는 있어야 한다 (빈 글의 답: 그 폴더 맨 위). 출처(source)는 보지 않는다: 부르는 쪽이 본다
-paths_under_cwd() { python3 -I -c '
-import json, os, sys
-j = json.loads(sys.argv[1])
-paths = [s["path"] for s in j["suggestions"]]
-rel = [p for p in paths if not p.startswith("/")]
-ok = bool(j.get("cwd")) and all(os.path.exists(p if p.startswith("/") else os.path.join(j["cwd"], p)) for p in paths)
-sys.exit(0 if ok and (rel or len(sys.argv) < 3) else 1)' "$@"; }
-# 답의 기준 폴더(세션 폴더 기준으로)와 상대 경로·절대 경로 수 (note)
-suggest_view() { python3 -I -c '
-import json, os, sys
-j = json.loads(sys.argv[1])
-paths = [s["path"] for s in j["suggestions"]]
-print("cwd", os.path.relpath(j["cwd"], sys.argv[2]) if j.get("cwd") else None, "상대", [p for p in paths if not p.startswith("/")], "절대", len([p for p in paths if p.startswith("/")]))' "$1" "$2"; }
-scene_files() {
-  local D S R PW RID CMD DENIED=""
-  D="$(scene_dir files)"; D="$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$D")"
-  mkdir -p "$D/sub"; echo a > "$D/alpha.txt"; echo b > "$D/sub/beta.txt"
-  S="$("$BIN" new --cwd "$D" --permission-mode manual)" || { bad "porchr new"; return; }
-  R="$(suggest "$S" "")"
-  expect "띄우기 전에는 코어가 세션 폴더에서 (source folder)" 'j["source"] == "folder" and any(s["path"] == "alpha.txt" for s in j["suggestions"])' "$R"
-  "$BIN" mode "$S" manual > /dev/null 2>&1   # 질문 없이 띄운다
-  wait_for 25 '[ "$(suggest_source "$S")" = agent ]' || true
-  R="$(suggest "$S" "")"
-  python3 -I -c 'import json,sys; j=json.loads(sys.argv[1]); sys.exit(0 if j["source"] == "agent" and j.get("cwd") == sys.argv[2] else 1)' "$R" "$D" && paths_under_cwd "$R" rel \
-    && ok "띄운 뒤 후보는 Claude Code의 것 (source agent), 기준 폴더 cwd = 세션 폴더, 경로는 cwd 기준" || bad "띄운 뒤 후보: $R"
-  # 에이전트 셸이 cd하면 (권한을 물으면 허락한다)
-  timeout 180 "$BIN" prompt "$S" "Use the Bash tool to run exactly this command and nothing else: cd sub" --wait > "$TMP/files-turn.txt" 2>&1 &
-  PW=$!
-  # 기다리는 권한 요청 가운데 cd sub만 허락하고 다른 것은 거절한다 (모델이 다른 명령·도구를 청할 수 있다)
+# 셸 폴더를 물은 file_suggestions의 마지막 답의 cwd (코어는 빈 글로 묻는다)
+cli_cwd() { rc control_answers "$1" file_suggestions | python3 -I -c 'import json,sys; j=json.load(sys.stdin); print((j[-1].get("response") or {}).get("cwd", "") if j else "")'; }
+# 도는 턴(pid $1)이 끝날 때까지 세션 $2의 권한 요청: 명령이 정규식 $3에 맞으면 허락, 아니면 거절하고 bad (모델이 다른 명령·도구를 청할 수 있다)
+perms_while() {
+  local PW="$1" S="$2" RE="$3" RID CMD DENIED=""
   while kill -0 "$PW" 2>/dev/null; do
     while IFS=$'\t' read -r RID CMD; do
       [ -n "$RID" ] || continue
       [[ " $DENIED " == *" $RID "* ]] && continue   # 한 번 거절한 요청은 다시 보지 않는다
-      if [[ "$CMD" =~ ^cd\ (\./)?sub/?$ ]]; then
+      if [ -n "$RE" ] && [[ "$CMD" =~ $RE ]]; then
         "$BIN" allow "$S" --request "$RID" > /dev/null 2>&1
       else
         "$BIN" deny "$S" --request "$RID" > /dev/null 2>&1
         DENIED="$DENIED $RID"
-        bad "cd 턴의 다른 권한 요청을 거절했다: $CMD"
+        bad "청하지 않은 권한 요청을 거절했다: $CMD"
       fi
     done < <(rc pending_perms "$S")
     sleep 0.5
   done
+}
+# 후보는 코어가 세션 폴더를 기준으로 만든다. 코어가 기대는 Claude Code 동작 둘: 빈 글 file_suggestions 답의 cwd가 에이전트 셸의 지금 폴더다
+# (cd를 따라간다: 넣을 글을 상대·절대로 고르는 근거), 작업 폴더 밖 절대 경로의 @도 펼친다 (밖의 후보는 절대 경로로 넣는다)
+scene_files() {
+  local D O S R PW A T0 T1
+  D="$(scene_dir files)"; D="$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$D")"
+  O="$(scene_dir files-out)"; O="$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$O")"
+  mkdir -p "$D/sub"; echo a > "$D/alpha.txt"; echo "BETA-WORD-7" > "$D/sub/beta.txt"; echo "OUTSIDE-WORD-9" > "$O/secret.txt"
+  S="$("$BIN" new --cwd "$D" --permission-mode manual)" || { bad "porchr new"; return; }
+  R="$(suggest "$S" "")"
+  expect "띄우기 전: 코어가 세션 폴더에서 (source folder), 기준(cwd)은 세션 폴더, 상대 경로" "j['source'] == 'folder' and j.get('cwd') == '$D' and {'path': 'alpha.txt'} in j['suggestions']" "$R"
+  "$BIN" mode "$S" manual > /dev/null 2>&1   # 질문 없이 띄운다
+  wait_for 50 'suggest "$S" "" > /dev/null; [ "$(cli_cwd "$S")" = "$D" ]' \
+    && ok "띄운 뒤: 빈 글 file_suggestions 답의 cwd = 세션 폴더" || bad "띄운 뒤 빈 글 답의 cwd: $(rc control_answers "$S" file_suggestions | cut -c1-300)"
+  R="$(suggest "$S" "alp")"
+  expect "셸이 세션 폴더면 상대 경로, 후보는 코어의 것 (source folder)" "j['source'] == 'folder' and j['suggestions'] == [{'path': 'alpha.txt'}] and j.get('cwd') == '$D'" "$R"
+  # 에이전트 셸이 cd하면 (cd sub만 허락한다)
+  timeout 180 "$BIN" prompt "$S" "Use the Bash tool to run exactly this command and nothing else: cd sub" --wait > "$TMP/files-turn.txt" 2>&1 &
+  PW=$!
+  perms_while "$PW" "$S" '^cd (\./)?sub/?$'
   wait "$PW" || bad "cd 턴: $(tail -3 "$TMP/files-turn.txt")"
   grep -v '^> ' "$TMP/files-turn.txt" | grep -c "Bash" > /dev/null || note "cd 턴에 Bash 도구가 보이지 않는다: $(tail -5 "$TMP/files-turn.txt")"
-  R="$(suggest "$S" "")"
-  python3 -I -c 'import json,sys; j=json.loads(sys.argv[1]); sys.exit(0 if j["source"] == "agent" and j.get("cwd") == sys.argv[2] + "/sub" else 1)' "$R" "$D" && paths_under_cwd "$R" rel \
-    && ok "에이전트 셸이 cd한 뒤 빈 글의 후보는 그 폴더 기준 (cwd …/sub)" || bad "cd 뒤 빈 글 후보: $R"
-  # 글자를 친 후보: 답마다 그 답의 cwd로 풀리면 된다. 어느 폴더의 색인으로 답하는지는 판마다, 회차마다 달랐다 (2.1.334는 세션 폴더,
-  # 2.1.335는 cd한 폴더이기도 세션 폴더이기도 했다): 기준 폴더는 note로 적는다. Claude Code의 답이어야 한다 (source agent: 비면 코어가
-  # 세션 폴더에서 대신 답해 그것으로는 지나가지 않게)
-  local q
-  for q in alp bet; do
-    R="$(suggest "$S" "$q")"
-    note "cd 뒤 글자 후보 $q: $(suggest_view "$R" "$D")"
-    python3 -I -c 'import json,sys; sys.exit(0 if json.loads(sys.argv[1])["source"] == "agent" else 1)' "$R" && paths_under_cwd "$R" \
-      && ok "cd 뒤 글자 후보 $q: Claude Code의 답 (source agent), 상대 경로는 그 답의 cwd 밑, 절대 경로는 있는 파일" || bad "cd 뒤 글자 후보 $q: $(cut -c1-300 <<<"$R")"
-  done
-  python3 -I -c 'import json,os,sys; j=json.loads(sys.argv[1]); sys.exit(0 if j["source"] == "agent" and any(os.path.realpath(os.path.join(j["cwd"], s["path"])) == sys.argv[2] for s in j["suggestions"]) else 1)' "$R" "$D/sub/beta.txt" \
-    && ok "글자 후보 bet은 Claude Code의 답이고 그 답의 cwd로 풀면 sub/beta.txt" || bad "글자 후보 bet에 Claude Code의 sub/beta.txt가 없다: $(cut -c1-300 <<<"$R")"
+  wait_for 25 'suggest "$S" "" > /dev/null; [ "$(cli_cwd "$S")" = "$D/sub" ]' \
+    && ok "cd 뒤: 빈 글 답의 cwd = cd한 폴더 (Claude Code가 셸의 지금 폴더를 싣는다)" || bad "cd 뒤 빈 글 답의 cwd: $(rc control_answers "$S" file_suggestions | cut -c1-300)"
+  R="$(suggest "$S" "bet")"
+  expect "셸이 다른 폴더면 세션 폴더 안 후보도 절대 경로, 보일 글(label)은 세션 폴더 기준" "j['suggestions'] == [{'path': '$D/sub/beta.txt', 'label': 'sub/beta.txt'}] and j.get('cwd') == '$D/sub'" "$R"
+  R="$(suggest "$S" "../files-o")"
+  expect "../는 세션 폴더의 부모를 한 단계, 절대 경로" "j['suggestions'] == [{'path': '$O/', 'label': '../files-out/'}]" "$R"
+  # 넣은 절대 경로를 claude가 펼친다: 셸이 다른 폴더일 때 세션 폴더 안 파일과 작업 폴더 밖 파일 (도구 없이)
+  T0="$(rc payloads "$S" tool_call | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)))')"
+  ask "$S" "Reply with only the two words written in @$D/sub/beta.txt and @$O/secret.txt, separated by one space. Do not use any tools." > "$TMP/files-ask.txt" &
+  PW=$!
+  perms_while "$PW" "$S" ""
+  wait "$PW"
+  A="$(cat "$TMP/files-ask.txt")"
+  [[ "$A" == *BETA-WORD-7* && "$A" == *OUTSIDE-WORD-9* ]] && ok "절대 경로 @ 둘을 claude가 펼쳤다 (세션 폴더 안·작업 폴더 밖)" || bad "절대 경로 @ 펼치기: $A"
+  T1="$(rc payloads "$S" tool_call | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)))')"
+  [ "$T0" = "$T1" ] && ok "펼치기는 도구 없이 (claude가 글에 붙였다)" || note "그 턴에 도구 호출 $((T1 - T0))개: 모델이 파일을 다시 읽었을 수 있다"
 }
 
 # ── history ──────────────────────────────────────────────────────────────────────────────────────────────────────────

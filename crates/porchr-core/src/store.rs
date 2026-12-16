@@ -213,14 +213,15 @@ pub struct JsonlReader {
 impl JsonlReader {
     /// `from`(바이트)부터 읽으며 `f(줄 시작 위치, 이벤트)`를 부른다. 읽을 수 없는 줄은 건너뛴다
     fn scan(&self, from: u64, mut f: impl FnMut(u64, Event)) -> Result<()> {
-        self.scan_while(from, |offset, ev| {
+        self.scan_while(from, 0, |offset, ev| {
             f(offset, ev);
             true
         })
     }
 
-    /// [`Self::scan`]과 같고 `f`가 false를 돌려주면 그 줄에서 그만 읽는다
-    fn scan_while(&self, from: u64, mut f: impl FnMut(u64, Event) -> bool) -> Result<()> {
+    /// [`Self::scan`]과 같고 `f`가 false를 돌려주면 그 줄에서 그만 읽는다. 줄 머리의 seq가 `skip` 이하인 줄은 풀지 않고 건너뛴다
+    /// ([`line_seq`]: 체크포인트에서 찾는 seq까지 가는 동안 큰 줄을 다 풀지 않게)
+    fn scan_while(&self, from: u64, skip: u64, mut f: impl FnMut(u64, Event) -> bool) -> Result<()> {
         let mut file = match File::open(&self.path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -242,7 +243,7 @@ impl JsonlReader {
                 break; // 쓰는 중인 마지막 줄
             }
             let line = buf.trim_end();
-            if line.is_empty() {
+            if line.is_empty() || line_seq(line).is_some_and(|s| s <= skip) {
                 continue;
             }
             match serde_json::from_str::<Event>(line) {
@@ -300,7 +301,7 @@ impl EventReader for JsonlReader {
     fn read_between(&self, after: u64, upto: u64) -> Result<Vec<Event>> {
         let from = self.index.checkpoint_at_or_before(&self.session_id, after + 1).unwrap_or(None).map(|c| c.offset).unwrap_or(0);
         let mut out = Vec::new();
-        self.scan_while(from, |_, ev| {
+        self.scan_while(from, after, |_, ev| {
             if ev.seq > upto {
                 return false;
             }
@@ -311,6 +312,16 @@ impl EventReader for JsonlReader {
         })?;
         Ok(out)
     }
+}
+
+/// 줄 머리의 seq: 이벤트 줄은 `{"seq":N,`로 시작한다 (봉투의 첫 칸). 그 모양이 아니면 없다 (풀어 봐야 안다)
+fn line_seq(line: &str) -> Option<u64> {
+    let rest = line.strip_prefix("{\"seq\":")?;
+    let end = rest.find(|c: char| !c.is_ascii_digit())?;
+    if end == 0 || !rest[end..].starts_with(',') {
+        return None;
+    }
+    rest[..end].parse().ok()
 }
 
 /// 세션 폴더의 마지막 이벤트 seq (이벤트가 없으면 0)
@@ -427,7 +438,7 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// 사이만 읽는다: 체크포인트에서 시작해 `upto`를 지나면 그만 (그 뒤의 읽을 수 없는 줄도 읽지 않는다)
+    /// 사이만 읽는다 (결과)
     #[test]
     fn read_between_stops_after_upto() {
         let dir = tmp();
@@ -440,6 +451,44 @@ mod tests {
         assert_eq!(seqs(rd.read_between(70, 73).unwrap()), vec![71, 72, 73]);
         assert_eq!(seqs(rd.read_between(148, 200).unwrap()), vec![149, 150], "끝을 넘으면 있는 데까지");
         assert!(rd.read_between(150, 160).unwrap().is_empty());
+        // 체크포인트에서 시작한다: seq 65 체크포인트가 75째 줄을 가리키게 바꾸면 그 앞(71~73)은 읽지 않는다 (처음부터 읽으면 나온다)
+        let at75 = rd.read_after(0).unwrap().len();
+        assert_eq!(at75, 150);
+        let mut offset = 0u64;
+        for (i, l) in fs::read_to_string(dir.join("events.jsonl")).unwrap().lines().enumerate() {
+            if i == 74 {
+                break;
+            }
+            offset += l.len() as u64 + 1;
+        }
+        index.put_checkpoint("s", Checkpoint { seq: 65, offset }).unwrap();
+        assert_eq!(seqs(rd.read_between(72, 76).unwrap()), vec![75, 76], "체크포인트가 가리킨 줄부터");
+        drop(log);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 읽는 길: 체크포인트에서 시작하고, 머리의 seq가 `skip` 이하인 줄은 풀지 않고, `f`가 false면 그 줄에서 그만
+    #[test]
+    fn scan_while_skips_by_the_head_and_stops() {
+        let dir = tmp();
+        let index = Arc::new(MemIndex::default());
+        let (mut log, rd) = JsonlEventLog::open(&dir, "s", index.clone()).unwrap();
+        for i in 0..150 {
+            log.append(msg(i)).unwrap();
+        }
+        let from = index.checkpoint_at_or_before("s", 71).unwrap().unwrap();
+        assert_eq!(from.seq, 65);
+        let mut seen = vec![];
+        rd.scan_while(from.offset, 70, |_, ev| {
+            seen.push(ev.seq);
+            ev.seq < 73
+        })
+        .unwrap();
+        assert_eq!(seen, vec![71, 72, 73], "65~70은 풀지 않고, 73에서 그만");
+        assert_eq!(line_seq(r#"{"seq":42,"sessionId":"s"}"#), Some(42));
+        assert_eq!(line_seq(r#"{"sessionId":"s","seq":42}"#), None, "다른 모양은 풀어 본다");
+        assert_eq!(line_seq(r#"{"seq":42}"#), None);
+        assert_eq!(line_seq(r#"{"seq":,"#), None);
         drop(log);
         fs::remove_dir_all(&dir).unwrap();
     }

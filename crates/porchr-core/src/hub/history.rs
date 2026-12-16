@@ -83,7 +83,7 @@ impl Hub {
                 let title = titles.entry(d.session_id.clone()).or_insert_with(|| s.info().title).clone();
                 let seq = d.seq?;
                 // 그림을 못 읽으면 글만 (글은 색인에서 왔다)
-                let images = s.prompt_images(seq).unwrap_or_else(|e| {
+                let images = s.prompt_images(seq, &d.text).unwrap_or_else(|e| {
                     plog!("{}", t!("history.images_failed", id = s.id, seq = seq, error = format!("{e:#}")));
                     vec![]
                 });
@@ -323,6 +323,9 @@ mod tests {
                 ("[Image #1] 옆 세션 글".to_string(), vec![]),
             ]
         );
+        // images/를 지웠어도 자리 글이 있는 글은 기록에서 찾는다 (받는 쪽이 파일이 없다고 알리게)
+        std::fs::remove_dir_all(a.dir().join(crate::images::DIR)).unwrap();
+        assert_eq!(images_of(&w, &a)[2], ("[Image #1] [Image #2] 둘".to_string(), vec![link(1), link(2)]));
     }
 
     /// 그림이 한 번에 읽는 쪽보다 많아도 모두

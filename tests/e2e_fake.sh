@@ -1711,9 +1711,18 @@ FILES_REAL="$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))
 R="$(rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"mod1\"}")" || fail "file_suggestions: $R"
 same "$R" "{\"suggestions\": [{\"path\": \"src/core/mod1.rs\"}], \"source\": \"folder\", \"cwd\": \"$FILES_REAL\"}" || fail "셸이 세션 폴더면 상대 경로: $R"
 [ "$(raw_controls "$SA" file_suggestions | head -1)" = 'user e2e {"query": ""}' ] || fail "셸 폴더는 빈 글로 묻는다 (원본 in 줄 by user): $(raw_controls "$SA" file_suggestions)"
+# 기록이 그대로면 다시 묻지 않는다 (띄운 뒤 1·3·8초의 mcp_status가 기록을 늘릴 수 있다: 그사이 기록이 늘었으면 이 검사는 건너뛴다).
+# 한 번 더 물어 지금 기록으로 담아 둔 뒤 잰다
+rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"src\"}" > /dev/null || fail "file_suggestions 다시"
+E0="$("$BIN" events "$SA" | wc -l)"
 N="$(controls "$SA" | tr ' ' '\n' | grep -c '^file_suggestions$' || true)"
-rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"READ\"}" > /dev/null || fail "file_suggestions 다시"
-[ "$(controls "$SA" | tr ' ' '\n' | grep -c '^file_suggestions$' || true)" = "$N" ] || fail "기록이 그대로면 셸 폴더를 다시 묻지 않는다"
+rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"READ\"}" > /dev/null || fail "file_suggestions 또"
+N2="$(controls "$SA" | tr ' ' '\n' | grep -c '^file_suggestions$' || true)"
+if [ "$("$BIN" events "$SA" | wc -l)" = "$E0" ]; then
+  [ "$N2" = "$N" ] || fail "기록이 그대로면 셸 폴더를 다시 묻지 않는다: $N → $N2"
+else
+  echo "  (그사이 기록이 늘어 다시 묻지 않기 검사는 건너뛴다)"
+fi
 pass "session.file_suggestions: 프로세스가 있어도 코어의 후보, 셸 폴더만 빈 글로 묻고 기록이 그대로면 다시 묻지 않는다"
 
 # 셸이 다른 폴더로 갔으면(가짜 claude가 그 폴더를 알린다) 세션 폴더 안 후보도 절대 경로로 넣는다 (claude는 상대 @경로를 셸 폴더로 푼다)

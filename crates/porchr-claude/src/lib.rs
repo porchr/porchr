@@ -210,13 +210,10 @@ fn launch_args(spec: &SpawnSpec) -> Vec<LaunchArgs> {
     if let Some(mode) = &spec.permission_mode {
         groups.push(LaunchArgs { origin: spec.permission_origin, ..group("permission_mode", ["--permission-mode", mode]) });
     }
-    // bypass로 정한 세션을 다른 모드(세션 안에서나 닫은 사이 porchr 밖에서 바꾼 모드)로 다시 띄운다: bypass는 켜지 않고 Shift+Tab 차례에만 남긴다 (그렇게 띄운
-    // 프로세스만 bypass로 바꿀 수 있다: 이것이 없으면 그 세션은 bypass로 돌아갈 길이 없다)
-    if let Some((chosen, origin)) = &spec.chosen_permission_mode {
-        if chosen == "bypassPermissions" && spec.permission_mode.as_deref() != Some("bypassPermissions") {
-            groups.push(LaunchArgs { origin: *origin, ..group("allow_bypass", ["--allow-dangerously-skip-permissions"]) });
-        }
-    }
+    // 늘: bypass를 켜지 않고 고를 수만 있게 한다 (그렇게 띄운 프로세스만 bypass로 바꿀 수 있다: 없으면 사용자가 모델 창·`porchr mode`에서
+    // bypass를 골라도 CLI가 거절한다). 켜는 것은 사용자가 이름을 골라 바꿀 때만이다: porchr의 "다음 권한 모드"는 bypass를 건너뛴다.
+    // Claude Code 설정으로 bypass를 막은 환경(`permissions.disableBypassPermissionsMode`)은 그래도 막힌다
+    groups.push(group("allow_bypass", ["--allow-dangerously-skip-permissions"]));
     if let Some((model, origin)) = &spec.model {
         groups.push(LaunchArgs { origin: Some(*origin), ..group("model", ["--model", model]) });
     }
@@ -244,6 +241,14 @@ fn launch_args(spec: &SpawnSpec) -> Vec<LaunchArgs> {
         }
     }
     groups
+}
+
+/// root(euid 0)로 돌면 Claude Code는 bypass를 고를 수 있게 하는 `--allow-dangerously-skip-permissions`를 받고 뜨지 않는다 (샌드박스 표시
+/// `IS_SANDBOX=1`이나 `CLAUDE_CODE_BUBBLEWRAP`이 자식 환경에 있으면 받는다: 2.1.335 실행 파일). 그때는 그 갈래를 넘기지 않는다: 모든 띄우기가
+/// 실패하지 않게 (bypass를 이름으로 고르면 CLI의 거절 글이 그대로 보인다)
+fn root_refuses_bypass_flag(euid: u32, env: &[(OsString, OsString)]) -> bool {
+    let value = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.to_string_lossy().into_owned());
+    euid == 0 && value("IS_SANDBOX").as_deref() != Some("1") && value("CLAUDE_CODE_BUBBLEWRAP").is_none_or(|v| v.is_empty())
 }
 
 /// 자식에게 줄 환경 변수, 뺀 이름, 빼는 이름이지만 `pass_env`로 넘긴 이름 (이름은 정렬)
@@ -439,8 +444,13 @@ impl AgentAdapter for ClaudeAdapter {
     }
 
     fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>> {
-        let args = launch_args(&spec);
+        let mut args = launch_args(&spec);
         let env = child_env(std::env::vars_os(), &spec.pass_env);
+        // SAFETY: geteuid는 실패하지 않고 아무것도 바꾸지 않는다
+        if root_refuses_bypass_flag(unsafe { libc::geteuid() }, &env.vars) {
+            args.retain(|g| g.group != "allow_bypass");
+            porchr_core::plog!("{}", t!("claude.bypass_flag_root", id = spec.session_id));
+        }
         let mut cmd = Command::new(&self.bin);
         cmd.args(args.iter().flat_map(|g| g.args.iter()));
         cmd.current_dir(&spec.cwd)
@@ -537,32 +547,41 @@ mod tests {
         }
     }
 
-    /// bypass로 정한 세션을 바꾼 모드로 띄우면 bypass를 켜지 않고 고를 수만 있게 (`--allow-dangerously-skip-permissions`,
-    /// 출처는 정한 모드의 출처). 정한 모드가 bypass가 아니거나 bypass로 띄우면 없다
+    /// root에서는 bypass 플래그를 넘기지 않는다 (Claude Code가 뜨지 않는다), 샌드박스 표시가 있으면 넘긴다
     #[test]
-    fn a_bypass_session_resumed_in_another_mode_can_pick_bypass_again() {
-        let spec = |mode: &str, chosen: Option<&str>| SpawnSpec {
+    fn root_outside_a_sandbox_gets_no_bypass_flag() {
+        let env = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect::<Vec<_>>();
+        assert!(!super::root_refuses_bypass_flag(501, &env(&[])), "일반 사용자");
+        assert!(super::root_refuses_bypass_flag(0, &env(&[])), "root");
+        assert!(super::root_refuses_bypass_flag(0, &env(&[("IS_SANDBOX", "0")])));
+        assert!(!super::root_refuses_bypass_flag(0, &env(&[("IS_SANDBOX", "1")])), "샌드박스 표시");
+        assert!(!super::root_refuses_bypass_flag(0, &env(&[("CLAUDE_CODE_BUBBLEWRAP", "1")])), "bubblewrap");
+        assert!(super::root_refuses_bypass_flag(0, &env(&[("CLAUDE_CODE_BUBBLEWRAP", "")])));
+    }
+
+    /// 늘 bypass를 고를 수만 있게 띄운다 (`--allow-dangerously-skip-permissions`, porchr가 더하는 인자라 출처 없음): 어떤 모드로 띄워도
+    #[test]
+    fn bypass_can_always_be_picked() {
+        let spec = |mode: Option<&str>| SpawnSpec {
             session_id: "s1".into(),
             agent_session_id: "s1".into(),
             launch_id: "L1".into(),
             cwd: "/w".into(),
             resume: true,
             fork_from: None,
-            permission_mode: Some(mode.into()),
+            permission_mode: mode.map(String::from),
             permission_origin: Some(porchr_proto::ValueOrigin::Agent),
             model: None,
             effort: None,
-            chosen_permission_mode: chosen.map(|c| (c.to_string(), Some(porchr_proto::ValueOrigin::Setup))),
             prompt_suggestions: false,
             mcp: None,
             add_dirs: vec![],
             pass_env: vec![],
         };
         let allow = |s: &SpawnSpec| launch_args(s).into_iter().filter(|g| g.group == "allow_bypass").map(|g| (g.args, g.origin)).collect::<Vec<_>>();
-        assert_eq!(allow(&spec("manual", Some("bypassPermissions"))), [(vec!["--allow-dangerously-skip-permissions".to_string()], Some(porchr_proto::ValueOrigin::Setup))]);
-        assert!(allow(&spec("manual", Some("auto"))).is_empty(), "정한 모드가 bypass가 아니면 없다");
-        assert!(allow(&spec("bypassPermissions", Some("bypassPermissions"))).is_empty(), "bypass로 띄우면 필요 없다");
-        assert!(allow(&spec("manual", None)).is_empty(), "정한 모드로 띄우면 없다");
+        for mode in [Some("manual"), Some("auto"), Some("bypassPermissions"), None] {
+            assert_eq!(allow(&spec(mode)), [(vec!["--allow-dangerously-skip-permissions".to_string()], None)], "{mode:?}");
+        }
         use porchr_core::adapter::AgentAdapter;
         let a = super::ClaudeAdapter { bin: "claude".into(), children: Default::default() };
         assert!(!a.sub_inherits_permission_mode("plan") && a.sub_inherits_permission_mode("acceptEdits"), "계획 모드는 sub가 이어받지 않는다");
@@ -593,7 +612,6 @@ mod tests {
             permission_origin: None,
             model: None,
             effort: None,
-            chosen_permission_mode: None,
             prompt_suggestions: false,
             mcp: None,
             add_dirs: vec![],
@@ -669,7 +687,6 @@ mod tests {
             permission_origin: Some(porchr_proto::ValueOrigin::Setup),
             model: Some(("sonnet".into(), porchr_proto::ValueOrigin::Session)),
             effort: Some(("high".into(), porchr_proto::ValueOrigin::Config)),
-            chosen_permission_mode: None,
             prompt_suggestions: true,
             mcp: Some(mcp()),
             add_dirs: vec![],
@@ -677,18 +694,19 @@ mod tests {
         };
         let groups = launch_args(&spec);
         let names: Vec<&str> = groups.iter().map(|g| g.group.as_str()).collect();
-        assert_eq!(names, ["run", "replay_user_messages", "permission_mode", "model", "effort", "prompt_suggestions", "mcp_config", "allowed_tools", "session"]);
+        assert_eq!(names, ["run", "replay_user_messages", "permission_mode", "allow_bypass", "model", "effort", "prompt_suggestions", "mcp_config", "allowed_tools", "session"]);
         assert_eq!(groups[0].args[0], "-p");
         assert_eq!(groups[1].args, ["--replay-user-messages"], "받은 세션끼리 메시지가 출력에 실리게");
         assert_eq!(groups[2].origin, Some(porchr_proto::ValueOrigin::Setup), "권한 모드 갈래에 정한 곳");
-        assert_eq!((groups[3].args.clone(), groups[3].origin), (vec!["--model".to_string(), "sonnet".into()], Some(porchr_proto::ValueOrigin::Session)), "모델 갈래와 정한 곳");
-        assert_eq!((groups[4].args.clone(), groups[4].origin), (vec!["--effort".to_string(), "high".into()], Some(porchr_proto::ValueOrigin::Config)), "effort 갈래와 정한 곳");
+        assert_eq!(groups[3].args, ["--allow-dangerously-skip-permissions"], "늘 bypass를 고를 수만 있게");
+        assert_eq!((groups[4].args.clone(), groups[4].origin), (vec!["--model".to_string(), "sonnet".into()], Some(porchr_proto::ValueOrigin::Session)), "모델 갈래와 정한 곳");
+        assert_eq!((groups[5].args.clone(), groups[5].origin), (vec!["--effort".to_string(), "high".into()], Some(porchr_proto::ValueOrigin::Config)), "effort 갈래와 정한 곳");
         assert!(groups.iter().filter(|g| !["permission_mode", "model", "effort"].contains(&g.group.as_str())).all(|g| g.origin.is_none()));
         let no_spec = launch_args(&SpawnSpec { model: None, effort: None, ..spec.clone() });
         let sub = launch_args(&SpawnSpec { add_dirs: vec!["/w/.porchr/canvas".into()], ..spec.clone() });
         let names: Vec<&str> = sub.iter().map(|g| g.group.as_str()).collect();
-        assert_eq!(names, ["run", "replay_user_messages", "permission_mode", "model", "effort", "prompt_suggestions", "add_dir", "mcp_config", "allowed_tools", "session"]);
-        assert_eq!(sub[6].args, ["--add-dir", "/w/.porchr/canvas"], "하위 폴더 sub: main 폴더의 캔버스 폴더");
+        assert_eq!(names, ["run", "replay_user_messages", "permission_mode", "allow_bypass", "model", "effort", "prompt_suggestions", "add_dir", "mcp_config", "allowed_tools", "session"]);
+        assert_eq!(sub[7].args, ["--add-dir", "/w/.porchr/canvas"], "하위 폴더 sub: main 폴더의 캔버스 폴더");
         assert!(no_spec.iter().all(|g| g.group != "model" && g.group != "effort"), "정하지 않았으면 넘기지 않는다 (Claude Code 설정을 따른다)");
         assert_eq!(groups.last().unwrap().args, ["--resume", "c2"], "이어갈 대화는 세션의 대화 id");
         let vars = [("PATH", "/bin"), ("ANTHROPIC_API_KEY", "비밀"), ("ANTHROPIC_BASE_URL", "http://proxy"), ("CLAUDECODE", "1")]

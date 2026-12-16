@@ -53,7 +53,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 
 ## config.toml
 
-파일이 없으면 모든 값이 기본값이다. 파일에는 맨 위 키 하나(`lang`)와 표 여섯이 있다. 부분마다 읽는 프로그램이 다르다:
+파일이 없으면 모든 값이 기본값이다. 파일에는 맨 위 키 하나(`lang`)와 표 여섯, 목록 둘(`[[defaults]]`·`[[pinned]]`: `[[…]]` 제목 하나가 항목 하나를 연다)이 있다. 부분마다 읽는 프로그램이 다르다:
 
 | 부분 | 읽는 쪽 | 고치면 |
 |---|---|---|
@@ -62,6 +62,8 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 | `[claude] prompt_suggestions`, `pass_env` | 코어 | 코어가 claude 프로세스를 다음에 띄울 때. 도는 프로세스는 띄울 때 받은 것 그대로다 (`porchr close <세션>`으로 끝내면 다음 질문 때 새로 띄운다) |
 | `[claude] auto_continue_at_usage_limit` | 코어 | 다음에 사용량 한도로 끝나는 턴부터 |
 | `[claude] session_title` | 코어 | 다음 질문부터 |
+| `[[defaults]]` | 코어 | main 세션: 그 claude를 처음 띄울 때. sub·흐름의 다음 단계: 만들 때. 1초쯤 뒤 띄우기 전 세션에 보인다 (spec에, 띄울 때의 모드로) |
+| `[[pinned]]` | 코어 | 1초쯤 뒤 (porchr-ui 모델 창이 따라간다) |
 | `[canvas] enabled`, `keep` | 코어 | 코어가 claude 프로세스를 다음에 띄울 때. 도는 프로세스는 띄울 때 받은 것 그대로다 (`porchr close <세션>`으로 끝낸다) |
 | `[store] raw_keep_days` | 코어 | 코어가 뜰 때, 그 뒤 한 시간마다 |
 | `[orchestration]` | 코어 | 다음 요청부터 (보내기·띄우기, sub의 턴 끝) |
@@ -72,7 +74,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 
 **잘못 썼을 때.** 키를 검사한다:
 
-- **코어** (맨 위, `[claude]`, `[canvas]`, `[store]`, `[orchestration]`, `[flow]`): 모르는 키(오타, `[ui]` 밖에 쓴 porchr-ui 키)나 모양이 틀린 값이 있으면 코어는 파일을 읽지 못한다. 고칠 때까지 새 세션을 만들지 못하고(`porchr new`, 세션 id 없는 `porchr ui`가 그 오류로 멈춘다), 권한 모드를 아직 정하지 않은 세션은 claude를 띄우지 않고, 다른 세션은 `[claude]` 기본값으로 claude를 띄운다 (모델·effort를 아직 정하지 않은 세션은 `--model`·`--effort` 없이 띄우고 정하지 않은 채로 둔다: 고친 뒤 다음에 띄울 때 설정 파일 값으로 정한다). `[canvas] keep`은 빠지고(안내 글의 캔버스 부분은 그대로) 원본은 지우지 않는다 (`logs/core.log`에만 적는다).
+- **코어** (맨 위, `[claude]`, `[[defaults]]`, `[[pinned]]`, `[canvas]`, `[store]`, `[orchestration]`, `[flow]`): 모르는 키(오타, `[ui]` 밖에 쓴 porchr-ui 키), 모양이 틀린 값, `agent`가 없거나 `path`가 상대 경로인 `[[defaults]]` 항목, `name`이나 `agent`가 없는 `[[pinned]]` 항목이 있으면 코어는 파일을 읽지 못한다. 고칠 때까지 새 세션을 만들지 못하고(`porchr new`, 세션 id 없는 `porchr ui`가 그 오류로 멈춘다), 권한 모드를 아직 정하지 않은 세션은 claude를 띄우지 않고, 다른 세션은 `[claude]` 기본값으로 claude를 띄운다 (모델·effort를 아직 정하지 않은 세션은 `--model`·`--effort` 없이 띄우고 정하지 않은 채로 둔다: 고친 뒤 다음에 띄울 때 설정 파일 값으로 정한다). `[canvas] keep`은 빠지고(안내 글의 캔버스 부분은 그대로), `[[pinned]]` 목록은 비고, 원본은 지우지 않는다 (`logs/core.log`에만 적는다).
 - **porchr-ui** (`[ui]`): `[ui]`에 모르는 키나 모양이 틀린 값이 있으면 porchr-ui는 `[ui]`를 읽지 못한다. 알리고 `[ui]` 전체를 기본값으로 돈다. 모르는 값(예: `notify = "loud"`)은 알리고 그 설정을 기본값으로 돈다 (`notify*` 키 셋은 한 설정으로 친다).
 - **`lang`**: `"en"`·`"ko"`가 아닌 값이면 영어로 돌고 알린다 (CLI는 출력하고, porchr-ui는 알림으로 보이고, 코어는 `logs/core.log`에 적는다).
 
@@ -90,15 +92,94 @@ Claude Code 세션의 설정이다.
 
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
-| `default_permission_mode` | `"manual"`, `"auto"`, `"acceptEdits"`, `"plan"`, `"dontAsk"`, `"bypassPermissions"` | 없음 | 새 세션의 권한 모드. `claude --permission-mode`로 넘긴다. 처음 실행 답보다 먼저고, 이 값이 있는 동안 처음 실행 창은 뜨지 않는다. 다른 값이면 그 세션의 claude를 띄우지 않고 오류를 알린다. [무엇이 이기나](#무엇이-이기나) 참고 |
-| `default_model` | 글 | 없음 | 새 세션의 모델. `claude --model`로 넘긴다. 값은 claude가 받는 이름 그대로다: 모델 목록(porchr-ui spec 창, `available_models` 이벤트)의 이름 (`opus`, `sonnet`, `haiku`, `claude-sonnet-4-6` …). 세션에서 고른 값이 먼저다. [모델·effort](#모델effort) 참고 |
-| `default_effort` | `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | 없음 | 새 세션의 effort. `claude --effort`로 넘긴다. 다른 값이면 그 세션의 claude를 띄우지 않고 오류를 알린다. 모델이 받지 않는 단계는 claude가 낮추거나 무시한다 (porchr는 spec을 그대로 두고 다르다고 보인다). [모델·effort](#모델effort) 참고 |
+| `default_permission_mode` | `"manual"`, `"auto"`, `"acceptEdits"`, `"plan"`, `"dontAsk"`, `"bypassPermissions"` | 없음 | 새 세션의 권한 모드. `claude --permission-mode`로 넘긴다. 처음 실행 답보다 먼저고(`[[defaults]]` 항목이 이것보다 먼저다), 이 값이 있는 동안 처음 실행 창은 뜨지 않는다. 다른 값이면 그 세션의 claude를 띄우지 않고 오류를 알린다. [무엇이 이기나](#무엇이-이기나) 참고 |
+| `default_model` | 글 | 없음 | 새 세션의 모델. `claude --model`로 넘긴다. 값은 claude가 받는 이름 그대로다: 모델 목록(porchr-ui spec 창, `available_models` 이벤트)의 이름 (`opus`, `sonnet`, `haiku`, `claude-sonnet-4-6` …). 세션에서 고른 값과 `[[defaults]]` 항목이 먼저다. [모델·effort](#모델effort) 참고 |
+| `default_effort` | `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | 없음 | 새 세션의 effort. `claude --effort`로 넘긴다. 세션에서 고른 값과 `[[defaults]]` 항목이 먼저다. 다른 값이면 그 세션의 claude를 띄우지 않고 오류를 알린다. 모델이 받지 않는 단계는 claude가 낮추거나 무시한다 (porchr는 spec을 그대로 두고 다르다고 보인다). [모델·effort](#모델effort) 참고 |
 | `prompt_suggestions` | bool | `true` | `--prompt-suggestions true`를 넘긴다: 턴이 끝나면 claude가 다음 질문을 짐작하고, porchr-ui가 빈 입력창에 흐리게 보인다 (Tab으로 받는다). 같은 모델이 만들어서 사용량이 조금 더 든다. `false`면 끈다. 사용량 경고 구간 등에서는 Claude Code가 만들지 않는다 ([문제 해결](troubleshooting.ko.md#다음-질문-추천이-안-뜬다)) |
 | `pass_env` | 이름 목록 | `[]` | porchr가 빼는 환경 변수라도 claude에 넘길 이름. porchr는 claude의 환경에서 `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`을 뺀다. 코어를 띄운 곳의 변수가 물려 들어가지 않게, API 키가 구독 로그인을 대신하지 않게 하려는 것이다. 이름은 정확히 같아야 한다 (패턴은 안 된다). 다른 변수는 원래 넘어간다. 값은 코어의 환경에서 온다. `CLAUDE_CONFIG_DIR`를 넘기면 porchr가 읽는 Claude Code 기록 자리(이어받기 목록·이어 가기 전 확인)도 그 폴더가 된다 (넘기지 않으면 `~/.claude`, [README](../README.ko.md#porchr가-읽는-claude-code-파일)) |
 | `session_title` | bool | `true` | 세션의 첫 질문을 보내자마자 claude에 세션 제목을 한 번 물어(`generate_session_title`, 턴이 도는 동안, 1초쯤에 답한다) 세션 이름으로 쓴다 (답을 받지 못하면 다시, claude가 제목 없음으로 답하면(짧은 질문 등) 다음 질문의 글로 다시, 합쳐 3번까지). 작은 모델 호출 하나라 사용량이 조금 든다. Claude Code 자기 기록에도 그 제목이 남는다 (`ai-title`). 사용자가 정한 이름(`porchr rename`, porchr-ui)이 늘 이긴다. 슬래시 명령뿐인 질문은 건너뛰고 다음 질문의 글로 묻는다. 첫 질문 자체는 이름이 되지 않는다: `false`이거나 제목이 오지 않으면 이름이 없고 세션 id를 보인다. 파일을 읽지 못하면(설정 오류) 묻지 않는다 |
 | `auto_continue_at_usage_limit` | bool | Claude Code 설정 `autoContinueAtUsageLimit`, 그것도 없으면 `true` | 턴이 구독 사용량 한도(5시간 등)로 끝나면 한도가 풀리길 기다렸다가 1분 뒤 Claude Code 터미널이 그때 보내는 글로 이어 간다 (`claude -p`는 스스로 하지 않는다). 잇달아 3번까지(글을 보내거나 한도가 아닌 까닭으로 턴이 끝나면 다시 센다), 24시간 넘게 남은 한도는 기다리지 않는다, 다른 글이 먼저 가거나 턴 멈추기(`porchr cancel`, porchr-ui 턴 멈추기 키)·프로세스 닫기·코어 다시 띄우기로 기다리기가 끝난다. 이 키가 없으면 Claude Code 자기 설정을 Claude Code가 읽는 대로 따른다: 프로젝트·local 설정 파일의 `false`면 끄고, 그 밖에는 관리 설정 > `--settings` > 사용자 설정 차례다. `auto_continue` 이벤트로 남는다 |
 
 뺀 이름과 넘긴 이름(값은 남기지 않는다)은 claude를 띄울 때마다 그 세션의 `agent_launch` 이벤트에 남는다 (`porchr events <세션>`). porchr가 claude 입력에 더하는 것 전부는 코어 README의 [porchr가 claude에 더하는 것](../README.ko.md#porchr가-claude에-더하는-것)에 있다. 코어가 세션 없이 잠깐 띄우는 claude(판·로그인·모델 목록 확인, [세션 없이 띄우는 claude](../README.ko.md#세션-없이-띄우는-claude))도 같은 규칙이다: `pass_env`로 API 키나 `CLAUDE_CONFIG_DIR`를 넘기면 그 로그인과 모델 목록을 본다 (그 실행은 코어 기록에만 남는다).
+
+### [[defaults]]
+
+폴더·세션 종류별 모델·effort·권한 모드. 평평한 목록이다: `[[defaults]]` 하나가 항목 하나, 규칙 하나다. 조건은 어느 세션에 맞는지를, 값은 그 세션이 받을 것을 적는다. 항목 하나:
+
+```toml
+[[defaults]]
+agent = "claude"
+path = "~/work/api"
+kind = "sub"
+model = "sonnet"
+effort = "medium"
+permission_mode = "auto"
+```
+
+| 키 | 모양 | 기본값 | 하는 일 |
+|---|---|---|---|
+| `agent` | 글 | (꼭 적는다) | 조건: 에이전트 (`"claude"`). 없으면 설정 파일을 읽지 못한다: 모델·권한 모드 이름이 에이전트마다 달라서 모든 에이전트에 맞는 항목은 뜻이 없다 |
+| `path` | 글 | 모든 폴더 | 조건: 그 폴더와 그 아래 모든 폴더의 세션. 절대 경로이거나 `~/`로 시작한다. 상대 경로는 설정 오류다. 폴더는 실제 경로로 맞댄다 (심볼릭 링크를 푼다) |
+| `kind` | `"main"`, `"sub"`, `"flow"` | 모든 종류 | 조건: `main`은 main 세션, `sub`는 sub 세션, `flow`는 흐름의 다음 단계 (넘기기가 만드는 main) |
+| `model` | 글 | 없음 | 값: 모델. `[claude] default_model`과 같다 |
+| `effort` | `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | 없음 | 값: effort. `[claude] default_effort`와 같다 |
+| `permission_mode` | `"manual"`, `"auto"`, `"acceptEdits"`, `"plan"`, `"dontAsk"`, `"bypassPermissions"` | 없음 | 값: 권한 모드. `[claude] default_permission_mode`와 같다 |
+
+- **어느 값이 이기나:** 칸마다 따로 찾는다 (모델·effort·권한 모드를 따로 찾으니 항목에 한 칸만 적어도 된다). 세션에서 고른 값 > `path`·`kind`가 다 맞는 항목 > `kind`만 맞는 항목 > `path`만 맞는 항목 > (sub·흐름의 다음 단계) 부모·앞 단계의 값 > `agent`만 적은 항목 > `[claude] default_*` > (권한 모드만) 처음 실행 답 > 없음. `path`가 맞는 항목끼리는(둘 다 맞는 항목끼리도) 더 깊은 폴더가 이긴다. 조건까지 똑같은 항목끼리는 뒤에 적은 것이 이긴다 (오류가 아니다. ESLint flat config·EditorConfig와 같다). 전체 순서는 [무엇이 이기나](#무엇이-이기나)에 있다.
+- **폴더 값이 부모의 값보다 먼저다.** main의 모델을 opus로 바꿔도, `path`만 적은 항목이 `model = "sonnet"`인 폴더에 띄운 sub나 흐름의 다음 단계는 sonnet으로 뜬다. 그렇지 않으면 늘 부모가 있는 sub·흐름 단계는 `path`만 적은 항목을 쓸 일이 없다.
+- **값을 정하는 때:** main 세션은 그 claude를 처음 띄울 때 (그 전에는 세션 목록과 머리줄이 그 폴더의 값을 보인다: spec과 띄울 때의 모드, 설정 파일을 고치면 1초쯤 안에 따라간다). sub·흐름의 다음 단계는 만들 때. fork·`/clear`로 갈린 세션은 갈라 나온 세션의 spec을 그대로 갖는다 (같은 대화다).
+- **값은 적은 그대로 두고 쓸 때 본다:** 모르는 effort·권한 모드면 그 세션의 claude를 띄우지 않고 오류를 알린다 (`[claude] default_*`와 같다). 그런 값을 받을 sub는 만들 때 거절한다. 흐름의 다음 단계는 모르는 권한 모드면 그 값을 건너뛰고 앞 단계의 모드로 간다 (`logs/core.log`에 적는다).
+- 처음 실행 창은 `agent`만 적은 항목의 `permission_mode`를 설정 파일 값으로 보고 묻지 않는다. `path`나 `kind`를 적은 항목은 치지 않는다: 모든 세션에 맞지 않는다.
+
+폴더마다 묶은 예:
+
+```toml
+# ~/work/api: opus, sub는 sonnet·effort medium·auto 모드
+[[defaults]]
+agent = "claude"
+path = "~/work/api"
+model = "opus"
+
+[[defaults]]
+agent = "claude"
+path = "~/work/api"
+kind = "sub"
+model = "sonnet"
+effort = "medium"
+permission_mode = "auto"
+
+# 모든 폴더: effort high
+[[defaults]]
+agent = "claude"
+effort = "high"
+```
+
+`~/work/api`에서 main은 opus·effort high로, sub는 main이 무엇을 쓰든 sonnet·effort medium·auto 모드로 뜬다.
+
+### [[pinned]]
+
+porchr-ui 모델 창에서 고를 이름 붙인 spec. `[[pinned]]` 하나가 항목 하나이고, 적은 차례대로 보인다:
+
+```toml
+[[pinned]]
+name = "깊은 작업"
+agent = "claude"
+model = "opus"
+effort = "xhigh"
+permission_mode = "auto"
+```
+
+| 키 | 모양 | 기본값 | 하는 일 |
+|---|---|---|---|
+| `name` | 글 | (꼭 적는다) | 창에 보이는 이름 |
+| `agent` | 글 | (꼭 적는다) | 그 항목의 에이전트 (`"claude"`). 그 에이전트의 세션에서만 고를 수 있다 |
+| `model` | 글 | 없음 (바꾸지 않는다) | 정할 모델 |
+| `effort` | `[claude] default_effort`와 같다 | 없음 (바꾸지 않는다) | 정할 effort |
+| `permission_mode` | `[claude] default_permission_mode`와 같다 | 없음 (바꾸지 않는다) | 정할 권한 모드 |
+
+- porchr-ui 모델 창(porchr-nvim `<leader>bm`)이 맨 위 "Pinned" 영역에 보인다. 에이전트 영역(Claude …)과 같은 높이이고, 왼쪽에 이름, 오른쪽에 `모델 · effort · 권한 모드`. 고르면 적은 칸만 바꾼다 (창에서 하나씩 고르는 것과 같은 길, `session.spec.set`). 세션과 다른 에이전트의 항목은 흐리게 보이고 고르지 못한다.
+- 값은 적은 그대로 둔다: claude가 받지 않는 값은 그 항목을 고를 때 거절된다. `name`이나 `agent`가 없으면 설정 파일을 읽지 못한다 (위 "잘못 썼을 때").
+- 다른 클라이언트는 코어의 `pinned.get`으로 목록을 읽고(결과 `{pinned: [...]}`: 적은 차례대로, 코어가 모르는 에이전트의 항목도, 설정 파일을 읽지 못하면 빈 목록), 바뀌면 `pinned.changed` 알림을 받는다. 고치면 저장한 뒤 1초쯤 뒤에 맞는다.
 
 ### [ui]
 
@@ -206,30 +287,40 @@ input  = "none"
 먼저 찾은 것이 이긴다:
 
 1. 세션 옵션: `porchr new --permission-mode <모드>`, 또는 porchr-ui가 만드는 세션에는 `porchr ui --permission-mode <모드>`
-2. `[claude] default_permission_mode`
-3. 처음 실행 답: `manual`, `auto`, `bypass`(= `bypassPermissions`). `setup.json`에 둔다. porchr-ui 처음 실행 창(답도 설정 파일 값도 없으면 켤 때 뜬다), `porchr setup`(번호로 고르기, 또는 `porchr setup --permission-mode manual|auto|bypass`), porchr-nvim `<leader>ap`(normal 조작 `Ctrl+X p`)에서 고른다
-4. 없음: porchr는 `--permission-mode`를 넘기지 않고 claude가 자기 설정을 쓴다. 거기에 `defaultMode`가 없으면 porchr가 띄우는 `claude -p`는 터미널의 claude와 달리 manual로 시작한다. 대화를 이어 띄우면 `claude -p`는 대화 기록에서 plan만 잇는다 (마지막 질문을 plan으로 보냈을 때). 다른 모드는 자기 설정 모드로 돌아가고, 바꾼 뒤 질문을 보내지 않은 모드는 기록에 아예 없다. 그래서 같은 대화를 이어 띄울 때(fork는 아니다) porchr는 그 대화에서 마지막으로 고른 모드를 넘긴다 (`origin` `agent`): 세션 안에서 모드를 바꿨으면(Shift+Tab, `porchr mode`, 계획 모드 끝) claude가 마지막으로 알린 모드 (기록이 이미 잇는 plan은 빼고). 세션을 닫은 뒤 터미널의 claude에서 그 대화를 이어 썼으면 거기서 마지막으로 돈 모드(질문을 보낸 모드, 또는 질문 없이 Shift+Tab으로 고른 모드)가 porchr가 알던 모드보다 먼저다 (거기서 바꾸지 않았어도): porchr가 마지막으로 본 뒤(claude를 띄울 때와 턴이 끝날 때)에 적힌 대화 기록에서 읽는다. 거기서 고른 bypass는 잇지 않는다 (bypass는 porchr에서 정했을 때만 넘긴다). 세션 안에서 모드를 바꾼 적이 없고 터미널에서 이어 쓰지도 않았으면 넘기지 않는다. 세션에 정한 모드는 그대로 없다
+2. 그 세션의 폴더·종류에 맞는 `[[defaults]]` 항목: `path`·`kind`가 다 맞는 것 > `kind`만 > `path`만 (깊은 폴더 먼저, 조건까지 같으면 뒤에 적은 것). [`[[defaults]]`](#defaults) 참고
+3. sub: main의 모드 (main이 지금 도는 모드, 계획 모드면 main에 정한 모드). 흐름의 다음 단계: 앞 단계에 정한 모드 (그 단계 안에서 바꾼 모드는 잇지 않는다)
+4. `agent`만 적은 `[[defaults]]` 항목 (뒤에 적은 것이 이긴다)
+5. `[claude] default_permission_mode`
+6. 처음 실행 답: `manual`, `auto`, `bypass`(= `bypassPermissions`). `setup.json`에 둔다. porchr-ui 처음 실행 창(답도 설정 파일 값도 없으면 켤 때 뜬다), `porchr setup`(번호로 고르기, 또는 `porchr setup --permission-mode manual|auto|bypass`), porchr-nvim `<leader>ap`(normal 조작 `Ctrl+X p`)에서 고른다
+7. 없음: porchr는 `--permission-mode`를 넘기지 않고 claude가 자기 설정을 쓴다. 거기에 `defaultMode`가 없으면 porchr가 띄우는 `claude -p`는 터미널의 claude와 달리 manual로 시작한다. 대화를 이어 띄우면 `claude -p`는 대화 기록에서 plan만 잇는다 (마지막 질문을 plan으로 보냈을 때). 다른 모드는 자기 설정 모드로 돌아가고, 바꾼 뒤 질문을 보내지 않은 모드는 기록에 아예 없다. 그래서 같은 대화를 이어 띄울 때(fork는 아니다) porchr는 그 대화에서 마지막으로 고른 모드를 넘긴다 (`origin` `agent`): 세션 안에서 모드를 바꿨으면(Shift+Tab, `porchr mode`, 계획 모드 끝) claude가 마지막으로 알린 모드 (기록이 이미 잇는 plan은 빼고). 세션을 닫은 뒤 터미널의 claude에서 그 대화를 이어 썼으면 거기서 마지막으로 돈 모드(질문을 보낸 모드, 또는 질문 없이 Shift+Tab으로 고른 모드)가 porchr가 알던 모드보다 먼저다 (거기서 바꾸지 않았어도): porchr가 마지막으로 본 뒤(claude를 띄울 때와 턴이 끝날 때)에 적힌 대화 기록에서 읽는다. 거기서 고른 bypass는 잇지 않는다 (bypass는 porchr에서 정했을 때만 넘긴다). 세션 안에서 모드를 바꾼 적이 없고 터미널에서 이어 쓰지도 않았으면 넘기지 않는다. 세션에 정한 모드는 그대로 없다
 
-- 세션 옵션이 없으면 모드는 그 세션의 claude를 처음 띄울 때 정해 세션에 남긴다. 나중에 이어가도 같은 모드다. 다만 세션 안에서 모드를 바꿨으면(Shift+Tab, `porchr mode`, 계획 모드 끝) claude가 마지막으로 알린 모드로 잇는다. 설정 파일이나 답을 고치면 claude를 아직 띄우지 않은 세션부터 맞는다.
-- 정한 모드가 있는 세션(1~3)도 같은 대화를 이어 띄울 때(fork는 아니다) 그 대화에서 마지막으로 고른 모드로 잇는다: 세션을 닫은 뒤 터미널의 claude에서 그 대화를 이어 썼으면 거기서 마지막으로 돈 모드(4처럼 질문의 모드나 Shift+Tab)가 정한 모드와 세션 안에서 바꾼 모드보다 먼저다 (`origin` `agent`). 4처럼 porchr가 마지막으로 본 뒤에 적힌 대화 기록에서 읽고, 거기서 고른 bypass는 잇지 않는다. 그 모드가 정한 모드와 같으면 늘 하듯 정한 모드를 넘긴다. 세션에 정한 모드는 그대로다.
-- 정하기 전에는 세션 목록이 그 세션을 지금 띄우면 넘길 모드와 정한 곳을 보인다 (`launchPermissionMode`: main이 이미 모드를 정한 sub는 main의 모드. 넘기지 않을 때, 설정 파일을 읽지 못하거나 모르는 모드라 claude를 띄우지 않을 때는 칸이 없다). 설정 파일과 답이 바뀌면 따라간다. `porchr spec <세션>`은 `permission auto (설정 파일, 띄울 때 정함)`처럼 보인다.
+- 세션 옵션이 없으면 main의 모드는 그 claude를 처음 띄울 때 정해 세션에 남긴다. 나중에 이어가도 같은 모드다. 다만 세션 안에서 모드를 바꿨으면(Shift+Tab, `porchr mode`, 계획 모드 끝) claude가 마지막으로 알린 모드로 잇는다. 설정 파일이나 답을 고치면 claude를 아직 띄우지 않은 세션부터 맞는다.
+- sub와 흐름의 다음 단계는 만들 때 모드를 받는다. main이 아직 정하지 않은 sub는 (2의 `[[defaults]]` 값도 없으면) 처음 뜰 때 정한다: main이 처음 뜨면 넘길 모드를 main 자기 순서로(main 폴더의 `kind = "main"`이거나 `kind` 없는 `[[defaults]]`, 그다음 4~7) 정해 둘 다에 남긴다.
+- sub를 만들 때 다른 모드를 주면(`porchr new --parent … --permission-mode …`) 거절하고, 오류 글에 그 sub가 받을 모드를 적는다.
+- 정한 모드가 있는 세션(1~6)도 같은 대화를 이어 띄울 때(fork는 아니다) 그 대화에서 마지막으로 고른 모드로 잇는다: 세션을 닫은 뒤 터미널의 claude에서 그 대화를 이어 썼으면 거기서 마지막으로 돈 모드(7처럼 질문의 모드나 Shift+Tab)가 정한 모드와 세션 안에서 바꾼 모드보다 먼저다 (`origin` `agent`). 7처럼 porchr가 마지막으로 본 뒤에 적힌 대화 기록에서 읽고, 거기서 고른 bypass는 잇지 않는다. 그 모드가 정한 모드와 같으면 늘 하듯 정한 모드를 넘긴다. 세션에 정한 모드는 그대로다.
+- 정하기 전에는 세션 목록이 그 세션을 지금 띄우면 넘길 모드와 정한 곳을 보인다 (`launchPermissionMode`, 위 순서대로: `[[defaults]]` 값이 없는 sub는 main의 모드, main도 아직이면 main이 처음 뜨면 넘길 모드. 넘기지 않을 때, 설정 파일을 읽지 못하거나 모르는 모드라 claude를 띄우지 않을 때는 칸이 없다). 설정 파일과 답이 바뀌면 따라간다. `porchr spec <세션>`은 `permission auto (설정 파일, 띄울 때 정함)`처럼 보인다.
 - 처음 실행 창의 Esc는 아무것도 남기지 않는다. 답도 설정 파일 값도 없으면 다음에 켤 때 다시 묻고, 그동안은 claude 자기 설정이다. 켤 때의 조작 쪽 Esc는 이번만 건너뛴다: 조작은 처음 실행에만 물으니 권한 모드에 답하면 다시 묻지 않는다.
 - 창에는 모드가 셋이다. `acceptEdits`, `plan`, `dontAsk`는 설정 파일이나 세션 옵션으로 쓴다.
 - porchr가 넘긴 모드와 정한 곳(`session`, `config`, `setup`, 세션 안에서나 터미널에서 바꿨으면 `agent`)은 `agent_launch` 이벤트에 남는다. `porchr ls`는 세션마다 모드를 보인다 (`권한모드=`): porchr가 넘기는 모드, `띄울때정함`(claude를 처음 띄울 때 정한다), `CLI설정`(넘기지 않는다).
+- **bypass는 이름으로 고른다.** porchr는 claude를 늘 `--allow-dangerously-skip-permissions`로 띄운다 ([README](../README.ko.md#porchr가-claude에-더하는-것)). bypass를 켜는 것이 아니라, 어느 세션이든 언제든 `bypassPermissions`를 이름으로 골라 바꿀 수 있게 한다: porchr-ui 모델 창, `porchr mode <세션> bypassPermissions`, `porchr spec <세션> --permission-mode bypassPermissions`, `session.spec.set`. 이것이 없으면 Claude Code는 떠 있는 프로세스를 bypass로 바꾸기를 거절한다. 다음 권한 모드(porchr-ui Shift+Tab, 모드 없는 `porchr mode <세션>`)는 `bypassPermissions`를 건너뛴다 (세션에 정한 모드가 bypass면 남긴다): 누르는 즉시 claude에 가서 턴 중에도 바뀌니, auto로 가는 길에 bypass를 지나가면 그 사이 정말 bypass다 (그 사이 부른 도구는 묻지 않고 돌고, 그 사이 처음 뜬 sub는 bypass로 떠서 그대로 남는다). Claude Code 설정으로 bypass를 막은 환경(`permissions.disableBypassPermissionsMode`)은 그대로 막힌다.
 - porchr는 auto·bypass를 스스로 켜지 않는다.
 
 ### 모델·effort
 
 세션의 모델·effort(세션 spec)는 칸마다 먼저 찾은 것이 이긴다:
 
-1. 세션에서 고른 값: `porchr new --model <모델> --effort <단계>`, porchr-ui의 spec 창(입력창 `/model`·`/effort`도 이 창을 연다), `porchr spec <세션> --model <모델> --effort <단계>`, `session.spec.set`
-2. `[claude] default_model`·`default_effort`
-3. 없음: porchr는 `--model`·`--effort`를 넘기지 않고 claude가 자기 설정(Claude Code 설정 `model`·`effortLevel`)과 모델 기본값을 쓴다
+1. 세션에서 고른 값: `porchr new --model <모델> --effort <단계>`, porchr-ui의 spec 창(입력창 `/model`·`/effort`도 이 창을 연다. 거기서 고른 [`[[pinned]]`](#pinned) 항목도), `porchr spec <세션> --model <모델> --effort <단계>`, `session.spec.set`
+2. 그 세션의 폴더·종류에 맞는 `[[defaults]]` 항목: `path`·`kind`가 다 맞는 것 > `kind`만 > `path`만 (깊은 폴더 먼저, 조건까지 같으면 뒤에 적은 것). [`[[defaults]]`](#defaults) 참고
+3. sub: 부모의 값. 흐름의 다음 단계: 앞 단계의 값
+4. `agent`만 적은 `[[defaults]]` 항목 (뒤에 적은 것이 이긴다)
+5. `[claude] default_model`·`default_effort`
+6. 없음: porchr는 `--model`·`--effort`를 넘기지 않고 claude가 자기 설정(Claude Code 설정 `model`·`effortLevel`)과 모델 기본값을 쓴다
 
 - porchr가 넘긴 값은 Claude Code 설정 `model`·`effortLevel`보다 이긴다: claude는 실행 인자를 설정 파일보다 먼저 본다. porchr는 Claude Code 설정 파일을 고치지 않는다.
-- 설정 파일 값은 그 세션의 claude를 처음 띄울 때 세션에 남는다. 나중에 이어 가도 같은 값이다. 설정 파일을 고치면 claude를 아직 띄우지 않은 세션부터 맞는다. 띄우기 전 세션의 spec은 띄울 때 쓸 설정 파일 값을 출처 `config`로 보인다.
-- sub 세션과 흐름의 다음 단계는 만들 때 부모(앞 단계)의 spec을 물려받는다. 부모가 아직 정하지 않았으면 그때 설정 파일 값으로 정해 둘 다에 남긴다. 그 뒤 부모를 바꿔도 sub는 그대로다. fork와 `/clear`로 갈린 세션도 같은 대화를 잇는 것이라 물려받는다. 새 main 세션(이어받기 포함)은 물려받지 않는다.
-- 도는 세션에서 spec을 바꾸면 claude가 쉬고 있을 때는 바로 보내고(제어 요청 `set_model`, `apply_flag_settings`), 턴이 도는 중이면 그 턴이 끝난 뒤 다음 질문보다 먼저 보낸다. claude가 떠 있지 않으면 다음에 띄울 때 실행 인자로 넘긴다. claude가 거절하면(모르는 모델) spec을 앞 값으로 되돌린다.
+- main의 설정 파일 값은 그 claude를 처음 띄울 때 세션에 남는다. 나중에 이어 가도 같은 값이다. 설정 파일을 고치면 claude를 아직 띄우지 않은 세션부터 맞는다. 띄우기 전 세션의 spec은 띄울 때 쓸 설정 파일 값을 출처 `config`로 보인다.
+- sub 세션과 흐름의 다음 단계는 만들 때 정한다: 2의 `[[defaults]]` 항목이 먼저고, 남은 칸은 부모(앞 단계)의 spec을 물려받는다. 폴더 값이 부모의 값보다 먼저라, main의 모델을 opus로 바꿔도 `path`만 적은 항목이 `model = "sonnet"`인 폴더에 띄운 sub나 흐름의 다음 단계는 sonnet으로 뜬다 (그렇지 않으면 늘 부모가 있는 sub·흐름 단계는 `path`만 적은 항목을 쓸 일이 없다). 부모가 아직 정하지 않았으면 그때 부모 자기 순서로(부모 폴더의 `kind = "main"`이거나 `kind` 없는 `[[defaults]]`, 그다음 4·5) 정해 둘 다에 남긴다. 그 뒤 부모를 바꿔도 sub는 그대로다. fork와 `/clear`로 갈린 세션은 같은 대화를 잇는 것이라 spec을 그대로 갖는다. 새 main 세션(이어받기 포함)은 물려받지 않는다.
+- 도는 세션에서 spec을 바꾸면 claude가 쉬고 있을 때는 바로 보내고(제어 요청 `set_model`, `apply_flag_settings`), 턴이 도는 중이면 그 턴이 끝난 뒤 다음 질문보다 먼저 보낸다. claude가 떠 있지 않으면 다음에 띄울 때 실행 인자로 넘긴다. claude가 거절하면(모르는 모델) spec을 앞 값으로 되돌린다. 보낸 값에 답이 없으면(보낸 바로 뒤 claude가 끝남 등) 대화의 spec 줄을 "답 없음"으로 닫고(`agent_spec` `rejected`), 값은 그대로 두어 다음에 띄울 때 넘긴다.
+- 요청한 칸 가운데 일부만 바꿨으면(예: 모델·effort는 됐고 권한 모드는 claude가 거절) `session.spec.set`은 오류 대신 결과로 답한다: 결과의 `failed`에 바꾸지 못한 칸(`model`, `effort`, `permission_mode`)마다 까닭(claude의 글 그대로)이 있다. 하나도 바꾸지 못했으면 전처럼 오류다. porchr-ui는 바꾼 것과 바꾸지 못한 것을 알림 하나로 보이고, 머리줄은 실제 값을 보인다. `porchr spec`은 결과를 출력한 뒤 바꾸지 못한 칸을 표준 에러에 알리고 종료 코드 1로 끝난다.
 - 세션에서 effort를 고를 때(`porchr new --effort`, spec 창, `porchr spec --effort`, `session.spec.set`)는 모델 목록(`available_models`)이 그 모델의 단계를 알리면 그 단계만 받는다 (아니면 `BAD_SPEC`, 목록에 없거나 단계를 알리지 않는 모델은 위 다섯). Claude Code는 모르는 단계도 성공으로 답하고 조용히 버려서, 고른 값이 들어갔는지 알 수 없기 때문이다. 설정 파일 값과, 모델만 바꿔 spec의 effort가 새 모델에서 잘리는 경우는 아래처럼 다르다고만 보인다.
 - claude가 받아들였지만 다른 값을 알리면(effort를 받지 않는 모델, 모델의 effort 상한, 바쁠 때의 대체 모델, 세션 안에서 claude가 스스로 바꾼 모델) porchr는 spec을 그대로 두고 다르다고만 보인다 (`SessionInfo.spec.modelDiffers`·`effortDiffers`). 다시 덮어쓰지 않고, 이어 갈 때도 spec으로 띄운다.
 - porchr가 넘긴 값과 정한 곳(`session`, `config`)은 `agent_launch` 이벤트의 `model`·`effort` 갈래에, 바꾼 것과 그 결과는 `agent_spec` 이벤트에 남는다 (`porchr events <세션>`).
@@ -251,7 +342,7 @@ porchr-ui는 이 차례로 읽는다 (뒤의 것이 이긴다, [무엇이 이기
 무엇을 읽나:
 
 - `[ui] plugins` 키가 있으면 그 목록, 없으면 처음 실행 창에서 고른 조작 플러그인, 그것도 없으면 깐 porchr-nvim (`--plugin`을 주면 그 둘은 켜지 않는다). `[ui] plugins`도 `--plugin`도 화면 묶음을 끄지 않는다: 끄는 것은 `[ui] disable`이다.
-- 조작 플러그인: `--plugin`·`[ui] plugins`를 적었으면 그 안의 조작 플러그인(없으면 내장 키맵, `[ui] plugins = []`도) > porchr-ui 처음 실행 창에서 고른 것(`setup.json`에 둔다, 이 파일에는 쓰지 않는다: 기본 자리만 바꾼다) > 깐 porchr-nvim. `[ui] disable`로 끈 조작 플러그인은 어느 쪽으로도 읽지 않는다. 처음 실행 창은 처음 실행이고 `--plugin`도 `[ui] plugins`도 없고 깔린 것이 둘 이상이면(porchr-nvim, `porchr-code.keymap`) 권한 모드 앞에 이것을 묻고, 고르면 porchr-ui가 플러그인을 다시 읽는다. 설정 파일에 `[claude] default_permission_mode`가 있으면 켤 때 창이 뜨지 않아 조작도 묻지 않는다 (`[ui] plugins`에 다른 것을 적거나 `porchr setup --keymap`으로 고르지 않았으면 porchr-nvim). 다시 고르기는 `setup.keymap`(porchr-nvim `<leader>ak`, normal 조작 `Ctrl+X k`)이나 `porchr setup --keymap <이름>`. 고른 것이 더는 깔려 있지 않으면 알리고 porchr-nvim으로 돈다.
+- 조작 플러그인: `--plugin`·`[ui] plugins`를 적었으면 그 안의 조작 플러그인(없으면 내장 키맵, `[ui] plugins = []`도) > porchr-ui 처음 실행 창에서 고른 것(`setup.json`에 둔다, 이 파일에는 쓰지 않는다: 기본 자리만 바꾼다) > 깐 porchr-nvim. `[ui] disable`로 끈 조작 플러그인은 어느 쪽으로도 읽지 않는다. 처음 실행 창은 처음 실행이고 `--plugin`도 `[ui] plugins`도 없고 깔린 것이 둘 이상이면(porchr-nvim, `porchr-code.keymap`) 권한 모드 앞에 이것을 묻고, 고르면 porchr-ui가 플러그인을 다시 읽는다. 설정 파일에 `[claude] default_permission_mode`(또는 `agent`만 적은 `[[defaults]]` 항목의 `permission_mode`)가 있으면 켤 때 창이 뜨지 않아 조작도 묻지 않는다 (`[ui] plugins`에 다른 것을 적거나 `porchr setup --keymap`으로 고르지 않았으면 porchr-nvim). 다시 고르기는 `setup.keymap`(porchr-nvim `<leader>ak`, normal 조작 `Ctrl+X k`)이나 `porchr setup --keymap <이름>`. 고른 것이 더는 깔려 있지 않으면 알리고 porchr-nvim으로 돈다.
 - `porchr ui --no-keymap`: 조작 플러그인 없이 porchr-ui 내장 키맵. 화면 묶음, 그 밖의 플러그인, `init.lua`는 읽는다.
 - `porchr ui --no-plugins`: 아무것도 읽지 않는다. 화면 묶음도 `init.lua`도 없다: porchr-ui의 색 없는 최소판과 내장 키맵.
 
@@ -421,7 +512,7 @@ lang = "ko"
 [claude]
 # 새 세션의 권한 모드. 처음 실행 답(porchr setup)보다 먼저다
 default_permission_mode = "auto"
-# 새 세션의 모델·effort (세션에서 고른 값이 먼저다)
+# 새 세션의 모델·effort (세션에서 고른 값과 아래 [[defaults]]가 먼저다)
 default_model = "sonnet"
 default_effort = "high"
 # 턴 끝의 다음 질문 추천을 끈다
@@ -432,6 +523,41 @@ session_title = false
 pass_env = ["ANTHROPIC_BASE_URL"]
 # 사용량 한도가 풀려도 이어 가지 않는다 (적지 않으면 Claude Code 설정 autoContinueAtUsageLimit를 따른다)
 auto_continue_at_usage_limit = false
+
+# 폴더·세션 종류("main", "sub", "flow" = 흐름의 다음 단계)별 모델·effort·권한 모드.
+# 규칙마다 [[defaults]] 하나: path·kind > kind > path > 부모의 값 > agent만 > [claude] default_*
+# ~/work/api: opus, sub는 sonnet·effort medium·auto 모드
+[[defaults]]
+agent = "claude"
+path = "~/work/api"
+model = "opus"
+
+[[defaults]]
+agent = "claude"
+path = "~/work/api"
+kind = "sub"
+model = "sonnet"
+effort = "medium"
+permission_mode = "auto"
+
+# ~/notes: haiku
+[[defaults]]
+agent = "claude"
+path = "~/notes"
+model = "haiku"
+
+# porchr-ui 모델 창 맨 위의 이름 붙인 spec (적은 칸만 바꾼다)
+[[pinned]]
+name = "깊은 작업"
+agent = "claude"
+model = "opus"
+effort = "xhigh"
+
+[[pinned]]
+name = "빠르게"
+agent = "claude"
+model = "haiku"
+effort = "low"
 
 [ui]
 # 이 키가 없으면 처음 실행 창에서 고른 조작 플러그인, 그것도 없으면 깐 porchr-nvim. 목록을 적으면 이것으로 바뀐다

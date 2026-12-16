@@ -127,12 +127,10 @@ pub fn shown_name(name: &str) -> String {
     format!("{head:?}…")
 }
 
-/// 설정 파일의 기본 모드 (`[claude] default_permission_mode`). 다른 에이전트는 아직 칸이 없다
+/// 설정 파일의 조건 없는 기본 모드: agent만 적은 `[[defaults]]`의 `permission_mode` (뒤에 적은 것) → `[claude] default_permission_mode`.
+/// 폴더·세션 종류를 적은 항목은 여기 없다 (그 세션을 띄울 때 먼저 본다): 처음 실행 창은 이 값이 없을 때 묻는다
 pub fn config_value(cfg: &Config, agent: &str) -> Option<String> {
-    match agent {
-        "claude" => cfg.claude.default_permission_mode.clone(),
-        _ => None,
-    }
+    crate::spec::config_default(cfg, agent).permission_mode
 }
 
 /// 세션 옵션이 없을 때 넘길 모드: 설정 파일 → 처음 실행 답 → 없음

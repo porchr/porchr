@@ -62,6 +62,12 @@ pub trait AgentAdapter: Send + Sync {
 
     fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>>;
 
+    /// 모든 권한 검사를 건너뛰는 모드 (Claude `bypassPermissions`): 처음 실행 창의 "bypass" 갈래. porchr의 "다음 권한 모드"는 이것을
+    /// 건너뛴다 (세션에 정한 모드가 이것이면 남긴다). 없으면 건너뛸 모드가 없다
+    fn bypass_permission_mode(&self) -> Option<String> {
+        self.setup_choices().into_iter().find(|c| c.choice == "bypass").map(|c| c.mode)
+    }
+
     /// 그 CLI 터미널에서 권한 모드를 바꾸는 키(Claude Code Shift+Tab)의 차례. 비면 차례가 없다:
     /// `session.permission_mode.set`에 모드를 줘야 한다
     fn permission_mode_cycle(&self) -> &'static [&'static str] {
@@ -403,10 +409,6 @@ pub struct SpawnSpec {
     pub effort: Option<(String, porchr_proto::ValueOrigin)>,
     /// 그 값을 정한 곳 (`agent_launch` 기록용). 옛 세션은 모른다
     pub permission_origin: Option<porchr_proto::ValueOrigin>,
-    /// 세션 안에서 바꾼 모드(`permission_mode`, 출처 `agent`)로 띄울 때 세션에 정한 모드와 그 출처. 어댑터는 정한 모드를
-    /// 그 프로세스에서도 고를 수 있게 둔다 (Claude: bypass로 정한 세션이면 `--allow-dangerously-skip-permissions`: 켜지 않고 Shift+Tab
-    /// 차례에만 넣는다). 정한 모드로 띄우면 없다
-    pub chosen_permission_mode: Option<(String, Option<porchr_proto::ValueOrigin>)>,
     /// 턴이 끝나면 다음 질문을 짐작해 낸다 (`prompt_suggestion` 이벤트, 설정 `[claude] prompt_suggestions`)
     pub prompt_suggestions: bool,
     /// porchr MCP 서버 (세션 조율·흐름 도구). 있으면 띄울 때 붙이고, 읽기만 하는 도구는 권한을 묻지 않게 한다

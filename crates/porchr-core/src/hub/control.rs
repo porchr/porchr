@@ -112,7 +112,8 @@ impl Hub {
     }
 
     /// `session.permission_mode.set`. `mode`가 있으면 그것만 (CLI가 거절하면 `AGENT_REFUSED`). 없으면 지금 모드의 다음부터 그 CLI의
-    /// 차례대로 보내 보고 CLI가 거절한 것은 건너뛴다 (bypass는 그렇게 띄웠을 때만, auto는 계정에서 켜졌을 때만이라 CLI가 정한다).
+    /// 차례대로 보내 보고 CLI가 거절한 것은 건너뛴다 (auto는 계정에서 켜졌을 때만이라 CLI가 정한다). bypass는 차례에서 뺀다 (세션에 정한
+    /// 모드가 bypass면 남긴다).
     /// 세션마다 하나씩: 지금 모드는 읽는 쪽이 고친다 (바꾸기 답을 넘기기 전에 머리줄을 고친다) → 빨리 여러 번 눌러도 한 칸씩 간다. 기한은 누른
     /// 때부터라 답 없는 CLI에 여러 번 눌러도 모두 [`MODE_WAIT`] 안에 끝난다. 프로세스가 없으면 띄운 뒤 바꾼다 (질문 없이 띄운다: 첫 질문 전에
     /// 모드를 고르는 흐름). 바꾼 모드는 CLI가 알리면 세션에 남고, 이어가기로 다시 띄울 때 그 모드로 뜬다 (`Session::changed_permission_mode`,
@@ -146,7 +147,18 @@ impl Hub {
         }
         let tries = match &mode {
             Some(m) => vec![m.clone()],
-            None => adapter.next_permission_modes(&self.current_mode(s, adapter.as_ref(), deadline).await),
+            None => {
+                let mut next = adapter.next_permission_modes(&self.current_mode(s, adapter.as_ref(), deadline).await);
+                // bypass는 이름을 골라 바꿀 때만: 차례로 지나가는 사이에도 CLI는 정말 bypass다 (그 사이 부른 도구는 묻지 않고 돌고, 그 사이
+                // 처음 뜬 sub는 bypass로 남는다). 세션에 정한 모드가 bypass면 남긴다
+                if let Some(bypass) = adapter.bypass_permission_mode().map(|b| adapter.canonical_permission_mode(&b)) {
+                    let chosen = s.permission_mode().0.map(|m| adapter.canonical_permission_mode(&m));
+                    if chosen.as_deref() != Some(bypass.as_str()) {
+                        next.retain(|m| *m != bypass);
+                    }
+                }
+                next
+            }
         };
         let mut skipped: Vec<SkippedMode> = vec![];
         for m in tries {
@@ -451,6 +463,9 @@ pub(crate) mod tests {
         fn setup_choices(&self) -> Vec<porchr_proto::PermissionChoice> {
             vec![]
         }
+        fn bypass_permission_mode(&self) -> Option<String> {
+            Some("bypassPermissions".into())
+        }
         fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> anyhow::Result<Box<dyn AgentProcess>> {
             // `initialize` 답의 지금 모드 (띄운 뒤 조금 있다가)
             if self.0.report_mode.load(std::sync::atomic::Ordering::SeqCst) {
@@ -691,8 +706,9 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 차례: 띄운 모드(manual = default)의 다음부터, CLI가 거절한 것은 건너뛰고 `skipped`에. 정한 모드는 그것만 (거절이면 AGENT_REFUSED),
-    /// 다 거절이면 AGENT_REFUSED (모드마다 글), 답이 없으면 AGENT_NO_ANSWER. 프로세스가 없으면 띄운 뒤 바꾸고, 사용자가 누른 것이다
+    /// 차례: 띄운 모드(manual = default)의 다음부터, CLI가 거절한 것은 건너뛰고 `skipped`에. bypass는 차례에 없다 (이름을 골라 바꿀 때만).
+    /// 정한 모드는 그것만 (거절이면 AGENT_REFUSED), 다 거절이면 AGENT_REFUSED (모드마다 글), 답이 없으면 AGENT_NO_ANSWER. 프로세스가 없으면
+    /// 띄운 뒤 바꾸고, 사용자가 누른 것이다
     #[tokio::test]
     async fn modes_go_one_step_in_the_cli_order_skipping_what_it_refuses() {
         let agent = Scripted::new(mode_script(false));
@@ -704,29 +720,40 @@ pub(crate) mod tests {
         assert_eq!(agent.specs.lock().unwrap().len(), 1, "프로세스가 없으면 띄운다 (질문 없이)");
         assert!(agent.prompts.lock().unwrap().is_empty());
         assert_eq!(next().await.unwrap().mode, "plan");
-        let r = next().await.unwrap();
-        assert_eq!((r.mode.as_str(), r.skipped.iter().map(|x| x.mode.as_str()).collect::<Vec<_>>()), ("auto", vec!["bypassPermissions"]));
-        assert_eq!(r.skipped[0].error, "Cannot set permission mode to bypassPermissions", "CLI의 거절 글 그대로");
+        assert_eq!(next().await.unwrap(), PermissionModeSetResult { mode: "auto".into(), skipped: vec![] }, "plan 다음 bypass는 건너뛴다 (보내지 않는다)");
         assert_eq!(next().await.unwrap().mode, "default", "auto 다음은 처음으로");
-        assert_eq!(modes_sent(&agent), ["acceptEdits", "plan", "bypassPermissions", "auto", "default"]);
+        assert_eq!(modes_sent(&agent), ["acceptEdits", "plan", "auto", "default"]);
         assert!(agent.calls.lock().unwrap().iter().all(|(_, by)| *by == ui), "사용자가 누른 것");
 
         let e = hub.permission_mode_set(&s, Some("bypassPermissions".into()), &ui).await.unwrap_err();
-        assert_eq!(e.code, code::AGENT_REFUSED);
+        assert_eq!(e.code, code::AGENT_REFUSED, "이름을 골라 바꾸면 보낸다 (이 각본은 거절)");
         assert!(e.message().ends_with("Cannot set permission mode to bypassPermissions"), "{}", e.message());
         assert_eq!(hub.permission_mode_set(&s, Some("manual".into()), &ui).await.unwrap().mode, "default", "CLI가 답한 이름");
         // CLI가 스스로 바꾼 모드(계획 승인 뒤 등)에서 다음으로
         s.emit(mode_patch("plan"));
         assert_eq!(next().await.unwrap().mode, "auto");
-        // 다 거절 (지금 auto: 나머지 넷을 차례로 보고)
+        // 다 거절 (지금 auto: bypass를 뺀 나머지 셋을 차례로 보고)
         agent.set_script(|_| Err(ControlError::Refused { message: "no".into(), code: None }));
         let e = next().await.unwrap_err();
         assert_eq!(e.code, code::AGENT_REFUSED);
-        assert!(e.message().contains("default: no; acceptEdits: no; plan: no; bypassPermissions: no"), "모드마다 글: {}", e.message());
+        assert!(e.message().ends_with("default: no; acceptEdits: no; plan: no"), "모드마다 글: {}", e.message());
         agent.set_script(|_| Err(ControlError::NoAnswer));
         assert_eq!(next().await.unwrap_err().code, code::AGENT_NO_ANSWER);
         agent.set_script(|_| Err(ControlError::Unsupported));
         assert_eq!(next().await.unwrap_err().code, code::AGENT_UNSUPPORTED);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 정한 모드가 bypass인 세션은 다음 권한 모드 차례에 bypass를 남긴다 (그 세션은 사용자가 bypass로 정했다)
+    #[tokio::test]
+    async fn a_session_decided_as_bypass_keeps_bypass_in_the_cycle() {
+        let agent = Scripted::new(mode_script(false));
+        let (hub, root) = hub_with(&agent);
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("bypassPermissions".into())).unwrap();
+        let ui = Author::user(None);
+        hub.permission_mode_set(&s, Some("plan".into()), &ui).await.unwrap();
+        let r = hub.permission_mode_set(&s, None, &ui).await.unwrap();
+        assert_eq!((r.mode.as_str(), r.skipped.iter().map(|x| x.mode.as_str()).collect::<Vec<_>>()), ("auto", vec!["bypassPermissions"]), "plan 다음 bypass를 보낸다 (이 각본은 거절)");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -742,9 +769,9 @@ pub(crate) mod tests {
         let (a, b, c) = tokio::join!(hub.permission_mode_set(&s, None, &ui), hub.permission_mode_set(&s, None, &ui), hub.permission_mode_set(&s, None, &ui));
         let mut got: Vec<String> = [a, b, c].into_iter().map(|r| r.unwrap().mode).collect();
         got.sort();
-        // acceptEdits → plan → (bypass·auto 거절) default → acceptEdits
+        // acceptEdits → plan → (bypass는 차례에 없고 auto 거절) default → acceptEdits
         assert_eq!(got, ["acceptEdits", "default", "plan"]);
-        assert_eq!(modes_sent(&agent), ["plan", "bypassPermissions", "auto", "default", "acceptEdits"], "앞 것이 끝난 뒤에 다음을 본다");
+        assert_eq!(modes_sent(&agent), ["plan", "auto", "default", "acceptEdits"], "앞 것이 끝난 뒤에 다음을 본다");
         assert_eq!(agent.specs.lock().unwrap().len(), 1, "한 번만 띄운다");
         assert_eq!(s.cli_mode().as_deref(), Some("acceptEdits"));
         // 답 뒤에 CLI가 스스로 default로 (계획 승인 등): 다음은 그 다음 칸
@@ -774,7 +801,7 @@ pub(crate) mod tests {
         // 알리지 않는 CLI: 3초 기다린 뒤 띄울 때 넘긴 모드로
         s.exited(Some(0));
         let t = Instant::now();
-        assert_eq!(hub.permission_mode_set(&s, None, &ui).await.unwrap().mode, "auto", "넘긴 plan의 다음 (bypass 거절)");
+        assert_eq!(hub.permission_mode_set(&s, None, &ui).await.unwrap().mode, "auto", "넘긴 plan의 다음 (bypass는 건너뛴다)");
         assert!(t.elapsed() >= MODE_KNOWN_WAIT, "{:?}", t.elapsed());
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -866,22 +893,21 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 바꾼 모드로 이어가면 세션에 정한 모드와 그 출처를 어댑터에 같이 준다 (Claude는 bypass로 정한 세션이면 bypass를 다시
-    /// 고를 수 있게 한다). 정한 모드로 띄우면 없다
+    /// bypass로 정한 세션도 바꾼 모드로 이어 간다 (bypass를 다시 고르는 길은 Claude 어댑터가 늘 연다: `--allow-dangerously-skip-permissions`)
     #[tokio::test]
-    async fn a_launch_in_a_changed_mode_carries_the_chosen_mode() {
+    async fn a_bypass_session_resumes_in_the_changed_mode() {
         use porchr_proto::ValueOrigin::{Agent, Session as Opt};
         let agent = Scripted::new(mode_script(false));
         let (hub, root) = hub_with(&agent);
         let ui = Author::user(None);
-        let last = || agent.specs.lock().unwrap().last().map(|x| (x.permission_mode.clone(), x.permission_origin, x.chosen_permission_mode.clone())).unwrap();
+        let last = || agent.specs.lock().unwrap().last().map(|x| (x.permission_mode.clone(), x.permission_origin)).unwrap();
         let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("bypassPermissions".into())).unwrap();
         hub.prompt(&s, "질문".into(), &ui).unwrap();
-        assert_eq!(last(), (Some("bypassPermissions".into()), Some(Opt), None), "정한 모드로 띄우면 없다");
+        assert_eq!(last(), (Some("bypassPermissions".into()), Some(Opt)), "정한 모드로");
         hub.permission_mode_set(&s, Some("default".into()), &ui).await.unwrap();
         s.exited(Some(0));
         hub.prompt(&s, "다음".into(), &ui).unwrap();
-        assert_eq!(last(), (Some("manual".into()), Some(Agent), Some(("bypassPermissions".into(), Some(Opt)))));
+        assert_eq!(last(), (Some("manual".into()), Some(Agent)), "세션 안에서 바꾼 모드로 이어 간다 (bypass를 다시 고르는 길은 어댑터가 늘 연다)");
         std::fs::remove_dir_all(root).unwrap();
     }
 

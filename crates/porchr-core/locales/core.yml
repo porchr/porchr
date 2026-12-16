@@ -671,6 +671,24 @@ config.read_failed:
 config.open_failed:
   en: "could not open the config file: %{path}"
   ko: "설정 파일을 열 수 없다: %{path}"
+flow.step_value_dropped:
+  en: "[[defaults]] %{field} %{value} for flow steps can't be used (%{why}): the next step keeps the previous step's value"
+  ko: "흐름 단계의 [[defaults]] %{field} %{value}는 쓸 수 없다 (%{why}): 다음 단계는 앞 단계의 값으로"
+flow.step_config_unreadable:
+  en: "could not read the config file for the next flow step (%{error}): it keeps the previous step's values"
+  ko: "흐름 다음 단계의 설정 파일을 읽지 못했다 (%{error}): 앞 단계의 값으로"
+hub.canvas_dir_failed:
+  en: "session %{id}: could not make the canvas folder %{dir} before starting the sub: %{error}"
+  ko: "세션 %{id}: sub를 띄우기 전에 캔버스 폴더 %{dir}를 만들지 못했다: %{error}"
+config.defaults_no_agent:
+  en: "[[defaults]] entry %{n} has no agent (write agent = \"claude\": model and permission mode names differ by agent)"
+  ko: "[[defaults]] %{n}번째 항목에 agent가 없다 (agent = \"claude\"처럼 적는다: 모델·권한 모드 이름이 에이전트마다 다르다)"
+config.defaults_bad_path:
+  en: "[[defaults]] entry %{n}: path must be absolute or start with ~/: %{path}"
+  ko: "[[defaults]] %{n}번째 항목의 path는 절대 경로이거나 ~/로 시작해야 한다: %{path}"
+config.pinned_no_name:
+  en: "[[pinned]] entry %{n} needs a name and an agent"
+  ko: "[[pinned]] %{n}번째 항목에 name과 agent가 있어야 한다"
 
 # ── inbox.rs, hub/mailbox.rs: 세션 우편함 ──
 inbox.bad_line:

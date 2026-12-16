@@ -103,6 +103,7 @@ pub fn protocol_schema() -> serde_json::Value {
         rpc::AgentsResult,
         rpc::AgentCheckParams,
         rpc::AgentStatus,
+        rpc::PinnedResult,
         rpc::AgentSessionListParams,
         rpc::AgentSessionListResult,
         rpc::AdoptParams,

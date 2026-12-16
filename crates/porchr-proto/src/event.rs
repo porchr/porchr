@@ -472,8 +472,8 @@ pub struct AvailableModels {
 #[serde(rename_all = "camelCase")]
 pub struct AgentSpecChanged {
     pub phase: SpecPhase,
-    /// 바꾼 칸만: `requested`는 고른 값, `applied`는 에이전트에 보낸 값, `rejected`는 되돌린 뒤의 spec 값 (되돌린 칸에 값이 없으면 그 칸은
-    /// 빠진다: `rejected`에서 빠진 칸은 `failed`로 안다)
+    /// 바꾼 칸만: `requested`는 고른 값, `applied`는 에이전트에 보낸 값, `rejected`는 그 뒤의 spec 값 (거절한 칸은 되돌린 값, 답이 없던 칸은
+    /// 그대로인 값. 그 칸에 값이 없으면 빠진다: `rejected`에서 빠진 칸은 `failed`로 안다)
     pub spec: crate::SpecValues,
     /// `requested`: 바꾸기 전 값 (바꾼 칸만, 값이 없던 칸은 빠진다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -481,7 +481,8 @@ pub struct AgentSpecChanged {
     /// `requested`: 누가 바꿨나 (`permission_resolved.by`와 같다: "porchr-ui", "porchr-cli" …). 코어가 남긴 것은 "core" ([`SpecPhase::Requested`])
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
-    /// `requested`: 모델·effort가 에이전트에 언제 가나 (권한 모드만 바꿨으면 없다: 권한 모드는 바로 간다)
+    /// `requested`: 모델·effort가 에이전트에 언제 가나 (권한 모드만 바꿨으면 없다: 권한 모드는 바로 간다). `rejected`: 보낸 뒤 답이 없던
+    /// 칸이면 `next_launch` (거절이 아니다: 되돌리지 않은 값이 다음에 띄울 때 간다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<crate::SpecDelivery>,
     /// `applied`: 보낸 뒤 에이전트가 알린 값 (Claude `get_settings`의 `applied.model`·`applied.effort`, 권한 모드는 `set_permission_mode`의 답).
@@ -497,7 +498,7 @@ pub struct AgentSpecChanged {
     /// `rejected`: 거절한 칸 (`model`·`effort`·`permission_mode`)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<String>,
-    /// `rejected`: 에이전트 CLI의 거절 글 그대로 (보내지 않았거나 답이 없었으면 porchr의 글)
+    /// `rejected`: 에이전트 CLI의 거절 글 그대로 (보내지 않았거나 답이 없었으면 porchr의 글: 답이 없던 칸은 되돌리지 않는다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -511,7 +512,7 @@ pub enum SpecPhase {
     Requested,
     /// 에이전트에 보냈고 받아들였다 (바로, 또는 턴 끝에)
     Applied,
-    /// 에이전트가 거절했다 (모르는 모델 등): spec을 앞 값으로 되돌렸다
+    /// 에이전트가 거절했다 (모르는 모델 등: spec을 앞 값으로 되돌렸다). 보낸 뒤 답이 없었던 것도 (spec은 그대로: 다음에 띄울 때 넘긴다)
     Rejected,
     /// 받는 쪽만 쓴다: 이 버전이 모르는 값
     #[serde(other)]

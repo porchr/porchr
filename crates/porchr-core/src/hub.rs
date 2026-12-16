@@ -216,7 +216,7 @@ impl Hub {
         let usage = Arc::new(UsageStore::open(paths.state.join("usage.json")));
         apply_config_lang(&paths.config);
         let spec_defaults = crate::spec::SpecDefaults::default();
-        spec_defaults.set(config::load(&paths.config).ok().as_ref(), &adapters.iter().map(|a| a.name()).collect::<Vec<_>>());
+        spec_defaults.set(config::load(&paths.config).ok().as_ref());
         let models = Arc::new(crate::spec::ModelCache::open(paths.state.join("models.json")));
         let named: Vec<(&str, String)> = adapters.iter().map(|a| (a.name(), a.command())).collect();
         let statuses = Arc::new(crate::agents::AgentStatuses::new(&named, models.clone(), changes_tx.clone()));
@@ -416,14 +416,27 @@ impl Hub {
     }
 
     /// 하위 폴더에서 도는 sub가 main 폴더의 캔버스를 쓰게 그 캔버스 폴더를 더한다 (`SpawnSpec.add_dirs`). 캔버스 안내를 껐으면, main이나
-    /// 같은 폴더의 sub처럼 캔버스 폴더가 작업 폴더 안이면 없다. 폴더를 만들지는 않는다 (Claude Code는 띄울 때 없는 폴더를 더하지 않는다)
+    /// 같은 폴더의 sub처럼 캔버스 폴더가 작업 폴더 안이면 없다. 더할 때는 그 폴더를 먼저 만든다 (Claude Code는 띄울 때 없는 폴더를 더하지 않는다)
     fn canvas_add_dirs(&self, s: &Session, on: bool) -> Vec<PathBuf> {
         // 실제 경로로 맞댄다: 같은 폴더를 symlink 경로로 쓴 sub에 쓸모없는 --add-dir을 붙이지 않게 (캔버스 폴더는 아직 없을 수 있어 main 폴더로)
         let main = self.main_cwd(s);
         if !on || is_same_or_under(&main, &s.cwd) {
             return vec![];
         }
-        vec![crate::canvas::dir_of(&main)]
+        // 띄우기 전에 만든다: Claude Code는 뜰 때 없는 폴더는 --add-dir로 더하지 않는다 (그러면 첫 캔버스를 쓸 때 권한을 묻는다).
+        // 빈 폴더라 git에 보이지 않는다. 사용자가 지운 캔버스 폴더도 다음 sub를 띄울 때 다시 만든다. main 폴더·sub 폴더가 있을 때만, `.porchr`와
+        // `canvas` 두 단계만 만든다 (지운 프로젝트 폴더를 되살리지 않게). 만들지 못하면 기록만 (넘기는 것은 그대로)
+        let dir = crate::canvas::dir_of(&main);
+        if main.is_dir() && s.cwd.is_dir() {
+            let made = [dir.parent(), Some(dir.as_path())].into_iter().flatten().try_for_each(|d| match std::fs::create_dir(d) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
+                _ => Ok(()),
+            });
+            if let Err(e) = made {
+                plog!("{}", t!("hub.canvas_dir_failed", id = s.id, dir = dir.display(), error = e));
+            }
+        }
+        vec![dir]
     }
 
     /// 띄울 때 안내 글에 넣을 캔버스 (설정 `[canvas] enabled = false`면 없다). 늘 고쳐 둘 캔버스(`keep`)는 main에만: sub는 맡은 조각만 한다.
@@ -488,7 +501,8 @@ impl Hub {
         self.paths.state.join(crate::setup::FILE_NAME)
     }
 
-    /// 세션 옵션이 없을 때 넘길 모드: 설정 파일 → 처음 실행 답 → 없음. claude를 처음 띄울 때 부른다.
+    /// 세션 옵션도 설정 파일의 조건 있는 항목도 (sub는 부모의 모드도) 없을 때 넘길 모드: 설정 파일의 조건 없는 값 (agent만 적은 `[[defaults]]`
+    /// → `[claude] default_permission_mode`) → 처음 실행 답 → 없음. claude를 처음 띄울 때 부른다.
     /// 설정 파일 값이 있으면 답 파일은 읽지 않는다 (망가져 있어도 띄운다)
     fn default_permission_mode(&self, adapter: &dyn AgentAdapter) -> Result<Option<porchr_proto::EffectiveMode>, Fault> {
         let cfg = self.config()?;
@@ -606,11 +620,18 @@ impl Hub {
         let cfg = self.config()?;
         Self::check_spec(adapter.as_ref(), chosen.0.as_deref(), chosen.1.as_deref())?;
         let parent = parent.map(|key| self.check_parent(key, &cwd)).transpose()?;
+        // 설정 파일의 기본값 (`[[defaults]]`·`[claude] default_*`): sub는 만들 때 정한다
+        let rules = crate::spec::Rules::of(&cfg);
+        let real_cwd = crate::spec::real_path(&cwd);
+        let sub_rule = rules.conditional(adapter.name(), &real_cwd, config::SessionKind::Sub);
         let (permission_mode, permission_origin) = match &parent {
-            // sub는 부모의 모드를 이어받는다 (부모가 세션 안에서 바꿨으면 그 모드). 부모가 아직 정하지 않았으면 sub도 처음 띄울 때
-            // 정한다 (그때 부모 것이 있으면 그것)
+            // sub는 설정 파일에 sub·그 폴더의 모드가 있으면 그것, 없으면 부모의 모드를 이어받는다 (부모가 세션 안에서 바꿨으면 그 모드). 부모가
+            // 아직 정하지 않았으면 sub도 처음 띄울 때 정한다 (그때 부모 것이 있으면 그것)
             Some(p) => {
-                let (mode, origin) = Self::mode_for_sub(adapter.as_ref(), p);
+                let (mode, origin) = match &sub_rule.permission_mode {
+                    Some(m) => (Some(m.clone()), Some(porchr_proto::ValueOrigin::Config)),
+                    None => Self::mode_for_sub(adapter.as_ref(), p),
+                };
                 if let Err(fixed) = sub::check_asked_mode(permission_mode.as_deref(), mode.as_deref()) {
                     return Err(Kind::SubModeFixed { mode: fixed.mode }.into());
                 }
@@ -627,23 +648,27 @@ impl Hub {
                 (permission_mode, origin)
             }
         };
-        // agent spec: 고른 칸은 그 값(출처 session). sub는 나머지를 부모의 spec에서 물려받고 만들 때 정한다: 부모가 아직 정하지 않았으면
-        // 지금 설정 파일 값으로 정해 부모에게도 남긴다 (그 뒤 설정 파일을 고쳐도 둘이 같은 spec으로 뜬다). 새 main은 물려받지 않는다
+        // agent spec: 고른 칸은 그 값(출처 session). sub는 만들 때 정한다: 설정 파일에 sub·그 폴더의 값이 있으면 그것, 없는 칸은 부모의 spec을
+        // 물려받는다. 부모가 아직 정하지 않았으면 부모 자기 설정 파일 값으로 정해 부모에게도 남긴다 (그 뒤 설정 파일을 고쳐도 둘이 같은 spec으로
+        // 뜬다). 새 main은 물려받지 않는다 (처음 띄울 때 설정 파일 값으로 정한다)
         let chosen_effort = chosen.1.clone();
         let chosen = crate::spec::SpecFields::chosen(chosen.0, chosen.1);
         let (spec, spec_decided) = match &parent {
             Some(p) => {
-                let defaults = crate::spec::config_default(&cfg, adapter.name());
+                let parent_own = rules.own(adapter.name(), p.real_cwd(), config::SessionKind::Main);
                 if !p.spec_decided() {
-                    Self::check_spec(adapter.as_ref(), defaults.model.as_deref(), defaults.effort.as_deref())?;
+                    Self::check_spec(adapter.as_ref(), parent_own.model.as_deref(), parent_own.effort.as_deref())?;
                 }
-                let from = p.decide_spec_now(&defaults).map_err(|e| Fault::from(Kind::CreateFailed(Cause::any(&e))))?;
-                (chosen.inherit(&from), true)
+                let from = p.decide_spec_now(&parent_own).map_err(|e| Fault::from(Kind::CreateFailed(Cause::any(&e))))?;
+                let spec = chosen.with_defaults(&sub_rule).inherit(&from).with_defaults(&rules.base(adapter.name()));
+                Self::check_spec(adapter.as_ref(), spec.model(), spec.effort())?;
+                (spec, true)
             }
             None => (chosen, false),
         };
-        // 고른 effort는 그 세션이 뜰 모델이 받는 단계인가 (모델: 고른 것, sub는 물려받은 것, 아니면 설정 파일 값)
-        let default_model = crate::spec::config_default(&cfg, adapter.name()).model;
+        // 고른 effort는 그 세션이 뜰 모델이 받는 단계인가 (모델: 고른 것, sub는 정한 것, 아니면 설정 파일 값)
+        let kind = if parent.is_some() { config::SessionKind::Sub } else { config::SessionKind::Main };
+        let default_model = rules.own(adapter.name(), &real_cwd, kind).model;
         self.check_effort_for_model(adapter.name(), spec.model().or(default_model.as_deref()), chosen_effort.as_deref())?;
         let id = uuid::Uuid::new_v4().to_string();
         let dir = self.paths.sessions_dir().join(&id);
@@ -995,27 +1020,23 @@ impl Hub {
             let cfg = config::load(&self.paths.config);
             // 캔버스 안내를 주나 (읽지 못하면 켬): 하위 폴더 sub에 main 폴더의 캔버스 폴더를 더한다
             let canvas_on = cfg.as_ref().map_or(true, |c| c.canvas.enabled());
-            // 설정 파일의 agent spec 기본값 (아직 정하지 않은 세션만 쓴다). 읽지 못했으면 없다
-            let spec_default = cfg.as_ref().ok().map(|c| crate::spec::config_default(c, adapter.name()));
+            // 설정 파일의 agent spec 기본값 (아직 정하지 않은 세션만 쓴다: 그 폴더·종류의 `[[defaults]]` → 조건 없는 값). 읽지 못했으면 없다
+            let spec_default = cfg.as_ref().ok().map(|c| crate::spec::Rules::of(c).own(adapter.name(), s.real_cwd(), s.kind()));
             let claude = cfg.map(|c| c.claude).unwrap_or_default();
             let scope = HistoryScope { pass_env: claude.pass_env.clone() };
             let way = self.launch_way(s, adapter.as_ref(), &scope)?;
-            // 처음 띄우는 세션은 여기서 모드를 정한다 (설정 파일 → 처음 실행 답 → 없음). 읽지 못하면 띄우지 않는다:
+            // 처음 띄우는 세션은 여기서 모드를 정한다 ([`Self::first_launch_mode`]). 읽지 못하면 띄우지 않는다:
             // 사용자가 적은 모드를 모른 채 다른 모드로 띄우지 않게. 정한 것은 띄운 뒤에야 세션에 남긴다 (못 띄우면 다음에 다시 정한다)
-            // sub는 부모가 정한 모드를 따른다. 부모도 아직 정하지 않았으면 같은 순서로 정하고, 띄운 뒤 부모에게도
+            // sub는 부모가 정한 모드를 따른다. 부모도 아직 정하지 않았으면 부모 자기 순서로 정하고, 띄운 뒤 부모에게도
             // 적는다: 그 사이 설정이 바뀌어도 부모가 다른 모드로 뜨지 않게
-            let parent_decided = if s.permission_undecided() { self.parent_mode(s) } else { None };
-            let share_with_parent = parent_decided.is_none() && s.permission_undecided() && s.parent_id().is_some();
-            let decided = if let Some(m) = parent_decided {
-                m
-            } else if s.permission_undecided() {
-                self.default_permission_mode(adapter.as_ref()).map_err(|e| {
+            let (decided, share_with_parent) = if s.permission_undecided() {
+                self.first_launch_mode(adapter.as_ref(), s).map_err(|e| {
                     let msg = t!("hub.mode_undecided", error = e.record_text()).into_owned();
                     s.emit(EventBody::error(msg.clone()));
                     Fault::recorded(e.code, "mode_undecided", msg)
                 })?
             } else {
-                None
+                (None, false)
             };
             // 이어가기면 그 대화에서 사용자가 마지막으로 고른 모드를 잇는다 (출처 `agent`). 처음 띄우는 대화는 정한 모드로. 띄우는 인자가
             // 받지 않는 이름이면(CLI가 모르는 새 모드를 알렸다) 정한 모드로: 그 모드로는 띄우지 못하고, 못 뜬 프로세스는 모드를 다시 알리지 않는다.
@@ -1051,11 +1072,6 @@ impl Hub {
                 (None, Some(m)) => (Some(m.clone()), Some(porchr_proto::ValueOrigin::Agent)),
                 (None, None) => s.permission_mode(),
             };
-            // 바꾼 모드로 띄우면 정한 모드를 어댑터에 같이 준다 (bypass로 정한 세션은 bypass를 다시 고를 수 있게)
-            let chosen_permission_mode = match (&decided, &changed, s.permission_mode()) {
-                (None, Some(_), (Some(m), origin)) => Some((m, origin)),
-                _ => None,
-            };
             // agent spec (모델·effort): 정했으면 세션 값, 아직이면 세션에서 고른 값과 설정 파일 값 (띄운 뒤에야 세션에 남긴다)
             let (spec_fields, spec_record) = self.launch_spec(s, adapter.as_ref(), spec_default.as_ref())?;
             let launch_id = uuid::Uuid::new_v4().to_string();
@@ -1083,7 +1099,6 @@ impl Hub {
                 permission_origin,
                 model: spec_fields.model.clone(),
                 effort: spec_fields.effort.clone(),
-                chosen_permission_mode,
                 prompt_suggestions: claude.prompt_suggestions(),
                 mcp: self.mcp_spec(s, &launch_id),
                 add_dirs: self.canvas_add_dirs(s, canvas_on),
@@ -1284,12 +1299,45 @@ impl Hub {
         lines
     }
 
-    /// sub를 처음 띄울 때: 부모가 정한 권한 모드 (부모가 없거나 아직 정하지 않았으면 None).
-    /// 안쪽 None = 부모는 모드 없이 떴다 (CLI 자기 설정): sub도 넘기지 않는다
+    /// 아직 모드를 정하지 않은 세션을 처음 띄울 때 넘길 모드와, 그것을 부모에게도 남길지 (부모보다 먼저 뜬 sub). 차례: 설정 파일의 조건 있는
+    /// `[[defaults]]` (그 폴더·종류) → sub는 부모의 모드 (부모도 아직이면 부모 자기 순서로 정한 모드: 부모에게도 남긴다) → 설정 파일의 조건
+    /// 없는 값 → 처음 실행 답 → 없음 (안쪽 None: 넘기지 않는다). 설정 파일·답 파일을 읽지 못하거나 모르는 모드면 오류
+    fn first_launch_mode(&self, adapter: &dyn AgentAdapter, s: &Session) -> Result<(Option<porchr_proto::EffectiveMode>, bool), Fault> {
+        let rules = crate::spec::Rules::of(&self.config()?);
+        let conditional = |cwd: &std::path::Path, kind| Self::rule_mode(adapter, &rules, cwd, kind);
+        if let Some(m) = conditional(s.real_cwd(), s.kind())? {
+            return Ok((Some(m), false));
+        }
+        let Some(parent) = s.parent_id().and_then(|p| self.sessions.lock().unwrap().get(&p).cloned()) else {
+            return Ok((self.default_permission_mode(adapter)?, false));
+        };
+        if !parent.permission_undecided() {
+            let (mode, origin) = Self::mode_for_sub(adapter, &parent);
+            return Ok((mode.map(|mode| porchr_proto::EffectiveMode { mode, origin: origin.unwrap_or(porchr_proto::ValueOrigin::Session) }), false));
+        }
+        if let Some(m) = conditional(parent.real_cwd(), config::SessionKind::Main)? {
+            return Ok((Some(m), true));
+        }
+        Ok((self.default_permission_mode(adapter)?, true))
+    }
+
+    /// 설정 파일의 조건 있는 `[[defaults]]`가 그 폴더(실제 경로)·종류에 주는 권한 모드 (출처 config). 그 에이전트가 받지 않는 모드면 오류
+    pub(crate) fn rule_mode(adapter: &dyn AgentAdapter, rules: &crate::spec::Rules, cwd: &std::path::Path, kind: config::SessionKind) -> Result<Option<porchr_proto::EffectiveMode>, Fault> {
+        match rules.conditional(adapter.name(), cwd, kind).permission_mode {
+            Some(mode) => {
+                Self::check_mode(adapter, &mode)?;
+                Ok(Some(porchr_proto::EffectiveMode { mode, origin: porchr_proto::ValueOrigin::Config }))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// sub가 처음 뜨면 따를 부모의 권한 모드 (부모가 없으면 None): 부모가 정한 모드, 부모도 아직이면 부모가 지금 처음 뜨면 넘길 모드
+    /// ([`Session::launch_permission_mode`]: sub가 먼저 뜨면 그 모드로 둘 다 정한다). 안쪽 None = 넘기지 않는다 (CLI 자기 설정)
     fn parent_mode(&self, s: &Session) -> Option<Option<porchr_proto::EffectiveMode>> {
         let parent = s.parent_id().and_then(|p| self.sessions.lock().unwrap().get(&p).cloned())?;
         if parent.permission_undecided() {
-            return None;
+            return Some(parent.launch_permission_mode());
         }
         let adapter = self.adapter(&s.agent).ok()?;
         let (mode, origin) = Self::mode_for_sub(adapter.as_ref(), &parent);
@@ -1493,6 +1541,11 @@ impl Hub {
             }
             None => {
                 new.on(Happening::ProcessGone);
+                // 보낼 프로세스가 없다 (먼저 끝났다): 새 세션이 다음에 띄울 때 실행 인자로 넘긴다 (spec은 위에서 물려받았다). 새 세션 대화에
+                // 그렇게 남긴다 (앞 세션의 턴 끝 줄은 이어짐으로 닫힌다)
+                if let Some(p) = &pending {
+                    new.note_spec_next_launch(p);
+                }
                 None
             }
         };
@@ -1665,6 +1718,7 @@ impl Hub {
             let stamp = |p: &std::path::Path| std::fs::metadata(p).ok().map(|m| (m.modified().ok(), m.len()));
             let (mut config_stamp, mut setup_stamp) = (None, None);
             let mut first = true;
+            let mut pinned = None;
             loop {
                 tick.tick().await;
                 let Some(hub) = hub.upgrade() else { return };
@@ -1675,6 +1729,12 @@ impl Hub {
                     first = false;
                     apply_config_lang(&hub.paths.config);
                     hub.reload_spec_defaults();
+                    // `[[pinned]]`가 바뀌었으면 모든 연결에 (처음 읽을 때는 알리지 않는다: 붙는 쪽이 `pinned.get`으로 읽는다)
+                    let now = hub.pinned();
+                    if pinned.as_ref().is_some_and(|p| *p != now) {
+                        let _ = hub.changes_tx.send(SessionChange::Pinned(now.clone()));
+                    }
+                    pinned = Some(now);
                 } else if setup_now != setup_stamp {
                     // 처음 실행 답을 손으로 고쳤다 (`setup.set`은 남기며 바로 맞춘다)
                     hub.reload_spec_defaults();
@@ -1689,14 +1749,21 @@ impl Hub {
     /// 읽는다. 바뀌었으면 그것을 아직 정하지 않은 세션을 목록에 알린다 (띄울 때 쓸 값)
     fn reload_spec_defaults(&self) {
         let cfg = config::load(&self.paths.config).ok();
-        let spec = self.spec_defaults.set(cfg.as_ref(), &self.adapters.keys().copied().collect::<Vec<_>>());
+        let spec = self.spec_defaults.set(cfg.as_ref());
         let mode = self.launch_modes.set(self.launch_modes_now());
         if !spec && !mode {
             return;
         }
-        for s in self.live_sessions().into_iter().filter(|s| (spec && !s.spec_decided()) || (mode && s.permission_undecided())) {
+        // 조건 있는 항목은 spec과 모드를 같이 바꾼다 (`spec`): 모드만 아직인 세션(부모보다 먼저 만든 sub 등)에도 알린다
+        for s in self.live_sessions().into_iter().filter(|s| (spec && (!s.spec_decided() || s.permission_undecided())) || (mode && s.permission_undecided())) {
             let _ = self.changes_tx.send(SessionChange::Updated(Box::new(s.info())));
         }
+    }
+
+    /// `pinned.get`: 설정 파일 `[[pinned]]` (적은 차례). 읽지 못하면 비었다
+    pub fn pinned(&self) -> porchr_proto::rpc::PinnedResult {
+        let pinned = config::load(&self.paths.config).map(|c| c.pinned.iter().map(|p| p.to_proto()).collect()).unwrap_or_default();
+        porchr_proto::rpc::PinnedResult { pinned }
     }
 
     // ── 검색 ────────────────────────────────────
@@ -2433,7 +2500,9 @@ mod tests {
         assert_eq!(&m.args[m.args.len() - 4..], ["--canvas", dir.as_str(), "--canvas-keep", r#"[{"name":"결정","desc":"사용자와 정한 것"}]"#], "{:?}", m.args);
         assert!(m.instructions.unwrap().ends_with("\n  - 결정: 사용자와 정한 것"));
         let sub = hub.create_in("claude", cwd.join("sub").to_str().unwrap(), Some("auto".into()), Some(&main.id)).unwrap();
+        assert!(!cwd.join(".porchr/canvas").exists(), "아직 캔버스가 없다");
         hub.prompt(&sub, "첫 질문".into(), &Author::user(None)).unwrap();
+        assert!(cwd.join(".porchr/canvas").is_dir(), "하위 폴더 sub를 띄우기 전에 main 캔버스 폴더를 만든다 (claude는 없는 폴더를 --add-dir로 더하지 않는다)");
         let m = adapter.spec(2).mcp.unwrap();
         assert_eq!(&m.args[m.args.len() - 3..], ["--sub", "--canvas", dir.as_str()], "sub: main 폴더의 캔버스, keep 없음: {:?}", m.args);
         assert!(!m.instructions.unwrap().contains("사용자와 정한 것"));
@@ -2443,7 +2512,8 @@ mod tests {
         let same = hub.create_in("claude", cwd.to_str().unwrap(), Some("auto".into()), Some(&main.id)).unwrap();
         hub.prompt(&same, "첫 질문".into(), &Author::user(None)).unwrap();
         assert!(adapter.spec(3).add_dirs.is_empty(), "같은 폴더의 sub");
-        // 끄면 캔버스 안내 없음
+        // 끄면 캔버스 안내 없음, 캔버스 폴더도 만들지 않는다
+        std::fs::remove_dir_all(cwd.join(".porchr")).unwrap();
         std::fs::write(&paths.config, "[canvas]\nenabled = false\n").unwrap();
         let off = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
         hub.prompt(&off, "첫 질문".into(), &Author::user(None)).unwrap();
@@ -2452,6 +2522,7 @@ mod tests {
         let sub = hub.create_in("claude", cwd.join("sub").to_str().unwrap(), Some("auto".into()), Some(&main.id)).unwrap();
         hub.prompt(&sub, "첫 질문".into(), &Author::user(None)).unwrap();
         assert!(adapter.spec(5).add_dirs.is_empty(), "캔버스를 끄면 --add-dir도 없다");
+        assert!(!cwd.join(".porchr").exists(), "캔버스를 끄면 폴더도 만들지 않는다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
@@ -3018,25 +3089,25 @@ mod tests {
         let launch = |s: &Arc<Session>, i: usize, text: &str| {
             hub.prompt(s, text.into(), &Author::user(None)).unwrap();
             let spec = adapter.spec(i);
-            (spec.resume, spec.permission_mode, spec.permission_origin, spec.chosen_permission_mode)
+            (spec.resume, spec.permission_mode, spec.permission_origin)
         };
         let end = |s: &Arc<Session>, i: usize| {
             turn_end(&adapter.sink(i), &s.id, None);
             adapter.sink(i).exited(Some(0));
         };
-        let passed = |m: &str| (true, Some(m.to_string()), Some(ValueOrigin::Agent), None);
+        let passed = |m: &str| (true, Some(m.to_string()), Some(ValueOrigin::Agent));
         len(0);
-        assert_eq!(launch(&a, 0, "첫"), (false, None, None, None), "정한 모드가 없으면 넘기지 않는다");
+        assert_eq!(launch(&a, 0, "첫"), (false, None, None), "정한 모드가 없으면 넘기지 않는다");
         len(100);
         end(&a, 0);
-        assert_eq!(launch(&a, 1, "알린 모드 없음"), (true, None, None, None), "알린 모드가 없으면 기록을 읽지 않고 넘기지 않는다");
+        assert_eq!(launch(&a, 1, "알린 모드 없음"), (true, None, None), "알린 모드가 없으면 기록을 읽지 않고 넘기지 않는다");
         assert_eq!((reads(), store::read_meta(a.dir()).unwrap().agent_record_seen), (0, Some(100)), "띄울 때 본 길이를 적는다");
         report(1, "auto");
         len(250);
         end(&a, 1);
         assert_eq!(store::read_meta(a.dir()).unwrap().agent_record_seen, Some(250), "턴이 끝날 때 본 길이를 적는다");
         record(Some("auto"), None);
-        assert_eq!(launch(&a, 2, "둘"), (true, None, None, None), "바꾼 적이 없으면 넘기지 않는다 (CLI가 자기 설정 모드로 뜬다)");
+        assert_eq!(launch(&a, 2, "둘"), (true, None, None), "바꾼 적이 없으면 넘기지 않는다 (CLI가 자기 설정 모드로 뜬다)");
         assert_eq!((reads(), since()), (1, Some(250)), "porchr가 본 길이 뒤만 읽는다");
         report(2, "auto");
         assert!(!store::read_meta(a.dir()).unwrap().agent_permission_changed, "띄운 뒤 처음 알린 것은 뜬 모드다");
@@ -3049,7 +3120,7 @@ mod tests {
         report(3, "plan");
         end(&a, 3);
         record(Some("plan"), None);
-        assert_eq!(launch(&a, 4, "넷"), (true, None, None, None), "plan으로 턴이 돌았으면 CLI가 기록에서 잇는다");
+        assert_eq!(launch(&a, 4, "넷"), (true, None, None), "plan으로 턴이 돌았으면 CLI가 기록에서 잇는다");
         report(4, "plan");
         adapter.sink(4).exited(Some(0));
         record(Some("plan"), Some("acceptEdits"));
@@ -3065,7 +3136,7 @@ mod tests {
         assert_eq!(a.permission_mode(), (None, None), "정한 모드로 남기지 않는다");
         assert_eq!(store::read_meta(a.dir()).unwrap().permission_mode, None);
         // 바꾼 적이 없는 세션도 밖에서 바꾼 모드로 띄웠으면 그 뒤로는 세션 안에서 바꾼 모드처럼
-        assert_eq!(launch(&b, 8, "b 첫"), (false, None, None, None));
+        assert_eq!(launch(&b, 8, "b 첫"), (false, None, None));
         report(8, "auto");
         end(&b, 8);
         record(Some("auto"), Some("manual"));
@@ -3106,17 +3177,17 @@ mod tests {
         let launch = |s: &Arc<Session>, i: usize, text: &str| {
             hub.prompt(s, text.into(), &Author::user(None)).unwrap();
             let spec = adapter.spec(i);
-            (spec.resume, spec.permission_mode, spec.permission_origin, spec.chosen_permission_mode)
+            (spec.resume, spec.permission_mode, spec.permission_origin)
         };
         let end = |s: &Arc<Session>, i: usize| {
             turn_end(&adapter.sink(i), &s.id, None);
             adapter.sink(i).exited(Some(0));
         };
-        let decided = (true, Some("auto".to_string()), Some(ValueOrigin::Session), None);
-        let passed = |m: &str| (true, Some(m.to_string()), Some(ValueOrigin::Agent), Some(("auto".to_string(), Some(ValueOrigin::Session))));
+        let decided = (true, Some("auto".to_string()), Some(ValueOrigin::Session));
+        let passed = |m: &str| (true, Some(m.to_string()), Some(ValueOrigin::Agent));
         len(0);
         record(None, Some("plan"));
-        assert_eq!(launch(&a, 0, "첫"), (false, Some("auto".into()), Some(ValueOrigin::Session), None), "새 대화는 정한 모드");
+        assert_eq!(launch(&a, 0, "첫"), (false, Some("auto".into()), Some(ValueOrigin::Session)), "새 대화는 정한 모드");
         assert_eq!(reads(), 0, "새 대화는 기록을 읽지 않는다");
         report(0, "auto");
         len(100);
@@ -3154,7 +3225,7 @@ mod tests {
         assert!(!launch(&b, 7, "b 첫").0, "새 대화");
         end(&b, 7);
         let before = reads();
-        assert_eq!(launch(&b, 8, "b 둘"), (true, Some("manual".into()), Some(ValueOrigin::Session), None), "알린 모드가 없으면 정한 모드");
+        assert_eq!(launch(&b, 8, "b 둘"), (true, Some("manual".into()), Some(ValueOrigin::Session)), "알린 모드가 없으면 정한 모드");
         assert_eq!(reads(), before, "기록을 읽지 않는다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
@@ -3622,6 +3693,22 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
+    /// `pinned.get`: 설정 파일 `[[pinned]]`를 적은 차례 그대로 (코어가 모르는 에이전트도). 읽지 못하면 빈 목록
+    #[test]
+    fn pinned_lists_the_config_entries_in_order() {
+        let paths = temp_paths();
+        std::fs::create_dir_all(paths.state.parent().unwrap()).unwrap();
+        let hub = Hub::load(paths.clone(), vec![Arc::new(ModesOnly)], Arc::new(MemIndex::default())).unwrap();
+        assert_eq!(hub.pinned(), porchr_proto::rpc::PinnedResult::default(), "설정 파일이 없으면 비었다");
+        std::fs::write(&paths.config, "[[pinned]]\nname = \"코딩용\"\nagent = \"claude\"\nmodel = \"opus\"\neffort = \"xhigh\"\npermission_mode = \"auto\"\n[[pinned]]\nname = \"에셋\"\nagent = \"sol\"\nmodel = \"Sol6.2\"\n").unwrap();
+        let p = hub.pinned().pinned;
+        assert_eq!(p.iter().map(|x| (x.name.as_str(), x.agent.as_str(), x.model.as_deref())).collect::<Vec<_>>(), [("코딩용", "claude", Some("opus")), ("에셋", "sol", Some("Sol6.2"))]);
+        assert_eq!((p[0].effort.as_deref(), p[0].permission_mode.as_deref(), p[1].effort.as_deref()), (Some("xhigh"), Some("auto"), None));
+        std::fs::write(&paths.config, "[[pinned]]\nname = \"x\"\n").unwrap();
+        assert!(hub.pinned().pinned.is_empty(), "읽지 못하면(agent 없음) 빈 목록");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
     // ── main·sub ─────────────────────
 
     #[test]
@@ -3654,7 +3741,7 @@ mod tests {
         // 부모가 아직 정하지 않았으면 sub도 정하지 않는다 (처음 띄울 때 부모 것을 따른다)
         let undecided = hub.create("claude", &p(&main_dir), None).unwrap();
         let sub2 = hub.create_in("claude", &p(&main_dir), None, Some(&undecided.id)).unwrap();
-        assert!(sub2.permission_undecided() && hub.parent_mode(&sub2).is_none(), "부모도 아직이면 정하는 순서대로");
+        assert!(sub2.permission_undecided() && hub.parent_mode(&sub2) == Some(None), "부모도 아직이면 부모가 처음 뜨면 넘길 모드 (설정도 답도 없으면 넘기지 않는다)");
         undecided.set_process(Box::new(NullProcess), Some(porchr_proto::EffectiveMode { mode: "auto".into(), origin: porchr_proto::ValueOrigin::Setup }), None).unwrap();
         assert_eq!(hub.parent_mode(&sub2), Some(Some(porchr_proto::EffectiveMode { mode: "auto".into(), origin: porchr_proto::ValueOrigin::Setup })), "부모가 정한 모드");
         assert_eq!(hub.parent_mode(&main), None, "main은 부모가 없다");

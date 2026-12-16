@@ -1152,6 +1152,11 @@ async fn cmd_spec(paths: &Paths, session: String, mut p: SpecSetParams, json_out
             println!("{line}");
         }
     }
+    // 일부만 됐다: 못 한 칸은 표준 에러에, 종료 코드는 실패 (된 칸은 위에 나왔다)
+    if !r.failed.is_empty() {
+        let list = r.failed.iter().map(|f| t!("cli.spec.failed_field", field = f.field, error = f.error).into_owned()).collect::<Vec<_>>().join("; ");
+        anyhow::bail!(t!("cli.spec.partly_failed", list = list).into_owned());
+    }
     Ok(())
 }
 
@@ -1882,7 +1887,7 @@ mod ls_tests {
             crate::text::spec_show(&i),
             "model opus (세션 옵션) · effort high (설정 파일) · permission 넘기지 않음 (CLI 자기 설정) · 턴 끝에 보냄 · 에이전트가 알린 모델이 다르다"
         );
-        let r = porchr_proto::rpc::SpecSetResult { spec, delivery: Some(porchr_proto::SpecDelivery::TurnEnd), reported: None, permission_mode: None };
+        let r = porchr_proto::rpc::SpecSetResult { spec, delivery: Some(porchr_proto::SpecDelivery::TurnEnd), reported: None, permission_mode: None, failed: vec![] };
         assert_eq!(crate::text::spec_set_lines(&r), ["model opus (세션 옵션) · effort high (설정 파일)", "턴 끝에 보냄 · 에이전트가 알린 모델이 다르다"]);
     }
 

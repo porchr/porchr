@@ -260,7 +260,7 @@ pub fn tool_defs(sub: bool) -> Value {
     if !sub {
         tools.push(json!({
             "name": "session_spawn",
-            "description": "Start a sub session under this main session and send it its first message. It runs as its own porchr session that the user can open and steer, in this session's folder or a folder below it, with this session's permission mode. Returns its session id.",
+            "description": "Start a sub session under this main session and send it its first message. It runs as its own porchr session that the user can open and steer, in this session's folder or a folder below it, with this session's permission mode (unless the user's porchr config sets one for sub sessions). Returns its session id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

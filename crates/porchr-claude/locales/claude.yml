@@ -23,6 +23,9 @@ claude.spawn_failed:
 claude.no_pipe:
   en: "no %{name}"
   ko: "%{name} 없음"
+claude.bypass_flag_root:
+  en: "session %{id}: running as root outside a sandbox (no IS_SANDBOX=1): --allow-dangerously-skip-permissions is left out, since claude does not start with it as root"
+  ko: "세션 %{id}: 샌드박스 표시(IS_SANDBOX=1) 없이 root로 돈다: claude가 root에서는 --allow-dangerously-skip-permissions를 받고 뜨지 않아 넘기지 않는다"
 claude.started:
   en: "session %{id}: claude started (pid %{pid}, %{how}, permission mode %{mode})"
   ko: "세션 %{id}: claude 시작 (pid %{pid}, %{how}, 권한 모드 %{mode})"

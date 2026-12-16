@@ -749,10 +749,47 @@ impl Hub {
         Start::Started(next)
     }
 
-    /// 다음 단계 세션 (목록에는 아직 넣지 않는다): 같은 에이전트·폴더, 앞 단계의 권한 모드와 그 출처, 새 맥락 (부모 없음)
+    /// 다음 단계 세션 (목록에는 아직 넣지 않는다): 같은 에이전트·폴더, 새 맥락 (부모 없음). 권한 모드·agent spec은 칸마다 설정 파일의 흐름
+    /// 단계·그 폴더 `[[defaults]]` → 앞 단계의 값과 그 출처 → 설정 파일의 조건 없는 값 (만들 때 정한다). 설정 파일을 읽지 못하면 앞 단계의 값
     fn new_step_session(&self, prev: &Arc<Session>, id: &str) -> anyhow::Result<Arc<Session>> {
         let dir = self.paths.sessions_dir().join(id);
-        let (permission_mode, permission_origin) = prev.permission_mode();
+        let rules = match crate::config::load(&self.paths.config) {
+            Ok(c) => crate::spec::Rules::of(&c),
+            Err(e) => {
+                plog!("{}", t!("flow.step_config_unreadable", error = format!("{e:#}")));
+                Default::default()
+            }
+        };
+        let mut step_rule = rules.conditional(&prev.agent, prev.real_cwd(), crate::config::SessionKind::Flow);
+        // 쓸 수 없는 값(그 에이전트가 받지 않는 모드·effort, 빈 모델, 그 모델이 받지 않는 effort)은 버리고 앞 단계의 값으로: 단계는 만들 때 정해
+        // 설정을 고쳐도 풀리지 않고, 그 값으로는 띄우지 못한다 (코어 기록에 남긴다)
+        if let Ok(a) = self.adapter(&prev.agent) {
+            let drop = |field: &str, value: &str, why: String| plog!("{}", t!("flow.step_value_dropped", field = field, value = value, why = why));
+            if let Some(m) = step_rule.permission_mode.clone() {
+                if let Err(e) = Self::check_mode(a.as_ref(), &m) {
+                    drop("permission_mode", &m, e.record_text());
+                    step_rule.permission_mode = None;
+                }
+            }
+            if let Some(m) = step_rule.model.clone() {
+                if let Err(e) = Self::check_spec(a.as_ref(), Some(&m), None) {
+                    drop("model", &m, e.record_text());
+                    step_rule.model = None;
+                }
+            }
+            if let Some(effort) = step_rule.effort.clone() {
+                let model = step_rule.model.clone().or_else(|| prev.shown_spec().model().map(String::from));
+                let checked = Self::check_spec(a.as_ref(), None, Some(&effort)).and_then(|_| self.check_effort_for_model(&prev.agent, model.as_deref(), Some(&effort)));
+                if let Err(e) = checked {
+                    drop("effort", &effort, e.record_text());
+                    step_rule.effort = None;
+                }
+            }
+        }
+        let (permission_mode, permission_origin) = match &step_rule.permission_mode {
+            Some(m) => (Some(m.clone()), Some(porchr_proto::ValueOrigin::Config)),
+            None => prev.permission_mode(),
+        };
         let mut meta = SessionMeta {
             deleting: false,
             format: SESSION_FORMAT,
@@ -794,8 +831,8 @@ impl Hub {
             parent_session_id: None,
             spawned_by: None,
         };
-        // 앞 단계의 agent spec을 물려받는다 (만들 때 정한다: 그 뒤 앞 단계를 바꿔도 그대로)
-        prev.shown_spec().write(&mut meta);
+        // 앞 단계의 agent spec을 물려받는다 (만들 때 정한다: 그 뒤 앞 단계를 바꿔도 그대로). 설정 파일의 흐름 단계·그 폴더 값이 먼저
+        crate::spec::SpecFields::default().with_defaults(&step_rule).inherit(&prev.shown_spec()).with_defaults(&rules.base(&prev.agent)).write(&mut meta);
         meta.spec_decided = Some(true);
         let opened = store::write_meta(&dir, &meta).and_then(|_| Session::open(meta, dir.clone(), &self.channels(), self.index.clone()));
         if opened.is_err() {
@@ -908,6 +945,58 @@ mod tests {
     fn answer(hub: &Hub, s: &Arc<Session>, option: &str, message: Option<&str>) -> Result<String, Fault> {
         let p = PermissionRespondParams { session_id: s.id.clone(), request_id: Some(gate_id(s)), option_id: Some(option.into()), decision: None, message: message.map(String::from), by: Some("porchr-ui".into()) };
         hub.respond_permission(s, p, &user())
+    }
+
+    /// 다음 단계의 권한 모드·spec은 칸마다 설정 파일의 흐름 단계(`kind = "flow"`)·그 폴더 값 → 앞 단계의 값 (만들 때 정한다). 그 에이전트가
+    /// 받지 않는 모드는 쓰지 않는다
+    #[test]
+    fn a_flow_step_takes_flow_and_folder_defaults_before_the_previous_step() {
+        let (paths, cwd, _, hub) = setup("");
+        let rule = |extra: &str| format!("lang = \"ko\"\n[[defaults]]\nagent = \"claude\"\nkind = \"flow\"\n{extra}[[defaults]]\nagent = \"claude\"\nkind = \"sub\"\nmodel = \"haiku\"\n");
+        // (이 시험 에이전트는 effort를 받지 않는다: 적은 effort는 버린다)
+        let a = hub.create_with_spec("claude", cwd.to_str().unwrap(), Some("auto".into()), Some("opus".into()), None, None).unwrap();
+        let step = || {
+            let b = hub.new_step_session(&a, &uuid::Uuid::new_v4().to_string()).unwrap();
+            let m = store::read_meta(b.dir()).unwrap();
+            (m.model, m.model_origin, m.permission_mode, m.permission_origin)
+        };
+        let (c, sess) = (Some(porchr_proto::ValueOrigin::Config), Some(porchr_proto::ValueOrigin::Session));
+        std::fs::write(&paths.config, rule("model = \"sonnet\"\npermission_mode = \"manual\"\n")).unwrap();
+        assert_eq!(step(), (Some("sonnet".into()), c, Some("manual".into()), c), "흐름 단계 값 (sub 항목은 맞지 않는다)");
+        std::fs::write(&paths.config, rule("permission_mode = \"manual\"\n")).unwrap();
+        assert_eq!(step(), (Some("opus".into()), sess, Some("manual".into()), c), "칸마다: 값이 없는 칸은 앞 단계의 값과 출처");
+        std::fs::write(&paths.config, rule("permission_mode = \"nope\"\n")).unwrap();
+        assert_eq!(step(), (Some("opus".into()), sess, Some("auto".into()), sess), "받지 않는 모드면 앞 단계의 모드");
+        std::fs::write(&paths.config, rule("model = \" \"\neffort = \"high\"\n")).unwrap();
+        let b = hub.new_step_session(&a, &uuid::Uuid::new_v4().to_string()).unwrap();
+        let m = store::read_meta(b.dir()).unwrap();
+        assert_eq!((m.model.as_deref(), m.effort.as_deref()), (Some("opus"), None), "쓸 수 없는 모델(빈 이름)·effort(받지 않는 에이전트)는 버린다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 앞 단계가 모드 없이 떴으면 다음 단계도 모드를 정하지 않고 만든다: 처음 띄울 때 흐름 단계로 정한다 (kind = "main" 항목은 맞지 않고,
+    /// 그 뒤에 적은 kind = "flow" 항목은 맞는다). 띄우기 전 보이는 모드도 같다
+    #[tokio::test]
+    async fn an_undecided_flow_step_is_decided_as_a_flow_step() {
+        let (paths, cwd, _, hub) = setup("");
+        let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        hub.prompt(&a, "첫".into(), &user()).unwrap();
+        assert_eq!(a.permission_mode(), (None, None), "모드 없이 떴다");
+        let b = hub.new_step_session(&a, &uuid::Uuid::new_v4().to_string()).unwrap();
+        b.set_flow(Some(("f".into(), 2, "Step 2".into())));
+        hub.sessions.lock().unwrap().insert(b.id.clone(), b.clone());
+        assert!(b.permission_undecided() && b.kind() == crate::config::SessionKind::Flow);
+        let rule = |kind: &str, mode: &str| format!("lang = \"ko\"\n[[defaults]]\nagent = \"claude\"\nkind = \"{kind}\"\npermission_mode = \"{mode}\"\n");
+        std::fs::write(&paths.config, rule("main", "auto")).unwrap();
+        hub.reload_spec_defaults();
+        assert_eq!(b.info().launch_permission_mode, None, "kind = main 항목은 흐름 단계에 맞지 않는다");
+        std::fs::write(&paths.config, rule("flow", "manual")).unwrap();
+        hub.reload_spec_defaults();
+        let manual = Some(porchr_proto::EffectiveMode { mode: "manual".into(), origin: porchr_proto::ValueOrigin::Config });
+        assert_eq!(b.info().launch_permission_mode, manual, "흐름 단계 항목");
+        hub.prompt(&b, "다음".into(), &user()).unwrap();
+        assert_eq!(b.permission_mode(), (Some("manual".into()), Some(porchr_proto::ValueOrigin::Config)), "띄울 때도 같다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
     #[tokio::test]

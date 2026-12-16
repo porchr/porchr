@@ -29,6 +29,32 @@
 //! # 않게, API 키로 돌지 않게). 그래도 넘길 이름을 적는다. 뺀 이름과 넘긴 이름은 agent_launch 이벤트에 남는다 (`porchr events`, 대화 창에는 그리지 않는다)
 //! # pass_env = ["ANTHROPIC_BASE_URL", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"]
 //!
+//! # 폴더·세션 종류별 agent spec 기본값. 항목마다 조건 agent(꼭)·path(그 폴더와 그 아래, 없으면 모든 폴더)·kind(main | sub | flow,
+//! # 없으면 모두)와 값 model·effort·permission_mode. 칸마다 따로 찾는다: 세션에서 고른 값 > path·kind가 다 맞는 항목 > kind만 맞는 항목 >
+//! # path만 맞는 항목 > (sub·흐름 단계) 부모·앞 단계의 값 > agent만 적은 항목 > [claude] default_* (권한 모드는 그다음 처음 실행 답).
+//! # path가 둘 다 맞으면 더 깊은 폴더가, 조건까지 같으면 뒤에 적은 항목이 이긴다. 세션에 정하는 때는 [claude] default_*와 같다
+//! # (main은 처음 띄울 때, sub·흐름 단계는 만들 때). 예: main에서 모델을 opus로 바꿔도, path만 적은 항목(model = "sonnet")이 맞는 폴더에
+//! # 띄운 sub는 sonnet이다 (폴더 값이 부모의 값보다 먼저)
+//! # [[defaults]]
+//! # agent = "claude"
+//! # path = "~/dev/project-a"
+//! # model = "opus"
+//! # [[defaults]]
+//! # agent = "claude"
+//! # path = "~/dev/project-a"
+//! # kind = "sub"
+//! # model = "sonnet"
+//! # effort = "medium"
+//! # permission_mode = "auto"
+//!
+//! # 모델 창(porchr-ui) 맨 위 Pinned 영역: 자주 쓰는 spec에 이름을 붙인다. 고르면 적은 칸만 바꾼다 (그 agent의 세션에서만)
+//! # [[pinned]]
+//! # name = "코딩용"
+//! # agent = "claude"
+//! # model = "opus"
+//! # effort = "xhigh"
+//! # permission_mode = "auto"
+//!
 //! [store]
 //! # 원본(CLI와 주고받은 줄, 세션 폴더의 raw.*)을 마지막으로 쓴 지 N일이 지나면 지운다. 기본은 지우지 않는다.
 //! # 하루 넘게 쓰지 않은 원본은 늘 압축한다 (raw.NNNN.jsonl.zst). events.jsonl·session.json은 지우지 않는다
@@ -87,6 +113,12 @@ pub struct Config {
     pub orchestration: OrchestrationConfig,
     #[serde(default)]
     pub flow: FlowConfig,
+    /// 폴더·세션 종류별 agent spec 기본값 (`[[defaults]]`, 적은 차례)
+    #[serde(default)]
+    pub defaults: Vec<SpecRule>,
+    /// 이름 붙인 spec (`[[pinned]]`, 적은 차례)
+    #[serde(default)]
+    pub pinned: Vec<PinnedDef>,
     /// porchr-ui의 설정 (플러그인 등). 코어는 읽지 않는다
     #[serde(default)]
     #[allow(dead_code)]
@@ -116,6 +148,85 @@ pub struct ClaudeConfig {
 pub struct StoreConfig {
     /// 마지막으로 쓴 지 이 날수가 지난 압축 원본 조각을 지운다. 없으면 지우지 않는다
     pub raw_keep_days: Option<u32>,
+}
+
+/// 세션 종류 (`[[defaults]]`의 `kind`): main, sub (부모가 있다), 흐름 단계 (흐름이 넘겨 만든 다음 단계 main)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionKind {
+    Main,
+    Sub,
+    Flow,
+}
+
+/// `[[defaults]]` 하나
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpecRule {
+    /// 에이전트 이름 (꼭 적는다: 모델·권한 모드 이름이 에이전트마다 다르다)
+    pub agent: String,
+    /// 그 폴더와 그 아래 (`~/`로 시작하거나 절대 경로). 없으면 모든 폴더
+    pub path: Option<String>,
+    /// 세션 종류. 없으면 모두
+    pub kind: Option<SessionKind>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission_mode: Option<String>,
+}
+
+/// `[[pinned]]` 하나
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinnedDef {
+    pub name: String,
+    pub agent: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission_mode: Option<String>,
+}
+
+impl PinnedDef {
+    pub fn to_proto(&self) -> porchr_proto::rpc::PinnedSpec {
+        porchr_proto::rpc::PinnedSpec {
+            name: self.name.clone(),
+            agent: self.agent.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            permission_mode: self.permission_mode.clone(),
+        }
+    }
+}
+
+/// `~`·`~/…`는 홈 폴더 아래로 (홈을 모르면 그대로)
+pub fn expand_home(path: &str) -> std::path::PathBuf {
+    let home = || std::env::var_os("HOME").filter(|h| !h.is_empty()).map(std::path::PathBuf::from);
+    match path.strip_prefix('~') {
+        Some("") => home().unwrap_or_else(|| path.into()),
+        Some(rest) if rest.starts_with('/') => home().map(|h| h.join(rest.trim_start_matches('/'))).unwrap_or_else(|| path.into()),
+        _ => path.into(),
+    }
+}
+
+impl Config {
+    /// 모양은 맞지만 쓸 수 없는 값 (serde가 보지 못하는 것): `[[defaults]]`·`[[pinned]]`의 빈 agent·이름, 절대 경로가 아닌 path
+    pub fn validate(&self) -> Result<()> {
+        for (i, r) in self.defaults.iter().enumerate() {
+            if r.agent.trim().is_empty() {
+                anyhow::bail!(t!("config.defaults_no_agent", n = i + 1).into_owned());
+            }
+            if let Some(p) = &r.path {
+                if !expand_home(p).is_absolute() {
+                    anyhow::bail!(t!("config.defaults_bad_path", n = i + 1, path = p).into_owned());
+                }
+            }
+        }
+        for (i, p) in self.pinned.iter().enumerate() {
+            if p.name.trim().is_empty() || p.agent.trim().is_empty() {
+                anyhow::bail!(t!("config.pinned_no_name", n = i + 1).into_owned());
+            }
+        }
+        Ok(())
+    }
 }
 
 /// `[orchestration]`
@@ -237,7 +348,11 @@ impl ClaudeConfig {
 
 pub fn load(path: &Path) -> Result<Config> {
     match std::fs::read_to_string(path) {
-        Ok(s) => toml::from_str(&s).with_context(|| t!("config.read_failed", path = path.display()).into_owned()),
+        Ok(s) => {
+            let c: Config = toml::from_str(&s).with_context(|| t!("config.read_failed", path = path.display()).into_owned())?;
+            c.validate().with_context(|| t!("config.read_failed", path = path.display()).into_owned())?;
+            Ok(c)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
         Err(e) => Err(e).with_context(|| t!("config.open_failed", path = path.display()).into_owned()),
     }

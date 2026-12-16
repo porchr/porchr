@@ -40,12 +40,16 @@ pub enum SessionChange {
     Usage(Box<porchr_proto::rpc::AgentUsage>),
     /// 한 에이전트 CLI의 상태(찾음·판·로그인)가 바뀌었다 (`agents.changed`)
     Agents(Box<porchr_proto::rpc::AgentStatus>),
+    /// 설정 파일 `[[pinned]]`가 바뀌었다 (`pinned.changed`)
+    Pinned(porchr_proto::rpc::PinnedResult),
 }
 
 pub struct Session {
     pub id: String,
     pub agent: String,
     pub cwd: PathBuf,
+    /// `cwd`의 실제 경로 (설정 파일 `[[defaults]]`의 폴더와 맞댄다). 열 때 한 번 푼다
+    real_cwd: PathBuf,
     pub created_ts: u64,
     dir: PathBuf,
     inner: Mutex<Inner>,
@@ -62,12 +66,12 @@ pub struct Session {
     usage: Arc<UsageStore>,
     /// 이 세션이 마지막으로 낸 슬래시 명령 목록 (같은 목록을 또 쓰지 않는다. 코어가 다시 뜨면 비어 있다)
     last_commands: Mutex<Option<Vec<porchr_proto::AvailableCommand>>>,
-    /// 설정 파일의 agent spec 기본값 (모든 세션이 같이 본다, 띄우기 전 `SessionInfo.spec`)
+    /// 설정 파일의 agent spec·권한 모드 기본값 (모든 세션이 같이 본다, 띄우기 전 `SessionInfo.spec`·`launchPermissionMode`의 조건 있는 층)
     spec_defaults: crate::spec::SpecDefaults,
-    /// 설정 파일·처음 실행 답으로 정할 권한 모드 (모든 세션이 같이 본다, 띄우기 전 `SessionInfo.launchPermissionMode`)
+    /// 설정 파일의 조건 없는 값·처음 실행 답으로 정할 권한 모드 (모든 세션이 같이 본다, 띄우기 전 `SessionInfo.launchPermissionMode`)
     launch_modes: crate::setup::LaunchModes,
-    /// 아직 모드를 정하지 않은 sub가 띄울 때 따를 부모의 모드 (코어가 맞춘다: `Hub::refresh_sub_launch_modes`). 바깥 None = 부모도 아직
-    /// 정하지 않았다(또는 모른다): 띄울 때 main과 같은 순서로 정한다. 안쪽 None = 부모는 모드 없이 떴다: 넘기지 않는다
+    /// 아직 모드를 정하지 않은 sub가 띄울 때 따를 부모의 모드 (코어가 맞춘다: `Hub::refresh_sub_launch_modes`, 부모도 아직이면 부모가 처음 뜨면
+    /// 넘길 모드). 바깥 None = 부모를 모른다: 설정 파일·처음 실행 답으로. 안쪽 None = 넘기지 않는다
     parent_launch_mode: Mutex<Option<Option<porchr_proto::EffectiveMode>>>,
     /// 에이전트가 알린 모델 목록 기억 (모든 세션이 같이 쓴다, spec.rs)
     models: Arc<crate::spec::ModelCache>,
@@ -383,6 +387,7 @@ impl Session {
             id: meta.session_id.clone(),
             agent: meta.agent.clone(),
             cwd: meta.cwd.clone(),
+            real_cwd: crate::spec::real_path(&meta.cwd),
             created_ts: meta.created_ts,
             dir,
             inner: Mutex::new(Inner {
@@ -518,6 +523,7 @@ impl Session {
 
     pub fn info(&self) -> SessionInfo {
         let flow = self.flow.lock().unwrap().clone();
+        let step = flow.as_ref().map(|f| f.1);
         let g = self.inner.lock().unwrap();
         let (title, title_source) = shown_title(&g.meta);
         SessionInfo {
@@ -549,16 +555,21 @@ impl Session {
             flow_step_name: flow.map(|f| f.2),
             deleting: self.deleting(),
             tokens: g.meta.tokens.clone(),
-            spec: self.agent_spec_of(&g),
-            launch_permission_mode: self.launch_permission_mode_of(&g),
+            spec: self.agent_spec_of(&g, step),
+            launch_permission_mode: self.launch_permission_mode_of(&g, step),
         }
     }
 
-    /// 아직 모드를 정하지 않았으면 지금 처음 띄울 때 넘길 모드와 정한 곳 (코어가 띄울 때와 같은 길: sub는 부모가 정했으면 부모의 모드,
-    /// 아니면 설정 파일 → 처음 실행 답). 정했거나 넘기지 않거나 띄울 때 거절되면 없다
-    fn launch_permission_mode_of(&self, g: &Inner) -> Option<porchr_proto::EffectiveMode> {
+    /// 아직 모드를 정하지 않았으면 지금 처음 띄울 때 넘길 모드와 정한 곳 (코어가 띄울 때와 같은 길: 설정 파일의 조건 있는 항목, sub는
+    /// 부모의 모드(부모도 아직이면 부모가 처음 뜨면 넘길 모드), 아니면 설정 파일의 조건 없는 값 → 처음 실행 답). 정했거나 넘기지 않거나 띄울 때
+    /// 거절되면 없다
+    fn launch_permission_mode_of(&self, g: &Inner, step: Option<u32>) -> Option<porchr_proto::EffectiveMode> {
         if !undecided(&g.meta) {
             return None;
+        }
+        let kind = kind_of(&g.meta, step);
+        if let Some(mode) = self.spec_defaults.conditional(&self.agent, &self.real_cwd, kind).permission_mode {
+            return Some(porchr_proto::EffectiveMode { mode, origin: porchr_proto::ValueOrigin::Config });
         }
         if g.meta.parent_session_id.is_some() {
             if let Some(parent) = self.parent_launch_mode.lock().unwrap().clone() {
@@ -566,6 +577,18 @@ impl Session {
             }
         }
         self.launch_modes.get(&self.agent)
+    }
+
+    /// 아직 모드를 정하지 않았으면 지금 처음 띄울 때 넘길 모드 (`SessionInfo.launchPermissionMode`)
+    pub fn launch_permission_mode(&self) -> Option<porchr_proto::EffectiveMode> {
+        let step = self.flow_step();
+        let g = self.inner.lock().unwrap();
+        self.launch_permission_mode_of(&g, step)
+    }
+
+    /// 흐름의 단계 번호 (흐름 단계가 아니면 None). 잠금 차례 `flow → inner`대로 `inner`를 잡기 전에 읽는다
+    fn flow_step(&self) -> Option<u32> {
+        self.flow.lock().unwrap().as_ref().map(|f| f.1)
     }
 
     /// 아직 모드를 정하지 않은 sub가 띄울 때 따를 부모의 모드를 적는다 (`Hub::parent_mode`의 값). 바뀌었나
@@ -579,8 +602,8 @@ impl Session {
     }
 
     /// 보이는 spec: 정했으면 세션에 남긴 값, 아직이면 세션에서 고른 값과 띄울 때 쓸 설정 파일 값. 비면 없다
-    fn agent_spec_of(&self, g: &Inner) -> Option<porchr_proto::AgentSpec> {
-        let f = self.shown_spec_of(g);
+    fn agent_spec_of(&self, g: &Inner, step: Option<u32>) -> Option<porchr_proto::AgentSpec> {
+        let f = self.shown_spec_of(g, step);
         let pending = g.spec_pending.as_ref();
         let spec = porchr_proto::AgentSpec {
             model: f.model.as_ref().map(|(v, _)| v.clone()),
@@ -595,25 +618,38 @@ impl Session {
         (!spec.is_empty()).then_some(spec)
     }
 
-    fn shown_spec_of(&self, g: &Inner) -> crate::spec::SpecFields {
+    fn shown_spec_of(&self, g: &Inner, step: Option<u32>) -> crate::spec::SpecFields {
         let f = crate::spec::SpecFields::of(&g.meta);
         if crate::spec::decided(&g.meta) {
             f
         } else {
-            f.with_defaults(&self.spec_defaults.get(&self.agent))
+            f.with_defaults(&self.spec_defaults.own(&self.agent, &self.real_cwd, kind_of(&g.meta, step)))
         }
+    }
+
+    /// `cwd`의 실제 경로 (열 때 푼 것)
+    pub fn real_cwd(&self) -> &std::path::Path {
+        &self.real_cwd
+    }
+
+    /// 세션 종류 (`[[defaults]]`의 `kind`): 부모가 있으면 sub, 흐름이 넘겨 만든 단계(2단계부터)면 흐름 단계, 아니면 main
+    pub fn kind(&self) -> crate::config::SessionKind {
+        let step = self.flow_step();
+        kind_of(&self.inner.lock().unwrap().meta, step)
     }
 
     /// 세션의 agent spec (`SessionInfo.spec`과 같다, 비면 빈 것)
     pub fn agent_spec(&self) -> porchr_proto::AgentSpec {
+        let step = self.flow_step();
         let g = self.inner.lock().unwrap();
-        self.agent_spec_of(&g).unwrap_or_default()
+        self.agent_spec_of(&g, step).unwrap_or_default()
     }
 
     /// 지금 보이는 spec 칸 (정하지 않았으면 설정 파일 값까지)
     pub fn shown_spec(&self) -> crate::spec::SpecFields {
+        let step = self.flow_step();
         let g = self.inner.lock().unwrap();
-        self.shown_spec_of(&g)
+        self.shown_spec_of(&g, step)
     }
 
     /// 세션에 남긴 spec 칸 (설정 파일 값은 정한 뒤에만)
@@ -655,6 +691,28 @@ impl Session {
             self.notify_changed();
         }
         Ok(f)
+    }
+
+    /// 턴 끝에 보내려던 spec 칸(`p`)을 보낼 프로세스가 없다: 다음에 띄울 때 실행 인자로 간다고 대화에 남긴다 (`requested`·`next_launch`·
+    /// by core: 열린 "턴 끝에 바뀜" 줄을 UI가 닫는다). 값은 지금 세션의 spec
+    pub(crate) fn note_spec_next_launch(&self, p: &crate::spec::PendingSpec) {
+        let f = self.spec_fields();
+        self.emit(EventBody::AgentSpec(porchr_proto::AgentSpecChanged {
+            phase: porchr_proto::SpecPhase::Requested,
+            spec: porchr_proto::SpecValues {
+                model: p.model.as_ref().and(f.model().map(String::from)),
+                effort: p.effort.as_ref().and(f.effort().map(String::from)),
+                permission_mode: None,
+            },
+            previous: None,
+            by: Some("core".into()),
+            delivery: Some(porchr_proto::SpecDelivery::NextLaunch),
+            reported: None,
+            model_differs: false,
+            effort_differs: false,
+            failed: vec![],
+            error: None,
+        }));
     }
 
     /// 흐름의 단계로 붙인다 (없으면 뗀다). 바뀌었으면 목록에 알린다
@@ -2202,9 +2260,10 @@ impl Session {
     /// 모델·effort를 바꾼다 (`session.spec.set`, 출처 `session`): 세션에 남기고 바꾼 칸의 맞대기를 지운다 (다음 알림에서 다시 맞댄다).
     /// 남기지 못하면 메모리를 되돌리고 그 까닭
     pub(crate) fn change_spec(&self, model: Option<&str>, effort: Option<&str>) -> Result<SpecBefore> {
+        let step = self.flow_step();
         let before = {
             let mut g = self.inner.lock().unwrap();
-            let before = SpecBefore { shown: self.shown_spec_of(&g), kept: crate::spec::SpecFields::of(&g.meta) };
+            let before = SpecBefore { shown: self.shown_spec_of(&g, step), kept: crate::spec::SpecFields::of(&g.meta) };
             let mut now = before.kept.clone();
             if let Some(m) = model {
                 now.model = Some((m.to_string(), porchr_proto::ValueOrigin::Session));
@@ -2535,23 +2594,7 @@ impl AgentSink for Session {
         }
         // 대화에도 남긴다: 그 칸들은 이제 다음에 띄울 때 간다 (턴 끝에 보낸다던 requested를 UI가 닫을 수 있게)
         if let Some(p) = &dropped {
-            let f = self.spec_fields();
-            self.emit(EventBody::AgentSpec(porchr_proto::AgentSpecChanged {
-                phase: porchr_proto::SpecPhase::Requested,
-                spec: porchr_proto::SpecValues {
-                    model: p.model.as_ref().and(f.model().map(String::from)),
-                    effort: p.effort.as_ref().and(f.effort().map(String::from)),
-                    permission_mode: None,
-                },
-                previous: None,
-                by: Some("core".into()),
-                delivery: Some(porchr_proto::SpecDelivery::NextLaunch),
-                reported: None,
-                model_differs: false,
-                effort_differs: false,
-                failed: vec![],
-                error: None,
-            }));
+            self.note_spec_next_launch(p);
         }
         let had_pending = dropped.is_some();
         let was = self.state();
@@ -2646,6 +2689,15 @@ fn opens_turn(body: &EventBody) -> bool {
 /// 세션이 위로 가지 않게)
 fn is_activity(body: &EventBody) -> bool {
     !matches!(body, EventBody::SessionRenamed(_))
+}
+
+/// 세션 종류: 부모가 있으면 sub, 흐름의 2단계부터(`step`, 흐름이 넘겨 만든 세션)면 흐름 단계, 아니면 main (흐름의 첫 단계는 main으로 만들었다)
+fn kind_of(m: &SessionMeta, step: Option<u32>) -> crate::config::SessionKind {
+    match (&m.parent_session_id, step) {
+        (Some(_), _) => crate::config::SessionKind::Sub,
+        (None, Some(n)) if n > 1 => crate::config::SessionKind::Flow,
+        (None, _) => crate::config::SessionKind::Main,
+    }
 }
 
 /// 아직 띄운 적 없고 권한 모드도 정하지 않았나 ([`Session::permission_undecided`])

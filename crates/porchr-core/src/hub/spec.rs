@@ -6,7 +6,9 @@
 //! - 보내기: 모델을 바꿨으면 그 모델, effort를 바꿨거나 모델을 바꿨으면 spec의 effort (둘을 한 번에 쓴다). 두 답을 받은 뒤 지금 값을 물어
 //!   맞댄다 (답 전에 물으면 CLI가 처음 보는 모델을 서버에서 확인하는 동안의 앞 모델을 알린다). 그동안 세션은 다음 턴을 열지 않는다
 //!   (잡아 두기: 질문은 기다렸다가 받고, 우편함 글은 그 뒤에 전한다)
-//! - 거절한 칸은 앞 값으로 되돌리고 `agent_spec rejected` (CLI의 글 그대로), 받아들였으면 `agent_spec applied` (알린 값과 맞대기)
+//! - 거절한 칸은 앞 값으로 되돌리고 `agent_spec rejected` (CLI의 글 그대로), 받아들였으면 `agent_spec applied` (알린 값과 맞대기). 답이 없던
+//!   칸도 `rejected`(답 없음)로 그 줄을 닫는다: spec은 되돌리지 않는다 (다음에 띄울 때 넘긴다)
+//! - 요청한 칸 가운데 일부만 됐으면 결과의 `failed`에 못 한 칸과 까닭 (오류가 아니다), 하나도 되지 않았으면 먼저 난 오류
 //! - 권한 모드 칸은 `session.permission_mode.set`과 같은 길로 (모델·effort 뒤에, 그것들이 거절돼도). 모델·effort가 답 없이 기한을 다
 //!   썼으면 보내지 않는다 (남은 기한이 없다: 늦게 받은 CLI와 기록이 어긋나거나 끝난 claude를 다시 띄우지 않게)
 //! - 세션마다 하나씩 (`mode_lock`, 권한 모드 바꾸기와 같이): 두 클라이언트가 같이 불러도 보내기와 묻기가 섞이지 않는다
@@ -16,7 +18,7 @@ use crate::adapter::{answered, wait_answer, Author, ControlAnswer, ControlError,
 use crate::fault::{Fault, Kind};
 use crate::session::Session;
 use crate::spec::{Field, PendingSpec};
-use porchr_proto::rpc::{code, SpecSetParams, SpecSetResult};
+use porchr_proto::rpc::{code, SpecFailure, SpecSetParams, SpecSetResult};
 use porchr_proto::{AgentSpecChanged, EventBody, SpecDelivery, SpecPhase, SpecValues};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -25,6 +27,17 @@ use tokio::time::Instant;
 
 /// 바꾼 모델·effort의 답과 지금 값을 기다리는 동안 (넘으면 `AGENT_NO_ANSWER`, 그동안 세션은 다음 턴을 열지 않는다)
 pub const SPEC_WAIT: Duration = Duration::from_secs(15);
+
+/// 보낸 모델·effort의 결과 ([`Hub::spec_finish`]): 알린 값, 못 한 칸과 까닭, 못 한 칸이 있으면 그 오류 (답 없음이 먼저)
+struct Finished {
+    reported: Option<SpecValues>,
+    failed: Vec<SpecFailure>,
+    fault: Option<Fault>,
+}
+
+fn failure(field: &str, error: &str) -> SpecFailure {
+    SpecFailure { field: field.into(), error: error.into() }
+}
 
 /// 보낸 제어 요청: 보낸 값과 그 답
 struct Sent {
@@ -66,11 +79,13 @@ impl Hub {
             return Err(Kind::AgentNoAnswer { what: "spec".into() }.into());
         };
         let by_name = by.client.clone().unwrap_or_else(|| "client".into());
-        let mut result = SpecSetResult { spec: Default::default(), delivery: None, reported: None, permission_mode: None };
+        let mut result = SpecSetResult { spec: Default::default(), delivery: None, reported: None, permission_mode: None, failed: vec![] };
         let requested = SpecValues { model: p.model.clone(), effort: p.effort.clone(), permission_mode: p.permission_mode.clone() };
         let mode_before = || s.cli_mode().or_else(|| s.permission_mode().0);
-        // 모델·effort가 거절돼도 권한 모드 칸은 보낸다 (requested에 든 칸은 모두 결과 이벤트가 있게). RPC는 먼저 난 오류
+        // 모델·effort가 거절돼도 권한 모드 칸은 보낸다 (requested에 든 칸은 모두 결과 이벤트가 있게). 요청한 칸이 다 안 됐으면 RPC는
+        // 먼저 난 오류, 일부만 안 됐으면 결과의 `failed`
         let mut failed: Option<Fault> = None;
+        let mut failures: Vec<SpecFailure> = vec![];
         let mut unanswered = false;
         if p.model.is_some() || p.effort.is_some() {
             let sending = {
@@ -121,12 +136,11 @@ impl Hub {
                 if s.end_spec_hold(gen) {
                     self.deliver_logged(s);
                 }
-                match outcome {
-                    Ok(reported) => result.reported = reported,
-                    Err(e) => {
-                        unanswered = e.code == code::AGENT_NO_ANSWER;
-                        failed = Some(e);
-                    }
+                result.reported = outcome.reported;
+                failures.extend(outcome.failed);
+                if let Some(e) = outcome.fault {
+                    unanswered = e.code == code::AGENT_NO_ANSWER;
+                    failed = Some(e);
                 }
             }
         } else {
@@ -144,8 +158,10 @@ impl Hub {
             }));
         };
         if let (Some(_), true) = (&p.permission_mode, unanswered) {
-            rejected_mode(t!("hub.spec_mode_not_sent").into_owned());
-        } else if let Some(mode) = p.permission_mode {
+            let why = t!("hub.spec_mode_not_sent").into_owned();
+            failures.push(failure("permission_mode", &why));
+            rejected_mode(why);
+        } else if let Some(mode) = p.permission_mode.clone() {
             match self.permission_mode_set_locked(s, Some(mode.clone()), by, deadline).await {
                 Ok(r) => {
                     s.emit(EventBody::AgentSpec(AgentSpecChanged {
@@ -155,14 +171,26 @@ impl Hub {
                     result.permission_mode = Some(r);
                 }
                 Err(e) => {
+                    // CLI가 거절했으면 그 글 그대로 (모델·effort 칸과 같게), 아니면 porchr의 글
+                    let why = match &e.kind {
+                        Kind::ModeRefused { why } => why.clone(),
+                        _ => e.record_text(),
+                    };
+                    failures.push(failure("permission_mode", &why));
                     rejected_mode(e.record_text());
                     failed.get_or_insert(e);
                 }
             }
         }
         if let Some(e) = failed {
-            return Err(e);
+            // 요청한 칸이 하나도 되지 않았으면 오류 (모델을 바꾸며 다시 보낸 effort처럼 요청하지 않은 칸은 세지 않는다)
+            let asked = [("model", p.model.is_some()), ("effort", p.effort.is_some()), ("permission_mode", p.permission_mode.is_some())];
+            let all_failed = asked.iter().filter(|(_, a)| *a).all(|(f, _)| failures.iter().any(|x| x.field == *f));
+            if all_failed {
+                return Err(e);
+            }
         }
+        result.failed = failures;
         result.spec = s.agent_spec();
         Ok(result)
     }
@@ -183,11 +211,13 @@ impl Hub {
         }
     }
 
-    /// 보낸 것의 답을 받는다: 거절한 칸은 되돌리고, 지금 값을 물어 맞댄 뒤 `applied`·`rejected`. 알린 값. 거절했으면 `AGENT_REFUSED`
-    /// (못 하는 에이전트면 `AGENT_UNSUPPORTED`), 답이 없으면 spec은 그대로 두고(다음에 띄울 때 넘긴다) `AGENT_NO_ANSWER`
-    async fn spec_finish(&self, s: &Arc<Session>, change: PendingSpec, sent: Sent, deadline: Instant) -> Result<Option<SpecValues>, Fault> {
+    /// 보낸 것의 답을 받는다: 거절한 칸은 되돌리고, 지금 값을 물어 맞댄 뒤 `applied`·`rejected`. 답이 없던 칸은 spec을 그대로 두고(다음에
+    /// 띄울 때 넘긴다) `rejected`(답 없음)로 그 줄을 닫는다 (지금 값은 묻지 않는다). 못 한 칸이 있으면 오류: 답이 없으면 `AGENT_NO_ANSWER`,
+    /// 거절했으면 `AGENT_REFUSED` (못 하는 에이전트면 `AGENT_UNSUPPORTED`)
+    async fn spec_finish(&self, s: &Arc<Session>, change: PendingSpec, sent: Sent, deadline: Instant) -> Finished {
         let (mut applied, mut rejected) = (SpecValues::default(), SpecValues::default());
         let (mut failed, mut errors, mut silent): (Vec<String>, Vec<String>, Vec<&str>) = (vec![], vec![], vec![]);
+        let mut failures: Vec<SpecFailure> = vec![];
         let mut unsupported = false;
         for (field, slot) in [(Field::Model, sent.model), (Field::Effort, sent.effort)] {
             let Some((value, answer)) = slot else { continue };
@@ -221,16 +251,12 @@ impl Hub {
                     Field::Effort => rejected.effort = now,
                 }
             }
+            failures.push(failure(field.name(), &error));
             failed.push(field.name().into());
             errors.push(error);
         }
-        if !silent.is_empty() {
-            let msg = t!("hub.spec_no_answer", what = silent.join(", ")).into_owned();
-            s.emit(EventBody::error(msg.clone()));
-            return Err(Fault::recorded(code::AGENT_NO_ANSWER, "spec_no_answer", msg));
-        }
-        // 맞대기: 지금 값을 묻는다 (답은 어댑터가 세션에도 알려 맞대기가 바뀐다)
-        let reported = match s.with_process(|p| p.control(ControlRequest::Settings, &change.by)) {
+        // 맞대기: 지금 값을 묻는다 (답은 어댑터가 세션에도 알려 맞대기가 바뀐다). 답이 없던 칸이 있으면 묻지 않는다 (CLI가 답하지 않는다)
+        let reported = match s.with_process(|p| p.control(ControlRequest::Settings, &change.by)).filter(|_| silent.is_empty()) {
             Some(a) => match wait_answer(a, deadline.saturating_duration_since(Instant::now())).await {
                 Ok(ControlReply::Settings { .. }) => s.reported_spec(),
                 _ => None,
@@ -242,12 +268,32 @@ impl Hub {
             let (model_differs, effort_differs) = s.spec_differs();
             s.emit(EventBody::AgentSpec(AgentSpecChanged { reported: reported.clone(), model_differs, effort_differs, ..spec_event(SpecPhase::Applied, applied) }));
         }
+        let mut fault: Option<Fault> = None;
         if !failed.is_empty() {
             let why = errors.join("; ");
             s.emit(EventBody::AgentSpec(AgentSpecChanged { failed, error: Some(why.clone()), ..spec_event(SpecPhase::Rejected, rejected) }));
-            return Err(Kind::SpecRefused { unsupported, why }.into());
+            fault = Some(Kind::SpecRefused { unsupported, why }.into());
         }
-        Ok(reported)
+        if !silent.is_empty() {
+            // 답이 없던 칸: spec은 그대로 (다음에 띄울 때 넘긴다). 그 칸의 줄을 닫는다 (턴 끝에 보낸 것도)
+            let msg = t!("hub.spec_no_answer", what = silent.join(", ")).into_owned();
+            let now = s.spec_fields();
+            let kept = SpecValues {
+                model: silent.contains(&"model").then(|| now.model().map(String::from)).flatten(),
+                effort: silent.contains(&"effort").then(|| now.effort().map(String::from)).flatten(),
+                permission_mode: None,
+            };
+            s.emit(EventBody::AgentSpec(AgentSpecChanged {
+                failed: silent.iter().map(|f| f.to_string()).collect(),
+                error: Some(msg.clone()),
+                // 거절이 아니다: 값은 남고 다음에 띄울 때 간다 (UI가 "앞 값으로 되돌림"이라 하지 않게)
+                delivery: Some(SpecDelivery::NextLaunch),
+                ..spec_event(SpecPhase::Rejected, kept)
+            }));
+            failures.extend(silent.iter().map(|f| failure(f, &msg)));
+            fault = Some(Fault::recorded(code::AGENT_NO_ANSWER, "spec_no_answer", msg));
+        }
+        Finished { reported, failed: failures, fault }
     }
 
     /// 턴 끝 (그 턴의 `turn_ended`를 남기기 전, [`crate::route::ProcessSink`]): 턴 중에 바꾼 spec이 있으면 보낸다. `hold`면 답을 받을 때까지
@@ -295,7 +341,7 @@ impl Hub {
             };
             let Some((change, sent)) = next else { break };
             s.changed();
-            if let Err(e) = self.spec_finish(s, change, sent, Instant::now() + SPEC_WAIT).await {
+            if let Some(e) = self.spec_finish(s, change, sent, Instant::now() + SPEC_WAIT).await.fault {
                 plog!("{}", t!("hub.spec_send_failed", id = s.id, error = e.record_text()));
             }
         }
@@ -592,6 +638,28 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// `/clear`로 가를 때 프로세스가 이미 없으면 (끝났다는 알림보다 가르기가 먼저) 턴 끝에 보낼 spec을 버리지 않고 새 세션 대화에
+    /// `requested`·`next_launch`·by core로 남긴다 (새 세션이 다음에 띄울 때 넘긴다)
+    #[tokio::test]
+    async fn a_clear_split_without_a_process_records_the_spec_for_the_next_launch() {
+        let (agent, _, hub, root) = setup("");
+        let s = new_session(&hub, &root);
+        let ui = Author::user(None);
+        hub.prompt(&s, "/clear".into(), &ui).unwrap();
+        assert_eq!(hub.spec_set(&s, set(&s, Some("opus"), None), &ui).await.unwrap().delivery, Some(SpecDelivery::TurnEnd));
+        drop(s.take_process());
+        let new_id = uuid::Uuid::new_v4().to_string();
+        agent.sink(0).conversation(&new_id, Some("clear"));
+        turn_end(&agent, 0);
+        let b = hub.resolve(&new_id).expect("가른 새 세션");
+        let ev = spec_events(&b);
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!((ev[0].phase, ev[0].delivery, ev[0].by.as_deref(), ev[0].spec.model.as_deref()), (SpecPhase::Requested, Some(SpecDelivery::NextLaunch), Some("core"), Some("opus")));
+        assert_eq!(b.agent_spec().model.as_deref(), Some("opus"), "새 세션이 물려받아 다음에 띄울 때 넘긴다");
+        assert!(sent(&agent).is_empty(), "보내지 않았다");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// `/clear`로 가른 새 세션은 목록에 나오는 그때 이미 보낼 spec을 잡아 둔다: 가르자마자 다른 클라이언트가 새 세션에 질문해도
     /// 그 턴은 spec 답 뒤에 열린다 (앞 모델로 턴을 열고 그 턴 중에 모델을 보내지 않게)
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -704,7 +772,8 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 답이 없으면 spec은 그대로 (다음에 띄울 때 넘긴다), 세션에 오류, RPC는 `AGENT_NO_ANSWER`. 잡아 두기는 기한에 푼다
+    /// 답이 없으면 spec은 그대로 (다음에 띄울 때 넘긴다), `rejected`(답 없음, 값은 그대로)로 그 줄을 닫는다, RPC는 `AGENT_NO_ANSWER`.
+    /// 잡아 두기는 기한에 푼다
     #[tokio::test(start_paused = true)]
     async fn no_answer_keeps_the_spec_and_releases_the_hold() {
         let (agent, _, hub, root) = setup("");
@@ -717,8 +786,10 @@ mod tests {
         assert_eq!(e.code, code::AGENT_NO_ANSWER);
         assert!(!s.spec_held() && s.state() == SessionState::Idle);
         assert_eq!(s.agent_spec().model.as_deref(), Some("opus"));
-        assert!(s.read_after(0).unwrap().iter().any(|x| matches!(&x.body, EventBody::Error(m) if m.message == e.message())));
-        assert_eq!(phases(&s), [SpecPhase::Requested]);
+        let ev = spec_events(&s);
+        assert_eq!(ev.iter().map(|e| e.phase).collect::<Vec<_>>(), [SpecPhase::Requested, SpecPhase::Rejected]);
+        assert_eq!((ev[1].failed.clone(), ev[1].spec.model.as_deref(), ev[1].delivery), (vec!["model".to_string()], Some("opus"), Some(SpecDelivery::NextLaunch)), "되돌리지 않은 값, 다음에 띄울 때");
+        assert_eq!(ev[1].error.as_deref(), Some(e.message().as_str()), "답 없음 글");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -797,6 +868,63 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// 폴더·세션 종류별 기본값 (`[[defaults]]`): 칸마다 조건 있는 항목(kind > path) → 조건 없는 값. main은 띄우기 전에도 그 폴더의 값을 보이고
+    /// (모드도) 처음 띄울 때 넘긴다. sub는 만들 때 정한다: kind 항목이 path 항목보다 먼저, 만들 때 다른 모드를 주면 거절
+    #[tokio::test]
+    async fn folder_and_kind_defaults_pick_per_field() {
+        let (agent, _, hub, root) = setup("");
+        let work = root.join("work");
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let cfg = format!(
+            "[claude]\nsession_title = false\ndefault_model = \"haiku\"\ndefault_permission_mode = \"manual\"\n\
+             [[defaults]]\nagent = \"claude\"\npath = \"{w}\"\nmodel = \"sonnet\"\npermission_mode = \"acceptEdits\"\n\
+             [[defaults]]\nagent = \"claude\"\nkind = \"sub\"\nmodel = \"opus\"\neffort = \"low\"\n\
+             [[defaults]]\nagent = \"other-agent\"\npath = \"{w}\"\nmodel = \"x\"\n",
+            w = work.display()
+        );
+        std::fs::write(&hub.paths.config, cfg).unwrap();
+        hub.reload_spec_defaults();
+        let c = Some(ValueOrigin::Config);
+        let em = |m: &str| Some(porchr_proto::EffectiveMode { mode: m.into(), origin: ValueOrigin::Config });
+        let m = hub.create("claude", work.to_str().unwrap(), None).unwrap();
+        assert_eq!(shown(&m), (Some("sonnet".into()), c, None, None), "그 폴더의 값 (다른 에이전트 항목은 맞지 않는다)");
+        assert_eq!(m.info().launch_permission_mode, em("acceptEdits"), "띄우기 전에도 그 폴더의 모드");
+        let elsewhere = hub.create("claude", other.to_str().unwrap(), None).unwrap();
+        assert_eq!((shown(&elsewhere).0, elsewhere.info().launch_permission_mode), (Some("haiku".into()), em("manual")), "폴더 밖은 [claude] default_*");
+
+        let sub = hub.create_in("claude", work.join("src").to_str().unwrap(), None, Some(&m.id)).unwrap();
+        assert_eq!(shown(&sub), (Some("opus".into()), c, Some("low".into()), c), "sub는 kind 항목이 path 항목보다 먼저");
+        assert_eq!(sub.permission_mode(), (Some("acceptEdits".into()), c), "모드는 kind 항목에 없어 path 항목 (부모보다 먼저, 만들 때 정한다)");
+        let refused = hub.create_in("claude", work.to_str().unwrap(), Some("plan".into()), Some(&m.id)).err().unwrap();
+        assert_eq!(refused.code, code::BAD_PERMISSION_MODE, "sub에 다른 모드를 주면 거절: {}", refused.message());
+
+        let ui = Author::user(None);
+        hub.prompt(&m, "질문".into(), &ui).unwrap();
+        let launched = agent.specs.lock().unwrap().last().map(|x| (x.model.clone(), x.permission_mode.clone(), x.permission_origin)).unwrap();
+        assert_eq!(launched, (Some(("sonnet".into(), ValueOrigin::Config)), Some("acceptEdits".into()), c), "처음 띄울 때 그 폴더의 값");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 부모 spec 물려받기는 폴더 값 뒤다: main에서 opus로 바꿔도 path만 적은 항목(sonnet)이 맞는 폴더의 sub는 sonnet. 폴더 값이 없는 칸은
+    /// 부모의 값을 물려받는다
+    #[tokio::test]
+    async fn a_folder_value_comes_before_the_parent_spec() {
+        let (_, _, hub, root) = setup("");
+        let work = root.join("work");
+        let sub_dir = work.join("src");
+        std::fs::write(&hub.paths.config, format!("[claude]\nsession_title = false\n[[defaults]]\nagent = \"claude\"\npath = \"{}\"\nmodel = \"sonnet\"\n", sub_dir.display())).unwrap();
+        hub.reload_spec_defaults();
+        let m = new_session(&hub, &root);
+        let ui = Author::user(None);
+        hub.spec_set(&m, set(&m, Some("opus"), Some("high")), &ui).await.unwrap();
+        let sub = hub.create_in("claude", sub_dir.to_str().unwrap(), None, Some(&m.id)).unwrap();
+        assert_eq!(shown(&sub), (Some("sonnet".into()), Some(ValueOrigin::Config), Some("high".into()), Some(ValueOrigin::Session)), "폴더 값 > 부모, 나머지는 부모");
+        let same = hub.create_in("claude", work.to_str().unwrap(), None, Some(&m.id)).unwrap();
+        assert_eq!(shown(&same).0.as_deref(), Some("opus"), "항목이 맞지 않는 폴더의 sub는 부모의 값");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// 권한 모드 칸은 `session.permission_mode.set`과 같은 길로 (모델·effort 뒤에): 받아들이면 applied (CLI가 알린 모드), 거절하면
     /// rejected(`permission_mode`)와 그 오류
     #[tokio::test]
@@ -820,7 +948,8 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 모델이 거절돼도 같이 바꾼 권한 모드 칸은 보낸다 (requested에 든 칸은 모두 결과 이벤트가 있다). RPC는 앞 칸의 오류
+    /// 모델이 거절돼도 같이 바꾼 권한 모드 칸은 보낸다 (requested에 든 칸은 모두 결과 이벤트가 있다). 일부만 됐으니 RPC는 결과, `failed`에
+    /// 모델과 CLI의 글
     #[tokio::test]
     async fn a_refused_model_does_not_drop_the_permission_mode_field() {
         let (agent, _, hub, root) = setup("");
@@ -830,7 +959,9 @@ mod tests {
         turn_end(&agent, 0);
         let mut p = set(&s, Some("nope"), None);
         p.permission_mode = Some("acceptEdits".into());
-        assert_eq!(hub.spec_set(&s, p, &ui).await.unwrap_err().code, code::AGENT_REFUSED);
+        let r = hub.spec_set(&s, p, &ui).await.unwrap();
+        assert_eq!(r.failed, [SpecFailure { field: "model".into(), error: "Model 'nope' not found".into() }]);
+        assert_eq!(r.permission_mode.map(|m| m.mode).as_deref(), Some("acceptEdits"), "된 칸의 결과");
         assert!(agent.calls().contains(&ControlRequest::SetPermissionMode { mode: "acceptEdits".into() }), "권한 모드도 보냈다");
         let ev = spec_events(&s);
         assert_eq!(ev.iter().map(|e| e.phase).collect::<Vec<_>>(), [SpecPhase::Requested, SpecPhase::Rejected, SpecPhase::Applied]);
@@ -855,11 +986,47 @@ mod tests {
         assert_eq!(hub.spec_set(&s, p, &ui).await.unwrap_err().code, code::AGENT_NO_ANSWER);
         assert!(!agent.calls().iter().any(|c| matches!(c, ControlRequest::SetPermissionMode { .. })), "권한 모드는 보내지 않는다: {:?}", agent.calls());
         let ev = spec_events(&s);
-        assert_eq!(ev.iter().map(|e| e.phase).collect::<Vec<_>>(), [SpecPhase::Requested, SpecPhase::Rejected]);
-        assert_eq!(ev[1].failed, ["permission_mode"]);
-        assert!(ev[1].error.as_deref().is_some_and(|e| e.starts_with("not sent") || e.starts_with("보내지 않았다")), "{:?}", ev[1].error);
-        assert_eq!(ev[1].spec.permission_mode, s.cli_mode(), "그 CLI의 지금 모드");
+        assert_eq!(ev.iter().map(|e| e.phase).collect::<Vec<_>>(), [SpecPhase::Requested, SpecPhase::Rejected, SpecPhase::Rejected], "모델(답 없음)·권한 모드(보내지 않음)");
+        assert_eq!(ev[1].failed, ["model"]);
+        assert_eq!(ev[2].failed, ["permission_mode"]);
+        assert!(ev[2].error.as_deref().is_some_and(|e| e.starts_with("not sent") || e.starts_with("보내지 않았다")), "{:?}", ev[2].error);
+        assert_eq!(ev[2].spec.permission_mode, s.cli_mode(), "그 CLI의 지금 모드");
         assert_eq!((s.permission_mode().0, s.cli_mode().as_deref()), (mode, Some("default")), "권한 모드는 그대로");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 대화 전에 모델과 권한 모드를 같이 바꾸고 권한 모드만 거절되면: 모델은 다음에 띄울 때 가고(`next_launch`) RPC는 결과, `failed`에
+    /// 권한 모드와 CLI의 글. 머리줄의 spec은 바꾼 모델
+    #[tokio::test]
+    async fn before_the_conversation_a_refused_mode_leaves_the_model_set() {
+        let (_, _, hub, root) = setup("");
+        let s = new_session(&hub, &root);
+        let ui = Author::user(None);
+        let mut p = set(&s, Some("opus"), None);
+        p.permission_mode = Some("bypassPermissions".into());
+        let r = hub.spec_set(&s, p, &ui).await.unwrap();
+        assert_eq!(r.delivery, Some(SpecDelivery::NextLaunch));
+        assert_eq!(r.failed, [SpecFailure { field: "permission_mode".into(), error: "Cannot set permission mode to bypassPermissions".into() }]);
+        assert_eq!((r.spec.model.as_deref(), r.permission_mode), (Some("opus"), None));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 턴 끝에 보낸 spec에 답이 없으면 (보낸 바로 뒤 claude가 끝남) `rejected`(답 없음)로 턴 끝에 바꾼다던 줄을 닫는다. spec은 그대로
+    #[tokio::test(start_paused = true)]
+    async fn no_answer_to_a_turn_end_send_closes_the_line() {
+        let (agent, _, hub, root) = setup("");
+        let s = new_session(&hub, &root);
+        let ui = Author::user(None);
+        hub.prompt(&s, "질문".into(), &ui).unwrap();
+        let r = hub.spec_set(&s, set(&s, Some("opus"), None), &ui).await.unwrap();
+        assert_eq!(r.delivery, Some(SpecDelivery::TurnEnd));
+        agent.hang.store(true, Ordering::SeqCst);
+        turn_end(&agent, 0);
+        s.spec_settled(SPEC_WAIT * 2).await;
+        let ev = spec_events(&s);
+        assert_eq!(ev.iter().map(|e| e.phase).collect::<Vec<_>>(), [SpecPhase::Requested, SpecPhase::Rejected]);
+        assert_eq!((ev[1].failed.clone(), ev[1].spec.model.as_deref(), ev[1].delivery), (vec!["model".to_string()], Some("opus"), Some(SpecDelivery::NextLaunch)));
+        assert_eq!(s.agent_spec().model.as_deref(), Some("opus"), "spec은 그대로 (다음에 띄울 때 넘긴다)");
         std::fs::remove_dir_all(root).unwrap();
     }
 

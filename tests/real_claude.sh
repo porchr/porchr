@@ -19,7 +19,8 @@
 #            실제로 API에 간 모델·effort를 대화 기록의 api-request 줄로 맞댄다
 #   mode     권한 모드: porchr mode의 다음 모드 차례·건너뛰기·모르는 모드·manual 이름, 이어 띄울 때(porchr가 바꾼 모드를 넘김 / 정한 모드가
 #            없으면: plan은 Claude Code가 대화 기록에서 이음, 턴 없이 바꾼 모드와 acceptEdits·manual로 턴이 돈 모드는 porchr가 넘김),
-#            bypass로 정한 세션의 --allow-dangerously-skip-permissions, 정한 모드가 있어도 닫은 사이 porchr 밖에서 바꾼 모드로 이어
+#            늘 넘기는 --allow-dangerously-skip-permissions(다음 모드는 bypass를 건너뛰고, 이름을 주면 manual로 정한 세션도 bypass로),
+#            bypass로 정한 세션을 바꾼 모드로 이어 띄움, 정한 모드가 있어도 닫은 사이 porchr 밖에서 바꾼 모드로 이어
 #            띄움 (porchr 밖의 claude -p: CLAUDE_CODE_ENTRYPOINT=cli는 -p에서 sdk-cli가 된다, 그래서 밖의 줄은 다른 이름으로), 다시 붙이는
 #            옛 permission-mode 줄은 턴 안에서만 (닫을 때는 last-prompt·cost-state뿐: 2.1.335)
 #   title    세션 제목(generate_session_title: 답 모양, 짧은 질문의 null), rename_session이 ~/.claude/sessions/<pid>.json의 name과 대화 기록에
@@ -495,17 +496,19 @@ scene_mode() {
   M="$("$BIN" mode "$A" 2> "$TMP/mode.err")" && [ "$M" = acceptEdits ] && ok "manual의 다음 모드: acceptEdits" || bad "manual의 다음 모드: $M $(cat "$TMP/mode.err")"
   M="$("$BIN" mode "$A" plan 2> "$TMP/mode.err")" && [ "$M" = plan ] && ok "모드를 주면 그 모드 (plan)" || bad "porchr mode plan: $M $(cat "$TMP/mode.err")"
   code=0; M="$("$BIN" mode "$A" 2> "$TMP/mode.err")" || code=$?
-  # 다음은 auto (계정에서 auto가 꺼졌으면 Claude Code가 그것도 거절해 건너뛰고 default = manual)
-  if [ "$code" = 0 ] && grep -q "bypassPermissions" "$TMP/mode.err" && { [ "$M" = auto ] || { [ "$M" = manual ] && grep -q "^skipped auto\|^건너뜀 auto" "$TMP/mode.err"; }; }; then
-    ok "bypass로 띄우지 않은 프로세스는 bypassPermissions를 거절하고 건너뛴다 → $M: $(cat "$TMP/mode.err")"
+  # 다음은 auto: bypass는 차례에 없어 보내지 않는다 (계정에서 auto가 꺼졌으면 Claude Code가 거절해 건너뛰고 default = manual)
+  if [ "$code" = 0 ] && ! grep -q "bypassPermissions" "$TMP/mode.err" && { [ "$M" = auto ] || { [ "$M" = manual ] && grep -q "^skipped auto\|^건너뜀 auto" "$TMP/mode.err"; }; }; then
+    ok "다음 모드는 bypassPermissions를 보내지 않고 건너뛴다 → $M"
   else
-    bad "plan 다음에 bypassPermissions를 건너뛰고 auto(꺼진 계정이면 manual)여야 한다: $code $M $(cat "$TMP/mode.err")"
+    bad "plan 다음에 bypassPermissions를 보내지 않고 auto(꺼진 계정이면 manual)여야 한다: $code $M $(cat "$TMP/mode.err")"
   fi
+  expect "늘 --allow-dangerously-skip-permissions로 띄운다 (manual로 정한 세션도)" 'j["groups"].get("allow_bypass", [None])[0] == ["--allow-dangerously-skip-permissions"]' "$(rc launch "$A")"
+  M="$("$BIN" mode "$A" bypassPermissions 2> "$TMP/mode.err")" && [ "$M" = bypassPermissions ] && ok "이름을 주면 manual로 정한 세션도 bypassPermissions로 바꿀 수 있다" || bad "manual 세션에서 이름으로 bypass: $M $(cat "$TMP/mode.err")"
   code=0; "$BIN" mode "$A" porchr-no-such-mode > /dev/null 2> "$TMP/mode.err" || code=$?
   [ "$code" = 1 ] && [ -s "$TMP/mode.err" ] && ok "모르는 모드는 CLI가 거절한다: $(cat "$TMP/mode.err")" || bad "모르는 모드: $code $(cat "$TMP/mode.err")"
   OUT="$("$BIN" mode "$A" manual --json 2>&1)"
   expect "manual이라는 이름을 Claude Code가 받는다 (답은 default)" 'j["mode"] == "default"' "$OUT"
-  expect "모드를 주면 agent_spec이 남는다 (plan, manual)" '[p["spec"].get("permissionMode") for p in j if p["phase"] == "applied"] == ["plan", "manual"]' "$(rc payloads "$A" agent_spec)"
+  expect "모드를 주면 agent_spec이 남는다 (plan, bypassPermissions, manual)" '[p["spec"].get("permissionMode") for p in j if p["phase"] == "applied"] == ["plan", "bypassPermissions", "manual"]' "$(rc payloads "$A" agent_spec)"
 
   # 정한 모드가 없는 세션: porchr는 --permission-mode를 넘기지 않는다. 세션 안에서 바꾼 모드는 이어 띄울 때 porchr가 넘긴다: Claude Code -p는
   # 대화 기록에서 plan만 잇는다 (plan으로 턴이 돌았으면 넘기지 않는다)
@@ -555,7 +558,7 @@ scene_mode() {
   expect "그 프로세스는 default(manual)로 뜬다" 'j.get("permissionMode") == "default"' "$(rc state "$B")"
   expect "모드를 바꾼 적이 있다고 세션 메타에 남는다 (agentPermissionChanged)" 'j.get("agentPermissionChanged") is True and j.get("permissionMode") is None' "$(rc meta "$B")"
 
-  # bypass로 정한 세션을 바꾼 모드로 이어 띄우면 --allow-dangerously-skip-permissions: bypass로 다시 바꿀 수 있다
+  # bypass로 정한 세션을 바꾼 모드로 이어 띄워도 --allow-dangerously-skip-permissions (늘): bypass로 다시 바꿀 수 있다
   C="$("$BIN" new --cwd "$D/c" --permission-mode bypassPermissions)"
   OUT="$(ask "$C" "Reply with exactly one word: mango")"
   answer_is "$OUT" mango || bad "bypass 세션의 첫 턴: $OUT"

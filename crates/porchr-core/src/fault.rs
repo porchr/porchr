@@ -150,6 +150,13 @@ pub enum Kind {
     FolderNoMain { cwd: String },
     FolderOrderSaveFailed { error: String },
     TrashFailed { error: String },
+    // ── 휴지통 (`trash.*`)
+    TrashNotFound { key: String },
+    TrashAmbiguous { key: String },
+    TrashRestoreTaken { id: String },
+    TrashRestoreFailed { error: String },
+    /// `trash.empty`에 `entry`와 `all`이 둘 다 있거나 둘 다 없다
+    TrashEmptyWhich,
 
     // ── 우편함·sub 띄우기
     MailEmpty,
@@ -288,6 +295,11 @@ impl Kind {
             FolderNoMain { .. } => (code::INVALID_PARAMS, "folder_no_main"),
             FolderOrderSaveFailed { .. } => (code::INTERNAL, "folder_order_save_failed"),
             TrashFailed { .. } => (code::TRASH_FAILED, "trash_failed"),
+            TrashNotFound { .. } => (code::TRASH_NOT_FOUND, "trash_not_found"),
+            TrashAmbiguous { .. } => (code::SESSION_AMBIGUOUS, "trash_ambiguous"),
+            TrashRestoreTaken { .. } => (code::TRASH_RESTORE_TAKEN, "trash_restore_taken"),
+            TrashRestoreFailed { .. } => (code::INTERNAL, "trash_restore_failed"),
+            TrashEmptyWhich => (code::INVALID_PARAMS, "trash_empty_which"),
             MailEmpty => (code::INVALID_PARAMS, "message_empty"),
             MailToSelf => (code::INVALID_PARAMS, "message_to_self"),
             InboundRefused => (code::INBOUND_REFUSED, "inbound_refused"),
@@ -431,6 +443,11 @@ impl Fault {
             FolderNoMain { cwd } => t!("hub.folder_no_main", locale = l, cwd = cwd),
             FolderOrderSaveFailed { error } => t!("hub.folder_order_save_failed", locale = l, error = error),
             TrashFailed { error } => t!("hub.trash_failed", locale = l, error = error),
+            TrashNotFound { key } => t!("hub.trash_not_found", locale = l, key = key),
+            TrashAmbiguous { key } => t!("hub.trash_ambiguous", locale = l, key = key),
+            TrashRestoreTaken { id } => t!("hub.trash_restore_taken", locale = l, id = id),
+            TrashRestoreFailed { error } => t!("hub.trash_restore_failed", locale = l, error = error),
+            TrashEmptyWhich => t!("hub.trash_empty_which", locale = l),
             MailEmpty => t!("mail.empty", locale = l),
             MailToSelf => t!("mail.to_self", locale = l),
             InboundRefused => t!("mail.inbound_refused", locale = l),

@@ -3988,5 +3988,79 @@ unset PORCHR_FAKE_SCRIPT_DIR
 trap cleanup EXIT
 export PORCHR_SOCKET="$SOCKET_BEFORE_LC" PORCHR_STATE_DIR="$STATE_BEFORE_LC" PORCHR_CONFIG="$CONFIG_BEFORE_LC" PORCHR_FAKE_FIXTURE="$FIXTURE_BEFORE_LC"
 
+# --- 휴지통 (porchr#60): porchr trash 목록(지운 때 최근 것부터·크기·이름·부모)과 전체 크기, 코어를 켠 채 되살리기(목록·기록·검색·이어 가기,
+#     부모가 없으면 main으로), 같은 세션 id가 목록에 있으면 되살리지 않는다, 앞부분으로 찾기·여럿이면 오류, 비우기(하나·전부), 쪽지 없는 옛 항목 ---
+"$BIN" stop > /dev/null 2>&1 || true
+STATE_BEFORE_TR="$PORCHR_STATE_DIR" SOCKET_BEFORE_TR="$PORCHR_SOCKET" CONFIG_BEFORE_TR="$PORCHR_CONFIG"
+export PORCHR_SOCKET="$TMP/core-tr.sock" PORCHR_STATE_DIR="$TMP/state-tr" PORCHR_CONFIG="$TMP/config-tr.toml"
+printf "$KO" > "$PORCHR_CONFIG"
+mkdir -p "$TMP/tr-work"
+TRASH="$PORCHR_STATE_DIR/trash"
+TM="$("$BIN" new --cwd "$TMP/tr-work")"
+TS="$("$BIN" new --cwd "$TMP/tr-work" --parent "$TM")"
+TO="$("$BIN" new --cwd "$TMP/tr-work")"
+"$BIN" prompt "$TM" "휴지통시험말 하나" --wait > /dev/null
+"$BIN" rename "$TM" 휴지통 main > /dev/null
+"$BIN" rm "$TO" > /dev/null
+sleep 0.05
+"$BIN" rm "$TM" > /dev/null
+[ -d "$TRASH/$TM" ] && [ -d "$TRASH/$TS" ] && [ -d "$TRASH/$TO" ] || fail "지운 세션은 휴지통에: $(ls "$TRASH")"
+grep -q "$TM" <<<"$("$BIN" ls)" && fail "지운 세션은 목록에 없다"
+grep -q "${TM:0:8}" <<<"$("$BIN" search 휴지통시험말 2>&1)" && fail "지운 세션은 찾지 않는다"
+TL="$("$BIN" trash)"
+python3 -I - "$("$BIN" trash --json)" "$TM" "$TS" "$TO" <<'PY' || fail "porchr trash --json: $TL"
+import json, sys
+r, m, s, o = json.loads(sys.argv[1]), *sys.argv[2:]
+e = {x["entry"]: x for x in r["entries"]}
+assert set(e) == {m, s, o}, e
+assert e[m]["title"] == "휴지통 main" and e[m]["cwd"].endswith("/tr-work") and e[m]["agent"] == "claude", e[m]
+assert e[s]["parentSessionId"] == m and e[m]["bytes"] > 0, e[s]
+assert all(x["deletedTs"] > 0 for x in e.values()), e
+order = [x["entry"] for x in r["entries"]]
+assert order.index(o) == 2, order  # 먼저 지운 것이 뒤
+assert r["totalBytes"] == sum(x["bytes"] for x in e.values()), r
+PY
+grep -q "^$TM  ..-.. ..:..  .*/tr-work  \"휴지통 main\"$" <<<"$TL" || fail "porchr trash 한 줄: $TL"
+grep -q "^$TS  .* 부모=${TM:0:8}" <<<"$TL" || fail "sub는 부모: $TL"
+grep -q "^휴지통: 3개, .* ($TRASH)$" <<<"$TL" || fail "전체 줄: $TL"
+pass "porchr trash: 지운 때 최근 것부터, 크기·이름·폴더·부모, 전체 크기 (--json은 trash.list 그대로)"
+
+# 코어를 켠 채 되살리기: sub 먼저 되살리면 부모가 없어 main으로, main은 목록·기록·검색·이어 가기
+TR="$("$BIN" trash restore "${TS:0:8}")"
+[ "$TR" = "되살림: $TS (부모 ${TM:0:8}가 목록에 없어 main으로)" ] || fail "부모가 없는 sub를 되살리면 main으로: $TR"
+TR="$("$BIN" trash restore "$TM")"; [ "$TR" = "되살림: $TM" ] || fail "되살림: $TR"
+LS="$("$BIN" ls)"
+grep "$TM" <<<"$LS" | grep -q '"휴지통 main"$' || fail "되살린 세션이 목록에 이름과 함께: $LS"
+grep "$TS" <<<"$LS" | grep -q "부모=" && fail "먼저 되살린 sub는 main이다: $LS"
+[ -d "$PORCHR_STATE_DIR/sessions/$TM" ] && [ ! -e "$PORCHR_STATE_DIR/sessions/$TM/deleted.json" ] && [ ! -e "$TRASH/$TM" ] || fail "세션 폴더가 sessions/로, 쪽지는 지운다"
+grep -q "휴지통시험말" <<<"$("$BIN" events "$TM" --text)" || fail "되살린 세션의 기록"
+wait_for 'grep -q "^..-.. ..:..  ${TM:0:8}:" <<<"$("$BIN" search 휴지통시험말 2>&1)"' || fail "되살린 세션을 찾는다: $("$BIN" search 휴지통시험말 2>&1)"
+"$BIN" prompt "$TM" "다시 왔어" --wait > "$TMP/tr-again.txt" || fail "되살린 세션에 질문: $(cat "$TMP/tr-again.txt")"
+code=0; "$BIN" trash restore "$TM" > /dev/null 2> "$TMP/tr-err.txt" || code=$?
+[ "$code" = 1 ] && grep -q "휴지통에 그런 항목이 없다: $TM" "$TMP/tr-err.txt" || fail "이미 되살린 항목: $(cat "$TMP/tr-err.txt")"
+"$BIN" stop > /dev/null
+grep "$TM" <<<"$("$BIN" ls)" | grep -q exited || fail "되살린 세션은 다음 코어에도 있다"
+pass "코어를 켠 채 되살리기: 목록·기록·검색·이어 가기, 부모가 없으면 main으로, 다음 코어에도 남는다"
+
+# 같은 세션 id가 목록에 있으면 되살리지 않는다, 앞부분이 여럿이면 오류, 쪽지 없는 옛 항목, 비우기
+cp -R "$TRASH/$TO" "$TRASH/$TO-1"
+"$BIN" trash restore "$TO" > /dev/null || fail "되살리기"
+code=0; "$BIN" trash restore "$TO-1" > /dev/null 2> "$TMP/tr-err.txt" || code=$?
+[ "$code" = 1 ] && grep -q "세션 ${TO}가 이미 목록에 있다" "$TMP/tr-err.txt" || fail "같은 세션 id: $(cat "$TMP/tr-err.txt")"
+[ -d "$TRASH/$TO-1" ] || fail "되살리지 않은 항목은 그대로"
+mkdir -p "$TRASH/oldentry-abc"; printf 'x%.0s' $(seq 100) > "$TRASH/oldentry-abc/raw.jsonl"
+cp -R "$TRASH/oldentry-abc" "$TRASH/oldentry-abd"
+grep -q "^oldentry-abc  ??-?? ??:??     100 B  ?$" <<<"$("$BIN" trash)" || fail "쪽지·기록 없는 옛 항목: $("$BIN" trash)"
+code=0; "$BIN" trash empty oldentry > /dev/null 2> "$TMP/tr-err.txt" || code=$?
+[ "$code" = 1 ] && grep -q "oldentry로 시작하는 휴지통 항목이 여럿이다" "$TMP/tr-err.txt" || fail "앞부분이 여럿: $(cat "$TMP/tr-err.txt")"
+"$BIN" trash empty > /dev/null 2>&1 && fail "항목도 --all도 없으면 비우지 않는다"
+[ "$("$BIN" trash empty oldentry-abd)" = "휴지통에서 지움: 1개, 100 B" ] || fail "하나 비우기"
+[ ! -e "$TRASH/oldentry-abd" ] && [ -d "$TRASH/oldentry-abc" ] || fail "그 항목만"
+grep -q "^휴지통에서 지움: 2개, " <<<"$("$BIN" trash empty --all)" || fail "전부 비우기"
+[ "$("$BIN" trash)" = "휴지통이 비었다 ($TRASH)" ] || fail "빈 휴지통: $("$BIN" trash)"
+pass "같은 세션 id가 목록에 있으면 되살리지 않는다, 앞부분이 여럿이면 오류, 쪽지 없는 옛 항목, 비우기 (하나·--all, 둘 다 없으면 오류)"
+"$BIN" stop > /dev/null
+export PORCHR_SOCKET="$SOCKET_BEFORE_TR" PORCHR_STATE_DIR="$STATE_BEFORE_TR" PORCHR_CONFIG="$CONFIG_BEFORE_TR"
+
 E2E_PASSED=1
 echo "PASS"

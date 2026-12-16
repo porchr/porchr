@@ -76,6 +76,7 @@ mod mailbox;
 mod maintenance;
 mod rewind;
 mod spec;
+mod trash;
 mod tree;
 pub use tree::clean_title;
 pub use control::USAGE_WAIT;

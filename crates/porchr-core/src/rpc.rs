@@ -445,6 +445,20 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             to_value(hub.setup_keymap_set(p)?)
         }
         method::CORE_ON_UI_QUIT => to_value(hub.on_ui_quit(user.client.as_deref() == Some(porchr_proto::rpc::UI_CLIENT))),
+        method::TRASH_LIST => {
+            let hub = hub.clone();
+            to_value(tokio::task::spawn_blocking(move || hub.trash_list()).await.map_err(Fault::internal)?)
+        }
+        method::TRASH_RESTORE => {
+            let p: porchr_proto::rpc::TrashRef = parse(params)?;
+            let hub = hub.clone();
+            to_value(tokio::task::spawn_blocking(move || hub.trash_restore(&p.entry)).await.map_err(Fault::internal)??)
+        }
+        method::TRASH_EMPTY => {
+            let p: porchr_proto::rpc::TrashEmptyParams = parse(params)?;
+            let hub = hub.clone();
+            to_value(tokio::task::spawn_blocking(move || hub.trash_empty(&p)).await.map_err(Fault::internal)??)
+        }
         method::SHUTDOWN => {
             // 응답이 먼저 나가도록 조금 뒤에 끈다
             let hub = hub.clone();

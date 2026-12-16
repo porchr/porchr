@@ -58,7 +58,7 @@ impl Paths {
         self.state.join("sessions")
     }
 
-    /// 지운 세션 (`session.delete`). 세션 폴더를 통째로 옮겨 둔다. 되살리려면 코어를 끄고 `sessions/`로 되돌린다
+    /// 지운 세션 (`session.delete`). 세션 폴더를 통째로 옮겨 둔다. 되살리기·비우기는 코어가 (`trash.restore`·`trash.empty`, `porchr trash`)
     pub fn trash_dir(&self) -> PathBuf {
         self.state.join("trash")
     }

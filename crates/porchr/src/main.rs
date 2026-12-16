@@ -307,7 +307,16 @@ enum Cmd {
         title: Vec<String>,
     },
     // 세션을 지운다: 에이전트를 멈추고 세션 기록을 휴지통(상태 폴더의 trash/)으로 옮긴다.
-    // 되살리려면 코어를 끄고 trash/<id>를 sessions/로 되돌린다. Claude Code 자신의 기록은 건드리지 않는다
+    // 되살리기는 `porchr trash restore`. Claude Code 자신의 기록은 건드리지 않는다
+    // 휴지통: 지운 세션의 목록(이름·지운 때·크기)과 전체 크기. 하위 명령으로 되살리기·비우기
+    #[command(about = t!("help.trash").into_owned())]
+    Trash {
+        #[command(subcommand)]
+        cmd: Option<TrashCmd>,
+        // `trash.list` 결과(TrashListResult) 그대로 JSON 한 줄
+        #[arg(long, help = t!("help.trash.json").into_owned())]
+        json: bool,
+    },
     #[command(about = t!("help.rm").into_owned())]
     Rm {
         #[arg(required = true)]
@@ -402,6 +411,25 @@ enum Cmd {
     Ui {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum TrashCmd {
+    // 휴지통의 세션 하나를 되살린다 (코어를 켠 채로). 부모가 없으면 main으로
+    #[command(about = t!("help.trash.restore").into_owned())]
+    Restore {
+        // 휴지통 항목: 목록의 첫 칸(보통 세션 id) 또는 겹치지 않는 앞부분 (4글자 이상)
+        #[arg(help = t!("help.trash.entry").into_owned())]
+        entry: String,
+    },
+    // 휴지통을 비운다: 항목 하나나 --all로 전부. 되돌릴 수 없다
+    #[command(about = t!("help.trash.empty").into_owned())]
+    Empty {
+        #[arg(required_unless_present = "all", conflicts_with = "all", help = t!("help.trash.entry").into_owned())]
+        entry: Option<String>,
+        #[arg(long, help = t!("help.trash.all").into_owned())]
+        all: bool,
     },
 }
 
@@ -531,6 +559,9 @@ async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Cmd::Rm { sessions, keep_subs } => cmd_rm(&paths, sessions, keep_subs).await,
+        Cmd::Trash { cmd: None, json } => cmd_trash_list(&paths, json).await,
+        Cmd::Trash { cmd: Some(TrashCmd::Restore { entry }), .. } => cmd_trash_restore(&paths, entry).await,
+        Cmd::Trash { cmd: Some(TrashCmd::Empty { entry, all }), .. } => cmd_trash_empty(&paths, entry, all).await,
         Cmd::Search { words, here, cwd, session, kind, limit, json } => cmd_search(&paths, words, here, cwd, session, kind, limit, json).await,
         Cmd::Reindex => cmd_reindex(&paths).await,
         Cmd::Usage { json } => cmd_usage(&paths, json).await,
@@ -1077,6 +1108,52 @@ impl DeleteEnds {
             }
         }
     }
+}
+
+/// `porchr trash`: 지운 때 최근 것부터 한 줄씩 (항목 이름, 지운 때, 크기, 폴더, 이름, sub였으면 부모), 끝에 전체
+async fn cmd_trash_list(paths: &Paths, json_out: bool) -> Result<()> {
+    let mut c = Client::connect(paths, true).await?;
+    let r: porchr_proto::rpc::TrashListResult = c.call_as(method::TRASH_LIST, json!({})).await?;
+    if json_out {
+        println!("{}", serde_json::to_string(&r)?);
+        return Ok(());
+    }
+    let place = paths.trash_dir();
+    if r.entries.is_empty() {
+        println!("{}", t!("cli.trash.empty_list", path = place.display()));
+        return Ok(());
+    }
+    for e in &r.entries {
+        let when = e.deleted_ts.map(text::local_time).unwrap_or_else(|| "??-?? ??:??".into());
+        let title = e.title.as_deref().map(|t| format!("  \"{t}\"")).unwrap_or_default();
+        let parent = e.parent_session_id.as_deref().map(|p| format!(" {}", t!("cli.ls.parent", id = p.get(..8).unwrap_or(p)))).unwrap_or_default();
+        println!("{}  {when}  {:>8}  {}{parent}{title}", e.entry, text::human_bytes(e.bytes), e.cwd.as_deref().unwrap_or("?"));
+    }
+    println!("{}", t!("cli.trash.total", n = r.entries.len(), size = text::human_bytes(r.total_bytes), path = place.display()));
+    Ok(())
+}
+
+async fn cmd_trash_restore(paths: &Paths, entry: String) -> Result<()> {
+    let mut c = connect_named(paths, true).await?;
+    let r: porchr_proto::rpc::TrashRestoreResult = c.call_as(method::TRASH_RESTORE, porchr_proto::rpc::TrashRef { entry }).await?;
+    match &r.promoted_from {
+        Some(p) => println!("{}", t!("cli.trash.restored_promoted", id = r.session_id, parent = p.get(..8).unwrap_or(p))),
+        None => println!("{}", t!("cli.trash.restored", id = r.session_id)),
+    }
+    Ok(())
+}
+
+async fn cmd_trash_empty(paths: &Paths, entry: Option<String>, all: bool) -> Result<()> {
+    let mut c = connect_named(paths, true).await?;
+    let r: porchr_proto::rpc::TrashEmptyResult = c.call_as(method::TRASH_EMPTY, porchr_proto::rpc::TrashEmptyParams { entry, all }).await?;
+    println!("{}", t!("cli.trash.emptied", n = r.removed.len(), size = text::human_bytes(r.bytes)));
+    for f in &r.failed {
+        eprintln!("porchr: {}", t!("cli.trash.empty_failed", entry = f.entry, error = f.message));
+    }
+    if !r.failed.is_empty() {
+        std::process::exit(1);
+    }
+    Ok(())
 }
 
 async fn cmd_ls(paths: &Paths) -> Result<()> {

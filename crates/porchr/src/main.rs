@@ -1882,7 +1882,7 @@ mod ls_tests {
             crate::text::spec_show(&i),
             "model opus (세션 옵션) · effort high (설정 파일) · permission 넘기지 않음 (CLI 자기 설정) · 턴 끝에 보냄 · 에이전트가 알린 모델이 다르다"
         );
-        let r = porchr_proto::rpc::SpecSetResult { spec, delivery: Some(porchr_proto::SpecDelivery::TurnEnd), reported: None, permission_mode: None };
+        let r = porchr_proto::rpc::SpecSetResult { spec, delivery: Some(porchr_proto::SpecDelivery::TurnEnd), reported: None, permission_mode: None, failed: vec![] };
         assert_eq!(crate::text::spec_set_lines(&r), ["model opus (세션 옵션) · effort high (설정 파일)", "턴 끝에 보냄 · 에이전트가 알린 모델이 다르다"]);
     }
 

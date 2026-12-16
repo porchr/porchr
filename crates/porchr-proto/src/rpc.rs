@@ -110,6 +110,9 @@ pub mod method {
     /// 둔다 (목록은 기다리지 않는다: 바뀌면 `agents.changed`). 확인을 하지 않는 에이전트면 지금 값을 그대로.
     /// params: [`AgentCheckParams`], result: [`AgentStatus`] (다시 본 로그인)
     pub const AGENTS_CHECK: &str = "agents.check";
+    /// 설정 파일 `[[pinned]]`에 이름을 붙여 둔 spec들 (모델 창 맨 위 Pinned 영역). 설정 파일을 읽지 못하면 비었다. 바뀌면 `pinned.changed`.
+    /// 인자 없음, result: [`PinnedResult`]
+    pub const PINNED_GET: &str = "pinned.get";
     /// 처음 실행 창의 답과 새 세션에 넘길 권한 모드. 인자 없음, 결과 `SetupResult`
     pub const SETUP_GET: &str = "setup.get";
     /// 처음 실행 창의 답을 남긴다. 인자 `SetupSetParams`, 결과 `SetupResult`
@@ -146,6 +149,9 @@ pub mod notify {
     pub const USAGE_CHANGED: &str = "usage.changed";
     /// 한 에이전트 CLI의 상태(찾음·판·로그인)가 바뀌었다. 모든 연결에. params: [`AgentStatus`](crate::rpc::AgentStatus)
     pub const AGENTS_CHANGED: &str = "agents.changed";
+    /// 설정 파일 `[[pinned]]`가 바뀌었다 (코어는 설정 파일을 1초마다 본다. 읽지 못하게 되면 빈 목록). 모든 연결에.
+    /// params: [`PinnedResult`](crate::rpc::PinnedResult)
+    pub const PINNED_CHANGED: &str = "pinned.changed";
     /// 도는 턴의 응답 길이 (porchr#8, porchr-ui 진행 줄의 `↓ 1.2k tokens`). 그 세션을 `events.subscribe`한 연결에만 보낸다.
     /// 이벤트가 아니다: seq가 없고 기록(`events.jsonl`)에 남지 않는다 (원본 `raw.jsonl`에는 흘려 받은 줄이 다 남는다).
     /// 조각마다 오지 않고 묶어서 온다 (0.5초에 한 번까지, 그리고 블록·메시지가 끝날 때). 턴 동안 늘어나기만 하고 다음 턴은 0부터 다시 센다.
@@ -795,6 +801,20 @@ pub struct SpecSetResult {
     /// 권한 모드를 바꿨으면 그 결과 (`session.permission_mode.set`과 같다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionModeSetResult>,
+    /// 바꾸지 못한 칸과 그 까닭: 요청한 칸 가운데 일부만 됐을 때 (예: 모델·effort는 정했고 권한 모드는 CLI가 거절). 하나도 되지 않았으면
+    /// 이 결과 대신 오류로 답한다. 빈 목록이면 모두 됐다. 된 칸은 요청한 칸에서 이것을 뺀 것이다
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<SpecFailure>,
+}
+
+/// `session.spec.set`에서 바꾸지 못한 칸 하나
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SpecFailure {
+    /// `model`·`effort`·`permission_mode` (이벤트 `agent_spec`의 `failed`와 같은 이름)
+    pub field: String,
+    /// 까닭: 에이전트 CLI의 거절 글 그대로 (답이 없었거나 보내지 않았으면 porchr의 글)
+    pub error: String,
 }
 
 /// CLI가 거절한 모드 하나
@@ -1077,6 +1097,34 @@ pub struct AgentStatus {
     /// `login`은 지난번 코어가 적어 둔 값이다: 그사이 다른 곳에서 로그인했을 수 있다 (UI는 이 값만으로 주의 알림을 띄우지 않는다)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub login_checked: bool,
+}
+
+/// `pinned.get`의 결과, `pinned.changed` 알림
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PinnedResult {
+    /// 설정 파일에 적은 차례 그대로 (에이전트가 달라도 한 목록)
+    pub pinned: Vec<PinnedSpec>,
+}
+
+/// 설정 파일 `[[pinned]]` 하나: 자주 쓰는 spec에 사용자가 붙인 이름. 값은 적은 그대로다 (코어는 고를 때 `session.spec.set`처럼 본다:
+/// 그 에이전트가 받지 않는 값이면 그때 거절한다)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PinnedSpec {
+    /// 사용자가 붙인 이름
+    pub name: String,
+    /// 에이전트 이름 (`claude`). 이 에이전트의 세션에서만 고를 수 있다 (코어가 모르는 에이전트여도 목록에 있다)
+    pub agent: String,
+    /// 모델 (그 CLI가 받는 이름). 없으면 바꾸지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// effort. 없으면 바꾸지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// 권한 모드 (`session.permission_mode.set`의 `mode`와 같다). 없으면 바꾸지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
 }
 
 /// `sessions.removed` 알림

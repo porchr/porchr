@@ -66,7 +66,7 @@ impl Hub {
             return Err(Kind::AgentNoAnswer { what: "spec".into() }.into());
         };
         let by_name = by.client.clone().unwrap_or_else(|| "client".into());
-        let mut result = SpecSetResult { spec: Default::default(), delivery: None, reported: None, permission_mode: None };
+        let mut result = SpecSetResult { spec: Default::default(), delivery: None, reported: None, permission_mode: None, failed: vec![] };
         let requested = SpecValues { model: p.model.clone(), effort: p.effort.clone(), permission_mode: p.permission_mode.clone() };
         let mode_before = || s.cli_mode().or_else(|| s.permission_mode().0);
         // 모델·effort가 거절돼도 권한 모드 칸은 보낸다 (requested에 든 칸은 모두 결과 이벤트가 있게). RPC는 먼저 난 오류

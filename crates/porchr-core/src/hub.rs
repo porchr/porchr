@@ -1524,6 +1524,11 @@ impl Hub {
             }
             None => {
                 new.on(Happening::ProcessGone);
+                // 보낼 프로세스가 없다 (먼저 끝났다): 새 세션이 다음에 띄울 때 실행 인자로 넘긴다 (spec은 위에서 물려받았다). 새 세션 대화에
+                // 그렇게 남긴다 (앞 세션의 턴 끝 줄은 이어짐으로 닫힌다)
+                if let Some(p) = &pending {
+                    new.note_spec_next_launch(p);
+                }
                 None
             }
         };

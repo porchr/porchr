@@ -1152,6 +1152,11 @@ async fn cmd_spec(paths: &Paths, session: String, mut p: SpecSetParams, json_out
             println!("{line}");
         }
     }
+    // 일부만 됐다: 못 한 칸은 표준 에러에, 종료 코드는 실패 (된 칸은 위에 나왔다)
+    if !r.failed.is_empty() {
+        let list = r.failed.iter().map(|f| t!("cli.spec.failed_field", field = f.field, error = f.error).into_owned()).collect::<Vec<_>>().join("; ");
+        anyhow::bail!(t!("cli.spec.partly_failed", list = list).into_owned());
+    }
     Ok(())
 }
 

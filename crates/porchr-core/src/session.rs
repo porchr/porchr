@@ -683,6 +683,28 @@ impl Session {
         Ok(f)
     }
 
+    /// 턴 끝에 보내려던 spec 칸(`p`)을 보낼 프로세스가 없다: 다음에 띄울 때 실행 인자로 간다고 대화에 남긴다 (`requested`·`next_launch`·
+    /// by core: 열린 "턴 끝에 바뀜" 줄을 UI가 닫는다). 값은 지금 세션의 spec
+    pub(crate) fn note_spec_next_launch(&self, p: &crate::spec::PendingSpec) {
+        let f = self.spec_fields();
+        self.emit(EventBody::AgentSpec(porchr_proto::AgentSpecChanged {
+            phase: porchr_proto::SpecPhase::Requested,
+            spec: porchr_proto::SpecValues {
+                model: p.model.as_ref().and(f.model().map(String::from)),
+                effort: p.effort.as_ref().and(f.effort().map(String::from)),
+                permission_mode: None,
+            },
+            previous: None,
+            by: Some("core".into()),
+            delivery: Some(porchr_proto::SpecDelivery::NextLaunch),
+            reported: None,
+            model_differs: false,
+            effort_differs: false,
+            failed: vec![],
+            error: None,
+        }));
+    }
+
     /// 흐름의 단계로 붙인다 (없으면 뗀다). 바뀌었으면 목록에 알린다
     pub fn set_flow(&self, tag: Option<(String, u32, String)>) {
         let changed = {
@@ -2561,23 +2583,7 @@ impl AgentSink for Session {
         }
         // 대화에도 남긴다: 그 칸들은 이제 다음에 띄울 때 간다 (턴 끝에 보낸다던 requested를 UI가 닫을 수 있게)
         if let Some(p) = &dropped {
-            let f = self.spec_fields();
-            self.emit(EventBody::AgentSpec(porchr_proto::AgentSpecChanged {
-                phase: porchr_proto::SpecPhase::Requested,
-                spec: porchr_proto::SpecValues {
-                    model: p.model.as_ref().and(f.model().map(String::from)),
-                    effort: p.effort.as_ref().and(f.effort().map(String::from)),
-                    permission_mode: None,
-                },
-                previous: None,
-                by: Some("core".into()),
-                delivery: Some(porchr_proto::SpecDelivery::NextLaunch),
-                reported: None,
-                model_differs: false,
-                effort_differs: false,
-                failed: vec![],
-                error: None,
-            }));
+            self.note_spec_next_launch(p);
         }
         let had_pending = dropped.is_some();
         let was = self.state();

@@ -327,6 +327,12 @@ cli.session_not_found:
 cli.session_ambiguous:
   en: "more than one session starts with %{key}"
   ko: "%{key} 로 시작하는 세션이 여러 개다"
+cli.spec.partly_failed:
+  en: "only part of the change was made; not changed: %{list}"
+  ko: "일부만 바뀌었다. 바꾸지 못함: %{list}"
+cli.spec.failed_field:
+  en: "%{field} (%{error})"
+  ko: "%{field} (%{error})"
 cli.mode.skipped:
   en: "skipped %{mode}: %{error}"
   ko: "건너뜀 %{mode}: %{error}"

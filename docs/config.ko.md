@@ -190,8 +190,11 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 | `plugins` | 글 목록 | (키가 없으면) 처음 실행 창에서 고른 조작 플러그인, 그것도 없으면 깐 porchr-nvim | 읽을 플러그인, 차례대로. 항목은 깐 플러그인의 이름, 화면 묶음 안 조작 플러그인의 `<묶음>.<폴더>` 이름(`"porchr-code.keymap"`), 또는 경로다 (`/`가 들었거나, `~`·`.`로 시작하거나, `.lua`로 끝나면 경로): `porchr-plugin.toml`이 있는 플러그인 폴더나 `.lua` 파일. 상대 경로는 설정 파일이 있는 폴더에서 시작한다. `[]`면 이 플러그인들을 하나도 읽지 않는다 (내장 키맵. 화면 묶음과 `init.lua`는 읽는다). 목록을 적으면 porchr-nvim이 저절로 들어가지 않는다: 쓰려면 `"porchr-nvim"`도 적는다. 이 목록은 화면 묶음을 끄지 않는다 (끄는 것은 `disable`). [플러그인](#플러그인) 참고 |
 | `disable` | 글 목록 | `[]` | 읽지 않을 화면 묶음의 플러그인: `"porchr-code.theme"`는 하나를(`<묶음>.<폴더>`), `"porchr-code"`는 묶음 전체를 끈다. porchr-ui가 플러그인을 읽기 전에 알아야 해서 Lua가 아니라 설정 파일에 둔다 |
 | `notify` | `"bell"`, `"osc9"`, `"osc777"`, `"off"` | `"bell"` | 새 권한 요청·질문·계획 승인과 턴 끝을 porchr-ui가 알리는 법 (언제·어떤 글로 알릴지는 화면 묶음 porchr-code의 notify 플러그인이 정하고 porchr-ui는 이 방법으로 내보낸다: `porchr.desktop_notify`. 그 플러그인이 없으면 알림이 없다). `bell`은 터미널 벨이다 (tmux는 창 목록에 표시한다). `osc9`(Ghostty, iTerm2 …)·`osc777`(Ghostty, rxvt 계열)은 터미널에 데스크톱 알림을 부탁한다. tmux 안에서는 `set -g allow-passthrough on`이 있어야 한다 |
-| `notify_scope` | `"this"`, `"all"` | `"this"` | `this`: 이 porchr-ui가 보는 세션만. `all`: 모든 세션 (답 대기·턴 끝은 porchr-code notify 플러그인이 이 값을 따른다. 다른 세션의 답 대기는 어느 쪽이든 porchr-ui 알림 창에 뜬다) |
-| `notify_turn_end` | bool | `true` | `false`면 턴 끝은 알리지 않는다. 보는 세션에서 사용자가 멈춘 턴은 알리지 않는다. 다른 세션(`notify_scope = "all"`)은 세션이 턴 중에서 쉼으로 바뀔 때가 턴 끝이다. 턴 끝 알림을 내는 porchr-code notify 플러그인이 따른다 (`porchr.state().notify`로 읽는다: 그 플러그인을 끄면 턴 끝은 알리지 않는다) |
+| `notify_scope` | `"this"`, `"all"` | `"this"` | `this`: 이 porchr-ui가 보는 세션만 (턴이 끝날 때 지금 window의 세션). `all`: 모든 세션. 아래 종류 모두에 걸린다: `all`이면 porchr-code notify 플러그인이 다른 세션의 답 대기와 거기서 사용자가 연 턴의 끝도 알리지만, 다른 세션이 연 턴(sub의 턴)은 `notify_message_turn_end`를 켜야 알린다. 다른 세션의 답 대기는 어느 쪽이든 porchr-ui 알림 창에 뜬다 |
+| `notify_wait` | bool | `true` | 새로 생긴 답 대기: 권한 요청·질문·계획 승인·잡아 둔 글 |
+| `notify_turn_end` | bool | `true` | 사용자가 보낸 글로 연 턴의 끝: porchr-ui·`porchr prompt`·`porchr send`로 보낸 글 (사용량 한도 뒤 porchr가 이어 간 턴은 멈춘 그 턴으로 본다). 에이전트가 스스로 연 턴(백그라운드 작업이 끝났을 때 등), 다른 세션이 연 턴, 흐름 넘기기로 연 턴은 아니다. 턴이 잘 끝났을 때 백그라운드 작업(백그라운드 명령·서브에이전트)이 남아 있으면 기다렸다가 세션이 턴 밖이고 남은 작업이 없을 때 한 번 알린다 (오류로 끝났거나 에이전트가 턴 도중에 끝난 턴은 바로 알린다). 사용자가 멈춘 턴과 이 porchr-ui에서 에이전트 프로세스를 닫아 끝난 턴은 알리지 않는다 |
+| `notify_message_turn_end` | bool | `false` | 다른 porchr 세션이 보낸 글로 연 턴의 끝: main 세션이 띄운 sub의 턴, sub의 끝 보고로 연 main의 턴 |
+| `notify_flow_turn_end` | bool | `false` | 흐름 넘기기로 연 턴의 끝 (다음 단계의 첫 턴) |
 | `input` | `"show"`, `"hide"` | `"show"` | 켤 때 입력창을 보일지. `porchr ui --input show\|hide`가 먼저다. 숨긴 입력창은 `input.toggle`(porchr-nvim `<leader>ui`, normal 조작 `Ctrl+X I`)로 다시 띄운다 |
 | `theme` | 글 | (키가 없으면) `porchr.opt.theme`. porchr-code가 `"terminal"`로 놓는다 | 테마 이름. [테마](#테마) 참고 |
 | `icons` | 글 (아이콘 세트 이름) | (키가 없으면) `porchr.opt.icons`, 그것도 없으면 `"plain"` | `plain`은 porchr-ui에 있다. `nerd`(세션 상태, 트리 폴더, 도구, 블록 머리표, 상태 줄에 Nerd Font 글리프)는 porchr-code의 `theme` 플러그인이 가져온다. 글꼴은 터미널이 정한다. 어느 플러그인도 정하지 않은 세트 이름이면 알리고 `plain`으로 돈다 |
@@ -570,7 +573,11 @@ plugins = ["porchr-nvim"]
 notify = "osc9"
 # 보는 세션만이 아니라 모든 세션
 notify_scope = "all"
+# 무엇을 알리나: 답 대기와 사용자가 연 턴의 끝(기본값), sub·흐름 단계의 턴 끝도
+notify_wait = true
 notify_turn_end = true
+notify_message_turn_end = false
+notify_flow_turn_end = false
 input = "show"
 theme = "catppuccin-mocha"
 # Nerd Font가 있는 터미널에서만

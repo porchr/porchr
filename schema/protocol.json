@@ -3538,6 +3538,29 @@
             }
           ],
           "description": "아직 권한 모드를 정하지 않은 세션(띄운 적이 없고 `permissionMode`가 없다)을 지금 처음 띄우면 넘길 모드와 그 값을 정한 곳:\n설정 파일(`[claude] default_permission_mode`) → 처음 실행 답, sub는 부모가 정한 모드가 있으면 그것. 화면이 대화 전에도 띄울 때의\n모드를 보이게 한다. 정한 세션(`permissionMode`가 있다), 넘기지 않을 세션(CLI 자기 설정), 띄운 적이 있는 세션은 없다. 설정 파일이나\n처음 실행 답이 바뀌면 다시 알린다. 옛 코어는 보내지 않는다"
+        },
+        "turn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "지금 턴(턴 중이면) 또는 이 코어에서 마지막으로 열린 턴: 누가 열었나와, 끝났으면 어떻게 끝났나. 화면은 턴이 끝난 때(턴 중 → 쉼·끝남)의\n이 값으로 알릴지 가른다 (사용자가 보낸 글로 연 턴만 등). 턴이 끝나 쉼·끝남을 알리는 `sessions.changed`에는 그 턴의 끝이 이미 들어 있다.\n이 코어에서 턴이 열린 적이 없으면 없다 (코어가 다시 뜬 뒤 아직 턴이 없다). 옛 코어는 보내지 않는다"
+        },
+        "backgroundTaskCount": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "지금 도는 백그라운드 작업 수: 에이전트가 알린 목록(`session_state.backgroundTasks`, 백그라운드 명령·하위 에이전트)의 길이. 턴이 끝나도\n남을 수 있다 (쉬지만 안에서 일이 남은 세션). 프로세스가 없으면(끝남) 0. 바뀌면 다시 알린다. 0이면 없다. 옛 코어는 보내지 않는다"
+        },
+        "compactions": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "이 porchr 세션에서 대화 맥락이 압축된 횟수 (사용자의 `/compact`와 자동 압축 모두. Claude: `system/compact_boundary` 줄 수). 이어받은\n앞 대화의 압축은 들지 않는다. 0이면 없다. 옛 코어는 보내지 않는다"
         }
       },
       "required": [
@@ -3717,6 +3740,67 @@
         "origin"
       ],
       "description": "넘길 모드와 그 값을 정한 곳"
+    },
+    "TurnInfo": {
+      "type": "object",
+      "properties": {
+        "opener": {
+          "$ref": "#/$defs/TurnOpener",
+          "description": "이 턴을 연 것. 사용량 한도로 멈춘 턴을 porchr가 한도가 풀린 뒤 이어 간 턴(`auto_continue`)은 멈춘 턴을 연 것 그대로다"
+        },
+        "fromSessionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "턴을 연 글을 보낸 porchr 세션 (`opener`가 `session`·`flow`일 때. 글 여럿을 한 턴에 묶었으면 첫 글을 보낸 세션)"
+        },
+        "stopReason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "끝난 턴이면 그 끝 까닭 (`turn_ended.stopReason`). 도는 중이면 없다. 턴 끝 없이 쉼·끝남이 됐으면(턴을 연 글을 에이전트에 보내지 못했다:\n보낸 쪽은 오류를 받는다. porchr가 나중에 전한 글이면 세션 기록에 오류) 없다"
+        },
+        "isError": {
+          "type": "boolean",
+          "description": "끝난 턴이 오류로 끝났다 (`turn_ended.isError`)"
+        }
+      },
+      "required": [
+        "opener"
+      ],
+      "description": "턴 하나를 누가 열었나와 어떻게 끝났나 ([`SessionInfo::turn`])"
+    },
+    "TurnOpener": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "user",
+          "description": "사용자가 보낸 글 (`session.prompt`: porchr-ui·`porchr prompt`, 사용자가 우편함에 넣은 글: `porchr send`·턴 중에 쌓은 글)"
+        },
+        {
+          "type": "string",
+          "const": "session",
+          "description": "다른 porchr 세션이 보낸 글 (세션 우편함: `session_send`, `session_spawn`의 첫 글, sub의 끝 보고)"
+        },
+        {
+          "type": "string",
+          "const": "flow",
+          "description": "흐름의 앞 단계 보고 (흐름 넘기기: 다음 단계의 첫 글)"
+        },
+        {
+          "type": "string",
+          "const": "agent",
+          "description": "에이전트가 스스로 열었다 (백그라운드 작업이 끝났다는 알림을 받았을 때 등)"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다"
+        }
+      ],
+      "description": "턴을 연 것 ([`TurnInfo::opener`])"
     },
     "RpcError": {
       "type": "object",

@@ -252,9 +252,25 @@ pub struct SessionMeta {
     /// 빠지니 (그 코어가 돌린 턴은 `tokens`에 없다) 다음에 다시 센다
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tokens_filled: bool,
+    /// 이 세션에서 대화 맥락이 압축된 횟수 (`SessionInfo.compactions`): 에이전트 CLI의 압축 줄(Claude `system/compact_boundary`)을 남길 때마다
+    /// 하나씩 더한다. 0이면 없다
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub compactions: u32,
+    /// `compactions`에 센 마지막 압축 줄 이벤트의 seq. 코어가 다시 뜰 때 마지막 턴에서 이 뒤의 압축 줄(세고 이 파일을 쓰기 전에 꺼졌다)을
+    /// 마저 센다. 0이면 아직 센 것이 없다
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub compactions_seq: u64,
+    /// `compactions`를 다 셌다. 이 칸이 생기기 전(2026-12-16) 세션은 없다(`false`): 코어가 열 때 그 세션의 이벤트(`events.jsonl`)에서
+    /// 압축 줄을 한 번 세어 채우고 `true`로 쓴다. 새 세션은 처음부터 `true`다. 이 칸을 모르는 옛 코어가 다시 쓰면 빠지니 다음에 다시 센다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compactions_filled: bool,
 }
 
 fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
+fn is_zero_u32(n: &u32) -> bool {
     *n == 0
 }
 

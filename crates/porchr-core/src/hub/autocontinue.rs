@@ -24,7 +24,7 @@ use crate::adapter::{Author, UsageLimitHit};
 use crate::log::now_ms;
 use crate::session::Session;
 use porchr_proto::store::InputBy;
-use porchr_proto::{AutoContinue, AutoContinueState, AutoContinueStop, EventBody};
+use porchr_proto::{AutoContinue, AutoContinueState, AutoContinueStop, EventBody, TurnOpener};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -56,6 +56,8 @@ struct Wait {
     id: u64,
     /// 한도로 끝난 턴이 부모(이 sub를 띄운 세션)의 글로 연 턴이었으면 그 부모: 이어 간 턴이 끝나면 다시 보고한다
     report_to: Option<String>,
+    /// 한도로 끝난 턴을 연 것과 그 글을 보낸 세션: 이어 간 턴도 그것으로 연다 (`SessionInfo.turn.opener`)
+    opener: (TurnOpener, Option<String>),
     resets_at: u64,
     limit_type: Option<String>,
     continue_at: u64,
@@ -114,8 +116,8 @@ pub(crate) enum AgentTurnEnd {
 
 impl Hub {
     /// 턴 끝 뒤 (우편함 글을 전한 뒤): 그 턴이 사용량 한도로 끝났으면 기다리기를 시작한다 ([`crate::route::ProcessSink`]가 부른다).
-    /// `report_to`: 그 턴의 끝 보고를 받은 부모 (이어 간 턴이 끝나면 다시 보고한다)
-    pub(crate) fn auto_continue_after_turn(self: &Arc<Self>, s: &Arc<Session>, hit: UsageLimitHit, report_to: Option<String>) {
+    /// `report_to`: 그 턴의 끝 보고를 받은 부모 (이어 간 턴이 끝나면 다시 보고한다). `opener`: 그 턴을 연 것 (이어 간 턴도 그것으로 연다)
+    pub(crate) fn auto_continue_after_turn(self: &Arc<Self>, s: &Arc<Session>, hit: UsageLimitHit, report_to: Option<String>, opener: (TurnOpener, Option<String>)) {
         // 새 기다리기를 걸지 않을 때도 에이전트가 스스로 연 턴 동안 멈춰 둔 앞 기다리기는 닫는다 (남으면 깨울 스레드 없이 남거나 뒤에 이어 간다)
         let drop_old = |reason: AutoContinueStop| {
             if let Some(ev) = take_waiting(&s.auto, reason) {
@@ -142,9 +144,16 @@ impl Hub {
         let resets_ms = hit.resets_at.saturating_mul(1000);
         let (evs, wait) = {
             let mut st = s.auto.lock().unwrap();
+            // 앞 기다리기를 에이전트가 스스로 연 턴 동안 멈춰 뒀는데 그 턴도 한도로 끝났다: 하던 일은 앞 기다리기의 것이다. 이어 간 턴이
+            // 그 턴을 연 것·끝 보고를 받을 부모를 잃지 않게 앞 기다리기에서 물려받는다
+            let (report_to, opener) = match &st.waiting {
+                Some(old) if old.paused && opener.0 == TurnOpener::Agent => (report_to.or_else(|| old.report_to.clone()), old.opener.clone()),
+                _ => (report_to, opener),
+            };
             let w = Wait {
                 id: NEXT_WAIT.fetch_add(1, Ordering::SeqCst),
                 report_to,
+                opener,
                 resets_at: hit.resets_at,
                 limit_type: hit.limit_type,
                 continue_at: resets_ms.max(now) + delay_ms(),
@@ -327,7 +336,7 @@ impl Hub {
         }
         s.auto.lock().unwrap().sent = w.attempt;
         plog!("{}", t!("auto.continued", id = s.id, n = w.attempt));
-        s.begin_auto_turn(AutoContinue { attempt: Some(w.attempt), text: Some(w.text.clone()), ..event(AutoContinueState::Continued, &w) }, w.report_to.clone());
+        s.begin_auto_turn(AutoContinue { attempt: Some(w.attempt), text: Some(w.text.clone()), ..event(AutoContinueState::Continued, &w) }, w.report_to.clone(), w.opener.clone());
         if let Err(e) = self.send_prompt(s, &w.text, &Author::porchr()) {
             s.emit(stopped(&w, AutoContinueStop::Failed));
             s.emit(EventBody::error(t!("auto.failed", error = e.record_text()).into_owned()));

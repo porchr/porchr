@@ -30,6 +30,8 @@
 #   usage    rate_limit_event → 구독 사용량 (porchr usage)
 #   rewind   멈춘 턴 되감기: 되돌림 uuid로 rewind_conversation, turn_rewound, 다음 턴이 그 글을 모른다 (닫고 이어 띄운 뒤에도),
 #            export_conversation은 되감은 갈래만, 첫 글을 되감은 대화의 목록 첫 글
+#   bg       백그라운드 작업: 턴이 끝나도 세션 목록의 backgroundTaskCount가 남고(그 턴은 사용자가 연 턴, 끝 까닭이 있다), 작업이 끝나면
+#            0으로 쉰다. 작업 끝 알림을 받아 claude가 스스로 연 턴이 있으면 그 턴은 agent
 #   peer     다른 Claude 세션이 SendMessage로 보낸 글: 되돌림 origin.kind = "peer", command_lifecycle. PORCHR_REAL_PEER=1일 때만 (보내는
 #            claude가 이 컴퓨터의 Claude 세션 목록을 보고 이름으로 고른다: 사용자의 다른 세션이 그 목록에 있다)
 #
@@ -37,7 +39,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${PORCHR_BIN:-$ROOT/target/debug/porchr}"
-ALL_SCENES=(spec mode title files history usage rewind peer)
+ALL_SCENES=(spec mode title files history usage rewind bg peer)
 SCENES=("$@")
 [ ${#SCENES[@]} = 0 ] && SCENES=("${ALL_SCENES[@]}")
 for s in "${SCENES[@]}"; do
@@ -777,6 +779,23 @@ scene_usage() {
   expect "턴마다 rate_limit_event → rate_limit 이벤트 (창 이름과 풀리는 때)" 'len(j) >= 1 and all(isinstance(r.get("windows"), list) and r["windows"] for r in j)' "$(rc payloads "$S" rate_limit)"
   U="$("$BIN" usage --json)"
   expect "porchr usage: claude의 값 (출처 event·get_usage)" 'any(a.get("agent") == "claude" and a.get("source") in ("event", "get_usage") for a in j.get("agents", []))' "$U"
+}
+
+# ── bg ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+scene_bg() {
+  local D S I
+  D="$(scene_dir bg)"
+  S="$("$BIN" new --cwd "$D" --permission-mode bypassPermissions)" || { bad "porchr new"; return; }
+  ask "$S" "Use the Bash tool with run_in_background set to true to run exactly this command: sleep 15. Do not wait for it and do not check on it. Then reply with exactly one word: started" > /dev/null
+  I="$(rc info "$S")"
+  expect "턴이 끝나도 백그라운드 작업이 남는다 (backgroundTaskCount ≥ 1, 사용자가 연 턴의 끝 까닭)" 'j.get("state") == "idle" and j.get("backgroundTaskCount", 0) >= 1 and (j.get("turn") or {}).get("opener") == "user" and (j.get("turn") or {}).get("stopReason")' "$I"
+  wait_for 400 '[ "$(rc info "$S" | python3 -I -c "import json,sys; j=json.load(sys.stdin); print(j.get(\"backgroundTaskCount\", 0) == 0 and j[\"state\"] == \"idle\")")" = True ]' \
+    && ok "작업이 끝나면 0으로 쉰다" || bad "작업이 끝나도 0으로 쉬지 않는다: $(rc info "$S")"
+  local TURNS; TURNS="$(rc payloads "$S" turn_ended | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)))')"
+  note "턴 끝 ${TURNS}개, 마지막 턴: $(rc info "$S" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("turn"))')"
+  if [ "$TURNS" -ge 2 ]; then
+    expect "작업 끝 알림으로 claude가 스스로 연 턴은 agent" '(j.get("turn") or {}).get("opener") == "agent"' "$(rc info "$S")"
+  fi
 }
 
 # ── rewind ───────────────────────────────────────────────────────────────────────────────────────────────────────────

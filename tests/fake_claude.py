@@ -45,7 +45,8 @@
   그 뒤 첫 턴 앞에 PORCHR_FAKE_MCP_CALLS_AFTER_CLEAR(모양은 PORCHR_FAKE_MCP_CALLS와 같다)를 부른다
 - 세션마다 다른 턴 (세션 우편함): PORCHR_FAKE_SCRIPT_DIR가 있으면 user 메시지마다 `<폴더 이름>.<n>.json`
   (n = 이 프로세스가 받은 user 메시지 차례, 0부터)을 찾는다. 있으면 녹화의 턴 대신 그 각본으로 한 턴:
-  `{"calls": [MCP 호출 …], "sleep": 초, "reply": "마지막 글"}`. 호출 인자의 "$spawned"는 앞 session_spawn이 띄운 세션 id.
+  `{"calls": [MCP 호출 …], "sleep": 초, "lines": [그대로 낼 줄 …], "reply": "마지막 글"}`. 호출 인자의 "$spawned"는 앞 session_spawn이 띄운 세션 id.
+  "lines"는 도구 호출·기다림 뒤 마지막 글 앞에 그대로 내는 출력 줄 (`session_id`가 없으면 넣는다: 압축 줄 등).
   같은 폴더에 프로세스가 여럿 뜨면(흐름의 단계마다 새 main) `<폴더 이름>.g<k>.<n>.json`을 먼저 찾는다
   (k = 그 폴더에서 이 프로세스가 몇째로 떴나, 0부터. 각본 폴더의 `<폴더 이름>.proc.<k>` 파일로 센다)
 - PORCHR_FAKE_PROMPT_LOG: 받은 user 메시지를 `{"cwd": 폴더 이름, "text": 글}`로 남긴다 (porchr가 전한 글 그대로인지). 그림이 든 질문
@@ -62,7 +63,7 @@
   "once_file": 경로, "exit": true}`)가 있으면 처음 n번의 user 메시지를 사용량 한도로 끝낸다 (2026-11-11 실제
   porchr 세션(2.1.322) 모양): 되돌림 → `rate_limit_event` rejected(`resetsAt` = 지금 + resets_in) → 한도 오류의 합성 assistant 메시지 →
   오류 result. 녹화의 턴은 쓰지 않는다. once_file이 있으면 그 파일이 없을 때만 한도로 끝내고 끝낸 뒤 만든다 (다시 뜬 프로세스는 한도가
-  없다), exit면 한도 턴 뒤 프로세스를 끝낸다. self_turn(`{"num_turns": n, "delay": 초, "sleep": 초, "reply": 글}`)이면 한도 턴 뒤
+  없다), exit면 한도 턴 뒤 프로세스를 끝낸다. self_turn(`{"num_turns": n, "delay": 초, "sleep": 초, "reply": 글, "limited": 한도 설정}`)이면 한도 턴 뒤
   에이전트가 스스로 한 턴을 연다 ([`self_turn`], porchr#45)
 - 제어 요청 넷 (Claude Code 2.1.323 모양): 턴 밖에서도 턴 도중에도 답한다. 받은 제어 요청은 PORCHR_FAKE_CONTROL_LOG에
   `{"cwd", "session", "subtype", "request"}`로 남긴다
@@ -411,8 +412,9 @@ def usage_event():
 
 
 def limit_turn(m, cfg):
-    """사용량 한도로 끝나는 턴 (Claude Code 2.1.322가 5시간 한도에 걸린 모양을 줄인 것)"""
-    echo_user(m)
+    """사용량 한도로 끝나는 턴 (Claude Code 2.1.322가 5시간 한도에 걸린 모양을 줄인 것). m이 None이면 되돌림 없이 (스스로 연 턴)"""
+    if m is not None:
+        echo_user(m)
     resets = int(time.time()) + int(cfg.get("resets_in", 0))
     info = {"status": "rejected", "resetsAt": resets, "rateLimitType": cfg.get("type", "five_hour"), "overageStatus": "rejected", "isUsingOverage": False}
     out({"type": "rate_limit_event", "rate_limit_info": {**info, "unifiedWindows": {"five_hour": {"utilization": 1, "resetsAt": resets, "status": "rejected"}}},
@@ -430,13 +432,17 @@ def limit_turn(m, cfg):
 def self_turn(cfg):
     """한도 턴 뒤 에이전트가 스스로 연 턴 (porchr#45, 2026-12-09 실제 porchr 세션(2.1.335) 모양을 줄인 것): 백그라운드 하위 에이전트의
     출력(`parent_tool_use_id`)이 턴 밖에 와서 턴이 열리고 → 작업 끝 알림 → result. num_turns가 0이면 본 에이전트는 모델을 부르지 않고
-    오류 없이 끝난다 (그 턴의 글 없음), 1 이상이면 본 에이전트가 답을 낸다"""
+    오류 없이 끝난다 (그 턴의 글 없음), 1 이상이면 본 에이전트가 답을 낸다. limited(한도 설정, `resets_in` 등)가 있으면 작업 끝 알림 뒤
+    본 에이전트의 모델 호출도 사용량 한도로 끝난다"""
     time.sleep(cfg.get("delay", 0.3))
     out({"type": "assistant", "message": {"id": str(uuid.uuid4()), "role": "assistant", "model": ANSWER_MODEL, "content": [{"type": "text", "text": "백그라운드 하위 에이전트의 글"}]},
          "parent_tool_use_id": "toolu_fake_bg", "session_id": "fake"})
     out({"type": "system", "subtype": "task_notification", "task_id": "fake-bg", "status": "failed", "summary": "Agent terminated early (fake)",
          "session_id": "fake", "uuid": str(uuid.uuid4())})
     time.sleep(cfg.get("sleep", 0))
+    if cfg.get("limited") is not None:
+        limit_turn(None, cfg["limited"])
+        return
     n = cfg.get("num_turns", 0)
     reply = ""
     if n:
@@ -1089,6 +1095,8 @@ def play_script(servers, n, script):
     """각본의 한 턴: 도구 호출 → 기다림 → 마지막 글 → result"""
     call_tools(servers, 200 + n, script.get("calls", []))
     time.sleep(float(script.get("sleep", 0)))
+    for line in script.get("lines", []):
+        out({**line, "session_id": line.get("session_id", "fake")})
     reply = script.get("reply", "")
     if reply:
         out({"type": "assistant", "message": {"id": f"msg_script_{n}", "role": "assistant", "model": ANSWER_MODEL,

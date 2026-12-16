@@ -9,7 +9,7 @@ use crate::store::{self, EventLog, EventReader, JsonlEventLog, SessionMeta};
 use anyhow::Result;
 use porchr_proto::{
     AgentLaunch, ContentChunk, Decision, ElicitationAction, ElicitationRequest, ElicitationResolved, Event, EventBody, PermissionRequest,
-    PermissionResolved, RateLimit, SessionInfo, SessionState, SessionStatePatch, TitleSource, TurnEnded,
+    PermissionResolved, RateLimit, SessionInfo, SessionState, SessionStatePatch, TitleSource, TurnEnded, TurnOpener,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -206,6 +206,12 @@ struct Appended {
     state_changed: bool,
     mode_changed: bool,
     tokens_changed: bool,
+    /// 세션 목록에 보이는 값이 바뀌었다 (백그라운드 작업 수, 압축 횟수): 상태가 바뀌지 않았어도 목록에 알린다
+    listed_changed: bool,
+    /// 압축 횟수가 늘었다: 메타에 쓴다
+    compactions_changed: bool,
+    /// 목록에 알릴 세션 정보: 바꾼 잠금 안에서 뜬 것
+    listed: Option<Box<SessionInfo>>,
 }
 
 /// 지금 프로세스와 세션 이름 맞추기
@@ -317,6 +323,9 @@ struct Inner {
     /// 맞대기 결과 (`SessionInfo.spec.modelDiffers`·`effortDiffers`)
     model_differs: bool,
     effort_differs: bool,
+    /// 지금 턴 또는 이 코어에서 마지막으로 열린 턴: 누가 열었나, 끝났으면 어떻게 (`SessionInfo.turn`). 상태와 같은 잠금에 둔다: 턴이 끝나
+    /// 쉼을 알리는 목록에 그 턴의 끝이 들게
+    turn: Option<porchr_proto::TurnInfo>,
 }
 
 /// 에이전트가 알린 모델·effort (`effort`: 그 칸을 알리지 않았으면 None, effort가 없다고 알렸으면 Some(None))
@@ -375,6 +384,13 @@ impl Session {
                 }
             }
         }
+        // 압축 횟수: 센 뒤 session.json을 쓰기 전에 꺼졌으면 마지막 턴에서 그 뒤의 압축 줄을 마저 센다 (압축은 턴 안에서 난다).
+        // 다 세지 않은 세션은 코어가 이벤트에서 채운 뒤에 연다 (`Hub::load`)
+        if started && meta.compactions_filled && crate::compactions::catch_up(&mut meta, &last_turn) {
+            if let Err(e) = store::write_meta(&dir, &meta) {
+                plog!("{}", t!("session.meta_save_failed", id = meta.session_id, error = format!("{e:#}")));
+            }
+        }
         // 마지막 활동 시각: 마지막 턴부터 (띄운 적 없는 세션은 이벤트가 적어 다 읽는다). 이름 바꾸기는 빼고 본다
         let updated_ts = if started {
             last_activity(&last_turn, file_ts, meta.created_ts)
@@ -405,6 +421,7 @@ impl Session {
                 reported: None,
                 model_differs: false,
                 effort_differs: false,
+                turn: None,
             }),
             reader,
             process: Mutex::new(None),
@@ -523,8 +540,13 @@ impl Session {
 
     pub fn info(&self) -> SessionInfo {
         let flow = self.flow.lock().unwrap().clone();
-        let step = flow.as_ref().map(|f| f.1);
         let g = self.inner.lock().unwrap();
+        self.info_of(&g, flow)
+    }
+
+    /// [`Self::info`]: `inner`를 쥔 채 (흐름 칸은 그 전에 읽은 것)
+    fn info_of(&self, g: &Inner, flow: Option<(String, u32, String)>) -> SessionInfo {
+        let step = flow.as_ref().map(|f| f.1);
         let (title, title_source) = shown_title(&g.meta);
         SessionInfo {
             session_id: self.id.clone(),
@@ -557,6 +579,9 @@ impl Session {
             tokens: g.meta.tokens.clone(),
             spec: self.agent_spec_of(&g, step),
             launch_permission_mode: self.launch_permission_mode_of(&g, step),
+            turn: g.turn.clone(),
+            background_task_count: background_task_count(&g),
+            compactions: g.meta.compactions,
         }
     }
 
@@ -733,10 +758,26 @@ impl Session {
         self.notify_changed();
     }
 
-    fn notify_changed(&self) {
+    pub(crate) fn notify_changed(&self) {
+        // 보내는 잠금 안에서 뜬다: 어느 스레드가 늦게 보내든 마지막 알림이 지금 값이다
         let removed = self.removed.lock().unwrap();
         if !*removed {
             let _ = self.changes_tx.send(SessionChange::Updated(Box::new(self.info())));
+        }
+    }
+
+    /// 바꾼 잠금 안에서 뜬 세션 정보(`snapshot`)를 목록에 알린다 (지운 세션이면 알리지 않는다). 그사이 다른 스레드가 값을 바꿨으면(다음
+    /// 턴을 열었다 등) 지금 값을 한 번 더 보낸다: 바뀜(쉼 = 턴 끝)도 빠지지 않고, 마지막 알림은 지금 값이다 ([`Self::notify_changed`]와 같다)
+    fn send_changed(&self, snapshot: Box<SessionInfo>) {
+        let removed = self.removed.lock().unwrap();
+        if *removed {
+            return;
+        }
+        let now = self.info();
+        let stale = now != *snapshot;
+        let _ = self.changes_tx.send(SessionChange::Updated(snapshot));
+        if stale {
+            let _ = self.changes_tx.send(SessionChange::Updated(Box::new(now)));
         }
     }
 
@@ -1151,6 +1192,12 @@ impl Session {
     /// 목록에 넣지 못하고 버리는 세션 (`/clear`로 가르다 그만둔 새 세션): 뒤늦은 알림·저장을 하지 않는다
     pub fn mark_removed(&self) {
         *self.removed.lock().unwrap() = true;
+    }
+
+    /// 이 세션의 프로세스가 없어졌다 (끝났다, `/clear`로 새 세션에 넘겼다): 그 프로세스가 알린 백그라운드 작업 목록을 버린다
+    /// (`SessionInfo.backgroundTaskCount`). 버린 작업이 있었으면 true (상태가 그대로면 부르는 쪽이 목록에 알린다)
+    pub fn drop_background_tasks(&self) -> bool {
+        self.inner.lock().unwrap().agent_state.background_tasks.take().is_some_and(|t| !t.is_empty())
     }
 
     /// 프로세스를 꺼낸다 (`/clear`로 새 세션에 넘길 때). 이 세션은 프로세스가 없는 세션이 된다
@@ -1603,6 +1650,7 @@ impl Session {
     /// 사용자 글로 턴을 연다. 턴 번호와 그 글의 seq (남기지 못했으면 없다). 그림은 글 조각 뒤에 하나씩
     fn open_user_turn(&self, text: &str, images: &[porchr_proto::ResourceLink]) -> (u64, Option<u64>) {
         self.reset_turn(None);
+        self.set_turn_opener(TurnOpener::User, None);
         *self.turn_prompt.lock().unwrap() = Some(text.to_string());
         // 그림 조각은 글 조각과 한 번에 남긴다: 사이에 쉬는 에이전트의 출력이 끼면 화면이 그림을 다른 블록에 붙인다
         let chunk = |content| EventBody::UserMessageChunk(ContentChunk { content, message_id: None, meta: None });
@@ -1632,15 +1680,18 @@ impl Session {
         // 정한다 (porchr#45: 백그라운드 작업 알림만 받고 모델을 부르지 않은 턴은 일을 잇지 않았다)
         crate::hub::autocontinue::pause_waiting(&self.auto);
         self.reset_turn(None);
+        self.set_turn_opener(TurnOpener::Agent, None);
         let next_seq = self.last_seq() + 1;
         self.mark_turn_start(Some(next_seq), false);
         plog!("{}", t!("session.agent_started_turn", id = self.id));
         self.on(Happening::TurnOpened);
     }
 
-    /// 사용량 한도가 풀려 porchr가 이어 가는 턴을 연다: 사용자 글 대신 `auto_continue`(보낸 글 그대로)를 남기고 running으로
-    pub fn begin_auto_turn(&self, ev: porchr_proto::AutoContinue, report_to: Option<String>) -> u64 {
+    /// 사용량 한도가 풀려 porchr가 이어 가는 턴을 연다: 사용자 글 대신 `auto_continue`(보낸 글 그대로)를 남기고 running으로.
+    /// `opener`: 한도로 멈춘 턴을 연 것 (이어 간 턴은 그 턴을 연 것 그대로다: 사용자가 맡긴 일이면 그 끝을 사용자에게 알린다)
+    pub fn begin_auto_turn(&self, ev: porchr_proto::AutoContinue, report_to: Option<String>, opener: (TurnOpener, Option<String>)) -> u64 {
         self.reset_turn(report_to);
+        self.set_turn_opener(opener.0, opener.1);
         let first = self.emit(EventBody::AutoContinue(ev)).map(|e| e.seq);
         let turn = self.mark_turn_start(first, true);
         self.on(Happening::TurnOpened);
@@ -1651,6 +1702,9 @@ impl Session {
     /// `report_to`: 이 턴이 끝나면 마지막 글을 보고할 세션 (이 sub를 띄운 세션의 글로 연 턴)
     pub fn begin_mail_turn(&self, letters: &[crate::inbox::Letter], report_to: Option<String>) -> u64 {
         self.reset_turn(report_to);
+        // 흐름의 앞 단계 보고가 들면 흐름 넘기기, 아니면 다른 세션의 글. 보낸 세션은 첫 글의 것
+        let flow = letters.iter().any(|l| l.kind == porchr_proto::SessionMessageKind::Handoff);
+        self.set_turn_opener(if flow { TurnOpener::Flow } else { TurnOpener::Session }, letters.first().and_then(|l| l.from.clone()));
         *self.turn_prompt.lock().unwrap() = Some(letters.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n\n"));
         let mut first = None;
         for l in letters {
@@ -1660,6 +1714,16 @@ impl Session {
         let turn = self.mark_turn_start(first, true);
         self.on(Happening::TurnOpened);
         turn
+    }
+
+    /// 새 턴을 연 것을 적는다 (`SessionInfo.turn`). 턴을 running으로 알리기 전에 부른다
+    fn set_turn_opener(&self, opener: TurnOpener, from_session_id: Option<String>) {
+        self.inner.lock().unwrap().turn = Some(porchr_proto::TurnInfo { opener, from_session_id, stop_reason: None, is_error: false });
+    }
+
+    /// 지금 턴 또는 마지막 턴을 연 것과 그 글을 보낸 세션 (이 코어에서 턴이 열린 적이 없으면 없다)
+    pub fn turn_opener(&self) -> Option<(TurnOpener, Option<String>)> {
+        self.inner.lock().unwrap().turn.as_ref().map(|t| (t.opener, t.from_session_id.clone()))
     }
 
     /// 새 턴: 마지막 글을 비우고 끝 보고할 곳을 둔다
@@ -1972,6 +2036,15 @@ impl Session {
     }
 
     fn add_pending(&self, pending: Pending, event: EventBody) {
+        // 되감기·spec 보내기 답을 기다리는 동안(앞 턴은 끝났다) 에이전트가 물었다: 턴 밖의 출력처럼 에이전트가 스스로 턴을 연 것이다
+        // ([`AgentSink::event`]와 같다: 앞 턴을 쉼으로 닫고 새 턴)
+        if self.release_rewind(RewindRelease::AgentTurn) {
+            plog!("{}", t!("session.rewind_superseded", id = self.id));
+            self.on(Happening::TurnPreempted);
+        }
+        if self.release_spec() {
+            self.on(Happening::HoldReleased { other_held: self.rewind_held() });
+        }
         // 대기 목록에 먼저 넣고 나서 알린다. 빠른 UI가 이벤트를 보자마자 답해도 찾을 수 있게
         if !self.state().in_turn() {
             self.begin_agent_turn();
@@ -2059,16 +2132,30 @@ impl Session {
     /// 이벤트 여럿을 [`Self::emit`]처럼 남기되 한 잠금 안에서 잇달아 남긴다: seq가 이어져 다른 이벤트(에이전트 출력 등)가 사이에 끼지 않는다
     /// (구독자에게도 seq 차례로 간다). 질문의 글 조각과 그 뒤 그림 조각 (porchr#30)
     pub fn emit_all(&self, bodies: Vec<EventBody>) -> Vec<Option<Event>> {
+        // 목록 알림의 흐름 칸 (`inner`를 쥐기 전에 읽는다: `info`와 같은 차례)
+        let flow = self.flow.lock().unwrap().clone();
         let appended: Vec<Appended> = {
             let mut g = self.inner.lock().unwrap();
-            bodies.into_iter().map(|body| self.append_locked(&mut g, body)).collect()
+            bodies
+                .into_iter()
+                .map(|body| {
+                    let mut a = self.append_locked(&mut g, body);
+                    // 목록에 알릴 값은 바꾼 그 잠금 안에서 뜬다: 잠금을 놓은 뒤 뜨면 그사이 다른 스레드가 연 다음 턴(sub의 끝 보고로 연 턴
+                    // 등)을 달고 가서 쉼으로 바뀐 것(턴 끝)이 목록 알림에서 빠진다
+                    if a.state_changed || a.listed_changed {
+                        a.listed = Some(Box::new(self.info_of(&g, flow.clone())));
+                    }
+                    a
+                })
+                .collect()
         };
         appended.into_iter().map(|a| self.after_append(a)).collect()
     }
 
     /// [`Self::emit_all`]의 잠금 안: 세션 상태에 반영하고 기록에 붙인다
     fn append_locked(&self, g: &mut Inner, body: EventBody) -> Appended {
-        let (ev, state_changed, mode_changed, tokens_changed) = {
+        let tasks_before = background_task_count(g);
+        let (ev, state_changed, mode_changed, tokens_changed, compactions_changed) = {
             let mut changed = false;
             let mut mode_changed = false;
             if let EventBody::SessionState(SessionStatePatch { state: Some(s), .. }) = &body {
@@ -2103,21 +2190,32 @@ impl Session {
                     }
                     // 턴 끝에 에이전트가 알린 그 턴의 토큰을 세션 합에 (porchr#28): 남긴 턴 끝의 seq와 같이 적는다
                     let tokens_changed = crate::tokens::note_turn_end(&mut g.meta, &ev);
-                    (Some(ev), changed, mode_changed, tokens_changed)
+                    // 턴 끝: 지금 턴에 끝 까닭을 적는다 (쉼을 알리기 전에: 그 목록을 본 화면이 끝난 턴을 안다). 열린 턴의 첫 끝만: 턴을 열지
+                    // 않은 채 온 턴 끝(모델을 부르지 않은 CLI 안쪽 턴 등)이 끝난 턴의 까닭을 덮지 않게
+                    let in_turn = g.state.in_turn();
+                    if let (EventBody::TurnEnded(t), Some(turn)) = (&ev.body, g.turn.as_mut()) {
+                        if in_turn && turn.stop_reason.is_none() {
+                            turn.stop_reason = Some(t.stop_reason.clone());
+                            turn.is_error = t.is_error;
+                        }
+                    }
+                    let compactions_changed = crate::compactions::note(&mut g.meta, &ev);
+                    (Some(ev), changed, mode_changed, tokens_changed, compactions_changed)
                 }
                 Err(e) => {
                     plog!("{}", t!("session.event_save_failed", id = self.id, error = format!("{e:#}")));
-                    (None, changed, mode_changed, false)
+                    (None, changed, mode_changed, false, false)
                 }
             }
         };
-        Appended { ev, state_changed, mode_changed, tokens_changed }
+        let listed_changed = compactions_changed || background_task_count(g) != tasks_before;
+        Appended { ev, state_changed, mode_changed, tokens_changed, listed_changed, compactions_changed, listed: None }
     }
 
     /// [`Self::emit_all`]의 잠금 밖: 남긴 이벤트 하나의 뒷일 (메타 저장, 턴 글·결과, 색인, 구독자에게 보내기)
     fn after_append(&self, a: Appended) -> Option<Event> {
-        let Appended { ev, state_changed, mode_changed, tokens_changed } = a;
-        if mode_changed || tokens_changed {
+        let Appended { ev, state_changed, mode_changed, tokens_changed, listed_changed: _, compactions_changed, listed } = a;
+        if mode_changed || tokens_changed || compactions_changed {
             if let Err(e) = self.save_meta() {
                 plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
             }
@@ -2149,8 +2247,10 @@ impl Session {
             }
             let _ = self.events_tx.send(ev.clone());
         }
+        if let Some(info) = listed {
+            self.send_changed(info);
+        }
         if state_changed {
-            self.notify_changed();
             self.put_index_row();
         }
         ev
@@ -2581,6 +2681,8 @@ impl AgentSink for Session {
 
     fn exited(&self, code: Option<i32>) {
         self.process.lock().unwrap().take();
+        // 프로세스와 같이 백그라운드 작업도 끝났다: 다시 띄운 프로세스가 알리기 전까지 옛 목록을 세지 않는다 (상태 바뀜이 목록에 알린다)
+        self.drop_background_tasks();
         self.set_record_mark(None);
         self.end_process_names();
         self.close_pending(&t!("session.closed_process_exited"));
@@ -2623,6 +2725,14 @@ impl Want {
             Want::Any => true,
         }
     }
+}
+
+/// 지금 도는 백그라운드 작업 수 (`SessionInfo.backgroundTaskCount`): 에이전트가 알린 마지막 목록의 길이. 프로세스가 없으면 0
+fn background_task_count(g: &Inner) -> u32 {
+    if g.state == SessionState::Exited {
+        return 0;
+    }
+    g.agent_state.background_tasks.as_ref().map_or(0, |t| t.len() as u32)
 }
 
 /// `session_state`의 `state` 밖의 칸을 합친다 (온 칸만 바꾼다). 칸을 빠짐없이 풀어서, 칸이 늘면 여기서 컴파일이 멈춘다
@@ -2845,6 +2955,9 @@ mod tests {
             tokens: None,
             tokens_seq: 0,
             tokens_filled: false,
+            compactions: 0,
+            compactions_seq: 0,
+            compactions_filled: false,
             cleared_from: None,
             cleared_to: vec![],
             parent_session_id: None,
@@ -2920,6 +3033,179 @@ mod tests {
 
     /// porchr#28: 턴 끝에 에이전트가 알린 그 턴의 몫을 세션 합에 더하고 `session.json`에 (더한 턴 끝의 seq와 같이) 쓴다. 쉼 알림의
     /// `SessionInfo`에 이미 든다. 몫이 없는 턴 끝은 세지 않는다. 코어가 턴 끝을 남긴 뒤 `session.json`을 쓰기 전에 꺼졌으면 다시 열 때
+    /// 목록 알림 가운데 쉼이 된 것들의 턴 (차례대로)
+    fn idle_turns(changes: &mut broadcast::Receiver<SessionChange>) -> Vec<Option<porchr_proto::TurnInfo>> {
+        let mut out = vec![];
+        while let Ok(c) = changes.try_recv() {
+            if let SessionChange::Updated(i) = c {
+                if i.state == SessionState::Idle {
+                    out.push(i.turn.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// 턴을 연 것 (`SessionInfo.turn`): 사용자 글, 다른 세션의 글, 흐름 넘기기, 에이전트가 스스로, 이어 가기(멈춘 턴을 연 것 그대로).
+    /// 턴이 끝나 쉼을 알리는 목록에 그 턴의 끝 까닭이 이미 든다
+    #[test]
+    fn the_turn_says_who_opened_it_and_how_it_ended() {
+        use crate::inbox::Letter;
+        use porchr_proto::{SessionMessageKind, TurnInfo};
+        let dirs = crate::testdir::TestDirs::new("porchr-session-test");
+        let ch = channels();
+        let mut changes = ch.changes.subscribe();
+        let s = Session::open(meta(false), dirs.dir(), &ch, Arc::new(NoIndex)).unwrap();
+        assert_eq!(s.info().turn, None, "열린 턴이 없다");
+        let open = |opener, from: Option<&str>| Some(TurnInfo { opener, from_session_id: from.map(String::from), stop_reason: None, is_error: false });
+        let ended = |opener, from: Option<&str>, why: &str, is_error| Some(TurnInfo { opener, from_session_id: from.map(String::from), stop_reason: Some(why.into()), is_error });
+
+        s.begin_turn("질문");
+        assert_eq!(s.info().turn, open(TurnOpener::User, None));
+        end_turn(&s);
+        assert_eq!(idle_turns(&mut changes), vec![ended(TurnOpener::User, None, "end_turn", false)], "쉼 알림에 그 턴의 끝");
+
+        // 턴 밖에서 에이전트의 출력: 에이전트가 스스로 연 턴
+        AgentSink::event(&*s, agent("작업이 끝났다", "m1"));
+        assert_eq!(s.info().turn, open(TurnOpener::Agent, None));
+        AgentSink::event(&*s, EventBody::TurnEnded(TurnEnded::new("error", true)));
+        assert_eq!(idle_turns(&mut changes), vec![ended(TurnOpener::Agent, None, "error", true)]);
+
+        s.begin_mail_turn(&[Letter::new(Some("main1".into()), None, SessionMessageKind::Message, "해 줘".into()), Letter::new(Some("main2".into()), None, SessionMessageKind::Message, "또".into())], None);
+        assert_eq!(s.info().turn, open(TurnOpener::Session, Some("main1")), "글이 여럿이면 첫 글을 보낸 세션");
+        end_turn(&s);
+        s.begin_mail_turn(&[Letter::new(Some("step1".into()), None, SessionMessageKind::Handoff, "보고".into())], None);
+        assert_eq!(s.info().turn, open(TurnOpener::Flow, Some("step1")));
+        end_turn(&s);
+        let auto = porchr_proto::AutoContinue {
+            state: porchr_proto::AutoContinueState::Continued,
+            resets_at: 1,
+            limit_type: None,
+            continue_at: None,
+            attempt: Some(1),
+            max_attempts: 3,
+            text: Some("이어 가기".into()),
+            reason: None,
+        };
+        s.begin_auto_turn(auto, None, (TurnOpener::Session, Some("main1".into())));
+        assert_eq!(s.info().turn, open(TurnOpener::Session, Some("main1")), "이어 간 턴은 멈춘 턴을 연 것 그대로");
+        AgentSink::event(&*s, EventBody::TurnEnded(TurnEnded::new("cancelled", false)));
+        let idle = idle_turns(&mut changes);
+        assert_eq!(idle.last(), Some(&ended(TurnOpener::Session, Some("main1"), "cancelled", false)));
+        assert_eq!(idle.len(), 3);
+
+        // 턴을 열지 않은 채 온 턴 끝(모델을 부르지 않은 CLI 안쪽 턴)은 끝난 턴의 까닭을 덮지 않는다
+        AgentSink::event(&*s, EventBody::TurnEnded(TurnEnded::new("error", true)));
+        assert_eq!(s.info().turn, ended(TurnOpener::Session, Some("main1"), "cancelled", false));
+
+        // 글을 보내지 못해 턴 끝 없이 쉼으로: 끝 까닭이 없다
+        s.begin_turn("못 보낸 글");
+        s.on(Happening::SendFailed);
+        assert_eq!(idle_turns(&mut changes), vec![open(TurnOpener::User, None)]);
+    }
+
+    /// 바꾼 잠금 안에서 뜬 정보를 늦게 보낼 때: 그사이 값이 바뀌었으면 지금 값을 한 번 더 (마지막 알림은 지금 값), 같으면 하나만
+    #[test]
+    fn a_late_snapshot_is_followed_by_the_current_info() {
+        let dirs = crate::testdir::TestDirs::new("porchr-session-test");
+        let ch = channels();
+        let mut changes = ch.changes.subscribe();
+        let s = Session::open(meta(false), dirs.dir(), &ch, Arc::new(NoIndex)).unwrap();
+        let states = |changes: &mut broadcast::Receiver<SessionChange>| {
+            let mut out = vec![];
+            while let Ok(c) = changes.try_recv() {
+                if let SessionChange::Updated(i) = c {
+                    out.push(i.state);
+                }
+            }
+            out
+        };
+        s.begin_turn("질문");
+        let running = Box::new(s.info());
+        end_turn(&s);
+        states(&mut changes);
+        s.send_changed(running);
+        assert_eq!(states(&mut changes), vec![SessionState::Running, SessionState::Idle], "늦은 정보 뒤에 지금 값");
+        s.send_changed(Box::new(s.info()));
+        assert_eq!(states(&mut changes), vec![SessionState::Idle], "같으면 하나만");
+    }
+
+    /// 백그라운드 작업 수 (`SessionInfo.backgroundTaskCount`): 목록이 바뀌면 상태가 그대로여도 목록에 알린다, 프로세스가 끝나면 0이고 다시
+    /// 띄워도 옛 목록을 세지 않는다
+    #[test]
+    fn background_task_count_follows_the_list() {
+        let dirs = crate::testdir::TestDirs::new("porchr-session-test");
+        let ch = channels();
+        let mut changes = ch.changes.subscribe();
+        let s = Session::open(meta(false), dirs.dir(), &ch, Arc::new(NoIndex)).unwrap();
+        let task = |id: &str| porchr_proto::BackgroundTask {
+            task_id: id.into(),
+            task_type: "local_bash".into(),
+            description: None,
+            subagent_type: None,
+            parent_task_id: None,
+            tool_call_id: None,
+            progress: None,
+        };
+        let tasks = |list: Vec<porchr_proto::BackgroundTask>| EventBody::SessionState(SessionStatePatch { background_tasks: Some(list), ..Default::default() });
+        let counts = |changes: &mut broadcast::Receiver<SessionChange>| {
+            let mut out = vec![];
+            while let Ok(c) = changes.try_recv() {
+                if let SessionChange::Updated(i) = c {
+                    out.push(i.background_task_count);
+                }
+            }
+            out
+        };
+        s.begin_turn("백그라운드로 돌려 줘");
+        AgentSink::event(&*s, tasks(vec![task("a"), task("b")]));
+        end_turn(&s);
+        assert_eq!(s.info().background_task_count, 2, "턴이 끝나도 남는다");
+        assert_eq!(counts(&mut changes), vec![0, 2, 2], "턴 열림, 목록이 바뀜, 쉼");
+        AgentSink::event(&*s, tasks(vec![task("a"), task("b")]));
+        assert_eq!(counts(&mut changes), Vec::<u32>::new(), "수가 같으면 알리지 않는다");
+        AgentSink::event(&*s, EventBody::SessionState(SessionStatePatch { tools: Some(3), ..Default::default() }));
+        assert_eq!(counts(&mut changes), Vec::<u32>::new(), "목록이 없는 상태 이벤트는 그대로");
+        AgentSink::event(&*s, tasks(vec![task("b")]));
+        assert_eq!((s.state(), counts(&mut changes)), (SessionState::Idle, vec![1]), "쉬는 중에도 알린다");
+        AgentSink::exited(&*s, Some(0));
+        assert_eq!((s.info().background_task_count, counts(&mut changes)), (0, vec![0]), "끝나면 0");
+        s.on(Happening::LaunchedIdle);
+        assert_eq!(s.info().background_task_count, 0, "다시 띄워도 옛 목록을 세지 않는다");
+    }
+
+    /// 대화 압축 횟수 (`SessionInfo.compactions`): 압축 줄마다 더해 바로 session.json에, 목록에도 알린다. 다른 출력은 세지 않는다
+    #[test]
+    fn compactions_are_counted_and_kept() {
+        let dirs = crate::testdir::TestDirs::new("porchr-session-test");
+        let dir = dirs.dir();
+        let ch = channels();
+        let mut changes = ch.changes.subscribe();
+        let s = Session::open(SessionMeta { compactions_filled: true, ..meta(false) }, dir.clone(), &ch, Arc::new(NoIndex)).unwrap();
+        let output = |source: &str| {
+            EventBody::AgentOutput(porchr_proto::AgentOutput { kind: porchr_proto::AgentOutputKind::Unlisted, source: source.into(), text: None, raw: serde_json::json!({"type": "system"}), meta: None })
+        };
+        s.begin_turn("/compact");
+        while changes.try_recv().is_ok() {}
+        AgentSink::event(&*s, output("system/compact_boundary"));
+        assert!(matches!(changes.try_recv(), Ok(SessionChange::Updated(i)) if i.compactions == 1), "목록에 알린다");
+        AgentSink::event(&*s, output("system/task_notification"));
+        assert!(changes.try_recv().is_err(), "다른 출력은 알리지 않는다");
+        end_turn(&s);
+        AgentSink::event(&*s, output("system/compact_boundary"));
+        end_turn(&s);
+        assert_eq!(s.info().compactions, 2);
+        let disk = store::read_meta(&dir).unwrap();
+        assert_eq!((disk.compactions, disk.compactions_filled), (2, true), "session.json에 바로");
+        drop(s);
+        // 둘째 압축을 센 뒤 session.json을 쓰기 전에 꺼진 코어: 마지막 턴에서 마저 센다
+        let seq2 = store::read_meta(&dir).unwrap().compactions_seq;
+        store::write_meta(&dir, &SessionMeta { compactions: 1, compactions_seq: seq2 - 3, started: true, turn_start_seq: seq2 - 1, ..disk.clone() }).unwrap();
+        let s = Session::open(store::read_meta(&dir).unwrap(), dir.clone(), &channels(), Arc::new(NoIndex)).unwrap();
+        assert_eq!(s.info().compactions, 2);
+        assert_eq!(store::read_meta(&dir).unwrap().compactions, 2, "마저 센 것을 쓴다");
+    }
+
     /// `tokensSeq` 뒤의 턴 끝만 마저 더한다 (마지막 턴 안이든 그 앞이든). 다시 열어도 두 번 세지 않는다
     #[test]
     fn turn_tokens_add_up_and_survive_a_restart() {

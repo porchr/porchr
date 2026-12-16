@@ -1034,6 +1034,8 @@ export PORCHR_FAKE_SCRIPT_DIR="$TMP/script" PORCHR_FAKE_PROMPT_LOG="$TMP/prompts
 mkdir -p "$PORCHR_FAKE_SCRIPT_DIR"
 script() { printf '%s' "$2" > "$PORCHR_FAKE_SCRIPT_DIR/$1.json"; }
 turns_of() { "$BIN" events "$1" | grep -c '"kind":"turn_ended"' || true; }
+# 세션 목록의 턴 (SessionInfo.turn): "연 것 보낸세션 끝까닭" (없는 칸은 -)
+turn_of() { rpc session.list '{}' | python3 -I -c 'import json,sys; t=next(i for i in json.load(sys.stdin) if i["sessionId"]==sys.argv[1]).get("turn") or {}; print(t.get("opener","-"), t.get("fromSessionId","-"), t.get("stopReason","-"))' "$1"; }
 prompts_of() { python3 -I -c 'import json,sys; [print(json.dumps(r["text"],ensure_ascii=False)) for r in map(json.loads,open(sys.argv[1])) if r["cwd"]==sys.argv[2]]' "$TMP/prompts.log" "$1"; }
 mcp_of() { python3 -I -c 'import json,sys; [print(json.dumps(r,ensure_ascii=False)) for r in map(json.loads,open(sys.argv[1])) if r["cwd"]==sys.argv[2] and r.get("name")==sys.argv[3]]' "$TMP/mcp.log" "$1" "$2"; }
 sub_in() { python3 -I - "$TMP/state/sessions" "$1" "$2" <<'PY'
@@ -1152,6 +1154,8 @@ ORCH2="$("$BIN" new --cwd "$SANDBOX/orch2")"
 SUBB="$(sub_in "$ORCH2" b)"
 [ -n "$SUBB" ] || fail "orch2가 sub b를 띄운다"
 wait_state "$SUBB" running || fail "sub b가 돈다"
+[ "$(turn_of "$SUBB")" = "session $ORCH2 -" ] || fail "main이 띄운 sub의 턴은 다른 세션이 연 턴 (도는 중이라 끝 까닭 없음): $(turn_of "$SUBB")"
+[ "$(turn_of "$ORCH2")" = "user - end_turn" ] || fail "사용자 글로 연 main 턴의 끝: $(turn_of "$ORCH2")"
 OUT="$("$BIN" send "$SUBB" "추가 일도 해 줘")" || fail "porchr send: $OUT"
 grep -q "대기" <<<"$OUT" || fail "도는 세션에 보낸 글은 대기: $OUT"
 grep -q "^$SUBB .*우편함=1" <<<"$("$BIN" ls)" || fail "ls에 우편함에 기다리는 글 수: $("$BIN" ls)"
@@ -1163,6 +1167,8 @@ wait_for '[ "$(turns_of "$SUBB")" = 2 ]' || fail "대기한 글은 sub의 턴이
 grep '"dir":"in"' "$TMP/state/sessions/$SUBB/raw.jsonl" | grep '"type":"user"' | sed -n 2p | grep -q '"by":"user","client":"porchr-cli"' || fail "porchr send는 보낸 이가 사용자"
 sleep 0.5
 [ "$(turns_of "$ORCH2")" = 2 ] || fail "사용자가 연 sub 턴의 끝은 main에 보고하지 않는다: $(turns_of "$ORCH2")"
+[ "$(turn_of "$ORCH2")" = "session $SUBB end_turn" ] || fail "sub의 끝 보고로 연 main 턴은 다른 세션이 연 턴: $(turn_of "$ORCH2")"
+[ "$(turn_of "$SUBB")" = "user - end_turn" ] || fail "porchr send로 연 턴은 사용자가 연 턴: $(turn_of "$SUBB")"
 pass "우편함: 기다리지 않은 main은 sub의 끝 보고로 턴을 시작한다, 도는 세션에 보낸 글은 턴 뒤에 (porchr send)"
 
 # ④ 같이 도는 sub 상한 (설정 max_running_subs), ⑤ 같은 글 되풀이는 버린다
@@ -1388,6 +1394,7 @@ L1="$("$BIN" new --cwd "$SANDBOX")"
 wait_for '[ "$(turns_of "$L1")" = 2 ]' || fail "한도가 풀리면 porchr가 턴을 연다: $(autos "$L1")"
 wait_state "$L1" idle || fail "이어 간 턴이 끝난다"
 [ "$(autos "$L1")" = "waiting continued" ] || fail "기다리기 → 이어 갔다: $(autos "$L1")"
+[ "$(turn_of "$L1")" = "user - end_turn" ] || fail "이어 간 턴은 한도로 멈춘 턴을 연 것(사용자) 그대로: $(turn_of "$L1")"
 "$BIN" events "$L1" > "$TMP/limit1.jsonl"
 python3 -I - "$TMP/limit1.jsonl" "$CONT" <<'PY' || fail "자동 이어 가기 이벤트: $(grep auto_continue "$TMP/limit1.jsonl")"
 import json, sys, time
@@ -1479,6 +1486,7 @@ LA="$("$BIN" new --cwd "$SANDBOX")"
 wait_for '[ "$(turns_of "$LA")" = 3 ]' || fail "스스로 연 빈 턴 뒤에도 한도가 풀리면 이어 간다: $(autos "$LA") 턴 $(turns_of "$LA")"
 wait_state "$LA" idle || fail "이어 간 턴이 끝난다"
 [ "$(autos "$LA")" = "waiting continued" ] || fail "스스로 연 빈 턴은 기다리기를 끄지 않는다: $(autos "$LA")"
+[ "$(turn_of "$LA")" = "user - end_turn" ] || fail "사이에 에이전트가 스스로 연 턴이 있어도 이어 간 턴은 멈춘 턴을 연 것(사용자): $(turn_of "$LA")"
 "$BIN" stop > /dev/null
 export PORCHR_TEST_AUTO_CONTINUE_DELAY_MS=300 PORCHR_FAKE_LIMIT='{"times": 1, "resets_in": 0, "self_turn": {"num_turns": 0, "sleep": 1.2}}'
 LB="$("$BIN" new --cwd "$SANDBOX")"
@@ -1495,6 +1503,15 @@ wait_state "$LC" idle || fail "스스로 연 턴이 끝난다"
 sleep 2
 [ "$(turns_of "$LC")" = 2 ] || fail "모델을 부른 턴 뒤에는 이어 가지 않는다: $(autos "$LC") 턴 $(turns_of "$LC")"
 [ "$(autos "$LC")" = "waiting stopped:agent_started" ] || fail "모델을 부른 스스로 연 턴은 기다리기를 그만둔다: $(autos "$LC")"
+[ "$(turn_of "$LC" | cut -d' ' -f1-2)" = "agent -" ] || fail "에이전트가 스스로 연 턴: $(turn_of "$LC")"
+# 기다리는 동안 에이전트가 스스로 연 턴도 한도로 끝났다: 하던 일은 사용자 턴의 것이라 이어 간 턴도 사용자가 연 턴
+"$BIN" stop > /dev/null
+export PORCHR_TEST_AUTO_CONTINUE_DELAY_MS=300 PORCHR_FAKE_LIMIT='{"times": 1, "resets_in": 1, "self_turn": {"limited": {"resets_in": 1}}}'
+LD="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$LD" "작업" --wait > /dev/null
+wait_for '[ "$(turns_of "$LD")" = 3 ]' || fail "스스로 연 턴도 한도로 끝나도 풀리면 이어 간다: $(autos "$LD") 턴 $(turns_of "$LD")"
+wait_state "$LD" idle || fail "이어 간 턴이 끝난다"
+[ "$(turn_of "$LD")" = "user - end_turn" ] || fail "스스로 연 턴도 한도로 끝났을 때 이어 간 턴은 멈춘 사용자 턴을 연 것 그대로: $(turn_of "$LD") / $(autos "$LD")"
 pass "자동 이어 가기: 스스로 연 턴이 모델을 부르지 않고 끝나면 기다리기를 잇는다, 부르면 그만둔다 (porchr#45)"
 export PORCHR_TEST_AUTO_CONTINUE_DELAY_MS=600000
 # ⑤ 끄기: porchr 설정이 먼저, 없으면 Claude Code 설정 autoContinueAtUsageLimit (프로젝트 파일의 false도 끈다)
@@ -1520,6 +1537,36 @@ printf "$KO" > "$PORCHR_CONFIG"
 "$BIN" stop > /dev/null
 unset PORCHR_FAKE_LIMIT PORCHR_TEST_AUTO_CONTINUE_DELAY_MS
 pass "자동 이어 가기: [claude] auto_continue_at_usage_limit > Claude Code autoContinueAtUsageLimit > 켬"
+# 세션 목록의 백그라운드 작업 수·대화 압축 횟수: 턴이 끝나도 남은 작업 수(다 끝나면 0), 압축 줄 수 (코어를 다시 띄워도 그대로)
+info_of() { rpc session.list '{}' | python3 -I -c 'import json,sys; print(next(i for i in json.load(sys.stdin) if i["sessionId"]==sys.argv[1]).get(sys.argv[2], 0))' "$1" "$2"; }
+FIX_BEFORE="$PORCHR_FAKE_FIXTURE"
+# 가짜 claude의 녹화는 코어가 뜰 때의 환경에서 온다: 바꿀 때마다 코어를 내린다
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/background_tasks.jsonl"
+BGT="$("$BIN" new --cwd "$SANDBOX")"
+"$BIN" prompt "$BGT" "빌드는 백그라운드로 돌리고, 서브에이전트에게 diff 검토를 맡겨줘" --wait > /dev/null
+wait_state "$BGT" idle || fail "백그라운드 작업: 첫 턴이 끝난다"
+[ "$(info_of "$BGT" backgroundTaskCount)" = 2 ] || fail "턴이 끝나도 남은 백그라운드 작업 수: $(info_of "$BGT" backgroundTaskCount)"
+"$BIN" prompt "$BGT" "끝났어?" --wait > /dev/null
+wait_state "$BGT" idle || fail "백그라운드 작업: 둘째 턴이 끝난다"
+[ "$(info_of "$BGT" backgroundTaskCount)" = 0 ] || fail "다 끝나면 0: $(info_of "$BGT" backgroundTaskCount)"
+"$BIN" stop > /dev/null
+# 압축 줄은 각본 턴으로 (녹화의 /compact 턴에는 로컬 명령 출력의 되돌림이 있어 아래 "되돌림이 출력이 되지 않는다" 검사와 섞인다)
+export PORCHR_FAKE_FIXTURE="$FIX_BEFORE" PORCHR_FAKE_SCRIPT_DIR="$TMP/script-compact"
+mkdir -p "$PORCHR_FAKE_SCRIPT_DIR" "$SANDBOX/compact"
+COMPACT='{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":24514}}'
+printf '%s' '{"lines":['"$COMPACT"'],"reply":"압축했다"}' > "$PORCHR_FAKE_SCRIPT_DIR/compact.1.json"
+printf '%s' '{"reply":"그냥 답"}' > "$PORCHR_FAKE_SCRIPT_DIR/compact.0.json"
+printf '%s' '{"lines":['"$COMPACT"'],"reply":"또 압축했다"}' > "$PORCHR_FAKE_SCRIPT_DIR/compact.2.json"
+CMP="$("$BIN" new --cwd "$SANDBOX/compact")"
+for q in "질문" /compact "자동 압축이 되는 긴 턴"; do "$BIN" prompt "$CMP" "$q" --wait > /dev/null; done
+[ "$(info_of "$CMP" compactions)" = 2 ] || fail "압축 횟수: $(info_of "$CMP" compactions)"
+"$BIN" stop > /dev/null
+"$BIN" ls > /dev/null
+[ "$(info_of "$CMP" compactions)" = 2 ] || fail "코어를 다시 띄워도 압축 횟수가 그대로: $(info_of "$CMP" compactions)"
+"$BIN" stop > /dev/null
+unset PORCHR_FAKE_SCRIPT_DIR
+pass "세션 목록: 턴이 끝나도 남은 백그라운드 작업 수(다 끝나면 0), 대화 압축 횟수 (다시 띄워도 그대로)"
 
 # Claude Code 자체의 세션끼리 메시지: porchr는 claude를 --replay-user-messages로 띄운다.
 # 가짜 claude는 진짜처럼 받은 user 메시지·권한 답을 되돌린다 → porchr가 보낸 것의 되돌림은 이벤트가 되지 않는다 (위 시험이 모두 그 위에서 돈다).

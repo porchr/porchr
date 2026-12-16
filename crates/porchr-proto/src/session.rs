@@ -380,6 +380,67 @@ pub struct SessionInfo {
     /// 처음 실행 답이 바뀌면 다시 알린다. 옛 코어는 보내지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_permission_mode: Option<crate::EffectiveMode>,
+    /// 지금 턴(턴 중이면) 또는 이 코어에서 마지막으로 열린 턴: 누가 열었나와, 끝났으면 어떻게 끝났나. 화면은 턴이 끝난 때(턴 중 → 쉼·끝남)의
+    /// 이 값으로 알릴지 가른다 (사용자가 보낸 글로 연 턴만 등). 턴이 끝나 쉼·끝남을 알리는 `sessions.changed`에는 그 턴의 끝이 이미 들어 있다.
+    /// 이 코어에서 턴이 열린 적이 없으면 없다 (코어가 다시 뜬 뒤 아직 턴이 없다). 옛 코어는 보내지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnInfo>,
+    /// 지금 도는 백그라운드 작업 수: 에이전트가 알린 목록(`session_state.backgroundTasks`, 백그라운드 명령·하위 에이전트)의 길이. 턴이 끝나도
+    /// 남을 수 있다 (쉬지만 안에서 일이 남은 세션). 프로세스가 없으면(끝남) 0. 바뀌면 다시 알린다. 0이면 없다. 옛 코어는 보내지 않는다
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub background_task_count: u32,
+    /// 이 porchr 세션에서 대화 맥락이 압축된 횟수 (사용자의 `/compact`와 자동 압축 모두. Claude: `system/compact_boundary` 줄 수). 이어받은
+    /// 앞 대화의 압축은 들지 않는다. 0이면 없다. 옛 코어는 보내지 않는다
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub compactions: u32,
+}
+
+/// 턴 하나를 누가 열었나와 어떻게 끝났나 ([`SessionInfo::turn`])
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnInfo {
+    /// 이 턴을 연 것. 사용량 한도로 멈춘 턴을 porchr가 한도가 풀린 뒤 이어 간 턴(`auto_continue`)은 멈춘 턴을 연 것 그대로다
+    pub opener: TurnOpener,
+    /// 턴을 연 글을 보낸 porchr 세션 (`opener`가 `session`·`flow`일 때. 글 여럿을 한 턴에 묶었으면 첫 글을 보낸 세션)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_session_id: Option<String>,
+    /// 끝난 턴이면 그 끝 까닭 (`turn_ended.stopReason`). 도는 중이면 없다. 턴 끝 없이 쉼·끝남이 됐으면(턴을 연 글을 에이전트에 보내지 못했다:
+    /// 보낸 쪽은 오류를 받는다. porchr가 나중에 전한 글이면 세션 기록에 오류) 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+    /// 끝난 턴이 오류로 끝났다 (`turn_ended.isError`)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_error: bool,
+}
+
+/// 턴을 연 것 ([`TurnInfo::opener`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnOpener {
+    /// 사용자가 보낸 글 (`session.prompt`: porchr-ui·`porchr prompt`, 사용자가 우편함에 넣은 글: `porchr send`·턴 중에 쌓은 글)
+    User,
+    /// 다른 porchr 세션이 보낸 글 (세션 우편함: `session_send`, `session_spawn`의 첫 글, sub의 끝 보고)
+    Session,
+    /// 흐름의 앞 단계 보고 (흐름 넘기기: 다음 단계의 첫 글)
+    Flow,
+    /// 에이전트가 스스로 열었다 (백그라운드 작업이 끝났다는 알림을 받았을 때 등)
+    Agent,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다
+    #[serde(other)]
+    Unknown,
+}
+
+impl TurnOpener {
+    /// 이름 (snake_case, JSON과 같다)
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Session => "session",
+            Self::Flow => "flow",
+            Self::Agent => "agent",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 fn is_zero(n: &u32) -> bool {

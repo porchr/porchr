@@ -797,6 +797,63 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// 폴더·세션 종류별 기본값 (`[[defaults]]`): 칸마다 조건 있는 항목(kind > path) → 조건 없는 값. main은 띄우기 전에도 그 폴더의 값을 보이고
+    /// (모드도) 처음 띄울 때 넘긴다. sub는 만들 때 정한다: kind 항목이 path 항목보다 먼저, 만들 때 다른 모드를 주면 거절
+    #[tokio::test]
+    async fn folder_and_kind_defaults_pick_per_field() {
+        let (agent, _, hub, root) = setup("");
+        let work = root.join("work");
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let cfg = format!(
+            "[claude]\nsession_title = false\ndefault_model = \"haiku\"\ndefault_permission_mode = \"manual\"\n\
+             [[defaults]]\nagent = \"claude\"\npath = \"{w}\"\nmodel = \"sonnet\"\npermission_mode = \"acceptEdits\"\n\
+             [[defaults]]\nagent = \"claude\"\nkind = \"sub\"\nmodel = \"opus\"\neffort = \"low\"\n\
+             [[defaults]]\nagent = \"other-agent\"\npath = \"{w}\"\nmodel = \"x\"\n",
+            w = work.display()
+        );
+        std::fs::write(&hub.paths.config, cfg).unwrap();
+        hub.reload_spec_defaults();
+        let c = Some(ValueOrigin::Config);
+        let em = |m: &str| Some(porchr_proto::EffectiveMode { mode: m.into(), origin: ValueOrigin::Config });
+        let m = hub.create("claude", work.to_str().unwrap(), None).unwrap();
+        assert_eq!(shown(&m), (Some("sonnet".into()), c, None, None), "그 폴더의 값 (다른 에이전트 항목은 맞지 않는다)");
+        assert_eq!(m.info().launch_permission_mode, em("acceptEdits"), "띄우기 전에도 그 폴더의 모드");
+        let elsewhere = hub.create("claude", other.to_str().unwrap(), None).unwrap();
+        assert_eq!((shown(&elsewhere).0, elsewhere.info().launch_permission_mode), (Some("haiku".into()), em("manual")), "폴더 밖은 [claude] default_*");
+
+        let sub = hub.create_in("claude", work.join("src").to_str().unwrap(), None, Some(&m.id)).unwrap();
+        assert_eq!(shown(&sub), (Some("opus".into()), c, Some("low".into()), c), "sub는 kind 항목이 path 항목보다 먼저");
+        assert_eq!(sub.permission_mode(), (Some("acceptEdits".into()), c), "모드는 kind 항목에 없어 path 항목 (부모보다 먼저, 만들 때 정한다)");
+        let refused = hub.create_in("claude", work.to_str().unwrap(), Some("plan".into()), Some(&m.id)).err().unwrap();
+        assert_eq!(refused.code, code::BAD_PERMISSION_MODE, "sub에 다른 모드를 주면 거절: {}", refused.message());
+
+        let ui = Author::user(None);
+        hub.prompt(&m, "질문".into(), &ui).unwrap();
+        let launched = agent.specs.lock().unwrap().last().map(|x| (x.model.clone(), x.permission_mode.clone(), x.permission_origin)).unwrap();
+        assert_eq!(launched, (Some(("sonnet".into(), ValueOrigin::Config)), Some("acceptEdits".into()), c), "처음 띄울 때 그 폴더의 값");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 부모 spec 물려받기는 폴더 값 뒤다: main에서 opus로 바꿔도 path만 적은 항목(sonnet)이 맞는 폴더의 sub는 sonnet. 폴더 값이 없는 칸은
+    /// 부모의 값을 물려받는다
+    #[tokio::test]
+    async fn a_folder_value_comes_before_the_parent_spec() {
+        let (_, _, hub, root) = setup("");
+        let work = root.join("work");
+        let sub_dir = work.join("src");
+        std::fs::write(&hub.paths.config, format!("[claude]\nsession_title = false\n[[defaults]]\nagent = \"claude\"\npath = \"{}\"\nmodel = \"sonnet\"\n", sub_dir.display())).unwrap();
+        hub.reload_spec_defaults();
+        let m = new_session(&hub, &root);
+        let ui = Author::user(None);
+        hub.spec_set(&m, set(&m, Some("opus"), Some("high")), &ui).await.unwrap();
+        let sub = hub.create_in("claude", sub_dir.to_str().unwrap(), None, Some(&m.id)).unwrap();
+        assert_eq!(shown(&sub), (Some("sonnet".into()), Some(ValueOrigin::Config), Some("high".into()), Some(ValueOrigin::Session)), "폴더 값 > 부모, 나머지는 부모");
+        let same = hub.create_in("claude", work.to_str().unwrap(), None, Some(&m.id)).unwrap();
+        assert_eq!(shown(&same).0.as_deref(), Some("opus"), "항목이 맞지 않는 폴더의 sub는 부모의 값");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// 권한 모드 칸은 `session.permission_mode.set`과 같은 길로 (모델·effort 뒤에): 받아들이면 applied (CLI가 알린 모드), 거절하면
     /// rejected(`permission_mode`)와 그 오류
     #[tokio::test]

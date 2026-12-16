@@ -749,10 +749,23 @@ impl Hub {
         Start::Started(next)
     }
 
-    /// 다음 단계 세션 (목록에는 아직 넣지 않는다): 같은 에이전트·폴더, 앞 단계의 권한 모드와 그 출처, 새 맥락 (부모 없음)
+    /// 다음 단계 세션 (목록에는 아직 넣지 않는다): 같은 에이전트·폴더, 새 맥락 (부모 없음). 권한 모드·agent spec은 칸마다 설정 파일의 흐름
+    /// 단계·그 폴더 `[[defaults]]` → 앞 단계의 값과 그 출처 → 설정 파일의 조건 없는 값 (만들 때 정한다). 설정 파일을 읽지 못하면 앞 단계의 값
     fn new_step_session(&self, prev: &Arc<Session>, id: &str) -> anyhow::Result<Arc<Session>> {
         let dir = self.paths.sessions_dir().join(id);
-        let (permission_mode, permission_origin) = prev.permission_mode();
+        let rules = crate::config::load(&self.paths.config).map(|c| crate::spec::Rules::of(&c)).unwrap_or_default();
+        let mut step_rule = rules.conditional(&prev.agent, prev.real_cwd(), crate::config::SessionKind::Flow);
+        // 그 에이전트가 받지 않는 모드면 앞 단계의 모드로 (띄우면 CLI가 거절한다: 코어 기록에 남긴다)
+        if let (Some(m), Ok(a)) = (&step_rule.permission_mode, self.adapter(&prev.agent)) {
+            if !a.permission_modes().contains(&m.as_str()) {
+                plog!("{}", t!("flow.step_mode_unknown", mode = m, modes = a.permission_modes().join(", ")));
+                step_rule.permission_mode = None;
+            }
+        }
+        let (permission_mode, permission_origin) = match &step_rule.permission_mode {
+            Some(m) => (Some(m.clone()), Some(porchr_proto::ValueOrigin::Config)),
+            None => prev.permission_mode(),
+        };
         let mut meta = SessionMeta {
             deleting: false,
             format: SESSION_FORMAT,
@@ -794,8 +807,8 @@ impl Hub {
             parent_session_id: None,
             spawned_by: None,
         };
-        // 앞 단계의 agent spec을 물려받는다 (만들 때 정한다: 그 뒤 앞 단계를 바꿔도 그대로)
-        prev.shown_spec().write(&mut meta);
+        // 앞 단계의 agent spec을 물려받는다 (만들 때 정한다: 그 뒤 앞 단계를 바꿔도 그대로). 설정 파일의 흐름 단계·그 폴더 값이 먼저
+        crate::spec::SpecFields::default().with_defaults(&step_rule).inherit(&prev.shown_spec()).with_defaults(&rules.base(&prev.agent)).write(&mut meta);
         meta.spec_decided = Some(true);
         let opened = store::write_meta(&dir, &meta).and_then(|_| Session::open(meta, dir.clone(), &self.channels(), self.index.clone()));
         if opened.is_err() {
@@ -908,6 +921,28 @@ mod tests {
     fn answer(hub: &Hub, s: &Arc<Session>, option: &str, message: Option<&str>) -> Result<String, Fault> {
         let p = PermissionRespondParams { session_id: s.id.clone(), request_id: Some(gate_id(s)), option_id: Some(option.into()), decision: None, message: message.map(String::from), by: Some("porchr-ui".into()) };
         hub.respond_permission(s, p, &user())
+    }
+
+    /// 다음 단계의 권한 모드·spec은 칸마다 설정 파일의 흐름 단계(`kind = "flow"`)·그 폴더 값 → 앞 단계의 값 (만들 때 정한다). 그 에이전트가
+    /// 받지 않는 모드는 쓰지 않는다
+    #[test]
+    fn a_flow_step_takes_flow_and_folder_defaults_before_the_previous_step() {
+        let (paths, cwd, _, hub) = setup("");
+        let rule = |extra: &str| format!("lang = \"ko\"\n[[defaults]]\nagent = \"claude\"\nkind = \"flow\"\n{extra}[[defaults]]\nagent = \"claude\"\nkind = \"sub\"\nmodel = \"haiku\"\n");
+        let a = hub.create_with_spec("claude", cwd.to_str().unwrap(), Some("auto".into()), Some("opus".into()), None, None).unwrap();
+        let step = || {
+            let b = hub.new_step_session(&a, &uuid::Uuid::new_v4().to_string()).unwrap();
+            let m = store::read_meta(b.dir()).unwrap();
+            (m.model, m.model_origin, m.permission_mode, m.permission_origin)
+        };
+        let (c, sess) = (Some(porchr_proto::ValueOrigin::Config), Some(porchr_proto::ValueOrigin::Session));
+        std::fs::write(&paths.config, rule("model = \"sonnet\"\npermission_mode = \"manual\"\n")).unwrap();
+        assert_eq!(step(), (Some("sonnet".into()), c, Some("manual".into()), c), "흐름 단계 값 (sub 항목은 맞지 않는다)");
+        std::fs::write(&paths.config, rule("permission_mode = \"manual\"\n")).unwrap();
+        assert_eq!(step(), (Some("opus".into()), sess, Some("manual".into()), c), "칸마다: 값이 없는 칸은 앞 단계의 값과 출처");
+        std::fs::write(&paths.config, rule("permission_mode = \"nope\"\n")).unwrap();
+        assert_eq!(step(), (Some("opus".into()), sess, Some("auto".into()), sess), "받지 않는 모드면 앞 단계의 모드");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
     #[tokio::test]

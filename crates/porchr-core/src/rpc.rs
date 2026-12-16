@@ -125,6 +125,7 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                             SessionChange::Folders(order) => notification(notify::FOLDERS_CHANGED, &order),
                             SessionChange::Usage(usage) => notification(notify::USAGE_CHANGED, &usage),
                             SessionChange::Agents(status) => notification(notify::AGENTS_CHANGED, &status),
+                            SessionChange::Pinned(pinned) => notification(notify::PINNED_CHANGED, &pinned),
                         };
                         if tx.send(line).await.is_err() {
                             break;
@@ -348,6 +349,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
         }
         method::FOLDER_ORDER => to_value(hub.folder_order()),
         method::AGENTS_GET => to_value(hub.agent_statuses()),
+        method::PINNED_GET => to_value(hub.pinned()),
         method::AGENTS_CHECK => {
             let p: porchr_proto::rpc::AgentCheckParams = parse(params)?;
             to_value(hub.agent_check(&p.agent).await?)

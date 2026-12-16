@@ -1,51 +1,159 @@
-//! 세션 agent spec: porchr가 그 세션의 에이전트 CLI에 넘기는 모델·effort (권한 모드는 따로, `setup.rs`).
+//! 세션 agent spec: porchr가 그 세션의 에이전트 CLI에 넘기는 모델·effort (권한 모드는 따로, `setup.rs`·`hub.rs`. 설정 파일 기본값은 같이
+//! [`Rules`]).
 //!
-//! - 무엇이 이기나: 세션에서 고른 값(`session.create`의 `model`·`effort`, `session.spec.set`, 출처 `session`) → 설정 파일
-//!   (`[claude] default_model`·`default_effort`, 출처 `config`) → 없음 (넘기지 않는다: CLI 자기 설정과 모델 기본값)
-//! - 설정 파일 값은 그 세션의 에이전트를 처음 띄울 때 세션에 남긴다 (`session.json` `specDecided`). 그 전에는 띄울 때 쓸 설정 파일 값을
-//!   보인다 ([`SpecDefaults`]: 설정 감시가 고친다)
-//! - sub·흐름 다음 단계·fork·`/clear`로 갈린 세션은 만들 때 앞 세션의 spec을 물려받는다 ([`SpecFields::inherit`]). 새 main은 아니다
+//! - 무엇이 이기나 (칸마다 따로): 세션에서 고른 값(`session.create`의 `model`·`effort`, `session.spec.set`, 출처 `session`) → 설정 파일
+//!   `[[defaults]]`의 조건 있는 항목 (path·kind가 다 맞는 것 → kind만 → path만, path는 깊은 폴더가, 조건까지 같으면 뒤에 적은 것이 먼저) →
+//!   (sub·흐름 단계) 부모·앞 단계의 값 → agent만 적은 `[[defaults]]` (뒤가 이긴다) → `[claude] default_model`·`default_effort` → 없음
+//!   (넘기지 않는다: CLI 자기 설정과 모델 기본값). 설정 파일 값의 출처는 `config`
+//! - main은 설정 파일 값을 그 세션의 에이전트를 처음 띄울 때 세션에 남긴다 (`session.json` `specDecided`). 그 전에는 띄울 때 쓸 설정 파일
+//!   값을 보인다 ([`SpecDefaults`]: 설정 감시가 고친다). sub·흐름 다음 단계는 만들 때 정한다 (부모·앞 단계의 spec을 그때 물려받는다)
+//! - fork·`/clear`로 갈린 세션은 만들 때 앞 세션의 spec을 그대로 물려받는다 ([`SpecFields::inherit`]: 같은 대화를 잇는다)
 //! - 모델 목록: 에이전트가 알린 마지막 목록을 에이전트마다 `<state>/models.json`에 두고 새 세션에 낸다 ([`ModelCache`])
 //! - 맞대기: 에이전트가 알린 모델·effort가 spec과 다르면 다르다고만 보인다 ([`model_differs`], [`effort_differs`]). 덮어쓰지 않는다
 
-use crate::config::Config;
+use crate::config::{Config, SessionKind};
 use porchr_proto::store::SessionMeta;
 use porchr_proto::{AgentModel, ValueOrigin};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
-/// 설정 파일의 spec 기본값 (에이전트 하나)
+/// 설정 파일의 기본값 칸들 (값만: 출처는 늘 `config`)
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpecDefault {
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub permission_mode: Option<String>,
 }
 
-/// 설정 파일의 그 에이전트 기본값. 다른 에이전트는 아직 칸이 없다
-pub fn config_default(cfg: &Config, agent: &str) -> SpecDefault {
-    match agent {
-        "claude" => SpecDefault { model: cfg.claude.default_model.clone(), effort: cfg.claude.default_effort.clone() },
-        _ => SpecDefault::default(),
+impl SpecDefault {
+    /// 빈 칸은 `other`의 값으로
+    pub fn or(self, other: &SpecDefault) -> SpecDefault {
+        SpecDefault {
+            model: self.model.or_else(|| other.model.clone()),
+            effort: self.effort.or_else(|| other.effort.clone()),
+            permission_mode: self.permission_mode.or_else(|| other.permission_mode.clone()),
+        }
     }
 }
 
-/// 모든 세션이 같이 보는 설정 파일 기본값 (띄우기 전 세션의 `SessionInfo.spec`). 설정 감시가 1초마다 맞춘다. 읽지 못하면 없다
+/// 조건 없는 그 에이전트 기본값: agent만 적은 `[[defaults]]` (뒤에 적은 것이 이긴다) → `[claude] default_*`
+pub fn config_default(cfg: &Config, agent: &str) -> SpecDefault {
+    Rules::of(cfg).base(agent)
+}
+
+/// 세션의 실제 경로 (설정 파일의 폴더와 맞댈 때): 풀지 못하면(없는 폴더) 그대로
+pub fn real_path(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// `[[defaults]]` 하나 (폴더는 실제 경로로 푼 것)
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Rule {
+    agent: String,
+    path: Option<PathBuf>,
+    kind: Option<SessionKind>,
+    values: SpecDefault,
+}
+
+impl Rule {
+    /// 조건 있는 층에서의 앞섬 (클수록 먼저): path·kind 둘 다 > kind만 > path만, 같으면 깊은 폴더. 조건이 없으면(agent만) None
+    fn rank(&self) -> Option<(u8, usize)> {
+        let depth = self.path.as_ref().map_or(0, |p| p.components().count());
+        match (self.path.is_some(), self.kind.is_some()) {
+            (true, true) => Some((3, depth)),
+            (false, true) => Some((2, 0)),
+            (true, false) => Some((1, depth)),
+            (false, false) => None,
+        }
+    }
+
+    fn matches(&self, agent: &str, cwd: &Path, kind: SessionKind) -> bool {
+        self.agent == agent && self.kind.is_none_or(|k| k == kind) && self.path.as_ref().is_none_or(|p| cwd.starts_with(p))
+    }
+}
+
+/// 설정 파일의 agent spec·권한 모드 기본값 전체 (`[[defaults]]`와 `[claude] default_*`). 권한 모드의 처음 실행 답은 여기 없다 (`setup.rs`)
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rules {
+    rules: Vec<Rule>,
+    /// `[claude] default_*` (에이전트마다)
+    table: BTreeMap<String, SpecDefault>,
+}
+
+impl Rules {
+    pub fn of(cfg: &Config) -> Self {
+        let rules = cfg
+            .defaults
+            .iter()
+            .map(|r| Rule {
+                agent: r.agent.trim().to_string(),
+                path: r.path.as_deref().map(|p| real_path(&crate::config::expand_home(p))),
+                kind: r.kind,
+                values: SpecDefault { model: r.model.clone(), effort: r.effort.clone(), permission_mode: r.permission_mode.clone() },
+            })
+            .collect();
+        let claude = SpecDefault {
+            model: cfg.claude.default_model.clone(),
+            effort: cfg.claude.default_effort.clone(),
+            permission_mode: cfg.claude.default_permission_mode.clone(),
+        };
+        let table = [("claude".to_string(), claude)].into_iter().filter(|(_, d)| *d != SpecDefault::default()).collect();
+        Self { rules, table }
+    }
+
+    /// 조건(path·kind) 있는 항목 가운데 맞는 것의 값: 칸마다 가장 앞서는 항목 ([`Rule::rank`], 같으면 뒤에 적은 것). `cwd`는 실제 경로
+    pub fn conditional(&self, agent: &str, cwd: &Path, kind: SessionKind) -> SpecDefault {
+        let mut hits: Vec<(&Rule, (u8, usize), usize)> = self
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.matches(agent, cwd, kind))
+            .filter_map(|(i, r)| r.rank().map(|k| (r, k, i)))
+            .collect();
+        hits.sort_by_key(|(_, k, i)| std::cmp::Reverse((*k, *i)));
+        let first = |f: fn(&SpecDefault) -> &Option<String>| hits.iter().find_map(|(r, _, _)| f(&r.values).clone());
+        SpecDefault { model: first(|v| &v.model), effort: first(|v| &v.effort), permission_mode: first(|v| &v.permission_mode) }
+    }
+
+    /// 조건 없는 값: agent만 적은 항목 (뒤에 적은 것이 이긴다) → `[claude] default_*`
+    pub fn base(&self, agent: &str) -> SpecDefault {
+        let only = self.rules.iter().rev().filter(|r| r.agent == agent && r.rank().is_none());
+        let pick = |f: fn(&SpecDefault) -> &Option<String>| only.clone().find_map(|r| f(&r.values).clone());
+        let rules = SpecDefault { model: pick(|v| &v.model), effort: pick(|v| &v.effort), permission_mode: pick(|v| &v.permission_mode) };
+        rules.or(&self.table.get(agent).cloned().unwrap_or_default())
+    }
+
+    /// 부모 없이 정하는 세션의 값 (main, 흐름 단계·sub의 앞 세션 값이 없는 칸): 조건 있는 항목 → 조건 없는 값
+    pub fn own(&self, agent: &str, cwd: &Path, kind: SessionKind) -> SpecDefault {
+        self.conditional(agent, cwd, kind).or(&self.base(agent))
+    }
+}
+
+/// 모든 세션이 같이 보는 설정 파일 기본값 (띄우기 전 세션의 `SessionInfo.spec`·`launchPermissionMode`). 설정 감시가 1초마다 맞춘다.
+/// 읽지 못하면 없다
 #[derive(Clone, Default)]
-pub struct SpecDefaults(Arc<RwLock<BTreeMap<String, SpecDefault>>>);
+pub struct SpecDefaults(Arc<RwLock<Rules>>);
 
 impl SpecDefaults {
-    pub fn get(&self, agent: &str) -> SpecDefault {
-        self.0.read().unwrap().get(agent).cloned().unwrap_or_default()
+    pub fn get(&self) -> Rules {
+        self.0.read().unwrap().clone()
+    }
+
+    /// [`Rules::own`]
+    pub fn own(&self, agent: &str, cwd: &Path, kind: SessionKind) -> SpecDefault {
+        self.0.read().unwrap().own(agent, cwd, kind)
+    }
+
+    /// [`Rules::conditional`]
+    pub fn conditional(&self, agent: &str, cwd: &Path, kind: SessionKind) -> SpecDefault {
+        self.0.read().unwrap().conditional(agent, cwd, kind)
     }
 
     /// 설정 파일을 (다시) 읽었다 (읽지 못했으면 None). 바뀌었나
-    pub fn set(&self, cfg: Option<&Config>, agents: &[&str]) -> bool {
-        let now: BTreeMap<String, SpecDefault> = match cfg {
-            Some(c) => agents.iter().map(|a| (a.to_string(), config_default(c, a))).filter(|(_, d)| *d != SpecDefault::default()).collect(),
-            None => BTreeMap::new(),
-        };
+    pub fn set(&self, cfg: Option<&Config>) -> bool {
+        let now = cfg.map(Rules::of).unwrap_or_default();
         let mut g = self.0.write().unwrap();
         if *g == now {
             return false;
@@ -395,7 +503,7 @@ mod tests {
 
     #[test]
     fn fields_defaults_and_inherit() {
-        let d = SpecDefault { model: Some("sonnet".into()), effort: Some("medium".into()) };
+        let d = SpecDefault { model: Some("sonnet".into()), effort: Some("medium".into()), permission_mode: None };
         let f = SpecFields::chosen(Some("opus".into()), None).with_defaults(&d);
         assert_eq!(f.model, Some(("opus".into(), ValueOrigin::Session)));
         assert_eq!(f.effort, Some(("medium".into(), ValueOrigin::Config)));
@@ -404,11 +512,101 @@ mod tests {
         assert_eq!(sub.effort, Some(("low".into(), ValueOrigin::Session)));
         let defaults = SpecDefaults::default();
         let cfg: Config = toml::from_str("[claude]\ndefault_model = \"haiku\"\n").unwrap();
-        assert!(defaults.set(Some(&cfg), &["claude"]));
-        assert!(!defaults.set(Some(&cfg), &["claude"]), "같으면 바뀌지 않았다");
-        assert_eq!(defaults.get("claude").model.as_deref(), Some("haiku"));
-        assert!(defaults.set(None, &["claude"]), "읽지 못하면 없다");
-        assert_eq!(defaults.get("claude"), SpecDefault::default());
+        assert!(defaults.set(Some(&cfg)));
+        assert!(!defaults.set(Some(&cfg)), "같으면 바뀌지 않았다");
+        assert_eq!(defaults.get().base("claude").model.as_deref(), Some("haiku"));
+        assert!(defaults.set(None), "읽지 못하면 없다");
+        assert_eq!(defaults.get().base("claude"), SpecDefault::default());
+    }
+
+    fn rules(toml: &str) -> Rules {
+        let cfg: Config = toml::from_str(toml).unwrap();
+        cfg.validate().unwrap();
+        Rules::of(&cfg)
+    }
+
+    fn sd(model: Option<&str>, effort: Option<&str>, mode: Option<&str>) -> SpecDefault {
+        SpecDefault { model: model.map(String::from), effort: effort.map(String::from), permission_mode: mode.map(String::from) }
+    }
+
+    /// 우선 순서 (칸마다): path·kind 둘 다 > kind만 > path만 (깊은 폴더 먼저) > agent만 > [claude] default_*. 조건까지 같으면 뒤에 적은 것
+    #[test]
+    fn rules_pick_the_most_specific_entry_per_field() {
+        use SessionKind::*;
+        let r = rules(
+            r#"
+[claude]
+default_model = "haiku"
+default_effort = "low"
+default_permission_mode = "manual"
+[[defaults]]
+agent = "claude"
+path = "/w/a"
+model = "opus"
+[[defaults]]
+agent = "claude"
+kind = "sub"
+model = "sonnet"
+effort = "medium"
+[[defaults]]
+agent = "claude"
+path = "/w"
+kind = "sub"
+permission_mode = "plan"
+[[defaults]]
+agent = "claude"
+path = "/w/a"
+kind = "sub"
+permission_mode = "auto"
+[[defaults]]
+agent = "claude"
+effort = "high"
+[[defaults]]
+agent = "claude"
+effort = "xhigh"
+[[defaults]]
+agent = "other"
+model = "x"
+"#,
+        );
+        let a = Path::new("/w/a/b");
+        // main: path만 맞는 항목 (opus), 나머지는 조건 없는 값 (agent만 적은 것의 뒤 xhigh, [claude]의 manual)
+        assert_eq!(r.own("claude", a, Main), sd(Some("opus"), Some("xhigh"), Some("manual")));
+        assert_eq!(r.conditional("claude", a, Main), sd(Some("opus"), None, None), "조건 있는 층만");
+        // sub: kind만 맞는 항목이 path만 맞는 항목보다 먼저 (sonnet), 둘 다 맞는 항목 사이에는 깊은 폴더 (/w/a → auto)
+        assert_eq!(r.own("claude", a, Sub), sd(Some("sonnet"), Some("medium"), Some("auto")));
+        assert_eq!(r.own("claude", Path::new("/w/c"), Sub).permission_mode.as_deref(), Some("plan"), "/w만 맞으면 /w 항목");
+        // 흐름 단계: kind가 sub인 항목은 맞지 않는다
+        assert_eq!(r.own("claude", a, Flow), sd(Some("opus"), Some("xhigh"), Some("manual")));
+        // 폴더 밖: 조건 없는 값만
+        assert_eq!(r.own("claude", Path::new("/elsewhere"), Main), sd(Some("haiku"), Some("xhigh"), Some("manual")));
+        assert_eq!(r.base("other"), sd(Some("x"), None, None), "에이전트마다");
+        assert_eq!(r.own("claude", Path::new("/w/ab"), Main).model.as_deref(), Some("haiku"), "/w/a는 /w/ab의 위가 아니다 (경로 마디로)");
+    }
+
+    #[test]
+    fn same_conditions_later_wins_and_home_paths_expand() {
+        use SessionKind::*;
+        let r = rules("[[defaults]]\nagent = \"claude\"\npath = \"/w\"\nmodel = \"a\"\n[[defaults]]\nagent = \"claude\"\npath = \"/w\"\nmodel = \"b\"\neffort = \"low\"\n[[defaults]]\nagent = \"claude\"\npath = \"/w\"\nmodel = \"c\"\n");
+        assert_eq!(r.own("claude", Path::new("/w"), Main), sd(Some("c"), Some("low"), None), "칸마다 뒤에 적은 항목, 그 칸이 없으면 그 앞");
+        let home = std::env::var("HOME").unwrap();
+        let r = rules("[[defaults]]\nagent = \"claude\"\npath = \"~/x-porchr-test\"\nmodel = \"h\"\n");
+        assert_eq!(r.own("claude", &Path::new(&home).join("x-porchr-test/y"), Main).model.as_deref(), Some("h"), "~/는 홈 폴더");
+    }
+
+    #[test]
+    fn config_rejects_bad_defaults_and_pinned() {
+        let bad = |t: &str| toml::from_str::<Config>(t).map_err(|e| e.to_string()).and_then(|c| c.validate().map_err(|e| e.to_string())).unwrap_err();
+        assert!(bad("[[defaults]]\nmodel = \"opus\"\n").contains("agent"), "agent는 꼭");
+        assert!(bad("[[defaults]]\nagent = \" \"\n").contains("agent"));
+        assert!(bad("[[defaults]]\nagent = \"claude\"\npath = \"dev/a\"\n").contains("dev/a"), "상대 경로는 받지 않는다");
+        assert!(bad("[[defaults]]\nagent = \"claude\"\nkind = \"subs\"\n").contains("subs"), "모르는 종류");
+        assert!(bad("[[defaults]]\nagent = \"claude\"\nmodle = \"x\"\n").contains("modle"), "모르는 칸");
+        assert!(bad("[[pinned]]\nagent = \"claude\"\nmodel = \"opus\"\n").contains("name"), "pinned에 이름");
+        assert!(bad("[[pinned]]\nname = \"x\"\n").contains("agent"));
+        let c: Config = toml::from_str("[[pinned]]\nname = \"코딩용\"\nagent = \"claude\"\nmodel = \"opus\"\neffort = \"xhigh\"\npermission_mode = \"auto\"\n[[pinned]]\nname = \"계획\"\nagent = \"codex\"\npermission_mode = \"plan\"\n").unwrap();
+        c.validate().unwrap();
+        assert_eq!(c.pinned.iter().map(|p| (p.name.as_str(), p.agent.as_str())).collect::<Vec<_>>(), [("코딩용", "claude"), ("계획", "codex")], "적은 차례, 모르는 에이전트도");
     }
 
     #[test]

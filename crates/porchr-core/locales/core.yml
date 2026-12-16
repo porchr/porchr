@@ -671,6 +671,18 @@ config.read_failed:
 config.open_failed:
   en: "could not open the config file: %{path}"
   ko: "설정 파일을 열 수 없다: %{path}"
+flow.step_mode_unknown:
+  en: "[[defaults]] permission_mode %{mode} for flow steps is not one the agent takes (%{modes}): the next step keeps the previous step's mode"
+  ko: "흐름 단계의 [[defaults]] permission_mode %{mode}는 그 에이전트가 받지 않는다 (%{modes}): 다음 단계는 앞 단계의 모드로"
+config.defaults_no_agent:
+  en: "[[defaults]] entry %{n} has no agent (write agent = \"claude\": model and permission mode names differ by agent)"
+  ko: "[[defaults]] %{n}번째 항목에 agent가 없다 (agent = \"claude\"처럼 적는다: 모델·권한 모드 이름이 에이전트마다 다르다)"
+config.defaults_bad_path:
+  en: "[[defaults]] entry %{n}: path must be absolute or start with ~/: %{path}"
+  ko: "[[defaults]] %{n}번째 항목의 path는 절대 경로이거나 ~/로 시작해야 한다: %{path}"
+config.pinned_no_name:
+  en: "[[pinned]] entry %{n} needs a name and an agent"
+  ko: "[[pinned]] %{n}번째 항목에 name과 agent가 있어야 한다"
 
 # ── inbox.rs, hub/mailbox.rs: 세션 우편함 ──
 inbox.bad_line:

@@ -40,12 +40,16 @@ pub enum SessionChange {
     Usage(Box<porchr_proto::rpc::AgentUsage>),
     /// 한 에이전트 CLI의 상태(찾음·판·로그인)가 바뀌었다 (`agents.changed`)
     Agents(Box<porchr_proto::rpc::AgentStatus>),
+    /// 설정 파일 `[[pinned]]`가 바뀌었다 (`pinned.changed`)
+    Pinned(porchr_proto::rpc::PinnedResult),
 }
 
 pub struct Session {
     pub id: String,
     pub agent: String,
     pub cwd: PathBuf,
+    /// `cwd`의 실제 경로 (설정 파일 `[[defaults]]`의 폴더와 맞댄다). 열 때 한 번 푼다
+    real_cwd: PathBuf,
     pub created_ts: u64,
     dir: PathBuf,
     inner: Mutex<Inner>,
@@ -62,12 +66,12 @@ pub struct Session {
     usage: Arc<UsageStore>,
     /// 이 세션이 마지막으로 낸 슬래시 명령 목록 (같은 목록을 또 쓰지 않는다. 코어가 다시 뜨면 비어 있다)
     last_commands: Mutex<Option<Vec<porchr_proto::AvailableCommand>>>,
-    /// 설정 파일의 agent spec 기본값 (모든 세션이 같이 본다, 띄우기 전 `SessionInfo.spec`)
+    /// 설정 파일의 agent spec·권한 모드 기본값 (모든 세션이 같이 본다, 띄우기 전 `SessionInfo.spec`·`launchPermissionMode`의 조건 있는 층)
     spec_defaults: crate::spec::SpecDefaults,
-    /// 설정 파일·처음 실행 답으로 정할 권한 모드 (모든 세션이 같이 본다, 띄우기 전 `SessionInfo.launchPermissionMode`)
+    /// 설정 파일의 조건 없는 값·처음 실행 답으로 정할 권한 모드 (모든 세션이 같이 본다, 띄우기 전 `SessionInfo.launchPermissionMode`)
     launch_modes: crate::setup::LaunchModes,
-    /// 아직 모드를 정하지 않은 sub가 띄울 때 따를 부모의 모드 (코어가 맞춘다: `Hub::refresh_sub_launch_modes`). 바깥 None = 부모도 아직
-    /// 정하지 않았다(또는 모른다): 띄울 때 main과 같은 순서로 정한다. 안쪽 None = 부모는 모드 없이 떴다: 넘기지 않는다
+    /// 아직 모드를 정하지 않은 sub가 띄울 때 따를 부모의 모드 (코어가 맞춘다: `Hub::refresh_sub_launch_modes`, 부모도 아직이면 부모가 처음 뜨면
+    /// 넘길 모드). 바깥 None = 부모를 모른다: 설정 파일·처음 실행 답으로. 안쪽 None = 넘기지 않는다
     parent_launch_mode: Mutex<Option<Option<porchr_proto::EffectiveMode>>>,
     /// 에이전트가 알린 모델 목록 기억 (모든 세션이 같이 쓴다, spec.rs)
     models: Arc<crate::spec::ModelCache>,
@@ -383,6 +387,7 @@ impl Session {
             id: meta.session_id.clone(),
             agent: meta.agent.clone(),
             cwd: meta.cwd.clone(),
+            real_cwd: crate::spec::real_path(&meta.cwd),
             created_ts: meta.created_ts,
             dir,
             inner: Mutex::new(Inner {
@@ -554,11 +559,16 @@ impl Session {
         }
     }
 
-    /// 아직 모드를 정하지 않았으면 지금 처음 띄울 때 넘길 모드와 정한 곳 (코어가 띄울 때와 같은 길: sub는 부모가 정했으면 부모의 모드,
-    /// 아니면 설정 파일 → 처음 실행 답). 정했거나 넘기지 않거나 띄울 때 거절되면 없다
+    /// 아직 모드를 정하지 않았으면 지금 처음 띄울 때 넘길 모드와 정한 곳 (코어가 띄울 때와 같은 길: 설정 파일의 조건 있는 항목, sub는
+    /// 부모의 모드(부모도 아직이면 부모가 처음 뜨면 넘길 모드), 아니면 설정 파일의 조건 없는 값 → 처음 실행 답). 정했거나 넘기지 않거나 띄울 때
+    /// 거절되면 없다
     fn launch_permission_mode_of(&self, g: &Inner) -> Option<porchr_proto::EffectiveMode> {
         if !undecided(&g.meta) {
             return None;
+        }
+        let kind = kind_of(&g.meta);
+        if let Some(mode) = self.spec_defaults.conditional(&self.agent, &self.real_cwd, kind).permission_mode {
+            return Some(porchr_proto::EffectiveMode { mode, origin: porchr_proto::ValueOrigin::Config });
         }
         if g.meta.parent_session_id.is_some() {
             if let Some(parent) = self.parent_launch_mode.lock().unwrap().clone() {
@@ -566,6 +576,12 @@ impl Session {
             }
         }
         self.launch_modes.get(&self.agent)
+    }
+
+    /// 아직 모드를 정하지 않았으면 지금 처음 띄울 때 넘길 모드 (`SessionInfo.launchPermissionMode`)
+    pub fn launch_permission_mode(&self) -> Option<porchr_proto::EffectiveMode> {
+        let g = self.inner.lock().unwrap();
+        self.launch_permission_mode_of(&g)
     }
 
     /// 아직 모드를 정하지 않은 sub가 띄울 때 따를 부모의 모드를 적는다 (`Hub::parent_mode`의 값). 바뀌었나
@@ -600,8 +616,18 @@ impl Session {
         if crate::spec::decided(&g.meta) {
             f
         } else {
-            f.with_defaults(&self.spec_defaults.get(&self.agent))
+            f.with_defaults(&self.spec_defaults.own(&self.agent, &self.real_cwd, kind_of(&g.meta)))
         }
+    }
+
+    /// `cwd`의 실제 경로 (열 때 푼 것)
+    pub fn real_cwd(&self) -> &std::path::Path {
+        &self.real_cwd
+    }
+
+    /// 세션 종류 (`[[defaults]]`의 `kind`): 부모가 있으면 sub, 아니면 main. 흐름 단계는 만들 때만 따로 본다 (만들 때 spec·모드를 정한다)
+    pub fn kind(&self) -> crate::config::SessionKind {
+        kind_of(&self.inner.lock().unwrap().meta)
     }
 
     /// 세션의 agent spec (`SessionInfo.spec`과 같다, 비면 빈 것)
@@ -2649,6 +2675,13 @@ fn is_activity(body: &EventBody) -> bool {
 }
 
 /// 아직 띄운 적 없고 권한 모드도 정하지 않았나 ([`Session::permission_undecided`])
+fn kind_of(m: &SessionMeta) -> crate::config::SessionKind {
+    match m.parent_session_id {
+        Some(_) => crate::config::SessionKind::Sub,
+        None => crate::config::SessionKind::Main,
+    }
+}
+
 fn undecided(m: &SessionMeta) -> bool {
     !m.started && m.permission_mode.is_none() && m.permission_origin.is_none()
 }

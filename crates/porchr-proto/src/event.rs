@@ -481,7 +481,8 @@ pub struct AgentSpecChanged {
     /// `requested`: 누가 바꿨나 (`permission_resolved.by`와 같다: "porchr-ui", "porchr-cli" …). 코어가 남긴 것은 "core" ([`SpecPhase::Requested`])
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
-    /// `requested`: 모델·effort가 에이전트에 언제 가나 (권한 모드만 바꿨으면 없다: 권한 모드는 바로 간다)
+    /// `requested`: 모델·effort가 에이전트에 언제 가나 (권한 모드만 바꿨으면 없다: 권한 모드는 바로 간다). `rejected`: 보낸 뒤 답이 없던
+    /// 칸이면 `next_launch` (거절이 아니다: 되돌리지 않은 값이 다음에 띄울 때 간다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<crate::SpecDelivery>,
     /// `applied`: 보낸 뒤 에이전트가 알린 값 (Claude `get_settings`의 `applied.model`·`applied.effort`, 권한 모드는 `set_permission_mode`의 답).

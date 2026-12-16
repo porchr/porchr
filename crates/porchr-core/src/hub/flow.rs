@@ -753,13 +753,37 @@ impl Hub {
     /// 단계·그 폴더 `[[defaults]]` → 앞 단계의 값과 그 출처 → 설정 파일의 조건 없는 값 (만들 때 정한다). 설정 파일을 읽지 못하면 앞 단계의 값
     fn new_step_session(&self, prev: &Arc<Session>, id: &str) -> anyhow::Result<Arc<Session>> {
         let dir = self.paths.sessions_dir().join(id);
-        let rules = crate::config::load(&self.paths.config).map(|c| crate::spec::Rules::of(&c)).unwrap_or_default();
+        let rules = match crate::config::load(&self.paths.config) {
+            Ok(c) => crate::spec::Rules::of(&c),
+            Err(e) => {
+                plog!("{}", t!("flow.step_config_unreadable", error = format!("{e:#}")));
+                Default::default()
+            }
+        };
         let mut step_rule = rules.conditional(&prev.agent, prev.real_cwd(), crate::config::SessionKind::Flow);
-        // 그 에이전트가 받지 않는 모드면 앞 단계의 모드로 (띄우면 CLI가 거절한다: 코어 기록에 남긴다)
-        if let (Some(m), Ok(a)) = (&step_rule.permission_mode, self.adapter(&prev.agent)) {
-            if !a.permission_modes().contains(&m.as_str()) {
-                plog!("{}", t!("flow.step_mode_unknown", mode = m, modes = a.permission_modes().join(", ")));
-                step_rule.permission_mode = None;
+        // 쓸 수 없는 값(그 에이전트가 받지 않는 모드·effort, 빈 모델, 그 모델이 받지 않는 effort)은 버리고 앞 단계의 값으로: 단계는 만들 때 정해
+        // 설정을 고쳐도 풀리지 않고, 그 값으로는 띄우지 못한다 (코어 기록에 남긴다)
+        if let Ok(a) = self.adapter(&prev.agent) {
+            let drop = |field: &str, value: &str, why: String| plog!("{}", t!("flow.step_value_dropped", field = field, value = value, why = why));
+            if let Some(m) = step_rule.permission_mode.clone() {
+                if let Err(e) = Self::check_mode(a.as_ref(), &m) {
+                    drop("permission_mode", &m, e.record_text());
+                    step_rule.permission_mode = None;
+                }
+            }
+            if let Some(m) = step_rule.model.clone() {
+                if let Err(e) = Self::check_spec(a.as_ref(), Some(&m), None) {
+                    drop("model", &m, e.record_text());
+                    step_rule.model = None;
+                }
+            }
+            if let Some(effort) = step_rule.effort.clone() {
+                let model = step_rule.model.clone().or_else(|| prev.shown_spec().model().map(String::from));
+                let checked = Self::check_spec(a.as_ref(), None, Some(&effort)).and_then(|_| self.check_effort_for_model(&prev.agent, model.as_deref(), Some(&effort)));
+                if let Err(e) = checked {
+                    drop("effort", &effort, e.record_text());
+                    step_rule.effort = None;
+                }
             }
         }
         let (permission_mode, permission_origin) = match &step_rule.permission_mode {
@@ -929,6 +953,7 @@ mod tests {
     fn a_flow_step_takes_flow_and_folder_defaults_before_the_previous_step() {
         let (paths, cwd, _, hub) = setup("");
         let rule = |extra: &str| format!("lang = \"ko\"\n[[defaults]]\nagent = \"claude\"\nkind = \"flow\"\n{extra}[[defaults]]\nagent = \"claude\"\nkind = \"sub\"\nmodel = \"haiku\"\n");
+        // (이 시험 에이전트는 effort를 받지 않는다: 적은 effort는 버린다)
         let a = hub.create_with_spec("claude", cwd.to_str().unwrap(), Some("auto".into()), Some("opus".into()), None, None).unwrap();
         let step = || {
             let b = hub.new_step_session(&a, &uuid::Uuid::new_v4().to_string()).unwrap();
@@ -942,6 +967,10 @@ mod tests {
         assert_eq!(step(), (Some("opus".into()), sess, Some("manual".into()), c), "칸마다: 값이 없는 칸은 앞 단계의 값과 출처");
         std::fs::write(&paths.config, rule("permission_mode = \"nope\"\n")).unwrap();
         assert_eq!(step(), (Some("opus".into()), sess, Some("auto".into()), sess), "받지 않는 모드면 앞 단계의 모드");
+        std::fs::write(&paths.config, rule("model = \" \"\neffort = \"high\"\n")).unwrap();
+        let b = hub.new_step_session(&a, &uuid::Uuid::new_v4().to_string()).unwrap();
+        let m = store::read_meta(b.dir()).unwrap();
+        assert_eq!((m.model.as_deref(), m.effort.as_deref()), (Some("opus"), None), "쓸 수 없는 모델(빈 이름)·effort(받지 않는 에이전트)는 버린다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

@@ -283,7 +283,13 @@ impl Hub {
                 effort: silent.contains(&"effort").then(|| now.effort().map(String::from)).flatten(),
                 permission_mode: None,
             };
-            s.emit(EventBody::AgentSpec(AgentSpecChanged { failed: silent.iter().map(|f| f.to_string()).collect(), error: Some(msg.clone()), ..spec_event(SpecPhase::Rejected, kept) }));
+            s.emit(EventBody::AgentSpec(AgentSpecChanged {
+                failed: silent.iter().map(|f| f.to_string()).collect(),
+                error: Some(msg.clone()),
+                // 거절이 아니다: 값은 남고 다음에 띄울 때 간다 (UI가 "앞 값으로 되돌림"이라 하지 않게)
+                delivery: Some(SpecDelivery::NextLaunch),
+                ..spec_event(SpecPhase::Rejected, kept)
+            }));
             failures.extend(silent.iter().map(|f| failure(f, &msg)));
             fault = Some(Fault::recorded(code::AGENT_NO_ANSWER, "spec_no_answer", msg));
         }
@@ -782,7 +788,7 @@ mod tests {
         assert_eq!(s.agent_spec().model.as_deref(), Some("opus"));
         let ev = spec_events(&s);
         assert_eq!(ev.iter().map(|e| e.phase).collect::<Vec<_>>(), [SpecPhase::Requested, SpecPhase::Rejected]);
-        assert_eq!((ev[1].failed.clone(), ev[1].spec.model.as_deref()), (vec!["model".to_string()], Some("opus")), "되돌리지 않은 값");
+        assert_eq!((ev[1].failed.clone(), ev[1].spec.model.as_deref(), ev[1].delivery), (vec!["model".to_string()], Some("opus"), Some(SpecDelivery::NextLaunch)), "되돌리지 않은 값, 다음에 띄울 때");
         assert_eq!(ev[1].error.as_deref(), Some(e.message().as_str()), "답 없음 글");
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1019,7 +1025,7 @@ mod tests {
         s.spec_settled(SPEC_WAIT * 2).await;
         let ev = spec_events(&s);
         assert_eq!(ev.iter().map(|e| e.phase).collect::<Vec<_>>(), [SpecPhase::Requested, SpecPhase::Rejected]);
-        assert_eq!((ev[1].failed.clone(), ev[1].spec.model.as_deref()), (vec!["model".to_string()], Some("opus")));
+        assert_eq!((ev[1].failed.clone(), ev[1].spec.model.as_deref(), ev[1].delivery), (vec!["model".to_string()], Some("opus"), Some(SpecDelivery::NextLaunch)));
         assert_eq!(s.agent_spec().model.as_deref(), Some("opus"), "spec은 그대로 (다음에 띄울 때 넘긴다)");
         std::fs::remove_dir_all(root).unwrap();
     }

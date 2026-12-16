@@ -243,6 +243,14 @@ fn launch_args(spec: &SpawnSpec) -> Vec<LaunchArgs> {
     groups
 }
 
+/// root(euid 0)로 돌면 Claude Code는 bypass를 고를 수 있게 하는 `--allow-dangerously-skip-permissions`를 받고 뜨지 않는다 (샌드박스 표시
+/// `IS_SANDBOX=1`이나 `CLAUDE_CODE_BUBBLEWRAP`이 자식 환경에 있으면 받는다: 2.1.335 실행 파일). 그때는 그 갈래를 넘기지 않는다: 모든 띄우기가
+/// 실패하지 않게 (bypass를 이름으로 고르면 CLI의 거절 글이 그대로 보인다)
+fn root_refuses_bypass_flag(euid: u32, env: &[(OsString, OsString)]) -> bool {
+    let value = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.to_string_lossy().into_owned());
+    euid == 0 && value("IS_SANDBOX").as_deref() != Some("1") && value("CLAUDE_CODE_BUBBLEWRAP").is_none_or(|v| v.is_empty())
+}
+
 /// 자식에게 줄 환경 변수, 뺀 이름, 빼는 이름이지만 `pass_env`로 넘긴 이름 (이름은 정렬)
 struct ChildEnv {
     vars: Vec<(OsString, OsString)>,
@@ -436,8 +444,13 @@ impl AgentAdapter for ClaudeAdapter {
     }
 
     fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>> {
-        let args = launch_args(&spec);
+        let mut args = launch_args(&spec);
         let env = child_env(std::env::vars_os(), &spec.pass_env);
+        // SAFETY: geteuid는 실패하지 않고 아무것도 바꾸지 않는다
+        if root_refuses_bypass_flag(unsafe { libc::geteuid() }, &env.vars) {
+            args.retain(|g| g.group != "allow_bypass");
+            porchr_core::plog!("{}", t!("claude.bypass_flag_root", id = spec.session_id));
+        }
         let mut cmd = Command::new(&self.bin);
         cmd.args(args.iter().flat_map(|g| g.args.iter()));
         cmd.current_dir(&spec.cwd)
@@ -532,6 +545,18 @@ mod tests {
             instructions: Some("안내 글".into()),
             tools: vec![porchr_proto::LaunchMcpTool { name: "session_list".into(), description: "목록".into(), input_schema: None }],
         }
+    }
+
+    /// root에서는 bypass 플래그를 넘기지 않는다 (Claude Code가 뜨지 않는다), 샌드박스 표시가 있으면 넘긴다
+    #[test]
+    fn root_outside_a_sandbox_gets_no_bypass_flag() {
+        let env = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect::<Vec<_>>();
+        assert!(!super::root_refuses_bypass_flag(501, &env(&[])), "일반 사용자");
+        assert!(super::root_refuses_bypass_flag(0, &env(&[])), "root");
+        assert!(super::root_refuses_bypass_flag(0, &env(&[("IS_SANDBOX", "0")])));
+        assert!(!super::root_refuses_bypass_flag(0, &env(&[("IS_SANDBOX", "1")])), "샌드박스 표시");
+        assert!(!super::root_refuses_bypass_flag(0, &env(&[("CLAUDE_CODE_BUBBLEWRAP", "1")])), "bubblewrap");
+        assert!(super::root_refuses_bypass_flag(0, &env(&[("CLAUDE_CODE_BUBBLEWRAP", "")])));
     }
 
     /// 늘 bypass를 고를 수만 있게 띄운다 (`--allow-dangerously-skip-permissions`, porchr가 더하는 인자라 출처 없음): 어떤 모드로 띄워도

@@ -2691,7 +2691,6 @@ fn is_activity(body: &EventBody) -> bool {
     !matches!(body, EventBody::SessionRenamed(_))
 }
 
-/// 아직 띄운 적 없고 권한 모드도 정하지 않았나 ([`Session::permission_undecided`])
 /// 세션 종류: 부모가 있으면 sub, 흐름의 2단계부터(`step`, 흐름이 넘겨 만든 세션)면 흐름 단계, 아니면 main (흐름의 첫 단계는 main으로 만들었다)
 fn kind_of(m: &SessionMeta, step: Option<u32>) -> crate::config::SessionKind {
     match (&m.parent_session_id, step) {
@@ -2701,6 +2700,7 @@ fn kind_of(m: &SessionMeta, step: Option<u32>) -> crate::config::SessionKind {
     }
 }
 
+/// 아직 띄운 적 없고 권한 모드도 정하지 않았나 ([`Session::permission_undecided`])
 fn undecided(m: &SessionMeta) -> bool {
     !m.started && m.permission_mode.is_none() && m.permission_origin.is_none()
 }

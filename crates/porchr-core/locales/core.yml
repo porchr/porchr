@@ -671,9 +671,12 @@ config.read_failed:
 config.open_failed:
   en: "could not open the config file: %{path}"
   ko: "설정 파일을 열 수 없다: %{path}"
-flow.step_mode_unknown:
-  en: "[[defaults]] permission_mode %{mode} for flow steps is not one the agent takes (%{modes}): the next step keeps the previous step's mode"
-  ko: "흐름 단계의 [[defaults]] permission_mode %{mode}는 그 에이전트가 받지 않는다 (%{modes}): 다음 단계는 앞 단계의 모드로"
+flow.step_value_dropped:
+  en: "[[defaults]] %{field} %{value} for flow steps can't be used (%{why}): the next step keeps the previous step's value"
+  ko: "흐름 단계의 [[defaults]] %{field} %{value}는 쓸 수 없다 (%{why}): 다음 단계는 앞 단계의 값으로"
+flow.step_config_unreadable:
+  en: "could not read the config file for the next flow step (%{error}): it keeps the previous step's values"
+  ko: "흐름 다음 단계의 설정 파일을 읽지 못했다 (%{error}): 앞 단계의 값으로"
 hub.canvas_dir_failed:
   en: "session %{id}: could not make the canvas folder %{dir} before starting the sub: %{error}"
   ko: "세션 %{id}: sub를 띄우기 전에 캔버스 폴더 %{dir}를 만들지 못했다: %{error}"

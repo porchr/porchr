@@ -424,10 +424,17 @@ impl Hub {
             return vec![];
         }
         // 띄우기 전에 만든다: Claude Code는 뜰 때 없는 폴더는 --add-dir로 더하지 않는다 (그러면 첫 캔버스를 쓸 때 권한을 묻는다).
-        // 빈 폴더라 git에 보이지 않는다. 사용자가 지운 폴더도 다음 sub를 띄울 때 다시 만든다. 만들지 못하면 기록만 (넘기는 것은 그대로)
+        // 빈 폴더라 git에 보이지 않는다. 사용자가 지운 캔버스 폴더도 다음 sub를 띄울 때 다시 만든다. main 폴더·sub 폴더가 있을 때만, `.porchr`와
+        // `canvas` 두 단계만 만든다 (지운 프로젝트 폴더를 되살리지 않게). 만들지 못하면 기록만 (넘기는 것은 그대로)
         let dir = crate::canvas::dir_of(&main);
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            plog!("{}", t!("hub.canvas_dir_failed", id = s.id, dir = dir.display(), error = e));
+        if main.is_dir() && s.cwd.is_dir() {
+            let made = [dir.parent(), Some(dir.as_path())].into_iter().flatten().try_for_each(|d| match std::fs::create_dir(d) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
+                _ => Ok(()),
+            });
+            if let Err(e) = made {
+                plog!("{}", t!("hub.canvas_dir_failed", id = s.id, dir = dir.display(), error = e));
+            }
         }
         vec![dir]
     }
@@ -660,7 +667,8 @@ impl Hub {
             None => (chosen, false),
         };
         // 고른 effort는 그 세션이 뜰 모델이 받는 단계인가 (모델: 고른 것, sub는 정한 것, 아니면 설정 파일 값)
-        let default_model = rules.own(adapter.name(), &real_cwd, config::SessionKind::Main).model;
+        let kind = if parent.is_some() { config::SessionKind::Sub } else { config::SessionKind::Main };
+        let default_model = rules.own(adapter.name(), &real_cwd, kind).model;
         self.check_effort_for_model(adapter.name(), spec.model().or(default_model.as_deref()), chosen_effort.as_deref())?;
         let id = uuid::Uuid::new_v4().to_string();
         let dir = self.paths.sessions_dir().join(&id);
@@ -1296,15 +1304,7 @@ impl Hub {
     /// 없는 값 → 처음 실행 답 → 없음 (안쪽 None: 넘기지 않는다). 설정 파일·답 파일을 읽지 못하거나 모르는 모드면 오류
     fn first_launch_mode(&self, adapter: &dyn AgentAdapter, s: &Session) -> Result<(Option<porchr_proto::EffectiveMode>, bool), Fault> {
         let rules = crate::spec::Rules::of(&self.config()?);
-        let conditional = |cwd: &std::path::Path, kind| -> Result<Option<porchr_proto::EffectiveMode>, Fault> {
-            match rules.conditional(adapter.name(), cwd, kind).permission_mode {
-                Some(mode) => {
-                    Self::check_mode(adapter, &mode)?;
-                    Ok(Some(porchr_proto::EffectiveMode { mode, origin: porchr_proto::ValueOrigin::Config }))
-                }
-                None => Ok(None),
-            }
-        };
+        let conditional = |cwd: &std::path::Path, kind| Self::rule_mode(adapter, &rules, cwd, kind);
         if let Some(m) = conditional(s.real_cwd(), s.kind())? {
             return Ok((Some(m), false));
         }
@@ -1319,6 +1319,17 @@ impl Hub {
             return Ok((Some(m), true));
         }
         Ok((self.default_permission_mode(adapter)?, true))
+    }
+
+    /// 설정 파일의 조건 있는 `[[defaults]]`가 그 폴더(실제 경로)·종류에 주는 권한 모드 (출처 config). 그 에이전트가 받지 않는 모드면 오류
+    pub(crate) fn rule_mode(adapter: &dyn AgentAdapter, rules: &crate::spec::Rules, cwd: &std::path::Path, kind: config::SessionKind) -> Result<Option<porchr_proto::EffectiveMode>, Fault> {
+        match rules.conditional(adapter.name(), cwd, kind).permission_mode {
+            Some(mode) => {
+                Self::check_mode(adapter, &mode)?;
+                Ok(Some(porchr_proto::EffectiveMode { mode, origin: porchr_proto::ValueOrigin::Config }))
+            }
+            None => Ok(None),
+        }
     }
 
     /// sub가 처음 뜨면 따를 부모의 권한 모드 (부모가 없으면 None): 부모가 정한 모드, 부모도 아직이면 부모가 지금 처음 뜨면 넘길 모드
@@ -1743,7 +1754,8 @@ impl Hub {
         if !spec && !mode {
             return;
         }
-        for s in self.live_sessions().into_iter().filter(|s| (spec && !s.spec_decided()) || (mode && s.permission_undecided())) {
+        // 조건 있는 항목은 spec과 모드를 같이 바꾼다 (`spec`): 모드만 아직인 세션(부모보다 먼저 만든 sub 등)에도 알린다
+        for s in self.live_sessions().into_iter().filter(|s| (spec && (!s.spec_decided() || s.permission_undecided())) || (mode && s.permission_undecided())) {
             let _ = self.changes_tx.send(SessionChange::Updated(Box::new(s.info())));
         }
     }

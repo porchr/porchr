@@ -43,9 +43,22 @@ pub fn config_default(cfg: &Config, agent: &str) -> SpecDefault {
     Rules::of(cfg).base(agent)
 }
 
-/// 세션의 실제 경로 (설정 파일의 폴더와 맞댈 때): 풀지 못하면(없는 폴더) 그대로
+/// 실제 경로 (세션 폴더와 설정 파일의 폴더를 맞댈 때, symlink를 푼다). 없는 폴더면 있는 가장 깊은 조상까지 풀고 나머지를 붙인다: 설정에
+/// 적어 둔 폴더를 나중에 만들어도 같은 경로가 되게. 풀 수 있는 조상이 없으면 그대로
 pub fn real_path(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    if let Ok(r) = std::fs::canonicalize(p) {
+        return r;
+    }
+    let mut rest = vec![];
+    let mut at = p;
+    while let (Some(parent), Some(name)) = (at.parent(), at.file_name()) {
+        rest.push(name.to_owned());
+        if let Ok(r) = std::fs::canonicalize(parent) {
+            return rest.iter().rev().fold(r, |acc, n| acc.join(n));
+        }
+        at = parent;
+    }
+    p.to_path_buf()
 }
 
 /// `[[defaults]]` 하나 (폴더는 실제 경로로 푼 것)
@@ -592,6 +605,19 @@ model = "x"
         let home = std::env::var("HOME").unwrap();
         let r = rules("[[defaults]]\nagent = \"claude\"\npath = \"~/x-porchr-test\"\nmodel = \"h\"\n");
         assert_eq!(r.own("claude", &Path::new(&home).join("x-porchr-test/y"), Main).model.as_deref(), Some("h"), "~/는 홈 폴더");
+    }
+
+    /// 없는 폴더도 있는 조상의 실제 경로 아래로 (symlink 경로로 적은 폴더를 나중에 만들어도 같게)
+    #[test]
+    fn real_path_resolves_the_existing_ancestor() {
+        let dir = std::env::temp_dir().join(format!("porchr-realpath-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+        let real = std::fs::canonicalize(dir.join("real")).unwrap();
+        assert_eq!(real_path(&dir.join("link/new/deeper")), real.join("new/deeper"), "없는 폴더");
+        std::fs::create_dir_all(dir.join("real/new/deeper")).unwrap();
+        assert_eq!(real_path(&dir.join("link/new/deeper")), real.join("new/deeper"), "만든 뒤에도 같다");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -149,10 +149,16 @@ impl Hub {
         if !cwd.is_absolute() || !cwd.is_dir() {
             return Err(Kind::AdoptCwdGone { id: conversation, cwd: entry.cwd }.into());
         }
-        // 권한 모드는 새 세션처럼 (세션 옵션 → 설정 파일 → 처음 실행 답). 바로 띄우니 지금 정한다
+        // 권한 모드는 새 main처럼 (세션 옵션 → 그 폴더의 `[[defaults]]` → 설정 파일의 조건 없는 값 → 처음 실행 답). 바로 띄우니 지금 정한다
         let decided = match &p.permission_mode {
             Some(m) => Some(porchr_proto::EffectiveMode { mode: m.clone(), origin: porchr_proto::ValueOrigin::Session }),
-            None => self.default_permission_mode(adapter.as_ref())?,
+            None => {
+                let rules = crate::spec::Rules::of(&self.config()?);
+                match Self::rule_mode(adapter.as_ref(), &rules, &crate::spec::real_path(&cwd), crate::config::SessionKind::Main)? {
+                    Some(m) => Some(m),
+                    None => self.default_permission_mode(adapter.as_ref())?,
+                }
+            }
         };
         let id = uuid::Uuid::new_v4().to_string();
         let pair = if p.fork { Pair::adopted_fork(&conversation, &id) } else { Pair::adopted(&conversation) };

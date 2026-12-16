@@ -62,7 +62,7 @@ fn when_answered(mut answer: ControlAnswer, limit: Duration, then: impl FnOnce(C
 }
 
 fn result(paths: Vec<String>, source: FileSuggestionSource, cwd: Option<String>) -> FileSuggestionsResult {
-    FileSuggestionsResult { suggestions: paths.into_iter().map(|path| FileSuggestion { path }).collect(), source, cwd }
+    FileSuggestionsResult { suggestions: paths.into_iter().map(|path| FileSuggestion { path, label: None }).collect(), source, cwd }
 }
 
 /// 사용자 이름(지웠으면 그때 보이는 자동 이름)을 CLI에도 알린다 ([`Session::send_cli_name`]: 고르기·적기·보내기는 한 덩어리). 받지 못하면

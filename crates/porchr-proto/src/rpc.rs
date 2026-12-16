@@ -46,8 +46,9 @@ pub mod method {
     /// 세션 이름을 바꾼다 (사용자가 정한 이름은 자동 이름보다 늘 이긴다). 빈 이름이면 자동 이름으로 되돌린다.
     /// params: [`RenameParams`], result: [`crate::SessionInfo`]
     pub const SESSION_RENAME: &str = "session.rename";
-    /// 입력창의 `@경로` 후보: 에이전트 CLI의 파일 후보(Claude Code `file_suggestions`, 그 터미널의 `@` 후보와 같다).
-    /// 프로세스가 없거나 CLI의 답이 비면 코어가 세션 폴더에서 찾는다. 모델 호출은 없다.
+    /// 입력창의 `@경로` 후보. 코어가 세션 폴더를 기준으로 만든다 (에이전트가 셸에서 다른 폴더로 `cd`해도 그대로): 세션 폴더 안은 퍼지로,
+    /// `../`·`/`·`~/`로 시작하면 그 폴더를 한 단계씩. 넣을 글(`path`)은 에이전트 CLI가 `@경로`를 푸는 폴더(에이전트 셸의 지금 폴더)에 맞춘다:
+    /// 셸이 세션 폴더에 있으면 세션 폴더 기준 상대 경로, 아니거나 모르거나 `../`·`/`·`~/`면 절대 경로. 모델 호출은 없다.
     /// params: [`FileSuggestionsParams`], result: [`FileSuggestionsResult`]
     pub const SESSION_FILE_SUGGESTIONS: &str = "session.file_suggestions";
     /// 에이전트의 권한 모드를 세션 안에서 바꾼다 (Shift+Tab). `mode`가 없으면 그 CLI 터미널의 차례로 다음 모드
@@ -736,13 +737,13 @@ pub struct FileSuggestionsParams {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileSuggestionsResult {
-    /// 맞는 차례 그대로 (CLI가 준 차례, Claude Code는 15개까지). 없으면 빈 목록
+    /// 맞는 차례 (15개까지). 없으면 빈 목록
     pub suggestions: Vec<FileSuggestion>,
-    /// 후보를 낸 곳
+    /// 후보를 낸 곳: 이 코어는 늘 `folder`다. 옛 코어는 `agent`(CLI의 후보, `path`는 `cwd` 기준 상대 경로)도 냈다
     pub source: FileSuggestionSource,
-    /// 후보 경로의 기준 폴더 (절대 경로). CLI 후보면 CLI가 답에 실은 그 프로세스의 지금 폴더다: Claude Code는 세션을 띄운 폴더가 아니라
-    /// 에이전트 셸이 작업 폴더 안에서 마지막으로 `cd`한 폴더를 쓴다 (사용자 글의 `@경로`도 그 폴더로 붙인다). 코어가 폴더에서 찾았으면 세션
-    /// 폴더. CLI가 싣지 않았으면 없다. 받는 쪽은 세션 폴더와 다를 때 그 폴더를 보일 수 있다
+    /// 에이전트 CLI가 사용자 글의 상대 `@경로`를 푸는 폴더 (절대 경로): 에이전트 셸의 지금 폴더다 (Claude Code는 셸이 작업 폴더 안에서
+    /// 마지막으로 `cd`한 폴더, CLI가 답에 실은 것). 프로세스가 없으면 세션 폴더 (다음에 그 폴더에서 띄운다). CLI가 답하지 않았거나 싣지
+    /// 않아 모르면 없다: 그때 `path`는 모두 절대 경로다. 받는 쪽은 세션 폴더와 다를 때 그 폴더를 보일 수 있다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
 }
@@ -751,8 +752,12 @@ pub struct FileSuggestionsResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileSuggestion {
-    /// 입력창에 `@` 뒤로 넣을 경로: CLI가 준 그대로 (Claude Code: 결과의 `cwd` 기준 상대 경로, 사용자 스킬 파일은 절대 경로). 폴더면 `/`로 끝난다
+    /// 입력창 `@` 뒤에 넣을 경로. `cwd`가 세션 폴더면 세션 폴더 기준 상대 경로, 아니면(다르거나 없으면) 절대 경로다. `../`·`/`·`~/`로
+    /// 물은 후보는 늘 절대 경로 (`..`·`~`를 푼 것). 폴더면 `/`로 끝난다
     pub path: String,
+    /// 목록에 보일 글: 물은 모양 그대로 (세션 폴더 기준 상대 경로, `../…`, `~/…`, `/…`). `path`와 같으면 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// 파일 후보를 낸 곳
@@ -762,7 +767,7 @@ pub enum FileSuggestionSource {
     /// 에이전트 CLI의 후보 (그 CLI 터미널의 `@` 후보와 같다)
     #[default]
     Agent,
-    /// 코어가 세션 폴더에서 찾았다: 프로세스가 없거나 CLI의 답이 비었다 (`.gitignore`를 따르고 숨은 것은 뺀다)
+    /// 코어가 세션 폴더를 기준으로 찾았다 (세션 폴더 안은 `.gitignore`를 따르고 숨은 것은 뺀다)
     Folder,
     /// 받는 쪽만 쓴다: 이 버전이 모르는 값
     #[serde(other)]
@@ -1510,7 +1515,8 @@ pub struct PromptHistoryParams {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptHistoryResult {
-    /// 기준 세션의 글(새 것부터) 다음 범위 안 다른 세션들의 글(새 것부터, 같은 때면 세션 id 차례). 같은 글(글자 하나까지 같은)은 앞의 하나만.
+    /// 기준 세션의 글(새 것부터) 다음 범위 안 다른 세션들의 글(새 것부터, 같은 때면 세션 id 차례). 같은 글(글자 하나까지 같은)은 앞의 하나만
+    /// (붙인 그림이 달라도: 앞의 것의 그림).
     /// 코어가 받은 글은 그 `session.prompt`의 답 뒤 바로 든다 (턴이 도는 중이어도). 코어가 받아 기록에 사용자 글로 남긴 뒤 에이전트 CLI에
     /// 쓰지 못한 글(그 `session.prompt`가 오류로 끝났다)도 기록에 있으니 든다. 턴이 돌아 받지 않은 글은 없다. 지우는 중이거나 지운 세션의 글은 없다
     pub items: Vec<PromptHistoryItem>,
@@ -1538,6 +1544,10 @@ pub struct PromptHistoryItem {
     /// 세션 이름 (세션 목록의 `title`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// 그 글에 붙여 보낸 그림 (붙인 차례): 기록의 그림 조각(`resource_link`) 그대로다 (`uri` = 세션 폴더 `images/`의 파일 `file://` 주소,
+    /// `name` = 글 안 자리 글의 이름 `Image #1`, `mimeType`). 파일이 지금 있는지는 보지 않는다. 없으면 빈 목록 (옛 코어도)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<crate::ResourceLink>,
 }
 
 /// `core.on_ui_quit`의 결과
@@ -1702,11 +1712,26 @@ mod tests {
         assert_eq!((p.scope, p.query.as_deref(), p.limit), (PromptHistoryScope::All, Some("보드"), Some(5)));
         assert!(serde_json::from_value::<PromptHistoryParams>(json!({"sessionId": "b4ca", "scope": "everywhere"})).is_err(), "모르는 범위는 받지 않는다");
         let r = PromptHistoryResult {
-            items: vec![PromptHistoryItem { session_id: "s".into(), seq: 3, ts: 1, text: "첫 줄\n둘째 줄".into(), cwd: "/w".into(), title: None }],
+            items: vec![PromptHistoryItem { session_id: "s".into(), seq: 3, ts: 1, text: "첫 줄\n둘째 줄".into(), cwd: "/w".into(), title: None, images: vec![] }],
             more: false,
             indexing: false,
         };
-        assert_eq!(serde_json::to_value(r).unwrap(), json!({"items": [{"sessionId": "s", "seq": 3, "ts": 1, "text": "첫 줄\n둘째 줄", "cwd": "/w"}]}));
+        assert_eq!(serde_json::to_value(r).unwrap(), json!({"items": [{"sessionId": "s", "seq": 3, "ts": 1, "text": "첫 줄\n둘째 줄", "cwd": "/w"}]}), "그림이 없으면 칸도 없다");
+        let link = json!({"uri": "file:///s/images/1.png", "name": "Image #1", "mimeType": "image/png"});
+        let i: PromptHistoryItem =
+            serde_json::from_value(json!({"sessionId": "s", "seq": 3, "ts": 1, "text": "[Image #1] 이것", "cwd": "/w", "images": [link.clone()]})).unwrap();
+        assert_eq!(i.images, vec![crate::ResourceLink { uri: "file:///s/images/1.png".into(), name: "Image #1".into(), mime_type: Some("image/png".into()) }]);
+        assert_eq!(serde_json::to_value(&i).unwrap()["images"], json!([link]));
+    }
+
+    #[test]
+    fn file_suggestion_label_is_left_out_when_it_is_the_path() {
+        let f = FileSuggestion { path: "/w/../x/".into(), label: None };
+        assert_eq!(serde_json::to_value(&f).unwrap(), json!({"path": "/w/../x/"}));
+        let f: FileSuggestion = serde_json::from_value(json!({"path": "/p/x/", "label": "../x/"})).unwrap();
+        assert_eq!(f.label.as_deref(), Some("../x/"));
+        let f: FileSuggestion = serde_json::from_value(json!({"path": "src/"})).unwrap();
+        assert_eq!(f.label, None, "옛 코어의 후보");
     }
 
     #[test]

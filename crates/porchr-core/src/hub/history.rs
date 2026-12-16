@@ -79,7 +79,7 @@ impl Hub {
             .filter_map(|d| {
                 let s = sessions.get(d.session_id.as_str())?;
                 let title = titles.entry(d.session_id.clone()).or_insert_with(|| s.info().title).clone();
-                Some(PromptHistoryItem { seq: d.seq?, ts: d.ts, text: d.text, cwd: s.cwd.to_string_lossy().into_owned(), title, session_id: d.session_id })
+                Some(PromptHistoryItem { seq: d.seq?, ts: d.ts, text: d.text, cwd: s.cwd.to_string_lossy().into_owned(), title, session_id: d.session_id, images: vec![] })
             })
             .collect();
         Ok(PromptHistoryResult { items, more, indexing: self.search_catching_up() })

@@ -4363,18 +4363,18 @@
           "items": {
             "$ref": "#/$defs/FileSuggestion"
           },
-          "description": "맞는 차례 그대로 (CLI가 준 차례, Claude Code는 15개까지). 없으면 빈 목록"
+          "description": "맞는 차례 (15개까지). 없으면 빈 목록"
         },
         "source": {
           "$ref": "#/$defs/FileSuggestionSource",
-          "description": "후보를 낸 곳"
+          "description": "후보를 낸 곳: 이 코어는 늘 `folder`다. 옛 코어는 `agent`(CLI의 후보, `path`는 `cwd` 기준 상대 경로)도 냈다"
         },
         "cwd": {
           "type": [
             "string",
             "null"
           ],
-          "description": "후보 경로의 기준 폴더 (절대 경로). CLI 후보면 CLI가 답에 실은 그 프로세스의 지금 폴더다: Claude Code는 세션을 띄운 폴더가 아니라\n에이전트 셸이 작업 폴더 안에서 마지막으로 `cd`한 폴더를 쓴다 (사용자 글의 `@경로`도 그 폴더로 붙인다). 코어가 폴더에서 찾았으면 세션\n폴더. CLI가 싣지 않았으면 없다. 받는 쪽은 세션 폴더와 다를 때 그 폴더를 보일 수 있다"
+          "description": "에이전트 CLI가 사용자 글의 상대 `@경로`를 푸는 폴더 (절대 경로): 에이전트 셸의 지금 폴더다 (Claude Code는 셸이 작업 폴더 안에서\n마지막으로 `cd`한 폴더, CLI가 답에 실은 것). 프로세스가 없으면 세션 폴더 (다음에 그 폴더에서 띄운다). CLI가 답하지 않았거나 싣지\n않아 모르면 없다: 그때 `path`는 모두 절대 경로다. 받는 쪽은 세션 폴더와 다를 때 그 폴더를 보일 수 있다"
         }
       },
       "required": [
@@ -4388,7 +4388,14 @@
       "properties": {
         "path": {
           "type": "string",
-          "description": "입력창에 `@` 뒤로 넣을 경로: CLI가 준 그대로 (Claude Code: 결과의 `cwd` 기준 상대 경로, 사용자 스킬 파일은 절대 경로). 폴더면 `/`로 끝난다"
+          "description": "입력창 `@` 뒤에 넣을 경로. `cwd`가 세션 폴더면 세션 폴더 기준 상대 경로, 아니면(다르거나 없으면) 절대 경로다. `../`·`/`·`~/`로\n물은 후보는 늘 절대 경로 (`..`·`~`를 푼 것). 폴더면 `/`로 끝난다"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "목록에 보일 글: 물은 모양 그대로 (세션 폴더 기준 상대 경로, `../…`, `~/…`, `/…`). `path`와 같으면 없다"
         }
       },
       "required": [
@@ -4406,7 +4413,7 @@
         {
           "type": "string",
           "const": "folder",
-          "description": "코어가 세션 폴더에서 찾았다: 프로세스가 없거나 CLI의 답이 비었다 (`.gitignore`를 따르고 숨은 것은 뺀다)"
+          "description": "코어가 세션 폴더를 기준으로 찾았다 (세션 폴더 안은 `.gitignore`를 따르고 숨은 것은 뺀다)"
         },
         {
           "type": "string",
@@ -4947,7 +4954,7 @@
           "items": {
             "$ref": "#/$defs/PromptHistoryItem"
           },
-          "description": "기준 세션의 글(새 것부터) 다음 범위 안 다른 세션들의 글(새 것부터, 같은 때면 세션 id 차례). 같은 글(글자 하나까지 같은)은 앞의 하나만.\n코어가 받은 글은 그 `session.prompt`의 답 뒤 바로 든다 (턴이 도는 중이어도). 코어가 받아 기록에 사용자 글로 남긴 뒤 에이전트 CLI에\n쓰지 못한 글(그 `session.prompt`가 오류로 끝났다)도 기록에 있으니 든다. 턴이 돌아 받지 않은 글은 없다. 지우는 중이거나 지운 세션의 글은 없다"
+          "description": "기준 세션의 글(새 것부터) 다음 범위 안 다른 세션들의 글(새 것부터, 같은 때면 세션 id 차례). 같은 글(글자 하나까지 같은)은 앞의 하나만\n(붙인 그림이 달라도: 앞의 것의 그림).\n코어가 받은 글은 그 `session.prompt`의 답 뒤 바로 든다 (턴이 도는 중이어도). 코어가 받아 기록에 사용자 글로 남긴 뒤 에이전트 CLI에\n쓰지 못한 글(그 `session.prompt`가 오류로 끝났다)도 기록에 있으니 든다. 턴이 돌아 받지 않은 글은 없다. 지우는 중이거나 지운 세션의 글은 없다"
         },
         "more": {
           "type": "boolean",
@@ -4995,6 +5002,13 @@
             "null"
           ],
           "description": "세션 이름 (세션 목록의 `title`)"
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResourceLink"
+          },
+          "description": "그 글에 붙여 보낸 그림 (붙인 차례): 기록의 그림 조각(`resource_link`) 그대로다 (`uri` = 세션 폴더 `images/`의 파일 `file://` 주소,\n`name` = 글 안 자리 글의 이름 `Image #1`, `mimeType`). 파일이 지금 있는지는 보지 않는다. 없으면 빈 목록 (옛 코어도)"
         }
       },
       "required": [

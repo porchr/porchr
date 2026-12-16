@@ -112,8 +112,8 @@ pub struct Session {
     flow: Mutex<Option<(String, u32, String)>>,
     /// 사용량 한도 자동 이어 가기: 기다리기와 잇달아 이어 간 수. 코어가 다시 뜨면 비어 있다
     pub(crate) auto: Mutex<crate::hub::autocontinue::AutoState>,
-    /// 지금 프로세스가 파일 후보에 비지 않은 답을 준 적이 있다 (색인이 있다). 띄울 때마다 지운다
-    suggestions_ready: std::sync::atomic::AtomicBool,
+    /// 지금 프로세스가 알린 셸 폴더와 그때의 마지막 seq (`Hub::file_suggestions`: 기록이 그대로인 동안 다시 쓴다). 띄울 때마다 지운다
+    shell_cwd: Mutex<Option<(u64, String)>>,
     /// 띄우기를 막은 마지막 까닭 (다른 세션이 가졌다·기록이 없다·다른 곳에서 열렸다). 같은 까닭은 세션에 한 번만 남긴다.
     /// 띄우면 지운다
     launch_block: Mutex<Option<String>>,
@@ -454,7 +454,7 @@ impl Session {
             closing: std::sync::atomic::AtomicBool::new(false),
             flow: Mutex::new(None),
             auto: Mutex::new(Default::default()),
-            suggestions_ready: Default::default(),
+            shell_cwd: Default::default(),
             launch_block: Default::default(),
             record_mark: Default::default(),
             mode_lock: Default::default(),
@@ -1251,7 +1251,7 @@ impl Session {
     pub fn set_process(&self, p: Box<dyn AgentProcess>, decided: Option<porchr_proto::EffectiveMode>, spec: Option<&crate::spec::SpecFields>) -> Result<()> {
         *self.process.lock().unwrap() = Some(p);
         self.clear_launch_block();
-        self.suggestions_ready.store(false, Ordering::SeqCst);
+        *self.shell_cwd.lock().unwrap() = None;
         {
             let mut g = self.inner.lock().unwrap();
             if let Some(m) = decided {
@@ -1647,13 +1647,14 @@ impl Session {
         }
     }
 
-    /// 지금 프로세스가 파일 후보에 비지 않은 답을 준 적이 있나 (`Hub::file_suggestions`)
-    pub fn suggestions_ready(&self) -> bool {
-        self.suggestions_ready.load(Ordering::SeqCst)
+    /// 지금 프로세스가 알린 셸 폴더: 그 뒤 기록이 늘지 않았으면 (`seq`가 그때의 마지막 seq)
+    pub fn known_shell_cwd(&self, seq: u64) -> Option<String> {
+        self.shell_cwd.lock().unwrap().as_ref().filter(|(at, _)| *at == seq).map(|(_, c)| c.clone())
     }
 
-    pub fn note_suggestions_ready(&self) {
-        self.suggestions_ready.store(true, Ordering::SeqCst);
+    /// 지금 프로세스가 알린 셸 폴더를 둔다 (물을 때의 마지막 seq와)
+    pub fn note_shell_cwd(&self, seq: u64, cwd: &str) {
+        *self.shell_cwd.lock().unwrap() = Some((seq, cwd.to_string()));
     }
 
     /// 프로세스가 있으면 `f`를 부른다

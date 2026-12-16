@@ -1,15 +1,18 @@
-//! 세션 폴더의 파일 후보 (`session.file_suggestions`의 `source: folder`): 에이전트 프로세스가 없거나 CLI의 답이 비었을 때
-//! 코어가 찾는다. 모델 호출도, CLI를 띄우는 일도 없다.
+//! 입력창 `@` 파일 후보 (`session.file_suggestions`). 모델 호출도, CLI를 띄우는 일도 없다. 기준은 세션 폴더다 (에이전트가 셸에서 `cd`해도).
 //!
-//! - Claude Code의 `@` 후보와 같게: 폴더 기준 상대 경로, 폴더는 끝 `/`, git 폴더면 `.gitignore`를 따른다, [`LIMIT`]개까지
-//! - 숨은 것(`.`으로 시작하는 것, `.git`)은 git이 추적해도 뺀다 (Claude Code의 빈 글 후보에는 `.git/`도 든다: 고를 일이 드물다)
-//! - 빈 글이면 폴더 맨 위 항목 (이름순). 아니면 대소문자 없이 경로에 맞춘다: 앞부분 > 가운데 > 띄엄띄엄 (글자가 차례대로 들었다),
-//!   같은 단계면 짧은 경로가 먼저, 그다음 이름순. 물은 폴더 자신(`docs/`를 물으면 `docs/`)은 뺀다
-//! - 큰 폴더에서 막히지 않게 맨 위부터(넓이 우선) [`SCAN_MAX`]개까지만 훑고, 훑은 목록은 [`CACHE_FOR`] 동안 다시 쓴다 (글자를 칠 때마다
-//!   묻는다). 훑기는 한 번에 하나: 캐시가 지난 순간 여러 요청이 와도 한 번만 훑는다
+//! - **세션 폴더 안** ([`suggest`]·[`FolderCache`]): Claude Code의 `@` 후보와 같게 폴더 기준 상대 경로, 폴더는 끝 `/`, git 폴더면
+//!   `.gitignore`를 따른다, [`LIMIT`]개까지
+//!   - 숨은 것(`.`으로 시작하는 것, `.git`)은 git이 추적해도 뺀다 (Claude Code의 빈 글 후보에는 `.git/`도 든다: 고를 일이 드물다)
+//!   - 빈 글이면 폴더 맨 위 항목 (이름순). 아니면 대소문자 없이 경로에 맞춘다: 앞부분 > 가운데 > 띄엄띄엄 (글자가 차례대로 들었다),
+//!     같은 단계면 짧은 경로가 먼저, 그다음 이름순. 물은 폴더 자신(`docs/`를 물으면 `docs/`)은 뺀다. 앞 `./`는 뗀다
+//!   - 큰 폴더에서 막히지 않게 맨 위부터(넓이 우선) [`SCAN_MAX`]개까지만 훑고, 훑은 목록은 [`CACHE_FOR`] 동안 다시 쓴다 (글자를 칠 때마다
+//!     묻는다). 훑기는 한 번에 하나: 캐시가 지난 순간 여러 요청이 와도 한 번만 훑는다
+//! - **세션 폴더 밖** ([`level`]·[`list_level`]): `../`(세션 폴더 기준)·`/`·`~/`로 시작하면 그 폴더를 한 단계씩 연다 (루트 전체를 훑는
+//!   퍼지 찾기는 하지 않는다). 마지막 `/` 뒤 글로 그 폴더 안 이름을 거른다 (맞추는 차례는 안과 같다). `..`·`~` 하나만이면 `../`·`~/`로 본다.
+//!   `.gitignore`는 보지 않고, 숨은 것은 거를 글이 `.`으로 시작할 때만
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -85,6 +88,78 @@ pub fn suggest(paths: &[String], query: &str) -> Vec<String> {
         paths.iter().filter(|p| !itself(p)).filter_map(|p| rank(p, &q).map(|r| (r, p.chars().count(), p))).collect();
     hits.sort();
     hits.into_iter().take(LIMIT).map(|(_, _, p)| p.clone()).collect()
+}
+
+/// 세션 폴더 밖으로 가는 `@` 글 ([`level`])
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Level {
+    /// 목록에 보일 앞부분: 물은 글의 마지막 `/`까지 그대로 (`../`, `~/dev/`, `/Users/`)
+    pub shown: String,
+    /// 그 폴더의 절대 경로 (`..`·`~`를 풀었다, 링크는 풀지 않는다)
+    pub dir: PathBuf,
+    /// 그 폴더 안 이름을 거를 글 (마지막 `/` 뒤)
+    pub partial: String,
+}
+
+/// `query`가 `../`·`/`·`~/`로 시작하면 그 폴더 (`..`·`~` 하나만이면 `../`·`~/`). 아니면(세션 폴더 안) 없다. `home`이 없으면 `~/`는 안으로 본다
+pub fn level(query: &str, session_dir: &Path, home: Option<&Path>) -> Option<Level> {
+    let q = match query {
+        ".." => "../",
+        "~" => "~/",
+        q => q,
+    };
+    let (base, rest) = if let Some(r) = q.strip_prefix("~/") {
+        (home?.to_path_buf(), r)
+    } else if let Some(r) = q.strip_prefix('/') {
+        (PathBuf::from("/"), r)
+    } else if q.starts_with("../") {
+        (session_dir.to_path_buf(), q)
+    } else {
+        return None;
+    };
+    let cut = rest.rfind('/').map(|i| i + 1).unwrap_or(0);
+    let (sub, partial) = rest.split_at(cut);
+    Some(Level { shown: q[..q.len() - partial.len()].to_string(), dir: normalize(&base.join(sub)), partial: partial.to_string() })
+}
+
+/// 경로의 `.`·`..`를 글자로 푼다 (파일을 보지 않는다: 링크는 그대로). 루트 위로는 가지 않는다
+pub fn normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// 폴더 안 이름 가운데 `partial`에 맞는 것 [`LIMIT`]개까지 (이름, 폴더인가): 맞는 단계(앞부분 > 가운데 > 띄엄띄엄) 다음 이름순 (대소문자
+/// 없이). 숨은 것은 `partial`이 `.`으로 시작할 때만, 이름이 UTF-8이 아니면 뺀다. 폴더인지는 링크를 따라 본다. 읽을 수 없는 폴더는 빈 목록.
+/// 큰 폴더에서 막히지 않게 [`SCAN_MAX`]개까지만 읽는다
+pub fn list_level(dir: &Path, partial: &str) -> Vec<(String, bool)> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
+    let q = partial.to_lowercase();
+    let hidden = partial.starts_with('.');
+    let mut hits: Vec<(u8, String, String, bool)> = vec![];
+    for ent in rd.flatten().take(SCAN_MAX) {
+        let Ok(name) = ent.file_name().into_string() else { continue };
+        if name.starts_with('.') && !hidden {
+            continue;
+        }
+        let Some(r) = (if q.is_empty() { Some(0) } else { rank(&name, &q) }) else { continue };
+        let is_dir = match ent.file_type() {
+            Ok(t) if t.is_symlink() => std::fs::metadata(ent.path()).is_ok_and(|m| m.is_dir()),
+            Ok(t) => t.is_dir(),
+            Err(_) => false,
+        };
+        hits.push((r, name.to_lowercase(), name, is_dir));
+    }
+    hits.sort();
+    hits.into_iter().take(LIMIT).map(|(_, _, n, d)| (n, d)).collect()
 }
 
 /// 훑은 때와 훑은 목록
@@ -223,6 +298,47 @@ mod tests {
         assert!(cache.suggest(&root, "mod2").await.is_empty(), "짧은 동안은 훑은 목록을 다시 쓴다");
         cache.scans.lock().unwrap().values_mut().for_each(|(at, _)| *at -= CACHE_FOR);
         assert_eq!(cache.suggest(&root, "mod2").await, ["src/mod2.rs"], "지나면 다시 훑는다");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn lv(shown: &str, dir: &str, partial: &str) -> Option<Level> {
+        Some(Level { shown: shown.into(), dir: dir.into(), partial: partial.into() })
+    }
+
+    /// 밖으로 가는 글: `../`는 세션 폴더 기준, `~/`는 집, `/`는 루트. 앞부분은 마지막 `/`까지 물은 그대로, 폴더는 글자로 푼 절대 경로
+    #[test]
+    fn level_reads_queries_that_leave_the_session_folder() {
+        let (s, h) = (Path::new("/w/proj"), Some(Path::new("/Users/me")));
+        assert_eq!(level("src/ma", s, h), None);
+        assert_eq!(level("./src", s, h), None);
+        assert_eq!(level("", s, h), None);
+        assert_eq!(level("..", s, h), lv("../", "/w", ""), "..만이면 ../");
+        assert_eq!(level("../po", s, h), lv("../", "/w", "po"));
+        assert_eq!(level("../../other/sr", s, h), lv("../../other/", "/other", "sr"));
+        assert_eq!(level("../../../../x", s, h), lv("../../../../", "/", "x"), "루트 위로는 가지 않는다");
+        assert_eq!(level("~", s, h), lv("~/", "/Users/me", ""), "~만이면 ~/");
+        assert_eq!(level("~/dev/p", s, h), lv("~/dev/", "/Users/me/dev", "p"));
+        assert_eq!(level("~/dev/../x/", s, h), lv("~/dev/../x/", "/Users/me/x", ""));
+        assert_eq!(level("/", s, h), lv("/", "/", ""));
+        assert_eq!(level("/us", s, h), lv("/", "/", "us"));
+        assert_eq!(level("/tmp/./a/", s, h), lv("/tmp/./a/", "/tmp/a", ""));
+        assert_eq!(level("~/x", s, None), None, "집을 모르면 안으로 본다");
+        assert_eq!(level("~other/x", s, h), None, "다른 사람의 집은 모른다");
+    }
+
+    /// 한 단계만: 거를 글에 맞는 단계 다음 이름순, 숨은 것은 `.`으로 물을 때만, .gitignore는 보지 않는다, 링크는 따라 폴더인지 본다
+    #[test]
+    fn list_level_opens_one_folder() {
+        let root = temp_tree();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("src"), root.join("lnk")).unwrap();
+        let names = |q: &str| list_level(&root, q).into_iter().map(|(n, d)| if d { format!("{n}/") } else { n }).collect::<Vec<_>>();
+        assert_eq!(names(""), ["docs/", "ignored.log", "lnk/", "README.md", "src/"]);
+        assert_eq!(names("RE"), ["README.md", "ignored.log"], "앞부분 > 가운데, 대소문자 없이");
+        assert_eq!(names("."), [".git/", ".gitignore", ".secret/", "ignored.log", "README.md"], "숨은 것은 .으로 물을 때");
+        assert_eq!(names("zzz"), Vec::<String>::new());
+        assert!(list_level(&root.join("README.md"), "").is_empty(), "폴더가 아니면 빈 목록");
+        assert!(list_level(&root.join("없다"), "").is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

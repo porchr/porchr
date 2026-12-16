@@ -68,7 +68,8 @@
 - 제어 요청 넷 (Claude Code 2.1.323 모양): 턴 밖에서도 턴 도중에도 답한다. 받은 제어 요청은 PORCHR_FAKE_CONTROL_LOG에
   `{"cwd", "session", "subtype", "request"}`로 남긴다
   - `file_suggestions {query}`: 진짜처럼 색인을 그 프로세스의 첫 요청이 만들기 시작하고 답은 기다리지 않는다: 첫 요청부터 0.05초 동안은
-    빈 목록(빈 query면 폴더 맨 위). 그 뒤로는 폴더(숨은 것 빼고)에서 query가 든 경로 15개까지, 폴더는 끝 `/`
+    빈 목록(빈 query면 폴더 맨 위). 그 뒤로는 폴더(숨은 것 빼고)에서 query가 든 경로 15개까지, 폴더는 끝 `/`. 답의 `cwd`는 이 프로세스의
+    폴더, PORCHR_FAKE_SHELL_CWD가 있으면 그 값(에이전트 셸이 다른 폴더로 `cd`한 것처럼), 그 값이 `none`이면 싣지 않는다
   - `set_permission_mode {mode}`: `{"mode"}`로 답하고(`manual`은 `default`), 모드가 바뀌었으면 그 뒤에 `system/status`. bypass는
     `--permission-mode bypassPermissions`·`--allow-dangerously-skip-permissions`로 띄웠을 때만(아니면 `bypass_not_launched`),
     PORCHR_FAKE_NO_AUTO면 auto도 거절, 모르는 이름은 `invalid_mode`. initialize 답의 `current_permission_mode`는 띄운 모드
@@ -818,7 +819,8 @@ def control(m):
         reply_ok(m, {**initialize_response(fixture), "current_permission_mode": MODE[0]})
     elif sub == "file_suggestions":
         q = req.get("query") if isinstance(req.get("query"), str) else ""
-        reply_ok(m, {"suggestions": [{"path": p} for p in suggestions(q)], "cwd": os.getcwd()})
+        shell = os.environ.get("PORCHR_FAKE_SHELL_CWD") or os.getcwd()
+        reply_ok(m, {"suggestions": [{"path": p} for p in suggestions(q)], **({} if shell == "none" else {"cwd": shell})})
     elif sub == "set_permission_mode":
         mode = req.get("mode")
         if mode not in MODES:

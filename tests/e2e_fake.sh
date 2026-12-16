@@ -1689,16 +1689,50 @@ python3 -I -c 'import json,os,sys; r=json.loads(sys.argv[1]); assert r=={"sugges
 [ "$(launches)" = "$L0" ] || fail "폴더 후보는 claude를 띄우지 않는다"
 pass "session.file_suggestions: 프로세스가 없으면 폴더에서 (.gitignore·숨은 것 빼고, 띄우지 않는다)"
 
-# 프로세스의 @ 후보: 첫 답은 비고(색인을 만드는 중) 코어가 100ms마다 다시 묻는다. 비지 않은 답을 받은 뒤의 빈 답은 그대로
+# 세션 폴더 밖 (porchr#61): ../는 세션 폴더 기준, /는 루트, 한 단계씩. 넣을 글(path)은 절대 경로, 보일 글(label)은 물은 모양
+mkdir -p "$TMP/at-root/proj/src" "$TMP/at-root/other/inner" "$TMP/at-root/.hidden"
+touch "$TMP/at-root/proj/src/a.rs" "$TMP/at-root/other/x.md"
+AT_REAL="$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$TMP/at-root")"
+SO="$("$BIN" new --cwd "$TMP/at-root/proj")"
+R="$(rpc session.file_suggestions "{\"sessionId\":\"$SO\",\"query\":\"../\"}")" || fail "../ 후보: $R"
+same "$R" "{\"suggestions\": [{\"path\": \"$AT_REAL/other/\", \"label\": \"../other/\"}, {\"path\": \"$AT_REAL/proj/\", \"label\": \"../proj/\"}], \"source\": \"folder\", \"cwd\": \"$AT_REAL/proj\"}" \
+  || fail "../는 세션 폴더의 부모 한 단계 (숨은 것 빼고, 절대 경로로 넣는다): $R"
+R="$(rpc session.file_suggestions "{\"sessionId\":\"$SO\",\"query\":\"../other/X\"}")" || fail "../other/X 후보: $R"
+same "$R" "{\"suggestions\": [{\"path\": \"$AT_REAL/other/x.md\", \"label\": \"../other/x.md\"}], \"source\": \"folder\", \"cwd\": \"$AT_REAL/proj\"}" || fail "그 폴더 안 이름을 거른다: $R"
+R="$(rpc session.file_suggestions "{\"sessionId\":\"$SO\",\"query\":\"$AT_REAL/oth\"}")" || fail "/ 후보: $R"
+same "$R" "{\"suggestions\": [{\"path\": \"$AT_REAL/other/\"}], \"source\": \"folder\", \"cwd\": \"$AT_REAL/proj\"}" || fail "/로 물으면 보일 글이 넣을 글과 같아 label이 없다: $R"
+pass "session.file_suggestions: ../·/는 그 폴더를 한 단계씩, 넣을 글은 절대 경로"
+
+# 프로세스가 있으면: 후보는 여전히 코어가 세션 폴더에서 만들고 (CLI의 후보는 쓰지 않는다), CLI에는 셸 폴더만 빈 글로 묻는다.
+# 셸이 세션 폴더면 상대 경로
 SA="$("$BIN" new --cwd "$FILES")"
 "$BIN" prompt "$SA" "후보 시험" --wait > /dev/null
-R="$(rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"mod1\"}")" || fail "file_suggestions: $R"
 FILES_REAL="$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$FILES")"
-same "$R" "{\"suggestions\": [{\"path\": \"src/core/mod1.rs\"}], \"source\": \"agent\", \"cwd\": \"$FILES_REAL\"}" || fail "CLI의 후보 (다시 물어서), 기준 폴더는 CLI가 실은 지금 폴더: $R"
-N="$(controls "$SA" | tr ' ' '\n' | grep -c '^file_suggestions$' || true)"; [ "$N" -ge 2 ] || fail "빈 첫 답 뒤 다시 묻는다: $N"
-R="$(rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"없는이름zz\"}")"; same "$R" "{\"suggestions\": [], \"source\": \"agent\", \"cwd\": \"$FILES_REAL\"}" || fail "색인이 있으면 빈 답은 그대로: $R"
-[ "$(raw_controls "$SA" file_suggestions | head -1)" = 'user e2e {"query": "mod1"}' ] || fail "원본 in 줄: by user: $(raw_controls "$SA" file_suggestions)"
-pass "session.file_suggestions: CLI의 후보, 빈 첫 답은 다시 묻고, 색인 뒤 빈 답은 그대로"
+R="$(rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"mod1\"}")" || fail "file_suggestions: $R"
+same "$R" "{\"suggestions\": [{\"path\": \"src/core/mod1.rs\"}], \"source\": \"folder\", \"cwd\": \"$FILES_REAL\"}" || fail "셸이 세션 폴더면 상대 경로: $R"
+[ "$(raw_controls "$SA" file_suggestions | head -1)" = 'user e2e {"query": ""}' ] || fail "셸 폴더는 빈 글로 묻는다 (원본 in 줄 by user): $(raw_controls "$SA" file_suggestions)"
+N="$(controls "$SA" | tr ' ' '\n' | grep -c '^file_suggestions$' || true)"
+rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"READ\"}" > /dev/null || fail "file_suggestions 다시"
+[ "$(controls "$SA" | tr ' ' '\n' | grep -c '^file_suggestions$' || true)" = "$N" ] || fail "기록이 그대로면 셸 폴더를 다시 묻지 않는다"
+pass "session.file_suggestions: 프로세스가 있어도 코어의 후보, 셸 폴더만 빈 글로 묻고 기록이 그대로면 다시 묻지 않는다"
+
+# 셸이 다른 폴더로 갔으면(가짜 claude가 그 폴더를 알린다) 세션 폴더 안 후보도 절대 경로로 넣는다 (claude는 상대 @경로를 셸 폴더로 푼다)
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_SHELL_CWD="$FILES_REAL/src"
+SC="$("$BIN" new --cwd "$FILES")"
+"$BIN" prompt "$SC" "cd 한 셸" --wait > /dev/null
+R="$(rpcu session.file_suggestions "{\"sessionId\":\"$SC\",\"query\":\"mod1\"}")" || fail "file_suggestions: $R"
+same "$R" "{\"suggestions\": [{\"path\": \"$FILES_REAL/src/core/mod1.rs\", \"label\": \"src/core/mod1.rs\"}], \"source\": \"folder\", \"cwd\": \"$FILES_REAL/src\"}" \
+  || fail "셸이 다른 폴더면 절대 경로, 보일 글은 세션 폴더 기준: $R"
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_SHELL_CWD=none
+"$BIN" prompt "$SC" "셸 폴더를 싣지 않는 CLI" --wait > /dev/null
+R="$(rpcu session.file_suggestions "{\"sessionId\":\"$SC\",\"query\":\"mod1\"}")" || fail "file_suggestions: $R"
+same "$R" "{\"suggestions\": [{\"path\": \"$FILES_REAL/src/core/mod1.rs\", \"label\": \"src/core/mod1.rs\"}], \"source\": \"folder\"}" || fail "셸 폴더를 모르면 절대 경로, cwd 없음: $R"
+"$BIN" stop > /dev/null
+unset PORCHR_FAKE_SHELL_CWD
+"$BIN" ls > /dev/null
+pass "session.file_suggestions: 셸이 다른 폴더이거나 모르면 절대 경로로 넣는다"
 
 # 권한 모드: 프로세스가 없으면 띄운 뒤 바꾼다. 첫 질문 전에도 initialize 답의 지금 모드가 머리줄에, 차례는 default → acceptEdits → plan →
 # auto → default (bypass는 차례에 없다: 정한 모드가 bypass인 세션만. 이름을 골라 바꾸면 된다: 늘 --allow-dangerously-skip-permissions로 띄운다)

@@ -303,7 +303,7 @@ mod tests {
             text: Some("이어 가기".into()),
             reason: None,
         };
-        s.begin_auto_turn(auto, None);
+        s.begin_auto_turn(auto, None, (porchr_proto::TurnOpener::User, None));
         agent.sink(0).event(thought("생각"));
         hub.cancel(&s, true, &ui).unwrap();
         agent.sink(0).event(cancelled());

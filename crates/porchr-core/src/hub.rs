@@ -237,6 +237,7 @@ impl Hub {
         let (mut checked, mut with_origin, mut fill_time) = (0, 0, std::time::Duration::ZERO);
         // 토큰 합을 모르던 코어가 쓴 세션: 원본에서 센 수와 걸린 시간 (porchr#28)
         let (mut counted, mut count_time) = (0, std::time::Duration::ZERO);
+        let (mut compactions_counted, mut compactions_time) = (0, std::time::Duration::ZERO);
         if let Ok(rd) = std::fs::read_dir(paths.sessions_dir()) {
             for ent in rd.flatten() {
                 let dir = ent.path();
@@ -291,6 +292,16 @@ impl Hub {
                         count_time += t0.elapsed();
                     }
                 }
+                if !meta.compactions_filled {
+                    let t0 = std::time::Instant::now();
+                    match crate::compactions::fill(&dir, &mut meta) {
+                        Ok(true) => compactions_counted += 1,
+                        Ok(false) => {}
+                        // 기록만 남기고 그대로 연다 (다음에 코어가 뜰 때 다시)
+                        Err(e) => plog!("{}", t!("hub.compactions_fill_failed", id = meta.session_id, error = format!("{e:#}"))),
+                    }
+                    compactions_time += t0.elapsed();
+                }
                 match Session::open(meta, dir.clone(), &ch, index.clone()) {
                     Ok(s) => {
                         sessions.insert(s.id.clone(), s);
@@ -307,6 +318,9 @@ impl Hub {
         }
         if counted > 0 {
             plog!("{}", t!("hub.tokens_filled", n = counted, ms = count_time.as_millis()));
+        }
+        if compactions_counted > 0 {
+            plog!("{}", t!("hub.compactions_filled", n = compactions_counted, ms = compactions_time.as_millis()));
         }
         // 부모가 없거나 부모가 sub인 세션은 main으로 올린다 (휴지통에서 sub만 되돌렸을 때 등). 트리가 없는 부모를 그리지 않게
         let lost: Vec<(Arc<Session>, String)> = sessions

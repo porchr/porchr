@@ -87,6 +87,9 @@ impl AgentSink for ProcessSink {
         };
         // 그 턴이 모델을 불렀나 (에이전트가 스스로 연 턴 동안 멈춰 둔 자동 이어 가기를 턴 끝에 정한다)
         let (model_calls, turn_error) = (ended.num_turns, ended.is_error);
+        // 그 턴을 연 것 (턴 끝 뒤 우편함 글이 다음 턴을 열기 전에): 한도로 끝난 턴이면 이어 간 턴도 그것으로 연다. 모르면(이 코어에서 열린 턴이
+        // 아니다) 사용자: 알리지 않는 것보다 알리는 쪽
+        let opener = target.turn_opener().unwrap_or((porchr_proto::TurnOpener::User, None));
         // 턴 끝 앞: 부모의 글로 연 sub 턴이면 마지막 글을 부모 우편함에. 기다리는 쪽이 이 턴이 끝난 것을 볼 때는 이미 있다
         let hub = self.hub.upgrade();
         let parent = hub.as_ref().and_then(|h| h.report_turn_end(&target, ended));
@@ -171,7 +174,7 @@ impl AgentSink for ProcessSink {
             // 꺼낸 뒤 놓는다 (match 대상에 두면 match가 끝날 때까지 `limit`을 쥔 채 이어 가기를 정한다)
             let hit = self.limit.lock().unwrap().take();
             match hit {
-                Some(hit) => hub.auto_continue_after_turn(&now, hit, parent.as_ref().map(|p| p.id.clone())),
+                Some(hit) => hub.auto_continue_after_turn(&now, hit, parent.as_ref().map(|p| p.id.clone()), opener),
                 None => hub.auto_continue_turn_ok(&now, model_calls, turn_error),
             }
             // 가른 턴: 그 턴을 연 앞 세션에 멈춰 둔 기다리기가 남지 않게 닫는다 (대화는 새 세션으로 갔다)

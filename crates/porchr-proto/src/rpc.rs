@@ -48,7 +48,8 @@ pub mod method {
     pub const SESSION_RENAME: &str = "session.rename";
     /// 입력창의 `@경로` 후보. 코어가 세션 폴더를 기준으로 만든다 (에이전트가 셸에서 다른 폴더로 `cd`해도 그대로): 세션 폴더 안은 퍼지로,
     /// `../`·`/`·`~/`로 시작하면 그 폴더를 한 단계씩. 넣을 글(`path`)은 에이전트 CLI가 `@경로`를 푸는 폴더(에이전트 셸의 지금 폴더)에 맞춘다:
-    /// 셸이 세션 폴더에 있으면 세션 폴더 기준 상대 경로, 아니거나 모르거나 `../`·`/`·`~/`면 절대 경로. 모델 호출은 없다.
+    /// 셸이 세션 폴더에 있고 턴이 돌지 않으면 세션 폴더 기준 상대 경로, 아니면 절대 경로 (셸이 다른 폴더·모름·턴이 도는 중(보낼 때까지 셸이
+    /// 옮겨 갈 수 있다)·`../`·`/`·`~/`). 받는 쪽은 넣을 글이 아니라 `label`로 보이고 거른다. 모델 호출은 없다.
     /// params: [`FileSuggestionsParams`], result: [`FileSuggestionsResult`]
     pub const SESSION_FILE_SUGGESTIONS: &str = "session.file_suggestions";
     /// 에이전트의 권한 모드를 세션 안에서 바꾼다 (Shift+Tab). `mode`가 없으면 그 CLI 터미널의 차례로 다음 모드
@@ -743,7 +744,8 @@ pub struct FileSuggestionsResult {
     pub source: FileSuggestionSource,
     /// 에이전트 CLI가 사용자 글의 상대 `@경로`를 푸는 폴더 (절대 경로): 에이전트 셸의 지금 폴더다 (Claude Code는 셸이 작업 폴더 안에서
     /// 마지막으로 `cd`한 폴더, CLI가 답에 실은 것). 프로세스가 없으면 세션 폴더 (다음에 그 폴더에서 띄운다). CLI가 답하지 않았거나 싣지
-    /// 않아 모르면 없다: 그때 `path`는 모두 절대 경로다. 받는 쪽은 세션 폴더와 다를 때 그 폴더를 보일 수 있다
+    /// 않아 모르면 없다: 그때 `path`는 모두 절대 경로다. 세션 폴더 밖(`../`·`/`·`~/`) 후보와 턴이 도는 동안은 CLI에 묻지 않고 아는 것만
+    /// 싣는다 (없을 수 있다). 받는 쪽은 세션 폴더와 다를 때 그 폴더를 보일 수 있다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
 }
@@ -752,8 +754,8 @@ pub struct FileSuggestionsResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileSuggestion {
-    /// 입력창 `@` 뒤에 넣을 경로. `cwd`가 세션 폴더면 세션 폴더 기준 상대 경로, 아니면(다르거나 없으면) 절대 경로다. `../`·`/`·`~/`로
-    /// 물은 후보는 늘 절대 경로 (`..`·`~`를 푼 것). 폴더면 `/`로 끝난다
+    /// 입력창 `@` 뒤에 넣을 경로. 셸이 세션 폴더에 있고 턴이 돌지 않으면 세션 폴더 기준 상대 경로, 아니면 절대 경로다 (`cwd`가 세션 폴더여도
+    /// 턴이 도는 중이면 절대 경로). `../`·`/`·`~/`로 물은 후보는 늘 절대 경로 (`..`·`~`를 푼 것). 폴더면 `/`로 끝난다
     pub path: String,
     /// 목록에 보일 글: 물은 모양 그대로 (세션 폴더 기준 상대 경로, `../…`, `~/…`, `/…`). `path`와 같으면 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]

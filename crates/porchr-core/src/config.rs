@@ -55,6 +55,16 @@
 //! # effort = "xhigh"
 //! # permission_mode = "auto"
 //!
+//! [core]
+//! # porchr-ui가 띄운 코어에서 마지막 porchr-ui가 닫힐 때 (다른 porchr-ui가 붙어 있으면, 직접 띄운 `porchr daemon`이면 아무것도 하지 않는다):
+//! # "drain"(기본) 하던 일(도는 턴·우편함 글·승인된 흐름의 다음 단계)을 마치면 코어가 스스로 꺼진다, 그사이 porchr-ui가 다시 붙으면 그만둔다.
+//! #   사용자의 답을 기다리는 턴과 사용량 한도가 풀리길 기다리는 세션은 기다리지 않는다 (코어가 꺼지며 멈춘다)
+//! # "stop" porchr-ui가 코어도 끈다 (도는 턴이 있으면 먼저 묻는다) | "keep" 코어를 남긴다. 닫을 때마다 읽는다
+//! # on_ui_quit = "keep"
+//! # 턴이 도는 동안(사용자의 답을 기다리는 턴도) macOS idle sleep을 막는다 (`caffeinate -i`와 같다. 화면 꺼짐·덮개 닫기는 막지 않는다).
+//! # 기본 true. 고치면 1초쯤 뒤부터
+//! # prevent_idle_sleep = false
+//!
 //! [store]
 //! # 원본(CLI와 주고받은 줄, 세션 폴더의 raw.*)을 마지막으로 쓴 지 N일이 지나면 지운다. 기본은 지우지 않는다.
 //! # 하루 넘게 쓰지 않은 원본은 늘 압축한다 (raw.NNNN.jsonl.zst). events.jsonl·session.json은 지우지 않는다
@@ -105,6 +115,9 @@ pub struct Config {
     pub lang: Option<toml::Value>,
     #[serde(default)]
     pub claude: ClaudeConfig,
+    /// 코어 수명: porchr-ui를 닫을 때, 잠자기 막기
+    #[serde(default)]
+    pub core: CoreConfig,
     #[serde(default)]
     pub store: StoreConfig,
     #[serde(default)]
@@ -123,6 +136,47 @@ pub struct Config {
     #[serde(default)]
     #[allow(dead_code)]
     pub ui: Option<toml::Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreConfig {
+    /// porchr-ui가 띄운 코어에서 마지막 porchr-ui가 닫힐 때 (기본 drain)
+    #[serde(default)]
+    pub on_ui_quit: Option<OnUiQuit>,
+    /// 턴이 도는 동안 macOS idle sleep을 막는다 (기본 켬)
+    #[serde(default)]
+    pub prevent_idle_sleep: Option<bool>,
+}
+
+impl CoreConfig {
+    pub fn on_ui_quit(&self) -> OnUiQuit {
+        self.on_ui_quit.unwrap_or(OnUiQuit::Drain)
+    }
+
+    pub fn prevent_idle_sleep(&self) -> bool {
+        self.prevent_idle_sleep.unwrap_or(true)
+    }
+}
+
+/// `[core] on_ui_quit`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnUiQuit {
+    Drain,
+    Stop,
+    Keep,
+}
+
+impl OnUiQuit {
+    pub fn action(self) -> porchr_proto::rpc::UiQuitAction {
+        use porchr_proto::rpc::UiQuitAction;
+        match self {
+            Self::Drain => UiQuitAction::Drain,
+            Self::Stop => UiQuitAction::Stop,
+            Self::Keep => UiQuitAction::Keep,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -410,6 +464,17 @@ mod tests {
         assert_eq!(toml::from_str::<Config>("").unwrap().store.raw_keep_days, None, "기본은 지우지 않는다");
         assert_eq!(toml::from_str::<Config>("[store]\nraw_keep_days = 90\n").unwrap().store.raw_keep_days, Some(90));
         assert!(toml::from_str::<Config>("[store]\nraw_keep_day = 90\n").is_err());
+    }
+
+    #[test]
+    fn core_lifecycle_defaults_and_values() {
+        let c: Config = toml::from_str("").unwrap();
+        assert_eq!((c.core.on_ui_quit(), c.core.prevent_idle_sleep()), (OnUiQuit::Drain, true), "기본 drain, 잠자기 막기 켬");
+        let c: Config = toml::from_str("[core]\non_ui_quit = \"keep\"\nprevent_idle_sleep = false\n").unwrap();
+        assert_eq!((c.core.on_ui_quit(), c.core.prevent_idle_sleep()), (OnUiQuit::Keep, false));
+        assert_eq!(toml::from_str::<Config>("[core]\non_ui_quit = \"stop\"\n").unwrap().core.on_ui_quit(), OnUiQuit::Stop);
+        assert!(toml::from_str::<Config>("[core]\non_ui_quit = \"later\"\n").is_err(), "모르는 값은 설정 오류");
+        assert!(toml::from_str::<Config>("[core]\non_quit = \"keep\"\n").is_err(), "모르는 칸");
     }
 
     #[test]

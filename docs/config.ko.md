@@ -22,7 +22,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 
 - `XDG_STATE_HOME`·`XDG_RUNTIME_DIR`는 보지 않는다. `TMPDIR`가 없으면(Linux에서 흔하다) 소켓은 `/tmp/porchr/core.sock`이다.
 - 소켓 폴더는 `0700`, 소켓은 `0600`으로 만든다: 내 사용자만 붙는다.
-- 코어는 뒤에서 돈다. 코어가 필요한 첫 porchr 명령(`porchr ui`, `porchr new` …)이 코어를 띄우고, 코어는 그 명령의 환경 변수를 그대로 갖는다. 모든 porchr 명령에 같은 변수를 쓴다. 바꿨으면 `porchr stop`(도는 턴이 없을 때) 뒤에 다시 띄운다.
+- 코어는 뒤에서 돈다. 코어가 필요한 첫 porchr 명령(`porchr ui`, `porchr new` …)이 코어를 띄우고, 코어는 그 명령의 환경 변수를 그대로 갖는다. 모든 porchr 명령에 같은 변수를 쓴다. 바꿨으면 `porchr stop`(도는 턴이 없을 때) 뒤에 다시 띄운다. porchr-ui가 띄운 코어가 마지막 porchr-ui가 닫힐 때 무엇을 하나는 [`[core] on_ui_quit`](#core)이다.
 
 상태 폴더 안:
 
@@ -33,7 +33,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 | `logs/core.log` | 코어 기록. 코어가 찾은 설정 파일 문제도 여기에 적는다 |
 | `core.lock` | 도는 코어가 쥔다: 상태 폴더 하나에 코어 하나다. 같은 상태 폴더로, 또는 상태 폴더가 달라도 같은 소켓으로 띄운 둘째 코어는 뜨지 않는다 (소켓 옆에도 잠금 `core.sock.lock`이 있다). 따로 띄우려면 `PORCHR_STATE_DIR`·`PORCHR_SOCKET`을 둘 다 따로 둔다 |
 | `setup.json` | 처음 실행 답: 새 세션의 권한 모드, 조작 플러그인(이름만, porchr-ui가 읽는다). `porchr setup`이 둘을 보이고, `porchr setup --keymap <이름>`이 조작 플러그인을 남긴다 |
-| `trash/<id>/` | 지운 세션 (`porchr rm`, 세션 트리에서 지우기). 되살리려면 코어를 끄고 `sessions/`로 되돌린다 |
+| `trash/<id>/` | 지운 세션 (`porchr rm`, 세션 트리에서 지우기). 세션마다 폴더 하나 (같은 세션을 또 지웠으면 `<id>-<밀리초>`). `porchr trash`가 크기와 같이 보이고, `porchr trash restore <항목>`이 코어를 켠 채로 되살리고, `porchr trash empty <항목>`·`--all`이 아주 지운다 ([README](../README.ko.md#처음-써-보기)) |
 | `index.sqlite` | 검색 색인. 지워도 된다: `porchr stop` 뒤 `porchr reindex`가 세션 기록에서 다시 만든다 |
 | `commands.json` | 에이전트·폴더마다 기억한 슬래시 명령 목록 (첫 질문 전 자동완성에 쓴다) |
 | `folder-order.json` | 세션 트리에서 옮긴 폴더 차례 (`porchr ls`도 같은 차례). 적히지 않은 폴더는 그 뒤에 이름순 |
@@ -53,7 +53,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 
 ## config.toml
 
-파일이 없으면 모든 값이 기본값이다. 파일에는 맨 위 키 하나(`lang`)와 표 여섯, 목록 둘(`[[defaults]]`·`[[pinned]]`: `[[…]]` 제목 하나가 항목 하나를 연다)이 있다. 부분마다 읽는 프로그램이 다르다:
+파일이 없으면 모든 값이 기본값이다. 파일에는 맨 위 키 하나(`lang`)와 표 일곱, 목록 둘(`[[defaults]]`·`[[pinned]]`: `[[…]]` 제목 하나가 항목 하나를 연다)이 있다. 부분마다 읽는 프로그램이 다르다:
 
 | 부분 | 읽는 쪽 | 고치면 |
 |---|---|---|
@@ -65,6 +65,8 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 | `[[defaults]]` | 코어 | main 세션: 그 claude를 처음 띄울 때. sub·흐름의 다음 단계: 만들 때. 1초쯤 뒤 띄우기 전 세션에 보인다 (spec에, 띄울 때의 모드로) |
 | `[[pinned]]` | 코어 | 1초쯤 뒤 (porchr-ui 모델 창이 따라간다) |
 | `[canvas] enabled`, `keep` | 코어 | 코어가 claude 프로세스를 다음에 띄울 때. 도는 프로세스는 띄울 때 받은 것 그대로다 (`porchr close <세션>`으로 끝낸다) |
+| `[core] on_ui_quit` | 코어 | 마지막 porchr-ui가 닫힐 때마다 읽는다 |
+| `[core] prevent_idle_sleep` | 코어 | 1초쯤 뒤 |
 | `[store] raw_keep_days` | 코어 | 코어가 뜰 때, 그 뒤 한 시간마다 |
 | `[orchestration]` | 코어 | 다음 요청부터 (보내기·띄우기, sub의 턴 끝) |
 | `[flow]` | 코어 | 다음 넘기기부터. `gate`가 정하는 "묻지 않는 도구"와 안내 글의 흐름 단계·상한은 claude 프로세스를 다음에 띄울 때 |
@@ -74,7 +76,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 
 **잘못 썼을 때.** 키를 검사한다:
 
-- **코어** (맨 위, `[claude]`, `[[defaults]]`, `[[pinned]]`, `[canvas]`, `[store]`, `[orchestration]`, `[flow]`): 모르는 키(오타, `[ui]` 밖에 쓴 porchr-ui 키), 모양이 틀린 값, `agent`가 없거나 `path`가 상대 경로인 `[[defaults]]` 항목, `name`이나 `agent`가 없는 `[[pinned]]` 항목이 있으면 코어는 파일을 읽지 못한다. 고칠 때까지 새 세션을 만들지 못하고(`porchr new`, 세션 id 없는 `porchr ui`가 그 오류로 멈춘다), 권한 모드를 아직 정하지 않은 세션은 claude를 띄우지 않고, 다른 세션은 `[claude]` 기본값으로 claude를 띄운다 (모델·effort를 아직 정하지 않은 세션은 `--model`·`--effort` 없이 띄우고 정하지 않은 채로 둔다: 고친 뒤 다음에 띄울 때 설정 파일 값으로 정한다). `[canvas] keep`은 빠지고(안내 글의 캔버스 부분은 그대로), `[[pinned]]` 목록은 비고, 원본은 지우지 않는다 (`logs/core.log`에만 적는다).
+- **코어** (맨 위, `[claude]`, `[[defaults]]`, `[[pinned]]`, `[canvas]`, `[core]`, `[store]`, `[orchestration]`, `[flow]`): 모르는 키(오타, `[ui]` 밖에 쓴 porchr-ui 키), 모양이 틀린 값, `agent`가 없거나 `path`가 상대 경로인 `[[defaults]]` 항목, `name`이나 `agent`가 없는 `[[pinned]]` 항목이 있으면 코어는 파일을 읽지 못한다. 고칠 때까지 새 세션을 만들지 못하고(`porchr new`, 세션 id 없는 `porchr ui`가 그 오류로 멈춘다), 권한 모드를 아직 정하지 않은 세션은 claude를 띄우지 않고, 다른 세션은 `[claude]` 기본값으로 claude를 띄운다 (모델·effort를 아직 정하지 않은 세션은 `--model`·`--effort` 없이 띄우고 정하지 않은 채로 둔다: 고친 뒤 다음에 띄울 때 설정 파일 값으로 정한다). `[canvas] keep`은 빠지고(안내 글의 캔버스 부분은 그대로), `[[pinned]]` 목록은 비고, `[core]`는 기본값으로 돌고, 원본은 지우지 않는다 (`logs/core.log`에만 적는다).
 - **porchr-ui** (`[ui]`): `[ui]`에 모르는 키나 모양이 틀린 값이 있으면 porchr-ui는 `[ui]`를 읽지 못한다. 알리고 `[ui]` 전체를 기본값으로 돈다. 모르는 값(예: `notify = "loud"`)은 알리고 그 설정을 기본값으로 돈다 (`notify*` 키 셋은 한 설정으로 친다).
 - **`lang`**: `"en"`·`"ko"`가 아닌 값이면 영어로 돌고 알린다 (CLI는 출력하고, porchr-ui는 알림으로 보이고, 코어는 `logs/core.log`에 적는다).
 
@@ -236,6 +238,28 @@ input  = "none"
 - 한 줄에는 `name`과 `desc`만 쓴다. 다른 키는 모르는 키다 (위 "틀렸을 때").
 - Claude Code(2.1.335)는 porchr의 MCP 안내 글을 4096자 뒤에서 자르고, `keep` 없는 main의 안내 글이 이미 그에 가깝다: `keep`이 길면 끝이 잘린다. claude를 띄울 때 코어 기록에 남긴다.
 - `[board]`(예전 판의 맥락 보드 설정)는 이제 받지 않는다: 지운다.
+
+### [core]
+
+코어의 수명: porchr-ui가 띄운 코어가 마지막 porchr-ui가 닫힐 때 하는 일, 턴이 도는 동안 macOS 잠자기 막기.
+
+| 키 | 모양 | 기본값 | 하는 일 |
+|---|---|---|---|
+| `on_ui_quit` | `"drain"`, `"stop"`, `"keep"` | `"drain"` | porchr-ui가 띄운 코어에 붙은 마지막 porchr-ui가 닫힐 때: `drain`은 하던 일을 마치면 코어가 스스로 꺼진다. `stop`은 porchr-ui가 코어도 끈다 (도는 턴이 있으면 먼저 묻는다). `keep`은 코어를 남긴다 (예전 판의 모습). 마지막 porchr-ui가 닫힐 때마다 읽는다 |
+| `prevent_idle_sleep` | bool | `true` | 턴이 도는 동안(사용자의 답을 기다리는 턴도) macOS가 쉬다가 잠들지(idle sleep) 않게 한다. `false`면 끈다. 고치면 1초쯤 뒤부터 |
+
+```toml
+[core]
+on_ui_quit = "keep"
+prevent_idle_sleep = false
+```
+
+- **어느 코어:** porchr-ui가 띄운 코어만 (코어가 돌지 않을 때 porchr-ui를 열면, `porchr ui`로 열어도, porchr-ui가 띄운다), 그 코어에 붙은 마지막 porchr-ui가 닫힐 때만이다. 다른 porchr-ui가 붙어 있으면 아무것도 하지 않는다. 사용자가 직접 띄운 코어(`porchr daemon`)와 CLI 명령(`porchr new` …)이 띄운 코어는 `on_ui_quit`을 따르지 않고 `porchr stop`까지 돈다.
+- **drain:** 기다리는 일은 사용자의 답을 기다리지 않는 도는 턴, 에이전트가 남긴 백그라운드 작업(코어가 꺼지면 같이 끝난다: 개발 서버처럼 끝나지 않는 작업이면 코어가 남는다), 승인된 흐름의 다음 단계 띄우기, 턴 끝에 바로 전하는 우편함 글이다 (그 글로 연 턴도 하던 일이다). 사용자의 답을 기다리거나 할 일이 없는 세션만 `session_wait`로 기다리는 main의 턴도 사용자의 답을 기다리는 턴으로 친다. porchr-ui가 띄웠는데 30초 안에 porchr-ui가 한 번도 붙지 않은 코어(그 porchr-ui가 먼저 끝났다)도 마지막 porchr-ui가 닫힌 것처럼 한다. 그런 일이 없는 채로 2초가 지나면 코어가 꺼진다. 그사이 porchr-ui가 붙으면 그만두고 코어는 남는다. 사용자의 답(권한 요청·질문)을 기다리는 턴과 사용량 한도가 풀리길 기다리는 세션은 기다리지 않는다: 코어가 꺼지며 멈춘다. 대화는 남아 다음에 이어 가지만, 사용량 한도 뒤 이어 가기는 다음 코어가 되살리지 않는다. 아직 전하지 못한 우편함 글과 다음 단계를 아직 띄우지 않은 승인된 넘기기는 다음 코어가 뜰 때 마저 한다.
+- **stop:** 도는 턴(답을 기다리는 턴도)이나 에이전트가 남긴 백그라운드 작업이 있으면 porchr-ui가 먼저 묻는다: 그 일도 멈춘다. 아니오면 porchr-ui를 닫지 않는다. porchr-ui가 코어를 끄기 전에 연결이 끊기면(터미널이 닫혔다, 신호) 코어는 `drain`처럼 한다.
+- **닫은 뒤:** `drain`·`keep`이면 porchr-ui가 터미널에 코어가 아직 돈다는 것, 남은 턴 수, 지금 끄는 명령 `porchr stop`을 남긴다 (`drain`인데 기다릴 일이 없으면 코어가 바로 꺼지니 그 줄은 없다). `porchr status`는 porchr-ui가 띄운 코어(붙은 porchr-ui 수, 마지막이 닫히면 할 일)와 drain 중인 코어를 알린다. `porchr status --json`에는 `core.startedByUi`·`uiClients`·`draining`.
+- **prevent_idle_sleep:** 어떻게 띄운 코어든 같다. 턴 중인 세션이 있는 동안 코어가 `caffeinate -i`와 같은 전원 단언(PreventUserIdleSystemSleep)을 쥔다. `pmset -g assertions`에 "porchr: an agent turn is running"으로 보인다. 화면 꺼짐은 막지 않고, **노트북 덮개를 닫으면 macOS는 그래도 잠든다** (외부 모니터·전원을 연결한 clamshell 빼고). Linux 등 다른 OS는 아직 막지 않는다. 코어가 끝나면 macOS가 단언을 거둔다.
+- `[core]`는 새 표다: 그 전 porchr(업그레이드 전부터 도는 코어도)는 모르는 표라 이것이 든 설정 파일을 읽지 못한다 (위 "잘못 썼을 때").
 
 ### [store]
 
@@ -603,6 +627,12 @@ keep = [
   { name = "결정", desc = "사용자와 정한 것" },
   { name = "f-1/계획" },
 ]
+
+[core]
+# porchr-ui가 띄운 코어에서 마지막 porchr-ui가 닫힐 때: "drain"(기본) 하던 일을 마치면 꺼진다, "stop" porchr-ui와 같이 끈다, "keep" 남긴다
+on_ui_quit = "keep"
+# 턴이 도는 동안 macOS 잠자기를 막는다 (기본 true)
+prevent_idle_sleep = true
 
 [store]
 # 마지막으로 쓴 지 90일이 지난 압축 원본 조각을 지운다 (기본: 지우지 않는다)

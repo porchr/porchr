@@ -6,7 +6,7 @@
 //!   흐름 넘기기), 세션·서브시스템·어댑터 사이를 부르는 길
 //! - 서브시스템: 자기 상태와 잠금을 가진 struct (필드는 그 모듈 밖에서 보이지 않고, Hub는 메서드로만 쓴다). 흐름
 //!   `FlowSystem` (hub/flow/system.rs), 조율 `Coordination` (hub/mailbox/coordination.rs), 지우기 `Deletion` (hub/delete/deletion.rs),
-//!   정리 `Maintenance` (hub/maintenance/state.rs)
+//!   정리 `Maintenance` (hub/maintenance/state.rs), 수명 `Lifecycle` (hub/lifecycle/state.rs: porchr-ui 연결 수·drain)
 //! - 세션 (`session.rs`): 한 세션의 기록·상태·프로세스. 상태는 상태 표(`domain/state.rs`)로만 바뀐다 (`Session::on`, 코어가 다시 뜰
 //!   때는 세션을 열며 원본의 마지막 상태에서)
 //! - domain (`domain/`): 파일·잠금·프로세스·번역 글을 모르는 세션 규칙. Hub가 사실을 모아 묻고 결정대로 한다
@@ -14,7 +14,8 @@
 //! 잠금 차례 (코어의 잠금은 이 차례로만 겹쳐 잡는다. 다른 파일의 잠금 주석은 여기를 가리킨다):
 //! 위 층의 잠금을 쥔 채 아래 층의 잠금을 잡을 수 있고, 거꾸로는 잡지 않는다. 같은 층끼리는 같이 쥐지 않는다.
 //! 1. 하나씩 하는 일 (tokio): sub 띄우기 차례 (`Coordination::one_spawn`: 상한 세기부터 첫 글 전하기까지, 실패하면 지우기까지),
-//!    세션의 `mode_lock` (권한 모드 바꾸기), `adopt_lock` (이어받기), 파일 후보 찾기 (`FolderCache`)
+//!    세션의 `mode_lock` (권한 모드 바꾸기), `adopt_lock` (이어받기), 파일 후보 찾기 (`FolderCache`). 휴지통 일 (`Deletion::trash_one`:
+//!    되살리기·비우기, async 스레드 밖에서 쥔다)
 //! 2. 지우기의 같이 닫는 자리 (`Deletion::slot`)
 //! 3. 세션의 `prompt_lock` (질문 하나씩), `tree_lock` (트리 차례 바꾸기)
 //! 4. 세션 목록 `sessions`, 중계 `routes`, 흐름 파일 (`FlowSystem::with`), 세션의 `inbox`·`names`·`title_ask`
@@ -23,7 +24,7 @@
 //! 7. 세션의 `removed`
 //! 8. 세션의 `flow` (단계 표시)·`inner`
 //! 9. 끝 잠금 (쥔 채 아무것도 잡지 않는다): 세션의 나머지 칸, 서브시스템의 작은 표 (`FlowSystem`의 넘기기 표·`Coordination`의 잦기
-//!    기록), `fetching`, 프로세스 중계(`route.rs` `ProcessSink`)의 대상·기다리는 답·사용량 한도 표시, 모델·사용량·명령 캐시, 설정
+//!    기록·`Lifecycle`의 연결 수), `fetching`, 프로세스 중계(`route.rs` `ProcessSink`)의 대상·기다리는 답·사용량 한도 표시, 모델·사용량·명령 캐시, 설정
 //!    기본값, 색인 연결, 어댑터 안쪽
 //!
 //! 이 차례가 기대는 규칙:
@@ -71,16 +72,19 @@ mod control;
 mod delete;
 mod flow;
 mod history;
+mod lifecycle;
 mod mailbox;
 mod maintenance;
 mod rewind;
 mod spec;
+mod trash;
 mod tree;
 pub use tree::clean_title;
 pub use control::USAGE_WAIT;
 pub use rewind::REWIND_WAIT;
 pub use spec::SPEC_WAIT;
 pub use delete::{Deleted, DELETE_CLOSE_AT_ONCE};
+pub use lifecycle::{UiConn, DRAIN_QUIET};
 pub use mailbox::{MAX_RUNNING_SUBS, RATE_MAX, RATE_WINDOW_MS};
 
 pub struct Hub {
@@ -127,6 +131,8 @@ pub struct Hub {
     folders: crate::files::FolderCache,
     /// 지우기 서브시스템: 같이 닫는 수, 휴지통 자리 (hub/delete/deletion.rs)
     deletion: delete::Deletion,
+    /// 수명 서브시스템: porchr-ui가 띄운 코어인가, 붙은 porchr-ui 수, drain (hub/lifecycle/state.rs)
+    lifecycle: lifecycle::Lifecycle,
 }
 
 /// 설정 파일을 (다시) 읽었을 때: 글 언어를 맞춘다. 알릴 것은 코어 기록에
@@ -359,6 +365,7 @@ impl Hub {
             tree_lock: Mutex::new(()),
             folders: Default::default(),
             deletion: delete::Deletion::new(paths_trash),
+            lifecycle: Default::default(),
         });
         hub.tag_flow_sessions();
         let _ = hub.log_overlaps();

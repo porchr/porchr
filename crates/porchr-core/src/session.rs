@@ -2727,6 +2727,13 @@ impl Want {
     }
 }
 
+impl Session {
+    /// 에이전트가 남긴 백그라운드 작업 수 (`SessionInfo.backgroundTaskCount`)
+    pub fn background_tasks(&self) -> u32 {
+        background_task_count(&self.inner.lock().unwrap())
+    }
+}
+
 /// 지금 도는 백그라운드 작업 수 (`SessionInfo.backgroundTaskCount`): 에이전트가 알린 마지막 목록의 길이. 프로세스가 없으면 0
 fn background_task_count(g: &Inner) -> u32 {
     if g.state == SessionState::Exited {

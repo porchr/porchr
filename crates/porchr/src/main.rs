@@ -77,7 +77,11 @@ struct Cli {
 enum Cmd {
     // 코어 데몬을 포그라운드로 띄운다 (다른 명령은 코어가 없으면 알아서 띄운다)
     #[command(about = t!("help.daemon").into_owned())]
-    Daemon,
+    Daemon {
+        // 이 코어를 띄운 클라이언트 (porchr-ui가 코어를 찾지 못해 띄울 때 `porchr-ui`): 그러면 마지막 porchr-ui가 닫힐 때 설정 [core] on_ui_quit을 따른다
+        #[arg(long, hide = true, value_name = "CLIENT")]
+        started_by: Option<String>,
+    },
     // 코어가 돌고 있는지 본다
     #[command(about = t!("help.status").into_owned())]
     Status {
@@ -303,7 +307,16 @@ enum Cmd {
         title: Vec<String>,
     },
     // 세션을 지운다: 에이전트를 멈추고 세션 기록을 휴지통(상태 폴더의 trash/)으로 옮긴다.
-    // 되살리려면 코어를 끄고 trash/<id>를 sessions/로 되돌린다. Claude Code 자신의 기록은 건드리지 않는다
+    // 되살리기는 `porchr trash restore`. Claude Code 자신의 기록은 건드리지 않는다
+    // 휴지통: 지운 세션의 목록(이름·지운 때·크기)과 전체 크기. 하위 명령으로 되살리기·비우기
+    #[command(about = t!("help.trash").into_owned())]
+    Trash {
+        #[command(subcommand)]
+        cmd: Option<TrashCmd>,
+        // `trash.list` 결과(TrashListResult) 그대로 JSON 한 줄
+        #[arg(long, help = t!("help.trash.json").into_owned())]
+        json: bool,
+    },
     #[command(about = t!("help.rm").into_owned())]
     Rm {
         #[arg(required = true)]
@@ -401,6 +414,25 @@ enum Cmd {
     },
 }
 
+#[derive(Subcommand)]
+enum TrashCmd {
+    // 휴지통의 세션 하나를 되살린다 (코어를 켠 채로). 부모가 없으면 main으로
+    #[command(about = t!("help.trash.restore").into_owned())]
+    Restore {
+        // 휴지통 항목: 목록의 첫 칸(보통 세션 id) 또는 겹치지 않는 앞부분 (4글자 이상)
+        #[arg(help = t!("help.trash.entry").into_owned())]
+        entry: String,
+    },
+    // 휴지통을 비운다: 항목 하나나 --all로 전부. 되돌릴 수 없다
+    #[command(about = t!("help.trash.empty").into_owned())]
+    Empty {
+        #[arg(required_unless_present = "all", conflicts_with = "all", help = t!("help.trash.entry").into_owned())]
+        entry: Option<String>,
+        #[arg(long, help = t!("help.trash.all").into_owned())]
+        all: bool,
+    },
+}
+
 #[tokio::main]
 async fn main() {
     // 글 언어: 설정 파일 맨 위 lang (로케일은 보지 않는다). `--help`도 그 언어로 보이게 parse 앞에서 고른다.
@@ -417,10 +449,10 @@ async fn main() {
         }
     };
     // 데몬은 코어가 설정 파일을 읽을 때 기록에 남기고, MCP 서버의 말은 모두 Claude에게 간다
-    if let Some(w) = lang_warning.filter(|_| !matches!(cli.cmd, Cmd::Daemon | Cmd::Mcp { .. })) {
+    if let Some(w) = lang_warning.filter(|_| !matches!(cli.cmd, Cmd::Daemon { .. } | Cmd::Mcp { .. })) {
         eprintln!("porchr: {w}");
     }
-    if !matches!(cli.cmd, Cmd::Daemon | Cmd::Mcp { .. }) {
+    if !matches!(cli.cmd, Cmd::Daemon { .. } | Cmd::Mcp { .. }) {
         // CLI 명령은 `| head`, `| grep -q`처럼 파이프가 먼저 닫혀도 panic 없이 조용히 끝난다.
         // 데몬은 그대로 둔다 (Rust 기본값: SIGPIPE 무시). 소켓 쓰기 오류로 죽으면 안 된다
         unsafe {
@@ -453,7 +485,7 @@ async fn run(cli: Cli) -> Result<()> {
     let paths = Paths::from_env()?;
     match cli.cmd {
         Cmd::Mcp { .. } => unreachable!("위에서 다뤘다"),
-        Cmd::Daemon => run_daemon(paths).await,
+        Cmd::Daemon { started_by } => run_daemon(paths, started_by.as_deref() == Some(porchr_proto::rpc::UI_CLIENT)).await,
         Cmd::Status { json } => cmd_status(&paths, json).await,
         Cmd::Stop => cmd_stop(&paths).await,
         Cmd::New { agent_session: Some(key), agent, permission_mode, fork, cwd, model, effort, .. } => {
@@ -527,6 +559,9 @@ async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Cmd::Rm { sessions, keep_subs } => cmd_rm(&paths, sessions, keep_subs).await,
+        Cmd::Trash { cmd: None, json } => cmd_trash_list(&paths, json).await,
+        Cmd::Trash { cmd: Some(TrashCmd::Restore { entry }), .. } => cmd_trash_restore(&paths, entry).await,
+        Cmd::Trash { cmd: Some(TrashCmd::Empty { entry, all }), .. } => cmd_trash_empty(&paths, entry, all).await,
         Cmd::Search { words, here, cwd, session, kind, limit, json } => cmd_search(&paths, words, here, cwd, session, kind, limit, json).await,
         Cmd::Reindex => cmd_reindex(&paths).await,
         Cmd::Usage { json } => cmd_usage(&paths, json).await,
@@ -655,6 +690,30 @@ fn claim_socket(path: &std::path::Path) -> Result<std::fs::File> {
     Ok(lock)
 }
 
+/// 잠금을 다른 코어가 쥐었다. 그 코어가 이 소켓의 코어이고(잠금 파일에 적은 소켓이 같고 소켓 파일이 있다) 소켓으로 받지 않으면 끄는 중이다
+/// (소켓을 닫고 에이전트를 닫는 중: drain으로 스스로 꺼지는 코어를 porchr-ui가 곧바로 다시 띄웠다): 잠금을 놓을 때까지 [`PREVIOUS_CORE_WAIT`]만큼
+/// 기다린다. 다른 소켓의 코어(같은 상태 폴더를 다른 `PORCHR_SOCKET`으로), 소켓을 적지 않은 옛 코어, 받거나 1초 안에 답하지 않는 코어면 바로 그만둔다
+async fn wait_previous_core(paths: &Paths, lock: &std::fs::File) -> Result<()> {
+    let holder = fs::read(paths.lock_file()).unwrap_or_default();
+    let same_socket = !holder.is_empty() && holder == paths.socket.as_os_str().as_encoded_bytes() && fs::symlink_metadata(&paths.socket).is_ok();
+    let running = !same_socket || matches!(tokio::time::timeout(Duration::from_secs(1), tokio::net::UnixStream::connect(&paths.socket)).await, Ok(Ok(_)) | Err(_));
+    if running {
+        bail!("{}", t!("cli.daemon.locked", path = paths.lock_file().display()));
+    }
+    eprintln!("porchr: {}", t!("cli.daemon.waiting_previous", path = paths.lock_file().display()));
+    let deadline = std::time::Instant::now() + PREVIOUS_CORE_WAIT;
+    while std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if lock.try_lock().is_ok() {
+            return Ok(());
+        }
+    }
+    bail!("{}", t!("cli.daemon.locked", path = paths.lock_file().display()))
+}
+
+/// 끄는 중인 앞 코어가 잠금을 놓기를 기다리는 가장 긴 때 (에이전트 프로세스를 하나씩 닫는다)
+const PREVIOUS_CORE_WAIT: Duration = Duration::from_secs(60);
+
 /// 색인을 연다. 열지 못하면 색인 없이 돈다 (느려질 뿐이다)
 fn open_index(paths: &Paths) -> Arc<dyn Index> {
     match porchr_index_sqlite::SqliteIndex::open(&paths.index_db()) {
@@ -666,11 +725,16 @@ fn open_index(paths: &Paths) -> Arc<dyn Index> {
     }
 }
 
-async fn run_daemon(paths: Paths) -> Result<()> {
+async fn run_daemon(paths: Paths, started_by_ui: bool) -> Result<()> {
     paths.ensure_dirs()?;
     let lock = OpenOptions::new().create(true).truncate(false).write(true).open(paths.lock_file())?;
     if lock.try_lock().is_err() {
-        bail!("{}", t!("cli.daemon.locked", path = paths.lock_file().display()));
+        wait_previous_core(&paths, &lock).await?;
+    }
+    // 잠금 파일에 이 코어의 소켓을 적는다: 다음 코어가 "같은 소켓의 코어가 끄는 중"일 때만 기다리게 (`wait_previous_core`)
+    {
+        use std::io::Write;
+        let _ = lock.set_len(0).and_then(|_| (&lock).write_all(paths.socket.as_os_str().as_encoded_bytes()));
     }
     let socket_lock = claim_socket(&paths.socket)?;
     let listener = tokio::net::UnixListener::bind(&paths.socket)
@@ -678,7 +742,7 @@ async fn run_daemon(paths: Paths) -> Result<()> {
     fs::set_permissions(&paths.socket, fs::Permissions::from_mode(0o600))?;
     // 여기부터 코어 기록(panic 글도)은 뒤 스레드가 쓴다: 띄운 터미널이 받지 않아도 코어가 멈추지 않는다
     porchr_core::log::use_background_writer();
-    let served = serve_daemon(&paths, listener).await;
+    let served = serve_daemon(&paths, listener, started_by_ui).await;
     // 끝내는 차례: 기록을 비우고 → 소켓을 지우고 → 바로 잠금을 놓는다 (`porchr stop`은 소켓이 없어지면 끝난 것으로
     // 보고, 곧이어 뜨는 코어가 잠금에 막히지 않게). 오류로 끝나도 같은 차례로, 오류 글도 뒤 스레드로 (그 자리에서 쓰면 막힌 터미널에
     // 잠금을 쥔 채 멈출 수 있다)
@@ -696,7 +760,7 @@ async fn run_daemon(paths: Paths) -> Result<()> {
 }
 
 /// 소켓을 연 코어가 하는 일: 허브를 띄우고, 끝 신호까지 받고, 에이전트와 원본 정리를 끝낸다
-async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Result<()> {
+async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener, started_by_ui: bool) -> Result<()> {
     let claude = porchr_claude::ClaudeAdapter::from_env();
     let claude_bin = claude.bin().to_string();
     let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(claude)];
@@ -709,6 +773,11 @@ async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Resu
         Err(e) => plog!("{}", t!("cli.daemon.no_exe", error = e)),
     }
     hub.spawn_config_watch();
+    // porchr-ui가 띄운 코어: 마지막 porchr-ui가 닫힐 때 [core] on_ui_quit. 턴이 도는 동안 잠자기 막기, drain
+    if started_by_ui {
+        hub.set_started_by_ui();
+    }
+    hub.spawn_lifecycle_watch();
     // 에이전트 CLI 확인 (판·로그인, 목록이 없거나 판이 바뀌었으면 세션 없이 모델 목록): 뒤에서, 기다리지 않는다
     hub.spawn_agent_checks();
     // 지난 코어가 지우다 꺼진 세션을 마저 지운다 (porchr#25). 그 세션에는 우편함 글을 전하지 않는다
@@ -723,6 +792,9 @@ async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener) -> Resu
     let (version, protocol, pid) = (env!("CARGO_PKG_VERSION"), porchr_proto::PROTOCOL_VERSION, std::process::id());
     let started = t!("cli.daemon.started", version = version, protocol = protocol, pid = pid, socket = paths.socket.display(), sessions = hub.session_count(), claude = claude_bin);
     plog!("{started}");
+    if started_by_ui {
+        plog!("{}", t!("cli.daemon.started_by_ui"));
+    }
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {
         r = rpc::serve(hub.clone(), listener) => r?,
@@ -796,6 +868,12 @@ async fn cmd_status(paths: &Paths, json: bool) -> Result<()> {
                 println!("{}", t!("cli.status.warning", message = g.message()));
             }
             println!("{}", t!("cli.status.sessions", n = list.len(), running = running));
+            // 옛 코어는 모른다 (줄 없음)
+            if let Ok(q) = c.call_as::<_, porchr_proto::rpc::OnUiQuitResult>(method::CORE_ON_UI_QUIT, json!({})).await {
+                if let Some(line) = status_lifecycle_line(&q) {
+                    println!("{line}");
+                }
+            }
         }
         Err(_) => println!("{}", t!("cli.status.off")),
     }
@@ -832,9 +910,33 @@ async fn cmd_status_json(paths: &Paths) -> Result<()> {
             }
             Err(e) => out["core"]["error"] = json!(format!("{e:#}")),
         }
+        // porchr-ui가 띄운 코어인가·붙은 porchr-ui 수·drain 중인가 (옛 코어는 칸 없음)
+        if let Ok(q) = c.call_as::<_, porchr_proto::rpc::OnUiQuitResult>(method::CORE_ON_UI_QUIT, json!({})).await {
+            out["core"]["startedByUi"] = json!(q.started_by_ui);
+            out["core"]["uiClients"] = json!(q.ui_clients);
+            out["core"]["draining"] = json!(q.draining);
+        }
     }
     println!("{out}");
     Ok(())
+}
+
+/// `porchr status`의 수명 줄: porchr-ui가 띄운 코어면 붙은 porchr-ui 수와 마지막이 닫힐 때 할 일, drain 중이면 그것
+fn status_lifecycle_line(q: &porchr_proto::rpc::OnUiQuitResult) -> Option<String> {
+    use porchr_proto::rpc::UiQuitAction;
+    if q.draining {
+        return Some(t!("cli.status.draining", turns = q.turns, background = q.background, waiting = q.waiting).into_owned());
+    }
+    if !q.started_by_ui {
+        return None;
+    }
+    let then = match q.action {
+        UiQuitAction::Drain => "drain",
+        UiQuitAction::Stop => "stop",
+        UiQuitAction::Keep => "keep",
+        UiQuitAction::Unaffected | UiQuitAction::Unknown => "?",
+    };
+    Some(t!("cli.status.started_by_ui", n = q.ui_clients, then = then).into_owned())
 }
 
 async fn cmd_stop(paths: &Paths) -> Result<()> {
@@ -1035,6 +1137,52 @@ impl DeleteEnds {
             }
         }
     }
+}
+
+/// `porchr trash`: 지운 때 최근 것부터 한 줄씩 (항목 이름, 지운 때, 크기, 폴더, 이름, sub였으면 부모), 끝에 전체
+async fn cmd_trash_list(paths: &Paths, json_out: bool) -> Result<()> {
+    let mut c = Client::connect(paths, true).await?;
+    let r: porchr_proto::rpc::TrashListResult = c.call_as(method::TRASH_LIST, json!({})).await?;
+    if json_out {
+        println!("{}", serde_json::to_string(&r)?);
+        return Ok(());
+    }
+    let place = paths.trash_dir();
+    if r.entries.is_empty() {
+        println!("{}", t!("cli.trash.empty_list", path = place.display()));
+        return Ok(());
+    }
+    for e in &r.entries {
+        let when = e.deleted_ts.map(text::local_time).unwrap_or_else(|| "??-?? ??:??".into());
+        let title = e.title.as_deref().map(|t| format!("  \"{t}\"")).unwrap_or_default();
+        let parent = e.parent_session_id.as_deref().map(|p| format!(" {}", t!("cli.ls.parent", id = p.get(..8).unwrap_or(p)))).unwrap_or_default();
+        println!("{}  {when}  {:>8}  {}{parent}{title}", e.entry, text::human_bytes(e.bytes), e.cwd.as_deref().unwrap_or("?"));
+    }
+    println!("{}", t!("cli.trash.total", n = r.entries.len(), size = text::human_bytes(r.total_bytes), path = place.display()));
+    Ok(())
+}
+
+async fn cmd_trash_restore(paths: &Paths, entry: String) -> Result<()> {
+    let mut c = connect_named(paths, true).await?;
+    let r: porchr_proto::rpc::TrashRestoreResult = c.call_as(method::TRASH_RESTORE, porchr_proto::rpc::TrashRef { entry }).await?;
+    match &r.promoted_from {
+        Some(p) => println!("{}", t!("cli.trash.restored_promoted", id = r.session_id, parent = p.get(..8).unwrap_or(p))),
+        None => println!("{}", t!("cli.trash.restored", id = r.session_id)),
+    }
+    Ok(())
+}
+
+async fn cmd_trash_empty(paths: &Paths, entry: Option<String>, all: bool) -> Result<()> {
+    let mut c = connect_named(paths, true).await?;
+    let r: porchr_proto::rpc::TrashEmptyResult = c.call_as(method::TRASH_EMPTY, porchr_proto::rpc::TrashEmptyParams { entry, all }).await?;
+    println!("{}", t!("cli.trash.emptied", n = r.removed.len(), size = text::human_bytes(r.bytes)));
+    for f in &r.failed {
+        eprintln!("porchr: {}", t!("cli.trash.empty_failed", entry = f.entry, error = f.message));
+    }
+    if !r.failed.is_empty() {
+        std::process::exit(1);
+    }
+    Ok(())
 }
 
 async fn cmd_ls(paths: &Paths) -> Result<()> {

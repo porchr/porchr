@@ -405,6 +405,22 @@ pub fn query_from_args(words: &[String]) -> String {
         .join(" ")
 }
 
+/// 바이트 → 사람이 읽는 크기 (1024 단위, 소수 한 자리: `512 B`, `1.5 KB`, `12.3 MB`)
+pub fn human_bytes(n: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = n as f64;
+    let mut u = 0;
+    while v >= 1024.0 && u + 1 < UNITS.len() {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", UNITS[u])
+    }
+}
+
 /// 유닉스 밀리초 → 이 컴퓨터 시간대의 `MM-DD HH:MM`
 pub fn local_time(ms: u64) -> String {
     let secs = (ms / 1000) as libc::time_t;
@@ -850,6 +866,14 @@ mod tests {
         let names: Vec<&str> = SearchKind::ALL.iter().map(|k| k.name()).collect();
         assert_eq!(en.iter().map(|s| s.as_ref()).collect::<Vec<_>>(), names);
         assert!(en.iter().all(|s| s.chars().count() <= 7), "결과 줄의 종류 칸은 7칸");
+    }
+
+    #[test]
+    fn human_bytes_uses_1024_units() {
+        assert_eq!(human_bytes(0), "0 B");
+        assert_eq!(human_bytes(1023), "1023 B");
+        assert_eq!(human_bytes(1536), "1.5 KB");
+        assert_eq!(human_bytes(12 * 1024 * 1024 + 300 * 1024), "12.3 MB");
     }
 
     #[test]

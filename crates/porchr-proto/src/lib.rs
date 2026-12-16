@@ -109,6 +109,12 @@ pub fn protocol_schema() -> serde_json::Value {
         rpc::AdoptParams,
         rpc::AdoptResult,
         rpc::ForkResult,
+        rpc::OnUiQuitResult,
+        rpc::TrashListResult,
+        rpc::TrashRef,
+        rpc::TrashRestoreResult,
+        rpc::TrashEmptyParams,
+        rpc::TrashEmptyResult,
     );
     let defs: serde_json::Map<String, serde_json::Value> = generator.take_definitions(true).into_iter().collect();
     serde_json::json!({

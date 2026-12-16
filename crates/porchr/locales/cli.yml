@@ -230,8 +230,26 @@ help.rename.title:
   en: "New name (words are joined with one space; leave it out to go back to the automatic name)"
   ko: "새 이름 (띄어 쓴 말은 한 칸으로 잇는다. 안 주면 자동 이름으로)"
 help.rm:
-  en: "Delete sessions: stop the agent and move the session record to the trash (trash/ in the state folder). Deleting a main deletes its subs too. To restore one, stop the core and move trash/<id> back to sessions/. Claude Code's own records are not touched"
-  ko: "세션을 지운다: 에이전트를 멈추고 세션 기록을 휴지통(상태 폴더의 trash/)으로 옮긴다. main을 지우면 그 sub도 같이 지운다. 되살리려면 코어를 끄고 trash/<id>를 sessions/로 되돌린다. Claude Code 자신의 기록은 건드리지 않는다"
+  en: "Delete sessions: stop the agent and move the session record to the trash (trash/ in the state folder). Deleting a main deletes its subs too. Restore one with porchr trash restore. Claude Code's own records are not touched"
+  ko: "세션을 지운다: 에이전트를 멈추고 세션 기록을 휴지통(상태 폴더의 trash/)으로 옮긴다. main을 지우면 그 sub도 같이 지운다. 되살리기는 porchr trash restore. Claude Code 자신의 기록은 건드리지 않는다"
+help.trash:
+  en: "The trash: deleted sessions (entry, when deleted, size, folder, name) and the total size. Subcommands restore and empty"
+  ko: "휴지통: 지운 세션(항목·지운 때·크기·폴더·이름)과 전체 크기. 하위 명령 restore(되살리기)·empty(비우기)"
+help.trash.json:
+  en: "The trash.list result as one JSON line"
+  ko: "trash.list 결과 그대로 JSON 한 줄"
+help.trash.restore:
+  en: "Restore a session from the trash (the core keeps running). If its main is gone, it becomes a main"
+  ko: "휴지통의 세션 하나를 되살린다 (코어를 켠 채로). 부모가 없으면 main으로"
+help.trash.empty:
+  en: "Empty the trash: one entry, or everything with --all. This cannot be undone"
+  ko: "휴지통을 비운다: 항목 하나나 --all로 전부. 되돌릴 수 없다"
+help.trash.entry:
+  en: "A trash entry: the first column of porchr trash (usually the session id) or a unique prefix of 4+ characters"
+  ko: "휴지통 항목: porchr trash 목록의 첫 칸(보통 세션 id)이나 겹치지 않는 앞부분 (4글자 이상)"
+help.trash.all:
+  en: "Everything in the trash"
+  ko: "휴지통 전부"
 help.rm.keep_subs:
   en: "When deleting a main, keep its subs and make them mains"
   ko: "main을 지울 때 그 sub는 남겨 main으로 올린다"
@@ -405,6 +423,9 @@ cli.daemon.locked:
 cli.daemon.socket_failed:
   en: "cannot open the socket: %{path}"
   ko: "소켓을 열 수 없다: %{path}"
+cli.daemon.waiting_previous:
+  en: "the previous core is still stopping: waiting until it lets go (lock: %{path})"
+  ko: "앞 코어가 아직 끄는 중이다: 놓을 때까지 기다린다 (잠금: %{path})"
 cli.daemon.socket_in_use:
   en: "another core (with a different state folder) is using this socket: %{path}. Set PORCHR_SOCKET to run a second core"
   ko: "상태 폴더가 다른 코어가 이 소켓을 쓰고 있다: %{path}. 코어를 하나 더 띄우려면 PORCHR_SOCKET을 따로 둔다"
@@ -414,6 +435,9 @@ cli.daemon.no_exe:
 cli.daemon.started:
   en: "core started (version %{version}, protocol %{protocol}, pid %{pid}, socket %{socket}, %{sessions} sessions, claude: %{claude})"
   ko: "코어 시작 (버전 %{version}, 프로토콜 %{protocol}, pid %{pid}, 소켓 %{socket}, 세션 %{sessions}개, claude: %{claude})"
+cli.daemon.started_by_ui:
+  en: "started by porchr-ui: when the last porchr-ui closes, [core] on_ui_quit applies"
+  ko: "porchr-ui가 띄운 코어: 마지막 porchr-ui가 닫히면 [core] on_ui_quit을 따른다"
 cli.daemon.ctrl_c:
   en: "received Ctrl+C"
   ko: "Ctrl+C를 받았다"
@@ -441,6 +465,12 @@ cli.status.warning:
 cli.status.sessions:
   en: "sessions: %{n} (%{running} in a turn)"
   ko: "세션: %{n}개 (턴 도는 중 %{running}개)"
+cli.status.started_by_ui:
+  en: "started by porchr-ui (porchr-ui attached: %{n}; when the last one closes: %{then}, [core] on_ui_quit)"
+  ko: "porchr-ui가 띄운 코어 (붙은 porchr-ui %{n}개, 마지막이 닫히면: %{then}, [core] on_ui_quit)"
+cli.status.draining:
+  en: "the last porchr-ui closed: the core stops when its work is done (%{turns} turns running, %{background} background tasks; %{waiting} turns waiting for an answer stop with the core). Stop it now: porchr stop"
+  ko: "마지막 porchr-ui가 닫혔다: 하던 일을 마치면 코어가 꺼진다 (도는 턴 %{turns}개, 백그라운드 작업 %{background}개, 답을 기다리는 턴 %{waiting}개는 코어가 꺼지며 멈춘다). 지금 끄려면: porchr stop"
 cli.status.off:
   en: "core: not running"
   ko: "코어: 꺼져 있음"
@@ -489,6 +519,24 @@ cli.agent_sessions.open:
 cli.agent_sessions.skipped:
   en: "(skipped records that could not be read: %{n})"
   ko: "(못 읽어 건너뛴 기록 %{n}개)"
+cli.trash.empty_list:
+  en: "the trash is empty (%{path})"
+  ko: "휴지통이 비었다 (%{path})"
+cli.trash.total:
+  en: "trash: %{n} entries, %{size} (%{path})"
+  ko: "휴지통: %{n}개, %{size} (%{path})"
+cli.trash.restored:
+  en: "restored %{id}"
+  ko: "되살림: %{id}"
+cli.trash.restored_promoted:
+  en: "restored %{id} (its main %{parent} is not in the list: it is a main now)"
+  ko: "되살림: %{id} (부모 %{parent}가 목록에 없어 main으로)"
+cli.trash.emptied:
+  en: "removed from the trash: %{n} entries, %{size}"
+  ko: "휴지통에서 지움: %{n}개, %{size}"
+cli.trash.empty_failed:
+  en: "could not remove %{entry}: %{error}"
+  ko: "%{entry}를 지우지 못했다: %{error}"
 cli.ls.empty:
   en: "no sessions"
   ko: "세션 없음"

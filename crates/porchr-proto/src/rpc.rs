@@ -14,6 +14,12 @@ pub const JSONRPC: &str = "2.0";
 pub mod method {
     pub const HELLO: &str = "core.hello";
     pub const SHUTDOWN: &str = "core.shutdown";
+    /// porchr-ui가 닫기 전에 묻는다: 부른 연결이 닫히면 코어가 무엇을 하나(설정 `[core] on_ui_quit`)와 지금 도는 일. 바꾸는 것은 없다.
+    /// 코어는 `core.hello`의 `client`가 [`UI_CLIENT`]인 연결을 porchr-ui로 센다. porchr-ui가 띄운 코어(`porchr daemon --started-by porchr-ui`)에서
+    /// 마지막 porchr-ui 연결이 닫히면 `drain`은 하던 일을 마친 뒤 코어가 스스로 꺼지고(그사이 porchr-ui가 다시 붙으면 그만둔다), `keep`은 그대로다.
+    /// `stop`은 porchr-ui가 `core.shutdown`을 부른다 (도는 턴이 있으면 먼저 사용자에게 묻는다): 그 전에 연결이 끊기면(터미널이 닫혔다 등) 코어는
+    /// `drain`처럼 한다. 인자 없음, result: [`OnUiQuitResult`]
+    pub const CORE_ON_UI_QUIT: &str = "core.on_ui_quit";
     pub const SESSION_CREATE: &str = "session.create";
     pub const SESSION_LIST: &str = "session.list";
     pub const SESSION_PROMPT: &str = "session.prompt";
@@ -119,6 +125,15 @@ pub mod method {
     pub const SETUP_SET: &str = "setup.set";
     /// 처음 실행 창의 조작 플러그인 답을 남긴다. 인자 `SetupKeymapParams`, 결과 `SetupResult`. 받을 수 없는 이름이면 `BAD_SETUP_KEYMAP`
     pub const SETUP_KEYMAP_SET: &str = "setup.keymap.set";
+    /// 휴지통(상태 폴더의 `trash/`, `session.delete`가 세션 폴더를 옮겨 두는 곳)의 지운 세션: 이름·지운 때·크기와 전체 크기.
+    /// 인자 없음, result: [`TrashListResult`]
+    pub const TRASH_LIST: &str = "trash.list";
+    /// 휴지통의 세션 하나를 되살린다 (코어를 켠 채로): 세션 폴더를 `sessions/`로 옮기고 목록에 넣는다 (`sessions.changed`). 부모가 목록에
+    /// 없거나 sub면 main으로 올린다. 같은 세션 id가 목록에 있으면 `TRASH_RESTORE_TAKEN`. Claude Code 자신의 기록은 지울 때처럼 건드리지 않는다.
+    /// params: [`TrashRef`], result: [`TrashRestoreResult`]
+    pub const TRASH_RESTORE: &str = "trash.restore";
+    /// 휴지통을 비운다: 항목 하나(`entry`)나 전부(`all`). 되돌릴 수 없다. params: [`TrashEmptyParams`], result: [`TrashEmptyResult`]
+    pub const TRASH_EMPTY: &str = "trash.empty";
 }
 
 pub mod notify {
@@ -224,6 +239,10 @@ pub mod code {
     pub const SESSION_DELETING: i64 = 1033;
     /// spec 값을 받을 수 없다 (`session.spec.set`·`session.create`: 빈 값, 그 에이전트가 모르는 effort, 바꿀 칸이 없다)
     pub const BAD_SPEC: i64 = 1034;
+    /// 그런 휴지통 항목이 없다 (`trash.restore`·`trash.empty`의 `entry`). 앞부분이 여럿에 맞으면 `SESSION_AMBIGUOUS`
+    pub const TRASH_NOT_FOUND: i64 = 1035;
+    /// 되살릴 세션과 같은 세션 id가 이미 목록에 있다 (같은 세션을 두 번 지워 휴지통에 둘이 있다 등)
+    pub const TRASH_RESTORE_TAKEN: i64 = 1036;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -268,6 +287,9 @@ pub struct Notification {
 /// porchr CLI가 `core.hello`에 대는 이름. 코어는 이 이름의 연결이 세션을 구독할 때는 구독 사용률을 새로 고치지 않는다 (`porchr prompt
 /// --wait`·`porchr events`는 사용량을 보는 화면이 아니다. `porchr usage`는 `usage.get`으로 묻는다)
 pub const CLI_CLIENT: &str = "porchr-cli";
+
+/// porchr-ui가 `core.hello`에 대는 이름. 코어는 이 이름의 연결을 porchr-ui로 센다 (`core.on_ui_quit`, 설정 `[core] on_ui_quit`)
+pub const UI_CLIENT: &str = "porchr-ui";
 
 /// `core.hello`. 클라이언트는 붙자마자 보내고, 프로토콜 버전이 다르면 사용자에게 알린다
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1518,6 +1540,139 @@ pub struct PromptHistoryItem {
     pub title: Option<String>,
 }
 
+/// `core.on_ui_quit`의 결과
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OnUiQuitResult {
+    /// 부른 porchr-ui가 닫히면 코어가 할 일 (porchr-ui가 아닌 연결이 부르면: 마지막 porchr-ui가 닫힐 때 할 일)
+    pub action: UiQuitAction,
+    /// 지금 도는 턴 수 (사용자의 답을 기다리는 턴도)
+    pub turns: u32,
+    /// 그 가운데 사용자의 답(권한 요청·에이전트의 질문)을 기다리는 턴 수. `drain`은 이것을 기다리지 않는다: 하던 일이 끝나면 코어가 꺼지며 멈춘다
+    #[serde(default)]
+    pub waiting: u32,
+    /// 에이전트가 남긴 백그라운드 작업 수 (턴이 끝난 세션의 것도, `SessionInfo.backgroundTaskCount`의 합). 코어가 꺼지면 같이 끝난다:
+    /// `drain`은 기다리고, `stop`이면 porchr-ui가 먼저 묻는다
+    #[serde(default)]
+    pub background: u32,
+    /// `drain`이 기다릴 일이 있다: 답을 기다리지 않는 도는 턴, 백그라운드 작업, 다음 단계를 띄우는 중인 흐름 넘기기 (턴 끝에 바로 전하는
+    /// 우편함 글·흐름의 다음 단계는 그 사이를 코어가 몇 초 더 본다)
+    #[serde(default)]
+    pub busy: bool,
+    /// porchr-ui가 띄운 코어인가 (사용자가 띄운 `porchr daemon`이면 false: `[core] on_ui_quit`을 따르지 않는다)
+    #[serde(default)]
+    pub started_by_ui: bool,
+    /// 지금 붙은 porchr-ui 연결 수 (부른 연결도)
+    #[serde(default)]
+    pub ui_clients: u32,
+    /// 마지막 porchr-ui가 닫혀 하던 일을 마치면 꺼지려는 중이다
+    #[serde(default)]
+    pub draining: bool,
+}
+
+/// porchr-ui가 닫힐 때 코어가 할 일 (`core.on_ui_quit`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UiQuitAction {
+    /// 하던 일(도는 턴·백그라운드 작업·우편함 글·승인된 흐름의 다음 단계)을 마치면 코어가 스스로 꺼진다
+    Drain,
+    /// porchr-ui가 코어도 끈다 (`core.shutdown`, 도는 턴이나 백그라운드 작업이 있으면 먼저 사용자에게 묻는다)
+    Stop,
+    /// 코어를 남긴다
+    Keep,
+    /// 코어와 상관없다: 다른 porchr-ui가 붙어 있거나, porchr-ui가 띄운 코어가 아니다
+    #[serde(rename = "none")]
+    Unaffected,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값
+    #[serde(other)]
+    Unknown,
+}
+
+/// `trash.list`의 결과
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashListResult {
+    /// 지운 때 최근 것부터 (모르면 맨 뒤)
+    pub entries: Vec<TrashEntry>,
+    /// 휴지통 전체 크기 (바이트)
+    pub total_bytes: u64,
+}
+
+/// 휴지통의 지운 세션 하나
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashEntry {
+    /// 휴지통 안 폴더 이름 (보통 세션 id, 같은 세션을 또 지웠으면 `<세션 id>-<밀리초>`). `trash.restore`·`trash.empty`에 준다
+    pub entry: String,
+    /// 세션 id (세션 기록을 읽지 못하면 폴더 이름)
+    pub session_id: String,
+    /// 세션 이름 (세션 목록의 `title`과 같은 규칙: 사용자가 정한 이름 > 에이전트 CLI 제목)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// 그 세션이 일한 폴더 (세션 기록을 읽지 못하면 없다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// 지울 때 sub였으면 그 부모
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    /// 지운 때 (유닉스 밀리초). 지운 때를 적지 않은 옛 코어가 지운 것은 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_ts: Option<u64>,
+    /// 폴더 크기 (바이트)
+    pub bytes: u64,
+}
+
+/// 휴지통 항목 하나: 폴더 이름이나 겹치지 않는 앞부분 (4글자 이상)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashRef {
+    pub entry: String,
+}
+
+/// `trash.restore`의 결과
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashRestoreResult {
+    pub session_id: String,
+    /// 되살린 세션이 sub였는데 부모가 목록에 없거나 sub라서 main으로 올렸다: 그 앞 부모
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promoted_from: Option<String>,
+}
+
+/// `trash.empty`의 인자: `entry`나 `all` 하나만
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashEmptyParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    /// 휴지통 전부
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all: bool,
+}
+
+/// `trash.empty`의 결과
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashEmptyResult {
+    /// 지운 항목 (폴더 이름)
+    pub removed: Vec<String>,
+    /// 비운 크기 (바이트, 지운 항목들의 지우기 전 크기)
+    pub bytes: u64,
+    /// 지우지 못한 항목과 까닭 (나머지는 지웠다)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<TrashEmptyFailed>,
+}
+
+/// 지우지 못한 휴지통 항목
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashEmptyFailed {
+    pub entry: String,
+    pub message: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1552,6 +1707,18 @@ mod tests {
             indexing: false,
         };
         assert_eq!(serde_json::to_value(r).unwrap(), json!({"items": [{"sessionId": "s", "seq": 3, "ts": 1, "text": "첫 줄\n둘째 줄", "cwd": "/w"}]}));
+    }
+
+    #[test]
+    fn ui_quit_and_trash_shapes() {
+        let r: OnUiQuitResult = serde_json::from_value(json!({"action": "none", "turns": 0})).unwrap();
+        assert_eq!((r.action, r.busy, r.started_by_ui), (UiQuitAction::Unaffected, false, false), "옛 코어가 싣지 않은 칸은 기본값");
+        let r: OnUiQuitResult = serde_json::from_value(json!({"action": "later", "turns": 1})).unwrap();
+        assert_eq!(r.action, UiQuitAction::Unknown, "모르는 값");
+        assert_eq!(serde_json::to_value(UiQuitAction::Drain).unwrap(), json!("drain"));
+        assert_eq!(serde_json::to_value(TrashEmptyParams { entry: None, all: true }).unwrap(), json!({"all": true}));
+        let e = TrashEntry { entry: "s-1".into(), session_id: "s".into(), title: None, cwd: None, agent: None, parent_session_id: None, deleted_ts: None, bytes: 3 };
+        assert_eq!(serde_json::to_value(e).unwrap(), json!({"entry": "s-1", "sessionId": "s", "bytes": 3}));
     }
 
     #[test]

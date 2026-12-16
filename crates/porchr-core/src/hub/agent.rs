@@ -1048,7 +1048,7 @@ mod tests {
         assert!(e.message().contains(&p.id), "{}", e.message());
         let l = hub.agent_session_list(AgentSessionListParams { agent: "claude".into(), cwd: None }).unwrap();
         assert_eq!(l.sessions[0].porchr_session_id.as_deref(), Some(p.id.as_str()), "목록에도 비지 않게");
-        // 손으로 되살린 세션처럼 같은 대화를 가리키는 세션 (나중에 만들었다)
+        // 휴지통에서 되살린 세션처럼 같은 대화를 가리키는 세션 (나중에 만들었다)
         let other = hub.create("claude", work.to_str().unwrap(), Some("manual".into())).unwrap();
         other.set_pair(&Pair::adopted(E1));
         let e = hub.prompt(&other, "같은 대화".into(), &ui).unwrap_err();

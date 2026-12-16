@@ -140,6 +140,8 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
     let mut subs: HashMap<String, JoinHandle<()>> = HashMap::new();
     // 이 연결이 hello에서 알린 이름. 이 연결로 온 입력(질문, 답, 멈추기)은 원본에 by: user, client: 이 이름
     let mut client: Option<String> = None;
+    // porchr-ui 연결이면 연결이 닫힐 때(이 함수가 어떻게 끝나든) 떨어진 것으로 센다 (`[core] on_ui_quit`)
+    let mut ui: Option<crate::hub::UiConn> = None;
     let mut lines = BufReader::new(rd).lines();
     while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
@@ -187,6 +189,9 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
             m => {
                 if m == method::HELLO {
                     if let Ok(p) = serde_json::from_value::<porchr_proto::rpc::HelloParams>(req.params.clone()) {
+                        if p.client == porchr_proto::rpc::UI_CLIENT && ui.is_none() {
+                            ui = Some(crate::hub::UiConn::new(hub.clone()));
+                        }
                         client = Some(p.client);
                     }
                 }
@@ -228,6 +233,7 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
     changes.abort();
     drop(tx);
     let _ = writer.await;
+    drop(ui);
     Ok(())
 }
 
@@ -438,8 +444,24 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             let p: porchr_proto::SetupKeymapParams = parse(params)?;
             to_value(hub.setup_keymap_set(p)?)
         }
+        method::CORE_ON_UI_QUIT => to_value(hub.on_ui_quit(user.client.as_deref() == Some(porchr_proto::rpc::UI_CLIENT))),
+        method::TRASH_LIST => {
+            let hub = hub.clone();
+            to_value(tokio::task::spawn_blocking(move || hub.trash_list()).await.map_err(Fault::internal)?)
+        }
+        method::TRASH_RESTORE => {
+            let p: porchr_proto::rpc::TrashRef = parse(params)?;
+            let hub = hub.clone();
+            to_value(tokio::task::spawn_blocking(move || hub.trash_restore(&p.entry)).await.map_err(Fault::internal)??)
+        }
+        method::TRASH_EMPTY => {
+            let p: porchr_proto::rpc::TrashEmptyParams = parse(params)?;
+            let hub = hub.clone();
+            to_value(tokio::task::spawn_blocking(move || hub.trash_empty(&p)).await.map_err(Fault::internal)??)
+        }
         method::SHUTDOWN => {
-            // 응답이 먼저 나가도록 조금 뒤에 끈다
+            // 응답이 먼저 나가도록 조금 뒤에 끈다. 그사이 끊기는 porchr-ui로 drain을 시작하지 않게 먼저 적는다
+            hub.note_shutdown();
             let hub = hub.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(100)).await;

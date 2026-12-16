@@ -3841,5 +3841,297 @@ pass "claude를 찾지 못하면 found false (command는 띄우는 이름 그대
 unset PORCHR_FAKE_VERSION PORCHR_FAKE_EXTRA_MODEL PORCHR_FAKE_PROBE_LOG PORCHR_FAKE_LOGGED_OUT_FILE
 export PORCHR_SOCKET="$SOCKET_BEFORE_AG" PORCHR_STATE_DIR="$STATE_BEFORE_AG" PORCHR_CONFIG="$CONFIG_BEFORE_AG"
 
+# --- 코어 수명 (porchr#58·#59): porchr-ui가 띄운 코어(`porchr daemon --started-by porchr-ui`)에서 마지막 porchr-ui 연결이 닫히면
+#     [core] on_ui_quit대로: drain(기본) 하던 일(답을 기다리지 않는 도는 턴)을 마치면 꺼진다 / 그사이 porchr-ui가 붙으면 그만 / keep 남긴다 /
+#     stop은 porchr-ui가 core.shutdown을 부르기 전에 끊기면 drain처럼. 사용자가 띄운 코어는 그대로. 답을 기다리는 턴은 기다리지 않는다.
+#     core.on_ui_quit(부른 연결 기준), porchr status. 턴이 도는 동안 macOS idle sleep을 막는다 (pmset -g assertions, 끄면 막지 않는다) ---
+"$BIN" stop > /dev/null 2>&1 || true
+STATE_BEFORE_LC="$PORCHR_STATE_DIR" SOCKET_BEFORE_LC="$PORCHR_SOCKET" CONFIG_BEFORE_LC="$PORCHR_CONFIG" FIXTURE_BEFORE_LC="$PORCHR_FAKE_FIXTURE"
+export PORCHR_SOCKET="$TMP/core-lc.sock" PORCHR_STATE_DIR="$TMP/state-lc" PORCHR_CONFIG="$TMP/config-lc.toml"
+export PORCHR_FAKE_SCRIPT_DIR="$TMP/lc-scripts" PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
+mkdir -p "$PORCHR_FAKE_SCRIPT_DIR" "$TMP/lc-work"
+printf "$KO" > "$PORCHR_CONFIG"
+printf '{"sleep": 3, "reply": "느린 턴 끝"}' > "$PORCHR_FAKE_SCRIPT_DIR/lc-work.0.json"
+LC_LOG="$TMP/lc-daemon.out"  # 직접 띄운 데몬은 기록을 표준 출력·에러에
+# porchr-ui 흉내: 붙어 core.hello(porchr-ui)를 하고 core.on_ui_quit을 물어 찍은 뒤 끝날 때까지 붙어 있다 (끝내면 연결이 닫힌다)
+cat > "$TMP/fake_ui.py" <<'PY'
+import json, socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+f = s.makefile("rwb")
+def call(i, m, p):
+    f.write((json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}) + "\n").encode()); f.flush()
+    while True:
+        r = json.loads(f.readline())
+        if r.get("id") == i:
+            return r
+call(1, "core.hello", {"client": "porchr-ui", "version": "0", "protocol": 2})
+print(json.dumps(call(2, "core.on_ui_quit", {}).get("result"), sort_keys=True), flush=True)
+while True:
+    time.sleep(1)
+PY
+ui_up() { python3 -I "$TMP/fake_ui.py" "$PORCHR_SOCKET" > "$TMP/ui-$1.out" 2>&1 & echo $!; }
+# 실패해도 흉내 porchr-ui·직접 띄운 코어가 남지 않게 (흉내는 이 시험 폴더의 fake_ui.py만)
+trap 'pkill -f "$TMP/fake_ui.py" 2>/dev/null || true; cleanup' EXIT
+ui_seen() { wait_for "[ -s \"$TMP/ui-$1.out\" ]"; }
+ui_q() { python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(*[r[k] for k in sys.argv[2:]])' "$TMP/ui-$1.out" "${@:2}"; }
+lc_daemon() { "$BIN" daemon "$@" >> "$TMP/lc-daemon.out" 2>&1 & LC_PID=$!; wait_for '[ -S "$PORCHR_SOCKET" ]' || fail "코어가 뜨지 않았다: $(tail -3 "$TMP/lc-daemon.out")"; }
+alive() { kill -0 "$LC_PID" 2>/dev/null; }
+gone_within() { for _ in $(seq $(( $1 * 10 ))); do alive || return 0; sleep 0.1; done; return 1; }
+q() { rpc core.on_ui_quit '{}' | python3 -I -c 'import json,sys; r=json.load(sys.stdin); print(*[r[k] for k in sys.argv[1:]])' "$@"; }
+awake_listed() { [ "$(pmset -g assertions | grep -F "pid $LC_PID(" | grep -F "porchr: an agent turn is running" | grep -c PreventUserIdleSystemSleep)" -ge 1 ]; }
+lclog() { grep -c "$1" "$LC_LOG" || true; }
+
+# drain: 도는 턴을 마치고 꺼진다. 그동안 잠자기를 막는다
+lc_daemon --started-by porchr-ui
+U1="$(ui_up 1)"; ui_seen 1 || fail "porchr-ui 흉내가 붙지 않았다"
+[ "$(ui_q 1 action startedByUi uiClients draining)" = "drain True 1 False" ] || fail "마지막 porchr-ui가 물으면 drain: $(cat "$TMP/ui-1.out")"
+[ "$(q action startedByUi uiClients)" = "drain True 1" ] || fail "porchr-ui가 아닌 연결은 마지막 porchr-ui가 닫힐 때 할 일: $(rpc core.on_ui_quit '{}')"
+U2="$(ui_up 2)"; ui_seen 2 || fail "둘째 porchr-ui"
+[ "$(ui_q 2 action uiClients)" = "none 2" ] || fail "다른 porchr-ui가 붙어 있으면 none: $(cat "$TMP/ui-2.out")"
+kill "$U2"; wait "$U2" 2>/dev/null || true
+wait_for '[ "$(q uiClients)" = 1 ]' || fail "닫힌 porchr-ui는 세지 않는다"
+grep -q "porchr-ui가 띄운 코어 (붙은 porchr-ui 1개, 마지막이 닫히면: drain" <<<"$("$BIN" status)" || fail "porchr status의 수명 줄: $("$BIN" status)"
+grep -q '"startedByUi":true' <<<"$("$BIN" status --json)" || fail "status --json startedByUi"
+LS1="$("$BIN" new --cwd "$TMP/lc-work")"
+"$BIN" prompt "$LS1" "느린 질문" --wait > "$TMP/lc-turn1.txt" 2>&1 &
+LP=$!
+wait_state "$LS1" running || fail "느린 턴이 돌아야 한다"
+wait_for 'awake_listed' || fail "턴이 도는 동안 잠자기를 막는다: $(pmset -g assertions | grep -i porchr)"
+[ "$(q turns waiting busy)" = "1 0 True" ] || fail "도는 턴 하나, busy: $(rpc core.on_ui_quit '{}')"
+kill "$U1"; wait "$U1" 2>/dev/null || true
+wait_for '[ "$(lclog "마지막 porchr-ui가 닫혔다: 하던 일을 마치면 코어를 끈다 (도는 턴 1개")" = 1 ]' || fail "drain 시작 기록: $(tail -5 "$LC_LOG")"
+alive || fail "도는 턴이 있으면 꺼지지 않는다"
+[ "$(q draining)" = True ] || fail "drain 중"
+grep -q "하던 일을 마치면 코어가 꺼진다" <<<"$("$BIN" status)" || fail "porchr status의 drain 줄: $("$BIN" status)"
+wait "$LP" || fail "느린 턴이 끝나야 한다: $(cat "$TMP/lc-turn1.txt")"
+grep -q "느린 턴 끝" "$TMP/lc-turn1.txt" || fail "턴은 끝까지 돌았다: $(cat "$TMP/lc-turn1.txt")"
+gone_within 6 || fail "하던 일이 끝나면 코어가 스스로 꺼진다"
+[ "$(lclog "하던 일이 끝났다: 코어를 끈다")" = 1 ] || fail "drain 끝 기록: $(tail -5 "$LC_LOG")"
+[ -S "$PORCHR_SOCKET" ] && fail "꺼진 코어는 소켓을 지운다"
+grep -qF "pid $LC_PID(" <<<"$(pmset -g assertions)" && fail "꺼진 코어의 잠자기 막기가 남았다"
+pass "drain: 마지막 porchr-ui가 닫혀도 도는 턴을 마치고 스스로 꺼진다, 다른 porchr-ui가 붙어 있으면 none, core.on_ui_quit·porchr status, 턴이 도는 동안 잠자기를 막는다"
+
+# 그사이 porchr-ui가 다시 붙으면 drain을 그만둔다. 턴이 끝나면 잠자기 막기를 놓는다
+lc_daemon --started-by porchr-ui
+U1="$(ui_up 3)"; ui_seen 3 || fail "porchr-ui 흉내"
+"$BIN" prompt "$LS1" "또 느린 질문" --wait > "$TMP/lc-turn2.txt" 2>&1 &
+LP=$!
+wait_state "$LS1" running || fail "느린 턴"
+kill "$U1"; wait "$U1" 2>/dev/null || true
+wait_for '[ "$(q draining)" = True ]' || fail "drain 시작"
+U2="$(ui_up 4)"; ui_seen 4 || fail "다시 붙기"
+[ "$(ui_q 4 draining action)" = "False drain" ] || fail "다시 붙으면 drain을 그만둔다: $(cat "$TMP/ui-4.out")"
+wait "$LP" || fail "턴이 끝나야 한다"
+wait_for '! awake_listed' || fail "턴이 끝나면 잠자기 막기를 놓는다"
+sleep 3
+alive || fail "drain을 그만둔 코어는 남는다"
+[ "$(lclog "porchr-ui가 다시 붙었다: 코어를 끄지 않는다")" -ge 1 ] || fail "그만둔 기록"
+kill "$U2"; wait "$U2" 2>/dev/null || true
+gone_within 6 || fail "하던 일이 없으면 마지막 porchr-ui가 닫힌 뒤 곧 꺼진다"
+pass "drain 중 porchr-ui가 다시 붙으면 그만두고, 다시 닫히면 하던 일이 없어 곧 꺼진다, 턴이 끝나면 잠자기 막기를 놓는다"
+
+# 답을 기다리는 턴은 기다리지 않는다 (코어가 꺼지며 멈춘다)
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/permission_stdio.jsonl"
+rm -f "$PORCHR_FAKE_SCRIPT_DIR/lc-work.0.json"
+lc_daemon --started-by porchr-ui
+U1="$(ui_up 5)"; ui_seen 5 || fail "porchr-ui 흉내"
+LS2="$("$BIN" new --cwd "$TMP/lc-work")"
+"$BIN" prompt "$LS2" "target.txt를 allowed로 바꿔줘" --wait > "$TMP/lc-perm.txt" 2>&1 &
+LP=$!
+wait_state "$LS2" awaiting_permission || fail "권한 요청을 기다려야 한다"
+[ "$(q turns waiting busy)" = "1 1 False" ] || fail "답을 기다리는 턴은 busy가 아니다: $(rpc core.on_ui_quit '{}')"
+wait_for 'awake_listed' || fail "답을 기다리는 턴도 잠자기를 막는다"
+kill "$U1"; wait "$U1" 2>/dev/null || true
+gone_within 6 || fail "답을 기다리는 턴만 남으면 꺼진다"
+wait "$LP" 2>/dev/null || true
+grep -q "답을 기다리던 턴 1개는 같이 멈춘다" "$LC_LOG" || fail "멈춘 턴 수 기록: $(tail -3 "$LC_LOG")"
+pass "drain은 사용자의 답을 기다리는 턴을 기다리지 않는다 (잠자기 막기는 그 턴에도)"
+
+# 백그라운드 작업이 남으면 drain은 기다린다 (잠자기는 막지 않는다: 턴이 아니다). 작업이 끝나면 꺼진다
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/background_tasks.jsonl"
+lc_daemon --started-by porchr-ui
+U1="$(ui_up 9)"; ui_seen 9 || fail "porchr-ui 흉내"
+LS3="$("$BIN" new --cwd "$TMP/lc-work")"
+"$BIN" prompt "$LS3" "빌드는 백그라운드로 돌리고, 서브에이전트에게 diff 검토를 맡겨줘" --wait > /dev/null
+wait_state "$LS3" idle || fail "첫 턴이 끝난다"
+[ "$(q turns background busy)" = "0 2 True" ] || fail "턴이 끝나도 남은 백그라운드 작업은 busy: $(rpc core.on_ui_quit '{}')"
+awake_listed && fail "백그라운드 작업만 남으면 잠자기를 막지 않는다"
+kill "$U1"; wait "$U1" 2>/dev/null || true
+wait_for '[ "$(q draining)" = True ]' || fail "drain 시작"
+sleep 3
+alive || fail "백그라운드 작업이 남으면 꺼지지 않는다"
+"$BIN" prompt "$LS3" "끝났어?" --wait > /dev/null || fail "drain 중에도 CLI로 질문한다"
+gone_within 6 || fail "작업이 끝나면 꺼진다"
+pass "drain은 백그라운드 작업이 끝날 때까지 기다린다 (잠자기 막기는 턴에만)"
+
+# main이 사용자의 답을 기다리는 sub를 session_wait로 기다리면 그 main도 답을 기다리는 턴이다: drain이 끝난다
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/permission_stdio.jsonl"
+mkdir -p "$TMP/lc-orch/sub"
+printf '{"calls":[{"name":"session_spawn","arguments":{"message":"sub야 target.txt를 allowed로 바꿔줘","cwd":"sub"}},{"name":"session_wait","arguments":{"session_ids":["$spawned"]}}],"reply":"main 끝"}' > "$PORCHR_FAKE_SCRIPT_DIR/lc-orch.0.json"
+lc_daemon --started-by porchr-ui
+U1="$(ui_up 10)"; ui_seen 10 || fail "porchr-ui 흉내"
+LM="$("$BIN" new --cwd "$TMP/lc-orch")"
+"$BIN" prompt "$LM" "sub에게 맡기고 기다려" > /dev/null 2>&1 &
+LP=$!
+sub_of() { rpc session.list '{}' | python3 -I -c 'import json,sys; print(" ".join(i["sessionId"] for i in json.load(sys.stdin) if i.get("parentSessionId")==sys.argv[1]))' "$1"; }
+wait_for '[ -n "$(sub_of "$LM")" ]' || fail "main이 sub를 띄운다"
+LSUB="$(sub_of "$LM")"
+wait_state "$LSUB" awaiting_permission || fail "sub가 권한을 기다린다"
+wait_state "$LM" running || fail "main은 session_wait로 기다린다"
+wait_for '[ "$(q turns waiting busy)" = "2 2 False" ]' || fail "답을 기다리는 sub만 기다리는 main도 답을 기다리는 턴: $(rpc core.on_ui_quit '{}')"
+kill "$U1"; wait "$U1" 2>/dev/null || true
+# 끄기는 session_wait 도구 호출 중인 main의 claude를 닫는 데 몇 초 더 걸린다 (입력을 닫고 기다렸다 끝낸다)
+gone_within 12 || fail "답을 기다리는 sub를 기다리는 main만 남으면 꺼진다"
+wait "$LP" 2>/dev/null || true
+rm -f "$PORCHR_FAKE_SCRIPT_DIR/lc-orch.0.json"
+pass "main이 답을 기다리는 sub를 session_wait로 기다리면 drain은 그 main도 기다리지 않는다"
+
+# drain으로 꺼지는 사이(에이전트를 닫는 중) 다시 띄우면 새 코어가 앞 코어가 놓을 때까지 기다렸다 뜬다
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_EXIT_DELAY=4
+lc_daemon --started-by porchr-ui
+U1="$(ui_up 11)"; ui_seen 11 || fail "porchr-ui 흉내"
+"$BIN" prompt "$LS1" "닫기 늦은 claude" --wait > /dev/null || fail "턴"
+kill "$U1"; wait "$U1" 2>/dev/null || true
+OLD_PID="$LC_PID"
+wait_for '! rpc core.on_ui_quit "{}" > /dev/null 2>&1' || fail "drain이 소켓을 닫는다"
+kill -0 "$OLD_PID" 2>/dev/null || fail "앞 코어는 아직 claude를 닫는 중이어야 한다 (PORCHR_FAKE_EXIT_DELAY)"
+LSO="$("$BIN" ls 2>&1)" || fail "끄는 중인 코어 뒤에 CLI가 띄운 코어로 붙는다: $LSO"
+grep -q "$LS1" <<<"$LSO" || fail "새 코어의 목록: $LSO"
+kill -0 "$OLD_PID" 2>/dev/null && fail "새 코어가 붙을 때는 앞 코어가 끝났다"
+grep -q "앞 코어가 아직 끄는 중이다" "$PORCHR_STATE_DIR/logs/core.log" || fail "새 코어가 기다린 기록: $(tail -3 "$PORCHR_STATE_DIR/logs/core.log")"
+unset PORCHR_FAKE_EXIT_DELAY
+"$BIN" stop > /dev/null
+pass "drain으로 꺼지는 사이 다시 띄우면 새 코어가 앞 코어가 놓을 때까지 기다렸다 뜬다"
+
+# keep: 남긴다. stop: core.shutdown 없이 끊기면 drain처럼. 잠자기 막기를 끄면 막지 않는다
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
+printf "${KO}[core]\non_ui_quit = \"keep\"\nprevent_idle_sleep = false\n" > "$PORCHR_CONFIG"
+printf '{"sleep": 2, "reply": "느린 턴 끝"}' > "$PORCHR_FAKE_SCRIPT_DIR/lc-work.0.json"
+lc_daemon --started-by porchr-ui
+U1="$(ui_up 6)"; ui_seen 6 || fail "porchr-ui 흉내"
+[ "$(ui_q 6 action)" = keep ] || fail "keep: $(cat "$TMP/ui-6.out")"
+"$BIN" prompt "$LS1" "느린 질문 셋" --wait > /dev/null 2>&1 &
+LP=$!
+wait_state "$LS1" running || fail "느린 턴"
+sleep 1.5
+awake_listed && fail "prevent_idle_sleep = false면 막지 않는다"
+wait "$LP" || true
+kill "$U1"; wait "$U1" 2>/dev/null || true
+wait_for '[ "$(lclog "코어를 남긴다")" = 1 ]' || fail "keep 기록"
+sleep 3
+alive || fail "keep이면 코어가 남는다"
+printf "${KO}[core]\non_ui_quit = \"stop\"\n" > "$PORCHR_CONFIG"
+U1="$(ui_up 7)"; ui_seen 7 || fail "porchr-ui 흉내"
+[ "$(ui_q 7 action)" = stop ] || fail "stop: $(cat "$TMP/ui-7.out")"
+kill "$U1"; wait "$U1" 2>/dev/null || true
+gone_within 6 || fail "stop인데 core.shutdown 없이 끊기면 drain처럼 (하던 일이 없으니 곧 꺼진다)"
+pass "keep이면 코어를 남긴다, stop인데 porchr-ui가 끄기 전에 끊기면 drain처럼, prevent_idle_sleep = false면 잠자기를 막지 않는다"
+
+# 사용자가 띄운 코어(--started-by 없이, CLI가 띄운 코어도)는 porchr-ui가 닫혀도 그대로
+printf "$KO" > "$PORCHR_CONFIG"
+lc_daemon
+U1="$(ui_up 8)"; ui_seen 8 || fail "porchr-ui 흉내"
+[ "$(ui_q 8 action startedByUi)" = "none False" ] || fail "사용자가 띄운 코어: $(cat "$TMP/ui-8.out")"
+kill "$U1"; wait "$U1" 2>/dev/null || true
+sleep 3
+alive || fail "사용자가 띄운 코어는 남는다"
+grep -q "porchr-ui가 띄운 코어" <<<"$("$BIN" status)" && fail "사용자가 띄운 코어에는 수명 줄이 없다"
+"$BIN" stop > /dev/null
+gone_within 6 || fail "porchr stop"
+pass "사용자가 띄운 코어는 porchr-ui가 닫혀도 그대로 (core.on_ui_quit none, startedByUi false)"
+
+# porchr-ui가 띄웠는데 porchr-ui가 끝내 붙지 않은 코어(띄운 porchr-ui가 먼저 끝났다)는 마지막 porchr-ui가 닫힌 것처럼 한다
+PORCHR_TEST_NO_UI_WAIT_MS=1500 lc_daemon --started-by porchr-ui
+gone_within 8 || fail "porchr-ui가 붙지 않은 porchr-ui의 코어는 스스로 꺼진다"
+grep -q "porchr-ui가 띄운 코어인데 1초 안에 porchr-ui가 붙지 않았다" "$LC_LOG" || fail "붙지 않은 기록: $(tail -3 "$LC_LOG")"
+# 같은 상태 폴더를 다른 소켓으로 띄우면 앞 코어를 기다리지 않고 바로 그만둔다 (그 코어가 끄는 중인 이 소켓의 코어가 아니다)
+lc_daemon
+T0=$SECONDS
+code=0; PORCHR_SOCKET="$TMP/core-lc2.sock" "$BIN" daemon > "$TMP/lc-other.out" 2>&1 || code=$?
+[ "$code" = 1 ] && [ $((SECONDS - T0)) -le 3 ] || fail "다른 소켓의 둘째 코어는 바로 그만둔다 ($code, $((SECONDS - T0))초): $(cat "$TMP/lc-other.out")"
+grep -q "다른 코어가 이미 돌고 있다" "$TMP/lc-other.out" || fail "그만둔 까닭: $(cat "$TMP/lc-other.out")"
+[ -S "$TMP/core-lc2.sock" ] && fail "다른 소켓에 코어가 뜨지 않는다"
+"$BIN" stop > /dev/null
+gone_within 6 || fail "porchr stop"
+pass "porchr-ui가 끝내 붙지 않은 porchr-ui의 코어는 스스로 꺼진다, 같은 상태 폴더를 다른 소켓으로 띄우면 기다리지 않고 그만둔다"
+rm -rf "$PORCHR_FAKE_SCRIPT_DIR"
+unset PORCHR_FAKE_SCRIPT_DIR
+trap cleanup EXIT
+export PORCHR_SOCKET="$SOCKET_BEFORE_LC" PORCHR_STATE_DIR="$STATE_BEFORE_LC" PORCHR_CONFIG="$CONFIG_BEFORE_LC" PORCHR_FAKE_FIXTURE="$FIXTURE_BEFORE_LC"
+
+# --- 휴지통 (porchr#60): porchr trash 목록(지운 때 최근 것부터·크기·이름·부모)과 전체 크기, 코어를 켠 채 되살리기(목록·기록·검색·이어 가기,
+#     부모가 없으면 main으로), 같은 세션 id가 목록에 있으면 되살리지 않는다, 앞부분으로 찾기·여럿이면 오류, 비우기(하나·전부), 쪽지 없는 옛 항목 ---
+"$BIN" stop > /dev/null 2>&1 || true
+STATE_BEFORE_TR="$PORCHR_STATE_DIR" SOCKET_BEFORE_TR="$PORCHR_SOCKET" CONFIG_BEFORE_TR="$PORCHR_CONFIG"
+export PORCHR_SOCKET="$TMP/core-tr.sock" PORCHR_STATE_DIR="$TMP/state-tr" PORCHR_CONFIG="$TMP/config-tr.toml"
+printf "$KO" > "$PORCHR_CONFIG"
+mkdir -p "$TMP/tr-work"
+TRASH="$PORCHR_STATE_DIR/trash"
+TM="$("$BIN" new --cwd "$TMP/tr-work")"
+TS="$("$BIN" new --cwd "$TMP/tr-work" --parent "$TM")"
+TO="$("$BIN" new --cwd "$TMP/tr-work")"
+"$BIN" prompt "$TM" "휴지통시험말 하나" --wait > /dev/null
+"$BIN" rename "$TM" 휴지통 main > /dev/null
+"$BIN" rm "$TO" > /dev/null
+sleep 0.05
+"$BIN" rm "$TM" > /dev/null
+[ -d "$TRASH/$TM" ] && [ -d "$TRASH/$TS" ] && [ -d "$TRASH/$TO" ] || fail "지운 세션은 휴지통에: $(ls "$TRASH")"
+grep -q "$TM" <<<"$("$BIN" ls)" && fail "지운 세션은 목록에 없다"
+grep -q "${TM:0:8}" <<<"$("$BIN" search 휴지통시험말 2>&1)" && fail "지운 세션은 찾지 않는다"
+TL="$("$BIN" trash)"
+python3 -I - "$("$BIN" trash --json)" "$TM" "$TS" "$TO" <<'PY' || fail "porchr trash --json: $TL"
+import json, sys
+r, m, s, o = json.loads(sys.argv[1]), *sys.argv[2:]
+e = {x["entry"]: x for x in r["entries"]}
+assert set(e) == {m, s, o}, e
+assert e[m]["title"] == "휴지통 main" and e[m]["cwd"].endswith("/tr-work") and e[m]["agent"] == "claude", e[m]
+assert e[s]["parentSessionId"] == m and e[m]["bytes"] > 0, e[s]
+assert all(x["deletedTs"] > 0 for x in e.values()), e
+order = [x["entry"] for x in r["entries"]]
+assert order.index(o) == 2, order  # 먼저 지운 것이 뒤
+assert r["totalBytes"] == sum(x["bytes"] for x in e.values()), r
+PY
+grep -q "^$TM  ..-.. ..:..  .*/tr-work  \"휴지통 main\"$" <<<"$TL" || fail "porchr trash 한 줄: $TL"
+grep -q "^$TS  .* 부모=${TM:0:8}" <<<"$TL" || fail "sub는 부모: $TL"
+grep -q "^휴지통: 3개, .* ($TRASH)$" <<<"$TL" || fail "전체 줄: $TL"
+pass "porchr trash: 지운 때 최근 것부터, 크기·이름·폴더·부모, 전체 크기 (--json은 trash.list 그대로)"
+
+# 코어를 켠 채 되살리기: sub 먼저 되살리면 부모가 없어 main으로, main은 목록·기록·검색·이어 가기
+TR="$("$BIN" trash restore "${TS:0:8}")"
+[ "$TR" = "되살림: $TS (부모 ${TM:0:8}가 목록에 없어 main으로)" ] || fail "부모가 없는 sub를 되살리면 main으로: $TR"
+TR="$("$BIN" trash restore "$TM")"; [ "$TR" = "되살림: $TM" ] || fail "되살림: $TR"
+LS="$("$BIN" ls)"
+grep "$TM" <<<"$LS" | grep -q '"휴지통 main"$' || fail "되살린 세션이 목록에 이름과 함께: $LS"
+grep "$TS" <<<"$LS" | grep -q "부모=" && fail "먼저 되살린 sub는 main이다: $LS"
+[ -d "$PORCHR_STATE_DIR/sessions/$TM" ] && [ ! -e "$PORCHR_STATE_DIR/sessions/$TM/deleted.json" ] && [ ! -e "$TRASH/$TM" ] || fail "세션 폴더가 sessions/로, 쪽지는 지운다"
+grep -q "휴지통시험말" <<<"$("$BIN" events "$TM" --text)" || fail "되살린 세션의 기록"
+wait_for 'grep -q "^..-.. ..:..  ${TM:0:8}:" <<<"$("$BIN" search 휴지통시험말 2>&1)"' || fail "되살린 세션을 찾는다: $("$BIN" search 휴지통시험말 2>&1)"
+"$BIN" prompt "$TM" "다시 왔어" --wait > "$TMP/tr-again.txt" || fail "되살린 세션에 질문: $(cat "$TMP/tr-again.txt")"
+code=0; "$BIN" trash restore "$TM" > /dev/null 2> "$TMP/tr-err.txt" || code=$?
+[ "$code" = 1 ] && grep -q "휴지통에 그런 항목이 없다: $TM" "$TMP/tr-err.txt" || fail "이미 되살린 항목: $(cat "$TMP/tr-err.txt")"
+"$BIN" stop > /dev/null
+grep "$TM" <<<"$("$BIN" ls)" | grep -q exited || fail "되살린 세션은 다음 코어에도 있다"
+pass "코어를 켠 채 되살리기: 목록·기록·검색·이어 가기, 부모가 없으면 main으로, 다음 코어에도 남는다"
+
+# 같은 세션 id가 목록에 있으면 되살리지 않는다, 앞부분이 여럿이면 오류, 쪽지 없는 옛 항목, 비우기
+cp -R "$TRASH/$TO" "$TRASH/$TO-1"
+"$BIN" trash restore "$TO" > /dev/null || fail "되살리기"
+code=0; "$BIN" trash restore "$TO-1" > /dev/null 2> "$TMP/tr-err.txt" || code=$?
+[ "$code" = 1 ] && grep -q "세션 ${TO}가 이미 있다" "$TMP/tr-err.txt" || fail "같은 세션 id: $(cat "$TMP/tr-err.txt")"
+[ -d "$TRASH/$TO-1" ] || fail "되살리지 않은 항목은 그대로"
+mkdir -p "$TRASH/oldentry-abc"; printf 'x%.0s' $(seq 100) > "$TRASH/oldentry-abc/raw.jsonl"
+cp -R "$TRASH/oldentry-abc" "$TRASH/oldentry-abd"
+grep -q "^oldentry-abc  ??-?? ??:??     100 B  ?$" <<<"$("$BIN" trash)" || fail "쪽지·기록 없는 옛 항목: $("$BIN" trash)"
+code=0; "$BIN" trash empty oldentry > /dev/null 2> "$TMP/tr-err.txt" || code=$?
+[ "$code" = 1 ] && grep -q "oldentry로 시작하는 휴지통 항목이 여럿이다" "$TMP/tr-err.txt" || fail "앞부분이 여럿: $(cat "$TMP/tr-err.txt")"
+"$BIN" trash empty > /dev/null 2>&1 && fail "항목도 --all도 없으면 비우지 않는다"
+[ "$("$BIN" trash empty oldentry-abd)" = "휴지통에서 지움: 1개, 100 B" ] || fail "하나 비우기"
+[ ! -e "$TRASH/oldentry-abd" ] && [ -d "$TRASH/oldentry-abc" ] || fail "그 항목만"
+grep -q "^휴지통에서 지움: 2개, " <<<"$("$BIN" trash empty --all)" || fail "전부 비우기"
+[ "$("$BIN" trash)" = "휴지통이 비었다 ($TRASH)" ] || fail "빈 휴지통: $("$BIN" trash)"
+pass "같은 세션 id가 목록에 있으면 되살리지 않는다, 앞부분이 여럿이면 오류, 쪽지 없는 옛 항목, 비우기 (하나·--all, 둘 다 없으면 오류)"
+"$BIN" stop > /dev/null
+export PORCHR_SOCKET="$SOCKET_BEFORE_TR" PORCHR_STATE_DIR="$STATE_BEFORE_TR" PORCHR_CONFIG="$CONFIG_BEFORE_TR"
+
 E2E_PASSED=1
 echo "PASS"

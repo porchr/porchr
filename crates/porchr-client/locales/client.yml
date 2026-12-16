@@ -7,8 +7,11 @@ conn.core_off:
   en: "the core is not running (%{socket}: %{error})"
   ko: "코어가 꺼져 있다 (%{socket}: %{error})"
 conn.no_socket:
-  en: "started the core, but its socket did not open within 5 seconds. Log: %{log}"
-  ko: "코어를 띄웠지만 5초 안에 소켓이 열리지 않았다. 로그: %{log}"
+  en: "started the core, but its socket did not open within %{secs} seconds. Log: %{log}"
+  ko: "코어를 띄웠지만 %{secs}초 안에 소켓이 열리지 않았다. 로그: %{log}"
+conn.core_exited:
+  en: "started the core, but it exited right away (exit code %{code}). Log: %{log}"
+  ko: "코어를 띄웠지만 바로 끝났다 (종료 코드 %{code}). 로그: %{log}"
 conn.spawn_failed:
   en: "could not start the core (porchr daemon)"
   ko: "코어(porchr daemon)를 띄우지 못했다"

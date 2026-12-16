@@ -10,16 +10,23 @@ pub(crate) struct Deletion {
     slots: Semaphore,
     /// 휴지통 폴더
     trash: PathBuf,
+    /// 휴지통 일(되살리기·비우기)을 하나씩
+    trash_lock: std::sync::Mutex<()>,
 }
 
 impl Deletion {
     pub(crate) fn new(trash: PathBuf) -> Self {
-        Self { slots: Semaphore::new(DELETE_CLOSE_AT_ONCE), trash }
+        Self { slots: Semaphore::new(DELETE_CLOSE_AT_ONCE), trash, trash_lock: std::sync::Mutex::new(()) }
     }
 
     /// 에이전트를 멈추고 닫는 자리 하나 (돌려받은 것을 쥔 동안). 자리가 날 때까지 기다린다
     pub(crate) async fn slot(&self) -> Option<SemaphorePermit<'_>> {
         self.slots.acquire().await.ok()
+    }
+
+    /// 휴지통 일(되살리기·비우기)은 하나씩 (잠금 차례는 `hub.rs` 머리 주석 1번: 쥔 채 세션 목록을 잡는다)
+    pub(crate) fn trash_one(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.trash_lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// 세션 폴더를 옮길 곳: 휴지통의 `<id>`, 이미 있으면 `<id>-<밀리초>`

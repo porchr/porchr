@@ -45,7 +45,8 @@
   그 뒤 첫 턴 앞에 PORCHR_FAKE_MCP_CALLS_AFTER_CLEAR(모양은 PORCHR_FAKE_MCP_CALLS와 같다)를 부른다
 - 세션마다 다른 턴 (세션 우편함): PORCHR_FAKE_SCRIPT_DIR가 있으면 user 메시지마다 `<폴더 이름>.<n>.json`
   (n = 이 프로세스가 받은 user 메시지 차례, 0부터)을 찾는다. 있으면 녹화의 턴 대신 그 각본으로 한 턴:
-  `{"calls": [MCP 호출 …], "sleep": 초, "reply": "마지막 글"}`. 호출 인자의 "$spawned"는 앞 session_spawn이 띄운 세션 id.
+  `{"calls": [MCP 호출 …], "sleep": 초, "lines": [그대로 낼 줄 …], "reply": "마지막 글"}`. 호출 인자의 "$spawned"는 앞 session_spawn이 띄운 세션 id.
+  "lines"는 도구 호출·기다림 뒤 마지막 글 앞에 그대로 내는 출력 줄 (`session_id`가 없으면 넣는다: 압축 줄 등).
   같은 폴더에 프로세스가 여럿 뜨면(흐름의 단계마다 새 main) `<폴더 이름>.g<k>.<n>.json`을 먼저 찾는다
   (k = 그 폴더에서 이 프로세스가 몇째로 떴나, 0부터. 각본 폴더의 `<폴더 이름>.proc.<k>` 파일로 센다)
 - PORCHR_FAKE_PROMPT_LOG: 받은 user 메시지를 `{"cwd": 폴더 이름, "text": 글}`로 남긴다 (porchr가 전한 글 그대로인지). 그림이 든 질문
@@ -1089,6 +1090,8 @@ def play_script(servers, n, script):
     """각본의 한 턴: 도구 호출 → 기다림 → 마지막 글 → result"""
     call_tools(servers, 200 + n, script.get("calls", []))
     time.sleep(float(script.get("sleep", 0)))
+    for line in script.get("lines", []):
+        out({**line, "session_id": line.get("session_id", "fake")})
     reply = script.get("reply", "")
     if reply:
         out({"type": "assistant", "message": {"id": f"msg_script_{n}", "role": "assistant", "model": ANSWER_MODEL,

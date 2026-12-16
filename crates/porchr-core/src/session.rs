@@ -298,6 +298,8 @@ const RECENT_RESULTS_MAX: usize = 32;
 
 /// 색인에 아직 넣지 않은 보낸 글을 이만큼까지 둔다 (보낸 글 목록이 한 번에 주는 가장 많은 수)
 const UNINDEXED_PROMPTS_MAX: usize = 1000;
+/// 보낸 글의 그림을 찾을 때 한 번에 읽는 이벤트 수 ([`Session::prompt_images`]: 그림이 더 이어지면 다음 쪽)
+const PROMPT_IMAGES_PAGE: u64 = 32;
 
 struct Inner {
     log: Box<dyn EventLog>,
@@ -871,6 +873,35 @@ impl Session {
 
     pub fn read_after(&self, after: u64) -> Result<Vec<Event>> {
         self.reader.read_after(after)
+    }
+
+    /// 사용자 글(`seq` = 그 글 조각의 seq)에 붙여 보낸 그림: 기록에서 그 글 조각 바로 뒤에 이어진 그림 조각(`resource_link`) 그대로, 붙인
+    /// 차례로 (`open_user_turn`이 글 조각과 한 번에 남긴다). 그림을 붙인 적이 없는 세션(세션 폴더에 `images/`가 없다)은 기록을 읽지 않는다:
+    /// `prompt_history.list`가 글마다 부른다
+    pub fn prompt_images(&self, seq: u64) -> Result<Vec<porchr_proto::ResourceLink>> {
+        if !self.dir.join(crate::images::DIR).is_dir() {
+            return Ok(vec![]);
+        }
+        let mut out = vec![];
+        let mut after = seq;
+        loop {
+            let evs = self.reader.read_between(after, after + PROMPT_IMAGES_PAGE)?;
+            let read = evs.len() as u64;
+            for ev in evs {
+                // 이어진 seq만 (빠진 seq가 있으면 그 글의 그림이 아니다)
+                if ev.seq != after + 1 {
+                    return Ok(out);
+                }
+                match ev.body {
+                    EventBody::UserMessageChunk(ContentChunk { content: porchr_proto::ContentBlock::ResourceLink(l), .. }) => out.push(l),
+                    _ => return Ok(out),
+                }
+                after = ev.seq;
+            }
+            if read < PROMPT_IMAGES_PAGE {
+                return Ok(out);
+            }
+        }
     }
 
     // ── 프로세스 ────────────────────────────────────────────

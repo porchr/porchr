@@ -137,6 +137,11 @@ pub trait EventLog: Send {
 pub trait EventReader: Send + Sync {
     /// `after` 다음 seq부터 끝까지
     fn read_after(&self, after: u64) -> Result<Vec<Event>>;
+
+    /// `after` 다음 seq부터 `upto`까지 (그 뒤는 읽지 않는다)
+    fn read_between(&self, after: u64, upto: u64) -> Result<Vec<Event>> {
+        Ok(self.read_after(after)?.into_iter().take_while(|e| e.seq <= upto).collect())
+    }
 }
 
 pub struct JsonlEventLog {
@@ -206,8 +211,16 @@ pub struct JsonlReader {
 }
 
 impl JsonlReader {
-    /// `from`(바이트)부터 읽으며 `f(seq, 줄 시작 위치, 이벤트)`를 부른다. 읽을 수 없는 줄은 건너뛴다
+    /// `from`(바이트)부터 읽으며 `f(줄 시작 위치, 이벤트)`를 부른다. 읽을 수 없는 줄은 건너뛴다
     fn scan(&self, from: u64, mut f: impl FnMut(u64, Event)) -> Result<()> {
+        self.scan_while(from, |offset, ev| {
+            f(offset, ev);
+            true
+        })
+    }
+
+    /// [`Self::scan`]과 같고 `f`가 false를 돌려주면 그 줄에서 그만 읽는다
+    fn scan_while(&self, from: u64, mut f: impl FnMut(u64, Event) -> bool) -> Result<()> {
         let mut file = match File::open(&self.path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -233,7 +246,11 @@ impl JsonlReader {
                 continue;
             }
             match serde_json::from_str::<Event>(line) {
-                Ok(ev) => f(start, ev),
+                Ok(ev) => {
+                    if !f(start, ev) {
+                        break;
+                    }
+                }
                 Err(e) => plog!("{}", t!("store.skip_bad_line", path = self.path.display(), offset = start, error = e)),
             }
         }
@@ -276,6 +293,21 @@ impl EventReader for JsonlReader {
             if ev.seq > after {
                 out.push(ev);
             }
+        })?;
+        Ok(out)
+    }
+
+    fn read_between(&self, after: u64, upto: u64) -> Result<Vec<Event>> {
+        let from = self.index.checkpoint_at_or_before(&self.session_id, after + 1).unwrap_or(None).map(|c| c.offset).unwrap_or(0);
+        let mut out = Vec::new();
+        self.scan_while(from, |_, ev| {
+            if ev.seq > upto {
+                return false;
+            }
+            if ev.seq > after {
+                out.push(ev);
+            }
+            true
         })?;
         Ok(out)
     }
@@ -392,6 +424,23 @@ mod tests {
         assert_eq!(log.last_seq(), 3);
         assert_eq!(log.append(EventBody::error("e")).unwrap().seq, 4);
         assert_eq!(rd.read_after(0).unwrap().len(), 4);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 사이만 읽는다: 체크포인트에서 시작해 `upto`를 지나면 그만 (그 뒤의 읽을 수 없는 줄도 읽지 않는다)
+    #[test]
+    fn read_between_stops_after_upto() {
+        let dir = tmp();
+        let index = Arc::new(MemIndex::default());
+        let (mut log, rd) = JsonlEventLog::open(&dir, "s", index.clone()).unwrap();
+        for i in 0..150 {
+            log.append(msg(i)).unwrap();
+        }
+        let seqs = |v: Vec<Event>| v.iter().map(|e| e.seq).collect::<Vec<u64>>();
+        assert_eq!(seqs(rd.read_between(70, 73).unwrap()), vec![71, 72, 73]);
+        assert_eq!(seqs(rd.read_between(148, 200).unwrap()), vec![149, 150], "끝을 넘으면 있는 데까지");
+        assert!(rd.read_between(150, 160).unwrap().is_empty());
+        drop(log);
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -3261,6 +3261,20 @@ raw_whole = open(os.path.join(sdir, "raw.jsonl")).read()
 assert all(d in raw_whole for d in reencoded), "되돌린 줄은 원본에 그대로"
 PY
 pass "질문에 붙인 그림: 세션 폴더 images/<n>에 바이트 그대로(번호는 코어를 다시 띄워도 이어진다), 기록은 글 뒤 resource_link, claude에는 [글, base64 그림 …], 원본 in 줄 그대로, 되돌림은 그림을 다시 인코딩해 와도 새지 않음, CLI --image"
+# 보낸 글 목록의 그림 (porchr#33): 글마다 기록의 그림 조각(resource_link) 그대로 붙인 차례로, 그림 없는 글·그림을 붙인 적 없는 세션의 글은 칸이 없다
+IM2="$("$BIN" new --cwd "$SANDBOX/img")"
+"$BIN" prompt "$IM2" "옆 세션의 그림 없는 글" --wait > /dev/null || fail "보낸 글의 그림: 옆 세션 질문"
+"$BIN" prompt "$IM" "그림 없는 글" --wait > /dev/null || fail "보낸 글의 그림: 그림 없는 질문"
+R="$(rpc prompt_history.list "{\"sessionId\":\"$IM\"}")" || fail "보낸 글의 그림: prompt_history.list: $R"
+python3 -I - "$R" "$TMP/img-ev.jsonl" <<'PY' || fail "보낸 글의 그림 (위 오류): $R"
+import json, sys
+r = json.loads(sys.argv[1])
+links = [{k: v for k, v in e["payload"]["content"].items() if k != "type"} for e in map(json.loads, open(sys.argv[2]))
+         if e["kind"] == "user_message_chunk" and e["payload"]["content"]["type"] == "resource_link"]
+got = [(i["text"], i.get("images")) for i in r["items"]]
+assert got == [("그림 없는 글", None), ("그림 셋", links[1:4]), ("[Image #1] 무슨 색?", links[:1]), ("옆 세션의 그림 없는 글", None)], got
+PY
+pass "보낸 글 목록: 붙여 보낸 그림은 기록의 resource_link 그대로 글과 같이, 그림 없는 글·옆 세션 글은 칸 없음"
 "$BIN" stop > /dev/null
 unset PORCHR_FAKE_PROMPT_LOG PORCHR_FAKE_OUT_LOG PORCHR_FAKE_REPLAY_REENCODE
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$STATE_BEFORE_IMG"

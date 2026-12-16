@@ -212,6 +212,24 @@
     },
     "ForkResult": {
       "$ref": "#/$defs/ForkResult"
+    },
+    "OnUiQuitResult": {
+      "$ref": "#/$defs/OnUiQuitResult"
+    },
+    "TrashListResult": {
+      "$ref": "#/$defs/TrashListResult"
+    },
+    "TrashRef": {
+      "$ref": "#/$defs/TrashRef"
+    },
+    "TrashRestoreResult": {
+      "$ref": "#/$defs/TrashRestoreResult"
+    },
+    "TrashEmptyParams": {
+      "$ref": "#/$defs/TrashEmptyParams"
+    },
+    "TrashEmptyResult": {
+      "$ref": "#/$defs/TrashEmptyResult"
     }
   },
   "$defs": {
@@ -6536,6 +6554,262 @@
         "forkedFrom"
       ],
       "description": "`session.fork`의 결과"
+    },
+    "OnUiQuitResult": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/UiQuitAction",
+          "description": "부른 porchr-ui가 닫히면 코어가 할 일"
+        },
+        "turns": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "지금 도는 턴 수 (사용자의 답을 기다리는 턴도)"
+        },
+        "waiting": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "그 가운데 사용자의 답(권한 요청·에이전트의 질문)을 기다리는 턴 수. `drain`은 이것을 기다리지 않는다: 하던 일이 끝나면 코어가 꺼지며 멈춘다",
+          "default": 0
+        },
+        "busy": {
+          "type": "boolean",
+          "description": "`drain`이 기다릴 일이 있다: 답을 기다리지 않는 도는 턴, 전할 우편함 글, 승인된 흐름의 다음 단계",
+          "default": false
+        },
+        "startedByUi": {
+          "type": "boolean",
+          "description": "porchr-ui가 띄운 코어인가 (사용자가 띄운 `porchr daemon`이면 false: `[core] on_ui_quit`을 따르지 않는다)",
+          "default": false
+        },
+        "uiClients": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "지금 붙은 porchr-ui 연결 수 (부른 연결도)",
+          "default": 0
+        },
+        "draining": {
+          "type": "boolean",
+          "description": "마지막 porchr-ui가 닫혀 하던 일을 마치면 꺼지려는 중이다",
+          "default": false
+        }
+      },
+      "required": [
+        "action",
+        "turns"
+      ],
+      "description": "`core.on_ui_quit`의 결과"
+    },
+    "UiQuitAction": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "drain",
+          "description": "하던 일(도는 턴·우편함 글·승인된 흐름의 다음 단계)을 마치면 코어가 스스로 꺼진다"
+        },
+        {
+          "type": "string",
+          "const": "stop",
+          "description": "porchr-ui가 코어도 끈다 (`core.shutdown`, 도는 턴이 있으면 먼저 사용자에게 묻는다)"
+        },
+        {
+          "type": "string",
+          "const": "keep",
+          "description": "코어를 남긴다"
+        },
+        {
+          "type": "string",
+          "const": "none",
+          "description": "코어와 상관없다: 다른 porchr-ui가 붙어 있거나, porchr-ui가 띄운 코어가 아니다"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
+        }
+      ],
+      "description": "porchr-ui가 닫힐 때 코어가 할 일 (`core.on_ui_quit`)"
+    },
+    "TrashListResult": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TrashEntry"
+          },
+          "description": "지운 때 최근 것부터 (모르면 맨 뒤)"
+        },
+        "totalBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "휴지통 전체 크기 (바이트)"
+        }
+      },
+      "required": [
+        "entries",
+        "totalBytes"
+      ],
+      "description": "`trash.list`의 결과"
+    },
+    "TrashEntry": {
+      "type": "object",
+      "properties": {
+        "entry": {
+          "type": "string",
+          "description": "휴지통 안 폴더 이름 (보통 세션 id, 같은 세션을 또 지웠으면 `<세션 id>-<밀리초>`). `trash.restore`·`trash.empty`에 준다"
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "세션 id (세션 기록을 읽지 못하면 폴더 이름)"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "세션 이름 (세션 목록의 `title`과 같은 규칙: 사용자가 정한 이름 > 에이전트 CLI 제목)"
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "그 세션이 일한 폴더 (세션 기록을 읽지 못하면 없다)"
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parentSessionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "지울 때 sub였으면 그 부모"
+        },
+        "deletedTs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "지운 때 (유닉스 밀리초). 지운 때를 적지 않은 옛 코어가 지운 것은 없다"
+        },
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "폴더 크기 (바이트)"
+        }
+      },
+      "required": [
+        "entry",
+        "sessionId",
+        "bytes"
+      ],
+      "description": "휴지통의 지운 세션 하나"
+    },
+    "TrashRef": {
+      "type": "object",
+      "properties": {
+        "entry": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "entry"
+      ],
+      "description": "휴지통 항목 하나: 폴더 이름이나 겹치지 않는 앞부분 (4글자 이상)"
+    },
+    "TrashRestoreResult": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "promotedFrom": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "되살린 세션이 sub였는데 부모가 목록에 없거나 sub라서 main으로 올렸다: 그 앞 부모"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "description": "`trash.restore`의 결과"
+    },
+    "TrashEmptyParams": {
+      "type": "object",
+      "properties": {
+        "entry": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "all": {
+          "type": "boolean",
+          "description": "휴지통 전부"
+        }
+      },
+      "description": "`trash.empty`의 인자: `entry`나 `all` 하나만"
+    },
+    "TrashEmptyResult": {
+      "type": "object",
+      "properties": {
+        "removed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "지운 항목 (폴더 이름)"
+        },
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "비운 크기 (바이트, 지운 항목들의 지우기 전 크기)"
+        },
+        "failed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TrashEmptyFailed"
+          },
+          "description": "지우지 못한 항목과 까닭 (나머지는 지웠다)"
+        }
+      },
+      "required": [
+        "removed",
+        "bytes"
+      ],
+      "description": "`trash.empty`의 결과"
+    },
+    "TrashEmptyFailed": {
+      "type": "object",
+      "properties": {
+        "entry": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "entry",
+        "message"
+      ],
+      "description": "지우지 못한 휴지통 항목"
     }
   }
 }

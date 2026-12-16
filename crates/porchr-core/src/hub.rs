@@ -416,14 +416,20 @@ impl Hub {
     }
 
     /// 하위 폴더에서 도는 sub가 main 폴더의 캔버스를 쓰게 그 캔버스 폴더를 더한다 (`SpawnSpec.add_dirs`). 캔버스 안내를 껐으면, main이나
-    /// 같은 폴더의 sub처럼 캔버스 폴더가 작업 폴더 안이면 없다. 폴더를 만들지는 않는다 (Claude Code는 띄울 때 없는 폴더를 더하지 않는다)
+    /// 같은 폴더의 sub처럼 캔버스 폴더가 작업 폴더 안이면 없다. 더할 때는 그 폴더를 먼저 만든다 (Claude Code는 띄울 때 없는 폴더를 더하지 않는다)
     fn canvas_add_dirs(&self, s: &Session, on: bool) -> Vec<PathBuf> {
         // 실제 경로로 맞댄다: 같은 폴더를 symlink 경로로 쓴 sub에 쓸모없는 --add-dir을 붙이지 않게 (캔버스 폴더는 아직 없을 수 있어 main 폴더로)
         let main = self.main_cwd(s);
         if !on || is_same_or_under(&main, &s.cwd) {
             return vec![];
         }
-        vec![crate::canvas::dir_of(&main)]
+        // 띄우기 전에 만든다: Claude Code는 뜰 때 없는 폴더는 --add-dir로 더하지 않는다 (그러면 첫 캔버스를 쓸 때 권한을 묻는다).
+        // 빈 폴더라 git에 보이지 않는다. 사용자가 지운 폴더도 다음 sub를 띄울 때 다시 만든다. 만들지 못하면 기록만 (넘기는 것은 그대로)
+        let dir = crate::canvas::dir_of(&main);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            plog!("{}", t!("hub.canvas_dir_failed", id = s.id, dir = dir.display(), error = e));
+        }
+        vec![dir]
     }
 
     /// 띄울 때 안내 글에 넣을 캔버스 (설정 `[canvas] enabled = false`면 없다). 늘 고쳐 둘 캔버스(`keep`)는 main에만: sub는 맡은 조각만 한다.
@@ -2482,7 +2488,9 @@ mod tests {
         assert_eq!(&m.args[m.args.len() - 4..], ["--canvas", dir.as_str(), "--canvas-keep", r#"[{"name":"결정","desc":"사용자와 정한 것"}]"#], "{:?}", m.args);
         assert!(m.instructions.unwrap().ends_with("\n  - 결정: 사용자와 정한 것"));
         let sub = hub.create_in("claude", cwd.join("sub").to_str().unwrap(), Some("auto".into()), Some(&main.id)).unwrap();
+        assert!(!cwd.join(".porchr/canvas").exists(), "아직 캔버스가 없다");
         hub.prompt(&sub, "첫 질문".into(), &Author::user(None)).unwrap();
+        assert!(cwd.join(".porchr/canvas").is_dir(), "하위 폴더 sub를 띄우기 전에 main 캔버스 폴더를 만든다 (claude는 없는 폴더를 --add-dir로 더하지 않는다)");
         let m = adapter.spec(2).mcp.unwrap();
         assert_eq!(&m.args[m.args.len() - 3..], ["--sub", "--canvas", dir.as_str()], "sub: main 폴더의 캔버스, keep 없음: {:?}", m.args);
         assert!(!m.instructions.unwrap().contains("사용자와 정한 것"));
@@ -2492,7 +2500,8 @@ mod tests {
         let same = hub.create_in("claude", cwd.to_str().unwrap(), Some("auto".into()), Some(&main.id)).unwrap();
         hub.prompt(&same, "첫 질문".into(), &Author::user(None)).unwrap();
         assert!(adapter.spec(3).add_dirs.is_empty(), "같은 폴더의 sub");
-        // 끄면 캔버스 안내 없음
+        // 끄면 캔버스 안내 없음, 캔버스 폴더도 만들지 않는다
+        std::fs::remove_dir_all(cwd.join(".porchr")).unwrap();
         std::fs::write(&paths.config, "[canvas]\nenabled = false\n").unwrap();
         let off = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
         hub.prompt(&off, "첫 질문".into(), &Author::user(None)).unwrap();
@@ -2501,6 +2510,7 @@ mod tests {
         let sub = hub.create_in("claude", cwd.join("sub").to_str().unwrap(), Some("auto".into()), Some(&main.id)).unwrap();
         hub.prompt(&sub, "첫 질문".into(), &Author::user(None)).unwrap();
         assert!(adapter.spec(5).add_dirs.is_empty(), "캔버스를 끄면 --add-dir도 없다");
+        assert!(!cwd.join(".porchr").exists(), "캔버스를 끄면 폴더도 만들지 않는다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

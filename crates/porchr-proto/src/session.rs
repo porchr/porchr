@@ -405,7 +405,7 @@ pub struct TurnInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_session_id: Option<String>,
     /// 끝난 턴이면 그 끝 까닭 (`turn_ended.stopReason`). 도는 중이면 없다. 턴 끝 없이 쉼·끝남이 됐으면(턴을 연 글을 에이전트에 보내지 못했다:
-    /// 보낸 쪽은 오류를 받는다) 없다
+    /// 보낸 쪽은 오류를 받는다. porchr가 나중에 전한 글이면 세션 기록에 오류) 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<String>,
     /// 끝난 턴이 오류로 끝났다 (`turn_ended.isError`)

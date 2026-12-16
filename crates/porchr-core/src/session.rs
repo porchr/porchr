@@ -759,14 +759,25 @@ impl Session {
     }
 
     pub(crate) fn notify_changed(&self) {
-        self.send_changed(Box::new(self.info()));
-    }
-
-    /// 목록에 이 정보를 알린다 (지운 세션이면 알리지 않는다)
-    fn send_changed(&self, info: Box<SessionInfo>) {
+        // 보내는 잠금 안에서 뜬다: 어느 스레드가 늦게 보내든 마지막 알림이 지금 값이다
         let removed = self.removed.lock().unwrap();
         if !*removed {
-            let _ = self.changes_tx.send(SessionChange::Updated(info));
+            let _ = self.changes_tx.send(SessionChange::Updated(Box::new(self.info())));
+        }
+    }
+
+    /// 바꾼 잠금 안에서 뜬 세션 정보(`snapshot`)를 목록에 알린다 (지운 세션이면 알리지 않는다). 그사이 다른 스레드가 값을 바꿨으면(다음
+    /// 턴을 열었다 등) 지금 값을 한 번 더 보낸다: 바뀜(쉼 = 턴 끝)도 빠지지 않고, 마지막 알림은 지금 값이다 ([`Self::notify_changed`]와 같다)
+    fn send_changed(&self, snapshot: Box<SessionInfo>) {
+        let removed = self.removed.lock().unwrap();
+        if *removed {
+            return;
+        }
+        let now = self.info();
+        let stale = now != *snapshot;
+        let _ = self.changes_tx.send(SessionChange::Updated(snapshot));
+        if stale {
+            let _ = self.changes_tx.send(SessionChange::Updated(Box::new(now)));
         }
     }
 
@@ -3091,6 +3102,32 @@ mod tests {
         s.begin_turn("못 보낸 글");
         s.on(Happening::SendFailed);
         assert_eq!(idle_turns(&mut changes), vec![open(TurnOpener::User, None)]);
+    }
+
+    /// 바꾼 잠금 안에서 뜬 정보를 늦게 보낼 때: 그사이 값이 바뀌었으면 지금 값을 한 번 더 (마지막 알림은 지금 값), 같으면 하나만
+    #[test]
+    fn a_late_snapshot_is_followed_by_the_current_info() {
+        let dirs = crate::testdir::TestDirs::new("porchr-session-test");
+        let ch = channels();
+        let mut changes = ch.changes.subscribe();
+        let s = Session::open(meta(false), dirs.dir(), &ch, Arc::new(NoIndex)).unwrap();
+        let states = |changes: &mut broadcast::Receiver<SessionChange>| {
+            let mut out = vec![];
+            while let Ok(c) = changes.try_recv() {
+                if let SessionChange::Updated(i) = c {
+                    out.push(i.state);
+                }
+            }
+            out
+        };
+        s.begin_turn("질문");
+        let running = Box::new(s.info());
+        end_turn(&s);
+        states(&mut changes);
+        s.send_changed(running);
+        assert_eq!(states(&mut changes), vec![SessionState::Running, SessionState::Idle], "늦은 정보 뒤에 지금 값");
+        s.send_changed(Box::new(s.info()));
+        assert_eq!(states(&mut changes), vec![SessionState::Idle], "같으면 하나만");
     }
 
     /// 백그라운드 작업 수 (`SessionInfo.backgroundTaskCount`): 목록이 바뀌면 상태가 그대로여도 목록에 알린다, 프로세스가 끝나면 0이고 다시

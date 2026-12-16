@@ -634,7 +634,8 @@ assert len(launch) == 1, kinds
 l = launch[0]
 assert kinds.index("agent_launch") < kinds.index("user_message_chunk"), "띄울 때 남긴다"
 groups = [g["group"] for g in l["args"]]
-assert groups == ["run", "replay_user_messages", "prompt_suggestions", "mcp_config", "allowed_tools", "session"], groups
+assert groups == ["run", "replay_user_messages", "allow_bypass", "prompt_suggestions", "mcp_config", "allowed_tools", "session"], groups
+assert l["args"][2]["args"] == ["--allow-dangerously-skip-permissions"] and "origin" not in l["args"][2], ("늘 bypass를 고를 수만 있게", l["args"][2])
 assert l["args"][1]["args"] == ["--replay-user-messages"], l["args"][1]
 assert l["args"][0]["args"][:3] == ["-p", "--input-format", "stream-json"], l["args"][0]
 assert not l["resume"]
@@ -1100,6 +1101,23 @@ assert d[1] in mi, ("main과 sub의 캔버스 폴더가 같다", mi)
 PY
 printf "$KO" > "$PORCHR_CONFIG"
 pass "캔버스: 하위 폴더 sub에 main 폴더 캔버스의 --add-dir, 안내 글의 자리도 main 폴더, 늘 고쳐 둘 캔버스([canvas] keep)는 main 안내 글에만 사용자 글 그대로"
+# 하위 폴더 sub를 띄우기 전에 main 캔버스 폴더를 만든다 (claude는 뜰 때 없는 폴더를 --add-dir로 더하지 않는다: 그러면 첫 캔버스를 쓸 때
+# 권한을 묻는다). [canvas] enabled = false면 만들지 않는다
+C75="$SANDBOX/c75"; mkdir -p "$C75/sub"
+SC75="$("$BIN" new --cwd "$C75")"
+SC75S="$("$BIN" new --cwd "$C75/sub" --parent "$SC75")"
+[ -e "$C75/.porchr" ] && fail "아직 캔버스 폴더가 없다"
+"$BIN" prompt "$SC75S" "하위 폴더 sub" --wait > /dev/null
+[ -d "$C75/.porchr/canvas" ] || fail "하위 폴더 sub를 띄우기 전에 main 캔버스 폴더를 만든다"
+[ "$("$BIN" events "$SC75S" | grep '"kind":"agent_launch"' | grep -c '"--add-dir","[^"]*/c75/.porchr/canvas"')" = 1 ] || fail "--add-dir이 그 폴더: $("$BIN" events "$SC75S" | grep '"kind":"agent_launch"')"
+printf "$KO"'[canvas]\nenabled = false\n' > "$PORCHR_CONFIG"
+C75O="$SANDBOX/c75off"; mkdir -p "$C75O/sub"
+SC75O="$("$BIN" new --cwd "$C75O")"
+SC75OS="$("$BIN" new --cwd "$C75O/sub" --parent "$SC75O")"
+"$BIN" prompt "$SC75OS" "캔버스 끔" --wait > /dev/null
+[ -e "$C75O/.porchr" ] && fail "캔버스를 끄면 폴더를 만들지 않는다"
+printf "$KO" > "$PORCHR_CONFIG"
+pass "하위 폴더 sub를 띄우기 전에 main 캔버스 폴더를 만든다 (끄면 만들지 않는다)"
 
 # ①-2 기다리는 동안 sub가 잇달아 두 턴을 했다 (도는 sub에 글을 더 보냈다): session_wait는 두 턴의 글을 모두 끝난 까닭과 같이 준다.
 # 앞 턴의 끝 보고도 받아 가서 main 우편함에 남지 않는다 (남으면 main이 그 보고로 턴을 또 열고, 흐름 넘기기가 거절된다)
@@ -1636,7 +1654,7 @@ R="$(rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"없는이
 pass "session.file_suggestions: CLI의 후보, 빈 첫 답은 다시 묻고, 색인 뒤 빈 답은 그대로"
 
 # 권한 모드: 프로세스가 없으면 띄운 뒤 바꾼다. 첫 질문 전에도 initialize 답의 지금 모드가 머리줄에, 차례는 default → acceptEdits → plan →
-# (bypass: 그렇게 띄우지 않아 CLI가 거절 → 건너뛴다) → auto → default
+# auto → default (bypass는 차례에 없다: 정한 모드가 bypass인 세션만. 이름을 골라 바꾸면 된다: 늘 --allow-dangerously-skip-permissions로 띄운다)
 L0="$(launches)"
 R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SF\"}")" || fail "permission_mode.set: $R"
 [ "$R" = '{"mode": "acceptEdits"}' ] || fail "다음 모드: $R"
@@ -1654,11 +1672,13 @@ assert {"file_suggestions", "set_permission_mode", "generate_session_title", "re
 PY
 [ "$(raw_controls "$SF" set_permission_mode)" = 'user e2e {"mode": "acceptEdits"}' ] || fail "원본 in 줄: 사용자가 누른 것 (by user, client): $(raw_controls "$SF" set_permission_mode)"
 R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SF\"}")"; [ "$R" = '{"mode": "plan"}' ] || fail "plan 다음: $R"
-R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SF\"}")"
-python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); assert r["mode"]=="auto" and [s["mode"] for s in r["skipped"]]==["bypassPermissions"] and "--dangerously-skip-permissions" in r["skipped"][0]["error"], r' "$R" || fail "bypass는 건너뛰고 auto: $R"
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SF\"}")"; [ "$R" = '{"mode": "auto"}' ] || fail "plan 다음 bypass는 건너뛰고(보내지 않고) auto: $R"
+raw_controls "$SF" set_permission_mode | grep -q bypassPermissions && fail "다음 모드는 bypass를 보내지 않는다: $(raw_controls "$SF" set_permission_mode)"
 R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SF\"}")"; [ "$R" = '{"mode": "default"}' ] || fail "auto 다음은 default: $R"
-R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SF\",\"mode\":\"bypassPermissions\"}")" && fail "정한 모드를 CLI가 거절하면 오류: $R"
-python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); assert r["code"]==1024 and "--dangerously-skip-permissions" in r["message"], r' "$R" || fail "AGENT_REFUSED와 CLI의 글: $R"
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SF\",\"mode\":\"bypassPermissions\"}")"; [ "$R" = '{"mode": "bypassPermissions"}' ] || fail "이름을 골라 바꾸면 bypass도 된다 (manual로 정한 세션도): $R"
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SF\"}")"; [ "$R" = '{"mode": "auto"}' ] || fail "bypass의 다음은 auto: $R"
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SF\",\"mode\":\"nosuch\"}")" && fail "정한 모드를 CLI가 거절하면 오류: $R"
+python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); assert r["code"]==1024 and "Invalid permission mode: nosuch" in r["message"], r' "$R" || fail "AGENT_REFUSED와 CLI의 글: $R"
 R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SF\",\"mode\":\"manual\"}")"; [ "$R" = '{"mode": "default"}' ] || fail "manual은 CLI가 default로: $R"
 # 빨리 두 번 눌러도 한 칸씩 (세션마다 하나씩)
 rpcu session.permission_mode.set "{\"sessionId\":\"$SF\"}" > "$TMP/pm1" & P1=$!
@@ -1666,7 +1686,7 @@ rpcu session.permission_mode.set "{\"sessionId\":\"$SF\"}" > "$TMP/pm2" & P2=$!
 wait "$P1" "$P2" || fail "두 번 누르기"
 [ "$(cat "$TMP/pm1" "$TMP/pm2" | sort | tr -d '\n')" = '{"mode": "acceptEdits"}{"mode": "plan"}' ] || fail "두 번 누르면 두 칸: $(cat "$TMP/pm1" "$TMP/pm2")"
 [ "$(launches)" = "$((L0 + 1))" ] || fail "띄운 프로세스에 계속 보낸다"
-pass "session.permission_mode.set: 띄운 뒤 바꾸기, 차례·건너뛰기·거절(AGENT_REFUSED)·manual, 빨리 눌러도 한 칸씩, 원본 by user"
+pass "session.permission_mode.set: 띄운 뒤 바꾸기, 차례(bypass 없음)·이름으로 bypass·거절(AGENT_REFUSED)·manual, 빨리 눌러도 한 칸씩, 원본 by user"
 
 # 띄우기만 하고 질문 없이 끝난 프로세스는 대화 기록이 없다: 다음에는 --resume하지 않는다
 "$BIN" close "$SF" > /dev/null
@@ -1700,7 +1720,8 @@ python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); assert (m["permi
 tail -1 "$TMP/argv-ub.log" | grep -q -- '"--permission-mode", "manual"' || fail "sub는 그 모드로 뜬다: $(tail -1 "$TMP/argv-ub.log")"
 pass "sub는 부모가 세션 안에서 바꾼 지금 모드를 이어받는다 (출처 agent)"
 
-# bypass로 정한 세션을 바꾼 모드로 이어가면 bypass는 켜지 않고 고를 수만 있게 (--allow-dangerously-skip-permissions)
+# bypass로 정한 세션을 바꾼 모드로 이어가도 bypass는 켜지 않고 고를 수만 있게 (--allow-dangerously-skip-permissions는 늘 넘긴다).
+# 정한 모드가 bypass인 세션은 다음 권한 모드 차례에 bypass를 남긴다
 SBP="$("$BIN" new --cwd "$FILES" --permission-mode bypassPermissions)"
 "$BIN" prompt "$SBP" "bypass 시험" --wait > /dev/null
 R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SBP\",\"mode\":\"manual\"}")"; [ "$R" = '{"mode": "default"}' ] || fail "manual로: $R"
@@ -1710,15 +1731,17 @@ tail -1 "$TMP/argv-ub.log" | grep -q -- '"--permission-mode", "manual"' && tail 
 tail -1 "$TMP/argv-ub.log" | grep -q -- '"--dangerously-skip-permissions"' && fail "bypass를 켜지는 않는다: $(tail -1 "$TMP/argv-ub.log")"
 R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SBP\",\"mode\":\"bypassPermissions\"}")"; [ "$R" = '{"mode": "bypassPermissions"}' ] || fail "다시 bypass로 바꿀 수 있다: $R"
 "$BIN" events "$SBP" > "$TMP/bp.jsonl"
-python3 -I - "$TMP/bp.jsonl" <<'PY' || fail "agent_launch에 allow_bypass 갈래 (출처는 정한 모드의 것): $(grep agent_launch "$TMP/bp.jsonl" | tail -1)"
+python3 -I - "$TMP/bp.jsonl" <<'PY' || fail "agent_launch에 allow_bypass 갈래 (porchr가 늘 넘기는 것이라 출처 없음): $(grep agent_launch "$TMP/bp.jsonl" | tail -1)"
 import json, sys
 launch = [json.loads(l)["payload"] for l in open(sys.argv[1]) if '"kind":"agent_launch"' in l]
 g = [a for a in launch[-1]["args"] if a["group"] in ("permission_mode", "allow_bypass")]
 assert g == [{"group": "permission_mode", "args": ["--permission-mode", "manual"], "origin": "agent"},
-             {"group": "allow_bypass", "args": ["--allow-dangerously-skip-permissions"], "origin": "session"}], g
-assert not [a for a in launch[0]["args"] if a["group"] == "allow_bypass"], "처음(정한 모드)에는 없다"
+             {"group": "allow_bypass", "args": ["--allow-dangerously-skip-permissions"]}], g
+assert [a for a in launch[0]["args"] if a["group"] == "allow_bypass"] == [g[1]], "처음(bypass로 정한 모드로 띄움)에도 늘"
 PY
-pass "bypass로 정한 세션을 바꾼 모드로 이어가면 --allow-dangerously-skip-permissions (켜지 않고 다시 고를 수 있게)"
+rpcu session.permission_mode.set "{\"sessionId\":\"$SBP\",\"mode\":\"plan\"}" > /dev/null
+R="$(rpcu session.permission_mode.set "{\"sessionId\":\"$SBP\"}")"; [ "$R" = '{"mode": "bypassPermissions"}' ] || fail "bypass로 정한 세션은 plan 다음이 bypass: $R"
+pass "bypass로 정한 세션을 바꾼 모드로 이어가도 --allow-dangerously-skip-permissions (켜지 않고 다시 고를 수 있게), 다음 권한 모드 차례에 bypass가 남는다"
 
 # 정한 모드가 없는 세션 (세션 옵션·설정 파일·처음 실행 답이 모두 없다): 처음에는 --permission-mode를 넘기지 않는다. 세션 안에서 모드를
 # 바꿨으면 이어 띄울 때 마지막 알린 모드를 넘긴다 (출처 agent): Claude Code -p는 기록에서 plan만 잇는다 (plan 턴 뒤에는 넘기지 않는다)
@@ -1812,7 +1835,7 @@ tail -1 "$TMP/argv-ub.log" | grep -q -- '"--permission-mode", "acceptEdits"' || 
 python3 -I -c 'import json,sys; open(sys.argv[1],"a").write(json.dumps({"type":"permission-mode","permissionMode":"bypassPermissions","sessionId":sys.argv[2]})+"\n")' "$REC_SD" "$SD"
 "$BIN" prompt "$SD" "터미널에서 bypass로 바꾼 뒤" --wait > /dev/null
 tail -1 "$TMP/argv-ub.log" | grep -q -- '"--permission-mode", "acceptEdits"' || fail "밖에서 고른 bypass는 잇지 않는다: porchr가 알던 모드(acceptEdits): $(tail -1 "$TMP/argv-ub.log")"
-tail -1 "$TMP/argv-ub.log" | grep -q -- 'bypassPermissions\|dangerously' && fail "manual로 정한 세션은 bypass를 넘기지도 고를 수 있게 하지도 않는다: $(tail -1 "$TMP/argv-ub.log")"
+tail -1 "$TMP/argv-ub.log" | grep -q -- '"--permission-mode", "bypassPermissions"\|"--dangerously-skip-permissions"' && fail "manual로 정한 세션은 bypass로 띄우지 않는다 (고를 수만 있게: --allow-dangerously-skip-permissions는 늘): $(tail -1 "$TMP/argv-ub.log")"
 "$BIN" close "$SD" > /dev/null
 python3 -I -c 'import json,sys; open(sys.argv[1],"a").write(json.dumps({"type":"permission-mode","permissionMode":"plan","sessionId":sys.argv[2]})+"\n")' "$REC_SD" "$SD"
 "$BIN" prompt "$SD" "터미널에서 모드만 바꾼 뒤" --wait > /dev/null
@@ -1828,7 +1851,8 @@ import json, sys
 evs = [json.loads(l) for l in open(sys.argv[1])]
 launches = [i for i, e in enumerate(evs) if e["kind"] == "agent_launch"]
 assert len(launches) == 5, launches
-groups = [[(a["args"], a["origin"]) for a in evs[i]["payload"]["args"] if a["group"] in ("permission_mode", "allow_bypass")] for i in launches]
+groups = [[(a["args"], a["origin"]) for a in evs[i]["payload"]["args"] if a["group"] == "permission_mode"] for i in launches]
+assert all([a["args"] for a in evs[i]["payload"]["args"] if a["group"] == "allow_bypass"] == [["--allow-dangerously-skip-permissions"]] for i in launches), "늘 고를 수만 있게"
 assert groups == [[(["--permission-mode", "manual"], "session")],
                   [(["--permission-mode", "acceptEdits"], "agent")],
                   [(["--permission-mode", "acceptEdits"], "agent")],
@@ -3561,10 +3585,11 @@ OUT="$("$BIN" mode "$SPC" plan)" || fail "porchr mode plan: $OUT"
 [ "$OUT" = plan ] || fail "porchr mode plan: $OUT"
 same "$(spec_evs "$SPC" | tail -1)" '{"phase":"applied","spec":{"permissionMode":"plan"},"reported":{"permissionMode":"plan"}}' || fail "모드를 주면 spec 창과 같은 길 (agent_spec): $(spec_evs "$SPC" | tail -2)"
 [ "$(spec_evs "$SPC" | wc -l | tr -d ' ')" = "$((n_spec + 2))" ] || fail "모드를 주면 agent_spec 둘 (requested·applied): $(spec_evs "$SPC")"
-OUT="$("$BIN" mode "$SPC" 2> "$TMP/spec-cli.err")" || fail "porchr mode 건너뛰기: $OUT"
-[ "$OUT" = auto ] && grep -qF "bypassPermissions: Cannot set permission mode to bypassPermissions" "$TMP/spec-cli.err" || fail "CLI가 거절한 모드는 건너뛰고 표준 에러에 까닭: $OUT / $(cat "$TMP/spec-cli.err")"
+OUT="$("$BIN" mode "$SPC" 2> "$TMP/spec-cli.err")" || fail "porchr mode plan 다음: $OUT"
+[ "$OUT" = auto ] && [ ! -s "$TMP/spec-cli.err" ] || fail "plan 다음은 auto (bypass는 차례에 없어 건너뛴 모드도 없다): $OUT / $(cat "$TMP/spec-cli.err")"
 "$BIN" mode "$SPC" plan > /dev/null
-same "$("$BIN" mode "$SPC" --json)" '{"mode":"auto","skipped":[{"mode":"bypassPermissions","error":"Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions"}]}' || fail "porchr mode --json은 session.permission_mode.set 결과 그대로"
+same "$("$BIN" mode "$SPC" --json)" '{"mode":"auto"}' || fail "porchr mode --json은 session.permission_mode.set 결과 그대로"
+same "$("$BIN" mode "$SPC" bypassPermissions --json)" '{"mode":"bypassPermissions"}' || fail "porchr mode bypassPermissions: 이름을 주면 bypass도 (manual로 정한 세션도)"
 same "$("$BIN" mode "$SPC" manual --json)" '{"mode":"default"}' || fail "porchr mode 모드 --json은 바꾼 모드의 결과 (CLI가 답한 이름)"
 code=0; "$BIN" mode "$SPC" nosuch > /dev/null 2> "$TMP/spec-cli.err" || code=$?
 [ "$code" = 1 ] && grep -qF "Invalid permission mode: nosuch" "$TMP/spec-cli.err" || fail "CLI가 거절한 모드는 종료 코드 1과 CLI의 글 그대로: $code $(cat "$TMP/spec-cli.err")"
@@ -3588,6 +3613,61 @@ tail -1 "$PORCHR_FAKE_ARGV_LOG" | grep -qF -- '"--permission-mode", "plan"' || f
 [ "$(launch_mode_of "$SPL")" = null ] || fail "띄워 정한 세션은 칸이 없다: $(launch_mode_of "$SPL")"
 printf "$KO"'[claude]\ndefault_model = "haiku"\n' > "$PORCHR_CONFIG"
 pass "띄울 때의 권한 모드: 아직 정하지 않은 세션은 처음 실행 답·설정 파일로 정할 모드와 출처를 보이고 바뀌면 따라간다 (porchr spec 줄과 --json도)"
+# 폴더·세션 종류별 기본값 ([[defaults]]): 칸마다 조건 있는 항목(kind > path) → (sub) 부모 → 조건 없는 값([claude] default_*). main은 띄우기
+# 전에도 그 폴더의 값(spec·띄울 때의 모드)을 보이고 처음 띄울 때 넘긴다. sub는 만들 때 정하고, 다른 모드를 주면 거절
+D64="$SANDBOX/d64"; mkdir -p "$D64/sub" "$SANDBOX/d64x"
+d64_config() {
+  printf "$KO"'[claude]\ndefault_model = "haiku"\ndefault_permission_mode = "manual"\n[[defaults]]\nagent = "claude"\npath = "%s"\nmodel = "sonnet"\npermission_mode = "acceptEdits"\n[[defaults]]\nagent = "claude"\nkind = "sub"\nmodel = "opus"\neffort = "low"\n%b' "$D64" "$1" > "$PORCHR_CONFIG"
+}
+d64_config ""
+SDM="$("$BIN" new --cwd "$D64")"
+SDX="$("$BIN" new --cwd "$SANDBOX/d64x")"
+wait_for 'same "$(spec_of "$SDM")" "{\"model\":\"sonnet\",\"modelOrigin\":\"config\"}"' || fail "띄우기 전에도 그 폴더의 spec: $(spec_of "$SDM")"
+same "$(launch_mode_of "$SDM")" '{"mode":"acceptEdits","origin":"config"}' || fail "띄울 때의 모드도 그 폴더의 값: $(launch_mode_of "$SDM")"
+same "$(spec_of "$SDX")" '{"model":"haiku","modelOrigin":"config"}' && same "$(launch_mode_of "$SDX")" '{"mode":"manual","origin":"config"}' || fail "폴더 밖은 [claude] default_*: $(spec_of "$SDX") $(launch_mode_of "$SDX")"
+SDS="$("$BIN" new --cwd "$D64/sub" --parent "$SDM")"
+python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); assert (m["model"], m["modelOrigin"], m["effort"], m["effortOrigin"], m["permissionMode"], m["permissionOrigin"]) == ("opus", "config", "low", "config", "acceptEdits", "config"), m' "$SPS/$SDS/session.json" || fail "sub는 만들 때: kind 항목(opus·low) > path 항목, 모드는 path 항목 (부모보다 먼저): $(cat "$SPS/$SDS/session.json")"
+"$BIN" new --cwd "$D64/sub" --parent "$SDM" --permission-mode plan > /dev/null 2>&1 && fail "sub에 정해질 모드와 다른 모드를 주면 거절"
+"$BIN" prompt "$SDM" "폴더 기본값" --wait > /dev/null
+argv_of "$SDM" | grep -qF -- '"--model", "sonnet"' && argv_of "$SDM" | grep -qF -- '"--permission-mode", "acceptEdits"' || fail "처음 띄울 때 그 폴더의 값: $(argv_of "$SDM")"
+# 이름 붙인 spec ([[pinned]]): pinned.get은 적은 차례 그대로 (모르는 에이전트도), 바뀌면 모든 연결에 pinned.changed
+python3 -I - "$PORCHR_SOCKET" > "$TMP/pinned-notes.jsonl" <<'PY' &
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(20)
+buf = b""
+while True:
+    chunk = s.recv(65536)
+    if not chunk:
+        sys.exit(1)
+    buf += chunk
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        m = json.loads(line)
+        if m.get("method") == "pinned.changed":
+            print(json.dumps(m["params"], ensure_ascii=False, separators=(",", ":")), flush=True)
+            sys.exit(0)
+PY
+LISTEN=$!
+sleep 0.3
+same "$(rpc pinned.get '{}')" '{"pinned":[]}' || fail "pinned.get: 적은 것이 없으면 빈 목록: $(rpc pinned.get '{}')"
+d64_config '[[pinned]]\nname = "코딩용"\nagent = "claude"\nmodel = "opus"\neffort = "xhigh"\npermission_mode = "auto"\n[[pinned]]\nname = "에셋"\nagent = "sol"\nmodel = "Sol6.2"\n'
+PINNED='{"pinned":[{"name":"코딩용","agent":"claude","model":"opus","effort":"xhigh","permissionMode":"auto"},{"name":"에셋","agent":"sol","model":"Sol6.2"}]}'
+same "$(rpc pinned.get '{}')" "$PINNED" || fail "pinned.get: $(rpc pinned.get '{}')"
+wait "$LISTEN" || fail "[[pinned]]가 바뀌면 pinned.changed: $(cat "$TMP/pinned-notes.jsonl")"
+same "$(cat "$TMP/pinned-notes.jsonl")" "$PINNED" || fail "pinned.changed는 pinned.get과 같은 모양: $(cat "$TMP/pinned-notes.jsonl")"
+# spec 요청의 일부만 되면 결과의 failed (오류가 아니다): 대화 전 모델은 정했고 권한 모드는 CLI가 거절. 하나도 안 되면 오류. porchr spec은 못 한
+# 칸을 표준 에러에 알리고 종료 코드 1. 대화 전에도 이름을 골라 bypass로 바꿀 수 있다 (늘 고를 수 있게 띄운다)
+SDP="$("$BIN" new --cwd "$SANDBOX/d64x")"
+OUT="$(spec_set "{\"sessionId\":\"$SDP\",\"model\":\"sonnet\",\"permissionMode\":\"nosuch\"}")" || fail "일부만 되면 결과로 답한다: $OUT"
+python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); assert r["failed"]==[{"field":"permission_mode","error":"Invalid permission mode: nosuch"}] and r["spec"]["model"]=="sonnet" and r["delivery"]=="next_launch" and "permissionMode" not in r, r' "$OUT" || fail "failed에 못 한 칸과 CLI의 글, 된 칸은 그대로: $OUT"
+spec_set "{\"sessionId\":\"$SDP\",\"permissionMode\":\"nosuch\"}" > /dev/null && fail "하나도 되지 않으면 오류"
+code=0; "$BIN" spec "$SDP" --effort low --permission-mode nosuch > "$TMP/spec-part.out" 2> "$TMP/spec-part.err" || code=$?
+[ "$code" = 1 ] && grep -qF "permission_mode (Invalid permission mode: nosuch)" "$TMP/spec-part.err" && grep -qF "effort low" "$TMP/spec-part.out" || fail "porchr spec 일부 실패: $code $(cat "$TMP/spec-part.out" "$TMP/spec-part.err")"
+SDB="$("$BIN" new --cwd "$SANDBOX/d64x" --permission-mode manual)"
+OUT="$(spec_set "{\"sessionId\":\"$SDB\",\"model\":\"opus\",\"permissionMode\":\"bypassPermissions\"}")" || fail "대화 전 spec 창에서 bypass: $OUT"
+python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); assert r["permissionMode"]["mode"]=="bypassPermissions" and "failed" not in r, r' "$OUT" || fail "manual로 정한 세션도 대화 전에 bypass로: $OUT"
+printf "$KO"'[claude]\ndefault_model = "haiku"\n' > "$PORCHR_CONFIG"
+pass "폴더·세션 종류별 기본값 [[defaults]] (띄우기 전 보이기·처음 띄울 때·sub는 만들 때), [[pinned]]의 pinned.get·pinned.changed, spec 일부 실패는 결과의 failed (porchr spec은 종료 코드 1), 대화 전 bypass"
 "$BIN" stop > /dev/null
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$STATE_BEFORE_SPEC" PORCHR_CONFIG="$CONFIG_BEFORE_SPEC"
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"

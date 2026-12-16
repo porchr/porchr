@@ -1579,7 +1579,13 @@ impl Hub {
         // 첫 글이 `/clear`였으면 Claude는 앞 대화를 남기지 않았다 (이어가면 "No conversation found", 실제 claude 2.1.322):
         // 다음에 띄울 때 이어가지 않고 그 id로 새로 연다
         let saved = !old.forget_unsaved_conversation();
+        // 백그라운드 작업은 프로세스와 같이 새 세션으로 갔다 (위에서 새 세션에 옮겼다). 쉼 그대로면 상태 바뀜이 알리지 않는다
+        let had_tasks = old.drop_background_tasks();
+        let was = old.state();
         old.on(Happening::ProcessHandedOver { saved });
+        if had_tasks && old.state() == was {
+            old.notify_changed();
+        }
         plog!("{}", t!("hub.split", old = old.id, new = new.id, trigger = trigger.unwrap_or("-")));
         spec
     }
@@ -3393,6 +3399,53 @@ mod tests {
         assert_eq!((sum(&a), sum(&b)), (Some((2, 11)), Some((1, 5))), "갈린 뒤의 턴은 새 세션에만");
         let meta = store::read_meta(b.dir()).unwrap();
         assert!(meta.tokens_filled && meta.tokens.is_some_and(|t| t.turns == 1));
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// `/clear`로 가르면 백그라운드 작업은 프로세스와 같이 새 세션으로 간다: 앞 세션은 0을 알리고, 새 세션이 그 수를 갖는다
+    #[test]
+    fn background_tasks_move_with_the_process_across_a_clear_split() {
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        let hub = Hub::load(paths.clone(), vec![adapter.clone()], Arc::new(crate::index::mem::MemIndex::default())).unwrap();
+        let mut changes = hub.changes_tx.subscribe();
+        let a = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
+        hub.prompt(&a, "빌드를 백그라운드로".into(), &Author::user(None)).unwrap();
+        let sink = adapter.sink(0);
+        let task = porchr_proto::BackgroundTask {
+            task_id: "t1".into(),
+            task_type: "local_bash".into(),
+            description: None,
+            subagent_type: None,
+            parent_task_id: None,
+            tool_call_id: None,
+            progress: None,
+        };
+        sink.event(EventBody::SessionState(porchr_proto::SessionStatePatch { background_tasks: Some(vec![task]), ..Default::default() }));
+        sink.conversation(&a.id, None);
+        sink.event(EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+        assert_eq!(a.info().background_task_count, 1);
+        hub.prompt(&a, "/clear".into(), &Author::user(None)).unwrap();
+        let new_id = uuid::Uuid::new_v4().to_string();
+        sink.conversation(&new_id, Some("clear"));
+        while changes.try_recv().is_ok() {}
+        sink.event(EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+        let b = hub.resolve(&new_id).unwrap();
+        assert_eq!((a.info().background_task_count, b.info().background_task_count), (0, 1), "작업은 프로세스를 받은 새 세션에");
+        let mut last_a = None;
+        while let Ok(c) = changes.try_recv() {
+            if let SessionChange::Updated(i) = c {
+                if i.session_id == a.id {
+                    last_a = Some(i.background_task_count);
+                }
+            }
+        }
+        assert_eq!(last_a, Some(0), "앞 세션의 마지막 알림은 0");
+        // 앞 세션을 다시 띄워도 넘긴 프로세스의 옛 목록을 세지 않는다 (새 프로세스가 알리기 전)
+        hub.prompt(&a, "앞 대화로 돌아가기".into(), &Author::user(None)).unwrap();
+        assert_eq!((a.state(), a.info().background_task_count), (SessionState::Running, 0));
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

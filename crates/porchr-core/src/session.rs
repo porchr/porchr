@@ -751,7 +751,7 @@ impl Session {
         self.notify_changed();
     }
 
-    fn notify_changed(&self) {
+    pub(crate) fn notify_changed(&self) {
         let removed = self.removed.lock().unwrap();
         if !*removed {
             let _ = self.changes_tx.send(SessionChange::Updated(Box::new(self.info())));
@@ -1169,6 +1169,12 @@ impl Session {
     /// 목록에 넣지 못하고 버리는 세션 (`/clear`로 가르다 그만둔 새 세션): 뒤늦은 알림·저장을 하지 않는다
     pub fn mark_removed(&self) {
         *self.removed.lock().unwrap() = true;
+    }
+
+    /// 이 세션의 프로세스가 없어졌다 (끝났다, `/clear`로 새 세션에 넘겼다): 그 프로세스가 알린 백그라운드 작업 목록을 버린다
+    /// (`SessionInfo.backgroundTaskCount`). 버린 작업이 있었으면 true (상태가 그대로면 부르는 쪽이 목록에 알린다)
+    pub fn drop_background_tasks(&self) -> bool {
+        self.inner.lock().unwrap().agent_state.background_tasks.take().is_some_and(|t| !t.is_empty())
     }
 
     /// 프로세스를 꺼낸다 (`/clear`로 새 세션에 넘길 때). 이 세션은 프로세스가 없는 세션이 된다
@@ -2627,7 +2633,7 @@ impl AgentSink for Session {
     fn exited(&self, code: Option<i32>) {
         self.process.lock().unwrap().take();
         // 프로세스와 같이 백그라운드 작업도 끝났다: 다시 띄운 프로세스가 알리기 전까지 옛 목록을 세지 않는다 (상태 바뀜이 목록에 알린다)
-        self.inner.lock().unwrap().agent_state.background_tasks = None;
+        self.drop_background_tasks();
         self.set_record_mark(None);
         self.end_process_names();
         self.close_pending(&t!("session.closed_process_exited"));

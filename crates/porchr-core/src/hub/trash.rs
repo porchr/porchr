@@ -86,14 +86,16 @@ impl Hub {
         };
         let id = meta.session_id.clone();
         let dest = self.paths.sessions_dir().join(&id);
-        // 목록을 보고 옮기기까지 한 잠금 안에서: 같은 세션 id의 다른 항목을 같이 되살리지 않게 (rename은 같은 파일 시스템 안이라 바로 끝난다)
-        {
+        // 목록을 보고 옮기기까지 한 잠금 안에서: 같은 세션 id의 다른 항목을 같이 되살리지 않게 (rename은 같은 파일 시스템 안이라 바로 끝난다).
+        // 부모가 목록에 없거나 sub면(지우는 중이면) main으로 올린다: 정하기만 하고 적기는 잠금 밖에서 (세션 목록을 쥔 채 세션 메타를 적지 않는다)
+        let promoted_from = {
             let sessions = self.sessions.lock().unwrap();
             if sessions.contains_key(&id) || dest.exists() {
                 return Err(Kind::TrashRestoreTaken { id }.into());
             }
             std::fs::rename(&dir, &dest).map_err(|e| Fault::from(Kind::TrashRestoreFailed { error: e.to_string() }))?;
-        }
+            meta.parent_session_id.clone().filter(|p| sessions.get(p).is_none_or(|ps| ps.parent_id().is_some() || ps.deleting()))
+        };
         let _ = std::fs::remove_file(dest.join(NOTE));
         let s = match Session::open(meta, dest.clone(), &self.channels(), self.index.clone()) {
             Ok(s) => s,
@@ -104,18 +106,11 @@ impl Hub {
                 return Err(Kind::TrashRestoreFailed { error: format!("{e:#}") }.into());
             }
         };
-        let promoted_from = {
-            let mut sessions = self.sessions.lock().unwrap();
-            let lost = s.parent_id().filter(|p| sessions.get(p).is_none_or(|ps| ps.parent_id().is_some() || ps.deleting()));
-            if lost.is_some() {
-                s.set_parent(None);
-            }
-            sessions.insert(id.clone(), s.clone());
-            lost
-        };
         if let Some(p) = &promoted_from {
+            s.set_parent(None);
             plog!("{}", t!("hub.parent_lost", id = id, parent = p));
         }
+        self.sessions.lock().unwrap().insert(id.clone(), s.clone());
         self.tag_flow_sessions();
         self.note_parent_launch_mode(&s);
         let _ = self.log_overlaps();

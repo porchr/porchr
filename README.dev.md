@@ -33,7 +33,7 @@
 
 | 층 | 어디 | 하는 것 |
 |---|---|---|
-| RPC·MCP 서버 | `rpc.rs`·`mcp.rs` | RPC 서버(`rpc.rs`)는 요청을 받아 Hub를 부르고, 오류의 글을 읽는 쪽의 언어로 만든다 (아래 "오류"). porchr MCP 서버(`mcp.rs`, 따로 뜨는 `porchr mcp`)는 에이전트의 도구 호출을 RPC 요청으로 바꾼다 |
+| RPC·MCP 서버 | `rpc.rs`·`mcp.rs` | RPC 서버(`rpc.rs`)는 요청을 받아 Hub를 부르고, 오류의 글을 읽는 쪽의 언어로 만든다 (아래 "오류"). 연결마다 세션 이벤트는 구독한 세션의 버스에서 뒤처지면 저장소에서 seq로 메우고(`send_backlog`), seq가 없는 세션 밖 알림(`changes_tx`)은 뒤처져 버린 자리에 `changes.missed`를 보낸다(`spawn_changes`: 받는 쪽이 목록을 다시 읽는다). porchr MCP 서버(`mcp.rs`, 따로 뜨는 `porchr mcp`)는 에이전트의 도구 호출을 RPC 요청으로 바꾼다 |
 | Hub | `hub.rs`와 `hub/`의 `impl Hub` | 세션 목록과 그 잠금 안에서 보고 바꿔야 하는 것(지우는 중 표시 ↔ sub 만들기·`/clear` 가르기·흐름 넘기기), 세션·서브시스템·어댑터 사이를 부르는 길 |
 | 서브시스템 | `hub/<기능>/<이름>.rs` | 자기 상태와 잠금을 가진 struct. 흐름 `FlowSystem`(`hub/flow/system.rs`), 조율 `Coordination`(`hub/mailbox/coordination.rs`), 지우기 `Deletion`(`hub/delete/deletion.rs`), 정리 `Maintenance`(`hub/maintenance/state.rs`), 수명 `Lifecycle`(`hub/lifecycle/state.rs`: porchr-ui 연결 수·drain). 필드는 한 단계 안쪽 모듈에 있어 `impl Hub`도 메서드로만 쓴다 |
 | 세션 | `session.rs` | 한 세션의 기록·상태·프로세스 |

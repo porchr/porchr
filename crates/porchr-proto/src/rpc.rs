@@ -169,6 +169,13 @@ pub mod notify {
     /// 설정 파일 `[[pinned]]`가 바뀌었다 (코어는 설정 파일을 1초마다 본다. 읽지 못하게 되면 빈 목록). 모든 연결에.
     /// params: [`PinnedResult`](crate::rpc::PinnedResult)
     pub const PINNED_CHANGED: &str = "pinned.changed";
+    /// 이 연결이 위의 세션 밖 알림(`sessions.changed`·`sessions.removed`·`sessions.delete_failed`·`setup.changed`·`canvas.written`·
+    /// `folders.changed`·`flows.changed`·`flows.removed`·`usage.changed`·`agents.changed`·`pinned.changed`)을 몇 개 받지 못했다. 세션
+    /// 이벤트(`event`)는 seq로 메워 빠지지 않지만 이 알림들은 seq가 없다: 연결이 한동안 읽지 않아 코어 쪽에 쌓인 것이 한도를 넘으면 오래된
+    /// 것부터 버리고, 버린 자리에 이 알림을 하나 보낸다 (그 뒤 알림은 이어서 간다). 받는 쪽은 처음 붙을 때처럼 목록(`session.list`·
+    /// `flow.list`·`folder.order`·`setup.get`·`usage.get`·`agents.get`·`pinned.get`)을 다시 읽는다. 빠진 `canvas.written`은 다시 읽을
+    /// 곳이 없다. params: [`ChangesMissed`](crate::rpc::ChangesMissed)
+    pub const CHANGES_MISSED: &str = "changes.missed";
     /// 도는 턴의 응답 길이 (porchr#8, porchr-ui 진행 줄의 `↓ 1.2k tokens`). 그 세션을 `events.subscribe`한 연결에만 보낸다.
     /// 이벤트가 아니다: seq가 없고 기록(`events.jsonl`)에 남지 않는다 (원본 `raw.jsonl`에는 흘려 받은 줄이 다 남는다).
     /// 조각마다 오지 않고 묶어서 온다 (0.5초에 한 번까지, 그리고 블록·메시지가 끝날 때). 턴 동안 늘어나기만 하고 다음 턴은 0부터 다시 센다.
@@ -1164,6 +1171,14 @@ pub struct SessionRemoved {
     /// 세션 폴더를 옮긴 곳 (지우기로 없어졌을 때, porchr#25). 옛 코어는 보내지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trash_path: Option<String>,
+}
+
+/// `changes.missed` 알림: 이 연결이 받지 못한 세션 밖 알림
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangesMissed {
+    /// 버린 알림 수 (이 알림 하나가 가리키는 것만: 다시 빠지면 다시 온다)
+    pub missed: u64,
 }
 
 /// `sessions.delete_failed` 알림 (porchr#25)

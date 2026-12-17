@@ -63,6 +63,9 @@
     "SessionRemoved": {
       "$ref": "#/$defs/SessionRemoved"
     },
+    "ChangesMissed": {
+      "$ref": "#/$defs/ChangesMissed"
+    },
     "SessionDeleteFailed": {
       "$ref": "#/$defs/SessionDeleteFailed"
     },
@@ -4274,6 +4277,21 @@
         "sessionId"
       ],
       "description": "`sessions.removed` 알림"
+    },
+    "ChangesMissed": {
+      "type": "object",
+      "properties": {
+        "missed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "버린 알림 수 (이 알림 하나가 가리키는 것만: 다시 빠지면 다시 온다)"
+        }
+      },
+      "required": [
+        "missed"
+      ],
+      "description": "`changes.missed` 알림: 이 연결이 받지 못한 세션 밖 알림"
     },
     "SessionDeleteFailed": {
       "type": "object",

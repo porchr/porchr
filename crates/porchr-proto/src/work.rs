@@ -1,0 +1,249 @@
+//! 작업 과정(Work)의 경계 규칙.
+//!
+//! 한 턴에서 그 턴을 연 글(사용자 글, 다른 세션이 보낸 글) 다음부터 그 턴의 마지막 에이전트 글 앞까지의 것(생각, 명령, 도구 호출, 중간
+//! 글)을 한 묶음(Work)으로 본다. 화면은 이 묶음을 펼치거나 한 줄로 접거나 숨기고, 다른 세션의 대화를 읽는 쪽은 이 묶음을 빼고 읽을 수
+//! 있다. 둘이 같은 규칙을 쓰도록 여기 한 곳에 둔다. 묶음은 보기일 뿐이다: 이벤트와 기록은 그대로 남는다.
+//!
+//! 규칙:
+//! 1. 대화의 조각마다 [`WorkRole`]을 정한다 (이벤트는 [`EventBody::work_role`]).
+//! 2. 턴은 `turn_ended`([`WorkRole::TurnEnd`])로 나뉜다. 끝나지 않은 마지막 턴(도는 턴)도 한 턴이다.
+//! 3. 턴의 마지막 에이전트 글은 그 턴의 마지막 [`WorkRole::Work`] 조각 뒤의 글이다. 그 앞의 에이전트 글은 중간 글이라 Work에 든다.
+//!    턴이 도는 동안은 지금까지의 마지막 글이 Work 밖에 보이다가, 그 뒤에 도구 호출이 오면 Work에 들어간다.
+//! 4. Work 밖에 남는 것([`WorkRole::Outside`]: 사용자에게 묻는 것, 오류, 다른 세션에서 온 글 …)은 Work를 가른다. 그래서 한 턴에
+//!    Work가 여럿일 수 있다 (권한 요청 앞과 뒤).
+//!
+//! [`work_spans`]가 조각 목록에서 Work 범위를 낸다.
+
+use crate::acp::{parent_of, ContentChunk};
+use crate::event::{AgentOutputKind, EventBody};
+use serde_json::Value;
+use std::ops::Range;
+
+/// 대화 조각 하나가 Work 경계에서 하는 일 ([`work_spans`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkRole {
+    /// 늘 Work 안: 생각, 도구 호출, 할 일 목록(`plan`), 서브에이전트 안쪽의 것 모두
+    Work,
+    /// 에이전트 글: 같은 턴에서 뒤에 [`WorkRole::Work`] 조각이 오면 중간 글이라 Work 안, 아니면 그 턴의 마지막 글이라 밖
+    Text,
+    /// 에이전트 CLI가 낸 것 가운데 메시지가 아닌 것 (백그라운드 작업 알림, 훅 출력, 표준 에러, CLI가 넣은 글, 같은 세션 서브에이전트가
+    /// 보낸 글 …): 그 턴의 에이전트 일(Work·Text) 뒤이고 뒤에 Work 조각이 있으면 Work 안. 에이전트 일 앞이면 그 턴을 연 것이라 밖이다.
+    /// Text와 달리 앞의 글을 중간 글로 만들지 않는다
+    Notice,
+    /// 늘 Work 밖이고 Work를 가른다: 턴을 연 글(사용자 글, 다른 porchr 세션이 보낸 글), 사용자에게 묻는 것(권한 요청, 질문, 계획 승인),
+    /// 오류, 다른 세션에서 온 글, porchr가 남긴 줄(`/clear`·fork·흐름 이어짐, 자동 이어 가기, agent spec 바꾸기, 이어받기, 앞 대화)
+    Outside,
+    /// 턴 끝 (`turn_ended`): 턴을 나눈다. 늘 Work 밖이다 (Work를 숨겨도 턴 끝 줄은 남는다)
+    TurnEnd,
+    /// 대화의 조각이 아닌 것 (상태, 사용량, 앞 도구 호출의 바뀐 부분, 앞 요청의 답, 목록 …): Work를 가르지 않고, 같은 Work의 조각
+    /// 사이에 있으면 그 Work 안이다
+    Skip,
+}
+
+impl WorkRole {
+    /// 에이전트 CLI 출력(`agent_output`)의 역할: 서브에이전트 안쪽이면 Work, 다른 세션에서 받은 글이면 밖, 나머지는 [`WorkRole::Notice`].
+    /// 같은 세션의 서브에이전트가 보낸 글(`_meta.porchr.peer.task`가 있는 `peer_message`)은 다른 세션의 글이 아니다
+    pub fn of_output(kind: AgentOutputKind, meta: Option<&Value>) -> Self {
+        if parent_of(meta).is_some() {
+            return Self::Work;
+        }
+        let subagent = meta.and_then(|m| m.pointer("/porchr/peer/task")).and_then(Value::as_str).is_some_and(|t| !t.is_empty());
+        match kind {
+            AgentOutputKind::PeerMessage if !subagent => Self::Outside,
+            _ => Self::Notice,
+        }
+    }
+
+    /// 사용자 글·에이전트 글·생각 조각의 역할 (서브에이전트 안쪽이면 Work)
+    fn of_chunk(c: &ContentChunk, own: Self) -> Self {
+        if c.parent_tool_call_id().is_some() {
+            Self::Work
+        } else {
+            own
+        }
+    }
+}
+
+impl EventBody {
+    /// 이 이벤트가 Work 경계에서 하는 일 ([`WorkRole`], 규칙은 이 모듈 머리)
+    pub fn work_role(&self) -> WorkRole {
+        use WorkRole::*;
+        match self {
+            Self::UserMessageChunk(c) => WorkRole::of_chunk(c, Outside),
+            Self::AgentMessageChunk(c) => WorkRole::of_chunk(c, Text),
+            Self::AgentThoughtChunk(_) | Self::ToolCall(_) | Self::Plan(_) => Work,
+            Self::AgentOutput(o) => WorkRole::of_output(o.kind, o.meta.as_ref()),
+            Self::TurnEnded(_) => TurnEnd,
+            Self::PermissionRequest(_)
+            | Self::ElicitationRequest(_)
+            | Self::Error(_)
+            | Self::SessionMessage(_)
+            | Self::SessionCleared(_)
+            | Self::FlowHandoff(_)
+            | Self::AutoContinue(_)
+            | Self::AgentSessionAdopted(_)
+            | Self::PriorConversation(_)
+            | Self::SessionForked(_)
+            | Self::AgentSpec(_) => Outside,
+            Self::ToolCallUpdate(_)
+            | Self::PermissionResolved(_)
+            | Self::ElicitationResolved(_)
+            | Self::AvailableCommandsUpdate(_)
+            | Self::UsageUpdate(_)
+            | Self::SessionState(_)
+            | Self::RateLimit(_)
+            | Self::PromptSuggestion(_)
+            | Self::AgentLaunch(_)
+            | Self::SessionRenamed(_)
+            | Self::TurnRewound(_)
+            | Self::AvailableModels(_) => Skip,
+        }
+    }
+}
+
+/// 조각 목록(대화 차례)에서 Work 범위들 (`roles`의 번호, 차례대로, 겹치지 않는다). 범위는 늘 Work·Text·Notice 조각에서 시작하고 끝난다
+/// (사이의 [`WorkRole::Skip`]은 든다). 규칙은 이 모듈 머리
+pub fn work_spans(roles: &[WorkRole]) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while from < roles.len() {
+        let to = roles[from..].iter().position(|r| *r == WorkRole::TurnEnd).map_or(roles.len(), |p| from + p);
+        turn_spans(roles, from..to, &mut out);
+        from = to + 1;
+    }
+    out
+}
+
+/// 턴 하나(`turn`: `turn_ended`는 빼고)의 Work 범위
+fn turn_spans(roles: &[WorkRole], turn: Range<usize>, out: &mut Vec<Range<usize>>) {
+    // 마지막 Work 조각 뒤는 그 턴의 마지막 글이다 (Work가 없으면 중간 글도 없다)
+    let Some(last) = turn.clone().rev().find(|&i| roles[i] == WorkRole::Work) else { return };
+    // 이 턴에 에이전트 일(Work·Text)이 있었나: 그 앞의 Notice는 턴을 연 것이다
+    let mut active = false;
+    // 지금 범위의 첫 조각과 마지막 조각 (Skip은 범위를 열거나 닫지 않는다)
+    let mut span: Option<(usize, usize)> = None;
+    for (i, role) in roles.iter().enumerate().take(last + 1).skip(turn.start) {
+        let inside = match role {
+            WorkRole::Work | WorkRole::Text => {
+                active = true;
+                true
+            }
+            WorkRole::Notice => active,
+            WorkRole::Skip => continue,
+            WorkRole::Outside | WorkRole::TurnEnd => false,
+        };
+        if inside {
+            span = Some(span.map_or((i, i), |(a, _)| (a, i)));
+        } else if let Some((a, b)) = span.take() {
+            out.push(a..b + 1);
+        }
+    }
+    if let Some((a, b)) = span {
+        out.push(a..b + 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WorkRole::{self, *};
+    use super::*;
+    use serde_json::json;
+
+    fn spans(roles: &[WorkRole]) -> Vec<Range<usize>> {
+        work_spans(roles)
+    }
+
+    #[test]
+    fn work_is_between_the_opening_and_the_last_text() {
+        // 사용자 글, 생각, 중간 글, 도구, 마지막 글, 턴 끝
+        assert_eq!(spans(&[Outside, Work, Text, Work, Text, TurnEnd]), vec![1..4]);
+        // 마지막 글이 여럿 조각이어도 모두 밖
+        assert_eq!(spans(&[Outside, Work, Text, Text, TurnEnd]), vec![1..2]);
+        // Work가 없으면 글은 모두 밖
+        assert_eq!(spans(&[Outside, Text, Text, TurnEnd]), Vec::<Range<usize>>::new());
+        // 마지막 글이 없는 턴(멈춤 등)은 끝까지 Work
+        assert_eq!(spans(&[Outside, Text, Work, TurnEnd]), vec![1..3]);
+    }
+
+    #[test]
+    fn running_turn_keeps_the_latest_text_until_a_tool_follows() {
+        // 도는 턴: 지금까지의 마지막 글은 밖
+        assert_eq!(spans(&[Outside, Work, Text]), vec![1..2]);
+        // 그 뒤에 도구 호출이 오면 그 글도 Work에
+        assert_eq!(spans(&[Outside, Work, Text, Work]), vec![1..4]);
+    }
+
+    #[test]
+    fn turns_are_separate() {
+        let r = [Outside, Work, Text, TurnEnd, Outside, Work, Work, Text, TurnEnd];
+        assert_eq!(spans(&r), vec![1..2, 5..7]);
+    }
+
+    #[test]
+    fn outside_pieces_split_the_work() {
+        // 도구, 권한 요청, 중간 글, 도구, 마지막 글
+        assert_eq!(spans(&[Outside, Work, Outside, Text, Work, Text, TurnEnd]), vec![1..2, 3..5]);
+        // 묻는 것 앞의 중간 글도 Work (마지막 글이 아니다)
+        assert_eq!(spans(&[Outside, Work, Text, Outside, Work, Text]), vec![1..3, 4..5]);
+        // 답을 기다리는 동안(뒤에 Work가 아직 없다) 묻는 것 앞의 글은 밖
+        assert_eq!(spans(&[Outside, Work, Text, Outside]), vec![1..2]);
+    }
+
+    #[test]
+    fn notices_open_the_turn_or_sit_inside_the_work() {
+        // 백그라운드 작업 알림으로 에이전트가 스스로 연 턴: 알림은 밖
+        assert_eq!(spans(&[TurnEnd, Notice, Work, Text, TurnEnd]), vec![2..3]);
+        // 사용자 글 바로 뒤 훅 출력도 에이전트 일 앞이라 밖
+        assert_eq!(spans(&[Outside, Notice, Work, Text]), vec![2..3]);
+        // 에이전트 일 사이의 알림은 Work 안
+        assert_eq!(spans(&[Outside, Work, Notice, Work, Text]), vec![1..4]);
+        // 마지막 글 뒤의 알림(멈춤 글 등)은 앞의 글을 중간 글로 만들지 않는다
+        assert_eq!(spans(&[Outside, Work, Text, Notice, TurnEnd]), vec![1..2]);
+        // 묻는 것 뒤 에이전트 일 사이의 알림도 Work 안 (이 턴에 이미 에이전트 일이 있었다)
+        assert_eq!(spans(&[Outside, Work, Outside, Notice, Work, Text]), vec![1..2, 3..5]);
+    }
+
+    #[test]
+    fn skips_do_not_open_close_or_split() {
+        // 범위 안의 Skip은 든다, 범위 끝 뒤의 Skip은 들지 않는다
+        assert_eq!(spans(&[Outside, Skip, Work, Skip, Work, Skip, Text, Skip, TurnEnd]), vec![2..5]);
+        // Skip만 있는 턴
+        assert_eq!(spans(&[Skip, Skip, TurnEnd, Skip]), Vec::<Range<usize>>::new());
+        // 빈 목록
+        assert_eq!(spans(&[]), Vec::<Range<usize>>::new());
+    }
+
+    #[test]
+    fn event_roles() {
+        let ev = |v: serde_json::Value| serde_json::from_value::<EventBody>(v).unwrap().work_role();
+        let text = |kind: &str, meta: serde_json::Value| ev(json!({"kind": kind, "payload": {"content": {"type": "text", "text": "x"}, "_meta": meta}}));
+        assert_eq!(text("user_message_chunk", json!(null)), Outside);
+        assert_eq!(text("agent_message_chunk", json!(null)), Text);
+        assert_eq!(text("agent_thought_chunk", json!(null)), Work);
+        // 서브에이전트 안쪽은 모두 Work
+        let inner = json!({"porchr": {"parentToolCallId": "t1"}});
+        assert_eq!(text("agent_message_chunk", inner.clone()), Work);
+        assert_eq!(text("user_message_chunk", inner.clone()), Work);
+        assert_eq!(ev(json!({"kind": "tool_call", "payload": {"toolCallId": "t1", "title": "Read"}})), Work);
+        assert_eq!(ev(json!({"kind": "tool_call_update", "payload": {"toolCallId": "t1", "status": "completed"}})), Skip);
+        assert_eq!(ev(json!({"kind": "plan", "payload": {"entries": []}})), Work);
+        assert_eq!(ev(json!({"kind": "turn_ended", "payload": {"stopReason": "end_turn", "isError": false}})), TurnEnd);
+        assert_eq!(ev(json!({"kind": "error", "payload": {"message": "x"}})), Outside);
+        let output = |kind: &str, meta: serde_json::Value| ev(json!({"kind": "agent_output", "payload": {"kind": kind, "source": "s", "raw": {}, "_meta": meta}}));
+        assert_eq!(output("task_notification", json!(null)), Notice);
+        assert_eq!(output("stderr", json!(null)), Notice);
+        assert_eq!(output("hook", inner), Work);
+        // 다른 세션에서 받은 글은 밖, 같은 세션 서브에이전트가 보낸 글은 알림
+        assert_eq!(output("peer_message", json!({"porchr": {"peer": {"cli": "Claude Code", "from": "x"}}})), Outside);
+        assert_eq!(output("peer_message", json!({"porchr": {"peer": {"cli": "Claude Code", "task": "a1"}}})), Notice);
+        assert_eq!(output("future_kind", json!(null)), Notice);
+    }
+
+    #[test]
+    fn of_output_matches_event_roles() {
+        // 화면이 받은 출력 블록(종류·_meta)으로 정한 역할과 이벤트의 역할이 같다
+        let meta = json!({"porchr": {"peer": {"cli": "Claude Code", "from": "x"}}});
+        assert_eq!(WorkRole::of_output(AgentOutputKind::PeerMessage, Some(&meta)), Outside);
+        assert_eq!(WorkRole::of_output(AgentOutputKind::Stderr, None), Notice);
+    }
+}

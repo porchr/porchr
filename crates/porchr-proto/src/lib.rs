@@ -3,6 +3,7 @@
 //! - 통신: JSON-RPC (이 crate의 Rust 타입이 원본, JSON Schema는 `schema/`에 커밋)
 //! - 이벤트: ACP v1 `session/update` 모양 + porchr 확장
 //! - 저장 형식: [`store`] (`session.json`, 원본 줄. 형식 번호는 따로 있다)
+//! - 작업 과정(Work)의 경계 규칙: [`work_spans`]·[`EventBody::work_role`] (화면과 대화를 읽는 쪽이 같이 쓴다. 주고받는 모양은 아니다)
 //!
 //! **버전 규칙:** 더하기만 한 변경(새 메서드, 새 선택 필드, 새 이벤트 종류, 열거형의 새 값)은
 //! [`PROTOCOL_VERSION`]을 그대로 둔다. 받는 쪽은 모르는 필드와 종류를 무시하고, 모르는 열거형 값은
@@ -17,6 +18,7 @@ pub mod rpc;
 mod session;
 mod setup;
 pub mod store;
+mod work;
 
 pub use acp::*;
 pub use event::*;
@@ -24,6 +26,7 @@ pub use flow::*;
 pub use lang::Lang;
 pub use session::*;
 pub use setup::*;
+pub use work::*;
 
 /// 프로토콜 버전. 처음 프로토타입은 0이었다. 2: 맥락 보드(`board.*` 메서드·`board.changed`·검색 종류 `board`)를 지웠다.
 pub const PROTOCOL_VERSION: u32 = 2;

@@ -20,7 +20,7 @@
 
 | crate | 하는 것 |
 |---|---|
-| `porchr-proto` | 공개 계약: 메시지·이벤트 타입 (ACP v1 모양 + porchr 확장), 프로토콜 버전 |
+| `porchr-proto` | 공개 계약: 메시지·이벤트 타입 (ACP v1 모양 + porchr 확장), 프로토콜 버전. 작업 과정(Work)의 경계 규칙 (`work.rs`: 한 턴에서 그 턴을 연 글과 마지막 에이전트 글 사이를 한 묶음으로, 화면의 펼침·접힘·숨김과 대화를 읽는 쪽이 같이 쓴다) |
 | `porchr-client` | JSON-RPC 클라이언트(CLI는 `client`, UI는 `mux`), 파일 위치, 글 언어(`lang`), 버전 확인 (`Compat`). porchr CLI와 porchr-ui가 같이 쓴다 |
 | `porchr-core` | 세션, 허브, RPC 서버, JSONL 이벤트 저장, 경계 trait (`AgentAdapter`, `Index`·`SearchIndex`), porchr MCP 서버(`mcp.rs`, `porchr mcp`), 캔버스(`canvas.rs`: 에이전트가 쓴 캔버스 알리기), 검색(`search.rs`: 검색어 풀기, 메시지로 묶기, 앞뒤 글), 세션 우편함(`inbox.rs`, `hub/mailbox.rs`), 흐름(`flow.rs`, `hub/flow.rs`), 사용량 한도 자동 이어 가기(`hub/autocontinue.rs`), 이어받기·fork(`hub/agent.rs`, 규칙은 `domain/`), 구독 사용량(`usage.rs`), 코어 수명(`hub/lifecycle.rs`: porchr-ui 연결·drain, `awake.rs`: 턴이 도는 동안 잠자기 막기), 휴지통(`hub/trash.rs`) |
 | `porchr-claude` | Claude Code 어댑터 (stream-json), Claude Code 기록 읽기 (`history.rs`, 읽기만) |

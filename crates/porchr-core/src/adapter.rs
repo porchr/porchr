@@ -304,7 +304,8 @@ pub fn next_in_cycle(cycle: &[&str], current: &str) -> Vec<String> {
 /// 코어가 CLI에 묻는 제어 요청. CLI에 매이지 않은 모양이고 어댑터가 그 CLI의 요청으로 바꾼다
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlRequest {
-    /// 입력창 `@` 뒤의 글로 파일 후보 (그 CLI 터미널의 `@` 후보와 같게). 모델 호출 없음
+    /// 입력창 `@` 뒤의 글로 파일 후보와 그 CLI가 사용자 글의 상대 `@경로`를 푸는 폴더 (답의 `cwd`). 코어는 빈 글로 물어 폴더만 쓴다
+    /// (`Hub::file_suggestions`: 후보는 코어가 만든다). 모델 호출 없음
     FileSuggestions { query: String },
     /// 권한 모드를 바꾼다 (그 CLI의 이름)
     SetPermissionMode { mode: String },

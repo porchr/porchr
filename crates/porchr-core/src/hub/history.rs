@@ -6,6 +6,8 @@
 //! - 읽는 곳: 검색 색인의 질문 문서(종류 `user`) + 아직 색인에 들지 않은 받은 글(도는 턴의 질문, [`Session::unindexed_prompts`]).
 //!   기록 파일은 다시 읽지 않는다: 입력창이 키를 누를 때마다 묻고 답을 기다린다
 //! - 순서: 기준 세션의 글(최신 순) 다음 범위 안 다른 세션들의 글(최신 순: 같은 때면 세션 id 차례). 같은 글은 앞의 하나만
+//! - 붙여 보낸 그림: 고른 글마다 기록에서 그 글 바로 뒤의 그림 조각을 읽는다 ([`Session::prompt_images`]: 그림을 붙인 적이 없는 세션은
+//!   읽지 않는다)
 
 use super::Hub;
 use crate::fault::{Fault, Kind};
@@ -79,7 +81,13 @@ impl Hub {
             .filter_map(|d| {
                 let s = sessions.get(d.session_id.as_str())?;
                 let title = titles.entry(d.session_id.clone()).or_insert_with(|| s.info().title).clone();
-                Some(PromptHistoryItem { seq: d.seq?, ts: d.ts, text: d.text, cwd: s.cwd.to_string_lossy().into_owned(), title, session_id: d.session_id })
+                let seq = d.seq?;
+                // 그림을 못 읽으면 글만 (글은 색인에서 왔다)
+                let images = s.prompt_images(seq, &d.text).unwrap_or_else(|e| {
+                    plog!("{}", t!("history.images_failed", id = s.id, seq = seq, error = format!("{e:#}")));
+                    vec![]
+                });
+                Some(PromptHistoryItem { seq, ts: d.ts, text: d.text, cwd: s.cwd.to_string_lossy().into_owned(), title, session_id: d.session_id, images })
             })
             .collect();
         Ok(PromptHistoryResult { items, more, indexing: self.search_catching_up() })
@@ -284,6 +292,52 @@ mod tests {
         let i = &r.items[0];
         assert_eq!((i.session_id.as_str(), i.cwd.as_str()), (a.id.as_str(), a.cwd.to_string_lossy().as_ref()));
         assert!(i.seq > 0 && i.ts > 0 && !r.more && !r.indexing);
+    }
+
+    fn link(n: usize) -> porchr_proto::ResourceLink {
+        porchr_proto::ResourceLink { uri: format!("file:///w/images/{n}.png"), name: format!("Image #{n}"), mime_type: Some("image/png".into()) }
+    }
+
+    fn images_of(w: &World, s: &Session) -> Vec<(String, Vec<porchr_proto::ResourceLink>)> {
+        let r = w.hub.prompt_history(PromptHistoryParams { session_id: s.id.clone(), scope: PromptHistoryScope::Folder, query: None, limit: None }).unwrap();
+        r.items.into_iter().map(|i| (i.text, i.images)).collect()
+    }
+
+    /// 붙여 보낸 그림은 그 글과 같이 (끝난 턴도 도는 턴도), 그림 없는 글·그림을 붙인 적이 없는 세션은 빈 칸
+    #[test]
+    fn images_sent_with_a_prompt_come_with_it() {
+        let w = World::new();
+        let (a, b) = (w.session("w"), w.session("w"));
+        std::fs::create_dir_all(a.dir().join(crate::images::DIR)).unwrap();
+        a.begin_prompt_turn("[Image #1] [Image #2] 둘", &[link(1), link(2)]);
+        AgentSink::event(&*a, EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+        w.send(&b, "[Image #1] 옆 세션 글");
+        w.send(&a, "그림 없는 글");
+        a.begin_prompt_turn("[Image #3] 도는 중", &[link(3)]);
+        assert_eq!(
+            images_of(&w, &a),
+            vec![
+                ("[Image #3] 도는 중".to_string(), vec![link(3)]),
+                ("그림 없는 글".to_string(), vec![]),
+                ("[Image #1] [Image #2] 둘".to_string(), vec![link(1), link(2)]),
+                ("[Image #1] 옆 세션 글".to_string(), vec![]),
+            ]
+        );
+        // images/를 지웠어도 자리 글이 있는 글은 기록에서 찾는다 (받는 쪽이 파일이 없다고 알리게)
+        std::fs::remove_dir_all(a.dir().join(crate::images::DIR)).unwrap();
+        assert_eq!(images_of(&w, &a)[2], ("[Image #1] [Image #2] 둘".to_string(), vec![link(1), link(2)]));
+    }
+
+    /// 그림이 한 번에 읽는 쪽보다 많아도 모두
+    #[test]
+    fn many_images_on_one_prompt() {
+        let w = World::new();
+        let a = w.session("w");
+        std::fs::create_dir_all(a.dir().join(crate::images::DIR)).unwrap();
+        let links: Vec<_> = (1..=70).map(link).collect();
+        a.begin_prompt_turn("많다", &links);
+        AgentSink::event(&*a, EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+        assert_eq!(images_of(&w, &a), vec![("많다".to_string(), links)]);
     }
 
     #[test]

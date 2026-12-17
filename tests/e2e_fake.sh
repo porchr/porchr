@@ -1689,16 +1689,59 @@ python3 -I -c 'import json,os,sys; r=json.loads(sys.argv[1]); assert r=={"sugges
 [ "$(launches)" = "$L0" ] || fail "폴더 후보는 claude를 띄우지 않는다"
 pass "session.file_suggestions: 프로세스가 없으면 폴더에서 (.gitignore·숨은 것 빼고, 띄우지 않는다)"
 
-# 프로세스의 @ 후보: 첫 답은 비고(색인을 만드는 중) 코어가 100ms마다 다시 묻는다. 비지 않은 답을 받은 뒤의 빈 답은 그대로
+# 세션 폴더 밖 (porchr#61): ../는 세션 폴더 기준, /는 루트, 한 단계씩. 넣을 글(path)은 절대 경로, 보일 글(label)은 물은 모양
+mkdir -p "$TMP/at-root/proj/src" "$TMP/at-root/other/inner" "$TMP/at-root/.hidden"
+touch "$TMP/at-root/proj/src/a.rs" "$TMP/at-root/other/x.md"
+AT_REAL="$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$TMP/at-root")"
+SO="$("$BIN" new --cwd "$TMP/at-root/proj")"
+R="$(rpc session.file_suggestions "{\"sessionId\":\"$SO\",\"query\":\"../\"}")" || fail "../ 후보: $R"
+same "$R" "{\"suggestions\": [{\"path\": \"$AT_REAL/other/\", \"label\": \"../other/\"}, {\"path\": \"$AT_REAL/proj/\", \"label\": \"../proj/\"}], \"source\": \"folder\", \"cwd\": \"$AT_REAL/proj\"}" \
+  || fail "../는 세션 폴더의 부모 한 단계 (숨은 것 빼고, 절대 경로로 넣는다): $R"
+R="$(rpc session.file_suggestions "{\"sessionId\":\"$SO\",\"query\":\"../other/X\"}")" || fail "../other/X 후보: $R"
+same "$R" "{\"suggestions\": [{\"path\": \"$AT_REAL/other/x.md\", \"label\": \"../other/x.md\"}], \"source\": \"folder\", \"cwd\": \"$AT_REAL/proj\"}" || fail "그 폴더 안 이름을 거른다: $R"
+R="$(rpc session.file_suggestions "{\"sessionId\":\"$SO\",\"query\":\"$AT_REAL/oth\"}")" || fail "/ 후보: $R"
+same "$R" "{\"suggestions\": [{\"path\": \"$AT_REAL/other/\"}], \"source\": \"folder\", \"cwd\": \"$AT_REAL/proj\"}" || fail "/로 물으면 보일 글이 넣을 글과 같아 label이 없다: $R"
+pass "session.file_suggestions: ../·/는 그 폴더를 한 단계씩, 넣을 글은 절대 경로"
+
+# 프로세스가 있으면: 후보는 여전히 코어가 세션 폴더에서 만들고 (CLI의 후보는 쓰지 않는다), CLI에는 셸 폴더만 빈 글로 묻는다.
+# 셸이 세션 폴더면 상대 경로
 SA="$("$BIN" new --cwd "$FILES")"
 "$BIN" prompt "$SA" "후보 시험" --wait > /dev/null
-R="$(rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"mod1\"}")" || fail "file_suggestions: $R"
 FILES_REAL="$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$FILES")"
-same "$R" "{\"suggestions\": [{\"path\": \"src/core/mod1.rs\"}], \"source\": \"agent\", \"cwd\": \"$FILES_REAL\"}" || fail "CLI의 후보 (다시 물어서), 기준 폴더는 CLI가 실은 지금 폴더: $R"
-N="$(controls "$SA" | tr ' ' '\n' | grep -c '^file_suggestions$' || true)"; [ "$N" -ge 2 ] || fail "빈 첫 답 뒤 다시 묻는다: $N"
-R="$(rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"없는이름zz\"}")"; same "$R" "{\"suggestions\": [], \"source\": \"agent\", \"cwd\": \"$FILES_REAL\"}" || fail "색인이 있으면 빈 답은 그대로: $R"
-[ "$(raw_controls "$SA" file_suggestions | head -1)" = 'user e2e {"query": "mod1"}' ] || fail "원본 in 줄: by user: $(raw_controls "$SA" file_suggestions)"
-pass "session.file_suggestions: CLI의 후보, 빈 첫 답은 다시 묻고, 색인 뒤 빈 답은 그대로"
+R="$(rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"mod1\"}")" || fail "file_suggestions: $R"
+same "$R" "{\"suggestions\": [{\"path\": \"src/core/mod1.rs\"}], \"source\": \"folder\", \"cwd\": \"$FILES_REAL\"}" || fail "셸이 세션 폴더면 상대 경로: $R"
+[ "$(raw_controls "$SA" file_suggestions | head -1)" = 'user e2e {"query": ""}' ] || fail "셸 폴더는 빈 글로 묻는다 (원본 in 줄 by user): $(raw_controls "$SA" file_suggestions)"
+# 기록이 그대로면 다시 묻지 않는다 (띄운 뒤 1·3·8초의 mcp_status가 기록을 늘릴 수 있다: 그사이 기록이 늘었으면 이 검사는 건너뛴다).
+# 한 번 더 물어 지금 기록으로 담아 둔 뒤 잰다
+rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"src\"}" > /dev/null || fail "file_suggestions 다시"
+E0="$("$BIN" events "$SA" | wc -l)"
+N="$(controls "$SA" | tr ' ' '\n' | grep -c '^file_suggestions$' || true)"
+rpcu session.file_suggestions "{\"sessionId\":\"$SA\",\"query\":\"READ\"}" > /dev/null || fail "file_suggestions 또"
+N2="$(controls "$SA" | tr ' ' '\n' | grep -c '^file_suggestions$' || true)"
+if [ "$("$BIN" events "$SA" | wc -l)" = "$E0" ]; then
+  [ "$N2" = "$N" ] || fail "기록이 그대로면 셸 폴더를 다시 묻지 않는다: $N → $N2"
+else
+  echo "  (그사이 기록이 늘어 다시 묻지 않기 검사는 건너뛴다)"
+fi
+pass "session.file_suggestions: 프로세스가 있어도 코어의 후보, 셸 폴더만 빈 글로 묻고 기록이 그대로면 다시 묻지 않는다"
+
+# 셸이 다른 폴더로 갔으면(가짜 claude가 그 폴더를 알린다) 세션 폴더 안 후보도 절대 경로로 넣는다 (claude는 상대 @경로를 셸 폴더로 푼다)
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_SHELL_CWD="$FILES_REAL/src"
+SC="$("$BIN" new --cwd "$FILES")"
+"$BIN" prompt "$SC" "cd 한 셸" --wait > /dev/null
+R="$(rpcu session.file_suggestions "{\"sessionId\":\"$SC\",\"query\":\"mod1\"}")" || fail "file_suggestions: $R"
+same "$R" "{\"suggestions\": [{\"path\": \"$FILES_REAL/src/core/mod1.rs\", \"label\": \"src/core/mod1.rs\"}], \"source\": \"folder\", \"cwd\": \"$FILES_REAL/src\"}" \
+  || fail "셸이 다른 폴더면 절대 경로, 보일 글은 세션 폴더 기준: $R"
+"$BIN" stop > /dev/null
+export PORCHR_FAKE_SHELL_CWD=none
+"$BIN" prompt "$SC" "셸 폴더를 싣지 않는 CLI" --wait > /dev/null
+R="$(rpcu session.file_suggestions "{\"sessionId\":\"$SC\",\"query\":\"mod1\"}")" || fail "file_suggestions: $R"
+same "$R" "{\"suggestions\": [{\"path\": \"$FILES_REAL/src/core/mod1.rs\", \"label\": \"src/core/mod1.rs\"}], \"source\": \"folder\"}" || fail "셸 폴더를 모르면 절대 경로, cwd 없음: $R"
+"$BIN" stop > /dev/null
+unset PORCHR_FAKE_SHELL_CWD
+"$BIN" ls > /dev/null
+pass "session.file_suggestions: 셸이 다른 폴더이거나 모르면 절대 경로로 넣는다"
 
 # 권한 모드: 프로세스가 없으면 띄운 뒤 바꾼다. 첫 질문 전에도 initialize 답의 지금 모드가 머리줄에, 차례는 default → acceptEdits → plan →
 # auto → default (bypass는 차례에 없다: 정한 모드가 bypass인 세션만. 이름을 골라 바꾸면 된다: 늘 --allow-dangerously-skip-permissions로 띄운다)
@@ -3261,6 +3304,20 @@ raw_whole = open(os.path.join(sdir, "raw.jsonl")).read()
 assert all(d in raw_whole for d in reencoded), "되돌린 줄은 원본에 그대로"
 PY
 pass "질문에 붙인 그림: 세션 폴더 images/<n>에 바이트 그대로(번호는 코어를 다시 띄워도 이어진다), 기록은 글 뒤 resource_link, claude에는 [글, base64 그림 …], 원본 in 줄 그대로, 되돌림은 그림을 다시 인코딩해 와도 새지 않음, CLI --image"
+# 보낸 글 목록의 그림 (porchr#33): 글마다 기록의 그림 조각(resource_link) 그대로 붙인 차례로, 그림 없는 글·그림을 붙인 적 없는 세션의 글은 칸이 없다
+IM2="$("$BIN" new --cwd "$SANDBOX/img")"
+"$BIN" prompt "$IM2" "옆 세션의 그림 없는 글" --wait > /dev/null || fail "보낸 글의 그림: 옆 세션 질문"
+"$BIN" prompt "$IM" "그림 없는 글" --wait > /dev/null || fail "보낸 글의 그림: 그림 없는 질문"
+R="$(rpc prompt_history.list "{\"sessionId\":\"$IM\"}")" || fail "보낸 글의 그림: prompt_history.list: $R"
+python3 -I - "$R" "$TMP/img-ev.jsonl" <<'PY' || fail "보낸 글의 그림 (위 오류): $R"
+import json, sys
+r = json.loads(sys.argv[1])
+links = [{k: v for k, v in e["payload"]["content"].items() if k != "type"} for e in map(json.loads, open(sys.argv[2]))
+         if e["kind"] == "user_message_chunk" and e["payload"]["content"]["type"] == "resource_link"]
+got = [(i["text"], i.get("images")) for i in r["items"]]
+assert got == [("그림 없는 글", None), ("그림 셋", links[1:4]), ("[Image #1] 무슨 색?", links[:1]), ("옆 세션의 그림 없는 글", None)], got
+PY
+pass "보낸 글 목록: 붙여 보낸 그림은 기록의 resource_link 그대로 글과 같이, 그림 없는 글·옆 세션 글은 칸 없음"
 "$BIN" stop > /dev/null
 unset PORCHR_FAKE_PROMPT_LOG PORCHR_FAKE_OUT_LOG PORCHR_FAKE_REPLAY_REENCODE
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$STATE_BEFORE_IMG"

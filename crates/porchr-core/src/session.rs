@@ -112,8 +112,8 @@ pub struct Session {
     flow: Mutex<Option<(String, u32, String)>>,
     /// 사용량 한도 자동 이어 가기: 기다리기와 잇달아 이어 간 수. 코어가 다시 뜨면 비어 있다
     pub(crate) auto: Mutex<crate::hub::autocontinue::AutoState>,
-    /// 지금 프로세스가 파일 후보에 비지 않은 답을 준 적이 있다 (색인이 있다). 띄울 때마다 지운다
-    suggestions_ready: std::sync::atomic::AtomicBool,
+    /// 지금 프로세스가 알린 셸 폴더와 그때의 마지막 seq (`Hub::file_suggestions`: 기록이 그대로인 동안 다시 쓴다). 띄울 때마다 지운다
+    shell_cwd: Mutex<Option<(u64, String)>>,
     /// 띄우기를 막은 마지막 까닭 (다른 세션이 가졌다·기록이 없다·다른 곳에서 열렸다). 같은 까닭은 세션에 한 번만 남긴다.
     /// 띄우면 지운다
     launch_block: Mutex<Option<String>>,
@@ -298,6 +298,8 @@ const RECENT_RESULTS_MAX: usize = 32;
 
 /// 색인에 아직 넣지 않은 보낸 글을 이만큼까지 둔다 (보낸 글 목록이 한 번에 주는 가장 많은 수)
 const UNINDEXED_PROMPTS_MAX: usize = 1000;
+/// 보낸 글의 그림을 찾을 때 한 번에 읽는 이벤트 수 ([`Session::prompt_images`]: 그림이 더 이어지면 다음 쪽)
+const PROMPT_IMAGES_PAGE: u64 = 32;
 
 struct Inner {
     log: Box<dyn EventLog>,
@@ -452,7 +454,7 @@ impl Session {
             closing: std::sync::atomic::AtomicBool::new(false),
             flow: Mutex::new(None),
             auto: Mutex::new(Default::default()),
-            suggestions_ready: Default::default(),
+            shell_cwd: Default::default(),
             launch_block: Default::default(),
             record_mark: Default::default(),
             mode_lock: Default::default(),
@@ -873,6 +875,36 @@ impl Session {
         self.reader.read_after(after)
     }
 
+    /// 사용자 글(`seq` = 그 글 조각의 seq, `text` = 그 글)에 붙여 보낸 그림: 기록에서 그 글 조각 바로 뒤에 이어진 그림 조각(`resource_link`)
+    /// 그대로, 붙인 차례로 (`open_user_turn`이 글 조각과 한 번에 남긴다). `prompt_history.list`가 글마다 불러서, 그림을 붙였을 리 없는 글은
+    /// 기록을 읽지 않는다: 세션 폴더에 `images/`가 없고(그림을 받은 적이 없다) 글에 자리 글(`[Image #`)도 없다. `images/`를 지웠어도
+    /// 자리 글이 있으면 읽는다 (받는 쪽이 파일이 없다고 알리게)
+    pub fn prompt_images(&self, seq: u64, text: &str) -> Result<Vec<porchr_proto::ResourceLink>> {
+        if !self.dir.join(crate::images::DIR).is_dir() && !text.contains("[Image #") {
+            return Ok(vec![]);
+        }
+        let mut out = vec![];
+        let mut after = seq;
+        loop {
+            let evs = self.reader.read_between(after, after + PROMPT_IMAGES_PAGE)?;
+            let read = evs.len() as u64;
+            for ev in evs {
+                // 이어진 seq만 (빠진 seq가 있으면 그 글의 그림이 아니다)
+                if ev.seq != after + 1 {
+                    return Ok(out);
+                }
+                match ev.body {
+                    EventBody::UserMessageChunk(ContentChunk { content: porchr_proto::ContentBlock::ResourceLink(l), .. }) => out.push(l),
+                    _ => return Ok(out),
+                }
+                after = ev.seq;
+            }
+            if read < PROMPT_IMAGES_PAGE {
+                return Ok(out);
+            }
+        }
+    }
+
     // ── 프로세스 ────────────────────────────────────────────
 
     pub fn has_process(&self) -> bool {
@@ -1220,7 +1252,7 @@ impl Session {
     pub fn set_process(&self, p: Box<dyn AgentProcess>, decided: Option<porchr_proto::EffectiveMode>, spec: Option<&crate::spec::SpecFields>) -> Result<()> {
         *self.process.lock().unwrap() = Some(p);
         self.clear_launch_block();
-        self.suggestions_ready.store(false, Ordering::SeqCst);
+        *self.shell_cwd.lock().unwrap() = None;
         {
             let mut g = self.inner.lock().unwrap();
             if let Some(m) = decided {
@@ -1616,13 +1648,14 @@ impl Session {
         }
     }
 
-    /// 지금 프로세스가 파일 후보에 비지 않은 답을 준 적이 있나 (`Hub::file_suggestions`)
-    pub fn suggestions_ready(&self) -> bool {
-        self.suggestions_ready.load(Ordering::SeqCst)
+    /// 지금 프로세스가 알린 셸 폴더: 그 뒤 기록이 늘지 않았으면 (`seq`가 그때의 마지막 seq)
+    pub fn known_shell_cwd(&self, seq: u64) -> Option<String> {
+        self.shell_cwd.lock().unwrap().as_ref().filter(|(at, _)| *at == seq).map(|(_, c)| c.clone())
     }
 
-    pub fn note_suggestions_ready(&self) {
-        self.suggestions_ready.store(true, Ordering::SeqCst);
+    /// 지금 프로세스가 알린 셸 폴더를 둔다 (물을 때의 마지막 seq와)
+    pub fn note_shell_cwd(&self, seq: u64, cwd: &str) {
+        *self.shell_cwd.lock().unwrap() = Some((seq, cwd.to_string()));
     }
 
     /// 프로세스가 있으면 `f`를 부른다

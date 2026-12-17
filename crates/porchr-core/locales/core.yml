@@ -528,6 +528,9 @@ hub.cwd_not_absolute:
 hub.search_failed:
   en: "search failed: %{error}"
   ko: "찾지 못했다: %{error}"
+history.images_failed:
+  en: "session %{id}: could not read the images sent with message %{seq}: %{error}"
+  ko: "세션 %{id}: 글 %{seq}에 붙여 보낸 그림을 읽지 못했다: %{error}"
 hub.reindex_messages_failed:
   en: "session %{id}: could not add the messages to the search index: %{error}"
   ko: "세션 %{id}: 메시지를 검색 색인에 넣지 못했다: %{error}"

@@ -274,6 +274,55 @@ progress_sub "$SIDP" late "$TMP/progress.ready" > "$TMP/progress-late.txt" || fa
 "$BIN" events "$SIDP" | grep -q turnChars && fail "응답 길이가 이벤트 기록에 남았다"
 pass "응답 길이 알림 session.turn_progress: 구독한 연결에 늘어나며 오고, 기록에 남지 않고, 턴 뒤에 붙으면 오지 않음"
 
+# 세션 밖 알림은 seq가 없다: 읽지 않는 연결은 코어 쪽 한도(보낼 줄 1024 + 버스 1024 + 소켓)를 넘게 쌓이면 오래된 것부터 버려지고, 그 자리에
+# changes.missed(버린 수)가 하나 온다. 그 뒤 알림은 이어서 온다 (마지막 이름 바꾸기까지)
+python3 -I - "$PORCHR_SOCKET" "$SIDP" <<'PY' > "$TMP/missed.txt" || fail "읽지 않던 연결에 changes.missed: $(cat "$TMP/missed.txt")"
+import json, socket, sys, threading
+sock, sid = sys.argv[1:3]
+N = 3000
+frozen = socket.socket(socket.AF_UNIX); frozen.connect(sock)
+w = socket.socket(socket.AF_UNIX); w.connect(sock)
+reqs = "".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": "session.rename", "params": {"sessionId": sid, "title": f"t{i}"}}) + "\n" for i in range(1, N + 1))
+# 보내며 읽는다: 답을 읽지 않으면 코어가 이 연결의 다음 요청을 읽지 않는다 (연결마다 차례대로 답한다)
+threading.Thread(target=w.sendall, args=(reqs.encode(),), daemon=True).start()
+buf, answered = b"", 0
+while answered < N:
+    chunk = w.recv(1 << 16)
+    assert chunk, "코어가 연결을 닫았다"
+    buf += chunk
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        m = json.loads(line)
+        if "id" in m:
+            assert "result" in m, m
+            answered += 1
+w.sendall((json.dumps({"jsonrpc": "2.0", "id": 0, "method": "session.rename", "params": {"sessionId": sid, "title": None}}) + "\n").encode())
+frozen.settimeout(2)
+buf, seen = b"", []
+try:
+    while True:
+        chunk = frozen.recv(1 << 16)
+        if not chunk:
+            break
+        buf += chunk
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            m = json.loads(line)
+            if m.get("method") == "changes.missed":
+                seen.append(("missed", m["params"]["missed"]))
+            elif m.get("method") == "sessions.changed" and m["params"]["sessionId"] == sid:
+                seen.append(("title", m["params"].get("title")))
+except socket.timeout:
+    pass
+missed = [i for i, (k, _) in enumerate(seen) if k == "missed"]
+titles = [v for k, v in seen if k == "title"]
+print(json.dumps({"missed": [seen[i][1] for i in missed], "first": missed[:1], "titles": len(titles), "last": titles[-2:]}))
+assert missed and all(seen[i][1] > 0 for i in missed), "changes.missed가 와야 한다"
+assert ("title", f"t{N}") in seen[missed[-1]:], "버린 뒤의 알림은 이어서 온다"
+assert len(titles) < N, "버린 것이 있다"
+PY
+pass "읽지 않던 연결: 버려진 세션 밖 알림 자리에 changes.missed, 뒤 알림은 이어서 ($(cat "$TMP/missed.txt"))"
+
 # 권한을 기다리는 중에 중단 → 에이전트가 요청을 거두고(control_cancel_request) 턴이 cancelled로 끝난다
 "$BIN" stop > /dev/null
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/permission_stdio.jsonl" PORCHR_FAKE_DELAY=0.002

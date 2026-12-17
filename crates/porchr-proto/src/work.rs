@@ -11,6 +11,9 @@
 //!    턴이 도는 동안은 지금까지의 마지막 글이 Work 밖에 보이다가, 그 뒤에 도구 호출이 오면 Work에 들어간다.
 //! 4. Work 밖에 남는 것([`WorkRole::Outside`]: 사용자에게 묻는 것, 오류, 다른 세션에서 온 글 …)은 Work를 가른다. 그래서 한 턴에
 //!    Work가 여럿일 수 있다 (권한 요청 앞과 뒤).
+//! 5. 메시지가 아닌 CLI 출력([`WorkRole::Notice`])은 그 턴을 연 글과 마지막 글 사이면 Work에 든다 (사용자 글 뒤 훅 출력, 마지막 도구와
+//!    마지막 글 사이의 백그라운드 작업 알림). 여는 글 없이 턴 맨 앞에 오면 그것이 그 턴을 연 것이라(백그라운드 작업이 끝나 에이전트가
+//!    스스로 연 턴) 밖, 마지막 글 뒤(멈춤 글 등)도 밖이다.
 //!
 //! [`work_spans`]가 조각 목록에서 Work 범위를 낸다.
 
@@ -27,8 +30,8 @@ pub enum WorkRole {
     /// 에이전트 글: 같은 턴에서 뒤에 [`WorkRole::Work`] 조각이 오면 중간 글이라 Work 안, 아니면 그 턴의 마지막 글이라 밖
     Text,
     /// 에이전트 CLI가 낸 것 가운데 메시지가 아닌 것 (백그라운드 작업 알림, 훅 출력, 표준 에러, CLI가 넣은 글, 같은 세션 서브에이전트가
-    /// 보낸 글 …): 그 턴의 에이전트 일(Work·Text) 뒤이고 뒤에 Work 조각이 있으면 Work 안. 에이전트 일 앞이면 그 턴을 연 것이라 밖이다.
-    /// Text와 달리 앞의 글을 중간 글로 만들지 않는다
+    /// 보낸 글 …): 그 턴을 연 글(또는 에이전트 일) 뒤이고 그 턴의 마지막 글 앞이면 Work 안. 그 턴에서 그보다 앞에 아무것도 없으면 그것이
+    /// 그 턴을 연 것이라 밖, 마지막 글 뒤도 밖이다. Text와 달리 앞의 글을 중간 글로 만들지 않는다
     Notice,
     /// 늘 Work 밖이고 Work를 가른다: 턴을 연 글(사용자 글, 다른 porchr 세션이 보낸 글), 사용자에게 묻는 것(권한 요청, 질문, 계획 승인),
     /// 오류, 다른 세션에서 온 글, porchr가 남긴 줄(`/clear`·fork·흐름 이어짐, 자동 이어 가기, agent spec 바꾸기, 이어받기, 앞 대화)
@@ -116,22 +119,23 @@ pub fn work_spans(roles: &[WorkRole]) -> Vec<Range<usize>> {
 
 /// 턴 하나(`turn`: `turn_ended`는 빼고)의 Work 범위
 fn turn_spans(roles: &[WorkRole], turn: Range<usize>, out: &mut Vec<Range<usize>>) {
-    // 마지막 Work 조각 뒤는 그 턴의 마지막 글이다 (Work가 없으면 중간 글도 없다)
+    // 마지막 Work 조각 뒤의 글이 그 턴의 마지막 글이다 (Work가 없으면 중간 글도 없다)
     let Some(last) = turn.clone().rev().find(|&i| roles[i] == WorkRole::Work) else { return };
-    // 이 턴에 에이전트 일(Work·Text)이 있었나: 그 앞의 Notice는 턴을 연 것이다
-    let mut active = false;
+    // Work가 될 수 있는 곳의 끝: 마지막 글의 처음 앞까지 (마지막 Work와 마지막 글 사이의 Notice도 든다). 마지막 글이 없으면 마지막 Work까지
+    // (그 뒤의 Notice는 멈춤 글처럼 일 뒤에 온 것이다)
+    let end = (last + 1..turn.end).find(|&i| roles[i] == WorkRole::Text).unwrap_or(last + 1);
+    // 이 턴을 연 것(여는 글이나 에이전트 일)이 있었나: 그 앞의 Notice는 그것이 그 턴을 연 것이다
+    let mut opened = false;
     // 지금 범위의 첫 조각과 마지막 조각 (Skip은 범위를 열거나 닫지 않는다)
     let mut span: Option<(usize, usize)> = None;
-    for (i, role) in roles.iter().enumerate().take(last + 1).skip(turn.start) {
+    for (i, role) in roles.iter().enumerate().take(end).skip(turn.start) {
         let inside = match role {
-            WorkRole::Work | WorkRole::Text => {
-                active = true;
-                true
-            }
-            WorkRole::Notice => active,
+            WorkRole::Work | WorkRole::Text => true,
+            WorkRole::Notice => opened,
             WorkRole::Skip => continue,
             WorkRole::Outside | WorkRole::TurnEnd => false,
         };
+        opened |= *role != WorkRole::Notice;
         if inside {
             span = Some(span.map_or((i, i), |(a, _)| (a, i)));
         } else if let Some((a, b)) = span.take() {
@@ -193,8 +197,18 @@ mod tests {
     fn notices_open_the_turn_or_sit_inside_the_work() {
         // 백그라운드 작업 알림으로 에이전트가 스스로 연 턴: 알림은 밖
         assert_eq!(spans(&[TurnEnd, Notice, Work, Text, TurnEnd]), vec![2..3]);
-        // 사용자 글 바로 뒤 훅 출력도 에이전트 일 앞이라 밖
-        assert_eq!(spans(&[Outside, Notice, Work, Text]), vec![2..3]);
+        // 첫 턴 맨 앞(사용자 글 앞)의 띄울 때 표준 에러도 그 턴을 연 것이라 밖
+        assert_eq!(spans(&[Notice, Outside, Notice, Work, Text]), vec![2..4]);
+        // 사용자 글 바로 뒤 훅 출력은 여는 글과 마지막 글 사이라 Work 안
+        assert_eq!(spans(&[Outside, Notice, Work, Text]), vec![1..3]);
+        // 마지막 도구와 마지막 글 사이의 알림도 Work 안
+        assert_eq!(spans(&[Outside, Work, Notice, Text, TurnEnd]), vec![1..3]);
+        assert_eq!(spans(&[Outside, Work, Notice, Skip, Notice, Text, Notice]), vec![1..5]);
+        // 마지막 글이 없으면 마지막 도구 뒤 알림(멈춤 글 등)은 밖
+        assert_eq!(spans(&[Outside, Work, Notice, TurnEnd]), vec![1..2]);
+        // 도는 턴: 마지막 도구 뒤 알림은 아직 밖, 글이 오면 든다
+        assert_eq!(spans(&[Outside, Work, Notice]), vec![1..2]);
+        assert_eq!(spans(&[Outside, Work, Notice, Text]), vec![1..3]);
         // 에이전트 일 사이의 알림은 Work 안
         assert_eq!(spans(&[Outside, Work, Notice, Work, Text]), vec![1..4]);
         // 마지막 글 뒤의 알림(멈춤 글 등)은 앞의 글을 중간 글로 만들지 않는다

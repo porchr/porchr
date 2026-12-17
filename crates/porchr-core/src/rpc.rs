@@ -95,6 +95,40 @@ fn to_value<T: Serialize>(v: T) -> Result<Value, Fault> {
     serde_json::to_value(v).map_err(Fault::internal)
 }
 
+/// 세션 밖 알림 한 줄
+fn change_line(change: SessionChange) -> String {
+    match change {
+        SessionChange::Updated(info) => notification(notify::SESSIONS_CHANGED, &info),
+        SessionChange::Removed { session_id, trash } => notification(notify::SESSIONS_REMOVED, &SessionRemoved { session_id, trash_path: trash }),
+        SessionChange::DeleteFailed(failed) => notification(notify::SESSIONS_DELETE_FAILED, &failed),
+        SessionChange::Setup(info) => notification(notify::SETUP_CHANGED, &info),
+        SessionChange::Canvas(w) => notification(notify::CANVAS_WRITTEN, &w),
+        SessionChange::Flow(info) => notification(notify::FLOWS_CHANGED, &info),
+        SessionChange::FlowRemoved(flow_id) => notification(notify::FLOWS_REMOVED, &porchr_proto::rpc::FlowRemoved { flow_id }),
+        SessionChange::Folders(order) => notification(notify::FOLDERS_CHANGED, &order),
+        SessionChange::Usage(usage) => notification(notify::USAGE_CHANGED, &usage),
+        SessionChange::Agents(status) => notification(notify::AGENTS_CHANGED, &status),
+        SessionChange::Pinned(pinned) => notification(notify::PINNED_CHANGED, &pinned),
+    }
+}
+
+/// 세션 밖 알림(세션 목록·흐름·폴더 차례·사용량 …의 바뀜)을 연결 하나에 넘긴다. 연결의 보낼 줄(`tx`)이 차 있는 동안 버스(`changes_tx`)에서
+/// 뒤처지면 버스가 오래된 것부터 버린다: seq가 없어 메울 수 없으니 버린 자리에 `changes.missed`를 하나 보내 받는 쪽이 목록을 다시 읽게 한다
+fn spawn_changes(mut crx: broadcast::Receiver<SessionChange>, tx: mpsc::Sender<String>) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let line = match crx.recv().await {
+                Ok(change) => change_line(change),
+                Err(RecvError::Lagged(missed)) => notification(notify::CHANGES_MISSED, &porchr_proto::rpc::ChangesMissed { missed }),
+                Err(RecvError::Closed) => break,
+            };
+            if tx.send(line).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
 async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
     let (rd, mut wr) = stream.into_split();
     let (tx, mut rx) = mpsc::channel::<String>(1024);
@@ -107,36 +141,7 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
         }
     });
     // 세션 목록이 바뀌면 모든 연결에 알린다
-    let changes = {
-        let tx = tx.clone();
-        let mut crx = hub.changes_tx.subscribe();
-        tokio::spawn(async move {
-            loop {
-                match crx.recv().await {
-                    Ok(change) => {
-                        let line = match change {
-                            SessionChange::Updated(info) => notification(notify::SESSIONS_CHANGED, &info),
-                            SessionChange::Removed { session_id, trash } => notification(notify::SESSIONS_REMOVED, &SessionRemoved { session_id, trash_path: trash }),
-                            SessionChange::DeleteFailed(failed) => notification(notify::SESSIONS_DELETE_FAILED, &failed),
-                            SessionChange::Setup(info) => notification(notify::SETUP_CHANGED, &info),
-                            SessionChange::Canvas(w) => notification(notify::CANVAS_WRITTEN, &w),
-                            SessionChange::Flow(info) => notification(notify::FLOWS_CHANGED, &info),
-                            SessionChange::FlowRemoved(flow_id) => notification(notify::FLOWS_REMOVED, &porchr_proto::rpc::FlowRemoved { flow_id }),
-                            SessionChange::Folders(order) => notification(notify::FOLDERS_CHANGED, &order),
-                            SessionChange::Usage(usage) => notification(notify::USAGE_CHANGED, &usage),
-                            SessionChange::Agents(status) => notification(notify::AGENTS_CHANGED, &status),
-                            SessionChange::Pinned(pinned) => notification(notify::PINNED_CHANGED, &pinned),
-                        };
-                        if tx.send(line).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(RecvError::Lagged(_)) => continue,
-                    Err(RecvError::Closed) => break,
-                }
-            }
-        })
-    };
+    let changes = spawn_changes(hub.changes_tx.subscribe(), tx.clone());
     let mut subs: HashMap<String, JoinHandle<()>> = HashMap::new();
     // 이 연결이 hello에서 알린 이름. 이 연결로 온 입력(질문, 답, 멈추기)은 원본에 by: user, client: 이 이름
     let mut client: Option<String> = None;
@@ -661,6 +666,41 @@ mod tests {
         }
         assert_eq!(methods.len() as u64, s.last_seq());
         assert!(methods.iter().all(|m| m == "event"), "낡은 값은 보내지 않는다: {methods:?}");
+        fwd.abort();
+    }
+
+    /// 세션 밖 알림은 seq가 없다: 연결이 읽지 않는 동안 버스에서 뒤처져 버려진 몫 자리에 `changes.missed`(버린 수)를 하나 보내고, 남은 것은
+    /// 그 뒤에 이어서 간다. 다시 뒤처지면 다시 보낸다. 뒤처지지 않으면 보내지 않는다
+    #[tokio::test]
+    async fn lagging_connections_are_told_to_read_the_lists_again() {
+        let folders = |n: usize| SessionChange::Folders(porchr_proto::rpc::FolderOrder { folders: vec![format!("/f{n}")] });
+        let got = |l: &Value| match l["method"].as_str() {
+            Some(notify::CHANGES_MISSED) => format!("missed:{}", l["params"]["missed"]),
+            Some(notify::FOLDERS_CHANGED) => l["params"]["folders"][0].as_str().unwrap_or_default().to_string(),
+            _ => l.to_string(),
+        };
+        let (btx, _) = broadcast::channel(4);
+        let (tx, mut rx) = mpsc::channel(64);
+        let fwd = spawn_changes(btx.subscribe(), tx);
+        // 넘기는 일이 버스를 읽기 전에 열 개: 앞 여섯을 버스가 버렸다
+        for n in 0..10 {
+            btx.send(folders(n)).unwrap();
+        }
+        let mut seen = vec![];
+        while let Some(l) = next_line(&mut rx).await {
+            seen.push(got(&l));
+        }
+        assert_eq!(seen, ["missed:6", "/f6", "/f7", "/f8", "/f9"]);
+        btx.send(folders(10)).unwrap();
+        assert_eq!(next_line(&mut rx).await.map(|l| got(&l)).as_deref(), Some("/f10"), "뒤처지지 않으면 그대로");
+        for n in 11..17 {
+            btx.send(folders(n)).unwrap();
+        }
+        let mut seen = vec![];
+        while let Some(l) = next_line(&mut rx).await {
+            seen.push(got(&l));
+        }
+        assert_eq!(seen, ["missed:2", "/f13", "/f14", "/f15", "/f16"], "다시 뒤처지면 다시");
         fwd.abort();
     }
 

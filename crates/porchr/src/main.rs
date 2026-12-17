@@ -1088,9 +1088,11 @@ impl DeleteEnds {
         self.0.get(id).cloned()
     }
 
-    fn note(&mut self, n: porchr_proto::rpc::Notification) {
+    /// 알림 하나를 읽는다. 목록을 바로 다시 봐야 하면(이 연결이 알림을 받지 못했다: `changes.missed`, 그 사이 끝이 빠졌을 수 있다) true
+    fn note(&mut self, n: porchr_proto::rpc::Notification) -> bool {
         use porchr_proto::rpc::{notify, SessionDeleteFailed, SessionRemoved};
         match n.method.as_str() {
+            notify::CHANGES_MISSED => return true,
             notify::SESSIONS_REMOVED => {
                 if let Ok(r) = serde_json::from_value::<SessionRemoved>(n.params) {
                     self.0.insert(r.session_id, Ok(r.trash_path));
@@ -1103,37 +1105,41 @@ impl DeleteEnds {
             }
             _ => {}
         }
+        false
     }
 
-    /// 이 세션의 끝을 기다린다. 알림이 한동안 없으면 목록을 본다: 없으면 다 지웠고, 있는데 지우는 중이 아니면 못 지웠다
+    /// 이 세션의 끝을 기다린다. 알림이 한동안 없거나 이 연결이 알림을 받지 못했으면(`changes.missed`) 목록을 본다: 없으면 다 지웠고, 있는데
+    /// 지우는 중이 아니면 못 지웠다
     async fn wait(&mut self, c: &mut Client, id: &str) -> Result<DeleteEnd> {
         loop {
             if let Some(end) = self.end(id) {
                 return Ok(end);
             }
-            match tokio::time::timeout(RM_CHECK_EVERY, c.next_notification()).await {
+            let look = match tokio::time::timeout(RM_CHECK_EVERY, c.next_notification()).await {
                 Ok(Ok(Some(n))) => self.note(n),
                 Ok(Ok(None)) => bail!("{}", t!("cli.rm.core_gone", session = id)),
                 Ok(Err(e)) => return Err(e),
-                Err(_) => {
-                    let list: Vec<SessionInfo> = c.call_as(method::SESSION_LIST, json!({})).await?;
-                    // 목록을 묻는 사이 온 알림이 먼저다 (옮긴 곳·까닭이 있다)
-                    while let Ok(Ok(Some(n))) = tokio::time::timeout(Duration::ZERO, c.next_notification()).await {
-                        self.note(n);
-                    }
-                    if self.end(id).is_some() {
-                        continue;
-                    }
-                    match list.iter().find(|i| i.session_id == id) {
-                        None => {
-                            self.0.insert(id.to_string(), Ok(None));
-                        }
-                        Some(i) if !i.deleting => {
-                            self.0.insert(id.to_string(), Err((porchr_proto::rpc::code::INTERNAL, t!("cli.rm.not_deleted").into_owned())));
-                        }
-                        Some(_) => {}
-                    }
+                Err(_) => true,
+            };
+            if !look {
+                continue;
+            }
+            let list: Vec<SessionInfo> = c.call_as(method::SESSION_LIST, json!({})).await?;
+            // 목록을 묻는 사이 온 알림이 먼저다 (옮긴 곳·까닭이 있다)
+            while let Ok(Ok(Some(n))) = tokio::time::timeout(Duration::ZERO, c.next_notification()).await {
+                self.note(n);
+            }
+            if self.end(id).is_some() {
+                continue;
+            }
+            match list.iter().find(|i| i.session_id == id) {
+                None => {
+                    self.0.insert(id.to_string(), Ok(None));
                 }
+                Some(i) if !i.deleting => {
+                    self.0.insert(id.to_string(), Err((porchr_proto::rpc::code::INTERNAL, t!("cli.rm.not_deleted").into_owned())));
+                }
+                Some(_) => {}
             }
         }
     }
@@ -2052,16 +2058,18 @@ mod ls_tests {
         assert_eq!(t!("cli.ls.deleting", locale = "en"), "deleting");
     }
 
-    /// `porchr rm`이 기다리는 끝: sessions.removed(옮긴 곳, 옛 코어는 없다)·sessions.delete_failed(코드·까닭)
+    /// `porchr rm`이 기다리는 끝: sessions.removed(옮긴 곳, 옛 코어는 없다)·sessions.delete_failed(코드·까닭), changes.missed면 목록을 바로 본다
     #[test]
     fn rm_reads_the_end_of_each_deletion() {
         use porchr_proto::rpc::{notify, Notification};
         let n = |method: &str, params: serde_json::Value| Notification { jsonrpc: "2.0".into(), method: method.into(), params };
         let mut ends = super::DeleteEnds::default();
-        ends.note(n(notify::SESSIONS_REMOVED, serde_json::json!({"sessionId": "a", "trashPath": "/t/a"})));
+        assert!(!ends.note(n(notify::SESSIONS_REMOVED, serde_json::json!({"sessionId": "a", "trashPath": "/t/a"}))));
         ends.note(n(notify::SESSIONS_REMOVED, serde_json::json!({"sessionId": "old"})));
         ends.note(n(notify::SESSIONS_DELETE_FAILED, serde_json::json!({"sessionId": "b", "code": 1015, "message": "못 옮겼다"})));
-        ends.note(n(notify::SESSIONS_CHANGED, serde_json::json!({"sessionId": "c"})));
+        assert!(!ends.note(n(notify::SESSIONS_CHANGED, serde_json::json!({"sessionId": "c"}))));
+        // 이 연결이 알림을 받지 못했다: 끝이 빠졌을 수 있어 목록을 바로 본다
+        assert!(ends.note(n(notify::CHANGES_MISSED, serde_json::json!({"missed": 3}))));
         assert_eq!(ends.end("a"), Some(Ok(Some("/t/a".into()))));
         assert_eq!(ends.end("old"), Some(Ok(None)), "옛 코어는 옮긴 곳을 보내지 않는다 (답의 옮길 곳을 쓴다)");
         assert_eq!(ends.end("b"), Some(Err((1015, "못 옮겼다".into()))));

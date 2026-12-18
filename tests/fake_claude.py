@@ -52,7 +52,9 @@
 - PORCHR_FAKE_PROMPT_LOG: 받은 user 메시지를 `{"cwd": 폴더 이름, "text": 글}`로 남긴다 (porchr가 전한 글 그대로인지). 그림이 든 질문
   (`content`가 [글 블록, base64 `image` 블록 …] 배열)은 글 블록을 이은 것이 `text`, 그림 블록마다 `{"mediaType", "sha256": 푼 바이트의 sha256}`이 `images`
 - PORCHR_FAKE_MCP_LOG: MCP 서버의 도구 목록(`{"cwd", "tools"}`)과 도구 결과(`{"cwd", "name", "text", "isError"}`)를 남긴다
-- `--replay-user-messages`로 띄우면 진짜처럼(Claude Code 2.1.322) 받은 user 메시지를 턴 맨 앞에 `isReplay: true`로 되돌리고,
+- `--replay-user-messages`로 띄우면 진짜처럼(Claude Code 2.1.322) 받은 user 메시지를 턴 맨 앞에 `isReplay: true`로 되돌리고
+  (녹화의 턴에 보낸 글의 되돌림 줄이 있으면 맨 앞이 아니라 그 자리에서: 이어 띄운 claude가 받은 글보다 먼저 멈춘 작업 알림을 처리한
+  녹화 `resume_stopped_task.jsonl`, porchr#80),
   권한·질문의 답(control_response)도 그대로 되돌린다. 로컬 명령(`/effort`, `/clear`)은 되돌리지 않는다.
   PORCHR_FAKE_REPLAY_REENCODE면 그림 블록은 진짜가 큰 그림을 줄여 되돌리듯 다른 형식·데이터(`image/jpeg`, 작은 JPEG 머리)로 바꿔 되돌린다
   (Claude Code 2.1.332: 7.2 MB PNG를 0.6 MB JPEG로)
@@ -151,8 +153,12 @@ def log_start():
             f.write(json.dumps(leaked) + "\n")
 
 
+# 녹화의 턴에서 보낸 글의 되돌림 줄 자리 (그 자리에서 받은 글을 되돌린다)
+ECHO_HERE = {"__echo__": True}
+
+
 def load_turns(path):
-    turns, cur = [], None
+    turns, cur, sent = [], None, None
     with open(path, encoding="utf-8") as f:
         for line in f:
             r = json.loads(line)
@@ -160,8 +166,11 @@ def load_turns(path):
             if r.get("dir") == "in" and m.get("type") == "user":
                 cur = []
                 turns.append(cur)
+                sent = (m.get("message") or {}).get("content")
             elif r.get("dir") == "out" and cur is not None:
-                cur.append(m)
+                own = (m.get("type") == "user" and m.get("isReplay") and (m.get("origin") or {}).get("kind") != "peer"
+                       and (m.get("message") or {}).get("content") == sent)
+                cur.append(ECHO_HERE if own else m)
     return turns
 
 
@@ -879,8 +888,8 @@ def interrupted(m, pending_request_id=None):
          "terminal_reason": "aborted_streaming", "errors": ["가짜 claude: 중단됨"]})
 
 
-def play(turn):
-    """한 턴을 낸다. 끝까지 냈으면 True, stdin이 닫혔으면 False"""
+def play(turn, sent=None):
+    """한 턴을 낸다. 끝까지 냈으면 True, stdin이 닫혔으면 False. `sent`: 이 턴을 연 user 메시지 (녹화의 되돌림 자리에서 되돌린다)"""
     for msg in turn:
         # 사용률은 녹화의 값이 아니라 usage_event로 (result 바로 앞)
         if msg.get("type") == "rate_limit_event":
@@ -897,6 +906,11 @@ def play(turn):
                 return True
             # 턴 도중의 제어 요청에도 답한다 (진짜처럼)
             control(m)
+        if msg is ECHO_HERE:
+            if sent is not None:
+                echo_user(sent)
+            time.sleep(DELAY)
+            continue
         if msg.get("type") == "result":
             out(usage_event())
         out(answering(msg))
@@ -1307,13 +1321,14 @@ def main():
                 out({"type": "result", "subtype": "error_during_execution", "is_error": True,
                      "result": "가짜 claude: 녹화에 턴이 더 없다"})
                 continue
-            echo_user(m)
+            if not any(x is ECHO_HERE for x in turns[k]):
+                echo_user(m)
             if k == 0:
                 mcp_calls(servers, k)
             if after_clear:
                 after_clear = False
                 mcp_calls(servers, 100 + k, "PORCHR_FAKE_MCP_CALLS_AFTER_CLEAR")
-            if not play(turns[k]):
+            if not play(turns[k], m):
                 return
             k += 1
             sug = os.environ.get("PORCHR_FAKE_SUGGESTION")

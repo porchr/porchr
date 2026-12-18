@@ -27,6 +27,7 @@
 | `control_usage.jsonl` | **Claude Code 2.1.327** (2026-11-19). 질문 전에 제어 요청 `get_context_usage {detail: "summary"}`와 `get_usage {skip_behaviors: true}`. **가렸다:** `get_context_usage` 답은 맨 위 값과 칸 셋만 남겼다(메모리 파일 경로·MCP 도구·스킬·격자는 이 컴퓨터의 것), `get_usage` 답은 쓴 비율·풀리는 때·나눔 비율을 바꿨다 (모양·칸 이름은 그대로) |
 | `background_tasks.jsonl` | 만든 녹화 (줄 모양은 Claude Code 2.1.319 기록에서 옮김): 첫 턴이 끝나도 백그라운드 작업 둘이 남고, 둘째 턴에서 끝난다 |
 | `peer_message.jsonl` | **Claude Code 2.1.322** (2026-11-12). 쉬던 세션이 다른 Claude 세션의 `SendMessage`로 스스로 턴을 연다. `--replay-user-messages`라 porchr가 보낸 질문과 받은 글이 user 줄(`isReplay`)로 되돌아온다. 흘려 받는 조각·훅·`init`·`rate_limit`은 뺐고 생각 블록의 서명은 비웠다 |
+| `resume_stopped_task.jsonl` | **Claude Code 2.1.335** (2026-12-17, porchr 코어의 `raw.jsonl`을 가린 것). 백그라운드 `sleep 60` 도중 닫은 세션을 이어 띄우고 보낸 글: claude가 그 글보다 먼저 멈춘 작업 알림(`task_notification` stopped)을 처리하고 빈 `result`(`origin` `task-notification`, `num_turns` 0)를 낸 뒤에야 그 글을 되돌리고(`isReplay`) 답한다. 흘려 받는 조각·훅·제어 줄·`rate_limit`은 뺐고 생각 블록의 서명은 비웠다. 도구 결과(셸 시작 경고가 섞였다)는 `pwd` 출력만 남겼다. 가짜 claude는 이 녹화의 되돌림 자리에서 받은 글을 되돌린다 |
 | `rewind.jsonl` | 손으로 만든 녹화 (줄 모양은 Claude Code 2.1.330을 따랐다): 턴마다 생각 30조각 뒤 글 30조각. 턴 도중 멈추기·되감기 시험 |
 
 2026-11-02 녹화는 Claude Code 2.1.316이고 (`allow_session_bash.jsonl`·`ask_two_questions.jsonl`은 porchr 코어의 `raw.jsonl`을 가린 것), 경로·계정·이메일을 가렸고, 스트리밍 도구 입력 조각(`input_json_delta`)은 비웠다 (완성된 입력은 `assistant` 메시지에 있다).

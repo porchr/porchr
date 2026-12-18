@@ -236,7 +236,7 @@ claude가 낸 것은 모두 이벤트가 되고 자르지 않는다: 도구 결�
 - **글로 보이지 않는 줄** (상태로만 쓰거나 다른 줄과 내용이 같다):
   - 상태: `system`의 `status`·`init`·`thinking_tokens`·`permission_check_status`·`task_started`·`task_updated`·`task_progress`·`background_tasks_changed`·`commands_changed`·`hook_started`·`vcs_state_changed`·`session_title_changed`, 글 없이 성공한 `hook_response`, 그리고 `tool_progress`·`rate_limit_event`·`conversation_reset`·`command_lifecycle`. 일부는 머리줄(모델·권한 모드·백그라운드 작업), `rate_limit`, `available_commands_update`, 세션 이름, `session_cleared.trigger`가 된다
   - 같은 내용: `stream_event`의 틀(`message_start`·`message_delta`·`message_stop`·`content_block_start`·`content_block_stop`·`signature_delta`·`input_json_delta`: 도구 입력은 마지막 `tool_use`에 전부 온다. 그리고 빈 `text_delta`·`thinking_delta` 조각), 흘려 받은 `assistant` 메시지의 `text`·`thinking` 블록(이은 조각과 같다. 흘려 받지 않은 메시지는 블록을 낸다), 도구 결과 줄의 `tool_use_result`(Claude Code가 같은 결과를 다시 담은 것), porchr가 보낸 글의 되돌림(`--replay-user-messages`). 그림을 붙인 질문은 그림 바이트가 아니라 글과 그림 수로 맞댄다: Claude Code는 큰 그림을 줄여 다시 인코딩해 되돌린다 (2.1.332에서 7.2 MB PNG가 0.6 MB JPEG로). 되돌린 줄은 원본(`raw.jsonl`의 `out`)에 받은 그대로 남는다: Claude Code가 그림을 어떻게 바꿨는지는 거기서 본다
-  - 제어: `control_request`·`control_response`·`control_cancel_request`(권한·질문 창, 명령 목록, MCP 상태), `result`(`turn_ended`), `prompt_suggestion`(흐린 추천)
+  - 제어: `control_request`·`control_response`·`control_cancel_request`(권한·질문 창, 명령 목록, MCP 상태), `result`(`turn_ended`), `prompt_suggestion`(흐린 추천). 턴 끝이 아닌 `result` 하나: Claude Code가 스스로 연 턴(`origin.kind` `task-notification`·`peer`)이 모델을 부르지 않고(`num_turns` 0) porchr가 마지막으로 보낸 글의 되돌림보다 먼저 끝나면, 그것은 그 글보다 먼저 처리한 턴의 끝이지 그 글의 턴 끝이 아니다: porchr는 그 글의 답이 끝날 때까지 턴을 잇는다. 백그라운드 작업 중에 닫은 세션을 이어 띄우면 이렇게 된다: Claude Code가 작업이 멈췄다는 알림(`task_notification`으로 보인다)을 먼저 처리하고 그 뒤에 글을 받는다
 
 ## porchr가 읽는 Claude Code 파일
 

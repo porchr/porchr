@@ -4239,5 +4239,28 @@ pass "같은 세션 id가 목록에 있으면 되살리지 않는다, 앞부분�
 "$BIN" stop > /dev/null
 export PORCHR_SOCKET="$SOCKET_BEFORE_TR" PORCHR_STATE_DIR="$STATE_BEFORE_TR" PORCHR_CONFIG="$CONFIG_BEFORE_TR"
 
+# --- 보낸 글보다 먼저 끝난 스스로 연 턴 (porchr#80, Claude Code 2.1.335 녹화 resume_stopped_task.jsonl): 백그라운드 작업 중에 닫은
+# 세션을 이어 띄우고 보낸 글. claude는 그 글보다 먼저 멈춘 작업 알림을 처리하고 빈 result(origin task-notification, num_turns 0)를 낸
+# 뒤에야 그 글을 되돌리고 답한다. 그 빈 끝은 보낸 글의 턴 끝이 아니다: porchr prompt --wait는 답을 받고 돌아오고, 턴 끝은 하나, 세션 목록의
+# 턴은 사용자가 연 턴의 끝, 멈춘 작업 알림은 그대로 보인다
+unset PORCHR_FAKE_SCRIPT_DIR PORCHR_FAKE_PEER PORCHR_FAKE_LIMIT PORCHR_FAKE_MCP_CALLS
+export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/resume_stopped_task.jsonl"
+mkdir -p "$TMP/stopped-task"
+ST="$("$BIN" new --cwd "$TMP/stopped-task")"
+"$BIN" prompt "$ST" "Run exactly this with the Bash tool: cd sub && pwd . Then reply with only the printed path." --wait > "$TMP/st-wait.txt" \
+  || fail "보낸 글: $(cat "$TMP/st-wait.txt")"
+grep -q "^/work/sandbox/sub" "$TMP/st-wait.txt" || fail "porchr prompt --wait는 그 글의 답을 받고 돌아온다: $(cat "$TMP/st-wait.txt")"
+[ "$(turns_of "$ST")" = 1 ] || fail "턴 끝은 하나: $(events_kinds "$ST")"
+python3 -I - "$(events_kinds "$ST")" <<'PY' || fail "멈춘 작업 알림이 보이고 그 뒤에 답과 턴 끝: $(events_kinds "$ST")"
+import sys
+k = sys.argv[1].split()
+assert "agent_output" in k and "agent_message_chunk" in k, k
+assert k.index("agent_output") < k.index("agent_message_chunk") < k.index("turn_ended"), k
+PY
+"$BIN" events "$ST" | grep '"kind":"agent_output"' | grep -q "didn't finish before the previous session ended" || fail "알림 글 그대로"
+[ "$(turn_of "$ST")" = "user - end_turn" ] || fail "세션 목록의 턴은 사용자가 연 턴의 끝: $(turn_of "$ST")"
+"$BIN" stop > /dev/null
+pass "보낸 글보다 먼저 끝난 스스로 연 턴(멈춘 작업 알림의 빈 result)은 그 글의 턴 끝이 아니다: prompt --wait는 답까지, 턴 끝 하나, 알림은 보인다"
+
 E2E_PASSED=1
 echo "PASS"

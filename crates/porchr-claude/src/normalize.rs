@@ -32,6 +32,9 @@ pub struct Sent {
     /// 마지막으로 보낸 글과 그 되돌림의 uuid (porchr#27: `rewind_conversation`의 대상, 그 uuid가 Claude Code 대화의 그 사용자 글이다).
     /// 그 글의 되돌림을 보았을 때만 있다. 다른 글을 보내면 지운다 (그 글의 되돌림을 아직 못 봤는데 앞 글을 되감지 않게)
     pub last_echo: Option<(String, String)>,
+    /// 마지막으로 보낸 글을 Claude Code가 아직 처리하기 시작하지 않았다: 보낼 때 켜고, 그 글의 되돌림이나 그 글의 차례일 수 있는 턴 끝
+    /// (스스로 연 턴이 그 글보다 먼저 끝난 것이 아닌 `result`. 되돌림이 없는 로컬 명령은 이것)을 보면 끈다 (porchr#80)
+    pub awaiting_echo: bool,
 }
 
 /// 기억하는 보낸 글 수 (되돌림이 없는 로컬 명령의 글은 뒤 글의 되돌림이 올 때 같이 빠진다)
@@ -79,6 +82,7 @@ pub fn note_sent_content(sent: &SentPrompts, content: &Value) {
     let Some(key) = EchoKey::of(content) else { return };
     let mut s = sent.lock().unwrap();
     s.last_echo = None;
+    s.awaiting_echo = true;
     s.queue.push_back(key);
     while s.queue.len() > SENT_KEEP {
         s.queue.pop_front();
@@ -590,6 +594,7 @@ impl ClaudeNormalizer {
                 if s.queue.is_empty() {
                     // 되감기는 글로 찾는다: 그림을 붙인 질문도 그 글 블록
                     s.last_echo = str_of(v, "uuid").map(|u| (key.text().to_string(), u.to_string()));
+                    s.awaiting_echo = false;
                 }
                 true
             }
@@ -778,7 +783,11 @@ impl ClaudeNormalizer {
                 self.reset_trigger = str_of(v, "trigger").map(String::from);
                 vec![]
             }
+            // Claude Code가 보낸 글보다 먼저 처리한 스스로 연 턴의 빈 끝: 그 글의 턴 끝이 아니다 (상태로만, 원본에는 남는다)
+            (Some("result"), _) if self.self_turn_before_prompt(v) => vec![],
             (Some("result"), _) => {
+                // 보낸 글의 턴이 끝났거나(그 글의 차례), 되돌림이 없는 로컬 명령이 끝났다
+                self.sent.lock().unwrap().awaiting_echo = false;
                 let trigger = self.reset_trigger.take();
                 // 사용량 한도로 끝난 턴: 본 에이전트가 한도 오류로 멈췄거나, 결과가 그렇다고 하면 그 턴에 본 rejected
                 let rejected = self.rejected.take();
@@ -806,6 +815,19 @@ impl ClaudeNormalizer {
             // 그 밖은 is_listed가 정한다 (목록에 없으면 on_out이 agent_output으로 낸다)
             _ => vec![],
         }
+    }
+
+    /// Claude Code가 스스로 연 턴(백그라운드 작업 알림·다른 Claude 세션의 글: `result.origin.kind`)이 모델을 부르지 않고(`num_turns` 0)
+    /// 끝났는데, porchr가 마지막으로 보낸 글을 아직 처리하기 시작하지 않았나 (porchr#80). 백그라운드 작업 중에 닫은 세션을 이어 띄우면
+    /// Claude Code(2.1.335)는 받은 글보다 먼저 멈춘 작업의 알림(`task_notification` stopped)을 처리하고 빈 `result`(`origin`
+    /// `task-notification`)를 낸 뒤에야 그 글을 되돌리고 처리한다: 그 끝을 보낸 글의 턴 끝으로 받으면 그 턴이 답 없이 끝난다.
+    /// 오류로 끝났거나 porchr가 턴을 멈췄으면 늘 턴 끝이다
+    fn self_turn_before_prompt(&self, v: &Value) -> bool {
+        matches!(str_of(&v["origin"], "kind"), Some("task-notification" | "peer"))
+            && v["num_turns"].as_u64() == Some(0)
+            && v["is_error"].as_bool() != Some(true)
+            && !self.interrupt_sent.load(Ordering::SeqCst)
+            && self.sent.lock().unwrap().awaiting_echo
     }
 
     fn control_request(&self, v: &Value) -> Vec<Out> {
@@ -2854,6 +2876,50 @@ mod tests {
         out
     }
 
+    /// porchr#80 녹화 (Claude Code 2.1.335): 백그라운드 작업 중에 닫은 세션을 이어 띄우고 보낸 글. claude가 그 글보다 먼저 멈춘 작업
+    /// 알림을 처리하고 낸 빈 `result`(`origin` task-notification, `num_turns` 0)는 그 글의 턴 끝이 아니다: 턴 끝은 그 글의 답 뒤 하나.
+    /// 작업 알림은 그대로 보인다
+    #[test]
+    fn a_self_turn_ending_before_the_sent_prompt_is_not_its_turn_end() {
+        let evs_owned = run("resume_stopped_task");
+        let evs = events(&evs_owned);
+        assert_eq!(stop_reasons(&evs), ["end_turn"], "턴 끝은 하나");
+        assert_eq!(turn_texts(&evs), ["/work/sandbox/sub"], "그 턴에 보낸 글의 답");
+        assert!(evs.iter().any(|e| matches!(e, B::AgentOutput(a) if a.kind == AgentOutputKind::TaskNotification)), "멈춘 작업 알림은 보인다");
+        // 보낸 글이 없으면(쉬는 세션) 스스로 연 턴의 빈 끝도 턴 끝이다 (그 턴을 닫는다)
+        let empty = json!({"type": "result", "subtype": "success", "is_error": false, "num_turns": 0, "result": "", "stop_reason": null, "origin": {"kind": "task-notification"}});
+        let mut n = norm();
+        assert_eq!(stop_reasons(&one(&mut n, empty.clone()).iter().collect::<Vec<_>>()), ["end_turn"], "보낸 글이 없다");
+        // 보낸 글의 되돌림을 본 뒤면 턴 끝이다
+        let echo = |text: &str| json!({"type": "user", "message": {"role": "user", "content": text}, "session_id": "s", "parent_tool_use_id": null, "uuid": "e1", "isReplay": true});
+        note_sent(&n.sent, "질문");
+        assert!(one(&mut n, empty.clone()).is_empty(), "되돌림 전: 턴 끝이 아니다 (상태로만)");
+        assert!(one(&mut n, echo("질문")).is_empty(), "porchr가 보낸 글의 되돌림");
+        assert_eq!(stop_reasons(&one(&mut n, empty.clone()).iter().collect::<Vec<_>>()), ["end_turn"], "되돌림 뒤");
+        // 되돌림이 없는 로컬 명령: 그 앞의 빈 끝은 건너뛰고, 명령의 끝(`origin` 없음)이 턴 끝이다. 그 뒤의 빈 끝은 턴 끝
+        note_sent(&n.sent, "/context");
+        assert!(one(&mut n, empty.clone()).is_empty());
+        let local = json!({"type": "result", "subtype": "success", "is_error": false, "num_turns": 0, "result": "## Context Usage"});
+        assert_eq!(stop_reasons(&one(&mut n, local).iter().collect::<Vec<_>>()), ["end_turn"]);
+        assert_eq!(stop_reasons(&one(&mut n, empty.clone()).iter().collect::<Vec<_>>()), ["end_turn"], "명령이 끝난 뒤");
+        // 모델을 부른 스스로 연 턴, 오류, 사용자의 글로 연 턴(`origin` 없음), porchr가 멈춘 턴은 늘 턴 끝
+        let mut called = empty.clone();
+        called["num_turns"] = json!(1);
+        let mut failed = empty.clone();
+        failed["is_error"] = json!(true);
+        let mut own = empty.clone();
+        own.as_object_mut().unwrap().remove("origin");
+        for v in [called, failed, own] {
+            note_sent(&n.sent, "또 질문");
+            assert_eq!(one(&mut n, v.clone()).iter().filter(|e| matches!(e, B::TurnEnded(_))).count(), 1, "{v}");
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut n = ClaudeNormalizer::new(PathBuf::from("/w"), flag.clone());
+        note_sent(&n.sent, "질문");
+        flag.store(true, Ordering::SeqCst);
+        assert_eq!(one(&mut n, empty).iter().filter(|e| matches!(e, B::TurnEnded(_))).count(), 1, "멈춘 턴");
+    }
+
     #[test]
     fn background_task_lists_from_recordings() {
         let task = |id: &str, tool: Option<&str>, progress: bool| (id.to_string(), tool.map(String::from), progress);
@@ -3208,6 +3274,8 @@ mod tests {
         ("permission_host_only", &[4153, 1948]),
         ("permission_stdio", &[2592, 1223]),
         ("resume", &[20]),
+        // 흘려 받은 조각을 뺀 녹음. 이 셈은 보낸 글을 따라가지 않아 스스로 연 턴의 빈 끝도 턴 끝으로 센다
+        ("resume_stopped_task", &[0, 0]),
         ("rewind", &[7731, 7731, 7731, 7731, 7731, 7731, 7731, 7731]),
         ("slash_commands", &[16, 0, 0]),
         ("subagent_image", &[5200]),

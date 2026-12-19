@@ -11,13 +11,13 @@
 #   그래서 porchr만 올려도 porchr-ui를 lock 파일만 고친 새 판으로 같이 태그한다 (`cargo build --locked`가 멈춘다).
 #   git 태그 의존으로 바꾸면 따로 올릴 수 있다
 #
-# 첫 줄은 0.1.0 때 더한다. 모양:
-#
-# [[release]]
-# porchr = "0.1.0"
-# porchr_ui = "0.1.0"
-# porchr_nvim = "0.1.0"
-# porchr_code = "0.1.0"
-# protocol = 1
-# plugin_api = 3
-# claude_code = "2.1.326"
+# 줄의 모양은 아래 첫 줄(0.1.0)과 같다. 새 릴리스는 그 위에 더한다
+
+[[release]]
+porchr = "0.1.0"
+porchr_ui = "0.1.0"
+porchr_nvim = "0.1.0"
+porchr_code = "0.1.0"
+protocol = 2
+plugin_api = 3
+claude_code = "2.1.335"

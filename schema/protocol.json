@@ -570,7 +570,7 @@
             "kind",
             "payload"
           ],
-          "description": "porchr가 에이전트 CLI를 띄우며 더한 것: 인자, 뺀 환경 변수 이름, MCP 서버와 안내 글.\n띄울 때마다 남긴다. porchr-ui는 대화에 그리지 않는다 (사용자는 기록과 코어 README로 확인한다)"
+          "description": "porchr가 에이전트 CLI를 띄우며 더한 것: 인자, 뺀 환경 변수 이름, MCP 서버와 안내 글.\n띄울 때마다 남긴다. porchr-ui는 대화에 그리지 않는다 (사용자는 기록과 코어 docs/guide.ko.md로 확인한다)"
         },
         {
           "type": "object",
@@ -604,7 +604,7 @@
             "kind",
             "payload"
           ],
-          "description": "다른 porchr 세션이 보낸 글이 이 세션에 닿았다 (세션 우편함). 그 글로 턴을 시작할 때 턴 맨 앞에 글마다 하나\n(쌓인 글은 한 턴에 묶는다). 에이전트에는 porchr가 붙인 틀과 같이 간다 (틀은 README \"porchr가 claude에 더하는 것\", 보낸 줄은 원본에)"
+          "description": "다른 porchr 세션이 보낸 글이 이 세션에 닿았다 (세션 우편함). 그 글로 턴을 시작할 때 턴 맨 앞에 글마다 하나\n(쌓인 글은 한 턴에 묶는다). 에이전트에는 porchr가 붙인 틀과 같이 간다 (틀은 docs/guide.ko.md \"porchr가 claude에 더하는 것\", 보낸 줄은 원본에)"
         },
         {
           "type": "object",

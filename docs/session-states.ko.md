@@ -64,7 +64,7 @@ stateDiagram-v2
 상태 칸에는 없지만 상태와 같이 보는 것들이다.
 
 - **지우는 중** (`SessionInfo.deleting`): 지우기를 받은 세션이다. 상태는 그대로 두고 질문·보내기·이어받기·fork·권한 모드 바꾸기·sub 띄우기를 받지 않는다 (`SESSION_DELETING`). 지우기가 끝나면 목록에서 빠지고(`sessions.removed`), 지우지 못하면 표시가 풀린다(`sessions.delete_failed`)
-- **백그라운드 작업이 남은 쉼:** 턴은 끝났지만 에이전트가 돌린 백그라운드 작업(백그라운드 명령, 서브에이전트)이 아직 돈다. 상태는 쉼이고, 작업 목록은 `session_state` 이벤트의 `backgroundTasks`에 있다. 작업이 끝나면 에이전트가 스스로 턴을 열 수 있다 (쉼 → 도는 중). 이 쉼을 따로 보이는 것은 [#56](https://github.com/cocozzang/porchr/issues/56)
+- **백그라운드 작업이 남은 쉼:** 턴은 끝났지만 에이전트가 돌린 백그라운드 작업(백그라운드 명령, 서브에이전트)이 아직 돈다. 상태는 쉼이고, 작업 목록은 `session_state` 이벤트의 `backgroundTasks`에 있다. 작업이 끝나면 에이전트가 스스로 턴을 열 수 있다 (쉼 → 도는 중). 이 쉼을 따로 보이는 것은 [#56](https://github.com/porchr/porchr/issues/56)
 - **흐름의 단계:** 세션이 흐름의 몇째 단계인지(`SessionInfo.flowId`·`flowStep`)는 상태와 따로다. 넘기기를 기다리는 동안 세션은 답 대기다
 
 ## 표를 바꿀 때

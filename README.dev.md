@@ -1,6 +1,6 @@
 # 개발 안내 (porchr 코어)
 
-> 사용자·플러그인 제작자가 기대는 동작·설정·저장 형식은 [README.ko.md](README.ko.md)와 [docs/config.ko.md](docs/config.ko.md)에 있다. 여기는 코드 안내다
+> 사용자·플러그인 제작자가 기대는 동작·설정·저장 형식은 [docs/guide.ko.md](docs/guide.ko.md)와 [docs/config.ko.md](docs/config.ko.md)에 있다. 여기는 코드 안내다
 
 ## 저장소
 

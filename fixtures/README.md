@@ -36,7 +36,7 @@
 
 ## 녹음 전부 돌리기
 
-`porchr-claude`의 `every_recorded_line_is_an_event_or_listed`가 이 폴더의 녹화를 모두 돌려, claude가 낸 줄이 모두 이벤트가 되거나 예외 목록(`normalize.rs` `is_listed`, 코어 README "porchr가 claude 출력에서 손대는 것")에 드는지 본다. 흘려 받은 글·생각 조각을 이은 것이 최종 메시지의 블록과 같은지도 본다. 사용자 기록도 돌리려면:
+`porchr-claude`의 `every_recorded_line_is_an_event_or_listed`가 이 폴더의 녹화를 모두 돌려, claude가 낸 줄이 모두 이벤트가 되거나 예외 목록(`normalize.rs` `is_listed`, 코어 docs/guide.ko.md "porchr가 claude 출력에서 손대는 것")에 드는지 본다. 흘려 받은 글·생각 조각을 이은 것이 최종 메시지의 블록과 같은지도 본다. 사용자 기록도 돌리려면:
 
 ```
 PORCHR_TEST_SESSIONS_DIR=~/.local/state/porchr/sessions cargo test -p porchr-claude every_recorded_line -- --nocapture

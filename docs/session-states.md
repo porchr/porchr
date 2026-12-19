@@ -64,7 +64,7 @@ When the agent asks outside a turn, a turn is opened first. The gate porchr rais
 These are not in the state field but are read together with it.
 
 - **Deleting** (`SessionInfo.deleting`): the session was asked to be deleted. Its state stays as it is, and it takes no prompt, message, adopt, fork, permission mode change or sub spawn (`SESSION_DELETING`). When deletion finishes it leaves the list (`sessions.removed`); if it fails, the mark is cleared (`sessions.delete_failed`)
-- **Idle with background work left:** the turn ended but background tasks the agent started (background commands, subagents) are still running. The state is idle, and the task list is in `backgroundTasks` of the `session_state` event. When a task finishes, the agent may open a turn by itself (idle → running). Showing this idle apart is [#56](https://github.com/cocozzang/porchr/issues/56)
+- **Idle with background work left:** the turn ended but background tasks the agent started (background commands, subagents) are still running. The state is idle, and the task list is in `backgroundTasks` of the `session_state` event. When a task finishes, the agent may open a turn by itself (idle → running). Showing this idle apart is [#56](https://github.com/porchr/porchr/issues/56)
 - **A flow step:** which step of a flow a session is (`SessionInfo.flowId`, `flowStep`) is separate from its state. While a handoff waits for you, the session is awaiting
 
 ## When you change the table

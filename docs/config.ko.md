@@ -33,7 +33,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 | `logs/core.log` | 코어 기록. 코어가 찾은 설정 파일 문제도 여기에 적는다 |
 | `core.lock` | 도는 코어가 쥔다: 상태 폴더 하나에 코어 하나다. 같은 상태 폴더로, 또는 상태 폴더가 달라도 같은 소켓으로 띄운 둘째 코어는 뜨지 않는다 (소켓 옆에도 잠금 `core.sock.lock`이 있다). 따로 띄우려면 `PORCHR_STATE_DIR`·`PORCHR_SOCKET`을 둘 다 따로 둔다 |
 | `setup.json` | 처음 실행 답: 새 세션의 권한 모드, 조작 플러그인(이름만, porchr-ui가 읽는다). `porchr setup`이 둘을 보이고, `porchr setup --keymap <이름>`이 조작 플러그인을 남긴다 |
-| `trash/<id>/` | 지운 세션 (`porchr rm`, 세션 트리에서 지우기). 세션마다 폴더 하나 (같은 세션을 또 지웠으면 `<id>-<밀리초>`). `porchr trash`가 크기와 같이 보이고, `porchr trash restore <항목>`이 코어를 켠 채로 되살리고, `porchr trash empty <항목>`·`--all`이 아주 지운다 ([README](../README.ko.md#처음-써-보기)) |
+| `trash/<id>/` | 지운 세션 (`porchr rm`, 세션 트리에서 지우기). 세션마다 폴더 하나 (같은 세션을 또 지웠으면 `<id>-<밀리초>`). `porchr trash`가 크기와 같이 보이고, `porchr trash restore <항목>`이 코어를 켠 채로 되살리고, `porchr trash empty <항목>`·`--all`이 아주 지운다 ([안내서](guide.ko.md#처음-써-보기)) |
 | `index.sqlite` | 검색 색인. 지워도 된다: `porchr stop` 뒤 `porchr reindex`가 세션 기록에서 다시 만든다 |
 | `commands.json` | 에이전트·폴더마다 기억한 슬래시 명령 목록 (첫 질문 전 자동완성에 쓴다) |
 | `folder-order.json` | 세션 트리에서 옮긴 폴더 차례 (`porchr ls`도 같은 차례). 적히지 않은 폴더는 그 뒤에 이름순 |
@@ -98,11 +98,11 @@ Claude Code 세션의 설정이다.
 | `default_model` | 글 | 없음 | 새 세션의 모델. `claude --model`로 넘긴다. 값은 claude가 받는 이름 그대로다: 모델 목록(porchr-ui spec 창, `available_models` 이벤트)의 이름 (`opus`, `sonnet`, `haiku`, `claude-sonnet-4-6` …). 세션에서 고른 값과 `[[defaults]]` 항목이 먼저다. [모델·effort](#모델effort) 참고 |
 | `default_effort` | `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | 없음 | 새 세션의 effort. `claude --effort`로 넘긴다. 세션에서 고른 값과 `[[defaults]]` 항목이 먼저다. 다른 값이면 그 세션의 claude를 띄우지 않고 오류를 알린다. 모델이 받지 않는 단계는 claude가 낮추거나 무시한다 (porchr는 spec을 그대로 두고 다르다고 보인다). [모델·effort](#모델effort) 참고 |
 | `prompt_suggestions` | bool | `true` | `--prompt-suggestions true`를 넘긴다: 턴이 끝나면 claude가 다음 질문을 짐작하고, porchr-ui가 빈 입력창에 흐리게 보인다 (Tab으로 받는다). 같은 모델이 만들어서 사용량이 조금 더 든다. `false`면 끈다. 사용량 경고 구간 등에서는 Claude Code가 만들지 않는다 ([문제 해결](troubleshooting.ko.md#다음-질문-추천이-안-뜬다)) |
-| `pass_env` | 이름 목록 | `[]` | porchr가 빼는 환경 변수라도 claude에 넘길 이름. porchr는 claude의 환경에서 `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`을 뺀다. 코어를 띄운 곳의 변수가 물려 들어가지 않게, API 키가 구독 로그인을 대신하지 않게 하려는 것이다. 이름은 정확히 같아야 한다 (패턴은 안 된다). 다른 변수는 원래 넘어간다. 값은 코어의 환경에서 온다. `CLAUDE_CONFIG_DIR`를 넘기면 porchr가 읽는 Claude Code 기록 자리(이어받기 목록·이어 가기 전 확인)도 그 폴더가 된다 (넘기지 않으면 `~/.claude`, [README](../README.ko.md#porchr가-읽는-claude-code-파일)) |
+| `pass_env` | 이름 목록 | `[]` | porchr가 빼는 환경 변수라도 claude에 넘길 이름. porchr는 claude의 환경에서 `CLAUDE*`, `ANTHROPIC*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`을 뺀다. 코어를 띄운 곳의 변수가 물려 들어가지 않게, API 키가 구독 로그인을 대신하지 않게 하려는 것이다. 이름은 정확히 같아야 한다 (패턴은 안 된다). 다른 변수는 원래 넘어간다. 값은 코어의 환경에서 온다. `CLAUDE_CONFIG_DIR`를 넘기면 porchr가 읽는 Claude Code 기록 자리(이어받기 목록·이어 가기 전 확인)도 그 폴더가 된다 (넘기지 않으면 `~/.claude`, [안내서](guide.ko.md#porchr가-읽는-claude-code-파일)) |
 | `session_title` | bool | `true` | 세션의 첫 질문을 보내자마자 claude에 세션 제목을 한 번 물어(`generate_session_title`, 턴이 도는 동안, 1초쯤에 답한다) 세션 이름으로 쓴다 (답을 받지 못하면 다시, claude가 제목 없음으로 답하면(짧은 질문 등) 다음 질문의 글로 다시, 합쳐 3번까지). 작은 모델 호출 하나라 사용량이 조금 든다. Claude Code 자기 기록에도 그 제목이 남는다 (`ai-title`). 사용자가 정한 이름(`porchr rename`, porchr-ui)이 늘 이긴다. 슬래시 명령뿐인 질문은 건너뛰고 다음 질문의 글로 묻는다. 첫 질문 자체는 이름이 되지 않는다: `false`이거나 제목이 오지 않으면 이름이 없고 세션 id를 보인다. 파일을 읽지 못하면(설정 오류) 묻지 않는다 |
 | `auto_continue_at_usage_limit` | bool | Claude Code 설정 `autoContinueAtUsageLimit`, 그것도 없으면 `true` | 턴이 구독 사용량 한도(5시간 등)로 끝나면 한도가 풀리길 기다렸다가 1분 뒤 Claude Code 터미널이 그때 보내는 글로 이어 간다 (`claude -p`는 스스로 하지 않는다). 잇달아 3번까지(글을 보내거나 한도가 아닌 까닭으로 턴이 끝나면 다시 센다), 24시간 넘게 남은 한도는 기다리지 않는다, 다른 글이 먼저 가거나 턴 멈추기(`porchr cancel`, porchr-ui 턴 멈추기 키)·프로세스 닫기·코어 다시 띄우기로 기다리기가 끝난다. 이 키가 없으면 Claude Code 자기 설정을 Claude Code가 읽는 대로 따른다: 프로젝트·local 설정 파일의 `false`면 끄고, 그 밖에는 관리 설정 > `--settings` > 사용자 설정 차례다. `auto_continue` 이벤트로 남는다 |
 
-뺀 이름과 넘긴 이름(값은 남기지 않는다)은 claude를 띄울 때마다 그 세션의 `agent_launch` 이벤트에 남는다 (`porchr events <세션>`). porchr가 claude 입력에 더하는 것 전부는 코어 README의 [porchr가 claude에 더하는 것](../README.ko.md#porchr가-claude에-더하는-것)에 있다. 코어가 세션 없이 잠깐 띄우는 claude(판·로그인·모델 목록 확인, [세션 없이 띄우는 claude](../README.ko.md#세션-없이-띄우는-claude))도 같은 규칙이다: `pass_env`로 API 키나 `CLAUDE_CONFIG_DIR`를 넘기면 그 로그인과 모델 목록을 본다 (그 실행은 코어 기록에만 남는다).
+뺀 이름과 넘긴 이름(값은 남기지 않는다)은 claude를 띄울 때마다 그 세션의 `agent_launch` 이벤트에 남는다 (`porchr events <세션>`). porchr가 claude 입력에 더하는 것 전부는 코어 안내서의 [porchr가 claude에 더하는 것](guide.ko.md#porchr가-claude에-더하는-것)에 있다. 코어가 세션 없이 잠깐 띄우는 claude(판·로그인·모델 목록 확인, [세션 없이 띄우는 claude](guide.ko.md#세션-없이-띄우는-claude))도 같은 규칙이다: `pass_env`로 API 키나 `CLAUDE_CONFIG_DIR`를 넘기면 그 로그인과 모델 목록을 본다 (그 실행은 코어 기록에만 남는다).
 
 ### [[defaults]]
 
@@ -201,8 +201,8 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 | `theme` | 글 | (키가 없으면) `porchr.opt.theme`. porchr-code가 `"terminal"`로 놓는다 | 테마 이름. [테마](#테마) 참고 |
 | `icons` | 글 (아이콘 세트 이름) | (키가 없으면) `porchr.opt.icons`, 그것도 없으면 `"plain"` | `plain`은 porchr-ui에 있다. `nerd`(세션 상태, 트리 폴더, 도구, 블록 머리표, 상태 줄에 Nerd Font 글리프)는 porchr-code의 `theme` 플러그인이 가져온다. 글꼴은 터미널이 정한다. 어느 플러그인도 정하지 않은 세트 이름이면 알리고 `plain`으로 돈다 |
 | `transparent` | `true`, `false`, `"all"` | `false` | `true`: 테마의 바탕색(`Normal`의 bg)을 칠하지 않는다. 떠 있는 창·고른 줄·찾기 칠하기의 바탕은 그대로. `"all"`: 떠 있는 창의 바탕(`NormalFloat`의 bg)도 칠하지 않는다. 고른 줄·찾기 칠하기는 그대로 칠한다. 창의 불투명도는 터미널이 정한다 (Ghostty `background-opacity`): 터미널은 칠한 칸에 투명도를 주지 않아서 바탕을 칠하는 테마(catppuccin)에서는 비치지 않는다 |
-| `hyperlinks` | `"auto"`, `"always"`, `"never"` | `"auto"` | 대화 창 링크(링크 글과 보이는 주소, 표 안 링크, 글 속 맨 `http(s)://` 주소)를 터미널이 여는 OSC 8 하이퍼링크로 (Ghostty: porchr-ui가 마우스를 받는 동안(기본)은 Cmd+Shift+클릭, 마우스를 끄면 Cmd+클릭). porchr-ui가 누른 링크를 직접 여는 것(macOS Ghostty·Warp는 그냥 클릭, 그 밖은 Ctrl·Alt+클릭, `porchr.opt.mouselinks`, porchr-ui README "링크")과는 따로라 이 값과 상관없이 된다. `auto`: Claude Code가 하이퍼링크를 쓰는 터미널에서 켠다 (Ghostty·iTerm2·WezTerm·kitty·VS Code·Alacritty 등, tmux 3.4 이상 안). `FORCE_HYPERLINK=0`·`1`이 먼저. `true`·`false`는 `always`·`never`로 읽는다. tmux 안이면 바깥 터미널에 `hyperlinks` 기능이 있어야 한다 (tmux.conf `set -as terminal-features ',xterm-ghostty:hyperlinks'`, porchr-ui README "tmux에서") |
-| `images` | `"auto"`, `"always"`, `"never"` | `"auto"` | 플러그인이 `porchr.image`로 놓는 그림 (kitty graphics protocol). `auto`: tmux 밖이면 켤 때 터미널에 묻고, tmux 안이면 tmux에 `allow-passthrough`(`on`이나 `all`이어야 한다)와 바깥 터미널 이름을 읽어 바깥 터미널이 유니코드 자리 글자를 그리면(Ghostty 1.4.0 이상, kitty 0.28.0 이상) 그린다. `never`: 그리지 않는다 (그림 자리는 빈 상자). `true`·`false`는 `always`·`never`로 읽는다. tmux 안 글 아래 그림(배경)은 상대 놓기를 아는 바깥 터미널도 있어야 한다 (Ghostty 1.4.0 이상, kitty 0.31.0 이상, porchr-ui README "플러그인 그림"·"tmux에서") |
+| `hyperlinks` | `"auto"`, `"always"`, `"never"` | `"auto"` | 대화 창 링크(링크 글과 보이는 주소, 표 안 링크, 글 속 맨 `http(s)://` 주소)를 터미널이 여는 OSC 8 하이퍼링크로 (Ghostty: porchr-ui가 마우스를 받는 동안(기본)은 Cmd+Shift+클릭, 마우스를 끄면 Cmd+클릭). porchr-ui가 누른 링크를 직접 여는 것(macOS Ghostty·Warp는 그냥 클릭, 그 밖은 Ctrl·Alt+클릭, `porchr.opt.mouselinks`, porchr-ui 안내서 "링크")과는 따로라 이 값과 상관없이 된다. `auto`: Claude Code가 하이퍼링크를 쓰는 터미널에서 켠다 (Ghostty·iTerm2·WezTerm·kitty·VS Code·Alacritty 등, tmux 3.4 이상 안). `FORCE_HYPERLINK=0`·`1`이 먼저. `true`·`false`는 `always`·`never`로 읽는다. tmux 안이면 바깥 터미널에 `hyperlinks` 기능이 있어야 한다 (tmux.conf `set -as terminal-features ',xterm-ghostty:hyperlinks'`, porchr-ui 안내서 "tmux에서") |
+| `images` | `"auto"`, `"always"`, `"never"` | `"auto"` | 플러그인이 `porchr.image`로 놓는 그림 (kitty graphics protocol). `auto`: tmux 밖이면 켤 때 터미널에 묻고, tmux 안이면 tmux에 `allow-passthrough`(`on`이나 `all`이어야 한다)와 바깥 터미널 이름을 읽어 바깥 터미널이 유니코드 자리 글자를 그리면(Ghostty 1.4.0 이상, kitty 0.28.0 이상) 그린다. `never`: 그리지 않는다 (그림 자리는 빈 상자). `true`·`false`는 `always`·`never`로 읽는다. tmux 안 글 아래 그림(배경)은 상대 놓기를 아는 바깥 터미널도 있어야 한다 (Ghostty 1.4.0 이상, kitty 0.31.0 이상, porchr-ui 안내서 "플러그인 그림"·"tmux에서") |
 
 ### [ui.background]
 
@@ -227,7 +227,7 @@ input  = "none"
 
 ### [canvas]
 
-캔버스는 사용자가 시킬 때 에이전트가 프로젝트에 쓰는 Markdown 파일이다 (이슈 목록, 작업 계획, 대화 정리): main 세션 폴더의 `.porchr/canvas/<이름>.md`, 그 폴더의 세션이 모두 같이 본다 ([README](../README.ko.md#코어가-하는-것)). 에이전트가 자기 도구로 사용자의 권한 모드대로 쓰고, porchr는 쓰는 때와 자리만 알린다. porchr-ui는 캔버스를 읽기 전용으로 보이고 그 밖의 파일은 캔버스로 열지 않는다. 에이전트가 쓰면 알리거나 띄운다 (`porchr.opt.canvas_open`, [porchr.opt](#porchropt)). 코어가 claude 프로세스를 띄울 때 읽는다.
+캔버스는 사용자가 시킬 때 에이전트가 프로젝트에 쓰는 Markdown 파일이다 (이슈 목록, 작업 계획, 대화 정리): main 세션 폴더의 `.porchr/canvas/<이름>.md`, 그 폴더의 세션이 모두 같이 본다 ([안내서](guide.ko.md#코어가-하는-것)). 에이전트가 자기 도구로 사용자의 권한 모드대로 쓰고, porchr는 쓰는 때와 자리만 알린다. porchr-ui는 캔버스를 읽기 전용으로 보이고 그 밖의 파일은 캔버스로 열지 않는다. 에이전트가 쓰면 알리거나 띄운다 (`porchr.opt.canvas_open`, [porchr.opt](#porchropt)). 코어가 claude 프로세스를 띄울 때 읽는다.
 
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
@@ -273,7 +273,7 @@ prevent_idle_sleep = false
 
 ### [orchestration]
 
-세션 사이의 조율: sub 세션과 세션 우편함 ([README](../README.ko.md#코어가-하는-것)).
+세션 사이의 조율: sub 세션과 세션 우편함 ([안내서](guide.ko.md#코어가-하는-것)).
 
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
@@ -286,7 +286,7 @@ prevent_idle_sleep = false
 
 ### [flow]
 
-흐름: 단계를 새 맥락의 다음 main 세션으로 넘긴다 ([README](../README.ko.md#코어가-하는-것)).
+흐름: 단계를 새 맥락의 다음 main 세션으로 넘긴다 ([안내서](guide.ko.md#코어가-하는-것)).
 
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
@@ -329,7 +329,7 @@ prevent_idle_sleep = false
 - 처음 실행 창의 Esc는 아무것도 남기지 않는다. 답도 설정 파일 값도 없으면 다음에 켤 때 다시 묻고, 그동안은 claude 자기 설정이다. 켤 때의 조작 쪽 Esc는 이번만 건너뛴다: 조작은 처음 실행에만 물으니 권한 모드에 답하면 다시 묻지 않는다.
 - 창에는 모드가 셋이다. `acceptEdits`, `plan`, `dontAsk`는 설정 파일이나 세션 옵션으로 쓴다.
 - porchr가 넘긴 모드와 정한 곳(`session`, `config`, `setup`, 세션 안에서나 터미널에서 바꿨으면 `agent`)은 `agent_launch` 이벤트에 남는다. `porchr ls`는 세션마다 모드를 보인다 (`권한모드=`): porchr가 넘기는 모드, `띄울때정함`(claude를 처음 띄울 때 정한다), `CLI설정`(넘기지 않는다).
-- **bypass는 이름으로 고른다.** porchr는 claude를 늘 `--allow-dangerously-skip-permissions`로 띄운다 ([README](../README.ko.md#porchr가-claude에-더하는-것)). bypass를 켜는 것이 아니라, 어느 세션이든 언제든 `bypassPermissions`를 이름으로 골라 바꿀 수 있게 한다: porchr-ui 모델 창, `porchr mode <세션> bypassPermissions`, `porchr spec <세션> --permission-mode bypassPermissions`, `session.spec.set`. 이것이 없으면 Claude Code는 떠 있는 프로세스를 bypass로 바꾸기를 거절한다. 다음 권한 모드(porchr-ui Shift+Tab, 모드 없는 `porchr mode <세션>`)는 `bypassPermissions`를 건너뛴다 (세션에 정한 모드가 bypass면 남긴다): 누르는 즉시 claude에 가서 턴 중에도 바뀌니, auto로 가는 길에 bypass를 지나가면 그 사이 정말 bypass다 (그 사이 부른 도구는 묻지 않고 돌고, 그 사이 처음 뜬 sub는 bypass로 떠서 그대로 남는다). Claude Code 설정으로 bypass를 막은 환경(`permissions.disableBypassPermissionsMode`)은 그대로 막힌다.
+- **bypass는 이름으로 고른다.** porchr는 claude를 늘 `--allow-dangerously-skip-permissions`로 띄운다 ([안내서](guide.ko.md#porchr가-claude에-더하는-것)). bypass를 켜는 것이 아니라, 어느 세션이든 언제든 `bypassPermissions`를 이름으로 골라 바꿀 수 있게 한다: porchr-ui 모델 창, `porchr mode <세션> bypassPermissions`, `porchr spec <세션> --permission-mode bypassPermissions`, `session.spec.set`. 이것이 없으면 Claude Code는 떠 있는 프로세스를 bypass로 바꾸기를 거절한다. 다음 권한 모드(porchr-ui Shift+Tab, 모드 없는 `porchr mode <세션>`)는 `bypassPermissions`를 건너뛴다 (세션에 정한 모드가 bypass면 남긴다): 누르는 즉시 claude에 가서 턴 중에도 바뀌니, auto로 가는 길에 bypass를 지나가면 그 사이 정말 bypass다 (그 사이 부른 도구는 묻지 않고 돌고, 그 사이 처음 뜬 sub는 bypass로 떠서 그대로 남는다). Claude Code 설정으로 bypass를 막은 환경(`permissions.disableBypassPermissionsMode`)은 그대로 막힌다.
 - porchr는 auto·bypass를 스스로 켜지 않는다.
 
 ### 모델·effort
@@ -434,7 +434,7 @@ porchr.hl.set("Accent", { fg = "magenta", bold = true })
 - **leader 키**는 `config.toml`이 아니라 여기의 옵션이다 (키·옵션은 `init.lua`): 위처럼 `porchr.opt.leader = ","`. 키 이름은 LazyVim 문서처럼 `<leader>ac`로 쓰고, 키맵 목록(`<leader>sk`) 제목에 leader가 무엇인지 보인다 (`<leader> = Space`).
 - `porchr.keymap.set(모드, 키, 동작, 설명)`: 키는 vim 표기(`"gg"`, `"<leader>c"`, `"<C-d>"`). 동작은 동작 이름, `"mode.<이름>"`, 또는 Lua 함수. 넷째 인자는 표 `{ desc = "…", win = "tree", hidden = true }`여도 된다.
 - 모든 키와 그 동작은 `<leader>sk`(porchr-nvim)로 본다. 동작 이름은 `src/plugin.rs` 맨 위 주석과 [`src/keymap.rs`](https://github.com/porchr/porchr-ui/blob/main/src/keymap.rs)의 `Action::name`에 있다.
-- [porchr-nvim README.ko.md](https://github.com/porchr/porchr-nvim/blob/main/README.ko.md) "한·중·일 입력기"에 INSERT를 나가면 macOS 입력기를 영문으로 바꾸는 `init.lua` 예가 있다.
+- [porchr-nvim 안내서](https://github.com/porchr/porchr-nvim/blob/main/docs/guide.ko.md) "한·중·일 입력기"에 INSERT를 나가면 macOS 입력기를 영문으로 바꾸는 `init.lua` 예가 있다.
 
 ## porchr.opt
 

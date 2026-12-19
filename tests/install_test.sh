@@ -48,13 +48,17 @@ run() { # 설치 스크립트를 돌린다. 출력은 $TMP/out
 }
 out_has() { grep -qF -- "$1" "$TMP/out"; }
 
-# 묶음에 라이선스 파일: porchr는 LICENSE, porchr-ui는 LICENSE와 THIRD-PARTY-NOTICES.md (Neovim·Vim에서 옮긴 코드)
+# 묶음에 라이선스 파일: 둘 다 LICENSE와 THIRD-PARTY-LICENSES.md(의존 crate 라이선스 모음), porchr-ui는 THIRD-PARTY-NOTICES.md도 (Neovim·Vim에서 옮긴 코드)
 for a in "$DIST"/porchr-ui-*.tar.gz; do
   tar -tzf "$a" | grep -q '/THIRD-PARTY-NOTICES.md$' || fail "porchr-ui 묶음에 THIRD-PARTY-NOTICES.md가 없다: $a"
+  tar -tzf "$a" | grep -q '/THIRD-PARTY-LICENSES.md$' || fail "porchr-ui 묶음에 THIRD-PARTY-LICENSES.md가 없다: $a"
   tar -tzf "$a" | grep -q '/LICENSE$' || fail "porchr-ui 묶음에 LICENSE가 없다: $a"
 done
-for a in "$DIST"/porchr-[0-9]*.tar.gz; do tar -tzf "$a" | grep -q '/LICENSE$' || fail "porchr 묶음에 LICENSE가 없다: $a"; done
-pass "묶음의 라이선스 파일 (porchr LICENSE, porchr-ui LICENSE·THIRD-PARTY-NOTICES.md)"
+for a in "$DIST"/porchr-[0-9]*.tar.gz; do
+  tar -tzf "$a" | grep -q '/LICENSE$' || fail "porchr 묶음에 LICENSE가 없다: $a"
+  tar -tzf "$a" | grep -q '/THIRD-PARTY-LICENSES.md$' || fail "porchr 묶음에 THIRD-PARTY-LICENSES.md가 없다: $a"
+done
+pass "묶음의 라이선스 파일 (둘 다 LICENSE·THIRD-PARTY-LICENSES.md, porchr-ui THIRD-PARTY-NOTICES.md)"
 
 # --- 화면 묶음 porchr-code: 릴리스 자산 하나, 판은 porchr-bundle.toml, 플러그인 API는 porchr-ui와 같다
 [ -n "$CV" ] && [ "$CV" = "$(sed -n 's/^version *= *"\(.*\)".*/\1/p' "$CODE_SRC/porchr-bundle.toml" | head -1)" ] || fail "release.toml의 porchr_code는 porchr-bundle.toml의 판: $(cat "$DIST/release.toml")"

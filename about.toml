@@ -1,0 +1,18 @@
+# cargo-about: 릴리스 묶음에 넣는 의존 crate 라이선스 모음 (THIRD-PARTY-LICENSES.md)
+# 다시 만들기: cargo about generate --locked about.hbs -o THIRD-PARTY-LICENSES.md
+accepted = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "0BSD",
+    "Unlicense",
+]
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]
+ignore-dev-dependencies = true
+ignore-build-dependencies = false
+private = { ignore = true }

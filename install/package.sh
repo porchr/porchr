@@ -151,8 +151,9 @@ export COPYFILE_DISABLE=1
 pack() { # 폴더 이름 → $OUT/<이름>.tar.gz (만든 사람의 계정 이름이 묶음에 남지 않게)
   tar -C "$WORK" --uid 0 --gid 0 --uname root --gname wheel -czf "$OUT/$1.tar.gz" "$1"
 }
-# 저장소의 라이선스 파일을 묶음에: LICENSE, 있으면 THIRD-PARTY-NOTICES.md (porchr-ui: Neovim·Vim에서 옮긴 코드)
-license() { for f in LICENSE THIRD-PARTY-NOTICES.md; do [ -f "$1/$f" ] && cp "$1/$f" "$2/"; done; return 0; }
+# 저장소의 라이선스 파일을 묶음에: LICENSE, 있으면 THIRD-PARTY-NOTICES.md (porchr-ui: Neovim·Vim에서 옮긴 코드),
+# THIRD-PARTY-LICENSES.md (의존 crate 라이선스 모음, cargo-about: 저장소의 about.toml 머리 주석대로 다시 만든다)
+license() { for f in LICENSE THIRD-PARTY-NOTICES.md THIRD-PARTY-LICENSES.md; do [ -f "$1/$f" ] && cp "$1/$f" "$2/"; done; return 0; }
 for t in "${TARGETS[@]}"; do
   d="porchr-$PV-$t"; mkdir -p "$WORK/$d/bin"; cp "$(core_bin "$t")" "$WORK/$d/bin/porchr"; license "$ROOT" "$WORK/$d"; pack "$d"
   d="porchr-ui-$UV-$t"; mkdir -p "$WORK/$d/bin"; cp "$(ui_bin "$t")" "$WORK/$d/bin/porchr-ui"; license "$UI" "$WORK/$d"; pack "$d"

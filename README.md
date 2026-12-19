@@ -4,6 +4,10 @@ English · [한국어](README.ko.md)
 
 Run coding-agent CLIs apart from their UI. porchr starts the agent CLI you already use (today: Claude Code) in its headless data mode, keeps every session in a core daemon, and lets any UI connect to it. Close the UI and the agent keeps working; open it again and continue where you were.
 
+![porchr-ui: one session sends a message to another, then window splits and tabs](docs/demo.gif)
+
+*One session sends a message to another, then window splits and tabs (2x speed).*
+
 | Repository | What it is |
 |---|---|
 | **porchr** (this one) | Core daemon and the `porchr` CLI, the install script |

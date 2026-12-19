@@ -316,7 +316,7 @@ pub struct Sender {
     pub cwd: String,
 }
 
-/// 에이전트에게 전하는 글: porchr의 틀 + 보낸 글 그대로 (영어 하나). README "porchr가 claude에 더하는 것"에 같은 모양.
+/// 에이전트에게 전하는 글: porchr의 틀 + 보낸 글 그대로 (영어 하나). docs/guide.ko.md "porchr가 claude에 더하는 것"에 같은 모양.
 /// 맨 앞 글이 흐름의 앞 단계 보고면 흐름의 틀([`handoff_frame`])로 열고, 같이 온 다른 글은 뒤에 붙인다
 pub fn frame(letters: &[Letter], sender: impl Fn(&str) -> Option<Sender>) -> String {
     if let Some((first, rest)) = letters.split_first().filter(|(l, _)| l.kind == SessionMessageKind::Handoff) {

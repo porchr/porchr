@@ -80,13 +80,13 @@ pub enum EventBody {
     /// 사용자 쪽 글, 표준 에러, porchr가 모르는 출력 전부. UI는 흐린 한 줄로 그리고 펴면 전부 보인다
     AgentOutput(AgentOutput),
     /// porchr가 에이전트 CLI를 띄우며 더한 것: 인자, 뺀 환경 변수 이름, MCP 서버와 안내 글.
-    /// 띄울 때마다 남긴다. porchr-ui는 대화에 그리지 않는다 (사용자는 기록과 코어 README로 확인한다)
+    /// 띄울 때마다 남긴다. porchr-ui는 대화에 그리지 않는다 (사용자는 기록과 코어 docs/guide.ko.md로 확인한다)
     AgentLaunch(AgentLaunch),
     /// 에이전트가 새 대화를 열어(Claude `/clear`) porchr 세션이 갈렸다. 앞 세션 끝(`clearedTo`)과 새 세션 맨 앞
     /// (`clearedFrom`)에 하나씩. UI는 서로를 가리키는 한 줄로 그린다
     SessionCleared(SessionCleared),
     /// 다른 porchr 세션이 보낸 글이 이 세션에 닿았다 (세션 우편함). 그 글로 턴을 시작할 때 턴 맨 앞에 글마다 하나
-    /// (쌓인 글은 한 턴에 묶는다). 에이전트에는 porchr가 붙인 틀과 같이 간다 (틀은 README "porchr가 claude에 더하는 것", 보낸 줄은 원본에)
+    /// (쌓인 글은 한 턴에 묶는다). 에이전트에는 porchr가 붙인 틀과 같이 간다 (틀은 docs/guide.ko.md "porchr가 claude에 더하는 것", 보낸 줄은 원본에)
     SessionMessage(SessionMessage),
     /// 흐름의 단계가 다음 단계로 넘어갔다. 앞 단계 세션 끝(넘긴 턴이 끝난 뒤)과 다음 단계 세션 맨 앞에 하나씩
     FlowHandoff(crate::FlowHandoff),

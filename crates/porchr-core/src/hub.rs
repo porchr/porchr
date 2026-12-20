@@ -6,7 +6,8 @@
 //!   흐름 넘기기), 세션·서브시스템·어댑터 사이를 부르는 길
 //! - 서브시스템: 자기 상태와 잠금을 가진 struct (필드는 그 모듈 밖에서 보이지 않고, Hub는 메서드로만 쓴다). 흐름
 //!   `FlowSystem` (hub/flow/system.rs), 조율 `Coordination` (hub/mailbox/coordination.rs), 지우기 `Deletion` (hub/delete/deletion.rs),
-//!   정리 `Maintenance` (hub/maintenance/state.rs), 수명 `Lifecycle` (hub/lifecycle/state.rs: porchr-ui 연결 수·drain)
+//!   정리 `Maintenance` (hub/maintenance/state.rs), 수명 `Lifecycle` (hub/lifecycle/state.rs: porchr-ui 연결 수·drain), 화면 청 `Desk`
+//!   (hub/screen/desk.rs: 에이전트가 porchr-ui에 청한 것과 모은 답)
 //! - 세션 (`session.rs`): 한 세션의 기록·상태·프로세스. 상태는 상태 표(`domain/state.rs`)로만 바뀐다 (`Session::on`, 코어가 다시 뜰
 //!   때는 세션을 열며 원본의 마지막 상태에서)
 //! - domain (`domain/`): 파일·잠금·프로세스·번역 글을 모르는 세션 규칙. Hub가 사실을 모아 묻고 결정대로 한다
@@ -24,7 +25,7 @@
 //! 7. 세션의 `removed`
 //! 8. 세션의 `flow` (단계 표시)·`inner`
 //! 9. 끝 잠금 (쥔 채 아무것도 잡지 않는다): 세션의 나머지 칸, 서브시스템의 작은 표 (`FlowSystem`의 넘기기 표·`Coordination`의 잦기
-//!    기록·`Lifecycle`의 연결 수), `fetching`, 프로세스 중계(`route.rs` `ProcessSink`)의 대상·기다리는 답·사용량 한도 표시, 모델·사용량·명령 캐시, 설정
+//!    기록·`Lifecycle`의 연결 수·`Desk`의 청), `fetching`, 프로세스 중계(`route.rs` `ProcessSink`)의 대상·기다리는 답·사용량 한도 표시, 모델·사용량·명령 캐시, 설정
 //!    기본값, 색인 연결, 어댑터 안쪽
 //!
 //! 이 차례가 기대는 규칙:
@@ -76,6 +77,7 @@ mod lifecycle;
 mod mailbox;
 mod maintenance;
 mod rewind;
+mod screen;
 mod spec;
 mod trash;
 mod tree;
@@ -133,6 +135,8 @@ pub struct Hub {
     deletion: delete::Deletion,
     /// 수명 서브시스템: porchr-ui가 띄운 코어인가, 붙은 porchr-ui 수, drain (hub/lifecycle/state.rs)
     lifecycle: lifecycle::Lifecycle,
+    /// 화면 청 서브시스템: 붙은 porchr-ui 연결, 답을 모으는 청 (hub/screen/desk.rs)
+    desk: screen::Desk,
 }
 
 /// 설정 파일을 (다시) 읽었을 때: 글 언어를 맞춘다. 알릴 것은 코어 기록에
@@ -366,6 +370,7 @@ impl Hub {
             folders: Default::default(),
             deletion: delete::Deletion::new(paths_trash),
             lifecycle: Default::default(),
+            desk: Default::default(),
         });
         hub.tag_flow_sessions();
         let _ = hub.log_overlaps();
@@ -388,11 +393,15 @@ impl Hub {
         let sub = s.parent_id().is_some();
         // --launch: `/clear`로 프로세스가 새 세션에 넘어가도 조율 요청이 지금 세션으로 가게
         let mut args = vec!["mcp".into(), "--session".into(), s.id.clone(), "--socket".into(), socket, "--launch".into(), launch_id.into()];
+        // 흐름 틀과 사용자의 문, 캔버스, 화면 도구: 설정을 띄울 때마다 읽는다 (읽지 못하면 틀 없음·문 켬·캔버스 안내 켬, keep 없음·화면 도구 켬)
+        let cfg = config::load(&self.paths.config).unwrap_or_default();
+        let ui_tools = cfg.ui_tools.enabled();
+        if ui_tools {
+            args.push("--ui-tools".into());
+        }
         if sub {
             args.push("--sub".into());
         }
-        // 흐름 틀과 사용자의 문, 캔버스: 설정을 띄울 때마다 읽는다 (읽지 못하면 틀 없음·문 켬·캔버스 안내 켬, keep 없음)
-        let cfg = config::load(&self.paths.config).unwrap_or_default();
         let canvas = self.canvas_guide(s, sub, &cfg.canvas);
         if let Some(c) = &canvas {
             args.extend(["--canvas".into(), c.dir.clone()]);
@@ -416,12 +425,12 @@ impl Hub {
             name: crate::mcp::SERVER_NAME.into(),
             command: bin.clone(),
             args,
-            // 목록·기다리기만 묻지 않는다. 띄우기·보내기는 사용자의 권한 모드가 정한다.
+            // 읽기만 하는 것(목록·기다리기·대화 읽기·화면 읽기)만 묻지 않는다. 띄우기·보내기·화면에 열기는 사용자의 권한 모드가 정한다.
             // 사용자의 문이 켜져 있으면 main의 흐름 넘기기도 (그 승인이 곧 사용자의 답이다)
-            allowed_tools: crate::mcp::allowed_tools(sub, flow.gate).into_iter().map(String::from).collect(),
+            allowed_tools: crate::mcp::allowed_tools(sub, flow.gate, ui_tools).into_iter().map(String::from).collect(),
             // MCP 서버는 initialize 때 같은 방법으로 안내 글을 만든다 (그사이 설정이 바뀌면 다를 수 있다)
             instructions: Some(instructions),
-            tools: crate::mcp::launch_tools(sub),
+            tools: crate::mcp::launch_tools(sub, ui_tools),
         })
     }
 
@@ -2502,7 +2511,7 @@ mod tests {
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
-    /// porchr MCP 서버: 세션 조율·흐름 도구만, 묻지 않는 도구는 읽기만 하는 목록·기다리기 (문이 켜져 있으면 main의 흐름 넘기기도).
+    /// porchr MCP 서버: 세션 조율·흐름·화면 도구, 묻지 않는 도구는 읽기만 하는 것 (문이 켜져 있으면 main의 흐름 넘기기도).
     /// 세션 폴더에 아무것도 만들지 않는다
     #[test]
     fn mcp_server_launches_with_session_tools() {
@@ -2516,8 +2525,12 @@ mod tests {
         hub.prompt(&s, "첫 질문".into(), &Author::user(None)).unwrap();
         let m = adapter.spec(0).mcp.expect("porchr MCP 서버");
         assert_eq!(&m.args[..2], ["mcp", "--session"]);
-        assert_eq!(m.allowed_tools, ["session_list", "session_wait", "flow_handoff"]);
-        assert_eq!(m.tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"]);
+        assert_eq!(m.allowed_tools, ["session_list", "session_wait", "session_read", "ui_view", "flow_handoff"]);
+        assert_eq!(
+            m.tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            ["session_list", "session_spawn", "session_send", "session_wait", "session_read", "flow_handoff", "ui_view", "ui_open"]
+        );
+        assert!(m.args.contains(&"--ui-tools".into()), "{:?}", m.args);
         let ins = m.instructions.unwrap();
         assert!(ins.starts_with("porchr sessions:") && ins.contains("porchr flow:") && !ins.contains("board"), "{ins}");
         assert!(!paths.state.join("sessions").join(&s.id).join("board.md").exists());
@@ -2547,10 +2560,12 @@ mod tests {
         assert!(adapter.spec(3).add_dirs.is_empty(), "같은 폴더의 sub");
         // 끄면 캔버스 안내 없음, 캔버스 폴더도 만들지 않는다
         std::fs::remove_dir_all(cwd.join(".porchr")).unwrap();
-        std::fs::write(&paths.config, "[canvas]\nenabled = false\n").unwrap();
+        std::fs::write(&paths.config, "[canvas]\nenabled = false\n[ui_tools]\nenabled = false\n").unwrap();
         let off = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
         hub.prompt(&off, "첫 질문".into(), &Author::user(None)).unwrap();
         let m = adapter.spec(4).mcp.unwrap();
+        assert!(!m.args.contains(&"--ui-tools".into()) && !m.tools.iter().any(|t| t.name.starts_with("ui_")), "화면 도구도 끄면 없다: {:?}", m.args);
+        assert_eq!(m.allowed_tools, ["session_list", "session_wait", "session_read", "flow_handoff"]);
         assert!(!m.args.iter().any(|a| a.starts_with("--canvas")) && !m.instructions.unwrap().contains("canvas"), "{:?}", m.args);
         let sub = hub.create_in("claude", cwd.join("sub").to_str().unwrap(), Some("auto".into()), Some(&main.id)).unwrap();
         hub.prompt(&sub, "첫 질문".into(), &Author::user(None)).unwrap();

@@ -3,7 +3,10 @@
 //! 그 세션으로 본다
 //!
 //! 코어가 에이전트를 띄울 때 `--mcp-config`로 붙인다 (stdio, 한 줄에 JSON-RPC 메시지 하나). 도구:
-//! - 세션 조율 넷 (`session_*`): 목록 · sub 띄우기(main만, sub에는 내놓지 않는다: `--sub`) · 보내기 · 기다리기
+//! - 세션 조율 (`session_*`): 목록 · sub 띄우기(main만, sub에는 내놓지 않는다: `--sub`) · 보내기 · 기다리기
+//! - 다른 세션의 대화 읽기 (`session_read`): 작업 과정을 뺀 평문. 몇 턴·어느 턴 앞까지·작업 과정도
+//! - 화면 도구 둘 (`ui_view`·`ui_open`, `--ui-tools`: 설정 `[ui_tools] enabled`): 사용자의 porchr-ui가 보이는 것을 읽고, 캔버스나 세션을
+//!   열 자리를 고른다. 설명은 도구 설명에만 있다 (main의 안내 글은 Claude Code가 자르는 길이에 가깝다)
 //! - 흐름 넘기기 (`flow_handoff`): main만. 사용자의 문이 켜져 있으면 답이 올 때까지 코어에 짧게 나눠 묻고 진행 알림을 보낸다
 //! - 캔버스는 도구가 없다 (에이전트 자기 Write·Edit로 쓴다): `--canvas <캔버스 폴더>`를 받으면 안내 글에 그 자리와 쓰는 때를 넣고,
 //!   `--canvas-keep <JSON>`(main만, 설정 `[canvas] keep`)이면 늘 고쳐 둘 캔버스도. 설정 `[canvas] enabled = false`면 코어가 둘 다 넘기지 않는다
@@ -17,7 +20,10 @@ use anyhow::Result;
 use porchr_client::client::Client;
 use porchr_client::paths::Paths;
 use porchr_proto::rpc::{method, FlowGetResult, FlowHandoffResult, HandoffStatus, MessageSendResult, MessageStatus, SessionResult, SpawnResult, TurnEnd, TurnResult, WaitResult};
-use porchr_proto::{FlowTemplateStep, SessionInfo};
+use porchr_proto::{
+    FlowTemplateStep, ReadPiece, ReadPieceKind, SessionInfo, SessionReadResult, ToolCallStatus, UiAnswerStatus, UiBufferKind, UiLayout, UiOpen, UiRefusal,
+    UiRequestResult, UiScreen, UiSplit, UiTab, WorkCount,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -29,18 +35,25 @@ use tokio::sync::mpsc;
 pub const SERVER_NAME: &str = "porchr";
 
 /// 세션 조율 도구. sub에는 `session_spawn`이 없다
-pub const SESSION_TOOLS: [&str; 4] = ["session_list", "session_spawn", "session_send", "session_wait"];
+pub const SESSION_TOOLS: [&str; 5] = ["session_list", "session_spawn", "session_send", "session_wait", "session_read"];
 
-/// 권한을 묻지 않는 도구: 읽기만 하는 목록·기다리기. 띄우기·보내기는 사용자의 권한 모드가 정한다
-pub const ALLOWED_TOOLS: [&str; 2] = ["session_list", "session_wait"];
+/// 권한을 묻지 않는 도구: 읽기만 하는 목록·기다리기·대화 읽기. 띄우기·보내기는 사용자의 권한 모드가 정한다
+pub const ALLOWED_TOOLS: [&str; 3] = ["session_list", "session_wait", "session_read"];
+
+/// 화면 도구: 읽기와 열기. 읽기는 묻지 않고, 열기는 사용자의 권한 모드를 따른다
+pub const UI_VIEW_TOOL: &str = "ui_view";
+pub const UI_OPEN_TOOL: &str = "ui_open";
 
 /// 흐름 넘기기 도구 (main만)
 pub const FLOW_TOOL: &str = "flow_handoff";
 
 /// 권한을 묻지 않는 도구 (claude를 띄울 때): [`ALLOWED_TOOLS`]에, 사용자의 문이 켜져 있으면 main의 `flow_handoff`
-/// (그 승인이 곧 사용자의 답이다. 문을 껐으면 사용자의 권한 모드를 따른다)
-pub fn allowed_tools(sub: bool, gate: bool) -> Vec<&'static str> {
+/// (그 승인이 곧 사용자의 답이다. 문을 껐으면 사용자의 권한 모드를 따른다). `ui`: 화면 도구를 준다
+pub fn allowed_tools(sub: bool, gate: bool, ui: bool) -> Vec<&'static str> {
     let mut v: Vec<&'static str> = ALLOWED_TOOLS.to_vec();
+    if ui {
+        v.push(UI_VIEW_TOOL);
+    }
     if !sub && gate {
         v.push(FLOW_TOOL);
     }
@@ -67,6 +80,10 @@ impl FlowGuide {
 /// `session_wait`의 기본·가장 긴 기다림 (초). 한 번의 도구 호출이 이보다 길면 다시 부르게 한다
 pub const WAIT_DEFAULT_SECS: u64 = 600;
 pub const WAIT_MAX_SECS: u64 = 1500;
+
+/// `session_read`가 한 번에 주는 글자 수: 넘으면 오래된 턴부터 통째로 빼고 그렇다고 알린다 (Claude Code는 도구 결과가 25,000토큰을 넘으면
+/// 대화에 싣지 않는다. 한국어는 한 글자가 한 토큰쯤이다). 글은 자르지 않는다: 가장 최근 턴 하나는 넘어도 그대로 준다
+pub const READ_MAX_CHARS: u32 = 20_000;
 
 /// `session_wait`가 코어에 한 번에 묻는 시간 (그 사이에 진행 알림)
 const WAIT_CHUNK: Duration = Duration::from_secs(20);
@@ -247,8 +264,8 @@ pub fn instructions(sub: bool, flow: &FlowGuide, canvas: Option<&CanvasGuide>) -
     out
 }
 
-/// `tools/list`의 도구 정의. sub에는 `session_spawn`이 없다
-pub fn tool_defs(sub: bool) -> Value {
+/// `tools/list`의 도구 정의. sub에는 `session_spawn`·`flow_handoff`가 없고, `ui`가 아니면 화면 도구가 없다
+pub fn tool_defs(sub: bool, ui: bool) -> Value {
     let mut tools = vec![
         json!({
             "name": "session_list",
@@ -297,6 +314,21 @@ pub fn tool_defs(sub: bool) -> Value {
         },
         "annotations": {"readOnlyHint": true}
     }));
+    tools.push(json!({
+        "name": "session_read",
+        "description": "Read the conversation of a porchr session as plain text, turn by turn, oldest first: the message that opened each turn and the agent's last message, as they are, plus what it asked the user (questions, permission requests) with the answers, and errors. The work in between (thoughts, tool calls, messages along the way) is left out, with a count of what was left out; pass work to read it too. Use this instead of opening porchr's own record files. Read only.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "description": "a session id from session_list (a unique prefix of 4 or more characters is enough)"},
+                "turns": {"type": "integer", "description": format!("how many turns, counted back from the newest (default {}, at most {}); older ones are left out when the text gets long, and the result says so", crate::conversation::READ_TURNS, crate::conversation::READ_TURNS_MAX)},
+                "before_turn": {"type": "integer", "description": "only turns before this turn number, to go further back"},
+                "work": {"type": "boolean", "description": "also give each turn's work: thoughts, tool calls (one line each, without their input and output) and the messages along the way"}
+            },
+            "required": ["session_id"]
+        },
+        "annotations": {"readOnlyHint": true}
+    }));
     if !sub {
         tools.push(json!({
             "name": FLOW_TOOL,
@@ -312,12 +344,33 @@ pub fn tool_defs(sub: bool) -> Value {
             }
         }));
     }
+    if ui {
+        tools.push(json!({
+            "name": UI_VIEW_TOOL,
+            "description": "See what the user's porchr-ui (the terminal UI where the user reads porchr sessions) shows now: its tabs, how each tab is split into windows, what each window shows (a session or a canvas), and which tab and window the user is in. Only a porchr-ui whose current tab shows this session answers. Read only.",
+            "inputSchema": {"type": "object", "properties": {}},
+            "annotations": {"readOnlyHint": true}
+        }));
+        tools.push(json!({
+            "name": UI_OPEN_TOOL,
+            "description": "Open a canvas or a porchr session in the user's porchr-ui. Use it only when the user asks in this conversation to show something there. Give one of canvas or session_id, and one of where or window. It never moves the user: the focus, the current tab and what the current window shows stay as they are. If the current tab already shows it, nothing new opens and you get that window. Only a porchr-ui whose current tab shows this session does it. It cannot close anything.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "canvas": {"type": "string", "description": "a canvas: its name in this session's canvas folder (like plan or f-1/plan), or the path of a canvas file"},
+                    "session_id": {"type": "string", "description": "a porchr session: a session id from session_list (a unique prefix of 4 or more characters is enough)"},
+                    "where": {"type": "string", "enum": ["right", "below", "left", "above", "tab"], "description": "right, below, left, above: split the window that shows this session and open it on that side; tab: open it in a new tab at the end, without going there"},
+                    "window": {"type": "integer", "description": "instead of where: a window number from ui_view, in the current tab; that window shows it instead of what it shows now. Not the user's current window"}
+                }
+            }
+        }));
+    }
     Value::Array(tools)
 }
 
 /// `agent_launch`에 남길 도구 이름·설명·입력 모양 (`tools/list`와 같은 것)
-pub fn launch_tools(sub: bool) -> Vec<porchr_proto::LaunchMcpTool> {
-    tool_defs(sub)
+pub fn launch_tools(sub: bool, ui: bool) -> Vec<porchr_proto::LaunchMcpTool> {
+    tool_defs(sub, ui)
         .as_array()
         .into_iter()
         .flatten()
@@ -358,6 +411,8 @@ struct Inner<C> {
     launch: Option<String>,
     /// sub 세션의 서버 (`--sub`): `session_spawn`을 내놓지 않는다
     sub: bool,
+    /// 화면 도구를 내놓는다 (`--ui-tools`)
+    ui: bool,
     /// 캔버스 안내 (`--canvas`·`--canvas-keep`). 없으면 안내 글에 캔버스가 없다
     canvas: Option<CanvasGuide>,
     core: C,
@@ -400,13 +455,19 @@ impl<C: CoreCall> McpServer<C> {
     }
 
     pub fn build(session: String, launch: Option<String>, sub: bool, core: C) -> Self {
-        Self { inner: Arc::new(Inner { session, launch, sub, canvas: None, core, wait_chunk: WAIT_CHUNK }) }
+        Self { inner: Arc::new(Inner { session, launch, sub, ui: false, canvas: None, core, wait_chunk: WAIT_CHUNK }) }
     }
 
     /// 안내 글에 캔버스 부분을 넣는다 (나누기 전에만)
     pub fn with_canvas(self, canvas: Option<CanvasGuide>) -> Self {
         let i = Arc::try_unwrap(self.inner).ok().expect("아직 나누지 않았다");
         Self { inner: Arc::new(Inner { canvas, ..i }) }
+    }
+
+    /// 화면 도구(`ui_view`·`ui_open`)를 내놓는다 (나누기 전에만)
+    pub fn with_ui_tools(self, ui: bool) -> Self {
+        let i = Arc::try_unwrap(self.inner).ok().expect("아직 나누지 않았다");
+        Self { inner: Arc::new(Inner { ui, ..i }) }
     }
 
     #[cfg(test)]
@@ -457,7 +518,7 @@ impl<C: CoreCall> McpServer<C> {
                 Ok(initialize(&msg["params"], &instructions(self.inner.sub, &flow, self.inner.canvas.as_ref())))
             }
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tool_defs(self.inner.sub)})),
+            "tools/list" => Ok(json!({"tools": tool_defs(self.inner.sub, self.inner.ui)})),
             "tools/call" => Ok(self.call_tool(&msg["params"], notify).await),
             other => Err(json!({"code": -32601, "message": format!("Method not found: {other}")})),
         };
@@ -484,7 +545,29 @@ impl<C: CoreCall> McpServer<C> {
                 Err(e) => tool_text(e, true),
             };
         }
+        if self.inner.ui && (name == UI_VIEW_TOOL || name == UI_OPEN_TOOL) {
+            return match self.run_ui_tool(name, &args).await {
+                Ok((text, failed)) => tool_text(text, failed),
+                Err(e) => tool_text(e, true),
+            };
+        }
         tool_text(format!("unknown tool: {name}"), true)
+    }
+
+    // ── 화면 ────────────────────────────────────
+
+    /// `ui_view`·`ui_open`: 코어에 청하고 porchr-ui들의 답을 글로. 연 것이 하나도 없으면 도구 오류로 (true)
+    async fn run_ui_tool(&self, name: &str, args: &Value) -> Result<(String, bool), String> {
+        let mut p = json!({"sessionId": self.inner.session, "kind": "view"});
+        if name == UI_OPEN_TOOL {
+            p["kind"] = json!("open");
+            p["open"] = ui_open_args(args)?;
+        }
+        let r: UiRequestResult = serde_json::from_value(self.rpc(method::UI_REQUEST, p).await?).map_err(unexpected)?;
+        Ok(match name == UI_OPEN_TOOL {
+            true => (ui_open_text(&r), !r.answers.iter().any(|a| matches!(a.status, UiAnswerStatus::Done | UiAnswerStatus::AlreadyShown))),
+            false => (ui_view_text(&r), false),
+        })
     }
 
     // ── 세션 조율 ───────────────────────────────
@@ -545,6 +628,18 @@ impl<C: CoreCall> McpServer<C> {
                 };
                 let secs = args.get("timeout_seconds").and_then(Value::as_u64).unwrap_or(WAIT_DEFAULT_SECS).min(WAIT_MAX_SECS);
                 self.wait(&ids, Duration::from_secs(secs), any, progress, notify).await
+            }
+            "session_read" => {
+                let id = str_arg(args, "session_id").filter(|s| !s.trim().is_empty()).ok_or("session_id is missing")?;
+                let mut p = json!({"sessionId": id, "maxChars": READ_MAX_CHARS, "work": args.get("work").and_then(Value::as_bool).unwrap_or(false)});
+                for (arg, key) in [("turns", "turns"), ("before_turn", "beforeTurn")] {
+                    match args.get(arg).filter(|v| !v.is_null()) {
+                        Some(v) => p[key] = json!(v.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0).ok_or_else(|| format!("{arg} must be a positive whole number"))?),
+                        None => {}
+                    }
+                }
+                let r: SessionReadResult = serde_json::from_value(self.rpc(method::SESSION_READ, p).await?).map_err(unexpected)?;
+                Ok(read_text(&r))
             }
             other => Err(format!("unknown tool: {other}")),
         }
@@ -699,15 +794,218 @@ fn result_text(x: &SessionResult) -> String {
 
 /// 턴이 끝난 까닭 (porchr가 나눈 것과 CLI의 stop reason). 옛 코어는 `end`를 주지 않는다(기본 normal): stop reason·오류로 가른다
 fn ended(t: &TurnResult) -> String {
-    let stop = &t.stop_reason;
-    match t.end {
+    ended_with(t.end, &t.stop_reason, t.is_error)
+}
+
+fn ended_with(end: TurnEnd, stop: &str, is_error: bool) -> String {
+    match end {
         TurnEnd::UsageLimit => format!("at a usage limit ({stop})"),
         TurnEnd::Cancelled => format!("because it was stopped ({stop})"),
         _ if stop == "cancelled" => format!("because it was stopped ({stop})"),
         TurnEnd::Error | TurnEnd::Unknown => format!("with an error ({stop})"),
-        TurnEnd::Normal if t.is_error => format!("with an error ({stop})"),
+        TurnEnd::Normal if is_error => format!("with an error ({stop})"),
         TurnEnd::Normal => format!("normally ({stop})"),
     }
+}
+
+/// `session_read`의 글: 세션 한 줄, 턴마다 조각. 조각의 글은 기록 그대로이고 porchr가 붙인 것은 `[ ]` 안이다
+fn read_text(r: &SessionReadResult) -> String {
+    let role = if r.parent_session_id.is_some() { "sub" } else { "main" };
+    let title = r.title.as_deref().map(|t| format!(", \"{t}\"")).unwrap_or_default();
+    let n = r.total_turns;
+    let mut out = format!("session {} ({role}{title}) in {}, {}. {n} {}.", r.session_id, r.cwd, r.state.name(), if n == 1 { "turn" } else { "turns" });
+    if r.prior_conversation {
+        out.push_str(" It took over a conversation started outside porchr: that earlier part is not here.");
+    }
+    out.push('\n');
+    match r.turns.first() {
+        Some(t) if t.turn > 1 => out.push_str(&format!("Earlier turns are not shown: call session_read with before_turn {} to read them.\n", t.turn)),
+        None if n > 0 => out.push_str("No turns in that range.\n"),
+        _ => {}
+    }
+    for t in &r.turns {
+        out.push_str(&format!("\n=== turn {} of {n} ===\n", t.turn));
+        for p in &t.pieces {
+            out.push_str(&piece_text(p));
+        }
+        let end = match (t.end, &t.stop_reason) {
+            (Some(end), Some(stop)) => format!("ended {}", ended_with(end, stop, false)),
+            _ => "still running".into(),
+        };
+        let left = work_count_text(&t.left_out).map(|c| format!("; left out: {c}")).unwrap_or_default();
+        out.push_str(&format!("[{end}{left}]\n"));
+    }
+    out
+}
+
+fn piece_text(p: &ReadPiece) -> String {
+    use ReadPieceKind as K;
+    let from = p.from.as_deref().unwrap_or("?");
+    let head = match p.kind {
+        K::User => "user".to_string(),
+        K::SessionMessage => format!("message from porchr session {from}"),
+        K::PeerMessage => format!("message from another agent session: {from}"),
+        K::AutoContinue => "porchr, after the usage limit was lifted".into(),
+        K::Agent if p.work => "agent, along the way".into(),
+        K::Agent => "agent".into(),
+        K::Thought => "thought".into(),
+        K::Tool => match p.status {
+            Some(ToolCallStatus::Failed) => return format!("[tool, failed] {}\n", p.text),
+            _ => return format!("[tool] {}\n", p.text),
+        },
+        K::Plan => "todo list".into(),
+        K::Output => "agent CLI output".into(),
+        K::Question => "asked the user".into(),
+        K::Permission => {
+            let answer = p.answer.as_deref().unwrap_or("no answer yet");
+            return format!("[asked the user for permission] {} -> {answer}\n", p.text);
+        }
+        K::Error => "error".into(),
+        K::Unknown => "other".into(),
+    };
+    let answer = match (p.kind, p.answer.as_deref()) {
+        (K::Question, Some(a)) => format!("[the user's answer]\n{a}\n"),
+        (K::Question, None) => "[no answer yet]\n".into(),
+        _ => String::new(),
+    };
+    format!("[{head}]\n{}\n{answer}", p.text)
+}
+
+/// 뺀 작업 과정: `1 thought, 12 tool calls, 2 messages` (없으면 None)
+fn work_count_text(c: &WorkCount) -> Option<String> {
+    let one = |n: u32, name: &str| (n > 0).then(|| format!("{n} {name}{}", if n == 1 { "" } else { "s" }));
+    let v: Vec<String> = [one(c.thoughts, "thought"), one(c.tools, "tool call"), one(c.messages, "message"), one(c.others, "other item")].into_iter().flatten().collect();
+    (!v.is_empty()).then(|| v.join(", "))
+}
+
+/// `ui_open`의 인자 → `UiOpen`. 하나씩만 받는다 (다른 것은 코어가 본다)
+fn ui_open_args(args: &Value) -> Result<Value, String> {
+    let given = |k: &str| str_arg(args, k).filter(|v| !v.trim().is_empty());
+    let mut o = json!({});
+    match (given("canvas"), given("session_id")) {
+        (Some(c), None) => o["canvas"] = json!(c),
+        (None, Some(s)) => o["sessionId"] = json!(s),
+        _ => return Err("give one of canvas or session_id".into()),
+    }
+    match (given("where"), args.get("window").filter(|v| !v.is_null())) {
+        (Some(w), None) if ["right", "below", "left", "above", "tab"].contains(&w.as_str()) => o["place"] = json!(w),
+        (Some(w), None) => return Err(format!("where must be right, below, left, above or tab, not {w}")),
+        (None, Some(n)) => {
+            o["place"] = json!("window");
+            o["window"] = json!(n.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("window must be a window number from ui_view")?);
+        }
+        _ => return Err("give one of where or window".into()),
+    }
+    Ok(o)
+}
+
+/// 따른 porchr-ui가 없을 때의 까닭과 답하지 않은 수
+fn ui_others_text(r: &UiRequestResult, followed: usize) -> String {
+    let mut out = String::new();
+    if r.attached == 0 {
+        return "No porchr-ui is open (none is connected to the porchr core). Tell the user.\n".into();
+    }
+    if followed == 0 && r.answers.iter().any(|a| a.status == UiAnswerStatus::NotShown) {
+        out.push_str("No open porchr-ui shows this session in its current tab, so none followed. Tell the user.\n");
+    }
+    if r.answers.iter().any(|a| a.status == UiAnswerStatus::Unsupported) {
+        out.push_str("A porchr-ui does not know this request (an older porchr-ui).\n");
+    }
+    if r.unanswered > 0 {
+        out.push_str(&format!("{} porchr-ui did not answer in time.\n", r.unanswered));
+    }
+    out
+}
+
+fn ui_view_text(r: &UiRequestResult) -> String {
+    let screens: Vec<&UiScreen> = r.answers.iter().filter_map(|a| a.screen.as_ref()).collect();
+    let mut out = String::new();
+    for (i, s) in screens.iter().enumerate() {
+        if screens.len() > 1 {
+            out.push_str(&format!("porchr-ui {} of {}:\n", i + 1, screens.len()));
+        }
+        for t in &s.tabs {
+            out.push_str(&tab_text(t));
+        }
+    }
+    out.push_str(&ui_others_text(r, screens.len()));
+    out
+}
+
+fn tab_text(t: &UiTab) -> String {
+    let mut out = format!("tab {}{}\n", t.tab, if t.current { " (the user's current tab)" } else { "" });
+    if t.windows.len() > 1 {
+        out.push_str(&format!("  layout: {} (| side by side, / one above the other)\n", layout_text(&t.layout, false)));
+    }
+    for w in &t.windows {
+        let name = w.name.as_deref().unwrap_or("?");
+        let shows = match w.shows {
+            UiBufferKind::Session => format!("session {} \"{name}\"", w.session_id.as_deref().unwrap_or("?")),
+            UiBufferKind::Canvas => format!("canvas {name} ({})", w.path.as_deref().unwrap_or("?")),
+            UiBufferKind::Welcome => "no session (welcome)".into(),
+            UiBufferKind::Start => "the start screen".into(),
+            UiBufferKind::Unknown => "something else".into(),
+        };
+        let mut marks = vec![];
+        if w.current {
+            marks.push(if t.current { "the user's current window" } else { "that tab's current window" });
+        }
+        if w.hidden {
+            marks.push("hidden behind a zoomed window");
+        }
+        let marks = if marks.is_empty() { String::new() } else { format!(" ({})", marks.join(", ")) };
+        out.push_str(&format!("  window {}: {shows}{marks}\n", w.window));
+    }
+    out
+}
+
+/// 배치 한 줄: `1 | (4 / 5)`
+fn layout_text(l: &UiLayout, inner: bool) -> String {
+    if let Some(w) = l.window {
+        return w.to_string();
+    }
+    let sep = if l.split == Some(UiSplit::Column) { " / " } else { " | " };
+    let s = l.parts.iter().map(|p| layout_text(p, true)).collect::<Vec<_>>().join(sep);
+    if inner {
+        format!("({s})")
+    } else {
+        s
+    }
+}
+
+fn ui_open_text(r: &UiRequestResult) -> String {
+    let what = match &r.open {
+        Some(UiOpen { canvas: Some(p), .. }) => format!("canvas {p}"),
+        Some(UiOpen { session_id: Some(s), .. }) => format!("session {s}"),
+        _ => "it".into(),
+    };
+    let mut out = String::new();
+    let mut followed = 0;
+    for a in &r.answers {
+        let at = match (a.window, a.tab) {
+            (Some(w), Some(t)) => format!("window {w}, tab {t}"),
+            (Some(w), None) => format!("window {w}"),
+            _ => "porchr-ui".into(),
+        };
+        match a.status {
+            UiAnswerStatus::Done => out.push_str(&format!("Opened {what} in {at}. The user's focus did not move.\n")),
+            UiAnswerStatus::AlreadyShown => out.push_str(&format!("The current tab already shows {what} in {at}: nothing new was opened.\n")),
+            UiAnswerStatus::Refused | UiAnswerStatus::Unknown => {
+                let why = match a.reason {
+                    Some(UiRefusal::NoSuchWindow) => "the current tab has no window with that number (see ui_view)",
+                    Some(UiRefusal::CurrentWindow) => "that is the user's current window, which is never changed; give another window or where",
+                    Some(UiRefusal::NotACanvas) => "it is not a canvas porchr-ui can open (a .md file in the canvas folder of a porchr session)",
+                    Some(UiRefusal::NoSuchSession) => "porchr-ui has no such session (it may be being deleted)",
+                    Some(UiRefusal::BadOpen) | Some(UiRefusal::Unknown) | None => "porchr-ui could not do it",
+                };
+                out.push_str(&format!("Not opened: {why}.\n"));
+            }
+            UiAnswerStatus::NotShown | UiAnswerStatus::Unsupported => continue,
+        }
+        followed += 1;
+    }
+    out.push_str(&ui_others_text(r, followed));
+    out
 }
 
 /// `flow_handoff`의 글 (영어). `gated`: 사용자의 답을 기다렸다
@@ -811,10 +1109,10 @@ where
 }
 
 /// 표준 입력·출력으로 MCP를 한다. 표준 입력이 닫히면 끝난다 (에이전트가 끝났다)
-pub async fn serve_stdio(session: String, socket: PathBuf, launch: Option<String>, sub: bool, canvas: Option<CanvasGuide>) -> Result<()> {
+pub async fn serve_stdio(session: String, socket: PathBuf, launch: Option<String>, sub: bool, ui_tools: bool, canvas: Option<CanvasGuide>) -> Result<()> {
     // 이 프로세스가 내는 글은 모두 Claude에게 간다: 영어 하나 (코어 연결 오류 글까지)
     porchr_client::lang::set(porchr_proto::Lang::En);
-    let server = McpServer::build(session, launch, sub, SocketCore::new(socket)).with_canvas(canvas);
+    let server = McpServer::build(session, launch, sub, SocketCore::new(socket)).with_canvas(canvas).with_ui_tools(ui_tools);
     serve(server, tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await
 }
 
@@ -832,11 +1130,13 @@ mod tests {
         gate: Option<Arc<tokio::sync::Notify>>,
         /// `flow.handoff`·`flow.wait`의 답 차례 (비면 승인)
         flow: Mutex<Vec<Value>>,
+        /// `session.read`·`ui.request`의 답
+        reply: Mutex<Value>,
     }
 
     impl FakeCore {
         fn new() -> Self {
-            Self { calls: Mutex::default(), sid: Mutex::new("s1".into()), waits: Mutex::default(), gate: None, flow: Mutex::default() }
+            Self { calls: Mutex::default(), sid: Mutex::new("s1".into()), waits: Mutex::default(), gate: None, flow: Mutex::default(), reply: Mutex::default() }
         }
         fn calls(&self) -> Vec<(String, Value)> {
             self.calls.lock().unwrap().clone()
@@ -900,6 +1200,7 @@ mod tests {
                     let next = { let mut f = self.flow.lock().unwrap(); (!f.is_empty()).then(|| f.remove(0)) };
                     Ok(next.unwrap_or_else(|| handoff("approved", None)))
                 }
+                method::SESSION_READ | method::UI_REQUEST => Ok(self.reply.lock().unwrap().clone()),
                 // session.result: 실행 id로 찾은 지금 세션 (whoami)
                 _ => Ok(json!({"sessionId": sid})),
             }
@@ -950,7 +1251,7 @@ mod tests {
         assert!(!ins.contains("The steps of the user's flow"), "{ins}");
         // sub의 서버는 session_spawn·flow_handoff를 내놓지 않고, 안내 글도 sub 것
         let sub = McpServer::build("s1".into(), None, true, FakeCore::new());
-        assert_eq!(names(&sub).await, ["session_list", "session_send", "session_wait"]);
+        assert_eq!(names(&sub).await, ["session_list", "session_send", "session_wait", "session_read"]);
         let r = sub.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}), &q).await.unwrap();
         let ins = r["result"]["instructions"].as_str().unwrap();
         assert!(ins.contains("this one is a sub session") && !ins.contains("session_spawn:") && !ins.contains("porchr flow:"), "{ins}");
@@ -1091,9 +1392,9 @@ mod tests {
         assert_eq!(call(&sub, "flow_handoff", json!({"report": "x"}), json!({})).await["isError"], true);
         assert!(sub.core().calls().is_empty());
         // 묻지 않는 도구: 문이 켜져 있을 때 main만
-        assert_eq!(allowed_tools(false, true), ["session_list", "session_wait", "flow_handoff"]);
-        assert_eq!(allowed_tools(false, false), ["session_list", "session_wait"]);
-        assert_eq!(allowed_tools(true, true), ["session_list", "session_wait"]);
+        assert_eq!(allowed_tools(false, true, true), ["session_list", "session_wait", "session_read", "ui_view", "flow_handoff"], "화면에 열기는 묻는다");
+        assert_eq!(allowed_tools(false, false, false), ["session_list", "session_wait", "session_read"]);
+        assert_eq!(allowed_tools(true, true, false), ["session_list", "session_wait", "session_read"]);
     }
 
     /// 오래 기다리면 코어에 나눠 묻고, 그 사이 진행 알림 (요청의 progressToken으로). 시간 제한이면 그렇다고 말하고 다시 부르게 한다
@@ -1148,6 +1449,123 @@ mod tests {
         assert!(lines.next_line().await.unwrap().is_none(), "취소한 요청에는 답이 없다");
     }
 
+    /// 다른 세션의 대화: porchr가 붙인 것은 `[ ]` 안이고 글은 그대로. 뺀 작업 과정의 수, 더 앞 턴을 읽는 법
+    #[tokio::test]
+    async fn session_read_is_plain_text_turn_by_turn() {
+        let s = server();
+        *s.core().reply.lock().unwrap() = json!({
+            "sessionId": "s2", "title": "색 정하기", "cwd": "/w", "state": "running", "totalTurns": 3, "priorConversation": true,
+            "turns": [
+                {"turn": 2, "turnStartSeq": 5, "seq": 9, "end": "normal", "stopReason": "end_turn", "leftOut": {"thoughts": 1, "tools": 12, "messages": 0, "others": 0}, "pieces": [
+                    {"kind": "session_message", "seq": 5, "text": "무슨 색?", "from": "main-1"},
+                    {"kind": "permission", "seq": 6, "text": "Bash ls", "answer": "allow"},
+                    {"kind": "question", "seq": 7, "text": "색은? (빨강 / 파랑)", "answer": "파랑"},
+                    {"kind": "agent", "seq": 8, "text": "파랑으로\n둘째 줄"}]},
+                {"turn": 3, "turnStartSeq": 10, "pieces": [
+                    {"kind": "user", "seq": 10, "text": "고마워"}, {"kind": "thought", "seq": 11, "text": "음", "work": true},
+                    {"kind": "tool", "seq": 12, "text": "Read a", "work": true, "status": "failed"}, {"kind": "agent", "seq": 13, "text": "더 볼게", "work": true},
+                    {"kind": "question", "seq": 14, "text": "더?"}]}
+            ]
+        });
+        let r = call(&s, "session_read", json!({"session_id": "s2", "turns": 2, "work": true}), json!({})).await;
+        assert_eq!(
+            text(&r),
+            "session s2 (main, \"색 정하기\") in /w, running. 3 turns. It took over a conversation started outside porchr: that earlier part is not here.
+Earlier turns are not shown: call session_read with before_turn 2 to read them.
+
+=== turn 2 of 3 ===
+[message from porchr session main-1]
+무슨 색?
+[asked the user for permission] Bash ls -> allow
+[asked the user]
+색은? (빨강 / 파랑)
+[the user's answer]
+파랑
+[agent]
+파랑으로
+둘째 줄
+[ended normally (end_turn); left out: 1 thought, 12 tool calls]
+
+=== turn 3 of 3 ===
+[user]
+고마워
+[thought]
+음
+[tool, failed] Read a
+[agent, along the way]
+더 볼게
+[asked the user]
+더?
+[no answer yet]
+[still running]
+"
+        );
+        let p = s.core().last(method::SESSION_READ);
+        assert_eq!(p, json!({"sessionId": "s2", "turns": 2, "work": true, "maxChars": READ_MAX_CHARS}));
+        call(&s, "session_read", json!({"session_id": "s2", "before_turn": 2}), json!({})).await;
+        assert_eq!(s.core().last(method::SESSION_READ), json!({"sessionId": "s2", "beforeTurn": 2, "work": false, "maxChars": READ_MAX_CHARS}));
+        let n = s.core().calls().len();
+        for args in [json!({}), json!({"session_id": "s2", "turns": 0}), json!({"session_id": "s2", "before_turn": "x"})] {
+            assert_eq!(call(&s, "session_read", args.clone(), json!({})).await["isError"], true, "{args}");
+        }
+        assert_eq!(s.core().calls().len(), n, "틀린 인자는 코어에 묻지 않는다");
+    }
+
+    #[tokio::test]
+    async fn ui_tools_ask_the_core_and_tell_what_each_ui_did() {
+        // 끄면(기본) 모르는 도구
+        let r = call(&server(), "ui_view", json!({}), json!({})).await;
+        assert_eq!((r["isError"].as_bool(), text(&r)), (Some(true), "unknown tool: ui_view"));
+        let s = server().with_ui_tools(true);
+        let reply = |v: Value| *s.core().reply.lock().unwrap() = v;
+        reply(json!({"attached": 2, "answers": [{"status": "not_shown"}, {"status": "done", "screen": {"tabs": [
+            {"tab": 1, "current": true,
+             "windows": [{"window": 1, "current": true, "shows": "session", "sessionId": "s1", "name": "이 세션"}, {"window": 4, "shows": "canvas", "name": "계획", "path": "/w/계획.md", "hidden": true}, {"window": 5, "shows": "welcome"}],
+             "layout": {"split": "row", "parts": [{"window": 1}, {"split": "column", "parts": [{"window": 4}, {"window": 5}]}]}},
+            {"tab": 2, "windows": [{"window": 2, "current": true, "shows": "start"}], "layout": {"window": 2}}]}}]}));
+        let r = call(&s, "ui_view", json!({}), json!({})).await;
+        assert_eq!(
+            text(&r),
+            "tab 1 (the user's current tab)
+  layout: 1 | (4 / 5) (| side by side, / one above the other)
+  window 1: session s1 \"이 세션\" (the user's current window)
+  window 4: canvas 계획 (/w/계획.md) (hidden behind a zoomed window)
+  window 5: no session (welcome)
+tab 2
+  window 2: the start screen (that tab's current window)
+"
+        );
+        assert_eq!(s.core().last(method::UI_REQUEST), json!({"sessionId": "s1", "kind": "view"}));
+        // 열기: 하나라도 열었으면(이미 보여도) 성공
+        reply(json!({"attached": 1, "open": {"canvas": "/w/계획.md", "place": "right"}, "answers": [{"status": "done", "window": 7, "tab": 1}]}));
+        let r = call(&s, "ui_open", json!({"canvas": "계획", "where": "right"}), json!({})).await;
+        assert_eq!((r["isError"].as_bool(), text(&r)), (None, "Opened canvas /w/계획.md in window 7, tab 1. The user's focus did not move.\n"));
+        assert_eq!(s.core().last(method::UI_REQUEST), json!({"sessionId": "s1", "kind": "open", "open": {"canvas": "계획", "place": "right"}}));
+        reply(json!({"attached": 1, "open": {"sessionId": "s2", "place": "window", "window": 4}, "answers": [{"status": "already_shown", "window": 4, "tab": 1}]}));
+        let r = call(&s, "ui_open", json!({"session_id": "s2", "window": 4}), json!({})).await;
+        assert!(r["isError"].is_null() && text(&r).starts_with("The current tab already shows session s2 in window 4, tab 1"), "{r}");
+        assert_eq!(s.core().last(method::UI_REQUEST)["open"], json!({"sessionId": "s2", "place": "window", "window": 4}));
+        // 아무도 열지 않았으면 도구 오류와 까닭
+        for (answers, unanswered, want) in [
+            (json!([{"status": "refused", "reason": "current_window"}]), 0, "Not opened: that is the user's current window"),
+            (json!([{"status": "not_shown"}]), 0, "No open porchr-ui shows this session in its current tab"),
+            (json!([{"status": "unsupported"}]), 0, "an older porchr-ui"),
+            (json!([]), 1, "1 porchr-ui did not answer in time."),
+        ] {
+            reply(json!({"attached": 1, "answers": answers, "unanswered": unanswered}));
+            let r = call(&s, "ui_open", json!({"canvas": "x", "where": "tab"}), json!({})).await;
+            assert!(r["isError"] == true && text(&r).contains(want), "{want}: {r}");
+        }
+        reply(json!({"attached": 0, "answers": []}));
+        assert!(text(&call(&s, "ui_view", json!({}), json!({})).await).starts_with("No porchr-ui is open"));
+        // 틀린 인자는 코어에 묻지 않는다
+        let n = s.core().calls().len();
+        for args in [json!({"where": "right"}), json!({"canvas": "x"}), json!({"canvas": "x", "session_id": "y", "where": "tab"}), json!({"canvas": "x", "where": "here"}), json!({"canvas": "x", "where": "tab", "window": 1})] {
+            assert_eq!(call(&s, "ui_open", args.clone(), json!({})).await["isError"], true, "{args}");
+        }
+        assert_eq!(s.core().calls().len(), n);
+    }
+
     #[test]
     fn everything_claude_reads_is_english() {
         // 안내 글·도구 설명·입력 설명은 영어 하나
@@ -1157,9 +1575,11 @@ mod tests {
         let c = CanvasGuide { dir: "/w/.porchr/canvas".into(), keep: vec![] };
         assert!(!hangul(&instructions(false, &en, Some(&c))), "캔버스 부분도 (keep의 사용자 글만 그대로)");
         for sub in [false, true] {
-            assert!(!hangul(&tool_defs(sub).to_string()));
-            for t in launch_tools(sub) {
+            assert!(!hangul(&tool_defs(sub, true).to_string()));
+            for t in launch_tools(sub, true) {
                 assert!(!hangul(&t.description), "{}", t.name);
+                // Claude Code는 도구 설명도 안내 글과 같은 길이에서 자른다 (도구마다)
+                assert!(t.description.chars().count() < CLAUDE_INSTRUCTIONS_CAP, "{}", t.name);
             }
         }
     }

@@ -201,6 +201,11 @@ pub enum Kind {
     WaitNothing,
     WaitSelf,
 
+    // ── 에이전트의 화면 청
+    /// 그런 캔버스가 없다 (`list`: 그 세션의 캔버스 폴더에 있는 이름)
+    CanvasNotFound { name: String, dir: String, list: String },
+    UiRequestNotFound { id: String },
+
     /// 안쪽 오류 그대로 (직렬화·작업 스레드·어댑터의 오류 글: porchr가 만든 글이 아니다)
     Internal { error: String },
     /// 세션 기록·알림에도 남긴 글: 그때 설정의 글 언어로 만들었고, 답도 같은 글이다 (`name`은 종류 이름)
@@ -333,6 +338,8 @@ impl Kind {
             UnknownMethod { .. } => (code::METHOD_NOT_FOUND, "unknown_method"),
             WaitNothing => (code::INVALID_PARAMS, "wait_nothing"),
             WaitSelf => (code::INVALID_PARAMS, "wait_self"),
+            CanvasNotFound { .. } => (code::CANVAS_NOT_FOUND, "canvas_not_found"),
+            UiRequestNotFound { .. } => (code::UI_REQUEST_NOT_FOUND, "ui_request_not_found"),
             Internal { .. } => (code::INTERNAL, "internal"),
             Recorded { code, name, .. } => (*code, name),
         }
@@ -482,6 +489,8 @@ impl Fault {
             UnknownMethod { method } => t!("rpc.unknown_method", locale = l, method = method),
             WaitNothing => t!("rpc.wait_nothing", locale = l),
             WaitSelf => t!("rpc.wait_self", locale = l),
+            CanvasNotFound { name, dir, list } => t!("rpc.canvas_not_found", locale = l, name = name, dir = dir, list = list),
+            UiRequestNotFound { id } => t!("rpc.ui_request_not_found", locale = l, id = id),
             Internal { error } => error.into(),
             Recorded { text, .. } => text.into(),
         };

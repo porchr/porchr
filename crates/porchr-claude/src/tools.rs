@@ -75,6 +75,7 @@ pub fn describe(name: &str, input: &Value, cwd: &Path) -> ToolDesc {
             (t!("claude.tool_question", question = short(first)).into_owned(), ToolKind::Other, vec![], vec![])
         }
         n if n.starts_with("mcp__porchr__session_") => (session_title(&n["mcp__porchr__".len()..], input, porchr_core::lang::current()), ToolKind::Other, vec![], vec![]),
+        n if n.starts_with("mcp__porchr__ui_") => (ui_title(&n["mcp__porchr__".len()..], input, porchr_core::lang::current()), ToolKind::Other, vec![], vec![]),
         "mcp__porchr__flow_handoff" => (flow_title(input, porchr_core::lang::current()), ToolKind::Other, vec![], vec![]),
         _ => (name.into(), ToolKind::Other, vec![], vec![]),
     };
@@ -94,12 +95,33 @@ fn session_title(tool: &str, input: &Value, lang: porchr_core::lang::Lang) -> St
             let id: String = s(input, "session_id").unwrap_or("?").chars().take(8).collect();
             t!("claude.session_send", locale = loc, id = id, text = msg()).into_owned()
         }
+        "session_read" => {
+            let id: String = s(input, "session_id").unwrap_or("?").chars().take(8).collect();
+            t!("claude.session_read", locale = loc, id = id).into_owned()
+        }
         "session_wait" => {
             let ids: Vec<String> = input["session_ids"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).map(|v| v.chars().take(8).collect()).collect();
             match ids.as_slice() {
                 [one] => t!("claude.session_wait_one", locale = loc, id = one).into_owned(),
                 _ => t!("claude.session_wait", locale = loc, n = ids.len()).into_owned(),
             }
+        }
+        other => other.to_string(),
+    }
+}
+
+/// 화면 도구의 제목: `화면 보기`, `화면에 열기: 계획 (right)`
+fn ui_title(tool: &str, input: &Value, lang: porchr_core::lang::Lang) -> String {
+    let loc = lang.code();
+    match tool {
+        "ui_view" => t!("claude.ui_view", locale = loc).into_owned(),
+        "ui_open" => {
+            let what = match s(input, "canvas") {
+                Some(c) => short(c),
+                None => s(input, "session_id").unwrap_or("?").chars().take(8).collect(),
+            };
+            let at = s(input, "where").map(String::from).or_else(|| input["window"].as_u64().map(|w| format!("window {w}"))).unwrap_or_else(|| "?".into());
+            t!("claude.ui_open", locale = loc, what = what, at = at).into_owned()
         }
         other => other.to_string(),
     }
@@ -181,6 +203,10 @@ mod tests {
         assert_eq!(t("session_wait", json!({"session_ids": ["1a2b3c4d-5e6f"]}), Lang::Ko), "세션 1a2b3c4d 기다리기");
         assert_eq!(t("session_wait", json!({"session_ids": ["a", "b"]}), Lang::En), "Wait for 2 sessions");
         assert_eq!(t("session_list", json!({}), Lang::En), "List porchr sessions");
+        assert_eq!(t("session_read", json!({"session_id": "1a2b3c4d-5e6f", "turns": 2}), Lang::Ko), "세션 1a2b3c4d의 대화 읽기");
+        assert_eq!(ui_title("ui_view", &json!({}), Lang::En), "Look at the porchr-ui screen");
+        assert_eq!(ui_title("ui_open", &json!({"canvas": "f-1/계획", "where": "right"}), Lang::Ko), "화면에 열기: f-1/계획 (right)");
+        assert_eq!(ui_title("ui_open", &json!({"session_id": "1a2b3c4d-5e6f", "window": 4}), Lang::En), "Open on the screen: 1a2b3c4d (window 4)");
         assert_eq!(t("session_spawn", json!({"message": "x"}), Lang::En), "Spawn sub: x");
         assert_eq!(flow_title(&json!({"report": "\n# 요청 파악 보고\n- 목표"}), Lang::Ko), "흐름 넘기기: # 요청 파악 보고");
         assert_eq!(flow_title(&json!({"report": "보고", "next_step": "설계"}), Lang::Ko), "흐름 넘기기 → 설계: 보고");

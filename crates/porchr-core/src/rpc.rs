@@ -80,7 +80,7 @@ fn reply_line(id: Value, reply: Result<Value, Fault>, mcp: bool) -> String {
     }
 }
 
-fn notification<T: Serialize>(method: &str, params: &T) -> String {
+pub(crate) fn notification<T: Serialize>(method: &str, params: &T) -> String {
     to_line(&Notification { jsonrpc: JSONRPC.into(), method: method.into(), params: serde_json::to_value(params).unwrap_or(Value::Null) })
 }
 
@@ -191,11 +191,19 @@ async fn handle_conn(hub: Arc<Hub>, stream: UnixStream) -> Result<()> {
                 });
                 let _ = tx.send(reply_line(id, reply, mcp)).await;
             }
+            // 에이전트의 화면 청에 porchr-ui가 답한다: 이 연결에 보낸 청만
+            method::UI_RESPOND => {
+                let reply = parse::<porchr_proto::UiRespondParams>(req.params).and_then(|p| match &ui {
+                    Some(u) => u.respond(p),
+                    None => Err(Kind::UiRequestNotFound { id: p.request_id }.into()),
+                });
+                let _ = tx.send(reply_line(id, reply.map(|()| json!({})), mcp)).await;
+            }
             m => {
                 if m == method::HELLO {
                     if let Ok(p) = serde_json::from_value::<porchr_proto::rpc::HelloParams>(req.params.clone()) {
                         if p.client == porchr_proto::rpc::UI_CLIENT && ui.is_none() {
-                            ui = Some(crate::hub::UiConn::new(hub.clone()));
+                            ui = Some(crate::hub::UiConn::new(hub.clone(), &tx));
                         }
                         client = Some(p.client);
                     }
@@ -405,6 +413,18 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             }
             let timeout = Duration::from_millis(p.timeout_ms.unwrap_or(0).min(WAIT_MAX_MS));
             to_value(hub.wait(&targets, timeout, p.any, from.as_ref(), p.consume, p.since_ms).await)
+        }
+        method::SESSION_READ => {
+            let p: porchr_proto::SessionReadParams = parse(params)?;
+            let s = hub.resolve(&p.session_id)?;
+            let hub = hub.clone();
+            // 긴 세션의 기록을 다 읽는다: 런타임 스레드를 막지 않게
+            tokio::task::spawn_blocking(move || hub.read(&s, &p)).await.map_err(Fault::internal)?.and_then(to_value)
+        }
+        method::UI_REQUEST => {
+            let p: porchr_proto::UiRequestParams = parse(params)?;
+            let s = hub.launch_target(&p.session_id, p.launch_id.as_deref())?;
+            to_value(hub.ui_request(&s, p).await?)
         }
         method::FLOW_LIST => to_value(porchr_proto::rpc::FlowListResult { flows: hub.flow_list() }),
         method::FLOW_GET => {

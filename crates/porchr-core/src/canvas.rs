@@ -87,6 +87,25 @@ impl Watch {
     }
 }
 
+/// 캔버스 폴더 아래 캔버스 이름들 (이름순, `max`개까지). 링크로 이어진 폴더는 따라가지 않는다
+pub fn list(dir: &Path, max: usize) -> Vec<String> {
+    let mut out = vec![];
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let (path, kind) = (e.path(), e.file_type());
+            if kind.is_ok_and(|k| k.is_dir()) {
+                dirs.push(path);
+            } else if let Some(name) = Some(&path).filter(|p| is_md(p)).and_then(|p| name_in(dir, p)) {
+                out.push(name);
+            }
+        }
+    }
+    out.sort();
+    out.truncate(max);
+    out
+}
+
 fn is_md(p: &Path) -> bool {
     p.extension().is_some_and(|e| e == "md")
 }
@@ -135,6 +154,7 @@ mod tests {
         std::fs::write(dir.join("f-1/계획.md"), "x").unwrap();
         std::fs::write(dir.join("x.txt"), "x").unwrap();
         std::fs::write(main.join("notes.md"), "x").unwrap();
+        assert_eq!((list(&dir, 9), list(&main.join("없음"), 9)), (vec!["f-1/계획".to_string()], vec![]));
         let w = Watch::new(dir.clone(), main.clone());
         // 상대 경로는 작업 폴더에서 푼다. 끝나기 전에는 알리지 않는다
         assert_eq!(w.see(&call("t1", ToolKind::Edit, ".porchr/canvas/f-1/계획.md")), None);

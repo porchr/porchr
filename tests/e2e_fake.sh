@@ -1302,7 +1302,7 @@ import json, socket, sys
 sock, mode, log, client = sys.argv[1:5]
 s = socket.socket(socket.AF_UNIX); s.connect(sock)
 send = lambda m: s.sendall((json.dumps({"jsonrpc": "2.0", **m}) + "\n").encode())
-send({"id": 1, "method": "core.hello", "params": {"client": client, "version": "0"}})
+send({"id": 1, "method": "core.hello", "params": {"client": client, "version": "0", "protocol": 2}})
 SCREEN = {"tabs": [
     {"tab": 1, "current": True, "windows": [{"window": 1, "current": True, "shows": "session", "sessionId": "s-reader", "name": "읽는 세션"}, {"window": 4, "shows": "canvas", "name": "plan/옛것", "path": "/w/옛것.md"}],
      "layout": {"split": "row", "parts": [{"window": 1}, {"window": 4}]}},

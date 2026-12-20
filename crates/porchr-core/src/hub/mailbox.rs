@@ -371,6 +371,24 @@ impl Hub {
         }
     }
 
+    /// `session.read`: 세션의 대화를 턴마다 (기본은 작업 과정을 뺀다, 규칙은 [`crate::conversation`]). 기록을 다 읽는다
+    pub fn read(&self, s: &Session, p: &porchr_proto::SessionReadParams) -> Result<porchr_proto::SessionReadResult, Fault> {
+        use crate::conversation::{READ_TURNS, READ_TURNS_MAX};
+        let events = s.read_after(0).map_err(|e| Fault::internal(format!("{e:#}")))?;
+        let r = crate::conversation::read(&events, p.turns.unwrap_or(READ_TURNS).clamp(1, READ_TURNS_MAX), p.before_turn, p.work, p.max_chars);
+        let info = s.info();
+        Ok(porchr_proto::SessionReadResult {
+            session_id: s.id.clone(),
+            title: info.title,
+            cwd: info.cwd,
+            parent_session_id: info.parent_session_id,
+            state: info.state,
+            total_turns: r.total,
+            turns: r.turns,
+            prior_conversation: r.prior_conversation,
+        })
+    }
+
     /// 기다린 세션의 끝난 턴들 (`SessionResult.turns`): `from`(기다리는 세션)의 우편함에 아직 있는 그 세션의 끝 보고의 턴과,
     /// `since_ms` 뒤에 끝난 턴. 끝난 차례
     fn wait_turns(&self, s: &Session, from: Option<&Arc<Session>>, since_ms: Option<u64>) -> Vec<porchr_proto::rpc::TurnResult> {

@@ -65,6 +65,7 @@ If the file doesn't exist, every value is its default. The file has one top-leve
 | `[[defaults]]` | core | A main session: when its claude starts for the first time. A sub and a flow's next step: when they are created. About a second later, sessions not started yet show them (in their spec, and as the mode they would start with) |
 | `[[pinned]]` | core | About a second later (porchr-ui's model window follows) |
 | `[canvas] enabled`, `keep` | core | The next time the core starts a claude process. A running process keeps what it started with (`porchr close <session>` ends it) |
+| `[ui_tools] enabled` | core | The next time the core starts a claude process (as with `[canvas]`) |
 | `[core] on_ui_quit` | core | Read each time the last porchr-ui closes |
 | `[core] prevent_idle_sleep` | core | About a second later |
 | `[store] raw_keep_days` | core | When the core starts, then every hour |
@@ -76,7 +77,7 @@ None of these needs a core restart.
 
 **Mistakes.** Keys are checked:
 
-- **Core** (the top level, `[claude]`, `[[defaults]]`, `[[pinned]]`, `[canvas]`, `[core]`, `[store]`, `[orchestration]`, `[flow]`): an unknown key (a typo, or a porchr-ui key outside `[ui]`), a value of the wrong type, a `[[defaults]]` entry without `agent` or with a relative `path`, or a `[[pinned]]` entry without `name` or `agent` means the core can't read the file. Until you fix it, new sessions can't be created (`porchr new`, and `porchr ui` without a session id, stop with the error), a session whose permission mode isn't decided yet doesn't start claude, and other sessions start claude with the `[claude]` defaults (a session whose model and effort aren't decided yet starts without `--model` and `--effort` and stays undecided: after the fix, the next launch decides them from the config file). `[canvas] keep` is left out (the canvas part of the instructions stays), the `[[pinned]]` list is empty, `[core]` uses its defaults, and raw logs aren't deleted (noted only in `logs/core.log`).
+- **Core** (the top level, `[claude]`, `[[defaults]]`, `[[pinned]]`, `[canvas]`, `[ui_tools]`, `[core]`, `[store]`, `[orchestration]`, `[flow]`): an unknown key (a typo, or a porchr-ui key outside `[ui]`), a value of the wrong type, a `[[defaults]]` entry without `agent` or with a relative `path`, or a `[[pinned]]` entry without `name` or `agent` means the core can't read the file. Until you fix it, new sessions can't be created (`porchr new`, and `porchr ui` without a session id, stop with the error), a session whose permission mode isn't decided yet doesn't start claude, and other sessions start claude with the `[claude]` defaults (a session whose model and effort aren't decided yet starts without `--model` and `--effort` and stays undecided: after the fix, the next launch decides them from the config file). `[canvas] keep` is left out (the canvas part of the instructions stays), the `[[pinned]]` list is empty, `[core]` uses its defaults, and raw logs aren't deleted (noted only in `logs/core.log`).
 - **porchr-ui** (`[ui]`): an unknown key or a value of the wrong type in `[ui]` means porchr-ui can't read `[ui]`. It shows a warning and uses the defaults for all of `[ui]`. A value it doesn't know (for example `notify = "loud"`) gives a warning, and that setting uses its defaults (the three `notify*` keys count as one setting).
 - **`lang`**: a value other than `"en"` or `"ko"` runs in English with a warning (the CLI prints it, porchr-ui shows it, the core writes it in `logs/core.log`).
 
@@ -238,6 +239,17 @@ Canvases are Markdown files the agent writes in your project when you ask (an is
 - An entry takes only `name` and `desc`. Any other key is an unknown key (see Mistakes above).
 - Claude Code (2.1.335) cuts porchr's MCP instructions after 4,096 characters, and a main's instructions without `keep` are already close to it: a long `keep` gets its end cut. The core log says so when a claude starts.
 - `[board]` (the context board's settings in earlier versions) is no longer accepted: delete it.
+
+### [ui_tools]
+
+Two MCP tools that let the agent work with your porchr-ui screen: `ui_view` reads what is on it (tabs, windows, and the session or canvas each shows), and `ui_open` picks where to open a canvas or a session when you ask ("put the canvas on the right", "open that sub in a new tab"). They never move your focus, current tab or current window, and there is no tool that closes anything ([guide](guide.md#what-the-core-does)). Read when the core starts a claude process.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `enabled` | true / false | `true` | Give the agent the two tools and their descriptions. With `false` it doesn't get them (and doesn't know they exist) |
+
+- `ui_view` only reads, so it doesn't ask; `ui_open` follows your permission mode (in manual it asks each time).
+- This is separate from `porchr.opt.canvas_open`: that is what happens by itself when the agent **writes** a canvas, while `ui_open` is something you asked for, so it opens even with `canvas_open = "notify"`.
 
 ### [core]
 
@@ -627,6 +639,10 @@ keep = [
   { name = "decisions", desc = "what we decided together" },
   { name = "f-1/plan" },
 ]
+
+[ui_tools]
+# Tools for the agent to read the porchr-ui screen (ui_view) and pick where to open a canvas or session (ui_open). false: not given (default true)
+enabled = true
 
 [core]
 # When the last porchr-ui closes, a core porchr-ui started: "drain" (default) finishes its work, then stops; "stop" stops with porchr-ui; "keep" stays

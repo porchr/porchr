@@ -43,6 +43,16 @@ pub mod method {
     /// 세션들의 턴이 끝날 때까지 기다린다 (`session_wait`). 시간 제한까지 기다리고 그때의 결과를 준다.
     /// params: [`WaitParams`], result: [`WaitResult`]
     pub const SESSION_WAIT: &str = "session.wait";
+    /// 세션의 대화를 턴마다 평문 조각으로 읽는다 (`session_read`). 기본은 작업 과정을 뺀다.
+    /// params: [`crate::SessionReadParams`], result: [`crate::SessionReadResult`]
+    pub const SESSION_READ: &str = "session.read";
+    /// 세션의 에이전트가 porchr-ui 화면에 청한다 (`ui_view`·`ui_open`): 붙은 porchr-ui마다 `ui.requested`를 보내고, 모두 답하거나 3초가
+    /// 지나면 모은 답을 준다. 붙은 porchr-ui가 없으면 바로. 그런 캔버스가 없으면 `CANVAS_NOT_FOUND`.
+    /// params: [`crate::UiRequestParams`], result: [`crate::UiRequestResult`]
+    pub const UI_REQUEST: &str = "ui.request";
+    /// porchr-ui가 `ui.requested`에 답한다 (따르지 않을 때도). 그 청이 이미 끝났거나 이 연결에 온 것이 아니면 `UI_REQUEST_NOT_FOUND`.
+    /// params: [`crate::UiRespondParams`], 결과는 빈 객체
+    pub const UI_RESPOND: &str = "ui.respond";
     /// 세션 이름을 바꾼다 (사용자가 정한 이름은 자동 이름보다 늘 이긴다). 빈 이름이면 자동 이름으로 되돌린다.
     /// params: [`RenameParams`], result: [`crate::SessionInfo`]
     pub const SESSION_RENAME: &str = "session.rename";
@@ -153,6 +163,9 @@ pub mod notify {
     /// 에이전트가 자기 도구(Claude Code의 Write·Edit)로 캔버스를 썼다 (그 도구 호출이 끝난 뒤). 모든 연결에.
     /// params: [`CanvasWritten`](crate::rpc::CanvasWritten)
     pub const CANVAS_WRITTEN: &str = "canvas.written";
+    /// 에이전트가 화면에 청했다 (`ui.request`). porchr-ui 연결(`core.hello`의 `client`가 [`UI_CLIENT`](crate::rpc::UI_CLIENT))에만. 받은
+    /// porchr-ui는 따르지 않을 때도 `ui.respond`로 답한다. params: [`crate::UiRequested`]
+    pub const UI_REQUESTED: &str = "ui.requested";
     /// 폴더 차례가 바뀌었다 (`folder.reorder`). 모든 연결에. params: [`FolderOrder`](crate::rpc::FolderOrder)
     pub const FOLDERS_CHANGED: &str = "folders.changed";
     /// 처음 실행 창의 답이 바뀌었다 (모든 연결에, 인자 `SetupResult`). 다른 UI에 떠 있던 창을 닫는다
@@ -252,6 +265,10 @@ pub mod code {
     pub const TRASH_NOT_FOUND: i64 = 1035;
     /// 되살릴 세션과 같은 세션 id가 이미 목록에 있다 (같은 세션을 두 번 지워 휴지통에 둘이 있다 등)
     pub const TRASH_RESTORE_TAKEN: i64 = 1036;
+    /// 그런 캔버스가 없다 (`ui.request`의 `open.canvas`: 그 이름의 파일이 없거나, 경로가 porchr가 아는 세션의 캔버스 폴더 안 `.md`가 아니다)
+    pub const CANVAS_NOT_FOUND: i64 = 1037;
+    /// 답할 화면 청이 없다 (`ui.respond`: 이미 끝났거나 이 연결에 온 것이 아니다)
+    pub const UI_REQUEST_NOT_FOUND: i64 = 1038;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -534,7 +551,8 @@ pub struct TurnResult {
     /// 끝난 까닭을 porchr가 나눈 것 (`stopReason`·`isError`와 사용량 한도에서)
     #[serde(default)]
     pub end: TurnEnd,
-    /// 에이전트가 그 턴에 낸 마지막 글 그대로 (서브에이전트 안쪽 글은 빼고). 글 없이 끝났으면 없다
+    /// 그 턴의 마지막 에이전트 글 그대로: 마지막 작업 과정 조각(생각·도구 호출) 뒤의 글 ([`crate::work_spans`]와 같은 경계, 화면에서 작업 과정을
+    /// 숨겼을 때 보이는 글). 그 뒤에 글이 여럿이면 빈 줄로 잇는다. 서브에이전트 안쪽 글은 빼고, 도구를 부르다 멈춘 턴처럼 글 없이 끝났으면 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
 }

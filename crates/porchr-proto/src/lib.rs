@@ -14,18 +14,22 @@ pub mod acp;
 mod event;
 mod flow;
 mod lang;
+mod read;
 pub mod rpc;
 mod session;
 mod setup;
 pub mod store;
+mod ui;
 mod work;
 
 pub use acp::*;
 pub use event::*;
 pub use flow::*;
 pub use lang::Lang;
+pub use read::*;
 pub use session::*;
 pub use setup::*;
+pub use ui::*;
 pub use work::*;
 
 /// 프로토콜 버전. 처음 프로토타입은 0이었다. 2: 맥락 보드(`board.*` 메서드·`board.changed`·검색 종류 `board`)를 지웠다.
@@ -119,6 +123,12 @@ pub fn protocol_schema() -> serde_json::Value {
         rpc::TrashRestoreResult,
         rpc::TrashEmptyParams,
         rpc::TrashEmptyResult,
+        SessionReadParams,
+        SessionReadResult,
+        UiRequestParams,
+        UiRequestResult,
+        UiRequested,
+        UiRespondParams,
     );
     let defs: serde_json::Map<String, serde_json::Value> = generator.take_definitions(true).into_iter().collect();
     serde_json::json!({

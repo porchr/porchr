@@ -19,6 +19,9 @@ pub const READ_TURNS_MAX: u32 = 50;
 #[derive(Debug, Default)]
 pub(crate) struct TurnText {
     parts: Vec<(Option<String>, String)>,
+    /// 이 턴에 이미 있는 생각의 메시지 id·도구 호출의 id: 또 오면 새 조각이 아니라 그 조각에 잇거나 바꾸는 것이다
+    thoughts: Vec<String>,
+    tools: Vec<String>,
     /// 바로 앞 조각이 id 없는 글이었다 (이어 붙일 수 있다)
     open: bool,
 }
@@ -35,14 +38,31 @@ impl TurnText {
                     self.add(c);
                 }
             }
-            // 앞의 글은 중간 글이었다
             WorkRole::Work => {
-                self.parts.clear();
+                // 앞의 글은 중간 글이었다 (이미 있는 조각의 이어짐이면 아니다)
+                if self.new_work(body) {
+                    self.parts.clear();
+                }
                 self.open = false;
             }
             WorkRole::Skip => {}
             WorkRole::Notice | WorkRole::Opener | WorkRole::Outside | WorkRole::TurnEnd => self.open = false,
         }
+    }
+
+    /// 새 작업 과정 조각인가
+    fn new_work(&mut self, body: &EventBody) -> bool {
+        let (seen, id) = match body {
+            EventBody::AgentThoughtChunk(c) => (&mut self.thoughts, c.message_id.as_ref()),
+            EventBody::ToolCall(t) => (&mut self.tools, Some(&t.tool_call_id)),
+            _ => return true,
+        };
+        let Some(id) = id else { return true };
+        let new = !seen.contains(id);
+        if new {
+            seen.push(id.clone());
+        }
+        new
     }
 
     fn add(&mut self, c: &ContentChunk) {
@@ -100,7 +120,7 @@ struct Turn {
 impl Turn {
     fn push(&mut self, role: WorkRole, kind: ReadPieceKind, seq: u64, text: String) -> &mut Piece {
         self.open = false;
-        let out = ReadPiece { kind, seq, text, work: false, from: None, answer: None, status: None };
+        let out = ReadPiece { kind, seq, text, work: false, from: None, answer: None, closed: false, status: None };
         self.pieces.push(Piece { role, out, message_id: None, key: None });
         self.pieces.last_mut().expect("방금 넣었다")
     }
@@ -124,6 +144,19 @@ impl Turn {
 
     fn keyed(&mut self, kind: ReadPieceKind, key: &str) -> Option<&mut Piece> {
         self.pieces.iter_mut().rev().find(|p| p.out.kind == kind && p.key.as_deref() == Some(key))
+    }
+
+    /// 권한 요청·질문의 답이면 그 요청에 적는다. 이 턴의 요청이 아니면 false
+    fn answer(&mut self, body: &EventBody) -> bool {
+        let (kind, id, text, by) = match body {
+            EventBody::PermissionResolved(r) => (ReadPieceKind::Permission, &r.request_id, permission_answer(r), &r.by),
+            EventBody::ElicitationResolved(r) => (ReadPieceKind::Question, &r.request_id, question_answer(r), &r.by),
+            _ => return false,
+        };
+        let Some(p) = self.keyed(kind, id) else { return false };
+        p.out.answer = Some(text);
+        p.out.closed = matches!(by.as_str(), "core" | "agent");
+        true
     }
 
     fn feed(&mut self, seq: u64, body: &EventBody) {
@@ -154,6 +187,7 @@ impl Turn {
             EventBody::AgentThoughtChunk(c) => self.chunk(c, role, K::Thought, seq),
             EventBody::ToolCall(t) => {
                 let status = t.status;
+                self.open = false;
                 match self.keyed(K::Tool, &t.tool_call_id) {
                     Some(p) => (p.out.text, p.out.status) = (t.title.clone(), status),
                     None => {
@@ -184,17 +218,7 @@ impl Turn {
                 let text = r.tool_call.title.clone().unwrap_or_else(|| r.tool_call.tool_call_id.clone());
                 self.push(role, K::Permission, seq, text).key = Some(r.request_id.clone());
             }
-            EventBody::PermissionResolved(r) => {
-                if let Some(p) = self.keyed(K::Permission, &r.request_id) {
-                    p.out.answer = Some(permission_answer(r));
-                }
-            }
             EventBody::ElicitationRequest(r) => self.push(role, K::Question, seq, question_text(r)).key = Some(r.request_id.clone()),
-            EventBody::ElicitationResolved(r) => {
-                if let Some(p) = self.keyed(K::Question, &r.request_id) {
-                    p.out.answer = Some(question_answer(r));
-                }
-            }
             EventBody::Error(e) => drop(self.push(role, K::Error, seq, e.message.clone())),
             _ if role == WorkRole::Skip => {}
             // porchr가 남긴 줄 (spec 바꿈, `/clear`·fork·흐름 이어짐, 이어받기 …): 대화가 아니다
@@ -212,6 +236,7 @@ impl Turn {
     fn read(self, turn: u32, work: bool) -> ReadTurn {
         let roles: Vec<WorkRole> = self.pieces.iter().map(|p| p.role).collect();
         let spans = work_spans(&roles);
+        let opened = self.pieces.iter().find(|p| p.role == WorkRole::Opener).map(|p| p.out.seq);
         let mut left_out = WorkCount::default();
         let mut pieces = vec![];
         for (i, p) in self.pieces.into_iter().enumerate() {
@@ -235,15 +260,15 @@ impl Turn {
             Some((seq, end, stop)) => (Some(seq), Some(end), Some(stop)),
             None => (None, None, None),
         };
-        ReadTurn { turn, turn_start_seq: self.start_seq, seq, end, stop_reason, pieces, left_out }
+        ReadTurn { turn, turn_start_seq: opened.unwrap_or(self.start_seq), seq, end, stop_reason, pieces, left_out }
     }
 }
 
 /// CLI가 넣은 중단 글 (되감은 턴에서 뺀다)
 const INTERRUPTED: &str = "interrupted";
 
-/// 이벤트 전부 → 턴들
-fn turns(events: &[Event]) -> Vec<Turn> {
+/// 이벤트 전부 → 턴들과, 마지막 턴 뒤에 남은 것 (아직 턴이 아니다: 오류, 쉬는 동안 온 요청)
+fn turns(events: &[Event]) -> (Vec<Turn>, Vec<ReadPiece>) {
     let mut out: Vec<Turn> = vec![];
     let mut cur = Turn::default();
     for e in events {
@@ -260,12 +285,23 @@ fn turns(events: &[Event]) -> Vec<Turn> {
                     rewind(t, r.prompt_seq);
                 }
             }
+            // 답은 턴이 끝난 뒤에 올 수도 있다: 코어는 턴 끝을 남긴 뒤 남은 요청을 닫고, 잡아 둔 우편함 글은 턴과 상관없이 기다린다
+            body @ (EventBody::PermissionResolved(_) | EventBody::ElicitationResolved(_)) => {
+                if !cur.answer(body) {
+                    out.iter_mut().rev().any(|t| t.answer(body));
+                }
+            }
             body => cur.feed(e.seq, body),
         }
     }
-    out.push(cur);
     out.retain(Turn::counts);
-    out
+    let mut after = vec![];
+    if cur.counts() {
+        out.push(cur);
+    } else {
+        after.extend(cur.pieces.into_iter().map(|p| p.out).filter(|p| matches!(p.kind, ReadPieceKind::Permission | ReadPieceKind::Question | ReadPieceKind::Error)));
+    }
+    (out, after)
 }
 
 /// 되감은 턴의 대화를 뺀다 (화면과 같다): 그 사용자 글과 그 뒤의 생각, 빈 글, CLI가 넣은 중단 글. CLI의 다른 출력은 남는다
@@ -287,15 +323,20 @@ fn rewind(t: &mut Turn, prompt_seq: u64) {
 pub struct Read {
     pub total: u32,
     pub turns: Vec<ReadTurn>,
+    /// 마지막 턴 뒤에 남은 것 (가장 최근 턴까지 읽을 때만)
+    pub after: Vec<ReadPiece>,
     /// porchr 밖의 대화를 이어받은 세션이다
     pub prior_conversation: bool,
 }
 
 /// 이벤트 전부에서 고른 턴들 (`count`턴, `before` 번호 앞까지). `max_chars`면 오래된 턴부터 통째로 뺀다 (가장 최근 것 하나는 늘 준다)
 pub fn read(events: &[Event], count: u32, before: Option<u32>, work: bool, max_chars: Option<u32>) -> Read {
-    let all = turns(events);
+    let (all, mut after) = turns(events);
     let total = all.len() as u32;
     let to = before.map_or(total, |b| b.saturating_sub(1).min(total));
+    if to < total {
+        after.clear();
+    }
     let from = to.saturating_sub(count);
     let mut picked: Vec<ReadTurn> = all.into_iter().enumerate().skip(from as usize).take((to - from) as usize).map(|(i, t)| t.read(i as u32 + 1, work)).collect();
     if let Some(max) = max_chars {
@@ -312,7 +353,7 @@ pub fn read(events: &[Event], count: u32, before: Option<u32>, work: bool, max_c
         picked.drain(..picked.len() - keep);
     }
     let prior_conversation = events.iter().any(|e| matches!(&e.body, EventBody::PriorConversation(_) | EventBody::AgentSessionAdopted(_)));
-    Read { total, turns: picked, prior_conversation }
+    Read { total, turns: picked, after, prior_conversation }
 }
 
 fn block_text(c: &ContentBlock) -> String {

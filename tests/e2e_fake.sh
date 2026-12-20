@@ -1266,7 +1266,7 @@ W="$(mcp_of reader session_wait)"
 python3 -I -c '
 import json, sys
 r = json.loads(sys.argv[1]); t = r["text"]
-assert not r["isError"] and "(it ended without a message)" in t and "찾아보겠다" not in t, t
+assert not r["isError"] and "(it ended without a message after its last tool call" in t and "찾아보겠다" not in t, t
 ' "$W" || fail "session_wait: 도구를 부르고 글 없이 끝난 턴의 중간 글은 마지막 글이 아니다: $W"
 "$BIN" prompt "$TALK" "셋째" --wait > /dev/null
 script reader.1 '{"calls":[{"name":"session_read","arguments":{"session_id":"'"${TALK:0:8}"'"}},{"name":"session_read","arguments":{"session_id":"'"$TALK"'","turns":1,"before_turn":2,"work":true}},{"name":"session_read","arguments":{"session_id":"없는세션"}}],"reply":"읽었다"}'
@@ -1278,7 +1278,7 @@ rows = [json.loads(l) for l in open(sys.argv[1])]
 assert [r["isError"] for r in rows] == [False, False, True], rows
 t = rows[0]["text"]
 assert sys.argv[2] in t and "3 turns" in t, t
-for x in ["무슨 색으로 할까", "결정은 파랑\n둘째 줄 그대로", "한 번 더 봐", "셋째 답"]:
+for x in ["[user]\n  무슨 색으로 할까\n", "[agent]\n  결정은 파랑\n  둘째 줄 그대로\n", "한 번 더 봐", "셋째 답"]:
     assert x in t, (x, t)
 assert t.index("무슨 색으로 할까") < t.index("결정은 파랑") < t.index("한 번 더 봐") < t.index("셋째 답"), t
 for x in ["속으로 생각", "찾아보겠다", "ls 색", "도구가 낸 긴 결과"]:

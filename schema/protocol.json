@@ -6956,9 +6956,23 @@
           },
           "description": "턴 차례대로"
         },
+        "after": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReadPiece"
+          },
+          "description": "마지막 턴이 끝난 뒤 아직 다음 턴이 열리지 않은 동안 온 것: 오류, 사용자의 답을 기다리는 권한 요청(잡아 둔 우편함 글)·질문.\n가장 최근 턴까지 읽을 때만 (다음 턴이 열리면 그 턴의 조각이 된다)"
+        },
         "priorConversation": {
           "type": "boolean",
           "description": "porchr 밖에서 만든 대화를 이어받은 세션이다: 이어받기 전의 대화는 여기에 없다"
+        },
+        "forkedFrom": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이 세션은 다른 porchr 세션을 fork한 것이다: 그 앞의 대화는 여기에 없고 그 세션에 있다"
         }
       },
       "required": [
@@ -6983,7 +6997,7 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
-          "description": "그 턴의 첫 이벤트 seq"
+          "description": "그 턴을 연 글의 seq (여는 글이 없이 에이전트가 스스로 연 턴이면 그 턴의 첫 이벤트)"
         },
         "seq": {
           "type": [
@@ -7063,6 +7077,10 @@
             "null"
           ],
           "description": "권한 요청·질문의 답. 아직 답하지 않았으면 없다"
+        },
+        "closed": {
+          "type": "boolean",
+          "description": "권한 요청·질문을 사용자가 답한 것이 아니라 에이전트나 코어가 닫았다 (턴이 멈췄다 등)"
         },
         "status": {
           "anyOf": [
@@ -7463,6 +7481,11 @@
         },
         {
           "type": "string",
+          "const": "expired",
+          "description": "코어가 기다리는 때가 지났다 (따르지 않았다)"
+        },
+        {
+          "type": "string",
           "const": "unknown",
           "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
         }
@@ -7662,6 +7685,15 @@
               "type": "null"
             }
           ]
+        },
+        "expiresTs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "코어가 답을 기다리는 끝 (유닉스 밀리초). 이 뒤에 다루게 되면 따르지 않는다: 에이전트는 이미 답이 없었다고 들었다"
         }
       },
       "required": [

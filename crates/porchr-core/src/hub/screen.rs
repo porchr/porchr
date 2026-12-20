@@ -38,8 +38,9 @@ impl Hub {
             UiRequestKind::Open => Some(self.ui_open_target(s, p.open)?),
             _ => None,
         };
+        let expires_ts = Some(crate::now_ms() + ANSWER_WAIT.as_millis() as u64);
         let asked = self.desk.ask(|request_id| {
-            let params = UiRequested { request_id: request_id.into(), session_id: s.id.clone(), kind: p.kind, open: open.clone() };
+            let params = UiRequested { request_id: request_id.into(), session_id: s.id.clone(), kind: p.kind, open: open.clone(), expires_ts };
             crate::rpc::notification(notify::UI_REQUESTED, &params)
         });
         // 다 답했나를 먼저 보고 기다린다 (그사이 온 답은 `Notify`가 하나 기억한다)

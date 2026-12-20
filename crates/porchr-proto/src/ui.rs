@@ -80,6 +80,9 @@ pub struct UiRequested {
     pub kind: UiRequestKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<UiOpen>,
+    /// 코어가 답을 기다리는 끝 (유닉스 밀리초). 이 뒤에 다루게 되면 따르지 않는다: 에이전트는 이미 답이 없었다고 들었다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_ts: Option<u64>,
 }
 
 /// `ui.respond`: porchr-ui 하나의 답
@@ -155,6 +158,8 @@ pub enum UiRefusal {
     NoSuchSession,
     /// 무엇을 어디에 열지 모른다 (빠진 칸, 모르는 자리)
     BadOpen,
+    /// 코어가 기다리는 때가 지났다 (따르지 않았다)
+    Expired,
     /// 받는 쪽만 쓴다: 이 버전이 모르는 값
     #[serde(other)]
     Unknown,
@@ -267,7 +272,7 @@ mod tests {
 
     #[test]
     fn requests_and_answers_leave_out_empty_fields_and_survive_unknown_values() {
-        let r = UiRequested { request_id: "u1".into(), session_id: "s".into(), kind: UiRequestKind::View, open: None };
+        let r = UiRequested { request_id: "u1".into(), session_id: "s".into(), kind: UiRequestKind::View, open: None, expires_ts: None };
         assert_eq!(serde_json::to_value(&r).unwrap(), json!({"requestId": "u1", "sessionId": "s", "kind": "view"}));
         let later: UiRequested = serde_json::from_value(json!({"requestId": "u1", "sessionId": "s", "kind": "component", "component": {}})).unwrap();
         assert_eq!(later.kind, UiRequestKind::Unknown, "더 새 코어의 청: 받는 porchr-ui가 모르는 종류로 답할 수 있다");

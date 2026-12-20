@@ -54,7 +54,7 @@ fn default_reading_leaves_out_the_work_and_counts_it() {
     let t = &r.turns[0];
     assert_eq!(texts(t), vec![(K::User, "질문", false), (K::Agent, "답 첫 줄\n둘째 줄", false)]);
     assert_eq!(t.left_out, WorkCount { thoughts: 1, tools: 1, messages: 1, others: 1 });
-    assert_eq!((t.turn, t.turn_start_seq, t.seq, t.end, t.stop_reason.as_deref()), (1, 1, Some(11), Some(TurnEnd::Normal), Some("end_turn")));
+    assert_eq!((t.turn, t.turn_start_seq, t.seq, t.end, t.stop_reason.as_deref()), (1, 2, Some(11), Some(TurnEnd::Normal), Some("end_turn")));
     // 작업 과정도: 도구는 제목과 상태만
     let w = &read(&evs, READ_TURNS, None, true, None).turns[0];
     assert_eq!(
@@ -121,6 +121,41 @@ fn questions_permissions_and_errors_stay_with_their_answers() {
     );
     let answers: Vec<_> = t.pieces.iter().map(|p| p.answer.as_deref()).collect();
     assert_eq!(answers, vec![None, Some("deny: 안 돼"), Some("q1: 파랑\nq2: 바다"), None, None]);
+    assert!(t.pieces.iter().all(|p| !p.closed));
+}
+
+/// 답은 그 턴이 끝난 뒤에 올 수도 있다 (코어는 턴 끝을 남긴 뒤 남은 요청을 닫는다, 잡아 둔 우편함 글은 턴과 상관없이 기다린다): 물은 턴에
+/// 적는다. 사용자가 아니라 코어·에이전트가 닫은 것은 그렇다고
+#[test]
+fn answers_that_come_after_the_turn_end_go_to_the_question() {
+    let ask = |id: &str| body("permission_request", json!({"requestId": id, "toolCall": {"toolCallId": id, "title": id}, "options": []}));
+    let resolved = |id: &str, decision: &str, by: &str| body("permission_resolved", json!({"requestId": id, "decision": decision, "by": by}));
+    let mut v = vec![
+        user("하나"),
+        ask("p1"),
+        ask("hold"),
+        body("elicitation_request", json!({"requestId": "e1", "mode": "form", "message": "?", "requestedSchema": {"type": "object", "properties": {}}})),
+        end("cancelled"),
+        resolved("p1", "cancelled", "core"),
+        body("elicitation_resolved", json!({"requestId": "e1", "action": "cancel", "by": "agent"})),
+        user("둘"),
+        agent("답", "m1"),
+        end("end_turn"),
+        resolved("hold", "allow", "porchr-ui"),
+    ];
+    let r = read(&events(v.clone()), 5, None, false, None);
+    let got: Vec<_> = r.turns[0].pieces.iter().skip(1).map(|p| (p.answer.as_deref(), p.closed)).collect();
+    assert_eq!(got, vec![(Some("cancelled"), true), (Some("allow"), false), (Some("cancel"), true)]);
+    assert_eq!((r.total, r.turns[1].pieces.len(), r.after.len()), (2, 2, 0));
+    assert_eq!((r.turns[0].turn_start_seq, r.turns[1].turn_start_seq), (1, 8), "턴을 연 글의 seq (앞에 온 답이 아니라)");
+    // 마지막 턴 뒤 쉬는 동안 온 요청·오류는 턴이 아니지만 보인다 (가장 최근까지 읽을 때만). spec 바꿈·표준 에러는 아니다
+    v.extend([body("agent_output", json!({"kind": "stderr", "source": "stderr", "text": "경고", "raw": "경고"})), ask("held"), body("error", json!({"message": "전하지 못했다"}))]);
+    let r = read(&events(v.clone()), 5, None, false, None);
+    assert_eq!((r.total, r.after.iter().map(|p| (p.kind, p.text.as_str())).collect::<Vec<_>>()), (2, vec![(K::Permission, "held"), (K::Error, "전하지 못했다")]));
+    assert!(read(&events(v.clone()), 5, Some(2), false, None).after.is_empty());
+    v.push(user("셋"));
+    let r = read(&events(v), 1, None, false, None);
+    assert_eq!((r.total, r.after.len(), r.turns[0].pieces.len(), r.turns[0].turn_start_seq), (3, 0, 4, 15), "다음 턴이 열리면 그 턴의 조각");
 }
 
 #[test]
@@ -194,7 +229,9 @@ fn subagent_steps_are_inside_their_tool_call() {
 /// 조각 종류를 다섯 자리까지 모두 늘어놓아 본다
 #[test]
 fn the_last_message_follows_the_same_boundary_as_reading() {
+    // 같은 id의 생각·도구 호출이 또 오면 새 조각이 아니라 앞 조각을 잇거나 바꾼다 (한 메시지에서 글 뒤에 생각이 이어질 때). 새 것은 자리마다 다른 id
     let kinds: Vec<EventBody> = vec![
+        tool("same", "Bash"),
         agent("가", "m1"),
         agent("나", "m2"),
         text("agent_message_chunk", "다", None),
@@ -208,10 +245,9 @@ fn the_last_message_follows_the_same_boundary_as_reading() {
         for mut n in 0..kinds.len().pow(len) {
             let mut seq = vec![user("질문")];
             for at in 0..len {
-                // 도구 호출·생각은 저마다 다른 것이다 (같은 id가 또 오면 앞 조각에 잇거나 바꾼 것)
                 seq.push(match kinds[n % kinds.len()].clone() {
-                    EventBody::ToolCall(_) => tool(&format!("t{at}"), "Bash"),
-                    EventBody::AgentThoughtChunk(_) => text("agent_thought_chunk", "생각", Some(&format!("th{at}"))),
+                    EventBody::ToolCall(t) if t.tool_call_id != "same" => tool(&format!("t{at}"), "Bash"),
+                    EventBody::AgentOutput(_) if at % 2 == 1 => text("agent_thought_chunk", "새 생각", Some(&format!("th{at}"))),
                     b => b,
                 });
                 n /= kinds.len();

@@ -385,7 +385,9 @@ impl Hub {
             state: info.state,
             total_turns: r.total,
             turns: r.turns,
+            after: r.after,
             prior_conversation: r.prior_conversation,
+            forked_from: info.forked_from,
         })
     }
 

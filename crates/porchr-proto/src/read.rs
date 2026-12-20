@@ -47,9 +47,16 @@ pub struct SessionReadResult {
     pub total_turns: u32,
     /// 턴 차례대로
     pub turns: Vec<ReadTurn>,
+    /// 마지막 턴이 끝난 뒤 아직 다음 턴이 열리지 않은 동안 온 것: 오류, 사용자의 답을 기다리는 권한 요청(잡아 둔 우편함 글)·질문.
+    /// 가장 최근 턴까지 읽을 때만 (다음 턴이 열리면 그 턴의 조각이 된다)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<ReadPiece>,
     /// porchr 밖에서 만든 대화를 이어받은 세션이다: 이어받기 전의 대화는 여기에 없다
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prior_conversation: bool,
+    /// 이 세션은 다른 porchr 세션을 fork한 것이다: 그 앞의 대화는 여기에 없고 그 세션에 있다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<String>,
 }
 
 /// 턴 하나
@@ -58,7 +65,7 @@ pub struct SessionReadResult {
 pub struct ReadTurn {
     /// 그 세션의 몇째 턴 (1부터)
     pub turn: u32,
-    /// 그 턴의 첫 이벤트 seq
+    /// 그 턴을 연 글의 seq (여는 글이 없이 에이전트가 스스로 연 턴이면 그 턴의 첫 이벤트)
     pub turn_start_seq: u64,
     /// 그 턴의 `turn_ended` seq. 도는 턴이면 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,6 +122,9 @@ pub struct ReadPiece {
     /// 권한 요청·질문의 답. 아직 답하지 않았으면 없다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
+    /// 권한 요청·질문을 사용자가 답한 것이 아니라 에이전트나 코어가 닫았다 (턴이 멈췄다 등)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
     /// 도구 호출의 상태
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<ToolCallStatus>,
@@ -158,7 +168,7 @@ mod tests {
     fn read_shapes_leave_out_empty_fields() {
         let p: SessionReadParams = serde_json::from_value(json!({"sessionId": "s"})).unwrap();
         assert_eq!((p.turns, p.before_turn, p.work, p.max_chars), (None, None, false, None));
-        let piece = ReadPiece { kind: ReadPieceKind::User, seq: 3, text: "안녕".into(), work: false, from: None, answer: None, status: None };
+        let piece = ReadPiece { kind: ReadPieceKind::User, seq: 3, text: "안녕".into(), work: false, from: None, answer: None, closed: false, status: None };
         let t = ReadTurn { turn: 1, turn_start_seq: 2, seq: None, end: None, stop_reason: None, pieces: vec![piece], left_out: WorkCount::default() };
         assert_eq!(serde_json::to_value(&t).unwrap(), json!({"turn": 1, "turnStartSeq": 2, "pieces": [{"kind": "user", "seq": 3, "text": "안녕"}]}));
         let p: ReadPiece = serde_json::from_value(json!({"kind": "later", "seq": 1, "text": ""})).unwrap();

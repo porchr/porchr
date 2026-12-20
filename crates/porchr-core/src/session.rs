@@ -2,6 +2,7 @@
 
 use crate::adapter::{AgentProcess, AgentSink, Pending, PendingKind, RawIo};
 use crate::commands::CommandCache;
+use crate::conversation::TurnText;
 use crate::domain::state::Happening;
 use crate::usage::UsageStore;
 use crate::index::{Index, SessionRow};
@@ -255,43 +256,6 @@ fn is_slash_command(text: &str) -> bool {
     let first = text.split_whitespace().next().unwrap_or_default();
     first.strip_prefix('/').is_some_and(|name| !name.is_empty() && !name.contains('/'))
 }
-
-/// 이번 턴에 에이전트가 낸 마지막 글: 같은 메시지 id의 조각을 잇는다 (id가 없으면 이어 온 조각끼리)
-#[derive(Default)]
-struct TurnText {
-    message_id: Option<String>,
-    text: String,
-    /// 바로 앞 이벤트가 글 조각이었다 (id 없는 조각을 이을 때)
-    open: bool,
-}
-
-impl TurnText {
-    /// 이벤트 하나를 본다: 에이전트 글 조각(서브에이전트 안쪽은 빼고)은 잇고, 다른 이벤트는 id 없는 조각의 이음을 끊는다.
-    /// 이름 바꾸기는 턴과 상관없는 기록이라 건너뛴다
-    fn feed(&mut self, body: &EventBody) {
-        match body {
-            EventBody::AgentMessageChunk(c) if c.parent_tool_call_id().is_none() => self.add(c),
-            EventBody::AgentMessageChunk(_) | EventBody::SessionRenamed(_) => {}
-            _ => self.open = false,
-        }
-    }
-
-    fn add(&mut self, c: &ContentChunk) {
-        let Some(t) = c.as_text() else { return };
-        let same = match (&self.message_id, &c.message_id) {
-            (Some(a), Some(b)) => a == b,
-            (None, None) => self.open,
-            _ => false,
-        };
-        if !same {
-            self.text.clear();
-            self.message_id = c.message_id.clone();
-        }
-        self.text.push_str(t);
-        self.open = true;
-    }
-}
-
 
 /// 기억해 두는 최근 턴 결과 수 (`session.wait`가 기다리는 동안 끝난 턴을 모두 준다)
 const RECENT_RESULTS_MAX: usize = 32;
@@ -1916,10 +1880,9 @@ impl Session {
         self.progress.send_if_modified(|v| v.take().is_some());
     }
 
-    /// 이번 턴에 에이전트가 지금까지 낸 마지막 글 (없으면 None)
+    /// 이번 턴의 지금까지의 마지막 에이전트 글: 마지막 작업 과정 조각(생각·도구 호출) 뒤의 글 (없으면 None)
     pub fn turn_text(&self) -> Option<String> {
-        let t = self.turn_text.lock().unwrap();
-        (!t.text.is_empty()).then(|| t.text.clone())
+        self.turn_text.lock().unwrap().text()
     }
 
     /// 지금 턴이 시작된 seq
@@ -2890,7 +2853,7 @@ fn result_in(events: &[Event]) -> Option<porchr_proto::rpc::TurnResult> {
         stop_reason: t.stop_reason.clone(),
         is_error: t.is_error,
         end: porchr_proto::rpc::TurnEnd::of(t),
-        text: (!text.text.is_empty()).then_some(text.text),
+        text: text.text(),
     })
 }
 

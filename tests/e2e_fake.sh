@@ -338,7 +338,7 @@ LS="$("$BIN" ls)"; grep "$SID4" <<<"$LS" | grep -q "권한대기" && fail "남�
 pass "권한 대기 중 cancel → 요청이 cancelled로 닫히고 턴도 cancelled"
 # 그 턴은 에이전트 글 없이 끝났다: handoff --last는 거절하고 까닭은 "끝난 턴에 글이 없다"
 OUT="$("$BIN" handoff "$SID4" --last 2>&1)" && fail "글 없이 끝난 턴은 넘기지 않는다: $OUT"
-grep -q "마지막으로 끝난 턴(cancelled)에 에이전트 글이 없다" <<<"$OUT" || fail "거절 까닭: $OUT"
+grep -q "마지막으로 끝난 턴(cancelled)은 마지막 도구 호출 뒤에 에이전트 글이 없다" <<<"$OUT" || fail "거절 까닭: $OUT"
 SIDN="$("$BIN" new --cwd "$SANDBOX")"
 OUT="$("$BIN" handoff "$SIDN" --last 2>&1)" && fail "끝난 턴이 없으면 넘기지 않는다: $OUT"
 grep -q "아직 끝난 턴이 없다" <<<"$OUT" || fail "거절 까닭 (턴 없음): $OUT"
@@ -585,7 +585,7 @@ grep -qx -- "- 둘" "$CANVAS/plan/계획.md" || fail "에이전트가 자기 Edi
 [ "$(find "$SANDBOX/.porchr" -type f | sort | tr '\n' ' ')" = "$CANVAS/plan/계획.md $CANVAS/x.txt " ] || fail "porchr는 .porchr/ 아래에 다른 파일을 만들지 않는다 (.gitignore도): $(find "$SANDBOX/.porchr" -type f)"
 grep -q -- '"--mcp-config", "{\\"mcpServers\\":{\\"porchr\\":{\\"args\\":\[\\"mcp\\",\\"--session\\",\\"'"$SIDB"'\\",\\"--socket\\"' "$TMP/argv-board.log" || fail "porchr MCP 서버를 --mcp-config로 붙여야 한다: $(cat "$TMP/argv-board.log")"
 grep -q -- '\\"--canvas\\",\\"[^\\]*/\.porchr/canvas\\"' "$TMP/argv-board.log" || fail "MCP 서버에 캔버스 폴더 (--canvas): $(cat "$TMP/argv-board.log")"
-grep -q -- '"--allowedTools", "mcp__porchr__session_list,mcp__porchr__session_wait,mcp__porchr__flow_handoff"' "$TMP/argv-board.log" || fail "묻지 않는 도구는 세션 목록·기다리기, 문이 켜져 있으면 main의 흐름 넘기기만 (보드 도구 없음, 캔버스는 사용자 권한 모드)"
+grep -q -- '"--allowedTools", "mcp__porchr__session_list,mcp__porchr__session_wait,mcp__porchr__session_read,mcp__porchr__ui_view,mcp__porchr__flow_handoff"' "$TMP/argv-board.log" || fail "묻지 않는 도구는 읽기만 하는 것(세션 목록·기다리기·대화 읽기·화면 읽기), 문이 켜져 있으면 main의 흐름 넘기기만 (보드 도구 없음, 캔버스는 사용자 권한 모드)"
 grep -q -- 'board\|--add-dir' "$TMP/argv-board.log" && fail "보드 도구·--no-board가 없고, 같은 폴더의 main에는 --add-dir이 없다: $(cat "$TMP/argv-board.log")"
 "$BIN" events "$SIDB" > "$TMP/board-events.jsonl"
 python3 -I - "$TMP/board-events.jsonl" <<'PY' || fail "캔버스 agent_launch (위 오류)"
@@ -594,7 +594,7 @@ evs = [json.loads(l) for l in open(sys.argv[1])]
 m = [e["payload"] for e in evs if e["kind"] == "agent_launch"][0]["mcpServers"][0]
 ins = m["instructions"]
 assert "porchr canvas:" in ins and "/.porchr/canvas" in ins and "board" not in ins.lower(), ins
-assert [t["name"] for t in m["tools"]] == ["session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"], m["tools"]
+assert [t["name"] for t in m["tools"]] == ["session_list", "session_spawn", "session_send", "session_wait", "session_read", "flow_handoff", "ui_view", "ui_open"], m["tools"]
 upd = {e["payload"]["toolCallId"]: e["payload"].get("status") for e in evs if e["kind"] == "tool_call_update"}
 assert upd.get("toolu_fake_0_3") == "failed" and upd.get("toolu_fake_0_4") == "completed", upd
 PY
@@ -653,14 +653,14 @@ printf "$KO"'[canvas]\nenabled = false\n' > "$PORCHR_CONFIG"
 SIDO="$("$BIN" new --cwd "$SANDBOX")"
 "$BIN" prompt "$SIDO" "캔버스 끄기 시험" --wait > "$TMP/board-off.txt"
 grep -q -- '--canvas' "$TMP/argv-board-off.log" && fail "캔버스를 끄면 MCP 서버에 --canvas가 없다: $(cat "$TMP/argv-board-off.log")"
-grep -q -- '"--allowedTools", "mcp__porchr__session_list,mcp__porchr__session_wait,mcp__porchr__flow_handoff"' "$TMP/argv-board-off.log" || fail "묻지 않는 도구는 그대로: $(cat "$TMP/argv-board-off.log")"
+grep -q -- '"--allowedTools", "mcp__porchr__session_list,mcp__porchr__session_wait,mcp__porchr__session_read,mcp__porchr__ui_view,mcp__porchr__flow_handoff"' "$TMP/argv-board-off.log" || fail "묻지 않는 도구는 그대로: $(cat "$TMP/argv-board-off.log")"
 "$BIN" events "$SIDO" > "$TMP/board-off.jsonl"
 python3 -I - "$TMP/board-off.jsonl" <<'PY' || fail "캔버스를 끈 agent_launch (위 오류)"
 import json, sys
 evs = [json.loads(l) for l in open(sys.argv[1])]
 m = [e["payload"] for e in evs if e["kind"] == "agent_launch"][0]["mcpServers"][0]
 assert m["instructions"].startswith("porchr sessions:") and "canvas" not in m["instructions"], m["instructions"]
-assert [t["name"] for t in m["tools"]] == ["session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"], m["tools"]
+assert [t["name"] for t in m["tools"]] == ["session_list", "session_spawn", "session_send", "session_wait", "session_read", "flow_handoff", "ui_view", "ui_open"], m["tools"]
 PY
 printf "$KO" > "$PORCHR_CONFIG"
 pass "캔버스 끄기: [canvas] enabled = false면 캔버스 안내 글·--canvas 없이 띄운다 (세션 조율·흐름은 그대로)"
@@ -693,8 +693,8 @@ for k in ["ANTHROPIC_API_KEY", "CLAUDECODE", "HERDR_PANE_ID", "ORCA_PANE_KEY", "
 assert l["envPassed"] == ["ANTHROPIC_BASE_URL"], l["envPassed"]
 m = l["mcpServers"][0]
 assert m["name"] == "porchr" and m["instructions"].startswith("porchr sessions:") and "porchr canvas:" in m["instructions"], m
-assert [t["name"] for t in m["tools"]] == ["session_list", "session_spawn", "session_send", "session_wait", "flow_handoff"], "main에는 세션 조율 도구 넷과 흐름 넘기기"
-assert m["allowedTools"] == ["session_list", "session_wait", "flow_handoff"], m["allowedTools"]
+assert [t["name"] for t in m["tools"]] == ["session_list", "session_spawn", "session_send", "session_wait", "session_read", "flow_handoff", "ui_view", "ui_open"], "main에는 세션 조율 도구 다섯, 흐름 넘기기, 화면 도구 둘"
+assert m["allowedTools"] == ["session_list", "session_wait", "session_read", "ui_view", "flow_handoff"], m["allowedTools"]
 assert l["controlRequests"] == ["initialize", "mcp_status", "get_settings", "get_context_usage", "interrupt", "file_suggestions", "set_permission_mode", "generate_session_title", "rename_session", "export_conversation", "get_usage", "rewind_conversation", "set_model", "apply_flag_settings"], l["controlRequests"]
 outs = [e["payload"] for e in evs if e["kind"] == "agent_output"]
 assert any(o["kind"] == "stderr" and o["text"] == "가짜 경고: 무엇" for o in outs), outs
@@ -1244,6 +1244,150 @@ OUT="$("$BIN" send "$PEER" "사용자는 보낸다")" || fail "받기를 꺼도 
 wait_for '[ "$(turns_of "$PEER")" = 1 ]' || fail "쉬던 세션은 사용자가 보낸 글로 턴을 시작한다"
 printf "$KO" > "$PORCHR_CONFIG"
 pass "우편함: 받기 끔이면 다른 세션의 글은 도구 오류, 사용자의 porchr send는 받는다"
+
+# ⑥-2 다른 세션의 대화 읽기 (porchr#63, `session_read`): 기본은 턴을 연 글과 마지막 에이전트 글만 (생각·도구 호출·중간 글은 뺀 수만),
+# work면 그것도 (도구 호출은 제목 한 줄). 몇 턴·어느 턴 앞까지를 고른다. 도구를 부르다 끝난 턴은 중간 글을 마지막 글로 치지 않는다
+# (session_wait의 마지막 글도 같은 경계)
+mkdir -p "$SANDBOX/talk" "$SANDBOX/reader"
+aline() { printf '{"type":"assistant","message":{"id":"%s","role":"assistant","model":"claude-opus-4-8","content":[%s]},"parent_tool_use_id":null}' "$1" "$2"; }
+TOOLRES='{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tt%s","content":"도구가 낸 긴 결과"}]},"parent_tool_use_id":null}'
+WORK0="$(aline m0a '{"type":"thinking","thinking":"속으로 생각"}'),$(aline m0b '{"type":"text","text":"먼저 찾아보겠다"}'),$(aline m0c '{"type":"tool_use","id":"tt0","name":"Bash","input":{"command":"ls 색"}}'),$(printf "$TOOLRES" 0)"
+WORK1="$(aline m1b '{"type":"text","text":"다시 찾아보겠다"}'),$(aline m1c '{"type":"tool_use","id":"tt1","name":"Bash","input":{"command":"ls 둘"}}'),$(printf "$TOOLRES" 1)"
+script talk.0 '{"lines":['"$WORK0"'],"reply":"결정은 파랑\n둘째 줄 그대로"}'
+script talk.1 '{"lines":['"$WORK1"']}'
+script talk.2 '{"reply":"셋째 답"}'
+TALK="$("$BIN" new --cwd "$SANDBOX/talk")"
+"$BIN" prompt "$TALK" "무슨 색으로 할까" --wait > /dev/null
+"$BIN" prompt "$TALK" "한 번 더 봐" --wait > /dev/null
+READER="$("$BIN" new --cwd "$SANDBOX/reader")"
+script reader.0 '{"calls":[{"name":"session_wait","arguments":{"session_ids":["'"$TALK"'"],"timeout_seconds":1}}],"reply":"봤다"}'
+"$BIN" prompt "$READER" "talk의 마지막 글" --wait > /dev/null
+W="$(mcp_of reader session_wait)"
+python3 -I -c '
+import json, sys
+r = json.loads(sys.argv[1]); t = r["text"]
+assert not r["isError"] and "(it ended without a message after its last tool call" in t and "찾아보겠다" not in t, t
+' "$W" || fail "session_wait: 도구를 부르고 글 없이 끝난 턴의 중간 글은 마지막 글이 아니다: $W"
+"$BIN" prompt "$TALK" "셋째" --wait > /dev/null
+script reader.1 '{"calls":[{"name":"session_read","arguments":{"session_id":"'"${TALK:0:8}"'"}},{"name":"session_read","arguments":{"session_id":"'"$TALK"'","turns":1,"before_turn":2,"work":true}},{"name":"session_read","arguments":{"session_id":"없는세션"}}],"reply":"읽었다"}'
+"$BIN" prompt "$READER" "talk의 대화를 읽어" --wait > /dev/null
+mcp_of reader session_read > "$TMP/read.jsonl"
+python3 -I - "$TMP/read.jsonl" "$TALK" <<'PY' || fail "session_read (위 오류): $(cat "$TMP/read.jsonl")"
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+assert [r["isError"] for r in rows] == [False, False, True], rows
+t = rows[0]["text"]
+assert sys.argv[2] in t and "3 turns" in t, t
+for x in ["[user]\n  무슨 색으로 할까\n", "[agent]\n  결정은 파랑\n  둘째 줄 그대로\n", "한 번 더 봐", "셋째 답"]:
+    assert x in t, (x, t)
+assert t.index("무슨 색으로 할까") < t.index("결정은 파랑") < t.index("한 번 더 봐") < t.index("셋째 답"), t
+for x in ["속으로 생각", "찾아보겠다", "ls 색", "도구가 낸 긴 결과"]:
+    assert x not in t, ("작업 과정은 뺀다", x, t)
+assert "1 thought, 1 tool call, 1 message" in t, ("뺀 수", t)
+w = rows[1]["text"]
+for x in ["turn 1 of 3", "속으로 생각", "먼저 찾아보겠다", "ls 색", "결정은 파랑"]:
+    assert x in w, (x, w)
+assert "도구가 낸 긴 결과" not in w and "한 번 더 봐" not in w, ("도구의 출력과 다른 턴은 없다", w)
+assert '"type"' not in t + w and "{" not in t + w, ("JSON이 아니라 평문", t, w)
+PY
+pass "session_read: 다른 세션의 대화를 평문으로, 기본은 작업 과정을 빼고 (뺀 수만), work면 그것도, 턴 범위. session_wait의 마지막 글도 같은 경계"
+
+# ⑥-3 에이전트가 porchr-ui 화면을 다루는 길 (porchr#53, `ui_view`·`ui_open`): 코어는 붙은 porchr-ui마다 `ui.requested`를 보내고
+# `ui.respond`를 모은다 (모두 답하거나 3초). 여기서는 porchr-ui 대신 소켓에 붙는 흉내로 전하는 길만 본다
+mkdir -p "$SANDBOX/reader/.porchr/canvas/plan"
+printf '# 계획\n' > "$SANDBOX/reader/.porchr/canvas/plan/계획.md"
+cat > "$TMP/fake_ui.py" <<'PY'
+# porchr-ui 흉내: hello 뒤 받은 ui.requested를 파일에 적고 답한다 (answer: 화면·연 window, away: 세션이 보이지 않는다, silent: 답하지 않는다)
+import json, socket, sys
+sock, mode, log, client = sys.argv[1:5]
+s = socket.socket(socket.AF_UNIX); s.connect(sock)
+send = lambda m: s.sendall((json.dumps({"jsonrpc": "2.0", **m}) + "\n").encode())
+send({"id": 1, "method": "core.hello", "params": {"client": client, "version": "0", "protocol": 2}})
+SCREEN = {"tabs": [
+    {"tab": 1, "current": True, "windows": [{"window": 1, "current": True, "shows": "session", "sessionId": "s-reader", "name": "읽는 세션"}, {"window": 4, "shows": "canvas", "name": "plan/옛것", "path": "/w/옛것.md"}],
+     "layout": {"split": "row", "parts": [{"window": 1}, {"window": 4}]}},
+    {"tab": 2, "windows": [{"window": 2, "current": True, "shows": "welcome"}], "layout": {"window": 2}}]}
+buf = b""
+while True:
+    d = s.recv(65536)
+    if not d: break
+    buf += d
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        m = json.loads(line)
+        if m.get("id") == 1:
+            print("ready", flush=True)
+        if m.get("method") != "ui.requested": continue
+        p = m["params"]
+        with open(log, "a", encoding="utf-8") as f: f.write(json.dumps({"mode": mode, **p}, ensure_ascii=False) + "\n")
+        if mode == "silent": continue
+        a = {"status": "not_shown"} if mode == "away" else {"status": "done", "screen": SCREEN} if p["kind"] == "view" else {"status": "done", "window": 7, "tab": 1}
+        send({"id": 2, "method": "ui.respond", "params": {"requestId": p["requestId"], "answer": a}})
+PY
+fake_ui() { # <모드> [이름]: 흉내를 띄우고 붙을 때까지 기다린다
+  : > "$TMP/fake-ui-$1.out"
+  python3 -I "$TMP/fake_ui.py" "$PORCHR_SOCKET" "$1" "$TMP/ui-req.jsonl" "${2:-porchr-ui}" > "$TMP/fake-ui-$1.out" 2>&1 &
+  UI_PID=$!
+  wait_for 'grep -q ready "$TMP/fake-ui-'"$1"'.out"' || fail "porchr-ui 흉내($1)가 붙지 않았다: $(cat "$TMP/fake-ui-$1.out")"
+}
+: > "$TMP/ui-req.jsonl"
+# 붙은 porchr-ui가 없으면 바로 (다른 이름의 연결에는 보내지 않는다)
+fake_ui silent other-client; OTHER_PID=$UI_PID
+script reader.2 '{"calls":[{"name":"ui_view","arguments":{}}],"reply":"x"}'
+T0="$(python3 -I -c 'import time; print(time.time())')"
+"$BIN" prompt "$READER" "화면을 봐" --wait > /dev/null
+python3 -I -c 'import sys,time; d=time.time()-float(sys.argv[1]); assert d < 2.5, d' "$T0" || fail "붙은 porchr-ui가 없으면 기다리지 않는다"
+mcp_of reader ui_view | grep -q 'No porchr-ui is open' || fail "붙은 porchr-ui가 없다고 답한다: $(mcp_of reader ui_view)"
+[ ! -s "$TMP/ui-req.jsonl" ] || fail "porchr-ui가 아닌 연결에는 청을 보내지 않는다: $(cat "$TMP/ui-req.jsonl")"
+kill "$OTHER_PID" 2>/dev/null; wait "$OTHER_PID" 2>/dev/null || true
+# 붙은 둘: 하나는 따르고 하나는 그 세션이 보이지 않는다. 캔버스는 이름으로, 세션은 앞부분으로 청하고 코어가 절대 경로·전체 id로 푼다
+fake_ui answer; UI1=$UI_PID
+fake_ui away; UI2=$UI_PID
+script reader.3 '{"calls":[{"name":"ui_view","arguments":{}},{"name":"ui_open","arguments":{"canvas":"plan/계획","where":"right"}},{"name":"ui_open","arguments":{"session_id":"'"${TALK:0:8}"'","where":"tab"}},{"name":"ui_open","arguments":{"canvas":"없는 것","where":"right"}},{"name":"ui_open","arguments":{"canvas":"'"$SANDBOX"'/notes.md","window":4}},{"name":"ui_open","arguments":{"canvas":"plan/계획"}}],"reply":"x"}'
+"$BIN" prompt "$READER" "오른쪽에 열어" --wait > /dev/null
+{ mcp_of reader ui_view | tail -1; mcp_of reader ui_open; } > "$TMP/ui-tools.jsonl"
+python3 -I - "$TMP/ui-tools.jsonl" "$TMP/ui-req.jsonl" "$READER" "$TALK" "$SANDBOX/reader" <<'PY' || fail "ui_view·ui_open (위 오류): $(cat "$TMP/ui-tools.jsonl" "$TMP/ui-req.jsonl")"
+import json, os, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+assert [r["isError"] for r in rows] == [False, False, False, True, True, True], rows
+v = rows[0]["text"]
+for x in ["tab 1", "window 1", "읽는 세션", "window 4", "plan/옛것", "tab 2", "1 | 4"]:
+    assert x in v, (x, v)
+assert "window 7" in rows[1]["text"] and "tab 1" in rows[1]["text"], rows[1]
+assert "plan/계획" in rows[3]["text"], ("없는 이름이면 있는 캔버스를 알린다", rows[3])
+reqs = [json.loads(l) for l in open(sys.argv[2])]
+mine = [r for r in reqs if r["mode"] == "answer"]
+assert [r["kind"] for r in mine] == ["view", "open", "open"], ("받을 수 없는 청은 porchr-ui에 가지 않는다", reqs)
+assert len(reqs) == 2 * len(mine) and all(r["sessionId"] == sys.argv[3] for r in reqs), reqs
+assert os.path.realpath(mine[1]["open"]["canvas"]) == os.path.join(os.path.realpath(sys.argv[5]), ".porchr/canvas/plan/계획.md") and mine[1]["open"]["place"] == "right", mine[1]
+assert mine[2]["open"] == {"sessionId": sys.argv[4], "place": "tab"}, mine[2]
+PY
+kill "$UI1" 2>/dev/null; wait "$UI1" 2>/dev/null || true
+# 남은 하나는 세션이 보이지 않는다, 답하지 않는 porchr-ui는 3초까지만 기다린다
+fake_ui silent; UI3=$UI_PID
+script reader.4 '{"calls":[{"name":"ui_view","arguments":{}}],"reply":"x"}'
+T0="$(python3 -I -c 'import time; print(time.time())')"
+"$BIN" prompt "$READER" "다시 봐" --wait > /dev/null
+python3 -I -c 'import sys,time; d=time.time()-float(sys.argv[1]); assert 2.9 < d < 6, d' "$T0" || fail "답하지 않는 porchr-ui는 3초까지 기다린다"
+V="$(mcp_of reader ui_view | tail -1)"
+grep -q 'shows this session' <<<"$V" && grep -q '1 porchr-ui did not answer' <<<"$V" || fail "세션이 보이는 porchr-ui가 없다·답하지 않은 수: $V"
+kill "$UI2" "$UI3" 2>/dev/null; wait "$UI2" "$UI3" 2>/dev/null || true
+pass "화면 도구: ui_view·ui_open → 붙은 porchr-ui에만 ui.requested → ui.respond를 모아 돌려준다, 없으면 바로·답이 없으면 3초, 캔버스 이름·세션 앞부분은 코어가 푼다"
+
+# 끄기 ([ui_tools] enabled = false): 다음에 띄울 때부터 두 도구와 설명이 없다 (다른 도구는 그대로)
+printf "$KO"'[ui_tools]\nenabled = false\n' > "$PORCHR_CONFIG"
+NOUI="$("$BIN" new --cwd "$SANDBOX/reader")"
+"$BIN" prompt "$NOUI" "화면 도구 없이" --wait > /dev/null
+python3 -I - "$("$BIN" events "$READER" | grep '"kind":"agent_launch"' | head -1)" "$("$BIN" events "$NOUI" | grep '"kind":"agent_launch"' | head -1)" <<'PY' || fail "[ui_tools] enabled = false (위 오류)"
+import json, sys
+on, off = (json.loads(a)["payload"]["mcpServers"][0] for a in sys.argv[1:3])
+names = lambda m: [t["name"] for t in m["tools"]]
+assert names(on) == names(off) + ["ui_view", "ui_open"] and "ui_view" in on["allowedTools"] and "ui_open" not in on["allowedTools"], (names(on), on["allowedTools"])
+assert not any(n.startswith("ui_") for n in names(off) + off["allowedTools"]), (names(off), off["allowedTools"])
+assert "session_read" in names(off) and "session_read" in off["allowedTools"], off["allowedTools"]
+PY
+printf "$KO" > "$PORCHR_CONFIG"
+pass "화면 도구 끄기: [ui_tools] enabled = false면 ui_view·ui_open이 없다. 읽기만 하는 session_read·ui_view는 묻지 않고 ui_open은 권한 모드대로"
 
 # ⑦ 우회 모드 세션: 보낸 세션이 우회 모드가 아니면 잡아 두고 사용자가 허락하면 전한다 (권한 요청 창을 다시 쓴다)
 # ⑧ 코어를 다시 띄워도 우편함의 글(잡아 둔 글)이 남는다

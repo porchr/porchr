@@ -20,6 +20,7 @@ pub mod canvas;
 pub mod commands;
 pub mod compactions;
 pub mod config;
+pub mod conversation;
 pub(crate) mod domain;
 pub mod fault;
 pub mod files;

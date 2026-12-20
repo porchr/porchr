@@ -22,7 +22,7 @@
 |---|---|
 | `porchr-proto` | 공개 계약: 메시지·이벤트 타입 (ACP v1 모양 + porchr 확장), 프로토콜 버전. 작업 과정(Work)의 경계 규칙 (`work.rs`: 한 턴에서 그 턴을 연 글과 마지막 에이전트 글 사이를 한 묶음으로, 화면의 펼침·접힘·숨김과 대화를 읽는 쪽이 같이 쓴다) |
 | `porchr-client` | JSON-RPC 클라이언트(CLI는 `client`, UI는 `mux`), 파일 위치, 글 언어(`lang`), 버전 확인 (`Compat`). porchr CLI와 porchr-ui가 같이 쓴다 |
-| `porchr-core` | 세션, 허브, RPC 서버, JSONL 이벤트 저장, 경계 trait (`AgentAdapter`, `Index`·`SearchIndex`), porchr MCP 서버(`mcp.rs`, `porchr mcp`), 캔버스(`canvas.rs`: 에이전트가 쓴 캔버스 알리기), 검색(`search.rs`: 검색어 풀기, 메시지로 묶기, 앞뒤 글), 세션 우편함(`inbox.rs`, `hub/mailbox.rs`), 흐름(`flow.rs`, `hub/flow.rs`), 사용량 한도 자동 이어 가기(`hub/autocontinue.rs`), 이어받기·fork(`hub/agent.rs`, 규칙은 `domain/`), 구독 사용량(`usage.rs`), 코어 수명(`hub/lifecycle.rs`: porchr-ui 연결·drain, `awake.rs`: 턴이 도는 동안 잠자기 막기), 휴지통(`hub/trash.rs`) |
+| `porchr-core` | 세션, 허브, RPC 서버, JSONL 이벤트 저장, 경계 trait (`AgentAdapter`, `Index`·`SearchIndex`), porchr MCP 서버(`mcp.rs`, `porchr mcp`), 캔버스(`canvas.rs`: 에이전트가 쓴 캔버스 알리기), 검색(`search.rs`: 검색어 풀기, 메시지로 묶기, 앞뒤 글), 대화 읽기(`conversation.rs`: 이벤트 → 턴마다 조각, 턴의 마지막 글), 에이전트의 화면 청(`hub/screen.rs`), 세션 우편함(`inbox.rs`, `hub/mailbox.rs`), 흐름(`flow.rs`, `hub/flow.rs`), 사용량 한도 자동 이어 가기(`hub/autocontinue.rs`), 이어받기·fork(`hub/agent.rs`, 규칙은 `domain/`), 구독 사용량(`usage.rs`), 코어 수명(`hub/lifecycle.rs`: porchr-ui 연결·drain, `awake.rs`: 턴이 도는 동안 잠자기 막기), 휴지통(`hub/trash.rs`) |
 | `porchr-claude` | Claude Code 어댑터 (stream-json), Claude Code 기록 읽기 (`history.rs`, 읽기만) |
 | `porchr-index-sqlite` | 다시 만들 수 있는 색인 (SQLite): 세션 목록·체크포인트, 검색(FTS5 `trigram`) |
 | `porchr` | 바이너리: `porchr daemon`과 CLI |
@@ -35,7 +35,7 @@
 |---|---|---|
 | RPC·MCP 서버 | `rpc.rs`·`mcp.rs` | RPC 서버(`rpc.rs`)는 요청을 받아 Hub를 부르고, 오류의 글을 읽는 쪽의 언어로 만든다 (아래 "오류"). 연결마다 세션 이벤트는 구독한 세션의 버스에서 뒤처지면 저장소에서 seq로 메우고(`send_backlog`), seq가 없는 세션 밖 알림(`changes_tx`)은 뒤처져 버린 자리에 `changes.missed`를 보낸다(`spawn_changes`: 받는 쪽이 목록을 다시 읽는다). porchr MCP 서버(`mcp.rs`, 따로 뜨는 `porchr mcp`)는 에이전트의 도구 호출을 RPC 요청으로 바꾼다 |
 | Hub | `hub.rs`와 `hub/`의 `impl Hub` | 세션 목록과 그 잠금 안에서 보고 바꿔야 하는 것(지우는 중 표시 ↔ sub 만들기·`/clear` 가르기·흐름 넘기기), 세션·서브시스템·어댑터 사이를 부르는 길 |
-| 서브시스템 | `hub/<기능>/<이름>.rs` | 자기 상태와 잠금을 가진 struct. 흐름 `FlowSystem`(`hub/flow/system.rs`), 조율 `Coordination`(`hub/mailbox/coordination.rs`), 지우기 `Deletion`(`hub/delete/deletion.rs`), 정리 `Maintenance`(`hub/maintenance/state.rs`), 수명 `Lifecycle`(`hub/lifecycle/state.rs`: porchr-ui 연결 수·drain). 필드는 한 단계 안쪽 모듈에 있어 `impl Hub`도 메서드로만 쓴다 |
+| 서브시스템 | `hub/<기능>/<이름>.rs` | 자기 상태와 잠금을 가진 struct. 흐름 `FlowSystem`(`hub/flow/system.rs`), 조율 `Coordination`(`hub/mailbox/coordination.rs`), 지우기 `Deletion`(`hub/delete/deletion.rs`), 정리 `Maintenance`(`hub/maintenance/state.rs`), 수명 `Lifecycle`(`hub/lifecycle/state.rs`: porchr-ui 연결 수·drain), 화면 청 `Desk`(`hub/screen/desk.rs`: 붙은 porchr-ui 연결과 답을 모으는 청). 필드는 한 단계 안쪽 모듈에 있어 `impl Hub`도 메서드로만 쓴다 |
 | 세션 | `session.rs` | 한 세션의 기록·상태·프로세스 |
 | domain | `domain/` | 파일·잠금·프로세스·tokio·시계·번역 글을 모르는 세션 규칙. Hub가 사실을 모아 묻고 돌려받은 결정대로 한다 |
 
@@ -89,13 +89,16 @@ PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션�
 - 어긋나면: Claude Code가 바뀐 것이면 어댑터(`porchr-claude`), 가짜 claude(`tests/fake_claude.py`), 이 문서의 그 절을 같이 고친다
 - 2.1.334·2.1.335에서 본 것: 질문 없이 띄운 `claude -p --resume`은 입력을 닫아도 끝나지 않는다 (스크립트가 SIGTERM으로 끝낸다). Claude Code는 글 질문 user 줄마다 그때의 `permissionMode`를 적지만, `-p --resume`(모드 인자 없이)은 기록의 마지막 그 줄이 plan일 때만 plan으로 뜨고 다른 모드는 Claude 설정의 기본 모드로 뜬다 (2.1.335. 터미널의 `claude --resume`은 `permission-mode` 줄로 acceptEdits도 잇는다). 턴 없이 바꾼 모드는 기록에 남지 않는다. 터미널의 claude는 모드를 바꾸면(질문 없이 바꾸고 끝내도) `permission-mode` 줄을 쓰고, 그 뒤 그 대화를 이은 claude는 (`-p`도) 턴마다 그 줄을 옛 값 그대로 기록 끝에 다시 붙인다 (질문 없이 띄운 `-p`는 붙이지 않는다). 턴 안에서만 붙이고 끝날 때는 붙이지 않는다: `-p`가 닫힐 때 기록 끝에 붙는 것은 `last-prompt`·`cost-state`뿐이다 (2.1.335, `mode` 장면이 porchr가 본 길이 뒤에 붙은 줄을 적고 이어 띄울 모드를 본다. 끝날 때 옛 모드 줄을 붙이면 porchr는 그것을 닫은 사이 밖에서 바꾼 모드로 본다). 그래서 정한 권한 모드가 없는 세션은 모드를 바꾼 적이 있으면(세션 메타 `agentPermissionChanged`) 이어 띄울 때 CLI가 마지막으로 알린 모드를 넘기고, porchr가 마지막으로 본 기록 길이(`agentRecordSeen`: 띄울 때·턴 끝) 뒤에 밖에서 쓴 질문 줄·`permission-mode` 줄이 있으면 그 모드를 넘긴다 (porchr#42). 정한 권한 모드가 있는 세션도 같은 대화를 이어 띄울 때 밖에서 쓴 그 모드를 정한 모드·세션 안에서 바꾼 모드보다 먼저 넘긴다 (porchr#50). `mode` 장면이 기록의 모드·넘긴 인자·뜬 모드를 본다. 밖의 질문 줄은 터미널 대신 porchr 밖의 `claude -p --resume`으로 쓴다: `-p`는 `CLAUDE_CODE_ENTRYPOINT=cli`를 `sdk-cli`로 바꿔 적어서(2.1.335, 장면이 본다. porchr도 `[claude] pass_env`로 넘긴 `cli`를 제 줄 `sdk-cli`로 본다) porchr가 쓰지 않는 이름(`porchr-real-outside`)으로 띄운다. 터미널이 `cli`로 적는 것은 2026-12-10에 손으로 봤다. `@` 후보의 기준 폴더는 판마다 달라서(아래 제어 요청 절) `files` 장면은 코어가 기대는 것만 본다: 빈 글 답의 `cwd`가 에이전트 셸의 `cd`를 따라가는지, 넣은 절대 경로 `@`(작업 폴더 밖도)를 claude가 펼치는지
 
-## porchr MCP 서버·캔버스
+## porchr MCP 서버·캔버스·화면 도구
 
-- 코어가 claude를 띄울 때 `--mcp-config`로 `porchr mcp --session <id> --socket <소켓> --launch <실행 id>`를 붙이고, 읽기만 하는 `session_list`·`session_wait`(와 문이 켜져 있으면 main의 `flow_handoff`)는 `--allowedTools`로 묻지 않게 한다. 요청마다 `launchId`가 실려서, `/clear`로 프로세스가 새 세션에 넘어가면 코어가 그 세션으로 본다 (`Hub::launch_target`, `crates/porchr-core/src/route.rs`). 서버가 지금 세션을 알 때는 `session.result`에 `launchId`를 실어 묻는다
+- 코어가 claude를 띄울 때 `--mcp-config`로 `porchr mcp --session <id> --socket <소켓> --launch <실행 id>`를 붙이고, 읽기만 하는 `session_list`·`session_wait`·`session_read`·`ui_view`(와 문이 켜져 있으면 main의 `flow_handoff`)는 `--allowedTools`로 묻지 않게 한다. 요청마다 `launchId`가 실려서, `/clear`로 프로세스가 새 세션에 넘어가면 코어가 그 세션으로 본다 (`Hub::launch_target`, `crates/porchr-core/src/route.rs`). 서버가 지금 세션을 알 때는 `session.result`에 `launchId`를 실어 묻는다
 - 캔버스는 main 폴더의 `.porchr/canvas/` 아래 `.md`다 (`canvas::DIR`, sub는 main 세션의 폴더: `Hub::canvas_dir`). porchr는 거기에 쓰지 않는다: 에이전트가 자기 도구로 쓴다
 - 알림: `route.rs` `ProcessSink`가 프로세스마다 `canvas::Watch`로 고치는 도구 호출(`kind = edit`)을 보고, 경로가 캔버스 폴더 아래 `.md`이고 성공으로 끝나면 그 도구 호출의 끝을 세션에 남긴 뒤 `Hub::canvas_written` → 알림 `canvas.written`. 경로는 실제 경로로 풀어 맞댄다
 - 안내 글: `mcp.rs` `canvas_section`. 코어가 `porchr mcp`에 `--canvas <폴더>`와 (main이고 `[canvas] keep`이 있으면) `--canvas-keep <JSON>`을 넘긴다 (`Hub::canvas_guide`). Claude Code는 stdio 서버 안내 글을 4096자에서 자른다 (2.1.335 `$ss=4096`, `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`로 바뀐다): 넘으면 코어가 띄울 때 기록에 남긴다 (`mcp::CLAUDE_INSTRUCTIONS_CAP`). main의 세션 조율·흐름 글이 3796~3846자라 캔버스 글은 짧게, 자리와 쓰는 때를 첫 문장에 둔다 (끝이 잘려도 둘은 남게)
 - 하위 폴더 sub: `SpawnSpec.add_dirs` → Claude `--add-dir` (`Hub::canvas_add_dirs`). Claude Code(2.1.335)는 띄울 때 없는 폴더는 더하지 않는다 (그 폴더에 쓰면 권한을 묻는다, 실제 claude로 2026-12-12 확인)
+
+- 대화 읽기 (`session_read` → `session.read`, `conversation.rs`): 세션의 이벤트를 다 읽어 턴(`turn_ended`로 나눈다)마다 조각으로 만들고, porchr-proto의 경계 규칙(`work_spans`)으로 작업 과정을 가른다. 서브에이전트 안쪽 이벤트(`EventBody::parent_tool_call_id`)는 부모 도구 호출 안의 것이라 조각이 아니다. `session.wait`·끝 보고의 마지막 글(`TurnText`)은 이벤트마다 같은 규칙으로 세고, 시험이 조각 종류를 다섯 자리까지 늘어놓아 둘이 같은지 본다. 에이전트에 줄 글 모양은 `mcp.rs` `read_text`: 기록의 글은 두 칸 들여 맨 왼쪽 줄은 porchr의 것뿐이게 하고(읽은 글이 턴·글쓴이 줄을 흉내 내지 못하게), 긴 턴 하나는 줄에서 나눠 부분으로 준다
+- 화면 도구 (`ui_view`·`ui_open` → `ui.request`, `hub/screen.rs`): 코어는 화면 상태를 모른다. 열 것(캔버스 이름·경로, 세션 앞부분)을 풀고 porchr-ui 연결마다 `ui.requested`를 보낸 뒤(`Desk::ask`), 모두 답하거나 `ANSWER_WAIT`(3초)가 지나면 모은 답을 준다. 답은 그 청을 받은 연결의 `ui.respond`만 받는다 (`UiConn::respond`). 청에는 기다리는 끝(`expiresTs`)이 있어 늦게 본 porchr-ui는 따르지 않는다: 에이전트가 답이 없었다고 들은 뒤에 화면이 바뀌지 않게. 연결의 보낼 줄은 약하게 쥔다 (`WeakSender`: 쥐고 있으면 연결이 끝나지 않는다). 따를지·어디에 열지는 porchr-ui(`src/agentui.rs`)가 정하고, 종류(`UiRequestKind`)를 칸으로 두어 화면에 청하는 다른 일도 같은 길을 쓸 수 있다. `[ui_tools] enabled = false`면 `--ui-tools`를 넘기지 않아 도구가 없다. e2e는 소켓에 붙는 porchr-ui 흉내로 전하는 길을, porchr-ui `tests/ui_tmux.sh`는 진짜 화면을 본다
 
 ## 세션 우편함·sub
 

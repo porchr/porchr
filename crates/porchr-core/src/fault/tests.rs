@@ -126,6 +126,8 @@ fn samples() -> Vec<Kind> {
         UnknownMethod { method: s() },
         WaitNothing,
         WaitSelf,
+        CanvasNotFound { name: s(), dir: s(), list: s() },
+        UiRequestNotFound { id: s() },
         Internal { error: s() },
         Recorded { code: code::AGENT_SESSION_OPEN, name: "agent_session_open", text: s() },
     ]

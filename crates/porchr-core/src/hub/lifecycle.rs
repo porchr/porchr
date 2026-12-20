@@ -49,18 +49,33 @@ pub(crate) struct Work {
 }
 
 /// porchr-ui 연결 하나 (그 연결이 `core.hello`를 porchr-ui 이름으로 했다). 버리면 떨어진 것으로 센다
-pub struct UiConn(Arc<Hub>);
+pub struct UiConn {
+    hub: Arc<Hub>,
+    /// 화면 청을 보낼 연결 번호 (hub/screen/desk.rs)
+    id: u64,
+}
 
 impl UiConn {
-    pub fn new(hub: Arc<Hub>) -> Self {
+    /// `tx`: 이 연결에 보낼 줄 (에이전트의 화면 청 `ui.requested`를 이 연결에만 보낸다)
+    pub fn new(hub: Arc<Hub>, tx: &tokio::sync::mpsc::Sender<String>) -> Self {
         hub.ui_attached();
-        Self(hub)
+        let id = hub.desk.attach(tx.downgrade());
+        Self { hub, id }
+    }
+
+    pub(super) fn hub(&self) -> &Hub {
+        &self.hub
+    }
+
+    pub(super) fn id(&self) -> u64 {
+        self.id
     }
 }
 
 impl Drop for UiConn {
     fn drop(&mut self) {
-        self.0.ui_detached();
+        self.hub.desk.detach(self.id);
+        self.hub.ui_detached();
     }
 }
 

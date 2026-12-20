@@ -346,7 +346,7 @@ pub fn frame(letters: &[Letter], sender: impl Fn(&str) -> Option<Sender>) -> Str
             }
             _ => format!("--- message from session {id}{about} ---"),
         };
-        let body = if l.text.is_empty() { "(no message)" } else { l.text.as_str() };
+        let body = if l.text.is_empty() { "(no message after its last tool call; session_read with work shows what it wrote along the way)" } else { l.text.as_str() };
         out.push_str(&format!("\n{head}\n{body}\n--- end ---\n"));
     }
     out
@@ -474,7 +474,7 @@ mod tests {
 \n--- result from sub session sub-1: its turn ended (end_turn); its last message, as is ---\n결과\n둘째 줄\n--- end ---\n"
         );
         let one = frame(&[letter(Some("x"), "")], |_| None);
-        assert!(one.starts_with("[porchr] A message from another porchr session, delivered by porchr.") && one.contains("\n(no message)\n"), "{one}");
+        assert!(one.starts_with("[porchr] A message from another porchr session, delivered by porchr.") && one.contains("\n(no message after its last tool call; session_read with work shows"), "{one}");
         // 사용량 한도로 끝난 sub 턴은 그렇다고
         let mut limited = Letter::new(Some("sub-1".into()), None, SessionMessageKind::Result, "You've hit your limit".into());
         (limited.stop_reason, limited.is_error, limited.usage_limit) = (Some("end_turn".into()), true, true);

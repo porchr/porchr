@@ -80,6 +80,17 @@ impl WorkRole {
 }
 
 impl EventBody {
+    /// 서브에이전트 안쪽에서 나온 이벤트면 부모 도구 호출 id. 화면과 대화를 읽는 쪽은 이것을 부모 도구 호출 안의 것으로 본다: 부모가 있으면
+    /// 대화의 조각이 아니라서, 백그라운드 서브에이전트의 것이 마지막 글 뒤에 와도 그 글은 마지막 글이다
+    pub fn parent_tool_call_id(&self) -> Option<&str> {
+        match self {
+            Self::UserMessageChunk(c) | Self::AgentMessageChunk(c) | Self::AgentThoughtChunk(c) => c.parent_tool_call_id(),
+            Self::ToolCall(t) => t.parent_tool_call_id(),
+            Self::AgentOutput(o) => parent_of(o.meta.as_ref()),
+            _ => None,
+        }
+    }
+
     /// 이 이벤트가 Work 경계에서 하는 일 ([`WorkRole`], 규칙은 이 모듈 머리)
     pub fn work_role(&self) -> WorkRole {
         use WorkRole::*;

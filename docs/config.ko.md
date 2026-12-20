@@ -65,6 +65,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 | `[[defaults]]` | 코어 | main 세션: 그 claude를 처음 띄울 때. sub·흐름의 다음 단계: 만들 때. 1초쯤 뒤 띄우기 전 세션에 보인다 (spec에, 띄울 때의 모드로) |
 | `[[pinned]]` | 코어 | 1초쯤 뒤 (porchr-ui 모델 창이 따라간다) |
 | `[canvas] enabled`, `keep` | 코어 | 코어가 claude 프로세스를 다음에 띄울 때. 도는 프로세스는 띄울 때 받은 것 그대로다 (`porchr close <세션>`으로 끝낸다) |
+| `[ui_tools] enabled` | 코어 | 코어가 claude 프로세스를 다음에 띄울 때 (`[canvas]`와 같다) |
 | `[core] on_ui_quit` | 코어 | 마지막 porchr-ui가 닫힐 때마다 읽는다 |
 | `[core] prevent_idle_sleep` | 코어 | 1초쯤 뒤 |
 | `[store] raw_keep_days` | 코어 | 코어가 뜰 때, 그 뒤 한 시간마다 |
@@ -76,7 +77,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 
 **잘못 썼을 때.** 키를 검사한다:
 
-- **코어** (맨 위, `[claude]`, `[[defaults]]`, `[[pinned]]`, `[canvas]`, `[core]`, `[store]`, `[orchestration]`, `[flow]`): 모르는 키(오타, `[ui]` 밖에 쓴 porchr-ui 키), 모양이 틀린 값, `agent`가 없거나 `path`가 상대 경로인 `[[defaults]]` 항목, `name`이나 `agent`가 없는 `[[pinned]]` 항목이 있으면 코어는 파일을 읽지 못한다. 고칠 때까지 새 세션을 만들지 못하고(`porchr new`, 세션 id 없는 `porchr ui`가 그 오류로 멈춘다), 권한 모드를 아직 정하지 않은 세션은 claude를 띄우지 않고, 다른 세션은 `[claude]` 기본값으로 claude를 띄운다 (모델·effort를 아직 정하지 않은 세션은 `--model`·`--effort` 없이 띄우고 정하지 않은 채로 둔다: 고친 뒤 다음에 띄울 때 설정 파일 값으로 정한다). `[canvas] keep`은 빠지고(안내 글의 캔버스 부분은 그대로), `[[pinned]]` 목록은 비고, `[core]`는 기본값으로 돌고, 원본은 지우지 않는다 (`logs/core.log`에만 적는다).
+- **코어** (맨 위, `[claude]`, `[[defaults]]`, `[[pinned]]`, `[canvas]`, `[ui_tools]`, `[core]`, `[store]`, `[orchestration]`, `[flow]`): 모르는 키(오타, `[ui]` 밖에 쓴 porchr-ui 키), 모양이 틀린 값, `agent`가 없거나 `path`가 상대 경로인 `[[defaults]]` 항목, `name`이나 `agent`가 없는 `[[pinned]]` 항목이 있으면 코어는 파일을 읽지 못한다. 고칠 때까지 새 세션을 만들지 못하고(`porchr new`, 세션 id 없는 `porchr ui`가 그 오류로 멈춘다), 권한 모드를 아직 정하지 않은 세션은 claude를 띄우지 않고, 다른 세션은 `[claude]` 기본값으로 claude를 띄운다 (모델·effort를 아직 정하지 않은 세션은 `--model`·`--effort` 없이 띄우고 정하지 않은 채로 둔다: 고친 뒤 다음에 띄울 때 설정 파일 값으로 정한다). `[canvas] keep`은 빠지고(안내 글의 캔버스 부분은 그대로), `[[pinned]]` 목록은 비고, `[core]`는 기본값으로 돌고, 원본은 지우지 않는다 (`logs/core.log`에만 적는다).
 - **porchr-ui** (`[ui]`): `[ui]`에 모르는 키나 모양이 틀린 값이 있으면 porchr-ui는 `[ui]`를 읽지 못한다. 알리고 `[ui]` 전체를 기본값으로 돈다. 모르는 값(예: `notify = "loud"`)은 알리고 그 설정을 기본값으로 돈다 (`notify*` 키 셋은 한 설정으로 친다).
 - **`lang`**: `"en"`·`"ko"`가 아닌 값이면 영어로 돌고 알린다 (CLI는 출력하고, porchr-ui는 알림으로 보이고, 코어는 `logs/core.log`에 적는다).
 
@@ -238,6 +239,17 @@ input  = "none"
 - 한 줄에는 `name`과 `desc`만 쓴다. 다른 키는 모르는 키다 (위 "틀렸을 때").
 - Claude Code(2.1.335)는 porchr의 MCP 안내 글을 4096자 뒤에서 자르고, `keep` 없는 main의 안내 글이 이미 그에 가깝다: `keep`이 길면 끝이 잘린다. claude를 띄울 때 코어 기록에 남긴다.
 - `[board]`(예전 판의 맥락 보드 설정)는 이제 받지 않는다: 지운다.
+
+### [ui_tools]
+
+에이전트가 porchr-ui 화면을 다루는 MCP 도구 둘: `ui_view`는 지금 화면(탭, window와 보이는 세션·캔버스)을 읽고, `ui_open`은 사용자가 시켰을 때 캔버스나 세션을 열 자리를 고른다 ("캔버스를 오른쪽에 띄워 줘", "그 sub를 새 탭에 열어 줘"). 사용자의 포커스·지금 탭·지금 window는 바꾸지 않고, 닫는 도구는 없다 ([안내서](guide.ko.md#코어가-하는-것)). 코어가 claude 프로세스를 띄울 때 읽는다.
+
+| 키 | 모양 | 기본값 | 하는 일 |
+|---|---|---|---|
+| `enabled` | true / false | `true` | 두 도구와 그 설명을 에이전트에 준다. `false`면 주지 않는다 (에이전트는 그런 도구가 있는 줄 모른다) |
+
+- `ui_view`는 읽기만 해서 묻지 않고, `ui_open`은 사용자의 권한 모드를 따른다 (manual이면 열 때마다 묻는다).
+- `porchr.opt.canvas_open`과는 따로다: 그것은 에이전트가 캔버스를 **쓸 때** 저절로 하는 일이고, `ui_open`은 사용자가 시킨 것이라 `canvas_open = "notify"`여도 연다.
 
 ### [core]
 
@@ -627,6 +639,10 @@ keep = [
   { name = "결정", desc = "사용자와 정한 것" },
   { name = "f-1/계획" },
 ]
+
+[ui_tools]
+# 에이전트가 porchr-ui 화면을 읽고(ui_view) 캔버스·세션을 열 자리를 고르는(ui_open) 도구. false면 주지 않는다 (기본 true)
+enabled = true
 
 [core]
 # porchr-ui가 띄운 코어에서 마지막 porchr-ui가 닫힐 때: "drain"(기본) 하던 일을 마치면 꺼진다, "stop" porchr-ui와 같이 끈다, "keep" 남긴다

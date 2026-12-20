@@ -52,6 +52,12 @@ rpc.wait_nothing:
 rpc.wait_self:
   en: "a session cannot wait for itself (its own turn does not end while it waits)"
   ko: "자기 세션은 기다릴 수 없다 (기다리는 동안 자기 턴이 끝나지 않는다)"
+rpc.canvas_not_found:
+  en: "no canvas %{name} (a canvas is a .md file under %{dir}). Canvases there: %{list}"
+  ko: "캔버스 %{name} 이 없다 (캔버스는 %{dir} 아래 .md 파일이다). 거기 있는 캔버스: %{list}"
+rpc.ui_request_not_found:
+  en: "no open screen request %{id} for this connection (already over, or not sent to it)"
+  ko: "이 연결이 답할 화면 청 %{id} 이 없다 (이미 끝났거나 이 연결에 온 것이 아니다)"
 rpc.store_read_failed:
   en: "session %{id}: could not read the store: %{error}"
   ko: "세션 %{id}: 저장소를 읽지 못했다: %{error}"

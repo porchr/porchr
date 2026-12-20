@@ -120,6 +120,15 @@ claude.session_spawn:
 claude.session_send:
   en: "Send to session %{id}: %{text}"
   ko: "세션 %{id}에 보내기: %{text}"
+claude.session_read:
+  en: "Read the conversation of session %{id}"
+  ko: "세션 %{id}의 대화 읽기"
+claude.ui_view:
+  en: "Look at the porchr-ui screen"
+  ko: "porchr-ui 화면 보기"
+claude.ui_open:
+  en: "Open on the screen: %{what} (%{at})"
+  ko: "화면에 열기: %{what} (%{at})"
 claude.session_wait_one:
   en: "Wait for session %{id}"
   ko: "세션 %{id} 기다리기"

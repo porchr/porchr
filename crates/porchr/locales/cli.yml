@@ -299,8 +299,8 @@ help.reindex:
   en: "Delete the index and rebuild it from the session records (the source). The core must be stopped"
   ko: "색인을 지우고 세션 기록(원본)에서 다시 만든다. 코어가 꺼져 있어야 한다"
 help.mcp:
-  en: "porchr MCP server (session and flow tools). The core attaches it when it starts an agent. Not a command for people to run"
-  ko: "porchr MCP 서버 (세션 조율·흐름 도구). 코어가 에이전트를 띄울 때 붙인다. 사람이 부르는 명령이 아니다"
+  en: "porchr MCP server (session, flow and screen tools). The core attaches it when it starts an agent. Not a command for people to run"
+  ko: "porchr MCP 서버 (세션 조율·흐름·화면 도구). 코어가 에이전트를 띄울 때 붙인다. 사람이 부르는 명령이 아니다"
 help.mcp.socket:
   en: "Core socket"
   ko: "코어 소켓"
@@ -310,6 +310,9 @@ help.mcp.launch:
 help.mcp.sub:
   en: "server of a sub session: no session_spawn (one level)"
   ko: "sub 세션의 서버: session_spawn을 내놓지 않는다 (한 단계)"
+help.mcp.ui_tools:
+  en: "offer the screen tools ui_view and ui_open ([ui_tools] enabled)"
+  ko: "화면 도구 ui_view·ui_open을 내놓는다 ([ui_tools] enabled)"
 help.mcp.canvas:
   en: "canvas folder (.porchr/canvas in the main session's folder): the instructions say where canvases go and when to write them"
   ko: "캔버스 폴더 (main 세션 폴더의 .porchr/canvas): 안내 글에 캔버스 자리와 쓰는 때를 넣는다"
@@ -574,8 +577,8 @@ cli.handoff.no_turn:
   en: "the session has no last message to hand off (no turn has ended yet)"
   ko: "넘길 마지막 글이 없다 (아직 끝난 턴이 없다)"
 cli.handoff.no_text:
-  en: "the session has no last message to hand off (the last turn ended (%{reason}) without an agent message)"
-  ko: "넘길 마지막 글이 없다 (마지막으로 끝난 턴(%{reason})에 에이전트 글이 없다)"
+  en: "the session has no last message to hand off (the last turn ended (%{reason}) without an agent message after its last tool call). Give the report yourself"
+  ko: "넘길 마지막 글이 없다 (마지막으로 끝난 턴(%{reason})은 마지막 도구 호출 뒤에 에이전트 글이 없다). 보고를 직접 준다"
 cli.handoff.no_report:
   en: "give a report (text, --file or --last)"
   ko: "보고를 준다 (글, --file, --last)"

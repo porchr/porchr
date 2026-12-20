@@ -80,6 +80,11 @@
 //! # main 세션에만 준다. 비어 있으면(기본) 에이전트는 그 대화에서 시킬 때만 쓴다
 //! # keep = [{ name = "결정", desc = "사용자와 정한 것" }, { name = "f-1/계획" }]
 //!
+//! [ui_tools]
+//! # 에이전트가 porchr-ui 화면을 다루는 도구: ui_view(탭·window와 보이는 것 읽기), ui_open(캔버스나 세션을 열 자리 고르기). 사용자의
+//! # 포커스·지금 탭·지금 window는 바꾸지 않는다. 끄면 두 도구와 설명을 에이전트에 주지 않는다. 기본 true. 띄울 때마다 읽는다
+//! # enabled = false
+//!
 //! [orchestration]
 //! # 세션 사이의 조율. 고치면 다음 요청부터 따른다 (코어를 다시 띄우지 않아도 된다)
 //! # 다른 세션의 에이전트가 session_send로 보낸 글을 받나: "accept"(기본) | "refuse" (모든 세션). 사용자의 porchr send,
@@ -122,6 +127,9 @@ pub struct Config {
     pub store: StoreConfig,
     #[serde(default)]
     pub canvas: CanvasConfig,
+    /// 에이전트가 porchr-ui 화면을 다루는 도구 (porchr-ui가 읽는 `[ui]`와 다른 절: 도구를 주는 것은 코어다)
+    #[serde(default)]
+    pub ui_tools: UiToolsConfig,
     #[serde(default)]
     pub orchestration: OrchestrationConfig,
     #[serde(default)]
@@ -303,6 +311,20 @@ pub struct CanvasConfig {
     pub keep: Vec<KeepCanvas>,
 }
 
+/// `[ui_tools]`
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UiToolsConfig {
+    /// `ui_view`·`ui_open`을 에이전트에 주나 (기본 켬)
+    pub enabled: Option<bool>,
+}
+
+impl UiToolsConfig {
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+}
+
 /// 늘 고쳐 둘 캔버스 하나
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -459,6 +481,7 @@ mod tests {
         assert!(toml::from_str::<Config>("[board]\nenabled = false\n").is_err());
         let c: Config = toml::from_str("[canvas]\nkeep = [{ name = \"결정\", desc = \"사용자와 정한 것\" }, { name = \"f-1/계획\" }]\n").unwrap();
         assert!(c.canvas.enabled() && !toml::from_str::<Config>("[canvas]\nenabled = false\n").unwrap().canvas.enabled(), "캔버스 안내 글은 기본 켬");
+        assert!(c.ui_tools.enabled() && !toml::from_str::<Config>("[ui_tools]\nenabled = false\n").unwrap().ui_tools.enabled(), "화면 도구는 기본 켬");
         assert_eq!(c.canvas.keep[1], KeepCanvas { name: "f-1/계획".into(), desc: None });
         assert!(toml::from_str::<Config>("[canvas]\nkeep = [{ name = \"x\", description = \"y\" }]\n").is_err());
         assert_eq!(toml::from_str::<Config>("").unwrap().store.raw_keep_days, None, "기본은 지우지 않는다");

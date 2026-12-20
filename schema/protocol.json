@@ -233,6 +233,24 @@
     },
     "TrashEmptyResult": {
       "$ref": "#/$defs/TrashEmptyResult"
+    },
+    "SessionReadParams": {
+      "$ref": "#/$defs/SessionReadParams"
+    },
+    "SessionReadResult": {
+      "$ref": "#/$defs/SessionReadResult"
+    },
+    "UiRequestParams": {
+      "$ref": "#/$defs/UiRequestParams"
+    },
+    "UiRequestResult": {
+      "$ref": "#/$defs/UiRequestResult"
+    },
+    "UiRequested": {
+      "$ref": "#/$defs/UiRequested"
+    },
+    "UiRespondParams": {
+      "$ref": "#/$defs/UiRespondParams"
     }
   },
   "$defs": {
@@ -5283,7 +5301,7 @@
             "string",
             "null"
           ],
-          "description": "에이전트가 그 턴에 낸 마지막 글 그대로 (서브에이전트 안쪽 글은 빼고). 글 없이 끝났으면 없다"
+          "description": "그 턴의 마지막 에이전트 글 그대로: 마지막 작업 과정 조각(생각·도구 호출) 뒤의 글 ([`crate::work_spans`]와 같은 경계, 화면에서 작업 과정을\n숨겼을 때 보이는 글). 그 뒤에 글이 여럿이면 빈 줄로 잇는다. 서브에이전트 안쪽 글은 빼고, 도구를 부르다 멈춘 턴처럼 글 없이 끝났으면 없다"
         }
       },
       "required": [
@@ -6849,6 +6867,857 @@
         "message"
       ],
       "description": "지우지 못한 휴지통 항목"
+    },
+    "SessionReadParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "읽을 세션 (앞 4글자 이상)"
+        },
+        "turns": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "가장 최근 턴부터 몇 턴 (없으면 5, 가장 많이 50)"
+        },
+        "beforeTurn": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "이 번호의 턴 앞까지만 읽는다 (더 앞으로 갈 때: 앞 결과의 첫 턴 번호). 없으면 가장 최근 턴까지"
+        },
+        "work": {
+          "type": "boolean",
+          "description": "작업 과정의 조각도 준다 (생각, 도구 호출의 제목과 상태, 할 일 목록, 중간 글, 메시지가 아닌 CLI 출력). 도구의 입력·출력은 넣지 않는다"
+        },
+        "maxChars": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "준 턴들의 글이 이 글자 수를 넘지 않게 오래된 턴부터 통째로 뺀다 (턴을 자르지 않는다: 가장 최근 턴 하나는 넘어도 다 준다). 없으면 빼지 않는다"
+        },
+        "launchId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "porchr MCP 서버가 준다 (오류 글을 영어로)"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "description": "`session.read`"
+    },
+    "SessionReadResult": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "parentSessionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/SessionState"
+        },
+        "totalTurns": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "이 세션의 턴 수 (도는 턴도. 사용자가 되감은 턴은 빼고)"
+        },
+        "turns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReadTurn"
+          },
+          "description": "턴 차례대로"
+        },
+        "after": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReadPiece"
+          },
+          "description": "마지막 턴이 끝난 뒤 아직 다음 턴이 열리지 않은 동안 온 것: 오류, 사용자의 답을 기다리는 권한 요청(잡아 둔 우편함 글)·질문.\n가장 최근 턴까지 읽을 때만 (다음 턴이 열리면 그 턴의 조각이 된다)"
+        },
+        "priorConversation": {
+          "type": "boolean",
+          "description": "porchr 밖에서 만든 대화를 이어받은 세션이다: 이어받기 전의 대화는 여기에 없다"
+        },
+        "forkedFrom": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이 세션은 다른 porchr 세션을 fork한 것이다: 그 앞의 대화는 여기에 없고 그 세션에 있다"
+        }
+      },
+      "required": [
+        "sessionId",
+        "cwd",
+        "state",
+        "totalTurns",
+        "turns"
+      ],
+      "description": "`session.read`의 결과"
+    },
+    "ReadTurn": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "그 세션의 몇째 턴 (1부터)"
+        },
+        "turnStartSeq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "그 턴을 연 글의 seq (여는 글이 없이 에이전트가 스스로 연 턴이면 그 턴의 첫 이벤트)"
+        },
+        "seq": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "그 턴의 `turn_ended` seq. 도는 턴이면 없다"
+        },
+        "end": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnEnd"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "끝난 까닭 (porchr가 나눈 것). 도는 턴이면 없다"
+        },
+        "stopReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pieces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReadPiece"
+          },
+          "description": "대화 차례대로"
+        },
+        "leftOut": {
+          "$ref": "#/$defs/WorkCount",
+          "description": "넣지 않은 작업 과정의 조각 수 (`work`로 읽으면 모두 0)"
+        }
+      },
+      "required": [
+        "turn",
+        "turnStartSeq",
+        "pieces"
+      ],
+      "description": "턴 하나"
+    },
+    "ReadPiece": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ReadPieceKind"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "그 조각을 만든 첫 이벤트의 seq"
+        },
+        "text": {
+          "type": "string",
+          "description": "글 그대로. 도구 호출·권한 요청은 그 도구의 제목, 질문은 질문과 고를 것"
+        },
+        "work": {
+          "type": "boolean",
+          "description": "작업 과정 안의 조각이다 (`work`로 읽을 때만 온다)"
+        },
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "보낸 이: 다른 porchr 세션이면 그 세션 id, 다른 CLI 세션이면 그 이름이나 주소"
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "권한 요청·질문의 답. 아직 답하지 않았으면 없다"
+        },
+        "closed": {
+          "type": "boolean",
+          "description": "권한 요청·질문을 사용자가 답한 것이 아니라 에이전트나 코어가 닫았다 (턴이 멈췄다 등)"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolCallStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "도구 호출의 상태"
+        }
+      },
+      "required": [
+        "kind",
+        "seq",
+        "text"
+      ],
+      "description": "대화 조각 하나"
+    },
+    "ReadPieceKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "thought",
+            "tool",
+            "error"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "user",
+          "description": "사용자 글"
+        },
+        {
+          "type": "string",
+          "const": "session_message",
+          "description": "다른 porchr 세션이 보낸 글 (우편함, sub의 끝 보고, 흐름의 앞 단계 보고)"
+        },
+        {
+          "type": "string",
+          "const": "peer_message",
+          "description": "다른 CLI 세션에서 받은 글"
+        },
+        {
+          "type": "string",
+          "const": "auto_continue",
+          "description": "사용량 한도가 풀려 porchr가 이어 간 글"
+        },
+        {
+          "type": "string",
+          "const": "agent",
+          "description": "에이전트 글"
+        },
+        {
+          "type": "string",
+          "const": "plan",
+          "description": "할 일 목록"
+        },
+        {
+          "type": "string",
+          "const": "output",
+          "description": "메시지가 아닌 에이전트 CLI 출력"
+        },
+        {
+          "type": "string",
+          "const": "question",
+          "description": "에이전트가 사용자에게 물은 질문"
+        },
+        {
+          "type": "string",
+          "const": "permission",
+          "description": "권한 요청"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
+        }
+      ]
+    },
+    "WorkCount": {
+      "type": "object",
+      "properties": {
+        "thoughts": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "tools": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "messages": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "중간 글",
+          "default": 0
+        },
+        "others": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "그 밖 (할 일 목록, 메시지가 아닌 CLI 출력)",
+          "default": 0
+        }
+      },
+      "description": "작업 과정의 조각 수"
+    },
+    "UiRequestParams": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "청하는 세션"
+        },
+        "kind": {
+          "$ref": "#/$defs/UiRequestKind"
+        },
+        "open": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UiOpen"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`open`: 무엇을 어디에"
+        },
+        "launchId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "porchr MCP 서버가 준다 ([`crate::rpc::MessageSendParams::launch_id`]와 같다)"
+        }
+      },
+      "required": [
+        "sessionId",
+        "kind"
+      ],
+      "description": "`ui.request`: 세션의 에이전트가 porchr-ui 화면에 청한다"
+    },
+    "UiRequestKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "view",
+          "description": "지금 화면을 읽는다 (탭, window와 그 buffer)"
+        },
+        {
+          "type": "string",
+          "const": "open",
+          "description": "캔버스나 세션을 연다"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
+        }
+      ]
+    },
+    "UiOpen": {
+      "type": "object",
+      "properties": {
+        "canvas": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "캔버스. 청할 때(`ui.request`)는 청한 세션의 캔버스 이름(`f-1/계획`, 끝의 `.md`는 있어도 된다)이나 파일 경로, porchr-ui에 갈 때\n(`ui.requested`)는 코어가 푼 절대 경로"
+        },
+        "sessionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "세션. 청할 때는 앞 4글자 이상, porchr-ui에 갈 때는 id 전부"
+        },
+        "place": {
+          "$ref": "#/$defs/UiPlace"
+        },
+        "window": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "`place`가 `window`일 때: 그 window 번호 (`view`가 준 [`UiWindow::window`])"
+        }
+      },
+      "required": [
+        "place"
+      ],
+      "description": "열 것과 자리. `canvas`와 `sessionId` 가운데 하나만"
+    },
+    "UiPlace": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "below",
+            "left",
+            "above"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "right",
+          "description": "청한 세션을 보이는 window를 나눠 그 오른쪽에"
+        },
+        {
+          "type": "string",
+          "const": "tab",
+          "description": "맨 끝 새 탭에 (그 탭으로 가지 않는다)"
+        },
+        {
+          "type": "string",
+          "const": "window",
+          "description": "지금 탭의 그 번호의 window가 보이는 것을 바꾼다 (사용자의 지금 window는 바꾸지 않는다)"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
+        }
+      ]
+    },
+    "UiRequestResult": {
+      "type": "object",
+      "properties": {
+        "attached": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "청할 때 붙어 있던 porchr-ui 수"
+        },
+        "answers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UiAnswer"
+          },
+          "description": "답한 porchr-ui마다 (붙은 차례)"
+        },
+        "unanswered": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "시간 안에 답하지 않은 porchr-ui 수",
+          "default": 0
+        },
+        "open": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UiOpen"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`open`: 코어가 푼 열 것 (캔버스면 절대 경로, 세션이면 id 전부)"
+        }
+      },
+      "required": [
+        "attached",
+        "answers"
+      ],
+      "description": "`ui.request`의 결과"
+    },
+    "UiAnswer": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/UiAnswerStatus"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UiRefusal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`refused`의 까닭"
+        },
+        "window": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "`open`: 그것을 보이는 window"
+        },
+        "tab": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "`open`: 그 window가 든 탭 (1부터)"
+        },
+        "hidden": {
+          "type": "boolean",
+          "description": "`open`: 그 window는 다른 window를 크게 보는 중이라 가려져 있다"
+        },
+        "screen": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UiScreen"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`view`: 지금 화면"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "description": "porchr-ui 하나의 답"
+    },
+    "UiAnswerStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "done",
+          "description": "청한 대로 했다"
+        },
+        {
+          "type": "string",
+          "const": "already_shown",
+          "description": "`open`: 지금 탭에 이미 보여서 (새 탭에 여는 청이면 다른 탭에 보여도) 새로 열지 않았다 (`window`가 그것이다)"
+        },
+        {
+          "type": "string",
+          "const": "not_shown",
+          "description": "청한 세션이 이 porchr-ui의 지금 탭에 보이지 않는다 (따르지 않았다)"
+        },
+        {
+          "type": "string",
+          "const": "refused",
+          "description": "따를 수 없는 청이다 (`reason`)"
+        },
+        {
+          "type": "string",
+          "const": "unsupported",
+          "description": "이 porchr-ui가 모르는 종류의 청이다"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
+        }
+      ]
+    },
+    "UiRefusal": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "no_such_window",
+          "description": "그 번호의 window가 지금 탭에 없다"
+        },
+        {
+          "type": "string",
+          "const": "current_window",
+          "description": "사용자의 지금 window이거나 입력창이 보내는 세션의 window다 (바꾸지 않는다)"
+        },
+        {
+          "type": "string",
+          "const": "input_would_move",
+          "description": "지금 탭에 대화를 보이는 window가 없어서, 그 세션을 열면 입력창이 그 세션으로 보내게 된다"
+        },
+        {
+          "type": "string",
+          "const": "not_a_canvas",
+          "description": "캔버스가 아니다 (porchr가 아는 세션의 캔버스 폴더 안 `.md`가 아니다) 또는 파일이 없다"
+        },
+        {
+          "type": "string",
+          "const": "no_such_session",
+          "description": "이 porchr-ui가 모르는 세션이다 (지우는 중이거나 목록에 없다)"
+        },
+        {
+          "type": "string",
+          "const": "bad_open",
+          "description": "무엇을 어디에 열지 모른다 (빠진 칸, 모르는 자리)"
+        },
+        {
+          "type": "string",
+          "const": "expired",
+          "description": "코어가 기다리는 때가 지났다 (따르지 않았다)"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
+        }
+      ]
+    },
+    "UiScreen": {
+      "type": "object",
+      "properties": {
+        "tabs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UiTab"
+          }
+        }
+      },
+      "required": [
+        "tabs"
+      ],
+      "description": "porchr-ui 하나의 화면: 탭 차례대로"
+    },
+    "UiTab": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "탭 번호 (1부터)"
+        },
+        "current": {
+          "type": "boolean",
+          "description": "사용자의 지금 탭"
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UiWindow"
+          }
+        },
+        "layout": {
+          "$ref": "#/$defs/UiLayout",
+          "description": "window의 배치"
+        }
+      },
+      "required": [
+        "tab",
+        "windows",
+        "layout"
+      ]
+    },
+    "UiWindow": {
+      "type": "object",
+      "properties": {
+        "window": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "window 번호 (이 porchr-ui 안에서 탭을 통틀어 하나뿐, 다시 쓰지 않는다)"
+        },
+        "current": {
+          "type": "boolean",
+          "description": "그 탭의 지금 window"
+        },
+        "input": {
+          "type": "boolean",
+          "description": "그 탭의 입력창이 이 window의 세션으로 보낸다"
+        },
+        "hidden": {
+          "type": "boolean",
+          "description": "다른 window를 크게 보는 중이라 가려졌다"
+        },
+        "shows": {
+          "$ref": "#/$defs/UiBufferKind"
+        },
+        "sessionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "세션이면 그 id"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "세션이면 화면에 보이는 이름, 캔버스면 캔버스 이름"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "캔버스면 그 파일 (절대 경로)"
+        }
+      },
+      "required": [
+        "window",
+        "shows"
+      ]
+    },
+    "UiBufferKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "session",
+            "canvas"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "welcome",
+          "description": "세션이 없는 빈 window"
+        },
+        {
+          "type": "string",
+          "const": "start",
+          "description": "시작 화면"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
+        }
+      ],
+      "description": "window가 보이는 것"
+    },
+    "UiLayout": {
+      "type": "object",
+      "properties": {
+        "window": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "split": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UiSplit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UiLayout"
+          }
+        }
+      },
+      "description": "window의 배치: window 하나(`window`)이거나, `split` 쪽으로 나란한 `parts`"
+    },
+    "UiSplit": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "row",
+          "description": "왼쪽에서 오른쪽으로"
+        },
+        {
+          "type": "string",
+          "const": "column",
+          "description": "위에서 아래로"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
+        }
+      ]
+    },
+    "UiRequested": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "청한 세션 (그 에이전트 프로세스가 지금 붙은 세션)"
+        },
+        "kind": {
+          "$ref": "#/$defs/UiRequestKind"
+        },
+        "open": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UiOpen"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expiresTs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "코어가 답을 기다리는 끝 (유닉스 밀리초). 이 뒤에 다루게 되면 따르지 않는다: 에이전트는 이미 답이 없었다고 들었다"
+        }
+      },
+      "required": [
+        "requestId",
+        "sessionId",
+        "kind"
+      ],
+      "description": "`ui.requested` 알림 (porchr-ui 연결에만)"
+    },
+    "UiRespondParams": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "answer": {
+          "$ref": "#/$defs/UiAnswer"
+        }
+      },
+      "required": [
+        "requestId",
+        "answer"
+      ],
+      "description": "`ui.respond`: porchr-ui 하나의 답"
     }
   }
 }

@@ -83,7 +83,7 @@ pub struct UiRequested {
 }
 
 /// `ui.respond`: porchr-ui 하나의 답
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiRespondParams {
     pub request_id: String,
@@ -104,6 +104,9 @@ pub struct UiAnswer {
     /// `open`: 그 window가 든 탭 (1부터)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab: Option<u32>,
+    /// `open`: 그 window는 다른 window를 크게 보는 중이라 가려져 있다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     /// `view`: 지금 화면
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<UiScreen>,
@@ -111,7 +114,7 @@ pub struct UiAnswer {
 
 impl UiAnswer {
     pub fn new(status: UiAnswerStatus) -> Self {
-        Self { status, reason: None, window: None, tab: None, screen: None }
+        Self { status, reason: None, window: None, tab: None, hidden: false, screen: None }
     }
 
     pub fn refused(reason: UiRefusal) -> Self {
@@ -124,7 +127,7 @@ impl UiAnswer {
 pub enum UiAnswerStatus {
     /// 청한 대로 했다
     Done,
-    /// `open`: 지금 탭에 이미 보여서 새로 열지 않았다 (`window`가 그것이다)
+    /// `open`: 지금 탭에 이미 보여서 (새 탭에 여는 청이면 다른 탭에 보여도) 새로 열지 않았다 (`window`가 그것이다)
     AlreadyShown,
     /// 청한 세션이 이 porchr-ui의 지금 탭에 보이지 않는다 (따르지 않았다)
     NotShown,
@@ -142,8 +145,10 @@ pub enum UiAnswerStatus {
 pub enum UiRefusal {
     /// 그 번호의 window가 지금 탭에 없다
     NoSuchWindow,
-    /// 사용자의 지금 window다 (바꾸지 않는다)
+    /// 사용자의 지금 window이거나 입력창이 보내는 세션의 window다 (바꾸지 않는다)
     CurrentWindow,
+    /// 지금 탭에 대화를 보이는 window가 없어서, 그 세션을 열면 입력창이 그 세션으로 보내게 된다
+    InputWouldMove,
     /// 캔버스가 아니다 (porchr가 아는 세션의 캔버스 폴더 안 `.md`가 아니다) 또는 파일이 없다
     NotACanvas,
     /// 이 porchr-ui가 모르는 세션이다 (지우는 중이거나 목록에 없다)
@@ -179,9 +184,12 @@ pub struct UiTab {
 pub struct UiWindow {
     /// window 번호 (이 porchr-ui 안에서 탭을 통틀어 하나뿐, 다시 쓰지 않는다)
     pub window: u32,
-    /// 그 탭의 지금 window (지금 탭의 것이면 입력창이 이 window의 세션으로 보낸다)
+    /// 그 탭의 지금 window
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub current: bool,
+    /// 그 탭의 입력창이 이 window의 세션으로 보낸다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub input: bool,
     /// 다른 window를 크게 보는 중이라 가려졌다
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,

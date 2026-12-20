@@ -353,7 +353,7 @@ pub fn tool_defs(sub: bool, ui: bool) -> Value {
         }));
         tools.push(json!({
             "name": UI_OPEN_TOOL,
-            "description": "Open a canvas or a porchr session in the user's porchr-ui. Use it only when the user asks in this conversation to show something there. Give one of canvas or session_id, and one of where or window. It never moves the user: the focus, the current tab and what the current window shows stay as they are. If the current tab already shows it, nothing new opens and you get that window. Only a porchr-ui whose current tab shows this session does it. It cannot close anything.",
+            "description": "Open a canvas or a porchr session in the user's porchr-ui. Use it only when the user asks in this conversation to show something there. Give one of canvas or session_id, and one of where or window. It never moves the user: the focus, the current tab and what the current window shows stay as they are. If it is already open in the current tab (or, for a new tab, in any tab), nothing new opens and you get that window. Only a porchr-ui whose current tab shows this session does it. It cannot close anything.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -950,6 +950,9 @@ fn tab_text(t: &UiTab) -> String {
         if w.current {
             marks.push(if t.current { "the user's current window" } else { "that tab's current window" });
         }
+        if w.input && t.current && !w.current {
+            marks.push("what the user types goes to this session");
+        }
         if w.hidden {
             marks.push("hidden behind a zoomed window");
         }
@@ -987,13 +990,15 @@ fn ui_open_text(r: &UiRequestResult) -> String {
             (Some(w), None) => format!("window {w}"),
             _ => "porchr-ui".into(),
         };
+        let at = if a.hidden { format!("{at} (hidden behind a window the user zoomed)") } else { at };
         match a.status {
             UiAnswerStatus::Done => out.push_str(&format!("Opened {what} in {at}. The user's focus did not move.\n")),
-            UiAnswerStatus::AlreadyShown => out.push_str(&format!("The current tab already shows {what} in {at}: nothing new was opened.\n")),
+            UiAnswerStatus::AlreadyShown => out.push_str(&format!("Already open: {what} in {at}. Nothing new was opened.\n")),
             UiAnswerStatus::Refused | UiAnswerStatus::Unknown => {
                 let why = match a.reason {
                     Some(UiRefusal::NoSuchWindow) => "the current tab has no window with that number (see ui_view)",
-                    Some(UiRefusal::CurrentWindow) => "that is the user's current window, which is never changed; give another window or where",
+                    Some(UiRefusal::CurrentWindow) => "that window is the user's current window or the session the user's input goes to, which is never changed; give another window or where",
+                    Some(UiRefusal::InputWouldMove) => "the current tab shows no session, so opening one there would redirect what the user types; use where \"tab\"",
                     Some(UiRefusal::NotACanvas) => "it is not a canvas porchr-ui can open (a .md file in the canvas folder of a porchr session)",
                     Some(UiRefusal::NoSuchSession) => "porchr-ui has no such session (it may be being deleted)",
                     Some(UiRefusal::BadOpen) | Some(UiRefusal::Unknown) | None => "porchr-ui could not do it",
@@ -1520,7 +1525,7 @@ Earlier turns are not shown: call session_read with before_turn 2 to read them.
         let reply = |v: Value| *s.core().reply.lock().unwrap() = v;
         reply(json!({"attached": 2, "answers": [{"status": "not_shown"}, {"status": "done", "screen": {"tabs": [
             {"tab": 1, "current": true,
-             "windows": [{"window": 1, "current": true, "shows": "session", "sessionId": "s1", "name": "이 세션"}, {"window": 4, "shows": "canvas", "name": "계획", "path": "/w/계획.md", "hidden": true}, {"window": 5, "shows": "welcome"}],
+             "windows": [{"window": 1, "current": true, "shows": "session", "sessionId": "s1", "name": "이 세션"}, {"window": 4, "shows": "canvas", "name": "계획", "path": "/w/계획.md", "hidden": true}, {"window": 5, "shows": "session", "sessionId": "s3", "name": "셋", "input": true}],
              "layout": {"split": "row", "parts": [{"window": 1}, {"split": "column", "parts": [{"window": 4}, {"window": 5}]}]}},
             {"tab": 2, "windows": [{"window": 2, "current": true, "shows": "start"}], "layout": {"window": 2}}]}}]}));
         let r = call(&s, "ui_view", json!({}), json!({})).await;
@@ -1530,7 +1535,7 @@ Earlier turns are not shown: call session_read with before_turn 2 to read them.
   layout: 1 | (4 / 5) (| side by side, / one above the other)
   window 1: session s1 \"이 세션\" (the user's current window)
   window 4: canvas 계획 (/w/계획.md) (hidden behind a zoomed window)
-  window 5: no session (welcome)
+  window 5: session s3 \"셋\" (what the user types goes to this session)
 tab 2
   window 2: the start screen (that tab's current window)
 "
@@ -1543,11 +1548,11 @@ tab 2
         assert_eq!(s.core().last(method::UI_REQUEST), json!({"sessionId": "s1", "kind": "open", "open": {"canvas": "계획", "place": "right"}}));
         reply(json!({"attached": 1, "open": {"sessionId": "s2", "place": "window", "window": 4}, "answers": [{"status": "already_shown", "window": 4, "tab": 1}]}));
         let r = call(&s, "ui_open", json!({"session_id": "s2", "window": 4}), json!({})).await;
-        assert!(r["isError"].is_null() && text(&r).starts_with("The current tab already shows session s2 in window 4, tab 1"), "{r}");
+        assert!(r["isError"].is_null() && text(&r).starts_with("Already open: session s2 in window 4, tab 1."), "{r}");
         assert_eq!(s.core().last(method::UI_REQUEST)["open"], json!({"sessionId": "s2", "place": "window", "window": 4}));
         // 아무도 열지 않았으면 도구 오류와 까닭
         for (answers, unanswered, want) in [
-            (json!([{"status": "refused", "reason": "current_window"}]), 0, "Not opened: that is the user's current window"),
+            (json!([{"status": "refused", "reason": "current_window"}]), 0, "Not opened: that window is the user's current window"),
             (json!([{"status": "not_shown"}]), 0, "No open porchr-ui shows this session in its current tab"),
             (json!([{"status": "unsupported"}]), 0, "an older porchr-ui"),
             (json!([]), 1, "1 porchr-ui did not answer in time."),

@@ -2135,7 +2135,7 @@ mod handoff_tests {
         assert!(none.contains("아직 끝난 턴이 없다"), "{none}");
         for text in [None, Some("  \n")] {
             let e = super::last_report(Some(turn("cancelled", text))).unwrap_err().to_string();
-            assert!(e.contains("마지막으로 끝난 턴(cancelled)에 에이전트 글이 없다") && !e.contains("아직"), "{e}");
+            assert!(e.contains("마지막으로 끝난 턴(cancelled)은 마지막 도구 호출 뒤에 에이전트 글이 없다") && !e.contains("아직"), "{e}");
         }
     }
 }

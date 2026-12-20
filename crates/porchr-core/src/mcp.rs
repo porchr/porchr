@@ -864,24 +864,26 @@ fn read_text(r: &SessionReadResult, part: usize, max: usize) -> Result<String, S
     let parts = split_parts(&body, max);
     let total = parts.len().max(1);
     if part > total {
-        return Err(format!("there is no part {part}: this reading has {total} part(s)"));
+        return Err(format!("there is no part {part}: this reading has {total} part(s). If the turn was still running, it changed since: read it again from part 1"));
     }
     if total > 1 {
         let last = r.turns.last().map_or(0, |t| t.turn);
         // 그사이 새 턴이 생겨도 같은 턴을 가리키게 번호로
         let same = format!("turns {}, before_turn {}", r.turns.len(), last + 1);
         let next = if part < total { format!(" Read the next with part {}, {same}, and the same work.", part + 1) } else { String::new() };
-        out.push_str(&format!("This is part {part} of {total}.{next}\n"));
+        let moving = if r.turns.last().is_some_and(|t| t.end.is_none()) { " The last turn is still running: its parts can change until it ends." } else { "" };
+        out.push_str(&format!("This is part {part} of {total}.{next}{moving}\n"));
     }
     out.push_str(parts.get(part - 1).map_or("", |p| p));
     Ok(out)
 }
 
-/// 글을 줄에서 나눈다: 부분마다 `max`글자까지. 그보다 긴 줄 하나는 글자에서 나눈다
+/// 글을 줄에서 나눈다: 부분마다 `max`글자까지. 그보다 긴 줄 하나는 글자에서 나누고 이어지는 조각도 두 칸 들인다 (긴 줄은 기록의 글이다:
+/// 이어진 글이 맨 왼쪽에서 시작해 porchr의 줄로 보이지 않게)
 fn split_parts(text: &str, max: usize) -> Vec<String> {
     let (mut out, mut cur, mut n) = (vec![], String::new(), 0);
     for line in text.split_inclusive('\n') {
-        let mut rest = line;
+        let mut rest = std::borrow::Cow::Borrowed(line);
         loop {
             let chars = rest.chars().count();
             if n > 0 && n + chars > max {
@@ -889,13 +891,13 @@ fn split_parts(text: &str, max: usize) -> Vec<String> {
                 n = 0;
             }
             if chars <= max {
-                cur.push_str(rest);
+                cur.push_str(&rest);
                 n += chars;
                 break;
             }
             let at = rest.char_indices().nth(max).map_or(rest.len(), |(i, _)| i);
             out.push(rest[..at].to_string());
-            rest = &rest[at..];
+            rest = format!("  {}", &rest[at..]).into();
         }
     }
     if !cur.is_empty() {
@@ -1001,6 +1003,9 @@ fn ui_others_text(r: &UiRequestResult, followed: usize) -> String {
 fn ui_view_text(r: &UiRequestResult) -> String {
     let screens: Vec<&UiScreen> = r.answers.iter().filter_map(|a| a.screen.as_ref()).collect();
     let mut out = String::new();
+    if r.answers.iter().any(|a| matches!(a.status, UiAnswerStatus::Refused | UiAnswerStatus::Unknown)) {
+        out.push_str("A porchr-ui could not answer this time: ask again.\n");
+    }
     for (i, s) in screens.iter().enumerate() {
         if screens.len() > 1 {
             out.push_str(&format!("porchr-ui {} of {}:\n", i + 1, screens.len()));
@@ -1623,9 +1628,16 @@ Earlier turns are not shown: call session_read with before_turn 2 to read them.
         assert!(parts[5].contains("This is part 6 of 6.\n"), "{}", parts[5]);
         let whole = read_text(&r, 1, usize::MAX).unwrap();
         assert!(!whole.contains("This is part"));
-        assert_eq!(parts.iter().map(|p| body(p)).collect::<String>(), whole[whole.find("\n=== turn").unwrap()..]);
+        // 이으면 글 전부다 (긴 줄이 이어지는 조각의 들여쓰기만 더해진다). 맨 왼쪽에서 시작하는 줄은 porchr의 것뿐이다
+        let squash = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        assert_eq!(squash(&parts.iter().map(|p| body(p)).collect::<String>()), squash(&whole[whole.find("\n=== turn").unwrap()..]));
+        assert!(parts.iter().flat_map(|p| body(p).lines().map(String::from).collect::<Vec<_>>()).all(|l| l.is_empty() || l.starts_with("  ") || l.starts_with("===") || l.starts_with('[')), "{parts:?}");
         assert!(parts.iter().all(|p| body(p).chars().count() <= 150));
-        assert_eq!(read_text(&r, 7, 150).unwrap_err(), "there is no part 7: this reading has 6 part(s)");
+        assert_eq!(read_text(&r, 7, 150).unwrap_err(), "there is no part 7: this reading has 6 part(s). If the turn was still running, it changed since: read it again from part 1");
+        let running: SessionReadResult = serde_json::from_value(json!({"sessionId": "s", "cwd": "/w", "state": "running", "totalTurns": 1, "turns": [
+            {"turn": 1, "turnStartSeq": 1, "pieces": [{"kind": "agent", "seq": 2, "text": "가".repeat(400)}]}]}))
+        .unwrap();
+        assert!(read_text(&running, 1, 150).unwrap().contains("The last turn is still running: its parts can change until it ends."));
     }
 
     #[tokio::test]
@@ -1673,6 +1685,8 @@ tab 2
             let r = call(&s, "ui_open", json!({"canvas": "x", "where": "tab"}), json!({})).await;
             assert!(r["isError"] == true && text(&r).contains(want), "{want}: {r}");
         }
+        reply(json!({"attached": 1, "answers": [{"status": "refused", "reason": "expired"}]}));
+        assert_eq!(text(&call(&s, "ui_view", json!({}), json!({})).await), "A porchr-ui could not answer this time: ask again.\n");
         reply(json!({"attached": 0, "answers": []}));
         assert!(text(&call(&s, "ui_view", json!({}), json!({})).await).starts_with("No porchr-ui is open"));
         // 틀린 인자는 코어에 묻지 않는다

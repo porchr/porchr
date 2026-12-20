@@ -577,8 +577,8 @@ cli.handoff.no_turn:
   en: "the session has no last message to hand off (no turn has ended yet)"
   ko: "넘길 마지막 글이 없다 (아직 끝난 턴이 없다)"
 cli.handoff.no_text:
-  en: "the session has no last message to hand off (the last turn ended (%{reason}) without an agent message)"
-  ko: "넘길 마지막 글이 없다 (마지막으로 끝난 턴(%{reason})에 에이전트 글이 없다)"
+  en: "the session has no last message to hand off (the last turn ended (%{reason}) without an agent message after its last tool call). Give the report yourself"
+  ko: "넘길 마지막 글이 없다 (마지막으로 끝난 턴(%{reason})은 마지막 도구 호출 뒤에 에이전트 글이 없다). 보고를 직접 준다"
 cli.handoff.no_report:
   en: "give a report (text, --file or --last)"
   ko: "보고를 준다 (글, --file, --last)"

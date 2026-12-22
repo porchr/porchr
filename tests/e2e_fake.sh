@@ -1566,10 +1566,44 @@ prompts_of flowg | tail -1 | grep -q 'if work the user asked for is left' || fai
 allowed_of() { "$BIN" events "$1" | grep '"kind":"agent_launch"' | head -1 | python3 -I -c 'import json,sys; l=json.loads(sys.stdin.readline())["payload"]; print([a for g in l["args"] if g["group"]=="allowed_tools" for a in g["args"]][1])'; }
 grep -q "mcp__porchr__flow_handoff" <<<"$(allowed_of "$F1")" || fail "문이 켜져 있으면 flow_handoff는 묻지 않는다 (승인이 곧 답): $(allowed_of "$F1")"
 grep -q "mcp__porchr__flow_handoff" <<<"$(allowed_of "$G1")" && fail "문을 끄면 flow_handoff는 사용자의 권한 모드를 따른다: $(allowed_of "$G1")"
+pass "흐름: 문을 끄면 묻지 않고 넘긴다 ([flow] max_steps_without_allow 단계까지, unlimited면 상한 없이), 묻지 않는 도구에는 문이 켜졌을 때만 flow_handoff"
+
+# ⑧ 에이전트가 고르는 모델·effort: sub와 바로 다음 단계만 그 값으로 뜨고(출처 agent_pick), 그다음 단계는 고르지 않았을 때의 값으로 돌아간다.
+# 설정의 kind = "sub" 값보다 먼저다. 권한 모드는 고르지 못한다 / 승인 창 제목에 고른 값 / 받지 않는 effort면 만들지 않는다
+printf "$KO"'[[defaults]]\nagent = "claude"\nkind = "sub"\nmodel = "sonnet"\neffort = "medium"\n' > "$PORCHR_CONFIG"
+mkdir -p "$SANDBOX/pick/s1" "$SANDBOX/pick/s2" "$SANDBOX/pick/s3"
+spec_of() { echo "$(meta_of "$1" model):$(meta_of "$1" modelOrigin):$(meta_of "$1" effort):$(meta_of "$1" effortOrigin)"; }
+script pick.g0.0 '{"calls":[{"name":"session_spawn","arguments":{"message":"하나","cwd":"s1","model":"haiku","effort":"low"}},{"name":"session_wait","arguments":{"session_ids":["$spawned"]}},{"name":"session_spawn","arguments":{"message":"둘","cwd":"s2"}},{"name":"session_wait","arguments":{"session_ids":["$spawned"]}},{"name":"session_spawn","arguments":{"message":"셋","cwd":"s3","effort":"turbo"}}],"reply":"띄웠다"}'
+script pick.g0.1 '{"calls":[{"name":"flow_handoff","arguments":{"report":"가벼운 단계로","next_model":"haiku","next_effort":"low"}}],"reply":"넘겼다"}'
+script pick.g1.0 '{"calls":[{"name":"flow_handoff","arguments":{"report":"고르지 않고"}}],"reply":"넘겼다"}'
+script pick.g2.0 '{"reply":"셋째"}'
+K1="$("$BIN" new --cwd "$SANDBOX/pick" --model opus --effort high)"
+"$BIN" prompt "$K1" "sub를 띄워" --wait > /dev/null
+[ "$(spec_of "$(sub_in "$K1" s1)")" = "haiku:agent_pick:low:agent_pick" ] || fail "에이전트가 고른 모델·effort로 sub: $(spec_of "$(sub_in "$K1" s1)") $(mcp_of pick session_spawn)"
+mcp_of pick session_spawn | sed -n 1p | grep -q 'model: haiku, effort: low' || fail "도구 결과에 뜬 모델·effort: $(mcp_of pick session_spawn)"
+[ "$(spec_of "$(sub_in "$K1" s2)")" = "sonnet:config:medium:config" ] || fail "고르지 않으면 설정의 sub 값: $(spec_of "$(sub_in "$K1" s2)")"
+mcp_of pick session_spawn | sed -n 3p | grep -q '"isError": true' || fail "받지 않는 effort는 도구 오류: $(mcp_of pick session_spawn)"
+[ -z "$(sub_in "$K1" s3)" ] || fail "받지 않는 effort면 sub를 만들지 않는다"
+OUT="$("$BIN" spec "$(sub_in "$K1" s1)")"; grep -q 'haiku (에이전트가 고름)' <<<"$OUT" || fail "porchr spec에 고른 이: $OUT"
+"$BIN" prompt "$K1" "넘겨" --wait > /dev/null &
+P=$!
+wait_state "$K1" awaiting_permission || fail "넘기기 승인 대기"
+OUT="$("$BIN" events "$K1" | grep '"kind":"permission_request"' | tail -1)"; grep -q 'haiku · effort low' <<<"$OUT" || fail "승인 창 제목에 고른 모델·effort: $OUT"
+answer allow "$K1" || fail "승인"
+wait "$P"
+wait_for '[ "$(step_sessions "$K1" | wc -w | tr -d " ")" = 2 ]' || fail "둘째 단계"
+K2="$(step_sessions "$K1" | cut -d' ' -f2)"
+[ "$(spec_of "$K2")" = "haiku:agent_pick:low:agent_pick" ] || fail "고른 값으로 다음 단계: $(spec_of "$K2")"
+wait_state "$K2" awaiting_permission || fail "둘째 단계의 넘기기 승인 대기"
+answer allow "$K2" || fail "둘째 승인"
+wait_for '[ "$(step_sessions "$K1" | wc -w | tr -d " ")" = 3 ]' || fail "셋째 단계"
+K3="$(step_sessions "$K1" | cut -d' ' -f3)"
+[ "$(spec_of "$K3")" = "opus:session:high:session" ] || fail "고른 값은 한 단계만, 그다음은 고르기 전의 값: $(spec_of "$K3")"
+wait_for '[ "$(turns_of "$K3")" = 1 ]' || fail "셋째 단계가 첫 턴을 연다"
+pass "에이전트가 고르는 모델·effort: sub와 바로 다음 단계만, 설정의 기본값보다 먼저, 출처 agent_pick, 승인 창 제목"
 printf "$KO" > "$PORCHR_CONFIG"
 "$BIN" stop > /dev/null
 unset PORCHR_FAKE_SCRIPT_DIR PORCHR_FAKE_PROMPT_LOG PORCHR_FAKE_MCP_LOG
-pass "흐름: 문을 끄면 묻지 않고 넘긴다 ([flow] max_steps_without_allow 단계까지, unlimited면 상한 없이), 묻지 않는 도구에는 문이 켜졌을 때만 flow_handoff"
 
 # 사용량 한도 자동 이어 가기 (porchr#1): 가짜 claude가 처음 몇 턴을 한도로 끝낸다 (PORCHR_FAKE_LIMIT) → 코어가 한도가
 # 풀리길 기다렸다가 Claude Code 터미널과 같은 글로 이어 간다 (보낸 이 porchr). 잇달아 3번까지, 24시간 넘게 남으면 기다리지 않는다,

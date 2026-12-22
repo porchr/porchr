@@ -643,6 +643,17 @@ impl Session {
         self.shown_spec_of(&g, step)
     }
 
+    /// 흐름의 다음 단계가 물려받을 spec ([`crate::spec::SpecFields::for_next_step`])
+    pub fn next_step_spec(&self) -> crate::spec::SpecFields {
+        let unpicked = self.unpicked_spec().map(|u| crate::spec::SpecFields::of_spec(&u));
+        self.shown_spec().for_next_step(unpicked.as_ref())
+    }
+
+    /// 앞 단계의 에이전트가 고르지 않았으면 썼을 spec (세션 메타 `unpickedSpec`)
+    pub fn unpicked_spec(&self) -> Option<porchr_proto::AgentSpec> {
+        self.inner.lock().unwrap().meta.unpicked_spec.clone()
+    }
+
     /// 세션에 남긴 spec 칸 (설정 파일 값은 정한 뒤에만)
     pub fn spec_fields(&self) -> crate::spec::SpecFields {
         crate::spec::SpecFields::of(&self.inner.lock().unwrap().meta)
@@ -2941,6 +2952,7 @@ mod tests {
             effort: None,
             effort_origin: None,
             spec_decided: Some(false),
+            unpicked_spec: None,
             turns: 0,
             turn_start_seq: 0,
             title: None,

@@ -183,6 +183,7 @@ impl Hub {
             effort: None,
             effort_origin: None,
             spec_decided: Some(false),
+            unpicked_spec: None,
             turns: 0,
             turn_start_seq: 0,
             // 이름은 그 CLI가 보이는 이름 (출처 agent). CLI 쪽 사용자 이름(custom-title)은 이어 가면 CLI가 알리는 이름이다
@@ -301,6 +302,7 @@ impl Hub {
             effort: None,
             effort_origin: None,
             spec_decided: Some(false),
+            unpicked_spec: None,
             turns: 0,
             turn_start_seq: 0,
             title: shown.clone(),
@@ -330,6 +332,7 @@ impl Hub {
         };
         // fork는 같은 대화를 잇는다: 앞 세션의 agent spec을 물려받는다 (만들 때 정한다)
         a.shown_spec().write(&mut meta);
+        meta.unpicked_spec = a.unpicked_spec();
         meta.spec_decided = Some(true);
         let b = self.open_new_session(meta)?;
         let forked = |from: Option<&str>, to: Option<&str>| EventBody::SessionForked(porchr_proto::SessionForked { forked_from: from.map(String::from), forked_to: to.map(String::from) });

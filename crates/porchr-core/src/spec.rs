@@ -7,6 +7,8 @@
 //!   (넘기지 않는다: CLI 자기 설정과 모델 기본값). 설정 파일 값의 출처는 `config`
 //! - main은 설정 파일 값을 그 세션의 에이전트를 처음 띄울 때 세션에 남긴다 (`session.json` `specDecided`). 그 전에는 띄울 때 쓸 설정 파일
 //!   값을 보인다 ([`SpecDefaults`]: 설정 감시가 고친다). sub·흐름 다음 단계는 만들 때 정한다 (부모·앞 단계의 spec을 그때 물려받는다)
+//! - 띄운 에이전트가 고른 값 ([`Pick`], 출처 `agent_pick`)은 세션에서 고른 값의 자리다. 흐름 단계에서는 그 단계에만 쓴다
+//!   ([`SpecFields::for_next_step`])
 //! - fork·`/clear`로 갈린 세션은 만들 때 앞 세션의 spec을 그대로 물려받는다 ([`SpecFields::inherit`]: 같은 대화를 잇는다)
 //! - 모델 목록: 에이전트가 알린 마지막 목록을 에이전트마다 `<state>/models.json`에 두고 새 세션에 낸다 ([`ModelCache`])
 //! - 맞대기: 에이전트가 알린 모델·effort가 spec과 다르면 다르다고만 보인다 ([`model_differs`], [`effort_differs`]). 덮어쓰지 않는다
@@ -176,6 +178,25 @@ impl SpecDefaults {
     }
 }
 
+/// 다른 세션을 띄우며 고른 모델·effort (sub 띄우기, 흐름 넘기기). 고르지 않은 칸은 없다
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pick {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+impl Pick {
+    pub fn is_empty(&self) -> bool {
+        self.model.is_none() && self.effort.is_none()
+    }
+
+    /// 사람이 읽는 글: `haiku · effort low` (고르지 않았으면 빈 글)
+    pub fn text(&self) -> String {
+        let effort = self.effort.as_ref().map(|e| format!("effort {e}"));
+        self.model.iter().cloned().chain(effort).collect::<Vec<_>>().join(" · ")
+    }
+}
+
 /// 세션의 spec 칸 (값과 정한 곳)
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpecFields {
@@ -197,6 +218,32 @@ impl SpecFields {
     /// 세션에서 고른 값 (만들 때)
     pub fn chosen(model: Option<String>, effort: Option<String>) -> Self {
         Self { model: model.map(|v| (v, ValueOrigin::Session)), effort: effort.map(|v| (v, ValueOrigin::Session)) }
+    }
+
+    /// 고른 값 (`origin`: 세션 옵션, 또는 그 세션을 띄운 에이전트)
+    pub fn picked(pick: &Pick, origin: ValueOrigin) -> Self {
+        Self { model: pick.model.clone().map(|v| (v, origin)), effort: pick.effort.clone().map(|v| (v, origin)) }
+    }
+
+    /// 흐름의 다음 단계가 물려받을 spec: 에이전트가 이 단계에만 고른 칸(과 고른 모델이 받지 않아 뺀 effort)은 고르지 않았으면 썼을 값
+    /// (`unpicked`)으로 되돌린다. 그 뒤 사용자가 바꾼 칸은 바꾼 값 그대로
+    pub fn for_next_step(self, unpicked: Option<&SpecFields>) -> Self {
+        let Some(u) = unpicked else { return self };
+        let field = |now: Option<(String, ValueOrigin)>, before: &Option<(String, ValueOrigin)>| match now {
+            Some((v, o)) if o != ValueOrigin::AgentPick => Some((v, o)),
+            _ => before.clone(),
+        };
+        Self { model: field(self.model, &u.model), effort: field(self.effort, &u.effort) }
+    }
+
+    pub fn of_spec(s: &porchr_proto::AgentSpec) -> Self {
+        let pair = |v: &Option<String>, o: Option<ValueOrigin>| v.clone().map(|v| (v, o.unwrap_or(ValueOrigin::Session)));
+        Self { model: pair(&s.model, s.model_origin), effort: pair(&s.effort, s.effort_origin) }
+    }
+
+    pub fn to_spec(&self) -> porchr_proto::AgentSpec {
+        let ((model, model_origin), (effort, effort_origin)) = (split(&self.model), split(&self.effort));
+        porchr_proto::AgentSpec { model, model_origin, effort, effort_origin, ..Default::default() }
     }
 
     /// 빈 칸은 설정 파일 값으로 (출처 `config`)

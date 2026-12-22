@@ -498,6 +498,7 @@ fn origin_name(o: porchr_proto::ValueOrigin) -> std::borrow::Cow<'static, str> {
         ValueOrigin::Config => t!("text.setup.origin.config"),
         ValueOrigin::Setup => t!("text.setup.origin.setup"),
         ValueOrigin::Agent => t!("text.setup.origin.agent"),
+        ValueOrigin::AgentPick => t!("text.setup.origin.agent_pick"),
         ValueOrigin::Unknown => t!("text.setup.origin.unknown"),
     }
 }

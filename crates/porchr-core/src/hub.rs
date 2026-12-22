@@ -631,7 +631,7 @@ impl Hub {
     }
 
     /// `spawned`: 에이전트가 조율 도구로 띄운 sub (`spawnedBy` = 부모)
-    /// `chosen`: 세션에서 고른 모델·effort. sub는 고르지 않은 칸을 부모의 spec에서 물려받는다
+    /// `chosen`: 세션에서 고른 모델·effort (`spawned`면 띄운 에이전트가 고른 것: 출처 `agent_pick`). sub는 고르지 않은 칸을 부모의 spec에서 물려받는다
     fn create_session(
         &self,
         agent: &str,
@@ -648,7 +648,11 @@ impl Hub {
         }
         // 설정 파일이 망가졌으면 만들 때 알린다 (모드는 세션 옵션이 없으면 처음 띄울 때 정한다)
         let cfg = self.config()?;
-        Self::check_spec(adapter.as_ref(), chosen.0.as_deref(), chosen.1.as_deref())?;
+        let chosen = crate::spec::Pick { model: chosen.0, effort: chosen.1 };
+        Self::check_spec(adapter.as_ref(), chosen.model.as_deref(), chosen.effort.as_deref())?;
+        if spawned {
+            self.check_known_model(adapter.name(), chosen.model.as_deref())?;
+        }
         let parent = parent.map(|key| self.check_parent(key, &cwd)).transpose()?;
         // 설정 파일의 기본값 (`[[defaults]]`·`[claude] default_*`): sub는 만들 때 정한다
         let rules = crate::spec::Rules::of(&cfg);
@@ -681,8 +685,9 @@ impl Hub {
         // agent spec: 고른 칸은 그 값(출처 session). sub는 만들 때 정한다: 설정 파일에 sub·그 폴더의 값이 있으면 그것, 없는 칸은 부모의 spec을
         // 물려받는다. 부모가 아직 정하지 않았으면 부모 자기 설정 파일 값으로 정해 부모에게도 남긴다 (그 뒤 설정 파일을 고쳐도 둘이 같은 spec으로
         // 뜬다). 새 main은 물려받지 않는다 (처음 띄울 때 설정 파일 값으로 정한다)
-        let chosen_effort = chosen.1.clone();
-        let chosen = crate::spec::SpecFields::chosen(chosen.0, chosen.1);
+        let pick = chosen;
+        let origin = if spawned { porchr_proto::ValueOrigin::AgentPick } else { porchr_proto::ValueOrigin::Session };
+        let chosen = crate::spec::SpecFields::picked(&pick, origin);
         let (spec, spec_decided) = match &parent {
             Some(p) => {
                 let parent_own = rules.own(adapter.name(), p.real_cwd(), config::SessionKind::Main);
@@ -690,7 +695,10 @@ impl Hub {
                     Self::check_spec(adapter.as_ref(), parent_own.model.as_deref(), parent_own.effort.as_deref())?;
                 }
                 let from = p.decide_spec_now(&parent_own).map_err(|e| Fault::from(Kind::CreateFailed(Cause::any(&e))))?;
-                let spec = chosen.with_defaults(&sub_rule).inherit(&from).with_defaults(&rules.base(adapter.name()));
+                let mut spec = chosen.with_defaults(&sub_rule).inherit(&from).with_defaults(&rules.base(adapter.name()));
+                if spawned {
+                    self.fit_effort_to_pick(adapter.name(), &pick, &mut spec);
+                }
                 Self::check_spec(adapter.as_ref(), spec.model(), spec.effort())?;
                 (spec, true)
             }
@@ -699,7 +707,7 @@ impl Hub {
         // 고른 effort는 그 세션이 뜰 모델이 받는 단계인가 (모델: 고른 것, sub는 정한 것, 아니면 설정 파일 값)
         let kind = if parent.is_some() { config::SessionKind::Sub } else { config::SessionKind::Main };
         let default_model = rules.own(adapter.name(), &real_cwd, kind).model;
-        self.check_effort_for_model(adapter.name(), spec.model().or(default_model.as_deref()), chosen_effort.as_deref())?;
+        self.check_effort_for_model(adapter.name(), spec.model().or(default_model.as_deref()), pick.effort.as_deref())?;
         let id = uuid::Uuid::new_v4().to_string();
         let dir = self.paths.sessions_dir().join(&id);
         let mut meta = SessionMeta {
@@ -720,6 +728,7 @@ impl Hub {
             effort: None,
             effort_origin: None,
             spec_decided: Some(false),
+            unpicked_spec: None,
             turns: 0,
             turn_start_seq: 0,
             title: None,
@@ -1220,6 +1229,26 @@ impl Hub {
 
     /// 그 모델이 받는 effort인가: 모델 목록(에이전트가 알린 것, 기억한 것)에 그 모델의 단계가 있으면 그 단계로 (Claude는 모르는 단계도
     /// 성공으로 답하고 조용히 버린다). 모델을 모르거나 목록이 단계를 알리지 않으면 [`Self::check_spec`]의 어댑터 단계만
+    /// 에이전트가 고른 모델이 모델 목록에 있나 (목록을 모르면 본다고 하지 않는다: CLI가 가린다). 없는 이름으로 세션을 띄우고 첫 턴에서
+    /// 실패하는 대신 있는 이름을 알려 다시 고르게 한다. 사용자가 고른 값은 보지 않는다 (목록에 없는 모델도 쓸 수 있다)
+    pub(crate) fn check_known_model(&self, agent: &str, model: Option<&str>) -> Result<(), Fault> {
+        let models = self.models.get(agent).unwrap_or_default();
+        match model {
+            Some(m) if !models.is_empty() && crate::spec::find_model(m, &models).is_none() => {
+                let known = models.iter().map(|x| x.value.as_str()).collect::<Vec<_>>().join(", ");
+                Err(Kind::SpecUnknownModel { model: m.into(), models: known }.into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// 에이전트가 모델만 골랐다: 설정 파일·앞 세션에서 온 effort를 그 모델이 받지 않으면 넘기지 않는다
+    pub(crate) fn fit_effort_to_pick(&self, agent: &str, pick: &crate::spec::Pick, spec: &mut crate::spec::SpecFields) {
+        if pick.model.is_some() && pick.effort.is_none() && self.check_effort_for_model(agent, spec.model(), spec.effort()).is_err() {
+            spec.effort = None;
+        }
+    }
+
     pub(crate) fn check_effort_for_model(&self, agent: &str, model: Option<&str>, effort: Option<&str>) -> Result<(), Fault> {
         let (Some(model), Some(effort)) = (model, effort) else { return Ok(()) };
         let models = self.models.get(agent).unwrap_or_default();
@@ -1473,6 +1502,7 @@ impl Hub {
             effort: None,
             effort_origin: None,
             spec_decided: Some(false),
+            unpicked_spec: None,
             turns: 0,
             turn_start_seq: 0,
             title: None,
@@ -1503,6 +1533,7 @@ impl Hub {
         };
         // 같은 프로세스가 이어 간다: 앞 세션의 agent spec을 물려받는다
         old.spec_fields().write(&mut meta);
+        meta.unpicked_spec = old.unpicked_spec();
         meta.spec_decided = Some(true);
         // 만들다 만 새 세션은 남기지 않는다 (다음 코어가 읽으면 같은 대화를 잇는 세션이 둘이 된다)
         let discard = |dir: &std::path::Path| {
@@ -3340,6 +3371,7 @@ mod tests {
                 effort: None,
                 effort_origin: None,
                 spec_decided: Some(false),
+                unpicked_spec: None,
                 turns: 3,
                 turn_start_seq: 0,
                 title: None,
@@ -3620,6 +3652,7 @@ mod tests {
                 effort: None,
                 effort_origin: None,
                 spec_decided: Some(false),
+                unpicked_spec: None,
                 turns: 2,
                 turn_start_seq: 0,
                 title: None,
@@ -4021,7 +4054,7 @@ mod tests {
         assert_eq!(hub.permission_mode_set(s, Some("auto".into()), &ui).await.unwrap_err().code, code::SESSION_DELETING);
         assert_eq!(hub.delete(s, DeleteChildren::With).err().map(|e| e.code), Some(code::SESSION_DELETING));
         assert_eq!(hub.create_in("claude", cwd, None, Some(&s.id)).err().map(|e| e.code), Some(code::SESSION_DELETING));
-        assert_eq!(hub.spawn(s, None, "일".into()).await.err().map(|e| e.code), Some(code::SESSION_DELETING));
+        assert_eq!(hub.spawn(s, None, "일".into(), Default::default()).await.err().map(|e| e.code), Some(code::SESSION_DELETING));
         assert_eq!(adapter.spawns(), 3, "지우는 세션에 claude를 띄우지 않았다");
         // 다 지우면 sessions.removed: 프로세스 닫기를 같이 기다린다 (차례로면 3 × 400ms)
         let ids: Vec<String> = ss.iter().map(|s| s.id.clone()).collect();
@@ -4292,6 +4325,7 @@ mod tests {
             effort: None,
             effort_origin: None,
             spec_decided: Some(false),
+            unpicked_spec: None,
             turns: 0,
             turn_start_seq: 0,
             title: Some(question.into()),

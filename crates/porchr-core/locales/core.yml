@@ -300,6 +300,9 @@ hub.spec_bad_effort:
 hub.spec_effort_not_for_model:
   en: "The model %{model} does not take the effort %{effort} (it takes %{levels})"
   ko: "모델 %{model}은 effort %{effort}를 받지 않는다 (받는 것: %{levels})"
+hub.spec_unknown_model:
+  en: "The model %{model} is not in the agent's model list (it has %{models})"
+  ko: "모델 %{model}은 에이전트의 모델 목록에 없다 (있는 것: %{models})"
 hub.spec_nothing:
   en: "nothing to change: give model, effort or permissionMode"
   ko: "바꿀 칸이 없다: model, effort, permissionMode 가운데 하나를 준다"
@@ -858,6 +861,9 @@ flow.read_failed:
 flow.gate_title:
   en: "Flow handoff: step %{from} \"%{from_name}\" → step %{to} \"%{to_name}\""
   ko: "흐름 넘기기: 단계 %{from} \"%{from_name}\" → 단계 %{to} \"%{to_name}\""
+flow.gate_picked:
+  en: "%{title} (%{spec}, picked by the agent)"
+  ko: "%{title} (%{spec}, 에이전트가 고름)"
 flow.gate_approve:
   en: "Approve"
   ko: "승인"

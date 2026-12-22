@@ -174,7 +174,7 @@ impl Hub {
 
     /// `flow.handoff`: 이 단계(`s`, main)의 보고를 쓰고 넘기기를 건다. `agent`: 에이전트가 넘긴다 (문이 켜져 있으면
     /// 사용자에게 묻는다: 그 턴 안이어야 한다). 사용자가 넘기거나 문이 꺼져 있으면 바로 승인이고, 턴 밖이면 바로 다음 단계를 띄운다.
-    /// `launch_id`: porchr MCP 서버가 준 실행 id (띄울 때 문이 켜져 있었으면 지금 꺼져 있어도 묻는다)
+    /// `pick`: 다음 단계의 모델·effort (에이전트가 고른 것은 그 단계에만). `launch_id`: porchr MCP 서버가 준 실행 id (띄울 때 문이 켜져 있었으면 지금 꺼져 있어도 묻는다)
     #[allow(clippy::too_many_arguments)]
     pub fn flow_handoff(
         &self,
@@ -182,6 +182,7 @@ impl Hub {
         report: String,
         next: Option<&str>,
         step: Option<&str>,
+        pick: crate::spec::Pick,
         agent: bool,
         launch_id: Option<&str>,
         user: &crate::adapter::Author,
@@ -196,6 +197,15 @@ impl Hub {
         }
         if report.trim().is_empty() {
             return Err(Kind::HandoffEmptyReport.into());
+        }
+        if !pick.is_empty() {
+            // 띄울 때가 아니라 지금 본다: 넘기는 쪽이 고쳐서 다시 부를 수 있게
+            Self::check_spec(self.adapter(&s.agent)?.as_ref(), pick.model.as_deref(), pick.effort.as_deref())?;
+            if agent {
+                self.check_known_model(&s.agent, pick.model.as_deref())?;
+            }
+            let model = pick.model.clone().or_else(|| s.next_step_spec().model().map(String::from));
+            self.check_effort_for_model(&s.agent, model.as_deref(), pick.effort.as_deref())?;
         }
         let cfg = self.config()?.flow;
         // 띄울 때 문이 켜져 있었으면 그 프로세스는 묻지 않고 부른다: 지금 꺼져 있어도 사용자에게 묻는다
@@ -282,6 +292,8 @@ impl Hub {
                 approved_ts: (!gated).then_some(now),
                 next_step,
                 next_desc,
+                next_model: pick.model.clone(),
+                next_effort: pick.effort.clone(),
                 edited: false,
                 next_session_id: None,
             };
@@ -652,7 +664,7 @@ impl Hub {
         let (next, created) = match self.get_session(&next_id) {
             Some(n) => (n, false),
             None => {
-                let n = match self.new_step_session(prev, &next_id) {
+                let n = match self.new_step_session(prev, &next_id, &h.pick(), h.by == HandoffBy::Agent) {
                     Ok(n) => n,
                     Err(e) => return Start::Retry(format!("{e:#}")),
                 };
@@ -752,7 +764,9 @@ impl Hub {
 
     /// 다음 단계 세션 (목록에는 아직 넣지 않는다): 같은 에이전트·폴더, 새 맥락 (부모 없음). 권한 모드·agent spec은 칸마다 설정 파일의 흐름
     /// 단계·그 폴더 `[[defaults]]` → 앞 단계의 값과 그 출처 → 설정 파일의 조건 없는 값 (만들 때 정한다). 설정 파일을 읽지 못하면 앞 단계의 값
-    fn new_step_session(&self, prev: &Arc<Session>, id: &str) -> anyhow::Result<Arc<Session>> {
+    /// `pick`: 넘기며 고른 모델·effort (다른 값보다 먼저). 에이전트가 골랐으면(`by_agent`) 이 단계에만: 고르지 않았으면 썼을 spec을 같이
+    /// 남겨 다음 단계가 물려받게 한다
+    fn new_step_session(&self, prev: &Arc<Session>, id: &str, pick: &crate::spec::Pick, by_agent: bool) -> anyhow::Result<Arc<Session>> {
         let dir = self.paths.sessions_dir().join(id);
         let rules = match crate::config::load(&self.paths.config) {
             Ok(c) => crate::spec::Rules::of(&c),
@@ -761,6 +775,7 @@ impl Hub {
                 Default::default()
             }
         };
+        let inherited = prev.next_step_spec();
         let mut step_rule = rules.conditional(&prev.agent, prev.real_cwd(), crate::config::SessionKind::Flow);
         // 쓸 수 없는 값(그 에이전트가 받지 않는 모드·effort, 빈 모델, 그 모델이 받지 않는 effort)은 버리고 앞 단계의 값으로: 단계는 만들 때 정해
         // 설정을 고쳐도 풀리지 않고, 그 값으로는 띄우지 못한다 (코어 기록에 남긴다)
@@ -779,7 +794,7 @@ impl Hub {
                 }
             }
             if let Some(effort) = step_rule.effort.clone() {
-                let model = step_rule.model.clone().or_else(|| prev.shown_spec().model().map(String::from));
+                let model = step_rule.model.clone().or_else(|| inherited.model().map(String::from));
                 let checked = Self::check_spec(a.as_ref(), None, Some(&effort)).and_then(|_| self.check_effort_for_model(&prev.agent, model.as_deref(), Some(&effort)));
                 if let Err(e) = checked {
                     drop("effort", &effort, e.record_text());
@@ -810,6 +825,7 @@ impl Hub {
             effort: None,
             effort_origin: None,
             spec_decided: Some(false),
+            unpicked_spec: None,
             turns: 0,
             turn_start_seq: 0,
             title: None,
@@ -836,7 +852,12 @@ impl Hub {
             spawned_by: None,
         };
         // 앞 단계의 agent spec을 물려받는다 (만들 때 정한다: 그 뒤 앞 단계를 바꿔도 그대로). 설정 파일의 흐름 단계·그 폴더 값이 먼저
-        crate::spec::SpecFields::default().with_defaults(&step_rule).inherit(&prev.shown_spec()).with_defaults(&rules.base(&prev.agent)).write(&mut meta);
+        let unpicked = crate::spec::SpecFields::default().with_defaults(&step_rule).inherit(&inherited).with_defaults(&rules.base(&prev.agent));
+        let origin = if by_agent { porchr_proto::ValueOrigin::AgentPick } else { porchr_proto::ValueOrigin::Session };
+        let mut spec = crate::spec::SpecFields::picked(pick, origin).inherit(&unpicked);
+        self.fit_effort_to_pick(&prev.agent, pick, &mut spec);
+        spec.write(&mut meta);
+        meta.unpicked_spec = (by_agent && !pick.is_empty()).then(|| unpicked.to_spec());
         meta.spec_decided = Some(true);
         let opened = store::write_meta(&dir, &meta).and_then(|_| Session::open(meta, dir.clone(), &self.channels(), self.index.clone()));
         if opened.is_err() {
@@ -960,7 +981,7 @@ mod tests {
         // (이 시험 에이전트는 effort를 받지 않는다: 적은 effort는 버린다)
         let a = hub.create_with_spec("claude", cwd.to_str().unwrap(), Some("auto".into()), Some("opus".into()), None, None).unwrap();
         let step = || {
-            let b = hub.new_step_session(&a, &uuid::Uuid::new_v4().to_string()).unwrap();
+            let b = hub.new_step_session(&a, &uuid::Uuid::new_v4().to_string(), &Default::default(), true).unwrap();
             let m = store::read_meta(b.dir()).unwrap();
             (m.model, m.model_origin, m.permission_mode, m.permission_origin)
         };
@@ -972,9 +993,52 @@ mod tests {
         std::fs::write(&paths.config, rule("permission_mode = \"nope\"\n")).unwrap();
         assert_eq!(step(), (Some("opus".into()), sess, Some("auto".into()), sess), "받지 않는 모드면 앞 단계의 모드");
         std::fs::write(&paths.config, rule("model = \" \"\neffort = \"high\"\n")).unwrap();
-        let b = hub.new_step_session(&a, &uuid::Uuid::new_v4().to_string()).unwrap();
+        let b = hub.new_step_session(&a, &uuid::Uuid::new_v4().to_string(), &Default::default(), true).unwrap();
         let m = store::read_meta(b.dir()).unwrap();
         assert_eq!((m.model.as_deref(), m.effort.as_deref()), (Some("opus"), None), "쓸 수 없는 모델(빈 이름)·effort(받지 않는 에이전트)는 버린다");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 에이전트가 고른 모델은 설정 파일의 흐름 단계 값보다 먼저고 그 단계에만: 다음 단계는 고르지 않았으면 썼을 값. 그 단계에서 사용자가
+    /// 바꾼 값과 사용자가 넘기며 고른 값은 이어진다. 목록에 없는 모델은 에이전트가 고르지 못한다
+    #[test]
+    fn a_picked_model_lasts_one_step() {
+        use porchr_proto::ValueOrigin::{AgentPick, Config, Session as Opt};
+        let (paths, cwd, _, hub) = setup("");
+        let pick = |m: &str| crate::spec::Pick { model: Some(m.into()), effort: None };
+        let next = |prev: &Arc<Session>, p: &crate::spec::Pick, by_agent: bool| hub.new_step_session(prev, &uuid::Uuid::new_v4().to_string(), p, by_agent).unwrap();
+        let model = |s: &Session| store::read_meta(s.dir()).map(|m| (m.model.unwrap_or_default(), m.model_origin)).unwrap();
+        let a = hub.create_with_spec("claude", cwd.to_str().unwrap(), Some("auto".into()), Some("opus".into()), None, None).unwrap();
+        let b = next(&a, &pick("haiku"), true);
+        assert_eq!(model(&b), ("haiku".into(), Some(AgentPick)));
+        assert_eq!(b.permission_mode().0.as_deref(), Some("auto"), "권한 모드는 그대로");
+        assert_eq!(model(&next(&b, &Default::default(), true)), ("opus".into(), Some(Opt)), "그다음은 고르기 전의 값과 출처");
+        let c = next(&b, &pick("sonnet"), true);
+        assert_eq!(model(&c), ("sonnet".into(), Some(AgentPick)));
+        assert_eq!(model(&next(&c, &Default::default(), true)).0, "opus", "잇달아 골라도 고른 값은 물려주지 않는다");
+        b.change_spec(Some("fable"), None).unwrap();
+        assert_eq!(model(&next(&b, &Default::default(), true)), ("fable".into(), Some(Opt)), "그 단계에서 사용자가 바꾼 값은 이어진다");
+        let d = next(&a, &pick("haiku"), false);
+        assert_eq!((model(&d), d.unpicked_spec()), (("haiku".into(), Some(Opt)), None));
+        assert_eq!(model(&next(&d, &Default::default(), true)).0, "haiku", "사용자가 넘기며 고른 값은 이어진다");
+        std::fs::write(&paths.config, "[[defaults]]\nagent = \"claude\"\nkind = \"flow\"\nmodel = \"sonnet\"\n").unwrap();
+        let e = next(&a, &pick("haiku"), true);
+        assert_eq!(model(&e), ("haiku".into(), Some(AgentPick)), "설정 파일의 흐름 단계 값보다 먼저");
+        assert_eq!(model(&next(&e, &Default::default(), true)), ("sonnet".into(), Some(Config)));
+
+        let known = porchr_proto::AgentModel { value: "opus".into(), display_name: None, description: None, resolved_model: None, supports_effort: None, effort_levels: vec![] };
+        hub.models.put("claude", &[known]);
+        let refused = hub.flow_handoff(&a, "보고".into(), None, None, pick("gpt"), false, None, &user());
+        assert!(refused.is_ok(), "사용자가 고른 이름은 목록과 맞대지 않는다");
+        let f = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        hub.prompt(&f, "일".into(), &user()).unwrap();
+        let e = hub.flow_handoff(&f, "보고".into(), None, None, pick("gpt"), true, None, &user()).unwrap_err();
+        assert!(e.code == code::BAD_SPEC && en(&e).contains("gpt") && en(&e).contains("opus"), "있는 이름을 알린다: {}", en(&e));
+        assert!(steps(&hub, &f).is_empty(), "흐름을 만들지 않는다");
+        let r = hub.flow_handoff(&f, "보고".into(), None, None, pick("opus"), true, None, &user()).unwrap();
+        assert_eq!(r.status, HandoffStatus::Awaiting);
+        let title = f.info().pending_permissions[0].tool_call.title.clone().unwrap_or_default();
+        assert!(title.ends_with("(opus, 에이전트가 고름)"), "승인 창 제목: {title}");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 
@@ -986,7 +1050,7 @@ mod tests {
         let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         hub.prompt(&a, "첫".into(), &user()).unwrap();
         assert_eq!(a.permission_mode(), (None, None), "모드 없이 떴다");
-        let b = hub.new_step_session(&a, &uuid::Uuid::new_v4().to_string()).unwrap();
+        let b = hub.new_step_session(&a, &uuid::Uuid::new_v4().to_string(), &Default::default(), true).unwrap();
         b.set_flow(Some(("f".into(), 2, "Step 2".into())));
         hub.sessions.lock().unwrap().insert(b.id.clone(), b.clone());
         assert!(b.permission_undecided() && b.kind() == crate::config::SessionKind::Flow);
@@ -1008,7 +1072,7 @@ mod tests {
         let (paths, cwd, ad, hub) = setup("");
         let a = hub.create_with_spec("claude", cwd.to_str().unwrap(), Some("auto".into()), Some("opus".into()), None, None).unwrap();
         hub.prompt(&a, "요청".into(), &user()).unwrap();
-        let r = hub.flow_handoff(&a, "# 보고\n그대로".into(), None, None, true, None, &user()).unwrap();
+        let r = hub.flow_handoff(&a, "# 보고\n그대로".into(), None, None, Default::default(), true, None, &user()).unwrap();
         assert_eq!((r.status, r.from.index, r.from.name.as_str(), r.next.index, r.next.name.as_str()), (HandoffStatus::Awaiting, 1, "Step 1", 2, "Step 2"));
         assert_eq!(a.state(), SessionState::AwaitingPermission, "문은 그 세션의 답 대기");
         assert_eq!(std::fs::read_to_string(&r.report_path).unwrap(), "# 보고\n그대로", "보고 파일은 그대로");
@@ -1045,15 +1109,15 @@ mod tests {
         let r = hub.flow_wait(&w.handoff_id, Duration::ZERO).await.unwrap();
         assert_eq!((r.status, r.next_session_id.as_deref()), (HandoffStatus::Done, Some(b.id.as_str())));
         // 넘긴 단계는 또 넘기지 못한다, sub도 못 한다
-        assert_eq!(hub.flow_handoff(&a, "또".into(), None, None, false, None, &user()).unwrap_err().code, code::HANDOFF_NOT_ALLOWED);
+        assert_eq!(hub.flow_handoff(&a, "또".into(), None, None, Default::default(), false, None, &user()).unwrap_err().code, code::HANDOFF_NOT_ALLOWED);
         let sub = hub.create_in("claude", cwd.join("sub").to_str().unwrap(), None, Some(&b.id)).unwrap();
-        assert_eq!(hub.flow_handoff(&sub, "x".into(), None, None, false, None, &user()).unwrap_err().code, code::HANDOFF_NOT_ALLOWED);
+        assert_eq!(hub.flow_handoff(&sub, "x".into(), None, None, Default::default(), false, None, &user()).unwrap_err().code, code::HANDOFF_NOT_ALLOWED);
         // 지우는 중인 세션은 사용자가 넘겨도 SESSION_DELETING: 흐름도 보고 파일도 만들지 않는다 (porchr#25)
         let c = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         c.set_deleting(true);
         let flows_dir = paths.state.join("flows");
         let before = (hub.flow_list().len(), std::fs::read_dir(&flows_dir).map(|d| d.count()).unwrap_or(0));
-        assert_eq!(hub.flow_handoff(&c, "지우는 중에 넘기기".into(), None, None, false, None, &user()).unwrap_err().code, code::SESSION_DELETING);
+        assert_eq!(hub.flow_handoff(&c, "지우는 중에 넘기기".into(), None, None, Default::default(), false, None, &user()).unwrap_err().code, code::SESSION_DELETING);
         assert_eq!((hub.flow_list().len(), std::fs::read_dir(&flows_dir).map(|d| d.count()).unwrap_or(0)), before);
         assert_eq!(c.info().flow_id, None);
         c.set_deleting(false);
@@ -1070,7 +1134,7 @@ mod tests {
         let (paths, cwd, ad, hub) = setup("");
         let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         hub.prompt(&a, "요청".into(), &user()).unwrap();
-        let r = hub.flow_handoff(&a, "보고".into(), Some("설계"), Some("조사"), true, None, &user()).unwrap();
+        let r = hub.flow_handoff(&a, "보고".into(), Some("설계"), Some("조사"), Default::default(), true, None, &user()).unwrap();
         assert_eq!((r.from.name.as_str(), r.next.name.as_str()), ("조사", "설계"), "이름은 넘길 때 붙인다");
         let (path, dir) = (std::path::PathBuf::from(&r.report_path), hub.flow_list()[0].path.clone());
         answer(&hub, &a, "reject", Some("더 조사해")).unwrap();
@@ -1083,7 +1147,7 @@ mod tests {
         assert_eq!(hub.list().len(), 1, "다음 단계는 없다");
         // 답하기 전에 턴이 끝나면 닫힌다
         hub.prompt(&a, "다시".into(), &user()).unwrap();
-        let r = hub.flow_handoff(&a, "보고 2".into(), None, None, true, None, &user()).unwrap();
+        let r = hub.flow_handoff(&a, "보고 2".into(), None, None, Default::default(), true, None, &user()).unwrap();
         ad.end_turn(&a.id, "멈춤");
         assert_eq!(hub.handoff_result(&r.handoff_id).unwrap().status, HandoffStatus::Withdrawn);
         assert!(a.info().pending_permissions.is_empty() && hub.flow_list().is_empty());
@@ -1095,7 +1159,7 @@ mod tests {
         let (paths, cwd, ad, hub) = setup("[flow]\nsteps = [{ name = \"조사\" }, { name = \"구현\", desc = \"Build it.\" }]\n");
         let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         hub.prompt(&a, "요청".into(), &user()).unwrap();
-        let r = hub.flow_handoff(&a, "초안".into(), None, None, true, None, &user()).unwrap();
+        let r = hub.flow_handoff(&a, "초안".into(), None, None, Default::default(), true, None, &user()).unwrap();
         assert_eq!((r.from.name.as_str(), r.next.name.as_str()), ("조사", "구현"), "설정의 틀");
         answer(&hub, &a, "edit", Some("고친 보고")).unwrap();
         ad.end_turn(&a.id, "넘겼다");
@@ -1106,7 +1170,7 @@ mod tests {
         // 사용자가 직접 넘기면 묻지 않고, 쉬는 세션이면 바로
         ad.end_turn(&b.id, "끝");
         assert_eq!(b.state(), SessionState::Idle);
-        let r = hub.flow_handoff(&b, "사용자 보고".into(), Some("마무리"), None, false, None, &user()).unwrap();
+        let r = hub.flow_handoff(&b, "사용자 보고".into(), Some("마무리"), None, Default::default(), false, None, &user()).unwrap();
         assert_eq!((r.status, r.next.index, r.next.name.as_str()), (HandoffStatus::Done, 3, "마무리"));
         let c = hub.resolve(r.next_session_id.as_deref().unwrap()).unwrap();
         let (text, by) = ad.sent_to(&c.id)[0].clone();
@@ -1120,7 +1184,7 @@ mod tests {
         let (paths, cwd, ad, hub) = setup("[flow]\ngate = false\n");
         let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         hub.prompt(&a, "요청".into(), &user()).unwrap();
-        let r = hub.flow_handoff(&a, "보고".into(), None, None, true, None, &user()).unwrap();
+        let r = hub.flow_handoff(&a, "보고".into(), None, None, Default::default(), true, None, &user()).unwrap();
         assert_eq!(r.status, HandoffStatus::Approved);
         assert!(a.info().pending_permissions.is_empty(), "묻지 않는다");
         ad.end_turn(&a.id, "넘겼다");
@@ -1135,7 +1199,7 @@ mod tests {
         let (paths, cwd, _ad, hub) = setup("");
         let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         hub.prompt(&a, "요청".into(), &user()).unwrap();
-        hub.flow_handoff(&a, "보고".into(), None, None, true, None, &user()).unwrap();
+        hub.flow_handoff(&a, "보고".into(), None, None, Default::default(), true, None, &user()).unwrap();
         answer(&hub, &a, "approve", None).unwrap();
         // 턴이 끝나기 전에 코어가 죽었다
         drop(hub);
@@ -1150,7 +1214,7 @@ mod tests {
     }
 
     fn handoff(hub: &Hub, s: &Arc<Session>, report: &str, agent: bool) -> Result<FlowHandoffResult, Fault> {
-        hub.flow_handoff(s, report.into(), None, None, agent, None, &user())
+        hub.flow_handoff(s, report.into(), None, None, Default::default(), agent, None, &user())
     }
 
     /// 턴 도중 프로세스가 끝나도 그 턴의 끝으로 본다: 승인한 넘기기는 다음 단계를, 답을 기다리던 넘기기는 닫는다
@@ -1233,7 +1297,7 @@ mod tests {
         assert_eq!(a.state(), porchr_proto::SessionState::Running);
         // 턴 밖에서는 넣지 않는다
         let idle = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
-        assert!(!idle.add_turn_request(flow::gate_request(&Flow::new(&paths.state, cwd.clone(), 1), &StepRec { index: 1, name: "x".into(), session_id: idle.id.clone(), started_ts: 1, earlier_sessions: vec![], report: None, handoff: None }, &HandoffRec { id: "h".into(), state: HandoffState::Awaiting, by: HandoffBy::Agent, client: None, gated: true, requested_ts: 1, approved_ts: None, next_step: "y".into(), next_desc: None, edited: false, next_session_id: None }, "r", 2)));
+        assert!(!idle.add_turn_request(flow::gate_request(&Flow::new(&paths.state, cwd.clone(), 1), &StepRec { index: 1, name: "x".into(), session_id: idle.id.clone(), started_ts: 1, earlier_sessions: vec![], report: None, handoff: None }, &HandoffRec { id: "h".into(), state: HandoffState::Awaiting, by: HandoffBy::Agent, client: None, gated: true, requested_ts: 1, approved_ts: None, next_step: "y".into(), next_desc: None, next_model: None, next_effort: None, edited: false, next_session_id: None }, "r", 2)));
         assert!(idle.info().pending_permissions.is_empty() && idle.state() == porchr_proto::SessionState::Idle);
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
@@ -1263,7 +1327,7 @@ mod tests {
             f.step_of_mut(&b.id).unwrap().handoff.as_mut().unwrap().next_session_id = Some(next_id.clone());
             f.save().unwrap();
         });
-        let half = hub.new_step_session(&b, &next_id).unwrap();
+        let half = hub.new_step_session(&b, &next_id, &Default::default(), true).unwrap();
         half.with_inbox(|ib| ib.push(Letter { handoff: None, ..Letter::new(Some(b.id.clone()), None, SessionMessageKind::Handoff, "둘째 보고".into()) })).unwrap();
         drop((half, hub));
         let ad = Arc::new(Agent::default());
@@ -1324,7 +1388,7 @@ mod tests {
         assert!(en(&handoff(&hub, &b, "더 보고", true).unwrap_err()).contains("flow steps ([flow] steps) are 2"), "틀 밖으로는 묻지 않고 넘기지 않는다");
         // 띄울 때 문이 켜져 있던 실행이면 지금 꺼져 있어도 묻는다
         hub.flow.gate_launch("L1");
-        let r = hub.flow_handoff(&b, "더 보고".into(), None, None, true, Some("L1"), &user()).unwrap();
+        let r = hub.flow_handoff(&b, "더 보고".into(), None, None, Default::default(), true, Some("L1"), &user()).unwrap();
         assert_eq!(r.status, HandoffStatus::Awaiting);
         // 사용자는 틀 밖으로도 넘긴다
         answer(&hub, &b, "reject", None).unwrap();

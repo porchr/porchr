@@ -1106,6 +1106,9 @@ text.setup.origin.setup:
 text.setup.origin.agent:
   en: "changed in the session"
   ko: "세션 안에서 바꾼 것"
+text.setup.origin.agent_pick:
+  en: "picked by the agent"
+  ko: "에이전트가 고름"
 text.setup.origin.unknown:
   en: "unknown source"
   ko: "모르는 곳"

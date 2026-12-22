@@ -100,6 +100,8 @@ pub enum ValueOrigin {
     /// 세션 안에서 바꾼 모드: 이어가기로 다시 띄울 때 에이전트 CLI가 마지막으로 알린 모드를 넘겼다 (세션 메타 `agentPermissionMode`),
     /// 또는 sub가 부모가 세션 안에서 바꾼 지금 모드를 이어받았다
     Agent,
+    /// 이 세션을 띄운 에이전트가 고른 모델·effort: main이 sub를 띄우며(`session.spawn`), 앞 흐름 단계가 넘기며(`flow.handoff`)
+    AgentPick,
     /// 받는 쪽만 쓴다: 이 버전이 모르는 값
     #[serde(other)]
     Unknown,
@@ -112,6 +114,7 @@ impl ValueOrigin {
             Self::Config => "config",
             Self::Setup => "setup",
             Self::Agent => "agent",
+            Self::AgentPick => "agent_pick",
             Self::Unknown => "unknown",
         }
     }

@@ -15,7 +15,7 @@
 | [porchr-code](https://github.com/porchr/porchr-code) | 기본 화면 묶음, 그리고 normal 조작 (Claude Code처럼 모드 없이) |
 | [porchr-nvim](https://github.com/porchr/porchr-nvim) | 조작 플러그인: nvim/LazyVim식 키 (고른 것이 없을 때의 기본) |
 
-**지금 상태: 0.1.0, 초기.** macOS(arm64, x86_64)에서 확인했다. Linux는 소스에서 빌드되지만 확인하지 않았다. 에이전트는 Claude Code 하나다 (2.1.335로 시험했다).
+**지금 상태: 0.1.1, 초기.** macOS(arm64, x86_64)에서 확인했다. Linux는 소스에서 빌드되지만 확인하지 않았다. 에이전트는 Claude Code 하나다 (2.1.355로 시험했다).
 
 ## 필요한 것
 

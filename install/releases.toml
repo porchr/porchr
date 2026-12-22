@@ -14,6 +14,15 @@
 # 줄의 모양은 아래 첫 줄(0.1.0)과 같다. 새 릴리스는 그 위에 더한다
 
 [[release]]
+porchr = "0.1.1"
+porchr_ui = "0.1.1"
+porchr_nvim = "0.1.0"
+porchr_code = "0.1.1"
+protocol = 2
+plugin_api = 3
+claude_code = "2.1.355"
+
+[[release]]
 porchr = "0.1.0"
 porchr_ui = "0.1.0"
 porchr_nvim = "0.1.0"

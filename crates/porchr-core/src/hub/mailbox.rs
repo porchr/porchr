@@ -313,8 +313,9 @@ impl Hub {
     }
 
     /// 에이전트가 sub를 띄운다 (`session.spawn`): 부모는 main, 같이 도는 sub가 상한 밑, 폴더는 부모 폴더이거나 그 아래
-    /// (상대 경로는 부모 폴더에서), 권한 모드는 부모 것. 첫 글은 부모가 보낸 우편함 글로 전한다. 전하지 못하면 만든 sub를 지운다
-    pub async fn spawn(&self, parent: &Arc<Session>, cwd: Option<&str>, text: String) -> Result<(Arc<Session>, MessageSendResult), Fault> {
+    /// (상대 경로는 부모 폴더에서), 권한 모드는 부모 것. 첫 글은 부모가 보낸 우편함 글로 전한다. 전하지 못하면 만든 sub를 지운다.
+    /// `pick`: 에이전트가 고른 모델·effort (설정 파일 값·부모의 spec보다 먼저)
+    pub async fn spawn(&self, parent: &Arc<Session>, cwd: Option<&str>, text: String, pick: crate::spec::Pick) -> Result<(Arc<Session>, MessageSendResult), Fault> {
         let _one = self.coordination.one_spawn().await;
         if let Some(main) = parent.parent_id() {
             return Err(Kind::SubCannotSpawn { id: parent.id.clone(), main }.into());
@@ -340,7 +341,7 @@ impl Hub {
             Some(c) if std::path::Path::new(c).is_absolute() => std::path::PathBuf::from(c),
             Some(c) => parent.cwd.join(c),
         };
-        let sub = self.create_session(&parent.agent, &dir.to_string_lossy(), None, Default::default(), Some(&parent.id), true)?;
+        let sub = self.create_session(&parent.agent, &dir.to_string_lossy(), None, (pick.model, pick.effort), Some(&parent.id), true)?;
         let letter = Letter::new(Some(parent.id.clone()), None, SessionMessageKind::Message, text);
         match self.post(&sub, letter, Some(parent)) {
             Ok(sent) => {
@@ -600,7 +601,7 @@ mod tests {
         let (paths, cwd, ad, hub) = setup();
         let main = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
         // 쉬는 main: sub의 끝 보고로 턴을 시작한다
-        let (sub, sent) = hub.spawn(&main, Some("sub"), "일을 맡아 줘".into()).await.unwrap();
+        let (sub, sent) = hub.spawn(&main, Some("sub"), "일을 맡아 줘".into(), Default::default()).await.unwrap();
         assert_eq!(sent.status, MessageStatus::Delivered);
         assert_eq!((sub.parent_id(), sub.spawned_by()), (Some(main.id.clone()), Some(main.id.clone())));
         assert_eq!(sub.permission_mode().0.as_deref(), Some("auto"), "부모의 권한 모드");
@@ -633,7 +634,7 @@ mod tests {
         ad.reply(&main.id, "main 끝");
         assert_eq!(ad.sent_to(&main.id).len(), 2, "다시 전하지 않는다");
         // sub는 sub를 띄우지 못한다
-        let Err(e) = hub.spawn(&sub, None, "x".into()).await else { panic!("sub가 띄웠다") };
+        let Err(e) = hub.spawn(&sub, None, "x".into(), Default::default()).await else { panic!("sub가 띄웠다") };
         assert_eq!(e.code, code::BAD_PARENT);
         assert!(en(&e).contains("only main sessions"), "MCP가 부르면 영어: {}", en(&e));
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
@@ -704,7 +705,7 @@ mod tests {
         let (paths, cwd, ad, hub) = setup();
         let main = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         hub.prompt(&main, "맡기고 기다려".into(), &user()).unwrap();
-        let (sub, _) = hub.spawn(&main, None, "첫 일".into()).await.unwrap();
+        let (sub, _) = hub.spawn(&main, None, "첫 일".into(), Default::default()).await.unwrap();
         hub.message_send(&sub, "둘째 일".into(), Some(&main), &user()).unwrap();
         ad.reply(&sub.id, "첫 결과");
         assert_eq!(main.info().queued_messages, 1, "앞 턴의 보고는 기다리기 전에 우편함에");
@@ -738,8 +739,8 @@ mod tests {
         let (paths, cwd, ad, hub) = setup();
         let main = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
         hub.prompt(&main, "맡기고 기다려".into(), &user()).unwrap();
-        let (a, _) = hub.spawn(&main, None, "a".into()).await.unwrap();
-        let (b, _) = hub.spawn(&main, None, "b".into()).await.unwrap();
+        let (a, _) = hub.spawn(&main, None, "a".into(), Default::default()).await.unwrap();
+        let (b, _) = hub.spawn(&main, None, "b".into(), Default::default()).await.unwrap();
         ad.reply(&a.id, "a 끝");
         assert_eq!(main.info().queued_messages, 1);
         let both = [a.clone(), b.clone()];
@@ -801,7 +802,7 @@ mod tests {
         ad.reply(&new.id, "끝");
         // main이 /clear로 갈렸다: 새 main이 보낸 글로 연 sub 턴의 끝 보고는 새 main으로
         let main = hub.create("claude", w, None).unwrap();
-        let (sub, _) = hub.spawn(&main, None, "일".into()).await.unwrap();
+        let (sub, _) = hub.spawn(&main, None, "일".into(), Default::default()).await.unwrap();
         ad.reply(&sub.id, "첫 일 끝");
         ad.reply(&main.id, "보고 받음");
         let main2 = hub.create("claude", w, None).unwrap();
@@ -823,7 +824,7 @@ mod tests {
     async fn a_sub_turn_cut_by_a_core_crash_is_reported_after_restart() {
         let (paths, cwd, ad, hub) = setup();
         let main = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
-        let (sub, _) = hub.spawn(&main, None, "긴 일".into()).await.unwrap();
+        let (sub, _) = hub.spawn(&main, None, "긴 일".into(), Default::default()).await.unwrap();
         ad.sink(&sub.id).event(EventBody::AgentMessageChunk(ContentChunk::text("반쯤 했다", Some("m1".into()))));
         let (main_id, sub_id) = (main.id.clone(), sub.id.clone());
         drop((main, sub, hub));
@@ -865,18 +866,18 @@ mod tests {
         hub.message_send(&a, "사용자는 보낸다".into(), None, &user()).unwrap();
         // 같이 도는 sub 상한 (띄우기는 받기 끔과 상관없다)
         let main = hub.create("claude", w, None).unwrap();
-        let (s1, _) = hub.spawn(&main, None, "하나".into()).await.unwrap();
-        let Err(e) = hub.spawn(&main, None, "둘".into()).await else { panic!("상한을 넘어 띄웠다") };
+        let (s1, _) = hub.spawn(&main, None, "하나".into(), Default::default()).await.unwrap();
+        let Err(e) = hub.spawn(&main, None, "둘".into(), Default::default()).await else { panic!("상한을 넘어 띄웠다") };
         assert_eq!(e.code, code::SUB_LIMIT);
         assert!(en(&e).contains("max_running_subs = 1"), "{}", en(&e));
         assert_eq!(hub.list().iter().filter(|i| i.parent_session_id.as_deref() == Some(main.id.as_str())).count(), 1, "상한이면 만들지 않는다");
         ad.reply(&s1.id, "끝");
         ad.reply(&main.id, "보고 받음");
-        let (s2, _) = hub.spawn(&main, None, "둘".into()).await.expect("하나가 끝나면 띄운다");
+        let (s2, _) = hub.spawn(&main, None, "둘".into(), Default::default()).await.expect("하나가 끝나면 띄운다");
         // 지우는 중인 sub는 세지 않는다 (곧 없어지고 보고하지도 않는다, porchr#25)
-        assert_eq!(hub.spawn(&main, None, "셋".into()).await.err().map(|e| e.code), Some(code::SUB_LIMIT));
+        assert_eq!(hub.spawn(&main, None, "셋".into(), Default::default()).await.err().map(|e| e.code), Some(code::SUB_LIMIT));
         s2.set_deleting(true);
-        hub.spawn(&main, None, "셋".into()).await.expect("지우는 중인 sub 옆에는 띄운다");
+        hub.spawn(&main, None, "셋".into(), Default::default()).await.expect("지우는 중인 sub 옆에는 띄운다");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 }

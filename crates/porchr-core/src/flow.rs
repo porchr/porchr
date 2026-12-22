@@ -86,11 +86,22 @@ pub struct HandoffRec {
     /// 다음 단계가 할 일 (흐름 틀의 desc)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_desc: Option<String>,
+    /// 넘기는 쪽이 고른 다음 단계의 모델·effort (고르지 않은 칸은 없다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_effort: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub edited: bool,
     /// 다음 단계 세션 id: 띄우기 전에 먼저 적어 둔다 (띄우다 코어가 죽으면 다시 뜰 때 그 세션을 잇는다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_session_id: Option<String>,
+}
+
+impl HandoffRec {
+    pub fn pick(&self) -> crate::spec::Pick {
+        crate::spec::Pick { model: self.next_model.clone(), effort: self.next_effort.clone() }
+    }
 }
 
 /// 흐름 하나 (파일과 폴더)
@@ -317,6 +328,11 @@ pub fn gate_request(flow: &Flow, step: &StepRec, h: &HandoffRec, report: &str, n
     let request_id = format!("{GATE_PREFIX}{}", h.id);
     let path = flow.report_path(step).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let title = t!("flow.gate_title", from = step.index, from_name = step.name, to = next_index, to_name = h.next_step).into_owned();
+    // 에이전트가 고른 모델·effort도 승인할 것이다
+    let title = match h.pick() {
+        p if p.is_empty() => title,
+        p => t!("flow.gate_picked", title = title, spec = p.text()).into_owned(),
+    };
     let about = serde_json::json!({
         "flowId": flow.id(),
         "handoffId": h.id,

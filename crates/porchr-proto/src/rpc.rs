@@ -489,6 +489,12 @@ pub struct SpawnParams {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// 부모의 에이전트가 고른 모델 (출처 `agent_pick`, 설정 파일 값·부모의 spec보다 먼저). 모델 목록을 아는데 거기 없으면 `BAD_SPEC`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 부모의 에이전트가 고른 effort. `model`과 같다. 그 모델이 받지 않는 단계면 `BAD_SPEC`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// porchr MCP 서버가 준다 ([`MessageSendParams::launch_id`]와 같다: 부모를 그 프로세스가 지금 붙은 세션으로 본다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<String>,
@@ -1300,6 +1306,13 @@ pub struct FlowHandoffParams {
     /// 이 세션이 아직 흐름에 없을 때 이 단계(1단계)의 이름. 없으면 흐름 틀의 첫 단계, 틀이 없으면 "단계 1"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
+    /// 다음 단계의 모델. 에이전트가 고른 값(출처 `agent_pick`)은 바로 다음 단계에만 쓴다: 그다음 단계는 고르지 않았으면 썼을 spec을
+    /// 물려받는다. 사용자가 넘기며 고른 값(출처 `session`)은 이어진다. 에이전트가 고른 모델은, 모델 목록을 아는데 거기 없으면 `BAD_SPEC`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_model: Option<String>,
+    /// 다음 단계의 effort. `nextModel`과 같다. 그 모델이 받지 않는 단계면 `BAD_SPEC`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_effort: Option<String>,
     /// 에이전트가 넘긴다 (사용자의 문을 거친다). porchr MCP 서버가 부르면(`launchId`) 늘 에이전트다. MCP를 붙이지 못하는 에이전트는
     /// `porchr handoff --agent`
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

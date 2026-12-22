@@ -1539,7 +1539,7 @@ async fn cmd_handoff(paths: &Paths, session: String, report: Vec<String>, file: 
     if report.trim().is_empty() {
         bail!("{}", t!("cli.handoff.no_report"));
     }
-    let params = FlowHandoffParams { session_id: session.clone(), report, next_step: next, step, agent, launch_id: None };
+    let params = FlowHandoffParams { session_id: session.clone(), report, next_step: next, step, next_model: None, next_effort: None, agent, launch_id: None };
     let mut r: FlowHandoffResult = c.call_as(method::FLOW_HANDOFF, params).await?;
     if r.status == HandoffStatus::Awaiting {
         eprintln!("{}", t!("cli.handoff.awaiting"));

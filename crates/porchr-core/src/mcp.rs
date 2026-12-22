@@ -267,6 +267,9 @@ pub fn instructions(sub: bool, flow: &FlowGuide, canvas: Option<&CanvasGuide>) -
     out
 }
 
+/// 모델 칸의 설명에: 고르는 때. 고른 값은 사용자의 설정보다 먼저라 까닭이 있을 때만
+const PICK_WHEN: &str = "It overrides the user's settings, so pass it only when the user asked for a model or the work clearly calls for a different one; otherwise leave it out. ";
+
 /// `tools/list`의 도구 정의. sub에는 `session_spawn`·`flow_handoff`가 없고, `ui`가 아니면 화면 도구가 없다
 pub fn tool_defs(sub: bool, ui: bool) -> Value {
     let mut tools = vec![
@@ -285,7 +288,9 @@ pub fn tool_defs(sub: bool, ui: bool) -> Value {
                 "type": "object",
                 "properties": {
                     "message": {"type": "string", "description": "the sub session's first message; it does not see this conversation, so make it stand on its own"},
-                    "cwd": {"type": "string", "description": "folder for the sub session: this session's folder (default) or a folder below it; a relative path starts from this session's folder"}
+                    "cwd": {"type": "string", "description": "folder for the sub session: this session's folder (default) or a folder below it; a relative path starts from this session's folder"},
+                    "model": {"type": "string", "description": format!("model for the sub session, a name the agent CLI takes, such as an alias (opus, sonnet, haiku). {PICK_WHEN}Default: the user's porchr config for sub sessions, otherwise this session's model")},
+                    "effort": {"type": "string", "description": "reasoning effort for the sub session (such as low, medium, high, xhigh, max; it depends on the model). Leave it out on the same terms as model"}
                 },
                 "required": ["message"]
             }
@@ -342,7 +347,9 @@ pub fn tool_defs(sub: bool, ui: bool) -> Value {
                 "properties": {
                     "report": {"type": "string", "description": "the report for the next step, in Markdown; the next session does not see this conversation, so make it stand on its own"},
                     "next_step": {"type": "string", "description": "name of the next step, a short name of its work (default: the next of the user's flow steps if the user set them, otherwise \"Step N\")"},
-                    "step": {"type": "string", "description": "name of this step, only when this session is not in a flow yet (default: the first of the user's flow steps if set, otherwise \"Step 1\")"}
+                    "step": {"type": "string", "description": "name of this step, only when this session is not in a flow yet (default: the first of the user's flow steps if set, otherwise \"Step 1\")"},
+                    "next_model": {"type": "string", "description": format!("model for the next step only (the step after it goes back to what it would have used), a name the agent CLI takes, such as an alias (opus, sonnet, haiku). {PICK_WHEN}Default: the user's porchr config for flow steps, otherwise what this step inherited or the user set")},
+                    "next_effort": {"type": "string", "description": "reasoning effort for the next step only (such as low, medium, high, xhigh, max; it depends on the model). Leave it out on the same terms as next_model"}
                 },
                 "required": ["report"]
             }
@@ -598,14 +605,21 @@ impl<C: CoreCall> McpServer<C> {
                 if let Some(c) = str_arg(args, "cwd") {
                     p["cwd"] = json!(c);
                 }
+                let picked = put_picks(args, &mut p, [("model", "model"), ("effort", "effort")]);
                 let r: SpawnResult = serde_json::from_value(self.rpc(method::SESSION_SPAWN, p).await?).map_err(unexpected)?;
                 let mode = r.session.permission_mode.as_deref().unwrap_or("the agent's own settings");
+                // 고른 것이 있으면 뜬 모델·effort (고르지 않은 칸도: 물려받은 값인지 넘기지 않는지)
+                let spec = r.session.spec.clone().unwrap_or_default();
+                let spec = match picked {
+                    true => format!(", model: {}, effort: {}", spec.model.as_deref().unwrap_or("the agent's default"), spec.effort.as_deref().unwrap_or("the model's default")),
+                    false => String::new(),
+                };
                 let how = match r.message.status {
                     MessageStatus::Delivered => "It started working on your message.",
                     _ => "Your message is waiting in its inbox.",
                 };
                 Ok(format!(
-                    "spawned sub session {} in {} (permission mode: {mode}). {how} Get its result with session_wait, or end your turn: its last message comes to you when its turn ends.",
+                    "spawned sub session {} in {} (permission mode: {mode}{spec}). {how} Get its result with session_wait, or end your turn: its last message comes to you when its turn ends.",
                     r.session.session_id, r.session.cwd
                 ))
             }
@@ -674,6 +688,7 @@ impl<C: CoreCall> McpServer<C> {
                 p[key] = json!(v);
             }
         }
+        put_picks(args, &mut p, [("next_model", "nextModel"), ("next_effort", "nextEffort")]);
         let mut r: FlowHandoffResult = serde_json::from_value(self.rpc(method::FLOW_HANDOFF, p).await?).map_err(unexpected)?;
         let gated = r.status == HandoffStatus::Awaiting;
         let start = tokio::time::Instant::now();
@@ -1100,6 +1115,18 @@ fn ui_open_text(r: &UiRequestResult) -> String {
     out
 }
 
+/// 고른 모델·effort 칸을 코어 요청에 싣는다 (빈 글은 고르지 않은 것). 고른 것이 있나
+fn put_picks(args: &Value, p: &mut Value, fields: [(&str, &str); 2]) -> bool {
+    let mut any = false;
+    for (arg, key) in fields {
+        if let Some(v) = str_arg(args, arg).filter(|v| !v.trim().is_empty()) {
+            p[key] = json!(v.trim());
+            any = true;
+        }
+    }
+    any
+}
+
 /// `flow_handoff`의 글 (영어). `gated`: 사용자의 답을 기다렸다
 fn handoff_text(r: &FlowHandoffResult, gated: bool) -> String {
     let next = format!("step {} \"{}\"", r.next.index, r.next.name);
@@ -1441,6 +1468,21 @@ mod tests {
         // 옛 코어: end 칸이 없다 (기본 normal) → stop reason·오류로
         let old = |stop: &str, err: bool| ended(&TurnResult { turn_start_seq: 1, seq: 2, stop_reason: stop.into(), is_error: err, end: TurnEnd::Normal, text: None });
         assert_eq!((old("cancelled", false), old("process_exited", true), old("end_turn", false)), ("because it was stopped (cancelled)".into(), "with an error (process_exited)".into(), "normally (end_turn)".into()));
+    }
+
+    /// 고른 모델·effort를 코어에 싣는다: 빈 글은 고르지 않은 것, 고르지 않으면 칸이 없다
+    #[tokio::test]
+    async fn picked_models_go_to_the_core() {
+        let s = server();
+        call(&s, "session_spawn", json!({"message": "일", "model": "haiku", "effort": " "}), json!({})).await;
+        let p = s.core().last(method::SESSION_SPAWN);
+        assert_eq!((p["model"].as_str(), p.get("effort")), (Some("haiku"), None));
+        let core = FakeCore::new();
+        core.flow.lock().unwrap().push(handoff("approved", None));
+        let s = McpServer::new("s1".into(), core);
+        call(&s, "flow_handoff", json!({"report": "x", "next_model": "opus", "next_effort": "low"}), json!({})).await;
+        let p = s.core().last(method::FLOW_HANDOFF);
+        assert_eq!((p["nextModel"].as_str(), p["nextEffort"].as_str()), (Some("opus"), Some("low")));
     }
 
     /// 흐름 넘기기: 사용자의 답을 기다리는 동안 코어에 짧게 나눠 묻고 진행 알림, 결과를 영어 글로

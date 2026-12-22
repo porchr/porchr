@@ -15,7 +15,7 @@ Run coding-agent CLIs apart from their UI. porchr starts the agent CLI you alrea
 | [porchr-code](https://github.com/porchr/porchr-code) | Default screen bundle, and the normal controls (Claude Code-like, without modes) |
 | [porchr-nvim](https://github.com/porchr/porchr-nvim) | Control plugin: nvim/LazyVim-style keys (the default when none is picked) |
 
-**Status: 0.1.0, early.** macOS (arm64, x86_64) is tested; Linux builds from source but is not tested. The only agent is Claude Code (tested with 2.1.335).
+**Status: 0.1.1, early.** macOS (arm64, x86_64) is tested; Linux builds from source but is not tested. The only agent is Claude Code (tested with 2.1.355).
 
 ## Requirements
 

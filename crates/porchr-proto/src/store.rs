@@ -171,6 +171,10 @@ pub struct SessionMeta {
     /// 없으면 이 칸이 생기기 전(2026-12-02) 세션: 띄운 적이 있으면(`started`) 정한 것으로 본다 (그때는 넘기지 않고 띄웠다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_decided: Option<bool>,
+    /// 앞 단계의 에이전트가 모델·effort를 고른 흐름 단계: 고르지 않았으면 썼을 spec. 고른 값은 이 단계에만 쓰고, 다음 단계는 이것을
+    /// 물려받는다 (이 단계에서 사용자가 바꾼 칸은 바꾼 값). 없으면 고르지 않았다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpicked_spec: Option<crate::AgentSpec>,
     /// 보낸 질문 수 (턴 번호)
     #[serde(default)]
     pub turns: u64,

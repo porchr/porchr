@@ -697,6 +697,7 @@ impl Hub {
                 let from = p.decide_spec_now(&parent_own).map_err(|e| Fault::from(Kind::CreateFailed(Cause::any(&e))))?;
                 let mut spec = chosen.with_defaults(&sub_rule).inherit(&from).with_defaults(&rules.base(adapter.name()));
                 if spawned {
+                    self.check_pick_effort(adapter.name(), spec.model(), pick.effort.as_deref())?;
                     self.fit_effort_to_pick(adapter.name(), &pick, &mut spec);
                 }
                 Self::check_spec(adapter.as_ref(), spec.model(), spec.effort())?;
@@ -1227,8 +1228,6 @@ impl Hub {
         Ok(())
     }
 
-    /// 그 모델이 받는 effort인가: 모델 목록(에이전트가 알린 것, 기억한 것)에 그 모델의 단계가 있으면 그 단계로 (Claude는 모르는 단계도
-    /// 성공으로 답하고 조용히 버린다). 모델을 모르거나 목록이 단계를 알리지 않으면 [`Self::check_spec`]의 어댑터 단계만
     /// 에이전트가 고른 모델이 모델 목록에 있나 (목록을 모르면 본다고 하지 않는다: CLI가 가린다). 없는 이름으로 세션을 띄우고 첫 턴에서
     /// 실패하는 대신 있는 이름을 알려 다시 고르게 한다. 사용자가 고른 값은 보지 않는다 (목록에 없는 모델도 쓸 수 있다)
     pub(crate) fn check_known_model(&self, agent: &str, model: Option<&str>) -> Result<(), Fault> {
@@ -1242,13 +1241,28 @@ impl Hub {
         }
     }
 
+    /// 에이전트가 고른 spec의 effort를 그 모델이 받나: [`Self::check_effort_for_model`]에 더해, 목록의 다른 모델은 단계를 알리는데 이 모델만
+    /// 알리지 않으면 effort를 받지 않는 모델로 본다 (사용자가 고른 값은 거절하지 않고 다르다고만 보인다)
+    pub(crate) fn check_pick_effort(&self, agent: &str, model: Option<&str>, effort: Option<&str>) -> Result<(), Fault> {
+        self.check_effort_for_model(agent, model, effort)?;
+        let (Some(model), Some(effort)) = (model, effort) else { return Ok(()) };
+        let models = self.models.get(agent).unwrap_or_default();
+        let levels_known = models.iter().any(|m| !m.effort_levels.is_empty());
+        match crate::spec::find_model(model, &models) {
+            Some(m) if levels_known && m.effort_levels.is_empty() => Err(Kind::SpecModelNoEffort { model: model.into(), effort: effort.into() }.into()),
+            _ => Ok(()),
+        }
+    }
+
     /// 에이전트가 모델만 골랐다: 설정 파일·앞 세션에서 온 effort를 그 모델이 받지 않으면 넘기지 않는다
     pub(crate) fn fit_effort_to_pick(&self, agent: &str, pick: &crate::spec::Pick, spec: &mut crate::spec::SpecFields) {
-        if pick.model.is_some() && pick.effort.is_none() && self.check_effort_for_model(agent, spec.model(), spec.effort()).is_err() {
+        if pick.model.is_some() && pick.effort.is_none() && self.check_pick_effort(agent, spec.model(), spec.effort()).is_err() {
             spec.effort = None;
         }
     }
 
+    /// 그 모델이 받는 effort인가: 모델 목록(에이전트가 알린 것, 기억한 것)에 그 모델의 단계가 있으면 그 단계로 (Claude는 모르는 단계도
+    /// 성공으로 답하고 조용히 버린다). 모델을 모르거나 목록이 단계를 알리지 않으면 [`Self::check_spec`]의 어댑터 단계만
     pub(crate) fn check_effort_for_model(&self, agent: &str, model: Option<&str>, effort: Option<&str>) -> Result<(), Fault> {
         let (Some(model), Some(effort)) = (model, effort) else { return Ok(()) };
         let models = self.models.get(agent).unwrap_or_default();

@@ -300,6 +300,9 @@ hub.spec_bad_effort:
 hub.spec_effort_not_for_model:
   en: "The model %{model} does not take the effort %{effort} (it takes %{levels})"
   ko: "모델 %{model}은 effort %{effort}를 받지 않는다 (받는 것: %{levels})"
+hub.spec_model_no_effort:
+  en: "The model %{model} does not take an effort (asked for %{effort}): leave the effort out"
+  ko: "모델 %{model}은 effort를 받지 않는다 (청한 것: %{effort}): effort를 비운다"
 hub.spec_unknown_model:
   en: "The model %{model} is not in the agent's model list (it has %{models})"
   ko: "모델 %{model}은 에이전트의 모델 목록에 없다 (있는 것: %{models})"

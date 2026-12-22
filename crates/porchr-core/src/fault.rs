@@ -96,6 +96,8 @@ pub enum Kind {
     SpecEmpty { field: String },
     SpecBadEffort { effort: String, agent: String, levels: String },
     SpecEffortNotForModel { model: String, effort: String, levels: String },
+    /// 에이전트가 고른 effort: 그 모델은 effort를 받지 않는다
+    SpecModelNoEffort { model: String, effort: String },
     /// 에이전트가 고른 모델이 모델 목록에 없다
     SpecUnknownModel { model: String, models: String },
     /// CLI가 spec 바꾸기를 거절했다 (`unsupported`: 그 어댑터가 하지 못한다)
@@ -257,6 +259,7 @@ impl Kind {
             SpecEmpty { .. } => (code::BAD_SPEC, "spec_empty"),
             SpecBadEffort { .. } => (code::BAD_SPEC, "spec_bad_effort"),
             SpecEffortNotForModel { .. } => (code::BAD_SPEC, "spec_effort_not_for_model"),
+            SpecModelNoEffort { .. } => (code::BAD_SPEC, "spec_model_no_effort"),
             SpecUnknownModel { .. } => (code::BAD_SPEC, "spec_unknown_model"),
             SpecRefused { unsupported: true, .. } => (code::AGENT_UNSUPPORTED, "spec_refused"),
             SpecRefused { unsupported: false, .. } => (code::AGENT_REFUSED, "spec_refused"),
@@ -409,6 +412,7 @@ impl Fault {
             SpecEmpty { field } => t!("hub.spec_empty", locale = l, field = field),
             SpecBadEffort { effort, agent, levels } => t!("hub.spec_bad_effort", locale = l, effort = effort, agent = agent, levels = levels),
             SpecEffortNotForModel { model, effort, levels } => t!("hub.spec_effort_not_for_model", locale = l, model = model, effort = effort, levels = levels),
+            SpecModelNoEffort { model, effort } => t!("hub.spec_model_no_effort", locale = l, model = model, effort = effort),
             SpecUnknownModel { model, models } => t!("hub.spec_unknown_model", locale = l, model = model, models = models),
             SpecRefused { why, .. } => t!("hub.spec_refused", locale = l, why = why),
             AgentNoAnswer { what } => t!("hub.agent_no_answer", locale = l, what = what),

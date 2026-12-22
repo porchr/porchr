@@ -872,21 +872,24 @@ mod tests {
     /// 모델만 골랐는데 물려받을 effort를 그 모델이 받지 않으면 넘기지 않는다. 모르는 모델·받지 않는 effort면 sub를 만들지 않는다
     #[tokio::test]
     async fn an_agent_picks_the_spec_of_a_sub() {
-        let (_, _, hub, root) = setup("[[defaults]]\nagent = \"claude\"\nkind = \"sub\"\nmodel = \"opus\"\neffort = \"medium\"\n");
+        let (_, _, hub, root) = setup("[orchestration]\nmax_running_subs = 9\n[[defaults]]\nagent = \"claude\"\nkind = \"sub\"\nmodel = \"opus\"\neffort = \"medium\"\n");
         let (picked, cfg) = (Some(ValueOrigin::AgentPick), Some(ValueOrigin::Config));
         let main = new_session(&hub, &root);
         let pick = |m: Option<&str>, e: Option<&str>| crate::spec::Pick { model: m.map(String::from), effort: e.map(String::from) };
         let (sub, _) = hub.spawn(&main, None, "하나".into(), pick(Some("anything"), Some("low"))).await.unwrap();
         assert_eq!(shown(&sub), (Some("anything".into()), picked, Some("low".into()), picked), "목록을 모르면 이름을 가리지 않는다");
-        if let EventBody::AvailableModels(m) = models() {
+        if let EventBody::AvailableModels(mut m) = models() {
+            m.models.push(AgentModel { value: "plain".into(), display_name: None, description: None, resolved_model: None, supports_effort: None, effort_levels: vec![] });
             hub.models.put("claude", &m.models);
         }
         let (sub, _) = hub.spawn(&main, None, "둘".into(), pick(None, Some("high"))).await.unwrap();
         assert_eq!(shown(&sub), (Some("opus".into()), cfg, Some("high".into()), picked), "칸마다");
         let (sub, _) = hub.spawn(&main, None, "셋".into(), pick(Some("sonnet"), None)).await.unwrap();
         assert_eq!(shown(&sub), (Some("sonnet".into()), picked, None, None), "sonnet은 설정 파일의 medium을 받지 않는다");
+        let (sub, _) = hub.spawn(&main, None, "넷".into(), pick(Some("plain"), None)).await.unwrap();
+        assert_eq!(shown(&sub).2, None, "effort를 받지 않는 모델에는 넘기지 않는다");
         let n = hub.list().len();
-        for bad in [pick(Some("gpt"), None), pick(Some("sonnet"), Some("medium")), pick(None, Some("turbo"))] {
+        for bad in [pick(Some("plain"), Some("low")), pick(Some("gpt"), None), pick(Some("sonnet"), Some("medium")), pick(None, Some("turbo"))] {
             let Err(e) = hub.spawn(&main, None, "넷".into(), bad.clone()).await else { panic!("띄웠다: {bad:?}") };
             assert_eq!(e.code, code::BAD_SPEC, "{bad:?}");
         }

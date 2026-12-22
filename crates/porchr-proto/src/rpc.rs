@@ -1307,7 +1307,7 @@ pub struct FlowHandoffParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
     /// 다음 단계의 모델. 에이전트가 고른 값(출처 `agent_pick`)은 바로 다음 단계에만 쓴다: 그다음 단계는 고르지 않았으면 썼을 spec을
-    /// 물려받는다. 사용자가 넘기며 고른 값(출처 `session`)은 이어진다. 모델 목록을 아는데 거기 없으면 `BAD_SPEC`
+    /// 물려받는다. 사용자가 넘기며 고른 값(출처 `session`)은 이어진다. 에이전트가 고른 모델은, 모델 목록을 아는데 거기 없으면 `BAD_SPEC`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_model: Option<String>,
     /// 다음 단계의 effort. `nextModel`과 같다. 그 모델이 받지 않는 단계면 `BAD_SPEC`

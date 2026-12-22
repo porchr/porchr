@@ -204,8 +204,12 @@ impl Hub {
             if agent {
                 self.check_known_model(&s.agent, pick.model.as_deref())?;
             }
-            let model = pick.model.clone().or_else(|| s.next_step_spec().model().map(String::from));
-            self.check_effort_for_model(&s.agent, model.as_deref(), pick.effort.as_deref())?;
+            // 모델을 고르지 않았으면 다음 단계가 쓸 모델로 (설정 파일의 흐름 단계 값까지)
+            let model = pick.model.clone().or_else(|| self.step_defaults(s).1.model().map(String::from));
+            match agent {
+                true => self.check_pick_effort(&s.agent, model.as_deref(), pick.effort.as_deref())?,
+                false => self.check_effort_for_model(&s.agent, model.as_deref(), pick.effort.as_deref())?,
+            }
         }
         let cfg = self.config()?.flow;
         // 띄울 때 문이 켜져 있었으면 그 프로세스는 묻지 않고 부른다: 지금 꺼져 있어도 사용자에게 묻는다
@@ -762,12 +766,8 @@ impl Hub {
         Start::Started(next)
     }
 
-    /// 다음 단계 세션 (목록에는 아직 넣지 않는다): 같은 에이전트·폴더, 새 맥락 (부모 없음). 권한 모드·agent spec은 칸마다 설정 파일의 흐름
-    /// 단계·그 폴더 `[[defaults]]` → 앞 단계의 값과 그 출처 → 설정 파일의 조건 없는 값 (만들 때 정한다). 설정 파일을 읽지 못하면 앞 단계의 값
-    /// `pick`: 넘기며 고른 모델·effort (다른 값보다 먼저). 에이전트가 골랐으면(`by_agent`) 이 단계에만: 고르지 않았으면 썼을 spec을 같이
-    /// 남겨 다음 단계가 물려받게 한다
-    fn new_step_session(&self, prev: &Arc<Session>, id: &str, pick: &crate::spec::Pick, by_agent: bool) -> anyhow::Result<Arc<Session>> {
-        let dir = self.paths.sessions_dir().join(id);
+    /// 다음 단계가 설정 파일과 앞 단계에서 받을 것 (고른 값을 보기 전): 설정 파일이 주는 권한 모드, 모델·effort. 지금 설정 파일을 읽는다
+    fn step_defaults(&self, prev: &Session) -> (Option<String>, crate::spec::SpecFields) {
         let rules = match crate::config::load(&self.paths.config) {
             Ok(c) => crate::spec::Rules::of(&c),
             Err(e) => {
@@ -802,7 +802,22 @@ impl Hub {
                 }
             }
         }
-        let (permission_mode, permission_origin) = match &step_rule.permission_mode {
+        let mut spec = crate::spec::SpecFields::default().with_defaults(&step_rule).inherit(&inherited).with_defaults(&rules.base(&prev.agent));
+        // 앞 단계에만 고른 값을 칸마다 되돌렸다: 그 단계에서 사용자가 바꾼 모델이 되돌린 effort를 받지 않으면 넘기지 않는다
+        if prev.unpicked_spec().is_some() && self.check_pick_effort(&prev.agent, spec.model(), spec.effort()).is_err() {
+            spec.effort = None;
+        }
+        (step_rule.permission_mode, spec)
+    }
+
+    /// 다음 단계 세션 (목록에는 아직 넣지 않는다): 같은 에이전트·폴더, 새 맥락 (부모 없음). 권한 모드·agent spec은 칸마다 설정 파일의 흐름
+    /// 단계·그 폴더 `[[defaults]]` → 앞 단계의 값과 그 출처 → 설정 파일의 조건 없는 값 (만들 때 정한다). 설정 파일을 읽지 못하면 앞 단계의 값
+    /// `pick`: 넘기며 고른 모델·effort (다른 값보다 먼저). 에이전트가 골랐으면(`by_agent`) 이 단계에만: 고르지 않았으면 썼을 spec을 같이
+    /// 남겨 다음 단계가 물려받게 한다
+    fn new_step_session(&self, prev: &Arc<Session>, id: &str, pick: &crate::spec::Pick, by_agent: bool) -> anyhow::Result<Arc<Session>> {
+        let dir = self.paths.sessions_dir().join(id);
+        let (step_mode, unpicked) = self.step_defaults(prev);
+        let (permission_mode, permission_origin) = match &step_mode {
             Some(m) => (Some(m.clone()), Some(porchr_proto::ValueOrigin::Config)),
             None => prev.permission_mode(),
         };
@@ -852,7 +867,6 @@ impl Hub {
             spawned_by: None,
         };
         // 앞 단계의 agent spec을 물려받는다 (만들 때 정한다: 그 뒤 앞 단계를 바꿔도 그대로). 설정 파일의 흐름 단계·그 폴더 값이 먼저
-        let unpicked = crate::spec::SpecFields::default().with_defaults(&step_rule).inherit(&inherited).with_defaults(&rules.base(&prev.agent));
         let origin = if by_agent { porchr_proto::ValueOrigin::AgentPick } else { porchr_proto::ValueOrigin::Session };
         let mut spec = crate::spec::SpecFields::picked(pick, origin).inherit(&unpicked);
         self.fit_effort_to_pick(&prev.agent, pick, &mut spec);
@@ -1025,6 +1039,7 @@ mod tests {
         let e = next(&a, &pick("haiku"), true);
         assert_eq!(model(&e), ("haiku".into(), Some(AgentPick)), "설정 파일의 흐름 단계 값보다 먼저");
         assert_eq!(model(&next(&e, &Default::default(), true)), ("sonnet".into(), Some(Config)));
+        assert_eq!(hub.step_defaults(&a).1.model(), Some("sonnet"), "고른 effort는 다음 단계가 쓸 모델과 맞댄다");
 
         let known = porchr_proto::AgentModel { value: "opus".into(), display_name: None, description: None, resolved_model: None, supports_effort: None, effort_levels: vec![] };
         hub.models.put("claude", &[known]);

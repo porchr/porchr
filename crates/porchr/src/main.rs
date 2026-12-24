@@ -402,6 +402,9 @@ enum Cmd {
         // 화면 도구(ui_view·ui_open)를 내놓는다 (설정 [ui_tools] enabled)
         #[arg(long, help = t!("help.mcp.ui_tools").into_owned())]
         ui_tools: bool,
+        // 띄운 sub의 결과가 저절로 가지 않는다 (설정 [orchestration] notify_parent = false, 또는 main이 띄우지 않은 sub)
+        #[arg(long, help = t!("help.mcp.no_sub_reports").into_owned())]
+        no_sub_reports: bool,
         // 캔버스 폴더: 안내 글에 캔버스 자리와 쓰는 때를 넣는다 (없으면 캔버스 안내 없음)
         #[arg(long, help = t!("help.mcp.canvas").into_owned())]
         canvas: Option<String>,
@@ -470,7 +473,7 @@ async fn main() {
 
 async fn run(cli: Cli) -> Result<()> {
     // MCP 서버는 코어 소켓만 쓴다 (에이전트가 띄우므로 환경 변수가 적을 수 있다)
-    if let Cmd::Mcp { session, socket, launch, sub, ui_tools, canvas, canvas_keep } = cli.cmd {
+    if let Cmd::Mcp { session, socket, launch, sub, ui_tools, no_sub_reports, canvas, canvas_keep } = cli.cmd {
         // MCP 서버가 하는 말(안내 글·도구 설명·결과·오류)은 모두 Claude에게 간다: 늘 영어
         porchr_client::lang::set(porchr_client::lang::Lang::En);
         // 읽지 못한 keep은 버리고 캔버스 안내는 준다 (표준 에러는 claude의 MCP 기록에 남는다)
@@ -483,7 +486,8 @@ async fn run(cli: Cli) -> Result<()> {
             None => vec![],
         };
         let canvas = canvas.map(|dir| porchr_core::mcp::CanvasGuide { dir, keep });
-        return porchr_core::mcp::serve_stdio(session, socket, launch, sub, ui_tools, canvas).await;
+        let guide = porchr_core::mcp::GuideFor { sub, ui: ui_tools, reports: !no_sub_reports };
+        return porchr_core::mcp::serve_stdio(session, socket, launch, guide, canvas).await;
     }
     let paths = Paths::from_env()?;
     match cli.cmd {

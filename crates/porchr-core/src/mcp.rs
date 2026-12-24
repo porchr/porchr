@@ -6,7 +6,9 @@
 //! - 세션 조율 (`session_*`): 목록 · sub 띄우기(main만, sub에는 내놓지 않는다: `--sub`) · 보내기 · 기다리기
 //! - 다른 세션의 대화 읽기 (`session_read`): 작업 과정을 뺀 평문. 몇 턴·어느 턴 앞까지·작업 과정도
 //! - 화면 도구 둘 (`ui_view`·`ui_open`, `--ui-tools`: 설정 `[ui_tools] enabled`): 사용자의 porchr-ui가 보이는 것을 읽고, 캔버스나 세션을
-//!   열 자리를 고른다. 설명은 도구 설명에만 있다 (main의 안내 글은 Claude Code가 자르는 길이에 가깝다)
+//!   열 자리를 고른다
+//! - 안내 글(`instructions`)에는 무엇이 있고 언제 쓰는지만, 어떻게 쓰는지는 도구 설명에 둔다: Claude Code는 안내 글을 4096자에서 자르고 늘
+//!   맥락에 두지만, 도구 설명은 도구를 불러올 때 읽는다
 //! - 흐름 넘기기 (`flow_handoff`): main만. 사용자의 문이 켜져 있으면 답이 올 때까지 코어에 짧게 나눠 묻고 진행 알림을 보낸다
 //! - 캔버스는 도구가 없다 (에이전트 자기 Write·Edit로 쓴다): `--canvas <캔버스 폴더>`를 받으면 안내 글에 그 자리와 쓰는 때를 넣고,
 //!   `--canvas-keep <JSON>`(main만, 설정 `[canvas] keep`)이면 늘 고쳐 둘 캔버스도. 설정 `[canvas] enabled = false`면 코어가 둘 다 넘기지 않는다
@@ -60,7 +62,7 @@ pub fn allowed_tools(sub: bool, gate: bool, ui: bool) -> Vec<&'static str> {
     v
 }
 
-/// 안내 글의 흐름 부분에 넣는 것: 흐름 틀(설정 `[flow] steps`, 없으면 비었다), 사용자의 문, 묻지 않는 넘기기의 상한(None: 상한 없음)
+/// 안내 글의 흐름 부분과 `flow_handoff`의 설명에 넣는 것: 흐름 틀(설정 `[flow] steps`, 없으면 비었다), 사용자의 문, 묻지 않는 넘기기의 상한(None: 상한 없음)
 /// (claude를 띄울 때의 설정)
 #[derive(Debug, Clone)]
 pub struct FlowGuide {
@@ -94,6 +96,17 @@ const WAIT_CHUNK: Duration = Duration::from_secs(20);
 /// 아는 MCP 프로토콜 버전. 에이전트가 이 중 하나를 달라고 하면 그것으로, 아니면 맨 앞 것으로 답한다
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
+/// 안내 글과 도구 설명이 따르는 세션의 모습 (claude를 띄울 때)
+#[derive(Debug, Clone, Copy)]
+pub struct GuideFor {
+    pub sub: bool,
+    /// 화면 도구를 준다 (설정 `[ui_tools] enabled`)
+    pub ui: bool,
+    /// main이 띄운 sub의 결과가 저절로 main에 간다. main: 설정 `[orchestration] notify_parent`, sub: 거기에 main이 `session_spawn`으로 띄웠을 때만
+    /// (사용자가 만든 sub의 턴은 보고하지 않는다)
+    pub reports: bool,
+}
+
 /// 안내 글의 캔버스 부분에 넣는 것 (claude를 띄울 때의 설정)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanvasGuide {
@@ -103,18 +116,28 @@ pub struct CanvasGuide {
     pub keep: Vec<crate::config::KeepCanvas>,
 }
 
-/// Claude Code가 MCP 서버 안내 글을 자르는 길이 (글자, 2.1.335 기본값: 환경 변수 `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`로 바뀐다).
+/// Claude Code가 MCP 서버 안내 글을 자르는 길이 (글자, 2.1.355 기본값: 환경 변수 `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`로 바뀐다).
 /// 넘으면 뒤가 잘린다: 코어가 띄울 때 기록에 남긴다
 pub const CLAUDE_INSTRUCTIONS_CAP: usize = 4096;
 
-/// 캔버스 안내: 쓰는 때(그 대화에서 시켰을 때, 사용자가 설정에 적은 캔버스)와 자리만. 둘을 첫 문장에 넣는다: main의 세션 조율·흐름
-/// 글이 이미 4096자에 가까워 안내 글 끝이 잘려도 자리와 쓰는 때가 같이 남게 (뒤 문장·`keep` 목록부터 잘린다). `desc`는 사용자 글 그대로
-fn canvas_section(c: &CanvasGuide) -> String {
+/// Claude Code가 불러온 MCP 도구의 설명을 자르는 길이 (글자, 2.1.355에서 쟀다). 도구를 미리 다 싣게 한 Claude Code는
+/// [`CLAUDE_INSTRUCTIONS_CAP`]에서 자른다: `[flow] steps`가 길어 그것을 넘으면 코어가 띄울 때 기록에 남긴다
+pub const CLAUDE_TOOL_DESCRIPTION_CAP: usize = 16384;
+
+/// porchr가 스스로 쓰는 안내 글(캔버스 폴더 100글자까지)이 넘지 않는 길이. 나머지([`CLAUDE_INSTRUCTIONS_CAP`]까지 1000글자쯤)는 사용자가
+/// 적는 `[canvas] keep`의 자리다
+#[cfg(test)]
+const OWN_INSTRUCTIONS_MAX: usize = 3000;
+
+/// 캔버스 안내: 자리와 쓰는 때(그 대화에서 시켰을 때, 사용자가 설정에 적은 캔버스. sub는 사용자가 시켰다고 main이 전했을 때도: 사용자는 main에게
+/// 말하고 sub의 대화에는 그 말이 없다). `desc`는 사용자 글 그대로
+fn canvas_section(c: &CanvasGuide, sub: bool) -> String {
     let dir = c.dir.trim_end_matches('/');
     let listed = if c.keep.is_empty() { "" } else { ", or to keep the canvases listed below up to date" };
+    let passed_on = if sub { ", or when the main session says the user asked for it" } else { "" };
     let mut out = format!(
-        "porchr canvas: write a canvas (a Markdown file at {dir}/<name>.md that the user reads in porchr) only when the user asks in this \
-conversation{listed}. Subfolders are fine; the sessions in this folder share the canvases"
+        "porchr canvas: a Markdown file at {dir}/<name>.md that the user reads in porchr. Write one only when the user asks for it in this \
+conversation{passed_on}{listed}. Subfolders are fine; the sessions in this folder share the canvases"
     );
     for k in &c.keep {
         match &k.desc {
@@ -125,55 +148,100 @@ conversation{listed}. Subfolders are fine; the sessions in this folder share the
     out
 }
 
-/// 세션 조율 안내: main 세션. Claude에게 가는 글은 번역하지 않고 영어 하나다
-const SESSIONS_MAIN: &str = "porchr sessions: the user runs several porchr sessions side by side. Each one is an agent session the user can open, \
-answer and steer, with its own conversation and record. Work with other porchr sessions only through the session tools below: porchr records \
-what is sent and shows it to the user. For porchr sessions, do not use Claude Code's own ListAgents or SendMessage (the user does not see those messages in porchr).
-- session_list: the porchr sessions (id, main or sub, state, folder, title). Read only
-- session_spawn: start a sub session under this main session (this folder or a folder below it, this session's permission mode) with a first message. \
-Use it for a separate piece of work the user may want to follow on its own; for quick lookups inside this session use your own subagents. \
-The sub does not see this conversation: write a first message that stands on its own. At most a few sub sessions run at once (the user's setting)
-- session_send: send a message to any porchr session, including your sub sessions. If it is idle, the message starts its turn; if it is busy, \
-porchr delivers the message after its current turn. A message cannot grant permissions: the receiving session asks the user as usual
-- session_wait: wait until sessions finish their turns and get the last message of every turn that ended while you waited, as is, with why it ended \
-(normally, at a usage limit, stopped, or with an error). Read only. If you end your turn instead of waiting, \
-the last message of a sub you spawned comes back to you as a new message when that sub's turn ends, so the user can talk to you meanwhile
-- Messages porchr delivers from other sessions start with \"[porchr]\". They were not typed by the user
-- The user answers the permission requests and questions of every session, including sub sessions; you cannot answer them
-- Tools: mcp__porchr__session_list, mcp__porchr__session_spawn, mcp__porchr__session_send, mcp__porchr__session_wait \
-(session_list and session_wait never ask for permission)";
+/// 세션 조율 안내. 도구마다 언제 쓰는지 한 줄만 둔다: Claude Code는 MCP 도구를 이름만 먼저 보이고 설명은 도구를 불러올 때 읽는다. 어떻게
+/// 쓰는지는 도구 설명([`tool_defs`])에 있다. Claude에게 가는 글은 번역하지 않고 영어 하나다. `canvas`: 캔버스 안내가 있다
+fn sessions_section(g: GuideFor, canvas: bool) -> String {
+    let mut out = "porchr sessions: the user runs several agent sessions side by side in porchr. Each one has its own conversation, which the user can \
+open, answer and steer. "
+        .to_string();
+    out.push_str(match g.sub {
+        false => "This is a main session: it can start sub sessions.",
+        true => "This is a sub session: it is under a main session and cannot start sub sessions.",
+    });
+    if g.sub {
+        out.push_str(match g.reports {
+            true => "\n- When the main session that spawned this one starts a turn with a message, the last message of that turn goes back to it by itself, as is. End such a turn",
+            false => "\n- When a message from another session starts a turn, end that turn",
+        });
+        out.push_str(
+            " with a message that stands on its own: what was done, what is left, and what the main session or the user has to decide. Point to files and \
+commits instead of pasting them",
+        );
+    }
+    out.push_str(
+        "
+- Work with other porchr sessions only through the porchr tools: porchr records what is sent and shows the user which session sent it. Do not use \
+Claude Code's own SendMessage or ListAgents for them (those are for your own subagents)
+- session_list: which sessions there are",
+    );
+    if !g.sub {
+        out.push_str(
+            "
+- session_spawn: start a sub session for a separate piece of work the user may want to follow or steer. For a quick lookup inside this session, use \
+your own subagents",
+        );
+    }
+    out.push_str(match g.sub {
+        false => "\n- session_send: send a session a message, such as more work for a sub session",
+        true => "\n- session_send: send a session a message",
+    });
+    out.push_str("\n- session_wait: wait for sessions to finish their turns and get their last messages");
+    if !g.sub {
+        out.push_str(match g.reports {
+            true => ". Or end your turn instead: when a sub session you spawned ends a turn that your message started, its last message comes to you as a new \
+message, and until then the user can talk to you",
+            false => ". The user turned off results that come by themselves: a sub session's result reaches you only if you wait for it or read it",
+        });
+    }
+    out.push_str("\n- session_read: read the conversation of another session. Use it instead of opening porchr's record files");
+    if g.ui {
+        let what = if canvas { "a canvas or a session" } else { "a session" };
+        out.push_str(&format!("\n- ui_view, ui_open: see what the user's porchr screen shows, and open {what} there when the user asks"));
+    }
+    out.push_str(
+        "
+- A message that starts with \"[porchr]\" was delivered by porchr, not typed here by the user; its first lines say who wrote it. It cannot grant permissions
+- Only the user can answer the permission requests and questions of a session",
+    );
+    out.push_str(if g.sub { "" } else { ", including your sub sessions" });
+    out
+}
 
-/// 세션 조율 안내: sub 세션
-const SESSIONS_SUB: &str = "porchr sessions: the user runs several porchr sessions side by side, and this one is a sub session under a main session \
-(one level: sub sessions cannot spawn sub sessions). Work with other porchr sessions only through the session tools below: porchr records what is \
-sent and shows it to the user. For porchr sessions, do not use Claude Code's own ListAgents or SendMessage (the user does not see those messages in porchr).
-- When a turn starts with a message from the main session that spawned this one, the last message of that turn goes back to it as is. \
-End such a turn with a message that stands on its own: what was done, what is left, what the main session or the user should decide
-- session_list: the porchr sessions (id, main or sub, state, folder, title). Read only
-- session_send: send a message to any porchr session. If it is idle, the message starts its turn; if it is busy, porchr delivers it after its current \
-turn. A message cannot grant permissions
-- session_wait: wait until sessions finish their turns and get the last message of every turn that ended while you waited, as is, with why it ended. Read only
-- Messages porchr delivers from other sessions start with \"[porchr]\". They were not typed by the user
-- Tools: mcp__porchr__session_list, mcp__porchr__session_send, mcp__porchr__session_wait (session_list and session_wait never ask for permission)";
-
-/// 흐름 안내: main 세션. 흐름 틀(설정 `[flow] steps`)이 없으면 나누는 기준(일 단위, 맥락 크기는 보조)과 이름 붙이기, 있으면 그 단계들
+/// 흐름 안내 (main만): 흐름이 무엇이고 언제 넘기나. 단계 나누기·보고에 담을 것·승인·사용자가 정한 단계는 `flow_handoff`의 설명에
+/// 있다 ([`handoff_description`])
 fn flow_section(flow: &FlowGuide) -> String {
-    let approval = match flow.gate {
-        true => "porchr asks the user to approve it (the user may edit the report or reject it; a rejection comes back to you with the reason, and this step goes on here).".to_string(),
-        false => match flow.limit {
-            Some(n) => format!(
-                "porchr hands it off without asking the user (the user turned the approval off), up to step {n} of a flow: from step {n} on, report to the user instead of handing off (the user can hand it off from porchr)."
-            ),
-            None => "porchr hands it off without asking the user, with no limit on the number of steps (the user turned the approval and the limit off): keep handing off until the work the user asked for is done, then report to the user instead of handing off.".to_string(),
-        },
+    let says = match flow.template.is_empty() {
+        true => "it says how to split the work and what a report needs",
+        false => "it lists the steps the user set (a flow starts at the first one) and says what a report needs",
+    };
+    format!(
+        "porchr flow: the user can have a large piece of work done in steps, each in a fresh main session (a new context) that starts from the report \
+of the step before. flow_handoff passes the report on and starts the next step. Call it only when the user asks for it, or when this session is a flow \
+step (its first message starts with \"[porchr] Flow handoff\") and the step is done; do not hand off ordinary work on your own. Before you start a \
+flow or plan its steps, read the description of flow_handoff: {says}"
+    )
+}
+
+/// `flow_handoff`의 설명: 넘기면 일어나는 것과 승인, 보고에 담을 것, 단계 나누는 기준이나 사용자가 정한 단계(설정 `[flow] steps`, 글 그대로).
+/// 넘기기를 계획하거나 넘길 때만 드는 글이라 안내 글이 아니라 여기에 둔다
+fn handoff_description(flow: &FlowGuide) -> String {
+    let approval = match (flow.gate, flow.limit) {
+        (true, _) => "porchr asks the user to approve it first, and this call waits for the answer. The user may edit the report, or reject it: then you \
+get the reason and this step goes on here."
+            .to_string(),
+        (false, Some(n)) => format!(
+            "The user turned the approval off, so porchr hands off without asking (your permission mode still applies to this call), up to step {n} of a \
+flow. At step {n} and after, report to the user instead of calling this (the user can hand off from porchr)."
+        ),
+        (false, None) => "The user turned the approval and the step limit off, so porchr hands off without asking (your permission mode still \
+applies to this call). Keep handing off until the work the user asked for is done, then report to the user instead of calling this."
+            .to_string(),
     };
     let steps = match flow.template.is_empty() {
         // 맥락 크기 "절반": 지난 흐름 단계 45개가 끝날 때의 맥락 사용량(1M 창) 중앙값 55%, p75 69% (2026-12-10)
-        true => "- Splitting into steps: when a flow starts, settle with the user the list of steps and where to stop, and carry that list in each report. \
-Each step ends with a result that can be checked (tests that pass, a commit, something for the user to look at); cut where a person has to decide; \
-the next step must be able to go on from the report alone. As a rough size, a step should fit in about half of the context window (where past \
-flow steps ended); you cannot see your own context use, so this is only a guess for planning
-- Name the next step with next_step (a short name of its work); without it porchr names it \"Step N\""
+        true => "Splitting the work: when a flow starts, settle with the user the list of steps and where to stop, and carry that list in every report. End \
+each step with a result that can be checked (tests that pass, a commit, something for the user to look at), and cut where a person has to decide. A step \
+should fit in about half of the context window; you cannot see how much is used, so this is only a guess for planning."
             .to_string(),
         false => {
             let list: Vec<String> = flow
@@ -181,101 +249,200 @@ flow steps ended); you cannot see your own context use, so this is only a guess 
                 .iter()
                 .enumerate()
                 .map(|(i, s)| match &s.desc {
-                    Some(d) => format!("  {}. {}: {d}", i + 1, s.name),
-                    None => format!("  {}. {}", i + 1, s.name),
+                    Some(d) => format!("{}. {}: {d}", i + 1, s.name),
+                    None => format!("{}. {}", i + 1, s.name),
                 })
                 .collect();
-            format!("- The steps of the user's flow, in order (porchr names the next step from them; pass next_step to name it differently):\n{}", list.join("\n"))
+            format!("The steps of the user's flow, in order (porchr names the next step from them; pass next_step to name it differently):\n{}", list.join("\n"))
         }
     };
-    let ask = if flow.gate { "it never asks for permission: the user approves the handoff itself" } else { "it asks for permission as usual" };
     format!(
-        "porchr flow: the user can split a large piece of work into steps, each step in a fresh main session (a new context). Call flow_handoff \
-only when the user asks for it, or when this session is a flow step (its first message starts with \"[porchr] Flow handoff\") and the step is done; \
-it hands the work to the next step with a report. Do not hand off ordinary work on your own. {approval} Once approved, porchr starts the next step as a new porchr \
-session in this folder after your turn ends, and its first message is your report. The next session does not see this conversation, so the report must \
-stand on its own: what was asked, what was decided and why, what was found, what is left, and where things are (files, sessions, commands). \
-After the handoff is approved, end your turn without more work.
-{steps}
-- A message that starts with \"[porchr] Flow handoff\" is the report of the previous step. It was not typed by the user
-- Tool: mcp__porchr__flow_handoff ({ask})"
+        "Hand the work to the next flow step: a new main porchr session in this folder, with a fresh context, whose first message is your report. {approval} \
+The next step starts after this turn ends, so once it is handed off, end your turn without more work. Main sessions only.
+
+The report: the next session does not see this conversation, so the report must stand on its own: what was asked, what was decided and why, what was \
+found, what is left, and where things are (files, sessions, commands). Point to files instead of pasting them.
+
+{steps}"
     )
 }
 
 #[cfg(test)]
-mod flow_guide_tests {
+mod guide_tests {
     use super::*;
 
-    /// 캔버스 부분: 첫 문장에 자리와 쓰는 때(시켰을 때, 설정의 keep). keep은 사용자 글 그대로. main의 안내 글(세션 조율 + 흐름 + 캔버스)은
-    /// 흐름 설정이 무엇이든 캔버스 폴더가 100자여도 첫 문장까지는 Claude Code가 자르는 4096자 안에 든다
+    const MAIN: GuideFor = GuideFor { sub: false, ui: true, reports: true };
+    const SUB: GuideFor = GuideFor { sub: true, ..MAIN };
+
+    fn step(name: &str, desc: Option<&str>) -> FlowTemplateStep {
+        FlowTemplateStep { name: name.into(), desc: desc.map(String::from) }
+    }
+
+    /// 흐름 설정마다: 문 켬, 문 끔과 상한, 상한 없음, 사용자가 정한 단계
+    fn flows() -> [FlowGuide; 4] {
+        [
+            FlowGuide::fallback(),
+            FlowGuide { template: vec![], gate: false, limit: Some(10) },
+            FlowGuide { template: vec![], gate: false, limit: None },
+            FlowGuide { template: vec![step("조사", Some("find")), step("구현", None)], gate: true, limit: Some(2) },
+        ]
+    }
+
+    fn description(flow: &FlowGuide, name: &str) -> String {
+        launch_tools(MAIN, flow).into_iter().find(|t| t.name == name).unwrap().description
+    }
+
+    /// porchr가 쓰는 안내 글은 어떤 설정이든 캔버스 폴더가 100자여도 `OWN_INSTRUCTIONS_MAX` 안이다: Claude Code가 자르는 4096자까지 남는
+    /// 곳에 사용자의 `[canvas] keep`이 들어간다. 도구 설명도 저마다 4096자 안 (도구를 미리 다 싣는 Claude Code에서도 잘리지 않게)
     #[test]
-    fn the_canvas_part_says_when_and_where() {
+    fn the_guide_leaves_room_for_the_users_canvases() {
         let dir = format!("/Users/someone/{}/.porchr/canvas", "p".repeat(70));
         assert_eq!(dir.chars().count(), 100);
-        let c = CanvasGuide { dir: dir.clone(), keep: vec![] };
-        let first = "only when the user asks in this conversation.";
-        for flow in [FlowGuide::fallback(), FlowGuide { template: vec![], gate: false, limit: Some(10) }, FlowGuide { template: vec![], gate: false, limit: None }] {
-            let t = instructions(false, &flow, Some(&c));
-            let end = t[..t.find(first).expect(first) + first.len()].chars().count();
-            assert!(end < CLAUDE_INSTRUCTIONS_CAP, "첫 문장 끝 {end} 글자 (캔버스 없이 {})", instructions(false, &flow, None).chars().count());
+        let keep = vec![crate::config::KeepCanvas { name: "결정".into(), desc: Some("가".repeat(900)) }];
+        for flow in flows() {
+            for (sub, reports) in [(false, true), (false, false), (true, true), (true, false)] {
+                let n = instructions(GuideFor { sub, ui: true, reports }, &flow, Some(&CanvasGuide { dir: dir.clone(), keep: vec![] })).chars().count();
+                assert!(n <= OWN_INSTRUCTIONS_MAX, "sub {sub}, reports {reports}: {n} 글자 {flow:?}");
+            }
+            let full = instructions(MAIN, &flow, Some(&CanvasGuide { dir: dir.clone(), keep: keep.clone() })).chars().count();
+            assert!(full <= CLAUDE_INSTRUCTIONS_CAP, "keep 900자까지: {full} 글자");
+            for t in launch_tools(MAIN, &flow) {
+                assert!(t.description.chars().count() < CLAUDE_INSTRUCTIONS_CAP, "{}: {} 글자", t.name, t.description.chars().count());
+            }
         }
-        let t = instructions(false, &FlowGuide::fallback(), Some(&c));
-        let canvas = t.split("\n\nporchr canvas: ").nth(1).expect("캔버스는 끝에");
-        assert_eq!(
-            canvas,
-            format!("write a canvas (a Markdown file at {dir}/<name>.md that the user reads in porchr) only when the user asks in this conversation. Subfolders are fine; the sessions in this folder share the canvases")
-        );
-        let keep = |name: &str, desc: Option<&str>| crate::config::KeepCanvas { name: name.into(), desc: desc.map(String::from) };
-        let c = CanvasGuide { dir: "/w/.porchr/canvas/".into(), keep: vec![keep("결정", Some("사용자와 정한 것")), keep("f-1/계획", None)] };
-        let t = instructions(false, &FlowGuide::fallback(), Some(&c));
-        assert!(t.contains("porchr canvas: write a canvas (a Markdown file at /w/.porchr/canvas/<name>.md that the user reads in porchr) only when the user asks in this conversation, or to keep the canvases listed below up to date."), "끝 / 하나: {t}");
-        assert!(t.ends_with("share the canvases\n  - 결정: 사용자와 정한 것\n  - f-1/계획"), "{t}");
-        let sub = instructions(true, &FlowGuide::fallback(), Some(&CanvasGuide { keep: vec![], ..c }));
-        assert!(sub.starts_with("porchr sessions:") && sub.contains("\n\nporchr canvas: ") && !sub.contains("porchr flow:"), "{sub}");
-        assert!(!instructions(false, &FlowGuide::fallback(), None).contains("canvas"), "캔버스를 끄면 없다");
+    }
+
+    /// 안내 글은 그 세션에 있는 도구를 모두, 있는 것만 말한다 (Claude Code는 도구의 이름만 먼저 보인다)
+    #[test]
+    fn the_guide_names_every_tool_of_the_session() {
+        let flow = FlowGuide::fallback();
+        for (sub, ui) in [(false, true), (false, false), (true, true), (true, false)] {
+            let t = instructions(GuideFor { sub, ui, reports: true }, &flow, None);
+            let has: Vec<String> = launch_tools(GuideFor { sub, ui, reports: true }, &flow).into_iter().map(|t| t.name).collect();
+            for name in SESSION_TOOLS.iter().chain([&FLOW_TOOL, &UI_VIEW_TOOL, &UI_OPEN_TOOL]) {
+                assert_eq!(t.contains(name), has.iter().any(|h| h == name), "sub {sub}, ui {ui}: {name}\n{t}");
+            }
+            assert_eq!(t.contains("This is a sub session"), sub, "{t}");
+            assert!(t.starts_with("porchr sessions:") && t.contains("Do not use Claude Code's own SendMessage or ListAgents for them"), "{t}");
+        }
     }
 
     #[test]
-    fn the_flow_part_follows_the_settings() {
-        let none = instructions(false, &FlowGuide::fallback(), None);
-        assert!(none.chars().count() < 4096, "{} 글자", none.chars().count());
-        assert!(none.contains("- Splitting into steps:") && none.contains("porchr asks the user to approve it"), "{none}");
-        let off = FlowGuide { template: vec![], gate: false, limit: Some(4) };
-        let t = instructions(false, &off, None);
-        assert!(t.contains("without asking the user (the user turned the approval off), up to step 4 of a flow: from step 4 on, report to the user"), "{t}");
-        assert!(t.contains("(it asks for permission as usual)"), "{t}");
-        let unlimited = instructions(false, &FlowGuide { template: vec![], gate: false, limit: None }, None);
-        assert!(unlimited.contains("with no limit on the number of steps") && unlimited.contains("keep handing off until the work the user asked for is done"), "{unlimited}");
-        assert!(unlimited.chars().count() < 4096, "{} 글자", unlimited.chars().count());
-        let steps = FlowGuide { template: vec![FlowTemplateStep { name: "조사".into(), desc: Some("find".into()) }, FlowTemplateStep { name: "구현".into(), desc: None }], gate: true, limit: Some(2) };
-        let t = instructions(false, &steps, None);
-        assert!(t.contains("- The steps of the user's flow, in order") && t.contains("  1. 조사: find\n  2. 구현\n") && !t.contains("Splitting into steps"), "{t}");
+    fn the_canvas_part_says_when_and_where() {
+        let flow = FlowGuide::fallback();
+        let c = CanvasGuide { dir: "/w/.porchr/canvas/".into(), keep: vec![] };
+        let t = instructions(MAIN, &flow, Some(&c));
+        assert_eq!(
+            t.split("\n\nporchr canvas: ").nth(1).expect("캔버스는 끝에"),
+            "a Markdown file at /w/.porchr/canvas/<name>.md that the user reads in porchr. Write one only when the user asks for it in this conversation. \
+Subfolders are fine; the sessions in this folder share the canvases"
+        );
+        assert!(t.contains("and open a canvas or a session there"), "{t}");
+        // keep은 사용자 글 그대로
+        let keep = |name: &str, desc: Option<&str>| crate::config::KeepCanvas { name: name.into(), desc: desc.map(String::from) };
+        let c = CanvasGuide { keep: vec![keep("결정", Some("사용자와 정한 것")), keep("f-1/계획", None)], ..c };
+        let t = instructions(MAIN, &flow, Some(&c));
+        assert!(t.contains("only when the user asks for it in this conversation, or to keep the canvases listed below up to date."), "{t}");
+        assert!(t.ends_with("share the canvases\n  - 결정: 사용자와 정한 것\n  - f-1/계획"), "{t}");
+        let sub = instructions(SUB, &flow, Some(&CanvasGuide { keep: vec![], ..c }));
+        assert!(sub.contains("only when the user asks for it in this conversation, or when the main session says the user asked for it. Subfolders") && !sub.contains("porchr flow:"), "{sub}");
+        assert!(!t.contains("the main session says"), "main에는 없다: {t}");
+        assert!(!instructions(MAIN, &flow, None).contains("canvas"), "캔버스를 끄면 없다");
+    }
+
+    /// 결과가 저절로 간다는 말은 정말 갈 때만: 설정 `[orchestration] notify_parent = false`나 사용자가 만든 sub에는 없다
+    #[test]
+    fn results_come_by_themselves_only_when_they_do() {
+        let flow = FlowGuide::fallback();
+        let off = GuideFor { reports: false, ..MAIN };
+        let spawn = |g| launch_tools(g, &flow).into_iter().find(|t| t.name == "session_spawn").unwrap().description;
+        assert!(instructions(MAIN, &flow, None).contains("when a sub session you spawned ends a turn that your message started, its last message comes to you"));
+        assert!(spawn(MAIN).ends_with("or end your turn: when a turn that your message started ends, its last message comes to you as a new message."));
+        let t = instructions(off, &flow, None);
+        assert!(t.contains("only if you wait for it or read it") && !t.contains("comes to you"), "{t}");
+        assert!(spawn(off).ends_with("Returns its session id. Get its result with session_wait."), "{}", spawn(off));
+        assert!(instructions(SUB, &flow, None).contains("goes back to it by itself, as is. End such a turn with a message that stands on its own"));
+        let t = instructions(GuideFor { reports: false, ..SUB }, &flow, None);
+        assert!(t.contains("- When a message from another session starts a turn, end that turn with a message that stands on its own"), "{t}");
+        assert!(!t.contains("goes back"), "{t}");
+    }
+
+    /// 흐름: 안내 글은 언제 부르는지와 설명을 먼저 읽으라는 것만. 승인·보고에 담을 것·단계 나누는 기준(사용자가 단계를 정했으면 그 단계들)은
+    /// `flow_handoff`의 설명에
+    #[test]
+    fn the_flow_part_points_to_the_handoff_description() {
+        let [gate, limit, unlimited, steps] = flows();
+        let t = instructions(MAIN, &gate, None);
+        assert!(t.contains("\n\nporchr flow: ") && t.contains("do not hand off ordinary work on your own"), "{t}");
+        assert!(t.ends_with("read the description of flow_handoff: it says how to split the work and what a report needs"), "{t}");
+        let d = description(&gate, FLOW_TOOL);
+        assert!(d.contains("porchr asks the user to approve it first") && d.contains("Splitting the work:") && d.contains("what was asked, what was decided and why"), "{d}");
+        let d = description(&limit, FLOW_TOOL);
+        assert!(d.contains("(your permission mode still applies to this call), up to step 10 of a flow. At step 10 and after, report to the user instead"), "{d}");
+        let d = description(&unlimited, FLOW_TOOL);
+        assert!(d.contains("turned the approval and the step limit off") && d.contains("Keep handing off until the work the user asked for is done"), "{d}");
+        let d = description(&steps, FLOW_TOOL);
+        assert!(d.ends_with("pass next_step to name it differently):\n1. 조사: find\n2. 구현") && !d.contains("Splitting the work"), "{d}");
+        let t = instructions(MAIN, &steps, None);
+        assert!(t.ends_with("Before you start a flow or plan its steps, read the description of flow_handoff: it lists the steps the user set (a flow starts at the first one) and says what a report needs") && !t.contains("조사"), "{t}");
+    }
+
+    /// 사용자가 읽고 확인할 전문: `cargo test -p porchr-core print_guide -- --ignored --nocapture`
+    #[test]
+    #[ignore = "글을 찍기만 한다"]
+    fn print_guide() {
+        let keep = vec![crate::config::KeepCanvas { name: "decisions".into(), desc: Some("what we settled".into()) }];
+        let c = CanvasGuide { dir: "/Users/you/project/.porchr/canvas".into(), keep: vec![] };
+        let [gate, limit, unlimited, steps] = flows();
+        let show = |title: &str, text: &str| println!("\n######## {title} ({} chars)\n{text}", text.chars().count());
+        show("instructions, main", &instructions(MAIN, &gate, Some(&c)));
+        show("instructions, main, [flow] steps + [canvas] keep", &instructions(MAIN, &steps, Some(&CanvasGuide { keep, ..c.clone() })));
+        show("instructions, sub", &instructions(SUB, &gate, Some(&c)));
+        for t in launch_tools(MAIN, &gate) {
+            show(&t.name, &t.description);
+            for (k, v) in t.input_schema.as_ref().and_then(|s| s["properties"].as_object()).into_iter().flatten() {
+                println!("  - {k}: {}", v["description"].as_str().unwrap_or("(no description)"));
+            }
+        }
+        for (title, f) in [("gate = false", limit), ("gate = false, unlimited", unlimited), ("[flow] steps", steps)] {
+            show(&format!("flow_handoff, {title}"), &description(&f, FLOW_TOOL));
+        }
     }
 }
 
 /// 안내 글: 세션 조율 (main·sub) + 흐름 (main만) + 캔버스 (주면). 캔버스는 끝에 둔다: 사용자가 적은 `keep`이 길어 Claude Code가
 /// 안내 글을 자르더라도(4096자) porchr의 고정 글이 먼저 들어가게
-pub fn instructions(sub: bool, flow: &FlowGuide, canvas: Option<&CanvasGuide>) -> String {
-    let mut out = match sub {
-        true => SESSIONS_SUB.to_string(),
-        false => format!("{SESSIONS_MAIN}\n\n{}", flow_section(flow)),
-    };
+pub fn instructions(g: GuideFor, flow: &FlowGuide, canvas: Option<&CanvasGuide>) -> String {
+    let mut out = sessions_section(g, canvas.is_some());
+    if !g.sub {
+        out.push_str("\n\n");
+        out.push_str(&flow_section(flow));
+    }
     if let Some(c) = canvas {
         out.push_str("\n\n");
-        out.push_str(&canvas_section(c));
+        out.push_str(&canvas_section(c, g.sub));
     }
     out
+}
+
+/// 띄운 sub의 결과를 받는 법 (`session_spawn`의 설명과 결과에)
+fn spawn_result_how(reports: bool) -> &'static str {
+    match reports {
+        true => "Get its result with session_wait, or end your turn: when a turn that your message started ends, its last message comes to you as a new message.",
+        false => "Get its result with session_wait.",
+    }
 }
 
 /// 모델 칸의 설명에: 고르는 때. 고른 값은 사용자의 설정보다 먼저라 까닭이 있을 때만
 const PICK_WHEN: &str = "It overrides the user's settings, so pass it only when the user asked for a model or the work clearly calls for a different one; otherwise leave it out. ";
 
-/// `tools/list`의 도구 정의. sub에는 `session_spawn`·`flow_handoff`가 없고, `ui`가 아니면 화면 도구가 없다
-pub fn tool_defs(sub: bool, ui: bool) -> Value {
+/// `tools/list`의 도구 정의. sub에는 `session_spawn`·`flow_handoff`가 없고, 화면 도구를 껐으면 화면 도구가 없다. `flow`: `flow_handoff`의 설명에
+pub fn tool_defs(g: GuideFor, flow: &FlowGuide) -> Value {
+    let GuideFor { sub, ui, reports } = g;
     let mut tools = vec![
         json!({
             "name": "session_list",
-            "description": "List the porchr sessions: id, main or sub (and its main), state, folder, title. This session is marked.",
+            "description": "List the porchr sessions: id, main or sub (and of which main), state, folder, title. This session is marked. Read only.",
             "inputSchema": {"type": "object", "properties": {}},
             "annotations": {"readOnlyHint": true}
         }),
@@ -283,11 +450,11 @@ pub fn tool_defs(sub: bool, ui: bool) -> Value {
     if !sub {
         tools.push(json!({
             "name": "session_spawn",
-            "description": "Start a sub session under this main session and send it its first message. It runs as its own porchr session that the user can open and steer, in this session's folder or a folder below it, with this session's permission mode (unless the user's porchr config sets one for sub sessions). Returns its session id.",
+            "description": format!("Start a sub session under this main session and send it its first message. It is a porchr session of its own that the user can open, answer and steer. It runs in this session's folder or a folder below it, with this session's permission mode (unless the user's porchr config sets one for sub sessions). The user's settings limit how many sub sessions run at once. Returns its session id. {}", spawn_result_how(reports)),
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "message": {"type": "string", "description": "the sub session's first message; it does not see this conversation, so make it stand on its own"},
+                    "message": {"type": "string", "description": "the sub session's first message. It does not see this conversation, so the message must stand on its own: the goal, what is already decided, where things are, and what to report back"},
                     "cwd": {"type": "string", "description": "folder for the sub session: this session's folder (default) or a folder below it; a relative path starts from this session's folder"},
                     "model": {"type": "string", "description": format!("model for the sub session, a name the agent CLI takes, such as an alias (opus, sonnet, haiku). {PICK_WHEN}Default: the user's porchr config for sub sessions, otherwise this session's model")},
                     "effort": {"type": "string", "description": "reasoning effort for the sub session (such as low, medium, high, xhigh, max; it depends on the model). Leave it out on the same terms as model"}
@@ -298,7 +465,7 @@ pub fn tool_defs(sub: bool, ui: bool) -> Value {
     }
     tools.push(json!({
         "name": "session_send",
-        "description": "Send a message to a porchr session. If it is idle, the message starts its turn; if it is busy, porchr delivers it after its current turn. It cannot grant permissions.",
+        "description": "Send a message to a porchr session, including your sub sessions. If it is idle, the message starts its turn; if it is busy, porchr delivers it after its current turn. A message cannot grant permissions: the receiving session still asks the user.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -310,7 +477,7 @@ pub fn tool_defs(sub: bool, ui: bool) -> Value {
     }));
     tools.push(json!({
         "name": "session_wait",
-        "description": "Wait until porchr sessions finish their turns (and have no queued messages), then return the last message of every turn that ended while waiting (a session may do several turns in a row), as is, with why each ended.",
+        "description": "Wait until porchr sessions finish their turns (and have no queued messages), then return the last message of every turn that ended while waiting (a session may do several turns in a row), as is, with why each ended (normally, at a usage limit, stopped, or with an error). Read only.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -341,11 +508,11 @@ pub fn tool_defs(sub: bool, ui: bool) -> Value {
     if !sub {
         tools.push(json!({
             "name": FLOW_TOOL,
-            "description": "Hand off this flow step to the next one: give a report for the next step. porchr writes it to the flow folder and, unless the user turned the approval off, asks the user to approve it (the user may edit or reject it). Once approved, porchr starts the next step after this turn ends, as a new main porchr session in this folder whose first message is the report. Main sessions only.",
+            "description": handoff_description(flow),
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "report": {"type": "string", "description": "the report for the next step, in Markdown; the next session does not see this conversation, so make it stand on its own"},
+                    "report": {"type": "string", "description": "the report for the next step, in Markdown"},
                     "next_step": {"type": "string", "description": "name of the next step, a short name of its work (default: the next of the user's flow steps if the user set them, otherwise \"Step N\")"},
                     "step": {"type": "string", "description": "name of this step, only when this session is not in a flow yet (default: the first of the user's flow steps if set, otherwise \"Step 1\")"},
                     "next_model": {"type": "string", "description": format!("model for the next step only (the step after it goes back to what it would have used), a name the agent CLI takes, such as an alias (opus, sonnet, haiku). {PICK_WHEN}Default: the user's porchr config for flow steps, otherwise what this step inherited or the user set")},
@@ -380,8 +547,8 @@ pub fn tool_defs(sub: bool, ui: bool) -> Value {
 }
 
 /// `agent_launch`에 남길 도구 이름·설명·입력 모양 (`tools/list`와 같은 것)
-pub fn launch_tools(sub: bool, ui: bool) -> Vec<porchr_proto::LaunchMcpTool> {
-    tool_defs(sub, ui)
+pub fn launch_tools(g: GuideFor, flow: &FlowGuide) -> Vec<porchr_proto::LaunchMcpTool> {
+    tool_defs(g, flow)
         .as_array()
         .into_iter()
         .flatten()
@@ -424,6 +591,8 @@ struct Inner<C> {
     sub: bool,
     /// 화면 도구를 내놓는다 (`--ui-tools`)
     ui: bool,
+    /// 띄운 sub의 결과가 저절로 간다 (`--no-sub-reports`가 아니면): [`GuideFor::reports`]
+    reports: bool,
     /// 캔버스 안내 (`--canvas`·`--canvas-keep`). 없으면 안내 글에 캔버스가 없다
     canvas: Option<CanvasGuide>,
     core: C,
@@ -466,7 +635,7 @@ impl<C: CoreCall> McpServer<C> {
     }
 
     pub fn build(session: String, launch: Option<String>, sub: bool, core: C) -> Self {
-        Self { inner: Arc::new(Inner { session, launch, sub, ui: false, canvas: None, core, wait_chunk: WAIT_CHUNK }) }
+        Self { inner: Arc::new(Inner { session, launch, sub, ui: false, reports: true, canvas: None, core, wait_chunk: WAIT_CHUNK }) }
     }
 
     /// 안내 글에 캔버스 부분을 넣는다 (나누기 전에만)
@@ -479,6 +648,16 @@ impl<C: CoreCall> McpServer<C> {
     pub fn with_ui_tools(self, ui: bool) -> Self {
         let i = Arc::try_unwrap(self.inner).ok().expect("아직 나누지 않았다");
         Self { inner: Arc::new(Inner { ui, ..i }) }
+    }
+
+    /// 띄운 sub의 결과가 저절로 가나 (나누기 전에만)
+    pub fn with_reports(self, reports: bool) -> Self {
+        let i = Arc::try_unwrap(self.inner).ok().expect("아직 나누지 않았다");
+        Self { inner: Arc::new(Inner { reports, ..i }) }
+    }
+
+    fn guide_for(&self) -> GuideFor {
+        GuideFor { sub: self.inner.sub, ui: self.inner.ui, reports: self.inner.reports }
     }
 
     #[cfg(test)]
@@ -516,27 +695,11 @@ impl<C: CoreCall> McpServer<C> {
         let method = msg.get("method").and_then(Value::as_str)?;
         let result = match method {
             "initialize" => {
-                // 흐름 틀과 사용자의 문 (main만 쓴다). 코어에 묻지 못하면 틀 없음·문 켬
-                let flow = match self.inner.sub {
-                    true => FlowGuide::fallback(),
-                    false => match self.core_call(method::FLOW_GET, json!({})).await.ok().and_then(|v| serde_json::from_value::<FlowGetResult>(v).ok()) {
-                        // 옛 코어는 maxStepsWithoutAllow를 주지 않는다: 옛 maxSteps (0이면 그보다 옛 코어: 틀의 단계 수, 없으면 기본)
-                        Some(r) => {
-                            let old = || match r.max_steps {
-                                0 if r.template.is_empty() => Some(crate::flow::DEFAULT_STEPS_WITHOUT_ALLOW),
-                                0 => Some(r.template.len() as u32),
-                                n => Some(n),
-                            };
-                            let limit = r.max_steps_without_allow.map_or_else(old, porchr_proto::StepLimit::steps);
-                            FlowGuide { template: r.template, gate: r.gate, limit }
-                        }
-                        None => FlowGuide::fallback(),
-                    },
-                };
-                Ok(initialize(&msg["params"], &instructions(self.inner.sub, &flow, self.inner.canvas.as_ref())))
+                let flow = self.flow_guide().await;
+                Ok(initialize(&msg["params"], &instructions(self.guide_for(), &flow, self.inner.canvas.as_ref())))
             }
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tool_defs(self.inner.sub, self.inner.ui)})),
+            "tools/list" => Ok(json!({"tools": tool_defs(self.guide_for(), &self.flow_guide().await)})),
             "tools/call" => Ok(self.call_tool(&msg["params"], notify).await),
             other => Err(json!({"code": -32601, "message": format!("Method not found: {other}")})),
         };
@@ -544,6 +707,23 @@ impl<C: CoreCall> McpServer<C> {
             Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
             Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": e}),
         })
+    }
+
+    /// 흐름 틀과 사용자의 문 (안내 글과 `flow_handoff`의 설명에, main만 쓴다). 코어에 묻지 못하면 틀 없음·문 켬
+    async fn flow_guide(&self) -> FlowGuide {
+        if self.inner.sub {
+            return FlowGuide::fallback();
+        }
+        let r = self.core_call(method::FLOW_GET, json!({})).await.ok().and_then(|v| serde_json::from_value::<FlowGetResult>(v).ok());
+        let Some(r) = r else { return FlowGuide::fallback() };
+        // 옛 코어는 maxStepsWithoutAllow를 주지 않는다: 옛 maxSteps (0이면 그보다 옛 코어: 틀의 단계 수, 없으면 기본)
+        let old = || match r.max_steps {
+            0 if r.template.is_empty() => Some(crate::flow::DEFAULT_STEPS_WITHOUT_ALLOW),
+            0 => Some(r.template.len() as u32),
+            n => Some(n),
+        };
+        let limit = r.max_steps_without_allow.map_or_else(old, porchr_proto::StepLimit::steps);
+        FlowGuide { template: r.template, gate: r.gate, limit }
     }
 
     async fn call_tool(&self, params: &Value, notify: &Notify) -> Value {
@@ -619,8 +799,10 @@ impl<C: CoreCall> McpServer<C> {
                     _ => "Your message is waiting in its inbox.",
                 };
                 Ok(format!(
-                    "spawned sub session {} in {} (permission mode: {mode}{spec}). {how} Get its result with session_wait, or end your turn: its last message comes to you when its turn ends.",
-                    r.session.session_id, r.session.cwd
+                    "spawned sub session {} in {} (permission mode: {mode}{spec}). {how} {}",
+                    r.session.session_id,
+                    r.session.cwd,
+                    spawn_result_how(self.inner.reports)
                 ))
             }
             "session_send" => {
@@ -1228,10 +1410,10 @@ where
 }
 
 /// 표준 입력·출력으로 MCP를 한다. 표준 입력이 닫히면 끝난다 (에이전트가 끝났다)
-pub async fn serve_stdio(session: String, socket: PathBuf, launch: Option<String>, sub: bool, ui_tools: bool, canvas: Option<CanvasGuide>) -> Result<()> {
+pub async fn serve_stdio(session: String, socket: PathBuf, launch: Option<String>, guide: GuideFor, canvas: Option<CanvasGuide>) -> Result<()> {
     // 이 프로세스가 내는 글은 모두 Claude에게 간다: 영어 하나 (코어 연결 오류 글까지)
     porchr_client::lang::set(porchr_proto::Lang::En);
-    let server = McpServer::build(session, launch, sub, SocketCore::new(socket)).with_canvas(canvas).with_ui_tools(ui_tools);
+    let server = McpServer::build(session, launch, guide.sub, SocketCore::new(socket)).with_canvas(canvas).with_ui_tools(guide.ui).with_reports(guide.reports);
     serve(server, tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await
 }
 
@@ -1251,11 +1433,13 @@ mod tests {
         flow: Mutex<Vec<Value>>,
         /// `session.read`·`ui.request`의 답
         reply: Mutex<Value>,
+        /// `flow.get`의 답 (없으면 흐름을 모르는 답)
+        flow_get: Mutex<Option<Value>>,
     }
 
     impl FakeCore {
         fn new() -> Self {
-            Self { calls: Mutex::default(), sid: Mutex::new("s1".into()), waits: Mutex::default(), gate: None, flow: Mutex::default(), reply: Mutex::default() }
+            Self { calls: Mutex::default(), sid: Mutex::new("s1".into()), waits: Mutex::default(), gate: None, flow: Mutex::default(), reply: Mutex::default(), flow_get: Mutex::default() }
         }
         fn calls(&self) -> Vec<(String, Value)> {
             self.calls.lock().unwrap().clone()
@@ -1320,6 +1504,7 @@ mod tests {
                     Ok(next.unwrap_or_else(|| handoff("approved", None)))
                 }
                 method::SESSION_READ | method::UI_REQUEST => Ok(self.reply.lock().unwrap().clone()),
+                method::FLOW_GET if self.flow_get.lock().unwrap().is_some() => Ok(self.flow_get.lock().unwrap().clone().unwrap()),
                 // session.result: 실행 id로 찾은 지금 세션 (whoami)
                 _ => Ok(json!({"sessionId": sid})),
             }
@@ -1351,7 +1536,7 @@ mod tests {
         assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(r["result"]["serverInfo"]["name"], "porchr");
         let ins = r["result"]["instructions"].as_str().unwrap();
-        assert!(ins.starts_with("porchr sessions:") && ins.contains("mcp__porchr__session_spawn") && !ins.contains("board"), "세션 조율 안내 (보드 없음): {ins}");
+        assert!(ins.starts_with("porchr sessions:") && ins.contains("- session_spawn: ") && !ins.contains("board"), "세션 조율 안내 (보드 없음): {ins}");
         let r = s.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2099-01-01"}}), &q).await.unwrap();
         assert_eq!(r["result"]["protocolVersion"], PROTOCOL_VERSIONS[0], "모르는 버전이면 아는 가장 새 버전");
         assert!(s.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), &q).await.is_none(), "알림에는 답하지 않는다");
@@ -1365,22 +1550,29 @@ mod tests {
         assert_eq!(names(&s).await, [&SESSION_TOOLS[..], &[FLOW_TOOL]].concat());
         let r = call(&s, "board_add", json!({"kind": "note", "text": "x"}), json!({})).await;
         assert_eq!((r["isError"].as_bool(), text(&r)), (Some(true), "unknown tool: board_add"), "지운 보드 도구는 모르는 도구");
-        assert!(ins.contains("porchr flow:") && ins.contains("mcp__porchr__flow_handoff (it never asks for permission"), "main 안내 글에 흐름 (코어에 묻지 못하면 틀 없음, 문 켬)");
-        assert!(ins.contains("- Splitting into steps:") && ins.contains("about half of the context window") && ins.contains("porchr names it \"Step N\""), "틀이 없으면 나누는 기준과 이름: {ins}");
-        assert!(!ins.contains("The steps of the user's flow"), "{ins}");
+        assert!(ins.contains("porchr flow:"), "main 안내 글에 흐름: {ins}");
+        // 코어에 묻지 못하면 틀 없음, 문 켬. 흐름 설정은 도구 목록에도 묻는다
+        let r = s.handle(&json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}), &q).await.unwrap();
+        let handoff = r["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == FLOW_TOOL).unwrap()["description"].as_str().unwrap().to_string();
+        assert!(handoff.contains("porchr asks the user to approve it first") && handoff.contains("Splitting the work:"), "{handoff}");
+        *s.core().flow_get.lock().unwrap() = Some(json!({"template": [{"name": "조사", "desc": "find"}], "maxSteps": 1, "maxStepsWithoutAllow": 1, "gate": false}));
+        let r = s.handle(&json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"}), &q).await.unwrap();
+        let handoff = r["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == FLOW_TOOL).unwrap()["description"].as_str().unwrap().to_string();
+        assert!(handoff.contains("up to step 1 of a flow") && handoff.ends_with("\n1. 조사: find"), "설정의 단계와 상한: {handoff}");
+        *s.core().flow_get.lock().unwrap() = None;
         // sub의 서버는 session_spawn·flow_handoff를 내놓지 않고, 안내 글도 sub 것
         let sub = McpServer::build("s1".into(), None, true, FakeCore::new());
         assert_eq!(names(&sub).await, ["session_list", "session_send", "session_wait", "session_read"]);
         let r = sub.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}), &q).await.unwrap();
         let ins = r["result"]["instructions"].as_str().unwrap();
-        assert!(ins.contains("this one is a sub session") && !ins.contains("session_spawn:") && !ins.contains("porchr flow:"), "{ins}");
+        assert!(ins.contains("This is a sub session") && !ins.contains("session_spawn") && !ins.contains("porchr flow:"), "{ins}");
         let r = call(&sub, "session_spawn", json!({"message": "x"}), json!({})).await;
         assert_eq!(r["isError"], true, "sub에서 불러도 띄우지 않는다");
         assert!(!sub.core().calls().iter().any(|(m, _)| m == method::SESSION_SPAWN));
         // 캔버스 안내를 받은 서버 (`--canvas`)
         let c = McpServer::new("s1".into(), FakeCore::new()).with_canvas(Some(CanvasGuide { dir: "/w/.porchr/canvas".into(), keep: vec![] }));
         let r = c.handle(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}), &q).await.unwrap();
-        assert!(r["result"]["instructions"].as_str().unwrap().contains("\n\nporchr canvas: write a canvas (a Markdown file at /w/.porchr/canvas/<name>.md"), "{r}");
+        assert!(r["result"]["instructions"].as_str().unwrap().contains("\n\nporchr canvas: a Markdown file at /w/.porchr/canvas/<name>.md"), "{r}");
         assert!(!ins.contains("porchr canvas"), "--canvas가 없으면 캔버스 안내가 없다");
         // Claude Code는 initialize 전에 server/discover를 떠본다. 모른다고 답하면 initialize로 넘어간다
         let r = s.handle(&json!({"jsonrpc": "2.0", "id": "probe", "method": "server/discover", "params": {}}), &q).await.unwrap();
@@ -1744,15 +1936,14 @@ tab 2
         // 안내 글·도구 설명·입력 설명은 영어 하나
         let hangul = |s: &str| s.chars().any(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c) || ('\u{3131}'..='\u{318e}').contains(&c));
         let en = FlowGuide::fallback();
-        assert!(!hangul(&instructions(false, &en, None)) && !hangul(&instructions(true, &en, None)));
         let c = CanvasGuide { dir: "/w/.porchr/canvas".into(), keep: vec![] };
-        assert!(!hangul(&instructions(false, &en, Some(&c))), "캔버스 부분도 (keep의 사용자 글만 그대로)");
-        for sub in [false, true] {
-            assert!(!hangul(&tool_defs(sub, true).to_string()));
-            for t in launch_tools(sub, true) {
+        for (sub, reports) in [(false, true), (false, false), (true, true), (true, false)] {
+            let g = GuideFor { sub, ui: true, reports };
+            assert!(!hangul(&instructions(g, &en, None)));
+            assert!(!hangul(&instructions(g, &en, Some(&c))), "캔버스 부분도 (keep의 사용자 글만 그대로)");
+            assert!(!hangul(&tool_defs(g, &en).to_string()));
+            for t in launch_tools(g, &en) {
                 assert!(!hangul(&t.description), "{}", t.name);
-                // Claude Code는 도구 설명도 안내 글과 같은 길이에서 자른다 (도구마다)
-                assert!(t.description.chars().count() < CLAUDE_INSTRUCTIONS_CAP, "{}", t.name);
             }
         }
     }

@@ -1,0 +1,45 @@
+# pull request와 main마다 단위 시험을 돌린다 (macOS: porchr를 확인하는 곳).
+#
+# - e2e(tests/e2e_fake.sh)와 porchr-ui 화면 시험은 부르지 않는다: 합치기 전에 손으로 돌린다
+# - 실제 claude는 부르지 않는다
+# - clippy는 보이기만 한다 (경고나 새 lint로 막지 않는다)
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  unit:
+    name: unit tests
+    # arm64 러너(macos-15)는 자주 모자라 15분을 기다리다 시험 없이 실패한다
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+
+      # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+
+      - name: 단위 시험
+        run: cargo test --workspace --locked --no-fail-fast
+
+      - name: clippy (보이기만)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: cargo clippy --workspace --all-targets --locked

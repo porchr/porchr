@@ -757,17 +757,19 @@ mod tests {
         hub.prompt(&s, "질문".into(), &ui).unwrap();
         turn_end(&agent, 0);
         // 질문은 잡아 두기가 없는 것을 보고 잠금을 기다린다. 그사이 spec 바꾸기가 잠금 안에서 잡아 둔다
-        let gen = {
+        let (gen, next) = {
             let _spec_set = s.prompt_lock.lock().unwrap();
             let (h, s2, ui2) = (hub.clone(), s.clone(), ui.clone());
-            tokio::spawn(async move { h.prompt_after_spec(&s2, "다음".into(), &[], &ui2).await });
+            let next = tokio::spawn(async move { h.prompt_after_spec(&s2, "다음".into(), &[], &ui2).await });
             std::thread::sleep(Duration::from_millis(50));
-            s.hold_for_spec()
+            (s.hold_for_spec(), next)
         };
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(agent.prompts.lock().unwrap().len(), 1, "답 전에는 보내지 않는다");
         assert!(s.end_spec_hold(gen));
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // 보내기가 끝나기를 기다린다 (느린 컴퓨터에서는 정한 시간 안에 끝나지 않는다)
+        let sent = tokio::time::timeout(Duration::from_secs(10), next).await.expect("답 뒤에도 보내지 않는다").unwrap();
+        assert!(sent.is_ok());
         assert_eq!(agent.prompts.lock().unwrap().len(), 2, "답 뒤에 보낸다");
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -2263,16 +2263,23 @@ mod tests {
             dirs.push(s.dir().to_path_buf());
         }
         let task = hub.spawn_raw_maintenance();
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        let t = std::time::Instant::now();
-        hub.stop_raw_maintenance(task).await;
-        // 압축 도중에도 멈춘다 (큰 원본이어도 porchr stop의 10초 안에 꺼지게)
-        assert!(t.elapsed() < std::time::Duration::from_secs(3), "멈추는 데 {:?}", t.elapsed());
         let names = |d: &std::path::Path| std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        // 압축을 시작한 것을 보고 멈춘다
+        let started = std::time::Instant::now();
+        while !dirs.iter().any(|d| names(d).iter().any(|n| n.ends_with(".tmp"))) {
+            assert!(started.elapsed() < std::time::Duration::from_secs(60), "압축을 시작하지 않았다");
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        hub.stop_raw_maintenance(task).await;
+        // 압축 도중에도 멈춘다 (큰 원본이어도 porchr stop의 10초 안에 꺼지게): 도는 조각도 마치지 않았다. 걸린 시간으로 보지 않는다
+        // (1MB마다 멈춤을 보는데, 최적화하지 않은 빌드는 느린 컴퓨터에서 1MB에 3초가 넘게 든다)
+        for d in &dirs {
+            assert!(!names(d).iter().any(|n| n.ends_with(".zst")), "압축을 마칠 때까지 기다렸다: {:?}", names(d));
+        }
         for d in &dirs {
             let n = names(d);
             assert!(!n.iter().any(|x| x.ends_with(".tmp")), "멈춘 뒤 임시 파일이 남지 않는다: {n:?}");
-            // 압축을 마쳤거나, 닫았지만 압축 전(raw.0001.jsonl, 다음 코어가 마저 한다)이거나, 그대로다. 원본 줄은 그대로
+            // 닫았지만 압축 전(raw.0001.jsonl, 다음 코어가 마저 한다)이거나, 그대로다. 원본 줄은 그대로
             assert_eq!(count(d), 60_002, "{n:?}");
         }
         // 멈춘 뒤에는 정리하지 않는다

@@ -60,6 +60,7 @@ cargo clippy --workspace --all-targets
 cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독 사용량 없음)
 ```
 
+- **GitHub에서 도는 것:** `.github/workflows/test.yml`이 pull request와 `main`마다 단위 시험을 돌린다 (macOS 러너, porchr-ui에도 같은 것). clippy는 보이기만 한다. e2e·화면 시험·설치 시험은 부르지 않으니 합치기 전에 손으로 돌린다. `main`은 pull request로만 바뀐다 (바로 push·강제 push를 막아 두었다)
 - **공개 계약을 바꿨으면** `PORCHR_UPDATE_SCHEMA=1 cargo test -p porchr-proto --test schema`로 `schema/protocol.json`을 다시 쓴다. 무언가를 지웠으면 `PROTOCOL_VERSION`을 올려야 시험이 통과한다
 - **임시 폴더는 다 지나면 지우고 실패하면 남긴다** (실패한 회차를 들여다보게. 돌 때마다 남기면 디스크를 채운다): 단위 시험은 `porchr-core`의 `testdir::TestDirs`(패닉 중이면 남긴다)나 시험 끝의 `remove_dir_all`, 스크립트(`e2e_fake.sh`·`install_test.sh`·porchr-ui `ui_tmux.sh`)는 `tests/test_tmp.sh`. 스크립트는 시작할 때 앞 회차가 SIGKILL로 끊겨(trap이 돌지 않아) 남긴 시험 코어를 끈다 (그 회차를 돌린 셸이 없는 폴더만, 폴더는 그대로. `porchr stop`이 5초 안에 끝나지 않으면 그 소켓을 쥔 프로세스를 끝낸다). 시험 폴더는 내장 디스크의 `$TMPDIR`에 둔다
 - 실제 claude 시험은 필요할 때만 하고 횟수를 적는다 (구독 사용량이 든다). 맞대기 스크립트는 아래 "실제 Claude Code 맞대기"

@@ -54,8 +54,8 @@ More (schema snapshots, recordings, install tests, release steps): [README.dev.m
 - Subject in [Conventional Commits](https://www.conventionalcommits.org) form: `type(scope): description`. Types: `feat` `fix` `refactor` `perf` `test` `docs` `chore`. Scopes are crates or areas: `proto` `core` `claude` `mcp` `cli` `ui` `nvim` `canvas` `search` … (in porchr-code, the plugin folder: `tree` `pickers` `statusline` …)
 - Code comments and commit messages are in Korean for now. English is fine in issues, pull requests, and your commits.
 - Open the pull request against `main`; a draft is fine while you are still working. Changes reach `main` only through pull requests, the maintainer's too. The maintainer merges with a merge commit (no squash), so keep the history of your branch readable.
-- Each pull request to porchr and porchr-ui runs the unit tests on GitHub (macOS). The end-to-end and screen tests don't run there: run the ones your change touches and say in the pull request what you ran.
-- For a change that spans repositories, use the same branch name in each: the porchr-ui run takes the branch of that name from the other three, or `main` if there is none. It looks only in the porchr organization, not in forks.
+- Each pull request to porchr and porchr-ui runs the unit tests on GitHub (macOS; for a first contribution, after the maintainer allows the run). The end-to-end and screen tests don't run there: run the ones your change touches and say in the pull request what you ran.
+- For a change that spans repositories, use the same branch name in each: the porchr-ui run takes the branch of that name from the other three, or `main` if there is none. It looks only in the porchr organization, not in forks. It doesn't start again when only another repository changes: re-run it after you push to a branch it takes.
 - User-facing text comes in English and Korean: the `locales/*.yml` files of each crate in Rust, `m "한국어" "English"` in the install script, `L("한국어", "English")` with `porchr.lang()` in the Lua plugins (porchr-nvim, porchr-code). For the Rust text and the install script, tests check that both exist. If you can't write one of them, say so in the pull request.
 
 ## License
@@ -105,8 +105,8 @@ porchr가 하지 않는 일은 안내서의 [하지 않는 것](docs/guide.ko.md
 - 제목은 [Conventional Commits](https://www.conventionalcommits.org) 모양 `종류(범위): 설명`. 종류는 `feat` `fix` `refactor` `perf` `test` `docs` `chore`, 범위는 crate나 영역 (`proto` `core` `claude` `mcp` `cli` `ui` `nvim` `canvas` `search` …, porchr-code에서는 플러그인 폴더: `tree` `pickers` `statusline` …)
 - 코드 주석과 커밋 메시지는 지금 한국어로 쓴다. 이슈·pull request·보내는 커밋은 영어도 된다
 - pull request는 `main`에 연다. 아직 만드는 중이면 draft로 열어도 된다. `main`은 관리하는 사람이 고친 것도 pull request로만 바뀐다. 합칠 때는 합치기 커밋으로 합친다 (squash 하지 않는다). 브랜치의 이력을 읽기 좋게 둔다
-- porchr와 porchr-ui의 pull request마다 GitHub에서 단위 시험이 돈다 (macOS). e2e와 화면 시험은 거기서 돌지 않는다: 고친 것이 닿는 것을 직접 돌리고, 무엇을 돌렸는지 pull request에 적는다
-- 여러 저장소를 같이 고칠 때는 브랜치 이름을 같게 한다: porchr-ui의 시험은 나머지 셋에서 같은 이름의 브랜치를 받고, 없으면 `main`을 받는다. porchr 조직의 저장소만 보고 fork는 보지 않는다
+- porchr와 porchr-ui의 pull request마다 GitHub에서 단위 시험이 돈다 (macOS. 처음 기여할 때는 관리하는 사람이 실행을 허락한 뒤). e2e와 화면 시험은 거기서 돌지 않는다: 고친 것이 닿는 것을 직접 돌리고, 무엇을 돌렸는지 pull request에 적는다
+- 여러 저장소를 같이 고칠 때는 브랜치 이름을 같게 한다: porchr-ui의 시험은 나머지 셋에서 같은 이름의 브랜치를 받고, 없으면 `main`을 받는다. porchr 조직의 저장소만 보고 fork는 보지 않는다. 다른 저장소만 바뀌면 저절로 다시 돌지 않는다: 받는 브랜치에 push했으면 그 실행을 다시 돌린다
 - 사용자가 보는 글은 영어·한국어 두 언어다: Rust는 crate마다 `locales/*.yml`, 설치 스크립트는 `m "한국어" "English"`, Lua 플러그인(porchr-nvim, porchr-code)은 `porchr.lang()`으로 `L("한국어", "English")`. Rust 글과 설치 스크립트는 시험이 두 언어가 다 있는지 본다. 한쪽을 쓰기 어려우면 pull request에 적는다
 
 ### 라이선스

@@ -132,6 +132,9 @@ hub.canvas_keep_dropped:
 hub.mcp_instructions_long:
   en: "session %{id}: the porchr MCP instructions are %{chars} characters; Claude Code cuts what comes after %{cap}"
   ko: "세션 %{id}: porchr MCP 안내 글이 %{chars}자다. Claude Code는 %{cap}자 뒤를 자른다"
+hub.mcp_description_long:
+  en: "session %{id}: the description of the porchr tool %{tool} is %{chars} characters; Claude Code cuts what comes after %{cap} (after %{all} when it loads every tool up front)"
+  ko: "세션 %{id}: porchr 도구 %{tool}의 설명이 %{chars}자다. Claude Code는 %{cap}자 뒤를 자른다 (도구를 미리 다 싣게 했으면 %{all}자 뒤)"
 hub.canvas_written:
   en: "session %{id}: wrote canvas %{name} (%{path})"
   ko: "세션 %{id}: 캔버스 %{name}을 썼다 (%{path})"

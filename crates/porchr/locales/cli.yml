@@ -313,6 +313,9 @@ help.mcp.sub:
 help.mcp.ui_tools:
   en: "offer the screen tools ui_view and ui_open ([ui_tools] enabled)"
   ko: "화면 도구 ui_view·ui_open을 내놓는다 ([ui_tools] enabled)"
+help.mcp.no_sub_reports:
+  en: "a sub session's result does not go to its main session by itself ([orchestration] notify_parent = false, or a sub the main did not spawn)"
+  ko: "sub 세션의 결과가 main 세션에 저절로 가지 않는다 ([orchestration] notify_parent = false, 또는 main이 띄우지 않은 sub)"
 help.mcp.canvas:
   en: "canvas folder (.porchr/canvas in the main session's folder): the instructions say where canvases go and when to write them"
   ko: "캔버스 폴더 (main 세션 폴더의 .porchr/canvas): 안내 글에 캔버스 자리와 쓰는 때를 넣는다"

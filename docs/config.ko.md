@@ -70,7 +70,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 | `[core] prevent_idle_sleep` | 코어 | 1초쯤 뒤 |
 | `[store] raw_keep_days` | 코어 | 코어가 뜰 때, 그 뒤 한 시간마다 |
 | `[orchestration]` | 코어 | 다음 요청부터 (보내기·띄우기, sub의 턴 끝) |
-| `[flow]` | 코어 | 다음 넘기기부터. `gate`가 정하는 "묻지 않는 도구"와 안내 글의 흐름 단계·상한은 claude 프로세스를 다음에 띄울 때 |
+| `[flow]` | 코어 | 다음 넘기기부터. `gate`가 정하는 "묻지 않는 도구"와 `flow_handoff` 설명의 흐름 단계·상한은 claude 프로세스를 다음에 띄울 때 |
 | `[ui]` | porchr-ui | 다음에 porchr-ui를 띄울 때 |
 
 어느 것도 코어를 다시 띄우지 않아도 된다.
@@ -290,7 +290,7 @@ prevent_idle_sleep = false
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
 | `inbound` | `"accept"`, `"refuse"` | `"accept"` | `"refuse"`면 다른 세션의 에이전트가 `session_send`(또는 `porchr send --from`)로 보낸 글을 받지 않는다 (모든 세션). 보낸 쪽에는 도구 오류로 간다. 사용자의 `porchr send`, sub를 띄울 때의 첫 글, sub의 끝 보고는 이것과 상관없다 |
-| `notify_parent` | bool | `true` | 에이전트가 `session_spawn`으로 띄운 sub의 턴(그 main이 보낸 글로 연 턴)이 끝나면 마지막 글 그대로를 main 우편함에 넣는다. main이 쉬고 있으면 그 글로 턴을 시작한다. `false`면 넣지 않는다 (main은 `session_wait`로만 받는다) |
+| `notify_parent` | bool | `true` | 에이전트가 `session_spawn`으로 띄운 sub의 턴(그 main이 보낸 글로 연 턴)이 끝나면 마지막 글 그대로를 main 우편함에 넣는다. main이 쉬고 있으면 그 글로 턴을 시작한다. `false`면 넣지 않는다 (main은 `session_wait`로만 받는다. 안내 글도 그렇게 말한다: claude 프로세스를 다음에 띄울 때부터) |
 | `max_running_subs` | 정수 | `4` | main 하나에 같이 도는 sub 수 (턴 중이거나 우편함에 전할 글이 있는 sub). 넘으면 `session_spawn`이 도구 오류로 답하고 sub를 만들지 않는다 |
 
 - 받는 세션만 우회(bypass) 모드면 다른 세션이 보낸 글은 잡아 두고 그 세션의 권한 요청으로 묻는다 (`porchr allow <세션>`이면 전하고, `deny`면 버린다). 이 요청은 턴이 끝나도 닫히지 않고, 코어가 다시 뜨면 되살아난다. 설정으로 바꾸지 않는다.
@@ -303,10 +303,10 @@ prevent_idle_sleep = false
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
 | `gate` | bool | `true` | 단계 main의 에이전트가 `flow_handoff`로 넘기려 하면 사용자에게 묻는다 (그 세션의 권한 요청: 승인 · 보고를 고쳐서 승인 · 거절). `false`면 묻지 않고 넘기고(`max_steps_without_allow`까지), `flow_handoff`는 사용자의 권한 모드를 따른다 (켜져 있을 때는 묻지 않는 도구에 넣는다: 그 승인이 곧 사용자의 답이다. 켠 채 띄운 claude는 그 뒤 꺼도 묻는다). 사용자가 `porchr handoff`로 넘길 때는 이것과 상관없이 묻지 않는다 |
-| `max_steps_without_allow` | 정수 (1 이상) 또는 `"unlimited"` | `steps`의 단계 수, 없으면 `10` | `gate = false`일 때 흐름이 묻지 않고 가는 단계 수: 그 단계부터는 에이전트의 `flow_handoff`를 거절하고(오류 글에 이 키 이름), 그 단계의 첫 글이 넘기지 말고 사용자에게 보고하라고 한다. 사용자는 그 뒤로도 넘긴다 (`porchr handoff`, porchr-ui). 수와 `steps`를 둘 다 적으면 작은 것. `"unlimited"`면 상한이 없다 (`steps` 뒤로도): 안내 글이 사용자가 시킨 일이 끝날 때까지 넘기고 끝나면 사용자에게 보고하라고 한다. 문이 켜져 있으면 쓰이지 않는다 |
-| `steps` | `{ name, desc }`의 목록 | 없음 | 고정 흐름 틀: 흐름마다 같은 단계로 가고 싶을 때의 단계 이름과 차례. 넘길 때 다음 단계 이름을 주지 않으면 지금 단계의 다음 이름을 붙인다 (틀이 끝나면 "Step N"). `desc`는 그 단계 main의 첫 글에 "This step: …"로 들어간다. 안내 글에도 단계 나누는 기준 대신 이 단계들이 들어간다 |
+| `max_steps_without_allow` | 정수 (1 이상) 또는 `"unlimited"` | `steps`의 단계 수, 없으면 `10` | `gate = false`일 때 흐름이 묻지 않고 가는 단계 수: 그 단계부터는 에이전트의 `flow_handoff`를 거절하고(오류 글에 이 키 이름), 그 단계의 첫 글이 넘기지 말고 사용자에게 보고하라고 한다. 사용자는 그 뒤로도 넘긴다 (`porchr handoff`, porchr-ui). 수와 `steps`를 둘 다 적으면 작은 것. `"unlimited"`면 상한이 없다 (`steps` 뒤로도): `flow_handoff`의 설명이 사용자가 시킨 일이 끝날 때까지 넘기고 끝나면 사용자에게 보고하라고 한다. 문이 켜져 있으면 쓰이지 않는다 |
+| `steps` | `{ name, desc }`의 목록 | 없음 | 고정 흐름 틀: 흐름마다 같은 단계로 가고 싶을 때의 단계 이름과 차례. 넘길 때 다음 단계 이름을 주지 않으면 지금 단계의 다음 이름을 붙인다 (틀이 끝나면 "Step N"). `desc`는 그 단계 main의 첫 글에 "This step: …"로 들어간다. `flow_handoff`의 설명에도 단계 나누는 기준 대신 이 단계들이 들어간다 (Claude Code 2.1.355는 도구 설명을 16384자 뒤에서 자른다. 설명이 4096자를 넘으면 코어 기록에 남긴다) |
 
-- `steps`가 없으면 단계 이름은 넘길 때 준 이름(`next_step`, `porchr handoff --next`), 없으면 "Step N"(`lang`과 상관없이 영어: 단계 이름은 porchr가 Claude에게 주는 글에 들어간다)이다. 안내 글은 흐름을 시작할 때 단계와 멈출 곳을 사용자와 정하고, 확인할 수 있는 결과와 사람이 정할 곳으로 나누라고 하고, 단계 크기는 맥락 창의 절반쯤을 짐작으로 준다.
+- `steps`가 없으면 단계 이름은 넘길 때 준 이름(`next_step`, `porchr handoff --next`), 없으면 "Step N"(`lang`과 상관없이 영어: 단계 이름은 porchr가 Claude에게 주는 글에 들어간다)이다. `flow_handoff`의 설명은 흐름을 시작할 때 단계와 멈출 곳을 사용자와 정하고, 확인할 수 있는 결과와 사람이 정할 곳으로 나누라고 하고, 단계 크기는 맥락 창의 절반쯤을 짐작으로 준다.
 - **늘 묻지 않고 넘기기:** `gate = false`와 `max_steps_without_allow = "unlimited"`면 에이전트들이 한 단계가 사용자에게 보고할 때까지 단계를 이어 간다. 문을 끄면 `flow_handoff`는 사용자의 권한 모드를 따르니 Claude의 bypass 권한 모드면 흐름에서 묻는 것이 없다. porchr는 그런 흐름을 스스로 멈추지 않는다: 멈추려면 흐름을 끝내거나(아래) 턴을 멈춘다.
 - 흐름은 사용자가 끝낸다 (`porchr flow end <흐름이나 세션>`, porchr-ui 흐름 보기의 Ctrl+E): 끝으로 보이고, 그 흐름의 에이전트는 더 넘기지 못한다 (묻지 않고 거절). 사용자는 그 흐름에서 넘길 수 있고 넘기면 다시 열린다. `porchr flow end --reopen`으로도 다시 연다.
 - 흐름의 원본은 상태 폴더의 `flows/<id>/`(`flow.json`, 단계마다 보고 `NN-이름.md`)다. 승인하기 전에 보고 파일을 고치면 고친 글이 다음 단계로 간다.

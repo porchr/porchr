@@ -402,6 +402,12 @@ impl Hub {
         if sub {
             args.push("--sub".into());
         }
+        // 띄운 sub의 결과가 저절로 가지 않으면 안내 글이 그렇다고 말하지 않게 (sub: main이 띄운 것이 아니면 보고하지 않는다)
+        let reports = cfg.orchestration.notify_parent() && (!sub || s.spawned_by().is_some());
+        if !reports {
+            args.push("--no-sub-reports".into());
+        }
+        let guide = crate::mcp::GuideFor { sub, ui: ui_tools, reports };
         let canvas = self.canvas_guide(s, sub, &cfg.canvas);
         if let Some(c) = &canvas {
             args.extend(["--canvas".into(), c.dir.clone()]);
@@ -415,11 +421,20 @@ impl Hub {
         if !sub && flow.gate {
             self.flow.gate_launch(launch_id);
         }
-        let instructions = crate::mcp::instructions(sub, ui_tools, &flow, canvas.as_ref());
+        let instructions = crate::mcp::instructions(guide, &flow, canvas.as_ref());
         // Claude Code는 안내 글의 뒤를 자른다: 사용자가 알 수 있게 (설정 `[canvas] keep`이 길면 넘는다)
         let chars = instructions.chars().count();
         if chars > crate::mcp::CLAUDE_INSTRUCTIONS_CAP {
             plog!("{}", t!("hub.mcp_instructions_long", id = s.id, chars = chars, cap = crate::mcp::CLAUDE_INSTRUCTIONS_CAP));
+        }
+        let tools = crate::mcp::launch_tools(guide, &flow);
+        // 도구 설명도 자른다: 사용자가 적은 `[flow] steps`가 길면 `flow_handoff`의 설명 끝(그 단계들)부터 잘린다
+        for t in &tools {
+            let chars = t.description.chars().count();
+            if chars > crate::mcp::CLAUDE_INSTRUCTIONS_CAP {
+                let (cap, all) = (crate::mcp::CLAUDE_TOOL_DESCRIPTION_CAP, crate::mcp::CLAUDE_INSTRUCTIONS_CAP);
+                plog!("{}", t!("hub.mcp_description_long", id = s.id, tool = t.name, chars = chars, cap = cap, all = all));
+            }
         }
         Some(McpServerSpec {
             name: crate::mcp::SERVER_NAME.into(),
@@ -428,9 +443,9 @@ impl Hub {
             // 읽기만 하는 것(목록·기다리기·대화 읽기·화면 읽기)만 묻지 않는다. 띄우기·보내기·화면에 열기는 사용자의 권한 모드가 정한다.
             // 사용자의 문이 켜져 있으면 main의 흐름 넘기기도 (그 승인이 곧 사용자의 답이다)
             allowed_tools: crate::mcp::allowed_tools(sub, flow.gate, ui_tools).into_iter().map(String::from).collect(),
-            // MCP 서버는 initialize 때 같은 방법으로 안내 글을 만든다 (그사이 설정이 바뀌면 다를 수 있다)
+            // MCP 서버는 initialize·tools/list 때 같은 방법으로 안내 글과 도구 설명을 만든다 (그사이 설정이 바뀌면 다를 수 있다)
             instructions: Some(instructions),
-            tools: crate::mcp::launch_tools(sub, ui_tools, &flow),
+            tools,
         })
     }
 
@@ -2582,7 +2597,7 @@ mod tests {
             m.tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
             ["session_list", "session_spawn", "session_send", "session_wait", "session_read", "flow_handoff", "ui_view", "ui_open"]
         );
-        assert!(m.args.contains(&"--ui-tools".into()), "{:?}", m.args);
+        assert!(m.args.contains(&"--ui-tools".into()) && !m.args.contains(&"--no-sub-reports".into()), "{:?}", m.args);
         let ins = m.instructions.unwrap();
         assert!(ins.starts_with("porchr sessions:") && ins.contains("porchr flow:") && !ins.contains("board"), "{ins}");
         assert!(!paths.state.join("sessions").join(&s.id).join("board.md").exists());
@@ -2602,8 +2617,9 @@ mod tests {
         hub.prompt(&sub, "첫 질문".into(), &Author::user(None)).unwrap();
         assert!(cwd.join(".porchr/canvas").is_dir(), "하위 폴더 sub를 띄우기 전에 main 캔버스 폴더를 만든다 (claude는 없는 폴더를 --add-dir로 더하지 않는다)");
         let m = adapter.spec(2).mcp.unwrap();
-        assert_eq!(&m.args[m.args.len() - 3..], ["--sub", "--canvas", dir.as_str()], "sub: main 폴더의 캔버스, keep 없음: {:?}", m.args);
-        assert!(!m.instructions.unwrap().contains("사용자와 정한 것"));
+        assert_eq!(&m.args[m.args.len() - 4..], ["--sub", "--no-sub-reports", "--canvas", dir.as_str()], "sub: main 폴더의 캔버스, keep 없음: {:?}", m.args);
+        let ins = m.instructions.unwrap();
+        assert!(!ins.contains("사용자와 정한 것") && !ins.contains("goes back"), "사용자가 만든 sub의 결과는 저절로 가지 않는다: {ins}");
         // 하위 폴더의 sub만 main 폴더의 캔버스 폴더를 더 쓸 수 있게 (main·같은 폴더의 sub는 작업 폴더 안)
         assert_eq!(adapter.spec(2).add_dirs, [cwd.join(".porchr/canvas")]);
         assert!(adapter.spec(0).add_dirs.is_empty() && adapter.spec(1).add_dirs.is_empty());
@@ -2612,13 +2628,18 @@ mod tests {
         assert!(adapter.spec(3).add_dirs.is_empty(), "같은 폴더의 sub");
         // 끄면 캔버스 안내 없음, 캔버스 폴더도 만들지 않는다
         std::fs::remove_dir_all(cwd.join(".porchr")).unwrap();
-        std::fs::write(&paths.config, "[canvas]\nenabled = false\n[ui_tools]\nenabled = false\n").unwrap();
+        std::fs::write(&paths.config, "[canvas]\nenabled = false\n[ui_tools]\nenabled = false\n[orchestration]\nnotify_parent = false\n[flow]\ngate = false\nsteps = [{ name = \"조사\" }]\n").unwrap();
         let off = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();
         hub.prompt(&off, "첫 질문".into(), &Author::user(None)).unwrap();
         let m = adapter.spec(4).mcp.unwrap();
         assert!(!m.args.contains(&"--ui-tools".into()) && !m.tools.iter().any(|t| t.name.starts_with("ui_")), "화면 도구도 끄면 없다: {:?}", m.args);
-        assert_eq!(m.allowed_tools, ["session_list", "session_wait", "session_read", "flow_handoff"]);
-        assert!(!m.args.iter().any(|a| a.starts_with("--canvas")) && !m.instructions.unwrap().contains("canvas"), "{:?}", m.args);
+        assert_eq!(m.allowed_tools, ["session_list", "session_wait", "session_read"]);
+        // 기록에 남는 도구 설명과 안내 글도 설정대로: 흐름의 단계와 상한, 저절로 오지 않는 sub의 결과
+        let handoff = &m.tools.iter().find(|t| t.name == "flow_handoff").unwrap().description;
+        assert!(handoff.contains("up to step 1 of a flow") && handoff.ends_with("\n1. 조사"), "{handoff}");
+        let ins = m.instructions.unwrap();
+        assert!(m.args.contains(&"--no-sub-reports".into()) && ins.contains("only if you wait for it or read it"), "{ins}");
+        assert!(!m.args.iter().any(|a| a.starts_with("--canvas")) && !ins.contains("canvas"), "{:?}", m.args);
         let sub = hub.create_in("claude", cwd.join("sub").to_str().unwrap(), Some("auto".into()), Some(&main.id)).unwrap();
         hub.prompt(&sub, "첫 질문".into(), &Author::user(None)).unwrap();
         assert!(adapter.spec(5).add_dirs.is_empty(), "캔버스를 끄면 --add-dir도 없다");

@@ -1150,7 +1150,30 @@ assert "  - 결정: 사용자와 정한 것\n  - f-1/계획" in mi, mi
 assert "porchr canvas:" in si and d[1] in si and "사용자와 정한 것" not in si, si
 assert d[1] in mi, ("main과 sub의 캔버스 폴더가 같다", mi)
 PY
+# 기록에 남긴 안내 글·도구 설명은 MCP 서버가 정말 내는 것과 같다: 기록의 명령과 인자 그대로 띄워 맞댄다. 결과가 저절로 간다는 말은 main이 띄운
+# sub에만 (사용자가 만든 sub는 --no-sub-reports)
+mkdir -p "$SANDBOX/orch/u"
+SUBU="$("$BIN" new --cwd "$SANDBOX/orch/u" --parent "$ORCH")"
+"$BIN" prompt "$SUBU" "사용자가 만든 sub" --wait > /dev/null
+python3 -I - "$("$BIN" events "$ORCH" | grep '"kind":"agent_launch"' | head -1)" "$("$BIN" events "$SUBA" | grep '"kind":"agent_launch"' | head -1)" "$("$BIN" events "$SUBU" | grep '"kind":"agent_launch"' | head -1)" <<'PY' || fail "기록에 남긴 안내 글과 MCP 서버의 글 (위 오류)"
+import json, subprocess, sys
+asks = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}]
+got = []
+for a in sys.argv[1:]:
+    m = json.loads(a)["payload"]["mcpServers"][0]
+    p = subprocess.Popen([m["command"], *m["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    r = {}
+    for q in asks:
+        p.stdin.write(json.dumps(q) + "\n"); p.stdin.flush()
+        x = json.loads(p.stdout.readline()); r[x["id"]] = x["result"]
+    p.stdin.close(); p.wait(10)
+    assert r[1]["instructions"] == m["instructions"], (r[1]["instructions"], m["instructions"])
+    assert [(t["name"], t["description"], t["inputSchema"]) for t in r[2]["tools"]] == [(t["name"], t["description"], t["inputSchema"]) for t in m["tools"]], r[2]["tools"]
+    got.append(("--no-sub-reports" in m["args"], "goes back to it by itself" in m["instructions"], "its last message comes to you" in m["instructions"]))
+assert got == [(False, False, True), (False, True, False), (True, False, False)], got
+PY
 printf "$KO" > "$PORCHR_CONFIG"
+pass "안내 글: 기록에 남긴 것과 MCP 서버가 내는 것이 같고, 결과가 저절로 간다는 말은 main이 띄운 sub에만"
 pass "캔버스: 하위 폴더 sub에 main 폴더 캔버스의 --add-dir, 안내 글의 자리도 main 폴더, 늘 고쳐 둘 캔버스([canvas] keep)는 main 안내 글에만 사용자 글 그대로"
 # 하위 폴더 sub를 띄우기 전에 main 캔버스 폴더를 만든다 (claude는 뜰 때 없는 폴더를 --add-dir로 더하지 않는다: 그러면 첫 캔버스를 쓸 때
 # 권한을 묻는다). [canvas] enabled = false면 만들지 않는다

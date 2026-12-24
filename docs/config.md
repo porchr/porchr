@@ -237,7 +237,7 @@ Canvases are Markdown files the agent writes in your project when you ask (an is
 
 - `name`: spaces around it and a trailing `.md` are dropped. An empty name, an absolute path, or one with `.`, `..` or an empty part is skipped and noted in `logs/core.log` (a canvas stays inside the canvas folder).
 - An entry takes only `name` and `desc`. Any other key is an unknown key (see Mistakes above).
-- Claude Code (2.1.335) cuts porchr's MCP instructions after 4,096 characters, and a main's instructions without `keep` are already close to it: a long `keep` gets its end cut. The core log says so when a claude starts.
+- Claude Code (2.1.355) cuts porchr's MCP instructions after 4,096 characters. porchr's own text stays within 3,000, which leaves about 1,000 characters for the names and `desc` in `keep`: past that the end of `keep` is cut, and the core log says so when a claude starts.
 - `[board]` (the context board's settings in earlier versions) is no longer accepted: delete it.
 
 ### [ui_tools]

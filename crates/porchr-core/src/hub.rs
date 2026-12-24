@@ -415,7 +415,7 @@ impl Hub {
         if !sub && flow.gate {
             self.flow.gate_launch(launch_id);
         }
-        let instructions = crate::mcp::instructions(sub, &flow, canvas.as_ref());
+        let instructions = crate::mcp::instructions(sub, ui_tools, &flow, canvas.as_ref());
         // Claude Code는 안내 글의 뒤를 자른다: 사용자가 알 수 있게 (설정 `[canvas] keep`이 길면 넘는다)
         let chars = instructions.chars().count();
         if chars > crate::mcp::CLAUDE_INSTRUCTIONS_CAP {
@@ -430,7 +430,7 @@ impl Hub {
             allowed_tools: crate::mcp::allowed_tools(sub, flow.gate, ui_tools).into_iter().map(String::from).collect(),
             // MCP 서버는 initialize 때 같은 방법으로 안내 글을 만든다 (그사이 설정이 바뀌면 다를 수 있다)
             instructions: Some(instructions),
-            tools: crate::mcp::launch_tools(sub, ui_tools),
+            tools: crate::mcp::launch_tools(sub, ui_tools, &flow),
         })
     }
 
@@ -2589,7 +2589,7 @@ mod tests {
         // 캔버스: 폴더는 --canvas로, 안내 글 끝에. keep은 main에만 (JSON), 쓰지 못할 이름은 버린다
         let dir = cwd.join(".porchr/canvas").to_string_lossy().into_owned();
         assert_eq!(&m.args[m.args.len() - 2..], ["--canvas", dir.as_str()], "{:?}", m.args);
-        assert!(ins.contains(&format!("\n\nporchr canvas: write a canvas (a Markdown file at {dir}/<name>.md that the user reads")), "{ins}");
+        assert!(ins.contains(&format!("\n\nporchr canvas: a Markdown file at {dir}/<name>.md that the user reads in porchr. Write one only when the user asks")), "{ins}");
         std::fs::write(&paths.config, "[canvas]\nkeep = [{ name = \"결정\", desc = \"사용자와 정한 것\" }, { name = \"../밖\" }]\n").unwrap();
         std::fs::create_dir_all(cwd.join("sub")).unwrap();
         let main = hub.create("claude", cwd.to_str().unwrap(), Some("auto".into())).unwrap();

@@ -129,13 +129,15 @@ pub const CLAUDE_TOOL_DESCRIPTION_CAP: usize = 16384;
 #[cfg(test)]
 const OWN_INSTRUCTIONS_MAX: usize = 3000;
 
-/// 캔버스 안내: 자리와 쓰는 때(그 대화에서 시켰을 때, 사용자가 설정에 적은 캔버스). `desc`는 사용자 글 그대로
-fn canvas_section(c: &CanvasGuide) -> String {
+/// 캔버스 안내: 자리와 쓰는 때(그 대화에서 시켰을 때, 사용자가 설정에 적은 캔버스. sub는 사용자가 시켰다고 main이 전했을 때도: 사용자는 main에게
+/// 말하고 sub의 대화에는 그 말이 없다). `desc`는 사용자 글 그대로
+fn canvas_section(c: &CanvasGuide, sub: bool) -> String {
     let dir = c.dir.trim_end_matches('/');
     let listed = if c.keep.is_empty() { "" } else { ", or to keep the canvases listed below up to date" };
+    let passed_on = if sub { ", or when the main session says the user asked for it" } else { "" };
     let mut out = format!(
         "porchr canvas: a Markdown file at {dir}/<name>.md that the user reads in porchr. Write one only when the user asks for it in this \
-conversation{listed}. Subfolders are fine; the sessions in this folder share the canvases"
+conversation{passed_on}{listed}. Subfolders are fine; the sessions in this folder share the canvases"
     );
     for k in &c.keep {
         match &k.desc {
@@ -343,7 +345,8 @@ Subfolders are fine; the sessions in this folder share the canvases"
         assert!(t.contains("only when the user asks for it in this conversation, or to keep the canvases listed below up to date."), "{t}");
         assert!(t.ends_with("share the canvases\n  - 결정: 사용자와 정한 것\n  - f-1/계획"), "{t}");
         let sub = instructions(SUB, &flow, Some(&CanvasGuide { keep: vec![], ..c }));
-        assert!(sub.contains("\n\nporchr canvas: ") && !sub.contains("porchr flow:"), "{sub}");
+        assert!(sub.contains("only when the user asks for it in this conversation, or when the main session says the user asked for it. Subfolders") && !sub.contains("porchr flow:"), "{sub}");
+        assert!(!t.contains("the main session says"), "main에는 없다: {t}");
         assert!(!instructions(MAIN, &flow, None).contains("canvas"), "캔버스를 끄면 없다");
     }
 
@@ -417,7 +420,7 @@ pub fn instructions(g: GuideFor, flow: &FlowGuide, canvas: Option<&CanvasGuide>)
     }
     if let Some(c) = canvas {
         out.push_str("\n\n");
-        out.push_str(&canvas_section(c));
+        out.push_str(&canvas_section(c, g.sub));
     }
     out
 }

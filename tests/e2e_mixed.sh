@@ -188,7 +188,11 @@ printf 'lang = "ko"\n' > "$PORCHR_CONFIG"
 M="$(main broken claude --permission-mode bypassPermissions)"; ask "$M" "시작" > /dev/null; cp "$TMP/state/setup.json" "$TMP/setup.json"; printf '{' > "$TMP/state/setup.json"
 "$BIN" handoff "$M" "say 둘째" --next-agent grok > /dev/null; wait_for '[ "$(flow_sessions | wc -w)" -eq 2 ]' || fail "답 파일이 망가졌을 때의 단계"
 [ "$(meta "$(flow_sessions | cut -d" " -f2)" permissionMode)" = manual ] || fail "답 파일을 읽지 못하면 manual"
-cp "$TMP/setup.json" "$TMP/state/setup.json"
+# 섞지 않은 세션은 설정 파일의 값이 있으면 답 파일이 망가져 있어도 sub를 만든다
+printf 'lang = "ko"\n[[defaults]]\nagent = "claude"\nkind = "sub"\npermission_mode = "auto"\n' > "$PORCHR_CONFIG"
+O="$(main plain claude)"; S="$("$BIN" new --cwd "$SANDBOX/plain" --parent "$O")" || fail "답 파일이 망가졌을 때 같은 에이전트의 sub"
+[ "$(meta "$S" permissionMode permissionOrigin)" = "auto:config" ] || fail "설정 파일의 값: $(meta "$S" permissionMode permissionOrigin)"
+printf 'lang = "ko"\n' > "$PORCHR_CONFIG"; cp "$TMP/setup.json" "$TMP/state/setup.json"
 # 받아들인 모드는 그 뒤에 답을 바꿔도 그대로다
 "$BIN" setup --agent grok --permission-mode manual > /dev/null
 S="$("$BIN" new --cwd "$SANDBOX/broken" --parent "$M" --agent grok --permission-mode manual)"; "$BIN" setup --agent grok --permission-mode bypass > /dev/null

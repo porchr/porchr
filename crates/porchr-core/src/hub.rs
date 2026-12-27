@@ -703,7 +703,7 @@ impl Hub {
                 let (mode, origin) = match sub_rule.permission_mode.clone() {
                     Some(rule) => {
                         Self::check_mode(adapter.as_ref(), &rule)?;
-                        let m = Self::rule_from(p, adapter.as_ref(), rule, self.choice_in_effect(p)?);
+                        let m = Self::rule_from(p, adapter.as_ref(), rule, || self.choice_in_effect(p))?;
                         (Some(m.mode), Some(m.origin))
                     }
                     None => Self::mode_for_sub(adapter.as_ref(), p),
@@ -1465,7 +1465,7 @@ impl Hub {
         }
         if let Some(m) = conditional(s.real_cwd(), s.kind())? {
             let m = match &parent {
-                Some(p) => Self::rule_from(p, adapter, m.mode, self.choice_in_effect(p)?),
+                Some(p) => Self::rule_from(p, adapter, m.mode, || self.choice_in_effect(p))?,
                 None => m,
             };
             return Ok((Some(m), false));
@@ -1513,26 +1513,36 @@ impl Hub {
         if parent.permission_capped() {
             let rules = crate::spec::Rules::of(&self.config().ok()?);
             if let Some(rule) = rules.conditional(&s.agent, s.real_cwd(), s.kind()).permission_mode {
-                return Some(ParentMode::Across(Self::rule_from(&parent, adapter.as_ref(), rule, self.choice_in_effect(&parent).ok()?)));
+                return Self::rule_from(&parent, adapter.as_ref(), rule, || self.choice_in_effect(&parent)).ok().map(ParentMode::Across);
             }
         }
         Some(ParentMode::Follow(mode))
     }
 
     /// 설정 파일이 `starter`가 띄우는 세션(같은 에이전트)에 준 모드 `rule`. `starter`가 다른 에이전트의 세션에서 이어져 왔으면
-    /// ([`Session::permission_capped`]) 그 세션의 모드의 갈래 `now`보다 느슨해지지 않게 맞춘다 ([`sub::stricter`]. bypass보다 느슨한 것은 없다)
-    pub(crate) fn rule_from(starter: &Session, adapter: &dyn AgentAdapter, rule: String, now: sub::Choice) -> porchr_proto::EffectiveMode {
+    /// ([`Session::permission_capped`]) 그 세션의 모드의 갈래 `now`보다 느슨해지지 않게 맞춘다 ([`sub::stricter`]. bypass보다 느슨한 것은 없다).
+    /// `now`는 그때만 본다: 제한이 없는 세션은 설정 파일 값이 있으면 처음 실행 답 파일이 망가져 있어도 띄운다
+    pub(crate) fn rule_from(
+        starter: &Session,
+        adapter: &dyn AgentAdapter,
+        rule: String,
+        now: impl FnOnce() -> Result<sub::Choice, Fault>,
+    ) -> Result<porchr_proto::EffectiveMode, Fault> {
         let as_set = porchr_proto::EffectiveMode { mode: rule, origin: porchr_proto::ValueOrigin::Config };
-        if !starter.permission_capped() || now == sub::Choice::Bypass {
-            return as_set;
+        if !starter.permission_capped() {
+            return Ok(as_set);
         }
-        match sub::stricter(now, Some(Self::choice_of(adapter, &as_set.mode))) {
+        let now = now()?;
+        if now == sub::Choice::Bypass {
+            return Ok(as_set);
+        }
+        Ok(match sub::stricter(now, Some(Self::choice_of(adapter, &as_set.mode))) {
             (_, true) => as_set,
             (choice, false) => match adapter.setup_choices().into_iter().find(|c| c.choice == choice.name()) {
                 Some(c) => porchr_proto::EffectiveMode { mode: c.mode, origin: porchr_proto::ValueOrigin::Stricter },
                 None => as_set,
             },
-        }
+        })
     }
 
     /// 그 에이전트의 모드 이름을 처음 실행 창의 셋으로. 셋에 맞지 않으면(계획 모드 등) None

@@ -857,7 +857,7 @@ impl Hub {
                 (Some(m.mode), Some(m.origin))
             }
             Some(m) => {
-                let m = Self::rule_from(prev, adapter.as_ref(), m.clone(), self.step_starter_choice(prev));
+                let m = Self::rule_from(prev, adapter.as_ref(), m.clone(), || Ok(self.step_starter_choice(prev))).map_err(|e| anyhow::anyhow!(e.record_text().to_string()))?;
                 (Some(m.mode), Some(m.origin))
             }
             None => prev.permission_mode(),

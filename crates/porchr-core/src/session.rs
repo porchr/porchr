@@ -50,7 +50,7 @@ pub enum SessionChange {
 pub(crate) enum ParentMode {
     /// 부모와 같은 에이전트: 자기 폴더·종류의 설정 파일 값이 없으면 부모의 모드 (None = 넘기지 않는다)
     Follow(Option<porchr_proto::EffectiveMode>),
-    /// 다른 에이전트: 자기 설정까지 보고 더 엄한 쪽으로 맞춘 모드
+    /// 다른 에이전트(이거나 다른 에이전트의 세션에서 이어진 부모): 자기 설정까지 보고 더 엄한 쪽으로 맞춘 모드
     Across(porchr_proto::EffectiveMode),
 }
 

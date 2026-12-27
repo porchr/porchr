@@ -700,8 +700,12 @@ impl Hub {
             // sub는 설정 파일에 sub·그 폴더의 모드가 있으면 그것, 없으면 부모의 모드를 이어받는다 (부모가 세션 안에서 바꿨으면 그 모드). 부모가
             // 아직 정하지 않았으면 sub도 처음 띄울 때 정한다 (그때 부모 것이 있으면 그것)
             Some(p) => {
-                let (mode, origin) = match self.within_cap(p, sub_rule.permission_mode.clone())? {
-                    Some(m) => (Some(m), Some(porchr_proto::ValueOrigin::Config)),
+                let (mode, origin) = match sub_rule.permission_mode.clone() {
+                    Some(rule) => {
+                        Self::check_mode(adapter.as_ref(), &rule)?;
+                        let m = Self::rule_from(p, adapter.as_ref(), rule, self.choice_in_effect(p)?);
+                        (Some(m.mode), Some(m.origin))
+                    }
                     None => Self::mode_for_sub(adapter.as_ref(), p),
                 };
                 if let Err(fixed) = sub::check_asked_mode(permission_mode.as_deref(), mode.as_deref()) {
@@ -1459,15 +1463,12 @@ impl Hub {
             let m = self.mode_across(adapter, &rules, s.real_cwd(), s.kind(), self.choice_in_effect(p)?)?;
             return Ok((Some(m), false));
         }
-        let own = conditional(s.real_cwd(), s.kind())?;
-        if let Some(m) = own {
-            let within = match &parent {
-                Some(p) => self.within_cap(p, Some(m.mode.clone()))?.is_some(),
-                None => true,
+        if let Some(m) = conditional(s.real_cwd(), s.kind())? {
+            let m = match &parent {
+                Some(p) => Self::rule_from(p, adapter, m.mode, self.choice_in_effect(p)?),
+                None => m,
             };
-            if within {
-                return Ok((Some(m), false));
-            }
+            return Ok((Some(m), false));
         }
         let Some(parent) = parent else {
             return Ok((self.default_permission_mode(adapter)?, false));
@@ -1509,24 +1510,29 @@ impl Hub {
             let (mode, origin) = Self::mode_for_sub(adapter.as_ref(), &parent);
             mode.map(|mode| porchr_proto::EffectiveMode { mode, origin: origin.unwrap_or(porchr_proto::ValueOrigin::Session) })
         };
-        // 설정 파일의 값이 부모보다 느슨해서 쓰지 않으면 부모의 모드 그대로다
-        let rule = crate::spec::Rules::of(&self.config().ok()?).conditional(&s.agent, s.real_cwd(), s.kind()).permission_mode;
-        let beyond = rule.is_some() && self.within_cap(&parent, rule).ok()?.is_none();
-        match mode {
-            Some(m) if beyond => Some(ParentMode::Across(m)),
-            mode => Some(ParentMode::Follow(mode)),
+        if parent.permission_capped() {
+            let rules = crate::spec::Rules::of(&self.config().ok()?);
+            if let Some(rule) = rules.conditional(&s.agent, s.real_cwd(), s.kind()).permission_mode {
+                return Some(ParentMode::Across(Self::rule_from(&parent, adapter.as_ref(), rule, self.choice_in_effect(&parent).ok()?)));
+            }
         }
+        Some(ParentMode::Follow(mode))
     }
 
-    /// 설정 파일이 `starter`가 띄우는 세션(같은 에이전트)에 준 모드를 쓸 수 있나: `starter`가 다른 에이전트의 세션에서 이어져 왔으면
-    /// ([`Session::permission_capped`]) 그 세션의 지금 모드보다 느슨한 값은 쓰지 않는다 (None)
-    pub(crate) fn within_cap(&self, starter: &Session, mode: Option<String>) -> Result<Option<String>, Fault> {
-        if mode.is_none() || !starter.permission_capped() {
-            return Ok(mode);
+    /// 설정 파일이 `starter`가 띄우는 세션(같은 에이전트)에 준 모드 `rule`. `starter`가 다른 에이전트의 세션에서 이어져 왔으면
+    /// ([`Session::permission_capped`]) 그 세션의 모드의 갈래 `now`보다 느슨해지지 않게 맞춘다 ([`sub::stricter`]. bypass보다 느슨한 것은 없다)
+    pub(crate) fn rule_from(starter: &Session, adapter: &dyn AgentAdapter, rule: String, now: sub::Choice) -> porchr_proto::EffectiveMode {
+        let as_set = porchr_proto::EffectiveMode { mode: rule, origin: porchr_proto::ValueOrigin::Config };
+        if !starter.permission_capped() || now == sub::Choice::Bypass {
+            return as_set;
         }
-        let now = self.choice_in_effect(starter)?;
-        let adapter = self.adapter(&starter.agent)?;
-        Ok(mode.filter(|m| Self::choice_of(adapter.as_ref(), m).is_some_and(|c| c <= now)))
+        match sub::stricter(now, Some(Self::choice_of(adapter, &as_set.mode))) {
+            (_, true) => as_set,
+            (choice, false) => match adapter.setup_choices().into_iter().find(|c| c.choice == choice.name()) {
+                Some(c) => porchr_proto::EffectiveMode { mode: c.mode, origin: porchr_proto::ValueOrigin::Stricter },
+                None => as_set,
+            },
+        }
     }
 
     /// 그 에이전트의 모드 이름을 처음 실행 창의 셋으로. 셋에 맞지 않으면(계획 모드 등) None
@@ -1974,6 +1980,14 @@ impl Hub {
     pub async fn close(&self, s: &Arc<Session>) {
         if let Some(no) = self.begin_close(s) {
             Self::finish_close(s, no).await;
+        }
+    }
+
+    /// `session.close`: 사용자가 닫는다. 턴 끝과 엇갈려 남은, 거절하며 쓴 말은 보내지 않고 알린다 (코어를 끄는 중이면 다음 코어의 몫이다)
+    pub async fn close_by_user(&self, s: &Arc<Session>) {
+        self.close(s).await;
+        if !self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+            self.drop_rejection(s);
         }
     }
 

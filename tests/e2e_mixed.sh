@@ -175,6 +175,15 @@ T="$(flow_sessions | cut -d" " -f3)"; [ "$(meta "$T" agent permissionMode)" = "g
 O="$(main own grok --permission-mode manual)"; S="$("$BIN" new --cwd "$SANDBOX/own" --parent "$O")"
 [ "$(meta "$S" permissionMode permissionOrigin)" = "bypassPermissions:config" ] || fail "같은 에이전트끼리는 설정 파일이 먼저: $(meta "$S" permissionMode permissionOrigin)"
 printf 'lang = "ko"\n' > "$PORCHR_CONFIG"
+# 제한이 설정 파일의 더 엄한 값까지 버리지는 않는다: Grok(bypass)에서 이어진 Claude 단계
+M="$(main loose grok --permission-mode bypassPermissions)"; ask "$M" "say 시작" > /dev/null
+"$BIN" handoff "$M" "둘째" --next-agent claude > /dev/null; wait_for '[ "$(flow_sessions | wc -w)" -eq 2 ]' || fail "Claude 단계"
+N="$(flow_sessions | cut -d" " -f2)"; wait_state "$N" idle || fail "Claude 단계의 턴"; [ "$(meta "$N" permissionMode)" = bypassPermissions ] || fail "둘 다 bypass: $(meta "$N" permissionMode)"
+printf 'lang = "ko"\n[[defaults]]\nagent = "claude"\nkind = "flow"\npermission_mode = "auto"\n[[defaults]]\nagent = "claude"\nkind = "sub"\npermission_mode = "plan"\n' > "$PORCHR_CONFIG"
+S="$("$BIN" new --cwd "$SANDBOX/loose" --parent "$N")"; [ "$(meta "$S" permissionMode permissionOrigin)" = "plan:config" ] || fail "설정 파일의 plan은 그대로: $(meta "$S" permissionMode permissionOrigin)"
+"$BIN" mode "$N" manual > /dev/null; "$BIN" handoff "$N" "셋째" > /dev/null; wait_for '[ "$(flow_sessions | wc -w)" -eq 3 ]' || fail "Claude의 다음 단계"
+T="$(flow_sessions | cut -d" " -f3)"; [ "$(meta "$T" agent permissionMode)" = "claude:manual" ] || fail "앞 단계가 지금 manual이면 정한 bypass로도 설정 파일의 auto로도 가지 않는다: $(meta "$T" agent permissionMode)"
+printf 'lang = "ko"\n' > "$PORCHR_CONFIG"
 # 답 파일을 읽지 못하면 manual
 M="$(main broken claude --permission-mode bypassPermissions)"; ask "$M" "시작" > /dev/null; cp "$TMP/state/setup.json" "$TMP/setup.json"; printf '{' > "$TMP/state/setup.json"
 "$BIN" handoff "$M" "say 둘째" --next-agent grok > /dev/null; wait_for '[ "$(flow_sessions | wc -w)" -eq 2 ]' || fail "답 파일이 망가졌을 때의 단계"
@@ -226,6 +235,21 @@ wait_state "$G" awaiting_permission || fail "묻는다 (말 없이)"
 got 'assert prompts[-1] == "tool" and not any("보내지 않을" in p for p in prompts), prompts[-3:]' || fail "보내지 않는다"
 wait_state "$G" idle || fail "쉰다"
 pass "멈추면 거절하며 쓴 말을 보내지 않고 알린다"
+
+# 멈춘 바로 뒤에 코어가 꺼져도 다음 코어가 보내지 않는다
+"$BIN" prompt "$G" "stay" > /dev/null; wait_state "$G" awaiting_permission || fail "묻는다 (멈추고 끄기)"
+"$BIN" deny "$G" --message "say 끄기 전에 멈춘 말" > /dev/null; "$BIN" cancel "$G" > /dev/null; "$BIN" stop > /dev/null; "$BIN" ls > /dev/null; sleep 0.5
+got 'assert not any("끄기 전에" in p for p in prompts), prompts[-2:]' || fail "멈춘 뒤 코어가 꺼져도 보내지 않는다"
+# 넘기기를 승인한 턴에서 거절하며 말을 쓰면, 그 말로 이은 턴이 끝난 뒤에 다음 단계를 띄운다. 그사이 코어가 다시 떠도 같다
+M="$(main defer grok --permission-mode manual)"; "$BIN" prompt "$M" "stay" > /dev/null; wait_state "$M" awaiting_permission || fail "묻는다 (넘기기)"
+"$BIN" handoff "$M" "say 다음 단계" > /dev/null; "$BIN" deny "$M" --message "stay 하나 더" > /dev/null
+wait_for 'got "assert prompts[-1] == \"stay 하나 더\"" 2>/dev/null' || fail "쓴 말이 간다"; wait_state "$M" awaiting_permission || fail "쓴 말로 연 턴"
+[ "$(flow_sessions | wc -w)" -eq 1 ] || fail "다음 단계가 먼저 떴다"
+"$BIN" deny "$M" --message "stay 다시" > /dev/null; "$BIN" stop > /dev/null; "$BIN" ls > /dev/null
+wait_for 'got "assert prompts[-1] == \"stay 다시\"" 2>/dev/null' || fail "다시 뜬 코어가 쓴 말을 보낸다"; wait_state "$M" awaiting_permission || fail "그 말로 연 턴"
+[ "$(flow_sessions | wc -w)" -eq 1 ] || fail "다시 뜬 코어가 다음 단계를 먼저 띄웠다"
+"$BIN" allow "$M" > /dev/null; wait_for '[ "$(flow_sessions | wc -w)" -eq 2 ]' || fail "턴이 끝나면 다음 단계"
+pass "멈추고 끄기, 거절하며 쓴 말이 있으면 흐름의 다음 단계는 그 뒤에"
 
 # sub: 거절한 턴의 끝은 main에 보고하지 않고, 쓴 말로 이은 턴의 끝을 한 번 보고한다. 코어가 다시 떠도 쓴 말은 간다
 script rep.0 '{"calls":[{"name":"session_spawn","arguments":{"message":"tool","agent":"grok"}}],"reply":"맡겼다"}'

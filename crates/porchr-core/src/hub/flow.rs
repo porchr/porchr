@@ -556,6 +556,8 @@ impl Hub {
         });
         for (id, state, sid) in todo {
             match (state, self.get_session(&sid)) {
+                // 거절하며 쓴 말이 기다리면 곧 그 말로 턴이 열린다: 그 턴이 끝나면 띄운다
+                (HandoffState::Approved, Some(s)) if s.with_inbox(|ib| ib.rejection().is_some()) => {}
                 (HandoffState::Approved, Some(s)) => self.start_next(&s),
                 _ => self.drop_handoff(&id, HandoffStatus::Withdrawn, None),
             }
@@ -820,19 +822,18 @@ impl Hub {
         (step_rule.permission_mode, spec)
     }
 
-    /// 앞 단계의 모드의 갈래 둘: 지금 도는 모드, 정한 모드 (정한 것이 없으면 지금 모드). 읽지 못하면 manual
-    fn step_starter_choice(&self, prev: &Session) -> (Choice, Choice) {
+    /// 앞 단계의 모드의 갈래: 정한 모드와 지금 도는 모드 가운데 더 엄한 쪽이다. 같은 에이전트의 다음 단계처럼 앞 단계에서 느슨하게 바꾼 것은 잇지
+    /// 않고, 엄하게 바꾼 것보다 느슨해지지도 않는다. 읽지 못하면 manual
+    fn step_starter_choice(&self, prev: &Session) -> Choice {
         let now = self.choice_in_effect(prev).unwrap_or(Choice::Manual);
         let chosen = prev.permission_mode().0.map(|m| self.adapter(&prev.agent).ok().and_then(|a| Self::choice_of(a.as_ref(), &m)).unwrap_or(Choice::Manual));
-        (now, chosen.unwrap_or(now))
+        now.min(chosen.unwrap_or(now))
     }
 
-    /// 앞 단계와 다른 에이전트로 뜨는 단계의 권한 모드 ([`Hub::mode_across`]). 앞 단계의 모드는 정한 모드와 지금 도는 모드 가운데 더 엄한 쪽이다: 같은
-    /// 에이전트의 다음 단계처럼 앞 단계에서 느슨하게 바꾼 것은 잇지 않고, 엄하게 바꾼 것보다 느슨해지지도 않는다. 설정 파일·답을 읽지 못하면
-    /// manual (단계는 만들 때 정한다)
+    /// 앞 단계와 다른 에이전트로 뜨는 단계의 권한 모드 ([`Hub::mode_across`]). 설정 파일·답을 읽지 못하면 manual (단계는 만들 때 정한다)
     fn step_mode_across(&self, prev: &Session, adapter: &dyn crate::adapter::AgentAdapter) -> anyhow::Result<porchr_proto::EffectiveMode> {
-        let (now, chosen) = self.step_starter_choice(prev);
-        let mode = self.config().and_then(|c| self.mode_across(adapter, &crate::spec::Rules::of(&c), prev.real_cwd(), crate::config::SessionKind::Flow, now.min(chosen)));
+        let from = self.step_starter_choice(prev);
+        let mode = self.config().and_then(|c| self.mode_across(adapter, &crate::spec::Rules::of(&c), prev.real_cwd(), crate::config::SessionKind::Flow, from));
         mode.or_else(|e| {
             plog!("{}", t!("flow.step_config_unreadable", error = e.record_text()));
             let manual = adapter.setup_choices().into_iter().find(|c| c.choice == Choice::Manual.name()).map(|c| c.mode);
@@ -850,15 +851,15 @@ impl Hub {
         let adapter = self.adapter(pick.agent.as_deref().unwrap_or(&prev.agent)).map_err(|e| anyhow::anyhow!(e.record_text().to_string()))?;
         let agent = adapter.name();
         let (step_mode, unpicked) = self.step_defaults(prev, agent);
-        let (now, chosen) = self.step_starter_choice(prev);
-        // 앞 단계가 다른 에이전트의 세션에서 이어져 왔으면 설정 파일의 값도 앞 단계보다 느슨해지지 않는다
-        let step_mode = step_mode.filter(|m| !prev.permission_capped() || Self::choice_of(adapter.as_ref(), m).is_some_and(|c| c <= now.min(chosen)));
         let (permission_mode, permission_origin) = match &step_mode {
             _ if agent != prev.agent => {
                 let m = self.step_mode_across(prev, adapter.as_ref())?;
                 (Some(m.mode), Some(m.origin))
             }
-            Some(m) => (Some(m.clone()), Some(porchr_proto::ValueOrigin::Config)),
+            Some(m) => {
+                let m = Self::rule_from(prev, adapter.as_ref(), m.clone(), self.step_starter_choice(prev));
+                (Some(m.mode), Some(m.origin))
+            }
             None => prev.permission_mode(),
         };
         let mut meta = SessionMeta {

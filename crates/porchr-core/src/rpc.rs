@@ -299,7 +299,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
         method::SESSION_CLOSE => {
             let p: SessionRef = parse(params)?;
             let s = hub.resolve(&p.session_id)?;
-            hub.close(&s).await;
+            hub.close_by_user(&s).await;
             Ok(json!({}))
         }
         method::SESSION_DELETE => {

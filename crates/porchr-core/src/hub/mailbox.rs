@@ -308,11 +308,14 @@ impl Hub {
         }
     }
 
-    /// 사용자가 멈춘 턴이 끝난다: 거절하며 쓴 말을 보내지 않고 그 말과 함께 알린다 (턴 끝을 남기기 전에)
+    /// 사용자가 멈췄거나 닫았다: 거절하며 쓴 말을 보내지 않고 그 말과 함께 알린다. 이미 턴 밖이면 그 말을 기다리던 흐름의 다음 단계를 띄운다
     pub(crate) fn drop_rejection(&self, s: &Arc<Session>) {
         match s.with_inbox(|ib| ib.take_rejection()) {
             Ok(Some(l)) => {
                 s.emit(EventBody::error(t!("mail.rejection_dropped", text = l.text).into_owned()));
+                if !s.state().in_turn() {
+                    self.flow_after_turn(s);
+                }
             }
             Ok(None) => {}
             Err(e) => plog!("{}", t!("mail.rejection_not_kept", id = s.id, error = format!("{e:#}"))),

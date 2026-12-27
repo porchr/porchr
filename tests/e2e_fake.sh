@@ -4190,7 +4190,11 @@ lc_daemon() { "$BIN" daemon "$@" >> "$TMP/lc-daemon.out" 2>&1 & LC_PID=$!; wait_
 alive() { kill -0 "$LC_PID" 2>/dev/null; }
 gone_within() { for _ in $(seq $(( $1 * 10 ))); do alive || return 0; sleep 0.1; done; return 1; }
 q() { rpc core.on_ui_quit '{}' | python3 -I -c 'import json,sys; r=json.load(sys.stdin); print(*[r[k] for k in sys.argv[1:]])' "$@"; }
-awake_listed() { [ "$(pmset -g assertions | grep -F "pid $LC_PID(" | grep -F "porchr: an agent turn is running" | grep -c PreventUserIdleSystemSleep)" -ge 1 ]; }
+# 코어가 쥔 잠자기 막기: awake_as <이름> (둘 다: idle sleep, 전원을 연결했을 때 듣는 PreventSystemSleep)
+awake_as() { local a; a="$(pmset -g assertions | grep -F "pid $LC_PID(" | grep -F "\"porchr: $1\"" || true)"; grep -q ' PreventUserIdleSystemSleep ' <<<"$a" && grep -q ' PreventSystemSleep ' <<<"$a"; }
+awake_listed() { awake_as "an agent turn is running"; }
+awake_bg() { awake_as "a background task is running"; }
+awake_none() { ! grep -qF "pid $LC_PID(" <<<"$(pmset -g assertions)"; }
 lclog() { grep -c "$1" "$LC_LOG" || true; }
 
 # drain: 도는 턴을 마치고 꺼진다. 그동안 잠자기를 막는다
@@ -4259,7 +4263,8 @@ wait "$LP" 2>/dev/null || true
 grep -q "답을 기다리던 턴 1개는 같이 멈춘다" "$LC_LOG" || fail "멈춘 턴 수 기록: $(tail -3 "$LC_LOG")"
 pass "drain은 사용자의 답을 기다리는 턴을 기다리지 않는다 (잠자기 막기는 그 턴에도)"
 
-# 백그라운드 작업이 남으면 drain은 기다린다 (잠자기는 막지 않는다: 턴이 아니다). 작업이 끝나면 꺼진다
+# 백그라운드 작업이 남으면 drain은 기다린다. 잠자기도 막는다: 마지막 턴이 끝난 뒤 [core] background_awake_hours(기본 3시간)까지. 작업이
+# 끝나면 꺼진다
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/background_tasks.jsonl"
 lc_daemon --started-by porchr-ui
 U1="$(ui_up 9)"; ui_seen 9 || fail "porchr-ui 흉내"
@@ -4267,14 +4272,27 @@ LS3="$("$BIN" new --cwd "$TMP/lc-work")"
 "$BIN" prompt "$LS3" "빌드는 백그라운드로 돌리고, 서브에이전트에게 diff 검토를 맡겨줘" --wait > /dev/null
 wait_state "$LS3" idle || fail "첫 턴이 끝난다"
 [ "$(q turns background busy)" = "0 2 True" ] || fail "턴이 끝나도 남은 백그라운드 작업은 busy: $(rpc core.on_ui_quit '{}')"
-awake_listed && fail "백그라운드 작업만 남으면 잠자기를 막지 않는다"
+wait_for 'awake_bg' || fail "턴이 끝나도 백그라운드 작업이 남으면 잠자기를 막는다: $(pmset -g assertions | grep -i porchr)"
+awake_listed && fail "턴은 끝났다: 턴 때문이라고 하지 않는다"
+[ "$(lclog "백그라운드 작업 2개가 남아 잠자기를 계속 막는다")" = 1 ] || fail "백그라운드 작업 때문에 막는다는 기록: $(tail -5 "$LC_LOG")"
+printf "${KO}[core]\nbackground_awake_hours = 0\n" > "$PORCHR_CONFIG"
+wait_for 'awake_none' || fail "background_awake_hours = 0이면 턴이 도는 동안만 막는다: $(pmset -g assertions | grep -i porchr)"
+printf "${KO}[core]\nbackground_awake_hours = \"unlimited\"\n" > "$PORCHR_CONFIG"
+wait_for 'awake_bg' || fail "\"unlimited\"면 상한 없이 막는다"
+printf "${KO}[core]\nbackground_awake_hours = 0.0005\n" > "$PORCHR_CONFIG"
+wait_for 'awake_none' || fail "마지막 턴이 끝난 뒤 그 시간이 지나면 놓는다"
+[ "$(q background)" = 2 ] && alive || fail "놓아도 작업과 코어는 그대로다"
+[ "$(lclog "백그라운드 작업 2개가 남았지만 잠자기 막기를 놓았다")" = 2 ] || fail "작업이 남은 채 놓았다는 기록 (0, 상한): $(tail -5 "$LC_LOG")"
+printf "$KO" > "$PORCHR_CONFIG"
+wait_for 'awake_bg' || fail "기본(3시간)으로 돌아오면 다시 막는다"
 kill "$U1"; wait "$U1" 2>/dev/null || true
 wait_for '[ "$(q draining)" = True ]' || fail "drain 시작"
 sleep 3
 alive || fail "백그라운드 작업이 남으면 꺼지지 않는다"
 "$BIN" prompt "$LS3" "끝났어?" --wait > /dev/null || fail "drain 중에도 CLI로 질문한다"
 gone_within 6 || fail "작업이 끝나면 꺼진다"
-pass "drain은 백그라운드 작업이 끝날 때까지 기다린다 (잠자기 막기는 턴에만)"
+awake_none || fail "꺼진 코어의 잠자기 막기가 남았다"
+pass "drain은 백그라운드 작업이 끝날 때까지 기다린다, 그동안 잠자기도 막는다 (background_awake_hours: 기본·0·unlimited·지난 상한)"
 
 # main이 사용자의 답을 기다리는 sub를 session_wait로 기다리면 그 main도 답을 기다리는 턴이다: drain이 끝난다
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/permission_stdio.jsonl"

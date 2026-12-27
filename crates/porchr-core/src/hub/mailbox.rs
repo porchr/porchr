@@ -9,7 +9,7 @@
 use super::Hub;
 use crate::adapter::{Author, Pending};
 use crate::fault::{Cause, Fault, Kind};
-use crate::inbox::{self, Letter};
+use crate::inbox::{self, Letter, Rejection};
 use crate::session::Session;
 use porchr_proto::rpc::{MessageSendResult, MessageStatus, SessionResult, WaitResult};
 use porchr_proto::{Decision, EventBody, PermissionResolved, SessionMessageKind, TurnEnded};
@@ -255,6 +255,10 @@ impl Hub {
     /// (`/clear`로 갈렸으면 이어진 세션) 우편함에 넣는다. 전할 세션을 돌려준다 (턴 끝을 남긴 뒤 [`Self::deliver_logged`])
     pub(crate) fn report_turn_end(&self, s: &Arc<Session>, t: &TurnEnded) -> Option<Arc<Session>> {
         let parent = s.take_report_to()?;
+        // 거절하며 쓴 말이 이 턴에 이어 간다: 같은 일이다. 그 말로 연 턴의 끝을 대신 보고한다 ([`Rejection::report_to`])
+        if s.with_inbox(|ib| ib.rejection().is_some()) {
+            return None;
+        }
         // 지운 sub(지우며 멈춘 턴)는 보고하지 않는다: 사용자가 방금 지운 일로 부모가 턴을 열지 않게
         if !self.listed(s) || !self.config().map(|c| c.orchestration.notify_parent()).unwrap_or(true) {
             return None;
@@ -278,6 +282,40 @@ impl Hub {
                 plog!("{}", t!("mail.report_failed", id = s.id, parent = parent.id, error = format!("{e:#}")));
                 None
             }
+        }
+    }
+
+    /// 거절하며 쓴 말을 우편함 맨 앞에 넣는다 (이 턴이 끝나면 [`Self::deliver`]가 사용자의 글로 보낸다). 넣었으면 그 앞에 있던 것
+    /// ([`Self::forget_rejection`]이 되돌린다), 쓰지 못했으면 None (그 말은 가지 않는다: `permission_resolved`가 그렇게 남는다)
+    pub(super) fn keep_rejection(&self, s: &Arc<Session>, words: &str, by: &Author) -> Option<Option<Letter>> {
+        let letter = Letter {
+            rejection: Some(Rejection { report_to: s.report_to() }),
+            ..Letter::new(None, by.client.clone(), SessionMessageKind::Message, words.to_string())
+        };
+        let kept = s.with_inbox(|ib| {
+            let before = ib.rejection().cloned();
+            ib.push_rejection(letter).map(|()| before)
+        });
+        kept.inspect_err(|e| plog!("{}", t!("mail.rejection_not_kept", id = s.id, error = format!("{e:#}")))).ok()
+    }
+
+    /// 답을 보내지 못했다: 넣은 말을 빼고 앞의 것으로 되돌린다
+    pub(super) fn forget_rejection(s: &Arc<Session>, kept: Option<Option<Letter>>) {
+        let Some(before) = kept else { return };
+        let undone = s.with_inbox(|ib| ib.take_rejection().and_then(|_| before.map_or(Ok(()), |b| ib.push_rejection(b))));
+        if let Err(e) = undone {
+            plog!("{}", t!("mail.rejection_not_kept", id = s.id, error = format!("{e:#}")));
+        }
+    }
+
+    /// 사용자가 멈춘 턴이 끝난다: 거절하며 쓴 말을 보내지 않고 그 말과 함께 알린다 (턴 끝을 남기기 전에)
+    pub(crate) fn drop_rejection(&self, s: &Arc<Session>) {
+        match s.with_inbox(|ib| ib.take_rejection()) {
+            Ok(Some(l)) => {
+                s.emit(EventBody::error(t!("mail.rejection_dropped", text = l.text).into_owned()));
+            }
+            Ok(None) => {}
+            Err(e) => plog!("{}", t!("mail.rejection_not_kept", id = s.id, error = format!("{e:#}"))),
         }
     }
 
@@ -305,6 +343,7 @@ impl Hub {
             by: p.by.unwrap_or_else(|| "client".into()),
             message: p.message,
             sent_message: None,
+            sent_after_turn: false,
         }));
         plog!("{}", t!("mail.hold_answered", id = letter_id, to = s.id, allow = allow));
         if allow {

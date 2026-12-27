@@ -5,6 +5,8 @@
 //!   원본(`by: agent`, `fromSession`)에 남는다. 바뀔 때마다 통째로 다시 쓴다 (임시 파일 → 이름 바꾸기)
 //! - 받는 세션이 우회(bypass) 모드인데 보낸 세션은 아니면 그 글을 잡아 두고(`held`) 받는 세션에 권한 요청을 낸다 (요청 id는
 //!   [`HOLD_PREFIX`] + 글 id). 사용자가 허락하면 다른 글처럼 전하고, 거절하면 버린다
+//! - 사용자가 권한 요청을 거절하며 쓴 말도 여기서 기다린다 ([`Letter::rejection`]): 거절에 글을 실을 길이 없는 에이전트라 그 턴이 끝난 뒤 다음
+//!   글로 간다. 다른 글보다 먼저이고, 사용자가 그 턴을 멈추면 뺀다
 //! - 에이전트에게는 porchr가 붙인 틀([`frame`])과 같이 간다: 보낸 세션, 사용자가 친 글이 아니라는 것, 권한을 넘기지 못한다는 것.
 //!   Claude에게 가는 글이라 영어 하나다. 사용자가 보낸 글(`porchr send`)은 틀 없이 그대로 간다
 
@@ -50,9 +52,21 @@ pub struct Letter {
     /// 사용자의 허락을 기다린다 (받는 세션이 우회 모드)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// 사용자가 권한 요청을 거절하며 쓴 말 (보낸 이는 사용자다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rejection: Option<Rejection>,
     /// 흐름의 앞 단계 보고 (종류 `handoff`): 틀에 넣을 단계·넘긴 이
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<HandoffNote>,
+}
+
+/// 거절하며 쓴 말에 붙는 것
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rejection {
+    /// 거절한 턴의 끝을 보고할 세션 (그 sub를 띄운 세션의 글로 연 턴): 쓴 말로 이은 턴이 같은 일이라 그 끝을 대신 보고한다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_to: Option<String>,
 }
 
 /// 흐름의 앞 단계 보고에 붙는 것 (다음 단계 main의 첫 글)
@@ -100,6 +114,7 @@ impl Letter {
             usage_limit: false,
             turn_start_seq: None,
             held: false,
+            rejection: None,
             handoff: None,
         }
     }
@@ -189,6 +204,29 @@ impl Inbox {
             return Err(e);
         }
         Ok(())
+    }
+
+    /// 기다리는, 거절하며 쓴 말
+    pub fn rejection(&self) -> Option<&Letter> {
+        self.letters.iter().find(|l| l.rejection.is_some())
+    }
+
+    /// 거절하며 쓴 말을 맨 앞에 넣는다. 같은 턴에 거절한 것이 또 있으면 그 글 뒤에 이어 적는다 (한 글로 간다)
+    pub fn push_rejection(&mut self, letter: Letter) -> Result<()> {
+        let before = self.letters.clone();
+        match self.letters.iter_mut().find(|l| l.rejection.is_some()) {
+            Some(l) => l.text = format!("{}\n\n{}", l.text, letter.text),
+            None => self.letters.insert(0, letter),
+        }
+        self.save().inspect_err(|_| self.letters = before)
+    }
+
+    /// 거절하며 쓴 말을 뺀다 (사용자가 그 턴을 멈췄다). 뺀 글
+    pub fn take_rejection(&mut self) -> Result<Option<Letter>> {
+        match self.rejection().map(|l| l.id.clone()) {
+            Some(id) => self.remove(&id),
+            None => Ok(None),
+        }
     }
 
     /// 같은 세션이 보낸 같은 글이 아직 전하지 않은 채 있나 (같은 글 되풀이)
@@ -408,6 +446,27 @@ mod tests {
         let d = std::env::temp_dir().join(format!("porchr-inbox-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// 거절하며 쓴 말: 다른 글보다 먼저 혼자 가고, 같은 턴의 둘은 한 글로 잇고, 멈추면 빼고, 다시 읽어도 그대로다
+    #[test]
+    fn words_written_with_a_rejection_go_first() {
+        let dir = temp();
+        let said = |text: &str| Letter { rejection: Some(Rejection { report_to: Some("main".into()) }), ..letter(None, text) };
+        let texts = |ib: &Inbox| ib.letters().iter().map(|l| l.text.clone()).collect::<Vec<_>>();
+        let mut ib = Inbox::load(&dir);
+        ib.push(letter(Some("a"), "먼저 온 글")).unwrap();
+        ib.push_rejection(said("하나")).unwrap();
+        ib.push_rejection(said("둘")).unwrap();
+        assert_eq!(texts(&ib), ["하나\n\n둘", "먼저 온 글"]);
+        let mut ib = Inbox::load(&dir);
+        assert_eq!(ib.rejection().and_then(|l| l.rejection.clone()).and_then(|r| r.report_to).as_deref(), Some("main"));
+        let first = ib.take_batch().unwrap();
+        assert_eq!(first.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["하나\n\n둘"], "사용자의 글처럼 하나만");
+        ib.push_rejection(said("셋")).unwrap();
+        assert_eq!(ib.take_rejection().unwrap().map(|l| l.text).as_deref(), Some("셋"));
+        assert_eq!((texts(&ib), ib.take_rejection().unwrap()), (vec!["먼저 온 글".to_string()], None));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -942,6 +942,11 @@ impl Hub {
         Ok(self.prompt_locked(s, text, images, &bytes, by))
     }
 
+    /// 코어를 끄는 중이다
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// 닫는 중이다: 프로세스가 끝나고 그 끝남 처리까지 되기 전
     fn leaving(s: &Session) -> bool {
         s.closing.load(std::sync::atomic::Ordering::SeqCst)
@@ -982,6 +987,10 @@ impl Hub {
             // 코어가 끄느라 닫았다: 새로 띄우면 끄는 코어가 거두지 못한다
             if self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(Kind::NoProcess.into());
+            }
+            // 막 끝난 턴에서 거절하며 쓴 말이 먼저다: 그 글로 턴이 열리면 이 질문은 "턴 중"으로 돌려준다 (글은 보낸 쪽에 남는다)
+            if !s.state().in_turn() && s.with_inbox(|ib| ib.rejection().is_some()) {
+                self.deliver(s)?;
             }
             let last = tokio::time::Instant::now() >= deadline;
             match self.prompt_unless_held(s, text, images, by, !last) {
@@ -1726,13 +1735,23 @@ impl Hub {
             }
         };
         let answer = Answer { option: option.clone(), message: p.message.clone() };
+        // 거절에 글을 실을 길이 없는 에이전트면 쓴 말은 이 턴이 끝난 뒤 다음 글로 간다. 답보다 먼저 넣는다: 거절을 받자마자 턴을 끝내는 에이전트가 있다
+        let words = p.message.as_deref().filter(|m| !m.trim().is_empty() && !option.kind.is_allow());
+        let kept = match words {
+            Some(w) if !self.adapter(&s.agent)?.takes_words_with_rejection() => self.keep_rejection(s, w, by),
+            _ => None,
+        };
         let sent_message = match s.with_process(|proc| proc.respond_permission(&pending, &answer, by)) {
             Some(Ok(sent)) => sent,
             Some(Err(e)) => {
+                Self::forget_rejection(s, kept);
                 s.put_back_pending(pending);
                 return Err(Fault::internal(format!("{e:#}")));
             }
-            None => return Err(Kind::NoProcess.into()),
+            None => {
+                Self::forget_rejection(s, kept);
+                return Err(Kind::NoProcess.into());
+            }
         };
         let request_id = pending.request_id.clone();
         s.emit(EventBody::PermissionResolved(PermissionResolved {
@@ -1742,6 +1761,7 @@ impl Hub {
             by: p.by.unwrap_or_else(|| "client".into()),
             message: p.message,
             sent_message,
+            sent_after_turn: kept.is_some(),
         }));
         s.resume_if_no_pending();
         Ok(request_id)
@@ -1813,6 +1833,7 @@ impl Hub {
         if !s.state().in_turn() {
             return Err(Kind::NotInTurn { state: s.state().name().to_string() }.into());
         }
+        s.note_stopped();
         // 멈추기를 보내기 전에 적는다 (턴 끝이 먼저 읽힐 수 있다). 사용자가 멈췄을 때만: porchr가 멈추는 것(세션 지우기)은 되감지 않는다
         s.note_cancel((allow_rewind && by.by == porchr_proto::store::InputBy::User).then(|| by.clone()));
         match s.with_process(|p| p.interrupt(by)) {

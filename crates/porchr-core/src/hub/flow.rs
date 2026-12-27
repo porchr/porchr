@@ -408,6 +408,7 @@ impl Hub {
             // 고쳐서 승인한 글은 보고 파일과 다음 단계의 첫 글에 남는다
             message: if allow { None } else { p.message },
             sent_message: None,
+            sent_after_turn: false,
         }));
         s.resume_if_no_pending();
         if allow && !s.state().in_turn() {
@@ -426,6 +427,7 @@ impl Hub {
             by: "core".into(),
             message: Some(why.clone()),
             sent_message: None,
+            sent_after_turn: false,
         }));
         s.resume_if_no_pending();
         Fault::recorded(code::FLOW_NOT_FOUND, "gate_closed", why)

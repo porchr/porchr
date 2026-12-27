@@ -101,6 +101,12 @@ pub trait AgentAdapter: Send + Sync {
         true
     }
 
+    /// 권한 요청을 거절하는 답에 글(까닭, 대신 할 일)을 실어 보낼 수 있나 ([`AgentProcess::respond_permission`]). 못 하면 코어는 거절하며 쓴 말을
+    /// 그 턴이 끝난 뒤 다음 글로 보낸다. 기본은 실을 수 있다
+    fn takes_words_with_rejection(&self) -> bool {
+        true
+    }
+
     /// 권한 모드를 띄울 때만 정할 수 있나 (도는 프로세스의 모드를 바꾸는 길이 없다). 그러면 코어는 바꾸기를 CLI에 보내지 않는다: 고른 모드를
     /// 세션에 정하고 쉬는 프로세스를 닫아, 다음 질문이 그 모드로 이어 띄우게 한다. 턴이 도는 동안은 바꾸지 못한다. 기본은 도는 프로세스를 바꾼다
     fn permission_mode_at_launch(&self) -> bool {

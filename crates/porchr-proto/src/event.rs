@@ -209,6 +209,10 @@ pub struct PermissionResolved {
     /// 에이전트에 실제로 보낸 글 (거절할 때). 답한 쪽이 말을 쓰지 않았으면 porchr 기본 글이다 (porchr가 더한 입력도 보이게)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_message: Option<String>,
+    /// 거절에 글을 실을 길이 없는 에이전트(ACP)라, 답한 쪽이 쓴 말(`message`)은 이 턴이 끝난 뒤 다음 글로 간다. UI는 그 말을 여기 보이지
+    /// 않는다 (보낸 글로 보인다. 사용자가 그 턴을 멈추면 보내지 않고 그 말이 든 `error`를 남긴다)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sent_after_turn: bool,
 }
 
 /// 에이전트의 질문. 모양은 ACP `CreateElicitationRequest`(form 모드)에 porchr의 `requestId`를 더한 것이다

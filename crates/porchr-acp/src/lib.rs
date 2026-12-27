@@ -284,6 +284,11 @@ impl AgentAdapter for AcpAdapter {
         self.flavor.permission_mode_at_launch()
     }
 
+    /// ACP의 답은 고른 것의 id뿐이다
+    fn takes_words_with_rejection(&self) -> bool {
+        false
+    }
+
     fn login_command(&self, pass_env: &[String], args: &[String]) -> Option<LoginCommand> {
         Some(LoginCommand::new(&self.flavor.bin(), self.flavor.login_args()?, args, self.child_env(pass_env)))
     }
@@ -464,7 +469,7 @@ impl AgentProcess for AcpProcess {
         self.send(Command::Prompt { text: text.into(), images: images.to_vec(), by: by.clone() })
     }
 
-    /// ACP의 답은 고른 것의 id뿐이다: 거절 이유는 에이전트에 가지 않는다 (보낸 글이 없다고 답한다)
+    /// ACP의 답은 고른 것의 id뿐이다: 거절하며 쓴 말은 여기서 가지 않는다 (코어가 다음 글로 보낸다, [`AgentAdapter::takes_words_with_rejection`])
     fn respond_permission(&self, pending: &Pending, answer: &Answer, by: &Author) -> Result<Option<String>> {
         let offered = pending.permission().map(|p| p.options.as_slice()).unwrap_or_default();
         let option_id = offered_answer(offered, &answer.option).map_err(|options| anyhow::anyhow!(t!("acp.not_offered", agent = self.agent, options = options).into_owned()))?;

@@ -829,6 +829,12 @@ mail.forwarded:
 mail.returned:
   en: "could not deliver %{n} inbox message(s), put them back in the inbox: %{error}"
   ko: "우편함 글 %{n}개를 전하지 못해 우편함에 되돌렸다: %{error}"
+mail.rejection_dropped:
+  en: "you stopped the turn, so what you wrote with the rejection was not sent: %{text}"
+  ko: "턴을 멈춰서, 거절하며 쓴 말은 보내지 않았다: %{text}"
+mail.rejection_not_kept:
+  en: "session %{id}: cannot update the words written with a rejection in the inbox: %{error}"
+  ko: "세션 %{id}: 거절하며 쓴 말을 우편함에 적지 못했다: %{error}"
 mail.put_back_failed:
   en: "session %{id}: cannot put undelivered messages back into the inbox: %{error}"
   ko: "세션 %{id}: 전하지 못한 글을 우편함에 되돌리지 못했다: %{error}"

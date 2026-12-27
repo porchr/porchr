@@ -179,7 +179,10 @@ fn summary(b: &EventBody) -> String {
         }
         EventBody::PermissionResolved(p) => {
             let sent = p.sent_message.as_deref().filter(|s| Some(*s) != p.message.as_deref()).map(|s| format!(" {}", t!("text.sent_to_agent", text = short(s, 80))));
-            let message = p.message.as_deref().map(|m| short(m, 80)).unwrap_or_default();
+            let message = match p.sent_after_turn {
+                true => t!("text.sent_after_turn").into_owned(),
+                false => p.message.as_deref().map(|m| short(m, 80)).unwrap_or_default(),
+            };
             t!("text.permission_resolved", decision = p.decision.name(), by = p.by, message = message, sent = sent.unwrap_or_default()).into_owned()
         }
         EventBody::ElicitationRequest(r) => {

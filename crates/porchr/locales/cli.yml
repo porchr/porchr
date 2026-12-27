@@ -818,6 +818,9 @@ text.permission_request:
 text.sent_to_agent:
   en: "→ sent to the agent: %{text}"
   ko: "→ 에이전트에 보낸 글: %{text}"
+text.sent_after_turn:
+  en: "(what you wrote goes as the next message after this turn)"
+  ko: "(쓴 말은 이 턴이 끝나면 다음 글로 간다)"
 text.permission_resolved:
   en: "[permission] %{decision} (%{by}) %{message}%{sent}"
   ko: "[권한] %{decision} (%{by}) %{message}%{sent}"

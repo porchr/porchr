@@ -378,7 +378,8 @@ fn plan_text(p: &Plan) -> String {
 }
 
 fn permission_answer(r: &PermissionResolved) -> String {
-    match r.message.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+    // 다음 글로 간 말은 그 글로 읽는다
+    match r.message.as_deref().map(str::trim).filter(|m| !m.is_empty() && !r.sent_after_turn) {
         Some(m) => format!("{}: {m}", r.decision.name()),
         None => r.decision.name().to_string(),
     }

@@ -22,7 +22,7 @@ use crate::{mask, Flavor};
 use porchr_core::adapter::{AgentSink, Author, ControlError, ControlReply, ControlRequest, ControlResult, RawIo, SpawnSpec};
 use porchr_core::child::Outgoing;
 use porchr_proto::rpc::PromptImage;
-use porchr_proto::{AgentModel, AgentOutput, AgentOutputKind, AppliedEffort, AvailableModels, EventBody, SessionStatePatch, TurnEnded};
+use porchr_proto::{AgentModel, BackgroundTask, AgentOutput, AgentOutputKind, AppliedEffort, AvailableModels, EventBody, SessionStatePatch, TurnEnded};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
@@ -197,6 +197,8 @@ pub struct Conn {
     tools: Vec<(String, Vec<String>)>,
     /// 하위 에이전트의 대화 → 그것을 띄운 도구 호출
     children: HashMap<String, String>,
+    /// 알린 백그라운드 작업
+    tasks: Vec<BackgroundTask>,
     chars: u64,
     chars_told: Option<Instant>,
     state_told: SessionStatePatch,
@@ -235,6 +237,7 @@ impl Conn {
             messages: 0,
             tools: vec![],
             children: HashMap::new(),
+            tasks: vec![],
             chars: 0,
             chars_told: None,
             state_told: SessionStatePatch::default(),
@@ -315,6 +318,8 @@ impl Conn {
                     self.reply(&id, Ok(json!({"outcome": outcome})), &by);
                     // 사용자가 그 자리에서 고른 모드다
                     if let Some(m) = mode {
+                        // 모드를 고르지 않고 띄운 세션은 아직 지금 모드를 모른다
+                        self.modes.get_or_insert_with(|| (m.into(), vec![]));
                         self.note_mode(m);
                         self.told_state();
                     }
@@ -584,6 +589,12 @@ impl Conn {
             if let Some((id, _)) = named.or_else(|| self.tools.iter().rev().find(|(id, _)| free(id))) {
                 let id = id.clone();
                 self.children.insert(c.session, id);
+            }
+        }
+        if let Some(tasks) = self.flavor.background_tasks(method, params, &self.session) {
+            if self.tasks != tasks {
+                self.tasks.clone_from(&tasks);
+                self.sink.event(EventBody::SessionState(SessionStatePatch { background_tasks: Some(tasks), ..Default::default() }));
             }
         }
         if let Some(now) = self.flavor.reported_mode(method, params, &self.session) {

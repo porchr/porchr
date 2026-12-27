@@ -96,8 +96,8 @@ grok.bypass_warning_source:
   en: "Grok 1.0.116 settings and documentation"
   ko: "Grok 1.0.116 설정 화면과 문서"
 grok.loosened:
-  en: "nothing was sent: Grok also follows Claude Code's settings, and %{path} sets defaultMode to %{mode}, so Grok would edit files without asking even in manual. Pick auto or bypass for this session, or run /import-claude in a grok terminal so that Grok stops reading that setting"
-  ko: "질문을 보내지 않았다: Grok은 Claude Code의 설정도 따르는데 %{path}의 defaultMode가 %{mode}라, manual이어도 묻지 않고 파일을 고친다. 이 세션을 auto나 bypass로 바꾸거나, 터미널의 grok에서 /import-claude를 해서 Grok이 그 설정을 읽지 않게 한다"
+  en: "nothing was sent: Grok also follows Claude Code's settings, and %{path} sets defaultMode to %{found}, so Grok would use some tools without asking or checking even in %{mode}. Run /import-claude in a grok terminal so that Grok stops reading that setting, or pick a mode that allows it: %{others}"
+  ko: "질문을 보내지 않았다: Grok은 Claude Code의 설정도 따르는데 %{path}의 defaultMode가 %{found}라, 고른 모드 %{mode}에서도 묻거나 따지지 않고 도구를 쓴다. 터미널의 grok에서 /import-claude를 하면 Grok이 그 설정을 읽지 않는다. 아니면 그것을 허용하는 모드로 바꾼다: %{others}"
 
 acp.stdout_read_error:
   en: "error reading agent output: %{error}"

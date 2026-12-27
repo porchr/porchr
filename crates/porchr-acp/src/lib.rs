@@ -30,7 +30,7 @@ use porchr_core::adapter::{
 };
 use porchr_core::child::{self, ChildEnv, LoginCommand};
 use porchr_proto::rpc::PromptImage;
-use porchr_proto::{AgentLaunch, AgentModel, EventBody, LaunchArgs, LaunchMcpServer, PermissionChoice, PermissionOption, TurnTokens, UsageUpdate};
+use porchr_proto::{AgentLaunch, AgentModel, BackgroundTask, EventBody, LaunchArgs, LaunchMcpServer, PermissionChoice, PermissionOption, TurnTokens, UsageUpdate};
 use serde_json::Value;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -97,6 +97,12 @@ pub trait Flavor: Send + Sync + 'static {
 
     /// 자체 알림이 알린, 이 대화의 지금 권한 모드 (에이전트의 이름)
     fn reported_mode(&self, method: &str, params: &Value, session: &str) -> Option<&'static str> {
+        let _ = (method, params, session);
+        None
+    }
+
+    /// 자체 알림이 알린, 이 대화의 지금 도는 백그라운드 작업 전부
+    fn background_tasks(&self, method: &str, params: &Value, session: &str) -> Option<Vec<BackgroundTask>> {
         let _ = (method, params, session);
         None
     }

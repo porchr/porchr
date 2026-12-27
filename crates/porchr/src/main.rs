@@ -513,9 +513,14 @@ async fn run(cli: Cli) -> Result<()> {
             let cwd = cwd.unwrap_or_else(|| PathBuf::from("."));
             let cwd = fs::canonicalize(&cwd).with_context(|| t!("cli.no_folder", path = cwd.display()))?;
             let mut c = Client::connect(&paths, true).await?;
+            let mut agent = agent.unwrap_or_default();
+            // 빈 이름(부모의 에이전트, 기본 에이전트)을 모르는 옛 코어: 판을 올리고 아직 다시 띄우지 않았다. 거기에는 claude뿐이다
+            if agent.is_empty() && c.hello(porchr_proto::rpc::CLI_CLIENT).await.is_ok_and(|h| h.agents == [porchr_core::config::DEFAULT_AGENT]) {
+                agent = porchr_core::config::DEFAULT_AGENT.into();
+            }
             let r: CreateResult = c
                 .call_as(method::SESSION_CREATE, CreateParams {
-                    agent: agent.unwrap_or_default(),
+                    agent,
                     cwd: cwd.to_string_lossy().into_owned(),
                     permission_mode,
                     parent_session_id: parent,

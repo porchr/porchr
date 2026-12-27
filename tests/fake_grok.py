@@ -9,6 +9,7 @@
   slow       멈출 때까지 글을 흘린다
   sub        하위 에이전트 하나: 그 글은 다른 sessionId로 온다
   news       모르는 자체 알림 하나
+  bg         뒤에서 도는 일 하나를 띄우고 턴을 끝낸다 (bgdone이 끝낸다)
   /always-approve  Grok처럼 묻지 않는 모드가 된다 (알림의 yolo는 그대로 false다)
 
 환경 변수:
@@ -133,6 +134,9 @@ def turn(rid, blocks):
         text("agent_message_chunk", " | ".join(seen))
     elif word == "/always-approve":
         state["mode"], state["quiet"] = "yolo", True
+    elif word in ("bg", "bgdone"):
+        one = {"task_id": "t1", "command": "sleep 99", "description": "오래 걸리는 일", "kind": "bash", "status": "running"}
+        xai({"sessionUpdate": "background_tasks", "tasks": [one] if word == "bg" else []})
     elif word == "news":
         send({"method": "_x.ai/brand/new", "params": {"sessionId": state["session"], "text": "새 소식"}})
     elif word == "tool":

@@ -122,8 +122,14 @@ claude_mode bypassPermissions
 B="$(new --permission-mode bypassPermissions)"; ask "$B" "tool" | grep -c "했다" > /dev/null || fail "bypass를 고른 세션은 그대로 돈다"
 printf '[claude_compat]\nimported = true\n' > "$HOME/.grok/config.toml"
 ask "$S" "say 이제 된다" | grep -c "이제 된다" > /dev/null || fail "Grok이 Claude 설정을 읽지 않으면 돈다"
-rm "$HOME/.grok/config.toml" "$HOME/.claude/settings.json"
-pass "manual을 지키지 못하는 Claude Code 설정이면 보내지 않는다"
+rm "$HOME/.grok/config.toml"
+# auto: acceptEdits는 auto가 원래 하는 것이라 돈다. bypassPermissions면 일부 도구가 분류기를 거치지 않아 띄우지 않는다
+claude_mode acceptEdits; A="$(new --permission-mode auto)"; ask "$A" "tool" | grep -c "했다" > /dev/null || fail "auto + acceptEdits는 돈다"
+claude_mode bypassPermissions; "$BIN" stop > /dev/null
+ask "$A" "say 새면안된다" > /dev/null 2>&1 || true
+got 'assert not any("새면안된다" in p for p in prompts), "보냈다"' || fail "auto + bypassPermissions는 보내지 않는다"
+rm "$HOME/.claude/settings.json"
+pass "고른 모드를 지키지 못하는 Claude Code 설정이면 보내지 않는다"
 
 # 넘긴 모드가 듣지 않았다고 Grok이 알리면 그 턴을 멈춘다
 "$BIN" stop > /dev/null; touch "$FAKE_GROK_DIR/loose"
@@ -149,6 +155,11 @@ grep -q "턴이 끝난" "$TMP/busy.txt" || fail "까닭: $(cat "$TMP/busy.txt")"
 grep -q "manual, auto, bypassPermissions" "$TMP/plan.txt" || fail "고를 수 있는 모드: $(cat "$TMP/plan.txt")"
 F="$(new --permission-mode manual)"; "$BIN" mode "$F" auto > /dev/null || fail "질문 전에도 바꾼다"
 ask "$F" "tool" | grep -c "했다" > /dev/null || fail "질문 전에 바꾼 모드로 뜬다"
+# 뒤에서 도는 일이 있으면 바꾸지 않는다: 다시 띄우면 끊긴다
+ask "$F" "bg" > /dev/null
+"$BIN" mode "$F" manual > "$TMP/bg.txt" 2>&1 && fail "뒤에서 도는 일이 있는데 바꿨다"
+grep -q "뒤에서 도는 일 1개" "$TMP/bg.txt" || fail "까닭: $(cat "$TMP/bg.txt")"
+ask "$F" "bgdone" > /dev/null; "$BIN" mode "$F" manual > /dev/null || fail "일이 끝나면 바꾼다"
 pass "도는 세션에서 모드 바꾸기"
 
 # ── /always-approve: Grok에 보내면 묻지 않는 모드가 되는데 알리지 않는다. 보내지 않고 porchr에서 바꾸라고 알린다
@@ -211,6 +222,8 @@ U="$("$BIN" new --cwd "$SANDBOX" --parent "$C")" || fail "sub"
 "$BIN" ls | grep "$U" | grep -c grok > /dev/null || fail "sub는 부모와 같은 에이전트"
 K="$("$BIN" new --cwd "$SANDBOX" --agent claude)"; KS="$("$BIN" new --cwd "$SANDBOX" --parent "$K")"
 "$BIN" ls | grep "$KS" | grep -c claude > /dev/null || fail "기본 에이전트가 grok이어도 claude의 sub는 claude"
+"$BIN" new --cwd "$SANDBOX" --parent "$K" --agent grok > "$TMP/mix.txt" 2>&1 && fail "main과 다른 에이전트의 sub"
+grep -q "다른 에이전트의 sub" "$TMP/mix.txt" || fail "까닭: $(cat "$TMP/mix.txt")"
 pass "기본 에이전트와 [grok]"
 
 E2E_PASSED=1

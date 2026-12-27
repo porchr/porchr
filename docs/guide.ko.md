@@ -197,12 +197,12 @@ porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 플러그�
 - **열기:** `porchr new --agent grok`, porchr-ui의 에이전트 고르기 창 (porchr-nvim `<leader>fA`, normal 조작 `Ctrl+X g`). 늘 Grok으로 열려면 설정 `default_agent = "grok"`. sub는 그 main의 에이전트다
 - **로그인:** `porchr login --agent grok`이 `grok login`을 이 터미널에 띄운다. 자격 증명은 porchr가 다루지 않는다
 - **권한 모드:** manual·auto·bypass 셋이다. 처음 실행 답은 에이전트마다 따로이고, 그 에이전트의 세션을 처음 열 때 묻는다 (`porchr setup --agent grok`)
-  - Grok은 띄울 때만 모드를 정한다. 도는 세션에서 바꾸면(Shift+Tab, `porchr mode`) porchr가 쉬는 프로세스를 닫고, 다음 글이 같은 대화를 고른 모드로 잇는다. 턴이 도는 동안은 바꾸지 못한다
+  - Grok은 띄울 때만 모드를 정한다. 도는 세션에서 바꾸면(Shift+Tab, `porchr mode`) porchr가 쉬는 프로세스를 닫고, 다음 글이 같은 대화를 고른 모드로 잇는다. 턴이 도는 동안과 뒤에서 도는 일이 남은 동안은 바꾸지 못한다 (다시 띄우면 그 일이 끊긴다)
   - 고른 모드는 Grok 자기 설정(`~/.grok/config.toml`의 `permission_mode`)을 이긴다
-  - Grok은 Claude Code의 설정 파일도 읽는다. `~/.claude/settings.json`이나 프로젝트의 `.claude`에 `defaultMode`가 `acceptEdits`나 `bypassPermissions`로 있으면 manual이어도 묻지 않고 파일을 고치고, 막을 길이 없다. 그때 porchr는 글을 보내지 않고 알린다: auto나 bypass를 고르거나, 터미널의 grok에서 `/import-claude`를 하면 Grok이 그 설정을 읽지 않는다. `auto`는 porchr가 막는다 (`GROK_AUTO_PERMISSION_MODE=0`)
+  - Grok은 Claude Code의 설정 파일도 읽는다. `~/.claude/settings.json`이나 프로젝트의 `.claude`에 `defaultMode`가 `acceptEdits`나 `bypassPermissions`로 있으면 manual이어도 묻지 않고 파일을 고치고, `bypassPermissions`면 auto에서도 일부 도구(MCP)를 따지지 않고 쓴다. 막을 길이 없어서 그때 porchr는 글을 보내지 않고 알린다: 터미널의 grok에서 `/import-claude`를 하면 Grok이 그 설정을 읽지 않는다. 아니면 그것을 허용하는 모드를 고른다. `defaultMode`가 `auto`인 것은 porchr가 막는다 (`GROK_AUTO_PERMISSION_MODE=0`)
   - `/always-approve`·`/auto-review`(`/auto`)는 Grok에 보내지 않는다: 바뀐 모드를 Grok이 알려 주지 않아 화면이 틀리게 된다
 - **porchr가 grok에 더하는 것:** 인자 `--permission-mode`, porchr 도구 가운데 묻지 않는 것마다 `--allow 'MCPTool(porchr__<도구>)'`, `agent --no-leader stdio`, manual이면 위의 환경 변수. porchr MCP 서버와 안내 글은 claude에 주는 것과 같다. 모두 `agent_launch` 이벤트에 남는다 (`porchr events <세션>`)
-- **못 하는 것:** fork, 되감기, 밖에서 만든 Grok 세션 이어받기, 구독 사용률. 거절하며 쓴 말은 Grok에 가지 않는다 (화면이 그렇게 알린다: 다음 글로 보낸다)
+- **못 하는 것:** main과 다른 에이전트의 sub, fork, 되감기, 밖에서 만든 Grok 세션 이어받기, 구독 사용률. 거절하며 쓴 말은 Grok에 가지 않는다 (화면이 그렇게 알린다: 다음 글로 보낸다)
 
 아래 "porchr가 claude에 더하는 것"부터는 Claude Code 세션 이야기다.
 

@@ -3,8 +3,9 @@
 //! **권한 모드는 띄울 때의 인자로만 정한다.** ACP로 바꾸는 길도, 지금 모드를 묻는 길도 없다 (`session/new` 답에 `modes`가 없다).
 //! - `--permission-mode`는 `~/.grok/config.toml`의 `permission_mode`를 이긴다
 //! - Grok은 Claude Code의 설정 파일도 읽는다. `defaultMode: "auto"`면 `default`로 띄워도 분류기가 대신 허용한다: manual이면 auto를 끄는
-//!   환경 변수([`AUTO_OFF`])를 같이 넘긴다. `acceptEdits`·`bypassPermissions`는 편집을 허용하는 규칙이 되고 끄는 인자가 없다: manual로는
-//!   띄우지 않고 알린다 ([`loosened_by`])
+//!   환경 변수([`AUTO_OFF`])를 같이 넘긴다. `acceptEdits`·`bypassPermissions`는 허용 규칙이 되고 끄는 인자가 없다: 고른 모드를 지키지
+//!   못하는 것이면 띄우지 않고 알린다 ([`beaten_by`]). `acceptEdits`는 manual에서 편집을 묻지 않게 하고, `bypassPermissions`는 auto에서도
+//!   MCP 도구가 분류기를 거치지 않게 한다 (편집은 auto가 원래 묻지 않고, 셸 명령은 그래도 분류기를 거친다)
 //! - 세션 안에서 친 `/always-approve`는 정말 묻지 않게 하는데 알림(`_x.ai/sessions/changed`의 `yolo`)은 그대로다: 머리줄이 거짓이 되므로
 //!   보내지 않는다. porchr의 모드 바꾸기가 다시 띄운다
 //! - 공유 leader에 붙으면 인자가 닿지 않는다: 늘 `--no-leader`
@@ -13,6 +14,7 @@
 //! 묻지 않는 porchr 도구는 `--allow 'MCPTool(<서버>__<도구>)'`로 넘긴다
 
 use crate::{Flavor, SubAgent};
+use porchr_proto::BackgroundTask;
 use anyhow::Result;
 use porchr_core::adapter::SpawnSpec;
 use porchr_core::child::ChildEnv;
@@ -112,14 +114,16 @@ impl Flavor for Grok {
     }
 
     fn check_launch(&self, spec: &SpawnSpec, env: &ChildEnv) -> Result<()> {
-        if spec.permission_mode.as_deref() != Some("manual") {
+        let Some(mode) = spec.permission_mode.as_deref() else { return Ok(()) };
+        let (beaten, others) = beaten_by(mode);
+        if beaten.is_empty() {
             return Ok(());
         }
         let var = |name: &str| env.vars.iter().find(|(k, _)| k == name).map(|(_, v)| PathBuf::from(v)).filter(|p| !p.as_os_str().is_empty());
         let home = var("HOME").unwrap_or_default();
         let grok_home = var("GROK_HOME").unwrap_or_else(|| home.join(".grok"));
-        match loosened_by(&home, &grok_home, &spec.cwd, &MANAGED.map(PathBuf::from)) {
-            Some((path, mode)) => anyhow::bail!(t!("grok.loosened", path = path.display(), mode = mode).into_owned()),
+        match claude_default(&home, &grok_home, &spec.cwd, &MANAGED.map(PathBuf::from), beaten) {
+            Some((path, found)) => anyhow::bail!(t!("grok.loosened", path = path.display(), found = found, mode = mode, others = others).into_owned()),
             None => Ok(()),
         }
     }
@@ -151,6 +155,27 @@ impl Flavor for Grok {
         Some(SubAgent { session: u["child_session_id"].as_str()?.into(), title: u["description"].as_str().map(String::from) })
     }
 
+    fn background_tasks(&self, method: &str, params: &Value, session: &str) -> Option<Vec<BackgroundTask>> {
+        let u = &params["update"];
+        if method != "_x.ai/session_notification" || u["sessionUpdate"] != "background_tasks" || params["sessionId"] != session {
+            return None;
+        }
+        let text = |v: &Value| v.as_str().map(String::from);
+        let one = |t: &Value| {
+            Some(BackgroundTask {
+                task_id: text(&t["task_id"])?,
+                task_type: text(&t["kind"]).unwrap_or_default(),
+                description: text(&t["description"]).or_else(|| text(&t["command"])),
+                subagent_type: text(&t["subagent_type"]),
+                parent_task_id: None,
+                tool_call_id: None,
+                progress: None,
+            })
+        };
+        let running = |t: &&Value| t["status"].as_str().is_none_or(|s| s == "running");
+        Some(u["tasks"].as_array()?.iter().filter(running).filter_map(one).collect())
+    }
+
     /// 진행 신호만 적는다: 여기 없는 것은 대화에 보인다 (재시도 등)
     fn is_signal(&self, method: &str, params: &Value) -> bool {
         const METHODS: [&str; 11] = [
@@ -166,7 +191,7 @@ impl Flavor for Grok {
             "_x.ai/mcp/server_status",
             "_x.ai/mcp_initialized",
         ];
-        const UPDATES: [&str; 13] = [
+        const UPDATES: [&str; 14] = [
             "hook_run_started",
             "hook_execution",
             "tool_call_delta_chunk",
@@ -178,6 +203,7 @@ impl Flavor for Grok {
             "session_summary_generated",
             "last_turn_summary",
             "background_tasks",
+            "task_backgrounded",
             "subagent_spawned",
             "subagent_finished",
         ];
@@ -251,22 +277,36 @@ impl Flavor for Grok {
     }
 }
 
-/// Grok이 같이 읽는 Claude Code 설정 가운데 manual로 띄워도 편집을 묻지 않게 하는 것: 그 파일과 모드. 회사 관리 설정, 홈의 `.claude`,
+/// 고른 모드를 이기는 Claude Code의 `defaultMode`와, 그때 고를 수 있는 다른 모드
+fn beaten_by(mode: &str) -> (&'static [&'static str], &'static str) {
+    match mode {
+        "manual" => (&["acceptEdits", "bypassPermissions"], "auto (acceptEdits), bypassPermissions"),
+        "auto" => (&["bypassPermissions"], "bypassPermissions"),
+        _ => (&[], ""),
+    }
+}
+
+/// Grok이 같이 읽는 Claude Code 설정에서 `defaultMode`가 `modes` 가운데 하나인 것: 그 파일과 모드. 회사 관리 설정, 홈의 `.claude`,
 /// 세션 폴더부터 저장소 맨 위까지의 `.claude`를 본다. 사용자가 Grok에서 `/import-claude`를 했으면(`[claude_compat] imported`) 홈과 프로젝트의
-/// 것은 읽지 않는다. 여럿이 서로 다르면 어느 것이 이기는지는 폴더 신뢰에도 달려 있어, 하나라도 있으면 있는 것으로 본다
-fn loosened_by(home: &Path, grok_home: &Path, cwd: &Path, managed: &[PathBuf]) -> Option<(PathBuf, String)> {
+/// 것은 읽지 않는다. 여럿이 서로 다르면 어느 것이 이기는지는 폴더 신뢰에도 달려 있어, 하나라도 있으면 있는 것으로 본다. 폴더는 적힌 경로와
+/// 실제 경로 둘 다 본다 (symlink로 연 세션)
+fn claude_default(home: &Path, grok_home: &Path, cwd: &Path, managed: &[PathBuf], modes: &[&str]) -> Option<(PathBuf, String)> {
     let mut files = managed.to_vec();
     let imported = std::fs::read_to_string(grok_home.join("config.toml")).ok().and_then(|t| t.parse::<toml::Table>().ok());
     if imported.and_then(|t| t.get("claude_compat")?.get("imported")?.as_bool()) != Some(true) {
-        let repo = cwd.ancestors().position(|d| d.join(".git").exists()).unwrap_or(0);
-        for dir in std::iter::once(home).chain(cwd.ancestors().take(repo + 1)) {
+        let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        let up = |cwd: &Path| {
+            let repo = cwd.ancestors().position(|d| d.join(".git").exists()).unwrap_or(0);
+            cwd.ancestors().take(repo + 1).map(PathBuf::from).collect::<Vec<_>>()
+        };
+        for dir in std::iter::once(home.to_path_buf()).chain(up(cwd)).chain(up(&real)) {
             files.extend(["settings.json", "settings.local.json"].map(|f| dir.join(".claude").join(f)));
         }
     }
     files.into_iter().find_map(|path| {
         let v: Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
         let mode = v["permissions"]["defaultMode"].as_str().or_else(|| v["defaultMode"].as_str())?;
-        matches!(mode, "acceptEdits" | "bypassPermissions").then(|| (path, mode.to_string()))
+        modes.contains(&mode).then(|| (path, mode.to_string()))
     })
 }
 
@@ -309,6 +349,16 @@ mod tests {
     }
 
     #[test]
+    fn running_background_work_of_this_conversation() {
+        let p = json!({"sessionId": "s", "update": {"sessionUpdate": "background_tasks", "tasks": [
+            {"task_id": "t1", "command": "sleep 9", "description": "기다린다", "kind": "bash", "status": "running"},
+            {"task_id": "t2", "command": "true", "kind": "bash", "status": "completed"}]}});
+        let got = grok().background_tasks("_x.ai/session_notification", &p, "s").unwrap();
+        assert_eq!(got.iter().map(|t| (t.task_id.as_str(), t.task_type.as_str(), t.description.as_deref())).collect::<Vec<_>>(), [("t1", "bash", Some("기다린다"))]);
+        assert!(grok().background_tasks("_x.ai/session_notification", &p, "다른 대화").is_none());
+    }
+
+    #[test]
     fn only_known_progress_is_hidden() {
         let note = |u: Value| json!({"sessionId": "s", "update": u});
         let g = grok();
@@ -329,15 +379,23 @@ mod tests {
             std::fs::create_dir_all(d).unwrap();
         }
         let set = |p: PathBuf, mode: &str| std::fs::write(p, json!({"permissions": {"defaultMode": mode}}).to_string()).unwrap();
-        let found = |managed: &[PathBuf]| loosened_by(&home, &grok_home, &deep, managed).map(|(p, m)| (p.strip_prefix(&dir).unwrap().to_path_buf(), m));
+        let manual = beaten_by("manual").0;
+        let found = |managed: &[PathBuf]| claude_default(&home, &grok_home, &deep, managed, manual).map(|(p, m)| (p.strip_prefix(&dir).unwrap().to_path_buf(), m));
         assert_eq!(found(&[]), None);
         set(home.join(".claude/settings.json"), "auto");
         set(dir.join(".claude/settings.json"), "acceptEdits");
         assert_eq!(found(&[]), None, "auto는 환경 변수가 막고, 저장소 밖의 것은 읽지 않는다");
         set(repo.join(".claude/settings.local.json"), "bypassPermissions");
         assert_eq!(found(&[]), Some(("repo/.claude/settings.local.json".into(), "bypassPermissions".into())), "저장소 맨 위까지");
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&deep, &link).unwrap();
+        assert!(claude_default(&home, &grok_home, &link, &[], manual).is_some(), "symlink로 연 폴더도 실제 저장소를 본다");
+        assert!(claude_default(&home, &grok_home, &deep, &[], beaten_by("auto").0).is_some(), "bypassPermissions는 auto도 이긴다");
+        assert!(beaten_by("bypassPermissions").0.is_empty());
+        std::fs::remove_file(repo.join(".claude/settings.local.json")).unwrap();
         set(home.join(".claude/settings.json"), "acceptEdits");
         assert_eq!(found(&[]).unwrap().1, "acceptEdits", "홈의 것");
+        assert!(claude_default(&home, &grok_home, &deep, &[], beaten_by("auto").0).is_none(), "auto는 원래 편집을 묻지 않는다");
         std::fs::write(grok_home.join("config.toml"), "[claude_compat]\nimported = true\n").unwrap();
         assert_eq!(found(&[]), None, "Grok이 더는 읽지 않는다");
         set(dir.join("managed.json"), "acceptEdits");

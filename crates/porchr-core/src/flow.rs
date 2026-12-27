@@ -86,7 +86,9 @@ pub struct HandoffRec {
     /// 다음 단계가 할 일 (흐름 틀의 desc)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_desc: Option<String>,
-    /// 넘기는 쪽이 고른 다음 단계의 모델·effort (고르지 않은 칸은 없다)
+    /// 넘기는 쪽이 고른 다음 단계의 에이전트·모델·effort (고르지 않은 칸은 없다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,7 +102,7 @@ pub struct HandoffRec {
 
 impl HandoffRec {
     pub fn pick(&self) -> crate::spec::Pick {
-        crate::spec::Pick { model: self.next_model.clone(), effort: self.next_effort.clone() }
+        crate::spec::Pick { agent: self.next_agent.clone(), model: self.next_model.clone(), effort: self.next_effort.clone() }
     }
 }
 

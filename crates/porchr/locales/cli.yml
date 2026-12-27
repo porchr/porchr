@@ -115,6 +115,9 @@ help.handoff.last:
 help.handoff.next:
   en: "Name of the next step (default: the next one in your flow steps, [flow] steps; without them \"Step N\")"
   ko: "다음 단계 이름 (없으면 흐름 틀([flow] steps)에서 다음, 틀이 없으면 \"Step N\")"
+help.handoff.next_agent:
+  en: "Agent that runs the next step (default: this step's agent). It runs with the stricter of this step's permission mode and your mode for that agent"
+  ko: "다음 단계를 돌릴 에이전트 (없으면 이 단계의 에이전트). 이 단계의 권한 모드와 그 에이전트에 정해 둔 모드 가운데 더 엄한 쪽으로 뜬다"
 help.handoff.step:
   en: "Name of this step, only when the session is not in a flow yet (default: the first of your flow steps, without them \"Step 1\")"
   ko: "이 세션이 아직 흐름에 없을 때 이 단계의 이름 (없으면 흐름 틀의 첫 단계, 틀이 없으면 \"Step 1\")"
@@ -325,6 +328,9 @@ help.mcp.canvas:
 help.mcp.canvas_keep:
   en: "canvases to keep up to date, as JSON [{\"name\", \"desc\"}] ([canvas] keep, main sessions only)"
   ko: "늘 고쳐 둘 캔버스, JSON [{\"name\", \"desc\"}] ([canvas] keep, main 세션만)"
+help.mcp.agents:
+  en: "Agents this session may pick for a sub session or the next flow step (comma separated)"
+  ko: "이 세션이 sub나 흐름의 다음 단계에 고를 수 있는 에이전트 (쉼표로)"
 help.login:
   en: "Run the agent CLI's login in this terminal (Claude Code: `claude auth login`, Grok: `grok login`; `/login` doesn't work inside porchr). The arguments after it go to that command as they are (`--email`, `--sso`, `--console`, see `claude auth login --help`). It uses this terminal's environment with the same rule as the claude the core starts (for Claude Code, CLAUDE*, ANTHROPIC*, HERDR_*, ORCA_*, TMUX and TMUX_PANE are left out unless [claude] pass_env names them; for Grok, XAI_* and GROK_* except GROK_HOME), so with the environment the core was started with, the login lands where porchr's claude reads it. The exit code is that command's (if it ends by a signal, so does this command). When it succeeds and the core is running, the core checks the login again and gets the model list. It doesn't start the core"
   ko: "에이전트 CLI의 로그인을 이 터미널에서 돌린다 (Claude Code: `claude auth login`, Grok: `grok login`. porchr 안의 `/login`은 되지 않는다). 뒤의 인자는 그 명령에 그대로 넘긴다 (`--email`, `--sso`, `--console`, `claude auth login --help`). 이 터미널의 환경에 코어가 claude를 띄울 때와 같은 규칙을 쓴다 (Claude Code는 CLAUDE*·ANTHROPIC*·HERDR_*·ORCA_*·TMUX·TMUX_PANE을 [claude] pass_env에 적지 않으면 뺀다. Grok은 GROK_HOME을 뺀 XAI_*·GROK_*도): 코어를 띄운 환경과 같으면 porchr의 claude가 읽는 자리에 로그인한다. 종료 코드는 그 명령의 것이다 (신호로 끝나면 이 명령도 같은 신호로 끝난다). 성공하면 코어가 떠 있을 때 코어가 로그인을 다시 보고 모델 목록을 받는다. 코어는 띄우지 않는다"
@@ -818,6 +824,9 @@ text.permission_request:
 text.sent_to_agent:
   en: "→ sent to the agent: %{text}"
   ko: "→ 에이전트에 보낸 글: %{text}"
+text.sent_after_turn:
+  en: "(what you wrote goes as the next message after this turn)"
+  ko: "(쓴 말은 이 턴이 끝나면 다음 글로 간다)"
 text.permission_resolved:
   en: "[permission] %{decision} (%{by}) %{message}%{sent}"
   ko: "[권한] %{decision} (%{by}) %{message}%{sent}"
@@ -1121,6 +1130,9 @@ text.setup.origin.agent:
 text.setup.origin.agent_pick:
   en: "picked by the agent"
   ko: "에이전트가 고름"
+text.setup.origin.stricter:
+  en: "the stricter one: another agent's session started this one"
+  ko: "더 엄한 쪽: 다른 에이전트의 세션이 띄웠다"
 text.setup.origin.unknown:
   en: "unknown source"
   ko: "모르는 곳"

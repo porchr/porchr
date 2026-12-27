@@ -102,6 +102,9 @@ pub enum ValueOrigin {
     Agent,
     /// 이 세션을 띄운 에이전트가 고른 모델·effort: main이 sub를 띄우며(`session.spawn`), 앞 흐름 단계가 넘기며(`flow.handoff`)
     AgentPick,
+    /// 다른 에이전트의 세션이 띄운 sub·흐름 단계의 권한 모드: 부모(앞 단계)의 모드와 사용자가 이 에이전트에 정해 둔 모드 가운데 더 엄한 쪽으로
+    /// 맞췄고 그것이 정해 둔 모드가 아니다 (부모가 더 엄하다, 정해 둔 것이 없어 manual)
+    Stricter,
     /// 받는 쪽만 쓴다: 이 버전이 모르는 값
     #[serde(other)]
     Unknown,
@@ -115,6 +118,7 @@ impl ValueOrigin {
             Self::Setup => "setup",
             Self::Agent => "agent",
             Self::AgentPick => "agent_pick",
+            Self::Stricter => "stricter",
             Self::Unknown => "unknown",
         }
     }

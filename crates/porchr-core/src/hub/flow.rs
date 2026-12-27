@@ -12,6 +12,7 @@
 
 use super::Hub;
 use crate::adapter::Pending;
+use crate::domain::sub::Choice;
 use crate::fault::{Cause, Fault, Kind};
 use crate::flow::{self, Flow, HandoffRec, StepRec};
 use crate::inbox::{HandoffNote, Letter};
@@ -174,7 +175,7 @@ impl Hub {
 
     /// `flow.handoff`: 이 단계(`s`, main)의 보고를 쓰고 넘기기를 건다. `agent`: 에이전트가 넘긴다 (문이 켜져 있으면
     /// 사용자에게 묻는다: 그 턴 안이어야 한다). 사용자가 넘기거나 문이 꺼져 있으면 바로 승인이고, 턴 밖이면 바로 다음 단계를 띄운다.
-    /// `pick`: 다음 단계의 모델·effort (에이전트가 고른 것은 그 단계에만). `launch_id`: porchr MCP 서버가 준 실행 id (띄울 때 문이 켜져 있었으면 지금 꺼져 있어도 묻는다)
+    /// `pick`: 다음 단계의 에이전트(없으면 이 단계의 것)와 모델·effort (에이전트가 고른 모델·effort는 그 단계에만). `launch_id`: porchr MCP 서버가 준 실행 id (띄울 때 문이 켜져 있었으면 지금 꺼져 있어도 묻는다)
     #[allow(clippy::too_many_arguments)]
     pub fn flow_handoff(
         &self,
@@ -182,7 +183,7 @@ impl Hub {
         report: String,
         next: Option<&str>,
         step: Option<&str>,
-        pick: crate::spec::Pick,
+        mut pick: crate::spec::Pick,
         agent: bool,
         launch_id: Option<&str>,
         user: &crate::adapter::Author,
@@ -200,15 +201,18 @@ impl Hub {
         }
         if !pick.is_empty() {
             // 띄울 때가 아니라 지금 본다: 넘기는 쪽이 고쳐서 다시 부를 수 있게
-            Self::check_spec(self.adapter(&s.agent)?.as_ref(), pick.model.as_deref(), pick.effort.as_deref())?;
+            let adapter = self.picked_agent(pick.agent.as_deref().unwrap_or(&s.agent), &s.agent)?;
+            let name = adapter.name();
+            pick.agent = pick.agent.map(|_| name.to_string());
+            Self::check_spec(adapter.as_ref(), pick.model.as_deref(), pick.effort.as_deref())?;
             if agent {
-                self.check_known_model(&s.agent, pick.model.as_deref())?;
+                self.check_known_model(name, pick.model.as_deref())?;
             }
             // 모델을 고르지 않았으면 다음 단계가 쓸 모델로 (설정 파일의 흐름 단계 값까지)
-            let model = pick.model.clone().or_else(|| self.step_defaults(s).1.model().map(String::from));
+            let model = pick.model.clone().or_else(|| self.step_defaults(s, name).1.model().map(String::from));
             match agent {
-                true => self.check_pick_effort(&s.agent, model.as_deref(), pick.effort.as_deref())?,
-                false => self.check_effort_for_model(&s.agent, model.as_deref(), pick.effort.as_deref())?,
+                true => self.check_pick_effort(name, model.as_deref(), pick.effort.as_deref())?,
+                false => self.check_effort_for_model(name, model.as_deref(), pick.effort.as_deref())?,
             }
         }
         let cfg = self.config()?.flow;
@@ -296,6 +300,7 @@ impl Hub {
                 approved_ts: (!gated).then_some(now),
                 next_step,
                 next_desc,
+                next_agent: pick.agent.clone(),
                 next_model: pick.model.clone(),
                 next_effort: pick.effort.clone(),
                 edited: false,
@@ -408,6 +413,7 @@ impl Hub {
             // 고쳐서 승인한 글은 보고 파일과 다음 단계의 첫 글에 남는다
             message: if allow { None } else { p.message },
             sent_message: None,
+            sent_after_turn: false,
         }));
         s.resume_if_no_pending();
         if allow && !s.state().in_turn() {
@@ -426,6 +432,7 @@ impl Hub {
             by: "core".into(),
             message: Some(why.clone()),
             sent_message: None,
+            sent_after_turn: false,
         }));
         s.resume_if_no_pending();
         Fault::recorded(code::FLOW_NOT_FOUND, "gate_closed", why)
@@ -529,6 +536,8 @@ impl Hub {
         });
         match found {
             Some((id, HandoffState::Awaiting)) => self.drop_handoff(&id, HandoffStatus::Withdrawn, None),
+            // 거절하며 쓴 말이 이 단계를 잇는다: 그 말로 연 턴이 끝난 뒤에 띄운다 (두 단계가 같은 폴더에서 같이 일하지 않게)
+            Some((_, HandoffState::Approved)) if s.with_inbox(|ib| ib.rejection().is_some()) => {}
             Some((_, HandoffState::Approved)) => self.start_next(s),
             _ => {}
         }
@@ -547,6 +556,8 @@ impl Hub {
         });
         for (id, state, sid) in todo {
             match (state, self.get_session(&sid)) {
+                // 거절하며 쓴 말이 기다리면 곧 그 말로 턴이 열린다: 그 턴이 끝나면 띄운다
+                (HandoffState::Approved, Some(s)) if s.with_inbox(|ib| ib.rejection().is_some()) => {}
                 (HandoffState::Approved, Some(s)) => self.start_next(&s),
                 _ => self.drop_handoff(&id, HandoffStatus::Withdrawn, None),
             }
@@ -766,8 +777,9 @@ impl Hub {
         Start::Started(next)
     }
 
-    /// 다음 단계가 설정 파일과 앞 단계에서 받을 것 (고른 값을 보기 전): 설정 파일이 주는 권한 모드, 모델·effort. 지금 설정 파일을 읽는다
-    fn step_defaults(&self, prev: &Session) -> (Option<String>, crate::spec::SpecFields) {
+    /// 다음 단계가 설정 파일과 앞 단계에서 받을 것 (고른 값을 보기 전): 설정 파일이 주는 권한 모드, 모델·effort. 지금 설정 파일을 읽는다.
+    /// `agent`: 다음 단계의 에이전트. 앞 단계와 다르면 앞 단계의 모델·effort는 물려받지 않는다
+    fn step_defaults(&self, prev: &Session, agent: &str) -> (Option<String>, crate::spec::SpecFields) {
         let rules = match crate::config::load(&self.paths.config) {
             Ok(c) => crate::spec::Rules::of(&c),
             Err(e) => {
@@ -775,11 +787,11 @@ impl Hub {
                 Default::default()
             }
         };
-        let inherited = prev.next_step_spec();
-        let mut step_rule = rules.conditional(&prev.agent, prev.real_cwd(), crate::config::SessionKind::Flow);
+        let inherited = if prev.agent == agent { prev.next_step_spec() } else { Default::default() };
+        let mut step_rule = rules.conditional(agent, prev.real_cwd(), crate::config::SessionKind::Flow);
         // 쓸 수 없는 값(그 에이전트가 받지 않는 모드·effort, 빈 모델, 그 모델이 받지 않는 effort)은 버리고 앞 단계의 값으로: 단계는 만들 때 정해
         // 설정을 고쳐도 풀리지 않고, 그 값으로는 띄우지 못한다 (코어 기록에 남긴다)
-        if let Ok(a) = self.adapter(&prev.agent) {
+        if let Ok(a) = self.adapter(agent) {
             let drop = |field: &str, value: &str, why: String| plog!("{}", t!("flow.step_value_dropped", field = field, value = value, why = why));
             if let Some(m) = step_rule.permission_mode.clone() {
                 if let Err(e) = Self::check_mode(a.as_ref(), &m) {
@@ -795,37 +807,66 @@ impl Hub {
             }
             if let Some(effort) = step_rule.effort.clone() {
                 let model = step_rule.model.clone().or_else(|| inherited.model().map(String::from));
-                let checked = Self::check_spec(a.as_ref(), None, Some(&effort)).and_then(|_| self.check_effort_for_model(&prev.agent, model.as_deref(), Some(&effort)));
+                let checked = Self::check_spec(a.as_ref(), None, Some(&effort)).and_then(|_| self.check_effort_for_model(agent, model.as_deref(), Some(&effort)));
                 if let Err(e) = checked {
                     drop("effort", &effort, e.record_text());
                     step_rule.effort = None;
                 }
             }
         }
-        let mut spec = crate::spec::SpecFields::default().with_defaults(&step_rule).inherit(&inherited).with_defaults(&rules.base(&prev.agent));
+        let mut spec = crate::spec::SpecFields::default().with_defaults(&step_rule).inherit(&inherited).with_defaults(&rules.base(agent));
         // 앞 단계에만 고른 값을 칸마다 되돌렸다: 그 단계에서 사용자가 바꾼 모델이 되돌린 effort를 받지 않으면 넘기지 않는다
-        if prev.unpicked_spec().is_some() && self.check_pick_effort(&prev.agent, spec.model(), spec.effort()).is_err() {
+        if prev.unpicked_spec().is_some() && self.check_pick_effort(agent, spec.model(), spec.effort()).is_err() {
             spec.effort = None;
         }
         (step_rule.permission_mode, spec)
     }
 
-    /// 다음 단계 세션 (목록에는 아직 넣지 않는다): 같은 에이전트·폴더, 새 맥락 (부모 없음). 권한 모드·agent spec은 칸마다 설정 파일의 흐름
+    /// 앞 단계의 모드의 갈래: 정한 모드와 지금 도는 모드 가운데 더 엄한 쪽이다. 같은 에이전트의 다음 단계처럼 앞 단계에서 느슨하게 바꾼 것은 잇지
+    /// 않고, 엄하게 바꾼 것보다 느슨해지지도 않는다. 읽지 못하면 manual
+    fn step_starter_choice(&self, prev: &Session) -> Choice {
+        let now = self.choice_in_effect(prev).unwrap_or(Choice::Manual);
+        let chosen = prev.permission_mode().0.map(|m| self.adapter(&prev.agent).ok().and_then(|a| Self::choice_of(a.as_ref(), &m)).unwrap_or(Choice::Manual));
+        now.min(chosen.unwrap_or(now))
+    }
+
+    /// 앞 단계와 다른 에이전트로 뜨는 단계의 권한 모드 ([`Hub::mode_across`]). 설정 파일·답을 읽지 못하면 manual (단계는 만들 때 정한다)
+    fn step_mode_across(&self, prev: &Session, adapter: &dyn crate::adapter::AgentAdapter) -> anyhow::Result<porchr_proto::EffectiveMode> {
+        let from = self.step_starter_choice(prev);
+        let mode = self.config().and_then(|c| self.mode_across(adapter, &crate::spec::Rules::of(&c), prev.real_cwd(), crate::config::SessionKind::Flow, from));
+        mode.or_else(|e| {
+            plog!("{}", t!("flow.step_config_unreadable", error = e.record_text()));
+            let manual = adapter.setup_choices().into_iter().find(|c| c.choice == Choice::Manual.name()).map(|c| c.mode);
+            let mode = manual.ok_or_else(|| anyhow::anyhow!(e.record_text().to_string()))?;
+            Ok(porchr_proto::EffectiveMode { mode, origin: porchr_proto::ValueOrigin::Stricter })
+        })
+    }
+
+    /// 다음 단계 세션 (목록에는 아직 넣지 않는다): 고른 에이전트(없으면 앞 단계의 것), 같은 폴더, 새 맥락 (부모 없음). 권한 모드·agent spec은 칸마다 설정 파일의 흐름
     /// 단계·그 폴더 `[[defaults]]` → 앞 단계의 값과 그 출처 → 설정 파일의 조건 없는 값 (만들 때 정한다). 설정 파일을 읽지 못하면 앞 단계의 값
     /// `pick`: 넘기며 고른 모델·effort (다른 값보다 먼저). 에이전트가 골랐으면(`by_agent`) 이 단계에만: 고르지 않았으면 썼을 spec을 같이
     /// 남겨 다음 단계가 물려받게 한다
     fn new_step_session(&self, prev: &Arc<Session>, id: &str, pick: &crate::spec::Pick, by_agent: bool) -> anyhow::Result<Arc<Session>> {
         let dir = self.paths.sessions_dir().join(id);
-        let (step_mode, unpicked) = self.step_defaults(prev);
+        let adapter = self.adapter(pick.agent.as_deref().unwrap_or(&prev.agent)).map_err(|e| anyhow::anyhow!(e.record_text().to_string()))?;
+        let agent = adapter.name();
+        let (step_mode, unpicked) = self.step_defaults(prev, agent);
         let (permission_mode, permission_origin) = match &step_mode {
-            Some(m) => (Some(m.clone()), Some(porchr_proto::ValueOrigin::Config)),
+            _ if agent != prev.agent => {
+                let m = self.step_mode_across(prev, adapter.as_ref())?;
+                (Some(m.mode), Some(m.origin))
+            }
+            Some(m) => {
+                let m = Self::rule_from(prev, adapter.as_ref(), m.clone(), || Ok(self.step_starter_choice(prev))).map_err(|e| anyhow::anyhow!(e.record_text().to_string()))?;
+                (Some(m.mode), Some(m.origin))
+            }
             None => prev.permission_mode(),
         };
         let mut meta = SessionMeta {
             deleting: false,
             format: SESSION_FORMAT,
             session_id: id.to_string(),
-            agent: prev.agent.clone(),
+            agent: agent.to_string(),
             cwd: prev.cwd.clone(),
             created_ts: crate::now_ms(),
             started: false,
@@ -865,11 +906,12 @@ impl Hub {
             cleared_to: vec![],
             parent_session_id: None,
             spawned_by: None,
+            permission_capped: agent != prev.agent || prev.permission_capped(),
         };
         // 앞 단계의 agent spec을 물려받는다 (만들 때 정한다: 그 뒤 앞 단계를 바꿔도 그대로). 설정 파일의 흐름 단계·그 폴더 값이 먼저
         let origin = if by_agent { porchr_proto::ValueOrigin::AgentPick } else { porchr_proto::ValueOrigin::Session };
         let mut spec = crate::spec::SpecFields::picked(pick, origin).inherit(&unpicked);
-        self.fit_effort_to_pick(&prev.agent, pick, &mut spec);
+        self.fit_effort_to_pick(agent, pick, &mut spec);
         spec.write(&mut meta);
         meta.unpicked_spec = (by_agent && !pick.is_empty()).then(|| unpicked.to_spec());
         meta.spec_decided = Some(true);
@@ -1019,7 +1061,7 @@ mod tests {
     fn a_picked_model_lasts_one_step() {
         use porchr_proto::ValueOrigin::{AgentPick, Config, Session as Opt};
         let (paths, cwd, _, hub) = setup("");
-        let pick = |m: &str| crate::spec::Pick { model: Some(m.into()), effort: None };
+        let pick = |m: &str| crate::spec::Pick { model: Some(m.into()), ..Default::default() };
         let next = |prev: &Arc<Session>, p: &crate::spec::Pick, by_agent: bool| hub.new_step_session(prev, &uuid::Uuid::new_v4().to_string(), p, by_agent).unwrap();
         let model = |s: &Session| store::read_meta(s.dir()).map(|m| (m.model.unwrap_or_default(), m.model_origin)).unwrap();
         let a = hub.create_with_spec("claude", cwd.to_str().unwrap(), Some("auto".into()), Some("opus".into()), None, None).unwrap();
@@ -1039,7 +1081,7 @@ mod tests {
         let e = next(&a, &pick("haiku"), true);
         assert_eq!(model(&e), ("haiku".into(), Some(AgentPick)), "설정 파일의 흐름 단계 값보다 먼저");
         assert_eq!(model(&next(&e, &Default::default(), true)), ("sonnet".into(), Some(Config)));
-        assert_eq!(hub.step_defaults(&a).1.model(), Some("sonnet"), "고른 effort는 다음 단계가 쓸 모델과 맞댄다");
+        assert_eq!(hub.step_defaults(&a, "claude").1.model(), Some("sonnet"), "고른 effort는 다음 단계가 쓸 모델과 맞댄다");
 
         let known = porchr_proto::AgentModel { value: "opus".into(), display_name: None, description: None, resolved_model: None, supports_effort: None, effort_levels: vec![] };
         hub.models.put("claude", &[known]);
@@ -1312,7 +1354,7 @@ mod tests {
         assert_eq!(a.state(), porchr_proto::SessionState::Running);
         // 턴 밖에서는 넣지 않는다
         let idle = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
-        assert!(!idle.add_turn_request(flow::gate_request(&Flow::new(&paths.state, cwd.clone(), 1), &StepRec { index: 1, name: "x".into(), session_id: idle.id.clone(), started_ts: 1, earlier_sessions: vec![], report: None, handoff: None }, &HandoffRec { id: "h".into(), state: HandoffState::Awaiting, by: HandoffBy::Agent, client: None, gated: true, requested_ts: 1, approved_ts: None, next_step: "y".into(), next_desc: None, next_model: None, next_effort: None, edited: false, next_session_id: None }, "r", 2)));
+        assert!(!idle.add_turn_request(flow::gate_request(&Flow::new(&paths.state, cwd.clone(), 1), &StepRec { index: 1, name: "x".into(), session_id: idle.id.clone(), started_ts: 1, earlier_sessions: vec![], report: None, handoff: None }, &HandoffRec { id: "h".into(), state: HandoffState::Awaiting, by: HandoffBy::Agent, client: None, gated: true, requested_ts: 1, approved_ts: None, next_step: "y".into(), next_desc: None, next_agent: None, next_model: None, next_effort: None, edited: false, next_session_id: None }, "r", 2)));
         assert!(idle.info().pending_permissions.is_empty() && idle.state() == porchr_proto::SessionState::Idle);
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }

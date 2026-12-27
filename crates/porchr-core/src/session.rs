@@ -45,6 +45,15 @@ pub enum SessionChange {
     Pinned(porchr_proto::rpc::PinnedResult),
 }
 
+/// 아직 모드를 정하지 않은 sub가 부모 때문에 뜰 모드
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ParentMode {
+    /// 부모와 같은 에이전트: 자기 폴더·종류의 설정 파일 값이 없으면 부모의 모드 (None = 넘기지 않는다)
+    Follow(Option<porchr_proto::EffectiveMode>),
+    /// 다른 에이전트(이거나 다른 에이전트의 세션에서 이어진 부모): 자기 설정까지 보고 더 엄한 쪽으로 맞춘 모드
+    Across(porchr_proto::EffectiveMode),
+}
+
 pub struct Session {
     pub id: String,
     pub agent: String,
@@ -74,8 +83,8 @@ pub struct Session {
     /// 설정 파일의 조건 없는 값·처음 실행 답으로 정할 권한 모드 (모든 세션이 같이 본다, 띄우기 전 `SessionInfo.launchPermissionMode`)
     launch_modes: crate::setup::LaunchModes,
     /// 아직 모드를 정하지 않은 sub가 띄울 때 따를 부모의 모드 (코어가 맞춘다: `Hub::refresh_sub_launch_modes`, 부모도 아직이면 부모가 처음 뜨면
-    /// 넘길 모드). 바깥 None = 부모를 모른다: 설정 파일·처음 실행 답으로. 안쪽 None = 넘기지 않는다
-    parent_launch_mode: Mutex<Option<Option<porchr_proto::EffectiveMode>>>,
+    /// 넘길 모드). None = 부모를 모른다: 설정 파일·처음 실행 답으로
+    parent_launch_mode: Mutex<Option<ParentMode>>,
     /// 에이전트가 알린 모델 목록 기억 (모든 세션이 같이 쓴다, spec.rs)
     models: Arc<crate::spec::ModelCache>,
     /// 에이전트 CLI의 상태 (모든 세션이 같이 쓴다, agents.rs): 모델 목록과 같이 온 로그인
@@ -109,6 +118,8 @@ pub struct Session {
     /// 이번 턴을 연 부모(이 sub를 띄운 세션)의 글이 있었다: 턴이 끝나면 마지막 글을 그 세션 우편함에 넣는다.
     /// 코어가 다시 뜰 때 그런 턴이 도중에 끊겼으면 여기에 남겨 코어가 `core_restarted`로 보고한다
     report_to: Mutex<Option<String>>,
+    /// 이번 턴을 멈추라고 했다 (`session.cancel`): 거절하며 쓴 말을 보내지 않는다. 새 턴을 열면 지운다
+    stopped: std::sync::atomic::AtomicBool,
     /// 사용자가 프로세스를 닫았다 (`session.close`): 그 프로세스가 끝날 때까지 우편함 글을 전하지 않고, 끝나도 다시 띄우지 않는다
     pub(crate) closing: std::sync::atomic::AtomicBool,
     /// 이 세션이 단계인 흐름 (흐름 id, 단계 번호, 단계 이름). 원본은 흐름 파일이고 코어가 붙인다
@@ -422,6 +433,7 @@ impl Session {
             last_result: Mutex::new(None),
             recent_results: Mutex::new(Default::default()),
             report_to: Mutex::new(None),
+            stopped: Default::default(),
             closing: std::sync::atomic::AtomicBool::new(false),
             flow: Mutex::new(None),
             auto: Mutex::new(Default::default()),
@@ -559,22 +571,24 @@ impl Session {
     }
 
     /// 아직 모드를 정하지 않았으면 지금 처음 띄울 때 넘길 모드와 정한 곳 (코어가 띄울 때와 같은 길: 설정 파일의 조건 있는 항목, sub는
-    /// 부모의 모드(부모도 아직이면 부모가 처음 뜨면 넘길 모드), 아니면 설정 파일의 조건 없는 값 → 처음 실행 답). 정했거나 넘기지 않거나 띄울 때
+    /// 부모의 모드(부모도 아직이면 부모가 처음 뜨면 넘길 모드), 아니면 설정 파일의 조건 없는 값 → 처음 실행 답. 부모가 다른 에이전트면 더 엄한 쪽). 정했거나 넘기지 않거나 띄울 때
     /// 거절되면 없다
     fn launch_permission_mode_of(&self, g: &Inner, step: Option<u32>) -> Option<porchr_proto::EffectiveMode> {
         if !undecided(&g.meta) {
             return None;
         }
+        let parent = self.parent_launch_mode.lock().unwrap().clone().filter(|_| g.meta.parent_session_id.is_some());
+        if let Some(ParentMode::Across(m)) = parent {
+            return Some(m);
+        }
         let kind = kind_of(&g.meta, step);
         if let Some(mode) = self.spec_defaults.conditional(&self.agent, &self.real_cwd, kind).permission_mode {
             return Some(porchr_proto::EffectiveMode { mode, origin: porchr_proto::ValueOrigin::Config });
         }
-        if g.meta.parent_session_id.is_some() {
-            if let Some(parent) = self.parent_launch_mode.lock().unwrap().clone() {
-                return parent;
-            }
+        match parent {
+            Some(ParentMode::Follow(m)) => m,
+            _ => self.launch_modes.get(&self.agent),
         }
-        self.launch_modes.get(&self.agent)
     }
 
     /// 아직 모드를 정하지 않았으면 지금 처음 띄울 때 넘길 모드 (`SessionInfo.launchPermissionMode`)
@@ -590,7 +604,7 @@ impl Session {
     }
 
     /// 아직 모드를 정하지 않은 sub가 띄울 때 따를 부모의 모드를 적는다 (`Hub::parent_mode`의 값). 바뀌었나
-    pub(crate) fn set_parent_launch_mode(&self, m: Option<Option<porchr_proto::EffectiveMode>>) -> bool {
+    pub(crate) fn set_parent_launch_mode(&self, m: Option<ParentMode>) -> bool {
         let mut g = self.parent_launch_mode.lock().unwrap();
         if *g == m {
             return false;
@@ -1696,22 +1710,23 @@ impl Session {
 
     /// 사용자 글로 턴을 연다: 턴 번호를 올리고, 글을 이벤트로 남기고, running으로 둔다
     pub fn begin_turn(&self, text: &str) -> u64 {
-        self.open_user_turn(text, &[]).0
+        self.open_user_turn(text, &[], None).0
     }
 
     /// 사용자의 질문(`session.prompt`)으로 턴을 연다 ([`Self::begin_turn`]): 이 턴은 멈추면 되감을 수 있다 (porchr#27).
     /// 붙인 그림이 있으면 글 조각 뒤에 그림마다 `resource_link` 조각 (세션 폴더 `images/`의 파일을 가리킨다, porchr#30)
     pub fn begin_prompt_turn(&self, text: &str, images: &[porchr_proto::ResourceLink]) -> u64 {
-        let (turn, seq) = self.open_user_turn(text, images);
+        let (turn, seq) = self.open_user_turn(text, images, None);
         if let Some(prompt_seq) = seq {
             *self.rewind.lock().unwrap() = Some(RewindCandidate { prompt_seq, text: text.to_string(), spoiled: false, allowed_by: None });
         }
         turn
     }
 
-    /// 사용자 글로 턴을 연다. 턴 번호와 그 글의 seq (남기지 못했으면 없다). 그림은 글 조각 뒤에 하나씩
-    fn open_user_turn(&self, text: &str, images: &[porchr_proto::ResourceLink]) -> (u64, Option<u64>) {
-        self.reset_turn(None);
+    /// 사용자 글로 턴을 연다. 턴 번호와 그 글의 seq (남기지 못했으면 없다). 그림은 글 조각 뒤에 하나씩. `report_to`: 거절하며 쓴 말로 여는
+    /// 턴이면 거절한 턴의 끝을 보고할 세션
+    fn open_user_turn(&self, text: &str, images: &[porchr_proto::ResourceLink], report_to: Option<String>) -> (u64, Option<u64>) {
+        self.reset_turn(report_to);
         self.set_turn_opener(TurnOpener::User, None);
         *self.turn_prompt.lock().unwrap() = Some(text.to_string());
         // 그림 조각은 글 조각과 한 번에 남긴다: 사이에 쉬는 에이전트의 출력이 끼면 화면이 그림을 다른 블록에 붙인다
@@ -1794,6 +1809,7 @@ impl Session {
         self.clear_progress();
         *self.turn_prompt.lock().unwrap() = None;
         *self.report_to.lock().unwrap() = report_to;
+        self.stopped.store(false, Ordering::SeqCst);
         *self.rewind.lock().unwrap() = None;
         // 풀린 잡아 두기의 늦은 답은 이 턴 뒤에 오면 남기지 않는다
         if let RewindHold::Released { turn_opened, .. } = &mut *self.rewind_hold.lock().unwrap() {
@@ -1926,6 +1942,25 @@ impl Session {
         }
     }
 
+    /// 다른 에이전트의 세션에서 이어져 온 세션인가 (세션 메타 `permissionCapped`)
+    pub(crate) fn permission_capped(&self) -> bool {
+        self.inner.lock().unwrap().meta.permission_capped
+    }
+
+    /// 이번 턴을 멈추라고 했다
+    pub(crate) fn note_stopped(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
+    /// 이번 턴을 연 부모의 글이 있었으면 그 세션 (그대로 둔다)
+    pub(crate) fn report_to(&self) -> Option<String> {
+        self.report_to.lock().unwrap().clone()
+    }
+
     /// 이번 턴을 연 부모의 글이 있었으면 그 세션 (한 번만 준다)
     pub fn take_report_to(&self) -> Option<String> {
         self.report_to.lock().unwrap().take()
@@ -2028,7 +2063,8 @@ impl Session {
         if batch[0].from.is_some() {
             self.begin_mail_turn(&batch, report_to(&batch));
         } else {
-            self.begin_turn(&batch[0].text);
+            let report_to = batch[0].rejection.as_ref().and_then(|r| r.report_to.clone());
+            self.open_user_turn(&batch[0].text, &[], report_to);
         }
         Ok(Some(batch))
     }
@@ -2861,6 +2897,7 @@ fn closed_event(request_id: String, is_elicitation: bool, by: &str, why: &str) -
             by: by.into(),
             message: Some(why.into()),
             sent_message: None,
+            sent_after_turn: false,
         })
     }
 }
@@ -3046,6 +3083,7 @@ mod tests {
             cleared_to: vec![],
             parent_session_id: None,
             spawned_by: None,
+            permission_capped: false,
             deleting: false,
         }
     }

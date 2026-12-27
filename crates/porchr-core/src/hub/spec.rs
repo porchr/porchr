@@ -877,7 +877,7 @@ mod tests {
         let (_, _, hub, root) = setup("[orchestration]\nmax_running_subs = 9\n[[defaults]]\nagent = \"claude\"\nkind = \"sub\"\nmodel = \"opus\"\neffort = \"medium\"\n");
         let (picked, cfg) = (Some(ValueOrigin::AgentPick), Some(ValueOrigin::Config));
         let main = new_session(&hub, &root);
-        let pick = |m: Option<&str>, e: Option<&str>| crate::spec::Pick { model: m.map(String::from), effort: e.map(String::from) };
+        let pick = |m: Option<&str>, e: Option<&str>| crate::spec::Pick { model: m.map(String::from), effort: e.map(String::from), ..Default::default() };
         let (sub, _) = hub.spawn(&main, None, "하나".into(), pick(Some("anything"), Some("low"))).await.unwrap();
         assert_eq!(shown(&sub), (Some("anything".into()), picked, Some("low".into()), picked), "목록을 모르면 이름을 가리지 않는다");
         if let EventBody::AvailableModels(mut m) = models() {

@@ -1,6 +1,7 @@
 #!/bin/bash
 # 가짜 Grok(tests/fake_grok.py)으로 코어를 끝까지 돌려 본다. 사용량이 들지 않는다. 다른 e2e와 서로 기대지 않는다 (같이 돌려도 된다).
 # 확인: 넘기는 인자·환경 변수, 고른 권한 모드가 Grok과 Claude Code의 설정을 이긴다 (못 이기면 보내지 않는다), 도는 세션에서 모드 바꾸기,
+#       (에이전트를 섞어 띄우기와 거절하며 쓴 말은 e2e_mixed.sh)
 #       /always-approve를 보내지 않는다, 하위 에이전트의 글, 그 턴의 토큰·비용·맥락, 로그인, 기본 에이전트, 에이전트마다의 설정과 처음 실행 답
 # 실행: bash tests/e2e_grok.sh   (먼저 cargo build. 다른 바이너리로 돌리려면 PORCHR_BIN=…)
 set -euo pipefail
@@ -227,8 +228,6 @@ U="$("$BIN" new --cwd "$SANDBOX" --parent "$C")" || fail "sub"
 "$BIN" ls | grep "$U" | grep -c grok > /dev/null || fail "sub는 부모와 같은 에이전트"
 K="$("$BIN" new --cwd "$SANDBOX" --agent claude)"; KS="$("$BIN" new --cwd "$SANDBOX" --parent "$K")"
 "$BIN" ls | grep "$KS" | grep -c claude > /dev/null || fail "기본 에이전트가 grok이어도 claude의 sub는 claude"
-"$BIN" new --cwd "$SANDBOX" --parent "$K" --agent grok > "$TMP/mix.txt" 2>&1 && fail "main과 다른 에이전트의 sub"
-grep -q "다른 에이전트의 sub" "$TMP/mix.txt" || fail "까닭: $(cat "$TMP/mix.txt")"
 pass "기본 에이전트와 [grok]"
 
 E2E_PASSED=1

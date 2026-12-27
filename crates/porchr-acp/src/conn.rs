@@ -15,7 +15,8 @@
 //! 거짓이 된다
 //!
 //! 턴은 `session/prompt`의 답으로 끝난다. 답 뒤에 늦게 온 조각이나 에이전트가 스스로 낸 조각·권한 요청은 코어가 새 턴으로 여는데 ACP에는 그
-//! 턴의 끝이 없다: 답을 기다리는 권한 요청이 없고 [`STRAY_QUIET`] 동안 조용하면 여기서 닫는다
+//! 턴의 끝이 없다: 답을 기다리는 권한 요청이 없고 [`STRAY_QUIET`] 동안 조용하면 여기서 닫는다. 스스로 연 턴의 시작과 끝을 따로 알리는
+//! 에이전트면([`Flavor::turn_running`]) 조용해도 닫지 않고 그 알림으로 닫는다
 
 use crate::convert::{self, ConfigOption, Usage};
 use crate::{mask, Flavor};
@@ -177,6 +178,8 @@ pub struct Conn {
     turn: Option<Turn>,
     /// 턴 밖에서 온 조각이나 권한 요청으로 코어가 연 턴: 마지막으로 무엇이 온 때
     stray: Option<Instant>,
+    /// 에이전트가 시작했다고 알린, 스스로 연 턴의 id와 아직 도나 ([`Flavor::turn_running`]): 끝도 알려 준다
+    own_turn: Option<(String, bool)>,
     /// `session/load`의 답을 기다린다: 지난 대화가 다시 온다
     replaying: bool,
     /// 답을 기다리는 권한 요청: porchr의 id → JSON-RPC id
@@ -231,6 +234,7 @@ impl Conn {
             waiting: VecDeque::new(),
             turn: None,
             stray: None,
+            own_turn: None,
             replaying: false,
             asks: BTreeMap::new(),
             options: vec![],
@@ -282,7 +286,9 @@ impl Conn {
 
     fn quiet_at(&self) -> Option<Instant> {
         // 권한 요청의 답은 사용자가 고를 때까지 기다린다
-        self.stray.filter(|_| self.asks.is_empty()).map(|t| t + STRAY_QUIET)
+        // 끝을 알려 줄 턴이면 그 알림을 기다린다 (생각이 길면 오래 조용하다). 도는 것이 없다고 알렸는데 끝이 오지 않으면 조용한 것으로 닫는다
+        let running = self.own_turn.as_ref().is_some_and(|(_, on)| *on);
+        self.stray.filter(|_| self.asks.is_empty() && !running).map(|t| t + STRAY_QUIET)
     }
 
     // ── 보내기 ─────────────────────────────────────────────
@@ -388,6 +394,7 @@ impl Conn {
             return self.end_turn(TurnEnded { errors: Some(vec![why]), ..TurnEnded::new("error", true) });
         }
         self.stray = None;
+        self.own_turn = None;
         // 이제야 이 세션의 대화다: 그 전에 끝나면 다음에 새로 연다 (질문이 없던 대화는 남기지 않는 에이전트가 있다)
         self.sink.opened(&self.session);
         let text_block = (!text.is_empty()).then(|| json!({"type": "text", "text": text}));
@@ -618,6 +625,27 @@ impl Conn {
         if let Some(now) = self.flavor.reported_mode(method, params, &self.session) {
             self.mode_reported(now);
         }
+        // 사용자의 질문으로 연 턴은 그 질문의 답(`session/prompt`)으로 끝난다: 스스로 연 턴만 본다
+        if self.turn.is_none() && !self.prompt_waits() {
+            match self.flavor.turn_running(method, params, &self.session) {
+                Some(Some(id)) => self.own_turn = Some((id, true)),
+                Some(None) => {
+                    if let Some((_, on)) = &mut self.own_turn {
+                        *on = false;
+                        self.stray = self.stray.map(|_| Instant::now());
+                    }
+                }
+                None => {}
+            }
+            if let Some((_, end)) = self.flavor.turn_ended(method, params, &self.session).filter(|(id, _)| self.own_turn.as_ref().is_some_and(|(own, _)| own == id)) {
+                self.own_turn = None;
+                match self.stray {
+                    Some(_) => self.end_turn(end),
+                    // 아무 말도 하지 않고 끝났다: 턴이 열리지 않았다. 까닭(한도 등)은 알린다
+                    None => end.errors.into_iter().flatten().for_each(|e| self.sink.event(EventBody::error(e))),
+                }
+            }
+        }
         if !self.flavor.is_signal(method, params) {
             self.output(AgentOutputKind::Unlisted, method, None, v.clone(), None);
         }
@@ -758,6 +786,7 @@ impl Conn {
         self.settle_asks(&Author::porchr());
         self.turn = None;
         self.stray = None;
+        self.own_turn = None;
         self.message.clear();
         // 뒤에서 도는 하위 에이전트의 글은 다음 턴에도 온다: 짝은 남기고 도구 호출만 비운다
         self.tools.clear();

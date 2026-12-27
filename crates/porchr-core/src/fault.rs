@@ -73,7 +73,10 @@ pub enum Kind {
     UnknownMode { mode: String, modes: String },
     /// sub가 부모의 모드와 다른 모드를 받았다 (`mode`: 부모의 모드, 없으면 처음 띄울 때 정한다)
     SubModeFixed { mode: Option<String> },
-    SubOtherAgent { agent: String, parent: String },
+    /// 다른 에이전트로 띄우려는데 그 에이전트의 권한 모드를 처음 실행 창의 셋에 맞출 수 없다
+    CannotMix { agent: String, parent: String },
+    /// 고른 에이전트의 CLI를 찾지 못했다
+    PickedAgentMissing { name: String, command: String },
     CwdNotDir { path: String },
     CwdNotAbsolute { path: String },
     CreateFailed(Cause),
@@ -251,7 +254,8 @@ impl Kind {
             CwdNotAbsolute { .. } => (code::BAD_CWD, "cwd_not_absolute"),
             CreateFailed(_) => (code::INTERNAL, "create_failed"),
             ParentNotFound(_) => (code::BAD_PARENT, "parent_not_found"),
-            SubOtherAgent { .. } => (code::BAD_PARENT, "sub_other_agent"),
+            CannotMix { .. } => (code::UNSUPPORTED_AGENT, "cannot_mix_agents"),
+            PickedAgentMissing { .. } => (code::UNSUPPORTED_AGENT, "picked_agent_missing"),
             ParentDeleting { .. } => (code::SESSION_DELETING, "parent_deleting"),
             ParentGone { .. } => (code::BAD_PARENT, "parent_gone"),
             ParentIsSub { .. } => (code::BAD_PARENT, "parent_is_sub"),
@@ -395,7 +399,8 @@ impl Fault {
             Busy => t!("hub.busy", locale = l),
             NotInTurn { state } => t!("hub.not_in_turn", locale = l, state = state),
             NoProcess => t!("hub.no_process", locale = l),
-            SubOtherAgent { agent, parent } => t!("hub.sub_other_agent", locale = l, agent = agent, parent = parent),
+            CannotMix { agent, parent } => t!("hub.cannot_mix_agents", locale = l, agent = agent, parent = parent),
+            PickedAgentMissing { name, command } => t!("hub.agent_not_found", locale = l, name = name, command = command),
             ExitedAtOnce => t!("hub.exited_at_once", locale = l),
             UnknownAgent { name, agents } => t!("hub.unknown_agent", locale = l, name = name, agents = agents),
             UnknownMode { mode, modes } => t!("hub.unknown_mode", locale = l, mode = mode, modes = modes),

@@ -90,8 +90,12 @@ impl AgentSink for ProcessSink {
         // 그 턴을 연 것 (턴 끝 뒤 우편함 글이 다음 턴을 열기 전에): 한도로 끝난 턴이면 이어 간 턴도 그것으로 연다. 모르면(이 코어에서 열린 턴이
         // 아니다) 사용자: 알리지 않는 것보다 알리는 쪽
         let opener = target.turn_opener().unwrap_or((porchr_proto::TurnOpener::User, None));
-        // 턴 끝 앞: 부모의 글로 연 sub 턴이면 마지막 글을 부모 우편함에. 기다리는 쪽이 이 턴이 끝난 것을 볼 때는 이미 있다
         let hub = self.hub.upgrade();
+        // 사용자가 멈췄거나 닫는 중인 턴이면 거절하며 쓴 말을 보내지 않는다 (닫는 동안 턴을 마저 끝내는 에이전트가 있다)
+        if let Some(h) = hub.as_ref().filter(|h| h.gave_up(&target)) {
+            h.drop_rejection(&target);
+        }
+        // 턴 끝 앞: 부모의 글로 연 sub 턴이면 마지막 글을 부모 우편함에. 기다리는 쪽이 이 턴이 끝난 것을 볼 때는 이미 있다
         let parent = hub.as_ref().and_then(|h| h.report_turn_end(&target, ended));
         // 그 턴의 대화 id가 짝 상태를 바꾸나 ([`crate::domain::pair`]): 같다 / fork한 대화가 생겼다 / 새 대화(가르기)
         let change = self.pending.lock().unwrap().take();
@@ -222,6 +226,9 @@ impl AgentSink for ProcessSink {
                 hub.forget_route(&self.launch_id);
             }
             return;
+        }
+        if let Some(h) = hub.as_ref().filter(|h| target.state().in_turn() && h.gave_up(&target)) {
+            h.drop_rejection(&target);
         }
         // 턴 도중에 끝났으면 그 턴의 끝도 부모에게 보고한다 (process_exited)
         let parent = match &hub {

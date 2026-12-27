@@ -9,7 +9,7 @@
 use super::Hub;
 use crate::adapter::{Author, Pending};
 use crate::fault::{Cause, Fault, Kind};
-use crate::inbox::{self, Letter};
+use crate::inbox::{self, Letter, Rejection};
 use crate::session::Session;
 use porchr_proto::rpc::{MessageSendResult, MessageStatus, SessionResult, WaitResult};
 use porchr_proto::{Decision, EventBody, PermissionResolved, SessionMessageKind, TurnEnded};
@@ -255,6 +255,10 @@ impl Hub {
     /// (`/clear`로 갈렸으면 이어진 세션) 우편함에 넣는다. 전할 세션을 돌려준다 (턴 끝을 남긴 뒤 [`Self::deliver_logged`])
     pub(crate) fn report_turn_end(&self, s: &Arc<Session>, t: &TurnEnded) -> Option<Arc<Session>> {
         let parent = s.take_report_to()?;
+        // 거절하며 쓴 말이 이 턴에 이어 간다: 같은 일이다. 그 말로 연 턴의 끝을 대신 보고한다 ([`Rejection::report_to`])
+        if s.with_inbox(|ib| ib.rejection().is_some()) {
+            return None;
+        }
         // 지운 sub(지우며 멈춘 턴)는 보고하지 않는다: 사용자가 방금 지운 일로 부모가 턴을 열지 않게
         if !self.listed(s) || !self.config().map(|c| c.orchestration.notify_parent()).unwrap_or(true) {
             return None;
@@ -278,6 +282,43 @@ impl Hub {
                 plog!("{}", t!("mail.report_failed", id = s.id, parent = parent.id, error = format!("{e:#}")));
                 None
             }
+        }
+    }
+
+    /// 거절하며 쓴 말을 우편함 맨 앞에 넣는다 (이 턴이 끝나면 [`Self::deliver`]가 사용자의 글로 보낸다). 넣었으면 그 앞에 있던 것
+    /// ([`Self::forget_rejection`]이 되돌린다), 쓰지 못했으면 None (그 말은 가지 않는다: `permission_resolved`가 그렇게 남는다)
+    pub(super) fn keep_rejection(&self, s: &Arc<Session>, words: &str, by: &Author) -> Option<Option<Letter>> {
+        let letter = Letter {
+            rejection: Some(Rejection { report_to: s.report_to() }),
+            ..Letter::new(None, by.client.clone(), SessionMessageKind::Message, words.to_string())
+        };
+        let kept = s.with_inbox(|ib| {
+            let before = ib.rejection().cloned();
+            ib.push_rejection(letter).map(|()| before)
+        });
+        kept.inspect_err(|e| plog!("{}", t!("mail.rejection_not_kept", id = s.id, error = format!("{e:#}")))).ok()
+    }
+
+    /// 답을 보내지 못했다: 넣은 말을 빼고 앞의 것으로 되돌린다
+    pub(super) fn forget_rejection(s: &Arc<Session>, kept: Option<Option<Letter>>) {
+        let Some(before) = kept else { return };
+        let undone = s.with_inbox(|ib| ib.take_rejection().and_then(|_| before.map_or(Ok(()), |b| ib.push_rejection(b))));
+        if let Err(e) = undone {
+            plog!("{}", t!("mail.rejection_not_kept", id = s.id, error = format!("{e:#}")));
+        }
+    }
+
+    /// 사용자가 멈췄거나 닫았다: 거절하며 쓴 말을 보내지 않고 그 말과 함께 알린다. 이미 턴 밖이면 그 말을 기다리던 흐름의 다음 단계를 띄운다
+    pub(crate) fn drop_rejection(&self, s: &Arc<Session>) {
+        match s.with_inbox(|ib| ib.take_rejection()) {
+            Ok(Some(l)) => {
+                s.emit(EventBody::error(t!("mail.rejection_dropped", text = l.text).into_owned()));
+                if !s.state().in_turn() {
+                    self.flow_after_turn(s);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => plog!("{}", t!("mail.rejection_not_kept", id = s.id, error = format!("{e:#}"))),
         }
     }
 
@@ -305,6 +346,7 @@ impl Hub {
             by: p.by.unwrap_or_else(|| "client".into()),
             message: p.message,
             sent_message: None,
+            sent_after_turn: false,
         }));
         plog!("{}", t!("mail.hold_answered", id = letter_id, to = s.id, allow = allow));
         if allow {
@@ -314,8 +356,8 @@ impl Hub {
     }
 
     /// 에이전트가 sub를 띄운다 (`session.spawn`): 부모는 main, 같이 도는 sub가 상한 밑, 폴더는 부모 폴더이거나 그 아래
-    /// (상대 경로는 부모 폴더에서), 권한 모드는 부모 것. 첫 글은 부모가 보낸 우편함 글로 전한다. 전하지 못하면 만든 sub를 지운다.
-    /// `pick`: 에이전트가 고른 모델·effort (설정 파일 값·부모의 spec보다 먼저)
+    /// (상대 경로는 부모 폴더에서), 권한 모드는 부모 것 (다른 에이전트면 [`Hub::mode_across`]). 첫 글은 부모가 보낸 우편함 글로 전한다. 전하지
+    /// 못하면 만든 sub를 지운다. `pick`: 에이전트가 고른 에이전트(없으면 부모의 것)와 모델·effort (설정 파일 값·부모의 spec보다 먼저)
     pub async fn spawn(&self, parent: &Arc<Session>, cwd: Option<&str>, text: String, pick: crate::spec::Pick) -> Result<(Arc<Session>, MessageSendResult), Fault> {
         let _one = self.coordination.one_spawn().await;
         if let Some(main) = parent.parent_id() {
@@ -342,7 +384,11 @@ impl Hub {
             Some(c) if std::path::Path::new(c).is_absolute() => std::path::PathBuf::from(c),
             Some(c) => parent.cwd.join(c),
         };
-        let sub = self.create_session(&parent.agent, &dir.to_string_lossy(), None, (pick.model, pick.effort), Some(&parent.id), true)?;
+        let agent = match &pick.agent {
+            Some(a) => self.picked_agent(a, &parent.agent)?.name(),
+            None => &parent.agent,
+        };
+        let sub = self.create_session(agent, &dir.to_string_lossy(), None, (pick.model, pick.effort), Some(&parent.id), true)?;
         let letter = Letter::new(Some(parent.id.clone()), None, SessionMessageKind::Message, text);
         match self.post(&sub, letter, Some(parent)) {
             Ok(sent) => {
@@ -355,6 +401,22 @@ impl Hub {
                 Err(e)
             }
         }
+    }
+
+    /// 에이전트나 사용자가 sub·흐름 다음 단계에 고른 에이전트: 있는 이름이고, 띄우는 쪽(`from`)과 다르면 섞을 수 있고 CLI를 찾지 못했다고 알지
+    /// 않는다 (띄워 보고 실패하는 대신 지금 알린다: 넘기는 쪽이 고쳐서 다시 부를 수 있게)
+    pub(super) fn picked_agent(&self, name: &str, from: &str) -> Result<&Arc<dyn crate::adapter::AgentAdapter>, Fault> {
+        let a = self.adapter(name.trim())?;
+        Self::check_mixable(a.as_ref(), from)?;
+        if a.name() != from && self.statuses.one(a.name()).is_some_and(|s| s.found == Some(false)) {
+            // 그사이 깔았을 수 있다: 뒤에서 다시 보고, 찾으면 다음에는 된다
+            if let (Some(hub), Ok(rt)) = (self.me.upgrade(), tokio::runtime::Handle::try_current()) {
+                let agent = a.name();
+                rt.spawn(async move { hub.agent_check(agent).await });
+            }
+            return Err(Kind::PickedAgentMissing { name: a.display_name().into(), command: a.command() }.into());
+        }
+        Ok(a)
     }
 
     /// `session.result`: 마지막으로 끝난 턴(끝 까닭, 마지막 글 그대로)과 지금 상태

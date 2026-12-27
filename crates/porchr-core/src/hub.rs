@@ -48,7 +48,7 @@ use crate::commands::CommandCache;
 use crate::usage::UsageStore;
 use crate::config;
 use crate::index::Index;
-use crate::session::{Channels, Session, SessionChange, Want};
+use crate::session::{Channels, ParentMode, Session, SessionChange, Want};
 use crate::store::{self, SessionMeta, SESSION_FORMAT};
 use crate::log::now_ms;
 use porchr_client::paths::Paths;
@@ -427,7 +427,12 @@ impl Hub {
         if chars > crate::mcp::CLAUDE_INSTRUCTIONS_CAP {
             plog!("{}", t!("hub.mcp_instructions_long", id = s.id, chars = chars, cap = crate::mcp::CLAUDE_INSTRUCTIONS_CAP));
         }
-        let tools = crate::mcp::launch_tools(guide, &flow);
+        // 고를 수 있는 에이전트가 여럿일 때만 도구에 에이전트 칸이 있다 (main만 쓴다)
+        let agents = if sub { vec![] } else { self.pickable_agents(&s.agent) };
+        if !agents.is_empty() {
+            args.extend(["--agents".into(), agents.join(",")]);
+        }
+        let tools = crate::mcp::launch_tools(guide, &flow, &agents);
         // 도구 설명도 자른다: 사용자가 적은 `[flow] steps`가 길면 `flow_handoff`의 설명 끝(그 단계들)부터 잘린다
         for t in &tools {
             let chars = t.description.chars().count();
@@ -627,7 +632,7 @@ impl Hub {
     }
 
     /// `parent`(세션 id나 겹치지 않는 앞부분)가 있으면 그 세션의 sub로 만든다: 부모는 main이어야 하고,
-    /// 폴더는 부모 폴더이거나 그 아래, 권한 모드는 부모 것 그대로 (다른 모드를 주면 거절한다)
+    /// 폴더는 부모 폴더이거나 그 아래, 권한 모드는 부모 것 그대로 (다른 모드를 주면 거절한다. 부모와 다른 에이전트면 [`Self::mode_across`])
     pub fn create_in(&self, agent: &str, cwd: &str, permission_mode: Option<String>, parent: Option<&str>) -> Result<Arc<Session>, Fault> {
         self.create_session(agent, cwd, permission_mode, Default::default(), parent, false)
     }
@@ -670,12 +675,10 @@ impl Hub {
             (named, _) => named.to_string(),
         };
         let adapter = self.adapter(&agent)?.clone();
-        // 부모와 다른 에이전트의 sub: 모드·모델의 이름과 정하는 차례가 에이전트마다라, 부모의 것을 그대로 물려주면 어느 한쪽이 고른 것보다
-        // 느슨해질 수 있다
-        if let Some(p) = parent.as_ref().filter(|p| p.agent != adapter.name()) {
-            return Err(Kind::SubOtherAgent { agent: adapter.name().into(), parent: p.agent.clone() }.into());
+        if let Some(p) = &parent {
+            Self::check_mixable(adapter.as_ref(), &p.agent)?;
         }
-        let chosen = crate::spec::Pick { model: chosen.0, effort: chosen.1 };
+        let chosen = crate::spec::Pick { model: chosen.0, effort: chosen.1, ..Default::default() };
         Self::check_spec(adapter.as_ref(), chosen.model.as_deref(), chosen.effort.as_deref())?;
         if spawned {
             self.check_known_model(adapter.name(), chosen.model.as_deref())?;
@@ -685,11 +688,24 @@ impl Hub {
         let real_cwd = crate::spec::real_path(&cwd);
         let sub_rule = rules.conditional(adapter.name(), &real_cwd, config::SessionKind::Sub);
         let (permission_mode, permission_origin) = match &parent {
+            // 부모와 다른 에이전트의 sub는 처음 띄울 때 정한다 ([`Self::mode_across`]): 그사이 사용자가 그 에이전트의 모드를 답할 수 있다
+            Some(p) if p.agent != adapter.name() => {
+                let m = self.mode_across(adapter.as_ref(), &rules, &real_cwd, config::SessionKind::Sub, self.choice_in_effect(p)?)?;
+                if let Err(fixed) = sub::check_asked_mode(permission_mode.as_deref(), Some(&m.mode)) {
+                    return Err(Kind::SubModeFixed { mode: fixed.mode }.into());
+                }
+                // 사용자가 준 모드면 지금 정한다: 그 뒤에 답을 바꿔도 받은 모드로 뜬다
+                permission_mode.map_or((None, None), |_| (Some(m.mode), Some(m.origin)))
+            }
             // sub는 설정 파일에 sub·그 폴더의 모드가 있으면 그것, 없으면 부모의 모드를 이어받는다 (부모가 세션 안에서 바꿨으면 그 모드). 부모가
             // 아직 정하지 않았으면 sub도 처음 띄울 때 정한다 (그때 부모 것이 있으면 그것)
             Some(p) => {
-                let (mode, origin) = match &sub_rule.permission_mode {
-                    Some(m) => (Some(m.clone()), Some(porchr_proto::ValueOrigin::Config)),
+                let (mode, origin) = match sub_rule.permission_mode.clone() {
+                    Some(rule) => {
+                        Self::check_mode(adapter.as_ref(), &rule)?;
+                        let m = Self::rule_from(p, adapter.as_ref(), rule, || self.choice_in_effect(p))?;
+                        (Some(m.mode), Some(m.origin))
+                    }
                     None => Self::mode_for_sub(adapter.as_ref(), p),
                 };
                 if let Err(fixed) = sub::check_asked_mode(permission_mode.as_deref(), mode.as_deref()) {
@@ -710,17 +726,22 @@ impl Hub {
         };
         // agent spec: 고른 칸은 그 값(출처 session). sub는 만들 때 정한다: 설정 파일에 sub·그 폴더의 값이 있으면 그것, 없는 칸은 부모의 spec을
         // 물려받는다. 부모가 아직 정하지 않았으면 부모 자기 설정 파일 값으로 정해 부모에게도 남긴다 (그 뒤 설정 파일을 고쳐도 둘이 같은 spec으로
-        // 뜬다). 새 main은 물려받지 않는다 (처음 띄울 때 설정 파일 값으로 정한다)
+        // 뜬다). 다른 에이전트의 부모에게서는 물려받지 않는다 (모델 이름도 effort 단계도 에이전트마다 다르다). 새 main은 물려받지 않는다 (처음
+        // 띄울 때 설정 파일 값으로 정한다)
         let pick = chosen;
         let origin = if spawned { porchr_proto::ValueOrigin::AgentPick } else { porchr_proto::ValueOrigin::Session };
         let chosen = crate::spec::SpecFields::picked(&pick, origin);
         let (spec, spec_decided) = match &parent {
             Some(p) => {
-                let parent_own = rules.own(adapter.name(), p.real_cwd(), config::SessionKind::Main);
-                if !p.spec_decided() {
-                    Self::check_spec(adapter.as_ref(), parent_own.model.as_deref(), parent_own.effort.as_deref())?;
-                }
-                let from = p.decide_spec_now(&parent_own).map_err(|e| Fault::from(Kind::CreateFailed(Cause::any(&e))))?;
+                let from = if p.agent == adapter.name() {
+                    let parent_own = rules.own(adapter.name(), p.real_cwd(), config::SessionKind::Main);
+                    if !p.spec_decided() {
+                        Self::check_spec(adapter.as_ref(), parent_own.model.as_deref(), parent_own.effort.as_deref())?;
+                    }
+                    p.decide_spec_now(&parent_own).map_err(|e| Fault::from(Kind::CreateFailed(Cause::any(&e))))?
+                } else {
+                    Default::default()
+                };
                 let mut spec = chosen.with_defaults(&sub_rule).inherit(&from).with_defaults(&rules.base(adapter.name()));
                 if spawned {
                     self.check_pick_effort(adapter.name(), spec.model(), pick.effort.as_deref())?;
@@ -782,6 +803,7 @@ impl Hub {
             cleared_to: vec![],
             parent_session_id: parent.as_ref().map(|p| p.id.clone()),
             spawned_by: parent.as_ref().filter(|_| spawned).map(|p| p.id.clone()),
+            permission_capped: parent.as_ref().is_some_and(|p| p.agent != adapter.name() || p.permission_capped()),
         };
         spec.write(&mut meta);
         meta.spec_decided = Some(spec_decided);
@@ -942,6 +964,11 @@ impl Hub {
         Ok(self.prompt_locked(s, text, images, &bytes, by))
     }
 
+    /// 사용자가 이 턴을 그만두게 했나: 멈췄거나, 프로세스를 닫는 중이다 (코어가 끄느라 닫는 것은 아니다: 남은 일은 다음 코어가 잇는다)
+    pub(crate) fn gave_up(&self, s: &Session) -> bool {
+        s.stopped() || (Self::leaving(s) && !self.stopping.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
     /// 닫는 중이다: 프로세스가 끝나고 그 끝남 처리까지 되기 전
     fn leaving(s: &Session) -> bool {
         s.closing.load(std::sync::atomic::Ordering::SeqCst)
@@ -982,6 +1009,10 @@ impl Hub {
             // 코어가 끄느라 닫았다: 새로 띄우면 끄는 코어가 거두지 못한다
             if self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(Kind::NoProcess.into());
+            }
+            // 막 끝난 턴에서 거절하며 쓴 말이 먼저다: 그 글로 턴이 열리면 이 질문은 "턴 중"으로 돌려준다 (글은 보낸 쪽에 남는다)
+            if !s.state().in_turn() && s.with_inbox(|ib| ib.rejection().is_some()) {
+                self.deliver(s)?;
             }
             let last = tokio::time::Instant::now() >= deadline;
             match self.prompt_unless_held(s, text, images, by, !last) {
@@ -1422,14 +1453,24 @@ impl Hub {
 
     /// 아직 모드를 정하지 않은 세션을 처음 띄울 때 넘길 모드와, 그것을 부모에게도 남길지 (부모보다 먼저 뜬 sub). 차례: 설정 파일의 조건 있는
     /// `[[defaults]]` (그 폴더·종류) → sub는 부모의 모드 (부모도 아직이면 부모 자기 순서로 정한 모드: 부모에게도 남긴다) → 설정 파일의 조건
-    /// 없는 값 → 처음 실행 답 → 없음 (안쪽 None: 넘기지 않는다). 설정 파일·답 파일을 읽지 못하거나 모르는 모드면 오류
+    /// 없는 값 → 처음 실행 답 → 없음 (안쪽 None: 넘기지 않는다). 설정 파일·답 파일을 읽지 못하거나 모르는 모드면 오류.
+    /// 부모와 다른 에이전트의 sub는 [`Self::mode_across`]이고, 부모에게는 남기지 않는다: 이 에이전트의 모드는 부모의 모드가 아니다
     fn first_launch_mode(&self, adapter: &dyn AgentAdapter, s: &Session) -> Result<(Option<porchr_proto::EffectiveMode>, bool), Fault> {
         let rules = crate::spec::Rules::of(&self.config()?);
         let conditional = |cwd: &std::path::Path, kind| Self::rule_mode(adapter, &rules, cwd, kind);
-        if let Some(m) = conditional(s.real_cwd(), s.kind())? {
+        let parent = s.parent_id().and_then(|p| self.sessions.lock().unwrap().get(&p).cloned());
+        if let Some(p) = parent.as_ref().filter(|p| p.agent != s.agent) {
+            let m = self.mode_across(adapter, &rules, s.real_cwd(), s.kind(), self.choice_in_effect(p)?)?;
             return Ok((Some(m), false));
         }
-        let Some(parent) = s.parent_id().and_then(|p| self.sessions.lock().unwrap().get(&p).cloned()) else {
+        if let Some(m) = conditional(s.real_cwd(), s.kind())? {
+            let m = match &parent {
+                Some(p) => Self::rule_from(p, adapter, m.mode, || self.choice_in_effect(p))?,
+                None => m,
+            };
+            return Ok((Some(m), false));
+        }
+        let Some(parent) = parent else {
             return Ok((self.default_permission_mode(adapter)?, false));
         };
         if !parent.permission_undecided() {
@@ -1454,15 +1495,117 @@ impl Hub {
     }
 
     /// sub가 처음 뜨면 따를 부모의 권한 모드 (부모가 없으면 None): 부모가 정한 모드, 부모도 아직이면 부모가 지금 처음 뜨면 넘길 모드
-    /// ([`Session::launch_permission_mode`]: sub가 먼저 뜨면 그 모드로 둘 다 정한다). 안쪽 None = 넘기지 않는다 (CLI 자기 설정)
-    fn parent_mode(&self, s: &Session) -> Option<Option<porchr_proto::EffectiveMode>> {
+    /// ([`Session::launch_permission_mode`]: sub가 먼저 뜨면 그 모드로 둘 다 정한다). 부모가 다른 에이전트면 더 엄한 쪽으로 맞춘 모드
+    fn parent_mode(&self, s: &Session) -> Option<ParentMode> {
         let parent = s.parent_id().and_then(|p| self.sessions.lock().unwrap().get(&p).cloned())?;
-        if parent.permission_undecided() {
-            return Some(parent.launch_permission_mode());
-        }
         let adapter = self.adapter(&s.agent).ok()?;
-        let (mode, origin) = Self::mode_for_sub(adapter.as_ref(), &parent);
-        Some(mode.map(|mode| porchr_proto::EffectiveMode { mode, origin: origin.unwrap_or(porchr_proto::ValueOrigin::Session) }))
+        if parent.agent != s.agent {
+            let rules = crate::spec::Rules::of(&self.config().ok()?);
+            let m = self.choice_in_effect(&parent).and_then(|c| self.mode_across(adapter.as_ref(), &rules, s.real_cwd(), s.kind(), c));
+            return m.ok().map(ParentMode::Across);
+        }
+        let mode = if parent.permission_undecided() {
+            parent.launch_permission_mode()
+        } else {
+            let (mode, origin) = Self::mode_for_sub(adapter.as_ref(), &parent);
+            mode.map(|mode| porchr_proto::EffectiveMode { mode, origin: origin.unwrap_or(porchr_proto::ValueOrigin::Session) })
+        };
+        if parent.permission_capped() {
+            let rules = crate::spec::Rules::of(&self.config().ok()?);
+            if let Some(rule) = rules.conditional(&s.agent, s.real_cwd(), s.kind()).permission_mode {
+                return Self::rule_from(&parent, adapter.as_ref(), rule, || self.choice_in_effect(&parent)).ok().map(ParentMode::Across);
+            }
+        }
+        Some(ParentMode::Follow(mode))
+    }
+
+    /// 설정 파일이 `starter`가 띄우는 세션(같은 에이전트)에 준 모드 `rule`. `starter`가 다른 에이전트의 세션에서 이어져 왔으면
+    /// ([`Session::permission_capped`]) 그 세션의 모드의 갈래 `now`보다 느슨해지지 않게 맞춘다 ([`sub::stricter`]. bypass보다 느슨한 것은 없다).
+    /// `now`는 그때만 본다: 제한이 없는 세션은 설정 파일 값이 있으면 처음 실행 답 파일이 망가져 있어도 띄운다
+    pub(crate) fn rule_from(
+        starter: &Session,
+        adapter: &dyn AgentAdapter,
+        rule: String,
+        now: impl FnOnce() -> Result<sub::Choice, Fault>,
+    ) -> Result<porchr_proto::EffectiveMode, Fault> {
+        let as_set = porchr_proto::EffectiveMode { mode: rule, origin: porchr_proto::ValueOrigin::Config };
+        if !starter.permission_capped() {
+            return Ok(as_set);
+        }
+        let now = now()?;
+        if now == sub::Choice::Bypass {
+            return Ok(as_set);
+        }
+        Ok(match sub::stricter(now, Some(Self::choice_of(adapter, &as_set.mode))) {
+            (_, true) => as_set,
+            (choice, false) => match adapter.setup_choices().into_iter().find(|c| c.choice == choice.name()) {
+                Some(c) => porchr_proto::EffectiveMode { mode: c.mode, origin: porchr_proto::ValueOrigin::Stricter },
+                None => as_set,
+            },
+        })
+    }
+
+    /// 그 에이전트의 모드 이름을 처음 실행 창의 셋으로. 셋에 맞지 않으면(계획 모드 등) None
+    fn choice_of(adapter: &dyn AgentAdapter, mode: &str) -> Option<sub::Choice> {
+        let mode = adapter.canonical_permission_mode(mode);
+        adapter.setup_choices().iter().find(|c| adapter.canonical_permission_mode(&c.mode) == mode).and_then(|c| sub::Choice::named(&c.choice))
+    }
+
+    /// 그 세션이 지금 도는 모드의 갈래 (떠 있지 않으면 이어 띄우면 뜰 모드, 띄운 적이 없으면 처음 뜰 모드). 모르거나 셋에 맞지 않으면 manual
+    pub(crate) fn choice_in_effect(&self, s: &Session) -> Result<sub::Choice, Fault> {
+        let Ok(adapter) = self.adapter(&s.agent) else { return Ok(sub::Choice::Manual) };
+        let mode = if s.permission_undecided() {
+            let rules = crate::spec::Rules::of(&self.config()?);
+            match Self::rule_mode(adapter.as_ref(), &rules, s.real_cwd(), s.kind())? {
+                Some(m) => Some(m),
+                None => self.default_permission_mode(adapter.as_ref())?,
+            }
+            .map(|m| m.mode)
+        } else {
+            // 정한 모드가 없는 세션은 그 CLI 자기 설정대로 돈다: CLI가 알린 모드
+            s.current_changed_permission_mode(|m| adapter.canonical_permission_mode(m)).or(s.permission_mode().0).or_else(|| s.agent_permission_mode())
+        };
+        Ok(mode.and_then(|m| Self::choice_of(adapter.as_ref(), &m)).unwrap_or(sub::Choice::Manual))
+    }
+
+    /// 부모(앞 단계)와 다른 에이전트로 띄울 수 있나: 권한 모드를 처음 실행 창의 셋에 맞출 수 있어야 한다
+    pub(crate) fn check_mixable(adapter: &dyn AgentAdapter, parent: &str) -> Result<(), Fault> {
+        if adapter.name() == parent || adapter.setup_choices().iter().any(|c| c.choice == sub::Choice::Manual.name()) {
+            return Ok(());
+        }
+        Err(Kind::CannotMix { agent: adapter.name().into(), parent: parent.into() }.into())
+    }
+
+    /// 다른 에이전트의 세션(갈래 `parent`)이 띄우는 세션의 권한 모드 ([`sub::stricter`]). 사용자가 이 에이전트에 정해 둔 모드는 설정 파일의 그
+    /// 폴더·종류의 값 → 조건 없는 값 → 처음 실행 답. 설정 파일이 이 종류의 모드를 적었어도 부모보다 느슨해지지 않는다
+    pub(crate) fn mode_across(
+        &self,
+        adapter: &dyn AgentAdapter,
+        rules: &crate::spec::Rules,
+        cwd: &std::path::Path,
+        kind: config::SessionKind,
+        parent: sub::Choice,
+    ) -> Result<porchr_proto::EffectiveMode, Fault> {
+        let own = match Self::rule_mode(adapter, rules, cwd, kind)? {
+            Some(m) => Some(m),
+            None => self.default_permission_mode(adapter)?,
+        };
+        let (choice, as_set) = sub::stricter(parent, own.as_ref().map(|m| Self::choice_of(adapter, &m.mode)));
+        if let Some(m) = own.filter(|_| as_set) {
+            return Ok(m);
+        }
+        let Some(c) = adapter.setup_choices().into_iter().find(|c| c.choice == choice.name()) else {
+            return Err(Kind::CannotMix { agent: adapter.name().into(), parent: "?".into() }.into());
+        };
+        Ok(porchr_proto::EffectiveMode { mode: c.mode, origin: porchr_proto::ValueOrigin::Stricter })
+    }
+
+    /// 에이전트가 고를 수 있는 에이전트들 (sub·흐름의 다음 단계): `own`과, 찾지 못했다고 아는 것을 뺀 나머지. `own`뿐이면 빈 목록
+    /// (고를 것이 없다)
+    pub(crate) fn pickable_agents(&self, own: &str) -> Vec<String> {
+        let found = |name: &str| self.statuses.one(name).is_none_or(|s| s.found != Some(false));
+        let v: Vec<String> = self.agents().into_iter().filter(|a| a == own || (found(a) && self.adapter(a).is_ok_and(|x| Self::check_mixable(x.as_ref(), own).is_ok()))).collect();
+        if v.len() > 1 { v } else { vec![] }
     }
 
     /// 아직 모드를 정하지 않은 sub가 띄울 때 따를 부모의 모드를 그 sub에 적는다 ([`Self::parent_mode`]: `SessionInfo.launchPermissionMode`).
@@ -1589,6 +1732,7 @@ impl Hub {
             parent_session_id: old.parent_id(),
             // 에이전트가 띄운 sub면 끝 보고도 이어 간다 (부모 우편함으로)
             spawned_by: old.spawned_by(),
+            permission_capped: old.permission_capped(),
         };
         // 같은 프로세스가 이어 간다: 앞 세션의 agent spec을 물려받는다
         old.spec_fields().write(&mut meta);
@@ -1726,13 +1870,23 @@ impl Hub {
             }
         };
         let answer = Answer { option: option.clone(), message: p.message.clone() };
+        // 거절에 글을 실을 길이 없는 에이전트면 쓴 말은 이 턴이 끝난 뒤 다음 글로 간다. 답보다 먼저 넣는다: 거절을 받자마자 턴을 끝내는 에이전트가 있다
+        let words = p.message.as_deref().filter(|m| !m.trim().is_empty() && !option.kind.is_allow());
+        let kept = match words {
+            Some(w) if !self.adapter(&s.agent)?.takes_words_with_rejection() => self.keep_rejection(s, w, by),
+            _ => None,
+        };
         let sent_message = match s.with_process(|proc| proc.respond_permission(&pending, &answer, by)) {
             Some(Ok(sent)) => sent,
             Some(Err(e)) => {
+                Self::forget_rejection(s, kept);
                 s.put_back_pending(pending);
                 return Err(Fault::internal(format!("{e:#}")));
             }
-            None => return Err(Kind::NoProcess.into()),
+            None => {
+                Self::forget_rejection(s, kept);
+                return Err(Kind::NoProcess.into());
+            }
         };
         let request_id = pending.request_id.clone();
         s.emit(EventBody::PermissionResolved(PermissionResolved {
@@ -1742,8 +1896,16 @@ impl Hub {
             by: p.by.unwrap_or_else(|| "client".into()),
             message: p.message,
             sent_message,
+            sent_after_turn: kept.is_some(),
         }));
         s.resume_if_no_pending();
+        // 말을 넣기 전에 그 턴이 이미 끝났으면(다른 클라이언트가 멈췄다) 턴 끝이 그 말을 보지 못했다
+        if kept.is_some() && !s.state().in_turn() {
+            match s.stopped() {
+                true => self.drop_rejection(s),
+                false => self.deliver_logged(s),
+            }
+        }
         Ok(request_id)
     }
 
@@ -1813,6 +1975,9 @@ impl Hub {
         if !s.state().in_turn() {
             return Err(Kind::NotInTurn { state: s.state().name().to_string() }.into());
         }
+        // 거절하며 쓴 말은 지금 뺀다: 턴 끝을 보기 전에 코어가 꺼져도 다음 코어가 보내지 않게
+        s.note_stopped();
+        self.drop_rejection(s);
         // 멈추기를 보내기 전에 적는다 (턴 끝이 먼저 읽힐 수 있다). 사용자가 멈췄을 때만: porchr가 멈추는 것(세션 지우기)은 되감지 않는다
         s.note_cancel((allow_rewind && by.by == porchr_proto::store::InputBy::User).then(|| by.clone()));
         match s.with_process(|p| p.interrupt(by)) {
@@ -1825,6 +1990,14 @@ impl Hub {
     pub async fn close(&self, s: &Arc<Session>) {
         if let Some(no) = self.begin_close(s) {
             Self::finish_close(s, no).await;
+        }
+    }
+
+    /// `session.close`: 사용자가 닫는다. 턴 끝과 엇갈려 남은, 거절하며 쓴 말은 보내지 않고 알린다 (코어를 끄는 중이면 다음 코어의 몫이다)
+    pub async fn close_by_user(&self, s: &Arc<Session>) {
+        self.close(s).await;
+        if !self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+            self.drop_rejection(s);
         }
     }
 
@@ -3534,6 +3707,7 @@ mod tests {
                 cleared_to: vec![],
                 parent_session_id: None,
                 spawned_by: None,
+                permission_capped: false,
             };
             store::write_meta(&dir, &meta).unwrap();
             let mut text = String::new();
@@ -3815,6 +3989,7 @@ mod tests {
                 cleared_to: vec![],
                 parent_session_id: None,
                 spawned_by: None,
+                permission_capped: false,
             };
             store::write_meta(&dir, &meta).unwrap();
             let text: String = raw.iter().map(|sid| serde_json::json!({"ts": 1, "dir": "out", "msg": {"type": "result", "subtype": "success", "session_id": sid}}).to_string() + "\n").collect();
@@ -4013,9 +4188,9 @@ mod tests {
         // 부모가 아직 정하지 않았으면 sub도 정하지 않는다 (처음 띄울 때 부모 것을 따른다)
         let undecided = hub.create("claude", &p(&main_dir), None).unwrap();
         let sub2 = hub.create_in("claude", &p(&main_dir), None, Some(&undecided.id)).unwrap();
-        assert!(sub2.permission_undecided() && hub.parent_mode(&sub2) == Some(None), "부모도 아직이면 부모가 처음 뜨면 넘길 모드 (설정도 답도 없으면 넘기지 않는다)");
+        assert!(sub2.permission_undecided() && hub.parent_mode(&sub2) == Some(ParentMode::Follow(None)), "부모도 아직이면 부모가 처음 뜨면 넘길 모드 (설정도 답도 없으면 넘기지 않는다)");
         undecided.set_process(Box::new(NullProcess), Some(porchr_proto::EffectiveMode { mode: "auto".into(), origin: porchr_proto::ValueOrigin::Setup }), None).unwrap();
-        assert_eq!(hub.parent_mode(&sub2), Some(Some(porchr_proto::EffectiveMode { mode: "auto".into(), origin: porchr_proto::ValueOrigin::Setup })), "부모가 정한 모드");
+        assert_eq!(hub.parent_mode(&sub2), Some(ParentMode::Follow(Some(porchr_proto::EffectiveMode { mode: "auto".into(), origin: porchr_proto::ValueOrigin::Setup }))), "부모가 정한 모드");
         assert_eq!(hub.parent_mode(&main), None, "main은 부모가 없다");
         // 다시 읽어도 그대로. 부모가 없어진 sub(휴지통에서 sub만 되돌린 것 등)는 main으로 올린다
         drop(hub);
@@ -4491,6 +4666,7 @@ mod tests {
             cleared_to: vec![],
             parent_session_id: None,
             spawned_by: None,
+            permission_capped: false,
         };
         store::write_meta(&dir, &meta).unwrap();
         let ch = Channels {

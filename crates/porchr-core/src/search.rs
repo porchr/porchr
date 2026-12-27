@@ -544,6 +544,7 @@ mod tests {
             by: "porchr-ui".into(),
             message: None,
             sent_message: Some("porchr가 보낸 거절 글".into()),
+            sent_after_turn: false,
         });
         let image = EventBody::UserMessageChunk(ContentChunk {
             content: ContentBlock::Image(ImageContent { data: "iVBORw0KGgo=".into(), mime_type: "image/png".into(), uri: None }),

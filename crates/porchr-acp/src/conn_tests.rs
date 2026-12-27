@@ -510,6 +510,65 @@ fn output_outside_a_turn_gets_an_end() {
     assert_eq!(t.conn.quiet_at(), None);
 }
 
+/// Grok이 스스로 연 턴 (뒤에서 돌던 일이 끝났다): 시작을 알렸으면 오래 조용해도 닫지 않고, 같은 id의 끝 알림으로 닫는다. 그 턴의 토큰도 온다
+/// (줄은 Grok 1.0.116이 낸 모양)
+#[test]
+fn a_turn_grok_opens_itself_ends_with_its_own_notice() {
+    let running = |id: &str| json!({"sessionId": "talk-1", "entries": [], "runningPromptId": id, "runningKind": "prompt"});
+    let usage = json!({"modelUsage": {"grok-4.7": {"inputTokens": 19317, "outputTokens": 231, "cachedReadTokens": 19072, "cacheCreationTokens": 0, "costUsdTicks": 114120000}}, "numTurns": 1});
+    let done = |session: &str, id: &str| json!({"sessionId": session, "update": {"sessionUpdate": "turn_completed", "prompt_id": id, "stop_reason": "end_turn", "elapsed_ms": 2751, "usage": usage}});
+    let mut t = T::grok(None);
+    t.prompt("하나");
+    // 사용자의 질문으로 연 턴은 그 질문의 답으로 끝난다: 끝 알림이 먼저 와도 닫지 않는다
+    t.own("_x.ai/queue/changed", running("p1"));
+    t.own("_x.ai/session_notification", done("talk-1", "p1"));
+    assert_eq!(t.ends().len(), 0);
+    t.answer("session/prompt", json!({"stopReason": "end_turn"}));
+    assert_eq!(t.ends().len(), 1);
+
+    t.own("_x.ai/queue/changed", json!({"sessionId": "talk-1", "entries": []}));
+    t.own("_x.ai/queue/changed", running("task-completed-1"));
+    t.says("일이 끝났다");
+    assert_eq!(t.conn.quiet_at(), None, "끝을 알려 준다: 조용해도 기다린다");
+    t.own("_x.ai/session_notification", done("child-1", "task-completed-1"));
+    t.own("_x.ai/session_notification", done("talk-1", "다른 턴"));
+    assert_eq!(t.ends().len(), 0, "하위 에이전트와 다른 턴의 끝은 이 턴의 끝이 아니다");
+    t.own("_x.ai/session_notification", done("talk-1", "task-completed-1"));
+    let end = t.ends().remove(0);
+    let m = &end.tokens.expect("그 턴의 토큰").models[0];
+    assert_eq!((end.stop_reason.as_str(), m.input_tokens, m.cache_read_tokens, m.output_tokens, m.cost_usd), ("end_turn", 245, 19072, 231, Some(0.011412)));
+
+    // 아무 말 없이 한도로 끝났다: 턴은 열리지 않았고 까닭만 알린다
+    t.own("_x.ai/queue/changed", running("subagent-completed-1"));
+    t.own("_x.ai/session_notification", json!({"sessionId": "talk-1", "update": {"sessionUpdate": "turn_completed", "prompt_id": "subagent-completed-1", "stop_reason": "rate_limit", "error": {"code": -32003, "message": "Rate limited"}}}));
+    let e = t.events();
+    assert!(matches!(&e[..], [EventBody::Error(x)] if x.message.contains("Rate limited")), "{e:?}");
+
+    // 멈추면 바로 닫고, 늦게 온 글은 전처럼 조용해지면 닫는다
+    t.own("_x.ai/queue/changed", running("task-completed-2"));
+    t.says("또");
+    t.cancel();
+    assert_eq!(t.ends()[0].stop_reason, "cancelled");
+    t.says("늦은 글");
+    assert!(t.conn.quiet_at().is_some());
+    t.quiet();
+    t.events();
+
+    // 도는 것이 없다고 알렸는데 끝 알림이 오지 않으면 조용해진 뒤 닫는다. 그 전에 끝 알림이 오면 그것으로
+    for told in [false, true] {
+        t.own("_x.ai/queue/changed", running("task-completed-3"));
+        t.says("셋");
+        t.own("_x.ai/queue/changed", json!({"sessionId": "talk-1", "entries": []}));
+        assert!(t.conn.quiet_at().is_some());
+        match told {
+            true => t.own("_x.ai/session_notification", done("talk-1", "task-completed-3")),
+            false => t.quiet(),
+        }
+        let ends = t.ends();
+        assert_eq!((ends.len(), ends[0].tokens.is_some()), (1, told));
+    }
+}
+
 /// 턴 밖에서 온 권한 요청도 코어가 턴을 연다: 답을 기다리는 동안은 닫지 않고, 답한 뒤 조용하면 닫는다. 멈추면 바로. 닫힌 요청은 늘 답을 받는다
 #[test]
 fn permission_requests_outside_a_turn_are_answered_and_ended() {

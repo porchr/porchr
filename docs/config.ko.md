@@ -95,7 +95,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
-| `default_agent` | `"claude"`, `"grok"` | `"claude"` | 에이전트를 고르지 않고 연 새 세션의 에이전트 (`porchr new`, porchr-ui의 새 세션). 다른 에이전트로 열려면 `porchr new --agent`나 porchr-ui의 에이전트 고르기 창. sub는 그 main의 에이전트다 |
+| `default_agent` | `"claude"`, `"grok"` | `"claude"` | 에이전트를 고르지 않고 연 새 세션의 에이전트 (`porchr new`, porchr-ui의 새 세션). 다른 에이전트로 열려면 `porchr new --agent`나 porchr-ui의 에이전트 고르기 창. sub는 고르지 않으면 그 main의 에이전트다 (`porchr new --parent <main> --agent <이름>`) |
 
 `lang`처럼 파일 맨 위, 어느 `[표]`보다도 앞에 둔다.
 
@@ -356,6 +356,7 @@ prevent_idle_sleep = false
 
 - 세션 옵션이 없으면 main의 모드는 그 claude를 처음 띄울 때 정해 세션에 남긴다. 나중에 이어가도 같은 모드다. 다만 세션 안에서 모드를 바꿨으면(Shift+Tab, `porchr mode`, 계획 모드 끝) claude가 마지막으로 알린 모드로 잇는다. 설정 파일이나 답을 고치면 claude를 아직 띄우지 않은 세션부터 맞는다.
 - sub와 흐름의 다음 단계는 만들 때 모드를 받는다. main이 아직 정하지 않은 sub는 (2의 `[[defaults]]` 값도 없으면) 처음 뜰 때 정한다: main이 처음 뜨면 넘길 모드를 main 자기 순서로(main 폴더의 `kind = "main"`이거나 `kind` 없는 `[[defaults]]`, 그다음 4~7) 정해 둘 다에 남긴다.
+- main이나 앞 단계와 **다른 에이전트로 뜨는** sub·흐름 단계는 이 차례를 쓰지 않는다: 띄우는 세션의 모드와 그 에이전트에 정해 둔 모드(2의 `[[defaults]]`, 4~6) 가운데 더 엄한 쪽이고, 정해 둔 것이 없으면 manual이다 ([안내서](guide.ko.md#코어가-하는-것) "섞어 띄우기"). 정한 곳은 정해 둔 모드 그대로면 그곳, 아니면 `stricter`다.
 - sub를 만들 때 다른 모드를 주면(`porchr new --parent … --permission-mode …`) 거절하고, 오류 글에 그 sub가 받을 모드를 적는다.
 - 정한 모드가 있는 세션(1~6)도 같은 대화를 이어 띄울 때(fork는 아니다) 그 대화에서 마지막으로 고른 모드로 잇는다: 세션을 닫은 뒤 터미널의 claude에서 그 대화를 이어 썼으면 거기서 마지막으로 돈 모드(7처럼 질문의 모드나 Shift+Tab)가 정한 모드와 세션 안에서 바꾼 모드보다 먼저다 (`origin` `agent`). 7처럼 porchr가 마지막으로 본 뒤에 적힌 대화 기록에서 읽고, 거기서 고른 bypass는 잇지 않는다. 그 모드가 정한 모드와 같으면 늘 하듯 정한 모드를 넘긴다. 세션에 정한 모드는 그대로다.
 - 정하기 전에는 세션 목록이 그 세션을 지금 띄우면 넘길 모드와 정한 곳을 보인다 (`launchPermissionMode`, 위 순서대로: `[[defaults]]` 값이 없는 sub는 main의 모드, main도 아직이면 main이 처음 뜨면 넘길 모드. 넘기지 않을 때, 설정 파일을 읽지 못하거나 모르는 모드라 claude를 띄우지 않을 때는 칸이 없다). 설정 파일과 답이 바뀌면 따라간다. `porchr spec <세션>`은 `permission auto (설정 파일, 띄울 때 정함)`처럼 보인다.

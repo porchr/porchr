@@ -18,7 +18,7 @@ use porchr_proto::BackgroundTask;
 use anyhow::Result;
 use porchr_core::adapter::SpawnSpec;
 use porchr_core::child::ChildEnv;
-use porchr_proto::{AgentModel, AgentWarning, LaunchArgs, ModelTokens, PermissionChoice, TurnTokens, UsageUpdate};
+use porchr_proto::{AgentModel, AgentWarning, LaunchArgs, ModelTokens, PermissionChoice, TurnEnded, TurnTokens, UsageUpdate};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -182,6 +182,23 @@ impl Flavor for Grok {
         Some(u["tasks"].as_array()?.iter().filter(running).filter_map(one).collect())
     }
 
+    /// 줄에서 꺼내 돌리기 시작한 질문. 사용자의 질문도, 뒤에서 돌던 일이 끝나 Grok이 스스로 넣은 것(`task-completed-…`·`subagent-completed-…`)도 온다
+    fn turn_running(&self, method: &str, params: &Value, session: &str) -> Option<Option<String>> {
+        (method == "_x.ai/queue/changed" && params["sessionId"] == session).then(|| params["runningPromptId"].as_str().map(String::from))
+    }
+
+    fn turn_ended(&self, method: &str, params: &Value, session: &str) -> Option<(String, TurnEnded)> {
+        let u = &params["update"];
+        if method != "_x.ai/session_notification" || u["sessionUpdate"] != "turn_completed" || params["sessionId"] != session {
+            return None;
+        }
+        let end = match u.get("error").filter(|e| !e.is_null()) {
+            Some(e) => TurnEnded { errors: Some(vec![crate::convert::error_text(e)]), ..TurnEnded::new("error", true) },
+            None => TurnEnded::new(u["stop_reason"].as_str().unwrap_or("end_turn"), false),
+        };
+        Some((u["prompt_id"].as_str()?.to_string(), TurnEnded { tokens: tokens_of(&u["usage"]), ..end }))
+    }
+
     /// 진행 신호만 적는다: 여기 없는 것은 대화에 보인다 (재시도 등)
     fn is_signal(&self, method: &str, params: &Value) -> bool {
         const METHODS: [&str; 13] = [
@@ -263,22 +280,8 @@ impl Flavor for Grok {
         initialize["_meta"]["modelState"]["availableModels"].as_array().into_iter().flatten().filter_map(one).collect()
     }
 
-    /// 입력에는 캐시가, 출력에는 생각이 들어 있다
     fn turn_tokens(&self, result: &Value) -> Option<TurnTokens> {
-        let one = |(model, u): (&String, &Value)| {
-            let n = |k: &str| u[k].as_u64();
-            let (read, write) = (n("cachedReadTokens").unwrap_or(0), n("cacheCreationTokens").unwrap_or(0));
-            Some(ModelTokens {
-                model: model.clone(),
-                input_tokens: n("inputTokens")?.saturating_sub(read + write),
-                output_tokens: n("outputTokens")?,
-                cache_read_tokens: read,
-                cache_write_tokens: write,
-                cost_usd: u["costUsdTicks"].as_f64().map(|t| t / TICKS_PER_USD),
-            })
-        };
-        let models: Vec<_> = result["_meta"]["usage"]["modelUsage"].as_object()?.iter().filter_map(one).collect();
-        (!models.is_empty()).then_some(TurnTokens { models, main_loop_only: false })
+        tokens_of(&result["_meta"]["usage"])
     }
 
     /// `_meta.totalTokens`는 마지막 모델 호출의 토큰 (= 지금 맥락), 창의 크기는 모델 목록에
@@ -288,6 +291,24 @@ impl Flavor for Grok {
         let size = known.iter().find(|m| m["modelId"] == *model)?["_meta"]["totalContextTokens"].as_u64()?;
         Some(UsageUpdate { used, size, cost: None })
     }
+}
+
+/// `usage`의 모델마다의 몫. 입력에는 캐시가, 출력에는 생각이 들어 있다
+fn tokens_of(usage: &Value) -> Option<TurnTokens> {
+    let one = |(model, u): (&String, &Value)| {
+        let n = |k: &str| u[k].as_u64();
+        let (read, write) = (n("cachedReadTokens").unwrap_or(0), n("cacheCreationTokens").unwrap_or(0));
+        Some(ModelTokens {
+            model: model.clone(),
+            input_tokens: n("inputTokens")?.saturating_sub(read + write),
+            output_tokens: n("outputTokens")?,
+            cache_read_tokens: read,
+            cache_write_tokens: write,
+            cost_usd: u["costUsdTicks"].as_f64().map(|t| t / TICKS_PER_USD),
+        })
+    };
+    let models: Vec<_> = usage["modelUsage"].as_object()?.iter().filter_map(one).collect();
+    (!models.is_empty()).then_some(TurnTokens { models, main_loop_only: false })
 }
 
 /// 고른 모드를 이기는 Claude Code의 `defaultMode`와, 그때 고를 수 있는 다른 모드

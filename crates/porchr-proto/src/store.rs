@@ -239,6 +239,10 @@ pub struct SessionMeta {
     /// 이 세션의 우편함에 넣는다. `/clear`로 갈린 새 세션도 이어받는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawned_by: Option<String>,
+    /// 다른 에이전트의 세션이 띄웠거나, 그렇게 뜬 세션에서 이어진 세션이다 (그 sub, 흐름의 뒤 단계, 가른 세션). 이 세션이 띄우는 세션은 설정 파일이 그
+    /// 폴더·종류에 준 권한 모드도 이 세션의 모드보다 느슨해지지 않는다: 에이전트를 바꿀 때의 제한이 한 단계 뒤에 풀리지 않게
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub permission_capped: bool,
     /// 지우는 중이다 (`SessionInfo.deleting`, porchr#25). 코어가 지우기를 받으면 먼저 이 칸을 쓰고, 다 지우면 세션 폴더째 휴지통으로 간다.
     /// 이 칸이 있는 세션 폴더가 남아 있으면 지우다 코어가 꺼진 것이다: 다음 코어가 뜰 때 마저 지운다. 이 칸을 모르는 옛 코어는 보통 세션으로 읽는다
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

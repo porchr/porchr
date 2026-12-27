@@ -30,7 +30,7 @@ use porchr_core::adapter::{
 };
 use porchr_core::child::{self, ChildEnv, LoginCommand};
 use porchr_proto::rpc::PromptImage;
-use porchr_proto::{AgentLaunch, AgentModel, BackgroundTask, EventBody, LaunchArgs, LaunchMcpServer, PermissionChoice, PermissionOption, TurnTokens, UsageUpdate};
+use porchr_proto::{AgentLaunch, AgentModel, BackgroundTask, EventBody, LaunchArgs, LaunchMcpServer, PermissionChoice, PermissionOption, TurnEnded, TurnTokens, UsageUpdate};
 use serde_json::Value;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -169,6 +169,19 @@ pub trait Flavor: Send + Sync + 'static {
         false
     }
 
+    /// 에이전트가 지금 도는 턴이 무엇인지 알렸다: 그 턴의 id, 도는 것이 없으면 안쪽 None. 끝도 같은 id로 알리는 에이전트만 ([`Self::turn_ended`]):
+    /// 스스로 연 턴(뒤에서 돌던 일이 끝나 이어 말할 때)의 끝을 그 알림으로 안다. 이 알림이 없으면 한동안 조용한 것으로 닫는다
+    fn turn_running(&self, method: &str, params: &Value, session: &str) -> Option<Option<String>> {
+        let _ = (method, params, session);
+        None
+    }
+
+    /// 에이전트가 턴이 끝났다고 알렸다: 그 턴의 id와 끝
+    fn turn_ended(&self, method: &str, params: &Value, session: &str) -> Option<(String, TurnEnded)> {
+        let _ = (method, params, session);
+        None
+    }
+
     /// 대화에 보일 것이 없는 자체 알림 (진행 신호 등). 나머지 모르는 알림은 `agent_output`으로 보인다. 원본에는 모두 남는다
     fn is_signal(&self, method: &str, params: &Value) -> bool {
         let _ = (method, params);
@@ -269,6 +282,11 @@ impl AgentAdapter for AcpAdapter {
 
     fn permission_mode_at_launch(&self) -> bool {
         self.flavor.permission_mode_at_launch()
+    }
+
+    /// ACP의 답은 고른 것의 id뿐이다
+    fn takes_words_with_rejection(&self) -> bool {
+        false
     }
 
     fn login_command(&self, pass_env: &[String], args: &[String]) -> Option<LoginCommand> {
@@ -451,7 +469,7 @@ impl AgentProcess for AcpProcess {
         self.send(Command::Prompt { text: text.into(), images: images.to_vec(), by: by.clone() })
     }
 
-    /// ACP의 답은 고른 것의 id뿐이다: 거절 이유는 에이전트에 가지 않는다 (보낸 글이 없다고 답한다)
+    /// ACP의 답은 고른 것의 id뿐이다: 거절하며 쓴 말은 여기서 가지 않는다 (코어가 다음 글로 보낸다, [`AgentAdapter::takes_words_with_rejection`])
     fn respond_permission(&self, pending: &Pending, answer: &Answer, by: &Author) -> Result<Option<String>> {
         let offered = pending.permission().map(|p| p.options.as_slice()).unwrap_or_default();
         let option_id = offered_answer(offered, &answer.option).map_err(|options| anyhow::anyhow!(t!("acp.not_offered", agent = self.agent, options = options).into_owned()))?;

@@ -196,6 +196,9 @@ enum Cmd {
         // 이 세션이 아직 흐름에 없을 때 이 단계의 이름 (없으면 흐름 틀의 첫 단계)
         #[arg(long, value_name = "NAME", help = t!("help.handoff.step").into_owned())]
         step: Option<String>,
+        // 다음 단계를 돌릴 에이전트 (없으면 이 단계의 에이전트)
+        #[arg(long, value_name = "AGENT", help = t!("help.handoff.next_agent").into_owned())]
+        next_agent: Option<String>,
         // 그 세션의 에이전트가 넘긴 것으로 (사용자에게 묻는다. porchr MCP 도구를 쓰지 못하는 에이전트가 자기 턴 안에서)
         #[arg(long, help = t!("help.handoff.agent").into_owned())]
         agent: bool,
@@ -412,6 +415,9 @@ enum Cmd {
         // 늘 고쳐 둘 캔버스 (JSON `[{"name", "desc"}]`, main만)
         #[arg(long, requires = "canvas", help = t!("help.mcp.canvas_keep").into_owned())]
         canvas_keep: Option<String>,
+        // sub·흐름의 다음 단계에 고를 수 있는 에이전트 (쉼표로, 둘 이상일 때만): session_spawn·flow_handoff에 에이전트 칸을 넣는다
+        #[arg(long, value_delimiter = ',', help = t!("help.mcp.agents").into_owned())]
+        agents: Vec<String>,
     },
     // UI를 띄운다 (porchr-ui를 실행한다. 인자는 모두 그대로 넘긴다: help.ui)
     #[command(about = t!("help.ui").into_owned())]
@@ -474,7 +480,7 @@ async fn main() {
 
 async fn run(cli: Cli) -> Result<()> {
     // MCP 서버는 코어 소켓만 쓴다 (에이전트가 띄우므로 환경 변수가 적을 수 있다)
-    if let Cmd::Mcp { session, socket, launch, sub, ui_tools, no_sub_reports, canvas, canvas_keep } = cli.cmd {
+    if let Cmd::Mcp { session, socket, launch, sub, ui_tools, no_sub_reports, canvas, canvas_keep, agents } = cli.cmd {
         // MCP 서버가 하는 말(안내 글·도구 설명·결과·오류)은 모두 Claude에게 간다: 늘 영어
         porchr_client::lang::set(porchr_client::lang::Lang::En);
         // 읽지 못한 keep은 버리고 캔버스 안내는 준다 (표준 에러는 claude의 MCP 기록에 남는다)
@@ -488,7 +494,7 @@ async fn run(cli: Cli) -> Result<()> {
         };
         let canvas = canvas.map(|dir| porchr_core::mcp::CanvasGuide { dir, keep });
         let guide = porchr_core::mcp::GuideFor { sub, ui: ui_tools, reports: !no_sub_reports };
-        return porchr_core::mcp::serve_stdio(session, socket, launch, guide, canvas).await;
+        return porchr_core::mcp::serve_stdio(session, socket, launch, guide, canvas, agents).await;
     }
     let paths = Paths::from_env()?;
     match cli.cmd {
@@ -536,7 +542,7 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Prompt { session, text, images, wait, json } => cmd_prompt(&paths, session, text.join(" "), &images, wait, json).await,
         Cmd::Events { session, after, follow, text } => cmd_events(&paths, session, after, follow, text).await,
         Cmd::Send { session, text, from } => cmd_send(&paths, session, text.join(" "), from).await,
-        Cmd::Handoff { session, report, file, last, next, step, agent } => cmd_handoff(&paths, session, report, file, last, next, step, agent).await,
+        Cmd::Handoff { session, report, file, last, next, step, next_agent, agent } => cmd_handoff(&paths, session, report, file, last, next, step, next_agent, agent).await,
         Cmd::Flow { cmd: FlowCmd::Ls { json } } => cmd_flow_ls(&paths, json).await,
         Cmd::Flow { cmd: FlowCmd::Show { key, json } } => cmd_flow_show(&paths, key, json).await,
         Cmd::Flow { cmd: FlowCmd::End { key, reopen } } => cmd_flow_end(&paths, key, reopen).await,
@@ -1546,7 +1552,7 @@ async fn cmd_send(paths: &Paths, session: String, text: String, from: Option<Str
 // ── 흐름 ────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
-async fn cmd_handoff(paths: &Paths, session: String, report: Vec<String>, file: Option<PathBuf>, last: bool, next: Option<String>, step: Option<String>, agent: bool) -> Result<()> {
+async fn cmd_handoff(paths: &Paths, session: String, report: Vec<String>, file: Option<PathBuf>, last: bool, next: Option<String>, step: Option<String>, next_agent: Option<String>, agent: bool) -> Result<()> {
     use porchr_proto::rpc::{FlowHandoffParams, FlowHandoffResult, FlowWaitParams, HandoffStatus, SessionResult};
     let mut c = connect_named(paths, true).await?;
     let report = match (file, last) {
@@ -1560,7 +1566,7 @@ async fn cmd_handoff(paths: &Paths, session: String, report: Vec<String>, file: 
     if report.trim().is_empty() {
         bail!("{}", t!("cli.handoff.no_report"));
     }
-    let params = FlowHandoffParams { session_id: session.clone(), report, next_step: next, step, next_model: None, next_effort: None, agent, launch_id: None };
+    let params = FlowHandoffParams { session_id: session.clone(), report, next_step: next, step, next_agent, next_model: None, next_effort: None, agent, launch_id: None };
     let mut r: FlowHandoffResult = c.call_as(method::FLOW_HANDOFF, params).await?;
     if r.status == HandoffStatus::Awaiting {
         eprintln!("{}", t!("cli.handoff.awaiting"));

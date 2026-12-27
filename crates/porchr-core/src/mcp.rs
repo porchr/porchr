@@ -171,7 +171,7 @@ commits instead of pasting them",
     out.push_str(
         "
 - Work with other porchr sessions only through the porchr tools: porchr records what is sent and shows the user which session sent it. Do not use \
-Claude Code's own SendMessage or ListAgents for them (those are for your own subagents)
+your CLI's own agent tools for them (in Claude Code, SendMessage and ListAgents): those are for your own subagents
 - session_list: which sessions there are",
     );
     if !g.sub {
@@ -289,7 +289,7 @@ mod guide_tests {
     }
 
     fn description(flow: &FlowGuide, name: &str) -> String {
-        launch_tools(MAIN, flow).into_iter().find(|t| t.name == name).unwrap().description
+        launch_tools(MAIN, flow, &[]).into_iter().find(|t| t.name == name).unwrap().description
     }
 
     /// porchr가 쓰는 안내 글은 어떤 설정이든 캔버스 폴더가 100자여도 `OWN_INSTRUCTIONS_MAX` 안이다: Claude Code가 자르는 4096자까지 남는
@@ -306,7 +306,7 @@ mod guide_tests {
             }
             let full = instructions(MAIN, &flow, Some(&CanvasGuide { dir: dir.clone(), keep: keep.clone() })).chars().count();
             assert!(full <= CLAUDE_INSTRUCTIONS_CAP, "keep 900자까지: {full} 글자");
-            for t in launch_tools(MAIN, &flow) {
+            for t in launch_tools(MAIN, &flow, &["claude".into(), "grok".into()]) {
                 assert!(t.description.chars().count() < CLAUDE_INSTRUCTIONS_CAP, "{}: {} 글자", t.name, t.description.chars().count());
             }
         }
@@ -318,12 +318,12 @@ mod guide_tests {
         let flow = FlowGuide::fallback();
         for (sub, ui) in [(false, true), (false, false), (true, true), (true, false)] {
             let t = instructions(GuideFor { sub, ui, reports: true }, &flow, None);
-            let has: Vec<String> = launch_tools(GuideFor { sub, ui, reports: true }, &flow).into_iter().map(|t| t.name).collect();
+            let has: Vec<String> = launch_tools(GuideFor { sub, ui, reports: true }, &flow, &[]).into_iter().map(|t| t.name).collect();
             for name in SESSION_TOOLS.iter().chain([&FLOW_TOOL, &UI_VIEW_TOOL, &UI_OPEN_TOOL]) {
                 assert_eq!(t.contains(name), has.iter().any(|h| h == name), "sub {sub}, ui {ui}: {name}\n{t}");
             }
             assert_eq!(t.contains("This is a sub session"), sub, "{t}");
-            assert!(t.starts_with("porchr sessions:") && t.contains("Do not use Claude Code's own SendMessage or ListAgents for them"), "{t}");
+            assert!(t.starts_with("porchr sessions:") && t.contains("Do not use your CLI's own agent tools for them (in Claude Code, SendMessage and ListAgents)"), "{t}");
         }
     }
 
@@ -350,12 +350,27 @@ Subfolders are fine; the sessions in this folder share the canvases"
         assert!(!instructions(MAIN, &flow, None).contains("canvas"), "캔버스를 끄면 없다");
     }
 
+    /// 에이전트 칸은 고를 것이 있을 때만: 하나뿐인 사용자에게는 글이 늘지 않는다
+    #[test]
+    fn the_agent_choice_is_there_only_when_there_is_one() {
+        let of = |agents: &[String], tool: &str| launch_tools(MAIN, &FlowGuide::fallback(), agents).into_iter().find(|t| t.name == tool).unwrap();
+        let both = ["claude".to_string(), "grok".to_string()];
+        for (tool, field) in [("session_spawn", "agent"), ("flow_handoff", "next_agent")] {
+            let props = |agents: &[String]| of(agents, tool).input_schema.unwrap()["properties"][field].clone();
+            assert_eq!(props(&[]), Value::Null, "{tool}");
+            assert_eq!(props(&both)["enum"], json!(both), "{tool}");
+        }
+        assert!(!of(&[], "session_spawn").description.contains("another agent") && of(&both, "session_spawn").description.contains("the stricter of"));
+        let none = of(&both, "session_send").input_schema.unwrap();
+        assert!(none["properties"].get("agent").is_none() && none["properties"].get("next_agent").is_none(), "{none}");
+    }
+
     /// 결과가 저절로 간다는 말은 정말 갈 때만: 설정 `[orchestration] notify_parent = false`나 사용자가 만든 sub에는 없다
     #[test]
     fn results_come_by_themselves_only_when_they_do() {
         let flow = FlowGuide::fallback();
         let off = GuideFor { reports: false, ..MAIN };
-        let spawn = |g| launch_tools(g, &flow).into_iter().find(|t| t.name == "session_spawn").unwrap().description;
+        let spawn = |g| launch_tools(g, &flow, &[]).into_iter().find(|t| t.name == "session_spawn").unwrap().description;
         assert!(instructions(MAIN, &flow, None).contains("when a sub session you spawned ends a turn that your message started, its last message comes to you"));
         assert!(spawn(MAIN).ends_with("or end your turn: when a turn that your message started ends, its last message comes to you as a new message."));
         let t = instructions(off, &flow, None);
@@ -398,7 +413,7 @@ Subfolders are fine; the sessions in this folder share the canvases"
         show("instructions, main", &instructions(MAIN, &gate, Some(&c)));
         show("instructions, main, [flow] steps + [canvas] keep", &instructions(MAIN, &steps, Some(&CanvasGuide { keep, ..c.clone() })));
         show("instructions, sub", &instructions(SUB, &gate, Some(&c)));
-        for t in launch_tools(MAIN, &gate) {
+        for t in launch_tools(MAIN, &gate, &[]) {
             show(&t.name, &t.description);
             for (k, v) in t.input_schema.as_ref().and_then(|s| s["properties"].as_object()).into_iter().flatten() {
                 println!("  - {k}: {}", v["description"].as_str().unwrap_or("(no description)"));
@@ -436,13 +451,14 @@ fn spawn_result_how(reports: bool) -> &'static str {
 /// 모델 칸의 설명에: 고르는 때. 고른 값은 사용자의 설정보다 먼저라 까닭이 있을 때만
 const PICK_WHEN: &str = "It overrides the user's settings, so pass it only when the user asked for a model or the work clearly calls for a different one; otherwise leave it out. ";
 
-/// `tools/list`의 도구 정의. sub에는 `session_spawn`·`flow_handoff`가 없고, 화면 도구를 껐으면 화면 도구가 없다. `flow`: `flow_handoff`의 설명에
-pub fn tool_defs(g: GuideFor, flow: &FlowGuide) -> Value {
+/// `tools/list`의 도구 정의. sub에는 `session_spawn`·`flow_handoff`가 없고, 화면 도구를 껐으면 화면 도구가 없다. `flow`: `flow_handoff`의 설명에.
+/// `agents`: sub·다음 단계에 고를 수 있는 에이전트 (비었으면 에이전트 칸이 없다: 고를 것이 없다)
+pub fn tool_defs(g: GuideFor, flow: &FlowGuide, agents: &[String]) -> Value {
     let GuideFor { sub, ui, reports } = g;
     let mut tools = vec![
         json!({
             "name": "session_list",
-            "description": "List the porchr sessions: id, main or sub (and of which main), state, folder, title. This session is marked. Read only.",
+            "description": "List the porchr sessions: id, main or sub (and of which main), agent (when there is more than one), state, folder, title. This session is marked. Read only.",
             "inputSchema": {"type": "object", "properties": {}},
             "annotations": {"readOnlyHint": true}
         }),
@@ -450,18 +466,19 @@ pub fn tool_defs(g: GuideFor, flow: &FlowGuide) -> Value {
     if !sub {
         tools.push(json!({
             "name": "session_spawn",
-            "description": format!("Start a sub session under this main session and send it its first message. It is a porchr session of its own that the user can open, answer and steer. It runs in this session's folder or a folder below it, with this session's permission mode (unless the user's porchr config sets one for sub sessions). The user's settings limit how many sub sessions run at once. Returns its session id. {}", spawn_result_how(reports)),
+            "description": format!("Start a sub session under this main session and send it its first message. It is a porchr session of its own that the user can open, answer and steer. It runs in this session's folder or a folder below it, with this session's permission mode (unless the user's porchr config sets one for sub sessions).{} The user's settings limit how many sub sessions run at once. Returns its session id. {}", if agents.is_empty() { "" } else { MIXED_MODE }, spawn_result_how(reports)),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "message": {"type": "string", "description": "the sub session's first message. It does not see this conversation, so the message must stand on its own: the goal, what is already decided, where things are, and what to report back"},
                     "cwd": {"type": "string", "description": "folder for the sub session: this session's folder (default) or a folder below it; a relative path starts from this session's folder"},
-                    "model": {"type": "string", "description": format!("model for the sub session, a name the agent CLI takes, such as an alias (opus, sonnet, haiku). {PICK_WHEN}Default: the user's porchr config for sub sessions, otherwise this session's model")},
+                    "model": {"type": "string", "description": format!("model for the sub session, a name its agent CLI takes (for Claude Code, an alias such as opus, sonnet, haiku). {PICK_WHEN}Default: the user's porchr config for sub sessions, otherwise this session's model")},
                     "effort": {"type": "string", "description": "reasoning effort for the sub session (such as low, medium, high, xhigh, max; it depends on the model). Leave it out on the same terms as model"}
                 },
                 "required": ["message"]
             }
         }));
+        put_agent_choice(&mut tools, "agent", agents, "which agent CLI runs the sub session. Pass another agent than this session's only when the user asked for it. It does not get this session's model and effort. Default: this session's agent");
     }
     tools.push(json!({
         "name": "session_send",
@@ -515,12 +532,13 @@ pub fn tool_defs(g: GuideFor, flow: &FlowGuide) -> Value {
                     "report": {"type": "string", "description": "the report for the next step, in Markdown"},
                     "next_step": {"type": "string", "description": "name of the next step, a short name of its work (default: the next of the user's flow steps if the user set them, otherwise \"Step N\")"},
                     "step": {"type": "string", "description": "name of this step, only when this session is not in a flow yet (default: the first of the user's flow steps if set, otherwise \"Step 1\")"},
-                    "next_model": {"type": "string", "description": format!("model for the next step only (the step after it goes back to what it would have used), a name the agent CLI takes, such as an alias (opus, sonnet, haiku). {PICK_WHEN}Default: the user's porchr config for flow steps, otherwise what this step inherited or the user set")},
+                    "next_model": {"type": "string", "description": format!("model for the next step only (the step after it goes back to what it would have used), a name its agent CLI takes (for Claude Code, an alias such as opus, sonnet, haiku). {PICK_WHEN}Default: the user's porchr config for flow steps, otherwise what this step inherited or the user set")},
                     "next_effort": {"type": "string", "description": "reasoning effort for the next step only (such as low, medium, high, xhigh, max; it depends on the model). Leave it out on the same terms as next_model"}
                 },
                 "required": ["report"]
             }
         }));
+        put_agent_choice(&mut tools, "next_agent", agents, "which agent CLI runs the next step. Pass another agent than this session's only when the user asked for it. It does not get this session's model and effort, and it runs with the stricter of this step's permission mode and the user's mode for that agent. The steps after it stay with that agent unless they pass next_agent. Default: this session's agent");
     }
     if ui {
         tools.push(json!({
@@ -546,9 +564,19 @@ pub fn tool_defs(g: GuideFor, flow: &FlowGuide) -> Value {
     Value::Array(tools)
 }
 
+/// `session_spawn`의 설명에: 다른 에이전트의 sub의 권한 모드
+const MIXED_MODE: &str = " A sub session of another agent runs with the stricter of this session's mode and the user's mode for that agent.";
+
+/// 마지막에 넣은 도구에 에이전트 칸을 더한다 (고를 것이 있을 때만)
+fn put_agent_choice(tools: &mut [Value], name: &str, agents: &[String], description: &str) {
+    if let Some(t) = tools.last_mut().filter(|_| !agents.is_empty()) {
+        t["inputSchema"]["properties"][name] = json!({"type": "string", "enum": agents, "description": description});
+    }
+}
+
 /// `agent_launch`에 남길 도구 이름·설명·입력 모양 (`tools/list`와 같은 것)
-pub fn launch_tools(g: GuideFor, flow: &FlowGuide) -> Vec<porchr_proto::LaunchMcpTool> {
-    tool_defs(g, flow)
+pub fn launch_tools(g: GuideFor, flow: &FlowGuide, agents: &[String]) -> Vec<porchr_proto::LaunchMcpTool> {
+    tool_defs(g, flow, agents)
         .as_array()
         .into_iter()
         .flatten()
@@ -595,6 +623,8 @@ struct Inner<C> {
     reports: bool,
     /// 캔버스 안내 (`--canvas`·`--canvas-keep`). 없으면 안내 글에 캔버스가 없다
     canvas: Option<CanvasGuide>,
+    /// sub·다음 단계에 고를 수 있는 에이전트 (`--agents`). 없으면 에이전트 칸이 없다
+    agents: Vec<String>,
     core: C,
     wait_chunk: Duration,
 }
@@ -635,13 +665,19 @@ impl<C: CoreCall> McpServer<C> {
     }
 
     pub fn build(session: String, launch: Option<String>, sub: bool, core: C) -> Self {
-        Self { inner: Arc::new(Inner { session, launch, sub, ui: false, reports: true, canvas: None, core, wait_chunk: WAIT_CHUNK }) }
+        Self { inner: Arc::new(Inner { session, launch, sub, ui: false, reports: true, canvas: None, agents: vec![], core, wait_chunk: WAIT_CHUNK }) }
     }
 
     /// 안내 글에 캔버스 부분을 넣는다 (나누기 전에만)
     pub fn with_canvas(self, canvas: Option<CanvasGuide>) -> Self {
         let i = Arc::try_unwrap(self.inner).ok().expect("아직 나누지 않았다");
         Self { inner: Arc::new(Inner { canvas, ..i }) }
+    }
+
+    /// sub·다음 단계에 고를 수 있는 에이전트 (나누기 전에만)
+    pub fn with_agents(self, agents: Vec<String>) -> Self {
+        let i = Arc::try_unwrap(self.inner).ok().expect("아직 나누지 않았다");
+        Self { inner: Arc::new(Inner { agents, ..i }) }
     }
 
     /// 화면 도구(`ui_view`·`ui_open`)를 내놓는다 (나누기 전에만)
@@ -699,7 +735,7 @@ impl<C: CoreCall> McpServer<C> {
                 Ok(initialize(&msg["params"], &instructions(self.guide_for(), &flow, self.inner.canvas.as_ref())))
             }
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tool_defs(self.guide_for(), &self.flow_guide().await)})),
+            "tools/list" => Ok(json!({"tools": tool_defs(self.guide_for(), &self.flow_guide().await, &self.inner.agents)})),
             "tools/call" => Ok(self.call_tool(&msg["params"], notify).await),
             other => Err(json!({"code": -32601, "message": format!("Method not found: {other}")})),
         };
@@ -785,7 +821,8 @@ impl<C: CoreCall> McpServer<C> {
                 if let Some(c) = str_arg(args, "cwd") {
                     p["cwd"] = json!(c);
                 }
-                let picked = put_picks(args, &mut p, [("model", "model"), ("effort", "effort")]);
+                let asked_agent = put_picks(args, &mut p, &[("agent", "agent")]);
+                let picked = put_picks(args, &mut p, &[("model", "model"), ("effort", "effort")]) || asked_agent;
                 let r: SpawnResult = serde_json::from_value(self.rpc(method::SESSION_SPAWN, p).await?).map_err(unexpected)?;
                 let mode = r.session.permission_mode.as_deref().unwrap_or("the agent's own settings");
                 // 고른 것이 있으면 뜬 모델·effort (고르지 않은 칸도: 물려받은 값인지 넘기지 않는지)
@@ -798,8 +835,9 @@ impl<C: CoreCall> McpServer<C> {
                     MessageStatus::Delivered => "It started working on your message.",
                     _ => "Your message is waiting in its inbox.",
                 };
+                let agent = if asked_agent { format!("agent: {}, ", r.session.agent) } else { String::new() };
                 Ok(format!(
-                    "spawned sub session {} in {} (permission mode: {mode}{spec}). {how} {}",
+                    "spawned sub session {} in {} ({agent}permission mode: {mode}{spec}). {how} {}",
                     r.session.session_id,
                     r.session.cwd,
                     spawn_result_how(self.inner.reports)
@@ -870,7 +908,7 @@ impl<C: CoreCall> McpServer<C> {
                 p[key] = json!(v);
             }
         }
-        put_picks(args, &mut p, [("next_model", "nextModel"), ("next_effort", "nextEffort")]);
+        put_picks(args, &mut p, &[("next_agent", "nextAgent"), ("next_model", "nextModel"), ("next_effort", "nextEffort")]);
         let mut r: FlowHandoffResult = serde_json::from_value(self.rpc(method::FLOW_HANDOFF, p).await?).map_err(unexpected)?;
         let gated = r.status == HandoffStatus::Awaiting;
         let start = tokio::time::Instant::now();
@@ -916,7 +954,10 @@ impl<C: CoreCall> McpServer<C> {
 
 /// `session_list`의 글: main 다음에 그 sub (만든 차례)
 fn list_text(list: &[SessionInfo], me: &str) -> String {
+    // 에이전트가 여럿일 때만 어느 에이전트인지 적는다
+    let mixed = list.iter().any(|i| i.agent != list[0].agent);
     let line = |i: &SessionInfo, indent: &str| {
+        let agent = if mixed { format!(", {}", i.agent) } else { String::new() };
         let role = match &i.parent_session_id {
             Some(p) => format!("sub of {}", &p[..p.len().min(8)]),
             None => "main".into(),
@@ -933,7 +974,7 @@ fn list_text(list: &[SessionInfo], me: &str) -> String {
         }
         let title = i.title.as_deref().map(|t| format!(" \"{t}\"")).unwrap_or_default();
         let extra = if extra.is_empty() { String::new() } else { format!(" ({})", extra.join(", ")) };
-        format!("{indent}- {} {role}, {}, {}{title}{extra}", i.session_id, i.state.name(), i.cwd)
+        format!("{indent}- {} {role}{agent}, {}, {}{title}{extra}", i.session_id, i.state.name(), i.cwd)
     };
     let mut sorted: Vec<&SessionInfo> = list.iter().collect();
     sorted.sort_by_key(|i| i.created_ts);
@@ -1298,9 +1339,9 @@ fn ui_open_text(r: &UiRequestResult) -> String {
 }
 
 /// 고른 모델·effort 칸을 코어 요청에 싣는다 (빈 글은 고르지 않은 것). 고른 것이 있나
-fn put_picks(args: &Value, p: &mut Value, fields: [(&str, &str); 2]) -> bool {
+fn put_picks(args: &Value, p: &mut Value, fields: &[(&str, &str)]) -> bool {
     let mut any = false;
-    for (arg, key) in fields {
+    for &(arg, key) in fields {
         if let Some(v) = str_arg(args, arg).filter(|v| !v.trim().is_empty()) {
             p[key] = json!(v.trim());
             any = true;
@@ -1410,10 +1451,10 @@ where
 }
 
 /// 표준 입력·출력으로 MCP를 한다. 표준 입력이 닫히면 끝난다 (에이전트가 끝났다)
-pub async fn serve_stdio(session: String, socket: PathBuf, launch: Option<String>, guide: GuideFor, canvas: Option<CanvasGuide>) -> Result<()> {
+pub async fn serve_stdio(session: String, socket: PathBuf, launch: Option<String>, guide: GuideFor, canvas: Option<CanvasGuide>, agents: Vec<String>) -> Result<()> {
     // 이 프로세스가 내는 글은 모두 Claude에게 간다: 영어 하나 (코어 연결 오류 글까지)
     porchr_client::lang::set(porchr_proto::Lang::En);
-    let server = McpServer::build(session, launch, guide.sub, SocketCore::new(socket)).with_canvas(canvas).with_ui_tools(guide.ui).with_reports(guide.reports);
+    let server = McpServer::build(session, launch, guide.sub, SocketCore::new(socket)).with_canvas(canvas).with_ui_tools(guide.ui).with_reports(guide.reports).with_agents(agents);
     serve(server, tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await
 }
 
@@ -1941,8 +1982,8 @@ tab 2
             let g = GuideFor { sub, ui: true, reports };
             assert!(!hangul(&instructions(g, &en, None)));
             assert!(!hangul(&instructions(g, &en, Some(&c))), "캔버스 부분도 (keep의 사용자 글만 그대로)");
-            assert!(!hangul(&tool_defs(g, &en).to_string()));
-            for t in launch_tools(g, &en) {
+            assert!(!hangul(&tool_defs(g, &en, &["claude".into(), "grok".into()]).to_string()));
+            for t in launch_tools(g, &en, &[]) {
                 assert!(!hangul(&t.description), "{}", t.name);
             }
         }

@@ -119,6 +119,7 @@ pub fn bodies() -> Vec<EventBody> {
             by: "porchr-ui".into(),
             message: None,
             sent_message: None,
+            sent_after_turn: false,
         }),
         EventBody::PermissionResolved(PermissionResolved {
             request_id: "r2".into(),
@@ -127,6 +128,7 @@ pub fn bodies() -> Vec<EventBody> {
             by: "porchr-ui".into(),
             message: None,
             sent_message: Some("사용자가 거절했다 (porchr)".into()),
+            sent_after_turn: false,
         }),
         EventBody::ElicitationResolved(ElicitationResolved {
             request_id: "q1".into(),

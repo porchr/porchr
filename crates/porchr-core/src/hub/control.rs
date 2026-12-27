@@ -184,7 +184,7 @@ impl Hub {
         if mode.is_none() && adapter.permission_mode_cycle().is_empty() {
             return Err(Kind::ModeNoCycle { agent: adapter.name().into() }.into());
         }
-        if adapter.permission_mode_at_launch() {
+        if Self::needs_relaunch(s, adapter.as_ref(), mode.as_deref()) {
             return self.relaunch_in_mode(s, mode, adapter.as_ref()).await;
         }
         {
@@ -192,6 +192,9 @@ impl Hub {
             // 지웠거나 지우는 중인 세션에 claude를 띄우지 않는다 (`SESSION_NOT_FOUND`·`SESSION_DELETING`, porchr#25). 지우기는 표시를 켠 뒤
             // 이 잠금을 기다리므로 잠금 안에서 본 뒤에 띄운 것은 지우기가 닫는다
             self.check_live(s)?;
+            if adapter.permission_mode_after_turn() && s.state().in_turn() {
+                return Err(Kind::ModeAfterTurn { agent: adapter.display_name().into() }.into());
+            }
             self.ensure_process(s)?;
             // 프로세스가 끝난 세션을 질문 없이 띄웠다: 프로세스가 있으니 쉬는 상태다 (질문으로 띄우면 턴이 열며 바뀐다)
             if s.has_process() {
@@ -200,14 +203,24 @@ impl Hub {
         }
         let tries = match &mode {
             Some(m) => vec![m.clone()],
-            None => Self::next_modes(s, adapter.as_ref(), &self.current_mode(s, adapter.as_ref(), deadline).await),
+            None => {
+                let mut next = Self::next_modes(s, adapter.as_ref(), &self.current_mode(s, adapter.as_ref(), deadline).await);
+                next.retain(|m| !adapter.permission_mode_at_launch(Some(m)));
+                next
+            }
         };
         let mut skipped: Vec<SkippedMode> = vec![];
         for m in tries {
             let answer = s.with_process(|p| p.control(ControlRequest::SetPermissionMode { mode: m.clone() }, by));
             let Some(answer) = answer else { return Err(no_answer()) };
             match wait_answer(answer, deadline.saturating_duration_since(Instant::now())).await {
-                Ok(ControlReply::PermissionMode(got)) => return Ok(PermissionModeSetResult { mode: if got.is_empty() { m } else { got }, skipped }),
+                Ok(ControlReply::PermissionMode(got)) => {
+                    // 이름을 골랐으면 이미 그 모드였어도 고른 것이다: 정한 모드가 없는 세션도 이어 띄울 때 넘긴다 (그사이 CLI 설정이 바뀌어도)
+                    if mode.is_some() && s.permission_mode().0.is_none() {
+                        s.note_permission_changed();
+                    }
+                    return Ok(PermissionModeSetResult { mode: if got.is_empty() { m } else { got }, skipped });
+                }
                 Err(ControlError::Refused { message, .. }) => skipped.push(SkippedMode { mode: m, error: message }),
                 Err(ControlError::Unsupported) => return Err(Kind::AgentUnsupported { agent: adapter.name().into(), what: what.into() }.into()),
                 Ok(_) | Err(ControlError::NoAnswer) => return Err(no_answer()),
@@ -234,7 +247,18 @@ impl Hub {
         next
     }
 
-    /// 띄울 때만 모드를 정하는 에이전트의 바꾸기 ([`crate::adapter::AgentAdapter::permission_mode_at_launch`]): 고른 모드를 세션에 정하고, 떠
+    /// 도는 프로세스에 보내지 않고 다시 띄워야 하는 바꾸기인가: 띄울 때만 정하는 모드로 가거나 그 모드에서 나올 때
+    /// ([`crate::adapter::AgentAdapter::permission_mode_at_launch`]). 떠 있지 않은 세션은 그런 모드가 하나라도 있는 에이전트면 세션에 정하기만
+    /// 한다: 먼저 띄우고 바꾸면 그 모드로 떠 버려 바꾸지 못한다
+    fn needs_relaunch(s: &Session, adapter: &dyn crate::adapter::AgentAdapter, mode: Option<&str>) -> bool {
+        let fixed = |m: Option<&str>| adapter.permission_mode_at_launch(m);
+        match s.has_process() {
+            true => fixed(s.launch_mode().as_deref()) || mode.is_some_and(|m| fixed(Some(m))),
+            false => fixed(None) || adapter.permission_modes().iter().any(|m| fixed(Some(m))),
+        }
+    }
+
+    /// 띄울 때만 정하는 모드의 바꾸기 ([`crate::adapter::AgentAdapter::permission_mode_at_launch`]): 고른 모드를 세션에 정하고, 떠
     /// 있는 프로세스는 닫는다 (다음 질문이 그 모드로 같은 대화를 잇는다). 정하기와 입력 닫기를 질문 잠금 안에서 한다: 그 뒤의 질문이 앞 모드의
     /// 프로세스에 가지 않게. 턴이 돌면 바꾸지 않는다
     async fn relaunch_in_mode(&self, s: &Arc<Session>, mode: Option<String>, adapter: &dyn crate::adapter::AgentAdapter) -> Result<PermissionModeSetResult, Fault> {
@@ -264,7 +288,8 @@ impl Hub {
             let target = adapter.launch_permission_mode(&target);
             Self::check_mode(adapter, &target)?;
             let result = PermissionModeSetResult { mode: canonical(&target), skipped: vec![] };
-            if s.has_process() && canonical(&now) == result.mode && s.permission_mode().0.as_deref() == Some(target.as_str()) {
+            // 그 모드로 도는 것을 아는 프로세스만 그대로 둔다 (모드를 고르지 않고 띄운 프로세스는 어느 모드인지 모른다)
+            if s.has_process() && s.cli_mode().as_ref() == Some(&result.mode) {
                 return Ok(result);
             }
             s.choose_permission_mode(&target, &result.mode);
@@ -451,6 +476,10 @@ pub(crate) mod tests {
         pub closed: std::sync::atomic::AtomicUsize,
         /// 권한 모드를 띄울 때만 정하는 에이전트처럼
         pub at_launch: std::sync::atomic::AtomicBool,
+        /// bypass만 띄울 때 정하는 에이전트처럼
+        pub bypass_at_launch: std::sync::atomic::AtomicBool,
+        /// 도는 턴은 앞 모드로 끝까지 도는 에이전트처럼
+        pub mode_after_turn: std::sync::atomic::AtomicBool,
         /// 강제로 끝낸 수
         pub killed: std::sync::atomic::AtomicUsize,
     }
@@ -486,6 +515,8 @@ pub(crate) mod tests {
                 history: Default::default(),
                 closed: Default::default(),
                 at_launch: Default::default(),
+                bypass_at_launch: Default::default(),
+                mode_after_turn: Default::default(),
                 killed: Default::default(),
             })
         }
@@ -527,7 +558,8 @@ pub(crate) mod tests {
         fn close_input(&self) {
             self.0.closed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             // 진짜처럼 조금 뒤에 끝난다
-            if self.0.at_launch.load(std::sync::atomic::Ordering::SeqCst) {
+            use std::sync::atomic::Ordering::SeqCst;
+            if self.0.at_launch.load(SeqCst) || self.0.bypass_at_launch.load(SeqCst) {
                 let sink = self.1.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(120)).await;
@@ -585,8 +617,12 @@ pub(crate) mod tests {
         fn bypass_permission_mode(&self) -> Option<String> {
             Some("bypassPermissions".into())
         }
-        fn permission_mode_at_launch(&self) -> bool {
-            self.0.at_launch.load(std::sync::atomic::Ordering::SeqCst)
+        fn permission_mode_at_launch(&self, mode: Option<&str>) -> bool {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.0.at_launch.load(SeqCst) || (self.0.bypass_at_launch.load(SeqCst) && mode == Some("bypassPermissions"))
+        }
+        fn permission_mode_after_turn(&self) -> bool {
+            self.0.mode_after_turn.load(std::sync::atomic::Ordering::SeqCst)
         }
         fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> anyhow::Result<Box<dyn AgentProcess>> {
             // `initialize` 답의 지금 모드 (띄운 뒤 조금 있다가)
@@ -682,6 +718,46 @@ pub(crate) mod tests {
         r.suggestions.iter().map(|s| (s.path.as_str(), s.label.as_deref())).collect()
     }
 
+    /// bypass만 띄울 때 정하는 에이전트: 다른 모드끼리는 도는 프로세스를 바꾸고 (턴 중에도), bypass로 가거나 나올 때는 다시 띄운다
+    #[tokio::test]
+    async fn only_the_modes_fixed_at_launch_need_a_new_process() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let agent = Scripted::new(|r| match r {
+            ControlRequest::SetPermissionMode { mode } => Ok(ControlReply::PermissionMode(if mode == "manual" { "default".into() } else { mode.clone() })),
+            _ => Err(ControlError::Unsupported),
+        });
+        agent.bypass_at_launch.store(true, SeqCst);
+        agent.report_mode.store(true, SeqCst);
+        let (hub, root) = hub_with(&agent);
+        std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\n").unwrap();
+        let ui = Author::user(Some("porchr-ui".into()));
+        let end = |n: usize| agent.sink(n).event(porchr_proto::EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+        let asked = || agent.calls().iter().filter_map(|r| if let ControlRequest::SetPermissionMode { mode } = r { Some(mode.clone()) } else { None }).collect::<Vec<_>>();
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("bypassPermissions".into())).unwrap();
+        // 띄운 뒤 바꾸면 이미 bypass로 떠 있다: 떠 있지 않으면 세션에 정하기만 한다
+        assert_eq!(hub.permission_mode_set(&s, Some("manual".into()), &ui).await.unwrap().mode, "default");
+        assert!(agent.specs.lock().unwrap().is_empty() && s.permission_mode().0.as_deref() == Some("manual"));
+        hub.prompt_after_spec(&s, "하나".into(), &[], &ui).await.unwrap();
+        assert_eq!(hub.permission_mode_set(&s, Some("auto".into()), &ui).await.unwrap().mode, "auto", "턴 중에도 도는 프로세스를 바꾼다");
+        let busy = hub.permission_mode_set(&s, Some("bypassPermissions".into()), &ui).await.unwrap_err();
+        assert_eq!((busy.code, asked(), agent.closed.load(SeqCst)), (porchr_proto::rpc::code::SESSION_BUSY, vec!["auto".to_string()], 0), "bypass는 보내지 않는다");
+        agent.mode_after_turn.store(true, SeqCst);
+        let late = hub.permission_mode_set(&s, Some("manual".into()), &ui).await.unwrap_err();
+        assert_eq!((late.code, asked().len()), (porchr_proto::rpc::code::SESSION_BUSY, 1), "도는 턴이 앞 모드로 끝나는 에이전트면 턴 중에는 거절한다");
+        end(0);
+        assert_eq!(hub.permission_mode_set(&s, None, &ui).await.unwrap().mode, "default", "차례는 도는 프로세스에서, bypass는 건너뛴다");
+        assert_eq!(hub.permission_mode_set(&s, Some("bypassPermissions".into()), &ui).await.unwrap().mode, "bypassPermissions");
+        assert_eq!(agent.closed.load(SeqCst), 1, "다시 띄운다");
+        hub.prompt_after_spec(&s, "둘".into(), &[], &ui).await.unwrap();
+        end(1);
+        // bypass로 뜬 프로세스에 바꾸기를 보내면 받아들였다고 답하고도 묻지 않는다: 다시 띄운다
+        assert_eq!(hub.permission_mode_set(&s, None, &ui).await.unwrap().mode, "auto", "bypass의 다음");
+        hub.prompt_after_spec(&s, "셋".into(), &[], &ui).await.unwrap();
+        let modes: Vec<_> = agent.specs.lock().unwrap().iter().map(|x| x.permission_mode.clone().unwrap()).collect();
+        assert_eq!((modes, asked()), (vec!["manual".into(), "bypassPermissions".into(), "auto".to_string()], vec!["auto".into(), "default".to_string()]));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// 띄울 때만 권한 모드를 정하는 에이전트: 바꾸기를 CLI에 보내지 않고 프로세스를 닫는다. 바로 보낸 질문은 앞 모드의 프로세스에 가지 않고 끝나길
     /// 기다렸다가 고른 모드로 띄운 새 프로세스에 간다. 턴이 돌면 거절하고 아무것도 바꾸지 않는다
     #[tokio::test]
@@ -707,7 +783,8 @@ pub(crate) mod tests {
         let modes: Vec<_> = agent.specs.lock().unwrap().iter().map(|x| (x.permission_mode.clone().unwrap(), x.resume)).collect();
         assert_eq!(modes, [("plan".to_string(), false), ("auto".to_string(), true)]);
         assert_eq!((agent.closed.load(SeqCst), agent.calls().len()), (1, 0), "한 번 닫고, 바꾸기는 보내지 않는다");
-        assert_eq!(crate::store::read_meta(s.dir()).unwrap().permission_mode.as_deref(), Some("auto"));
+        let meta = crate::store::read_meta(s.dir()).unwrap();
+        assert_eq!((meta.permission_mode.as_deref(), meta.agent_permission_mode.as_deref()), (Some("plan"), Some("auto")), "정한 모드는 그대로: 흐름의 다음 단계가 잇지 않는다");
         // 닫는 동안 온 다른 세션의 글도 잃거나 남지 않고 고른 모드의 새 프로세스에 간다
         agent.sink(1).event(porchr_proto::EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
         let other = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();

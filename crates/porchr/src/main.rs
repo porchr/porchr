@@ -98,7 +98,7 @@ enum Cmd {
         // 에이전트가 일할 폴더 (없으면 지금 폴더). --agent-session과 쓰면 기록을 읽지 못해 시작 폴더를 모를 때만 쓴다
         #[arg(long, help = t!("help.new.cwd").into_owned())]
         cwd: Option<PathBuf>,
-        // 에이전트 (claude, grok). 안 주면 --parent의 에이전트, 아니면 설정 파일 default_agent → claude. --agent-session과 쓰면 claude
+        // 에이전트 (claude, grok, antigravity). 안 주면 --parent의 에이전트, 아니면 설정 파일 default_agent → claude. --agent-session과 쓰면 claude
         #[arg(long, help = t!("help.new.agent").into_owned())]
         agent: Option<String>,
         // claude에 넘길 권한 모드 (acceptEdits, auto, bypassPermissions, manual, dontAsk, plan).
@@ -782,7 +782,7 @@ async fn run_daemon(paths: Paths, started_by_ui: bool) -> Result<()> {
 
 /// 이 porchr가 띄울 수 있는 에이전트
 fn adapters() -> Vec<Arc<dyn AgentAdapter>> {
-    let mut all: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(porchr_claude::ClaudeAdapter::from_env()), Arc::new(porchr_acp::AcpAdapter::new(porchr_acp::Grok::from_env()))];
+    let mut all: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(porchr_claude::ClaudeAdapter::from_env()), Arc::new(porchr_acp::AcpAdapter::new(porchr_acp::Grok::from_env())), Arc::new(porchr_acp::AcpAdapter::new(porchr_acp::Antigravity::from_env()))];
     // 시험용 ACP 에이전트 (tests/fake_acp.py)
     if let Ok(bin) = std::env::var("PORCHR_TEST_ACP_BIN") {
         all.push(Arc::new(porchr_acp::AcpAdapter::new(porchr_acp::TestFlavor { bin })));
@@ -1230,7 +1230,8 @@ async fn cmd_ls(paths: &Paths) -> Result<()> {
     // 옛 코어는 폴더 차례를 모른다: 모두 이름순
     let folders = c.call_as::<_, FolderOrder>(method::FOLDER_ORDER, json!({})).await.map(|o| o.folders).unwrap_or_default();
     for i in tree_order(list, &folders) {
-        let mode = match i.permission_mode.as_deref() {
+        // 세션 안에서 바꿨으면 지금 모드 (옛 코어는 모른다)
+        let mode = match i.agent_permission_mode.as_deref().or(i.permission_mode.as_deref()) {
             Some(m) => text::mode_name(m).to_string(),
             // 세션 옵션이 없으면 claude를 처음 띄울 때 정한다
             None if !i.started => t!("cli.ls.mode_at_launch").into_owned(),
@@ -1317,6 +1318,9 @@ async fn cmd_spec(paths: &Paths, session: String, mut p: SpecSetParams, json_out
             out.insert("spec".into(), serde_json::to_value(i.spec.clone().unwrap_or_default())?);
             if let Some(m) = &i.permission_mode {
                 out.insert("permissionMode".into(), json!(m));
+            }
+            if let Some(m) = &i.agent_permission_mode {
+                out.insert("agentPermissionMode".into(), json!(m));
             }
             if let Some(m) = &i.launch_permission_mode {
                 out.insert("launchPermissionMode".into(), serde_json::to_value(m)?);
@@ -2025,6 +2029,7 @@ mod ls_tests {
             tokens: None,
             spec: None,
             launch_permission_mode: None,
+            agent_permission_mode: None,
             turn: None,
             background_task_count: 0,
             compactions: 0,

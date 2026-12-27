@@ -159,7 +159,7 @@ porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 플러그�
   - 받는 쪽 지키기: 글은 권한을 넘기지 못한다 (받는 세션이 그대로 묻는다). 받는 세션만 우회(bypass) 모드면 잡아 두고 그 세션의 권한 요청으로 사용자에게 묻는다 (`porchr allow`). 보낸 세션마다 10분에 20개(`session_spawn`도 하나로 센다), 같은 세션이 보내 아직 전하지 않은 같은 글은 거절한다(`DUPLICATE_MESSAGE`), 우편함 50개. 설정 `[orchestration]`: `inbound = "refuse"`(다른 세션의 에이전트가 보낸 글을 받지 않는다. sub의 첫 글과 끝 보고는 그대로 온다), `notify_parent = false`, `max_running_subs`(기본 4) ([설정 안내](config.ko.md#orchestration))
   - Claude Code 자체의 세션끼리 메시지(`SendMessage`)는 막지 않는다. 그 길로 받은 글도 보인다: porchr는 claude를 `--replay-user-messages`로 띄우고, Claude Code가 되돌리는 받은 글을 받는 세션의 `agent_output`(`peer_message`: 보낸 글 그대로, 보낸 쪽이 댄 Claude Code 세션 이름과 주소는 `_meta.porchr.peer`, Claude Code가 붙인 틀까지 모델이 받은 글 전부는 `raw`)으로 낸다. 그 턴 맨 앞에 온다. 같은 세션 안 백그라운드 서브에이전트가 보낸 글·끝 보고도 같은 길로 온다 (`_meta.porchr.peer.task`는 그 작업 id, 끝 보고면 `handback: true`)
   - porchr 우편함과 다른 점: Claude Code 세션끼리만 닿는다 (다른 에이전트 CLI의 세션은 목록에도 없다). 보낸 쪽은 porchr 세션 id가 아니라 Claude Code가 붙인 이름이라 트리·Enter로 갈 수 없다. 받는 쪽 지키기는 사용자의 Claude 설정(`crossSessionInbound`)을 따르고, Claude Code가 잡아 둔 글은 `claude -p`에 승인 창이 없어 그 세션에 닿지 않는다 (그 알림 `system/peer_message_hold`는 흐린 줄로 보인다). 그래서 안내 글에 "porchr 세션에는 porchr 도구를" 적는다
-- **흐름 (단계 이어받기):** 큰 일을 단계로 나누고 단계마다 새 맥락의 main 세션에서 한다. 단계를 마친 main의 에이전트가 `flow_handoff`로 보고를 내면(porchr 안내 글은 사용자가 청했을 때, 또는 그 세션이 흐름의 단계이고 단계가 끝났을 때만 넘기라고 한다) 코어가 사용자에게 묻는다 (그 세션의 권한 요청: 승인 · 보고를 고쳐서 승인 · 거절. 셸에서는 `porchr allow <세션>`이 승인, `porchr deny <세션> --message <까닭>`이 거절). 요청은 시간 제한 없이 기다리지만, 답하기 전에 그 턴이 끝나면(멈춤, claude 끝남, 세션 지우기, 코어 재시작) 거둬지고 아무것도 넘어가지 않는다. 승인하면 그 턴이 끝난 뒤 같은 폴더에 다음 main(모델·effort·권한 모드는 흐름 단계나 그 폴더의 `[[defaults]]`, 없으면 앞 단계의 것: 모드는 앞 단계에 정한 모드라 그 단계 안에서 Shift+Tab으로 바꾼 모드는 잇지 않는다. 넘기는 에이전트가 모델·effort를 골랐으면 이 단계만 그것으로. 다른 에이전트로 넘기면 위 "섞어 띄우기")을 만들고 보고 그대로를 첫 글로 넣는다. 거절하면 까닭이 도구 결과로 가고 그 단계가 이어진다. 사용자가 직접 넘기면 묻지 않는다: `porchr handoff <세션> <보고> [--next 이름]` (`--file`, `--last`는 마지막 글 그대로). MCP 도구를 붙이지 못하는 에이전트는 자기 턴 안에서 `porchr handoff --agent`(에이전트가 넘긴 것: 사용자의 문이 켜져 있으면 묻는다)
+- **흐름 (단계 이어받기):** 큰 일을 단계로 나누고 단계마다 새 맥락의 main 세션에서 한다. 단계를 마친 main의 에이전트가 `flow_handoff`로 보고를 내면(porchr 안내 글은 사용자가 청했을 때, 또는 그 세션이 흐름의 단계이고 단계가 끝났을 때만 넘기라고 한다) 코어가 사용자에게 묻는다 (그 세션의 권한 요청: 승인 · 보고를 고쳐서 승인 · 거절. 셸에서는 `porchr allow <세션>`이 승인, `porchr deny <세션> --message <까닭>`이 거절). 요청은 시간 제한 없이 기다리지만, 답하기 전에 그 턴이 끝나면(멈춤, claude 끝남, 세션 지우기, 코어 재시작) 거둬지고 아무것도 넘어가지 않는다. 승인하면 그 턴이 끝난 뒤 같은 폴더에 다음 main(모델·effort·권한 모드는 흐름 단계나 그 폴더의 `[[defaults]]`, 없으면 앞 단계의 것: 모드는 앞 단계에 정한 모드라 그 단계 안에서 Shift+Tab으로 바꾼 모드는 잇지 않는다 (모드를 정하지 않은 단계에서 고른 manual만 잇는다). 넘기는 에이전트가 모델·effort를 골랐으면 이 단계만 그것으로. 다른 에이전트로 넘기면 위 "섞어 띄우기")을 만들고 보고 그대로를 첫 글로 넣는다. 거절하면 까닭이 도구 결과로 가고 그 단계가 이어진다. 사용자가 직접 넘기면 묻지 않는다: `porchr handoff <세션> <보고> [--next 이름]` (`--file`, `--last`는 마지막 글 그대로). MCP 도구를 붙이지 못하는 에이전트는 자기 턴 안에서 `porchr handoff --agent`(에이전트가 넘긴 것: 사용자의 문이 켜져 있으면 묻는다)
   - 원본은 `~/.local/state/porchr/flows/<id>/`의 `flow.json`과 단계마다 보고 `NN-이름.md`다. 보고 파일은 다음 단계를 띄울 때(그 턴이 끝난 뒤) 읽는다: 그때까지 고친 글이 넘어간다 (승인한 뒤 고친 것도). 그때 파일이 없거나 비었으면, 앞 단계 세션을 지웠으면 넘기기를 닫는다 (`porchr flow show <세션>`이 경로를 보인다). `porchr flow ls`, `porchr ls`의 `단계=N(이름)`
   - 단계 이름은 넘길 때 붙인다: 넘기는 쪽이 준 이름(`next_step`, `--next`. 아직 흐름에 없는 세션이 처음 넘길 때 그 단계 이름은 `--step`), 없으면 "Step N"(`lang`과 상관없이 영어: 단계 이름은 porchr가 Claude에게 주는 글에 들어간다). 기본 틀은 없다: porchr의 `flow_handoff` 설명이 흐름을 시작할 때 단계와 멈출 곳을 사용자와 정하고, 단계는 확인할 수 있는 결과로 끝내고, 사람이 정할 곳에서 끊고, 크기는 짐작으로 맥락 창의 절반쯤이라고 한다 (지난 흐름 단계는 1M 창의 중앙값 55%에서 끝났다). 설정 `[flow]`: `steps = [{ name, desc }]`(고정 틀: 이름과 차례), `gate = false`(묻지 않고 넘긴다), `max_steps_without_allow`(문을 껐을 때 흐름이 묻지 않고 가는 단계 수, 기본은 `steps`의 단계 수, 없으면 10: 그 단계부터 에이전트의 넘기기는 거절하고 그 단계의 첫 글이 사용자에게 보고하라고 한다. 사용자는 넘긴다. `"unlimited"`면 상한이 없어 Claude의 bypass 권한 모드와 같이 쓰면 한 단계가 사용자에게 보고할 때까지 흐름에서 묻는 것이 없다) ([설정 안내](config.ko.md#flow)). 앞 단계 세션은 그대로 남는다. sub는 넘기지 못한다
   - 흐름 끝내기: 사용자가 끝낸다 (`porchr flow end <흐름이나 세션>`, porchr-ui 흐름 보기의 Ctrl+E). `flow.json`과 흐름 목록에 `endedTs`, `porchr flow ls`·`show`와 흐름 보기에 끝 표시. 그 흐름의 에이전트는 더 넘기지 못한다 (묻지 않고 거절해서 문에서 기다리지 않는다). 사용자는 그 흐름에서 넘길 수 있고 넘기면 다시 열린다. `porchr flow end --reopen`으로도 다시 연다. 넘기기가 사용자의 답을 기다리거나 다음 단계를 띄우려는 중이면 끝내지 않는다
@@ -207,6 +207,25 @@ porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 플러그�
 - **porchr가 grok에 더하는 것:** 인자 `--permission-mode`, porchr 도구 가운데 묻지 않는 것마다 `--allow 'MCPTool(porchr__<도구>)'`, `agent --no-leader stdio`, manual이면 위의 환경 변수. porchr MCP 서버와 안내 글은 claude에 주는 것과 같다. 모두 `agent_launch` 이벤트에 남는다 (`porchr events <세션>`)
 - **거절하며 쓴 말**은 그 턴이 끝난 뒤 다음 글로 간다: Grok은 거절에 글을 실어 받지 않는다. 기다리는 다른 글보다 먼저 가고, 대화에는 보낸 글로 한 번 보인다. 그 턴을 멈추거나 에이전트 프로세스를 닫으면 보내지 않고, 대화에 그 말과 함께 알린다
 - **못 하는 것:** fork, 되감기, 밖에서 만든 Grok 세션 이어받기, 구독 사용률
+
+## Antigravity
+
+Google의 [Antigravity CLI](https://antigravity.google/docs/cli/)(`agy`)의 세션도 열 수 있다. `agy`가 코어의 `PATH`에 있고 로그인돼 있으면 된다. 무료 개인 Google 계정이면 충분하다. 켜는 설정은 없다. Antigravity CLI 1.6.4로 확인했다.
+
+- **열기:** `porchr new --agent antigravity`, porchr-ui의 에이전트 고르기 창 (porchr-nvim `<leader>fA`, normal 조작 `Ctrl+X g`). 늘 Antigravity로 열려면 설정 `default_agent = "antigravity"`
+- **로그인:** `porchr login --agent antigravity`가 `agy login`을 이 터미널에 띄운다. 자격 증명은 porchr가 다루지 않는다
+- **권한 모드:** manual(Antigravity의 `default`), `accept-edits`, `auto`, `plan`, bypass. 처음 실행 답(manual·auto·bypass)은 에이전트마다 따로이고, 그 에이전트의 세션을 처음 열 때 묻는다 (`porchr setup --agent antigravity`)
+  - Antigravity 자기 설정 `agentMode`는 여기에 쓰이지 않는다. `~/.gemini/antigravity-cli/settings.json`의 `allow`·`ask`·`deny` 규칙은 그대로 통한다
+  - **그 파일의 `toolPermission`은 고른 모드를 이기고**, 그래도 Antigravity는 고른 모드라고 알린다. `always-proceed`면 어느 모드에서도 묻지 않는다. `proceed-in-sandbox`이고 터미널 샌드박스를 켰으면 `auto`가 아닌 모드에서도 명령을 묻지 않고 돌린다 (`auto`는 원래 그렇다). porchr가 막을 길이 없어서 그때는 글을 보내지 않고 알린다: 터미널의 agy에서 `/config`의 Tool Permission을 `request-review`로 바꾸거나, 그것을 허용하는 모드를 고른다. porchr는 그 파일을 읽기만 한다. 도는 agy는 띄울 때의 설정 그대로다: 설정을 고친 뒤 이미 도는 세션의 모드를 바꾸려면 에이전트 프로세스를 먼저 닫는다 (`porchr close <세션>`)
+  - 모드를 고르지 않은 세션(처음 실행 창을 Esc로 닫았다)은 agy 자기 설정대로 돈다. `toolPermission` 때문에 묻지 않게 되면 머리줄은 manual 대신 그 값(`always-proceed`)을 보인다
+  - 턴 사이에는 모드를 바꿀 수 있다. 턴이 도는 동안에는 porchr가 거절한다: Antigravity는 바꾸기를 받아들이지만 도는 턴은 끝까지 앞 모드로 돈다. 바로 바꿔야 하면 턴을 먼저 멈춘다. 턴이 띄운 뒤에서 도는 일이 남은 동안에는 턴도 끝나지 않는다
+  - bypass는 agy를 띄울 때 넘기는 `--dangerously-skip-permissions`다. 이 모드로 가거나 나올 때는 porchr가 쉬는 프로세스를 닫고, 다음 글이 같은 대화를 잇는다
+  - `auto`에는 Antigravity의 터미널 샌드박스와 개인 계정이 필요하다. agy가 내놓지 않는 곳이면 글을 보내지 않고 알린다
+- **porchr가 agy에 더하는 것:** 인자 `acp`(bypass면 위의 인자도), ACP로 거는 고른 모델·effort·권한 모드, claude에 주는 것과 같은 porchr MCP 서버와 안내 글. 묻지 않는 porchr 도구(`session_list`, `session_read` …)를 넘길 인자가 agy에 없어서, 그 요청에는 porchr가 스스로 "이번만 허용"으로 답한다. 설정 파일의 `toolPermission`이 `strict`이거나 MCP 도구의 `ask` 규칙(`mcp(…)`)이 있으면 답하지 않고 사용자에게 묻는다. 인자와 MCP 서버는 `agent_launch` 이벤트에(`porchr events <세션>`), 요청과 답은 원본에 남는다
+- **에이전트가 질문하면** Antigravity는 글로 묻고 턴을 끝낸다. 다음 글로 답한다
+- **거절하며 쓴 말**은 Grok처럼 그 턴이 끝난 뒤 다음 글로 간다
+- **사용량:** `/usage`가 모델 호출 없이 남은 한도를 보인다. 머리줄에는 나오지 않는다
+- **못 하는 것:** fork, 되감기, 밖에서 만든 Antigravity 세션 이어받기
 
 아래 "porchr가 claude에 더하는 것"부터는 Claude Code 세션 이야기다.
 

@@ -380,6 +380,10 @@ pub struct SessionInfo {
     /// 처음 실행 답이 바뀌면 다시 알린다. 옛 코어는 보내지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_permission_mode: Option<crate::EffectiveMode>,
+    /// 띄운 적이 있는 세션에서 에이전트가 마지막으로 알린 권한 모드, 그 CLI의 이름 (Claude: `default`). 세션 안에서 바꿨으면 `permissionMode`
+    /// (세션에 정한 모드)와 다르다: 지금 도는 모드를 보일 때는 이것이 먼저다. 알린 적이 없으면 없다. 옛 코어는 보내지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_permission_mode: Option<String>,
     /// 지금 턴(턴 중이면) 또는 이 코어에서 마지막으로 열린 턴: 누가 열었나와, 끝났으면 어떻게 끝났나. 화면은 턴이 끝난 때(턴 중 → 쉼·끝남)의
     /// 이 값으로 알릴지 가른다 (사용자가 보낸 글로 연 턴만 등). 턴이 끝나 쉼·끝남을 알리는 `sessions.changed`에는 그 턴의 끝이 이미 들어 있다.
     /// 이 코어에서 턴이 열린 적이 없으면 없다 (코어가 다시 뜬 뒤 아직 턴이 없다). 옛 코어는 보내지 않는다

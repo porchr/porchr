@@ -10,7 +10,7 @@
 //! 도는 세션에서 바꾸는 것(모드 등)의 답을 기다리는 동안 온 질문은 답 뒤에 보낸다. 모드를 바꾸지 못했으면(거절, 바꿨다고 답하고 그대로, 답이
 //! 없음) 그 질문은 보내지 않는다
 //!
-//! 권한 모드를 띄울 때만 정하는 에이전트([`Flavor::permission_mode_at_launch`])면 걸지 않고 띄운 모드를 지금 모드로 본다. 에이전트가 그보다
+//! 띄울 때만 정하는 권한 모드([`Flavor::permission_mode_at_launch`])로 띄웠으면 걸지 않고 띄운 모드를 지금 모드로 본다. 에이전트가 그보다
 //! 느슨한 모드로 돈다고 알리면 바로 끝낸다. 그 모드를 바꾸는 에이전트 자신의 명령은 보내지 않는다: 바뀐 것을 알려 주지 않아 화면의 모드가
 //! 거짓이 된다
 //!
@@ -19,7 +19,7 @@
 //! 에이전트면([`Flavor::turn_running`]) 조용해도 닫지 않고 그 알림으로 닫는다
 
 use crate::convert::{self, ConfigOption, Usage};
-use crate::{mask, Flavor};
+use crate::{mask, Flavor, Loose};
 use porchr_core::adapter::{AgentSink, Author, ControlError, ControlReply, ControlRequest, ControlResult, RawIo, SpawnSpec};
 use porchr_core::child::Outgoing;
 use porchr_proto::rpc::PromptImage;
@@ -78,6 +78,10 @@ pub struct Open {
     pub permission_mode: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// 이 프로세스가 지키지 못하는 권한 모드(porchr의 이름)와 그 까닭: 띄울 때의 설정으로 본 것 ([`Flavor::check_mode`])
+    pub loose_modes: HashMap<String, Loose>,
+    /// 묻지 않는 MCP 도구: 서버와 도구의 이름
+    pub allowed_tools: Vec<(String, String)>,
     /// 권한 요청 id의 앞머리: JSON-RPC id는 프로세스마다 처음부터라 세션 안에서 겹친다
     pub request_prefix: String,
 }
@@ -93,6 +97,8 @@ impl Open {
             permission_mode: spec.permission_mode.clone(),
             model: spec.model.as_ref().map(|(m, _)| m.clone()),
             effort: spec.effort.as_ref().map(|(e, _)| e.clone()),
+            loose_modes: HashMap::new(),
+            allowed_tools: spec.mcp.iter().flat_map(|m| m.allowed_tools.iter().map(|t| (m.name.clone(), t.clone()))).collect(),
             request_prefix: spec.launch_id.chars().take(8).collect(),
         }
     }
@@ -152,6 +158,8 @@ struct Caps {
 #[derive(Default)]
 struct Turn {
     cancelled: bool,
+    /// 시작할 때의 모델: 도는 동안 바꾼 것은 다음 턴의 것이다
+    model: String,
     /// 보낸 글 가운데 에이전트가 아직 되돌리지 않은 것 (되돌림은 버린다)
     echo: String,
 }
@@ -168,6 +176,11 @@ pub struct Conn {
     /// `initialize`의 답과 그것이 알린 모델 목록
     about: Value,
     known_models: Vec<AgentModel>,
+    /// 권한 모드를 띄울 때 정했다 ([`Flavor::permission_mode_at_launch`]): ACP로 걸지 않고, ACP로 온 모드도 보지 않는다
+    mode_at_launch: bool,
+    /// 모드를 고르지 않고 띄웠는데 사용자의 그 CLI 설정이 에이전트가 알리는 모드보다 느슨하다: 실제로 도는 모드 ([`Loose::instead`]). 이것을 알린다
+    /// (빼고 알리면 앞 프로세스가 알린 모드가 머리줄에 남는다)
+    mode_in_effect: Option<&'static str>,
     session: String,
     /// 여는 동안 아직 걸지 않은 것
     setup: VecDeque<Field>,
@@ -221,6 +234,8 @@ impl Conn {
                 .collect(),
             sink,
             out: Some(out),
+            mode_at_launch: flavor.permission_mode_at_launch(open.permission_mode.as_deref()),
+            mode_in_effect: None,
             flavor,
             open,
             phase: Phase::Opening,
@@ -399,7 +414,7 @@ impl Conn {
         self.sink.opened(&self.session);
         let text_block = (!text.is_empty()).then(|| json!({"type": "text", "text": text}));
         let blocks: Vec<Value> = text_block.into_iter().chain(images.iter().map(|i| json!({"type": "image", "data": i.data, "mimeType": i.mime_type}))).collect();
-        self.turn = Some(Turn { cancelled: false, echo: text });
+        self.turn = Some(Turn { cancelled: false, model: self.current(Field::Model).unwrap_or_default(), echo: text });
         self.call("session/prompt", json!({"sessionId": self.session, "prompt": blocks}), Call::Prompt, by);
     }
 
@@ -438,6 +453,18 @@ impl Conn {
                 return;
             }
         };
+        // 도는 턴이 앞 모드로 끝나는 에이전트, 사용자의 그 CLI 설정 때문에 지키지 못할 모드: 바꿨다고 보이면 거짓이 된다
+        let in_turn = self.turn.is_some() || self.stray.is_some();
+        let refused = match field {
+            Field::Mode if in_turn && self.flavor.mode_after_turn() => Some(t!("acp.mode_after_turn").into_owned()),
+            Field::Mode => self.open.loose_modes.get(&self.porchr_mode(&value)).map(|l| t!("acp.mode_loose_since_start", why = l.why).into_owned()),
+            _ => None,
+        };
+        if let Some(why) = refused {
+            self.mode_change_failed(&value, &why);
+            let _ = tx.send(Err(ControlError::Refused { message: why, code: None }));
+            return;
+        }
         if let Err((asker, why)) = self.set(field, value.clone(), Asker::Control(tx), by) {
             if field == Field::Mode {
                 self.mode_change_failed(&value, &why);
@@ -451,6 +478,19 @@ impl Conn {
     /// porchr의 권한 모드 이름을 에이전트의 이름으로 (이미 에이전트의 이름이면 그대로)
     fn agent_mode(&self, mode: &str) -> String {
         self.flavor.permission_modes().iter().find(|(ours, _)| *ours == mode).map_or(mode, |(_, theirs)| theirs).to_string()
+    }
+
+    /// 에이전트의 권한 모드 이름을 porchr의 이름으로
+    fn porchr_mode(&self, mode: &str) -> String {
+        self.flavor.permission_modes().iter().find(|(_, theirs)| *theirs == mode).map_or(mode, |(ours, _)| ours).to_string()
+    }
+
+    /// 에이전트가 알린 `configOptions`. 모드를 띄울 때 정했으면 거기의 모드는 두지 않는다: 띄운 모드와 상관없는 값이다
+    fn take_options(&mut self, v: &Value) {
+        self.options = convert::config_options(v);
+        if self.mode_at_launch {
+            self.options.retain(|o| o.category != Field::Mode.category());
+        }
     }
 
     fn option(&self, field: Field) -> Option<&ConfigOption> {
@@ -523,6 +563,9 @@ impl Conn {
             if self.turn.as_ref().is_some_and(|t| t.cancelled) {
                 return self.reply(id, Ok(json!({"outcome": {"outcome": "cancelled"}})), &Author::porchr());
             }
+            if let Some(option) = self.answers_itself(&v["params"]) {
+                return self.reply(id, Ok(json!({"outcome": {"outcome": "selected", "optionId": option}})), &Author::porchr());
+            }
             let request_id = format!("{}-{}", self.open.request_prefix, id.as_str().map_or_else(|| id.to_string(), String::from));
             if let Some(p) = convert::permission(request_id.clone(), &v["params"]) {
                 self.asks.insert(request_id, id.clone());
@@ -538,6 +581,13 @@ impl Conn {
         let error = json!({"code": code, "message": message});
         self.reply(id, Err(error.clone()), &Author::porchr());
         self.output(AgentOutputKind::UnsupportedRequest, method, None, v.clone(), Some(json!({"porchr": {"reply": error}})));
+    }
+
+    /// 묻지 않는 porchr 도구의 요청이면 "이번만 허용"의 id. "늘 허용"은 고르지 않는다: 에이전트의 설정에 남는다
+    fn answers_itself(&self, params: &Value) -> Option<String> {
+        let (server, tool) = self.flavor.mcp_tool(&params["toolCall"])?;
+        self.open.allowed_tools.iter().find(|(s, t)| s == server && t == tool)?;
+        params["options"].as_array()?.iter().find(|o| o["kind"] == "allow_once")?["optionId"].as_str().map(String::from)
     }
 
     fn notification(&mut self, method: &str, v: &Value) {
@@ -561,13 +611,13 @@ impl Conn {
         }
         match kind {
             "config_option_update" => {
-                self.options = convert::config_options(&u["configOptions"]);
+                self.take_options(&u["configOptions"]);
                 // 모드가 없는 목록(모델 목록이 다 왔다 등)은 모드 소식이 아니다
                 self.mode_news |= self.option(Field::Mode).is_some();
                 self.told_options();
             }
-            // 띄울 때만 권한 모드를 정하는 에이전트의 이 모드는 권한이 아니다 (계획을 세우는 중 등): 권한 모드로 적지 않는다
-            "current_mode_update" if self.flavor.permission_mode_at_launch() => {}
+            // 권한 모드를 띄울 때 정했으면 이 모드는 그 권한이 아니다 (계획을 세우는 중 등): 권한 모드로 적지 않는다
+            "current_mode_update" if self.mode_at_launch => {}
             "current_mode_update" => {
                 if let Some(now) = u["currentModeId"].as_str() {
                     self.note_mode(now);
@@ -821,6 +871,11 @@ impl Conn {
                 let mut result = result;
                 if let Ok(r) = result {
                     self.applied(field, &value, r);
+                    // 바꾸기는 지킬 수 있는 모드로만 보낸다: 정말 바뀌었으면 이제 알린다
+                    if self.mode_in_effect.is_some() && field == Field::Mode && self.current(field).as_ref() == Some(&value) {
+                        self.mode_in_effect = None;
+                        self.told_state();
+                    }
                     if field == Field::Mode && self.current(field).as_ref() != Some(&value) {
                         // 답에 지금 모드가 없으면, 청하기 전에 보낸 옛 모드의 알림이 늦게 온 것일 수 있다: 한 번 더 건다
                         let unclear = !r["configOptions"].is_array();
@@ -917,15 +972,23 @@ impl Conn {
             Some(id) => self.session = id,
             None => return self.fail(t!("acp.no_session_id", agent = self.flavor.display_name()).into_owned()),
         }
-        self.options = convert::config_options(&r["configOptions"]);
+        let models = self.flavor.session_models(r);
+        if !models.is_empty() {
+            self.known_models = models;
+        }
+        self.take_options(&r["configOptions"]);
         self.modes = r["modes"]["currentModeId"].as_str().map(|now| {
             let known = r["modes"]["availableModes"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str());
             (now.to_string(), known.map(String::from).collect())
         });
-        if self.flavor.permission_mode_at_launch() {
+        if self.mode_at_launch {
             // 인자로 넘겼다. 바꿀 수 있는 것은 없다
             self.modes = self.wanted(Field::Mode).map(|m| (m, vec![]));
         }
+        self.mode_in_effect = match (&self.open.permission_mode, self.current(Field::Mode)) {
+            (None, Some(now)) => self.open.loose_modes.get(&self.porchr_mode(&now)).and_then(|l| l.instead),
+            _ => None,
+        };
         self.told_options();
         self.next_setup();
     }
@@ -969,7 +1032,7 @@ impl Conn {
     fn applied(&mut self, field: Field, value: &str, r: &Value) {
         let model = self.current(Field::Model);
         if r["configOptions"].is_array() {
-            self.options = convert::config_options(&r["configOptions"]);
+            self.take_options(&r["configOptions"]);
         } else if field == Field::Mode {
             if !self.mode_news {
                 self.note_mode(value);
@@ -1052,7 +1115,7 @@ impl Conn {
             model,
             model_name: name,
             // 고른 모드를 걸기 전의 모드는 알리지 않는다 (모듈 머리)
-            permission_mode: self.current(Field::Mode).filter(|_| self.phase == Phase::Ready),
+            permission_mode: self.mode_in_effect.map(String::from).or_else(|| self.current(Field::Mode)).filter(|_| self.phase == Phase::Ready),
             effort: self.current(Field::Effort).map(|level| AppliedEffort { level: Some(level) }),
             agent_version: self.agent_version.clone(),
             ..Default::default()
@@ -1070,11 +1133,14 @@ impl Conn {
             Err(_) if cancelled => TurnEnded::new("cancelled", false),
             Err(e) => TurnEnded { errors: Some(vec![e]), ..TurnEnded::new("error", true) },
             Ok(r) => {
-                let tokens = self.flavor.turn_tokens(r).or_else(|| {
+                let model = self.turn.as_ref().map(|t| t.model.clone()).unwrap_or_default();
+                let mut tokens = self.flavor.turn_tokens(r).or_else(|| {
                     let now = Usage::of(&r["usage"])?;
                     let before = self.usage.replace(now)?;
-                    Some(now.since(before).tokens(&self.current(Field::Model).unwrap_or_default()))
+                    Some(now.since(before).tokens(&model))
                 });
+                // 모델 이름 없이 준 토큰은 이 턴의 모델의 것이다
+                tokens.iter_mut().flat_map(|t| &mut t.models).filter(|m| m.model.is_empty()).for_each(|m| m.model.clone_from(&model));
                 if let Some(c) = self.flavor.context(r, &self.about) {
                     self.sink.event(EventBody::UsageUpdate(c));
                 }

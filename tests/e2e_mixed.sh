@@ -1,5 +1,5 @@
 #!/bin/bash
-# 에이전트를 섞어 띄우기와 거절하며 쓴 말: 가짜 Claude Code(fake_claude.py)와 가짜 Grok(fake_grok.py)으로 코어를 끝까지 돌려 본다.
+# 에이전트를 섞어 띄우기와 거절하며 쓴 말: 가짜 Claude Code(fake_claude.py)·Grok(fake_grok.py)·Antigravity(fake_agy.py)로 코어를 끝까지 돌려 본다.
 # 사용량이 들지 않는다. 다른 e2e와 서로 기대지 않는다 (같이 돌려도 된다).
 # 확인: 다른 에이전트의 sub·흐름 단계는 부모의 모드와 그 에이전트에 정해 둔 모드 가운데 더 엄한 쪽 (정해 둔 것이 없으면 manual), 모델·effort는
 #       물려주지 않는다, 먼저 뜬 sub가 부모에게 모드를 적지 않는다, 거절하며 쓴 말은 그 턴이 끝난 뒤 다음 글로 한 번, Grok이 스스로 연 턴의 끝
@@ -15,8 +15,9 @@ export HOME="$TMP/home" CLAUDE_CONFIG_DIR="$TMP/home/.claude"
 export PORCHR_CLAUDE_BIN="$ROOT/tests/fake_claude.py" PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
 export PORCHR_FAKE_SCRIPT_DIR="$TMP/script" PORCHR_FAKE_PROMPT_LOG="$TMP/prompts.log" PORCHR_FAKE_MCP_LOG="$TMP/mcp.log" PORCHR_FAKE_ARGV_LOG="$TMP/argv.log"
 export PORCHR_GROK_BIN="$ROOT/tests/fake_grok.py" FAKE_GROK_DIR="$TMP/grok"
+export PORCHR_ANTIGRAVITY_BIN="$ROOT/tests/fake_agy.py" FAKE_AGY_DIR="$TMP/agy"
 unset GROK_HOME GROK_AUTO_PERMISSION_MODE PORCHR_TEST_ACP_BIN
-mkdir -p "$FAKE_GROK_DIR"; : > "$TMP/prompts.log"; : > "$TMP/mcp.log"
+mkdir -p "$FAKE_GROK_DIR" "$FAKE_AGY_DIR"; : > "$TMP/prompts.log"; : > "$TMP/mcp.log"
 printf 'lang = "ko"\n' > "$PORCHR_CONFIG"
 
 pass() { echo "  ok  $*"; }
@@ -122,6 +123,13 @@ printf 'lang = "ko"\n[[defaults]]\nagent = "grok"\nkind = "sub"\npermission_mode
 [ "$(mixed m7 claude manual grok)" = "grok:manual:stricter" ] || fail "설정 파일의 bypass도 main의 manual을 넘지 못한다"
 [ "$(mixed m8 claude bypassPermissions grok)" = "grok:bypassPermissions:config" ] || fail "main도 bypass면 설정 파일의 값"
 printf 'lang = "ko"\n' > "$PORCHR_CONFIG"
+# Antigravity도 같다. 자기만의 모드(accept-edits)는 다른 에이전트에게 셋에 맞지 않는 것이다
+[ "$(mixed a1 claude bypassPermissions antigravity)" = "antigravity:manual:stricter" ] || fail "Antigravity에 정해 둔 모드가 없으면 manual"
+"$BIN" setup --agent antigravity --permission-mode bypass > /dev/null
+[ "$(mixed a2 claude bypassPermissions antigravity)" = "antigravity:bypassPermissions:setup" ] || fail "main bypass, Antigravity bypass → bypass"
+[ "$(mixed a3 grok auto antigravity)" = "antigravity:auto:stricter" ] || fail "Grok main auto, Antigravity bypass → auto"
+[ "$(mixed a4 antigravity accept-edits grok)" = "grok:manual:stricter" ] || fail "Antigravity main accept-edits → manual"
+[ "$(mixed a5 antigravity bypassPermissions grok)" = "grok:auto:setup" ] || fail "Antigravity main bypass, Grok auto → auto"
 pass "다른 에이전트의 sub는 main의 모드와 그 에이전트에 정해 둔 모드 가운데 더 엄한 쪽"
 
 # ── main보다 먼저 뜬 sub: main에게 모드를 적지 않는다. main은 자기 답으로 뜬다. 뜨기 전에도 뜰 모드를 보인다
@@ -160,6 +168,18 @@ wait_state "$T" idle || fail "셋째 단계의 턴"
 T="$(flow_sessions | cut -d" " -f4)"; [ "$(meta "$T" agent permissionMode)" = "claude:auto" ] || fail "되돌아온 Claude는 앞 단계(auto)보다 느슨하지 않다: $(meta "$T" agent permissionMode)"
 "$BIN" handoff "$T" "x" --next-agent nope > "$TMP/na.txt" 2>&1 && fail "모르는 에이전트"
 grep -q "claude, grok" "$TMP/na.txt" || fail "고를 수 있는 에이전트: $(cat "$TMP/na.txt")"
+# 단계 안에서 고른 bypass는 그 단계의 것이다: 다시 띄워서 바꾸는 에이전트도 다음 단계는 그 단계에 정한 모드로 (같은 에이전트로도, 다른 에이전트로도)
+for AG in grok antigravity; do
+  M="$(main "own-$AG" "$AG" --permission-mode manual)"; ask "$M" "say 하나" > /dev/null
+  "$BIN" mode "$M" bypassPermissions > /dev/null || fail "$AG: bypass로"; ask "$M" "tool" | grep -c "했다" > /dev/null || fail "$AG: 고른 bypass로 돈다"
+  [ "$(meta "$M" permissionMode agentPermissionMode)" = "manual:bypassPermissions" ] || fail "$AG: 정한 모드는 그대로: $(meta "$M" permissionMode agentPermissionMode)"
+  "$BIN" handoff "$M" "say 둘째" > /dev/null; wait_for '[ "$(flow_sessions | wc -w)" -eq 2 ]' || fail "$AG: 다음 단계"
+  N="$(flow_sessions | cut -d" " -f2)"; wait_state "$N" idle || fail "$AG: 다음 단계의 턴"
+  [ "$(meta "$N" agent permissionMode)" = "$AG:manual" ] || fail "$AG: 단계 안에서 고른 bypass를 이었다: $(meta "$N" agent permissionMode)"
+  "$BIN" mode "$N" bypassPermissions > /dev/null; ask "$N" "say 셋" > /dev/null
+  "$BIN" handoff "$N" "셋째" --next-agent claude > /dev/null; wait_for '[ "$(flow_sessions | wc -w)" -eq 3 ]' || fail "$AG: Claude 단계"
+  T="$(flow_sessions | cut -d" " -f3)"; [ "$(meta "$T" agent permissionMode)" = "claude:manual" ] || fail "$AG: Claude 단계: $(meta "$T" agent permissionMode)"
+done
 pass "흐름의 다음 단계를 다른 에이전트로"
 
 # ── 섞어 띄울 때의 제한은 한 단계 뒤에 풀리지 않는다: 설정 파일이 Grok의 흐름 단계·sub에 bypass를 줘도, manual인 Claude에서 이어진 Grok은
@@ -276,6 +296,34 @@ see "$W" '
 t = k("turn_ended"); assert len(t) == 2 and said() == "맡겼다스스로 한 말", (t, said())
 m = t[1]["tokens"]["models"][0]; assert (m["inputTokens"], m["cacheReadTokens"], m["outputTokens"], m["costUsd"]) == (200, 100, 30, 0.005), m' || fail "스스로 연 턴"
 pass "Grok이 스스로 연 턴의 끝과 토큰"
+
+# ── 모드를 고르지 않고 연 세션(설정도 처음 실행 답도 없다)에서 뒤에 고른 모드: 다시 띄워서 바꾸는 에이전트(Grok)와 도는 프로세스를 바꾸는 에이전트
+#    (Antigravity) 모두 sub도 다음 단계도 그것을 본다. 대화가 열리기 전에 실패한 세션에서 골라도 새로 띄울 때 넘긴다
+"$BIN" stop > /dev/null; mv "$TMP/state/setup.json" "$TMP/setup-keep.json"
+for AG in grok antigravity; do
+  [ "$AG" = grok ] && OUT="$FAKE_GROK_DIR/logged-out" || OUT="$FAKE_AGY_DIR/logged-out"
+  M="$(main "none-$AG" "$AG")"; ask "$M" "say 하나" > /dev/null; [ "$(meta "$M" permissionMode)" = None ] || fail "$AG: 모드를 고르지 않은 세션"
+  "$BIN" mode "$M" manual > /dev/null || fail "$AG: manual"
+  "$BIN" spec "$M" | grep -q "permission manual" || fail "$AG: porchr spec의 지금 모드: $("$BIN" spec "$M")"
+  S="$("$BIN" new --cwd "$SANDBOX/none-$AG" --parent "$M")"; "$BIN" prompt "$S" "tool" --wait > /dev/null & P=$!
+  wait_state "$S" awaiting_permission || fail "$AG: sub는 main에서 고른 manual로"; "$BIN" allow "$S" > /dev/null; wait "$P"
+  "$BIN" handoff "$M" "say 둘째" > /dev/null; wait_for '[ "$(flow_sessions | wc -w)" -eq 2 ]' || fail "$AG: 다음 단계"
+  N="$(flow_sessions | cut -d" " -f2)"; [ "$(meta "$N" permissionMode)" = manual ] || fail "$AG: 고른 manual을 다음 단계가 잇는다: $(meta "$N" permissionMode)"
+  M="$(main "none2-$AG" "$AG")"; ask "$M" "say 하나" > /dev/null; "$BIN" mode "$M" bypassPermissions > /dev/null
+  "$BIN" spec "$M" | grep -q "permission bypass" || fail "$AG: bypass로 도는데 다르게 보인다: $("$BIN" spec "$M")"
+  "$BIN" ls | grep "$M" | grep -q "권한모드=bypass" || fail "$AG: porchr ls: $("$BIN" ls | grep "$M")"
+  "$BIN" handoff "$M" "say 둘째" > /dev/null; wait_for '[ "$(flow_sessions | wc -w)" -eq 2 ]' || fail "$AG: 다음 단계"
+  N="$(flow_sessions | cut -d" " -f2)"; [ "$(meta "$N" permissionMode)" = None ] || fail "$AG: 단계 안에서 고른 bypass를 이었다: $(meta "$N" permissionMode)"
+  # 대화가 열리기 전에 실패했다
+  touch "$OUT"; M="$(main "fail-$AG" "$AG")"; ask "$M" "say 하나" > /dev/null 2>&1 || true
+  "$BIN" mode "$M" manual > /dev/null || fail "$AG: 실패한 세션의 모드"; rm "$OUT"
+  "$BIN" prompt "$M" "tool" --wait > /dev/null & P=$!
+  wait_state "$M" awaiting_permission || fail "$AG: 실패한 세션에서 고른 manual로 새로 띄운다"; "$BIN" allow "$M" > /dev/null; wait "$P"
+  # 떠 있지 않아도 차례로 한 칸씩
+  "$BIN" close "$M" > /dev/null; A="$("$BIN" mode "$M")"; C="$("$BIN" mode "$M")"; [ "$A" != "$C" ] || fail "$AG: 떠 있지 않은 세션의 차례가 멈췄다: $A $C"
+done
+"$BIN" stop > /dev/null; mv "$TMP/setup-keep.json" "$TMP/state/setup.json"
+pass "모드를 고르지 않고 연 세션에서 뒤에 고른 모드"
 
 E2E_PASSED=1
 echo "모두 통과"

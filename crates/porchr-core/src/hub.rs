@@ -1178,7 +1178,8 @@ impl Hub {
                         s.undecided_resume_mode(recorded.as_ref(), |m| adapter.resume_keeps_permission_mode(m))
                     }
                 }
-                (None, None, _) => None,
+                (None, None, pair::Launch::Fork { .. }) => None,
+                // 대화가 열리기 전에 실패한 세션(로그인 안 됨 등)에서 고른 모드도: 새로 여는 대화지만 사용자가 고른 것이다
                 _ => s.changed_permission_mode(canonical),
             }
             .map(|m| adapter.launch_permission_mode(&m))
@@ -1563,7 +1564,7 @@ impl Hub {
             .map(|m| m.mode)
         } else {
             // 정한 모드가 없는 세션은 그 CLI 자기 설정대로 돈다: CLI가 알린 모드
-            s.current_changed_permission_mode(|m| adapter.canonical_permission_mode(m)).or(s.permission_mode().0).or_else(|| s.agent_permission_mode())
+            s.permission_mode_now(|m| adapter.canonical_permission_mode(m))
         };
         Ok(mode.and_then(|m| Self::choice_of(adapter.as_ref(), &m)).unwrap_or(sub::Choice::Manual))
     }

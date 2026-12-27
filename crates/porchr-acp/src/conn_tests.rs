@@ -47,7 +47,18 @@ struct T {
 }
 
 fn open() -> Open {
-    Open { cwd: "/w".into(), resume: None, mcp_servers: json!([]), add_dirs: vec![], permission_mode: None, model: None, effort: None, request_prefix: "L1".into() }
+    Open {
+        cwd: "/w".into(),
+        resume: None,
+        mcp_servers: json!([]),
+        add_dirs: vec![],
+        permission_mode: None,
+        model: None,
+        effort: None,
+        loose_modes: HashMap::new(),
+        allowed_tools: vec![],
+        request_prefix: "L1".into(),
+    }
 }
 
 fn me() -> Author {
@@ -60,6 +71,13 @@ fn options(model: &str, effort: &str) -> Value {
     json!([
         {"id": "m", "category": "model", "type": "select", "currentValue": model, "options": [{"value": "big", "name": "Big"}, {"value": "small", "name": "Small"}]},
         {"id": "t", "category": "thought_level", "type": "select", "currentValue": effort, "options": [{"value": "high", "name": "High"}, {"value": "low", "name": "Low"}]}])
+}
+
+/// `agy` 1.6.4의 모양
+fn agy_options(mode: &str) -> Value {
+    let modes = ["default", "accept-edits", "auto", "plan"].map(|m| json!({"value": m, "name": m}));
+    json!([{"id": "model", "category": "model", "type": "select", "currentValue": "gemini-helium", "options": [{"value": "gemini-helium", "name": "Gemini Helium"}]},
+        {"id": "mode", "category": "mode", "type": "select", "currentValue": mode, "options": modes}])
 }
 
 impl T {
@@ -79,6 +97,27 @@ impl T {
         t.initialize(json!({}));
         t.answer("session/new", json!({"sessionId": "talk-1", "configOptions": options("big", "high")}));
         t
+    }
+
+    /// 이렇게 띄운 Antigravity와 연 대화
+    fn agy(open: Open) -> Self {
+        let mut t = Self::of(Arc::new(crate::Antigravity::from_env()), open);
+        t.initialize(json!({"sessionCapabilities": {"resume": {}}}));
+        t.answer("session/new", json!({"sessionId": "talk-1", "configOptions": agy_options("default"), "modes": {"currentModeId": "default", "availableModes": []}}));
+        t
+    }
+
+    /// 보낸 모드 바꾸기에 바꿨다고 답한다: 보낸 모드
+    fn sets_mode(&mut self) -> String {
+        let (id, p) = self.expect("session/set_config_option");
+        let mode = p["value"].as_str().unwrap().to_string();
+        self.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": mode}));
+        self.answer_to(id, json!({"configOptions": agy_options(&mode)}));
+        mode
+    }
+
+    fn shown_mode(&self) -> Option<String> {
+        self.states().into_iter().filter_map(|s| s.permission_mode).last()
     }
 
     fn own(&mut self, method: &str, params: Value) {
@@ -883,4 +922,73 @@ fn a_logged_out_agent_says_what_to_do() {
     t.refuse("session/new", "Authentication required");
     assert!(t.conn.failed() && *t.rec.logged_out.lock().unwrap());
     assert!(t.errors()[0].contains("porchr login --agent grok"));
+}
+
+/// bypass로 띄운 Antigravity는 ACP로 `default`라고 답한다: 띄운 모드로 보이고, ACP로 온 모드와 모드 바꾸기를 받지 않는다
+#[test]
+fn a_mode_fixed_at_launch_hides_what_the_agent_says() {
+    let mut t = T::agy(Open { permission_mode: Some("bypassPermissions".into()), ..open() });
+    assert_eq!((t.shown_mode().as_deref(), t.sent().is_none()), (Some("bypassPermissions"), true), "걸지 않는다");
+    t.update(json!({"sessionUpdate": "config_option_update", "configOptions": agy_options("default")}));
+    t.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"}));
+    assert_eq!(t.shown_mode(), None, "바뀐 것이 없다");
+    let mut rx = t.control(ControlRequest::SetPermissionMode { mode: "manual".into() });
+    assert!(matches!(rx.try_recv(), Ok(Err(ControlError::Unsupported))) && t.sent().is_none(), "바꿨다고 답하고도 묻지 않을 것이라 보내지 않는다");
+}
+
+/// 도는 턴이 앞 모드로 끝나는 에이전트: 코어가 턴이 없는 것을 본 뒤 질문이 먼저 갔으면 여기서 거절한다. 턴이 끝나면 바꾼다
+#[test]
+fn a_running_turn_keeps_its_mode() {
+    let mut t = T::agy(Open { permission_mode: Some("auto".into()), ..open() });
+    assert_eq!(t.sets_mode(), "auto");
+    t.events();
+    t.prompt("하나");
+    let (id, _) = t.expect("session/prompt");
+    let mut rx = t.control(ControlRequest::SetPermissionMode { mode: "manual".into() });
+    let Ok(Err(ControlError::Refused { message, .. })) = rx.try_recv() else { panic!() };
+    assert!(message.contains("turn") && t.sent().is_none(), "{message}");
+    let usage = json!({"inputTokens": 2306, "outputTokens": 8, "cachedReadTokens": 10032, "cachedWriteTokens": 0, "thoughtTokens": 6, "totalTokens": 12346});
+    t.answer_to(id, json!({"stopReason": "end_turn", "usage": usage}));
+    let tokens = t.ends()[0].tokens.clone().unwrap().models.remove(0);
+    assert_eq!((tokens.model.as_str(), tokens.input_tokens, tokens.output_tokens, tokens.cache_read_tokens), ("gemini-helium", 2306, 8, 10032));
+    // 턴 밖의 글로 열린 턴도 도는 턴이다
+    t.says("늦은 글");
+    let mut rx = t.control(ControlRequest::SetPermissionMode { mode: "manual".into() });
+    assert!(matches!(rx.try_recv(), Ok(Err(ControlError::Refused { .. }))));
+    t.quiet();
+    let _rx = t.control(ControlRequest::SetPermissionMode { mode: "manual".into() });
+    assert_eq!((t.sets_mode().as_str(), t.shown_mode().as_deref()), ("default", Some("default")));
+}
+
+/// 사용자의 그 CLI 설정 때문에 지키지 못할 모드: 도는 세션을 그 모드로 바꾸지 않고, 모드를 고르지 않은 세션은 실제로 도는 모드를 알린다
+#[test]
+fn a_mode_the_settings_loosen_is_not_claimed() {
+    let loose = Loose { why: "설정이 느슨하다".into(), instead: Some("proceed-in-sandbox") };
+    let mut t = T::agy(Open { loose_modes: ["manual", "plan"].map(|m| (m.to_string(), loose.clone())).into(), ..open() });
+    assert_eq!(t.shown_mode().as_deref(), Some("proceed-in-sandbox"), "앞 프로세스의 manual이 남지 않게 실제로 도는 모드를 알린다");
+    let mut rx = t.control(ControlRequest::SetPermissionMode { mode: "manual".into() });
+    assert!(matches!(rx.try_recv(), Ok(Err(ControlError::Refused { message, .. })) if message.starts_with("설정이 느슨하다")) && t.sent().is_none());
+    let _rx = t.control(ControlRequest::SetPermissionMode { mode: "auto".into() });
+    assert_eq!((t.sets_mode().as_str(), t.shown_mode().as_deref()), ("auto", Some("auto")), "지킬 수 있는 모드로 바꾸면 알린다");
+}
+
+/// 묻지 않는 도구의 요청에는 "이번만 허용"으로 답한다. 같은 서버의 다른 도구, 다른 서버의 같은 도구, MCP 도구가 아닌 것, 이번만 허용이 없는
+/// 요청은 묻는다
+#[test]
+fn allowed_mcp_tools_are_answered() {
+    let mut t = T::agy(Open { allowed_tools: vec![("porchr".into(), "session_list".into())], ..open() });
+    t.prompt("하나");
+    t.expect("session/prompt");
+    let options = json!([{"optionId": "always", "name": "Always", "kind": "allow_always"}, {"optionId": "allow", "name": "Allow", "kind": "allow_once"}]);
+    let mut ask = |id: u64, name: &str, server: &str, tool: &str, options: &Value| {
+        let call = json!({"toolCallId": format!("c{id}"), "name": name, "title": "MCP", "rawInput": {"Arguments": {}, "ServerName": server, "ToolName": tool}});
+        t.get(json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {"sessionId": "talk-1", "toolCall": call, "options": options}}));
+        t.sent().map(|(v, by)| (v["id"].clone(), v["result"]["outcome"]["optionId"].clone(), by == Author::porchr()))
+    };
+    assert_eq!(ask(1, "call_mcp_tool", "porchr", "session_list", &options), Some((json!(1), json!("allow"), true)));
+    assert_eq!(ask(2, "call_mcp_tool", "porchr", "session_spawn", &options), None);
+    assert_eq!(ask(3, "call_mcp_tool", "other", "session_list", &options), None);
+    assert_eq!(ask(4, "run_command", "porchr", "session_list", &options), None);
+    assert_eq!(ask(5, "call_mcp_tool", "porchr", "session_list", &json!([options[0]])), None);
+    assert_eq!(t.rec.asked.lock().unwrap().len(), 4);
 }

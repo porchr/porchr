@@ -45,6 +45,7 @@ Other variables, for development and diagnosis:
 |---|---|
 | `PORCHR_CLAUDE_BIN` | The claude executable the core runs (default: `claude` on `PATH`) |
 | `PORCHR_GROK_BIN` | The grok executable the core runs (default: `grok` on `PATH`) |
+| `PORCHR_ANTIGRAVITY_BIN` | The agy executable the core runs (default: `agy` on `PATH`) |
 | `PORCHR_BIN`, `PORCHR_UI_BIN` | The `porchr` and `porchr-ui` to run (default: the one next to the running program, otherwise `PATH`) |
 | `PORCHR_SCREEN_DIR` | The screen bundle folder porchr-ui loads instead of the installed porchr-code. `porchr ui --screen <folder>` wins over it ([Plugins](#plugins)) |
 | `PORCHR_UI_KEYLOG=<file>` | porchr-ui writes every terminal key event it receives to that file. It records what you type, so turn it on only to diagnose keys |
@@ -60,8 +61,8 @@ If the file doesn't exist, every value is its default. The file has two top-leve
 |---|---|---|
 | `lang` | core, CLI, porchr-ui, install script | Core: about a second later, for new text. CLI and install script: the next run. porchr-ui: the next start |
 | `default_agent` | core | The next session created. porchr-ui reads it when it connects (restart it) |
-| `[claude] default_permission_mode`, `default_model`, `default_effort` (`[grok]` too) | core | When a session's claude starts for the first time (about a second later, sessions not started yet show them: `default_model` and `default_effort` in their spec, `default_permission_mode` as the mode they would start with) |
-| `[claude] prompt_suggestions`, `pass_env` (`[grok] pass_env` too) | core | The next time the core starts a claude process. A running process keeps what it started with (`porchr close <session>` ends it; the next prompt starts a new one) |
+| `[claude] default_permission_mode`, `default_model`, `default_effort` (`[grok]`, `[antigravity]` too) | core | When a session's claude starts for the first time (about a second later, sessions not started yet show them: `default_model` and `default_effort` in their spec, `default_permission_mode` as the mode they would start with) |
+| `[claude] prompt_suggestions`, `pass_env` (`[grok]` and `[antigravity] pass_env` too) | core | The next time the core starts a claude process. A running process keeps what it started with (`porchr close <session>` ends it; the next prompt starts a new one) |
 | `[claude] auto_continue_at_usage_limit` | core | The next turn that ends at a usage limit |
 | `[claude] session_title` | core | The next prompt |
 | `[[defaults]]` | core | A main session: when its claude starts for the first time. A sub and a flow's next step: when they are created. About a second later, sessions not started yet show them (in their spec, and as the mode they would start with) |
@@ -79,7 +80,7 @@ None of these needs a core restart.
 
 **Mistakes.** Keys are checked:
 
-- **Core** (the top level, `[claude]`, `[grok]`, `[[defaults]]`, `[[pinned]]`, `[canvas]`, `[ui_tools]`, `[core]`, `[store]`, `[orchestration]`, `[flow]`): an unknown key (a typo, or a porchr-ui key outside `[ui]`), a value of the wrong type, a `[[defaults]]` entry without `agent` or with a relative `path`, or a `[[pinned]]` entry without `name` or `agent` means the core can't read the file. Until you fix it, new sessions can't be created (`porchr new`, and `porchr ui` without a session id, stop with the error), a session whose permission mode isn't decided yet doesn't start claude, and other sessions start claude with the `[claude]` defaults (a session whose model and effort aren't decided yet starts without `--model` and `--effort` and stays undecided: after the fix, the next launch decides them from the config file). `[canvas] keep` is left out (the canvas part of the instructions stays), the `[[pinned]]` list is empty, `[core]` uses its defaults, and raw logs aren't deleted (noted only in `logs/core.log`).
+- **Core** (the top level, `[claude]`, `[grok]`, `[antigravity]`, `[[defaults]]`, `[[pinned]]`, `[canvas]`, `[ui_tools]`, `[core]`, `[store]`, `[orchestration]`, `[flow]`): an unknown key (a typo, or a porchr-ui key outside `[ui]`), a value of the wrong type, a `[[defaults]]` entry without `agent` or with a relative `path`, or a `[[pinned]]` entry without `name` or `agent` means the core can't read the file. Until you fix it, new sessions can't be created (`porchr new`, and `porchr ui` without a session id, stop with the error), a session whose permission mode isn't decided yet doesn't start claude, and other sessions start claude with the `[claude]` defaults (a session whose model and effort aren't decided yet starts without `--model` and `--effort` and stays undecided: after the fix, the next launch decides them from the config file). `[canvas] keep` is left out (the canvas part of the instructions stays), the `[[pinned]]` list is empty, `[core]` uses its defaults, and raw logs aren't deleted (noted only in `logs/core.log`).
 - **porchr-ui** (`[ui]`): an unknown key or a value of the wrong type in `[ui]` means porchr-ui can't read `[ui]`. It shows a warning and uses the defaults for all of `[ui]`. A value it doesn't know (for example `notify = "loud"`) gives a warning, and that setting uses its defaults (the three `notify*` keys count as one setting).
 - **`lang`**: a value other than `"en"` or `"ko"` runs in English with a warning (the CLI prints it, porchr-ui shows it, the core writes it in `logs/core.log`).
 
@@ -95,7 +96,7 @@ Put it at the top of the file, before any `[table]`: in TOML, a key after a tabl
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
-| `default_agent` | `"claude"`, `"grok"` | `"claude"` | The agent of a new session opened without picking one (`porchr new`, porchr-ui's new session). For another agent, use `porchr new --agent` or porchr-ui's agent picker. A sub session has its main session's agent unless one is picked (`porchr new --parent <main> --agent <name>`) |
+| `default_agent` | `"claude"`, `"grok"`, `"antigravity"` | `"claude"` | The agent of a new session opened without picking one (`porchr new`, porchr-ui's new session). For another agent, use `porchr new --agent` or porchr-ui's agent picker. A sub session has its main session's agent unless one is picked (`porchr new --parent <main> --agent <name>`) |
 
 Like `lang`, put it at the top of the file, before any `[table]`.
 
@@ -125,6 +126,17 @@ For Grok sessions. The keys have the same names and meaning as in `[claude]`. A 
 | `default_model` | string | none | Model for new sessions (`grok-4.7` …, a name from the model list) |
 | `default_effort` | `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"` | none | Effort for new sessions. If the model doesn't take the level, nothing is sent and porchr says so |
 | `pass_env` | list of names | `[]` | Environment variables to pass to grok although porchr removes them. porchr removes `XAI_*`, `GROK_*` (except `GROK_HOME`), `CLAUDECODE`, `CLAUDE_CODE_*`, `HERDR_*`, `ORCA_*`, `TMUX` and `TMUX_PANE`. To use an API key instead of the account you logged in with: `["XAI_API_KEY"]` |
+
+### [antigravity]
+
+For sessions of the Antigravity CLI (`agy`). The keys have the same names and meaning as in `[claude]`. A key left out means Antigravity's default, not the value in `[claude]`.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `default_permission_mode` | `"manual"`, `"accept-edits"`, `"auto"`, `"plan"`, `"bypassPermissions"` | none | Permission mode for new sessions. `toolPermission` in Antigravity's own settings can win over it, and then porchr sends nothing. See [Antigravity's permission mode](guide.md#antigravity) |
+| `default_model` | string | none | Model for new sessions (`gemini-helium` …, a name from the model list) |
+| `default_effort` | `"none"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | none | Effort for new sessions. If the model doesn't take the level, nothing is sent and porchr says so |
+| `pass_env` | list of names | `[]` | Environment variables to pass to agy although porchr removes them. porchr removes `GEMINI_API_KEY`, `ANTIGRAVITY_*`, `AGY_*` (except `AGY_CLI_*`), `CLAUDECODE`, `CLAUDE_CODE_*`, `HERDR_*`, `ORCA_*`, `TMUX` and `TMUX_PANE`. If you set agy up to use an API key instead of an account: `["GEMINI_API_KEY"]` |
 
 ### [[defaults]]
 
@@ -348,7 +360,7 @@ The first one found wins:
 
 1. Session option: `porchr new --permission-mode <mode>`, or `porchr ui --permission-mode <mode>` for the sessions that porchr-ui creates
 2. `[[defaults]]` entries for the session's folder and kind: `path` and `kind` both match > only `kind` > only `path` (the deeper folder first; of the same conditions, the one written later). See [`[[defaults]]`](#defaults)
-3. A sub: its main's mode (the mode the main runs in now; in plan mode, the mode set for the main). A flow's next step: the mode set for the previous step (a mode changed inside that step doesn't carry over)
+3. A sub: its main's mode (the mode the main runs in now; in plan mode, the mode set for the main). A flow's next step: the mode set for the previous step (a mode changed inside that step doesn't carry over, except manual picked in a step that had no mode set)
 4. `[[defaults]]` entries with only `agent` (the one written later wins)
 5. `[claude] default_permission_mode`
 6. First-run answer: `manual`, `auto`, or `bypass` (= `bypassPermissions`), kept in `setup.json`. It is chosen in porchr-ui's first-run window (it opens at start when there is neither an answer nor a config value), with `porchr setup` (a numbered choice, or `porchr setup --permission-mode manual|auto|bypass`), or with porchr-nvim `<leader>ap` (the normal controls `Ctrl+X p`)

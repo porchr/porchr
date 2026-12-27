@@ -771,7 +771,7 @@ async fn run_daemon(paths: Paths, started_by_ui: bool) -> Result<()> {
 
 /// 이 porchr가 띄울 수 있는 에이전트
 fn adapters() -> Vec<Arc<dyn AgentAdapter>> {
-    let mut all: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(porchr_claude::ClaudeAdapter::from_env())];
+    let mut all: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(porchr_claude::ClaudeAdapter::from_env()), Arc::new(porchr_acp::AcpAdapter::new(porchr_acp::Grok::from_env()))];
     // 시험용 ACP 에이전트 (tests/fake_acp.py)
     if let Ok(bin) = std::env::var("PORCHR_TEST_ACP_BIN") {
         all.push(Arc::new(porchr_acp::AcpAdapter::new(porchr_acp::TestFlavor { bin })));

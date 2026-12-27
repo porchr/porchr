@@ -6,7 +6,7 @@
 //! - 대화 id는 에이전트가 정한다 (`session/new`의 답)
 //! - 고른 권한 모드·모델·effort를 걸지 못하면 질문을 보내지 않는다
 //! - 못 하는 것: fork, 되감기, 대화 내보내기, 제목 묻기, 구독 사용률, 에이전트 자기 기록 읽기 (ACP에 없거나 아직 표준이 아니다)
-//! - 묻지 않게 넘기는 도구(`McpServerSpec::allowed_tools`)는 ACP에 길이 없다: 에이전트의 권한 모드대로 묻는다
+//! - 묻지 않게 넘기는 도구(`McpServerSpec::allowed_tools`)는 ACP에 길이 없다: 층이 인자로 넘기지 않으면 에이전트의 권한 모드대로 묻는다
 //! - 받은 줄은 원본에 그대로 남긴다. MCP 서버의 비밀 값만 가린다 ([`mask`])
 
 // 글 두 언어: locales/*.yml, 고르는 것은 porchr_core::lang (코어와 같은 프로세스의 값)
@@ -15,24 +15,37 @@ rust_i18n::i18n!("locales", fallback = "en");
 #[macro_use]
 extern crate rust_i18n;
 
+mod check;
 mod conn;
 mod convert;
+mod grok;
 mod mask;
+
+pub use grok::Grok;
 
 use anyhow::{Context, Result};
 use conn::{Command, Conn, Open};
 use porchr_core::adapter::{
-    answered, AgentAdapter, AgentProcess, AgentSink, Answer, Author, ControlAnswer, ControlError, ControlRequest, ElicitationAnswer, Pending, SpawnSpec,
+    answered, AgentAdapter, AgentCheck, AgentProcess, AgentSink, Answer, Author, ControlAnswer, ControlError, ControlRequest, ElicitationAnswer, Pending, SpawnSpec,
 };
-use porchr_core::child::{self, ChildEnv};
+use porchr_core::child::{self, ChildEnv, LoginCommand};
 use porchr_proto::rpc::PromptImage;
-use porchr_proto::{AgentLaunch, EventBody, LaunchArgs, LaunchMcpServer, PermissionChoice, PermissionOption};
+use porchr_proto::{AgentLaunch, AgentModel, EventBody, LaunchArgs, LaunchMcpServer, PermissionChoice, PermissionOption, TurnTokens, UsageUpdate};
 use serde_json::Value;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdout};
 use tokio::sync::{mpsc, Notify};
+
+/// 에이전트가 띄운 하위 에이전트의 대화 ([`Flavor::child_session`])
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubAgent {
+    /// 그 글이 오는 `sessionId`
+    pub session: String,
+    /// 그것을 띄운 도구 호출의 제목
+    pub title: Option<String>,
+}
 
 /// 에이전트마다 다른 것
 pub trait Flavor: Send + Sync + 'static {
@@ -53,6 +66,81 @@ pub trait Flavor: Send + Sync + 'static {
     /// 고를 수 있는 권한 모드: porchr가 쓰는 이름과 에이전트의 이름
     fn permission_modes(&self) -> &'static [(&'static str, &'static str)];
 
+    /// 권한 모드를 띄울 때만 정한다 ([`Self::args`]·[`Self::env_set`]). 연결은 ACP로 걸지 않고, 띄운 모드를 지금 모드로 본다
+    fn permission_mode_at_launch(&self) -> bool {
+        false
+    }
+
+    /// 자식에게 더하는 환경 변수 (이름, 값). 띄운 기록에 값까지 남는다: 비밀 값을 두지 않는다
+    fn env_set(&self, spec: &SpawnSpec) -> Vec<(&'static str, &'static str)> {
+        let _ = spec;
+        vec![]
+    }
+
+    /// 띄우기 전: 고른 것을 지키지 못할 줄 미리 알면 그 까닭 (띄우지 않는다)
+    fn check_launch(&self, spec: &SpawnSpec, env: &ChildEnv) -> Result<()> {
+        let _ = (spec, env);
+        Ok(())
+    }
+
+    /// 사용자의 글이 권한 모드를 바꾸는 그 CLI의 명령인데 바뀐 모드를 알려 주지 않으면 그 명령. 연결은 보내지 않고 porchr에서 바꾸라고 알린다
+    fn mode_command<'a>(&self, text: &'a str) -> Option<&'a str> {
+        let _ = text;
+        None
+    }
+
+    /// 권한 요청의 이 답이 그 자리에서 권한 모드도 바꾸면 그 모드 (에이전트의 이름)
+    fn option_sets_mode(&self, option_id: &str) -> Option<&'static str> {
+        let _ = option_id;
+        None
+    }
+
+    /// 자체 알림이 알린, 이 대화의 지금 권한 모드 (에이전트의 이름)
+    fn reported_mode(&self, method: &str, params: &Value, session: &str) -> Option<&'static str> {
+        let _ = (method, params, session);
+        None
+    }
+
+    /// 자체 알림이 알린 하위 에이전트의 대화
+    fn child_session(&self, method: &str, params: &Value) -> Option<SubAgent> {
+        let _ = (method, params);
+        None
+    }
+
+    /// 대화 없이 `initialize`만 물을 때의 인자 (판·로그인·모델 목록 확인). 없으면 확인하지 않는다
+    fn probe_args(&self) -> Option<&'static [&'static str]> {
+        None
+    }
+
+    /// `initialize` 답이 알린 로그인. 모르면 없다
+    fn login(&self, initialize: &Value) -> Option<bool> {
+        let _ = initialize;
+        None
+    }
+
+    /// `initialize` 답이 알린 모델 목록 (모델마다의 effort까지). `configOptions`에는 지금 모델의 effort만 있다
+    fn models(&self, initialize: &Value) -> Vec<AgentModel> {
+        let _ = initialize;
+        vec![]
+    }
+
+    /// 그 CLI의 로그인 명령의 인자
+    fn login_args(&self) -> Option<&'static [&'static str]> {
+        None
+    }
+
+    /// `session/prompt` 답에 자기 모양으로 실은 그 턴의 토큰. 없으면 표준 `usage`(세션의 합)를 본다
+    fn turn_tokens(&self, result: &Value) -> Option<TurnTokens> {
+        let _ = result;
+        None
+    }
+
+    /// `session/prompt` 답에 실은 지금 맥락 (표준 `usage_update`를 보내지 않는 에이전트)
+    fn context(&self, result: &Value, initialize: &Value) -> Option<UsageUpdate> {
+        let _ = (result, initialize);
+        None
+    }
+
     /// 처음 실행 창의 셋 ([`AgentAdapter::setup_choices`])
     fn setup_choices(&self) -> Vec<PermissionChoice> {
         vec![]
@@ -70,8 +158,8 @@ pub trait Flavor: Send + Sync + 'static {
     }
 
     /// 대화에 보일 것이 없는 자체 알림 (진행 신호 등). 나머지 모르는 알림은 `agent_output`으로 보인다. 원본에는 모두 남는다
-    fn is_signal(&self, method: &str) -> bool {
-        let _ = method;
+    fn is_signal(&self, method: &str, params: &Value) -> bool {
+        let _ = (method, params);
         false
     }
 
@@ -104,14 +192,15 @@ impl AcpAdapter {
     }
 
     /// `agent_launch` 이벤트
-    fn launch_record(&self, spec: &SpawnSpec, args: Vec<LaunchArgs>, env: &ChildEnv) -> AgentLaunch {
+    fn launch_record(&self, spec: &SpawnSpec, args: Vec<LaunchArgs>, env: &ChildEnv, set: &[(&str, &str)]) -> AgentLaunch {
+        let allows = args.iter().any(|g| g.group == "allowed_tools");
         let server = |m: &porchr_core::adapter::McpServerSpec| LaunchMcpServer {
             name: m.name.clone(),
             command: m.command.to_string_lossy().into_owned(),
             args: m.args.clone(),
             instructions: m.instructions.clone(),
             tools: m.tools.clone(),
-            allowed_tools: vec![],
+            allowed_tools: if allows { m.allowed_tools.clone() } else { vec![] },
         };
         AgentLaunch {
             agent: self.flavor.name().into(),
@@ -120,7 +209,7 @@ impl AcpAdapter {
             args,
             env_removed: env.removed.clone(),
             env_passed: env.passed.clone(),
-            env_set: vec![],
+            env_set: set.iter().map(|(k, v)| format!("{k}={v}")).collect(),
             mcp_servers: spec.mcp.iter().map(server).collect(),
             control_requests: conn::METHODS.map(String::from).to_vec(),
             // 코어가 채운다 (session.rs)
@@ -160,6 +249,18 @@ impl AgentAdapter for AcpAdapter {
         self.flavor.effort_levels()
     }
 
+    fn permission_mode_at_launch(&self) -> bool {
+        self.flavor.permission_mode_at_launch()
+    }
+
+    fn login_command(&self, pass_env: &[String], args: &[String]) -> Option<LoginCommand> {
+        Some(LoginCommand::new(&self.flavor.bin(), self.flavor.login_args()?, args, self.child_env(pass_env)))
+    }
+
+    fn check(&self) -> Option<&dyn AgentCheck> {
+        self.flavor.probe_args().map(|_| self as &dyn AgentCheck)
+    }
+
     fn names_conversations(&self) -> bool {
         true
     }
@@ -180,11 +281,14 @@ impl AgentAdapter for AcpAdapter {
         // 코어는 만들 때 거절한다 (`can_fork`)
         anyhow::ensure!(spec.fork_from.is_none(), t!("acp.no_fork", agent = self.display_name()).into_owned());
         let (args, env, bin) = (self.flavor.args(&spec), self.child_env(&spec.pass_env), self.flavor.bin());
+        self.flavor.check_launch(&spec, &env)?;
+        let set = self.flavor.env_set(&spec);
         let mut child = tokio::process::Command::new(&bin)
             .args(args.iter().flat_map(|g| g.args.iter()))
             .current_dir(&spec.cwd)
             .env_clear()
             .envs(env.vars.iter().cloned())
+            .envs(set.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -195,7 +299,7 @@ impl AgentAdapter for AcpAdapter {
             .with_context(|| t!("acp.spawn_failed", bin = bin).into_owned())?;
         let pid = child.id();
         // 읽기를 시작하기 전에 남겨서 에이전트의 첫 출력보다 앞에 온다
-        sink.event(EventBody::AgentLaunch(self.launch_record(&spec, args, &env)));
+        sink.event(EventBody::AgentLaunch(self.launch_record(&spec, args, &env, &set)));
         let no_pipe = |name: &str| t!("acp.no_pipe", name = name).into_owned();
         let stdin = child.stdin.take().with_context(|| no_pipe("stdin"))?;
         let stdout = child.stdout.take().with_context(|| no_pipe("stdout"))?;

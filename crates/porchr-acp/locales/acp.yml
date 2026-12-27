@@ -41,6 +41,15 @@ acp.cannot_resume:
 acp.mode_not_applied:
   en: "nothing was sent: the permission mode %{mode} could not be applied to %{agent} (%{error})"
   ko: "질문을 보내지 않았다: 권한 모드 %{mode}를 %{agent}에 걸지 못했다 (%{error})"
+acp.mode_ignored:
+  en: "%{agent} says it runs in %{now} although porchr started it in %{mode}: porchr stopped it"
+  ko: "%{mode}로 띄웠는데 %{agent}가 %{now}로 돈다고 알렸다: porchr가 멈췄다"
+acp.mode_command:
+  en: "%{command} was not sent: %{agent} changes its permission mode without telling porchr. Change it in porchr instead (Shift+Tab, or porchr mode <session> manual|auto|bypassPermissions)"
+  ko: "%{command}를 보내지 않았다: %{agent}는 이 명령으로 바뀐 권한 모드를 porchr에 알리지 않는다. porchr에서 바꾼다 (Shift+Tab, 셸에서는 porchr mode <세션> manual|auto|bypassPermissions)"
+acp.logged_out:
+  en: "%{agent} is not logged in: run `porchr login --agent %{name}` (%{error})"
+  ko: "%{agent}에 로그인하지 않았다: `porchr login --agent %{name}` (%{error})"
 acp.mode_unavailable:
   en: "it does not offer this mode"
   ko: "이 모드를 내놓지 않는다"
@@ -62,6 +71,34 @@ acp.option_unavailable:
 acp.no_images:
   en: "%{agent} does not take images"
   ko: "%{agent}는 그림을 받지 않는다"
+# ── check.rs: 판·로그인·모델 목록 확인 (코어 기록) ──
+acp.check_spawn_failed:
+  en: "%{agent} check: could not start %{bin}: %{error}"
+  ko: "%{agent} 확인: %{bin} 실행 실패: %{error}"
+acp.checked:
+  en: "%{agent} check: version %{version}, logged in %{login}, %{models} models (%{ms}ms)"
+  ko: "%{agent} 확인: 판 %{version}, 로그인 %{login}, 모델 %{models}개 (%{ms}ms)"
+acp.check_no_answer:
+  en: "%{agent} check: no answer to initialize (%{ms}ms)"
+  ko: "%{agent} 확인: initialize의 답이 없다 (%{ms}ms)"
+
+# ── grok.rs ──
+grok.choice_manual:
+  en: "asks before editing files, running commands or using other tools that need permission"
+  ko: "파일 고치기·명령 실행처럼 허락이 필요한 도구를 쓰기 전마다 묻는다"
+grok.choice_auto:
+  en: "Grok judges each action for risk: it does safe ones without asking and asks about risky ones"
+  ko: "Grok이 동작마다 위험한지 따져서 안전한 것은 묻지 않고 하고, 위험한 것은 묻는다"
+grok.choice_bypass:
+  en: "does everything without asking"
+  ko: "아무것도 묻지 않고 한다"
+grok.bypass_warning_source:
+  en: "Grok 1.0.116 settings and documentation"
+  ko: "Grok 1.0.116 설정 화면과 문서"
+grok.loosened:
+  en: "nothing was sent: Grok also follows Claude Code's settings, and %{path} sets defaultMode to %{mode}, so Grok would edit files without asking even in manual. Pick auto or bypass for this session, or run /import-claude in a grok terminal so that Grok stops reading that setting"
+  ko: "질문을 보내지 않았다: Grok은 Claude Code의 설정도 따르는데 %{path}의 defaultMode가 %{mode}라, manual이어도 묻지 않고 파일을 고친다. 이 세션을 auto나 bypass로 바꾸거나, 터미널의 grok에서 /import-claude를 해서 Grok이 그 설정을 읽지 않게 한다"
+
 acp.stdout_read_error:
   en: "error reading agent output: %{error}"
   ko: "에이전트 출력 읽기 오류: %{error}"

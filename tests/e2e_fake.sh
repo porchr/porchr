@@ -30,6 +30,8 @@ TMP="$(test_tmp_new porchr-e2e "$BIN")"
 SANDBOX="$TMP/sandbox"; mkdir -p "$SANDBOX"
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$TMP/state" PORCHR_DATA_DIR="$TMP/data"
 export PORCHR_CLAUDE_BIN="$ROOT/tests/fake_claude.py"
+# 코어가 뜰 때의 grok 확인이 사용자의 grok을 띄우지 않게 (grok은 e2e_grok.sh가 본다)
+export PORCHR_GROK_BIN=/no-such-dir/grok
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
 export PORCHR_FAKE_ARGV_LOG="$TMP/argv.log" PORCHR_FAKE_ENV_LOG="$TMP/env.log"
 # 사용자의 실제 설정(~/.config/porchr/config.toml)이 시험에 끼어들지 않게 한다
@@ -67,7 +69,7 @@ python3 - "$("$BIN" status --json)" "$("$BIN" --version)" "$PORCHR_SOCKET" <<'PY
 import json, sys
 s, ver, sock = json.loads(sys.argv[1]), sys.argv[2].split()[1], sys.argv[3]
 assert s["porchr"] == ver and s["core"]["running"] and s["core"]["version"] == ver, s
-assert s["core"]["protocol"] >= 1 and s["core"]["agents"] == ["claude"] and s["sessions"] == 1 and s["inTurn"] == 0, s
+assert s["core"]["protocol"] >= 1 and s["core"]["agents"] == ["claude", "grok"] and s["sessions"] == 1 and s["inTurn"] == 0, s
 assert s["socket"] == sock, s
 PY
 # 붙기만 하고 말이 통하지 않는 코어(판이 다른 코어 등)도 돌고 있는 것으로 (설치 스크립트가 지우기를 멈추게)
@@ -4043,8 +4045,8 @@ import json, sys
 def kind(a):
     return "version" if a[:1] == ["--version"] else "auth" if a[:2] == ["auth", "status"] else "models" if "--strict-mcp-config" in a else "?"
 print(" ".join(kind(json.loads(l)["argv"]) for l in open(sys.argv[1])))' "$PORCHR_FAKE_PROBE_LOG"; }
-agent_status() { rpc agents.get '{}' | python3 -I -c 'import json,sys; a=json.load(sys.stdin)["agents"]; assert len(a)==1, a; print(json.dumps(a[0], sort_keys=True))'; }
-agent_field() { rpc agents.get '{}' | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["agents"][0].get(sys.argv[1]))' "$1"; }
+agent_status() { rpc agents.get '{}' | python3 -I -c 'import json,sys; a={x["agent"]: x for x in json.load(sys.stdin)["agents"]}["claude"]; assert a.pop("displayName") == "Claude Code" and a.pop("permissionModes")[0] == "manual", a; print(json.dumps(a, sort_keys=True))'; }
+agent_field() { rpc agents.get '{}' | python3 -I -c 'import json,sys; print({x["agent"]: x for x in json.load(sys.stdin)["agents"]}["claude"].get(sys.argv[1]))' "$1"; }
 models_file() { python3 -I -c 'import json,sys; c=json.load(open(sys.argv[1]))["agents"]["claude"]; print(c.get("login"), c.get("version"), len(c.get("models") or []))' "$PORCHR_STATE_DIR/models.json" 2>/dev/null; }
 model_evs() { "$BIN" events "$1" | python3 -I -c 'import json,sys; [print(len(e["payload"]["models"]), e["payload"].get("login")) for e in map(json.loads, sys.stdin) if e["kind"]=="available_models"]'; }
 touch "$PORCHR_FAKE_ARGV_LOG"
@@ -4092,7 +4094,7 @@ wait_for 'grep -q "로그인하지 않았다. 모델 목록은 받지 않는다"
 [ "$(models_file)" = "False 2.1.1000 14" ] || fail "줄어든 목록은 기억한 목록을 덮지 않는다: $(models_file)"
 S2="$("$BIN" new --cwd "$SANDBOX")"
 [ "$(model_evs "$S2")" = "14 None" ] || fail "새 세션에는 기억한 목록: $(model_evs "$S2")"
-same "$(rpc agents.check '{"agent":"claude"}')" '{"agent":"claude","command":"'"$PORCHR_CLAUDE_BIN"'","found":true,"version":"2.1.1001","login":false,"loginChecked":true}' || fail "agents.check: 아직 로그인 안 됨"
+same "$(rpc agents.check '{"agent":"claude"}')" '{"agent":"claude","command":"'"$PORCHR_CLAUDE_BIN"'","found":true,"version":"2.1.1001","login":false,"loginChecked":true,"displayName":"Claude Code","permissionModes":["manual","acceptEdits","plan","bypassPermissions","auto"]}' || fail "agents.check: 아직 로그인 안 됨"
 python3 -I - "$PORCHR_SOCKET" > "$TMP/agents-changed.log" <<'PY' &
 import json, socket, sys, time
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(0.2)

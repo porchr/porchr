@@ -11,6 +11,7 @@ struct Rec {
     asked: Mutex<Vec<PermissionRequest>>,
     opened: Mutex<Vec<String>>,
     titles: Mutex<Vec<String>>,
+    logged_out: Mutex<bool>,
 }
 
 impl AgentSink for Rec {
@@ -33,6 +34,9 @@ impl AgentSink for Rec {
     }
     fn agent_titled(&self, t: &str) {
         self.titles.lock().unwrap().push(t.into());
+    }
+    fn logged_out(&self) {
+        *self.logged_out.lock().unwrap() = true;
     }
 }
 
@@ -60,9 +64,29 @@ fn options(model: &str, effort: &str) -> Value {
 
 impl T {
     fn new(open: Open) -> Self {
+        Self::of(Arc::new(TestFlavor { bin: "x".into() }), open)
+    }
+
+    fn of(flavor: Arc<dyn Flavor>, open: Open) -> Self {
         let rec = Arc::new(Rec::default());
         let (tx, out) = mpsc::unbounded_channel();
-        Self { conn: Conn::new(Arc::new(TestFlavor { bin: "x".into() }), open, tx, rec.clone()), rec, out }
+        Self { conn: Conn::new(flavor, open, tx, rec.clone()), rec, out }
+    }
+
+    /// 이 모드로 띄운 Grok과 연 대화
+    fn grok(mode: Option<&str>) -> Self {
+        let mut t = Self::of(Arc::new(crate::Grok::from_env()), Open { permission_mode: mode.map(Into::into), ..open() });
+        t.initialize(json!({}));
+        t.answer("session/new", json!({"sessionId": "talk-1", "configOptions": options("big", "high")}));
+        t
+    }
+
+    fn own(&mut self, method: &str, params: Value) {
+        self.get(json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    }
+
+    fn yolo(&mut self, session: &str, on: bool) {
+        self.own("_x.ai/sessions/changed", json!({"upserted": [{"sessionId": session, "yolo": on}], "removed": []}));
     }
 
     /// 대화를 연 연결
@@ -93,6 +117,10 @@ impl T {
         let (id, params) = self.expect(method);
         self.get(json!({"jsonrpc": "2.0", "id": id, "result": result}));
         params
+    }
+
+    fn answer_to(&mut self, id: Value, result: Value) {
+        self.get(json!({"jsonrpc": "2.0", "id": id, "result": result}));
     }
 
     fn refuse(&mut self, method: &str, message: &str) {
@@ -641,4 +669,116 @@ fn our_requests_parse_as_acp_v1() {
     serde_json::from_value::<acp::SetSessionModeRequest>(t.answer("session/set_mode", json!({}))).unwrap();
     t.prompt("하나");
     serde_json::from_value::<acp::PromptRequest>(t.expect("session/prompt").1).unwrap();
+}
+
+/// 권한 모드를 띄울 때만 정하는 에이전트: ACP로 걸지 않고 띄운 모드를 지금 모드로 알린다. 고르지 않았으면 모른다
+#[test]
+fn a_mode_given_at_launch_is_the_mode() {
+    let mut t = T::grok(Some("manual"));
+    assert!(t.sent().is_none(), "걸 것이 없다");
+    assert_eq!(t.states().last().unwrap().permission_mode.as_deref(), Some("default"));
+    t.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}));
+    assert!(t.states().iter().all(|s| s.permission_mode.is_none()), "그 에이전트의 ACP 모드는 권한이 아니다");
+    assert!(T::grok(None).states().iter().all(|s| s.permission_mode.is_none()));
+}
+
+/// 고른 모드로 띄웠는데 묻지 않는 모드로 돈다고 알리면 바로 그만둔다. 그 모드를 세션의 모드로 알리지 않는다 (다음에 그 모드로 띄우게 된다).
+/// 고르지 않은 세션이면 그것이 지금 모드다. 다른 대화의 알림은 보지 않는다
+#[test]
+fn a_looser_mode_than_the_chosen_one_stops_the_agent() {
+    for mode in ["manual", "auto"] {
+        let mut t = T::grok(Some(mode));
+        t.prompt("하나");
+        t.expect("session/prompt");
+        t.yolo("다른 대화", true);
+        t.yolo("talk-1", false);
+        assert!(!t.conn.failed());
+        t.events();
+        t.yolo("talk-1", true);
+        assert!(t.conn.failed());
+        let events = t.events();
+        assert!(events.iter().any(|e| matches!(e, EventBody::Error(x) if x.message.contains(mode))), "{events:?}");
+        assert!(!events.iter().any(|e| matches!(e, EventBody::SessionState(_))), "{events:?}");
+        t.yolo("talk-1", true);
+        assert!(t.errors().is_empty(), "한 번만 알린다");
+    }
+    let mut t = T::grok(Some("bypassPermissions"));
+    t.yolo("talk-1", true);
+    assert!(!t.conn.failed());
+    let mut t = T::grok(None);
+    t.yolo("talk-1", true);
+    assert_eq!((t.conn.failed(), t.states().last().unwrap().permission_mode.as_deref()), (false, Some("bypassPermissions")));
+}
+
+/// 모드를 바꾸는 그 에이전트의 명령은 보내지 않고 턴을 닫는다. 권한 요청에서 고른 모드는 알린다
+#[test]
+fn mode_changes_the_agent_does_not_report() {
+    let mut t = T::grok(Some("manual"));
+    t.events();
+    t.prompt(" /always-approve on");
+    assert!(t.sent().is_none() && t.rec.opened.lock().unwrap().is_empty());
+    assert!(t.ends()[0].errors.as_ref().unwrap()[0].contains("/always-approve"));
+    t.prompt("글 가운데 /always-approve");
+    t.expect("session/prompt");
+    t.get(json!({"jsonrpc": "2.0", "id": "p1", "method": "session/request_permission", "params": {"sessionId": "talk-1", "toolCall": {"toolCallId": "c1", "title": "x"},
+        "options": [{"optionId": "enable-always-approve", "name": "Enable", "kind": "allow_always"}]}}));
+    let request_id = t.rec.asked.lock().unwrap()[0].request_id.clone();
+    t.events();
+    t.conn.command(Command::Answer { request_id, option_id: Some("enable-always-approve".into()), by: me() });
+    assert_eq!(t.states().last().unwrap().permission_mode.as_deref(), Some("bypassPermissions"));
+    t.yolo("talk-1", true);
+    assert!(!t.conn.failed(), "사용자가 고른 것이다");
+}
+
+/// 하위 에이전트의 글은 그것을 띄운 도구 호출의 안쪽으로: 둘이 같이 돌아도 제목으로 가른다. 턴 밖에 온 것도 짝을 안다
+#[test]
+fn a_subagents_words_go_inside_its_tool_call() {
+    let mut t = T::grok(Some("manual"));
+    t.prompt("둘에게 맡겨");
+    let (id, _) = t.expect("session/prompt");
+    for (call, title) in [("c1", "배"), ("c2", "감")] {
+        t.update(json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "spawn_subagent"}));
+        t.update(json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "title": title}));
+    }
+    for (child, title) in [("k2", "감"), ("k1", "배")] {
+        t.own("_x.ai/session_notification", json!({"sessionId": "talk-1", "update": {"sessionUpdate": "subagent_spawned", "child_session_id": child, "description": title}}));
+    }
+    t.events();
+    let child = |who: &str, u: Value| json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": who, "update": u}});
+    let says = |text: &str| json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}, "_meta": {"eventId": "e"}});
+    t.get(child("k1", json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "맡긴 글"}})));
+    t.get(child("k1", says("배")));
+    t.get(child("k2", says("감")));
+    t.get(child("k1", says("나무")));
+    t.get(child("k1", json!({"sessionUpdate": "tool_call", "toolCallId": "in", "title": "Read"})));
+    t.says("본문");
+    t.answer_to(id, json!({"stopReason": "end_turn"}));
+    t.get(child("k2", says("늦은 글")));
+    let got: Vec<_> = t
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            EventBody::AgentMessageChunk(c) => Some((c.as_text().unwrap().to_string(), c.parent_tool_call_id().map(String::from), c.message_id.clone().unwrap())),
+            EventBody::ToolCall(c) => Some((c.title.clone(), porchr_proto::parent_of(c.meta.as_ref()).map(String::from), String::new())),
+            EventBody::AgentOutput(o) => panic!("모르는 출력으로 보였다: {o:?}"),
+            _ => None,
+        })
+        .collect();
+    let shape: Vec<_> = got.iter().map(|(t, p, _)| (t.as_str(), p.as_deref())).collect();
+    assert_eq!(shape, [("배", Some("c1")), ("감", Some("c2")), ("나무", Some("c1")), ("Read", Some("c1")), ("본문", None), ("늦은 글", Some("c2"))]);
+    assert_eq!(got[0].2, got[2].2, "한 하위 에이전트의 이어진 글은 한 메시지다");
+    assert!(got[0].2 != got[1].2 && got[4].2 != got[0].2);
+    t.quiet();
+    assert_eq!(t.ends().len(), 1, "턴 밖에서 열린 턴을 닫는다");
+}
+
+/// 로그인하지 않았으면 할 일을 알리고 에이전트 상태에도 알린다
+#[test]
+fn a_logged_out_agent_says_what_to_do() {
+    let mut t = T::of(Arc::new(crate::Grok::from_env()), open());
+    t.prompt("하나");
+    t.initialize(json!({}));
+    t.refuse("session/new", "Authentication required");
+    assert!(t.conn.failed() && *t.rec.logged_out.lock().unwrap());
+    assert!(t.errors()[0].contains("porchr login --agent grok"));
 }

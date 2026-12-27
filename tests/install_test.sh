@@ -32,6 +32,8 @@ mkdir -p "$H" "$TMP/sandbox" "$TMP/fakebin"
 for v in $(env | sed -n 's/^\(PORCHR_[A-Z_]*\)=.*/\1/p; s/^\(XDG_[A-Z_]*\)=.*/\1/p'); do unset "$v"; done
 export HOME="$H" PORCHR_SOCKET="$TMP/core.sock"
 export PORCHR_CLAUDE_BIN="$ROOT/tests/fake_claude.py" PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
+# 코어가 뜰 때의 grok 확인이 사용자의 grok을 띄우지 않게 (grok은 e2e_grok.sh가 본다)
+export PORCHR_GROK_BIN=/no-such-dir/grok
 BASE_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH="$BASE_PATH"
 BIN="$H/.local/bin"

@@ -11,7 +11,7 @@ acp.no_pipe:
   ko: "%{name} 파이프가 없다"
 acp.no_fork:
   en: "%{agent} cannot fork a conversation"
-  ko: "%{agent}는 대화를 fork하지 못한다"
+  ko: "대화를 fork하지 못하는 에이전트다: %{agent}"
 acp.started:
   en: "session %{id}: %{agent} started (pid %{pid}, %{how})"
   ko: "세션 %{id}: %{agent} 시작 (pid %{pid}, %{how})"
@@ -28,25 +28,25 @@ acp.stdin_closed:
 # ── conn.rs: 대화를 열지 못했다 (질문은 보내지 않는다) ──
 acp.open_failed:
   en: "%{agent} could not open the conversation: %{error}"
-  ko: "%{agent}가 대화를 열지 못했다: %{error}"
+  ko: "%{agent}에서 대화를 열지 못했다: %{error}"
 acp.wrong_protocol:
   en: "%{agent} speaks ACP version %{got}, porchr speaks version %{want}"
-  ko: "%{agent}는 ACP %{got}판으로 말한다 (porchr는 %{want}판)"
+  ko: "%{agent}의 ACP는 %{got}판이다 (porchr는 %{want}판)"
 acp.no_session_id:
   en: "%{agent} opened a conversation without an id"
-  ko: "%{agent}가 대화 id를 주지 않았다"
+  ko: "%{agent}에서 대화 id가 오지 않았다"
 acp.cannot_resume:
   en: "%{agent} cannot continue an earlier conversation"
-  ko: "%{agent}는 지난 대화를 이어 가지 못한다"
+  ko: "지난 대화를 이어 가지 못하는 에이전트다: %{agent}"
 acp.mode_not_applied:
   en: "nothing was sent: the permission mode %{mode} could not be applied to %{agent} (%{error})"
   ko: "질문을 보내지 않았다: 권한 모드 %{mode}를 %{agent}에 걸지 못했다 (%{error})"
 acp.mode_ignored:
   en: "%{agent} says it runs in %{now} although porchr started it in %{mode}: porchr stopped it"
-  ko: "%{mode}로 띄웠는데 %{agent}가 %{now}로 돈다고 알렸다: porchr가 멈췄다"
+  ko: "권한 모드 %{mode}로 띄웠는데 %{agent}에서 %{now}로 돈다고 알려 와 porchr가 멈췄다"
 acp.mode_command:
   en: "%{command} was not sent: %{agent} changes its permission mode without telling porchr. Change it in porchr instead (Shift+Tab, or porchr mode <session> manual|auto|bypassPermissions)"
-  ko: "%{command}를 보내지 않았다: %{agent}는 이 명령으로 바뀐 권한 모드를 porchr에 알리지 않는다. porchr에서 바꾼다 (Shift+Tab, 셸에서는 porchr mode <세션> manual|auto|bypassPermissions)"
+  ko: "%{command} 명령은 보내지 않았다: 이 명령으로 바뀐 %{agent}의 권한 모드는 porchr에 알려지지 않는다. porchr에서 바꾼다 (Shift+Tab, 셸에서는 porchr mode <세션> manual|auto|bypassPermissions)"
 acp.logged_out:
   en: "%{agent} is not logged in: run `porchr login --agent %{name}` (%{error})"
   ko: "%{agent}에 로그인하지 않았다: `porchr login --agent %{name}` (%{error})"
@@ -61,7 +61,7 @@ acp.no_answer:
   ko: "답이 없다"
 acp.not_offered:
   en: "%{agent} does not offer that answer here. Pick one of: %{options}"
-  ko: "%{agent}는 여기서 그 답을 내놓지 않는다. 고를 수 있는 것: %{options}"
+  ko: "%{agent}에 여기서 그렇게 답할 수 없다. 고를 수 있는 것: %{options}"
 acp.spec_not_applied:
   en: "nothing was sent: %{what} %{value} could not be applied to %{agent} (%{error})"
   ko: "질문을 보내지 않았다: %{what} %{value}를 %{agent}에 걸지 못했다 (%{error})"
@@ -70,7 +70,7 @@ acp.option_unavailable:
   ko: "그런 설정이 없다"
 acp.no_images:
   en: "%{agent} does not take images"
-  ko: "%{agent}는 그림을 받지 않는다"
+  ko: "그림을 받지 않는 에이전트다: %{agent}"
 # ── check.rs: 판·로그인·모델 목록 확인 (코어 기록) ──
 acp.check_spawn_failed:
   en: "%{agent} check: could not start %{bin}: %{error}"

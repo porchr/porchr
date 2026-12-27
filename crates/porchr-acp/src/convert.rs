@@ -2,7 +2,7 @@
 //! 이 판이 모르는 조각(소리, 넣은 자원 등)은 이벤트에서 빼고, 그런 것이 있었다고 알린다: 부르는 쪽이 받은 그대로를 `agent_output`으로 낸다
 
 use porchr_proto::{
-    AgentModel, ContentBlock, EventBody, ModelTokens, PermissionOption, PermissionRequest, ToolCallContent, ToolCallUpdate, TurnTokens,
+    AgentModel, ContentBlock, EventBody, ModelTokens, PermissionOption, PermissionOptionKind, PermissionRequest, ToolCallContent, ToolCallUpdate, TurnTokens,
 };
 use serde_json::{json, Value};
 
@@ -60,7 +60,11 @@ pub fn permission(request_id: String, params: &Value) -> Option<PermissionReques
     if let Some(c) = tool_call.content.as_mut() {
         drop_unknown(c);
     }
-    let options: Vec<PermissionOption> = serde_json::from_value(params["options"].clone()).ok()?;
+    let mut options: Vec<PermissionOption> = serde_json::from_value(params["options"].clone()).ok()?;
+    // 어느 에이전트든 "이번만 허용"이 맨 앞이다: "늘 허용"을 먼저 주는 에이전트에서 버릇대로 누른 Enter·1이 허용을 남기지 않게. 같은 갈래는
+    // 온 차례대로, 글은 그대로
+    use PermissionOptionKind::*;
+    options.sort_by_key(|o| [AllowOnce, AllowAlways, RejectOnce, RejectAlways].iter().position(|k| *k == o.kind).unwrap_or(4));
     Some(PermissionRequest { request_id, tool_call, options, meta: params.get("_meta").cloned() })
 }
 
@@ -226,6 +230,15 @@ mod tests {
         let m = models(&o, &[], &[]);
         assert_eq!(m.iter().map(|x| (x.value.as_str(), x.display_name.as_deref(), x.supports_effort)).collect::<Vec<_>>(), [("a", Some("A"), None), ("b", None, Some(true))]);
         assert_eq!(m[1].effort_levels, ["low"]);
+    }
+
+    #[test]
+    fn allowing_once_comes_first() {
+        let o = |id: &str, kind: &str| json!({"optionId": id, "name": id, "kind": kind});
+        let p = permission("r".into(), &json!({"toolCall": {"toolCallId": "c"}, "options": [
+            o("always-cmd", "allow_always"), o("always-dir", "allow_always"), o("never", "reject_always"), o("once", "allow_once"), o("no", "reject_once")]}))
+        .unwrap();
+        assert_eq!(p.options.iter().map(|o| o.option_id.as_str()).collect::<Vec<_>>(), ["once", "always-cmd", "always-dir", "no", "never"]);
     }
 
     #[test]

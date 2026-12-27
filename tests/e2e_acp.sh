@@ -211,6 +211,17 @@ touch "$FAKE_ACP_DIR/protocol-2"
 V="$(new)"; ask "$V" "say 하나" > /dev/null 2>&1 || true
 see "$V" 'assert k("error") and k("turn_ended")[-1]["isError"], k("error")' || fail "모르는 프로토콜 판"
 rm "$FAKE_ACP_DIR/protocol-2"
+# 실행 파일이 진짜 에이전트를 자식으로 띄우는 껍데기이고, 그 에이전트가 표준 입력이 닫혀도 끝나지 않는다: 그래도 그 턴이 끝난다
+"$BIN" stop > /dev/null
+printf '#!/bin/bash\n"%s/tests/fake_acp.py" "$@"\nexit $?\n' "$ROOT" > "$TMP/wrapper"; chmod +x "$TMP/wrapper"
+touch "$FAKE_ACP_DIR/logged-out" "$FAKE_ACP_DIR/ignore-eof"
+W="$(PORCHR_TEST_ACP_BIN="$TMP/wrapper" new)"
+"$BIN" prompt "$W" "say 하나" --wait > /dev/null 2>&1 & P=$!
+for _ in $(seq 1 100); do kill -0 "$P" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$P" 2>/dev/null && fail "껍데기만 끝나고 턴이 끝나지 않는다: $("$BIN" ls)"
+AGENT="$(got 'print([x["pid"] for x in L if x["kind"] == "start"][-1])')"
+kill -0 "$AGENT" 2>/dev/null && fail "진짜 에이전트(pid $AGENT)가 남았다"
+rm "$FAKE_ACP_DIR/logged-out" "$FAKE_ACP_DIR/ignore-eof"; "$BIN" stop > /dev/null
 pass "로그인 안 됨·모르는 프로토콜 판: 까닭이 보이고, 고친 뒤 같은 세션이 돈다"
 
 # ── fork: 못 하는 에이전트는 만들 때 거절한다 (첫 질문에서야 실패하는 세션을 만들지 않는다)

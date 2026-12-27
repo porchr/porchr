@@ -16,7 +16,8 @@
   FAKE_ACP_DIR   대화 기록·받은 요청 기록(requests.jsonl)을 두는 폴더 (꼭)
                  이 폴더에 logged-out이 있으면 session/new가 -32000, no-resume이 있으면 session/resume이 없고 session/load만,
                  no-modes가 있으면 권한 모드가 없다, refuse-mode가 있으면 모드 바꾸기를 거절한다, starts-yolo가 있으면 묻지 않는 모드로 뜬다 (사용자가 그 CLI 설정에 그렇게
-                 적은 것처럼), protocol-2가 있으면 프로토콜 판을 2로 답한다
+                 적은 것처럼), protocol-2가 있으면 프로토콜 판을 2로 답한다, ignore-eof가 있으면
+                 표준 입력이 닫혀도 끝나지 않는다
 """
 import json, os, sys, threading, time, uuid
 
@@ -215,3 +216,5 @@ note("start", {"argv": sys.argv[1:], "leaked": sorted(k for k in os.environ if k
 for line in sys.stdin:
     if line.strip():
         handle(json.loads(line))
+if has("ignore-eof"):
+    time.sleep(60)

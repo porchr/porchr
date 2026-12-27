@@ -120,6 +120,11 @@ impl T {
         self.conn.command(Command::Cancel { by: me() });
     }
 
+    /// 조용한 시간이 지났다
+    fn quiet(&mut self) {
+        self.conn.wake(Instant::now() + STRAY_QUIET);
+    }
+
     fn control(&mut self, request: ControlRequest) -> oneshot::Receiver<ControlResult> {
         let (tx, rx) = oneshot::channel();
         self.conn.command(Command::Control { request, by: me(), tx });
@@ -229,7 +234,9 @@ async fn a_prompt_waits_for_the_mode_change_before_it() {
     let mut t = T::ready();
     let a = t.control(mode());
     t.prompt("하나");
-    t.answer("session/set_mode", json!({}));
+    let (id, _) = t.expect("session/set_mode");
+    assert!(t.sent().is_none(), "답이 오기 전에는 보내지 않는다");
+    t.get(json!({"jsonrpc": "2.0", "id": id, "result": {}}));
     assert_eq!(a.await.unwrap(), Ok(ControlReply::PermissionMode("ask".into())));
     t.answer("session/prompt", json!({"stopReason": "end_turn"}));
     t.events();
@@ -242,13 +249,82 @@ async fn a_prompt_waits_for_the_mode_change_before_it() {
     let ends = t.ends();
     assert!(ends.len() == 1 && ends[0].is_error && ends[0].errors.as_ref().unwrap()[0].contains("no"));
 
-    // 기다리는 동안 멈추면 보내지 않는다
+    // 바꿨다고 답하고 그대로 (정책): 못 바꾼 것이다. 목록이 아니라 알림으로 알려도 같다
+    let with_mode = |now: &str| json!([{"id": "p", "category": "mode", "type": "select", "currentValue": now, "options": [{"value": "ask"}, {"value": "yolo"}]}]);
+    let mut p = T::new(open());
+    p.initialize(json!({}));
+    p.answer("session/new", json!({"sessionId": "talk-1", "configOptions": with_mode("yolo")}));
+    let a = p.control(mode());
+    p.prompt("하나");
+    p.answer("session/set_config_option", json!({"configOptions": with_mode("yolo")}));
+    assert!(matches!(a.await.unwrap(), Err(ControlError::Refused { message, .. }) if message.contains("yolo")));
+    assert!(p.sent().is_none() && p.ends()[0].is_error);
+    let a = t.control(mode());
+    t.prompt("하나");
+    let (id, _) = t.expect("session/set_mode");
+    t.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "yolo"}));
+    t.get(json!({"jsonrpc": "2.0", "id": id, "result": {}}));
+    assert!(matches!(a.await.unwrap(), Err(ControlError::Refused { .. })));
+    assert!(t.sent().is_none() && t.ends()[0].is_error);
+
+    // 답이 없으면 기다리기를 그만두고 그 질문을 까닭과 함께 끝낸다. 그 뒤의 질문은 막히지 않는다. 늦은 답도 지금 모드는 바꾼다
+    let a = t.control(mode());
+    t.prompt("하나");
+    let (id, _) = t.expect("session/set_mode");
+    t.conn.wake(Instant::now() + SET_WAIT);
+    assert!(a.await.is_err(), "답 없음");
+    assert!(t.sent().is_none() && t.ends()[0].is_error);
+    t.get(json!({"jsonrpc": "2.0", "id": id, "result": {}}));
+    assert_eq!(t.states().last().unwrap().permission_mode.as_deref(), Some("ask"));
+    t.prompt("둘");
+    t.answer("session/prompt", json!({"stopReason": "end_turn"}));
+    t.events();
+
+    // 여는 동안 받아 둔 바꾸기를 이 에이전트가 내놓지 않는다
+    let mut o = T::new(open());
+    let a = o.control(ControlRequest::SetPermissionMode { mode: "auto".into() });
+    o.prompt("하나");
+    o.initialize(json!({}));
+    o.answer("session/new", json!({"sessionId": "talk-1", "modes": serde_json::from_str::<Value>(MODES).unwrap()}));
+    assert_eq!(a.await.unwrap(), Err(ControlError::Unsupported));
+    assert!(o.sent().is_none() && o.ends()[0].is_error);
+
+    // 기다리는 동안 멈추면 보내지 않는다. 그사이 온 권한 요청에도 답한다
     let _a = t.control(mode());
     t.prompt("셋");
+    let (id, _) = t.expect("session/set_mode");
+    t.get(json!({"jsonrpc": "2.0", "id": 5, "method": "session/request_permission", "params": {"sessionId": "talk-1", "toolCall": {"toolCallId": "c"}, "options": []}}));
     t.cancel();
     assert_eq!(t.ends()[0].stop_reason, "cancelled");
-    t.answer("session/set_mode", json!({}));
+    assert_eq!(t.sent().unwrap().0["result"]["outcome"]["outcome"], "cancelled");
+    t.get(json!({"jsonrpc": "2.0", "id": id, "result": {}}));
     assert!(t.sent().is_none());
+    t.says("늦은 글");
+    assert!(t.conn.quiet_at().is_some(), "남은 요청이 턴 밖의 턴을 붙잡지 않는다");
+}
+
+/// 모델·effort도 정말 걸렸는지 본다: 답은 성공인데 값이 다르면, 뒤에 건 것이 앞의 것을 되돌리면 질문을 보내지 않는다. 목록에 없는 모델
+/// 이름은 에이전트가 푼 이름으로 알려도 된다
+#[test]
+fn model_and_effort_are_checked_after_they_are_set() {
+    let run = |model: Option<&str>, effort: Option<&str>, replies: &[Value]| {
+        let mut t = T::new(Open { model: model.map(String::from), effort: effort.map(String::from), ..open() });
+        t.prompt("하나");
+        t.initialize(json!({}));
+        t.answer("session/new", json!({"sessionId": "talk-1", "configOptions": options("big", "low")}));
+        for r in replies {
+            t.answer("session/set_config_option", json!({"configOptions": r}));
+        }
+        let sent = t.sent().is_some();
+        assert_ne!(sent, t.conn.failed());
+        sent
+    };
+    assert!(run(Some("small"), Some("high"), &[options("small", "low"), options("small", "high")]));
+    assert!(!run(None, Some("high"), &[options("big", "low")]), "effort를 줄였다");
+    assert!(!run(Some("small"), None, &[options("big", "low")]), "목록에 있는 다른 모델이다");
+    assert!(!run(Some("small"), Some("high"), &[options("small", "low"), options("big", "high")]), "effort를 걸자 모델이 바뀌었다");
+    assert!(run(Some("small-latest"), None, &[options("small", "low")]), "푼 이름");
+    assert!(!run(Some("small-latest"), Some("high"), &[options("small", "low"), options("big", "high")]));
 }
 
 #[test]
@@ -348,7 +424,7 @@ fn output_outside_a_turn_gets_an_end() {
     assert_eq!(t.conn.quiet_at(), None, "사용량은 턴을 열지 않는다");
     t.says("늦은 글");
     assert!(t.conn.quiet_at().is_some());
-    t.conn.quiet();
+    t.quiet();
     assert_eq!((t.ends().len(), t.conn.quiet_at()), (1, None));
     t.says("또");
     t.cancel();
@@ -368,7 +444,7 @@ fn permission_requests_outside_a_turn_are_answered_and_ended() {
     t.conn.command(Command::Answer { request_id: "L1-1".into(), option_id: Some("y".into()), by: me() });
     assert_eq!(outcome(&mut t), json!({"outcome": "selected", "optionId": "y"}));
     assert!(t.conn.quiet_at().is_some());
-    t.conn.quiet();
+    t.quiet();
     assert_eq!(t.ends().len(), 1);
     // 멈추기
     t.get(ask(2));

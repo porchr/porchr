@@ -236,7 +236,7 @@ async fn run(
             stopped = true;
             kill_group(&mut child);
         }
-        let quiet_at = conn.quiet_at();
+        let wake_at = conn.wake_at();
         let got = tokio::select! {
             got = rd.read_until(b'\n', &mut buf) => got,
             c = async { commands.as_mut().unwrap().recv().await }, if commands.is_some() => {
@@ -249,8 +249,8 @@ async fn run(
                 }
                 continue;
             }
-            _ = async { tokio::time::sleep_until(quiet_at.unwrap().into()).await }, if quiet_at.is_some() => {
-                conn.quiet();
+            _ = async { tokio::time::sleep_until(wake_at.unwrap().into()).await }, if wake_at.is_some() => {
+                conn.wake(std::time::Instant::now());
                 continue;
             }
             _ = kill.notified() => {

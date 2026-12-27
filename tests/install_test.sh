@@ -122,10 +122,14 @@ out_has "porchr-code $CV" || fail "깐 porchr-code 판을 알린다"
 grep -q "^porchr = \"$PV\"" "$RECEIPT" && grep -qF "\"$BIN/porchr-ui\"," "$RECEIPT" && grep -qF "\"$PLUG\"," "$RECEIPT" || fail "깐 것 목록: $(cat "$RECEIPT")"
 out_has "Installed: porchr $PV, porchr-ui $UV" || fail "깐 버전을 알린다"
 out_has 'export PATH="$HOME/.local/bin:$PATH"' || fail "PATH에 없으면 더할 줄을 보여 준다"
+# 시험한 에이전트 CLI의 판은 릴리스 목록에서 온다 (목록에 없는 개발 판을 묶으면 비어 있고, 안내는 Claude Code만)
+listed() { sed -n "s/^$1 = \"\(.*\)\"/\1/p" "$ROOT/install/releases.toml" | head -1; }
+[[ "$PV" == *-* ]] || {
 out_has "claude (Claude Code) not found. porchr uses an installed agent CLI" && out_has "https://x.ai/cli" && out_has "https://antigravity.google/docs/cli/" || fail "에이전트 CLI가 없으면 셋을 알린다 (깔지 않는다)"
 tested() { sed -n "s/^$1 = \"\(.*\)\"/\1/p" "$DIST/release.toml"; }
-[ -n "$(tested claude_code)" ] && [ -n "$(tested grok)" ] && [ -n "$(tested antigravity)" ] || fail "release.toml에 시험한 에이전트 CLI의 판: $(cat "$DIST/release.toml")"
+[ -n "$(tested grok)" ] && [ "$(tested claude_code) $(tested grok) $(tested antigravity)" = "$(listed claude_code) $(listed grok) $(listed antigravity)" ] || fail "release.toml에 시험한 에이전트 CLI의 판: $(cat "$DIST/release.toml")"
 out_has "Tested with: Claude Code $(tested claude_code), Grok $(tested grok), Antigravity CLI $(tested antigravity)" || fail "시험한 에이전트 CLI의 판을 알린다"
+}
 out_has "Start: porchr ui" || fail "다음에 할 것"
 out_no_hangul || fail "영어 출력에 한글이 없다 (처음 깔기): $(cat "$TMP/out")"
 [ ! -e "$H/.zshrc" ] && [ ! -e "$H/.bashrc" ] && [ ! -e "$H/.profile" ] || fail "셸 설정 파일을 만들거나 고치면 안 된다"
@@ -189,6 +193,7 @@ out_has "porchr 설치 스크립트:" || fail "설정 파일 자리는 porchr와
 pass "글 언어: 설정 파일이 없으면 영어(로케일 ko여도, 한글 없음), 맨 위 lang = ko면 한국어(도움말·안내·오류), [표] 안의 lang은 아니다, BOM·따옴표 키, 빈 PORCHR_CONFIG, XDG_CONFIG_HOME"
 
 # --- claude가 없고 다른 에이전트 CLI가 있으면 기본 에이전트를 바꾸는 줄을 알린다 (둘 다면 grok)
+[[ "$PV" == *-* ]] || {
 mkdir -p "$TMP/otherbin"
 printf '#!/bin/sh\necho fake\n' > "$TMP/otherbin/agy"; chmod +x "$TMP/otherbin/agy"
 PATH="$TMP/otherbin:$BASE_PATH" run || fail "다시 깔기 (agy만)"
@@ -197,7 +202,14 @@ cp "$TMP/otherbin/agy" "$TMP/otherbin/grok"
 PATH="$TMP/otherbin:$BASE_PATH" run || fail "다시 깔기 (grok·agy)"
 out_has 'default_agent = "grok"' || fail "grok이 있으면 grok"
 [ ! -e "$H/.config" ] || fail "설정 파일은 쓰지 않는다"
-pass "claude 없이 다른 에이전트 CLI만 있으면 default_agent 줄을 알린다"
+XDG_CONFIG_HOME="$TMP/xdg-en" PATH="$TMP/otherbin:$BASE_PATH" run || fail "다시 깔기 (XDG_CONFIG_HOME)"
+out_has "config file ($TMP/xdg-en/porchr/config.toml)" || fail "설정 파일 자리는 porchr와 같다"
+# 그 에이전트들을 모르는 판을 깔면(release.toml에 칸이 없다) 그 줄을 알리지 않는다: 그 판은 모르는 칸이 든 설정 파일을 읽지 못한다
+cp -R "$DIST" "$TMP/dist-old"; sed -i '' '/^grok = /d; /^antigravity = /d' "$TMP/dist-old/release.toml"
+PORCHR_RELEASE_URL="file://$TMP/dist-old" PATH="$TMP/otherbin:$BASE_PATH" sh "$DIST/install.sh" > "$TMP/out" 2>&1 || fail "칸이 없는 옛 release.toml"
+out_has "porchr uses an installed Claude Code" && ! out_has "default_agent" && ! out_has "Grok" || fail "옛 판에는 Claude Code만"
+pass "claude 없이 다른 에이전트 CLI만 있으면 default_agent 줄을 알린다 (설정 파일 자리대로, 그것을 모르는 판이면 빼고)"
+}
 
 # --- PATH에 있고 claude도 있으면 안내가 없다
 printf '#!/bin/sh\necho fake\n' > "$TMP/fakebin/claude"; chmod +x "$TMP/fakebin/claude"

@@ -15,11 +15,11 @@ Run coding-agent CLIs apart from their UI. porchr starts the agent CLI you alrea
 | [porchr-code](https://github.com/porchr/porchr-code) | Default screen bundle, and the normal controls (Claude Code-like, without modes) |
 | [porchr-nvim](https://github.com/porchr/porchr-nvim) | Control plugin: nvim/LazyVim-style keys (the default when none is picked) |
 
-**Status: 0.2.0, early.** macOS (arm64, x86_64) is tested; Linux builds from source but is not tested.
+**Status: 0.2.0, early.** macOS (arm64, x86_64) is tested; Linux builds from source but is not tested. The install commands below give the [latest release](https://github.com/porchr/porchr/releases); this page can describe a version that isn't out yet.
 
 ## Requirements
 
-One of these agent CLIs, installed and logged in. porchr doesn't install them; if one is missing, porchr tells you.
+One of these agent CLIs, installed and logged in. porchr doesn't install them; if the one a session needs is missing, porchr tells you.
 
 | Agent | To log in again | Tested with |
 |---|---|---|
@@ -58,7 +58,7 @@ porchr ui
 
 The first time, porchr-ui asks how you want to control it (nvim-style porchr-nvim, or porchr-code's normal controls) and which permission mode new sessions start with (manual, auto, or bypass). Change them later with `porchr setup --keymap <name>` and `porchr setup`.
 
-Then type a question in the input box and press Enter. New sessions run Claude Code; to pick another agent, press `<leader>fA` (porchr-nvim) or `Ctrl+X g` (normal controls), or set `default_agent` in the config file.
+Then type a question in the input box and press Enter. New sessions run Claude Code; to pick another agent, press `<leader>fA` (porchr-nvim) or `Ctrl+X g` (normal controls), or set `default_agent` in the config file (0.2.0 or later).
 
 - **porchr-nvim:** press `Space` and wait a moment to see the keys, or `<leader>sk` for all of them.
 - **Normal controls:** `?` in an empty input box lists the keys, and porchr's own features are under `Ctrl+X`.
@@ -83,7 +83,7 @@ The config file is `~/.config/porchr/config.toml` (porchr only reads it, never w
 
 ```toml
 lang = "en"                          # "en" or "ko". Without it, English
-default_agent = "claude"             # agent of new sessions: claude (default) · grok · antigravity (0.2.0 or later)
+# default_agent = "grok"             # agent of new sessions, instead of Claude Code. Only 0.2.0 or later: 0.1.x can't read a file with it
 
 [claude]
 default_permission_mode = "auto"     # wins over the first-run answer

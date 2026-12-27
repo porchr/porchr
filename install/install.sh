@@ -26,13 +26,14 @@ has() { command -v "$1" >/dev/null 2>&1; }
 
 # 글 언어: porchr와 같은 설정 파일의 맨 위 lang = "ko"면 한국어, 아니면 영어. 로케일은 보지 않는다.
 # 설정 파일 자리는 porchr와 같다 (PORCHR_CONFIG > XDG_CONFIG_HOME/porchr > ~/.config/porchr). 첫 [표] 앞의 lang 줄만 본다
-KO=0
+KO=0 CONFIG=""
 pick_lang() {
   # 빈 PORCHR_CONFIG도 porchr처럼 그 자리(없는 파일)로 본다 → 영어
   if [ "${PORCHR_CONFIG+set}" = set ]; then f=$PORCHR_CONFIG
   elif [ -n "${XDG_CONFIG_HOME:-}" ]; then f=$XDG_CONFIG_HOME/porchr/config.toml
   elif [ -n "${HOME:-}" ]; then f=$HOME/.config/porchr/config.toml
   else return 0; fi
+  CONFIG=$f
   [ -f "$f" ] || return 0
   # 맨 앞 BOM은 떼고(TOML 읽기와 같다), 따옴표 친 키("lang")도 본다
   bom=$(printf '\357\273\277')
@@ -182,8 +183,8 @@ read_release() {
 fetch_binary() {
   case "$(uname -s)" in
     Darwin) ;;
-    *) die "$(m "$(uname -s) 바이너리는 없다 (0.1.0은 macOS만 확인한다). cargo가 있으면 --from-source로 빌드해서 깐다" \
-      "No $(uname -s) binaries (0.1.0 is tested on macOS only). With cargo, build and install with --from-source")" ;;
+    *) die "$(m "$(uname -s) 바이너리는 없다 (macOS만 확인한다). cargo가 있으면 --from-source로 빌드해서 깐다" \
+      "No $(uname -s) binaries (porchr is tested on macOS only). With cargo, build and install with --from-source")" ;;
   esac
   ARCH=$(uname -m)
   # Rosetta로 돈 셸이어도 이 Mac이 Apple 칩이면 arm64를 깐다
@@ -351,12 +352,17 @@ EOF
       "Note: the porchr found first on PATH is $(show "$found") (the one just installed is $(show "$BIN_DIR")/porchr)")"
   fi
   if ! has claude; then
-    # 새 세션의 에이전트는 설정이 없으면 claude다: 다른 것만 있으면 기본을 바꾸는 줄을 알린다
+    # 새 세션의 에이전트는 설정이 없으면 claude다: 다른 것만 있으면 기본을 바꾸는 줄을 알린다.
+    # Grok·Antigravity를 모르는 판(시험한 판이 적혀 있지 않은 릴리스)은 그 줄이 든 설정 파일을 읽지 못한다: Claude Code만 말한다
     other=""
     if has grok; then other=grok; elif has agy; then other=antigravity; fi
-    if [ -n "$other" ]; then
-      say "$(m "claude(Claude Code)가 없다. 새 세션을 $other(으)로 열려면 설정 파일(~/.config/porchr/config.toml) 맨 위에 이 줄을 둔다:" \
-        "claude (Claude Code) not found. To open new sessions with $other, put this line at the top of the config file (~/.config/porchr/config.toml):")"
+    if [ "$MODE" != source ] && [ -z "$GROK" ]; then
+      say "$(m "claude(Claude Code)가 없다. porchr는 깔린 Claude Code를 쓴다: https://claude.com/claude-code 에서 깔고 로그인한다" \
+        "claude (Claude Code) not found. porchr uses an installed Claude Code: install it from https://claude.com/claude-code and log in")"
+    elif [ -n "$other" ]; then
+      cfg=$(show "${CONFIG:-$HOME/.config/porchr/config.toml}")
+      say "$(m "claude(Claude Code)가 없다. 새 세션을 $other(으)로 열려면 설정 파일($cfg) 맨 위에 이 줄을 둔다:" \
+        "claude (Claude Code) not found. To open new sessions with $other, put this line at the top of the config file ($cfg):")"
       say "  default_agent = \"$other\""
     else
       say "$(m "claude(Claude Code)가 없다. porchr는 깔린 에이전트 CLI를 쓴다. 하나를 깔고 로그인한다: Claude Code(https://claude.com/claude-code), Grok(https://x.ai/cli), Antigravity CLI(https://antigravity.google/docs/cli/)" \

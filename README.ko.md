@@ -15,11 +15,11 @@
 | [porchr-code](https://github.com/porchr/porchr-code) | 기본 화면 묶음, 그리고 normal 조작 (Claude Code처럼 모드 없이) |
 | [porchr-nvim](https://github.com/porchr/porchr-nvim) | 조작 플러그인: nvim/LazyVim식 키 (고른 것이 없을 때의 기본) |
 
-**지금 상태: 0.2.0, 초기.** macOS(arm64, x86_64)에서 확인했다. Linux는 소스에서 빌드되지만 확인하지 않았다.
+**지금 상태: 0.2.0, 초기.** macOS(arm64, x86_64)에서 확인했다. Linux는 소스에서 빌드되지만 확인하지 않았다. 아래 설치 명령은 [가장 최근 릴리스](https://github.com/porchr/porchr/releases)를 깐다. 이 글은 아직 나오지 않은 판을 말할 때가 있다.
 
 ## 필요한 것
 
-아래 에이전트 CLI 가운데 하나가 깔려 있고 로그인돼 있어야 한다. porchr는 그것을 깔지 않는다. 없으면 알린다.
+아래 에이전트 CLI 가운데 하나가 깔려 있고 로그인돼 있어야 한다. porchr는 그것을 깔지 않는다. 세션에 필요한 것이 없으면 알린다.
 
 | 에이전트 | 다시 로그인하기 | 시험한 판 |
 |---|---|---|
@@ -58,7 +58,7 @@ porchr ui
 
 처음에는 porchr-ui가 어떤 조작으로 쓸지(nvim식 porchr-nvim, 또는 porchr-code의 normal 조작)와 새 세션을 어떤 권한 모드로 띄울지(manual, auto, bypass)를 묻는다. 나중에 `porchr setup --keymap <이름>`과 `porchr setup`으로 바꾼다.
 
-그다음 입력창에 질문을 쓰고 Enter. 새 세션은 Claude Code로 연다. 다른 에이전트를 고르려면 `<leader>fA`(porchr-nvim)나 `Ctrl+X g`(normal 조작)를 누르거나, 설정 파일에 `default_agent`를 적는다.
+그다음 입력창에 질문을 쓰고 Enter. 새 세션은 Claude Code로 연다. 다른 에이전트를 고르려면 `<leader>fA`(porchr-nvim)나 `Ctrl+X g`(normal 조작)를 누르거나, 설정 파일에 `default_agent`를 적는다 (0.2.0부터).
 
 - **porchr-nvim:** `Space`를 누르고 잠깐 기다리면 다음 키가 뜨고, `<leader>sk`로 모든 키를 본다.
 - **normal 조작:** 빈 입력창의 `?`가 키 목록이고, porchr 기능은 `Ctrl+X` 아래에 있다.
@@ -83,7 +83,7 @@ porchr search "릴리스 노트" --here                  # 이 폴더 아래 세
 
 ```toml
 lang = "ko"                          # "en" 또는 "ko". 없으면 영어
-default_agent = "claude"             # 새 세션의 에이전트: claude(기본) · grok · antigravity (0.2.0부터)
+# default_agent = "grok"             # 새 세션을 Claude Code 대신 이 에이전트로. 0.2.0부터만: 0.1.x는 이것이 든 파일을 읽지 못한다
 
 [claude]
 default_permission_mode = "auto"     # 처음 실행 답보다 이긴다

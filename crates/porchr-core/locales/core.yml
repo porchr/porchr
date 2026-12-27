@@ -210,6 +210,9 @@ hub.images_write_failed:
 hub.mode_no_cycle:
   en: "%{agent} has no next permission mode: give the mode"
   ko: "%{agent}에는 다음 권한 모드가 없다: 모드를 줘야 한다"
+hub.mode_needs_idle:
+  en: "%{agent} takes a permission mode only when it starts: change it after this turn ends"
+  ko: "%{agent}는 띄울 때만 권한 모드를 정한다: 턴이 끝난 뒤에 바꾼다"
 hub.mode_refused:
   en: "the agent did not take the permission mode: %{why}"
   ko: "에이전트가 권한 모드를 받지 않았다: %{why}"

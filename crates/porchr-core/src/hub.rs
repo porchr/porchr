@@ -228,8 +228,8 @@ impl Hub {
         let spec_defaults = crate::spec::SpecDefaults::default();
         spec_defaults.set(config::load(&paths.config).ok().as_ref());
         let models = Arc::new(crate::spec::ModelCache::open(paths.state.join("models.json")));
-        let named: Vec<(&str, String)> = adapters.iter().map(|a| (a.name(), a.command())).collect();
-        let statuses = Arc::new(crate::agents::AgentStatuses::new(&named, models.clone(), changes_tx.clone()));
+        let named = adapters.iter().map(|a| crate::agents::status_of(a.as_ref())).collect();
+        let statuses = Arc::new(crate::agents::AgentStatuses::new(named, models.clone(), changes_tx.clone()));
         // 띄울 때의 권한 모드는 코어를 만든 뒤에 채운다 (설정 파일·답 파일을 띄울 때와 같은 길로 읽는다)
         let launch_modes = crate::setup::LaunchModes::default();
         let ch = Channels {
@@ -656,19 +656,25 @@ impl Hub {
         parent: Option<&str>,
         spawned: bool,
     ) -> Result<Arc<Session>, Fault> {
-        let adapter = self.adapter(agent)?.clone();
         let cwd = PathBuf::from(cwd);
         if !cwd.is_absolute() || !cwd.is_dir() {
             return Err(Kind::CwdNotDir { path: cwd.display().to_string() }.into());
         }
         // 설정 파일이 망가졌으면 만들 때 알린다 (모드는 세션 옵션이 없으면 처음 띄울 때 정한다)
         let cfg = self.config()?;
+        // 고르지 않았으면 sub는 부모의 에이전트, 아니면 기본 에이전트
+        let parent = parent.map(|key| self.check_parent(key, &cwd)).transpose()?;
+        let agent = match (agent, &parent) {
+            ("", Some(p)) => p.agent.clone(),
+            ("", None) => cfg.default_agent().to_string(),
+            (named, _) => named.to_string(),
+        };
+        let adapter = self.adapter(&agent)?.clone();
         let chosen = crate::spec::Pick { model: chosen.0, effort: chosen.1 };
         Self::check_spec(adapter.as_ref(), chosen.model.as_deref(), chosen.effort.as_deref())?;
         if spawned {
             self.check_known_model(adapter.name(), chosen.model.as_deref())?;
         }
-        let parent = parent.map(|key| self.check_parent(key, &cwd)).transpose()?;
         // 설정 파일의 기본값 (`[[defaults]]`·`[claude] default_*`): sub는 만들 때 정한다
         let rules = crate::spec::Rules::of(&cfg);
         let real_cwd = crate::spec::real_path(&cwd);
@@ -859,7 +865,9 @@ impl Hub {
 
     /// 에이전트 CLI의 상태 (`agents.get`): 에이전트 이름순
     pub fn agent_statuses(&self) -> porchr_proto::rpc::AgentsResult {
-        self.statuses.get()
+        // 설정 파일을 읽지 못하면 기본값 (읽지 못한 까닭은 세션을 만들 때 알린다)
+        let default = config::load(&self.paths.config).unwrap_or_default().default_agent().to_string();
+        porchr_proto::rpc::AgentsResult { default_agent: Some(default), ..self.statuses.get() }
     }
 
     pub fn list(&self) -> Vec<SessionInfo> {
@@ -922,10 +930,16 @@ impl Hub {
         };
         // "턴이 도는 중인가 → 없으면 띄운다 → 턴을 연다"를 한 번에 (같이 오면 둘 다 띄우던 것)
         let _one_at_a_time = s.prompt_lock.lock().unwrap();
-        if wait_spec && s.spec_held() {
+        // 닫는 중인 프로세스(권한 모드를 바꿔 다시 띄운다)에는 보내지 못한다: 끝난 뒤 새 프로세스로
+        if wait_spec && (s.spec_held() || Self::leaving(s)) {
             return Err(text);
         }
         Ok(self.prompt_locked(s, text, images, &bytes, by))
+    }
+
+    /// 닫는 중인 프로세스가 아직 끝나지 않았다
+    fn leaving(s: &Session) -> bool {
+        s.closing.load(std::sync::atomic::Ordering::SeqCst) && s.has_process()
     }
 
     /// `prompt_lock`을 쥔 채 질문을 보낸다
@@ -957,6 +971,9 @@ impl Hub {
         let mut text = text;
         loop {
             s.spec_settled(deadline.saturating_duration_since(tokio::time::Instant::now())).await;
+            while Self::leaving(s) && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
             let last = tokio::time::Instant::now() >= deadline;
             match self.prompt_unless_held(s, text, images, by, !last) {
                 Ok(r) => return r,
@@ -1797,6 +1814,13 @@ impl Hub {
 
     /// 에이전트 프로세스를 끝낸다. 표준 입력을 닫고 기다렸다가, 안 끝나면 강제로 끝낸다
     pub async fn close(&self, s: &Arc<Session>) {
+        if self.begin_close(s) {
+            Self::finish_close(s).await;
+        }
+    }
+
+    /// 표준 입력을 닫는다: 그 뒤로 이 프로세스에는 아무 글도 가지 않는다. 프로세스가 없으면 거짓
+    pub(crate) fn begin_close(&self, s: &Arc<Session>) -> bool {
         // 사용자가 프로세스를 닫았다: 한도가 풀려도 다시 띄워 이어 가지 않는다. 코어를 끄는 중이면 그대로 둔다:
         // 다음 코어가 세션을 읽을 때 "코어가 다시 떴다"로 남긴다
         if !self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1804,10 +1828,15 @@ impl Hub {
         }
         // 그 프로세스가 끝날 때까지 우편함 글을 전하지 않고, 끝나도 다시 띄우지 않는다 (끝나면 표시를 지운다)
         s.closing.store(true, std::sync::atomic::Ordering::SeqCst);
-        if s.with_process(|p| p.close_input()).is_none() {
+        let had = s.with_process(|p| p.close_input()).is_some();
+        if !had {
             s.closing.store(false, std::sync::atomic::Ordering::SeqCst);
-            return;
         }
+        had
+    }
+
+    /// 닫은 프로세스가 끝날 때까지. 안 끝나면 강제로 끝낸다
+    pub(crate) async fn finish_close(s: &Session) {
         if wait_no_process(s, 100).await {
             return;
         }
@@ -2406,6 +2435,7 @@ mod tests {
                 args: vec![],
                 env_removed: vec![],
                 env_passed: vec![],
+                env_set: vec![],
                 mcp_servers: vec![],
                 control_requests: vec![],
                 porchr_version: None,

@@ -29,6 +29,14 @@
 //! # 않게, API 키로 돌지 않게). 그래도 넘길 이름을 적는다. 뺀 이름과 넘긴 이름은 agent_launch 이벤트에 남는다 (`porchr events`, 대화 창에는 그리지 않는다)
 //! # pass_env = ["ANTHROPIC_BASE_URL", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"]
 //!
+//! [grok]
+//! # Grok 세션의 같은 칸들. 없는 칸은 [claude]의 값이 아니라 Grok 자기 설정을 따른다
+//! # default_permission_mode = "manual"   # manual | auto | bypassPermissions
+//! # default_model = "grok-4.7"
+//! # default_effort = "high"    # low | medium | high | xhigh
+//! # porchr는 grok에 XAI_*·GROK_*(GROK_HOME 빼고)도 넘기지 않는다. 그래도 넘길 이름을 적는다
+//! # pass_env = ["XAI_API_KEY"]
+//!
 //! # 폴더·세션 종류별 agent spec 기본값. 항목마다 조건 agent(꼭)·path(그 폴더와 그 아래, 없으면 모든 폴더)·kind(main | sub | flow,
 //! # 없으면 모두)와 값 model·effort·permission_mode. 칸마다 따로 찾는다: 세션에서 고른 값 > path·kind가 다 맞는 항목 > kind만 맞는 항목 >
 //! # path만 맞는 항목 > (sub·흐름 단계) 부모·앞 단계의 값 > agent만 적은 항목 > [claude] default_* (권한 모드는 그다음 처음 실행 답).
@@ -54,6 +62,9 @@
 //! # model = "opus"
 //! # effort = "xhigh"
 //! # permission_mode = "auto"
+//!
+//! # 맨 위 칸: 에이전트를 고르지 않고 연 새 세션의 에이전트 (sub는 부모의 것). 없으면 claude
+//! # default_agent = "grok"
 //!
 //! [core]
 //! # porchr-ui가 띄운 코어에서 마지막 porchr-ui가 닫힐 때 (다른 porchr-ui가 붙어 있으면, 직접 띄운 `porchr daemon`이면 아무것도 하지 않는다):
@@ -118,8 +129,13 @@ pub struct Config {
     #[serde(default)]
     #[allow(dead_code)]
     pub lang: Option<toml::Value>,
+    /// 에이전트를 고르지 않고 연 새 세션의 에이전트 (sub는 부모의 것). 없으면 [`DEFAULT_AGENT`]
+    #[serde(default)]
+    pub default_agent: Option<String>,
     #[serde(default)]
     pub claude: ClaudeConfig,
+    #[serde(default)]
+    pub grok: GrokConfig,
     /// 코어 수명: porchr-ui를 닫을 때, 잠자기 막기
     #[serde(default)]
     pub core: CoreConfig,
@@ -205,6 +221,18 @@ pub struct ClaudeConfig {
     pub pass_env: Vec<String>,
 }
 
+/// `[grok]`: `[claude]`와 같은 이름의 칸 (Grok이 하지 못하는 것의 칸은 없다)
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrokConfig {
+    pub default_permission_mode: Option<String>,
+    pub default_model: Option<String>,
+    pub default_effort: Option<String>,
+    /// 빼는 환경 변수라도 grok에 넘길 이름
+    #[serde(default)]
+    pub pass_env: Vec<String>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoreConfig {
@@ -270,9 +298,12 @@ pub fn expand_home(path: &str) -> std::path::PathBuf {
 }
 
 /// 설정 파일에 자기 절이 있는 에이전트
-pub const AGENT_SECTIONS: &[&str] = &["claude"];
+pub const AGENT_SECTIONS: &[&str] = &["claude", "grok"];
 
-/// 에이전트 하나에 쓰는 설정 (그 에이전트의 절에서, 지금은 `[claude]`)
+/// 설정에 `default_agent`가 없을 때의 기본 에이전트
+pub const DEFAULT_AGENT: &str = "claude";
+
+/// 에이전트 하나에 쓰는 설정 (그 에이전트의 절에서: `[claude]`, `[grok]`)
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentSettings {
     pub default_permission_mode: Option<String>,
@@ -289,6 +320,11 @@ pub struct AgentSettings {
 }
 
 impl Config {
+    /// 기본 에이전트 (빈 값은 적지 않은 것)
+    pub fn default_agent(&self) -> &str {
+        self.default_agent.as_deref().map(str::trim).filter(|a| !a.is_empty()).unwrap_or(DEFAULT_AGENT)
+    }
+
     /// 이 에이전트의 설정. 절이 없는 에이전트는 아무것도 정하지 않은 것이다: 다른 에이전트의 절(`[claude]`)을 쓰지 않는다 (모델·권한 모드
     /// 이름이 다르고, `pass_env`로 넘긴 비밀 값이 다른 회사의 CLI에 가지 않게)
     pub fn agent(&self, name: &str) -> AgentSettings {
@@ -301,6 +337,13 @@ impl Config {
                 session_title: self.claude.session_title(),
                 auto_continue_at_usage_limit: self.claude.auto_continue_at_usage_limit,
                 pass_env: self.claude.pass_env.clone(),
+            },
+            "grok" => AgentSettings {
+                default_permission_mode: self.grok.default_permission_mode.clone(),
+                default_model: self.grok.default_model.clone(),
+                default_effort: self.grok.default_effort.clone(),
+                pass_env: self.grok.pass_env.clone(),
+                ..AgentSettings::default()
             },
             _ => AgentSettings::default(),
         }

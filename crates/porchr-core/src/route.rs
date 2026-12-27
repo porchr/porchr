@@ -267,6 +267,10 @@ impl AgentSink for ProcessSink {
         }
     }
 
+    fn logged_out(&self) {
+        self.target().logged_out();
+    }
+
     fn agent_titled(&self, title: &str) {
         if self.is_retired() {
             return;

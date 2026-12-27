@@ -280,6 +280,9 @@ struct Inner {
     /// 지금 프로세스의 권한 모드: CLI가 알린 마지막 모드(`session_state.permissionMode`: `initialize` 답, `status`, 바꾸기 답).
     /// 아직 알리지 않았으면 없다. 띄울 때마다 지운다
     cli_mode: Option<String>,
+    /// 띄울 때만 모드를 정하는 에이전트에서 사용자가 막 고른 모드 (CLI의 이름, [`Session::choose_permission_mode`]). 그 모드로 새 프로세스를
+    /// 띄울 때까지 있다: 그동안 앞 프로세스가 알린 다른 모드는 받지 않는다
+    chosen_mode: Option<String>,
     /// 지금 프로세스를 띄울 때 넘긴 권한 모드 (CLI가 아직 알리지 않았을 때)
     launch_mode: Option<String>,
     /// 턴이 도는 동안 바꿔서 아직 보내지 않은 spec 칸 (`SessionInfo.spec.pending`)
@@ -382,6 +385,7 @@ impl Session {
                 rate: None,
                 launch: None,
                 cli_mode: None,
+                chosen_mode: None,
                 launch_mode: None,
                 spec_pending: None,
                 reported: None,
@@ -1084,6 +1088,22 @@ impl Session {
         true
     }
 
+    /// 사용자가 고른 권한 모드로 정한다 (띄울 때만 모드를 정하는 에이전트: 다음에 띄울 때 넘긴다). `mode`: 띄울 때 넘길 이름, `canonical`: 그
+    /// CLI의 이름 (머리줄이 바로 바뀌게 이벤트로도 낸다)
+    pub fn choose_permission_mode(&self, mode: &str, canonical: &str) {
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.meta.permission_mode = Some(mode.to_string());
+            g.meta.permission_origin = Some(porchr_proto::ValueOrigin::Session);
+            g.chosen_mode = Some(canonical.to_string());
+        }
+        self.emit(EventBody::SessionState(SessionStatePatch { permission_mode: Some(canonical.to_string()), ..Default::default() }));
+        if let Err(e) = self.save_meta() {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+        self.notify_changed();
+    }
+
     /// 부모 세션. 있으면 sub
     pub fn parent_id(&self) -> Option<String> {
         self.inner.lock().unwrap().meta.parent_session_id.clone()
@@ -1262,6 +1282,7 @@ impl Session {
     pub fn begin_process_mode(&self, launch_mode: Option<String>) {
         let mut g = self.inner.lock().unwrap();
         g.cli_mode = None;
+        g.chosen_mode = None;
         g.launch_mode = launch_mode;
         // 새 프로세스는 아직 모델·effort를 알리지 않았다 (맞대기는 그 답부터)
         g.reported = None;
@@ -2160,7 +2181,11 @@ impl Session {
     }
 
     /// [`Self::emit_all`]의 잠금 안: 세션 상태에 반영하고 기록에 붙인다
-    fn append_locked(&self, g: &mut Inner, body: EventBody) -> Appended {
+    fn append_locked(&self, g: &mut Inner, mut body: EventBody) -> Appended {
+        // 다시 띄우려고 닫는 프로세스가 늦게 알린 앞 모드: 고른 모드를 덮지 않게 뺀다
+        if let (EventBody::SessionState(p), Some(chosen)) = (&mut body, &g.chosen_mode) {
+            p.permission_mode.take_if(|m| m != chosen);
+        }
         let tasks_before = background_task_count(g);
         let (ev, state_changed, mode_changed, tokens_changed, compactions_changed) = {
             let mut changed = false;
@@ -2684,6 +2709,10 @@ impl AgentSink for Session {
 
     fn agent_title_changed(&self, title: &str) {
         self.take_cli_name(title);
+    }
+
+    fn logged_out(&self) {
+        self.agents.set_login(&self.agent, false);
     }
 
     fn agent_titled(&self, title: &str) {

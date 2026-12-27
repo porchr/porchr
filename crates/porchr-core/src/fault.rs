@@ -107,6 +107,8 @@ pub enum Kind {
     ModeNoCycle { agent: String },
     /// CLI가 권한 모드를 거절했다: CLI의 글 그대로 (모드가 여럿이면 모드마다)
     ModeRefused { why: String },
+    /// 권한 모드를 띄울 때만 정하는 에이전트인데 턴이 돈다
+    ModeNeedsIdle { agent: String },
 
     // ── 권한 요청·질문 답
     PermissionNotPending { id: String },
@@ -267,6 +269,7 @@ impl Kind {
             AgentUnsupported { .. } => (code::AGENT_UNSUPPORTED, "agent_unsupported"),
             ModeNoCycle { .. } => (code::AGENT_UNSUPPORTED, "mode_no_cycle"),
             ModeRefused { .. } => (code::AGENT_REFUSED, "mode_refused"),
+            ModeNeedsIdle { .. } => (code::SESSION_BUSY, "mode_needs_idle"),
             PermissionNotPending { .. } => (code::PERMISSION_NOT_FOUND, "permission_not_pending"),
             NoPermissionPending => (code::PERMISSION_NOT_FOUND, "no_permission_pending"),
             ManyPending { .. } => (code::PERMISSION_NOT_FOUND, "many_pending"),
@@ -419,6 +422,7 @@ impl Fault {
             AgentUnsupported { agent, what } => t!("hub.agent_unsupported", locale = l, agent = agent, what = what),
             ModeNoCycle { agent } => t!("hub.mode_no_cycle", locale = l, agent = agent),
             ModeRefused { why } => t!("hub.mode_refused", locale = l, why = why),
+            ModeNeedsIdle { agent } => t!("hub.mode_needs_idle", locale = l, agent = agent),
             PermissionNotPending { id } => t!("hub.permission_not_pending", locale = l, id = id),
             NoPermissionPending => t!("hub.no_permission_pending", locale = l),
             ManyPending { ids } => t!("hub.many_pending", locale = l, ids = ids),

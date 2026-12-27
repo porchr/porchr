@@ -120,6 +120,7 @@ impl AcpAdapter {
             args,
             env_removed: env.removed.clone(),
             env_passed: env.passed.clone(),
+            env_set: vec![],
             mcp_servers: spec.mcp.iter().map(server).collect(),
             control_requests: conn::METHODS.map(String::from).to_vec(),
             // 코어가 채운다 (session.rs)

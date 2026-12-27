@@ -101,6 +101,27 @@ pub trait AgentAdapter: Send + Sync {
         true
     }
 
+    /// 권한 모드를 띄울 때만 정할 수 있나 (도는 프로세스의 모드를 바꾸는 길이 없다). 그러면 코어는 바꾸기를 CLI에 보내지 않는다: 고른 모드를
+    /// 세션에 정하고 쉬는 프로세스를 닫아, 다음 질문이 그 모드로 이어 띄우게 한다. 턴이 도는 동안은 바꾸지 못한다. 기본은 도는 프로세스를 바꾼다
+    fn permission_mode_at_launch(&self) -> bool {
+        false
+    }
+
+    /// 화면에서 고르는 권한 모드, 띄울 때 넘기는 이름으로 (에이전트 상태 `permissionModes`): 그 CLI의 차례, 차례가 없으면 받는 것 모두
+    fn shown_permission_modes(&self) -> Vec<String> {
+        match self.permission_mode_cycle() {
+            [] => self.permission_modes().iter().map(|m| m.to_string()).collect(),
+            cycle => cycle.iter().map(|m| self.launch_permission_mode(m)).collect(),
+        }
+    }
+
+    /// 그 CLI 자신의 로그인 명령 (`porchr login`): 세션의 CLI와 같은 환경 규칙(`pass_env`)으로, `args`는 뒤에 그대로. porchr는 자격 증명을
+    /// 다루지 않는다. 기본은 없다
+    fn login_command(&self, pass_env: &[String], args: &[String]) -> Option<crate::child::LoginCommand> {
+        let _ = (pass_env, args);
+        None
+    }
+
     /// 지금 모드에서 키를 누르면 가 볼 모드: 다음 모드부터 한 바퀴 (지금 모드는 빼고). CLI가 거절하면 그다음을 본다
     fn next_permission_modes(&self, current: &str) -> Vec<String> {
         next_in_cycle(self.permission_mode_cycle(), &self.canonical_permission_mode(current))
@@ -197,7 +218,7 @@ pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T
 /// 확인으로 띄우는 CLI의 자리 ([`AgentCheck`])
 #[derive(Debug, Clone)]
 pub struct CheckEnv {
-    /// 어댑터가 빼는 환경 변수라도 넘길 이름 (설정 `[claude] pass_env`): 세션의 CLI와 같은 환경
+    /// 어댑터가 빼는 환경 변수라도 넘길 이름 (설정 `[claude] pass_env`, 에이전트마다): 세션의 CLI와 같은 환경
     pub pass_env: Vec<String>,
     /// 실행 폴더: porchr 상태 폴더 (프로젝트 설정·MCP 설정이 없는 곳)
     pub dir: PathBuf,
@@ -528,6 +549,9 @@ pub trait AgentSink: Send + Sync {
     fn agent_titled(&self, title: &str) {
         let _ = title;
     }
+
+    /// 로그인하지 않아 대화를 열지 못했다 (에이전트 상태의 로그인이 false가 된다)
+    fn logged_out(&self) {}
 
     /// 이번 턴이 사용량 한도로 끝났다. 그 턴의 `turn_ended`보다 **먼저** 부른다. 코어는 그 턴 끝 뒤에 한도가 풀리길
     /// 기다렸다가 `continue_text`로 이어 간다 (설정과 규칙은 `porchr-core/src/hub/autocontinue.rs`)

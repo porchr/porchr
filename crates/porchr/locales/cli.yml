@@ -22,6 +22,9 @@ help.stop:
 help.new:
   en: "Create a new session and print its id"
   ko: "새 세션을 만들고 세션 id를 출력한다"
+help.new.agent:
+  en: "The agent of the session: claude or grok (default: the agent of --parent, else default_agent in the config file, else claude)"
+  ko: "세션의 에이전트: claude, grok (안 주면 --parent의 에이전트, 아니면 설정 파일의 default_agent, 없으면 claude)"
 help.new.cwd:
   en: "Folder the agent works in (default: the current folder). With --agent-session, used only when the agent's records cannot be read and the folder the session started in is unknown (give the id then; when the records have it, their folder is used)"
   ko: "에이전트가 일할 폴더 (없으면 지금 폴더). --agent-session과 쓰면 에이전트 기록을 읽지 못해 그 세션을 시작한 폴더를 모를 때만 쓴다 (그때는 id로 준다. 기록에서 찾으면 기록의 폴더)"
@@ -323,11 +326,11 @@ help.mcp.canvas_keep:
   en: "canvases to keep up to date, as JSON [{\"name\", \"desc\"}] ([canvas] keep, main sessions only)"
   ko: "늘 고쳐 둘 캔버스, JSON [{\"name\", \"desc\"}] ([canvas] keep, main 세션만)"
 help.login:
-  en: "Run the agent CLI's login in this terminal (Claude Code: `claude auth login`; `/login` doesn't work inside porchr). The arguments after it go to that command as they are (`--email`, `--sso`, `--console`, see `claude auth login --help`). It uses this terminal's environment with the same rule as the claude the core starts (CLAUDE*, ANTHROPIC*, HERDR_*, ORCA_*, TMUX and TMUX_PANE are left out unless [claude] pass_env names them), so with the environment the core was started with, the login lands where porchr's claude reads it. The exit code is that command's (if it ends by a signal, so does this command). When it succeeds and the core is running, the core checks the login again and gets the model list. It doesn't start the core"
-  ko: "에이전트 CLI의 로그인을 이 터미널에서 돌린다 (Claude Code: `claude auth login`. porchr 안의 `/login`은 되지 않는다). 뒤의 인자는 그 명령에 그대로 넘긴다 (`--email`, `--sso`, `--console`, `claude auth login --help`). 이 터미널의 환경에 코어가 claude를 띄울 때와 같은 규칙을 쓴다 (CLAUDE*·ANTHROPIC*·HERDR_*·ORCA_*·TMUX·TMUX_PANE은 [claude] pass_env에 적지 않으면 뺀다): 코어를 띄운 환경과 같으면 porchr의 claude가 읽는 자리에 로그인한다. 종료 코드는 그 명령의 것이다 (신호로 끝나면 이 명령도 같은 신호로 끝난다). 성공하면 코어가 떠 있을 때 코어가 로그인을 다시 보고 모델 목록을 받는다. 코어는 띄우지 않는다"
+  en: "Run the agent CLI's login in this terminal (Claude Code: `claude auth login`, Grok: `grok login`; `/login` doesn't work inside porchr). The arguments after it go to that command as they are (`--email`, `--sso`, `--console`, see `claude auth login --help`). It uses this terminal's environment with the same rule as the claude the core starts (for Claude Code, CLAUDE*, ANTHROPIC*, HERDR_*, ORCA_*, TMUX and TMUX_PANE are left out unless [claude] pass_env names them; for Grok, XAI_* and GROK_* except GROK_HOME), so with the environment the core was started with, the login lands where porchr's claude reads it. The exit code is that command's (if it ends by a signal, so does this command). When it succeeds and the core is running, the core checks the login again and gets the model list. It doesn't start the core"
+  ko: "에이전트 CLI의 로그인을 이 터미널에서 돌린다 (Claude Code: `claude auth login`, Grok: `grok login`. porchr 안의 `/login`은 되지 않는다). 뒤의 인자는 그 명령에 그대로 넘긴다 (`--email`, `--sso`, `--console`, `claude auth login --help`). 이 터미널의 환경에 코어가 claude를 띄울 때와 같은 규칙을 쓴다 (Claude Code는 CLAUDE*·ANTHROPIC*·HERDR_*·ORCA_*·TMUX·TMUX_PANE을 [claude] pass_env에 적지 않으면 뺀다. Grok은 GROK_HOME을 뺀 XAI_*·GROK_*도): 코어를 띄운 환경과 같으면 porchr의 claude가 읽는 자리에 로그인한다. 종료 코드는 그 명령의 것이다 (신호로 끝나면 이 명령도 같은 신호로 끝난다). 성공하면 코어가 떠 있을 때 코어가 로그인을 다시 보고 모델 목록을 받는다. 코어는 띄우지 않는다"
 help.login.agent:
-  en: "The agent whose CLI logs in (only claude for now)"
-  ko: "로그인할 에이전트 CLI (지금은 claude뿐)"
+  en: "The agent whose CLI logs in: claude or grok"
+  ko: "로그인할 에이전트 CLI: claude, grok"
 help.login.args:
   en: "Arguments for the agent CLI's login command, as they are"
   ko: "에이전트 CLI 로그인 명령에 그대로 넘길 인자"
@@ -394,23 +397,26 @@ cli.login.run:
   en: "running %{command}"
   ko: "%{command} 를 띄운다"
 cli.login.run_removed:
-  en: "running %{command} (without %{names}: the same rule as when the core starts claude)"
-  ko: "%{command} 를 띄운다 (%{names} 는 빼고: 코어가 claude를 띄울 때와 같은 규칙)"
+  en: "running %{command} (without %{names}: the same rule as when the core starts this agent)"
+  ko: "%{command} 를 띄운다 (%{names} 는 빼고: 코어가 이 에이전트를 띄울 때와 같은 규칙)"
 cli.login.config_unreadable:
-  en: "could not read the config file, so running without [claude] pass_env (as the core does): %{error}"
-  ko: "설정 파일을 읽지 못해 [claude] pass_env 없이 띄운다 (코어도 그렇게 띄운다): %{error}"
+  en: "could not read the config file, so running without pass_env (as the core does): %{error}"
+  ko: "설정 파일을 읽지 못해 pass_env 없이 띄운다 (코어도 그렇게 띄운다): %{error}"
 cli.login.unknown_agent:
-  en: "no login for agent %{agent} (only claude)"
-  ko: "%{agent} 에이전트의 로그인은 없다 (claude뿐)"
+  en: "unknown agent %{agent} (agents with a login: %{agents})"
+  ko: "모르는 에이전트: %{agent} (로그인할 수 있는 것: %{agents})"
+cli.login.no_command:
+  en: "agent %{agent} has no login command"
+  ko: "%{agent}에는 로그인 명령이 없다"
 cli.login.missing:
-  en: "%{bin} not found: install Claude Code (or set PORCHR_CLAUDE_BIN)"
-  ko: "%{bin} 를 찾지 못했다: Claude Code를 깔아야 한다 (또는 PORCHR_CLAUDE_BIN)"
+  en: "%{bin} not found: install %{name} and make sure it is on the PATH"
+  ko: "%{bin} 를 찾지 못했다: %{name}를 깔았는지, PATH에 있는지 본다"
 cli.login.core_logged_in:
   en: "told the core: it checked the login again (logged in) and gets the model list in the background"
   ko: "코어에 알렸다: 로그인을 다시 봤다 (로그인됨). 모델 목록은 코어가 뒤에서 받는다"
 cli.login.core_logged_out:
-  en: "told the core: it checked the login again and sees no login (the core's claude uses the core's environment; [claude] pass_env passes CLAUDE_CONFIG_DIR)"
-  ko: "코어에 알렸다: 로그인을 다시 봤는데 로그인 안 됨이다 (코어의 claude는 코어의 환경을 쓴다: CLAUDE_CONFIG_DIR은 [claude] pass_env로 넘긴다)"
+  en: "told the core: it checked the login again and sees no login (the core's agents use the core's environment; for Claude Code, [claude] pass_env passes CLAUDE_CONFIG_DIR)"
+  ko: "코어에 알렸다: 로그인을 다시 봤는데 로그인 안 됨이다 (코어의 에이전트는 코어의 환경을 쓴다. Claude Code의 CLAUDE_CONFIG_DIR은 [claude] pass_env로 넘긴다)"
 cli.login.core_unknown:
   en: "told the core: it could not tell the login (see the core log)"
   ko: "코어에 알렸다: 로그인을 알아내지 못했다 (코어 기록 참고)"
@@ -1019,6 +1025,9 @@ text.launch.env_removed:
 text.launch.env_passed:
   en: "passed: %{names}"
   ko: "넘김: %{names}"
+text.launch.env_set:
+  en: "set: %{names}"
+  ko: "더함: %{names}"
 text.error:
   en: "[error] %{message}"
   ko: "[오류] %{message}"

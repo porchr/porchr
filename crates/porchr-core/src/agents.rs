@@ -16,6 +16,20 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
+/// 아직 확인하지 않은 에이전트의 상태
+pub fn status_of(a: &dyn crate::adapter::AgentAdapter) -> AgentStatus {
+    AgentStatus {
+        agent: a.name().into(),
+        command: a.command(),
+        found: None,
+        version: None,
+        login: None,
+        login_checked: false,
+        display_name: Some(a.display_name().into()),
+        permission_modes: a.shown_permission_modes(),
+    }
+}
+
 pub struct AgentStatuses {
     /// 에이전트 이름 → 상태 (코어가 띄울 수 있는 에이전트만)
     map: Mutex<BTreeMap<String, AgentStatus>>,
@@ -24,21 +38,15 @@ pub struct AgentStatuses {
 }
 
 impl AgentStatuses {
-    /// `agents`: (에이전트 이름, 띄우는 실행 파일). 로그인은 모델 목록 기억의 지난 값, 나머지는 모른다
-    pub fn new(agents: &[(&str, String)], models: Arc<ModelCache>, changes: broadcast::Sender<SessionChange>) -> Self {
-        let map = agents
-            .iter()
-            .map(|(name, command)| {
-                let s = AgentStatus { agent: name.to_string(), command: command.clone(), found: None, version: None, login: models.login(name), login_checked: false };
-                (name.to_string(), s)
-            })
-            .collect();
+    /// `agents`: 코어가 띄울 수 있는 것 ([`status_of`]). 로그인은 모델 목록 기억의 지난 값, 나머지는 모른다
+    pub fn new(agents: Vec<AgentStatus>, models: Arc<ModelCache>, changes: broadcast::Sender<SessionChange>) -> Self {
+        let map = agents.into_iter().map(|s| (s.agent.clone(), AgentStatus { login: models.login(&s.agent), ..s })).collect();
         Self { map: Mutex::new(map), models, changes }
     }
 
     /// 에이전트 없이 (시험)
     pub fn memory(models: Arc<ModelCache>) -> Self {
-        Self::new(&[], models, broadcast::channel(16).0)
+        Self::new(vec![], models, broadcast::channel(16).0)
     }
 
     /// 모델 목록 기억 (세션이 같이 쓴다)
@@ -46,9 +54,9 @@ impl AgentStatuses {
         &self.models
     }
 
-    /// 지금 값, 에이전트 이름순
+    /// 지금 값, 에이전트 이름순. 기본 에이전트는 부르는 쪽이 채운다 (설정 파일)
     pub fn get(&self) -> AgentsResult {
-        AgentsResult { agents: self.map.lock().unwrap().values().cloned().collect() }
+        AgentsResult { agents: self.map.lock().unwrap().values().cloned().collect(), default_agent: None }
     }
 
     pub fn one(&self, agent: &str) -> Option<AgentStatus> {
@@ -127,6 +135,20 @@ impl AgentStatuses {
 mod tests {
     use super::*;
 
+    fn two() -> Vec<AgentStatus> {
+        let one = |agent: &str, command: &str| AgentStatus {
+            agent: agent.into(),
+            command: command.into(),
+            found: None,
+            version: None,
+            login: None,
+            login_checked: false,
+            display_name: None,
+            permission_modes: vec![],
+        };
+        vec![one("claude", "claude"), one("aaa", "/bin/aaa")]
+    }
+
     fn model(value: &str) -> AgentModel {
         AgentModel { value: value.into(), display_name: None, description: None, resolved_model: None, supports_effort: None, effort_levels: vec![] }
     }
@@ -134,7 +156,7 @@ mod tests {
     fn statuses() -> (AgentStatuses, Arc<ModelCache>, broadcast::Receiver<SessionChange>) {
         let models = Arc::new(ModelCache::memory());
         let (tx, rx) = broadcast::channel(16);
-        (AgentStatuses::new(&[("claude", "claude".into()), ("aaa", "/bin/aaa".into())], models.clone(), tx), models, rx)
+        (AgentStatuses::new(two(), models.clone(), tx), models, rx)
     }
 
     fn sent(rx: &mut broadcast::Receiver<SessionChange>) -> Vec<AgentStatus> {
@@ -147,10 +169,10 @@ mod tests {
         let models = Arc::new(ModelCache::memory());
         models.set_login("claude", false);
         let (tx, mut rx) = broadcast::channel(16);
-        let a = AgentStatuses::new(&[("claude", "claude".into()), ("aaa", "/bin/aaa".into())], models, tx);
+        let a = AgentStatuses::new(two(), models, tx);
         let all = a.get().agents;
         assert_eq!(all.iter().map(|s| s.agent.as_str()).collect::<Vec<_>>(), ["aaa", "claude"]);
-        assert_eq!(all[1], AgentStatus { agent: "claude".into(), command: "claude".into(), found: None, version: None, login: Some(false), login_checked: false }, "로그인은 지난 값 (이 코어에서 본 것이 아니다)");
+        assert_eq!(all[1], AgentStatus { agent: "claude".into(), command: "claude".into(), found: None, version: None, login: Some(false), login_checked: false, display_name: None, permission_modes: vec![] }, "로그인은 지난 값 (이 코어에서 본 것이 아니다)");
         a.ran_version("claude", Some("2.1.335".into()));
         a.ran_version("claude", Some("2.1.335".into()));
         a.not_found("nope");

@@ -184,6 +184,9 @@ impl Hub {
         if mode.is_none() && adapter.permission_mode_cycle().is_empty() {
             return Err(Kind::ModeNoCycle { agent: adapter.name().into() }.into());
         }
+        if adapter.permission_mode_at_launch() {
+            return self.relaunch_in_mode(s, mode, adapter.as_ref()).await;
+        }
         {
             let _prompt = s.prompt_lock.lock().unwrap();
             // 지웠거나 지우는 중인 세션에 claude를 띄우지 않는다 (`SESSION_NOT_FOUND`·`SESSION_DELETING`, porchr#25). 지우기는 표시를 켠 뒤
@@ -197,18 +200,7 @@ impl Hub {
         }
         let tries = match &mode {
             Some(m) => vec![m.clone()],
-            None => {
-                let mut next = adapter.next_permission_modes(&self.current_mode(s, adapter.as_ref(), deadline).await);
-                // bypass는 이름을 골라 바꿀 때만: 차례로 지나가는 사이에도 CLI는 정말 bypass다 (그 사이 부른 도구는 묻지 않고 돌고, 그 사이
-                // 처음 뜬 sub는 bypass로 남는다). 세션에 정한 모드가 bypass면 남긴다
-                if let Some(bypass) = adapter.bypass_permission_mode().map(|b| adapter.canonical_permission_mode(&b)) {
-                    let chosen = s.permission_mode().0.map(|m| adapter.canonical_permission_mode(&m));
-                    if chosen.as_deref() != Some(bypass.as_str()) {
-                        next.retain(|m| *m != bypass);
-                    }
-                }
-                next
-            }
+            None => Self::next_modes(s, adapter.as_ref(), &self.current_mode(s, adapter.as_ref(), deadline).await),
         };
         let mut skipped: Vec<SkippedMode> = vec![];
         for m in tries {
@@ -227,6 +219,57 @@ impl Hub {
             all => all.iter().map(|x| format!("{}: {}", x.mode, x.error)).collect::<Vec<_>>().join("; "),
         };
         Err(Kind::ModeRefused { why }.into())
+    }
+
+    /// 모드를 적지 않고 바꿀 때 가 볼 모드: 지금 모드의 다음부터. bypass는 이름을 골라 바꿀 때만이다: 차례로 지나가는 사이에도 CLI는 정말
+    /// bypass다 (그 사이 부른 도구는 묻지 않고 돌고, 그 사이 처음 뜬 sub는 bypass로 남는다). 세션에 정한 모드가 bypass면 남긴다
+    fn next_modes(s: &Session, adapter: &dyn crate::adapter::AgentAdapter, current: &str) -> Vec<String> {
+        let mut next = adapter.next_permission_modes(current);
+        if let Some(bypass) = adapter.bypass_permission_mode().map(|b| adapter.canonical_permission_mode(&b)) {
+            let chosen = s.permission_mode().0.map(|m| adapter.canonical_permission_mode(&m));
+            if chosen.as_deref() != Some(bypass.as_str()) {
+                next.retain(|m| *m != bypass);
+            }
+        }
+        next
+    }
+
+    /// 띄울 때만 모드를 정하는 에이전트의 바꾸기 ([`crate::adapter::AgentAdapter::permission_mode_at_launch`]): 고른 모드를 세션에 정하고, 떠
+    /// 있는 프로세스는 닫는다 (다음 질문이 그 모드로 같은 대화를 잇는다). 정하기와 입력 닫기를 질문 잠금 안에서 한다: 그 뒤의 질문이 앞 모드의
+    /// 프로세스에 가지 않게. 턴이 돌면 바꾸지 않는다
+    async fn relaunch_in_mode(&self, s: &Arc<Session>, mode: Option<String>, adapter: &dyn crate::adapter::AgentAdapter) -> Result<PermissionModeSetResult, Fault> {
+        let canonical = |m: &str| adapter.canonical_permission_mode(m);
+        let (result, closing) = {
+            let _prompt = s.prompt_lock.lock().unwrap();
+            self.check_live(s)?;
+            if s.state().in_turn() {
+                return Err(Kind::ModeNeedsIdle { agent: adapter.display_name().into() }.into());
+            }
+            // 지금 모드: 떠 있으면 그 프로세스의 것, 아니면 세션에 정한 것, 아직 정하지 않았으면 지금 띄우면 넘길 것
+            let now = s.has_process().then(|| s.cli_mode()).flatten().or_else(|| s.permission_mode().0);
+            let now = match now {
+                Some(m) => m,
+                None => self.first_launch_mode(adapter, s)?.0.map(|m| m.mode).unwrap_or_default(),
+            };
+            let target = match mode {
+                Some(m) => m,
+                // 차례에 하나는 있다 (비었으면 앞에서 거절했다). 지금 모드 하나뿐이면 그대로
+                None => Self::next_modes(s, adapter, &canonical(&now)).into_iter().next().unwrap_or_else(|| now.clone()),
+            };
+            let target = adapter.launch_permission_mode(&target);
+            Self::check_mode(adapter, &target)?;
+            let result = PermissionModeSetResult { mode: canonical(&target), skipped: vec![] };
+            if s.has_process() && canonical(&now) == result.mode && s.permission_mode().0.as_deref() == Some(target.as_str()) {
+                return Ok(result);
+            }
+            s.choose_permission_mode(&target, &result.mode);
+            (result, self.begin_close(s))
+        };
+        if closing {
+            Self::finish_close(s).await;
+        }
+        self.refresh_sub_launch_modes();
+        Ok(result)
     }
 
     /// 지금 모드: 그 프로세스에서 CLI가 알린 마지막 모드. 띄운 직후라 아직 알리지 않았으면 [`MODE_KNOWN_WAIT`]까지 기다리고(`initialize` 답),
@@ -399,6 +442,8 @@ pub(crate) mod tests {
         pub history: Mutex<FakeHistory>,
         /// 표준 입력을 닫은 수
         pub closed: std::sync::atomic::AtomicUsize,
+        /// 권한 모드를 띄울 때만 정하는 에이전트처럼
+        pub at_launch: std::sync::atomic::AtomicBool,
     }
 
     /// 시험이 정하는 에이전트 기록: 대화마다 기록이 있나(없으면 모름), 열린 곳(None이면 모름), 목록
@@ -431,6 +476,7 @@ pub(crate) mod tests {
                 held: Default::default(),
                 history: Default::default(),
                 closed: Default::default(),
+                at_launch: Default::default(),
             })
         }
 
@@ -470,6 +516,14 @@ pub(crate) mod tests {
         }
         fn close_input(&self) {
             self.0.closed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // 진짜처럼 조금 뒤에 끝난다
+            if self.0.at_launch.load(std::sync::atomic::Ordering::SeqCst) {
+                let sink = self.1.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    sink.exited(Some(0));
+                });
+            }
         }
         fn kill(&self) {}
         fn control(&self, req: ControlRequest, by: &Author) -> ControlAnswer {
@@ -518,6 +572,9 @@ pub(crate) mod tests {
         }
         fn bypass_permission_mode(&self) -> Option<String> {
             Some("bypassPermissions".into())
+        }
+        fn permission_mode_at_launch(&self) -> bool {
+            self.0.at_launch.load(std::sync::atomic::Ordering::SeqCst)
         }
         fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> anyhow::Result<Box<dyn AgentProcess>> {
             // `initialize` 답의 지금 모드 (띄운 뒤 조금 있다가)
@@ -611,6 +668,33 @@ pub(crate) mod tests {
 
     fn shown_of(r: &FileSuggestionsResult) -> Vec<(&str, Option<&str>)> {
         r.suggestions.iter().map(|s| (s.path.as_str(), s.label.as_deref())).collect()
+    }
+
+    /// 띄울 때만 권한 모드를 정하는 에이전트: 바꾸기를 CLI에 보내지 않고 프로세스를 닫는다. 바로 보낸 질문은 앞 모드의 프로세스에 가지 않고 끝나길
+    /// 기다렸다가 고른 모드로 띄운 새 프로세스에 간다. 턴이 돌면 거절하고 아무것도 바꾸지 않는다
+    #[tokio::test]
+    async fn a_mode_set_at_launch_closes_the_process_and_the_next_prompt_uses_it() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let agent = Scripted::new(|_| Err(ControlError::Unsupported));
+        agent.at_launch.store(true, SeqCst);
+        let (hub, root) = hub_with(&agent);
+        std::fs::write(&hub.paths.config, "[claude]\nsession_title = false\n").unwrap();
+        let ui = Author::user(Some("porchr-ui".into()));
+        let s = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        // 떠 있지 않으면 세션에만 적는다 (띄우지 않는다)
+        assert_eq!(hub.permission_mode_set(&s, Some("plan".into()), &ui).await.unwrap().mode, "plan");
+        assert!(agent.specs.lock().unwrap().is_empty() && s.permission_mode().0.as_deref() == Some("plan"));
+        hub.prompt_after_spec(&s, "하나".into(), &[], &ui).await.unwrap();
+        let busy = hub.permission_mode_set(&s, Some("auto".into()), &ui).await.unwrap_err();
+        assert_eq!((busy.code, s.permission_mode().0.as_deref(), agent.closed.load(SeqCst)), (porchr_proto::rpc::code::SESSION_BUSY, Some("plan"), 0));
+        agent.sink(0).event(porchr_proto::EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+        let (mode, sent) = tokio::join!(hub.permission_mode_set(&s, None, &ui), hub.prompt_after_spec(&s, "둘".into(), &[], &ui));
+        assert_eq!((mode.unwrap().mode.as_str(), sent.is_ok()), ("auto", true), "차례의 다음 (bypass는 건너뛴다)");
+        let modes: Vec<_> = agent.specs.lock().unwrap().iter().map(|x| (x.permission_mode.clone().unwrap(), x.resume)).collect();
+        assert_eq!(modes, [("plan".to_string(), false), ("auto".to_string(), true)]);
+        assert_eq!((agent.closed.load(SeqCst), agent.calls().len()), (1, 0), "한 번 닫고, 바꾸기는 보내지 않는다");
+        assert_eq!(crate::store::read_meta(s.dir()).unwrap().permission_mode.as_deref(), Some("auto"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// 후보는 늘 코어가 세션 폴더를 기준으로 만든다 (CLI의 후보는 쓰지 않는다). 넣을 글은 CLI가 `@경로`를 푸는 폴더(셸의 지금 폴더)에 맞춘다:

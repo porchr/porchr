@@ -340,6 +340,8 @@ pub struct HelloResult {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateParams {
+    /// 에이전트 이름. 비었으면 sub는 부모의 에이전트, 아니면 기본 에이전트 (설정 파일 `default_agent`, 없으면 `claude`)
+    #[serde(default)]
     pub agent: String,
     /// 절대 경로
     pub cwd: String,
@@ -1122,6 +1124,9 @@ pub enum UsageSource {
 pub struct AgentsResult {
     /// 코어가 띄울 수 있는 에이전트마다 하나, 에이전트 이름순
     pub agents: Vec<AgentStatus>,
+    /// 기본 에이전트: 에이전트를 고르지 않고 연 새 세션의 것 (설정 파일 `default_agent`, 없으면 `claude`). 옛 코어는 주지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_agent: Option<String>,
 }
 
 /// `agents.check`의 인자
@@ -1157,6 +1162,12 @@ pub struct AgentStatus {
     /// `login`은 지난번 코어가 적어 둔 값이다: 그사이 다른 곳에서 로그인했을 수 있다 (UI는 이 값만으로 주의 알림을 띄우지 않는다)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub login_checked: bool,
+    /// 사람에게 보이는 CLI 이름 (`Claude Code`). 옛 코어는 주지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// 화면에서 고르는 권한 모드, 그 CLI의 차례대로 (Claude: 터미널의 Shift+Tab 차례). 옛 코어는 주지 않는다
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permission_modes: Vec<String>,
 }
 
 /// `pinned.get`의 결과, `pinned.changed` 알림

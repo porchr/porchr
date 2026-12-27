@@ -155,6 +155,12 @@ impl Flavor for Grok {
         Some(SubAgent { session: u["child_session_id"].as_str()?.into(), title: u["description"].as_str().map(String::from) })
     }
 
+    /// 뒤에서 돌던 하위 에이전트는 [`Self::background_tasks`]의 목록에 없다: 띄움과 끝남으로만 안다
+    fn child_ended(&self, method: &str, params: &Value) -> Option<String> {
+        let u = &params["update"];
+        (method == "_x.ai/session_notification" && u["sessionUpdate"] == "subagent_finished").then(|| u["child_session_id"].as_str().map(String::from))?
+    }
+
     fn background_tasks(&self, method: &str, params: &Value, session: &str) -> Option<Vec<BackgroundTask>> {
         let u = &params["update"];
         if method != "_x.ai/session_notification" || u["sessionUpdate"] != "background_tasks" || params["sessionId"] != session {
@@ -178,7 +184,7 @@ impl Flavor for Grok {
 
     /// 진행 신호만 적는다: 여기 없는 것은 대화에 보인다 (재시도 등)
     fn is_signal(&self, method: &str, params: &Value) -> bool {
-        const METHODS: [&str; 11] = [
+        const METHODS: [&str; 13] = [
             "_x.ai/session/setup",
             "_x.ai/session/prompt_complete",
             "_x.ai/sessions/changed",
@@ -190,6 +196,8 @@ impl Flavor for Grok {
             "_x.ai/mcp/init_progress",
             "_x.ai/mcp/server_status",
             "_x.ai/mcp_initialized",
+            "_x.ai/task_backgrounded",
+            "_x.ai/task_completed",
         ];
         const UPDATES: [&str; 14] = [
             "hook_run_started",
@@ -203,8 +211,8 @@ impl Flavor for Grok {
             "session_summary_generated",
             "last_turn_summary",
             "background_tasks",
-            "task_backgrounded",
             "subagent_spawned",
+            "subagent_progress",
             "subagent_finished",
         ];
         if METHODS.contains(&method) {

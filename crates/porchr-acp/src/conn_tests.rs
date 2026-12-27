@@ -772,6 +772,36 @@ fn a_subagents_words_go_inside_its_tool_call() {
     assert_eq!(t.ends().len(), 1, "턴 밖에서 열린 턴을 닫는다");
 }
 
+/// 턴이 끝난 뒤에도 도는 하위 에이전트는 뒤에서 도는 일이다 (에이전트의 작업 목록에는 없다): 턴 끝보다 먼저 알리고, 끝나면 뺀다. 턴 안에서
+/// 끝난 것은 알리지 않는다. 목록으로 알린 명령과 같이 센다
+#[test]
+fn subagents_that_outlive_the_turn_are_background_work() {
+    let mut t = T::grok(Some("manual"));
+    let note = |t: &mut T, u: Value| t.own("_x.ai/session_notification", json!({"sessionId": "talk-1", "update": u}));
+    let tasks = |e: &EventBody| match e {
+        EventBody::SessionState(s) => s.background_tasks.as_ref().map(|l| l.iter().map(|t| (t.task_id.clone(), t.tool_call_id.clone())).collect::<Vec<_>>()),
+        _ => None,
+    };
+    t.prompt("맡겨");
+    let (id, _) = t.expect("session/prompt");
+    t.update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "배"}));
+    for child in ["앞", "뒤"] {
+        note(&mut t, json!({"sessionUpdate": "subagent_spawned", "child_session_id": child, "description": "배"}));
+    }
+    note(&mut t, json!({"sessionUpdate": "subagent_finished", "child_session_id": "앞"}));
+    assert!(t.events().iter().all(|e| tasks(e).is_none()), "턴 안의 것은 그 턴의 일이다");
+    t.answer_to(id, json!({"stopReason": "end_turn"}));
+    let events = t.events();
+    let told = events.iter().position(|e| tasks(e).is_some_and(|l| l.len() == 1 && l[0].0 == "뒤")).expect("남은 하위 에이전트를 알린다");
+    let ended = events.iter().position(|e| matches!(e, EventBody::TurnEnded(_))).unwrap();
+    assert!(told < ended, "턴 끝보다 먼저");
+    note(&mut t, json!({"sessionUpdate": "background_tasks", "tasks": [{"task_id": "b1", "kind": "bash", "status": "running"}]}));
+    assert_eq!(t.events().iter().find_map(tasks).unwrap().len(), 2);
+    note(&mut t, json!({"sessionUpdate": "subagent_finished", "child_session_id": "뒤"}));
+    note(&mut t, json!({"sessionUpdate": "background_tasks", "tasks": []}));
+    assert_eq!(t.events().iter().filter_map(tasks).last().unwrap(), []);
+}
+
 /// 로그인하지 않았으면 할 일을 알리고 에이전트 상태에도 알린다
 #[test]
 fn a_logged_out_agent_says_what_to_do() {

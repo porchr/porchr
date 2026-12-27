@@ -160,6 +160,11 @@ ask "$F" "bg" > /dev/null
 "$BIN" mode "$F" manual > "$TMP/bg.txt" 2>&1 && fail "뒤에서 도는 일이 있는데 바꿨다"
 grep -q "뒤에서 도는 일 1개" "$TMP/bg.txt" || fail "까닭: $(cat "$TMP/bg.txt")"
 ask "$F" "bgdone" > /dev/null; "$BIN" mode "$F" manual > /dev/null || fail "일이 끝나면 바꾼다"
+ask "$F" "bgsub" > /dev/null
+"$BIN" mode "$F" auto > "$TMP/bg.txt" 2>&1 && fail "뒤에서 도는 하위 에이전트가 있는데 바꿨다"
+grep -q "뒤에서 도는 일 1개" "$TMP/bg.txt" || fail "까닭 (하위 에이전트): $(cat "$TMP/bg.txt")"
+sleep 1.2; "$BIN" mode "$F" auto > /dev/null || fail "하위 에이전트가 끝나면 바꾼다"
+see "$F" 'assert not k("agent_output"), ("뒤에서 도는 일의 신호는 보이지 않는다", k("agent_output"))' || fail "신호"
 pass "도는 세션에서 모드 바꾸기"
 
 # ── /always-approve: Grok에 보내면 묻지 않는 모드가 되는데 알리지 않는다. 보내지 않고 porchr에서 바꾸라고 알린다

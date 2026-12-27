@@ -107,6 +107,12 @@ pub trait Flavor: Send + Sync + 'static {
         None
     }
 
+    /// 자체 알림이 알린, 끝난 하위 에이전트의 대화
+    fn child_ended(&self, method: &str, params: &Value) -> Option<String> {
+        let _ = (method, params);
+        None
+    }
+
     /// 자체 알림이 알린 하위 에이전트의 대화
     fn child_session(&self, method: &str, params: &Value) -> Option<SubAgent> {
         let _ = (method, params);

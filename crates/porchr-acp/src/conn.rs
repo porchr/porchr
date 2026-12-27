@@ -197,7 +197,11 @@ pub struct Conn {
     tools: Vec<(String, Vec<String>)>,
     /// 하위 에이전트의 대화 → 그것을 띄운 도구 호출
     children: HashMap<String, String>,
-    /// 알린 백그라운드 작업
+    /// 에이전트가 목록으로 알린 백그라운드 작업
+    listed: Vec<BackgroundTask>,
+    /// 도는 하위 에이전트
+    running_children: Vec<BackgroundTask>,
+    /// 코어에 알린 백그라운드 작업
     tasks: Vec<BackgroundTask>,
     chars: u64,
     chars_told: Option<Instant>,
@@ -237,6 +241,8 @@ impl Conn {
             messages: 0,
             tools: vec![],
             children: HashMap::new(),
+            listed: vec![],
+            running_children: vec![],
             tasks: vec![],
             chars: 0,
             chars_told: None,
@@ -588,20 +594,41 @@ impl Conn {
             let named = self.tools.iter().find(|(id, titles)| free(id) && c.title.as_ref().is_some_and(|t| titles.contains(t)));
             if let Some((id, _)) = named.or_else(|| self.tools.iter().rev().find(|(id, _)| free(id))) {
                 let id = id.clone();
-                self.children.insert(c.session, id);
+                self.children.insert(c.session.clone(), id);
             }
+            self.running_children.push(BackgroundTask {
+                tool_call_id: self.children.get(&c.session).cloned(),
+                task_id: c.session,
+                task_type: "subagent".into(),
+                description: c.title,
+                subagent_type: None,
+                parent_task_id: None,
+                progress: None,
+            });
+        }
+        if let Some(done) = self.flavor.child_ended(method, params) {
+            self.running_children.retain(|t| t.task_id != done);
+            self.told_tasks();
         }
         if let Some(tasks) = self.flavor.background_tasks(method, params, &self.session) {
-            if self.tasks != tasks {
-                self.tasks.clone_from(&tasks);
-                self.sink.event(EventBody::SessionState(SessionStatePatch { background_tasks: Some(tasks), ..Default::default() }));
-            }
+            self.listed = tasks;
+            self.told_tasks();
         }
         if let Some(now) = self.flavor.reported_mode(method, params, &self.session) {
             self.mode_reported(now);
         }
         if !self.flavor.is_signal(method, params) {
             self.output(AgentOutputKind::Unlisted, method, None, v.clone(), None);
+        }
+    }
+
+    /// 뒤에서 도는 일이 바뀌었으면 알린다: 에이전트의 목록과, 턴이 끝난 뒤에도 도는 하위 에이전트 (턴 안의 것은 그 턴의 일이다)
+    fn told_tasks(&mut self) {
+        let children = self.running_children.iter().filter(|_| self.turn.is_none());
+        let now: Vec<BackgroundTask> = self.listed.iter().chain(children).cloned().collect();
+        if now != self.tasks {
+            self.tasks.clone_from(&now);
+            self.sink.event(EventBody::SessionState(SessionStatePatch { background_tasks: Some(now), ..Default::default() }));
         }
     }
 
@@ -735,6 +762,8 @@ impl Conn {
         self.tools.clear();
         self.chars = 0;
         self.chars_told = None;
+        // 턴 끝보다 먼저: 턴 끝을 받은 쪽이 남은 일이 있는지 본다
+        self.told_tasks();
         self.sink.event(EventBody::TurnEnded(end));
     }
 

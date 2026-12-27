@@ -9,7 +9,8 @@
   slow       멈출 때까지 글을 흘린다
   sub        하위 에이전트 하나: 그 글은 다른 sessionId로 온다
   news       모르는 자체 알림 하나
-  bg         뒤에서 도는 일 하나를 띄우고 턴을 끝낸다 (bgdone이 끝낸다)
+  bg         뒤에서 도는 명령 하나를 띄우고 턴을 끝낸다 (bgdone이 끝낸다)
+  bgsub      뒤에서 도는 하위 에이전트 하나를 띄우고 턴을 끝낸다. 1초 뒤 끝난다
   /always-approve  Grok처럼 묻지 않는 모드가 된다 (알림의 yolo는 그대로 false다)
 
 환경 변수:
@@ -136,7 +137,15 @@ def turn(rid, blocks):
         state["mode"], state["quiet"] = "yolo", True
     elif word in ("bg", "bgdone"):
         one = {"task_id": "t1", "command": "sleep 99", "description": "오래 걸리는 일", "kind": "bash", "status": "running"}
+        name = "_x.ai/task_backgrounded" if word == "bg" else "_x.ai/task_completed"
+        send({"method": name, "params": {"sessionId": state["session"], "update": {"sessionUpdate": name[6:], "task_id": "t1"}}})
         xai({"sessionUpdate": "background_tasks", "tasks": [one] if word == "bg" else []})
+    elif word == "bgsub":
+        update({"sessionUpdate": "tool_call", "toolCallId": "call-bg", "title": "spawn_subagent"})
+        xai({"sessionUpdate": "subagent_spawned", "child_session_id": "child-bg", "description": "오래 걸리는 일"})
+        done = threading.Timer(1, lambda: xai({"sessionUpdate": "subagent_finished", "child_session_id": "child-bg", "status": "completed"}))
+        done.daemon = True
+        done.start()
     elif word == "news":
         send({"method": "_x.ai/brand/new", "params": {"sessionId": state["session"], "text": "새 소식"}})
     elif word == "tool":

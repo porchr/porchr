@@ -44,6 +44,14 @@ impl Hub {
         s.permission_mode_now(|m| adapter.canonical_permission_mode(m)).is_some_and(|m| adapter.asks_nothing(&m))
     }
 
+    /// 우회하지 않는 세션의 글을 붙잡고 사용자에게 묻나: 지금 우회 모드거나 ([`Self::is_bypass`]), 우회로 정한 세션이거나 (잠깐 다른 모드로 바꾼
+    /// 사이에 온 글이 우회로 돌아온 뒤 묻지 않고 전해지지 않게), 아직 띄우지 않았는데 우회로 뜰 세션이다
+    pub(crate) fn guards_mail(&self, s: &Session) -> bool {
+        let Ok(adapter) = self.adapter(&s.agent) else { return false };
+        let set = s.permission_mode().0.or_else(|| s.launch_permission_mode().map(|m| m.mode));
+        self.is_bypass(s) || set.is_some_and(|m| adapter.asks_nothing(&adapter.canonical_permission_mode(&m)))
+    }
+
     /// `/clear`로 갈린 세션이면 그 뒤를 잇는 마지막 세션 (프로세스가 넘어간 곳). 끝 보고를 거기로 보낸다
     fn latest(&self, s: Arc<Session>) -> Arc<Session> {
         let mut cur = s;
@@ -107,7 +115,7 @@ impl Hub {
         if to.deleting() {
             return Err(Kind::Deleting { id: to.id.clone() }.into());
         }
-        let held = from.is_some_and(|f| self.is_bypass(to) && !self.is_bypass(f));
+        let held = from.is_some_and(|f| self.guards_mail(to) && !self.is_bypass(f));
         let letter = Letter { held, ..Letter::new(from.map(|f| f.id.clone()), user.client.clone().filter(|_| from.is_none()), SessionMessageKind::Message, text) };
         self.post(to, letter, from)
     }
@@ -746,6 +754,15 @@ mod tests {
         ad.reply(&byp2.id, "하나 끝");
         byp2.emit(state("manual"));
         assert!(!hub.is_bypass(&byp2) && hub.is_bypass(&byp));
+        // 그래도 받는 쪽으로는 붙잡는다: 줄에 선 글이 우회로 돌아온 뒤 전해진다
+        assert_eq!(hub.message_send(&byp2, "잠깐 묻는 사이에".into(), Some(&a), &user()).unwrap().status, MessageStatus::Held);
+        // 아직 띄우지 않았는데 우회로 뜰 세션 (처음 실행 답)
+        std::fs::write(&paths.config, "[claude]\ndefault_permission_mode = \"bypassPermissions\"\n").unwrap();
+        let fresh = hub.create("claude", w, None).unwrap();
+        hub.reload_spec_defaults();
+        assert_eq!(hub.message_send(&fresh, "뜨기 전에".into(), Some(&byp2), &user()).unwrap().status, MessageStatus::Held);
+        std::fs::remove_file(&paths.config).unwrap();
+        hub.reload_spec_defaults();
         let byp3 = hub.create("claude", w, Some("bypassPermissions".into())).unwrap();
         assert_eq!(hub.message_send(&byp3, "이제 묻는 쪽에서".into(), Some(&byp2), &user()).unwrap().status, MessageStatus::Held);
         // 턴이 끝나도 잡아 둔 요청은 닫히지 않는다

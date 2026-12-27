@@ -564,7 +564,11 @@ impl Session {
             tokens: g.meta.tokens.clone(),
             spec: self.agent_spec_of(&g, step),
             launch_permission_mode: self.launch_permission_mode_of(&g, step),
-            agent_permission_mode: g.meta.agent_permission_mode.clone().filter(|_| g.meta.started),
+            // 아직 띄우지 않은 fork의 것은 앞 세션이 알린 모드다 (대화 id를 받기 전)
+            agent_permission_mode: g.meta.agent_permission_mode.clone().filter(|_| {
+                let forked = g.meta.forked_from.is_some() || g.meta.adopted_from.as_ref().is_some_and(|a| a.fork);
+                g.meta.started && !(forked && g.meta.agent_session_id.is_none())
+            }),
             turn: g.turn.clone(),
             background_task_count: background_task_count(&g),
             compactions: g.meta.compactions,

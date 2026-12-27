@@ -208,6 +208,24 @@ porchr can open sessions of [Grok](https://x.ai/cli) (`grok`) too. It needs `gro
 - **What you write when you reject a request** goes as the next message after that turn ends: Grok takes no text with a rejection. It goes before other waiting messages, and the conversation shows it once, as the message sent. If you stop that turn or close the agent process, it is not sent, and the conversation says so with your text
 - **Not available:** fork, rewind, adopting a Grok session made elsewhere, subscription usage
 
+## Antigravity
+
+porchr can open sessions of Google's [Antigravity CLI](https://antigravity.google/docs/cli/) (`agy`) too. It needs `agy` on the core's `PATH`, logged in; a free personal Google account is enough. There is nothing to turn on. Checked with Antigravity CLI 1.6.4.
+
+- **Opening one:** `porchr new --agent antigravity`, or porchr-ui's agent picker (porchr-nvim `<leader>fA`, normal keymap `Ctrl+X g`). To open Antigravity every time, set `default_agent = "antigravity"`
+- **Login:** `porchr login --agent antigravity` runs `agy login` in this terminal. porchr doesn't handle the credentials
+- **Permission mode:** manual (Antigravity's `default`), `accept-edits`, `auto`, `plan` and bypass. The first-run answer (manual, auto or bypass) is kept per agent and asked when you first open a session of that agent (`porchr setup --agent antigravity`)
+  - Antigravity's own `agentMode` setting doesn't apply here. Your `allow`, `ask` and `deny` rules in `~/.gemini/antigravity-cli/settings.json` do
+  - **`toolPermission` in that file wins over the mode you choose**, and Antigravity still reports the chosen mode. With `always-proceed` it never asks, in any mode. With `proceed-in-sandbox` and the terminal sandbox on, it runs commands without asking in every mode but `auto` (where that is normal). porchr can't override it, so it sends nothing and tells you: set Tool Permission to `request-review` in `/config` of an agy terminal, or choose a mode that allows it. porchr only reads the file
+  - You can change the mode between turns. During a turn porchr refuses: Antigravity accepts the change, but the running turn keeps the old mode to its end. Stop the turn first if you need the change now. A turn stays open while the background work it started is running
+  - bypass is `--dangerously-skip-permissions`, given when agy starts. To change to or from it, porchr closes the idle process, and your next message continues the same conversation
+  - `auto` needs Antigravity's terminal sandbox and a personal account. Where agy doesn't offer it, porchr sends nothing and says so
+- **What porchr adds to agy:** the argument `acp` (and the one above for bypass); the model, effort and permission mode you chose, set over ACP; the same porchr MCP server and instructions as for claude. agy has no argument for the porchr tools that don't ask (`session_list`, `session_read` …), so porchr answers those requests with "allow once" itself. The arguments and the MCP server are in the `agent_launch` event (`porchr events <session>`), the requests and answers in the raw record
+- **When the agent asks you a question,** Antigravity writes it as a message and ends the turn. Answer with your next message
+- **What you write when you reject a request** goes as the next message after that turn ends, as with Grok
+- **Usage:** `/usage` shows your quota without a model call. The header line doesn't show it
+- **Not available:** fork, rewind, adopting an Antigravity session made elsewhere
+
 From "What porchr adds to claude" on, this guide is about Claude Code sessions.
 
 ## What porchr adds to claude

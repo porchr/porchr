@@ -45,6 +45,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 |---|---|
 | `PORCHR_CLAUDE_BIN` | 코어가 띄우는 claude 실행 파일 (기본: `PATH`의 `claude`) |
 | `PORCHR_GROK_BIN` | 코어가 띄우는 grok 실행 파일 (기본: `PATH`의 `grok`) |
+| `PORCHR_ANTIGRAVITY_BIN` | 코어가 띄우는 agy 실행 파일 (기본: `PATH`의 `agy`) |
 | `PORCHR_BIN`, `PORCHR_UI_BIN` | 띄울 `porchr`와 `porchr-ui` (기본: 지금 실행 파일 옆의 것, 없으면 `PATH`) |
 | `PORCHR_SCREEN_DIR` | 깐 porchr-code 대신 porchr-ui가 읽을 화면 묶음 폴더. `porchr ui --screen <폴더>`가 먼저다 ([플러그인](#플러그인)) |
 | `PORCHR_UI_KEYLOG=<파일>` | porchr-ui가 받은 터미널 키 이벤트를 모두 그 파일에 적는다. 친 글자가 그대로 남으니 키를 진단할 때만 켠다 |
@@ -60,8 +61,8 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 |---|---|---|
 | `lang` | 코어, CLI, porchr-ui, 설치 스크립트 | 코어: 1초쯤 뒤 새 글부터. CLI·설치 스크립트: 다음 실행부터. porchr-ui: 다음에 띄울 때부터 |
 | `default_agent` | 코어 | 다음에 만드는 세션부터. porchr-ui는 다시 붙을 때(다시 띄울 때) 읽는다 |
-| `[claude] default_permission_mode`, `default_model`, `default_effort` (`[grok]`도) | 코어 | 세션의 claude를 처음 띄울 때 (1초쯤 뒤 띄우기 전 세션에 보인다: `default_model`·`default_effort`는 spec에, `default_permission_mode`는 띄울 때의 모드로) |
-| `[claude] prompt_suggestions`, `pass_env` (`[grok] pass_env`도) | 코어 | 코어가 claude 프로세스를 다음에 띄울 때. 도는 프로세스는 띄울 때 받은 것 그대로다 (`porchr close <세션>`으로 끝내면 다음 질문 때 새로 띄운다) |
+| `[claude] default_permission_mode`, `default_model`, `default_effort` (`[grok]`·`[antigravity]`도) | 코어 | 세션의 claude를 처음 띄울 때 (1초쯤 뒤 띄우기 전 세션에 보인다: `default_model`·`default_effort`는 spec에, `default_permission_mode`는 띄울 때의 모드로) |
+| `[claude] prompt_suggestions`, `pass_env` (`[grok]`·`[antigravity]`의 `pass_env`도) | 코어 | 코어가 claude 프로세스를 다음에 띄울 때. 도는 프로세스는 띄울 때 받은 것 그대로다 (`porchr close <세션>`으로 끝내면 다음 질문 때 새로 띄운다) |
 | `[claude] auto_continue_at_usage_limit` | 코어 | 다음에 사용량 한도로 끝나는 턴부터 |
 | `[claude] session_title` | 코어 | 다음 질문부터 |
 | `[[defaults]]` | 코어 | main 세션: 그 claude를 처음 띄울 때. sub·흐름의 다음 단계: 만들 때. 1초쯤 뒤 띄우기 전 세션에 보인다 (spec에, 띄울 때의 모드로) |
@@ -79,7 +80,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 
 **잘못 썼을 때.** 키를 검사한다:
 
-- **코어** (맨 위, `[claude]`, `[grok]`, `[[defaults]]`, `[[pinned]]`, `[canvas]`, `[ui_tools]`, `[core]`, `[store]`, `[orchestration]`, `[flow]`): 모르는 키(오타, `[ui]` 밖에 쓴 porchr-ui 키), 모양이 틀린 값, `agent`가 없거나 `path`가 상대 경로인 `[[defaults]]` 항목, `name`이나 `agent`가 없는 `[[pinned]]` 항목이 있으면 코어는 파일을 읽지 못한다. 고칠 때까지 새 세션을 만들지 못하고(`porchr new`, 세션 id 없는 `porchr ui`가 그 오류로 멈춘다), 권한 모드를 아직 정하지 않은 세션은 claude를 띄우지 않고, 다른 세션은 `[claude]` 기본값으로 claude를 띄운다 (모델·effort를 아직 정하지 않은 세션은 `--model`·`--effort` 없이 띄우고 정하지 않은 채로 둔다: 고친 뒤 다음에 띄울 때 설정 파일 값으로 정한다). `[canvas] keep`은 빠지고(안내 글의 캔버스 부분은 그대로), `[[pinned]]` 목록은 비고, `[core]`는 기본값으로 돌고, 원본은 지우지 않는다 (`logs/core.log`에만 적는다).
+- **코어** (맨 위, `[claude]`, `[grok]`, `[antigravity]`, `[[defaults]]`, `[[pinned]]`, `[canvas]`, `[ui_tools]`, `[core]`, `[store]`, `[orchestration]`, `[flow]`): 모르는 키(오타, `[ui]` 밖에 쓴 porchr-ui 키), 모양이 틀린 값, `agent`가 없거나 `path`가 상대 경로인 `[[defaults]]` 항목, `name`이나 `agent`가 없는 `[[pinned]]` 항목이 있으면 코어는 파일을 읽지 못한다. 고칠 때까지 새 세션을 만들지 못하고(`porchr new`, 세션 id 없는 `porchr ui`가 그 오류로 멈춘다), 권한 모드를 아직 정하지 않은 세션은 claude를 띄우지 않고, 다른 세션은 `[claude]` 기본값으로 claude를 띄운다 (모델·effort를 아직 정하지 않은 세션은 `--model`·`--effort` 없이 띄우고 정하지 않은 채로 둔다: 고친 뒤 다음에 띄울 때 설정 파일 값으로 정한다). `[canvas] keep`은 빠지고(안내 글의 캔버스 부분은 그대로), `[[pinned]]` 목록은 비고, `[core]`는 기본값으로 돌고, 원본은 지우지 않는다 (`logs/core.log`에만 적는다).
 - **porchr-ui** (`[ui]`): `[ui]`에 모르는 키나 모양이 틀린 값이 있으면 porchr-ui는 `[ui]`를 읽지 못한다. 알리고 `[ui]` 전체를 기본값으로 돈다. 모르는 값(예: `notify = "loud"`)은 알리고 그 설정을 기본값으로 돈다 (`notify*` 키 셋은 한 설정으로 친다).
 - **`lang`**: `"en"`·`"ko"`가 아닌 값이면 영어로 돌고 알린다 (CLI는 출력하고, porchr-ui는 알림으로 보이고, 코어는 `logs/core.log`에 적는다).
 
@@ -95,7 +96,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
-| `default_agent` | `"claude"`, `"grok"` | `"claude"` | 에이전트를 고르지 않고 연 새 세션의 에이전트 (`porchr new`, porchr-ui의 새 세션). 다른 에이전트로 열려면 `porchr new --agent`나 porchr-ui의 에이전트 고르기 창. sub는 고르지 않으면 그 main의 에이전트다 (`porchr new --parent <main> --agent <이름>`) |
+| `default_agent` | `"claude"`, `"grok"`, `"antigravity"` | `"claude"` | 에이전트를 고르지 않고 연 새 세션의 에이전트 (`porchr new`, porchr-ui의 새 세션). 다른 에이전트로 열려면 `porchr new --agent`나 porchr-ui의 에이전트 고르기 창. sub는 고르지 않으면 그 main의 에이전트다 (`porchr new --parent <main> --agent <이름>`) |
 
 `lang`처럼 파일 맨 위, 어느 `[표]`보다도 앞에 둔다.
 
@@ -125,6 +126,17 @@ Grok 세션의 설정이다. `[claude]`와 같은 이름의 칸이고 뜻도 같
 | `default_model` | 글 | 없음 | 새 세션의 모델 (`grok-4.7` …: 모델 목록의 이름) |
 | `default_effort` | `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"` | 없음 | 새 세션의 effort. 모델이 받지 않는 단계면 글을 보내지 않고 알린다 |
 | `pass_env` | 이름 목록 | `[]` | porchr가 빼는 환경 변수라도 grok에 넘길 이름. porchr는 grok의 환경에서 `XAI_*`, `GROK_*`(`GROK_HOME`은 넘긴다), `CLAUDECODE`, `CLAUDE_CODE_*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`을 뺀다. 로그인한 계정 대신 API 키로 쓰려면 `["XAI_API_KEY"]` |
+
+### [antigravity]
+
+Antigravity CLI(`agy`) 세션의 설정이다. `[claude]`와 같은 이름의 칸이고 뜻도 같다. 없는 칸은 `[claude]`의 값이 아니라 Antigravity의 기본값이다.
+
+| 키 | 형 | 기본값 | 하는 일 |
+|---|---|---|---|
+| `default_permission_mode` | `"manual"`, `"accept-edits"`, `"auto"`, `"plan"`, `"bypassPermissions"` | 없음 | 새 세션의 권한 모드. Antigravity 자기 설정의 `toolPermission`이 이것을 이길 수 있고, 그때는 글을 보내지 않는다. [Antigravity의 권한 모드](guide.ko.md#antigravity) 참고 |
+| `default_model` | 글 | 없음 | 새 세션의 모델 (`gemini-helium` …: 모델 목록의 이름) |
+| `default_effort` | `"none"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | 없음 | 새 세션의 effort. 모델이 받지 않는 단계면 글을 보내지 않고 알린다 |
+| `pass_env` | 이름 목록 | `[]` | porchr가 빼는 환경 변수라도 agy에 넘길 이름. porchr는 agy의 환경에서 `GEMINI_API_KEY`, `ANTIGRAVITY_*`, `AGY_*`(`AGY_CLI_*`는 넘긴다), `CLAUDECODE`, `CLAUDE_CODE_*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`을 뺀다. agy를 계정 대신 API 키로 쓰게 해 두었으면 `["GEMINI_API_KEY"]` |
 
 ### [[defaults]]
 

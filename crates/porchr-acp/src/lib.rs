@@ -30,7 +30,7 @@ use porchr_core::adapter::{
 };
 use porchr_core::child::{self, ChildEnv, LoginCommand};
 use porchr_proto::rpc::PromptImage;
-use porchr_proto::{AgentLaunch, AgentModel, BackgroundTask, EventBody, LaunchArgs, LaunchMcpServer, PermissionChoice, PermissionOption, TurnTokens, UsageUpdate};
+use porchr_proto::{AgentLaunch, AgentModel, BackgroundTask, EventBody, LaunchArgs, LaunchMcpServer, PermissionChoice, PermissionOption, TurnEnded, TurnTokens, UsageUpdate};
 use serde_json::Value;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -167,6 +167,19 @@ pub trait Flavor: Send + Sync + 'static {
     fn is_blocked_env(&self, key: &str) -> bool {
         let _ = key;
         false
+    }
+
+    /// 에이전트가 턴을 시작했다고 알렸다: 그 턴의 id. 끝도 같은 id로 알리는 에이전트만 ([`Self::turn_ended`]): 스스로 연 턴(뒤에서 돌던 일이 끝나 이어
+    /// 말할 때)의 끝을 그 알림으로 안다. 없으면 한동안 조용한 것으로 닫는다
+    fn turn_started(&self, method: &str, params: &Value, session: &str) -> Option<String> {
+        let _ = (method, params, session);
+        None
+    }
+
+    /// 에이전트가 턴이 끝났다고 알렸다: 그 턴의 id와 끝
+    fn turn_ended(&self, method: &str, params: &Value, session: &str) -> Option<(String, TurnEnded)> {
+        let _ = (method, params, session);
+        None
     }
 
     /// 대화에 보일 것이 없는 자체 알림 (진행 신호 등). 나머지 모르는 알림은 `agent_output`으로 보인다. 원본에는 모두 남는다

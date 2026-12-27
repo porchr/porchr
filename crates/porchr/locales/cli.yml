@@ -340,6 +340,12 @@ help.login.agent:
 help.login.args:
   en: "Arguments for the agent CLI's login command, as they are"
   ko: "에이전트 CLI 로그인 명령에 그대로 넘길 인자"
+help.update:
+  en: "Upgrade porchr, porchr-ui, porchr-nvim and porchr-code to the latest release, the way they were installed: runs the release's install script, or brew upgrade. A source build or a symlink is left alone and the way to upgrade it is shown. porchr never looks for new versions on its own, only when you run this. A running core is left alone; in a terminal, when nothing is running, it asks whether to stop it"
+  ko: "porchr·porchr-ui·porchr-nvim·porchr-code를 깐 방법대로 최신 릴리스로 올린다: 그 릴리스의 설치 스크립트를 돌리거나 brew upgrade. 소스에서 빌드했거나 링크로 둔 것은 건드리지 않고 올리는 방법을 보인다. 새 판은 이 명령을 칠 때만 확인한다 (저절로 확인하지 않는다). 도는 코어는 그대로 둔다. 터미널이고 하던 일이 없으면 끌지 묻는다"
+help.update.check:
+  en: "Only show the installed and the latest version, and change nothing"
+  ko: "깐 판과 최신 판만 보이고 아무것도 바꾸지 않는다"
 help.ui:
   en: "Start the UI (runs porchr-ui and passes every argument through: `porchr ui [session] [--seq <n>] [--cwd <folder>] [--permission-mode <mode>] [--input show|hide] [--plugin <path>] [--screen <folder>] [--no-keymap] [--no-plugins]`, see `porchr-ui --help`)"
   ko: "UI를 띄운다 (porchr-ui를 실행한다. 인자는 모두 그대로 넘긴다: `porchr ui [세션] [--seq <n>] [--cwd <폴더>] [--permission-mode <모드>] [--input show|hide] [--plugin <경로>] [--screen <폴더>] [--no-keymap] [--no-plugins]`, `porchr-ui --help`)"
@@ -432,6 +438,90 @@ cli.login.core_check_failed:
 cli.login.exec_failed:
   en: "could not run %{bin}: %{error}"
   ko: "%{bin} 를 실행하지 못했다: %{error}"
+cli.update.installed:
+  en: "installed: porchr %{version} (%{how})"
+  ko: "깐 판: porchr %{version} (%{how})"
+cli.update.latest:
+  en: "latest release: porchr %{version}"
+  ko: "최신 릴리스: porchr %{version}"
+cli.update.by_script:
+  en: "install script"
+  ko: "설치 스크립트"
+cli.update.by_brew:
+  en: "Homebrew"
+  ko: "Homebrew"
+cli.update.by_source:
+  en: "built from source by the install script"
+  ko: "설치 스크립트가 소스에서 빌드"
+cli.update.by_other:
+  en: "a source build or a symlink"
+  ko: "직접 빌드했거나 링크로 둔 것"
+cli.update.up_to_date:
+  en: "already the latest release"
+  ko: "이미 최신 릴리스다"
+cli.update.ahead:
+  en: "newer than the latest release, so there is nothing to do"
+  ko: "최신 릴리스보다 새 판이라 할 것이 없다"
+cli.update.available:
+  en: "to upgrade: porchr update"
+  ko: "올리려면: porchr update"
+cli.update.how_source_dir:
+  en: "built from source, so porchr update leaves it alone. To upgrade: bring the four repositories in %{dir} up to date (git pull), then run\n  %{command}"
+  ko: "소스에서 빌드한 것이라 porchr update는 건드리지 않는다. 올리려면: %{dir} 의 네 저장소를 새로 받고(git pull) 이것을 돌린다\n  %{command}"
+cli.update.how_source:
+  en: "built from source, so porchr update leaves it alone. To upgrade, build the latest release again:\n  %{command}"
+  ko: "소스에서 빌드한 것이라 porchr update는 건드리지 않는다. 올리려면 최신 릴리스를 다시 빌드한다:\n  %{command}"
+cli.update.how_other:
+  en: "%{path} was not installed by the install script or Homebrew, so porchr update leaves it alone. Upgrade it the way you built it (git pull and cargo build --release in its repository)"
+  ko: "%{path} 는 설치 스크립트나 Homebrew로 깐 것이 아니라 porchr update는 건드리지 않는다. 빌드한 방법대로 올린다 (그 저장소에서 git pull 뒤 cargo build --release)"
+cli.update.no_curl:
+  en: "could not run curl"
+  ko: "curl을 실행하지 못했다"
+cli.update.fetch_failed:
+  en: "could not download %{url}"
+  ko: "받지 못했다: %{url}"
+cli.update.bad_release:
+  en: "could not read the release list (release.toml): %{url}"
+  ko: "릴리스 목록(release.toml)을 읽지 못했다: %{url}"
+cli.update.bad_version:
+  en: "could not tell whether %{version} is newer than the installed version"
+  ko: "%{version} 이 깐 판보다 새 판인지 알 수 없다"
+cli.update.installer_failed:
+  en: "the install script failed (see above). Run porchr update again when that is fixed"
+  ko: "설치 스크립트가 실패했다 (위 글). 고친 뒤 porchr update를 다시 돌린다"
+cli.update.running:
+  en: "running %{command}"
+  ko: "%{command} 를 돌린다"
+cli.update.no_brew:
+  en: "could not run %{brew}"
+  ko: "%{brew} 를 실행하지 못했다"
+cli.update.brew_failed:
+  en: "%{command} failed (see above)"
+  ko: "%{command} 가 실패했다 (위 글)"
+cli.update.no_version:
+  en: "could not read the version of %{path}"
+  ko: "%{path} 의 판을 읽지 못했다"
+cli.update.brew_behind:
+  en: "Homebrew still has porchr %{version}; the formula for %{latest} is not there yet (or is pinned). Try again later"
+  ko: "Homebrew에는 아직 porchr %{version} 이다. %{latest} 의 formula가 아직 없거나 고정(pin)해 두었다. 나중에 다시 돌린다"
+cli.update.done:
+  en: "upgraded to porchr %{version}"
+  ko: "porchr %{version} 로 올렸다"
+cli.update.core_left:
+  en: "the running core (version %{version}, turns running: %{turns}, background tasks: %{background}) is left alone. Run porchr stop when nothing is running, and the next porchr ui starts the new core"
+  ko: "도는 코어(버전 %{version}, 도는 턴 %{turns}개, 백그라운드 작업 %{background}개)는 그대로 둔다. 하던 일이 없을 때 porchr stop 하면 다음 porchr ui가 새 코어를 띄운다"
+cli.update.core_idle:
+  en: "the old core (version %{version}) is still running, and no turn or background task is running (sessions: %{sessions})"
+  ko: "옛 코어(버전 %{version})가 아직 돌고 있다. 도는 턴과 백그라운드 작업은 없다 (세션 %{sessions}개)"
+cli.update.core_uis:
+  en: "open porchr-ui: %{n}. They lose the core and are still the old version: close them and start porchr ui again"
+  ko: "열린 porchr-ui %{n}개는 코어와 끊기고, 아직 옛 판이다: 닫고 porchr ui를 다시 띄운다"
+cli.update.ask_stop:
+  en: "Stop it now, so that the next porchr ui starts the new core? [y/N]"
+  ko: "지금 끌까? 그러면 다음 porchr ui가 새 코어를 띄운다 [y/N]"
+cli.update.core_kept:
+  en: "left the core running. To stop it later: porchr stop"
+  ko: "코어를 그대로 두었다. 나중에 끄려면: porchr stop"
 cli.index_open_failed:
   en: "could not open the index, running without one (%{path}): %{error}"
   ko: "색인을 열지 못해서 색인 없이 돈다 (%{path}): %{error}"

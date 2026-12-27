@@ -35,7 +35,7 @@ brew install porchr/tap/porchr
 
 Either one installs porchr, porchr-ui, porchr-nvim, and porchr-code. The install script doesn't touch your shell config, `~/.config`, or your records; if `~/.local/bin` isn't on your `PATH`, it shows the line to add.
 
-- **Upgrade:** run the install script again, or `brew upgrade porchr`. A running core is never touched: run `porchr stop` when no turn is running, and the next `porchr ui` starts the new core.
+- **Upgrade:** `porchr update` upgrades the way you installed it (or run the install script again, or `brew upgrade porchr`); `porchr update --check` only shows the installed and the latest version. porchr never looks for new versions on its own. A running core is never touched: run `porchr stop` when no turn is running, and the next `porchr ui` starts the new core.
 - **Uninstall:** `curl -fsSL …/install.sh | sh -s -- --uninstall`, or `brew uninstall porchr`. Your records (`~/.local/state/porchr`) and settings (`~/.config/porchr`) stay.
 - **From source (the only way on Linux):** `curl -fsSL https://github.com/porchr/porchr/releases/latest/download/install.sh | sh -s -- --from-source` (needs cargo and git).
 

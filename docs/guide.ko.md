@@ -43,6 +43,11 @@ porchr-ui와 플러그인이 일을 나누는 법: [porchr-ui 안내서](https:/
   brew install porchr/tap/porchr
   ```
   formula 하나가 porchr·porchr-ui·porchr-nvim·porchr-code를 같이 깐다 (플러그인은 `<prefix>/share/porchr/plugins/`에). `brew upgrade porchr`도 도는 코어를 건드리지 않고, `brew uninstall porchr`도 기록과 설정을 남긴다. (짧은 이름 `brew install porchr`는 homebrew-core에 들어간 뒤다)
+- **`porchr update`:** 이 porchr를 깐 방법대로 porchr·porchr-ui·porchr-nvim·porchr-code를 최신 릴리스로 올린다. `porchr update --check`는 깐 판과 최신 판만 보인다. (새 명령이다: 이 명령이 있는 판까지는 위 방법으로 한 번 올린다)
+  - 설치 스크립트로 깐 것: 그 릴리스의 `install.sh`를 받아 porchr가 있는 폴더에 깐다. Homebrew로 깐 것: `brew update` 뒤 `brew upgrade porchr`
+  - 소스에서 빌드했거나 빌드한 것을 가리키는 링크: 아무것도 바꾸지 않고 올리는 방법을 보인 뒤 1로 끝난다
+  - **porchr는 새 판을 저절로 확인하지 않는다.** 이 명령을 칠 때만 (GitHub에 `curl`로) 요청을 보낸다. `PORCHR_RELEASE_URL`은 설치 스크립트와 같다
+  - 올리는 동안 도는 코어는 건드리지 않는다. 올린 뒤 옛 코어가 돌고 있고 하던 일(도는 턴, 백그라운드 작업)이 없으면 끌지 묻는다: 끄면 다음 `porchr ui`가 새 코어를 띄운다. 하던 일이 있거나 터미널이 아니면(스크립트) 묻지 않고 그대로 둔다: `porchr stop`을 직접 한다
 - 기계가 읽는 상태: `porchr status --json` (`{porchr, core: {running, version, protocol, agents, startedByUi, uiClients, draining, error}, sessions, inTurn, socket, state}`). 이름은 더하기만 하고, 코어가 답하지 못한 칸은 빠지며 `error`에 까닭이 있다. 스크립트는 `lang`을 따르는 글 출력이 아니라 이것을 읽는다
 
 문제가 생기면: [docs/troubleshooting.ko.md](troubleshooting.ko.md) (터미널이 한글을 엉뚱한 기호로 그릴 때, 다음 질문 추천이 안 뜰 때 등)

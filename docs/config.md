@@ -51,7 +51,7 @@ Other variables, for development and diagnosis:
 | `PORCHR_UI_KEYLOG=<file>` | porchr-ui writes every terminal key event it receives to that file. It records what you type, so turn it on only to diagnose keys |
 | `PORCHR_UI_CLIPBOARD=off` | porchr-ui doesn't touch the system clipboard (the screen tests use it) |
 
-The install script has its own variables (`PORCHR_BIN_DIR`, `PORCHR_RELEASE_URL`, `PORCHR_GIT_URL`), listed at the top of [`install/install.sh`](../install/install.sh).
+The install script has its own variables (`PORCHR_BIN_DIR`, `PORCHR_RELEASE_URL`, `PORCHR_GIT_URL`), listed at the top of [`install/install.sh`](../install/install.sh). `porchr update` reads `PORCHR_RELEASE_URL` too.
 
 ## config.toml
 

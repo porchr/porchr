@@ -43,6 +43,11 @@ You need [Claude Code](https://code.claude.com/docs) installed and logged in. po
   brew install porchr/tap/porchr
   ```
   One formula installs porchr, porchr-ui, porchr-nvim, and porchr-code (the plugins go in `<prefix>/share/porchr/plugins/`). `brew upgrade porchr` doesn't touch a running core either, and `brew uninstall porchr` keeps your records and settings. (The short `brew install porchr` needs homebrew-core, which comes later.)
+- **`porchr update`:** upgrades porchr, porchr-ui, porchr-nvim, and porchr-code to the latest release, the way this porchr was installed. `porchr update --check` only shows the installed and the latest version. (New: to get it, upgrade once in one of the ways above.)
+  - Installed by the install script: it downloads that release's `install.sh` and runs it, into the folder porchr is in. Installed by Homebrew: `brew update`, then `brew upgrade porchr`.
+  - Built from source, or a symlink to a build: it changes nothing, shows how to upgrade it, and exits with 1.
+  - **porchr never looks for new versions on its own.** It sends a request (to GitHub, with `curl`) only when you run this command. `PORCHR_RELEASE_URL` works as in the install script.
+  - The running core is left alone while upgrading. If an old core is still running afterwards and nothing is running in it (no turn, no background task), `porchr update` asks whether to stop it, so that the next `porchr ui` starts the new one. When something is running, or when it isn't run in a terminal (a script), it doesn't ask and leaves the core running: run `porchr stop` yourself.
 - Machine-readable state: `porchr status --json` (`{porchr, core: {running, version, protocol, agents, startedByUi, uiClients, draining, error}, sessions, inTurn, socket, state}`). Names are only added; what the core didn't answer is left out, and `error` says why. Scripts should read this, not the text output, which follows `lang`.
 
 If something goes wrong: [docs/troubleshooting.md](troubleshooting.md) (for example, when the terminal draws Hangul as unrelated symbols, or no next-prompt suggestion shows up).

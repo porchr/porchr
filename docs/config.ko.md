@@ -51,7 +51,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 | `PORCHR_UI_KEYLOG=<파일>` | porchr-ui가 받은 터미널 키 이벤트를 모두 그 파일에 적는다. 친 글자가 그대로 남으니 키를 진단할 때만 켠다 |
 | `PORCHR_UI_CLIPBOARD=off` | porchr-ui가 시스템 클립보드를 건드리지 않는다 (화면 시험이 쓴다) |
 
-설치 스크립트에는 따로 변수가 있다 (`PORCHR_BIN_DIR`, `PORCHR_RELEASE_URL`, `PORCHR_GIT_URL`). 목록은 [`install/install.sh`](../install/install.sh) 맨 위에 있다.
+설치 스크립트에는 따로 변수가 있다 (`PORCHR_BIN_DIR`, `PORCHR_RELEASE_URL`, `PORCHR_GIT_URL`). 목록은 [`install/install.sh`](../install/install.sh) 맨 위에 있다. `porchr update`도 `PORCHR_RELEASE_URL`을 읽는다.
 
 ## config.toml
 

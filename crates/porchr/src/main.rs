@@ -7,6 +7,7 @@ rust_i18n::i18n!("locales", fallback = "en");
 extern crate rust_i18n;
 
 mod text;
+mod update;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -419,6 +420,13 @@ enum Cmd {
         #[arg(long, value_delimiter = ',', help = t!("help.mcp.agents").into_owned())]
         agents: Vec<String>,
     },
+    // 깐 방법대로 새 릴리스로 올린다. 도는 코어는 묻지 않고 끄지 않는다
+    #[command(about = t!("help.update").into_owned())]
+    Update {
+        // 깐 판과 최신 판만 보인다 (아무것도 바꾸지 않는다)
+        #[arg(long, help = t!("help.update.check").into_owned())]
+        check: bool,
+    },
     // UI를 띄운다 (porchr-ui를 실행한다. 인자는 모두 그대로 넘긴다: help.ui)
     #[command(about = t!("help.ui").into_owned())]
     Ui {
@@ -585,6 +593,7 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Reindex => cmd_reindex(&paths).await,
         Cmd::Usage { json } => cmd_usage(&paths, json).await,
         Cmd::Login { agent, args } => cmd_login(&paths, &agent, &args).await,
+        Cmd::Update { check } => update::run(&paths, check).await,
         Cmd::Ui { args } => {
             use std::os::unix::process::CommandExt;
             let bin = porchr_client::porchr_ui_bin();

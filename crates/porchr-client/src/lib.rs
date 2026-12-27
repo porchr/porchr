@@ -80,10 +80,15 @@ const VERSION_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// 깐 porchr 바이너리([`porchr_bin`])의 버전. `porchr --version`의 `porchr <버전>`에서 읽는다. 실행하지 못하거나 늦으면 None
 pub async fn installed_porchr_version() -> Option<String> {
-    version_of(&porchr_bin(), VERSION_WAIT).await
+    version_of(&porchr_bin()).await
 }
 
-async fn version_of(bin: &std::path::Path, wait: std::time::Duration) -> Option<String> {
+/// 그 porchr 바이너리의 버전 ([`installed_porchr_version`]과 같게 읽는다)
+pub async fn version_of(bin: &std::path::Path) -> Option<String> {
+    version_within(bin, VERSION_WAIT).await
+}
+
+async fn version_within(bin: &std::path::Path, wait: std::time::Duration) -> Option<String> {
     use std::process::Stdio;
     let child = tokio::process::Command::new(bin)
         .arg("--version")
@@ -122,14 +127,14 @@ mod tests {
             p
         };
         let ok = script("ok", "echo 'porchr 1.2.3'");
-        assert_eq!(version_of(&ok, std::time::Duration::from_secs(5)).await.as_deref(), Some("1.2.3"));
+        assert_eq!(version_within(&ok, std::time::Duration::from_secs(5)).await.as_deref(), Some("1.2.3"));
         let slow = script("slow", "exec sleep 30");
         let t = std::time::Instant::now();
-        assert_eq!(version_of(&slow, std::time::Duration::from_millis(200)).await, None, "늦으면 모른다");
+        assert_eq!(version_within(&slow, std::time::Duration::from_millis(200)).await, None, "늦으면 모른다");
         assert!(t.elapsed() < std::time::Duration::from_secs(3), "기다리지 않는다: {:?}", t.elapsed());
         let fails = script("fails", "echo 'porchr 1'; exit 3");
-        assert_eq!(version_of(&fails, std::time::Duration::from_secs(5)).await, None);
-        assert_eq!(version_of(&dir.join("없음"), std::time::Duration::from_secs(5)).await, None);
+        assert_eq!(version_within(&fails, std::time::Duration::from_secs(5)).await, None);
+        assert_eq!(version_within(&dir.join("없음"), std::time::Duration::from_secs(5)).await, None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

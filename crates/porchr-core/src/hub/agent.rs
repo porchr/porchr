@@ -39,9 +39,9 @@ fn blocking_failed(e: tokio::task::JoinError) -> Fault {
 }
 
 impl Hub {
-    /// 에이전트 기록을 읽을 곳 (띄우는 CLI가 보는 곳과 같게: 설정 `[claude] pass_env`, 읽지 못하면 기본값)
-    pub(crate) fn history_scope(&self) -> HistoryScope {
-        HistoryScope { pass_env: crate::config::load(&self.paths.config).map(|c| c.claude.pass_env).unwrap_or_default() }
+    /// 에이전트 기록을 읽을 곳 (띄우는 CLI가 보는 곳과 같게: 그 에이전트의 설정 `pass_env`, 읽지 못하면 기본값)
+    pub(crate) fn history_scope(&self, agent: &str) -> HistoryScope {
+        HistoryScope { pass_env: crate::config::load(&self.paths.config).map(|c| c.agent(agent).pass_env).unwrap_or_default() }
     }
 
     /// `agent_session.list` (블로킹 파일 읽기: 런타임 스레드가 아니라 `spawn_blocking`에서 부른다). 고친 때가 늦은 것부터, `cwd`면 그 폴더나
@@ -52,7 +52,7 @@ impl Hub {
         if let Some(b) = base.as_ref().filter(|b| !b.is_absolute()) {
             return Err(Kind::CwdNotDir { path: b.display().to_string() }.into());
         }
-        let scope = self.history_scope();
+        let scope = self.history_scope(adapter.name());
         let list = adapter.history_list(&scope);
         if list.unreadable.is_some() {
             return Ok(AgentSessionListResult { sessions: vec![], skipped: list.skipped, unreadable: list.unreadable });
@@ -92,7 +92,7 @@ impl Hub {
         Self::check_spec(adapter.as_ref(), p.model.as_deref(), p.effort.as_deref())?;
         let default_model = self.config().ok().and_then(|c| crate::spec::config_default(&c, adapter.name()).model);
         self.check_effort_for_model(adapter.name(), p.model.as_deref().or(default_model.as_deref()), p.effort.as_deref())?;
-        let scope = self.history_scope();
+        let scope = self.history_scope(adapter.name());
         // 그 대화를 가진 porchr 세션이 지우는 중이면 받지 않는다 (porchr#25: 다 지울 때까지 그 대화를 놓지 않는다). 기록을 찾기 전에도 본다
         // (id를 그대로 주면 기록을 읽지 못해도 같은 답)
         if let Some(e) = self.adopt_deleting(&self.holdings(), p.agent_session.trim()) {
@@ -270,7 +270,7 @@ impl Hub {
         if a.state().in_turn() {
             return Err(Kind::ForkBusy { id: a.id.clone() }.into());
         }
-        let scope = self.history_scope();
+        let scope = self.history_scope(adapter.name());
         // 아직 fork할 차례인 세션이 첫 턴 도중에 끊겼으면 그 대화(이미 쓴 것)를 fork한다
         let source = self.settle_fork(a, adapter.as_ref(), &scope, a.held_pair());
         // 아직 대화가 없다(INVALID_PARAMS)와 기록이 지워졌다(MISSING)를 가른다

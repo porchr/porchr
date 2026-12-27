@@ -252,7 +252,7 @@ impl Hub {
     /// 비지 않으면)은 자동 이름(출처 `agent`), 없으면(null) 다음 질문의 글로 다시 (그때까지 이름 없음: 세션 id). 답을 받지 못하면 그 턴 끝이나 다음 질문에 다시
     /// ([`crate::session::TITLE_TRIES`]번까지, 턴 끝에서도 이것을 부른다). 설정(`[claude] session_title`)은 물을 때 읽고, 읽지 못하면 묻지 않는다
     pub(crate) fn title_after_prompt(&self, s: &Arc<Session>) {
-        let enabled = || crate::config::load(&self.paths.config).map(|c| c.claude.session_title()).unwrap_or(false);
+        let enabled = || crate::config::load(&self.paths.config).map(|c| c.agent(&s.agent).session_title).unwrap_or(false);
         let Some(description) = s.take_title_request(enabled) else { return };
         let Some(answer) = s.with_process(|p| p.control(ControlRequest::GenerateTitle { description }, &Author::porchr())) else {
             s.title_unanswered();

@@ -269,7 +269,43 @@ pub fn expand_home(path: &str) -> std::path::PathBuf {
     }
 }
 
+/// 설정 파일에 자기 절이 있는 에이전트
+pub const AGENT_SECTIONS: &[&str] = &["claude"];
+
+/// 에이전트 하나에 쓰는 설정 (그 에이전트의 절에서, 지금은 `[claude]`)
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentSettings {
+    pub default_permission_mode: Option<String>,
+    pub default_model: Option<String>,
+    pub default_effort: Option<String>,
+    /// 다음 질문 추천을 켜나
+    pub prompt_suggestions: bool,
+    /// 세션 이름을 CLI 제목으로 하나
+    pub session_title: bool,
+    /// 사용량 한도로 멈춘 세션을 이어 가나. 없으면 그 CLI 자기 설정
+    pub auto_continue_at_usage_limit: Option<bool>,
+    /// 빼는 환경 변수라도 넘길 이름
+    pub pass_env: Vec<String>,
+}
+
 impl Config {
+    /// 이 에이전트의 설정. 절이 없는 에이전트는 아무것도 정하지 않은 것이다: 다른 에이전트의 절(`[claude]`)을 쓰지 않는다 (모델·권한 모드
+    /// 이름이 다르고, `pass_env`로 넘긴 비밀 값이 다른 회사의 CLI에 가지 않게)
+    pub fn agent(&self, name: &str) -> AgentSettings {
+        match name {
+            "claude" => AgentSettings {
+                default_permission_mode: self.claude.default_permission_mode.clone(),
+                default_model: self.claude.default_model.clone(),
+                default_effort: self.claude.default_effort.clone(),
+                prompt_suggestions: self.claude.prompt_suggestions(),
+                session_title: self.claude.session_title(),
+                auto_continue_at_usage_limit: self.claude.auto_continue_at_usage_limit,
+                pass_env: self.claude.pass_env.clone(),
+            },
+            _ => AgentSettings::default(),
+        }
+    }
+
     /// 모양은 맞지만 쓸 수 없는 값 (serde가 보지 못하는 것): `[[defaults]]`·`[[pinned]]`의 빈 agent·이름, 절대 경로가 아닌 path
     pub fn validate(&self) -> Result<()> {
         for (i, r) in self.defaults.iter().enumerate() {
@@ -436,6 +472,17 @@ pub fn load(path: &Path) -> Result<Config> {
 
 #[cfg(test)]
 mod tests {
+    /// `[claude]`의 값은 claude에만 간다: 다른 에이전트는 아무것도 정하지 않은 것
+    #[test]
+    fn agent_settings_do_not_leak_to_other_agents() {
+        let c: super::Config =
+            toml::from_str("[claude]\ndefault_model = \"opus\"\ndefault_permission_mode = \"plan\"\npass_env = [\"ANTHROPIC_BASE_URL\"]\nauto_continue_at_usage_limit = false\n").unwrap();
+        let claude = c.agent("claude");
+        assert_eq!((claude.default_model.as_deref(), claude.pass_env.as_slice()), (Some("opus"), ["ANTHROPIC_BASE_URL".to_string()].as_slice()));
+        assert!(claude.prompt_suggestions && claude.session_title, "적지 않은 칸은 기본 켬");
+        assert_eq!(c.agent("grok"), super::AgentSettings::default());
+    }
+
     #[test]
     fn keep_canvases_stay_inside_the_canvas_folder() {
         use super::{CanvasConfig, KeepCanvas};

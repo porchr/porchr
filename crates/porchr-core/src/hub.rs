@@ -1000,7 +1000,7 @@ impl Hub {
         }
         let adapter = self.adapter(&s.agent)?;
         let c = s.held_pair().conversation().to_string();
-        let open = match adapter.open_sessions(&self.history_scope(), Some(&c)) {
+        let open = match adapter.open_sessions(&self.history_scope(adapter.name()), Some(&c)) {
             None => gate::Elsewhere::Unknown,
             Some(mut by) => by.remove(&c).map_or(gate::Elsewhere::Closed, gate::Elsewhere::Open),
         };
@@ -1009,7 +1009,7 @@ impl Hub {
         }
         // 바깥에서 더한 턴: 떠 있는 claude는 기록 파일을 다시 읽지 않아 그 턴을 모른다. 그대로 보내면 기록이 두 갈래가 되고 그 뒤로는 양쪽이
         // 저마다 제 갈래를 잇는다 [조사, Claude Code 2.1.326]. 보내기 전에 다시 띄우면 이어 가기가 바깥 턴까지 잇는다
-        let outside = s.record_mark().and_then(|since| adapter.outside_turns_since(&self.history_scope(), &c, &s.cwd, since));
+        let outside = s.record_mark().and_then(|since| adapter.outside_turns_since(&self.history_scope(adapter.name()), &c, &s.cwd, since));
         match outside {
             Some((false, len)) => s.set_record_mark(Some(len)),
             Some((true, _)) if s.has_background_tasks() => {
@@ -1030,14 +1030,14 @@ impl Hub {
     /// 지금 프로세스가 아는 기록의 길이를 지금 길이로 적는다 (fork한 대화의 첫 턴 끝: 그 대화는 그 프로세스만 써 왔다)
     pub(crate) fn mark_record_now(&self, s: &Session) {
         let Ok(adapter) = self.adapter(&s.agent) else { return };
-        s.set_record_mark(adapter.record_len(&self.history_scope(), s.held_pair().conversation(), &s.cwd));
+        s.set_record_mark(adapter.record_len(&self.history_scope(adapter.name()), s.held_pair().conversation(), &s.cwd));
     }
 
     /// 턴이 끝났다: 기록의 지금 길이를 porchr가 본 길이로 적는다 ([`Session::note_record_seen`]). 그 턴 동안 CLI가 기록 끝에 다시 붙인 옛 모드
     /// 줄을 다음에 이어 띄울 때 밖에서 바꾼 모드로 보지 않게 (프로세스 안에서 쓰는 [`Session::record_mark`]와 따로: 그것은 밖의 턴을 보고서야 옮긴다)
     pub(crate) fn note_record_seen_now(&self, s: &Session) {
         let Ok(adapter) = self.adapter(&s.agent) else { return };
-        s.note_record_seen(adapter.record_len(&self.history_scope(), s.held_pair().conversation(), &s.cwd));
+        s.note_record_seen(adapter.record_len(&self.history_scope(adapter.name()), s.held_pair().conversation(), &s.cwd));
     }
 
     /// 쉬는 프로세스를 물린다 (바깥에서 더한 턴을 잇게 다시 띄우기 전): 그 중계가 세션에 끝남·이벤트를 넘기지 않게 하고, 떼어 내서 표준 입력을
@@ -1080,8 +1080,9 @@ impl Hub {
             let canvas_on = cfg.as_ref().map_or(true, |c| c.canvas.enabled());
             // 설정 파일의 agent spec 기본값 (아직 정하지 않은 세션만 쓴다: 그 폴더·종류의 `[[defaults]]` → 조건 없는 값). 읽지 못했으면 없다
             let spec_default = cfg.as_ref().ok().map(|c| crate::spec::Rules::of(c).own(adapter.name(), s.real_cwd(), s.kind()));
-            let claude = cfg.map(|c| c.claude).unwrap_or_default();
-            let scope = HistoryScope { pass_env: claude.pass_env.clone() };
+            // 읽지 못했으면 설정 파일이 없을 때처럼 (빈 설정)
+            let settings = cfg.unwrap_or_default().agent(adapter.name());
+            let scope = HistoryScope { pass_env: settings.pass_env.clone() };
             let way = self.launch_way(s, adapter.as_ref(), &scope)?;
             // 처음 띄우는 세션은 여기서 모드를 정한다 ([`Self::first_launch_mode`]). 읽지 못하면 띄우지 않는다:
             // 사용자가 적은 모드를 모른 채 다른 모드로 띄우지 않게. 정한 것은 띄운 뒤에야 세션에 남긴다 (못 띄우면 다음에 다시 정한다)
@@ -1157,10 +1158,10 @@ impl Hub {
                 permission_origin,
                 model: spec_fields.model.clone(),
                 effort: spec_fields.effort.clone(),
-                prompt_suggestions: claude.prompt_suggestions(),
+                prompt_suggestions: settings.prompt_suggestions,
                 mcp: self.mcp_spec(s, &launch_id),
                 add_dirs: self.canvas_add_dirs(s, canvas_on),
-                pass_env: claude.pass_env,
+                pass_env: settings.pass_env,
             };
             s.begin_run(adapter.name(), adapter.version(), &launch_id, None);
             s.begin_process_mode(spec.permission_mode.clone());

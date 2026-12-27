@@ -484,13 +484,22 @@ hub.ui_quit_keep:
   en: "the last porchr-ui closed: the core keeps running ([core] on_ui_quit = \"keep\")"
   ko: "마지막 porchr-ui가 닫혔다: 코어를 남긴다 ([core] on_ui_quit = \"keep\")"
 hub.awake_on:
-  en: "preventing idle sleep while turns run (%{turns})"
+  en: "keeping the Mac awake while turns run (%{turns})"
   ko: "턴이 도는 동안 잠자기를 막는다 (%{turns}개)"
+hub.awake_background:
+  en: "no turn is running, but %{tasks} background tasks are left: still keeping the Mac awake"
+  ko: "도는 턴은 없지만 백그라운드 작업 %{tasks}개가 남아 잠자기를 계속 막는다"
+hub.awake_limit:
+  en: "%{tasks} background tasks are left, but the Mac may sleep now ([core] background_awake_hours)"
+  ko: "백그라운드 작업 %{tasks}개가 남았지만 잠자기 막기를 놓았다 ([core] background_awake_hours)"
+hub.awake_partial:
+  en: "could not keep the Mac awake as `caffeinate -s` does, only as `caffeinate -i` does: %{error}"
+  ko: "`caffeinate -s`처럼은 막지 못해 `caffeinate -i`처럼만 막는다: %{error}"
 hub.awake_off:
-  en: "no turn running: idle sleep allowed again"
-  ko: "도는 턴이 없다: 잠자기 막기를 놓았다"
+  en: "the Mac may sleep again"
+  ko: "잠자기 막기를 놓았다"
 hub.awake_failed:
-  en: "could not prevent idle sleep: %{error}"
+  en: "could not keep the Mac awake: %{error}"
   ko: "잠자기를 막지 못했다: %{error}"
 hub.deleted:
   en: "session %{id} deleted → %{path}"

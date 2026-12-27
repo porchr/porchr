@@ -214,7 +214,13 @@ impl Hub {
             let answer = s.with_process(|p| p.control(ControlRequest::SetPermissionMode { mode: m.clone() }, by));
             let Some(answer) = answer else { return Err(no_answer()) };
             match wait_answer(answer, deadline.saturating_duration_since(Instant::now())).await {
-                Ok(ControlReply::PermissionMode(got)) => return Ok(PermissionModeSetResult { mode: if got.is_empty() { m } else { got }, skipped }),
+                Ok(ControlReply::PermissionMode(got)) => {
+                    // 이름을 골랐으면 이미 그 모드였어도 고른 것이다: 정한 모드가 없는 세션도 이어 띄울 때 넘긴다 (그사이 CLI 설정이 바뀌어도)
+                    if mode.is_some() && s.permission_mode().0.is_none() {
+                        s.note_permission_changed();
+                    }
+                    return Ok(PermissionModeSetResult { mode: if got.is_empty() { m } else { got }, skipped });
+                }
                 Err(ControlError::Refused { message, .. }) => skipped.push(SkippedMode { mode: m, error: message }),
                 Err(ControlError::Unsupported) => return Err(Kind::AgentUnsupported { agent: adapter.name().into(), what: what.into() }.into()),
                 Ok(_) | Err(ControlError::NoAnswer) => return Err(no_answer()),
@@ -282,7 +288,8 @@ impl Hub {
             let target = adapter.launch_permission_mode(&target);
             Self::check_mode(adapter, &target)?;
             let result = PermissionModeSetResult { mode: canonical(&target), skipped: vec![] };
-            if s.has_process() && canonical(&now) == result.mode && s.permission_mode().0.as_deref() == Some(target.as_str()) {
+            // 그 모드로 도는 것을 아는 프로세스만 그대로 둔다 (모드를 고르지 않고 띄운 프로세스는 어느 모드인지 모른다)
+            if s.has_process() && s.cli_mode().as_ref() == Some(&result.mode) {
                 return Ok(result);
             }
             s.choose_permission_mode(&target, &result.mode);
@@ -776,7 +783,8 @@ pub(crate) mod tests {
         let modes: Vec<_> = agent.specs.lock().unwrap().iter().map(|x| (x.permission_mode.clone().unwrap(), x.resume)).collect();
         assert_eq!(modes, [("plan".to_string(), false), ("auto".to_string(), true)]);
         assert_eq!((agent.closed.load(SeqCst), agent.calls().len()), (1, 0), "한 번 닫고, 바꾸기는 보내지 않는다");
-        assert_eq!(crate::store::read_meta(s.dir()).unwrap().permission_mode.as_deref(), Some("auto"));
+        let meta = crate::store::read_meta(s.dir()).unwrap();
+        assert_eq!((meta.permission_mode.as_deref(), meta.agent_permission_mode.as_deref()), (Some("plan"), Some("auto")), "정한 모드는 그대로: 흐름의 다음 단계가 잇지 않는다");
         // 닫는 동안 온 다른 세션의 글도 잃거나 남지 않고 고른 모드의 새 프로세스에 간다
         agent.sink(1).event(porchr_proto::EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
         let other = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();

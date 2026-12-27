@@ -62,12 +62,15 @@ state = {"session": None, "mode": "default", "model": "gemini-helium", "effort":
 MODES = [("default", "Default"), ("accept-edits", "Accept edits"), ("auto", "Auto"), ("plan", "Plan")]
 
 
+try:
+    SETTINGS = json.load(open(os.path.expanduser("~/.gemini/antigravity-cli/settings.json")))
+except OSError:
+    SETTINGS = {}
+
+
 def asks(mode):
-    """셸 명령을 묻나"""
-    try:
-        s = json.load(open(os.path.expanduser("~/.gemini/antigravity-cli/settings.json")))
-    except OSError:
-        s = {}
+    """셸 명령을 묻나. 설정은 띄울 때 읽은 것이다 (진짜도 도는 동안 고친 것을 따르지 않는다)"""
+    s = SETTINGS
     if "--dangerously-skip-permissions" in argv or s.get("toolPermission") == "always-proceed" or mode == "auto":
         return False
     return not (s.get("toolPermission") == "proceed-in-sandbox" and s.get("enableTerminalSandbox"))

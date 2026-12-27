@@ -13,9 +13,8 @@
 //! 그 밖: 토큰은 `session/prompt` 답의 `_meta.usage`에 그 턴의 몫으로 온다(표준 `usage`는 없다). 하위 에이전트의 글은 다른 `sessionId`로 온다.
 //! 묻지 않는 porchr 도구는 `--allow 'MCPTool(<서버>__<도구>)'`로 넘긴다
 
-use crate::{Flavor, SubAgent};
+use crate::{Flavor, Loose, SubAgent};
 use porchr_proto::BackgroundTask;
-use anyhow::Result;
 use porchr_core::adapter::SpawnSpec;
 use porchr_core::child::ChildEnv;
 use porchr_proto::{AgentModel, AgentWarning, LaunchArgs, ModelTokens, PermissionChoice, TurnEnded, TurnTokens, UsageUpdate};
@@ -113,7 +112,7 @@ impl Flavor for Grok {
         if spec.permission_mode.as_deref() == Some("manual") { vec![AUTO_OFF] } else { vec![] }
     }
 
-    fn check_mode(&self, mode: &str, cwd: &Path, env: &ChildEnv) -> Result<()> {
+    fn check_mode(&self, mode: &str, cwd: &Path, env: &ChildEnv) -> Result<(), Loose> {
         let (beaten, others) = beaten_by(mode);
         if beaten.is_empty() {
             return Ok(());
@@ -122,7 +121,7 @@ impl Flavor for Grok {
         let home = var("HOME").unwrap_or_default();
         let grok_home = var("GROK_HOME").unwrap_or_else(|| home.join(".grok"));
         match claude_default(&home, &grok_home, cwd, &MANAGED.map(PathBuf::from), beaten) {
-            Some((path, found)) => anyhow::bail!(t!("grok.loosened", path = path.display(), found = found, mode = mode, others = others).into_owned()),
+            Some((path, found)) => Err(Loose { why: t!("grok.loosened", path = path.display(), found = found, mode = mode, others = others).into_owned(), instead: None }),
             None => Ok(()),
         }
     }

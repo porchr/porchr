@@ -19,7 +19,7 @@
 //! 에이전트면([`Flavor::turn_running`]) 조용해도 닫지 않고 그 알림으로 닫는다
 
 use crate::convert::{self, ConfigOption, Usage};
-use crate::{mask, Flavor};
+use crate::{mask, Flavor, Loose};
 use porchr_core::adapter::{AgentSink, Author, ControlError, ControlReply, ControlRequest, ControlResult, RawIo, SpawnSpec};
 use porchr_core::child::Outgoing;
 use porchr_proto::rpc::PromptImage;
@@ -78,8 +78,8 @@ pub struct Open {
     pub permission_mode: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
-    /// 이 권한 모드(porchr의 이름)를 지킬 수 있나 ([`Flavor::check_mode`])
-    pub check_mode: Box<dyn Fn(&str) -> anyhow::Result<()> + Send + Sync>,
+    /// 이 프로세스가 지키지 못하는 권한 모드(porchr의 이름)와 그 까닭: 띄울 때의 설정으로 본 것 ([`Flavor::check_mode`])
+    pub loose_modes: HashMap<String, Loose>,
     /// 묻지 않는 MCP 도구: 서버와 도구의 이름
     pub allowed_tools: Vec<(String, String)>,
     /// 권한 요청 id의 앞머리: JSON-RPC id는 프로세스마다 처음부터라 세션 안에서 겹친다
@@ -97,7 +97,7 @@ impl Open {
             permission_mode: spec.permission_mode.clone(),
             model: spec.model.as_ref().map(|(m, _)| m.clone()),
             effort: spec.effort.as_ref().map(|(e, _)| e.clone()),
-            check_mode: Box::new(|_| Ok(())),
+            loose_modes: HashMap::new(),
             allowed_tools: spec.mcp.iter().flat_map(|m| m.allowed_tools.iter().map(|t| (m.name.clone(), t.clone()))).collect(),
             request_prefix: spec.launch_id.chars().take(8).collect(),
         }
@@ -178,8 +178,9 @@ pub struct Conn {
     known_models: Vec<AgentModel>,
     /// 권한 모드를 띄울 때 정했다 ([`Flavor::permission_mode_at_launch`]): ACP로 걸지 않고, ACP로 온 모드도 보지 않는다
     mode_at_launch: bool,
-    /// 모드를 고르지 않고 띄웠는데 사용자의 그 CLI 설정이 묻는 모드보다 느슨하다: 에이전트가 알리는 모드가 참이 아니라 알리지 않는다
-    mode_untrue: bool,
+    /// 모드를 고르지 않고 띄웠는데 사용자의 그 CLI 설정이 에이전트가 알리는 모드보다 느슨하다: 실제로 도는 모드 ([`Loose::instead`]). 이것을 알린다
+    /// (빼고 알리면 앞 프로세스가 알린 모드가 머리줄에 남는다)
+    mode_in_effect: Option<&'static str>,
     session: String,
     /// 여는 동안 아직 걸지 않은 것
     setup: VecDeque<Field>,
@@ -234,7 +235,7 @@ impl Conn {
             sink,
             out: Some(out),
             mode_at_launch: flavor.permission_mode_at_launch(open.permission_mode.as_deref()),
-            mode_untrue: false,
+            mode_in_effect: None,
             flavor,
             open,
             phase: Phase::Opening,
@@ -456,7 +457,7 @@ impl Conn {
         let in_turn = self.turn.is_some() || self.stray.is_some();
         let refused = match field {
             Field::Mode if in_turn && self.flavor.mode_after_turn() => Some(t!("acp.mode_after_turn").into_owned()),
-            Field::Mode => (self.open.check_mode)(&self.porchr_mode(&value)).err().map(|e| format!("{e:#}")),
+            Field::Mode => self.open.loose_modes.get(&self.porchr_mode(&value)).map(|l| t!("acp.mode_loose_since_start", why = l.why).into_owned()),
             _ => None,
         };
         if let Some(why) = refused {
@@ -871,8 +872,8 @@ impl Conn {
                 if let Ok(r) = result {
                     self.applied(field, &value, r);
                     // 바꾸기는 지킬 수 있는 모드로만 보낸다: 정말 바뀌었으면 이제 알린다
-                    if self.mode_untrue && field == Field::Mode && self.current(field).as_ref() == Some(&value) {
-                        self.mode_untrue = false;
+                    if self.mode_in_effect.is_some() && field == Field::Mode && self.current(field).as_ref() == Some(&value) {
+                        self.mode_in_effect = None;
                         self.told_state();
                     }
                     if field == Field::Mode && self.current(field).as_ref() != Some(&value) {
@@ -984,9 +985,9 @@ impl Conn {
             // 인자로 넘겼다. 바꿀 수 있는 것은 없다
             self.modes = self.wanted(Field::Mode).map(|m| (m, vec![]));
         }
-        self.mode_untrue = match (&self.open.permission_mode, self.current(Field::Mode)) {
-            (None, Some(now)) => (self.open.check_mode)(&self.porchr_mode(&now)).is_err(),
-            _ => false,
+        self.mode_in_effect = match (&self.open.permission_mode, self.current(Field::Mode)) {
+            (None, Some(now)) => self.open.loose_modes.get(&self.porchr_mode(&now)).and_then(|l| l.instead),
+            _ => None,
         };
         self.told_options();
         self.next_setup();
@@ -1114,7 +1115,7 @@ impl Conn {
             model,
             model_name: name,
             // 고른 모드를 걸기 전의 모드는 알리지 않는다 (모듈 머리)
-            permission_mode: self.current(Field::Mode).filter(|_| self.phase == Phase::Ready && !self.mode_untrue),
+            permission_mode: self.mode_in_effect.map(String::from).or_else(|| self.current(Field::Mode)).filter(|_| self.phase == Phase::Ready),
             effort: self.current(Field::Effort).map(|level| AppliedEffort { level: Some(level) }),
             agent_version: self.agent_version.clone(),
             ..Default::default()

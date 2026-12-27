@@ -69,7 +69,7 @@ python3 - "$("$BIN" status --json)" "$("$BIN" --version)" "$PORCHR_SOCKET" <<'PY
 import json, sys
 s, ver, sock = json.loads(sys.argv[1]), sys.argv[2].split()[1], sys.argv[3]
 assert s["porchr"] == ver and s["core"]["running"] and s["core"]["version"] == ver, s
-assert s["core"]["protocol"] >= 1 and s["core"]["agents"] == ["claude", "grok", "antigravity"] and s["sessions"] == 1 and s["inTurn"] == 0, s
+assert s["core"]["protocol"] >= 1 and s["core"]["agents"] == ["antigravity", "claude", "grok"] and s["sessions"] == 1 and s["inTurn"] == 0, s
 assert s["socket"] == sock, s
 PY
 # 붙기만 하고 말이 통하지 않는 코어(판이 다른 코어 등)도 돌고 있는 것으로 (설치 스크립트가 지우기를 멈추게)

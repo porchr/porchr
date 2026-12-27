@@ -105,6 +105,11 @@ see "$S" 'assert not [x for x in k("permission_request") if "session_list" in js
 answered "$S" "mcp session_spawn" deny || fail "session_spawn은 묻는다"
 answered "$S" "mcp-other session_list" deny || fail "다른 서버의 session_list는 묻는다"
 got 'a = [(x["title"], x.get("optionId")) for x in r("permission_answer")][-3:]; assert a == [("MCP Tool session_list", "allow"), ("MCP Tool session_spawn", "deny"), ("MCP Tool session_list", "deny")], a' || fail "답"
+# 사용자가 agy 설정에서 MCP 도구를 묻게 했으면 porchr가 답하지 않는다
+"$BIN" close "$S" > /dev/null; settings '{"permissions":{"ask":["mcp(porchr/*)"]}}'
+answered "$S" "mcp session_list" allow || fail "ask 규칙이 있으면 묻는다"
+see "$S" 'assert not k("agent_launch")[-1]["mcpServers"][0].get("allowedTools"), "띄운 기록에도 묻지 않는 도구가 없다"' || fail "띄운 기록"
+rm "$SETTINGS"; "$BIN" close "$S" > /dev/null
 pass "묻지 않는 porchr 도구"
 
 # ── 사용자 설정의 toolPermission은 고른 모드를 이기는데 ACP로는 알려 주지 않는다: 지키지 못하면 보내지 않는다
@@ -118,6 +123,10 @@ ask "$A" "tool" | grep -c "했다" > /dev/null || fail "auto는 원래 샌드박
 "$BIN" mode "$A" manual > "$TMP/loose.txt" 2>&1 && fail "도는 세션도 지키지 못할 모드로 바꾸지 않는다"
 grep -q "proceed-in-sandbox" "$TMP/loose.txt" || fail "까닭: $(cat "$TMP/loose.txt")"
 see "$A" 'assert state["permissionMode"] == "auto", state' || fail "못 바꾼 모드로 보이지 않는다"
+# 도는 프로세스는 띄울 때의 설정 그대로다: 그사이 파일을 고쳤어도 닫기 전에는 바꾸지 않는다 (바꾸면 묻는 모드로 보이면서 묻지 않는다)
+settings '{}'; "$BIN" mode "$A" manual > "$TMP/loose.txt" 2>&1 && fail "옛 설정으로 도는 프로세스를 바꿨다"
+grep -q "porchr close" "$TMP/loose.txt" || fail "할 일: $(cat "$TMP/loose.txt")"
+"$BIN" close "$A" > /dev/null; "$BIN" mode "$A" manual > /dev/null || fail "닫은 뒤에는 바꾼다"; answered "$A" "tool" allow || fail "고친 설정으로 뜨면 묻는다"
 settings '{"toolPermission":"proceed-in-sandbox"}'; answered "$S" "tool" allow || fail "샌드박스를 켜지 않았으면 묻는다"
 "$BIN" stop > /dev/null; settings '{}'; chmod 000 "$SETTINGS"
 unsent "$S" "$SETTINGS" "읽지 못했다" || fail "설정을 읽지 못하면 보내지 않는다"
@@ -129,7 +138,16 @@ pass "고른 모드보다 느슨한 설정이면 보내지 않는다"
 N="$(new)"; ask "$N" "say 하나" > /dev/null; see "$N" 'assert state["permissionMode"] == "default", state' || fail "고르지 않으면 agy가 알린 모드"
 settings '{"toolPermission":"always-proceed"}'
 N="$(new)"; ask "$N" "tool" | grep -c "했다" > /dev/null || fail "고르지 않으면 agy 설정대로"
-see "$N" 'assert "permissionMode" not in state, ("묻지 않는데 묻는 모드로 보인다", state)' || fail "참이 아닌 모드는 알리지 않는다"
+see "$N" 'assert state["permissionMode"] == "always-proceed", ("묻지 않는데 묻는 모드로 보인다", state)' || fail "실제로 도는 모드를 알린다"
+# 앞 프로세스가 알린 manual이 머리줄에 남지 않는다. 설정을 되돌리고 다시 띄우면 다시 묻는 모드다
+rm "$SETTINGS"; "$BIN" close "$N" > /dev/null; answered "$N" "tool" allow || fail "되돌린 설정대로"
+see "$N" 'assert state["permissionMode"] == "default", state' || fail "다시 묻는 모드"
+settings '{"toolPermission":"always-proceed"}'; "$BIN" close "$N" > /dev/null; ask "$N" "tool" | grep -c "했다" > /dev/null || fail "같은 세션을 다시 띄운다"
+see "$N" 'assert state["permissionMode"] == "always-proceed", state' || fail "앞 프로세스의 모드가 남았다"
+rm "$SETTINGS"
+# 이미 그 모드인 세션에서 이름으로 골라도 고른 것이다: 뒤에 설정이 느슨해지면 보내지 않는다
+N="$(new)"; ask "$N" "say 하나" > /dev/null; "$BIN" mode "$N" manual > /dev/null || fail "이미 묻는 모드에서 manual"
+settings '{"toolPermission":"always-proceed"}'; "$BIN" close "$N" > /dev/null; unsent "$N" "always-proceed" "manual" || fail "고른 manual을 잇는다"
 rm "$SETTINGS"
 pass "모드를 고르지 않은 세션"
 

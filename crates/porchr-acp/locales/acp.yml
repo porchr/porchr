@@ -53,6 +53,12 @@ acp.logged_out:
 acp.mode_unavailable:
   en: "it does not offer this mode"
   ko: "이 모드를 내놓지 않는다"
+acp.nothing_sent:
+  en: "nothing was sent: %{why}"
+  ko: "질문을 보내지 않았다: %{why}"
+acp.mode_loose_since_start:
+  en: "%{why}. The running agent process keeps the settings it started with: if you have already changed them, close it (porchr close <session>) and choose the mode again"
+  ko: "%{why}. 도는 에이전트 프로세스는 띄울 때의 설정 그대로다: 이미 고쳤으면 프로세스를 닫고(porchr close <세션>) 모드를 다시 고른다"
 acp.mode_after_turn:
   en: "the running turn would keep the old mode: change it after the turn"
   ko: "도는 턴은 앞 모드로 끝까지 돈다: 턴이 끝난 뒤에 바꾼다"
@@ -112,11 +118,11 @@ antigravity.bypass_warning_source:
   en: "Antigravity CLI 1.6.4 help and documentation"
   ko: "Antigravity CLI 1.6.4 도움말과 문서"
 antigravity.loosened:
-  en: "nothing was sent: %{path} sets toolPermission to %{found}, which wins over the mode, so Antigravity would run tools without asking even in %{mode}. Set Tool Permission to request-review in /config of an agy terminal, or pick a mode that allows it: %{others}"
-  ko: "질문을 보내지 않았다: %{path}의 toolPermission이 %{found}라 모드보다 먼저 쓰여, 고른 모드 %{mode}에서도 Antigravity가 묻지 않고 도구를 쓴다. 터미널의 agy에서 /config의 Tool Permission을 request-review로 바꾸거나, 그것을 허용하는 모드로 바꾼다: %{others}"
+  en: "%{path} sets toolPermission to %{found}, which wins over the mode, so Antigravity would run tools without asking even in %{mode}. Set Tool Permission to request-review in /config of an agy terminal, or pick a mode that allows it: %{others}"
+  ko: "%{path}의 toolPermission이 %{found}라 모드보다 먼저 쓰여, 고른 모드 %{mode}에서도 Antigravity가 묻지 않고 도구를 쓴다. 터미널의 agy에서 /config의 Tool Permission을 request-review로 바꾸거나, 그것을 허용하는 모드로 바꾼다: %{others}"
 antigravity.settings_unreadable:
-  en: "nothing was sent: porchr could not read %{path} to see whether it loosens the permission mode (%{error})"
-  ko: "질문을 보내지 않았다: 권한 모드를 느슨하게 하는 설정인지 보려는데 %{path}를 읽지 못했다 (%{error})"
+  en: "porchr could not read %{path} to see whether it loosens the permission mode (%{error})"
+  ko: "권한 모드를 느슨하게 하는 설정인지 보려는데 %{path}를 읽지 못했다 (%{error})"
 
 # ── grok.rs ──
 grok.choice_manual:
@@ -132,8 +138,8 @@ grok.bypass_warning_source:
   en: "Grok 1.0.116 settings and documentation"
   ko: "Grok 1.0.116 설정 화면과 문서"
 grok.loosened:
-  en: "nothing was sent: Grok also follows Claude Code's settings, and %{path} sets defaultMode to %{found}, so Grok would use some tools without asking or checking even in %{mode}. Run /import-claude in a grok terminal so that Grok stops reading that setting, or pick a mode that allows it: %{others}"
-  ko: "질문을 보내지 않았다: Grok은 Claude Code의 설정도 따르는데 %{path}의 defaultMode가 %{found}라, 고른 모드 %{mode}에서도 묻거나 따지지 않고 도구를 쓴다. 터미널의 grok에서 /import-claude를 하면 Grok이 그 설정을 읽지 않는다. 아니면 그것을 허용하는 모드로 바꾼다: %{others}"
+  en: "Grok also follows Claude Code's settings, and %{path} sets defaultMode to %{found}, so Grok would use some tools without asking or checking even in %{mode}. Run /import-claude in a grok terminal so that Grok stops reading that setting, or pick a mode that allows it: %{others}"
+  ko: "Grok은 Claude Code의 설정도 따르는데 %{path}의 defaultMode가 %{found}라, 고른 모드 %{mode}에서도 묻거나 따지지 않고 도구를 쓴다. 터미널의 grok에서 /import-claude를 하면 Grok이 그 설정을 읽지 않는다. 아니면 그것을 허용하는 모드로 바꾼다: %{others}"
 
 acp.stdout_read_error:
   en: "error reading agent output: %{error}"

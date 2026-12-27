@@ -216,11 +216,12 @@ Google의 [Antigravity CLI](https://antigravity.google/docs/cli/)(`agy`)의 세�
 - **로그인:** `porchr login --agent antigravity`가 `agy login`을 이 터미널에 띄운다. 자격 증명은 porchr가 다루지 않는다
 - **권한 모드:** manual(Antigravity의 `default`), `accept-edits`, `auto`, `plan`, bypass. 처음 실행 답(manual·auto·bypass)은 에이전트마다 따로이고, 그 에이전트의 세션을 처음 열 때 묻는다 (`porchr setup --agent antigravity`)
   - Antigravity 자기 설정 `agentMode`는 여기에 쓰이지 않는다. `~/.gemini/antigravity-cli/settings.json`의 `allow`·`ask`·`deny` 규칙은 그대로 통한다
-  - **그 파일의 `toolPermission`은 고른 모드를 이기고**, 그래도 Antigravity는 고른 모드라고 알린다. `always-proceed`면 어느 모드에서도 묻지 않는다. `proceed-in-sandbox`이고 터미널 샌드박스를 켰으면 `auto`가 아닌 모드에서도 명령을 묻지 않고 돌린다 (`auto`는 원래 그렇다). porchr가 막을 길이 없어서 그때는 글을 보내지 않고 알린다: 터미널의 agy에서 `/config`의 Tool Permission을 `request-review`로 바꾸거나, 그것을 허용하는 모드를 고른다. porchr는 그 파일을 읽기만 한다
+  - **그 파일의 `toolPermission`은 고른 모드를 이기고**, 그래도 Antigravity는 고른 모드라고 알린다. `always-proceed`면 어느 모드에서도 묻지 않는다. `proceed-in-sandbox`이고 터미널 샌드박스를 켰으면 `auto`가 아닌 모드에서도 명령을 묻지 않고 돌린다 (`auto`는 원래 그렇다). porchr가 막을 길이 없어서 그때는 글을 보내지 않고 알린다: 터미널의 agy에서 `/config`의 Tool Permission을 `request-review`로 바꾸거나, 그것을 허용하는 모드를 고른다. porchr는 그 파일을 읽기만 한다. 도는 agy는 띄울 때의 설정 그대로다: 설정을 고친 뒤 이미 도는 세션의 모드를 바꾸려면 에이전트 프로세스를 먼저 닫는다 (`porchr close <세션>`)
+  - 모드를 고르지 않은 세션(처음 실행 창을 Esc로 닫았다)은 agy 자기 설정대로 돈다. `toolPermission` 때문에 묻지 않게 되면 머리줄은 manual 대신 그 값(`always-proceed`)을 보인다
   - 턴 사이에는 모드를 바꿀 수 있다. 턴이 도는 동안에는 porchr가 거절한다: Antigravity는 바꾸기를 받아들이지만 도는 턴은 끝까지 앞 모드로 돈다. 바로 바꿔야 하면 턴을 먼저 멈춘다. 턴이 띄운 뒤에서 도는 일이 남은 동안에는 턴도 끝나지 않는다
   - bypass는 agy를 띄울 때 넘기는 `--dangerously-skip-permissions`다. 이 모드로 가거나 나올 때는 porchr가 쉬는 프로세스를 닫고, 다음 글이 같은 대화를 잇는다
   - `auto`에는 Antigravity의 터미널 샌드박스와 개인 계정이 필요하다. agy가 내놓지 않는 곳이면 글을 보내지 않고 알린다
-- **porchr가 agy에 더하는 것:** 인자 `acp`(bypass면 위의 인자도), ACP로 거는 고른 모델·effort·권한 모드, claude에 주는 것과 같은 porchr MCP 서버와 안내 글. 묻지 않는 porchr 도구(`session_list`, `session_read` …)를 넘길 인자가 agy에 없어서, 그 요청에는 porchr가 스스로 "이번만 허용"으로 답한다. 인자와 MCP 서버는 `agent_launch` 이벤트에(`porchr events <세션>`), 요청과 답은 원본에 남는다
+- **porchr가 agy에 더하는 것:** 인자 `acp`(bypass면 위의 인자도), ACP로 거는 고른 모델·effort·권한 모드, claude에 주는 것과 같은 porchr MCP 서버와 안내 글. 묻지 않는 porchr 도구(`session_list`, `session_read` …)를 넘길 인자가 agy에 없어서, 그 요청에는 porchr가 스스로 "이번만 허용"으로 답한다. 설정 파일의 `toolPermission`이 `strict`이거나 MCP 도구의 `ask` 규칙(`mcp(…)`)이 있으면 답하지 않고 사용자에게 묻는다. 인자와 MCP 서버는 `agent_launch` 이벤트에(`porchr events <세션>`), 요청과 답은 원본에 남는다
 - **에이전트가 질문하면** Antigravity는 글로 묻고 턴을 끝낸다. 다음 글로 답한다
 - **거절하며 쓴 말**은 Grok처럼 그 턴이 끝난 뒤 다음 글로 간다
 - **사용량:** `/usage`가 모델 호출 없이 남은 한도를 보인다. 머리줄에는 나오지 않는다

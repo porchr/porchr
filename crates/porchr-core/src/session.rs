@@ -1135,13 +1135,19 @@ impl Session {
         true
     }
 
-    /// 사용자가 고른 권한 모드로 정한다 (띄울 때만 모드를 정하는 에이전트: 다음에 띄울 때 넘긴다). `mode`: 띄울 때 넘길 이름, `canonical`: 그
-    /// CLI의 이름 (머리줄이 바로 바뀌게 이벤트로도 낸다)
+    /// 사용자가 고른 권한 모드 (띄울 때만 모드를 정하는 에이전트: 다음에 띄울 때 넘긴다). `mode`: 띄울 때 넘길 이름, `canonical`: 그 CLI의 이름
+    /// (머리줄이 바로 바뀌게 이벤트로도 낸다). 띄운 적이 없으면 세션에 정한다. 띄운 적이 있으면 도는 세션 안에서 바꾼 것과 같다
+    /// ([`Self::changed_permission_mode`]): 정한 모드는 그대로 두어 흐름의 다음 단계가 이 단계에서 고른 bypass를 잇지 않는다. 닫는 프로세스가 늦게
+    /// 알리는 앞 모드가 이것을 덮지 않게 한다 (`chosen_mode`)
     pub fn choose_permission_mode(&self, mode: &str, canonical: &str) {
         {
             let mut g = self.inner.lock().unwrap();
-            g.meta.permission_mode = Some(mode.to_string());
-            g.meta.permission_origin = Some(porchr_proto::ValueOrigin::Session);
+            if !g.meta.started {
+                g.meta.permission_mode = Some(mode.to_string());
+                g.meta.permission_origin = Some(porchr_proto::ValueOrigin::Session);
+            } else if g.meta.permission_mode.is_none() {
+                g.meta.agent_permission_changed = true;
+            }
             g.chosen_mode = Some(canonical.to_string());
         }
         self.emit(EventBody::SessionState(SessionStatePatch { permission_mode: Some(canonical.to_string()), ..Default::default() }));

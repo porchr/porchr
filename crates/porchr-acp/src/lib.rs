@@ -35,6 +35,7 @@ use porchr_core::child::{self, ChildEnv, LoginCommand};
 use porchr_proto::rpc::PromptImage;
 use porchr_proto::{AgentLaunch, AgentModel, BackgroundTask, EventBody, LaunchArgs, LaunchMcpServer, PermissionChoice, PermissionOption, TurnEnded, TurnTokens, UsageUpdate};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -95,15 +96,17 @@ pub trait Flavor: Send + Sync + 'static {
         vec![]
     }
 
-    /// 이 권한 모드(porchr의 이름)를 지킬 수 있나. 사용자의 그 CLI 설정 때문에 고른 모드보다 느슨하게 돌 줄 미리 알면 그 까닭: 띄우지 않고, 도는
-    /// 세션도 그 모드로 바꾸지 않는다
-    fn check_mode(&self, mode: &str, cwd: &Path, env: &ChildEnv) -> Result<()> {
+    /// 이 권한 모드(porchr의 이름)를 지킬 수 있나. 사용자의 그 CLI 설정 때문에 고른 모드보다 느슨하게 돌 줄 미리 알면 그 까닭: 띄우지 않고, 그렇게
+    /// 띄운 프로세스는 뒤에도 그 모드로 바꾸지 않는다 (도는 프로세스는 띄울 때 읽은 설정 그대로다)
+    fn check_mode(&self, mode: &str, cwd: &Path, env: &ChildEnv) -> Result<(), Loose> {
         let _ = (mode, cwd, env);
         Ok(())
     }
 
-    /// [`Self::mcp_tool`]로 묻지 않는 도구의 요청에 답하나 (띄운 기록에 그 도구들을 적는다)
-    fn answers_allowed_tools(&self) -> bool {
+    /// [`Self::mcp_tool`]로 묻지 않는 도구의 요청에 답하나 (띄운 기록에 그 도구들을 적는다). 사용자가 그 CLI 설정에서 MCP 도구를 묻게 했으면
+    /// 답하지 않는다
+    fn answers_allowed_tools(&self, env: &ChildEnv) -> bool {
+        let _ = env;
         false
     }
 
@@ -242,6 +245,15 @@ pub trait Flavor: Send + Sync + 'static {
     }
 }
 
+/// 고른 권한 모드를 지키지 못한다 ([`Flavor::check_mode`])
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loose {
+    /// 까닭과 할 일
+    pub why: String,
+    /// 실제로 돌게 되는 모드: 사용자의 설정이 정한 이름. 모드를 고르지 않은 세션은 에이전트가 알리는 모드 대신 이것을 보인다. 모르면 없다
+    pub instead: Option<&'static str>,
+}
+
 /// 짧게 돌고 끝나는 확인 명령 ([`Flavor::commands`])
 #[derive(Default)]
 pub struct CheckCommands {
@@ -276,8 +288,8 @@ impl AcpAdapter {
     }
 
     /// `agent_launch` 이벤트
-    fn launch_record(&self, spec: &SpawnSpec, args: Vec<LaunchArgs>, env: &ChildEnv, set: &[(&str, &str)]) -> AgentLaunch {
-        let allows = args.iter().any(|g| g.group == "allowed_tools") || self.flavor.answers_allowed_tools();
+    fn launch_record(&self, spec: &SpawnSpec, args: Vec<LaunchArgs>, env: &ChildEnv, set: &[(&str, &str)], answers: bool) -> AgentLaunch {
+        let allows = args.iter().any(|g| g.group == "allowed_tools") || answers;
         let server = |m: &porchr_core::adapter::McpServerSpec| LaunchMcpServer {
             name: m.name.clone(),
             command: m.command.to_string_lossy().into_owned(),
@@ -378,9 +390,12 @@ impl AgentAdapter for AcpAdapter {
         // 코어는 만들 때 거절한다 (`can_fork`)
         anyhow::ensure!(spec.fork_from.is_none(), t!("acp.no_fork", agent = self.display_name()).into_owned());
         let (args, env, bin) = (self.flavor.args(&spec), self.child_env(&spec.pass_env), self.flavor.bin());
-        if let Some(mode) = &spec.permission_mode {
-            self.flavor.check_mode(mode, &spec.cwd, &env)?;
+        // 띄우기 바로 전의 설정으로 모드마다 본다: 이 프로세스는 끝까지 그 설정으로 돈다
+        let loose: HashMap<String, Loose> = self.ours.iter().filter_map(|m| Some((m.to_string(), self.flavor.check_mode(m, &spec.cwd, &env).err()?))).collect();
+        if let Some(l) = spec.permission_mode.as_ref().and_then(|m| loose.get(m)) {
+            anyhow::bail!(t!("acp.nothing_sent", why = l.why).into_owned());
         }
+        let answers = self.flavor.answers_allowed_tools(&env);
         let set = self.flavor.env_set(&spec);
         let mut child = tokio::process::Command::new(&bin)
             .args(args.iter().flat_map(|g| g.args.iter()))
@@ -398,7 +413,7 @@ impl AgentAdapter for AcpAdapter {
             .with_context(|| t!("acp.spawn_failed", bin = bin).into_owned())?;
         let pid = child.id();
         // 읽기를 시작하기 전에 남겨서 에이전트의 첫 출력보다 앞에 온다
-        sink.event(EventBody::AgentLaunch(self.launch_record(&spec, args, &env, &set)));
+        sink.event(EventBody::AgentLaunch(self.launch_record(&spec, args, &env, &set, answers)));
         let no_pipe = |name: &str| t!("acp.no_pipe", name = name).into_owned();
         let stdin = child.stdin.take().with_context(|| no_pipe("stdin"))?;
         let stdout = child.stdout.take().with_context(|| no_pipe("stdout"))?;
@@ -412,8 +427,10 @@ impl AgentAdapter for AcpAdapter {
         let (tx, commands) = mpsc::unbounded_channel();
         let kill = Arc::new(Notify::new());
         // `initialize`를 바로 보낸다. 대화가 열릴 때까지 온 명령은 연결이 받아 둔다
-        let (flavor, cwd) = (self.flavor.clone(), spec.cwd.clone());
-        let open = Open { check_mode: Box::new(move |mode| flavor.check_mode(mode, &cwd, &env)), ..Open::of(&spec) };
+        let mut open = Open { loose_modes: loose, ..Open::of(&spec) };
+        if !answers {
+            open.allowed_tools.clear();
+        }
         let conn = Conn::new(self.flavor.clone(), open, out, sink.clone());
         tokio::spawn(run(child, stdout, conn, commands, kill.clone(), stderr_done, sink));
         Ok(Box::new(AcpProcess { agent: self.display_name(), tx: Mutex::new(Some(tx)), kill }))

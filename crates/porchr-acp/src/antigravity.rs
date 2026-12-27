@@ -9,14 +9,15 @@
 //!   읽지 않는다 (`agy`가 읽지 않는 것을 봤다)
 //! - 턴 도중에 바꾸면 바뀌었다고 답하지만 그 턴은 앞 모드로 끝까지 돈다 (auto에서 `default`로 바꾼 뒤에도 묻지 않고 명령을 돌렸다): 턴이 도는
 //!   동안에는 바꾸지 않는다
+//! - 설정은 띄울 때 읽은 것으로 끝까지 돈다 (대화를 연 뒤 `always-proceed`로 고쳐도 물었다): 도는 프로세스의 모드를 바꿀 때도 띄울 때의
+//!   설정으로 본다
 //! - 허용·거절 규칙(`permissions`)은 사용자가 정한 것이라 그대로 통한다
 //!
 //! 그 밖: 토큰은 `session/prompt` 답의 표준 `usage`에 오는데 세션의 합이 아니라 그 턴의 몫이다. 하위 에이전트의 권한 요청은 이 대화의 것으로
 //! 온다. 뒤에서 도는 일이 남으면 끝날 때까지 턴이 이어진다. 질문 도구는 글로 묻고 턴을 끝낸다. porchr의 MCP 도구는 늘 `call_mcp_tool`로 부르고,
 //! 묻지 않을 도구를 넘길 길이 없어 연결이 답한다 ([`Flavor::mcp_tool`])
 
-use crate::{CheckCommands, Flavor};
-use anyhow::Result;
+use crate::{CheckCommands, Flavor, Loose};
 use porchr_core::adapter::SpawnSpec;
 use porchr_core::child::ChildEnv;
 use porchr_proto::{AgentModel, AgentWarning, LaunchArgs, ModelTokens, PermissionChoice, TurnTokens};
@@ -79,23 +80,27 @@ impl Flavor for Antigravity {
         mode != "plan"
     }
 
-    fn check_mode(&self, mode: &str, _: &Path, env: &ChildEnv) -> Result<()> {
-        let Some(home) = env.vars.iter().find(|(k, _)| k == "HOME").map(|(_, v)| PathBuf::from(v)) else { return Ok(()) };
-        let path = home.join(".gemini/antigravity-cli/settings.json");
-        let settings = match std::fs::read(&path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+    fn check_mode(&self, mode: &str, _: &Path, env: &ChildEnv) -> Result<(), Loose> {
+        let (path, settings) = match settings(env) {
+            Ok(Some(s)) => s,
+            Ok(None) => return Ok(()),
             // 읽지 못하면 느슨한지 모른다
-            Err(e) => anyhow::bail!(t!("antigravity.settings_unreadable", path = path.display(), error = e).into_owned()),
+            Err((path, e)) => return Err(Loose { why: t!("antigravity.settings_unreadable", path = path.display(), error = e).into_owned(), instead: None }),
         };
         match loosened(mode, &settings) {
-            Some((found, others)) => anyhow::bail!(t!("antigravity.loosened", path = path.display(), found = found, mode = mode, others = others).into_owned()),
+            Some((found, others)) => {
+                let why = t!("antigravity.loosened", path = path.display(), found = found, mode = mode, others = others).into_owned();
+                Err(Loose { why, instead: Some(found) })
+            }
             None => Ok(()),
         }
     }
 
-    fn answers_allowed_tools(&self) -> bool {
-        true
+    fn answers_allowed_tools(&self, env: &ChildEnv) -> bool {
+        match settings(env) {
+            Ok(s) => !s.is_some_and(|(_, s)| wants_mcp_asked(&s)),
+            Err(_) => false,
+        }
     }
 
     fn mcp_tool<'a>(&self, tool_call: &'a Value) -> Option<(&'a str, &'a str)> {
@@ -166,14 +171,34 @@ impl Flavor for Antigravity {
     }
 }
 
-/// 이 모드보다 느슨하게 돌게 하는 사용자 설정의 `toolPermission` 값과, 그 값을 두고도 고를 수 있는 모드. 읽지 못하는 모양이면 `agy`도 그 값을
-/// 쓰지 못한다
-fn loosened(mode: &str, settings: &[u8]) -> Option<(&'static str, &'static str)> {
-    let v: Value = serde_json::from_slice(settings.strip_prefix(b"\xef\xbb\xbf").unwrap_or(settings)).ok()?;
-    match v["toolPermission"].as_str()? {
+/// 사용자의 그 CLI 설정 파일: 자리와 내용. 파일이 없으면 None
+fn settings(env: &ChildEnv) -> Result<Option<(PathBuf, Value)>, (PathBuf, std::io::Error)> {
+    let Some(home) = env.vars.iter().find(|(k, _)| k == "HOME").map(|(_, v)| PathBuf::from(v)) else { return Ok(None) };
+    let path = home.join(".gemini/antigravity-cli/settings.json");
+    match std::fs::read(&path) {
+        Ok(b) => Ok(Some((path, parsed(&b)))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err((path, e)),
+    }
+}
+
+/// 읽지 못하는 모양이면 `agy`도 그 값을 쓰지 못한다: 아무것도 정하지 않은 것
+fn parsed(settings: &[u8]) -> Value {
+    serde_json::from_slice(settings.strip_prefix(b"\xef\xbb\xbf").unwrap_or(settings)).unwrap_or_default()
+}
+
+/// 사용자가 MCP 도구를 묻게 했나: 늘 묻는 `strict`, MCP 도구의 ask 규칙. `agy`의 요청에는 왜 묻는지가 없어 설정으로 본다
+fn wants_mcp_asked(settings: &Value) -> bool {
+    let ask = settings["permissions"]["ask"].as_array();
+    settings["toolPermission"] == "strict" || ask.is_some_and(|rules| rules.iter().any(|r| r.as_str().is_some_and(|r| r.trim_start().starts_with("mcp("))))
+}
+
+/// 이 모드보다 느슨하게 돌게 하는 사용자 설정의 `toolPermission` 값과, 그 값을 두고도 고를 수 있는 모드
+fn loosened(mode: &str, settings: &Value) -> Option<(&'static str, &'static str)> {
+    match settings["toolPermission"].as_str()? {
         "always-proceed" if mode != BYPASS => Some(("always-proceed", "bypassPermissions")),
         // auto는 원래 샌드박스 안의 명령을 묻지 않는다
-        "proceed-in-sandbox" if v["enableTerminalSandbox"] == true && !["auto", BYPASS].contains(&mode) => Some(("proceed-in-sandbox", "auto, bypassPermissions")),
+        "proceed-in-sandbox" if settings["enableTerminalSandbox"] == true && !["auto", BYPASS].contains(&mode) => Some(("proceed-in-sandbox", "auto, bypassPermissions")),
         _ => None,
     }
 }
@@ -230,13 +255,16 @@ mod tests {
     #[test]
     fn settings_that_win_over_the_mode() {
         let modes: Vec<&str> = Antigravity::from_env().permission_modes().iter().map(|(ours, _)| *ours).collect();
-        let hit = |s: &str| modes.iter().filter(|m| loosened(m, s.as_bytes()).is_some()).copied().collect::<Vec<_>>();
+        let hit = |s: &str| modes.iter().filter(|m| loosened(m, &parsed(s.as_bytes())).is_some()).copied().collect::<Vec<_>>();
         assert_eq!(hit(r#"{"toolPermission":"always-proceed"}"#), ["manual", "accept-edits", "auto", "plan"]);
         assert_eq!(hit("\u{feff}{\"toolPermission\":\"always-proceed\"}"), ["manual", "accept-edits", "auto", "plan"], "BOM이 있어도 agy는 읽는다");
         assert_eq!(hit(r#"{"toolPermission":"proceed-in-sandbox","enableTerminalSandbox":true}"#), ["manual", "accept-edits", "plan"]);
         for fine in [r#"{"toolPermission":"proceed-in-sandbox"}"#, r#"{"toolPermission":"strict"}"#, r#"{"toolPermission":"request-review","agentMode":"auto"}"#, "{}", "", "{깨짐"] {
             assert!(hit(fine).is_empty(), "{fine}");
         }
+        let asked = |s: &str| wants_mcp_asked(&parsed(s.as_bytes()));
+        assert!(asked(r#"{"toolPermission":"strict"}"#) && asked(r#"{"permissions":{"ask":["command(rm)","mcp(porchr/*)"]}}"#));
+        assert!(!asked(r#"{"permissions":{"ask":["command(rm)"],"deny":["mcp(x/*)"]}}"#) && !asked("{}"));
     }
 
     #[test]

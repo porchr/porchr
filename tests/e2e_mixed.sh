@@ -168,6 +168,18 @@ wait_state "$T" idle || fail "셋째 단계의 턴"
 T="$(flow_sessions | cut -d" " -f4)"; [ "$(meta "$T" agent permissionMode)" = "claude:auto" ] || fail "되돌아온 Claude는 앞 단계(auto)보다 느슨하지 않다: $(meta "$T" agent permissionMode)"
 "$BIN" handoff "$T" "x" --next-agent nope > "$TMP/na.txt" 2>&1 && fail "모르는 에이전트"
 grep -q "claude, grok" "$TMP/na.txt" || fail "고를 수 있는 에이전트: $(cat "$TMP/na.txt")"
+# 단계 안에서 고른 bypass는 그 단계의 것이다: 다시 띄워서 바꾸는 에이전트도 다음 단계는 그 단계에 정한 모드로 (같은 에이전트로도, 다른 에이전트로도)
+for AG in grok antigravity; do
+  M="$(main "own-$AG" "$AG" --permission-mode manual)"; ask "$M" "say 하나" > /dev/null
+  "$BIN" mode "$M" bypassPermissions > /dev/null || fail "$AG: bypass로"; ask "$M" "tool" | grep -c "했다" > /dev/null || fail "$AG: 고른 bypass로 돈다"
+  [ "$(meta "$M" permissionMode agentPermissionMode)" = "manual:bypassPermissions" ] || fail "$AG: 정한 모드는 그대로: $(meta "$M" permissionMode agentPermissionMode)"
+  "$BIN" handoff "$M" "say 둘째" > /dev/null; wait_for '[ "$(flow_sessions | wc -w)" -eq 2 ]' || fail "$AG: 다음 단계"
+  N="$(flow_sessions | cut -d" " -f2)"; wait_state "$N" idle || fail "$AG: 다음 단계의 턴"
+  [ "$(meta "$N" agent permissionMode)" = "$AG:manual" ] || fail "$AG: 단계 안에서 고른 bypass를 이었다: $(meta "$N" agent permissionMode)"
+  "$BIN" mode "$N" bypassPermissions > /dev/null; ask "$N" "say 셋" > /dev/null
+  "$BIN" handoff "$N" "셋째" --next-agent claude > /dev/null; wait_for '[ "$(flow_sessions | wc -w)" -eq 3 ]' || fail "$AG: Claude 단계"
+  T="$(flow_sessions | cut -d" " -f3)"; [ "$(meta "$T" agent permissionMode)" = "claude:manual" ] || fail "$AG: Claude 단계: $(meta "$T" agent permissionMode)"
+done
 pass "흐름의 다음 단계를 다른 에이전트로"
 
 # ── 섞어 띄울 때의 제한은 한 단계 뒤에 풀리지 않는다: 설정 파일이 Grok의 흐름 단계·sub에 bypass를 줘도, manual인 Claude에서 이어진 Grok은

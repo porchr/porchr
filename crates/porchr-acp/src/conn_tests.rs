@@ -55,7 +55,7 @@ fn open() -> Open {
         permission_mode: None,
         model: None,
         effort: None,
-        check_mode: Box::new(|_| Ok(())),
+        loose_modes: HashMap::new(),
         allowed_tools: vec![],
         request_prefix: "L1".into(),
     }
@@ -960,14 +960,14 @@ fn a_running_turn_keeps_its_mode() {
     assert_eq!((t.sets_mode().as_str(), t.shown_mode().as_deref()), ("default", Some("default")));
 }
 
-/// 사용자의 그 CLI 설정 때문에 지키지 못할 모드: 도는 세션을 그 모드로 바꾸지 않고, 모드를 고르지 않은 세션은 묻는 모드라고 알리지 않는다
+/// 사용자의 그 CLI 설정 때문에 지키지 못할 모드: 도는 세션을 그 모드로 바꾸지 않고, 모드를 고르지 않은 세션은 실제로 도는 모드를 알린다
 #[test]
 fn a_mode_the_settings_loosen_is_not_claimed() {
-    let loose = |mode: &str| if mode == "auto" { Ok(()) } else { Err(anyhow::anyhow!("설정이 느슨하다")) };
-    let mut t = T::agy(Open { check_mode: Box::new(loose), ..open() });
-    assert_eq!(t.shown_mode(), None);
+    let loose = Loose { why: "설정이 느슨하다".into(), instead: Some("proceed-in-sandbox") };
+    let mut t = T::agy(Open { loose_modes: ["manual", "plan"].map(|m| (m.to_string(), loose.clone())).into(), ..open() });
+    assert_eq!(t.shown_mode().as_deref(), Some("proceed-in-sandbox"), "앞 프로세스의 manual이 남지 않게 실제로 도는 모드를 알린다");
     let mut rx = t.control(ControlRequest::SetPermissionMode { mode: "manual".into() });
-    assert!(matches!(rx.try_recv(), Ok(Err(ControlError::Refused { message, .. })) if message == "설정이 느슨하다") && t.sent().is_none());
+    assert!(matches!(rx.try_recv(), Ok(Err(ControlError::Refused { message, .. })) if message.starts_with("설정이 느슨하다")) && t.sent().is_none());
     let _rx = t.control(ControlRequest::SetPermissionMode { mode: "auto".into() });
     assert_eq!((t.sets_mode().as_str(), t.shown_mode().as_deref()), ("auto", Some("auto")), "지킬 수 있는 모드로 바꾸면 알린다");
 }

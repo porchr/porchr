@@ -210,7 +210,7 @@ pub async fn run(paths: &Paths, check: bool) -> Result<()> {
         None => bail!("{}", t!("cli.update.bad_version", version = new.version)),
         // 설치 스크립트는 porchr부터 바꾸고 깐 것 목록을 맨 끝에 쓴다: 목록의 판이 다르면 지난번이 도중에 멈춘 것이다 (porchr-ui나 플러그인이
         // 옛 판으로 남았다). 이미 최신이라고 하지 않고 다시 깐다
-        Some(Ordering::Equal) if matches!(&how, Method::Script { recorded: Some(r), .. } if r != have) => {
+        Some(Ordering::Equal) if matches!(&how, Method::Script { recorded: Some(r), .. } if compare(r, have) != Some(Ordering::Equal)) => {
             println!("{}", t!("cli.update.unfinished"));
             if check {
                 println!("{}", t!("cli.update.available"));

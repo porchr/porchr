@@ -12,7 +12,7 @@
 #   깐 것의 목록 ~/.local/share/porchr/install.toml (--uninstall은 여기 적힌 것만 지운다)
 # 업그레이드는 다시 돌리면 된다 (`porchr update`가 이 스크립트를 --version·PORCHR_BIN_DIR·PORCHR_DATA_DIR로 돌린다). 돌고 있는 코어는 건드리지 않는다 (끄면 도는 턴이 끊긴다). 새 코어는 사용자가 porchr stop 한 뒤부터
 # 건드리지 않는 것: 셸 설정 파일, ~/.config, 기록 (사용자의 설정·기록은 고쳐 쓰지 않는다), 링크, 이 스크립트가 깔지 않은 플러그인 폴더와 .git이 있는 폴더.
-# claude(Claude Code)는 깔지 않는다 (사용자와 에이전트 회사 사이에 끼지 않는다)
+# 에이전트 CLI(Claude Code·Grok·Antigravity)는 깔지 않는다 (사용자와 에이전트 회사 사이에 끼지 않는다)
 #
 # 환경 변수: PORCHR_RELEASE_URL (릴리스 자산이 있는 주소, file:// 도 된다), PORCHR_BIN_DIR (기본 ~/.local/bin),
 #   PORCHR_DATA_DIR·XDG_DATA_HOME (porchr-ui와 같다), PORCHR_GIT_URL (--from-source가 받는 곳, 기본 https://github.com/porchr)
@@ -56,7 +56,7 @@ porchr 설치 스크립트: porchr, porchr-ui, porchr-nvim, porchr-code를 서�
 
 깔리는 곳: ~/.local/bin/{porchr,porchr-ui}, ~/.local/share/porchr/plugins/{porchr-nvim,porchr-code}/
 다시 돌리면 업그레이드다. 돌고 있는 코어는 건드리지 않는다 (도는 턴이 없을 때 porchr stop).
-셸 설정 파일, ~/.config, 기록은 건드리지 않고 claude(Claude Code)는 깔지 않는다.
+셸 설정 파일, ~/.config, 기록은 건드리지 않고 에이전트 CLI(Claude Code·Grok·Antigravity)는 깔지 않는다.
 설치 스크립트의 글은 설정 파일(~/.config/porchr/config.toml) 맨 위 lang을 따른다.
 EOF
     return 0
@@ -71,7 +71,7 @@ porchr installer: installs porchr, porchr-ui, porchr-nvim and porchr-code at mat
 
 Installs to: ~/.local/bin/{porchr,porchr-ui}, ~/.local/share/porchr/plugins/{porchr-nvim,porchr-code}/
 Run it again to upgrade. A running core is left alone (run porchr stop when no turn is running).
-Doesn't touch shell config files, ~/.config or history, and doesn't install claude (Claude Code).
+Doesn't touch shell config files, ~/.config or history, and doesn't install an agent CLI (Claude Code, Grok, Antigravity).
 Messages follow lang at the top of the settings file (~/.config/porchr/config.toml): lang = "ko" for Korean.
 EOF
 }
@@ -171,6 +171,8 @@ read_release() {
   NV=$(toml_get "$TMP/release.toml" porchr_nvim)
   CV=$(toml_get "$TMP/release.toml" porchr_code)
   CLAUDE_CODE=$(toml_get "$TMP/release.toml" claude_code)
+  GROK=$(toml_get "$TMP/release.toml" grok)
+  ANTIGRAVITY=$(toml_get "$TMP/release.toml" antigravity)
   [ -n "$PV" ] && [ -n "$UV" ] && [ -n "$NV" ] && [ -n "$CV" ] || die "$(m "릴리스 목록(release.toml)을 읽지 못했다" "Couldn't read the release list (release.toml)"): $BASE"
   [ -z "$VERSION" ] || [ "$VERSION" = "$PV" ] || die "$(m "$BASE 는 porchr $PV 릴리스다" "$BASE is the porchr $PV release") (--version $VERSION)"
   # latest로 판을 알았으면 나머지는 그 판 주소로 받는다 (받는 사이에 새 릴리스가 나와도 섞이지 않게)
@@ -249,7 +251,7 @@ build_source() {
   UV=$("$STAGE/bin/porchr-ui" --version | sed 's/^porchr-ui //')
   NV=$(toml_get "$STAGE/plugins/porchr-nvim/porchr-plugin.toml" version)
   CV=$(toml_get "$STAGE/plugins/porchr-code/porchr-bundle.toml" version)
-  CLAUDE_CODE=""
+  CLAUDE_CODE="" GROK="" ANTIGRAVITY=""
   FROM=source:$SRC
 }
 
@@ -324,7 +326,7 @@ EOF
 
   say "$(m 깔았다 Installed): porchr $PV, porchr-ui $UV, porchr-nvim $NV, porchr-code $CV"
   say "  $(show "$BIN_DIR")/porchr, $(show "$BIN_DIR")/porchr-ui, $(show "$PLUGINS_DIR")/porchr-nvim/, $(show "$PLUGINS_DIR")/porchr-code/"
-  [ -z "$CLAUDE_CODE" ] || say "  $(m "시험한 Claude Code" "Tested with Claude Code"): $CLAUDE_CODE"
+  [ -z "$CLAUDE_CODE" ] || say "  $(m "시험한 에이전트" "Tested with"): Claude Code $CLAUDE_CODE${GROK:+, Grok $GROK}${ANTIGRAVITY:+, Antigravity CLI $ANTIGRAVITY}"
 
   if [ "$CORE_RUNNING" = 1 ]; then
     if [ "$CORE_VERSION" != "$PV" ] || [ "$MODE" = source ]; then
@@ -349,8 +351,17 @@ EOF
       "Note: the porchr found first on PATH is $(show "$found") (the one just installed is $(show "$BIN_DIR")/porchr)")"
   fi
   if ! has claude; then
-    say "$(m "claude(Claude Code)가 없다. porchr는 깔린 Claude Code를 쓴다: https://claude.com/claude-code 에서 깔고 로그인한다" \
-      "claude (Claude Code) not found. porchr uses an installed Claude Code: install it from https://claude.com/claude-code and log in")"
+    # 새 세션의 에이전트는 설정이 없으면 claude다: 다른 것만 있으면 기본을 바꾸는 줄을 알린다
+    other=""
+    if has grok; then other=grok; elif has agy; then other=antigravity; fi
+    if [ -n "$other" ]; then
+      say "$(m "claude(Claude Code)가 없다. 새 세션을 $other(으)로 열려면 설정 파일(~/.config/porchr/config.toml) 맨 위에 이 줄을 둔다:" \
+        "claude (Claude Code) not found. To open new sessions with $other, put this line at the top of the config file (~/.config/porchr/config.toml):")"
+      say "  default_agent = \"$other\""
+    else
+      say "$(m "claude(Claude Code)가 없다. porchr는 깔린 에이전트 CLI를 쓴다. 하나를 깔고 로그인한다: Claude Code(https://claude.com/claude-code), Grok(https://x.ai/cli), Antigravity CLI(https://antigravity.google/docs/cli/)" \
+        "claude (Claude Code) not found. porchr uses an installed agent CLI. Install one and log in: Claude Code (https://claude.com/claude-code), Grok (https://x.ai/cli) or Antigravity CLI (https://antigravity.google/docs/cli/)")"
+    fi
   fi
   say "$(m "시작: porchr ui  (처음 켜면 조작(nvim식·Claude Code식)과 새 세션의 권한 모드를 묻는다)" "Start: porchr ui  (the first time, it asks which controls to use (nvim-like or Claude Code-like) and which permission mode new sessions use)")"
 }

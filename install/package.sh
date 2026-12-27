@@ -17,7 +17,7 @@
 #   porchr-nvim-<v>.tar.gz          porchr-nvim 저장소의 파일 (git이 추적하는 것)
 #   porchr-code-<v>.tar.gz          화면 묶음 porchr-code 저장소의 파일 (git이 추적하는 것)
 #   install.sh                      설치 스크립트 (릴리스 자산 주소로 내려받는다)
-#   release.toml                    이 릴리스의 버전 묶음·프로토콜·플러그인 API·시험한 Claude Code·target (설치 스크립트가 읽는다)
+#   release.toml                    이 릴리스의 버전 묶음·프로토콜·플러그인 API·시험한 에이전트 CLI·target (설치 스크립트가 읽는다)
 #   porchr.rb                       tap(porchr/homebrew-tap)에 넣을 Homebrew formula 하나 (porchr·porchr-ui·porchr-nvim·porchr-code. macOS target 둘이 다 있을 때 완전하다)
 #   SHA256SUMS
 set -euo pipefail
@@ -91,7 +91,7 @@ done
 [ -z "$EXPECT" ] || [ "$EXPECT" = "$PV" ] || die "태그 판 $EXPECT 이 소스의 porchr 판 $PV 와 다르다 (Cargo.toml을 올렸나)"
 if [ -e "$OUT" ] && [ -n "$(ls -A "$OUT")" ]; then die "--out 폴더가 비어 있지 않다: $OUT"; fi
 
-CLAUDE_CODE=""
+CLAUDE_CODE="" GROK="" ANTIGRAVITY=""
 E="$(entry "$PV")"
 if [ -n "$E" ]; then
   for pair in "porchr_ui:$UV" "porchr_nvim:$NV" "porchr_code:$CV" "protocol:$PROTO" "plugin_api:$UAPI"; do
@@ -99,7 +99,7 @@ if [ -n "$E" ]; then
     got="$(field "$k" "$E")"
     [ "$got" = "$want" ] || die "릴리스 목록의 porchr $PV 줄 $k = $got 인데 소스는 $want 다"
   done
-  CLAUDE_CODE="$(field claude_code "$E")"
+  CLAUDE_CODE="$(field claude_code "$E")" GROK="$(field grok "$E")" ANTIGRAVITY="$(field antigravity "$E")"
 elif [[ "$PV" != *-* ]]; then
   die "릴리스 목록($LIST)에 porchr $PV 줄이 없다 (정식 판은 목록에 먼저 적는다)"
 fi
@@ -187,6 +187,8 @@ porchr_code = "$CV"
 protocol = $PROTO
 plugin_api = $UAPI
 claude_code = "$CLAUDE_CODE"
+grok = "$GROK"
+antigravity = "$ANTIGRAVITY"
 targets = [${targets_toml%, }]
 EOF
 

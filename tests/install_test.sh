@@ -1,6 +1,6 @@
 #!/bin/bash
 # 설치 스크립트를 빈 HOME에서 돌려 본다. 내려받기는 file:// 주소의 릴리스 자산으로 한다 (공개 주소는 0.1.0 날에 다시).
-# 확인: 처음 깔기(curl … | sh), 깔린 곳·버전·깐 것 목록, 셸 설정·~/.config·기록을 건드리지 않음, PATH·claude 안내,
+# 확인: 처음 깔기(curl … | sh), 깔린 곳·버전·깐 것 목록, 셸 설정·~/.config·기록을 건드리지 않음, PATH·에이전트 CLI 안내,
 #       업그레이드 때 도는 코어와 도는 턴을 건드리지 않음, 링크는 건드리지 않음, 체크섬, Linux·버전 안내,
 #       도는 코어가 있으면 지우지 않음, 지우기는 깐 것만, --from-source --source-dir, Homebrew formula 하나(porchr.rb), 글 언어(설정 lang),
 #       화면 묶음 porchr-code도 같이 깔고 지움(플러그인 API 판이 porchr-ui와 맞아야 묶는다)
@@ -122,14 +122,17 @@ out_has "porchr-code $CV" || fail "깐 porchr-code 판을 알린다"
 grep -q "^porchr = \"$PV\"" "$RECEIPT" && grep -qF "\"$BIN/porchr-ui\"," "$RECEIPT" && grep -qF "\"$PLUG\"," "$RECEIPT" || fail "깐 것 목록: $(cat "$RECEIPT")"
 out_has "Installed: porchr $PV, porchr-ui $UV" || fail "깐 버전을 알린다"
 out_has 'export PATH="$HOME/.local/bin:$PATH"' || fail "PATH에 없으면 더할 줄을 보여 준다"
-out_has "claude (Claude Code) not found" || fail "claude가 없으면 알린다 (깔지 않는다)"
+out_has "claude (Claude Code) not found. porchr uses an installed agent CLI" && out_has "https://x.ai/cli" && out_has "https://antigravity.google/docs/cli/" || fail "에이전트 CLI가 없으면 셋을 알린다 (깔지 않는다)"
+tested() { sed -n "s/^$1 = \"\(.*\)\"/\1/p" "$DIST/release.toml"; }
+[ -n "$(tested claude_code)" ] && [ -n "$(tested grok)" ] && [ -n "$(tested antigravity)" ] || fail "release.toml에 시험한 에이전트 CLI의 판: $(cat "$DIST/release.toml")"
+out_has "Tested with: Claude Code $(tested claude_code), Grok $(tested grok), Antigravity CLI $(tested antigravity)" || fail "시험한 에이전트 CLI의 판을 알린다"
 out_has "Start: porchr ui" || fail "다음에 할 것"
 out_no_hangul || fail "영어 출력에 한글이 없다 (처음 깔기): $(cat "$TMP/out")"
 [ ! -e "$H/.zshrc" ] && [ ! -e "$H/.bashrc" ] && [ ! -e "$H/.profile" ] || fail "셸 설정 파일을 만들거나 고치면 안 된다"
 [ ! -e "$H/.config" ] || fail "~/.config에 쓰면 안 된다"
 [ ! -e "$H/.local/state" ] || fail "깔기만으로는 기록 폴더가 생기지 않는다"
 [ -z "$(find "$H" -name '.*.new.*' -o -name '.*.old.*')" ] || fail "임시 파일이 남으면 안 된다"
-pass "처음 깔기 (curl … | sh): ~/.local/bin, 기본 플러그인, 깐 것 목록, PATH·claude 안내, 셸 설정·~/.config·기록은 그대로"
+pass "처음 깔기 (curl … | sh): ~/.local/bin, 기본 플러그인, 깐 것 목록, PATH·에이전트 CLI 안내, 셸 설정·~/.config·기록은 그대로"
 
 # --- 깐 그대로 porchr ui: 처음 실행 창이 깔린 조작 플러그인 둘(porchr-nvim, porchr-code.keymap) 중에 고르게 하고,
 # 화면은 깐 화면 묶음이 그린다 (머리줄 왼쪽 끝의 트리 버튼은 porchr-code statusline). 사용자 tmux에는 닿지 않는다 (따로 소켓, 설정 없음)
@@ -184,6 +187,17 @@ XDG_CONFIG_HOME="$TMP/xdg" sh "$DIST/install.sh" --help > "$TMP/out" 2>&1 || fai
 out_has "porchr 설치 스크립트:" || fail "설정 파일 자리는 porchr와 같다 (XDG_CONFIG_HOME/porchr/config.toml)"
 [ ! -e "$H/.config" ] || fail "글 언어를 보려고 ~/.config에 쓰면 안 된다"
 pass "글 언어: 설정 파일이 없으면 영어(로케일 ko여도, 한글 없음), 맨 위 lang = ko면 한국어(도움말·안내·오류), [표] 안의 lang은 아니다, BOM·따옴표 키, 빈 PORCHR_CONFIG, XDG_CONFIG_HOME"
+
+# --- claude가 없고 다른 에이전트 CLI가 있으면 기본 에이전트를 바꾸는 줄을 알린다 (둘 다면 grok)
+mkdir -p "$TMP/otherbin"
+printf '#!/bin/sh\necho fake\n' > "$TMP/otherbin/agy"; chmod +x "$TMP/otherbin/agy"
+PATH="$TMP/otherbin:$BASE_PATH" run || fail "다시 깔기 (agy만)"
+out_has "claude (Claude Code) not found. To open new sessions with antigravity" && out_has 'default_agent = "antigravity"' || fail "agy만 있으면 antigravity"
+cp "$TMP/otherbin/agy" "$TMP/otherbin/grok"
+PATH="$TMP/otherbin:$BASE_PATH" run || fail "다시 깔기 (grok·agy)"
+out_has 'default_agent = "grok"' || fail "grok이 있으면 grok"
+[ ! -e "$H/.config" ] || fail "설정 파일은 쓰지 않는다"
+pass "claude 없이 다른 에이전트 CLI만 있으면 default_agent 줄을 알린다"
 
 # --- PATH에 있고 claude도 있으면 안내가 없다
 printf '#!/bin/sh\necho fake\n' > "$TMP/fakebin/claude"; chmod +x "$TMP/fakebin/claude"

@@ -175,6 +175,12 @@ pub trait Flavor: Send + Sync + 'static {
         false
     }
 
+    /// porchr가 보내지 않은 요청의 답 가운데, 에이전트가 제 안에서 청한 일의 것이 새어 나온 것 (보일 것이 없다). 오류면 묻지 않고 보인다
+    fn is_own_answer(&self, id: &Value) -> bool {
+        let _ = id;
+        false
+    }
+
     /// `initialize` 답에서 CLI 판
     fn agent_version(&self, initialize: &Value) -> Option<String> {
         initialize["agentInfo"]["version"].as_str().map(String::from)

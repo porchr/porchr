@@ -225,6 +225,11 @@ impl Flavor for Grok {
         method == "_x.ai/session_notification" && UPDATES.contains(&kind) && (kind != "hook_execution" || hooks_ok())
     }
 
+    /// 스킬을 다시 읽은 답 (`{"result": {"reloaded": 1}}`)이 표준 출력으로 온다
+    fn is_own_answer(&self, id: &Value) -> bool {
+        id == "skills-reload"
+    }
+
     fn agent_version(&self, initialize: &Value) -> Option<String> {
         initialize["_meta"]["agentVersion"].as_str().map(String::from)
     }

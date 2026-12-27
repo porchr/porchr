@@ -499,6 +499,7 @@ impl Conn {
             (Some(method), None) => self.notification(method, &v),
             (None, Some(id)) => match id.as_u64().and_then(|id| self.calls.remove(&id)) {
                 Some(call) => self.answer(call, &v),
+                None if v.get("error").is_none() && self.flavor.is_own_answer(id) => {}
                 None => self.output(AgentOutputKind::Unlisted, "response", None, v, None),
             },
             (None, None) => self.output(AgentOutputKind::Unlisted, "message", None, v, None),

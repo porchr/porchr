@@ -802,6 +802,19 @@ fn subagents_that_outlive_the_turn_are_background_work() {
     assert_eq!(t.events().iter().filter_map(tasks).last().unwrap(), []);
 }
 
+/// 보내지 않은 요청의 답: 그 에이전트가 제 안에서 청한 것으로 아는 것만 감춘다. 오류와 모르는 것은 보인다
+#[test]
+fn only_known_answers_to_nothing_are_hidden() {
+    let mut t = T::grok(Some("manual"));
+    t.events();
+    t.answer_to(json!("skills-reload"), json!({"result": {"reloaded": 1}}));
+    assert!(t.events().is_empty());
+    t.answer_to(json!("다른 것"), json!({}));
+    t.get(json!({"jsonrpc": "2.0", "id": "skills-reload", "error": {"code": -1, "message": "까닭"}}));
+    let shown = t.events().into_iter().filter(|e| matches!(e, EventBody::AgentOutput(o) if o.source == "response")).count();
+    assert_eq!(shown, 2);
+}
+
 /// 로그인하지 않았으면 할 일을 알리고 에이전트 상태에도 알린다
 #[test]
 fn a_logged_out_agent_says_what_to_do() {

@@ -10,8 +10,12 @@ use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::ops::Range;
 
-/// 가린 값 자리에 두는 글 (JSON 문자열)
+/// 가린 값 자리에 두는 글과 그 JSON 문자열
+const MASK: &str = "[masked by porchr]";
 const MASKED: &str = "\"[masked by porchr]\"";
+
+/// 바꿀 자리와 그 자리에 둘 JSON
+type Span = (Range<usize>, String);
 
 /// JSON 객체의 칸을 온 차례대로 (같은 이름이 거듭 와도 모두)
 struct Fields<'a>(Vec<(Cow<'a, str>, &'a RawValue)>);
@@ -59,83 +63,61 @@ pub fn mask(line: &str) -> Option<String> {
         return None;
     }
     let mut spans = vec![];
-    walk(line, root, &mut spans);
+    walk(line, root, false, &mut spans);
     if spans.is_empty() {
         return None;
     }
-    spans.sort_by_key(|r| r.start);
+    spans.sort_by_key(|(r, _)| r.start);
     let mut out = String::with_capacity(line.len());
     let mut at = 0;
-    for r in spans {
+    for (r, with) in spans {
         out.push_str(&line[at..r.start]);
-        out.push_str(MASKED);
+        out.push_str(&with);
         at = r.end;
     }
     out.push_str(&line[at..]);
     Some(out)
 }
 
-/// `mcpServers`를 찾아 내려간다
-fn walk(line: &str, raw: &RawValue, spans: &mut Vec<Range<usize>>) {
+/// `mcpServers`를 찾아 내려간다. 그 안(`inside`)에서는 어느 깊이든 `env`·`headers`를 가린다: 서버 목록의 모양은 에이전트마다 다르다
+/// (배열, 이름 → 서버, 한 겹 더 싼 것)
+fn walk(line: &str, raw: &RawValue, inside: bool, spans: &mut Vec<Span>) {
     match raw.get().as_bytes().first() {
         Some(b'{') => {
             for (k, v) in fields(raw) {
-                if k == "mcpServers" {
-                    servers(line, v, spans);
+                if inside && (k == "env" || k == "headers") {
+                    values(line, v, spans);
                 } else {
-                    walk(line, v, spans);
+                    walk(line, v, inside || k == "mcpServers", spans);
                 }
             }
         }
-        Some(b'[') => items(raw).into_iter().for_each(|v| walk(line, v, spans)),
+        Some(b'[') => items(raw).into_iter().for_each(|v| walk(line, v, inside, spans)),
         _ => {}
     }
 }
 
-/// 서버 목록: 배열이거나 이름 → 서버
-fn servers(line: &str, raw: &RawValue, spans: &mut Vec<Range<usize>>) {
-    let each = match raw.get().as_bytes().first() {
-        Some(b'[') => items(raw),
-        _ => fields(raw).into_iter().map(|(_, v)| v).collect(),
-    };
-    for server in each {
-        for (k, v) in fields(server) {
-            if k == "env" || k == "headers" {
-                values(line, v, spans);
-            } else {
-                // 서버 설정을 한 겹 안에 두는 모양 (`{"name": …, "config": {"env": …}}`)
-                servers_inside(line, v, spans);
-            }
-        }
-    }
-}
-
-fn servers_inside(line: &str, raw: &RawValue, spans: &mut Vec<Range<usize>>) {
-    if raw.get().starts_with('{') {
-        for (k, v) in fields(raw) {
-            if k == "env" || k == "headers" {
-                values(line, v, spans);
-            } else {
-                servers_inside(line, v, spans);
-            }
-        }
-    }
-}
-
-/// `env`·`headers`의 값: `[{"name": …, "value": …}]`이거나 이름 → 값
-fn values(line: &str, raw: &RawValue, spans: &mut Vec<Range<usize>>) {
-    let mut hide = |v: &RawValue| {
+/// `env`·`headers`의 값: `[{"name": …, "value": …}]`, `["이름=값"]`, 이름 → 값
+fn values(line: &str, raw: &RawValue, spans: &mut Vec<Span>) {
+    let hide = |v: &RawValue, spans: &mut Vec<Span>| {
         if !matches!(v.get(), "null" | "\"\"") {
-            spans.push(span(line, v));
+            spans.push((span(line, v), MASKED.into()));
         }
     };
     match raw.get().as_bytes().first() {
         Some(b'[') => {
             for item in items(raw) {
-                fields(item).into_iter().filter(|(k, _)| k != "name").for_each(|(_, v)| hide(v));
+                match serde_json::from_str::<String>(item.get()) {
+                    // 이름은 남긴다
+                    Ok(pair) => match pair.find(['=', ':']) {
+                        Some(i) => spans.push((span(line, item), serde_json::Value::from(format!("{}{MASK}", &pair[..=i])).to_string())),
+                        None => hide(item, spans),
+                    },
+                    Err(_) => fields(item).into_iter().filter(|(k, _)| k != "name").for_each(|(_, v)| hide(v, spans)),
+                }
             }
         }
-        Some(b'{') => fields(raw).into_iter().for_each(|(_, v)| hide(v)),
+        Some(b'{') => fields(raw).into_iter().for_each(|(_, v)| hide(v, spans)),
         _ => {}
     }
 }
@@ -164,6 +146,13 @@ mod tests {
         assert!(!["v1", "v2", "v3"].iter().any(|s| got.contains(s)), "{got}");
         assert_eq!(got.matches("masked by porchr").count(), 3);
         serde_json::from_str::<serde_json::Value>(&got).unwrap();
+    }
+
+    #[test]
+    fn wrapped_lists_and_name_value_strings() {
+        let wrapped = r#"{"params":{"mcpServers":{"servers":[{"name":"a","env":["API_KEY=v1","v2"]}]}}}"#;
+        let want = r#"{"params":{"mcpServers":{"servers":[{"name":"a","env":["API_KEY=[masked by porchr]","[masked by porchr]"]}]}}}"#;
+        assert_eq!(mask(wrapped).as_deref(), Some(want));
     }
 
     #[test]

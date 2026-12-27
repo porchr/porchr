@@ -114,15 +114,21 @@ pub struct Usage {
 }
 
 impl Usage {
-    /// 입력에 캐시가, 출력에 생각이 드는지는 에이전트마다 다르다: `totalTokens`가 다섯의 합이면 따로 센 것이다
+    /// 입력에 캐시가, 출력에 생각이 드는지는 에이전트마다 다르다: `totalTokens`와 맞는 셈을 고른다. 맞는 것이 없으면 다 따로 센 것으로 본다
     pub fn of(v: &Value) -> Option<Self> {
         let n = |k: &str| v[k].as_u64();
         let (input, output) = (n("inputTokens")?, n("outputTokens")?);
         let (thought, read, write) = (n("thoughtTokens").unwrap_or(0), n("cachedReadTokens").unwrap_or(0), n("cachedWriteTokens").unwrap_or(0));
-        let apart = n("totalTokens").is_none_or(|t| t == input + output + thought + read + write);
-        Some(match apart {
-            true => Self { input, output: output + thought, cache_read: read, cache_write: write },
-            false => Self { input: input.saturating_sub(read + write), output, cache_read: read, cache_write: write },
+        let cache = read + write;
+        // (캐시가 입력에 든다, 생각이 출력에 든다)
+        let ways = [(false, false), (true, false), (false, true), (true, true)];
+        let sum = |(c, t): (bool, bool)| input + output + if c { 0 } else { cache } + if t { 0 } else { thought };
+        let (cache_inside, thought_inside) = n("totalTokens").and_then(|total| ways.into_iter().find(|w| sum(*w) == total)).unwrap_or((false, false));
+        Some(Self {
+            input: if cache_inside { input.saturating_sub(cache) } else { input },
+            output: if thought_inside { output } else { output + thought },
+            cache_read: read,
+            cache_write: write,
         })
     }
 
@@ -171,6 +177,8 @@ mod tests {
         assert_eq!(apart, Usage { input: 100, output: 25, cache_read: 10, cache_write: 0 });
         let inside = Usage::of(&json!({"totalTokens": 120, "inputTokens": 100, "outputTokens": 20, "thoughtTokens": 5, "cachedReadTokens": 10})).unwrap();
         assert_eq!(inside, Usage { input: 90, output: 20, cache_read: 10, cache_write: 0 }, "입력에 캐시가, 출력에 생각이 든다");
+        let mixed = Usage::of(&json!({"totalTokens": 125, "inputTokens": 100, "outputTokens": 20, "thoughtTokens": 5, "cachedReadTokens": 10})).unwrap();
+        assert_eq!(mixed, Usage { input: 90, output: 25, cache_read: 10, cache_write: 0 }, "캐시만 든다: 생각을 잃지 않는다");
         let later = Usage { input: 150, output: 40, cache_read: 10, cache_write: 3 };
         assert_eq!(later.since(apart), Usage { input: 50, output: 15, cache_read: 0, cache_write: 3 });
         assert_eq!(apart.since(later), apart, "줄었으면 다시 센 것");

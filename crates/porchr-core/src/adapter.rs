@@ -517,8 +517,8 @@ pub trait AgentSink: Send + Sync {
         let _ = (agent_session_id, trigger);
     }
 
-    /// 대화 id를 정하는 에이전트([`AgentAdapter::names_conversations`])가 대화를 열었다: 그 id. 첫 글을 보내기 전에 부른다. 코어는 이 세션의
-    /// 대화 id로 적는다 (세션을 가르지 않는다)
+    /// 대화 id를 정하는 에이전트([`AgentAdapter::names_conversations`])가 연 대화에 첫 글을 보낸다: 그 id (보내기 바로 전에 부른다). 코어는 이
+    /// 세션의 대화 id로 적는다 (세션을 가르지 않는다). 글을 보내지 못한 대화는 알리지 않는다: 다음에 새로 연다
     fn opened(&self, agent_session_id: &str) {
         let _ = agent_session_id;
     }

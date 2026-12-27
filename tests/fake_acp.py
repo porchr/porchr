@@ -10,14 +10,15 @@
   read         클라이언트에 fs/read_text_file을 청한다 (porchr는 못 한다고 답한다)
   fail         JSON-RPC 오류로 답한다
   die          답하지 않고 끝난다 (종료 코드 3)
+  later        턴이 끝난 뒤 아무 글 없이 허락을 묻는다 (백그라운드 도구)
 
 환경 변수:
   FAKE_ACP_DIR   대화 기록·받은 요청 기록(requests.jsonl)을 두는 폴더 (꼭)
                  이 폴더에 logged-out이 있으면 session/new가 -32000, no-resume이 있으면 session/resume이 없고 session/load만,
-                 no-modes가 있으면 권한 모드를 바꾸지 못한다, starts-yolo가 있으면 묻지 않는 모드로 뜬다 (사용자가 그 CLI 설정에 그렇게
+                 no-modes가 있으면 권한 모드가 없다, refuse-mode가 있으면 모드 바꾸기를 거절한다, starts-yolo가 있으면 묻지 않는 모드로 뜬다 (사용자가 그 CLI 설정에 그렇게
                  적은 것처럼), protocol-2가 있으면 프로토콜 판을 2로 답한다
 """
-import json, os, sys, threading, uuid
+import json, os, sys, threading, time, uuid
 
 DIR = os.environ["FAKE_ACP_DIR"]
 os.makedirs(os.path.join(DIR, "talks"), exist_ok=True)
@@ -68,7 +69,8 @@ def talk_path(sid):
 
 
 def remember(sid, t):
-    seen = json.load(open(talk_path(sid)))
+    # 질문이 없던 대화는 남기지 않는다
+    seen = json.load(open(talk_path(sid))) if os.path.exists(talk_path(sid)) else []
     seen.append(t)
     json.dump(seen, open(talk_path(sid), "w"), ensure_ascii=False)
 
@@ -152,6 +154,9 @@ def turn(rid, blocks):
     if state["cancelled"].is_set():
         stop = "cancelled"
     send({"id": rid, "result": {"stopReason": stop, **({"usage": usage} if usage else {})}})
+    if word == "later":
+        time.sleep(0.3)
+        permission({"toolCallId": "call-later", "title": "Write later.txt"})
 
 
 def handle(m):
@@ -172,7 +177,6 @@ def handle(m):
         if has("logged-out"):
             return send({"id": rid, "error": {"code": -32000, "message": "Authentication required"}})
         state["session"] = "talk-" + uuid.uuid4().hex
-        json.dump([], open(talk_path(state["session"]), "w"))
         after_open()
         ok({"sessionId": state["session"], **opened()})
     elif method in ("session/load", "session/resume"):
@@ -186,6 +190,8 @@ def handle(m):
         after_open()
         ok(opened())
     elif method == "session/set_mode":
+        if has("refuse-mode"):
+            return send({"id": rid, "error": {"code": -32000, "message": "Mode is locked"}})
         if has("no-modes") or p["modeId"] not in [i for i, _ in MODES]:
             return send({"id": rid, "error": {"code": -32602, "message": "Unknown mode " + p["modeId"]}})
         state["mode"] = p["modeId"]

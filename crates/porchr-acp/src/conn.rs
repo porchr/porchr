@@ -1,12 +1,16 @@
 //! 에이전트 프로세스 하나와의 ACP 대화 (상태 기계). 프로세스를 모른다: 받은 줄([`Conn::line`])과 porchr의 명령([`Conn::command`])을 받아
 //! 보낼 줄은 쓰는 쪽에, 이벤트는 [`AgentSink`]에 넘긴다. 읽는 쪽 작업 하나만 부른다
 //!
-//! 여는 차례: `initialize` → `session/new`(이어 가기면 `session/resume`, 없으면 `session/load`) → 권한 모드 → 모델 → effort → 받아 둔 질문.
+//! 여는 차례: `initialize` → `session/new`(이어 가기면 `session/resume`, 없으면 `session/load`) → 모델 → effort → 권한 모드 → 받아 둔 질문.
 //! 하나라도 안 되면 질문을 보내지 않고 까닭을 남긴 뒤 프로세스를 끝낸다 ([`Conn::failed`]): 고른 권한 모드나 모델이 아닌 것으로 돌지 않게.
-//! 다음 질문이 새 프로세스로 처음부터 다시 연다
+//! 다음 질문이 새 프로세스로 처음부터 다시 연다. 권한 모드는 맨 뒤에 걸고 정말 그 모드인지 다시 본다: 모델을 바꾸면 모드를 되돌리는
+//! 에이전트가 있을 수 있다. 다 걸기 전의 모드(에이전트 자기 설정)는 코어에 알리지 않는다: 코어는 알린 모드를 세션 안에서 바꾼 것으로 보고
+//! 다음에 띄울 때 넘긴다. 열다가 실패한 세션이 에이전트 설정의 "묻지 않음"으로 다시 뜨면 안 된다
 //!
-//! 턴은 `session/prompt`의 답으로 끝난다. 답 뒤에 늦게 온 조각이나 에이전트가 스스로 낸 조각은 코어가 새 턴으로 여는데 ACP에는 그 턴의 끝이 없다:
-//! [`STRAY_QUIET`] 동안 조용하면 여기서 닫는다
+//! 도는 세션에서 바꾸는 것(모드 등)의 답을 기다리는 동안 온 질문은 답 뒤에 보낸다. 모드를 바꾸지 못했으면 그 질문은 보내지 않는다
+//!
+//! 턴은 `session/prompt`의 답으로 끝난다. 답 뒤에 늦게 온 조각이나 에이전트가 스스로 낸 조각·권한 요청은 코어가 새 턴으로 여는데 ACP에는 그
+//! 턴의 끝이 없다: 답을 기다리는 권한 요청이 없고 [`STRAY_QUIET`] 동안 조용하면 여기서 닫는다
 
 use crate::convert::{self, ConfigOption, Usage};
 use crate::{mask, Flavor};
@@ -36,8 +40,8 @@ pub const METHODS: [&str; 7] =
 pub enum Command {
     Prompt { text: String, images: Vec<PromptImage>, by: Author },
     Cancel { by: Author },
-    /// 권한 요청의 답: 고른 답의 id
-    Answer { request_id: String, option_id: String, by: Author },
+    /// 권한 요청의 답: 고른 답의 id. 없으면 거둔 것으로 답한다
+    Answer { request_id: String, option_id: Option<String>, by: Author },
     Control { request: ControlRequest, by: Author, tx: oneshot::Sender<ControlResult> },
 }
 
@@ -145,8 +149,10 @@ pub struct Conn {
     /// 여는 동안 온 명령 (열리면 온 차례대로)
     waiting: VecDeque<Command>,
     turn: Option<Turn>,
-    /// 턴 밖에서 온 조각으로 코어가 연 턴: 마지막 조각의 때
+    /// 턴 밖에서 온 조각이나 권한 요청으로 코어가 연 턴: 마지막으로 무엇이 온 때
     stray: Option<Instant>,
+    /// `session/load`의 답을 기다린다: 지난 대화가 다시 온다
+    replaying: bool,
     /// 답을 기다리는 권한 요청: porchr의 id → JSON-RPC id
     asks: BTreeMap<String, Value>,
     options: Vec<ConfigOption>,
@@ -166,7 +172,7 @@ impl Conn {
     pub fn new(flavor: Arc<dyn Flavor>, open: Open, out: mpsc::UnboundedSender<Outgoing>, sink: Arc<dyn AgentSink>) -> Self {
         let mut c = Self {
             usage: open.resume.is_none().then(Usage::default),
-            setup: [(Field::Mode, open.permission_mode.is_some()), (Field::Model, open.model.is_some()), (Field::Effort, open.effort.is_some())]
+            setup: [(Field::Model, open.model.is_some()), (Field::Effort, open.effort.is_some()), (Field::Mode, open.permission_mode.is_some())]
                 .into_iter()
                 .filter_map(|(f, on)| on.then_some(f))
                 .collect(),
@@ -183,6 +189,7 @@ impl Conn {
             waiting: VecDeque::new(),
             turn: None,
             stray: None,
+            replaying: false,
             asks: BTreeMap::new(),
             options: vec![],
             modes: None,
@@ -215,7 +222,8 @@ impl Conn {
 
     /// 다음에 [`Self::quiet`]를 부를 때
     pub fn quiet_at(&self) -> Option<Instant> {
-        self.stray.map(|t| t + STRAY_QUIET)
+        // 권한 요청의 답은 사용자가 고를 때까지 기다린다
+        self.stray.filter(|_| self.asks.is_empty()).map(|t| t + STRAY_QUIET)
     }
 
     /// 턴 밖에서 온 조각이 끝났다
@@ -251,25 +259,59 @@ impl Conn {
 
     pub fn command(&mut self, c: Command) {
         match (self.phase, c) {
-            // 받아 둔 질문은 멈추면 보내지 않는다
-            (Phase::Opening, Command::Cancel { .. }) => {
-                let before = self.waiting.len();
-                self.waiting.retain(|c| !matches!(c, Command::Prompt { .. }));
-                if self.waiting.len() != before {
-                    self.end_turn(TurnEnded::new("cancelled", false));
-                }
-            }
-            (Phase::Opening, c) => self.waiting.push_back(c),
             // 버리면 기다리는 쪽에는 "답 없음", 턴은 프로세스 끝으로 닫힌다
             (Phase::Failed, _) => {}
-            (Phase::Ready, Command::Prompt { text, images, by }) => self.prompt(text, images, &by),
-            (Phase::Ready, Command::Cancel { by }) => self.cancel(&by),
-            (Phase::Ready, Command::Answer { request_id, option_id, by }) => {
+            (_, Command::Cancel { by }) => self.cancel(&by),
+            (_, Command::Answer { request_id, option_id, by }) => {
                 if let Some(id) = self.asks.remove(&request_id) {
-                    self.reply(&id, Ok(json!({"outcome": {"outcome": "selected", "optionId": option_id}})), &by);
+                    let outcome = match option_id {
+                        Some(o) => json!({"outcome": "selected", "optionId": o}),
+                        None => json!({"outcome": "cancelled"}),
+                    };
+                    self.reply(&id, Ok(json!({"outcome": outcome})), &by);
+                    self.stray = self.stray.map(|_| Instant::now());
                 }
             }
+            (Phase::Ready, Command::Prompt { text, images, by }) if !self.setting() => self.prompt(text, images, &by),
             (Phase::Ready, Command::Control { request, by, tx }) => self.control(request, tx, &by),
+            (_, c) => {
+                // 사용자의 턴이다
+                if matches!(c, Command::Prompt { .. }) {
+                    self.stray = None;
+                }
+                self.waiting.push_back(c);
+            }
+        }
+    }
+
+    /// 바꾸기의 답을 기다린다
+    fn setting(&self) -> bool {
+        self.calls.values().any(|c| matches!(c, Call::Set { .. }))
+    }
+
+    /// 받아 둔 질문이 있다 (코어에서는 그 턴이 이미 돈다)
+    fn prompt_waits(&self) -> bool {
+        self.waiting.iter().any(|c| matches!(c, Command::Prompt { .. }))
+    }
+
+    /// 받아 둔 질문을 버린다. 있었으면 참
+    fn drop_waiting_prompt(&mut self) -> bool {
+        let before = self.waiting.len();
+        self.waiting.retain(|c| !matches!(c, Command::Prompt { .. }));
+        self.waiting.len() != before
+    }
+
+    /// 받아 둔 명령을 온 차례대로
+    fn flush(&mut self) {
+        for c in std::mem::take(&mut self.waiting) {
+            self.command(c);
+        }
+    }
+
+    /// 답을 기다리는 권한 요청에 거둔 것으로 답한다. 코어가 그 요청을 닫는 곳마다: 답이 없으면 에이전트가 끝없이 기다린다
+    fn settle_asks(&mut self, by: &Author) {
+        for id in std::mem::take(&mut self.asks).into_values() {
+            self.reply(&id, Ok(json!({"outcome": {"outcome": "cancelled"}})), by);
         }
     }
 
@@ -280,18 +322,24 @@ impl Conn {
             return self.end_turn(TurnEnded { errors: Some(vec![why]), ..TurnEnded::new("error", true) });
         }
         self.stray = None;
+        // 이제야 이 세션의 대화다: 그 전에 끝나면 다음에 새로 연다 (질문이 없던 대화는 남기지 않는 에이전트가 있다)
+        self.sink.opened(&self.session);
         let text_block = (!text.is_empty()).then(|| json!({"type": "text", "text": text}));
         let blocks: Vec<Value> = text_block.into_iter().chain(images.iter().map(|i| json!({"type": "image", "data": i.data, "mimeType": i.mime_type}))).collect();
         self.turn = Some(Turn { cancelled: false, echo: text });
         self.call("session/prompt", json!({"sessionId": self.session, "prompt": blocks}), Call::Prompt, by);
     }
 
-    /// 멈춘다: 기다리던 권한 요청에는 거둔 것으로 답한다 (ACP가 정한 차례). 턴은 에이전트의 답으로 끝난다
+    /// 멈춘다: 기다리던 권한 요청에는 거둔 것으로 답한다 (ACP가 정한 차례). 턴은 에이전트의 답으로 끝난다. 아직 보내지 않은 질문이면 보내지
+    /// 않고 바로 끝낸다
     fn cancel(&mut self, by: &Author) {
-        self.send(json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.session}}), by);
-        for id in std::mem::take(&mut self.asks).into_values() {
-            self.reply(&id, Ok(json!({"outcome": {"outcome": "cancelled"}})), by);
+        if self.drop_waiting_prompt() {
+            return self.end_turn(TurnEnded::new("cancelled", false));
         }
+        if self.phase == Phase::Ready {
+            self.send(json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.session}}), by);
+        }
+        self.settle_asks(by);
         if let Some(t) = &mut self.turn {
             t.cancelled = true;
         } else if self.stray.take().is_some() {
@@ -354,7 +402,8 @@ impl Conn {
 
     /// 받은 줄 하나. 원본에는 받은 바이트 그대로 (비밀 값만 가린다), 빈 줄은 원본에만
     pub fn line(&mut self, line: &[u8]) {
-        let masked = std::str::from_utf8(line).ok().and_then(mask::mask);
+        // UTF-8이 아닌 바이트가 섞여도 가린다 (가릴 것이 있을 때만 고친 글을 쓴다)
+        let masked = mask::mask(&String::from_utf8_lossy(line));
         let line = masked.as_ref().map_or(line, |m| m.as_bytes());
         self.sink.raw(RawIo::Out(line));
         if line.iter().all(u8::is_ascii_whitespace) {
@@ -388,6 +437,8 @@ impl Conn {
             let request_id = format!("{}-{}", self.open.request_prefix, id.as_str().map_or_else(|| id.to_string(), String::from));
             if let Some(p) = convert::permission(request_id.clone(), &v["params"]) {
                 self.asks.insert(request_id, id.clone());
+                // 턴 밖의 요청이면 코어가 턴을 연다
+                self.note_outside();
                 return self.sink.permission_requested(p, Value::Null);
             }
         }
@@ -409,10 +460,15 @@ impl Conn {
         }
         let u = &v["params"]["update"];
         let kind = u["sessionUpdate"].as_str().unwrap_or_default();
-        // 여는 동안(`session/load`)에는 지난 대화가 다시 온다: porchr가 이미 가진 것이다. 대화가 아닌 것만 받는다
+        // 이어 갈 때(`session/load`)는 지난 대화가 다시 온다: porchr가 이미 가진 것이다. 대화가 아닌 것만 받는다
         let talk = !matches!(kind, "available_commands_update" | "config_option_update" | "current_mode_update" | "session_info_update" | "usage_update");
-        if talk && self.phase != Phase::Ready {
+        if talk && self.replaying {
             return;
+        }
+        // 다른 대화(그 CLI의 하위 에이전트 등)의 것은 이 대화에 섞지 않고 그대로 보인다
+        let whose = v["params"]["sessionId"].as_str();
+        if !self.session.is_empty() && whose.is_some_and(|w| w != self.session) {
+            return self.output(AgentOutputKind::Unlisted, &format!("session/update {kind}"), None, v.clone(), None);
         }
         match kind {
             "config_option_update" => {
@@ -420,8 +476,8 @@ impl Conn {
                 self.told_options();
             }
             "current_mode_update" => {
-                if let (Some(now), Some((m, _))) = (u["currentModeId"].as_str(), self.modes.as_mut()) {
-                    *m = now.into();
+                if let Some(now) = u["currentModeId"].as_str() {
+                    self.note_mode(now);
                 }
                 self.told_state();
             }
@@ -482,12 +538,26 @@ impl Conn {
         if !in_talk {
             return;
         }
-        if self.turn.is_none() {
-            self.stray = Some(Instant::now());
-        }
+        self.note_outside();
         if self.chars > 0 && self.chars_told.is_none_or(|t| t.elapsed() >= PROGRESS_GAP) {
             self.chars_told = Some(Instant::now());
             self.sink.turn_progress(self.chars);
+        }
+    }
+
+    /// 사용자의 턴이 없는데 턴을 여는 것이 왔다: 코어가 연 그 턴을 여기서 닫아야 한다
+    fn note_outside(&mut self) {
+        if self.turn.is_none() && !self.prompt_waits() {
+            self.stray = Some(Instant::now());
+        }
+    }
+
+    fn note_mode(&mut self, now: &str) {
+        if let Some((m, _)) = self.modes.as_mut() {
+            *m = now.into();
+        }
+        if let Some(o) = self.options.iter_mut().find(|o| o.category == Field::Mode.category()) {
+            o.current = now.into();
         }
     }
 
@@ -511,10 +581,13 @@ impl Conn {
                 Ok(r) => self.initialized(r),
                 Err(e) => self.open_failed(&e),
             },
-            Call::Open => match result {
-                Ok(r) => self.opened(r),
-                Err(e) => self.open_failed(&e),
-            },
+            Call::Open => {
+                self.replaying = false;
+                match result {
+                    Ok(r) => self.opened(r),
+                    Err(e) => self.open_failed(&e),
+                }
+            }
             Call::Set { field, value, asker } => {
                 if let Ok(r) = result {
                     self.applied(field, &value, r);
@@ -526,6 +599,13 @@ impl Conn {
                         Err(e) => self.setup_failed(field, &e),
                     },
                     Asker::Control(tx) => {
+                        // 모드를 바꾸고 바로 보낸 질문: 못 바꿨으면 앞 모드로 돌리지 않는다
+                        if let (Field::Mode, Err(e), true) = (field, &result, self.prompt_waits()) {
+                            self.drop_waiting_prompt();
+                            let why = self.mode_not_applied(&value, e);
+                            self.sink.event(EventBody::error(why.clone()));
+                            self.end_turn(TurnEnded { errors: Some(vec![why]), ..TurnEnded::new("error", true) });
+                        }
                         let _ = tx.send(match result {
                             Err(message) => Err(ControlError::Refused { message, code: None }),
                             Ok(()) => Ok(match field {
@@ -534,6 +614,9 @@ impl Conn {
                                 Field::Effort => ControlReply::Effort,
                             }),
                         });
+                        if self.phase == Phase::Ready && !self.setting() {
+                            self.flush();
+                        }
                     }
                 }
             }
@@ -541,10 +624,11 @@ impl Conn {
         }
     }
 
-    /// 질문을 보내지 않고 그만둔다
+    /// 질문을 보내지 않고 그만둔다. 표준 입력도 닫는다
     fn fail(&mut self, why: String) {
         self.phase = Phase::Failed;
         self.waiting.clear();
+        self.close();
         self.sink.event(EventBody::error(why));
     }
 
@@ -582,6 +666,7 @@ impl Conn {
                 }
             }
         };
+        self.replaying = method == "session/load";
         self.call(method, params, Call::Open, &Author::porchr());
     }
 
@@ -590,7 +675,6 @@ impl Conn {
             Some(id) => self.session = id,
             None => return self.fail(t!("acp.no_session_id", agent = self.flavor.display_name()).into_owned()),
         }
-        self.sink.opened(&self.session);
         self.options = convert::config_options(&r["configOptions"]);
         self.modes = r["modes"]["currentModeId"].as_str().map(|now| {
             let known = r["modes"]["availableModes"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str());
@@ -614,31 +698,40 @@ impl Conn {
                 Err((_, why)) => self.setup_failed(field, &why),
             };
         }
-        self.phase = Phase::Ready;
-        for c in std::mem::take(&mut self.waiting) {
-            self.command(c);
+        // 정말 고른 모드인가: 받아들였다고 답하고 다른 모드로 두는 에이전트, 정책으로 막은 에이전트
+        let want = self.open.permission_mode.as_deref().map(|m| self.agent_mode(m));
+        let now = self.current(Field::Mode);
+        if want.is_some() && want != now {
+            return self.setup_failed(Field::Mode, &t!("acp.mode_other", now = now.unwrap_or_else(|| "?".into())));
         }
+        self.phase = Phase::Ready;
+        self.told_state();
+        self.flush();
+    }
+
+    fn mode_not_applied(&self, mode: &str, error: &str) -> String {
+        t!("acp.mode_not_applied", mode = mode, agent = self.flavor.display_name(), error = error).into_owned()
     }
 
     fn setup_failed(&mut self, field: Field, error: &str) {
         let agent = self.flavor.display_name();
         let value = |v: &Option<String>| v.clone().unwrap_or_default();
         let why = match field {
-            Field::Mode => t!("acp.mode_not_applied", mode = value(&self.open.permission_mode), agent = agent, error = error),
-            Field::Model => t!("acp.spec_not_applied", what = "model", value = value(&self.open.model), agent = agent, error = error),
-            Field::Effort => t!("acp.spec_not_applied", what = "effort", value = value(&self.open.effort), agent = agent, error = error),
+            Field::Mode => self.mode_not_applied(&value(&self.open.permission_mode), error),
+            Field::Model => t!("acp.spec_not_applied", what = "model", value = value(&self.open.model), agent = agent, error = error).into_owned(),
+            Field::Effort => t!("acp.spec_not_applied", what = "effort", value = value(&self.open.effort), agent = agent, error = error).into_owned(),
         };
-        self.fail(why.into_owned());
+        self.fail(why);
     }
 
     /// 에이전트가 받아들였다: 답에 새 목록이 있으면 그것, 없으면 보낸 값
     fn applied(&mut self, field: Field, value: &str, r: &Value) {
         if r["configOptions"].is_array() {
             self.options = convert::config_options(&r["configOptions"]);
+        } else if field == Field::Mode {
+            self.note_mode(value);
         } else if let Some(o) = self.options.iter_mut().find(|o| o.category == field.category()) {
             o.current = value.into();
-        } else if let (Field::Mode, Some((m, _))) = (field, self.modes.as_mut()) {
-            *m = value.into();
         }
         self.told_options();
     }
@@ -662,7 +755,8 @@ impl Conn {
         let now = SessionStatePatch {
             model,
             model_name: name,
-            permission_mode: self.current(Field::Mode),
+            // 고른 모드를 걸기 전의 모드는 알리지 않는다 (모듈 머리)
+            permission_mode: self.current(Field::Mode).filter(|_| self.phase == Phase::Ready),
             effort: self.current(Field::Effort).map(|level| AppliedEffort { level: Some(level) }),
             agent_version: self.agent_version.clone(),
             ..Default::default()
@@ -676,7 +770,7 @@ impl Conn {
     fn prompted(&mut self, result: Result<&Value, String>) {
         let cancelled = self.turn.as_ref().is_some_and(|t| t.cancelled);
         // 답이 온 뒤 남은 권한 요청은 코어가 턴 끝에 닫는다
-        self.asks.clear();
+        self.settle_asks(&Author::porchr());
         let end = match result {
             // 멈춘 턴을 오류로 끝내는 에이전트가 있다
             Err(_) if cancelled => TurnEnded::new("cancelled", false),

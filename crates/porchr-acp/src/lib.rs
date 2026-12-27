@@ -26,7 +26,7 @@ use porchr_core::adapter::{
 };
 use porchr_core::child::{self, ChildEnv};
 use porchr_proto::rpc::PromptImage;
-use porchr_proto::{AgentLaunch, EventBody, LaunchArgs, LaunchMcpServer, PermissionChoice};
+use porchr_proto::{AgentLaunch, EventBody, LaunchArgs, LaunchMcpServer, PermissionChoice, PermissionOption};
 use serde_json::Value;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -210,7 +210,7 @@ impl AgentAdapter for AcpAdapter {
         // `initialize`를 바로 보낸다. 대화가 열릴 때까지 온 명령은 연결이 받아 둔다
         let conn = Conn::new(self.flavor.clone(), Open::of(&spec), out, sink.clone());
         tokio::spawn(run(child, stdout, conn, commands, kill.clone(), stderr_done, sink));
-        Ok(Box::new(AcpProcess { tx: Mutex::new(Some(tx)), kill }))
+        Ok(Box::new(AcpProcess { agent: self.display_name(), tx: Mutex::new(Some(tx)), kill }))
     }
 }
 
@@ -234,7 +234,7 @@ async fn run(
     loop {
         if conn.failed() && !stopped {
             stopped = true;
-            let _ = child.start_kill();
+            kill_group(&mut child);
         }
         let quiet_at = conn.quiet_at();
         let got = tokio::select! {
@@ -254,7 +254,7 @@ async fn run(
                 continue;
             }
             _ = kill.notified() => {
-                let _ = child.start_kill();
+                kill_group(&mut child);
                 continue;
             }
         };
@@ -280,8 +280,31 @@ async fn run(
     sink.exited(status.ok().and_then(|s| s.code()));
 }
 
+/// 보낼 답의 id. 에이전트가 내놓은 답만 보낸다 (`porchr allow`·`deny`는 내놓지 않은 답을 고를 수 있다). 거절은 거둔 것(없음)으로 답할 수 있지만,
+/// "이번만 허용"을 "늘 허용"으로 바꿔 보내지는 않는다: 고를 수 있는 것을 알린다
+fn offered_answer(offered: &[PermissionOption], picked: &PermissionOption) -> Result<Option<String>, String> {
+    if offered.iter().any(|o| o.option_id == picked.option_id) {
+        return Ok(Some(picked.option_id.clone()));
+    }
+    match picked.kind.is_allow() {
+        true => Err(offered.iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join(", ")),
+        false => Ok(None),
+    }
+}
+
+/// 자식과 그 자식들까지 끝낸다 (자기 프로세스 그룹이다): 실행 파일이 진짜 에이전트를 자식으로 띄우는 껍데기면 껍데기만 끝나고 표준 출력이
+/// 열린 채 남는다
+fn kill_group(child: &mut Child) {
+    if let Some(pid) = child.id() {
+        // SAFETY: 거두지 않은 자식이라 pid(= 그룹 id, `process_group(0)`)가 다른 프로세스의 것이 될 수 없다
+        unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
+    }
+    let _ = child.start_kill();
+}
+
 /// 띄운 에이전트 하나: 명령을 읽는 쪽에 넘긴다
 struct AcpProcess {
+    agent: &'static str,
     /// close_input이 비운다
     tx: Mutex<Option<mpsc::UnboundedSender<Command>>>,
     kill: Arc<Notify>,
@@ -307,7 +330,9 @@ impl AgentProcess for AcpProcess {
 
     /// ACP의 답은 고른 것의 id뿐이다: 거절 이유는 에이전트에 가지 않는다 (보낸 글이 없다고 답한다)
     fn respond_permission(&self, pending: &Pending, answer: &Answer, by: &Author) -> Result<Option<String>> {
-        self.send(Command::Answer { request_id: pending.request_id.clone(), option_id: answer.option.option_id.clone(), by: by.clone() })?;
+        let offered = pending.permission().map(|p| p.options.as_slice()).unwrap_or_default();
+        let option_id = offered_answer(offered, &answer.option).map_err(|options| anyhow::anyhow!(t!("acp.not_offered", agent = self.agent, options = options).into_owned()))?;
+        self.send(Command::Answer { request_id: pending.request_id.clone(), option_id, by: by.clone() })?;
         Ok(None)
     }
 
@@ -365,6 +390,21 @@ impl Flavor for TestFlavor {
 
     fn is_blocked_env(&self, key: &str) -> bool {
         key == "FAKE_ACP_API_KEY"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use porchr_proto::PermissionOptionKind::{self, *};
+
+    #[test]
+    fn only_offered_answers_are_sent() {
+        let o = |id: &str, kind: PermissionOptionKind| PermissionOption { option_id: id.into(), name: id.to_uppercase(), kind };
+        let offered = [o("always", AllowAlways), o("never", RejectAlways)];
+        assert_eq!(offered_answer(&offered, &offered[0]), Ok(Some("always".into())));
+        assert_eq!(offered_answer(&offered, &o("allow", AllowOnce)), Err("ALWAYS, NEVER".into()), "늘 허용으로 바꾸지 않는다");
+        assert_eq!(offered_answer(&offered, &o("reject", RejectOnce)), Ok(None), "늘 거절로도 바꾸지 않고 거둔다");
     }
 }
 

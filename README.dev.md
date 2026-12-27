@@ -159,10 +159,10 @@ PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션�
 ## ACP 에이전트
 
 - 공통 연결은 `crates/porchr-acp/src/conn.rs` (상태 기계, 프로세스를 모른다: 받은 줄과 porchr의 명령을 넣으면 보낼 줄과 이벤트가 나온다). 프로세스는 `lib.rs`의 읽는 작업 하나가 쥔다
-- **여는 차례:** `initialize` → `session/new`(이어 가기면 `session/resume`, 없으면 `session/load`) → 권한 모드 → 모델 → effort → 받아 둔 질문. 하나라도 안 되면 질문을 보내지 않고 `error`를 남긴 뒤 프로세스를 끝낸다: 고른 권한 모드나 모델이 아닌 것으로 돌지 않게. 다음 질문이 처음부터 다시 연다
-- **대화 id는 에이전트가 정한다** (`AgentAdapter::names_conversations`, `AgentSink::opened`): porchr 세션 id와 다르다. 대화를 열기 전에 끝난 세션은 질문을 보냈어도 다음에 새로 연다 (`Pair::unopened`)
+- **여는 차례:** `initialize` → `session/new`(이어 가기면 `session/resume`, 없으면 `session/load`) → 모델 → effort → 권한 모드(맨 뒤에 걸고 정말 그 모드인지 다시 본다) → 받아 둔 질문. 하나라도 안 되면 질문을 보내지 않고 `error`를 남긴 뒤 프로세스를 끝낸다: 고른 권한 모드나 모델이 아닌 것으로 돌지 않게. 다음 질문이 처음부터 다시 연다. **걸기 전의 모드(에이전트 자기 설정)는 코어에 알리지 않는다**: 코어는 알린 모드를 세션 안에서 바꾼 것으로 보고 다음에 띄울 때 넘긴다. 도는 세션에서 모드를 바꾸는 동안 온 질문은 답 뒤에 보내고, 못 바꿨으면 보내지 않는다
+- **대화 id는 에이전트가 정한다** (`AgentAdapter::names_conversations`, `AgentSink::opened`): porchr 세션 id와 다르다. 첫 글을 보내기 바로 전에 알린다: 그 전에 끝난 세션은 다음에 새로 연다 (`Pair::unopened`. 질문이 없던 대화는 남기지 않는 에이전트가 있다)
 - **비밀 값:** 에이전트가 MCP 서버의 환경 변수·머리줄 값을 알림에 싣는 일이 있다. `mcpServers` 아래의 그 값만 가려 원본과 이벤트에 남긴다 (`mask.rs`). 나머지는 받은 글 그대로다
-- **턴 밖의 글:** 답 뒤에 늦게 온 조각은 코어가 새 턴으로 연다. ACP에는 그 턴의 끝이 없어 1.5초 조용하면 어댑터가 닫는다
+- **턴 밖의 글과 권한 요청:** 답 뒤에 늦게 온 것은 코어가 새 턴으로 연다. ACP에는 그 턴의 끝이 없어 1.5초 조용하면 어댑터가 닫는다 (답을 기다리는 권한 요청이 있으면 닫지 않는다). 코어가 닫는 권한 요청에는 늘 거둔 것으로 답한다
 - **토큰**은 세션의 합으로 온다: 앞 값에서 늘어난 몫만 그 턴의 것. 이어 간 대화의 첫 턴은 몫을 몰라 세지 않는다
 - 새 에이전트는 `Flavor`를 하나 쓰고 `crates/porchr/src/main.rs`의 목록에 넣는다. 시험용 층 `acp-test`(`tests/fake_acp.py`)는 `PORCHR_TEST_ACP_BIN`이 있을 때만 들어간다
 

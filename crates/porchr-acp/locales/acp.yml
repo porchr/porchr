@@ -44,6 +44,12 @@ acp.mode_not_applied:
 acp.mode_unavailable:
   en: "it does not offer this mode"
   ko: "이 모드를 내놓지 않는다"
+acp.mode_other:
+  en: "it stays in %{now}"
+  ko: "%{now}인 채다"
+acp.not_offered:
+  en: "%{agent} does not offer that answer here. Pick one of: %{options}"
+  ko: "%{agent}는 여기서 그 답을 내놓지 않는다. 고를 수 있는 것: %{options}"
 acp.spec_not_applied:
   en: "nothing was sent: %{what} %{value} could not be applied to %{agent} (%{error})"
   ko: "질문을 보내지 않았다: %{what} %{value}를 %{agent}에 걸지 못했다 (%{error})"

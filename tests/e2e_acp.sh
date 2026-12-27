@@ -120,6 +120,15 @@ ask "$S" "say 다시" | grep -c "다시" > /dev/null || fail "멈춘 뒤 다음 
 got 'assert len(r("start")) == 1, "같은 프로세스"' || fail "멈춘 뒤에도 같은 프로세스"
 pass "멈추기: 흐르는 턴, 허락을 기다리는 턴, 그 뒤 다음 턴"
 
+# ── 턴이 끝난 뒤 온 허락 (백그라운드 도구): 답할 때까지 기다리고, 답한 뒤 세션이 쉬는 상태로 돌아온다
+ask "$S" "later" > /dev/null
+wait_state "$S" awaiting_permission || fail "턴 밖의 허락"
+sleep 2
+"$BIN" allow "$S" > /dev/null || fail "1.5초가 지나도 답할 수 있다"
+wait_state "$S" idle || fail "답한 뒤 쉰다: $("$BIN" ls)"
+got 'a = r("permission_answer")[-1]["result"]["outcome"]; assert a == {"outcome": "selected", "optionId": "yes"}, a' || fail "턴 밖의 허락의 답"
+pass "턴이 끝난 뒤 온 허락"
+
 # ── 못 하는 청, 오류로 끝난 턴
 ask "$S" "read" | grep -c "오류 -32601" > /dev/null || fail "못 하는 청에는 오류로 답한다"
 see "$S" 'u = [p for p in k("agent_output") if p["kind"] == "unsupported_request"]; assert u and u[0]["source"] == "fs/read_text_file" and u[0]["_meta"]["porchr"]["reply"], u' || fail "못 하는 청이 보인다"
@@ -176,8 +185,18 @@ N="$(new --permission-mode manual)"; ask "$N" "say 새면안된다" > "$TMP/m.tx
 got 'assert not any("새면안된다" in json.dumps(x, ensure_ascii=False) for x in r("session/prompt")), "모드를 걸지 못했는데 질문을 보냈다"' || fail "권한 모드를 지키지 못하면 보내지 않는다"
 see "$N" 't = k("turn_ended")[-1]; assert t["isError"] and k("error"), (t, k("error"))' || fail "까닭이 보인다"
 rm "$FAKE_ACP_DIR/no-modes"
-ask "$N" "say 이제된다" | grep -c "이제된다" > /dev/null || fail "고친 뒤에는 돈다"
-"$BIN" new --cwd "$SANDBOX" --agent acp-test --permission-mode acceptEdits > /dev/null 2>&1 && fail "모르는 모드는 만들 때 거절한다"
+# 모드 바꾸기를 거절해도 같다. 그 뒤에 다시 띄울 때 에이전트 자기 설정(묻지 않음)이 아니라 고른 manual로 돈다
+touch "$FAKE_ACP_DIR/refuse-mode"
+ask "$N" "say 새면안된다" > "$TMP/m2.txt" 2>&1 || true
+got 'assert not any("새면안된다" in json.dumps(x, ensure_ascii=False) for x in r("session/prompt")), "거절했는데 질문을 보냈다"' || fail "모드를 거절하면 보내지 않는다"
+see "$N" 'assert any("Mode is locked" in p["message"] for p in k("error")), k("error")' || fail "거절 글 그대로"
+rm "$FAKE_ACP_DIR/refuse-mode"
+"$BIN" prompt "$N" "tool" --wait > "$TMP/m3.txt" & P=$!
+wait_state "$N" awaiting_permission || fail "실패한 뒤 다시 띄워도 manual이면 묻는다: $("$BIN" ls)"
+"$BIN" allow "$N" > /dev/null; wait "$P"
+grep -q "했다" "$TMP/m3.txt" || fail "고친 뒤에는 돈다: $(cat "$TMP/m3.txt")"
+"$BIN" new --cwd "$SANDBOX" --agent acp-test --permission-mode acceptEdits > "$TMP/bad-mode.txt" 2>&1 && fail "모르는 모드는 만들 때 거절한다"
+grep -q "acceptEdits" "$TMP/bad-mode.txt" && grep -q "manual, auto, bypass" "$TMP/bad-mode.txt" || fail "고를 수 있는 모드를 알린다: $(cat "$TMP/bad-mode.txt")"
 pass "권한 모드: 첫 질문 앞에 걸고, 걸지 못하면 보내지 않는다"
 
 # ── 로그인 안 됨: 까닭이 보이고, 로그인한 뒤 같은 세션이 새 대화로 돈다. 판이 다른 에이전트도 같다
@@ -203,8 +222,10 @@ pass "fork를 못 하는 에이전트"
 "$BIN" stop > /dev/null
 printf 'lang = "ko"\n[claude]\ndefault_permission_mode = "plan"\ndefault_model = "sonnet"\npass_env = ["FAKE_ACP_API_KEY"]\n' > "$PORCHR_CONFIG"
 C="$(new)"; ask "$C" "say 하나" > /dev/null || fail "[claude] 설정이 있어도 돈다"
-see "$C" 'a = [x["group"] for x in k("agent_launch")[-1]["args"]]; assert "model" not in a and "permission_mode" not in a, a' || fail "[claude] 값이 새지 않는다"
-got 'assert r("start")[-1]["leaked"] == [], r("start")[-1]' || fail "[claude] pass_env가 새지 않는다"
+got 'pid = [x["pid"] for x in L if x["kind"] == "start"][-1]; mine = [x["kind"] for x in L if x["pid"] == pid]
+assert "session/prompt" in mine and "session/set_mode" not in mine and "session/set_config_option" not in mine, mine
+assert r("start")[-1]["leaked"] == [], r("start")[-1]' || fail "[claude] 값과 pass_env가 새지 않는다"
+see "$C" 'l = k("agent_launch")[-1]; assert "FAKE_ACP_API_KEY" in l["envRemoved"] and not l.get("envPassed"), l' || fail "뺀 이름이 남는다"
 pass "[claude] 설정은 claude에만"
 
 E2E_PASSED=1

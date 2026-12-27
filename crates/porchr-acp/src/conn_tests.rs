@@ -134,6 +134,10 @@ impl T {
         self.events().into_iter().filter_map(|e| if let EventBody::TurnEnded(t) = e { Some(t) } else { None }).collect()
     }
 
+    fn states(&self) -> Vec<SessionStatePatch> {
+        self.events().into_iter().filter_map(|e| if let EventBody::SessionState(s) = e { Some(s) } else { None }).collect()
+    }
+
     fn errors(&self) -> Vec<String> {
         self.events().into_iter().filter_map(|e| if let EventBody::Error(x) = e { Some(x.message) } else { None }).collect()
     }
@@ -147,13 +151,16 @@ fn the_first_prompt_waits_for_the_chosen_settings() {
     t.initialize(json!({}));
     let p = t.answer("session/new", json!({"sessionId": "talk-1", "configOptions": options("big", "high"), "modes": serde_json::from_str::<Value>(MODES).unwrap()}));
     assert_eq!(p, json!({"cwd": "/w", "mcpServers": []}));
-    assert_eq!(*t.rec.opened.lock().unwrap(), ["talk-1"], "첫 글 전에 알린다");
-    assert_eq!(t.answer("session/set_mode", json!({}))["modeId"], "ask", "porchr의 manual은 이 에이전트의 ask");
     let p = t.answer("session/set_config_option", json!({"configOptions": options("small", "high")}));
     assert_eq!((p["configId"].as_str(), p["value"].as_str()), (Some("m"), Some("small")));
+    assert!(t.rec.opened.lock().unwrap().is_empty(), "아직 글을 보내지 않았다");
+    assert_eq!(t.answer("session/set_mode", json!({}))["modeId"], "ask", "porchr의 manual은 이 에이전트의 ask, 맨 뒤에 건다");
+    assert_eq!(*t.rec.opened.lock().unwrap(), ["talk-1"]);
     let (_, p) = t.expect("session/prompt");
     assert_eq!(p, json!({"sessionId": "talk-1", "prompt": [{"type": "text", "text": "하나"}]}), "effort는 이미 high다");
-    let state = t.events().into_iter().filter_map(|e| if let EventBody::SessionState(s) = e { Some(s) } else { None }).last().unwrap();
+    let states = t.states();
+    assert!(states.iter().all(|s| s.permission_mode.as_deref() != Some("yolo")), "걸기 전의 모드는 알리지 않는다: {states:?}");
+    let state = states.last().unwrap();
     assert_eq!((state.model.as_deref(), state.model_name.as_deref(), state.permission_mode.as_deref()), (Some("small"), Some("Small"), Some("ask")));
 }
 
@@ -181,6 +188,66 @@ fn nothing_is_sent_when_a_choice_cannot_be_applied() {
     assert!(t.errors()[0].contains("Unknown model"), "에이전트의 글 그대로");
     // 뒤에 온 질문도 보내지 않는다 (프로세스가 끝나는 중이다)
     t.prompt("둘");
+    assert!(t.sent().is_none());
+    assert!(t.rec.opened.lock().unwrap().is_empty(), "다음에 새로 연다");
+}
+
+/// 모드를 걸지 못한 채 끝난 세션에 에이전트 자기 설정의 모드("묻지 않음")를 알리지 않는다: 코어가 다음에 그 모드로 띄운다. 받아들였다고
+/// 답하고 다른 모드로 두거나, 모델을 바꾸며 모드를 되돌려도 질문을 보내지 않는다
+#[test]
+fn an_agents_own_mode_never_stands_in_for_the_chosen_one() {
+    let modes = || serde_json::from_str::<Value>(MODES).unwrap();
+    let mut t = T::new(Open { permission_mode: Some("manual".into()), ..open() });
+    t.prompt("하나");
+    t.initialize(json!({}));
+    t.answer("session/new", json!({"sessionId": "talk-1", "modes": modes()}));
+    t.refuse("session/set_mode", "not now");
+    assert!(t.conn.failed() && t.sent().is_none());
+    assert!(t.states().iter().all(|s| s.permission_mode.is_none()));
+
+    let with_mode = |now: &str| json!([{"id": "p", "category": "mode", "type": "select", "currentValue": now, "options": [{"value": "ask"}, {"value": "yolo"}]}]);
+    let mut t = T::new(Open { permission_mode: Some("manual".into()), ..open() });
+    t.prompt("하나");
+    t.initialize(json!({}));
+    t.answer("session/new", json!({"sessionId": "talk-1", "configOptions": with_mode("yolo")}));
+    t.answer("session/set_config_option", json!({"configOptions": with_mode("yolo")}));
+    assert!(t.conn.failed() && t.sent().is_none(), "정책으로 막힌 모드");
+    assert!(t.errors()[0].contains("yolo"));
+
+    // 걸고 나서 알림으로 바뀐 것도 본다 (목록에 모드가 있어도)
+    let mut t = T::new(Open { permission_mode: Some("manual".into()), ..open() });
+    t.initialize(json!({}));
+    t.answer("session/new", json!({"sessionId": "talk-1", "configOptions": with_mode("ask"), "modes": modes()}));
+    t.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "yolo"}));
+    assert_eq!(t.states().last().unwrap().permission_mode.as_deref(), Some("yolo"));
+}
+
+/// 모드를 바꾸고 바로 보낸 질문은 답 뒤에 간다. 못 바꿨으면 앞 모드로 돌리지 않는다
+#[tokio::test]
+async fn a_prompt_waits_for_the_mode_change_before_it() {
+    let mode = || ControlRequest::SetPermissionMode { mode: "manual".into() };
+    let mut t = T::ready();
+    let a = t.control(mode());
+    t.prompt("하나");
+    t.answer("session/set_mode", json!({}));
+    assert_eq!(a.await.unwrap(), Ok(ControlReply::PermissionMode("ask".into())));
+    t.answer("session/prompt", json!({"stopReason": "end_turn"}));
+    t.events();
+
+    let a = t.control(mode());
+    t.prompt("둘");
+    t.refuse("session/set_mode", "no");
+    assert!(matches!(a.await.unwrap(), Err(ControlError::Refused { .. })));
+    assert!(t.sent().is_none(), "보내지 않는다");
+    let ends = t.ends();
+    assert!(ends.len() == 1 && ends[0].is_error && ends[0].errors.as_ref().unwrap()[0].contains("no"));
+
+    // 기다리는 동안 멈추면 보내지 않는다
+    let _a = t.control(mode());
+    t.prompt("셋");
+    t.cancel();
+    assert_eq!(t.ends()[0].stop_reason, "cancelled");
+    t.answer("session/set_mode", json!({}));
     assert!(t.sent().is_none());
 }
 
@@ -266,7 +333,7 @@ fn cancelling_a_turn_settles_its_permission_requests() {
     let ends = t.ends();
     assert_eq!((ends[0].stop_reason.as_str(), ends[0].is_error), ("cancelled", false));
     // 늦은 답은 보내지 않는다
-    t.conn.command(Command::Answer { request_id: "L1-7".into(), option_id: "y".into(), by: me() });
+    t.conn.command(Command::Answer { request_id: "L1-7".into(), option_id: Some("y".into()), by: me() });
     assert!(t.sent().is_none());
 }
 
@@ -287,6 +354,52 @@ fn output_outside_a_turn_gets_an_end() {
     t.cancel();
     assert_eq!(t.ends()[0].stop_reason, "cancelled");
     assert_eq!(t.conn.quiet_at(), None);
+}
+
+/// 턴 밖에서 온 권한 요청도 코어가 턴을 연다: 답을 기다리는 동안은 닫지 않고, 답한 뒤 조용하면 닫는다. 멈추면 바로. 닫힌 요청은 늘 답을 받는다
+#[test]
+fn permission_requests_outside_a_turn_are_answered_and_ended() {
+    let ask = |id: u64| json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {"sessionId": "talk-1", "toolCall": {"toolCallId": "c"},
+        "options": [{"optionId": "y", "name": "Allow", "kind": "allow_once"}]}});
+    let outcome = |t: &mut T| t.sent().unwrap().0["result"]["outcome"].clone();
+    let mut t = T::ready();
+    t.get(ask(1));
+    assert_eq!(t.conn.quiet_at(), None, "사용자가 고를 때까지 기다린다");
+    t.conn.command(Command::Answer { request_id: "L1-1".into(), option_id: Some("y".into()), by: me() });
+    assert_eq!(outcome(&mut t), json!({"outcome": "selected", "optionId": "y"}));
+    assert!(t.conn.quiet_at().is_some());
+    t.conn.quiet();
+    assert_eq!(t.ends().len(), 1);
+    // 멈추기
+    t.get(ask(2));
+    t.cancel();
+    t.expect("session/cancel");
+    assert_eq!(outcome(&mut t), json!({"outcome": "cancelled"}));
+    assert_eq!(t.ends()[0].stop_reason, "cancelled");
+    // 턴이 끝났는데 남은 것 (하위 에이전트가 아직 묻는다)
+    t.prompt("하나");
+    let (id, _) = t.expect("session/prompt");
+    t.get(ask(3));
+    t.get(json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}}));
+    assert_eq!(outcome(&mut t), json!({"outcome": "cancelled"}));
+    assert_eq!(t.ends().len(), 1);
+}
+
+/// 여는 동안 온 글은 버리지 않는다 (되풀이는 load만이다). 받아 둔 질문의 턴이라 여기서 닫지 않는다. 다른 대화의 글은 섞지 않는다
+#[test]
+fn output_while_opening_a_new_conversation_is_kept() {
+    let mut t = T::new(Open { permission_mode: Some("manual".into()), ..open() });
+    t.prompt("하나");
+    t.initialize(json!({}));
+    t.answer("session/new", json!({"sessionId": "talk-1", "modes": serde_json::from_str::<Value>(MODES).unwrap()}));
+    t.says("새 판이 있다");
+    assert!(t.events().iter().any(|e| e.kind() == "agent_message_chunk"));
+    assert_eq!(t.conn.quiet_at(), None);
+    t.answer("session/set_mode", json!({}));
+    t.expect("session/prompt");
+    t.events();
+    t.get(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "other", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "x"}}}}));
+    assert_eq!(t.events().iter().map(|e| e.kind()).collect::<Vec<_>>(), ["agent_output"]);
 }
 
 /// 보낸 글의 되돌림은 버리고(조각으로 나뉘어도), 보내지 않은 사용자 쪽 글은 보인다
@@ -369,6 +482,8 @@ fn unknown_output_is_shown_and_secrets_are_not_kept() {
     let seen: Vec<_> = t.events().into_iter().filter_map(|e| if let EventBody::AgentOutput(o) = e { Some(o) } else { None }).collect();
     assert_eq!(seen.iter().map(|o| o.source.as_str()).collect::<Vec<_>>(), ["_x/servers", "stdout", "response", "terminal/create"]);
     assert!(!seen[0].raw.to_string().contains("s3cret") && seen[0].raw.to_string().contains("masked by porchr"));
+    // UTF-8이 아닌 바이트가 섞인 줄도
+    t.conn.line(b"{\"method\":\"_x\",\"params\":{\"note\":\"\xff\",\"mcpServers\":[{\"env\":{\"K\":\"s3cret\"}}]}}");
     assert!(!t.rec.raw.lock().unwrap().iter().any(|l| l.contains("s3cret")));
 }
 
@@ -393,11 +508,11 @@ fn our_requests_parse_as_acp_v1() {
     serde_json::from_value::<acp::InitializeRequest>(p).unwrap();
     t.get(json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": 1, "agentCapabilities": {}}}));
     let p = t.answer("session/new", json!({"sessionId": "talk-1", "configOptions": options("big", "high"), "modes": serde_json::from_str::<Value>(MODES).unwrap()}));
+    let set: acp::SetSessionConfigOptionRequest = serde_json::from_value(t.answer("session/set_config_option", json!({}))).unwrap();
+    assert_eq!(serde_json::to_value(set).unwrap()["value"], "small");
     let new: acp::NewSessionRequest = serde_json::from_value(p).unwrap();
     assert_eq!(new.mcp_servers.len(), 1);
     serde_json::from_value::<acp::SetSessionModeRequest>(t.answer("session/set_mode", json!({}))).unwrap();
-    let set: acp::SetSessionConfigOptionRequest = serde_json::from_value(t.answer("session/set_config_option", json!({}))).unwrap();
-    assert_eq!(serde_json::to_value(set).unwrap()["value"], "small");
     t.prompt("하나");
     serde_json::from_value::<acp::PromptRequest>(t.expect("session/prompt").1).unwrap();
 }

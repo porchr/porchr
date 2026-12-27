@@ -6,11 +6,13 @@
   say <글>   생각 한 조각과 글, 토큰 (그 턴의 몫)
   recall     이 대화에서 앞서 받은 질문들
   tool       셸 명령 하나 (묻는 모드면 허락을 묻는다. 거절하면 Grok처럼 턴이 cancelled로 끝난다)
+  stay       tool과 같은데 거절해도 턴을 1초 더 잇고 end_turn으로 끝낸다 (거절하면 턴을 끝내는 것은 에이전트마다 다르다)
   slow       멈출 때까지 글을 흘린다
   sub        하위 에이전트 하나: 그 글은 다른 sessionId로 온다
   news       모르는 자체 알림 하나
   bg         뒤에서 도는 명령 하나를 띄우고 턴을 끝낸다 (bgdone이 끝낸다)
   bgsub      뒤에서 도는 하위 에이전트 하나를 띄우고 턴을 끝낸다. 1초 뒤 끝난다
+  wake       턴을 끝낸 뒤 스스로 턴을 하나 연다: 생각 한 조각, 2초 조용함, 글, turn_completed (그 턴의 토큰)
   /always-approve  Grok처럼 묻지 않는 모드가 된다 (알림의 yolo는 그대로 false다)
 
 환경 변수:
@@ -98,6 +100,20 @@ def ask(params):
     return got
 
 
+def own_turn():
+    """뒤에서 돌던 일이 끝나 Grok이 스스로 여는 턴: 시작은 queue/changed의 runningPromptId, 끝은 같은 id의 turn_completed (1.0.116이 낸 차례)"""
+    pid = "task-completed-" + uuid.uuid4().hex[:6]
+    queue = lambda more: send({"method": "_x.ai/queue/changed", "params": {"sessionId": state["session"], "entries": [], **more}})
+    queue({})
+    queue({"runningPromptId": pid, "runningText": "<system-reminder>\nBackground task completed.\n</system-reminder>", "runningKind": "prompt"})
+    text("agent_thought_chunk", "일이 끝났다")
+    if state["cancelled"].wait(2):
+        return
+    text("agent_message_chunk", "스스로 한 말")
+    one = {"inputTokens": 300, "outputTokens": 30, "totalTokens": 330, "cachedReadTokens": 100, "cacheCreationTokens": 0, "reasoningTokens": 5, "modelCalls": 1, "costUsdTicks": 50000000}
+    xai({"sessionUpdate": "turn_completed", "prompt_id": pid, "stop_reason": "end_turn", "elapsed_ms": 2100, "usage": {**one, "modelUsage": {state["model"]: one}, "numTurns": 1}})
+
+
 def talk_path(sid):
     return os.path.join(DIR, "talks", sid + ".json")
 
@@ -148,7 +164,12 @@ def turn(rid, blocks):
         done.start()
     elif word == "news":
         send({"method": "_x.ai/brand/new", "params": {"sessionId": state["session"], "text": "새 소식"}})
-    elif word == "tool":
+    elif word == "wake":
+        text("agent_message_chunk", "맡겼다")
+        own = threading.Timer(0.3, own_turn)
+        own.daemon = True
+        own.start()
+    elif word in ("tool", "stay"):
         cid = "call-" + uuid.uuid4().hex[:6]
         update({"sessionUpdate": "tool_call", "toolCallId": cid, "title": "run_terminal_command", "rawInput": {"command": "printf x"}})
         xai({"sessionUpdate": "pending_interaction", "tool_call_id": cid, "kind": "permission"})
@@ -161,6 +182,9 @@ def turn(rid, blocks):
         if ok:
             note("ran", said)
             text("agent_message_chunk", "했다")
+        elif word == "stay":
+            state["cancelled"].wait(1)
+            text("agent_message_chunk", "하지 않았다")
         else:
             stop = "cancelled"
     elif word == "slow":

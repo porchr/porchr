@@ -6,6 +6,7 @@ members = [
     "crates/porchr-client",
     "crates/porchr-core",
     "crates/porchr-claude",
+    "crates/porchr-acp",
     "crates/porchr-index-sqlite",
     "crates/porchr",
 ]
@@ -22,6 +23,7 @@ porchr-proto = { path = "crates/porchr-proto" }
 porchr-client = { path = "crates/porchr-client" }
 porchr-core = { path = "crates/porchr-core" }
 porchr-claude = { path = "crates/porchr-claude" }
+porchr-acp = { path = "crates/porchr-acp" }
 porchr-index-sqlite = { path = "crates/porchr-index-sqlite" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

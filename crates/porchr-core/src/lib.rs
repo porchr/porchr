@@ -1,7 +1,7 @@
 //! porchr 코어 라이브러리. 바이너리는 `crates/porchr`.
 //!
 //! 경계 (바꿀 수도 있는 의존은 가장자리에 둔다):
-//! - 에이전트: [`adapter::AgentAdapter`] — 구현은 `porchr-claude`
+//! - 에이전트: [`adapter::AgentAdapter`] — 구현은 `porchr-claude`(Claude Code), `porchr-acp`(ACP로 말하는 에이전트)
 //! - 저장: [`store::EventLog`](JSONL 원본, 이 crate)와 [`index::Index`](다시 만들 수 있는 색인, `porchr-index-sqlite`)
 //! - UI 통신: [`rpc`] 모듈과 `porchr-client` 안에만 JSON-RPC 틀이 있다
 

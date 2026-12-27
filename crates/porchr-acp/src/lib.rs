@@ -1,0 +1,375 @@
+//! ACP(Agent Client Protocol, <https://agentclientprotocol.com>)로 말하는 에이전트의 공통 어댑터. 에이전트를 자식 프로세스로 띄우고 표준
+//! 입출력으로 줄마다 JSON-RPC를 주고받는다.
+//!
+//! - 공통 연결은 [`conn`]: 대화를 열고, 질문을 보내고, 권한을 묻고, 멈추고, 이어 간다
+//! - 에이전트마다 다른 것은 [`Flavor`]에: 실행 줄, 권한 모드 이름, 빼는 환경 변수. 기본 구현만으로도 표준 ACP 에이전트는 돈다
+//! - 대화 id는 에이전트가 정한다 (`session/new`의 답)
+//! - 고른 권한 모드·모델·effort를 걸지 못하면 질문을 보내지 않는다
+//! - 못 하는 것: fork, 되감기, 대화 내보내기, 제목 묻기, 구독 사용률, 에이전트 자기 기록 읽기 (ACP에 없거나 아직 표준이 아니다)
+//! - 묻지 않게 넘기는 도구(`McpServerSpec::allowed_tools`)는 ACP에 길이 없다: 에이전트의 권한 모드대로 묻는다
+//! - 받은 줄은 원본에 그대로 남긴다. MCP 서버의 비밀 값만 가린다 ([`mask`])
+
+// 글 두 언어: locales/*.yml, 고르는 것은 porchr_core::lang (코어와 같은 프로세스의 값)
+rust_i18n::i18n!("locales", fallback = "en");
+
+#[macro_use]
+extern crate rust_i18n;
+
+mod conn;
+mod convert;
+mod mask;
+
+use anyhow::{Context, Result};
+use conn::{Command, Conn, Open};
+use porchr_core::adapter::{
+    answered, AgentAdapter, AgentProcess, AgentSink, Answer, Author, ControlAnswer, ControlError, ControlRequest, ElicitationAnswer, Pending, SpawnSpec,
+};
+use porchr_core::child::{self, ChildEnv};
+use porchr_proto::rpc::PromptImage;
+use porchr_proto::{AgentLaunch, EventBody, LaunchArgs, LaunchMcpServer, PermissionChoice};
+use serde_json::Value;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{Child, ChildStdout};
+use tokio::sync::{mpsc, Notify};
+
+/// 에이전트마다 다른 것
+pub trait Flavor: Send + Sync + 'static {
+    /// 세션을 만들 때 쓰는 이름
+    fn name(&self) -> &'static str;
+
+    /// 사람에게 보이는 CLI 이름
+    fn display_name(&self) -> &'static str {
+        self.name()
+    }
+
+    /// 띄우는 실행 파일 (이름이나 경로)
+    fn bin(&self) -> String;
+
+    /// 넘길 인자, 갈래마다. 권한 모드·모델·effort를 인자로 넘기지 않아도 된다: 연 뒤 지금 값이 다르면 ACP로 건다
+    fn args(&self, spec: &SpawnSpec) -> Vec<LaunchArgs>;
+
+    /// 고를 수 있는 권한 모드: porchr가 쓰는 이름과 에이전트의 이름
+    fn permission_modes(&self) -> &'static [(&'static str, &'static str)];
+
+    /// 처음 실행 창의 셋 ([`AgentAdapter::setup_choices`])
+    fn setup_choices(&self) -> Vec<PermissionChoice> {
+        vec![]
+    }
+
+    /// 고를 수 있는 effort 단계 (낮은 것부터)
+    fn effort_levels(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// 자식에게 넘기지 않는 환경 변수 (코어를 띄운 곳의 것은 늘 뺀다: [`is_blocked_env`])
+    fn is_blocked_env(&self, key: &str) -> bool {
+        let _ = key;
+        false
+    }
+
+    /// 대화에 보일 것이 없는 자체 알림 (진행 신호 등). 나머지 모르는 알림은 `agent_output`으로 보인다. 원본에는 모두 남는다
+    fn is_signal(&self, method: &str) -> bool {
+        let _ = method;
+        false
+    }
+
+    /// `initialize` 답에서 CLI 판
+    fn agent_version(&self, initialize: &Value) -> Option<String> {
+        initialize["agentInfo"]["version"].as_str().map(String::from)
+    }
+}
+
+/// 어느 ACP 에이전트에도 넘기지 않는 이름: 코어를 띄운 터미널 패인의 것과, 코어를 Claude Code 안에서 띄웠을 때 물려 들어오는 그 세션의 것
+fn is_blocked_env(key: &str) -> bool {
+    child::is_pane_env(key) || key == "CLAUDECODE" || key.starts_with("CLAUDE_CODE_")
+}
+
+pub struct AcpAdapter {
+    flavor: Arc<dyn Flavor>,
+    /// 권한 모드의 두 이름 (어댑터 규약이 `'static` 조각을 받는다. 어댑터는 프로세스에 몇 개뿐이고 끝까지 산다)
+    ours: &'static [&'static str],
+    theirs: &'static [&'static str],
+}
+
+impl AcpAdapter {
+    pub fn new(flavor: impl Flavor) -> Self {
+        let (ours, theirs): (Vec<_>, Vec<_>) = flavor.permission_modes().iter().copied().unzip();
+        Self { flavor: Arc::new(flavor), ours: Vec::leak(ours), theirs: Vec::leak(theirs) }
+    }
+
+    fn child_env(&self, pass_env: &[String]) -> ChildEnv {
+        child::child_env(std::env::vars_os(), |k| is_blocked_env(k) || self.flavor.is_blocked_env(k), pass_env)
+    }
+
+    /// `agent_launch` 이벤트
+    fn launch_record(&self, spec: &SpawnSpec, args: Vec<LaunchArgs>, env: &ChildEnv) -> AgentLaunch {
+        let server = |m: &porchr_core::adapter::McpServerSpec| LaunchMcpServer {
+            name: m.name.clone(),
+            command: m.command.to_string_lossy().into_owned(),
+            args: m.args.clone(),
+            instructions: m.instructions.clone(),
+            tools: m.tools.clone(),
+            allowed_tools: vec![],
+        };
+        AgentLaunch {
+            agent: self.flavor.name().into(),
+            command: self.flavor.bin(),
+            resume: spec.resume,
+            args,
+            env_removed: env.removed.clone(),
+            env_passed: env.passed.clone(),
+            mcp_servers: spec.mcp.iter().map(server).collect(),
+            control_requests: conn::METHODS.map(String::from).to_vec(),
+            // 코어가 채운다 (session.rs)
+            porchr_version: None,
+            launch_id: Some(spec.launch_id.clone()),
+            cleared_from: None,
+        }
+    }
+}
+
+impl AgentAdapter for AcpAdapter {
+    fn name(&self) -> &'static str {
+        self.flavor.name()
+    }
+
+    fn version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
+    }
+
+    fn command(&self) -> String {
+        self.flavor.bin()
+    }
+
+    fn display_name(&self) -> &'static str {
+        self.flavor.display_name()
+    }
+
+    fn permission_modes(&self) -> &'static [&'static str] {
+        self.ours
+    }
+
+    fn setup_choices(&self) -> Vec<PermissionChoice> {
+        self.flavor.setup_choices()
+    }
+
+    fn effort_levels(&self) -> &'static [&'static str] {
+        self.flavor.effort_levels()
+    }
+
+    fn names_conversations(&self) -> bool {
+        true
+    }
+
+    fn permission_mode_cycle(&self) -> &'static [&'static str] {
+        self.theirs
+    }
+
+    fn canonical_permission_mode(&self, mode: &str) -> String {
+        self.flavor.permission_modes().iter().find(|(ours, _)| *ours == mode).map_or(mode, |(_, theirs)| theirs).to_string()
+    }
+
+    fn launch_permission_mode(&self, mode: &str) -> String {
+        self.flavor.permission_modes().iter().find(|(_, theirs)| *theirs == mode).map_or(mode, |(ours, _)| ours).to_string()
+    }
+
+    fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>> {
+        // 코어는 만들 때 거절한다 (`can_fork`)
+        anyhow::ensure!(spec.fork_from.is_none(), t!("acp.no_fork", agent = self.display_name()).into_owned());
+        let (args, env, bin) = (self.flavor.args(&spec), self.child_env(&spec.pass_env), self.flavor.bin());
+        let mut child = tokio::process::Command::new(&bin)
+            .args(args.iter().flat_map(|g| g.args.iter()))
+            .current_dir(&spec.cwd)
+            .env_clear()
+            .envs(env.vars.iter().cloned())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // 코어를 띄운 터미널의 Ctrl+C가 자식에게 바로 가지 않게 따로 프로세스 그룹을 준다
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .with_context(|| t!("acp.spawn_failed", bin = bin).into_owned())?;
+        let pid = child.id();
+        // 읽기를 시작하기 전에 남겨서 에이전트의 첫 출력보다 앞에 온다
+        sink.event(EventBody::AgentLaunch(self.launch_record(&spec, args, &env)));
+        let no_pipe = |name: &str| t!("acp.no_pipe", name = name).into_owned();
+        let stdin = child.stdin.take().with_context(|| no_pipe("stdin"))?;
+        let stdout = child.stdout.take().with_context(|| no_pipe("stdout"))?;
+        let stderr = child.stderr.take().with_context(|| no_pipe("stderr"))?;
+        let how = if spec.resume { t!("acp.start_resume") } else { t!("acp.start_new") };
+        porchr_core::plog!("{}", t!("acp.started", id = spec.session_id, agent = self.name(), pid = format!("{pid:?}"), how = how));
+
+        let (out, out_rx) = mpsc::unbounded_channel();
+        tokio::spawn(child::writer_loop(stdin, out_rx, sink.clone()));
+        let stderr_done = tokio::spawn(child::stderr_loop(stderr, sink.clone()));
+        let (tx, commands) = mpsc::unbounded_channel();
+        let kill = Arc::new(Notify::new());
+        // `initialize`를 바로 보낸다. 대화가 열릴 때까지 온 명령은 연결이 받아 둔다
+        let conn = Conn::new(self.flavor.clone(), Open::of(&spec), out, sink.clone());
+        tokio::spawn(run(child, stdout, conn, commands, kill.clone(), stderr_done, sink));
+        Ok(Box::new(AcpProcess { tx: Mutex::new(Some(tx)), kill }))
+    }
+}
+
+/// 읽는 쪽: 받은 줄과 porchr의 명령을 연결에 차례로 넘긴다. 바이트로 읽어서 UTF-8이 아닌 줄에도 멈추지 않는다.
+/// 끝나면 표준 에러를 다 읽을 때까지(2초까지) 기다린 뒤 `exited`
+async fn run(
+    mut child: Child,
+    stdout: ChildStdout,
+    mut conn: Conn,
+    commands: mpsc::UnboundedReceiver<Command>,
+    kill: Arc<Notify>,
+    stderr_done: tokio::task::JoinHandle<()>,
+    sink: Arc<dyn AgentSink>,
+) {
+    let mut rd = BufReader::new(stdout);
+    // read_until은 select에서 끊겨도 읽은 것을 buf에 둔다: 줄을 다 다룬 뒤에만 비운다
+    let mut buf = Vec::new();
+    // 보내는 쪽이 사라지면(close_input) 비운다
+    let mut commands = Some(commands);
+    let mut stopped = false;
+    loop {
+        if conn.failed() && !stopped {
+            stopped = true;
+            let _ = child.start_kill();
+        }
+        let quiet_at = conn.quiet_at();
+        let got = tokio::select! {
+            got = rd.read_until(b'\n', &mut buf) => got,
+            c = async { commands.as_mut().unwrap().recv().await }, if commands.is_some() => {
+                match c {
+                    Some(c) => conn.command(c),
+                    None => {
+                        commands = None;
+                        conn.close();
+                    }
+                }
+                continue;
+            }
+            _ = async { tokio::time::sleep_until(quiet_at.unwrap().into()).await }, if quiet_at.is_some() => {
+                conn.quiet();
+                continue;
+            }
+            _ = kill.notified() => {
+                let _ = child.start_kill();
+                continue;
+            }
+        };
+        match got {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => {
+                porchr_core::plog!("{}", t!("acp.stdout_read_error", error = e));
+                break;
+            }
+        }
+        conn.line(buf.strip_suffix(b"\n").unwrap_or(&buf));
+        buf.clear();
+    }
+    if !buf.is_empty() {
+        conn.line(&buf);
+    }
+    // 기다리던 제어 요청은 연결과 같이 버린다: 기다리는 쪽에는 "답 없음"
+    drop(conn);
+    drop(commands);
+    let status = child.wait().await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), stderr_done).await;
+    sink.exited(status.ok().and_then(|s| s.code()));
+}
+
+/// 띄운 에이전트 하나: 명령을 읽는 쪽에 넘긴다
+struct AcpProcess {
+    /// close_input이 비운다
+    tx: Mutex<Option<mpsc::UnboundedSender<Command>>>,
+    kill: Arc<Notify>,
+}
+
+impl AcpProcess {
+    fn send(&self, c: Command) -> Result<()> {
+        let g = self.tx.lock().unwrap();
+        let sent = g.as_ref().is_some_and(|tx| tx.send(c).is_ok());
+        anyhow::ensure!(sent, t!("acp.stdin_closed").into_owned());
+        Ok(())
+    }
+}
+
+impl AgentProcess for AcpProcess {
+    fn prompt(&self, text: &str, by: &Author) -> Result<()> {
+        self.prompt_with_images(text, &[], by)
+    }
+
+    fn prompt_with_images(&self, text: &str, images: &[PromptImage], by: &Author) -> Result<()> {
+        self.send(Command::Prompt { text: text.into(), images: images.to_vec(), by: by.clone() })
+    }
+
+    /// ACP의 답은 고른 것의 id뿐이다: 거절 이유는 에이전트에 가지 않는다 (보낸 글이 없다고 답한다)
+    fn respond_permission(&self, pending: &Pending, answer: &Answer, by: &Author) -> Result<Option<String>> {
+        self.send(Command::Answer { request_id: pending.request_id.clone(), option_id: answer.option.option_id.clone(), by: by.clone() })?;
+        Ok(None)
+    }
+
+    /// 질문(`elicitation/create`)은 받는다고 알리지 않아서 오지 않는다
+    fn respond_elicitation(&self, _: &Pending, _: &ElicitationAnswer, _: &Author) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn interrupt(&self, by: &Author) -> Result<()> {
+        self.send(Command::Cancel { by: by.clone() })
+    }
+
+    fn close_input(&self) {
+        self.tx.lock().unwrap().take();
+    }
+
+    fn kill(&self) {
+        self.kill.notify_one();
+    }
+
+    fn control(&self, request: ControlRequest, by: &Author) -> ControlAnswer {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        match self.send(Command::Control { request, by: by.clone(), tx }) {
+            Ok(()) => rx,
+            Err(_) => answered(Err(ControlError::NoAnswer)),
+        }
+    }
+}
+
+/// 시험용 에이전트 `acp-test` (`tests/fake_acp.py`): 공통 연결만으로 도는 가장 얇은 층. 코어는 `PORCHR_TEST_ACP_BIN`이 있을 때만 넣는다
+pub struct TestFlavor {
+    pub bin: String,
+}
+
+impl Flavor for TestFlavor {
+    fn name(&self) -> &'static str {
+        "acp-test"
+    }
+
+    fn bin(&self) -> String {
+        self.bin.clone()
+    }
+
+    fn args(&self, _: &SpawnSpec) -> Vec<LaunchArgs> {
+        vec![]
+    }
+
+    fn permission_modes(&self) -> &'static [(&'static str, &'static str)] {
+        &[("manual", "ask"), ("auto", "auto"), ("bypass", "yolo")]
+    }
+
+    fn effort_levels(&self) -> &'static [&'static str] {
+        &["low", "medium", "high"]
+    }
+
+    fn is_blocked_env(&self, key: &str) -> bool {
+        key == "FAKE_ACP_API_KEY"
+    }
+}
+
+#[cfg(test)]
+mod i18n_tests {
+    // 번역 파일 검사: 두 언어·같은 %{이름}·쓰는 키가 다 있다·쓰지 않는 키 없음
+    porchr_client::i18n_check_tests!();
+}

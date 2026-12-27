@@ -1,0 +1,58 @@
+_version: 2
+# porchr-acp 글: 대화를 열지 못한 까닭, 어댑터 기록. 키 하나에 en·ko를 같이 둔다. 값은 늘 큰따옴표로 쓴다
+# 에이전트가 준 글(오류 등)은 그대로 %{error}에 싣는다
+
+# ── lib.rs: 띄우기와 기록 ──
+acp.spawn_failed:
+  en: "could not start %{bin}"
+  ko: "%{bin} 실행 실패"
+acp.no_pipe:
+  en: "no %{name} pipe"
+  ko: "%{name} 파이프가 없다"
+acp.no_fork:
+  en: "%{agent} cannot fork a conversation"
+  ko: "%{agent}는 대화를 fork하지 못한다"
+acp.started:
+  en: "session %{id}: %{agent} started (pid %{pid}, %{how})"
+  ko: "세션 %{id}: %{agent} 시작 (pid %{pid}, %{how})"
+acp.start_new:
+  en: "new conversation"
+  ko: "새 대화"
+acp.start_resume:
+  en: "resuming"
+  ko: "이어가기"
+acp.stdin_closed:
+  en: "the agent process has closed its input"
+  ko: "에이전트 프로세스의 입력이 닫혔다"
+
+# ── conn.rs: 대화를 열지 못했다 (질문은 보내지 않는다) ──
+acp.open_failed:
+  en: "%{agent} could not open the conversation: %{error}"
+  ko: "%{agent}가 대화를 열지 못했다: %{error}"
+acp.wrong_protocol:
+  en: "%{agent} speaks ACP version %{got}, porchr speaks version %{want}"
+  ko: "%{agent}는 ACP %{got}판으로 말한다 (porchr는 %{want}판)"
+acp.no_session_id:
+  en: "%{agent} opened a conversation without an id"
+  ko: "%{agent}가 대화 id를 주지 않았다"
+acp.cannot_resume:
+  en: "%{agent} cannot continue an earlier conversation"
+  ko: "%{agent}는 지난 대화를 이어 가지 못한다"
+acp.mode_not_applied:
+  en: "nothing was sent: the permission mode %{mode} could not be applied to %{agent} (%{error})"
+  ko: "질문을 보내지 않았다: 권한 모드 %{mode}를 %{agent}에 걸지 못했다 (%{error})"
+acp.mode_unavailable:
+  en: "it does not offer this mode"
+  ko: "이 모드를 내놓지 않는다"
+acp.spec_not_applied:
+  en: "nothing was sent: %{what} %{value} could not be applied to %{agent} (%{error})"
+  ko: "질문을 보내지 않았다: %{what} %{value}를 %{agent}에 걸지 못했다 (%{error})"
+acp.option_unavailable:
+  en: "it has no such setting"
+  ko: "그런 설정이 없다"
+acp.no_images:
+  en: "%{agent} does not take images"
+  ko: "%{agent}는 그림을 받지 않는다"
+acp.stdout_read_error:
+  en: "error reading agent output: %{error}"
+  ko: "에이전트 출력 읽기 오류: %{error}"

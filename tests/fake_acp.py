@@ -14,7 +14,8 @@
 환경 변수:
   FAKE_ACP_DIR   대화 기록·받은 요청 기록(requests.jsonl)을 두는 폴더 (꼭)
                  이 폴더에 logged-out이 있으면 session/new가 -32000, no-resume이 있으면 session/resume이 없고 session/load만,
-                 no-modes가 있으면 권한 모드를 바꾸지 못한다, protocol-2가 있으면 프로토콜 판을 2로 답한다
+                 no-modes가 있으면 권한 모드를 바꾸지 못한다, starts-yolo가 있으면 묻지 않는 모드로 뜬다 (사용자가 그 CLI 설정에 그렇게
+                 적은 것처럼), protocol-2가 있으면 프로토콜 판을 2로 답한다
 """
 import json, os, sys, threading, uuid
 
@@ -22,7 +23,9 @@ DIR = os.environ["FAKE_ACP_DIR"]
 os.makedirs(os.path.join(DIR, "talks"), exist_ok=True)
 has = lambda name: os.path.exists(os.path.join(DIR, name))
 out_lock = threading.Lock()
-state = {"session": None, "mode": "ask", "model": "fake-large", "effort": "high", "cancelled": threading.Event(), "next_id": 0}
+state = {"session": None, "mode": "ask", "model": "fake-large", "effort": "high", "cancelled": threading.Event(), "next_id": 0, "says": 0}
+if has("starts-yolo"):
+    state["mode"] = "yolo"
 waiting = {}  # 클라이언트에 보낸 청 id → (Event, 답을 둘 목록)
 
 MODELS = [("fake-large", "Fake Large", "큰 모델"), ("fake-small", "Fake Small", None)]
@@ -115,7 +118,8 @@ def turn(rid, blocks):
         images = [b["mimeType"] for b in blocks if b["type"] == "image"]
         if images:
             text("agent_message_chunk", " 그림 " + ",".join(images))
-        usage = {"totalTokens": 130, "inputTokens": 100, "outputTokens": 20, "cachedReadTokens": 10}
+        state["says"] += 1
+        usage = {k: v * state["says"] for k, v in {"totalTokens": 130, "inputTokens": 100, "outputTokens": 20, "cachedReadTokens": 10}.items()}  # 세션의 합
         update({"sessionUpdate": "usage_update", "used": 130, "size": 1000})
     elif word == "recall":
         text("agent_message_chunk", " | ".join(json.load(open(talk_path(state["session"])))[:-1]))
@@ -201,7 +205,7 @@ def handle(m):
         send({"id": rid, "error": {"code": -32601, "message": "Method not found"}})
 
 
-note("start", {"argv": sys.argv[1:], "leaked": sorted(k for k in os.environ if k.startswith(("CLAUDECODE", "HERDR_", "ORCA_", "TMUX", "FAKE_ACP_API_KEY")))})
+note("start", {"argv": sys.argv[1:], "leaked": sorted(k for k in os.environ if k.startswith(("CLAUDECODE", "HERDR_", "ORCA_")) or k in ("TMUX", "TMUX_PANE", "FAKE_ACP_API_KEY"))})
 for line in sys.stdin:
     if line.strip():
         handle(json.loads(line))

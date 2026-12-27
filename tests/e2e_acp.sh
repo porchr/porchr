@@ -164,7 +164,12 @@ ask "$S" "recall" | grep -c "say 안녕하세요" > /dev/null || fail "끝난 �
 pass "도중에 끝난 프로세스, 다시 잇기"
 
 # ── 권한 모드: 고른 모드를 첫 질문 앞에 건다. 걸지 못하면 질문을 보내지 않는다
-M="$(new --permission-mode manual)"; ask "$M" "say 하나" > /dev/null
+# 에이전트 자기 설정이 묻지 않는 모드여도 porchr에서 고른 manual이 이긴다
+"$BIN" stop > /dev/null; touch "$FAKE_ACP_DIR/starts-yolo"
+M="$(new --permission-mode manual)"
+"$BIN" prompt "$M" "tool" --wait > /dev/null & P=$!
+wait_state "$M" awaiting_permission || fail "manual이면 묻는다"
+"$BIN" allow "$M" > /dev/null; wait "$P"
 got 'assert r("session/set_mode")[-1]["modeId"] == "ask", r("session/set_mode")' || fail "manual은 ask로"
 "$BIN" stop > /dev/null; touch "$FAKE_ACP_DIR/no-modes"
 N="$(new --permission-mode manual)"; ask "$N" "say 새면안된다" > "$TMP/m.txt" 2>&1 || true

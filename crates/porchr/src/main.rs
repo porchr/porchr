@@ -770,7 +770,11 @@ async fn run_daemon(paths: Paths, started_by_ui: bool) -> Result<()> {
 async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener, started_by_ui: bool) -> Result<()> {
     let claude = porchr_claude::ClaudeAdapter::from_env();
     let claude_bin = claude.bin().to_string();
-    let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(claude)];
+    let mut adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(claude)];
+    // 시험용 ACP 에이전트 (tests/fake_acp.py)
+    if let Ok(bin) = std::env::var("PORCHR_TEST_ACP_BIN") {
+        adapters.push(Arc::new(porchr_acp::AcpAdapter::new(porchr_acp::TestFlavor { bin })));
+    }
     // 열린 파일 soft 한도를 hard까지 올린다 (porchr#31): claude마다 파이프·기록 파일·MCP 연결을 쥐어, 터미널이 준 한도로는 수십 개에 닿는다
     porchr_core::limits::raise_open_files_at_start();
     let hub = hub::Hub::load(paths.clone(), adapters, open_index(paths))?;

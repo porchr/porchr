@@ -844,7 +844,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "porchr"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "porchr-acp"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "agent-client-protocol-schema",
  "anyhow",
@@ -881,7 +881,7 @@ dependencies = [
 
 [[package]]
 name = "porchr-claude"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "agent-client-protocol-schema",
  "anyhow",
@@ -899,7 +899,7 @@ dependencies = [
 
 [[package]]
 name = "porchr-client"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "porchr-proto",
@@ -912,7 +912,7 @@ dependencies = [
 
 [[package]]
 name = "porchr-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -933,7 +933,7 @@ dependencies = [
 
 [[package]]
 name = "porchr-index-sqlite"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "porchr-claude",
@@ -948,7 +948,7 @@ dependencies = [
 
 [[package]]
 name = "porchr-proto"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "agent-client-protocol-schema",
  "schemars 1.2.3",

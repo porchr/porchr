@@ -1472,8 +1472,11 @@ prompts_of flow | sed -n 2p | grep -qF '# 요청 파악 보고\n- 목표: 흐름
 prompts_of flow | sed -n 2p | grep -q 'step 2 \\"Step 2\\"' || fail "틀에 이 단계의 번호·이름: $(prompts_of flow)"
 prompts_of flow | sed -n 2p | grep -q 'This step:\|last step' && fail "틀이 없으면 할 일 줄·마지막 단계 줄이 없다: $(prompts_of flow | sed -n 2p)"
 [ "$(events_kinds "$F2" | cut -d' ' -f1)" = flow_handoff ] || fail "다음 세션 맨 앞에 이어짐 이벤트: $(events_kinds "$F2")"
-# session_renamed는 뺀다: 첫 질문을 보낼 때 물은 세션 제목의 답은 언제 와도 된다
-python3 -I -c 'import sys; k=[x for x in sys.argv[1].split() if x != "session_renamed"]; assert k[-1] == "flow_handoff" and max(i for i,x in enumerate(k) if x == "turn_ended") < k.index("flow_handoff"), k' "$(events_kinds "$F1")" || fail "앞 세션은 턴 끝 뒤에 이어짐 이벤트: $(events_kinds "$F1")"
+# 언제 와도 되는 둘은 뺀다: session_renamed(첫 질문을 보낼 때 물은 세션 제목의 답), MCP 서버 상태만 든 session_state(claude가 뜰 때 물은 mcp_status의 답)
+"$BIN" events "$F1" | python3 -I -c 'import sys,json
+E=[json.loads(l) for l in sys.stdin if l.strip()]
+k=[e["kind"] for e in E if e["kind"] != "session_renamed" and not (e["kind"] == "session_state" and set(e["payload"]) == {"mcpServers"})]
+assert k[-1] == "flow_handoff" and max(i for i,x in enumerate(k) if x == "turn_ended") < k.index("flow_handoff"), k' || fail "앞 세션은 턴 끝 뒤에 이어짐 이벤트: $(events_kinds "$F1")"
 "$BIN" events "$F2" | grep '"kind":"session_message"' | grep -q '"fromSessionId":"'"$F1"'","kind":"handoff"' || fail "다음 main 기록에 받은 보고 이벤트: $("$BIN" events "$F2" | grep session_message)"
 grep '"dir":"in"' "$TMP/state/sessions/$F2/raw.jsonl" | grep '"type":"user"' | head -1 | grep -q '"by":"agent","fromSession":"'"$F1"'"' || fail "원본의 보낸 이는 앞 단계의 에이전트"
 grep "^$F2 " <<<"$("$BIN" ls)" | grep -q "단계=2(Step 2)" || fail "ls에 흐름의 단계: $("$BIN" ls)"

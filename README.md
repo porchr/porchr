@@ -2,7 +2,7 @@ English · [한국어](README.ko.md)
 
 # porchr
 
-Run coding-agent CLIs apart from their UI. porchr starts the agent CLI you already use (today: Claude Code) in its headless data mode, keeps every session in a core daemon, and lets any UI connect to it. Close the UI and the agent keeps working; open it again and continue where you were.
+Run coding-agent CLIs apart from their UI. porchr starts the agent CLI you already use (Claude Code, Grok or Antigravity) in its headless data mode, keeps every session in a core daemon, and lets any UI connect to it. Close the UI and the agent keeps working; open it again and continue where you were.
 
 ![porchr-ui: one session sends a message to another, then window splits and tabs](docs/demo.gif)
 
@@ -15,11 +15,19 @@ Run coding-agent CLIs apart from their UI. porchr starts the agent CLI you alrea
 | [porchr-code](https://github.com/porchr/porchr-code) | Default screen bundle, and the normal controls (Claude Code-like, without modes) |
 | [porchr-nvim](https://github.com/porchr/porchr-nvim) | Control plugin: nvim/LazyVim-style keys (the default when none is picked) |
 
-**Status: 0.1.1, early.** macOS (arm64, x86_64) is tested; Linux builds from source but is not tested. The only agent is Claude Code (tested with 2.1.355).
+**Status: 0.2.0, early.** macOS (arm64, x86_64) is tested; Linux builds from source but is not tested. The install commands below give the [latest release](https://github.com/porchr/porchr/releases); this page can describe a version that isn't out yet.
 
 ## Requirements
 
-[Claude Code](https://code.claude.com/docs) installed and logged in. porchr doesn't install it; if `claude` is missing, porchr tells you. To log in again, run `porchr login`.
+One of these agent CLIs, installed and logged in. porchr doesn't install them; if the one a session needs is missing, porchr tells you.
+
+| Agent | To log in again | Tested with |
+|---|---|---|
+| [Claude Code](https://code.claude.com/docs) (`claude`), the default | `porchr login` | 2.1.355 |
+| [Grok](https://x.ai/cli) (`grok`) | `porchr login --agent grok` | 1.0.116 |
+| [Antigravity CLI](https://antigravity.google/docs/cli/) (`agy`) | `porchr login --agent antigravity` | 1.6.4 |
+
+Permission modes and what porchr can do differ by agent: see [Grok](docs/guide.md#grok) and [Antigravity](docs/guide.md#antigravity) in the guide. Both need porchr 0.2.0 or later.
 
 ## Install
 
@@ -35,7 +43,7 @@ brew install porchr/tap/porchr
 
 Either one installs porchr, porchr-ui, porchr-nvim, and porchr-code. The install script doesn't touch your shell config, `~/.config`, or your records; if `~/.local/bin` isn't on your `PATH`, it shows the line to add.
 
-- **Upgrade:** `porchr update` upgrades the way you installed it (or run the install script again, or `brew upgrade porchr`); `porchr update --check` only shows the installed and the latest version. porchr never looks for new versions on its own. A running core is never touched: run `porchr stop` when no turn is running, and the next `porchr ui` starts the new core.
+- **Upgrade:** `porchr update` (0.2.0 or later) upgrades the way you installed it (or run the install script again, or `brew upgrade porchr`); `porchr update --check` only shows the installed and the latest version. porchr never looks for new versions on its own. A running core is never touched: run `porchr stop` when no turn is running, and the next `porchr ui` starts the new core.
 - **Uninstall:** `curl -fsSL …/install.sh | sh -s -- --uninstall`, or `brew uninstall porchr`. Your records (`~/.local/state/porchr`) and settings (`~/.config/porchr`) stay.
 - **From source (the only way on Linux):** `curl -fsSL https://github.com/porchr/porchr/releases/latest/download/install.sh | sh -s -- --from-source` (needs cargo and git).
 
@@ -50,7 +58,7 @@ porchr ui
 
 The first time, porchr-ui asks how you want to control it (nvim-style porchr-nvim, or porchr-code's normal controls) and which permission mode new sessions start with (manual, auto, or bypass). Change them later with `porchr setup --keymap <name>` and `porchr setup`.
 
-Then type a question in the input box and press Enter.
+Then type a question in the input box and press Enter. New sessions run Claude Code; to pick another agent, press `<leader>fA` (porchr-nvim) or `Ctrl+X g` (normal controls), or set `default_agent` in the config file (0.2.0 or later).
 
 - **porchr-nvim:** press `Space` and wait a moment to see the keys, or `<leader>sk` for all of them.
 - **Normal controls:** `?` in an empty input box lists the keys, and porchr's own features are under `Ctrl+X`.
@@ -75,6 +83,7 @@ The config file is `~/.config/porchr/config.toml` (porchr only reads it, never w
 
 ```toml
 lang = "en"                          # "en" or "ko". Without it, English
+# default_agent = "grok"             # agent of new sessions, instead of Claude Code. Only 0.2.0 or later: 0.1.x can't read a file with it
 
 [claude]
 default_permission_mode = "auto"     # wins over the first-run answer
@@ -88,7 +97,7 @@ All keys: [docs/config.md](docs/config.md). Keys and options of porchr-ui go in 
 
 ## More
 
-- [Full guide](docs/guide.md): what the core does, what porchr adds to claude's input and touches in its output, sessions, subs, flows, canvases
+- [Full guide](docs/guide.md): what the core does, what porchr adds to claude's input and touches in its output, sessions, subs, flows, canvases, Grok and Antigravity
 - [Configuration](docs/config.md) · [Troubleshooting](docs/troubleshooting.md) · [Session states](docs/session-states.md)
 - Development: [README.dev.md](README.dev.md) (in Korean), [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md)
 

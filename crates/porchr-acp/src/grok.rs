@@ -183,8 +183,8 @@ impl Flavor for Grok {
     }
 
     /// 줄에서 꺼내 돌리기 시작한 질문. 사용자의 질문도, 뒤에서 돌던 일이 끝나 Grok이 스스로 넣은 것(`task-completed-…`·`subagent-completed-…`)도 온다
-    fn turn_started(&self, method: &str, params: &Value, session: &str) -> Option<String> {
-        (method == "_x.ai/queue/changed" && params["sessionId"] == session).then(|| params["runningPromptId"].as_str().map(String::from))?
+    fn turn_running(&self, method: &str, params: &Value, session: &str) -> Option<Option<String>> {
+        (method == "_x.ai/queue/changed" && params["sessionId"] == session).then(|| params["runningPromptId"].as_str().map(String::from))
     }
 
     fn turn_ended(&self, method: &str, params: &Value, session: &str) -> Option<(String, TurnEnded)> {

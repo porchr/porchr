@@ -169,9 +169,9 @@ pub trait Flavor: Send + Sync + 'static {
         false
     }
 
-    /// 에이전트가 턴을 시작했다고 알렸다: 그 턴의 id. 끝도 같은 id로 알리는 에이전트만 ([`Self::turn_ended`]): 스스로 연 턴(뒤에서 돌던 일이 끝나 이어
-    /// 말할 때)의 끝을 그 알림으로 안다. 없으면 한동안 조용한 것으로 닫는다
-    fn turn_started(&self, method: &str, params: &Value, session: &str) -> Option<String> {
+    /// 에이전트가 지금 도는 턴이 무엇인지 알렸다: 그 턴의 id, 도는 것이 없으면 안쪽 None. 끝도 같은 id로 알리는 에이전트만 ([`Self::turn_ended`]):
+    /// 스스로 연 턴(뒤에서 돌던 일이 끝나 이어 말할 때)의 끝을 그 알림으로 안다. 이 알림이 없으면 한동안 조용한 것으로 닫는다
+    fn turn_running(&self, method: &str, params: &Value, session: &str) -> Option<Option<String>> {
         let _ = (method, params, session);
         None
     }

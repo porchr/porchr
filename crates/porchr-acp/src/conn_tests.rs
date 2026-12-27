@@ -551,6 +551,22 @@ fn a_turn_grok_opens_itself_ends_with_its_own_notice() {
     assert_eq!(t.ends()[0].stop_reason, "cancelled");
     t.says("늦은 글");
     assert!(t.conn.quiet_at().is_some());
+    t.quiet();
+    t.events();
+
+    // 도는 것이 없다고 알렸는데 끝 알림이 오지 않으면 조용해진 뒤 닫는다. 그 전에 끝 알림이 오면 그것으로
+    for told in [false, true] {
+        t.own("_x.ai/queue/changed", running("task-completed-3"));
+        t.says("셋");
+        t.own("_x.ai/queue/changed", json!({"sessionId": "talk-1", "entries": []}));
+        assert!(t.conn.quiet_at().is_some());
+        match told {
+            true => t.own("_x.ai/session_notification", done("talk-1", "task-completed-3")),
+            false => t.quiet(),
+        }
+        let ends = t.ends();
+        assert_eq!((ends.len(), ends[0].tokens.is_some()), (1, told));
+    }
 }
 
 /// 턴 밖에서 온 권한 요청도 코어가 턴을 연다: 답을 기다리는 동안은 닫지 않고, 답한 뒤 조용하면 닫는다. 멈추면 바로. 닫힌 요청은 늘 답을 받는다

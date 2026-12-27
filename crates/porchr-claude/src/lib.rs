@@ -402,6 +402,11 @@ impl AgentAdapter for ClaudeAdapter {
         }
     }
 
+    /// `--resume <앞 대화> --fork-session`
+    fn can_fork(&self) -> bool {
+        true
+    }
+
     /// Claude Code 세션 id는 uuid다 (`--resume`도 uuid면 id, 아니면 이름으로 본다)
     fn is_agent_session_id(&self, key: &str) -> bool {
         history::is_uuid(key)

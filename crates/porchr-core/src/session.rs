@@ -2686,6 +2686,13 @@ impl AgentSink for Session {
         self.take_cli_name(title);
     }
 
+    fn agent_titled(&self, title: &str) {
+        let Some(title) = crate::hub::clean_title(Some(title)) else { return };
+        if let Err(e) = self.title_answered(title) {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+    }
+
     fn exited(&self, code: Option<i32>) {
         self.process.lock().unwrap().take();
         // 프로세스와 같이 백그라운드 작업도 끝났다: 다시 띄운 프로세스가 알리기 전까지 옛 목록을 세지 않는다 (상태 바뀜이 목록에 알린다)

@@ -113,7 +113,8 @@ impl AgentSink for ProcessSink {
             _ => None,
         };
         match step {
-            None | Some(((_, pair::Step::Same | pair::Step::Launch(_)), _)) => target.event(body),
+            // `Launch`·`Opened`는 턴 끝에 오지 않는다 (표)
+            None | Some(((_, pair::Step::Same | pair::Step::Launch(_) | pair::Step::Opened(_)), _)) => target.event(body),
             // fork한 대화의 첫 턴 끝: 그 뒤로는 그 대화를 잇는다. 가르지 않는다 (턴 끝을 알리기 전에 적는다: 턴 끝을 본 UI가 대화 id를 안다)
             Some(((next, pair::Step::ForkTook(_)), _)) => {
                 target.set_pair(&next);
@@ -248,6 +249,29 @@ impl AgentSink for ProcessSink {
 
     fn conversation(&self, agent_session_id: &str, trigger: Option<&str>) {
         *self.pending.lock().unwrap() = Some((agent_session_id.to_string(), trigger.map(String::from)));
+    }
+
+    fn opened(&self, agent_session_id: &str) {
+        if self.is_retired() {
+            return;
+        }
+        let target = self.target();
+        match pair::step(&target.pair(), pair::Event::Opened { conversation: agent_session_id }) {
+            // 대화 id만 적는다: `started`는 질문을 보낼 때 켜진다 (그것과 엇갈려도 되돌리지 않게)
+            (_, pair::Step::Opened(id)) => {
+                target.set_agent_session_id(&id);
+                target.changed();
+            }
+            (next, pair::Step::ForkTook(_)) => target.set_pair(&next),
+            _ => {}
+        }
+    }
+
+    fn agent_titled(&self, title: &str) {
+        if self.is_retired() {
+            return;
+        }
+        self.target().agent_titled(title);
     }
 
     fn usage_limited(&self, hit: UsageLimitHit) {

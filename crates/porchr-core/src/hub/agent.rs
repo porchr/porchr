@@ -88,6 +88,9 @@ impl Hub {
         if let Some(m) = &p.permission_mode {
             Self::check_mode(adapter.as_ref(), m)?;
         }
+        if p.fork {
+            Self::check_can_fork(adapter.as_ref())?;
+        }
         // 고른 모델·effort도 새 세션처럼 (만들 때 세션에 남기고, 고르지 않은 칸은 처음 띄울 때 설정 파일 값)
         Self::check_spec(adapter.as_ref(), p.model.as_deref(), p.effort.as_deref())?;
         let default_model = self.config().ok().and_then(|c| crate::spec::config_default(&c, adapter.name()).model);
@@ -256,12 +259,21 @@ impl Hub {
         s.emit(EventBody::PriorConversation(ev));
     }
 
+    /// fork하지 못하는 에이전트면 거절한다: 만들고 나서 첫 질문에서야 실패하는 세션을 남기지 않게
+    fn check_can_fork(adapter: &dyn crate::adapter::AgentAdapter) -> Result<(), Fault> {
+        match adapter.can_fork() {
+            true => Ok(()),
+            false => Err(Kind::AgentUnsupported { agent: adapter.name().into(), what: "fork".into() }.into()),
+        }
+    }
+
     /// `session.fork`: 같은 폴더의 새 main. 그 에이전트 대화는 앞 세션의 대화를 이어받은 새 대화 (id = 새 세션 id)이고
     /// 다음 질문 때 fork로 뜬다 (지금은 띄우지 않는다). 권한 모드·지금 모드는 `/clear` 가르기처럼 이어받고, 이름은 앞 세션이 보이는 이름을
     /// 자동 이름으로 (첫 질문 때 CLI 제목을 다시 묻는다). 앞 세션이 턴 도중이면 `SESSION_BUSY`, 이어받을 대화가 없거나 그 기록이 없으면
     /// `AGENT_SESSION_MISSING`
     pub fn fork(&self, a: &Arc<Session>) -> Result<ForkResult, Fault> {
         let adapter = self.adapter(&a.agent)?.clone();
+        Self::check_can_fork(adapter.as_ref())?;
         // 확인하고 만들 때까지 앞 세션이 턴을 열지 못하게
         let _one = a.prompt_lock.lock().unwrap();
         // 지운 세션(`SESSION_NOT_FOUND`)·지우는 중인 세션(`SESSION_DELETING`, porchr#25)은 fork하지 않는다. 지우기는 표시를 켠 뒤 휴지통으로

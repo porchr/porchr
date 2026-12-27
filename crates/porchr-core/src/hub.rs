@@ -1299,7 +1299,10 @@ impl Hub {
     /// 그 대화를 잇는다), 이어 가기면 "하나에만"(다른 세션이 가진 대화 → `AGENT_SESSION_TAKEN`)과 문(기록이 없다 → `AGENT_SESSION_MISSING`,
     /// porchr 밖에서 열려 있다 → `AGENT_SESSION_OPEN`), fork면 fork할 대화의 기록을 본다. 모르면 띄운다. 막으면 세션에도 같은 글의 `error`
     fn launch_way(&self, s: &Arc<Session>, adapter: &dyn AgentAdapter, scope: &HistoryScope) -> Result<pair::Launch, Fault> {
-        let now = self.settle_fork(s, adapter, scope, s.launch_pair());
+        let mut now = self.settle_fork(s, adapter, scope, s.launch_pair());
+        if adapter.names_conversations() {
+            now = now.unopened(&s.id);
+        }
         let (_, step) = pair::step(&now, pair::Event::Launch);
         let way = match step {
             pair::Step::Launch(way) => way,
@@ -2362,6 +2365,8 @@ mod tests {
         record_since: Mutex<Vec<u64>>,
         /// 대화 기록의 길이 (`record_len`의 답, 없으면 모름)
         record_len_now: Mutex<Option<u64>>,
+        /// 대화 id를 정하는 에이전트 흉내 (ACP)
+        names_conversations: std::sync::atomic::AtomicBool,
     }
     impl Captured {
         fn sink(&self, i: usize) -> Arc<dyn crate::adapter::AgentSink> {
@@ -2372,6 +2377,12 @@ mod tests {
         }
     }
     impl AgentAdapter for Captured {
+        fn names_conversations(&self) -> bool {
+            self.names_conversations.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn can_fork(&self) -> bool {
+            !self.names_conversations()
+        }
         fn name(&self) -> &'static str {
             "claude"
         }
@@ -2425,6 +2436,45 @@ mod tests {
     fn turn_end(sink: &Arc<dyn crate::adapter::AgentSink>, agent_session_id: &str, trigger: Option<&str>) {
         sink.conversation(agent_session_id, trigger);
         sink.event(EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+    }
+
+    /// 대화 id를 정하는 에이전트 (ACP): 알린 id를 이 세션의 대화로 적고 가르지 않는다, 이어 갈 때 그 id로. 대화를 열기 전에 끝난 세션
+    /// (로그인 안 됨 등)은 질문을 보냈어도 다음에 새로 연다. fork하지 못하면 세션을 만들지 않고 거절한다
+    #[test]
+    fn a_conversation_named_by_the_agent_is_kept_and_resumed() {
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        adapter.names_conversations.store(true, std::sync::atomic::Ordering::SeqCst);
+        let hub = Hub::load(paths, vec![adapter.clone()], Arc::new(MemIndex::default())).unwrap();
+        let ui = Author::user(None);
+        let s = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+        let sessions = hub.list().len();
+
+        hub.prompt(&s, "하나".into(), &ui).unwrap();
+        assert!(!adapter.spec(0).resume);
+        adapter.sink(0).exited(Some(1));
+        hub.prompt(&s, "다시".into(), &ui).unwrap();
+        assert!(!adapter.spec(1).resume, "대화가 열린 적이 없다: 이어 가지 않는다");
+
+        let sink = adapter.sink(1);
+        sink.opened("talk-1");
+        sink.agent_titled("에이전트 제목");
+        assert_eq!(s.agent_session_id(), "talk-1");
+        sink.event(EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+        assert_eq!((hub.list().len(), s.has_process()), (sessions, true), "가르지 않는다");
+        assert_eq!(s.info().title.as_deref(), Some("에이전트 제목"));
+        s.rename(Some("내 이름".into())).unwrap();
+        sink.agent_titled("또 지은 제목");
+        assert_eq!(s.info().title.as_deref(), Some("내 이름"), "사용자가 정한 이름이 이긴다");
+
+        assert_eq!(hub.fork(&s).unwrap_err().code, code::AGENT_UNSUPPORTED);
+        assert_eq!(hub.list().len(), sessions, "fork하지 못하면 만들지 않는다");
+
+        sink.exited(Some(0));
+        hub.prompt(&s, "이어서".into(), &ui).unwrap();
+        assert_eq!((adapter.spec(2).agent_session_id.as_str(), adapter.spec(2).resume), ("talk-1", true));
     }
 
     /// 코어 기록이 끊긴 일 (2026-11-11 07:48): 에이전트 출력(원본 줄·도구 호출·도구 결과·턴 끝, 가운데 `/clear`
@@ -4024,6 +4074,9 @@ mod tests {
         fn kill(&self) {}
     }
     impl AgentAdapter for ClosesSlowly {
+        fn can_fork(&self) -> bool {
+            true
+        }
         fn name(&self) -> &'static str {
             "claude"
         }

@@ -62,6 +62,17 @@ pub trait AgentAdapter: Send + Sync {
 
     fn spawn(&self, spec: SpawnSpec, sink: Arc<dyn AgentSink>) -> Result<Box<dyn AgentProcess>>;
 
+    /// 새 대화의 id를 에이전트가 정하나 (ACP `session/new`). 그러면 어댑터는 [`SpawnSpec::agent_session_id`]로 새 대화를 열지 않고, 연 뒤
+    /// [`AgentSink::opened`]로 그 id를 알린다. 기본은 porchr가 정한다 (Claude `--session-id`)
+    fn names_conversations(&self) -> bool {
+        false
+    }
+
+    /// 대화를 fork할 수 있나 ([`SpawnSpec::fork_from`]). 못 하면 코어는 fork하는 세션을 만들지 않는다. 기본은 못 한다
+    fn can_fork(&self) -> bool {
+        false
+    }
+
     /// 모든 권한 검사를 건너뛰는 모드 (Claude `bypassPermissions`): 처음 실행 창의 "bypass" 갈래. porchr의 "다음 권한 모드"는 이것을
     /// 건너뛴다 (세션에 정한 모드가 이것이면 남긴다). 없으면 건너뛸 모드가 없다
     fn bypass_permission_mode(&self) -> Option<String> {
@@ -391,7 +402,7 @@ pub async fn wait_answer(answer: ControlAnswer, limit: std::time::Duration) -> C
 #[derive(Debug, Clone)]
 pub struct SpawnSpec {
     pub session_id: String,
-    /// 에이전트에 넘길 대화 id: 처음이면 이 id로 새 대화를 열고, 이어가기면 이 대화를 잇는다.
+    /// 에이전트에 넘길 대화 id: 처음이면 이 id로 새 대화를 열고(id를 에이전트가 정하면 쓰지 않는다), 이어가기면 이 대화를 잇는다.
     /// 세션 id와 같다. 다른 것은 `/clear`가 섞인 옛 세션뿐이다 (그 마지막 대화)
     pub agent_session_id: String,
     /// 이 실행의 id (`agent_launch.launchId`, 원본 실행 머리줄). MCP 서버에도 넘긴다: 그 요청을 그 프로세스가 지금 붙은 세션으로
@@ -504,6 +515,18 @@ pub trait AgentSink: Send + Sync {
     /// 그 턴 끝에서 세션을 가른다. 대화 id를 모르면 부르지 않는다
     fn conversation(&self, agent_session_id: &str, trigger: Option<&str>) {
         let _ = (agent_session_id, trigger);
+    }
+
+    /// 대화 id를 정하는 에이전트([`AgentAdapter::names_conversations`])가 대화를 열었다: 그 id. 첫 글을 보내기 전에 부른다. 코어는 이 세션의
+    /// 대화 id로 적는다 (세션을 가르지 않는다)
+    fn opened(&self, agent_session_id: &str) {
+        let _ = agent_session_id;
+    }
+
+    /// 에이전트가 이 대화에 제목을 지었다 (ACP `session_info_update`): 자동 이름이 된다. 사용자가 정한 이름은 그대로다. 사용자가 CLI 쪽에서
+    /// 바꾼 이름은 [`Self::agent_title_changed`]
+    fn agent_titled(&self, title: &str) {
+        let _ = title;
     }
 
     /// 이번 턴이 사용량 한도로 끝났다. 그 턴의 `turn_ended`보다 **먼저** 부른다. 코어는 그 턴 끝 뒤에 한도가 풀리길

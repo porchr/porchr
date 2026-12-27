@@ -498,6 +498,9 @@ pub(crate) mod tests {
     }
 
     impl AgentAdapter for ScriptedAdapter {
+        fn can_fork(&self) -> bool {
+            true
+        }
         fn name(&self) -> &'static str {
             "claude"
         }

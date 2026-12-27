@@ -264,6 +264,11 @@ async fn a_prompt_waits_for_the_mode_change_before_it() {
     let (id, _) = t.expect("session/set_mode");
     t.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "yolo"}));
     t.get(json!({"jsonrpc": "2.0", "id": id, "result": {}}));
+    // 청하기 전의 모드를 늦게 알린 것일 수 있어 한 번 더 건다. 또 그대로면 못 바꾼 것이다
+    let (id, p) = t.expect("session/set_mode");
+    assert_eq!(p["modeId"], "ask");
+    t.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "yolo"}));
+    t.get(json!({"jsonrpc": "2.0", "id": id, "result": {}}));
     assert!(matches!(a.await.unwrap(), Err(ControlError::Refused { .. })));
     assert!(t.sent().is_none() && t.ends()[0].is_error);
 
@@ -303,8 +308,53 @@ async fn a_prompt_waits_for_the_mode_change_before_it() {
     assert!(t.conn.quiet_at().is_some(), "남은 요청이 턴 밖의 턴을 붙잡지 않는다");
 }
 
-/// 모델·effort도 정말 걸렸는지 본다: 답은 성공인데 값이 다르면, 뒤에 건 것이 앞의 것을 되돌리면 질문을 보내지 않는다. 목록에 없는 모델
-/// 이름은 에이전트가 푼 이름으로 알려도 된다
+/// 모드를 거는 동안 온 상관없는 알림이 바꾸기를 막지 않는다: 모드가 없는 목록, 청하기 전의 모드를 늦게 알린 것 (한 번 더 건다)
+#[test]
+fn unrelated_news_does_not_undo_a_mode_change() {
+    let start = || {
+        let mut t = T::new(Open { permission_mode: Some("manual".into()), ..open() });
+        t.prompt("하나");
+        t.initialize(json!({}));
+        t.answer("session/new", json!({"sessionId": "talk-1", "configOptions": options("big", "high"), "modes": serde_json::from_str::<Value>(MODES).unwrap()}));
+        t
+    };
+    let mut t = start();
+    let (id, _) = t.expect("session/set_mode");
+    t.update(json!({"sessionUpdate": "config_option_update", "configOptions": options("big", "low")}));
+    t.get(json!({"jsonrpc": "2.0", "id": id, "result": {}}));
+    t.expect("session/prompt");
+
+    let mut t = start();
+    let (id, _) = t.expect("session/set_mode");
+    t.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "yolo"}));
+    t.get(json!({"jsonrpc": "2.0", "id": id, "result": {}}));
+    t.answer("session/set_mode", json!({}));
+    t.expect("session/prompt");
+    assert_eq!(t.states().last().unwrap().permission_mode.as_deref(), Some("ask"));
+
+    // 여는 동안에는 느린 에이전트를 더 기다린다
+    let mut t = start();
+    t.expect("session/set_mode");
+    t.conn.wake(Instant::now() + SET_WAIT);
+    assert!(!t.conn.failed());
+    t.conn.wake(Instant::now() + OPENING_SET_WAIT);
+    assert!(t.conn.failed());
+}
+
+/// 받아 둔 바꾸기는 기다리는 쪽이 그만뒀으면 보내지 않는다: 그사이 더 새 바꾸기가 갔을 수 있다
+#[test]
+fn an_abandoned_control_is_not_sent_late() {
+    let mut t = T::new(open());
+    drop(t.control(ControlRequest::SetPermissionMode { mode: "bypass".into() }));
+    let _a = t.control(ControlRequest::SetPermissionMode { mode: "manual".into() });
+    t.initialize(json!({}));
+    t.answer("session/new", json!({"sessionId": "talk-1", "modes": serde_json::from_str::<Value>(MODES).unwrap()}));
+    assert_eq!(t.answer("session/set_mode", json!({}))["modeId"], "ask");
+    assert!(t.sent().is_none());
+}
+
+/// effort도 정말 걸렸는지 본다: 답은 성공인데 값이 다르면 질문을 보내지 않는다. 뒤에 건 것이 모델을 바꿔도 그렇다. 모델은 별명을 푼
+/// 이름으로 알리는 에이전트가 있어 받아들인 것으로 본다 (알린 이름이 다르면 화면이 다르다고 보인다)
 #[test]
 fn model_and_effort_are_checked_after_they_are_set() {
     let run = |model: Option<&str>, effort: Option<&str>, replies: &[Value]| {
@@ -321,7 +371,7 @@ fn model_and_effort_are_checked_after_they_are_set() {
     };
     assert!(run(Some("small"), Some("high"), &[options("small", "low"), options("small", "high")]));
     assert!(!run(None, Some("high"), &[options("big", "low")]), "effort를 줄였다");
-    assert!(!run(Some("small"), None, &[options("big", "low")]), "목록에 있는 다른 모델이다");
+    assert!(run(Some("small"), None, &[options("big", "low")]), "목록에 있는 별명을 푼 이름");
     assert!(!run(Some("small"), Some("high"), &[options("small", "low"), options("big", "high")]), "effort를 걸자 모델이 바뀌었다");
     assert!(run(Some("small-latest"), None, &[options("small", "low")]), "푼 이름");
     assert!(!run(Some("small-latest"), Some("high"), &[options("small", "low"), options("big", "high")]));

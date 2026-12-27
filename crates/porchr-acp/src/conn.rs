@@ -32,6 +32,8 @@ pub const PROTOCOL: u64 = 1;
 pub const STRAY_QUIET: Duration = Duration::from_millis(1500);
 /// 바꾸기의 답을 기다리는 시간 (코어가 사용자에게 답하는 기한과 같다)
 const SET_WAIT: Duration = Duration::from_secs(15);
+/// 여는 동안에는 더 기다린다: 첫 답 전에 MCP 서버를 띄우는 에이전트가 있다 (그동안 사용자는 멈출 수 있다)
+const OPENING_SET_WAIT: Duration = Duration::from_secs(120);
 /// 응답 길이를 알리는 간격
 const PROGRESS_GAP: Duration = Duration::from_millis(200);
 
@@ -109,8 +111,8 @@ enum Asker {
 enum Call {
     Initialize,
     Open,
-    /// `value`는 에이전트의 이름. `until`까지 기다린다 (지났으면 없다)
-    Set { field: Field, value: String, asker: Asker, until: Option<Instant> },
+    /// `value`는 에이전트의 이름. `until`까지 기다린다 (지났으면 없다). `again`: 한 번 더 보낸 것이다
+    Set { field: Field, value: String, asker: Asker, until: Option<Instant>, again: bool },
     Prompt,
 }
 
@@ -165,8 +167,8 @@ pub struct Conn {
     modes: Option<(String, Vec<String>)>,
     /// 모드 바꾸기를 보낸 뒤 에이전트가 지금 모드를 알렸다: 답에 값이 없으면 보낸 값이 아니라 그것이 맞다
     mode_news: bool,
-    /// 모델을 건 뒤 에이전트가 알린 모델 (목록에 없는 이름으로 고르면 푼 이름이다)
-    model_set: Option<String>,
+    /// 다른 것을 걸자 모델이 바뀌었다
+    model_moved: bool,
     /// 토큰의 앞 값. 이어 간 대화는 첫 답을 볼 때까지 모른다
     usage: Option<Usage>,
     /// 지금 메시지: 종류와 porchr가 붙인 번호
@@ -203,7 +205,7 @@ impl Conn {
             options: vec![],
             modes: None,
             mode_news: false,
-            model_set: None,
+            model_moved: false,
             message: None,
             messages: 0,
             chars: 0,
@@ -369,6 +371,10 @@ impl Conn {
     }
 
     fn control(&mut self, request: ControlRequest, tx: oneshot::Sender<ControlResult>, by: &Author) {
+        // 기다리기를 그만둔 것은 보내지 않는다: 받아 둔 사이 더 새 바꾸기가 먼저 갔을 수 있다
+        if tx.is_closed() {
+            return;
+        }
         let (field, value) = match request {
             ControlRequest::SetModel { model } => (Field::Model, model),
             ControlRequest::SetEffort { effort } => (Field::Effort, effort),
@@ -418,11 +424,16 @@ impl Conn {
             (None, Field::Mode, _) => return Err((asker, t!("acp.mode_unavailable").into_owned())),
             _ => return Err((asker, t!("acp.option_unavailable").into_owned())),
         };
-        if field == Field::Mode {
+        let wait = if matches!(asker, Asker::Opening) { OPENING_SET_WAIT } else { SET_WAIT };
+        self.send_set(method, params, Call::Set { field, value, asker, until: Some(Instant::now() + wait), again: false }, by);
+        Ok(())
+    }
+
+    fn send_set(&mut self, method: &str, params: Value, call: Call, by: &Author) {
+        if matches!(call, Call::Set { field: Field::Mode, .. }) {
             self.mode_news = false;
         }
-        self.call(method, params, Call::Set { field, value, asker, until: Some(Instant::now() + SET_WAIT) }, by);
-        Ok(())
+        self.call(method, params, call, by);
     }
 
     // ── 에이전트의 줄 ──────────────────────────────────────
@@ -500,7 +511,8 @@ impl Conn {
         match kind {
             "config_option_update" => {
                 self.options = convert::config_options(&u["configOptions"]);
-                self.mode_news = true;
+                // 모드가 없는 목록(모델 목록이 다 왔다 등)은 모드 소식이 아니다
+                self.mode_news |= self.option(Field::Mode).is_some();
                 self.told_options();
             }
             "current_mode_update" => {
@@ -620,15 +632,22 @@ impl Conn {
                     Err(e) => self.open_failed(&e),
                 }
             }
-            Call::Set { field, value, asker, .. } => {
-                let result = result.and_then(|r| {
+            Call::Set { field, value, asker, until, again } => {
+                let mut result = result;
+                if let Ok(r) = result {
                     self.applied(field, &value, r);
-                    // 바꿨다고 답하고 그대로면 못 바꾼 것이다
-                    match field == Field::Mode && self.current(field).as_ref() != Some(&value) {
-                        true => Err(self.stays(field)),
-                        false => Ok(()),
+                    if field == Field::Mode && self.current(field).as_ref() != Some(&value) {
+                        // 답에 지금 모드가 없으면, 청하기 전에 보낸 옛 모드의 알림이 늦게 온 것일 수 있다: 한 번 더 건다
+                        let unclear = !r["configOptions"].is_array();
+                        if unclear && !again && !matches!(asker, Asker::Nobody) && self.option(field).is_none() {
+                            let params = json!({"sessionId": self.session, "modeId": value});
+                            return self.send_set("session/set_mode", params, Call::Set { field, value, asker, until, again: true }, &Author::porchr());
+                        }
+                        // 바꿨다고 답하고 그대로면 못 바꾼 것이다
+                        result = Err(self.stays(field));
                     }
-                });
+                }
+                let result = result.map(|_| ());
                 match asker {
                     Asker::Opening => match result {
                         Ok(()) => self.next_setup(),
@@ -752,6 +771,7 @@ impl Conn {
 
     /// 에이전트가 받아들였다: 답에 새 목록이 있으면 그것, 없으면 보낸 값
     fn applied(&mut self, field: Field, value: &str, r: &Value) {
+        let model = self.current(Field::Model);
         if r["configOptions"].is_array() {
             self.options = convert::config_options(&r["configOptions"]);
         } else if field == Field::Mode {
@@ -761,9 +781,7 @@ impl Conn {
         } else if let Some(o) = self.options.iter_mut().find(|o| o.category == field.category()) {
             o.current = value.into();
         }
-        if field == Field::Model {
-            self.model_set = self.current(Field::Model);
-        }
+        self.model_moved |= field != Field::Model && self.current(Field::Model) != model;
         self.told_options();
     }
 
@@ -776,11 +794,14 @@ impl Conn {
         }
     }
 
-    /// 지금 값이 고른 값인가. 목록에 없는 모델 이름은 에이전트가 푼 이름으로 알린다: 건 뒤 그대로면 된다
+    /// 고른 값이 걸린 채인가. 권한 모드와 effort는 지금 값이 고른 값이어야 한다. 모델은 별명(`default` 등)을 푼 이름으로 알리는 에이전트가
+    /// 있어 이름으로 가리지 못한다: 받아들인 뒤 다른 것을 걸며 바뀌지 않았으면 된다 (알린 이름이 다르면 머리줄이 다르다고 보인다)
     fn kept(&self, field: Field) -> bool {
-        let (want, now) = (self.wanted(field), self.current(field));
-        let listed = |m: &str| self.option(field).is_some_and(|o| o.choices.iter().any(|(v, _, _)| v == m));
-        want.as_deref().is_none_or(|w| now.as_deref() == Some(w) || (field == Field::Model && !listed(w) && now.is_some() && now == self.model_set))
+        match (field, self.wanted(field)) {
+            (_, None) => true,
+            (Field::Model, Some(_)) => !self.model_moved,
+            (_, want) => want == self.current(field),
+        }
     }
 
     fn stays(&self, field: Field) -> String {
@@ -789,7 +810,7 @@ impl Conn {
 
     /// 바꾸기를 그만 기다린다
     fn set_late(&mut self, id: u64) {
-        let Some(Call::Set { field, value, asker, until }) = self.calls.get_mut(&id) else { return };
+        let Some(Call::Set { field, value, asker, until, .. }) = self.calls.get_mut(&id) else { return };
         *until = None;
         let (field, value, asker) = (*field, value.clone(), std::mem::replace(asker, Asker::Nobody));
         let why = t!("acp.no_answer").into_owned();

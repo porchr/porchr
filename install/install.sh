@@ -10,7 +10,7 @@
 #
 # 깔리는 곳: ~/.local/bin/porchr, ~/.local/bin/porchr-ui, ~/.local/share/porchr/plugins/porchr-nvim/·porchr-code/ (porchr-ui가 찾는 곳),
 #   깐 것의 목록 ~/.local/share/porchr/install.toml (--uninstall은 여기 적힌 것만 지운다)
-# 업그레이드는 다시 돌리면 된다. 돌고 있는 코어는 건드리지 않는다 (끄면 도는 턴이 끊긴다). 새 코어는 사용자가 porchr stop 한 뒤부터
+# 업그레이드는 다시 돌리면 된다 (`porchr update`가 이 스크립트를 --version·PORCHR_BIN_DIR·PORCHR_DATA_DIR로 돌린다). 돌고 있는 코어는 건드리지 않는다 (끄면 도는 턴이 끊긴다). 새 코어는 사용자가 porchr stop 한 뒤부터
 # 건드리지 않는 것: 셸 설정 파일, ~/.config, 기록 (사용자의 설정·기록은 고쳐 쓰지 않는다), 링크, 이 스크립트가 깔지 않은 플러그인 폴더와 .git이 있는 폴더.
 # claude(Claude Code)는 깔지 않는다 (사용자와 에이전트 회사 사이에 끼지 않는다)
 #

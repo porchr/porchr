@@ -62,6 +62,7 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 bash tests/e2e_acp.sh                   # 가짜 ACP 에이전트로 코어 전체 (위와 같이 돌려도 된다)
 bash tests/e2e_grok.sh                  # 가짜 Grok으로 코어 전체 (위 둘과 같이 돌려도 된다)
 bash tests/e2e_antigravity.sh           # 가짜 Antigravity CLI로 코어 전체 (위와 같이 돌려도 된다)
+bash tests/update_test.sh               # `porchr update` (빈 HOME, 가짜 릴리스와 가짜 brew. 바깥에 요청하지 않는다)
 bash tests/real_antigravity.sh          # 실제 Antigravity CLI (로그인, 턴 3개): agy 판이 오르면. 알리는 권한 모드가 참인지는 여기서만 보인다
 bash tests/real_grok.sh                 # 실제 Grok (로그인, 사용량이 조금 든다): Grok 판이 오르면. 권한 모드는 여기서만 정말 확인된다
 ```
@@ -223,6 +224,7 @@ PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션�
 ## 릴리스
 
 - **묶기·설치 시험:** 이 저장소와 `../porchr-ui`에서 `cargo build --release` → `bash tests/install_test.sh` (빈 HOME에서 `file://` 릴리스로 깔기·업그레이드·지우기·`--from-source`, porchr-nvim·porchr-code 폴더도. 사용자 HOME·코어에는 닿지 않는다). 묶기에 `../porchr-nvim`·`../porchr-code`도 나란히 있어야 한다 (`PORCHR_UI_DIR`·`PORCHR_NVIM_DIR`·`PORCHR_CODE_DIR`로 바꾼다)
+- **`porchr update` 시험:** `cargo build` → `bash tests/update_test.sh` (빈 HOME, 가짜 릴리스·가짜 `brew`, GitHub 주소는 가로챈 curl이 임시 폴더로. 깐 방법 가리기·도는 코어·묻기). 깐 방법은 도는 실행 파일의 자리로 가린다 (`crates/porchr/src/update.rs`): Homebrew `Cellar/` 아래, 깐 것 목록(`install.toml`)에 있고 링크가 아닌 것, 나머지는 건드리지 않는다. `install.sh`의 인자(`--version`)와 환경 변수(`PORCHR_BIN_DIR`·`PORCHR_DATA_DIR`), 릴리스 자산 이름(`release.toml`·`install.sh`)을 바꾸면 깔려 있는 옛 porchr의 `porchr update`가 깨진다
 - **손으로 묶기:** `install/package.sh --out dist --prebuilt` (이 컴퓨터 target만), 두 target은 `--target aarch64-apple-darwin --target x86_64-apple-darwin` (rustup으로 두 target의 표준 라이브러리가 있어야 한다. Homebrew rust에는 x86_64가 없다). 버전·프로토콜·플러그인 API(porchr-nvim 매니페스트, porchr-code `porchr-bundle.toml`과 그 안 플러그인 매니페스트마다의 `api`)를 소스와 `install/releases.toml`에 맞춰 보고, 맞지 않으면 묶지 않는다. 판 번호에 `-`가 든 개발 판은 목록에 없어도 묶는다. 자산은 `porchr-<v>-<target>.tar.gz`, `porchr-ui-<v>-<target>.tar.gz`, `porchr-nvim-<v>.tar.gz`, `porchr-code-<v>.tar.gz`, `install.sh`, `release.toml`, `porchr.rb`, `SHA256SUMS` (`install/package.sh` 머리 주석)
 - **내는 순서:** ① 네 저장소의 판을 올린다 (이 workspace, porchr-ui `Cargo.toml`, porchr-nvim 매니페스트, porchr-code `porchr-bundle.toml`과 그 안 플러그인 매니페스트 열하나: `package.sh`가 묶음 판과 같은지 본다) ② `install/releases.toml` 맨 위에 줄을 더한다 (`porchr_code`도, 시험한 Claude Code) ①②는 네 저장소 같은 이름 브랜치의 pull request로, 이 저장소를 먼저 합치고 바로 porchr-ui를 합친다 (porchr-ui의 `Cargo.lock`에 이 저장소 crate의 판이 적혀 있어, 그사이 porchr-ui의 시험은 `--locked`에서 멈춘다) ③ 합친 뒤 porchr-ui·porchr-nvim·porchr-code의 `main`에 태그 `v<판>`을 push ④ 이 저장소의 `main`에 태그 `v<판>`을 push하면 `.github/workflows/release.yml`이 macOS 두 target을 묶어 GitHub Release 초안을 만든다 ⑤ 릴리스 노트(시험한 Claude Code, 바뀐 기본값)를 적고 낸다 ⑥ 자산의 `porchr.rb`(porchr·porchr-ui·porchr-nvim·porchr-code를 같이 까는 formula 하나)를 tap 저장소(`porchr/homebrew-tap`)의 `Formula/`에 넣는다
 - **비밀값 훑기:** 내기 전에 네 저장소에서 `gitleaks git . --log-opts=--all` (porchr·porchr-ui·porchr-nvim은 2026-11-10 이력 전체 0건). 아는 오탐(녹화의 `api_message_id` 등)은 저장소마다 `.gitleaks.toml`에서 뺀다. 녹화에는 claude.ai 커넥터·스킬 이름 목록(`init`)이 남는다: 값이 아니라 이름이다

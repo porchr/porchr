@@ -35,7 +35,7 @@ brew install porchr/tap/porchr
 
 어느 쪽이든 porchr·porchr-ui·porchr-nvim·porchr-code를 같이 깐다. 설치 스크립트는 셸 설정 파일, `~/.config`, 기록을 건드리지 않는다. `~/.local/bin`이 `PATH`에 없으면 더할 줄을 보여 준다.
 
-- **업그레이드:** 설치 스크립트를 다시 돌리거나 `brew upgrade porchr`. 돌고 있는 코어는 건드리지 않는다: 도는 턴이 없을 때 `porchr stop` 하면 다음 `porchr ui`가 새 코어를 띄운다.
+- **업그레이드:** `porchr update`가 깐 방법대로 올린다 (설치 스크립트를 다시 돌리거나 `brew upgrade porchr` 해도 된다). `porchr update --check`는 깐 판과 최신 판만 보인다. porchr가 저절로 새 판을 확인하지는 않는다. 돌고 있는 코어는 건드리지 않는다: 도는 턴이 없을 때 `porchr stop` 하면 다음 `porchr ui`가 새 코어를 띄운다.
 - **지우기:** `curl -fsSL …/install.sh | sh -s -- --uninstall`, 또는 `brew uninstall porchr`. 기록(`~/.local/state/porchr`)과 설정(`~/.config/porchr`)은 남는다.
 - **소스에서 (Linux는 이것만):** `curl -fsSL https://github.com/porchr/porchr/releases/latest/download/install.sh | sh -s -- --from-source` (cargo·git이 있어야 한다).
 

@@ -859,6 +859,7 @@ dependencies = [
  "rust-i18n",
  "serde_json",
  "tokio",
+ "toml",
 ]
 
 [[package]]

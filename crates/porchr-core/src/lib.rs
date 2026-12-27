@@ -17,6 +17,7 @@ pub mod adapter;
 pub mod agents;
 pub mod awake;
 pub mod canvas;
+pub mod child;
 pub mod commands;
 pub mod compactions;
 pub mod config;

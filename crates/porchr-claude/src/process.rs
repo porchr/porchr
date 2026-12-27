@@ -6,12 +6,13 @@ use porchr_core::adapter::{
     answered, AgentProcess, AgentSink, Answer, Author, ControlAnswer, ControlError, ControlReply, ControlRequest, ControlResult, ElicitationAnswer, Pending,
     RawIo,
 };
+use porchr_core::child::Outgoing;
 use porchr_proto::{ElicitationAction, EventBody, PermissionOptionKind};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdout};
 use tokio::sync::{mpsc, Notify};
 
@@ -19,9 +20,6 @@ use tokio::sync::{mpsc, Notify};
 pub const DEFAULT_DENY_MESSAGE: &str = "The user declined (porchr)";
 /// 질문에 답하지 않았을 때 claude에 보내는 글 (`elicitation_resolved.sentMessage`)
 pub const DECLINE_MESSAGE: &str = "The user did not answer the question (porchr)";
-
-/// 표준 입력에 쓸 줄과 그 입력을 보낸 주체. 원본에는 쓰는 쪽([`writer_loop`])이 쓸 때 남긴다
-pub type Outgoing = (String, Author);
 
 /// 답을 기다리는 제어 요청: 요청 id → 무슨 요청이었나와 채울 곳. 읽는 쪽이 그 id의 `control_response`를 받으면 채우고,
 /// 프로세스가 끝나면 남은 것을 모두 "답 없음"으로 채운다
@@ -309,18 +307,6 @@ impl AgentProcess for ClaudeProcess {
     }
 }
 
-/// 받은 줄을 표준 입력에 쓴다. 보내는 쪽이 모두 사라지면 끝나고, 표준 입력이 닫힌다 → claude가 EOF를 보고 끝난다.
-/// 원본에는 쓰기 바로 전에 남긴다 (claude가 답하기 전이라 원본의 차례가 맞다)
-pub async fn writer_loop<W: AsyncWrite + Unpin>(mut stdin: W, mut rx: mpsc::UnboundedReceiver<Outgoing>, sink: Arc<dyn AgentSink>) {
-    while let Some((mut line, by)) = rx.recv().await {
-        sink.raw(RawIo::In { line: &line, by: &by });
-        line.push('\n');
-        if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
-            break;
-        }
-    }
-}
-
 /// 이 어댑터가 띄운 살아 있는 claude의 pid (porchr 밖에서 열린 대화를 볼 때 뺀다). 프로세스가 끝나면 읽는 쪽이 지운다
 pub type Children = Arc<Mutex<std::collections::HashSet<u32>>>;
 
@@ -443,6 +429,7 @@ pub async fn reader_loop(mut child: Child, stdout: ChildStdout, kill: Arc<Notify
 mod tests {
     use super::*;
     use porchr_core::adapter::RawIo;
+    use porchr_core::child::writer_loop;
     use porchr_proto::{ElicitationRequest, EventBody, PermissionRequest};
     use tokio::io::AsyncBufReadExt;
 

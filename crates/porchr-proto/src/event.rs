@@ -353,6 +353,9 @@ pub struct AgentLaunch {
     /// 빼는 이름이지만 사용자 설정(`[claude] pass_env`)으로 넘긴 이름
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env_passed: Vec<String>,
+    /// porchr가 더한 환경 변수, `이름=값` (Grok: 권한 모드를 지키게 하는 것)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_set: Vec<String>,
     /// 붙인 MCP 서버
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<LaunchMcpServer>,

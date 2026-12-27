@@ -57,6 +57,8 @@ pub struct Session {
     reader: Arc<dyn EventReader>,
     /// 세션마다 에이전트 프로세스는 하나만
     process: Mutex<Option<Box<dyn AgentProcess>>>,
+    /// 지금까지 둔 프로세스의 수: 닫은 쪽이 "내가 닫은 그 프로세스"를 가린다 (그사이 새 프로세스가 뜰 수 있다). `process`를 쥔 채 바꾼다
+    process_no: std::sync::atomic::AtomicU64,
     /// 질문 하나씩 (`Hub::prompt`): 두 연결이 같이 보내도 CLI를 두 번 띄우지 않는다
     pub(crate) prompt_lock: Mutex<()>,
     events_tx: broadcast::Sender<Event>,
@@ -280,6 +282,9 @@ struct Inner {
     /// 지금 프로세스의 권한 모드: CLI가 알린 마지막 모드(`session_state.permissionMode`: `initialize` 답, `status`, 바꾸기 답).
     /// 아직 알리지 않았으면 없다. 띄울 때마다 지운다
     cli_mode: Option<String>,
+    /// 띄울 때만 모드를 정하는 에이전트에서 사용자가 막 고른 모드 (CLI의 이름, [`Session::choose_permission_mode`]). 그 모드로 새 프로세스를
+    /// 띄울 때까지 있다: 그동안 앞 프로세스가 알린 다른 모드는 받지 않는다
+    chosen_mode: Option<String>,
     /// 지금 프로세스를 띄울 때 넘긴 권한 모드 (CLI가 아직 알리지 않았을 때)
     launch_mode: Option<String>,
     /// 턴이 도는 동안 바꿔서 아직 보내지 않은 spec 칸 (`SessionInfo.spec.pending`)
@@ -382,6 +387,7 @@ impl Session {
                 rate: None,
                 launch: None,
                 cli_mode: None,
+                chosen_mode: None,
                 launch_mode: None,
                 spec_pending: None,
                 reported: None,
@@ -391,6 +397,7 @@ impl Session {
             }),
             reader,
             process: Mutex::new(None),
+            process_no: Default::default(),
             prompt_lock: Mutex::new(()),
             events_tx: ch.events.clone(),
             changes_tx: ch.changes.clone(),
@@ -886,6 +893,36 @@ impl Session {
         self.process.lock().unwrap().is_some()
     }
 
+    /// 프로세스를 둔다
+    fn put_process(&self, p: Box<dyn AgentProcess>) {
+        let mut g = self.process.lock().unwrap();
+        self.process_no.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *g = Some(p);
+    }
+
+    /// 입력을 닫는다. 닫은 프로세스의 번호, 프로세스가 없으면 없다
+    pub(crate) fn close_process_input(&self) -> Option<u64> {
+        let g = self.process.lock().unwrap();
+        g.as_deref()?.close_input();
+        Some(self.process_no.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// 그 번호의 프로세스가 아직 이 세션에 있다
+    pub(crate) fn holds_process(&self, no: u64) -> bool {
+        let g = self.process.lock().unwrap();
+        g.is_some() && self.process_no.load(std::sync::atomic::Ordering::SeqCst) == no
+    }
+
+    /// 그 번호의 프로세스만 강제로 끝낸다 (그사이 새로 뜬 것은 두고)
+    pub(crate) fn kill_process(&self, no: u64) {
+        let g = self.process.lock().unwrap();
+        if self.process_no.load(std::sync::atomic::Ordering::SeqCst) == no {
+            if let Some(p) = g.as_deref() {
+                p.kill();
+            }
+        }
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -1084,6 +1121,22 @@ impl Session {
         true
     }
 
+    /// 사용자가 고른 권한 모드로 정한다 (띄울 때만 모드를 정하는 에이전트: 다음에 띄울 때 넘긴다). `mode`: 띄울 때 넘길 이름, `canonical`: 그
+    /// CLI의 이름 (머리줄이 바로 바뀌게 이벤트로도 낸다)
+    pub fn choose_permission_mode(&self, mode: &str, canonical: &str) {
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.meta.permission_mode = Some(mode.to_string());
+            g.meta.permission_origin = Some(porchr_proto::ValueOrigin::Session);
+            g.chosen_mode = Some(canonical.to_string());
+        }
+        self.emit(EventBody::SessionState(SessionStatePatch { permission_mode: Some(canonical.to_string()), ..Default::default() }));
+        if let Err(e) = self.save_meta() {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+        self.notify_changed();
+    }
+
     /// 부모 세션. 있으면 sub
     pub fn parent_id(&self) -> Option<String> {
         self.inner.lock().unwrap().meta.parent_session_id.clone()
@@ -1214,7 +1267,7 @@ impl Session {
 
     /// 다른 세션에서 넘어온 프로세스를 둔다. 턴 밖이다
     pub fn adopt_process(&self, p: Box<dyn AgentProcess>) {
-        *self.process.lock().unwrap() = Some(p);
+        self.put_process(p);
         // 새 대화다: 기록은 그 프로세스가 처음부터 썼다
         self.set_record_mark(Some(0));
         self.on(Happening::ProcessAdopted);
@@ -1225,7 +1278,7 @@ impl Session {
     /// `started`는 켜지 않는다: 첫 질문을 보냈을 때 켠다 ([`Self::note_prompted`]). Claude Code는 첫 턴이 돌 때 대화 기록을 쓰므로, 띄우기만
     /// 하고(권한 모드 바꾸기 등) 질문 없이 끝난 프로세스의 대화는 이어갈 수 없다
     pub fn set_process(&self, p: Box<dyn AgentProcess>, decided: Option<porchr_proto::EffectiveMode>, spec: Option<&crate::spec::SpecFields>) -> Result<()> {
-        *self.process.lock().unwrap() = Some(p);
+        self.put_process(p);
         self.clear_launch_block();
         *self.shell_cwd.lock().unwrap() = None;
         {
@@ -1262,6 +1315,7 @@ impl Session {
     pub fn begin_process_mode(&self, launch_mode: Option<String>) {
         let mut g = self.inner.lock().unwrap();
         g.cli_mode = None;
+        g.chosen_mode = None;
         g.launch_mode = launch_mode;
         // 새 프로세스는 아직 모델·effort를 알리지 않았다 (맞대기는 그 답부터)
         g.reported = None;
@@ -2160,7 +2214,11 @@ impl Session {
     }
 
     /// [`Self::emit_all`]의 잠금 안: 세션 상태에 반영하고 기록에 붙인다
-    fn append_locked(&self, g: &mut Inner, body: EventBody) -> Appended {
+    fn append_locked(&self, g: &mut Inner, mut body: EventBody) -> Appended {
+        // 다시 띄우려고 닫는 프로세스가 늦게 알린 앞 모드: 고른 모드를 덮지 않게 뺀다
+        if let (EventBody::SessionState(p), Some(chosen)) = (&mut body, &g.chosen_mode) {
+            p.permission_mode.take_if(|m| m != chosen);
+        }
         let tasks_before = background_task_count(g);
         let (ev, state_changed, mode_changed, tokens_changed, compactions_changed) = {
             let mut changed = false;
@@ -2684,6 +2742,10 @@ impl AgentSink for Session {
 
     fn agent_title_changed(&self, title: &str) {
         self.take_cli_name(title);
+    }
+
+    fn logged_out(&self) {
+        self.agents.set_login(&self.agent, false);
     }
 
     fn agent_titled(&self, title: &str) {

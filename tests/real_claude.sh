@@ -56,6 +56,8 @@ CLAUDE_BIN="${PORCHR_CLAUDE_BIN:-$(command -v claude || true)}"
 [ -x "$BIN" ] || { echo "porchr가 없다: $BIN (cargo build)"; exit 2; }
 command -v timeout > /dev/null || { echo "timeout이 없다 (macOS: brew install coreutils)"; exit 2; }
 export PORCHR_CLAUDE_BIN="$CLAUDE_BIN"
+# 코어가 뜰 때의 grok 확인이 사용자의 grok을 띄우지 않게 (grok은 e2e_grok.sh가 본다)
+export PORCHR_GROK_BIN=/no-such-dir/grok
 CLAUDE_HOME="$HOME/.claude"
 
 . "$ROOT/tests/test_tmp.sh"

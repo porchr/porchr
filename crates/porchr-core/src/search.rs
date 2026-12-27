@@ -530,6 +530,7 @@ mod tests {
             args: vec![LaunchArgs { group: "run".into(), args: vec!["-p".into()], origin: None }],
             env_removed: vec![],
             env_passed: vec![],
+            env_set: vec![],
             mcp_servers: vec![],
             control_requests: vec![],
             porchr_version: None,

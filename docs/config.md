@@ -44,6 +44,7 @@ Other variables, for development and diagnosis:
 | Variable | What |
 |---|---|
 | `PORCHR_CLAUDE_BIN` | The claude executable the core runs (default: `claude` on `PATH`) |
+| `PORCHR_GROK_BIN` | The grok executable the core runs (default: `grok` on `PATH`) |
 | `PORCHR_BIN`, `PORCHR_UI_BIN` | The `porchr` and `porchr-ui` to run (default: the one next to the running program, otherwise `PATH`) |
 | `PORCHR_SCREEN_DIR` | The screen bundle folder porchr-ui loads instead of the installed porchr-code. `porchr ui --screen <folder>` wins over it ([Plugins](#plugins)) |
 | `PORCHR_UI_KEYLOG=<file>` | porchr-ui writes every terminal key event it receives to that file. It records what you type, so turn it on only to diagnose keys |
@@ -53,13 +54,14 @@ The install script has its own variables (`PORCHR_BIN_DIR`, `PORCHR_RELEASE_URL`
 
 ## config.toml
 
-If the file doesn't exist, every value is its default. The file has one top-level key (`lang`), seven tables, and two lists (`[[defaults]]` and `[[pinned]]`, where each `[[…]]` header starts one entry). Each part is read by a different program:
+If the file doesn't exist, every value is its default. The file has two top-level keys (`lang` and `default_agent`), eight tables, and two lists (`[[defaults]]` and `[[pinned]]`, where each `[[…]]` header starts one entry). Each part is read by a different program:
 
 | Part | Read by | A change applies |
 |---|---|---|
 | `lang` | core, CLI, porchr-ui, install script | Core: about a second later, for new text. CLI and install script: the next run. porchr-ui: the next start |
-| `[claude] default_permission_mode`, `default_model`, `default_effort` | core | When a session's claude starts for the first time (about a second later, sessions not started yet show them: `default_model` and `default_effort` in their spec, `default_permission_mode` as the mode they would start with) |
-| `[claude] prompt_suggestions`, `pass_env` | core | The next time the core starts a claude process. A running process keeps what it started with (`porchr close <session>` ends it; the next prompt starts a new one) |
+| `default_agent` | core | The next session created. porchr-ui reads it when it connects (restart it) |
+| `[claude] default_permission_mode`, `default_model`, `default_effort` (`[grok]` too) | core | When a session's claude starts for the first time (about a second later, sessions not started yet show them: `default_model` and `default_effort` in their spec, `default_permission_mode` as the mode they would start with) |
+| `[claude] prompt_suggestions`, `pass_env` (`[grok] pass_env` too) | core | The next time the core starts a claude process. A running process keeps what it started with (`porchr close <session>` ends it; the next prompt starts a new one) |
 | `[claude] auto_continue_at_usage_limit` | core | The next turn that ends at a usage limit |
 | `[claude] session_title` | core | The next prompt |
 | `[[defaults]]` | core | A main session: when its claude starts for the first time. A sub and a flow's next step: when they are created. About a second later, sessions not started yet show them (in their spec, and as the mode they would start with) |
@@ -77,7 +79,7 @@ None of these needs a core restart.
 
 **Mistakes.** Keys are checked:
 
-- **Core** (the top level, `[claude]`, `[[defaults]]`, `[[pinned]]`, `[canvas]`, `[ui_tools]`, `[core]`, `[store]`, `[orchestration]`, `[flow]`): an unknown key (a typo, or a porchr-ui key outside `[ui]`), a value of the wrong type, a `[[defaults]]` entry without `agent` or with a relative `path`, or a `[[pinned]]` entry without `name` or `agent` means the core can't read the file. Until you fix it, new sessions can't be created (`porchr new`, and `porchr ui` without a session id, stop with the error), a session whose permission mode isn't decided yet doesn't start claude, and other sessions start claude with the `[claude]` defaults (a session whose model and effort aren't decided yet starts without `--model` and `--effort` and stays undecided: after the fix, the next launch decides them from the config file). `[canvas] keep` is left out (the canvas part of the instructions stays), the `[[pinned]]` list is empty, `[core]` uses its defaults, and raw logs aren't deleted (noted only in `logs/core.log`).
+- **Core** (the top level, `[claude]`, `[grok]`, `[[defaults]]`, `[[pinned]]`, `[canvas]`, `[ui_tools]`, `[core]`, `[store]`, `[orchestration]`, `[flow]`): an unknown key (a typo, or a porchr-ui key outside `[ui]`), a value of the wrong type, a `[[defaults]]` entry without `agent` or with a relative `path`, or a `[[pinned]]` entry without `name` or `agent` means the core can't read the file. Until you fix it, new sessions can't be created (`porchr new`, and `porchr ui` without a session id, stop with the error), a session whose permission mode isn't decided yet doesn't start claude, and other sessions start claude with the `[claude]` defaults (a session whose model and effort aren't decided yet starts without `--model` and `--effort` and stays undecided: after the fix, the next launch decides them from the config file). `[canvas] keep` is left out (the canvas part of the instructions stays), the `[[pinned]]` list is empty, `[core]` uses its defaults, and raw logs aren't deleted (noted only in `logs/core.log`).
 - **porchr-ui** (`[ui]`): an unknown key or a value of the wrong type in `[ui]` means porchr-ui can't read `[ui]`. It shows a warning and uses the defaults for all of `[ui]`. A value it doesn't know (for example `notify = "loud"`) gives a warning, and that setting uses its defaults (the three `notify*` keys count as one setting).
 - **`lang`**: a value other than `"en"` or `"ko"` runs in English with a warning (the CLI prints it, porchr-ui shows it, the core writes it in `logs/core.log`).
 
@@ -89,9 +91,17 @@ None of these needs a core restart.
 
 Put it at the top of the file, before any `[table]`: in TOML, a key after a table header belongs to that table. The install script, too, reads only a `lang` line before the first table.
 
+### default_agent
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `default_agent` | `"claude"`, `"grok"` | `"claude"` | The agent of a new session opened without picking one (`porchr new`, porchr-ui's new session). For another agent, use `porchr new --agent` or porchr-ui's agent picker. A sub session has its main session's agent |
+
+Like `lang`, put it at the top of the file, before any `[table]`.
+
 ### [claude]
 
-For Claude Code sessions.
+For Claude Code sessions. Sessions of other agents don't use it.
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
@@ -104,6 +114,17 @@ For Claude Code sessions.
 | `auto_continue_at_usage_limit` | bool | Claude Code's `autoContinueAtUsageLimit`, else `true` | When a turn ends at a subscription usage limit (the 5-hour limit etc.), porchr waits until the limit resets and continues a minute later with the message the Claude Code terminal sends in that case (`claude -p` doesn't do this itself). Up to 3 times in a row (a message you send, or a turn that ends for another reason, counts again); a limit more than 24 hours away isn't waited for; another message sent first, stopping a turn (`porchr cancel`, porchr-ui's stop key), closing the process, or a core restart ends the wait. Without this key porchr follows Claude Code's own setting, read as Claude Code reads it: `false` in a project or local settings file turns it off; otherwise managed settings, then `--settings`, then user settings decide. Recorded as `auto_continue` events |
 
 The names removed and passed (never the values) are recorded every time claude starts, in the session's `agent_launch` event (`porchr events <session>`). Everything porchr adds to claude's input is in the core guide: [What porchr adds to claude](guide.md#what-porchr-adds-to-claude). The claude the core starts briefly without a session (to check the version, the login, and the model list, [claude started without a session](guide.md#claude-started-without-a-session)) follows the same rule: passing an API key or `CLAUDE_CONFIG_DIR` with `pass_env` makes it see that login and model list (those runs are recorded only in the core log).
+
+### [grok]
+
+For Grok sessions. The keys have the same names and meaning as in `[claude]`. A key left out follows Grok's own settings (`~/.grok/config.toml`), not the value in `[claude]`.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `default_permission_mode` | `"manual"`, `"auto"`, `"bypassPermissions"` | none | Permission mode for new sessions. Grok gets it when it starts, as `--permission-mode` (`default`, `auto`, `bypassPermissions`). See [Grok's permission mode](guide.md#grok) |
+| `default_model` | string | none | Model for new sessions (`grok-4.7` …, a name from the model list) |
+| `default_effort` | `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"` | none | Effort for new sessions. If the model doesn't take the level, nothing is sent and porchr says so |
+| `pass_env` | list of names | `[]` | Environment variables to pass to grok although porchr removes them. porchr removes `XAI_*`, `GROK_*` (except `GROK_HOME`), `CLAUDECODE`, `CLAUDE_CODE_*`, `HERDR_*`, `ORCA_*`, `TMUX` and `TMUX_PANE`. To use an API key instead of the account you logged in with: `["XAI_API_KEY"]` |
 
 ### [[defaults]]
 

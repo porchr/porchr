@@ -60,6 +60,8 @@ cargo test --workspace            # 단위·계약 시험 (ACP 모양, 스키마
 cargo clippy --workspace --all-targets
 cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독 사용량 없음)
 bash tests/e2e_acp.sh                   # 가짜 ACP 에이전트로 코어 전체 (위와 같이 돌려도 된다)
+bash tests/e2e_grok.sh                  # 가짜 Grok으로 코어 전체 (위 둘과 같이 돌려도 된다)
+bash tests/real_grok.sh                 # 실제 Grok (로그인, 사용량이 조금 든다): Grok 판이 오르면. 권한 모드는 여기서만 정말 확인된다
 ```
 
 - **GitHub에서 도는 것:** `.github/workflows/test.yml`이 pull request와 `main`마다 단위 시험을 돌린다 (macOS 러너, porchr-ui에도 같은 것). clippy는 보이기만 한다. e2e·화면 시험·설치 시험은 부르지 않으니 합치기 전에 손으로 돌린다. `main`은 pull request로만 바뀐다 (바로 push·강제 push를 막아 두었다)
@@ -163,7 +165,10 @@ PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션�
 - **대화 id는 에이전트가 정한다** (`AgentAdapter::names_conversations`, `AgentSink::opened`): porchr 세션 id와 다르다. 첫 글을 보내기 바로 전에 알린다: 그 전에 끝난 세션은 다음에 새로 연다 (`Pair::unopened`. 질문이 없던 대화는 남기지 않는 에이전트가 있다)
 - **비밀 값:** 에이전트가 MCP 서버의 환경 변수·머리줄 값을 알림에 싣는 일이 있다. `mcpServers` 아래의 그 값만 가려 원본과 이벤트에 남긴다 (`mask.rs`). 나머지는 받은 글 그대로다
 - **턴 밖의 글과 권한 요청:** 답 뒤에 늦게 온 것은 코어가 새 턴으로 연다. ACP에는 그 턴의 끝이 없어 1.5초 조용하면 어댑터가 닫는다 (답을 기다리는 권한 요청이 있으면 닫지 않는다). 코어가 닫는 권한 요청에는 늘 거둔 것으로 답한다
-- **토큰**은 세션의 합으로 온다: 앞 값에서 늘어난 몫만 그 턴의 것. 이어 간 대화의 첫 턴은 몫을 몰라 세지 않는다
+- **띄울 때만 권한 모드를 정하는 에이전트** (`Flavor::permission_mode_at_launch`, Grok): 연결은 모드를 걸지 않고 띄운 모드를 지금 모드로 본다. 에이전트가 그보다 느슨한 모드로 돈다고 알리면(`reported_mode`) 바로 끝낸다. 바꾸기는 코어가 한다 (`Hub::relaunch_in_mode`): 질문 잠금 안에서 고른 모드를 세션에 정하고 입력을 닫아 그 뒤의 질문이 앞 모드의 프로세스에 가지 않게 하고, 닫히는 프로세스가 늦게 알린 모드는 받지 않는다 (`chosen_mode`)
+- **하위 에이전트**의 글은 다른 `sessionId`로 온다: 층이 알려 준 짝(`Flavor::child_session`)의 도구 호출 안쪽으로 (`_meta.porchr.parentToolCallId`). 짝을 모르면 `agent_output`
+- **자체 알림**은 층이 진행 신호로 적은 것(`is_signal`)만 감춘다. 나머지는 `agent_output`으로 보인다 (원본에는 모두 남는다)
+- **토큰**은 세션의 합으로 온다 (그 턴의 몫을 따로 주는 에이전트는 `turn_tokens`): 앞 값에서 늘어난 몫만 그 턴의 것. 이어 간 대화의 첫 턴은 몫을 몰라 세지 않는다
 - 새 에이전트는 `Flavor`를 하나 쓰고 `crates/porchr/src/main.rs`의 목록에 넣는다. 시험용 층 `acp-test`(`tests/fake_acp.py`)는 `PORCHR_TEST_ACP_BIN`이 있을 때만 들어간다
 
 ## 이어받기·fork

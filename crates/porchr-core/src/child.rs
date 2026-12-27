@@ -41,6 +41,61 @@ pub fn child_env(from: impl Iterator<Item = (OsString, OsString)>, blocked: impl
     ChildEnv { vars, removed, passed }
 }
 
+/// 에이전트 CLI 자신의 로그인 명령 ([`crate::adapter::AgentAdapter::login_command`])
+pub struct LoginCommand {
+    pub command: std::process::Command,
+    /// 보이는 명령 줄 (인자를 띄어 이은 것)
+    pub shown: String,
+    /// 넘기지 않은 환경 변수 이름 (정렬)
+    pub env_removed: Vec<String>,
+}
+
+impl LoginCommand {
+    /// `bin sub… args…`를 `env`로
+    pub fn new(bin: &str, sub: &[&str], args: &[String], env: ChildEnv) -> Self {
+        let mut command = std::process::Command::new(bin);
+        command.args(sub).args(args).env_clear().envs(env.vars);
+        let shown = std::iter::once(bin).chain(sub.iter().copied()).chain(args.iter().map(String::as_str)).map(shell_word).collect::<Vec<_>>().join(" ");
+        Self { command, shown, env_removed: env.removed }
+    }
+}
+
+/// 셸에 그대로 붙여 넣어도 같은 낱말이 되게 (빈칸·따옴표가 든 낱말만 작은따옴표로 싼다)
+pub fn shell_word(w: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "@%+=:,./_-".contains(c);
+    if !w.is_empty() && w.chars().all(plain) {
+        return w.to_string();
+    }
+    format!("'{}'", w.replace('\'', "'\\''"))
+}
+
+/// 띄운 프로세스 그룹 (`process_group(0)`): 버려지면(시간이 지났다, 코어가 멈춰 이 일을 버렸다) 그룹째 끈다. 스스로 끝난 것을 본 뒤에는 끄지
+/// 않는다
+pub struct Group(Option<i32>);
+
+impl Group {
+    pub fn of(child: &tokio::process::Child) -> Self {
+        Self(child.id().map(|p| p as i32))
+    }
+
+    pub fn ended(&mut self) {
+        self.0 = None;
+    }
+
+    pub fn kill(&mut self) {
+        if let Some(pgid) = self.0.take() {
+            // SAFETY: 이 일이 process_group(0)으로 띄운 그룹 (그 id = 띄운 프로세스의 pid)에 신호만 보낸다
+            unsafe { libc::killpg(pgid, libc::SIGKILL) };
+        }
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
 /// 표준 입력에 쓸 줄과 그 입력을 보낸 주체. 원본에는 쓰는 쪽([`writer_loop`])이 쓸 때 남긴다
 pub type Outgoing = (String, Author);
 

@@ -10,6 +10,10 @@
 //! 도는 세션에서 바꾸는 것(모드 등)의 답을 기다리는 동안 온 질문은 답 뒤에 보낸다. 모드를 바꾸지 못했으면(거절, 바꿨다고 답하고 그대로, 답이
 //! 없음) 그 질문은 보내지 않는다
 //!
+//! 권한 모드를 띄울 때만 정하는 에이전트([`Flavor::permission_mode_at_launch`])면 걸지 않고 띄운 모드를 지금 모드로 본다. 에이전트가 그보다
+//! 느슨한 모드로 돈다고 알리면 바로 끝낸다. 그 모드를 바꾸는 에이전트 자신의 명령은 보내지 않는다: 바뀐 것을 알려 주지 않아 화면의 모드가
+//! 거짓이 된다
+//!
 //! 턴은 `session/prompt`의 답으로 끝난다. 답 뒤에 늦게 온 조각이나 에이전트가 스스로 낸 조각·권한 요청은 코어가 새 턴으로 여는데 ACP에는 그
 //! 턴의 끝이 없다: 답을 기다리는 권한 요청이 없고 [`STRAY_QUIET`] 동안 조용하면 여기서 닫는다
 
@@ -18,7 +22,7 @@ use crate::{mask, Flavor};
 use porchr_core::adapter::{AgentSink, Author, ControlError, ControlReply, ControlRequest, ControlResult, RawIo, SpawnSpec};
 use porchr_core::child::Outgoing;
 use porchr_proto::rpc::PromptImage;
-use porchr_proto::{AgentOutput, AgentOutputKind, AppliedEffort, AvailableModels, EventBody, SessionStatePatch, TurnEnded};
+use porchr_proto::{AgentModel, BackgroundTask, AgentOutput, AgentOutputKind, AppliedEffort, AvailableModels, EventBody, SessionStatePatch, TurnEnded};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
@@ -30,6 +34,8 @@ use tokio::sync::{mpsc, oneshot};
 pub const PROTOCOL: u64 = 1;
 /// 턴 밖에서 온 조각으로 열린 턴을 닫기까지의 조용한 시간
 pub const STRAY_QUIET: Duration = Duration::from_millis(1500);
+/// ACP `auth_required`: 로그인하지 않아 대화를 열지 못한다
+const AUTH_REQUIRED: i64 = -32000;
 /// 바꾸기의 답을 기다리는 시간 (코어가 사용자에게 답하는 기한과 같다)
 const SET_WAIT: Duration = Duration::from_secs(15);
 /// 여는 동안에는 더 기다린다: 첫 답 전에 MCP 서버를 띄우는 에이전트가 있다 (그동안 사용자는 멈출 수 있다)
@@ -48,6 +54,16 @@ pub enum Command {
     /// 권한 요청의 답: 고른 답의 id. 없으면 거둔 것으로 답한다
     Answer { request_id: String, option_id: Option<String>, by: Author },
     Control { request: ControlRequest, by: Author, tx: oneshot::Sender<ControlResult> },
+}
+
+/// `initialize`에 싣는 것
+pub fn initialize_params() -> Value {
+    json!({
+        "protocolVersion": PROTOCOL,
+        // 파일·터미널은 에이전트가 스스로 다룬다
+        "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+        "clientInfo": {"name": "porchr", "version": porchr_core::PORCHR_VERSION},
+    })
 }
 
 /// 띄울 때 정해진 것
@@ -148,6 +164,9 @@ pub struct Conn {
     phase: Phase,
     caps: Caps,
     agent_version: Option<String>,
+    /// `initialize`의 답과 그것이 알린 모델 목록
+    about: Value,
+    known_models: Vec<AgentModel>,
     session: String,
     /// 여는 동안 아직 걸지 않은 것
     setup: VecDeque<Field>,
@@ -171,9 +190,19 @@ pub struct Conn {
     model_moved: bool,
     /// 토큰의 앞 값. 이어 간 대화는 첫 답을 볼 때까지 모른다
     usage: Option<Usage>,
-    /// 지금 메시지: 종류와 porchr가 붙인 번호
-    message: Option<&'static str>,
+    /// 대화(하위 에이전트의 것도)마다 지금 메시지: 종류와 porchr가 붙인 번호
+    message: HashMap<String, (&'static str, u64)>,
     messages: u64,
+    /// 이 턴의 도구 호출과 알린 제목들 (온 차례대로)
+    tools: Vec<(String, Vec<String>)>,
+    /// 하위 에이전트의 대화 → 그것을 띄운 도구 호출
+    children: HashMap<String, String>,
+    /// 에이전트가 목록으로 알린 백그라운드 작업
+    listed: Vec<BackgroundTask>,
+    /// 도는 하위 에이전트
+    running_children: Vec<BackgroundTask>,
+    /// 코어에 알린 백그라운드 작업
+    tasks: Vec<BackgroundTask>,
     chars: u64,
     chars_told: Option<Instant>,
     state_told: SessionStatePatch,
@@ -194,6 +223,8 @@ impl Conn {
             phase: Phase::Opening,
             caps: Caps::default(),
             agent_version: None,
+            about: Value::Null,
+            known_models: vec![],
             session: String::new(),
             next_id: 0,
             calls: HashMap::new(),
@@ -206,19 +237,18 @@ impl Conn {
             modes: None,
             mode_news: false,
             model_moved: false,
-            message: None,
+            message: HashMap::new(),
             messages: 0,
+            tools: vec![],
+            children: HashMap::new(),
+            listed: vec![],
+            running_children: vec![],
+            tasks: vec![],
             chars: 0,
             chars_told: None,
             state_told: SessionStatePatch::default(),
         };
-        let params = json!({
-            "protocolVersion": PROTOCOL,
-            // 파일·터미널은 에이전트가 스스로 다룬다
-            "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
-            "clientInfo": {"name": "porchr", "version": porchr_core::PORCHR_VERSION},
-        });
-        c.call("initialize", params, Call::Initialize, &Author::porchr());
+        c.call("initialize", initialize_params(), Call::Initialize, &Author::porchr());
         c
     }
 
@@ -286,11 +316,19 @@ impl Conn {
             (_, Command::Cancel { by }) => self.cancel(&by),
             (_, Command::Answer { request_id, option_id, by }) => {
                 if let Some(id) = self.asks.remove(&request_id) {
+                    let mode = option_id.as_deref().and_then(|o| self.flavor.option_sets_mode(o));
                     let outcome = match option_id {
                         Some(o) => json!({"outcome": "selected", "optionId": o}),
                         None => json!({"outcome": "cancelled"}),
                     };
                     self.reply(&id, Ok(json!({"outcome": outcome})), &by);
+                    // 사용자가 그 자리에서 고른 모드다
+                    if let Some(m) = mode {
+                        // 모드를 고르지 않고 띄운 세션은 아직 지금 모드를 모른다
+                        self.modes.get_or_insert_with(|| (m.into(), vec![]));
+                        self.note_mode(m);
+                        self.told_state();
+                    }
                     self.stray = self.stray.map(|_| Instant::now());
                 }
             }
@@ -341,6 +379,11 @@ impl Conn {
     fn prompt(&mut self, text: String, images: Vec<PromptImage>, by: &Author) {
         if !images.is_empty() && !self.caps.images {
             let why = t!("acp.no_images", agent = self.flavor.display_name()).into_owned();
+            self.sink.event(EventBody::error(why.clone()));
+            return self.end_turn(TurnEnded { errors: Some(vec![why]), ..TurnEnded::new("error", true) });
+        }
+        if let Some(command) = self.flavor.mode_command(&text) {
+            let why = t!("acp.mode_command", command = command, agent = self.flavor.display_name()).into_owned();
             self.sink.event(EventBody::error(why.clone()));
             return self.end_turn(TurnEnded { errors: Some(vec![why]), ..TurnEnded::new("error", true) });
         }
@@ -456,6 +499,7 @@ impl Conn {
             (Some(method), None) => self.notification(method, &v),
             (None, Some(id)) => match id.as_u64().and_then(|id| self.calls.remove(&id)) {
                 Some(call) => self.answer(call, &v),
+                None if v.get("error").is_none() && self.flavor.is_own_answer(id) => {}
                 None => self.output(AgentOutputKind::Unlisted, "response", None, v, None),
             },
             (None, None) => self.output(AgentOutputKind::Unlisted, "message", None, v, None),
@@ -491,10 +535,7 @@ impl Conn {
 
     fn notification(&mut self, method: &str, v: &Value) {
         if method != "session/update" {
-            if !self.flavor.is_signal(method) {
-                self.output(AgentOutputKind::Unlisted, method, None, v.clone(), None);
-            }
-            return;
+            return self.own_notification(method, v);
         }
         let u = &v["params"]["update"];
         let kind = u["sessionUpdate"].as_str().unwrap_or_default();
@@ -506,6 +547,9 @@ impl Conn {
         // 다른 대화(그 CLI의 하위 에이전트 등)의 것은 이 대화에 섞지 않고 그대로 보인다
         let whose = v["params"]["sessionId"].as_str();
         if !self.session.is_empty() && whose.is_some_and(|w| w != self.session) {
+            if let Some((who, parent)) = whose.and_then(|w| Some((w.to_string(), self.children.get(w)?.clone()))) {
+                return self.child_said(&who, &parent, kind, v);
+            }
             return self.output(AgentOutputKind::Unlisted, &format!("session/update {kind}"), None, v.clone(), None);
         }
         match kind {
@@ -515,6 +559,8 @@ impl Conn {
                 self.mode_news |= self.option(Field::Mode).is_some();
                 self.told_options();
             }
+            // 띄울 때만 권한 모드를 정하는 에이전트의 이 모드는 권한이 아니다 (계획을 세우는 중 등): 권한 모드로 적지 않는다
+            "current_mode_update" if self.flavor.permission_mode_at_launch() => {}
             "current_mode_update" => {
                 if let Some(now) = u["currentModeId"].as_str() {
                     self.note_mode(now);
@@ -540,6 +586,120 @@ impl Conn {
         }
     }
 
+    /// 에이전트 자기 알림
+    fn own_notification(&mut self, method: &str, v: &Value) {
+        let params = &v["params"];
+        if let Some(c) = self.flavor.child_session(method, params) {
+            // 제목이 같은 도구 호출 가운데 아직 짝이 없는 것, 없으면 마지막 도구 호출
+            let free = |id: &String| !self.children.values().any(|p| p == id);
+            let named = self.tools.iter().find(|(id, titles)| free(id) && c.title.as_ref().is_some_and(|t| titles.contains(t)));
+            if let Some((id, _)) = named.or_else(|| self.tools.iter().rev().find(|(id, _)| free(id))) {
+                let id = id.clone();
+                self.children.insert(c.session.clone(), id);
+            }
+            self.running_children.push(BackgroundTask {
+                tool_call_id: self.children.get(&c.session).cloned(),
+                task_id: c.session,
+                task_type: "subagent".into(),
+                description: c.title,
+                subagent_type: None,
+                parent_task_id: None,
+                progress: None,
+            });
+        }
+        if let Some(done) = self.flavor.child_ended(method, params) {
+            self.running_children.retain(|t| t.task_id != done);
+            self.told_tasks();
+        }
+        if let Some(tasks) = self.flavor.background_tasks(method, params, &self.session) {
+            self.listed = tasks;
+            self.told_tasks();
+        }
+        if let Some(now) = self.flavor.reported_mode(method, params, &self.session) {
+            self.mode_reported(now);
+        }
+        if !self.flavor.is_signal(method, params) {
+            self.output(AgentOutputKind::Unlisted, method, None, v.clone(), None);
+        }
+    }
+
+    /// 뒤에서 도는 일이 바뀌었으면 알린다: 에이전트의 목록과, 턴이 끝난 뒤에도 도는 하위 에이전트 (턴 안의 것은 그 턴의 일이다)
+    fn told_tasks(&mut self) {
+        let children = self.running_children.iter().filter(|_| self.turn.is_none());
+        let now: Vec<BackgroundTask> = self.listed.iter().chain(children).cloned().collect();
+        if now != self.tasks {
+            self.tasks.clone_from(&now);
+            self.sink.event(EventBody::SessionState(SessionStatePatch { background_tasks: Some(now), ..Default::default() }));
+        }
+    }
+
+    /// 에이전트가 이 모드로 돈다고 알렸다. 고른 모드로 띄웠는데 다르면 넘긴 것이 듣지 않은 것이다: 도구가 돌기 전에 끝낸다. 그 모드는 세션의
+    /// 모드로 알리지 않는다 (다음에 띄울 때 그 모드를 넘기게 된다)
+    fn mode_reported(&mut self, now: &str) {
+        if self.phase == Phase::Failed || self.current(Field::Mode).as_deref() == Some(now) {
+            return;
+        }
+        match self.open.permission_mode.clone() {
+            Some(want) => self.fail(t!("acp.mode_ignored", mode = want, agent = self.flavor.display_name(), now = now).into_owned()),
+            None => {
+                self.modes = Some((now.into(), vec![]));
+                self.told_state();
+            }
+        }
+    }
+
+    /// 하위 에이전트의 글과 도구: 그것을 띄운 도구 호출의 안쪽으로. 맡긴 글의 되돌림은 그 도구 호출의 인자에 있다
+    fn child_said(&mut self, who: &str, parent: &str, kind: &str, v: &Value) {
+        let u = &v["params"]["update"];
+        if matches!(kind, "user_message_chunk" | "plan" | "available_commands_update" | "usage_update" | "config_option_update" | "current_mode_update" | "session_info_update") {
+            return;
+        }
+        match convert::update(u).and_then(|(body, _)| convert::inside(body, parent)) {
+            Some(mut body) => {
+                self.note_tool(&body);
+                self.name_message(who, &mut body);
+                self.sink.event(body);
+                self.note_outside();
+            }
+            None => self.output(AgentOutputKind::Unlisted, &format!("session/update {kind}"), None, v.clone(), None),
+        }
+    }
+
+    /// 도구 호출의 제목을 적어 둔다 (하위 에이전트의 짝을 찾을 때)
+    fn note_tool(&mut self, body: &EventBody) {
+        let (id, title) = match body {
+            EventBody::ToolCall(t) => (&t.tool_call_id, Some(t.title.clone())),
+            EventBody::ToolCallUpdate(t) => (&t.tool_call_id, t.title.clone()),
+            _ => return,
+        };
+        match self.tools.iter_mut().find(|(i, _)| i == id) {
+            Some((_, titles)) => titles.extend(title),
+            None => self.tools.push((id.clone(), title.into_iter().collect())),
+        }
+    }
+
+    /// 글·생각 조각에 메시지 번호가 없으면 붙인다: 한 대화에서 같은 종류가 이어지는 동안 한 메시지다. 그 조각의 종류
+    fn name_message(&mut self, who: &str, body: &mut EventBody) -> Option<&'static str> {
+        let (stream, chunk) = match body {
+            EventBody::AgentMessageChunk(c) => ("text", c),
+            EventBody::AgentThoughtChunk(c) => ("thought", c),
+            _ => {
+                self.message.remove(who);
+                return None;
+            }
+        };
+        let n = match self.message.get(who) {
+            Some((s, n)) if *s == stream => *n,
+            _ => {
+                self.messages += 1;
+                self.message.insert(who.into(), (stream, self.messages));
+                self.messages
+            }
+        };
+        chunk.message_id.get_or_insert(format!("{}-{n}", self.open.request_prefix));
+        Some(stream)
+    }
+
     /// 사용자 글의 되돌림은 버린다 (코어가 이미 남겼다). 보내지 않은 글이면 에이전트가 넣은 것이라 보인다
     fn echoed(&mut self, v: &Value, u: &Value) {
         let text = u["content"]["text"].as_str();
@@ -556,24 +716,15 @@ impl Conn {
         self.output(AgentOutputKind::CliText, "session/update user_message_chunk", text.map(String::from), v.clone(), None);
     }
 
-    /// 대화의 이벤트. 글·생각 조각에 메시지 번호가 없으면 붙인다: 같은 종류가 이어지는 동안 한 메시지다
+    /// 대화의 이벤트
     fn said(&mut self, kind: &str, mut body: EventBody) {
-        let stream = match &body {
-            EventBody::AgentMessageChunk(_) => Some("text"),
-            EventBody::AgentThoughtChunk(_) => Some("thought"),
-            _ => None,
-        };
-        if let EventBody::AgentMessageChunk(c) | EventBody::AgentThoughtChunk(c) = &mut body {
-            if self.message != stream {
-                self.messages += 1;
-            }
-            let own = format!("{}-{}", self.open.request_prefix, self.messages);
-            c.message_id.get_or_insert(own);
-            self.chars += c.as_text().map_or(0, |t| t.chars().count() as u64);
-        }
         let in_talk = !matches!(kind, "available_commands_update" | "usage_update");
         if in_talk {
-            self.message = stream;
+            self.name_message("", &mut body);
+            self.note_tool(&body);
+        }
+        if let EventBody::AgentMessageChunk(c) | EventBody::AgentThoughtChunk(c) = &body {
+            self.chars += c.as_text().map_or(0, |t| t.chars().count() as u64);
         }
         self.sink.event(body);
         if !in_talk {
@@ -607,9 +758,13 @@ impl Conn {
         self.settle_asks(&Author::porchr());
         self.turn = None;
         self.stray = None;
-        self.message = None;
+        self.message.clear();
+        // 뒤에서 도는 하위 에이전트의 글은 다음 턴에도 온다: 짝은 남기고 도구 호출만 비운다
+        self.tools.clear();
         self.chars = 0;
         self.chars_told = None;
+        // 턴 끝보다 먼저: 턴 끝을 받은 쪽이 남은 일이 있는지 본다
+        self.told_tasks();
         self.sink.event(EventBody::TurnEnded(end));
     }
 
@@ -620,16 +775,17 @@ impl Conn {
             Some(e) => Err(convert::error_text(e)),
             None => Ok(&v["result"]),
         };
+        let logged_out = v["error"]["code"] == AUTH_REQUIRED;
         match call {
             Call::Initialize => match result {
                 Ok(r) => self.initialized(r),
-                Err(e) => self.open_failed(&e),
+                Err(e) => self.open_failed(&e, logged_out),
             },
             Call::Open => {
                 self.replaying = false;
                 match result {
                     Ok(r) => self.opened(r),
-                    Err(e) => self.open_failed(&e),
+                    Err(e) => self.open_failed(&e, logged_out),
                 }
             }
             Call::Set { field, value, asker, until, again } => {
@@ -682,8 +838,13 @@ impl Conn {
         self.sink.event(EventBody::error(why));
     }
 
-    fn open_failed(&mut self, error: &str) {
-        self.fail(t!("acp.open_failed", agent = self.flavor.display_name(), error = error).into_owned());
+    fn open_failed(&mut self, error: &str, logged_out: bool) {
+        let agent = self.flavor.display_name();
+        if logged_out && self.flavor.login_args().is_some() {
+            self.sink.logged_out();
+            return self.fail(t!("acp.logged_out", agent = agent, name = self.flavor.name(), error = error).into_owned());
+        }
+        self.fail(t!("acp.open_failed", agent = agent, error = error).into_owned());
     }
 
     fn initialized(&mut self, r: &Value) {
@@ -701,6 +862,8 @@ impl Conn {
             add_dirs: has(&caps["sessionCapabilities"]["additionalDirectories"]),
         };
         self.agent_version = self.flavor.agent_version(r);
+        self.known_models = self.flavor.models(r);
+        self.about = r.clone();
         let mut params = json!({"cwd": self.open.cwd, "mcpServers": self.open.mcp_servers});
         if self.caps.add_dirs && !self.open.add_dirs.is_empty() {
             params["additionalDirectories"] = json!(self.open.add_dirs);
@@ -730,6 +893,10 @@ impl Conn {
             let known = r["modes"]["availableModes"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str());
             (now.to_string(), known.map(String::from).collect())
         });
+        if self.flavor.permission_mode_at_launch() {
+            // 인자로 넘겼다. 바꿀 수 있는 것은 없다
+            self.modes = self.wanted(Field::Mode).map(|m| (m, vec![]));
+        }
         self.told_options();
         self.next_setup();
     }
@@ -837,7 +1004,7 @@ impl Conn {
     }
 
     fn told_options(&mut self) {
-        let models = convert::models(&self.options);
+        let models = convert::models(&self.options, &self.known_models, self.flavor.effort_levels());
         if !models.is_empty() {
             self.sink.event(EventBody::AvailableModels(AvailableModels { models, login: None }));
         }
@@ -874,10 +1041,14 @@ impl Conn {
             Err(_) if cancelled => TurnEnded::new("cancelled", false),
             Err(e) => TurnEnded { errors: Some(vec![e]), ..TurnEnded::new("error", true) },
             Ok(r) => {
-                let tokens = Usage::of(&r["usage"]).and_then(|now| {
+                let tokens = self.flavor.turn_tokens(r).or_else(|| {
+                    let now = Usage::of(&r["usage"])?;
                     let before = self.usage.replace(now)?;
                     Some(now.since(before).tokens(&self.current(Field::Model).unwrap_or_default()))
                 });
+                if let Some(c) = self.flavor.context(r, &self.about) {
+                    self.sink.event(EventBody::UsageUpdate(c));
+                }
                 TurnEnded { tokens, ..TurnEnded::new(r["stopReason"].as_str().unwrap_or("end_turn"), false) }
             }
         };

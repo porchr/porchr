@@ -255,6 +255,9 @@ fn summary(b: &EventBody) -> String {
             if !l.env_passed.is_empty() {
                 parts.push(t!("text.launch.env_passed", names = l.env_passed.join(" ")).into_owned());
             }
+            if !l.env_set.is_empty() {
+                parts.push(t!("text.launch.env_set", names = l.env_set.join(" ")).into_owned());
+            }
             t!("text.launch", agent = l.agent, parts = parts.join(" · ")).into_owned()
         }
         EventBody::Error(e) => t!("text.error", message = e.message).into_owned(),

@@ -98,8 +98,9 @@ enum Cmd {
         // 에이전트가 일할 폴더 (없으면 지금 폴더). --agent-session과 쓰면 기록을 읽지 못해 시작 폴더를 모를 때만 쓴다
         #[arg(long, help = t!("help.new.cwd").into_owned())]
         cwd: Option<PathBuf>,
-        #[arg(long, default_value = "claude")]
-        agent: String,
+        // 에이전트 (claude, grok). 안 주면 --parent의 에이전트, 아니면 설정 파일 default_agent → claude. --agent-session과 쓰면 claude
+        #[arg(long, help = t!("help.new.agent").into_owned())]
+        agent: Option<String>,
         // claude에 넘길 권한 모드 (acceptEdits, auto, bypassPermissions, manual, dontAsk, plan).
         // 안 주면 claude를 처음 띄울 때 설정 파일의 default_permission_mode → `porchr setup`의 답 → 없음(Claude 설정) 순서로 정한다
         #[arg(long, help = t!("help.new.permission_mode").into_owned())]
@@ -499,7 +500,7 @@ async fn run(cli: Cli) -> Result<()> {
             // 기록을 읽지 못할 때만 쓰는 시작 폴더 (절대 경로로)
             let cwd = cwd.map(|c| fs::canonicalize(&c).with_context(|| t!("cli.no_folder", path = c.display()))).transpose()?;
             let cwd = cwd.map(|c| c.to_string_lossy().into_owned());
-            cmd_adopt(&paths, AdoptParams { agent, agent_session: key, fork, permission_mode, cwd, model, effort }).await
+            cmd_adopt(&paths, AdoptParams { agent: agent.unwrap_or_else(|| porchr_core::config::DEFAULT_AGENT.into()), agent_session: key, fork, permission_mode, cwd, model, effort }).await
         }
         Cmd::AgentSessions { all, json, agent } => cmd_agent_sessions(&paths, agent, all, json).await,
         Cmd::Fork { session } => {
@@ -512,6 +513,11 @@ async fn run(cli: Cli) -> Result<()> {
             let cwd = cwd.unwrap_or_else(|| PathBuf::from("."));
             let cwd = fs::canonicalize(&cwd).with_context(|| t!("cli.no_folder", path = cwd.display()))?;
             let mut c = Client::connect(&paths, true).await?;
+            let mut agent = agent.unwrap_or_default();
+            // 빈 이름(부모의 에이전트, 기본 에이전트)을 모르는 옛 코어: 판을 올리고 아직 다시 띄우지 않았다. 거기에는 claude뿐이다
+            if agent.is_empty() && c.hello(porchr_proto::rpc::CLI_CLIENT).await.is_ok_and(|h| h.agents == [porchr_core::config::DEFAULT_AGENT]) {
+                agent = porchr_core::config::DEFAULT_AGENT.into();
+            }
             let r: CreateResult = c
                 .call_as(method::SESSION_CREATE, CreateParams {
                     agent,
@@ -592,18 +598,20 @@ async fn run(cli: Cli) -> Result<()> {
 /// 코어가 모델 목록을 받는다). 코어는 띄우지 않는다
 async fn cmd_login(paths: &Paths, agent: &str, args: &[String]) -> Result<()> {
     use std::os::unix::process::ExitStatusExt;
-    if agent != "claude" {
-        bail!("{}", t!("cli.login.unknown_agent", agent = agent));
-    }
     let pass_env = match porchr_core::config::load(&paths.config) {
-        Ok(c) => c.claude.pass_env,
+        Ok(c) => c.agent(agent).pass_env,
         Err(e) => {
             eprintln!("porchr: {}", t!("cli.login.config_unreadable", error = format!("{e:#}")));
             vec![]
         }
     };
-    let claude = porchr_claude::ClaudeAdapter::from_env();
-    let mut login = claude.login_command(&pass_env, args);
+    let all = adapters();
+    let Some(a) = all.iter().find(|a| a.name() == agent) else {
+        let names: Vec<&str> = all.iter().filter(|a| a.login_command(&[], &[]).is_some()).map(|a| a.name()).collect();
+        bail!("{}", t!("cli.login.unknown_agent", agent = agent, agents = names.join(", ")));
+    };
+    let bin = a.command();
+    let Some(mut login) = a.login_command(&pass_env, args) else { bail!("{}", t!("cli.login.no_command", agent = agent)) };
     if login.env_removed.is_empty() {
         eprintln!("porchr: {}", t!("cli.login.run", command = login.shown));
     } else {
@@ -611,14 +619,14 @@ async fn cmd_login(paths: &Paths, agent: &str, args: &[String]) -> Result<()> {
     }
     let mut child = match login.command.spawn() {
         Ok(c) => c,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("{}", t!("cli.login.missing", bin = claude.bin())),
-        Err(e) => bail!("{}", t!("cli.login.exec_failed", bin = claude.bin(), error = e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("{}", t!("cli.login.missing", name = a.display_name(), bin = bin)),
+        Err(e) => bail!("{}", t!("cli.login.exec_failed", bin = bin, error = e)),
     };
     // 띄운 뒤에 무시한다: 무시한 신호는 자식에게 물려 들어가니 (띄우기 전에 무시하면 그 명령도 Ctrl+C를 받지 못한다)
     let quiet = IgnoreInterrupts::now();
     let status = tokio::task::spawn_blocking(move || child.wait()).await;
     drop(quiet);
-    let status = status.context("wait")?.with_context(|| t!("cli.login.exec_failed", bin = claude.bin(), error = "wait"))?;
+    let status = status.context("wait")?.with_context(|| t!("cli.login.exec_failed", bin = bin, error = "wait"))?;
     if status.success() {
         tell_core_logged_in(paths, agent).await;
         return Ok(());
@@ -766,15 +774,20 @@ async fn run_daemon(paths: Paths, started_by_ui: bool) -> Result<()> {
     Ok(())
 }
 
-/// 소켓을 연 코어가 하는 일: 허브를 띄우고, 끝 신호까지 받고, 에이전트와 원본 정리를 끝낸다
-async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener, started_by_ui: bool) -> Result<()> {
-    let claude = porchr_claude::ClaudeAdapter::from_env();
-    let claude_bin = claude.bin().to_string();
-    let mut adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(claude)];
+/// 이 porchr가 띄울 수 있는 에이전트
+fn adapters() -> Vec<Arc<dyn AgentAdapter>> {
+    let mut all: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(porchr_claude::ClaudeAdapter::from_env()), Arc::new(porchr_acp::AcpAdapter::new(porchr_acp::Grok::from_env()))];
     // 시험용 ACP 에이전트 (tests/fake_acp.py)
     if let Ok(bin) = std::env::var("PORCHR_TEST_ACP_BIN") {
-        adapters.push(Arc::new(porchr_acp::AcpAdapter::new(porchr_acp::TestFlavor { bin })));
+        all.push(Arc::new(porchr_acp::AcpAdapter::new(porchr_acp::TestFlavor { bin })));
     }
+    all
+}
+
+/// 소켓을 연 코어가 하는 일: 허브를 띄우고, 끝 신호까지 받고, 에이전트와 원본 정리를 끝낸다
+async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener, started_by_ui: bool) -> Result<()> {
+    let adapters = adapters();
+    let claude_bin = adapters.iter().find(|a| a.name() == "claude").map(|a| a.command()).unwrap_or_default();
     // 열린 파일 soft 한도를 hard까지 올린다 (porchr#31): claude마다 파이프·기록 파일·MCP 연결을 쥐어, 터미널이 준 한도로는 수십 개에 닿는다
     porchr_core::limits::raise_open_files_at_start();
     let hub = hub::Hub::load(paths.clone(), adapters, open_index(paths))?;

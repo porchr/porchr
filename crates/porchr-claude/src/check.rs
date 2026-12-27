@@ -11,13 +11,14 @@
 //! - 셋 다 실행 폴더는 porchr 상태 폴더(프로젝트 설정·`.mcp.json`이 없는 곳), 환경은 세션의 claude와 같은 규칙 ([`crate::child_env`],
 //!   `[claude] pass_env`). 프로세스 그룹으로 띄우고, 이 일을 버리면(코어가 멈춘다) 그룹째 끈다
 
-use crate::{child_env, shell_word, ClaudeAdapter};
+use crate::{child_env, ClaudeAdapter};
+use porchr_core::child::{shell_word, Group};
 use porchr_core::adapter::{io_not_found, AgentCheck, BoxFuture, CheckEnv, Checked, FetchedModels};
 use serde_json::{json, Value};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 
 /// `claude --version`을 기다리는 때
 pub const VERSION_LIMIT: Duration = Duration::from_secs(2);
@@ -33,32 +34,6 @@ const STDERR_HEAD: usize = 1000;
 /// 목록 받는 실행의 인자
 pub const MODELS_ARGS: [&str; 9] =
     ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--settings", r#"{"disableAllHooks":true}"#];
-
-/// 띄운 프로세스 그룹: 버려지면(시간이 지났다, 코어가 멈춰 이 일을 버렸다) 그룹째 끈다. 스스로 끝난 것을 본 뒤에는 끄지 않는다
-struct Group(Option<i32>);
-
-impl Group {
-    fn of(child: &Child) -> Self {
-        Self(child.id().map(|p| p as i32))
-    }
-
-    fn ended(&mut self) {
-        self.0 = None;
-    }
-
-    fn kill(&mut self) {
-        if let Some(pgid) = self.0.take() {
-            // SAFETY: 이 일이 process_group(0)으로 띄운 그룹 (그 id = 띄운 프로세스의 pid)에 신호만 보낸다
-            unsafe { libc::killpg(pgid, libc::SIGKILL) };
-        }
-    }
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        self.kill();
-    }
-}
 
 /// 보이는 명령 줄
 fn shown(bin: &str, args: &[&str]) -> String {

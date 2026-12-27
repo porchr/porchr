@@ -55,7 +55,7 @@ pub use normalize::{ClaudeNormalizer, Out};
 use anyhow::{Context, Result};
 use porchr_core::adapter::{AgentAdapter, AgentProcess, AgentSink, HistoryFind, HistoryList, HistoryScope, McpServerSpec, Presence, SpawnSpec};
 use porchr_proto::{AgentLaunch, AgentWarning, EventBody, LaunchArgs, LaunchMcpServer, PermissionChoice};
-use porchr_core::child::ChildEnv;
+use porchr_core::child::{ChildEnv, LoginCommand};
 use process::ClaudeProcess;
 use std::ffi::OsString;
 use std::process::Stdio;
@@ -130,40 +130,14 @@ impl ClaudeAdapter {
     fn store(&self, scope: &HistoryScope) -> Option<history::Store> {
         history::Store::for_child(&child_env(std::env::vars_os(), &scope.pass_env).vars)
     }
-
-    /// 로그인 명령 (`porchr login`): `<claude> auth login <인자…>`. 로그인은 사용자가 보는 터미널에서 돌아야 해서(브라우저를 열고
-    /// 기다리고, 코드를 붙여 넣게 할 때도 있다) 띄우는 쪽은 터미널을 가진 CLI다. 환경은 코어가 띄우는 claude와 같은 규칙
-    /// ([`is_blocked_env`]를 빼고 `pass_env`는 넘긴다): 그래야 porchr의 claude가 읽는 로그인 자리(`CLAUDE_CONFIG_DIR`가 빠지면
-    /// HOME의 것)에 쓴다. 표준 입출력과 폴더는 그대로 물려준다
-    pub fn login_command(&self, pass_env: &[String], args: &[String]) -> LoginCommand {
-        login_command(&self.bin, std::env::vars_os(), pass_env, args)
-    }
 }
 
-/// [`ClaudeAdapter::login_command`]
-pub struct LoginCommand {
-    pub command: std::process::Command,
-    /// 보이는 명령 줄 (인자를 띄어 이은 것)
-    pub shown: String,
-    /// 넘기지 않은 환경 변수 이름 (정렬)
-    pub env_removed: Vec<String>,
-}
-
+/// 로그인 명령 (`porchr login`): `<claude> auth login <인자…>`. 로그인은 사용자가 보는 터미널에서 돌아야 해서(브라우저를 열고
+/// 기다리고, 코드를 붙여 넣게 할 때도 있다) 띄우는 쪽은 터미널을 가진 CLI다. 환경은 코어가 띄우는 claude와 같은 규칙
+/// ([`is_blocked_env`]를 빼고 `pass_env`는 넘긴다): 그래야 porchr의 claude가 읽는 로그인 자리(`CLAUDE_CONFIG_DIR`가 빠지면
+/// HOME의 것)에 쓴다. 표준 입출력과 폴더는 그대로 물려준다
 fn login_command(bin: &str, vars: impl Iterator<Item = (OsString, OsString)>, pass_env: &[String], args: &[String]) -> LoginCommand {
-    let env = child_env(vars, pass_env);
-    let mut command = std::process::Command::new(bin);
-    command.args(["auth", "login"]).args(args).env_clear().envs(env.vars);
-    let shown = [bin, "auth", "login"].into_iter().chain(args.iter().map(String::as_str)).map(shell_word).collect::<Vec<_>>().join(" ");
-    LoginCommand { command, shown, env_removed: env.removed }
-}
-
-/// 셸에 그대로 붙여 넣어도 같은 낱말이 되게 (빈칸·따옴표가 든 낱말만 작은따옴표로 싼다)
-fn shell_word(w: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "@%+=:,./_-".contains(c);
-    if !w.is_empty() && w.chars().all(plain) {
-        return w.to_string();
-    }
-    format!("'{}'", w.replace('\'', "'\\''"))
+    LoginCommand::new(bin, &["auth", "login"], args, child_env(vars, pass_env))
 }
 
 /// 자식에게 넘기지 않는 환경 변수 (프로토타입 때 실제 claude로 정했다)
@@ -282,6 +256,7 @@ fn launch_record(bin: &str, spec: &SpawnSpec, args: Vec<LaunchArgs>, env: &Child
         args,
         env_removed: env.removed.clone(),
         env_passed: env.passed.clone(),
+        env_set: vec![],
         mcp_servers: spec
             .mcp
             .iter()
@@ -350,6 +325,11 @@ impl AgentAdapter for ClaudeAdapter {
 
     fn permission_mode_cycle(&self) -> &'static [&'static str] {
         PERMISSION_MODE_CYCLE
+    }
+
+    /// `claude auth login`
+    fn login_command(&self, pass_env: &[String], args: &[String]) -> Option<LoginCommand> {
+        Some(login_command(&self.bin, std::env::vars_os(), pass_env, args))
     }
 
     /// `--permission-mode manual`은 Claude Code 안에서 `default`다 (`set_permission_mode manual`의 답도 `default`)

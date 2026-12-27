@@ -2503,6 +2503,13 @@
           },
           "description": "빼는 이름이지만 사용자 설정(`[claude] pass_env`)으로 넘긴 이름"
         },
+        "envSet": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "porchr가 더한 환경 변수, `이름=값` (Grok: 권한 모드를 지키게 하는 것)"
+        },
         "mcpServers": {
           "type": "array",
           "items": {
@@ -3919,7 +3926,9 @@
       "type": "object",
       "properties": {
         "agent": {
-          "type": "string"
+          "type": "string",
+          "description": "에이전트 이름. 비었으면 sub는 부모의 에이전트, 아니면 기본 에이전트 (설정 파일 `default_agent`, 없으면 `claude`)",
+          "default": ""
         },
         "cwd": {
           "type": "string",
@@ -3955,7 +3964,6 @@
         }
       },
       "required": [
-        "agent",
         "cwd"
       ]
     },
@@ -6230,6 +6238,13 @@
             "$ref": "#/$defs/AgentStatus"
           },
           "description": "코어가 띄울 수 있는 에이전트마다 하나, 에이전트 이름순"
+        },
+        "defaultAgent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "기본 에이전트: 에이전트를 고르지 않고 연 새 세션의 것 (설정 파일 `default_agent`, 없으면 `claude`). 옛 코어는 주지 않는다"
         }
       },
       "required": [
@@ -6272,6 +6287,20 @@
         "loginChecked": {
           "type": "boolean",
           "description": "`login`이 이 코어가 뜬 뒤 본 값인가 (Claude: `auth status`, 세션 없이 띄운 claude나 세션의 claude가 알린 `initialize` 답). false면\n`login`은 지난번 코어가 적어 둔 값이다: 그사이 다른 곳에서 로그인했을 수 있다 (UI는 이 값만으로 주의 알림을 띄우지 않는다)"
+        },
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "사람에게 보이는 CLI 이름 (`Claude Code`). 옛 코어는 주지 않는다"
+        },
+        "permissionModes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "화면에서 고르는 권한 모드, 그 CLI의 차례대로 (Claude: 터미널의 Shift+Tab 차례). 옛 코어는 주지 않는다"
         }
       },
       "required": [

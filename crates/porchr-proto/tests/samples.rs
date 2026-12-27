@@ -173,6 +173,7 @@ pub fn bodies() -> Vec<EventBody> {
             ],
             env_removed: vec!["ANTHROPIC_API_KEY".into(), "CLAUDECODE".into()],
             env_passed: vec!["ANTHROPIC_BASE_URL".into()],
+            env_set: vec!["GROK_AUTO_PERMISSION_MODE=0".into()],
             mcp_servers: vec![LaunchMcpServer {
                 name: "porchr".into(),
                 command: "/usr/local/bin/porchr".into(),

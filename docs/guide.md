@@ -190,6 +190,22 @@ The lines worth adding to your terminal (Ghostty) and tmux config (images, notif
 - **First-run answer:** the permission mode for new sessions (and the control plugin porchr-ui loads, by name: `[ui] plugins` and `--plugin` win over it), stored in `~/.local/state/porchr/setup.json` (not in `~/.config`). The order is session option > `[[defaults]]` for the session's folder and kind > (a sub, a flow's next step) the main's or the previous step's mode > `[[defaults]]` with only `agent` > `[claude] default_permission_mode` > first-run answer > none (claude's own settings; `claude -p` alone defaults to manual). The first-run window doesn't ask while a `[[defaults]]` entry with only `agent` or `[claude] default_permission_mode` gives a mode (entries with `path` or `kind` don't count: they don't cover every session). Modes not in the window (acceptEdits, plan, dontAsk) go in the config file or the session option. Other UIs read and set the answers through the core (`setup.get`, whose `needsChoice` says when to ask; `setup.set`, `setup.keymap.set`; notification `setup.changed`), not by writing `setup.json`.
 - **Language:** `lang` at the top of the config file follows into CLI text and help, core logs and errors, porchr-ui, porchr-nvim, and the install script. Agent output is never translated. Text sent to Claude (MCP instructions, tool descriptions and results, the mailbox and flow frames, the message after a usage limit, refusal text) is English only.
 
+## Grok
+
+porchr can open sessions of [Grok](https://x.ai/cli) (`grok`) too. It needs `grok` on the core's `PATH`, logged in. There is nothing to turn on. Checked with Grok 1.0.116.
+
+- **Opening one:** `porchr new --agent grok`, or porchr-ui's agent picker (porchr-nvim `<leader>fA`, normal keymap `Ctrl+X g`). To open Grok every time, set `default_agent = "grok"`. A sub session has its main session's agent
+- **Login:** `porchr login --agent grok` runs `grok login` in this terminal. porchr doesn't handle the credentials
+- **Permission mode:** one of manual, auto and bypass. The first-run answer is kept per agent and asked when you first open a session of that agent (`porchr setup --agent grok`)
+  - Grok takes a mode only when it starts. When you change it in a session (Shift+Tab, `porchr mode`), porchr closes the idle process, and your next message continues the same conversation in the mode you chose. It can't be changed during a turn or while background work is left (a restart would stop that work)
+  - The mode you choose wins over Grok's own setting (`permission_mode` in `~/.grok/config.toml`)
+  - Grok also reads Claude Code's settings files. If `~/.claude/settings.json` or the project's `.claude` sets `defaultMode` to `acceptEdits` or `bypassPermissions`, Grok edits files without asking even in manual, and with `bypassPermissions` it uses some tools (MCP) unchecked even in auto. Nothing can switch that off, so porchr sends nothing and tells you: run `/import-claude` in a grok terminal so that Grok stops reading that setting, or choose a mode that allows it. A `defaultMode` of `auto` is switched off by porchr (`GROK_AUTO_PERMISSION_MODE=0`)
+  - `/always-approve` and `/auto-review` (`/auto`) aren't sent to Grok: it doesn't report the mode they change, so the screen would show the wrong one
+- **What porchr adds to grok:** the arguments `--permission-mode`, `--allow 'MCPTool(porchr__<tool>)'` for each porchr tool that doesn't ask, and `agent --no-leader stdio`, plus the environment variable above in manual. The porchr MCP server and its instructions are the same as for claude. All of it is recorded in the `agent_launch` event (`porchr events <session>`)
+- **Not available:** a sub session of another agent than its main session's, fork, rewind, adopting a Grok session made elsewhere, subscription usage. What you write when you reject a request doesn't reach Grok (the screen says so: send it as your next message)
+
+From "What porchr adds to claude" on, this guide is about Claude Code sessions.
+
 ## What porchr adds to claude
 
 You can check what porchr adds to the agent's input (arguments, instruction text, environment variables it removes). Every launch records it as an `agent_launch` event: all arguments, the names of removed environment variables, the MCP servers, and the full instruction text. **When this changes, this table changes with it.** Code: `crates/porchr-claude/src/lib.rs` (arguments, environment), `process.rs` (text porchr sends), `crates/porchr-core/src/mcp.rs` (instructions, tool descriptions), `inbox.rs` (mailbox and flow frames). The groups are in the order they are passed.
@@ -311,7 +327,7 @@ The same idea for the stored original: a line the CLI sent (`msg`) is never chan
 ## Not yet
 
 - **native mode:** running an agent's own TUI in a PTY owned by the core, viewed with `porchr attach`
-- Other agent CLIs (Codex, Grok, …) through more adapters
+- Other agent CLIs (Codex, Antigravity, …) through more adapters
 - A stable plugin API for porchr-ui (plugin API 3 may change until then; the reference is [porchr-ui docs/plugin-api.md](https://github.com/porchr/porchr-ui/blob/main/docs/plugin-api.md))
 - Images and sounds from porchr-ui plugins (backgrounds, picture boxes in the conversation, sounds on events)
 - Choosing among several flow templates, approving a skipped step, going back to an earlier step, a git branch or worktree per flow: not done. In the flows run so far every step was named by its handoff, no step was skipped or revisited, and one branch per piece of work was enough

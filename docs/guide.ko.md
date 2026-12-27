@@ -190,6 +190,22 @@ porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 플러그�
 - **처음 실행 답:** 새 세션의 권한 모드 (와 porchr-ui가 읽을 조작 플러그인의 이름: `[ui] plugins`·`--plugin`이 먼저다). `~/.local/state/porchr/setup.json`에 둔다 (`~/.config`에 쓰지 않는다). 순서는 세션 옵션 > 그 세션의 폴더·종류에 맞는 `[[defaults]]` > (sub·흐름의 다음 단계) main·앞 단계의 모드 > `agent`만 적은 `[[defaults]]` > `[claude] default_permission_mode` > 처음 실행 답 > 없음(claude 자기 설정. `claude -p`만으로는 manual이다). `agent`만 적은 `[[defaults]]` 항목이나 `[claude] default_permission_mode`가 모드를 주는 동안 처음 실행 창은 묻지 않는다 (`path`·`kind`를 적은 항목은 치지 않는다: 모든 세션에 맞지 않는다). 창에 없는 모드(acceptEdits, plan, dontAsk)는 설정 파일이나 세션 옵션으로. 다른 UI도 답을 코어로 읽고 쓴다 (`setup.get`의 `needsChoice`가 물을 때를 알린다, `setup.set`·`setup.keymap.set`, 알림 `setup.changed`). `setup.json`을 직접 쓰지 않는다
 - **글 언어:** 설정 파일 맨 위 `lang`을 CLI 글·도움말, 코어 기록·오류, porchr-ui, porchr-nvim, 설치 스크립트가 따른다. 에이전트 출력은 번역하지 않는다. Claude에게 가는 글(MCP 안내 글·도구 설명·도구 결과, 우편함·흐름의 틀, 한도 뒤 이어 가는 글, 거절 글)은 영어 하나다
 
+## Grok
+
+[Grok](https://x.ai/cli)(`grok`)의 세션도 열 수 있다. `grok`이 코어의 `PATH`에 있고 로그인돼 있으면 된다. 켜는 설정은 없다. Grok 1.0.116으로 확인했다.
+
+- **열기:** `porchr new --agent grok`, porchr-ui의 에이전트 고르기 창 (porchr-nvim `<leader>fA`, normal 조작 `Ctrl+X g`). 늘 Grok으로 열려면 설정 `default_agent = "grok"`. sub는 그 main의 에이전트다
+- **로그인:** `porchr login --agent grok`이 `grok login`을 이 터미널에 띄운다. 자격 증명은 porchr가 다루지 않는다
+- **권한 모드:** manual·auto·bypass 셋이다. 처음 실행 답은 에이전트마다 따로이고, 그 에이전트의 세션을 처음 열 때 묻는다 (`porchr setup --agent grok`)
+  - Grok은 띄울 때만 모드를 정한다. 도는 세션에서 바꾸면(Shift+Tab, `porchr mode`) porchr가 쉬는 프로세스를 닫고, 다음 글이 같은 대화를 고른 모드로 잇는다. 턴이 도는 동안과 뒤에서 도는 일이 남은 동안은 바꾸지 못한다 (다시 띄우면 그 일이 끊긴다)
+  - 고른 모드는 Grok 자기 설정(`~/.grok/config.toml`의 `permission_mode`)을 이긴다
+  - Grok은 Claude Code의 설정 파일도 읽는다. `~/.claude/settings.json`이나 프로젝트의 `.claude`에 `defaultMode`가 `acceptEdits`나 `bypassPermissions`로 있으면 manual이어도 묻지 않고 파일을 고치고, `bypassPermissions`면 auto에서도 일부 도구(MCP)를 따지지 않고 쓴다. 막을 길이 없어서 그때 porchr는 글을 보내지 않고 알린다: 터미널의 grok에서 `/import-claude`를 하면 Grok이 그 설정을 읽지 않는다. 아니면 그것을 허용하는 모드를 고른다. `defaultMode`가 `auto`인 것은 porchr가 막는다 (`GROK_AUTO_PERMISSION_MODE=0`)
+  - `/always-approve`·`/auto-review`(`/auto`)는 Grok에 보내지 않는다: 바뀐 모드를 Grok이 알려 주지 않아 화면이 틀리게 된다
+- **porchr가 grok에 더하는 것:** 인자 `--permission-mode`, porchr 도구 가운데 묻지 않는 것마다 `--allow 'MCPTool(porchr__<도구>)'`, `agent --no-leader stdio`, manual이면 위의 환경 변수. porchr MCP 서버와 안내 글은 claude에 주는 것과 같다. 모두 `agent_launch` 이벤트에 남는다 (`porchr events <세션>`)
+- **못 하는 것:** main과 다른 에이전트의 sub, fork, 되감기, 밖에서 만든 Grok 세션 이어받기, 구독 사용률. 거절하며 쓴 말은 Grok에 가지 않는다 (화면이 그렇게 알린다: 다음 글로 보낸다)
+
+아래 "porchr가 claude에 더하는 것"부터는 Claude Code 세션 이야기다.
+
 ## porchr가 claude에 더하는 것
 
 porchr가 에이전트 입력에 더하는 것(인자, 안내 글, 빼는 환경 변수)은 사용자가 확인할 수 있다. 띄울 때마다 `agent_launch` 이벤트에 그대로 남는다 (인자 전부, 뺀 환경 변수 이름, MCP 서버와 안내 글 전문). **여기를 바꾸면 이 표도 같이 고친다.** 코드는 `crates/porchr-claude/src/lib.rs`(인자·환경 변수), `process.rs`(보내는 글), `crates/porchr-core/src/mcp.rs`(안내 글·도구 설명), `inbox.rs`(우편함·흐름의 틀). 갈래는 넘기는 차례대로다.
@@ -311,7 +327,7 @@ porchr는 Claude Code의 파일을 **읽기만 한다** (고쳐 쓰지 않는다
 ## 아직 없는 것
 
 - **native 모드:** 코어가 쥔 PTY에서 에이전트의 원래 TUI를 돌리고 `porchr attach`로 본다
-- 다른 에이전트 CLI (Codex, Grok, …) 어댑터
+- 다른 에이전트 CLI (Codex, Antigravity, …) 어댑터
 - porchr-ui의 안정된 플러그인 API (그때까지 플러그인 API 3은 바뀔 수 있다. 안내는 [porchr-ui docs/plugin-api.ko.md](https://github.com/porchr/porchr-ui/blob/main/docs/plugin-api.ko.md))
 - porchr-ui 플러그인의 그림과 소리 (배경, 대화 창 안의 그림 상자, 이벤트에 따른 소리)
 - 흐름 틀 여러 개 가운데 고르기, 단계 건너뛰기 승인, 앞 단계로 돌아가기, 흐름마다 git 브랜치·worktree: 하지 않는다. 지금까지 돈 흐름은 단계 이름을 모두 넘기는 쪽이 붙였고, 건너뛰거나 돌아간 단계가 없었고, 일마다 브랜치 하나로 맞았다

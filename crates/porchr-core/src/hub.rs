@@ -694,13 +694,14 @@ impl Hub {
                 if let Err(fixed) = sub::check_asked_mode(permission_mode.as_deref(), Some(&m.mode)) {
                     return Err(Kind::SubModeFixed { mode: fixed.mode }.into());
                 }
-                (None, None)
+                // 사용자가 준 모드면 지금 정한다: 그 뒤에 답을 바꿔도 받은 모드로 뜬다
+                permission_mode.map_or((None, None), |_| (Some(m.mode), Some(m.origin)))
             }
             // sub는 설정 파일에 sub·그 폴더의 모드가 있으면 그것, 없으면 부모의 모드를 이어받는다 (부모가 세션 안에서 바꿨으면 그 모드). 부모가
             // 아직 정하지 않았으면 sub도 처음 띄울 때 정한다 (그때 부모 것이 있으면 그것)
             Some(p) => {
-                let (mode, origin) = match &sub_rule.permission_mode {
-                    Some(m) => (Some(m.clone()), Some(porchr_proto::ValueOrigin::Config)),
+                let (mode, origin) = match self.within_cap(p, sub_rule.permission_mode.clone())? {
+                    Some(m) => (Some(m), Some(porchr_proto::ValueOrigin::Config)),
                     None => Self::mode_for_sub(adapter.as_ref(), p),
                 };
                 if let Err(fixed) = sub::check_asked_mode(permission_mode.as_deref(), mode.as_deref()) {
@@ -798,6 +799,7 @@ impl Hub {
             cleared_to: vec![],
             parent_session_id: parent.as_ref().map(|p| p.id.clone()),
             spawned_by: parent.as_ref().filter(|_| spawned).map(|p| p.id.clone()),
+            permission_capped: parent.as_ref().is_some_and(|p| p.agent != adapter.name() || p.permission_capped()),
         };
         spec.write(&mut meta);
         meta.spec_decided = Some(spec_decided);
@@ -1457,8 +1459,15 @@ impl Hub {
             let m = self.mode_across(adapter, &rules, s.real_cwd(), s.kind(), self.choice_in_effect(p)?)?;
             return Ok((Some(m), false));
         }
-        if let Some(m) = conditional(s.real_cwd(), s.kind())? {
-            return Ok((Some(m), false));
+        let own = conditional(s.real_cwd(), s.kind())?;
+        if let Some(m) = own {
+            let within = match &parent {
+                Some(p) => self.within_cap(p, Some(m.mode.clone()))?.is_some(),
+                None => true,
+            };
+            if within {
+                return Ok((Some(m), false));
+            }
         }
         let Some(parent) = parent else {
             return Ok((self.default_permission_mode(adapter)?, false));
@@ -1494,11 +1503,30 @@ impl Hub {
             let m = self.choice_in_effect(&parent).and_then(|c| self.mode_across(adapter.as_ref(), &rules, s.real_cwd(), s.kind(), c));
             return m.ok().map(ParentMode::Across);
         }
-        if parent.permission_undecided() {
-            return Some(ParentMode::Follow(parent.launch_permission_mode()));
+        let mode = if parent.permission_undecided() {
+            parent.launch_permission_mode()
+        } else {
+            let (mode, origin) = Self::mode_for_sub(adapter.as_ref(), &parent);
+            mode.map(|mode| porchr_proto::EffectiveMode { mode, origin: origin.unwrap_or(porchr_proto::ValueOrigin::Session) })
+        };
+        // 설정 파일의 값이 부모보다 느슨해서 쓰지 않으면 부모의 모드 그대로다
+        let rule = crate::spec::Rules::of(&self.config().ok()?).conditional(&s.agent, s.real_cwd(), s.kind()).permission_mode;
+        let beyond = rule.is_some() && self.within_cap(&parent, rule).ok()?.is_none();
+        match mode {
+            Some(m) if beyond => Some(ParentMode::Across(m)),
+            mode => Some(ParentMode::Follow(mode)),
         }
-        let (mode, origin) = Self::mode_for_sub(adapter.as_ref(), &parent);
-        Some(ParentMode::Follow(mode.map(|mode| porchr_proto::EffectiveMode { mode, origin: origin.unwrap_or(porchr_proto::ValueOrigin::Session) })))
+    }
+
+    /// 설정 파일이 `starter`가 띄우는 세션(같은 에이전트)에 준 모드를 쓸 수 있나: `starter`가 다른 에이전트의 세션에서 이어져 왔으면
+    /// ([`Session::permission_capped`]) 그 세션의 지금 모드보다 느슨한 값은 쓰지 않는다 (None)
+    pub(crate) fn within_cap(&self, starter: &Session, mode: Option<String>) -> Result<Option<String>, Fault> {
+        if mode.is_none() || !starter.permission_capped() {
+            return Ok(mode);
+        }
+        let now = self.choice_in_effect(starter)?;
+        let adapter = self.adapter(&starter.agent)?;
+        Ok(mode.filter(|m| Self::choice_of(adapter.as_ref(), m).is_some_and(|c| c <= now)))
     }
 
     /// 그 에이전트의 모드 이름을 처음 실행 창의 셋으로. 셋에 맞지 않으면(계획 모드 등) None
@@ -1688,6 +1716,7 @@ impl Hub {
             parent_session_id: old.parent_id(),
             // 에이전트가 띄운 sub면 끝 보고도 이어 간다 (부모 우편함으로)
             spawned_by: old.spawned_by(),
+            permission_capped: old.permission_capped(),
         };
         // 같은 프로세스가 이어 간다: 앞 세션의 agent spec을 물려받는다
         old.spec_fields().write(&mut meta);
@@ -3654,6 +3683,7 @@ mod tests {
                 cleared_to: vec![],
                 parent_session_id: None,
                 spawned_by: None,
+                permission_capped: false,
             };
             store::write_meta(&dir, &meta).unwrap();
             let mut text = String::new();
@@ -3935,6 +3965,7 @@ mod tests {
                 cleared_to: vec![],
                 parent_session_id: None,
                 spawned_by: None,
+                permission_capped: false,
             };
             store::write_meta(&dir, &meta).unwrap();
             let text: String = raw.iter().map(|sid| serde_json::json!({"ts": 1, "dir": "out", "msg": {"type": "result", "subtype": "success", "session_id": sid}}).to_string() + "\n").collect();
@@ -4611,6 +4642,7 @@ mod tests {
             cleared_to: vec![],
             parent_session_id: None,
             spawned_by: None,
+            permission_capped: false,
         };
         store::write_meta(&dir, &meta).unwrap();
         let ch = Channels {

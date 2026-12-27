@@ -1942,6 +1942,11 @@ impl Session {
         }
     }
 
+    /// 다른 에이전트의 세션에서 이어져 온 세션인가 (세션 메타 `permissionCapped`)
+    pub(crate) fn permission_capped(&self) -> bool {
+        self.inner.lock().unwrap().meta.permission_capped
+    }
+
     /// 이번 턴을 멈추라고 했다
     pub(crate) fn note_stopped(&self) {
         self.stopped.store(true, Ordering::SeqCst);
@@ -3078,6 +3083,7 @@ mod tests {
             cleared_to: vec![],
             parent_session_id: None,
             spawned_by: None,
+            permission_capped: false,
             deleting: false,
         }
     }

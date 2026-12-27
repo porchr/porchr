@@ -162,6 +162,30 @@ T="$(flow_sessions | cut -d" " -f4)"; [ "$(meta "$T" agent permissionMode)" = "c
 grep -q "claude, grok" "$TMP/na.txt" || fail "고를 수 있는 에이전트: $(cat "$TMP/na.txt")"
 pass "흐름의 다음 단계를 다른 에이전트로"
 
+# ── 섞어 띄울 때의 제한은 한 단계 뒤에 풀리지 않는다: 설정 파일이 Grok의 흐름 단계·sub에 bypass를 줘도, manual인 Claude에서 이어진 Grok은
+#    다음 단계도 sub도 manual이다. 처음부터 Grok인 세션은 설정 파일이 먼저다
+printf 'lang = "ko"\n[[defaults]]\nagent = "grok"\nkind = "flow"\npermission_mode = "bypassPermissions"\n[[defaults]]\nagent = "grok"\nkind = "sub"\npermission_mode = "bypassPermissions"\n' > "$PORCHR_CONFIG"
+M="$(main chain claude --permission-mode manual)"; ask "$M" "시작" > /dev/null
+"$BIN" handoff "$M" "say 둘째" --next-agent grok > /dev/null; wait_for '[ "$(flow_sessions | wc -w)" -eq 2 ]' || fail "Grok 단계"
+N="$(flow_sessions | cut -d" " -f2)"; wait_state "$N" idle || fail "Grok 단계의 턴"
+[ "$(meta "$N" permissionMode permissionOrigin)" = "manual:stricter" ] || fail "둘째 단계: $(meta "$N" permissionMode permissionOrigin)"
+S="$("$BIN" new --cwd "$SANDBOX/chain" --parent "$N")"; [ "$(meta "$S" agent permissionMode)" = "grok:manual" ] || fail "그 단계의 sub: $(meta "$S" agent permissionMode)"
+"$BIN" handoff "$N" "say 셋째" > /dev/null; wait_for '[ "$(flow_sessions | wc -w)" -eq 3 ]' || fail "Grok의 다음 단계"
+T="$(flow_sessions | cut -d" " -f3)"; [ "$(meta "$T" agent permissionMode)" = "grok:manual" ] || fail "셋째 단계: $(meta "$T" agent permissionMode)"
+O="$(main own grok --permission-mode manual)"; S="$("$BIN" new --cwd "$SANDBOX/own" --parent "$O")"
+[ "$(meta "$S" permissionMode permissionOrigin)" = "bypassPermissions:config" ] || fail "같은 에이전트끼리는 설정 파일이 먼저: $(meta "$S" permissionMode permissionOrigin)"
+printf 'lang = "ko"\n' > "$PORCHR_CONFIG"
+# 답 파일을 읽지 못하면 manual
+M="$(main broken claude --permission-mode bypassPermissions)"; ask "$M" "시작" > /dev/null; cp "$TMP/state/setup.json" "$TMP/setup.json"; printf '{' > "$TMP/state/setup.json"
+"$BIN" handoff "$M" "say 둘째" --next-agent grok > /dev/null; wait_for '[ "$(flow_sessions | wc -w)" -eq 2 ]' || fail "답 파일이 망가졌을 때의 단계"
+[ "$(meta "$(flow_sessions | cut -d" " -f2)" permissionMode)" = manual ] || fail "답 파일을 읽지 못하면 manual"
+cp "$TMP/setup.json" "$TMP/state/setup.json"
+# 받아들인 모드는 그 뒤에 답을 바꿔도 그대로다
+"$BIN" setup --agent grok --permission-mode manual > /dev/null
+S="$("$BIN" new --cwd "$SANDBOX/broken" --parent "$M" --agent grok --permission-mode manual)"; "$BIN" setup --agent grok --permission-mode bypass > /dev/null
+ask "$S" "say 하나" > /dev/null; [ "$(meta "$S" permissionMode)" = manual ] || fail "받아들인 모드: $(meta "$S" permissionMode)"
+pass "섞어 띄울 때의 제한은 뒤 단계와 sub에도 남는다"
+
 # ── 거절하며 쓴 말: 그 턴이 끝난 뒤 다음 글로 한 번
 G="$(main deny grok --permission-mode manual)"
 "$BIN" prompt "$G" "tool" --wait > /dev/null & P=$!

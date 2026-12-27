@@ -538,7 +538,7 @@ pub fn tool_defs(g: GuideFor, flow: &FlowGuide, agents: &[String]) -> Value {
                 "required": ["report"]
             }
         }));
-        put_agent_choice(&mut tools, "next_agent", agents, "which agent CLI runs the next step. Pass another agent than this session's only when the user asked for it. It does not get this session's model and effort, and it runs with the stricter of this step's permission mode and the user's mode for that agent. Default: this session's agent");
+        put_agent_choice(&mut tools, "next_agent", agents, "which agent CLI runs the next step. Pass another agent than this session's only when the user asked for it. It does not get this session's model and effort, and it runs with the stricter of this step's permission mode and the user's mode for that agent. The steps after it stay with that agent unless they pass next_agent. Default: this session's agent");
     }
     if ui {
         tools.push(json!({

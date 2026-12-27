@@ -154,7 +154,7 @@ permission_mode = "auto"
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
-| `agent` | string | (required) | Condition: the agent (`"claude"`). Without it the config file can't be read: model and permission mode names differ by agent, so an entry for every agent would mean nothing |
+| `agent` | string | (required) | Condition: the agent (`"claude"`, `"grok"`, `"antigravity"`). Without it the config file can't be read: model and permission mode names differ by agent, so an entry for every agent would mean nothing |
 | `path` | string | every folder | Condition: sessions in that folder and every folder under it. Absolute, or starting with `~/`; a relative path is a config error. Folders are compared as real paths (symlinks resolved) |
 | `kind` | `"main"`, `"sub"`, `"flow"` | every kind | Condition: `main` a main session, `sub` a sub session, `flow` a flow's next step (the main a handoff creates) |
 | `model` | string | none | Value: the model, as `[claude] default_model` |
@@ -208,7 +208,7 @@ permission_mode = "auto"
 | Key | Type | Default | What it does |
 |---|---|---|---|
 | `name` | string | (required) | The name shown in the window |
-| `agent` | string | (required) | The agent it is for (`"claude"`). It can be picked only in that agent's sessions |
+| `agent` | string | (required) | The agent it is for (`"claude"`, `"grok"`, `"antigravity"`). It can be picked only in that agent's sessions |
 | `model` | string | none (not changed) | The model it sets |
 | `effort` | as `[claude] default_effort` | none (not changed) | The effort it sets |
 | `permission_mode` | as `[claude] default_permission_mode` | none (not changed) | The permission mode it sets |

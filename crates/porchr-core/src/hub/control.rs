@@ -267,6 +267,8 @@ impl Hub {
         };
         if closing {
             Self::finish_close(s).await;
+            // 닫는 동안 온 우편함 글: 사용자가 닫은 세션이 아니다. 고른 모드로 띄워 전한다
+            self.deliver_logged(s);
         }
         self.refresh_sub_launch_modes();
         Ok(result)
@@ -694,6 +696,18 @@ pub(crate) mod tests {
         assert_eq!(modes, [("plan".to_string(), false), ("auto".to_string(), true)]);
         assert_eq!((agent.closed.load(SeqCst), agent.calls().len()), (1, 0), "한 번 닫고, 바꾸기는 보내지 않는다");
         assert_eq!(crate::store::read_meta(s.dir()).unwrap().permission_mode.as_deref(), Some("auto"));
+        // 닫는 동안 온 다른 세션의 글도 잃거나 남지 않고 고른 모드의 새 프로세스에 간다
+        agent.sink(1).event(porchr_proto::EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+        let other = hub.create("claude", root.join("work").to_str().unwrap(), Some("manual".into())).unwrap();
+        let send = async {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            hub.message_send(&s, "닫는 동안 온 글".into(), Some(&other), &ui).unwrap()
+        };
+        let (mode, sent) = tokio::join!(hub.permission_mode_set(&s, Some("plan".into()), &ui), send);
+        assert_eq!((mode.is_ok(), sent.status), (true, porchr_proto::rpc::MessageStatus::Queued));
+        let specs: Vec<_> = agent.specs.lock().unwrap().iter().map(|x| x.permission_mode.clone().unwrap()).collect();
+        assert_eq!((specs.last().map(String::as_str), specs.len()), (Some("plan"), 3));
+        assert!(agent.prompts.lock().unwrap().last().unwrap().contains("닫는 동안 온 글") && s.info().queued_messages == 0);
         let _ = std::fs::remove_dir_all(root);
     }
 

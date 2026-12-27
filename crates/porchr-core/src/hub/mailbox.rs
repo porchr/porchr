@@ -175,8 +175,9 @@ impl Hub {
             return self.deliver(&latest);
         }
         let _one = s.prompt_lock.lock().unwrap();
-        // 잠금을 잡는 사이에 지웠을 수 있다. 바꾼 모델·effort의 답을 기다리는 중이면 그 뒤에 전한다 (보내기가 끝나며 다시 부른다)
-        if !self.listed(s) || s.state().in_turn() || s.spec_held() || s.info().queued_messages == 0 {
+        // 잠금을 잡는 사이에 지웠거나 닫기 시작했을 수 있다 (닫는 프로세스에 보낸 글은 잃는다). 바꾼 모델·effort의 답을 기다리는 중이면 그 뒤에
+        // 전한다 (보내기가 끝나며 다시 부른다)
+        if !self.listed(s) || s.closing.load(Ordering::SeqCst) || s.state().in_turn() || s.spec_held() || s.info().queued_messages == 0 {
             return Ok(vec![]);
         }
         self.ensure_sendable(s).map_err(|e| Fault::from(Kind::LaunchFailed(Box::new(e))))?;

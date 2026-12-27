@@ -69,14 +69,14 @@ impl Hub {
     }
 
     /// 확인으로 띄우는 CLI의 자리: 세션의 CLI와 같은 환경 규칙(설정은 그때 읽는다), 실행 폴더는 porchr 상태 폴더
-    fn check_env(&self) -> CheckEnv {
-        CheckEnv { pass_env: self.history_scope().pass_env, dir: self.paths.state.clone() }
+    fn check_env(&self, agent: &str) -> CheckEnv {
+        CheckEnv { pass_env: self.history_scope(agent).pass_env, dir: self.paths.state.clone() }
     }
 
     /// 코어가 뜰 때의 확인 하나 (판 → 로그인 → 목록이 없거나 판이 바뀌었으면 목록)
     pub(crate) async fn startup_check(&self, adapter: Arc<dyn AgentAdapter>) {
         let Some(check) = adapter.check() else { return };
-        let (name, env) = (adapter.name(), self.check_env());
+        let (name, env) = (adapter.name(), self.check_env(adapter.name()));
         let version = match check.version(&env).await {
             Checked::NotFound => return self.statuses.not_found(name),
             Checked::Ran(v) => v,
@@ -118,7 +118,7 @@ impl Hub {
             return;
         }
         let _fetching = Fetching(self, name);
-        match check.models(&self.check_env()).await {
+        match check.models(&self.check_env(adapter.name())).await {
             Checked::NotFound => self.statuses.not_found(name),
             // 받지 못했다 (어댑터가 까닭을 기록에 남겼다): 있는 목록은 그대로
             Checked::Ran(None) => {}
@@ -142,7 +142,7 @@ impl Hub {
     pub async fn agent_check(self: &Arc<Self>, agent: &str) -> Result<AgentStatus, Fault> {
         let adapter = self.adapter(agent)?.clone();
         if let Some(check) = adapter.check() {
-            match check.login(&self.check_env()).await {
+            match check.login(&self.check_env(adapter.name())).await {
                 Checked::NotFound => self.statuses.not_found(agent),
                 Checked::Ran(login) => {
                     self.statuses.found(agent);

@@ -53,14 +53,14 @@ mod tools;
 pub use normalize::{ClaudeNormalizer, Out};
 
 use anyhow::{Context, Result};
-use porchr_core::adapter::{AgentAdapter, AgentProcess, AgentSink, HistoryFind, HistoryList, HistoryScope, McpServerSpec, Presence, RawIo, SpawnSpec};
-use porchr_proto::{AgentLaunch, AgentOutput, AgentOutputKind, AgentWarning, EventBody, LaunchArgs, LaunchMcpServer, PermissionChoice};
+use porchr_core::adapter::{AgentAdapter, AgentProcess, AgentSink, HistoryFind, HistoryList, HistoryScope, McpServerSpec, Presence, SpawnSpec};
+use porchr_proto::{AgentLaunch, AgentWarning, EventBody, LaunchArgs, LaunchMcpServer, PermissionChoice};
+use porchr_core::child::ChildEnv;
 use process::ClaudeProcess;
 use std::ffi::OsString;
 use std::process::Stdio;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, Notify};
 
@@ -169,10 +169,9 @@ fn shell_word(w: &str) -> String {
 /// 자식에게 넘기지 않는 환경 변수 (프로토타입 때 실제 claude로 정했다)
 /// - CLAUDE*: 코어를 Claude Code 안에서 띄우면 세션 id, 메시징 토큰이 물려 들어온다
 /// - ANTHROPIC*: API 키가 있으면 구독 대신 API 키로 돈다
-/// - HERDR_*, ORCA_*: 코어를 띄운 패인의 것이다. 넘기면 porchr 세션이 그 패인의 에이전트로 잘못 보고된다
-/// - TMUX, TMUX_PANE: 코어의 자식은 tmux 패인에 있지 않다
+/// - 코어를 띄운 패인의 것 ([`porchr_core::child::is_pane_env`])
 pub fn is_blocked_env(key: &str) -> bool {
-    key.starts_with("CLAUDE") || key.starts_with("ANTHROPIC") || key.starts_with("HERDR_") || key.starts_with("ORCA_") || key == "TMUX" || key == "TMUX_PANE"
+    key.starts_with("CLAUDE") || key.starts_with("ANTHROPIC") || porchr_core::child::is_pane_env(key)
 }
 
 /// MCP 상태를 묻는 때 (띄운 뒤 초)
@@ -251,13 +250,6 @@ fn root_refuses_bypass_flag(euid: u32, env: &[(OsString, OsString)]) -> bool {
     euid == 0 && value("IS_SANDBOX").as_deref() != Some("1") && value("CLAUDE_CODE_BUBBLEWRAP").is_none_or(|v| v.is_empty())
 }
 
-/// 자식에게 줄 환경 변수, 뺀 이름, 빼는 이름이지만 `pass_env`로 넘긴 이름 (이름은 정렬)
-struct ChildEnv {
-    vars: Vec<(OsString, OsString)>,
-    removed: Vec<String>,
-    passed: Vec<String>,
-}
-
 /// porchr의 claude가 대화 기록에 적는 entrypoint: 보통 `sdk-cli`, `[claude] pass_env`로 CLAUDE_CODE_ENTRYPOINT를 넘기면 그 값으로
 /// `claude -p`가 적는 이름 ([`launched_entrypoint`])
 fn own_entrypoint(scope: &HistoryScope) -> String {
@@ -276,22 +268,9 @@ fn launched_entrypoint(value: Option<&str>) -> String {
     .to_string()
 }
 
+/// 띄우는 claude의 환경 ([`is_blocked_env`]를 빼고 `pass_env`는 넘긴다)
 fn child_env(from: impl Iterator<Item = (OsString, OsString)>, pass_env: &[String]) -> ChildEnv {
-    let (mut vars, mut removed, mut passed) = (vec![], vec![], vec![]);
-    for (k, v) in from {
-        let name = k.to_string_lossy().into_owned();
-        if !is_blocked_env(&name) {
-            vars.push((k, v));
-        } else if pass_env.iter().any(|p| p == &name) {
-            passed.push(name);
-            vars.push((k, v));
-        } else {
-            removed.push(name);
-        }
-    }
-    removed.sort();
-    passed.sort();
-    ChildEnv { vars, removed, passed }
+    porchr_core::child::child_env(from, is_blocked_env, pass_env)
 }
 
 /// `agent_launch` 이벤트
@@ -402,6 +381,11 @@ impl AgentAdapter for ClaudeAdapter {
         }
     }
 
+    /// `--resume <앞 대화> --fork-session`
+    fn can_fork(&self) -> bool {
+        true
+    }
+
     /// Claude Code 세션 id는 uuid다 (`--resume`도 uuid면 id, 아니면 이름으로 본다)
     fn is_agent_session_id(&self, key: &str) -> bool {
         history::is_uuid(key)
@@ -480,28 +464,9 @@ impl AgentAdapter for ClaudeAdapter {
         let mode = spec.permission_mode.as_deref().unwrap_or("settings.json");
         porchr_core::plog!("{}", t!("claude.started", id = spec.session_id, pid = format!("{pid:?}"), how = how, mode = mode));
 
-        let (tx, rx) = mpsc::unbounded_channel::<process::Outgoing>();
-        tokio::spawn(process::writer_loop(stdin, rx, sink.clone()));
-        // 표준 에러: 바이트로 읽는다 (UTF-8이 아니어도 멈추지 않는다). 원본에는 받은 그대로, 이벤트 글은 고친 글에서 끝의 \r만 뺀다
-        let stderr_done = {
-            let sink = sink.clone();
-            tokio::spawn(async move {
-                let mut rd = BufReader::new(stderr);
-                let mut buf = Vec::new();
-                loop {
-                    buf.clear();
-                    match rd.read_until(b'\n', &mut buf).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) => {}
-                    }
-                    let bytes = buf.strip_suffix(b"\n").unwrap_or(&buf);
-                    sink.raw(RawIo::Err(bytes));
-                    let line = String::from_utf8_lossy(bytes.strip_suffix(b"\r").unwrap_or(bytes)).into_owned();
-                    let raw = serde_json::Value::String(line.clone());
-                    sink.event(EventBody::AgentOutput(AgentOutput { kind: AgentOutputKind::Stderr, source: "stderr".into(), text: Some(line), raw, meta: None }));
-                }
-            })
-        };
+        let (tx, rx) = mpsc::unbounded_channel::<porchr_core::child::Outgoing>();
+        tokio::spawn(porchr_core::child::writer_loop(stdin, rx, sink.clone()));
+        let stderr_done = tokio::spawn(porchr_core::child::stderr_loop(stderr, sink.clone()));
         let interrupt_sent = Arc::new(AtomicBool::new(false));
         let kill = Arc::new(Notify::new());
         let settings_asks = Arc::new(std::sync::atomic::AtomicU8::new(0));

@@ -21,6 +21,11 @@
 //! | Fresh(C)·Continue(C) | 턴 끝 X ≠ C | 그대로 | X로 가르기 (`/clear`) |
 //! | Fork(A → B) | 턴 끝 B | Continue(B) | fork한 대화가 생겼다: `forkAgentSession`을 지운다, 가르지 않는다 |
 //! | Fork(A → B) | 턴 끝 X ≠ B | Fork(A → B) | X로 가르기 (첫 글이 `/clear`: B는 아직 없다) |
+//! | Fresh(C)·Continue(C) | 에이전트가 X로 열었다 | Fresh(X)·Continue(X) | X를 적는다, 가르지 않는다 |
+//! | Fork(A → B) | 에이전트가 X로 열었다 | Continue(X) | fork한 대화가 생겼다 |
+//!
+//! 대화 id를 에이전트가 주는 CLI (ACP `session/new`)는 "에이전트가 X로 열었다"가 첫 글보다 먼저 온다. 그 전에 프로세스가 끝나면(로그인 안
+//! 됨 등) `started`여도 이어 갈 대화가 없다: 가진 id가 아직 porchr 세션 id면 새로 연다 ([`Pair::unopened`])
 //!
 //! 만들 때 ([`Pair::adopted`], [`Pair::adopted_fork`], [`Pair::forked`]): 이어받기 = Continue(A), fork로 이어받기·porchr 세션 fork =
 //! Fork(A → 새 세션 id). 셋 다 `started`(이어 갈 대화가 있다)다
@@ -74,6 +79,8 @@ pub(crate) enum Event<'a> {
     ForkTargetRecorded,
     /// 턴 끝에 에이전트가 알린 그 턴의 대화 id
     TurnEnded { conversation: &'a str },
+    /// 대화 id를 주는 에이전트가 대화를 열고 그 id를 알렸다 (첫 글 전)
+    Opened { conversation: &'a str },
 }
 
 /// 표가 정한 할 일
@@ -87,6 +94,8 @@ pub(crate) enum Step {
     ForkTook(String),
     /// 에이전트가 새 대화(이 id)를 열었다: 그 턴 끝에서 그 id의 새 세션으로 가른다
     Split(String),
+    /// 에이전트가 이 세션의 대화를 이 id로 열었다: 적는다. 가르지 않는다
+    Opened(String),
 }
 
 impl Pair {
@@ -132,6 +141,15 @@ impl Pair {
         }
     }
 
+    /// 대화 id를 에이전트가 주는 CLI를 띄우기 전: 이 porchr 세션 id의 대화는 없다 (그런 CLI의 대화 id는 porchr 세션 id가 아니다). 질문을
+    /// 보냈어도(`started`) 대화가 열리기 전에 끝났으면 새로 연다
+    pub fn unopened(self, session_id: &str) -> Self {
+        match self {
+            Self::Continue(c) if c == session_id => Self::Fresh(c),
+            other => other,
+        }
+    }
+
     /// session.json에 쓸 칸. fork할 차례인 세션은 이어받을 대화가 있으니 `started`이고, `agentSessionId`는 fork한 대화를 받을 때까지 없다
     pub fn fields(&self) -> Written {
         match self {
@@ -154,6 +172,10 @@ pub(crate) fn step(pair: &Pair, event: Event<'_>) -> (Pair, Step) {
         (Fresh(c) | Continue(c), Event::TurnEnded { conversation }) if conversation == c => (pair.clone(), Step::Same),
         (Fork { to, .. }, Event::TurnEnded { conversation }) if conversation == to => (Continue(to.clone()), Step::ForkTook(to.clone())),
         (_, Event::TurnEnded { conversation }) => (pair.clone(), Step::Split(conversation.to_string())),
+        (Fresh(c) | Continue(c), Event::Opened { conversation }) if conversation == c => (pair.clone(), Step::Same),
+        (Fresh(_), Event::Opened { conversation }) => (Fresh(conversation.to_string()), Step::Opened(conversation.to_string())),
+        (Continue(_), Event::Opened { conversation }) => (Continue(conversation.to_string()), Step::Opened(conversation.to_string())),
+        (Fork { .. }, Event::Opened { conversation }) => (Continue(conversation.to_string()), Step::ForkTook(conversation.to_string())),
     }
 }
 
@@ -220,6 +242,21 @@ mod tests {
         assert_eq!(end(&fork, "B"), (Pair::Continue("B".into()), Step::ForkTook("B".into())), "fork한 대화가 생겼다: 가르지 않는다");
         assert_eq!(end(&fork, "X"), (fork.clone(), Step::Split("X".into())), "첫 글이 /clear: fork는 다음에도");
         assert_eq!(end(&fork, "A").1, Step::Split("A".into()), "fork한 앞 대화로는 돌아가지 않는다");
+    }
+
+    /// 대화 id를 주는 에이전트 (ACP): 연 id를 적고 가르지 않는다. 그 뒤의 턴 끝은 그 id다. 열기 전에 끝난 세션은 다음에도 새로 연다
+    #[test]
+    fn an_agent_that_names_the_conversation_does_not_split() {
+        let open = |p: &Pair, c| step(p, Event::Opened { conversation: c });
+        assert_eq!(open(&Pair::Fresh("S".into()), "X"), (Pair::Fresh("X".into()), Step::Opened("X".into())));
+        assert_eq!(open(&Pair::Continue("S".into()), "X"), (Pair::Continue("X".into()), Step::Opened("X".into())), "질문을 먼저 받아 두었다");
+        assert_eq!(open(&Pair::Continue("X".into()), "X"), (Pair::Continue("X".into()), Step::Same), "이어 갔다");
+        assert_eq!(open(&Pair::Fork { from: "A".into(), to: "S".into() }, "X"), (Pair::Continue("X".into()), Step::ForkTook("X".into())));
+        assert_eq!(step(&Pair::Continue("X".into()), Event::TurnEnded { conversation: "X" }).1, Step::Same);
+
+        assert_eq!(Pair::Continue("S".into()).unopened("S"), Pair::Fresh("S".into()), "질문을 보냈지만 대화가 열리지 않았다");
+        assert_eq!(Pair::Continue("X".into()).unopened("S"), Pair::Continue("X".into()));
+        assert_eq!(Pair::Fresh("S".into()).unopened("S"), Pair::Fresh("S".into()));
     }
 
     #[test]

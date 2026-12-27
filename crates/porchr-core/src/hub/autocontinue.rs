@@ -128,7 +128,7 @@ impl Hub {
             s.auto.lock().unwrap().waiting = None;
             return;
         }
-        let setting = self.config().map(|c| c.claude.auto_continue_at_usage_limit).unwrap_or(None);
+        let setting = self.config().map(|c| c.agent(&s.agent).auto_continue_at_usage_limit).unwrap_or(None);
         if !setting.or(hit.cli_setting).unwrap_or(true) {
             drop_old(AutoContinueStop::AgentStarted);
             return;

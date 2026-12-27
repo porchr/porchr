@@ -1000,7 +1000,7 @@ impl Hub {
         }
         let adapter = self.adapter(&s.agent)?;
         let c = s.held_pair().conversation().to_string();
-        let open = match adapter.open_sessions(&self.history_scope(), Some(&c)) {
+        let open = match adapter.open_sessions(&self.history_scope(adapter.name()), Some(&c)) {
             None => gate::Elsewhere::Unknown,
             Some(mut by) => by.remove(&c).map_or(gate::Elsewhere::Closed, gate::Elsewhere::Open),
         };
@@ -1009,7 +1009,7 @@ impl Hub {
         }
         // 바깥에서 더한 턴: 떠 있는 claude는 기록 파일을 다시 읽지 않아 그 턴을 모른다. 그대로 보내면 기록이 두 갈래가 되고 그 뒤로는 양쪽이
         // 저마다 제 갈래를 잇는다 [조사, Claude Code 2.1.326]. 보내기 전에 다시 띄우면 이어 가기가 바깥 턴까지 잇는다
-        let outside = s.record_mark().and_then(|since| adapter.outside_turns_since(&self.history_scope(), &c, &s.cwd, since));
+        let outside = s.record_mark().and_then(|since| adapter.outside_turns_since(&self.history_scope(adapter.name()), &c, &s.cwd, since));
         match outside {
             Some((false, len)) => s.set_record_mark(Some(len)),
             Some((true, _)) if s.has_background_tasks() => {
@@ -1030,14 +1030,14 @@ impl Hub {
     /// 지금 프로세스가 아는 기록의 길이를 지금 길이로 적는다 (fork한 대화의 첫 턴 끝: 그 대화는 그 프로세스만 써 왔다)
     pub(crate) fn mark_record_now(&self, s: &Session) {
         let Ok(adapter) = self.adapter(&s.agent) else { return };
-        s.set_record_mark(adapter.record_len(&self.history_scope(), s.held_pair().conversation(), &s.cwd));
+        s.set_record_mark(adapter.record_len(&self.history_scope(adapter.name()), s.held_pair().conversation(), &s.cwd));
     }
 
     /// 턴이 끝났다: 기록의 지금 길이를 porchr가 본 길이로 적는다 ([`Session::note_record_seen`]). 그 턴 동안 CLI가 기록 끝에 다시 붙인 옛 모드
     /// 줄을 다음에 이어 띄울 때 밖에서 바꾼 모드로 보지 않게 (프로세스 안에서 쓰는 [`Session::record_mark`]와 따로: 그것은 밖의 턴을 보고서야 옮긴다)
     pub(crate) fn note_record_seen_now(&self, s: &Session) {
         let Ok(adapter) = self.adapter(&s.agent) else { return };
-        s.note_record_seen(adapter.record_len(&self.history_scope(), s.held_pair().conversation(), &s.cwd));
+        s.note_record_seen(adapter.record_len(&self.history_scope(adapter.name()), s.held_pair().conversation(), &s.cwd));
     }
 
     /// 쉬는 프로세스를 물린다 (바깥에서 더한 턴을 잇게 다시 띄우기 전): 그 중계가 세션에 끝남·이벤트를 넘기지 않게 하고, 떼어 내서 표준 입력을
@@ -1080,8 +1080,9 @@ impl Hub {
             let canvas_on = cfg.as_ref().map_or(true, |c| c.canvas.enabled());
             // 설정 파일의 agent spec 기본값 (아직 정하지 않은 세션만 쓴다: 그 폴더·종류의 `[[defaults]]` → 조건 없는 값). 읽지 못했으면 없다
             let spec_default = cfg.as_ref().ok().map(|c| crate::spec::Rules::of(c).own(adapter.name(), s.real_cwd(), s.kind()));
-            let claude = cfg.map(|c| c.claude).unwrap_or_default();
-            let scope = HistoryScope { pass_env: claude.pass_env.clone() };
+            // 읽지 못했으면 설정 파일이 없을 때처럼 (빈 설정)
+            let settings = cfg.unwrap_or_default().agent(adapter.name());
+            let scope = HistoryScope { pass_env: settings.pass_env.clone() };
             let way = self.launch_way(s, adapter.as_ref(), &scope)?;
             // 처음 띄우는 세션은 여기서 모드를 정한다 ([`Self::first_launch_mode`]). 읽지 못하면 띄우지 않는다:
             // 사용자가 적은 모드를 모른 채 다른 모드로 띄우지 않게. 정한 것은 띄운 뒤에야 세션에 남긴다 (못 띄우면 다음에 다시 정한다)
@@ -1157,10 +1158,10 @@ impl Hub {
                 permission_origin,
                 model: spec_fields.model.clone(),
                 effort: spec_fields.effort.clone(),
-                prompt_suggestions: claude.prompt_suggestions(),
+                prompt_suggestions: settings.prompt_suggestions,
                 mcp: self.mcp_spec(s, &launch_id),
                 add_dirs: self.canvas_add_dirs(s, canvas_on),
-                pass_env: claude.pass_env,
+                pass_env: settings.pass_env,
             };
             s.begin_run(adapter.name(), adapter.version(), &launch_id, None);
             s.begin_process_mode(spec.permission_mode.clone());
@@ -1298,7 +1299,10 @@ impl Hub {
     /// 그 대화를 잇는다), 이어 가기면 "하나에만"(다른 세션이 가진 대화 → `AGENT_SESSION_TAKEN`)과 문(기록이 없다 → `AGENT_SESSION_MISSING`,
     /// porchr 밖에서 열려 있다 → `AGENT_SESSION_OPEN`), fork면 fork할 대화의 기록을 본다. 모르면 띄운다. 막으면 세션에도 같은 글의 `error`
     fn launch_way(&self, s: &Arc<Session>, adapter: &dyn AgentAdapter, scope: &HistoryScope) -> Result<pair::Launch, Fault> {
-        let now = self.settle_fork(s, adapter, scope, s.launch_pair());
+        let mut now = self.settle_fork(s, adapter, scope, s.launch_pair());
+        if adapter.names_conversations() {
+            now = now.unopened(&s.id);
+        }
         let (_, step) = pair::step(&now, pair::Event::Launch);
         let way = match step {
             pair::Step::Launch(way) => way,
@@ -2361,6 +2365,8 @@ mod tests {
         record_since: Mutex<Vec<u64>>,
         /// 대화 기록의 길이 (`record_len`의 답, 없으면 모름)
         record_len_now: Mutex<Option<u64>>,
+        /// 대화 id를 정하는 에이전트 흉내 (ACP)
+        names_conversations: std::sync::atomic::AtomicBool,
     }
     impl Captured {
         fn sink(&self, i: usize) -> Arc<dyn crate::adapter::AgentSink> {
@@ -2371,6 +2377,12 @@ mod tests {
         }
     }
     impl AgentAdapter for Captured {
+        fn names_conversations(&self) -> bool {
+            self.names_conversations.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn can_fork(&self) -> bool {
+            !self.names_conversations()
+        }
         fn name(&self) -> &'static str {
             "claude"
         }
@@ -2424,6 +2436,45 @@ mod tests {
     fn turn_end(sink: &Arc<dyn crate::adapter::AgentSink>, agent_session_id: &str, trigger: Option<&str>) {
         sink.conversation(agent_session_id, trigger);
         sink.event(EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+    }
+
+    /// 대화 id를 정하는 에이전트 (ACP): 알린 id를 이 세션의 대화로 적고 가르지 않는다, 이어 갈 때 그 id로. 대화를 열기 전에 끝난 세션
+    /// (로그인 안 됨 등)은 질문을 보냈어도 다음에 새로 연다. fork하지 못하면 세션을 만들지 않고 거절한다
+    #[test]
+    fn a_conversation_named_by_the_agent_is_kept_and_resumed() {
+        let paths = temp_paths();
+        let cwd = paths.state.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = Arc::new(Captured::default());
+        adapter.names_conversations.store(true, std::sync::atomic::Ordering::SeqCst);
+        let hub = Hub::load(paths, vec![adapter.clone()], Arc::new(MemIndex::default())).unwrap();
+        let ui = Author::user(None);
+        let s = hub.create("claude", cwd.to_str().unwrap(), Some("manual".into())).unwrap();
+        let sessions = hub.list().len();
+
+        hub.prompt(&s, "하나".into(), &ui).unwrap();
+        assert!(!adapter.spec(0).resume);
+        adapter.sink(0).exited(Some(1));
+        hub.prompt(&s, "다시".into(), &ui).unwrap();
+        assert!(!adapter.spec(1).resume, "대화가 열린 적이 없다: 이어 가지 않는다");
+
+        let sink = adapter.sink(1);
+        sink.opened("talk-1");
+        sink.agent_titled("에이전트 제목");
+        assert_eq!(s.agent_session_id(), "talk-1");
+        sink.event(EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+        assert_eq!((hub.list().len(), s.has_process()), (sessions, true), "가르지 않는다");
+        assert_eq!(s.info().title.as_deref(), Some("에이전트 제목"));
+        s.rename(Some("내 이름".into())).unwrap();
+        sink.agent_titled("또 지은 제목");
+        assert_eq!(s.info().title.as_deref(), Some("내 이름"), "사용자가 정한 이름이 이긴다");
+
+        assert_eq!(hub.fork(&s).unwrap_err().code, code::AGENT_UNSUPPORTED);
+        assert_eq!(hub.list().len(), sessions, "fork하지 못하면 만들지 않는다");
+
+        sink.exited(Some(0));
+        hub.prompt(&s, "이어서".into(), &ui).unwrap();
+        assert_eq!((adapter.spec(2).agent_session_id.as_str(), adapter.spec(2).resume), ("talk-1", true));
     }
 
     /// 코어 기록이 끊긴 일 (2026-11-11 07:48): 에이전트 출력(원본 줄·도구 호출·도구 결과·턴 끝, 가운데 `/clear`
@@ -4023,6 +4074,9 @@ mod tests {
         fn kill(&self) {}
     }
     impl AgentAdapter for ClosesSlowly {
+        fn can_fork(&self) -> bool {
+            true
+        }
         fn name(&self) -> &'static str {
             "claude"
         }

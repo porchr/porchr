@@ -15,6 +15,7 @@ porchr-proto.workspace = true
 porchr-client.workspace = true
 porchr-core.workspace = true
 porchr-claude.workspace = true
+porchr-acp.workspace = true
 porchr-index-sqlite.workspace = true
 anyhow.workspace = true
 base64.workspace = true

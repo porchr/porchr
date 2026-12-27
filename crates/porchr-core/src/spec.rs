@@ -109,12 +109,11 @@ impl Rules {
                 values: SpecDefault { model: r.model.clone(), effort: r.effort.clone(), permission_mode: r.permission_mode.clone() },
             })
             .collect();
-        let claude = SpecDefault {
-            model: cfg.claude.default_model.clone(),
-            effort: cfg.claude.default_effort.clone(),
-            permission_mode: cfg.claude.default_permission_mode.clone(),
+        let own = |agent: &str| {
+            let a = cfg.agent(agent);
+            SpecDefault { model: a.default_model, effort: a.default_effort, permission_mode: a.default_permission_mode }
         };
-        let table = [("claude".to_string(), claude)].into_iter().filter(|(_, d)| *d != SpecDefault::default()).collect();
+        let table = crate::config::AGENT_SECTIONS.iter().map(|a| (a.to_string(), own(a))).filter(|(_, d)| *d != SpecDefault::default()).collect();
         Self { rules, table }
     }
 

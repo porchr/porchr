@@ -245,8 +245,13 @@ impl Hub {
             if s.state().in_turn() {
                 return Err(Kind::ModeNeedsIdle { agent: adapter.display_name().into() }.into());
             }
-            // 지금 모드: 떠 있으면 그 프로세스의 것, 아니면 세션에 정한 것, 아직 정하지 않았으면 지금 띄우면 넘길 것
-            let now = s.has_process().then(|| s.cli_mode()).flatten().or_else(|| s.permission_mode().0);
+            let tasks = s.info().background_task_count;
+            if s.has_process() && tasks > 0 {
+                return Err(Kind::ModeStopsWork { agent: adapter.display_name().into(), tasks }.into());
+            }
+            // 지금 모드: 떠 있으면 그 프로세스의 것, 아니면 이어 띄우면 넘길 것 (세션 안에서 바꾼 모드 → 세션에 정한 모드), 아직 정하지 않았으면
+            // 지금 띄우면 넘길 것
+            let now = s.has_process().then(|| s.cli_mode()).flatten().or_else(|| s.changed_permission_mode(canonical)).or_else(|| s.permission_mode().0);
             let now = match now {
                 Some(m) => m,
                 None => self.first_launch_mode(adapter, s)?.0.map(|m| m.mode).unwrap_or_default(),
@@ -265,8 +270,8 @@ impl Hub {
             s.choose_permission_mode(&target, &result.mode);
             (result, self.begin_close(s))
         };
-        if closing {
-            Self::finish_close(s).await;
+        if let Some(no) = closing {
+            Self::finish_close(s, no).await;
             // 닫는 동안 온 우편함 글: 사용자가 닫은 세션이 아니다. 고른 모드로 띄워 전한다
             self.deliver_logged(s);
         }
@@ -446,6 +451,8 @@ pub(crate) mod tests {
         pub closed: std::sync::atomic::AtomicUsize,
         /// 권한 모드를 띄울 때만 정하는 에이전트처럼
         pub at_launch: std::sync::atomic::AtomicBool,
+        /// 강제로 끝낸 수
+        pub killed: std::sync::atomic::AtomicUsize,
     }
 
     /// 시험이 정하는 에이전트 기록: 대화마다 기록이 있나(없으면 모름), 열린 곳(None이면 모름), 목록
@@ -479,6 +486,7 @@ pub(crate) mod tests {
                 history: Default::default(),
                 closed: Default::default(),
                 at_launch: Default::default(),
+                killed: Default::default(),
             })
         }
 
@@ -527,7 +535,9 @@ pub(crate) mod tests {
                 });
             }
         }
-        fn kill(&self) {}
+        fn kill(&self) {
+            self.0.killed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         fn control(&self, req: ControlRequest, by: &Author) -> ControlAnswer {
             self.0.calls.lock().unwrap().push((req.clone(), by.clone()));
             let (tx, rx) = tokio::sync::oneshot::channel();
@@ -690,7 +700,9 @@ pub(crate) mod tests {
         let busy = hub.permission_mode_set(&s, Some("auto".into()), &ui).await.unwrap_err();
         assert_eq!((busy.code, s.permission_mode().0.as_deref(), agent.closed.load(SeqCst)), (porchr_proto::rpc::code::SESSION_BUSY, Some("plan"), 0));
         agent.sink(0).event(porchr_proto::EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+        let t0 = Instant::now();
         let (mode, sent) = tokio::join!(hub.permission_mode_set(&s, None, &ui), hub.prompt_after_spec(&s, "둘".into(), &[], &ui));
+        assert!(t0.elapsed() < Duration::from_secs(3), "질문이 띄운 새 프로세스가 끝나길 기다리지 않는다: {:?}", t0.elapsed());
         assert_eq!((mode.unwrap().mode.as_str(), sent.is_ok()), ("auto", true), "차례의 다음 (bypass는 건너뛴다)");
         let modes: Vec<_> = agent.specs.lock().unwrap().iter().map(|x| (x.permission_mode.clone().unwrap(), x.resume)).collect();
         assert_eq!(modes, [("plan".to_string(), false), ("auto".to_string(), true)]);
@@ -708,6 +720,16 @@ pub(crate) mod tests {
         let specs: Vec<_> = agent.specs.lock().unwrap().iter().map(|x| x.permission_mode.clone().unwrap()).collect();
         assert_eq!((specs.last().map(String::as_str), specs.len()), (Some("plan"), 3));
         assert!(agent.prompts.lock().unwrap().last().unwrap().contains("닫는 동안 온 글") && s.info().queued_messages == 0);
+        // 뒤에서 도는 일이 있으면 바꾸지 않는다 (다시 띄우면 끊긴다)
+        agent.sink(2).event(porchr_proto::EventBody::TurnEnded(porchr_proto::TurnEnded::new("end_turn", false)));
+        let task = porchr_proto::BackgroundTask { task_id: "b1".into(), task_type: "bash".into(), description: None, subagent_type: None, parent_task_id: None, tool_call_id: None, progress: None };
+        let tasks = |list| porchr_proto::EventBody::SessionState(porchr_proto::SessionStatePatch { background_tasks: Some(list), ..Default::default() });
+        agent.sink(2).event(tasks(vec![task]));
+        assert_eq!(hub.permission_mode_set(&s, Some("auto".into()), &ui).await.unwrap_err().code, porchr_proto::rpc::code::SESSION_BUSY);
+        assert_eq!((s.permission_mode().0.as_deref(), agent.closed.load(SeqCst)), (Some("plan"), 2));
+        agent.sink(2).event(tasks(vec![]));
+        assert_eq!(hub.permission_mode_set(&s, Some("auto".into()), &ui).await.unwrap().mode, "auto");
+        assert_eq!(agent.killed.load(SeqCst), 0, "스스로 끝난 프로세스도, 그 뒤에 뜬 프로세스도 강제로 끝내지 않는다");
         let _ = std::fs::remove_dir_all(root);
     }
 

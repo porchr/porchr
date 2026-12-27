@@ -213,6 +213,12 @@ hub.mode_no_cycle:
 hub.mode_needs_idle:
   en: "%{agent} takes a permission mode only when it starts: change it after this turn ends"
   ko: "%{agent}의 권한 모드는 띄울 때만 정한다: 턴이 끝난 뒤에 바꾼다"
+hub.mode_stops_work:
+  en: "%{agent} has to restart to change its permission mode, and that would stop its background work (%{n}): change it when the work is done, or close the agent process first"
+  ko: "%{agent}의 권한 모드를 바꾸려면 다시 띄워야 해서 뒤에서 도는 일 %{n}개가 끊긴다: 끝난 뒤에 바꾸거나, 에이전트 프로세스를 먼저 닫는다"
+hub.sub_other_agent:
+  en: "a sub session of another agent is not supported yet: the main session runs %{parent}, not %{agent}"
+  ko: "main과 다른 에이전트의 sub는 아직 만들지 못한다: main은 %{parent}, 고른 것은 %{agent}"
 hub.mode_refused:
   en: "the agent did not take the permission mode: %{why}"
   ko: "에이전트가 권한 모드를 받지 않았다: %{why}"

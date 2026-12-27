@@ -57,6 +57,8 @@ pub struct Session {
     reader: Arc<dyn EventReader>,
     /// 세션마다 에이전트 프로세스는 하나만
     process: Mutex<Option<Box<dyn AgentProcess>>>,
+    /// 지금까지 둔 프로세스의 수: 닫은 쪽이 "내가 닫은 그 프로세스"를 가린다 (그사이 새 프로세스가 뜰 수 있다). `process`를 쥔 채 바꾼다
+    process_no: std::sync::atomic::AtomicU64,
     /// 질문 하나씩 (`Hub::prompt`): 두 연결이 같이 보내도 CLI를 두 번 띄우지 않는다
     pub(crate) prompt_lock: Mutex<()>,
     events_tx: broadcast::Sender<Event>,
@@ -395,6 +397,7 @@ impl Session {
             }),
             reader,
             process: Mutex::new(None),
+            process_no: Default::default(),
             prompt_lock: Mutex::new(()),
             events_tx: ch.events.clone(),
             changes_tx: ch.changes.clone(),
@@ -890,6 +893,36 @@ impl Session {
         self.process.lock().unwrap().is_some()
     }
 
+    /// 프로세스를 둔다
+    fn put_process(&self, p: Box<dyn AgentProcess>) {
+        let mut g = self.process.lock().unwrap();
+        self.process_no.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *g = Some(p);
+    }
+
+    /// 입력을 닫는다. 닫은 프로세스의 번호, 프로세스가 없으면 없다
+    pub(crate) fn close_process_input(&self) -> Option<u64> {
+        let g = self.process.lock().unwrap();
+        g.as_deref()?.close_input();
+        Some(self.process_no.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// 그 번호의 프로세스가 아직 이 세션에 있다
+    pub(crate) fn holds_process(&self, no: u64) -> bool {
+        let g = self.process.lock().unwrap();
+        g.is_some() && self.process_no.load(std::sync::atomic::Ordering::SeqCst) == no
+    }
+
+    /// 그 번호의 프로세스만 강제로 끝낸다 (그사이 새로 뜬 것은 두고)
+    pub(crate) fn kill_process(&self, no: u64) {
+        let g = self.process.lock().unwrap();
+        if self.process_no.load(std::sync::atomic::Ordering::SeqCst) == no {
+            if let Some(p) = g.as_deref() {
+                p.kill();
+            }
+        }
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -1234,7 +1267,7 @@ impl Session {
 
     /// 다른 세션에서 넘어온 프로세스를 둔다. 턴 밖이다
     pub fn adopt_process(&self, p: Box<dyn AgentProcess>) {
-        *self.process.lock().unwrap() = Some(p);
+        self.put_process(p);
         // 새 대화다: 기록은 그 프로세스가 처음부터 썼다
         self.set_record_mark(Some(0));
         self.on(Happening::ProcessAdopted);
@@ -1245,7 +1278,7 @@ impl Session {
     /// `started`는 켜지 않는다: 첫 질문을 보냈을 때 켠다 ([`Self::note_prompted`]). Claude Code는 첫 턴이 돌 때 대화 기록을 쓰므로, 띄우기만
     /// 하고(권한 모드 바꾸기 등) 질문 없이 끝난 프로세스의 대화는 이어갈 수 없다
     pub fn set_process(&self, p: Box<dyn AgentProcess>, decided: Option<porchr_proto::EffectiveMode>, spec: Option<&crate::spec::SpecFields>) -> Result<()> {
-        *self.process.lock().unwrap() = Some(p);
+        self.put_process(p);
         self.clear_launch_block();
         *self.shell_cwd.lock().unwrap() = None;
         {

@@ -670,6 +670,11 @@ impl Hub {
             (named, _) => named.to_string(),
         };
         let adapter = self.adapter(&agent)?.clone();
+        // 부모와 다른 에이전트의 sub: 모드·모델의 이름과 정하는 차례가 에이전트마다라, 부모의 것을 그대로 물려주면 어느 한쪽이 고른 것보다
+        // 느슨해질 수 있다
+        if let Some(p) = parent.as_ref().filter(|p| p.agent != adapter.name()) {
+            return Err(Kind::SubOtherAgent { agent: adapter.name().into(), parent: p.agent.clone() }.into());
+        }
         let chosen = crate::spec::Pick { model: chosen.0, effort: chosen.1 };
         Self::check_spec(adapter.as_ref(), chosen.model.as_deref(), chosen.effort.as_deref())?;
         if spawned {
@@ -937,9 +942,9 @@ impl Hub {
         Ok(self.prompt_locked(s, text, images, &bytes, by))
     }
 
-    /// 닫는 중인 프로세스가 아직 끝나지 않았다
+    /// 닫는 중이다: 프로세스가 끝나고 그 끝남 처리까지 되기 전
     fn leaving(s: &Session) -> bool {
-        s.closing.load(std::sync::atomic::Ordering::SeqCst) && s.has_process()
+        s.closing.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// `prompt_lock`을 쥔 채 질문을 보낸다
@@ -973,6 +978,10 @@ impl Hub {
             s.spec_settled(deadline.saturating_duration_since(tokio::time::Instant::now())).await;
             while Self::leaving(s) && tokio::time::Instant::now() < deadline {
                 tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // 코어가 끄느라 닫았다: 새로 띄우면 끄는 코어가 거두지 못한다
+            if self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Kind::NoProcess.into());
             }
             let last = tokio::time::Instant::now() >= deadline;
             match self.prompt_unless_held(s, text, images, by, !last) {
@@ -1814,13 +1823,13 @@ impl Hub {
 
     /// 에이전트 프로세스를 끝낸다. 표준 입력을 닫고 기다렸다가, 안 끝나면 강제로 끝낸다
     pub async fn close(&self, s: &Arc<Session>) {
-        if self.begin_close(s) {
-            Self::finish_close(s).await;
+        if let Some(no) = self.begin_close(s) {
+            Self::finish_close(s, no).await;
         }
     }
 
-    /// 표준 입력을 닫는다: 그 뒤로 이 프로세스에는 아무 글도 가지 않는다. 프로세스가 없으면 거짓
-    pub(crate) fn begin_close(&self, s: &Arc<Session>) -> bool {
+    /// 표준 입력을 닫는다: 그 뒤로 이 프로세스에는 아무 글도 가지 않는다. 닫은 프로세스의 번호, 프로세스가 없으면 없다
+    pub(crate) fn begin_close(&self, s: &Arc<Session>) -> Option<u64> {
         // 사용자가 프로세스를 닫았다: 한도가 풀려도 다시 띄워 이어 가지 않는다. 코어를 끄는 중이면 그대로 둔다:
         // 다음 코어가 세션을 읽을 때 "코어가 다시 떴다"로 남긴다
         if !self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1828,20 +1837,35 @@ impl Hub {
         }
         // 그 프로세스가 끝날 때까지 우편함 글을 전하지 않고, 끝나도 다시 띄우지 않는다 (끝나면 표시를 지운다)
         s.closing.store(true, std::sync::atomic::Ordering::SeqCst);
-        let had = s.with_process(|p| p.close_input()).is_some();
-        if !had {
+        let no = s.close_process_input();
+        if no.is_none() {
             s.closing.store(false, std::sync::atomic::Ordering::SeqCst);
         }
-        had
+        no
     }
 
-    /// 닫은 프로세스가 끝날 때까지. 안 끝나면 강제로 끝낸다
-    pub(crate) async fn finish_close(s: &Session) {
-        if wait_no_process(s, 100).await {
+    /// 닫은 프로세스 `no`가 끝나고 그 끝남 처리까지 다 될 때까지. 안 끝나면 강제로 끝낸다. 그사이 새로 뜬 프로세스는 건드리지 않는다: 닫히길
+    /// 기다리던 질문이 이쪽보다 먼저 알아채고 띄울 수 있다
+    pub(crate) async fn finish_close(s: &Session, no: u64) {
+        let gone = |tries: u32| async move {
+            for _ in 0..tries {
+                // `closing`은 끝남 처리(`ProcessSink::exited`)가 맨 나중에 지운다
+                if !s.holds_process(no) && !s.closing.load(std::sync::atomic::Ordering::SeqCst) {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            false
+        };
+        if gone(100).await {
             return;
         }
-        s.with_process(|p| p.kill());
-        wait_no_process(s, 40).await;
+        s.kill_process(no);
+        gone(40).await;
+        // 끝남 처리가 이 세션에 오지 않은 길(프로세스가 다른 세션에 넘어갔다)에서도 표시를 남기지 않는다: 남으면 글을 전하지 않는다
+        if !s.holds_process(no) {
+            s.closing.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     /// 1초마다 설정 파일·처음 실행 답 파일을 본다. 설정 파일이 바뀌면 글 언어를 맞추고, 둘 중 하나가 바뀌면 띄우기 전 세션이 보일 값을
@@ -2070,15 +2094,6 @@ async fn wait_turn_end(s: &Session, tries: u32) {
 }
 
 /// 50ms 간격으로 `tries`번 본다
-async fn wait_no_process(s: &Session, tries: u32) -> bool {
-    for _ in 0..tries {
-        if !s.has_process() {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    !s.has_process()
-}
 
 #[cfg(test)]
 mod tests {

@@ -73,6 +73,7 @@ pub enum Kind {
     UnknownMode { mode: String, modes: String },
     /// sub가 부모의 모드와 다른 모드를 받았다 (`mode`: 부모의 모드, 없으면 처음 띄울 때 정한다)
     SubModeFixed { mode: Option<String> },
+    SubOtherAgent { agent: String, parent: String },
     CwdNotDir { path: String },
     CwdNotAbsolute { path: String },
     CreateFailed(Cause),
@@ -109,6 +110,8 @@ pub enum Kind {
     ModeRefused { why: String },
     /// 권한 모드를 띄울 때만 정하는 에이전트인데 턴이 돈다
     ModeNeedsIdle { agent: String },
+    /// 권한 모드를 띄울 때만 정하는 에이전트인데 뒤에서 도는 일이 남았다 (다시 띄우면 끊긴다)
+    ModeStopsWork { agent: String, tasks: u32 },
 
     // ── 권한 요청·질문 답
     PermissionNotPending { id: String },
@@ -248,6 +251,7 @@ impl Kind {
             CwdNotAbsolute { .. } => (code::BAD_CWD, "cwd_not_absolute"),
             CreateFailed(_) => (code::INTERNAL, "create_failed"),
             ParentNotFound(_) => (code::BAD_PARENT, "parent_not_found"),
+            SubOtherAgent { .. } => (code::BAD_PARENT, "sub_other_agent"),
             ParentDeleting { .. } => (code::SESSION_DELETING, "parent_deleting"),
             ParentGone { .. } => (code::BAD_PARENT, "parent_gone"),
             ParentIsSub { .. } => (code::BAD_PARENT, "parent_is_sub"),
@@ -270,6 +274,7 @@ impl Kind {
             ModeNoCycle { .. } => (code::AGENT_UNSUPPORTED, "mode_no_cycle"),
             ModeRefused { .. } => (code::AGENT_REFUSED, "mode_refused"),
             ModeNeedsIdle { .. } => (code::SESSION_BUSY, "mode_needs_idle"),
+            ModeStopsWork { .. } => (code::SESSION_BUSY, "mode_stops_work"),
             PermissionNotPending { .. } => (code::PERMISSION_NOT_FOUND, "permission_not_pending"),
             NoPermissionPending => (code::PERMISSION_NOT_FOUND, "no_permission_pending"),
             ManyPending { .. } => (code::PERMISSION_NOT_FOUND, "many_pending"),
@@ -390,6 +395,7 @@ impl Fault {
             Busy => t!("hub.busy", locale = l),
             NotInTurn { state } => t!("hub.not_in_turn", locale = l, state = state),
             NoProcess => t!("hub.no_process", locale = l),
+            SubOtherAgent { agent, parent } => t!("hub.sub_other_agent", locale = l, agent = agent, parent = parent),
             ExitedAtOnce => t!("hub.exited_at_once", locale = l),
             UnknownAgent { name, agents } => t!("hub.unknown_agent", locale = l, name = name, agents = agents),
             UnknownMode { mode, modes } => t!("hub.unknown_mode", locale = l, mode = mode, modes = modes),
@@ -423,6 +429,7 @@ impl Fault {
             ModeNoCycle { agent } => t!("hub.mode_no_cycle", locale = l, agent = agent),
             ModeRefused { why } => t!("hub.mode_refused", locale = l, why = why),
             ModeNeedsIdle { agent } => t!("hub.mode_needs_idle", locale = l, agent = agent),
+            ModeStopsWork { agent, tasks } => t!("hub.mode_stops_work", locale = l, agent = agent, n = tasks),
             PermissionNotPending { id } => t!("hub.permission_not_pending", locale = l, id = id),
             NoPermissionPending => t!("hub.no_permission_pending", locale = l),
             ManyPending { ids } => t!("hub.many_pending", locale = l, ids = ids),

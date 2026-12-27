@@ -141,6 +141,13 @@ grep -v -e "/latest/download/release.toml$" "$TMP/urls" | grep -qv "/download/v$
 export PORCHR_FAKE_DELAY=0.002
 pass "설치 스크립트로 깐 것: 그 판의 설치 스크립트로 깐 자리에, 도는 턴이 있으면 터미널이어도 묻지 않고 코어와 턴은 그대로"
 
+# --- 지난번 설치가 도중에 멈췄다: porchr만 새 판이고 깐 것 목록은 옛 판 ---
+install_old; sed -i '' 's/^porchr = .*/porchr = "0.0.9"/' "$DATA/install.toml"
+LATEST_DIR="$TMP/old" "$BIN/porchr" update --check > "$TMP/out" 2>&1 && out_has "the last install stopped before it finished" && out_has "to upgrade: porchr update" || fail "--check도 알린다"
+PORCHR_RELEASE_URL="file://$TMP/old" "$BIN/porchr" update < /dev/null > "$TMP/out" 2>&1 || fail "다시 깔기"
+out_has "Installed: porchr $V" && grep -q "^porchr = \"$V\"" "$DATA/install.toml" || fail "이미 최신이라고 하지 않고 다시 깐다"
+pass "지난번 설치가 도중에 멈췄으면 같은 판이어도 다시 깐다"
+
 # --- 하던 일이 없을 때: 터미널이 아니면 그대로, 터미널이면 묻는다 ---
 install_old
 "$BIN/porchr" update < /dev/null > "$TMP/out" 2>&1 || fail "터미널이 아닐 때"
@@ -186,6 +193,7 @@ P="$TMP/brew"; mkdir -p "$P/bin" "$P/Cellar/porchr/$V/bin"; cp "$SRC_BIN" "$P/Ce
 cat > "$P/bin/brew" <<SH
 #!/bin/sh
 echo "\$*" >> "$TMP/brew.log"
+[ "\$1" = update ] && [ -e "$TMP/tap-broken" ] && exit 1
 [ "\$1" = upgrade ] && [ ! -e "$TMP/tap-behind" ] || exit 0
 mkdir -p "$P/Cellar/porchr/$NEW/bin"; cp "$TMP/pack-$NEW/porchr-$NEW-$T/bin/porchr" "$P/Cellar/porchr/$NEW/bin/porchr"
 ln -sf "../Cellar/porchr/$NEW/bin/porchr" "$P/bin/porchr"
@@ -197,15 +205,17 @@ touch "$TMP/tap-behind"
 "$P/bin/porchr" update > "$TMP/out" 2>&1 && fail "formula가 아직 옛 판이면 실패"
 out_has "Homebrew still has porchr $V" || fail "formula가 아직 옛 판이라고 알린다"
 rm "$TMP/tap-behind" "$TMP/brew.log"
+# brew update는 상관없는 tap 하나 때문에도 실패한다: 그래도 올린다
+touch "$TMP/tap-broken"
 "$SRC_BIN" ls > /dev/null 2>&1   # 옛 코어
 "$P/bin/porchr" update < /dev/null > "$TMP/out" 2>&1 || fail "Homebrew로 올리기"
 [ "$(cat "$TMP/brew.log")" = "update
 upgrade porchr" ] || fail "brew update 뒤 brew upgrade porchr: $(cat "$TMP/brew.log")"
-out_has "upgraded to porchr $NEW" && out_has "the running core (version $V, turns running: 0" || fail "올린 판과 도는 코어"
+out_has "brew update failed" && out_has "upgraded to porchr $NEW" && out_has "the running core (version $V, turns running: 0" || fail "올린 판과 도는 코어"
 core_up || fail "터미널이 아니면 코어를 끄지 않는다"
 "$SRC_BIN" stop > /dev/null
 grep -q "install.sh" "$TMP/urls" && fail "Homebrew로 깐 것에 설치 스크립트를 돌리지 않는다"
-pass "Homebrew: brew update 뒤 brew upgrade porchr, --check는 brew를 부르지 않음, formula가 아직 옛 판이면 알림"
+pass "Homebrew: brew update 뒤 brew upgrade porchr, --check는 brew를 부르지 않음, brew update가 실패해도 올려 봄, formula가 아직 옛 판이면 알림"
 
 # --- 한국어 ---
 printf 'lang = "ko"\n' > "$TMP/ko.toml"

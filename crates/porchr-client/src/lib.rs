@@ -80,15 +80,11 @@ const VERSION_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// 깐 porchr 바이너리([`porchr_bin`])의 버전. `porchr --version`의 `porchr <버전>`에서 읽는다. 실행하지 못하거나 늦으면 None
 pub async fn installed_porchr_version() -> Option<String> {
-    version_of(&porchr_bin()).await
+    version_within(&porchr_bin(), VERSION_WAIT).await
 }
 
-/// 그 porchr 바이너리의 버전 ([`installed_porchr_version`]과 같게 읽는다)
-pub async fn version_of(bin: &std::path::Path) -> Option<String> {
-    version_within(bin, VERSION_WAIT).await
-}
-
-async fn version_within(bin: &std::path::Path, wait: std::time::Duration) -> Option<String> {
+/// 그 porchr 바이너리의 버전. `wait` 안에 답하지 않으면 None
+pub async fn version_within(bin: &std::path::Path, wait: std::time::Duration) -> Option<String> {
     use std::process::Stdio;
     let child = tokio::process::Command::new(bin)
         .arg("--version")

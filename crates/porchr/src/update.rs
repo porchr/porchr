@@ -19,6 +19,7 @@ use std::fs;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 /// 최신 릴리스의 자산이 있는 주소 (install.sh의 LATEST와 같다)
 const LATEST: &str = "https://github.com/porchr/porchr/releases/latest/download";
@@ -26,8 +27,8 @@ const LATEST: &str = "https://github.com/porchr/porchr/releases/latest/download"
 /// 이 porchr를 깐 방법
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Method {
-    /// 설치 스크립트가 릴리스 바이너리로 깔았다 (`bin_dir`: 깐 자리)
-    Script { bin_dir: PathBuf },
+    /// 설치 스크립트가 릴리스 바이너리로 깔았다 (`bin_dir`: 깐 자리, `recorded`: 깐 것 목록의 porchr 판)
+    Script { bin_dir: PathBuf, recorded: Option<String> },
     /// Homebrew formula
     Brew { prefix: PathBuf, formula: String },
     /// 설치 스크립트가 소스에서 빌드해 깔았다 (`dir`: 네 저장소가 나란히 있는 폴더. 받아서 빌드했으면 그 임시 폴더라 이제 없다)
@@ -39,6 +40,7 @@ enum Method {
 /// 깐 것 목록 (install.sh가 쓴다)에서 읽는 것
 struct Receipt {
     from: String,
+    porchr: Option<String>,
     files: Vec<PathBuf>,
 }
 
@@ -47,7 +49,7 @@ impl Receipt {
         let t: toml::Table = fs::read_to_string(path).ok()?.parse().ok()?;
         let from = t.get("from")?.as_str()?.to_string();
         let files = t.get("files")?.as_array()?.iter().filter_map(|f| f.as_str().map(PathBuf::from)).collect();
-        Some(Self { from, files })
+        Some(Self { from, porchr: t.get("porchr").and_then(|v| v.as_str()).map(String::from), files })
     }
 }
 
@@ -63,7 +65,7 @@ fn detect(exe: &Path, data: &Path) -> Method {
         if let Some(bin_dir) = ours.and_then(|f| f.parent()).map(PathBuf::from) {
             return match r.from.strip_prefix("source:") {
                 Some(dir) => Method::Source { dir: PathBuf::from(dir), bin_dir },
-                None => Method::Script { bin_dir },
+                None => Method::Script { bin_dir, recorded: r.porchr },
             };
         }
     }
@@ -206,6 +208,15 @@ pub async fn run(paths: &Paths, check: bool) -> Result<()> {
     println!("{}", t!("cli.update.latest", version = new.version));
     match compare(&new.version, have) {
         None => bail!("{}", t!("cli.update.bad_version", version = new.version)),
+        // 설치 스크립트는 porchr부터 바꾸고 깐 것 목록을 맨 끝에 쓴다: 목록의 판이 다르면 지난번이 도중에 멈춘 것이다 (porchr-ui나 플러그인이
+        // 옛 판으로 남았다). 이미 최신이라고 하지 않고 다시 깐다
+        Some(Ordering::Equal) if matches!(&how, Method::Script { recorded: Some(r), .. } if r != have) => {
+            println!("{}", t!("cli.update.unfinished"));
+            if check {
+                println!("{}", t!("cli.update.available"));
+                return Ok(());
+            }
+        }
         Some(Ordering::Equal) => {
             println!("{}", t!("cli.update.up_to_date"));
             return Ok(());
@@ -220,18 +231,20 @@ pub async fn run(paths: &Paths, check: bool) -> Result<()> {
         }
         Some(Ordering::Greater) => {}
     }
-    match &how {
-        Method::Script { bin_dir } => {
+    let (version, told) = match &how {
+        Method::Script { bin_dir, .. } => {
             run_installer(&new, bin_dir, &paths.data).await?;
             // 도는 코어를 그대로 두었다는 말은 설치 스크립트가 이미 했다
-            after(paths, &new.version, true).await
+            (new.version, true)
         }
-        Method::Brew { prefix, formula } => {
-            let version = run_brew(prefix, formula, &new.version).await?;
-            after(paths, &version, false).await
-        }
+        Method::Brew { prefix, formula } => (run_brew(prefix, formula, &new.version).await?, false),
         Method::Source { .. } | Method::Other { .. } => unreachable!("위에서 올리는 방법을 보이고 끝냈다"),
+    };
+    // 새 판은 이미 깔렸다: 코어에 묻거나 끄다가 난 오류로 올리기가 실패했다고 하지 않는다
+    if let Err(e) = after(paths, &version, told).await {
+        eprintln!("porchr: {}", t!("cli.update.core_unknown", error = format!("{e:#}")));
     }
+    Ok(())
 }
 
 /// 그 릴리스의 설치 스크립트를 돌린다: 깐 자리 그대로 (`curl … | sh`처럼 표준 입력으로 준다. 스크립트는 표준 입력을 읽지 않는다)
@@ -254,7 +267,11 @@ async fn run_installer(new: &Release, bin_dir: &Path, data: &Path) -> Result<()>
     Ok(())
 }
 
-/// `brew update`(brew는 하루에 한 번만 저절로 해서, 막 나온 판의 formula를 모를 수 있다) 뒤 `brew upgrade <formula>`. 돌려주는 값은 깔린 판
+/// 새로 깐 바이너리의 판을 묻는 시간: macOS는 처음 실행하는 파일을 먼저 검사해서 몇 초 걸리기도 한다
+const FIRST_RUN_WAIT: Duration = Duration::from_secs(30);
+
+/// `brew update`(brew는 하루에 한 번만 저절로 해서, 막 나온 판의 formula를 모를 수 있다) 뒤 `brew upgrade <formula>`. 돌려주는 값은 깔린 판.
+/// `brew update`가 실패해도(porchr와 상관없는 tap 하나를 받지 못했다 …) 올려 본다: 새 formula를 받지 못했으면 아래에서 옛 판이라고 알린다
 async fn run_brew(prefix: &Path, formula: &str, want: &str) -> Result<String> {
     let own = prefix.join("bin/brew");
     let brew = if own.is_file() { own } else { PathBuf::from("brew") };
@@ -263,10 +280,14 @@ async fn run_brew(prefix: &Path, formula: &str, want: &str) -> Result<String> {
         println!("{}", t!("cli.update.running", command = shown));
         let done = tokio::process::Command::new(&brew).args(&args).status().await.with_context(|| t!("cli.update.no_brew", brew = brew.display()))?;
         if !done.success() {
-            bail!("{}", t!("cli.update.brew_failed", command = shown));
+            let failed = t!("cli.update.brew_failed", command = shown);
+            if args[0] == "upgrade" {
+                bail!("{failed}");
+            }
+            eprintln!("porchr: {failed}");
         }
     }
-    let version = porchr_client::version_of(&prefix.join("bin/porchr")).await.with_context(|| t!("cli.update.no_version", path = prefix.join("bin/porchr").display()))?;
+    let version = porchr_client::version_within(&prefix.join("bin/porchr"), FIRST_RUN_WAIT).await.with_context(|| t!("cli.update.no_version", path = prefix.join("bin/porchr").display()))?;
     if compare(&version, want).is_none_or(|o| o == Ordering::Less) {
         bail!("{}", t!("cli.update.brew_behind", version = version, latest = want));
     }
@@ -384,10 +405,11 @@ mod tests {
         let bin_dir = bin.parent().unwrap().to_path_buf();
         assert_eq!(detect(&bin, &d.0.join("없음")), Method::Other { exe: bin.clone() }, "깐 것 목록이 없으면 모른다");
         let data = d.receipt("https://github.com/porchr/porchr/releases/download/v0.1.1", &[&bin]);
-        assert_eq!(detect(&bin, &data), Method::Script { bin_dir: bin_dir.clone() });
+        let script = Method::Script { bin_dir: bin_dir.clone(), recorded: Some("0.1.1".into()) };
+        assert_eq!(detect(&bin, &data), script);
         let link = d.0.join("porchr-link");
         std::os::unix::fs::symlink(&bin, &link).unwrap();
-        assert_eq!(detect(&link, &data), Method::Script { bin_dir: bin_dir.clone() }, "깐 것을 가리키는 링크로 불러도");
+        assert_eq!(detect(&link, &data), script, "깐 것을 가리키는 링크로 불러도");
         let built = d.file("repo/target/release/porchr");
         assert_eq!(detect(&built, &data), Method::Other { exe: built.clone() }, "목록에 없는 실행 파일");
         let data = d.receipt("source:/src/bundle", &[&bin]);
@@ -444,7 +466,7 @@ mod tests {
         let m = Method::Source { dir: d.0.join("없음"), bin_dir: default_bin_dir().unwrap() }.by_hand().unwrap();
         assert!(m.contains("/install.sh | sh -s -- --from-source"), "받아서 빌드한 폴더는 이제 없다: {m}");
         assert!(Method::Other { exe: "/repo/target/release/porchr".into() }.by_hand().unwrap().contains("/repo/target/release/porchr"));
-        assert_eq!(Method::Script { bin_dir: "/b".into() }.by_hand(), None);
+        assert_eq!(Method::Script { bin_dir: "/b".into(), recorded: None }.by_hand(), None);
         assert_eq!(shell_word(Path::new("/a/it's")), "'/a/it'\\''s'");
     }
 

@@ -459,6 +459,9 @@ cli.update.by_other:
 cli.update.up_to_date:
   en: "already the latest release"
   ko: "이미 최신 릴리스다"
+cli.update.unfinished:
+  en: "this is the latest porchr, but the last install stopped before it finished (porchr-ui or the plugins may be older)"
+  ko: "porchr는 최신이지만 지난번 설치가 도중에 멈췄다 (porchr-ui나 플러그인이 옛 판일 수 있다)"
 cli.update.ahead:
   en: "newer than the latest release, so there is nothing to do"
   ko: "최신 릴리스보다 새 판이라 할 것이 없다"
@@ -511,14 +514,17 @@ cli.update.core_left:
   en: "the running core (version %{version}, turns running: %{turns}, background tasks: %{background}) is left alone. Run porchr stop when nothing is running, and the next porchr ui starts the new core"
   ko: "도는 코어(버전 %{version}, 도는 턴 %{turns}개, 백그라운드 작업 %{background}개)는 그대로 둔다. 하던 일이 없을 때 porchr stop 하면 다음 porchr ui가 새 코어를 띄운다"
 cli.update.core_idle:
-  en: "the old core (version %{version}) is still running, and no turn or background task is running (sessions: %{sessions})"
-  ko: "옛 코어(버전 %{version})가 아직 돌고 있다. 도는 턴과 백그라운드 작업은 없다 (세션 %{sessions}개)"
+  en: "the old core (version %{version}) is still running, and no turn or background task is running (sessions: %{sessions}). A session waiting for a usage limit to reset won't continue by itself after a stop"
+  ko: "옛 코어(버전 %{version})가 아직 돌고 있다. 도는 턴과 백그라운드 작업은 없다 (세션 %{sessions}개). 사용량 한도가 풀리기를 기다리던 세션은 끄면 저절로 이어 가지 않는다"
 cli.update.core_uis:
   en: "open porchr-ui: %{n}. They lose the core and are still the old version: close them and start porchr ui again"
   ko: "열린 porchr-ui %{n}개는 코어와 끊기고, 아직 옛 판이다: 닫고 porchr ui를 다시 띄운다"
 cli.update.ask_stop:
   en: "Stop it now, so that the next porchr ui starts the new core? [y/N]"
   ko: "지금 끌까? 그러면 다음 porchr ui가 새 코어를 띄운다 [y/N]"
+cli.update.core_unknown:
+  en: "the new version is installed, but the running core could not be checked or stopped: %{error}"
+  ko: "새 판은 깔렸지만 도는 코어를 보거나 끄지 못했다: %{error}"
 cli.update.core_kept:
   en: "left the core running. To stop it later: porchr stop"
   ko: "코어를 그대로 두었다. 나중에 끄려면: porchr stop"

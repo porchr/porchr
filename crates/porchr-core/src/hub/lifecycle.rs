@@ -1,4 +1,4 @@
-//! 코어 수명 (porchr#58·#59): porchr-ui 연결 세기, 마지막 porchr-ui가 닫힐 때(`[core] on_ui_quit`), drain, 턴이 도는 동안 잠자기 막기.
+//! 코어 수명 (porchr#58·#59): porchr-ui 연결 세기, 마지막 porchr-ui가 닫힐 때(`[core] on_ui_quit`), drain, 일하는 동안 잠자기 막기.
 //! 상태는 수명 서브시스템 [`Lifecycle`]
 //!
 //! - porchr-ui가 띄운 코어(`porchr daemon --started-by porchr-ui`)에서만 `on_ui_quit`을 따른다. 사용자가 띄운 코어는 그대로 둔다
@@ -7,10 +7,11 @@
 //!   띄우는 중인 흐름 넘기기. 우편함 글·승인한 흐름 넘기기는 턴 끝에서 바로 전하고 띄우므로 그 사이를
 //!   [`DRAIN_QUIET`]만큼 조용한지로 본다 (전하지 못해 남은 글·넘기기는 다음 코어가 뜰 때 마저 한다). 사용자의 답을 기다리는 턴과 사용량
 //!   한도가 풀리길 기다리는 세션은 기다리지 않는다 (코어가 꺼지며 멈춘다). 그사이 porchr-ui가 붙으면 그만둔다
-//! - 잠자기 막기: 턴이 도는 세션(사용자의 답을 기다리는 턴도: 같은 턴의 다른 하위 에이전트는 돈다)이 하나라도 있으면 쥔다 ([`crate::awake`])
+//! - 잠자기 막기: 턴이 도는 세션(사용자의 답을 기다리는 턴도: 같은 턴의 다른 하위 에이전트는 돈다)이 하나라도 있으면 쥔다. 에이전트가 남긴 백그라운드
+//!   작업만 있으면 마지막 턴이 끝난 뒤 `[core] background_awake_hours`까지 ([`crate::awake`])
 
 use super::Hub;
-use crate::awake::Awake;
+use crate::awake::{Awake, Change, Need, Why};
 use crate::config;
 use porchr_proto::rpc::{OnUiQuitResult, UiQuitAction};
 use porchr_proto::SessionState;
@@ -193,7 +194,8 @@ impl Hub {
         tokio::spawn(async move {
             let mut awake = Awake::default();
             let mut tick = tokio::time::interval(WATCH_EVERY);
-            let mut prevent = true;
+            let mut core = config::CoreConfig::default();
+            let mut need = Need::default();
             let mut quiet_since: Option<Instant> = None;
             let (born, mut no_ui_seen) = (Instant::now(), false);
             loop {
@@ -211,7 +213,7 @@ impl Hub {
                     return;
                 }
                 if read_config {
-                    prevent = config::load(&h.paths.config).map(|c| c.core.prevent_idle_sleep()).unwrap_or(true);
+                    core = config::load(&h.paths.config).map(|c| c.core).unwrap_or_default();
                 }
                 if !no_ui_seen && h.lifecycle.started_by_ui() && !h.lifecycle.ever_attached() && born.elapsed() >= no_ui_wait() {
                     no_ui_seen = true;
@@ -219,10 +221,20 @@ impl Hub {
                     h.last_ui_gone();
                 }
                 let w = h.work();
-                match awake.set(prevent && w.turns > 0) {
-                    Some(Ok(true)) => plog!("{}", t!("hub.awake_on", turns = w.turns)),
-                    Some(Ok(false)) => plog!("{}", t!("hub.awake_off")),
-                    Some(Err(e)) => plog!("{}", t!("hub.awake_failed", error = e)),
+                let why = need.check(Instant::now(), w.turns, w.background, core.background_awake());
+                match awake.set(why.filter(|_| core.prevent_idle_sleep())) {
+                    Some(Change::On { why, partial }) => {
+                        match why {
+                            Why::Turn => plog!("{}", t!("hub.awake_on", turns = w.turns)),
+                            Why::Background => plog!("{}", t!("hub.awake_background", tasks = w.background)),
+                        }
+                        if let Some(e) = partial {
+                            plog!("{}", t!("hub.awake_partial", error = e));
+                        }
+                    }
+                    Some(Change::Off) if w.background > 0 && core.prevent_idle_sleep() => plog!("{}", t!("hub.awake_limit", tasks = w.background)),
+                    Some(Change::Off) => plog!("{}", t!("hub.awake_off")),
+                    Some(Change::Failed(e)) => plog!("{}", t!("hub.awake_failed", error = e)),
                     None => {}
                 }
                 if !h.lifecycle.draining() || w.busy {

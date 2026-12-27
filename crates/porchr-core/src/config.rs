@@ -80,9 +80,12 @@
 //! #   사용자의 답을 기다리는 턴과 사용량 한도가 풀리길 기다리는 세션은 기다리지 않는다 (코어가 꺼지며 멈춘다)
 //! # "stop" porchr-ui가 코어도 끈다 (도는 턴이 있으면 먼저 묻는다) | "keep" 코어를 남긴다. 닫을 때마다 읽는다
 //! # on_ui_quit = "keep"
-//! # 턴이 도는 동안(사용자의 답을 기다리는 턴도) macOS idle sleep을 막는다 (`caffeinate -i`와 같다. 화면 꺼짐·덮개 닫기는 막지 않는다).
-//! # 기본 true. 고치면 1초쯤 뒤부터
+//! # 턴이 도는 동안(사용자의 답을 기다리는 턴도)과 에이전트가 남긴 백그라운드 작업이 있는 동안 macOS가 잠들지 않게 한다 (`caffeinate -is`와
+//! # 같다. 화면 꺼짐·덮개 닫기는 막지 않는다). 기본 true. 고치면 1초쯤 뒤부터
 //! # prevent_idle_sleep = false
+//! # 백그라운드 작업만 남았을 때 마지막 턴이 끝난 뒤 몇 시간까지 막나 (기본 3, 소수도 된다). 끝나지 않는 작업(개발 서버)이 있어도 그 뒤에는
+//! # 잠들 수 있다. 0이면 턴이 도는 동안만, "unlimited"면 작업이 남은 동안 늘. 고치면 1초쯤 뒤부터
+//! # background_awake_hours = 8
 //!
 //! [store]
 //! # 원본(CLI와 주고받은 줄, 세션 폴더의 raw.*)을 마지막으로 쓴 지 N일이 지나면 지운다. 기본은 지우지 않는다.
@@ -129,6 +132,7 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::path::Path;
+use std::time::Duration;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -178,9 +182,48 @@ pub struct CoreConfig {
     /// porchr-ui가 띄운 코어에서 마지막 porchr-ui가 닫힐 때 (기본 drain)
     #[serde(default)]
     pub on_ui_quit: Option<OnUiQuit>,
-    /// 턴이 도는 동안 macOS idle sleep을 막는다 (기본 켬)
+    /// 턴이 도는 동안과 백그라운드 작업이 남은 동안 macOS가 잠들지 않게 한다 (기본 켬)
     #[serde(default)]
     pub prevent_idle_sleep: Option<bool>,
+    /// 백그라운드 작업만 남았을 때 마지막 턴이 끝난 뒤 막는 시간 (기본 [`BACKGROUND_AWAKE`])
+    #[serde(default)]
+    pub background_awake_hours: Option<AwakeHours>,
+}
+
+/// `[core] background_awake_hours`의 기본: 3시간. Claude Code의 백그라운드 명령은 길어야 2시간이라 긴 시험·빌드는 다 들고, 켜 둔 개발 서버
+/// 때문에 밤새 깨어 있지는 않는다
+pub const BACKGROUND_AWAKE: Duration = Duration::from_secs(3 * 3600);
+
+/// 시간 수(0 이상, 소수도) 또는 `"unlimited"`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AwakeHours {
+    Hours(Duration),
+    Unlimited,
+}
+
+impl<'de> Deserialize<'de> for AwakeHours {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = AwakeHours;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a number of hours (0 or more) or \"unlimited\"")
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<AwakeHours, E> {
+                Duration::try_from_secs_f64(v * 3600.0).map(AwakeHours::Hours).map_err(|_| E::invalid_value(serde::de::Unexpected::Float(v), &self))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<AwakeHours, E> {
+                Duration::try_from_secs_f64(v as f64 * 3600.0).map(AwakeHours::Hours).map_err(|_| E::invalid_value(serde::de::Unexpected::Signed(v), &self))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<AwakeHours, E> {
+                match v {
+                    "unlimited" => Ok(AwakeHours::Unlimited),
+                    _ => Err(E::invalid_value(serde::de::Unexpected::Str(v), &self)),
+                }
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 impl CoreConfig {
@@ -190,6 +233,15 @@ impl CoreConfig {
 
     pub fn prevent_idle_sleep(&self) -> bool {
         self.prevent_idle_sleep.unwrap_or(true)
+    }
+
+    /// 백그라운드 작업만 남았을 때의 상한 (None이면 없다)
+    pub fn background_awake(&self) -> Option<Duration> {
+        match self.background_awake_hours {
+            None => Some(BACKGROUND_AWAKE),
+            Some(AwakeHours::Hours(d)) => Some(d),
+            Some(AwakeHours::Unlimited) => None,
+        }
     }
 }
 
@@ -609,6 +661,15 @@ mod tests {
         assert_eq!(toml::from_str::<Config>("[core]\non_ui_quit = \"stop\"\n").unwrap().core.on_ui_quit(), OnUiQuit::Stop);
         assert!(toml::from_str::<Config>("[core]\non_ui_quit = \"later\"\n").is_err(), "모르는 값은 설정 오류");
         assert!(toml::from_str::<Config>("[core]\non_quit = \"keep\"\n").is_err(), "모르는 칸");
+        let awake = |v: &str| toml::from_str::<Config>(&format!("[core]\nbackground_awake_hours = {v}\n")).map(|c| c.core.background_awake()).map_err(|e| e.to_string());
+        assert_eq!(toml::from_str::<Config>("").unwrap().core.background_awake(), Some(Duration::from_secs(3 * 3600)), "기본 3시간");
+        assert_eq!(awake("8"), Ok(Some(Duration::from_secs(8 * 3600))));
+        assert_eq!(awake("0.5"), Ok(Some(Duration::from_secs(1800))));
+        assert_eq!(awake("0"), Ok(Some(Duration::ZERO)), "턴이 도는 동안만");
+        assert_eq!(awake("\"unlimited\""), Ok(None));
+        for bad in ["-1", "-0.5", "nan", "inf", "\"3\"", "\"always\"", "true"] {
+            assert!(awake(bad).unwrap_err().contains("a number of hours (0 or more) or \"unlimited\""), "틀린 값은 무엇을 쓸지 알린다: {bad}");
+        }
     }
 
     #[test]

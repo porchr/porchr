@@ -70,7 +70,7 @@ If the file doesn't exist, every value is its default. The file has two top-leve
 | `[canvas] enabled`, `keep` | core | The next time the core starts a claude process. A running process keeps what it started with (`porchr close <session>` ends it) |
 | `[ui_tools] enabled` | core | The next time the core starts a claude process (as with `[canvas]`) |
 | `[core] on_ui_quit` | core | Read each time the last porchr-ui closes |
-| `[core] prevent_idle_sleep` | core | About a second later |
+| `[core] prevent_idle_sleep`, `background_awake_hours` | core | About a second later |
 | `[store] raw_keep_days` | core | When the core starts, then every hour |
 | `[orchestration]` | core | The next request (send, spawn, a sub's turn end) |
 | `[flow]` | core | The next handoff. The "tools that don't ask" set by `gate`, and the flow steps and the limit in the description of `flow_handoff`: the next time the core starts a claude process |
@@ -286,25 +286,26 @@ Two MCP tools that let the agent work with your porchr-ui screen: `ui_view` read
 
 ### [core]
 
-The core's lifetime: what a core porchr-ui started does when the last porchr-ui closes, and keeping macOS awake while turns run.
+The core's lifetime: what a core porchr-ui started does when the last porchr-ui closes, and keeping macOS awake while agents work.
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
 | `on_ui_quit` | `"drain"`, `"stop"`, `"keep"` | `"drain"` | When the last porchr-ui attached to a core porchr-ui started closes. `drain`: the core finishes its work in progress, then stops by itself. `stop`: porchr-ui stops the core too (if a turn is running, it asks first). `keep`: the core keeps running (as in earlier versions). Read each time the last porchr-ui closes |
-| `prevent_idle_sleep` | bool | `true` | While a turn runs (one waiting for your answer too), keep macOS from going to sleep when idle (idle sleep). `false` turns it off. A change applies about a second later |
+| `prevent_idle_sleep` | bool | `true` | Keep macOS from going to sleep while a turn runs (one waiting for your answer too), and while an agent's background tasks are left (see the next key). `false` turns both off. A change applies about a second later |
+| `background_awake_hours` | number (0 or more, fractions too) or `"unlimited"` | `3` | When only background tasks are left (a test run, a build, a dev server the agent started), how many hours after the last turn ended to keep macOS awake. After that the Mac may sleep even if a task is still running, so a dev server doesn't keep it awake for good. A new turn starts the count again. `0`: only while a turn runs. `"unlimited"`: as long as a task is left. A change applies about a second later |
 
 ```toml
 [core]
 on_ui_quit = "keep"
-prevent_idle_sleep = false
+background_awake_hours = 8
 ```
 
 - **Which core:** only a core porchr-ui started (porchr-ui, opened directly or with `porchr ui`, starts one when no core runs), and only when the last porchr-ui attached to it closes. While another porchr-ui is attached, nothing happens. A core you started yourself (`porchr daemon`) or a CLI command started (`porchr new`, …) doesn't follow `on_ui_quit` and keeps running until `porchr stop`.
 - **drain:** the work it waits for is turns running that don't wait for your answer, background tasks an agent left running (they end with the core; one that never ends, like a dev server, keeps the core running), the next step of an approved flow being started, and mailbox messages delivered at a turn's end (the turn they open is work too). A main whose turn only waits (`session_wait`) for sessions that wait for your answer or have nothing to do counts as waiting for your answer too. A core porchr-ui started that no porchr-ui attached to within 30 seconds (porchr-ui ended first) does the same as when the last one closes. When there has been no such work for 2 seconds, the core stops. If a porchr-ui attaches meanwhile, it stops draining and the core stays. It doesn't wait for turns waiting for your answer (a permission request, a question) or for sessions waiting for a usage limit to reset: they stop when the core stops. Their conversations stay and go on next time, but the continue after a usage limit doesn't come back with the next core. Mailbox messages not delivered yet, and an approved handoff whose next step hasn't started, are done when the next core starts.
 - **stop:** if a turn is running (one waiting for your answer too) or an agent left background tasks, porchr-ui asks first: that work stops too, and answering no keeps porchr-ui open. If porchr-ui's connection is cut before it stops the core (the terminal closed, a signal), the core does what `drain` does.
 - **After closing:** with `drain` or `keep`, porchr-ui prints in the terminal that the core is still running, how many turns are left, and `porchr stop` to stop it now (with `drain` and no work to wait for, the core stops right away and that line isn't there). `porchr status` shows a core porchr-ui started (how many porchr-ui are attached, what happens when the last one closes) and a core that is draining; `porchr status --json` has `core.startedByUi`, `uiClients`, `draining`.
-- **prevent_idle_sleep:** any core, however it was started. While a session is in a turn, the core holds the power assertion `caffeinate -i` holds (PreventUserIdleSystemSleep), shown in `pmset -g assertions` as "porchr: an agent turn is running". The display still sleeps, and **closing a laptop's lid still puts the Mac to sleep** (except in clamshell mode with an external display and power connected). Other OSes (Linux, …) aren't kept awake yet. When the core ends, macOS drops the assertion.
-- `[core]` is new: an earlier porchr (also a core still running from before an upgrade) doesn't know it and can't read a config file that has it (see Mistakes above).
+- **prevent_idle_sleep:** any core, however it was started. While a session is in a turn, and for `background_awake_hours` after the last turn while background tasks are left, the core holds the two power assertions `caffeinate -is` holds: PreventUserIdleSystemSleep, and PreventSystemSleep, which works only on AC power and keeps a Mac that went to sleep once from dropping off again during a turn. `pmset -g assertions` shows them as "porchr: an agent turn is running" or "porchr: a background task is running". On battery the first one holds too. The time the Mac spends asleep doesn't count toward the hours. The display still sleeps, and **closing a laptop's lid still puts the Mac to sleep** (except in clamshell mode with an external display and power connected). Other OSes (Linux, …) aren't kept awake yet. When the core ends, macOS drops the assertion.
+- `[core]` came in 0.1.0 and `background_awake_hours` in 0.2.0: an earlier porchr (also a core still running from before an upgrade) can't read a config file that has a key it doesn't know (see Mistakes above).
 
 ### [store]
 
@@ -682,8 +683,10 @@ enabled = true
 [core]
 # When the last porchr-ui closes, a core porchr-ui started: "drain" (default) finishes its work, then stops; "stop" stops with porchr-ui; "keep" stays
 on_ui_quit = "keep"
-# Keep macOS from idle sleep while turns run (default true)
+# Keep macOS awake while turns run or background tasks are left (default true)
 prevent_idle_sleep = true
+# With only background tasks left: for this many hours after the last turn (default 3; 0: only during turns; "unlimited")
+background_awake_hours = 3
 
 [store]
 # Delete compressed raw log chunks last written more than 90 days ago (default: never)

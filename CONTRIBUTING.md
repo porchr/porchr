@@ -40,6 +40,7 @@ cd porchr
 cargo test --workspace
 cargo clippy --workspace --all-targets
 cargo build && bash tests/e2e_fake.sh     # the whole core with a fake claude (no subscription use)
+bash tests/e2e_acp.sh                     # the same with a fake ACP agent
 ```
 
 More (schema snapshots, recordings, install tests, release steps): [README.dev.md](README.dev.md) (in Korean).

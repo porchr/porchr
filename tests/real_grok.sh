@@ -18,7 +18,13 @@ export PORCHR_CLAUDE_BIN=/no-such-dir/claude
 printf 'lang = "ko"\n[grok]\ndefault_effort = "low"\n%s\n' "${GROK_MODEL:+default_model = \"$GROK_MODEL\"}" > "$PORCHR_CONFIG"
 pass() { echo "  ok  $*"; }
 fail() { echo "FAIL: $*"; tail -15 "$TMP/state/logs/core.log" 2>/dev/null || true; exit 1; }
-cleanup() { "$BIN" stop >/dev/null 2>&1 || true; test_tmp_done "$TMP" "${PASSED:-}"; }
+# Grok이 이 시험 폴더로 남긴 세션 기록 (Grok은 폴더 경로를 퍼센트 글로 바꾼 이름으로 둔다): 이 시험 것만 지운다
+GROK_TALKS="${GROK_HOME:-$HOME/.grok}/sessions/$(python3 -I -c 'import sys, os, urllib.parse; print(urllib.parse.quote(os.path.realpath(sys.argv[1]), safe=""))' "$SANDBOX")"
+cleanup() {
+  "$BIN" stop >/dev/null 2>&1 || true
+  case "$GROK_TALKS" in */sessions/*porchr-real-grok*sandbox) rm -rf -- "$GROK_TALKS" ;; esac
+  test_tmp_done "$TMP" "${PASSED:-}"
+}
 trap cleanup EXIT
 new() { "$BIN" new --cwd "$SANDBOX" --agent grok "$@"; }
 ask() { "$BIN" prompt "$1" "$2" --wait; }

@@ -211,8 +211,11 @@ hub.mode_no_cycle:
   en: "%{agent} has no next permission mode: give the mode"
   ko: "%{agent}에는 다음 권한 모드가 없다: 모드를 줘야 한다"
 hub.mode_needs_idle:
-  en: "%{agent} takes a permission mode only when it starts: change it after this turn ends"
-  ko: "%{agent}의 권한 모드는 띄울 때만 정한다: 턴이 끝난 뒤에 바꾼다"
+  en: "%{agent} has to restart to change to or from this permission mode: change it after this turn ends"
+  ko: "%{agent}의 이 권한 모드는 띄울 때만 정한다: 턴이 끝난 뒤에 바꾼다"
+hub.mode_after_turn:
+  en: "%{agent} keeps the old permission mode until this turn ends, even if you change it now: change it after the turn, or stop the turn first"
+  ko: "%{agent}의 도는 턴은 지금 바꿔도 끝날 때까지 앞 권한 모드로 돈다: 턴이 끝난 뒤에 바꾸거나 턴을 먼저 멈춘다"
 hub.mode_stops_work:
   en: "%{agent} has to restart to change its permission mode, and that would stop its background work (%{n}): change it when the work is done, or close the agent process first"
   ko: "%{agent}의 권한 모드를 바꾸려면 다시 띄워야 해서 뒤에서 도는 일 %{n}개가 끊긴다: 끝난 뒤에 바꾸거나, 에이전트 프로세스를 먼저 닫는다"

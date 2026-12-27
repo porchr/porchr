@@ -30,8 +30,8 @@ TMP="$(test_tmp_new porchr-e2e "$BIN")"
 SANDBOX="$TMP/sandbox"; mkdir -p "$SANDBOX"
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$TMP/state" PORCHR_DATA_DIR="$TMP/data"
 export PORCHR_CLAUDE_BIN="$ROOT/tests/fake_claude.py"
-# 코어가 뜰 때의 grok 확인이 사용자의 grok을 띄우지 않게 (grok은 e2e_grok.sh가 본다)
-export PORCHR_GROK_BIN=/no-such-dir/grok
+# 코어가 뜰 때의 확인이 사용자의 grok·agy를 띄우지 않게 (e2e_grok.sh·e2e_antigravity.sh가 본다)
+export PORCHR_GROK_BIN=/no-such-dir/grok PORCHR_ANTIGRAVITY_BIN=/no-such-dir/agy
 export PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
 export PORCHR_FAKE_ARGV_LOG="$TMP/argv.log" PORCHR_FAKE_ENV_LOG="$TMP/env.log"
 # 사용자의 실제 설정(~/.config/porchr/config.toml)이 시험에 끼어들지 않게 한다
@@ -69,7 +69,7 @@ python3 - "$("$BIN" status --json)" "$("$BIN" --version)" "$PORCHR_SOCKET" <<'PY
 import json, sys
 s, ver, sock = json.loads(sys.argv[1]), sys.argv[2].split()[1], sys.argv[3]
 assert s["porchr"] == ver and s["core"]["running"] and s["core"]["version"] == ver, s
-assert s["core"]["protocol"] >= 1 and s["core"]["agents"] == ["claude", "grok"] and s["sessions"] == 1 and s["inTurn"] == 0, s
+assert s["core"]["protocol"] >= 1 and s["core"]["agents"] == ["claude", "grok", "antigravity"] and s["sessions"] == 1 and s["inTurn"] == 0, s
 assert s["socket"] == sock, s
 PY
 # 붙기만 하고 말이 통하지 않는 코어(판이 다른 코어 등)도 돌고 있는 것으로 (설치 스크립트가 지우기를 멈추게)

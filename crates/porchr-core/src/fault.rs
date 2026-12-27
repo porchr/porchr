@@ -113,6 +113,8 @@ pub enum Kind {
     ModeRefused { why: String },
     /// 권한 모드를 띄울 때만 정하는 에이전트인데 턴이 돈다
     ModeNeedsIdle { agent: String },
+    /// 도는 턴은 앞 권한 모드로 끝까지 도는 에이전트의 모드를 턴 중에 바꾸려 했다
+    ModeAfterTurn { agent: String },
     /// 권한 모드를 띄울 때만 정하는 에이전트인데 뒤에서 도는 일이 남았다 (다시 띄우면 끊긴다)
     ModeStopsWork { agent: String, tasks: u32 },
 
@@ -278,6 +280,7 @@ impl Kind {
             ModeNoCycle { .. } => (code::AGENT_UNSUPPORTED, "mode_no_cycle"),
             ModeRefused { .. } => (code::AGENT_REFUSED, "mode_refused"),
             ModeNeedsIdle { .. } => (code::SESSION_BUSY, "mode_needs_idle"),
+            ModeAfterTurn { .. } => (code::SESSION_BUSY, "mode_after_turn"),
             ModeStopsWork { .. } => (code::SESSION_BUSY, "mode_stops_work"),
             PermissionNotPending { .. } => (code::PERMISSION_NOT_FOUND, "permission_not_pending"),
             NoPermissionPending => (code::PERMISSION_NOT_FOUND, "no_permission_pending"),
@@ -434,6 +437,7 @@ impl Fault {
             ModeNoCycle { agent } => t!("hub.mode_no_cycle", locale = l, agent = agent),
             ModeRefused { why } => t!("hub.mode_refused", locale = l, why = why),
             ModeNeedsIdle { agent } => t!("hub.mode_needs_idle", locale = l, agent = agent),
+            ModeAfterTurn { agent } => t!("hub.mode_after_turn", locale = l, agent = agent),
             ModeStopsWork { agent, tasks } => t!("hub.mode_stops_work", locale = l, agent = agent, n = tasks),
             PermissionNotPending { id } => t!("hub.permission_not_pending", locale = l, id = id),
             NoPermissionPending => t!("hub.no_permission_pending", locale = l),

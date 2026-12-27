@@ -14,8 +14,8 @@ export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$TMP/state" PORCHR_DATA_
 export HOME="$TMP/home" CLAUDE_CONFIG_DIR="$TMP/home/.claude"
 # 코어가 뜰 때의 claude 확인이 사용자의 claude를 띄우지 않게
 export PORCHR_CLAUDE_BIN="$ROOT/tests/fake_claude.py" PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
-# 코어가 뜰 때의 grok 확인이 사용자의 grok을 띄우지 않게 (grok은 e2e_grok.sh가 본다)
-export PORCHR_GROK_BIN=/no-such-dir/grok
+# 코어가 뜰 때의 확인이 사용자의 grok·agy를 띄우지 않게 (e2e_grok.sh·e2e_antigravity.sh가 본다)
+export PORCHR_GROK_BIN=/no-such-dir/grok PORCHR_ANTIGRAVITY_BIN=/no-such-dir/agy
 export PORCHR_TEST_ACP_BIN="$ROOT/tests/fake_acp.py" FAKE_ACP_DIR="$TMP/acp"
 export CLAUDECODE=1 HERDR_PANE_ID=fake ORCA_PANE_KEY=fake TMUX=/tmp/fake,1,0 TMUX_PANE=%9 FAKE_ACP_API_KEY=fake-key
 mkdir -p "$FAKE_ACP_DIR"

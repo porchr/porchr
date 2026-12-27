@@ -37,6 +37,14 @@
 //! # porchr는 grok에 XAI_*·GROK_*(GROK_HOME 빼고)도 넘기지 않는다. 그래도 넘길 이름을 적는다
 //! # pass_env = ["XAI_API_KEY"]
 //!
+//! [antigravity]
+//! # Antigravity CLI(`agy`) 세션의 같은 칸들. 없는 칸은 Antigravity의 기본값이다
+//! # default_permission_mode = "manual"   # manual | accept-edits | auto | plan | bypassPermissions
+//! # default_model = "gemini-helium"
+//! # default_effort = "high"    # none | low | medium | high | xhigh | max (모델마다 다르다)
+//! # porchr는 agy에 GEMINI_API_KEY·ANTIGRAVITY_*·AGY_*(AGY_CLI_* 빼고)도 넘기지 않는다. 그래도 넘길 이름을 적는다
+//! # pass_env = ["GEMINI_API_KEY"]
+//!
 //! # 폴더·세션 종류별 agent spec 기본값. 항목마다 조건 agent(꼭)·path(그 폴더와 그 아래, 없으면 모든 폴더)·kind(main | sub | flow,
 //! # 없으면 모두)와 값 model·effort·permission_mode. 칸마다 따로 찾는다: 세션에서 고른 값 > path·kind가 다 맞는 항목 > kind만 맞는 항목 >
 //! # path만 맞는 항목 > (sub·흐름 단계) 부모·앞 단계의 값 > agent만 적은 항목 > [claude] default_* (권한 모드는 그다음 처음 실행 답).
@@ -135,7 +143,9 @@ pub struct Config {
     #[serde(default)]
     pub claude: ClaudeConfig,
     #[serde(default)]
-    pub grok: GrokConfig,
+    pub grok: AcpAgentConfig,
+    #[serde(default)]
+    pub antigravity: AcpAgentConfig,
     /// 코어 수명: porchr-ui를 닫을 때, 잠자기 막기
     #[serde(default)]
     pub core: CoreConfig,
@@ -221,16 +231,28 @@ pub struct ClaudeConfig {
     pub pass_env: Vec<String>,
 }
 
-/// `[grok]`: `[claude]`와 같은 이름의 칸 (Grok이 하지 못하는 것의 칸은 없다)
+/// `[grok]`·`[antigravity]`: `[claude]`와 같은 이름의 칸 (그 에이전트가 하지 못하는 것의 칸은 없다)
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct GrokConfig {
+pub struct AcpAgentConfig {
     pub default_permission_mode: Option<String>,
     pub default_model: Option<String>,
     pub default_effort: Option<String>,
-    /// 빼는 환경 변수라도 grok에 넘길 이름
+    /// 빼는 환경 변수라도 그 에이전트에 넘길 이름
     #[serde(default)]
     pub pass_env: Vec<String>,
+}
+
+impl AcpAgentConfig {
+    fn settings(&self) -> AgentSettings {
+        AgentSettings {
+            default_permission_mode: self.default_permission_mode.clone(),
+            default_model: self.default_model.clone(),
+            default_effort: self.default_effort.clone(),
+            pass_env: self.pass_env.clone(),
+            ..AgentSettings::default()
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -298,12 +320,12 @@ pub fn expand_home(path: &str) -> std::path::PathBuf {
 }
 
 /// 설정 파일에 자기 절이 있는 에이전트
-pub const AGENT_SECTIONS: &[&str] = &["claude", "grok"];
+pub const AGENT_SECTIONS: &[&str] = &["claude", "grok", "antigravity"];
 
 /// 설정에 `default_agent`가 없을 때의 기본 에이전트
 pub const DEFAULT_AGENT: &str = "claude";
 
-/// 에이전트 하나에 쓰는 설정 (그 에이전트의 절에서: `[claude]`, `[grok]`)
+/// 에이전트 하나에 쓰는 설정 (그 에이전트의 절에서: `[claude]`, `[grok]`, `[antigravity]`)
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentSettings {
     pub default_permission_mode: Option<String>,
@@ -338,13 +360,8 @@ impl Config {
                 auto_continue_at_usage_limit: self.claude.auto_continue_at_usage_limit,
                 pass_env: self.claude.pass_env.clone(),
             },
-            "grok" => AgentSettings {
-                default_permission_mode: self.grok.default_permission_mode.clone(),
-                default_model: self.grok.default_model.clone(),
-                default_effort: self.grok.default_effort.clone(),
-                pass_env: self.grok.pass_env.clone(),
-                ..AgentSettings::default()
-            },
+            "grok" => self.grok.settings(),
+            "antigravity" => self.antigravity.settings(),
             _ => AgentSettings::default(),
         }
     }
@@ -524,6 +541,10 @@ mod tests {
         assert_eq!((claude.default_model.as_deref(), claude.pass_env.as_slice()), (Some("opus"), ["ANTHROPIC_BASE_URL".to_string()].as_slice()));
         assert!(claude.prompt_suggestions && claude.session_title, "적지 않은 칸은 기본 켬");
         assert_eq!(c.agent("grok"), super::AgentSettings::default());
+        let c: super::Config = toml::from_str("[grok]\ndefault_model = \"grok-4.7\"\n[antigravity]\ndefault_effort = \"low\"\npass_env = [\"GEMINI_API_KEY\"]\n").unwrap();
+        let (grok, agy) = (c.agent("grok"), c.agent("antigravity"));
+        assert_eq!((grok.default_model.as_deref(), grok.default_effort, grok.pass_env.len()), (Some("grok-4.7"), None, 0));
+        assert_eq!((agy.default_model, agy.default_effort.as_deref(), agy.pass_env), (None, Some("low"), vec!["GEMINI_API_KEY".to_string()]));
     }
 
     #[test]

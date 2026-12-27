@@ -14,7 +14,7 @@ TMP="$(test_tmp_new porchr-real-grok "$BIN")"
 SANDBOX="$TMP/sandbox"; mkdir -p "$SANDBOX"
 # 사용자의 코어·세션은 건드리지 않는다. HOME은 그대로다: 로그인과 사용자의 설정이 보려는 것이다
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$TMP/state" PORCHR_DATA_DIR="$TMP/data" PORCHR_CONFIG="$TMP/config.toml"
-export PORCHR_CLAUDE_BIN=/no-such-dir/claude
+export PORCHR_CLAUDE_BIN=/no-such-dir/claude PORCHR_ANTIGRAVITY_BIN=/no-such-dir/agy
 printf 'lang = "ko"\n[grok]\ndefault_effort = "low"\n%s\n' "${GROK_MODEL:+default_model = \"$GROK_MODEL\"}" > "$PORCHR_CONFIG"
 pass() { echo "  ok  $*"; }
 fail() { echo "FAIL: $*"; tail -15 "$TMP/state/logs/core.log" 2>/dev/null || true; exit 1; }

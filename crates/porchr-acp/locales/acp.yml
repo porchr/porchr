@@ -53,6 +53,9 @@ acp.logged_out:
 acp.mode_unavailable:
   en: "it does not offer this mode"
   ko: "이 모드를 내놓지 않는다"
+acp.mode_after_turn:
+  en: "the running turn would keep the old mode: change it after the turn"
+  ko: "도는 턴은 앞 모드로 끝까지 돈다: 턴이 끝난 뒤에 바꾼다"
 acp.stays:
   en: "it stays on %{now}"
   ko: "%{now} 그대로다"
@@ -81,6 +84,39 @@ acp.checked:
 acp.check_no_answer:
   en: "%{agent} check: no answer to initialize (%{ms}ms)"
   ko: "%{agent} 확인: initialize의 답이 없다 (%{ms}ms)"
+
+acp.check_command_failed:
+  en: "%{agent} check: `%{command}` gave nothing usable (exit %{code}, %{ms}ms)"
+  ko: "%{agent} 확인: `%{command}`의 답을 쓸 수 없다 (종료 %{code}, %{ms}ms)"
+acp.checked_version:
+  en: "%{agent} check: version %{version} (%{ms}ms)"
+  ko: "%{agent} 확인: 판 %{version} (%{ms}ms)"
+acp.checked_login:
+  en: "%{agent} check: logged in %{login} (%{ms}ms)"
+  ko: "%{agent} 확인: 로그인 %{login} (%{ms}ms)"
+acp.checked_models:
+  en: "%{agent} check: %{models} models (%{ms}ms)"
+  ko: "%{agent} 확인: 모델 %{models}개 (%{ms}ms)"
+
+# ── antigravity.rs ──
+antigravity.choice_manual:
+  en: "asks before editing files, running commands or using other tools that need permission"
+  ko: "파일 고치기·명령 실행처럼 허락이 필요한 도구를 쓰기 전마다 묻는다"
+antigravity.choice_auto:
+  en: "Antigravity edits files in the folder and runs commands in its sandbox without asking, and asks before risky actions outside it"
+  ko: "작업 폴더의 파일 고치기와 샌드박스 안의 명령은 묻지 않고 하고, 그 밖의 위험한 것은 Antigravity가 따져서 묻는다"
+antigravity.choice_bypass:
+  en: "does everything without asking"
+  ko: "아무것도 묻지 않고 한다"
+antigravity.bypass_warning_source:
+  en: "Antigravity CLI 1.6.4 help and documentation"
+  ko: "Antigravity CLI 1.6.4 도움말과 문서"
+antigravity.loosened:
+  en: "nothing was sent: %{path} sets toolPermission to %{found}, which wins over the mode, so Antigravity would run tools without asking even in %{mode}. Set Tool Permission to request-review in /config of an agy terminal, or pick a mode that allows it: %{others}"
+  ko: "질문을 보내지 않았다: %{path}의 toolPermission이 %{found}라 모드보다 먼저 쓰여, 고른 모드 %{mode}에서도 Antigravity가 묻지 않고 도구를 쓴다. 터미널의 agy에서 /config의 Tool Permission을 request-review로 바꾸거나, 그것을 허용하는 모드로 바꾼다: %{others}"
+antigravity.settings_unreadable:
+  en: "nothing was sent: porchr could not read %{path} to see whether it loosens the permission mode (%{error})"
+  ko: "질문을 보내지 않았다: 권한 모드를 느슨하게 하는 설정인지 보려는데 %{path}를 읽지 못했다 (%{error})"
 
 # ── grok.rs ──
 grok.choice_manual:

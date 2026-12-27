@@ -77,7 +77,7 @@ impl Flavor for Grok {
         &[("manual", "default"), ("auto", "auto"), ("bypassPermissions", "bypassPermissions")]
     }
 
-    fn permission_mode_at_launch(&self) -> bool {
+    fn permission_mode_at_launch(&self, _: Option<&str>) -> bool {
         true
     }
 
@@ -113,8 +113,7 @@ impl Flavor for Grok {
         if spec.permission_mode.as_deref() == Some("manual") { vec![AUTO_OFF] } else { vec![] }
     }
 
-    fn check_launch(&self, spec: &SpawnSpec, env: &ChildEnv) -> Result<()> {
-        let Some(mode) = spec.permission_mode.as_deref() else { return Ok(()) };
+    fn check_mode(&self, mode: &str, cwd: &Path, env: &ChildEnv) -> Result<()> {
         let (beaten, others) = beaten_by(mode);
         if beaten.is_empty() {
             return Ok(());
@@ -122,7 +121,7 @@ impl Flavor for Grok {
         let var = |name: &str| env.vars.iter().find(|(k, _)| k == name).map(|(_, v)| PathBuf::from(v)).filter(|p| !p.as_os_str().is_empty());
         let home = var("HOME").unwrap_or_default();
         let grok_home = var("GROK_HOME").unwrap_or_else(|| home.join(".grok"));
-        match claude_default(&home, &grok_home, &spec.cwd, &MANAGED.map(PathBuf::from), beaten) {
+        match claude_default(&home, &grok_home, cwd, &MANAGED.map(PathBuf::from), beaten) {
             Some((path, found)) => anyhow::bail!(t!("grok.loosened", path = path.display(), found = found, mode = mode, others = others).into_owned()),
             None => Ok(()),
         }

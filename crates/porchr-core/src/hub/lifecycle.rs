@@ -8,10 +8,10 @@
 //!   [`DRAIN_QUIET`]만큼 조용한지로 본다 (전하지 못해 남은 글·넘기기는 다음 코어가 뜰 때 마저 한다). 사용자의 답을 기다리는 턴과 사용량
 //!   한도가 풀리길 기다리는 세션은 기다리지 않는다 (코어가 꺼지며 멈춘다). 그사이 porchr-ui가 붙으면 그만둔다
 //! - 잠자기 막기: 턴이 도는 세션(사용자의 답을 기다리는 턴도: 같은 턴의 다른 하위 에이전트는 돈다)이 하나라도 있으면 쥔다. 에이전트가 남긴 백그라운드
-//!   작업만 있으면 마지막 턴이 끝난 뒤 `[core] background_awake_hours`까지 ([`crate::awake`])
+//!   작업만 있으면 마지막 턴이 끝난 뒤 `[core] background_awake_hours`까지, 할 일이 없어진 뒤에도 잠깐 ([`crate::awake`])
 
 use super::Hub;
-use crate::awake::{Awake, Change, Need, Why};
+use crate::awake::{self, Awake, Change, Need, Why};
 use crate::config;
 use porchr_proto::rpc::{OnUiQuitResult, UiQuitAction};
 use porchr_proto::SessionState;
@@ -31,6 +31,11 @@ const WATCH_EVERY: Duration = Duration::from_secs(1);
 const NO_UI_WAIT: Duration = Duration::from_secs(30);
 // 끝난 `session.wait`를 기다림으로 더 치는 때는 drain이 조용함을 보는 때보다 짧아야 한다: 기다림을 막 끝내고 일을 다시 하는 main을 그 사이에 끄지 않게
 const _: () = assert!(state::WAIT_GRACE.as_millis() < DRAIN_QUIET.as_millis());
+
+/// [`awake::LINGER`] (시험은 `PORCHR_TEST_AWAKE_LINGER_MS`)
+fn awake_linger() -> Duration {
+    std::env::var("PORCHR_TEST_AWAKE_LINGER_MS").ok().and_then(|v| v.parse().ok()).map_or(awake::LINGER, Duration::from_millis)
+}
 
 fn no_ui_wait() -> Duration {
     std::env::var("PORCHR_TEST_NO_UI_WAIT_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(NO_UI_WAIT)
@@ -195,7 +200,7 @@ impl Hub {
             let mut awake = Awake::default();
             let mut tick = tokio::time::interval(WATCH_EVERY);
             let mut core = config::CoreConfig::default();
-            let mut need = Need::default();
+            let mut need = Need::new(awake_linger());
             let mut quiet_since: Option<Instant> = None;
             let (born, mut no_ui_seen) = (Instant::now(), false);
             loop {
@@ -213,7 +218,10 @@ impl Hub {
                     return;
                 }
                 if read_config {
-                    core = config::load(&h.paths.config).map(|c| c.core).unwrap_or_default();
+                    // 고치는 중이라 읽지 못하면 마지막으로 읽은 값 그대로
+                    if let Ok(c) = config::load(&h.paths.config) {
+                        core = c.core;
+                    }
                 }
                 if !no_ui_seen && h.lifecycle.started_by_ui() && !h.lifecycle.ever_attached() && born.elapsed() >= no_ui_wait() {
                     no_ui_seen = true;

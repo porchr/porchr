@@ -157,9 +157,9 @@ permission_mode = "auto"
 | `agent` | 글 | (꼭 적는다) | 조건: 에이전트 (`"claude"`). 없으면 설정 파일을 읽지 못한다: 모델·권한 모드 이름이 에이전트마다 달라서 모든 에이전트에 맞는 항목은 뜻이 없다 |
 | `path` | 글 | 모든 폴더 | 조건: 그 폴더와 그 아래 모든 폴더의 세션. 절대 경로이거나 `~/`로 시작한다. 상대 경로는 설정 오류다. 폴더는 실제 경로로 맞댄다 (심볼릭 링크를 푼다) |
 | `kind` | `"main"`, `"sub"`, `"flow"` | 모든 종류 | 조건: `main`은 main 세션, `sub`는 sub 세션, `flow`는 흐름의 다음 단계 (넘기기가 만드는 main) |
-| `model` | 글 | 없음 | 값: 모델. `[claude] default_model`과 같다 |
-| `effort` | `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | 없음 | 값: effort. `[claude] default_effort`와 같다 |
-| `permission_mode` | `"manual"`, `"auto"`, `"acceptEdits"`, `"plan"`, `"dontAsk"`, `"bypassPermissions"` | 없음 | 값: 권한 모드. `[claude] default_permission_mode`와 같다 |
+| `model` | 글 | 없음 | 값: 모델. 그 에이전트 표의 `default_model`과 같다 |
+| `effort` | `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | 없음 | 값: effort. 그 에이전트 표의 `default_effort`와 같다. 여기 적은 이름은 Claude Code의 것이고, 다른 에이전트는 [`[grok]`](#grok)·[`[antigravity]`](#antigravity) |
+| `permission_mode` | `"manual"`, `"auto"`, `"acceptEdits"`, `"plan"`, `"dontAsk"`, `"bypassPermissions"` | 없음 | 값: 권한 모드. 그 에이전트 표의 `default_permission_mode`와 같다. 여기 적은 이름은 Claude Code의 것이다 |
 
 - **어느 값이 이기나:** 칸마다 따로 찾는다 (모델·effort·권한 모드를 따로 찾으니 항목에 한 칸만 적어도 된다). 세션에서 고른 값 > `path`·`kind`가 다 맞는 항목 > `kind`만 맞는 항목 > `path`만 맞는 항목 > (sub·흐름의 다음 단계) 부모·앞 단계의 값 > `agent`만 적은 항목 > `[claude] default_*` > (권한 모드만) 처음 실행 답 > 없음. `path`가 맞는 항목끼리는(둘 다 맞는 항목끼리도) 더 깊은 폴더가 이긴다. 조건까지 똑같은 항목끼리는 뒤에 적은 것이 이긴다 (오류가 아니다. ESLint flat config·EditorConfig와 같다). 전체 순서는 [무엇이 이기나](#무엇이-이기나)에 있다.
 - **폴더 값이 부모의 값보다 먼저다.** main의 모델을 opus로 바꿔도, `path`만 적은 항목이 `model = "sonnet"`인 폴더에 띄운 sub나 흐름의 다음 단계는 sonnet으로 뜬다. 그렇지 않으면 늘 부모가 있는 sub·흐름 단계는 `path`만 적은 항목을 쓸 일이 없다.
@@ -210,8 +210,8 @@ permission_mode = "auto"
 | `name` | 글 | (꼭 적는다) | 창에 보이는 이름 |
 | `agent` | 글 | (꼭 적는다) | 그 항목의 에이전트 (`"claude"`). 그 에이전트의 세션에서만 고를 수 있다 |
 | `model` | 글 | 없음 (바꾸지 않는다) | 정할 모델 |
-| `effort` | `[claude] default_effort`와 같다 | 없음 (바꾸지 않는다) | 정할 effort |
-| `permission_mode` | `[claude] default_permission_mode`와 같다 | 없음 (바꾸지 않는다) | 정할 권한 모드 |
+| `effort` | 그 에이전트 표의 `default_effort`와 같다 | 없음 (바꾸지 않는다) | 정할 effort |
+| `permission_mode` | 그 에이전트 표의 `default_permission_mode`와 같다 | 없음 (바꾸지 않는다) | 정할 권한 모드 |
 
 - porchr-ui 모델 창(porchr-nvim `<leader>bm`)이 맨 위 "Pinned" 영역에 보인다. 에이전트 영역(Claude …)과 같은 높이이고, 왼쪽에 이름, 오른쪽에 `모델 · effort · 권한 모드`. 고르면 적은 칸만 바꾼다 (창에서 하나씩 고르는 것과 같은 길, `session.spec.set`). 세션과 다른 에이전트의 항목은 흐리게 보이고 고르지 못한다.
 - 값은 적은 그대로 둔다: claude가 받지 않는 값은 그 항목을 고를 때 거절된다. `name`이나 `agent`가 없으면 설정 파일을 읽지 못한다 (위 "잘못 썼을 때").
@@ -292,7 +292,7 @@ input  = "none"
 |---|---|---|---|
 | `on_ui_quit` | `"drain"`, `"stop"`, `"keep"` | `"drain"` | porchr-ui가 띄운 코어에 붙은 마지막 porchr-ui가 닫힐 때: `drain`은 하던 일을 마치면 코어가 스스로 꺼진다. `stop`은 porchr-ui가 코어도 끈다 (도는 턴이 있으면 먼저 묻는다). `keep`은 코어를 남긴다 (예전 판의 모습). 마지막 porchr-ui가 닫힐 때마다 읽는다 |
 | `prevent_idle_sleep` | bool | `true` | 턴이 도는 동안(사용자의 답을 기다리는 턴도), 그리고 에이전트의 백그라운드 작업이 남은 동안(다음 칸) macOS가 잠들지 않게 한다. `false`면 둘 다 끈다. 고치면 1초쯤 뒤부터 |
-| `background_awake_hours` | 수(0 이상, 소수도) 또는 `"unlimited"` | `3` | 백그라운드 작업만 남았을 때(에이전트가 띄운 시험, 빌드, 개발 서버) 마지막 턴이 끝난 뒤 몇 시간까지 macOS가 잠들지 않게 하나. 그 뒤에는 작업이 돌고 있어도 잠들 수 있다: 개발 서버 때문에 Mac이 영영 깨어 있지 않게. 새 턴이 돌면 다시 센다. `0`이면 턴이 도는 동안만, `"unlimited"`면 작업이 남은 동안 늘. 고치면 1초쯤 뒤부터 |
+| `background_awake_hours` | 수(0 이상, 소수도) 또는 `"unlimited"` | `3` | 백그라운드 작업만 남았을 때(에이전트가 띄운 시험, 빌드, 개발 서버) 마지막 턴이 끝난 뒤 몇 시간까지 macOS가 잠들지 않게 하나. 그 뒤에는 작업이 돌고 있어도 잠들 수 있다: 개발 서버 때문에 Mac이 영영 깨어 있지 않게 (Antigravity는 뒤에서 도는 일이 끝날 때까지 턴을 열어 두니 이 상한이 듣지 않는다). 새 턴이 돌면 다시 센다. `0`이면 턴이 도는 동안만, `"unlimited"`면 작업이 남은 동안 늘. 고치면 1초쯤 뒤부터 |
 
 ```toml
 [core]
@@ -304,7 +304,7 @@ background_awake_hours = 8
 - **drain:** 기다리는 일은 사용자의 답을 기다리지 않는 도는 턴, 에이전트가 남긴 백그라운드 작업(코어가 꺼지면 같이 끝난다: 개발 서버처럼 끝나지 않는 작업이면 코어가 남는다), 승인된 흐름의 다음 단계 띄우기, 턴 끝에 바로 전하는 우편함 글이다 (그 글로 연 턴도 하던 일이다). 사용자의 답을 기다리거나 할 일이 없는 세션만 `session_wait`로 기다리는 main의 턴도 사용자의 답을 기다리는 턴으로 친다. porchr-ui가 띄웠는데 30초 안에 porchr-ui가 한 번도 붙지 않은 코어(그 porchr-ui가 먼저 끝났다)도 마지막 porchr-ui가 닫힌 것처럼 한다. 그런 일이 없는 채로 2초가 지나면 코어가 꺼진다. 그사이 porchr-ui가 붙으면 그만두고 코어는 남는다. 사용자의 답(권한 요청·질문)을 기다리는 턴과 사용량 한도가 풀리길 기다리는 세션은 기다리지 않는다: 코어가 꺼지며 멈춘다. 대화는 남아 다음에 이어 가지만, 사용량 한도 뒤 이어 가기는 다음 코어가 되살리지 않는다. 아직 전하지 못한 우편함 글과 다음 단계를 아직 띄우지 않은 승인된 넘기기는 다음 코어가 뜰 때 마저 한다.
 - **stop:** 도는 턴(답을 기다리는 턴도)이나 에이전트가 남긴 백그라운드 작업이 있으면 porchr-ui가 먼저 묻는다: 그 일도 멈춘다. 아니오면 porchr-ui를 닫지 않는다. porchr-ui가 코어를 끄기 전에 연결이 끊기면(터미널이 닫혔다, 신호) 코어는 `drain`처럼 한다.
 - **닫은 뒤:** `drain`·`keep`이면 porchr-ui가 터미널에 코어가 아직 돈다는 것, 남은 턴 수, 지금 끄는 명령 `porchr stop`을 남긴다 (`drain`인데 기다릴 일이 없으면 코어가 바로 꺼지니 그 줄은 없다). `porchr status`는 porchr-ui가 띄운 코어(붙은 porchr-ui 수, 마지막이 닫히면 할 일)와 drain 중인 코어를 알린다. `porchr status --json`에는 `core.startedByUi`·`uiClients`·`draining`.
-- **prevent_idle_sleep:** 어떻게 띄운 코어든 같다. 턴 중인 세션이 있는 동안, 그리고 백그라운드 작업이 남았으면 마지막 턴이 끝난 뒤 `background_awake_hours`까지 코어가 `caffeinate -is`와 같은 전원 단언 둘을 쥔다: PreventUserIdleSystemSleep, 그리고 전원을 연결했을 때만 듣고 한 번 잠들었던 Mac이 턴이 도는 중에 도로 잠들지 않게 하는 PreventSystemSleep. `pmset -g assertions`에 "porchr: an agent turn is running"이나 "porchr: a background task is running"으로 보인다. 배터리에서도 앞의 것은 듣는다. Mac이 잠든 시간은 그 시간에 세지 않는다. 화면 꺼짐은 막지 않고, **노트북 덮개를 닫으면 macOS는 그래도 잠든다** (외부 모니터·전원을 연결한 clamshell 빼고). Linux 등 다른 OS는 아직 막지 않는다. 코어가 끝나면 macOS가 단언을 거둔다.
+- **prevent_idle_sleep:** 어떻게 띄운 코어든 같다. 턴 중인 세션이 있는 동안, 그리고 백그라운드 작업이 남았으면 마지막 턴이 끝난 뒤 `background_awake_hours`까지 코어가 `caffeinate -is`와 같은 전원 단언 둘을 쥔다: PreventUserIdleSystemSleep, 그리고 전원을 연결했을 때만 듣고 한 번 잠들었던 Mac이 턴이 도는 중에 도로 잠들지 않게 하는 PreventSystemSleep. `pmset -g assertions`에 "porchr: an agent turn is running"이나 "porchr: a background task is running"으로 보인다. 배터리에서는 앞의 것만 듣는다. Mac이 잠든 시간은 그 시간에 세지 않는다. 할 일이 끝난 뒤에도 30초는 더 쥔다: 마지막 백그라운드 작업이 끝나면 에이전트가 몇 초 뒤에 스스로 이어 간다. 화면 꺼짐은 막지 않는다. **배터리로 쓸 때 노트북 덮개를 닫으면 macOS는 그래도 잠든다.** 전원을 연결했으면 덮개를 닫아도 화면만 꺼지고 코어가 놓을 때까지 돌 수 있다: macOS가 정하고, Apple의 문서에는 적혀 있지 않다. Linux 등 다른 OS는 아직 막지 않는다. 코어가 끝나면 macOS가 단언을 거둔다.
 - `[core]`는 0.1.0에, `background_awake_hours`는 0.2.0에 생겼다: 그 전 porchr(업그레이드 전부터 도는 코어도)는 모르는 칸이 든 설정 파일을 읽지 못한다 (위 "잘못 썼을 때").
 
 ### [store]

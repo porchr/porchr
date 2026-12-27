@@ -4156,13 +4156,14 @@ export PORCHR_SOCKET="$SOCKET_BEFORE_AG" PORCHR_STATE_DIR="$STATE_BEFORE_AG" POR
 # --- 코어 수명 (porchr#58·#59): porchr-ui가 띄운 코어(`porchr daemon --started-by porchr-ui`)에서 마지막 porchr-ui 연결이 닫히면
 #     [core] on_ui_quit대로: drain(기본) 하던 일(답을 기다리지 않는 도는 턴)을 마치면 꺼진다 / 그사이 porchr-ui가 붙으면 그만 / keep 남긴다 /
 #     stop은 porchr-ui가 core.shutdown을 부르기 전에 끊기면 drain처럼. 사용자가 띄운 코어는 그대로. 답을 기다리는 턴은 기다리지 않는다.
-#     core.on_ui_quit(부른 연결 기준), porchr status. 턴이 도는 동안 macOS idle sleep을 막는다 (pmset -g assertions, 끄면 막지 않는다) ---
+#     core.on_ui_quit(부른 연결 기준), porchr status. 일하는 동안 macOS 잠자기를 막는다 (pmset -g assertions, 끄면 막지 않는다) ---
 "$BIN" stop > /dev/null 2>&1 || true
 STATE_BEFORE_LC="$PORCHR_STATE_DIR" SOCKET_BEFORE_LC="$PORCHR_SOCKET" CONFIG_BEFORE_LC="$PORCHR_CONFIG" FIXTURE_BEFORE_LC="$PORCHR_FAKE_FIXTURE"
 export PORCHR_SOCKET="$TMP/core-lc.sock" PORCHR_STATE_DIR="$TMP/state-lc" PORCHR_CONFIG="$TMP/config-lc.toml"
 export PORCHR_FAKE_SCRIPT_DIR="$TMP/lc-scripts" PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
 mkdir -p "$PORCHR_FAKE_SCRIPT_DIR" "$TMP/lc-work"
 printf "$KO" > "$PORCHR_CONFIG"
+export PORCHR_TEST_AWAKE_LINGER_MS=500  # 할 일이 없어진 뒤 더 막는 시간 (진짜는 30초)
 printf '{"sleep": 3, "reply": "느린 턴 끝"}' > "$PORCHR_FAKE_SCRIPT_DIR/lc-work.0.json"
 LC_LOG="$TMP/lc-daemon.out"  # 직접 띄운 데몬은 기록을 표준 출력·에러에
 # porchr-ui 흉내: 붙어 core.hello(porchr-ui)를 하고 core.on_ui_quit을 물어 찍은 뒤 끝날 때까지 붙어 있다 (끝내면 연결이 닫힌다)
@@ -4238,7 +4239,7 @@ wait_for '[ "$(q draining)" = True ]' || fail "drain 시작"
 U2="$(ui_up 4)"; ui_seen 4 || fail "다시 붙기"
 [ "$(ui_q 4 draining action)" = "False drain" ] || fail "다시 붙으면 drain을 그만둔다: $(cat "$TMP/ui-4.out")"
 wait "$LP" || fail "턴이 끝나야 한다"
-wait_for '! awake_listed' || fail "턴이 끝나면 잠자기 막기를 놓는다"
+wait_for 'awake_none' || fail "턴이 끝나면 잠자기 막기를 놓는다"
 sleep 3
 alive || fail "drain을 그만둔 코어는 남는다"
 [ "$(lclog "porchr-ui가 다시 붙었다: 코어를 끄지 않는다")" -ge 1 ] || fail "그만둔 기록"
@@ -4274,7 +4275,7 @@ wait_state "$LS3" idle || fail "첫 턴이 끝난다"
 [ "$(q turns background busy)" = "0 2 True" ] || fail "턴이 끝나도 남은 백그라운드 작업은 busy: $(rpc core.on_ui_quit '{}')"
 wait_for 'awake_bg' || fail "턴이 끝나도 백그라운드 작업이 남으면 잠자기를 막는다: $(pmset -g assertions | grep -i porchr)"
 awake_listed && fail "턴은 끝났다: 턴 때문이라고 하지 않는다"
-[ "$(lclog "백그라운드 작업 2개가 남아 잠자기를 계속 막는다")" = 1 ] || fail "백그라운드 작업 때문에 막는다는 기록: $(tail -5 "$LC_LOG")"
+wait_for '[ "$(lclog "백그라운드 작업 2개가 남아 잠자기를 계속 막는다")" = 1 ]' || fail "백그라운드 작업 때문에 막는다는 기록: $(tail -5 "$LC_LOG")"
 printf "${KO}[core]\nbackground_awake_hours = 0\n" > "$PORCHR_CONFIG"
 wait_for 'awake_none' || fail "background_awake_hours = 0이면 턴이 도는 동안만 막는다: $(pmset -g assertions | grep -i porchr)"
 printf "${KO}[core]\nbackground_awake_hours = \"unlimited\"\n" > "$PORCHR_CONFIG"
@@ -4282,7 +4283,7 @@ wait_for 'awake_bg' || fail "\"unlimited\"면 상한 없이 막는다"
 printf "${KO}[core]\nbackground_awake_hours = 0.0005\n" > "$PORCHR_CONFIG"
 wait_for 'awake_none' || fail "마지막 턴이 끝난 뒤 그 시간이 지나면 놓는다"
 [ "$(q background)" = 2 ] && alive || fail "놓아도 작업과 코어는 그대로다"
-[ "$(lclog "백그라운드 작업 2개가 남았지만 잠자기 막기를 놓았다")" = 2 ] || fail "작업이 남은 채 놓았다는 기록 (0, 상한): $(tail -5 "$LC_LOG")"
+wait_for '[ "$(lclog "백그라운드 작업 2개가 남았지만 잠자기 막기를 놓았다")" = 2 ]' || fail "작업이 남은 채 놓았다는 기록 (0, 상한): $(tail -5 "$LC_LOG")"
 printf "$KO" > "$PORCHR_CONFIG"
 wait_for 'awake_bg' || fail "기본(3시간)으로 돌아오면 다시 막는다"
 kill "$U1"; wait "$U1" 2>/dev/null || true
@@ -4344,7 +4345,7 @@ U1="$(ui_up 6)"; ui_seen 6 || fail "porchr-ui 흉내"
 LP=$!
 wait_state "$LS1" running || fail "느린 턴"
 sleep 1.5
-awake_listed && fail "prevent_idle_sleep = false면 막지 않는다"
+awake_none || fail "prevent_idle_sleep = false면 막지 않는다"
 wait "$LP" || true
 kill "$U1"; wait "$U1" 2>/dev/null || true
 wait_for '[ "$(lclog "코어를 남긴다")" = 1 ]' || fail "keep 기록"
@@ -4385,7 +4386,7 @@ grep -q "다른 코어가 이미 돌고 있다" "$TMP/lc-other.out" || fail "그
 gone_within 6 || fail "porchr stop"
 pass "porchr-ui가 끝내 붙지 않은 porchr-ui의 코어는 스스로 꺼진다, 같은 상태 폴더를 다른 소켓으로 띄우면 기다리지 않고 그만둔다"
 rm -rf "$PORCHR_FAKE_SCRIPT_DIR"
-unset PORCHR_FAKE_SCRIPT_DIR
+unset PORCHR_FAKE_SCRIPT_DIR PORCHR_TEST_AWAKE_LINGER_MS
 trap cleanup EXIT
 export PORCHR_SOCKET="$SOCKET_BEFORE_LC" PORCHR_STATE_DIR="$STATE_BEFORE_LC" PORCHR_CONFIG="$CONFIG_BEFORE_LC" PORCHR_FAKE_FIXTURE="$FIXTURE_BEFORE_LC"
 

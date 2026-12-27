@@ -496,8 +496,8 @@ hub.awake_partial:
   en: "could not keep the Mac awake as `caffeinate -s` does, only as `caffeinate -i` does: %{error}"
   ko: "`caffeinate -s`처럼은 막지 못해 `caffeinate -i`처럼만 막는다: %{error}"
 hub.awake_off:
-  en: "no turn or background task is running: the Mac may sleep again"
-  ko: "도는 턴이 없다: 잠자기 막기를 놓았다"
+  en: "the Mac may sleep again"
+  ko: "잠자기 막기를 놓았다"
 hub.awake_failed:
   en: "could not keep the Mac awake: %{error}"
   ko: "잠자기를 막지 못했다: %{error}"

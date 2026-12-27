@@ -812,7 +812,7 @@ async fn serve_daemon(paths: &Paths, listener: tokio::net::UnixListener, started
         Err(e) => plog!("{}", t!("cli.daemon.no_exe", error = e)),
     }
     hub.spawn_config_watch();
-    // porchr-ui가 띄운 코어: 마지막 porchr-ui가 닫힐 때 [core] on_ui_quit. 턴이 도는 동안 잠자기 막기, drain
+    // porchr-ui가 띄운 코어: 마지막 porchr-ui가 닫힐 때 [core] on_ui_quit. 일하는 동안 잠자기 막기, drain
     if started_by_ui {
         hub.set_started_by_ui();
     }

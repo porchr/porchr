@@ -74,7 +74,10 @@ tar -tzf "$A" | grep -qx "porchr-code-$CV/LICENSE" || fail "porchr-code 묶음�
 tar -tzf "$A" | grep -q '/\.git/' && fail "porchr-code 묶음에 .git을 넣지 않는다"
 grep -q "porchr-code-$CV.tar.gz" "$DIST/SHA256SUMS" || fail "SHA256SUMS에 porchr-code 묶음"
 # 판이 다른 화면 묶음은 묶지 않는다 (묶음 매니페스트도, 묶음 안 플러그인 매니페스트도)
-cp -R "$CODE_SRC" "$TMP/code-api"; rm -rf "$TMP/code-api/.git"
+# 저장소가 링크여도 속을 베낀다 (`/.`): 링크째 베끼면 아래의 rm과 sed가 진짜 저장소에 닿는다
+mkdir "$TMP/code-api"; cp -R "$CODE_SRC/." "$TMP/code-api/"
+[ ! -L "$TMP/code-api" ] || fail "사본이 링크다: $TMP/code-api"
+rm -rf "$TMP/code-api/.git"
 sed -i '' 's/^api = .*/api = 99/' "$TMP/code-api/porchr-bundle.toml"
 PORCHR_UI_DIR="$UI_SRC" PORCHR_CODE_DIR="$TMP/code-api" bash "$ROOT/install/package.sh" --out "$TMP/dist-api" --prebuilt > "$TMP/out" 2>&1 && fail "묶음 api가 porchr-ui와 다르면 멈춘다"
 out_has "porchr-code" || fail "묶음 api 까닭: $(cat "$TMP/out")"

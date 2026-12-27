@@ -353,8 +353,8 @@ impl Hub {
     }
 
     /// 에이전트가 sub를 띄운다 (`session.spawn`): 부모는 main, 같이 도는 sub가 상한 밑, 폴더는 부모 폴더이거나 그 아래
-    /// (상대 경로는 부모 폴더에서), 권한 모드는 부모 것. 첫 글은 부모가 보낸 우편함 글로 전한다. 전하지 못하면 만든 sub를 지운다.
-    /// `pick`: 에이전트가 고른 모델·effort (설정 파일 값·부모의 spec보다 먼저)
+    /// (상대 경로는 부모 폴더에서), 권한 모드는 부모 것 (다른 에이전트면 [`Hub::mode_across`]). 첫 글은 부모가 보낸 우편함 글로 전한다. 전하지
+    /// 못하면 만든 sub를 지운다. `pick`: 에이전트가 고른 에이전트(없으면 부모의 것)와 모델·effort (설정 파일 값·부모의 spec보다 먼저)
     pub async fn spawn(&self, parent: &Arc<Session>, cwd: Option<&str>, text: String, pick: crate::spec::Pick) -> Result<(Arc<Session>, MessageSendResult), Fault> {
         let _one = self.coordination.one_spawn().await;
         if let Some(main) = parent.parent_id() {
@@ -381,7 +381,11 @@ impl Hub {
             Some(c) if std::path::Path::new(c).is_absolute() => std::path::PathBuf::from(c),
             Some(c) => parent.cwd.join(c),
         };
-        let sub = self.create_session(&parent.agent, &dir.to_string_lossy(), None, (pick.model, pick.effort), Some(&parent.id), true)?;
+        let agent = match &pick.agent {
+            Some(a) => self.picked_agent(a, &parent.agent)?.name(),
+            None => &parent.agent,
+        };
+        let sub = self.create_session(agent, &dir.to_string_lossy(), None, (pick.model, pick.effort), Some(&parent.id), true)?;
         let letter = Letter::new(Some(parent.id.clone()), None, SessionMessageKind::Message, text);
         match self.post(&sub, letter, Some(parent)) {
             Ok(sent) => {
@@ -394,6 +398,22 @@ impl Hub {
                 Err(e)
             }
         }
+    }
+
+    /// 에이전트나 사용자가 sub·흐름 다음 단계에 고른 에이전트: 있는 이름이고, 띄우는 쪽(`from`)과 다르면 섞을 수 있고 CLI를 찾지 못했다고 알지
+    /// 않는다 (띄워 보고 실패하는 대신 지금 알린다: 넘기는 쪽이 고쳐서 다시 부를 수 있게)
+    pub(super) fn picked_agent(&self, name: &str, from: &str) -> Result<&Arc<dyn crate::adapter::AgentAdapter>, Fault> {
+        let a = self.adapter(name.trim())?;
+        Self::check_mixable(a.as_ref(), from)?;
+        if a.name() != from && self.statuses.one(a.name()).is_some_and(|s| s.found == Some(false)) {
+            // 그사이 깔았을 수 있다: 뒤에서 다시 보고, 찾으면 다음에는 된다
+            if let (Some(hub), Ok(rt)) = (self.me.upgrade(), tokio::runtime::Handle::try_current()) {
+                let agent = a.name();
+                rt.spawn(async move { hub.agent_check(agent).await });
+            }
+            return Err(Kind::PickedAgentMissing { name: a.display_name().into(), command: a.command() }.into());
+        }
+        Ok(a)
     }
 
     /// `session.result`: 마지막으로 끝난 턴(끝 까닭, 마지막 글 그대로)과 지금 상태

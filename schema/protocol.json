@@ -2618,6 +2618,11 @@
         },
         {
           "type": "string",
+          "const": "stricter",
+          "description": "다른 에이전트의 세션이 띄운 sub·흐름 단계의 권한 모드: 부모(앞 단계)의 모드와 사용자가 이 에이전트에 정해 둔 모드 가운데 더 엄한 쪽으로\n맞췄고 그것이 정해 둔 모드가 아니다 (부모가 더 엄하다, 정해 둔 것이 없어 manual)"
+        },
+        {
+          "type": "string",
           "const": "unknown",
           "description": "받는 쪽만 쓴다: 이 버전이 모르는 값"
         }
@@ -5172,6 +5177,13 @@
             "null"
           ]
         },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "sub를 돌릴 에이전트. 없으면 부모의 에이전트. 다른 에이전트에는 부모의 모델·effort를 물려주지 않는다"
+        },
         "model": {
           "type": [
             "string",
@@ -5198,7 +5210,7 @@
         "parentSessionId",
         "text"
       ],
-      "description": "`session.spawn`: `parentSessionId` 아래 sub를 만들고 `text`를 첫 글로 보낸다. 폴더는 부모 폴더이거나 그 아래(상대 경로는 부모 폴더에서),\n권한 모드는 부모 것 그대로. 부모가 sub면 `BAD_PARENT`, 같이 도는 sub가 상한이면 `SUB_LIMIT`"
+      "description": "`session.spawn`: `parentSessionId` 아래 sub를 만들고 `text`를 첫 글로 보낸다. 폴더는 부모 폴더이거나 그 아래(상대 경로는 부모 폴더에서),\n권한 모드는 부모 것 그대로 (다른 에이전트면 부모의 모드와 사용자가 그 에이전트에 정해 둔 모드 가운데 더 엄한 쪽). 부모가 sub면 `BAD_PARENT`, 같이 도는 sub가 상한이면 `SUB_LIMIT`"
     },
     "SpawnResult": {
       "type": "object",
@@ -5788,6 +5800,13 @@
             "null"
           ],
           "description": "이 세션이 아직 흐름에 없을 때 이 단계(1단계)의 이름. 없으면 흐름 틀의 첫 단계, 틀이 없으면 \"단계 1\""
+        },
+        "nextAgent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "다음 단계를 돌릴 에이전트. 없으면 이 단계의 에이전트 (그다음 단계도 고르지 않으면 앞 단계의 에이전트다). 다른 에이전트면 권한 모드는 이 단계의\n모드와 사용자가 그 에이전트에 정해 둔 모드 가운데 더 엄한 쪽이고, 모델·effort는 물려주지 않는다"
         },
         "nextModel": {
           "type": [

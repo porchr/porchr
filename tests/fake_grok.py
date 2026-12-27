@@ -137,6 +137,9 @@ PERMIT = [{"optionId": "always-allow", "name": "always allow", "kind": "allow_al
 
 def turn(rid, blocks):
     said = "".join(b.get("text", "") for b in blocks if b["type"] == "text")
+    # 다른 세션이 보낸 글·흐름의 보고는 porchr의 틀 안에 있다: 할 일은 그 안의 글에서
+    if said.startswith("[porchr]"):
+        said = said.split(" ---\n", 1)[1].rsplit("\n--- end ---", 1)[0]
     word, _, rest = said.partition(" ")
     stop = "end_turn"
     p = talk_path(state["session"])

@@ -45,6 +45,15 @@ pub enum SessionChange {
     Pinned(porchr_proto::rpc::PinnedResult),
 }
 
+/// 아직 모드를 정하지 않은 sub가 부모 때문에 뜰 모드
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ParentMode {
+    /// 부모와 같은 에이전트: 자기 폴더·종류의 설정 파일 값이 없으면 부모의 모드 (None = 넘기지 않는다)
+    Follow(Option<porchr_proto::EffectiveMode>),
+    /// 다른 에이전트: 자기 설정까지 보고 더 엄한 쪽으로 맞춘 모드
+    Across(porchr_proto::EffectiveMode),
+}
+
 pub struct Session {
     pub id: String,
     pub agent: String,
@@ -74,8 +83,8 @@ pub struct Session {
     /// 설정 파일의 조건 없는 값·처음 실행 답으로 정할 권한 모드 (모든 세션이 같이 본다, 띄우기 전 `SessionInfo.launchPermissionMode`)
     launch_modes: crate::setup::LaunchModes,
     /// 아직 모드를 정하지 않은 sub가 띄울 때 따를 부모의 모드 (코어가 맞춘다: `Hub::refresh_sub_launch_modes`, 부모도 아직이면 부모가 처음 뜨면
-    /// 넘길 모드). 바깥 None = 부모를 모른다: 설정 파일·처음 실행 답으로. 안쪽 None = 넘기지 않는다
-    parent_launch_mode: Mutex<Option<Option<porchr_proto::EffectiveMode>>>,
+    /// 넘길 모드). None = 부모를 모른다: 설정 파일·처음 실행 답으로
+    parent_launch_mode: Mutex<Option<ParentMode>>,
     /// 에이전트가 알린 모델 목록 기억 (모든 세션이 같이 쓴다, spec.rs)
     models: Arc<crate::spec::ModelCache>,
     /// 에이전트 CLI의 상태 (모든 세션이 같이 쓴다, agents.rs): 모델 목록과 같이 온 로그인
@@ -562,22 +571,24 @@ impl Session {
     }
 
     /// 아직 모드를 정하지 않았으면 지금 처음 띄울 때 넘길 모드와 정한 곳 (코어가 띄울 때와 같은 길: 설정 파일의 조건 있는 항목, sub는
-    /// 부모의 모드(부모도 아직이면 부모가 처음 뜨면 넘길 모드), 아니면 설정 파일의 조건 없는 값 → 처음 실행 답). 정했거나 넘기지 않거나 띄울 때
+    /// 부모의 모드(부모도 아직이면 부모가 처음 뜨면 넘길 모드), 아니면 설정 파일의 조건 없는 값 → 처음 실행 답. 부모가 다른 에이전트면 더 엄한 쪽). 정했거나 넘기지 않거나 띄울 때
     /// 거절되면 없다
     fn launch_permission_mode_of(&self, g: &Inner, step: Option<u32>) -> Option<porchr_proto::EffectiveMode> {
         if !undecided(&g.meta) {
             return None;
         }
+        let parent = self.parent_launch_mode.lock().unwrap().clone().filter(|_| g.meta.parent_session_id.is_some());
+        if let Some(ParentMode::Across(m)) = parent {
+            return Some(m);
+        }
         let kind = kind_of(&g.meta, step);
         if let Some(mode) = self.spec_defaults.conditional(&self.agent, &self.real_cwd, kind).permission_mode {
             return Some(porchr_proto::EffectiveMode { mode, origin: porchr_proto::ValueOrigin::Config });
         }
-        if g.meta.parent_session_id.is_some() {
-            if let Some(parent) = self.parent_launch_mode.lock().unwrap().clone() {
-                return parent;
-            }
+        match parent {
+            Some(ParentMode::Follow(m)) => m,
+            _ => self.launch_modes.get(&self.agent),
         }
-        self.launch_modes.get(&self.agent)
     }
 
     /// 아직 모드를 정하지 않았으면 지금 처음 띄울 때 넘길 모드 (`SessionInfo.launchPermissionMode`)
@@ -593,7 +604,7 @@ impl Session {
     }
 
     /// 아직 모드를 정하지 않은 sub가 띄울 때 따를 부모의 모드를 적는다 (`Hub::parent_mode`의 값). 바뀌었나
-    pub(crate) fn set_parent_launch_mode(&self, m: Option<Option<porchr_proto::EffectiveMode>>) -> bool {
+    pub(crate) fn set_parent_launch_mode(&self, m: Option<ParentMode>) -> bool {
         let mut g = self.parent_launch_mode.lock().unwrap();
         if *g == m {
             return false;

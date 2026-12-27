@@ -95,7 +95,7 @@ Put it at the top of the file, before any `[table]`: in TOML, a key after a tabl
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
-| `default_agent` | `"claude"`, `"grok"` | `"claude"` | The agent of a new session opened without picking one (`porchr new`, porchr-ui's new session). For another agent, use `porchr new --agent` or porchr-ui's agent picker. A sub session has its main session's agent |
+| `default_agent` | `"claude"`, `"grok"` | `"claude"` | The agent of a new session opened without picking one (`porchr new`, porchr-ui's new session). For another agent, use `porchr new --agent` or porchr-ui's agent picker. A sub session has its main session's agent unless one is picked (`porchr new --parent <main> --agent <name>`) |
 
 Like `lang`, put it at the top of the file, before any `[table]`.
 
@@ -356,6 +356,7 @@ The first one found wins:
 
 - Without a session option, a main's mode is decided when its claude starts for the first time and kept in the session; resuming it later uses the same mode, unless the mode was changed inside the session (Shift+Tab, `porchr mode`, the end of plan mode): then the mode claude last reported. A change to the config file or the answer applies to sessions whose claude hasn't started yet.
 - A sub and a flow's next step get their mode when they are created. A sub whose main hasn't decided yet (and with no `[[defaults]]` value in 2) decides when it starts first: it takes the mode its main would start with, decided the main's own way (`[[defaults]]` for the main's folder with `kind = "main"` or no `kind`, then 4 to 7), and keeps it in both.
+- A sub or a flow step that runs **another agent** than its main or the previous step doesn't use this order: it gets the stricter one of the starting session's mode and the mode set for that agent (`[[defaults]]` in 2, or 4 to 6), and manual if none is set ([guide](guide.md#what-the-core-does), "Mixing agents"). Its source is where that agent's mode was set if that is the one used, else `stricter`.
 - A sub given another mode when it is created (`porchr new --parent … --permission-mode …`) is refused, and the error names the mode it will get.
 - A session with a set mode (1 to 6) also resumes the same conversation (not a fork) in the mode last chosen for it: if you closed the session and went on with it in claude in a terminal, the mode it ran there last (as in 7: a question's mode, or Shift+Tab) wins over both the set mode and a mode changed inside the session (`origin` `agent`). porchr reads it as in 7, from what the conversation history got after porchr last saw it, and doesn't carry over a bypass mode chosen there. If it is the set mode, the set mode is passed as usual. The session keeps its set mode.
 - Until it is decided, the session list shows the mode the session would start with now and where it comes from (`launchPermissionMode`, in the order above: a sub without a `[[defaults]]` value shows its main's mode, or the mode its main would start with; no field when nothing would be passed, or when the config file can't be read or names an unknown mode, since claude wouldn't start). It follows changes to the config file and the answer. `porchr spec <session>` shows it as `permission auto (config file, decided at launch)`.

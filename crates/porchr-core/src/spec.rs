@@ -177,22 +177,23 @@ impl SpecDefaults {
     }
 }
 
-/// 다른 세션을 띄우며 고른 모델·effort (sub 띄우기, 흐름 넘기기). 고르지 않은 칸은 없다
+/// 다른 세션을 띄우며 고른 에이전트·모델·effort (sub 띄우기, 흐름 넘기기). 고르지 않은 칸은 없다
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pick {
+    pub agent: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
 }
 
 impl Pick {
     pub fn is_empty(&self) -> bool {
-        self.model.is_none() && self.effort.is_none()
+        self.agent.is_none() && self.model.is_none() && self.effort.is_none()
     }
 
-    /// 사람이 읽는 글: `haiku · effort low` (고르지 않았으면 빈 글)
+    /// 사람이 읽는 글: `grok · haiku · effort low` (고르지 않았으면 빈 글)
     pub fn text(&self) -> String {
         let effort = self.effort.as_ref().map(|e| format!("effort {e}"));
-        self.model.iter().cloned().chain(effort).collect::<Vec<_>>().join(" · ")
+        self.agent.iter().chain(&self.model).cloned().chain(effort).collect::<Vec<_>>().join(" · ")
     }
 }
 

@@ -323,7 +323,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
         method::SESSION_SPAWN => {
             let p: porchr_proto::rpc::SpawnParams = parse(params)?;
             let parent = hub.launch_target(&p.parent_session_id, p.launch_id.as_deref())?;
-            let pick = crate::spec::Pick { model: p.model, effort: p.effort };
+            let pick = crate::spec::Pick { agent: p.agent, model: p.model, effort: p.effort };
             let (sub, message) = hub.spawn(&parent, p.cwd.as_deref(), p.text, pick).await?;
             to_value(porchr_proto::rpc::SpawnResult { session: sub.info(), message })
         }
@@ -438,7 +438,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             let s = hub.launch_target(&p.session_id, p.launch_id.as_deref())?;
             // porchr MCP 서버가 부르면 늘 에이전트다 (사용자의 문을 거친다)
             let agent = p.agent || p.launch_id.is_some();
-            let pick = crate::spec::Pick { model: p.next_model, effort: p.next_effort };
+            let pick = crate::spec::Pick { agent: p.next_agent, model: p.next_model, effort: p.next_effort };
             to_value(hub.flow_handoff(&s, p.report, p.next_step.as_deref(), p.step.as_deref(), pick, agent, p.launch_id.as_deref(), user)?)
         }
         method::FLOW_END => {

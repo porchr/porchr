@@ -65,6 +65,22 @@ subs = [json.load(open(p)) for d in os.listdir(sys.argv[1]) if os.path.exists(p 
 print(max((m for m in subs if m.get("parentSessionId") == sys.argv[2]), key=lambda m: m["createdTs"])["sessionId"])
 PY
 }
+rpc() {
+  python3 -I - "$PORCHR_SOCKET" "$1" "$2" <<'PY'
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(10)
+s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": sys.argv[2], "params": json.loads(sys.argv[3])}) + "\n").encode())
+buf = b""
+while True:
+    buf += s.recv(65536)
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        m = json.loads(line)
+        if m.get("id") == 1:
+            print(json.dumps(m.get("result", m.get("error")), ensure_ascii=False))
+            sys.exit(0 if "result" in m else 1)
+PY
+}
 main() { mkdir -p "$SANDBOX/$1"; "$BIN" new --cwd "$SANDBOX/$1" --agent "$2" "${@:3}"; }
 
 echo "임시 폴더: $TMP"
@@ -110,7 +126,7 @@ pass "다른 에이전트의 sub는 main의 모드와 그 에이전트에 정해
 
 # ── main보다 먼저 뜬 sub: main에게 모드를 적지 않는다. main은 자기 답으로 뜬다. 뜨기 전에도 뜰 모드를 보인다
 F="$(main first claude)"; S="$("$BIN" new --cwd "$SANDBOX/first" --parent "$F" --agent grok)"
-"$BIN" ls --json > "$TMP/ls.json"
+rpc session.list '{}' > "$TMP/ls.json"
 python3 -I -c 'import json,sys; i=next(x for x in json.load(open(sys.argv[1])) if x["sessionId"]==sys.argv[2]); assert i["launchPermissionMode"]=={"mode":"auto","origin":"setup"}, i' "$TMP/ls.json" "$S" || fail "뜰 모드 (Claude bypass, Grok auto)"
 ask "$S" "say 먼저" > /dev/null
 [ "$(meta "$F" permissionMode)" = None ] || fail "main에게 적었다: $(meta "$F" permissionMode)"

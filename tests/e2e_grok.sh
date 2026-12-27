@@ -228,8 +228,6 @@ U="$("$BIN" new --cwd "$SANDBOX" --parent "$C")" || fail "sub"
 "$BIN" ls | grep "$U" | grep -c grok > /dev/null || fail "sub는 부모와 같은 에이전트"
 K="$("$BIN" new --cwd "$SANDBOX" --agent claude)"; KS="$("$BIN" new --cwd "$SANDBOX" --parent "$K")"
 "$BIN" ls | grep "$KS" | grep -c claude > /dev/null || fail "기본 에이전트가 grok이어도 claude의 sub는 claude"
-"$BIN" new --cwd "$SANDBOX" --parent "$K" --agent grok > "$TMP/mix.txt" 2>&1 && fail "main과 다른 에이전트의 sub"
-grep -q "다른 에이전트의 sub" "$TMP/mix.txt" || fail "까닭: $(cat "$TMP/mix.txt")"
 pass "기본 에이전트와 [grok]"
 
 E2E_PASSED=1

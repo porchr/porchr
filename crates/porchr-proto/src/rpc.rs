@@ -483,7 +483,7 @@ pub struct MessageSendResult {
 }
 
 /// `session.spawn`: `parentSessionId` 아래 sub를 만들고 `text`를 첫 글로 보낸다. 폴더는 부모 폴더이거나 그 아래(상대 경로는 부모 폴더에서),
-/// 권한 모드는 부모 것 그대로. 부모가 sub면 `BAD_PARENT`, 같이 도는 sub가 상한이면 `SUB_LIMIT`
+/// 권한 모드는 부모 것 그대로 (다른 에이전트면 부모의 모드와 사용자가 그 에이전트에 정해 둔 모드 가운데 더 엄한 쪽). 부모가 sub면 `BAD_PARENT`, 같이 도는 sub가 상한이면 `SUB_LIMIT`
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SpawnParams {
@@ -491,6 +491,9 @@ pub struct SpawnParams {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// sub를 돌릴 에이전트. 없으면 부모의 에이전트. 다른 에이전트에는 부모의 모델·effort를 물려주지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     /// 부모의 에이전트가 고른 모델 (출처 `agent_pick`, 설정 파일 값·부모의 spec보다 먼저). 모델 목록을 아는데 거기 없으면 `BAD_SPEC`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -1317,6 +1320,10 @@ pub struct FlowHandoffParams {
     /// 이 세션이 아직 흐름에 없을 때 이 단계(1단계)의 이름. 없으면 흐름 틀의 첫 단계, 틀이 없으면 "단계 1"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
+    /// 다음 단계를 돌릴 에이전트. 없으면 이 단계의 에이전트 (그다음 단계도 고르지 않으면 앞 단계의 에이전트다). 다른 에이전트면 권한 모드는 이 단계의
+    /// 모드와 사용자가 그 에이전트에 정해 둔 모드 가운데 더 엄한 쪽이고, 모델·effort는 물려주지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_agent: Option<String>,
     /// 다음 단계의 모델. 에이전트가 고른 값(출처 `agent_pick`)은 바로 다음 단계에만 쓴다: 그다음 단계는 고르지 않았으면 썼을 spec을
     /// 물려받는다. 사용자가 넘기며 고른 값(출처 `session`)은 이어진다. 에이전트가 고른 모델은, 모델 목록을 아는데 거기 없으면 `BAD_SPEC`
     #[serde(default, skip_serializing_if = "Option::is_none")]

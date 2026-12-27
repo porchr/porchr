@@ -4,7 +4,7 @@
 
 자세한 안내서다. 짧은 판은 [README](../README.ko.md).
 
-코딩 에이전트 CLI를 UI와 떼어서 부린다. porchr는 이미 쓰는 에이전트 CLI(지금은 Claude Code)를 헤드리스 데이터 모드로 띄우고, 모든 세션을 코어 데몬에 두고, 어느 UI든 거기에 붙게 한다. 기본 UI인 [porchr-ui](https://github.com/porchr/porchr-ui)는 터미널에 그리는 엔진이다: 화면은 기본 화면 묶음 [porchr-code](https://github.com/porchr/porchr-code)가, 키는 처음 실행 때 고르는 조작 플러그인이 정한다 (nvim식 [porchr-nvim](https://github.com/porchr/porchr-nvim), 또는 porchr-code의 normal 조작: Claude Code처럼 모드 없이).
+코딩 에이전트 CLI를 UI와 떼어서 부린다. porchr는 이미 쓰는 에이전트 CLI(Claude Code, Grok, Antigravity)를 헤드리스 데이터 모드로 띄우고, 모든 세션을 코어 데몬에 두고, 어느 UI든 거기에 붙게 한다. 기본 UI인 [porchr-ui](https://github.com/porchr/porchr-ui)는 터미널에 그리는 엔진이다: 화면은 기본 화면 묶음 [porchr-code](https://github.com/porchr/porchr-code)가, 키는 처음 실행 때 고르는 조작 플러그인이 정한다 (nvim식 [porchr-nvim](https://github.com/porchr/porchr-nvim), 또는 porchr-code의 normal 조작: Claude Code처럼 모드 없이).
 
 - **UI를 꺼도 에이전트는 계속 돈다.** 코어가 하던 일을 마친다. porchr-ui가 띄운 코어는 그 뒤 스스로 꺼진다 ([`[core] on_ui_quit`](config.ko.md#core)). 다시 켜거나 다른 UI로 붙어서 하던 데서 잇는다. 여러 세션이 같이 돌고, 세션 트리·세션 고르기 창·알림이 어느 세션이 답을 기다리는지 알려 준다.
 - **에이전트가 낸 것은 고치지도 빼지도 않는다.** porchr가 바꾸는 것은 메시지가 보이는 모양뿐이다. porchr가 에이전트 입력에 더하는 것은 [아래 표](#porchr가-claude에-더하는-것)에 있고 띄울 때마다 기록에 남는다.
@@ -12,7 +12,7 @@
 - **세션 사이의 조율.** main 세션 아래 sub 세션을 두고, 세션끼리 코어의 우편함으로 글을 주고받는다: 에이전트가 porchr 도구로 sub를 띄우고, 보내고, 기다린다. 큰 일은 **흐름**으로 단계마다 새 맥락의 main에 넘긴다 (넘길 때 사용자가 승인한다). porchr 밖에서 만든 Claude Code 세션도 이어받고, 세션을 fork한다.
 - **사용자와 에이전트 회사 사이에 끼지 않는다.** 로그인·과금·자격 증명은 CLI가 다룬다. porchr는 사용자 대신 승인하지 않고 권한 우회를 스스로 켜지 않는다.
 
-**지금 상태: 0.1.1, 초기.** macOS(arm64, x86_64)에서 확인했다. Linux는 소스에서 빌드되지만 확인하지 않았다. 에이전트는 Claude Code 하나다 (2.1.355로 시험했다. 실행 중에는 버전을 검사하지 않는다). 글은 영어나 한국어.
+**지금 상태: 0.2.0, 초기.** macOS(arm64, x86_64)에서 확인했다. Linux는 소스에서 빌드되지만 확인하지 않았다. 에이전트는 Claude Code(기본, 2.1.355로 시험했다), [Grok](#grok)(1.0.116), [Antigravity](#antigravity)(1.6.4)다. 실행 중에는 버전을 검사하지 않는다. 글은 영어나 한국어.
 
 | 저장소 | 무엇 |
 |---|---|
@@ -25,7 +25,7 @@ porchr-ui와 플러그인이 일을 나누는 법: [porchr-ui 안내서](https:/
 
 ## 설치
 
-[Claude Code](https://code.claude.com/docs)가 깔려 있고 로그인돼 있어야 한다. porchr는 그것을 깔지 않는다. `claude`가 없으면 알린다. 다시 로그인하려면(로그인이 끝났을 때) `porchr login`을 한다: Claude Code의 `claude auth login`을 이 터미널에서 그대로 띄운다 (뒤 인자도 그대로: `porchr login --email <주소>`, `--sso`, `--console`). porchr-ui 안에서는 porchr-nvim `<leader>al`, normal 조작 `Ctrl+X L`: `$EDITOR`처럼 화면을 넘겨 `porchr login`을 돌리고, 끝나면 Claude Code가 쓴 글을 읽을 수 있게 Enter를 기다렸다가 돌아온다. 로그인 화면과 자격 증명은 모두 Claude Code의 것이다: porchr는 띄우기만 한다 (끝날 때까지 기다리고, 종료 코드는 그 명령의 것 그대로다. 그 명령이 신호로 끝나면 porchr login도 같은 신호로 끝난다). 로그인이 성공하면 코어가 떠 있을 때 코어가 로그인을 다시 보고 모델 목록을 받는다 (`agents.check`, 아래 "에이전트 상태". 다시 본 로그인을 표준 에러에 한 줄 남긴다). 이 터미널의 환경에 porchr가 claude를 띄울 때와 같은 규칙을 쓴다 (아래 "porchr가 claude에 더하는 것"의 환경 변수 빼기, `[claude] pass_env`): 코어를 띄운 환경과 같으면 porchr의 claude가 읽는 자리에 로그인한다 (`pass_env`로 넘기는 `CLAUDE_CONFIG_DIR` 같은 값은 이 터미널의 것이다). 무엇을 띄우는지와 뺀 환경 변수 이름은 표준 에러에 한 줄 남긴다. porchr 안의 `/login`은 되지 않는다. Claude Code가 다른 프로그램 아래에서 돌 때(`claude -p`) 그것을 막는다 (`/login isn't available in this environment.`): porchr는 그 글을 그대로 보인다. 로그인은 Claude Code가 모든 claude 프로세스에 같이 쓴다 (porchr가 띄운 것도). 이미 떠 있던 claude가 그래도 쓰지 못하면 그 세션의 프로세스를 끝내고(`porchr close <세션>`) 다시 보낸다.
+에이전트 CLI가 하나 깔려 있고 로그인돼 있어야 한다: [Claude Code](https://code.claude.com/docs), 또는 [Grok](#grok)이나 [Antigravity](#antigravity) (이 둘의 로그인은 그 절에 있다). porchr는 그것을 깔지 않는다. 없으면 알린다. 아래는 Claude Code 이야기다. 다시 로그인하려면(로그인이 끝났을 때) `porchr login`을 한다: Claude Code의 `claude auth login`을 이 터미널에서 그대로 띄운다 (뒤 인자도 그대로: `porchr login --email <주소>`, `--sso`, `--console`). porchr-ui 안에서는 porchr-nvim `<leader>al`, normal 조작 `Ctrl+X L`: `$EDITOR`처럼 화면을 넘겨 `porchr login`을 돌리고, 끝나면 Claude Code가 쓴 글을 읽을 수 있게 Enter를 기다렸다가 돌아온다. 로그인 화면과 자격 증명은 모두 Claude Code의 것이다: porchr는 띄우기만 한다 (끝날 때까지 기다리고, 종료 코드는 그 명령의 것 그대로다. 그 명령이 신호로 끝나면 porchr login도 같은 신호로 끝난다). 로그인이 성공하면 코어가 떠 있을 때 코어가 로그인을 다시 보고 모델 목록을 받는다 (`agents.check`, 아래 "에이전트 상태". 다시 본 로그인을 표준 에러에 한 줄 남긴다). 이 터미널의 환경에 porchr가 claude를 띄울 때와 같은 규칙을 쓴다 (아래 "porchr가 claude에 더하는 것"의 환경 변수 빼기, `[claude] pass_env`): 코어를 띄운 환경과 같으면 porchr의 claude가 읽는 자리에 로그인한다 (`pass_env`로 넘기는 `CLAUDE_CONFIG_DIR` 같은 값은 이 터미널의 것이다). 무엇을 띄우는지와 뺀 환경 변수 이름은 표준 에러에 한 줄 남긴다. porchr 안의 `/login`은 되지 않는다. Claude Code가 다른 프로그램 아래에서 돌 때(`claude -p`) 그것을 막는다 (`/login isn't available in this environment.`): porchr는 그 글을 그대로 보인다. 로그인은 Claude Code가 모든 claude 프로세스에 같이 쓴다 (porchr가 띄운 것도). 이미 떠 있던 claude가 그래도 쓰지 못하면 그 세션의 프로세스를 끝내고(`porchr close <세션>`) 다시 보낸다.
 
 - **설치 스크립트 (macOS arm64·x86_64):**
   ```sh
@@ -43,7 +43,7 @@ porchr-ui와 플러그인이 일을 나누는 법: [porchr-ui 안내서](https:/
   brew install porchr/tap/porchr
   ```
   formula 하나가 porchr·porchr-ui·porchr-nvim·porchr-code를 같이 깐다 (플러그인은 `<prefix>/share/porchr/plugins/`에). `brew upgrade porchr`도 도는 코어를 건드리지 않고, `brew uninstall porchr`도 기록과 설정을 남긴다. (짧은 이름 `brew install porchr`는 homebrew-core에 들어간 뒤다)
-- **`porchr update`:** 이 porchr를 깐 방법대로 porchr·porchr-ui·porchr-nvim·porchr-code를 최신 릴리스로 올린다. `porchr update --check`는 깐 판과 최신 판만 보인다. (새 명령이다: 이 명령이 있는 판까지는 위 방법으로 한 번 올린다)
+- **`porchr update`:** 이 porchr를 깐 방법대로 porchr·porchr-ui·porchr-nvim·porchr-code를 최신 릴리스로 올린다. `porchr update --check`는 깐 판과 최신 판만 보인다. (0.2.0에 생겼다: 0.1.x에서는 위 방법으로 한 번 올린다)
   - 설치 스크립트로 깐 것: 그 릴리스의 `install.sh`를 받아 porchr가 있는 폴더에 깐다. Homebrew로 깐 것: `brew update` 뒤 `brew upgrade porchr`
   - 소스에서 빌드했거나 빌드한 것을 가리키는 링크: 아무것도 바꾸지 않고 올리는 방법을 보인 뒤 1로 끝난다
   - **porchr는 새 판을 저절로 확인하지 않는다.** 이 명령을 칠 때만 (GitHub에 `curl`로) 요청을 보낸다. `PORCHR_RELEASE_URL`은 설치 스크립트와 같다
@@ -202,7 +202,7 @@ porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 플러그�
 
 [Grok](https://x.ai/cli)(`grok`)의 세션도 열 수 있다. `grok`이 코어의 `PATH`에 있고 로그인돼 있으면 된다. 켜는 설정은 없다. Grok 1.0.116으로 확인했다.
 
-- **열기:** `porchr new --agent grok`, porchr-ui의 에이전트 고르기 창 (porchr-nvim `<leader>fA`, normal 조작 `Ctrl+X g`). 늘 Grok으로 열려면 설정 `default_agent = "grok"`. sub는 그 main의 에이전트다
+- **열기:** `porchr new --agent grok`, porchr-ui의 에이전트 고르기 창 (porchr-nvim `<leader>fA`, normal 조작 `Ctrl+X g`). 늘 Grok으로 열려면 설정 `default_agent = "grok"`. sub는 다른 것을 고르지 않으면 그 main의 에이전트다 ([코어가 하는 것](#코어가-하는-것)의 "섞어 띄우기")
 - **로그인:** `porchr login --agent grok`이 `grok login`을 이 터미널에 띄운다. 자격 증명은 porchr가 다루지 않는다
 - **권한 모드:** manual·auto·bypass 셋이다. 처음 실행 답은 에이전트마다 따로이고, 그 에이전트의 세션을 처음 열 때 묻는다 (`porchr setup --agent grok`)
   - Grok은 띄울 때만 모드를 정한다. 도는 세션에서 바꾸면(Shift+Tab, `porchr mode`) porchr가 쉬는 프로세스를 닫고, 다음 글이 같은 대화를 고른 모드로 잇는다. 턴이 도는 동안과 뒤에서 도는 일이 남은 동안은 바꾸지 못한다 (다시 띄우면 그 일이 끊긴다)
@@ -355,9 +355,8 @@ porchr는 Claude Code의 파일을 **읽기만 한다** (고쳐 쓰지 않는다
 ## 아직 없는 것
 
 - **native 모드:** 코어가 쥔 PTY에서 에이전트의 원래 TUI를 돌리고 `porchr attach`로 본다
-- 다른 에이전트 CLI (Codex, Antigravity, …) 어댑터
+- 다른 에이전트 CLI (Codex, …) 어댑터
 - porchr-ui의 안정된 플러그인 API (그때까지 플러그인 API 3은 바뀔 수 있다. 안내는 [porchr-ui docs/plugin-api.ko.md](https://github.com/porchr/porchr-ui/blob/main/docs/plugin-api.ko.md))
-- porchr-ui 플러그인의 그림과 소리 (배경, 대화 창 안의 그림 상자, 이벤트에 따른 소리)
 - 흐름 틀 여러 개 가운데 고르기, 단계 건너뛰기 승인, 앞 단계로 돌아가기, 흐름마다 git 브랜치·worktree: 하지 않는다. 지금까지 돈 흐름은 단계 이름을 모두 넘기는 쪽이 붙였고, 건너뛰거나 돌아간 단계가 없었고, 일마다 브랜치 하나로 맞았다
 - 작업 DAG·작업 상태 모델 (무엇을 나눠 맡길지를 porchr가 가지게 된다): 쓸 일이 생기면 다시 본다
 - `porchr-proto`·`porchr-client`를 crates.io에 올리기 (Rust 클라이언트는 이 저장소를 git 의존으로 쓴다)

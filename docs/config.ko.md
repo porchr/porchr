@@ -44,6 +44,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 | 변수 | 무엇 |
 |---|---|
 | `PORCHR_CLAUDE_BIN` | 코어가 띄우는 claude 실행 파일 (기본: `PATH`의 `claude`) |
+| `PORCHR_GROK_BIN` | 코어가 띄우는 grok 실행 파일 (기본: `PATH`의 `grok`) |
 | `PORCHR_BIN`, `PORCHR_UI_BIN` | 띄울 `porchr`와 `porchr-ui` (기본: 지금 실행 파일 옆의 것, 없으면 `PATH`) |
 | `PORCHR_SCREEN_DIR` | 깐 porchr-code 대신 porchr-ui가 읽을 화면 묶음 폴더. `porchr ui --screen <폴더>`가 먼저다 ([플러그인](#플러그인)) |
 | `PORCHR_UI_KEYLOG=<파일>` | porchr-ui가 받은 터미널 키 이벤트를 모두 그 파일에 적는다. 친 글자가 그대로 남으니 키를 진단할 때만 켠다 |
@@ -53,13 +54,14 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 
 ## config.toml
 
-파일이 없으면 모든 값이 기본값이다. 파일에는 맨 위 키 하나(`lang`)와 표 일곱, 목록 둘(`[[defaults]]`·`[[pinned]]`: `[[…]]` 제목 하나가 항목 하나를 연다)이 있다. 부분마다 읽는 프로그램이 다르다:
+파일이 없으면 모든 값이 기본값이다. 파일에는 맨 위 키 둘(`lang`·`default_agent`)과 표 여덟, 목록 둘(`[[defaults]]`·`[[pinned]]`: `[[…]]` 제목 하나가 항목 하나를 연다)이 있다. 부분마다 읽는 프로그램이 다르다:
 
 | 부분 | 읽는 쪽 | 고치면 |
 |---|---|---|
 | `lang` | 코어, CLI, porchr-ui, 설치 스크립트 | 코어: 1초쯤 뒤 새 글부터. CLI·설치 스크립트: 다음 실행부터. porchr-ui: 다음에 띄울 때부터 |
-| `[claude] default_permission_mode`, `default_model`, `default_effort` | 코어 | 세션의 claude를 처음 띄울 때 (1초쯤 뒤 띄우기 전 세션에 보인다: `default_model`·`default_effort`는 spec에, `default_permission_mode`는 띄울 때의 모드로) |
-| `[claude] prompt_suggestions`, `pass_env` | 코어 | 코어가 claude 프로세스를 다음에 띄울 때. 도는 프로세스는 띄울 때 받은 것 그대로다 (`porchr close <세션>`으로 끝내면 다음 질문 때 새로 띄운다) |
+| `default_agent` | 코어 | 다음에 만드는 세션부터. porchr-ui는 다시 붙을 때(다시 띄울 때) 읽는다 |
+| `[claude] default_permission_mode`, `default_model`, `default_effort` (`[grok]`도) | 코어 | 세션의 claude를 처음 띄울 때 (1초쯤 뒤 띄우기 전 세션에 보인다: `default_model`·`default_effort`는 spec에, `default_permission_mode`는 띄울 때의 모드로) |
+| `[claude] prompt_suggestions`, `pass_env` (`[grok] pass_env`도) | 코어 | 코어가 claude 프로세스를 다음에 띄울 때. 도는 프로세스는 띄울 때 받은 것 그대로다 (`porchr close <세션>`으로 끝내면 다음 질문 때 새로 띄운다) |
 | `[claude] auto_continue_at_usage_limit` | 코어 | 다음에 사용량 한도로 끝나는 턴부터 |
 | `[claude] session_title` | 코어 | 다음 질문부터 |
 | `[[defaults]]` | 코어 | main 세션: 그 claude를 처음 띄울 때. sub·흐름의 다음 단계: 만들 때. 1초쯤 뒤 띄우기 전 세션에 보인다 (spec에, 띄울 때의 모드로) |
@@ -77,7 +79,7 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 
 **잘못 썼을 때.** 키를 검사한다:
 
-- **코어** (맨 위, `[claude]`, `[[defaults]]`, `[[pinned]]`, `[canvas]`, `[ui_tools]`, `[core]`, `[store]`, `[orchestration]`, `[flow]`): 모르는 키(오타, `[ui]` 밖에 쓴 porchr-ui 키), 모양이 틀린 값, `agent`가 없거나 `path`가 상대 경로인 `[[defaults]]` 항목, `name`이나 `agent`가 없는 `[[pinned]]` 항목이 있으면 코어는 파일을 읽지 못한다. 고칠 때까지 새 세션을 만들지 못하고(`porchr new`, 세션 id 없는 `porchr ui`가 그 오류로 멈춘다), 권한 모드를 아직 정하지 않은 세션은 claude를 띄우지 않고, 다른 세션은 `[claude]` 기본값으로 claude를 띄운다 (모델·effort를 아직 정하지 않은 세션은 `--model`·`--effort` 없이 띄우고 정하지 않은 채로 둔다: 고친 뒤 다음에 띄울 때 설정 파일 값으로 정한다). `[canvas] keep`은 빠지고(안내 글의 캔버스 부분은 그대로), `[[pinned]]` 목록은 비고, `[core]`는 기본값으로 돌고, 원본은 지우지 않는다 (`logs/core.log`에만 적는다).
+- **코어** (맨 위, `[claude]`, `[grok]`, `[[defaults]]`, `[[pinned]]`, `[canvas]`, `[ui_tools]`, `[core]`, `[store]`, `[orchestration]`, `[flow]`): 모르는 키(오타, `[ui]` 밖에 쓴 porchr-ui 키), 모양이 틀린 값, `agent`가 없거나 `path`가 상대 경로인 `[[defaults]]` 항목, `name`이나 `agent`가 없는 `[[pinned]]` 항목이 있으면 코어는 파일을 읽지 못한다. 고칠 때까지 새 세션을 만들지 못하고(`porchr new`, 세션 id 없는 `porchr ui`가 그 오류로 멈춘다), 권한 모드를 아직 정하지 않은 세션은 claude를 띄우지 않고, 다른 세션은 `[claude]` 기본값으로 claude를 띄운다 (모델·effort를 아직 정하지 않은 세션은 `--model`·`--effort` 없이 띄우고 정하지 않은 채로 둔다: 고친 뒤 다음에 띄울 때 설정 파일 값으로 정한다). `[canvas] keep`은 빠지고(안내 글의 캔버스 부분은 그대로), `[[pinned]]` 목록은 비고, `[core]`는 기본값으로 돌고, 원본은 지우지 않는다 (`logs/core.log`에만 적는다).
 - **porchr-ui** (`[ui]`): `[ui]`에 모르는 키나 모양이 틀린 값이 있으면 porchr-ui는 `[ui]`를 읽지 못한다. 알리고 `[ui]` 전체를 기본값으로 돈다. 모르는 값(예: `notify = "loud"`)은 알리고 그 설정을 기본값으로 돈다 (`notify*` 키 셋은 한 설정으로 친다).
 - **`lang`**: `"en"`·`"ko"`가 아닌 값이면 영어로 돌고 알린다 (CLI는 출력하고, porchr-ui는 알림으로 보이고, 코어는 `logs/core.log`에 적는다).
 
@@ -89,9 +91,17 @@ porchr는 이 파일들을 읽기만 한다. 만들지도 고쳐 쓰지도 않�
 
 파일 맨 위, 어느 `[표]`보다도 앞에 둔다. TOML에서는 표 제목 뒤의 키가 그 표에 들기 때문이다. 설치 스크립트도 첫 표 앞의 `lang` 줄만 읽는다.
 
+### default_agent
+
+| 키 | 모양 | 기본값 | 하는 일 |
+|---|---|---|---|
+| `default_agent` | `"claude"`, `"grok"` | `"claude"` | 에이전트를 고르지 않고 연 새 세션의 에이전트 (`porchr new`, porchr-ui의 새 세션). 다른 에이전트로 열려면 `porchr new --agent`나 porchr-ui의 에이전트 고르기 창. sub는 그 main의 에이전트다 |
+
+`lang`처럼 파일 맨 위, 어느 `[표]`보다도 앞에 둔다.
+
 ### [claude]
 
-Claude Code 세션의 설정이다.
+Claude Code 세션의 설정이다. 다른 에이전트의 세션에는 쓰지 않는다.
 
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
@@ -104,6 +114,17 @@ Claude Code 세션의 설정이다.
 | `auto_continue_at_usage_limit` | bool | Claude Code 설정 `autoContinueAtUsageLimit`, 그것도 없으면 `true` | 턴이 구독 사용량 한도(5시간 등)로 끝나면 한도가 풀리길 기다렸다가 1분 뒤 Claude Code 터미널이 그때 보내는 글로 이어 간다 (`claude -p`는 스스로 하지 않는다). 잇달아 3번까지(글을 보내거나 한도가 아닌 까닭으로 턴이 끝나면 다시 센다), 24시간 넘게 남은 한도는 기다리지 않는다, 다른 글이 먼저 가거나 턴 멈추기(`porchr cancel`, porchr-ui 턴 멈추기 키)·프로세스 닫기·코어 다시 띄우기로 기다리기가 끝난다. 이 키가 없으면 Claude Code 자기 설정을 Claude Code가 읽는 대로 따른다: 프로젝트·local 설정 파일의 `false`면 끄고, 그 밖에는 관리 설정 > `--settings` > 사용자 설정 차례다. `auto_continue` 이벤트로 남는다 |
 
 뺀 이름과 넘긴 이름(값은 남기지 않는다)은 claude를 띄울 때마다 그 세션의 `agent_launch` 이벤트에 남는다 (`porchr events <세션>`). porchr가 claude 입력에 더하는 것 전부는 코어 안내서의 [porchr가 claude에 더하는 것](guide.ko.md#porchr가-claude에-더하는-것)에 있다. 코어가 세션 없이 잠깐 띄우는 claude(판·로그인·모델 목록 확인, [세션 없이 띄우는 claude](guide.ko.md#세션-없이-띄우는-claude))도 같은 규칙이다: `pass_env`로 API 키나 `CLAUDE_CONFIG_DIR`를 넘기면 그 로그인과 모델 목록을 본다 (그 실행은 코어 기록에만 남는다).
+
+### [grok]
+
+Grok 세션의 설정이다. `[claude]`와 같은 이름의 칸이고 뜻도 같다. 없는 칸은 `[claude]`의 값이 아니라 Grok 자기 설정(`~/.grok/config.toml`)을 따른다.
+
+| 키 | 모양 | 기본값 | 하는 일 |
+|---|---|---|---|
+| `default_permission_mode` | `"manual"`, `"auto"`, `"bypassPermissions"` | 없음 | 새 세션의 권한 모드. Grok에는 띄울 때 `--permission-mode`(`default`·`auto`·`bypassPermissions`)로 넘긴다. [Grok의 권한 모드](guide.ko.md#grok) 참고 |
+| `default_model` | 글 | 없음 | 새 세션의 모델 (`grok-4.7` …: 모델 목록의 이름) |
+| `default_effort` | `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"` | 없음 | 새 세션의 effort. 모델이 받지 않는 단계면 글을 보내지 않고 알린다 |
+| `pass_env` | 이름 목록 | `[]` | porchr가 빼는 환경 변수라도 grok에 넘길 이름. porchr는 grok의 환경에서 `XAI_*`, `GROK_*`(`GROK_HOME`은 넘긴다), `CLAUDECODE`, `CLAUDE_CODE_*`, `HERDR_*`, `ORCA_*`, `TMUX`, `TMUX_PANE`을 뺀다. 로그인한 계정 대신 API 키로 쓰려면 `["XAI_API_KEY"]` |
 
 ### [[defaults]]
 

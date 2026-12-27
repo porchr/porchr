@@ -535,6 +535,8 @@ impl Hub {
         });
         match found {
             Some((id, HandoffState::Awaiting)) => self.drop_handoff(&id, HandoffStatus::Withdrawn, None),
+            // 거절하며 쓴 말이 이 단계를 잇는다: 그 말로 연 턴이 끝난 뒤에 띄운다 (두 단계가 같은 폴더에서 같이 일하지 않게)
+            Some((_, HandoffState::Approved)) if s.with_inbox(|ib| ib.rejection().is_some()) => {}
             Some((_, HandoffState::Approved)) => self.start_next(s),
             _ => {}
         }

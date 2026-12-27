@@ -91,7 +91,8 @@ impl AgentSink for ProcessSink {
         // 아니다) 사용자: 알리지 않는 것보다 알리는 쪽
         let opener = target.turn_opener().unwrap_or((porchr_proto::TurnOpener::User, None));
         let hub = self.hub.upgrade();
-        if let Some(h) = hub.as_ref().filter(|_| target.stopped()) {
+        // 사용자가 멈췄거나 닫는 중인 턴이면 거절하며 쓴 말을 보내지 않는다 (닫는 동안 턴을 마저 끝내는 에이전트가 있다)
+        if let Some(h) = hub.as_ref().filter(|h| h.gave_up(&target)) {
             h.drop_rejection(&target);
         }
         // 턴 끝 앞: 부모의 글로 연 sub 턴이면 마지막 글을 부모 우편함에. 기다리는 쪽이 이 턴이 끝난 것을 볼 때는 이미 있다
@@ -226,9 +227,7 @@ impl AgentSink for ProcessSink {
             }
             return;
         }
-        // 사용자가 멈췄거나 닫은 턴이면 거절하며 쓴 말을 보내지 않는다 (코어가 끄느라 닫은 것은 다음 코어가 보낸다)
-        let closed = target.closing.load(std::sync::atomic::Ordering::SeqCst);
-        if let Some(h) = hub.as_ref().filter(|h| target.state().in_turn() && !h.is_stopping() && (closed || target.stopped())) {
+        if let Some(h) = hub.as_ref().filter(|h| target.state().in_turn() && h.gave_up(&target)) {
             h.drop_rejection(&target);
         }
         // 턴 도중에 끝났으면 그 턴의 끝도 부모에게 보고한다 (process_exited)

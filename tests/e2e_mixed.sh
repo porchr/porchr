@@ -189,6 +189,13 @@ pass "거절하며 쓴 말은 그 턴이 끝난 뒤 다음 글로"
 wait_state "$G" awaiting_permission || fail "묻는다 (멈추기)"
 "$BIN" deny "$G" --message "say 보내지 않을 말" > /dev/null; "$BIN" cancel "$G" > /dev/null; wait "$P"; sleep 0.3
 see "$G" 'assert "보내지 않을 말" in k("error")[-1]["message"] and "say 보내지 않을 말" not in users, (k("error"), users)' || fail "멈추면 보내지 않고 알린다"
+# 닫아도 같다: 닫는 동안 턴을 마저 끝내는 에이전트여도 그 말이 우편함에 남지 않는다
+"$BIN" prompt "$G" "stay" --wait > /dev/null 2>&1 & P=$!
+wait_state "$G" awaiting_permission || fail "묻는다 (닫기)"
+"$BIN" deny "$G" --message "say 닫아서 안 갈 말" > /dev/null; "$BIN" close "$G" > /dev/null; wait "$P" || true
+see "$G" 'assert "닫아서 안 갈 말" in k("error")[-1]["message"] and k("turn_ended")[-1]["stopReason"] == "end_turn", (k("error"), k("turn_ended")[-1])' || fail "닫으면 보내지 않고 알린다"
+[ ! -e "$TMP/state/sessions/$G/inbox.jsonl" ] || fail "우편함에 남았다: $(cat "$TMP/state/sessions/$G/inbox.jsonl")"
+ask "$G" "say 이어서" | grep -c "이어서" > /dev/null || fail "그다음 질문이 바로 간다"
 "$BIN" prompt "$G" "tool" --wait > /dev/null & P=$!
 wait_state "$G" awaiting_permission || fail "묻는다 (말 없이)"
 "$BIN" deny "$G" > /dev/null; wait "$P"; sleep 0.3

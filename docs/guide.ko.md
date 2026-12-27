@@ -205,7 +205,7 @@ porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 플러그�
   - Grok은 Claude Code의 설정 파일도 읽는다. `~/.claude/settings.json`이나 프로젝트의 `.claude`에 `defaultMode`가 `acceptEdits`나 `bypassPermissions`로 있으면 manual이어도 묻지 않고 파일을 고치고, `bypassPermissions`면 auto에서도 일부 도구(MCP)를 따지지 않고 쓴다. 막을 길이 없어서 그때 porchr는 글을 보내지 않고 알린다: 터미널의 grok에서 `/import-claude`를 하면 Grok이 그 설정을 읽지 않는다. 아니면 그것을 허용하는 모드를 고른다. `defaultMode`가 `auto`인 것은 porchr가 막는다 (`GROK_AUTO_PERMISSION_MODE=0`)
   - `/always-approve`·`/auto-review`(`/auto`)는 Grok에 보내지 않는다: 바뀐 모드를 Grok이 알려 주지 않아 화면이 틀리게 된다
 - **porchr가 grok에 더하는 것:** 인자 `--permission-mode`, porchr 도구 가운데 묻지 않는 것마다 `--allow 'MCPTool(porchr__<도구>)'`, `agent --no-leader stdio`, manual이면 위의 환경 변수. porchr MCP 서버와 안내 글은 claude에 주는 것과 같다. 모두 `agent_launch` 이벤트에 남는다 (`porchr events <세션>`)
-- **거절하며 쓴 말**은 그 턴이 끝난 뒤 다음 글로 간다: Grok은 거절에 글을 실어 받지 않는다. 기다리는 다른 글보다 먼저 가고, 대화에는 보낸 글로 한 번 보인다. 그 턴을 멈추면 보내지 않고, 대화에 그 말과 함께 알린다
+- **거절하며 쓴 말**은 그 턴이 끝난 뒤 다음 글로 간다: Grok은 거절에 글을 실어 받지 않는다. 기다리는 다른 글보다 먼저 가고, 대화에는 보낸 글로 한 번 보인다. 그 턴을 멈추거나 에이전트 프로세스를 닫으면 보내지 않고, 대화에 그 말과 함께 알린다
 - **못 하는 것:** fork, 되감기, 밖에서 만든 Grok 세션 이어받기, 구독 사용률
 
 아래 "porchr가 claude에 더하는 것"부터는 Claude Code 세션 이야기다.

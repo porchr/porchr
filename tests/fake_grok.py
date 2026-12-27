@@ -6,7 +6,8 @@
   say <글>   생각 한 조각과 글, 토큰 (그 턴의 몫)
   recall     이 대화에서 앞서 받은 질문들
   tool       셸 명령 하나 (묻는 모드면 허락을 묻는다. 거절하면 Grok처럼 턴이 cancelled로 끝난다)
-  stay       tool과 같은데 거절해도 턴을 1초 더 잇고 end_turn으로 끝낸다 (거절하면 턴을 끝내는 것은 에이전트마다 다르다)
+  stay       tool과 같은데 거절해도 턴을 1초 더 잇고 end_turn으로 끝낸다 (거절하면 턴을 끝내는 것은 에이전트마다 다르다). 그사이 표준 입력이
+             닫혀도 턴을 마저 끝내고 끝난다
   slow       멈출 때까지 글을 흘린다
   sub        하위 에이전트 하나: 그 글은 다른 sessionId로 온다
   news       모르는 자체 알림 하나
@@ -186,6 +187,7 @@ def turn(rid, blocks):
             note("ran", said)
             text("agent_message_chunk", "했다")
         elif word == "stay":
+            state["linger"] = True
             state["cancelled"].wait(1)
             text("agent_message_chunk", "하지 않았다")
         else:
@@ -248,7 +250,8 @@ def handle(m):
         send({"id": rid, "error": {"code": -32602, "message": "Invalid params", "data": f"unknown mode id: {p['modeId']}"}})
     elif method == "session/prompt":
         state["cancelled"].clear()
-        threading.Thread(target=turn, args=(rid, p["prompt"]), daemon=True).start()
+        state["turn"] = threading.Thread(target=turn, args=(rid, p["prompt"]), daemon=True)
+        state["turn"].start()
     elif method == "session/cancel":
         state["cancelled"].set()
     elif rid is not None:
@@ -259,3 +262,5 @@ note("start", {"argv": argv, "keys": keys})
 for line in sys.stdin:
     if line.strip():
         handle(json.loads(line))
+if state.get("linger"):
+    state["turn"].join(3)

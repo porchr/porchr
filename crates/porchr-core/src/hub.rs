@@ -958,9 +958,9 @@ impl Hub {
         Ok(self.prompt_locked(s, text, images, &bytes, by))
     }
 
-    /// 코어를 끄는 중이다
-    pub(crate) fn is_stopping(&self) -> bool {
-        self.stopping.load(std::sync::atomic::Ordering::SeqCst)
+    /// 사용자가 이 턴을 그만두게 했나: 멈췄거나, 프로세스를 닫는 중이다 (코어가 끄느라 닫는 것은 아니다: 남은 일은 다음 코어가 잇는다)
+    pub(crate) fn gave_up(&self, s: &Session) -> bool {
+        s.stopped() || (Self::leaving(s) && !self.stopping.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     /// 닫는 중이다: 프로세스가 끝나고 그 끝남 처리까지 되기 전
@@ -1854,6 +1854,13 @@ impl Hub {
             sent_after_turn: kept.is_some(),
         }));
         s.resume_if_no_pending();
+        // 말을 넣기 전에 그 턴이 이미 끝났으면(다른 클라이언트가 멈췄다) 턴 끝이 그 말을 보지 못했다
+        if kept.is_some() && !s.state().in_turn() {
+            match s.stopped() {
+                true => self.drop_rejection(s),
+                false => self.deliver_logged(s),
+            }
+        }
         Ok(request_id)
     }
 
@@ -1923,7 +1930,9 @@ impl Hub {
         if !s.state().in_turn() {
             return Err(Kind::NotInTurn { state: s.state().name().to_string() }.into());
         }
+        // 거절하며 쓴 말은 지금 뺀다: 턴 끝을 보기 전에 코어가 꺼져도 다음 코어가 보내지 않게
         s.note_stopped();
+        self.drop_rejection(s);
         // 멈추기를 보내기 전에 적는다 (턴 끝이 먼저 읽힐 수 있다). 사용자가 멈췄을 때만: porchr가 멈추는 것(세션 지우기)은 되감지 않는다
         s.note_cancel((allow_rewind && by.by == porchr_proto::store::InputBy::User).then(|| by.clone()));
         match s.with_process(|p| p.interrupt(by)) {

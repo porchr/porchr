@@ -78,6 +78,12 @@ pub trait Flavor: Send + Sync + 'static {
         false
     }
 
+    /// 고르는 이름은 아니지만 이 이름([`Loose::instead`])으로 돌면 아무것도 묻지 않나
+    fn asks_nothing(&self, mode: &str) -> bool {
+        let _ = mode;
+        false
+    }
+
     /// 도는 턴은 앞 권한 모드로 끝까지 도나 ([`AgentAdapter::permission_mode_after_turn`]). 연결도 턴이 도는 동안의 바꾸기를 거절한다: 코어가
     /// 턴이 없는 것을 본 뒤 질문이 먼저 갔을 수 있다
     fn mode_after_turn(&self) -> bool {
@@ -347,6 +353,10 @@ impl AgentAdapter for AcpAdapter {
 
     fn permission_mode_at_launch(&self, mode: Option<&str>) -> bool {
         self.flavor.permission_mode_at_launch(mode)
+    }
+
+    fn asks_nothing(&self, mode: &str) -> bool {
+        self.flavor.asks_nothing(mode) || self.bypass_permission_mode().is_some_and(|b| self.canonical_permission_mode(&b) == mode)
     }
 
     fn permission_mode_after_turn(&self) -> bool {

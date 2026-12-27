@@ -860,6 +860,15 @@ impl Hub {
                 let m = Self::rule_from(prev, adapter.as_ref(), m.clone(), || Ok(self.step_starter_choice(prev))).map_err(|e| anyhow::anyhow!(e.record_text().to_string()))?;
                 (Some(m.mode), Some(m.origin))
             }
+            // 모드를 정하지 않은 앞 단계에서 묻는 모드를 골랐으면 잇는다: 다음 단계가 CLI 자기 설정대로 더 느슨하게 뜨지 않게. 느슨하게 바꾼
+            // 것은 잇지 않는다
+            None if prev.permission_mode().0.is_none() => {
+                let now = prev.current_changed_permission_mode(|m| adapter.canonical_permission_mode(m));
+                match now.filter(|m| Self::choice_of(adapter.as_ref(), m) == Some(Choice::Manual)) {
+                    Some(m) => (Some(adapter.launch_permission_mode(&m)), Some(porchr_proto::ValueOrigin::Agent)),
+                    None => prev.permission_mode(),
+                }
+            }
             None => prev.permission_mode(),
         };
         let mut meta = SessionMeta {

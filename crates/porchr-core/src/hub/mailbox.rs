@@ -37,13 +37,11 @@ impl Hub {
         self.sessions.lock().unwrap().get(id).cloned()
     }
 
-    /// 우회(bypass) 모드 세션인가: porchr가 넘긴 모드나 에이전트가 알린 모드가 그 에이전트의 "bypass" 갈래 (처음 실행 창의 셋)
+    /// 묻지 않는(bypass) 세션인가: 지금 도는(떠 있지 않으면 뜰) 모드가 그렇다 ([`crate::adapter::AgentAdapter::asks_nothing`]). 정한 모드가
+    /// bypass여도 세션 안에서 묻는 모드로 바꿨으면 아니다
     pub(crate) fn is_bypass(&self, s: &Session) -> bool {
         let Ok(adapter) = self.adapter(&s.agent) else { return false };
-        let Some(bypass) = adapter.setup_choices().into_iter().find(|c| c.choice == "bypass").map(|c| c.mode) else { return false };
-        let given = s.permission_mode().0;
-        let reported = s.agent_snapshot().0.permission_mode;
-        given.as_deref() == Some(bypass.as_str()) || reported.as_deref() == Some(bypass.as_str())
+        s.permission_mode_now(|m| adapter.canonical_permission_mode(m)).is_some_and(|m| adapter.asks_nothing(&m))
     }
 
     /// `/clear`로 갈린 세션이면 그 뒤를 잇는 마지막 세션 (프로세스가 넘어간 곳). 끝 보고를 거기로 보낸다
@@ -742,6 +740,14 @@ mod tests {
         assert!(byp.settled());
         let r = hub.message_send(&byp, "우회끼리".into(), Some(&byp2), &user()).unwrap();
         assert_eq!(r.status, MessageStatus::Delivered, "보낸 세션도 우회 모드면 그대로 전한다");
+        // 정한 모드가 bypass여도 세션 안에서 묻는 모드로 바꿨으면 우회 세션이 아니다
+        let state = |mode: &str| porchr_proto::EventBody::SessionState(porchr_proto::SessionStatePatch { permission_mode: Some(mode.into()), ..Default::default() });
+        hub.prompt(&byp2, "하나".into(), &user()).unwrap();
+        ad.reply(&byp2.id, "하나 끝");
+        byp2.emit(state("manual"));
+        assert!(!hub.is_bypass(&byp2) && hub.is_bypass(&byp));
+        let byp3 = hub.create("claude", w, Some("bypassPermissions".into())).unwrap();
+        assert_eq!(hub.message_send(&byp3, "이제 묻는 쪽에서".into(), Some(&byp2), &user()).unwrap().status, MessageStatus::Held);
         // 턴이 끝나도 잡아 둔 요청은 닫히지 않는다
         ad.reply(&byp.id, "우회끼리 끝");
         assert_eq!(byp.info().waiting(), 1);

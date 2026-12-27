@@ -360,7 +360,7 @@ prevent_idle_sleep = false
 
 1. 세션 옵션: `porchr new --permission-mode <모드>`, 또는 porchr-ui가 만드는 세션에는 `porchr ui --permission-mode <모드>`
 2. 그 세션의 폴더·종류에 맞는 `[[defaults]]` 항목: `path`·`kind`가 다 맞는 것 > `kind`만 > `path`만 (깊은 폴더 먼저, 조건까지 같으면 뒤에 적은 것). [`[[defaults]]`](#defaults) 참고
-3. sub: main의 모드 (main이 지금 도는 모드, 계획 모드면 main에 정한 모드). 흐름의 다음 단계: 앞 단계에 정한 모드 (그 단계 안에서 바꾼 모드는 잇지 않는다)
+3. sub: main의 모드 (main이 지금 도는 모드, 계획 모드면 main에 정한 모드). 흐름의 다음 단계: 앞 단계에 정한 모드 (그 단계 안에서 바꾼 모드는 잇지 않는다. 모드를 정하지 않은 단계에서 고른 manual만 잇는다)
 4. `agent`만 적은 `[[defaults]]` 항목 (뒤에 적은 것이 이긴다)
 5. `[claude] default_permission_mode`
 6. 처음 실행 답: `manual`, `auto`, `bypass`(= `bypassPermissions`). `setup.json`에 둔다. porchr-ui 처음 실행 창(답도 설정 파일 값도 없으면 켤 때 뜬다), `porchr setup`(번호로 고르기, 또는 `porchr setup --permission-mode manual|auto|bypass`), porchr-nvim `<leader>ap`(normal 조작 `Ctrl+X p`)에서 고른다

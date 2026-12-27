@@ -71,6 +71,10 @@ impl Flavor for Antigravity {
         mode == Some(BYPASS)
     }
 
+    fn asks_nothing(&self, mode: &str) -> bool {
+        mode == "always-proceed"
+    }
+
     fn mode_after_turn(&self) -> bool {
         true
     }
@@ -262,6 +266,10 @@ mod tests {
         for fine in [r#"{"toolPermission":"proceed-in-sandbox"}"#, r#"{"toolPermission":"strict"}"#, r#"{"toolPermission":"request-review","agentMode":"auto"}"#, "{}", "", "{깨짐"] {
             assert!(hit(fine).is_empty(), "{fine}");
         }
+        // 그 값으로 도는 세션은 묻지 않는 세션이다: 다른 세션의 글을 붙잡는 문이 본다
+        let adapter = crate::AcpAdapter::new(Antigravity::from_env());
+        use porchr_core::adapter::AgentAdapter;
+        assert_eq!(["always-proceed", "bypassPermissions", "proceed-in-sandbox", "auto", "default"].map(|m| adapter.asks_nothing(m)), [true, true, false, false, false]);
         let asked = |s: &str| wants_mcp_asked(&parsed(s.as_bytes()));
         assert!(asked(r#"{"toolPermission":"strict"}"#) && asked(r#"{"permissions":{"ask":["command(rm)","mcp(porchr/*)"]}}"#));
         assert!(!asked(r#"{"permissions":{"ask":["command(rm)"],"deny":["mcp(x/*)"]}}"#) && !asked("{}"));

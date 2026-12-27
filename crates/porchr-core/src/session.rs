@@ -564,6 +564,7 @@ impl Session {
             tokens: g.meta.tokens.clone(),
             spec: self.agent_spec_of(&g, step),
             launch_permission_mode: self.launch_permission_mode_of(&g, step),
+            agent_permission_mode: g.meta.agent_permission_mode.clone().filter(|_| g.meta.started),
             turn: g.turn.clone(),
             background_task_count: background_task_count(&g),
             compactions: g.meta.compactions,
@@ -1360,13 +1361,20 @@ impl Session {
     }
 
     /// 이어가기로 다시 띄울 때 넘길, 세션 안에서 바꾼 모드 (Claude Code `--resume`이 대화 기록의 마지막 모드를 잇는 것과 같게).
-    /// 이어갈 대화가 있고(`started`), 세션에 정한 모드가 있고(정한 모드가 없는 세션은 [`Self::undecided_resume_mode`]),
-    /// CLI가 마지막으로 알린 모드가 그것과 다를 때만. `canonical`: 정한 모드를 CLI의 이름으로 (Claude `manual` → `default`).
+    /// 이어갈 대화가 있고(`started`), CLI가 마지막으로 알린 모드가 세션에 정한 모드와 다를 때만. 정한 모드가 없는 세션은 세션 안에서 바꾼 적이
+    /// 있으면(`agentPermissionChanged`) 마지막 모드. `canonical`: 정한 모드를 CLI의 이름으로 (Claude `manual` → `default`).
     /// 같은 대화를 이어 띄울 때 porchr 밖에서 바꾼 모드까지 보는 것은 [`Self::decided_resume_mode`]
     pub fn changed_permission_mode(&self, canonical: impl Fn(&str) -> String) -> Option<String> {
         let g = self.inner.lock().unwrap();
-        let (chosen, last) = (g.meta.permission_mode.as_deref()?, g.meta.agent_permission_mode.as_deref()?);
-        (g.meta.started && canonical(chosen) != last).then(|| last.to_string())
+        let last = g.meta.agent_permission_mode.as_deref()?;
+        let changed = g.meta.permission_mode.as_deref().map_or(g.meta.agent_permission_changed, |chosen| canonical(chosen) != last);
+        (g.meta.started && changed).then(|| last.to_string())
+    }
+
+    /// 지금 도는(떠 있지 않으면 이어 띄우면 뜰) 권한 모드, CLI의 이름: 세션 안에서 바꾼 모드 → 정한 모드 → CLI가 마지막으로 알린 모드. 모르면 없다
+    pub fn permission_mode_now(&self, canonical: impl Fn(&str) -> String) -> Option<String> {
+        let changed = self.current_changed_permission_mode(&canonical);
+        changed.or_else(|| self.permission_mode().0.map(|m| canonical(&m))).or_else(|| self.agent_permission_mode())
     }
 
     /// 정한 모드가 있는 세션을 같은 대화로 이어 띄울 때 정한 모드 대신 넘길 모드 (CLI의 이름). porchr 밖(터미널 등)에서 닫은 사이 바꾼 모드가

@@ -1230,7 +1230,8 @@ async fn cmd_ls(paths: &Paths) -> Result<()> {
     // 옛 코어는 폴더 차례를 모른다: 모두 이름순
     let folders = c.call_as::<_, FolderOrder>(method::FOLDER_ORDER, json!({})).await.map(|o| o.folders).unwrap_or_default();
     for i in tree_order(list, &folders) {
-        let mode = match i.permission_mode.as_deref() {
+        // 세션 안에서 바꿨으면 지금 모드 (옛 코어는 모른다)
+        let mode = match i.agent_permission_mode.as_deref().or(i.permission_mode.as_deref()) {
             Some(m) => text::mode_name(m).to_string(),
             // 세션 옵션이 없으면 claude를 처음 띄울 때 정한다
             None if !i.started => t!("cli.ls.mode_at_launch").into_owned(),
@@ -1317,6 +1318,9 @@ async fn cmd_spec(paths: &Paths, session: String, mut p: SpecSetParams, json_out
             out.insert("spec".into(), serde_json::to_value(i.spec.clone().unwrap_or_default())?);
             if let Some(m) = &i.permission_mode {
                 out.insert("permissionMode".into(), json!(m));
+            }
+            if let Some(m) = &i.agent_permission_mode {
+                out.insert("agentPermissionMode".into(), json!(m));
             }
             if let Some(m) = &i.launch_permission_mode {
                 out.insert("launchPermissionMode".into(), serde_json::to_value(m)?);
@@ -2025,6 +2029,7 @@ mod ls_tests {
             tokens: None,
             spec: None,
             launch_permission_mode: None,
+            agent_permission_mode: None,
             turn: None,
             background_task_count: 0,
             compactions: 0,

@@ -297,5 +297,33 @@ t = k("turn_ended"); assert len(t) == 2 and said() == "맡겼다스스로 한 �
 m = t[1]["tokens"]["models"][0]; assert (m["inputTokens"], m["cacheReadTokens"], m["outputTokens"], m["costUsd"]) == (200, 100, 30, 0.005), m' || fail "스스로 연 턴"
 pass "Grok이 스스로 연 턴의 끝과 토큰"
 
+# ── 모드를 고르지 않고 연 세션(설정도 처음 실행 답도 없다)에서 뒤에 고른 모드: 다시 띄워서 바꾸는 에이전트(Grok)와 도는 프로세스를 바꾸는 에이전트
+#    (Antigravity) 모두 sub도 다음 단계도 그것을 본다. 대화가 열리기 전에 실패한 세션에서 골라도 새로 띄울 때 넘긴다
+"$BIN" stop > /dev/null; mv "$TMP/state/setup.json" "$TMP/setup-keep.json"
+for AG in grok antigravity; do
+  [ "$AG" = grok ] && OUT="$FAKE_GROK_DIR/logged-out" || OUT="$FAKE_AGY_DIR/logged-out"
+  M="$(main "none-$AG" "$AG")"; ask "$M" "say 하나" > /dev/null; [ "$(meta "$M" permissionMode)" = None ] || fail "$AG: 모드를 고르지 않은 세션"
+  "$BIN" mode "$M" manual > /dev/null || fail "$AG: manual"
+  "$BIN" spec "$M" | grep -q "permission manual" || fail "$AG: porchr spec의 지금 모드: $("$BIN" spec "$M")"
+  S="$("$BIN" new --cwd "$SANDBOX/none-$AG" --parent "$M")"; "$BIN" prompt "$S" "tool" --wait > /dev/null & P=$!
+  wait_state "$S" awaiting_permission || fail "$AG: sub는 main에서 고른 manual로"; "$BIN" allow "$S" > /dev/null; wait "$P"
+  "$BIN" handoff "$M" "say 둘째" > /dev/null; wait_for '[ "$(flow_sessions | wc -w)" -eq 2 ]' || fail "$AG: 다음 단계"
+  N="$(flow_sessions | cut -d" " -f2)"; [ "$(meta "$N" permissionMode)" = manual ] || fail "$AG: 고른 manual을 다음 단계가 잇는다: $(meta "$N" permissionMode)"
+  M="$(main "none2-$AG" "$AG")"; ask "$M" "say 하나" > /dev/null; "$BIN" mode "$M" bypassPermissions > /dev/null
+  "$BIN" spec "$M" | grep -q "permission bypass" || fail "$AG: bypass로 도는데 다르게 보인다: $("$BIN" spec "$M")"
+  "$BIN" ls | grep "$M" | grep -q "권한모드=bypass" || fail "$AG: porchr ls: $("$BIN" ls | grep "$M")"
+  "$BIN" handoff "$M" "say 둘째" > /dev/null; wait_for '[ "$(flow_sessions | wc -w)" -eq 2 ]' || fail "$AG: 다음 단계"
+  N="$(flow_sessions | cut -d" " -f2)"; [ "$(meta "$N" permissionMode)" = None ] || fail "$AG: 단계 안에서 고른 bypass를 이었다: $(meta "$N" permissionMode)"
+  # 대화가 열리기 전에 실패했다
+  touch "$OUT"; M="$(main "fail-$AG" "$AG")"; ask "$M" "say 하나" > /dev/null 2>&1 || true
+  "$BIN" mode "$M" manual > /dev/null || fail "$AG: 실패한 세션의 모드"; rm "$OUT"
+  "$BIN" prompt "$M" "tool" --wait > /dev/null & P=$!
+  wait_state "$M" awaiting_permission || fail "$AG: 실패한 세션에서 고른 manual로 새로 띄운다"; "$BIN" allow "$M" > /dev/null; wait "$P"
+  # 떠 있지 않아도 차례로 한 칸씩
+  "$BIN" close "$M" > /dev/null; A="$("$BIN" mode "$M")"; C="$("$BIN" mode "$M")"; [ "$A" != "$C" ] || fail "$AG: 떠 있지 않은 세션의 차례가 멈췄다: $A $C"
+done
+"$BIN" stop > /dev/null; mv "$TMP/setup-keep.json" "$TMP/state/setup.json"
+pass "모드를 고르지 않고 연 세션에서 뒤에 고른 모드"
+
 E2E_PASSED=1
 echo "모두 통과"

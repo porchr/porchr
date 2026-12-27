@@ -539,7 +539,7 @@ fn spec_marks(spec: &porchr_proto::AgentSpec) -> String {
 /// 코어가 알리면 그 모드와 정한 곳), 표시
 pub fn spec_show(i: &porchr_proto::SessionInfo) -> String {
     let spec = i.spec.clone().unwrap_or_default();
-    let mode = match (i.permission_mode.as_deref(), &i.launch_permission_mode) {
+    let mode = match (i.agent_permission_mode.as_deref().or(i.permission_mode.as_deref()), &i.launch_permission_mode) {
         (Some(m), _) => mode_name(m).to_string(),
         (None, Some(l)) if !i.started => t!("text.spec.mode_launch", mode = mode_name(&l.mode), origin = origin_name(l.origin)).into_owned(),
         (None, None) if !i.started => t!("text.spec.mode_at_launch").into_owned(),

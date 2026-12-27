@@ -79,6 +79,12 @@ pub trait AgentAdapter: Send + Sync {
         self.setup_choices().into_iter().find(|c| c.choice == "bypass").map(|c| c.mode)
     }
 
+    /// 이 모드(CLI의 이름)로 돌면 아무것도 묻지 않나. 기본은 [`Self::bypass_permission_mode`]뿐이다. 고르는 이름은 아니지만 사용자의 그 CLI 설정이
+    /// 그렇게 돌리는 것도 (Antigravity `always-proceed`)
+    fn asks_nothing(&self, mode: &str) -> bool {
+        self.bypass_permission_mode().is_some_and(|b| self.canonical_permission_mode(&b) == mode)
+    }
+
     /// 그 CLI 터미널에서 권한 모드를 바꾸는 키(Claude Code Shift+Tab)의 차례. 비면 차례가 없다:
     /// `session.permission_mode.set`에 모드를 줘야 한다
     fn permission_mode_cycle(&self) -> &'static [&'static str] {

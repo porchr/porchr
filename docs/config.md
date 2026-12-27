@@ -360,7 +360,7 @@ The first one found wins:
 
 1. Session option: `porchr new --permission-mode <mode>`, or `porchr ui --permission-mode <mode>` for the sessions that porchr-ui creates
 2. `[[defaults]]` entries for the session's folder and kind: `path` and `kind` both match > only `kind` > only `path` (the deeper folder first; of the same conditions, the one written later). See [`[[defaults]]`](#defaults)
-3. A sub: its main's mode (the mode the main runs in now; in plan mode, the mode set for the main). A flow's next step: the mode set for the previous step (a mode changed inside that step doesn't carry over)
+3. A sub: its main's mode (the mode the main runs in now; in plan mode, the mode set for the main). A flow's next step: the mode set for the previous step (a mode changed inside that step doesn't carry over, except manual picked in a step that had no mode set)
 4. `[[defaults]]` entries with only `agent` (the one written later wins)
 5. `[claude] default_permission_mode`
 6. First-run answer: `manual`, `auto`, or `bypass` (= `bypassPermissions`), kept in `setup.json`. It is chosen in porchr-ui's first-run window (it opens at start when there is neither an answer nor a config value), with `porchr setup` (a numbered choice, or `porchr setup --permission-mode manual|auto|bypass`), or with porchr-nvim `<leader>ap` (the normal controls `Ctrl+X p`)

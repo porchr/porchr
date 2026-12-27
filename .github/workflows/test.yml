@@ -2,6 +2,7 @@
 #
 # - e2e(tests/e2e_fake.sh)와 porchr-ui 화면 시험은 부르지 않는다: 합치기 전에 손으로 돌린다
 # - 실제 claude는 부르지 않는다
+# - 통과해야 main에 합칠 수 있다 (저장소 ruleset `main`의 필수 확인 `unit tests`). 아래 job 이름을 바꾸면 ruleset도 같이 바꾼다
 # - clippy는 보이기만 한다 (경고나 새 lint로 막지 않는다)
 name: test
 

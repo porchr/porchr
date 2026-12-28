@@ -2,7 +2,7 @@ English · [한국어](README.ko.md)
 
 # porchr
 
-Run coding-agent CLIs apart from their UI. porchr starts the agent CLI you already use (Claude Code, Grok or Antigravity) in its headless data mode, keeps every session in a core daemon, and lets any UI connect to it. Close the UI and the agent keeps working; open it again and continue where you were.
+Run coding-agent CLIs apart from their UI. porchr starts the agent CLI you already use (Claude Code, Grok, Antigravity or Codex) in its headless data mode, keeps every session in a core daemon, and lets any UI connect to it. Close the UI and the agent keeps working; open it again and continue where you were.
 
 ![porchr-ui: one session sends a message to another, then window splits and tabs](docs/demo.gif)
 
@@ -26,8 +26,9 @@ One of these agent CLIs, installed and logged in. porchr doesn't install them; i
 | [Claude Code](https://code.claude.com/docs) (`claude`), the default | `porchr login` | 2.1.355 |
 | [Grok](https://x.ai/cli) (`grok`) | `porchr login --agent grok` | 1.0.116 |
 | [Antigravity CLI](https://antigravity.google/docs/cli/) (`agy`) | `porchr login --agent antigravity` | 1.6.4 |
+| [Codex CLI](https://github.com/openai/codex) (`codex`), a trial | `porchr login --agent codex` | 0.180.0, not with a real account |
 
-Permission modes and what porchr can do differ by agent: see [Grok](docs/guide.md#grok) and [Antigravity](docs/guide.md#antigravity) in the guide. Both need porchr 0.2.0 or later.
+Permission modes and what porchr can do differ by agent: see [Grok](docs/guide.md#grok), [Antigravity](docs/guide.md#antigravity) and [Codex](docs/guide.md#codex) in the guide. Grok and Antigravity need porchr 0.2.0 or later, Codex a version later than 0.2.0.
 
 ## Install
 
@@ -97,7 +98,7 @@ All keys: [docs/config.md](docs/config.md). Keys and options of porchr-ui go in 
 
 ## More
 
-- [Full guide](docs/guide.md): what the core does, what porchr adds to claude's input and touches in its output, sessions, subs, flows, canvases, Grok and Antigravity
+- [Full guide](docs/guide.md): what the core does, what porchr adds to claude's input and touches in its output, sessions, subs, flows, canvases, Grok, Antigravity and Codex
 - [Configuration](docs/config.md) · [Troubleshooting](docs/troubleshooting.md) · [Session states](docs/session-states.md)
 - Development: [README.dev.md](README.dev.md) (in Korean), [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md)
 

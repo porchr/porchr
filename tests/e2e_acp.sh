@@ -31,7 +31,8 @@ cleanup() { "$BIN" stop >/dev/null 2>&1 || true; test_tmp_done "$TMP" "${E2E_PAS
 trap cleanup EXIT
 
 new() { "$BIN" new --cwd "$SANDBOX" --agent acp-test "$@"; }
-ask() { "$BIN" prompt "$1" "$2" --wait; }
+# 되비춘 질문 줄은 뺀다: 답을 찾는 grep이 질문에 걸린다
+ask() { "$BIN" prompt "$1" "$2" --wait | sed '/^> /d'; }
 # 세션의 이벤트를 파이썬으로 본다: 이벤트 목록 E, 종류로 고르기 k(…), 이어 붙인 글 said(…)
 see() {
   "$BIN" events "$1" > "$TMP/see.jsonl"

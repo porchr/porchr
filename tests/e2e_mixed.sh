@@ -30,7 +30,8 @@ fail() {
 cleanup() { "$BIN" stop >/dev/null 2>&1 || true; test_tmp_done "$TMP" "${E2E_PASSED:-}"; }
 trap cleanup EXIT
 
-ask() { "$BIN" prompt "$1" "$2" --wait; }
+# 되비춘 질문 줄은 뺀다: 답을 찾는 grep이 질문에 걸린다
+ask() { "$BIN" prompt "$1" "$2" --wait | sed '/^> /d'; }
 see() {
   "$BIN" events "$1" > "$TMP/see.jsonl"
   python3 -I - "$TMP/see.jsonl" "$2" <<'PY'

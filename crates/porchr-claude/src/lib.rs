@@ -366,6 +366,10 @@ impl AgentAdapter for ClaudeAdapter {
         true
     }
 
+    fn can_adopt(&self) -> bool {
+        true
+    }
+
     /// Claude Code 세션 id는 uuid다 (`--resume`도 uuid면 id, 아니면 이름으로 본다)
     fn is_agent_session_id(&self, key: &str) -> bool {
         history::is_uuid(key)

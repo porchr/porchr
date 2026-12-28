@@ -145,6 +145,8 @@ pub enum Kind {
     // ── 검색·이어받기·fork
     EmptyQuery,
     SearchFailed { error: String },
+    /// 그 CLI의 기록을 읽는 길이 없다 (`agent`: 보이는 이름)
+    AdoptUnsupported { agent: String },
     AdoptNotFound { key: String },
     AdoptAmbiguous { key: String, list: String },
     AdoptUnreadable { key: String, why: String },
@@ -277,6 +279,7 @@ impl Kind {
             SpecRefused { unsupported: false, .. } => (code::AGENT_REFUSED, "spec_refused"),
             AgentNoAnswer { .. } => (code::AGENT_NO_ANSWER, "agent_no_answer"),
             AgentUnsupported { .. } => (code::AGENT_UNSUPPORTED, "agent_unsupported"),
+            AdoptUnsupported { .. } => (code::AGENT_UNSUPPORTED, "adopt_unsupported"),
             ModeNoCycle { .. } => (code::AGENT_UNSUPPORTED, "mode_no_cycle"),
             ModeRefused { .. } => (code::AGENT_REFUSED, "mode_refused"),
             ModeNeedsIdle { .. } => (code::SESSION_BUSY, "mode_needs_idle"),
@@ -463,6 +466,7 @@ impl Fault {
             SearchFailed { error } => t!("hub.search_failed", locale = l, error = error),
             AdoptNotFound { key } => t!("hub.adopt_not_found", locale = l, key = key),
             AdoptAmbiguous { key, list } => t!("hub.adopt_ambiguous", locale = l, key = key, list = list),
+            AdoptUnsupported { agent } => t!("hub.adopt_unsupported", locale = l, agent = agent),
             AdoptUnreadable { key, why } => t!("hub.adopt_unreadable", locale = l, key = key, why = why),
             AdoptDeleting { id, session } => t!("hub.adopt_deleting", locale = l, id = id, session = session),
             AdoptLeaving { id, session } => t!("hub.adopt_leaving", locale = l, id = id, session = session),

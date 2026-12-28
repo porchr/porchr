@@ -237,7 +237,12 @@ wait_for 'grep -q "codex 확인: 판 0.180.0, 로그인 false" "$TMP/state/logs/
 got 'assert r("login") == [{"argv": ["login", "--device-auth"], "keys": ["CODEX_HOME"]}], r("login")' || fail "넘긴 것"
 ask "$N" "say 둘" | grep -c "둘" > /dev/null || fail "로그인한 뒤 같은 세션"
 grep -rq "someone@example.com\|비밀 회사\|fake-host\|비밀값" "$TMP/state" && fail "계정이나 기기 이름, 사용자의 비밀 값을 남겼다"
-pass "한도, 이름, 확인과 로그인"
+# 터미널에서 연 대화는 이어받지 못한다: id와 폴더를 주면 된다고 하지 않는다
+for what in "agent-sessions --agent codex" "new --agent codex --agent-session 01a2ba50-ddc6-7650-868c-c7759a7dd7c3 --cwd $SANDBOX"; do
+  "$BIN" $what > "$TMP/adopt.txt" 2>&1 && fail "이어받기는 거절한다: $what"
+  grep -q "Codex의 대화는 이어받지 못한다" "$TMP/adopt.txt" || fail "이어받지 못하는 까닭: $(cat "$TMP/adopt.txt")"
+done
+pass "한도, 이름, 확인과 로그인, 이어받기는 거절"
 
 # ── 설정, 처음 실행 답, sub. auto에는 사용자의 [sandbox_workspace_write]가 그대로 든다
 "$BIN" stop > /dev/null

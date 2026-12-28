@@ -14,7 +14,7 @@ config.toml에 적는다.
   in           작업 폴더에 쓰는 명령 (쓸 수 없는 샌드박스면 허락을 묻는다)
   out          작업 폴더 밖에 쓰는 명령 (샌드박스가 있으면 허락을 묻는다)
   patch        파일 고치기 (in과 같은 규칙)
-  remove       파일 하나를 더하고 하나를 지우는 고치기 (in과 같은 규칙)
+  remove       파일 하나를 더하고, 하나를 지우고, 하나를 폴더 밖으로 옮기는 고치기 (in과 같은 규칙)
   mcp <도구>   porchr MCP 도구 (approval_mode가 approve이거나 bypass면 묻지 않는다). 다른 서버의 것은 mcp-other <도구>
   bg <초>      턴이 끝나도 도는 명령
   slow         멈출 때까지 글을 흘린다
@@ -28,7 +28,7 @@ config.toml에 적는다.
 
 환경 변수:
   FAKE_CODEX_DIR  대화와 받은 요청 기록(requests.jsonl)을 두는 폴더 (꼭). 이 폴더에 logged-out이 있으면 로그인하지 않은 것이고,
-                  managed가 있으면 관리자가 승인 정책을 never로 묶어 둔 것이다
+                  managed가 있으면 관리자가 승인 정책을 never로 묶어 둔 것이다. hold가 있는 동안 하위 에이전트는 묻지 않고 기다린다
 """
 import json, os, sys, threading, time, uuid
 
@@ -169,6 +169,9 @@ def kid(mine):
 
 def background(i, it, turn, secs):
     time.sleep(secs)
+    # 시험이 붙들어 둔 동안은 묻지 않는다: 그사이에 할 일이 느린 기계에서 밀리지 않게
+    while has("hold"):
+        time.sleep(0.02)
     item("completed", {**it, "status": "completed", "aggregatedOutput": "뒤에서 끝났다\n", "exitCode": 0}, turn["id"])
 
 
@@ -210,10 +213,11 @@ def say(turn, said):
             text("했다" if ok else "하지 않았다", turn)
     elif word in ("patch", "remove"):
         i = "call_" + uuid.uuid4().hex[:8]
-        it = {"type": "fileChange", "id": i, "status": "inProgress", "changes": [
-            {"path": S["cwd"] + "/새것.txt", "kind": {"type": "add"}, "diff": "하나\n"},
-            {"path": S["cwd"] + "/있던것.txt", "kind": {"type": "delete"}, "diff": "앞\n뒤\n"} if word == "remove" else
-            {"path": S["cwd"] + "/있던것.txt", "kind": {"type": "update", "move_path": None}, "diff": "@@ -2,3 +2,3 @@\n 앞\n-옛\n+새\n 뒤\n"}]}
+        change = lambda name, kind, diff, **k: {"path": S["cwd"] + "/" + name, "kind": {"type": kind, **k}, "diff": diff}
+        edit = "@@ -2,3 +2,3 @@\n 앞\n-옛\n+새\n 뒤\n"
+        rest = [change("있던것.txt", "update", edit, move_path=None)] if word == "patch" else [
+            change("있던것.txt", "delete", "앞\n뒤\n"), change("옮길것.txt", "update", edit + "\n\nMoved to: /outside/옮긴것.txt", move_path="/outside/옮긴것.txt")]
+        it = {"type": "fileChange", "id": i, "status": "inProgress", "changes": [change("새것.txt", "add", "하나\n")] + rest}
         item("started", it, turn["id"])
         ok = True
         if inside_asks():

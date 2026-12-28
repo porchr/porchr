@@ -597,11 +597,12 @@ impl Conn {
     fn question(&self, method: &str, request_id: String, p: &Value) -> Option<(AskKind, Asked)> {
         let item = p["itemId"].as_str().unwrap_or(&request_id).to_string();
         let reason = &p["reason"];
-        let ask = |kind: AskKind, call: ToolCallUpdate, session: bool| {
+        // `again`: "다시 묻지 않기"가 무엇에 통하는지의 글. 내놓지 않으면 없다
+        let ask = |kind: AskKind, call: ToolCallUpdate, again: Option<std::borrow::Cow<str>>| {
             let option = |id: &str, name: String, kind| PermissionOption { option_id: id.into(), name, kind };
             let mut options = vec![option("allow", t!("codex.option_allow").into_owned(), PermissionOptionKind::AllowOnce)];
-            if session {
-                options.push(option("allow_session", t!("codex.option_allow_session").into_owned(), PermissionOptionKind::AllowAlways));
+            if let Some(what) = again {
+                options.push(option("allow_session", t!("codex.option_allow_session", what = what).into_owned(), PermissionOptionKind::AllowAlways));
             }
             options.push(option("reject", t!("codex.option_reject").into_owned(), PermissionOptionKind::RejectOnce));
             Some((kind, Asked::Permission(Box::new(PermissionRequest { request_id: request_id.clone(), tool_call: call, options, meta: None }))))
@@ -617,7 +618,7 @@ impl Conn {
                 let mut input = json!({"command": command, "cwd": p["cwd"], "reason": reason, "network": network});
                 input.as_object_mut()?.retain(|_, v| !v.is_null());
                 let call = ToolCallUpdate { title: Some(title), kind: Some(porchr_proto::ToolKind::Execute), raw_input: Some(input), content: Some(items::note(reason)), ..update(item) };
-                ask(AskKind::Approval, call, true)
+                ask(AskKind::Approval, call, Some(if network["host"].is_string() { t!("codex.again_host") } else { t!("codex.again_command") }))
             }
             "item/fileChange/requestApproval" => {
                 // 고칠 내용은 이 요청에 없다: 바로 앞에 알린 항목에 있다
@@ -627,7 +628,7 @@ impl Conn {
                 let input = json!({"reason": reason, "grantRoot": p["grantRoot"]});
                 call.raw_input = (!reason.is_null() || !p["grantRoot"].is_null()).then_some(input);
                 call.content.get_or_insert_default().extend(items::note(reason));
-                ask(AskKind::Approval, call, true)
+                ask(AskKind::Approval, call, Some(t!("codex.again_files")))
             }
             "item/permissions/requestApproval" => {
                 let call = ToolCallUpdate {
@@ -635,7 +636,7 @@ impl Conn {
                     raw_input: Some(json!({"permissions": p["permissions"], "cwd": p["cwd"]})),
                     ..update(item)
                 };
-                ask(AskKind::Permissions(p["permissions"].clone()), call, true)
+                ask(AskKind::Permissions(p["permissions"].clone()), call, Some(t!("codex.again_permissions")))
             }
             "mcpServer/elicitation/request" if p["_meta"]["codex_approval_kind"] == "mcp_tool_call" => {
                 let (server, tool) = (p["serverName"].as_str()?, p["_meta"]["tool_name"].as_str()?);
@@ -651,7 +652,7 @@ impl Conn {
                     ..update(call)
                 };
                 let session = p["_meta"]["persist"].as_array().is_some_and(|a| a.iter().any(|x| x == "session"));
-                ask(AskKind::McpTool, call, session)
+                ask(AskKind::McpTool, call, session.then(|| t!("codex.again_tool")))
             }
             "mcpServer/elicitation/request" => Some((AskKind::Form, Asked::Form(items::form(request_id, p)?.into()))),
             "item/tool/requestUserInput" => {

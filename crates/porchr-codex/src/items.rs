@@ -52,7 +52,10 @@ pub fn tool(item: &Value, done: bool) -> Option<ToolCall> {
         }
         "fileChange" => {
             let changes = item["changes"].as_array()?;
-            t.title = changes.iter().filter_map(|c| c["path"].as_str()).collect::<Vec<_>>().join(", ");
+            // 옮기는 것을 앞에: 옮길 곳이 긴 목록 뒤로 밀리지 않게
+            let (moved, stay): (Vec<_>, Vec<_>) = changes.iter().filter_map(|c| Some((c["path"].as_str()?, c["kind"]["move_path"].as_str()))).partition(|(_, to)| to.is_some());
+            let names = moved.into_iter().chain(stay).map(|(path, to)| to.map_or(path.to_string(), |to| format!("{path} → {to}")));
+            t.title = names.collect::<Vec<_>>().join(", ");
             t.kind = Some(ToolKind::Edit);
             for c in changes {
                 let (parts, line) = diffs(c);
@@ -241,10 +244,7 @@ fn diffs(change: &Value) -> (Vec<ToolCallContent>, Option<u64>) {
             _ => hunk = false,
         }
     }
-    let mut parts: Vec<ToolCallContent> = out.into_iter().map(|(old, new)| ToolCallContent::Diff(Diff { path: path.clone(), old_text: Some(old), new_text: new })).collect();
-    if let Some(to) = change["kind"]["move_path"].as_str() {
-        parts.push(said(format!("{path} → {to}")));
-    }
+    let parts = out.into_iter().map(|(old, new)| ToolCallContent::Diff(Diff { path: path.clone(), old_text: Some(old), new_text: new })).collect();
     (parts, first)
 }
 
@@ -426,7 +426,7 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert_eq!((d(0), d(1), line), (("줄2\n줄3\n줄4\n".into(), "줄2\n바뀐3\n줄4\n".into()), ("줄17\n줄18\n줄19\n".into(), "줄17\n바뀐18\n더한\n줄19\n".into()), Some(2)));
-        assert_eq!(parts[2], said("/w/f.txt → /w/g.txt"));
+        assert_eq!(parts.len(), 2);
         let one = |kind: &str| diffs(&json!({"path": "p", "kind": {"type": kind}, "diff": "하나\n"})).0.remove(0);
         assert_eq!(one("add"), ToolCallContent::Diff(Diff { path: "p".into(), old_text: None, new_text: "하나\n".into() }));
         assert_eq!(one("delete"), ToolCallContent::Diff(Diff { path: "p".into(), old_text: Some("하나\n".into()), new_text: String::new() }));
@@ -439,6 +439,9 @@ mod tests {
         let mixed = of(json!([file("/w/a", "add"), file("/w/b", "delete"), file("/w/c", "delete")]));
         assert_eq!(porchr_proto::deleted_files(update_of(mixed).meta.as_ref()), ["/w/b", "/w/c"]);
         assert_eq!(of(json!([file("/w/a", "add")])).meta, None);
+        // 옮길 곳은 제목에, 옮기는 것부터
+        let moved = json!({"path": "/w/b", "kind": {"type": "update", "move_path": "/out/b"}, "diff": "@@ -1 +1 @@\n-x\n+y\n"});
+        assert_eq!(of(json!([file("/w/a", "add"), moved])).title, "/w/b → /out/b, /w/a");
     }
 
     #[test]

@@ -175,10 +175,11 @@ wait_for '"$BIN" events "$S" | grep -c "뒤에서 끝났다" > /dev/null' || fai
 wait_state "$S" idle || fail "쉬는 세션으로 돌아온다"
 see "$S" 'b = [x["backgroundTasks"] for x in k("session_state") if "backgroundTasks" in x]; assert b[-1] == [], b; t = [x for x in k("tool_call_update") if "뒤에서 끝났다" in json.dumps(x, ensure_ascii=False)][-1]; assert t["status"] == "completed", t' || fail "끝난 명령"
 # 하위 에이전트: 부모의 턴이 끝난 뒤에 묻는다. 답할 수 있고, 한 일은 그것을 띄운 도구 호출 안에 보인다
-"$BIN" prompt "$S" "agent" --wait > /dev/null || fail "맡기는 턴"
+touch "$FAKE_CODEX_DIR/hold"; "$BIN" prompt "$S" "agent" --wait > /dev/null || fail "맡기는 턴"
 see "$S" 'b = [x["backgroundTasks"] for x in k("session_state") if "backgroundTasks" in x]; assert [t["taskType"] for t in b[-1]] == ["subagent"], b' || fail "도는 하위 에이전트"
 "$BIN" mode "$S" auto > "$TMP/kid.txt" 2>&1 && fail "하위 에이전트가 도는 동안은 바꾸지 않는다"
 grep -q "뒤에서 도는 일 1개" "$TMP/kid.txt" || fail "까닭: $(cat "$TMP/kid.txt")"
+rm "$FAKE_CODEX_DIR/hold"
 wait_state "$S" awaiting_permission || fail "하위 에이전트가 묻는다"
 "$BIN" allow "$S" > /dev/null; wait_for '"$BIN" events "$S" | grep -c "말: 했다" > /dev/null' || fail "하위 에이전트의 글"
 wait_state "$S" idle || fail "쉬는 세션으로"

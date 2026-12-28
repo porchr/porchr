@@ -51,13 +51,14 @@ pub fn tool(item: &Value, done: bool) -> Option<ToolCall> {
             t.raw_output = item["exitCode"].as_i64().map(|c| json!({"exitCode": c, "durationMs": item["durationMs"]}));
         }
         "fileChange" => {
-            let changes = item["changes"].as_array()?;
-            // 옮기는 것을 앞에: 옮길 곳이 긴 목록 뒤로 밀리지 않게
-            let (moved, stay): (Vec<_>, Vec<_>) = changes.iter().filter_map(|c| Some((c["path"].as_str()?, c["kind"]["move_path"].as_str()))).partition(|(_, to)| to.is_some());
-            let names = moved.into_iter().chain(stay).map(|(path, to)| to.map_or(path.to_string(), |to| format!("{path} → {to}")));
-            t.title = names.collect::<Vec<_>>().join(", ");
+            // 옮기는 것부터 (제목도 내용도 같은 차례로): 옮길 곳이 긴 목록 뒤로 밀리지 않게
+            let to = |c: &Value| c["kind"]["move_path"].as_str().map(String::from);
+            let mut changes: Vec<&Value> = item["changes"].as_array()?.iter().collect();
+            changes.sort_by_key(|c| to(c).is_none());
+            let name = |c: &&Value| c["path"].as_str().map(|path| to(c).map_or(path.to_string(), |to| format!("{path} → {to}")));
+            t.title = changes.iter().filter_map(name).collect::<Vec<_>>().join(", ");
             t.kind = Some(ToolKind::Edit);
-            for c in changes {
+            for c in &changes {
                 let (parts, line) = diffs(c);
                 t.content.extend(parts);
                 t.locations.extend(c["path"].as_str().map(|p| ToolCallLocation { path: p.into(), line }));
@@ -441,7 +442,10 @@ mod tests {
         assert_eq!(of(json!([file("/w/a", "add")])).meta, None);
         // 옮길 곳은 제목에, 옮기는 것부터
         let moved = json!({"path": "/w/b", "kind": {"type": "update", "move_path": "/out/b"}, "diff": "@@ -1 +1 @@\n-x\n+y\n"});
-        assert_eq!(of(json!([file("/w/a", "add"), moved])).title, "/w/b → /out/b, /w/a");
+        let t = of(json!([file("/w/a", "add"), moved]));
+        assert_eq!(t.title, "/w/b → /out/b, /w/a");
+        let paths: Vec<&str> = t.content.iter().filter_map(|c| if let ToolCallContent::Diff(d) = c { Some(d.path.as_str()) } else { None }).collect();
+        assert_eq!(paths, ["/w/b", "/w/a"], "내용도 제목과 같은 차례: 첫 내용이 첫 파일의 것이다");
     }
 
     #[test]

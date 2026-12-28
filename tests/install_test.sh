@@ -22,6 +22,9 @@ DIST="$TMP/dist"
 CODE_SRC="${PORCHR_CODE_DIR:-$BUNDLE/porchr-code}"
 UI_SRC="${PORCHR_UI_DIR:-$BUNDLE/porchr-ui}"
 PORCHR_CODE_DIR="$CODE_SRC" PORCHR_UI_DIR="$UI_SRC" bash "$ROOT/install/package.sh" --out "$DIST" --prebuilt > "$TMP/package.log"
+# 같은 것을 시험한 Codex CLI의 판이 적힌 릴리스 목록으로도 (아래 "codex만 있으면"이 쓴다)
+awk '/^\[\[release\]\]/{n++} !(n==1 && /^codex = /); /^\[\[release\]\]/ && n==1{print "codex = \"0.180.0\""}' "$ROOT/install/releases.toml" > "$TMP/list-codex.toml"
+PORCHR_RELEASE_LIST="$TMP/list-codex.toml" PORCHR_CODE_DIR="$CODE_SRC" PORCHR_UI_DIR="$UI_SRC" bash "$ROOT/install/package.sh" --out "$TMP/dist-codex-0.180.0" --prebuilt > "$TMP/package-codex.log"
 PV="$(sed -n 's/^porchr = "\(.*\)"/\1/p' "$DIST/release.toml")"
 UV="$(sed -n 's/^porchr_ui = "\(.*\)"/\1/p' "$DIST/release.toml")"
 CV="$(sed -n 's/^porchr_code = "\(.*\)"/\1/p' "$DIST/release.toml")"
@@ -216,8 +219,6 @@ out_has "porchr uses an installed Claude Code" && ! out_has "default_agent" && !
 # Codex도 같다: 그것을 아는 판에서만 알린다
 rm "$TMP/otherbin/grok" "$TMP/otherbin/agy"; printf '#!/bin/sh\necho fake\n' > "$TMP/otherbin/codex"; chmod +x "$TMP/otherbin/codex"
 cp -R "$DIST" "$TMP/dist-codex-"; sed -i '' 's/^codex = .*/codex = ""/' "$TMP/dist-codex-/release.toml"
-awk '/^\[\[release\]\]/{n++} !(n==1 && /^codex = /); /^\[\[release\]\]/ && n==1{print "codex = \"0.180.0\""}' "$ROOT/install/releases.toml" > "$TMP/list-codex.toml"
-PORCHR_RELEASE_LIST="$TMP/list-codex.toml" PORCHR_CODE_DIR="$CODE_SRC" PORCHR_UI_DIR="$UI_SRC" bash "$ROOT/install/package.sh" --out "$TMP/dist-codex-0.180.0" --prebuilt > "$TMP/package-codex.log" 2>&1 || fail "릴리스 목록에 codex가 있는 판: $(tail -3 "$TMP/package-codex.log")"
 grep -qx 'codex = "0.180.0"' "$TMP/dist-codex-0.180.0/release.toml" || fail "시험한 Codex CLI의 판을 release.toml에 옮긴다"
 for known in "" 0.180.0; do
   PORCHR_RELEASE_URL="file://$TMP/dist-codex-$known" PATH="$TMP/otherbin:$BASE_PATH" sh "$DIST/install.sh" > "$TMP/out" 2>&1 || fail "codex만 (release.toml codex = \"$known\")"

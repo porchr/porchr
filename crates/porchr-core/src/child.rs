@@ -2,11 +2,15 @@
 //! 무엇을 빼는지는 어댑터가 정한다
 
 use crate::adapter::{AgentSink, Author, RawIo};
+use anyhow::{Context, Result};
 use porchr_proto::{AgentOutput, AgentOutputKind, EventBody};
 use std::ffi::OsString;
-use std::sync::Arc;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc;
+use tokio::process::{Child, ChildStdout};
+use tokio::sync::{mpsc, Notify};
 
 /// 자식에게 줄 환경 변수, 뺀 이름, 빼는 이름이지만 `pass_env`로 넘긴 이름 (이름은 정렬)
 pub struct ChildEnv {
@@ -129,3 +133,165 @@ pub async fn stderr_loop<R: AsyncRead + Unpin>(stderr: R, sink: Arc<dyn AgentSin
         sink.event(EventBody::AgentOutput(AgentOutput { kind: AgentOutputKind::Stderr, source: "stderr".into(), text: Some(line), raw, meta: None }));
     }
 }
+/// 표준 입출력으로 줄마다 주고받는 에이전트와의 대화 (상태 기계). 프로세스를 모른다: 받은 줄과 porchr의 명령을 읽는 쪽 작업 하나가 차례로 넘긴다.
+/// 보낼 줄은 [`start`]가 준 쪽에 쓴다
+pub trait Talk: Send + 'static {
+    /// porchr의 명령 (질문, 답, 멈추기 …)
+    type Command: Send + 'static;
+
+    /// 받은 줄 하나 (끝의 `\n`은 뺐다, 빈 줄도 온다). 원본에 남기는 것도 여기서
+    fn line(&mut self, line: &[u8]);
+
+    fn command(&mut self, command: Self::Command);
+
+    /// 표준 입력을 닫는다: 쓰는 쪽을 버린다
+    fn close(&mut self);
+
+    /// 그만둔다: 프로세스를 끝낸다
+    fn failed(&self) -> bool;
+
+    /// 다음에 [`Self::wake`]를 부를 때
+    fn wake_at(&self) -> Option<Instant> {
+        None
+    }
+
+    fn wake(&mut self, now: Instant) {
+        let _ = now;
+    }
+
+    /// 출력이 끝났다 (프로세스가 끝나는 중이다)
+    fn ended(&mut self) {}
+}
+
+/// 띄운 프로세스를 부리는 손잡이: 명령을 읽는 쪽에 넘긴다
+pub struct Handle<C> {
+    /// [`Self::close`]가 비운다
+    tx: Mutex<Option<mpsc::UnboundedSender<C>>>,
+    kill: Arc<Notify>,
+}
+
+impl<C> Handle<C> {
+    /// 넘겼으면 참. 입력을 닫았거나 프로세스가 끝났으면 거짓
+    pub fn send(&self, command: C) -> bool {
+        self.tx.lock().unwrap().as_ref().is_some_and(|tx| tx.send(command).is_ok())
+    }
+
+    pub fn close(&self) {
+        self.tx.lock().unwrap().take();
+    }
+
+    pub fn kill(&self) {
+        self.kill.notify_one();
+    }
+}
+
+/// `command`를 띄우고 대화를 시작한다: `launched`는 읽기를 시작하기 전에 부른다 (띄운 기록이 에이전트의 첫 출력보다 앞에 온다), `talk`는 보낼 줄을
+/// 쓰는 쪽을 받아 대화를 만든다. 끝나면 sink에 `exited`. 띄운 프로세스의 pid도
+pub fn start<T: Talk>(
+    mut command: tokio::process::Command,
+    sink: Arc<dyn AgentSink>,
+    launched: impl FnOnce(),
+    talk: impl FnOnce(mpsc::UnboundedSender<Outgoing>) -> T,
+) -> Result<(Handle<T::Command>, Option<u32>)> {
+    let bin = command.as_std().get_program().to_string_lossy().into_owned();
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // 코어를 띄운 터미널의 Ctrl+C가 자식에게 바로 가지 않게 따로 프로세스 그룹을 준다
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| t!("child.spawn_failed", bin = bin).into_owned())?;
+    let pid = child.id();
+    launched();
+    let no_pipe = |name: &str| t!("child.no_pipe", name = name).into_owned();
+    let stdin = child.stdin.take().with_context(|| no_pipe("stdin"))?;
+    let stdout = child.stdout.take().with_context(|| no_pipe("stdout"))?;
+    let stderr = child.stderr.take().with_context(|| no_pipe("stderr"))?;
+    let (out, out_rx) = mpsc::unbounded_channel();
+    tokio::spawn(writer_loop(stdin, out_rx, sink.clone()));
+    let stderr_done = tokio::spawn(stderr_loop(stderr, sink.clone()));
+    let (tx, commands) = mpsc::unbounded_channel();
+    let kill = Arc::new(Notify::new());
+    tokio::spawn(run(child, stdout, talk(out), commands, kill.clone(), stderr_done, sink));
+    Ok((Handle { tx: Mutex::new(Some(tx)), kill }, pid))
+}
+
+/// 읽는 쪽: 받은 줄과 porchr의 명령을 대화에 차례로 넘긴다. 바이트로 읽어서 UTF-8이 아닌 줄에도 멈추지 않는다.
+/// 끝나면 표준 에러를 다 읽을 때까지(2초까지) 기다린 뒤 `exited`
+async fn run<T: Talk>(
+    mut child: Child,
+    stdout: ChildStdout,
+    mut talk: T,
+    commands: mpsc::UnboundedReceiver<T::Command>,
+    kill: Arc<Notify>,
+    stderr_done: tokio::task::JoinHandle<()>,
+    sink: Arc<dyn AgentSink>,
+) {
+    let mut rd = BufReader::new(stdout);
+    // read_until은 select에서 끊겨도 읽은 것을 buf에 둔다: 줄을 다 다룬 뒤에만 비운다
+    let mut buf = Vec::new();
+    // 보내는 쪽이 사라지면(Handle::close) 비운다
+    let mut commands = Some(commands);
+    let mut stopped = false;
+    loop {
+        if talk.failed() && !stopped {
+            stopped = true;
+            kill_group(&mut child);
+        }
+        let wake_at = talk.wake_at();
+        let got = tokio::select! {
+            got = rd.read_until(b'\n', &mut buf) => got,
+            c = async { commands.as_mut().unwrap().recv().await }, if commands.is_some() => {
+                match c {
+                    Some(c) => talk.command(c),
+                    None => {
+                        commands = None;
+                        talk.close();
+                    }
+                }
+                continue;
+            }
+            _ = async { tokio::time::sleep_until(wake_at.unwrap().into()).await }, if wake_at.is_some() => {
+                talk.wake(Instant::now());
+                continue;
+            }
+            _ = kill.notified() => {
+                kill_group(&mut child);
+                continue;
+            }
+        };
+        match got {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => {
+                crate::plog!("{}", t!("child.stdout_read_error", error = e));
+                break;
+            }
+        }
+        talk.line(buf.strip_suffix(b"\n").unwrap_or(&buf));
+        buf.clear();
+    }
+    if !buf.is_empty() {
+        talk.line(&buf);
+    }
+    talk.ended();
+    // 기다리던 제어 요청은 대화와 같이 버린다: 기다리는 쪽에는 "답 없음"
+    drop(talk);
+    drop(commands);
+    let status = child.wait().await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), stderr_done).await;
+    sink.exited(status.ok().and_then(|s| s.code()));
+}
+
+/// 자식과 그 자식들까지 끝낸다 (자기 프로세스 그룹이다): 실행 파일이 진짜 에이전트를 자식으로 띄우는 껍데기면 껍데기만 끝나고 표준 출력이
+/// 열린 채 남는다
+fn kill_group(child: &mut Child) {
+    if let Some(pid) = child.id() {
+        // SAFETY: 거두지 않은 자식이라 pid(= 그룹 id, `process_group(0)`)가 다른 프로세스의 것이 될 수 없다
+        unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
+    }
+    let _ = child.start_kill();
+}
+

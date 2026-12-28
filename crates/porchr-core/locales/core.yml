@@ -1028,3 +1028,14 @@ rewind.late_notice:
 rewind.late_timeout_notice:
   en: "The agent rewound the stopped prompt (seq %{seq}) out of its conversation only after porchr had stopped waiting for its answer, so it was not taken out of the conversation view: the agent no longer knows that prompt"
   ko: "에이전트가 멈춘 턴의 글(seq %{seq})을 기다리는 시간이 지난 뒤에 대화에서 되감아 대화 창에서 빼지 않았다 (에이전트는 그 글을 모른다)"
+
+# ── child.rs: 줄로 말하는 에이전트의 프로세스 ──
+child.spawn_failed:
+  en: "could not start %{bin}"
+  ko: "%{bin} 실행 실패"
+child.no_pipe:
+  en: "no %{name} pipe"
+  ko: "%{name} 파이프가 없다"
+child.stdout_read_error:
+  en: "error reading agent output: %{error}"
+  ko: "에이전트 출력 읽기 오류: %{error}"

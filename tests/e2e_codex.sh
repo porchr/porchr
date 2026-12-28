@@ -29,7 +29,8 @@ cleanup() { "$BIN" stop >/dev/null 2>&1 || true; test_tmp_done "$TMP" "${E2E_PAS
 trap cleanup EXIT
 
 new() { "$BIN" new --cwd "$SANDBOX" --agent codex "$@"; }
-ask() { "$BIN" prompt "$1" "$2" --wait; }
+# 되비춘 질문 줄은 뺀다: 답을 찾는 grep이 질문에 걸린다
+ask() { "$BIN" prompt "$1" "$2" --wait | sed '/^> /d'; }
 see() {
   "$BIN" events "$1" > "$TMP/see.jsonl"
   python3 -I - "$TMP/see.jsonl" "$2" <<'PY'
@@ -200,11 +201,15 @@ pass "codex가 스스로 연 턴"
 # ── 이어 가기: 코어를 껐다 켜도 같은 대화를, 고른 모드·모델·effort로
 "$BIN" spec "$S" --model gpt-small --effort low > /dev/null || fail "spec 바꾸기"
 "$BIN" stop > /dev/null; ask "$S" "recall" | grep -c "say 안녕하세요" > /dev/null || fail "대화를 잇는다"
-got 't = r("thread/resume")[-1]; assert t["excludeTurns"] is True and (t["approvalPolicy"], t["sandbox"]) == ("on-request", "read-only"), t; assert (mode(turns[-1]), turns[-1]["model"], turns[-1]["effort"]) == (MANUAL, "gpt-small", "low"), turns[-1]' || fail "이어 갈 때 넘긴 것"
+got 't = r("thread/resume")[-1]; assert t["excludeTurns"] is True and (t["approvalPolicy"], t["sandbox"]) == ("on-request", "read-only"), t; assert {x["sandbox"] for x in r("thread/resume")} == {"read-only", "workspace-write", "danger-full-access"}, "이어 갈 때는 고른 샌드박스로 연다"; assert (mode(turns[-1]), turns[-1]["model"], turns[-1]["effort"]) == (MANUAL, "gpt-small", "low"), turns[-1]' || fail "이어 갈 때 넘긴 것"
 see "$S" 'assert (state["model"], state["effort"]["level"], state["permissionMode"]) == ("gpt-small", "low", "manual"), state; assert k("turn_ended")[-1]["tokens"]["models"][0]["inputTokens"] == 60, k("turn_ended")[-1]' || fail "이어 간 세션"
 rm "$FAKE_CODEX_DIR"/talks/*; "$BIN" stop > /dev/null; ask "$S" "say 새면안된다" > /dev/null 2>&1 || true
 see "$S" 'e = k("error")[-1]["message"]; assert "no rollout found" in e, e' || fail "없는 대화"
 got 'assert not any("새면안된다" in p for p in prompts), "다른 대화로 보냈다"' || fail "없는 대화"
+# 첫 글을 받아들이지 않은 대화는 기록이 없다: 다시 띄우면 새로 연다
+R="$(new --permission-mode manual)"; ask "$R" "refuse" > /dev/null 2>&1 || true
+see "$R" 'assert "maximum length" in k("turn_ended")[-1]["errors"][0], k("turn_ended")' || fail "받아들이지 않은 글"
+"$BIN" mode "$R" auto > /dev/null; ask "$R" "say 된다" | grep -c "된다" > /dev/null || fail "첫 글이 막힌 세션이 되살아난다"
 pass "이어 가기"
 
 # ── 고른 모드를 지키지 못하면 보내지 않는다 (관리자가 승인 정책을 묶어 두었다)

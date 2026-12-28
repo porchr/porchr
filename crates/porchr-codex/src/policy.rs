@@ -26,10 +26,20 @@ fn approval(mode: &str) -> &'static str {
     }
 }
 
-/// 대화를 여는 요청(`thread/start`·`thread/resume`)에 싣는 것. 샌드박스는 어느 모드든 읽기만으로 열고 고른 것은 턴마다 싣는다
-/// ([`turn_settings`]): 쓸 수 있는 샌드박스로 열면 Codex가 그 폴더를 믿는 폴더로 사용자의 `config.toml`에 적는다
-pub fn open_settings(mode: &str) -> Value {
-    json!({"approvalPolicy": approval(mode), "approvalsReviewer": "user", "sandbox": "read-only"})
+/// 대화를 열 때의 샌드박스: 설정의 이름과 답의 이름. 새 대화(`thread/start`)는 어느 모드든 읽기만으로 열고 고른 것은 턴마다 싣는다
+/// ([`turn_settings`]): 쓸 수 있는 샌드박스로 열면 Codex가 그 폴더를 믿는 폴더로 사용자의 `config.toml`에 적는다. 이어 가기(`thread/resume`)는
+/// 적지 않으니 고른 것으로 연다: 목표가 있던 대화는 잇자마자 Codex가 스스로 턴을 여는데, 그 턴은 연 설정으로 돈다
+fn open_sandbox(mode: &str, resume: bool) -> (&'static str, &'static str) {
+    match mode {
+        BYPASS if resume => ("danger-full-access", "dangerFullAccess"),
+        "auto" if resume => ("workspace-write", "workspaceWrite"),
+        _ => ("read-only", "readOnly"),
+    }
+}
+
+/// 대화를 여는 요청에 싣는 것
+pub fn open_settings(mode: &str, resume: bool) -> Value {
+    json!({"approvalPolicy": approval(mode), "approvalsReviewer": "user", "sandbox": open_sandbox(mode, resume).0})
 }
 
 /// 턴마다 싣는 것. 그 턴이 띄우는 하위 에이전트도 잇는다. 한 프로세스는 끝까지 한 모드다: 이미 띄운 하위 에이전트는 새 값을 따르지 않는다. `user`는 사용자의 `[sandbox_workspace_write]`
@@ -49,8 +59,8 @@ pub fn turn_settings(mode: &str, user: &Value, add_dirs: &[PathBuf]) -> Value {
 }
 
 /// 연 대화가 알린 설정이 [`open_settings`] 그대로인가. 아니면 그 설정 (관리자가 묶어 둔 정책 등)
-pub fn check_open(mode: &str, opened: &Value) -> Result<(), String> {
-    let same = opened["approvalPolicy"] == approval(mode) && opened["approvalsReviewer"] == "user" && opened["sandbox"]["type"] == "readOnly";
+pub fn check_open(mode: &str, resume: bool, opened: &Value) -> Result<(), String> {
+    let same = opened["approvalPolicy"] == approval(mode) && opened["approvalsReviewer"] == "user" && opened["sandbox"]["type"] == open_sandbox(mode, resume).1;
     same.then_some(()).ok_or_else(|| described(opened))
 }
 
@@ -103,7 +113,8 @@ mod tests {
         for mode in MODES {
             let t = turn_settings(mode, &user, &["/main/.porchr/canvas".into()]);
             assert_eq!(t["approvalsReviewer"], "user", "{mode}");
-            assert_eq!((&open_settings(mode)["sandbox"], &open_settings(mode)["approvalPolicy"]), (&json!("read-only"), &t["approvalPolicy"]), "{mode}");
+            let new = open_settings(mode, false);
+            assert_eq!((&new["sandbox"], &new["approvalPolicy"]), (&json!("read-only"), &t["approvalPolicy"]), "{mode}");
         }
         assert_eq!(turn_settings("auto", &user, &["/main/.porchr/canvas".into()])["sandboxPolicy"],
             json!({"type": "workspaceWrite", "writableRoots": ["/extra", "/main/.porchr/canvas"], "networkAccess": true, "excludeTmpdirEnvVar": false, "excludeSlashTmp": false}));
@@ -130,10 +141,13 @@ mod tests {
         for (opened, name, free) in cases {
             assert_eq!((reported(&opened).as_str(), asks_nothing(&reported(&opened))), (name, free));
         }
-        assert_eq!(check_open("manual", &o(json!("on-request"), "user", "readOnly")), Ok(()));
-        assert_eq!(check_open("auto", &o(json!("on-request"), "user", "readOnly")), Ok(()), "auto도 읽기만으로 연다");
+        assert_eq!(check_open("manual", false, &o(json!("on-request"), "user", "readOnly")), Ok(()));
+        assert_eq!(check_open("auto", false, &o(json!("on-request"), "user", "readOnly")), Ok(()), "새 대화는 auto도 읽기만으로 연다");
+        assert_eq!(check_open("auto", true, &o(json!("on-request"), "user", "workspaceWrite")), Ok(()));
+        assert_eq!(check_open(BYPASS, true, &o(json!("never"), "user", "dangerFullAccess")), Ok(()));
+        assert!(check_open("manual", true, &o(json!("on-request"), "user", "workspaceWrite")).is_err());
         for loose in [o(json!("never"), "user", "readOnly"), o(json!("on-request"), "auto_review", "readOnly"), o(json!("on-request"), "user", "workspaceWrite")] {
-            assert!(check_open("manual", &loose).is_err(), "{loose}");
+            assert!(check_open("manual", false, &loose).is_err(), "{loose}");
         }
     }
 }

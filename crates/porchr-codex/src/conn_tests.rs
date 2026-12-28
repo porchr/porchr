@@ -97,11 +97,13 @@ impl T {
     }
 
     fn opened(open: Open) -> Self {
+        let (mode, resume) = (open.permission_mode.clone(), open.resume.is_some());
         let mut t = Self::new(open);
         t.reply("initialize", json!({"userAgent": "porchr/0.180.0 (Mac OS) unknown (porchr; 1)"}));
         t.reply("account/read", json!({"account": {"type": "chatgpt", "email": "a@b.c", "planType": "plus"}, "requiresOpenaiAuth": true}));
         t.reply("config/read", json!({"config": {}}));
-        let method = if t.conn.open.resume.is_some() { "thread/resume" } else { "thread/start" };
+        let method = if resume { "thread/resume" } else { "thread/start" };
+        assert!(mode.as_deref() != Some("auto") || !resume, "이 도우미는 읽기만으로 연 답을 준다");
         t.reply(method, thread("on-request", "user", "readOnly"));
         t.clear();
         t
@@ -142,6 +144,11 @@ impl T {
         let id = *self.conn.calls.iter().filter(|(_, c)| name(c) == method || (method.starts_with("thread/") && name(c) == "thread")).map(|(id, _)| id).max().expect(method);
         self.line(json!({"id": id, "result": result}));
         result
+    }
+
+    fn refuse_turn(&mut self) {
+        let id = *self.conn.calls.iter().find(|(_, c)| matches!(c, Call::Turn)).expect("턴을 청했다").0;
+        self.line(json!({"id": id, "error": {"code": -32600, "message": "안 된다"}}));
     }
 
     fn tell(&mut self, method: &str, thread: &str, mut p: Value) {
@@ -258,6 +265,26 @@ fn a_stop_waits_until_the_turn_has_started() {
     assert_eq!(t.log(), ["opened main", "end cancelled"]);
 }
 
+/// 받아들이지 않은 질문뿐인 대화는 codex에 기록이 없다: 이 세션의 대화로 적으면 다음에 이어 가지 못한다
+#[test]
+fn a_refused_first_prompt_does_not_name_the_conversation() {
+    let mut t = T::ready(Some("manual"));
+    t.prompt("너무 길다");
+    t.refuse_turn();
+    assert_eq!(t.log(), ["end error"]);
+    t.turn("t1");
+    assert_eq!(t.log(), ["opened main"]);
+    // 거절한 질문의 턴으로 본 것은 codex가 스스로 연 턴이었다: 계속 따라간다
+    t.ends("main", "t1", "completed");
+    t.prompt("막힌다");
+    t.tell("turn/started", "main", json!({"turn": {"id": "own"}}));
+    t.clear();
+    t.refuse_turn();
+    t.tell("item/agentMessage/delta", "main", json!({"itemId": "m", "delta": "목표의 일"}));
+    t.ends("main", "own", "completed");
+    assert_eq!(t.log(), ["end error", "목표의 일", "end end_turn"]);
+}
+
 /// 목표가 있으면 codex가 스스로 턴을 잇는다. 그 턴이 도는 사이에 보낸 질문은 그 턴에 합쳐진다: 답이 그 턴의 id이고 `turn/started`는 다시 오지 않는다
 #[test]
 fn a_prompt_joins_the_turn_codex_opened_itself() {
@@ -267,8 +294,8 @@ fn a_prompt_joins_the_turn_codex_opened_itself() {
     // 코어가 턴이 없는 것을 본 뒤에 질문이 왔다
     let joined = |t: &mut T| {
         t.prompt("같이 해라");
-        t.clear();
         t.reply("turn", json!({"turn": {"id": "own"}}));
+        t.clear();
     };
     joined(&mut t);
     t.ends("main", "own", "completed");
@@ -285,10 +312,10 @@ fn a_prompt_joins_the_turn_codex_opened_itself() {
     t.tell("turn/started", "main", json!({"turn": {"id": "own"}}));
     t.prompt("늦었다");
     t.clear();
-    t.ends("main", "own", "completed");
+    t.ends("main", "own", "interrupted");
     assert_eq!(t.log(), Vec::<String>::new(), "사용자의 턴을 끝내지 않는다");
     t.reply("turn", json!({"turn": {"id": "own"}}));
-    assert_eq!(t.log(), ["end end_turn"]);
+    assert_eq!(t.log(), ["opened main", "end cancelled"], "그 턴이 끝난 대로");
 }
 
 /// 하위 에이전트의 물음이 턴을 연 사이에 다른 글이 턴을 열었다: 답해도 그 턴은 끝나지 않는다
@@ -366,8 +393,10 @@ fn a_spawned_sub_agent_ends_its_tool_call() {
     t.clear();
     t.item("main", false, json!({"type": "subAgentActivity", "id": "s", "kind": "started", "agentPath": "/root/one", "agentThreadId": "kid"}));
     t.tell("turn/started", "kid", json!({"turn": {"id": "k1"}}));
+    // 도는 동안 더 맡겨도 앞의 자리에서 끝난다
+    t.item("main", true, json!({"type": "subAgentActivity", "id": "s2", "kind": "interacted", "agentPath": "/root/one", "agentThreadId": "kid"}));
     t.ends("main", "t1", "completed");
-    assert_eq!(t.log(), ["tool /root/one InProgress", "tasks [\"/root/one\"]", "end end_turn"]);
+    assert_eq!(t.log(), ["tool /root/one InProgress", "tool /root/one Completed", "tasks [\"/root/one\"]", "end end_turn"]);
     t.ends("kid", "k1", "completed");
     assert_eq!(t.log(), ["update Some(Completed)", "tasks []", "end end_turn"]);
 }

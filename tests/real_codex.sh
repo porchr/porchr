@@ -51,7 +51,8 @@ cp "$CODEX_HOME/config.toml" "$TMP/user.toml"
 git init -q "$SANDBOX"
 
 new() { "$BIN" new --cwd "$SANDBOX" --agent codex "$@"; }
-ask() { "$BIN" prompt "$1" "$2" --wait; }
+# 되비춘 질문 줄은 뺀다: 답을 찾는 grep이 질문에 걸린다
+ask() { "$BIN" prompt "$1" "$2" --wait | sed '/^> /d'; }
 see() {
   "$BIN" events "$1" > "$TMP/see.jsonl"
   python3 -I - "$TMP/see.jsonl" "$2" <<'PY'
@@ -137,6 +138,12 @@ pass "하위 에이전트"
 ask "$S" "$(python3 -I -c 'import json; print(json.dumps([{"tool": ["create_goal", {"objective": "끝까지"}, "goals"]}, {"text": "두었다"}] + [{"sleep": 3, "then": {"text": "목표의 일"}}] * 9, ensure_ascii=False))')" > /dev/null
 sleep 0.5; "$BIN" ls | grep "$S" | grep -c " running " > /dev/null || fail "스스로 연 턴"; "$BIN" cancel "$S" > /dev/null || fail "멈춘다"
 wait_state "$S" idle || fail "멈췄다"; sleep 0.7; "$BIN" ls | grep "$S" | grep -c " idle " > /dev/null || fail "더 잇지 않는다"
+# 목표가 도는 대화를 다시 띄우면 잇자마자 스스로 턴을 연다: 그 턴에 합쳐진 질문도 고른 모드로 돈다
+G="$(new --permission-mode auto)"
+ask "$G" "$(python3 -I -c 'import json; print(json.dumps([{"tool": ["create_goal", {"objective": "끝까지"}, "goals"]}, {"text": "두었다"}] + [{"sleep": 2, "then": {"text": "목표의 일"}}] * 9, ensure_ascii=False))')" > /dev/null
+sleep 0.4; "$BIN" stop > /dev/null
+ask "$G" "[$(w in6), {\"tool\": [\"update_goal\", {\"status\": \"complete\"}, \"goals\"]}, {\"text\": \"끝\"}]" > /dev/null
+wrote "$SANDBOX/in6" || fail "auto로 이어 간 첫 턴이 폴더 안에 쓰지 못했다"; cmp "$CODEX_HOME/config.toml" "$TMP/user.toml" || fail "사용자의 config.toml이 바뀌었다"
 pass "codex가 스스로 연 턴"
 
 # 멈추기: 막 보낸 턴, 도는 명령. 남은 명령과 턴이 끝나도 도는 명령은 백그라운드 작업이다

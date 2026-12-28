@@ -22,6 +22,7 @@ config.toml에 적는다.
   plan         할 일 목록
   limit        사용량 한도로 실패한다
   retry        다시 잇는다고 알린 뒤 답한다
+  refuse       받아들이지 않는다 (turn/start의 오류). 대화 기록도 남지 않는다
   goal <n>     목표를 둔다: 이 턴이 끝나면 스스로 턴을 n번 더 연다 (저마다 0.4초 생각하고 말한다)
 
 환경 변수:
@@ -366,6 +367,8 @@ def handle(m):
     elif method in ("turn/start", "thread/compact/start"):
         if has("managed") and p.get("approvalPolicy", "never") != "never":
             return no("invalid thread settings override: approval policy is not allowed")
+        if method == "turn/start" and "".join(b.get("text", "") for b in p["input"]) == "refuse":
+            return no("Input exceeds the maximum length")
         for k, to in (("approvalPolicy", "approval"), ("approvalsReviewer", "reviewer"), ("sandboxPolicy", "sandbox"), ("model", "model"), ("effort", "effort")):
             if p.get(k):
                 T[to] = p[k]

@@ -244,20 +244,22 @@ OpenAI의 [Codex CLI](https://github.com/openai/codex)(`codex`)의 세션도 열
 
   | 모드 | 묻는 것 | 묻지 않는 것 |
   |---|---|---|
-  | manual | 파일 고치기, 쓰거나 네트워크를 써야 하는 명령, MCP 도구 | 읽기만 하는 명령 (쓰지 못하는 샌드박스 안에서) |
-  | auto | 작업 폴더 밖에 쓰기, 네트워크, MCP 도구 | 작업 폴더 안의 고치기와 명령 (샌드박스 안에서) |
+  | manual | 파일 고치기, 쓰거나 네트워크를 써야 하는 명령, 대부분의 MCP 도구 (아래) | 읽기만 하는 명령 (쓰지 못하는 샌드박스 안에서) |
+  | auto | 작업 폴더 밖에 쓰기, 네트워크, 대부분의 MCP 도구 (아래) | 작업 폴더 안의 고치기와 명령 (샌드박스 안에서, 예외는 아래) |
   | bypass | 없음. 샌드박스도 없다 | |
 
-  - 고른 모드는 `~/.codex/config.toml`의 `approval_policy`·`sandbox_mode`·`approvals_reviewer`를 이기고, 물음은 Codex의 자동 심사가 아니라 사용자에게 온다. 사용자가 적은 허용 규칙(`~/.codex/rules/`)과 MCP 도구의 `approval_mode`는 그대로 통하고, 읽기만 한다고 알린 MCP 도구는 묻지 않는다
+  - 고른 모드는 `~/.codex/config.toml`의 `approval_policy`·`sandbox_mode`·`approvals_reviewer`를 이기고, 물음은 Codex의 자동 심사가 아니라 사용자에게 온다. 사용자가 적은 허용 규칙(`~/.codex/rules/`)은 그대로 통한다
+  - **manual이어도 묻지 않는 MCP 도구가 있다.** Codex는 도구가 스스로 하는 말을 따른다: 읽기만 한다고 알리거나(`readOnlyHint`), 되돌릴 수 없는 일을 하지 않고 이 컴퓨터 밖에 닿지도 않는다고 알리면(`destructiveHint`와 `openWorldHint`가 둘 다 false) 쓰는 도구라도 묻지 않는다. 그 말은 서버가 하는 것이고 아무도 확인하지 않는다. manual과 auto에서 늘 묻게 하려면 `config.toml`의 그 `[mcp_servers.<이름>]`에 `default_tools_approval_mode = "prompt"`를 적는다 (`"approve"`면 묻지 않는다)
   - manual에서 묻지 않고 쓰는 명령은 샌드박스에 막혀 실패한다. 그러면 Codex가 밖에서 돌려도 되는지 묻는다
   - auto는 임시 폴더(`/tmp`, `$TMPDIR`)와 `config.toml`의 `[sandbox_workspace_write]`에 더한 폴더에도 쓴다. 거기에 `network_access = true`가 있으면 네트워크도 묻지 않고 쓴다
-  - "다시 묻지 않기"는 그 대화에서만 통한다. Codex의 "늘 허용"은 `~/.codex/rules/`에 적히는 것이라 내놓지 않는다
+  - 작업 폴더 안이어도 auto는 `.git`, `.codex`, `.agents`, `.aws`에 묻지 않고 쓰지 못한다: `git commit`은 샌드박스에 막혀 실패하고, 그러면 Codex가 밖에서 돌려도 되는지 묻는다. `rm -rf`처럼 위험하다고 본 명령도 먼저 묻는다
+  - "다시 묻지 않기"는 그 대화에서, 에이전트 프로세스가 끝날 때까지만 통한다 (닫거나 모드를 바꾸면 끝난다). Codex의 "늘 허용"은 `~/.codex/rules/`에 적히는 것이라 내놓지 않는다
   - 세션에서 모드를 바꾸면(Shift+Tab, `porchr mode`) porchr가 쉬는 프로세스를 닫고, 다음 글이 고른 모드로 같은 대화를 잇는다. 그러지 않으면 이미 띄운 하위 에이전트가 앞 모드로 계속 돈다. 턴이 도는 동안이나 뒤에서 도는 명령·하위 에이전트가 남은 동안에는 바꾸지 못한다
   - 모드를 고르지 않은 세션(처음 실행 창을 Esc로 닫았다)은 `config.toml`대로 돈다. 셋에 맞지 않으면 머리줄은 그 설정을 승인 정책, 샌드박스, 승인하는 쪽 차례로 그대로 보인다 (`on-request/read-only/auto_review`). 사용자가 만든 권한 묶음이면 `profile:<이름>`. 이렇게 대화를 열면 터미널에서처럼 Codex가 그 폴더를 믿는 폴더로 `config.toml`에 적을 수 있다. 모드를 고른 세션에서는 그 파일이 바뀌지 않게 한다
   - 관리자가 묶어 둔 정책 때문에 고른 모드가 걸리지 않으면 글을 보내지 않고 알린다
 - **porchr가 codex에 더하는 것:** 다른 프로그램을 위한 Codex 자신의 통로인 `codex app-server`를 띄운다 (실험 기능은 켜지 않는다). 고른 모델·effort·모드는 글마다 같이 넘긴다. porchr MCP 서버는 claude에 주는 것과 같고, 묻지 않는 porchr 도구는 승인한 것으로 넘긴다. 안내 글은 사용자의 `developer_instructions` 뒤에 붙여 개발자 안내로 넣는다. 띄울 때의 것은 `agent_launch` 이벤트에(`porchr events <세션>`), 나머지는 원본에 남는다. 원본에서 이메일과 조직 이름, porchr가 쓰지 않는 설정은 가린다
 - **턴이 끝난 뒤에도** 도는 명령과 하위 에이전트는 백그라운드 작업으로 보인다. 그때도 하위 에이전트가 허락을 물을 수 있다. 턴을 멈추면 하위 에이전트도 멈추지만 뒤에 남은 명령은 멈추지 않는다: 에이전트 프로세스를 닫으면 같이 끝난다 (`porchr close <세션>`). 목표를 두고 일할 때는 Codex가 스스로 턴을 열기도 한다. 그것도 멈출 수 있다
-- **슬래시 명령:** `/compact`는 된다. Codex의 다른 명령은 그 터미널 화면의 것이라, 여기서 치면 모델에 보통 글로 간다
+- **슬래시 명령:** `/compact`와 porchr-ui가 맡는 명령(`/model`, `/status` …)은 된다. `/plan`·`/branch`·`/resume`은 Codex 세션에서 하지 못한다고 알린다. `/review` 같은 Codex의 다른 명령은 그 터미널 화면의 것이라, 여기서 치면 모델에 보통 글로 간다
 - **거절하며 쓴 말**은 Grok처럼 그 턴이 끝난 뒤 다음 글로 간다
 - **사용량:** Codex가 알리면 머리줄에 5시간·1주 창이 보인다
 - **못 하는 것:** fork, 되감기, 터미널에서 연 Codex 대화 이어받기, 도는 명령의 출력을 바로바로 보기, Codex skill 목록, `/review`

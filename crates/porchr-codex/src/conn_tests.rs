@@ -283,6 +283,14 @@ fn a_refused_first_prompt_does_not_name_the_conversation() {
     t.tell("item/agentMessage/delta", "main", json!({"itemId": "m", "delta": "목표의 일"}));
     t.ends("main", "own", "completed");
     assert_eq!(t.log(), ["end error", "목표의 일", "end end_turn"]);
+    // 질문이 가는 사이에 스스로 연 턴이 실패했고 그 질문은 거절됐다: 까닭이 다음 턴에 늦게 뜨지 않는다
+    t.tell("turn/started", "main", json!({"turn": {"id": "own2"}}));
+    t.prompt("막힌다");
+    t.tell("turn/completed", "main", json!({"turn": {"id": "own2", "status": "failed", "error": {"message": "한도"}}}));
+    t.clear();
+    t.refuse_turn();
+    t.turn("t2");
+    assert_eq!(t.log(), ["error", "end error", "opened main"]);
 }
 
 /// 목표가 있으면 codex가 스스로 턴을 잇는다. 그 턴이 도는 사이에 보낸 질문은 그 턴에 합쳐진다: 답이 그 턴의 id이고 `turn/started`는 다시 오지 않는다

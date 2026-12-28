@@ -439,19 +439,20 @@ impl Conn {
         }
     }
 
-    /// `turn/start`의 답: 새 턴의 id. Codex가 스스로 연 턴이 돌고 있었으면 그 턴의 id다 (`turn/started`는 다시 오지 않는다)
-    fn turn_accepted(&mut self, id: &str) {
-        if self.own_turn.as_deref() == Some(id) {
-            self.own_turn = None;
-            return self.turn_runs(id.into());
-        }
+    /// 질문을 보낸 답: 새 턴의 id (`/compact`와 거절에는 없다). Codex가 스스로 연 턴이 돌고 있었으면 그 턴의 id다 (`turn/started`는 다시 오지
+    /// 않는다)
+    fn turn_answered(&mut self, id: Option<&str>) {
         match self.own_ended.take() {
-            Some((own, end)) if own == id => return self.end_turn(end),
+            Some((own, end)) if Some(own.as_str()) == id => return self.end_turn(end),
             // 따로 끝난 턴이다: 까닭(한도 등)은 알린다
             Some((_, end)) => end.errors.into_iter().flatten().for_each(|e| self.sink.event(EventBody::error(e))),
             None => {}
         }
-        if let Some(t) = &mut self.turn {
+        let Some(id) = id else { return };
+        if self.own_turn.as_deref() == Some(id) {
+            self.own_turn = None;
+            self.turn_runs(id.into());
+        } else if let Some(t) = &mut self.turn {
             t.id.get_or_insert_with(|| id.into());
         }
     }
@@ -737,11 +738,10 @@ impl Conn {
             (Call::Turn, Ok(r)) => {
                 // 이제야 이 세션의 대화다: 받아들인 질문이 없는 대화는 Codex가 남기지 않아 이어 갈 수 없다
                 self.sink.opened(&self.thread);
-                if let Some(id) = r["turn"]["id"].as_str() {
-                    self.turn_accepted(id);
-                }
+                self.turn_answered(r["turn"]["id"].as_str());
             }
             (Call::Turn, Err(e)) => {
+                self.turn_answered(None);
                 if let Some(t) = &self.turn {
                     // 이 질문의 턴으로 본 것은 Codex가 스스로 연 턴이다
                     self.own_turn = self.own_turn.take().or(t.id.clone().filter(|_| t.started));

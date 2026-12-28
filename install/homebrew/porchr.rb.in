@@ -50,7 +50,7 @@ class Porchr < Formula
   # brew가 그대로 보이는 글이라 설정 파일의 lang을 따르지 못한다: 영어 하나 (brew 자신의 글도 영어다)
   def caveats
     <<~EOS
-      porchr uses an installed agent CLI: Claude Code (https://claude.com/claude-code), Grok (https://x.ai/cli) or Antigravity CLI (https://antigravity.google/docs/cli/). Install one and log in.
+      porchr uses an installed agent CLI: Claude Code (https://claude.com/claude-code), Grok (https://x.ai/cli), Antigravity CLI (https://antigravity.google/docs/cli/) or Codex CLI (https://github.com/openai/codex, a trial). Install one and log in.
       Start: porchr ui (the first time, it asks which controls to use (nvim-like or Claude Code-like) and which permission mode new sessions use)
       For Korean, put lang = "ko" at the top of ~/.config/porchr/config.toml.
 

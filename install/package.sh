@@ -91,7 +91,7 @@ done
 [ -z "$EXPECT" ] || [ "$EXPECT" = "$PV" ] || die "태그 판 $EXPECT 이 소스의 porchr 판 $PV 와 다르다 (Cargo.toml을 올렸나)"
 if [ -e "$OUT" ] && [ -n "$(ls -A "$OUT")" ]; then die "--out 폴더가 비어 있지 않다: $OUT"; fi
 
-CLAUDE_CODE="" GROK="" ANTIGRAVITY=""
+CLAUDE_CODE="" GROK="" ANTIGRAVITY="" CODEX=""
 E="$(entry "$PV")"
 if [ -n "$E" ]; then
   for pair in "porchr_ui:$UV" "porchr_nvim:$NV" "porchr_code:$CV" "protocol:$PROTO" "plugin_api:$UAPI"; do
@@ -99,7 +99,7 @@ if [ -n "$E" ]; then
     got="$(field "$k" "$E")"
     [ "$got" = "$want" ] || die "릴리스 목록의 porchr $PV 줄 $k = $got 인데 소스는 $want 다"
   done
-  CLAUDE_CODE="$(field claude_code "$E")" GROK="$(field grok "$E")" ANTIGRAVITY="$(field antigravity "$E")"
+  CLAUDE_CODE="$(field claude_code "$E")" GROK="$(field grok "$E")" ANTIGRAVITY="$(field antigravity "$E")" CODEX="$(field codex "$E")"
 elif [[ "$PV" != *-* ]]; then
   die "릴리스 목록($LIST)에 porchr $PV 줄이 없다 (정식 판은 목록에 먼저 적는다)"
 fi
@@ -189,6 +189,7 @@ plugin_api = $UAPI
 claude_code = "$CLAUDE_CODE"
 grok = "$GROK"
 antigravity = "$ANTIGRAVITY"
+codex = "$CODEX"
 targets = [${targets_toml%, }]
 EOF
 

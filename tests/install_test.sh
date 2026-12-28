@@ -126,11 +126,13 @@ grep -q "^porchr = \"$PV\"" "$RECEIPT" && grep -qF "\"$BIN/porchr-ui\"," "$RECEI
 out_has "Installed: porchr $PV, porchr-ui $UV" || fail "깐 버전을 알린다"
 out_has 'export PATH="$HOME/.local/bin:$PATH"' || fail "PATH에 없으면 더할 줄을 보여 준다"
 # 시험한 에이전트 CLI의 판은 릴리스 목록에서 온다 (목록에 없는 개발 판을 묶으면 비어 있고, 안내는 Claude Code만)
+# codex 칸이 없는 줄이면 비어 있다 (맨 위 줄 것만 본다)
+listed_codex() { awk '/^\[\[release\]\]/{n++} n==1' "$ROOT/install/releases.toml" | sed -n 's/^codex = "\(.*\)"/\1/p'; }
 listed() { sed -n "s/^$1 = \"\(.*\)\"/\1/p" "$ROOT/install/releases.toml" | head -1; }
 [[ "$PV" == *-* ]] || {
 out_has "claude (Claude Code) not found. porchr uses an installed agent CLI" && out_has "https://x.ai/cli" && out_has "https://antigravity.google/docs/cli/" || fail "에이전트 CLI가 없으면 셋을 알린다 (깔지 않는다)"
 tested() { sed -n "s/^$1 = \"\(.*\)\"/\1/p" "$DIST/release.toml"; }
-[ -n "$(tested grok)" ] && [ "$(tested claude_code) $(tested grok) $(tested antigravity)" = "$(listed claude_code) $(listed grok) $(listed antigravity)" ] || fail "release.toml에 시험한 에이전트 CLI의 판: $(cat "$DIST/release.toml")"
+[ -n "$(tested grok)" ] && [ "$(tested claude_code) $(tested grok) $(tested antigravity) $(tested codex)" = "$(listed claude_code) $(listed grok) $(listed antigravity) $(listed_codex)" ] || fail "release.toml에 시험한 에이전트 CLI의 판: $(cat "$DIST/release.toml")"
 out_has "Tested with: Claude Code $(tested claude_code), Grok $(tested grok), Antigravity CLI $(tested antigravity)" || fail "시험한 에이전트 CLI의 판을 알린다"
 }
 out_has "Start: porchr ui" || fail "다음에 할 것"
@@ -211,6 +213,17 @@ out_has "config file ($TMP/xdg-en/porchr/config.toml)" || fail "설정 파일 �
 cp -R "$DIST" "$TMP/dist-old"; sed -i '' '/^grok = /d; /^antigravity = /d' "$TMP/dist-old/release.toml"
 PORCHR_RELEASE_URL="file://$TMP/dist-old" PATH="$TMP/otherbin:$BASE_PATH" sh "$DIST/install.sh" > "$TMP/out" 2>&1 || fail "칸이 없는 옛 release.toml"
 out_has "porchr uses an installed Claude Code" && ! out_has "default_agent" && ! out_has "Grok" || fail "옛 판에는 Claude Code만"
+# Codex도 같다: 그것을 아는 판에서만 알린다
+rm "$TMP/otherbin/grok" "$TMP/otherbin/agy"; printf '#!/bin/sh\necho fake\n' > "$TMP/otherbin/codex"; chmod +x "$TMP/otherbin/codex"
+for known in "" 0.180.0; do
+  rm -rf "$TMP/dist-codex"; cp -R "$DIST" "$TMP/dist-codex"; sed -i '' "s/^codex = .*/codex = \"$known\"/" "$TMP/dist-codex/release.toml"
+  PORCHR_RELEASE_URL="file://$TMP/dist-codex" PATH="$TMP/otherbin:$BASE_PATH" sh "$DIST/install.sh" > "$TMP/out" 2>&1 || fail "codex만 (release.toml codex = \"$known\")"
+  if [ -n "$known" ]; then
+    out_has 'default_agent = "codex"' && out_has "Codex CLI $known" || fail "codex만 있으면 codex: $(cat "$TMP/out")"
+  else
+    ! out_has "default_agent" && ! out_has "Codex" || fail "Codex를 모르는 판에는 알리지 않는다: $(cat "$TMP/out")"
+  fi
+done
 pass "claude 없이 다른 에이전트 CLI만 있으면 default_agent 줄을 알린다 (설정 파일 자리대로, 그것을 모르는 판이면 빼고)"
 }
 

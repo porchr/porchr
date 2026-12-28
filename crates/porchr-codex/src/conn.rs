@@ -568,7 +568,7 @@ impl Conn {
         }
         let asked = match (asked, child.as_ref().and_then(|c| self.children.get(c))) {
             (Asked::Permission(mut p), Some(c)) => {
-                p.tool_call.meta = Some(inside(&c.parent));
+                put_inside(&mut p.tool_call.meta, &c.parent);
                 Asked::Permission(p)
             }
             (asked, _) => asked,
@@ -1018,7 +1018,9 @@ impl Conn {
             }
             return;
         };
-        t.meta = child.as_ref().and_then(|c| self.children.get(c)).map(|c| inside(&c.parent));
+        if let Some(c) = child.as_ref().and_then(|c| self.children.get(c)) {
+            put_inside(&mut t.meta, &c.parent);
+        }
         let background = kind == "commandExecution";
         let open = t.status == Some(ToolCallStatus::InProgress);
         if kind == "fileChange" {
@@ -1149,6 +1151,11 @@ fn update(tool_call_id: String) -> ToolCallUpdate {
 /// 하위 에이전트의 것: 그것을 띄운 도구 호출
 fn inside(parent: &str) -> Value {
     json!({"porchr": {"parentToolCallId": parent}})
+}
+
+/// [`inside`]를 이미 있는 것에 더한다
+fn put_inside(meta: &mut Option<Value>, parent: &str) {
+    meta.get_or_insert_with(|| json!({}))["porchr"]["parentToolCallId"] = json!(parent);
 }
 
 /// 대화에 보일 것이 없는 알림. 여기 없는 것은 `agent_output`으로 보인다. 원본에는 모두 남는다

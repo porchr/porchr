@@ -7,7 +7,8 @@
 //! - bypass: 샌드박스도 승인도 없다
 //!
 //! 넘긴 것은 사용자의 `config.toml`(`approval_policy`·`sandbox_mode`·`approvals_reviewer`·`default_permissions`)을 이긴다. 승인하는 쪽은 늘 넘긴다:
-//! 넘기지 않으면 계정에 따라 Codex의 자동 심사가 사용자 대신 답한다. 사용자가 적은 허용 규칙(`rules/`)과 MCP 도구의 `approval_mode`는 그대로 통한다
+//! 넘기지 않으면 계정에 따라 Codex의 자동 심사가 사용자 대신 답한다. 사용자가 적은 허용 규칙(`rules/`)과 MCP 도구의 `approval_mode`는 그대로 통한다.
+//! MCP 도구는 Codex가 도구의 말로 가린다: 읽기만 한다고 하거나, 파괴적이지 않고 바깥에 닿지도 않는다고 하면 어느 모드에서도 묻지 않는다
 
 use serde_json::{json, Value};
 use std::path::PathBuf;

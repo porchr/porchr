@@ -14,6 +14,7 @@ config.toml에 적는다.
   in           작업 폴더에 쓰는 명령 (쓸 수 없는 샌드박스면 허락을 묻는다)
   out          작업 폴더 밖에 쓰는 명령 (샌드박스가 있으면 허락을 묻는다)
   patch        파일 고치기 (in과 같은 규칙)
+  remove       파일 하나를 더하고 하나를 지우는 고치기 (in과 같은 규칙)
   mcp <도구>   porchr MCP 도구 (approval_mode가 approve이거나 bypass면 묻지 않는다). 다른 서버의 것은 mcp-other <도구>
   bg <초>      턴이 끝나도 도는 명령
   slow         멈출 때까지 글을 흘린다
@@ -207,10 +208,11 @@ def say(turn, said):
         ok = command("touch a.txt" if word == "in" else "touch /outside/a", turn, inside_asks() if word == "in" else outside_asks(), "쓸 까닭")
         if not turn["stop"].is_set():
             text("했다" if ok else "하지 않았다", turn)
-    elif word == "patch":
+    elif word in ("patch", "remove"):
         i = "call_" + uuid.uuid4().hex[:8]
         it = {"type": "fileChange", "id": i, "status": "inProgress", "changes": [
             {"path": S["cwd"] + "/새것.txt", "kind": {"type": "add"}, "diff": "하나\n"},
+            {"path": S["cwd"] + "/있던것.txt", "kind": {"type": "delete"}, "diff": "앞\n뒤\n"} if word == "remove" else
             {"path": S["cwd"] + "/있던것.txt", "kind": {"type": "update", "move_path": None}, "diff": "@@ -2,3 +2,3 @@\n 앞\n-옛\n+새\n 뒤\n"}]}
         item("started", it, turn["id"])
         ok = True
@@ -218,7 +220,7 @@ def say(turn, said):
             r = request("item/fileChange/requestApproval", turn, itemId=i, reason=None, grantRoot=None)
             ok = r is not None and r["decision"].startswith("accept")
         if ok:
-            note("ran", "patch")
+            note("ran", word)
         item("completed", {**it, "status": "completed" if ok else "declined"}, turn["id"])
         text("고쳤다" if ok else "고치지 않았다", turn)
     elif word in ("mcp", "mcp-other"):

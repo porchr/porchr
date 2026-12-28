@@ -59,6 +59,8 @@ pub fn tool(item: &Value, done: bool) -> Option<ToolCall> {
                 t.content.extend(parts);
                 t.locations.extend(c["path"].as_str().map(|p| ToolCallLocation { path: p.into(), line }));
             }
+            let deletes: Vec<&str> = changes.iter().filter(|c| c["kind"]["type"] == "delete").filter_map(|c| c["path"].as_str()).collect();
+            t.meta = (!deletes.is_empty()).then(|| json!({"porchr": {"deletes": deletes}}));
         }
         "mcpToolCall" => {
             let (server, name) = (item["server"].as_str()?, item["tool"].as_str()?);
@@ -428,6 +430,15 @@ mod tests {
         let one = |kind: &str| diffs(&json!({"path": "p", "kind": {"type": kind}, "diff": "하나\n"})).0.remove(0);
         assert_eq!(one("add"), ToolCallContent::Diff(Diff { path: "p".into(), old_text: None, new_text: "하나\n".into() }));
         assert_eq!(one("delete"), ToolCallContent::Diff(Diff { path: "p".into(), old_text: Some("하나\n".into()), new_text: String::new() }));
+    }
+
+    #[test]
+    fn a_patch_tells_which_files_it_deletes() {
+        let file = |path: &str, kind: &str| json!({"path": path, "kind": {"type": kind}, "diff": "x\n"});
+        let of = |changes: Value| tool(&json!({"type": "fileChange", "id": "c", "status": "inProgress", "changes": changes}), false).unwrap();
+        let mixed = of(json!([file("/w/a", "add"), file("/w/b", "delete"), file("/w/c", "delete")]));
+        assert_eq!(porchr_proto::deleted_files(update_of(mixed).meta.as_ref()), ["/w/b", "/w/c"]);
+        assert_eq!(of(json!([file("/w/a", "add")])).meta, None);
     }
 
     #[test]

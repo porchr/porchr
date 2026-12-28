@@ -25,6 +25,7 @@
 | `porchr-core` | 세션, 허브, RPC 서버, JSONL 이벤트 저장, 경계 trait (`AgentAdapter`, `Index`·`SearchIndex`), porchr MCP 서버(`mcp.rs`, `porchr mcp`), 캔버스(`canvas.rs`: 에이전트가 쓴 캔버스 알리기), 검색(`search.rs`: 검색어 풀기, 메시지로 묶기, 앞뒤 글), 대화 읽기(`conversation.rs`: 이벤트 → 턴마다 조각, 턴의 마지막 글), 에이전트의 화면 청(`hub/screen.rs`), 세션 우편함(`inbox.rs`, `hub/mailbox.rs`), 흐름(`flow.rs`, `hub/flow.rs`), 사용량 한도 자동 이어 가기(`hub/autocontinue.rs`), 이어받기·fork(`hub/agent.rs`, 규칙은 `domain/`), 구독 사용량(`usage.rs`), 코어 수명(`hub/lifecycle.rs`: porchr-ui 연결·drain, `awake.rs`: 턴이 도는 동안 잠자기 막기), 휴지통(`hub/trash.rs`) |
 | `porchr-claude` | Claude Code 어댑터 (stream-json), Claude Code 기록 읽기 (`history.rs`, 읽기만) |
 | `porchr-acp` | ACP(Agent Client Protocol)로 말하는 에이전트의 공통 어댑터. 에이전트마다 다른 것은 얇은 층(`Flavor`)에 |
+| `porchr-codex` | Codex CLI 어댑터. ACP가 아니라 Codex 자신의 통로(`codex app-server`)로 |
 | `porchr-index-sqlite` | 다시 만들 수 있는 색인 (SQLite): 세션 목록·체크포인트, 검색(FTS5 `trigram`) |
 | `porchr` | 바이너리: `porchr daemon`과 CLI |
 
@@ -62,6 +63,8 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 bash tests/e2e_acp.sh                   # 가짜 ACP 에이전트로 코어 전체 (위와 같이 돌려도 된다)
 bash tests/e2e_grok.sh                  # 가짜 Grok으로 코어 전체 (위 둘과 같이 돌려도 된다)
 bash tests/e2e_antigravity.sh           # 가짜 Antigravity CLI로 코어 전체 (위와 같이 돌려도 된다)
+bash tests/e2e_codex.sh                 # 가짜 Codex CLI로 코어 전체 (위와 같이 돌려도 된다)
+PORCHR_CODEX_BIN=… bash tests/real_codex.sh   # 실제 codex에 가짜 모델 서버를 물려서 (로그인도 사용량도 들지 않는다): codex 판이 오르거나 권한 쪽을 고쳤으면
 bash tests/update_test.sh               # `porchr update` (빈 HOME, 가짜 릴리스와 가짜 brew. 바깥에 요청하지 않는다)
 bash tests/real_antigravity.sh          # 실제 Antigravity CLI (로그인, 턴 3개): agy 판이 오르면. 알리는 권한 모드가 참인지는 여기서만 보인다
 bash tests/real_grok.sh                 # 실제 Grok (로그인, 사용량이 조금 든다): Grok 판이 오르면. 권한 모드는 여기서만 정말 확인된다
@@ -163,7 +166,7 @@ PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션�
 
 ## ACP 에이전트
 
-- 공통 연결은 `crates/porchr-acp/src/conn.rs` (상태 기계, 프로세스를 모른다: 받은 줄과 porchr의 명령을 넣으면 보낼 줄과 이벤트가 나온다). 프로세스는 `lib.rs`의 읽는 작업 하나가 쥔다
+- 공통 연결은 `crates/porchr-acp/src/conn.rs` (상태 기계, 프로세스를 모른다: 받은 줄과 porchr의 명령을 넣으면 보낼 줄과 이벤트가 나온다). 프로세스는 읽는 작업 하나가 쥔다 (`porchr-core/src/child.rs`의 `start`·`Talk`, Codex와 같이 쓴다)
 - **여는 차례:** `initialize` → `session/new`(이어 가기면 `session/resume`, 없으면 `session/load`) → 모델 → effort → 권한 모드 → 받아 둔 질문. 다 건 뒤 권한 모드와 effort는 정말 그 값인지 다시 본다 (모델은 별명을 푼 이름으로 알리는 에이전트가 있어 받아들인 것으로 보고, 알린 이름이 다르면 화면이 표시한다). 하나라도 안 되면 질문을 보내지 않고 `error`를 남긴 뒤 프로세스를 끝낸다: 고른 권한 모드나 모델이 아닌 것으로 돌지 않게. 다음 질문이 처음부터 다시 연다. **걸기 전의 모드(에이전트 자기 설정)는 코어에 알리지 않는다**: 코어는 알린 모드를 세션 안에서 바꾼 것으로 보고 다음에 띄울 때 넘긴다. 도는 세션에서 모드를 바꾸는 동안 온 질문은 답 뒤에 보내고, 못 바꿨으면 보내지 않는다
 - **대화 id는 에이전트가 정한다** (`AgentAdapter::names_conversations`, `AgentSink::opened`): porchr 세션 id와 다르다. 첫 글을 보내기 바로 전에 알린다: 그 전에 끝난 세션은 다음에 새로 연다 (`Pair::unopened`. 질문이 없던 대화는 남기지 않는 에이전트가 있다)
 - **비밀 값:** 에이전트가 MCP 서버의 환경 변수·머리줄 값을 알림에 싣는 일이 있다. `mcpServers` 아래의 그 값만 가려 원본과 이벤트에 남긴다 (`mask.rs`). 나머지는 받은 글 그대로다
@@ -175,6 +178,18 @@ PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션�
 - **자체 알림**은 층이 진행 신호로 적은 것(`is_signal`)만 감춘다. 나머지는 `agent_output`으로 보인다 (원본에는 모두 남는다)
 - **토큰**은 세션의 합으로 온다 (그 턴의 몫을 주는 에이전트는 `turn_tokens`: Grok, Antigravity): 앞 값에서 늘어난 몫만 그 턴의 것. 이어 간 대화의 첫 턴은 몫을 몰라 세지 않는다
 - 새 에이전트는 `Flavor`를 하나 쓰고 `crates/porchr/src/main.rs`의 목록에 넣는다. 시험용 층 `acp-test`(`tests/fake_acp.py`)는 `PORCHR_TEST_ACP_BIN`이 있을 때만 들어간다
+
+## Codex
+
+- `codex app-server`에 바로 붙는다 (`crates/porchr-codex`). 줄마다 JSON-RPC인데 `jsonrpc` 칸이 없다. **실험 기능(`experimentalApi`)은 켜지 않는다**: 알리지 않고 바뀐다. 안정 스키마는 `codex app-server generate-json-schema --out <폴더>`로 본다
+- 대화는 `conn.rs`(상태 기계), 권한 모드와 Codex 설정의 짝은 `policy.rs`, 항목을 공통 이벤트로 바꾸는 것은 `items.rs`. 아래는 0.180.0을 가짜 모델 서버에 물려 실제로 본 것이다
+- **여는 차례:** `initialize` → `account/read`·`config/read` → `thread/start`·`thread/resume` → 받아 둔 질문. 로그인을 먼저 본다: 로그인하지 않은 턴은 1분 가까이 다시 잇기만 하다 끝난다
+- **권한 모드:** 승인 정책·누가 승인하나·샌드박스를 묶은 이름이 Codex에 없어 porchr가 셋으로 묶는다. `turn/start`마다 싣고 하위 에이전트도 잇는다. 승인하는 쪽은 늘 `user`로 넘긴다: 넘기지 않으면 계정에 따라 Codex의 자동 심사가 대신 답한다. 도는 턴과 도는 하위 에이전트는 앞 모드로 끝까지 도니 그동안은 바꾸지 않는다. 대화를 연 답이 고른 것과 다르면(관리자가 묶어 둔 정책) 보내지 않는다
+- **대화는 늘 읽기만 하는 샌드박스로 연다:** 쓸 수 있는 샌드박스로 열면 Codex가 그 폴더를 믿는 폴더로 사용자의 `config.toml`에 적는다. 고른 샌드박스는 턴에 싣는다
+- **안내 글:** Codex는 MCP 서버의 안내 글을 앞의 50낱말쯤만 모델에 보인다. 개발자 안내(`developerInstructions`)로 다 싣고, 이 칸이 덮는 사용자의 `developer_instructions`를 그 앞에 둔다. MCP 도구를 기다리는 때도 넘긴다 (기본 1분은 `session_wait`보다 짧다)
+- **멈추기**는 `turn/started`를 본 뒤에 보낸다: 그 전의 것은 "도는 턴이 없다"고 거절된다. 하위 에이전트의 턴도 같이 멈춘다
+- **턴이 끝나도 도는 것** (명령, 하위 에이전트)은 `background_tasks`로 알린다. 멈춘 턴의 명령도 계속 돈다. 그것이 낸 이벤트는 모아 두었다가 다음 턴이 열리거나 그 일이 끝날 때 턴 하나로 낸다: 받는 대로 내면 그 일이 끝날 때까지 턴이 열려 있어 말을 걸 수 없다. 하위 에이전트의 권한 요청은 턴을 열어 묻고, 답하면 닫는다. 부모의 턴 끝에 코어가 닫은 것은 다시 묻는다 (Codex는 답을 끝없이 기다린다)
+- **계정:** 이메일과 회사 이름이 든 답은 그 값만 가려 원본에 남긴다. 기기 이름이 든 알림은 받지 않는다
 
 ## 이어받기·fork
 

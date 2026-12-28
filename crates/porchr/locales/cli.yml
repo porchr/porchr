@@ -23,8 +23,8 @@ help.new:
   en: "Create a new session and print its id"
   ko: "새 세션을 만들고 세션 id를 출력한다"
 help.new.agent:
-  en: "The agent of the session: claude, grok or antigravity (default: the agent of --parent, else default_agent in the config file, else claude)"
-  ko: "세션의 에이전트: claude, grok, antigravity (안 주면 --parent의 에이전트, 아니면 설정 파일의 default_agent, 없으면 claude)"
+  en: "The agent of the session: claude, grok, antigravity or codex (default: the agent of --parent, else default_agent in the config file, else claude)"
+  ko: "세션의 에이전트: claude, grok, antigravity, codex (안 주면 --parent의 에이전트, 아니면 설정 파일의 default_agent, 없으면 claude)"
 help.new.cwd:
   en: "Folder the agent works in (default: the current folder). With --agent-session, used only when the agent's records cannot be read and the folder the session started in is unknown (give the id then; when the records have it, their folder is used)"
   ko: "에이전트가 일할 폴더 (없으면 지금 폴더). --agent-session과 쓰면 에이전트 기록을 읽지 못해 그 세션을 시작한 폴더를 모를 때만 쓴다 (그때는 id로 준다. 기록에서 찾으면 기록의 폴더)"
@@ -332,11 +332,11 @@ help.mcp.agents:
   en: "Agents this session may pick for a sub session or the next flow step (comma separated)"
   ko: "이 세션이 sub나 흐름의 다음 단계에 고를 수 있는 에이전트 (쉼표로)"
 help.login:
-  en: "Run the agent CLI's login in this terminal (Claude Code: `claude auth login`, Grok: `grok login`, Antigravity: `agy login`; `/login` doesn't work inside porchr). The arguments after it go to that command as they are (`--email`, `--sso`, `--console`, see `claude auth login --help`). It uses this terminal's environment with the same rule as the claude the core starts (for Claude Code, CLAUDE*, ANTHROPIC*, HERDR_*, ORCA_*, TMUX and TMUX_PANE are left out unless [claude] pass_env names them; for Grok, XAI_* and GROK_* except GROK_HOME; for Antigravity, GEMINI_API_KEY, ANTIGRAVITY_* and AGY_* except AGY_CLI_*), so with the environment the core was started with, the login lands where porchr's claude reads it. The exit code is that command's (if it ends by a signal, so does this command). When it succeeds and the core is running, the core checks the login again and gets the model list. It doesn't start the core"
-  ko: "에이전트 CLI의 로그인을 이 터미널에서 돌린다 (Claude Code: `claude auth login`, Grok: `grok login`, Antigravity: `agy login`. porchr 안의 `/login`은 되지 않는다). 뒤의 인자는 그 명령에 그대로 넘긴다 (`--email`, `--sso`, `--console`, `claude auth login --help`). 이 터미널의 환경에 코어가 claude를 띄울 때와 같은 규칙을 쓴다 (Claude Code는 CLAUDE*·ANTHROPIC*·HERDR_*·ORCA_*·TMUX·TMUX_PANE을 [claude] pass_env에 적지 않으면 뺀다. Grok은 GROK_HOME을 뺀 XAI_*·GROK_*도, Antigravity는 GEMINI_API_KEY·ANTIGRAVITY_*·AGY_CLI_*를 뺀 AGY_*도): 코어를 띄운 환경과 같으면 porchr의 claude가 읽는 자리에 로그인한다. 종료 코드는 그 명령의 것이다 (신호로 끝나면 이 명령도 같은 신호로 끝난다). 성공하면 코어가 떠 있을 때 코어가 로그인을 다시 보고 모델 목록을 받는다. 코어는 띄우지 않는다"
+  en: "Run the agent CLI's login in this terminal (Claude Code: `claude auth login`, Grok: `grok login`, Antigravity: `agy login`, Codex: `codex login`; `/login` doesn't work inside porchr). The arguments after it go to that command as they are (`--email`, `--sso`, `--console`, see `claude auth login --help`). It uses this terminal's environment with the same rule as the claude the core starts (for Claude Code, CLAUDE*, ANTHROPIC*, HERDR_*, ORCA_*, TMUX and TMUX_PANE are left out unless [claude] pass_env names them; for Grok, XAI_* and GROK_* except GROK_HOME; for Antigravity, GEMINI_API_KEY, ANTIGRAVITY_* and AGY_* except AGY_CLI_*), so with the environment the core was started with, the login lands where porchr's claude reads it. The exit code is that command's (if it ends by a signal, so does this command). When it succeeds and the core is running, the core checks the login again and gets the model list. It doesn't start the core"
+  ko: "에이전트 CLI의 로그인을 이 터미널에서 돌린다 (Claude Code: `claude auth login`, Grok: `grok login`, Antigravity: `agy login`, Codex: `codex login`. porchr 안의 `/login`은 되지 않는다). 뒤의 인자는 그 명령에 그대로 넘긴다 (`--email`, `--sso`, `--console`, `claude auth login --help`). 이 터미널의 환경에 코어가 claude를 띄울 때와 같은 규칙을 쓴다 (Claude Code는 CLAUDE*·ANTHROPIC*·HERDR_*·ORCA_*·TMUX·TMUX_PANE을 [claude] pass_env에 적지 않으면 뺀다. Grok은 GROK_HOME을 뺀 XAI_*·GROK_*도, Antigravity는 GEMINI_API_KEY·ANTIGRAVITY_*·AGY_CLI_*를 뺀 AGY_*도): 코어를 띄운 환경과 같으면 porchr의 claude가 읽는 자리에 로그인한다. 종료 코드는 그 명령의 것이다 (신호로 끝나면 이 명령도 같은 신호로 끝난다). 성공하면 코어가 떠 있을 때 코어가 로그인을 다시 보고 모델 목록을 받는다. 코어는 띄우지 않는다"
 help.login.agent:
-  en: "The agent whose CLI logs in: claude, grok or antigravity"
-  ko: "로그인할 에이전트 CLI: claude, grok, antigravity"
+  en: "The agent whose CLI logs in: claude, grok, antigravity or codex"
+  ko: "로그인할 에이전트 CLI: claude, grok, antigravity, codex"
 help.login.args:
   en: "Arguments for the agent CLI's login command, as they are"
   ko: "에이전트 CLI 로그인 명령에 그대로 넘길 인자"

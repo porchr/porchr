@@ -57,7 +57,7 @@ CLAUDE_BIN="${PORCHR_CLAUDE_BIN:-$(command -v claude || true)}"
 command -v timeout > /dev/null || { echo "timeout이 없다 (macOS: brew install coreutils)"; exit 2; }
 export PORCHR_CLAUDE_BIN="$CLAUDE_BIN"
 # 코어가 뜰 때의 확인이 사용자의 grok·agy를 띄우지 않게 (e2e_grok.sh·e2e_antigravity.sh가 본다)
-export PORCHR_GROK_BIN=/no-such-dir/grok PORCHR_ANTIGRAVITY_BIN=/no-such-dir/agy
+export PORCHR_GROK_BIN=/no-such-dir/grok PORCHR_ANTIGRAVITY_BIN=/no-such-dir/agy PORCHR_CODEX_BIN=/no-such-dir/codex
 CLAUDE_HOME="$HOME/.claude"
 
 . "$ROOT/tests/test_tmp.sh"

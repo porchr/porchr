@@ -1,5 +1,5 @@
 #!/bin/bash
-# 에이전트를 섞어 띄우기와 거절하며 쓴 말: 가짜 Claude Code(fake_claude.py)·Grok(fake_grok.py)·Antigravity(fake_agy.py)로 코어를 끝까지 돌려 본다.
+# 에이전트를 섞어 띄우기와 거절하며 쓴 말: 가짜 Claude Code(fake_claude.py)·Grok(fake_grok.py)·Antigravity(fake_agy.py)·Codex(fake_codex.py)로 코어를 끝까지 돌려 본다.
 # 사용량이 들지 않는다. 다른 e2e와 서로 기대지 않는다 (같이 돌려도 된다).
 # 확인: 다른 에이전트의 sub·흐름 단계는 부모의 모드와 그 에이전트에 정해 둔 모드 가운데 더 엄한 쪽 (정해 둔 것이 없으면 manual), 모델·effort는
 #       물려주지 않는다, 먼저 뜬 sub가 부모에게 모드를 적지 않는다, 거절하며 쓴 말은 그 턴이 끝난 뒤 다음 글로 한 번, Grok이 스스로 연 턴의 끝
@@ -9,15 +9,16 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${PORCHR_BIN:-$ROOT/target/debug/porchr}"
 . "$ROOT/tests/test_tmp.sh"
 TMP="$(test_tmp_new porchr-mixed "$BIN")"
-SANDBOX="$TMP/sandbox"; mkdir -p "$SANDBOX" "$TMP/home/.claude" "$TMP/home/.grok" "$TMP/script"
+SANDBOX="$TMP/sandbox"; mkdir -p "$SANDBOX" "$TMP/home/.claude" "$TMP/home/.grok" "$TMP/home/.codex" "$TMP/script"
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$TMP/state" PORCHR_DATA_DIR="$TMP/data" PORCHR_CONFIG="$TMP/config.toml"
 export HOME="$TMP/home" CLAUDE_CONFIG_DIR="$TMP/home/.claude"
 export PORCHR_CLAUDE_BIN="$ROOT/tests/fake_claude.py" PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
 export PORCHR_FAKE_SCRIPT_DIR="$TMP/script" PORCHR_FAKE_PROMPT_LOG="$TMP/prompts.log" PORCHR_FAKE_MCP_LOG="$TMP/mcp.log" PORCHR_FAKE_ARGV_LOG="$TMP/argv.log"
 export PORCHR_GROK_BIN="$ROOT/tests/fake_grok.py" FAKE_GROK_DIR="$TMP/grok"
 export PORCHR_ANTIGRAVITY_BIN="$ROOT/tests/fake_agy.py" FAKE_AGY_DIR="$TMP/agy"
+export PORCHR_CODEX_BIN="$ROOT/tests/fake_codex.py" FAKE_CODEX_DIR="$TMP/codex" CODEX_HOME="$TMP/home/.codex"
 unset GROK_HOME GROK_AUTO_PERMISSION_MODE PORCHR_TEST_ACP_BIN
-mkdir -p "$FAKE_GROK_DIR" "$FAKE_AGY_DIR"; : > "$TMP/prompts.log"; : > "$TMP/mcp.log"
+mkdir -p "$FAKE_GROK_DIR" "$FAKE_AGY_DIR" "$FAKE_CODEX_DIR"; : > "$TMP/prompts.log"; : > "$TMP/mcp.log"
 printf 'lang = "ko"\n' > "$PORCHR_CONFIG"
 
 pass() { echo "  ok  $*"; }
@@ -98,7 +99,7 @@ got 'assert mode(talk[-1]) == "default" and not r("session/set_config_option"), 
 "$BIN" allow "$S" > /dev/null; wait_state "$S" idle || fail "sub의 턴"
 script agents.0 '{"calls":[{"name":"session_spawn","arguments":{"message":"x","agent":"nope"}},{"name":"session_spawn","arguments":{"message":"x","agent":"grok","model":"opus"}},{"name":"session_spawn","arguments":{"message":"say 됐다","agent":"grok","model":"grok-4.6","effort":"low"}}],"reply":"끝"}'
 A="$(main agents claude --permission-mode manual)"; ask "$A" "고르기" > /dev/null
-mcp_of agents session_spawn | sed -n 1p | grep -q 'claude, grok' || fail "모르는 에이전트: $(mcp_of agents session_spawn | sed -n 1p)"
+mcp_of agents session_spawn | sed -n 1p | grep -q 'claude, codex, grok' || fail "모르는 에이전트: $(mcp_of agents session_spawn | sed -n 1p)"
 mcp_of agents session_spawn | sed -n 2p | grep -q 'grok-4.7, grok-4.6' || fail "그 에이전트의 모델로 본다: $(mcp_of agents session_spawn | sed -n 2p)"
 S="$(sub_of "$A")"; [ "$(meta "$S" agent model modelOrigin effort)" = "grok:grok-4.6:agent_pick:low" ] || fail "고른 모델: $(meta "$S" agent model modelOrigin effort)"
 pass "session_spawn의 agent: 정해 둔 모드가 없으면 manual, 모델은 물려주지 않는다, 고른 모델은 그 에이전트의 것으로 본다"
@@ -130,6 +131,12 @@ printf 'lang = "ko"\n' > "$PORCHR_CONFIG"
 [ "$(mixed a3 grok auto antigravity)" = "antigravity:auto:stricter" ] || fail "Grok main auto, Antigravity bypass → auto"
 [ "$(mixed a4 antigravity accept-edits grok)" = "grok:manual:stricter" ] || fail "Antigravity main accept-edits → manual"
 [ "$(mixed a5 antigravity bypassPermissions grok)" = "grok:auto:setup" ] || fail "Antigravity main bypass, Grok auto → auto"
+# Codex도 같다. 모드를 고르지 않고 사용자의 설정대로 도는 main의 모드는 셋에 맞지 않을 수 있다
+[ "$(mixed c1 claude bypassPermissions codex)" = "codex:manual:stricter" ] || fail "Codex에 정해 둔 모드가 없으면 manual"
+"$BIN" setup --agent codex --permission-mode bypass > /dev/null
+[ "$(mixed c2 grok auto codex)" = "codex:auto:stricter" ] || fail "Grok main auto, Codex bypass → auto"
+[ "$(mixed c3 codex auto antigravity)" = "antigravity:auto:stricter" ] || fail "Codex main auto, Antigravity bypass → auto"
+[ "$(mixed c4 codex manual grok)" = "grok:manual:stricter" ] || fail "Codex main manual → manual"
 pass "다른 에이전트의 sub는 main의 모드와 그 에이전트에 정해 둔 모드 가운데 더 엄한 쪽"
 
 # ── main보다 먼저 뜬 sub: main에게 모드를 적지 않는다. main은 자기 답으로 뜬다. 뜨기 전에도 뜰 모드를 보인다
@@ -167,7 +174,7 @@ wait_state "$T" idle || fail "셋째 단계의 턴"
 "$BIN" handoff "$T" "넷째" --next-agent claude > /dev/null; wait_for '[ "$(flow_sessions | wc -w)" -eq 4 ]' || fail "넷째 단계"
 T="$(flow_sessions | cut -d" " -f4)"; [ "$(meta "$T" agent permissionMode)" = "claude:auto" ] || fail "되돌아온 Claude는 앞 단계(auto)보다 느슨하지 않다: $(meta "$T" agent permissionMode)"
 "$BIN" handoff "$T" "x" --next-agent nope > "$TMP/na.txt" 2>&1 && fail "모르는 에이전트"
-grep -q "claude, grok" "$TMP/na.txt" || fail "고를 수 있는 에이전트: $(cat "$TMP/na.txt")"
+grep -q "claude, codex, grok" "$TMP/na.txt" || fail "고를 수 있는 에이전트: $(cat "$TMP/na.txt")"
 # 단계 안에서 고른 bypass는 그 단계의 것이다: 다시 띄워서 바꾸는 에이전트도 다음 단계는 그 단계에 정한 모드로 (같은 에이전트로도, 다른 에이전트로도)
 for AG in grok antigravity; do
   M="$(main "own-$AG" "$AG" --permission-mode manual)"; ask "$M" "say 하나" > /dev/null

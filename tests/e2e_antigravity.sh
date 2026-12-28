@@ -12,7 +12,7 @@ SANDBOX="$TMP/sandbox"; mkdir -p "$SANDBOX" "$TMP/home/.gemini/antigravity-cli" 
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$TMP/state" PORCHR_DATA_DIR="$TMP/data" PORCHR_CONFIG="$TMP/config.toml"
 export HOME="$TMP/home" CLAUDE_CONFIG_DIR="$TMP/home/.claude"
 export PORCHR_CLAUDE_BIN="$ROOT/tests/fake_claude.py" PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
-export PORCHR_GROK_BIN=/no-such-dir/grok PORCHR_ANTIGRAVITY_BIN="$ROOT/tests/fake_agy.py" FAKE_AGY_DIR="$TMP/agy"
+export PORCHR_GROK_BIN=/no-such-dir/grok PORCHR_ANTIGRAVITY_BIN="$ROOT/tests/fake_agy.py" PORCHR_CODEX_BIN=/no-such-dir/codex FAKE_AGY_DIR="$TMP/agy"
 unset PORCHR_TEST_ACP_BIN
 export GEMINI_API_KEY=fake-key AGY_ADC_AUTH=true AGY_CLI_THEME=dark ANTIGRAVITY_AGENT=1 CLAUDECODE=1 HERDR_PANE_ID=fake TMUX=/tmp/fake,1,0
 mkdir -p "$FAKE_AGY_DIR"

@@ -853,6 +853,7 @@ dependencies = [
  "porchr-acp",
  "porchr-claude",
  "porchr-client",
+ "porchr-codex",
  "porchr-core",
  "porchr-index-sqlite",
  "porchr-proto",
@@ -908,6 +909,19 @@ dependencies = [
  "serde_json",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "porchr-codex"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "porchr-client",
+ "porchr-core",
+ "porchr-proto",
+ "rust-i18n",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

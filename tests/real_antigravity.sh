@@ -16,7 +16,7 @@ SANDBOX="$TMP/sandbox"; mkdir -p "$SANDBOX" "$TMP/gemini/antigravity-cli"
 printf '#!/bin/bash\n[ "$1" = acp ] || exec "%s" "$@"\nexec "%s" "$@" --gemini-dir "%s"\n' "$AGY_BIN" "$AGY_BIN" "$TMP/gemini" > "$TMP/agy"; chmod +x "$TMP/agy"
 # 사용자의 코어·세션은 건드리지 않는다. HOME은 그대로다: 로그인은 키체인에 있다
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$TMP/state" PORCHR_DATA_DIR="$TMP/data" PORCHR_CONFIG="$TMP/config.toml"
-export PORCHR_CLAUDE_BIN=/no-such-dir/claude PORCHR_GROK_BIN=/no-such-dir/grok PORCHR_ANTIGRAVITY_BIN="$TMP/agy"
+export PORCHR_CLAUDE_BIN=/no-such-dir/claude PORCHR_GROK_BIN=/no-such-dir/grok PORCHR_ANTIGRAVITY_BIN="$TMP/agy" PORCHR_CODEX_BIN=/no-such-dir/codex
 printf 'lang = "ko"\n[antigravity]\ndefault_effort = "low"\n%s\n' "${AGY_MODEL:+default_model = \"$AGY_MODEL\"}" > "$PORCHR_CONFIG"
 pass() { echo "  ok  $*"; }
 fail() { echo "FAIL: $*"; tail -15 "$TMP/state/logs/core.log" 2>/dev/null || true; exit 1; }

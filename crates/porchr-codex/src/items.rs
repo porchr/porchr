@@ -92,12 +92,17 @@ pub fn tool(item: &Value, done: bool) -> Option<ToolCall> {
             t.content.extend(item["agentsStates"].as_object().into_iter().flatten().filter_map(|(_, s)| text(&s["message"])).map(said));
             t.name = Some(name);
         }
-        "subAgentActivity" if item["kind"] == "started" => {
+        "subAgentActivity" => {
+            let (name, status) = match item["kind"].as_str()? {
+                // 하위 에이전트가 끝나면 끝난다
+                "started" => ("spawnAgent", ToolCallStatus::InProgress),
+                "interacted" => ("sendInput", ToolCallStatus::Completed),
+                _ => return None,
+            };
             t.title = text(&item["agentPath"])?;
-            t.name = Some("spawnAgent".into());
+            t.name = Some(name.into());
             t.raw_input = Some(json!({"agent": item["agentThreadId"], "model": item["model"]}));
-            // 하위 에이전트가 끝나면 끝난다
-            t.status = Some(ToolCallStatus::InProgress);
+            t.status = Some(status);
         }
         "dynamicToolCall" => {
             t.title = text(&item["tool"])?;
@@ -112,6 +117,22 @@ pub fn tool(item: &Value, done: bool) -> Option<ToolCall> {
         _ => return None,
     }
     Some(t)
+}
+
+/// 누가 띄웠는지 모르는 하위 에이전트의 자리
+pub fn sub_agent(thread: &str, title: &str) -> ToolCall {
+    ToolCall {
+        tool_call_id: thread.into(),
+        title: title.into(),
+        name: Some("spawnAgent".into()),
+        kind: Some(ToolKind::Other),
+        status: Some(ToolCallStatus::InProgress),
+        content: vec![],
+        locations: vec![],
+        raw_input: Some(json!({"agent": thread})),
+        raw_output: None,
+        meta: None,
+    }
 }
 
 /// 이미 알린 도구 호출의 새 값

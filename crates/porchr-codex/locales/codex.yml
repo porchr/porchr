@@ -44,15 +44,6 @@ codex.logged_out:
 codex.mode_not_applied:
   en: "nothing was sent: the permission mode %{mode} could not be applied, Codex would run with %{now} (a managed policy can fix these settings)"
   ko: "질문을 보내지 않았다: 권한 모드 %{mode}를 걸지 못했다. Codex가 %{now}로 돈다 (관리자가 묶어 둔 설정일 수 있다)"
-codex.mode_after_turn:
-  en: "the running turn would keep the old mode: change it after the turn"
-  ko: "도는 턴은 앞 모드로 끝까지 돈다: 턴이 끝난 뒤에 바꾼다"
-codex.mode_after_children:
-  en: "a sub-agent of this session is still running with the old mode: change it after it has finished, or close the agent process (porchr close <session>)"
-  ko: "이 세션의 하위 에이전트가 아직 앞 모드로 돈다: 끝난 뒤에 바꾸거나 에이전트 프로세스를 닫는다 (porchr close <세션>)"
-codex.own_turn_old_mode:
-  en: "Codex started a turn on its own with the permission mode from before the change: porchr stopped it"
-  ko: "Codex가 바꾸기 전의 권한 모드로 스스로 턴을 시작해 porchr가 멈췄다"
 codex.option_allow:
   en: "allow"
   ko: "허용"
@@ -68,6 +59,9 @@ codex.network:
 codex.permissions:
   en: "more permissions"
   ko: "권한 더 받기"
+codex.sub_agent:
+  en: "a sub-agent from earlier"
+  ko: "앞서 띄운 하위 에이전트"
 codex.more_questions:
   en: "%{first} (and %{n} more)"
   ko: "%{first} (외 질문 %{n}개)"

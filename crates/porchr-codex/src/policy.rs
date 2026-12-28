@@ -32,7 +32,7 @@ pub fn open_settings(mode: &str) -> Value {
     json!({"approvalPolicy": approval(mode), "approvalsReviewer": "user", "sandbox": "read-only"})
 }
 
-/// 턴마다 싣는 것. 그 턴과 그 뒤로 쭉 쓰이고, 그 턴이 띄우는 하위 에이전트도 잇는다. `user`는 사용자의 `[sandbox_workspace_write]`
+/// 턴마다 싣는 것. 그 턴이 띄우는 하위 에이전트도 잇는다. 한 프로세스는 끝까지 한 모드다: 이미 띄운 하위 에이전트는 새 값을 따르지 않는다. `user`는 사용자의 `[sandbox_workspace_write]`
 pub fn turn_settings(mode: &str, user: &Value, add_dirs: &[PathBuf]) -> Value {
     let on = |k: &str| user[k].as_bool().unwrap_or(false);
     let sandbox = match mode {
@@ -57,30 +57,40 @@ pub fn check_open(mode: &str, opened: &Value) -> Result<(), String> {
 /// 모드를 고르지 않고 연 대화의 모드: Codex가 알린 설정이 셋 가운데 하나와 같으면 그 이름, 아니면 그 설정 그대로
 pub fn reported(opened: &Value) -> String {
     let text = |k: &str| opened[k].as_str().unwrap_or_default();
-    match (text("approvalPolicy"), text("approvalsReviewer"), opened["sandbox"]["type"].as_str().unwrap_or_default()) {
+    let sandbox = &opened["sandbox"];
+    match (text("approvalPolicy"), text("approvalsReviewer"), sandbox["type"].as_str().unwrap_or_default()) {
+        _ if own_profile(opened).is_some() => described(opened),
         ("never", _, "dangerFullAccess") => BYPASS.into(),
-        ("on-request", "user", "readOnly") => "manual".into(),
+        ("on-request", "user", "readOnly") if sandbox["networkAccess"] != true => "manual".into(),
         ("on-request", "user", "workspaceWrite") => "auto".into(),
         _ => described(opened),
     }
 }
 
-/// `on-request/workspace-write/auto_review`처럼, Codex가 설정 파일에서 쓰는 이름으로
+/// 사용자가 만든 권한 묶음(`[permissions.<이름>]`)의 이름. 그때 `sandbox`는 옛 모양으로 어림한 값이라 믿을 수 없다: 디스크 전체에 쓰는 묶음도
+/// `workspaceWrite`로 온다. 내장 묶음의 이름은 `:`로 시작한다
+fn own_profile(opened: &Value) -> Option<&str> {
+    opened["activePermissionProfile"]["id"].as_str().filter(|id| !id.starts_with(':'))
+}
+
+/// `on-request/workspace-write/auto_review`처럼, Codex가 설정 파일에서 쓰는 이름으로. 사용자가 만든 권한 묶음은 `profile:<이름>`
 fn described(opened: &Value) -> String {
     // 갈래마다 정하는 정책은 이름이 없다: `{"granular": {…}}`
     let approval = opened["approvalPolicy"].as_str().map(String::from).or_else(|| opened["approvalPolicy"].as_object()?.keys().next().cloned());
-    let sandbox = match opened["sandbox"]["type"].as_str().unwrap_or("?") {
-        "readOnly" => "read-only",
-        "workspaceWrite" => "workspace-write",
-        "dangerFullAccess" => "danger-full-access",
-        other => other,
+    let sandbox = match (own_profile(opened), opened["sandbox"]["type"].as_str().unwrap_or("?")) {
+        (Some(id), _) => format!("profile:{id}"),
+        (_, "readOnly") => "read-only".into(),
+        (_, "workspaceWrite") => "workspace-write".into(),
+        (_, "dangerFullAccess") => "danger-full-access".into(),
+        (_, other) => other.into(),
     };
     format!("{}/{sandbox}/{}", approval.as_deref().unwrap_or("?"), opened["approvalsReviewer"].as_str().unwrap_or("?"))
 }
 
-/// 이 모드([`reported`]의 이름도)로 돌면 샌드박스 밖의 일도 묻지 않고 하나
+/// 이 모드([`reported`]의 이름도)로 돌면 샌드박스 밖의 일도 묻지 않고 하나. 사용자가 만든 권한 묶음은 무엇을 허용하는지 모르니 그렇다고 본다
 pub fn asks_nothing(mode: &str) -> bool {
-    mode == BYPASS || (mode.contains("/danger-full-access/") && !mode.starts_with("untrusted/"))
+    let open = mode.contains("/danger-full-access/") || mode.contains("/profile:");
+    mode == BYPASS || (open && !mode.starts_with("untrusted/"))
 }
 
 #[cfg(test)]
@@ -112,6 +122,10 @@ mod tests {
             (o(json!("untrusted"), "user", "dangerFullAccess"), "untrusted/danger-full-access/user", false),
             (o(json!("on-request"), "auto_review", "readOnly"), "on-request/read-only/auto_review", false),
             (o(json!({"granular": {"rules": true}}), "user", "readOnly"), "granular/read-only/user", false),
+            (json!({"approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": {"type": "readOnly", "networkAccess": true}}), "on-request/read-only/user", false),
+            // 디스크 전체에 쓰는 묶음: sandbox만 보면 auto다
+            (json!({"approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": {"type": "workspaceWrite"}, "activePermissionProfile": {"id": "wide"}}), "on-request/profile:wide/user", true),
+            (json!({"approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": {"type": "readOnly"}, "activePermissionProfile": {"id": ":read-only"}}), "manual", false),
         ];
         for (opened, name, free) in cases {
             assert_eq!((reported(&opened).as_str(), asks_nothing(&reported(&opened))), (name, free));

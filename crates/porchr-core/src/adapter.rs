@@ -570,6 +570,12 @@ pub trait AgentSink: Send + Sync {
         let _ = title;
     }
 
+    /// 에이전트가 스스로 턴을 시작한다 (아직 낸 것이 없어도). 쉬고 있었으면 턴을 열고 참: 그 턴의 끝(`turn_ended`)은 부른 쪽이 알린다. 이미 턴이
+    /// 열려 있으면(사용자의 질문이 막 오는 중일 수 있다) 거짓: 이어서 내는 것은 그 턴의 것이 되고, 그 턴을 끝내면 안 된다
+    fn turn_opened(&self) -> bool {
+        false
+    }
+
     /// 로그인하지 않아 대화를 열지 못했다 (에이전트 상태의 로그인이 false가 된다)
     fn logged_out(&self) {}
 

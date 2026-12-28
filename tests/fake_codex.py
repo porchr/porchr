@@ -3,7 +3,8 @@
 모양은 codex 0.180.0을 가짜 모델 서버에 물려 실제로 주고받은 줄을 옮긴 것이다 (tests/real_codex.sh로 진짜와 맞댄다).
 
 권한은 진짜처럼 정한다: thread/start·thread/resume·turn/start의 approvalPolicy·approvalsReviewer·sandbox로. 넘기지 않은 칸은 config.toml의 값
-(CODEX_HOME)이고, turn/start의 것은 그 턴부터 쭉 쓰인다. 작업 폴더에 쓸 수 있는 샌드박스로 thread/start를 하면 그 폴더를 믿는 폴더로
+(CODEX_HOME)이고, turn/start의 것은 그 턴부터 쭉 쓰인다. 하위 에이전트는 띄울 때의 설정으로 끝까지 돈다. 도는 턴이 있을 때 온 turn/start는 그
+턴에 합쳐진다 (답이 그 턴의 id이고 turn/started는 다시 오지 않는다). 작업 폴더에 쓸 수 있는 샌드박스로 thread/start를 하면 그 폴더를 믿는 폴더로
 config.toml에 적는다.
 
 질문의 첫 낱말이 할 일을 고른다:
@@ -21,6 +22,7 @@ config.toml에 적는다.
   plan         할 일 목록
   limit        사용량 한도로 실패한다
   retry        다시 잇는다고 알린 뒤 답한다
+  goal <n>     목표를 둔다: 이 턴이 끝나면 스스로 턴을 n번 더 연다 (저마다 0.4초 생각하고 말한다)
 
 환경 변수:
   FAKE_CODEX_DIR  대화와 받은 요청 기록(requests.jsonl)을 두는 폴더 (꼭). 이 폴더에 logged-out이 있으면 로그인하지 않은 것이고,
@@ -136,8 +138,8 @@ def inside_asks():
     return T["sandbox"]["type"] == "readOnly" and T["approval"] != "never"
 
 
-def outside_asks():
-    return T["sandbox"]["type"] != "dangerFullAccess" and T["approval"] != "never"
+def outside_asks(s=T):
+    return s["sandbox"]["type"] != "dangerFullAccess" and s["approval"] != "never"
 
 
 def usage(turn, thread=None, n=1):
@@ -150,13 +152,13 @@ def usage(turn, thread=None, n=1):
                                                                            "secondary": {"usedPercent": 7, "windowDurationMins": 10080, "resetsAt": 1900500000}, "planType": None}}})
 
 
-def kid(parent_turn):
-    """하위 에이전트: 부모의 턴이 끝난 뒤에 묻고 말한다"""
+def kid(mine):
+    """하위 에이전트: 부모의 턴이 끝난 뒤에 묻고 말한다. `mine`은 띄울 때의 설정"""
     th, turn = S["kid"], {"id": uuid.uuid4().hex, "stop": threading.Event()}
     S["kid_turn"] = turn
     tell("turn/started", th, turn={"id": turn["id"], "status": "inProgress", "items": []})
     time.sleep(0.6)
-    ok = command("touch /outside/kid", turn, outside_asks(), "아이가 묻는다", th)
+    ok = command("touch /outside/kid", turn, outside_asks(mine), "아이가 묻는다", th)
     if not turn["stop"].is_set():
         text("아이의 말: " + ("했다" if ok else "하지 않았다"), turn, th)
     usage(turn, th)
@@ -172,6 +174,10 @@ def run(turn, said):
     tell("thread/status/changed", status={"type": "active", "activeFlags": []})
     turn["started"] = True
     tell("turn/started", turn={"id": turn["id"], "status": "inProgress", "items": []})
+    say(turn, said)
+
+
+def say(turn, said):
     if said is None:
         i = "ctx_" + uuid.uuid4().hex[:8]
         item("started", {"type": "contextCompaction", "id": i}, turn["id"])
@@ -244,12 +250,15 @@ def run(turn, said):
         it = {"type": "collabAgentToolCall", "id": i, "tool": "spawnAgent", "status": "inProgress", "senderThreadId": S["thread"], "receiverThreadIds": [], "prompt": "밖에 써라", "model": "", "agentsStates": {}}
         item("started", it, turn["id"])
         item("completed", {**it, "status": "completed", "receiverThreadIds": [S["kid"]], "model": "gpt-small"}, turn["id"])
-        threading.Thread(target=kid, args=(turn,), daemon=True).start()
+        threading.Thread(target=kid, args=(dict(T),), daemon=True).start()
         text("맡겼다", turn)
     elif word == "ask":
         r = request("item/tool/requestUserInput", turn, itemId="call_q", isBlocking=True, autoResolutionMs=None, questions=[
             {"id": "color", "header": "색", "question": "무슨 색?", "isOther": True, "isSecret": False, "options": [{"label": "빨강", "description": "빨간색"}, {"label": "파랑", "description": "파란색"}]}])
         text("답: " + json.dumps((r or {}).get("answers"), ensure_ascii=False), turn)
+    elif word == "goal":
+        S["goal"] = int(rest)
+        text("목표를 뒀다", turn)
     elif word == "plan":
         tell("turn/plan/updated", turnId=turn["id"], explanation=None, plan=[{"step": "하나", "status": "completed"}, {"step": "둘", "status": "inProgress"}])
         text("계획", turn)
@@ -267,9 +276,31 @@ def run(turn, said):
 
 
 def done(turn, status, error=None):
+    with lock:
+        more = turn["more"].pop(0) if turn["more"] and not turn["stop"].is_set() else None
+        if more is None:
+            S["turn"] = None
+    if more is not None:
+        return say(turn, more)
     tell("thread/status/changed", status={"type": "idle"})
-    S["turn"] = None
     tell("turn/completed", turn={"id": turn["id"], "status": status, "items": [], "error": error})
+    if status == "interrupted":
+        S["goal"] = 0
+    if S.get("goal"):
+        S["goal"] -= 1
+        own = new_turn()
+        own["started"] = True
+        tell("turn/started", turn={"id": own["id"], "status": "inProgress", "items": []})
+        own["stop"].wait(0.4)
+        if not own["stop"].is_set():
+            text("목표의 일", own)
+        usage(own)
+        done(own, "interrupted" if own["stop"].is_set() else "completed")
+
+
+def new_turn():
+    S["turn"] = {"id": uuid.uuid4().hex, "stop": threading.Event(), "started": False, "more": []}
+    return S["turn"]
 
 
 def settle(p, fresh):
@@ -330,15 +361,23 @@ def handle(m):
             return no("no rollout found for thread id " + p["threadId"])
         S["thread"] = p["threadId"]
         ok(settle(p, False))
+        # 앞 턴의 토큰을 다시 알린다 (excludeTurns여도)
+        usage({"id": "earlier"})
     elif method in ("turn/start", "thread/compact/start"):
         if has("managed") and p.get("approvalPolicy", "never") != "never":
             return no("invalid thread settings override: approval policy is not allowed")
         for k, to in (("approvalPolicy", "approval"), ("approvalsReviewer", "reviewer"), ("sandboxPolicy", "sandbox"), ("model", "model"), ("effort", "effort")):
             if p.get(k):
                 T[to] = p[k]
-        turn = {"id": uuid.uuid4().hex, "stop": threading.Event(), "started": False}
-        S["turn"] = turn
         said = None if method != "turn/start" else "".join(b.get("text", "") for b in p["input"] if b["type"] == "text")
+        with lock:
+            now = S["turn"]
+            if now:
+                now["more"].append(said)
+        if now:
+            note("joined", said)
+            return ok({"turn": {"id": now["id"], "status": "inProgress", "items": []}})
+        turn = new_turn()
         ok({"turn": {"id": turn["id"], "status": "inProgress", "items": []}} if method == "turn/start" else {})
 
         def later():

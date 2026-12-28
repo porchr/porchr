@@ -5,6 +5,7 @@
   {"cmd": "…", …}              셸 명령 (나머지 칸은 exec_command의 인자 그대로: sandbox_permissions, yield_time_ms …)
   {"patch": "…"}               apply_patch
   {"tool": [이름, {인자}, 묶음?]}  다른 도구
+  {"js": "…"}                  도구를 JS 안에서 부르는 모델(gpt-6부터)의 `exec`
   {"think": "…", "then": 걸음}   생각 요약, 이어서
   {"sleep": 초, "then": 걸음}    답을 늦춘다
   {"text": "…"}                글 (대본이 끝났으면 "done")
@@ -18,7 +19,8 @@ LOG = open(os.environ.get("MODEL_LOG", os.devnull), "a", buffering=1)
 
 def text_of(item):
     c = item.get("content")
-    return c if isinstance(c, str) else "".join(p.get("text", "") for p in c or [])
+    # 새 모델의 하위 에이전트에 맡긴 글은 암호화한 칸으로 온다 (여기서는 보낸 글 그대로다)
+    return c if isinstance(c, str) else "".join(p.get("text") or p.get("encrypted_content") or "" for p in c or [])
 
 
 class Model(http.server.BaseHTTPRequestHandler):
@@ -65,11 +67,14 @@ class Model(http.server.BaseHTTPRequestHandler):
                 done({**item, "summary": [{"type": "summary_text", "text": step["think"]}], "encrypted_content": "YQ=="})
             time.sleep(step.get("sleep", 0))
             step = step["then"]
-        call = {"type": "function_call", "call_id": f"call-{n}"}
+        uid = f"call-{n}-{os.urandom(3).hex()}"
+        call = {"type": "function_call", "call_id": uid}
         if "cmd" in step:
             done({**call, "name": "exec_command", "arguments": json.dumps(step)})
         elif "patch" in step:
-            done({"type": "custom_tool_call", "call_id": f"call-{n}", "name": "apply_patch", "input": step["patch"]})
+            done({"type": "custom_tool_call", "call_id": uid, "name": "apply_patch", "input": step["patch"]})
+        elif "js" in step:
+            done({"type": "custom_tool_call", "call_id": uid, "name": "exec", "input": step["js"]})
         elif "tool" in step:
             name, args, *space = step["tool"]
             done({**call, "name": name, "arguments": json.dumps(args), **({"namespace": space[0]} if space else {})})

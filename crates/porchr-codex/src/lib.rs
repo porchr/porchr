@@ -127,8 +127,9 @@ impl AgentAdapter for CodexAdapter {
         policy::asks_nothing(mode)
     }
 
-    /// 턴마다 싣는다: 도는 턴은 앞 모드로 끝까지 돈다
-    fn permission_mode_after_turn(&self) -> bool {
+    /// 턴마다 실을 수는 있지만 이미 띄운 하위 에이전트와 뒤에 남은 스크립트는 띄울 때의 권한으로 계속 돈다: bypass에서 manual로 바꾼 뒤에도 묻지 않고
+    /// 폴더 밖에 쓰는 것을 봤다. 다시 띄우면 모두 고른 모드로 돈다
+    fn permission_mode_at_launch(&self, _: Option<&str>) -> bool {
         true
     }
 

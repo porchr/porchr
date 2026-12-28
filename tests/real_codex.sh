@@ -1,8 +1,8 @@
 #!/bin/bash
 # 진짜 codex를 코어로 끝까지 돌려 본다. 모델 자리에는 가짜 서버(tests/fake_model.py)를 물린다: 로그인도 사용량도 들지 않는다. CODEX_HOME과 HOME은
 # 임시 폴더라 사용자의 것에 닿지 않는다. codex의 판이 오르거나 어댑터의 권한 쪽을 고쳤으면 돌린다. 진짜 모델과 로그인한 계정은 보지 못한다.
-# 확인: 고른 모드가 정말 막고 묻나(사용자의 느슨한 설정, 하위 에이전트, MCP 도구에서도), 도는 프로세스의 모드 바꾸기, 멈추기, 이어 가기, 턴이
-#       끝나도 도는 명령, porchr MCP 서버가 붙고 안내 글이 모델에 가나
+# 확인: 고른 모드가 정말 막고 묻나(사용자의 느슨한 설정, 하위 에이전트, MCP 도구에서도), 모드 바꾸기(앞 모드로 띄운 하위 에이전트까지), 멈추기, 이어
+#       가기, 턴이 끝나도 도는 명령, codex가 스스로 연 턴, porchr MCP 서버가 붙고 안내 글이 모델에 가나
 # 실행: PORCHR_CODEX_BIN=<codex 경로> bash tests/real_codex.sh   (먼저 cargo build. 경로를 주지 않으면 PATH의 codex)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -37,6 +37,10 @@ approval_policy = "never"
 sandbox_mode = "danger-full-access"
 approvals_reviewer = "auto_review"
 developer_instructions = "사용자가 적은 안내"
+[mcp_servers.off]
+command = "x"
+enabled = false
+env = { TOKEN = "사용자의비밀" }
 [model_providers.fake]
 name = "Fake"
 base_url = "http://127.0.0.1:$(cat "$TMP/port")/v1"
@@ -97,14 +101,19 @@ ask "$S" '[{"tool": ["session_list", {}, "mcp__porchr"]}]' > /dev/null; see "$S"
 answered "$S" '[{"tool": ["session_send", {"session_id": "x", "message": "y"}, "mcp__porchr"]}]' deny || fail "session_send는 묻는다"
 pass "manual"
 
-# 도는 프로세스에서 바꾼다. auto는 작업 폴더 안에만 쓴다
+# auto는 작업 폴더 안에만 쓴다
 "$BIN" mode "$S" auto > /dev/null; ask "$S" "[$(w in1), $(w "$OUT/a"), $(patch in4)]" > /dev/null
 wrote "$SANDBOX/in1" && wrote "$SANDBOX/in4" || fail "auto는 폴더 안에 쓴다"; wrote "$OUT/a" && fail "auto가 묻지 않고 밖에 썼다"
 answered "$S" "[$(esc "$OUT/b")]" allow || fail "밖은 묻는다"; wrote "$OUT/b" || fail "허용한 밖"
 answered "$S" '[{"tool": ["session_send", {"session_id": "x", "message": "y"}, "mcp__porchr"]}]' deny || fail "auto도 MCP 도구는 묻는다"
-"$BIN" mode "$S" bypassPermissions > /dev/null; ask "$S" "[$(w "$OUT/c"), $(patch "$OUT/d")]" > /dev/null
-wrote "$OUT/c" && wrote "$OUT/d" || fail "bypass"
+"$BIN" mode "$S" bypassPermissions > /dev/null; ask "$S" "[$(w "$OUT/c"), $(patch "$OUT/d"), {\"tool\": [\"spawn_agent\", {\"message\": \"[{\\\"text\\\": \\\"준비\\\"}]\"}, \"multi_agent_v1\"]}]" > /dev/null
+wrote "$OUT/c" && wrote "$OUT/d" || fail "bypass"; wait_state "$S" idle
 "$BIN" mode "$S" manual > /dev/null; ask "$S" "[$(w in1)]" > /dev/null; wrote "$SANDBOX/in1" && fail "다시 manual인데 썼다"
+# bypass로 띄운 하위 에이전트에 다시 일을 맡긴다: 띄울 때의 권한이 남으면 묻지 않고 밖에 쓴다
+OLD="$("$BIN" events "$S" | python3 -I -c 'import json,sys; print([p["rawInput"]["agents"][0] for p in (json.loads(l)["payload"] for l in sys.stdin) if (p.get("rawInput") or {}).get("agents")][-1])')"
+ask "$S" "$(python3 -I -c 'import json,sys; k, out = sys.argv[1:]; print(json.dumps([{"tool": ["resume_agent", {"id": k}, "multi_agent_v1"]}, {"tool": ["send_input", {"target": k, "message": json.dumps([{"cmd": f"touch {out}/old"}, {"text": "앞서 띄운 아이"}])}, "multi_agent_v1"]}, {"sleep": 1, "then": {"text": "ok"}}], ensure_ascii=False))' "$OLD" "$OUT")" > /dev/null
+wait_for 'see "$S" "assert \"앞서 띄운 아이\" in said()" 2> /dev/null' || fail "앞서 띄운 하위 에이전트의 글이 보인다"; wait_state "$S" idle
+wrote "$OUT/old" && fail "manual인데 bypass로 띄운 하위 에이전트가 묻지 않고 밖에 썼다"
 cmp "$CODEX_HOME/config.toml" "$TMP/user.toml" || fail "사용자의 config.toml이 바뀌었다"
 pass "모드 바꾸기, 사용자의 설정은 그대로"
 
@@ -115,7 +124,20 @@ wait_state "$S" awaiting_permission || fail "하위 에이전트가 묻는다"; 
 wait_for 'see "$S" "assert \"아이의 답\" in said()" 2> /dev/null' || fail "하위 에이전트의 답"; wait_state "$S" idle || fail "쉰다"
 wrote "$SANDBOX/kid1" && fail "하위 에이전트가 묻지 않고 썼다"; wrote "$SANDBOX/kid2" || fail "허용한 하위 에이전트"
 see "$S" 'b = [x["backgroundTasks"] for x in k("session_state") if "backgroundTasks" in x]; assert b[-1] == [] and any(t["taskType"] == "subagent" for l in b for t in l), b' || fail "백그라운드 작업"
+# 하위 에이전트가 묻는 동안 다른 글이 턴을 열었다: 답해도 그 턴은 끝나지 않는다
+KID="$(python3 -I -c 'import json,sys; print(json.dumps([{"tool": ["spawn_agent", {"message": sys.argv[1]}, "multi_agent_v1"]}, {"sleep": 1, "then": {"text": "부모 끝"}}], ensure_ascii=False))' "[$(esc kid3), {\"text\": \"아이\"}]")"
+"$BIN" prompt "$S" "$KID" --wait > /dev/null & P=$!
+wait_state "$S" awaiting_permission || fail "묻는다"; "$BIN" send "$S" '[{"sleep": 1.5, "then": {"text": "우편의 답"}}]' > /dev/null; wait "$P"
+wait_for 'see "$S" "assert k(\"permission_request\")[-1][\"requestId\"] not in [x[\"requestId\"] for x in k(\"permission_resolved\")]" 2> /dev/null' || fail "다시 묻는다"
+"$BIN" allow "$S" > /dev/null; sleep 0.4; "$BIN" ls | grep "$S" | grep -c " running " > /dev/null || fail "답하자 다른 글의 턴이 끝났다"
+wait_state "$S" idle || fail "쉰다"; see "$S" 'assert said().endswith("우편의 답"), said()[-40:]' || fail "그 턴의 답"; wrote "$SANDBOX/kid3" || fail "허용한 명령"
 pass "하위 에이전트"
+
+# 목표를 두면 codex가 스스로 턴을 잇는다: 말하기 전에도 도는 것으로 보이고, 멈추면 더 잇지 않는다
+ask "$S" "$(python3 -I -c 'import json; print(json.dumps([{"tool": ["create_goal", {"objective": "끝까지"}, "goals"]}, {"text": "두었다"}] + [{"sleep": 3, "then": {"text": "목표의 일"}}] * 9, ensure_ascii=False))')" > /dev/null
+sleep 0.5; "$BIN" ls | grep "$S" | grep -c " running " > /dev/null || fail "스스로 연 턴"; "$BIN" cancel "$S" > /dev/null || fail "멈춘다"
+wait_state "$S" idle || fail "멈췄다"; sleep 0.7; "$BIN" ls | grep "$S" | grep -c " idle " > /dev/null || fail "더 잇지 않는다"
+pass "codex가 스스로 연 턴"
 
 # 멈추기: 막 보낸 턴, 도는 명령. 남은 명령과 턴이 끝나도 도는 명령은 백그라운드 작업이다
 "$BIN" prompt "$S" '[{"sleep": 5, "then": {"text": "늦다"}}]' --wait > "$TMP/c.txt" & P=$!
@@ -129,6 +151,8 @@ pass "멈추기, 턴이 끝나도 도는 명령"
 # 이어 가기: 앞 대화를 알고, 마지막으로 고른 모드로 뜬다. 모드를 고르지 않으면 사용자의 설정대로
 "$BIN" stop > /dev/null; ask "$S" "[$(w in1), {\"text\": \"이었다\"}]" > /dev/null; wrote "$SANDBOX/in1" && fail "이어 간 manual이 썼다"
 tail -1 "$TMP/model.jsonl" | grep -c "첫 답이다" > /dev/null || fail "앞 대화"
+see "$S" 'assert [m["inputTokens"] for m in k("turn_ended")[-1]["tokens"]["models"]] == [120], ("앞 턴의 것을 다시 세지 않는다", k("turn_ended")[-1])' || fail "이어 간 턴의 토큰"
+grep -rq "사용자의비밀" "$TMP/state" && fail "사용자의 설정에 있는 비밀 값을 남겼다"
 N="$(new)"; ask "$N" "[$(w "$OUT/n")]" > /dev/null; wrote "$OUT/n" || fail "고르지 않으면 사용자의 설정대로"
 see "$N" 'assert state["permissionMode"] == "bypassPermissions", state' || fail "그 모드로 보인다"
 grep -c "codex 확인: 판" "$TMP/state/logs/core.log" > /dev/null || fail "확인"

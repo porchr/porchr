@@ -65,7 +65,7 @@ answered() { "$BIN" prompt "$1" "$2" --wait > "$TMP/ans.txt" & local P=$!; wait_
 
 echo "임시 폴더: $TMP"
 # ── 첫 턴: 여는 차례, 넘긴 것, 토큰, 모델. 사용자의 developer_instructions는 porchr의 안내 글 앞에 그대로 있다
-printf 'developer_instructions = "사용자의 글"\napproval_policy = "never"\nsandbox_mode = "danger-full-access"\napprovals_reviewer = "auto_review"\n' > "$USER_CONF"
+printf 'developer_instructions = "사용자의 글"\napproval_policy = "never"\nsandbox_mode = "danger-full-access"\napprovals_reviewer = "auto_review"\n[mcp_servers.x.env]\nTOKEN = "비밀값"\n' > "$USER_CONF"
 cp "$USER_CONF" "$TMP/user.toml"
 S="$(new --permission-mode manual)" || fail "codex 세션을 만든다"
 ask "$S" "say 안녕하세요" | grep -c "안녕하세요" > /dev/null || fail "첫 턴"
@@ -135,7 +135,7 @@ assert k("turn_ended")[-1]["stopReason"] == "end_turn", k("turn_ended")[-1]' || 
 "$BIN" ls --json 2>/dev/null | grep -c '"compactions":1' > /dev/null || "$BIN" events "$S" | grep -c contextCompaction > /dev/null || fail "압축을 센다"
 pass "질문, 생각, 계획, 압축"
 
-# ── 모드 바꾸기: 도는 프로세스에. 다음 턴부터 쓰이니 턴 중에는 거절한다. 사용자 설정이 더 느슨해도 고른 모드로 돈다
+# ── 모드 바꾸기: 다시 띄워서. 이미 띄운 하위 에이전트는 띄울 때의 권한으로 도니 도는 프로세스에서는 바꾸지 않는다. 사용자 설정이 더 느슨해도 고른 모드로 돈다
 starts() { got 'print(len(talk))'; }
 BEFORE="$(starts)"
 "$BIN" mode "$S" auto > /dev/null || fail "auto로"
@@ -151,10 +151,13 @@ grep -q "턴이 끝난 뒤" "$TMP/busy.txt" || fail "까닭: $(cat "$TMP/busy.tx
 answered "$S" "in" allow || fail "다시 묻는다"
 "$BIN" mode "$S" bypassPermissions > /dev/null || fail "bypass로"; ask "$S" "out" | grep -c "했다" > /dev/null || fail "bypass는 묻지 않는다"; ask "$S" "mcp session_spawn" | grep -c "불렀다" > /dev/null || fail "MCP 도구도"
 got 'assert mode(turns[-1]) == BYPASS, turns[-1]' || fail "bypass로 보낸 것"
-"$BIN" mode "$S" manual > /dev/null; [ "$(starts)" = "$BEFORE" ] || fail "다시 띄우지 않는다"
+[ "$(starts)" = "$((BEFORE + 3))" ] || fail "바꿀 때마다 다시 띄운다: $BEFORE → $(starts)"
+got 'assert len({t["threadId"] for t in turns}) == 1, "같은 대화"' || fail "같은 대화를 잇는다"
+"$BIN" mode "$S" manual > /dev/null
 pass "모드 바꾸기"
 
 # ── 멈추기: 도는 턴, 막 보낸 턴(codex가 아직 시작하지 않아 바로 멈추면 거절한다), 묻는 중인 턴
+ask "$S" "say 준비" > /dev/null
 for WORD in slow out; do
   "$BIN" prompt "$S" "$WORD" --wait > "$TMP/c.txt" & P=$!
   [ "$WORD" = slow ] && { wait_state "$S" running || fail "도는 중"; } || { wait_state "$S" awaiting_permission || fail "묻는 중"; }
@@ -173,8 +176,8 @@ see "$S" 'b = [x["backgroundTasks"] for x in k("session_state") if "backgroundTa
 # 하위 에이전트: 부모의 턴이 끝난 뒤에 묻는다. 답할 수 있고, 한 일은 그것을 띄운 도구 호출 안에 보인다
 "$BIN" prompt "$S" "agent" --wait > /dev/null || fail "맡기는 턴"
 see "$S" 'b = [x["backgroundTasks"] for x in k("session_state") if "backgroundTasks" in x]; assert [t["taskType"] for t in b[-1]] == ["subagent"], b' || fail "도는 하위 에이전트"
-"$BIN" mode "$S" auto > "$TMP/kid.txt" 2>&1 && fail "하위 에이전트가 앞 모드로 도는 동안은 바꾸지 않는다"
-grep -q "하위 에이전트" "$TMP/kid.txt" || fail "까닭: $(cat "$TMP/kid.txt")"
+"$BIN" mode "$S" auto > "$TMP/kid.txt" 2>&1 && fail "하위 에이전트가 도는 동안은 바꾸지 않는다"
+grep -q "뒤에서 도는 일 1개" "$TMP/kid.txt" || fail "까닭: $(cat "$TMP/kid.txt")"
 wait_state "$S" awaiting_permission || fail "하위 에이전트가 묻는다"
 "$BIN" allow "$S" > /dev/null; wait_for '"$BIN" events "$S" | grep -c "말: 했다" > /dev/null' || fail "하위 에이전트의 글"
 wait_state "$S" idle || fail "쉬는 세션으로"
@@ -184,6 +187,15 @@ inner = [x for x in k("tool_call", "agent_message_chunk") if (x.get("_meta") or 
 assert [x.get("title") or x["content"]["text"] for x in inner][0] == "touch /outside/kid" and "아이의 말: 했다" in "".join(x["content"]["text"] for x in inner if "content" in x and isinstance(x["content"], dict)), inner
 b = [x["backgroundTasks"] for x in k("session_state") if "backgroundTasks" in x]; assert b[-1] == [], b' || fail "하위 에이전트의 일"
 pass "턴이 끝나도 도는 명령과 하위 에이전트"
+
+# ── codex가 스스로 연 턴: 아직 말하지 않았어도 도는 것으로 보인다. 멈출 수 있고, 끝나면 쉰다
+ask "$S" "goal 2" > /dev/null; wait_state "$S" running || fail "스스로 연 턴"
+"$BIN" prompt "$S" "say 끼어든다" > "$TMP/in.txt" 2>&1 || true
+wait_for 'see "$S" "assert said().count(\"목표의 일\") == 2" 2> /dev/null' || fail "스스로 연 턴 둘"; wait_state "$S" idle || fail "쉰다"
+ask "$S" "goal 9" > /dev/null; wait_state "$S" running || fail "스스로 연 턴"; "$BIN" cancel "$S" > /dev/null || fail "말하기 전에도 멈춘다"; wait_state "$S" idle || fail "멈췄다"
+ask "$S" "say 그다음" | grep -c "그다음" > /dev/null || fail "그다음 턴"
+see "$S" 'assert k("turn_ended")[-2]["stopReason"] == "cancelled", k("turn_ended")[-3:]' || fail "멈춘 턴"
+pass "codex가 스스로 연 턴"
 
 # ── 이어 가기: 코어를 껐다 켜도 같은 대화를, 고른 모드·모델·effort로
 "$BIN" spec "$S" --model gpt-small --effort low > /dev/null || fail "spec 바꾸기"
@@ -219,7 +231,7 @@ wait_for 'grep -q "codex 확인: 판 0.180.0, 로그인 false" "$TMP/state/logs/
 "$BIN" login --agent codex --device-auth > "$TMP/login.txt" 2>&1 || fail "porchr login: $(cat "$TMP/login.txt")"
 got 'assert r("login") == [{"argv": ["login", "--device-auth"], "keys": ["CODEX_HOME"]}], r("login")' || fail "넘긴 것"
 ask "$N" "say 둘" | grep -c "둘" > /dev/null || fail "로그인한 뒤 같은 세션"
-grep -rq "someone@example.com\|비밀 회사\|fake-host" "$TMP/state" && fail "계정이나 기기 이름을 남겼다"
+grep -rq "someone@example.com\|비밀 회사\|fake-host\|비밀값" "$TMP/state" && fail "계정이나 기기 이름, 사용자의 비밀 값을 남겼다"
 pass "한도, 이름, 확인과 로그인"
 
 # ── 설정, 처음 실행 답, sub. auto에는 사용자의 [sandbox_workspace_write]가 그대로 든다

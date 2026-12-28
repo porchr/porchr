@@ -9,6 +9,8 @@ struct Rec {
     raw: Mutex<Vec<String>>,
     asked: Mutex<Vec<PermissionRequest>>,
     log: Mutex<Vec<String>>,
+    /// 코어에 턴이 열려 있다
+    in_turn: Mutex<bool>,
 }
 
 impl Rec {
@@ -24,6 +26,9 @@ impl AgentSink for Rec {
         }
     }
     fn event(&self, e: EventBody) {
+        if matches!(e, EventBody::TurnEnded(_)) {
+            assert!(std::mem::take(&mut *self.in_turn.lock().unwrap()), "열리지 않은 턴을 끝냈다");
+        }
         self.log(match &e {
             EventBody::AgentMessageChunk(c) | EventBody::AgentThoughtChunk(c) => format!("{}{}", c.parent_tool_call_id().map(|p| format!("({p}) ")).unwrap_or_default(), c.as_text().unwrap()),
             EventBody::ToolCall(t) => format!("tool {} {:?}", t.title, t.status.unwrap()),
@@ -48,6 +53,10 @@ impl AgentSink for Rec {
     fn opened(&self, id: &str) {
         self.log(format!("opened {id}"));
     }
+    fn turn_opened(&self) -> bool {
+        let mut open = self.in_turn.lock().unwrap();
+        !std::mem::replace(&mut *open, true)
+    }
     fn logged_out(&self) {
         self.log("logged out");
     }
@@ -57,6 +66,10 @@ struct T {
     conn: Conn,
     rec: Arc<Rec>,
     out: mpsc::UnboundedReceiver<Outgoing>,
+}
+
+fn ko() {
+    porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
 }
 
 fn me() -> Author {
@@ -110,6 +123,10 @@ impl T {
         panic!("{method}를 보내지 않았다");
     }
 
+    fn next(&mut self) -> Value {
+        serde_json::from_str(&self.out.try_recv().expect("보냈다").0).unwrap()
+    }
+
     fn nothing_sent(&mut self) {
         if let Ok((line, _)) = self.out.try_recv() {
             panic!("보냈다: {line}");
@@ -132,7 +149,9 @@ impl T {
         self.line(json!({"method": method, "params": p}));
     }
 
+    /// 코어가 사용자의 글로 턴을 열고 보낸다
     fn prompt(&mut self, text: &str) {
+        *self.rec.in_turn.lock().unwrap() = true;
         self.conn.command(Command::Prompt { text: text.into(), images: vec![], by: me() });
     }
 
@@ -149,12 +168,6 @@ impl T {
 
     fn item(&mut self, thread: &str, done: bool, item: Value) {
         self.tell(if done { "item/completed" } else { "item/started" }, thread, json!({"item": item, "turnId": "t"}));
-    }
-
-    fn control(&mut self, request: ControlRequest) -> ControlResult {
-        let (tx, mut rx) = oneshot::channel();
-        self.conn.command(Command::Control { request, by: me(), tx });
-        rx.try_recv().expect("바로 답한다")
     }
 
     fn log(&self) -> Vec<String> {
@@ -197,7 +210,7 @@ const APPROVE: &str = "item/commandExecution/requestApproval";
 
 #[test]
 fn nothing_is_sent_before_the_login_and_the_mode_are_known() {
-    porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+    ko();
     let mut t = T::new(open(Some("manual")));
     t.prompt("보내지 마라");
     t.reply("initialize", json!({"userAgent": "porchr/0.180.0 (x)"}));
@@ -217,10 +230,14 @@ fn nothing_is_sent_before_the_login_and_the_mode_are_known() {
 }
 
 #[test]
-fn the_account_is_masked_in_the_raw_record() {
-    let t = T::ready(None);
+fn accounts_and_the_users_secrets_stay_out_of_the_raw_record() {
+    let mut t = T::new(open(None));
+    t.reply("initialize", json!({"userAgent": "porchr/0.180.0 (x)"}));
+    t.reply("account/read", json!({"account": {"type": "chatgpt", "email": "a@b.c", "planType": "plus"}, "requiresOpenaiAuth": true}));
+    t.reply("config/read", json!({"config": {"developer_instructions": "안내", "mcp_servers": {"x": {"env": {"TOKEN": "비밀값"}}}, "model_providers": {"y": {"experimental_bearer_token": "비밀값"}}}}));
     let raw = t.rec.raw.lock().unwrap().join("\n");
     assert!(!raw.contains("a@b.c") && raw.contains("[masked by porchr]") && raw.contains("plus"), "{raw}");
+    assert!(!raw.contains("비밀값") && raw.contains("안내"), "{raw}");
 }
 
 /// codex는 `turn/started`를 내기 전에 온 멈추기를 거절한다
@@ -234,33 +251,60 @@ fn a_stop_waits_until_the_turn_has_started() {
     t.nothing_sent();
     t.tell("turn/started", "main", json!({"turn": {"id": "t1"}}));
     assert_eq!(t.sent("turn/interrupt")["params"], json!({"threadId": "main", "turnId": "t1"}));
-    // 멈춘 턴의 물음은 사용자에게 가지 않는다
+    // 멈춘 턴의 물음은 사용자에게 가지 않는다. 답이 없으면 codex가 끝없이 기다릴 수 있다
     t.line(json!({"id": 9, "method": APPROVE, "params": {"threadId": "main", "turnId": "t1", "itemId": "c", "command": "ls"}}));
+    assert_eq!(t.next(), json!({"id": 9, "result": {"decision": "decline"}}));
     t.ends("main", "t1", "interrupted");
     assert_eq!(t.log(), ["opened main", "end cancelled"]);
 }
 
+/// 목표가 있으면 codex가 스스로 턴을 잇는다. 그 턴이 도는 사이에 보낸 질문은 그 턴에 합쳐진다: 답이 그 턴의 id이고 `turn/started`는 다시 오지 않는다
 #[test]
-fn a_mode_goes_with_the_next_turn_and_waits_for_running_work() {
-    let mode = |m: &str| ControlRequest::SetPermissionMode { mode: m.into() };
+fn a_prompt_joins_the_turn_codex_opened_itself() {
     let mut t = T::ready(Some("manual"));
-    t.turn("t1");
-    assert_eq!(t.sent("turn/start")["params"]["sandboxPolicy"]["type"], "readOnly");
-    assert!(matches!(t.control(mode("auto")), Err(ControlError::Refused { .. })), "도는 턴은 앞 모드로 끝까지 돈다");
-    t.item("main", true, json!({"type": "collabAgentToolCall", "id": "s", "tool": "spawnAgent", "status": "completed", "prompt": "맡긴다", "receiverThreadIds": ["kid"]}));
-    t.tell("turn/started", "kid", json!({"turn": {"id": "k1"}}));
-    t.ends("main", "t1", "completed");
-    assert!(matches!(t.control(mode("auto")), Err(ControlError::Refused { .. })), "하위 에이전트가 앞 모드로 돈다");
-    t.ends("kid", "k1", "completed");
-    assert_eq!(t.control(mode("auto")), Ok(ControlReply::PermissionMode("auto".into())));
-    // 바꾼 뒤 codex가 스스로 연 턴은 앞 모드로 돈다: 멈춘다
-    t.clear();
     t.tell("turn/started", "main", json!({"turn": {"id": "own"}}));
+    assert!(*t.rec.in_turn.lock().unwrap(), "낸 것이 없어도 도는 턴이 보인다");
+    // 코어가 턴이 없는 것을 본 뒤에 질문이 왔다
+    let joined = |t: &mut T| {
+        t.prompt("같이 해라");
+        t.clear();
+        t.reply("turn", json!({"turn": {"id": "own"}}));
+    };
+    joined(&mut t);
+    t.ends("main", "own", "completed");
+    assert_eq!(t.log(), ["end end_turn"], "한 번만 끝난다");
+    assert!(!t.conn.in_turn());
+    // 합쳐진 턴도 멈춘다
+    t.tell("turn/started", "main", json!({"turn": {"id": "own"}}));
+    joined(&mut t);
+    t.conn.command(Command::Cancel { by: me() });
     assert_eq!(t.sent("turn/interrupt")["params"]["turnId"], "own");
     t.ends("main", "own", "interrupted");
-    assert_eq!(t.log(), ["error", "end cancelled"]);
-    t.turn("t2");
-    assert_eq!(t.sent("turn/start")["params"]["sandboxPolicy"]["type"], "workspaceWrite");
+    assert_eq!(t.log(), ["end cancelled"]);
+    // 답보다 먼저 끝났으면 답을 보고 닫는다. 답이 새 턴이면 그 턴을 기다린다
+    t.tell("turn/started", "main", json!({"turn": {"id": "own"}}));
+    t.prompt("늦었다");
+    t.clear();
+    t.ends("main", "own", "completed");
+    assert_eq!(t.log(), Vec::<String>::new(), "사용자의 턴을 끝내지 않는다");
+    t.reply("turn", json!({"turn": {"id": "own"}}));
+    assert_eq!(t.log(), ["end end_turn"]);
+}
+
+/// 하위 에이전트의 물음이 턴을 연 사이에 다른 글이 턴을 열었다: 답해도 그 턴은 끝나지 않는다
+#[test]
+fn answering_a_sub_agent_does_not_end_the_users_turn() {
+    ko();
+    let mut t = T::ready(Some("manual"));
+    t.tell("turn/started", "kid", json!({"turn": {"id": "k1"}}));
+    t.line(json!({"id": 0, "method": APPROVE, "params": {"threadId": "kid", "turnId": "k1", "itemId": "c", "command": "touch a"}}));
+    t.turn("t1");
+    t.clear();
+    t.answer(PermissionOptionKind::AllowOnce);
+    assert_eq!((t.next()["result"].clone(), t.log()), (json!({"decision": "accept"}), vec![]));
+    t.ends("main", "t1", "completed");
+    assert_eq!(t.log(), ["end end_turn"]);
+    assert_eq!(t.conn.tasks.len(), 1, "하위 에이전트는 아직 돈다");
 }
 
 /// 부모의 턴이 끝날 때 하위 에이전트가 답을 기다리고 있었다: 코어가 닫은 물음을 다시 묻는다
@@ -279,8 +323,7 @@ fn a_waiting_sub_agent_is_asked_about_again_after_the_turn() {
     let again = t.asked();
     assert!(again.request_id != first && again.tool_call.parent_tool_call_id() == Some("s"));
     t.answer(PermissionOptionKind::AllowAlways);
-    let (line, _) = t.out.try_recv().unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), json!({"id": 0, "result": {"decision": "acceptForSession"}}));
+    assert_eq!(t.next(), json!({"id": 0, "result": {"decision": "acceptForSession"}}));
     // 답하면 닫는다. 그 뒤의 일은 모아 두었다가 끝날 때 턴 하나로 낸다
     assert_eq!(t.log(), ["end end_turn"]);
     t.item("kid", true, command("c", "touch a", "completed"));
@@ -290,19 +333,41 @@ fn a_waiting_sub_agent_is_asked_about_again_after_the_turn() {
     assert_eq!(t.log(), ["update Some(Completed)", "(s) 했다", "tasks []", "end end_turn"]);
 }
 
-/// 하위 에이전트의 알림이 그것을 띄운 도구 호출보다 먼저 온다
+/// 이어 간 대화에서 앞서 띄운 하위 에이전트가 다시 돈다. 누가 띄웠는지 몰라도 하는 일이 보이고, 뒤에서 도는 일이고, 멈출 수 있다
 #[test]
-fn a_sub_agent_that_speaks_before_its_tool_call_is_still_inside_it() {
-    let mut t = T::ready(Some("manual"));
+fn a_sub_agent_from_before_the_resume_is_followed() {
+    ko();
+    let mut t = T::opened(Open { resume: Some("main".into()), ..open(Some("manual")) });
     t.turn("t1");
     t.clear();
     t.tell("turn/started", "kid", json!({"turn": {"id": "k1"}}));
     t.tell("item/agentMessage/delta", "kid", json!({"itemId": "m", "delta": "먼저"}));
-    assert!(t.log().is_empty());
-    t.item("main", false, json!({"type": "subAgentActivity", "id": "s", "kind": "started", "agentPath": "/root/one", "agentThreadId": "kid"}));
-    assert_eq!(t.log(), ["tool /root/one InProgress", "(s) 먼저"]);
+    assert_eq!(t.log(), ["tool 앞서 띄운 하위 에이전트 InProgress", "(kid) 먼저"]);
+    // 뒤에 그 하위 에이전트에 맡긴 도구 호출이 오면 그 안쪽으로 옮긴다
+    t.item("main", true, json!({"type": "subAgentActivity", "id": "s", "kind": "interacted", "agentPath": "/root/one", "agentThreadId": "kid"}));
+    t.tell("item/agentMessage/delta", "kid", json!({"itemId": "m", "delta": "뒤"}));
+    assert_eq!(t.log(), ["tool /root/one Completed", "update Some(Completed)", "(s) 뒤"]);
     t.ends("main", "t1", "completed");
-    assert_eq!(t.log(), ["tasks [\"/root/one\"]", "end end_turn"], "띄운 도구 호출은 하위 에이전트와 같이 끝난다");
+    assert_eq!(t.log(), ["tasks [\"/root/one\"]", "end end_turn"]);
+    t.turn("t2");
+    t.clear();
+    t.conn.command(Command::Cancel { by: me() });
+    assert_eq!(["", ""].map(|_| t.next()["params"]["threadId"].as_str().unwrap().to_string()), ["kid", "main"]);
+    t.ends("kid", "k1", "interrupted");
+    t.ends("main", "t2", "interrupted");
+    assert_eq!(t.log(), ["tasks []", "end cancelled"]);
+}
+
+/// 새로 띄운 하위 에이전트의 도구 호출은 그 하위 에이전트와 같이 끝난다
+#[test]
+fn a_spawned_sub_agent_ends_its_tool_call() {
+    let mut t = T::ready(Some("manual"));
+    t.turn("t1");
+    t.clear();
+    t.item("main", false, json!({"type": "subAgentActivity", "id": "s", "kind": "started", "agentPath": "/root/one", "agentThreadId": "kid"}));
+    t.tell("turn/started", "kid", json!({"turn": {"id": "k1"}}));
+    t.ends("main", "t1", "completed");
+    assert_eq!(t.log(), ["tool /root/one InProgress", "tasks [\"/root/one\"]", "end end_turn"]);
     t.ends("kid", "k1", "completed");
     assert_eq!(t.log(), ["update Some(Completed)", "tasks []", "end end_turn"]);
 }
@@ -337,20 +402,23 @@ fn a_question_that_codex_takes_back_is_closed() {
     // 모르는 요청과 보일 수 없는 양식에는 못 한다고 답한다: 답이 없으면 끝없이 기다린다
     for (method, p) in [("item/tool/call", json!({})), ("mcpServer/elicitation/request", json!({"mode": "url", "url": "x", "serverName": "s"}))] {
         t.line(json!({"id": 4, "method": method, "params": p}));
-        let (line, _) = t.out.try_recv().unwrap();
-        assert!(line.contains("-32601"), "{line}");
+        assert_eq!(t.next()["error"]["code"], -32601);
     }
 }
 
 #[test]
 fn tokens_of_an_earlier_turn_are_not_counted_again() {
-    let usage = |total: u64| json!({"turnId": "x", "tokenUsage": {"total": {"totalTokens": total}, "last": {"totalTokens": 120, "inputTokens": 100, "cachedInputTokens": 40, "outputTokens": 20}, "modelContextWindow": 1000}});
+    let usage = |turn: &str, total: u64| json!({"turnId": turn, "tokenUsage": {"total": {"totalTokens": total}, "last": {"totalTokens": 120, "inputTokens": 100, "cachedInputTokens": 40, "outputTokens": 20}, "modelContextWindow": 1000}});
     let mut t = T::opened(Open { resume: Some("main".into()), ..open(Some("manual")) });
-    t.tell("thread/tokenUsage/updated", "main", usage(500));
-    t.turn("t1");
-    t.tell("thread/tokenUsage/updated", "main", usage(500));
-    t.tell("thread/tokenUsage/updated", "main", usage(620));
-    t.tell("thread/tokenUsage/updated", "main", usage(740));
+    // 이은 대화의 앞 턴의 것은 질문을 보낸 뒤에 온다
+    t.prompt("해라");
+    t.tell("thread/tokenUsage/updated", "main", usage("t0", 500));
+    t.reply("turn", json!({"turn": {"id": "t1"}}));
+    t.tell("thread/tokenUsage/updated", "main", usage("t0", 500));
+    t.tell("turn/started", "main", json!({"turn": {"id": "t1"}}));
+    t.tell("thread/tokenUsage/updated", "main", usage("t1", 620));
+    t.tell("thread/tokenUsage/updated", "main", usage("t1", 620));
+    t.tell("thread/tokenUsage/updated", "main", usage("t1", 740));
     t.ends("main", "t1", "completed");
     let events = t.rec.events.lock().unwrap();
     let Some(EventBody::TurnEnded(TurnEnded { tokens: Some(tokens), .. })) = events.last() else { panic!("{:?}", events.last()) };
@@ -371,7 +439,7 @@ fn a_message_is_shown_once_even_without_pieces() {
 
 #[test]
 fn an_expired_login_says_how_to_log_in() {
-    porchr_client::lang::pin(porchr_client::lang::Lang::Ko);
+    ko();
     let mut t = T::ready(Some("manual"));
     t.turn("t1");
     let error = json!({"message": "unexpected status 401", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 401}}, "additionalDetails": null});

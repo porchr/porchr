@@ -4,14 +4,17 @@
 //! 여는 차례: `initialize` → `initialized` → 로그인(`account/read`)과 사용자의 설정(`config/read`) → `thread/start`·`thread/resume` → 받아 둔 질문.
 //! 하나라도 안 되면 질문을 보내지 않고 까닭을 남긴 뒤 프로세스를 끝낸다. 로그인을 먼저 본다: 로그인하지 않은 턴은 1분 가까이 다시 잇기만 한다
 //!
-//! 권한 모드·모델·effort는 `turn/start`마다 싣는다 ([`policy`]): 도는 프로세스에서 바꾸면 다음 턴부터 쓰인다. 도는 턴과 도는 하위 에이전트는 앞 모드로
-//! 끝까지 돌아 그동안은 바꾸지 않는다
+//! 권한 모드·모델·effort는 `turn/start`마다 싣는다 ([`policy`]). 모델과 effort는 바꾸면 다음 턴부터 쓰인다. 권한 모드는 프로세스마다 하나다
+//! ([`porchr_core::adapter::AgentAdapter::permission_mode_at_launch`])
 //!
 //! 턴은 `turn/completed`로 끝난다. 세 가지가 턴 밖에서 온다:
 //! - 턴이 끝나도 도는 명령과 하위 에이전트: 백그라운드 작업으로 알린다. 그것이 낸 것은 모아 두었다가 다음 턴이 열리거나 그 일이 끝나면 낸다. 받는
 //!   대로 내면 코어가 턴을 열어 그 일이 끝날 때까지 사용자가 말을 걸 수 없다
 //! - 하위 에이전트의 물음: 턴을 열어 묻고, 답하면 닫는다
-//! - Codex가 스스로 연 턴: 그 턴의 `turn/completed`로 닫는다
+//! - Codex가 스스로 연 턴 (목표를 이어 갈 때 등): 시작하자마자 코어의 턴을 열고 그 턴의 `turn/completed`로 닫는다. 그 턴이 도는 사이에 보낸 질문은
+//!   Codex가 그 턴에 합친다 (`turn/start`의 답이 그 턴의 id다)
+//!
+//! 코어의 턴을 여기서 열었으면([`AgentSink::turn_opened`]) 여기서 닫고, 아니면 닫지 않는다: 사용자의 질문이 막 오는 중일 수 있다
 //!
 //! 하위 에이전트의 글과 도구는 그것을 띄운 도구 호출 안쪽으로 낸다 (`_meta.porchr.parentToolCallId`)
 
@@ -185,7 +188,7 @@ enum AskKind {
 
 #[derive(Clone)]
 enum Asked {
-    Permission(PermissionRequest),
+    Permission(Box<PermissionRequest>),
     Form(ElicitationRequest),
 }
 
@@ -216,10 +219,6 @@ pub struct Conn {
     config: Option<Value>,
     thread: String,
 
-    /// 고른 모드. 없으면 Codex 자기 설정대로다
-    mode: Option<String>,
-    /// 마지막으로 보낸 턴의 모드
-    sent_mode: Option<String>,
     /// 모드를 고르지 않은 대화가 도는 모드
     own_mode: Option<String>,
     /// 지금 모델과 effort: 고른 것, 없으면 Codex가 알린 것
@@ -231,8 +230,10 @@ pub struct Conn {
     turn: Option<Turn>,
     /// Codex가 스스로 연 턴
     own_turn: Option<String>,
-    /// 하위 에이전트의 물음이 연 턴
-    asking: bool,
+    /// 마지막으로 끝난 그런 턴
+    own_ended: Option<String>,
+    /// 코어의 턴을 여기서 열었다
+    opened: bool,
     asks: BTreeMap<String, Ask>,
     asked: u64,
     /// 조각으로 온 글: 항목 → 지금까지
@@ -243,8 +244,6 @@ pub struct Conn {
     /// 알린 도구 호출
     told_tools: HashSet<String>,
     children: HashMap<String, Child>,
-    /// 누가 띄웠는지 아직 모르는 대화의 알림
-    strangers: Vec<Value>,
     /// 턴 밖에서 온, 턴을 여는 이벤트
     held: Vec<EventBody>,
     tasks: Vec<BackgroundTask>,
@@ -272,8 +271,6 @@ impl Conn {
             account: None,
             config: None,
             thread: String::new(),
-            mode: open.permission_mode.clone(),
-            sent_mode: None,
             own_mode: None,
             model: open.model.clone(),
             effort: open.effort.clone(),
@@ -282,7 +279,8 @@ impl Conn {
             servers: BTreeMap::new(),
             turn: None,
             own_turn: None,
-            asking: false,
+            own_ended: None,
+            opened: false,
             asks: BTreeMap::new(),
             asked: 0,
             streamed: HashMap::new(),
@@ -290,7 +288,6 @@ impl Conn {
             changes: HashMap::new(),
             told_tools: HashSet::new(),
             children: HashMap::new(),
-            strangers: vec![],
             held: vec![],
             tasks: vec![],
             tokens: vec![],
@@ -325,9 +322,9 @@ impl Conn {
 
     // ── 턴 ─────────────────────────────────────────────────
 
-    /// 코어에 턴이 열려 있다
+    /// 지금 내는 것이 들어갈 턴이 코어에 열려 있다
     fn in_turn(&self) -> bool {
-        self.turn.is_some() || self.own_turn.is_some() || self.asking || self.waiting.iter().any(|c| matches!(c, Command::Prompt { .. }))
+        self.turn.is_some() || self.own_turn.is_some() || self.opened
     }
 
     /// 대화에 남는 이벤트. 턴 밖이면 모아 둔다 (모듈 머리)
@@ -345,11 +342,26 @@ impl Conn {
         }
     }
 
+    /// 사용자의 턴이 없으면 코어의 턴을 연다
+    fn open_turn(&mut self) {
+        if self.turn.is_none() && !self.opened {
+            self.opened = self.sink.turn_opened();
+        }
+    }
+
+    /// 여기서 연 턴에 남은 일이 없으면 닫는다
+    fn close_turn(&mut self) {
+        if self.opened && self.turn.is_none() && self.own_turn.is_none() && self.asks.is_empty() {
+            self.end_turn(TurnEnded::new("end_turn", false));
+        }
+    }
+
     /// 뒤에서 돌던 일 하나가 끝났다: 턴 밖이면 모아 둔 것을 턴 하나로 낸다
     fn settle(&mut self) {
         if !self.in_turn() && !self.held.is_empty() {
+            self.open_turn();
             self.release();
-            self.end_turn(TurnEnded::new("end_turn", false));
+            self.close_turn();
         }
         self.told_tasks();
     }
@@ -359,12 +371,13 @@ impl Conn {
         // 이제야 이 세션의 대화다: 질문이 없던 대화는 Codex가 남기지 않는다
         self.sink.opened(&self.thread);
         self.turn = Some(Turn::default());
+        self.opened = false;
         if images.is_empty() && text.trim().strip_prefix('/') == Some(COMPACT) {
             return self.call("thread/compact/start", json!({"threadId": self.thread}), Call::Turn, by);
         }
         let said = (!text.is_empty()).then(|| json!({"type": "text", "text": text}));
         let shown = images.iter().map(|i| json!({"type": "image", "url": format!("data:{};base64,{}", i.mime_type, i.data)}));
-        let mut params = match &self.mode {
+        let mut params = match &self.open.permission_mode {
             Some(m) => policy::turn_settings(m, &self.config.as_ref().unwrap_or(&Value::Null)["sandbox_workspace_write"], &self.open.add_dirs),
             None => json!({}),
         };
@@ -375,30 +388,32 @@ impl Conn {
                 params[key] = json!(v);
             }
         }
-        self.sent_mode.clone_from(&self.mode);
         self.call("turn/start", params, Call::Turn, by);
     }
 
-    /// 멈춘다: 도는 턴과 하위 에이전트까지 (porchr에는 하위 에이전트만 멈추는 길이 없다). 기다리던 물음은 Codex가 스스로 거둔다
+    /// 멈춘다: 도는 턴과 하위 에이전트까지 (porchr에는 하위 에이전트만 멈추는 길이 없다)
     fn cancel(&mut self, by: &Author) {
         let before = self.waiting.len();
         self.waiting.retain(|c| !matches!(c, Command::Prompt { .. }));
         if self.waiting.len() != before {
             return self.end_turn(TurnEnded::new("cancelled", false));
         }
-        let children: Vec<(String, String)> = self.children.iter().filter_map(|(thread, c)| Some((thread.clone(), c.turn.clone()?))).collect();
-        for (thread, turn) in children {
-            self.interrupt(&thread, &turn, by);
-        }
-        self.asks.clear();
+        let mut running: Vec<(String, String)> = self.children.iter().filter_map(|(thread, c)| Some((thread.clone(), c.turn.clone()?))).collect();
+        running.extend(self.own_turn.clone().map(|id| (self.thread.clone(), id)));
         if let Some(t) = &mut self.turn {
             t.cancelled = true;
-            if let Some(id) = t.id.clone().filter(|_| t.started) {
-                self.interrupt(&self.thread.clone(), &id, by);
-            }
-        } else if let Some(id) = self.own_turn.clone() {
-            self.interrupt(&self.thread.clone(), &id, by);
-        } else if self.asking {
+            // 시작하지 않았으면 시작한 뒤에
+            running.extend(t.id.clone().filter(|_| t.started).map(|id| (self.thread.clone(), id)));
+        }
+        for (thread, turn) in running {
+            self.interrupt(&thread, &turn, by);
+        }
+        // 멈춘 턴의 물음은 Codex가 스스로 거둔다. 남은 것이 있어도 끝없이 기다리지 않게 답한다
+        for ask in std::mem::take(&mut self.asks).into_values() {
+            self.refuse(&ask.id, &ask.kind, by);
+        }
+        // 하위 에이전트의 물음만 있던 턴
+        if self.opened && self.turn.is_none() && self.own_turn.is_none() {
             self.end_turn(TurnEnded::new("cancelled", false));
         }
     }
@@ -408,30 +423,42 @@ impl Conn {
     }
 
     fn turn_started(&mut self, id: String) {
-        if let Some(t) = self.turn.as_mut().filter(|t| t.id.as_ref().is_none_or(|own| *own == id)) {
-            t.id = Some(id.clone());
-            t.started = true;
-            if t.cancelled {
-                self.interrupt(&self.thread.clone(), &id, &Author::porchr());
-            }
-            return;
+        if self.turn.as_ref().is_some_and(|t| t.id.as_ref().is_none_or(|own| *own == id)) {
+            return self.turn_runs(id);
         }
-        self.own_turn = Some(id.clone());
+        self.own_turn = Some(id);
+        self.open_turn();
         self.release();
-        // 스스로 연 턴은 마지막으로 보낸 턴의 모드로 돈다. 그사이 모드를 바꿨으면 화면의 모드가 거짓이 된다
-        if self.sent_mode != self.mode {
-            self.sink.event(EventBody::error(t!("codex.own_turn_old_mode").into_owned()));
+    }
+
+    /// 사용자의 글로 연 턴이 이 id로 돈다. 그사이 멈췄으면 이제 멈추기를 보낸다
+    fn turn_runs(&mut self, id: String) {
+        let Some(t) = &mut self.turn else { return };
+        t.started = true;
+        t.id = Some(id.clone());
+        if t.cancelled {
             self.interrupt(&self.thread.clone(), &id, &Author::porchr());
+        }
+    }
+
+    /// `turn/start`의 답: 새 턴의 id. Codex가 스스로 연 턴이 돌고 있었으면 그 턴의 id다 (`turn/started`는 다시 오지 않는다)
+    fn turn_accepted(&mut self, id: &str) {
+        if self.own_turn.as_deref() == Some(id) {
+            self.own_turn = None;
+            self.turn_runs(id.into());
+        } else if self.own_ended.as_deref() == Some(id) {
+            self.end_turn(TurnEnded::new("end_turn", false));
+        } else if let Some(t) = &mut self.turn {
+            t.id.get_or_insert_with(|| id.into());
         }
     }
 
     fn turn_completed(&mut self, turn: &Value) {
         let id = turn["id"].as_str();
-        if self.turn.as_ref().is_some_and(|t| t.id.as_deref() == id) {
-            self.turn = None;
-        } else if self.own_turn.as_deref() == id {
-            self.own_turn = None;
-        } else {
+        let own = self.own_turn.as_deref() == id;
+        if own {
+            self.own_ended = self.own_turn.take();
+        } else if self.turn.as_ref().is_none_or(|t| t.id.as_deref() != id) {
             return;
         }
         let error = &turn["error"];
@@ -448,21 +475,22 @@ impl Conn {
                 TurnEnded { errors: Some(vec![why]), usage_limit: info == "usageLimitExceeded", ..TurnEnded::new("error", true) }
             }
         };
+        if own && !self.opened {
+            // 코어의 턴은 사용자의 것이다 (질문이 오는 중이거나 보냈다): 끝내지 않는다
+            return end.errors.into_iter().flatten().for_each(|e| self.sink.event(EventBody::error(e)));
+        }
         self.end_turn(end);
     }
 
     /// 턴의 끝. 하위 에이전트가 답을 기다리면 다시 묻는다: 코어는 턴 끝에 남은 물음을 닫는데 Codex는 그 답을 끝없이 기다린다
     fn end_turn(&mut self, end: TurnEnded) {
         self.turn = None;
-        self.asking = false;
+        self.opened = false;
         // 명령이 아닌 것은 턴과 같이 끝났다. 멈춘 턴은 도구의 끝을 알리지 않을 때가 있다
         let ended: Vec<String> = self.running.iter().filter(|(_, r)| !r.command && r.child.is_none()).map(|(id, _)| id.clone()).collect();
         for id in ended {
             self.running.remove(&id);
             self.sink.event(EventBody::ToolCallUpdate(ToolCallUpdate { status: Some(ToolCallStatus::Failed), ..update(id) }));
-        }
-        for v in std::mem::take(&mut self.strangers) {
-            self.output(AgentOutputKind::Unlisted, v["method"].as_str().unwrap_or_default(), None, v.clone());
         }
         self.chars = 0;
         self.chars_told = None;
@@ -471,6 +499,9 @@ impl Conn {
         // 턴 끝보다 먼저: 턴 끝을 받은 쪽이 남은 일이 있는지 본다
         self.told_tasks();
         self.sink.event(EventBody::TurnEnded(TurnEnded { tokens, ..end }));
+        if self.own_turn.is_some() {
+            self.open_turn();
+        }
         for ask in std::mem::take(&mut self.asks).into_values().filter(|a| a.child.is_some()) {
             self.ask(ask);
         }
@@ -515,8 +546,7 @@ impl Conn {
 
     fn request(&mut self, method: &str, id: &Value, v: &Value) {
         let p = &v["params"];
-        let thread = p["threadId"].as_str().unwrap_or_default();
-        let child = (thread != self.thread).then(|| thread.to_string());
+        let child = p["threadId"].as_str().filter(|t| *t != self.thread).map(String::from);
         self.asked += 1;
         let request_id = format!("{}-{}", self.open.request_prefix, self.asked);
         let Some((kind, asked)) = self.question(method, request_id, p) else {
@@ -524,9 +554,12 @@ impl Conn {
             self.send(json!({"id": id, "error": error}), &Author::porchr());
             return self.output(AgentOutputKind::UnsupportedRequest, method, None, v.clone());
         };
-        // 멈춘 턴의 것은 묻지 않는다: Codex가 스스로 거둔다
+        // 멈춘 턴의 것은 묻지 않는다
         if child.is_none() && self.turn.as_ref().is_some_and(|t| t.cancelled) {
-            return;
+            return self.refuse(id, &kind, &Author::porchr());
+        }
+        if let Some(t) = &child {
+            self.know(t);
         }
         let asked = match (asked, child.as_ref().and_then(|c| self.children.get(c))) {
             (Asked::Permission(mut p), Some(c)) => {
@@ -540,10 +573,8 @@ impl Conn {
 
     /// 사용자에게 묻는다. 턴 밖이면 턴을 연다
     fn ask(&mut self, mut ask: Ask) {
-        if !self.in_turn() {
-            self.release();
-            self.asking = true;
-        }
+        self.open_turn();
+        self.release();
         // 다시 묻는 것이면 새 id로: 앞 id의 물음은 코어가 닫았다
         self.asked += 1;
         let key = format!("{}-{}", self.open.request_prefix, self.asked);
@@ -553,7 +584,7 @@ impl Conn {
         }
         self.asks.insert(key, ask.clone());
         match ask.asked {
-            Asked::Permission(p) => self.sink.permission_requested(p, Value::Null),
+            Asked::Permission(p) => self.sink.permission_requested(*p, Value::Null),
             Asked::Form(f) => self.sink.elicitation_requested(f, Value::Null),
         }
     }
@@ -568,7 +599,7 @@ impl Conn {
                 options.push(option("allow_session", t!("codex.option_allow_session").into_owned(), PermissionOptionKind::AllowAlways));
             }
             options.push(option("reject", t!("codex.option_reject").into_owned(), PermissionOptionKind::RejectOnce));
-            Some((kind, Asked::Permission(PermissionRequest { request_id: request_id.clone(), tool_call: call, options, meta: None })))
+            Some((kind, Asked::Permission(Box::new(PermissionRequest { request_id: request_id.clone(), tool_call: call, options, meta: None }))))
         };
         match method {
             "item/commandExecution/requestApproval" => {
@@ -628,38 +659,12 @@ impl Conn {
 
     fn answer(&mut self, request_id: &str, answer: Picked, by: &Author) {
         let Some(ask) = self.asks.remove(request_id) else { return };
-        use PermissionOptionKind::{AllowAlways, AllowOnce};
-        let result = match (&ask.kind, answer) {
-            (AskKind::Approval, Picked::Option(o)) => json!({"decision": match o {
-                AllowOnce => "accept",
-                AllowAlways => "acceptForSession",
-                _ => "decline",
-            }}),
-            (AskKind::Permissions(asked), Picked::Option(o)) => match o {
-                AllowOnce => json!({"permissions": asked, "scope": "turn"}),
-                AllowAlways => json!({"permissions": asked, "scope": "session"}),
-                _ => json!({"permissions": {}}),
-            },
-            (AskKind::McpTool, Picked::Option(o)) => match o {
-                AllowOnce => json!({"action": "accept", "content": {}}),
-                AllowAlways => json!({"action": "accept", "content": {}, "_meta": {"persist": "session"}}),
-                _ => json!({"action": "decline", "content": null}),
-            },
-            (AskKind::Questions(ids), Picked::Form(a)) => match a.action {
-                ElicitationAction::Accept => items::answers(ids, &a.content),
-                _ => json!({"answers": {}}),
-            },
-            (_, Picked::Form(a)) => match a.action {
-                ElicitationAction::Accept => json!({"action": "accept", "content": a.content}),
-                ElicitationAction::Cancel => json!({"action": "cancel", "content": null}),
-                _ => json!({"action": "decline", "content": null}),
-            },
-            (AskKind::Form | AskKind::Questions(_), Picked::Option(_)) => return,
-        };
-        self.send(json!({"id": ask.id, "result": result}), by);
-        if self.asking && self.asks.is_empty() {
-            self.end_turn(TurnEnded::new("end_turn", false));
-        }
+        self.send(json!({"id": ask.id, "result": result_of(&ask.kind, &answer)}), by);
+        self.close_turn();
+    }
+
+    fn refuse(&self, id: &Value, kind: &AskKind, by: &Author) {
+        self.send(json!({"id": id, "result": result_of(kind, &Picked::Option(PermissionOptionKind::RejectOnce))}), by);
     }
 
     // ── 바꾸기와 묻기 ──────────────────────────────────────
@@ -670,23 +675,6 @@ impl Conn {
             return;
         }
         let reply = match request {
-            ControlRequest::SetPermissionMode { mode } => {
-                let refused = if self.turn.is_some() || self.own_turn.is_some() || self.asking {
-                    Some(t!("codex.mode_after_turn"))
-                } else if self.children.values().any(|c| c.turn.is_some()) {
-                    Some(t!("codex.mode_after_children"))
-                } else {
-                    None
-                };
-                match refused {
-                    Some(why) => Err(ControlError::Refused { message: why.into_owned(), code: None }),
-                    None => {
-                        self.mode = Some(mode.clone());
-                        self.told_state();
-                        Ok(ControlReply::PermissionMode(mode))
-                    }
-                }
-            }
             ControlRequest::SetModel { model } => {
                 self.open.model = Some(model.clone());
                 self.model = Some(model.clone());
@@ -743,8 +731,8 @@ impl Conn {
                 self.told_state();
             }
             (Call::Turn, Ok(r)) => {
-                if let (Some(t), Some(id)) = (&mut self.turn, r["turn"]["id"].as_str()) {
-                    t.id.get_or_insert_with(|| id.into());
+                if let Some(id) = r["turn"]["id"].as_str() {
+                    self.turn_accepted(id);
                 }
             }
             (Call::Turn, Err(e)) => {
@@ -776,7 +764,7 @@ impl Conn {
     /// 로그인과 설정을 다 알았으면 대화를 연다
     fn open_thread(&mut self) {
         let (Some(_), Some(config)) = (&self.account, &self.config) else { return };
-        let mut p = self.mode.as_deref().map_or_else(|| json!({}), policy::open_settings);
+        let mut p = self.open.permission_mode.as_deref().map_or_else(|| json!({}), policy::open_settings);
         p["cwd"] = json!(self.open.cwd);
         if let Some(m) = &self.open.model {
             p["model"] = json!(m);
@@ -808,7 +796,7 @@ impl Conn {
             return self.fail(t!("codex.open_failed", error = "no thread id").into_owned());
         };
         self.thread = id.into();
-        match &self.mode {
+        match &self.open.permission_mode {
             Some(m) => {
                 if let Err(now) = policy::check_open(m, r) {
                     return self.fail(t!("codex.mode_not_applied", mode = m, now = now).into_owned());
@@ -841,7 +829,7 @@ impl Conn {
         let now = SessionStatePatch {
             model: self.model.clone(),
             model_name: self.models.iter().find(|m| Some(&m.value) == self.model.as_ref()).and_then(|m| m.display_name.clone()),
-            permission_mode: self.mode.clone().or_else(|| self.own_mode.clone()),
+            permission_mode: self.open.permission_mode.clone().or_else(|| self.own_mode.clone()),
             login,
             mcp_servers: (!self.servers.is_empty()).then(|| self.servers.iter().map(|(name, status)| McpServerStatus { name: name.clone(), status: status.clone() }).collect()),
             agent_version: self.version.clone(),
@@ -863,10 +851,9 @@ impl Conn {
         let p = &v["params"];
         // 대화의 것이 아니거나, 그 대화의 이름이 없다
         let thread = p["threadId"].as_str().filter(|t| *t != self.thread && !self.thread.is_empty());
-        let turn_talk = method.starts_with("item/") || method.starts_with("turn/") || method == "thread/tokenUsage/updated" || method == "error";
-        // 하위 에이전트의 것인데 그것을 띄운 도구 호출이 아직 오지 않았다
-        if turn_talk && thread.is_some_and(|t| !self.children.contains_key(t)) {
-            return self.strangers.push(v.clone());
+        let work = method.starts_with("item/") || method.starts_with("turn/") || method == "error";
+        if let Some(t) = thread.filter(|_| work) {
+            self.know(t);
         }
         let child = thread.map(String::from);
         match method {
@@ -922,9 +909,7 @@ impl Conn {
                     self.asks.remove(&key);
                     self.sink.request_withdrawn(&key);
                 }
-                if self.asking && self.asks.is_empty() {
-                    self.end_turn(TurnEnded::new("end_turn", false));
-                }
+                self.close_turn();
             }
             // 다시 하지 않는 오류는 턴 끝에 같은 글이 온다
             "error" if p["willRetry"] == true => self.output(AgentOutputKind::CliText, method, Some(items::error_text(&p["error"])), v.clone()),
@@ -1015,7 +1000,7 @@ impl Conn {
             }
             "contextCompaction" => return self.output(AgentOutputKind::Unlisted, kind, None, item.clone()),
             // 도구 호출의 끝은 그 하위 에이전트의 턴 끝으로 안다
-            "subAgentActivity" if item["kind"] != "started" => return,
+            "subAgentActivity" if !["started", "interacted"].contains(&item["kind"].as_str().unwrap_or_default()) => return,
             _ => {}
         }
         let Some(mut t) = items::tool(item, done) else {
@@ -1041,8 +1026,12 @@ impl Conn {
             self.running.insert(id.into(), Running { command: background, title: t.title.clone(), child });
         }
         let spawned: Vec<&str> = match kind {
-            "collabAgentToolCall" if item["tool"] == "spawnAgent" => item["receiverThreadIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect(),
-            "subAgentActivity" => item["agentThreadId"].as_str().into_iter().collect(),
+            // 나머지(`wait` 등)는 일을 맡기지 않는다
+            "collabAgentToolCall" if ["spawnAgent", "sendInput", "resumeAgent", "followupTask", "sendMessage"].contains(&item["tool"].as_str().unwrap_or_default()) => {
+                item["receiverThreadIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
+            }
+            // 하위 에이전트가 이 대화에 말을 건 것은 맡긴 것이 아니다
+            "subAgentActivity" => item["agentThreadId"].as_str().into_iter().filter(|t| *t != self.thread).collect(),
             _ => vec![],
         };
         let title = t.title.clone();
@@ -1057,18 +1046,27 @@ impl Conn {
         }
     }
 
-    /// 하위 에이전트의 대화를 안다: 먼저 온 알림을 이제 낸다
+    /// 이 도구 호출이 하위 에이전트에 일을 맡겼다: 그 하위 에이전트가 하는 일은 그 안쪽이다
     fn adopt(&mut self, thread: &str, parent: &str, title: &str, item: &Value) {
+        let known = self.children.remove(thread);
+        if let Some(c) = known.as_ref().filter(|c| c.parent == thread) {
+            // 모르는 채로 먼저 알게 된 것: 그때 만든 도구 호출을 닫는다
+            self.talk(EventBody::ToolCallUpdate(ToolCallUpdate { status: Some(ToolCallStatus::Completed), ..update(c.parent.clone()) }));
+        }
+        let model = items::text(&item["model"]).or_else(|| Some(known.as_ref()?.model.clone())).or_else(|| self.model.clone()).unwrap_or_default();
+        let ends_call = item["type"] == "subAgentActivity" && item["kind"] == "started";
+        self.children.insert(thread.into(), Child { parent: parent.into(), title: title.into(), model, turn: known.and_then(|c| c.turn), ends_call });
+    }
+
+    /// 모르는 대화가 일한다: 이어 간 대화에서 앞서 띄운 하위 에이전트가 다시 돌 때 등. 도구 호출 하나를 만들어 그 안쪽으로 낸다
+    fn know(&mut self, thread: &str) {
         if self.children.contains_key(thread) {
             return;
         }
-        let model = items::text(&item["model"]).or_else(|| self.model.clone()).unwrap_or_default();
-        self.children.insert(thread.into(), Child { parent: parent.into(), title: title.into(), model, turn: None, ends_call: item["type"] == "subAgentActivity" });
-        let (own, rest): (Vec<Value>, Vec<Value>) = std::mem::take(&mut self.strangers).into_iter().partition(|v| v["params"]["threadId"] == thread);
-        self.strangers = rest;
-        for v in own {
-            self.notification(v["method"].as_str().unwrap_or_default(), &v);
-        }
+        let title = t!("codex.sub_agent").into_owned();
+        let call = items::sub_agent(thread, &title);
+        self.children.insert(thread.into(), Child { parent: thread.into(), title, model: self.model.clone().unwrap_or_default(), turn: None, ends_call: true });
+        self.talk(EventBody::ToolCall(call));
     }
 
     fn tokens(&mut self, p: &Value, child: Option<String>) {
@@ -1079,11 +1077,14 @@ impl Conn {
                 self.sink.event(EventBody::UsageUpdate(UsageUpdate { used, size, cost: None }));
             }
         }
-        // 이어 간 대화의 앞 턴의 것, 같은 값을 다시 알린 것은 세지 않는다
+        // 대화를 이으면 앞 턴의 것이 다시 온다: 도는 턴의 것만 센다. 같은 값을 다시 알린 것도 세지 않는다
         let total = usage["total"]["totalTokens"].as_u64().unwrap_or(0);
         let again = self.counted.insert(thread, total) == Some(total);
-        let earlier = child.is_none() && self.turn.is_none() && self.own_turn.is_none();
-        if again || earlier {
+        let running = match &child {
+            Some(t) => vec![self.children.get(t).and_then(|c| c.turn.as_deref())],
+            None => vec![self.turn.as_ref().and_then(|t| t.id.as_deref()), self.own_turn.as_deref()],
+        };
+        if again || !running.contains(&p["turnId"].as_str()) || p["turnId"].is_null() {
             return;
         }
         let model = child.and_then(|c| Some(self.children.get(&c)?.model.clone())).or_else(|| self.model.clone()).unwrap_or_default();
@@ -1097,6 +1098,30 @@ impl Conn {
             }
             None => self.tokens.push(t),
         }
+    }
+}
+
+/// 고른 답을 그 요청의 답으로
+fn result_of(kind: &AskKind, picked: &Picked) -> Value {
+    use PermissionOptionKind::{AllowAlways, AllowOnce};
+    match (kind, picked) {
+        (AskKind::Approval, Picked::Option(o)) => json!({"decision": match o {
+            AllowOnce => "accept",
+            AllowAlways => "acceptForSession",
+            _ => "decline",
+        }}),
+        (AskKind::Permissions(asked), Picked::Option(AllowOnce)) => json!({"permissions": asked, "scope": "turn"}),
+        (AskKind::Permissions(asked), Picked::Option(AllowAlways)) => json!({"permissions": asked, "scope": "session"}),
+        (AskKind::McpTool, Picked::Option(AllowOnce)) => json!({"action": "accept", "content": {}}),
+        (AskKind::McpTool, Picked::Option(AllowAlways)) => json!({"action": "accept", "content": {}, "_meta": {"persist": "session"}}),
+        (AskKind::Questions(ids), Picked::Form(a)) if a.action == ElicitationAction::Accept => items::answers(ids, &a.content),
+        (AskKind::Form, Picked::Form(a)) if a.action == ElicitationAction::Accept => json!({"action": "accept", "content": a.content}),
+        (AskKind::Form, Picked::Form(a)) if a.action == ElicitationAction::Cancel => json!({"action": "cancel", "content": null}),
+        // 나머지는 거절이다
+        (AskKind::Approval, _) => json!({"decision": "decline"}),
+        (AskKind::Permissions(_), _) => json!({"permissions": {}}),
+        (AskKind::Questions(_), _) => json!({"answers": {}}),
+        (AskKind::McpTool | AskKind::Form, _) => json!({"action": "decline", "content": null}),
     }
 }
 
@@ -1151,6 +1176,16 @@ fn is_signal(method: &str) -> bool {
     METHODS.contains(&method)
 }
 
+/// `config/read`의 답에는 사용자의 설정이 통째로 온다: MCP 서버의 환경 변수와 머리줄, 모델 서버의 키까지. 원본에는 porchr가 쓰는 칸만 남긴다
+fn without_secrets(v: &Value) -> Value {
+    let used = |k: &str| (k.to_string(), v["result"]["config"][k].clone());
+    let config: Map<String, Value> = ["developer_instructions", "sandbox_workspace_write"].into_iter().map(used).collect();
+    match v.get("error") {
+        Some(_) => v.clone(),
+        None => json!({"id": v["id"], "result": {"config": config, "rest": "[left out by porchr]"}}),
+    }
+}
+
 /// 원본에 남길 줄에서 계정을 가린다 (이메일, 회사 이름, 계정 번호). porchr는 쓰지 않는 값이고, 원본은 남에게 보낼 수도 있다
 fn without_account(v: &Value) -> Value {
     match v {
@@ -1170,12 +1205,13 @@ fn without_account(v: &Value) -> Value {
 impl Talk for Conn {
     type Command = Command;
 
-    /// 원본에는 받은 바이트 그대로 (계정을 묻는 요청의 답만 가린다), 빈 줄은 원본에만
+    /// 원본에는 받은 바이트 그대로 (계정과 설정을 묻는 요청의 답만 가린다), 빈 줄은 원본에만
     fn line(&mut self, line: &[u8]) {
         let v = serde_json::from_slice::<Value>(line).ok();
         let call = v.as_ref().filter(|v| v.get("method").is_none()).and_then(|v| v["id"].as_u64()).and_then(|id| self.calls.remove(&id));
         match (&v, &call) {
             (Some(v), Some(Call::Account | Call::Usage(_))) => self.sink.raw(RawIo::Out(without_account(v).to_string().as_bytes())),
+            (Some(v), Some(Call::Config)) => self.sink.raw(RawIo::Out(without_secrets(v).to_string().as_bytes())),
             _ => self.sink.raw(RawIo::Out(line)),
         }
         if line.iter().all(u8::is_ascii_whitespace) {
@@ -1215,10 +1251,7 @@ impl Talk for Conn {
 
     /// 모아 둔 것을 잃지 않는다
     fn ended(&mut self) {
-        if !self.in_turn() && !self.held.is_empty() {
-            self.release();
-            self.end_turn(TurnEnded::new("end_turn", false));
-        }
+        self.settle();
     }
 }
 

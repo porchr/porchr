@@ -59,7 +59,7 @@ porchr ui
 
 The first time, porchr-ui asks how you want to control it (nvim-style porchr-nvim, or porchr-code's normal controls) and which permission mode new sessions start with (manual, auto, or bypass). Change them later with `porchr setup --keymap <name>` and `porchr setup`.
 
-Then type a question in the input box and press Enter. New sessions run Claude Code; to pick another agent, press `<leader>fA` (porchr-nvim) or `Ctrl+X g` (normal controls), or set `default_agent` in the config file (0.2.0 or later).
+Then press `n` on the start screen for a new session, type a question in the input box (with porchr-nvim, press `i` first) and press Enter. New sessions run Claude Code; to pick another agent, press `<leader>fA` (porchr-nvim) or `Ctrl+X g` (normal controls), or set `default_agent` in the config file (0.2.0 or later).
 
 - **porchr-nvim:** press `Space` and wait a moment to see the keys, or `<leader>sk` for all of them.
 - **Normal controls:** `?` in an empty input box lists the keys, and porchr's own features are under `Ctrl+X`.

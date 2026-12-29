@@ -59,7 +59,7 @@ porchr ui
 
 처음에는 porchr-ui가 어떤 조작으로 쓸지(nvim식 porchr-nvim, 또는 porchr-code의 normal 조작)와 새 세션을 어떤 권한 모드로 띄울지(manual, auto, bypass)를 묻는다. 나중에 `porchr setup --keymap <이름>`과 `porchr setup`으로 바꾼다.
 
-그다음 입력창에 질문을 쓰고 Enter. 새 세션은 Claude Code로 연다. 다른 에이전트를 고르려면 `<leader>fA`(porchr-nvim)나 `Ctrl+X g`(normal 조작)를 누르거나, 설정 파일에 `default_agent`를 적는다 (0.2.0부터).
+그다음 시작 화면에서 `n`으로 새 세션을 열고, 입력창에 질문을 쓰고(porchr-nvim이면 먼저 `i`) Enter. 새 세션은 Claude Code로 연다. 다른 에이전트를 고르려면 `<leader>fA`(porchr-nvim)나 `Ctrl+X g`(normal 조작)를 누르거나, 설정 파일에 `default_agent`를 적는다 (0.2.0부터).
 
 - **porchr-nvim:** `Space`를 누르고 잠깐 기다리면 다음 키가 뜨고, `<leader>sk`로 모든 키를 본다.
 - **normal 조작:** 빈 입력창의 `?`가 키 목록이고, porchr 기능은 `Ctrl+X` 아래에 있다.

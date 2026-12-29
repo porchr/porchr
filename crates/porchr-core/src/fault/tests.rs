@@ -73,6 +73,7 @@ fn samples() -> Vec<Kind> {
         SearchFailed { error: s() },
         AdoptNotFound { key: s() },
         AdoptAmbiguous { key: s(), list: s() },
+        AdoptUnsupported { agent: s() },
         AdoptUnreadable { key: s(), why: s() },
         AdoptDeleting { id: s(), session: s() },
         AdoptLeaving { id: s(), session: s() },

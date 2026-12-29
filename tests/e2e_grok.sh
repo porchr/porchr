@@ -214,7 +214,12 @@ got 'assert r("login") == [{"argv": ["login", "--device-auth"], "keys": []}], r(
 ask "$G" "say 둘" | grep -c "둘" > /dev/null || fail "로그인한 뒤 같은 세션"
 "$BIN" login --agent 없는것 > "$TMP/login2.txt" 2>&1 && fail "모르는 에이전트"
 grep -q "claude, grok" "$TMP/login2.txt" || fail "로그인할 수 있는 에이전트: $(cat "$TMP/login2.txt")"
-pass "로그인"
+# 터미널에서 연 대화는 이어받지 못한다: id와 폴더를 주면 된다고 하지 않는다
+for what in "agent-sessions --agent grok" "new --agent grok --agent-session 01a2ba50-ddc6-7650-868c-c7759a7dd7c3 --cwd $SANDBOX"; do
+  "$BIN" $what > "$TMP/adopt.txt" 2>&1 && fail "이어받기는 거절한다: $what"
+  grep -q "Grok의 대화는 이어받지 못한다" "$TMP/adopt.txt" || fail "이어받지 못하는 까닭: $(cat "$TMP/adopt.txt")"
+done
+pass "로그인, 이어받기는 거절"
 
 # ── 설정: 기본 에이전트, [grok]
 "$BIN" stop > /dev/null

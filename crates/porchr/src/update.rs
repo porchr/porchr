@@ -180,18 +180,37 @@ async fn latest() -> Result<Release> {
     Ok(Release { version, base })
 }
 
-async fn fetch(url: &str) -> Result<String> {
-    let out = tokio::process::Command::new("curl")
-        .args(["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "120", "--proto", "=https,file", url])
-        .stdin(Stdio::null())
-        .stderr(Stdio::inherit())
-        .output()
-        .await
-        .with_context(|| t!("cli.update.no_curl"))?;
-    if !out.status.success() {
-        bail!("{}", t!("cli.update.fetch_failed", url = url));
+/// 다시 받아 볼 실패인가: 이름을 찾지 못함(5·6), 시간 초과(28), 서버가 잠깐 안 됨. curl의 `--retry`·install.sh의 `fetch`와 같다
+fn worth_retrying(exit: Option<i32>, http: &str) -> bool {
+    match exit {
+        Some(5 | 6 | 28) => true,
+        Some(22) => matches!(http, "408" | "429" | "500" | "502" | "503" | "504"),
+        _ => false,
     }
-    String::from_utf8(out.stdout).ok().with_context(|| t!("cli.update.fetch_failed", url = url))
+}
+
+/// curl의 `--retry`는 쓰지 않는다: macOS 27.3의 curl(8.14.1)은 그것을 주면 받지 못했거나 도중에 끊겼어도 0으로 끝난다
+async fn fetch(url: &str) -> Result<String> {
+    let mut tries = 0;
+    loop {
+        let out = tokio::process::Command::new("curl")
+            .args(["-fsSL", "--connect-timeout", "15", "--max-time", "120", "--proto", "=https,file", "-w", r"\n%{http_code}", url])
+            .stdin(Stdio::null())
+            .stderr(Stdio::inherit())
+            .output()
+            .await
+            .with_context(|| t!("cli.update.no_curl"))?;
+        let text = String::from_utf8(out.stdout).ok().with_context(|| t!("cli.update.fetch_failed", url = url))?;
+        let (body, http) = text.rsplit_once('\n').unwrap_or((&text, ""));
+        if out.status.success() {
+            return Ok(body.to_string());
+        }
+        if tries == 3 || !worth_retrying(out.status.code(), http) {
+            bail!("{}", t!("cli.update.fetch_failed", url = url));
+        }
+        tokio::time::sleep(Duration::from_secs(1 << tries)).await;
+        tries += 1;
+    }
 }
 
 /// `porchr update`. `check`면 깐 판과 최신 판만 보인다
@@ -364,6 +383,16 @@ fn is_yes(answer: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_passing_troubles_are_fetched_again() {
+        for (exit, http) in [(6, "000"), (28, "000"), (22, "503"), (22, "429")] {
+            assert!(worth_retrying(Some(exit), http), "{exit} {http}");
+        }
+        for (exit, http) in [(Some(22), "404"), (Some(22), ""), (Some(18), "200"), (Some(7), "000"), (Some(37), "000"), (None, "503")] {
+            assert!(!worth_retrying(exit, http), "{exit:?} {http}");
+        }
+    }
 
     struct Dir(PathBuf);
 

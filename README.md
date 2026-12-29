@@ -23,8 +23,8 @@ One of these agent CLIs, installed and logged in. porchr doesn't install them; i
 
 | Agent | To log in again | Tested with |
 |---|---|---|
-| [Claude Code](https://code.claude.com/docs) (`claude`), the default | `porchr login` | 2.1.355 |
-| [Grok](https://x.ai/cli) (`grok`) | `porchr login --agent grok` | 1.0.116 |
+| [Claude Code](https://code.claude.com/docs) (`claude`), the default | `porchr login` | 2.1.358 |
+| [Grok](https://x.ai/cli) (`grok`) | `porchr login --agent grok` | 1.0.122 |
 | [Antigravity CLI](https://antigravity.google/docs/cli/) (`agy`) | `porchr login --agent antigravity` | 1.6.4 |
 
 Permission modes and what porchr can do differ by agent: see [Grok](docs/guide.md#grok) and [Antigravity](docs/guide.md#antigravity) in the guide. Both need porchr 0.2.0 or later.

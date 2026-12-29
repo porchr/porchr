@@ -12,7 +12,7 @@
 - **세션 사이의 조율.** main 세션 아래 sub 세션을 두고, 세션끼리 코어의 우편함으로 글을 주고받는다: 에이전트가 porchr 도구로 sub를 띄우고, 보내고, 기다린다. 큰 일은 **흐름**으로 단계마다 새 맥락의 main에 넘긴다 (넘길 때 사용자가 승인한다). porchr 밖에서 만든 Claude Code 세션도 이어받고, 세션을 fork한다.
 - **사용자와 에이전트 회사 사이에 끼지 않는다.** 로그인·과금·자격 증명은 CLI가 다룬다. porchr는 사용자 대신 승인하지 않고 권한 우회를 스스로 켜지 않는다.
 
-**지금 상태: 0.2.0, 초기.** macOS(arm64, x86_64)에서 확인했다. Linux는 소스에서 빌드되지만 확인하지 않았다. 에이전트는 Claude Code(기본, 2.1.355로 시험했다), [Grok](#grok)(1.0.116), [Antigravity](#antigravity)(1.6.4)다. 실행 중에는 버전을 검사하지 않는다. 글은 영어나 한국어.
+**지금 상태: 0.2.0, 초기.** macOS(arm64, x86_64)에서 확인했다. Linux는 소스에서 빌드되지만 확인하지 않았다. 에이전트는 Claude Code(기본, 2.1.358로 시험했다), [Grok](#grok)(1.0.122), [Antigravity](#antigravity)(1.6.4)다. 실행 중에는 버전을 검사하지 않는다. 글은 영어나 한국어.
 
 | 저장소 | 무엇 |
 |---|---|
@@ -200,7 +200,7 @@ porchr-ui의 키와 옵션은 `~/.config/porchr/init.lua`에 둔다. 플러그�
 
 ## Grok
 
-[Grok](https://x.ai/cli)(`grok`)의 세션도 열 수 있다. `grok`이 코어의 `PATH`에 있고 로그인돼 있으면 된다. 켜는 설정은 없다. Grok 1.0.116으로 확인했다.
+[Grok](https://x.ai/cli)(`grok`)의 세션도 열 수 있다. `grok`이 코어의 `PATH`에 있고 로그인돼 있으면 된다. 켜는 설정은 없다. Grok 1.0.122로 확인했다.
 
 - **열기:** `porchr new --agent grok`, porchr-ui의 에이전트 고르기 창 (porchr-nvim `<leader>fA`, normal 조작 `Ctrl+X g`). 늘 Grok으로 열려면 설정 `default_agent = "grok"`. sub는 다른 것을 고르지 않으면 그 main의 에이전트다 ([코어가 하는 것](#코어가-하는-것)의 "섞어 띄우기")
 - **로그인:** `porchr login --agent grok`이 `grok login`을 이 터미널에 띄운다. 자격 증명은 porchr가 다루지 않는다

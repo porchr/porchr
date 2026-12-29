@@ -21,8 +21,8 @@ porchr_nvim = "0.2.0"
 porchr_code = "0.2.0"
 protocol = 2
 plugin_api = 3
-claude_code = "2.1.355"
-grok = "1.0.116"
+claude_code = "2.1.358"
+grok = "1.0.122"
 antigravity = "1.6.4"
 
 [[release]]

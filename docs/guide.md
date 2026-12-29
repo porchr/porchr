@@ -12,7 +12,7 @@ Run coding-agent CLIs apart from their UI. porchr starts the agent CLI you alrea
 - **Coordination between sessions.** Sub sessions under a main session, and messages between sessions through the core's mailbox: an agent spawns subs, sends to them, and waits for them with porchr's tools. A large piece of work goes as a **flow**, each step handed to a new main with a fresh context (you approve the handoff). Claude Code sessions made outside porchr can be adopted, and sessions forked.
 - **porchr doesn't stand between you and the agent's company.** Login, billing, and credentials stay with the CLI. porchr never approves anything for you and never turns on permission bypass by itself.
 
-**Status: 0.2.0, early.** macOS (arm64, x86_64) is tested; Linux builds from source but is not tested. Agents: Claude Code (the default, tested with 2.1.355), [Grok](#grok) (1.0.116) and [Antigravity](#antigravity) (1.6.4); porchr does not check their versions at run time. Text in English or Korean.
+**Status: 0.2.0, early.** macOS (arm64, x86_64) is tested; Linux builds from source but is not tested. Agents: Claude Code (the default, tested with 2.1.358), [Grok](#grok) (1.0.122) and [Antigravity](#antigravity) (1.6.4); porchr does not check their versions at run time. Text in English or Korean.
 
 | Repository | What it is |
 |---|---|
@@ -200,7 +200,7 @@ The lines worth adding to your terminal (Ghostty) and tmux config (images, notif
 
 ## Grok
 
-porchr can open sessions of [Grok](https://x.ai/cli) (`grok`) too. It needs `grok` on the core's `PATH`, logged in. There is nothing to turn on. Checked with Grok 1.0.116.
+porchr can open sessions of [Grok](https://x.ai/cli) (`grok`) too. It needs `grok` on the core's `PATH`, logged in. There is nothing to turn on. Checked with Grok 1.0.122.
 
 - **Opening one:** `porchr new --agent grok`, or porchr-ui's agent picker (porchr-nvim `<leader>fA`, normal keymap `Ctrl+X g`). To open Grok every time, set `default_agent = "grok"`. A sub session has its main session's agent unless another one is picked ("Mixing agents" in [What the core does](#what-the-core-does))
 - **Login:** `porchr login --agent grok` runs `grok login` in this terminal. porchr doesn't handle the credentials

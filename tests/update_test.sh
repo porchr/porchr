@@ -19,7 +19,7 @@ H="$TMP/home"; BIN="$H/.local/bin"; DATA="$H/.local/share/porchr"
 mkdir -p "$H" "$TMP/sandbox" "$TMP/fakebin"
 export HOME="$H" PORCHR_SOCKET="$TMP/core.sock" PATH="$TMP/fakebin:/usr/bin:/bin:/usr/sbin:/sbin"
 export PORCHR_CLAUDE_BIN="$ROOT/tests/fake_claude.py" PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl" PORCHR_FAKE_DELAY=0.002
-export PORCHR_GROK_BIN=/no-such-dir/grok PORCHR_ANTIGRAVITY_BIN=/no-such-dir/agy
+export PORCHR_GROK_BIN=/no-such-dir/grok PORCHR_ANTIGRAVITY_BIN=/no-such-dir/agy PORCHR_CODEX_BIN=/no-such-dir/codex
 pass() { echo "  ok  $*"; }
 fail() { echo "FAIL: $*"; [ -f "$TMP/out" ] && { echo "--- 마지막 출력"; cat "$TMP/out"; }; exit 1; }
 cleanup() { "$SRC_BIN" stop >/dev/null 2>&1 || true; test_tmp_done "$TMP" "${UPDATE_PASSED:-}"; }

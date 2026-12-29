@@ -3,12 +3,6 @@ _version: 2
 # 에이전트가 준 글(오류 등)은 그대로 %{error}에 싣는다
 
 # ── lib.rs: 띄우기와 기록 ──
-acp.spawn_failed:
-  en: "could not start %{bin}"
-  ko: "%{bin} 실행 실패"
-acp.no_pipe:
-  en: "no %{name} pipe"
-  ko: "%{name} 파이프가 없다"
 acp.no_fork:
   en: "%{agent} cannot fork a conversation"
   ko: "대화를 fork하지 못하는 에이전트다: %{agent}"
@@ -140,7 +134,3 @@ grok.bypass_warning_source:
 grok.loosened:
   en: "Grok also follows Claude Code's settings, and %{path} sets defaultMode to %{found}, so Grok would use some tools without asking or checking even in %{mode}. Run /import-claude in a grok terminal so that Grok stops reading that setting, or pick a mode that allows it: %{others}"
   ko: "Grok은 Claude Code의 설정도 따르는데 %{path}의 defaultMode가 %{found}라, 고른 모드 %{mode}에서도 묻거나 따지지 않고 도구를 쓴다. 터미널의 grok에서 /import-claude를 하면 Grok이 그 설정을 읽지 않는다. 아니면 그것을 허용하는 모드로 바꾼다: %{others}"
-
-acp.stdout_read_error:
-  en: "error reading agent output: %{error}"
-  ko: "에이전트 출력 읽기 오류: %{error}"

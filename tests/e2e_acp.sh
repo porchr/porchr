@@ -15,7 +15,7 @@ export HOME="$TMP/home" CLAUDE_CONFIG_DIR="$TMP/home/.claude"
 # 코어가 뜰 때의 claude 확인이 사용자의 claude를 띄우지 않게
 export PORCHR_CLAUDE_BIN="$ROOT/tests/fake_claude.py" PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
 # 코어가 뜰 때의 확인이 사용자의 grok·agy를 띄우지 않게 (e2e_grok.sh·e2e_antigravity.sh가 본다)
-export PORCHR_GROK_BIN=/no-such-dir/grok PORCHR_ANTIGRAVITY_BIN=/no-such-dir/agy
+export PORCHR_GROK_BIN=/no-such-dir/grok PORCHR_ANTIGRAVITY_BIN=/no-such-dir/agy PORCHR_CODEX_BIN=/no-such-dir/codex
 export PORCHR_TEST_ACP_BIN="$ROOT/tests/fake_acp.py" FAKE_ACP_DIR="$TMP/acp"
 export CLAUDECODE=1 HERDR_PANE_ID=fake ORCA_PANE_KEY=fake TMUX=/tmp/fake,1,0 TMUX_PANE=%9 FAKE_ACP_API_KEY=fake-key
 mkdir -p "$FAKE_ACP_DIR"
@@ -31,7 +31,8 @@ cleanup() { "$BIN" stop >/dev/null 2>&1 || true; test_tmp_done "$TMP" "${E2E_PAS
 trap cleanup EXIT
 
 new() { "$BIN" new --cwd "$SANDBOX" --agent acp-test "$@"; }
-ask() { "$BIN" prompt "$1" "$2" --wait; }
+# 되비춘 질문 줄은 뺀다: 답을 찾는 grep이 질문에 걸린다
+ask() { "$BIN" prompt "$1" "$2" --wait | sed '/^> /d'; }
 # 세션의 이벤트를 파이썬으로 본다: 이벤트 목록 E, 종류로 고르기 k(…), 이어 붙인 글 said(…)
 see() {
   "$BIN" events "$1" > "$TMP/see.jsonl"

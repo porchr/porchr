@@ -5,8 +5,8 @@
 # - `porchr_code`: 화면 묶음 porchr-code의 판 (porchr-bundle.toml의 version)
 # - `protocol`(porchr-proto PROTOCOL_VERSION)과 `plugin_api`(porchr-ui PLUGIN_API, porchr-nvim 매니페스트 api, porchr-code 묶음과
 #   묶음 안 플러그인 매니페스트의 api)는 install/package.sh가 소스와 맞는지 본다. 맞지 않으면 묶지 않는다
-# - `claude_code`·`grok`·`antigravity`: 이 릴리스를 시험한 에이전트 CLI의 버전 (실행 중에 검사하지는 않는다). README와 릴리스 노트에도 적는다.
-#   Grok과 Antigravity는 0.2.0부터
+# - `claude_code`·`grok`·`antigravity`·`codex`: 이 릴리스를 시험한 에이전트 CLI의 버전 (실행 중에 검사하지는 않는다). README와 릴리스 노트에도 적는다.
+#   Grok과 Antigravity는 0.2.0부터, Codex는 그다음 릴리스부터 (칸이 없는 줄의 판은 그 에이전트를 모른다: 설치 스크립트가 알리지 않는다)
 # - 판 번호에 `-`가 든 것(0.1.0-dev.0 같은 개발 판)은 이 목록에 없어도 묶는다 (설치 시험용)
 # - **porchr-ui가 코어 crate를 경로로 가져오는 동안은** porchr 판을 올리면 porchr-ui의 Cargo.lock도 바뀐다.
 #   그래서 porchr만 올려도 porchr-ui를 lock 파일만 고친 새 판으로 같이 태그한다 (`cargo build --locked`가 멈춘다).

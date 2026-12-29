@@ -99,7 +99,7 @@ enum Cmd {
         // 에이전트가 일할 폴더 (없으면 지금 폴더). --agent-session과 쓰면 기록을 읽지 못해 시작 폴더를 모를 때만 쓴다
         #[arg(long, help = t!("help.new.cwd").into_owned())]
         cwd: Option<PathBuf>,
-        // 에이전트 (claude, grok, antigravity). 안 주면 --parent의 에이전트, 아니면 설정 파일 default_agent → claude. --agent-session과 쓰면 claude
+        // 에이전트 (claude, grok, antigravity, codex). 안 주면 --parent의 에이전트, 아니면 설정 파일 default_agent → claude. --agent-session과 쓰면 claude
         #[arg(long, help = t!("help.new.agent").into_owned())]
         agent: Option<String>,
         // claude에 넘길 권한 모드 (acceptEdits, auto, bypassPermissions, manual, dontAsk, plan).
@@ -791,7 +791,7 @@ async fn run_daemon(paths: Paths, started_by_ui: bool) -> Result<()> {
 
 /// 이 porchr가 띄울 수 있는 에이전트
 fn adapters() -> Vec<Arc<dyn AgentAdapter>> {
-    let mut all: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(porchr_claude::ClaudeAdapter::from_env()), Arc::new(porchr_acp::AcpAdapter::new(porchr_acp::Grok::from_env())), Arc::new(porchr_acp::AcpAdapter::new(porchr_acp::Antigravity::from_env()))];
+    let mut all: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(porchr_claude::ClaudeAdapter::from_env()), Arc::new(porchr_acp::AcpAdapter::new(porchr_acp::Grok::from_env())), Arc::new(porchr_acp::AcpAdapter::new(porchr_acp::Antigravity::from_env())), Arc::new(porchr_codex::CodexAdapter::from_env())];
     // 시험용 ACP 에이전트 (tests/fake_acp.py)
     if let Ok(bin) = std::env::var("PORCHR_TEST_ACP_BIN") {
         all.push(Arc::new(porchr_acp::AcpAdapter::new(porchr_acp::TestFlavor { bin })));

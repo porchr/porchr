@@ -73,6 +73,11 @@ pub trait AgentAdapter: Send + Sync {
         false
     }
 
+    /// porchr 밖에서 연 대화를 이어받을 수 있나 ([`Self::history_list`]·[`Self::history_find`]). 기본은 못 한다
+    fn can_adopt(&self) -> bool {
+        false
+    }
+
     /// 모든 권한 검사를 건너뛰는 모드 (Claude `bypassPermissions`): 처음 실행 창의 "bypass" 갈래. porchr의 "다음 권한 모드"는 이것을
     /// 건너뛴다 (세션에 정한 모드가 이것이면 남긴다). 없으면 건너뛸 모드가 없다
     fn bypass_permission_mode(&self) -> Option<String> {
@@ -568,6 +573,12 @@ pub trait AgentSink: Send + Sync {
     /// 바꾼 이름은 [`Self::agent_title_changed`]
     fn agent_titled(&self, title: &str) {
         let _ = title;
+    }
+
+    /// 에이전트가 스스로 턴을 시작한다 (아직 낸 것이 없어도). 쉬고 있었으면 턴을 열고 참: 그 턴의 끝(`turn_ended`)은 부른 쪽이 알린다. 이미 턴이
+    /// 열려 있으면(사용자의 질문이 막 오는 중일 수 있다) 거짓: 이어서 내는 것은 그 턴의 것이 되고, 그 턴을 끝내면 안 된다
+    fn turn_opened(&self) -> bool {
+        false
     }
 
     /// 로그인하지 않아 대화를 열지 못했다 (에이전트 상태의 로그인이 false가 된다)

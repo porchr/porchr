@@ -12,7 +12,7 @@ In scope: the core daemon (its socket, session files, the MCP server it gives Cl
 
 Not in scope:
 
-- The agent CLIs themselves: report to their makers (Claude Code: Anthropic, Grok: xAI, Antigravity CLI: Google). porchr runs the CLI you installed and doesn't handle its login or credentials.
+- The agent CLIs themselves: report to their makers (Claude Code: Anthropic, Grok: xAI, Antigravity CLI: Google, Codex CLI: OpenAI). porchr runs the CLI you installed and doesn't handle its login or credentials.
 - Third-party plugins: report to their authors. A plugin is Lua code that runs inside porchr-ui with your user's rights; install only plugins you trust.
 - What an agent does with permissions you granted, or in a permission mode you chose (auto, bypass).
 
@@ -34,7 +34,7 @@ porchr 판(`porchr --version`), 공격하는 쪽이 무엇을 할 수 있는지,
 
 범위 밖:
 
-- 에이전트 CLI 자체: 만든 곳에 알린다 (Claude Code: Anthropic, Grok: xAI, Antigravity CLI: Google). porchr는 사용자가 깐 CLI를 띄울 뿐이고 그 로그인·자격 증명을 다루지 않는다
+- 에이전트 CLI 자체: 만든 곳에 알린다 (Claude Code: Anthropic, Grok: xAI, Antigravity CLI: Google, Codex CLI: OpenAI). porchr는 사용자가 깐 CLI를 띄울 뿐이고 그 로그인·자격 증명을 다루지 않는다
 - 제3자 플러그인: 그 제작자에게 알린다. 플러그인은 porchr-ui 안에서 사용자 권한으로 도는 Lua 코드다. 믿는 플러그인만 깐다
 - 사용자가 허락한 권한, 사용자가 고른 권한 모드(auto, bypass)에서 에이전트가 한 일
 

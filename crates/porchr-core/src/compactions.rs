@@ -14,8 +14,8 @@ use porchr_proto::{AgentOutput, Event, EventBody};
 use std::io::BufRead;
 use std::path::Path;
 
-/// 압축 줄의 원래 종류 (Claude Code `system/compact_boundary`)
-const SOURCES: &[&str] = &["system/compact_boundary"];
+/// 압축 줄의 원래 종류 (Claude Code `system/compact_boundary`, Codex `contextCompaction`)
+const SOURCES: &[&str] = &["system/compact_boundary", "contextCompaction"];
 
 /// 대화 맥락을 압축했다는 에이전트 CLI의 줄인가
 pub fn is_compaction(body: &EventBody) -> bool {

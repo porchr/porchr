@@ -46,6 +46,7 @@ Other variables, for development and diagnosis:
 | `PORCHR_CLAUDE_BIN` | The claude executable the core runs (default: `claude` on `PATH`) |
 | `PORCHR_GROK_BIN` | The grok executable the core runs (default: `grok` on `PATH`) |
 | `PORCHR_ANTIGRAVITY_BIN` | The agy executable the core runs (default: `agy` on `PATH`) |
+| `PORCHR_CODEX_BIN` | The codex executable the core runs (default: `codex` on `PATH`) |
 | `PORCHR_BIN`, `PORCHR_UI_BIN` | The `porchr` and `porchr-ui` to run (default: the one next to the running program, otherwise `PATH`) |
 | `PORCHR_SCREEN_DIR` | The screen bundle folder porchr-ui loads instead of the installed porchr-code. `porchr ui --screen <folder>` wins over it ([Plugins](#plugins)) |
 | `PORCHR_UI_KEYLOG=<file>` | porchr-ui writes every terminal key event it receives to that file. It records what you type, so turn it on only to diagnose keys |
@@ -61,8 +62,8 @@ If the file doesn't exist, every value is its default. The file has two top-leve
 |---|---|---|
 | `lang` | core, CLI, porchr-ui, install script | Core: about a second later, for new text. CLI and install script: the next run. porchr-ui: the next start |
 | `default_agent` | core | The next session created. porchr-ui reads it when it connects (restart it) |
-| `[claude] default_permission_mode`, `default_model`, `default_effort` (`[grok]`, `[antigravity]` too) | core | When a session's claude starts for the first time (about a second later, sessions not started yet show them: `default_model` and `default_effort` in their spec, `default_permission_mode` as the mode they would start with) |
-| `[claude] prompt_suggestions`, `pass_env` (`[grok]` and `[antigravity] pass_env` too) | core | The next time the core starts a claude process. A running process keeps what it started with (`porchr close <session>` ends it; the next prompt starts a new one) |
+| `[claude] default_permission_mode`, `default_model`, `default_effort` (`[grok]`, `[antigravity]`, `[codex]` too) | core | When a session's claude starts for the first time (about a second later, sessions not started yet show them: `default_model` and `default_effort` in their spec, `default_permission_mode` as the mode they would start with) |
+| `[claude] prompt_suggestions`, `pass_env` (`pass_env` of `[grok]`, `[antigravity]` and `[codex]` too) | core | The next time the core starts a claude process. A running process keeps what it started with (`porchr close <session>` ends it; the next prompt starts a new one) |
 | `[claude] auto_continue_at_usage_limit` | core | The next turn that ends at a usage limit |
 | `[claude] session_title` | core | The next prompt |
 | `[[defaults]]` | core | A main session: when its claude starts for the first time. A sub and a flow's next step: when they are created. About a second later, sessions not started yet show them (in their spec, and as the mode they would start with) |
@@ -80,7 +81,7 @@ None of these needs a core restart.
 
 **Mistakes.** Keys are checked:
 
-- **Core** (the top level, `[claude]`, `[grok]`, `[antigravity]`, `[[defaults]]`, `[[pinned]]`, `[canvas]`, `[ui_tools]`, `[core]`, `[store]`, `[orchestration]`, `[flow]`): an unknown key (a typo, or a porchr-ui key outside `[ui]`), a value of the wrong type, a `[[defaults]]` entry without `agent` or with a relative `path`, or a `[[pinned]]` entry without `name` or `agent` means the core can't read the file. Until you fix it, new sessions can't be created (`porchr new` stops with the error, and porchr-ui shows it when you start one), a session whose permission mode isn't decided yet doesn't start claude, and other sessions start claude with the `[claude]` defaults (a session whose model and effort aren't decided yet starts without `--model` and `--effort` and stays undecided: after the fix, the next launch decides them from the config file). `[canvas] keep` is left out (the canvas part of the instructions stays), the `[[pinned]]` list is empty, `on_ui_quit` in `[core]` uses its default, keeping macOS awake goes on with the values last read, and raw logs aren't deleted (noted only in `logs/core.log`).
+- **Core** (the top level, `[claude]`, `[grok]`, `[antigravity]`, `[codex]`, `[[defaults]]`, `[[pinned]]`, `[canvas]`, `[ui_tools]`, `[core]`, `[store]`, `[orchestration]`, `[flow]`): an unknown key (a typo, or a porchr-ui key outside `[ui]`), a value of the wrong type, a `[[defaults]]` entry without `agent` or with a relative `path`, or a `[[pinned]]` entry without `name` or `agent` means the core can't read the file. Until you fix it, new sessions can't be created (`porchr new` stops with the error, and porchr-ui shows it when you start one), a session whose permission mode isn't decided yet doesn't start claude, and other sessions start claude with the `[claude]` defaults (a session whose model and effort aren't decided yet starts without `--model` and `--effort` and stays undecided: after the fix, the next launch decides them from the config file). `[canvas] keep` is left out (the canvas part of the instructions stays), the `[[pinned]]` list is empty, `on_ui_quit` in `[core]` uses its default, keeping macOS awake goes on with the values last read, and raw logs aren't deleted (noted only in `logs/core.log`).
 - **porchr-ui** (`[ui]`): an unknown key or a value of the wrong type in `[ui]` means porchr-ui can't read `[ui]`. It shows a warning and uses the defaults for all of `[ui]`. A value it doesn't know (for example `notify = "loud"`) gives a warning, and that setting uses its defaults (the three `notify*` keys count as one setting).
 - **`lang`**: a value other than `"en"` or `"ko"` runs in English with a warning (the CLI prints it, porchr-ui shows it, the core writes it in `logs/core.log`).
 
@@ -96,7 +97,7 @@ Put it at the top of the file, before any `[table]`: in TOML, a key after a tabl
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
-| `default_agent` | `"claude"`, `"grok"`, `"antigravity"` | `"claude"` | The agent of a new session opened without picking one (`porchr new`, porchr-ui's new session). For another agent, use `porchr new --agent` or porchr-ui's agent picker. A sub session has its main session's agent unless one is picked (`porchr new --parent <main> --agent <name>`) |
+| `default_agent` | `"claude"`, `"grok"`, `"antigravity"`, `"codex"` | `"claude"` | The agent of a new session opened without picking one (`porchr new`, porchr-ui's new session). For another agent, use `porchr new --agent` or porchr-ui's agent picker. A sub session has its main session's agent unless one is picked (`porchr new --parent <main> --agent <name>`) |
 
 Like `lang`, put it at the top of the file, before any `[table]`.
 
@@ -138,6 +139,17 @@ For sessions of the Antigravity CLI (`agy`). The keys have the same names and me
 | `default_effort` | `"none"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | none | Effort for new sessions. If the model doesn't take the level, nothing is sent and porchr says so |
 | `pass_env` | list of names | `[]` | Environment variables to pass to agy although porchr removes them. porchr removes `GEMINI_API_KEY`, `ANTIGRAVITY_*`, `AGY_*` (except `AGY_CLI_*`), `CLAUDECODE`, `CLAUDE_CODE_*`, `HERDR_*`, `ORCA_*`, `TMUX` and `TMUX_PANE`. If you set agy up to use an API key instead of an account: `["GEMINI_API_KEY"]` |
 
+### [codex]
+
+For sessions of the Codex CLI (`codex`). The keys have the same names and meaning as in `[claude]`. A key left out follows Codex's own settings (`~/.codex/config.toml`), not the value in `[claude]`. It needs a porchr later than 0.2.0: with 0.2.0 or earlier this table keeps the whole config file from being read.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `default_permission_mode` | `"manual"`, `"auto"`, `"bypassPermissions"` | none | Permission mode for new sessions. It wins over `approval_policy`, `sandbox_mode` and `approvals_reviewer` in Codex's own settings. See [Codex's permission mode](guide.md#codex) |
+| `default_model` | string | none | Model for new sessions (`gpt-6.2-sol` …, a name from the model list) |
+| `default_effort` | `"none"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`, `"ultra"`, `"persistent"` | none | Effort for new sessions. Which ones a model takes differs by model: the model list in porchr-ui shows them |
+| `pass_env` | list of names | `[]` | Environment variables to pass to codex although porchr removes them. porchr removes `OPENAI_API_KEY`, `CODEX_*` (except `CODEX_HOME`, `CODEX_SQLITE_HOME` and `CODEX_CA_CERTIFICATE`), `CLAUDECODE`, `CLAUDE_CODE_*`, `HERDR_*`, `ORCA_*`, `TMUX` and `TMUX_PANE` |
+
 ### [[defaults]]
 
 Model, effort, and permission mode per folder and per kind of session. A flat list: each `[[defaults]]` is one entry, one rule. Its conditions say which sessions it is for, its values what they get. One entry:
@@ -154,11 +166,11 @@ permission_mode = "auto"
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
-| `agent` | string | (required) | Condition: the agent (`"claude"`, `"grok"`, `"antigravity"`). Without it the config file can't be read: model and permission mode names differ by agent, so an entry for every agent would mean nothing |
+| `agent` | string | (required) | Condition: the agent (`"claude"`, `"grok"`, `"antigravity"`, `"codex"`). Without it the config file can't be read: model and permission mode names differ by agent, so an entry for every agent would mean nothing |
 | `path` | string | every folder | Condition: sessions in that folder and every folder under it. Absolute, or starting with `~/`; a relative path is a config error. Folders are compared as real paths (symlinks resolved) |
 | `kind` | `"main"`, `"sub"`, `"flow"` | every kind | Condition: `main` a main session, `sub` a sub session, `flow` a flow's next step (the main a handoff creates) |
 | `model` | string | none | Value: the model, as `default_model` in that agent's table |
-| `effort` | `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | none | Value: the effort, as `default_effort` in that agent's table. The names here are Claude Code's; see [`[grok]`](#grok) and [`[antigravity]`](#antigravity) for theirs |
+| `effort` | `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | none | Value: the effort, as `default_effort` in that agent's table. The names here are Claude Code's; see [`[grok]`](#grok), [`[antigravity]`](#antigravity) and [`[codex]`](#codex) for theirs |
 | `permission_mode` | `"manual"`, `"auto"`, `"acceptEdits"`, `"plan"`, `"dontAsk"`, `"bypassPermissions"` | none | Value: the permission mode, as `default_permission_mode` in that agent's table. The names here are Claude Code's |
 
 - **Which value wins**, field by field (model, effort, and permission mode are looked up separately, so an entry can set only one of them): a value chosen in the session > an entry whose `path` and `kind` both match > an entry with only `kind` matching > an entry with only `path` matching > (a sub, a flow's next step) the parent's or previous step's value > entries with only `agent` > `[claude] default_*` > (permission mode only) the first-run answer > none. Among matching `path` entries (also among those matching both), the deeper folder wins. Of entries with exactly the same conditions, the one written later wins, with no error, as in ESLint's flat config or EditorConfig. The full lists are in [What wins](#what-wins).
@@ -208,7 +220,7 @@ permission_mode = "auto"
 | Key | Type | Default | What it does |
 |---|---|---|---|
 | `name` | string | (required) | The name shown in the window |
-| `agent` | string | (required) | The agent it is for (`"claude"`, `"grok"`, `"antigravity"`). It can be picked only in that agent's sessions |
+| `agent` | string | (required) | The agent it is for (`"claude"`, `"grok"`, `"antigravity"`, `"codex"`). It can be picked only in that agent's sessions |
 | `model` | string | none (not changed) | The model it sets |
 | `effort` | as `default_effort` in that agent's table | none (not changed) | The effort it sets |
 | `permission_mode` | as `default_permission_mode` in that agent's table | none (not changed) | The permission mode it sets |

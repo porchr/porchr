@@ -1782,6 +1782,24 @@ impl Session {
         self.on(Happening::TurnOpened);
     }
 
+    /// 에이전트가 스스로 턴을 시작했다: 쉬고 있으면 연다. 열었으면 참. 되감기 답을 기다리는 동안(앞 턴은 끝났다)도 그렇다: 앞 턴을 쉼으로 닫고
+    /// 새 턴을 연다 (porchr#27, 그 답이 와도 되감음을 남기지 않는다)
+    fn agent_opens_turn(&self) -> bool {
+        if self.release_rewind(RewindRelease::AgentTurn) {
+            plog!("{}", t!("session.rewind_superseded", id = self.id));
+            self.on(Happening::TurnPreempted);
+        }
+        // spec 보내기 답을 기다리는 동안도 같다 (보낸 것은 이미 CLI에 갔다)
+        if self.release_spec() {
+            self.on(Happening::HoldReleased { other_held: self.rewind_held() });
+        }
+        let idle = self.state() == SessionState::Idle;
+        if idle {
+            self.begin_agent_turn();
+        }
+        idle
+    }
+
     /// 사용량 한도가 풀려 porchr가 이어 가는 턴을 연다: 사용자 글 대신 `auto_continue`(보낸 글 그대로)를 남기고 running으로.
     /// `opener`: 한도로 멈춘 턴을 연 것 (이어 간 턴은 그 턴을 연 것 그대로다: 사용자가 맡긴 일이면 그 끝을 사용자에게 알린다)
     pub fn begin_auto_turn(&self, ev: porchr_proto::AutoContinue, report_to: Option<String>, opener: (TurnOpener, Option<String>)) -> u64 {
@@ -2727,18 +2745,9 @@ impl AgentSink for Session {
             }
             self.recompare_spec();
         }
-        // 턴 밖에서 에이전트의 출력이 오면 에이전트가 스스로 턴을 시작한 것이다. 되감기 답을 기다리는 동안(앞 턴은 끝났다)도 그렇다:
-        // 앞 턴을 쉼으로 닫고 새 턴을 연다 (porchr#27, 그 답이 와도 되감음을 남기지 않는다)
-        if opens_turn(&body) && self.release_rewind(RewindRelease::AgentTurn) {
-            plog!("{}", t!("session.rewind_superseded", id = self.id));
-            self.on(Happening::TurnPreempted);
-        }
-        // spec 보내기 답을 기다리는 동안도 같다 (보낸 것은 이미 CLI에 갔다)
-        if opens_turn(&body) && self.release_spec() {
-            self.on(Happening::HoldReleased { other_held: self.rewind_held() });
-        }
-        if opens_turn(&body) && self.state() == SessionState::Idle {
-            self.begin_agent_turn();
+        // 턴 밖에서 에이전트의 출력이 오면 에이전트가 스스로 턴을 시작한 것이다
+        if opens_turn(&body) {
+            self.agent_opens_turn();
         }
         self.note_for_rewind(&body);
         let ev = self.emit(body);
@@ -2764,6 +2773,12 @@ impl AgentSink for Session {
             // 턴 끝 뒤의 상태 이벤트까지 넣은 것으로 친다 (다음에 다시 읽지 않게)
             self.index_search_or_log();
         }
+    }
+
+    /// 질문을 보내는 쪽과 엇갈리지 않게 그 잠금 안에서 본다
+    fn turn_opened(&self) -> bool {
+        let _prompt = self.prompt_lock.lock().unwrap();
+        self.agent_opens_turn()
     }
 
     fn permission_requested(&self, request: PermissionRequest, agent_data: Value) {

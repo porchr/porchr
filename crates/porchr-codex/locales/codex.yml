@@ -1,0 +1,93 @@
+_version: 2
+# porchr-codex 글: 대화를 열지 못한 까닭, 어댑터 기록. 키 하나에 en·ko를 같이 둔다. 값은 늘 큰따옴표로 쓴다
+# Codex가 준 글(오류 등)은 그대로 %{error}에 싣는다
+
+# ── lib.rs: 띄우기와 기록 ──
+codex.no_fork:
+  en: "Codex conversations cannot be forked from porchr yet"
+  ko: "Codex 대화는 아직 porchr에서 fork하지 못한다"
+codex.started:
+  en: "session %{id}: codex started (pid %{pid}, %{how})"
+  ko: "세션 %{id}: codex 시작 (pid %{pid}, %{how})"
+codex.start_new:
+  en: "new conversation"
+  ko: "새 대화"
+codex.start_resume:
+  en: "resuming"
+  ko: "이어가기"
+codex.stdin_closed:
+  en: "the agent process has closed its input"
+  ko: "에이전트 프로세스의 입력이 닫혔다"
+codex.not_offered:
+  en: "Codex does not offer that answer here. Pick one of: %{options}"
+  ko: "Codex에 여기서 그렇게 답할 수 없다. 고를 수 있는 것: %{options}"
+codex.choice_manual:
+  en: "asks before editing files or running commands that write; commands that only read run in a read-only sandbox"
+  ko: "파일을 고치거나 쓰는 명령을 돌리기 전마다 묻는다. 읽기만 하는 명령은 쓰지 못하는 샌드박스 안에서 묻지 않고 돌린다"
+codex.choice_auto:
+  en: "edits files and runs commands in the folder without asking (in a sandbox), and asks before writing outside it or using the network"
+  ko: "작업 폴더 안의 고치기와 명령은 샌드박스 안에서 묻지 않고 하고, 폴더 밖에 쓰거나 네트워크를 쓰기 전에는 묻는다"
+codex.choice_bypass:
+  en: "does everything without a sandbox and without asking"
+  ko: "샌드박스 없이, 아무것도 묻지 않고 한다"
+codex.bypass_warning_source:
+  en: "Codex CLI 0.180.0 permission presets"
+  ko: "Codex CLI 0.180.0의 권한 설정 글"
+
+# ── conn.rs ──
+codex.open_failed:
+  en: "Codex could not open the conversation: %{error}"
+  ko: "Codex에서 대화를 열지 못했다: %{error}"
+codex.logged_out:
+  en: "Codex is not logged in: run `porchr login --agent codex` (%{error})"
+  ko: "Codex에 로그인하지 않았다: `porchr login --agent codex` (%{error})"
+codex.mode_not_applied:
+  en: "nothing was sent: the permission mode %{mode} could not be applied, Codex would run with %{now} (a managed policy can fix these settings)"
+  ko: "질문을 보내지 않았다: 권한 모드 %{mode}를 걸지 못했다. Codex가 %{now}로 돈다 (관리자가 묶어 둔 설정일 수 있다)"
+codex.option_allow:
+  en: "allow"
+  ko: "허용"
+codex.option_allow_session:
+  en: "allow, and don't ask again in this conversation for %{what}"
+  ko: "허용하고, 이 대화에서 %{what} 다시 묻지 않기"
+codex.again_command:
+  en: "this command"
+  ko: "이 명령은"
+codex.again_host:
+  en: "this host"
+  ko: "이 주소는"
+codex.again_files:
+  en: "these files (editing or deleting)"
+  ko: "이 파일들은 (고치기와 지우기)"
+codex.again_permissions:
+  en: "these permissions"
+  ko: "이 권한은"
+codex.again_tool:
+  en: "this tool (whatever it is given)"
+  ko: "이 도구는 (무엇을 주든)"
+codex.option_reject:
+  en: "reject"
+  ko: "거절"
+codex.network:
+  en: "network access to %{host}"
+  ko: "네트워크: %{host}"
+codex.permissions:
+  en: "more permissions"
+  ko: "권한 더 받기"
+codex.sub_agent:
+  en: "a sub-agent from earlier"
+  ko: "앞서 띄운 하위 에이전트"
+codex.more_questions:
+  en: "%{first} (and %{n} more)"
+  ko: "%{first} (외 질문 %{n}개)"
+
+# ── check.rs: 판·로그인·모델 목록 확인 (코어 기록) ──
+codex.check_spawn_failed:
+  en: "codex check: could not start %{bin}: %{error}"
+  ko: "codex 확인: %{bin} 실행 실패: %{error}"
+codex.checked:
+  en: "codex check: version %{version}, logged in %{login}, %{models} models (%{ms}ms)"
+  ko: "codex 확인: 판 %{version}, 로그인 %{login}, 모델 %{models}개 (%{ms}ms)"
+codex.check_no_answer:
+  en: "codex check: no answer (%{ms}ms)"
+  ko: "codex 확인: 답이 없다 (%{ms}ms)"

@@ -26,7 +26,7 @@ mod mask;
 pub use antigravity::Antigravity;
 pub use grok::Grok;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use conn::{Command, Conn, Open};
 use porchr_core::adapter::{
     answered, AgentAdapter, AgentCheck, AgentProcess, AgentSink, Answer, Author, ControlAnswer, ControlError, ControlRequest, ElicitationAnswer, Pending, SpawnSpec,
@@ -37,11 +37,7 @@ use porchr_proto::{AgentLaunch, AgentModel, BackgroundTask, EventBody, LaunchArg
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Stdio;
-use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, ChildStdout};
-use tokio::sync::{mpsc, Notify};
+use std::sync::Arc;
 
 /// 에이전트가 띄운 하위 에이전트의 대화 ([`Flavor::child_session`])
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -407,110 +403,19 @@ impl AgentAdapter for AcpAdapter {
         }
         let answers = self.flavor.answers_allowed_tools(&env);
         let set = self.flavor.env_set(&spec);
-        let mut child = tokio::process::Command::new(&bin)
-            .args(args.iter().flat_map(|g| g.args.iter()))
-            .current_dir(&spec.cwd)
-            .env_clear()
-            .envs(env.vars.iter().cloned())
-            .envs(set.iter().copied())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // 코어를 띄운 터미널의 Ctrl+C가 자식에게 바로 가지 않게 따로 프로세스 그룹을 준다
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .with_context(|| t!("acp.spawn_failed", bin = bin).into_owned())?;
-        let pid = child.id();
-        // 읽기를 시작하기 전에 남겨서 에이전트의 첫 출력보다 앞에 온다
-        sink.event(EventBody::AgentLaunch(self.launch_record(&spec, args, &env, &set, answers)));
-        let no_pipe = |name: &str| t!("acp.no_pipe", name = name).into_owned();
-        let stdin = child.stdin.take().with_context(|| no_pipe("stdin"))?;
-        let stdout = child.stdout.take().with_context(|| no_pipe("stdout"))?;
-        let stderr = child.stderr.take().with_context(|| no_pipe("stderr"))?;
-        let how = if spec.resume { t!("acp.start_resume") } else { t!("acp.start_new") };
-        porchr_core::plog!("{}", t!("acp.started", id = spec.session_id, agent = self.name(), pid = format!("{pid:?}"), how = how));
-
-        let (out, out_rx) = mpsc::unbounded_channel();
-        tokio::spawn(child::writer_loop(stdin, out_rx, sink.clone()));
-        let stderr_done = tokio::spawn(child::stderr_loop(stderr, sink.clone()));
-        let (tx, commands) = mpsc::unbounded_channel();
-        let kill = Arc::new(Notify::new());
+        let mut command = tokio::process::Command::new(&bin);
+        command.args(args.iter().flat_map(|g| g.args.iter())).current_dir(&spec.cwd).env_clear().envs(env.vars.iter().cloned()).envs(set.iter().copied());
+        let launched = || sink.event(EventBody::AgentLaunch(self.launch_record(&spec, args, &env, &set, answers)));
         // `initialize`를 바로 보낸다. 대화가 열릴 때까지 온 명령은 연결이 받아 둔다
         let mut open = Open { loose_modes: loose, ..Open::of(&spec) };
         if !answers {
             open.allowed_tools.clear();
         }
-        let conn = Conn::new(self.flavor.clone(), open, out, sink.clone());
-        tokio::spawn(run(child, stdout, conn, commands, kill.clone(), stderr_done, sink));
-        Ok(Box::new(AcpProcess { agent: self.display_name(), tx: Mutex::new(Some(tx)), kill }))
+        let (handle, pid) = child::start(command, sink.clone(), launched, |out| Conn::new(self.flavor.clone(), open, out, sink.clone()))?;
+        let how = if spec.resume { t!("acp.start_resume") } else { t!("acp.start_new") };
+        porchr_core::plog!("{}", t!("acp.started", id = spec.session_id, agent = self.name(), pid = format!("{pid:?}"), how = how));
+        Ok(Box::new(AcpProcess { agent: self.display_name(), handle }))
     }
-}
-
-/// 읽는 쪽: 받은 줄과 porchr의 명령을 연결에 차례로 넘긴다. 바이트로 읽어서 UTF-8이 아닌 줄에도 멈추지 않는다.
-/// 끝나면 표준 에러를 다 읽을 때까지(2초까지) 기다린 뒤 `exited`
-async fn run(
-    mut child: Child,
-    stdout: ChildStdout,
-    mut conn: Conn,
-    commands: mpsc::UnboundedReceiver<Command>,
-    kill: Arc<Notify>,
-    stderr_done: tokio::task::JoinHandle<()>,
-    sink: Arc<dyn AgentSink>,
-) {
-    let mut rd = BufReader::new(stdout);
-    // read_until은 select에서 끊겨도 읽은 것을 buf에 둔다: 줄을 다 다룬 뒤에만 비운다
-    let mut buf = Vec::new();
-    // 보내는 쪽이 사라지면(close_input) 비운다
-    let mut commands = Some(commands);
-    let mut stopped = false;
-    loop {
-        if conn.failed() && !stopped {
-            stopped = true;
-            kill_group(&mut child);
-        }
-        let wake_at = conn.wake_at();
-        let got = tokio::select! {
-            got = rd.read_until(b'\n', &mut buf) => got,
-            c = async { commands.as_mut().unwrap().recv().await }, if commands.is_some() => {
-                match c {
-                    Some(c) => conn.command(c),
-                    None => {
-                        commands = None;
-                        conn.close();
-                    }
-                }
-                continue;
-            }
-            _ = async { tokio::time::sleep_until(wake_at.unwrap().into()).await }, if wake_at.is_some() => {
-                conn.wake(std::time::Instant::now());
-                continue;
-            }
-            _ = kill.notified() => {
-                kill_group(&mut child);
-                continue;
-            }
-        };
-        match got {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(e) => {
-                porchr_core::plog!("{}", t!("acp.stdout_read_error", error = e));
-                break;
-            }
-        }
-        conn.line(buf.strip_suffix(b"\n").unwrap_or(&buf));
-        buf.clear();
-    }
-    if !buf.is_empty() {
-        conn.line(&buf);
-    }
-    // 기다리던 제어 요청은 연결과 같이 버린다: 기다리는 쪽에는 "답 없음"
-    drop(conn);
-    drop(commands);
-    let status = child.wait().await;
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), stderr_done).await;
-    sink.exited(status.ok().and_then(|s| s.code()));
 }
 
 /// 보낼 답의 id. 에이전트가 내놓은 답만 보낸다 (`porchr allow`·`deny`는 내놓지 않은 답을 고를 수 있다). 거절은 거둔 것(없음)으로 답할 수 있지만,
@@ -525,29 +430,15 @@ fn offered_answer(offered: &[PermissionOption], picked: &PermissionOption) -> Re
     }
 }
 
-/// 자식과 그 자식들까지 끝낸다 (자기 프로세스 그룹이다): 실행 파일이 진짜 에이전트를 자식으로 띄우는 껍데기면 껍데기만 끝나고 표준 출력이
-/// 열린 채 남는다
-fn kill_group(child: &mut Child) {
-    if let Some(pid) = child.id() {
-        // SAFETY: 거두지 않은 자식이라 pid(= 그룹 id, `process_group(0)`)가 다른 프로세스의 것이 될 수 없다
-        unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
-    }
-    let _ = child.start_kill();
-}
-
-/// 띄운 에이전트 하나: 명령을 읽는 쪽에 넘긴다
+/// 띄운 에이전트 하나
 struct AcpProcess {
     agent: &'static str,
-    /// close_input이 비운다
-    tx: Mutex<Option<mpsc::UnboundedSender<Command>>>,
-    kill: Arc<Notify>,
+    handle: child::Handle<Command>,
 }
 
 impl AcpProcess {
     fn send(&self, c: Command) -> Result<()> {
-        let g = self.tx.lock().unwrap();
-        let sent = g.as_ref().is_some_and(|tx| tx.send(c).is_ok());
-        anyhow::ensure!(sent, t!("acp.stdin_closed").into_owned());
+        anyhow::ensure!(self.handle.send(c), t!("acp.stdin_closed").into_owned());
         Ok(())
     }
 }
@@ -579,11 +470,11 @@ impl AgentProcess for AcpProcess {
     }
 
     fn close_input(&self) {
-        self.tx.lock().unwrap().take();
+        self.handle.close();
     }
 
     fn kill(&self) {
-        self.kill.notify_one();
+        self.handle.kill();
     }
 
     fn control(&self, request: ControlRequest, by: &Author) -> ControlAnswer {

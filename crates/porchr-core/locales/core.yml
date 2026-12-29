@@ -276,6 +276,9 @@ hub.adopt_ambiguous:
 hub.adopt_ambiguous_line:
   en: "%{id} (%{cwd}, modified %{modified})"
   ko: "%{id} (%{cwd}, 고친 때 %{modified})"
+hub.adopt_unsupported:
+  en: "conversations of %{agent} cannot be adopted: porchr has no way to read that CLI's own records"
+  ko: "%{agent}의 대화는 이어받지 못한다: porchr에 그 CLI의 기록을 읽는 길이 없다"
 hub.adopt_unreadable:
   en: "could not look for %{key}: the agent's records could not be read (%{why}). Give its id and the folder it started in (`cwd`; CLI: `porchr new --agent-session <id> --cwd <folder>`) to adopt it anyway"
   ko: "%{key}를 찾지 못했다: 에이전트 기록을 읽지 못했다 (%{why}). 그 id와 그 세션을 시작한 폴더를 주면 이어받는다 (`cwd`, CLI: `porchr new --agent-session <id> --cwd <폴더>`)"
@@ -1028,3 +1031,14 @@ rewind.late_notice:
 rewind.late_timeout_notice:
   en: "The agent rewound the stopped prompt (seq %{seq}) out of its conversation only after porchr had stopped waiting for its answer, so it was not taken out of the conversation view: the agent no longer knows that prompt"
   ko: "에이전트가 멈춘 턴의 글(seq %{seq})을 기다리는 시간이 지난 뒤에 대화에서 되감아 대화 창에서 빼지 않았다 (에이전트는 그 글을 모른다)"
+
+# ── child.rs: 줄로 말하는 에이전트의 프로세스 ──
+child.spawn_failed:
+  en: "could not start %{bin}"
+  ko: "%{bin} 실행 실패"
+child.no_pipe:
+  en: "no %{name} pipe"
+  ko: "%{name} 파이프가 없다"
+child.stdout_read_error:
+  en: "error reading agent output: %{error}"
+  ko: "에이전트 출력 읽기 오류: %{error}"

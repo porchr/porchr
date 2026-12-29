@@ -2,7 +2,7 @@
 
 # porchr
 
-코딩 에이전트 CLI를 UI와 떼어서 부린다. porchr는 이미 쓰는 에이전트 CLI(Claude Code, Grok, Antigravity)를 헤드리스 데이터 모드로 띄우고, 모든 세션을 코어 데몬에 두고, 어느 UI든 거기에 붙게 한다. UI를 꺼도 에이전트는 계속 돈다. 다시 켜면 하던 데서 잇는다.
+코딩 에이전트 CLI를 UI와 떼어서 부린다. porchr는 이미 쓰는 에이전트 CLI(Claude Code, Grok, Antigravity, Codex)를 헤드리스 데이터 모드로 띄우고, 모든 세션을 코어 데몬에 두고, 어느 UI든 거기에 붙게 한다. UI를 꺼도 에이전트는 계속 돈다. 다시 켜면 하던 데서 잇는다.
 
 ![porchr-ui: 한 세션이 다른 세션에 메시지를 보내고, 창을 나누고 탭을 연다](docs/demo.gif)
 
@@ -26,8 +26,9 @@
 | [Claude Code](https://code.claude.com/docs) (`claude`), 기본 | `porchr login` | 2.1.355 |
 | [Grok](https://x.ai/cli) (`grok`) | `porchr login --agent grok` | 1.0.116 |
 | [Antigravity CLI](https://antigravity.google/docs/cli/) (`agy`) | `porchr login --agent antigravity` | 1.6.4 |
+| [Codex CLI](https://github.com/openai/codex) (`codex`), 시험판 | `porchr login --agent codex` | 0.180.0, 실제 계정으로는 확인 못 함 |
 
-권한 모드와 porchr가 할 수 있는 일은 에이전트마다 다르다: 안내서의 [Grok](docs/guide.ko.md#grok)과 [Antigravity](docs/guide.ko.md#antigravity). 둘 다 porchr 0.2.0부터 된다.
+권한 모드와 porchr가 할 수 있는 일은 에이전트마다 다르다: 안내서의 [Grok](docs/guide.ko.md#grok), [Antigravity](docs/guide.ko.md#antigravity), [Codex](docs/guide.ko.md#codex). Grok과 Antigravity는 porchr 0.2.0부터, Codex는 0.2.0보다 뒤의 판부터 된다.
 
 ## 설치
 
@@ -97,7 +98,7 @@ theme = "catppuccin-mocha"           # terminal(기본) · catppuccin-mocha · c
 
 ## 더 보기
 
-- [자세한 안내서](docs/guide.ko.md): 코어가 하는 것, porchr가 claude 입력에 더하는 것과 출력에서 손대는 것, 세션·sub·흐름·캔버스, Grok과 Antigravity
+- [자세한 안내서](docs/guide.ko.md): 코어가 하는 것, porchr가 claude 입력에 더하는 것과 출력에서 손대는 것, 세션·sub·흐름·캔버스, Grok·Antigravity·Codex
 - [설정](docs/config.ko.md) · [문제 해결](docs/troubleshooting.ko.md) · [세션 상태](docs/session-states.ko.md)
 - 개발: [README.dev.md](README.dev.md), [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md)
 

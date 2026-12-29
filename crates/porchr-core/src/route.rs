@@ -278,6 +278,10 @@ impl AgentSink for ProcessSink {
         self.target().logged_out();
     }
 
+    fn turn_opened(&self) -> bool {
+        !self.is_retired() && self.target().turn_opened()
+    }
+
     fn agent_titled(&self, title: &str) {
         if self.is_retired() {
             return;

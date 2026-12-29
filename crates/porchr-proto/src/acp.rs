@@ -133,6 +133,12 @@ pub struct ToolCallUpdate {
     pub meta: Option<Value>,
 }
 
+/// `_meta.porchr.deletes`: 이 도구 호출이 통째로 지우는 파일들 (diff로는 새 글이 빈 것이라 내용을 비우는 고치기와 가릴 수 없다)
+pub fn deleted_files(meta: Option<&Value>) -> Vec<&str> {
+    let list = meta.and_then(|m| m.pointer("/porchr/deletes")?.as_array());
+    list.into_iter().flatten().filter_map(Value::as_str).collect()
+}
+
 /// `_meta.porchr.parentToolCallId` (서브에이전트 안쪽에서 나온 것의 부모 도구 호출 id)
 pub fn parent_of(meta: Option<&Value>) -> Option<&str> {
     meta?.pointer("/porchr/parentToolCallId")?.as_str()

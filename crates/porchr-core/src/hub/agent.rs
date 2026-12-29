@@ -48,6 +48,7 @@ impl Hub {
     /// 그 아래에서 시작한 것만. 가진 porchr 세션은 목록의 세션(휴지통 것은 없다), 열림은 그 CLI의 도는 프로세스(porchr가 띄운 것은 빼고)
     pub fn agent_session_list(&self, p: AgentSessionListParams) -> Result<AgentSessionListResult, Fault> {
         let adapter = self.adapter(&p.agent)?.clone();
+        Self::check_can_adopt(adapter.as_ref())?;
         let base = p.cwd.map(PathBuf::from);
         if let Some(b) = base.as_ref().filter(|b| !b.is_absolute()) {
             return Err(Kind::CwdNotDir { path: b.display().to_string() }.into());
@@ -83,6 +84,7 @@ impl Hub {
     /// `session.adopt`. 만들면 바로 띄워 앞 대화를 받은 뒤 돌아온다 (그 뒤 프로세스는 쉬며 남는다)
     pub async fn adopt(&self, p: AdoptParams) -> Result<AdoptResult, Fault> {
         let adapter = self.adapter(&p.agent)?.clone();
+        Self::check_can_adopt(adapter.as_ref())?;
         // 설정 파일이 망가졌으면 알린다 (새 세션과 같이)
         self.config()?;
         if let Some(m) = &p.permission_mode {
@@ -258,6 +260,14 @@ impl Hub {
             Err(why) => porchr_proto::PriorConversation { agent_session_id: conversation.into(), text: None, default_filename: None, error: Some(why) },
         };
         s.emit(EventBody::PriorConversation(ev));
+    }
+
+    /// 그 CLI의 기록을 읽는 길이 없으면 거절한다: 목록을 읽지 못한 것과 달리 id와 폴더를 줘도 되지 않는다
+    fn check_can_adopt(adapter: &dyn crate::adapter::AgentAdapter) -> Result<(), Fault> {
+        match adapter.can_adopt() {
+            true => Ok(()),
+            false => Err(Kind::AdoptUnsupported { agent: adapter.display_name().into() }.into()),
+        }
     }
 
     /// fork하지 못하는 에이전트면 거절한다: 만들고 나서 첫 질문에서야 실패하는 세션을 남기지 않게

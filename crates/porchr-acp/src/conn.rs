@@ -21,7 +21,7 @@
 use crate::convert::{self, ConfigOption, Usage};
 use crate::{mask, Flavor, Loose};
 use porchr_core::adapter::{AgentSink, Author, ControlError, ControlReply, ControlRequest, ControlResult, RawIo, SpawnSpec};
-use porchr_core::child::Outgoing;
+use porchr_core::child::{Outgoing, Talk};
 use porchr_proto::rpc::PromptImage;
 use porchr_proto::{AgentModel, BackgroundTask, AgentOutput, AgentOutputKind, AppliedEffort, AvailableModels, EventBody, SessionStatePatch, TurnEnded};
 use serde_json::{json, Value};
@@ -271,34 +271,6 @@ impl Conn {
         c
     }
 
-    /// 대화를 열지 못했다: 읽는 쪽이 프로세스를 끝낸다 (아직 아무 일도 하지 않았다). 그 턴은 코어가 프로세스 끝으로 닫는다: 여기서 턴 끝을 먼저
-    /// 알리면 끝나는 중인 프로세스에 다음 질문이 갈 수 있다
-    pub fn failed(&self) -> bool {
-        self.phase == Phase::Failed
-    }
-
-    /// 표준 입력을 닫는다
-    pub fn close(&mut self) {
-        self.out = None;
-    }
-
-    /// 다음에 [`Self::wake`]를 부를 때
-    pub fn wake_at(&self) -> Option<Instant> {
-        let sets = self.calls.values().filter_map(|c| if let Call::Set { until, .. } = c { *until } else { None });
-        sets.chain(self.quiet_at()).min()
-    }
-
-    /// 때가 된 것을 한다: 답이 없는 바꾸기를 그만 기다리고, 조용해진 턴 밖의 턴을 닫는다
-    pub fn wake(&mut self, now: Instant) {
-        let late: Vec<u64> = self.calls.iter().filter(|(_, c)| matches!(c, Call::Set { until: Some(t), .. } if *t <= now)).map(|(id, _)| *id).collect();
-        for id in late {
-            self.set_late(id);
-        }
-        if self.quiet_at().is_some_and(|t| t <= now) {
-            self.end_turn(TurnEnded::new("end_turn", false));
-        }
-    }
-
     fn quiet_at(&self) -> Option<Instant> {
         // 권한 요청의 답은 사용자가 고를 때까지 기다린다
         // 끝을 알려 줄 턴이면 그 알림을 기다린다 (생각이 길면 오래 조용하다). 도는 것이 없다고 알렸는데 끝이 오지 않으면 조용한 것으로 닫는다
@@ -329,41 +301,6 @@ impl Conn {
     }
 
     // ── porchr의 명령 ──────────────────────────────────────
-
-    pub fn command(&mut self, c: Command) {
-        match (self.phase, c) {
-            // 버리면 기다리는 쪽에는 "답 없음", 턴은 프로세스 끝으로 닫힌다
-            (Phase::Failed, _) => {}
-            (_, Command::Cancel { by }) => self.cancel(&by),
-            (_, Command::Answer { request_id, option_id, by }) => {
-                if let Some(id) = self.asks.remove(&request_id) {
-                    let mode = option_id.as_deref().and_then(|o| self.flavor.option_sets_mode(o));
-                    let outcome = match option_id {
-                        Some(o) => json!({"outcome": "selected", "optionId": o}),
-                        None => json!({"outcome": "cancelled"}),
-                    };
-                    self.reply(&id, Ok(json!({"outcome": outcome})), &by);
-                    // 사용자가 그 자리에서 고른 모드다
-                    if let Some(m) = mode {
-                        // 모드를 고르지 않고 띄운 세션은 아직 지금 모드를 모른다
-                        self.modes.get_or_insert_with(|| (m.into(), vec![]));
-                        self.note_mode(m);
-                        self.told_state();
-                    }
-                    self.stray = self.stray.map(|_| Instant::now());
-                }
-            }
-            (Phase::Ready, Command::Prompt { text, images, by }) if !self.setting() => self.prompt(text, images, &by),
-            (Phase::Ready, Command::Control { request, by, tx }) => self.control(request, tx, &by),
-            (_, c) => {
-                // 사용자의 턴이다
-                if matches!(c, Command::Prompt { .. }) {
-                    self.stray = None;
-                }
-                self.waiting.push_back(c);
-            }
-        }
-    }
 
     /// 바꾸기의 답을 기다린다
     fn setting(&self) -> bool {
@@ -527,31 +464,6 @@ impl Conn {
     }
 
     // ── 에이전트의 줄 ──────────────────────────────────────
-
-    /// 받은 줄 하나. 원본에는 받은 바이트 그대로 (비밀 값만 가린다), 빈 줄은 원본에만
-    pub fn line(&mut self, line: &[u8]) {
-        // UTF-8이 아닌 바이트가 섞여도 가린다 (가릴 것이 있을 때만 고친 글을 쓴다)
-        let masked = mask::mask(&String::from_utf8_lossy(line));
-        let line = masked.as_ref().map_or(line, |m| m.as_bytes());
-        self.sink.raw(RawIo::Out(line));
-        if line.iter().all(u8::is_ascii_whitespace) {
-            return;
-        }
-        let Ok(v) = serde_json::from_slice::<Value>(line) else {
-            let text = String::from_utf8_lossy(line).into_owned();
-            return self.output(AgentOutputKind::Unlisted, "stdout", Some(text.clone()), json!({"_raw": text}), None);
-        };
-        match (v["method"].as_str(), v.get("id").filter(|id| !id.is_null())) {
-            (Some(method), Some(id)) => self.request(method, id, &v),
-            (Some(method), None) => self.notification(method, &v),
-            (None, Some(id)) => match id.as_u64().and_then(|id| self.calls.remove(&id)) {
-                Some(call) => self.answer(call, &v),
-                None if v.get("error").is_none() && self.flavor.is_own_answer(id) => {}
-                None => self.output(AgentOutputKind::Unlisted, "response", None, v, None),
-            },
-            (None, None) => self.output(AgentOutputKind::Unlisted, "message", None, v, None),
-        }
-    }
 
     fn output(&self, kind: AgentOutputKind, source: &str, text: Option<String>, raw: Value, meta: Option<Value>) {
         self.sink.event(EventBody::AgentOutput(AgentOutput { kind, source: source.into(), text, raw, meta }));
@@ -1148,6 +1060,98 @@ impl Conn {
             }
         };
         self.end_turn(end);
+    }
+}
+
+impl Talk for Conn {
+    type Command = Command;
+
+    /// 받은 줄 하나. 원본에는 받은 바이트 그대로 (비밀 값만 가린다), 빈 줄은 원본에만
+    fn line(&mut self, line: &[u8]) {
+        // UTF-8이 아닌 바이트가 섞여도 가린다 (가릴 것이 있을 때만 고친 글을 쓴다)
+        let masked = mask::mask(&String::from_utf8_lossy(line));
+        let line = masked.as_ref().map_or(line, |m| m.as_bytes());
+        self.sink.raw(RawIo::Out(line));
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return;
+        }
+        let Ok(v) = serde_json::from_slice::<Value>(line) else {
+            let text = String::from_utf8_lossy(line).into_owned();
+            return self.output(AgentOutputKind::Unlisted, "stdout", Some(text.clone()), json!({"_raw": text}), None);
+        };
+        match (v["method"].as_str(), v.get("id").filter(|id| !id.is_null())) {
+            (Some(method), Some(id)) => self.request(method, id, &v),
+            (Some(method), None) => self.notification(method, &v),
+            (None, Some(id)) => match id.as_u64().and_then(|id| self.calls.remove(&id)) {
+                Some(call) => self.answer(call, &v),
+                None if v.get("error").is_none() && self.flavor.is_own_answer(id) => {}
+                None => self.output(AgentOutputKind::Unlisted, "response", None, v, None),
+            },
+            (None, None) => self.output(AgentOutputKind::Unlisted, "message", None, v, None),
+        }
+    }
+
+    fn command(&mut self, c: Command) {
+        match (self.phase, c) {
+            // 버리면 기다리는 쪽에는 "답 없음", 턴은 프로세스 끝으로 닫힌다
+            (Phase::Failed, _) => {}
+            (_, Command::Cancel { by }) => self.cancel(&by),
+            (_, Command::Answer { request_id, option_id, by }) => {
+                if let Some(id) = self.asks.remove(&request_id) {
+                    let mode = option_id.as_deref().and_then(|o| self.flavor.option_sets_mode(o));
+                    let outcome = match option_id {
+                        Some(o) => json!({"outcome": "selected", "optionId": o}),
+                        None => json!({"outcome": "cancelled"}),
+                    };
+                    self.reply(&id, Ok(json!({"outcome": outcome})), &by);
+                    // 사용자가 그 자리에서 고른 모드다
+                    if let Some(m) = mode {
+                        // 모드를 고르지 않고 띄운 세션은 아직 지금 모드를 모른다
+                        self.modes.get_or_insert_with(|| (m.into(), vec![]));
+                        self.note_mode(m);
+                        self.told_state();
+                    }
+                    self.stray = self.stray.map(|_| Instant::now());
+                }
+            }
+            (Phase::Ready, Command::Prompt { text, images, by }) if !self.setting() => self.prompt(text, images, &by),
+            (Phase::Ready, Command::Control { request, by, tx }) => self.control(request, tx, &by),
+            (_, c) => {
+                // 사용자의 턴이다
+                if matches!(c, Command::Prompt { .. }) {
+                    self.stray = None;
+                }
+                self.waiting.push_back(c);
+            }
+        }
+    }
+
+    /// 표준 입력을 닫는다
+    fn close(&mut self) {
+        self.out = None;
+    }
+
+    /// 대화를 열지 못했다: 읽는 쪽이 프로세스를 끝낸다 (아직 아무 일도 하지 않았다). 그 턴은 코어가 프로세스 끝으로 닫는다: 여기서 턴 끝을 먼저
+    /// 알리면 끝나는 중인 프로세스에 다음 질문이 갈 수 있다
+    fn failed(&self) -> bool {
+        self.phase == Phase::Failed
+    }
+
+    /// 다음에 [`Self::wake`]를 부를 때
+    fn wake_at(&self) -> Option<Instant> {
+        let sets = self.calls.values().filter_map(|c| if let Call::Set { until, .. } = c { *until } else { None });
+        sets.chain(self.quiet_at()).min()
+    }
+
+    /// 때가 된 것을 한다: 답이 없는 바꾸기를 그만 기다리고, 조용해진 턴 밖의 턴을 닫는다
+    fn wake(&mut self, now: Instant) {
+        let late: Vec<u64> = self.calls.iter().filter(|(_, c)| matches!(c, Call::Set { until: Some(t), .. } if *t <= now)).map(|(id, _)| *id).collect();
+        for id in late {
+            self.set_late(id);
+        }
+        if self.quiet_at().is_some_and(|t| t <= now) {
+            self.end_turn(TurnEnded::new("end_turn", false));
+        }
     }
 }
 

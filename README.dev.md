@@ -25,6 +25,7 @@
 | `porchr-core` | 세션, 허브, RPC 서버, JSONL 이벤트 저장, 경계 trait (`AgentAdapter`, `Index`·`SearchIndex`), porchr MCP 서버(`mcp.rs`, `porchr mcp`), 캔버스(`canvas.rs`: 에이전트가 쓴 캔버스 알리기), 검색(`search.rs`: 검색어 풀기, 메시지로 묶기, 앞뒤 글), 대화 읽기(`conversation.rs`: 이벤트 → 턴마다 조각, 턴의 마지막 글), 에이전트의 화면 청(`hub/screen.rs`), 세션 우편함(`inbox.rs`, `hub/mailbox.rs`), 흐름(`flow.rs`, `hub/flow.rs`), 사용량 한도 자동 이어 가기(`hub/autocontinue.rs`), 이어받기·fork(`hub/agent.rs`, 규칙은 `domain/`), 구독 사용량(`usage.rs`), 코어 수명(`hub/lifecycle.rs`: porchr-ui 연결·drain, `awake.rs`: 턴이 도는 동안 잠자기 막기), 휴지통(`hub/trash.rs`) |
 | `porchr-claude` | Claude Code 어댑터 (stream-json), Claude Code 기록 읽기 (`history.rs`, 읽기만) |
 | `porchr-acp` | ACP(Agent Client Protocol)로 말하는 에이전트의 공통 어댑터. 에이전트마다 다른 것은 얇은 층(`Flavor`)에 |
+| `porchr-codex` | Codex CLI 어댑터. ACP가 아니라 Codex 자신의 통로(`codex app-server`)로 |
 | `porchr-index-sqlite` | 다시 만들 수 있는 색인 (SQLite): 세션 목록·체크포인트, 검색(FTS5 `trigram`) |
 | `porchr` | 바이너리: `porchr daemon`과 CLI |
 
@@ -62,6 +63,8 @@ cargo build && bash tests/e2e_fake.sh   # 가짜 claude로 코어 전체 (구독
 bash tests/e2e_acp.sh                   # 가짜 ACP 에이전트로 코어 전체 (위와 같이 돌려도 된다)
 bash tests/e2e_grok.sh                  # 가짜 Grok으로 코어 전체 (위 둘과 같이 돌려도 된다)
 bash tests/e2e_antigravity.sh           # 가짜 Antigravity CLI로 코어 전체 (위와 같이 돌려도 된다)
+bash tests/e2e_codex.sh                 # 가짜 Codex CLI로 코어 전체 (위와 같이 돌려도 된다)
+PORCHR_CODEX_BIN=… bash tests/real_codex.sh   # 실제 codex에 가짜 모델 서버를 물려서 (로그인도 사용량도 들지 않는다): codex 판이 오르거나 권한 쪽을 고쳤으면
 bash tests/update_test.sh               # `porchr update` (빈 HOME, 가짜 릴리스와 가짜 brew. 바깥에 요청하지 않는다)
 bash tests/real_antigravity.sh          # 실제 Antigravity CLI (로그인, 턴 3개): agy 판이 오르면. 알리는 권한 모드가 참인지는 여기서만 보인다
 bash tests/real_grok.sh                 # 실제 Grok (로그인, 사용량이 조금 든다): Grok 판이 오르면. 권한 모드는 여기서만 정말 확인된다
@@ -163,7 +166,7 @@ PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션�
 
 ## ACP 에이전트
 
-- 공통 연결은 `crates/porchr-acp/src/conn.rs` (상태 기계, 프로세스를 모른다: 받은 줄과 porchr의 명령을 넣으면 보낼 줄과 이벤트가 나온다). 프로세스는 `lib.rs`의 읽는 작업 하나가 쥔다
+- 공통 연결은 `crates/porchr-acp/src/conn.rs` (상태 기계, 프로세스를 모른다: 받은 줄과 porchr의 명령을 넣으면 보낼 줄과 이벤트가 나온다). 프로세스는 읽는 작업 하나가 쥔다 (`porchr-core/src/child.rs`의 `start`·`Talk`, Codex와 같이 쓴다)
 - **여는 차례:** `initialize` → `session/new`(이어 가기면 `session/resume`, 없으면 `session/load`) → 모델 → effort → 권한 모드 → 받아 둔 질문. 다 건 뒤 권한 모드와 effort는 정말 그 값인지 다시 본다 (모델은 별명을 푼 이름으로 알리는 에이전트가 있어 받아들인 것으로 보고, 알린 이름이 다르면 화면이 표시한다). 하나라도 안 되면 질문을 보내지 않고 `error`를 남긴 뒤 프로세스를 끝낸다: 고른 권한 모드나 모델이 아닌 것으로 돌지 않게. 다음 질문이 처음부터 다시 연다. **걸기 전의 모드(에이전트 자기 설정)는 코어에 알리지 않는다**: 코어는 알린 모드를 세션 안에서 바꾼 것으로 보고 다음에 띄울 때 넘긴다. 도는 세션에서 모드를 바꾸는 동안 온 질문은 답 뒤에 보내고, 못 바꿨으면 보내지 않는다
 - **대화 id는 에이전트가 정한다** (`AgentAdapter::names_conversations`, `AgentSink::opened`): porchr 세션 id와 다르다. 첫 글을 보내기 바로 전에 알린다: 그 전에 끝난 세션은 다음에 새로 연다 (`Pair::unopened`. 질문이 없던 대화는 남기지 않는 에이전트가 있다)
 - **비밀 값:** 에이전트가 MCP 서버의 환경 변수·머리줄 값을 알림에 싣는 일이 있다. `mcpServers` 아래의 그 값만 가려 원본과 이벤트에 남긴다 (`mask.rs`). 나머지는 받은 글 그대로다
@@ -176,6 +179,20 @@ PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션�
 - **토큰**은 세션의 합으로 온다 (그 턴의 몫을 주는 에이전트는 `turn_tokens`: Grok, Antigravity): 앞 값에서 늘어난 몫만 그 턴의 것. 이어 간 대화의 첫 턴은 몫을 몰라 세지 않는다
 - 새 에이전트는 `Flavor`를 하나 쓰고 `crates/porchr/src/main.rs`의 목록에 넣는다. 시험용 층 `acp-test`(`tests/fake_acp.py`)는 `PORCHR_TEST_ACP_BIN`이 있을 때만 들어간다
 
+## Codex
+
+- `codex app-server`에 바로 붙는다 (`crates/porchr-codex`). 줄마다 JSON-RPC인데 `jsonrpc` 칸이 없다. **실험 기능(`experimentalApi`)은 켜지 않는다**: 알리지 않고 바뀐다. 안정 스키마는 `codex app-server generate-json-schema --out <폴더>`로 본다
+- 대화는 `conn.rs`(상태 기계), 권한 모드와 Codex 설정의 짝은 `policy.rs`, 항목을 공통 이벤트로 바꾸는 것은 `items.rs`. 아래는 0.180.0을 가짜 모델 서버에 물려 실제로 본 것이다
+- **여는 차례:** `initialize` → `account/read`·`config/read` → `thread/start`·`thread/resume` → 받아 둔 질문. 로그인을 먼저 본다: 로그인하지 않은 턴은 1분 가까이 다시 잇기만 하다 끝난다
+- **권한 모드:** 승인 정책·누가 승인하나·샌드박스를 묶은 이름이 Codex에 없어 porchr가 셋으로 묶어 `turn/start`마다 싣는다. 승인하는 쪽은 늘 `user`로 넘긴다: 넘기지 않으면 계정에 따라 Codex의 자동 심사가 대신 답한다. **한 프로세스는 끝까지 한 모드다** (`permission_mode_at_launch`: 바꾸면 코어가 다시 띄운다): 턴에 새 모드를 실어도 이미 띄운 하위 에이전트와 뒤에 남은 스크립트는 띄울 때의 권한으로 돌아서, bypass에서 manual로 바꾼 뒤에 묻지 않고 폴더 밖에 썼다. 대화를 연 답이 고른 것과 다르면(관리자가 묶어 둔 정책) 보내지 않는다. 모드를 고르지 않은 세션은 Codex 자기 설정대로다: 사용자가 만든 권한 묶음(`[permissions.<이름>]`)이면 답의 `sandbox`가 어림한 값이라 그것으로 이름을 붙이지 않는다
+- **새 대화는 늘 읽기만 하는 샌드박스로 연다:** 쓸 수 있는 샌드박스로 열면 Codex가 그 폴더를 믿는 폴더로 사용자의 `config.toml`에 적는다. 고른 샌드박스는 턴에 싣는다 (모드를 고르지 않은 세션은 Codex가 하는 대로 둔다). 이어 가기는 적지 않으니 고른 것으로 연다: 목표가 있던 대화는 잇자마자 Codex가 연 설정으로 스스로 턴을 연다
+- **대화 id는 첫 질문을 받아들인 뒤에 적는다:** 거절된 질문뿐인 대화는 Codex에 기록이 없어 이어 갈 수 없다
+- **안내 글:** Codex는 MCP 서버의 안내 글을 앞의 50낱말쯤만 모델에 보인다. 개발자 안내(`developerInstructions`)로 다 싣고, 이 칸이 덮는 사용자의 `developer_instructions`를 그 앞에 둔다. MCP 도구를 기다리는 때도 넘긴다 (기본 1분은 `session_wait`보다 짧다)
+- **멈추기**는 `turn/started`를 본 뒤에 보낸다: 그 전의 것은 "도는 턴이 없다"고 거절된다. 하위 에이전트의 턴도 같이 멈춘다
+- **턴이 끝나도 도는 것** (명령, 하위 에이전트)은 `background_tasks`로 알린다. 멈춘 턴의 명령도 계속 돈다. 그것이 낸 이벤트는 모아 두었다가 다음 턴이 열리거나 그 일이 끝날 때 턴 하나로 낸다: 받는 대로 내면 그 일이 끝날 때까지 턴이 열려 있어 말을 걸 수 없다. 하위 에이전트의 권한 요청은 턴을 열어 묻고, 답하면 닫는다. 이어 간 대화에서 앞서 띄운 하위 에이전트가 다시 돌면 누가 띄웠는지 몰라도 도구 호출 하나를 만들어 그 안쪽으로 낸다. 부모의 턴 끝에 코어가 닫은 것은 다시 묻는다 (Codex는 답을 끝없이 기다린다)
+- **스스로 연 턴:** 목표(`create_goal`)가 있으면 Codex가 턴을 잇달아 연다. 시작하자마자 코어의 턴을 연다 (`AgentSink::turn_opened`: 쉬고 있었으면 열고 참). 참이었던 쪽만 그 턴을 끝낸다: 거짓이면 사용자의 질문이 막 오는 중이다. 그 턴이 도는 사이에 보낸 `turn/start`는 그 턴에 합쳐진다 (답이 그 턴의 id이고 `turn/started`는 다시 오지 않는다)
+- **원본에서 가리는 것:** 계정을 묻는 답의 이메일과 회사 이름, `config/read`의 답에서 porchr가 쓰지 않는 칸 전부 (MCP 서버와 모델 서버의 키가 통째로 온다). 기기 이름이 든 알림은 받지 않는다
+
 ## 이어받기·fork
 
 - 규칙은 `crates/porchr-core/src/domain/` (crate 안 모듈, 바깥에는 `pub(crate)`): 짝 상태 표(`pair.rs`: session.json 칸 `started`·`agentSessionId`·`forkAgentSession` → 새로·이어 가기·fork할 차례, 띄우기·에이전트가 연 대화 id·턴 끝 대화 id → 다음 상태), "하나에만"(`claim.rs`: 나중에 만든 세션이 가진다), 띄우기 문(`gate.rs`: 기록 × 다른 곳에서 열림 → 띄움·MISSING·OPEN, 모르면 띄운다. 이미 떠 있는 프로세스에 보내기는 `gate::send`: 다른 곳에서 열림만 본다). 파일·잠금·프로세스·tokio·번역 글을 쓰면 `domain::isolation` 시험이 실패한다. `Hub`가 사실(세션 칸, 에이전트 기록·도는 프로세스)을 모아 묻는다: 띄우기 전 `Hub::launch_way`(`ensure_process`), 질문·우편함 글·한도 뒤 이어 가는 글을 보내기 전 `Hub::ensure_sendable`(프로세스가 없으면 `ensure_process`, 떠 있으면 그 대화의 `open_sessions`만: Claude Code는 porchr의 claude가 떠 있는 동안 다른 곳에서 같은 대화를 `--resume`해도 막지 않는다), 턴 끝 `route.rs`, 이어받기·fork `hub/agent.rs`
@@ -184,7 +201,7 @@ PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션�
 - "하나에만"의 스냅숏(`Hub::holdings`)은 목록의 세션과 목록에 없지만 porchr 프로세스가 아직 붙은 세션이다. 지우는 중인 세션(목록에 `deleting`으로 남는다)은 가진 세션이 아니라 지우는 세션으로 센다: 다 지울 때까지 그 대화를 이어받지 않는다(`SESSION_DELETING`), 그 claude가 아직 떠 있으면 다른 세션도 띄우지 않는다. 띄우기 문이 막은 같은 까닭은 세션에 한 번만 (`Session::note_launch_block`), 우편함·이어 가기는 그 까닭을 또 남기지 않는다
 - 세션 지우기 (porchr#25): `Hub::delete`가 세션 목록 잠금 안에서 지우는 중(`Session::deleting`)으로 표시하고 `session.json`에 적은 뒤 답한다. 뒤 작업이 질문 잠금을 기다렸다가 턴을 멈추고 프로세스를 닫고(`DELETE_CLOSE_AT_ONCE`개씩 같이) 휴지통으로 옮기고 색인을 지운 뒤(`spawn_blocking`) 목록에서 빼고 `sessions.removed`. 지우는 세션은 목록에 남으니 "받을 수 있는 세션인가"는 `hub::live_in`(목록 잠금 안)·`Hub::check_live`(질문 잠금 안, `SESSION_NOT_FOUND`/`SESSION_DELETING`)로 본다. `session.json`에 `deleting`이 남은 세션은 다음 코어가 `Hub::resume_deletes`로 마저 지운다
 - 휴지통 (porchr#60): `hub/trash.rs`가 목록·크기(`trash.list`, 지운 때는 지울 때 남긴 `deleted.json`), 되살리기(`trash.restore`: 코어를 켠 채로 세션 목록 잠금 안에서 같은 세션 id를 보고 `sessions/<id>`로 옮긴 뒤 세션을 열어 목록에 넣는다, 부모가 목록에 없거나 sub·지우는 중이면 main으로, 열지 못하면 휴지통으로 되돌린다), 비우기(`trash.empty`: 항목 하나나 전부, 지우지 못한 것은 `failed`)를 맡는다. 항목은 폴더 이름이나 겹치지 않는 앞부분(4글자 이상). 파일 일은 블로킹이라 RPC 서버가 `spawn_blocking`으로 부른다. 오류 `TRASH_NOT_FOUND`·`TRASH_RESTORE_TAKEN`(앞부분이 여럿에 맞으면 `SESSION_AMBIGUOUS`). CLI `porchr trash [--json]`, `porchr trash restore <항목>`, `porchr trash empty <항목>|--all`
-- RPC: `agent_session.list` `session.adopt`(기록을 못 읽으면 id + `cwd`. 앞 대화를 받은 뒤 답한다: 30초(`EXPORT_WAIT`)까지 기다리고 못 받으면 `prior_conversation`의 `error`, 이어받기는 한 번에 하나씩) `session.fork`(띄우지 않고 바로 답한다), 오류 `AGENT_SESSION_NOT_FOUND`·`MISSING`·`TAKEN`·`OPEN`. CLI `porchr agent-sessions`, `porchr new --agent-session <id|이름> [--fork] [--cwd 폴더]`(taken 3, open_elsewhere 4), `porchr fork`
+- RPC: `agent_session.list` `session.adopt`(그 CLI의 기록을 읽는 길이 없는 에이전트면 둘 다 거절한다: `AgentAdapter::can_adopt`, 지금은 Claude Code만 된다. 기록을 못 읽으면 id + `cwd`. 앞 대화를 받은 뒤 답한다: 30초(`EXPORT_WAIT`)까지 기다리고 못 받으면 `prior_conversation`의 `error`, 이어받기는 한 번에 하나씩) `session.fork`(띄우지 않고 바로 답한다), 오류 `AGENT_SESSION_NOT_FOUND`·`MISSING`·`TAKEN`·`OPEN`. CLI `porchr agent-sessions`, `porchr new --agent-session <id|이름> [--fork] [--cwd 폴더]`(taken 3, open_elsewhere 4), `porchr fork`
 
 ## 구독 사용량·모델 표시 이름
 
@@ -226,7 +243,7 @@ PORCHR_REAL_PEER=1 bash tests/real_claude.sh peer        # 다른 Claude 세션�
 - **묶기·설치 시험:** 이 저장소와 `../porchr-ui`에서 `cargo build --release` → `bash tests/install_test.sh` (빈 HOME에서 `file://` 릴리스로 깔기·업그레이드·지우기·`--from-source`, porchr-nvim·porchr-code 폴더도. 사용자 HOME·코어에는 닿지 않는다). 묶기에 `../porchr-nvim`·`../porchr-code`도 나란히 있어야 한다 (`PORCHR_UI_DIR`·`PORCHR_NVIM_DIR`·`PORCHR_CODE_DIR`로 바꾼다)
 - **`porchr update` 시험:** `cargo build` → `bash tests/update_test.sh` (빈 HOME, 가짜 릴리스·가짜 `brew`, GitHub 주소는 가로챈 curl이 임시 폴더로. 깐 방법 가리기·도는 코어·묻기). 깐 방법은 도는 실행 파일의 자리로 가린다 (`crates/porchr/src/update.rs`): Homebrew `Cellar/` 아래, 깐 것 목록(`install.toml`)에 있고 링크가 아닌 것, 나머지는 건드리지 않는다. `install.sh`의 인자(`--version`)와 환경 변수(`PORCHR_BIN_DIR`·`PORCHR_DATA_DIR`), 릴리스 자산 이름(`release.toml`·`install.sh`)을 바꾸면 깔려 있는 옛 porchr의 `porchr update`가 깨진다
 - **손으로 묶기:** `install/package.sh --out dist --prebuilt` (이 컴퓨터 target만), 두 target은 `--target aarch64-apple-darwin --target x86_64-apple-darwin` (rustup으로 두 target의 표준 라이브러리가 있어야 한다. Homebrew rust에는 x86_64가 없다). 버전·프로토콜·플러그인 API(porchr-nvim 매니페스트, porchr-code `porchr-bundle.toml`과 그 안 플러그인 매니페스트마다의 `api`)를 소스와 `install/releases.toml`에 맞춰 보고, 맞지 않으면 묶지 않는다. 판 번호에 `-`가 든 개발 판은 목록에 없어도 묶는다. 자산은 `porchr-<v>-<target>.tar.gz`, `porchr-ui-<v>-<target>.tar.gz`, `porchr-nvim-<v>.tar.gz`, `porchr-code-<v>.tar.gz`, `install.sh`, `release.toml`, `porchr.rb`, `SHA256SUMS` (`install/package.sh` 머리 주석)
-- **내는 순서:** ① 네 저장소의 판을 올린다 (이 workspace, porchr-ui `Cargo.toml`, porchr-nvim 매니페스트, porchr-code `porchr-bundle.toml`과 그 안 플러그인 매니페스트 모두: `package.sh`가 묶음 판과 같은지 본다) ② `install/releases.toml` 맨 위에 줄을 더한다 (`porchr_code`도, 시험한 Claude Code·Grok·Antigravity CLI) ①②는 네 저장소 같은 이름 브랜치의 pull request로, 이 저장소를 먼저 합치고 바로 porchr-ui를 합친다 (porchr-ui의 `Cargo.lock`에 이 저장소 crate의 판이 적혀 있어, 그사이 porchr-ui의 시험은 `--locked`에서 멈춘다) ③ 합친 뒤 porchr-ui·porchr-nvim·porchr-code의 `main`에 태그 `v<판>`을 push ④ 이 저장소의 `main`에 태그 `v<판>`을 push하면 `.github/workflows/release.yml`이 macOS 두 target을 묶어 GitHub Release 초안을 만든다 ⑤ 릴리스 노트(시험한 에이전트 CLI, 바뀐 기본값)를 적고 낸다 ⑥ 자산의 `porchr.rb`(porchr·porchr-ui·porchr-nvim·porchr-code를 같이 까는 formula 하나)를 tap 저장소(`porchr/homebrew-tap`)의 `Formula/`에 넣는다
+- **내는 순서:** ① 네 저장소의 판을 올린다 (이 workspace, porchr-ui `Cargo.toml`, porchr-nvim 매니페스트, porchr-code `porchr-bundle.toml`과 그 안 플러그인 매니페스트 모두: `package.sh`가 묶음 판과 같은지 본다) ② `install/releases.toml` 맨 위에 줄을 더한다 (`porchr_code`도, 시험한 Claude Code·Grok·Antigravity·Codex CLI) ①②는 네 저장소 같은 이름 브랜치의 pull request로, 이 저장소를 먼저 합치고 바로 porchr-ui를 합친다 (porchr-ui의 `Cargo.lock`에 이 저장소 crate의 판이 적혀 있어, 그사이 porchr-ui의 시험은 `--locked`에서 멈춘다) ③ 합친 뒤 porchr-ui·porchr-nvim·porchr-code의 `main`에 태그 `v<판>`을 push ④ 이 저장소의 `main`에 태그 `v<판>`을 push하면 `.github/workflows/release.yml`이 macOS 두 target을 묶어 GitHub Release 초안을 만든다 ⑤ 릴리스 노트(시험한 에이전트 CLI, 바뀐 기본값)를 적고 낸다 ⑥ 자산의 `porchr.rb`(porchr·porchr-ui·porchr-nvim·porchr-code를 같이 까는 formula 하나)를 tap 저장소(`porchr/homebrew-tap`)의 `Formula/`에 넣는다
 - **비밀값 훑기:** 내기 전에 네 저장소에서 `gitleaks git . --log-opts=--all` (porchr·porchr-ui·porchr-nvim은 2026-11-10 이력 전체 0건). 아는 오탐(녹화의 `api_message_id` 등)은 저장소마다 `.gitleaks.toml`에서 뺀다. 녹화에는 claude.ai 커넥터·스킬 이름 목록(`init`)이 남는다: 값이 아니라 이름이다
 - private인 동안 workflow는 secret `PORCHR_CHECKOUT_TOKEN`(네 저장소 읽기)이 있어야 옆 저장소를 받는다. public 뒤에는 필요 없다. private 저장소의 macOS 러너는 분 값이 비싸다 (GitHub 문서, macOS $0.062/분). public 저장소는 세지 않는다
 - 업그레이드 때 도는 코어의 바이너리는 바꾸지 않는다: 설치 스크립트는 새 파일을 옆에 쓰고 이름을 바꾼다. 코어가 띄우는 `porchr mcp`는 코어가 뜰 때의 경로(링크를 풀지 않은 `current_exe`)라 brew가 옛 판 폴더를 지워도 깨지지 않는다 (2026-11-07 확인). 대신 그 경로에는 이제 새 바이너리가 있어서, 프로토콜을 바꾼 판으로 올린 뒤 옛 코어가 새로 띄운 claude에서는 porchr MCP 서버가 뜨지 않거나 도구가 안 될 수 있다 (옛 코어가 넘기는 인자를 새 판이 모르면: 맥락 보드를 지운 판은 `--no-board`. `porchr stop` 뒤 새 코어부터 된다. 판 차이 알림이 그것을 권한다)

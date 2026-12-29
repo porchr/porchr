@@ -17,7 +17,7 @@ labels: bug
 **Versions · 판**
 - `porchr --version`:
 - `porchr-ui --version`:
-- The agent and its version (`claude --version`, `grok --version` or `agy --version`):
+- The agent and its version (`claude --version`, `grok --version`, `agy --version` or `codex --version`):
 - macOS / Linux version · OS 판:
 - Terminal (Ghostty, iTerm2, …) · 터미널:
 - tmux (`tmux -V`, or none · 없으면 없음):

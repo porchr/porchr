@@ -13,7 +13,7 @@ SANDBOX="$TMP/sandbox"; mkdir -p "$SANDBOX" "$TMP/home/.claude" "$TMP/home/.grok
 export PORCHR_SOCKET="$TMP/core.sock" PORCHR_STATE_DIR="$TMP/state" PORCHR_DATA_DIR="$TMP/data" PORCHR_CONFIG="$TMP/config.toml"
 export HOME="$TMP/home" CLAUDE_CONFIG_DIR="$TMP/home/.claude"
 export PORCHR_CLAUDE_BIN="$ROOT/tests/fake_claude.py" PORCHR_FAKE_FIXTURE="$ROOT/fixtures/claude/multiturn.jsonl"
-export PORCHR_GROK_BIN="$ROOT/tests/fake_grok.py" FAKE_GROK_DIR="$TMP/grok" PORCHR_ANTIGRAVITY_BIN=/no-such-dir/agy
+export PORCHR_GROK_BIN="$ROOT/tests/fake_grok.py" FAKE_GROK_DIR="$TMP/grok" PORCHR_ANTIGRAVITY_BIN=/no-such-dir/agy PORCHR_CODEX_BIN=/no-such-dir/codex
 unset GROK_HOME GROK_AUTO_PERMISSION_MODE PORCHR_TEST_ACP_BIN
 export XAI_API_KEY=fake-key GROK_SESSION_ID=outer CLAUDECODE=1 HERDR_PANE_ID=fake ORCA_PANE_KEY=fake TMUX=/tmp/fake,1,0 TMUX_PANE=%9
 mkdir -p "$FAKE_GROK_DIR"
@@ -29,7 +29,8 @@ cleanup() { "$BIN" stop >/dev/null 2>&1 || true; test_tmp_done "$TMP" "${E2E_PAS
 trap cleanup EXIT
 
 new() { "$BIN" new --cwd "$SANDBOX" --agent grok "$@"; }
-ask() { "$BIN" prompt "$1" "$2" --wait; }
+# 되비춘 질문 줄은 뺀다: 답을 찾는 grep이 질문에 걸린다
+ask() { "$BIN" prompt "$1" "$2" --wait | sed '/^> /d'; }
 see() {
   "$BIN" events "$1" > "$TMP/see.jsonl"
   python3 -I - "$TMP/see.jsonl" "$2" <<'PY'

@@ -156,7 +156,19 @@ uninstall() {
 }
 
 # ---------------------------------------------------------------- 받기 (바이너리)
-fetch() { curl -fsSL --retry 3 --proto '=https,file' -o "$2" "$1" || die "$(m "받지 못했다" "Couldn't download"): $1"; }
+# curl의 --retry는 쓰지 않는다: macOS 27.3의 curl(8.14.1)은 그것을 주면 받지 못했거나 도중에 끊겼어도 0으로 끝난다.
+# 다시 받는 때는 --retry와 같다: 이름을 찾지 못함(5·6), 시간 초과(28), 서버가 잠깐 안 됨(408·429·500·502·503·504)
+fetch() { # 주소 파일
+  tries=0
+  while :; do
+    code=0; http=$(curl -fsSL --proto '=https,file' -w '%{http_code}' -o "$2" "$1") || code=$?
+    [ "$code" != 0 ] || return 0
+    case "$code:$http" in
+      5:*|6:*|28:*|22:408|22:429|22:500|22:502|22:503|22:504) [ "$tries" -ge 3 ] || { sleep $((1 << tries)); tries=$((tries + 1)); continue; } ;;
+    esac
+    die "$(m "받지 못했다" "Couldn't download"): $1"
+  done
+}
 sha256() { if has shasum; then shasum -a 256 "$1" | cut -d' ' -f1; else sha256sum "$1" | cut -d' ' -f1; fi; }
 verify() { # 파일 이름 (SHA256SUMS에 있는 것)
   want=$(awk -v f="$1" '$2 == f || $2 == "*" f { print $1; exit }' "$TMP/SHA256SUMS")

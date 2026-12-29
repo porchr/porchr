@@ -23,8 +23,8 @@
 
 | 에이전트 | 다시 로그인하기 | 시험한 판 |
 |---|---|---|
-| [Claude Code](https://code.claude.com/docs) (`claude`), 기본 | `porchr login` | 2.1.355 |
-| [Grok](https://x.ai/cli) (`grok`) | `porchr login --agent grok` | 1.0.116 |
+| [Claude Code](https://code.claude.com/docs) (`claude`), 기본 | `porchr login` | 2.1.358 |
+| [Grok](https://x.ai/cli) (`grok`) | `porchr login --agent grok` | 1.0.122 |
 | [Antigravity CLI](https://antigravity.google/docs/cli/) (`agy`) | `porchr login --agent antigravity` | 1.6.4 |
 
 권한 모드와 porchr가 할 수 있는 일은 에이전트마다 다르다: 안내서의 [Grok](docs/guide.ko.md#grok)과 [Antigravity](docs/guide.ko.md#antigravity). 둘 다 porchr 0.2.0부터 된다.

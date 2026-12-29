@@ -73,6 +73,11 @@ pub trait AgentAdapter: Send + Sync {
         false
     }
 
+    /// porchr 밖에서 연 대화를 이어받을 수 있나 ([`Self::history_list`]·[`Self::history_find`]). 기본은 못 한다
+    fn can_adopt(&self) -> bool {
+        false
+    }
+
     /// 모든 권한 검사를 건너뛰는 모드 (Claude `bypassPermissions`): 처음 실행 창의 "bypass" 갈래. porchr의 "다음 권한 모드"는 이것을
     /// 건너뛴다 (세션에 정한 모드가 이것이면 남긴다). 없으면 건너뛸 모드가 없다
     fn bypass_permission_mode(&self) -> Option<String> {

@@ -599,6 +599,9 @@ pub(crate) mod tests {
         fn can_fork(&self) -> bool {
             true
         }
+        fn can_adopt(&self) -> bool {
+            true
+        }
         fn name(&self) -> &'static str {
             "claude"
         }

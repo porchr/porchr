@@ -208,7 +208,12 @@ grep -q "antigravity 확인: 로그인 false" "$TMP/state/logs/core.log" || fail
 got 'assert r("login") == [{"argv": ["login", "--no-browser"], "keys": ["AGY_CLI_THEME"]}], r("login")' || fail "넘긴 것"
 ask "$S" "say 둘" | grep -c "둘" > /dev/null || fail "로그인한 뒤 같은 세션"
 grep -rq "someone@example.com" "$TMP/state" && fail "계정을 남겼다"
-pass "확인과 로그인"
+# 터미널에서 연 대화는 이어받지 못한다: id와 폴더를 주면 된다고 하지 않는다
+for what in "agent-sessions --agent antigravity" "new --agent antigravity --agent-session 01a2ba50-ddc6-7650-868c-c7759a7dd7c3 --cwd $SANDBOX"; do
+  "$BIN" $what > "$TMP/adopt.txt" 2>&1 && fail "이어받기는 거절한다: $what"
+  grep -q "Antigravity의 대화는 이어받지 못한다" "$TMP/adopt.txt" || fail "이어받지 못하는 까닭: $(cat "$TMP/adopt.txt")"
+done
+pass "확인과 로그인, 이어받기는 거절"
 
 # ── 설정과 처음 실행 답
 "$BIN" stop > /dev/null

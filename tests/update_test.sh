@@ -53,9 +53,12 @@ release "$TMP/old" "$V"; release "$TMP/new" "$NEW"
 # GitHub 주소를 임시 폴더로 돌리는 curl: 받은 주소를 적는다. LATEST_DIR이 최신 릴리스다
 cat > "$TMP/fakebin/curl" <<SH
 #!/bin/bash
-# macOS 27.3의 curl(8.14.1)처럼: --retry를 주면 받지 못해도 0으로 끝난다
-for a in "\$@"; do [ "\$a" != --retry ] || exit 0; done
-# BUSY=<수>: 처음 <수>번은 503. CUT=1: install.sh를 반만 주고 끊긴다
+# macOS 27.3의 curl(8.14.1)처럼: --retry를 0이 아닌 값으로 주면 받지 못해도 0으로 끝난다
+p=; for a in "\$@"; do [ "\$p" != --retry ] || [ "\$a" = 0 ] || exit 0; p="\$a"; done
+# BUSY=<수>: 처음 <수>번은 503. SLOW=<수>: 처음 <수>번은 글자 가운데서 시간 초과. CUT=1: install.sh를 반만 주고 끊긴다
+if [ -n "\${SLOW:-}" ] && [ "\$(cat "$TMP/busy" 2>/dev/null || echo 0)" -lt "\$SLOW" ]; then
+  echo \$((\$(cat "$TMP/busy" 2>/dev/null || echo 0) + 1)) > "$TMP/busy"; printf '\352\260\200\353\n200'; exit 28
+fi
 if [ -n "\${BUSY:-}" ] && [ "\$(cat "$TMP/busy" 2>/dev/null || echo 0)" -lt "\$BUSY" ]; then
   echo \$((\$(cat "$TMP/busy" 2>/dev/null || echo 0) + 1)) > "$TMP/busy"; printf '\n503'; exit 22
 fi
@@ -129,16 +132,17 @@ out_has "could not download https://github.com/porchr/porchr/releases/latest/dow
 pass "--check는 릴리스 목록 하나만 받고 아무것도 바꾸지 않는다, 이미 최신·더 새 판·받지 못함, 다른 명령은 확인하지 않는다"
 
 # --- 설치 스크립트를 받지 못하거나 도중에 끊기면: 성공이라고 하지 않고 아무것도 바꾸지 않는다. 잠깐의 실패는 다시 받는다 ---
-mv "$TMP/new/install.sh" "$TMP/install-kept.sh"
+mv "$TMP/new/install.sh" "$TMP/install-kept.sh"; echo "retry = 1" > "$H/.curlrc" # 사용자의 curl 설정이 --retry를 켜 두었어도
 "$BIN/porchr" update < /dev/null > "$TMP/out" 2>&1 && fail "설치 스크립트를 받지 못했는데 성공이라고 한다"
 out_has "could not download https://github.com/porchr/porchr/releases/download/v$NEW/install.sh" || fail "받지 못한 설치 스크립트"
-mv "$TMP/install-kept.sh" "$TMP/new/install.sh"
+mv "$TMP/install-kept.sh" "$TMP/new/install.sh"; rm "$H/.curlrc"
 CUT=1 "$BIN/porchr" update < /dev/null > "$TMP/out" 2>&1 && fail "설치 스크립트가 끊겼는데 성공이라고 한다"
 out_has "could not download https://github.com/porchr/porchr/releases/download/v$NEW/install.sh" || fail "끊긴 설치 스크립트"
 [ "$(tree_sum)" = "$B1" ] || fail "받지 못하면 아무것도 바꾸지 않는다"
 rm -f "$TMP/busy"; BUSY=2 "$BIN/porchr" update --check > "$TMP/out" 2>&1 && out_has "latest release: porchr $NEW" || fail "잠깐 503이면 다시 받는다"
 [ "$(cat "$TMP/busy")" = 2 ] || fail "503이 두 번 났어야 한다"
-pass "설치 스크립트를 받지 못했거나 끊겼으면 실패로 끝나고 그대로, 잠깐의 503은 다시 받는다"
+rm -f "$TMP/busy"; SLOW=1 "$BIN/porchr" update --check > "$TMP/out" 2>&1 && out_has "latest release: porchr $NEW" || fail "글자 가운데서 시간이 넘었어도 다시 받는다"
+pass "설치 스크립트를 받지 못했거나 끊겼으면 실패로 끝나고 그대로, 잠깐의 503과 시간 초과는 다시 받는다, ~/.curlrc의 retry"
 
 # --- 설치 스크립트로 깐 것: 도는 턴이 있으면 (터미널이어도) 묻지 않고 코어를 그대로 ---
 install_old

@@ -156,12 +156,12 @@ uninstall() {
 }
 
 # ---------------------------------------------------------------- 받기 (바이너리)
-# curl의 --retry는 쓰지 않는다: macOS 27.3의 curl(8.14.1)은 그것을 주면 받지 못했거나 도중에 끊겼어도 0으로 끝난다.
+# curl의 --retry는 쓰지 않는다: macOS 27.3의 curl(8.14.1)은 그것을 주면 받지 못했거나 도중에 끊겼어도 0으로 끝난다 (~/.curlrc의 것도 0으로 끈다).
 # 다시 받는 때는 --retry와 같다: 이름을 찾지 못함(5·6), 시간 초과(28), 서버가 잠깐 안 됨(408·429·500·502·503·504)
 fetch() { # 주소 파일
   tries=0
   while :; do
-    code=0; http=$(curl -fsSL --proto '=https,file' -w '%{http_code}' -o "$2" "$1") || code=$?
+    code=0; http=$(curl -fsSL --retry 0 --proto '=https,file' -w '%{http_code}' -o "$2" "$1") || code=$?
     [ "$code" != 0 ] || return 0
     case "$code:$http" in
       5:*|6:*|28:*|22:408|22:429|22:500|22:502|22:503|22:504) [ "$tries" -ge 3 ] || { sleep $((1 << tries)); tries=$((tries + 1)); continue; } ;;

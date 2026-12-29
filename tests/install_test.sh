@@ -299,19 +299,20 @@ out_has "Checksum mismatch" || fail "체크섬 안내"
 [ ! -e "$BIN/porchr" ] || fail "깨졌으면 하나도 깔지 않는다"
 pass "체크섬이 맞지 않으면 아무것도 깔지 않는다"
 
-# --- 받기: 없거나 끊긴 파일이면 까닭을 알리고 멈춘다, 잠깐의 503은 다시 받는다. curl 흉내는 macOS 27.3의 것(8.14.1)처럼 --retry를 주면
-#     받지 못해도 0으로 끝난다
+# --- 받기: 없거나 끊긴 파일이면 까닭을 알리고 멈춘다, 잠깐의 503은 다시 받는다. curl 흉내는 macOS 27.3의 것(8.14.1)처럼 --retry를
+#     0이 아닌 값으로 주면 받지 못해도 0으로 끝난다
 cat > "$TMP/fakebin/curl" <<SH
 #!/bin/bash
-for a in "\$@"; do [ "\$a" != --retry ] || exit 0; [ "\${p:-}" != -o ] || o="\$a"; p="\$a"; done
+for a in "\$@"; do [ "\${p:-}" != --retry ] || [ "\$a" = 0 ] || exit 0; [ "\${p:-}" != -o ] || o="\$a"; p="\$a"; done
 n="\$(cat "$TMP/busy" 2>/dev/null || echo 0)"
 if [ "\$n" -lt "\${BUSY:-0}" ]; then echo \$((n + 1)) > "$TMP/busy"; printf 503; exit 22; fi
 case "\${CUT:-}:\$*" in 1:*/release.toml*) head -c 60 "$DIST/release.toml" > "\$o"; printf 200; exit 18 ;; esac
 exec /usr/bin/curl "\$@"
 SH
-chmod +x "$TMP/fakebin/curl"
+chmod +x "$TMP/fakebin/curl"; echo "retry = 1" > "$H/.curlrc" # 사용자의 curl 설정이 --retry를 켜 두었어도
 PATH="$TMP/fakebin:$BASE_PATH" PORCHR_RELEASE_URL="file://$TMP/없는곳" sh "$DIST/install.sh" > "$TMP/out" 2>&1 && fail "받지 못하면 멈춰야 한다"
 out_has "Couldn't download: file://$TMP/없는곳/release.toml" || fail "받지 못한 주소"
+rm "$H/.curlrc"
 CUT=1 PATH="$TMP/fakebin:$BASE_PATH" run && fail "끊기면 멈춰야 한다"
 out_has "Couldn't download: file://$DIST/release.toml" || fail "끊긴 파일"
 [ ! -e "$BIN/porchr" ] || fail "받지 못했으면 하나도 깔지 않는다"

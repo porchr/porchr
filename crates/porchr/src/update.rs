@@ -189,23 +189,25 @@ fn worth_retrying(exit: Option<i32>, http: &str) -> bool {
     }
 }
 
-/// curl의 `--retry`는 쓰지 않는다: macOS 27.3의 curl(8.14.1)은 그것을 주면 받지 못했거나 도중에 끊겼어도 0으로 끝난다
+/// curl의 `--retry`는 쓰지 않는다: macOS 27.3의 curl(8.14.1)은 그것을 주면 받지 못했거나 도중에 끊겼어도 0으로 끝난다 (`~/.curlrc`의 것도 0으로
+/// 끈다)
 async fn fetch(url: &str) -> Result<String> {
     let mut tries = 0;
     loop {
         let out = tokio::process::Command::new("curl")
-            .args(["-fsSL", "--connect-timeout", "15", "--max-time", "120", "--proto", "=https,file", "-w", r"\n%{http_code}", url])
+            .args(["-fsSL", "--retry", "0", "--connect-timeout", "15", "--max-time", "120", "--proto", "=https,file", "-w", r"\n%{http_code}", url])
             .stdin(Stdio::null())
             .stderr(Stdio::inherit())
             .output()
             .await
             .with_context(|| t!("cli.update.no_curl"))?;
-        let text = String::from_utf8(out.stdout).ok().with_context(|| t!("cli.update.fetch_failed", url = url))?;
-        let (body, http) = text.rsplit_once('\n').unwrap_or((&text, ""));
+        // 마지막 줄은 HTTP 상태 코드다. 끊긴 본문은 글자 가운데서 잘렸을 수 있다: 글인지는 다 받은 것만 본다
+        let at = out.stdout.iter().rposition(|b| *b == b'\n').unwrap_or(out.stdout.len());
+        let (body, http) = out.stdout.split_at(at);
         if out.status.success() {
-            return Ok(body.to_string());
+            return String::from_utf8(body.to_vec()).ok().with_context(|| t!("cli.update.fetch_failed", url = url));
         }
-        if tries == 3 || !worth_retrying(out.status.code(), http) {
+        if tries == 3 || !worth_retrying(out.status.code(), String::from_utf8_lossy(http).trim()) {
             bail!("{}", t!("cli.update.fetch_failed", url = url));
         }
         tokio::time::sleep(Duration::from_secs(1 << tries)).await;

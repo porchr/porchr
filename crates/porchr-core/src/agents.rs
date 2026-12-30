@@ -1,4 +1,4 @@
-//! 에이전트 CLI의 상태: 찾음·판·로그인 (`agents.get`, 알림 `agents.changed`).
+//! 에이전트 CLI의 상태: 찾음·판·로그인·고를 수 있는 모델 (`agents.get`, 알림 `agents.changed`).
 //!
 //! 코어가 에이전트마다 하나 갖고, 바뀌면 모든 연결에 알린다 (UI가 붙을 때 `agents.get`으로 받고, 바뀌면 알림으로). 채우는 곳:
 //! - 코어가 뜰 때 뒤에서 하는 확인과 `agents.check` (`hub/agent_check.rs`: 판, 로그인, 세션 없이 모델 목록 받기)
@@ -27,6 +27,7 @@ pub fn status_of(a: &dyn crate::adapter::AgentAdapter) -> AgentStatus {
         login_checked: false,
         display_name: Some(a.display_name().into()),
         permission_modes: a.shown_permission_modes(),
+        models: vec![],
     }
 }
 
@@ -38,9 +39,10 @@ pub struct AgentStatuses {
 }
 
 impl AgentStatuses {
-    /// `agents`: 코어가 띄울 수 있는 것 ([`status_of`]). 로그인은 모델 목록 기억의 지난 값, 나머지는 모른다
+    /// `agents`: 코어가 띄울 수 있는 것 ([`status_of`]). 로그인과 모델 목록은 기억의 지난 값, 나머지는 모른다
     pub fn new(agents: Vec<AgentStatus>, models: Arc<ModelCache>, changes: broadcast::Sender<SessionChange>) -> Self {
-        let map = agents.into_iter().map(|s| (s.agent.clone(), AgentStatus { login: models.login(&s.agent), ..s })).collect();
+        let known = |s: AgentStatus| AgentStatus { login: models.login(&s.agent), models: models.get(&s.agent).unwrap_or_default(), ..s };
+        let map = agents.into_iter().map(|s| (s.agent.clone(), known(s))).collect();
         Self { map: Mutex::new(map), models, changes }
     }
 
@@ -113,6 +115,7 @@ impl AgentStatuses {
         }
         let changed = self.models.put(agent, models);
         self.update(agent, |s| {
+            s.models = self.models.get(agent).unwrap_or_default();
             s.login = Some(true);
             s.login_checked = true;
         });
@@ -123,6 +126,7 @@ impl AgentStatuses {
     pub fn fetched(&self, agent: &str, models: &[AgentModel], version: Option<&str>) -> bool {
         let changed = self.models.put_fetched(agent, models, version);
         self.update(agent, |s| {
+            s.models = self.models.get(agent).unwrap_or_default();
             s.found = Some(true);
             s.login = Some(true);
             s.login_checked = true;
@@ -145,6 +149,7 @@ mod tests {
             login_checked: false,
             display_name: None,
             permission_modes: vec![],
+            models: vec![],
         };
         vec![one("claude", "claude"), one("aaa", "/bin/aaa")]
     }
@@ -172,7 +177,7 @@ mod tests {
         let a = AgentStatuses::new(two(), models, tx);
         let all = a.get().agents;
         assert_eq!(all.iter().map(|s| s.agent.as_str()).collect::<Vec<_>>(), ["aaa", "claude"]);
-        assert_eq!(all[1], AgentStatus { agent: "claude".into(), command: "claude".into(), found: None, version: None, login: Some(false), login_checked: false, display_name: None, permission_modes: vec![] }, "로그인은 지난 값 (이 코어에서 본 것이 아니다)");
+        assert_eq!(all[1], AgentStatus { agent: "claude".into(), command: "claude".into(), found: None, version: None, login: Some(false), login_checked: false, display_name: None, permission_modes: vec![], models: vec![] }, "로그인은 지난 값 (이 코어에서 본 것이 아니다)");
         a.ran_version("claude", Some("2.1.335".into()));
         a.ran_version("claude", Some("2.1.335".into()));
         a.not_found("nope");
@@ -198,6 +203,24 @@ mod tests {
         assert_eq!(a.one("claude").unwrap().login, Some(true));
         let logins: Vec<Option<bool>> = sent(&mut rx).iter().map(|s| s.login).collect();
         assert_eq!(logins, [Some(true), Some(false), Some(true)]);
+    }
+
+    /// 고를 수 있는 모델은 상태에 같이 간다: 코어가 뜰 때는 기억한 목록, 바뀌면 알린다. 로그인하지 않은 CLI의 줄어든 목록·빈 목록은 바꾸지 않는다
+    #[test]
+    fn the_status_carries_the_remembered_models() {
+        let models = Arc::new(ModelCache::memory());
+        models.put("claude", &[model("opus")]);
+        let (tx, mut rx) = broadcast::channel(16);
+        let a = AgentStatuses::new(two(), models, tx);
+        let names = |a: &AgentStatuses, agent: &str| a.one(agent).unwrap().models.into_iter().map(|m| m.value).collect::<Vec<_>>();
+        assert_eq!((names(&a, "claude"), names(&a, "aaa")), (vec!["opus".to_string()], vec![]), "뜰 때는 기억한 목록");
+        a.fetched("aaa", &[model("x"), model("y")], None);
+        a.fetched("aaa", &[], None);
+        a.session_models("claude", &[model("opus"), model("sonnet")], None);
+        a.session_models("claude", &[model("default")], Some(false));
+        assert_eq!((names(&a, "claude"), names(&a, "aaa")), (vec!["opus".to_string(), "sonnet".into()], vec!["x".into(), "y".into()]));
+        let sent: Vec<(String, usize)> = sent(&mut rx).into_iter().map(|s| (s.agent, s.models.len())).collect();
+        assert_eq!(sent, [("aaa".into(), 2), ("claude".into(), 2), ("claude".into(), 2)], "목록이나 로그인이 바뀔 때만 알린다");
     }
 
     #[test]

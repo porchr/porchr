@@ -3,7 +3,7 @@
 //! 이름은 메서드 `영역.동작`, 필드는 camelCase다.
 
 use crate::acp::{ElicitationAction, ElicitationValue};
-use crate::session::Decision;
+use crate::session::{AgentModel, Decision};
 use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1171,6 +1171,10 @@ pub struct AgentStatus {
     /// 화면에서 고르는 권한 모드, 그 CLI의 차례대로 (Claude: 터미널의 Shift+Tab 차례). 옛 코어는 주지 않는다
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permission_modes: Vec<String>,
+    /// 고를 수 있는 모델: 그 CLI가 마지막으로 알린 목록, 그 CLI의 차례대로 (그 에이전트의 세션이 없어도). 아직 받은 적이 없거나 옛 코어면
+    /// 주지 않는다. 로그인하지 않은 CLI가 알린 줄어든 목록은 넣지 않는다
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<AgentModel>,
 }
 
 /// `pinned.get`의 결과, `pinned.changed` 알림

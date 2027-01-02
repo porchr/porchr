@@ -48,6 +48,21 @@ pub struct AutoState {
     /// 잇달아 이어 간 수. 사용자가 글을 보내면 0
     sent: u32,
     waiting: Option<Wait>,
+    /// 한도로 끝난 턴의 끝을 남기는 중이고 기다리기를 걸 것으로 보인다: 그 턴의 끝을 보고할 부모 ([`Hub::auto_continue_announce`]).
+    /// 턴 끝을 본 `session.wait`가 기다리기를 걸기 전에 답해도 이어진다는 것을 알게. 기다리기를 정하면 지운다
+    deciding: Option<String>,
+}
+
+impl AutoState {
+    /// 한도가 풀리면 이어 가고 그 끝을 보고할 부모 (기다리는 중이거나 곧 기다린다)
+    pub(crate) fn reports_to(&self) -> Option<String> {
+        self.waiting.as_ref().and_then(|w| w.report_to.clone()).or_else(|| self.deciding.clone())
+    }
+
+    /// 한도 뒤 이어 간 적이 있고 그 뒤로 사용자의 글이나 한도가 아닌 턴 끝이 없었다: 도는 턴은 이어 간 턴이다
+    pub(crate) fn continued(&self) -> bool {
+        self.sent > 0
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -103,6 +118,15 @@ pub(crate) fn pause_waiting(auto: &std::sync::Mutex<AutoState>) {
     }
 }
 
+/// 버리면 [`AutoState::deciding`]을 지운다: 기다리기를 걸었거나 걸지 않기로 했다
+struct Decided<'a>(&'a std::sync::Mutex<AutoState>);
+
+impl Drop for Decided<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().deciding = None;
+    }
+}
+
 /// 멈춰 둔 기다리기를 그 턴 끝에 어떻게 했나
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum AgentTurnEnd {
@@ -115,9 +139,26 @@ pub(crate) enum AgentTurnEnd {
 }
 
 impl Hub {
+    /// 한도로 끝난 턴을 이어 가게 켜 두었나: 설정 > 그 CLI 자기 설정 > 켬
+    fn auto_continue_on(&self, s: &Session, hit: &UsageLimitHit) -> bool {
+        self.config().map(|c| c.agent(&s.agent).auto_continue_at_usage_limit).unwrap_or(None).or(hit.cli_setting).unwrap_or(true)
+    }
+
+    /// 한도로 끝난 턴의 끝을 남기기 전에: 그 턴을 이어 갈 것으로 보이면 그 끝을 보고할 부모를 적어 둔다 ([`AutoState::deciding`]).
+    /// [`Self::auto_continue_after_turn`]이 정하며 지운다
+    pub(crate) fn auto_continue_announce(&self, s: &Arc<Session>, hit: &UsageLimitHit, parent: &str) {
+        let on = self.auto_continue_on(s, hit) && !self.flow_handed_off(s) && s.info().queued_messages == 0;
+        let near = hit.resets_at.saturating_mul(1000) <= now_ms() + TOO_FAR_MS;
+        let mut st = s.auto.lock().unwrap();
+        if on && near && st.sent < MAX_ATTEMPTS {
+            st.deciding = Some(parent.to_string());
+        }
+    }
+
     /// 턴 끝 뒤 (우편함 글을 전한 뒤): 그 턴이 사용량 한도로 끝났으면 기다리기를 시작한다 ([`crate::route::ProcessSink`]가 부른다).
     /// `report_to`: 그 턴의 끝 보고를 받은 부모 (이어 간 턴이 끝나면 다시 보고한다). `opener`: 그 턴을 연 것 (이어 간 턴도 그것으로 연다)
     pub(crate) fn auto_continue_after_turn(self: &Arc<Self>, s: &Arc<Session>, hit: UsageLimitHit, report_to: Option<String>, opener: (TurnOpener, Option<String>)) {
+        let _decided = Decided(&s.auto);
         // 새 기다리기를 걸지 않을 때도 에이전트가 스스로 연 턴 동안 멈춰 둔 앞 기다리기는 닫는다 (남으면 깨울 스레드 없이 남거나 뒤에 이어 간다)
         let drop_old = |reason: AutoContinueStop| {
             if let Some(ev) = take_waiting(&s.auto, reason) {
@@ -128,8 +169,7 @@ impl Hub {
             s.auto.lock().unwrap().waiting = None;
             return;
         }
-        let setting = self.config().map(|c| c.agent(&s.agent).auto_continue_at_usage_limit).unwrap_or(None);
-        if !setting.or(hit.cli_setting).unwrap_or(true) {
+        if !self.auto_continue_on(s, &hit) {
             drop_old(AutoContinueStop::AgentStarted);
             return;
         }
@@ -283,43 +323,51 @@ impl Hub {
         }
     }
 
-    /// 기다리기가 끝났다: 아직 그 기다리기이고 쉬고 있으면 이어 간다
+    /// 기다리기가 끝났다: 아직 그 기다리기이고 쉬고 있으면 이어 간다. 이어 가지 못하면 그 일을 맡긴 부모에게 그렇다고 알린다 (한도 보고에
+    /// porchr가 이어 간다고 적었다: 오지 않을 보고를 기다리지 않게)
     fn auto_continue_fire(&self, s: &Arc<Session>, id: u64) {
+        if let Some(parent) = self.auto_continue_now(s, id).and_then(|p| self.report_not_continued(s, &p)) {
+            self.deliver_logged(&parent);
+        }
+    }
+
+    /// [`Self::auto_continue_fire`]의 일. 이어 가지 못했으면 그 턴의 끝을 보고할 부모
+    fn auto_continue_now(&self, s: &Arc<Session>, id: u64) -> Option<String> {
         let gone = |hub: &Self| hub.stopping.load(Ordering::SeqCst) || !hub.listed(s) || s.closing.load(Ordering::SeqCst);
         if gone(self) {
-            return;
+            return None;
         }
         let _one = s.prompt_lock.lock().unwrap();
         // `auto`를 쥐기 전에 본다 (`auto`를 쥔 채 다른 잠금을 잡지 않는다)
         let handed_off = self.flow_handed_off(s);
         let w = {
             let mut st = s.auto.lock().unwrap();
-            let Some(cur) = st.waiting.as_mut().filter(|w| w.id == id) else { return };
+            let Some(cur) = st.waiting.as_mut().filter(|w| w.id == id) else { return None };
             // 에이전트가 스스로 연 턴 동안 멈춰 뒀다: 그 턴 끝까지 미룬다 (턴이 끝나 쉼이 됐어도 턴 끝이 아직 정하지 않았으면, porchr#45)
             if cur.paused {
                 cur.due = true;
-                return;
+                return None;
             }
             st.waiting.take().unwrap()
         };
         // 기다리는 동안 사용자가 이 단계를 넘겼다: 다음 단계가 일을 잇는다
         if handed_off {
             s.emit(stopped(&w, AutoContinueStop::HandedOff));
-            return;
+            return None;
         }
         // 잠금을 잡는 사이에 지웠거나 닫았을 수 있다 (지우기·닫기는 기다리기가 아직 있을 때만 그만둠을 남긴다)
         if gone(self) {
-            return;
+            return None;
         }
         if now_ms() > w.continue_at + SLEPT_MS {
             s.emit(stopped(&w, AutoContinueStop::Slept));
-            return;
+            return w.report_to;
         }
         if s.state().in_turn() {
             // 아직 턴 안이다 (사용자·우편함 글은 기다리기를 그만두게 했고, 에이전트가 스스로 연 턴은 위에서 미뤘다): 위 잠금 사이에 에이전트가
             // 턴을 열었거나, 턴 끝의 spec 보내기·되감기가 쉼을 미루고 있다
             s.emit(stopped(&w, AutoContinueStop::AgentStarted));
-            return;
+            return None;
         }
         if let Err(e) = self.ensure_sendable(s) {
             s.emit(stopped(&w, AutoContinueStop::Failed));
@@ -327,12 +375,12 @@ impl Hub {
             if !super::launch_blocked(e.code) {
                 s.emit(EventBody::error(t!("auto.failed", error = e.record_text()).into_owned()));
             }
-            return;
+            return w.report_to;
         }
         if gone(self) {
             // 띄우는 사이에 지웠다: 띄운 것을 닫는다 (우편함 전하기와 같다)
             s.with_process(|p| p.close_input());
-            return;
+            return None;
         }
         s.auto.lock().unwrap().sent = w.attempt;
         plog!("{}", t!("auto.continued", id = s.id, n = w.attempt));
@@ -341,6 +389,7 @@ impl Hub {
             s.emit(stopped(&w, AutoContinueStop::Failed));
             s.emit(EventBody::error(t!("auto.failed", error = e.record_text()).into_owned()));
         }
+        None
     }
 }
 

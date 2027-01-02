@@ -118,6 +118,10 @@ pub struct Session {
     /// 이번 턴을 연 부모(이 sub를 띄운 세션)의 글이 있었다: 턴이 끝나면 마지막 글을 그 세션 우편함에 넣는다.
     /// 코어가 다시 뜰 때 그런 턴이 도중에 끊겼으면 여기에 남겨 코어가 `core_restarted`로 보고한다
     report_to: Mutex<Option<String>>,
+    /// 이 세션이 하는 일을 맡긴 부모: 그 부모의 글로 턴을 열 때 둔다. 에이전트가 그 뒤 스스로 연 턴(백그라운드 작업이 끝났을 때 등)은 그 일을 잇는
+    /// 것이라 그 끝도 이 부모에게 보고한다 (porchr#106). 사용자가 글을 보내면 비운다: 사용자의 대화가 부모의 턴을 열지 않게. 다른 세션이 보낸
+    /// 글은 그대로 둔다 (남은 작업은 여전히 부모가 맡긴 것이다). 프로세스가 끝나면 비운다 (백그라운드 작업도 같이 끝났다)
+    working_for: Mutex<Option<String>>,
     /// 이번 턴을 멈추라고 했다 (`session.cancel`): 거절하며 쓴 말을 보내지 않는다. 새 턴을 열면 지운다
     stopped: std::sync::atomic::AtomicBool,
     /// 사용자가 프로세스를 닫았다 (`session.close`): 그 프로세스가 끝날 때까지 우편함 글을 전하지 않고, 끝나도 다시 띄우지 않는다
@@ -308,7 +312,13 @@ struct Inner {
     /// 지금 턴 또는 이 코어에서 마지막으로 열린 턴: 누가 열었나, 끝났으면 어떻게 (`SessionInfo.turn`). 상태와 같은 잠금에 둔다: 턴이 끝나
     /// 쉼을 알리는 목록에 그 턴의 끝이 들게
     turn: Option<porchr_proto::TurnInfo>,
+    /// 쉬는 동안 마지막 백그라운드 작업이 끝난 때. 턴을 열면 지운다 ([`Session::tasks_just_ended`])
+    tasks_ended: Option<std::time::Instant>,
 }
+
+/// 쉬는 세션의 마지막 백그라운드 작업이 끝난 뒤 이만큼은 에이전트가 스스로 턴을 열 수 있다고 본다: 작업 목록은 바로 비지만 턴은 첫 글이 올 때
+/// 열린다 (Claude Code에서 73번 재니 가운데 값 2.4초, 가장 긴 것 7.8초)
+const TASKS_ENDED_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// 에이전트가 알린 모델·effort (`effort`: 그 칸을 알리지 않았으면 None, effort가 없다고 알렸으면 Some(None))
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -405,6 +415,7 @@ impl Session {
                 model_differs: false,
                 effort_differs: false,
                 turn: None,
+                tasks_ended: None,
             }),
             reader,
             process: Mutex::new(None),
@@ -433,6 +444,7 @@ impl Session {
             last_result: Mutex::new(None),
             recent_results: Mutex::new(Default::default()),
             report_to: Mutex::new(None),
+            working_for: Mutex::new(None),
             stopped: Default::default(),
             closing: std::sync::atomic::AtomicBool::new(false),
             flow: Mutex::new(None),
@@ -1744,6 +1756,7 @@ impl Session {
     /// 사용자 글로 턴을 연다. 턴 번호와 그 글의 seq (남기지 못했으면 없다). 그림은 글 조각 뒤에 하나씩. `report_to`: 거절하며 쓴 말로 여는
     /// 턴이면 거절한 턴의 끝을 보고할 세션
     fn open_user_turn(&self, text: &str, images: &[porchr_proto::ResourceLink], report_to: Option<String>) -> (u64, Option<u64>) {
+        (*self.working_for.lock().unwrap()).clone_from(&report_to);
         self.reset_turn(report_to);
         self.set_turn_opener(TurnOpener::User, None);
         *self.turn_prompt.lock().unwrap() = Some(text.to_string());
@@ -1769,13 +1782,15 @@ impl Session {
     }
 
     /// 사용자가 보내지 않은 턴(에이전트가 스스로 시작한 턴. 백그라운드 작업이 끝났을 때 등)을 연다.
-    /// 상태를 running으로 두어서 사용자 글이 턴 중간에 끼어들지 않게 한다 (프로토타입 때 실제 claude로 본 것)
+    /// 상태를 running으로 두어서 사용자 글이 턴 중간에 끼어들지 않게 한다 (프로토타입 때 실제 claude로 본 것).
+    /// 부모가 맡긴 일을 잇는 턴이면 그 끝도 부모에게 보고한다 ([`Self::working_for`])
     fn begin_agent_turn(&self) {
         // 한도가 풀리길 기다리던 중이면 그 턴 끝까지 멈춰 둔다: 에이전트가 스스로 턴을 열었다. 그만둘지는 그 턴이 모델을 불렀나로 턴 끝에
         // 정한다 (porchr#45: 백그라운드 작업 알림만 받고 모델을 부르지 않은 턴은 일을 잇지 않았다)
         crate::hub::autocontinue::pause_waiting(&self.auto);
-        self.reset_turn(None);
-        self.set_turn_opener(TurnOpener::Agent, None);
+        let report_to = self.working_for();
+        self.reset_turn(report_to.clone());
+        self.set_turn_opener(TurnOpener::Agent, report_to);
         let next_seq = self.last_seq() + 1;
         self.mark_turn_start(Some(next_seq), false);
         plog!("{}", t!("session.agent_started_turn", id = self.id));
@@ -1785,6 +1800,7 @@ impl Session {
     /// 사용량 한도가 풀려 porchr가 이어 가는 턴을 연다: 사용자 글 대신 `auto_continue`(보낸 글 그대로)를 남기고 running으로.
     /// `opener`: 한도로 멈춘 턴을 연 것 (이어 간 턴은 그 턴을 연 것 그대로다: 사용자가 맡긴 일이면 그 끝을 사용자에게 알린다)
     pub fn begin_auto_turn(&self, ev: porchr_proto::AutoContinue, report_to: Option<String>, opener: (TurnOpener, Option<String>)) -> u64 {
+        self.note_working_for(&report_to);
         self.reset_turn(report_to);
         self.set_turn_opener(opener.0, opener.1);
         let first = self.emit(EventBody::AutoContinue(ev)).map(|e| e.seq);
@@ -1796,6 +1812,7 @@ impl Session {
     /// 우편함의 글로 턴을 연다: 글마다 `session_message`를 남기고 running으로 둔다.
     /// `report_to`: 이 턴이 끝나면 마지막 글을 보고할 세션 (이 sub를 띄운 세션의 글로 연 턴)
     pub fn begin_mail_turn(&self, letters: &[crate::inbox::Letter], report_to: Option<String>) -> u64 {
+        self.note_working_for(&report_to);
         self.reset_turn(report_to);
         // 흐름의 앞 단계 보고가 들면 흐름 넘기기, 아니면 다른 세션의 글. 보낸 세션은 첫 글의 것
         let flow = letters.iter().any(|l| l.kind == porchr_proto::SessionMessageKind::Handoff);
@@ -1827,6 +1844,7 @@ impl Session {
         self.clear_progress();
         *self.turn_prompt.lock().unwrap() = None;
         *self.report_to.lock().unwrap() = report_to;
+        self.inner.lock().unwrap().tasks_ended = None;
         self.stopped.store(false, Ordering::SeqCst);
         *self.rewind.lock().unwrap() = None;
         // 풀린 잡아 두기의 늦은 답은 이 턴 뒤에 오면 남기지 않는다
@@ -1979,6 +1997,24 @@ impl Session {
         self.report_to.lock().unwrap().clone()
     }
 
+    /// 이 세션이 하는 일을 맡긴 부모 (사용자가 그 뒤 글을 보냈으면 없다)
+    pub(crate) fn working_for(&self) -> Option<String> {
+        self.working_for.lock().unwrap().clone()
+    }
+
+    /// 부모의 글로 여는 턴이면 그 일을 맡긴 부모를 적는다. 아니면 앞의 것을 그대로 둔다
+    fn note_working_for(&self, report_to: &Option<String>) {
+        if report_to.is_some() {
+            self.working_for.lock().unwrap().clone_from(report_to);
+        }
+    }
+
+    /// 쉬는 세션의 마지막 백그라운드 작업이 막 끝났다: 곧 에이전트가 스스로 턴을 열 수 있다 ([`TASKS_ENDED_WINDOW`] 동안)
+    pub(crate) fn tasks_just_ended(&self) -> bool {
+        let g = self.inner.lock().unwrap();
+        g.state == SessionState::Idle && g.tasks_ended.is_some_and(|t| t.elapsed() < TASKS_ENDED_WINDOW)
+    }
+
     /// 이번 턴을 연 부모의 글이 있었으면 그 세션 (한 번만 준다)
     pub fn take_report_to(&self) -> Option<String> {
         self.report_to.lock().unwrap().take()
@@ -2064,10 +2100,11 @@ impl Session {
     }
 
     /// 기다리기가 끝난 세션인가: 턴 밖이고 우편함에 전할 글이 없다. 우편함 잠금으로 본다: 전하는 쪽이 글을 꺼내고 턴을 열 때까지
-    /// 그 잠금을 쥐어서, 그 사이(글은 없고 아직 턴 밖)를 끝난 것으로 보지 않는다
+    /// 그 잠금을 쥐어서, 그 사이(글은 없고 아직 턴 밖)를 끝난 것으로 보지 않는다. 백그라운드 작업이 남은 세션은 끝난 것이다(개발 서버처럼 끝나지
+    /// 않는 작업이면 영영 막힌다). 마지막 작업이 막 끝났으면 에이전트가 그 결과로 턴을 열 때까지 잠깐 더 기다린다
     pub fn settled(&self) -> bool {
         let ib = self.inbox.lock().unwrap();
-        !self.state().in_turn() && ib.queued() == 0
+        !self.state().in_turn() && ib.queued() == 0 && !self.tasks_just_ended()
     }
 
     /// 우편함에서 글을 꺼내 그 글로 턴을 연다 (꺼내기와 턴 열기를 우편함 잠금 안에서, [`Self::settled`]). 꺼낸 글이 없으면 None
@@ -2327,7 +2364,13 @@ impl Session {
                 }
             }
         };
-        let listed_changed = compactions_changed || background_task_count(g) != tasks_before;
+        let tasks_now = background_task_count(g);
+        if tasks_now > 0 {
+            g.tasks_ended = None;
+        } else if tasks_before > 0 && g.state == SessionState::Idle {
+            g.tasks_ended = Some(std::time::Instant::now());
+        }
+        let listed_changed = compactions_changed || tasks_now != tasks_before;
         Appended { ev, state_changed, mode_changed, tokens_changed, listed_changed, compactions_changed, listed: None }
     }
 
@@ -2813,6 +2856,7 @@ impl AgentSink for Session {
         self.process.lock().unwrap().take();
         // 프로세스와 같이 백그라운드 작업도 끝났다: 다시 띄운 프로세스가 알리기 전까지 옛 목록을 세지 않는다 (상태 바뀜이 목록에 알린다)
         self.drop_background_tasks();
+        *self.working_for.lock().unwrap() = None;
         self.set_record_mark(None);
         self.end_process_names();
         self.close_pending(&t!("session.closed_process_exited"));

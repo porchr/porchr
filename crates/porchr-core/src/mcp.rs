@@ -160,7 +160,7 @@ open, answer and steer. "
     });
     if g.sub {
         out.push_str(match g.reports {
-            true => "\n- When the main session that spawned this one starts a turn with a message, the last message of that turn goes back to it by itself, as is. End such a turn",
+            true => "\n- When the main session that spawned this one starts a turn with a message, the last message of that turn goes back to it by itself, as is, and so does that of a turn you open yourself to go on with that work, such as when a background task ends. End such a turn",
             false => "\n- When a message from another session starts a turn, end that turn",
         });
         out.push_str(
@@ -376,7 +376,7 @@ Subfolders are fine; the sessions in this folder share the canvases"
         let t = instructions(off, &flow, None);
         assert!(t.contains("only if you wait for it or read it") && !t.contains("comes to you"), "{t}");
         assert!(spawn(off).ends_with("Returns its session id. Get its result with session_wait."), "{}", spawn(off));
-        assert!(instructions(SUB, &flow, None).contains("goes back to it by itself, as is. End such a turn with a message that stands on its own"));
+        assert!(instructions(SUB, &flow, None).contains("goes back to it by itself, as is, and so does that of a turn you open yourself to go on with that work, such as when a background task ends. End such a turn with a message that stands on its own"));
         let t = instructions(GuideFor { reports: false, ..SUB }, &flow, None);
         assert!(t.contains("- When a message from another session starts a turn, end that turn with a message that stands on its own"), "{t}");
         assert!(!t.contains("goes back"), "{t}");
@@ -494,7 +494,7 @@ pub fn tool_defs(g: GuideFor, flow: &FlowGuide, agents: &[String]) -> Value {
     }));
     tools.push(json!({
         "name": "session_wait",
-        "description": "Wait until porchr sessions finish their turns (and have no queued messages), then return the last message of every turn that ended while waiting (a session may do several turns in a row), as is, with why each ended (normally, at a usage limit, stopped, or with an error). Read only.",
+        "description": "Wait until porchr sessions finish their turns (and have no queued messages), then return the last message of every turn that ended while waiting (a session may do several turns in a row), as is, with why each ended (normally, at a usage limit, stopped, or with an error). Background tasks a session left running do not keep this waiting: the result says how many are left. Read only.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -966,6 +966,9 @@ fn list_text(list: &[SessionInfo], me: &str) -> String {
         if i.queued_messages > 0 {
             extra.push(format!("{} queued", i.queued_messages));
         }
+        if i.background_task_count > 0 {
+            extra.push(crate::inbox::tasks_text(i.background_task_count));
+        }
         if i.waiting() > 0 {
             extra.push(format!("{} waiting for the user", i.waiting()));
         }
@@ -1022,7 +1025,13 @@ fn result_text(x: &SessionResult) -> String {
     if x.waiting > 0 {
         now.push(format!("waiting for the user's answer ({})", x.waiting));
     }
-    let now = if now.is_empty() { String::new() } else { format!(" Now: {}.", now.join(", ")) };
+    if x.background_task_count > 0 {
+        now.push(format!("{} still running", crate::inbox::tasks_text(x.background_task_count)));
+    }
+    let mut now = if now.is_empty() { String::new() } else { format!(" Now: {}.", now.join(", ")) };
+    if let Some(note) = x.follow_up.and_then(crate::inbox::follow_up_note) {
+        now.push_str(&format!(" {note}"));
+    }
     let head = format!("session {} ({role}{title})", x.session_id);
     let text = |t: &TurnResult| t.text.clone().unwrap_or_else(|| "(it ended without a message after its last tool call; session_read with work shows what it wrote along the way)".into());
     match (x.turns.as_slice(), &x.last_turn) {
@@ -1508,6 +1517,8 @@ mod tests {
             turns: vec![],
             queued_messages: 0,
             waiting: 0,
+            background_task_count: 0,
+            follow_up: None,
         }
     }
 
@@ -1518,7 +1529,7 @@ mod tests {
             match method {
                 method::SESSION_LIST => {
                     let info = |id: &str, parent: Option<&str>, created: u64| {
-                        json!({"sessionId": id, "agent": "claude", "cwd": "/w", "state": "idle", "lastSeq": 0, "createdTs": created, "started": true, "parentSessionId": parent, "queuedMessages": if parent.is_some() { 1 } else { 0 }})
+                        json!({"sessionId": id, "agent": "claude", "cwd": "/w", "state": "idle", "lastSeq": 0, "createdTs": created, "started": true, "parentSessionId": parent, "queuedMessages": if parent.is_some() { 1 } else { 0 }, "backgroundTaskCount": if id == "other" { 2 } else { 0 }})
                     };
                     Ok(json!([info("sub-1", Some("s1"), 2), info("s1", None, 1), info("other", None, 3)]))
                 }
@@ -1649,7 +1660,7 @@ mod tests {
         let r = call(&s, "session_list", json!({}), json!({})).await;
         assert_eq!(
             text(&r),
-            "porchr sessions (3). This session: s1.\n- s1 main, idle, /w (this session)\n  - sub-1 sub of s1, idle, /w (1 queued)\n- other main, idle, /w\n",
+            "porchr sessions (3). This session: s1.\n- s1 main, idle, /w (this session)\n  - sub-1 sub of s1, idle, /w (1 queued)\n- other main, idle, /w (2 background tasks)\n",
             "main 다음에 그 sub"
         );
         let r = call(&s, "session_spawn", json!({"message": "a를 맡아 줘", "cwd": "a"}), json!({})).await;
@@ -1686,6 +1697,14 @@ mod tests {
         r.turns = vec![turn(3, TurnEnd::Normal, "end_turn", Some("첫째\n둘째 줄"))];
         let one = wait_text(&WaitResult { done: true, results: vec![r.clone()] }, Duration::from_secs(5));
         assert!(one.ends_with("session sub-1 (sub, \"sub 하나\"): its turn ended normally (end_turn). Its last message, as is:\n첫째\n둘째 줄\n"), "{one}");
+        // 백그라운드 작업이 남았다: 몇인지와 더 온다는 것. 부른 쪽에 오지 않을 것이면 수만
+        let mut bg = r.clone();
+        bg.background_task_count = 1;
+        let t = wait_text(&WaitResult { done: true, results: vec![bg.clone()] }, Duration::from_secs(5));
+        assert!(t.contains("its turn ended normally (end_turn). Now: 1 background task still running. Its last message, as is:\n첫째"), "{t}");
+        bg.follow_up = Some(porchr_proto::rpc::FollowUp::Background);
+        let t = wait_text(&WaitResult { done: true, results: vec![bg] }, Duration::from_secs(5));
+        assert!(t.contains("still running. This may not be its final result: if it goes on by itself") && t.contains("after your own turn ends. Its last message, as is:\n첫째"), "{t}");
         r.turns.push(turn(9, TurnEnd::UsageLimit, "end_turn", Some("You've hit your limit")));
         r.turns.push(turn(20, TurnEnd::Cancelled, "cancelled", None));
         r.turns.push(turn(30, TurnEnd::Error, "process_exited", Some("반쯤")));

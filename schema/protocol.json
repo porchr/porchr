@@ -3820,7 +3820,7 @@
             "string",
             "null"
           ],
-          "description": "턴을 연 글을 보낸 porchr 세션 (`opener`가 `session`·`flow`일 때. 글 여럿을 한 턴에 묶었으면 첫 글을 보낸 세션)"
+          "description": "턴을 연 글을 보낸 porchr 세션 (`opener`가 `session`·`flow`일 때. 글 여럿을 한 턴에 묶었으면 첫 글을 보낸 세션).\n`opener`가 `agent`면 이 턴이 잇는 일을 맡긴 main: 그 main이 보낸 글로 시작한 일이라 이 턴의 끝도 그 main에 보고한다 (없으면 보고하지\n않는 턴)"
         },
         "stopReason": {
           "type": [
@@ -5311,6 +5311,23 @@
           "minimum": 0,
           "description": "사용자의 답을 기다리는 수 (권한 요청 + 질문 + 잡아 둔 글)",
           "default": 0
+        },
+        "backgroundTaskCount": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "에이전트가 남긴 백그라운드 작업 수 ([`crate::SessionInfo::background_task_count`]). 턴이 끝났어도 그 일은 끝나지 않았을 수 있다"
+        },
+        "followUp": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FollowUp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`session.wait`만: 이 세션의 턴은 끝났지만 그 일이 이어질 수 있고(백그라운드 작업이 남았다, 사용량 한도가 풀리길 기다린다), 이어진 턴의\n끝도 기다리는 세션(`fromSessionId`)에 보고한다"
         }
       },
       "required": [
@@ -5390,6 +5407,26 @@
         }
       ],
       "description": "턴이 끝난 까닭 (porchr가 나눈 것)"
+    },
+    "FollowUp": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "background",
+          "description": "백그라운드 작업이 남았거나 막 끝났다: 에이전트가 그것으로 스스로 턴을 열 수 있다 (끝나지 않는 작업이면 열지 않는다)"
+        },
+        {
+          "type": "string",
+          "const": "usage_limit",
+          "description": "사용량 한도로 멈췄고 porchr가 한도가 풀리면 이어 간다"
+        },
+        {
+          "type": "string",
+          "const": "unknown",
+          "description": "받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다"
+        }
+      ],
+      "description": "끝난 턴의 일이 어떻게 이어지나 ([`SessionResult::follow_up`])"
     },
     "WaitParams": {
       "type": "object",

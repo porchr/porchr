@@ -318,6 +318,21 @@ impl Inbox {
         Ok(())
     }
 
+    /// sub들의 끝 보고를 모두 뺀다 (이 단계를 넘겼다). 뺀 보고
+    pub fn take_results(&mut self) -> Result<Vec<Letter>> {
+        let before = self.letters.clone();
+        let (results, rest): (Vec<Letter>, Vec<Letter>) = std::mem::take(&mut self.letters).into_iter().partition(|l| l.kind == SessionMessageKind::Result);
+        self.letters = rest;
+        if results.is_empty() {
+            return Ok(results);
+        }
+        if let Err(e) = self.save() {
+            self.letters = before;
+            return Err(e);
+        }
+        Ok(results)
+    }
+
     pub fn contains(&self, id: &str) -> bool {
         self.letters.iter().any(|l| l.id == id)
     }

@@ -966,6 +966,9 @@ flow.background:
 flow.gate_leaves:
   en: "%{title}, leaving background tasks running: %{tasks}"
   ko: "%{title} · 남겨 두는 백그라운드 작업: %{tasks}"
+flow.late_reports_dropped:
+  en: "session %{id} was handed off: %{n} report(s) of its sub sessions that came meanwhile are not delivered (they are in those sessions)"
+  ko: "세션 %{id} 는 단계를 넘겼다: 그사이 온 sub의 끝 보고 %{n}개는 전하지 않는다 (그 sub의 대화에 있다)"
 flow.cleared_away:
   en: "this step goes on in session %{id} (after /clear): hand off from there"
   ko: "이 단계는 세션 %{id} 에서 이어진다 (/clear 뒤): 거기서 넘긴다"

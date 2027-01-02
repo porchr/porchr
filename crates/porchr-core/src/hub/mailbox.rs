@@ -53,7 +53,7 @@ impl Hub {
     }
 
     /// `/clear`로 갈린 세션이면 그 뒤를 잇는 마지막 세션 (프로세스가 넘어간 곳). 끝 보고를 거기로 보낸다
-    fn latest(&self, s: Arc<Session>) -> Arc<Session> {
+    pub(super) fn latest(&self, s: Arc<Session>) -> Arc<Session> {
         let mut cur = s;
         for _ in 0..64 {
             let Some(next) = cur.info().cleared_to.last().and_then(|id| self.get(id)) else { break };

@@ -478,7 +478,7 @@ impl Session {
                     last_turn.iter().any(|e| matches!(&e.body, EventBody::SessionMessage(m) if m.kind == porchr_proto::SessionMessageKind::Message && &m.from_session_id == p))
                 });
                 // 부모의 일을 이어 에이전트가 스스로 연 턴이나 한도 뒤 이어 간 턴도 (다른 세션의 글로 연 턴은 아니다)
-                let by_letter = last_turn.iter().any(|e| matches!(&e.body, EventBody::SessionMessage(_)));
+                let by_letter = last_turn.iter().any(|e| matches!(&e.body, EventBody::SessionMessage(_)) || from_another_cli_session(&e.body));
                 *s.report_to.lock().unwrap() = if opened_by_parent { parent } else { s.working_for().filter(|_| !by_letter) };
             }
             s.close_interrupted(last_state, open_requests);
@@ -2013,11 +2013,11 @@ impl Session {
     /// 부모가 흐름의 다음 단계로 넘겼다: 이 세션이 하던 일의 끝을 더는 보고하지 않는다 (앞 단계의 턴을 다시 열지 않게). 그 부모가 새로 맡기면
     /// 다시 보고한다
     pub(crate) fn forget_working_for(&self) {
+        *self.report_to.lock().unwrap() = None;
+        self.auto.lock().unwrap().forget_report();
         if self.inner.lock().unwrap().meta.working_for.take().is_none() {
             return;
         }
-        *self.report_to.lock().unwrap() = None;
-        self.auto.lock().unwrap().forget_report();
         if let Err(e) = self.save_meta() {
             plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
         }

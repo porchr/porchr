@@ -225,8 +225,7 @@ impl Hub {
         }
         // 이 단계에 아직 도는 일이 있으면 넘기지 않는다: 넘긴 뒤 sub의 끝 보고나 쌓인 글이 앞 단계 main의 턴을 다시 열어 같은 폴더에서
         // 다음 단계와 같이 일하게 된다
-        // 지우는 중인 sub는 세지 않는다: 보고하지도 글을 받지도 않는다 (porchr#25)
-        let mine: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().filter(|c| c.parent_id().as_deref() == Some(s.id.as_str()) && !c.deleting()).cloned().collect();
+        let mine = self.subs_of(s);
         // 마지막 백그라운드 작업이 막 끝난 sub도 도는 것으로 센다: 곧 스스로 턴을 열고 그 끝을 이 단계에 보고한다
         let strict = agent && !leave_background;
         let subs = mine.iter().filter(|c| c.state().in_turn() || c.info().queued_messages > 0 || (strict && c.tasks_just_ended())).count();
@@ -615,9 +614,7 @@ impl Hub {
         // 띄우는 중 표시는 첫 글을 전한 뒤에 푼다: 그 사이 코어 수명 감시(drain)가 하던 일이 없다고 보지 않게
         match started {
             Start::Started(next) => {
-                // 이 단계가 맡긴 일의 끝이 뒤늦게 와도 이 단계의 턴을 다시 열지 않는다 (남긴 백그라운드 작업이 끝난 sub, 한도가 풀린 sub)
-                let subs: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().filter(|c| c.parent_id().as_deref() == Some(prev.id.as_str())).cloned().collect();
-                subs.iter().for_each(|c| c.forget_working_for());
+                self.let_subs_go(prev);
                 self.deliver_logged(&next)
             }
             Start::Nothing => {}
@@ -635,6 +632,25 @@ impl Hub {
             }
         }
         self.flow.end_start(&id);
+    }
+
+    /// 이 세션이 main인 sub들. `/clear`로 갈린 앞 세션의 sub도 든다 (그 끝 보고는 이 세션으로 온다). 지우는 중인 sub는 뺀다: 보고하지도
+    /// 글을 받지도 않는다 (porchr#25)
+    fn subs_of(&self, s: &Arc<Session>) -> Vec<Arc<Session>> {
+        let all: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().filter(|c| c.parent_id().is_some() && !c.deleting()).cloned().collect();
+        let main_of = |c: &Session| c.parent_id().and_then(|p| self.get_session(&p)).map(|p| self.latest(p));
+        all.into_iter().filter(|c| main_of(c).is_some_and(|m| Arc::ptr_eq(&m, s))).collect()
+    }
+
+    /// 단계를 넘겼다: 이 단계가 맡긴 일의 끝이 뒤늦게 와도 이 단계의 턴을 다시 열지 않는다 (남긴 백그라운드 작업이 끝난 sub, 한도가 풀린
+    /// sub). 승인을 기다리는 동안 이미 우편함에 든 끝 보고도 뺀다: 그 글은 그 sub의 대화에 있다
+    fn let_subs_go(&self, prev: &Arc<Session>) {
+        self.subs_of(prev).iter().for_each(|c| c.forget_working_for());
+        match prev.with_inbox(|ib| ib.take_results()) {
+            Ok(gone) if gone.is_empty() => {}
+            Ok(gone) => plog!("{}", t!("flow.late_reports_dropped", id = prev.id, n = gone.len())),
+            Err(e) => plog!("{}: {e:#}", prev.id),
+        }
     }
 
     /// [`Self::start_next`]의 몸통 (띄우는 중 표시를 쥔 채)
@@ -1359,6 +1375,20 @@ mod tests {
         hub.message_send(&sub, "하나 더".into(), Some(&a), &user()).unwrap();
         ad.end_turn(&sub.id, "새 결과");
         assert_eq!(ad.sent_to(&a.id).len(), n + 1);
+        // 작업을 두고 넘기며 승인을 기다리는 동안 그 작업의 결과가 왔다: 넘긴 뒤 그 글로 앞 단계를 깨우지 않는다
+        let b = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        let (sub, _) = hub.spawn(&b, None, "시험".into(), Default::default()).await.unwrap();
+        ad.sink(&sub.id).event(tasks(1));
+        ad.end_turn(&sub.id, "도는 중");
+        hub.flow_handoff(&b, "보고".into(), None, None, Default::default(), true, true, None, &user()).unwrap();
+        ad.sink(&sub.id).event(tasks(0));
+        ad.end_turn(&sub.id, "3개 실패");
+        assert_eq!(b.info().queued_messages, 1, "승인 전에는 보통처럼 온다");
+        answer(&hub, &b, "approve", None).unwrap();
+        let n = ad.sent_to(&b.id).len();
+        ad.end_turn(&b.id, "넘겼다");
+        assert_eq!(steps(&hub, &b).len(), 2);
+        assert_eq!((ad.sent_to(&b.id).len(), b.info().queued_messages, b.state()), (n, 0, porchr_proto::SessionState::Idle));
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

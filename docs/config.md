@@ -208,12 +208,12 @@ permission_mode = "auto"
 | Key | Type | Default | What it does |
 |---|---|---|---|
 | `name` | string | (required) | The name shown in the window |
-| `agent` | string | (required) | The agent it is for (`"claude"`, `"grok"`, `"antigravity"`). It can be picked only in that agent's sessions |
+| `agent` | string | (required) | The agent it is for (`"claude"`, `"grok"`, `"antigravity"`). Picked in another agent's session, it opens a new session with this agent |
 | `model` | string | none (not changed) | The model it sets |
 | `effort` | as `default_effort` in that agent's table | none (not changed) | The effort it sets |
 | `permission_mode` | as `default_permission_mode` in that agent's table | none (not changed) | The permission mode it sets |
 
-- porchr-ui's model window (porchr-nvim `<leader>bm`) shows them at the top, in a "Pinned" area at the same level as the agent areas (Claude …): the name on the left, `model · effort · permission mode` on the right. Choosing one changes only the fields it has, the same way as choosing them one by one in the window (`session.spec.set`). Entries for an agent other than the session's are dimmed and can't be chosen.
+- porchr-ui's model window (porchr-nvim `<leader>bm`) shows them at the top, in a "Pinned" area at the same level as the agent areas (Claude …): the name on the left, `model · effort · permission mode` on the right. Choosing one changes only the fields it has, the same way as choosing them one by one in the window (`session.spec.set`). Choosing an entry for an agent other than the session's opens a new session with that spec in the same folder (fields it doesn't have follow your settings). Entries for an agent the core doesn't know, or whose CLI can't be found, are dimmed and can't be chosen.
 - Values are written as is: a value claude doesn't take is refused when you choose the entry. A missing `name` or `agent` means the config file can't be read (see Mistakes above).
 - Other clients read the list with the core's `pinned.get` (result `{pinned: [...]}`: in the order written, entries for agents the core doesn't know included, empty when the config file can't be read) and get the `pinned.changed` notification when it changes. Edits apply about a second after you save.
 

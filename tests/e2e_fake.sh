@@ -4048,7 +4048,7 @@ import json, sys
 def kind(a):
     return "version" if a[:1] == ["--version"] else "auth" if a[:2] == ["auth", "status"] else "models" if "--strict-mcp-config" in a else "?"
 print(" ".join(kind(json.loads(l)["argv"]) for l in open(sys.argv[1])))' "$PORCHR_FAKE_PROBE_LOG"; }
-agent_status() { rpc agents.get '{}' | python3 -I -c 'import json,sys; a={x["agent"]: x for x in json.load(sys.stdin)["agents"]}["claude"]; assert a.pop("displayName") == "Claude Code" and a.pop("permissionModes")[0] == "manual", a; print(json.dumps(a, sort_keys=True))'; }
+agent_status() { rpc agents.get '{}' | python3 -I -c 'import json,sys; a={x["agent"]: x for x in json.load(sys.stdin)["agents"]}["claude"]; assert a.pop("displayName") == "Claude Code" and a.pop("permissionModes")[0] == "manual", a; a["models"] = len(a.pop("models", [])); print(json.dumps(a, sort_keys=True))'; }
 agent_field() { rpc agents.get '{}' | python3 -I -c 'import json,sys; print({x["agent"]: x for x in json.load(sys.stdin)["agents"]}["claude"].get(sys.argv[1]))' "$1"; }
 models_file() { python3 -I -c 'import json,sys; c=json.load(open(sys.argv[1]))["agents"]["claude"]; print(c.get("login"), c.get("version"), len(c.get("models") or []))' "$PORCHR_STATE_DIR/models.json" 2>/dev/null; }
 model_evs() { "$BIN" events "$1" | python3 -I -c 'import json,sys; [print(len(e["payload"]["models"]), e["payload"].get("login")) for e in map(json.loads, sys.stdin) if e["kind"]=="available_models"]'; }
@@ -4057,7 +4057,7 @@ N_ARGV="$(wc -l < "$PORCHR_FAKE_ARGV_LOG" | tr -d ' ')"
 SAG="$("$BIN" new --cwd "$SANDBOX")"
 wait_for '[ "$(probes)" = "version auth models" ]' || fail "코어가 뜨면 판·로그인을 보고, 목록이 없으니 세션 없이 받는다: $(probes)"
 wait_for '[ "$(models_file)" = "True 2.1.999 13" ]' || fail "models.json에 로그인·판·목록: $(models_file)"
-same "$(agent_status)" '{"agent": "claude", "command": "'"$PORCHR_CLAUDE_BIN"'", "found": true, "login": true, "loginChecked": true, "version": "2.1.999"}' || fail "agents.get: $(agent_status)"
+same "$(agent_status)" '{"agent": "claude", "command": "'"$PORCHR_CLAUDE_BIN"'", "found": true, "login": true, "loginChecked": true, "models": 13, "version": "2.1.999"}' || fail "agents.get: $(agent_status)"
 python3 -I - "$PORCHR_FAKE_PROBE_LOG" "$PORCHR_STATE_DIR" <<'PY' || fail "확인 실행의 인자·폴더·환경: $(cat "$PORCHR_FAKE_PROBE_LOG")"
 import json, os, sys
 rows = [json.loads(l) for l in open(sys.argv[1])]
@@ -4097,7 +4097,7 @@ wait_for 'grep -q "로그인하지 않았다. 모델 목록은 받지 않는다"
 [ "$(models_file)" = "False 2.1.1000 14" ] || fail "줄어든 목록은 기억한 목록을 덮지 않는다: $(models_file)"
 S2="$("$BIN" new --cwd "$SANDBOX")"
 [ "$(model_evs "$S2")" = "14 None" ] || fail "새 세션에는 기억한 목록: $(model_evs "$S2")"
-same "$(rpc agents.check '{"agent":"claude"}')" '{"agent":"claude","command":"'"$PORCHR_CLAUDE_BIN"'","found":true,"version":"2.1.1001","login":false,"loginChecked":true,"displayName":"Claude Code","permissionModes":["manual","acceptEdits","plan","bypassPermissions","auto"]}' || fail "agents.check: 아직 로그인 안 됨"
+same "$(rpc agents.check '{"agent":"claude"}' | python3 -I -c 'import json,sys; a=json.load(sys.stdin); a["models"]=len(a["models"]); print(json.dumps(a))')" '{"models":14,"agent":"claude","command":"'"$PORCHR_CLAUDE_BIN"'","found":true,"version":"2.1.1001","login":false,"loginChecked":true,"displayName":"Claude Code","permissionModes":["manual","acceptEdits","plan","bypassPermissions","auto"]}' || fail "agents.check: 아직 로그인 안 됨"
 python3 -I - "$PORCHR_SOCKET" > "$TMP/agents-changed.log" <<'PY' &
 import json, socket, sys, time
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(0.2)

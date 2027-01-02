@@ -324,7 +324,7 @@ pub(crate) mod tests {
         assert_eq!(fresh, AgentStatus { found: None, version: None, login: None, login_checked: false, ..fresh.clone() });
         hub.startup_check(a.clone()).await;
         assert_eq!(calls(&a), ["version", "login", "models"]);
-        assert_eq!(status(&hub), AgentStatus { found: Some(true), version: Some("2.1.335".into()), login: Some(true), login_checked: true, ..fresh.clone() });
+        assert_eq!(status(&hub), AgentStatus { found: Some(true), version: Some("2.1.335".into()), login: Some(true), login_checked: true, models: hub.models.get("claude").unwrap(), ..fresh.clone() });
         assert_eq!(hub.models.get("claude").unwrap().len(), 2);
         assert_eq!(hub.models.version("claude").as_deref(), Some("2.1.335"));
         let sent = std::iter::from_fn(|| changes.try_recv().ok()).filter(|c| matches!(c, SessionChange::Agents(_))).count();

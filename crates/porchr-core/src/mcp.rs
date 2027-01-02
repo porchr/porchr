@@ -533,7 +533,8 @@ pub fn tool_defs(g: GuideFor, flow: &FlowGuide, agents: &[String]) -> Value {
                     "next_step": {"type": "string", "description": "name of the next step, a short name of its work (default: the next of the user's flow steps if the user set them, otherwise \"Step N\")"},
                     "step": {"type": "string", "description": "name of this step, only when this session is not in a flow yet (default: the first of the user's flow steps if set, otherwise \"Step 1\")"},
                     "next_model": {"type": "string", "description": format!("model for the next step only (the step after it goes back to what it would have used), a name its agent CLI takes (for Claude Code, an alias such as opus, sonnet, haiku). {PICK_WHEN}Default: the user's porchr config for flow steps, otherwise what this step inherited or the user set")},
-                    "next_effort": {"type": "string", "description": "reasoning effort for the next step only (such as low, medium, high, xhigh, max; it depends on the model). Leave it out on the same terms as next_model"}
+                    "next_effort": {"type": "string", "description": "reasoning effort for the next step only (such as low, medium, high, xhigh, max; it depends on the model). Leave it out on the same terms as next_model"},
+                    "leave_background_tasks": {"type": "boolean", "description": "hand off although this session or its sub sessions have background tasks running, and leave them running. Only for tasks no one has to wait for, such as a dev server. Without it such a handoff is refused and says which tasks are left, because a session whose task ends goes on by itself while the next step works in the same folder"}
                 },
                 "required": ["report"]
             }
@@ -909,6 +910,9 @@ impl<C: CoreCall> McpServer<C> {
             }
         }
         put_picks(args, &mut p, &[("next_agent", "nextAgent"), ("next_model", "nextModel"), ("next_effort", "nextEffort")]);
+        if args.get("leave_background_tasks").and_then(Value::as_bool) == Some(true) {
+            p["leaveBackgroundTasks"] = json!(true);
+        }
         let mut r: FlowHandoffResult = serde_json::from_value(self.rpc(method::FLOW_HANDOFF, p).await?).map_err(unexpected)?;
         let gated = r.status == HandoffStatus::Awaiting;
         let start = tokio::time::Instant::now();
@@ -1732,7 +1736,10 @@ mod tests {
         let core = FakeCore::new();
         core.flow.lock().unwrap().push(handoff("approved", None));
         let s = McpServer::new("s1".into(), core);
+        call(&s, "flow_handoff", json!({"report": "x", "leave_background_tasks": true}), json!({})).await;
+        assert_eq!(s.core().last(method::FLOW_HANDOFF)["leaveBackgroundTasks"], true);
         call(&s, "flow_handoff", json!({"report": "x", "next_model": "opus", "next_effort": "low"}), json!({})).await;
+        assert_eq!(s.core().last(method::FLOW_HANDOFF).get("leaveBackgroundTasks"), None, "밝히지 않으면 싣지 않는다");
         let p = s.core().last(method::FLOW_HANDOFF);
         assert_eq!((p["nextModel"].as_str(), p["nextEffort"].as_str()), (Some("opus"), Some("low")));
     }

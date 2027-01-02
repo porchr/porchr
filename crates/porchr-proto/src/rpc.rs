@@ -1359,6 +1359,10 @@ pub struct FlowHandoffParams {
     /// `porchr handoff --agent`
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent: bool,
+    /// 에이전트가 넘길 때만: 이 단계나 그 sub에 남은 백그라운드 작업(개발 서버 등)을 그대로 두고 넘긴다. 없으면 작업이 남았을 때
+    /// `HANDOFF_NOT_ALLOWED`: 작업이 끝나면 앞 단계가 다시 턴을 열어 다음 단계와 같은 폴더에서 같이 일한다. 사용자가 넘기면 보지 않는다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leave_background_tasks: bool,
     /// porchr MCP 서버가 준다 ([`MessageSendParams::launch_id`]와 같다: 세션을 그 프로세스가 지금 붙은 세션으로 본다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<String>,

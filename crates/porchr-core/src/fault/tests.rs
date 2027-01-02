@@ -117,6 +117,7 @@ fn samples() -> Vec<Kind> {
         HandoffEmptyReport,
         HandoffNotInTurn,
         HandoffBusy { subs: 1, queued: 2 },
+        HandoffBackground { tasks: s() },
         HandoffClearedAway { id: s() },
         HandoffAlreadyDone { index: 2, name: s(), id: s() },
         HandoffPending { id: s() },

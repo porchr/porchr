@@ -2906,6 +2906,15 @@ impl Session {
     pub fn background_tasks(&self) -> u32 {
         background_task_count(&self.inner.lock().unwrap())
     }
+
+    /// 에이전트가 남긴 백그라운드 작업들의 설명 (없으면 작업 id)
+    pub(crate) fn background_task_names(&self) -> Vec<String> {
+        let g = self.inner.lock().unwrap();
+        if g.state == SessionState::Exited {
+            return vec![];
+        }
+        g.agent_state.background_tasks.iter().flatten().map(|t| t.description.clone().unwrap_or_else(|| t.task_id.clone())).collect()
+    }
 }
 
 /// 지금 도는 백그라운드 작업 수 (`SessionInfo.backgroundTaskCount`): 에이전트가 알린 마지막 목록의 길이. 프로세스가 없으면 0

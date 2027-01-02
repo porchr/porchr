@@ -960,6 +960,12 @@ flow.started:
 flow.busy:
   en: "this step still has work going on (%{subs} running sub session(s), %{queued} message(s) waiting in its inbox): wait for it (session_wait) or let it finish before handing off, so that nothing reopens this session's turn after the next step starts"
   ko: "이 단계에 아직 도는 일이 있다 (도는 sub %{subs}개, 우편함에 기다리는 글 %{queued}개): 기다리거나(session_wait) 끝낸 뒤에 넘긴다. 다음 단계가 시작된 뒤 이 세션의 턴이 다시 열리지 않게"
+flow.background:
+  en: "background tasks are still running: %{tasks}. When one ends, its session goes on by itself, in the same folder as the next step. Let them finish (a sub session's result comes to you by itself) or stop them before handing off. To leave them running on purpose, such as a dev server, hand off with leave_background_tasks"
+  ko: "백그라운드 작업이 남았다: %{tasks}. 작업이 끝나면 그 세션이 스스로 일을 이어 다음 단계와 같은 폴더에서 같이 일한다. 끝나기를 기다리거나(sub의 결과는 저절로 온다) 멈춘 뒤에 넘긴다. 개발 서버처럼 일부러 남겨 두려면 leave_background_tasks로 넘긴다"
+flow.gate_leaves:
+  en: "%{title}, leaving background tasks running: %{tasks}"
+  ko: "%{title} · 남겨 두는 백그라운드 작업: %{tasks}"
 flow.cleared_away:
   en: "this step goes on in session %{id} (after /clear): hand off from there"
   ko: "이 단계는 세션 %{id} 에서 이어진다 (/clear 뒤): 거기서 넘긴다"

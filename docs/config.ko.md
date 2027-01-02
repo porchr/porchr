@@ -228,7 +228,7 @@ porchr-ui만 읽는다 (코어는 이 표를 받기만 하고 안을 보지 않�
 | `notify` | `"bell"`, `"osc9"`, `"osc777"`, `"off"` | `"bell"` | 새 권한 요청·질문·계획 승인과 턴 끝을 porchr-ui가 알리는 법 (언제·어떤 글로 알릴지는 화면 묶음 porchr-code의 notify 플러그인이 정하고 porchr-ui는 이 방법으로 내보낸다: `porchr.desktop_notify`. 그 플러그인이 없으면 알림이 없다). `bell`은 터미널 벨이다 (tmux는 창 목록에 표시한다). `osc9`(Ghostty, iTerm2 …)·`osc777`(Ghostty, rxvt 계열)은 터미널에 데스크톱 알림을 부탁한다. tmux 안에서는 `set -g allow-passthrough on`이 있어야 한다 |
 | `notify_scope` | `"this"`, `"all"` | `"this"` | `this`: 이 porchr-ui가 보는 세션만 (턴이 끝날 때 지금 window의 세션). `all`: 모든 세션. 아래 종류 모두에 걸린다: `all`이면 porchr-code notify 플러그인이 다른 세션의 답 대기와 거기서 사용자가 연 턴의 끝도 알리지만, 다른 세션이 연 턴(sub의 턴)은 `notify_message_turn_end`를 켜야 알린다. 다른 세션의 답 대기는 어느 쪽이든 porchr-ui 알림 창에 뜬다 |
 | `notify_wait` | bool | `true` | 새로 생긴 답 대기: 권한 요청·질문·계획 승인·잡아 둔 글 |
-| `notify_turn_end` | bool | `true` | 사용자가 보낸 글로 연 턴의 끝: porchr-ui·`porchr prompt`·`porchr send`로 보낸 글 (사용량 한도 뒤 porchr가 이어 간 턴은 멈춘 그 턴으로 본다). 에이전트가 스스로 연 턴(백그라운드 작업이 끝났을 때 등), 다른 세션이 연 턴, 흐름 넘기기로 연 턴은 아니다. 턴이 잘 끝났을 때 백그라운드 작업(백그라운드 명령·서브에이전트)이 남아 있으면 기다렸다가 세션이 턴 밖이고 남은 작업이 없을 때 한 번 알린다 (오류로 끝났거나 에이전트가 턴 도중에 끝난 턴은 바로 알린다). 그 세션이 띄운 sub가 그 세션이 보낸 글로 아직 일하면 그것도 기다린다: sub의 끝 보고로 이어 간 턴까지 끝나 그 세션이 쉬고 일하는 sub가 없을 때 한 번 (`notify_message_turn_end`를 켰으면 기다리지 않는다). 사용자가 멈춘 턴과 이 porchr-ui에서 에이전트 프로세스를 닫아 끝난 턴은 알리지 않는다 |
+| `notify_turn_end` | bool | `true` | 사용자가 보낸 글로 연 턴의 끝: porchr-ui·`porchr prompt`·`porchr send`로 보낸 글 (사용량 한도 뒤 porchr가 이어 간 턴은 멈춘 그 턴으로 본다). 에이전트가 스스로 연 턴(백그라운드 작업이 끝났을 때 등), 다른 세션이 연 턴, 흐름 넘기기로 연 턴은 아니다. 턴이 잘 끝났을 때 백그라운드 작업(백그라운드 명령·서브에이전트)이 남아 있으면 기다렸다가 세션이 턴 밖이고 남은 작업이 없을 때 한 번 알린다 (오류로 끝났거나 에이전트가 턴 도중에 끝난 턴은 바로 알린다). 그 세션이 띄운 sub가 그 세션이 보낸 글로 아직 일하면 그것도 기다린다: sub의 끝 보고로 이어 간 턴까지 끝나 그 세션이 쉬고 일하는 sub가 없을 때 한 번 (`notify_message_turn_end`를 켰으면 기다리지 않는다). sub가 백그라운드 작업을 남긴 채 쉬면 그것은 기다리지 않고, 작업이 남았다고 알린 뒤 진짜 결과가 오면 한 번 더 알린다. 사용자가 멈춘 턴과 이 porchr-ui에서 에이전트 프로세스를 닫아 끝난 턴은 알리지 않는다 |
 | `notify_message_turn_end` | bool | `false` | 다른 porchr 세션이 보낸 글로 연 턴의 끝: main 세션이 띄운 sub의 턴, sub의 끝 보고로 연 main의 턴 |
 | `notify_flow_turn_end` | bool | `false` | 흐름 넘기기로 연 턴의 끝 (다음 단계의 첫 턴) |
 | `input` | `"show"`, `"hide"` | `"show"` | 켤 때 입력창을 보일지. `porchr ui --input show\|hide`가 먼저다. 숨긴 입력창은 `input.toggle`(porchr-nvim `<leader>ui`, normal 조작 `Ctrl+X I`)로 다시 띄운다 |
@@ -324,7 +324,7 @@ background_awake_hours = 8
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
 | `inbound` | `"accept"`, `"refuse"` | `"accept"` | `"refuse"`면 다른 세션의 에이전트가 `session_send`(또는 `porchr send --from`)로 보낸 글을 받지 않는다 (모든 세션). 보낸 쪽에는 도구 오류로 간다. 사용자의 `porchr send`, sub를 띄울 때의 첫 글, sub의 끝 보고는 이것과 상관없다 |
-| `notify_parent` | bool | `true` | 에이전트가 `session_spawn`으로 띄운 sub의 턴(그 main이 보낸 글로 연 턴)이 끝나면 마지막 글 그대로를 main 우편함에 넣는다. main이 쉬고 있으면 그 글로 턴을 시작한다. `false`면 넣지 않는다 (main은 `session_wait`로만 받는다. 안내 글도 그렇게 말한다: claude 프로세스를 다음에 띄울 때부터) |
+| `notify_parent` | bool | `true` | 에이전트가 `session_spawn`으로 띄운 sub의 턴(그 main이 보낸 글로 연 턴, 그 일을 이어 sub가 스스로 연 턴)이 끝나면 마지막 글 그대로를 main 우편함에 넣는다. main이 쉬고 있으면 그 글로 턴을 시작한다. `false`면 넣지 않는다 (main은 `session_wait`로만 받는다. 안내 글도 그렇게 말한다: claude 프로세스를 다음에 띄울 때부터) |
 | `max_running_subs` | 정수 | `4` | main 하나에 같이 도는 sub 수 (턴 중이거나 우편함에 전할 글이 있는 sub). 넘으면 `session_spawn`이 도구 오류로 답하고 sub를 만들지 않는다 |
 
 - 받는 세션만 우회(bypass) 모드면 다른 세션이 보낸 글은 잡아 두고 그 세션의 권한 요청으로 묻는다 (`porchr allow <세션>`이면 전하고, `deny`면 버린다). 이 요청은 턴이 끝나도 닫히지 않고, 코어가 다시 뜨면 되살아난다. 설정으로 바꾸지 않는다.

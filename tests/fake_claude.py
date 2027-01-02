@@ -47,6 +47,9 @@
   (n = 이 프로세스가 받은 user 메시지 차례, 0부터)을 찾는다. 있으면 녹화의 턴 대신 그 각본으로 한 턴:
   `{"calls": [MCP 호출 …], "sleep": 초, "lines": [그대로 낼 줄 …], "reply": "마지막 글"}`. 호출 인자의 "$spawned"는 앞 session_spawn이 띄운 세션 id.
   "lines"는 도구 호출·기다림 뒤 마지막 글 앞에 그대로 내는 출력 줄 (`session_id`가 없으면 넣는다: 압축 줄 등).
+  "tasks": [설명 …]이면 그 턴에 백그라운드 작업 목록을 그것으로 바꾼다 (`background_tasks_changed`, 턴이 끝나도 남는다).
+  "later": `{"delay": 초, "gap": 초, "reply": "글"}`이면 그 턴이 끝나고 delay 뒤 작업이 모두 끝나고(빈 목록), 진짜처럼 gap 뒤 에이전트가 스스로
+  한 턴을 연다 (그동안 온 user 메시지는 그 뒤에 읽는다).
   같은 폴더에 프로세스가 여럿 뜨면(흐름의 단계마다 새 main) `<폴더 이름>.g<k>.<n>.json`을 먼저 찾는다
   (k = 그 폴더에서 이 프로세스가 몇째로 떴나, 0부터. 각본 폴더의 `<폴더 이름>.proc.<k>` 파일로 센다)
 - PORCHR_FAKE_PROMPT_LOG: 받은 user 메시지를 `{"cwd": 폴더 이름, "text": 글}`로 남긴다 (porchr가 전한 글 그대로인지). 그림이 든 질문
@@ -1113,9 +1116,27 @@ def play_script(servers, n, script):
     time.sleep(float(script.get("sleep", 0)))
     for line in script.get("lines", []):
         out({**line, "session_id": line.get("session_id", "fake")})
-    reply = script.get("reply", "")
+    if "tasks" in script:
+        set_tasks(script["tasks"])
+    script_reply(f"msg_script_{n}", script.get("reply", ""))
+    later = script.get("later")
+    if later is not None:
+        time.sleep(float(later.get("delay", 0.5)))
+        set_tasks([])
+        time.sleep(float(later.get("gap", 0)))
+        script_reply(f"msg_script_{n}_later", later.get("reply", ""))
+
+
+def set_tasks(descriptions):
+    """백그라운드 작업 목록을 통째로 바꾼다 (Claude Code `background_tasks_changed`)"""
+    tasks = [{"task_id": f"fake-task-{i}", "task_type": "local_bash", "description": d} for i, d in enumerate(descriptions)]
+    out({"type": "system", "subtype": "background_tasks_changed", "tasks": tasks, "uuid": str(uuid.uuid4()), "session_id": "fake"})
+
+
+def script_reply(message_id, reply):
+    """각본의 마지막 글과 턴 끝"""
     if reply:
-        out({"type": "assistant", "message": {"id": f"msg_script_{n}", "role": "assistant", "model": ANSWER_MODEL,
+        out({"type": "assistant", "message": {"id": message_id, "role": "assistant", "model": ANSWER_MODEL,
              "content": [{"type": "text", "text": reply}]}, "parent_tool_use_id": None, "session_id": "fake"})
     out(usage_event())
     out({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 1, "num_turns": 1, "result": reply,

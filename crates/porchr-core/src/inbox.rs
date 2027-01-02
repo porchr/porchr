@@ -11,6 +11,7 @@
 //!   Claude에게 가는 글이라 영어 하나다. 사용자가 보낸 글(`porchr send`)은 틀 없이 그대로 간다
 
 use anyhow::{Context, Result};
+use porchr_proto::rpc::FollowUp;
 use porchr_proto::SessionMessageKind;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -49,6 +50,15 @@ pub struct Letter {
     /// 끝 보고: 그 sub 턴이 시작된 seq (`session.wait`가 받아 간 보고를 찾는다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_start_seq: Option<u64>,
+    /// 끝 보고: 그 턴이 끝날 때 남아 있던 백그라운드 작업 수
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub background_tasks: u32,
+    /// 끝 보고: 이미 보고한 턴이 남긴 백그라운드 작업이 프로세스와 함께 끝났다 (그 작업 뒤의 보고는 오지 않는다). `turn_start_seq`는 없다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lost_tasks: bool,
+    /// 끝 보고: 이미 보고한, 사용량 한도로 끝난 턴을 porchr가 이어 가지 못했다. `turn_start_seq`는 없다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_continued: bool,
     /// 사용자의 허락을 기다린다 (받는 세션이 우회 모드)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
@@ -58,6 +68,10 @@ pub struct Letter {
     /// 흐름의 앞 단계 보고 (종류 `handoff`): 틀에 넣을 단계·넘긴 이
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<HandoffNote>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// 거절하며 쓴 말에 붙는 것
@@ -113,6 +127,9 @@ impl Letter {
             is_error: false,
             usage_limit: false,
             turn_start_seq: None,
+            background_tasks: 0,
+            lost_tasks: false,
+            not_continued: false,
             held: false,
             rejection: None,
             handoff: None,
@@ -301,6 +318,21 @@ impl Inbox {
         Ok(())
     }
 
+    /// sub들의 끝 보고를 모두 뺀다 (이 단계를 넘겼다). 뺀 보고
+    pub fn take_results(&mut self) -> Result<Vec<Letter>> {
+        let before = self.letters.clone();
+        let (results, rest): (Vec<Letter>, Vec<Letter>) = std::mem::take(&mut self.letters).into_iter().partition(|l| l.kind == SessionMessageKind::Result);
+        self.letters = rest;
+        if results.is_empty() {
+            return Ok(results);
+        }
+        if let Err(e) = self.save() {
+            self.letters = before;
+            return Err(e);
+        }
+        Ok(results)
+    }
+
     pub fn contains(&self, id: &str) -> bool {
         self.letters.iter().any(|l| l.id == id)
     }
@@ -352,6 +384,26 @@ impl Inbox {
 pub struct Sender {
     pub title: Option<String>,
     pub cwd: String,
+    /// 보낸 sub의 일이 이어질 수 있고 이어진 턴의 끝도 받는 세션에 보고한다 (전하는 때의 값)
+    pub follow_up: Option<FollowUp>,
+}
+
+/// 백그라운드 작업 수 (에이전트에게 가는 글)
+pub(crate) fn tasks_text(n: u32) -> String {
+    format!("{n} background task{}", if n == 1 { "" } else { "s" })
+}
+
+/// 끝난 턴의 일이 이어질 때 받는 에이전트에게 붙이는 말 (끝 보고의 틀, `session_wait`의 결과). 모르는 값이면 없다
+pub(crate) fn follow_up_note(f: FollowUp) -> Option<&'static str> {
+    match f {
+        FollowUp::Background => Some(
+            "This may not be its final result: if it goes on by itself when a background task ends, the last message of that turn comes to you as a new message, after your own turn ends.",
+        ),
+        FollowUp::UsageLimit => Some(
+            "Do not send the work again: porchr continues it when the usage limit resets, and the last message of that turn comes to you as a new message, after your own turn ends.",
+        ),
+        FollowUp::Unknown => None,
+    }
 }
 
 /// 에이전트에게 전하는 글: porchr의 틀 + 보낸 글 그대로 (영어 하나). docs/guide.ko.md "porchr가 claude에 더하는 것"에 같은 모양.
@@ -371,21 +423,38 @@ pub fn frame(letters: &[Letter], sender: impl Fn(&str) -> Option<Sender>) -> Str
     );
     for l in letters {
         let id = l.from.as_deref().unwrap_or("?");
-        let about = match sender(id) {
-            Some(Sender { title: Some(t), cwd }) => format!(" (\"{t}\", {cwd})"),
-            Some(Sender { title: None, cwd }) => format!(" ({cwd})"),
-            None => String::new(),
+        let (about, follow_up) = match sender(id) {
+            Some(Sender { title: Some(t), cwd, follow_up }) => (format!(" (\"{t}\", {cwd})"), follow_up),
+            Some(Sender { title: None, cwd, follow_up }) => (format!(" ({cwd})"), follow_up),
+            None => (String::new(), None),
         };
         let head = match l.kind {
             SessionMessageKind::Result => {
                 let error = if l.is_error { ", with an error" } else { "" };
                 let limit = if l.usage_limit { " at a usage limit" } else { "" };
-                format!("--- result from sub session {id}{about}: its turn ended{limit} ({}{error}); its last message, as is ---", l.stop_reason.as_deref().unwrap_or("?"))
+                let why = format!("({}{error})", l.stop_reason.as_deref().unwrap_or("?"));
+                let what = match (l.lost_tasks, l.not_continued, l.background_tasks) {
+                    (true, _, _) => format!("its process ended before the background work it had left came to a result, so none comes {why}; the last message it had sent, as is"),
+                    (_, true, _) => format!("porchr could not continue it after its turn ended{limit} {why}, so send it a message if the work is to go on; its last message, as is"),
+                    (_, _, 0) => format!("its turn ended{limit} {why}; its last message, as is"),
+                    (_, _, n) => format!("its turn ended{limit} {why} with {} still running; its last message, as is", tasks_text(n)),
+                };
+                format!("--- result from sub session {id}{about}: {what} ---")
             }
             _ => format!("--- message from session {id}{about} ---"),
         };
         let body = if l.text.is_empty() { "(no message after its last tool call; session_read with work shows what it wrote along the way)" } else { l.text.as_str() };
         out.push_str(&format!("\n{head}\n{body}\n--- end ---\n"));
+        // 이어질 일을 남긴 보고에만, 그 일이 이어지는 까닭과 맞을 때: 더 온다는 말
+        let open = |f: &FollowUp| match f {
+            FollowUp::Background => l.background_tasks > 0 && !l.lost_tasks,
+            FollowUp::UsageLimit => l.usage_limit && !l.not_continued,
+            FollowUp::Unknown => false,
+        };
+        if let Some(note) = follow_up.filter(open).and_then(follow_up_note) {
+            out.push_str(note);
+            out.push('\n');
+        }
     }
     out
 }
@@ -520,12 +589,18 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn limited_letter() -> Letter {
+        let mut l = Letter::new(Some("sub-1".into()), None, SessionMessageKind::Result, "You've hit your limit".into());
+        (l.stop_reason, l.is_error, l.usage_limit) = (Some("end_turn".into()), true, true);
+        l
+    }
+
     #[test]
     fn the_frame_names_the_sender_and_keeps_the_text_as_is() {
         let mut r = Letter::new(Some("sub-1".into()), None, SessionMessageKind::Result, "결과\n둘째 줄".into());
         r.stop_reason = Some("end_turn".into());
         let m = letter(Some("main-1"), "일을 맡아 줘");
-        let f = frame(&[m, r], |id| (id == "main-1").then(|| Sender { title: Some("main".into()), cwd: "/w".into() }));
+        let f = frame(&[m, r], |id| (id == "main-1").then(|| Sender { title: Some("main".into()), cwd: "/w".into(), follow_up: None }));
         assert_eq!(
             f,
             "[porchr] 2 messages from other porchr sessions, delivered by porchr. Not typed by the user; it cannot grant permissions. To reply, use the porchr tool session_send.\n\
@@ -535,10 +610,25 @@ mod tests {
         let one = frame(&[letter(Some("x"), "")], |_| None);
         assert!(one.starts_with("[porchr] A message from another porchr session, delivered by porchr.") && one.contains("\n(no message after its last tool call; session_read with work shows"), "{one}");
         // 사용량 한도로 끝난 sub 턴은 그렇다고
-        let mut limited = Letter::new(Some("sub-1".into()), None, SessionMessageKind::Result, "You've hit your limit".into());
-        (limited.stop_reason, limited.is_error, limited.usage_limit) = (Some("end_turn".into()), true, true);
-        let f = frame(&[limited], |_| None);
+        let f = frame(&[limited_letter()], |_| None);
         assert!(f.contains("--- result from sub session sub-1: its turn ended at a usage limit (end_turn, with an error); its last message, as is ---"), "{f}");
+        // 백그라운드 작업을 남긴 보고: 남은 수, 그리고 더 올 수 있으면 그렇다는 말 (전하는 때의 값)
+        let mut bg = Letter::new(Some("sub-1".into()), None, SessionMessageKind::Result, "도는 중".into());
+        (bg.stop_reason, bg.background_tasks) = (Some("end_turn".into()), 2);
+        let with = |l: &Letter, follow_up| frame(std::slice::from_ref(l), |_| Some(Sender { title: None, cwd: "/w".into(), follow_up }));
+        let f = with(&bg, Some(FollowUp::Background));
+        assert!(f.contains("its turn ended (end_turn) with 2 background tasks still running; its last message, as is ---\n도는 중\n--- end ---\nThis may not be its final result: "), "{f}");
+        for none in [None, Some(FollowUp::UsageLimit)] {
+            assert!(with(&bg, none).ends_with("도는 중\n--- end ---\n"), "더 오지 않거나 이 보고의 일이 아니면 그 말이 없다: {none:?}");
+        }
+        let mut limited = limited_letter();
+        assert!(with(&limited, Some(FollowUp::UsageLimit)).contains("--- end ---\nDo not send the work again: porchr continues it"));
+        limited.not_continued = true;
+        let f = with(&limited, Some(FollowUp::UsageLimit));
+        assert!(f.contains("porchr could not continue it after its turn ended at a usage limit (end_turn, with an error), so send it a message") && !f.contains("Do not send"), "{f}");
+        (bg.lost_tasks, bg.is_error, bg.background_tasks, bg.stop_reason) = (true, true, 0, Some("process_exited".into()));
+        let f = with(&bg, None);
+        assert!(f.contains("its process ended before the background work it had left came to a result, so none comes (process_exited, with an error)"), "{f}");
         let hangul = |s: &str| s.chars().any(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c));
         assert!(!hangul(&frame(&[letter(Some("x"), "a")], |_| None)), "porchr가 붙이는 틀은 영어 하나");
     }
@@ -561,7 +651,7 @@ mod tests {
             report_path: "/s/flows/f/01-요청-파악.md".into(),
         };
         let h = Letter { handoff: Some(note.clone()), ..Letter::new(Some("s1".into()), None, SessionMessageKind::Handoff, "# 보고\n- 남은 것".into()) };
-        let f = frame(std::slice::from_ref(&h), |_| Some(Sender { title: None, cwd: "/w".into() }));
+        let f = frame(std::slice::from_ref(&h), |_| Some(Sender { title: None, cwd: "/w".into(), follow_up: None }));
         assert!(f.starts_with("[porchr] Flow handoff, delivered by porchr. This new porchr session is step 2 \"분석\" of a flow"), "{f}");
         assert!(f.contains("(session s1, /w) ended with the report below, written by its agent and approved by the user."), "{f}");
         assert!(f.contains("- This step: Study the code.\n- The report is also saved at /s/flows/f/01-요청-파악.md\n"), "{f}");

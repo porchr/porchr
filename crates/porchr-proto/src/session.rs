@@ -405,7 +405,9 @@ pub struct SessionInfo {
 pub struct TurnInfo {
     /// 이 턴을 연 것. 사용량 한도로 멈춘 턴을 porchr가 한도가 풀린 뒤 이어 간 턴(`auto_continue`)은 멈춘 턴을 연 것 그대로다
     pub opener: TurnOpener,
-    /// 턴을 연 글을 보낸 porchr 세션 (`opener`가 `session`·`flow`일 때. 글 여럿을 한 턴에 묶었으면 첫 글을 보낸 세션)
+    /// 턴을 연 글을 보낸 porchr 세션 (`opener`가 `session`·`flow`일 때. 글 여럿을 한 턴에 묶었으면 첫 글을 보낸 세션).
+    /// `opener`가 `agent`면 이 턴이 잇는 일을 맡긴 main: 그 main이 보낸 글로 시작한 일이라 이 턴의 끝도 그 main에 보고한다 (없으면 보고하지
+    /// 않는 턴)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_session_id: Option<String>,
     /// 끝난 턴이면 그 끝 까닭 (`turn_ended.stopReason`). 도는 중이면 없다. 턴 끝 없이 쉼·끝남이 됐으면(턴을 연 글을 에이전트에 보내지 못했다:

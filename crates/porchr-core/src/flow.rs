@@ -325,7 +325,7 @@ pub fn report_file_name(index: u32, name: &str) -> String {
 }
 
 /// 사용자의 문: 그 세션의 권한 요청 (답 창을 그대로 쓴다). 제목·답 이름은 사용자 글 언어, 보고는 그대로 보인다
-pub fn gate_request(flow: &Flow, step: &StepRec, h: &HandoffRec, report: &str, next_index: u32) -> PermissionRequest {
+pub fn gate_request(flow: &Flow, step: &StepRec, h: &HandoffRec, report: &str, next_index: u32, left: Option<&str>) -> PermissionRequest {
     use porchr_proto::{ContentBlock, PermissionOption, PermissionOptionKind, ToolCallContent, ToolCallUpdate, ToolKind};
     let request_id = format!("{GATE_PREFIX}{}", h.id);
     let path = flow.report_path(step).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -334,6 +334,11 @@ pub fn gate_request(flow: &Flow, step: &StepRec, h: &HandoffRec, report: &str, n
     let title = match h.pick() {
         p if p.is_empty() => title,
         p => t!("flow.gate_picked", title = title, spec = p.text()).into_owned(),
+    };
+    // 남은 백그라운드 작업을 두고 넘기는 것도 승인할 것이다
+    let title = match left {
+        Some(tasks) => t!("flow.gate_leaves", title = title, tasks = tasks).into_owned(),
+        None => title,
     };
     let about = serde_json::json!({
         "flowId": flow.id(),

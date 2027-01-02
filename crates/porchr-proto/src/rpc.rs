@@ -592,10 +592,30 @@ pub struct SessionResult {
     /// 사용자의 답을 기다리는 수 (권한 요청 + 질문 + 잡아 둔 글)
     #[serde(default)]
     pub waiting: u32,
+    /// 에이전트가 남긴 백그라운드 작업 수 ([`crate::SessionInfo::background_task_count`]). 턴이 끝났어도 그 일은 끝나지 않았을 수 있다
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub background_task_count: u32,
+    /// `session.wait`만: 이 세션의 턴은 끝났지만 그 일이 이어질 수 있고(백그라운드 작업이 남았다, 사용량 한도가 풀리길 기다린다), 이어진 턴의
+    /// 끝도 기다리는 세션(`fromSessionId`)에 보고한다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_up: Option<FollowUp>,
+}
+
+/// 끝난 턴의 일이 어떻게 이어지나 ([`SessionResult::follow_up`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowUp {
+    /// 백그라운드 작업이 남았거나 막 끝났다: 에이전트가 그것으로 스스로 턴을 열 수 있다 (끝나지 않는 작업이면 열지 않는다)
+    Background,
+    /// 사용량 한도로 멈췄고 porchr가 한도가 풀리면 이어 간다
+    UsageLimit,
+    /// 받는 쪽만 쓴다: 이 버전이 모르는 값 (더 새 코어가 보낸 것). 보내는 쪽은 쓰지 않는다
+    #[serde(other)]
+    Unknown,
 }
 
 impl SessionResult {
-    /// 기다리기가 끝난 세션인가: 턴 밖이고 우편함에 전할 글도 없다
+    /// 기다리기가 끝난 세션인가: 턴 밖이고 우편함에 전할 글도 없다 (남은 백그라운드 작업은 보지 않는다: 끝나지 않는 작업이면 영영 막힌다)
     pub fn settled(&self) -> bool {
         !self.state.in_turn() && self.queued_messages == 0
     }
@@ -1339,6 +1359,10 @@ pub struct FlowHandoffParams {
     /// `porchr handoff --agent`
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent: bool,
+    /// 에이전트가 넘길 때만: 이 단계나 그 sub에 남은 백그라운드 작업(개발 서버 등)을 그대로 두고 넘긴다. 없으면 작업이 남았을 때
+    /// `HANDOFF_NOT_ALLOWED`: 작업이 끝나면 앞 단계가 다시 턴을 열어 다음 단계와 같은 폴더에서 같이 일한다. 사용자가 넘기면 보지 않는다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leave_background_tasks: bool,
     /// porchr MCP 서버가 준다 ([`MessageSendParams::launch_id`]와 같다: 세션을 그 프로세스가 지금 붙은 세션으로 본다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<String>,

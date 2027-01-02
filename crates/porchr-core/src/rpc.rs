@@ -439,7 +439,7 @@ async fn dispatch(hub: &Arc<Hub>, m: &str, params: Value, user: &Author) -> Resu
             // porchr MCP 서버가 부르면 늘 에이전트다 (사용자의 문을 거친다)
             let agent = p.agent || p.launch_id.is_some();
             let pick = crate::spec::Pick { agent: p.next_agent, model: p.next_model, effort: p.next_effort };
-            to_value(hub.flow_handoff(&s, p.report, p.next_step.as_deref(), p.step.as_deref(), pick, agent, p.launch_id.as_deref(), user)?)
+            to_value(hub.flow_handoff(&s, p.report, p.next_step.as_deref(), p.step.as_deref(), pick, agent, p.leave_background_tasks, p.launch_id.as_deref(), user)?)
         }
         method::FLOW_END => {
             let p: porchr_proto::rpc::FlowEndParams = parse(params)?;

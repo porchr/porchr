@@ -803,6 +803,7 @@ impl Hub {
             cleared_to: vec![],
             parent_session_id: parent.as_ref().map(|p| p.id.clone()),
             spawned_by: parent.as_ref().filter(|_| spawned).map(|p| p.id.clone()),
+            working_for: None,
             permission_capped: parent.as_ref().is_some_and(|p| p.agent != adapter.name() || p.permission_capped()),
         };
         spec.write(&mut meta);
@@ -1733,6 +1734,7 @@ impl Hub {
             parent_session_id: old.parent_id(),
             // 에이전트가 띄운 sub면 끝 보고도 이어 간다 (부모 우편함으로)
             spawned_by: old.spawned_by(),
+            working_for: None,
             permission_capped: old.permission_capped(),
         };
         // 같은 프로세스가 이어 간다: 앞 세션의 agent spec을 물려받는다
@@ -3708,6 +3710,7 @@ mod tests {
                 cleared_to: vec![],
                 parent_session_id: None,
                 spawned_by: None,
+                working_for: None,
                 permission_capped: false,
             };
             store::write_meta(&dir, &meta).unwrap();
@@ -3990,6 +3993,7 @@ mod tests {
                 cleared_to: vec![],
                 parent_session_id: None,
                 spawned_by: None,
+                working_for: None,
                 permission_capped: false,
             };
             store::write_meta(&dir, &meta).unwrap();
@@ -4667,6 +4671,7 @@ mod tests {
             cleared_to: vec![],
             parent_session_id: None,
             spawned_by: None,
+            working_for: None,
             permission_capped: false,
         };
         store::write_meta(&dir, &meta).unwrap();

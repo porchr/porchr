@@ -32,6 +32,7 @@
 #            export_conversation은 되감은 갈래만, 첫 글을 되감은 대화의 목록 첫 글
 #   bg       백그라운드 작업: 턴이 끝나도 세션 목록의 backgroundTaskCount가 남고(그 턴은 사용자가 연 턴, 끝 까닭이 있다), 작업이 끝나면
 #            0으로 쉰다. 작업 끝 알림을 받아 claude가 스스로 연 턴이 있으면 그 턴은 agent
+#   bgsub    main이 띄운 sub가 백그라운드 작업을 남기고 턴을 끝낸다: 첫 보고에 남은 작업 수, 작업이 끝나 sub가 스스로 연 턴의 끝도 main에 (#106)
 #   peer     다른 Claude 세션이 SendMessage로 보낸 글: 되돌림 origin.kind = "peer", command_lifecycle. PORCHR_REAL_PEER=1일 때만 (보내는
 #            claude가 이 컴퓨터의 Claude 세션 목록을 보고 이름으로 고른다: 사용자의 다른 세션이 그 목록에 있다)
 #
@@ -39,7 +40,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${PORCHR_BIN:-$ROOT/target/debug/porchr}"
-ALL_SCENES=(spec mode title files history usage rewind bg peer)
+ALL_SCENES=(spec mode title files history usage rewind bg bgsub peer)
 SCENES=("$@")
 [ ${#SCENES[@]} = 0 ] && SCENES=("${ALL_SCENES[@]}")
 for s in "${SCENES[@]}"; do
@@ -791,6 +792,23 @@ scene_bg() {
   if [ "$TURNS" -ge 2 ]; then
     expect "작업 끝 알림으로 claude가 스스로 연 턴은 agent" '(j.get("turn") or {}).get("opener") == "agent"' "$(rc info "$S")"
   fi
+}
+
+# ── bgsub ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+scene_bgsub() {
+  local D M K GOT
+  D="$(scene_dir bgsub)"
+  M="$("$BIN" new --cwd "$D" --permission-mode bypassPermissions)" || { bad "porchr new"; return; }
+  ask "$M" 'Call the porchr tool session_spawn once, with exactly this message: "Use the Bash tool with run_in_background set to true to run exactly this command: sleep 12; echo mango. Do not wait for it and do not check on it: reply with exactly one word, started, and end your turn. When you are told later that the command ended, reply with exactly one word: the word it printed." Do not wait for the sub session. Then reply with exactly one word: handed. When a result from the sub session comes to you later, reply with exactly one word: noted.' > /dev/null
+  K="$(rc rpc session.list '{}' | python3 -I -c 'import json,sys; print(next((i["sessionId"] for i in json.load(sys.stdin) if i.get("parentSessionId")==sys.argv[1]), ""))' "$M")"
+  [ -n "$K" ] || { bad "main이 sub를 띄우지 않았다"; return; }
+  # main이 받은 글 그대로 (원본의 in 줄)
+  received() { "$BIN" raw "$M" | python3 -I -c 'import json,sys; rows=[json.loads(l) for l in sys.stdin if l.strip()]; print("\n=====\n".join(json.dumps(r, ensure_ascii=False) for r in rows if r.get("dir")=="in" and r.get("fromSession")))'; }
+  wait_for 450 '[ "$(received | grep -c "result from sub session")" -ge 2 ]' && ok "sub가 스스로 연 턴의 끝도 main에 간다" || bad "둘째 보고가 오지 않았다: $(received | cut -c1-900)"
+  GOT="$(received)"
+  grep -q 'with 1 background task still running' <<<"$GOT" && grep -q 'This may not be its final result' <<<"$GOT" && ok "첫 보고에 남은 작업 수와 더 온다는 말" || bad "첫 보고: ${GOT:0:900}"
+  tail -1 <<<"$GOT" | grep -qi mango && ok "둘째 보고는 작업의 결과" || bad "둘째 보고: $(tail -1 <<<"$GOT" | cut -c1-600)"
+  expect "스스로 연 턴에 그 일을 맡긴 main" "(j.get(\"turn\") or {}).get(\"opener\") == \"agent\" and j[\"turn\"].get(\"fromSessionId\") == \"$M\"" "$(rc info "$K")"
 }
 
 # ── rewind ───────────────────────────────────────────────────────────────────────────────────────────────────────────

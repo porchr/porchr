@@ -124,6 +124,9 @@ help.handoff.step:
 help.handoff.agent:
   en: "Hand off as the session's agent: porchr asks the user (for agents that cannot use the porchr MCP tools, from within their turn)"
   ko: "그 세션의 에이전트가 넘긴 것으로: 사용자에게 묻는다 (porchr MCP 도구를 쓰지 못하는 에이전트가 자기 턴 안에서)"
+help.handoff.leave_background_tasks:
+  en: "With --agent: hand off although this step or its subs have background tasks running, and leave them running (such as a dev server)"
+  ko: "--agent와 같이: 이 단계나 그 sub에 백그라운드 작업이 남았어도 그대로 두고 넘긴다 (개발 서버 등)"
 help.flow:
   en: "Flows: steps of a large piece of work, each step in a fresh main session"
   ko: "흐름: 큰 일을 단계로 나눠 단계마다 새 맥락의 main 세션에서"

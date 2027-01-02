@@ -215,6 +215,7 @@ impl Hub {
             cleared_to: vec![],
             parent_session_id: None,
             spawned_by: None,
+            working_for: None,
             permission_capped: false,
         };
         crate::spec::SpecFields::chosen(p.model.clone(), p.effort.clone()).write(&mut meta);
@@ -352,6 +353,7 @@ impl Hub {
             cleared_to: vec![],
             parent_session_id: None,
             spawned_by: None,
+            working_for: None,
             permission_capped: a.permission_capped(),
         };
         // fork는 같은 대화를 잇는다: 앞 세션의 agent spec을 물려받는다 (만들 때 정한다)

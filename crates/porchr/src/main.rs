@@ -203,6 +203,9 @@ enum Cmd {
         // 그 세션의 에이전트가 넘긴 것으로 (사용자에게 묻는다. porchr MCP 도구를 쓰지 못하는 에이전트가 자기 턴 안에서)
         #[arg(long, help = t!("help.handoff.agent").into_owned())]
         agent: bool,
+        // 남은 백그라운드 작업을 두고 넘긴다 (에이전트가 넘길 때만 묻는 것이라 --agent와 같이)
+        #[arg(long, requires = "agent", help = t!("help.handoff.leave_background_tasks").into_owned())]
+        leave_background_tasks: bool,
     },
     // 흐름: 목록, 흐름 하나의 단계
     #[command(about = t!("help.flow").into_owned())]
@@ -550,7 +553,7 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Prompt { session, text, images, wait, json } => cmd_prompt(&paths, session, text.join(" "), &images, wait, json).await,
         Cmd::Events { session, after, follow, text } => cmd_events(&paths, session, after, follow, text).await,
         Cmd::Send { session, text, from } => cmd_send(&paths, session, text.join(" "), from).await,
-        Cmd::Handoff { session, report, file, last, next, step, next_agent, agent } => cmd_handoff(&paths, session, report, file, last, next, step, next_agent, agent).await,
+        Cmd::Handoff { session, report, file, last, next, step, next_agent, agent, leave_background_tasks } => cmd_handoff(&paths, session, report, file, last, next, step, next_agent, agent, leave_background_tasks).await,
         Cmd::Flow { cmd: FlowCmd::Ls { json } } => cmd_flow_ls(&paths, json).await,
         Cmd::Flow { cmd: FlowCmd::Show { key, json } } => cmd_flow_show(&paths, key, json).await,
         Cmd::Flow { cmd: FlowCmd::End { key, reopen } } => cmd_flow_end(&paths, key, reopen).await,
@@ -1565,7 +1568,7 @@ async fn cmd_send(paths: &Paths, session: String, text: String, from: Option<Str
 // ── 흐름 ────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
-async fn cmd_handoff(paths: &Paths, session: String, report: Vec<String>, file: Option<PathBuf>, last: bool, next: Option<String>, step: Option<String>, next_agent: Option<String>, agent: bool) -> Result<()> {
+async fn cmd_handoff(paths: &Paths, session: String, report: Vec<String>, file: Option<PathBuf>, last: bool, next: Option<String>, step: Option<String>, next_agent: Option<String>, agent: bool, leave_background_tasks: bool) -> Result<()> {
     use porchr_proto::rpc::{FlowHandoffParams, FlowHandoffResult, FlowWaitParams, HandoffStatus, SessionResult};
     let mut c = connect_named(paths, true).await?;
     let report = match (file, last) {
@@ -1579,7 +1582,7 @@ async fn cmd_handoff(paths: &Paths, session: String, report: Vec<String>, file: 
     if report.trim().is_empty() {
         bail!("{}", t!("cli.handoff.no_report"));
     }
-    let params = FlowHandoffParams { session_id: session.clone(), report, next_step: next, step, next_agent, next_model: None, next_effort: None, agent, launch_id: None };
+    let params = FlowHandoffParams { session_id: session.clone(), report, next_step: next, step, next_agent, next_model: None, next_effort: None, agent, leave_background_tasks, launch_id: None };
     let mut r: FlowHandoffResult = c.call_as(method::FLOW_HANDOFF, params).await?;
     if r.status == HandoffStatus::Awaiting {
         eprintln!("{}", t!("cli.handoff.awaiting"));

@@ -47,16 +47,21 @@ if "agent" not in argv or argv[-1] != "stdio":
     sys.exit(2)
 
 
+def claude_mode():
+    try:
+        return json.load(open(os.path.expanduser("~/.claude/settings.json"))).get("permissions", {}).get("defaultMode")
+    except OSError:
+        return None
+
+
 def first_mode():
-    """진짜 Grok처럼: 넘긴 모드가 자기 설정(이 흉내는 always-approve)을 이긴다. 다만 default로 떠도 Claude Code 설정의 auto를 따른다"""
+    """진짜 Grok처럼: 넘긴 모드가 자기 설정(이 흉내는 always-approve)을 이긴다. 다만 default로 떠도 Claude Code 설정의 auto를 따른다.
+    그것을 끄는 환경 변수는 새 대화에서만 듣는다 (1.0.122): 있던 대화를 다시 열면 auto다"""
     top = argv[: argv.index("agent")]
     given = top[top.index("--permission-mode") + 1] if "--permission-mode" in top else None
     if has("loose") or given in (None, "bypassPermissions"):
         return "yolo"
-    try:
-        claude = json.load(open(os.path.expanduser("~/.claude/settings.json"))).get("permissions", {}).get("defaultMode")
-    except OSError:
-        claude = None
+    claude = claude_mode()
     auto_off = os.environ.get("GROK_AUTO_PERMISSION_MODE") in ("0", "false")
     return "auto" if not auto_off and (given == "auto" or claude == "auto") else "ask"
 
@@ -236,6 +241,8 @@ def handle(m):
             return send({"id": rid, "error": {"code": -32000, "message": "Authentication required", "data": "no auth method id provided"}})
         if method == "session/resume" and not os.path.exists(talk_path(p["sessionId"])):
             return send({"id": rid, "error": {"code": -32002, "message": "Session not found"}})
+        if method == "session/resume" and state["mode"] == "ask" and claude_mode() == "auto":
+            state["mode"] = "auto"
         state["session"] = p.get("sessionId") or "01a2-" + uuid.uuid4().hex
         send({"method": "_x.ai/mcp/servers_updated", "params": {"mcpServers": [{"name": s["name"]} for s in p["mcpServers"]]}})
         ok({**({"sessionId": state["session"]} if method == "session/new" else {}), "models": models(), "configOptions": options()})

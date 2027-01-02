@@ -94,9 +94,13 @@ ask "$S" "news" > /dev/null
 see "$S" 'o = k("agent_output"); assert [x["source"] for x in o] == ["_x.ai/brand/new"], o' || fail "모르는 알림은 보인다"
 pass "첫 턴: 인자·환경 변수, 묻지 않는 porchr 도구, 토큰·비용·맥락, 모델마다의 effort, 진행 신호"
 
-# ── 권한 모드: 고른 manual이 Grok의 always-approve와 Claude Code의 auto를 이긴다
-claude_mode auto
-"$BIN" stop > /dev/null
+# ── 권한 모드: 고른 manual이 Grok의 always-approve를 이긴다. Claude Code의 auto는 새 대화에서만 이긴다 (넘기는 환경 변수가 다시 여는 대화에는
+#    듣지 않는다: 아래)
+claude_mode auto; N="$(new --permission-mode manual)"
+"$BIN" prompt "$N" "tool" --wait > "$TMP/p0.txt" & P=$!
+wait_state "$N" awaiting_permission || fail "Claude Code 설정이 auto여도 새 대화는 묻는다: $("$BIN" ls)"
+"$BIN" deny "$N" > /dev/null; wait "$P"
+rm "$HOME/.claude/settings.json"; "$BIN" stop > /dev/null
 "$BIN" prompt "$S" "tool" --wait > "$TMP/p1.txt" & P=$!
 wait_state "$S" awaiting_permission || fail "manual이면 묻는다: $("$BIN" ls)"
 "$BIN" allow "$S" > /dev/null; wait "$P"; grep -q "했다" "$TMP/p1.txt" || fail "허용: $(cat "$TMP/p1.txt")"
@@ -107,8 +111,9 @@ wait_state "$S" awaiting_permission || fail "다시 묻는다"
 got 'assert len(r("ran")) == 1, "거절한 것은 돌지 않는다"' || fail "거절"
 pass "manual이 Grok과 Claude Code의 느슨한 설정을 이긴다"
 
-# ── 넘기는 것으로 막을 수 없는 설정: Grok은 Claude Code의 acceptEdits·bypassPermissions를 편집 허용으로 읽는다. 띄우지 않고 알린다
-for M in acceptEdits bypassPermissions; do
+# ── 넘기는 것으로 막을 수 없는 설정: Grok은 Claude Code의 acceptEdits·bypassPermissions를 편집 허용으로 읽고, 다시 여는 대화에서는 auto를 따른다.
+#    띄우지 않고 알린다
+for M in auto acceptEdits bypassPermissions; do
   claude_mode "$M"; "$BIN" stop > /dev/null
   ask "$S" "say 새면안된다" > "$TMP/m.txt" 2>&1 || true
   got 'assert not any("새면안된다" in p for p in prompts), "보냈다"' || fail "$M: manual을 지키지 못하면 보내지 않는다"
@@ -119,6 +124,11 @@ printf '{"permissions":{"defaultMode":"acceptEdits"}}' > "$SANDBOX/deep/.claude/
 D="$("$BIN" new --cwd "$SANDBOX/deep" --agent grok --permission-mode manual)"
 ask "$D" "say 새면안된다" > /dev/null 2>&1 || true
 see "$D" 'assert "settings.local.json" in k("error")[-1]["message"], k("error")' || fail "프로젝트의 설정도 본다"
+# 처음부터 auto였다가 manual로 내린 세션도 다시 여는 것이다. auto로 되돌리면 돈다
+L="$(new --permission-mode auto)"; ask "$L" "say 처음" > /dev/null; "$BIN" mode "$L" manual > /dev/null
+ask "$L" "say 새면안된다" > /dev/null 2>&1 || true
+got 'assert not any("새면안된다" in p for p in prompts), "보냈다"' || fail "manual로 내린 뒤 지키지 못하면 보내지 않는다"
+"$BIN" mode "$L" auto > /dev/null; ask "$L" "say 돌아왔다" | grep -c "돌아왔다" > /dev/null || fail "auto로 되돌리면 돈다"
 claude_mode bypassPermissions
 B="$(new --permission-mode bypassPermissions)"; ask "$B" "tool" | grep -c "했다" > /dev/null || fail "bypass를 고른 세션은 그대로 돈다"
 printf '[claude_compat]\nimported = true\n' > "$HOME/.grok/config.toml"
@@ -145,7 +155,7 @@ pass "넘긴 모드가 듣지 않으면 멈춘다"
 [ "$("$BIN" mode "$S" auto --json | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["mode"])')" = auto ] || fail "auto로"
 ask "$S" "tool" | grep -c "했다" > /dev/null || fail "auto로 돈다"
 got 'a = talk[-1]; assert a["argv"][:2] == ["--permission-mode", "auto"] and a["keys"] == [], a
-assert len({x["sessionId"] for x in r("session/resume")}) == 1, "같은 대화"' || fail "auto로 이어 띄운다"
+assert r("session/resume")[-1]["sessionId"] == r("session/resume")[0]["sessionId"], "같은 대화"' || fail "auto로 이어 띄운다"
 "$BIN" mode "$S" > /dev/null || fail "다음 모드"
 "$BIN" prompt "$S" "tool" --wait > /dev/null & P=$!
 wait_state "$S" awaiting_permission || fail "auto의 다음은 bypass를 건너뛴 manual: $("$BIN" ls)"

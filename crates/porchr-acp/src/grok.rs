@@ -3,7 +3,8 @@
 //! **권한 모드는 띄울 때의 인자로만 정한다.** ACP로 바꾸는 길도, 지금 모드를 묻는 길도 없다 (`session/new` 답에 `modes`가 없다).
 //! - `--permission-mode`는 `~/.grok/config.toml`의 `permission_mode`를 이긴다
 //! - Grok은 Claude Code의 설정 파일도 읽는다. `defaultMode: "auto"`면 `default`로 띄워도 분류기가 대신 허용한다: manual이면 auto를 끄는
-//!   환경 변수([`AUTO_OFF`])를 같이 넘긴다. `acceptEdits`·`bypassPermissions`는 허용 규칙이 되고 끄는 인자가 없다: 고른 모드를 지키지
+//!   환경 변수([`AUTO_OFF`])를 같이 넘긴다. **그 변수는 새 대화에서만 듣는다** (1.0.122): 있던 대화를 다시 열면(`session/resume`·`session/load`)
+//!   그래도 auto로 돌고, `_meta`의 `autoMode: false`도 듣지 않는다. 그래서 다시 여는 manual은 그 설정이 있으면 띄우지 않고 알린다. `acceptEdits`·`bypassPermissions`는 허용 규칙이 되고 끄는 인자가 없다: 고른 모드를 지키지
 //!   못하는 것이면 띄우지 않고 알린다 ([`beaten_by`]). `acceptEdits`는 manual에서 편집을 묻지 않게 하고, `bypassPermissions`는 auto에서도
 //!   MCP 도구가 분류기를 거치지 않게 한다 (편집은 auto가 원래 묻지 않고, 셸 명령은 그래도 분류기를 거친다)
 //! - 세션 안에서 친 `/always-approve`는 정말 묻지 않게 하는데 알림(`_x.ai/sessions/changed`의 `yolo`)은 그대로다: 머리줄이 거짓이 되므로
@@ -21,7 +22,7 @@ use porchr_proto::{AgentModel, AgentWarning, LaunchArgs, ModelTokens, Permission
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-/// Claude Code 설정의 auto를 따르지 않게 한다 (manual로 띄울 때)
+/// Claude Code 설정의 auto를 따르지 않게 한다 (manual로 띄울 때). 새 대화에서만 듣는다
 const AUTO_OFF: (&str, &str) = ("GROK_AUTO_PERMISSION_MODE", "0");
 /// 비용의 단위: 1달러 (실제 턴의 토큰과 공개 가격으로 맞췄다)
 const TICKS_PER_USD: f64 = 1e10;
@@ -112,18 +113,24 @@ impl Flavor for Grok {
         if spec.permission_mode.as_deref() == Some("manual") { vec![AUTO_OFF] } else { vec![] }
     }
 
-    fn check_mode(&self, mode: &str, cwd: &Path, env: &ChildEnv) -> Result<(), Loose> {
+    fn check_mode(&self, mode: &str, cwd: &Path, env: &ChildEnv, reopening: bool) -> Result<(), Loose> {
         let (beaten, others) = beaten_by(mode);
-        if beaten.is_empty() {
+        // 다시 여는 대화에서는 auto를 막는 환경 변수([`AUTO_OFF`])가 듣지 않는다
+        let auto: &[&str] = if mode == "manual" && reopening { &["auto"] } else { &[] };
+        if beaten.is_empty() && auto.is_empty() {
             return Ok(());
         }
         let var = |name: &str| env.vars.iter().find(|(k, _)| k == name).map(|(_, v)| PathBuf::from(v)).filter(|p| !p.as_os_str().is_empty());
         let home = var("HOME").unwrap_or_default();
         let grok_home = var("GROK_HOME").unwrap_or_else(|| home.join(".grok"));
-        match claude_default(&home, &grok_home, cwd, &MANAGED.map(PathBuf::from), beaten) {
-            Some((path, found)) => Err(Loose { why: t!("grok.loosened", path = path.display(), found = found, mode = mode, others = others).into_owned(), instead: None }),
-            None => Ok(()),
-        }
+        let find = |modes: &[&str]| claude_default(&home, &grok_home, cwd, &MANAGED.map(PathBuf::from), modes);
+        // 새 세션에서도 막히는 것이 먼저다: auto의 안내는 새 세션을 열라고 한다
+        let why = match (find(beaten), find(auto)) {
+            (Some((path, found)), _) => t!("grok.loosened", path = path.display(), found = found, mode = mode, others = others),
+            (None, Some((path, _))) => t!("grok.auto_on_reopen", path = path.display(), mode = mode),
+            (None, None) => return Ok(()),
+        };
+        Err(Loose { why: why.into_owned(), instead: None })
     }
 
     /// 세션 안에서 권한 모드를 바꾸는 Grok의 명령
@@ -416,9 +423,14 @@ mod tests {
         assert_eq!(found(&[]), None);
         set(home.join(".claude/settings.json"), "auto");
         set(dir.join(".claude/settings.json"), "acceptEdits");
-        assert_eq!(found(&[]), None, "auto는 환경 변수가 막고, 저장소 밖의 것은 읽지 않는다");
+        assert_eq!(found(&[]), None, "새 대화에서 auto는 환경 변수가 막고, 저장소 밖의 것은 읽지 않는다");
+        let env = ChildEnv { vars: vec![("HOME".into(), home.clone().into())], removed: vec![], passed: vec![] };
+        let why = |mode: &str, reopening: bool| grok().check_mode(mode, &deep, &env, reopening).err().map(|l| l.why);
+        assert_eq!((why("manual", false), why("auto", true)), (None, None), "새 대화와, auto를 고른 세션은 그대로다");
+        assert!(why("manual", true).unwrap().contains("home/.claude/settings.json"), "다시 여는 대화에는 그 변수가 듣지 않는다");
         set(repo.join(".claude/settings.local.json"), "bypassPermissions");
         assert_eq!(found(&[]), Some(("repo/.claude/settings.local.json".into(), "bypassPermissions".into())), "저장소 맨 위까지");
+        assert!(why("manual", true).unwrap().contains("bypassPermissions"), "새 세션에서도 막히는 것을 먼저 말한다");
         let link = dir.join("link");
         std::os::unix::fs::symlink(&deep, &link).unwrap();
         assert!(claude_default(&home, &grok_home, &link, &[], manual).is_some(), "symlink로 연 폴더도 실제 저장소를 본다");
@@ -430,6 +442,8 @@ mod tests {
         assert!(claude_default(&home, &grok_home, &deep, &[], beaten_by("auto").0).is_none(), "auto는 원래 편집을 묻지 않는다");
         std::fs::write(grok_home.join("config.toml"), "[claude_compat]\nimported = true\n").unwrap();
         assert_eq!(found(&[]), None, "Grok이 더는 읽지 않는다");
+        set(home.join(".claude/settings.json"), "auto");
+        assert_eq!(why("manual", true), None, "다시 열 때의 auto도");
         set(dir.join("managed.json"), "acceptEdits");
         assert_eq!(found(&[dir.join("managed.json")]).unwrap().1, "acceptEdits", "회사 관리 설정은 그래도 읽는다");
         std::fs::remove_dir_all(&dir).unwrap();

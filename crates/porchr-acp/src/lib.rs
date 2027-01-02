@@ -103,9 +103,9 @@ pub trait Flavor: Send + Sync + 'static {
     }
 
     /// 이 권한 모드(porchr의 이름)를 지킬 수 있나. 사용자의 그 CLI 설정 때문에 고른 모드보다 느슨하게 돌 줄 미리 알면 그 까닭: 띄우지 않고, 그렇게
-    /// 띄운 프로세스는 뒤에도 그 모드로 바꾸지 않는다 (도는 프로세스는 띄울 때 읽은 설정 그대로다)
-    fn check_mode(&self, mode: &str, cwd: &Path, env: &ChildEnv) -> Result<(), Loose> {
-        let _ = (mode, cwd, env);
+    /// 띄운 프로세스는 뒤에도 그 모드로 바꾸지 않는다 (도는 프로세스는 띄울 때 읽은 설정 그대로다). `reopening`: 있던 대화를 다시 여나
+    fn check_mode(&self, mode: &str, cwd: &Path, env: &ChildEnv, reopening: bool) -> Result<(), Loose> {
+        let _ = (mode, cwd, env, reopening);
         Ok(())
     }
 
@@ -401,7 +401,7 @@ impl AgentAdapter for AcpAdapter {
         anyhow::ensure!(spec.fork_from.is_none(), t!("acp.no_fork", agent = self.display_name()).into_owned());
         let (args, env, bin) = (self.flavor.args(&spec), self.child_env(&spec.pass_env), self.flavor.bin());
         // 띄우기 바로 전의 설정으로 모드마다 본다: 이 프로세스는 끝까지 그 설정으로 돈다
-        let loose: HashMap<String, Loose> = self.ours.iter().filter_map(|m| Some((m.to_string(), self.flavor.check_mode(m, &spec.cwd, &env).err()?))).collect();
+        let loose: HashMap<String, Loose> = self.ours.iter().filter_map(|m| Some((m.to_string(), self.flavor.check_mode(m, &spec.cwd, &env, spec.resume).err()?))).collect();
         if let Some(l) = spec.permission_mode.as_ref().and_then(|m| loose.get(m)) {
             anyhow::bail!(t!("acp.nothing_sent", why = l.why).into_owned());
         }

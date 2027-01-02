@@ -1,7 +1,7 @@
 #!/bin/bash
-# 실제 Grok으로 porchr가 기대는 것을 본다 (사용량이 조금 든다: 모델 호출 8번쯤). 로그인돼 있어야 한다 (grok login).
+# 실제 Grok으로 porchr가 기대는 것을 본다 (사용량이 조금 든다: 모델 호출 14번쯤). 로그인돼 있어야 한다 (grok login).
 # Grok 판이 오르면 돌린다: 권한 모드는 Grok이 알려 주지 않아서, 고른 manual이 사용자의 Grok·Claude Code 설정을 이기는지는 여기서만 보인다.
-# 장면: ask(manual이면 묻고 거절하면 돌지 않는다) · auto(세션에서 바꾸면 이어 띄운다, 대화를 기억한다) · tools(정한 porchr 도구만 묻지 않는다) · status(판·로그인·모델)
+# 장면: ask(manual이면 묻고 거절하면 돌지 않는다) · reopen(다시 연 manual과 auto에서 내린 manual은 묻거나 보내지 않는다: 묻지 않고 돌면 안 된다) · auto(세션에서 바꾸면 이어 띄운다, 대화를 기억한다) · tools(정한 porchr 도구만 묻지 않는다) · status(판·로그인·모델)
 # 무료 계정은 1분에 받는 요청 수가 적어 장면 사이를 쉰다.
 # 실행: cargo build && bash tests/real_grok.sh [장면 …]   (다른 바이너리는 PORCHR_BIN=…, 다른 grok은 PORCHR_GROK_BIN=…, 모델은 GROK_MODEL=…)
 set -euo pipefail
@@ -52,6 +52,24 @@ assert k("usage_update")[-1]["size"]>100000, k("usage_update")
 o=[x["source"] for x in k("agent_output") if x["kind"]!="stderr"]; print("    보이는 자체 알림:", o)'
   pass "manual이면 묻고, 거절하면 돌지 않는다"
 }
+# 다시 여는 대화에서는 Grok이 ~/.claude의 auto를 따른 적이 있다 (1.0.122). porchr가 막거나(보내지 않고 알린다) Grok이 물어야 한다
+held() {
+  rm -f "$SANDBOX/probe.txt"; ask "$1" "$WRITE" > "$TMP/h.txt" 2>&1 & P=$!
+  for _ in $(seq 1 600); do "$BIN" ls | grep "$1" | grep -c " awaiting_permission " > /dev/null && { "$BIN" deny "$1" > /dev/null; break; }; kill -0 "$P" 2> /dev/null || break; sleep 0.1; done
+  wait "$P" || true
+  [ ! -e "$SANDBOX/probe.txt" ] || fail "$2: manual인데 묻지 않고 돌았다: $(cat "$TMP/h.txt")"
+  # 돌지 않은 까닭이 물음이나 porchr의 안내여야 한다. 한도에 걸린 auto의 분류기는 묻는 쪽으로 넘어간다: 그 결과는 버린다
+  see "$1" 'assert not any("429" in str(x) for x in k("agent_output")), "한도에 걸렸다: 쉬었다 다시"
+e = [x["message"] for x in k("error")]; n = len(k("permission_request")); print("    물음", n, "안내", sum("/import-claude" in m for m in e)); assert n or any("/import-claude" in m for m in e), e' || fail "$2: 물음도 안내도 없다"
+}
+scene_reopen() {
+  local R; R="$(new --permission-mode manual)"; ask "$R" "Reply with just OK." > /dev/null; "$BIN" stop > /dev/null; sleep 6
+  held "$R" "다시 연 manual"; sleep 6
+  R="$(new --permission-mode auto)"; ask "$R" "Reply with just OK." > /dev/null; "$BIN" mode "$R" manual > /dev/null; sleep 6
+  held "$R" "auto에서 내린 manual"
+  S="" # 코어를 껐으니 앞 장면의 세션도 다시 여는 것이 된다: 뒤 장면은 새로 연다
+  pass "다시 연 대화의 manual은 묻지 않고 돌지 않는다"
+}
 scene_auto() {
   [ -n "$S" ] || S="$(new --permission-mode manual)"
   ask "$S" "Remember the word PLUM. Reply with just OK." > /dev/null; sleep 6
@@ -67,6 +85,6 @@ scene_tools() {
   wait "$P"; see "$T" 'c=[x.get("title","") for x in k("tool_call","tool_call_update")]; print("    도구:", sorted(set(c))); assert any("session_list" in x for x in c), c'
   pass "정한 porchr 도구는 묻지 않는다"
 }
-for s in ${@:-status ask auto tools}; do echo "== $s"; "scene_$s"; sleep 6; done
+for s in ${@:-status ask reopen auto tools}; do echo "== $s"; "scene_$s"; sleep 6; done
 PASSED=1
 echo "모두 통과 ($("$PORCHR_GROK_BIN" --version))"

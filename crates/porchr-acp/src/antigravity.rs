@@ -84,7 +84,7 @@ impl Flavor for Antigravity {
         mode != "plan"
     }
 
-    fn check_mode(&self, mode: &str, _: &Path, env: &ChildEnv) -> Result<(), Loose> {
+    fn check_mode(&self, mode: &str, _: &Path, env: &ChildEnv, _: bool) -> Result<(), Loose> {
         let (path, settings) = match settings(env) {
             Ok(Some(s)) => s,
             Ok(None) => return Ok(()),

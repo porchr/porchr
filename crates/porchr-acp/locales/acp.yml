@@ -141,6 +141,10 @@ grok.loosened:
   en: "Grok also follows Claude Code's settings, and %{path} sets defaultMode to %{found}, so Grok would use some tools without asking or checking even in %{mode}. Run /import-claude in a grok terminal so that Grok stops reading that setting, or pick a mode that allows it: %{others}"
   ko: "Grok은 Claude Code의 설정도 따르는데 %{path}의 defaultMode가 %{found}라, 고른 모드 %{mode}에서도 묻거나 따지지 않고 도구를 쓴다. 터미널의 grok에서 /import-claude를 하면 Grok이 그 설정을 읽지 않는다. 아니면 그것을 허용하는 모드로 바꾼다: %{others}"
 
+grok.auto_on_reopen:
+  en: "Grok also follows Claude Code's settings, and %{path} sets defaultMode to auto. When an earlier conversation is opened again, Grok runs it in auto even if porchr passes %{mode}, so it would edit files and run commands without asking you. Run /import-claude in a grok terminal once and confirm the import so that Grok stops reading that setting, or start a new session (%{mode} works there), or change this session to auto"
+  ko: "Grok은 Claude Code의 설정도 따르는데 %{path}의 defaultMode가 auto다. 있던 대화를 다시 열면 porchr가 %{mode}를 넘겨도 Grok은 auto로 돌아, 묻지 않고 파일을 고치고 명령을 쓴다. 터미널의 grok에서 /import-claude를 한 번 하고 가져오기를 확인하면 Grok이 그 설정을 읽지 않는다. 아니면 새 세션을 열거나(거기서는 %{mode}가 된다) 이 세션을 auto로 바꾼다"
+
 acp.stdout_read_error:
   en: "error reading agent output: %{error}"
   ko: "에이전트 출력 읽기 오류: %{error}"

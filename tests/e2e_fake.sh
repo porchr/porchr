@@ -1245,6 +1245,33 @@ sleep 0.5
 [ "$(turn_of "$SUBB")" = "user - end_turn" ] || fail "porchr send로 연 턴은 사용자가 연 턴: $(turn_of "$SUBB")"
 pass "우편함: 기다리지 않은 main은 sub의 끝 보고로 턴을 시작한다, 도는 세션에 보낸 글은 턴 뒤에 (porchr send)"
 
+# ③-1 백그라운드 작업을 남기고 끝난 sub (porchr#106): 첫 보고에 남은 작업 수와 보고가 더 온다는 말, 작업이 끝나 sub가 스스로 연 턴의 끝도
+# main에. session_wait·session_list도 남은 작업 수를 말하고, 기다림은 작업이 끝날 때까지 막지 않는다
+mkdir -p "$SANDBOX/orch5/bg" "$SANDBOX/orch6/bg6"
+script orch5.0 '{"calls":[{"name":"session_spawn","arguments":{"message":"시험을 돌려 줘","cwd":"bg"}}],"reply":"맡기고 쉰다"}'
+script orch5.1 '{"calls":[{"name":"session_list","arguments":{}}],"reply":"중간 보고를 받았다"}'
+script orch5.2 '{"reply":"진짜 결과를 받았다"}'
+script bg.0 '{"tasks":["cargo test"],"reply":"시험이 도는 중이다","later":{"delay":1.5,"gap":0.3,"reply":"3개 실패"}}'
+ORCH5="$("$BIN" new --cwd "$SANDBOX/orch5")"
+"$BIN" prompt "$ORCH5" "시험을 맡기고 쉬어" --wait > /dev/null
+SUBBG="$(sub_in "$ORCH5" bg)"
+wait_for '[ "$(turns_of "$ORCH5")" = 3 ]' || fail "sub가 스스로 연 턴의 끝도 main에 보고한다: 턴 $(turns_of "$ORCH5"), $(prompts_of orch5)"
+prompts_of orch5 | sed -n 2p | grep -q 'its turn ended (end_turn) with 1 background task still running; its last message' || fail "첫 보고에 남은 백그라운드 작업 수: $(prompts_of orch5 | sed -n 2p)"
+prompts_of orch5 | sed -n 2p | grep -q 'This may not be its final result' || fail "첫 보고에 보고가 더 온다는 말: $(prompts_of orch5 | sed -n 2p)"
+prompts_of orch5 | sed -n 3p | grep -q '3개 실패' || fail "둘째 보고는 스스로 연 턴의 마지막 글: $(prompts_of orch5 | sed -n 3p)"
+prompts_of orch5 | sed -n 3p | grep -q 'background task' && fail "작업이 다 끝난 보고에는 남은 작업이 없다: $(prompts_of orch5 | sed -n 3p)"
+mcp_of orch5 session_list | grep -q '(1 background task)' || fail "session_list에 남은 백그라운드 작업 수: $(mcp_of orch5 session_list)"
+[ "$(turn_of "$SUBBG")" = "agent $ORCH5 end_turn" ] || fail "스스로 연 턴에 그 일을 맡긴 세션: $(turn_of "$SUBBG")"
+script orch6.0 '{"calls":[{"name":"session_spawn","arguments":{"message":"시험을 돌려 줘","cwd":"bg6"}},{"name":"session_wait","arguments":{"session_ids":["$spawned"]}}],"reply":"기다렸다"}'
+script orch6.1 '{"reply":"진짜 결과를 받았다"}'
+script bg6.0 '{"tasks":["cargo test"],"reply":"시험이 도는 중이다","later":{"delay":1.5,"reply":"모두 통과"}}'
+ORCH6="$("$BIN" new --cwd "$SANDBOX/orch6")"
+"$BIN" prompt "$ORCH6" "시험을 맡기고 기다려" --wait > /dev/null
+mcp_of orch6 session_wait | grep -q '1 background task still running' || fail "session_wait는 막지 않고 남은 작업 수를 말한다: $(mcp_of orch6 session_wait)"
+wait_for '[ "$(turns_of "$ORCH6")" = 2 ]' || fail "기다림이 첫 보고를 받아 갔어도 스스로 연 턴의 끝은 온다: $(turns_of "$ORCH6")"
+prompts_of orch6 | sed -n 2p | grep -q '모두 통과' || fail "기다린 main이 받은 진짜 결과: $(prompts_of orch6)"
+pass "우편함: 백그라운드 작업을 남긴 sub는 남은 수와 같이 보고하고, 스스로 연 턴의 끝도 main에 보고한다 (porchr#106)"
+
 # ④ 같이 도는 sub 상한 (설정 max_running_subs), ⑤ 같은 글 되풀이는 버린다
 printf "$KO"'[orchestration]\nmax_running_subs = 1\n' > "$PORCHR_CONFIG"
 script orch3.0 '{"calls":[{"name":"session_spawn","arguments":{"message":"c를 맡아 줘","cwd":"c"}},{"name":"session_spawn","arguments":{"message":"d를 맡아 줘","cwd":"d"}},{"name":"session_send","arguments":{"session_id":"$spawned","message":"덧붙임"}},{"name":"session_send","arguments":{"session_id":"$spawned","message":"덧붙임"}}],"reply":"main3 끝"}'
@@ -1595,6 +1622,20 @@ allowed_of() { "$BIN" events "$1" | grep '"kind":"agent_launch"' | head -1 | pyt
 grep -q "mcp__porchr__flow_handoff" <<<"$(allowed_of "$F1")" || fail "문이 켜져 있으면 flow_handoff는 묻지 않는다 (승인이 곧 답): $(allowed_of "$F1")"
 grep -q "mcp__porchr__flow_handoff" <<<"$(allowed_of "$G1")" && fail "문을 끄면 flow_handoff는 사용자의 권한 모드를 따른다: $(allowed_of "$G1")"
 pass "흐름: 문을 끄면 묻지 않고 넘긴다 ([flow] max_steps_without_allow 단계까지, unlimited면 상한 없이), 묻지 않는 도구에는 문이 켜졌을 때만 flow_handoff"
+
+# ⑦-1 sub에 백그라운드 작업이 남았으면 넘기기를 거절하고 무엇이 남았는지 알린다. 남겨 두고 넘긴다고 밝히면 넘긴다 (porchr#106)
+mkdir -p "$SANDBOX/flowbg/serve"
+script flowbg.g0.0 '{"calls":[{"name":"session_spawn","arguments":{"message":"서버를 켜 줘","cwd":"serve"}},{"name":"session_wait","arguments":{"session_ids":["$spawned"]}},{"name":"flow_handoff","arguments":{"report":"서버가 도는 보고"}},{"name":"flow_handoff","arguments":{"report":"서버를 남긴 보고","leave_background_tasks":true}}],"reply":"넘겼다"}'
+script flowbg.g1.0 '{"reply":"받았다"}'
+script serve.0 '{"tasks":["npm run dev"],"reply":"서버가 돈다"}'
+B1="$("$BIN" new --cwd "$SANDBOX/flowbg")"
+"$BIN" prompt "$B1" "서버를 켜고 넘겨" --wait > /dev/null
+mcp_of flowbg flow_handoff | sed -n 1p | grep -q '"isError": true' || fail "백그라운드 작업이 남았으면 넘기지 않는다: $(mcp_of flowbg flow_handoff)"
+mcp_of flowbg flow_handoff | sed -n 1p | grep -q 'npm run dev' || fail "거절 글에 무엇이 남았는지: $(mcp_of flowbg flow_handoff)"
+mcp_of flowbg flow_handoff | sed -n 1p | grep -q 'leave_background_tasks' || fail "거절 글에 남겨 두고 넘기는 법: $(mcp_of flowbg flow_handoff)"
+mcp_of flowbg flow_handoff | sed -n 2p | grep -q '"isError": false' || fail "남겨 둔다고 밝히면 넘긴다: $(mcp_of flowbg flow_handoff)"
+wait_for '[ "$(step_sessions "$B1" | wc -w | tr -d " ")" = 2 ]' || fail "남겨 둔다고 밝힌 넘기기의 다음 단계"
+pass "흐름: 백그라운드 작업이 남았으면 넘기기를 거절하고 무엇이 남았는지 알린다, 남겨 둔다고 밝히면 넘긴다 (porchr#106)"
 
 # ⑧ 에이전트가 고르는 모델·effort: sub와 바로 다음 단계만 그 값으로 뜨고(출처 agent_pick), 그다음 단계는 고르지 않았을 때의 값으로 돌아간다.
 # 설정의 kind = "sub" 값보다 먼저다. 권한 모드는 고르지 못한다 / 승인 창 제목에 고른 값 / 받지 않는 effort면 만들지 않는다

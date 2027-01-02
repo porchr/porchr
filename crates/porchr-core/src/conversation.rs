@@ -24,6 +24,8 @@ pub(crate) struct TurnText {
     tools: Vec<String>,
     /// 바로 앞 조각이 id 없는 글이었다 (이어 붙일 수 있다)
     open: bool,
+    /// 본 에이전트가 낸 것(글·생각·도구 호출)이 있었다
+    own: bool,
 }
 
 impl TurnText {
@@ -32,6 +34,7 @@ impl TurnText {
         if body.parent_tool_call_id().is_some() {
             return;
         }
+        self.own |= matches!(body.work_role(), WorkRole::Text | WorkRole::Work);
         match body.work_role() {
             WorkRole::Text => {
                 if let EventBody::AgentMessageChunk(c) = body {
@@ -48,6 +51,11 @@ impl TurnText {
             WorkRole::Skip => {}
             WorkRole::Notice | WorkRole::Opener | WorkRole::Outside | WorkRole::TurnEnd => self.open = false,
         }
+    }
+
+    /// 본 에이전트가 이 턴에 낸 것이 있나 (하위 에이전트 안쪽의 것은 아니다)
+    pub(crate) fn has_own_output(&self) -> bool {
+        self.own
     }
 
     /// 새 작업 과정 조각인가

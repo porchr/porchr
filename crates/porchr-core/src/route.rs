@@ -95,13 +95,13 @@ impl AgentSink for ProcessSink {
         if let Some(h) = hub.as_ref().filter(|h| h.gave_up(&target)) {
             h.drop_rejection(&target);
         }
+        // 한도로 끝난 턴이면 이어 갈 것인지를 보고보다 먼저 적어 둔다 (보고를 바로 받은 쪽이 일을 다시 보내지 않게)
+        let hit = self.limit.lock().unwrap().clone();
+        if let (Some(h), Some(p), Some(hit)) = (&hub, target.report_to(), hit) {
+            h.auto_continue_announce(&target, &hit, &p);
+        }
         // 턴 끝 앞: 부모의 글로 연 sub 턴이면 마지막 글을 부모 우편함에. 기다리는 쪽이 이 턴이 끝난 것을 볼 때는 이미 있다
         let parent = hub.as_ref().and_then(|h| h.report_turn_end(&target, ended));
-        // 한도로 끝난 턴이면 이어 갈 것인지도 그 앞에 적어 둔다 (기다리는 쪽이 일을 다시 보내지 않게)
-        let hit = self.limit.lock().unwrap().clone();
-        if let (Some(h), Some(p), Some(hit)) = (&hub, &parent, hit) {
-            h.auto_continue_announce(&target, &hit, &p.id);
-        }
         // 그 턴의 대화 id가 짝 상태를 바꾸나 ([`crate::domain::pair`]): 같다 / fork한 대화가 생겼다 / 새 대화(가르기)
         let change = self.pending.lock().unwrap().take();
         let step = change.map(|(id, trigger)| (pair::step(&target.pair(), pair::Event::TurnEnded { conversation: &id }), trigger));

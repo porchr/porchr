@@ -50,7 +50,7 @@ pub struct Letter {
     /// 끝 보고: 그 sub 턴이 시작된 seq (`session.wait`가 받아 간 보고를 찾는다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_start_seq: Option<u64>,
-    /// 끝 보고: 그 턴이 끝날 때 남아 있던 백그라운드 작업 수 (`lost_tasks`면 프로세스와 함께 끝난 작업 수)
+    /// 끝 보고: 그 턴이 끝날 때 남아 있던 백그라운드 작업 수
     #[serde(default, skip_serializing_if = "is_zero")]
     pub background_tasks: u32,
     /// 끝 보고: 이미 보고한 턴이 남긴 백그라운드 작업이 프로세스와 함께 끝났다 (그 작업 뒤의 보고는 오지 않는다). `turn_start_seq`는 없다
@@ -419,7 +419,7 @@ pub fn frame(letters: &[Letter], sender: impl Fn(&str) -> Option<Sender>) -> Str
                 let limit = if l.usage_limit { " at a usage limit" } else { "" };
                 let why = format!("({}{error})", l.stop_reason.as_deref().unwrap_or("?"));
                 let what = match (l.lost_tasks, l.not_continued, l.background_tasks) {
-                    (true, _, n) => format!("its process ended with {} still running, so no result of that work comes {why}; the last message it had sent, as is", tasks_text(n)),
+                    (true, _, _) => format!("its process ended before the background work it had left came to a result, so none comes {why}; the last message it had sent, as is"),
                     (_, true, _) => format!("porchr could not continue it after its turn ended{limit} {why}, so send it a message if the work is to go on; its last message, as is"),
                     (_, _, 0) => format!("its turn ended{limit} {why}; its last message, as is"),
                     (_, _, n) => format!("its turn ended{limit} {why} with {} still running; its last message, as is", tasks_text(n)),
@@ -611,9 +611,9 @@ mod tests {
         limited.not_continued = true;
         let f = with(&limited, Some(FollowUp::UsageLimit));
         assert!(f.contains("porchr could not continue it after its turn ended at a usage limit (end_turn, with an error), so send it a message") && !f.contains("Do not send"), "{f}");
-        (bg.lost_tasks, bg.is_error, bg.background_tasks, bg.stop_reason) = (true, true, 1, Some("process_exited".into()));
+        (bg.lost_tasks, bg.is_error, bg.background_tasks, bg.stop_reason) = (true, true, 0, Some("process_exited".into()));
         let f = with(&bg, None);
-        assert!(f.contains("its process ended with 1 background task still running, so no result of that work comes (process_exited, with an error)"), "{f}");
+        assert!(f.contains("its process ended before the background work it had left came to a result, so none comes (process_exited, with an error)"), "{f}");
         let hangul = |s: &str| s.chars().any(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c));
         assert!(!hangul(&frame(&[letter(Some("x"), "a")], |_| None)), "porchr가 붙이는 틀은 영어 하나");
     }

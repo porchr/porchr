@@ -253,6 +253,10 @@ impl Hub {
         let all: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
         for s in &all {
             let _ = self.report_turn_end(s, &TurnEnded::new("core_restarted", true));
+            // 한도가 풀리길 기다리던 것은 되살리지 않는다: 이어 간다고 들은 부모에게 그렇다고
+            if let Some(parent) = s.working_for().filter(|_| s.take_lost_wait()) {
+                let _ = self.report_not_continued(s, &parent);
+            }
         }
         for s in all.iter().filter(|s| s.info().queued_messages > 0) {
             self.deliver_logged(s);
@@ -264,9 +268,10 @@ impl Hub {
     /// (턴 끝을 남긴 뒤 [`Self::deliver_logged`])
     pub(crate) fn report_turn_end(&self, s: &Arc<Session>, t: &TurnEnded) -> Option<Arc<Session>> {
         let parent = s.take_report_to()?;
-        // 에이전트가 스스로 열었지만 모델을 부르지 않은 턴(작업 알림만 받았다)은 한 일이 없다
+        // 에이전트가 스스로 열었지만 본 에이전트가 낸 것이 없는 턴은 한 일이 없다: 작업 알림만 받았거나, 뒤에서 도는 하위 에이전트의 출력만 왔다
+        // (Grok은 그것이 올 때마다 턴이 열리고 잠깐 조용하면 닫힌다)
         let own = s.turn_opener().is_some_and(|(o, _)| o == TurnOpener::Agent);
-        if own && t.num_turns == Some(0) && !t.is_error && s.turn_text().is_none() {
+        if own && !t.is_error && !s.turn_has_own_output() {
             return None;
         }
         // 거절하며 쓴 말이 이 턴에 이어 간다: 같은 일이다. 그 말로 연 턴의 끝을 대신 보고한다 ([`Rejection::report_to`])
@@ -285,17 +290,16 @@ impl Hub {
         self.push_report(s, &parent, letter)
     }
 
-    /// 쉬는 세션의 프로세스가 끝났다 (끝난 것을 남기기 전): 백그라운드 작업이 남았고 그 일을 맡긴 부모가 있으면 `process_exited`로 보고한다.
-    /// 사용자가 닫았거나 코어를 끄는 중이면 하지 않는다. 전할 세션
+    /// 쉬는 세션의 프로세스가 끝났다 (끝난 것을 남기기 전): 그 일을 맡긴 부모가 있고 백그라운드 작업이 남았거나 그 결과로 아직 턴을 열지 않았으면
+    /// `process_exited`로 보고한다 (어댑터가 끝나기 직전에 빈 작업 목록을 내기도 한다). 사용자가 닫았거나 코어를 끄는 중이면 하지 않는다. 전할 세션
     pub(crate) fn report_lost_tasks(&self, s: &Arc<Session>) -> Option<Arc<Session>> {
-        if s.background_tasks() == 0 || s.closing.load(Ordering::SeqCst) || self.stopping.load(Ordering::SeqCst) {
+        if !(s.background_tasks() > 0 || s.tasks_just_ended()) || s.closing.load(Ordering::SeqCst) || self.stopping.load(Ordering::SeqCst) {
             return None;
         }
         let letter = Letter {
             stop_reason: Some("process_exited".into()),
             is_error: true,
             lost_tasks: true,
-            background_tasks: s.background_tasks(),
             ..Letter::new(Some(s.id.clone()), None, SessionMessageKind::Result, s.turn_text().unwrap_or_default())
         };
         self.push_report(s, &s.working_for()?, letter)
@@ -304,7 +308,9 @@ impl Hub {
     /// 한도로 끝난 턴을 porchr가 이어 가려다 못 했다: 그 턴의 보고를 그렇다는 말과 함께 다시 넣는다. 전할 세션
     pub(super) fn report_not_continued(&self, s: &Arc<Session>, parent: &str) -> Option<Arc<Session>> {
         // 그 뒤 에이전트가 스스로 연 빈 턴(작업 알림만 받았다)이 끝났을 수 있다: 한도로 끝난 마지막 턴
-        let r = s.results_since(0).into_iter().rev().find(|r| r.end == porchr_proto::rpc::TurnEnd::UsageLimit)?;
+        // (코어가 다시 떴으면 기록에서)
+        let limited = |r: &porchr_proto::rpc::TurnResult| r.end == porchr_proto::rpc::TurnEnd::UsageLimit;
+        let r = s.results_since(0).into_iter().rev().find(limited).or_else(|| s.last_result().filter(limited))?;
         let letter = Letter {
             stop_reason: Some(r.stop_reason),
             is_error: r.is_error,
@@ -355,10 +361,13 @@ impl Hub {
         if is_to(limit) {
             return Some(FollowUp::UsageLimit);
         }
-        if s.state().in_turn() {
-            return is_to(s.report_to()).then_some(if continued { FollowUp::UsageLimit } else { FollowUp::Background });
+        // 그 일의 턴이 돈다 (막 끝나는 턴이면 `report_to`를 이미 꺼냈다: 아래 남은 작업으로 본다)
+        let going = s.state().in_turn() && is_to(s.report_to());
+        if going && continued {
+            return Some(FollowUp::UsageLimit);
         }
-        ((s.background_tasks() > 0 || s.tasks_just_ended()) && is_to(s.working_for())).then_some(FollowUp::Background)
+        let left = (s.background_tasks() > 0 || s.tasks_just_ended()) && is_to(s.working_for());
+        (going || left).then_some(FollowUp::Background)
     }
 
     /// 거절하며 쓴 말을 우편함 맨 앞에 넣는다 (이 턴이 끝나면 [`Self::deliver`]가 사용자의 글로 보낸다). 넣었으면 그 앞에 있던 것
@@ -819,12 +828,21 @@ mod tests {
         hub.message_send(&sub, "포트가 몇 번이야?".into(), Some(&other), &user()).unwrap();
         ad.reply(&sub.id, "3000");
         assert_eq!(ad.sent_to(&main.id).len(), 2);
-        // 모델을 부르지 않은 턴(작업 알림만 받았다)은 보고하지 않는다
+        // 뒤에서 도는 하위 에이전트의 글만 온 턴은 보고하지 않는다 (Grok은 그것이 올 때마다 턴이 열리고 닫힌다)
         let sink = ad.sink(&sub.id);
-        let note = porchr_proto::AgentOutput { kind: porchr_proto::AgentOutputKind::TaskNotification, source: "system/task_notification".into(), text: None, raw: serde_json::json!({}), meta: None };
-        sink.event(EventBody::AgentOutput(note));
-        sink.event(EventBody::TurnEnded(TurnEnded { num_turns: Some(0), ..TurnEnded::new("end_turn", false) }));
-        assert_eq!(ad.sent_to(&main.id).len(), 2, "한 일이 없는 턴");
+        let inner = ContentChunk { meta: Some(serde_json::json!({"porchr": {"parentToolCallId": "t1"}})), ..ContentChunk::text("안쪽 글", None) };
+        sink.event(EventBody::AgentMessageChunk(inner));
+        assert_eq!((sub.state(), sub.report_to()), (SessionState::Running, Some(main.id.clone())), "턴은 열린다");
+        sink.event(EventBody::TurnEnded(TurnEnded::new("end_turn", false)));
+        assert_eq!(ad.sent_to(&main.id).len(), 2, "본 에이전트가 한 일이 없는 턴");
+        // 다른 CLI 세션이 CLI의 길로 보낸 글로 연 턴도 main의 일이 아니다. 같은 세션 안 하위 에이전트의 끝 보고는 그 일이다
+        let peer = |meta: serde_json::Value| EventBody::AgentOutput(porchr_proto::AgentOutput { kind: porchr_proto::AgentOutputKind::PeerMessage, source: "user".into(), text: Some("글".into()), raw: serde_json::json!({}), meta: Some(serde_json::json!({"porchr": {"peer": meta}})) });
+        sink.event(peer(serde_json::json!({"cli": "Claude Code", "name": "다른 세션"})));
+        ad.reply(&sub.id, "그 세션에 답");
+        assert_eq!(ad.sent_to(&main.id).len(), 2);
+        sink.event(peer(serde_json::json!({"cli": "Claude Code", "task": "a1", "handback": true})));
+        assert_eq!(sub.report_to(), Some(main.id.clone()));
+        sink.event(EventBody::TurnEnded(TurnEnded::new("end_turn", false)));
         ad.sink(&sub.id).event(tasks(0));
         assert!(!sub.settled(), "마지막 작업이 막 끝났다: 그 결과로 여는 턴을 기다린다");
         ad.reply(&sub.id, "3개 실패");
@@ -857,11 +875,13 @@ mod tests {
         assert_eq!((r.results[0].background_task_count, r.results[0].follow_up), (1, Some(FollowUp::Background)));
         assert_eq!(main.info().queued_messages, 0, "받아 간 보고는 뺀다");
         assert_eq!(hub.wait(std::slice::from_ref(&sub), Duration::ZERO, false, None, false, None).await.results[0].follow_up, None, "기다리는 세션이 없다");
+        // Claude 어댑터는 끝나기 직전에 빈 작업 목록을 낸다
+        ad.sink(&sub.id).event(tasks(0));
         ad.sink(&sub.id).exited(Some(1));
         assert_eq!(main.info().queued_messages, 1, "작업이 프로세스와 함께 끝났다");
         ad.reply(&main.id, "main 끝");
         let last = ad.sent_to(&main.id).last().unwrap().0.clone();
-        assert!(last.contains("its process ended with 1 background task still running, so no result of that work comes (process_exited, with an error)"), "{last}");
+        assert!(last.contains("its process ended before the background work it had left came to a result, so none comes (process_exited, with an error)"), "{last}");
         ad.reply(&main.id, "받았다");
         // 사용자가 닫은 것은 알리지 않는다
         hub.message_send(&sub, "다시".into(), Some(&main), &user()).unwrap();
@@ -901,10 +921,14 @@ mod tests {
             assert_eq!(r.results[0].follow_up, on.then_some(FollowUp::UsageLimit));
             ad.reply(&main.id, "받았다");
             if on {
-                // 이어 가지 못했다: 다시 알린다
+                // 이어 가는 글을 보내지 못했다: main에 다시 알린다 (보내기는 모든 세션이 실패하니 main은 턴 중에 받게 한다)
+                hub.prompt(&main, "일하는 중".into(), &user()).unwrap();
+                ad.fail.store(true, Ordering::SeqCst);
+                let id = sub.auto.lock().unwrap().waiting_id().unwrap();
+                hub.auto_continue_fire(&sub, id);
+                ad.fail.store(false, Ordering::SeqCst);
                 let n = ad.sent_to(&main.id).len();
-                let parent = hub.report_not_continued(&sub, &main.id).unwrap();
-                hub.deliver_logged(&parent);
+                ad.reply(&main.id, "끝");
                 let got = ad.sent_to(&main.id)[n].0.clone();
                 assert!(got.contains("porchr could not continue it after its turn ended at a usage limit") && !got.contains(note), "{got}");
                 ad.reply(&main.id, "받았다");
@@ -914,6 +938,58 @@ mod tests {
                 assert_eq!(hub.follow_up(&sub, &main), None);
             }
         }
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 코어가 다시 뜨면 main이 기다리던 보고가 오지 않는다: 한도가 풀리길 기다리던 sub와, 일을 이어 스스로 연 턴이 끊긴 sub를 main에 알린다.
+    /// 사용자가 이어받은 sub는 아니다 (일을 맡긴 부모는 세션 메타에 남는다)
+    #[tokio::test]
+    async fn a_restarted_core_tells_the_main_what_will_not_come() {
+        let (paths, cwd, ad, hub) = setup();
+        let main = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        hub.prompt(&main, "셋에게 맡겨".into(), &user()).unwrap();
+        let spawn = |text: &str| hub.spawn(&main, None, text.to_string(), Default::default());
+        let ((limited, _), (going, _), (taken, _)) = (spawn("하나").await.unwrap(), spawn("둘").await.unwrap(), spawn("셋").await.unwrap());
+        ad.sink(&limited.id).usage_limited(crate::adapter::UsageLimitHit { resets_at: crate::now_ms() / 1000 + 3600, limit_type: None, cli_setting: None, continue_text: "go on".into() });
+        let limit = TurnEnded { usage_limit: true, ..TurnEnded::new("end_turn", true) };
+        ad.sink(&limited.id).event(EventBody::AgentMessageChunk(ContentChunk::text("limit", None)));
+        ad.sink(&limited.id).event(EventBody::TurnEnded(limit));
+        for s in [&going, &taken] {
+            ad.reply(&s.id, "중간");
+        }
+        hub.prompt(&taken, "내가 볼게".into(), &user()).unwrap();
+        ad.reply(&taken.id, "네");
+        for s in [&going, &taken] {
+            ad.sink(&s.id).event(EventBody::AgentMessageChunk(ContentChunk::text("이어서 하던 글", None)));
+        }
+        let (main_id, ids) = (main.id.clone(), [&limited, &going, &taken].map(|s| s.id.clone()));
+        let before = ad.sent_to(&main_id).len();
+        drop((main, limited, going, taken));
+        drop(hub);
+        let hub = Hub::load(paths.clone(), vec![ad.clone()], Arc::new(crate::index::NoIndex)).unwrap();
+        hub.deliver_waiting();
+        let got = ad.sent_to(&main_id)[before..].iter().map(|(t, _)| t.as_str()).collect::<String>();
+        let of = |id: &str| got.split("--- result from sub session ").filter(|p| p.starts_with(id)).map(String::from).collect::<Vec<_>>();
+        assert!(of(&ids[0]).iter().any(|p| p.contains("porchr could not continue it after its turn ended at a usage limit")), "{got}");
+        assert!(of(&ids[1]).iter().any(|p| p.contains("(core_restarted, with an error)") && p.contains("이어서 하던 글")), "{got}");
+        assert!(!of(&ids[2]).iter().any(|p| p.contains("core_restarted")), "{got}");
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 턴 끝의 답(되감기, 바꾼 모델)을 기다리느라 아직 쉼이 아닌 sub의 보고에도 더 온다는 말이 있다
+    #[tokio::test]
+    async fn a_report_sent_before_the_sub_settles_still_says_more_may_come() {
+        let (paths, cwd, ad, hub) = setup();
+        let main = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        let (sub, _) = hub.spawn(&main, None, "일".into(), Default::default()).await.unwrap();
+        ad.sink(&sub.id).event(tasks(1));
+        ad.sink(&sub.id).event(EventBody::AgentMessageChunk(ContentChunk::text("도는 중", None)));
+        // 턴 끝을 남기기 바로 전에 잡아 둔다 (`route.rs`)
+        sub.hold_for_rewind();
+        ad.sink(&sub.id).event(EventBody::TurnEnded(TurnEnded::new("end_turn", false)));
+        assert_eq!(sub.state(), SessionState::Running, "답을 기다린다");
+        let got = ad.sent_to(&main.id)[0].0.clone();
+        assert!(got.contains("with 1 background task still running") && got.contains("This may not be its final result"), "{got}");
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

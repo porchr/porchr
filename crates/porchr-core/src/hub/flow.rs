@@ -614,7 +614,12 @@ impl Hub {
         let started = self.start_next_once(prev, &id);
         // 띄우는 중 표시는 첫 글을 전한 뒤에 푼다: 그 사이 코어 수명 감시(drain)가 하던 일이 없다고 보지 않게
         match started {
-            Start::Started(next) => self.deliver_logged(&next),
+            Start::Started(next) => {
+                // 이 단계가 맡긴 일의 끝이 뒤늦게 와도 이 단계의 턴을 다시 열지 않는다 (남긴 백그라운드 작업이 끝난 sub, 한도가 풀린 sub)
+                let subs: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().filter(|c| c.parent_id().as_deref() == Some(prev.id.as_str())).cloned().collect();
+                subs.iter().for_each(|c| c.forget_working_for());
+                self.deliver_logged(&next)
+            }
             Start::Nothing => {}
             Start::Drop(why) => {
                 if let Some(w) = why {
@@ -926,6 +931,7 @@ impl Hub {
             cleared_to: vec![],
             parent_session_id: None,
             spawned_by: None,
+            working_for: None,
             permission_capped: agent != prev.agent || prev.permission_capped(),
         };
         // 앞 단계의 agent spec을 물려받는다 (만들 때 정한다: 그 뒤 앞 단계를 바꿔도 그대로). 설정 파일의 흐름 단계·그 폴더 값이 먼저
@@ -1328,6 +1334,31 @@ mod tests {
         // 사용자가 넘기면 묻지 않는다
         ad.sink(&a.id).event(tasks(&["cargo test"]));
         handoff(&hub, &a, "사용자 보고", false).unwrap();
+        std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
+    }
+
+    /// 넘긴 단계의 sub가 남긴 일이 뒤늦게 끝나도 앞 단계의 턴을 다시 열지 않는다. 그 단계가 새로 맡긴 일은 다시 보고한다 (porchr#106)
+    #[tokio::test]
+    async fn a_handed_off_step_is_not_reopened_by_work_it_had_given_out() {
+        let (paths, cwd, ad, hub) = setup("");
+        let tasks = |n: usize| {
+            let list = (0..n).map(|i| porchr_proto::BackgroundTask { task_id: format!("t{i}"), task_type: "local_bash".into(), description: None, subagent_type: None, parent_task_id: None, tool_call_id: None, progress: None });
+            EventBody::SessionState(porchr_proto::SessionStatePatch { background_tasks: Some(list.collect()), ..Default::default() })
+        };
+        let a = hub.create("claude", cwd.to_str().unwrap(), None).unwrap();
+        let (sub, _) = hub.spawn(&a, None, "시험".into(), Default::default()).await.unwrap();
+        ad.sink(&sub.id).event(tasks(1));
+        ad.end_turn(&sub.id, "도는 중");
+        ad.end_turn(&a.id, "받았다");
+        handoff(&hub, &a, "사용자 보고", false).unwrap();
+        assert_eq!(steps(&hub, &a).len(), 2);
+        let n = ad.sent_to(&a.id).len();
+        ad.sink(&sub.id).event(tasks(0));
+        ad.end_turn(&sub.id, "3개 실패");
+        assert_eq!((ad.sent_to(&a.id).len(), a.state()), (n, porchr_proto::SessionState::Idle), "앞 단계를 깨우지 않는다");
+        hub.message_send(&sub, "하나 더".into(), Some(&a), &user()).unwrap();
+        ad.end_turn(&sub.id, "새 결과");
+        assert_eq!(ad.sent_to(&a.id).len(), n + 1);
         std::fs::remove_dir_all(paths.state.parent().unwrap()).unwrap();
     }
 

@@ -59,6 +59,19 @@ impl AutoState {
         self.waiting.as_ref().and_then(|w| w.report_to.clone()).or_else(|| self.deciding.clone())
     }
 
+    #[cfg(test)]
+    pub(crate) fn waiting_id(&self) -> Option<u64> {
+        self.waiting.as_ref().map(|w| w.id)
+    }
+
+    /// 이어 간 턴의 끝을 보고하지 않는다 (부모가 흐름의 다음 단계로 넘겼다)
+    pub(crate) fn forget_report(&mut self) {
+        self.deciding = None;
+        if let Some(w) = self.waiting.as_mut() {
+            w.report_to = None;
+        }
+    }
+
     /// 한도 뒤 이어 간 적이 있고 그 뒤로 사용자의 글이나 한도가 아닌 턴 끝이 없었다: 도는 턴은 이어 간 턴이다
     pub(crate) fn continued(&self) -> bool {
         self.sent > 0
@@ -144,7 +157,7 @@ impl Hub {
         self.config().map(|c| c.agent(&s.agent).auto_continue_at_usage_limit).unwrap_or(None).or(hit.cli_setting).unwrap_or(true)
     }
 
-    /// 한도로 끝난 턴의 끝을 남기기 전에: 그 턴을 이어 갈 것으로 보이면 그 끝을 보고할 부모를 적어 둔다 ([`AutoState::deciding`]).
+    /// 한도로 끝난 턴의 끝을 보고하기 전에: 그 턴을 이어 갈 것으로 보이면 그 끝을 보고할 부모를 적어 둔다 ([`AutoState::deciding`]).
     /// [`Self::auto_continue_after_turn`]이 정하며 지운다
     pub(crate) fn auto_continue_announce(&self, s: &Arc<Session>, hit: &UsageLimitHit, parent: &str) {
         let on = self.auto_continue_on(s, hit) && !self.flow_handed_off(s) && s.info().queued_messages == 0;
@@ -188,7 +201,8 @@ impl Hub {
             // 그 턴을 연 것·끝 보고를 받을 부모를 잃지 않게 앞 기다리기에서 물려받는다
             let (report_to, opener) = match &st.waiting {
                 Some(old) if old.paused && opener.0 == TurnOpener::Agent => (report_to.or_else(|| old.report_to.clone()), old.opener.clone()),
-                _ => (report_to, opener),
+                // 다른 세션의 글로 연 턴이 한도로 끝났어도, 이어 가는 것은 부모가 맡긴 일이다
+                _ => (report_to.or_else(|| s.working_for()), opener),
             };
             let w = Wait {
                 id: NEXT_WAIT.fetch_add(1, Ordering::SeqCst),
@@ -325,7 +339,7 @@ impl Hub {
 
     /// 기다리기가 끝났다: 아직 그 기다리기이고 쉬고 있으면 이어 간다. 이어 가지 못하면 그 일을 맡긴 부모에게 그렇다고 알린다 (한도 보고에
     /// porchr가 이어 간다고 적었다: 오지 않을 보고를 기다리지 않게)
-    fn auto_continue_fire(&self, s: &Arc<Session>, id: u64) {
+    pub(super) fn auto_continue_fire(&self, s: &Arc<Session>, id: u64) {
         if let Some(parent) = self.auto_continue_now(s, id).and_then(|p| self.report_not_continued(s, &p)) {
             self.deliver_logged(&parent);
         }
@@ -388,6 +402,7 @@ impl Hub {
         if let Err(e) = self.send_prompt(s, &w.text, &Author::porchr()) {
             s.emit(stopped(&w, AutoContinueStop::Failed));
             s.emit(EventBody::error(t!("auto.failed", error = e.record_text()).into_owned()));
+            return w.report_to;
         }
         None
     }

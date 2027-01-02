@@ -118,12 +118,10 @@ pub struct Session {
     /// 이번 턴을 연 부모(이 sub를 띄운 세션)의 글이 있었다: 턴이 끝나면 마지막 글을 그 세션 우편함에 넣는다.
     /// 코어가 다시 뜰 때 그런 턴이 도중에 끊겼으면 여기에 남겨 코어가 `core_restarted`로 보고한다
     report_to: Mutex<Option<String>>,
-    /// 이 세션이 하는 일을 맡긴 부모: 그 부모의 글로 턴을 열 때 둔다. 에이전트가 그 뒤 스스로 연 턴(백그라운드 작업이 끝났을 때 등)은 그 일을 잇는
-    /// 것이라 그 끝도 이 부모에게 보고한다 (porchr#106). 사용자가 글을 보내면 비운다: 사용자의 대화가 부모의 턴을 열지 않게. 다른 세션이 보낸
-    /// 글은 그대로 둔다 (남은 작업은 여전히 부모가 맡긴 것이다). 프로세스가 끝나면 비운다 (백그라운드 작업도 같이 끝났다)
-    working_for: Mutex<Option<String>>,
     /// 이번 턴을 멈추라고 했다 (`session.cancel`): 거절하며 쓴 말을 보내지 않는다. 새 턴을 열면 지운다
     stopped: std::sync::atomic::AtomicBool,
+    /// 지난 코어가 한도가 풀리길 기다리던 중에 꺼졌고, 그 일을 맡긴 부모가 있다 ([`Self::take_lost_wait`])
+    lost_wait: std::sync::atomic::AtomicBool,
     /// 사용자가 프로세스를 닫았다 (`session.close`): 그 프로세스가 끝날 때까지 우편함 글을 전하지 않고, 끝나도 다시 띄우지 않는다
     pub(crate) closing: std::sync::atomic::AtomicBool,
     /// 이 세션이 단계인 흐름 (흐름 id, 단계 번호, 단계 이름). 원본은 흐름 파일이고 코어가 붙인다
@@ -444,8 +442,8 @@ impl Session {
             last_result: Mutex::new(None),
             recent_results: Mutex::new(Default::default()),
             report_to: Mutex::new(None),
-            working_for: Mutex::new(None),
             stopped: Default::default(),
+            lost_wait: Default::default(),
             closing: std::sync::atomic::AtomicBool::new(false),
             flow: Mutex::new(None),
             auto: Mutex::new(Default::default()),
@@ -479,14 +477,15 @@ impl Session {
                 let opened_by_parent = parent.as_ref().is_some_and(|p| {
                     last_turn.iter().any(|e| matches!(&e.body, EventBody::SessionMessage(m) if m.kind == porchr_proto::SessionMessageKind::Message && &m.from_session_id == p))
                 });
-                if opened_by_parent {
-                    *s.report_to.lock().unwrap() = parent;
-                }
+                // 부모의 일을 이어 에이전트가 스스로 연 턴이나 한도 뒤 이어 간 턴도 (다른 세션의 글로 연 턴은 아니다)
+                let by_letter = last_turn.iter().any(|e| matches!(&e.body, EventBody::SessionMessage(_)));
+                *s.report_to.lock().unwrap() = if opened_by_parent { parent } else { s.working_for().filter(|_| !by_letter) };
             }
             s.close_interrupted(last_state, open_requests);
             // 지난 코어가 한도가 풀리길 기다리던 중이었다: 기다리기는 되살리지 않는다 (Claude Code와 같다)
             let last_auto = last_turn.iter().rev().find_map(|e| if let EventBody::AutoContinue(a) = &e.body { Some(a.clone()) } else { None });
             if let Some(a) = last_auto.filter(|a| a.state == porchr_proto::AutoContinueState::Waiting) {
+                s.lost_wait.store(s.working_for().is_some(), Ordering::SeqCst);
                 s.emit(EventBody::AutoContinue(porchr_proto::AutoContinue {
                     state: porchr_proto::AutoContinueState::Stopped,
                     continue_at: None,
@@ -1756,7 +1755,8 @@ impl Session {
     /// 사용자 글로 턴을 연다. 턴 번호와 그 글의 seq (남기지 못했으면 없다). 그림은 글 조각 뒤에 하나씩. `report_to`: 거절하며 쓴 말로 여는
     /// 턴이면 거절한 턴의 끝을 보고할 세션
     fn open_user_turn(&self, text: &str, images: &[porchr_proto::ResourceLink], report_to: Option<String>) -> (u64, Option<u64>) {
-        (*self.working_for.lock().unwrap()).clone_from(&report_to);
+        // 사용자가 이어받았다 (거절하며 쓴 말이면 부모의 일 그대로). 턴 시작이 메타를 쓴다
+        self.inner.lock().unwrap().meta.working_for.clone_from(&report_to);
         self.reset_turn(report_to);
         self.set_turn_opener(TurnOpener::User, None);
         *self.turn_prompt.lock().unwrap() = Some(text.to_string());
@@ -1783,12 +1783,12 @@ impl Session {
 
     /// 사용자가 보내지 않은 턴(에이전트가 스스로 시작한 턴. 백그라운드 작업이 끝났을 때 등)을 연다.
     /// 상태를 running으로 두어서 사용자 글이 턴 중간에 끼어들지 않게 한다 (프로토타입 때 실제 claude로 본 것).
-    /// 부모가 맡긴 일을 잇는 턴이면 그 끝도 부모에게 보고한다 ([`Self::working_for`])
-    fn begin_agent_turn(&self) {
+    /// 부모가 맡긴 일을 잇는 턴(`goes_on`)이면 그 끝도 부모에게 보고한다 ([`Self::working_for`])
+    fn begin_agent_turn(&self, goes_on: bool) {
         // 한도가 풀리길 기다리던 중이면 그 턴 끝까지 멈춰 둔다: 에이전트가 스스로 턴을 열었다. 그만둘지는 그 턴이 모델을 불렀나로 턴 끝에
         // 정한다 (porchr#45: 백그라운드 작업 알림만 받고 모델을 부르지 않은 턴은 일을 잇지 않았다)
         crate::hub::autocontinue::pause_waiting(&self.auto);
-        let report_to = self.working_for();
+        let report_to = self.working_for().filter(|_| goes_on);
         self.reset_turn(report_to.clone());
         self.set_turn_opener(TurnOpener::Agent, report_to);
         let next_seq = self.last_seq() + 1;
@@ -1997,16 +1997,40 @@ impl Session {
         self.report_to.lock().unwrap().clone()
     }
 
-    /// 이 세션이 하는 일을 맡긴 부모 (사용자가 그 뒤 글을 보냈으면 없다)
+    /// 이 세션이 하는 일을 맡긴 부모 (메타 `workingFor`: 사용자가 그 뒤 글을 보냈으면 없다). 다른 세션이 보낸 글은 그대로 둔다: 남은 작업은
+    /// 여전히 부모가 맡긴 것이다
     pub(crate) fn working_for(&self) -> Option<String> {
-        self.working_for.lock().unwrap().clone()
+        self.inner.lock().unwrap().meta.working_for.clone()
     }
 
-    /// 부모의 글로 여는 턴이면 그 일을 맡긴 부모를 적는다. 아니면 앞의 것을 그대로 둔다
+    /// 부모의 글로 여는 턴이면 그 일을 맡긴 부모를 적는다 (턴 시작이 메타를 쓴다). 아니면 앞의 것을 그대로 둔다
     fn note_working_for(&self, report_to: &Option<String>) {
         if report_to.is_some() {
-            self.working_for.lock().unwrap().clone_from(report_to);
+            self.inner.lock().unwrap().meta.working_for.clone_from(report_to);
         }
+    }
+
+    /// 부모가 흐름의 다음 단계로 넘겼다: 이 세션이 하던 일의 끝을 더는 보고하지 않는다 (앞 단계의 턴을 다시 열지 않게). 그 부모가 새로 맡기면
+    /// 다시 보고한다
+    pub(crate) fn forget_working_for(&self) {
+        if self.inner.lock().unwrap().meta.working_for.take().is_none() {
+            return;
+        }
+        *self.report_to.lock().unwrap() = None;
+        self.auto.lock().unwrap().forget_report();
+        if let Err(e) = self.save_meta() {
+            plog!("{}", t!("session.meta_save_failed", id = self.id, error = format!("{e:#}")));
+        }
+    }
+
+    /// 지난 코어가 한도가 풀리길 기다리던 중에 꺼졌다 (한 번만 준다): 그 일을 맡긴 부모는 porchr가 이어 간다고 들었다
+    pub(crate) fn take_lost_wait(&self) -> bool {
+        self.lost_wait.swap(false, Ordering::SeqCst)
+    }
+
+    /// 이번 턴에 본 에이전트가 낸 것(글·생각·도구 호출)이 있나. 없으면 작업 알림만 받았거나 뒤에서 도는 하위 에이전트의 출력만 온 턴이다
+    pub(crate) fn turn_has_own_output(&self) -> bool {
+        self.turn_text.lock().unwrap().has_own_output()
     }
 
     /// 쉬는 세션의 마지막 백그라운드 작업이 막 끝났다: 곧 에이전트가 스스로 턴을 열 수 있다 ([`TASKS_ENDED_WINDOW`] 동안)
@@ -2199,7 +2223,7 @@ impl Session {
         }
         // 대기 목록에 먼저 넣고 나서 알린다. 빠른 UI가 이벤트를 보자마자 답해도 찾을 수 있게
         if !self.state().in_turn() {
-            self.begin_agent_turn();
+            self.begin_agent_turn(true);
         }
         self.inner.lock().unwrap().pending.insert(pending.request_id.clone(), pending);
         self.emit(event);
@@ -2781,7 +2805,7 @@ impl AgentSink for Session {
             self.on(Happening::HoldReleased { other_held: self.rewind_held() });
         }
         if opens_turn(&body) && self.state() == SessionState::Idle {
-            self.begin_agent_turn();
+            self.begin_agent_turn(!from_another_cli_session(&body));
         }
         self.note_for_rewind(&body);
         let ev = self.emit(body);
@@ -2856,7 +2880,6 @@ impl AgentSink for Session {
         self.process.lock().unwrap().take();
         // 프로세스와 같이 백그라운드 작업도 끝났다: 다시 띄운 프로세스가 알리기 전까지 옛 목록을 세지 않는다 (상태 바뀜이 목록에 알린다)
         self.drop_background_tasks();
-        *self.working_for.lock().unwrap() = None;
         self.set_record_mark(None);
         self.end_process_names();
         self.close_pending(&t!("session.closed_process_exited"));
@@ -2984,6 +3007,13 @@ fn opens_turn(body: &EventBody) -> bool {
             | EventBody::ToolCallUpdate(_)
             | EventBody::Plan(_)
     ) || matches!(body, EventBody::AgentOutput(o) if o.kind == porchr_proto::AgentOutputKind::PeerMessage)
+}
+
+/// CLI 자체의 길(Claude Code `SendMessage`)로 다른 CLI 세션이 보낸 글인가: 부모가 맡긴 일이 아니다. 같은 세션 안 하위 에이전트가 보낸
+/// 글(`_meta.porchr.peer.task`)은 그 일이다
+fn from_another_cli_session(body: &EventBody) -> bool {
+    matches!(body, EventBody::AgentOutput(o) if o.kind == porchr_proto::AgentOutputKind::PeerMessage
+        && o.meta.as_ref().is_none_or(|m| m.pointer("/porchr/peer/task").is_none()))
 }
 
 /// 마지막 활동 시각을 올리는 이벤트인가: 이름 바꾸기(`session_renamed`)는 기록일 뿐 활동이 아니다 (최근 순 목록에서 이름만 바꾼
@@ -3154,6 +3184,7 @@ mod tests {
             cleared_to: vec![],
             parent_session_id: None,
             spawned_by: None,
+            working_for: None,
             permission_capped: false,
             deleting: false,
         }
@@ -3474,7 +3505,7 @@ mod tests {
         let s = open(new());
         s.begin_turn("/effort low");
         assert_eq!(s.take_title_request(|| true), None, "슬래시 명령뿐인 질문");
-        s.begin_agent_turn();
+        s.begin_agent_turn(true);
         assert_eq!(s.take_title_request(|| true), None, "에이전트가 스스로 연 턴");
         s.begin_turn("/tmp/a.txt 봐줘");
         assert_eq!((s.info().title, s.info().title_source), (None, None), "첫 질문은 이름이 되지 않는다");
@@ -3538,7 +3569,7 @@ mod tests {
         s.title_declined();
         assert_eq!((asked(&s), s.info().title), (Some(false), None), "제목 없음은 아직 물은 것으로 적지 않는다 (이름 없음: 세션 id)");
         assert_eq!(s.take_title_request(|| true), None, "그 턴 끝에는 같은 글로 다시 묻지 않는다");
-        s.begin_agent_turn();
+        s.begin_agent_turn(true);
         assert_eq!(s.take_title_request(|| true), None, "에이전트가 스스로 연 턴에는 글이 없다");
         s.begin_turn("로그인 화면에서 비밀번호 칸이 안 보이는 것 고쳐줘");
         assert_eq!(s.take_title_request(|| true).as_deref(), Some("로그인 화면에서 비밀번호 칸이 안 보이는 것 고쳐줘"), "다음 질문의 글로");

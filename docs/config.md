@@ -324,7 +324,7 @@ Coordination between sessions: sub sessions and the session mailbox ([guide](gui
 | Key | Type | Default | What it does |
 |---|---|---|---|
 | `inbound` | `"accept"`, `"refuse"` | `"accept"` | `"refuse"`: no session accepts messages that another session's agent sends with `session_send` (or `porchr send --from`). The sender gets a tool error. Your own `porchr send`, a sub's first message at spawn, and a sub's result report are not affected |
-| `notify_parent` | bool | `true` | When a turn of a sub spawned with `session_spawn` ends (a turn opened by a message from its main), its last message, as is, goes to the main's inbox; an idle main starts a turn with it. `false`: don't (the main gets results only with `session_wait`; the instructions say so too, from the next time the core starts a claude process) |
+| `notify_parent` | bool | `true` | When a turn of a sub spawned with `session_spawn` ends (a turn opened by a message from its main, or one the sub opened itself to go on with that work), its last message, as is, goes to the main's inbox; an idle main starts a turn with it. `false`: don't (the main gets results only with `session_wait`; the instructions say so too, from the next time the core starts a claude process) |
 | `max_running_subs` | integer | `4` | How many subs of one main run at once (in a turn, or with messages waiting in their inbox). Above it, `session_spawn` answers with a tool error and creates nothing |
 
 - When only the receiving session runs in bypass mode, a message from another session is held and asked as that session's permission request (`porchr allow <session>` delivers it, `deny` drops it). The request doesn't close at the end of a turn and comes back after a core restart. Not configurable.

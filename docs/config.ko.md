@@ -324,7 +324,7 @@ background_awake_hours = 8
 | 키 | 모양 | 기본값 | 하는 일 |
 |---|---|---|---|
 | `inbound` | `"accept"`, `"refuse"` | `"accept"` | `"refuse"`면 다른 세션의 에이전트가 `session_send`(또는 `porchr send --from`)로 보낸 글을 받지 않는다 (모든 세션). 보낸 쪽에는 도구 오류로 간다. 사용자의 `porchr send`, sub를 띄울 때의 첫 글, sub의 끝 보고는 이것과 상관없다 |
-| `notify_parent` | bool | `true` | 에이전트가 `session_spawn`으로 띄운 sub의 턴(그 main이 보낸 글로 연 턴)이 끝나면 마지막 글 그대로를 main 우편함에 넣는다. main이 쉬고 있으면 그 글로 턴을 시작한다. `false`면 넣지 않는다 (main은 `session_wait`로만 받는다. 안내 글도 그렇게 말한다: claude 프로세스를 다음에 띄울 때부터) |
+| `notify_parent` | bool | `true` | 에이전트가 `session_spawn`으로 띄운 sub의 턴(그 main이 보낸 글로 연 턴, 그 일을 이어 sub가 스스로 연 턴)이 끝나면 마지막 글 그대로를 main 우편함에 넣는다. main이 쉬고 있으면 그 글로 턴을 시작한다. `false`면 넣지 않는다 (main은 `session_wait`로만 받는다. 안내 글도 그렇게 말한다: claude 프로세스를 다음에 띄울 때부터) |
 | `max_running_subs` | 정수 | `4` | main 하나에 같이 도는 sub 수 (턴 중이거나 우편함에 전할 글이 있는 sub). 넘으면 `session_spawn`이 도구 오류로 답하고 sub를 만들지 않는다 |
 
 - 받는 세션만 우회(bypass) 모드면 다른 세션이 보낸 글은 잡아 두고 그 세션의 권한 요청으로 묻는다 (`porchr allow <세션>`이면 전하고, `deny`면 버린다). 이 요청은 턴이 끝나도 닫히지 않고, 코어가 다시 뜨면 되살아난다. 설정으로 바꾸지 않는다.
